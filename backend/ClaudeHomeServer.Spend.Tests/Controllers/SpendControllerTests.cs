@@ -607,6 +607,17 @@ public class SpendControllerTests : IDisposable
         row.ApiMs.Should().Be(2000);
     }
 
+    // Хвост R-Б5: answer-speed вне режима токенов (И9) — ручка не принимает параметр
+    // tokens. Если в ручку заведут проекцию, тест покраснеет.
+    [Fact]
+    public void AnswerSpeed_РучкаНеПринимаетПараметрРежима()
+    {
+        var method = typeof(SpendController).GetMethod("AnswerSpeed")!;
+
+        method.GetParameters().Should().NotContain(p => p.Name == "tokens",
+            "answer-speed вне режима токенов: у ручки нет параметра tokens");
+    }
+
     [Fact]
     public void AnswerSpeed_Маршрут_ТребуетРолиАдмина()
     {

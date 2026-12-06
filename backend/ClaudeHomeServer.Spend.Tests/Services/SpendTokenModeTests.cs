@@ -88,19 +88,6 @@ public class SpendTokenModeTests
     }
 
     [Fact]
-    public void Of_ВесПоСтроковомуКлючуРежима()
-    {
-        // Неизвестный или пустой ключ — дефолт full.
-        Assert.Equal(135, SpendTokenWeight.Of(null, 10, 5, 100, 20));
-        Assert.Equal(135, SpendTokenWeight.Of("bogus", 10, 5, 100, 20));
-        Assert.Equal(135, SpendTokenWeight.Of(SpendTokenModes.Full, 10, 5, 100, 20));
-        Assert.Equal(35, SpendTokenWeight.Of(SpendTokenModes.Effective, 10, 5, 100, 20));
-        // Неизвестный ключ идёт через ту же формулу с клампом, что и Project:
-        // отрицательные компоненты не уменьшают вес ниже нуля.
-        Assert.Equal(25, SpendTokenWeight.Of("bogus", -10, 5, -100, 20));
-    }
-
-    [Fact]
     public void WeightOf_ДелегируетИЧислоНеМеняется()
     {
         // SpendCostTiers.WeightOf переведён на Core-формулу делегированием: числа прежние.
@@ -151,7 +138,8 @@ public class SpendTokenModeAnalyticsTests : IDisposable
         string? session = "s1", string? task = null, string? persona = null,
         string provider = "claude", string? model = "opus", string source = SpendSources.ChatTurn,
         long input = 10, long output = 5, long cacheRead = 100, long cacheCreation = 20,
-        int generations = 0, double? cost = null, double? rub = null, string? id = null) => new()
+        int generations = 0, double? cost = null, double? rub = null, string? id = null,
+        long? turnApiMs = null) => new()
         {
             Id = id ?? Guid.NewGuid().ToString("N"),
             Timestamp = ts,
@@ -170,6 +158,7 @@ public class SpendTokenModeAnalyticsTests : IDisposable
             Generations = generations,
             CostUsd = cost,
             CostRub = rub,
+            TurnApiMs = turnApiMs,
         };
 
     private static readonly SpendTokenMode[] BothModes = [SpendTokenMode.Full, SpendTokenMode.Effective];
@@ -365,6 +354,63 @@ public class SpendTokenModeAnalyticsTests : IDisposable
         Assert.Equal(135, totals.InputTokens + totals.OutputTokens
             + totals.CacheReadTokens + totals.CacheCreationTokens);
         Assert.Equal(100, totals.CacheReadTokens);
+    }
+
+    // --- И9 (хвост R-Б5): answer-speed вне режима: числа — прямые поля записи,
+    // сервис режима не принимает. Если в answer-speed заведут проекцию (параметр режима
+    // или пересчёт чисел под ним), тест покраснеет. Ручка /api/spend/answer-speed
+    // параметр tokens не принимает — сторож в SpendControllerTests.
+    [Fact]
+    public void AnswerSpeed_ВнеРежима_ЧислаПрямоИзЗаписи()
+    {
+        var store = NewStore();
+        var ts = DateTime.UtcNow;
+        // Огромное чтение кэша: в ответе идут сырые поля записи (выход и время API),
+        // а не проекция под какой-либо режим.
+        store.Record(Rec(ts, input: 10, output: 5, cacheRead: 1_000_000, cacheCreation: 20,
+            turnApiMs: 1000));
+        var llm = new Mock<IModelResolver>();
+        llm.Setup(l => l.ResolveModelOrDefault(It.IsAny<string?>(), It.IsAny<string?>()))
+            .Returns((string? model, string? provider) => model ?? $"{provider}-default");
+        llm.Setup(l => l.IsLocal(It.IsAny<string?>())).Returns(false);
+
+        var dto = new SpendAnswerSpeedService(store, llm.Object)
+            .AnswerSpeed(ts.AddHours(-1), ts.AddHours(1));
+
+        var row = Assert.Single(dto.Models);
+        Assert.Equal(5, row.OutputTokens);
+        Assert.Equal(1000, row.ApiMs);
+        // Сервис режима не принимает: в сигнатуре AnswerSpeed нет параметра SpendTokenMode.
+        Assert.DoesNotContain(typeof(SpendAnswerSpeedService).GetMethod("AnswerSpeed")!
+            .GetParameters(), p => p.ParameterType == typeof(SpendTokenMode));
+    }
+
+    // --- R-Б4 п.6: доминирование ценового класса узла pivot считается по весу РЕЖИМА
+    // (решение разреза §9.6): отдельного правила нет — слайсы уже спроецированы под режим,
+    // TierOfGroup суммирует спроецированные веса (SpendAnalyticsService.TierOfGroup).
+    [Fact]
+    public void Pivot_ДоминированиеКлассаПоВесуРежима()
+    {
+        var store = NewStore();
+        var ts = DateTime.UtcNow;
+        // Одна модель у двух провайдеров: claude (дорого) с огромным чтением кэша
+        // и minimax (дёшево) без кэша.
+        store.Record(Rec(ts, provider: "claude", model: "shared",
+            input: 10, output: 5, cacheRead: 1_000_000, cacheCreation: 20));
+        store.Record(Rec(ts, provider: "minimax", model: "shared",
+            input: 100, output: 50, cacheRead: 0, cacheCreation: 0));
+        var analytics = NewAnalytics(store);
+        var day = DateOnly.FromDateTime(ts);
+
+        var full = Assert.Single(analytics.Pivot("model", day, day,
+            new SpendFilter(TokenMode: SpendTokenMode.Full)));
+        var effective = Assert.Single(analytics.Pivot("model", day, day,
+            new SpendFilter(TokenMode: SpendTokenMode.Effective)));
+
+        // Полный: вес claude 1 000 035 доминирует над 150 у minimax → дорого.
+        Assert.Equal(SpendCostTiers.Expensive, full.Tier);
+        // Эффективный: вес claude падает до 35, доминирует 150 у minimax → дёшево.
+        Assert.Equal(SpendCostTiers.Cheap, effective.Tier);
     }
 
     // --- И10. Деньги, генерации и число ходов не зависят от режима ---

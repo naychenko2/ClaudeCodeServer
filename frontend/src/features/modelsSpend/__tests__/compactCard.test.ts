@@ -38,7 +38,7 @@ const plan = (over: Partial<PlanForecastDto> = {}): PlanForecastDto => ({
   kind: 'provider', key: 'glm', displayName: 'GLM', hasPlan: true,
   unit: 'money', currency: 'USD', amount: 30, period: 'month',
   nextPaymentDate: '2026-12-18', autoRenew: true,
-  rateDays: 7, avgDays: 0, ...over,
+  rateDays: 7, ...over,
 });
 
 const payment = (over: Partial<PaymentSectionSpec> = {}): PaymentSectionSpec => ({

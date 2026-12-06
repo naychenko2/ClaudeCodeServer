@@ -21,7 +21,7 @@ const basePlan = (over: Partial<PlanForecastDto> = {}): PlanForecastDto => ({
   kind: 'provider', key: 'glm', displayName: 'GLM', hasPlan: true,
   unit: 'money', currency: 'USD', amount: 30, period: 'month',
   nextPaymentDate: '2026-12-18', limit: 200, autoRenew: true,
-  updatedAt: '2026-12-01T10:00:00Z', verdict: 'ok', rateDays: 7, rateBasis: 'spend', avgDays: 0,
+  updatedAt: '2026-12-01T10:00:00Z', verdict: 'ok', rateDays: 7, rateBasis: 'spend',
   ...over,
 });
 
@@ -94,16 +94,15 @@ describe('подписка: без плана и с планом', () => {
     expect(h).toContain('Изменить план');
   });
 
-  it('подписка Claude: пилюля «квота», средняя загрузка и пояснение про окна', () => {
+  it('подписка Claude: пилюля «квота» и пояснение про окна; «Средней загрузки» больше нет', () => {
     const h = html(spec({
       plan: basePlan({
         unit: 'quota', currency: null, amount: 100, limit: null,
-        verdict: 'quota_expected', avgPct: 61, avgDays: 7,
+        verdict: 'no_forecast',
       }),
     }));
     expect(h).toContain('квота');
-    expect(h).toContain('Средняя загрузка');
-    expect(h).toContain('61 %');
+    expect(h).not.toContain('Средняя загрузка');
     expect(h).toContain('Лимит у подписки Claude — окна квоты, их присылает сервер');
     expect(h).toContain('Изменить план');
   });
@@ -176,7 +175,7 @@ describe('Сумма оплаты — всегда деньги (дефект d0
   });
 
   it('квотная подписка без суммы строки суммы не рисует', () => {
-    const h = html(spec({ plan: basePlan({ unit: 'quota', currency: null, amount: null, limit: null, verdict: 'quota_expected', avgPct: 50, avgDays: 7 }) }));
+    const h = html(spec({ plan: basePlan({ unit: 'quota', currency: null, amount: null, limit: null, verdict: 'no_forecast' }) }));
     expect(h).not.toContain('Сумма не задана');
   });
 });

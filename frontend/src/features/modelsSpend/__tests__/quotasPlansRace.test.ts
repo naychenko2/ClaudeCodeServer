@@ -67,7 +67,7 @@ const plan = (displayName: string): PlanForecastDto => ({
   kind: 'subscription', key: 'glm', displayName, hasPlan: true,
   unit: 'money', currency: 'USD', amount: 10, period: 'month',
   nextPaymentDate: '2026-12-10', limit: 100, autoRenew: true,
-  remaining: 40, remainingAsOf: '2026-11-20', rateDays: 7, avgDays: 7,
+  remaining: 40, remainingAsOf: '2026-11-20', rateDays: 7,
 });
 const slice = (displayName: string): PlansResponse => ({
   analyticsAvailable: true, plans: [plan(displayName)], candidates: [],

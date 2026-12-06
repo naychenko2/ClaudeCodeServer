@@ -20,7 +20,7 @@ import {
 } from '../../lib/models';
 import type { ProviderCapabilities } from '../../lib/models';
 import { modelUnavailableText, unavailableModelName } from '../../lib/providerLimit';
-import { fmtReset, latestPerWindow, seriesByWindow, snapshotFreshnessLabel, windowLabel, worstWindow } from '../../lib/rateLimit';
+import { fmtReset, latestPerWindow, snapshotFreshnessLabel, windowLabel, worstWindow } from '../../lib/rateLimit';
 import { rotationBadgeState } from '../../lib/rotation';
 import type { RotationBadgeState } from '../../lib/rotation';
 import { plural } from '../../lib/plural';
@@ -417,9 +417,6 @@ export function buildSubscriptionCard(key: string, sub: SubscriptionUsage, ctx: 
     supports1M: sub.supports1M ?? undefined,
     tierBelowTarget,
   });
-  const series = seriesByWindow(sub.snapshots);
-  const trend = worst ? (series[worst.limitType] ?? []) : [];
-
   return {
     key, name, color, state: 'ready', isFree: false, dim: ctx.usageError, onRetry: () => {},
     windows: winViews, labelWidth: 92,
@@ -444,7 +441,6 @@ export function buildSubscriptionCard(key: string, sub: SubscriptionUsage, ctx: 
     // unauthorized она подана крупно, в остальных случаях — компактной ссылкой
     copyCommand: fresh.copyCommand,
     loginCommand: sub.loginCommand ?? null,
-    trend: trend.length >= 2 ? trend : undefined,
   };
 }
 

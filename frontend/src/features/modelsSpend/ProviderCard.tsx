@@ -118,7 +118,7 @@ export interface ProviderCardData {
   // === раскрытие ===
   expandable: boolean;
   countWindows?: QuotaWindowView[];  // count-окна сегментами (провайдеры)
-  trend?: { t: number; u: number }[]; // sparkline — общий
+  trend?: { t: number; u: number }[]; // sparkline провайдера (по денежным снимкам)
   cabinetUrl?: string;               // кабинет (провайдеры)
   tier?: string | null;              // подписки: пилюля «Тариф: …» в раскрытии
   thresholdNote?: string;            // подписки: пояснение порога вывода из ротации
@@ -575,7 +575,7 @@ export function ProviderCard({ data }: { data: ProviderCardData }) {
           карточку. План, режим и кошелёк приходят одним срезом QuotasTab */}
       {data.payment && (
         <div onClick={e => e.stopPropagation()}>
-          <ProviderPaymentSection spec={data.payment} trend={data.trend} />
+          <ProviderPaymentSection spec={data.payment} />
         </div>
       )}
 

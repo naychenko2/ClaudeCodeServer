@@ -183,11 +183,28 @@ export interface ProviderFallbackOption {
 // чем больше, тем лучше — не расход и не исчерпание. count/consumed/alive — уже
 // отформатированная строка «N/M»
 export type ProviderQuotaWindowUnit = 'percent' | 'count' | 'consumed' | 'alive';
+
+// Прогноз одного окна квоты (бэк: WindowPace.Compute — единственное место расчёта, темп
+// СРЕДНИЙ с начала окна). Все проценты — шкала 0..100, фронт не умножает. crossingAt
+// заполнен только когда пересечение 100 % строго раньше сброса; pacePct — средний расход
+// за сутки в процентных пунктах. Тип общий: окна карточки баланса (ProviderQuotaWindow.
+// forecast), подписки (/api/usage — windowPaces) и план (/api/usage/plans — windowPace)
+export interface WindowPaceInfo {
+  usedPct: number;
+  elapsedPct: number;
+  projectedPct: number;
+  pacePct: number;
+  crossingAt: string | null;
+  minutesToReset: number;
+}
+
 export interface ProviderQuotaWindow {
   label: string;
   value: string;
   resetsAt: string | null;
   unit: ProviderQuotaWindowUnit;
+  // Прогноз окна (WindowPace): нет длины/сброса, окно только началось — null
+  forecast?: WindowPaceInfo | null;
 }
 
 // Баланс CLI-провайдера. windows — ВСЕ окна квоты (включая основное), только у квотных
@@ -382,6 +399,9 @@ export interface SubscriptionUsage {
   // бэкенд не отдаёт; пустой список = пометок нет. Без них подписка выглядит полностью
   // здоровой («В ротации», лимит не исчерпан), а ходы конкретной модели на неё не идут
   unavailableModels?: ModelUnavailableMark[];
+  // Прогноз по живым окнам этой подписки (limitType → WindowPaceInfo): полный ответ
+  // /api/usage. Лёгкий scope=limits — без прогноза (null)
+  windowPaces?: Record<string, WindowPaceInfo> | null;
 }
 
 // Пометка «модель недоступна на подписке». reason — «model_no_access» (нет доступа по
@@ -408,8 +428,7 @@ export interface ModelUnavailableMark {
 export type PlanVerdictCode =
   | 'ok' | 'exhaust_before_payment' | 'tight' | 'unused_limit' | 'no_forecast'
   | 'insufficient_data' | 'overdue' | 'not_renewed' | 'remaining_unknown'
-  | 'analytics_off' | 'currency_mismatch'
-  | 'quota_expected' | 'quota_high' | 'quota_low' | 'quota_insufficient';
+  | 'analytics_off' | 'currency_mismatch';
 
 export type PlanKind = 'provider' | 'subscription';
 export type PlanUnit = 'money' | 'tokens' | 'requests' | 'quota';
@@ -445,29 +464,9 @@ export interface PlanClosedPeriodDto {
   verdictAtClose?: string | null;
 }
 
-// Точка текущего недельного окна: полный момент снимка (UTC) и процент утилизации.
-// Момент полный, не дата: сравнение с сбросом идёт по полным меткам (макет «Г»)
-export interface WindowPointDto {
-  timestamp: string;
-  pct: number;
-}
-
-// Прогноз ТЕКУЩЕГО недельного окна (только unit='quota'; для provider-планов — null).
-// crossingAt заполнен ТОЛЬКО когда пересечение 100% строго раньше сброса; pctAtReset —
-// оценка к моменту сброса (0..100, та же шкала, что points[].pct). Пустых окон нет:
-// null — текущего окна нет, данных недостаточно или они ненадёжны (фронт тогда показывает
-// прежнюю историю дневных пиков, без пунктира и даты).
-export interface WindowForecastDto {
-  points: WindowPointDto[];
-  resetsAt: string;
-  crossingAt: string | null;
-  pctAtReset: number | null;
-  willLastToReset: boolean;
-}
-
 // Строка плана — всё, что нужно карточке: дата, сумма, вердикт и его основания, остаток
-// с источником, прогноз (дата/доля), средняя утилизация квоты (отдельный показатель) и
-// прогноз окна. Текстов человеку фронт собирает по verdict — диагноз из чисел не выводит
+// с источником, прогноз (дата/доля) и прогноз окна (WindowPace). Текстов человеку фронт
+// собирает по verdict — диагноз из чисел не выводит
 export interface PlanForecastDto {
   kind: PlanKind;
   key: string;
@@ -516,11 +515,9 @@ export interface PlanForecastDto {
   // Окно наблюдения темпа (для основания «по темпу последних N дней»)
   rateDays: number;
   rateBasis?: PlanRateBasis | null;
-  // Средняя пиковая утилизация недельного окна (0..100) — отдельный показатель
-  // unit='quota', с прогнозом окна не смешивается
-  avgPct?: number | null;
-  avgDays: number;
-  windowForecast?: WindowForecastDto | null;
+  // Прогноз ТЕКУЩЕГО окна квоты (WindowPace — темп средний с начала окна): только
+  // подписки; для provider-планов — null. Окно только началось или сброшено — null
+  windowPace?: WindowPaceInfo | null;
   // Сигнал свёрнутой карточки (Б1, PlanSignal): ровно один тон+код на строку, пороги
   // серверные — фронт их не дублирует. null — сигнала нет (в т.ч. у строк без плана)
   signal?: { tone: 'risk' | 'warn' | 'info' | string; code: string } | null;

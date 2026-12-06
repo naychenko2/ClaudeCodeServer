@@ -45,7 +45,7 @@ const editing: PlanForecastDto = {
   kind: 'provider', key: 'glm', displayName: 'GLM', hasPlan: true,
   unit: 'money', currency: 'USD', amount: 10, period: 'month',
   nextPaymentDate: '2026-12-10', limit: 100, autoRenew: true,
-  remainingSource: 'manual', remaining: 40, remainingAsOf: '2026-11-20', rateDays: 7, avgDays: 7,
+  remainingSource: 'manual', remaining: 40, remainingAsOf: '2026-11-20', rateDays: 7,
 };
 
 describe('planUpsertBody — дата ручного остатка (R-К2)', () => {
@@ -201,7 +201,7 @@ describe('Ф4: круг единиц — из ответа (allowedUnitsOf)', ()
     kind: 'provider', key: 'glm', displayName: 'GLM', hasPlan: true,
     unit: 'money', currency: 'USD', amount: 10, period: 'month',
     nextPaymentDate: '2026-12-15', limit: 100, autoRenew: true,
-    rateDays: 7, avgDays: 0, ...over,
+    rateDays: 7, ...over,
   });
 
   it('сервер вернул круг — берётся как есть (один элемент «запросы»)', () => {
@@ -231,7 +231,7 @@ describe('Ф4: override модели и версии в теле (смена р�
       kind: 'provider', key: 'glm', displayName: 'GLM', hasPlan: true,
       unit: 'money', currency: 'USD', amount: 10, period: 'month',
       nextPaymentDate: '2026-12-10', limit: 100, autoRenew: true,
-      remainingSource: 'manual', remaining: 40, remainingAsOf: '2026-11-20', rateDays: 7, avgDays: 7,
+      remainingSource: 'manual', remaining: 40, remainingAsOf: '2026-11-20', rateDays: 7,
       model: 'subscription', modelVersion: '2026-12-01T09:00:00Z', updatedAt: '2026-12-01T10:00:00Z',
     };
     const d = draft({ usageSource: 'manual', remaining: '40', remainingDate: '2026-11-20' });
@@ -249,7 +249,7 @@ describe('Ф4: override модели и версии в теле (смена р�
     const subEditing: PlanForecastDto = {
       kind: 'provider', key: 'glm', displayName: 'GLM', hasPlan: true,
       unit: 'money', currency: 'USD', amount: 10, period: 'month',
-      nextPaymentDate: '2026-12-10', limit: 100, autoRenew: true, rateDays: 7, avgDays: 7,
+      nextPaymentDate: '2026-12-10', limit: 100, autoRenew: true, rateDays: 7,
       model: 'subscription', modelVersion: '2026-12-01T09:00:00Z',
     };
     const b = planUpsertBody(draft(), subEditing, draft(), [], TODAY);

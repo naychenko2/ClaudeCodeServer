@@ -111,7 +111,7 @@ const planOf = (over: Partial<PlanForecastDto> = {}): PlanForecastDto => ({
   kind: 'provider', key: 'glm', displayName: 'GLM', hasPlan: true,
   unit: 'money', currency: 'USD', amount: 10, period: 'month',
   nextPaymentDate: '2026-12-15', limit: 100, autoRenew: true, updatedAt: '2026-12-01T10:00:00Z',
-  verdict: 'ok', rateDays: 7, avgDays: 0, model: 'subscription', modelVersion: '2026-12-01T09:00:00Z',
+  verdict: 'ok', rateDays: 7, model: 'subscription', modelVersion: '2026-12-01T09:00:00Z',
   ...over,
 });
 const plansOf = (): PlansResponse => ({ analyticsAvailable: true, plans: [planOf()], candidates: [] });

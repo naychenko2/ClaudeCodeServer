@@ -33,7 +33,7 @@ const usagePlan: PlanForecastDto = {
   kind: 'provider', key: 'glm', displayName: 'GLM', hasPlan: true,
   unit: 'money', currency: 'USD', amount: 100, period: 'month',
   nextPaymentDate: '2026-12-15', limit: 500, usageLimit: 80, limitStartDate: '2026-11-01',
-  autoRenew: true, rateDays: 7, avgDays: 7,
+  autoRenew: true, rateDays: 7,
   updatedAt: '2026-12-01T00:00:00Z',
   model: 'usage', modelVersion: '2026-12-02T09:00:00Z',
 };
@@ -99,7 +99,7 @@ afterAll(() => uninstallFakeDom());
 const plan = (over: Partial<PlanForecastDto>): PlanForecastDto => ({
   kind: 'provider', key: 'glm', displayName: 'GLM', hasPlan: true,
   unit: 'money', currency: 'USD', amount: 100, period: 'month',
-  nextPaymentDate: '2026-12-15', limit: 500, autoRenew: true, rateDays: 7, avgDays: 7,
+  nextPaymentDate: '2026-12-15', limit: 500, autoRenew: true, rateDays: 7,
   updatedAt: '2026-12-01T00:00:00Z', model: 'subscription', modelVersion: '2026-12-02T09:00:00Z',
   remaining: 42, remainingSource: 'computed', remainingAsOf: null,
   ...over,

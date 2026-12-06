@@ -12,11 +12,10 @@ import { useIsMobile } from '../../lib/breakpoints';
 import { C, FONT, FS, R, SP } from '../../lib/design';
 import { Badge, Button, Notice } from '../../components/ui';
 import {
-  canClosePeriod, formatAmount, formatDate, forecastSummary, rateBasisLabel,
+  canClosePeriod, formatAmount, formatDate, rateBasisLabel,
   remainingSourceLabel, rowVerdictView,
 } from './plans';
 import { NoteLine, VerdictLine } from './paymentBlocks';
-import { WindowForecastChart } from './WindowForecastChart';
 import type { PlanForecastDto } from '../spend/types';
 
 export type PaymentMode = 'subscription' | 'usage';
@@ -133,10 +132,8 @@ const RETRY = (onRetry?: () => void) => onRetry
   ? <Button size="sm" variant="ghost" onClick={onRetry}>Повторить</Button>
   : undefined;
 
-export function ProviderPaymentSection({ spec, trend }: {
+export function ProviderPaymentSection({ spec }: {
   spec: PaymentSectionSpec;
-  // История дневных пиков карточки — резервный график, когда своей оценки окна нет
-  trend?: { t: number; u: number }[];
 }) {
   // Хук — безусловно наверху: секция рендерится одним компонентом, состав хуков стабилен
   const isMobile = useIsMobile();
@@ -215,7 +212,6 @@ export function ProviderPaymentSection({ spec, trend }: {
   // Выбывший ключ: только чтение — ни изменения, ни «Оплачено», только удаление плана
   const readOnly = plan.reason === 'billing_key_gone';
   const quota = plan.unit === 'quota';
-  const summary = forecastSummary(plan, today);
   const verdict = rowVerdictView(plan, today);
   const source = remainingSourceLabel(plan, today);
   const rate = rateBasisLabel(plan);
@@ -257,8 +253,7 @@ export function ProviderPaymentSection({ spec, trend }: {
     </>
   );
 
-  // Подписка: дата и сумма, средняя загрузка (квота) либо лимит и ручной остаток
-  // (провайдер), продление; график окна для квоты
+  // Подписка: дата и сумма, лимит и ручной остаток (провайдер), продление
   if (mode === 'subscription') {
     const amountKnown = plan.amount != null || (plan.unit ?? 'money') !== 'quota';
     const money = { unit: 'money' as const, currency: plan.currency, period: plan.period };
@@ -283,15 +278,11 @@ export function ProviderPaymentSection({ spec, trend }: {
             {plan.nextPaymentDate ? formatDate(plan.nextPaymentDate, today) : 'дата не задана'}
           </Fact>
           {amountKnown && <Fact label="Сумма">{formatAmount(plan.amount, money)}</Fact>}
-          {quota
-            ? summary.kind === 'quota' && summary.pctText && (
-              <Fact label="Средняя загрузка" note={summary.avgText}>{summary.pctText}</Fact>
-            )
-            : limitText && (
-              <Fact label="Лимит за период">
-                {usedText ? `${usedText} из ${limitText}` : limitText}
-              </Fact>
-            )}
+          {!quota && limitText && (
+            <Fact label="Лимит за период">
+              {usedText ? `${usedText} из ${limitText}` : limitText}
+            </Fact>
+          )}
           {!quota && manual && (
             <Fact label="Остаток · ручной"
               note={plan.remainingAsOf ? `зафиксирован ${formatDate(plan.remainingAsOf, today)}` : undefined}>
@@ -314,7 +305,6 @@ export function ProviderPaymentSection({ spec, trend }: {
             leftDate={formatDate(plan.etaDate, today)} leftLabel="кончится лимит"
             rightDate={formatDate(plan.nextPaymentDate, today)} rightLabel="оплата" />
         )}
-        {quota && <WindowForecastChart plan={plan} today={today} trend={trend} />}
         {verdictBlock}
         {actions}
       </div>

@@ -152,8 +152,21 @@ public sealed class TurnFileWatcher : IDisposable
         {
             await Task.Delay(_timing.Debounce, token);
             if (!File.Exists(fullPath) && !_fileCache.ContainsKey(fullPath)) return;
-            // .gitignore проверяем после debounce (реже) и до чтения файла
-            if (IsGitIgnored(fullPath)) return;
+            // Шторм событий (сборка, распаковка, npm install в незаигноренный каталог):
+            // каждое событие стоит запуска git, и без потолка тысячи их разом забивали пул
+            // потоков на замке Process.Start — прод переставал отвечать (инцидент 06.12.2026).
+            // Карточки для тысяч файлов разом человеку всё равно не нужны — сверх очереди
+            // событие пропускаем, не запуская git вовсе.
+            if (!GitProbeGate.TryEnter()) return;
+            try
+            {
+                // .gitignore проверяем после debounce (реже) и до чтения файла
+                if (await IsGitIgnoredAsync(fullPath, token)) return;
+            }
+            finally { GitProbeGate.Exit(); }
+            // Отмена (новое событие того же файла, Stop) прерывает git без исключения —
+            // дальше идти нельзя, иначе diff посчитается от пустоты
+            token.ThrowIfCancellationRequested();
 
             var rel = Path.GetRelativePath(_rootPath, fullPath).Replace('\\', '/');
             var newContent = File.Exists(fullPath) ? File.ReadAllText(fullPath) : null;
@@ -161,7 +174,12 @@ public sealed class TurnFileWatcher : IDisposable
             // добавленным (+274 вместо +1 рядом с честным git diff панели «Изменения»).
             // База — версия из HEAD; нет её (не репо, новый файл) — по-старому от пустоты.
             if (!_fileCache.TryGetValue(fullPath, out var oldContent))
-                oldContent = await ReadHeadContentAsync(rel);
+            {
+                if (!GitProbeGate.TryEnter()) return;
+                try { oldContent = await ReadHeadContentAsync(rel, token); }
+                finally { GitProbeGate.Exit(); }
+                token.ThrowIfCancellationRequested();
+            }
             // Кэш обновляем ДО проверки атрибуции: подавленная карточка не должна оставить
             // это правку в diff-базе для следующего события своего же хода
             _fileCache[fullPath] = newContent;
@@ -230,40 +248,38 @@ public sealed class TurnFileWatcher : IDisposable
     }
 
     // Игнорируется ли путь git-ом (git check-ignore). Только в git-репо и при
-    // включённой опции; вердикт кэшируется на сессию.
-    private bool IsGitIgnored(string fullPath)
+    // включённой опции; вердикт кэшируется на сессию. Асинхронно и только под
+    // GitProbeGate: синхронный WaitForExit на потоке пула при шторме событий держал
+    // тысячи потоков разом.
+    private async Task<bool> IsGitIgnoredAsync(string fullPath, CancellationToken token)
     {
         if (!_options.RespectGitignore || !_isGitRepo) return false;
-        return _gitIgnoreCache.GetOrAdd(fullPath, p =>
-        {
-            try
-            {
-                var psi = new ProcessStartInfo("git")
-                {
-                    WorkingDirectory = _rootPath,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                };
-                foreach (var a in new[] { "check-ignore", "-q", p }) psi.ArgumentList.Add(a);
-                using var proc = Process.Start(psi)!;
-                if (!proc.WaitForExit(1500))
-                {
-                    try { proc.Kill(entireProcessTree: true); } catch { }
-                    return false;
-                }
-                // exit 0 — путь игнорируется; 1 — нет; 128 — ошибка/не репо
-                return proc.ExitCode == 0;
-            }
-            catch { return false; }
-        });
+        if (_gitIgnoreCache.TryGetValue(fullPath, out var cached)) return cached;
+        var (exit, _) = await RunGitAsync(["check-ignore", "-q", fullPath], TimeSpan.FromSeconds(1.5), token);
+        // exit 0 — путь игнорируется; 1 — нет; 128 — ошибка/не репо; null — git не ответил
+        // (не кэшируем: следующий раз спросим снова)
+        if (exit is null) return false;
+        var ignored = exit == 0;
+        _gitIgnoreCache[fullPath] = ignored;
+        return ignored;
     }
 
     // Содержимое файла в HEAD (git show HEAD:./rel) — база diff для файла, которого ещё нет
     // в кэше. null — не репо, файла в HEAD нет, git не ответил: тогда diff от пустоты.
-    private async Task<string?> ReadHeadContentAsync(string rel)
+    private async Task<string?> ReadHeadContentAsync(string rel, CancellationToken token)
     {
         if (!_isGitRepo) return null;
+        // «./» — путь от рабочей папки, а не от корня репозитория (проект бывает подпапкой)
+        var (exit, stdout) = await RunGitAsync(["show", "HEAD:./" + rel], TimeSpan.FromSeconds(3), token);
+        return exit == 0 ? stdout : null;
+    }
+
+    // Запуск git в рабочей папке: код выхода (null — не стартовал, таймаут или отмена) и stdout.
+    // Оба потока читаются параллельно: иначе большой вывод забьёт буфер pipe и git встанет.
+    private async Task<(int? Exit, string? Stdout)> RunGitAsync(string[] args, TimeSpan timeout, CancellationToken token)
+    {
+        try { await GitProbeGate.WaitSlotAsync(token); }
+        catch (OperationCanceledException) { return (null, null); }
         try
         {
             var psi = new ProcessStartInfo("git")
@@ -274,23 +290,25 @@ public sealed class TurnFileWatcher : IDisposable
                 RedirectStandardError = true,
                 StandardOutputEncoding = System.Text.Encoding.UTF8,
             };
-            // «./» — путь от рабочей папки, а не от корня репозитория (проект бывает подпапкой)
-            foreach (var a in new[] { "show", "HEAD:./" + rel }) psi.ArgumentList.Add(a);
+            foreach (var a in args) psi.ArgumentList.Add(a);
             using var proc = Process.Start(psi)!;
-            // Читаем оба потока параллельно: иначе большой файл забьёт буфер pipe и git встанет
             var stdout = proc.StandardOutput.ReadToEndAsync();
             var stderr = proc.StandardError.ReadToEndAsync();
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            cts.CancelAfter(timeout);
             try { await proc.WaitForExitAsync(cts.Token); }
             catch (OperationCanceledException)
             {
                 try { proc.Kill(entireProcessTree: true); } catch { }
-                return null;
+                // Дождаться смерти, чтобы ребёнок не остался зомби, а пайпы закрылись
+                try { await proc.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
+                return (null, null);
             }
             await stderr;
-            return proc.ExitCode == 0 ? await stdout : null;
+            return (proc.ExitCode, await stdout);
         }
-        catch { return null; }
+        catch { return (null, null); }
+        finally { GitProbeGate.ReleaseSlot(); }
     }
 
     // Мультисет-diff по содержимому строк, а не разница счётчиков: O(n) через подсчёт
@@ -331,4 +349,33 @@ public sealed class TurnFileWatcher : IDisposable
         for (var i = 0; i < count; i++) result[i] = lines[i].TrimEnd('\r');
         return result;
     }
+}
+
+// Потолок одновременных запусков git ватчерами ходов — общий на ПРОЦЕСС, а не на ватчер:
+// шторм событий бывает сразу в нескольких чатах. Ограничена и очередь ожидающих: сверх неё
+// событие пропускается без git (карточка теряется, сервер живёт). Ожидание асинхронное —
+// потоков пула очередь не занимает.
+internal static class GitProbeGate
+{
+    internal const int MaxConcurrent = 4;
+    internal const int MaxPending = 256;
+    private static readonly SemaphoreSlim Slots = new(MaxConcurrent, MaxConcurrent);
+    private static int _pending;
+
+    // true — место в очереди получено, вызывающий обязан позвать Exit после работы.
+    // Слот запуска (WaitSlotAsync/ReleaseSlot) берёт сам RunGitAsync.
+    internal static bool TryEnter()
+    {
+        if (Interlocked.Increment(ref _pending) > MaxPending)
+        {
+            Interlocked.Decrement(ref _pending);
+            return false;
+        }
+        return true;
+    }
+
+    internal static void Exit() => Interlocked.Decrement(ref _pending);
+
+    internal static Task WaitSlotAsync(CancellationToken token) => Slots.WaitAsync(token);
+    internal static void ReleaseSlot() => Slots.Release();
 }

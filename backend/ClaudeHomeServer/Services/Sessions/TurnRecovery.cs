@@ -309,8 +309,10 @@ public sealed class TurnRecovery
         if (!_sessions.TryGetValue(sessionId, out var entry))
             return new RestartResumeResult(false, "Сессия не найдена");
 
-        // 1. Кандидат: исходный Working → Orphaned при рестарте.
-        if (entry.Info.Status != SessionStatus.Orphaned)
+        // 1. Кандидат: исходный Working → Orphaned при рестарте, либо ход, упавший
+        //    транспортным таймаутом незадолго до рестарта (зависший сервер, SessionStore.Load).
+        var transportTimeout = SessionStore.IsRecentTransportTimeout(entry.Info, DateTime.UtcNow);
+        if (entry.Info.Status != SessionStatus.Orphaned && !transportTimeout)
             return new RestartResumeResult(false,
                 $"Статус {entry.Info.Status}, ход не оборван рестартом");
 
@@ -328,6 +330,8 @@ public sealed class TurnRecovery
         // 5. Счётчик попыток + сохранение. UpdatedAt не двигаем: SaveSessions лишь
         //    персистит, Touch/UpdatedAt=now здесь не вызываем (служебная операция).
         entry.Info.RestartResumeAttempts += 1;
+        // Метка таймаута отработала: повторно этот обрыв кандидатом не станет
+        entry.Info.TransportTimeoutAt = null;
         _store.SaveSessions();
 
         // 6. Resume-ход обычным путём: auto — для прохода через DeviceWaitGate.

@@ -146,4 +146,14 @@ public class TurnAutoResumeEligibilityTests
 
         Assert.True(result.Eligible);
     }
+
+    [Fact]
+    public void TaskMovedOn_Excludes()
+    {
+        var result = TurnAutoResumeEligibility.Check(MakeEligibleSession(), MakeServerProject(), true, false,
+            taskMovedOn: true);
+
+        Assert.False(result.Eligible);
+        Assert.Equal(TurnAutoResumeEligibility.ReasonTaskMovedOn, result.Reason);
+    }
 }

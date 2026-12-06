@@ -724,4 +724,14 @@ public class TurnErrorClassifierTests
     [InlineData(null, "Request rejected (429) · rate limit exceeded.")]
     public void Обычный429RateLimit_ОстаётсяRateLimit(string? status, string text)
         => TurnErrorClassifier.Classify(Result(status, text)).Should().Be(FallbackErrorClass.RateLimit);
+
+    // Транспортный таймаут CLI — признак кандидата на авто-возобновление после рестарта
+    [Theory]
+    [InlineData("Request timed out. If the API is slow to answer, or a proxy or gateway holds responses, set API_TIMEOUT_MS above the limit in force (600000 by default).", true)]
+    [InlineData("Request timed out. No data arrived for more than 5 minutes. If a proxy or gateway on your network holds responses until they complete, set CLAUDE_STREAM_IDLE_TIMEOUT_MS above the limit in force", true)]
+    [InlineData("API Error: 529 overloaded", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void IsTransportTimeout_РаспознаётТаймаутыCli(string? text, bool expected) =>
+        Assert.Equal(expected, TurnErrorClassifier.IsTransportTimeout(text));
 }

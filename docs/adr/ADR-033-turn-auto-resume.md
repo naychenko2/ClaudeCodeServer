@@ -81,10 +81,22 @@ crash-loop и узкого набора исключений.
 `SessionManager.LoadSessions` (`SessionManager.cs:1437–1438`):
 
 ```
-кандидат := (исходный Status == Working в sessions.json на момент LoadSessions)
+кандидат := (исходный Status == Working в sessions.json на момент LoadSessions
+             ИЛИ Status == Error И TransportTimeoutAt не старше 60 минут)
             И ни одна из eligibility-проверок ниже не отбила
             (см. список eligibility-правил ниже)
 ```
+
+**Второй вид кандидата — ход, упавший на зависшем сервере** (инцидент 06.12.2026).
+CLI ходит к модели через шлюз `/gw` нашего же процесса. Когда сервер завис,
+запрос CLI не получил ответа, и CLI сам закрыл ход ошибкой «Request timed out» /
+«No data arrived for more than…» ещё ДО рестарта. Статус такого чата — `Error`,
+а не `Working`, и первая формула его не видела. Признак `Session.TransportTimeoutAt`
+ставит `TurnCompletion` на `ErrorMessage` с таким текстом
+(`TurnErrorClassifier.IsTransportTimeout`); снимает его успешный `result` или
+сама попытка возобновления. Чат-исполнитель задачи отсеивается правилом
+`task_moved_on`, если оркестратор уже перезапустил задачу новым чатом
+(`LinkedSessionId` смотрит не сюда) или закрыл её: иначе работа задвоилась бы.
 
 Две инварианты делают формулу честной (дефект: фича не срабатывала при штатном
 рестарте). **Штатная остановка не пишет статусы**: `SessionManager.KillAllProcesses`

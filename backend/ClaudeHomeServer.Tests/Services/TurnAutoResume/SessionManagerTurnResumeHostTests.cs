@@ -123,4 +123,45 @@ public class SessionManagerTurnResumeHostTests : IDisposable
         _host.HasResolvableOwner(ProjectChat("нет-такого-проекта")).Should().BeFalse(
             "владелец не резолвится (null) — возобновлять некому");
     }
+
+    // --- Задача исполнителя ушла дальше без этого чата (оркестратор перезапустил или закрыл) ---
+
+    private sealed class FakeTasks(params TaskItem[] items) : ITaskLookup
+    {
+        public TaskItem? GetById(string id) => items.FirstOrDefault(t => t.Id == id);
+    }
+
+    private SessionManagerTurnResumeHost HostWithTasks(params TaskItem[] items) =>
+        new(CreateSessionManager(), _projectManager, new Mock<IProjectDeviceGate>().Object, new FakeTasks(items));
+
+    private static Session ExecutorChat(string taskId) =>
+        new() { Id = "exec-1", TaskExecution = true, TaskId = taskId };
+
+    [Fact]
+    public void TaskMovedOn_ЗадачаВРаботеИСмотритСюда_False()
+    {
+        var host = HostWithTasks(new TaskItem { Id = "t1", Status = TaskItemStatus.InProgress, LinkedSessionId = "exec-1" });
+        host.TaskMovedOn(ExecutorChat("t1")).Should().BeFalse();
+    }
+
+    [Fact]
+    public void TaskMovedOn_ЗадачуПерезапустилиДругимЧатом_True()
+    {
+        var host = HostWithTasks(new TaskItem { Id = "t1", Status = TaskItemStatus.InProgress, LinkedSessionId = "exec-2" });
+        host.TaskMovedOn(ExecutorChat("t1")).Should().BeTrue();
+    }
+
+    [Fact]
+    public void TaskMovedOn_ЗадачаЗакрытаИлиУдалена_True()
+    {
+        var host = HostWithTasks(new TaskItem { Id = "t1", Status = TaskItemStatus.Done, LinkedSessionId = "exec-1" });
+        host.TaskMovedOn(ExecutorChat("t1")).Should().BeTrue();
+        host.TaskMovedOn(ExecutorChat("нет-такой")).Should().BeTrue();
+    }
+
+    [Fact]
+    public void TaskMovedOn_ОбычныйЧат_False()
+    {
+        HostWithTasks().TaskMovedOn(new Session { Id = "c1" }).Should().BeFalse();
+    }
 }

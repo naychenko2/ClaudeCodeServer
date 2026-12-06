@@ -9,7 +9,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ProviderPaymentSection, type PaymentSectionSpec } from '../ProviderPaymentSection';
-import { providerPlanForCard, walletRoleText } from '../plans';
+import { forecastSummary, planForCard, planVerdict, walletRoleText } from '../plans';
 import type { PlanForecastDto } from '../../spend/types';
 
 const TODAY = new Date(2026, 11, 3);
@@ -181,20 +181,44 @@ describe('Сумма оплаты — всегда деньги (дефект d0
   });
 });
 
-describe('providerPlanForCard — план провайдера на все его аккаунты (c3)', () => {
+describe('planForCard — план аккаунта виден только в своей карточке (c3)', () => {
   const plans = [
     basePlan({ key: 'opencode-go', displayName: 'opencode-go' }),
+    basePlan({ key: 'opencode-go#2', displayName: 'opencode-go · 2' }),
     basePlan({ key: 'other', displayName: 'other' }),
   ];
 
-  it('план opencode-go виден на карточках opencode-go#1 и opencode-go#2', () => {
-    expect(providerPlanForCard(plans, 'opencode-go#1')?.key).toBe('opencode-go');
-    expect(providerPlanForCard(plans, 'opencode-go#2')?.key).toBe('opencode-go');
+  it('план opencode-go виден ТОЛЬКО в карточке opencode-go, в opencode-go#2 — нет', () => {
+    expect(planForCard(plans, 'opencode-go')?.key).toBe('opencode-go');
+    expect(planForCard(plans, 'opencode-go#1')).toBeUndefined();
+    expect(planForCard(plans, 'opencode-go#2')?.key).toBe('opencode-go#2');
+    expect(planForCard(plans, 'opencode-go#2')?.key).not.toBe('opencode-go');
   });
 
   it('план другого провайдера в карточку opencode-go#2 не попадает', () => {
-    expect(providerPlanForCard([basePlan({ key: 'other' })], 'opencode-go#2')).toBeUndefined();
-    expect(providerPlanForCard(plans, 'opencode-go#2')?.key).not.toBe('other');
+    expect(planForCard([basePlan({ key: 'other' })], 'opencode-go#2')).toBeUndefined();
+  });
+});
+
+describe('прогноз по расходу при нескольких аккаунтах (c4)', () => {
+  const usageNoForecast = (over: Partial<PlanForecastDto> = {}) => basePlan({
+    model: 'usage', unit: 'money', amount: null, period: null, nextPaymentDate: null,
+    limit: 100, verdict: 'remaining_unknown', ...over,
+  });
+
+  it('spendPerAccountUnavailable — свой текст и нейтральный тон, а не общий «прогноз недоступен»', () => {
+    const plan = usageNoForecast({ spendPerAccountUnavailable: true });
+    const expected = 'Прогноз по расходу недоступен: расход ведётся по провайдеру, а не по аккаунту.';
+    expect(planVerdict(plan, TODAY)).toEqual({ text: expected, tone: 'neutral' });
+    expect(forecastSummary(plan, TODAY).verdictText).toBe(expected);
+    const h = html(spec({ mode: 'usage', plan }));
+    expect(h).toContain(expected);
+    expect(h).not.toContain('Укажите баланс или лимит с датой начала.');
+  });
+
+  it('без spendPerAccountUnavailable остаётся прежний текст вердикта', () => {
+    const plan = usageNoForecast();
+    expect(planVerdict(plan, TODAY).text).toBe('Укажите баланс или лимит с датой начала.');
   });
 });
 

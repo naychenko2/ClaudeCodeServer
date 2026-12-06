@@ -82,7 +82,6 @@ public static class SpendTokenWeight
 
     // Вес по строковому ключу режима («full|effective»); неизвестный ключ — дефолт full.
     public static long Of(string? mode, long input, long output, long cacheRead, long cacheCreation) =>
-        SpendTokenModes.TryParse(mode, out var parsed)
-            ? Project(parsed, input, output, cacheRead, cacheCreation).Total
-            : Full(input, output, cacheRead, cacheCreation);
+        Project(SpendTokenModes.TryParse(mode, out var parsed) ? parsed : SpendTokenMode.Full,
+            input, output, cacheRead, cacheCreation).Total;
 }

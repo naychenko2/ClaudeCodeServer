@@ -419,45 +419,52 @@ public class AuthControllerTests : IClassFixture<TestWebApplicationFactory>
     {
         var clientA = _factory.CreateAuthenticatedClient();
         var clientB = _factory.CreateAuthenticatedClient();
-
-        for (var round = 0; round < 10; round++)
+        try
         {
-            // Читатель гонится с двумя писателями: атомарная замена файла в UserStore.Save
-            // (временный файл + Move) даёт ему только целый users.json; неатомарная запись
-            // обрезала бы файл на середине — разбор упал бы.
-            var reading = true;
-            var reader = Task.Run(() =>
+            for (var round = 0; round < 10; round++)
             {
-                var reads = 0;
-                while (reading)
+                // Читатель гонится с двумя писателями: атомарная замена файла в UserStore.Save
+                // (временный файл + Move) даёт ему только целый users.json; неатомарная запись
+                // обрезала бы файл на середине — разбор упал бы. Флаг остановки — CancellationToken:
+                // он потокобезопасен, и тест не может зависнуть на чтении устаревшего флага.
+                using var cts = new CancellationTokenSource();
+                var reader = Task.Run(() =>
                 {
-                    using var doc = JsonDocument.Parse(File.ReadAllText(UsersJsonPath));
-                    reads++;
-                }
-                return reads;
-            });
+                    var reads = 0;
+                    while (!cts.IsCancellationRequested)
+                    {
+                        using var doc = JsonDocument.Parse(File.ReadAllText(UsersJsonPath));
+                        reads++;
+                    }
+                    return reads;
+                });
 
-            var putA = clientA.PutAsJsonAsync("/api/auth/spend-token-mode", new { mode = "effective" });
-            var putB = clientB.PutAsJsonAsync("/api/auth/spend-token-mode", new { mode = "full" });
-            var responses = await Task.WhenAll(putA, putB);
-            reading = false;
-            (await reader).Should().BeGreaterThan(0, "читатель успел прочитать файл хотя бы раз");
-            responses.Should().OnlyContain(r => r.StatusCode == HttpStatusCode.OK);
+                var putA = clientA.PutAsJsonAsync("/api/auth/spend-token-mode", new { mode = "effective" });
+                var putB = clientB.PutAsJsonAsync("/api/auth/spend-token-mode", new { mode = "full" });
+                var responses = await Task.WhenAll(putA, putB);
+                cts.Cancel();
+                (await reader).Should().BeGreaterThan(0, "читатель успел прочитать файл хотя бы раз");
+                responses.Should().OnlyContain(r => r.StatusCode == HttpStatusCode.OK);
+            }
+
+            // Итог — одно из двух значений: два PUT сериализуются в UserStore, последний побеждает
+            var finalMode = (await MeBody(clientA)).GetProperty("spendTokenMode").GetString();
+            finalMode.Should().BeOneOf("full", "effective");
+
+            // Детерминированная проверка «запись не мимо UserStore»: одиночный PUT обязан быть
+            // виден и в /me, и в файле — контроллер, пишущий профиль мимо лока и Save стора,
+            // оставил бы файл устаревшим при актуальном /me
+            (await clientA.PutAsJsonAsync("/api/auth/spend-token-mode", new { mode = "effective" }))
+                .StatusCode.Should().Be(HttpStatusCode.OK);
+            (await MeBody(clientA)).GetProperty("spendTokenMode").GetString().Should().Be("effective");
+            StoredModeFromJson(UsersJsonPath, TestWebApplicationFactory.TestUsername).Should().Be("effective");
         }
-
-        // Итог — одно из двух значений: два PUT сериализуются в UserStore, последний побеждает
-        var finalMode = (await MeBody(clientA)).GetProperty("spendTokenMode").GetString();
-        finalMode.Should().BeOneOf("full", "effective");
-
-        // Детерминированная проверка «запись не мимо UserStore»: одиночный PUT обязан быть
-        // виден и в /me, и в файле — контроллер, пишущий профиль мимо лока и Save стора,
-        // оставил бы файл устаревшим при актуальном /me
-        (await clientA.PutAsJsonAsync("/api/auth/spend-token-mode", new { mode = "effective" }))
-            .StatusCode.Should().Be(HttpStatusCode.OK);
-        (await MeBody(clientA)).GetProperty("spendTokenMode").GetString().Should().Be("effective");
-        StoredModeFromJson(UsersJsonPath, TestWebApplicationFactory.TestUsername).Should().Be("effective");
-
-        await clientA.PutAsJsonAsync("/api/auth/spend-token-mode", new { mode = "full" });
+        finally
+        {
+            // Сброс — в finally: упавший посередине тест не оставит профиль в effective
+            // для следующих тестов общей фабрики.
+            await clientA.PutAsJsonAsync("/api/auth/spend-token-mode", new { mode = "full" });
+        }
     }
 
     private static async Task<JsonElement> MeBody(HttpClient client) =>

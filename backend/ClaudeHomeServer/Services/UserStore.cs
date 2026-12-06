@@ -1052,7 +1052,13 @@ public class UserStore : IForgejoAccountStore, IUserStore
             var user = _users.FirstOrDefault(u => u.Id == id);
             if (user is null) return false;
 
-            user.SpendTokenMode = mode == SpendTokenModes.Full ? null : mode;
+            // В сторе — только канонический ключ режима: «full|effective», где full хранится
+            // как null. Другой регистр или неизвестное значение не сохраняем (null = полный):
+            // стор не держит строк, которых расчёт веса не понимает.
+            user.SpendTokenMode = SpendTokenModes.TryParse(mode, out var parsed)
+                && parsed == SpendTokenMode.Effective
+                    ? SpendTokenModes.Effective
+                    : null;
             Save();
             return true;
         }

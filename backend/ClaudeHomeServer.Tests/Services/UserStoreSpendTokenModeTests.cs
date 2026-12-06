@@ -88,6 +88,30 @@ public class UserStoreSpendTokenModeTests : IDisposable
     }
 
     [Fact]
+    public void НеКаноническийРежим_НеСохраняетсяКакЕсть()
+    {
+        var store = NewStore();
+        var id = store.Add("user-mode-canon-" + Guid.NewGuid().ToString("N"), "password-1", "user").Id;
+
+        // Другой регистр и неизвестное значение — не режимы: в сторе остаётся null (полный),
+        // строка «Effective» как есть не сохраняется.
+        store.SetSpendTokenMode(id, "Effective").Should().BeTrue();
+        store.GetById(id)!.SpendTokenMode.Should().BeNull();
+        store.SetSpendTokenMode(id, "bogus").Should().BeTrue();
+        store.GetById(id)!.SpendTokenMode.Should().BeNull();
+
+        using var doc = JsonDocument.Parse(File.ReadAllText(UsersPath));
+        var stored = doc.RootElement.GetProperty("users").EnumerateArray()
+            .Single(u => u.GetProperty("Id").GetString() == id)
+            .TryGetProperty("SpendTokenMode", out var value) ? value.GetString() : null;
+        stored.Should().BeNull("в файле нет неканонического значения");
+
+        // Канонический ключ пишется как есть и читается обратно.
+        store.SetSpendTokenMode(id, SpendTokenModes.Effective).Should().BeTrue();
+        store.GetById(id)!.SpendTokenMode.Should().Be(SpendTokenModes.Effective);
+    }
+
+    [Fact]
     public void ПользователяНет_FalseИФайлЦел()
     {
         var store = NewStore();
@@ -112,16 +136,19 @@ public class UserStoreSpendTokenModeTests : IDisposable
             // Читатель гонится с двумя писателями: атомарная замена (временный файл + Move)
             // даёт ему только целый файл; неатомарная запись обрезала бы users.json
             // на середине — разбор упал бы.
-            var reading = true;
+            // Флаг остановки — CancellationToken: потокобезопасен, тест не может зависнуть
+            // на чтении устаревшего флага.
+            using var cts = new CancellationTokenSource();
             var reader = Task.Run(() =>
             {
                 var reads = 0;
-                while (reading)
+                while (!cts.IsCancellationRequested)
                 {
                     using var doc = JsonDocument.Parse(File.ReadAllText(UsersPath));
                     var ids = UserIds(doc);
-                    // 3 = дефолтный admin (стор создаёт его при первом старте без файла) + двое гонщиков
-                    if (ids.Count != 3 || !ids.Contains(id1) || !ids.Contains(id2))
+                    // Точное число пользователей не зашиваем (дефолтный admin — деталь стора):
+                    // проверяем, что файл парсится и оба гонщика живы.
+                    if (!ids.Contains(id1) || !ids.Contains(id2))
                         throw new InvalidOperationException(
                             $"users.json потерял пользователя: [{string.Join(", ", ids)}]");
                     reads++;
@@ -132,7 +159,7 @@ public class UserStoreSpendTokenModeTests : IDisposable
             var write1 = Task.Run(() => store.SetSpendTokenMode(id1, "effective"));
             var write2 = Task.Run(() => store.SetSpendTokenMode(id2, "effective"));
             var results = await Task.WhenAll(write1, write2);
-            reading = false;
+            cts.Cancel();
             (await reader).Should().BeGreaterThan(0, "читатель успел прочитать файл хотя бы раз");
 
             results.Should().OnlyContain(r => r, "оба вызова нашли своих пользователей");

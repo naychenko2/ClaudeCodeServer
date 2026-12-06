@@ -98,6 +98,10 @@ public class FallbackLocalDownTests
             ["LlmProviders:glm:ApiKey"] = "zai-key",
             ["LlmProviders:glm:AnthropicBaseUrl"] = "https://api.z.ai/api/anthropic",
             ["LlmProviders:glm:Models:0:Id"] = "glm-5.2",
+            // deepseek — второй облачный шаг для теста пропуска мёртвой локали посреди цепочки (c2)
+            ["LlmProviders:deepseek:ApiKey"] = "sk-ds",
+            ["LlmProviders:deepseek:AnthropicBaseUrl"] = "https://ds.example.com",
+            ["LlmProviders:deepseek:Models:0:Id"] = "deepseek-chat",
         };
         return new LlmProviderRegistry(new ConfigurationBuilder().AddInMemoryCollection(dict).Build());
     }
@@ -139,6 +143,10 @@ public class FallbackLocalDownTests
         }
         throw new TimeoutException($"не дождались: {what}");
     }
+
+    // API-ошибка CLI: subtype=success + is_error=true с кодом в api_error_status
+    private static ResultMessage ApiError(string status) =>
+        new("success", 100, 1, null, null, ApiErrorStatus: status);
 
     [Fact]
     public async Task ЛокальныйМёртв_СразуFailБезЗапускаПроцесса()
@@ -213,6 +221,59 @@ public class FallbackLocalDownTests
         await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
 
         inner.Attempts.Should().HaveCount(1);
+        Downstream().OfType<ResultMessage>().Single().Subtype.Should().Be("success");
+    }
+
+    // Дефект b11741fb: у локального провайдера кулдауна после local_down нет намеренно, поэтому
+    // StepUnavailable мёртвую локаль не видит — и шаг цепочки на неё уходил: 502 «Upstream
+    // недоступен: Connection refused» с карточкой «Модель перегружена» и «Ни одна из доступных
+    // моделей не ответила». Цепочка [облачная, локальная], облачная отдаёт 429: проба локали
+    // Down → шаг пропускается БЕЗ попытки, живых шагов нет — ход завершается честной ошибкой
+    // (attempts=1, подмены на локальную нет).
+    [Fact]
+    public async Task ШагНаМёртвуюЛокаль_Пропускается_ХодЗавершаетсяЧестнойОшибкой()
+    {
+        var pool = BuildPool("acc-a");
+        var probe = new FakeLocalProbe(LocalProbeOutcome.Down);
+        var chain = new[] { "glm-5.2", "qwen38-27b" };
+        var (sut, inner) = BuildSut(pool, probe,
+            provider: "glm", model: "glm-5.2", chain: chain);
+        inner.Scripts.Enqueue(() => inner.Emit(ApiError("429")));  // glm — RateLimit, фолбэк к шагу цепочки
+
+        await sut.SendMessageAsync("сделай что-нибудь");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+
+        inner.Attempts.Should().ContainSingle("мёртвый шаг цепочки не получает попытку (c1)");
+        inner.Attempts[0].Provider.Should().Be("glm", "попытка одна — на облачном старте");
+        probe.Calls.Should().Be(1, "проба локального шага — единственный вызов (pre-flight облачной не зовётся)");
+        // Подмен на локаль нет: маркер provider_switched остался бы в ленте
+        Downstream().OfType<ProviderSwitchedMessage>().Should().BeEmpty();
+        // Честная ошибка хода (P29), а не «успех» с ошибкой внутри
+        Downstream().OfType<ResultMessage>().Single().Subtype.Should().Be("error");
+    }
+
+    // Та же проба на шаге цепочки: локальный шаг пропущен, ход уходит на следующий облачный
+    // шаг и завершается успехом. Кулдаун на local_down по-прежнему не ставится: если живой
+    // шаг найден — ход состоялся.
+    [Fact]
+    public async Task ШагНаМёртвуюЛокаль_Пропущен_ХодИдётНаСледующийОблачный()
+    {
+        var pool = BuildPool("acc-a");
+        var probe = new FakeLocalProbe(LocalProbeOutcome.Down);
+        var chain = new[] { "glm-5.2", "qwen38-27b", "deepseek-chat" };
+        var (sut, inner) = BuildSut(pool, probe,
+            provider: "glm", model: "glm-5.2", chain: chain);
+        inner.Scripts.Enqueue(() => inner.Emit(ApiError("429")));      // glm — RateLimit
+        inner.Scripts.Enqueue(() => inner.Emit(new ResultMessage("success", 10, 1, null, null)));  // deepseek — успех
+
+        await sut.SendMessageAsync("сделай что-нибудь");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+
+        inner.Attempts.Should().HaveCount(2, "локальный шаг пропущен без попытки, ход идёт на deepseek (c2)");
+        inner.Attempts[1].Provider.Should().Be("deepseek");
+        // Подмена на deepseek помечена в ленте, на локаль — не доходит
+        Downstream().OfType<ProviderSwitchedMessage>().Should().ContainSingle()
+            .Which.Provider.Should().Be("deepseek");
         Downstream().OfType<ResultMessage>().Single().Subtype.Should().Be("success");
     }
 }

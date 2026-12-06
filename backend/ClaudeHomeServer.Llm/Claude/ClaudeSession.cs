@@ -7670,11 +7670,15 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
                     && root.TryGetProperty("result", out var resText) && resText.ValueKind == JsonValueKind.String
                     && !string.IsNullOrWhiteSpace(resText.GetString()))
                 {
-                    // Распознанную перегрузку («API Error: 529 Overloaded…») человек читает
-                    // по-русски, сырой ответ CLI уходит под «Подробности»; нераспознанный текст
-                    // показываем как есть — выдуманная формулировка ослепила бы диагностику
+                    // Распознанную перегрузку («API Error: 502 Upstream недоступен: Connection
+                    // refused» шлюза на мёртвой локали) человек читает по-русски и честно:
+                    // провайдер попытки IsLocal — TurnFailureText.ForCliError отдаёт
+                    // LocalModelDown («Локальная модель не запущена»), а не «Модель перегружена»
+                    // (дефект b11741fb). Нераспознанный текст показываем как есть — выдуманная
+                    // формулировка ослепила бы диагностику.
                     var rawError = resText.GetString()!;
-                    var humanError = TurnFailureText.ForCliError(rawError);
+                    var providerIsLocal = _providers?.ResolveByModel(EffectiveModel) is { IsLocal: true };
+                    var humanError = TurnFailureText.ForCliError(rawError, providerIsLocal);
                     await _onMessage(new ErrorMessage(humanError ?? rawError, ExpectResultFollows: true,
                         Details: humanError is null ? null : rawError));
                 }

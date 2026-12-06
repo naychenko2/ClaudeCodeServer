@@ -59,6 +59,18 @@ public class ProviderBalanceOpenCodeTests
     }
 
     [Fact]
+    public void OknaOpenCode_NesutDlinuKontrakta()
+    {
+        // SpanMinutes фиксированы контрактом Go Plus: 5 часов / неделя / 30 суток —
+        // по длине прогноз дорисовывается поверх кэша
+        var b = Parse(RealPayload);
+
+        b!.Windows![0].SpanMinutes.Should().Be(5 * 60.0);
+        b.Windows[1].SpanMinutes.Should().Be(7 * 24 * 60.0);
+        b.Windows[2].SpanMinutes.Should().Be(30.0 * 24 * 60);
+    }
+
+    [Fact]
     public void ПорядокОкон_НеЗависитОтПорядкаВОтвете()
     {
         // Ответ пришёл в обратном порядке — выдача всё равно rolling → weekly → monthly,

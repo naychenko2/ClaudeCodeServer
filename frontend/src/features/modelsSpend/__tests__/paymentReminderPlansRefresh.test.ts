@@ -83,7 +83,7 @@ const planOf = (): PlanForecastDto => ({
   kind: 'provider', key: 'deepseek', displayName: 'DeepSeek', hasPlan: true,
   unit: 'money', currency: 'USD', amount: 100, period: 'month',
   nextPaymentDate: '2026-12-15', limit: 100, autoRenew: true,
-  remaining: 40, remainingAsOf: '2026-11-20', rateDays: 7, avgDays: 7,
+  remaining: 40, remainingAsOf: '2026-11-20', rateDays: 7,
 });
 const sliceOf = (): PlansResponse => ({ analyticsAvailable: true, plans: [planOf()], candidates: [] });
 

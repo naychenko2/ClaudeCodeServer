@@ -3,7 +3,7 @@
 // ЧИСТЫЙ модуль — никаких порогов: сигнал приходит с сервера (поле signal в PlanStatus,
 // шаг Б1), фронт его только выбирает и красит. Пороги 90/80/7дн/3дн/5дн живут в
 // backend/ClaudeHomeServer.Llm/Plans/PlanSignal.cs — второй копии здесь нет.
-import type { PlanForecastDto } from '../spend/types';
+import type { PlanForecastDto, WindowPaceInfo } from '../spend/types';
 import type { QuotaWindowView } from './QuotaWindow';
 import type { PaymentSectionSpec } from './ProviderPaymentSection';
 import { formatAmount, formatDate } from './plans';
@@ -23,6 +23,14 @@ export interface CompactBar {
   periodElapsedPct?: number | null;
   // aria-label полоски: у лимита с периодом — «Лимит, прошло N% периода»
   ariaLabel?: string;
+  // Сброс окна — только у оконных полосок (у лимита плана сброса нет). resetsAt приходит
+  // с сервера; exhausted — признак исчерпанности из разбора серверного значения, НЕ
+  // вычисляется по pct здесь
+  resetsAt?: string | null;
+  exhausted?: boolean;
+  // Прогноз окна (П4) — ПЕРЕНОС из окна квоты, не пересчёт: вся арифметика проекции
+  // живёт на сервере (WindowPace.Compute), полоска только печатает текст
+  forecast?: WindowPaceInfo | null;
 }
 
 // Число строки свёрнутого вида — то, что не попало в полоски. key нужен сигналу,
@@ -142,6 +150,9 @@ function windowBars(windows: QuotaWindowView[]): CompactBar[] {
       pct: w.usedPct as number,
       valueText: w.valueText,
       ariaLabel: `${w.label}: ${w.valueText}`,
+      resetsAt: w.resetsAt,
+      exhausted: w.exhausted,
+      forecast: w.forecast ?? null,
     }));
 }
 

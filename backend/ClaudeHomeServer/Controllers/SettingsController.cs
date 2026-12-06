@@ -13,9 +13,9 @@ public class SettingsController(AppSettingsService appSettings) : ControllerBase
     [HttpGet]
     public IActionResult Get() => Ok(appSettings.Get());
 
-    // Настройки серверные и общие для всех (ClaudeBilling влияет на учёт стоимости у каждого),
-    // поэтому запись — только админам. Чтение оставляем всем: UI показывает режим биллинга
-    // в чате, и без GET он бы не отрисовался.
+    // Настройки серверные и общие для всех, поэтому запись — только админам. ClaudeBilling
+    // из запроса не принимается: сервер всегда сохраняет "subscription" (переключатель снят,
+    // поле осталось в контракте). Чтение оставляем всем.
     [HttpPut]
     [Authorize(Roles = "admin")]
     public IActionResult Update([FromBody] AppSettings settings) => Ok(appSettings.Save(settings));

@@ -122,21 +122,10 @@ export function ForecastBlock({ row, today }: { row: PlanForecastDto; today: Dat
           {v.note && <NoteLine text={v.note} />}
         </div>
       );
-    case 'quota':
-      return (
-        <div>
-          {/* Средняя утилизация оплаченного периода — отдельный показатель, не прогноз
-              окна; шкалы «до платежа» для квоты не рисовать */}
-          <span style={{ fontFamily: FONT.mono, fontSize: FS.lg, color: C.textHeading }}>{s.pctText}</span>
-          {s.avgText && <span style={{ marginLeft: SP.sm, fontSize: FS.sm, color: C.textSecondary }}>{s.avgText}</span>}
-          <BasisLine row={row} today={today} />
-          {v.note && <NoteLine text={v.note} />}
-        </div>
-      );
     default:
       return (
         <div>
-          <VerdictLine tone={v.tone} text={v.text} basis={v.basis} />
+          <VerdictLine tone={v.tone} text={v.text} />
           <BasisLine row={row} today={today} />
           {v.note && <NoteLine text={v.note} />}
         </div>

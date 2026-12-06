@@ -18,13 +18,6 @@ public static class PlanVerdicts
     public const string RemainingUnknown = "remaining_unknown";       // остаток неизвестен
     public const string AnalyticsOff = "analytics_off";               // аналитика выключена
     public const string CurrencyMismatch = "currency_mismatch";       // валюты баланса и плана разошлись
-    // Классы для unit=quota (средняя пиковая утилизация недельного окна — отдельный
-    // показатель, не прогноз окна): «Ожидаемая утилизация» / «Квота почти выбрана» /
-    // «Часть квоты не используется» / «Мало снимков».
-    public const string QuotaExpected = "quota_expected";
-    public const string QuotaHigh = "quota_high";
-    public const string QuotaLow = "quota_low";
-    public const string QuotaInsufficient = "quota_insufficient";
 }
 
 // Арифметика цикла плана: [Start, End), календарная (AddMonths/AddYears/AddDays),
@@ -291,26 +284,5 @@ public static class PlanForecast
             return (m, "manual");
         if (plan.UsageLimit is double l && coveredSpend is double s) return (l - s, "computed");
         return (null, "");
-    }
-
-    // Средняя пиковая утилизация — отдельный показатель для unit=quota (квоты считаются по
-    // снимкам, а не по Spend).
-    public const int MinQuotaSnapshotDays = 5;
-    public const double QuotaLowShare = 0.50;
-    public const double QuotaHighShare = 0.85;
-
-    // peaks — пиковые утилизации недельных окон; observedDays — за сколько календарных
-    // дней эти окна наблюдались («квоту видим только за N дней»). Пороги макета: >85% —
-    // «квота почти выбрана», <50% — «похоже, период используется не полностью», между —
-    // «в пределах ожидаемого». <5 дней наблюдения — «мало данных».
-    public static (string Verdict, double? AvgPct) PredictQuotaAverage(
-        IReadOnlyList<double> peaks, int observedDays)
-    {
-        if (observedDays < MinQuotaSnapshotDays || peaks.Count == 0)
-            return (PlanVerdicts.QuotaInsufficient, null);
-        var avg = peaks.Average();
-        if (avg > QuotaHighShare) return (PlanVerdicts.QuotaHigh, avg * 100.0);
-        if (avg < QuotaLowShare) return (PlanVerdicts.QuotaLow, avg * 100.0);
-        return (PlanVerdicts.QuotaExpected, avg * 100.0);
     }
 }

@@ -116,7 +116,6 @@ const base = {
   hasMessages: false,
   online: true,
   cost, falCost, glifCost,
-  billing: 'api' as const,
   rateWindows: [],
   ctxEstimate: { window: 200000, fresh: false, level: 'normal' as const },
   isWaiting: false,

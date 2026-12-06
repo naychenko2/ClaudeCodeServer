@@ -56,7 +56,7 @@ const plan: PlanForecastDto = {
   kind: 'provider', key: 'glm', displayName: 'GLM', hasPlan: true,
   unit: 'money', currency: 'USD', amount: 100, period: 'month',
   nextPaymentDate: '2026-12-15', limit: 500, autoRenew: true,
-  remaining: 40, remainingAsOf: '2026-12-01', rateDays: 7, avgDays: 7,
+  remaining: 40, remainingAsOf: '2026-12-01', rateDays: 7,
   updatedAt: '2026-12-01T00:00:00Z',
   model: 'subscription', modelVersion: '2026-11-20T00:00:00Z',
 };

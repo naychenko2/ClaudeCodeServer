@@ -130,7 +130,6 @@ const base = {
   cost: { cost: 0, input: 0, output: 0, cacheRead: 0, cacheCreate: 0, turns: 0, results: 0 },
   falCost: { total: 0, count: 0, byModel: new Map() },
   glifCost: { count: 0, credits: 0, hasCredits: false, byType: new Map() },
-  billing: 'api' as const,
   rateWindows: [],
   ctxEstimate: { window: 200000, fresh: false, level: 'normal' as const },
   isWaiting: false,

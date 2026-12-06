@@ -6,7 +6,7 @@
 // Один источник события: QuotasTab.applyPlans — через него проходит каждая успешная
 // мутация раздела (диалог лишь передаёт пришедший срез наверх). Один слушатель:
 // usePaymentReminder. Канал — штатный межкомпонентный window-событийный шов проекта
-// (прецедент: cc-claude-billing-changed в QuotasTab).
+// (прецедент: cc-open-feature).
 export const PLANS_MUTATED_EVENT = 'cc-spend-plans-mutated';
 
 export function notifyPlansMutated(): void {

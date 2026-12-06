@@ -1,5 +1,6 @@
 using System.Text.Json;
 using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.Llm.Plans;
 
 namespace ClaudeHomeServer.Services.Llm;
 
@@ -50,7 +51,13 @@ public sealed record ProviderBalance(bool Available, string Currency, string Tot
 // "alive" — живых платформ из всех "6/6" (FreeLLM): чем больше, тем лучше — это здоровье
 // пула, а не расход; N=M — норма, окно никогда не «исчерпано». Фронт по Unit
 // выбирает, как рисовать значение, и не пишет "токенов" там, где их нет.
-public sealed record ProviderQuotaWindow(string Label, string Value, DateTime? ResetsAt, string Unit);
+//
+// SpanMinutes — длина окна в минутах (null — длина неизвестна: GLM TIME_LIMIT, Kimi count,
+// FreeLLM alive; у денежных провайдеров окон нет вовсе). Forecast — прогноз окна
+// (WindowPace.Compute — единственное место расчёта): ДОРИСОВЫВАЕТСЯ поверх кэша на выходе
+// GetAsync, в кэше его нет (прогноз зависит от now). Нет длины или сброса — Forecast null.
+public sealed record ProviderQuotaWindow(string Label, string Value, DateTime? ResetsAt, string Unit,
+    WindowPaceInfo? Forecast = null, double? SpanMinutes = null);
 
 // Денежный лимит ключа провайдера (OpenRouter /key): сколько ещё осталось из общего лимита.
 // Отдельная от ProviderQuotaWindow модель: это не процент и не счётчик вызовов, а пара сумм в валюте.
@@ -143,16 +150,16 @@ public class ProviderBalanceService(IHttpClientFactory httpFactory, LlmProviderR
 
         // Ключ кэша — в нижнем регистре: тот же экземпляр (и его UsageLock) достаёт GetSnapshots
         var cache = _caches.GetOrAdd(p.Key.ToLowerInvariant(), _ => new ProviderCache());
-        if (cache.Cached is not null && DateTime.UtcNow - cache.CachedAt < CacheTtl) return cache.Cached;
+        if (cache.Cached is not null && DateTime.UtcNow - cache.CachedAt < CacheTtl) return CachedView(cache);
 
         await cache.Lock.WaitAsync(ct);
         try
         {
-            if (cache.Cached is not null && DateTime.UtcNow - cache.CachedAt < CacheTtl) return cache.Cached;
+            if (cache.Cached is not null && DateTime.UtcNow - cache.CachedAt < CacheTtl) return CachedView(cache);
             // Негативный кэш: провайдер только что не ответил — не стучимся в него на каждый
             // заход экрана и домашнего виджета, отдаём то, что есть (возможно, ничего)
             if (cache.FailedAt is { } failedAt && DateTime.UtcNow - failedAt < FailureBackoff)
-                return cache.Cached;
+                return CachedView(cache);
 
             var balance = p.Balance switch
             {
@@ -173,16 +180,53 @@ public class ProviderBalanceService(IHttpClientFactory httpFactory, LlmProviderR
             if (balance is null)
             {
                 cache.FailedAt = DateTime.UtcNow;
-                return cache.Cached;
+                return CachedView(cache);
             }
 
             cache.FailedAt = null;
+            // В кэш — баланс БЕЗ прогноза: прогноз зависит от now и дорисовывается на выходе
             cache.Cached = balance with { AsOf = DateTime.UtcNow };
             cache.CachedAt = DateTime.UtcNow;
             RecordSnapshot(p.Key, cache, balance);
-            return cache.Cached;
+            return CachedView(cache);
         }
         finally { cache.Lock.Release(); }
+    }
+
+    // Шов тестов: «сейчас» для наложения прогноза. Свежесть кэша остаётся UtcNow — шов
+    // сдвигает только прогноз, не время жизни кэша.
+    internal Func<DateTime> ForecastClock { get; set; } = static () => DateTime.UtcNow;
+
+    // Кэш для вызывающего: окна с длиной (SpanMinutes) лежат в кэше как есть, прогноз
+    // дорисовывается свежим now (два вызова с одним кэшем и разным now дают разный Forecast).
+    private ProviderBalance? CachedView(ProviderCache cache) => ApplyForecast(cache.Cached, ForecastClock());
+
+    // Прогноз поверх кэша (internal — под тестами): percent-окнам с длиной и сбросом
+    // дорисовывается Forecast от WindowPace.Compute (единственное место расчёта).
+    // Нет длины / нет сброса / не-percent-юнит / неразобранное значение → Forecast = null,
+    // без исключения наружу.
+    internal static ProviderBalance? ApplyForecast(ProviderBalance? balance, DateTime now)
+    {
+        if (balance?.Windows is not { Count: > 0 } windows) return balance;
+        var updated = new List<ProviderQuotaWindow>(windows.Count);
+        foreach (var w in windows) {
+            WindowPaceInfo? forecast = null;
+            // Ограничение длины: TimeSpan.FromMinutes кидает OverflowException при SpanMinutes
+            // больше TimeSpan.MaxValue.TotalMinutes (~1.5e10 мин) — провайдер (или прокси перед
+            // ним) может прислать мусор (GLM unit=3 × number > 2.6e8). Окно с абсурдной длиной
+            // прогноза не получает, исключение наружу не выходит (ApplyForecast вне try/catch —
+            // иначе 500 на /api/providers/{key}/balance)
+            if (w.Unit == "percent" && w.SpanMinutes is > 0
+                && w.SpanMinutes <= TimeSpan.MaxValue.TotalMinutes
+                && w.ResetsAt is { } reset
+                && double.TryParse(w.Value, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var remaining))
+                // Value — остаток: израсходовано = 100 − остаток
+                forecast = WindowPace.Compute(100.0 - remaining, reset,
+                    TimeSpan.FromMinutes(w.SpanMinutes.Value), now);
+            updated.Add(w with { Forecast = forecast });
+        }
+        return balance with { Windows = updated };
     }
 
     // Формат DeepSeek: { is_available, balance_infos: [{ currency, total_balance }] }
@@ -467,7 +511,7 @@ public class ProviderBalanceService(IHttpClientFactory httpFactory, LlmProviderR
                 var value = Math.Clamp(100 - pct, 0, 100)
                     .ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
                 tokenWindows.Add((new ProviderQuotaWindow(WindowLabel(minutes), value,
-                    ReadUnixTime(item, "nextResetTime"), "percent"), minutes, hourly));
+                    ReadUnixTime(item, "nextResetTime"), "percent", SpanMinutes: minutes), minutes, hourly));
             }
             else if (string.Equals(type, "TIME_LIMIT", StringComparison.OrdinalIgnoreCase))
             {
@@ -645,8 +689,9 @@ public class ProviderBalanceService(IHttpClientFactory httpFactory, LlmProviderR
 
         var remaining = Math.Clamp((1 - pct) * 100, 0, 100)
             .ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+        // Длительность окна в ответе не приходит — окно недельное по контракту Token Plan
         var window = new ProviderQuotaWindow("Неделя", remaining,
-            ReadUnixTime(usage, "per1WeekResetTime"), "percent");
+            ReadUnixTime(usage, "per1WeekResetTime"), "percent", SpanMinutes: WeekMinutes);
         // Окно расходное (Token Plan): точки в историю графика пишем — TrackHistory=true
         return new ProviderBalance(true, "%", remaining, ResetsAt: window.ResetsAt,
             Windows: [window], TrackHistory: true);
@@ -812,10 +857,10 @@ public class ProviderBalanceService(IHttpClientFactory httpFactory, LlmProviderR
         var windows = new List<ProviderQuotaWindow>();
         if (!double.IsNaN(fiveHourPct))
             windows.Add(new ProviderQuotaWindow(WindowLabel(intervalMinutes), fmt(fiveHourPct),
-                ReadUnixTime(general, "end_time"), "percent"));
+                ReadUnixTime(general, "end_time"), "percent", SpanMinutes: intervalMinutes));
         if (!double.IsNaN(weeklyPct))
             windows.Add(new ProviderQuotaWindow(WindowLabel(weeklyMinutes), fmt(weeklyPct),
-                ReadUnixTime(general, "weekly_end_time"), "percent"));
+                ReadUnixTime(general, "weekly_end_time"), "percent", SpanMinutes: weeklyMinutes));
         if (windows.Count == 0) return null;
 
         var primary = windows[0];
@@ -930,7 +975,7 @@ public class ProviderBalanceService(IHttpClientFactory httpFactory, LlmProviderR
         var seconds = ReadNumber(window, "limit_window_seconds");
         var minutes = double.IsNaN(seconds) || seconds <= 0 ? (double?)null : seconds / 60;
         return (new ProviderQuotaWindow(WindowLabel(minutes), remaining,
-            ReadUnixTime(window, "reset_at"), "percent"), minutes);
+            ReadUnixTime(window, "reset_at"), "percent", SpanMinutes: minutes), minutes);
     }
 
     // Формат OpenCode Go (подписка Go Plus): GET {BalanceUrl} →
@@ -974,17 +1019,19 @@ public class ProviderBalanceService(IHttpClientFactory httpFactory, LlmProviderR
         if (!root.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
             return null;
 
-        // (имя окна в ответе, подпись) — порядок задаёт и порядок выдачи, и выбор основного окна
-        (string Key, string Label)[] map =
+        // (имя окна в ответе, подпись, длительность в минутах) — порядок задаёт и порядок выдачи,
+        // и выбор основного окна; длительности фиксированы контрактом Go Plus ($40/5ч, $100/нед,
+        // $200/мес) и уходят в SpanMinutes окна (прогноз по окну)
+        (string Key, string Label, double Span)[] map =
         [
-            ("rolling", "5 часов"),
-            ("weekly", "Неделя"),
-            ("monthly", "Месяц"),
+            ("rolling", "5 часов", 5 * 60.0),
+            ("weekly", "Неделя", WeekMinutes),
+            ("monthly", "Месяц", 30.0 * 24 * 60),
         ];
 
         var windows = new List<ProviderQuotaWindow>();
         string? primaryKey = null;
-        foreach (var (key, label) in map)
+        foreach (var (key, label, span) in map)
         {
             if (!usage.TryGetProperty(key, out var w) || w.ValueKind != JsonValueKind.Object) continue;
             // Статус окна: "ok" — рабочее; "rate-limited" (и родня: limited/exceeded) — лимит
@@ -1001,7 +1048,8 @@ public class ProviderBalanceService(IHttpClientFactory httpFactory, LlmProviderR
             // percent — израсходовано; показываем остаток, как у GLM/ChatGPT
             var remaining = Math.Clamp(100 - pct, 0, 100)
                 .ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
-            windows.Add(new ProviderQuotaWindow(label, remaining, ReadIsoTime(w, "resetsAt"), "percent"));
+            windows.Add(new ProviderQuotaWindow(label, remaining, ReadIsoTime(w, "resetsAt"), "percent",
+                SpanMinutes: span));
             primaryKey ??= key;
         }
 
@@ -1232,18 +1280,20 @@ public class ProviderBalanceService(IHttpClientFactory httpFactory, LlmProviderR
 
         var fmt = (double v) => v.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
         var windows = new List<ProviderQuotaWindow>
-            { new(WindowLabel(p.Minutes), fmt(p.RemainingPct), p.ResetsAt, "percent") };
+            { new(WindowLabel(p.Minutes), fmt(p.RemainingPct), p.ResetsAt, "percent", SpanMinutes: p.Minutes) };
         // Вторым окном отдаём неделю, только когда она не совпала с основным. Сравниваем
         // явно по значению и сбросу: равенство record struct тянет ещё и Minutes, из-за чего
         // совпавшее окно то задваивалось, то пропадало
         if (weekly is { } wk && (wk.RemainingPct != p.RemainingPct || wk.ResetsAt != p.ResetsAt))
-            windows.Add(new ProviderQuotaWindow(WindowLabel(wk.Minutes), fmt(wk.RemainingPct), wk.ResetsAt, "percent"));
+            windows.Add(new ProviderQuotaWindow(WindowLabel(wk.Minutes), fmt(wk.RemainingPct), wk.ResetsAt,
+                "percent", SpanMinutes: wk.Minutes));
         // Окна из usages, которых ещё нет: 5 часов уже есть основным, неделя — из корневого usage
         foreach (var (kind, label, win) in extra)
         {
             if (kind == "5h") continue;
             if (kind == "week" && weekly is not null) continue;
-            windows.Add(new ProviderQuotaWindow(label, fmt(win.RemainingPct), win.ResetsAt, "percent"));
+            windows.Add(new ProviderQuotaWindow(label, fmt(win.RemainingPct), win.ResetsAt,
+                "percent", SpanMinutes: win.Minutes));
         }
         // Параллельные сессии — отдельное count-окно последним (после квотных): «занято/лимит».
         // limit и занятость (details.length) приходят строками — через ReadNumber, как весь ответ Kimi

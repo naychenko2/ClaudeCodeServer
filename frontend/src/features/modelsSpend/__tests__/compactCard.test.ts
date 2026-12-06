@@ -20,9 +20,9 @@ import {
   pickCompactBars, pickCompactNumbers, signalGuiltyKey, signalText, signalTone,
 } from '../compactCard';
 import { ProviderCard, type ProviderCardData } from '../ProviderCard';
-import type { QuotaWindowView } from '../QuotaWindow';
+import { paceForecastText, type QuotaWindowView } from '../QuotaWindow';
 import type { PaymentSectionSpec } from '../ProviderPaymentSection';
-import type { PlanForecastDto } from '../../spend/types';
+import type { PlanForecastDto, WindowPaceInfo } from '../../spend/types';
 
 const TODAY = new Date(2026, 11, 4);
 const NBSP = String.fromCharCode(0xA0);
@@ -31,14 +31,14 @@ const clean = (s: string) => s.split(NBSP).join(' ');
 const win = (label: string, usedPct: number | null): QuotaWindowView => ({
   label, kind: 'percent', usedPct, usedCount: null, totalCount: null,
   valueText: usedPct === null ? 'в пределах нормы' : `${usedPct}%`,
-  resetsAt: null, exhausted: false,
+  resetsAt: null, exhausted: false, forecast: null,
 });
 
 const plan = (over: Partial<PlanForecastDto> = {}): PlanForecastDto => ({
   kind: 'provider', key: 'glm', displayName: 'GLM', hasPlan: true,
   unit: 'money', currency: 'USD', amount: 30, period: 'month',
   nextPaymentDate: '2026-12-18', autoRenew: true,
-  rateDays: 7, avgDays: 0, ...over,
+  rateDays: 7, ...over,
 });
 
 const payment = (over: Partial<PaymentSectionSpec> = {}): PaymentSectionSpec => ({
@@ -233,6 +233,101 @@ describe('строка чисел', () => {
     expect(pickCompactNumbers({ windows: [], payment: undefined, today: TODAY })).toEqual([]);
     expect(pickCompactNumbers({ windows: [], payment: payment({ modeKnown: false, mode: null, plan: null }), today: TODAY })).toEqual([]);
     expect(pickCompactNumbers({ windows: [], payment: payment({ plan: null }), today: TODAY })).toEqual([]);
+  });
+});
+
+describe('сброс исчерпанных окон в компакте (Ф1)', () => {
+  // +2 дня с запасом в минуту: fmtResetShort округляет вниз до минут, без запаса
+  // «2д» превратилось бы в «1д 23ч» на гонке со временем
+  const resetIn2Days = new Date(Date.now() + 2 * 86_400_000 + 60_000).toISOString();
+
+  it('исчерпанное окно со сроком — «↻ 2д» под значением; сроки доходят до полоски', () => {
+    const w: QuotaWindowView = { ...win('5 часов', 100), resetsAt: resetIn2Days, exhausted: true };
+    const bars = pickCompactBars({ windows: [w], payment: undefined });
+    expect(bars[0].resetsAt).toBe(resetIn2Days);
+    expect(bars[0].exhausted).toBe(true);
+    const h = html(cardData({ windows: [w] }));
+    expect(h).toContain('↻ 2д');
+    expect(h).toContain('Сброс ');
+  });
+
+  it('неисчерпанное окно со сроком — «↻» нет', () => {
+    const w: QuotaWindowView = { ...win('5 часов', 40), resetsAt: resetIn2Days, exhausted: false };
+    expect(html(cardData({ windows: [w] }))).not.toContain('↻');
+  });
+
+  it('исчерпанное окно без срока — «↻» нет', () => {
+    const w: QuotaWindowView = { ...win('5 часов', 100), resetsAt: null, exhausted: true };
+    expect(html(cardData({ windows: [w] }))).not.toContain('↻');
+  });
+
+  it('полоска лимита при 100% — «↻» нет (у лимита плана сброса нет)', () => {
+    const h = html(cardData({
+      windows: [],
+      payment: payment({ plan: plan({ limit: 60, remaining: 0 }) }),
+    }));
+    expect(h).toContain('100%');
+    expect(h).not.toContain('↻');
+  });
+});
+
+describe('строка прогноза окна (П4)', () => {
+  // Пересечение 14:20, сброс 17:00 — разрыв ровно 2 ч 40 мин; момент пересечения в
+  // fmtReset плавает от текущего времени, поэтому проверяем стабильные куски строки
+  const resetAt = '2026-12-06T17:00:00.000Z';
+  const pace = (over: Partial<WindowPaceInfo> = {}): WindowPaceInfo => ({
+    usedPct: 60, elapsedPct: 50, projectedPct: 135, pacePct: 100,
+    crossingAt: '2026-12-06T14:20:00.000Z', minutesToReset: 160, ...over,
+  });
+
+  it('проекция ≤ 100 % — «в пределах окна»', () => {
+    expect(paceForecastText(pace({ projectedPct: 64, crossingAt: null }), resetAt))
+      .toBe(`≈ 64${NBSP}% к сбросу — в пределах окна`);
+  });
+
+  it('проекция > 100 % с crossingAt — время, разрыв и темп; «темп» это projectedPct, не pacePct', () => {
+    const t = paceForecastText(pace(), resetAt);
+    expect(t).toContain('Кончится ≈');
+    expect(t).toContain(`за 2${NBSP}ч 40${NBSP}мин до сброса`);
+    expect(t).toContain(`темп ≈ 135${NBSP}% окна`);
+    // pacePct фикстуры — ровно 100: если форматтер возьмёт не то поле, получится
+    // «темп ≈ 100 % окна»
+    expect(t).not.toContain('темп ≈ 100');
+  });
+
+  it('forecast доходит до полоски окна — перенос, не пересчёт', () => {
+    const f = pace();
+    const w: QuotaWindowView = { ...win('5 часов', 60), forecast: f };
+    const bars = pickCompactBars({ windows: [w], payment: undefined });
+    expect(bars[0].forecast).toBe(f);
+  });
+
+  it('компакт: проекция > 100 % — строка прогноза у значения полоски', () => {
+    const w: QuotaWindowView = { ...win('5 часов', 60), resetsAt: resetAt, forecast: pace() };
+    const h = html(cardData({ windows: [w] }));
+    expect(h).toContain('до сброса · темп ≈ 135 % окна');
+  });
+
+  it('компакт: проекция ≤ 100 % — «в пределах окна» у полоски', () => {
+    const w: QuotaWindowView = { ...win('5 часов', 60), forecast: pace({ projectedPct: 64, crossingAt: null }) };
+    expect(html(cardData({ windows: [w] }))).toContain('к сбросу — в пределах окна');
+  });
+
+  it('прогноза нет — строки нет', () => {
+    const h = html(cardData({ windows: [win('5 часов', 60)] }));
+    expect(h).toContain('60%');
+    expect(h).not.toContain('к сбросу');
+    expect(h).not.toContain('темп ≈');
+  });
+
+  it('полоска лимита без прогноза — строки нет', () => {
+    const h = html(cardData({
+      windows: [],
+      payment: payment({ plan: plan({ limit: 60, remaining: 22 }) }),
+    }));
+    expect(h).toContain('Лимит');
+    expect(h).not.toContain('к сбросу');
+    expect(h).not.toContain('темп ≈');
   });
 });
 

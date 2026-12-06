@@ -251,6 +251,26 @@ public class ProviderBalanceKimiTests
     }
 
     [Fact]
+    public void OknaKimi_NesutDlinuOknaDlyaPrognoza()
+    {
+        // SpanMinutes: 5 часов из limits[] (duration=300 TIME_UNIT_MINUTE), неделя из корневого
+        // usage (контракт, 10080), месяц из usages (30 суток) — по длине прогноз дорисовывается
+        // поверх кэша (ProviderBalanceService.ApplyForecast)
+        const string json = """
+            {"usage":{"limit":"100","used":"6","remaining":"94","resetTime":"2026-08-02T10:46:54Z"},
+            "limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},
+              "detail":{"limit":"100","used":"31","remaining":"69"}}],
+            "usages":{"limit_month_total":{"used_ratio":0.5,"reset_time":"2026-12-24T00:00:00Z"}}}
+            """;
+        var b = Parse(json);
+
+        b!.Windows.Should().HaveCount(3);
+        b.Windows![0].SpanMinutes.Should().Be(300.0);          // 5 часов
+        b.Windows[1].SpanMinutes.Should().Be(7 * 24 * 60.0);   // неделя
+        b.Windows[2].SpanMinutes.Should().Be(30.0 * 24 * 60);  // месяц
+    }
+
+    [Fact]
     public void Usages_БезLimits_ПятьЧасовОсновным()
     {
         const string json = """

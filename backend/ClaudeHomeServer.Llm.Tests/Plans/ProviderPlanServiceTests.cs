@@ -466,7 +466,7 @@ public class ProviderPlanServiceTests : IDisposable
         status.EtaDate.Should().BeNull();
     }
 
-    // === Квота по снимкам: отдельный показатель + прогноз окна ===
+    // === Квота по снимкам: прогноз окна (WindowPace) и факт утилизации ===
 
     // Снимки с ПРОШЛЫМ timestamp: Record пишет текущее время (троттлинг/ retention — его),
     // поэтому прошлые снимки — прямо на диск в формате стора, как в UsageServiceTests.
@@ -480,19 +480,14 @@ public class ProviderPlanServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Квота_СнимкиОдногоОкна_СредняяОтдельноПрогнозОтдельно()
+    public async Task Квота_ПрогнозПоТекущемуОкну_ФактИПроекция_ВердиктБезЦиклаНет()
     {
         var now = DateTime.UtcNow;
         var reset = now.AddDays(3);
         var prevReset = now.AddDays(-2); // завершённое окно (снимки внутри удержания usage — 8 дней)
-        // Снимки прежнего окна — с зазором 25 ч (гарантированно разные UTC-дни при любом
-        // «сейчас»); текущего — с размахом 42 ч (гарантированно ≥2 разных дня). Окна
-        // покрывают ≥5 календарных дней — порог «мало снимков» пройден детерминированно.
         SeedUsageFile(
             ("sub-1", prevReset.AddHours(-100), 0.55, prevReset),
             ("sub-1", prevReset.AddHours(-75), 0.65, prevReset),
-            ("sub-1", prevReset.AddHours(-50), 0.75, prevReset),
-            ("sub-1", prevReset.AddHours(-25), 0.80, prevReset),
             ("sub-1", now.AddHours(-44), 0.10, reset),
             ("sub-1", now.AddHours(-30), 0.25, reset),
             ("sub-1", now.AddHours(-16), 0.45, reset),
@@ -502,124 +497,47 @@ public class ProviderPlanServiceTests : IDisposable
 
         var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
 
-        // Средняя — по ЗАВЕРШЁННЫМ окнам (пик 0.80), текущее окно в среднее не входит
-        status.Verdict.Should().Be(PlanVerdicts.QuotaExpected);
-        status.AvgPct.Should().BeApproximately(80.0, 1e-6);
-        // Дни наблюдения — покрытие окон с снимками, не число снимков
-        status.AvgDays.Should().BeGreaterThanOrEqualTo(5);
-        // Прогноз текущего окна — отдельный показатель: наклон 0.0143/ч, 100 % через 21 ч
-        // после последней точки (Now+19ч) — строго до сброса (Now+72ч)
-        status.WindowForecast.Should().NotBeNull();
-        status.WindowForecast!.CrossingAt.Should().NotBeNull();
-        status.WindowForecast.Points.Should().HaveCount(4);
+        // Факт — последний снимок ЖИВОГО окна (0.70); данные сброшенного окна — история.
+        status.WindowUsedPct.Should().BeApproximately(70.0, 1e-6);
+        // Начало окна = сброс − 7 дней = Now − 4 дня: прошло 4/7 окна. Допуск 1e-3:
+        // «сейчас» теста и UtcNow сервиса расходятся на миллисекунды выполнения.
+        status.WindowPace.Should().NotBeNull();
+        status.WindowPace!.ElapsedPct.Should().BeApproximately(4.0 / 7.0 * 100.0, 1e-3);
+        status.WindowPace.ProjectedPct.Should().BeApproximately(70.0 / (4.0 / 7.0), 1e-3);
+        status.WindowPace.CrossingAt.Should().NotBeNull("проекция > 100 — пересечение строго до сброса");
+        // Вердикт — только просрочка/непродление: план не просрочен (оплата через 12 дней).
+        status.Verdict.Should().Be(PlanVerdicts.NoForecast);
     }
 
     [Fact]
-    public async Task КвотаМалоСнимков_МалоДанных_НоПрогнозОкнаОтдельноЕсть()
+    public async Task Квота_ОкноТолькоНачалось_ФактЕстьПрогнозаНет()
     {
         var now = DateTime.UtcNow;
-        var reset = now.AddDays(3);
-        SeedUsageFile(
-            ("sub-1", now.AddHours(-18), 0.10, reset),
-            ("sub-1", now.AddHours(-12), 0.25, reset),
-            ("sub-1", now.AddHours(-6), 0.45, reset),
-            ("sub-1", now.AddHours(-2), 0.70, reset));
+        // Сброс = Now + 6.9 дня: начало окна = Now − 0.1 дня (2.4 ч назад) — прошло
+        // ~1.4 % окна < MinElapsedShare (0.10): темп не считается, факт есть.
+        SeedUsageFile(("sub-1", now.AddHours(-2), 0.70, now.AddDays(6.9)));
         var usage = new UsageService(Config());
         var svc = Service([Plan(ProviderPlanKinds.Subscription, "sub-1", ProviderPlanUnits.Quota)], usage: usage);
 
         var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
 
-        // Окно наблюдено <5 дней — вывод об оплаченном периоде не делается…
-        status.Verdict.Should().Be(PlanVerdicts.QuotaInsufficient);
-        status.AvgPct.Should().BeNull();
-        // …а прогноз текущего окна — отдельный показатель, он считается
-        status.WindowForecast.Should().NotBeNull();
+        status.WindowUsedPct.Should().BeApproximately(70.0, 1e-6);
+        status.WindowPace.Should().BeNull("окно только началось — темп не считается");
+        status.Verdict.Should().Be(PlanVerdicts.NoForecast);
     }
 
     [Fact]
-    public async Task КвотаСредняяТолькоПоОплаченномуЦиклу_СнимкиДоЕгоНачалаНеУчаствуют() {
-        var now = DateTime.UtcNow;
-        var today = DateOnly.FromDateTime(now);
-        var payDate = today.AddDays(2); // недельный цикл [today−5, today+2)
-        var oldReset = now.AddDays(-6); // окно сброшено ДО начала цикла (today−5)
-        var doneReset = now.AddDays(-1); // завершённое окно ВНУТРИ оплаченного цикла
-        var curReset = now.AddDays(1); // текущее окно
-        // Retention usage — 8 дней: все снимки в пределах читаемого.
-        SeedUsageFile(
-            // Прошлая жизнь до этого плана: пик 0.95 — если попадёт в среднее, вердикт съедет.
-            ("sub-1", oldReset.AddHours(-2), 0.95, oldReset),
-            ("sub-1", oldReset.AddHours(-50), 0.90, oldReset),
-            // Завершённое окно внутри оплаченного цикла: пик 0.80.
-            ("sub-1", doneReset.AddHours(-100), 0.55, doneReset),
-            ("sub-1", doneReset.AddHours(-75), 0.65, doneReset),
-            ("sub-1", doneReset.AddHours(-50), 0.75, doneReset),
-            ("sub-1", doneReset.AddHours(-25), 0.80, doneReset),
-            // Текущее окно: в среднее не входит, в прогноз — входит.
-            ("sub-1", now.AddHours(-18), 0.10, curReset),
-            ("sub-1", now.AddHours(-12), 0.30, curReset),
-            ("sub-1", now.AddHours(-6), 0.50, curReset),
-            ("sub-1", now.AddHours(-2), 0.70, curReset));
-        var usage = new UsageService(Config());
-        var svc = Service([Plan(ProviderPlanKinds.Subscription, "sub-1", ProviderPlanUnits.Quota,
-            nextPayment: payDate, period: ProviderPlanPeriods.Week)], usage: usage);
-
-        var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
-
-        // Среднее — только 0.80: окно с пиком 0.95 сброшено до начала цикла, оно не участвует
-        // и его дни в AvgDays не входят (вердикт F1 §6).
-        status.Verdict.Should().Be(PlanVerdicts.QuotaExpected);
-        status.AvgPct.Should().BeApproximately(80.0, 1e-6);
-        // Прогноз текущего окна — отдельный показатель, он как есть.
-        status.WindowForecast.Should().NotBeNull();
-    }
-
-    [Fact]
-    public async Task КвотаОкноПересекаетНачалоЦикла_СнимкиИДниТолькоВнутриЦикла() {
-        // Вердикт F2 §3: «6 вместо 4» — окно, начатое до оплаченного цикла и сброшенное
-        // внутри него: раньше в среднее и в дни входила вся семидневка. Снимки и дни —
-        // только часть [Start, End): пик до начала не в среднем, дни до начала не в AvgDays.
-        var now = DateTime.UtcNow;
-        var today = DateOnly.FromDateTime(now);
-        var payDate = today.AddDays(2); // недельный цикл [today−5, today+2)
-        var doneReset = now.AddDays(-1); // завершённое окно внутри цикла, пересекает его начало
-        SeedUsageFile(
-            // Часть окна ДО начала цикла (−150 ч < Start−5 d): пик 0.95 — не в среднем и не в днях.
-            ("sub-1", now.AddHours(-150), 0.95, doneReset),
-            // Часть окна внутри цикла: ≥4 разных UTC-дней (зазоры 24 ч), пик 0.80.
-            ("sub-1", now.AddHours(-96), 0.55, doneReset),
-            ("sub-1", now.AddHours(-72), 0.65, doneReset),
-            ("sub-1", now.AddHours(-48), 0.75, doneReset),
-            ("sub-1", now.AddHours(-24), 0.80, doneReset));
-        var usage = new UsageService(Config());
-        var svc = Service([Plan(ProviderPlanKinds.Subscription, "sub-1", ProviderPlanUnits.Quota,
-            nextPayment: payDate, period: ProviderPlanPeriods.Week)], usage: usage);
-
-        var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
-
-        // Дни наблюдения — только свои дни цикла: ровно четыре внутри [Start, End);
-        // дни окна до начала цикла не считаются («6 вместо 4»). Четыре < порога 5 —
-        // вердикт «мало данных», а не выдуманная средняя.
-        // Без границы: 6 дней, пик 0.95 и AvgPct 95 — краснеют и дни, и вердикт.
-        status.Verdict.Should().Be(PlanVerdicts.QuotaInsufficient);
-        status.AvgPct.Should().BeNull("средняя по 4 наблюдаемым дням не выносится");
-        status.AvgDays.Should().Be(4);
-    }
-
-    [Fact]
-    public async Task КвотаОкноСоСбросомЗаДатойОплаты_ЗаЦикломНичегоНеУчаствует() {
-        // Вердикт F2 §3: «2 вместо 0» — завершённое окно, чей сброс за датой оплаты:
-        // раньше оно отсекалось только по «не сброшено» (reset > now) и попадало в
-        // среднее и дни. Граница [Start, End) закрыта и сверху: за циклом — ничего,
-        // это «мало данных», а не выдуманная средняя.
+    public async Task Квота_ПросрочкаЧитается_ПрогнозОкнаНеЗависитОтОплаты() {
+        // Просрочка — единственный вердикт квоты наряду с непродлением; прогноз окна
+        // от даты оплаты не зависит (недельное окно оплата не обнуляет).
         var now = DateTime.UtcNow;
         var today = DateOnly.FromDateTime(now);
         var payDate = today.AddDays(-1); // просроченный недельный цикл [today−8, today−1)
         SeedUsageFile(
-            // Завершённое окно со сбросом после End (now−6h ≥ today−1 00:00 при любом
-            // времени «сейчас»): снимки и дни за датой оплаты — вне цикла.
+            // Завершённое окно (сброс 6 ч назад): его данные — история, не текущее окно.
             ("sub-1", now.AddHours(-14), 0.90, now.AddHours(-6)),
             ("sub-1", now.AddHours(-10), 0.70, now.AddHours(-6)),
-            // Текущее окно (несброшенное): три точки с размахом 8 ч — прогноз отдельный.
+            // Текущее окно (несброшенное): три точки — прогноз считается как есть.
             ("sub-1", now.AddHours(-10), 0.30, now.AddDays(1)),
             ("sub-1", now.AddHours(-6), 0.50, now.AddDays(1)),
             ("sub-1", now.AddHours(-2), 0.70, now.AddDays(1)));
@@ -631,12 +549,9 @@ public class ProviderPlanServiceTests : IDisposable
 
         // Просрочка читается и у квоты — вердикт тот же, что раньше.
         status.Verdict.Should().Be(PlanVerdicts.Overdue);
-        // За End ничего не участвует: средней и дней нет («2 вместо 0»; без границы —
-        // ≥1 день за датой оплаты входит в AvgDays — тест краснеет на нём).
-        status.AvgPct.Should().BeNull();
-        status.AvgDays.Should().Be(0);
-        // Прогноз текущего окна — отдельный показатель, он не меняется.
-        status.WindowForecast.Should().NotBeNull();
+        // Факт — последний снимок живого окна; прогноз есть и при просрочке.
+        status.WindowUsedPct.Should().BeApproximately(70.0, 1e-6);
+        status.WindowPace.Should().NotBeNull();
     }
 
     [Fact]
@@ -656,7 +571,50 @@ public class ProviderPlanServiceTests : IDisposable
 
         var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
 
-        status.WindowForecast.Should().BeNull(); // план вида provider прогноза окна не получает
+        // План вида provider прогноза окна и факта утилизации не получает.
+        status.WindowPace.Should().BeNull();
+        status.WindowUsedPct.Should().BeNull();
+    }
+
+    [Fact]
+    public void КвотаХвост1_ПровайдерСнимкамиSevenDay_ПрогнозаОкнаНет()
+    {
+        // Оборона от ЛЕГАСИ-записи provider+quota в сторе — извне ветка недостижима: пару
+        // режут матрица единиц (ProviderBillingResolver.cs:141-147 — круг провайдера без
+        // quota) и HasValidKindUnitPair (ProviderPlanStore.cs:115), а реальный путь
+        // GetSnapshotAsync до WithQuota вообще не доводит провайдера с квотой. Тест зовёт
+        // internal напрямую намеренно: защита живая, но наблюдаемого поведения не меняет.
+        // Прогноз окна строится ТОЛЬКО по подпискам: у провайдера он живёт лишь в окнах
+        // карточки баланса (ProviderQuotaWindow.Forecast) — иначе два источника окна
+        // у одного провайдера.
+        var now = DateTime.UtcNow;
+        var snapshots = new Dictionary<string, List<UsageSnapshot>>
+        {
+            ["glm"] =
+            [
+                new UsageSnapshot(now.AddHours(-18), "seven_day", 0.10, "allowed", false,
+                    now.AddDays(3).ToString("o"), SubscriptionKey: "glm"),
+                new UsageSnapshot(now.AddHours(-2), "seven_day", 0.70, "allowed", false,
+                    now.AddDays(3).ToString("o"), SubscriptionKey: "glm"),
+            ],
+        };
+        var today = DateOnly.FromDateTime(now);
+
+        var providerStatus = ProviderPlanService.WithQuota(
+            new PlanStatus { Kind = ProviderPlanKinds.Provider, Key = "glm", DisplayName = "glm" },
+            new ProviderPlan { Kind = ProviderPlanKinds.Provider, Key = "glm", Unit = ProviderPlanUnits.Quota },
+            today, null, snapshots);
+        providerStatus.WindowPace.Should().BeNull("у провайдера окно строится только в карточке баланса");
+        providerStatus.WindowUsedPct.Should().BeNull();
+
+        // Контроль: те же снимки под подпиской прогноз дают — null выше от ограничения,
+        // а не от отсутствия данных.
+        var subStatus = ProviderPlanService.WithQuota(
+            new PlanStatus { Kind = ProviderPlanKinds.Subscription, Key = "glm", DisplayName = "glm" },
+            new ProviderPlan { Kind = ProviderPlanKinds.Subscription, Key = "glm", Unit = ProviderPlanUnits.Quota },
+            today, null, snapshots);
+        subStatus.WindowPace.Should().NotBeNull();
+        subStatus.WindowUsedPct.Should().BeApproximately(70.0, 1e-6);
     }
 
     [Fact]
@@ -838,12 +796,11 @@ public class ProviderPlanServiceTests : IDisposable
         var b = snapshot.Plans.Single(p => p.Key == "sub-2");
 
         a.RequiresConfirmation.Should().BeFalse("живой ключ пула");
-        a.AvgPct.Should().BeApproximately(80.0, 1e-6);
-        b.AvgPct.Should().BeApproximately(40.0, 1e-6);
-        a.WindowForecast.Should().NotBeNull();
-        b.WindowForecast.Should().NotBeNull();
-        a.WindowForecast!.Points.Should().HaveCount(3);
-        b.WindowForecast!.Points.Should().HaveCount(3);
+        // Факт и прогноз — по снимкам СВОЕГО ключа: чужие окна не подмешиваются.
+        a.WindowUsedPct.Should().BeApproximately(45.0, 1e-6);
+        b.WindowUsedPct.Should().BeApproximately(12.0, 1e-6);
+        a.WindowPace.Should().NotBeNull();
+        b.WindowPace.Should().NotBeNull();
     }
 
     // === Режим «по расходу»: цикла нет (разрез d4041b9b §2) ===

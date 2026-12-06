@@ -105,12 +105,12 @@ public class ProviderPlanStoreTests : IDisposable
         // Итог детерминирован по составу: ровно один успех, дата +1 период, одна строка.
         var t1 = Task.Run(() => {
             var ok = store.TryClosePeriod(
-                ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 11, 15), 40.0, null, "ok", p.UpdatedAt, out var err);
+                ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 11, 15), 40.0, "ok", p.UpdatedAt, out var err);
             return (ok, err);
         });
         var t2 = Task.Run(() => {
             var ok = store.TryClosePeriod(
-                ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 11, 15), 50.0, null, "ok", p.UpdatedAt, out var err);
+                ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 11, 15), 50.0, "ok", p.UpdatedAt, out var err);
             return (ok, err);
         });
         var (ok1, err1) = await t1;
@@ -150,7 +150,7 @@ public class ProviderPlanStoreTests : IDisposable
         }, null, out _).Should().BeTrue();
 
         store.TryClosePeriod(ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 12, 8),
-            null, null, null, seeded.UpdatedAt, out _).Should().BeTrue();
+            null, null, seeded.UpdatedAt, out _).Should().BeTrue();
 
         var after = Store().Find(ProviderPlanKinds.Provider, "openrouter")!;
         after.ClosedPeriods.Should().HaveCount(24); // потолок MaxClosedPeriods
@@ -163,7 +163,7 @@ public class ProviderPlanStoreTests : IDisposable
     public void ClosePeriod_НетПлана_БезВерсииИлиСтарыйUpdatedAt_ОтказБезПравкиФайла()
     {
         var store = Store();
-        store.TryClosePeriod(ProviderPlanKinds.Provider, "ghost", new DateOnly(2026, 12, 1), null, null, null, null, out var err1)
+        store.TryClosePeriod(ProviderPlanKinds.Provider, "ghost", new DateOnly(2026, 12, 1), null, null, null, out var err1)
             .Should().BeFalse();
         err1.Should().Be("plan_not_found");
 
@@ -173,12 +173,12 @@ public class ProviderPlanStoreTests : IDisposable
         var before = File.ReadAllText(filePath);
 
         // Старая версия — конфликт (как было)
-        store.TryClosePeriod(ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 11, 15), null, null, null,
+        store.TryClosePeriod(ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 11, 15), null, null,
             p.UpdatedAt.AddMinutes(-1), out var err2).Should().BeFalse();
         err2.Should().Be(ProviderPlanStore.ConflictError);
 
         // И без версии — тоже конфликт: close без версии подтверждает вслепую (вердикт F1 §3)
-        store.TryClosePeriod(ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 11, 15), null, null, null,
+        store.TryClosePeriod(ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 11, 15), null, null,
             null, out var err3).Should().BeFalse();
         err3.Should().Be(ProviderPlanStore.ConflictError);
 
@@ -220,7 +220,7 @@ public class ProviderPlanStoreTests : IDisposable
         var p = Plan(nextPayment: new DateOnly(2026, 12, 15));
         store.TryUpsert(p, null, out _).Should().BeTrue();
         store.TryClosePeriod(ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 11, 15),
-            40.0, null, "ok", p.UpdatedAt, out _).Should().BeTrue();
+            40.0, "ok", p.UpdatedAt, out _).Should().BeTrue();
 
         var afterClose = store.Find(ProviderPlanKinds.Provider, "openrouter")!;
         // Правка как с живого фронта: поля из свежего GET, сдвинутая дата — как есть
@@ -316,7 +316,7 @@ public class ProviderPlanStoreTests : IDisposable
         var p = Plan(nextPayment: new DateOnly(2026, 12, 15));
         store.TryUpsert(p, null, out _).Should().BeTrue();
         store.TryClosePeriod(ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 11, 15),
-            40.0, null, "ok", p.UpdatedAt, out _).Should().BeTrue();
+            40.0, "ok", p.UpdatedAt, out _).Should().BeTrue();
         var current = store.Find(ProviderPlanKinds.Provider, "openrouter")!;
         var filePath = Path.Combine(_tempDir, "provider-plans.json");
         var before = File.ReadAllText(filePath);
@@ -408,7 +408,7 @@ public class ProviderPlanStoreTests : IDisposable
 
         // Закрыть период нечего: ни списания, ни сдвига даты.
         store.TryClosePeriod(ProviderPlanKinds.Provider, "deepseek", new DateOnly(2026, 11, 1),
-            null, null, null, after.UpdatedAt, out var errClose).Should().BeFalse();
+            null, null, after.UpdatedAt, out var errClose).Should().BeFalse();
         errClose.Should().Be(ProviderPlanStore.NoCycleError);
         Store().Find(ProviderPlanKinds.Provider, "deepseek")!.ClosedPeriods.Should().BeEmpty();
     }
@@ -422,7 +422,7 @@ public class ProviderPlanStoreTests : IDisposable
         var p = Plan(nextPayment: new DateOnly(2026, 12, 15));
         store.TryUpsert(p, null, out _).Should().BeTrue();
         store.TryClosePeriod(ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 11, 15),
-            40.0, null, "ok", p.UpdatedAt, out _).Should().BeTrue();
+            40.0, "ok", p.UpdatedAt, out _).Should().BeTrue();
         var afterClose = Store().Find(ProviderPlanKinds.Provider, "openrouter")!;
 
         var usageEdit = new ProviderPlan {
@@ -709,7 +709,7 @@ public class ProviderPlanStoreTests : IDisposable
         bool Write(ProviderPlanStore.PlanWriteGate gate, out string? error) => operation switch {
             "put" => plans.TryUpsert(Plan(amount: 25), v1, out error, modelGate: gate),
             "delete" => plans.TryDelete(p.Kind, p.Key, v1, out error, gate),
-            _ => plans.TryClosePeriod(p.Kind, p.Key, p.NextPaymentDate!.Value.AddMonths(-1), 0, null, null, v1, out error, gate),
+            _ => plans.TryClosePeriod(p.Kind, p.Key, p.NextPaymentDate!.Value.AddMonths(-1), 0, null, v1, out error, gate),
         };
         var path = Path.Combine(_tempDir, "provider-plans.json");
         var before = File.ReadAllText(path);

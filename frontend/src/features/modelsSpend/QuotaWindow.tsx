@@ -8,8 +8,12 @@
 //              balance.available, а не значением окна.
 // percent без доли (подписка «в пределах нормы») — без шкалы, значение sans/muted.
 import type { ProviderQuotaWindow } from '../../types';
+import type { WindowPaceInfo } from '../spend/types';
 import { C, FONT, FS, SP } from '../../lib/design';
 import { fmtReset, fmtResetShort } from '../../lib/rateLimit';
+
+// Неразрывный пробел между числом и единицей (тот же, что в plans.ts: «64 %», «2 ч 40 мин»)
+const NBSP = String.fromCharCode(0xA0);
 
 // Тон шкалы по израсходованной доле (тот же порог, что на экране «Использование»)
 export const barTone = (used: number) => (used >= 90 ? C.danger : used >= 70 ? C.warning : C.success);
@@ -25,6 +29,9 @@ export interface QuotaWindowView {
   valueText: string;             // «78%», «3 из 5», «101 из 4 000»
   resetsAt: string | null;
   exhausted: boolean;
+  // Прогноз окна (WindowPace.Compute на сервере): null — прогноза нет (окно только
+  // началось, сброшено или без утилизации). Фронт не пересчитывает — только печатает
+  forecast: WindowPaceInfo | null;
 }
 
 const COUNT_RE = /^\s*(\d+(?:[.,]\d+)?)\s*\/\s*(\d+(?:[.,]\d+)?)\s*$/;
@@ -50,6 +57,7 @@ export function parseQuotaWindow(w: ProviderQuotaWindow): QuotaWindowView {
           : w.value,
         resetsAt: w.resetsAt,
         exhausted: used !== null && total !== null && total > 0 && used >= total,
+        forecast: w.forecast ?? null,
       };
     }
     // count/alive: сегменты «N из M», моментальный снимок — шкала расхода врала бы.
@@ -62,6 +70,7 @@ export function parseQuotaWindow(w: ProviderQuotaWindow): QuotaWindowView {
       valueText: used !== null && total !== null ? `${used} из ${total}` : w.value,
       resetsAt: w.resetsAt,
       exhausted: w.unit === 'count' && used !== null && total !== null && total > 0 && used >= total,
+      forecast: w.forecast ?? null,
     };
   }
   const remaining = parseFloat(w.value);
@@ -75,7 +84,39 @@ export function parseQuotaWindow(w: ProviderQuotaWindow): QuotaWindowView {
     valueText: usedPct === null ? w.value : `${usedPct}%`,
     resetsAt: w.resetsAt,
     exhausted: usedPct !== null && usedPct >= 100,
+    forecast: w.forecast ?? null,
   };
+}
+
+// Длительность в минутах: «2 ч 40 мин», «35 мин», «1 д 3 ч» — разрыв до сброса окна
+function durText(min: number): string {
+  const d = Math.floor(min / 1440);
+  const h = Math.floor((min % 1440) / 60);
+  const m = min % 60;
+  const parts: string[] = [];
+  if (d > 0) parts.push(`${d}${NBSP}д`);
+  if (h > 0) parts.push(`${h}${NBSP}ч`);
+  if (m > 0 || parts.length === 0) parts.push(`${m}${NBSP}мин`);
+  return parts.join(' ');
+}
+
+// Строка прогноза окна (П4) — ЕДИНСТВЕННЫЙ форматтер: его зовут и развёрнутая карточка
+// (рядом со сбросом), и компактная полоска (ячейка значения). Арифметики нет:
+// projectedPct и crossingAt приходят с сервера (WindowPace.Compute), здесь только
+// склейка, округление до целых процентов и разрыв crossingAt→сброс из двух серверных
+// моментов. «Темп» — projectedPct; pacePct (средний расход за сутки) на экран не выходит
+export function paceForecastText(f: WindowPaceInfo, resetsAt: string | null): string | null {
+  const pct = Math.round(f.projectedPct);
+  if (f.projectedPct <= 100) return `≈ ${pct}${NBSP}% к сбросу — в пределах окна`;
+  // Контракт сервера: при projectedPct > 100 crossingAt заполнено. Без неё (старый бэк)
+  // время пересечения не называем — остаётся только темп
+  if (!f.crossingAt) return `темп ≈ ${pct}${NBSP}% окна`;
+  const head = [`Кончится ≈ ${fmtReset(f.crossingAt)}`];
+  if (resetsAt) {
+    const gap = new Date(resetsAt).getTime() - new Date(f.crossingAt).getTime();
+    if (!isNaN(gap)) head.push(`за ${durText(Math.max(1, Math.round(gap / 60_000)))} до сброса`);
+  }
+  return `${head.join(', ')} · темп ≈ ${pct}${NBSP}% окна`;
 }
 
 // width подписи задаётся параметром labelWidth — у подписок подписи длиннее
@@ -150,30 +191,40 @@ export function QuotaWindow({ w, dim, labelWidth = 64 }: { w: QuotaWindowView; d
   const hasBar = w.kind !== 'count' && w.kind !== 'alive' && w.usedPct !== null;
   const pct = w.usedPct;
   const resetShort = fmtResetShort(w.resetsAt);
+  // Строка прогноза (П4) — под рядом, у правого края: под колонкой сброса читается как
+  // его продолжение; длинный текст переносится, а не режется многоточием
+  const forecastText = w.forecast ? paceForecastText(w.forecast, w.resetsAt) : null;
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm }} title={consumedTitle(w)}>
-      <span style={{ ...labelStyle, width: labelWidth }} title={w.label}>{w.label}</span>
-      {w.kind === 'count' || w.kind === 'alive' ? (
-        w.usedCount !== null && w.totalCount !== null
-          ? <CountSegments used={w.usedCount} total={w.totalCount} label={w.kind === 'alive' ? 'Живых' : 'Занято'} />
-          : <span style={{ flex: 1 }} />
-      ) : hasBar && pct !== null ? (
-        <span style={{
-          display: 'block', flex: 1, minWidth: 24, height: 6, borderRadius: 3,
-          background: C.track, overflow: 'hidden', opacity: dim ? 0.4 : 1,
-        }}>
-          <span style={{ display: 'block', width: `${Math.min(100, Math.max(2, pct))}%`, height: '100%', background: barTone(pct) }} />
-        </span>
-      ) : (
-        <span style={{ flex: 1 }} />
-      )}
-      <span style={calmValue ? calmValueStyle : { ...valueStyle, color }}>{w.valueText}</span>
-      {/* Сколько ждать до сброса окна — коротко; полная дата в подсказке. Колонка
-          фиксированной ширины, чтобы шкалы соседних окон стояли ровно */}
-      {resetShort && (
-        <span style={resetStyle} title={`Сброс ${fmtReset(w.resetsAt ?? undefined)}`}>
-          ↻ {resetShort}
-        </span>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm }} title={consumedTitle(w)}>
+        <span style={{ ...labelStyle, width: labelWidth }} title={w.label}>{w.label}</span>
+        {w.kind === 'count' || w.kind === 'alive' ? (
+          w.usedCount !== null && w.totalCount !== null
+            ? <CountSegments used={w.usedCount} total={w.totalCount} label={w.kind === 'alive' ? 'Живых' : 'Занято'} />
+            : <span style={{ flex: 1 }} />
+        ) : hasBar && pct !== null ? (
+          <span style={{
+            display: 'block', flex: 1, minWidth: 24, height: 6, borderRadius: 3,
+            background: C.track, overflow: 'hidden', opacity: dim ? 0.4 : 1,
+          }}>
+            <span style={{ display: 'block', width: `${Math.min(100, Math.max(2, pct))}%`, height: '100%', background: barTone(pct) }} />
+          </span>
+        ) : (
+          <span style={{ flex: 1 }} />
+        )}
+        <span style={calmValue ? calmValueStyle : { ...valueStyle, color }}>{w.valueText}</span>
+        {/* Сколько ждать до сброса окна — коротко; полная дата в подсказке. Колонка
+            фиксированной ширины, чтобы шкалы соседних окон стояли ровно */}
+        {resetShort && (
+          <span style={resetStyle} title={`Сброс ${fmtReset(w.resetsAt ?? undefined)}`}>
+            ↻ {resetShort}
+          </span>
+        )}
+      </div>
+      {forecastText && (
+        <div style={{ fontSize: FS.xs, color: C.textMuted, textAlign: 'right' }} title={forecastText}>
+          {forecastText}
+        </div>
       )}
     </div>
   );

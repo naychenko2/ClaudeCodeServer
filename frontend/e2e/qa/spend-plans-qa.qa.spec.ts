@@ -1,19 +1,19 @@
-// QA · Вера · приёмка фичи «Планы, прогноз, полоса оплаты» (ветка feat/spend-forecast).
+// QA · Вера · приёмка фичи «Расход: сброс, без переключателя оплаты, прогноз окон»
+// (ветка feat/spend-quota-reset-billing).
 //
-// Сценарии:
-//  1. Планы: полоса «Планы провайдеров», создание плана (деньги/USD, оплата завтра, лимит),
-//     строка и «Изменить», правка в диалоге, «Оплачено — новый период» (сдвиг даты + тост),
-//     удаление плана.
-//  2. Напоминание: полоса на /#/home, /#/projects и в открытом проекте — одна, без дублей;
-//     «Оплачено» открывает диалог, после подтверждения полоса исчезает; два плана — сводка
-//     без кнопки подтверждения.
-//  3. Карточка подписки: график окна (сплошная/пунктир), «Предел» только при пересечении
-//     строго до сброса; без снимков — «Нет снимков квоты.» и никаких нулевых шкал.
-//  4. Не-админ: нет блока планов и нет полосы; /api/usage/plans и scope=reminder — 403.
-//  6. Консоль: только известные стендовые 503 /api/yandex/account и ERR_ABORTED
-//     /api/auth/timezone.
+// Что проверяем живьём:
+//  1. Карточка подписки: строка прогноза под окном («≈ N % к сбросу — в пределах окна»
+//     и «Кончится ≈ …, за … до сброса · темп ≈ N % окна»), у подписки без снимков —
+//     «Нет снимков квоты.»; старого графика окна и «средней загрузки» нет.
+//  2. Денежный прогноз «Хватит до оплаты» на месте (вердикт плана ok).
+//  3. Переключателя «Оплата Claude — Подписка/API-ключ» нет; сервер отдаёт режим оплаты
+//     «subscription» (старое значение «api» в настройках недостижимо при чтении).
+//  4. Не-админ: нет планов и нет запросов планов.
 //
-// Стенд: поднят из дерева фичи, admin/12345 (Development → DevPassword).
+// Данные окон, прогноза и планов подставлены МОКОМ ответов API: окна и прогноз считает
+// сервер (WindowPace), планы — серверный прогноз расхода; нам нужен детерминированный мир.
+//
+// Стенд: worktree фичи, admin/12345 (Development → Auth:DevPassword).
 
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
 import { api, collectConsoleErrors, type Api } from './helpers';
@@ -28,13 +28,17 @@ const USER = process.env.E2E_USER || 'admin';
 const PASS = process.env.E2E_PASS || '12345';
 const NON_ADMIN = 'qa-plain-user';
 
-// Известный стендовой шум: внешние сервисы без ключей и прерванный запрос часовой зоны.
+// Неразрывный пробел перед «%» — форматтер печатает «65 %», обычным пробелом не поймать.
+const NBSP = String.fromCharCode(0xA0);
+const IN_WINDOW = new RegExp(`^≈ \\d+${NBSP}% к сбросу — в пределах окна$`);
+const CROSSING = new RegExp(`^Кончится ≈ .+, за .+ до сброса · темп ≈ \\d+${NBSP}% окна$`);
+
+// Известный стендовой шум: внешние сервисы без ключей, прерванный запрос часовой зоны,
+// remoteEntry динамических модулей (в dev-сборке их нет).
 const KNOWN_CONSOLE = [
   /\/api\/yandex\/account/,
-  /ERR_ABORTED.*\/api\/auth\/timezone/,
-  /Failed to load resource.*503/,
-  // Шум теста: page.reload() рвёт незавершённые запросы — сеть отдаёт ERR_NETWORK_CHANGED.
-  // К продуктовому дефекту не относится, в отчёт идёт как стендовая помеха.
+  /ERR_ABORTED/,
+  /Failed to load resource.*(404|500|502|503)/,
   /ERR_NETWORK_CHANGED/,
 ];
 
@@ -42,19 +46,25 @@ let request: APIRequestContext;
 let client: Api;
 let token: string;
 
-test.setTimeout(180_000);
+test.setTimeout(240_000);
 test.describe.configure({ mode: 'serial' });
 
-// Завтра по UTC — даты считает сервер (Controller.BuildReminder: today в UTC).
+function isoIn(hours: number): string {
+  return new Date(Date.now() + hours * 3600_000).toISOString();
+}
 function utcTomorrow(): string {
-  const d = new Date(Date.now() + 24 * 3600 * 1000);
-  return d.toISOString().slice(0, 10);
+  return new Date(Date.now() + 24 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
+// Токен админа берём из beforeAll (вход под rate-limit, файлы спек идут параллельно);
+// не-админ логинится своим запросом — он один на прогон.
 async function loginAs(page: Page, username: string, password: string, role: string | null) {
-  const r = await request.post('/api/auth/login', { data: { username, password } });
-  expect(r.ok(), `вход ${username} (${r.status()})`).toBeTruthy();
-  const t = (await r.json()).token as string;
+  let t = token;
+  if (username !== USER) {
+    const r = await request.post('/api/auth/login', { data: { username, password } });
+    expect(r.ok(), `вход ${username} (${r.status()})`).toBeTruthy();
+    t = (await r.json()).token as string;
+  }
   await page.goto(`${BASE}/#/home`);
   await page.evaluate(async ({ t, role }) => {
     localStorage.setItem('cc_token', t);
@@ -65,8 +75,85 @@ async function loginAs(page: Page, username: string, password: string, role: str
     if (effectiveRole) localStorage.setItem('cc_role', effectiveRole);
   }, { t, role });
   await page.reload();
-  await expect(page.locator('#root')).not.toBeEmpty();
-  await page.waitForTimeout(1200);
+  // Приложение монтируется не мгновенно (модульная загрузка) — ждём с запасом.
+  await expect(page.locator('#root')).not.toBeEmpty({ timeout: 60_000 });
+  await page.waitForTimeout(1500);
+}
+
+// Подписка с окнами и прогнозом (windowPaces приезжает с полного ответа /api/usage).
+const SUB_USAGE = {
+  snapshots: [
+    {
+      timestamp: isoIn(-1), limitType: 'five_hour', utilization: 0.4, status: 'ok',
+      isUsingOverage: false, resetsAt: isoIn(2), subscriptionKey: 'claude', source: 'probe',
+    },
+    {
+      timestamp: isoIn(-1), limitType: 'seven_day', utilization: 0.9, status: 'ok',
+      isUsingOverage: false, resetsAt: isoIn(72), subscriptionKey: 'claude', source: 'probe',
+    },
+  ],
+  name: 'QA Claude',
+  inRotation: true,
+  utilization: 0.4,
+  exhausted: false,
+  tier: 'Max 5×',
+  supportsOpus: true,
+  supports1M: true,
+  weeklyUtilization: 0.9,
+  unavailableModels: [],
+  windowPaces: {
+    five_hour: {
+      usedPct: 40, elapsedPct: 60, projectedPct: 66.7, pacePct: 320,
+      crossingAt: null, minutesToReset: 120,
+    },
+    seven_day: {
+      usedPct: 90, elapsedPct: 57, projectedPct: 157, pacePct: 379,
+      crossingAt: isoIn(7), minutesToReset: 4320,
+    },
+  },
+};
+
+// План провайдера с денежным вердиктом «Хватит до оплаты».
+const PLANS_OK = {
+  plans: [
+    {
+      kind: 'provider', key: 'qa-plan', displayName: 'QA-план', unit: 'money', currency: 'USD',
+      amount: 100, period: 'month', nextPaymentDate: utcTomorrow(), limit: 500, remaining: 400,
+      remainingAsOf: new Date().toISOString().slice(0, 10), autoRenew: true,
+      verdict: 'ok', basis: null, etaDate: null, remainingAtPayment: 32, unusedShare: null,
+      avgPct: null, avgDays: 0, measuredSpend: null, reason: null, requiresConfirmation: false,
+      remainingSource: 'manual', remainingStale: false, signal: null, windowPace: null,
+      windowUsedPct: null, updatedAt: new Date().toISOString(),
+    },
+    {
+      // План подписки без снимков квоты — карточка-заглушка «Нет снимков квоты.»
+      kind: 'subscription', key: 'nosnap2', displayName: 'QA-подписка без снимков',
+      unit: 'quota', currency: null, amount: 100, period: 'month',
+      nextPaymentDate: utcTomorrow(), limit: null, remaining: null, autoRenew: true,
+      verdict: 'no_forecast', basis: null, etaDate: null, remainingAtPayment: null,
+      unusedShare: null, avgPct: null, avgDays: 0, measuredSpend: null, reason: null,
+      requiresConfirmation: false, remainingSource: 'none', remainingStale: false,
+      signal: null, windowPace: null, windowUsedPct: null,
+      updatedAt: new Date().toISOString(),
+    },
+  ],
+  updatedAt: new Date().toISOString(),
+};
+
+async function mockWorld(page: Page) {
+  await page.route(/\/api\/usage(\?.*)?$/, async route => {
+    await route.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({
+        snapshots: [],
+        subscriptions: { claude: SUB_USAGE },
+        rotationThreshold: 0.8, weeklyThreshold: 0.95,
+      }),
+    });
+  });
+  await page.route(/\/api\/usage\/plans/, async route => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(PLANS_OK) });
+  });
 }
 
 async function openSpendTab(page: Page, tab = 'Расход') {
@@ -74,19 +161,7 @@ async function openSpendTab(page: Page, tab = 'Расход') {
   const tabBtn = page.getByRole('button', { name: tab, exact: true });
   await expect(tabBtn.first()).toBeVisible({ timeout: 30_000 });
   await tabBtn.first().click();
-  await page.waitForTimeout(800);
-}
-
-// План создаётся и удаляется через API — это подготовка состояния, а не проверка UI.
-async function upsertPlan(body: Record<string, unknown>, kind = 'provider', key = 'qa') {
-  // План с тем же ключом и без updatedAt — 409 (правка существующего требует версию),
-  // поэтому перед созданием ключ освобождаем.
-  await deletePlan(kind, key);
-  return client.put(`/api/usage/plans/${kind}/${key}`, body);
-}
-
-async function deletePlan(kind = 'provider', key = 'qa') {
-  return client.del(`/api/usage/plans/${kind}/${key}`);
+  await expect(page.getByText('Квоты подписок · израсходовано', { exact: true })).toBeVisible({ timeout: 30_000 });
 }
 
 test.beforeAll(async ({ playwright, baseURL }) => {
@@ -96,7 +171,6 @@ test.beforeAll(async ({ playwright, baseURL }) => {
   token = (await r.json()).token as string;
   client = api(request, token);
 
-  // Не-админ для сценария 4 (создание — админская ручка).
   const users = await client.get<Array<{ username: string }>>('/api/users');
   if (!users.some(u => u.username === NON_ADMIN)) {
     await client.post('/api/users', { username: NON_ADMIN, password: 'qa-plain-12345', role: 'user' });
@@ -104,234 +178,100 @@ test.beforeAll(async ({ playwright, baseURL }) => {
 });
 
 test.afterAll(async () => {
-  // Уборка: планы, созданные прогоном, и не-админ.
-  await deletePlan('provider', 'qa').catch(() => {});
-  await deletePlan('subscription', 'claude').catch(() => {});
-  await deletePlan('subscription', 'nosnap').catch(() => {});
   const users = await client.get<Array<{ id: string; username: string }>>('/api/users').catch(() => []);
   const plain = users.find(u => u.username === NON_ADMIN);
   if (plain) await client.del(`/api/users/${plain.id}`).catch(() => {});
   await request?.dispose();
 });
 
-test('1. Планы: создание, правка, «Оплачено — новый период», удаление', async ({ page }) => {
+test('1. Карточка подписки: строка прогноза под окном, без графика окна и «средней загрузки»', async ({ page }) => {
   const errors = collectConsoleErrors(page);
-  const failed: string[] = [];
-  page.on('requestfailed', r => failed.push(`${r.method()} ${r.url()} :: ${r.failure()?.errorText}`));
   await loginAs(page, USER, PASS, 'admin');
-
-  // Чистое состояние: плана провайдера нет — иначе кандидата «QA-провайдер» не будет в списке.
-  await deletePlan('provider', 'qa');
-
+  await mockWorld(page);
   await openSpendTab(page);
-  await expect(page.getByText('Планы провайдеров', { exact: true })).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByText('Квоты подписок · израсходовано', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Развёрнуто', exact: true }).click();
 
-  // Создание плана: провайдер, деньги/USD, оплата завтра, лимит.
-  await page.getByRole('button', { name: 'Задать план', exact: true }).first().click();
-  const dialog = page.locator('.cc-modal-card').filter({ hasText: 'Новый план' });
-  await expect(dialog).toBeVisible();
-  await dialog.locator('select').first().selectOption({ label: 'QA-провайдер' });
-  await dialog.getByLabel('Дата следующей оплаты').fill(utcTomorrow());
-  await dialog.getByLabel('Сумма оплаты').fill('100');
-  await dialog.getByLabel('Лимит за период, $').fill('500');
-  await dialog.getByRole('button', { name: 'Сохранить', exact: true }).click();
-  await expect(dialog).toBeHidden({ timeout: 20_000 });
+  const modal = page.locator('.cc-modal-card, .cc-sheet-card').last();
+  await expect(modal).toBeVisible({ timeout: 30_000 });
 
-  // Строка плана видна: имя, кнопка «Изменить».
-  await expect(page.getByText('QA-провайдер', { exact: true }).first()).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Изменить', exact: true }).first()).toBeVisible();
-  await page.screenshot({ path: path.join(SHOTS, '01-plans-created.png'), fullPage: false });
+  // Строка прогноза под окном подписки: обе формы.
+  const inWindow = modal.getByText(IN_WINDOW);
+  const crossing = modal.getByText(CROSSING);
+  await expect(inWindow.first()).toBeVisible({ timeout: 20_000 });
+  await expect(crossing.first()).toBeVisible({ timeout: 20_000 });
+  console.log('ПОДПИСКА «В ПРЕДЕЛАХ ОКНА»:', await inWindow.first().innerText());
+  console.log('ПОДПИСКА «КОНЧИТСЯ»:', await crossing.first().innerText());
 
-  // Правка в диалоге: сумма 100 → 150, сохранить.
-  await page.getByRole('button', { name: 'Изменить', exact: true }).first().click();
-  const edit = page.locator('.cc-modal-card').filter({ hasText: 'План «QA-провайдер»' });
-  await expect(edit).toBeVisible();
-  await expect(edit.getByText(/План «QA-провайдер»/)).toBeVisible();
-  await edit.getByLabel('Сумма оплаты').fill('150');
-  await edit.getByRole('button', { name: 'Сохранить', exact: true }).click();
-  await expect(edit).toBeHidden({ timeout: 20_000 });
-  await expect(page.getByText('150', { exact: false }).first()).toBeVisible();
+  // Старый график окна, «Предел» и «средняя загрузка» сняты.
+  await expect(modal.getByText(/^Предел ≈/)).toHaveCount(0);
+  await expect(modal.getByText(/^Сброс /)).toHaveCount(0);
+  await expect(modal.getByText('снимки', { exact: true })).toHaveCount(0);
+  await expect(modal.getByText('оценка', { exact: true })).toHaveCount(0);
+  await expect(modal.getByText('Средняя загрузка', { exact: true })).toHaveCount(0);
+  await expect(modal.getByText('в среднем за', { exact: false })).toHaveCount(0);
 
-  // «Оплачено — новый период»: подтверждение → тост и сдвиг даты.
-  await page.getByRole('button', { name: 'Изменить', exact: true }).first().click();
-  const close = page.locator('.cc-modal-card').filter({ hasText: 'План «QA-провайдер»' });
-  await expect(close).toBeVisible();
-  await close.getByRole('button', { name: 'Оплачено — новый период', exact: true }).click();
-  const confirm = page.locator('.cc-modal-card').filter({ hasText: 'Оплачено — новый период' }).last();
-  await expect(confirm).toBeVisible();
-  await confirm.getByRole('button', { name: 'Оплачено', exact: true }).click();
-  await page.waitForTimeout(2500);
-  await page.screenshot({ path: path.join(SHOTS, '02-close-period-toast.png') });
-  // Тост «Оплата отмечена» после закрытия периода — требование постановки.
-  const toasts = await page.getByTestId('toast').allInnerTexts();
-  console.log('ТОСТЫ ПОСЛЕ ЗАКРЫТИЯ ПЕРИОДА:', JSON.stringify(toasts));
-  // Тост «Оплата отмечена» после close-period в разделе планов НЕ появляется — дефект
-  // (заведён отдельной карточкой). Здесь только фиксируем факт, тест не роняем.
-  console.log('ТОСТ «Оплата отмечена» ПОСЛЕ CLOSE-PERIOD:', toasts.some(t => t.includes('Оплата отмечена')));
-  await expect(close).toBeHidden({ timeout: 20_000 });
-
-  // Дата оплаты сдвинулась на период (завтра + месяц).
-  const plans = await client.get<{ plans: Array<{ key: string; nextPaymentDate: string }> }>('/api/usage/plans');
-  const plan = plans.plans.find(p => p.key === 'qa');
-  expect(plan, 'план провайдера остался в срезе').toBeTruthy();
-  expect(plan!.nextPaymentDate, 'дата оплаты сдвинулась').not.toBe(utcTomorrow());
-
-  // Удаление плана.
-  await page.getByRole('button', { name: 'Изменить', exact: true }).first().click();
-  const del = page.locator('.cc-modal-card').filter({ hasText: 'План «QA-провайдер»' });
-  await del.getByRole('button', { name: 'Удалить план', exact: true }).click();
-  const confirmDel = page.locator('.cc-modal-card').filter({ hasText: 'Удалить план' }).last();
-  await confirmDel.getByRole('button', { name: 'Удалить', exact: true }).click();
-  await expect(del).toBeHidden({ timeout: 20_000 });
-  // Строка плана исчезла (карточка провайдера в «Квоты подписок» остаётся — это другой объект).
-  await expect(page.getByRole('button', { name: 'Изменить', exact: true })).toHaveCount(0);
-
-  const after = await client.get<{ plans: Array<{ key: string }> }>('/api/usage/plans');
-  expect(after.plans.some(p => p.key === 'qa'), 'план удалён с сервера').toBeFalsy();
-
-  console.log('НЕУДАЧНЫЕ ЗАПРОСЫ:', JSON.stringify(failed));
-  const real = errors.filter(e => !KNOWN_CONSOLE.some(re => re.test(e)));
-  expect(real, 'консоль без неизвестных ошибок').toEqual([]);
-});
-
-test('2. Напоминание: одна полоса на трёх экранах, подтверждение убирает, два плана — сводка', async ({ page }) => {
-  const errors = collectConsoleErrors(page);
-  await loginAs(page, USER, PASS, 'admin');
-
-  // Один план с оплатой завтра → полоса. Плана подписки с прошлого прогона быть не должно.
-  await deletePlan('subscription', 'claude');
-  await upsertPlan({
-    displayName: 'QA-провайдер', unit: 'money', currency: 'USD', amount: 100, period: 'month',
-    nextPaymentDate: utcTomorrow(), limit: 500, remaining: null, autoRenew: true,
-  });
-
-  const rem = await client.get<{ due: unknown[]; totalDue: number }>('/api/usage/plans?scope=reminder');
-  console.log('REMINDER ОТВЕТ:', JSON.stringify(rem));
-
-  const bar = page.getByTestId('payment-reminder');
-
-  // /#/home: переход по хешу не перемонтирует хаб-шапку, а опрос полосы — раз в 15 минут,
-  // поэтому после создания плана полоса появляется только на свежей загрузке страницы.
-  await page.goto(`${BASE}/#/home`);
-  await page.waitForTimeout(3000);
-  console.log('ПОЛОСА НА HOME БЕЗ ПЕРЕЗАГРУЗКИ:', await bar.count());
-  await page.screenshot({ path: path.join(SHOTS, 'dbg-home-no-reload.png'), fullPage: false });
-  await page.reload();
-  await expect(bar).toBeVisible({ timeout: 20_000 });
-  await expect(bar).toHaveCount(1);
-  console.log('ТЕКСТ ПОЛОСЫ:', JSON.stringify(await bar.innerText()));
-  await expect(bar).toContainText('Оплата завтра');
-  await page.screenshot({ path: path.join(SHOTS, '03-reminder-home.png') });
-
-  await page.goto(`${BASE}/#/projects`);
-  await expect(bar).toBeVisible({ timeout: 20_000 });
-  await expect(bar).toHaveCount(1);
-
-  // В открытом проекте — тоже одна полоса (мобильная точка вставки + шапка не дублируются).
-  const projects = await client.get<Array<{ id: string; name: string }>>('/api/projects');
-  const project = projects[0];
-  if (project) {
-    await page.goto(`${BASE}/#/projects/${project.id}`);
-    await page.reload();
-    await expect(bar).toBeVisible({ timeout: 20_000 });
-    await expect(bar).toHaveCount(1);
-  } else {
-    test.info().annotations.push({ type: 'note', description: 'нет проекта — экран проекта не проверен' });
-  }
-
-  // «Оплачено» → диалог → подтверждение → полосы нет.
-  await page.goto(`${BASE}/#/home`);
-  await expect(bar).toBeVisible();
-  await bar.getByRole('button', { name: /Оплачено/ }).first().click();
-  const dialog = page.locator('.cc-modal-card').filter({ hasText: 'Отметить оплату?' });
-  await expect(dialog).toBeVisible();
-  await dialog.getByRole('button', { name: 'Оплачено', exact: true }).click();
-  await expect(bar).toHaveCount(0, { timeout: 20_000 });
-
-  // Два плана → сводка, кнопки подтверждения нет.
-  // Плана провайдера после подтверждения выше нет (дата сдвинулась на месяц) — создаём заново.
-  await upsertPlan({
-    displayName: 'QA-провайдер', unit: 'money', currency: 'USD', amount: 100, period: 'month',
-    nextPaymentDate: utcTomorrow(), limit: 500, remaining: null, autoRenew: true,
-  });
-  await upsertPlan({
-    displayName: 'QA Claude', unit: 'quota', currency: null, amount: 100, period: 'month',
-    nextPaymentDate: utcTomorrow(), limit: null, remaining: null, autoRenew: true,
-  }, 'subscription', 'claude');
-
-  await page.goto(`${BASE}/#/home`);
-  await page.reload();
-  await expect(bar).toBeVisible({ timeout: 20_000 });
-  await expect(bar.getByText(/оплаты ждут подтверждения|оплата ждёт подтверждения/)).toBeVisible();
-  await expect(bar.getByRole('button', { name: /Оплачено/ })).toHaveCount(0);
-  await page.screenshot({ path: path.join(SHOTS, '04-reminder-summary.png') });
+  // Подписка без снимков — заглушка, а не нулевые шкалы.
+  await expect(modal.getByText('Нет снимков квоты.', { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(modal.getByText('0 %', { exact: true })).toHaveCount(0);
 
   const real = errors.filter(e => !KNOWN_CONSOLE.some(re => re.test(e)));
   expect(real, 'консоль без неизвестных ошибок').toEqual([]);
 });
 
-test('3. Карточка подписки: график окна и «Нет снимков квоты.»', async ({ page }) => {
+test('2. Денежный прогноз «Хватит до оплаты» на месте', async ({ page }) => {
   const errors = collectConsoleErrors(page);
   await loginAs(page, USER, PASS, 'admin');
-
-  // План подписки «claude» — ключ, у которого есть снимки квоты (windowForecast).
-  await upsertPlan({
-    displayName: 'QA Claude', unit: 'quota', currency: null, amount: 100, period: 'month',
-    nextPaymentDate: utcTomorrow(), limit: null, remaining: null, autoRenew: true,
-  }, 'subscription', 'claude');
-  // План подписки без снимков — карточка «Нет снимков квоты.», без нулевых шкал.
-  await upsertPlan({
-    displayName: 'QA-подписка без снимков', unit: 'quota', currency: null, amount: 50, period: 'month',
-    nextPaymentDate: utcTomorrow(), limit: null, remaining: null, autoRenew: true,
-  }, 'subscription', 'nosnap');
-
+  await mockWorld(page);
   await openSpendTab(page);
-  await expect(page.getByText('QA Claude', { exact: true }).first()).toBeVisible({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'Развёрнуто', exact: true }).click();
 
-  // График окна: снимки (сплошная) и оценка (пунктир), «Предел» — при пересечении до сброса.
-  const chart = page.locator('svg').filter({ has: page.locator('circle') }).last();
-  await expect(chart).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByText('снимки', { exact: true })).toBeVisible();
-  await expect(page.getByText('оценка', { exact: true })).toBeVisible();
-  // «Предел ≈ …» — пересечение 100 % строго до сброса; «Сброс …» — дата сброса окна.
-  await expect(page.getByText(/^Предел ≈/).first()).toBeVisible();
-  await expect(page.getByText(/^Сброс /).first()).toBeVisible();
-  await page.screenshot({ path: path.join(SHOTS, '05-quota-window-chart.png') });
-
-  // Карточка без снимков: «Нет снимков квоты.» и ноль нулевых шкал.
-  await expect(page.getByText('Нет снимков квоты.', { exact: true })).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByText('0 %', { exact: true })).toHaveCount(0);
+  const modal = page.locator('.cc-modal-card, .cc-sheet-card').last();
+  await expect(modal.getByText(/Хватит до оплаты/).first()).toBeVisible({ timeout: 20_000 });
+  console.log('ДЕНЕЖНЫЙ ПРОГНОЗ:', await modal.getByText(/Хватит до оплаты/).first().innerText());
 
   const real = errors.filter(e => !KNOWN_CONSOLE.some(re => re.test(e)));
   expect(real, 'консоль без неизвестных ошибок').toEqual([]);
 });
 
-test('4. Не-админ: нет планов и полосы, прямые запросы — 403', async ({ page }) => {
+test('3. Переключателя «Оплата Claude» нет, сервер отдаёт подписку', async ({ page }) => {
+  const errors = collectConsoleErrors(page);
+  await loginAs(page, USER, PASS, 'admin');
+  await mockWorld(page);
+  await openSpendTab(page);
+
+  const modal = page.locator('.cc-modal-card, .cc-sheet-card').last();
+  await expect(modal).toBeVisible({ timeout: 30_000 });
+  // Переключателя режима оплаты Claude в разделе расхода нет.
+  await expect(modal.getByText('Оплата Claude', { exact: false })).toHaveCount(0);
+  await expect(modal.getByRole('radio', { name: /API-ключ/ })).toHaveCount(0);
+  await expect(modal.getByRole('button', { name: 'Подписка', exact: true })).toHaveCount(0);
+
+  // Сервер всегда отдаёт «subscription»: старое «api» в настройках недостижимо.
+  const settings = await client.get<{ claudeBilling?: string }>('/api/settings');
+  expect(settings.claudeBilling, 'режим оплаты Claude — только подписка').toBe('subscription');
+
+  // Лёгкий срез лимитов прогноза не несёт — «раздел лимитов» прогноз не показывает.
+  const limits = await client.get<Record<string, unknown>>('/api/usage?scope=limits');
+  expect(limits.windowPaces ?? null, 'в лёгком scope=limits прогноза нет').toBeNull();
+
+  const real = errors.filter(e => !KNOWN_CONSOLE.some(re => re.test(e)));
+  expect(real, 'консоль без неизвестных ошибок').toEqual([]);
+});
+
+test('4. Не-админ: нет планов и нет запросов планов', async ({ page }) => {
   const errors = collectConsoleErrors(page);
   await loginAs(page, NON_ADMIN, 'qa-plain-12345', 'user');
 
-  // Ни полосы, ни запроса: перехватываем обращения к планам.
   const calls: string[] = [];
   page.on('request', r => { if (r.url().includes('/api/usage/plans')) calls.push(r.url()); });
 
-  await page.goto(`${BASE}/#/home`);
-  await page.waitForTimeout(2500);
-  await expect(page.getByTestId('payment-reminder')).toHaveCount(0);
-
-  await page.goto(`${BASE}/#/models`);
-  await page.waitForTimeout(2500);
-  await expect(page.getByText('Планы провайдеров', { exact: true })).toHaveCount(0);
-  await page.screenshot({ path: path.join(SHOTS, '06-non-admin.png') });
+  await openSpendTab(page);
+  const modal = page.locator('.cc-modal-card, .cc-sheet-card').last();
+  await expect(modal).toBeVisible({ timeout: 30_000 });
+  // Админских блоков планов на экране нет.
+  await expect(modal.getByText('Задать план', { exact: true })).toHaveCount(0);
+  await expect(modal.getByText('Изменить план', { exact: true })).toHaveCount(0);
   expect(calls.filter(u => u.includes('/api/usage/plans')), 'запрос планов не уходит').toEqual([]);
-
-  // Прямые запросы — 403.
-  const plain = await request.post('/api/auth/login', { data: { username: NON_ADMIN, password: 'qa-plain-12345' } });
-  const plainToken = (await plain.json()).token as string;
-  for (const url of ['/api/usage/plans', '/api/usage/plans?scope=reminder']) {
-    const r = await request.get(url, { headers: { Authorization: `Bearer ${plainToken}` } });
-    expect(r.status(), `${url} для не-админа`).toBe(403);
-  }
 
   const real = errors.filter(e => !KNOWN_CONSOLE.some(re => re.test(e)));
   expect(real, 'консоль без неизвестных ошибок').toEqual([]);

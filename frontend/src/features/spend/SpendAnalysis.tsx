@@ -13,7 +13,7 @@ import {
   genTurnTitle, genUnitLong, isGenSource, nodeName, rowBarColor, sourceColor, sourceLabel, sourceTextColor,
   type SpendLevel,
 } from './spendModel';
-import { spendQuery, type SpendDim, type SpendFilter } from '../../lib/spendContract';
+import { spendQuery, type SpendDim, type SpendFilter, type SpendTokenMode } from '../../lib/spendContract';
 import { useSpendTokenMode } from './spendTokenMode';
 import type { SpendEmptyKind, SpendState } from './SpendScreen';
 import {
@@ -526,16 +526,16 @@ export function SpendAnalysis({ st, patch, range, showUsers, userReadOnly = fals
 
   // ================= Панель деталей =================
   const detail = selTurnId
-    ? <TurnPassport detail={turnDetail} showUsers={showUsers} fill={fill} onCloseScreen={onCloseScreen} />
+    ? <TurnPassport detail={turnDetail} showUsers={showUsers} fill={fill} onCloseScreen={onCloseScreen} tokenMode={tokenMode} />
     : selNode
       ? <NodeDetail sel={selNode} ov={nodeOv} rootTotal={rootTotal} hasTurnLevel={levels.includes('turn')} fill={fill} isTablet={isTablet}
           onShowTurns={() => {
             if (!levels.includes('turn')) patch({ levels: [...levels, 'turn'] });
-          }} detailDays={detailDays} />
+          }} detailDays={detailDays} tokenMode={tokenMode} />
       : overviewError
         ? <LoadError onRetry={onRetryOverview} />
         : (
-          <SliceSummary overview={overview} filters={st.filters} day={st.day} rootTotal={rootTotal} fill={fill} isTablet={isTablet} />
+          <SliceSummary overview={overview} filters={st.filters} day={st.day} rootTotal={rootTotal} fill={fill} isTablet={isTablet} tokenMode={tokenMode} />
         );
 
   return (
@@ -656,9 +656,9 @@ function DaySpark({ byDay, fill }: { byDay: { date: string; aggregated: boolean;
 }
 
 // Общая начинка свода (узла или всего среза) из overview-ответа
-function OverviewBody({ ov, shareOfRoot, hasTurnLevel, onShowTurns, detailDays, fill = false, isTablet = false }: {
+function OverviewBody({ ov, shareOfRoot, hasTurnLevel, onShowTurns, detailDays, fill = false, isTablet = false, tokenMode }: {
   ov: SpendOverviewResponse; shareOfRoot: number | null; hasTurnLevel: boolean;
-  onShowTurns?: () => void; detailDays?: number; fill?: boolean; isTablet?: boolean;
+  onShowTurns?: () => void; detailDays?: number; fill?: boolean; isTablet?: boolean; tokenMode: SpendTokenMode;
 }) {
   const s = ov.totals;
   const freeRow = ov.cards.sources.find(r => r.key === 'free');
@@ -684,7 +684,10 @@ function OverviewBody({ ov, shareOfRoot, hasTurnLevel, onShowTurns, detailDays, 
           ].filter(Boolean).join(' · ')
             || (windowClamped ? 'часть периода — агрегаты (🔒)' : 'все в окне детализации')} />
         <Metric label="In / Out" value={`${fmtTok(s.input)} / ${fmtTok(s.output)}`}
-          sub={`cache read ${fmtTok(s.cacheRead)} · create ${fmtTok(s.cacheCreation)}`} />
+          // В эффективном режиме показываем запись кэша: чтение кэша в итог не входит
+          sub={tokenMode === 'effective'
+            ? `cache create ${fmtTok(s.cacheCreation)} · чтение кэша не в счёте`
+            : `cache read ${fmtTok(s.cacheRead)} · create ${fmtTok(s.cacheCreation)}`} />
         <Metric label="Бесплатные" value={freeRow ? fmtTok(freeRow.tokens.total) : '—'} color={C.successText}
           sub={freeRow ? `${freeRow.turns} ходов` : undefined} />
       </div>
@@ -743,9 +746,9 @@ function OverviewBody({ ov, shareOfRoot, hasTurnLevel, onShowTurns, detailDays, 
 }
 
 // «Итого по срезу» — когда узел не выбран
-function SliceSummary({ overview, filters, day, rootTotal, fill = false, isTablet = false }: {
+function SliceSummary({ overview, filters, day, rootTotal, fill = false, isTablet = false, tokenMode }: {
   overview: SpendOverviewResponse | null; filters: SpendFilter[]; day: string | null; rootTotal: number;
-  fill?: boolean; isTablet?: boolean;
+  fill?: boolean; isTablet?: boolean; tokenMode: SpendTokenMode;
 }) {
   if (!overview) {
     return <div style={{ padding: 18 }}><Skel w="40%" h={20} style={{ marginBottom: 12 }} /><Skel w="100%" h={120} /></div>;
@@ -757,15 +760,15 @@ function SliceSummary({ overview, filters, day, rootTotal, fill = false, isTable
   return (
     <>
       <DetailHead path="весь текущий срез" title="Итого по срезу" sub={subParts.length ? subParts.join(' · ') : 'фильтры не заданы'} />
-      <OverviewBody ov={overview} shareOfRoot={rootTotal > 0 ? 1 : null} hasTurnLevel fill={fill} isTablet={isTablet} />
+      <OverviewBody ov={overview} shareOfRoot={rootTotal > 0 ? 1 : null} hasTurnLevel fill={fill} isTablet={isTablet} tokenMode={tokenMode} />
     </>
   );
 }
 
 // Свод выбранного узла
-function NodeDetail({ sel, ov, rootTotal, hasTurnLevel, onShowTurns, detailDays, fill = false, isTablet = false }: {
+function NodeDetail({ sel, ov, rootTotal, hasTurnLevel, onShowTurns, detailDays, fill = false, isTablet = false, tokenMode }: {
   sel: SelNode; ov: SpendOverviewResponse | null | 'error'; rootTotal: number;
-  hasTurnLevel: boolean; onShowTurns: () => void; detailDays?: number; fill?: boolean; isTablet?: boolean;
+  hasTurnLevel: boolean; onShowTurns: () => void; detailDays?: number; fill?: boolean; isTablet?: boolean; tokenMode: SpendTokenMode;
 }) {
   const head = (
     <DetailHead path={sel.path} title={sel.name}
@@ -781,7 +784,7 @@ function NodeDetail({ sel, ov, rootTotal, hasTurnLevel, onShowTurns, detailDays,
       {head}
       {promptTaskId && <TaskPromptBreakdown taskId={promptTaskId} />}
       <OverviewBody ov={ov} shareOfRoot={rootTotal > 0 ? ov.totals.total / rootTotal : null}
-        hasTurnLevel={hasTurnLevel} onShowTurns={onShowTurns} detailDays={detailDays} fill={fill} isTablet={isTablet} />
+        hasTurnLevel={hasTurnLevel} onShowTurns={onShowTurns} detailDays={detailDays} fill={fill} isTablet={isTablet} tokenMode={tokenMode} />
     </>
   );
 }
@@ -831,8 +834,8 @@ function TaskPromptBreakdown({ taskId }: { taskId: string }) {
 }
 
 // Паспорт хода: состав токенов, соседние ходы, приватность/переход в чат
-function TurnPassport({ detail, showUsers, fill = false, onCloseScreen }: {
-  detail: SpendTurnDetailResponse | null | 'error'; showUsers: boolean; fill?: boolean; onCloseScreen: () => void;
+function TurnPassport({ detail, showUsers, fill = false, onCloseScreen, tokenMode }: {
+  detail: SpendTurnDetailResponse | null | 'error'; showUsers: boolean; fill?: boolean; onCloseScreen: () => void; tokenMode: SpendTokenMode;
 }) {
   if (detail === 'error') {
     return <EmptyBody pic="🔍" title="Ход недоступен" text="Паспорт хода не найден: он старше окна детализации или недоступен вашей роли." />;
@@ -846,12 +849,14 @@ function TurnPassport({ detail, showUsers, fill = false, onCloseScreen }: {
   const share = chatTotal > 0 ? Math.round(t.tokens.total / chatTotal * 100) : 0;
   const win = detail.neighbors;
   const maxN = Math.max(1, ...win.map(n => n.total));
+  // В эффективном режиме без полосы «Cache read»: она не входит в итог,
+  // и полоса исказила бы масштаб compMax
   const comp = [
     ['Cache read', t.tokens.cacheRead, C.accentSoft],
     ['Input', t.tokens.input, C.accent],
     ['Output', t.tokens.output, C.accent],
     ['Cache create', t.tokens.cacheCreation, C.accentMuted],
-  ].filter(c => (c[1] as number) > 0) as [string, number, string][];
+  ].filter(c => (c[1] as number) > 0 && !(tokenMode === 'effective' && c[0] === 'Cache read')) as [string, number, string][];
   const compMax = Math.max(1, ...comp.map(c => c[1]));
   const cacheShare = t.tokens.total > 0 ? t.tokens.cacheRead / t.tokens.total : 0;
 
@@ -899,12 +904,20 @@ function TurnPassport({ detail, showUsers, fill = false, onCloseScreen }: {
               <span style={{ marginLeft: 'auto', fontFamily: FONT.mono, fontWeight: 600, color: C.accent }}>{fmtTok(t.tokens.total)} ткн</span>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 6 }}>
-              {[['In', t.tokens.input], ['Out', t.tokens.output], ['Cache read', t.tokens.cacheRead], ['Cache create', t.tokens.cacheCreation]].map(([l, v]) => (
-                <div key={l as string} style={{ background: C.bgInset, borderRadius: R.md, padding: '7px 9px', minWidth: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-                  <div style={{ fontSize: 9, textTransform: 'uppercase', letterSpacing: 0.4, color: C.textMuted, fontFamily: FONT.sans }}>{l}</div>
-                  <div style={{ fontFamily: FONT.mono, fontSize: 12, fontWeight: 600, color: C.textHeading, marginTop: 2 }}>{fmtTok(v as number)}</div>
-                </div>
-              ))}
+              {[['In', t.tokens.input], ['Out', t.tokens.output], ['Cache read', t.tokens.cacheRead], ['Cache create', t.tokens.cacheCreation]].map(([l, v]) => {
+                // В эффективном режиме плитка «Cache read» остаётся — человек должен видеть,
+                // что именно выкинуто, — но приглушена и с подписью, что в счёт она не идёт
+                const off = tokenMode === 'effective' && l === 'Cache read';
+                return (
+                  <div key={l as string} style={{ background: C.bgInset, borderRadius: R.md, padding: '7px 9px', minWidth: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                    <div style={{ fontSize: 9, textTransform: 'uppercase', letterSpacing: 0.4, color: C.textMuted, fontFamily: FONT.sans }}>{l}</div>
+                    <div style={{ fontFamily: FONT.mono, fontSize: 12, fontWeight: 600, color: off ? C.textMuted : C.textHeading, marginTop: 2 }}>{fmtTok(v as number)}</div>
+                    {off && (
+                      <div style={{ fontSize: 9, color: C.textMuted, fontFamily: FONT.sans }}>не в счёте</div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
             {t.own
               ? t.sessionId && (

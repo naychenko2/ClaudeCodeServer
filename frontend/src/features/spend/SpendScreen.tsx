@@ -78,11 +78,16 @@ export function SpendScreen({ ctx, isAdmin, sharedOwner = false, sharedMember = 
   // (обзор, участники, проба периода, дерево, паспорт) и ни на что вне раздела.
   const tokenMode = useSpendTokenMode();
   // Оптимистичное переключение: стор применяет выбор сразу, отказ PUT откатывает
-  // прежнее значение — здесь только объясняем отказ тостом.
+  // прежнее значение — здесь только объясняем отказ тостом. На время PUT переключатель
+  // приглушён и не нажимается (макет §3): повторный клик во время записи невозможен.
+  const [modeSaving, setModeSaving] = useState(false);
   const onModeChange = useCallback((v: SpendTokenMode) => {
-    saveSpendTokenMode(v).catch(() => {
-      showToast('Режим не сохранён', 'Не удалось записать выбор в профиль — числа остались прежними.', 'error');
-    });
+    setModeSaving(true);
+    saveSpendTokenMode(v)
+      .catch(() => {
+        showToast('Режим не сохранён', 'Не удалось записать выбор в профиль — числа остались прежними.', 'error');
+      })
+      .finally(() => setModeSaving(false));
   }, []);
 
   // Период запроса: срез дня побеждает выбранный период
@@ -245,9 +250,25 @@ export function SpendScreen({ ctx, isAdmin, sharedOwner = false, sharedMember = 
     { value: 'full' as const, label: 'Полные', title: 'Вход + выход + чтение и запись кэша' },
     { value: 'effective' as const, label: 'Эффективные', title: 'Вход + запись кэша + выход: чтение кэша не в счёте' },
   ];
-  const modeSeg = <MiniSegment value={tokenMode} options={modeOptions} onChange={onModeChange} />;
+  // Обёртка role=group с aria-label — как у PillSwitch; на время записи PUT
+  // aria-busy и приглушение с pointerEvents: none (макет §3)
+  const modeSeg = (
+    <span
+      role="group"
+      aria-label="Режим подсчёта токенов"
+      aria-busy={modeSaving || undefined}
+      style={modeSaving ? { opacity: 0.6, pointerEvents: 'none' } : undefined}
+    >
+      <MiniSegment value={tokenMode} options={modeOptions} onChange={onModeChange} />
+    </span>
+  );
   const modeSwitch = (fill: boolean) => (
-    <span aria-label="Режим подсчёта токенов" role="group">
+    <span
+      role="group"
+      aria-label="Режим подсчёта токенов"
+      aria-busy={modeSaving || undefined}
+      style={modeSaving ? { opacity: 0.6, pointerEvents: 'none' } : undefined}
+    >
       <PillSwitch value={tokenMode} options={modeOptions} onChange={onModeChange} isMobile fill={fill} />
     </span>
   );
@@ -294,6 +315,8 @@ export function SpendScreen({ ctx, isAdmin, sharedOwner = false, sharedMember = 
         {scopeSeg}
         {periodSeg}
         {dayChip}
+        {/* Планшет: тумблер прижат вправо распоркой; не влезает — переносится сам */}
+        <span style={{ flex: 1 }} />
         {modeSwitch(false)}
       </div>
     </div>

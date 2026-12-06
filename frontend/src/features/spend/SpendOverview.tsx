@@ -222,7 +222,11 @@ export function SpendOverview({ data, showUsers, isMobile, isTablet = false, emp
     { v: String(data.turns), l: 'ходов' },
     { v: fmtTok(avgTurn), l: 'средний ход' },
     { v: `${fmtTok(s.input)} / ${fmtTok(s.output)}`, l: 'in / out' },
-    { v: fmtTok(s.cacheRead), l: 'cache read' },
+    // В эффективном режиме плитки складываются в итог (in + out + create = total):
+    // вместо «чтения кэша» показываем запись кэша
+    tokenMode === 'effective'
+      ? { v: fmtTok(s.cacheCreation), l: 'cache create' }
+      : { v: fmtTok(s.cacheRead), l: 'cache read' },
     { v: fmtTok(data.byDay.reduce((a, d) => a + (d.bySource['free'] ?? 0), 0)), l: 'бесплатные', color: C.successText },
     ...(genRows.length > 0
       ? genRows.map(r => ({
@@ -290,7 +294,16 @@ export function SpendOverview({ data, showUsers, isMobile, isTablet = false, emp
               {fmtTok(s.total)}
             </span>
             <div style={{ fontSize: 11, color: C.textSecondary, marginTop: 5, fontFamily: FONT.sans }}>
-              {data.allUsers ? 'токены всех пользователей' : 'мои токены'} · клик — в анализ
+              {tokenMode === 'effective'
+                ? (data.allUsers ? 'эффективные токены всех пользователей' : 'мои эффективные токены')
+                : (data.allUsers ? 'токены всех пользователей' : 'мои токены')} · клик — в анализ
+            </div>
+            {/* Подсказка-строка под подписью — видна всегда, в обоих режимах: объясняет число
+                там, где на него смотрят (на таче title не всплывает) */}
+            <div style={{ fontSize: 11, color: C.textMuted, marginTop: 2, fontFamily: FONT.sans }}>
+              {tokenMode === 'effective'
+                ? 'без чтения кэша: вход + запись кэша + выход'
+                : 'вход + запись кэша + чтение кэша + выход'}
             </div>
             <div style={{ display: 'flex', gap: 18, marginTop: 14, flexWrap: 'wrap' }}>
               {heroMini.map(m => (
@@ -335,11 +348,6 @@ export function SpendOverview({ data, showUsers, isMobile, isTablet = false, emp
             </div>
           </div>
         </div>
-        {tokenMode === 'effective' && (
-          <div style={{ padding: isMobile ? '0 16px 10px' : '0 16px 12px', fontSize: 11, color: C.textMuted, fontFamily: FONT.sans }}>
-            Эффективные токены: вход + запись кэша + выход. Чтение кэша не в счёте.
-          </div>
-        )}
       </div>
 
       {showUsers && t('user', data.allUsers ? DIM_LABELS.user + 'и' : 'Участники', data.cards.users, 4)}

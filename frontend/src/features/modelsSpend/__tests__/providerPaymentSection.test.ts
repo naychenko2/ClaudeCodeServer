@@ -220,6 +220,15 @@ describe('прогноз по расходу при нескольких акк�
     const plan = usageNoForecast();
     expect(planVerdict(plan, TODAY).text).toBe('Укажите баланс или лимит с датой начала.');
   });
+
+  // Дефект 7c6212be: текст про недоступность прогноза по расходу не должен
+  // вытеснять вердикт про остаток в карточке с режимом «подписка»
+  it('подписка с spendPerAccountUnavailable — прежний вердикт про остаток, не текст про прогноз', () => {
+    const plan = basePlan({ verdict: 'remaining_unknown', spendPerAccountUnavailable: true });
+    const view = planVerdict(plan, TODAY);
+    expect(view.text).toBe('Остаток неизвестен: провайдер его не отдаёт, вручную он не задан.');
+    expect(view.text).not.toContain('Прогноз по расходу недоступен');
+  });
 });
 
 describe('walletRoleText — роль кошелька в карточке', () => {

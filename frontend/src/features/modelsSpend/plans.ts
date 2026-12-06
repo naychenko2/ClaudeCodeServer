@@ -206,8 +206,11 @@ export function planTone(verdict: PlanVerdictCode | string | null | undefined): 
 export function planVerdict(row: PlanForecastDto, today: Date): PlanVerdictView {
   // Расход Spend ведётся по провайдеру, а не по аккаунту: у провайдера с несколькими
   // аккаунтами прогноза по расходу нет — вместо общей фразы «прогноз недоступен»
-  // называем причину (спека «План и оплата — у каждого аккаунта свои»)
-  if (row.spendPerAccountUnavailable
+  // называем причину (спека «План и оплата — у каждого аккаунта свои»). Только режим
+  // «по расходу»: в «подписке» прогноза по расходу нет вовсе, и текст вытеснял бы
+  // вердикт про остаток (дефект 7c6212be)
+  if (isUsageModel(row)
+      && row.spendPerAccountUnavailable
       && (row.verdict === 'remaining_unknown' || row.verdict === 'insufficient_data' || row.verdict === 'no_forecast')) {
     return { text: 'Прогноз по расходу недоступен: расход ведётся по провайдеру, а не по аккаунту.', tone: 'neutral' };
   }

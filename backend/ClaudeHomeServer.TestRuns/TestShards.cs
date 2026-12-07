@@ -124,8 +124,10 @@ public readonly record struct MachineSnapshot(int Cpus, double Load1, long MemAv
 public static class AdaptiveShards
 {
     // Потолок по умолчанию (без настройки). Боевой потолок run_tests — TestRuns:MonolithShards = 5 в
-    // appsettings.json по замеру 2026-12-07 (В2-F: N=5 быстрее N=4 на 35 %, N=6 не быстрее N=5);
-    // 4 здесь — умолчание без конфига и потолок предгейта (CCS_TEST_SHARDS_ADAPTIVE)
+    // appsettings.json по замеру 2026-12-07 (В2-F): N=5 даёт ≥10 % стены к N=4 в обоих кругах (медиана
+    // 172,2 против 266,6 с; окно не тихое, load1 93–186); N=6 выигрыша ≥10 % не даёт (круг 1 — быстрее
+    // на 8,7 %, круг 2 — медленнее на 24 %). 4 здесь — умолчание без конфига и потолок предгейта
+    // (CCS_TEST_SHARDS_ADAPTIVE)
     public const int DefaultMax = 4;
     // Нет /proc или он не прочитался — прежнее фиксированное значение
     public const int Fallback = 3;

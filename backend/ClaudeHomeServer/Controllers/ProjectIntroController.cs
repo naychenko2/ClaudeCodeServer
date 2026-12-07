@@ -1,5 +1,3 @@
-using System.IdentityModel.Tokens.Jwt;
-using System.Security.Claims;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Access;
@@ -25,8 +23,6 @@ namespace ClaudeHomeServer.Controllers;
 public class ProjectIntroController(ProjectManager projects, ProjectQuickIntroService quick)
     : ControllerBase
 {
-    private string UserId => User.FindFirstValue(JwtRegisteredClaimNames.Sub)!;
-
     // Быстрый проход знакомства «под ключ» (Б3, вариант В2): руководитель проекта и каркас
     // одним кликом человека, без вызова модели. Тело { leadPersonaId?, presetKey }. Все записи —
     // под ProjectIntroLocks.For(id) (общий с start/preset/decline): два параллельных quick →
@@ -44,7 +40,11 @@ public class ProjectIntroController(ProjectManager projects, ProjectQuickIntroSe
         await gate.WaitAsync(HttpContext.RequestAborted);
         try
         {
-            return await quick.QuickAsync(id, UserId, req.LeadPersonaId, req.PresetKey, ct);
+            // Ключ хранилищ — арендатор из RequestScope ([ProjectScope] его заполнил), а не id
+            // вызывающего: в общем проекте персона-руководитель и её профиль принадлежат
+            // владельцу проекта (сторож ProjectActionCallerKeyGuardTests).
+            var tenantId = HttpContext.GetRequestScope().TenantOwnerId;
+            return await quick.QuickAsync(id, tenantId, req.LeadPersonaId, req.PresetKey, ct);
         }
         finally
         {

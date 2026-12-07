@@ -57,7 +57,10 @@ public sealed class ProjectQuickIntroService(
         new ObjectResult(value) { StatusCode = statusCode };
     private static OkObjectResult Ok(object value) => new OkObjectResult(value);
 
-    public async Task<IActionResult> QuickAsync(string projectId, string userId,
+    // tenantId — ключ хранилищ проектного действия: арендатор проекта (Project.OwnerId),
+    // пришедший из RequestScope ([ProjectScope] в контроллере), а не id вызывающего. В общем
+    // проекте персона-руководитель и её профиль принадлежат владельцу, а не редактору.
+    public async Task<IActionResult> QuickAsync(string projectId, string tenantId,
         string? leadPersonaId, string? presetKey, CancellationToken ct)
     {
         // Перечитываем под замком вызывающей стороны: параллельный start/preset/decline мог
@@ -76,7 +79,7 @@ public sealed class ProjectQuickIntroService(
         // Шаг 1: руководитель — существующий, выбранный из команды или новый из шаблона.
         // leaderError is null ⇒ leader не null (все успешные ветки ResolveLeader отдают персону);
         // проверка по leader покрывает и null-ветку на случай расхождения.
-        var (leader, leaderError) = ResolveLeader(project, userId, leadPersonaId);
+        var (leader, leaderError) = ResolveLeader(project, tenantId, leadPersonaId);
         if (leader is null) return leaderError ?? NotFound();
 
         // Шаг 2: назначить руководителем (MakeDefault) + personas_changed default. Повторный
@@ -84,7 +87,7 @@ public sealed class ProjectQuickIntroService(
         if (project.DefaultPersonaId != leader.Id)
         {
             projects.SetDefaultPersona(projectId, leader.Id);
-            await BroadcastDefaultAsync(leader, userId);
+            await BroadcastDefaultAsync(leader, tenantId);
         }
 
         // Шаг 3: каркас — только ProjectPresetService.Apply; отказ/неприменим → none;
@@ -94,7 +97,7 @@ public sealed class ProjectQuickIntroService(
 
         // Шаг 4: финализация — общий метод Б2 (чистит OnboardingSessionId, шлёт
         // onboarding_completed) + системная строка в ленту живой сессии интервью.
-        await FinalizeAsync(project, userId, leader);
+        await FinalizeAsync(project, tenantId, leader);
 
         // Шаг 5 — ПОСЛЕДНИМ: IntroState=done + IntroCompletedVia="quick". До этой записи
         // повтор добирает недостающее, после — 409 (см. проверку выше).
@@ -106,20 +109,20 @@ public sealed class ProjectQuickIntroService(
     // Руководитель: существующий (сирота — удалённая персона — считается отсутствующим),
     // иначе выбранный из команды проекта (leadPersonaId), иначе новый из статического шаблона.
     // Права существующей персоне НЕ повышаются (досев — только созданной здесь, как в интервью).
-    private (Persona? Leader, IActionResult? Error) ResolveLeader(Project project, string userId,
+    private (Persona? Leader, IActionResult? Error) ResolveLeader(Project project, string tenantId,
         string? leadPersonaId)
     {
         // Сирота (персона удалена в обход проверки преемника) → null: как отсутствие руководителя.
         // Владелец руководителя — владелец проекта (тот же резолв, что в DTO ProjectsController).
         var existing = project.DefaultPersonaId is { } dpid
-            ? personas.Get(dpid, project.OwnerId ?? userId)
+            ? personas.Get(dpid, project.OwnerId ?? tenantId)
             : null;
         if (existing is not null) return (existing, null);
 
         // Выбрать из команды проекта: не из команды → 400 (как make-default из обычного чата).
         if (leadPersonaId is { Length: > 0 } chosenId)
         {
-            var chosen = personas.Get(chosenId, userId);
+            var chosen = personas.Get(chosenId, tenantId);
             if (chosen is null || !PersonaZone.IsProjectTeam(chosen, project.Id))
                 return (null, BadRequest(new
                 {
@@ -131,7 +134,7 @@ public sealed class ProjectQuickIntroService(
         // Новая ПРОЕКТНАЯ персона из шаблона: без LLM, без аватара. Профиль — как у созданной
         // в онбординге (Coordinator + Full + привязки manage/tasks/notes + дефолты проекта).
         var created = personas.Create(
-            userId,
+            tenantId,
             LeadName,
             role: LeadRole,
             description: null,
@@ -145,7 +148,7 @@ public sealed class ProjectQuickIntroService(
             memoryEnabled: true,
             access: PersonaAccess.Full,
             specialty: PersonaSpecialty.Coordinator);
-        created = bindings.SeedDefaultPersonaProfile(userId, created);
+        created = bindings.SeedDefaultPersonaProfile(tenantId, created);
         return (created, null);
     }
 
@@ -204,10 +207,10 @@ public sealed class ProjectQuickIntroService(
     // onboarding_completed, пишет метрику). Метрика ccs.intro.completed пишется ровно один раз:
     // её записывает финализация (для нефинализированной сессии) либо сам быстрый проход
     // (сессии нет / она уже финализирована — добираем метрику здесь).
-    private async Task FinalizeAsync(Project project, string userId, Persona leader)
+    private async Task FinalizeAsync(Project project, string tenantId, Persona leader)
     {
         var onboarding = project.OnboardingSessionId is { } sid
-            ? sessions.GetOwned(sid, userId)
+            ? sessions.GetOwned(sid, tenantId)
             : null;
 
         // Системная строка — только в ЖИВУЮ сессию (AppendStoredAsync пишет в ленту и вещает;
@@ -226,7 +229,7 @@ public sealed class ProjectQuickIntroService(
             // Единая точка финализации (Б2): флаг OnboardingFinalized, очистка ссылки, событие
             // onboarding_completed, метрика via=quick. Досев профиля здесь не повторится:
             // онбординг-сессия не знала про быструю персону (OnboardingCreatedPersonaId не тот).
-            await crud.FinalizeOnboardingAsync(userId, onboarding, leader, via: "quick");
+            await crud.FinalizeOnboardingAsync(tenantId, onboarding, leader, via: "quick");
             metricRecorded = true;
         }
 
@@ -243,15 +246,15 @@ public sealed class ProjectQuickIntroService(
     // Событие personas_changed default: проектная персона — в группу проекта И владельцу
     // (И-8, W3-B6), как в PersonasCrudService.Broadcast. Вкладки владельца вне проекта подписаны
     // только на свою группу, поэтому ToOwner отдельный.
-    private async Task BroadcastDefaultAsync(Persona leader, string userId)
+    private async Task BroadcastDefaultAsync(Persona leader, string tenantId)
     {
         var message = new PersonasChangedMessage("default", leader.Id);
         if (PersonaZone.IsProjectPersona(leader) && !string.IsNullOrEmpty(leader.ProjectId))
         {
             await broadcaster.ToProject(leader.ProjectId!, message);
-            await broadcaster.ToOwner(userId, message);
+            await broadcaster.ToOwner(tenantId, message);
             return;
         }
-        await broadcaster.ToOwner(userId, message);
+        await broadcaster.ToOwner(tenantId, message);
     }
 }

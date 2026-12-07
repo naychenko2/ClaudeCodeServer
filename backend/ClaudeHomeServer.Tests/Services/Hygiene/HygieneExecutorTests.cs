@@ -430,6 +430,44 @@ public class HygieneExecutorTests : IAsyncLifetime
         Directory.Exists(wtB).Should().BeTrue("дерево p2 — вне скоупа запроса, не трогаем");
     }
 
+    // S3-д (ревью 10c3e306, major 2): скоуп-проход и ночной проход НЕ делят один cursor.json.
+    // Ночь упёрлась в потолок с курсором p9 (p1 < p9 по Ordinal): глобальный фильтр AfterCursor
+    // отбросил бы всех кандидатов p1, а завершившийся без прерывания проход затёр бы ночной
+    // курсор (SaveCursor(null) удаляет файл). Скоуп-проход читает свой файл cursor-{projectId}.json.
+    // Мутация «скоуп-проход зовёт глобальный CursorPath» краснит этот тест: Removed == 0
+    // и ночной курсор удалён.
+    [Fact]
+    public async Task СкоупПроход_ЧужойНочнойКурсор_ЧиститСвоёИНеПортитКурсорНочи()
+    {
+        var old = DateTime.UtcNow.AddDays(-40).ToString("yyyy-MM-ddTHH:mm:ssZ");
+        var repo = Path.Combine(_root, "repo-cursor");
+        Directory.CreateDirectory(repo);
+        var git = new GitService(new LocalOnlyFactory());
+        await git.InitAsync(null, repo);
+        CommitOld(repo, "base.txt", "a", old);
+        var wt = Path.Combine(_root, "wt-cursor");
+        await git.WorktreeAddAsync(null, repo, wt, "feat/cursor");
+        CommitOld(repo, "later.txt", "b", old); // main шагнула вперёд: ветка — строгий предок
+        AgeTree(wt, TimeSpan.FromDays(40));
+
+        var svc = MakeScopedService(git, ("p1", repo));
+        // Ночной проход прерван потолком с курсором по проекту, КОТОРОМУ p1 по Ordinal меньше
+        var nightCursorPath = Path.Combine(svc.HygieneDir(), "cursor.json");
+        var nightCursor = new HygieneCursor("p9", "wt-night", DateTime.UtcNow);
+        nightCursor.Save(nightCursorPath);
+
+        var report = await svc.RunScopedPassAsync(
+            new HygieneRequest("p1", "t1", HygieneTrigger.FeatureClosed, DateTime.UtcNow),
+            Options(), CancellationToken.None);
+
+        report.Removed.Should().Be(1, "скоуп-проход по p1 не отбрасывается чужим ночным курсором");
+        Directory.Exists(wt).Should().BeFalse();
+        var after = HygieneCursor.Load(nightCursorPath);
+        after.Should().NotBeNull("ночной курсор не удалён скоуп-проходом");
+        after!.ProjectId.Should().Be("p9");
+        after.TreePath.Should().Be("wt-night");
+    }
+
     // S4-д major 3: инвариант «removed[] — только реально снесённые деревья». CleanArtifacts
     // сносит только мусор (bin/obj), дерево живо — путь в отдельном cleaned[], НЕ в removed[].
     // Мутация «CleanArtifacts → removedPaths» краснит этот тест.

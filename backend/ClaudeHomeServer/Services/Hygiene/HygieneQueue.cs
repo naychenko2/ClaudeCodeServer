@@ -30,7 +30,11 @@ public sealed class HygieneQueue
     // Отложенный запуск: окно на откат и доработку после закрытия задачи (разрез §4).
     public static readonly TimeSpan Delay = TimeSpan.FromHours(2);
     // Запрос старше этого на момент готовности считается устаревшим и отбрасывается.
-    public static readonly TimeSpan MaxAge = TimeSpan.FromHours(2);
+    // Заведомо БОЛЬШЕ Delay с запасом 1 ч: после отложенного запуска запрос уже выждал Delay,
+    // а реальные часы и Task.Delay дают задержку 2ч + ε — при MaxAge == Delay (ревью
+    // 10c3e306, major 1) фильтр устаревания отбрасывал ВЕСЬ батч и событийный проход
+    // в бою не выполнялся никогда. Запрос, выждавший Delay, ещё актуален.
+    public static readonly TimeSpan MaxAge = TimeSpan.FromHours(3);
 
     // Unbounded: подписчик не должен ждать и не может блокироваться (поток события TaskManager).
     // SingleReader: единственный читатель — фоновый цикл сервиса.

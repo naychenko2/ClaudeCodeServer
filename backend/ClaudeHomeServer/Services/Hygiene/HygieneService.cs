@@ -206,13 +206,19 @@ public class HygieneService(
     // Событийный проход (S3): скоуп — один проект из запроса; объём — по триггеру (закрытие
     // шага: ClampDecision внутри CollectCoreAsync понижает снос до очистки артефактов).
     // /tmp не трогаем: категория 5 — зона ночного и дискового проходов.
+    // Курсор — СВОЙ файл на проект (S3-д, ревью 10c3e306, major 2): ночной курсор (cursor.json)
+    // глобальный, фильтр AfterCursor исполнителя сравнивает ProjectId по Ordinal — общий файл
+    // заставлял бы скоуп-проход отбрасывать кандидатов чужим ночным курсором и затирать его.
     internal async Task<PassReport> RunScopedPassAsync(HygieneRequest req, HygieneOptions options,
         CancellationToken ct) =>
         await RunPassCoreAsync(options, ct, req.Trigger.ToString(), req.ProjectId,
-            HygieneQueue.MaxActionFor(req.Trigger), cleanTmp: false);
+            HygieneQueue.MaxActionFor(req.Trigger), cleanTmp: false,
+            cursorPath: ScopedCursorPath(req.ProjectId));
 
+    // cursorPath — файл курсора продолжения: глобальный (CursorPath) у ночного и дискового
+    // проходов, свой на проект у скоуп-прохода (S3-д, ревью 10c3e306, major 2). null — глобальный.
     private async Task<PassReport> RunPassCoreAsync(HygieneOptions options, CancellationToken ct, string trigger,
-        string? projectFilter, HygieneAction? maxAction, bool cleanTmp)
+        string? projectFilter, HygieneAction? maxAction, bool cleanTmp, string? cursorPath = null)
     {
         var nowUtc = DateTime.UtcNow;
         var probe = (ProcessProbeFactory ?? DefaultProcessProbe)();
@@ -246,8 +252,8 @@ public class HygieneService(
         }
         else
         {
-            var cursorPath = CursorPath();
-            var cursor = HygieneCursor.Load(cursorPath);
+            var path = cursorPath ?? CursorPath();
+            var cursor = HygieneCursor.Load(path);
             var outcome = await executor.ExecuteAsync(candidates, options, cursor,
                 (c, token) => RecheckAsync(c, branchTips, claims, probe, token), ct);
             removed = outcome.Removed;
@@ -255,7 +261,7 @@ public class HygieneService(
             skipped += outcome.Skipped;
             freed += outcome.FreedBytes;
             aborted = outcome.Aborted;
-            SaveCursor(cursorPath, outcome.Cursor);
+            SaveCursor(path, outcome.Cursor);
         }
 
         var tmp = cleanTmp
@@ -615,6 +621,15 @@ public class HygieneService(
         ClaudeHomeServer.Services.Composition.SubsystemHostingExtensions.ResolveDataDir(config, "hygiene");
 
     private string CursorPath() => Path.Combine(HygieneDir(), "cursor.json");
+
+    // Курсор скоуп-прохода (S3-д, ревью 10c3e306, major 2): свой файл на проект. В боевом
+    // сторе id проекта — GUID «N», но стор правится руками: небезопасные для имени файла
+    // символы вычищаем, чтобы путь не вышел за каталог гигиены.
+    internal string ScopedCursorPath(string projectId)
+    {
+        var safe = new string(projectId.Where(ch => !Path.GetInvalidFileNameChars().Contains(ch)).ToArray());
+        return Path.Combine(HygieneDir(), $"cursor-{safe}.json");
+    }
 
     public string InventoryPath() => Path.Combine(HygieneDir(), "inventory.json");
 

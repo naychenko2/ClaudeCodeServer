@@ -96,4 +96,28 @@ public class HygieneQueueTests
 
         ready.Should().BeEmpty("запрос старше MaxAge устарел — хвосты доберёт ночной проход");
     }
+
+    // S3-д (ревью 10c3e306, major 1): реальные часы и Task.Delay дают задержку 2ч + ε.
+    // При MaxAge == Delay фильтр устаревания отбрасывал ВЕСЬ батч — событийный проход
+    // в бою не выполнялся никогда. Заглушка MakeQueue двигала часы ровно на ts и маскировала
+    // дефект: здесь сдвиг на ts + 1 мс. Мутация «MaxAge обратно в 2 ч» краснит этот тест.
+    [Fact]
+    public async Task СдвигЧасовНаМиллисекунду_БатчНеПустой()
+    {
+        var now = new DateTime(2026, 12, 7, 0, 0, 0, DateTimeKind.Utc);
+        var queue = new HygieneQueue
+        {
+            UtcNow = () => now,
+            WaitAsync = (ts, _) =>
+            {
+                now += ts + TimeSpan.FromMilliseconds(1);
+                return Task.CompletedTask;
+            },
+        };
+        queue.Enqueue(new HygieneRequest("p1", "t1", HygieneTrigger.StepClosed, now));
+
+        var ready = await queue.TakeReadyAsync(CancellationToken.None);
+
+        ready.Should().ContainSingle("запрос, выждавший Delay, ещё актуален: MaxAge > Delay");
+    }
 }

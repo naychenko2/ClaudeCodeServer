@@ -17,10 +17,13 @@ interface MobileSheetProps {
   layerId?: string;
   closeOnBackdrop?: boolean;
   hideCloseButton?: boolean;
-  // Две высоты каркаса Г (primitives.md «Шторка»): почти весь экран (topFull = SP.xxl)
-  // или до половины (halfTop = 45%). Высота живёт В шторке; ручка её переключает,
-  // смена панели рельсы — нет.
+  // Два потолка высоты каркаса Г (primitives.md «Шторка»): почти весь экран
+  // (topFull = SP.xxl) или до половины (halfTop = 45%). Потолок живёт В шторке;
+  // ручка его переключает, смена панели рельсы — нет. Карточка растёт от низа по
+  // контенту до потолка (см. стиль листа ниже).
   defaultHeight?: SheetDetent;
+  // Сообщение наружу о смене высоты ручкой (П1: панель-шторка запоминает высоту по проекту)
+  onHeightChange?: (h: SheetDetent) => void;
   // Слот рельсы: горизонтальный ряд иконок панелей (иконки 40, бейджи) — собирает
   // вызывающий (П5: пять иконок и крестик по макету). Смена панели высоту не меняет.
   rail?: ReactNode;
@@ -41,12 +44,14 @@ interface MobileSheetProps {
 // крестик 40 и Esc закрывают. Слои Esc снимаются по одному сверху (layerStack).
 export function MobileSheet({
   onClose, layerId, closeOnBackdrop = true, hideCloseButton = false,
-  defaultHeight = 'full', rail, title, subtitle, headerSlot, footer, cardStyle, ariaLabel, children,
+  defaultHeight = 'full', onHeightChange, rail, title, subtitle, headerSlot, footer, cardStyle, ariaLabel, children,
 }: MobileSheetProps) {
   const generatedId = useId();
   const resolvedLayerId = layerId ?? generatedId;
   const [detent, setDetent] = useState<SheetDetent>(defaultHeight);
   const half = detent === 'half';
+  const onHeightChangeRef = useRef(onHeightChange);
+  onHeightChangeRef.current = onHeightChange;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -114,8 +119,15 @@ export function MobileSheet({
         aria-label={ariaLabel ?? (typeof title === 'string' ? title : undefined)}
         style={{
           position: 'fixed', left: 0, right: 0, bottom: 0,
-          top: half ? SHEET.halfTop : SHEET.topFull,
-          transition: 'top 0.2s ease',
+          // Лист растёт от низа по контенту до потолка детента c вычетом выреза:
+          // без top карточка при bottom:0 всегда прижата к низу (пустого затемнения
+          // под ней нет, как у прежней мобильной ветки Modal), а вычет
+          // env(safe-area-inset-top) держит верх листа (и ручку — первую цель
+          // листа) ниже выреза standalone iOS. cardStyle уважается как потолок:
+          // maxHeight/height потребителя (пикер вложений — 70vh) перезаписывают
+          // наш ключ и по CSS прижатая к низу карточка сжимается вверх.
+          maxHeight: `calc(100% - ${half ? SHEET.halfTop : `${SHEET.topFull}px`} - env(safe-area-inset-top))`,
+          transition: 'max-height 0.2s ease',
           background: C.bgCard,
           borderTopLeftRadius: R.sheet, borderTopRightRadius: R.sheet,
           boxShadow: SHADOW.sheet,
@@ -128,7 +140,11 @@ export function MobileSheet({
           type="button"
           className="cc-sheet-grip"
           aria-label={half ? 'Развернуть почти на весь экран' : 'Опустить до половины'}
-          onClick={() => setDetent(d => (d === 'half' ? 'full' : 'half'))}
+          onClick={() => setDetent(d => {
+            const next: SheetDetent = d === 'half' ? 'full' : 'half';
+            onHeightChangeRef.current?.(next);
+            return next;
+          })}
           style={{
             width: '100%', height: 40, flexShrink: 0, padding: 0,
             border: 'none', background: 'transparent', cursor: 'pointer',

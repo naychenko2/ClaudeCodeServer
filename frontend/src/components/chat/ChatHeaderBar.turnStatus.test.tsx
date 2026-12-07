@@ -91,9 +91,9 @@ vi.mock('../../lib/projectActivity', () => ({
 }));
 
 import { installFakeDom, findNodeByAttr, mount, reactProps, textNodes, uninstallFakeDom } from './__tests__/fakeDom';
-import { ChatHeaderBar, META_COMPACT_W, META_COMPACT_W_PERSONA, textW, TURN_DOT_W, TURN_TEXT_GAP, type CostStats, type FalCostStats } from './ChatHeaderBar';
+import { ChatHeaderBar, type CostStats, type FalCostStats } from './ChatHeaderBar';
 import { CHAT_SWITCHER_MIN_W } from '../../features/home/ChatSwitcherSheet';
-import { FS, SP, TB } from '../../lib/design';
+import { SP, TB } from '../../lib/design';
 import type { GlifGenStats } from './glifStats';
 import type { ChatItem, Persona, Project, Session } from '../../types';
 
@@ -501,63 +501,46 @@ describe('Мета-строка: бюджет тач-зоны только на 
     walk(container);
     return hit;
   }
-  // Элемент с title, в котором читается состав строки (что уступило место)
-  function findByTitlePart(container: any, part: string): any {
-    let hit: any = null;
-    const walk = (x: any): void => {
-      if (hit) return;
-      const t = x.attributes?.['title'];
-      if (typeof t === 'string' && t.includes(part)) { hit = x; return; }
-      for (const c of x.childNodes) walk(c);
-    };
-    walk(container);
-    return hit;
-  }
 
-  it('к6.1 · 360, проект + теги + длинное имя + идущий ход: статус в шапке, мета уступает и читается в title', () => {
+  it('к6.1 · 360, идущий ход (Ч1): подзаголовок — статус «думает · 0:00», мета уступает целиком', () => {
     (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
     const taggedSession = { ...namedSession, tags: ['Поиск'] } as Session;
     const h = header({ isMobile: true, session: taggedSession, project, persona: globalPersona, ctxEstimate: ctxVisible, isWaiting: true, items: [userMsg, toolUse('t1')] });
     // Ctx не вытесняется из шапки никогда — уступает только второстепенный текст
     expect(hasCtxPill(h.container), 'пилюля Ctx остаётся в шапке').toBe(true);
-    // Индикатор хода остаётся единственным смысловым слотом мета-строки
-    expect(h.turn().length, 'индикатор хода не вытесняется из шапки').toBe(1);
-    const text = textNodes(h.turn()[0]).join('');
-    expect(text).toContain('идёт');
-    // На 360 строка — 39 px (с слотом персоны): полная форма в неё не входит,
-    // секунды и действия — в title индикатора (к6.6 меряет это числом)
-    expect(text, 'полная форма не выходит за пределы строки').not.toContain('1 действие');
-    expect(h.turn()[0].getAttribute('title'), 'детали статуса читаются в title').toContain('1 действие');
-    // Второстепенное (проект и теги) уступает всё: в строке их нет…
-    expect(textNodes(h.container).join(''), 'мета не съедает место индикатора').not.toContain('Проект-Тест');
+    // Подзаголовок — статус: ровно один, формат «думает · м:сс» (Ч1: спиннер и часы)
+    const subs = findAll(h.container, 'chat-mobile-turn');
+    expect(subs.length, 'статус хода в подзаголовке').toBe(1);
+    expect(textNodes(subs[0]).join(''), 'формат статуса — «думает · м:сс»').toContain('думает · 0:00');
+    // Старый индикатор на мобиле больше не рисуется вовсе
+    expect(h.turn().length, 'старый индикатор на мобиле отсутствует').toBe(0);
+    // Мета уступает целиком — не в title, а отсутствует из DOM (спека: «вместо
+    // «проект · персона» — спиннер и «думает · 0:42»»)
+    expect(textNodes(h.container).join(''), 'мета не съедает место статуса').not.toContain('Проект-Тест');
     expect(findAll(h.container, 'chat-tag').length, 'тегов при ходе нет').toBe(0);
-    // …и не теряется: состав строки читается целиком в её title
-    const row = findByTitlePart(h.container, 'Проект-Тест');
-    expect(row, 'состав мета-строки остаётся в title').toBeTruthy();
-    expect(row.getAttribute('title')).toContain('Поиск');
     act(() => { h.root.unmount(); });
   });
 
-  it('к6.2 · индикатор несжимаемый: flexShrink 0, а не «0 1 auto» (иначе его сжимают соседи)', () => {
-    const h = header({ isMobile: true, isWaiting: true, items: [userMsg, toolUse('t1')] });
+  it('к6.2 · индикатор несжимаем на десктопе: flexShrink 0, а не «0 1 auto» (на мобиле индикатора больше нет — Ч1)', () => {
+    const h = header({ isWaiting: true, items: [userMsg, toolUse('t1')] });
     const el = h.turn()[0];
     expect(el.style.flexShrink, 'места в строке индикатор не уступает').toBe('0');
     expect(el.style.flex, 'сжимаемого базиса у него нет').not.toBe('0 1 auto');
     act(() => { h.root.unmount(); });
   });
 
-  it('к6.3 · финал на 360: строка хода снимается целиком, второстепенное возвращается', () => {
+  it('к6.3 · финал на 360 (Ч1): статус уходит из подзаголовка, мета возвращается', () => {
     (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
     const h = header({ isMobile: true, session: namedSession, project, persona: globalPersona, isWaiting: true, items: [userMsg, toolUse('t1')] });
-    expect(h.turn().length).toBe(1);
+    expect(findAll(h.container, 'chat-mobile-turn').length).toBe(1);
     act(() => {
       h.root.render(createElement(ChatHeaderBar, {
         ...base, session: namedSession, project, persona: globalPersona, isMobile: true,
         isWaiting: false, items: [userMsg, toolUse('t1'), resultItem],
       } as never));
     });
-    expect(h.turn().length, 'после финала строки хода нет').toBe(0);
-    // без индикатора его резерв свободен: проект снова в строке
+    expect(findAll(h.container, 'chat-mobile-turn').length, 'после финала статуса в подзаголовке нет').toBe(0);
+    // без статуса его место свободно: проект снова в мета-строке
     expect(textNodes(h.container).join(''), 'без хода мета не вытесняется').toContain('Проект-Тест');
     act(() => { h.root.unmount(); });
   });
@@ -608,37 +591,20 @@ describe('Мета-строка: бюджет тач-зоны только на 
     act(() => { a.root.unmount(); });
   });
 
-  // Предмет возврата QA-3 (ae83d97f): резерв «на худший случай» (160 px) оказался
-  // больше физической строки (39 px), и несжимаемый полный текст индикатора
-  // (120.8 px по замеру) лёг поверх пилюль Ctx и «Расход». Форма собирается по
-  // фактической ширине строки — это правило меряется здесь числом: видимое обязано
-  // быть короче строки, а не «резервироваться про запас».
-  // Возврат R-Ф1 (Major 1): тот же порядок чисел держит и нижнюю границу — самая
-  // короткая несжимаемая форма индикатора обязана умещаться в минимальном бюджете
-  // строки. Прежний резерв по тач-цели идентичности (49) оставлял 27 px при форме
-  // 37 px — индикатор физически не мог уместиться (тот же дефект 7921835b).
-  it('к6.6 · 360: форма статуса — по ширине строки: видимое умещается в строке, детали — в title', () => {
+  // Ч1: на мобиле во время хода мета-строки нет вовсе — подзаголовок целиком отдаётся
+  // статусу «думает · 0:42» (спиннер и часы). Бюджетная механика старого индикатора
+  // (форма по ширине строки, детали в title) осталась только планшету и десктопу:
+  // там строка имеет фактическую ширину, и полная форма («идёт · N с · M действий»)
+  // живёт в ней самой, без уступаний.
+  it('к6.6 · 360 (Ч1): во время хода в шапке один статус-подзаголовок, старого индикатора и меты нет', () => {
     (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
     const h = header({ isMobile: true, session: namedSession, project, persona: globalPersona, ctxEstimate: ctxVisible, isWaiting: true, items: [userMsg, toolUse('t1')] });
-    const el = h.turn()[0];
-    // Физическая ширина мета-строки на мобиле — остаток тач-зоны имени (те же
-    // константы, из которых её считает раскладка): со слотом персоны — визуальный
-    // аватар 28 + зазор (тач-цель 40 — вне ширины ряда, возврат R-Ф1) — 39 px
-    const lineW = META_COMPACT_W - META_COMPACT_W_PERSONA;
-    expect(lineW, 'бюджет строки на 360 — 39 px').toBe(39);
-    // Страж нижней границы (возврат R-Ф1): несжимаемая короткая форма — точка +
-    // зазор + «идёт» — умещается в минимальный бюджет. «Вернуть резерв по тач-цели»
-    // (49) краснит здесь
-    expect(textW('идёт', FS.xs) + TURN_DOT_W + TURN_TEXT_GAP, 'короткая форма умещается в строку').toBeLessThanOrEqual(lineW);
-    // Видимый текст — короткая форма: самая короткая из существующих; короче
-    // индикатор не делает и полную форму не выбрал
-    const text = textNodes(el).join('');
-    expect(text, 'видимый статус на мобиле').toBe('идёт');
-    // Полная форма — в строку не входит (поэтому она и не видимая), но читается
-    // в title: без этого статуса в шапке не было бы вовсе
-    const full = el.getAttribute('title');
-    expect(full, 'полная форма — в title индикатора').toContain('1 действие');
-    expect(textW(full, FS.xs) + TURN_DOT_W + TURN_TEXT_GAP, 'полная форма шире строки — вот почему видимая короткая').toBeGreaterThan(lineW);
+    // Ровно один статус-подзаголовок, без старого индикатора и без меты
+    expect(findAll(h.container, 'chat-mobile-turn').length, 'статус в подзаголовке').toBe(1);
+    expect(h.turn().length, 'старого индикатора на мобиле нет').toBe(0);
+    const text = textNodes(h.container).join('');
+    expect(text).toContain('думает · 0:00');
+    expect(text, 'проекта в шапке при ходе нет').not.toContain('Проект-Тест');
     act(() => { h.root.unmount(); });
   });
 });

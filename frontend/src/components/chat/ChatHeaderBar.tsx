@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo, Fragment, type ReactNode } from 'react';
-import { Plus, Menu as MenuIcon, Tags, Layers, Bell, BellOff, History, Hourglass, ListChecks, Pencil, Pin, Columns3, Trash2, Eye, EyeOff, MoreHorizontal, Archive, ArchiveRestore, HardDrive, ChevronLeft, ChevronRight, Sparkles, SlidersHorizontal, BookOpen } from 'lucide-react';
+import { Plus, Menu as MenuIcon, Tags, Layers, Bell, BellOff, History, Hourglass, ListChecks, Pencil, Pin, Columns3, Trash2, Eye, EyeOff, MoreHorizontal, Archive, ArchiveRestore, HardDrive, ChevronLeft, ChevronRight, ChevronDown, Sparkles, SlidersHorizontal, BookOpen, GitBranch, LayoutGrid, Lock, Unlock } from 'lucide-react';
 import { OPEN_AI_EVENT } from '../../lib/ai/openAiEvent';
 import type { Project, Session, Persona, ProjectTag, ChatItem } from '../../types';
 import { api } from '../../lib/api';
@@ -14,7 +14,11 @@ import { DossierOptOutButton } from './DossierOptOutButton';
 import { PrivateChatToggle } from './PrivateChatToggle';
 import { NotifyButton } from './NotifyButton';
 import { updateChatFields } from '../../lib/chatUpdate';
-import { isNotifySupported, useChatNotifyOn } from '../../lib/notify';
+import { isNotifySupported, setChatNotifyEnabled, useChatNotifyOn } from '../../lib/notify';
+import { onMessage } from '../../lib/signalr';
+import { remapSessionAttachedPaths } from '../../hooks/useSession';
+import { ChatVisibilityError } from '../../features/chat/api';
+import { canShowPrivateChatToggle, isPrivateChatTo, PRIVATE_CHAT_NEEDS_EMPTY } from './PrivateChatToggle';
 import { expiresAt, formatTimeLeft, formatExpiryDate } from '../../lib/expiry';
 import { PersonaAvatar } from '../../features/personas/PersonaAvatar';
 import { PersonaFace } from '../../features/personas/PersonaFace';
@@ -37,7 +41,11 @@ import { C, FONT, FS, R, SP, SHADOW, TB, CHAT_MAX_W, MODAL_W, GROUP_COLORS } fro
 import { useWindowWidth, MOBILE_MAX, TABLET_WIDE_MIN } from '../../lib/breakpoints';
 import { Toolbar, ToolbarIconButton } from '../Toolbar';
 import { ToolbarOverflowMenu, type OverflowItem } from '../ToolbarOverflowMenu';
-import { Badge, Button, Dot, IconButton, ChatTopicIcon, Modal, ModalActions, ConfirmDialog, TextField, Menu, MenuItem, MenuSep, Tooltip } from '../ui';
+import { Badge, Button, CountBadge, Dot, IconButton, ChatTopicIcon, Modal, ModalActions, ConfirmDialog, TextField, Menu, MenuItem, MenuSep, Tooltip } from '../ui';
+import { PressableArea } from '../ui/PressableArea';
+import { ChatPocket } from '../ChatPocket';
+import { ChatUsageSheet } from './ChatUsageSheet';
+import type { FeatureIndexFeature } from '../../types/featureIndex';
 import { FeatureBackChip } from './FeatureBackChip';
 import { clearFeatureLinkFocus, useFeatureLinkFocus } from '../../lib/featurePage';
 import { TITLE_LINK_CLASS, type FeatureHeaderParts } from './feature/FeatureChatCard';
@@ -237,13 +245,16 @@ function RateRow({ w, pip }: { w: RateWindow; pip?: ReactNode }) {
 // wide — более широкий поповер на узких раскладках (мобил/планшет: для объединённого
 // чипа с несколькими секциями — шире → меньше переносов → ниже по высоте, помещается на экран).
 // isCompact — планшет (использует мобильную механику поповера wide).
-function BadgeShell({ label, amount, title, tip, ariaLabel, isMobile, isCompact, tone, ring, wide, pulse, resetKey, children }: {
+function BadgeShell({ label, amount, title, tip, ariaLabel, isMobile, isCompact, tone, ring, wide, pulse, resetKey, onOpen, children }: {
   label?: string; amount: React.ReactNode; title: string; ariaLabel?: string; isMobile?: boolean; isCompact?: boolean;
   // Оформленная подсказка вместо нативного title (тот тогда не ставится — иначе две подсказки)
   tip?: React.ReactNode;
   tone?: 'warn' | 'danger'; ring?: boolean; wide?: boolean; pulse?: boolean;
   // Попап показывает данные конкретного чата — при смене чата закрываем
   resetKey?: string;
+  // Задан — тап зовёт внешнее действие (мобильная шторка «Контекст и расход»)
+  // вместо поповера; сам поповер в этом режиме не открывается
+  onOpen?: () => void;
   children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -257,7 +268,7 @@ function BadgeShell({ label, amount, title, tip, ariaLabel, isMobile, isCompact,
   const button = (
       <button
         type="button"
-        onClick={() => setOpen(o => !o)}
+        onClick={() => { if (onOpen) onOpen(); else setOpen(o => !o); }}
         title={tip ? undefined : title}
         aria-label={ariaLabel}
         style={{
@@ -927,6 +938,8 @@ export function RingPillBadge(props: {
   sessionId?: string;
   // Только витрина: форсировать состояние локальной модели (обходит хук)
   forceLocalModel?: LocalModelLiveState;
+  // Мобильная шапка Ч1: тап открывает шторку «Контекст и расход» вместо поповера
+  onOpen?: () => void;
 }) {
   const {
     estimate, isCompacting, isCliProvider, providerName, cost, falCost, glifCost, balance, windows, isMobile, isCompact,
@@ -1112,6 +1125,7 @@ export function RingPillBadge(props: {
       wide={isCompact}
       pulse={wfActive}
       resetKey={props.resetKey}
+      onOpen={props.onOpen}
       title={title}
       tip={tip}
       ariaLabel={title}
@@ -1164,6 +1178,19 @@ export function RingPillBadge(props: {
       )}
     </BadgeShell>
   );
+}
+
+// Данные левого кармана (Ф5) для мобильной шапки: вызывающий экран отдаёт уже
+// загруженные списки и переходы, своего кэша и запросов шапка не заводит.
+// Не задано — названия-кармана в шапке нет (чат без владельца списка, стена).
+export interface ChatPocketData {
+  projectName: string;
+  projectId: string;
+  sessions: Session[];
+  features?: FeatureIndexFeature[];
+  onSelectChat: (chat: Session) => void;
+  onNewChat?: () => void;
+  onAllChats?: () => void;
 }
 
 interface ChatHeaderBarProps {
@@ -1233,6 +1260,14 @@ interface ChatHeaderBarProps {
   // Лента прокручена от начала — только тогда шапку отделяет линия. В начале ленты
   // отделять нечего, и черта лежала бы поперёк пустого чата без причины
   scrolled?: boolean;
+  // Ч1: мобильный карман чатов по тапу на название (ChatPocket). Не задан — кармана нет
+  pocket?: ChatPocketData | null;
+  // Ч1: «Панели» — шторка П1 владельца экрана; не задан — кнопки в шапке нет
+  onOpenPanels?: () => void;
+  // Бейдж «Панелей» — число незафиксированных изменений (тот же счётчик, что у рельсы)
+  panelsBadge?: number;
+  // Ч1: «Ветка чата» из шторки «⋯» — владелец экрана знает якорь последней реплики
+  onBranchChat?: () => void;
 }
 
 // «Обновить название чата» — запускается через AI-палитру (действие chat.retitle).
@@ -1447,6 +1482,73 @@ function useTurnStatus(chatId: string, isWaiting: boolean, items: ChatItem[], en
   return { active, seconds, actions, full };
 }
 
+// Мобильный живой ход (Ч1): «думает · 0:42» в подзаголовке названия-кармана.
+// Источник активности — события хода SignalR (status_changed/result/exited), и КАЖДОЕ
+// сверяется с id чата: событие чужой сессии в эту шапку не попадает. isWaiting ленты —
+// затравка на случай, когда ход начался до монтирования шапки, и гашение, когда лента
+// уже знает финал (reconcile не заводит второе состояние).
+const fmtTurnClock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+
+function useMobileTurn(sessionId: string, isWaiting: boolean, enabled: boolean): { active: boolean; text: string } {
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const [seconds, setSeconds] = useState(0);
+  const startedRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const off = onMessage(msg => {
+      // Сверка id — иначе событие хода другого чата поднимет секундомер здесь
+      if (msg.sessionId !== sessionId) return;
+      if (msg.type === 'status_changed') {
+        if (msg.status === 'active') {
+          if (startedRef.current == null) {
+            startedRef.current = Date.now();
+            setStartedAt(startedRef.current);
+          }
+        } else if (startedRef.current != null) {
+          startedRef.current = null;
+          setStartedAt(null);
+        }
+        return;
+      }
+      if (msg.type === 'result' || msg.type === 'exited') {
+        if (startedRef.current != null) {
+          startedRef.current = null;
+          setStartedAt(null);
+        }
+      }
+    });
+    return off;
+  }, [sessionId, enabled]);
+
+  // Затравка и гашение от ленты: ход уже идёт — отсчёт с этого момента; лента знает
+  // финал — снимаем. Внутри одного хода повторные isWaiting не сбрасывают отсчёт.
+  useEffect(() => {
+    if (!enabled) {
+      startedRef.current = null;
+      setStartedAt(null);
+      return;
+    }
+    if (isWaiting && startedRef.current == null) {
+      startedRef.current = Date.now();
+      setStartedAt(startedRef.current);
+    } else if (!isWaiting && startedRef.current != null) {
+      startedRef.current = null;
+      setStartedAt(null);
+    }
+  }, [enabled, isWaiting]);
+
+  // Секунды — один интервал на живой ход
+  useEffect(() => {
+    if (startedAt == null) { setSeconds(0); return; }
+    setSeconds(0);
+    const t = setInterval(() => setSeconds(Math.floor((Date.now() - startedAt) / 1000)), 1000);
+    return () => clearInterval(t);
+  }, [startedAt]);
+
+  return { active: startedAt != null, text: `думает · ${fmtTurnClock(seconds)}` };
+}
+
 // Строка индикатора — только отрисовка: состояние и интервал — в useTurnStatus (один на
 // шапку). Форма — по фактической ширине строки, а не по «худшему случаю» (возврат QA-3:
 // резерв на 160 px при строке 39 px — несжимаемый текст в 120.8 px по замеру лёг
@@ -1489,7 +1591,7 @@ function ChatTurnStatus({ turn, isCompact, budgetW }: {
   );
 }
 
-export function ChatHeaderBar({ session, project, hasMessages, online, cost, falCost, glifCost, rateWindows, isMobile, onBack, activeWorkflow, lastMechanic, onOpenSidebar, ctxEstimate, isWaiting, items, isCompacting, canCompact, compactNote, onCompact, persona, agent, participants, onSessionUpdated, onAttachmentMoves, onAddToWall, onChatDeleted, island, compact, contextBar, feature, featureBarFeatureIds, scrolled }: ChatHeaderBarProps) {
+export function ChatHeaderBar({ session, project, hasMessages, online, cost, falCost, glifCost, rateWindows, isMobile, onBack, activeWorkflow, lastMechanic, onOpenSidebar, ctxEstimate, isWaiting, items, isCompacting, canCompact, compactNote, onCompact, persona, agent, participants, onSessionUpdated, onAttachmentMoves, onAddToWall, onChatDeleted, island, compact, contextBar, feature, featureBarFeatureIds, scrolled, pocket, onOpenPanels, panelsBadge, onBranchChat }: ChatHeaderBarProps) {
   // Вклады слота chat-header-action: невидимый слушатель «Итог сессии в заметку»
   // и его пункт в правом клик-меню. Нет подсистемы — нет и вкладов, остальные
   // AI-действия чата к заметкам не относятся и остаются.
@@ -1757,6 +1859,61 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // feature-гейт, что у индикатора)
   const sheetTurnText = feature || !turn.active ? null : turn.full;
 
+  // Ч1 (screens-chat.md `running`): мобильный подзаголовок во время живого хода —
+  // спиннер и «думает · 0:42» вместо меты «проект · теги…»; мета возвращается сразу
+  // после финала. Источник — события хода SignalR (useMobileTurn), и каждое из них
+  // сверяется с id сессии: событие чужого чата не поднимает секундомер в этой шапке.
+  // isWaiting ленты — затравка до первого события и гашение при финале, состояние
+  // второго раза хук не заводит. В чате фичи подзаголовок прежний — ссылка фичи
+  // видна всегда (Ф2).
+  const mobileTurn = useMobileTurn(session.id, isWaiting, !!isMobile);
+
+  // Ч1: слои мобильной шапки — карман по названию и шторка «Контекст и расход».
+  // Шторку «⋯» на мобиле рисует ToolbarOverflowMenu (Ф2), своего состояния ей здесь нет.
+  // Смена чата закрывает слои: они показывают данные своей сессии
+  const [pocketOpen, setPocketOpen] = useState(false);
+  const [usageOpen, setUsageOpen] = useState(false);
+  // Тумблеры шторки «⋯»: сохранение идёт запросом — второй тап ждёт ответа
+  const [savingNotify, setSavingNotify] = useState(false);
+  const [savingPrivate, setSavingPrivate] = useState(false);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- сброс слоёв при смене чата
+  useEffect(() => { setPocketOpen(false); setUsageOpen(false); }, [session.id]);
+  // Ч1: тап по названию открывает карман — только когда владелец отдал его данные.
+  // Без кармана тап ведёт прежнюю шторку «Недавние» (ChatSwitcherTrigger)
+  const openPocket = () => { if (pocket) setPocketOpen(true); };
+  // Ч1: сохранение переключателя «Уведомить, когда готово» из шторки «⋯» — тот же путь,
+  // что у кнопки NotifyButton: полный Session — истина шапки. Повторный тап в saving
+  // ждёт ответа: двойной тап — один запрос
+  const saveNotify = (enable: boolean) => {
+    if (savingNotify) return;
+    setSavingNotify(true);
+    setChatNotifyEnabled(session, enable)
+      .then(({ enabled, session: s }) => {
+        if (s) onSessionUpdated?.(s);
+        // Разрешение браузера не выдано — состояние чата не изменилось: скажем прямо
+        if (enabled !== enable) showToast('Уведомления', 'Разрешение на уведомления не выдано', 'info');
+      })
+      .catch(() => showToast('Уведомления', 'Не удалось изменить уведомления чата', 'info'))
+      .finally(() => setSavingNotify(false));
+  };
+  // Ч1: сохранение «Приватный чат» из шторки — тот же путь, что у PrivateChatToggle:
+  // полный Session — истина шапки, карта переноса вложений уходит наверх (S2d-6b).
+  // Двойной тап в saving — один запрос, отказ — тост без необработанного rejection
+  const savePrivate = (next: boolean) => {
+    if (savingPrivate) return;
+    setSavingPrivate(true);
+    api.chats.setChatVisibility(session.id, next)
+      .then(({ attachmentMoves, ...updated }) => {
+        onSessionUpdated?.(updated);
+        if (attachmentMoves && Object.keys(attachmentMoves).length > 0) {
+          remapSessionAttachedPaths(session.id, attachmentMoves);
+          onAttachmentMoves?.(attachmentMoves);
+        }
+      })
+      .catch(e => showToast('Приватный чат', e instanceof ChatVisibilityError ? e.message : 'Не удалось изменить видимость чата', 'info'))
+      .finally(() => setSavingPrivate(false));
+  };
+
   // Мета-строка шапки: слоты опциональны и схлопываются. На десктопе, планшете и в
   // hero их берут все — ряду хватает фактической ширины, а при тесноте имя режется
   // flex'ом (shrink 100). Только на мобиле (≤ MOBILE_MAX) свободной ширины нет:
@@ -1906,7 +2063,17 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // Отдельной мобильной строки хода больше нет: индикатор резервирует себе место в
   // мета-строке (см. metaLine), поэтому он в ней всегда, а не второй строкой под
   // заголовком — высота шапки (TB.heightMobile 56, с фичевой кромкой 58) не растёт.
-  const subtitleRow = (hero: boolean): ReactNode => metaLine(hero, turnLive);
+  // Ч1: во время живого хода подзаголовок — статус «думает · 0:42»; в остальное время —
+  // обычная мета. Полоса статуса — ровно мобил (isMobile), чат фичи не переключает
+  // подзаголовок (ссылка фичи видна всегда — Ф2).
+  const subtitleRow = (hero: boolean): ReactNode => (isMobile && mobileTurn.active && !feature)
+    ? (
+      <div data-testid="chat-mobile-turn" style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, marginTop: hero ? 3 : 1 }}>
+        <span className="tool-spinner" style={{ width: 10, height: 10, flexShrink: 0 }} />
+        <span style={{ fontFamily: FONT.sans, fontSize: 11.5, color: C.textMuted, whiteSpace: 'nowrap' }}>{mobileTurn.text}</span>
+      </div>
+    )
+    : metaLine(hero, turnLive);
 
   // Слот идентичности слева: стек участников (группа), аватар персоны, иначе пусто.
   // В hero у персоны — фото скруглённым квадратом с чётким краем (вариант A).
@@ -2012,21 +2179,44 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
       <MenuIcon size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
     </ToolbarIconButton>
   ) : null;
-  // Мобила: «назад» и имя чата — две раздельные цели. Стрелка уводит к списку, имя
-  // с шевроном открывает шторку переключателя чатов (ChatSwitcherTrigger).
-  // Дефект e20cf9d5: ряд несёт NAME_ZONE_GAP между ними — тач-цель аватара выступает
-  // за левый край зоны имени на IDENTITY_TARGET_PAD; без зазора она входила в цель
-  // «Назад» ровно на этот выступ (пересечение 6 px на 390).
+  // Мобила: «назад» и имя чата — две раздельные цели. Стрелка уводит туда, откуда
+  // пришли (стек таба Ф3 — дело владельца экрана, onBack). Тап по названию — второй
+  // вход: открывает левый карман (Ч1, screens-chat.md `pocket`), когда владелец отдал
+  // его данные (pocket). ChatSwitcherSheet в мобильной шапке чата больше не живёт —
+  // его роль взял карман; триггер остаётся фолбэком для поверх без владельца списка
+  // (стена, онбординг), где карман не предусмотрен. Дефект e20cf9d5: ряд несёт
+  // NAME_ZONE_GAP между целями — тач-цель аватара выступает за левый край зоны имени
+  // на IDENTITY_TARGET_PAD; без зазора она входила в цель «Назад» ровно на этот
+  // выступ (пересечение 6 px на 390).
   const titleEl = isMobile && onBack ? (
     // Минимум ширины — тач-зона имени с зазором: правый кластер не вправе ужать её до нуля
     <div style={{ display: 'flex', alignItems: 'center', gap: NAME_ZONE_GAP, flex: 1, minWidth: TB.iconHitMobile - SP.sm + NAME_ZONE_GAP + CHAT_SWITCHER_MIN_W }}>
       <IconButton size="lg" onClick={onBack} title="Назад к списку" style={{ marginLeft: -SP.sm }}>
         <ChevronLeft size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
       </IconButton>
-      {/* «Шторка» (решение Андрея): подробности живого хода — в уже существующей шторке,
-          открываемой тапом по заголовку: тот же источник состояния (turn выше), без
-          второго таймера; в чате фичи и без хода — null, новых строк там нет */}
-      <ChatSwitcherTrigger currentId={session.id} turnDetails={sheetTurnText}>{titleBlock}</ChatSwitcherTrigger>
+      {pocket ? (
+        /* Ч1: тач-зона названия — вход в карман. Тот же примитив (PressableArea),
+           что у прежнего переключателя: цель 40×40, отклик и кольцо фокуса.
+           Метка cc-chat-switch — по ней зону находят e2e-сценарии. */
+        <PressableArea
+          aria-haspopup="dialog" aria-label="Соседние чаты" title="Соседние чаты"
+          feedback className="cc-chat-switch"
+          onPress={openPocket}
+          style={{
+            flex: 1, minWidth: CHAT_SWITCHER_MIN_W, minHeight: TB.iconHitMobile,
+            display: 'flex', alignItems: 'center', gap: SP.xs, borderRadius: R.md,
+          }}
+        >
+          <span style={{ display: 'flex', flex: '0 1 auto', minWidth: 0 }}>{titleBlock}</span>
+          <span style={{ display: 'flex', flexShrink: 0, color: C.textMuted }}>
+            <ChevronDown size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+          </span>
+        </PressableArea>
+      ) : (
+        /* Фолбэк без кармана: прежняя шторка «Недавние» с подробностями живого хода
+           (подробности туда проходят от того же turn выше, без второго таймера) */
+        <ChatSwitcherTrigger currentId={session.id} turnDetails={sheetTurnText}>{titleBlock}</ChatSwitcherTrigger>
+      )}
     </div>
   ) : titleBlock;
   // «← к фиче {название}» (Ф-pl-b): чат открыт переходом ИЗ страницы фичи — в шапке
@@ -2096,6 +2286,10 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
       resetKey={preview ? `menu-${session.id}` : session.id}
       sessionId={session.id}
       items={items}
+      // Ч1 (`usage`): на мобиле тап по чипу в ШАПКЕ открывает шторку «Контекст и
+      // расход» вместо поповера; десктоп и планшет оставляют поповер (wide). Превью
+      // чипа в меню «⋯» — не вход: его тап открывает поповер образца, не шторку
+      onOpen={!preview && isMobile ? () => setUsageOpen(true) : undefined}
     />
   );
   // Бейдж расхода токенов чата (аналитика v2): обновляется по завершению хода —
@@ -2205,6 +2399,8 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   );
   const wikiHeadless = wikiAvailable && !rowActions.includes('wiki') ? wikiMenuNode(true) : null;
   const [deleteAsk, setDeleteAsk] = useState(false);
+  // Двойной тап «Удалить чат» — один запрос: замок держится до ответа
+  const deleteBusyRef = useRef(false);
   // Сохранение имени — одна точка на кнопку «Сохранить» и на Enter в поле
   // Отказ бэка «только автор» (устаревшая роль на клиенте) показываем текстом ответа
   const failToast = (title: string, fallback: string) => (e: unknown) =>
@@ -2484,6 +2680,24 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
         onClick: () => headerVis.toggle(k),
       },
     };
+    // Ч1 (`menu`): на мобиле «Уведомить, когда готово» — строка-переключатель прямо
+    // в шторке (меню не закрывается), сохранение — saveNotify с замком savingNotify.
+    // Глазик видимости кнопки в ряду остаётся спутником строки.
+    if (isMobile && k === 'notify' && isNotifySupported() && !denied) {
+      return {
+        key: 'notify',
+        icon: notifyOn ? <Bell size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} /> : <BellOff size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />,
+        label: 'Уведомить, когда готово',
+        toggle: notifyOn,
+        disabled: savingNotify,
+        onClick: () => saveNotify(!notifyOn),
+        action: {
+          icon: visible ? <Eye size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} /> : <EyeOff size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />,
+          title: visible ? 'Убрать в меню' : 'Показывать кнопкой в ряду',
+          onClick: () => headerVis.toggle(k),
+        },
+      };
+    }
     if (isNarrow && k === 'expiry' && expiryValue) {
       it.label = 'Срок чата';
       it.value = <span style={{ color: expiryUrgent ? C.warningText : C.textSecondary }}>{expiryValue}</span>;
@@ -2493,6 +2707,39 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   if (isNarrow) {
     const i = overflowActionItems.findIndex(x => x.key === 'expiry');
     if (i > 0) { const [e] = overflowActionItems.splice(i, 1); overflowActionItems.unshift(e); }
+  }
+  // Ч1 (`menu`): мобильные дополнения шторки «⋯». «Ветка чата» — сервер заводит ветку
+  // от последней реплики (якорь знает владелец экрана, onBranchChat) — строкой сразу
+  // после «Переименовать». «Приватный чат» — строкой-переключателем сразу после
+  // «Уведомить» (границы те же, что у бэка: только автор в общем проекте, включение —
+  // до первого сообщения). На десктопном дропдауне их нет: у десктопа ветка — в ленте
+  // (кнопка под ответом), приватность — кнопка-тумблер в ряду.
+  if (isMobile) {
+    const renameIdx = overflowActionItems.findIndex(x => x.key === 'rename');
+    if (onBranchChat && renameIdx >= 0) {
+      overflowActionItems.splice(renameIdx + 1, 0, {
+        key: 'branch', icon: <GitBranch size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />, label: 'Ветка чата',
+        disabled: !online,
+        sublabel: !online ? 'Нужен интернет' : undefined,
+        onClick: () => onBranchChat(),
+      });
+    }
+    if (canShowPrivateChatToggle(session, project, myUserId)) {
+      const privateOn = isPrivateChatTo(session, myUserId);
+      // Включить нельзя: переписка уже есть (бэк ответил бы 409). Выключить — можно всегда
+      const privateBlocked = !privateOn && (hasMessages || (session.messageCount ?? 0) > 0 || !!session.lastMessage);
+      // Вставка после «Уведомить» (если тот есть) — иначе сразу после ветки/переименования
+      const notifyIdx = overflowActionItems.findIndex(x => x.key === 'notify');
+      const at = notifyIdx >= 0 ? notifyIdx + 1 : renameIdx + 1;
+      overflowActionItems.splice(at < 0 ? overflowActionItems.length : at, 0, {
+        key: 'private', icon: privateOn ? <Lock size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} /> : <Unlock size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />,
+        label: 'Приватный чат',
+        toggle: privateOn,
+        disabled: savingPrivate || privateBlocked,
+        sublabel: privateBlocked ? PRIVATE_CHAT_NEEDS_EMPTY : undefined,
+        onClick: () => savePrivate(!privateOn),
+      });
+    }
   }
   const headerOverflow = headerActions.length > 0 ? (
     <ToolbarOverflowMenu title="Ещё" isMobile={isCompact}
@@ -2528,8 +2775,20 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   ) : null;
   // Ghost-заглушение ряда действий — только на десктопе (класс сам гасится вне
   // hover-media): компактные раскладки получают полную непрозрачность
+  // Ч1: «Панели» — вход в шторку панелей владельца экрана (П1) с бейджем числа
+  // незафиксированных изменений (panelsBadge). Только мобила: на планшете панельную
+  // рельсу ведёт drawer, и второго входа ему не нужно; без владельца (onOpenPanels
+  // не задан) кнопки нет вовсе. Порядок ряда — «⋯», затем «Панели».
+  const panelsBtn = isMobile && onOpenPanels ? (
+    <span style={{ position: 'relative', display: 'inline-flex', flexShrink: 0 }}>
+      <ToolbarIconButton onClick={onOpenPanels} ariaLabel="Панели">
+        <LayoutGrid size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+      </ToolbarIconButton>
+      {!!panelsBadge && panelsBadge > 0 && <CountBadge value={panelsBadge} />}
+    </span>
+  ) : null;
   const actionBtns = isCompact
-    ? <div style={{ display: 'flex', alignItems: 'center', gap: 0, flexShrink: 0 }}>{retitleBtn}{extractBtn}{summaryBtn}{privateBtn}{rowActions.map(k => <span key={k} style={{ display: 'flex', flexShrink: 0 }}>{rowNode(k)}</span>)}{wikiHeadless}{headerOverflow}</div>
+    ? <div style={{ display: 'flex', alignItems: 'center', gap: 0, flexShrink: 0 }}>{retitleBtn}{extractBtn}{summaryBtn}{isMobile ? null : privateBtn}{rowActions.map(k => <span key={k} style={{ display: 'flex', flexShrink: 0 }}>{rowNode(k)}</span>)}{wikiHeadless}{headerOverflow}{panelsBtn}</div>
     // На десктопе кнопки — неразрывная группа: при переносе кластера уходят вниз целиком,
     // оставаясь последними у правого края (мышечная память на позицию). Ghost-класс
     // приглушает ряд в покое; «⋯» стоит ВНЕ него — это единственный путь к скрытым
@@ -2727,17 +2986,53 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
           confirmVariant="danger"
           // Промис — чтобы кнопка показывала спиннер, пока идёт запрос: удаление
           // чата с транскриптом не мгновенное, а гасить диалог раньше ответа значит
-          // врать про результат
+          // врать про результат. Двойной тап «Удалить» — один запрос: замок держится
+          // до ответа (deleteBusyRef), второй тап в окно замка уходит впустую.
           onConfirm={() => {
+            if (deleteBusyRef.current) return Promise.resolve();
+            deleteBusyRef.current = true;
             const del = session.projectId
               ? api.sessions.delete(session.projectId, session.id)
               : api.chats.delete(session.id);
             // Уйти из удалённого чата и обновить список — дело владельца экрана
             return del
               .then(() => { setDeleteAsk(false); onChatDeleted?.(session.id); })
-              .catch(e => { setDeleteAsk(false); failToast('Чат', 'Не удалось удалить чат')(e); });
+              .catch(e => { setDeleteAsk(false); failToast('Чат', 'Не удалось удалить чат')(e); })
+              .finally(() => { deleteBusyRef.current = false; });
           }}
           onCancel={() => setDeleteAsk(false)}
+        />
+      )}
+      {/* Ч1: слои мобильной шапки — порталы. Карман по тапу на название: данные
+          владельца экрана (pocket), своего списка у шапки нет. Шторка «Контекст и
+          расход» по тапу на чип: те же данные, что у поповера чипа (estimate, cost,
+          компакт), та же команда сжатия — но в половину экрана */}
+      {pocketOpen && pocket && (
+        <ChatPocket
+          projectName={pocket.projectName}
+          projectId={pocket.projectId}
+          sessions={pocket.sessions}
+          features={pocket.features}
+          currentSessionId={session.id}
+          onSelectChat={pocket.onSelectChat}
+          onClose={() => setPocketOpen(false)}
+          onNewChat={pocket.onNewChat}
+          onAllChats={pocket.onAllChats}
+        />
+      )}
+      {usageOpen && (
+        <ChatUsageSheet
+          onClose={() => setUsageOpen(false)}
+          estimate={ctxEstimate}
+          cost={cost}
+          model={session.model}
+          isWaiting={isWaiting}
+          isCompacting={isCompacting}
+          canCompact={canCompact}
+          compactNote={compactNote}
+          onCompact={onCompact}
+          online={online}
+          assistantName={asstName}
         />
       )}
     </>

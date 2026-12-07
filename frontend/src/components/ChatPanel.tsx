@@ -68,7 +68,7 @@ import { FeatureChatCard, type FeatureHeaderParts } from './chat/feature/Feature
 import { useIsTouch } from '../lib/breakpoints';
 import { setChatContext, AI_RECOMPUTE_EVENT } from '../lib/ai/chatContext';
 import { setFabObstacle } from '../lib/ai/fabObstacle';
-import { ChatHeaderBar, type CostStats, type FalCostStats } from './chat/ChatHeaderBar';
+import { ChatHeaderBar, type CostStats, type FalCostStats, type ChatPocketData } from './chat/ChatHeaderBar';
 import { computeGlifGenStats } from './chat/glifStats';
 import { ChatProjectContext, ToolLivenessContext, ChatTreePathContext, ChatSessionContext, ChatOpenFileContext, ChatOpenReaderContext, ChatOpenTaskContext, FalCostContext, GlifCostContext, AssistantNameContext, MediaVisibilityContext, PersonaContext, SpeakingItemContext, TeamPlanContext, TeamEscalationContext, ChildFeedContext, type TeamPlanChatContext, type TeamEscalationChatContext } from './chat/contexts';
 import { WaitingIndicator } from './ui/WaitingIndicator';
@@ -195,6 +195,18 @@ interface Props {
   // При childFeedKinds вместо взрослой ChatHeaderBar рисуется детская шапка урока:
   // аватар и имя репетитора, метка предмета и постоянная строка «Уроки видит …».
   childHeader?: ChildLessonHeaderData;
+  // Ч1: мобильный карман чатов по тапу на название шапки (ChatPocket). Данные —
+  // уже загруженные списки владельца экрана, своего запроса карман не заводит.
+  // Не задан — названия-кармана в шапке нет: тап по названию ведёт прежнюю шторку
+  // «Недавние» (ChatSwitcherTrigger)
+  pocket?: ChatPocketData | null;
+  // Ч1: «Панели» в мобильной шапке — шторка панелей владельца экрана (П1); не задан —
+  // кнопки в шапке нет. Бейдж — число незафиксированных изменений (тот же счётчик,
+  // что у рельсы «Изменений»)
+  onOpenPanels?: () => void;
+  panelsBadge?: number;
+  // Ч1: «Ветка чата» из шторки «⋯» — владелец экрана знает якорь последней реплики
+  onBranchChat?: () => void;
 }
 
 // Предел одной загрузки — совпадает с RequestSizeLimit эндпоинта загрузки вложений
@@ -3076,6 +3088,20 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       feature={feature}
       featureBarFeatureIds={hasFeatureRow ? featureBarIds : undefined}
       contextBar={contextBar}
+      // Ч1: мобильные входы шапки — карман по названию, «Панели» с бейджем изменений
+      // и «Ветка чата» из шторки «⋯». Ветку владелец экрана может отдать своей командой
+      // (onBranchChat); по умолчанию — якорь последней реплики из ленты (та же команда
+      // handleBranch, что у кнопок ветвления под ответами). Нет якоря или фичи ветвления
+      // — обработчик замолкает, и пункта в шторке не будет
+      pocket={pocket}
+      onOpenPanels={onOpenPanels}
+      panelsBadge={panelsBadge}
+      onBranchChat={onBranchChat ?? (() => {
+        const anchors = branchAnchors.userIdx;
+        const last = anchors.length > 0 ? anchors[anchors.length - 1] : -1;
+        if (last < 0 || !branchAvailable) return;
+        void handleBranch({ userMessageIndex: last, anchorText: branchAnchorText(last), include: 'turn' });
+      })()}
     />
   );
   // Детский режим (Ф1h, решение Андрея 19.11, разрез §16): при childFeedKinds шапка

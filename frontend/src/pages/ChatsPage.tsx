@@ -537,6 +537,17 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
               onSessionUpdated={handleChatEdited}
               onWorkflowRunning={handleWorkflowRunning}
               availableChatIds={availableChatIds}
+              // Ч1: карман по тапу на название — роль прежней шторки «Недавние»
+              // (ChatSwitcherSheet). В хабе проекта нет: имя кармана — «Чаты», дерево
+              // — весь список хаба, «Все чаты» уводит на список (вершина стека таба)
+              pocket={{
+                projectName: 'Чаты',
+                projectId: 'chats',
+                sessions: chats,
+                onSelectChat: selectChat,
+                onNewChat: newChat,
+                onAllChats: backToList,
+              }}
             />
           </div>
         ) : (

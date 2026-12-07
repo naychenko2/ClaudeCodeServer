@@ -3317,7 +3317,13 @@ const windowWidth = useWindowWidth();
               ? (
                 // Детская проводка (Ф1f): те же пропы, что десктопу через DesktopWorkspace, —
                 // мобильная ветка рисует ChatPanel сама (точка названа в отчёте Ф1j)
-                <ChatPanel session={activeSession} project={project} onOpenFile={handleOpenFileFromChat} onOpenReader={handleOpenReader} pendingMessage={pendingMessage} onPendingMessageSent={() => setPendingMessage(undefined)} onSessionUpdated={handleSessionUpdated} isMobile={isMobile} onBack={backFromChat} onWorkflowRunning={handleWorkflowRunning} skills={composerSkills} agents={skillsData?.agents} attachedFiles={attachedFiles} onAttachedFilesChange={setAttachedFiles} onChatDeleted={handleClearSession} contextBar={contextChipsMobile} availableChatIds={availableSessionIds} childFeatures={childProps?.features} childFeedKinds={childProps?.feedKinds} childHeader={childProps?.header} />
+                <ChatPanel session={activeSession} project={project} onOpenFile={handleOpenFileFromChat} onOpenReader={handleOpenReader} pendingMessage={pendingMessage} onPendingMessageSent={() => setPendingMessage(undefined)} onSessionUpdated={handleSessionUpdated} isMobile={isMobile} onBack={backFromChat} onWorkflowRunning={handleWorkflowRunning} skills={composerSkills} agents={skillsData?.agents} attachedFiles={attachedFiles} onAttachedFilesChange={setAttachedFiles} onChatDeleted={handleClearSession} contextBar={contextChipsMobile} availableChatIds={availableSessionIds} childFeatures={childProps?.features} childFeedKinds={childProps?.feedKinds} childHeader={childProps?.header}
+                  // Ч1: карман проекта по тапу на название, «Панели» с бейджем изменений —
+                  // та же шторка П1 (openPanelSheet), счётчик тот же, что у рельсы
+                  pocket={{ projectName: project.name, projectId: project.id, sessions, features: featureIndex.features, onSelectChat: handleSelectSession }}
+                  onOpenPanels={() => openPanelSheet()}
+                  panelsBadge={sheetChangesCount}
+                />
               )
               : NoSession
             }

@@ -211,6 +211,22 @@ vi.mock('../components/SessionList', async () => {
   };
 });
 
+// ── ProjectChatsSegment (сегмент «Чаты», П2): заглушка. Проп onSelectChat — тот же
+//     handleSelectSession, что раньше приезжал SessionList'у: в мобильном потоке
+//     SessionList больше не монтируется, handle ловим отсюда (MAJOR-3, M1). ──
+const chatsSegmentMock = vi.hoisted(() => ({
+  onSelectChat: null as ((s: Session, first?: string, autoSelect?: boolean) => void) | null,
+}));
+vi.mock('../components/ProjectChatsSegment', async () => {
+  const { createElement } = await import('react');
+  return {
+    ProjectChatsSegment: ({ onSelectChat }: { onSelectChat?: (s: Session, first?: string, autoSelect?: boolean) => void }) => {
+      chatsSegmentMock.onSelectChat = onSelectChat ?? null;
+      return createElement('div', { 'data-testid': 'chats-segment-stub' });
+    },
+  };
+});
+
 // ── TaskBoard: тяжёлая доска (select/options) не живёт в fake-DOM — заглушка. Для проверки
 //     «доска занимает центр» хватает самого факта режима «Задачи» + включённой доски. ──
 vi.mock('../features/tasks/board/TaskBoard', async () => {
@@ -426,6 +442,7 @@ describe('WorkspacePage: центр — страница фичи соседом
     videoStageMock.center = null;
     sessionListMock.onSessionUpdated = null;
     sessionListMock.onSelect = null;
+    chatsSegmentMock.onSelectChat = null;
     personasPanelMock.onShowTeam = null;
     const idx = { features: [feat()], chats: {} } as FeaturesIndex;
     indexTest.setIndex('p1', idx);
@@ -2089,8 +2106,9 @@ describe('WorkspacePage: центр — страница фичи соседом
 
     // Выбор chatB с autoSelect=true (путь leaveActiveChat после архивации активного чата):
     // handleSelectSession(chatB, undefined, true) → closeFeaturePage вне if (!autoSelect).
-    expect(sessionListMock.onSelect, 'onSelect (handleSelectSession) не зафиксирован в SessionList-моке (MAJOR-3)').toBeTruthy();
-    act(() => { (sessionListMock.onSelect as (s: Session, first?: string, autoSelect?: boolean) => void)(chatB, undefined, true); });
+    // П2: в мобильном потоке handleSelectSession приезжает сегменту «Чаты» (onSelectChat)
+    expect(chatsSegmentMock.onSelectChat, 'onSelectChat (handleSelectSession) не зафиксирован в моке сегмента «Чаты» (MAJOR-3)').toBeTruthy();
+    act(() => { (chatsSegmentMock.onSelectChat as (s: Session, first?: string, autoSelect?: boolean) => void)(chatB, undefined, true); });
     await act(async () => { vi.advanceTimersByTime(100); });
 
     // Страница скрыта, соседний чат (chatB) выбран и виден.
@@ -2124,9 +2142,11 @@ describe('WorkspacePage: центр — страница фичи соседом
     // Страница открыта по диплинку (до автовыбора).
     expect(findNodeByAttr(container, 'data-testid', 'feature-page-close'),
       'страница фичи не открыта по диплинку (M1)').not.toBeNull();
-    // Стартовый автовыбор первого чата (SessionList: onSelect(live[0], undefined, true)).
-    expect(sessionListMock.onSelect, 'onSelect (handleSelectSession) не зафиксирован (M1)').toBeTruthy();
-    act(() => { (sessionListMock.onSelect as (s: Session, first?: string, autoSelect?: boolean) => void)(session, undefined, true); });
+    // Стартовый автовыбор первого чата: на мобиле handleSelectSession приезжает сегменту
+    // «Чаты» (onSelectChat, П2), на десктопе — SessionList'у (onSelect).
+    const handle = mobile ? chatsSegmentMock.onSelectChat : sessionListMock.onSelect;
+    expect(handle, 'onSelect (handleSelectSession) не зафиксирован (M1)').toBeTruthy();
+    act(() => { (handle as (s: Session, first?: string, autoSelect?: boolean) => void)(session, undefined, true); });
     await act(async () => { vi.advanceTimersByTime(100); });
     // КЛЮЧЕВОЕ (M1): страница НЕ закрыта стартовым автовыбором — «Закрыть» на месте.
     expect(findNodeByAttr(container, 'data-testid', 'feature-page-close'),

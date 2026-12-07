@@ -61,7 +61,8 @@ import { ICON_SIZE, ICON_STROKE } from '../components/ui/icons';
 import { showToast } from '../lib/toast';
 import { showArchivedToast } from '../lib/archiveToast';
 import { navPush, navReplace, parseHash, getNav, type NavSnapshot } from '../lib/nav';
-import { FeatureCenter } from '../components/feature/FeatureCenter';
+import { FeatureCenter, ProjectFeaturesSegment } from '../components/feature/FeatureCenter';
+import { ProjectChatsSegment } from '../components/ProjectChatsSegment';
 import type { FeaturePageBackTarget } from '../components/feature/FeaturePage';
 import { recordBackNav, clearBackNav, getBackNav } from '../lib/featureBackNav';
 import { focusFeatureStage, setFeaturePageTab, requestFeatureTitleFocus } from '../lib/featurePage';
@@ -1300,13 +1301,8 @@ const windowWidth = useWindowWidth();
           onAllPanels={() => openPanelSheet({ all: true })}
         />
       );
-      case 'chats': return <SessionList project={project} activeSession={activeSession} onSelect={handleSelectSession} onSessionUpdated={handleSessionUpdated} onSessionsListChanged={handleSessionsListChanged} onCleared={handleClearSession} onActiveDeleted={leaveActiveChat} isMobile={isMobile} workflowRunningFor={workflowRunningFor ?? undefined} />;
-      case 'features': return (
-        <ProjectFeaturesMobile
-          features={featureIndex.features}
-          onOpenFeature={fid => { setOpenFeatureId(fid); navReplace({ screen: 'project', project, view: 'sidebar', file: null, task: null, feature: fid }); }}
-        />
-      );
+      case 'chats': return <ProjectChatsSegment projectId={project.id} features={featureIndex.features} currentSessionId={activeSession?.id ?? null} createChat={() => createChatWithContextPersona(projectChatContextFor(project, projectDefaultIdRef.current))} onSelectChat={handleSelectSession} onSessionsListChanged={handleSessionsListChanged} />;
+      case 'features': return <ProjectFeaturesSegment projectId={project.id} features={featureIndex.features} onOpenFeature={fid => { setOpenFeatureId(fid); navReplace({ screen: 'project', project, view: 'sidebar', file: null, task: null, feature: fid }); }} />;
       case 'tasks': return <TasksPanel project={project} selectedTaskId={selectedTaskId} onSelect={handleSelectTask} isMobile={isMobile} boardMode={projectBoard} onBoardMode={handleProjectBoard} onEditColumns={openColumnsEditor} groupTab={projectGroupTab} onGroupTab={setProjectGroupTab} filters={taskListFilters} onFilters={setTaskListFilters} />;
       default: return null;
     }
@@ -3774,57 +3770,6 @@ function ProjectMobileHeader({ project, branch, section, onSection, onBack, onSe
         ]} />
       </div>
     </>
-  );
-}
-
-// Метка фичи по bucket индекса: тот же язык, что карточки фич в обзоре.
-function projectFeatureTag(bucket: FeatureIndexFeature['bucket']): { label: string; color: string } | null {
-  switch (bucket) {
-    case 'attention': return { label: 'ждёт вас', color: C.warning };
-    case 'running': return { label: 'идёт', color: C.accent };
-    case 'merged': return { label: 'смержена', color: C.accent };
-    case 'idle': return { label: 'стоит', color: C.textMuted };
-    case 'closed': return { label: 'готова', color: C.textMuted };
-    default: return null;
-  }
-}
-
-// Сегмент «Фичи» на телефоне (П1): существующие данные индекса, вид — П2.
-function ProjectFeaturesMobile({ features, onOpenFeature }: {
-  features: FeatureIndexFeature[];
-  onOpenFeature: (featureId: string) => void;
-}) {
-  // Порядок: сначала то, что ждёт человека, потом идущие, потом остальное
-  const order: Record<FeatureIndexFeature['bucket'], number> = { attention: 0, running: 1, merged: 2, idle: 3, closed: 4 };
-  const sorted = [...features].sort((a, b) => order[a.bucket] - order[b.bucket]);
-  if (sorted.length === 0) {
-    return (
-      <EmptyState icon={<ListChecks size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />} title="Фич пока нет" subtitle="Фичу заводит руководитель проекта — здесь появится её состояние и шаги." />
-    );
-  }
-  return (
-    <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch', display: 'flex', flexDirection: 'column', gap: SP.sm, padding: `${SP.sm}px ${SP.md}px ${SP.xl}px` }}>
-      {sorted.map(f => {
-        const rail = f.rail ?? [];
-        const done = rail.filter(s => s.state === 'done').length;
-        const total = rail.length || 8;
-        const tag = projectFeatureTag(f.bucket);
-        return (
-          <PressableArea key={f.featureId} onPress={() => onOpenFeature(f.featureId)} style={{
-            background: C.bgCard, border: `1px solid ${C.borderLight}`, borderRadius: R.xl,
-            padding: SP.sm, display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'stretch',
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, minWidth: 0 }}>
-              {tag && <span style={{ width: 8, height: 8, borderRadius: '50%', background: tag.color, flexShrink: 0 }} />}
-              <span style={{ fontSize: FS.md, fontWeight: 600, color: C.textHeading, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left' }}>{f.title}</span>
-              {tag && <span style={{ fontSize: FS.xs, fontWeight: 600, color: tag.color, flexShrink: 0 }}>{tag.label}</span>}
-            </div>
-            <ProgressBar value={total ? done / total : 0} style={{ height: 4 }} />
-            <span style={{ fontSize: FS.xs, color: C.textMuted, textAlign: 'left' }}>{done} из {total} {plural(total, 'стадия', 'стадии', 'стадий')}</span>
-          </PressableArea>
-        );
-      })}
-    </div>
   );
 }
 

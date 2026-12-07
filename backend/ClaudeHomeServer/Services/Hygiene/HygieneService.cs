@@ -18,9 +18,14 @@ namespace ClaudeHomeServer.Services.Hygiene;
 // (единственная точка удаления, force:false, перепроверка гейтов на каждом объекте).
 // Тревога о диске НЕ зависит от режима: выключив уборку, нельзя выключать уведомление о месте.
 //
-// Раз в час: проверка свободного места (тревога админам с кулдауном). Раз в сутки, в ночном
-// окне: проход по worktree (busy/простой/влито → CleanArtifacts или RemoveWorktree) и /tmp.
+// Раз в час: проверка свободного места (тревога админам с кулдауном; ниже порога — срочный
+// проход с триггером "disk"). Раз в сутки, в ночном окне: проход по worktree
+// (busy/простой/влито → CleanArtifacts или RemoveWorktree) и /tmp.
 // Итог каждого прохода — строка в журнале data/worktree-cleanup.log.
+//
+// Событийная очередь (S3): запросы от TaskCompleted/TaskDeleted кладёт только подписчик
+// (HygieneTriggers, без I/O в потоке события); исполняет QueueLoopAsync — скоуп-проход
+// одного проекта с отложенным запуском 2 ч и объёмом по триггеру (шаг — только артефакты).
 public class HygieneService(
     IConfiguration config,
     ProjectManager projects,
@@ -36,6 +41,7 @@ public class HygieneService(
     HygieneInventoryStore inventoryStore,
     HygienePassHistory history,
     HygieneRuntimeSettings runtime,
+    HygieneQueue queue,
     ILogger<HygieneService> log) : BackgroundService
 {
     private static readonly TimeSpan Tick = TimeSpan.FromMinutes(30);
@@ -64,30 +70,80 @@ public class HygieneService(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        try { await Task.Delay(StartupDelay, stoppingToken); }
-        catch (OperationCanceledException) { return; }
+        // Очередь событий (S3): QueueLoopAsync идёт параллельно тикам — сам цикл завершается
+        // по отмене (TakeReadyAsync смотрит stoppingToken), ошибки проходов логирует внутри.
+        var queueLoop = QueueLoopAsync(stoppingToken);
 
-        // Старт сервера — только инвентарь, без удалений (урок миграции 25.11: первый проход
-        // во время переноса данных снял 32 дерева). Инвентарь не удаляет ничего по построению.
-        await RunInventorySafeAsync(CurrentOptions(), "startup", stoppingToken);
-
-        while (!stoppingToken.IsCancellationRequested)
+        try
         {
+            try { await Task.Delay(StartupDelay, stoppingToken); }
+            catch (OperationCanceledException) { return; }
+
+            // Старт сервера — только инвентарь, без удалений (урок миграции 25.11: первый проход
+            // во время переноса данных снял 32 дерева). Инвентарь не удаляет ничего по построению.
+            await RunInventorySafeAsync(CurrentOptions(), "startup", stoppingToken);
+
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                try
+                {
+                    // Режим и потолки перечитываются каждый тик: смена Mode в конфиге не требует рестарта.
+                    // Поверх конфига применяются runtime-оверрайды админки (S4): режим и пауза с PUT /settings
+                    var options = CurrentOptions();
+                    await TickAsync(options, stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+                catch (Exception ex)
+                {
+                    log.LogError(ex, "Гигиена: проход не выполнен");
+                }
+
+                try { await Task.Delay(Tick, stoppingToken); }
+                catch (OperationCanceledException) { break; }
+            }
+        }
+        finally
+        {
+            // Цикл очереди завершается по отмене и ошибки пишет сам — ждём его без повторного броска
+            try { await queueLoop; } catch (Exception) { /* уже залогирован */ }
+        }
+    }
+
+    // Цикл очереди событий (S3): забирает готовую пачку запросов из HygieneQueue (склейка по
+    // проекту, отложенный запуск 2 ч, устаревшие отброшены) и исполняет скоуп-проход на каждый.
+    // Два вызова: подписчик (HygieneTriggers) только пишет в Channel, исполняет этот цикл.
+    // Ошибка прохода — в лог и историю прохода (RunPassCoreAsync пишет историю), наружу исключений нет.
+    internal async Task QueueLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            IReadOnlyList<HygieneRequest> ready;
             try
             {
-                // Режим и потолки перечитываются каждый тик: смена Mode в конфиге не требует рестарта.
-                // Поверх конфига применяются runtime-оверрайды админки (S4): режим и пауза с PUT /settings
-                var options = CurrentOptions();
-                await TickAsync(options, stoppingToken);
+                ready = await queue.TakeReadyAsync(ct);
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex)
             {
-                log.LogError(ex, "Гигиена: проход не выполнен");
+                log.LogError(ex, "Гигиена: чтение очереди событий не удалось");
+                continue;
             }
 
-            try { await Task.Delay(Tick, stoppingToken); }
-            catch (OperationCanceledException) { return; }
+            // Пустая пачка — все запросы устарели: ситуация уже изменилась, хвосты доберёт ночной проход
+            foreach (var req in ready)
+            {
+                if (ct.IsCancellationRequested) return;
+                try
+                {
+                    await RunScopedPassAsync(req, CurrentOptions(), ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+                catch (Exception ex)
+                {
+                    log.LogError(ex, "Гигиена: событийный проход по проекту {ProjectId} (триггер {Trigger}) не выполнен",
+                        req.ProjectId, req.Trigger);
+                }
+            }
         }
     }
 
@@ -97,7 +153,16 @@ public class HygieneService(
     // недельная ревизия (тот же инвентарь, триггер "week"; сводка админу — S3/S5).
     internal async Task TickAsync(HygieneOptions options, CancellationToken ct)
     {
-        await CheckFreeSpaceAsync(options);
+        var diskAlerted = await CheckFreeSpaceAsync(options);
+        // Срочный проход (S3): диск ниже порога — уборочный проход с триггером "disk" (сразу,
+        // кулдаун общий с тревогой — AlertCooldownHours). Mode Off — прохода нет (Off значит
+        // только тревога); ошибка прохода — в лог, тик от неё не падает.
+        if (diskAlerted && options.Mode != HygieneMode.Off)
+        {
+            try { await RunPassCoreAsync(options, ct, "disk", null, null, cleanTmp: true); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex) { log.LogError(ex, "Гигиена: срочный дисковый проход не выполнен"); }
+        }
         var now = DateTime.Now;
         if (options.IsNight(now) && _lastInventoryLocalDate != now.Date)
         {
@@ -135,10 +200,21 @@ public class HygieneService(
     }
 
     public async Task<PassReport> RunPassAsync(HygieneOptions options, CancellationToken ct,
-        string trigger = "night")
+        string trigger = "night") =>
+        await RunPassCoreAsync(options, ct, trigger, projectFilter: null, maxAction: null, cleanTmp: true);
+
+    // Событийный проход (S3): скоуп — один проект из запроса; объём — по триггеру (закрытие
+    // шага: ClampDecision внутри CollectCoreAsync понижает снос до очистки артефактов).
+    // /tmp не трогаем: категория 5 — зона ночного и дискового проходов.
+    internal async Task<PassReport> RunScopedPassAsync(HygieneRequest req, HygieneOptions options,
+        CancellationToken ct) =>
+        await RunPassCoreAsync(options, ct, req.Trigger.ToString(), req.ProjectId,
+            HygieneQueue.MaxActionFor(req.Trigger), cleanTmp: false);
+
+    private async Task<PassReport> RunPassCoreAsync(HygieneOptions options, CancellationToken ct, string trigger,
+        string? projectFilter, HygieneAction? maxAction, bool cleanTmp)
     {
         var nowUtc = DateTime.UtcNow;
-        var idle = TimeSpan.FromHours(options.IdleHours);
         var probe = (ProcessProbeFactory ?? DefaultProcessProbe)();
         if (!probe.Available)
         {
@@ -151,10 +227,11 @@ public class HygieneService(
         var docker = (DockerProbeFactory ?? DefaultDockerProbe)();
         var claims = new HygieneClaims(tasks, sessions, pool, probe, docker);
 
-        // Сбор кандидатов — общий с ручным планом S4 (POST /plan): те же гейты планирования,
-        // что и у ночного прохода. errors/perProject нужны только отчёту ночного прохода.
+        // Сбор кандидатов — общий с ручным планом S4 (POST /plan) и событийным проходом S3:
+        // те же гейты планирования, что и у ночного прохода. errors/perProject нужны только
+        // отчёту ночного прохода.
         var (candidates, branchTips, plannerSkipped, errors, perProject) =
-            await CollectCoreAsync(options, nowUtc, probe, docker, claims, ct);
+            await CollectCoreAsync(options, nowUtc, probe, docker, claims, ct, projectFilter, maxAction);
         int scanned = perProject.Sum(p => p.Scanned);
         int cleaned = 0, removed = 0, skipped = plannerSkipped;
         long freed = 0;
@@ -181,7 +258,9 @@ public class HygieneService(
             SaveCursor(cursorPath, outcome.Cursor);
         }
 
-        var tmp = TmpDirCleaner.Clean(Path.GetTempPath(), DateTime.UtcNow, TimeSpan.FromHours(options.TmpMaxAgeHours));
+        var tmp = cleanTmp
+            ? TmpDirCleaner.Clean(Path.GetTempPath(), DateTime.UtcNow, TimeSpan.FromHours(options.TmpMaxAgeHours))
+            : new TmpDirCleaner.Result(0, 0, 0);
         var report = new PassReport(scanned, cleaned, removed, skipped, freed + tmp.Bytes, tmp, aborted,
             errors.Count > 0 ? errors : null, options.Mode);
         WriteJournal(report, probe is ProcWorktreeProcessProbe p ? p.Unreadable : 0);
@@ -189,14 +268,17 @@ public class HygieneService(
         return report;
     }
 
-    // Сбор кандидатов ночного прохода и ручного плана (S4): один репозиторий — один проход,
-    // держатели (задачи/сессии/аренды/процессы/docker) через HygieneClaims, влита — по кончику
-    // ветки main/master. Возвращает кандидатов, кончики веток по проектам (для перепроверки),
-    // пропуски планировщика, ошибки проектов и разбивку по проектам (для записи passes.jsonl).
+    // Сбор кандидатов ночного прохода, ручного плана (S4) и событийного прохода (S3):
+    // один репозиторий — один проход, держатели (задачи/сессии/аренды/процессы/docker) через
+    // HygieneClaims, влита — по кончику ветки main/master. projectFilter/maxAction — скоуп
+    // событийного прохода: один проект и объём по триггеру (null/null — полный проход).
+    // Возвращает кандидатов, кончики веток по проектам (для перепроверки), пропуски
+    // планировщика, ошибки проектов и разбивку по проектам (для записи passes.jsonl).
     private async Task<(List<HygieneCandidate> Candidates, Dictionary<string, string?> BranchTips,
         int PlannerSkipped, List<ProjectError> Errors, List<HygienePassProjectCount> PerProject)>
         CollectCoreAsync(HygieneOptions options, DateTime nowUtc,
-            IWorktreeProcessProbe probe, IDockerMountProbe docker, HygieneClaims claims, CancellationToken ct)
+            IWorktreeProcessProbe probe, IDockerMountProbe docker, HygieneClaims claims, CancellationToken ct,
+            string? projectFilter = null, HygieneAction? maxAction = null)
     {
         var idle = TimeSpan.FromHours(options.IdleHours);
         int skipped = 0;
@@ -213,6 +295,8 @@ public class HygieneService(
             if (!ProjectCapabilities.FilesOnServer(project) || string.IsNullOrEmpty(project.RootPath)) continue;
             if (options.OnlyProjects is { Count: > 0 } only
                 && !only.Contains(project.Id, StringComparer.Ordinal)) continue;
+            // Событийный проход (S3): скоуп — только проект из запроса
+            if (projectFilter is not null && project.Id != projectFilter) continue;
             IReadOnlyList<GitWorktreeInfo> trees;
             try
             {
@@ -277,6 +361,9 @@ public class HygieneService(
                     decision = facts.HasArtifacts
                         ? new HygieneDecision(HygieneAction.CleanArtifacts, "монтирования docker не прочитаны")
                         : new HygieneDecision(HygieneAction.Skip, "монтирования docker не прочитаны");
+                // Объём по триггеру (S3): закрытие шага понижает снос до очистки артефактов —
+                // дерево фичи общее для шагов, не сносим
+                decision = HygieneQueue.ClampDecision(decision, maxAction, facts.HasArtifacts);
                 switch (decision.Action)
                 {
                     case HygieneAction.RemoveWorktree:
@@ -481,7 +568,9 @@ public class HygieneService(
 
     // Тревога о диске — НЕ внутри if (options.Enabled): выключенная уборка не выключает
     // уведомление о нехватке места (дефект 25.11: свободно 78 ГБ при пороге 100 — тишина).
-    private async Task CheckFreeSpaceAsync(HygieneOptions options)
+    // Возвращает true, если тревога отправлена (порог нарушен и кулдаун вышел) — тик по
+    // этому флагам запускает срочный дисковый проход (S3).
+    private async Task<bool> CheckFreeSpaceAsync(HygieneOptions options)
     {
         long free;
         try
@@ -489,11 +578,11 @@ public class HygieneService(
             free = FreeBytesProvider?.Invoke()
                    ?? new DriveInfo(Path.GetPathRoot(Path.GetFullPath(AppContext.BaseDirectory)) ?? "/").AvailableFreeSpace;
         }
-        catch (Exception) { return; }
+        catch (Exception) { return false; }
 
         var freeGb = free / (1024L * 1024 * 1024);
-        if (freeGb >= options.MinFreeGb) return;
-        if (DateTime.UtcNow - _lastAlertUtc < TimeSpan.FromHours(options.AlertCooldownHours)) return;
+        if (freeGb >= options.MinFreeGb) return false;
+        if (DateTime.UtcNow - _lastAlertUtc < TimeSpan.FromHours(options.AlertCooldownHours)) return false;
         _lastAlertUtc = DateTime.UtcNow;
 
         log.LogWarning("На корневом диске свободно {Free} ГБ (порог {Min} ГБ)", freeGb, options.MinFreeGb);
@@ -514,6 +603,7 @@ public class HygieneService(
             }
             catch (Exception ex) { log.LogError(ex, "Не удалось разослать тревогу о месте"); }
         }
+        return true;
     }
 
     // Текущие опции: конфиг + runtime-оверрайды админки (S4): режим и пауза с PUT /settings.

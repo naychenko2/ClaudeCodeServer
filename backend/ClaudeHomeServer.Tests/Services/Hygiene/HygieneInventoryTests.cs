@@ -459,7 +459,7 @@ public class HygieneInventoryTests : IAsyncLifetime
 
     private static HygieneService MakeService(GitService git) =>
         new(new ConfigurationBuilder().Build(), null!, git, null, null!, null!, null!, null!, null!, null!, null!,
-            null!, null!, new HygieneRuntimeSettings(), NullLogger<HygieneService>.Instance);
+            null!, null!, new HygieneRuntimeSettings(), new HygieneQueue(), NullLogger<HygieneService>.Instance);
 
     // c1 (S2-д, major 1): категория 9 через продовый DefaultExpandAsync на реальном git-
     // репозитории — не через шов ExpandFactsAsync. Дерево не влито (ветка отошла от main),

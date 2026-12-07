@@ -1,4 +1,5 @@
-import { C, R } from '../../lib/design';
+import { C, FS, R, SHADOW, SP, TB } from '../../lib/design';
+import { useIsMobile } from '../../lib/breakpoints';
 
 // Необязательные свойства отдельного сегмента — общие для SegmentedControl,
 // InlineSegmented и IconSegmented:
@@ -23,13 +24,54 @@ interface SegmentedControlProps<T extends string> {
   value: T;
   options: ({ value: T; label: string } & SegmentOptionState)[];
   onChange: (v: T) => void;
-  columns?: number;   // сколько кнопок в ряд (по умолчанию — все в один ряд)
-  touch?: boolean;    // тач-раскладка: сегмент не ниже 40
+  columns?: number;   // сколько кнопки в ряд (по умолчанию — все в один ряд)
+  touch?: boolean;    // тач-раскладка: сегмент не ниже 40 (планшет, десктоп-стиль)
+  // Мобильная ветка каркаса Г (primitives.md «Сегменты», kit.html .seg): дорожка
+  // C.bgInset / R.lg / отступ SP.xxs, сегменты ≥40 (TB.iconHitMobile), активный
+  // C.bgWhite + SHADOW.thumb + 600, FS.base. Не задан — решает useIsMobile.
+  isMobile?: boolean;
 }
 
 // === Сегмент-выбор кнопками (режим, модель): активный сегмент — accent ===
-export function SegmentedControl<T extends string>({ value, options, onChange, columns, touch }: SegmentedControlProps<T>) {
+export function SegmentedControl<T extends string>({ value, options, onChange, columns, touch, isMobile }: SegmentedControlProps<T>) {
+  const detected = useIsMobile();
+  const mobile = isMobile ?? detected;
   const cols = columns ?? options.length;
+  // Мобильная дорожка: сегменты живут на подложке C.bgInset, активный — белая фишка.
+  if (mobile) {
+    return (
+      <div style={{
+        display: 'flex', flexWrap: 'wrap', gap: SP.xxs,
+        background: C.bgInset, borderRadius: R.lg, padding: SP.xxs, minWidth: 0,
+      }}>
+        {options.map((o) => {
+          const active = o.value === value;
+          return (
+            <button
+              key={o.value}
+              onClick={() => onChange(o.value)}
+              disabled={o.disabled}
+              title={o.title}
+              style={{
+                flex: '1 1 auto',
+                minHeight: TB.iconHitMobile,
+                padding: `0 ${SP.sm}px`, borderRadius: R.md, border: 'none',
+                cursor: 'pointer', fontFamily: 'inherit',
+                fontSize: FS.base, fontWeight: active ? 600 : 400,
+                background: active ? C.bgWhite : 'transparent',
+                color: active ? C.textHeading : C.textSecondary,
+                boxShadow: active ? SHADOW.thumb : 'none',
+                transition: 'background 0.15s, color 0.15s',
+                ...(o.disabled ? { cursor: 'not-allowed', opacity: 0.7 } : o.muted && !active ? { border: SEG_MUTED_BORDER } : null),
+              }}
+            >
+              {o.label}
+            </button>
+          );
+        })}
+      </div>
+   );
+  }
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
       {options.map((o) => {

@@ -2,6 +2,24 @@ import { useState, useRef, useEffect } from 'react';
 import type { ReactNode, CSSProperties, KeyboardEvent, Ref, RefObject } from 'react';
 import { VoiceMicButton } from '../chat/VoiceMicButton';
 import { C, R, FONT, FIELD, SHADOW } from '../../lib/design';
+import { useIsMobile } from '../../lib/breakpoints';
+
+// Мобильные поля каркаса Г (primitives.md «Текстовое поле»): текст FS.lg (иначе
+// iOS при фокусе увеличивает страницу), высота от 44 (FIELD.heightMobile), радиус
+// R.lg. Собраны в объект, чтобы TextField/TextArea/IconField/Select брали одно и то же.
+// Полное мобильное поле: + высота 44 и паддинг по вертикали 0 (высоту держит minHeight),
+// паддинг по горизонтали 13 — как десктопный боковой
+const MOBILE_FIELD: CSSProperties = {
+  fontSize: FIELD.fontSizeMobile,
+  borderRadius: FIELD.radiusMobile,
+  minHeight: FIELD.heightMobile,
+  padding: '0 13px',
+};
+// То же БЕЗ высоты: многострочное поле выше цели 40 по построению, паддинг вертикали нужен
+const MOBILE_FIELD_SANS_HEIGHT: CSSProperties = {
+  fontSize: FIELD.fontSizeMobile,
+  borderRadius: FIELD.radiusMobile,
+};
 
 // === Подпись поля (uppercase-лейбл формы) ===
 export function FieldLabel({ children }: { children: ReactNode }) {
@@ -115,15 +133,18 @@ function noFillProps(type: string, autoComplete: string) {
 // === Однострочное поле ввода с focus-ring ===
 export function TextField({ value, onChange, placeholder, type = 'text', mono, autoFocus, disabled, letterSpacing, inputRef, onEnter, onFocus, onBlur, onEscape, title, invalid, inputMode, ariaLabel, autoComplete = 'off', style, voice, isMobile }: TextFieldProps & { voice?: boolean; isMobile?: boolean }) {
   const [focused, setFocused] = useState(false);
+  const detected = useIsMobile();
+  const mobile = isMobile ?? detected;
   const elRef = useRef<HTMLInputElement>(null);
   const [recording, setRecording] = useState(false);
   // При включённом voice контейнер — relative, чтобы VoiceMicButton (variant='suffix',
   // размер 22×22, сидит на right:8) мог позиционироваться абсолютно справа внутри
   // поля. input получает правый паддинг 36 = 22px иконка + 8px right-offset + 6px запас
   const wrapperStyle: CSSProperties | undefined = voice ? { position: 'relative' } : undefined;
+  // Мобильное поле: minHeight 44, текст FS.lg, радиус R.lg (MOBILE_FIELD)
   const inputStyle: CSSProperties = voice
-    ? controlStyle(focused, mono, invalid, { letterSpacing, paddingRight: 36, ...style, ...(recording ? { display: 'none' } : null) })
-    : controlStyle(focused, mono, invalid, { letterSpacing, ...style });
+    ? controlStyle(focused, mono, invalid, { letterSpacing, paddingRight: 36, ...(mobile ? MOBILE_FIELD : null), ...style, ...(recording ? { display: 'none' } : null) })
+    : controlStyle(focused, mono, invalid, { letterSpacing, ...(mobile ? MOBILE_FIELD : null), ...style });
   return (
     <div style={wrapperStyle}>
       <input
@@ -186,6 +207,8 @@ interface TextAreaProps {
 // === Многострочное поле с авто-ростом высоты ===
 export function TextArea({ value, onChange, placeholder, autoGrow, minHeight = 80, maxHeight, disabled, readOnly, autoFocus, onKeyDown, autoComplete = 'off', style, voice, isMobile, ariaLabel, invalid }: TextAreaProps & { voice?: boolean; isMobile?: boolean }) {
   const [focused, setFocused] = useState(false);
+  const detected = useIsMobile();
+  const mobile = isMobile ?? detected;
   const ref = useRef<HTMLTextAreaElement>(null);
   const [recording, setRecording] = useState(false);
 
@@ -207,18 +230,26 @@ export function TextArea({ value, onChange, placeholder, autoGrow, minHeight = 8
   // абсолютно справа; иконка живёт поверх текста (zIndex 1), но поле остаётся
   // кликабельным по всей ширине
   const wrapperStyle: CSSProperties | undefined = voice ? { position: 'relative' } : undefined;
+  // Мобильное поле: текст FS.lg и радиус R.lg; высота остаётся от пропа minHeight
+  // (многострочное поле выше цели 40 по построению), паддинг — как на десктопе,
+  // иначе текст прилипает к верху
   const areaStyle: CSSProperties = voice
     ? controlStyle(focused, false, invalid, {
         minHeight, maxHeight, resize: 'none',
         overflow: autoGrow && !maxHeight ? 'hidden' : 'auto',
-        lineHeight: 1.5, paddingRight: 36, ...style,
+        lineHeight: 1.5, paddingRight: 36,
+        ...(mobile ? MOBILE_FIELD_SANS_HEIGHT : null),
+        ...style,
         ...(recording ? { display: 'none' } : null),
       })
     : controlStyle(focused, false, invalid, {
         minHeight, maxHeight, resize: 'none',
         overflow: autoGrow && !maxHeight ? 'hidden' : 'auto',
-        lineHeight: 1.5, ...style,
+        lineHeight: 1.5,
+        ...(mobile ? MOBILE_FIELD_SANS_HEIGHT : null),
+        ...style,
       });
+
 
   return (
     <div style={wrapperStyle}>
@@ -275,10 +306,17 @@ interface IconFieldProps {
 // === Поле с иконкой-префиксом (логин, поиск): бордер на обёртке, инпут без рамки ===
 export function IconField({
   icon, value, onChange, placeholder, type = 'text', mono, disabled,
-  letterSpacing, height = 50, radius = R.xxl, fontSize = 15, style,
+  letterSpacing, height: heightProp, radius: radiusProp, fontSize: fontSizeProp, style,
   autoFocus, onEnter, inputRef, autoComplete = 'off', voice, isMobile,
 }: IconFieldProps & { voice?: boolean; isMobile?: boolean }) {
   const [focused, setFocused] = useState(false);
+  const detected = useIsMobile();
+  const mobile = isMobile ?? detected;
+  // Мобильное поле каркаса Г: высота от 44 (проп важнее, но не ниже цели), текст FS.lg, радиус R.lg.
+  // Явные пропы (height/radius/fontSize) на мобиле сохраняют приоритет, кроме height < 44.
+  const height = mobile ? Math.max(heightProp ?? FIELD.heightMobile, FIELD.heightMobile) : (heightProp ?? 50);
+  const fontSize = mobile ? FIELD.fontSizeMobile : (fontSizeProp ?? 15);
+  const radius = mobile ? FIELD.radiusMobile : (radiusProp ?? R.xxl);
   // Для voice нужен локальный ref (родительский inputRef мог быть не передан)
   const localRef = useRef<HTMLInputElement>(null);
   const wireRef = (inputRef ?? localRef) as RefObject<HTMLInputElement | null>;

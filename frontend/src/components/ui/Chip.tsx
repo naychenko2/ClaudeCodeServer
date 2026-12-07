@@ -1,5 +1,6 @@
-import type { ReactNode } from 'react';
-import { C, FONT, FS, R, SHADOW, SP } from '../../lib/design';
+import type { CSSProperties, ReactNode } from 'react';
+import { C, FONT, FS, R, SHADOW, SP, TB } from '../../lib/design';
+import { useIsMobile } from '../../lib/breakpoints';
 
 // Пилюля-чип: фильтр, действие, выбранный объект.
 //  • variant="soft" (по умолчанию) — светлый чип; selected — акцентный фон и рамка.
@@ -12,7 +13,7 @@ import { C, FONT, FS, R, SHADOW, SP } from '../../lib/design';
 // dense — узкие поля по бокам (6 вместо 10): тесный ряд, где каждый пиксель отдан подписи.
 export function Chip({
   children, onClick, selected, dashed, title, maxW, touch, leading, onRemove,
-  variant = 'soft', large, dense, removeLabel, keyboard, minHeight, disabled,
+  variant = 'soft', large, dense, removeLabel, keyboard, minHeight, disabled, isMobile,
 }: {
   children: ReactNode;
   onClick?: () => void;
@@ -32,11 +33,16 @@ export function Chip({
   // Минимальная высота (тач-цель на мобиле): не меняет шрифт/подпись, только
   // гарантирует досягаемость пальцем. Не задано — высота по padding+контенту.
   minHeight?: number;
-  // Доступное «отключено» (aria-disabled) для toggle-кнопки: чип с нулём фич —
+  // Доступное «отключено» (aria-disabled) для toggle-чипа: чип с нулём фич —
   // не только прозрачностью, но и состоянием, которое слышит скринридер. Клик не
   // блокируем (aria-disabled, а не disabled): фильтр можно выбрать, просто фич нет.
   disabled?: boolean;
+  // Мобильная ветка каркаса Г: цель ≥40×40 вокруг пилюли 28. Не задан — чип
+  // решает сам через useIsMobile; явный false держит десктоп-вид.
+  isMobile?: boolean;
 }) {
+  const detected = useIsMobile();
+  const mobile = isMobile ?? detected;
   const body = maxW !== undefined
     ? <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{children}</span>
     : children;
@@ -47,6 +53,64 @@ export function Chip({
       {onRemove && <ChipX onClick={onRemove} touch={touch} label={removeLabel} />}
     </>
   );
+
+  // Мобильная ветка каркаса Г (primitives.md «Чипы», kit.html): прозрачная цель
+  // ≥40×40 вокруг пилюли 28 (FS.sm). Цвета по спеке — обычный C.bgInset/
+  // C.textSecondary, выбранный C.navActive/C.onNavActive; dashed — пунктирная
+  // рамка без заливки. dense/large/touch — десктоп/планшет-режимы, на мобиле
+  // цели решает каркас, поэтому игнорируются.
+  if (mobile) {
+    const pill: CSSProperties = {
+      display: 'inline-flex', alignItems: 'center', gap: SP.xs,
+      height: 28, padding: `0 ${SP.sm}px`, borderRadius: R.max,
+      fontSize: FS.sm, whiteSpace: 'nowrap', minWidth: 0, maxWidth: '100%',
+      background: dashed ? 'transparent' : C.bgInset,
+      color: selected ? C.onNavActive : C.textSecondary,
+      fontWeight: selected ? 600 : 400,
+      border: dashed ? `1px dashed ${C.dashed}` : 'none',
+      transition: 'background 0.12s, color 0.12s',
+    };
+    const pillBody = (
+      <>
+        {leading && <span style={{ display: 'inline-flex', width: 18, height: 18, flexShrink: 0, borderRadius: R.full, overflow: 'hidden' }}>{leading}</span>}
+        {body}
+        {onRemove && <ChipX mobile onClick={onRemove} label={removeLabel} />}
+      </>
+    );
+    if (variant === 'toggle') {
+      return (
+        <button
+          onClick={onClick}
+          title={title}
+          aria-disabled={disabled ? 'true' : undefined}
+          style={{
+            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+            minWidth: TB.iconHitMobile, minHeight: TB.iconHitMobile, padding: 0,
+            border: 'none', background: 'transparent', borderRadius: R.max,
+            cursor: 'pointer', fontFamily: FONT.sans, flexShrink: 0, maxWidth: '100%',
+          }}
+        >
+          <span style={pill}>{pillBody}</span>
+        </button>
+      );
+    }
+    return (
+      <span
+        onClick={onClick}
+        title={title}
+        {...(keyboard && onClick ? chipKeyboardProps(onClick) : null)}
+        style={{
+          display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+          minWidth: TB.iconHitMobile, minHeight: TB.iconHitMobile, padding: 0,
+          background: 'none', border: 'none', borderRadius: R.max,
+          cursor: onClick ? 'pointer' : 'default', fontFamily: FONT.sans, flexShrink: 0,
+          ...(maxW !== undefined ? { maxWidth: maxW, overflow: 'hidden' } : null),
+        }}
+      >
+        <span style={pill}>{pillBody}</span>
+      </span>
+    );
+  }
 
   if (variant === 'toggle') {
     return (
@@ -122,10 +186,12 @@ if (typeof document !== 'undefined' && !document.getElementById('cc-chipx-style'
 }
 
 // Крестик внутри чипа. Настоящая кнопка, а не span: иначе убрать чип нельзя ни с
-// клавиатуры, ни скринридером. label — что именно убираем («Убрать вложение x.ts»).
-// touch — тач-площадь: без неё цель 8×14px, пальцем в неё не попасть (замер на планшете).
+// клавиатура, ни скринридером. label — что именно убираем («Убрать вложение x.ts»).
+// touch — тач-площадь 32 (планшет): без неё цель 8×14px, пальцем в неё не попасть.
+// mobile — цель 40×40 каркаса Г: бокс вылезает за пилюлю 28 отрицательным
+// margin'ом, как у touch, но до 40 (TB.iconHitMobile).
 // В toggle-чип (он сам button) крестик не кладём: кнопка в кнопке — невалидная разметка
-export function ChipX({ onClick, touch, label = 'Убрать' }: { onClick: () => void; touch?: boolean; label?: string }) {
+export function ChipX({ onClick, touch, mobile, label = 'Убрать' }: { onClick: () => void; touch?: boolean; mobile?: boolean; label?: string }) {
   return (
     <button
       type="button"
@@ -138,7 +204,12 @@ export function ChipX({ onClick, touch, label = 'Убрать' }: { onClick: () 
         background: 'none', border: 'none', color: 'inherit', font: 'inherit',
         fontWeight: 700, opacity: 0.8, cursor: 'pointer', flexShrink: 0, lineHeight: 1,
         borderRadius: R.max,
-        ...(touch
+        ...(mobile
+          ? {
+              display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 0,
+              minWidth: TB.iconHitMobile, minHeight: TB.iconHitMobile, margin: '-6px -6px -6px 0',
+            }
+          : touch
           ? {
               display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 0,
               minWidth: SP.xxl, minHeight: SP.xxl, margin: `-${SP.sm}px -${SP.sm}px -${SP.sm}px 0`,

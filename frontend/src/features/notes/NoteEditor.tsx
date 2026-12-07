@@ -8,7 +8,9 @@ import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap,
   type CompletionContext, type CompletionResult } from '@codemirror/autocomplete';
 import { markdown } from '@codemirror/lang-markdown';
 import { tags as t } from '@lezer/highlight';
-import { C, FONT, getEffectiveTheme, subscribeThemeMode, useNotes, codeMask } from 'aihome_shell/kit';
+import { C, FONT, FS, getEffectiveTheme, subscribeThemeMode, useNotes, codeMask } from 'aihome_shell/kit';
+import { useVoiceInput } from '../../hooks/useVoiceInput';
+import { NoteMarkupBar } from './NoteMarkupBar';
 
 // Редактор заметок на CodeMirror 6 с Obsidian-подобным Live Preview:
 // - маркеры **жирного**/*курсива*/`кода`/# заголовков скрываются, когда каретка
@@ -25,6 +27,9 @@ interface Props {
   onWikilink?: (target: string) => void;
   // Заполнить всю высоту контейнера (редактирование в FileViewer) вместо авто-высоты
   fill?: boolean;
+  // Мобильный экран заметки (макет hub.html#note): текст FS.lg вместо десктопных
+  // 14px, десктопный тулбар скрыт, вместо него — панель разметки над клавиатурой
+  mobile?: boolean;
 }
 
 // --- Подсветка markdown-синтаксиса (сам текст, не маркеры) ---
@@ -198,9 +203,11 @@ const livePreview = ViewPlugin.fromClass(class {
 
 // --- Тема редактора (токены дизайн-системы, обе темы) ---
 
-function makeTheme(dark: boolean) {
+function makeTheme(dark: boolean, mobile = false) {
   return EditorView.theme({
-    '&': { fontSize: '14px', backgroundColor: 'transparent' },
+    // Мобильный текст — FS.lg (primitives.md: поле ввода на телефоне крупнее,
+    // иначе iOS при фокусе уменьшает страницу)
+    '&': { fontSize: `${mobile ? FS.lg : 14}px`, backgroundColor: 'transparent' },
     '.cm-scroller': { fontFamily: FONT.sans, lineHeight: 1.7 },
     '.cm-content': { caretColor: C.accent, padding: '10px 2px' },
     '&.cm-focused': { outline: 'none' },
@@ -316,12 +323,31 @@ function applyToolbar(view: EditorView, action: TbAction) {
 
 // --- Компонент ---
 
-export function NoteEditor({ value, onChange, minHeight = 280, placeholder, onWikilink, fill }: Props) {
+export function NoteEditor({ value, onChange, minHeight = 280, placeholder, onWikilink, fill, mobile }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => getEffectiveTheme());
   useEffect(() => subscribeThemeMode(() => setTheme(getEffectiveTheme())), []);
   const [focused, setFocused] = useState(false);
+
+  // Диктовка (макет hub.html#note, кнопка «Диктовать» панели разметки): общий хук
+  // голосового ввода композера; распознанный кусок вставляется в позицию курсора.
+  // Хук зовётся всегда (правило хуков), но панель с микрофоном рисуется лишь на мобиле.
+  const voice = useVoiceInput({
+    onResult: chunk => {
+      const view = viewRef.current;
+      if (!view || !chunk) return;
+      const from = view.state.selection.main.from;
+      view.dispatch({ changes: { from, insert: chunk + ' ' } });
+    },
+    // Движок распознавания недоступен — надиктовать системным вводом клавиатуры:
+    // возвращаем фокус редактору
+    onKeyboardFallback: () => { viewRef.current?.focus(); },
+  });
+  const toggleDictation = () => {
+    if (voice.isListening) voice.stopMic(true);
+    else voice.startMic();
+  };
 
   const notes = useNotes();
   // Свежие данные автокомплита без пересоздания редактора
@@ -357,7 +383,7 @@ export function NoteEditor({ value, onChange, minHeight = 280, placeholder, onWi
         autocompletion({ override: [wikiCompletion(() => titlesRef.current), tagCompletion(() => tagsRef.current)] }),
         keymap.of([...closeBracketsKeymap, ...completionKeymap, ...defaultKeymap, ...historyKeymap]),
         ...(placeholder ? [cmPlaceholder(placeholder)] : []),
-        makeTheme(dark),
+        makeTheme(dark, mobile),
         EditorView.updateListener.of(u => {
           if (u.docChanged) onChangeRef.current(u.state.doc.toString());
           if (u.focusChanged) setFocused(u.view.hasFocus);
@@ -379,9 +405,9 @@ export function NoteEditor({ value, onChange, minHeight = 280, placeholder, onWi
     const view = new EditorView({ state, parent: containerRef.current });
     viewRef.current = view;
     return () => { view.destroy(); viewRef.current = null; };
-    // Пересоздание только при смене темы (как CodeEditor); контент переносится
+    // Пересоздание только при смене темы или мобильности (как CodeEditor); контент переносится
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [theme]);
+  }, [theme, mobile]);
 
   return (
     <div style={{
@@ -391,6 +417,9 @@ export function NoteEditor({ value, onChange, minHeight = 280, placeholder, onWi
       transition: 'border-color .12s, box-shadow .12s',
       ...(fill ? { height: '100%', display: 'flex', flexDirection: 'column' } : {}),
     }}>
+      {/* Десктопный тулбар на мобиле скрыт: его место заняла панель разметки
+          над клавиатурой (макет hub.html#note, ряд «kbar») */}
+      {!mobile && (
       <div style={{
         display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap',
         padding: '5px 8px', borderBottom: `1px solid ${C.borderLight}`, background: C.bgPanel,
@@ -407,9 +436,18 @@ export function NoteEditor({ value, onChange, minHeight = 280, placeholder, onWi
           live preview · Ctrl+клик по [[ссылке]] — переход
         </span>
       </div>
+      )}
       <div ref={containerRef} style={fill
         ? { flex: 1, minHeight: 0, overflowY: 'auto', padding: '0 10px' }
         : { minHeight, maxHeight: '60vh', overflowY: 'auto', padding: '0 10px' }} />
+      {/* Панель разметки над клавиатурой — только на мобильном экране заметки */}
+      {mobile && (
+        <NoteMarkupBar
+          getView={() => viewRef.current}
+          onDictation={toggleDictation}
+          listening={voice.isListening}
+        />
+      )}
     </div>
   );
 }

@@ -327,7 +327,9 @@ describe('NotesPage: вкладка «Вики» за флагом llmWiki (S5d)
     const { root, container } = mountNotes();
     expect(findButtonByText(container, 'Вики'), 'сегмента «Вики» в переключателе нет').toBeNull();
     // остальная страница — ровно как была
-    expect(findButtonByText(container, 'Заметки'), 'сегмент «Заметки»').not.toBeNull();
+    // Х6: мобильный сегмент дерева переименован «Заметки» → «Дерево»
+    // (макет hub.html, segNotes: «Дерево · Граф · Вики»)
+    expect(findButtonByText(container, 'Дерево'), 'сегмент «Дерево»').not.toBeNull();
     expect(findButtonByText(container, 'Граф'), 'сегмент «Граф»').not.toBeNull();
     root.unmount();
   });

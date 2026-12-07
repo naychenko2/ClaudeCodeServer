@@ -334,15 +334,21 @@ export function NotesPage({ auth, onLogout, onHubTab }: {
   };
 
   // Управление разделом. На мобиле панелей нет, и переключатель там полный:
-  // «Заметки | Вики | Граф» (макет llm-wiki-v2, 360). На десктопе список и граф — панели
-  // рельсы, граф не режим, поэтому десктопный переключатель — «Заметки | Вики» и только
+  // сегменты «Дерево · Граф · Вики» (макет hub.html, segNotes; Х6) — вид раздела
+  // на месте, стек таба не растёт. На десктопе список и граф — панели рельсы,
+  // граф не режим, поэтому десктопный переключатель — «Заметки | Вики» и только
   // при включённом флаге. listMode — показывать ли поиск и фильтры списка.
-  const modeOptions: { value: Mode; label: string }[] = [
-    { value: 'notes', label: 'Заметки' },
-    // в spread контекст аннотации не доходит — значения приводятся к Mode явно
-    ...(wikiEnabled ? [{ value: 'wiki' as Mode, label: 'Вики' }] : []),
-    ...(isMobile ? [{ value: 'graph' as Mode, label: 'Граф' }] : []),
-  ];
+  const modeOptions: { value: Mode; label: string }[] = isMobile
+    ? [
+        { value: 'notes' as Mode, label: 'Дерево' },
+        { value: 'graph' as Mode, label: 'Граф' },
+        // в spread контекст аннотации не доходит — значения приводятся к Mode явно
+        ...(wikiEnabled ? [{ value: 'wiki' as Mode, label: 'Вики' }] : []),
+      ]
+    : [
+        { value: 'notes', label: 'Заметки' },
+        ...(wikiEnabled ? [{ value: 'wiki' as Mode, label: 'Вики' }] : []),
+      ];
   // Значение переключателя на десктопе: при открытой панели графа — ни один сегмент
   // (PillSwitch: value вне options не подсвечивает ничего — честная картина, «Заметки»
   // не выглядят выбранными при открытом графе)
@@ -529,6 +535,9 @@ export function NotesPage({ auth, onLogout, onHubTab }: {
     ? <SemanticResults hits={semanticHits} selectedId={selectedId} onSelect={selectNote} />
     : <NotesList notes={listed} selectedId={selectedId} onSelect={selectNote} isMobile={isMobile}
         filtered={results !== null}
+        // При поиске дерево сменяется плоским списком «заметка · папка»
+        // (макет hub.html#notes, screens-hub.md) — только на мобиле
+        flatWhenFiltered={isMobile}
         onMoved={(oldId, newId) => { if (selectedId === oldId) { setSelectedId(newId); navReplace({ screen: 'notes', note: newId }); } }}
         onCreateInFolder={(source, folder) => setNewDialog({ source, folder })}
         onDeleted={ids => { if (selectedId && ids.includes(selectedId)) clearNote(); }}
@@ -621,6 +630,9 @@ export function NotesPage({ auth, onLogout, onHubTab }: {
         ...(!isMobile ? { background: C.bgMain, border: `1px solid ${ISLAND.border}`, borderRadius: ISLAND.radius, boxShadow: ISLAND.shadow } : {}) }}>
         <NotesGraph selectedId={selectedId} onSelectNode={id => { goToNotes(); selectNote(id); }}
           maxNodes={isMobile ? 40 : undefined}
+          // На телефоне граф только смотрится и открывает заметки: без
+          // перетаскивания узлов и щипка (screens-hub.md, строка «graph»)
+          viewOnly={isMobile}
           settings={graphSettings} onSettingsChange={setGraphSettings}
           hidePanel={false} onStats={setGraphStats} />
       </div>

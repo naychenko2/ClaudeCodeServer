@@ -302,6 +302,13 @@ test('мобила 360: панель без переполнения', async () 
     'защищено', 'кандидаты', 'ошибка',
   ]);
   for (const s of audit.small) expect(s, 'высота чипа 27px').toMatch(/= \d+x27$/);
+
+  // Критерий c1: на 360 кнопка «Почистить» доступна (мобильная ветка таблицы)
+  const cleanBtn = page.getByRole('button', { name: 'Почистить', exact: true }).first();
+  await expect(cleanBtn, '«Почистить» на 360').toBeVisible();
+  const box = await cleanBtn.boundingBox();
+  expect(box!.width, 'кнопка не обрезана по ширине').toBeGreaterThan(0);
+  expect(box!.x + box!.width, 'кнопка внутри экрана').toBeLessThanOrEqual(361);
 });
 
 // Мобильный путь: пункт «Гигиена диска» в меню «⋯ Ещё» воркспейса со статусом
@@ -356,6 +363,8 @@ test('сухой прогон: план строится, дисковое со�
 // UI-диалог «Сухой прогон»: показывает состав плана, ничего не удаляет
 test('UI: сухой прогон показывает план уборки', async () => {
   const page = shared;
+  // Тесты самодостаточны: предыдущие мобильные сценарии оставили ширину 360
+  await page.setViewportSize({ width: 1280, height: 2200 });
   await openHygieneViaAvatar(page);
 
   // Кнопка действия «Сухой прогон» — последняя с такой подписью (первая — сегмент режима)

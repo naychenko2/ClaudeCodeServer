@@ -7,6 +7,7 @@ import { getPopupDepth } from '../../lib/popupEscape';
 import { IconButton } from './IconButton';
 import { ICON_SIZE, ICON_STROKE } from './icons';
 import { useIsMobileModal } from './useIsMobileModal';
+import { MobileSheet } from './MobileSheet';
 
 interface ModalProps {
   width?: number;
@@ -178,67 +179,26 @@ export function Modal({
   }
 
   if (isMobile) {
-    return createPortal(
-      <div
-        className="cc-overlay"
-        style={{ ...overlayBase, alignItems: 'flex-end' }}
-        // closeOnBackdrop=false во время loading — клик по оверлею закрывать нельзя
-        // (диалог запирает UI, иначе человек останется без ответа). Но осознанно
-        // оставляем Escape и крестик рабочими даже в loading: это явное намерение
-        // закрыть, и лучше снять диалог и показать ответ устаревшим, чем запереть
-        // окно навсегда (так уже ловил QA: «не закрывается»).
-        onPointerDown={(e) => { if (closeOnBackdrop && e.target === e.currentTarget) onClose(); }}
+    return (
+      <MobileSheet
+        onClose={onClose}
+        closeOnBackdrop={closeOnBackdrop}
+        hideCloseButton={hideCloseButton}
+        cardStyle={cardStyle}
+        title={hasHeader ? titleBlock : undefined}
+        headerSlot={hasHeader ? (
+          <div className="cc-modal-header" style={{ padding: '8px 18px 0', display: 'flex', flexDirection: 'column', gap: 16, flexShrink: 0 }}>
+            {header}
+          </div>
+        ) : undefined}
+        footer={footer ? <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: '100%' }}>{footer}</div> : undefined}
       >
-        <div
-          className="cc-sheet-card"
-          style={{
-            background: C.bgMain,
-            borderTopLeftRadius: R.sheet, borderTopRightRadius: R.sheet,
-            width: '100%', maxHeight: '92vh',
-            display: 'flex', flexDirection: 'column',
-            boxShadow: SHADOW.sheet, boxSizing: 'border-box',
-            ...cardStyle,
-          }}
-        >
-          {/* Drag-handle слева + крестик справа — оба вне скролл-зоны.
-              Заголовок и контент живут в скролл-блоке ниже. */}
-          <div style={{
-            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-            padding: '10px 12px 4px 16px', flexShrink: 0,
-          }}>
-            <div style={{ width: 38, height: 4, borderRadius: 2, background: C.track }} />
-            {closeButton}
-          </div>
-          {/* С шапкой тела заголовок уходит к ней, вне скролла: иначе он уезжал бы, а
-              поиск под ним оставался — шапка оказалась бы над заголовком */}
-          {hasHeader && (
-            <div className="cc-modal-header" style={{ padding: '8px 18px 0', display: 'flex', flexDirection: 'column', gap: 16, flexShrink: 0 }}>
-              {headerRow}
-              {header}
-            </div>
-          )}
-          {/* Скроллируемый контент. Класс — против сжатия детей (см. .cc-sheet-content в index.css) */}
-          <div className="cc-sheet-content" style={{
-            padding: '8px 18px 16px', display: 'flex', flexDirection: 'column', gap: 16,
-            overflowY: 'auto', flex: 1, WebkitOverflowScrolling: 'touch',
-          }}>
-            {!hasHeader && headerRow}
-            {children}
-          </div>
-          {/* Действия — прижаты к низу, учитываем safe-area iOS */}
-          {footer && (
-            <div style={{
-              flexShrink: 0, padding: '12px 18px',
-              paddingBottom: 'calc(12px + env(safe-area-inset-bottom))',
-              borderTop: `1px solid ${C.borderLight}`, background: C.bgMain,
-              display: 'flex', flexDirection: 'column', gap: 10,
-            }}>
-              {footer}
-            </div>
-          )}
+        {!hasHeader && headerRow}
+        {/* Тело с прежними отступами мобильной модалки (скролл несёт шторка) */}
+        <div style={{ padding: '8px 18px 16px', display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {children}
         </div>
-      </div>,
-      document.body,
+      </MobileSheet>
     );
   }
 

@@ -83,6 +83,9 @@ interface ButtonProps {
   style?: CSSProperties;
   // Тестовый идентификатор (data-testid) — для рендер-тестов (findNodeByAttr).
   dataTestId?: string;
+  // Автофокус при открытии (диалог каркаса Г: фокус сразу на «Отмене», чтобы Enter
+  // и Esc не сработали опасным действием). Не задан — атрибута нет.
+  autoFocus?: boolean;
   // Задан — вместо <button> рендерится честная <a> в новой вкладке: работает средний клик
   // и «открыть в новой вкладке». Ссылки на внешние ресурсы — только через этот путь.
   href?: string;
@@ -91,7 +94,7 @@ interface ButtonProps {
 
 export function Button({
   variant = 'primary', size = 'md', fullWidth, loading = false,
-  disabled, ariaDisabled, glow, pill, leftIcon, onClick, type = 'button', title, ariaLabel, ariaExpanded, ariaControls, ariaPressed, isMobile, style, dataTestId, href, children,
+  disabled, ariaDisabled, glow, pill, leftIcon, onClick, type = 'button', title, ariaLabel, ariaExpanded, ariaControls, ariaPressed, isMobile, style, dataTestId, href, autoFocus, children,
 }: ButtonProps) {
   const isDisabled = disabled || loading;
   const detected = useIsMobile();
@@ -149,6 +152,7 @@ export function Button({
       aria-controls={ariaControls}
       aria-pressed={ariaPressed}
       data-testid={dataTestId}
+      autoFocus={autoFocus}
       disabled={isDisabled}
       aria-disabled={ariaDisabled || undefined}
       onClick={ariaDisabled ? undefined : onClick}

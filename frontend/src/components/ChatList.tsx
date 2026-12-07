@@ -1,23 +1,25 @@
-import { useMemo, useState } from 'react';
-import { FilterX, MessageCircle, Plus, Archive } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, FilterX, MessageCircle, Plus, Archive, SearchX } from 'lucide-react';
 import type { Session } from '../types';
 import { api } from '../lib/api';
 import { saveArchiveSessionAsNote } from '../api/chats';
 import { useOnline } from '../hooks/useOnline';
-import { C, ISLAND, MODAL_W, SP } from '../lib/design';
+import { C, ISLAND, MODAL_W, R, SP } from '../lib/design';
 import { Modal, ModalActions, Button, PanelShell, useHasPanelHeader } from './ui';
 import { groupChats } from '../lib/chatGroups';
-import { useReadStateVersion } from '../lib/chatReadState';
+import { useReadStateVersion, hasUnread } from '../lib/chatReadState';
 import { usePersonas, usePersonasVersion } from '../lib/personas';
 import { ChatFilterResetActions } from './FilterBar';
 import { ChatListToolbar } from './ChatListToolbar';
 import { EmptyState } from './ui';
+import { Chip } from './ui';
+import { SkeletonRow } from './ui';
 import { ICON_SIZE, ICON_STROKE } from './ui/icons';
-import { useChatFilters, useSanitizePersonaFilter, matchChatFilter, isDefaultFilters, defaultChatFiltersKeepingView, buildHiddenReason, isArchivedChat, ARCHIVE_EMPTY_TITLE, ARCHIVE_EMPTY_SUBTITLE, type ChatGroupBy } from '../lib/chatFilters';
+import { useChatFilters, useSanitizePersonaFilter, matchChatFilter, isDefaultFilters, defaultChatFiltersKeepingView, buildHiddenReason, isArchivedChat, chatStatusOf, sortKeyOf, ARCHIVE_EMPTY_TITLE, ARCHIVE_EMPTY_SUBTITLE, type ChatGroupBy } from '../lib/chatFilters';
 import { buildChatTreeRows, splitChatTreeByRoots, rootChatForSection, useTreeCollapse } from '../lib/chatTree';
 import { useBgWorkPresence } from '../lib/agentsPresence';
 import { useLastMechanicVersion } from '../lib/lastMechanic';
-import { ChatCard } from './ChatCard';
+import { ChatCard, featureLabelFor } from './ChatCard';
 import { useHoverWarm } from '../hooks/useSession';
 import { ChatTreeBranch, nestTreeRows } from './ChatTreeRow';
 import { ChatGroupingDnd } from './ChatGroupingDnd';
@@ -26,8 +28,12 @@ import { showToast } from '../lib/toast';
 import { useSubsystem } from '../lib/subsystems';
 import { useListAutoFocus } from '../lib/listAutoFocus';
 import { useChatSearch } from '../features/chat/useChatSearch';
-import { PERSONAL_SCOPE, type SearchScope } from '../features/chat/search';
-import { ChatSearchResults, type ScopeChoice } from './ChatSearchResults';
+import {
+  PERSONAL_SCOPE, SEARCH_DEBOUNCE_MS, SEARCH_FALLBACK_TEXT, SEARCH_LIMIT,
+  archivedAxisOf, dedupeByChatId, matchSearchItem, shouldRunRemote,
+  type ChatSearchItem, type SearchScope,
+} from '../features/chat/search';
+import { ChatSearchResults, ChatSearchField, ChatSearchResult, type ScopeChoice } from './ChatSearchResults';
 
 interface Props {
   chats: Session[];
@@ -47,6 +53,37 @@ interface Props {
   // Используется когда ChatList встроен в другую панель, которая сама несёт
   // PanelShell (напр. LeftPanelStack). Иначе двойной PanelShell = два заголовка.
   bare?: boolean;
+  // Состояние загрузки списка (мобильная ветка хаба Г, Х1): loading — 6 скелетов
+  // строки 72, error — плитка с «Повторить». Не задано — список готов.
+  status?: 'loading' | 'ready' | 'error';
+  // «Повторить» из плитки ошибки (мобильная ветка): перезапуск загрузки владельца
+  onRetry?: () => void;
+}
+
+// Ряд чипов мобильной ветки (Х1): порядок — по спеке screens-hub.md:113
+// (Все / Ждут вас / Фичи / Непрочитанные). Выбор одиночный, «Все» — умолчание.
+type MobileChip = 'all' | 'wait' | 'feat' | 'unread';
+const CHIP_ROWS: { key: MobileChip; label: string }[] = [
+  { key: 'all', label: 'Все' },
+  { key: 'wait', label: 'Ждут вас' },
+  { key: 'feat', label: 'Фичи' },
+  { key: 'unread', label: 'Непрочитанные' },
+];
+
+// Скелет строки 72 (Х1): аватар 44 + две полосы. Состояние загрузки — шесть таких
+// (спека screens-hub.md:113: «Загрузка — 6 скелетов 72»)
+function ChatRowSkeleton() {
+  return (
+    <div data-testid="chat-row-skeleton" style={{
+      display: 'flex', alignItems: 'center', gap: 12, minHeight: 72,
+      padding: '0 12px', boxSizing: 'border-box',
+    }}>
+      <div style={{ width: 44, height: 44, borderRadius: R.full, background: C.bgSelected, flexShrink: 0 }} />
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <SkeletonRow lines={2} isMobile />
+      </div>
+    </div>
+  );
 }
 
 // Режимы группировки глобального списка: реестра тегов у него нет — только Дни/Без
@@ -57,7 +94,7 @@ const GROUP_BY_OPTIONS: ChatGroupBy[] = ['days', 'none'];
 // ими точное число пересчётов на каждую смену зависимости.
 export const __builds = { filtered: 0, scoped: 0 };
 
-export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited, onDeleted, onArchive, isMobile = false, workflowRunningFor, bare = false }: Props) {
+export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited, onDeleted, onArchive, isMobile = false, workflowRunningFor, bare = false, status = 'ready', onRetry }: Props) {
   const online = useOnline();
   // «Сохранить в заметки» — только при включённой подсистеме заметок (см. SessionList)
   const notesOn = useSubsystem('notes');
@@ -114,6 +151,58 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
     setSearchOpen(false);
     if (filters.search) patch({ search: '' });
   };
+
+  // === Мобильная ветка хаба Г (Х1, screens-hub.md «Чаты») ===
+  // Чипы быстрого фильтра (одиночный выбор) и переключатели шторки «Вид», живущие
+  // вне фильтров области: «Только непрочитанные» и «Превью реплики» — решение вида,
+  // не персистентный ключ фильтров (контракт Х1: «новых ключей нет»).
+  const [chip, setChip] = useState<MobileChip>('all');
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [showPreview, setShowPreview] = useState(true);
+
+  // Инлайн-поиск мобильной ветки: серверный, со сверкой ключа запроса. Ключ — сам
+  // запрос: поздний ответ старого q не имеет права перетереть новый. Запросы при
+  // смене q НЕ отменяются — устаревание решает только сверка ключа (мутация
+  // контракта «без сверки ключа» обязана краснеть тестом гонки).
+  const [mobileSearch, setMobileSearch] = useState<ChatSearchItem[] | null>(null);
+  const [mobileSearchError, setMobileSearchError] = useState(false);
+  const [mobileSearchAttempt, setMobileSearchAttempt] = useState(0);
+  const mobileSearchKeyRef = useRef(0);
+  // Фильтры читаются в ответе через ref: остальные оси (статусы, персона) применяются
+  // к ответу и не должны перезапускать запрос
+  const mobileFiltersRef = useRef(filters);
+  mobileFiltersRef.current = filters;
+  const mobileQ = filters.search;
+  const mobileSearching = shouldRunRemote(mobileQ);
+  useEffect(() => {
+    if (!isMobile) return;
+    if (!mobileSearching) {
+      setMobileSearch(null);
+      setMobileSearchError(false);
+      return;
+    }
+    // Пока ждём debounce и ответ — загрузка, а не старый результат
+    setMobileSearch(null);
+    setMobileSearchError(false);
+    const myKey = ++mobileSearchKeyRef.current;
+    const timer = setTimeout(() => {
+      api.chats.search({
+        q: mobileQ, scope: PERSONAL_SCOPE,
+        archived: archivedAxisOf(mobileFiltersRef.current), limit: SEARCH_LIMIT,
+      }).then(res => {
+        // Поздний ответ старого запроса: новый уже начат — ему не место под текущим q
+        if (mobileSearchKeyRef.current !== myKey) return;
+        setMobileSearch(dedupeByChatId(res.items).filter(matchSearchItem(mobileFiltersRef.current)));
+      }).catch(() => {
+        if (mobileSearchKeyRef.current !== myKey) return;
+        setMobileSearchError(true);
+      });
+    }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+    // Исходные данные запроса — q и признак активности поиска; «Повторить»
+    // перезапускает тот же запрос
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isMobile, mobileQ, mobileSearching, mobileSearchAttempt]);
 
   // Персоны в списке (для селектора фильтра)
   const personaIdsInList = [...new Set(chats.filter(c => c.personaId).map(c => c.personaId!))];
@@ -213,6 +302,61 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
     }
   };
 
+
+  // === Мобильный список (Х1): плоский, строки 72 ===
+  // Оси фильтра области + чипы + «Только непрочитанные». readVersion — пересчёт
+  // при отметке прочтения: точка непрочитанности и чип реактивны к markChatRead.
+  const mobileVisible = useMemo(() => {
+    let list = chats.filter(matchChatFilter(filters));
+    const isUnread = (c: Session) => hasUnread(c.updatedAt, c.id, c.lastReadAt);
+    if (chip === 'wait') list = list.filter(c => chatStatusOf(c) === 'waiting' || isUnread(c));
+    else if (chip === 'feat') list = list.filter(c => featureLabelFor(c.id) != null);
+    else if (chip === 'unread') list = list.filter(isUnread);
+    if (unreadOnly) list = list.filter(isUnread);
+    return list;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- исходные данные предиката — filters
+  }, [chats, filters, chip, unreadOnly, readVersion]);
+  // Группировка по дням (подписи-капсы ListDateDivider plain) либо плоский список
+  // по оси порядка. Сортировка дней — внутри groupChats.
+  const mobileGroups = useMemo(
+    () => (groupBy === 'days' ? groupChats(mobileVisible, sortOrder) : null),
+    [mobileVisible, groupBy, sortOrder],
+  );
+  const mobileFlat = useMemo(() => {
+    if (groupBy === 'days') return [] as Session[];
+    const { field, dir } = sortKeyOf(sortOrder);
+    const ts = (c: Session) => new Date(c[field]).getTime();
+    return [...mobileVisible].sort((a, b) => dir * (ts(a) - ts(b)));
+  }, [mobileVisible, groupBy, sortOrder]);
+
+  // Карточка мобильной строки: без свайп-механики (её заменяет «⋮» 40),
+  // с переключателем превью из шторки «Вид»
+  const renderMobileCard = (chat: Session) => (
+    <ChatCard
+      key={chat.id}
+      session={chat}
+      mobileRow
+      showPreview={showPreview}
+      isActive={chat.id === activeId}
+      isMobile
+      fallbackName="Новый чат"
+      online={online}
+      hovered={false}
+      workflowRunning={workflowRunningFor === chat.id}
+      onSelect={() => onSelect(chat)}
+      onHover={() => {}}
+      onDelete={() => setDeleteTarget(chat)}
+      onTogglePin={() => togglePin(chat)}
+      onRename={online ? name => renameChat(chat, name) : undefined}
+      onEdited={onEdited}
+      onArchive={online ? (archived) => {
+        onArchive(chat, archived);
+        // Возврат из архива: выходим из архивного вида и открываем чат
+        if (!archived) leaveArchiveAndOpen(chat);
+      } : undefined}
+      onSaveAsNote={online && notesOn ? () => handleSaveAsNote(chat) : undefined}
+    />
+  );
 
   // === Композиция списка по осям (groupBy × sortOrder) ===
   // groupBy уже клампнут к GROUP_BY_OPTIONS выше — ветка 'tags' сюда не доходит.
@@ -452,6 +596,164 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
       />
     </div>
   );
+
+  // === Мобильная ветка хаба Г (Х1, screens-hub.md, строки `chats` и `view`) ===
+  // Ряд «инлайн-поиск + Вид», ряд чипов, список строк 72. Четыре состояния:
+  // данные, пусто, 6 скелетов 72, ошибка с «Повторить». Главная кнопка «+ Новый
+  // чат» над таббаром — на странице (ChatsPage), не здесь.
+  if (isMobile) {
+    return (
+      <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bgWhite }}>
+        {/* Верхний ряд: инлайн-поиск фильтрует список на месте, «Вид» — шторка */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, padding: '8px 12px 4px', flexShrink: 0 }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <ChatSearchField
+              inline
+              q={filters.search}
+              onQ={v => patch({ search: v })}
+              onClose={() => { if (filters.search) patch({ search: '' }); }}
+              isMobile
+              autoFocus={false}
+            />
+          </div>
+          <ChatListToolbar
+            hubMobile
+            isMobile
+            onNew={onNew}
+            creating={creating}
+            sessions={chats}
+            filters={{ ...filters, groupBy }}
+            patch={patch}
+            allPersonas={personas}
+            hiddenCount={hiddenCount}
+            groupByOptions={GROUP_BY_OPTIONS}
+            unreadOnly={unreadOnly}
+            onUnreadOnly={setUnreadOnly}
+            showPreview={showPreview}
+            onShowPreview={setShowPreview}
+          />
+        </div>
+        {/* Ряд чипов: порядок — по спеке screens-hub.md:113 */}
+        <div
+          className="cc-no-scrollbar"
+          style={{ display: 'flex', gap: 2, padding: '0 8px 4px', overflowX: 'auto', flexShrink: 0 }}
+        >
+          {CHIP_ROWS.map(c => (
+            <Chip key={c.key} isMobile selected={chip === c.key} onClick={() => setChip(c.key)}>
+              {c.label}
+            </Chip>
+          ))}
+        </div>
+        {/* Область списка */}
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '4px 8px 8px' }}>
+          {status === 'loading' ? (
+            <div data-testid="chats-loading" role="status" aria-label="Список чатов загружается">
+              {Array.from({ length: 6 }, (_, i) => <ChatRowSkeleton key={i} />)}
+            </div>
+          ) : status === 'error' ? (
+            <EmptyState
+              isMobile
+              error
+              icon={<AlertTriangle size={ICON_SIZE.lg} strokeWidth={2} />}
+              title="Список чатов не загрузился"
+              subtitle="Проверьте соединение и попробуйте ещё раз."
+              onRetry={onRetry}
+            />
+          ) : mobileSearching ? (
+            // Инлайн-поиск: выдача на месте списка (запрос с проверкой ключа — выше)
+            mobileSearchError ? (
+              <EmptyState
+                isMobile
+                error
+                icon={<AlertTriangle size={ICON_SIZE.lg} strokeWidth={2} />}
+                title="Поиск не выполнен"
+                subtitle={SEARCH_FALLBACK_TEXT}
+                onRetry={() => setMobileSearchAttempt(a => a + 1)}
+              />
+            ) : mobileSearch === null ? (
+              <div role="status" aria-label="Ищем по чатам" style={{ padding: '8px 0' }}>
+                {[0, 1, 2].map(i => <SkeletonRow key={i} isMobile />)}
+              </div>
+            ) : mobileSearch.length === 0 ? (
+              <EmptyState
+                compact
+                isMobile
+                icon={<SearchX size={20} strokeWidth={2} />}
+                title="Ничего не найдено"
+                subtitle={`По запросу «${mobileQ.trim()}» совпадений нет. Попробуйте другую фразу.`}
+              />
+            ) : (
+              <div role="listbox" aria-label="Результаты поиска">
+                {mobileSearch.map(item => (
+                  <ChatSearchResult
+                    key={item.chat.id}
+                    item={item}
+                    q={mobileQ}
+                    selected={false}
+                    isMobile
+                    showProject={false}
+                    persona={personas.find(p => p.id === item.chat.personaId)}
+                    onOpen={onSelect}
+                    onHover={() => {}}
+                  />
+                ))}
+              </div>
+            )
+          ) : mobileVisible.length === 0 ? (
+            // Пусто: чатов нет вовсе — приглашение создать; скрыты фильтрами/чипами —
+            // компактный EmptyState со сбросом
+            !filters.archivedOnly && chats.length === 0 ? (
+              <EmptyState
+                isMobile
+                icon={<MessageCircle size={ICON_SIZE.xl} strokeWidth={2} />}
+                title="Чатов пока нет"
+                subtitle="Создавайте чаты с AI и персонами для личных тем, идей и задач."
+                action={
+                  <Button
+                    variant="primary" size="md" loading={creating}
+                    onClick={onNew}
+                    leftIcon={<Plus size={ICON_SIZE.sm} strokeWidth={2} />}
+                  >
+                    Создать первый чат
+                  </Button>
+                }
+              />
+            ) : (
+              <EmptyState
+                compact
+                isMobile
+                icon={<FilterX size={20} strokeWidth={2} />}
+                title="Ничего не нашлось"
+                subtitle={buildHiddenReason(
+                  chats.filter(c => isArchivedChat(c) === filters.archivedOnly).length,
+                  filters.search,
+                )}
+                action={
+                  <ChatFilterResetActions
+                    search={filters.search}
+                    hasNonSearchFilters={!isDefaultFilters({ ...filters, search: '' })}
+                    onResetSearch={() => patch({ search: '' })}
+                    onResetAll={() => patch(defaultChatFiltersKeepingView(filters))}
+                  />
+                }
+              />
+            )
+          ) : mobileGroups ? (
+            // Группировка по дням: подпись-капс (ListDateDivider plain) над строками
+            mobileGroups.map(g => (
+              <div key={g.title} style={{ marginBottom: 6, display: 'flow-root' }}>
+                <ListDateDivider title={g.title} plain />
+                {g.items.map(renderMobileCard)}
+              </div>
+            ))
+          ) : (
+            mobileFlat.map(renderMobileCard)
+          )}
+        </div>
+        {dialogs}
+      </div>
+    );
+  }
 
   // bare=true — только контент (тулбар + список), без своей PanelShell:
   // оболочку несёт вызывающая панель (напр. LeftPanelStack), иначе вышел бы

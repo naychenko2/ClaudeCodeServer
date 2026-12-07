@@ -7,8 +7,9 @@ import {
 } from 'lucide-react';
 import type { Persona, Session } from '../types';
 import { C, FONT, FS, SP } from '../lib/design';
-import { Button, IconButton, Menu, MenuItem, Modal, PanelHeaderSlot, PillSwitch, Toggle, useHasPanelHeader, usePanelElement, usePanelHeaderHold } from './ui';
+import { Button, IconButton, Menu, MenuItem, Modal, PanelHeaderSlot, PillSwitch, SegmentedControl, Toggle, useHasPanelHeader, usePanelElement, usePanelHeaderHold } from './ui';
 import { ICON_SIZE, ICON_STROKE } from './ui/icons';
+import { MobileSheet } from './ui/MobileSheet';
 import { FilterBar } from './FilterBar';
 import { ALL_SORT_ORDERS, type ChatFilters, type ChatGroupBy, type ChatSortOrder } from '../lib/chatFilters';
 import type { FeatureIndexFeature } from '../types/featureIndex';
@@ -89,6 +90,35 @@ interface ChatListToolbarProps {
   // даёт только триггер. Без onToggleSearch лупы нет вовсе (список без поиска).
   searchOpen?: boolean;
   onToggleSearch?: () => void;
+  // Мобильная ветка хаба Г (Х1, screens-hub.md «Чаты»): тулбар сворачивается в кнопку
+  // «Вид» + шторку. Остальная мобильная ступень (кнопка «Новый», лупа, поповер
+  // фильтров) хабам не нужна: «Новый чат» у них — главная кнопка над таббаром,
+  // поиск — инлайн-поле в потоке, фильтры — ряд чипов.
+  hubMobile?: boolean;
+  // Переключатели шторки «Вид», живущие вне фильтров области (решение списка):
+  // «Только непрочитанные» и «Превью реплики». Не заданы — строк в шторке нет
+  // (старая мобильная ступень списка проекта их не показывает).
+  unreadOnly?: boolean;
+  onUnreadOnly?: (v: boolean) => void;
+  showPreview?: boolean;
+  onShowPreview?: (v: boolean) => void;
+}
+
+// Строка переключателя шторки «Вид»: подпись слева, тумблер справа, цель 48
+function ViewToggleRow({ label, checked, onChange }: {
+  label: string; checked: boolean; onChange: (v: boolean) => void;
+}) {
+  return (
+    <div style={{
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+      minHeight: 48, gap: SP.sm,
+    }}>
+      <span style={{ fontSize: FS.md, color: C.textPrimary, fontFamily: FONT.sans }}>
+        {label}
+      </span>
+      <Toggle checked={checked} onChange={onChange} isMobile ariaLabel={label} />
+    </div>
+  );
 }
 
 // Заголовок секции в мобильной шторке «Вид»
@@ -241,6 +271,7 @@ export function ChatListToolbar({
   onNew, onNewPrivate, creating, hideNew, sessions, filters, patch, allPersonas, hiddenCount,
   isMobile = false, groupByOptions = ['days', 'tags', 'none'], features,
   searchOpen, onToggleSearch,
+  hubMobile = false, unreadOnly, onUnreadOnly, showPreview, onShowPreview,
 }: ChatListToolbarProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   // Список живёт в карточке с шапкой — контролы уезжают туда (как у «Задач» и
@@ -298,6 +329,69 @@ export function ChatListToolbar({
 
   const newIcon = <Plus size={15} strokeWidth={2.4} />;
   const sort = SORT_META[sortOrder];
+
+  // === Мобильная ступень хаба Г (Х1): только кнопка «Вид» + шторка в половину ===
+  // Тулбар целиком уходит в шторку (screens-hub.md, «Чаты»): порядок — сегментами,
+  // ниже — переключатели показа. Список под шторкой меняется СРАЗУ, кнопки
+  // «Применить» нет: каждое нажатие патчит фильтры области и перерисовывает список.
+  if (isMobile && hubMobile) {
+    return (
+      <>
+        <IconButton isMobile size="lg" variant="soft"
+          title="Вид списка" ariaLabel="Вид списка"
+          active={viewSheet} expanded={viewSheet}
+          onClick={() => setViewSheet(true)}>
+          <SlidersHorizontal size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+        </IconButton>
+        {viewSheet && (
+          <MobileSheet
+            title="Вид"
+            ariaLabel="Вид списка"
+            defaultHeight="half"
+            onClose={() => setViewSheet(false)}
+          >
+            <div style={{ padding: '0 16px 16px', display: 'flex', flexDirection: 'column' }}>
+              <SheetSec>Порядок</SheetSec>
+              {/* Ось порядка глобального списка: Recent — плоский список по активности,
+                  «По дням» — секции дней (подписи-капсы, ListDateDivider plain).
+                  «По проектам» из макета здесь невозможна: /chats отдаёт только чаты
+                  вне проектов (ChatsController.GetAll → GetProjectlessChats), группировать
+                  не по чему — см. отчёт к задаче Х1. */}
+              <SegmentedControl
+                isMobile
+                value={groupBy === 'days' ? 'days' : 'recent'}
+                options={[
+                  { value: 'recent', label: 'Недавние' },
+                  { value: 'days', label: 'По дням' },
+                ]}
+                onChange={v => patch({ groupBy: v === 'days' ? 'days' : 'none' })}
+              />
+              <SheetSec>Показывать</SheetSec>
+              <ViewToggleRow
+                label="Чаты из архива"
+                checked={archivedOnly}
+                onChange={v => patch({ archivedOnly: v })}
+              />
+              {onUnreadOnly && (
+                <ViewToggleRow
+                  label="Только непрочитанные"
+                  checked={!!unreadOnly}
+                  onChange={onUnreadOnly}
+                />
+              )}
+              {onShowPreview && (
+                <ViewToggleRow
+                  label="Превью последней реплики"
+                  checked={showPreview ?? true}
+                  onChange={onShowPreview}
+                />
+              )}
+            </div>
+          </MobileSheet>
+        )}
+      </>
+    );
+  }
 
   // === Мобильная ступень: [+ текстом flex] [Ф lg] [Вид lg] ===
   if (isMobile) {

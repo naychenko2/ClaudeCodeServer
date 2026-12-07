@@ -558,9 +558,16 @@ public sealed class PersonasCrudService(
             // Перечитываем под замком: параллельный финал мог уже поставить флаг.
             // Повторная финализация из живой сессии — no-op: событие onboarding_completed
             // и телеметрия уже ушли, досев идемпотентен, но второй карточки в ленте
-            // быть не должно. Флаг ставится здесь первым и переживает рестарт (sessions.json).
+            // быть не должно.
+            //
+            // Флаг ставится В КОНЦЕ финализации (R-Б12, M1): раньше он ставился первым,
+            // и любое исключение в середине тела (например, досев профиля) оставляло
+            // сессию «финализированной» навсегда — событие и метрика глушились, повтор
+            // становился no-op. После переноса сбой в середине оставляет флаг снятым,
+            // и повтор доводит дело до конца. Проверка под замком по-прежнему гейт
+            // от двойного финала: второй вызывающий ждёт семафор и видит флаг,
+            // поставленный первым. Флаг переживает рестарт (sessions.json).
             if (sessions.GetOwned(onboarding.Id, userId) is { OnboardingFinalized: true }) return;
-            sessions.SetOnboardingFinalized(onboarding.Id, userId);
 
             // Досев профиля дефолта (Coordinator+Full+manage) — ТОЛЬКО персоне, созданной в этом
             // онбординге (через personas_create). Выбранная существующая персона прав НЕ получает:
@@ -595,6 +602,9 @@ public sealed class PersonasCrudService(
                 new OnboardingCompletedMessage(onboarding.OnboardingKind!, persona.Id, onboarding.ProjectId));
             // Телеметрия знакомства (план 2.10): без разрезов по пользователю.
             Core.Telemetry.ServerMetrics.RecordIntroCompleted();
+            // Финализация доведена до конца (событие и метрика ушли) — только теперь
+            // помечаем сессию финализированной; см. комментарий к проверке выше (R-Б12, M1).
+            sessions.SetOnboardingFinalized(onboarding.Id, userId);
         }
         finally
         {

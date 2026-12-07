@@ -166,6 +166,11 @@ public sealed class WikiApplyService
         /// <summary>Страницы, которые пакет удаляет (merge: файл A): пишутся не из Rendered, а
         /// снимаются шагом записи после прообраза. Их базовый хэш — тоже в BaseSnapshot.</summary>
         public IReadOnlyList<string>? Deleted { get; init; }
+
+        /// <summary>Пометки пропущенных строк (дубль заголовка хроники — решение Андрея 07.12):
+        /// какая строка пропущена и почему. null — пропусков не было; в журнал строки применения
+        /// поле не пишется (та же аддитивность, что у overrodeHuman).</summary>
+        public IReadOnlyList<string>? Skipped { get; init; }
     }
 
     /// <summary>Итог применения целиком (шаги 1–6). Applied — страницы записаны, манифест и
@@ -484,7 +489,8 @@ public sealed class WikiApplyService
             WikiManifest.AppendLog(root, package.Action!, section, written, SourceOf(package), "user");
         else
             WikiManifest.AppendLog(root, LogOpApply, section, written, SourceOf(package), ActorOf(package), policy,
-                packages: [packageId], overrodeHuman: package.Operations.Any(WikiPackage.IsAutoOverrideOfHuman));
+                packages: [packageId], overrodeHuman: package.Operations.Any(WikiPackage.IsAutoOverrideOfHuman),
+                skipped: prepared.Skipped);
 
         // Проекции — после журнала: _log.md — производная от log.jsonl и без этой строки
         // остался бы на полшага позади применения.
@@ -938,8 +944,17 @@ public sealed class WikiApplyService
         // sourceTexts — из ветки выбора карточки выше: у пути решения человека он пустой.
         var violations = WikiGate.Check(working, section, upChain, sourceTexts, WikiGate.VerbatimScope.GivenOnly,
             package.Author, state);
-        if (violations.Count > 0)
-            return FailApply(root, package.Id, CodeGate, $"итоговое состояние не проходит гейт: {violations[0]}", violations);
+        // Дубль заголовка строки хроники не роняет пакет (решение Андрея 07.12): хроника чата
+        // пишется мимо применения (WikiChatIngestService.AppendChronicleAsync — через Хранителя,
+        // без гейта), и две хроники с одним заголовком на диске иначе намертво запечатывают
+        // раздел: каждый пакет в нём отказывает «итоговое состояние не проходит гейт» (ночь
+        // 07.12: 17 пакетов apply_failed, merge-предложения не создавались вовсе). Строка с уже
+        // занятым заголовком пропускается: пометка (какая строка и почему) остаётся в журнале
+        // строки применения, остальные операции применяются. Прочие нарушения гейта — как были:
+        // отказ всего пакета (правка не должна открывать путь браку).
+        var (skipped, blocking) = SplitChronicleTitleDuplicates(violations, working);
+        if (blocking.Count > 0)
+            return FailApply(root, package.Id, CodeGate, $"итоговое состояние не проходит гейт: {blocking[0]}", blocking);
 
         var rendered = new List<WikiGate.Draft>(renderedOrder.Count);
         // Снимок базы каждой коснутой страницы: её хэш в манифесте на момент проверки
@@ -957,7 +972,64 @@ public sealed class WikiApplyService
         // Готово к записи: пакет остаётся в «applying» — его заявка держит повторное
         // применение до конца цикла (до status «applied» или «apply_failed»).
         return new PrepareResult(true, null, null, [], rendered)
-            { Section = section, BaseSnapshot = snapshot, Deleted = deleted };
+        {
+            Section = section,
+            BaseSnapshot = snapshot,
+            Deleted = deleted,
+            Skipped = skipped.Count > 0 ? skipped : null,
+        };
+    }
+
+    // ─── дубль заголовка хроники: пометка вместо отказа (решение Андрея 07.12) ───────
+
+    /// <summary>Делит нарушения гейта на «дубль заголовка строки хроники» (пропуск с пометкой)
+    /// и прочие (отказ всего пакета, как были). Пометка называет строку и причину — тот же текст,
+    /// что дал бы гейт, с префиксом: он уходит в журнал строки применения (PrepareResult.Skipped).</summary>
+    private static (List<string> Skipped, List<string> Blocking) SplitChronicleTitleDuplicates(
+        IReadOnlyList<string> violations, List<WikiGate.Draft> working)
+    {
+        var skipped = new List<string>();
+        var blocking = new List<string>();
+        foreach (var v in violations)
+        {
+            if (IsChronicleTitleDuplicate(v, working))
+                skipped.Add("строка хроники пропущена: " + v);
+            else
+                blocking.Add(v);
+        }
+        return (skipped, blocking);
+    }
+
+    // Форма нарушения — из AddUnique (WikiGate.cs:316): «{path}: дубль заголовок '{key}' — уже у {first}».
+    // Класс определяется по ПАРЕ, а не по нарушителю (доработка MG2-CHRON-DUP, вердикт cf4bdf1f):
+    // гейт называет нарушителем вторую обработанную страницу, поэтому какой участник пары окажется
+    // в префиксе — зависит от порядка обхода файлов. Пропуск — только если обе страницы пары
+    // type: chronicle; дубль алиаса, owns и дубль заголовка любой другой страницы — нарушение
+    // остаётся (правка не открывает путь браку). Неразобранная или отсутствующая страница пары —
+    // fail-closed (нарушение остаётся), как и раньше.
+    // internal, а не private: тест на порядок зовёт метод напрямую (InternalsVisibleTo).
+    internal static bool IsChronicleTitleDuplicate(string violation, List<WikiGate.Draft> working)
+    {
+        var cut = violation.IndexOf(": дубль заголовок '", StringComparison.Ordinal);
+        if (cut <= 0)
+            return false;
+        var path = violation[..cut];
+        // Хвост «— уже у {first}» — первый участник пары (владелец заголовка). LastIndexOf:
+        // заголовок (ключ) теоретически может содержать этот разделитель — последний и есть настоящий.
+        const string holderMarker = " — уже у ";
+        var holderCut = violation.LastIndexOf(holderMarker, StringComparison.Ordinal);
+        if (holderCut < 0)
+            return false;
+        var first = violation[(holderCut + holderMarker.Length)..];
+        return IsChronicle(path, working) && IsChronicle(first, working);
+
+        static bool IsChronicle(string pagePath, List<WikiGate.Draft> drafts)
+        {
+            foreach (var d in drafts)
+                if (string.Equals(d.Path, pagePath, StringComparison.Ordinal))
+                    return WikiPage.Parse(d.Content).Model?.Frontmatter.Type == WikiFrontmatter.TypeChronicle;
+            return false;
+        }
     }
 
     // ─── merge A → B (очередь 2, волна C) ───────────────────────────────────────

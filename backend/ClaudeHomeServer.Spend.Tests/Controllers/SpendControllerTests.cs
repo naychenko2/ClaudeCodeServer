@@ -607,6 +607,17 @@ public class SpendControllerTests : IDisposable
         row.ApiMs.Should().Be(2000);
     }
 
+    // Хвост R-Б5: answer-speed вне режима токенов (И9) — ручка не принимает параметр
+    // tokens. Если в ручку заведут проекцию, тест покраснеет.
+    [Fact]
+    public void AnswerSpeed_РучкаНеПринимаетПараметрРежима()
+    {
+        var method = typeof(SpendController).GetMethod("AnswerSpeed")!;
+
+        method.GetParameters().Should().NotContain(p => p.Name == "tokens",
+            "answer-speed вне режима токенов: у ручки нет параметра tokens");
+    }
+
     [Fact]
     public void AnswerSpeed_Маршрут_ТребуетРолиАдмина()
     {
@@ -616,6 +627,88 @@ public class SpendControllerTests : IDisposable
             .FirstOrDefault();
         attr.Should().NotBeNull();
         attr!.Roles.Should().Contain("admin");
+    }
+
+    // --- D. Режим токенов: параметр чтения аналитики (И11) ---
+
+    private static SpendRecord RecWithCache(DateTime ts, string owner = "u1", string? session = "s1") => new()
+    {
+        Timestamp = ts,
+        OwnerId = owner,
+        SessionId = session,
+        Provider = "claude",
+        Model = "opus",
+        Source = SpendSources.ChatTurn,
+        InputTokens = 10,
+        OutputTokens = 5,
+        CacheReadTokens = 100,
+        CacheCreationTokens = 20,
+    };
+
+    private static IReadOnlyList<SpendPivotNodeDto> PivotNodes(IActionResult result)
+    {
+        var value = result.Should().BeOfType<OkObjectResult>().Which.Value!;
+        return (IReadOnlyList<SpendPivotNodeDto>)value.GetType().GetProperty("nodes")!.GetValue(value)!;
+    }
+
+    [Fact]
+    public void Overview_БезПараметра_Полные()
+    {
+        var store = NewStore("tokens_default");
+        store.Record(RecWithCache(DateTime.UtcNow));
+        var ctl = NewController(store, "u1", admin: true);
+
+        var dto = ctl.Overview().Should().BeOfType<OkObjectResult>().Which.Value
+            .Should().BeOfType<SpendOverviewDto>().Which;
+        dto.Totals.Total.Should().Be(135, "без параметра режим full — прежние числа не меняются");
+    }
+
+    [Fact]
+    public void РежимДоходитДоВсехРучек()
+    {
+        var store = NewStore("tokens_all");
+        var rec = RecWithCache(DateTime.UtcNow);
+        store.Record(rec);
+        var ctl = NewController(store, "u1", admin: true);
+
+        var overview = ctl.Overview(tokens: "effective").Should().BeOfType<OkObjectResult>()
+            .Which.Value.Should().BeOfType<SpendOverviewDto>().Which;
+        overview.Totals.Total.Should().Be(35);
+
+        PivotNodes(ctl.Pivot(groupBy: "model", tokens: "effective")).Single().Tokens.Total.Should().Be(35);
+
+        var turns = ctl.Turns(tokens: "effective").Should().BeOfType<OkObjectResult>()
+            .Which.Value.Should().BeOfType<SpendTurnsPageDto>().Which;
+        turns.Items.Single().Tokens.Total.Should().Be(35);
+
+        var passport = ctl.Passport(rec.Id, tokens: "effective").Should().BeOfType<OkObjectResult>()
+            .Which.Value.Should().BeOfType<SpendPassportDto>().Which;
+        passport.Turn.Tokens.Total.Should().Be(35);
+    }
+
+    // Хвост ревью R-Б4: неизвестный режим — 400 на КАЖДОЙ из четырёх ручек аналитики.
+    [Fact]
+    public void Токены_НеизвестныйРежим_400_ВсеЧетыреРучки()
+    {
+        var store = NewStore("tokens_bad");
+        store.Record(RecWithCache(DateTime.UtcNow));
+        var ctl = NewController(store, "u1", admin: true);
+
+        ctl.Overview(tokens: "bogus").Should().BeOfType<BadRequestObjectResult>();
+        ctl.Pivot(groupBy: "model", tokens: "bogus").Should().BeOfType<BadRequestObjectResult>();
+        ctl.Turns(tokens: "bogus").Should().BeOfType<BadRequestObjectResult>();
+        ctl.Passport("any", tokens: "bogus").Should().BeOfType<BadRequestObjectResult>();
+    }
+
+    // Хвост ревью R-Б4: пустое значение параметра — 400 (не дефолт full): фронт его не шлёт.
+    [Fact]
+    public void Токены_ПустойРежим_400()
+    {
+        var store = NewStore("tokens_empty");
+        store.Record(RecWithCache(DateTime.UtcNow));
+        var ctl = NewController(store, "u1", admin: true);
+
+        ctl.Overview(tokens: "").Should().BeOfType<BadRequestObjectResult>();
     }
 
     // Доступ «только владелец» без рубильника общих проектов: то же решение, что у ProjectAccessService для владельца

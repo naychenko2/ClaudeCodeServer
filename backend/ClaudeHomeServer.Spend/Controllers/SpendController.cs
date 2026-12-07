@@ -1,5 +1,6 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Access;
 using Microsoft.AspNetCore.Authorization;
@@ -26,17 +27,30 @@ public class SpendController(SpendAnalyticsService analytics, ISessionDirectory 
     private string CurrentUserId => User.FindFirstValue(JwtRegisteredClaimNames.Sub) ?? "";
     private bool IsAdmin => User.IsInRole("admin");
 
+    // Режим токенов — параметр ЧТЕНИЯ аналитики: без параметра full (прежние числа),
+    // неизвестное значение — 400. Хранилище не меняется; widget/badge/answer-speed/taskPrompt
+    // параметра не имеют и всегда считают полный вес.
+    private bool TryTokenMode(string? tokenMode, out SpendTokenMode mode)
+    {
+        mode = SpendTokenMode.Full;
+        return tokenMode is null || SpendTokenModes.TryParse(tokenMode, out mode);
+    }
+
     // Сводный обзор периода: тоталы, дни со стеком источников, карточки разрезов, топ ходов
     [HttpGet("overview")]
     public IActionResult Overview(string? from = null, string? to = null, string? scope = null,
         string? user = null, string? project = null, string? chat = null, string? task = null,
-        string? persona = null, string? provider = null, string? model = null, string? source = null)
+        string? persona = null, string? provider = null, string? model = null, string? source = null,
+        string? tokens = null)
     {
         var res = SpendAccess.Resolve(IsAdmin, CurrentUserId, scope,
             user, project, chat, task, persona, provider, model, source);
         if (res.Error is not null) return Forbidden(res.Error);
+        if (!TryTokenMode(tokens, out var mode))
+            return BadRequest(new { error = $"Неизвестный режим токенов: {tokens}" });
         var (f, t) = Period(from, to);
-        return Ok(analytics.Overview(f, t, res.Filter, res.AllUsers, CurrentUserId));
+        return Ok(analytics.Overview(f, t, res.Filter with { TokenMode = mode },
+            res.AllUsers, CurrentUserId));
     }
 
     // Узлы pivot-дерева: агрегаты одного разреза при фильтрах. Раскрытие узла = повторный
@@ -45,15 +59,17 @@ public class SpendController(SpendAnalyticsService analytics, ISessionDirectory 
     public IActionResult Pivot([FromQuery] string groupBy, string? from = null, string? to = null,
         string? scope = null, string? user = null, string? project = null, string? chat = null,
         string? task = null, string? persona = null, string? provider = null,
-        string? model = null, string? source = null)
+        string? model = null, string? source = null, string? tokens = null)
     {
         if (!SpendAnalyticsService.PivotLevels.Contains(groupBy))
             return BadRequest(new { error = $"Неизвестный разрез: {groupBy}" });
         var res = SpendAccess.Resolve(IsAdmin, CurrentUserId, scope,
             user, project, chat, task, persona, provider, model, source);
         if (res.Error is not null) return Forbidden(res.Error);
+        if (!TryTokenMode(tokens, out var mode))
+            return BadRequest(new { error = $"Неизвестный режим токенов: {tokens}" });
         var (f, t) = Period(from, to);
-        return Ok(new { nodes = analytics.Pivot(groupBy, f, t, res.Filter) });
+        return Ok(new { nodes = analytics.Pivot(groupBy, f, t, res.Filter with { TokenMode = mode }) });
     }
 
     // Листья-ходы среза (только детальное окно). sort: tokens (дефолт) | time
@@ -61,22 +77,26 @@ public class SpendController(SpendAnalyticsService analytics, ISessionDirectory 
     public IActionResult Turns(string? from = null, string? to = null, string? scope = null,
         string? user = null, string? project = null, string? chat = null, string? task = null,
         string? persona = null, string? provider = null, string? model = null, string? source = null,
-        int limit = 50, int offset = 0, string? sort = null)
+        int limit = 50, int offset = 0, string? sort = null, string? tokens = null)
     {
         var res = SpendAccess.Resolve(IsAdmin, CurrentUserId, scope,
             user, project, chat, task, persona, provider, model, source);
         if (res.Error is not null) return Forbidden(res.Error);
+        if (!TryTokenMode(tokens, out var mode))
+            return BadRequest(new { error = $"Неизвестный режим токенов: {tokens}" });
         var (f, t) = Period(from, to);
-        return Ok(analytics.Turns(f, t, res.Filter, Math.Clamp(limit, 1, 500),
-            Math.Max(offset, 0), sort, CurrentUserId));
+        return Ok(analytics.Turns(f, t, res.Filter with { TokenMode = mode },
+            Math.Clamp(limit, 1, 500), Math.Max(offset, 0), sort, CurrentUserId));
     }
 
     // Паспорт хода: полная запись + соседние ходы той же сессии для спарклайна.
     // Чужой ход отдаётся только админу (метрики и названия, без содержимого).
     [HttpGet("turns/{id}")]
-    public IActionResult Passport(string id)
+    public IActionResult Passport(string id, string? tokens = null)
     {
-        var passport = analytics.Passport(id, CurrentUserId, IsAdmin);
+        if (!TryTokenMode(tokens, out var mode))
+            return BadRequest(new { error = $"Неизвестный режим токенов: {tokens}" });
+        var passport = analytics.Passport(id, CurrentUserId, IsAdmin, mode);
         return passport is null ? NotFound() : Ok(passport);
     }
 

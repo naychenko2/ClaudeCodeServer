@@ -203,6 +203,23 @@ public sealed class ClaudeSessionServerGatewayTests : IDisposable
         await KillAndWaitAsync(turn);
     }
 
+    // Флаги thinking истории (дефект c5266392) правят тело запроса — ход провайдера идёт через
+    // шлюз тем же условием, что и ScrubLateToolBlocks: без шлюза флаг молча не работал бы.
+    [Theory]
+    [InlineData("thinkscrub-m1", "thinkscrub")]
+    [InlineData("thinkrestore-m1", "thinkrestore")]
+    public async Task ПровайдерСФлагомThinkingИстории_ХодЧерезШлюз(string model, string providerKey)
+    {
+        var turn = await RunTurnAsync(model);
+        var env = turn.Env!;
+
+        var (turnId, token) = GatewayOf(env);
+        _tokens.Validate(turnId, token)!.Route!.ProviderKey.Should().Be(providerKey);
+        env.Values.Should().NotContain(v => v.Contains(providerKey + "-key"), "ключ провайдера подставляет шлюз");
+
+        await KillAndWaitAsync(turn);
+    }
+
     [Fact]
     public async Task ДваХода_СигнатураСтабильна_ТокеныРазные()
     {

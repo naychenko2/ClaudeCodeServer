@@ -29,6 +29,10 @@ public class User
     public string? ModelTierWeak { get; set; }
     // Per-user пороги индикатора заполнения контекста (проценты); null — дефолты фронта
     public ContextThresholds? ContextThresholds { get; set; }
+    // Per-user режим учёта веса токенов расхода («full»|«effective», ключи SpendTokenModes);
+    // null — полный режим (дефолт). Аддитивное nullable-поле: старые записи users.json
+    // без поля читаются как null, формат стора не меняется.
+    public string? SpendTokenMode { get; set; }
     // Per-user порог «кэш промпта скоро остынет» (минуты остатка до остывания); null —
     // дефолты фронта (5 мин у часового, пятая доля срока у 5-минутного, F-1a).
     // Nullable: старые записи users.json читаются штатно, формат стора не меняется

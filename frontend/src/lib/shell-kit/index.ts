@@ -270,6 +270,15 @@ export { followChat } from '../chatFollow';
 // ─── signalr ─────────────────────────────────────────────────────────────────
 export { onMessage, onReconnected } from '../signalr';
 
+// ─── features/spend/spendTokenMode ───────────────────────────────────────────
+// Единственный стор режима токенов — хостовый: MF-модуль «Расходы» берёт его через
+// кит, иначе remote-чанк собрал бы вторую копию модульного состояния и сид из /me
+// (хост) не доезжал бы до экрана (QA-ЭФФ, дефект D1).
+export {
+  useSpendTokenMode, saveSpendTokenMode, getSpendTokenMode,
+  setSpendTokenModeFromServer, resetSpendTokenMode, normalizeSpendTokenMode,
+} from '../../features/spend/spendTokenMode';
+
 // ─── features/modelsSpend ────────────────────────────────────────────────────
 // Модалка ядра (её же открывает шапка хаба), а не код MF-модуля spend
 export { ModelsSpendModal } from '../../features/modelsSpend/ModelsSpendModal';

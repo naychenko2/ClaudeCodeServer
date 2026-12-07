@@ -1299,7 +1299,8 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         var provider = _providers?.ResolveByModel(EffectiveModel);
         if (provider is null) return false;
         var needsNormalization = provider.NormalizeToolInputArrays;
-        var needsScrub = provider.ScrubLateToolBlocks;
+        // Правки тела запроса живут только на пути шлюза: late tool blocks и thinking истории (c5266392)
+        var needsScrub = provider.ScrubLateToolBlocks || provider.ScrubHistoryThinking || provider.RestoreHistoryThinking;
         var viaLocalStats = provider.IsLocal && _localModelStats?.CurrentValue.Enabled == true;
         if (!needsNormalization && !needsScrub && !viaLocalStats) return false;
         // Ключ — владелец хода (_turnOwnerId), а не Info.OwnerId: у проектной сессии OwnerId пуст
@@ -1313,7 +1314,7 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         if (Interlocked.CompareExchange(ref _gatewayDisabledWarned, 1, 0) == 0)
             (_sessionLog ?? (ILogger?)_log)?.LogWarning(
                 needsNormalization || needsScrub
-                    ? "Провайдер {Provider} требует нормализатора tool_use.input или чистки late tool blocks, но шлюз LLM выключен (LlmGateway:Enabled) — ход идёт напрямую, дефект провайдера не компенсируется"
+                    ? "Провайдер {Provider} требует нормализатора tool_use.input или правки тела запроса (late tool blocks, thinking истории), но шлюз LLM выключен (LlmGateway:Enabled) — ход идёт напрямую, дефект провайдера не компенсируется"
                     : "Локальная модель {Provider} со включённой статистикой (LocalModelStats:Enabled=true), но шлюз LLM выключен (LlmGateway:Enabled) — ход идёт напрямую, LocalModelStats:Enabled=true не сработает без LlmGateway",
                 provider.Key);
         return false;
@@ -7670,11 +7671,15 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
                     && root.TryGetProperty("result", out var resText) && resText.ValueKind == JsonValueKind.String
                     && !string.IsNullOrWhiteSpace(resText.GetString()))
                 {
-                    // Распознанную перегрузку («API Error: 529 Overloaded…») человек читает
-                    // по-русски, сырой ответ CLI уходит под «Подробности»; нераспознанный текст
-                    // показываем как есть — выдуманная формулировка ослепила бы диагностику
+                    // Распознанную перегрузку («API Error: 502 Upstream недоступен: Connection
+                    // refused» шлюза на мёртвой локали) человек читает по-русски и честно:
+                    // провайдер попытки IsLocal — TurnFailureText.ForCliError отдаёт
+                    // LocalModelDown («Локальная модель не запущена»), а не «Модель перегружена»
+                    // (дефект b11741fb). Нераспознанный текст показываем как есть — выдуманная
+                    // формулировка ослепила бы диагностику.
                     var rawError = resText.GetString()!;
-                    var humanError = TurnFailureText.ForCliError(rawError);
+                    var providerIsLocal = _providers?.ResolveByModel(EffectiveModel) is { IsLocal: true };
+                    var humanError = TurnFailureText.ForCliError(rawError, providerIsLocal);
                     await _onMessage(new ErrorMessage(humanError ?? rawError, ExpectResultFollows: true,
                         Details: humanError is null ? null : rawError));
                 }

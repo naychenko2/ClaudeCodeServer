@@ -167,4 +167,31 @@ public class TurnFailureTextTests
         => TurnFailureText.ForException(new ProviderNotConfiguredException(
             "Провайдер «GPT» не настроен: задай LlmProviders:gpt:ApiKey в appsettings.Local.json"))
             .Should().Be("Провайдер «GPT» не настроен: задай LlmProviders:gpt:ApiKey в appsettings.Local.json");
+
+    // ===== Локальный движок не запущен (дефект b11741fb): 502 «Upstream недоступен: Connection
+    // refused» шлюза у локального провайдера не называется «Модель перегружена» =====
+
+    // Тот самый текст прода: CLI оборачивает ответ шлюза в «API Error: 502 …». У локального
+    // провайдера человек должен видеть «Локальная модель не запущена» с указанием действия
+    [Theory]
+    [InlineData("API Error: 502 Upstream недоступен: Connection refused")]
+    [InlineData("Upstream недоступен: Connection refused (127.0.0.1:18020)")]
+    [InlineData("API Error: 502 Upstream недоступен: ECONNREFUSED")]
+    public void ЛокальныйПровайдер_502СоединениеОтклонено_ТекстLocalModelDown(string raw)
+        => TurnFailureText.ForCliError(raw, providerIsLocal: true).Should().Be(TurnFailureText.LocalModelDown);
+
+    // Тот же текст у ОБЛАЧНОГО провайдера — поведение прежнее (c4): 502-код в тексте → «перегрузка»
+    [Fact]
+    public void ОблачныйПровайдер_502СоединениеОтклонено_ТекстПерегрузки()
+        => TurnFailureText.ForCliError("API Error: 502 Upstream недоступен: Connection refused",
+                providerIsLocal: false)
+            .Should().Be(TurnFailureText.Overloaded);
+
+    // У локального провайдера соединение-отказ без 5xx-кода и без текста шлюза — не наш
+    // маркер: остаётся сырым (нераспознанное показывается как есть, fail-closed)
+    [Theory]
+    [InlineData("Connection refused (127.0.0.1:18020)")]
+    [InlineData("API Error: 400 invalid_request_error")]
+    public void ЛокальныйПровайдер_БезМаркеровШлюза_СыройТекст(string raw)
+        => TurnFailureText.ForCliError(raw, providerIsLocal: true).Should().BeNull();
 }

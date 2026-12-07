@@ -5,6 +5,8 @@
 // ModelTiers) и displayNameOf публичный адрес — также ре-экспорт types/index.ts
 // (`export type *` :1711, `displayNameOf` :1714), а не только lib/api.ts.
 
+import type { SpendTokenMode } from '../../lib/spendContract';
+
 // Личные/админские слоты моделей: сильная/средняя/слабая.
 // null = наследовать глобальный слот, string = override, "" = сброс к наследованию.
 export interface ModelTiers {
@@ -56,6 +58,11 @@ export interface Me {
   // cache и перенос в новый чат», F-3): минуты; null — не настроено, работают
   // дефолты индикатора. Сидирует App.tsx в тот же момент, что и contextThresholds.
   cacheWarnThresholds?: { warn1hMin: number; warn5mMin: number } | null;
+  // Личный режим учёта веса токенов в аналитике расхода (фича «Аналитика токенов:
+  // режим эффективных токенов», Ф1). Сервер отдаёт нормализованный 'full' | 'effective'
+  // (null в users.json = 'full'); отсутствие поля — 'full'. Сидирует App.tsx в стор
+  // features/spend/spendTokenMode, режим аналитических ручек передаётся параметром tokens.
+  spendTokenMode?: SpendTokenMode | null;
   defaultPersonaId?: string | null;
   needsOnboarding?: boolean;
   onboardingSessionId?: string | null;

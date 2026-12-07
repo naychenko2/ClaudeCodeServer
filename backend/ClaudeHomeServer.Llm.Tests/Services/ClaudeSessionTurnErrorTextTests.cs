@@ -38,7 +38,8 @@ public class ClaudeSessionTurnErrorTextTests : IDisposable
         return run;
     }
 
-    private static (ClaudeSession Session, List<ServerMessage> Sent) NewClaudeSession()
+    private static (ClaudeSession Session, List<ServerMessage> Sent) NewClaudeSession(
+        LlmProviderRegistry? providers = null, string? model = null)
     {
         var sent = new List<ServerMessage>();
         var context = new LlmSessionContext(
@@ -47,7 +48,7 @@ public class ClaudeSessionTurnErrorTextTests : IDisposable
             RawSystemPrompt: null, BuiltInSystemPrompt: ClaudeHomeServer.Services.ProjectManager.BuiltInSystemPrompt,
             PermissionRules: null,
             TasksMcp: null);
-        return (new ClaudeSession(new Session(), context), sent);
+        return (new ClaudeSession(new Session { Model = model }, context, providers: providers), sent);
     }
 
     private static async Task DriveLine(ClaudeSession session, object run, string line)
@@ -79,6 +80,33 @@ public class ClaudeSessionTurnErrorTextTests : IDisposable
         error.Text.Should().Be(TurnFailureText.Overloaded);
         error.Details.Should().Be(OverloadedRaw);
         error.ExpectResultFollows.Should().BeTrue("следом идёт ResultMessage того же хода");
+    }
+
+    // Отказ локального движка (текст шлюза на мёртвой локали «API Error: 502 Upstream
+    // недоступен: Connection refused»): шов ClaudeSession — модель хода резолвится в
+    // IsLocal-провайдер реестра, ForCliError получает providerIsLocal=true, и человек
+    // читает «Локальная модель не запущена», а не «Модель перегружена» (дефект b11741fb,
+    // ревью R-b11741fb: до этого теста мутация providerIsLocal=false была незаметна).
+    [Fact]
+    public async Task ЛокальныйПровайдер_ОтказДвижка_ТекстLocalModelDown()
+    {
+        const string localModelId = "qwen3.8-27b";
+        var providers = new LlmProviderRegistry(Helpers.TestConfig.Build(new Dictionary<string, string?>
+        {
+            ["LlmProviders:local-qwen:AnthropicBaseUrl"] = "http://127.0.0.1:18020",
+            ["LlmProviders:local-qwen:IsLocal"] = "true",
+            ["LlmProviders:local-qwen:Models:0:Id"] = localModelId,
+        }));
+        var (session, sent) = NewClaudeSession(providers: providers, model: localModelId);
+        var run = NewRun();
+        const string raw = "API Error: 502 Upstream недоступен: Connection refused";
+
+        await DriveLine(session, run, ResultLine(raw));
+
+        ErrorMessage error;
+        lock (sent) error = sent.OfType<ErrorMessage>().Should().ContainSingle().Subject;
+        error.Text.Should().Be(TurnFailureText.LocalModelDown);
+        error.Details.Should().Be(raw, "сырой текст — под подробностями, наружу честная формулировка");
     }
 
     // Нераспознанный текст ошибки виден как есть — иначе диагностика ослепнет.

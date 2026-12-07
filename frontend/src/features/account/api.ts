@@ -5,6 +5,7 @@
 // Типы ответов Me/UserProfile/AppSettings и ModelTiers — в ./types.ts.
 
 import { request } from '../../lib/offline';
+import type { SpendTokenMode } from '../../lib/spendContract';
 import type { Me, UserProfile, AppSettings, ModelTiers } from './types';
 
 export const accountApi = {
@@ -28,6 +29,13 @@ export const accountApi = {
       request<{ contextThresholds: { warnPct: number; dangerPct: number } | null }>('/auth/context-thresholds', {
         method: 'PUT',
         body: JSON.stringify(t),
+      }),
+    // Режим учёта веса токенов в аналитике расхода (per-user): ответ — фактически
+    // сохранённое значение, 'full' | 'effective' (неизвестное сервер отвергает 400)
+    setSpendTokenMode: (mode: SpendTokenMode) =>
+      request<{ spendTokenMode: SpendTokenMode }>('/auth/spend-token-mode', {
+        method: 'PUT',
+        body: JSON.stringify({ mode }),
       }),
     // Таймзона устройства (IANA) — серверу для расчёта напоминаний по локальным срокам
     setTimeZone: (timeZone: string) =>

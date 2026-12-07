@@ -9,7 +9,7 @@ import {
   DIM_LABELS, SPEND_TIERS, TIER_KEYS, dayColumn, fmtDate, fmtRub, fmtTok, fmtTime, genUnit, genUnitLong,
   isGenSource, nodeName, rowBarColor, sourceColor, sourceLabel,
 } from './spendModel';
-import type { SpendDim, SpendFilter } from '../../lib/spendContract';
+import type { SpendDim, SpendFilter, SpendTokenMode } from '../../lib/spendContract';
 import { Dot, EmptyBody, GhostBtn, nodeIcon } from './spendUi';
 import type { SpendEmptyKind } from './SpendScreen';
 
@@ -132,12 +132,13 @@ function topCard(opts: {
   );
 }
 
-export function SpendOverview({ data, showUsers, isMobile, isTablet = false, emptyKind, onOpen, onClearFilters, onClose }: {
+export function SpendOverview({ data, showUsers, isMobile, isTablet = false, emptyKind, tokenMode = 'full', onOpen, onClearFilters, onClose }: {
   data: SpendOverviewResponse;
   showUsers: boolean;
   isMobile: boolean;
   isTablet?: boolean;          // 601–1199: две карточки в ряд, больше строк, тач-цели
   emptyKind: SpendEmptyKind;   // чем объяснять пустоту: срез / период / трат не было вообще
+  tokenMode?: SpendTokenMode;  // подсказка под hero — чем именно считаются числа
   onOpen: (ctx: OverviewOpenCtx) => void;
   onClearFilters: () => void;
   onClose: () => void;
@@ -221,7 +222,11 @@ export function SpendOverview({ data, showUsers, isMobile, isTablet = false, emp
     { v: String(data.turns), l: 'ходов' },
     { v: fmtTok(avgTurn), l: 'средний ход' },
     { v: `${fmtTok(s.input)} / ${fmtTok(s.output)}`, l: 'in / out' },
-    { v: fmtTok(s.cacheRead), l: 'cache read' },
+    // В эффективном режиме плитки складываются в итог (in + out + create = total):
+    // вместо «чтения кэша» показываем запись кэша
+    tokenMode === 'effective'
+      ? { v: fmtTok(s.cacheCreation), l: 'cache create' }
+      : { v: fmtTok(s.cacheRead), l: 'cache read' },
     { v: fmtTok(data.byDay.reduce((a, d) => a + (d.bySource['free'] ?? 0), 0)), l: 'бесплатные', color: C.successText },
     ...(genRows.length > 0
       ? genRows.map(r => ({
@@ -289,7 +294,16 @@ export function SpendOverview({ data, showUsers, isMobile, isTablet = false, emp
               {fmtTok(s.total)}
             </span>
             <div style={{ fontSize: 11, color: C.textSecondary, marginTop: 5, fontFamily: FONT.sans }}>
-              {data.allUsers ? 'токены всех пользователей' : 'мои токены'} · клик — в анализ
+              {tokenMode === 'effective'
+                ? (data.allUsers ? 'эффективные токены всех пользователей' : 'мои эффективные токены')
+                : (data.allUsers ? 'токены всех пользователей' : 'мои токены')} · клик — в анализ
+            </div>
+            {/* Подсказка-строка под подписью — видна всегда, в обоих режимах: объясняет число
+                там, где на него смотрят (на таче title не всплывает) */}
+            <div style={{ fontSize: 11, color: C.textMuted, marginTop: 2, fontFamily: FONT.sans }}>
+              {tokenMode === 'effective'
+                ? 'без чтения кэша: вход + запись кэша + выход'
+                : 'вход + запись кэша + чтение кэша + выход'}
             </div>
             <div style={{ display: 'flex', gap: 18, marginTop: 14, flexWrap: 'wrap' }}>
               {heroMini.map(m => (

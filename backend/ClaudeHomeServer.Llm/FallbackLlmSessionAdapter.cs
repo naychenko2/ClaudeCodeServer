@@ -827,6 +827,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                     // ТЕКУЩИЙ провайдер остаётся прежним: стартовая подмена задумана для стороннего.
                     var k = ProviderKeyFor(sm);
                     if (!StepConfigured(k)) continue;
+                    // Мёртвая локаль (проба Down) — не стартовая точка: сосед-облако в кулдауне
+                    // может подняться, выключенный llama.cpp/vLLM — нет (дефект b11741fb).
+                    if (await StepLocalDownAsync(k)) continue;
                     if (!StepUnavailable(k)) { stepIdx = i; stepKeyFound = k; break; }
                 }
                 if (stepIdx > 0)
@@ -905,6 +908,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                     // отдать ДРУГУЮ подписку — проверили одну, поехали на другую.
                     var k = ProviderKeyFor(sm);
                     if (!StepConfigured(k)) continue;
+                    // Мёртвая локаль (проба Down) — жёсткий пропуск: в очередь остывших не кладём,
+                    // fail-open увёл бы ход на заведомо мёртвый шаг (дефект b11741fb).
+                    if (await StepLocalDownAsync(k)) continue;
                     if (StepUnavailable(k))
                     {
                         if (cooledWinIdx < 0) { cooledWinIdx = i; cooledWinKey = k; }
@@ -1430,7 +1436,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 // не получит его повторно ни по rate-limit, ни по unreachable (инцидент 2026-08-10:
                 // kimi-k3). Запись наблюдения выше использует тот же реальный размер.
                 var ctx = ContextEstimate();
-                var next = ResolveNextTarget(cls, end, attempted, currentModel, currentKey, chain, ref chainIndex, ctx);
+                (var next, chainIndex) = await ResolveNextTargetAsync(cls, end, attempted, currentModel, currentKey, chain, chainIndex, ctx);
                 if (next is null)
                 {
                     // Всё исчерпано (или запасных вариантов не было) — честная ошибка. P29: финал
@@ -1793,11 +1799,13 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
     };
 
     // Уровень 1: другая подписка того же пула (та же модель). Далее — следующий шаг цепочки
-    // (ADR-007 §4). null — кандидатов не осталось (цепочки нет либо она исчерпана). Без цепочки
-    // (одноэлементная/пустая) после пула автоподбора нет — финальный сбой.
-    private FallbackTarget? ResolveNextTarget(FallbackErrorClass cls, AttemptEnd end,
+    // (ADR-007 §4). Next = null — кандидатов не осталось (цепочки нет либо она исчерпана). Без
+    // цепочки (одноэлементная/пустая) после пула автоподбора нет — финальный сбой. ChainIndex
+    // возвращается обновлённым: async-метод не может иметь ref-параметр (CS1988), а сдвиг
+    // цепочки обязан доехать до цикла фолбэка.
+    private async Task<(FallbackTarget? Next, int ChainIndex)> ResolveNextTargetAsync(FallbackErrorClass cls, AttemptEnd end,
         HashSet<(string Model, string Key)> attempted, string model, string currentKey,
-        IReadOnlyList<string> chain, ref int chainIndex, int contextEstimate)
+        IReadOnlyList<string> chain, int chainIndex, int contextEstimate)
     {
         var modelForPool = string.IsNullOrWhiteSpace(model) ? null : model;
         var isNativeClaude = _providers?.ResolveByModel(modelForPool) is null;
@@ -1850,8 +1858,8 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 && !_pool.IsExhausted(switched)
                 && !_pool.IsAuthDead(switched)
                 && _pool.IsPairUsable(switched, modelForPool))
-                return new FallbackTarget(switched, null, Label: null,
-                    ProfileRoot: ResolveRootFor(switched), IsProviderSwitch: false);
+                return (new FallbackTarget(switched, null, Label: null,
+                    ProfileRoot: ResolveRootFor(switched), IsProviderSwitch: false), chainIndex);
 
             // Иначе крутим сами: Pick — штатный механизм ротации пула. Если он вернул
             // уже пробованную пару (напр. пометку исчерпания посреди хода снял warmup-пинг)
@@ -1864,12 +1872,12 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 // Смена подписки того же пула Claude — тихо: маркер в ленте только при
                 // переходе на ДРУГОЙ тип поставщика. Причина сохраняется в LogDetail для
                 // разбора (какая подписка на какую сменилась), наружу не идёт.
-                return new FallbackTarget(candidate, null,
+                return (new FallbackTarget(candidate, null,
                     Label: null,
                     ProfileRoot: dstRoot, IsProviderSwitch: false,
                     // Причина ротации — в LogInfo для разбора (какой класс ошибки погнал
                     // смену аккаунта: 429, 5xx, обрыв): это единственный след тихой подмены.
-                    LogDetail: $"Автофолбэк: {TraceLine(model, currentKey, cls)} → подписка «{KeyLabel(candidate)}»");
+                    LogDetail: $"Автофолбэк: {TraceLine(model, currentKey, cls)} → подписка «{KeyLabel(candidate)}»"), chainIndex);
             }
         }
 
@@ -1916,6 +1924,11 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 // Остывший: запоминаем индекс первого и ищем живого дальше, НЕ мигрируя —
                 // перенос выполнится единожды, только если этот кандидат будет выбран (fail-open).
                 // Здоровье считает StepUnavailable: у нативного шага его ведёт пул подписок.
+                // Мёртвая локаль (та же pre-flight проба, кэш 5 с) — жёсткий пропуск ДО очереди
+                // остывших: выключенный движок в течение хода не поднимется, fail-open увёл бы
+                // ход на заведомо мёртвый шаг (дефект b11741fb: 502 «Upstream недоступен:
+                // Connection refused» и враньё «Модель перегружена» вместо честного текста).
+                if (await StepLocalDownAsync(stepKey)) continue;
                 if (StepUnavailable(stepKey))
                 {
                     if (cooledIdx < 0) { cooledIdx = scan; cooledKey = stepKey; }
@@ -1924,8 +1937,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 var dstRoot = ResolveRootFor(stepKey);
                 if (!TryMigrateTranscript(dstRoot, currentKey, stepKey)) continue;
                 // Живой — берём сразу
-                chainIndex = scan;
-                return ChainStepTarget(scan, stepKey, stepModel, dstRoot);
+                return (ChainStepTarget(scan, stepKey, stepModel, dstRoot), scan);
             }
             // Живых не осталось — fail-open: берём первого остывшего (мигрируем здесь), иначе цепочка исчерпана
             if (cooledIdx > 0)
@@ -1935,15 +1947,14 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 var dstRoot = ResolveRootFor(ck);
                 if (TryMigrateTranscript(dstRoot, currentKey, ck))
                 {
-                    chainIndex = cooledIdx;
-                    return ChainStepTarget(cooledIdx, ck, cm, dstRoot);
+                    return (ChainStepTarget(cooledIdx, ck, cm, dstRoot), cooledIdx);
                 }
             }
-            return null;
+            return (null, chainIndex);
         }
 
         // Без цепочки (одноэлементная/пустая) автоподбора нет — честная ошибка (ADR-007 §4).
-        return null;
+        return (null, chainIndex);
     }
 
     // Целевой шаг цепочки с маркером для ленты («Цепочка пресета: шаг N → …»)
@@ -2000,6 +2011,23 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         IsExternalProvider(stepKey)
             ? ProviderInCooldown(stepKey)
             : _pool.IsExhausted(stepKey) || _pool.IsAuthDead(stepKey);
+
+    // Шаг цепочки на локальном провайдере с мёртвым эндпоинтом — недоступен для хода: та же
+    // проба LocalEndpointProbe (кэш 5 с), что стоит pre-flight'ом на стартовой паре, при Down
+    // шаг пропускается. Пропуск ЖЁСТКИЙ — не в очередь остывших: мёртвый llama.cpp/vLLM не
+    // поднимется в течение хода, а fail-open «кулдаун — наблюдение» увёл бы ход на заведомо
+    // мёртвый шаг и сжёг попытку (дефект b11741fb: шаг цепочки на выключенной локали давал
+    // 502 «Upstream недоступен: Connection refused», карточку «Модель перегружена» и «Ни одна
+    // из доступных моделей не ответила»). Кулдаун на local_down НЕ вводим — осознанное решение
+    // в коде (проба сама сказала состояние, помечать нечего), поэтому StepUnavailable мёртвую
+    // локаль не видит: эта проверка расширяет существующий выбор шага, второй механизм здоровья
+    // рядом со StepUnavailable не заводится. Не-локальные шаги и ходы без пробы — fail-open.
+    private async Task<bool> StepLocalDownAsync(string? stepKey)
+    {
+        if (_localProbe is null || _providers is null) return false;
+        if (_providers.GetByKey(stepKey) is not { IsLocal: true } provider) return false;
+        return await _localProbe.CheckAsync(provider, _cts.Token) == LocalProbeOutcome.Down;
+    }
 
     // Сторонний ли провайдер (есть в реестре LlmProviderRegistry), а не подписка пула Claude.
     // Кулдаун недоступности помечает только сторонние эндпоинты — здоровье подписок пула ведёт
@@ -2498,8 +2526,8 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         if (unproven && substitutions < EffectiveMaxSubstitutions())
         {
             var ci = chainIndex;
-            var next = ResolveNextTarget(FallbackErrorClass.None, end, attempted, currentModel,
-                currentKey, chain, ref ci, ContextEstimate());
+            (var next, ci) = await ResolveNextTargetAsync(FallbackErrorClass.None, end, attempted, currentModel,
+                currentKey, chain, ci, ContextEstimate());
             if (next is not null)
             {
                 // Расход этой попытки не будет выпущен (следующий BeginAttempt обнуляет

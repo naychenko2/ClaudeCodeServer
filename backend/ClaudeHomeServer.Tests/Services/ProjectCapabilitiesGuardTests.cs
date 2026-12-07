@@ -47,6 +47,9 @@ public class ProjectCapabilitiesGuardTests
         ["backend/ClaudeHomeServer.Core/Services/Mcp/Http/LoopbackProxyBypass.cs"] = (1, "LLM-провайдер"),
         ["backend/ClaudeHomeServer.Llm/LocalEndpointProbe.cs"] = (2, "LLM-провайдер"),
         ["backend/ClaudeHomeServer.Llm/LlmSessionContext.cs"] = (1, "LLM-провайдер"),
+        // b11741fb: развилка человеческого текста is_error по провайдеру попытки — IsLocal
+        // реестра провайдеров, локальность LLM-провайдера, не проекта.
+        ["backend/ClaudeHomeServer.Llm/TurnFailureText.cs"] = (1, "LLM-провайдер"),
         // Девять прежних плюс три про выбор основного локального провайдера панели «Локальные
         // модели» (два комментария и p.IsLocal в OrderBy) — локальность провайдера, не проекта.
         ["backend/ClaudeHomeServer.Llm/LlmProviderRegistry.cs"] = (12, "LLM-провайдер"),
@@ -63,14 +66,17 @@ public class ProjectCapabilitiesGuardTests
         // UseServerGateway спрашивает provider.IsLocal (локальный LLM-провайдер), не локальность
         // проекта; гейт допуска ходов к локали (B1b) переехал в FallbackLlmSessionAdapter, из
         // ClaudeSession ушли два прежних вхождения. 4a3cc061a добавил два новых: метка локального
-        // прогона IsLocalModelRun (комментарий и код) — стало 5.
-        ["backend/ClaudeHomeServer.Llm/Claude/ClaudeSession.cs"] = (5, "LLM-провайдер"),
+        // прогона IsLocalModelRun (комментарий и код) — стало 5. b11741fb добавил ещё два:
+        // человеческий текст is_error по провайдеру попытки (комментарий и проверка) — стало 7.
+        ["backend/ClaudeHomeServer.Llm/Claude/ClaudeSession.cs"] = (7, "LLM-провайдер"),
         // Классификация расхода one-shot: IsLocal источника — локальный LLM-провайдер, не проект.
         ["backend/ClaudeHomeServer.Llm/CloudCheapClient.cs"] = (1, "LLM-провайдер"),
         // 4a3cc061a добавил четвёртое: пауза локальных моделей в гейте допуска хода.
         // 66e0be6e7 добавил пятое: обрыв ожидания повтора CLI — локальность провайдера
         // (ResolveByModel(...) is not { IsLocal: true }), тот же смысл, что у четырёх прежних.
-        ["backend/ClaudeHomeServer.Llm/FallbackLlmSessionAdapter.cs"] = (5, "LLM-провайдер"),
+        // b11741fb добавил шестое: пропуск мёртвого локального шага цепочки (StepLocalDownAsync,
+        // ResolveByModel(...) is { IsLocal: true }) — тот же смысл.
+        ["backend/ClaudeHomeServer.Llm/FallbackLlmSessionAdapter.cs"] = (6, "LLM-провайдер"),
         ["backend/ClaudeHomeServer.Llm/Gateway/UpstreamSelector.cs"] = (1, "LLM-провайдер"),
         // Маршрут хода ребёнка (Т5b): provider.IsLocal — локальность LLM-поставщика (своей модели
         // цена не нужна), не локальность проекта. Два вхождения: Evaluate (своя модель не требует

@@ -5,12 +5,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Users, X } from 'lucide-react';
 import type { SpendCardRow, SpendOverviewResponse } from './types';
-import { api, C, FONT, ISLAND, R, SHADOW, SP, Z, CONTENT_MAX_W, MOBILE_MAX, TABLET_MAX, useIsMobile, useWindowWidth, IconButton, MiniSegment, Notice } from 'aihome_shell/kit';
+// Стор режима токенов — из кита, не относительным импортом: относительный импорт
+// собрал бы вторую копию модульного состояния в remote-чанке spend (дефект D1).
+import { api, C, FONT, ISLAND, R, SHADOW, SP, Z, CONTENT_MAX_W, MOBILE_MAX, TABLET_MAX, useIsMobile, useWindowWidth, IconButton, MiniSegment, Notice, PillSwitch, saveSpendTokenMode, useSpendTokenMode } from 'aihome_shell/kit';
 import { SPEND_PERIODS, periodRange, fmtDate, type SpendLevel } from './spendModel';
-import { spendQuery, type SpendFilter, type SpendOpenContext } from '../../lib/spendContract';
+import { spendQuery, type SpendFilter, type SpendOpenContext, type SpendTokenMode } from '../../lib/spendContract';
 import { SkelBlock, LoadError, WindowBadge, Chip } from './spendUi';
 import { SpendOverview } from './SpendOverview';
 import { SpendAnalysis } from './SpendAnalysis';
+import { showToast } from '../../lib/toast';
 
 // Состояние раздела; living на время жизни оверлея
 export interface SpendState {
@@ -72,6 +75,22 @@ export function SpendScreen({ ctx, isAdmin, sharedOwner = false, sharedMember = 
   });
   const patch = useCallback((p: Partial<SpendState>) => setSt(prev => ({ ...prev, ...p })), []);
 
+  // Режим токенов — из стора профиля (Ф1): влияет на ВСЕ аналитические запросы раздела
+  // (обзор, участники, проба периода, дерево, паспорт) и ни на что вне раздела.
+  const tokenMode = useSpendTokenMode();
+  // Оптимистичное переключение: стор применяет выбор сразу, отказ PUT откатывает
+  // прежнее значение — здесь только объясняем отказ тостом. На время PUT переключатель
+  // приглушён и не нажимается (макет §3): повторный клик во время записи невозможен.
+  const [modeSaving, setModeSaving] = useState(false);
+  const onModeChange = useCallback((v: SpendTokenMode) => {
+    setModeSaving(true);
+    saveSpendTokenMode(v)
+      .catch(() => {
+        showToast('Режим не сохранён', 'Не удалось записать выбор в профиль — числа остались прежними.', 'error');
+      })
+      .finally(() => setModeSaving(false));
+  }, []);
+
   // Период запроса: срез дня побеждает выбранный период
   const range = useMemo(
     () => (st.day ? { from: st.day, to: st.day } : periodRange(st.period)),
@@ -83,8 +102,8 @@ export function SpendScreen({ ctx, isAdmin, sharedOwner = false, sharedMember = 
   // совпадении: иначе данные прошлого скоупа доезжают до рендера с новыми флагами
   // (в ответе scope=mine нет карточки пользователей — на ней раздел и падал).
   const ovQuery = useMemo(
-    () => spendQuery({ from: range.from, to: range.to, scope: st.scope, filters: st.filters }),
-    [range.from, range.to, st.scope, st.filters],
+    () => spendQuery({ from: range.from, to: range.to, scope: st.scope, tokens: tokenMode, filters: st.filters }),
+    [range.from, range.to, st.scope, tokenMode, st.filters],
   );
   const [loaded, setLoaded] = useState<{ query: string; data: SpendOverviewResponse } | null>(null);
   const [ovError, setOvError] = useState(false);
@@ -103,8 +122,8 @@ export function SpendScreen({ ctx, isAdmin, sharedOwner = false, sharedMember = 
   // Владелец общего проекта: в ответе scope=mine карточки пользователей нет, расход по
   // автору хода берём из разреза «user» (бэк отдаёт его и не-админу, S2a-6b)
   const usersQuery = useMemo(
-    () => spendQuery({ from: range.from, to: range.to, scope: st.scope, filters: st.filters, extra: { groupBy: 'user' } }),
-    [range.from, range.to, st.scope, st.filters],
+    () => spendQuery({ from: range.from, to: range.to, scope: st.scope, tokens: tokenMode, filters: st.filters, extra: { groupBy: 'user' } }),
+    [range.from, range.to, st.scope, tokenMode, st.filters],
   );
   const [usersLoaded, setUsersLoaded] = useState<{ query: string; rows: SpendCardRow[] } | null>(null);
   useEffect(() => {
@@ -128,8 +147,8 @@ export function SpendScreen({ ctx, isAdmin, sharedOwner = false, sharedMember = 
   const widePeriod = SPEND_PERIODS[SPEND_PERIODS.length - 1].key;
   const wideQuery = useMemo(() => {
     const r = periodRange(widePeriod);
-    return spendQuery({ from: r.from, to: r.to, scope: st.scope });
-  }, [widePeriod, st.scope]);
+    return spendQuery({ from: r.from, to: r.to, scope: st.scope, tokens: tokenMode });
+  }, [widePeriod, st.scope, tokenMode]);
   const [wideProbe, setWideProbe] = useState<{ query: string; any: boolean } | null>(null);
   const sliceActive = st.filters.length > 0 || !!st.day;
   const ovEmpty = !!overview && overview.totals.total === 0 && overview.turns === 0 && overview.falGenerations === 0;
@@ -225,9 +244,60 @@ export function SpendScreen({ ctx, isAdmin, sharedOwner = false, sharedMember = 
     </Chip>
   );
 
+  // Тумблер режима токенов. Десктоп — MiniSegment первым в правом кластере шапки;
+  // планшет — PillSwitch (тач-цель 40) последним во втором ряду; мобиль — третьим
+  // рядом во всю ширину.
+  const modeOptions = [
+    { value: 'full' as const, label: 'Полные', title: 'Вход + выход + чтение и запись кэша' },
+    { value: 'effective' as const, label: 'Эффективные', title: 'Вход + запись кэша + выход: чтение кэша не в счёте' },
+  ];
+  // Обёртка role=group с aria-label — как у PillSwitch; на время записи PUT
+  // aria-busy и приглушение с pointerEvents: none (макет §3)
+  const modeSeg = (
+    <span
+      role="group"
+      aria-label="Режим подсчёта токенов"
+      aria-busy={modeSaving || undefined}
+      style={modeSaving ? { opacity: 0.6, pointerEvents: 'none' } : undefined}
+    >
+      <MiniSegment value={tokenMode} options={modeOptions} onChange={onModeChange} />
+    </span>
+  );
+  const modeSwitch = (fill: boolean) => (
+    <span
+      role="group"
+      aria-label="Режим подсчёта токенов"
+      aria-busy={modeSaving || undefined}
+      style={modeSaving ? { opacity: 0.6, pointerEvents: 'none' } : undefined}
+    >
+      <PillSwitch value={tokenMode} options={modeOptions} onChange={onModeChange} isMobile fill={fill} />
+    </span>
+  );
+
   // Планшет: шапка в один ряд не помещается — два ряда, «где я и куда уйти» сверху,
   // настройки среза снизу. Крестик — тач-кнопка 40×40 вместо 26px хит-бокса.
-  const header = isTablet ? (
+  // Мобиль: три ряда — заголовок с вкладками, настройки среза, режим во всю ширину.
+  const header = isMobile ? (
+    <div style={{
+      display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: SP.sm, padding: '8px 12px',
+      background: C.bgInset, borderBottom: `1px solid ${C.borderLight}`,
+    }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 40 }}>
+        {titleEl}
+        {screenSeg}
+        <span style={{ flex: 1 }} />
+        <IconButton size="lg" onClick={onClose} title="Закрыть (Esc)">
+          <X size={18} strokeWidth={2} />
+        </IconButton>
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        {scopeSeg}
+        {periodSeg}
+        {dayChip}
+      </div>
+      <div style={{ display: 'flex' }}>{modeSwitch(true)}</div>
+    </div>
+  ) : isTablet ? (
     <div style={{
       display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: SP.sm, padding: '8px 12px',
       background: C.bgInset, borderBottom: `1px solid ${C.borderLight}`,
@@ -246,18 +316,22 @@ export function SpendScreen({ ctx, isAdmin, sharedOwner = false, sharedMember = 
         {scopeSeg}
         {periodSeg}
         {dayChip}
+        {/* Планшет: тумблер прижат вправо распоркой; не влезает — переносится сам */}
+        <span style={{ flex: 1 }} />
+        {modeSwitch(false)}
       </div>
     </div>
   ) : (
     <div style={{
       display: 'flex', alignItems: 'center', gap: 10, minHeight: 48, padding: '8px 16px',
       background: C.bgInset, borderBottom: `1px solid ${C.borderLight}`, flexWrap: 'wrap',
-      borderRadius: isMobile ? 0 : `${ISLAND.radius}px ${ISLAND.radius}px 0 0`,
+      borderRadius: `${ISLAND.radius}px ${ISLAND.radius}px 0 0`,
     }}>
       {titleEl}
       {screenSeg}
-      {!isMobile && overview && <WindowBadge days={overview.detailDays} />}
+      {overview && <WindowBadge days={overview.detailDays} />}
       <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        {modeSeg}
         {scopeSeg}
         {periodSeg}
         <button
@@ -286,7 +360,7 @@ export function SpendScreen({ ctx, isAdmin, sharedOwner = false, sharedMember = 
     ? (ovError
         ? <LoadError onRetry={() => setOvTick(t => t + 1)} />
         : overview
-          ? <SpendOverview data={overview} showUsers={showUsers} isMobile={isMobile} isTablet={isTablet} emptyKind={emptyKind}
+          ? <SpendOverview data={overview} showUsers={showUsers} isMobile={isMobile} isTablet={isTablet} emptyKind={emptyKind} tokenMode={tokenMode}
               onOpen={openAnalysis} onClearFilters={() => patch({ filters: [], day: null, selKey: null })} onClose={onClose} />
           : <SkelBlock />)
     : (

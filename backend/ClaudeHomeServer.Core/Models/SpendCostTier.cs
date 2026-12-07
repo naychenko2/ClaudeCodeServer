@@ -127,8 +127,10 @@ public static class SpendCostTiers
     // него класс строки искажён (ревью Глеба, major: /api/spend считал вес с кэшем, разбивка
     // фичи — без, и одна строка выходала «дорого» в одном API и «дёшево» в другом).
     // Одна формула на оба API, чтобы метрики класса не разъехались снова.
+    // Формула живёт в Core-модуле SpendTokenWeight (единая точка правды режимов веса),
+    // здесь — делегирование полного режима; числа не меняются.
     public static long WeightOf(long input, long output, long cacheRead, long cacheCreation) =>
-        input + output + cacheRead + cacheCreation;
+        SpendTokenWeight.Full(input, output, cacheRead, cacheCreation);
 
     // Класс строки, в которой смешались записи разных классов: класс с наибольшим весом токенов
     // (вес — WeightOf); при равенстве — более дорогой (занижать расход нельзя). Один процент чужих записей

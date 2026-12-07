@@ -204,6 +204,10 @@ export interface CreateTaskDto {
   id?: string;
   title: string;
   description?: string;
+  // Фича (эпик), к которой относится задача. Бэк принимает при создании
+  // (TaskManager.Create → TaskItem.FeatureId); строка «Фича» мобильной шторки
+  // создания (Х3) шлёт его. Не указано — задача вне фичи.
+  featureId?: string | null;
   status?: TaskStatus;
   columnId?: string;         // колонка доски проекта при создании (быстрое добавление)
   priority?: TaskPriority;

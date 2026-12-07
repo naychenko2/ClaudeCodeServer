@@ -31,6 +31,12 @@ export interface CompactBar {
   // Прогноз окна (П4) — ПЕРЕНОС из окна квоты, не пересчёт: вся арифметика проекции
   // живёт на сервере (WindowPace.Compute), полоска только печатает текст
   forecast?: WindowPaceInfo | null;
+  // Доля прошедшего окна (forecast.elapsedPct) — ПЕРЕНОС, не пересчёт: позиция черты
+  // «сейчас» на шкале окна. null — прогноза нет, черты нет
+  elapsedPct?: number | null;
+  // Уровень тревоги окна (forecast.level, сервер) — ПЕРЕНОС: тон строки и заливки.
+  // Порогов здесь нет — фронт только печатает
+  level?: WindowPaceInfo['level'] | null;
 }
 
 // Число строки свёрнутого вида — то, что не попало в полоски. key нужен сигналу,
@@ -144,16 +150,25 @@ function windowBars(windows: QuotaWindowView[]): CompactBar[] {
   return windows
     .filter(w => w.usedPct !== null)
     .sort((a, b) => (b.usedPct as number) - (a.usedPct as number))
-    .map(w => ({
-      kind: 'window' as const,
-      label: w.label,
-      pct: w.usedPct as number,
-      valueText: w.valueText,
-      ariaLabel: `${w.label}: ${w.valueText}`,
-      resetsAt: w.resetsAt,
-      exhausted: w.exhausted,
-      forecast: w.forecast ?? null,
-    }));
+    .map(w => {
+      // Черта «сейчас» и тон — ПЕРЕНОС из прогноза (elapsedPct/level с сервера),
+      // без расчёта: пороги и арифметика живут в WindowPace
+      const elapsed = w.forecast?.elapsedPct ?? null;
+      return {
+        kind: 'window' as const,
+        label: w.label,
+        pct: w.usedPct as number,
+        valueText: w.valueText,
+        ariaLabel: elapsed != null
+          ? `${w.label}: ${w.valueText}, прошло ${Math.round(elapsed)}% окна`
+          : `${w.label}: ${w.valueText}`,
+        resetsAt: w.resetsAt,
+        exhausted: w.exhausted,
+        forecast: w.forecast ?? null,
+        elapsedPct: elapsed,
+        level: w.forecast?.level ?? null,
+      };
+    });
 }
 
 // Набор полосок (не больше двух): лимит плана, если он есть, плюс самое загруженное

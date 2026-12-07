@@ -302,10 +302,19 @@ describe('строка прогноза окна (П4)', () => {
     expect(bars[0].forecast).toBe(f);
   });
 
-  it('компакт: проекция > 100 % — строка прогноза у значения полоски', () => {
-    const w: QuotaWindowView = { ...win('5 часов', 60), resetsAt: resetAt, forecast: pace() };
+  it('компакт: проекция > 100 % — короткая строка под шкалой (на любой ширине)', () => {
+    // Даты из локальных компонент — проверка не плавает от таймзоны машины
+    const crossing = new Date(2026, 11, 13, 10, 32, 0).toISOString();
+    const reset = new Date(2026, 11, 26, 10, 32, 0).toISOString();
+    const w: QuotaWindowView = { ...win('5 часов', 60), resetsAt: reset, forecast: pace({ crossingAt: crossing }) };
     const h = html(cardData({ windows: [w] }));
-    expect(h).toContain('до сброса · темп ≈ 135 % окна');
+    // Голова строки обёрнута в <b> (ForecastLine) — цельной фразы в разметке нет,
+    // проверяем кусками
+    expect(h).toContain('Кончится ≈ 13 дек.');
+    expect(h).toContain('на 13 д раньше сброса');
+    // Темп в короткой строке не пишется (его показывает черта), но полная строка
+    // с темпом есть в title (ответ Андрея 07.12, п.4)
+    expect(h).toContain('темп ≈ 135 % окна');
   });
 
   it('компакт: проекция ≤ 100 % — «в пределах окна» у полоски', () => {
@@ -328,6 +337,44 @@ describe('строка прогноза окна (П4)', () => {
     expect(h).toContain('Лимит');
     expect(h).not.toContain('к сбросу');
     expect(h).not.toContain('темп ≈');
+  });
+});
+
+describe('риска «сейчас» на полоске окна (Ф1)', () => {
+  // Черта — доля прошедшего окна (forecast.elapsedPct, сервер): ПЕРЕНОС, не пересчёт
+  const f = (): WindowPaceInfo => ({
+    usedPct: 64, elapsedPct: 37, projectedPct: 176, pacePct: 100,
+    crossingAt: '2026-12-13T10:32:00.000Z', minutesToReset: 160, level: 'risk',
+  });
+
+  it('окно с прогнозом — риска в точке elapsedPct; level перенесён', () => {
+    const w: QuotaWindowView = { ...win('Месяц', 64), forecast: f() };
+    const bars = pickCompactBars({ windows: [w], payment: undefined });
+    expect(bars[0].elapsedPct).toBe(37);
+    expect(bars[0].level).toBe('risk');
+    // Черта 2×14 px в точке 37 % (ElapsedTick: left:calc(37% - 1px))
+    expect(html(cardData({ windows: [w] }))).toContain('left:calc(37% - 1px)');
+  });
+
+  it('окно без прогноза — риска нет (черты не рисуем)', () => {
+    const w: QuotaWindowView = { ...win('Месяц', 64) };
+    const bars = pickCompactBars({ windows: [w], payment: undefined });
+    expect(bars[0].elapsedPct).toBeNull();
+    expect(bars[0].level).toBeNull();
+    const h = html(cardData({ windows: [w] }));
+    expect(h).toContain('64%');
+    expect(h).not.toContain('left:calc(');
+  });
+
+  it('ariaLabel окна — «…, прошло N % окна»', () => {
+    const w: QuotaWindowView = { ...win('Месяц', 64), forecast: f() };
+    const bars = pickCompactBars({ windows: [w], payment: undefined });
+    expect(bars[0].ariaLabel).toBe('Месяц: 64%, прошло 37% окна');
+  });
+
+  it('ariaLabel окна без прогноза — без хвоста «прошло»', () => {
+    const bars = pickCompactBars({ windows: [win('Месяц', 64)], payment: undefined });
+    expect(bars[0].ariaLabel).toBe('Месяц: 64%');
   });
 });
 

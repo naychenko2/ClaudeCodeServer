@@ -4687,6 +4687,16 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
                       "список и доступность (полный/только чтение) — tasks_list_projects; в tasks_create/tasks_list " +
                       "передай их projectId явно, чтобы адресовать задачу туда."
                     : "";
+                // Пояс пользователя для сроков задач (задача 30f6a219): CLI хода может идти по
+                // другому поясу (CCS_CHAT_TZ), а срок сервер считает в User.TimeZone. Без этой
+                // подсказки модель ставила «через 2 часа» по своему локальному часу — срок уезжал
+                // на 8 часов. Способ узнать время — команда TZ=date; эхо dueLocal в ответе
+                // tasks_create/tasks_update даёт самопроверку после постановки.
+                var tzHint = _tasksMcp.UserTimeZone is { Length: > 0 } userTz
+                    ? $" Сроки (dueDate/dueTime) — в поясе пользователя {userTz}, не по твоему локальному часу: " +
+                      $"CLI хода может идти по другому поясу (CCS_CHAT_TZ). Текущее время пользователя: TZ={userTz} date. " +
+                      "Фактический момент покажет dueLocal в ответе tasks_create/tasks_update."
+                    : "";
                 var tasksHint =
                     "У пользователя есть встроенная система задач (вкладка «Задачи» в проекте и раздел «Календарь»). " +
                     "Управляй ею через MCP-инструменты mcp__tasks__* (" +
@@ -4701,7 +4711,7 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
                     (ToolOffered("tasks", "tasks_list") ? "Часто мелькнул вопрос про планы — загляни в tasks_list, прежде чем отвечать «ничего не запланировано». " : "") +
                     "Не путай их со встроенными TaskCreate/TaskUpdate: те ведут план ТЕКУЩЕГО хода " +
                     "(шаги работы, видны пользователю чек-листом в ленте) и в систему задач не попадают. " +
-                    "Задача пользователя — только mcp__tasks__*." + columnsHint + executeHint + delegateHint + personaExecHint + resultHint + crossProjectHint;
+                    "Задача пользователя — только mcp__tasks__*." + columnsHint + executeHint + delegateHint + personaExecHint + resultHint + crossProjectHint + tzHint;
                 Add("mcp-tasks", "Как работать с задачами", tasksHint, group: "mcp");
             }
 

@@ -21,7 +21,11 @@ namespace ClaudeHomeServer.Services.Llm;
 // может реализовать те же tasks_* инструменты нативно.
 public record TasksMcpContext(string ApiUrl, Func<string> TokenFactory, string? ProjectId,
     IReadOnlyList<string>? ExtraProjectIds = null, IReadOnlyList<string>? ExtraProjectIdsReadOnly = null,
-    bool UseHttp = false);
+    bool UseHttp = false,
+    // Пояс пользователя (IANA, User.TimeZone; задача 30f6a219): подсказка в секцию промпта
+    // хода (ClaudeSession tasksHint) — модель хода может идти по другому поясу (CCS_CHAT_TZ),
+    // а срок задачи сервер считает в User.TimeZone. Свойство владельца: свежее на каждый ход.
+    string? UserTimeZone = null);
 
 // Контекст MCP-сервера заметок: адрес API, фабрика сервисного токена владельца и проект
 // (задаёт источник по умолчанию для создания заметок; null — личный vault).

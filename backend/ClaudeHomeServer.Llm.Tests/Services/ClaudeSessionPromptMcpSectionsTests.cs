@@ -132,6 +132,10 @@ public class ClaudeSessionPromptMcpSectionsTests : IDisposable
         return new LlmProviderRegistry(Helpers.TestConfig.Build(cfg));
     }
 
+    // Полный набор продуктовых MCP-контекстов фикстуры; _tasksUserTz — пояс пользователя
+    // (задача 30f6a219) для теста подсказки пояса в секции mcp-tasks
+    private string? _tasksUserTz;
+
     // Полный набор продуктовых MCP-контекстов на http-ветке: без урезания все они доедут
     // до конфига хода, с урезанием — только те, что в белом списке. UseHttp=true снимает
     // зависимость теста от наличия node-файлов серверов в дереве репозитория.
@@ -141,7 +145,7 @@ public class ClaudeSessionPromptMcpSectionsTests : IDisposable
         RawSystemPrompt: null, BuiltInSystemPrompt: ClaudeHomeServer.Services.ProjectManager.BuiltInSystemPrompt,
         PermissionRules: null,
         TasksMcp: new TasksMcpContext("http://localhost:5999", () => "tok", ProjectId: "proj1",
-            UseHttp: true),
+            UseHttp: true, UserTimeZone: _tasksUserTz),
         NotesMcp: new NotesMcpContext("http://localhost:5999", () => "tok", ProjectId: "proj1",
             AnnotationsEnabled: false, UseHttp: true),
         MemoryMcp: new MemoryMcpContext("http://localhost:5999", () => "tok", PersonaId: "p1",
@@ -211,6 +215,32 @@ public class ClaudeSessionPromptMcpSectionsTests : IDisposable
                 $"сервер секции «{key}» не доехал до хода — подсказка к нему учит несуществующему инструменту");
         keys.Should().NotContain("persona-mentions",
             "persona_ask живёт в сервере personas, а он урезан — звать его некуда");
+    }
+
+    /// <summary>
+    /// Задача 30f6a219: при заданном TasksMcp.UserTimeZone секция mcp-tasks несёт пояс
+    /// пользователя и способ узнать его текущее время ДО постановки срока. Без пояса
+    /// добавки нет: текст секции прежний, золотые прогоны не меняются.
+    /// </summary>
+    [Fact]
+    public async Task Tasks_Секция_НесётПоясПользователя()
+    {
+        _tasksUserTz = "Europe/Moscow";
+        var sections = await SectionsAsync(Providers(trimMcp: false, bareMode: false));
+        var tasks = sections.Single(s => s.Key == "mcp-tasks").Text;
+        tasks.Should().Contain("Europe/Moscow", "пояс обязан быть в подсказке промпта");
+        tasks.Should().Contain("TZ=Europe/Moscow date", "способ узнать время — до постановки срока");
+        tasks.Should().Contain("dueLocal", "эхо в ответах create/update — второй канал");
+    }
+
+    [Fact]
+    public async Task Tasks_Секция_БезПояса_БезДобавки()
+    {
+        _tasksUserTz = null;
+        var sections = await SectionsAsync(Providers(trimMcp: false, bareMode: false));
+        var tasks = sections.Single(s => s.Key == "mcp-tasks").Text;
+        tasks.Should().NotContain("CCS_CHAT_TZ", "UserTimeZone не задан — добавки о поясе нет");
+        tasks.Should().NotContain("dueLocal");
     }
 
     /// <summary>

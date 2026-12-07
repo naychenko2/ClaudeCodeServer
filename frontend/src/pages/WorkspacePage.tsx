@@ -69,6 +69,7 @@ import { centerFingerprint as computeCenterFingerprint } from '../lib/centerOccu
 import type { CenterOccupancy } from '../lib/centerOccupancy';
 import { useFeature, FLAGS } from '../lib/featureFlags';
 import { EditDialog } from '../features/projects/dialogs/EditDialog';
+import { ProjectSettingsScreen } from '../features/projects/ProjectSettingsScreen';
 import { OwnerSettingsNotice } from '../features/projects/members/OwnerSettingsNotice';
 import { isParticipant } from '../features/projects/members/participantGate';
 import { TasksPanel } from '../features/tasks/TasksPanel';
@@ -3396,7 +3397,17 @@ const windowWidth = useWindowWidth();
             {localModelRender({ projectId: project.id, sessionId: activeSessionId ?? null, isMobile: true, onClose: () => setLocalModelOpen(false) })}
           </Modal>
         )}
-        {editProjectOpen && (
+        {/* П8: на телефоне настройки — экран со своим «назад» (screens-project.md `psettings`),
+            модалка остаётся десктопной подачей */}
+        {editProjectOpen && isMobile && (
+          <ProjectSettingsScreen
+            project={projectForEdit}
+            onClose={closeProjectSettings}
+            onProjectUpdated={handleProjectUpdated}
+            onDeleted={() => { closeProjectSettings(); onGoToProjects(); }}
+          />
+        )}
+        {editProjectOpen && !isMobile && (
           <EditDialog
             project={projectForEdit}
             onSuccess={updated => { setProjectForEdit(updated); closeProjectSettings(); }}

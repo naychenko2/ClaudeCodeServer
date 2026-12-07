@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="00000000-0000-0000-0000-0000000000d1" name="m5-attempt1" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Results>
+    <UnitTestResult executionId="e1" testId="t1" testName="Mono.GammaTests.Flaky" duration="00:00:05.0000000" outcome="Failed" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Flaky" id="t1"><TestMethod codeBase="/w/backend/ClaudeHomeServer.Guards.Tests/bin/Release/net10.0/ClaudeHomeServer.Guards.Tests.dll" className="Mono.GammaTests" name="Flaky" /></UnitTest>
+  </TestDefinitions>
+</TestRun>

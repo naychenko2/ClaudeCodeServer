@@ -42,10 +42,8 @@ export const projectsApi = {
   projects: {
     list: () => request<Project[]>('/projects').then(list => { noteProjects(list); return list; }),
     // В3 (screens-onboarding.md «Новый проект · папка»): листинг вложенных папок для
-    // шторки выбора папки. ВНИМАНИЕ: серверного эндпоинта пока НЕТ (проверено по
-    // FilesController/HostFilesController/ProjectsController — всё project-scoped);
-    // контракт зафиксирован здесь как шов: GET /api/projects/folders?path= → [{name, path}].
-    // До появления ручки шторка покажет состояние ошибки («Не удалось прочитать папку»).
+    // шторки выбора папки. Сервер — ProjectsController.BrowseFolders: граница — дом владельца
+    // и корни его серверных проектов (гейт по канонической форме пути); пустой path — дом.
     browseFolders: (path: string) =>
       request<{ name: string; path: string }[]>(`/projects/folders?path=${encodeURIComponent(path)}`),
     events: (id: string, opts?: { since?: string; type?: string; actor?: string; limit?: number }) => {

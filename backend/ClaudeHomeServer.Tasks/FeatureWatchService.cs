@@ -37,21 +37,34 @@ namespace ClaudeHomeServer.Services.Tasks;
 // Битый файл → лог, старт с пустого состояния, без исключения. После рестарта кулдаун и потолок
 // продолжают действовать. Бэкап: каталог в data/ едет в архив по умолчанию, секретов нет.
 //
+// В2-W2: после EscalateAfter безрезультатных напоминаний сторож эскалирует человеку карточкой
+// FeatureStalled (шов IFeatureEscalationChannel — публикация через EscalationRaiser, гашение
+// по факту тем же ядром ResolveEscalationAsync). Признак «эскалировано, ждём человека» с id
+// карточки — на диске: пока он стоит, ни напоминаний, ни повторной эскалации по фиче нет.
+// Действия кнопок (continue/pause/take_manual) — тот же сервис: IFeatureStallActionHandler
+// под общим замком с тиком (пинок «Продолжить» и тик не могут уйти вдвоём).
+//
 // Конкурентность: повторный тик, пока идёт предыдущий (долгая отправка), не стартует
-// (Interlocked-флаг; сервис — одиночка в DI, один экземпляр). Исключение тика не выходит из
-// ExecuteAsync (.NET по умолчанию гасит весь хост). Выключатель — Orchestration:FeatureWatch:Enabled
-// (по умолчанию true); чтение конфига — свойства-геттеры, как у LocalIdleNudgeService.
+// (Interlocked-флаг; сервис — одиночка в DI, один экземпляр); тик и действия кнопок
+// сериализованы общим SemaphoreSlim. Исключение тика не выходит из ExecuteAsync (.NET по
+// умолчанию гасит весь хост). Выключатель — Orchestration:FeatureWatch:Enabled (по умолчанию
+// true); чтение конфига — свойства-геттеры, как у LocalIdleNudgeService.
 public sealed class FeatureWatchService(
     TaskManager tasks,
     FeatureJournalStore journal,
     IServiceProvider services,
     IConfiguration config,
-    ILogger<FeatureWatchService> log) : BackgroundService
+    ILogger<FeatureWatchService> log) : BackgroundService, IFeatureStallActionHandler
 {
     // Тестовый шов: подмена источников, которых в тесте нет в DI
     internal IKeyChatCardSender? Sender;
+    internal IFeatureEscalationChannel? Channel;
     internal ISessionDirectory? Sessions { get; set; }
     internal FeatureWatchStateStore? States;
+
+    // Замок тика и действий кнопок: тик и «Продолжить» не могут уйти вдвоём (инвариант
+    // «после эскалации — ни одного напоминания и ни одной второй эскалации»).
+    private readonly SemaphoreSlim _gate = new(1, 1);
 
     // Защита от повторного тика: сервис — одиночка в DI, тик идёт по одному.
     private int _tickRunning;
@@ -61,13 +74,15 @@ public sealed class FeatureWatchService(
     private TimeSpan Idle => TimeSpan.FromMinutes(Math.Max(0, config.GetValue("Orchestration:FeatureWatch:IdleMinutes", 30)));
     private TimeSpan Cooldown => TimeSpan.FromMinutes(Math.Max(0, config.GetValue("Orchestration:FeatureWatch:CooldownMinutes", 60)));
     private int MaxPerHour => Math.Max(1, config.GetValue("Orchestration:FeatureWatch:MaxPerHour", 4));
+    // В2-W2: после скольких безрезультатных напоминаний сторож эскалирует карточкой FeatureStalled.
+    private int EscalateAfter => Math.Max(1, config.GetValue("Orchestration:FeatureWatch:EscalateAfter", 3));
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(Interval);
         try
         {
-            while (await timer.WaitForNextTickAsync(stoppingToken))
+            while (await timer.WaitForNextTickAsync(stoppingToken));
             {
                 try
                 {
@@ -89,10 +104,20 @@ public sealed class FeatureWatchService(
         if (Interlocked.CompareExchange(ref _tickRunning, 1, 0) != 0) return;
         try
         {
-            await TickCoreAsync(now);
+            await _gate.WaitAsync();
+            try
+            {
+                await TickCoreAsync(now);
+            }
+            finally
+            {
+                _gate.Release();
+            }
         }
         finally
         {
+            // HandleAsync (действия кнопок) сериализован тем же замком: пинок «Продолжить»
+            // и тик не уйдут вдвоём.
             Volatile.Write(ref _tickRunning, 0);
         }
     }
@@ -102,6 +127,7 @@ public sealed class FeatureWatchService(
         var sender = Sender ?? services.GetService(typeof(IKeyChatCardSender)) as IKeyChatCardSender;
         var sessions = Sessions ?? services.GetService(typeof(ISessionDirectory)) as ISessionDirectory;
         if (sender is null || sessions is null) return;
+        var channel = Channel ?? services.GetService(typeof(IFeatureEscalationChannel)) as IFeatureEscalationChannel;
         var states = States ??= new FeatureWatchStateStore(config, log);
 
         var all = tasks.GetAll();
@@ -118,7 +144,8 @@ public sealed class FeatureWatchService(
             var snapshot = Snapshot(sessions, ownerId);
             var changed = false;
             foreach (var epic in epics)
-                changed |= await TickEpicAsync(now, ownerId, epic, ownerTasks, state, snapshot, sender, sessions);
+                changed |= await TickEpicAsync(now, ownerId, epic, ownerTasks, state, snapshot,
+                    sender, sessions, channel);
             // Сохраняем только если состояние изменилось (была отправка): файл не перетирается
             // на каждом тике, чтение-запись под тем же per-owner замке, что и тик.
             if (changed) states.Save(ownerId, state);
@@ -128,12 +155,49 @@ public sealed class FeatureWatchService(
     // Возвращает true, если по фиче была отправка (состояние изменилось).
     private async Task<bool> TickEpicAsync(DateTime now, string ownerId, TaskItem epic,
         List<TaskItem> ownerTasks, FeatureWatchOwnerState state, List<FeatureIndexSession> snapshot,
-        IKeyChatCardSender sender, ISessionDirectory sessions)
+        IKeyChatCardSender sender, ISessionDirectory sessions, IFeatureEscalationChannel? channel)
     {
+        var featureTasks = ownerTasks.Where(t => t.FeatureId == epic.Id).ToList();
+
+        // В2-W2: признак «эскалировано, ждём человека» — ни напоминаний, ни повторной эскалации.
+        // Проверка ДО гарда Hold/AwaitingHuman: карточка гасится по факту сдвига фичи независимо
+        // от паузы и «взятия вручную» — она не должна висеть, когда фича уже сдвинулась.
+        if (state.Escalated.TryGetValue(epic.Id, out var escalated))
+        {
+            var moved = journal.Read(ownerId, epic.Id).Entries.Any(x =>
+                DelegatorReactionSubscriber.ActivityKinds.Contains(x.Kind) && x.At > escalated.At);
+            if (moved && channel is not null)
+            {
+                var keyId = FeatureKeyChain.FirstLive(
+                    FeatureKeyChain.Of(epic, featureTasks.Append(epic).ToList()), sessions, ownerId);
+                if (keyId is null)
+                {
+                    // Ключевого чата больше нет: гасить нечем — снять признак, лог не нужен.
+                    state.Escalated.Remove(epic.Id);
+                    state.Unproductive[epic.Id] = 0;
+                    return true;
+                }
+                try
+                {
+                    // Гашение тем же ядром CAS (ResolveEscalationAsync): проигравший тик получил бы
+                    // null, если человек нажал кнопку одновременно — карточка уже погашена.
+                    await channel.ResolveByIdAsync(keyId, escalated.EscalationId, "Фича сдвинулась: задачи фичи изменились");
+                }
+                catch (Exception ex)
+                {
+                    // Гашение не удалось — признак стоит, попытка на следующем тике.
+                    log.LogWarning(ex, "Гашение карточки FeatureStalled по факту (фича {Feature}) не удалось", epic.Id);
+                    return false;
+                }
+                state.Escalated.Remove(epic.Id);
+                state.Unproductive[epic.Id] = 0;
+                return true;
+            }
+            return false;
+        }
+
         // Пауза/очередь/черновик и гейт человека — сторож не будит.
         if (epic.Hold is not null || epic.AwaitingHumanSince is not null) return false;
-
-        var featureTasks = ownerTasks.Where(t => t.FeatureId == epic.Id).ToList();
 
         // Живая работа: InProgress с незавершённым ходом или занятым чатом исполнителя.
         // InProgress с завершённым ходом и свободным чатом — reported_open: сторожа не глушит.
@@ -160,6 +224,12 @@ public sealed class FeatureWatchService(
         // Потолок на владельца: скользящее окно 60 минут.
         state.SentAt = state.SentAt.Where(t => now - t < TimeSpan.FromMinutes(60)).ToList();
         if (state.SentAt.Count >= MaxPerHour) return false;
+
+        // В2-W2: счётчик безрезультатных дошёл до порога — эскалация вместо очередного
+        // напоминания (те же гарды Idle/кулдаун/потолок, та же точка отправки).
+        if (state.Unproductive.GetValueOrDefault(epic.Id) >= EscalateAfter)
+            return await EscalateEpicAsync(now, epic, featureTasks, key, lastActivity.Value,
+                snapshot, state, channel);
 
         var text = BuildCardText(now, epic, featureTasks, lastActivity.Value, snapshot);
         // Отказ отправки (false или исключение): напоминание не считается отправленным —
@@ -190,6 +260,131 @@ public sealed class FeatureWatchService(
                 ? 0
                 : state.Unproductive.GetValueOrDefault(epic.Id) + 1;
         }
+        return true;
+    }
+
+    // В2-W2: эскалация вместо напоминания — карточка FeatureStalled в ключевой чат через шов
+    // (реализация в Main поверх EscalationRaiser). Отказ публикации (false или исключение):
+    // признак «эскалировано» НЕ ставится — повторная попытка на следующем тике; кулдаун и
+    // потолок не взводятся, счётчик не растёт. Успех: признак с id карточки на диске — глушит
+    // и напоминания, и повторную эскалацию, пока человек не ответил или фича не сдвинулась.
+    private async Task<bool> EscalateEpicAsync(DateTime now, TaskItem epic, List<TaskItem> featureTasks,
+        string keyId, DateTime lastActivity, List<FeatureIndexSession> snapshot,
+        FeatureWatchOwnerState state, IFeatureEscalationChannel? channel)
+    {
+        if (channel is null) return false;
+        var unproductive = state.Unproductive.GetValueOrDefault(epic.Id);
+        var text = BuildCardText(now, epic, featureTasks, lastActivity, snapshot);
+        var card = new TeamEscalation
+        {
+            Kind = TeamEscalationKind.FeatureStalled,
+            Title = "Фича «" + epic.Title + "» стоит",
+            Details = text + "\nнапоминаний без ответа: " + unproductive,
+            TaskId = epic.Id,
+            Actions = TeamEscalationActions.For(TeamEscalationKind.FeatureStalled),
+        };
+        bool delivered;
+        try
+        {
+            delivered = await channel.PublishAsync(keyId, card);
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "Эскалация по фиче {Feature} не доставлена", epic.Id);
+            delivered = false;
+        }
+        if (!delivered) return false;
+
+        // Успех: признак на диске глушит напоминания и повторную эскалацию.
+        state.LastNudged[epic.Id] = now;
+        state.SentAt.Add(now);
+        state.Escalated[epic.Id] = new FeatureEscalatedInfo(card.Id, now);
+        return true;
+    }
+
+    // В2-W2: действие человека по карточке FeatureStalled (IFeatureStallActionHandler; вызывается
+    // из TeamDecisionService после выигранного CAS). Под общим замком с тиком: пинок «Продолжить»
+    // и тик не могут уйти вдвоём. Карточку здесь не гасим — CAS ядра уже погасил её в Main.
+    // continue — сброс счётчика/признака и одно напоминание оркестратору сразу (без проверки
+    // кулдауна — в этом и смысл «сразу»; кулдаун и потолок взводятся этим пинком и дальше
+    // действуют как в В2-W1). pause/take_manual — сброс признака/счётчика, действие на TaskManager.
+    public async Task HandleAsync(string ownerId, string featureId, string escalationId, string actionId)
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            var states = States ??= new FeatureWatchStateStore(config, log);
+            var state = states.Load(ownerId);
+            var changed = false;
+            var unproductiveBefore = state.Unproductive.GetValueOrDefault(featureId);
+            if (state.Escalated.Remove(featureId))
+            {
+                state.Unproductive[featureId] = 0;
+                changed = true;
+            }
+            switch (actionId)
+            {
+                case "continue":
+                    changed |= await PingOrchestratorAsync(ownerId, featureId, states, state);
+                    break;
+                case "pause":
+                    // Тем же методом, каким ставит паузу человек (TasksController POST hold):
+                    // SetHold, не прямая запись поля. Прерывание ходов и вещание доски —
+                    // обвязка REST-ручки, для сторожа лишняя: сторож фичу уже не видит.
+                    tasks.SetHold(featureId, FeatureHoldReasons.Manual);
+                    break;
+                case "take_manual":
+                    tasks.SetAwaitingHuman(featureId,
+                        "Взято вручную после " + unproductiveBefore + " напоминаний сторожа");
+                    break;
+                default:
+                    log.LogWarning("Действие {Action} по карточке FeatureStalled (фича {Feature}) не распознано",
+                        actionId, featureId);
+                    break;
+            }
+            if (changed) states.Save(ownerId, state);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    // Одно напоминание оркестратору сразу («Продолжить»): тот же текст, что у тика, без
+    // проверки кулдауна (в этом смысл «сразу»); потолок действует — исчерпан, пинок не идёт.
+    // Кулдаун и потолок взводятся пинком и далее действуют как в В2-W1. false — не доставлено.
+    internal async Task<bool> PingOrchestratorAsync(string ownerId, string featureId,
+        FeatureWatchStateStore states, FeatureWatchOwnerState state)
+    {
+        var sender = Sender ?? services.GetService(typeof(IKeyChatCardSender)) as IKeyChatCardSender;
+        var sessions = Sessions ?? services.GetService(typeof(ISessionDirectory)) as ISessionDirectory;
+        if (sender is null || sessions is null) return false;
+        var epic = tasks.GetAll().FirstOrDefault(t => t.Id == featureId && t.Role == TaskRoles.Feature);
+        if (epic is null) return false;
+        var featureTasks = tasks.GetAll().Where(t => t.FeatureId == featureId).ToList();
+        var key = FeatureKeyChain.FirstLive(
+            FeatureKeyChain.Of(epic, featureTasks.Append(epic).ToList()), sessions, ownerId);
+        if (key is null || sessions.GetById(key) is not { } keySession) return false;
+        var lastActivity = LastActivity(ownerId, featureId, journal, keySession);
+        if (lastActivity is null) return false;
+
+        state.SentAt = state.SentAt.Where(t => DateTime.UtcNow - t < TimeSpan.FromMinutes(60)).ToList();
+        if (state.SentAt.Count >= MaxPerHour) return false;
+
+        var text = BuildCardText(DateTime.UtcNow, epic, featureTasks, lastActivity.Value, Snapshot(sessions, ownerId));
+        bool delivered;
+        try
+        {
+            delivered = await sender.TrySendAsync(key, text);
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "Пинок оркестратору по фиче {Feature} не доставлен", featureId);
+            delivered = false;
+        }
+        if (!delivered) return false;
+        state.LastNudged[featureId] = DateTime.UtcNow;
+        state.SentAt.Add(DateTime.UtcNow);
         return true;
     }
 
@@ -323,13 +518,21 @@ public sealed class FeatureWatchService(
 }
 
 // Состояние сторожа по владельцу: последнее напоминание по фиче, счётчик безрезультатных,
-// окно потолка (моменты отправки за последние 60 минут).
+// окно потолка (моменты отправки за последние 60 минут), признак «эскалировано».
 internal sealed class FeatureWatchOwnerState
 {
     public Dictionary<string, DateTime> LastNudged { get; set; } = new(StringComparer.Ordinal);
     public Dictionary<string, int> Unproductive { get; set; } = new(StringComparer.Ordinal);
+    // В2-W2: признак «эскалировано, ждём человека» по фиче — id карточки и момент эскалации
+    // (граница окна гашения по факту). Старые файлы состояния без этого поля десериализуются
+    // с инициализатором (поле в JSON отсутствует — свойство не трогается).
+    public Dictionary<string, FeatureEscalatedInfo> Escalated { get; set; } = new(StringComparer.Ordinal);
     public List<DateTime> SentAt { get; set; } = [];
 }
+
+// Признак «эскалировано, ждём человека» по фиче (В2-W2): id карточки FeatureStalled и момент
+// эскалации — граница окна «изменение задач фичи по правилу Ф1» для гашения по факту.
+internal sealed record FeatureEscalatedInfo(string EscalationId, DateTime At);
 
 // Состояние сторожа на диске: data/feature-watch/{ownerId}.json. Запись через временный файл +
 // File.Move(overwrite) под per-owner замком (тот же замок, что у тика: тик идёт по одному).

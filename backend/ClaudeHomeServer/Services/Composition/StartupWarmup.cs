@@ -99,8 +99,13 @@ public static class StartupWarmup
             // подсистемы Llm, срабатывает автоматически при старте (условие — внутри сервиса).
         }
         app.Services.GetRequiredService<JwtService>();
-        // Раздача волн «Командной реализации»: конструктор вешает хук в SessionManager
+        // Раздача волн «Командной реализации»: конструктор вешает хук WaveStarter/EscalationRaiser/
+        // SubtaskDropHandler в SessionManager
         app.Services.GetRequiredService<TeamWaveService>();
+        // В2-W2 (orchestrator-guard): канал эскалаций сторожа фичи. Конструктор вешает хук
+        // FeatureStallHandler в TeamCoordinator — без прогрева действия кнопок FeatureStalled
+        // деградируют в лог (карточка гаснет без действия).
+        app.Services.GetRequiredService<FeatureEscalationChannel>();
         // Слоты ревью: учёт аренд в памяти после рестарта пуст — вернуть аренды открытых ревью,
         // чаты которых пережили рестарт, иначе их слот отдали бы другой задаче и сбросили
         await app.Services.GetRequiredService<ReviewTreePool>().RestoreLeasesAsync();

@@ -35,6 +35,11 @@ public enum TeamEscalationKind
     // Волны встают на паузу, практика уходит в интервью, а после ответов человек получает
     // план vN на подтверждение. Кнопок нет: ответы идут ASK-карточками интервью.
     NeedsClarification,
+    // Сторож фичи (В2-W2, orchestrator-guard): оркестратор фичи не отвечает на напоминания —
+    // счётчик безрезультатных дошёл до порога. Карточка живёт в ключевом чате фичи, чат не
+    // штаб (TeamImplement не задан): координатора нет, ход-реакция не публикуется — действие
+    // кнопки исполняет вертикаль Tasks (сброс счётчика сторожа, пауза, «взять вручную»).
+    FeatureStalled,
 }
 
 public static class TeamEscalationKindExtensions
@@ -53,6 +58,7 @@ public static class TeamEscalationKindExtensions
         TeamEscalationKind.Stopped => "stopped",
         TeamEscalationKind.WaveAdded => "waveAdded",
         TeamEscalationKind.NeedsClarification => "needsClarification",
+        TeamEscalationKind.FeatureStalled => "feature_stalled",
         _ => "blocker",
     };
 
@@ -169,6 +175,13 @@ public static class TeamEscalationActions
         ],
         // Добавочная волна уже идёт: единственное действие — передумать и остановить её
         TeamEscalationKind.WaveAdded => [new("stop", "Остановить")],
+        // Сторож фичи (В2-W2): три действия контракта с фронтом (В2-W2F). Порядок —
+        // часть контракта: «Продолжить», «Пауза», «Взять вручную».
+        TeamEscalationKind.FeatureStalled => [
+            new("continue", "Продолжить"),
+            new("pause", "Пауза"),
+            new("take_manual", "Взять вручную"),
+        ],
         _ => [],
     };
 

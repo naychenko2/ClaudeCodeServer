@@ -33,6 +33,7 @@ public class FeatureWatchServiceTests : IDisposable
         NullLogger<FeatureWatchService>.Instance)
     {
         Sender = _kit.Sender,
+        Channel = _kit.Channel,
         Sessions = _kit.Sessions,
         States = new FeatureWatchStateStore(_kit.StateDir),
     };
@@ -567,16 +568,206 @@ public class FeatureWatchServiceTests : IDisposable
         if (expected == 0) refs.Should().BeNull();
         else refs.Should().HaveCount(expected);
     }
+
+    // === В2-W2: эскалация карточкой FeatureStalled после EscalateAfter безрезультатных ===
+
+    // Доводит фичу до порога: тики 1-4 — четыре напоминания, счётчик безрезультатных = 3
+    // (= EscalateAfter по умолчанию). Кулдаун 60 мин: тики каждые 60 минут.
+    private async Task<(TaskItem epic, FeatureWatchService sut)> EscalatedAsync()
+    {
+        var epic = Arrange();
+        var sut = Sut();
+        await sut.TickAsync(T0);                    // напоминание 1 (счётчик не растёт)
+        await sut.TickAsync(T0.AddMinutes(60));     // 2 (счётчик 1)
+        await sut.TickAsync(T0.AddMinutes(120));    // 3 (счётчик 2)
+        await sut.TickAsync(T0.AddMinutes(180));    // 4 (счётчик 3 = порог)
+        return (epic, sut);
+    }
+
+    // c1: счётчик достиг порога → эскалация вместо очередного напоминания: одна карточка
+    // FeatureStalled, напоминаний на этом тике 0, признак с id карточки на диске.
+    [Fact]
+    public async Task ЭскалацияПослеТрёхБезрезультатных_ОднаКарточкаНольНапоминаний()
+    {
+        var (epic, sut) = await EscalatedAsync();
+
+        await sut.TickAsync(T0.AddMinutes(240));
+
+        var published = _kit.Channel.Published.Should().ContainSingle().Subject;
+        var card = published.Card;
+        card.Kind.Should().Be(TeamEscalationKind.FeatureStalled);
+        card.Title.Should().Be("Фича «X» стоит");
+        card.Details.Should().Contain("напоминаний без ответа: 3");
+        card.TaskId.Should().Be(epic.Id);
+        card.Actions.Select(a => a.Id).Should().Equal("continue", "pause", "take_manual");
+        _kit.Sender.Sent.Should().HaveCount(4, "эскалация вместо напоминания — напоминаний в этом тике 0");
+        new FeatureWatchStateStore(_kit.StateDir).Load(LocalExecutorFlowKit.Owner)
+            .Escalated[epic.Id].EscalationId.Should().Be(card.Id);
+    }
+
+    // Инвариант «после эскалации — ни одного напоминания и ни одной второй эскалации»:
+    // признак глушит 10 тиков с истёкшим кулдауном.
+    [Fact]
+    public async Task ПризнакЭскалировано_Глушит10Тиков()
+    {
+        var (epic, sut) = await EscalatedAsync();
+        await sut.TickAsync(T0.AddMinutes(240));
+
+        for (var i = 1; i <= 10; i++)
+            await sut.TickAsync(T0.AddMinutes(240 + i * 60));
+
+        _kit.Channel.Published.Should().HaveCount(1);
+        _kit.Sender.Sent.Should().HaveCount(4);
+    }
+
+    // Признак живёт на диске: рестарт (новый экземпляр сервиса, тот же StateDir) глушит дальше.
+    [Fact]
+    public async Task Рестарт_ПризнакПродолжаетГлушить()
+    {
+        var (epic, sut) = await EscalatedAsync();
+        await sut.TickAsync(T0.AddMinutes(240));
+
+        var sut2 = Sut();
+        for (var i = 1; i <= 10; i++)
+            await sut2.TickAsync(T0.AddMinutes(240 + i * 60));
+
+        _kit.Channel.Published.Should().HaveCount(1);
+        _kit.Sender.Sent.Should().HaveCount(4);
+    }
+
+    // Гашение по факту (c1): изменение задач фичи по правилу Ф1 после эскалации —
+    // открытая карточка гасится тем же ядром CAS (через шов), признак снят, счётчик 0.
+    [Fact]
+    public async Task ГашениеПоФакту_КарточкаResolvedИПризнакСнят()
+    {
+        var (epic, sut) = await EscalatedAsync();
+        await sut.TickAsync(T0.AddMinutes(240));
+
+        // Изменение задач фичи (правило Ф1: created/status/waiting/verdict) после эскалации.
+        _kit.Journal.Append(LocalExecutorFlowKit.Owner, epic.Id, new FeatureJournalEntry
+        {
+            At = T0.AddMinutes(250),
+            Kind = "status",
+            TaskId = epic.Id,
+            From = "todo",
+            To = "inProgress",
+        });
+
+        await sut.TickAsync(T0.AddMinutes(300));
+
+        var resolved = _kit.Channel.Resolved.Should().ContainSingle().Subject;
+        resolved.EscalationId.Should().Be(_kit.Channel.Published[0].Card.Id);
+        resolved.SessionId.Should().Be(LocalExecutorFlowKit.KeyChat);
+        resolved.Note.Should().Be("Фича сдвинулась: задачи фичи изменились");
+        _kit.Sender.Sent.Should().HaveCount(4, "гашение по факту не отправляет напоминаний");
+
+        var state = new FeatureWatchStateStore(_kit.StateDir).Load(LocalExecutorFlowKit.Owner);
+        state.Escalated.Should().BeEmpty();
+        state.Unproductive[epic.Id].Should().Be(0);
+    }
+
+    // Отказ публикации (false или исключение): признак «эскалировано» не ставится, на
+    // следующем тике попытка повторяется; исключение из ExecuteAsync не выходит.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ОтказПубликации_ПризнакНеСтавится_ПовторНаСледующемТике(bool throwMode)
+    {
+        var (epic, sut) = await EscalatedAsync();
+
+        _kit.Channel.PublishOk = false;
+        _kit.Channel.PublishThrow = throwMode;
+        await sut.TickAsync(T0.AddMinutes(240));
+
+        _kit.Channel.Published.Should().BeEmpty("отказ — карточка не считается доставленной");
+        var state = new FeatureWatchStateStore(_kit.StateDir).Load(LocalExecutorFlowKit.Owner);
+        state.Escalated.Should().BeEmpty("признак при отказе не ставится");
+        state.LastNudged[epic.Id].Should().Be(T0.AddMinutes(180),
+            "отказ не взвёл кулдаун — попытка повторится на следующем тике");
+
+        _kit.Channel.PublishOk = true;
+        _kit.Channel.PublishThrow = false;
+        await sut.TickAsync(T0.AddMinutes(240 + 1));
+
+        _kit.Channel.Published.Should().HaveCount(1, "повторная попытка на следующем тике");
+        _kit.Sender.Sent.Should().HaveCount(4);
+        new FeatureWatchStateStore(_kit.StateDir).Load(LocalExecutorFlowKit.Owner)
+            .Escalated.Should().ContainKey(epic.Id);
+    }
+
+    // Конкурентность: тик во время ответа «Продолжить» — не больше одного напоминания.
+    [Fact]
+    public async Task ТикВоВремяОтвета_Продолжить_ОдноНапоминание()
+    {
+        var (epic, sut) = await EscalatedAsync();
+        await sut.TickAsync(T0.AddMinutes(240)); // эскалация
+
+        // Тик и «Продолжить» одновременно: общий замок сериализует. Порядок не важен:
+        // тик при признаке молчит, а после сброса отсечён кулдауном от пинка.
+        var tick = sut.TickAsync(T0.AddMinutes(300));
+        var handle = sut.HandleAsync(LocalExecutorFlowKit.Owner, epic.Id, "esc", "continue");
+        await Task.WhenAll(tick, handle);
+
+        _kit.Sender.Sent.Should().HaveCount(5, "тик молчит, пинок «Продолжить» — ровно один");
+        _kit.Channel.Published.Should().HaveCount(1);
+    }
+
+    // c2: «Продолжить» — сброс счётчика и признака, одно напоминание оркестратору сразу.
+    [Fact]
+    public async Task Продолжить_СбросСчётчикаИПризнакаОдинПинок()
+    {
+        var (epic, sut) = await EscalatedAsync();
+        await sut.TickAsync(T0.AddMinutes(240));
+
+        await sut.HandleAsync(LocalExecutorFlowKit.Owner, epic.Id, "esc", "continue");
+
+        var state = new FeatureWatchStateStore(_kit.StateDir).Load(LocalExecutorFlowKit.Owner);
+        state.Escalated.Should().BeEmpty();
+        state.Unproductive[epic.Id].Should().Be(0);
+        _kit.Sender.Sent.Should().HaveCount(5, "одно напоминание оркестратору сразу");
+    }
+
+    // c2: «Пауза» — Hold { reason: manual } тем же методом TaskManager.SetHold, каким ставит
+    // паузу человек; признак снят.
+    [Fact]
+    public async Task Пауза_ДержитФичуManual()
+    {
+        var (epic, sut) = await EscalatedAsync();
+        await sut.TickAsync(T0.AddMinutes(240));
+
+        await sut.HandleAsync(LocalExecutorFlowKit.Owner, epic.Id, "esc", "pause");
+
+        epic.Hold.Should().NotBeNull();
+        epic.Hold!.Reason.Should().Be(FeatureHoldReasons.Manual);
+        new FeatureWatchStateStore(_kit.StateDir).Load(LocalExecutorFlowKit.Owner)
+            .Escalated.Should().BeEmpty();
+    }
+
+    // c2: «Взять вручную» — «ждёт человека» на эпике через TaskManager.SetAwaitingHuman.
+    [Fact]
+    public async Task ВзятьВручную_СтавитЖдётЧеловека()
+    {
+        var (epic, sut) = await EscalatedAsync();
+        await sut.TickAsync(T0.AddMinutes(240));
+
+        await sut.HandleAsync(LocalExecutorFlowKit.Owner, epic.Id, "esc", "take_manual");
+
+        epic.AwaitingHumanSince.Should().NotBeNull();
+        epic.AwaitingHumanReason.Should().Contain("Взято вручную");
+        new FeatureWatchStateStore(_kit.StateDir).Load(LocalExecutorFlowKit.Owner)
+            .Escalated.Should().BeEmpty();
+    }
 }
 
 // Обвязка тестов сторожа фичи: TaskManager на временном каталоге, справочник сессий
-// с очередью, подставной швы Core и журнал/состояние на диске.
+// с очередью, подставные швы Core и журнал/состояние на диске.
 internal sealed class FeatureWatchKit : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "fw_" + Guid.NewGuid().ToString("N"));
     public TaskManager Tasks { get; }
     public FakeSessions Sessions { get; } = new();
     public FakeSender Sender { get; } = new();
+    public FakeChannel Channel { get; } = new();
     public FeatureJournalStore Journal { get; }
     public string StateDir { get; }
 
@@ -629,6 +820,30 @@ internal sealed class FeatureWatchKit : IDisposable
             Task.FromResult<IReadOnlyList<StoredMessage>>([]);
         public bool SetWikiMark(string sessionId, string? mark) => false;
         public bool HasPendingMessage(string sessionId) => Pending.Contains(sessionId);
+    }
+
+    // Подставной канал эскалаций (В2-W2): собирает публикации карточек FeatureStalled и гашения
+    // по факту; PublishOk/PublishThrow — режимы отказа публикации (признак «эскалировано»
+    // не ставится, попытка повторяется на следующем тике).
+    public sealed class FakeChannel : IFeatureEscalationChannel
+    {
+        public List<(string SessionId, TeamEscalation Card)> Published { get; } = [];
+        public List<(string SessionId, string EscalationId, string Note)> Resolved { get; } = [];
+        public bool PublishOk { get; set; } = true;
+        public bool PublishThrow;
+
+        public Task<bool> PublishAsync(string sessionId, TeamEscalation card)
+        {
+            if (PublishThrow) throw new IOException("публикация не удалась");
+            if (PublishOk) Published.Add((sessionId, card));
+            return Task.FromResult(PublishOk);
+        }
+
+        public Task<bool> ResolveByIdAsync(string sessionId, string escalationId, string note)
+        {
+            Resolved.Add((sessionId, escalationId, note));
+            return Task.FromResult(true);
+        }
     }
 
     public sealed class FakeSender : IKeyChatCardSender

@@ -51,6 +51,13 @@ public static class TasksGlue
         // и пакетный запуск исполнителей. Конструктор вешает хук в SessionManager — сервис нужно
         // прогреть на старте (ниже), иначе «Запустить» в карточке плана осталось бы без раздачи.
         services.AddSingleton<TeamWaveService>();
+        // В2-W2 (orchestrator-guard): канал эскалаций сторожа фичи — публикация карточки
+        // FeatureStalled в ключевой чат (через хук EscalationRaiser) и гашение по id тем же ядром
+        // ResolveEscalationAsync. Конструктор вешает хук FeatureStallHandler в TeamCoordinator —
+        // прогрев обязателен (StartupWarmup), иначе действия кнопок FeatureStalled деградируют в лог.
+        services.AddSingleton<FeatureEscalationChannel>();
+        services.AddSingleton<IFeatureEscalationChannel>(sp => sp.GetRequiredService<FeatureEscalationChannel>());
+
         // Сторож зависших волн (Э4): без него молчаливо умерший исполнитель оставлял бы штаб
         // в стадии «волна N» навсегда
         services.AddGatedHostedService<TeamWaveWatchdog>(config);

@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo, useLayoutEffect, useReducer, type ReactNode } from 'react';
 import { anchorFor, nextFileTaskAnchor, type FileTaskAnchor } from '../lib/featureOpenFile';
-import { Plus, MessageCircle, Network, Puzzle, GitCompare, BookOpen, DraftingCompass, ListChecks, Plug, Users, Settings, Lightbulb, TriangleAlert, WifiOff, Search, LayoutGrid, Wrench, type LucideIcon } from 'lucide-react';
+import { Plus, MessageCircle, Network, Puzzle, GitCompare, BookOpen, DraftingCompass, ListChecks, Plug, Settings, Lightbulb, TriangleAlert, WifiOff, Search, LayoutGrid, Wrench, type LucideIcon } from 'lucide-react';
 import type { Project, Session, SkillsData, AuthState, Task, ProjectService, SessionContextEntry, ChildSurface, Persona } from '../types';
 import { displayNameOf } from '../types';
 import { DeviceAgentGate } from '../components/DeviceAgentGate';
@@ -1019,8 +1019,10 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
   const [projectForEdit, setProjectForEdit] = useState(project);
   // «Открыть в «Плагинах»» (карточка черновика в ленте/настройках): существующий способ —
   // раскрыть диалог настроек проекта, где секция плагинов (тот же приём, что onOpenPlugins у PluginFrame).
+  // На мобиле секции плагинов в экране настроек нет — не открываем тупик (M1). Условие
+  // читается в момент события через ref (isMobileRef объявлен ниже, но колбэк зовётся позже).
   useEffect(() => {
-    const open = () => setEditProjectOpen(true);
+    const open = () => { if (isMobileRef.current) return; setEditProjectOpen(true); };
     window.addEventListener('cc-open-plugins', open);
     return () => window.removeEventListener('cc-open-plugins', open);
   }, []);
@@ -1430,10 +1432,12 @@ const windowWidth = useWindowWidth();
         />
       );
       case 'plugins': return <PluginPanelsSwitcher project={project} plugins={installedPlugins} onOpenPlugins={() => setEditProjectOpen(true)} onClose={closePanelSheet} />;
-      // П1д (R-П1 major 1): терминал/сервис уводят в чат-вью — шторку закрываем и
-      // ставим возврат, как у остальных уходов из шторки
+      // П1д2 (R-П1д major): уход из шторки в инструмент обязан показать этот инструмент —
+      // вызываем существующий обработчик выбора (активация терминала) и переводим
+      // leftTab в 'tools', иначе центр остаётся чатом и «выбор» выглядит неотвеченным.
+      // Шторку закрываем со ставкой возврата, как у остальных уходов из шторки.
       case 'terminal': return (
-        <DeviceAgentGate project={project}><TerminalPanelContent terminals={terminals} activeTerminalId={activeTerminalId} onSelect={id => { if (id) { setPanelSheetOpen(false); setPanelSheetReturn(true); setMobileView('chat'); } }} onCreate={handleCreateTerminal} onStop={handleStopTerminal} onActivity={setTerminalBusy} /></DeviceAgentGate>
+        <DeviceAgentGate project={project}><TerminalPanelContent terminals={terminals} activeTerminalId={activeTerminalId} onSelect={id => { if (id) { setLeftTab('tools'); handleSelectTerminal(id); setPanelSheetOpen(false); setPanelSheetReturn(true); } }} onCreate={handleCreateTerminal} onStop={handleStopTerminal} onActivity={setTerminalBusy} /></DeviceAgentGate>
       );
       // Ключ панели «Сервисы» остаётся preview (контракт П7): тело — мобильный список
       case 'preview': return (
@@ -1442,7 +1446,10 @@ const windowWidth = useWindowWidth();
             <ServicesMobileList
               services={previewServices} loading={servicesLoading} error={servicesError}
               onStart={startService} onStop={stopService} onRefresh={refreshServices}
-              onOpen={id => { void activatePreview(id); setPanelSheetOpen(false); setPanelSheetReturn(true); setMobileView('chat'); }}
+              // П1д2 (R-П1д major): то же, что у терминала — активация через существующий
+              // handleSelectPreview (setToolsTab('preview') + activatePreview + mobileView)
+              // и leftTab в 'tools', чтобы центр показал инструмент
+              onOpen={id => { setLeftTab('tools'); setPanelSheetOpen(false); setPanelSheetReturn(true); void handleSelectPreview(id); }}
             />
           </DeviceAgentGate>
         </SheetScreen>
@@ -2016,12 +2023,8 @@ const windowWidth = useWindowWidth();
     }] : []),
     ...overflowTabItems.slice(splitAt),
     ...(!childTabKeys ? [
-      // Общий проект: на телефоне стопки аватаров нет (карта v2 п.10) — вход в «Участники» здесь
-      ...((projectForEdit.members?.count ?? 0) > 0 || isParticipant(projectForEdit) ? [{
-        key: 'members', label: 'Участники',
-        icon: <Users size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />,
-        onClick: openMembersSettings,
-      }] : []),
+      // M1: вход «Участники» убран с мобилы — секции участников в мобильном экране
+      // настроек нет, пункт вёл бы в тупик (возврат секций — отдельная волна).
       // Шестерёнка из крошки HubHeader на телефоне не рисуется (шапки там нет) — вход в
       // настройки проекта живёт здесь, тем же колбэком, что и на десктопе
       {
@@ -3558,16 +3561,8 @@ const windowWidth = useWindowWidth();
             onDeleted={() => { closeProjectSettings(); onGoToProjects(); }}
           />
         )}
-        {editProjectOpen && !isMobile && (
-          <EditDialog
-            project={projectForEdit}
-            onSuccess={updated => { setProjectForEdit(updated); closeProjectSettings(); }}
-            onIconUpdated={setProjectForEdit}
-            onProjectUpdated={handleProjectUpdated}
-            openMembers={editMembersOpen}
-            onClose={closeProjectSettings}
-          />
-        )}
+        {/* Десктопная модалка EditDialog рендерится в десктопной ветке ниже; ветка !isMobile
+            здесь была мёртвой (дубль) — убрана (хвост M1) */}
         {/* П1: шторка панелей проекта — MobileSheet с рельсой из пяти и каталогом
             «Все панели». Панель/высота/папка помнятся по projectId (panelSheetState) */}
         {panelSheetOpen && (

@@ -7,14 +7,18 @@
 //    «назад» чата возвращает шторку на ту же панель;
 // 2) dossiers.onOpenTask — задача: шторка закрыта, карточка открыта, «Закрыть»
 //    карточки возвращает шторку;
-// 3) terminal.onSelect / preview.onSelect — выбор терминала/сервиса: шторка закрыта,
-//    центр в чат-вью, «назад» чата возвращает шторку на ту же панель;
+// 3) terminal.onSelect / preview.onSelect — выбор терминала/сервиса: инструмент
+//    АКТИВИРУЕТСЯ (activeTerminalId/activePreviewId, leftTab 'tools', ToolsPaneView
+//    в центре — П1д2, R-П1д major) и шторка закрыта;
 // 4) minor вердикта: «Обзор» не показывает строки панелей выключенных подсистем
 //    (тот же предикат состава, что у каталога шторки — workspaceKeysFor).
 // Мутации, красящие кейсы: убрать setPanelSheetOpen(false) из любого из трёх путей —
 // шторка остаётся поверх, кейс краснеет; снять блок возврата из backFromChat или
-// backFromTask — после «назад» шторка не возвращается. Хвост вердикта про строку
-// коммита П1 (79e1db964) кодом не исправляется: коммит не HEAD, история не переписывается.
+// backFromTask — после «назад» шторка не возвращается. П1д2: убрать активацию из
+// шторочного onSelect (handleSelectTerminal) — кейс 3а краснеет на «Терминал t1»,
+// убрать activatePreview из шторочного onOpen — кейс 3б краснеет на service.id.
+// Хвост вердикта про строку коммита П1 (79e1db964) кодом не исправляется:
+// коммит не HEAD, история не переписывается.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, createElement } from 'react';
@@ -52,7 +56,7 @@ const { store, sstore } = vi.hoisted(() => {
 // ── Записывающие заглушки тел панелей шторки: рисуют кнопку, зовущую переданный
 //     обработчик (сами тела панелей — не предмет теста, важна проводка) ──
 const sheetStubs = vi.hoisted(() => ({
-  reg: { dossier: null as any, terminal: null as any, preview: null as any },
+  reg: { dossier: null as any, terminal: null as any, preview: null as any, terminalView: null as any, previewView: null as any },
 }));
 vi.mock('../workspace/DossierHistoryPanel', async () => {
   const React = await import('react');
@@ -92,17 +96,36 @@ vi.mock('../workspace/panels', async () => {
   };
   return { __esModule: true, TerminalPanelContent: term, PreviewPanelContent: prev };
 });
-// П7: тело панели «Сервисы» — мобильный список ServicesMobileList (экспорт модуля
-// PreviewView); записывающий стаб с той же кнопкой, что и стаб панели: тестируется
-// проводка onOpen, а не тело списка (оно — в ServicesMobile.test.tsx)
+// П7: мобильное тело панели «Сервисы» — ServicesMobileList из модуля PreviewView.
+// Тот же записывающий стаб проводки (onOpen), а не тело: панель больше не рендерит
+// PreviewPanelContent, поэтому старый стаб выше в мобильном кейсе не рисуется
 vi.mock('../../components/preview/PreviewView', async () => {
   const React = await import('react');
   return {
     __esModule: true,
-    PreviewView: () => null,
-    ServicesMobileList: (p: any) => React.createElement('div', { 'data-testid': 'services-stub' }, [
-      React.createElement('button', { key: 's', onClick: () => p.onOpen('svc1') }, 'Выбрать сервис'),
-    ]),
+    PreviewView: (p: any) => {
+      sheetStubs.reg.previewView = p;
+      return React.createElement('div', { 'data-testid': 'preview-view-stub', 'data-service': p.service?.id ?? '' }, [`Сервис ${p.service?.id ?? '?'}`]);
+    },
+    ServicesMobileList: (p: any) => {
+      sheetStubs.reg.preview = p;
+      return React.createElement('div', { 'data-testid': 'preview-stub' }, [
+        React.createElement('button', { key: 's', onClick: () => p.onOpen('svc1') }, 'Выбрать сервис'),
+      ]);
+    },
+  };
+});
+// П1д2: ToolsPaneView монтирует TerminalView при leftTab='tools' — записывающий стаб.
+// В fake DOM display:none текст не прячет, поэтому факт активации (activeTerminalId)
+// проверяем не по тексту, а по props стаба: terminalId и visible
+vi.mock('../../components/terminal/TerminalView', async () => {
+  const React = await import('react');
+  return {
+    __esModule: true,
+    TerminalView: (p: any) => {
+      sheetStubs.reg.terminalView = p;
+      return React.createElement('div', { 'data-testid': 'terminal-view-stub', 'data-terminal': p.terminalId, 'data-visible': p.visible ? '1' : '0' }, [`Терминал ${p.terminalId}`]);
+    },
   };
 });
 
@@ -122,14 +145,17 @@ vi.mock('../../lib/signalr', () => {
   };
 });
 // Хук терминалов реальный, мокнут только его транспорт (child-тест Х-W4-34): иначе
-// в node относительный URL /hubs/terminal не резолвится и маунт страницы падает
+// в node относительный URL /hubs/terminal не резолвится и маунт страницы падает.
+// П1д2: listTerminals возвращает t1 — после ухода в инструменты ToolsPaneView
+// монтирует TerminalView активного терминала (проверка активации в кейсе 3а)
 vi.mock('../../lib/terminalSignalr', () => {
   const p = () => Promise.resolve(null);
+  const t1 = { id: 't1', projectId: 'p1d', name: 'Терминал 1', status: 'active', shell: null, pty: true };
   return {
     resetTerminalConnection: p,
     createTerminal: p,
     connectTerminal: p,
-    listTerminals: () => Promise.resolve([]),
+    listTerminals: () => Promise.resolve([t1]),
     stopTerminal: p,
     renameTerminal: p,
     sendTerminalInput: p,
@@ -196,13 +222,26 @@ vi.mock('../../hooks/useExternalPreviewLinks', () => ({
   useExternalPreviewLinksState: () => ({ enabled: false, links: [] }),
   ensureExternalPreviewLinks: () => {},
 }));
-vi.mock('../../hooks/useProjectServices', () => ({
-  __esModule: true,
-  useProjectServices: () => ({
-    services: [], activePreviewId: null, setActivePreviewId: () => {},
-    activate: () => {}, refresh: () => Promise.resolve(), start: () => Promise.resolve(null), stop: () => Promise.resolve(),
-  }),
-}));
+// П1д2: хук сервисов с состоянием — activate реально ставит activePreviewId, а список
+// содержит svc1, чтобы ccActivePreview нашёл сервис и ToolsPaneView смонтировал PreviewView
+const svcState = vi.hoisted(() => ({ services: [] as unknown[] }));
+vi.mock('../../hooks/useProjectServices', async () => {
+  const { useState } = await import('react');
+  return {
+    __esModule: true,
+    useProjectServices: () => {
+      const [active, setActive] = useState<string | null>(null);
+      return {
+        services: svcState.services as any[],
+        activePreviewId: active, setActivePreviewId: setActive,
+        activate: (id: string | null) => Promise.resolve().then(() => setActive(id)),
+        refresh: () => Promise.resolve(),
+        start: () => Promise.resolve(null), stop: () => Promise.resolve(),
+        loading: false, error: null,
+      };
+    },
+  };
+});
 // Реестр слотов: без реального модуля «Архитектура» (не предмет теста)
 vi.mock('../../lib/subsystems/registry', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../lib/subsystems/registry')>();
@@ -341,6 +380,11 @@ describe('WorkspacePage: шторка панелей закрывается пр
     mockTasks.length = 0; mockTasks.push(taskD);
     sessionsListTest.reset();
     sheetStubs.reg.dossier = null;
+    sheetStubs.reg.terminal = null;
+    sheetStubs.reg.preview = null;
+    sheetStubs.reg.terminalView = null;
+    sheetStubs.reg.previewView = null;
+    svcState.services = [{ id: 'svc1', name: 'Dev-сервер', status: 'running', projectId: 'p1d' } as any];
     setAllSubsystems(SUBSET);
   });
   afterEach(() => { vi.useRealTimers(); uninstallFakeDom(); vi.restoreAllMocks(); });
@@ -398,28 +442,39 @@ describe('WorkspacePage: шторка панелей закрывается пр
     } finally { root.unmount(); }
   });
 
-  // Критерий c2, путь 3а: terminal.onSelect
-  it('терминал из шторки: шторка закрыта, центр в чат-вью, «назад» возвращает шторку', async () => {
+  // Критерий c1, путь 3а: terminal.onSelect (П1д2, R-П1д major): уход из шторки в
+  // инструмент обязан показать этот инструмент — активация (activeTerminalId='t1')
+  // и ToolsPaneView в центре (leftTab 'tools'), а не пустой чат-вью
+  it('терминал из шторки: инструмент активирован и показан, шторка закрыта', async () => {
     const { root, container } = await mountAdult();
     try {
       openPanelViaCatalog(container, 'Терминал');
+      // До тапа терминал-вью не монтировался: центр — чат (leftTab sessions)
+      expect(sheetStubs.reg.terminalView, 'TerminalView смонтирован до выбора').toBeNull();
       const sel = clickByLabel((globalThis as any).document.body, 'Выбрать терминал');
       expect(sel, 'кнопки «Выбрать терминал» нет').not.toBeNull();
       act(() => { sel!(); });
       await act(async () => { vi.advanceTimersByTime(100); });
-      expect(sheetInBody(), 'шторка осталась поверх чата после выбора терминала').toBeNull();
-      // Центр — чат-вью (activeSession восстановлен): back-кнопка чата на месте
-      expect(chatBackButton(container), 'центра чата после выбора терминала нет').not.toBeNull();
-      const back = chatBackButton(container);
+      // Шторка закрыта (не осталась поверх инструмента)
+      expect(sheetInBody(), 'шторка осталась поверх инструмента').toBeNull();
+      // Инструмент показан: ToolsPaneView смонтировал TerminalView активного терминала
+      const tv = sheetStubs.reg.terminalView;
+      expect(tv, 'ToolsPaneView в центре не смонтировал TerminalView').not.toBeNull();
+      expect(tv.terminalId, 'TerminalView не выбранный терминал').toBe('t1');
+      expect(tv.visible, 'активный терминал не visible').toBe(true);
+      // «назад» из инструментов → сайдбар; повторное открытие панели «Терминал»
+      // показывает сохранённую активацию: стаб панели получает activeTerminalId='t1'
+      const back = findNodeByAttr(container as any, 'title', 'К инструментам');
+      expect(back, 'кнопки «К инструментам» нет').not.toBeNull();
       act(() => { (reactProps(back!) as { onClick?: () => void }).onClick!(); });
-      expect(sheetInBody(), 'шторка не вернулась по «назад»').not.toBeNull();
-      const bodyText = textNodes((globalThis as any).document.body as never).join(' ');
-      expect(bodyText.includes('Выбрать терминал'), 'после возврата шторка не на панели «Терминал»').toBe(true);
+      openPanelViaCatalog(container, 'Терминал');
+      expect(sheetStubs.reg.terminal.activeTerminalId, 'активация потерялась после ухода в сайдбар').toBe('t1');
     } finally { root.unmount(); }
   });
 
-  // Критерий c2, путь 3б: preview.onSelect — та же проводка, панель «Сервисы»
-  it('сервис из шторки: шторка закрыта, центр в чат-вью, «назад» возвращает шторку', async () => {
+  // Критерий c1, путь 3б: preview.onOpen (П1д2): активация через handleSelectPreview —
+  // PreviewView выбранного сервиса в центре (toolsTab 'preview'), а не пустой чат-вью
+  it('сервис из шторки: инструмент активирован и показан, шторка закрыта', async () => {
     const { root, container } = await mountAdult();
     try {
       openPanelViaCatalog(container, 'Сервисы');
@@ -427,13 +482,19 @@ describe('WorkspacePage: шторка панелей закрывается пр
       expect(sel, 'кнопки «Выбрать сервис» нет').not.toBeNull();
       act(() => { sel!(); });
       await act(async () => { vi.advanceTimersByTime(100); });
-      expect(sheetInBody(), 'шторка осталась поверх чата после выбора сервиса').toBeNull();
-      expect(chatBackButton(container), 'центра чата после выбора сервиса нет').not.toBeNull();
-      const back = chatBackButton(container);
+      // Шторка закрыта (не осталась поверх инструмента)
+      expect(sheetInBody(), 'шторка осталась поверх инструмента').toBeNull();
+      // Инструмент показан: PreviewView активного сервиса (service.id совпал)
+      const pv = sheetStubs.reg.previewView;
+      expect(pv, 'PreviewView в центре не смонтирован').not.toBeNull();
+      expect(pv.service?.id, 'PreviewView не выбранный сервис').toBe('svc1');
+      // «назад» из инструментов → сайдбар; активация сохраняется: PreviewView
+      // смонтирован и при повторном открытии шторки (ре-рендер ToolsPaneView)
+      const back = findNodeByAttr(container as any, 'title', 'К инструментам');
+      expect(back, 'кнопки «К инструментам» нет').not.toBeNull();
       act(() => { (reactProps(back!) as { onClick?: () => void }).onClick!(); });
-      expect(sheetInBody(), 'шторка не вернулась по «назад»').not.toBeNull();
-      const bodyText = textNodes((globalThis as any).document.body as never).join(' ');
-      expect(bodyText.includes('Выбрать сервис'), 'после возврата шторка не на панели «Сервисы»').toBe(true);
+      openPanelViaCatalog(container, 'Сервисы');
+      expect(sheetStubs.reg.previewView?.service?.id, 'активация потерялась после ухода в сайдбар').toBe('svc1');
     } finally { root.unmount(); }
   });
 

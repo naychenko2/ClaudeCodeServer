@@ -3536,9 +3536,14 @@ const windowWidth = useWindowWidth();
               activeFilePath={dossierScreen.file}
               chatExcludedFromDossiers={!!activeSession?.excludeFromDossiers}
               onBack={closeDossierScreen}
-              onOpenChat={s => { setDossierScreen(null); handleOpenTaskSession(s); }}
-              onOpenTask={id => { setDossierScreen(null); handleOpenDossierTask(id); }}
-              onOpenCommit={(sha, path) => { setDossierScreen(null); handleOpenCommit(sha, path); }}
+              // Уход из досье снимает и документ под оверлеем: досье могло открыться
+              // ПОВЕРХ документа (кнопка шапки «История решений по файлу»), и без
+              // setMobileDoc(null) непрозрачный doc-оверлей (zIndex 800) остаётся
+              // поверх чата/задачи/коммита (R-П6 major 2). «Назад» (closeDossierScreen)
+              // возвращает в документ — там это намеренно
+              onOpenChat={s => { setDossierScreen(null); setMobileDoc(null); handleOpenTaskSession(s); }}
+              onOpenTask={id => { setDossierScreen(null); setMobileDoc(null); handleOpenDossierTask(id); }}
+              onOpenCommit={(sha, path) => { setDossierScreen(null); setMobileDoc(null); handleOpenCommit(sha, path); }}
             />
           </div>
         )}

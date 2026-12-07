@@ -12,6 +12,8 @@
 //    в центре — П1д2, R-П1д major) и шторка закрыта;
 // 4) minor вердикта: «Обзор» не показывает строки панелей выключенных подсистем
 //    (тот же предикат состава, что у каталога шторки — workspaceKeysFor).
+// П6д (R-П6 major 2): 5) чат из досье, открытого ПОВЕРХ документа, — центр в чате,
+//    doc-оверлей снят (уход из досье чистит и mobileDoc).
 // Мутации, красящие кейсы: убрать setPanelSheetOpen(false) из любого из трёх путей —
 // шторка остаётся поверх, кейс краснеет; снять блок возврата из backFromChat или
 // backFromTask — после «назад» шторка не возвращается. П1д2: убрать активацию из
@@ -78,6 +80,24 @@ vi.mock('../workspace/DossierHistoryPanel', async () => {
         React.createElement('button', { key: 't', onClick: () => p.onOpenTask('taskD') }, 'Открыть задачу'),
       ]);
     },
+  };
+});
+// П6д (R-П6 major 2): экраны документа — записывающие стабы проводки.
+// DocsMobileList — кнопка открытия документа (openDocScreen), DocMobileScreen —
+// оверлей с кнопкой «История решений по файлу» (openDossierScreen). Сами экраны
+// тестируются в DocMobile.hash.test; здесь важен факт: уход из досье, открытого
+// ПОВЕРХ документа, снимает и документ (mobileDoc)
+vi.mock('../workspace/DocsPanel', async () => {
+  const React = await import('react');
+  return {
+    __esModule: true,
+    DocsPanel: () => null,
+    DocsMobileList: (p: any) => React.createElement('div', { 'data-testid': 'docs-list-stub' }, [
+      React.createElement('button', { key: 'd', onClick: () => p.onOpenDoc('docs/a.md') }, 'Открыть док'),
+    ]),
+    DocMobileScreen: (p: any) => React.createElement('div', { 'data-testid': 'doc-overlay-stub' }, [
+      React.createElement('button', { key: 'l', onClick: () => p.onOpenDossiers(p.path) }, 'История решений по файлу'),
+    ]),
   };
 });
 vi.mock('../workspace/panels', async () => {
@@ -439,6 +459,39 @@ describe('WorkspacePage: шторка панелей закрывается пр
       // шторка на прежнюю панель; проверяем сам факт возврата)
       act(() => { (reactProps(close!) as { onClick?: () => void }).onClick!(); });
       expect(sheetInBody(), 'шторка не вернулась после «Закрыть»').not.toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // П6д (R-П6 major 2): уход из досье, открытого ПОВЕРХ документа. Досье могло
+  // открыться кнопкой шапки документа («История решений по файлу»), и «Открыть чат»
+  // из него обязан снять и mobileDoc — иначе непрозрачный doc-оверлей (zIndex 800)
+  // остаётся поверх чата. Мутация: убрать setMobileDoc(null) из onOpenChat —
+  // кейс краснеет на «doc-оверлей остался поверх чата»
+  it('чат из досье при открытом документе: центр в чате, оверлеев нет', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      // Документ из панели «Документация» (заголовок строки каталога, panelCatalog):
+      // openDocScreen → doc-оверлей в контейнере
+      openPanelViaCatalog(container, 'Документация');
+      const openDoc = clickByLabel((globalThis as any).document.body, 'Открыть док');
+      expect(openDoc, 'кнопки «Открыть док» в списке документов нет').not.toBeNull();
+      act(() => { openDoc!(); });
+      expect(findNodeByAttr(container as any, 'data-testid', 'doc-overlay-stub'), 'doc-оверлей не открылся').not.toBeNull();
+      // Досье из документа: оверлей поверх документа
+      const toDossier = clickByLabel(container, 'История решений по файлу');
+      expect(toDossier, 'кнопки «История решений по файлу» нет').not.toBeNull();
+      act(() => { toDossier!(); });
+      // Чат из досье
+      const open = clickByLabel(container, 'Открыть чат');
+      expect(open, 'кнопки «Открыть чат» на экране досье нет').not.toBeNull();
+      act(() => { open!(); });
+      await act(async () => { vi.advanceTimersByTime(100); }); // resolve sessions.list
+      // Центр в чате: адрес несёт chatId
+      const win = globalThis as any;
+      expect(win.window.location.hash, `адрес потерял chatId (${win.window.location.hash})`).toContain('/chat/chatDossier');
+      // Оверлеев нет: документ и досье сняты — центр не под непрозрачным оверлеем
+      expect(findNodeByAttr(container as any, 'data-testid', 'doc-overlay-stub'), 'doc-оверлей остался поверх чата').toBeNull();
+      expect(findNodeByAttr(container as any, 'data-testid', 'dossier-stub'), 'оверлей досье остался поверх чата').toBeNull();
     } finally { root.unmount(); }
   });
 

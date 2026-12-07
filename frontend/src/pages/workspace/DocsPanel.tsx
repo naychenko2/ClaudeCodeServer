@@ -2796,10 +2796,13 @@ export function DocMobileScreen({ project, path, onBack, onOpenDossiers, onOpenF
 
   // Маршрут: пока экран открыт, hash — #/doc/{path} (таббар гасит shouldHideTabbar
   // в App по hashchange). Внешняя смена hash (кнопка «назад» браузера) закрывает
-  // экран. Тот же приём, что у #/new-project (В3), но эффект разделен на два: при
-  // смене path (переход по ссылке внутри документа) маршрут ПЕРЕЗАПИСЫВАЕТСЯ без
-  // history.back() — иначе back() старого эффекта гасил бы новый hash, и экран
-  // закрывался вместо перехода. Возврат на прежний адрес — только при размонтировании.
+  // экран. Тот же приём, что у #/new-project (В3), но эффект разделен на два.
+  // Открытие экрана ПУШИТ запись — «назад» вернёт на адрес до открытия. Переход
+  // по ссылке внутри открытого экрана (смена path) ПЕРЕЗАПИСЫВАЕТ текущую запись
+  // через replaceState: push копил бы по записи на каждый переход, и единственный
+  // back() при закрытии не доходил бы до адреса до открытия — hash оставался бы
+  // #/doc/…, таббар гас, восстановителя нет (R-П6 major 1). replaceState hashchange
+  // не диспатчит — страж selfNavRef ему не нужен.
   const selfNavRef = useRef(false);
   const onBackRef = useRef(onBack);
   onBackRef.current = onBack;
@@ -2807,7 +2810,15 @@ export function DocMobileScreen({ project, path, onBack, onOpenDossiers, onOpenF
   pathRef.current = path;
   useEffect(() => {
     const target = `${DOC_HASH_PREFIX}${encodeURIComponent(path)}`;
-    if (window.location.hash !== target) window.location.hash = target;
+    if (window.location.hash !== target) {
+      if (window.location.hash.startsWith(DOC_HASH_PREFIX)) {
+        // Экран уже открыт (hash — адрес прежнего документа): переход на месте
+        window.history.replaceState(window.history.state, '', target);
+      } else {
+        // Открытие экрана: пушим запись — back() при закрытии вернёт адрес до открытия
+        window.location.hash = target;
+      }
+    }
     const onHash = () => {
       if (selfNavRef.current) { selfNavRef.current = false; return; }
       if (window.location.hash !== target) onBackRef.current();

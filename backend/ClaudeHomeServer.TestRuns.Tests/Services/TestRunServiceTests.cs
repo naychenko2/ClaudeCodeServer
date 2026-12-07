@@ -62,6 +62,9 @@ public class TestRunServiceTests : IDisposable
         public TaskCompletionSource<ProcessSpec> SleepStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<string?> Killed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ConcurrentQueue<ProcessSpec> Specs { get; } = new();
+        // Порядок стартов и гашений: «чужая сборка — после гашения прогона» без окон ожидания.
+        // Тест передаёт свою очередь, чтобы OnStart и Kill писали в одну и ту же
+        public ConcurrentQueue<string> Events { get; init; } = new();
         public int Starts => Specs.Count;
 
         public bool IsSandboxed => false;
@@ -131,6 +134,7 @@ public class TestRunServiceTests : IDisposable
 
         public void Kill(Process process, string? turnId = null)
         {
+            Events.Enqueue("kill");
             try { process.Kill(entireProcessTree: true); } catch { /* уже мёртв */ }
             Killed.TrySetResult(turnId);
         }
@@ -1177,6 +1181,9 @@ public class TestRunServiceTests : IDisposable
         From(("TestRuns:SolutionLaneShards", "10")).SolutionLaneShards.Should().Be(10);
         From(("TestRuns:SolutionLaneShards", "10"), ("TestRuns:MonolithShards", "5")).Should()
             .Match<TestRunsOptions>(o => o.SolutionLaneShards == 10 && o.MonolithShards == 5);
+        // Clamp 1..16 с обеих сторон — мусор из конфига не снимает потолок полосы A
+        From(("TestRuns:SolutionLaneShards", "0")).SolutionLaneShards.Should().Be(1);
+        From(("TestRuns:SolutionLaneShards", "100")).SolutionLaneShards.Should().Be(16);
     }
 
     // Потолок шардов полосы A из TestRuns:SolutionLaneShards: запас памяти на 10 шардов при
@@ -1191,12 +1198,12 @@ public class TestRunServiceTests : IDisposable
             machine: () => new MachineSnapshot(48, 1.0, 35 * AdaptiveShards.GiB, 35 * AdaptiveShards.GiB));
         roomy.ShardCountForLanes().Shards.Should().Be(8);
 
-        // Запас 10,5 ГиБ → 10,5/3,5 = 3 → 3
+        // Запас 10,5 ГиБ: после вычета бюджета H+N (7 ГиБ) остаётся 3,5 → один шард
         var tight = new TestRunService(new FakeLauncher(_processes, _ => Ok()),
             new TestRunsOptions { SolutionLaneShards = 8 }, new BuildConcurrencyGate(1),
             TimeSpan.FromSeconds(5), TimeSpan.Zero,
             machine: () => new MachineSnapshot(48, 1.0, (long)(10.5 * AdaptiveShards.GiB), (long)(10.5 * AdaptiveShards.GiB)));
-        tight.ShardCountForLanes().Shards.Should().Be(3);
+        tight.ShardCountForLanes().Shards.Should().Be(1, "запас после H+N (7 ГиБ) — 3,5 ГиБ на один шард");
     }
 
     // --- Общий отпечаток с инструментом build (PhasePipeline.Fingerprints) ---
@@ -1330,9 +1337,14 @@ public class TestRunServiceTests : IDisposable
         tests.Where(s => s.Args[s.Args.ToList().IndexOf("--filter") + 1].Contains("FullyQualifiedName~"))
             .Should().AllSatisfy(s => s.Args[s.Args.ToList().IndexOf("--filter") + 1]
                 .Should().StartWith("(" + TestRunService.LaneFilterA + ")&("));
+        // H — строго одна xunit-сборка за раз (-m:1), остальные — потолок решения (-m:6)
+        var hSpec = tests.Single(s => s.Args.Contains(TestRunService.LaneFilterH));
+        hSpec.Args.Should().Contain(TestRunService.LaneMaxCpuCountArg, "полоса H — не больше одного testhost")
+            .And.NotContain(TestRunService.MaxCpuCountArg);
+        tests.Where(s => s != hSpec).Should().AllSatisfy(s => s.Args.Should().Contain(TestRunService.MaxCpuCountArg));
         tests.Select(s => s.Args.Single(a => a.StartsWith("trx;", StringComparison.Ordinal))).Should()
             .BeEquivalentTo(
-                ["trx;LogFilePrefix=results-shard1", "trx;LogFilePrefix=results-shard2",
+                ["trx;LogFilePrefix=results-laneA-shard1", "trx;LogFilePrefix=results-laneA-shard2",
                  "trx;LogFilePrefix=results-laneH", "trx;LogFilePrefix=results-laneN"],
                 "у каждой полосы свой TRX-префикс — упавшие с полосой в сводке");
         // Шарды и полосы пишут в один и тот же каталог результатов (один прогон — одна папка)
@@ -1344,6 +1356,61 @@ public class TestRunServiceTests : IDisposable
         service.FormatResult(result).Should().Contain("Полосы: A — ")
             .And.Contain("H — 1 процесс").And.Contain("N — 1 процесс");
     }
+
+    // Инвариант полосы H: строго одна xunit-сборка за раз. Механизм — ключ -m:1 в спеке H:
+    // dotnet test передаёт его MSBuild, и -m:N задаёт число одновременных vstest/testhost
+    // (замер 2026-10-19: -m:6 давал 6; эталон H 2026-12-07: 6 одновременных из 40 сборок).
+    // Testhost внутри одного dotnet-процесса фейк-лаунчеру недостижим — контракт спека
+    // здесь единственная проверяемая поверхность; живая проба — подсчёт перекрытий в логе
+    [Fact]
+    public async Task Полосы_H_МаксимумОдинTesthost()
+    {
+        var launcher = new FakeLauncher(_processes, phase => phase switch
+        {
+            TestRunPhase.Build => Ok(),
+            TestRunPhase.List => Ok("list-tests.txt"),
+            _ => new Script("console-normal.txt", 0),
+        });
+        var service = Service(launcher, new BuildConcurrencyGate(2));
+
+        var result = await service.RunDotnetAsync(SolutionRequest(), null, CancellationToken.None).WaitAsync(Wait);
+
+        result.ExitCode.Should().Be(0);
+        launcher.Specs.Count(s => s.Args.Contains(TestRunService.LaneFilterH)).Should().Be(1, "H — один процесс");
+        var hSpec = launcher.Specs.Single(s => s.Args.Contains(TestRunService.LaneFilterH));
+        hSpec.Args.Should().Contain(TestRunService.LaneMaxCpuCountArg, "одна xunit-сборка за раз")
+            .And.NotContain(TestRunService.MaxCpuCountArg, "-m:6 давал 6 одновременных vstest из 40 сборок");
+    }
+
+    // Потолок полосы A с поправкой на соседние полосы: H и N держат бюджет шарда каждый —
+    // формула не должна считать их ядра и память свободными (Major 2 из R-В2-P2 2026-12-07)
+    [Fact]
+    public void Полосы_ПотолокПолосыА_УчитываетHиN()
+    {
+        // 24 ядра, тихо (load 0), запас 28 ГиБ: без поправки формула дала бы 6 шардов
+        // (24/4; память 28/3,5 = 8 не режет), с поправкой H+N (8 ядер, 7 ГиБ): 16/4 = 4
+        var service = new TestRunService(new FakeLauncher(_processes, _ => Ok()), new TestRunsOptions { MonolithShards = 8 },
+            new BuildConcurrencyGate(1), TimeSpan.FromSeconds(5), TimeSpan.Zero,
+            machine: () => new MachineSnapshot(24, 0.0, 28 * AdaptiveShards.GiB, 28 * AdaptiveShards.GiB));
+        service.ShardCountForLanes().Shards.Should().Be(4, "H и N держат бюджет 2 шардов: 8 ядер и 7 ГиБ");
+        service.ShardCount().Shards.Should().Be(6, "монолит смотрит на машину без поправки на полосы");
+
+        // Снапшота нет (/proc не читается) — Fallback, поправка не падает
+        var noProc = new TestRunService(new FakeLauncher(_processes, _ => Ok()), new TestRunsOptions(),
+            new BuildConcurrencyGate(1), TimeSpan.FromSeconds(5), TimeSpan.Zero, machine: () => null);
+        noProc.ShardCountForLanes().Shards.Should().Be(3, "нет /proc — фиксированное Fallback-значение");
+    }
+
+    // TRX-префиксы полос: у полосы A и её шардов — results-laneA*, H и N — свои; шарды
+    // монолита (results-shardN) БЕЗ полосы — ложный [A] у не-полосного прогона (R-В2-P2)
+    [Theory]
+    [InlineData("results-laneA-shard2_net10.0_1.trx", "A")]
+    [InlineData("results-laneA_net10.0_1.trx", "A")]
+    [InlineData("results-laneH_net10.0_1.trx", "H")]
+    [InlineData("results-laneN_net10.0_1.trx", "N")]
+    [InlineData("results-shard1_net10.0_1.trx", null)]
+    [InlineData("results_net10.0_1.trx", null)]
+    public void TrxLane_ПрефиксыПолос(string file, string? lane) => TestRunService.TrxLane(file).Should().Be(lane);
 
     // Замок дерева по семействам: dotnet-прогон не мешает vitest в том же дереве (не дерутся
     // за общие артефакты). Второй dotnet — по-прежнему отказ (ОдноДерево_ВторойПрогонПолучаетОтказ)
@@ -1477,8 +1544,13 @@ public class TestRunServiceTests : IDisposable
         var other = Path.Combine(Path.GetTempPath(), "ccs-lanes-gate-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(other);
         File.WriteAllText(Path.Combine(other, "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
-        var launcher = new FakeLauncher(_processes, phase => phase == TestRunPhase.Test ? new Script(Sleep: true) : Ok());
         var gate = new BuildConcurrencyGate(1);
+        var events = new ConcurrentQueue<string>();
+        var launcher = new FakeLauncher(_processes, phase => phase == TestRunPhase.Test ? new Script(Sleep: true) : Ok())
+        {
+            Events = events,
+            OnStart = spec => events.Enqueue(spec.WorkingDirectory == other ? "start:other" : "start:run"),
+        };
         var pipeline = new PhasePipeline(gate, TimeSpan.FromSeconds(5));
         var tests = new TestRunService(launcher, new TestRunsOptions(), pipeline, TimeSpan.FromSeconds(5), null,
             machine: () => Quiet);
@@ -1491,14 +1563,16 @@ public class TestRunServiceTests : IDisposable
 
         var buildRun = build.RunAsync(new DotnetBuildRequest(NewProject(), other, "sess-2", "App.csproj"),
             _ => { }, CancellationToken.None);
-        // Негативная проверка «не стартовал»: короткое окно, без него гонка
-        await Task.Delay(300);
-        launcher.Specs.Where(s => s.WorkingDirectory == other).Should().BeEmpty("чужая сборка ждёт слот");
-
         cts.Cancel();
         await run.WaitAsync(Wait);
         var buildResult = await buildRun.WaitAsync(Wait);
         buildResult.Refusal.Should().BeNull("после конца прогона слот освободился и сборка прошла");
+        // «Чужая сборка ждёт слот» — порядок стартов и гашений, а не окно ожидания: сборка
+        // стартует строго после гашения процессов прогона; сборка, начавшаяся при живом
+        // прогоне (слот не держится), вклинилась бы раньше и последним событием стала kill
+        events.Should().NotBeEmpty();
+        events.Last().Should().Be("start:other", "чужая сборка — после гашения прогона, слот держится до конца");
+        events.Contains("kill").Should().BeTrue("прогон при отмене гасится через launcher.Kill");
         Directory.Delete(other, recursive: true);
     }
 }

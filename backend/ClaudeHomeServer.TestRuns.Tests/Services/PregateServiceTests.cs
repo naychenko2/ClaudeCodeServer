@@ -507,7 +507,9 @@ public class PregateServiceTests : IDisposable
 
         var verdict = await run;
         verdict.IsGreen.Should().BeTrue();
-        launcher.Specs.Select(s => s.FileName).Should().Equal("cmd-front", "cmd-back");
+        // Порядок старта между полосами не контракт: полосы идут параллельно и делят один
+        // слот гейта, кто первым возьмёт — гонка (результаты собираются по индексам Order)
+        launcher.Specs.Select(s => s.FileName).Should().BeEquivalentTo("cmd-front", "cmd-back");
     }
 
     // При лимите 2 полосы пересекаются: обе проверки в работе одновременно

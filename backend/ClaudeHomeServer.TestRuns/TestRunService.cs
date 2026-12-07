@@ -118,13 +118,33 @@ public sealed partial class TestRunService
 
     // Потолок шардов полосы A — свой (TestRuns:SolutionLaneShards, 8): решение полосы (23,5k
     // быстрых тестов) втрое больше монолита, потолок монолита 5 оставлял шарду ~550 с работы
-    // (разбор В2-P2 2026-12-07). Формула AdaptiveShards та же, потолок по памяти и ядрам отрезает
+    // (разбор В2-P2 2026-12-07). Формула AdaptiveShards та же, но снимок машины с ПОПРАВКОЙ:
+    // рядом идут полосы H и N — по одному процессу, каждый держит бюджет одного шарда
+    // (CoresPerShard ядер и ShardMem памяти), и формула не должна считать их ядра и память
+    // свободными (разбор R-В2-P2 2026-12-07: без поправки суммарно N×12 потоков + host-сборки + N)
     internal (int Shards, string? Reason) ShardCountForLanes()
     {
         if (!_options.AdaptiveShards) return (_options.SolutionLaneShards, null);
-        var (n, reason) = AdaptiveShards.Choose(_machine(), _options.SolutionLaneShards,
-            ShardPeakMemory.Load(_options.MemoryDirectory));
+        var peak = ShardPeakMemory.Load(_options.MemoryDirectory);
+        var (n, reason) = AdaptiveShards.Choose(MachineForLanes(peak), _options.SolutionLaneShards, peak);
         return (n, reason);
+    }
+
+    // Снимок машины для полос: из доступных ядер и памяти вычтен бюджет соседних полос H и N.
+    // Валюта бюджета — шард: H (один testhost, 12 потоков xunit) и N (один node vitest) по
+    // фактуре сопоставимы с шардом полосы A, измерений по ним нет — берём те же CoresPerShard
+    // и ShardMem. После -m:1 в H это честно: там ровно один testhost, его память в бюджете
+    private MachineSnapshot? MachineForLanes(long? peakPerShard)
+    {
+        if (_machine() is not { } s) return null;
+        var cores = 2 * AdaptiveShards.CoresPerShard; // H + N
+        var mem = 2 * AdaptiveShards.ShardMem(peakPerShard); // H + N
+        return s with
+        {
+            Cpus = Math.Max(1, s.Cpus - cores),
+            MemAvailableBytes = Math.Max(0, s.MemAvailableBytes - mem),
+            CgroupFreeBytes = s.CgroupFreeBytes is { } cg ? Math.Max(0, cg - mem) : null,
+        };
     }
 
     public TestRunsOptions Options => _options;
@@ -167,11 +187,12 @@ public sealed partial class TestRunService
     // склейки строки нет. Папка результатов — ОТНОСИТЕЛЬНО каталога процесса: путь одинаково
     // верен на хосте и в песочнице (без маппинга путей)
     internal static ProcessSpec BuildSpec(TestRunPhase phase, TestRunRequest request, string turnId,
-        string resultsDirectory, bool heavy = true, string trxPrefix = "results") => request.Kind switch
+        string resultsDirectory, bool heavy = true, string trxPrefix = "results",
+        string? maxCpuCount = null) => request.Kind switch
     {
         TestRunKind.Vitest => VitestSpec(phase, request, turnId, resultsDirectory, heavy),
         TestRunKind.Playwright => PlaywrightSpec(request, turnId, resultsDirectory),
-        _ => DotnetSpec(phase, request, turnId, resultsDirectory, trxPrefix),
+        _ => DotnetSpec(phase, request, turnId, resultsDirectory, trxPrefix, maxCpuCount),
     };
 
     // Потолок параллельных проектов MSBuild — а значит, и одновременных testhost при прогоне
@@ -181,12 +202,18 @@ public sealed partial class TestRunService
     // и ~5,8 GB пика, с ключом — 6 и ~3,6 GB). Число держим равным значению в .rsp.
     internal const string MaxCpuCountArg = "-m:6";
 
+    // Строго одна xunit-сборка за раз в полосе H: Host/Integration поднимают стенд на общих
+    // портах и redis — параллельные host-сборки дают ровно тот класс флаков, от которого
+    // защищает «по одному testhost» (замер 2026-12-07: -m:6 давал 6 одновременных vstest из 40
+    // сборок, лог .cc-attachments/test-runs/20261207-163359-8afbd7)
+    internal const string LaneMaxCpuCountArg = "-m:1";
+
     private static ProcessSpec DotnetSpec(TestRunPhase phase, TestRunRequest request, string turnId,
-        string resultsDirectory, string trxPrefix)
+        string resultsDirectory, string trxPrefix, string? maxCpuCount = null)
     {
         var args = new List<string> { phase == TestRunPhase.Build ? "build" : "test" };
         if (!string.IsNullOrWhiteSpace(request.Target)) args.Add(request.Target);
-        args.Add(MaxCpuCountArg);
+        args.Add(maxCpuCount ?? MaxCpuCountArg);
         if (phase != TestRunPhase.Build)
         {
             args.Add("--no-build");
@@ -844,9 +871,10 @@ public sealed partial class TestRunService
     internal static string CombinedLaneFilter(string shardFilter) => $"({LaneFilterA})&({shardFilter})";
 
     // Полосы одной фазы Test: A — шарды по классам всего решения (TestShards по списку из
-    // подсчёта), H — Host/Integration одним процессом (vstest внутри гоняет testhost по сборкам
-    // по очереди, xunit — 12 потоками в testhost; по одному testhost — до аудита изоляции
-    // хостов), N — Node другим рантаймом. Всё под ОДНИМ слотом гейта (второго семафора нет) и
+    // подсчёта), H — Host/Integration одним процессом с -m:1 (строго по одному testhost:
+    // Host/Integration поднимают стенд на общих портах и redis — параллельные host-сборки
+    // дают тот класс флаков, от которого инвариант и защищает), N — Node другим рантаймом.
+    // Всё под ОДНИМ слотом гейта (второго семафора нет) и
     // под общим потолком прогона: полоса, не уложившаяся в потолок, гасится вместе с остальными,
     // а сводка называет незаконченные полосы. Падение полосы (OOM-kill, упавший testhost,
     // сбой запуска) — красная полоса с текстом, остальные доходят, исключения наружу нет.
@@ -895,14 +923,16 @@ public sealed partial class TestRunService
             laneA.Processes = laneShards.Count;
             var outcomes = await Task.WhenAll(laneShards.Select((filter, i) =>
                 RunPhaseAsync(launcher, TestRunPhase.Test, request with { Filter = CombinedLaneFilter(filter) },
-                    run, limit, trxPrefix: $"results-shard{i + 1}", lane: laneA.Name,
+                    run, limit, trxPrefix: $"results-laneA-shard{i + 1}", lane: laneA.Name,
                     started: p => pids.Add(p.Id))));
             return CombineShards(outcomes);
         });
 
-        // Полосы H и N — по одному процессу над всем решением
+        // Полоса H — один процесс со СТРОГО одной xunit-сборкой за раз (-m:1): Host/Integration
+        // поднимают стенд на общих портах и redis. Полоса N — один процесс другим рантаймом
         var laneHTask = RunLaneAsync(laneH, () => RunPhaseAsync(launcher, TestRunPhase.Test,
-            request with { Filter = LaneFilterH }, run, limit, trxPrefix: "results-laneH", lane: laneH.Name));
+            request with { Filter = LaneFilterH }, run, limit, trxPrefix: "results-laneH", lane: laneH.Name,
+            maxCpuCount: LaneMaxCpuCountArg));
         var laneNTask = RunLaneAsync(laneN, () => RunPhaseAsync(launcher, TestRunPhase.Test,
             request with { Filter = LaneFilterN }, run, limit, trxPrefix: "results-laneN", lane: laneN.Name));
 
@@ -953,10 +983,10 @@ public sealed partial class TestRunService
     // блокировку дерева — using в RunAsync. lane — имя полосы для префиксов упавших (null вне полос)
     private Task<PhaseOutcome> RunPhaseAsync(IProcessLauncher launcher, TestRunPhase phase,
         TestRunRequest request, RunState run, CancellationToken limit, bool heavy = true, string trxPrefix = "results",
-        Action<Process>? started = null, string? lane = null)
+        Action<Process>? started = null, string? lane = null, string? maxCpuCount = null)
     {
         var turnId = ProcessTurnIds.New();
-        var spec = BuildSpec(phase, request, turnId, run.Results, heavy, trxPrefix);
+        var spec = BuildSpec(phase, request, turnId, run.Results, heavy, trxPrefix, maxCpuCount);
         run.BeginPhase(phase, spec, turnId);
         return _pipeline.RunProcessAsync(launcher, spec, line => run.OnLine(line, lane), limit, started);
     }
@@ -1013,13 +1043,13 @@ public sealed partial class TestRunService
     }
 
     // Полоса по префиксу имени TRX-файла: у каждой полосы свой LogFilePrefix (шарды полосы A —
-    // results-shardN, целиком полоса A — results-laneA, H и N — results-laneH/laneN); прочие —
-    // без полосы (фикстуры тестов пишутся под «results_» — не путаются)
+    // results-laneA-shardN, целиком полоса A — results-laneA, H и N — results-laneH/laneN).
+    // Шарды монолита (results-shardN) — БЕЗ полосы: ложный [A] у не-полосного прогона
+    // (минор из R-В2-P2 2026-12-07)
     internal static string? TrxLane(string fileName)
     {
         var name = Path.GetFileName(fileName);
-        return name.StartsWith("results-shard", StringComparison.Ordinal)
-            || name.StartsWith("results-laneA", StringComparison.Ordinal) ? "A"
+        return name.StartsWith("results-laneA", StringComparison.Ordinal) ? "A"
             : name.StartsWith("results-laneH", StringComparison.Ordinal) ? "H"
             : name.StartsWith("results-laneN", StringComparison.Ordinal) ? "N"
             : null;

@@ -63,7 +63,7 @@ public sealed class TestRunsOptions
             MonolithShards = Math.Clamp(options.MonolithShards, 1, TestShards.MaxShards),
             AdaptiveShards = options.AdaptiveShards,
             SolutionLanes = options.SolutionLanes,
-            // Потолок полосы A отдельный: TestShards.MaxShards=6 — жёсткий предел МАНОЛИТА
+            // Потолок полосы A отдельный: TestShards.MaxShards=6 — жёсткий предел монолита
             // (пик RSS с Host-классами), fast-шарды полосы легче и живут под своим числом
             SolutionLaneShards = Math.Clamp(options.SolutionLaneShards, 1, 16),
             MonolithTarget = options.MonolithTarget,

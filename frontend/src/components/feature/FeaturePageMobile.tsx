@@ -351,13 +351,16 @@ export function FeaturePageMobile({
           <EmptyState compact inline icon={<LayoutTemplate size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />} title="Макетов нет" subtitle="Макеты фичи кладут в docs/mockups — они появятся здесь." />
         ) : mockups.map(m => {
           const file = mainHtmlFile(m);
+          // Ветка главного html — для якоря «Из ветки … · только просмотр» в FileViewer:
+          // десктопная карточка макета передаёт её так же (FeatureMockups.tsx, openMain).
+          const fileRec = file != null ? m.files.find(f => f.path === file) : undefined;
           return (
             <button
               key={m.path}
               type="button"
               data-testid="feature-mobile-mockup-row"
               disabled={!file || !onOpenFile}
-              onClick={() => { if (file && onOpenFile) onOpenFile(file, { taskId: m.taskId ?? undefined }); }}
+              onClick={() => { if (file && onOpenFile) onOpenFile(file, { taskId: m.taskId ?? undefined, branch: fileRec?.branch }); }}
               style={{
                 appearance: 'none', background: 'transparent',
                 border: 'none', borderBottom: `1px solid ${C.borderLight}`,

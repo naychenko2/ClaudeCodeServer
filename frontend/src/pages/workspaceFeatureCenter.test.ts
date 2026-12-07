@@ -888,6 +888,38 @@ describe('WorkspacePage: центр — страница фичи соседом
     act(() => { (props!.onClick as () => void)(); });
   }
 
+  // П3 (дефект b93dd585): мобильная страница фичи — другой markup макетов. Вкладка —
+  // чип «Макеты» (ряд feature-mobile-chips), строка — feature-mobile-mockup-row, тап
+  // по строке открывает файл СРАЗУ: промежуточной карточки деталей mockup-open-area
+  // (десктопный FeatureMockups) на мобиле нет, поэтому desktop-пара
+  // «mockup-row → mockup-open-area» здесь не воспроизводится. У строки нет title-атрибута —
+  // путь макета сверяется по текстовому содержимому. Типизация — FNode fakeDom
+  // (через ReturnType у mount), без новых any: в файле и так долг по any.
+  type FNodeT = ReturnType<typeof mount>['container'];
+  function clickMobileMockupRow(container: FNodeT, pathText: string): void {
+    const chips = findNodeByAttr(container, 'data-testid', 'feature-mobile-chips');
+    expect(chips, 'мобильные вкладки (чипы) не смонтированы').not.toBeNull();
+    let chip: FNodeT | null = null;
+    const walkChip = (x: FNodeT): void => {
+      if (chip) return;
+      if (x.nodeType === 1 && x.nodeName === 'BUTTON' && textNodes(x).join(' ').includes('Макеты')) { chip = x; return; }
+      for (const c of x.childNodes) walkChip(c);
+    };
+    walkChip(chips!);
+    expect(chip, 'чип «Макеты» не найден').not.toBeNull();
+    act(() => { (reactProps(chip!)!.onClick as () => void)(); });
+    let row: FNodeT | null = null;
+    const walkRow = (x: FNodeT): void => {
+      if (row) return;
+      if (x.nodeType === 1 && x.getAttribute('data-testid') === 'feature-mobile-mockup-row'
+        && textNodes(x).join(' ').includes(pathText)) { row = x; return; }
+      for (const c of x.childNodes) walkRow(c);
+    };
+    walkRow(container);
+    expect(row, `строка мобильного макета (${pathText}) не найдена`).not.toBeNull();
+    act(() => { (reactProps(row!)!.onClick as () => void)(); });
+  }
+
   // Закрыть файл в центре: крестик FileViewer — это кнопка CenterViewShell (title «Закрыть»,
   // родитель SPAN — обёртка closeTestId). Ищем ВНУТРИ feature-center-center (страница фичи —
   // в feature-center-page). Другая кнопка «Закрыть» в FileViewer (parent DIV) — не та.
@@ -1047,8 +1079,15 @@ describe('WorkspacePage: центр — страница фичи соседом
   // (как на десктопе); повторное «Фича →» возвращает страницу поверх файла.
   it('Ф-ah (мобила): страница → файл после неё → файл виден, страница скрыта; «Фича →» снова — страница поверх', async () => {
     (globalThis as any).window.innerWidth = 360;
+    // П3 (дефект b93dd585): мобильная страница при пустом плане/событиях/брифе —
+    // empty-state «Фича только заведена» (вкладки-чипы есть, содержимое не рисуется).
+    // Фиче с макетами план есть по жизни — фикстура даёт шаг, иначе вкладка «Макеты»
+    // пустая и строку макета не найти.
     mockData.featurePage = {
-      run: { epic: { title: 'Моя фича' } }, events: [], eventsTotal: 0,
+      run: {
+        epic: { title: 'Моя фича' },
+        steps: [{ id: 't1', title: 'Шаг', stepRef: 'Ш1', status: 'inProgress', personaId: null, projectId: 'p1' }],
+      }, events: [], eventsTotal: 0,
       plans: [],
       mockups: [
         { path: 'docs/mockups/foo.html', title: 'Foo', status: 'approved', files: [{ path: 'docs/mockups/foo.html', exists: true }], source: 'header', taskId: null, authorPersonaId: null, modifiedAt: null },
@@ -1062,9 +1101,9 @@ describe('WorkspacePage: центр — страница фичи соседом
     } as any));
     await act(async () => { vi.advanceTimersByTime(100); });
     await openFeature(container);
-    clickNode(container, 'mockup-row', 'docs/mockups/foo.html');
-    await act(async () => { vi.advanceTimersByTime(100); });
-    clickNode(container, 'mockup-open-area');
+    // П3 (дефект b93dd585): мобильный markup — чип «Макеты» + строка, тап по строке
+    // открывает файл сразу (см. clickMobileMockupRow).
+    clickMobileMockupRow(container, 'docs/mockups/foo.html');
     await act(async () => { vi.advanceTimersByTime(100); });
 
     // Файл — последний открытый: контейнер центра скрыт, страница скрыта, файл виден.
@@ -1092,8 +1131,13 @@ describe('WorkspacePage: центр — страница фичи соседом
   // Мутации: backLabel={undefined} в WorkspacePage → «К фиче» нет; убрать {taskId && …} в FileViewer → плашки нет.
   it('FS-F1g (мобила): файл из «Материалов» — плашка «Из ветки … · только просмотр» и «К фиче»', async () => {
     (globalThis as any).window.innerWidth = 360;
+    // П3 (дефект b93dd585): шаг плана — иначе мобильная страница в empty-state
+    // «Фича только заведена» и строку макета не найти (см. Ф-ah).
     mockData.featurePage = {
-      run: { epic: { title: 'Моя фича' } }, events: [], eventsTotal: 0,
+      run: {
+        epic: { title: 'Моя фича' },
+        steps: [{ id: 't1', title: 'Шаг', stepRef: 'Ш1', status: 'inProgress', personaId: null, projectId: 'p1' }],
+      }, events: [], eventsTotal: 0,
       plans: [],
       mockups: [
         { path: 'docs/mockups/foo.html', title: 'Foo', status: 'approved', files: [{ path: 'docs/mockups/foo.html', exists: true, branch: 'feat/x' }], source: 'header', taskId: 'T1', ownerTaskId: 'T1', authorPersonaId: null, modifiedAt: null },
@@ -1107,9 +1151,9 @@ describe('WorkspacePage: центр — страница фичи соседом
     } as any));
     await act(async () => { vi.advanceTimersByTime(100); });
     await openFeature(container);
-    clickNode(container, 'mockup-row', 'docs/mockups/foo.html');
-    await act(async () => { vi.advanceTimersByTime(100); });
-    clickNode(container, 'mockup-open-area');
+    // П3 (дефект b93dd585): мобильный markup — чип «Макеты» + строка, тап по строке
+    // открывает файл сразу (см. clickMobileMockupRow).
+    clickMobileMockupRow(container, 'docs/mockups/foo.html');
     await act(async () => { vi.advanceTimersByTime(100); });
     const text = textNodes(container as never).join('|');
     expect(text, 'плашка с веткой').toContain('Из ветки feat/x · только просмотр');

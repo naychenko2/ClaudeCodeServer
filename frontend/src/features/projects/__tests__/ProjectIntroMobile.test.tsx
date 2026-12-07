@@ -1,0 +1,223 @@
+// В4 · Карточка проекта и шторка «Руководитель проекта» (screens-onboarding.md `pstart`/`lead`):
+//   • гонка двух быстрых выборов руководителя — побеждает последний (номер запроса reqRef),
+//     поздний ответ первого отбрасывается, финал один (один тост, шторка закрыта один раз);
+//   • шторка содержит ровно 4 пути; «Под ключ по типу» неактивна с подписью «Скоро»
+//     (эндпоинт В2 не реализован — строка показана как в макете, но не кликабельна).
+// Окружение — fake-DOM mount (приём ProjectModelsMobile.test.tsx): шторка — портал на document.body.
+import { act } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  findNodeByAttr, installFakeDom, mount, reactProps, textNodes, uninstallFakeDom,
+} from '../../../components/chat/__tests__/fakeDom';
+import type { Persona } from '../../../types';
+
+const makeDefault = vi.hoisted(() => vi.fn());
+const applyPreset = vi.hoisted(() => vi.fn());
+vi.mock('../../../lib/api', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../../../lib/api')>();
+  return {
+    ...orig,
+    api: {
+      ...orig.api,
+      personas: { ...orig.api.personas, makeDefault },
+      projects: { ...orig.api.projects, applyPreset },
+    },
+  };
+});
+
+const showToast = vi.hoisted(() => vi.fn());
+vi.mock('../../../lib/toast', () => ({ showToast }));
+
+// Команда проекта p1: две проектные персоны (гейт isProjectTeam: scope==='project' && projectId)
+const mkPersona = (id: string, name: string, role: string): Persona => ({
+  id, ownerId: 'u1', name, role, handle: id, scope: 'project', projectId: 'p1',
+  // Цвет аватара не задаём: agentDotColor фолбэчит на токен C.textMuted (без raw hex)
+  avatar: { kind: 'initials' }, memoryEnabled: false,
+  createdAt: '', updatedAt: '',
+});
+const TEAM: Persona[] = [mkPersona('pa', 'Ася', 'Архитектор'), mkPersona('pb', 'Борис', 'Аналитик')];
+vi.mock('../../../lib/personas', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../../../lib/personas')>();
+  return { ...orig, usePersonas: () => TEAM };
+});
+
+// localStorage — in-memory стаб (fakeDom его не даёт): тест «Позже» проверяет запись прежнего ключа
+const store = new Map<string, string>();
+vi.stubGlobal('localStorage', {
+  getItem: (k: string) => store.get(k) ?? null,
+  setItem: (k: string, v: string) => { store.set(k, String(v)); },
+  removeItem: (k: string) => { store.delete(k); },
+});
+
+// Владелец карточки: ProjectIntroCard показывает её только владельцу (me.userId === projectOwnerId)
+const ME = {
+  loaded: true, userId: 'u1', username: 'test', defaultPersonaId: null,
+  role: 'user', needsOnboarding: false, onboardingSessionId: null,
+  executionEnvironment: 'local' as const, isChild: false,
+};
+vi.mock('../../../lib/defaultPersona', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../../../lib/defaultPersona')>();
+  return { ...orig, useMe: () => ME };
+});
+// OnboardingPage тянет весь чат-стек — подменяем только константу события
+vi.mock('../../onboarding/OnboardingPage', () => ({ OPEN_INTRO_EVENT: 'cc-open-intro' }));
+// Препятствие плавающей AI-кнопке — в тесте no-op
+vi.mock('../../../lib/ai/fabObstacle', () => ({ setFabObstacle: () => () => {} }));
+
+const { LeadPickSheet } = await import('../LeadPickSheet');
+const { ProjectIntroCard } = await import('../ProjectIntroCard');
+
+type Node = Parameters<typeof findNodeByAttr>[0];
+
+function allByAttr(root: Node, attr: string, value: string): Node[] {
+  const out: Node[] = [];
+  const walk = (x: Node) => {
+    if (x.nodeType === 1 && x.getAttribute(attr) === value) out.push(x);
+    for (const c of x.childNodes) walk(c);
+  };
+  walk(root);
+  return out;
+}
+
+function findByText(root: Node, tag: string, text: string): Node | null {
+  let hit: Node | null = null;
+  const walk = (x: Node) => {
+    if (hit) return;
+    if (x.nodeType === 1 && x.nodeName === tag && textNodes(x).join('').includes(text)) { hit = x; return; }
+    for (const c of x.childNodes) walk(c);
+  };
+  walk(root);
+  return hit;
+}
+
+const doc = () => (globalThis as unknown as { document: Node }).document;
+const body = () => doc().body;
+
+function click(n: Node) {
+  act(() => {
+    (reactProps(n) as { onClick: () => void }).onClick();
+  });
+}
+
+async function flush() {
+  await act(async () => { await Promise.resolve(); });
+}
+
+// Шторка — портал на body; пути ищем по документу
+const paths = () => allByAttr(body(), 'data-testid', 'lead-path');
+const pickRows = () => allByAttr(body(), 'data-testid', 'lead-pick-row');
+
+function mountSheet(onClose: () => void) {
+  return mount(
+    <LeadPickSheet projectId="p1" onClose={onClose} onMeet={() => {}} onDecline={() => {}} />,
+  );
+}
+
+beforeEach(() => {
+  installFakeDom();
+  store.clear();
+  makeDefault.mockReset();
+  applyPreset.mockReset();
+  showToast.mockReset();
+  globalThis.requestAnimationFrame = (() => 0) as unknown as (cb: FrameRequestCallback) => number;
+  globalThis.cancelAnimationFrame = (() => {}) as unknown as (id: number) => void;
+});
+afterEach(() => { uninstallFakeDom(); vi.restoreAllMocks(); });
+
+describe('В4 · Шторка «Руководитель проекта»', () => {
+  it('шторка содержит ровно 4 пути, «Под ключ по типу» — неактивна с «Скоро»', async () => {
+    mountSheet(() => {});
+    await flush();
+    // Ровно четыре пути, в порядке спеки: познакомиться → под ключ по типу →
+    // выбрать из команды → не нужно
+    expect(paths()).toHaveLength(4);
+    const pathTexts = paths().map(p => textNodes(p).join(' '));
+    expect(pathTexts[0]).toContain('Познакомиться с проектом');
+    expect(pathTexts[1]).toContain('Под ключ по типу');
+    expect(pathTexts[2]).toContain('Выбрать из команды');
+    expect(pathTexts[3]).toContain('Не нужно — пусть ведёт ассистент');
+    const text = textNodes(body()).join(' ');
+    // «Под ключ по типу» показана как в макете (чипы), но неактивна: эндпоинта В2 нет
+    expect(text).toContain('Скоро');
+    expect(text).toContain('Документы');
+    expect(text).toContain('Разработка');
+    expect(text).toContain('Личное дело');
+  });
+
+  it('два выбора подряд — назначен последний', async () => {
+    // Оба запроса в полёте: промисы не резолвятся до конца кейса
+    const deferreds: { resolve: (v: unknown) => void }[] = [];
+    makeDefault.mockImplementation(() => new Promise(resolve => { deferreds.push({ resolve }); }));
+    const onClose = vi.fn();
+    mountSheet(onClose);
+    await flush();
+
+    // Путь 3 «Выбрать из команды» (index 2) — раскрывает список персон
+    click(paths()[2]);
+    await flush();
+    expect(pickRows()).toHaveLength(2);
+
+    // Два быстрых выбора подряд: Ася, затем Борис
+    click(pickRows()[0]);
+    click(pickRows()[1]);
+    expect(makeDefault).toHaveBeenCalledTimes(2);
+    expect(makeDefault).toHaveBeenNthCalledWith(1, 'pa');
+    expect(makeDefault).toHaveBeenNthCalledWith(2, 'pb');
+
+    // Ответ второго (Борис) приходит ПЕРВЫМ — он под текущим номером запроса, финал его.
+    // Поздний ответ первого (Ася) устарел номером и отбрасывается: тост один, шторка закрыта один раз.
+    await act(async () => { deferreds[1].resolve({}); });
+    await act(async () => { deferreds[0].resolve({}); });
+
+    expect(showToast).toHaveBeenCalledTimes(1);
+    expect(showToast.mock.calls[0][1]).toContain('Борис');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('ошибка назначения — шторка открыта, тост-ошибка', async () => {
+    makeDefault.mockRejectedValue(new Error('нет связи'));
+    const onClose = vi.fn();
+    mountSheet(onClose);
+    await flush();
+
+    click(paths()[2]);
+    await flush();
+    click(pickRows()[0]);
+    await flush();
+
+    // Ошибка: тост-ошибка есть, шторка НЕ закрыта (человек может выбрать снова)
+    expect(showToast).toHaveBeenCalledTimes(1);
+    expect(showToast.mock.calls[0][2]).toBe('error');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe('В4 · Карточка проекта (сегмент П1)', () => {
+  it('«Позже» пишет прежний ключ localStorage и прячет карточку', async () => {
+    const { container } = mount(
+      <ProjectIntroCard projectId="p1" projectOwnerId="u1" defaultPersonaId={null} presetKey="pending" isMobile />,
+    );
+    await flush();
+    // Карточка видна: владелец, руководителя нет, каркас не отклонён сервером
+    expect(textNodes(container).join(' ')).toContain('У проекта пока нет руководителя');
+    // Клик «Позже»
+    const later = findByText(container, 'BUTTON', 'Позже');
+    expect(later, 'кнопка «Позже» не найдена').toBeTruthy();
+    click(later as Node);
+    await flush();
+    // Прежний ключ записан (формат не меняли: ключ на проект, значение '1')
+    expect(store.get('cc_project_intro_dismissed:p1')).toBe('1');
+    // Карточка спрятана
+    expect(textNodes(container).join(' ')).not.toContain('У проекта пока нет руководителя');
+  });
+
+  it('карточка не показывается, если «Позже» уже стоит в localStorage', async () => {
+    store.set('cc_project_intro_dismissed:p1', '1');
+    const { container } = mount(
+      <ProjectIntroCard projectId="p1" projectOwnerId="u1" defaultPersonaId={null} presetKey="pending" isMobile />,
+    );
+    await flush();
+    // Reload не должен показывать карточку обратно (чтение прежнего ключа при монтировании)
+    expect(textNodes(container).join(' ')).not.toContain('У проекта пока нет руководителя');
+  });
+});

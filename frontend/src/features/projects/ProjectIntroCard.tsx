@@ -1,133 +1,108 @@
-// Мягкое приглашение к знакомству (фича default-personas-onboarding): не гейт, а
-// закрываемая карточка в общем потоке. Показывается только владельцу проекта.
+// Мягкое приглашение к назначению руководителя проекта (фича b1bbcf43, шаг В4):
+// не гейт, а закрываемая карточка в общем потоке. Показывается только владельцу.
 //
-// Два варианта:
-//   1. У проекта ещё нет руководителя (defaultPersonaId пуст) — "Познакомиться"
-//      открывает онбординг, чтобы завести персону; "Позже" гасит карточку.
-//   2. Руководитель есть, но каркас пресета ещё не разложен (presetKey === 'pending') —
-//      "Продолжить знакомство" открывает онбординг, "Позже" гасит свой (отдельный
-//      от варианта 1) флаг, чтобы можно было вернуться к знакомству позже.
+// Состояния (screens-onboarding.md `pstart` / `pdone`):
+//   1. Руководителя нет (defaultPersonaId пуст) и каркас не отклонён сервером
+//      (presetKey !== 'none') — «Назначить руководителя» открывает шторку «Руководитель
+//      проекта» с четырьмя путями, «Позже» гасит карточку.
+//   2. Руководитель есть — финальная карточка «Руководитель готов» с «Открыть чат».
+//
+// «Позже» — localStorage на ПРЕЖНЕМ ключе (формат не меняли): серверное хранение
+// вынесено за скобки фичи отдельной бэк-задачей (решение Егора, 07.12). «Не нужно»
+// (в шторке) — серверный отказ (presetKey='none'), гасит карточку через гейт насовсем.
 //
 // Раскладки: десктоп — горизонтальная полоска; мобиль — компактная карточка.
 
-import { useCallback, useMemo, useRef, useState } from 'react';
-import { Sparkles } from 'lucide-react';
+import { useCallback, useRef, useState } from 'react';
+import { MessageCircle, Sparkles } from 'lucide-react';
 import { C, FONT, FS, R, SP } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
-import { Button, Modal } from '../../components/ui';
+import { Button } from '../../components/ui';
 import { useMe } from '../../lib/defaultPersona';
 import { usePersonas, personaLabel } from '../../lib/personas';
-import { makeLead } from '../personas/TeamCommandCenter';
-import { PersonaAvatar } from '../personas/PersonaAvatar';
 import { OPEN_INTRO_EVENT } from '../onboarding/OnboardingPage';
 import { setFabObstacle } from '../../lib/ai/fabObstacle';
-import { isProjectTeam } from '../../lib/personaZone';
+import { LeadPickSheet } from './LeadPickSheet';
 
-// Ключи отказа — РАЗДЕЛЬНЫЕ для двух вариантов карточки: «познакомиться» и
-// «разложить каркас» — отдельные намерения, повторно показывать должны независимо.
+// Ключ отказа «Позже» — ПРЕЖНИЙ (формат не меняли: ключ на проект, значение '1').
+// Серверное хранение — отдельная бэк-задача вне этой фичи (решение Егора, 07.12).
 // Префикс «cc_» — общий канон локальных ключей (см. lib/workspaceState).
 const dismissedIntroKey = (projectId: string) => `cc_project_intro_dismissed:${projectId}`;
-const dismissedScaffoldKey = (projectId: string) => `cc_project_scaffold_dismissed:${projectId}`;
 
 interface Props {
   projectId: string;
   // Владелец определяется снаружи и пробрасывается пропсом, чтобы не тащить auth и project целиком.
   projectOwnerId?: string | null;
   // Актуальный defaultPersonaId (из state эффекта на api.projects.list): в WorkspacePage
-  // отслеживается отдельно от project.defaultPersonaId, потому что объект из localStorage
-  // о поле может не знать. null/undefined — «ещё не назначен».
+  // отслеживается отдельно от project.defaultPersonaId, потому что закешированный объект
+  // проекта о поле может не знать. null/undefined — «ещё не назначен».
   defaultPersonaId?: string | null;
-  // Состояние каркаса: 'pending' — лидер заговорил, но человек не выбрал пресет;
-  // 'none' / 'docs' / 'dev' / 'personal' — каркас разложен или человек отказался;
-  // null — проект создан до фичи, к каркасу возвращаться не нужно.
+  // Состояние каркаса: 'none' — человек отказался сервером (гейт «нет руководителя»
+  // гаснет карточку); иначе карточка живёт. Остальные значения ('pending'/ключ/null)
+  // на видимость карточки без руководителя не влияют.
   presetKey?: string | null;
   isMobile: boolean;
+  // «Открыть чат» финальной карточки: вызывающий открывает чат с руководителем.
+  // Не задан — кнопка есть, действие на стороне воркспейса (В4 вне маршрута чата).
+  onOpenChat?: () => void;
 }
 
-// Сама решает, показываться ли: всегда только владельцу. Вариант выбирается по двум
-// независимым условиям — наличию руководителя и состоянию каркаса. Если карточка
-// не нужна — возвращает null, чтобы родителю не пришлось вешать обёртку-условие.
-export function ProjectIntroCard({ projectId, projectOwnerId, defaultPersonaId, presetKey, isMobile }: Props) {
+// Сама решает, показываться ли: всегда только владельцу. Если карточка не нужна —
+// возвращает null, чтобы родителю не пришлось вешать обёртку-условие.
+export function ProjectIntroCard({ projectId, projectOwnerId, defaultPersonaId, presetKey, isMobile, onOpenChat }: Props) {
   const me = useMe();
+  // Шторка «Руководитель проекта» — по клику «Назначить руководителя».
+  const [sheetOpen, setSheetOpen] = useState(false);
   // Локальный «закрыт» пишем в state, чтобы после «Позже» карточка ушла сразу же —
   // localStorage уже содержит значение, но ререндер всё равно нужен. После монтирования
   // тоже ориентируемся на localStorage: reload страницы не должен показать карточку обратно.
-  const [introDismissed, setIntroDismissed] = useState<boolean>(() => {
+  const [dismissed, setDismissed] = useState<boolean>(() => {
     try { return localStorage.getItem(dismissedIntroKey(projectId)) === '1'; } catch { return false; }
   });
-  const [scaffoldDismissed, setScaffoldDismissed] = useState<boolean>(() => {
-    try { return localStorage.getItem(dismissedScaffoldKey(projectId)) === '1'; } catch { return false; }
-  });
-  // Пикер «Выбрать из команды» — отдельный state: открывается по клику на новую
-  // кнопку в showIntro-варианте, закрывается при выборе или отмене. Держим здесь,
-  // а не в TeamCommandCenter, чтобы карточка оставалась самодостаточной (у неё
-  // свой сценарий «первого назначения», не требующий открывать командный центр).
-  const [pickerOpen, setPickerOpen] = useState(false);
 
-  // Список персон проекта — тот же источник и фильтр, что в TeamCommandCenter
-  // (usePersonas + isProjectTeam(p, projectId)). Перерендер
-  // сработает и при приходе personas_changed (realtime, см. lib/personas.ts).
+  // Список персон — для портрета и подписи руководителя в финальной карточке.
   const personas = usePersonas();
-  const team = useMemo(
-    () => personas.filter(p => isProjectTeam(p, projectId)),
-    [personas, projectId],
-  );
 
   // Только владелец: API всегда отдаёт ownerId, фолбэка «старые проекты без поля» нет
   const isOwner = !!me.userId && projectOwnerId === me.userId;
   const hasLead = !!defaultPersonaId;
-  const scaffoldPending = presetKey === 'pending';
-  // Кнопку «Выбрать из команды» показываем только когда команда непуста и это
-  // вариант «нет руководителя». При пустой команде единственный путь — онбординг.
-  const canPickFromTeam = !hasLead && team.length > 0;
-
-  // Вариант 1: нет руководителя (и закрыли не «Позже» в этом виде карточки)
-  const showIntro = isOwner && !hasLead && !introDismissed;
-  // Вариант 2: руководитель есть, но каркас не разложен (и не закрыли «Позже» в этом виде)
-  const showScaffold = isOwner && hasLead && scaffoldPending && !scaffoldDismissed;
+  // Вариант 1: нет руководителя, каркас не отклонён сервером и не отложено «Позже»
+  const showNoLead = isOwner && !hasLead && presetKey !== 'none' && !dismissed;
+  // Вариант 2 (финал): руководитель назначен
+  const showReady = isOwner && hasLead;
+  const lead = hasLead ? personas.find(p => p.id === defaultPersonaId) : undefined;
 
   // Хуки должны быть выше любого условного return — иначе React считает разное
   // число хуков между рендерами и падает на «Rendered more hooks than during the previous render».
-  const handleMeet = () => {
-    window.dispatchEvent(new CustomEvent(OPEN_INTRO_EVENT, { detail: { projectId } }));
-  };
-  const handleLaterIntro = useCallback(() => {
-    try { localStorage.setItem(dismissedIntroKey(projectId), '1'); } catch { /* localStorage недоступен — карточка вернётся при следующем заходе, это терпимо */ }
-    setIntroDismissed(true);
-  }, [projectId]);
-  const handleLaterScaffold = useCallback(() => {
-    try { localStorage.setItem(dismissedScaffoldKey(projectId), '1'); } catch { /* см. выше */ }
-    setScaffoldDismissed(true);
-  }, [projectId]);
-  // Закрываем модалку сразу при выборе — карточка исчезнет сама, когда бэк пришлёт
-  // personas_changed action='default' и App.tsx/WorkspacePage прокинет обновлённый
-  // defaultPersonaId в проп (см. App.tsx:348-360, WorkspacePage.tsx:971-973).
-  const handlePickFromTeam = useCallback((personaId: string) => {
-    const p = team.find(t => t.id === personaId);
-    setPickerOpen(false);
-    if (!p) return;
-    void makeLead(p);
-  }, [team]);
   // Мобильная карточка прибита к низу списка, её кнопки во всю ширину и занимают угол
   // круглешка AI — публикуем её препятствием, и кнопка поднимается над карточкой.
-  // Ref-колбэк: карточка монтируется и уходит вместе с вариантом, null приходит сам
+  // Ref-колбэк: карточка монтируется и уходит вместе с состоянием, null приходит сам
   const obstacleReleaseRef = useRef<(() => void) | null>(null);
   const obstacleRef = useCallback((el: HTMLDivElement | null) => {
     obstacleReleaseRef.current?.();
     obstacleReleaseRef.current = el ? setFabObstacle(el, 'intro-card') : null;
   }, []);
 
-  if (!showIntro && !showScaffold) return null;
+  if (!showNoLead && !showReady) return null;
 
-  // Тексты — для каждого варианта свои. Кнопка действия открывает тот же онбординг:
-  // во 2-м варианте она не «продолжить знакомство с лидером», а возобновляет знакомство
-  // — оттуда же подтянется и предложение каркаса (если ещё актуально).
-  const isScaffold = showScaffold;
-  const title = isScaffold ? 'Разложить проект по полочкам?' : 'У проекта пока нет руководителя';
-  const body = isScaffold
-    ? 'Расскажите, чем занят проект, — предложу папки и правила под его тип.'
-    : 'Расскажите о проекте — по короткому интервью появится его руководитель: персона по умолчанию для чатов этого проекта.';
-  const primaryLabel = isScaffold ? 'Продолжить знакомство' : 'Познакомиться';
+  const handleMeet = () => {
+    setSheetOpen(false);
+    window.dispatchEvent(new CustomEvent(OPEN_INTRO_EVENT, { detail: { projectId } }));
+  };
+  // «Не нужно» в шторке: серверный отказ уже ушёл (applyPreset 'none'), гасим карточку
+  // сразу — перечитывание подтвердит presetKey='none' гейтом.
+  const handleDecline = () => {
+    setSheetOpen(false);
+    setDismissed(true);
+  };
+  // «Позже» — прежний ключ localStorage (формат не меняли), карточка гаснет сразу.
+  // Обычная функция (не hook): стоит после раннего return null, hook здесь нельзя.
+  const handleLater = () => {
+    try { localStorage.setItem(dismissedIntroKey(projectId), '1'); } catch { /* localStorage недоступен — карточка вернётся при следующем заходе, это терпимо */ }
+    setDismissed(true);
+  };
+
+  const isReady = showReady;
 
   return (
     <>
@@ -135,23 +110,29 @@ export function ProjectIntroCard({ projectId, projectOwnerId, defaultPersonaId, 
         <div ref={obstacleRef} style={mobileCard}>
           <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm }}>
             <Sparkles size={ICON_SIZE.md} strokeWidth={ICON_STROKE} style={{ color: C.accent, flexShrink: 0 }} />
-            <div style={mobileTitle}>{title}</div>
+            <div style={mobileTitle}>{isReady ? 'Руководитель готов' : 'У проекта пока нет руководителя'}</div>
           </div>
-          <div style={mobileText}>{body}</div>
-          <Button variant="primary" size="md" fullWidth onClick={handleMeet}
-            leftIcon={<Sparkles size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
-            {primaryLabel}
-          </Button>
-          {/* Кнопка только в showIntro-варианте (не в showScaffold), и только при непустой
-              команде: в пустой «Выбрать из команды» бессмысленно — онбординг единственный путь. */}
-          {canPickFromTeam && (
-            <Button variant="ghost" size="md" fullWidth onClick={() => setPickerOpen(true)}>
-              Выбрать из команды
+          <div style={mobileText}>
+            {isReady
+              ? `${lead ? `«${personaLabel(lead)}»` : 'Руководитель'} — персона по умолчанию для чатов этого проекта. Можно начинать первый чат.`
+              : 'Расскажите о проекте — по короткому интервью появится его руководитель: персона по умолчанию для чатов этого проекта.'}
+          </div>
+          {isReady ? (
+            <Button variant="primary" size="lg" fullWidth onClick={onOpenChat}
+              leftIcon={<MessageCircle size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
+              Открыть чат
             </Button>
+          ) : (
+            <>
+              <Button variant="primary" size="lg" fullWidth onClick={() => setSheetOpen(true)}
+                leftIcon={<Sparkles size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
+                Назначить руководителя
+              </Button>
+              <Button variant="ghost" size="md" fullWidth onClick={handleLater}>
+                Позже
+              </Button>
+            </>
           )}
-          <Button variant="ghost" size="md" fullWidth onClick={isScaffold ? handleLaterScaffold : handleLaterIntro}>
-            Позже
-          </Button>
         </div>
       ) : (
         <div style={desktopBar}>
@@ -159,43 +140,41 @@ export function ProjectIntroCard({ projectId, projectOwnerId, defaultPersonaId, 
             <Sparkles size={ICON_SIZE.md} strokeWidth={ICON_STROKE} style={{ color: C.accent }} />
           </div>
           <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <div style={desktopTitle}>{title}</div>
-            <div style={desktopText}>{body}</div>
+            <div style={desktopTitle}>{isReady ? 'Руководитель готов' : 'У проекта пока нет руководителя'}</div>
+            <div style={desktopText}>
+              {isReady
+                ? `${lead ? `«${personaLabel(lead)}»` : 'Руководитель'} — персона по умолчанию для чатов этого проекта.`
+                : 'Расскажите о проекте — по короткому интервью появится его руководитель: персона по умолчанию для чатов этого проекта.'}
+            </div>
           </div>
           <div style={{ flexShrink: 0, display: 'flex', gap: SP.sm }}>
-            <Button variant="ghost" size="md" onClick={isScaffold ? handleLaterScaffold : handleLaterIntro}>
-              Позже
-            </Button>
-            {/* Тот же гейт, что в мобиле: показываем только в showIntro и при непустой команде. */}
-            {canPickFromTeam && (
-              <Button variant="ghost" size="md" onClick={() => setPickerOpen(true)}>
-                Выбрать из команды
+            {isReady ? (
+              <Button variant="primary" size="md" onClick={onOpenChat}
+                leftIcon={<MessageCircle size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
+                Открыть чат
               </Button>
+            ) : (
+              <>
+                <Button variant="ghost" size="md" onClick={handleLater}>
+                  Позже
+                </Button>
+                <Button variant="primary" size="md" onClick={() => setSheetOpen(true)}
+                  leftIcon={<Sparkles size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
+                  Назначить руководителя
+                </Button>
+              </>
             )}
-            <Button variant="primary" size="md" onClick={handleMeet}
-              leftIcon={<Sparkles size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
-              {primaryLabel}
-            </Button>
           </div>
         </div>
       )}
-      {/* Модалка-пикер — общая для обеих раскладок, Modal сам адаптируется под
-          ширину окна (центрированная карточка на десктопе / шторка на мобиле).
-          Только в showIntro: в showScaffold руководитель уже есть, и кнопки нет. */}
-      {canPickFromTeam && pickerOpen && (
-        <Modal title="Выбрать из команды"
-          subtitle="Назначить руководителем проекта — будет дефолт-персоной чатов этого проекта."
-          onClose={() => setPickerOpen(false)}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs }}>
-            {team.map(p => (
-              <button key={p.id} onClick={() => handlePickFromTeam(p.id)}
-                style={pickerRow}>
-                <PersonaAvatar persona={p} size={32} />
-                <span style={pickerLabel}>{personaLabel(p)}</span>
-              </button>
-            ))}
-          </div>
-        </Modal>
+      {/* Шторка «Руководитель проекта» — четыре пути назначения руководителя */}
+      {sheetOpen && (
+        <LeadPickSheet
+          projectId={projectId}
+          onClose={() => setSheetOpen(false)}
+          onMeet={handleMeet}
+          onDecline={handleDecline}
+        />
       )}
     </>
   );
@@ -231,17 +210,3 @@ const desktopTitle: React.CSSProperties = {
   fontFamily: FONT.serif, fontSize: FS.md, fontWeight: 600, color: C.textHeading, lineHeight: 1.3,
 };
 const desktopText: React.CSSProperties = { fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.5 };
-
-// Стили пикера «Выбрать из команды» — близнецы memberCard из TeamCommandCenter:
-// плоская кнопка-строка с аватаром и подписью, та же плотность и скругление.
-// Hover не окрашиваем (CSS-inline без состояний) — палитра сама подсказывает
-// кликабельность: фон белый, граница светлее фона карточки.
-const pickerRow: React.CSSProperties = {
-  display: 'flex', alignItems: 'center', gap: SP.sm, width: '100%', textAlign: 'left',
-  background: C.bgWhite, border: `1px solid ${C.borderLight}`, borderRadius: R.lg,
-  padding: '10px 12px', cursor: 'pointer', fontFamily: FONT.sans,
-};
-const pickerLabel: React.CSSProperties = {
-  fontSize: FS.base, fontWeight: 600, color: C.textHeading,
-  overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0, flex: 1,
-};

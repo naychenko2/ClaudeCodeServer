@@ -30,16 +30,19 @@ public record UsageSnapshot(
 
 // Прогноз одного окна квоты (считает WindowPace.Compute — единственное место расчёта):
 // темп СРЕДНИЙ с начала окна. Все проценты — шкала 0..100, фронт не умножает. CrossingAt
-// заполнен только когда пересечение 100 % строго раньше сброса; PacePct — средний расход
-// за сутки в процентных пунктах. Тип живёт здесь (Core), потому что его читают и
-// SubscriptionUsage (ответ /api/usage), и PlanStatus (ответ /api/usage/plans).
+// заполнен только когда пересечение 100 % строго в будущем и строго раньше сброса;
+// PacePct — средний расход за сутки в процентных пунктах. Тип живёт здесь (Core), потому
+// что его читают и SubscriptionUsage (ответ /api/usage), и PlanStatus (ответ /api/usage/plans).
 public sealed record WindowPaceInfo(
     double UsedPct,
     double ElapsedPct,
     double ProjectedPct,
     double PacePct,
     DateTime? CrossingAt,
-    int MinutesToReset);
+    int MinutesToReset,
+    // Уровень тревоги окна — "ok" | "warn" | "risk" | "over" (WindowPace.LevelOf —
+    // единственное место расчёта порогов). Фронт только печатает, пороги не сравнивает.
+    string Level = "ok");
 
 // Информация о тарифе подписки (из ~/.claude/.credentials.json)
 public record PlanInfo(string? SubscriptionType, string? RateLimitTier, string Label);

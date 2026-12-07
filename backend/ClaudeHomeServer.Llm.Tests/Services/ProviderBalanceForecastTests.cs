@@ -72,8 +72,12 @@ public class ProviderBalanceForecastTests : IDisposable
         b1!.Windows![0].SpanMinutes.Should().Be(5 * 60.0);
         b1.Windows[0].Forecast.Should().NotBeNull();
         b1.Windows[0].Forecast!.MinutesToReset.Should().Be(120); // сброс через 2 ч
+        // Уровень тревоги (WindowPace.LevelOf) едет в прогнозе полем level: 60 % за 60 %
+        // окна → проекция 100 % ≥ 80 (WarnPct) — warn; час спустя проекция 75 % — ok.
+        b1.Windows[0].Forecast!.Level.Should().Be("warn");
         b2!.Windows![0].Forecast.Should().NotBeNull();
         b2.Windows[0].Forecast!.MinutesToReset.Should().Be(60);  // час спустя — остался час
+        b2.Windows[0].Forecast!.Level.Should().Be("ok");
         b1.Windows[0].Forecast!.MinutesToReset.Should().NotBe(b2.Windows[0].Forecast!.MinutesToReset);
     }
 

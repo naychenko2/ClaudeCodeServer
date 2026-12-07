@@ -7,8 +7,8 @@ import { ProjectListPage } from './pages/ProjectListPage'
 import { ChatsPage } from './pages/ChatsPage'
 import { MorePage } from './pages/MorePage'
 import { MobileTabBar } from './components/MobileTabBar'
-import { shouldHideTabbar, syncTabStack } from './lib/tabStack'
-import { TAB_ROOT_HASH, tabKeyOf, stackDestForTab } from './lib/tabStackNav'
+import { shouldHideTabbar } from './lib/tabStack'
+import { stackDestForTab, syncTabStackFromHash } from './lib/tabStackNav'
 import { WorkspacePage } from './pages/WorkspacePage'
 import type { ChildSubjectWithViewers } from './features/childMode/api'
 import type { HubTabValue } from './components/HubTabs'
@@ -43,7 +43,7 @@ import { resetTerminalConnection } from './lib/terminalSignalr'
 import { resetAgentHubs } from './lib/agentHub'
 import { dropProjectFromCache, onProjectIconBackfilled } from './features/projects/useAllProjects'
 import { loadWorkspaceState } from './lib/workspaceState'
-import { navPush, navReplace, parseHash, getNav, NAV_CHANGE_EVENT, snapshotFromHash, type NavSnapshot } from './lib/nav'
+import { navPush, navReplace, parseHash, getNav, NAV_CHANGE_EVENT, type NavSnapshot } from './lib/nav'
 import { pendingChatOnPop, encodePendingChat } from './lib/pendingProjectChat'
 import { requestOpenModelsSpend } from './lib/modelProvidersNav'
 import { api } from './lib/api'
@@ -1207,23 +1207,25 @@ export default function App() {
   useEffect(() => { switchHubTabRef.current = switchHubTab })
   useEffect(() => { goToProjectsRef.current = goToProjects })
 
-  // Ф3д: зеркало стека таба по nav-событиям. navPush/navReplace диспатчат
-  // NAV_CHANGE_EVENT; слушатель поддерживает стек текущего таба равным пути
-  // экранов: push глубины, reset на корне таба, pop при «навигации вверх»
-  // (правила — syncTabStack). Единая точка для всех страниц: страницы продолжают
-  // писать nav-снимки как раньше, стек ведёт только App. Проекты — без стека:
-  // их память (wallReturn/OPEN_PROJECT_KEY) не пересекается со стеком.
+  // Ф3д: зеркало стека таба по адресу. navPush/navReplace диспатчат NAV_CHANGE_EVENT,
+  // браузерные «назад/вперёд» — popstate/hashchange; во всех случаях таб определяет
+  // сам hash (syncTabStackFromHash), а не текущий раздел: событие приходит раньше
+  // перерисовки смены таба. Стек текущего таба поддерживается равным пути экранов:
+  // push глубины, reset на корне таба, pop при «навигации вверх» (правила — syncTabStack).
+  // Единая точка для всех страниц: страницы продолжают писать nav-снимки как раньше,
+  // стек ведёт только App. Проекты — без стека: их память (wallReturn/OPEN_PROJECT_KEY)
+  // не пересекается со стеком.
   useEffect(() => {
-    const sync = () => {
-      const key = tabKeyOf(effectiveHubTab)
-      if (!key || key === 'projects') return
-      const hash = window.location.hash
-      if (!snapshotFromHash(hash)) return
-      syncTabStack(key, hash, TAB_ROOT_HASH[key])
-    }
+    const sync = () => syncTabStackFromHash(window.location.hash)
     window.addEventListener(NAV_CHANGE_EVENT, sync)
-    return () => window.removeEventListener(NAV_CHANGE_EVENT, sync)
-  }, [effectiveHubTab])
+    window.addEventListener('popstate', sync)
+    window.addEventListener('hashchange', sync)
+    return () => {
+      window.removeEventListener(NAV_CHANGE_EVENT, sync)
+      window.removeEventListener('popstate', sync)
+      window.removeEventListener('hashchange', sync)
+    }
+  }, [])
 
   // Чип «← к фиче» в разделе «Чаты» (воркспейса нет, cc-open-feature никто не принял):
   // открываем проект фичи сразу со страницей фичи — снимок с feature читает WorkspacePage

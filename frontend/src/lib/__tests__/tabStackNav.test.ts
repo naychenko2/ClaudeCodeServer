@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { TAB_STACK_STORAGE_KEY, readTabStack, writeTabStack } from '../tabStack';
-import { tabKeyOf, hubTabOfSnapshot, stackDestForTab } from '../tabStackNav';
+import { tabKeyOf, hubTabOfSnapshot, stackDestForTab, syncTabStackFromHash } from '../tabStackNav';
 
 // Мок sessionStorage: прогон в node (vitest.config — environment node)
 function makeStorage(): Storage {
@@ -73,5 +73,41 @@ describe('stackDestForTab — навигация по стеку', () => {
   it('projects и specialties — стек не участвует', () => {
     expect(stackDestForTab('projects', 'chats', true)).toBeNull();
     expect(stackDestForTab('specialties', 'more', true)).toBeNull();
+  });
+});
+
+// Ф3д: зеркало по адресу — таб определяется hash, а не текущим разделом. Так адрес
+// нового раздела не попадает в стек покинутого, а браузерный «назад» снимает верх.
+describe('syncTabStackFromHash — зеркало стека по адресу', () => {
+  it('открытие чата пишет глубину в стек своего таба', () => {
+    writeTabStack('chats', ['#/chats']);
+    syncTabStackFromHash('#/chats/a');
+    expect(readTabStack('chats')).toEqual(['#/chats', '#/chats/a']);
+  });
+
+  it('уход на чужой таб не пишет адрес в покинутый стек (гонка смены таба)', () => {
+    writeTabStack('chats', ['#/chats', '#/chats/a']);
+    // Событие navReplace пришло ДО перерисовки: текущий раздел ещё «Чаты», адрес — проекты
+    syncTabStackFromHash('#/projects');
+    expect(readTabStack('chats')).toEqual(['#/chats', '#/chats/a']);
+  });
+
+  it('раздел вне стека (Специальности, Уведомления) стек не трогает', () => {
+    writeTabStack('more', ['#/more', '#/notes']);
+    syncTabStackFromHash('#/specialties');
+    syncTabStackFromHash('#/notifications');
+    expect(readTabStack('more')).toEqual(['#/more', '#/notes']);
+  });
+
+  it('браузерный «назад» на уровень выше снимает вершину стека', () => {
+    writeTabStack('more', ['#/more', '#/notes', '#/notes/x']);
+    syncTabStackFromHash('#/notes');
+    expect(readTabStack('more')).toEqual(['#/more', '#/notes']);
+  });
+
+  it('возврат на корень таба — reset к основанию', () => {
+    writeTabStack('more', ['#/more', '#/notes', '#/notes/x']);
+    syncTabStackFromHash('#/more');
+    expect(readTabStack('more')).toEqual(['#/more']);
   });
 });

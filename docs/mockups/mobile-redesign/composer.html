@@ -835,6 +835,19 @@ body { font-family: var(--font-sans); font-size: var(--fs-base); color: var(--c-
 .pills { padding: var(--sp-xxs) var(--sp-sm) 0; }
 .modebtn { padding: 0 var(--sp-sm); font-size: var(--fs-base); color: var(--c-text-primary); border-radius: var(--r-max); background: var(--c-bg-inset); }
 .modebtn.danger { background: var(--c-danger-bg); color: var(--c-danger-text); font-weight: 600; }
+/* Нижний ряд на 360: «+», команда, режим, разговор, микрофон, отправка. Уступает только подпись режима —
+   многоточием, а рядом с «Запустить · цена» режим сворачивается до значка */
+.cbar .modebtn { flex: 0 1 auto; min-width: var(--hit); }
+.cbar .modebtn.compact [data-mode-label] { display: none; }
+.teambtn[aria-pressed="true"] { background: var(--c-accent-light); color: var(--c-accent); }
+.mpill { display: inline-flex; align-items: center; flex: none; }
+.mpill .mx { color: var(--c-text-muted); }
+.pcount { font-size: var(--fs-xxs); font-weight: 700; letter-spacing: .04em; opacity: .8; }
+.mrow .sub { white-space: normal; }
+.tpwrap { display: flex; flex-wrap: wrap; gap: 0 var(--sp-xxs); }
+.tpwrap .chip .av { width: 20px; height: 20px; }
+.sh-sub { font-size: var(--fs-md); font-weight: 600; color: var(--c-text-heading); }
+.gnote.warn { color: var(--c-warning-text); }
 .t.run { padding: 0 var(--sp-md); border-radius: var(--r-max); }
 .bwrap .dotb { position: absolute; top: var(--sp-xs); right: var(--sp-xs); width: 8px; height: 8px; border-radius: var(--r-max); background: var(--c-accent); pointer-events: none; }
 .notice { display: flex; gap: var(--sp-sm); align-items: center; margin: 0 var(--sp-sm) var(--sp-xs); padding: var(--sp-xxs) var(--sp-xxs) var(--sp-xxs) var(--sp-md); border-radius: var(--r-xl); font-size: var(--fs-sm); line-height: 1.4; flex: none; min-width: 0; }
@@ -1028,10 +1041,26 @@ const MBYK = Object.fromEntries(MODES.map(m => [m[0], m]));
 // Исполнитель медиа для основного объекта (раздел «Медиа» шторки «Чем»): поставщик · модель · цена
 const MEDIA = [['auto', 'Автоматически', 'сейчас — fal · Nano Banana', '≈ 3 ₽'], ['fal', 'fal · Nano Banana', 'правка по тексту, 1–4 варианта', '≈ 3 ₽'],
   ['hf', 'Higgsfield · Soul', 'фотореализм, лица', '≈ 5 ₽'], ['local', 'Локальная · Qwen-Image', 'своя видеокарта · в очереди 2', 'бесплатно']];
-// Механики команды (teamMechanics.ts) группами
-const MECHS = [['Обсудить', [['discuss', 'Дискуссия', 1], ['panel', 'Панель экспертов', 2]]], ['Спланировать', [['consensus', 'Консенсус-план', 2], ['interview', 'Интервью', 1]]],
-  ['Сделать', [['autopilot', 'Автопилот', 3], ['implementMode', 'Командная реализация', 3]]], ['Проверить', [['qa', 'QA-цикл', 2], ['review', 'Ревью-консилиум', 2], ['redteam', 'Красная команда', 2]]]];
-const MECHNAME = Object.fromEntries(MECHS.flatMap(g => g[1].map(m => [m[0], m[1]])));
+// Механики команды (teamMechanics.ts) группами: id, имя, короткое имя (shortName — для пилюли),
+// значок, описание, цена 1–3, подсказка поля (placeholder механики)
+const MECHS = [['Обсудить', [['discuss', 'Дискуссия', 'Дискуссия', 'chat', 'Быстро спросить мнения персон', 1, 'Вопрос для дискуссии…'],
+    ['panel', 'Панель экспертов', 'Панель', 'users', 'Дебаты: идеи → критика → синтез', 2, 'Тема для панели экспертов…']]],
+  ['Спланировать', [['consensus', 'Консенсус-план', 'Консенсус', 'list', 'План через спор до одобрения критика', 2, 'Задача для планирования…'],
+    ['interview', 'Интервью', 'Интервью', 'help', 'Вопросы до кристальной постановки', 1, 'Идея, которую нужно прояснить…']]],
+  ['Сделать', [['autopilot', 'Автопилот', 'Автопилот', 'zap', 'Делает задачу до конца, не переспрашивая', 3, 'Что построить?…'],
+    ['implementMode', 'Командная реализация', 'КР', 'kanban', 'Штаб фичи: план, задачи, исполнители', 3, 'Что реализовать командой?…']]],
+  ['Проверить', [['qa', 'QA-цикл', 'QA-цикл', 'check', 'Чинит до зелёной проверки', 2, 'Комментарий к прогону (необязательно)…'],
+    ['review', 'Ревью-консилиум', 'Консилиум', 'eye', 'Ревью с N линз + проверка находок', 2, 'Что ревьюим (пусто — текущий дифф)…'],
+    ['redteam', 'Красная команда', 'Ред-тим', 'shield', 'Атака решения с разных углов', 2, 'Что проверить на прочность?…']]]];
+const MBYID = Object.fromEntries(MECHS.flatMap(g => g[1].map(([id, name, short, icon, desc, cost, ph]) => [id, { id, name, short, icon, desc, cost, ph }])));
+const MECHNAME = Object.fromEntries(Object.values(MBYID).map(m => [m.id, m.name]));
+// Участники механики (TeamDrawer.maxParticipants): КР — 8, консилиум — 5, панель и ред-тим — 4, дискуссия — 2
+const MAXP = { discuss: 2, panel: 4, review: 5, redteam: 4, implementMode: 8 };
+// Без темы уходят QA, консилиум и ред-тим; без участника не уходит дискуссия (handleSend)
+const NOTOPIC = ['qa', 'review', 'redteam'];
+const TEAMP = PERSONAS.filter(p => p.grp === 'Команда проекта');
+const costOf = id => ({ discuss: `≈${K.tp.length + 1} вызова`, panel: `до ${K.rounds * 4 + 1} субагентов`, consensus: 'консенсус до 5 итераций', interview: '5–9 вопросов',
+  autopilot: 'цикл «до готово»', implementMode: 'волны идут сами, пока хватает бюджета', qa: 'до 5 циклов починки', review: '3 оси + проверка находок', redteam: '3 угла атаки + синтез' }[id]);
 const PHRASES = [['Ревью', ['Проверь свой дифф и прогони затронутые тесты', 'Ок, коммить']], ['Дизайн', ['Сними кадры 360 и 390 в обеих темах', 'Покажи мобильную версию']]];
 const SKILLS = [['code-review', 'Ревью диффа на баги'], ['frontend-design', 'Визуальное решение экрана'], ['simplify', 'Упростить изменённый код']];
 const ACTS = [['var', 'Ещё вариант', '3 ₽'], ['bg', 'Убрать фон', '2 ₽'], ['up', 'Увеличить ×2', '1 ₽']];
@@ -1052,7 +1081,7 @@ const DEFAULTS = {
   theme: 'light', width: 360, state: 'full', ov: '', ovH: 'half', tab: 'model', dlg: '', toast: '',
   draft: '', atts: [], sent: [], running: false, stopped: false, rec: false, obj: false, act: '', warn: false,
   model: 'gpt-strong', effort: 'high', persona: 'maya', tierF: 'all', q: '', pq: '', gsel: null, media: 'auto',
-  mode: 'auto', allow: ['Bash(npm run *)', 'Edit'], loop: false, tree: false, mech: '', voicePaused: false, branch: 'feat/mobile-unified-ui',
+  mode: 'auto', allow: ['Bash(npm run *)', 'Edit'], loop: false, tree: false, mech: '', tp: [], rounds: 3, tneed: false, voicePaused: false, branch: 'feat/mobile-unified-ui',
 };
 const K = structuredClone(DEFAULTS);
 const persona = () => K.persona ? PBY[K.persona] : NOBODY;
@@ -1113,7 +1142,9 @@ function ctxRow() {
 }
 function pills() {
   const ps = [];
-  if (K.mech) ps.push(`<button class="chip" aria-pressed="true" data-act="ov" data-v="team" aria-label="Механика «${MECHNAME[K.mech]}»: изменить"><span>${ic('users', 'xs')}${MECHNAME[K.mech]}</span></button>`);
+  // Пилюля механики (ModePill десктопа): тело открывает настройки, крестик 40 снимает механику
+  const tm = K.mech && MBYID[K.mech];
+  if (tm) ps.push(`<span class="mpill" data-mpill><button class="chip" aria-pressed="true" data-act="ovfull" data-v="team" aria-label="Механика «${tm.name}»${K.tp.length ? `, участников: ${K.tp.length}` : ''}: настройки"><span>${ic(tm.icon, 'xs')}${tm.short}${K.tp.length ? `<span class="pcount">${K.tp.map(v => PBY[v].who).join('')}</span>` : ''}</span></button>${btn('x', `Снять механику «${tm.name}»`, 'setmech', 'mx', `data-v="" ${locked() ? 'disabled' : ''}`)}</span>`);
   if (K.loop) ps.push(`<button class="chip" aria-pressed="true" data-act="ovfull" data-v="plus" aria-label="Цикл «до готово», итерация 1 из 5: настроить"><span>${ic('refresh', 'xs')}Цикл 1/5</span></button>`);
   if (K.tree) ps.push(`<button class="chip" aria-pressed="true" data-act="ovfull" data-v="plus" aria-label="Отдельное дерево включено: настроить"><span>${ic('branch', 'xs')}Дерево</span></button>`);
   if (K.voicePaused) ps.push(`<button class="chip" aria-pressed="true" data-act="toast" data-v="Голосовой режим: ответы озвучиваются" aria-label="Голосовой режим включён"><span>${ic('volume', 'xs')}Голос</span></button>`);
@@ -1132,17 +1163,21 @@ function composer() {
       `<button class="row r48" role="option" data-act="skill" data-v="${k}"><span class="lead-ic" style="font-family:var(--font-mono); font-weight:700">/</span><span class="grow ell" style="font-size:var(--fs-md)">${k} <span class="tm">· ${d}</span></span></button>`).join('') || `<div class="gnote" style="padding:var(--sp-md) var(--sp-lg)">Скилла «${esc(K.draft.slice(1))}» нет</div>`}</div>` : '';
   const acts = K.obj ? `<div class="acts hstack hscroll" role="group" aria-label="Действия с картинкой">${ACTS.map(([k, l]) => `<button class="chip" data-act="cact" data-v="${k}" aria-pressed="${K.act === k}"><span>${l}</span></button>`).join('')}</div>` : '';
   const atts = K.atts.length ? `<div class="atts">${K.atts.map((a, i) => `<span class="attc">${a.img ? '<span class="pic mini" aria-hidden="true"></span>' : `<span class="lead-ic">${ic('file', 'sm')}</span>`}<span class="ell">${a.n}</span>${btn('x', `Убрать вложение ${a.n}`, 'unatt', '', `data-v="${i}"`)}</span>`).join('')}</div>` : '';
-  const ph = K.act ? 'Что поменять? Можно отправить пустым' : K.mech ? `«${MECHNAME[K.mech]}»: опишите задачу или отправьте пустым` : K.mode === 'plan' ? 'Опишите задачу — сначала придёт план' : `Напишите ${persona() === NOBODY ? 'сообщение' : persona().name === 'Майя' ? 'Майе' : persona().name}…`;
-  const can = !lk && (!!K.draft.trim() || K.atts.length > 0 || ['qa', 'review', 'redteam'].includes(K.mech) || !!K.act);
+  const ph = K.act ? 'Что поменять? Можно отправить пустым' : K.mech ? MBYID[K.mech].ph : K.mode === 'plan' ? 'Опишите задачу — сначала придёт план' : `Напишите ${persona() === NOBODY ? 'сообщение' : persona().name === 'Майя' ? 'Майе' : persona().name}…`;
+  const can = !lk && (!!K.draft.trim() || K.atts.length > 0 || NOTOPIC.includes(K.mech) || !!K.act);
   const act = ACTS.find(a => a[0] === K.act);
   const send = K.running && !K.draft.trim() ? `<button class="t icon stop" data-act="stop" aria-label="Остановить ход" title="Остановить ход">${ic('stop')}</button>`
     : act ? `<button class="t primary run" data-act="send" aria-label="Запустить «${act[1]}» за ${act[2]}" ${can ? '' : 'disabled'}>Запустить · ${act[2]}</button>`
     : `<button class="t icon primary" data-act="send" aria-label="${K.running ? 'Отправить следом' : 'Отправить'}" title="${K.running ? 'Отправить следом' : 'Отправить'}" ${can ? '' : 'disabled'}>${ic('up')}</button>`;
   const md = MBYK[K.mode], dot = K.loop || K.tree;
+  // «Обсудить с командой» — постоянная кнопка 40 сразу за «+»: видна без «+», шторка в один тап.
+  // Выбрана механика — кнопка залита accentLight и несёт значок механики (пара к пилюле над полем)
+  const tm = K.mech && MBYID[K.mech];
+  const team = `<button class="t icon teambtn" data-team data-act="ovfull" data-v="team" aria-haspopup="dialog" aria-pressed="${!!tm}" aria-label="${tm ? `Обсудить с командой: выбрана «${tm.name}»` : 'Обсудить с командой'}" title="Обсудить с командой">${ic(tm ? tm.icon : 'users')}</button>`;
   return `${notice}<div class="composer" data-composer="${K.running ? 'run' : 'idle'}">${slash}${ctxRow()}${warn}${pills()}${acts}${atts}
     <textarea class="cin" rows="1" data-input="draft" placeholder="${ph}" aria-label="Сообщение" ${lk ? 'disabled' : ''}>${esc(K.draft)}</textarea>
-    <div class="hstack cbar"><span class="bwrap">${btn('plus', dot ? 'Добавить и ход · есть включённые' : 'Добавить и ход', 'ov', '', 'data-v="plus"')}${dot ? '<span class="dotb" aria-hidden="true"></span>' : ''}</span>
-      <button class="t modebtn ${K.mode === 'bypass' ? 'danger' : ''}" data-act="ov" data-v="mode" data-mode aria-label="Режим прав: ${md[1]}${K.allow.length ? `, без вопроса: ${K.allow.length}` : ''}">${ic(md[3], 'sm')}<span data-mode-label>${md[1]}</span>${ic('down', 'xs')}</button>
+    <div class="hstack cbar"><span class="bwrap">${btn('plus', dot ? 'Добавить и ход · есть включённые' : 'Добавить и ход', 'ov', '', 'data-v="plus"')}${dot ? '<span class="dotb" aria-hidden="true"></span>' : ''}</span>${team}
+      <button class="t modebtn ${K.mode === 'bypass' ? 'danger' : ''} ${act ? 'compact' : ''}" data-act="ov" data-v="mode" data-mode aria-label="Режим прав: ${md[1]}${K.allow.length ? `, без вопроса: ${K.allow.length}` : ''}">${ic(md[3], 'sm')}<span class="ell" data-mode-label>${md[1]}</span>${ic('down', 'xs')}</button>
       <span class="grow"></span>${btn('headset', 'Разговор без рук', 'toast', '', 'data-v="Разговор без рук — отдельный экран «Чата Г»"')}${btn('mic', 'Голосовой ввод', 'recstart', '', lk ? 'disabled' : '')}${send}</div></div>`;
 }
 
@@ -1266,20 +1301,49 @@ function plusBody() {
     : `<div class="list">${row48('image', 'Картинка', '', 'data-act="toast" data-v="Черновик «Новая картинка» — основной объект"')}${row48('music', 'Звук', '', 'data-act="toast" data-v="Черновик «Новый звук»"')}${row48('film', 'Видео', '', 'data-act="toast" data-v="Сцена «Сцена 1»"')}</div>`);
   out += `<div class="cap" data-sec="run">Ход</div><div class="list">${swRow('loop', K.loop, 'refresh', 'Цикл «до готово»', K.loop ? 'Итерация 1 из 5 · затем проверка' : 'Повторять итерациями, пока не готово', lk)}
     ${swRow('tree', K.tree, 'branch', 'Отдельное дерево', lk ? 'Пока идёт ход, недоступно' : K.tree ? 'Включено · feat/chat-451d' : 'Чат в изолированном git worktree', lk)}
-    ${row48('users', 'Обсудить с командой', K.mech ? `<span class="tm">${MECHNAME[K.mech]}</span>` : null, 'data-act="ov" data-v="team"')}${row48('lines', 'Быстрые фразы', null, 'data-act="ov" data-v="phrases"')}</div>
-    <div class="list" style="margin-top:var(--sp-sm)">${row48('eye', 'Что показывать в ряду', '<span class="tm">«+», режим</span>', 'data-act="toast" data-v="На телефоне ряд постоянный: «+», режим, разговор, микрофон, отправка"')}</div>`;
+    ${row48('lines', 'Быстрые фразы', null, 'data-act="ov" data-v="phrases"')}</div>
+    <div class="gnote" data-team-moved style="padding-top:var(--sp-xs)">${ic('users', 'xs')}<span>«Обсудить с командой» — своя кнопка рядом с «+»</span></div>
+    <div class="list" style="margin-top:var(--sp-sm)">${row48('eye', 'Что показывать в ряду', '<span class="tm">«+», команда, режим</span>', 'data-act="toast" data-v="На телефоне ряд постоянный: «+», команда, режим, разговор, микрофон, отправка"')}</div>`;
   return out;
 }
+// Шторка «Обсудить с командой» (TeamDrawer): механики группами — значок, имя, описание, точки цены.
+// Выбор не закрывает шторку: внизу встают настройки механики, цена хода, «Снять механику» и «Готово»
 function teamBody() {
-  const st = K.state;
+  const st = K.state, lk = locked();
   if (st === 'loading') return skRows(6);
   if (st === 'error') return errBody('Механики не загрузились.');
-  let out = locked() ? lockNote('Механику выбирает автор чата — в чужом чате только смотреть') : '';
-  out += `<div class="gnote" style="padding-top:var(--sp-xs)">${ic('info', 'xs')}<span>Механика меняет смысл «Отправить». Точки — относительная цена хода</span></div>`;
-  for (const [g, ms] of MECHS) out += `<div class="cap">${g}</div><div class="list" role="radiogroup" aria-label="${g}">${ms.map(([k, l, c]) => { const on = K.mech === k;
-    return `<button class="row r48" role="radio" aria-checked="${on}" data-act="setmech" data-v="${k}" ${locked() ? 'aria-disabled="true" disabled' : ''}><span class="lead-ic">${ic('users', 'sm')}</span><span class="grow ell" style="font-size:var(--fs-md); ${on ? 'font-weight:600' : ''}">${l}</span><span class="tm" aria-label="цена ${c} из 3">${'●'.repeat(c)}${'○'.repeat(3 - c)}</span>${radioMark(on)}</button>`; }).join('')}</div>`;
-  if (K.mech) out += `<div style="padding:var(--sp-md) var(--sp-lg) 0"><button class="t lg soft block" data-act="setmech" data-v="">${ic('x', 'sm')}Снять механику</button></div>`;
+  let out = lk ? lockNote('Механику выбирает автор чата — в чужом чате только смотреть') : '';
+  if (limited()) out += `<div class="notice danger inset" data-limit>${ic('alert', 'sm')}<span class="grow">Лимит 5 ч исчерпан: механика пойдёт перерасходом, а ●●● жгут больше всех</span></div>`;
+  out += `<div class="gnote" style="padding-top:var(--sp-xs)">${ic('info', 'xs')}<span>Тему пишите в поле сообщения. Точки — относительная цена хода</span></div>`;
+  for (const [g, ms] of MECHS) out += `<div class="cap">${g}</div><div class="list" role="radiogroup" aria-label="${g}">${ms.map(([k]) => { const m = MBYID[k], on = K.mech === k;
+    return `<button class="row r56 mrow" role="radio" aria-checked="${on}" data-act="setmech" data-v="${k}" ${lk ? 'aria-disabled="true" disabled' : ''} style="${on ? 'background:var(--c-bg-selected)' : ''}"><span class="lead-ic" style="${on ? 'color:var(--c-accent)' : ''}">${ic(m.icon, 'sm')}</span>
+      <span class="vstack grow" style="gap:var(--sp-xxs); min-width:0"><span class="ell" style="font-size:var(--fs-md); ${on ? 'font-weight:600' : ''}">${m.name}</span><span class="sub">${m.desc}</span></span>
+      <span class="tm" aria-label="цена ${m.cost} из 3">${'●'.repeat(m.cost)}${'○'.repeat(3 - m.cost)}</span>${radioMark(on)}</button>`; }).join('')}</div>`;
   return out;
+}
+function teamFoot() {
+  const st = K.state, lk = locked();
+  if (!K.mech || st === 'loading' || st === 'error') return '';
+  const m = MBYID[K.mech], max = MAXP[K.mech];
+  let set = '';
+  if (K.mech === 'panel') set += segs('rounds', [['1', '1 раунд'], ['2', '2 раунда'], ['3', '3 раунда']], String(K.rounds), 'Раунды панели');
+  if (K.mech === 'interview') set += segs('noop', [['quick', 'Быстро'], ['standard', 'Обычно'], ['deep', 'Глубоко']], 'standard', 'Глубина интервью');
+  if (K.mech === 'qa') set += segs('noop', [['tests', 'Тесты'], ['build', 'Сборка'], ['lint', 'Линт']], 'tests', 'Что чинить');
+  if (K.mech === 'autopilot') set += `<div class="gnote" style="padding:0">${ic('refresh', 'xs')}<span>Перед отправкой включит цикл «до готово»</span></div>`;
+  if (K.mech === 'consensus') set += `<div class="gnote" style="padding:0">${ic('info', 'xs')}<span>Интервью перед планом и тщательный режим — выключены</span></div>`;
+  if (max) {
+    const full = K.tp.length >= max;
+    set += st === 'empty'
+      ? `<div class="gnote" data-empty style="padding:0">${ic('users', 'xs')}<span>Персон в проекте пока нет — позвать некого</span></div>`
+      : `<div class="tpwrap" role="group" aria-label="Участники, до ${max}">${TEAMP.map(p => { const on = K.tp.includes(p.v), dis = lk || (!on && full);
+        return `<button class="chip" data-act="tp" data-v="${p.v}" aria-pressed="${on}" ${dis ? 'disabled' : ''} aria-label="${p.name}, ${p.role}${!on && full ? ': не больше ' + max : ''}"><span>${av(p, 20)}${p.name}</span></button>`; }).join('')}</div>`;
+    if (st !== 'empty' && full) set += `<div class="gnote" data-tplimit style="padding:0">${ic('info', 'xs')}<span>Не больше ${max} участников — снимите одного, чтобы позвать другого</span></div>`;
+    if (st !== 'empty' && !K.tp.length && K.mech === 'discuss') set += `<div class="gnote ${K.tneed ? 'warn' : ''}" data-tpneed style="padding:0">${ic('alert', 'xs')}<span>Позовите хотя бы одного — без участника дискуссия не отправится</span></div>`;
+  }
+  return `<div class="sheetfoot vstack" data-team-set style="gap:var(--sp-sm)">
+    <div class="hstack" style="gap:var(--sp-sm)"><span class="lead-ic" style="color:var(--c-accent)">${ic(m.icon, 'sm')}</span><span class="grow ell sh-sub">${m.name}</span><span class="tm" data-cost>${costOf(m.id)}</span></div>
+    ${set}
+    <div class="hstack" style="gap:var(--sp-sm)"><button class="t lg soft" data-act="setmech" data-v="" ${lk ? 'disabled' : ''}>${ic('x', 'sm')}Снять механику</button><button class="t lg primary" data-act="ov-close" style="flex:1 1 auto">Готово</button></div></div>`;
 }
 function phrasesBody() {
   const st = K.state;
@@ -1307,7 +1371,7 @@ const OV = {
   exec: { title: 'Чем отвечает', h: 'full', top: execTop, body: () => K.tab === 'persona' ? personaBody() : K.tab === 'media' && K.obj ? mediaBody() : modelBody(), foot: () => K.tab === 'persona' ? personaFoot() : '' },
   mode: { title: 'Режим прав', h: 'full', body: modeBody },
   plus: { title: 'Добавить и ход', h: 'half', body: plusBody },
-  team: { title: 'Обсудить с командой', h: 'full', body: teamBody },
+  team: { title: 'Обсудить с командой', h: 'full', body: teamBody, foot: teamFoot },
   phrases: { title: 'Быстрые фразы', h: 'half', body: phrasesBody, act: () => btn('edit', 'Править набор фраз', 'toast', '', 'data-v="Правка набора — экран «Быстрые фразы»"') },
   limitinfo: { title: 'Лимит подписки', h: 'half', body: limitBody },
   where: { title: 'Где работаем', h: 'half', body: whereBody },
@@ -1320,7 +1384,7 @@ const SPECK = ['Было на десктопе', 'Где живёт на тел�
 const E = {
   idle: { group: 'Композер', title: 'Пустой', preset: {},
     spec: ['Карточка ввода с губой: слева режим прав и сворачиваемые кнопки, справа «модель · усилие» и собеседник, «⋯» — свёрнутое (Composer.tsx:3014–3094).',
-      'Одна карточка над лентой: строка контекста «Где · С чем · Чем», поле, нижний ряд: «+», режим прав, разговор без рук, микрофон, отправка.',
+      'Одна карточка над лентой: строка контекста «Где · С чем · Чем», поле, нижний ряд: «+», «Обсудить с командой», режим прав, разговор без рук, микрофон, отправка.',
       'Всегда на экране чата; поле — тапом, клавиатура поднимает карточку целиком.',
       'Пустое поле — «Отправить» неактивна; подсказка поля называет собеседника («Напишите Майе…»).',
       'Composer (переиспользуем), ContextRowView — чипы строки контекста; новое — чип «Чем» с аватаром собеседника и значком тира.',
@@ -1363,7 +1427,7 @@ const E = {
   pills: { group: 'Композер', title: 'Включены механики', preset: { loop: true, tree: true, mech: 'review', voicePaused: true },
     spec: ['Пилюли механики, КР и цикла в губе; голосовой режим на паузе — строкой над полем (Composer.tsx:1923, 1994, 2019, 2901).',
       'Ряд пилюль над полем: механика, цикл, дерево, голос. На «+» — точка, если что-то включено.',
-      'Тап по пилюле — шторка, где её выключают («Ход» или «Обсудить с командой»).',
+      'Тап по пилюле — шторка, где её выключают («Ход» или «Обсудить с командой»); у пилюли механики свой крестик 40.',
       'С «Ревью-консилиумом» отправка активна и с пустым полем.',
       'TeamImplementBadge, ModePill (переиспользуем); новое — ряд pills.',
       'Пусто: ряда нет. Недоступно: пилюли видны, «+» открывается только на чтение. Лимит: как обычно.'] },
@@ -1414,25 +1478,53 @@ const E = {
       '«Включить» — режим включён, шторка закрыта; «Отмена» или Esc — режим прежний.', 'DangerModeConfirm → Dialog Г1 (переиспользуем).', 'Состояния не зависят от данных: диалог одинаков всегда; в «Недоступно» до него не дойти.'] },
   plus: { group: '«+» и ход', title: 'Шторка «+»', ov: 'plus',
     spec: ['«+» — меню прикрепления и ярлыков создания (Composer.tsx:1853–1872, composerShortcuts.ts); на телефоне уже Modal «Добавить».',
-      'Шторка в половину: «В сообщение» (файл, фото, скилл, упомянуть), «Создать» (картинка, звук, видео), «Ход».',
+      'Шторка в половину: «В сообщение» (файл, фото, скилл, упомянуть), «Создать» (картинка, звук, видео), «Ход». Механик команды здесь нет — у них своя кнопка в ряду.',
       'Тап по «+» в нижнем ряду.',
       'Файл и фото ложатся чипами; «Скилл» ставит «/» в поле; «Создать» заводит основной объект.',
       'plusItems → ListRow в Sheet (переиспользуем); новое — раздел «Ход» в той же шторке.',
       'Пусто: без «Создать», пояснение строкой. Недоступно: тумблеры «Хода» выключены с причиной. Лимит: не влияет.'] },
   more: { group: '«+» и ход', title: 'Раздел «Ход» — бывшее «⋯»', ov: 'plus', ovH: 'full',
     spec: ['«⋯ Ещё» в губе: свёрнутые справа налево кнопки — скилл, цикл «до готово», отдельное дерево, обсудить с командой, глазик видимости; правый клик — все действия (Composer.tsx:2611–2618, 3040–3062).',
-      'Нижняя половина шторки «+», раздел «Ход»: тумблеры цикла и дерева, «Обсудить с командой ›», «Быстрые фразы ›», «Что показывать в ряду».',
-      '«+» и прокрутка вниз, или тап по пилюле механики над полем.',
+      'Нижняя половина шторки «+», раздел «Ход»: тумблеры цикла и дерева, «Быстрые фразы ›», строка-указатель «Обсудить с командой — своя кнопка рядом с «+»», «Что показывать в ряду».',
+      '«+» и прокрутка вниз, или тап по пилюле цикла или дерева над полем.',
       'Тумблер цикла и дерева кладёт пилюлю над полем и точку на «+».',
       'ToolbarOverflowMenu → строки Sheet (переиспользуем пункты collapsible); новое — нет.',
       'Пусто: как обычно. Недоступно: «Пока идёт ход, недоступно» у дерева, тумблеры выключены. Лимит: не влияет.'] },
-  team: { group: '«+» и ход', title: 'Шторка «Обсудить с командой»', ov: 'team',
-    spec: ['Кнопка «Обсудить с командой» → раскрывашка TeamDrawer над полем: механики группами с ценой (Composer.tsx:1892, 2805, teamMechanics.ts).',
-      'Шторка на весь экран: группы «Обсудить · Спланировать · Сделать · Проверить», точки цены, «Снять механику».',
-      '«+» → «Обсудить с командой», или тап по пилюле механики.',
-      'Выбор кладёт пилюлю над полем и меняет подсказку поля; у QA, ревью и красной команды можно отправить пустым.',
-      'TeamDrawer → Sheet, teamMechanics (переиспользуем).',
-      'Пусто: как обычно. Недоступно: в чужом чате только смотреть. Лимит: механики дорогие — точки цены и есть предупреждение.'] },
+  teamon: { group: 'Обсудить с командой', title: 'Механика выбрана', preset: { mech: 'discuss', tp: ['gleb', 'egor'] },
+    spec: ['Кнопка «Обсудить с командой» уходит из губы, вместо неё — пилюля механики: значок открывает раскрывашку, ✕ снимает (Composer.tsx:1892, 1923–1967).',
+      'Кнопка «Команда» 40 остаётся на месте за «+», залита accentLight и несёт значок механики; над полем — пилюля «Дискуссия ГЕ» с крестиком 40.',
+      'Тап по кнопке или по пилюле — шторка «Обсудить с командой» сразу во всю высоту, с настройками выбранной механики внизу.',
+      'Подсказка поля — из механики («Вопрос для дискуссии…»); после отправки механика снимается сама: пилюля и заливка гаснут.',
+      'ModePill, discussButton (переиспользуем); новое — постоянное место кнопки в ряду вместо подмены пилюлей.',
+      'Пусто: как обычно. Недоступно: пилюля видна, крестик выключен, поле на чтение. Лимит: плашка над карточкой, механику можно отправить — пойдёт перерасходом.'] },
+  teamrun: { group: 'Обсудить с командой', title: 'Механика во время хода', preset: { mech: 'review', running: true, sent: ['Собери шапку на 390'] },
+    spec: ['Механику можно выбрать и во время хода: ход механики уйдёт следом, как обычная реплика (Composer.tsx:1306–1330, 2548).',
+      'Кнопка «Команда» и пилюля «Консилиум» на месте; справа — «Стоп», пока поле пустое.',
+      'Само: ход идёт; кнопка «Команда» — шторка в один тап, как в покое.',
+      'Пустое поле — «Стоп» (у ревью пустой ход следом не уходит, сначала стоп или текст); с текстом — «Отправить следом».',
+      'stopButton/sendButton, ModePill (переиспользуем); новое — нет.',
+      'Пусто: «Стоп». Недоступно: механику не сменить, «Стоп» работает. Лимит: как обычно.'] },
+  team: { group: 'Обсудить с командой', title: 'Шторка «Обсудить с командой»', ov: 'team',
+    spec: ['Кнопка «Обсудить с командой» → раскрывашка TeamDrawer над полем: механики группами-колонками, ¢ цены, настройки и оценка хода снизу, «Сбросить режим» (Composer.tsx:1892, 2805; TeamDrawer.tsx:410–577; teamMechanics.ts:98).',
+      'Шторка во всю высоту: группы «Обсудить · Спланировать · Сделать · Проверить» строками 56 — значок, имя, описание, точки цены.',
+      'Кнопка «Команда» в нижнем ряду, сразу за «+», — один тап; без механики кнопка серая.',
+      'Выбор механики шторку не закрывает: внизу встают настройки, цена хода, «Снять механику» и «Готово».',
+      'TeamDrawer → Sheet Г1, TEAM_MECHANICS и costEstimate (переиспользуем); новое — строки вместо карточек-колонок.',
+      'Пусто: участников позвать некого — строка-пояснение. Недоступно: «Механику выбирает автор чата», строки выключены. Лимит: плашка «пойдёт перерасходом».'] },
+  teamset: { group: 'Обсудить с командой', title: 'Шторка: настройки и участники', ov: 'team', preset: { mech: 'discuss', tp: ['gleb', 'egor'] },
+    spec: ['Зона настроек под карточками: участники-чипы с потолком (дискуссия 2, панель и ред-тим 4, консилиум 5, КР 8), раунды, глубина, цель QA, оценка «≈3 вызова» справа (TeamDrawer.tsx:149–404).',
+      'Подвал шторки: значок и имя механики, цена хода, участники чипами 40 с аватаром, ниже «Снять механику» и «Готово».',
+      'Выбор механики в шторке или тап по пилюле механики над полем.',
+      'Чип зовёт или снимает участника, цена пересчитывается; на потолке остальные чипы выключены и строка «Не больше 2 участников».',
+      'TeamDrawer.personaChips, costEstimate (переиспользуем); новое — подвал Sheet.',
+      'Пусто: «Персон в проекте пока нет». Недоступно: чипы и «Снять механику» выключены. Лимит: плашка над списком.'] },
+  teamneed: { group: 'Обсудить с командой', title: 'Дискуссия без участника', ov: 'team', preset: { mech: 'discuss', tneed: true, draft: 'Куда положить кнопку команды на 360?' },
+    spec: ['«Отправить» с дискуссией без участника не уходит: раскрывашка открывается снова (Composer.tsx:1312).',
+      'Та же шторка во всю высоту, в подвале — строка «Позовите хотя бы одного» цветом предупреждения.',
+      'Само: «Отправить» с дискуссией и пустым списком участников.',
+      'Первый же позванный участник убирает предупреждение; «Готово» — и отправка проходит.',
+      'TeamDrawer (переиспользуем); новое — строка-предупреждение.',
+      'Пусто: позвать некого — строка-пояснение вместо чипов. Недоступно: до отправки не дойти. Лимит: как обычно.'] },
   phrases: { group: '«+» и ход', title: 'Шторка «Быстрые фразы»', ov: 'phrases',
     spec: ['Кнопка быстрых фраз справа в губе: фраза уходит одним нажатием мимо поля, правка набора — модалкой (Composer.tsx:2392, QuickPhrases.tsx).',
       'Шторка в половину из «+» → «Ход»: разделы фраз кнопками во всю ширину, карандаш — правка набора.',
@@ -1447,7 +1539,7 @@ const E = {
     spec: ['Чип «Где» строки контекста и кнопка отдельного дерева в губе (ContextRowView.tsx, Composer.tsx:2052).', 'Шторка в половину: проект, ветка, тумблер отдельного дерева.', 'Тап по чипу «Где» в строке контекста.',
       'Ветка пишется в чип; дерево — тот же тумблер, что в «Ходе».', 'ContextRowView «Где» (переиспользуем).', 'Пусто: как обычно. Недоступно: ветку не сменить. Лимит: не влияет.'] },
 };
-const ORDER = ['Композер', 'Чем отвечает', 'Режим прав', '«+» и ход', 'Лимиты'];
+const ORDER = ['Композер', 'Обсудить с командой', 'Чем отвечает', 'Режим прав', '«+» и ход', 'Лимиты'];
 
 // ===== Сборка =====
 function toast() {
@@ -1519,7 +1611,12 @@ document.addEventListener('click', e => {
     case 'toast': K.toast = v || 'Откроется на своём экране'; break;
     case 'toast-close': K.toast = ''; break;
     case 'starter': K.draft = v; break;
-    case 'send': K.sent.push(esc(K.draft.trim() || (K.act ? ACTS.find(x => x[0] === K.act)[1] : K.mech ? MECHNAME[K.mech] : 'Вложение'))); K.draft = ''; K.atts = []; K.act = ''; K.running = true; K.stopped = false; break;
+    // Дискуссия без участника не уходит — как handleSend: открывается шторка с подсказкой.
+    // Механика одноразовая: после отправки она снимается, пилюля и заливка кнопки гаснут
+    case 'send': if (K.mech === 'discuss' && !K.tp.length) { K.ov = 'team'; K.ovH = 'full'; K.tneed = true; break; }
+      K.sent.push(esc((K.mech ? `${MECHNAME[K.mech]}: ` : '') + (K.draft.trim() || (K.act ? ACTS.find(x => x[0] === K.act)[1] : K.mech ? 'по текущему диффу' : 'Вложение'))));
+      if (K.mech) { K.toast = `Ушло «${MECHNAME[K.mech]}» — механика снята`; K.mech = ''; K.tp = []; }
+      K.draft = ''; K.atts = []; K.act = ''; K.running = true; K.stopped = false; break;
     case 'stop': K.running = false; K.stopped = true; break;
     case 'attach': K.atts.push(v === 'img' ? { n: 'фото-экрана.jpg', img: true } : { n: 'замечания.md' }); K.ov = ''; break;
     case 'unatt': K.atts.splice(Number(v), 1); break;
@@ -1544,7 +1641,13 @@ document.addEventListener('click', e => {
     case 'unallow': K.allow.splice(Number(v), 1); break;
     case 'loop': K.loop = !K.loop; break;
     case 'tree': K.tree = !K.tree; K.toast = K.tree ? 'Чат переедет в отдельное дерево со следующего хода' : 'Отдельное дерево выключено'; break;
-    case 'setmech': K.mech = v; K.ov = ''; break;
+    // Выбор механики держит шторку открытой (внизу — её настройки); снятие закрывает её и чистит участников
+    case 'setmech': K.mech = v; K.tneed = false;
+      if (!v) { K.ov = ''; K.tp = []; K.toast = 'Механика снята — «Отправить» снова обычная'; }
+      else { K.tp = K.tp.slice(0, MAXP[v] || 0); K.ov = 'team'; K.ovH = 'full'; }
+      break;
+    case 'tp': K.tp = K.tp.includes(v) ? K.tp.filter(x => x !== v) : [...K.tp, v]; K.tneed = false; break;
+    case 'rounds': K.rounds = Number(v); break;
     case 'phrase': K.sent.push(esc(v)); K.ov = ''; K.running = true; K.stopped = false; break;
     case 'branch': K.branch = v; K.ov = ''; break;
     case 'tolocal': K.ov = 'exec'; K.ovH = 'full'; K.tab = 'model'; K.tierF = 'all'; K.q = 'локальн'; break;
@@ -1580,6 +1683,8 @@ function fromHash(h) {
 }
 window.compSet = h => { fromHash(h); render(); };
 window.compEntries = () => ENTRIES().map(x => ({ id: x[0], group: x[1], title: x[2], layer: !!x[3], ov: E[x[0]].ov || '', tab: E[x[0]].tab || '', dlg: E[x[0]].dlg || '' }));
+// Выбранная механика пункта — сторож кнопки «Команда» и пилюли в check.mjs
+window.compMech = () => Object.fromEntries(Object.entries(E).map(([k, e]) => [k, (e.preset || {}).mech || '']));
 window.compSpec = () => ENTRIES().map(x => ({ id: x[0], group: x[1], title: x[2], spec: E[x[0]].spec }));
 fromHash(location.hash);
 render();

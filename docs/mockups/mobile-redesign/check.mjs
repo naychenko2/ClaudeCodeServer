@@ -938,8 +938,10 @@ const compUrl = pathToFileURL(join(here, 'composer.html')).href;
 await page.goto('about:blank'); await page.goto(`${compUrl}#idle/light/360/full`); await page.waitForSelector('.phone');
 const compSet = h => page.evaluate(x => window.compSet(x), h);
 const kEntries = await page.evaluate(() => window.compEntries());
+const kMech = await page.evaluate(() => window.compMech());
+for (const e of kEntries) e.mech = kMech[e.id];
 const compMd = readFileSync(join(here, 'screens-composer.md'), 'utf8');
-for (const id of ['idle', 'typed', 'attach', 'running', 'warn', 'object', 'pills', 'slash', 'rec', 'exec', 'persona', 'media', 'mode', 'bypass', 'plus', 'more', 'team', 'phrases', 'limitinfo', 'where'])
+for (const id of ['idle', 'typed', 'attach', 'running', 'warn', 'object', 'pills', 'slash', 'rec', 'exec', 'persona', 'media', 'mode', 'bypass', 'plus', 'more', 'team', 'teamon', 'teamrun', 'teamset', 'teamneed', 'phrases', 'limitinfo', 'where'])
   if (!kEntries.some(e => e.id === id)) fails.push(`композер: нет пункта «${id}»`);
 for (const e of kEntries) {
   if (!new RegExp(`^\\| \\*\\*[^|]+\\*\\* \\(\`${e.id}\`\\)[^\\n]*(\\|[^|\\n]{20,}){5}\\|$`, 'm').test(compMd)) fails.push(`screens-composer.md: нет строки пункта «${e.id}»`);
@@ -973,6 +975,11 @@ for (const e of kEntries) for (const t of ['light', 'dark']) for (const w of [36
       ctx: comp ? [...comp.querySelectorAll('.ctxrow .chip')].map(c => c.textContent.trim().startsWith('С чем') ? 'С чем' : c.textContent.trim().split(/\s/)[0]).join(' · ') : '',
       execIn: exec ? exec.left >= cr.left - 0.5 && exec.right <= cr.right + 0.5 : false,
       execAv: !!comp?.querySelector('[data-exec] .av'),
+      // «Обсудить с командой» — своя кнопка в нижнем ряду (не в «+»), целиком в карточке, цель ≥ 40
+      team: (() => { const b = comp?.querySelector('.cbar > [data-team]'); if (!b) return 'нет'; const r = b.getBoundingClientRect();
+        if (r.width < 39.5 || r.left < cr.left - 0.5 || r.right > cr.right + 0.5) return 'не помещается'; return b.getAttribute('aria-pressed'); })(),
+      teamInPlus: !!sheet?.querySelector('[data-act="ov"][data-v="team"], [data-act="ovfull"][data-v="team"]'),
+      mpill: !!comp?.querySelector('[data-mpill] [aria-label^="Снять механику"]'),
       title: sheet?.querySelector('[data-sheet-title]')?.textContent || '', dlg: ph.querySelectorAll('.dialog').length,
       state: ph.querySelector('.screen').dataset.state,
       busy: !!scope.querySelector('[aria-busy]'), retry: !!scope.querySelector('[data-act="retry"]'),
@@ -989,6 +996,12 @@ for (const e of kEntries) for (const t of ['light', 'dark']) for (const w of [36
   // Главное требование шага: чип «Чем» — вход в модель, тир и собеседника — виден целиком без прокрутки
   if (!info.rec && !info.execIn) fails.push(`${tag}: чип «Чем» не помещается в карточку`);
   if (!info.rec && !info.execAv) fails.push(`${tag}: в чипе «Чем» нет аватара собеседника`);
+  // Г4.1.1: механики команды видны сразу, без входа в «+»; выбранная — заливка кнопки и пилюля с крестиком
+  const wantMech = !!e.mech;
+  if (!info.rec && !['true', 'false'].includes(info.team)) fails.push(`${tag}: кнопки «Обсудить с командой» в нижнем ряду ${info.team}`);
+  if (!info.rec && info.team !== String(wantMech)) fails.push(`${tag}: кнопка «Обсудить с командой» ${wantMech ? 'не показывает' : 'показывает'} выбранную механику`);
+  if (!info.rec && info.mpill !== wantMech) fails.push(`${tag}: ${wantMech ? 'нет пилюли механики с крестиком' : 'пилюля механики без механики'}`);
+  if (info.teamInPlus) fails.push(`${tag}: «Обсудить с командой» снова спрятан в «+»`);
   if (e.ov && info.title !== COMP_TITLE[e.ov]) fails.push(`${tag}: шторка «${info.title}», ждали «${COMP_TITLE[e.ov]}»`);
   if (e.dlg && !info.dlg) fails.push(`${tag}: диалог не открыт`);
   if (info.state !== s) fails.push(`${tag}: состояние не применилось`);
@@ -1089,10 +1102,35 @@ try {
   if (!(await kc('[data-pills] .chip', { hasText: 'Цикл' }).count()) || !(await kc('.dotb').count())) kfail2('цикл не дал пилюлю и точку на «+»');
   await kc('[data-pills] .chip', { hasText: 'Цикл' }).click();
   if ((await ktitle()) !== 'Добавить и ход' || (await kc('.sheet').getAttribute('data-detent')) !== 'full') kfail2('пилюля цикла не открыла «Ход» на всю высоту');
-  await kc('.row', { hasText: 'Обсудить с командой' }).click();
-  if ((await ktitle()) !== 'Обсудить с командой') kfail2('«Обсудить с командой» не открыл механики');
-  await kc('.sheet [data-act="setmech"][data-v="review"]').click();
-  if (!(await kc('[data-pills] .chip', { hasText: 'Ревью-консилиум' }).count()) || await kc('[aria-label="Отправить"]').isDisabled()) kfail2('ревью-консилиум не дал пилюлю или отправку пустым');
+  if (await kc('.sheet .row', { hasText: 'Обсудить с командой' }).count()) kfail2('«Обсудить с командой» остался строкой в «+»');
+  await kc('.sheet [aria-label="Закрыть"]').click();
+  // Один тап по кнопке «Команда» в нижнем ряду — шторка механик
+  await kc('.cbar [data-team]').click();
+  if ((await ktitle()) !== 'Обсудить с командой') kfail2(`кнопка «Команда» открыла «${await ktitle()}»`);
+  for (const g of ['Обсудить', 'Спланировать', 'Сделать', 'Проверить']) if (!(await kc('.sheet .cap', { hasText: g }).count())) kfail2(`в механиках нет группы «${g}»`);
+  if ((await kc('.sheet [data-act="setmech"] .tm[aria-label^="цена"]').count()) !== (await kc('.sheet [data-act="setmech"]').count())) kfail2('не у каждой механики есть цена');
+  // Дискуссия: шторка остаётся, внизу настройки; без участника отправка возвращает в шторку
+  await kc('.sheet [data-act="setmech"][data-v="discuss"]').click();
+  if ((await ktitle()) !== 'Обсудить с командой' || !(await kc('[data-team-set]').count())) kfail2('выбор дискуссии закрыл шторку или не показал настройки');
+  await kc('[data-team-set] [data-act="ov-close"]').click();
+  if ((await kc('.cbar [data-team]').getAttribute('aria-pressed')) !== 'true') kfail2('кнопка «Команда» не показала выбранную механику');
+  await kc('[data-input="draft"]').fill('Где кнопка команды?');
+  await kc('[aria-label="Отправить"]').click();
+  if ((await ktitle()) !== 'Обсудить с командой' || !(await kc('[data-tpneed].warn').count())) kfail2('дискуссия без участника ушла без вопроса');
+  // Потолок участников: два позваны — третий выключен, строка «Не больше 2»
+  await kc('[data-act="tp"][data-v="gleb"]').click(); await kc('[data-act="tp"][data-v="egor"]').click();
+  if (!(await kc('[data-act="tp"][data-v="kira"]').isDisabled()) || !(await kc('[data-tplimit]').count())) kfail2('у дискуссии нет потолка в два участника');
+  if (!(await kc('[data-cost]').textContent()).includes('≈3')) kfail2('цена дискуссии не пересчиталась на двух участников');
+  await kc('[data-team-set] [data-act="ov-close"]').click();
+  await kc('[aria-label="Отправить"]').click();
+  if (!(await kc('.msg-u', { hasText: 'Дискуссия: Где кнопка' }).count()) || await kc('[data-mpill]').count() || (await kc('.cbar [data-team]').getAttribute('aria-pressed')) !== 'false') kfail2('ход механики не ушёл или механика не снялась после отправки');
+  await kc('[aria-label="Остановить ход"]').click();
+  // Ревью-консилиум: пилюля, отправка пустым, крестик на пилюле снимает механику
+  await kc('.cbar [data-team]').click(); await kc('.sheet [data-act="setmech"][data-v="review"]').click(); await kc('[data-team-set] [data-act="ov-close"]').click();
+  if (!(await kc('[data-pills] .chip', { hasText: 'Консилиум' }).count()) || await kc('[aria-label="Отправить"]').isDisabled()) kfail2('ревью-консилиум не дал пилюлю или отправку пустым');
+  await kc('[aria-label="Снять механику «Ревью-консилиум»"]').click();
+  if (await kc('[data-mpill]').count()) kfail2('крестик пилюли не снял механику');
+  await kc('.cbar [data-team]').click(); await kc('.sheet [data-act="setmech"][data-v="review"]').click(); await kc('[data-team-set] [data-act="ov-close"]').click();
   await kc('[data-input="draft"]').fill('черновик');
   await kc('[aria-label^="Добавить и ход"]').click(); await kc('.row', { hasText: 'Быстрые фразы' }).click();
   await kc('.sheet [data-act="phrase"]').first().click();
@@ -1127,17 +1165,17 @@ try {
   if ((await page.evaluate(() => document.documentElement.dataset.theme)) !== 'dark') kfail2('тема не переключилась');
 } catch (e) { const ls = e.message.split('\n'); kfail2(`сценарий оборвался: ${ls[0]} ${(ls.find(l => l.includes('locator(')) || '').trim()}`); }
 
-// Кадры «Композера Г»: состояния и шторки, 390, обе темы — сеткой 6 × 2
+// Кадры «Композера Г»: состояния и шторки, 390, обе темы — сеткой 7 × 2
 if (shots) for (const t of ['light', 'dark']) {
   await page.goto('about:blank'); await page.goto(compUrl); await page.waitForSelector('.phone');
   const parts = [];
-  for (const h of ['idle/full', 'attach/full', 'running/full', 'pills/full', 'idle/limit', 'object/full', 'exec/full', 'persona/full', 'media/full', 'mode/full', 'more/full', 'team/full']) {
+  for (const h of ['idle/full', 'attach/full', 'running/full', 'pills/full', 'idle/limit', 'object/full', 'teamon/full', 'exec/full', 'persona/full', 'media/full', 'mode/full', 'more/full', 'team/full', 'teamset/full']) {
     const [id, s] = h.split('/');
     await compSet(`${id}/${t}/390/${s}`); await page.waitForTimeout(150);
     parts.push(await page.locator('.phone').screenshot({ animations: 'disabled' }));
   }
-  await page.setViewportSize({ width: 6 * 402, height: 900 });
-  await page.setContent(`<body style="margin:0; display:flex; flex-wrap:wrap; gap:12px; width:${6 * 402}px">${parts.map(b => `<img src="data:image/png;base64,${b.toString('base64')}">`).join('')}</body>`);
+  await page.setViewportSize({ width: 7 * 402, height: 900 });
+  await page.setContent(`<body style="margin:0; display:flex; flex-wrap:wrap; gap:12px; width:${7 * 402}px">${parts.map(b => `<img src="data:image/png;base64,${b.toString('base64')}">`).join('')}</body>`);
   await page.locator('body').screenshot({ path: join(shots, `composer-390-${t}.png`) });
   await page.setViewportSize({ width: 1500, height: 900 });
 }

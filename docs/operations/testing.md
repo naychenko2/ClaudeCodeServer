@@ -62,7 +62,7 @@ Fast — **исключение категорий**, а не перечень �
 
 | Задача | Команда |
 |---|---|
-| Какие тестовые проекты задела правка | `scripts/tests-affected.sh` (по `git diff` и графу `ProjectReference`, включая внешних владельцев файлов; только читает git) |
+| Какие тестовые проекты задела правка | `scripts/tests-affected.sh` (по `git diff` и графу `ProjectReference`, включая внешних владельцев файлов; только читает git; `--explain` — JSON с причинами отбора, `--projects` — все затронутые `.csproj`) |
 | Один набор тестов | `dotnet test backend/ClaudeHomeServer.Tests --filter "FullyQualifiedName~Services.SessionManager"` |
 | Fast по решению | `dotnet test backend/ClaudeHomeServer.slnx --no-build --filter "Category!=Host&Category!=Slow&Category!=Integration&Category!=Node&Category!=Bench"` |
 | Монолит шардами локально | `python3 -I scripts/test-shards.py --run backend/ClaudeHomeServer.Tests --results .cc-attachments/test-shards` (`-n auto` по умолчанию, явное `-n 3` — фиксированно) |
@@ -117,6 +117,37 @@ Fast — **исключение категорий**, а не перечень �
 `scripts/tests-affected.sh` — выбор только для итераций и pre-CI. Его вывод — даже пустой —
 не вердикт: пустой означает лишь «`ProjectReference` и карта внешних владельцев ничего не
 нашли» и ничего не отменяет. Финал гоняется правилом ниже.
+
+**Машиночитаемые причины отбора (В2-D).** `--explain` печатает в stdout один JSON-объект:
+`{"base": "<sha>"|null, "fallback": null|"<причина>", "projects": [{"path": "<csproj>",
+"reasons": [{"file": "<путь>", "rule": "<код>"}]}]}`. Коды правил — фиксированный словарь
+в шапке скрипта: `own` (файл внутри проекта), `graph` (по ProjectReference), `soft`
+(мягкое ребро ReferenceOutputAssembly=false), `external-map` (точечная карта внешних
+чтений), `adr-contract` (контракты ADR-013/022/023/025), `claude-md`, `docs-add-delete`
+(A/D/R/C-правка docs/** или цели ссылки из карты), `fallback-all` (фолбэк «все тесты»).
+`base` — null при входе из stdin. `--projects` печатает ВСЕ затронутые `.csproj`
+(изменённые проекты плюс обратное замыкание графа по тем же правилам), а не только
+`*.Tests` — это вход для сборки затронутого (В2-C). Фолбэк «все тесты» виден в обоих
+режимах: поле `fallback` с причиной, у каждого проекта — причина `fallback-all`; инвариант
+«неизвестное → все тесты» (неизвестный путь, `scripts/**`, `.github/**`, общие
+toolchain-конфиги, сбой git/разбора входа) сохранён. Обычный вывод без флагов — байт-в-байт
+прежний. Кейсы обоих режимов — в `scripts/test_tests_affected.py`.
+
+**Аудит карты внешних чтений (В2-D, 2026-12-07): пробелов не найдено.** Четыре класса
+из постановки:
+
+| Класс | Что проверено | Вердикт |
+|---|---|---|
+| Миграции схем хранилищ | `ImageChatV3MigrationTests`, `UserStoreNtHashMigrationTests`, `ChildSubjectsMigrationTests`, `ChatTopicMigrationTests`, `PersonaModelMigrationTests` | Пробела нет: читают только временные каталоги (`_tempDir`, `SessionsFile` в temp), файлов репозитория не открывают |
+| Схема бэкапа (`BackupSchema`, `BackupPaths`) | `BackupRoundTripTests`, `BackupSnapshotTests`, `BackupValidationTests` | Пробела нет: временные `DataDir`/`SecretsDir`, репозиторий не читают |
+| Снапшот состава `tools/list` | `McpToolsetStabilityTests` (Guards.Tests): эталон не файл, а исходники `backend/ClaudeHomeServer.Llm/Claude/ClaudeSession.cs` и `backend/ClaudeHomeServer/Services/Sessions/TurnLaunchContextFactory.cs` (по обоим путям — до и после выноса Llm, `FindSource`/`FindSourceIn`) | Пробела нет: правка любого из них выбирает Guards.Tests правилами `own`+`graph` — строка карты не нужна |
+| Docs-only правки | какие документы репозитория читают тесты | Пробела нет: из репозитория читаются только покрытые картой цели (`docs/architecture/features.md`, ADR-013/022/023/025, `CLAUDE.md`); `DocsControllerTests` и `DocsIndexTests` работают на временных корнях |
+
+Прочие внешние чтения тоже покрыты: `.github/workflows/ci.yml` (`CiNoWarnGuardTests`) —
+фолбэком `.github/**` → все тесты; `frontend/node_modules/lucide-react`
+(`LucideGlyphWhitelistGuardTests`) — не под версионным контролем, правками не меняется;
+фикстуры `backend/ClaudeHomeServer.Tests/Fixtures/*` (`PromptBenchTests`,
+`ClaudeCliChangelogTests`) — внутри своего проекта (`own`).
 
 **Один полный зелёный штатный CI на точном кандидате заменяет локальный полный прогон.**
 Свидетельство привязывается не к ветке и не к номеру PR, а к содержимому: полные `headRefOid`

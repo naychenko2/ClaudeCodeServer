@@ -2,7 +2,8 @@
 // 3 концепции и гибрид Г × 4 поверхности × 2 темы × 360/390 × «с данными / пусто» (+ карман и полшторки Г),
 // плюс раздел «Каркас Г» (kit.html): 13 примитивов × 2 темы × 360/390 × 5 состояний и их живые переходы,
 // плюс раздел «Хаб Г» (hub.html): каждый экран и слой хаба × 2 темы × 360/390 × 4 состояния и сценарий переходов,
-// плюс раздел «Проект Г» (project.html): каждый экран, панель и слой проекта × 2 темы × 360/390 × 4 состояния и сценарий:
+// плюс раздел «Проект Г» (project.html): каждый экран, панель и слой проекта × 2 темы × 360/390 × 4 состояния и сценарий,
+// плюс раздел «Чат Г» (chat.html): каждый экран, панель и слой чата × 2 темы × 360/390 × 4 состояния и сценарий:
 // ошибки консоли, горизонтальное переполнение, цели меньше 40 px, сырые цвета
 // вне блока токенов, совпадение блока токенов с frontend/src/lib/theme.css,
 // плюс прокликивание переходов внутри телефона.
@@ -20,7 +21,7 @@ const fails = [];
 const theme = readFileSync(join(root, 'frontend/src/lib/theme.css'), 'utf8').trimEnd();
 const START = '/* ===== ТОКЕНЫ: начало (вставлено из frontend/src/lib/theme.css) ===== */\n';
 const END = '\n/* ===== ТОКЕНЫ: конец ===== */';
-for (const file of ['index.html', 'kit.html', 'hub.html', 'project.html']) {
+for (const file of ['index.html', 'kit.html', 'hub.html', 'project.html', 'chat.html']) {
   const html = readFileSync(join(here, file), 'utf8');
   const a = html.indexOf(START), b = html.indexOf(END);
   if (a < 0 || b < 0) { fails.push(`${file}: нет маркеров блока токенов`); continue; }
@@ -30,7 +31,8 @@ for (const file of ['index.html', 'kit.html', 'hub.html', 'project.html']) {
   if (raw) fails.push(`${file}: сырые цвета вне токенов: ${[...new Set(raw)].join(', ')}`);
 }
 for (const [file, href, what] of [['index.html', 'kit.html', '«Каркас Г»'], ['index.html', 'hub.html', '«Хаб Г»'], ['kit.html', 'hub.html', '«Хаб Г»'],
-  ['index.html', 'project.html', '«Проект Г»'], ['kit.html', 'project.html', '«Проект Г»'], ['hub.html', 'project.html', '«Проект Г»']])
+  ['index.html', 'project.html', '«Проект Г»'], ['kit.html', 'project.html', '«Проект Г»'], ['hub.html', 'project.html', '«Проект Г»'],
+  ['index.html', 'chat.html', '«Чат Г»'], ['kit.html', 'chat.html', '«Чат Г»'], ['hub.html', 'chat.html', '«Чат Г»'], ['project.html', 'chat.html', '«Чат Г»']])
   if (!readFileSync(join(here, file), 'utf8').includes(`href="${href}"`)) fails.push(`${file} не ссылается на ${what} (${href})`);
 
 // 2. Живая проверка витрины концепций
@@ -692,8 +694,245 @@ if (shots) for (const t of ['light', 'dark']) {
   await page.locator('body').screenshot({ path: join(shots, `project-390-${t}.png`) });
   await page.setViewportSize({ width: 1500, height: 900 });
 }
+// 8. «Чат Г» (chat.html): каждый экран, панель и слой × 2 темы × 360/390 × 4 состояния, затем сценарий переходов
+const chatUrl = pathToFileURL(join(here, 'chat.html')).href;
+await page.goto('about:blank'); await page.goto(`${chatUrl}#chat/light/360/full`); await page.waitForSelector('.phone');
+const chatSet = h => page.evaluate(x => window.chatSet(x), h);
+const cEntries = await page.evaluate(() => window.chatEntries());
+const chatMd = readFileSync(join(here, 'screens-chat.md'), 'utf8');
+// Перечень волны — группа «Чат» раздела 5 proposal.md (пункты 26–31), экран за экраном
+for (const id of ['chat', 'pocket', 'menu', 'usage', 'delchat', 'feed', 'plan', 'ask', 'msgmore', 'compose', 'running', 'plus', 'mode',
+  'ctxrow', 'where', 'exec', 'ctx', 'files', 'tasksp', 'changes', 'allp', 'fileview', 'gen', 'imgview', 'midi', 'genpanel', 'voicerec', 'voicemode', 'handsfree', 'voiceset'])
+  if (!cEntries.some(e => e.id === id)) fails.push(`чат: нет экрана «${id}» из перечня волны`);
+for (const e of cEntries) {
+  if (!new RegExp(`^\\| \\*\\*[^|]+\\*\\* \\(\`${e.id}\`\\)[^\\n]*(\\|[^|\\n]{20,}){5}\\|$`, 'm').test(chatMd)) fails.push(`screens-chat.md: нет строки для «${e.id}» в таблице экранов`);
+  if (!chatMd.includes(`| \`${e.id}\` |`)) fails.push(`screens-chat.md: нет переходов для «${e.id}»`);
+}
+const CHAT_RAIL = 'files,tasksp,changes,ctx,allp';
+let chatStates = 0;
+for (const e of cEntries) for (const t of ['light', 'dark']) for (const w of [360, 390]) for (const s of Object.keys(HUB_STATE)) {
+  const tag = `чат ${e.id}/${t}/${w}/${s}`;
+  await chatSet(`${e.id}/${t}/${w}/${s}`);
+  for (const m of await measure()) fails.push(`${tag}: ${m}`);
+  const info = await page.evaluate(([sel, panel]) => {
+    const ph = document.querySelector('.phone');
+    const where = panel ? ph.querySelector('.sheet') : ph;
+    const comp = ph.querySelector('.composer');
+    return {
+      theme: document.documentElement.dataset.theme, w: Math.round(ph.getBoundingClientRect().width),
+      state: !!where?.querySelector(sel), tabbar: ph.querySelectorAll('.tabbar').length, composer: ph.querySelectorAll('.composer').length,
+      ctx: comp && comp.dataset.composer !== 'rec' ? [...comp.querySelectorAll('.ctxrow .chip')].filter(c => c.getBoundingClientRect().width > 0).map(c => c.textContent.trim().split(' ')[0] === 'С' ? 'С чем' : c.textContent.trim().split(' ')[0]).join(' · ') : '',
+      rec: comp?.dataset.composer === 'rec',
+      head: comp ? !!(ph.querySelector('.hdr [aria-label="Назад"]') && ph.querySelector('.hdr .av') && ph.querySelector('.hdr .ctxchip') && ph.querySelector('.hdr [aria-label="Меню чата"]') && ph.querySelector('.hdr [aria-label="Панели чата"]')) : true,
+      layer: ph.querySelectorAll('.sheet, .drawer, .dialog').length,
+      rail: panel ? [...ph.querySelectorAll('.sheet [role="tab"]')].map(x => x.dataset.v + ':' + x.getAttribute('aria-selected')) : [],
+      errInFull: ph.querySelectorAll('[data-state="full"] .eic.err, [data-state="full"] [aria-busy]').length,
+      retry: ph.querySelectorAll('[data-state="error"] [data-act="retry"]').length,
+      dd: [...document.querySelectorAll('#spec dd')].filter(d => d.textContent.trim().length > 20).length,
+      raw: /undefined|NaN|\$\{/.test(ph.textContent + ph.innerHTML.replace(/<path[^>]*>/g, '')),
+    };
+  }, [HUB_STATE[s], e.panel]);
+  if (info.theme !== t) fails.push(`${tag}: тема не применилась`);
+  if (Math.abs(info.w - w) > 1) fails.push(`${tag}: телефон шириной ${info.w}, а не ${w}`);
+  if (!info.state) fails.push(`${tag}: не видно состояния (${HUB_STATE[s]})${e.panel ? ' в шторке панели' : ''}`);
+  if (s === 'full' && info.errInFull) fails.push(`${tag}: в «с данными» видна ошибка или загрузка`);
+  if (s === 'error' && !info.retry) fails.push(`${tag}: у ошибки нет «Повторить»`);
+  if ((e.layer || e.panel) && !info.layer) fails.push(`${tag}: слой не открыт`);
+  // Таббара в чате нет ни на одном экране, слое и панели — он есть только у «Чатов», откуда пришли
+  if (info.tabbar !== (e.hub ? 1 : 0)) fails.push(`${tag}: ${e.hub ? 'у «Чатов» пропал таббар' : 'в чате виден таббар'}`);
+  // Композер живёт во всех состояниях чата и уходит с экранов чтения (файл, картинка, MIDI, разговор без рук)
+  if (info.composer !== (e.composer ? 1 : 0)) fails.push(`${tag}: ${e.composer ? 'нет композера' : 'композер на экране, отданном чтению'}`);
+  if (e.composer && !info.rec && info.ctx !== 'Где · С чем · Чем') fails.push(`${tag}: строка контекста не «Где · С чем · Чем» (${info.ctx})`);
+  if (!info.head) fails.push(`${tag}: шапка чата неполная (назад, аватар, чип, «⋯», панели)`);
+  if (e.panel && (info.rail.map(x => x.split(':')[0]).join(',') !== CHAT_RAIL || !info.rail.includes(`${e.id}:true`))) fails.push(`${tag}: рельса панелей не та (${info.rail.join(', ')})`);
+  if (info.dd !== 6) fails.push(`${tag}: неполная анатомия (${info.dd} из 6)`);
+  if (info.raw) fails.push(`${tag}: в разметке undefined / NaN / незакрытый шаблон`);
+  chatStates++;
+}
+
+// Сценарий переходов внутри телефона: 360, светлая — весь чат подряд
+const cfail = m => fails.push(`чат: ${m}`);
+const cr = (sel, o) => page.locator(`.phone ${sel}`, o);
+const cat = async (id, why) => { const c = await page.locator('.phone .screen').getAttribute('data-screen'); if (c !== id) cfail(`${why}: ждали экран «${id}», стало «${c}»`); };
+const csheetY = async () => (await cr('.sheet').count())
+  ? cr('.sheet').evaluate(e => e.getBoundingClientRect().top - e.closest('.phone').getBoundingClientRect().top) : -1;
+const ctitle = async () => (await cr('[data-sheet-title]').count()) ? cr('[data-sheet-title]').textContent() : '(шторки нет)';
+const chas = async (sel, text) => (await cr(sel).filter({ hasText: text }).count()) > 0;
+const draft = () => cr('[data-input="draft"]').inputValue();
+await chatSet('inbox/light/360/full');
+try {
+  // Откуда пришли → чат: таббар уходит, название не режется до пары букв
+  await cr('.row[data-act="open"]').first().click(); await cat('chat', 'строка «Чатов»');
+  if (await cr('.tabbar').count()) cfail('в чате остался таббар');
+  if ((await cr('[data-title]').evaluate(e => e.getBoundingClientRect().width)) < 100) cfail('название чата в шапке уже 100 px');
+  // Оба входа шапки: название → карман (Esc закрывает), «назад» → туда, откуда пришли
+  await cr('[aria-label^="Чаты проекта"]').click();
+  if (!(await cr('.drawer').count())) cfail('тап по названию не открыл карман');
+  await page.keyboard.press('Escape');
+  if (await cr('.drawer').count()) cfail('Esc не закрыл карман');
+  await cr('[aria-label="Назад"]').click(); await cat('inbox', '«назад» из чата');
+  if (!(await cr('.tabbar').count())) cfail('после «назад» у «Чатов» нет таббара');
+  await cr('.row[data-act="open"]').first().click();
+  // Панели: шторка на «Контексте» почти на весь экран, ручка → половина, рельса держит высоту
+  await cr('[aria-label="Панели чата"]').click();
+  if ((await ctitle()) !== 'Контекст') cfail(`панели открылись не на «Контексте», а на «${await ctitle()}»`);
+  const y1 = await csheetY();
+  if (y1 < 0 || y1 > 60) cfail(`шторка панелей не почти на весь экран (верх ${Math.round(y1)})`);
+  await cr('.grip').click();
+  const y2 = await csheetY();
+  if (y2 < 200) cfail('ручка не опустила шторку до половины');
+  const rail = await cr('.sheet [role="tab"]').evaluateAll(xs => xs.map(x => x.getAttribute('aria-label')).join(' · '));
+  if (rail !== 'Файлы · Задачи · Изменения · Контекст · Все панели') cfail(`рельса в чате: ${rail}`);
+  await cr('[role="tab"][aria-label="Изменения"]').click();
+  if ((await ctitle()) !== 'Изменения') cfail('рельса не переключила на «Изменения»');
+  if (Math.abs((await csheetY()) - y2) > 1) cfail('рельса сменила высоту шторки');
+  // Файл из панели — экраном без композера; «назад» возвращает шторку «Файлы» на ту же высоту
+  await cr('[role="tab"][aria-label="Файлы"]').click();
+  await cr('.row[data-act="file"]').first().click(); await cat('fileview', 'файл из панели');
+  if (await cr('.composer').count()) cfail('в файле остался композер');
+  await cr('[aria-label="Назад"]').click();
+  if ((await ctitle()) !== 'Файлы') cfail('«назад» из файла не вернул шторку «Файлы»');
+  if (Math.abs((await csheetY()) - y2) > 1) cfail('«назад» из файла сменил высоту шторки');
+  await cr('.dim').click({ position: { x: 10, y: 10 } });
+  if (await cr('.sheet').count()) cfail('затемнение не закрыло шторку');
+  // «⋯» → меню в половину → «Удалить чат» → диалог, Esc снимает его
+  await cr('[aria-label="Меню чата"]').click();
+  if ((await csheetY()) < 200) cfail('меню «⋯» открылось не в половину');
+  await cr('.row', { hasText: 'Удалить чат' }).click();
+  if (!(await cr('.dialog').count())) cfail('«Удалить чат» не открыл диалог');
+  await page.keyboard.press('Escape');
+  if (await cr('.dialog').count()) cfail('Esc не закрыл диалог');
+  // Объединённый чип → «Контекст и расход»
+  await cr('.ctxchip').click();
+  if ((await ctitle()) !== 'Контекст и расход') cfail('чип контекста не открыл «Контекст и расход»');
+  await cr('.sheet [aria-label="Закрыть"]').click();
+  // Композер: «Отправить» неактивна без текста → ввод → отправка → реплика, статус в шапке, «Стоп» → плашка
+  if (!(await cr('[aria-label="Отправить"]').isDisabled())) cfail('«Отправить» активна без текста');
+  await cr('[data-input="draft"]').fill('Проверь шапку на 390');
+  if (await cr('[aria-label="Отправить"]').isDisabled()) cfail('«Отправить» неактивна с текстом');
+  await cr('[aria-label="Отправить"]').click();
+  if (!(await chas('.msg-u', 'Проверь шапку на 390'))) cfail('реплика не легла в ленту');
+  if (!(await cr('[aria-label="Остановить ход"]').count())) cfail('после отправки нет «Стоп»');
+  if (!(await chas('.hdr', 'думает'))) cfail('статус хода не в шапке');
+  await cr('[aria-label="Остановить ход"]').click();
+  if (!(await chas('.svc', 'Ход остановлен')) || !(await cr('[aria-label="Отправить"]').count())) cfail('«Стоп» не остановил ход');
+  // Режим → «План»; «+» → вложение → крестик
+  await cr('[data-mode]').click(); await cr('[role="radio"][data-v="plan"]').click();
+  if (!(await cr('[data-mode]').textContent()).includes('План')) cfail('режим не сменился на «План»');
+  await cr('[aria-label="Прикрепить или действие"]').click(); await cr('.row', { hasText: 'Файл с телефона' }).click();
+  if (!(await cr('.attc').count())) cfail('«Файл с телефона» не добавил вложение');
+  await cr('[aria-label="Убрать вложение"]').click();
+  if (await cr('.attc').count()) cfail('крестик не убрал вложение');
+  // Строка контекста: «Где» → ветка в чипе; «Чем» → модель в чипе; «С чем» → панель «Контекст»
+  await cr('[aria-label^="Где:"]').click(); await cr('[role="radio"][data-v="master"]').click();
+  if (!(await cr('[data-where]').textContent()).includes('master')) cfail('ветка не попала в чип «Где»');
+  await cr('[aria-label^="Чем:"]').click(); await cr('[role="radio"][data-v="Sonnet 5.5"]').click();
+  if ((await cr('[data-exec]').textContent()) !== 'Sonnet 5.5') cfail('модель не попала в чип «Чем»');
+  await cr('[aria-label^="С чем:"]').click();
+  if ((await ctitle()) !== 'Контекст') cfail('«С чем» не открыл панель «Контекст»');
+  await page.keyboard.press('Escape');
+  // Чипы действий с основным объектом: выбор меняет подсказку поля
+  await chatSet('ctxrow/light/360/full');
+  if ((await cr('.acts .chip').count()) !== 4) cfail('нет ряда чипов действий с основным объектом');
+  await cr('.acts .chip[data-v="bg"]').click();
+  if ((await cr('.acts .chip[data-v="bg"]').getAttribute('aria-pressed')) !== 'true') cfail('чип действия не выбрался');
+  if ((await cr('[data-input="draft"]').getAttribute('placeholder')) !== 'Что оставить на переднем плане?') cfail('подсказка поля не сменилась по действию');
+  // Панель «Контекст»: крестик убирает референс
+  await cr('[aria-label^="С чем:"]').click();
+  await cr('[aria-label="Убрать «Майя» из контекста"]').click();
+  if (!(await chas('.cap', 'Референсы · 1'))) cfail('крестик не убрал референс из «Контекста»');
+  await page.keyboard.press('Escape');
+  // Лента: инструмент раскрывается, «Ещё 2» показывает хвост, действия под ответом ≥ 40, «⋯» → шторка «Ответ»
+  await chatSet('feed/light/360/full');
+  await cr('.toolc .row').first().click();
+  if ((await cr('.toolc .row').first().getAttribute('aria-expanded')) !== 'true' || !(await cr('.toolc .code').count())) cfail('инструмент не раскрылся');
+  const nTools = await cr('.toolc').count();
+  await cr('[data-act="more"]').click();
+  if ((await cr('.toolc').count()) !== nTools + 2) cfail('«Ещё 2 инструмента» не показал хвост');
+  const pa = await cr('.pact .t.icon').evaluateAll(xs => Math.min(...xs.map(x => Math.min(x.getBoundingClientRect().width, x.getBoundingClientRect().height))));
+  if (pa < 39.5) cfail(`действия под ответом меньше 40 (${Math.round(pa)})`);
+  await cr('[aria-label="Озвучить ответ"]').first().click();
+  if (!(await cr('[aria-label="Остановить озвучку"]').count())) cfail('«Озвучить» не включил озвучку');
+  await cr('[aria-label="Ещё действия с ответом"]').first().click();
+  if ((await ctitle()) !== 'Ответ') cfail('«⋯» под ответом не открыл шторку «Ответ»');
+  await page.keyboard.press('Escape');
+  // План: «Принять» → метка и карточка выполнения
+  await chatSet('plan/light/360/full'); await cr('[data-act="planok"]').click();
+  if (!(await chas('[data-plan] .ftag', 'принят')) || !(await cr('[data-todo]').count())) cfail('«Принять» не принял план');
+  // Вопрос агента и разрешение
+  await chatSet('ask/light/360/full');
+  if (!(await cr('[data-act="askok"]').isDisabled())) cfail('«Ответить» активна без выбора');
+  await cr('[role="radio"][data-v="half"]').click(); await cr('[data-act="askok"]').click();
+  if (!(await chas('.msg-u', 'Половина экрана'))) cfail('ответ на вопрос не лёг в ленту');
+  await cr('[data-act="perm"][data-v="once"]').click();
+  if (!(await chas('.svc', 'Разрешено один раз'))) cfail('«Разрешить» не дал плашку');
+  // Генерация: вариант, картинка экраном и назад, «+» → «Сгенерировать» → цена → идущая карточка, MIDI
+  await chatSet('gen/light/360/full');
+  await cr('.pics .pic[data-v="2"]').click();
+  if ((await cr('.pics .pic[data-v="2"]').getAttribute('aria-pressed')) !== 'true') cfail('вариант картинки не выбрался');
+  await cr('[aria-label="Открыть картинку"]').click(); await cat('imgview', '«Открыть картинку»');
+  if (await cr('.composer').count()) cfail('на картинке экраном остался композер');
+  await cr('[aria-label="Назад"]').click(); await cat('gen', '«назад» из картинки');
+  await cr('[aria-label="Прикрепить или действие"]').click(); await cr('.row', { hasText: 'Сгенерировать' }).click();
+  if ((await ctitle()) !== 'Генерация') cfail('«Сгенерировать» не открыл шторку «Генерация»');
+  await cr('[data-act="gcount"][data-v="3"]').click();
+  if (!(await chas('.sheetfoot', '9 ₽'))) cfail('цена на кнопке не пересчиталась');
+  await cr('[data-act="genrun"]').click();
+  if (await cr('.sheet').count() || !(await cr('[data-media="run"]').count())) cfail('«Сгенерировать» не дал идущую карточку');
+  await cr('.tcard[data-v="midi"]').click(); await cat('midi', 'карточка MIDI');
+  await cr('[data-act="midiplay"]').click();
+  if (!(await chas('[data-act="midiplay"]', 'Пауза'))) cfail('«Играть» не включил MIDI');
+  await cr('[aria-label="Назад"]').click(); await cat('gen', '«назад» из MIDI');
+  // Голосовой ввод: запись в композере → «Готово» → текст в поле, отправка активна
+  await chatSet('chat/light/360/full');
+  await cr('[aria-label="Голосовой ввод"]').click();
+  if (!(await cr('[data-composer="rec"]').count())) cfail('микрофон не включил запись');
+  await cr('[aria-label="Готово: распознать"]').click();
+  if (!(await draft()).length || await cr('[aria-label="Отправить"]').isDisabled()) cfail('распознанный текст не лёг в поле');
+  // Разговор без рук: фазы, пауза, шторка «Голос», «Завершить»
+  await chatSet('voicemode/light/360/full');
+  await cr('.tcard[data-v="handsfree"]').click(); await cat('handsfree', 'карточка «Разговор без рук»');
+  if ((await cr('[data-phase-label]').textContent()) !== 'Слушаю…') cfail('разговор начался не со «Слушаю…»');
+  await cr('.orb').click();
+  if ((await cr('[data-phase-label]').textContent()) !== 'Думаю…') cfail('круг не сменил фазу');
+  await cr('[data-act="hfpause"]').click();
+  if ((await cr('[data-phase-label]').textContent()) !== 'Пауза') cfail('«Пауза» не поставила разговор на паузу');
+  await cr('[aria-label="Голос и скорость"]').click();
+  if ((await csheetY()) < 200) cfail('шторка «Голос» открылась не в половину');
+  await page.keyboard.press('Escape');
+  await cr('.t', { hasText: 'Завершить' }).click(); await cat('voicemode', '«Завершить» разговор');
+  // Пустой чат: подсказка кладёт текст в поле; ошибка → «Повторить» → лента
+  await chatSet('chat/light/360/empty'); await cr('[data-act="starter"]').first().click();
+  if (!(await draft()).length) cfail('подсказка пустого чата не легла в поле');
+  await chatSet('chat/light/360/error'); await cr('[data-act="retry"]').click();
+  if (!(await cr('[data-state="full"] .msg-u').count())) cfail('«Повторить» не вернул ленту');
+  // Удаление: «⋯» → «Удалить чат» → подтверждение → «Чаты» с таббаром
+  await cr('[aria-label="Меню чата"]').click(); await cr('.row', { hasText: 'Удалить чат' }).click();
+  await cr('.dialog .t', { hasText: 'Удалить чат' }).click(); await cat('inbox', 'удаление чата');
+  // Переключатели витрины
+  await page.click('[data-entry="genpanel"]');
+  if ((await ctitle()) !== 'Генерация') cfail('пункт витрины «Шторка «Генерация»» не открыл шторку');
+  await page.click('#c-theme [data-v="dark"]');
+  if ((await page.evaluate(() => document.documentElement.dataset.theme)) !== 'dark') cfail('тема не переключилась');
+  await page.click('#c-width [data-v="390"]');
+  if (Math.abs(await page.locator('.phone').evaluate(e => e.getBoundingClientRect().width) - 390) > 1) cfail('ширина 390 не применилась');
+} catch (e) { cfail(`сценарий оборвался: ${e.message.split('\n')[0]}`); }
+
+// Кадры «Чата Г»: ключевые экраны, панели и слои, 390, обе темы — сеткой 8 × 2
+if (shots) for (const t of ['light', 'dark']) {
+  await page.goto('about:blank'); await page.goto(chatUrl); await page.waitForSelector('.phone');
+  const parts = [];
+  for (const id of ['chat', 'pocket', 'feed', 'plan', 'ask', 'compose', 'running', 'ctxrow', 'ctx', 'gen', 'genpanel', 'imgview', 'midi', 'voicerec', 'voicemode', 'handsfree']) {
+    await chatSet(`${id}/${t}/390/full`); await page.waitForTimeout(150);
+    parts.push(await page.locator('.phone').screenshot({ animations: 'disabled' }));
+  }
+  await page.setViewportSize({ width: 8 * 402, height: 900 });
+  await page.setContent(`<body style="margin:0; display:flex; flex-wrap:wrap; gap:12px; width:${8 * 402}px">${parts.map(b => `<img src="data:image/png;base64,${b.toString('base64')}">`).join('')}</body>`);
+  await page.locator('body').screenshot({ path: join(shots, `chatg-390-${t}.png`) });
+  await page.setViewportSize({ width: 1500, height: 900 });
+}
 await browser.close();
 
-console.log(`состояний проверено: ${states} в витрине концепций, ${kitStates} в «Каркасе Г» (× 13 примитивов), ${hubStates} в «Хабе Г» (${entries.length} экранов и слоёв), ${projStates} в «Проекте Г» (${pEntries.length} экранов, панелей и слоёв)`);
+console.log(`состояний проверено: ${states} в витрине концепций, ${kitStates} в «Каркасе Г» (× 13 примитивов), ${hubStates} в «Хабе Г» (${entries.length} экранов и слоёв), ${projStates} в «Проекте Г» (${pEntries.length} экранов, панелей и слоёв), ${chatStates} в «Чате Г» (${cEntries.length} экранов, панелей и слоёв)`);
 if (fails.length) { console.log(`ОШИБОК: ${fails.length}`); for (const f of [...new Set(fails)].slice(0, 60)) console.log(' - ' + f); process.exit(1); }
 console.log('ок: ошибок консоли нет, переполнения нет, все цели ≥ 40 px, сырых цветов вне токенов нет');

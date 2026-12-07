@@ -1,3 +1,4 @@
+using System.Text.Json;
 using ClaudeHomeServer.Services.Hygiene;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -45,6 +46,7 @@ public class HygieneController(
         return Ok(new
         {
             mode = options.Mode.ToString(),
+            enabled = options.Enabled,
             disk = disk is null ? null : new
             {
                 freeBytes = disk,
@@ -140,10 +142,12 @@ public class HygieneController(
                 (c, token) => hygiene.RecheckCandidateAsync(c, token), ct);
             plans.MarkExecuted(plan.PlanId);
             var removed = outcome.RemovedPaths ?? new List<string>();
+            var cleaned = outcome.CleanedPaths ?? new List<string>();
             var skips = outcome.Skips ?? new List<HygieneSkip>();
             return Ok(new
             {
                 removed,
+                cleaned,
                 skipped = skips,
                 aborted = outcome.Aborted,
                 freedBytes = outcome.FreedBytes,
@@ -157,13 +161,15 @@ public class HygieneController(
             // помечен исполненным (частично исполненный план исполнять повторно нельзя).
             log.LogWarning(ex, "Гигиена: clean плана {PlanId} упал", plan.PlanId);
             plans.MarkExecuted(plan.PlanId);
-            return Ok(new { removed = new List<string>(), skipped = new List<HygieneSkip>(), aborted = ex.Message, freedBytes = 0, planId = plan.PlanId });
+            return Ok(new { removed = new List<string>(), cleaned = new List<string>(), skipped = new List<HygieneSkip>(), aborted = ex.Message, freedBytes = 0, planId = plan.PlanId });
         }
     }
 
     /// <summary>
     /// Смена режима и паузы на лету (runtime-оверрайд в памяти: перезапуск возвращает конфиг).
-    /// mode — off/on/dryrun; pauseUntil (ISO) — «не удалять до», null — снять паузу.
+    /// mode — off/on/dryrun. pauseUntil различает «поле не прислано» и «явный null»: не
+    /// прислано — пауза не трогается (смена режима не снимает паузу из конфига), явный
+    /// null — снята, дата (ISO) — «не удалять до».
     /// </summary>
     [HttpPut("settings")]
     public IActionResult Settings([FromBody] SettingsRequest? request)
@@ -181,7 +187,26 @@ public class HygieneController(
                 return BadRequest(new { error = "bad_mode", detail = $"неизвестный режим «{raw}» — допустимы off/on dryrun" });
             settings.SetMode(mode);
         }
-        if (request is not null) settings.SetPause(request.PauseUntil);
+        // Пауза ставится/снимается только когда поле прислано: default(JsonElement) —
+        // Undefined — «поле не прислано», конфиг-пауза действует (смена режима не снимает
+        // паузу); Null — снято; ISO-строка — поставлено. (JsonElement? не годится: STJ
+        // null-литерал даёт Nullable без значения — неотличимо от отсутствия поля.)
+        if (request is not null)
+        {
+            switch (request.PauseUntil.ValueKind)
+            {
+                case JsonValueKind.Undefined:
+                    break;
+                case JsonValueKind.Null:
+                    settings.SetPause(null);
+                    break;
+                case JsonValueKind.String when DateTime.TryParse(request.PauseUntil.GetString(), null, System.Globalization.DateTimeStyles.RoundtripKind, out var pause):
+                    settings.SetPause(pause.ToUniversalTime());
+                    break;
+                default:
+                    return BadRequest(new { error = "bad_pause_until", detail = "pauseUntil — ISO-строка или null" });
+            }
+        }
         var options = CurrentOptions();
         return Ok(new { mode = options.Mode.ToString(), pauseUntil = options.PauseUntil });
     }
@@ -223,5 +248,13 @@ public class HygieneController(
 
 public sealed record PlanRequest(IReadOnlyList<string>? ProjectIds);
 public sealed record CleanRequest(string PlanId);
-public sealed record SettingsRequest(string? Mode, DateTime? PauseUntil);
+
+// pauseUntil — не-nullable JsonElement: default(JsonElement) — Undefined — «поле не
+// прислано», Null — «явный null» снятие, String — дата. У DateTime? они неразличимы,
+// у JsonElement? null-литерал тоже даёт Nullable без значения — S4-д major 2.
+public sealed class SettingsRequest
+{
+    public string? Mode { get; set; }
+    public JsonElement PauseUntil { get; set; }
+}
 

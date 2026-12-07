@@ -157,7 +157,9 @@ public sealed class HygieneRuntimeSettings
     public HygieneOptions Apply(HygieneOptions options) => new()
     {
         Enabled = options.Enabled,
-        Mode = ModeEffective(options.Mode),
+        // Инвариант «Enabled=false побеждает Mode» (ResolveMode) распространяется и на
+        // runtime-оверрайд: выключенная в конфиге уборка не поднимается PUT /settings.
+        Mode = options.Enabled ? ModeEffective(options.Mode) : HygieneMode.Off,
         IdleHours = options.IdleHours,
         NightFromHour = options.NightFromHour,
         NightToHour = options.NightToHour,

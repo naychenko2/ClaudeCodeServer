@@ -429,4 +429,26 @@ public class HygieneExecutorTests : IAsyncLifetime
         Directory.Exists(wtA).Should().BeFalse();
         Directory.Exists(wtB).Should().BeTrue("дерево p2 — вне скоупа запроса, не трогаем");
     }
+
+    // S4-д major 3: инвариант «removed[] — только реально снесённые деревья». CleanArtifacts
+    // сносит только мусор (bin/obj), дерево живо — путь в отдельном cleaned[], НЕ в removed[].
+    // Мутация «CleanArtifacts → removedPaths» краснит этот тест.
+    [Fact]
+    public async Task CleanArtifacts_путьВCleanedPaths_неВRemovedPaths()
+    {
+        var a = await AddTree("wt-a");
+        Directory.CreateDirectory(Path.Combine(a, "src", "bin"));
+        Directory.CreateDirectory(Path.Combine(a, "src", "obj"));
+        File.WriteAllText(Path.Combine(a, "src", "bin", "a.dll"), "x");
+        File.WriteAllText(Path.Combine(a, "src", "obj", "a.cache"), "x");
+
+        var outcome = await MakeExecutor().ExecuteAsync(
+            new[] { Cand("p1", _repo, a, HygieneAction.CleanArtifacts) },
+            Options(), null, NoRecheck, CancellationToken.None);
+
+        outcome.Cleaned.Should().Be(1);
+        outcome.CleanedPaths.Should().BeEquivalentTo([a]);
+        outcome.RemovedPaths.Should().BeEmpty("дерево не снесено — в removed[] не попадает");
+        Directory.Exists(a).Should().BeTrue("CleanArtifacts сносит только мусор, дерево живо");
+    }
 }

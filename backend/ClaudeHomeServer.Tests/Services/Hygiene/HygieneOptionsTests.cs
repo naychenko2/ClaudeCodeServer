@@ -100,4 +100,19 @@ public class HygieneOptionsTests
         o.IsPaused(new DateTime(2026, 12, 7, 12, 0, 0, DateTimeKind.Utc)).Should().BeTrue();
         o.IsPaused(new DateTime(2026, 12, 9, 0, 0, 0, DateTimeKind.Utc)).Should().BeFalse();
     }
+
+    // S4-д major 1: инвариант «Enabled=false побеждает Mode» распространяется и на
+    // runtime-оверрайд: выключенная в конфиге уборка не поднимается PUT /settings —
+    // Apply гасит режим до Off независимо от оверрайда.
+    [Fact]
+    public void Apply_EnabledFalse_оверрайдНеПоднимаетРежимВышеOff()
+    {
+        var settings = new HygieneRuntimeSettings();
+        settings.SetMode(HygieneMode.On);
+        settings.Apply(new HygieneOptions { Enabled = false, Mode = HygieneMode.Off })
+            .Mode.Should().Be(HygieneMode.Off);
+        // Контроль: при Enabled=true тот же оверрайд действует
+        settings.Apply(new HygieneOptions { Enabled = true, Mode = HygieneMode.DryRun })
+            .Mode.Should().Be(HygieneMode.On);
+    }
 }

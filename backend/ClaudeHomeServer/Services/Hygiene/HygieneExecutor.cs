@@ -49,11 +49,14 @@ public sealed record HygieneSkip(string Path, string Reason);
 // Потолки: MaxRemovalsPerPass (сносы), PassBudgetMinutes (время), PauseUntil (пауза до).
 public sealed class HygieneExecutor(GitService git, ILogger<HygieneExecutor> log)
 {
-    // Skips/RemovedPaths — списки для ручного clean (S4): skipped[{path, reason}] и removed[].
-    // Дефолт null — существующие 6-арные вызовы new(...) ночного прохода не ломаются.
+    // Skips/RemovedPaths/CleanedPaths — списки для ручного clean (S4): skipped[{path, reason}],
+    // removed[] — только реально снесённые деревья, cleaned[] — деревья, у которых снесён
+    // только мусор (артефакты). Дефолт null — существующие 6-арные вызовы new(...) ночного
+    // прохода не ломаются.
     public record Outcome(int Removed, int Cleaned, int Skipped, long FreedBytes,
         string? Aborted, HygieneCursor? Cursor,
-        IReadOnlyList<HygieneSkip>? Skips = null, IReadOnlyList<string>? RemovedPaths = null);
+        IReadOnlyList<HygieneSkip>? Skips = null, IReadOnlyList<string>? RemovedPaths = null,
+        IReadOnlyList<string>? CleanedPaths = null);
 
     // Шов тестов: часы прохода.
     internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
@@ -97,6 +100,7 @@ public sealed class HygieneExecutor(GitService git, ILogger<HygieneExecutor> log
         string? aborted = null;
         var skips = new List<HygieneSkip>();
         var removedPaths = new List<string>();
+        var cleanedPaths = new List<string>();
 
         foreach (var cand in ordered)
         {
@@ -161,7 +165,9 @@ public sealed class HygieneExecutor(GitService git, ILogger<HygieneExecutor> log
                 case HygieneAction.CleanArtifacts:
                     freed += WorktreeBuildArtifacts.Clean(cand.TreePath, options.CleanNodeModules);
                     cleaned++;
-                    removedPaths.Add(cand.TreePath);
+                    // Снесён только мусор, дерево живо — в removed[] не попадает (инвариант
+                    // «removed[] — только реально снесённые деревья»), путь в отдельный cleaned[]
+                    cleanedPaths.Add(cand.TreePath);
                     lastWorked = new HygieneCursor(cand.ProjectId, cand.TreePath, UtcNow());
                     break;
                 default:
@@ -173,7 +179,7 @@ public sealed class HygieneExecutor(GitService git, ILogger<HygieneExecutor> log
         // Проход прошёл до конца — курсор не нужен, следующая ночь начнёт с начала
         if (aborted is null) lastWorked = null;
         return new(removed, cleaned, skipped, freed, aborted, lastWorked,
-            skips, removedPaths);
+            skips, removedPaths, cleanedPaths);
     }
 
     private static bool AfterCursor(HygieneCandidate c, HygieneCursor cursor)

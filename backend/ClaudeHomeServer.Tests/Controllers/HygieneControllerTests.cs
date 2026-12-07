@@ -404,4 +404,149 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
         Directory.Exists(treeA).Should().BeFalse("план исполнился ровно один раз — дерево снесено");
         await SetModeAsync(client, "dryrun");
     }
+
+    // S4-д major 2: PUT /settings не снимает паузу молча. pauseUntil различает «поле не
+    // прислано» и «явный null»: смена режима без pauseUntil паузу сохраняет, явный null
+    // снимает, мусорное значение — 400 bad_pause_until. Мутация «SetPause(null) на
+    // отсутствующем поле» краснит шаг 2 этого теста.
+    [Fact]
+    public async Task Settings_смена_режима_не_снимает_паузу_явный_null_снимает()
+    {
+        var client = _factory.CreateAuthenticatedClient();
+        var pauseIso = DateTime.UtcNow.AddHours(2).ToString("o");
+        try
+        {
+            // 1) пауза ставится через PUT с датой
+            var put1 = await client.PutAsJsonAsync("/api/admin/hygiene/settings", new { mode = "on", pauseUntil = pauseIso });
+            put1.EnsureSuccessStatusCode();
+            JsonDocument.Parse(await put1.Content.ReadAsStringAsync()).RootElement
+                .GetProperty("pauseUntil").GetString().Should().NotBeNull();
+
+            // 2) смена режима БЕЗ pauseUntil паузу не снимает
+            var put2 = await client.PutAsJsonAsync("/api/admin/hygiene/settings", new { mode = "dryrun" });
+            put2.EnsureSuccessStatusCode();
+            JsonDocument.Parse(await put2.Content.ReadAsStringAsync()).RootElement
+                .GetProperty("pauseUntil").GetString().Should().NotBeNull("смена режима не снимает паузу");
+
+            // 3) явный null снимает (raw JSON: null-поле должно присутствовать в теле)
+            var put3 = await client.PutAsync("/api/admin/hygiene/settings",
+                new StringContent("""{"pauseUntil":null}""", Encoding.UTF8, "application/json"));
+            put3.EnsureSuccessStatusCode();
+            JsonDocument.Parse(await put3.Content.ReadAsStringAsync()).RootElement
+                .GetProperty("pauseUntil").GetString().Should().BeNull();
+
+            // 4) мусорное значение — 400 bad_pause_until (не «молча снять»)
+            var put4 = await client.PutAsJsonAsync("/api/admin/hygiene/settings", new { pauseUntil = "не дата" });
+            put4.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            JsonDocument.Parse(await put4.Content.ReadAsStringAsync()).RootElement
+                .GetProperty("error").GetString().Should().Be("bad_pause_until");
+        }
+        finally
+        {
+            // Не протекать в соседние тесты класса: пауза снята, режим dryrun
+            await client.PutAsync("/api/admin/hygiene/settings",
+                new StringContent("""{"pauseUntil":null}""", Encoding.UTF8, "application/json"));
+            await SetModeAsync(client, "dryrun");
+        }
+    }
+
+    // S4-д major 3 через REST: кандидат CleanArtifacts (ветка не влита, есть bin/obj) —
+    // clean возвращает путь в cleaned[], НЕ в removed[]; дерево живо, мусор снесён.
+    // Мутация «CleanArtifacts → removedPaths» краснит этот тест.
+    [Fact]
+    public async Task Clean_CleanArtifacts_путьВCleaned_неВRemoved()
+    {
+        var treeArt = await AddUnmergedTreeWithArtifactsAsync("art");
+        var client = _factory.CreateAuthenticatedClient();
+        await SetModeAsync(client, "on");
+        try
+        {
+            var (planId, paths) = await CreatePlanAsync(client);
+            var planDump = string.Join("; ", paths);
+            paths.Should().Contain(treeArt,
+                $"дерево с артефактами и не влитой веткой — кандидат CleanArtifacts. Собрано: [{planDump}]");
+
+            var clean = await PostJsonAsync(client, "/api/admin/hygiene/clean",
+                new { planId });
+            clean.StatusCode.Should().Be(HttpStatusCode.OK);
+            var body = JsonDocument.Parse(await clean.Content.ReadAsStringAsync()).RootElement;
+            var removed = body.GetProperty("removed").EnumerateArray().Select(x => x.GetString()).ToList();
+            var cleaned = body.GetProperty("cleaned").EnumerateArray().Select(x => x.GetString()).ToList();
+            removed.Should().NotContain(treeArt, "removed[] — только реально снесённые деревья");
+            cleaned.Should().Contain(treeArt);
+            Directory.Exists(treeArt).Should().BeTrue("CleanArtifacts сносит только мусор, дерево живо");
+            Directory.Exists(Path.Combine(treeArt, "backend", "Proj", "bin")).Should().BeFalse("артефакты снесены");
+        }
+        finally
+        {
+            await SetModeAsync(client, "dryrun");
+        }
+    }
+
+    // Дерево-кандидат CleanArtifacts: ветка с коммитом НЕ влита в main (без merge), дерево
+    // содержит только артефакты из белого списка: backend/Proj/{bin,obj} — так их видит
+    // InTreeDirs. Постарено MakeIdle ПОСЛЕ git-операций и создания артефактов.
+    private async Task<string> AddUnmergedTreeWithArtifactsAsync(string name)
+    {
+        var path = Path.Combine(_factory.RepoRoot, "wt-" + name);
+        Run(_factory.RepoRoot, "worktree", "add", "-b", "feat/" + name, path);
+        File.WriteAllText(Path.Combine(path, name + ".txt"), "x");
+        CommitOld(path, "коммит дерева " + name, 3);
+        Directory.CreateDirectory(Path.Combine(path, "backend", "Proj", "bin"));
+        Directory.CreateDirectory(Path.Combine(path, "backend", "Proj", "obj"));
+        File.WriteAllText(Path.Combine(path, "backend", "Proj", "bin", "a.dll"), "x");
+        File.WriteAllText(Path.Combine(path, "backend", "Proj", "obj", "a.cache"), "x");
+        // LastActivityUtc меряет и mtime каталогов артефактов — постарить их тоже, иначе
+        // гейт простоя отсекает дерево («правки моложе порога»)
+        var stamp = DateTime.UtcNow.AddHours(-3);
+        Directory.SetLastWriteTimeUtc(Path.Combine(path, "backend", "Proj", "bin"), stamp);
+        Directory.SetLastWriteTimeUtc(Path.Combine(path, "backend", "Proj", "obj"), stamp);
+        MakeIdle(path, _factory.RepoRoot);
+        return path;
+    }
+}
+
+// S4-д major 1: мастер-выключатель Enabled=false из конфига побеждает runtime-оверрайд:
+// PUT {"mode":"on"} при выключенной уборке не поднимает режим выше Off, GET отдаёт
+// enabled=false и mode=Off, clean отклонён по режиму — удалений 0. Мутация «оверрайд
+// поверх ResolveMode» (убрать гашение Enabled в HygieneRuntimeSettings.Apply) краснит этот тест.
+[Trait("Category", "Host")]
+public class HygieneControllerEnabledOffTests : IClassFixture<HygieneControllerEnabledOffTests.EnabledOffFactory>
+{
+    public sealed class EnabledOffFactory : TestWebApplicationFactory
+    {
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            base.ConfigureWebHost(builder);
+            builder.ConfigureAppConfiguration((_, cfg) => cfg.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["WorktreeCleanup:Enabled"] = "false",
+            }));
+        }
+    }
+
+    private readonly EnabledOffFactory _factory;
+
+    public HygieneControllerEnabledOffTests(EnabledOffFactory factory) => _factory = factory;
+
+    [Fact]
+    public async Task EnabledFalse_PUT_on_режимОстаётсяOff_clean409()
+    {
+        var client = _factory.CreateAuthenticatedClient();
+        var put = await client.PutAsJsonAsync("/api/admin/hygiene/settings", new { mode = "on" });
+        put.EnsureSuccessStatusCode();
+
+        var get = await client.GetAsync("/api/admin/hygiene");
+        get.EnsureSuccessStatusCode();
+        var body = JsonDocument.Parse(await get.Content.ReadAsStringAsync()).RootElement;
+        body.GetProperty("mode").GetString().Should().Be("Off");
+        body.GetProperty("enabled").GetBoolean().Should().BeFalse();
+
+        // clean отклонён по режиму ДО занятия плана (planId фиктивный: отказ по режиму
+        // план не сжигает) — удалений 0
+        var clean = await client.PostAsJsonAsync("/api/admin/hygiene/clean", new { planId = "x" });
+        clean.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        JsonDocument.Parse(await clean.Content.ReadAsStringAsync()).RootElement
+            .GetProperty("error").GetString().Should().Be("mode_not_on");
+    }
 }

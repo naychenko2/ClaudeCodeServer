@@ -7,9 +7,15 @@ Russia Running на ВМ Selectel (Linux). Порядок шагов — Р1–�
 ## Конфиг
 
 Единственное место машинного и секретов — `/opt/ccs/app/appsettings.Local.json`
-(в репозиторий не едет: `.gitignore`). Порядок загрузки:
-`appsettings.json` → `appsettings.Production.json` → `appsettings.Local.json` —
-последний перекрывает всё, включая Windows-эндпоинты Production (certs, 80/443, домен).
+(в репозиторий не едет: `.gitignore`).
+
+**`appsettings.Production.json` на ВМ не выкладывается.** Это конфиг Windows-боя:
+его секция `Kestrel` (`https://0.0.0.0:443` и сертификаты `C:\certs\...`) на Linux
+роняет старт хоста. Если по какой-то причине он всё же оказался рядом — из него
+вырезается секция `Kestrel` целиком (иначе та же ошибка «The endpoint Https is
+missing the required 'Url' parameter» из ревью Р5). На ВМ едут только
+`appsettings.json` → `appsettings.Local.json`: последний перекрывает всё, включая
+эндпоинт `http://0.0.0.0:5000` из секции `Kestrel`.
 
 ### Как получить
 
@@ -22,26 +28,41 @@ nano /opt/ccs/app/appsettings.Local.json   # замена плейсхолдер
 Права 600 — не перестраховка: в файле живут секреты (ключи LLM-провайдеров,
 токены подписок Claude), читать его должен только ОС-пользователь ccs, от которого работает сервер.
 
+### Опциональные значения
+
+Плейсхолдер-значения у опциональных полей (`Sandbox:Proxy`, `DeviceAgent:CliVersion`,
+`LlmProviders.glm.ApiKey`) в шаблоне не используются — там пустые строки: плейсхолдер
+уехал бы в рантайм как значение. Заполнять их только при необходимости:
+- `Sandbox:Proxy` — egress-прокси песочницы; пусто — прямой выход.
+- `DeviceAgent:CliVersion` — пин версии claude CLI для устройств; пусто — за версией хоста.
+- `LlmProviders.glm.ApiKey` — API-ключ (вариант Б модели); пусто = провайдер выключен.
+
 ### Плейсхолдеры
 
 | Плейсхолдер | Что вписать |
 |---|---|
 | `{DOMAIN}` | домен инсталляции — `AllowedHosts` и `Cors:AllowedOrigins` |
-| `{LLM_KEY}` | API-ключ выбранного LLM-провайдера (вариант Б модели) |
 | `{CLAUDE_OAUTH_TOKEN}` | токен от `claude setup-token` (вариант А) — в реальной записи пул ClaudeSubscriptions |
-| `{CLI_VERSION}` | пин версии claude CLI, под которую собран образ песочницы |
-| `{EGRESS_PROXY}` | адрес egress-прокси песочницы; пусто — прямой выход |
 
 Оба варианта модели (`ClaudeSubscriptions` — подписки, `LlmProviders` — API-ключ провайдера)
 лежат в шаблоне комментарием `#comment`; выбор — Р1, п.1.
 `LlmGateway:Enabled=true` и `LlmGateway:Egress:Enabled=true` обязательны для локальных проектов (ADR-016).
+
+### host.docker.internal на Linux
+
+`Sandbox:McpApiUrl` и `AllowedHosts` в шаблоне используют `host.docker.internal`.
+На Linux-Docker этот адрес **не резолвится по умолчанию** — контейнер песочницы
+запускается с `--add-host=host.docker.internal:host-gateway` (в compose — `extra_hosts`).
+Требование внесено в шаг Р4 (сборка образа песочницы). Без него контейнер песочницы не увидит
+бэкенд, и ходы container-пользователей упадут на MCP-вызовах.
 
 ### Где лежат секреты
 
 - Ключи LLM-провайдеров, токены подписок Claude, ключ Dify — **только** в
   `appsettings.Local.json`; отслеживаемые `appsettings*.json` секретов не содержат.
 - Секреты инстанса (`jwt-secret.txt`, `vapid-keys.json`, `module-keys.json`,
-  `mcp-secrets.json`) сервер генерирует сам в `data/` (= `DataPath`) при первом старте.
+  `mcp-secrets.json`, `plugin-secrets.json`) сервер генерирует сам в `data/`
+  (= `DataPath`) при первом старте.
   Их резервная копия — отдельный архив `ccs-secrets-*.zip` в `Backup:SecretsPath`
   (`/srv/ccs-backup/secrets`).
 - Архивы `data/` — в `Backup:Path` (`/srv/ccs-backup/data`). Оба каталога бэкапа —

@@ -2501,6 +2501,22 @@ const windowWidth = useWindowWidth();
     }
   };
 
+  // В4д (R-В4 major 1): «Открыть чат» финальной карточки ProjectIntroCard — чат с
+  // руководителем (дефолт-персоной проекта) создаётся в этом проекте и открывается
+  // на месте. Тот же вызов, что у ProjectTeamMobileList, но id руководителя берём
+  // из live-значения (projectDefaultIdRef): карточка знает только id, а объект
+  // персоны под рукой не нужен — createChat принимает id
+  const handleIntroOpenChat = async () => {
+    const leadId = projectDefaultIdRef.current;
+    if (!leadId) return;
+    try {
+      const session = await api.personas.createChat(leadId, { projectId: project.id });
+      handleOpenPersonaChat(session);
+    } catch (e) {
+      showToast('Чат', e instanceof Error ? e.message : 'Не удалось создать чат');
+    }
+  };
+
   // Пока чат открыт, приходящие в него сообщения не копят непрочитанность —
   // следим за updatedAt, а не только за смену чата (приём из ChatsPage)
   const activeSessionId = activeSession?.id;
@@ -3401,6 +3417,7 @@ const windowWidth = useWindowWidth();
             defaultPersonaId={projectDefaultId}
             presetKey={project.presetKey}
             isMobile={isMobile}
+            onOpenChat={handleIntroOpenChat}
           />
         )}
         {/* Чат (или карточка задачи в режиме «Задачи») — ВСЕГДА в DOM; ридер,
@@ -3659,6 +3676,7 @@ const windowWidth = useWindowWidth();
             defaultPersonaId={projectDefaultId}
             presetKey={project.presetKey}
             isMobile={isMobile}
+            onOpenChat={handleIntroOpenChat}
           />
         </>
       )}

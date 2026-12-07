@@ -4,6 +4,7 @@
 //   • шторка содержит ровно 4 пути; «Под ключ по типу» неактивна с подписью «Скоро»
 //     (эндпоинт В2 не реализован — строка показана как в макете, но не кликабельна).
 // Окружение — fake-DOM mount (приём ProjectModelsMobile.test.tsx): шторка — портал на document.body.
+import { readFileSync } from 'node:fs';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -136,6 +137,12 @@ describe('В4 · Шторка «Руководитель проекта»', () =
     expect(pathTexts[1]).toContain('Под ключ по типу');
     expect(pathTexts[2]).toContain('Выбрать из команды');
     expect(pathTexts[3]).toContain('Не нужно — пусть ведёт ассистент');
+    // В4д (minor вердикта): путь 2 не кликабельна — aria-disabled="true" и нет onClick.
+    // Мутация «сделать строку кликабельной» (добавить onClick к div пути 2) красит кейс
+    const path2 = paths()[1];
+    expect(path2.getAttribute('aria-disabled'), 'у пути 2 нет aria-disabled="true"').toBe('true');
+    expect((reactProps(path2) as { onClick?: unknown } | null)?.onClick,
+      'у пути 2 появился onClick — строка кликабельна').toBeUndefined();
     const text = textNodes(body()).join(' ');
     // «Под ключ по типу» показана как в макете (чипы), но неактивна: эндпоинта В2 нет
     expect(text).toContain('Скоро');
@@ -219,5 +226,43 @@ describe('В4 · Карточка проекта (сегмент П1)', () => {
     await flush();
     // Reload не должен показывать карточку обратно (чтение прежнего ключа при монтировании)
     expect(textNodes(container).join(' ')).not.toContain('У проекта пока нет руководителя');
+  });
+});
+
+// В4д (R-В4 major 1): «Открыть чат» руководителя действительно открывает чат.
+// Дефект прошлого круга: WorkspacePage не передавал onOpenChat ни в одно из двух
+// мест ProjectIntroCard — кнопка финальной карточки рендерилась с onClick=undefined,
+// т. е. была кликабельной, но бездействия («Руководитель готов» → «Открыть чат» → ничего).
+describe('В4д · проводка «Открыть чат» (R-В4 major 1)', () => {
+  it('финальная карточка: клик «Открыть чат» зовёт onOpenChat (мобиль и десктоп)', async () => {
+    // Обе раскладки: кнопка финала рендерится в мобильной карточке и в десктопной полосе
+    for (const isMobile of [true, false]) {
+      const onOpenChat = vi.fn();
+      const { root, container } = mount(
+        <ProjectIntroCard projectId="p1" projectOwnerId="u1" defaultPersonaId="pa" presetKey="pending" isMobile={isMobile} onOpenChat={onOpenChat} />,
+      );
+      await flush();
+      expect(textNodes(container).join(' '), `карточка «Руководитель готов» не отрисована (isMobile=${isMobile})`)
+        .toContain('Руководитель готов');
+      const open = findByText(container, 'BUTTON', 'Открыть чат');
+      expect(open, `кнопка «Открыть чат» не найдена (isMobile=${isMobile})`).toBeTruthy();
+      click(open as Node);
+      expect(onOpenChat, `onOpenChat не вызван (isMobile=${isMobile})`).toHaveBeenCalledTimes(1);
+      root.unmount();
+    }
+  });
+
+  // Сторож проводки в воркспейсе — проверка по коду (критерий c1): каждое
+  // использование <ProjectIntroCard в WorkspacePage обязано передавать onOpenChat.
+  // Мутация «убрать onOpenChat из WorkspacePage» красит этот кейс
+  it('WorkspacePage передаёт onOpenChat во все места ProjectIntroCard', () => {
+    const src = readFileSync(new URL('../../../pages/WorkspacePage.tsx', import.meta.url), 'utf8');
+    const usages = src.split('<ProjectIntroCard').slice(1);
+    expect(usages.length, 'в WorkspacePage не найдено ни одного <ProjectIntroCard').toBeGreaterThanOrEqual(2);
+    usages.forEach((u, i) => {
+      // Тело элемента — от тега до закрывающего '/>' (оба места самозакрывающиеся)
+      const tag = u.slice(0, u.indexOf('/>') + 2);
+      expect(tag, `использование ProjectIntroCard №${i + 1} не передаёт onOpenChat`).toContain('onOpenChat');
+    });
   });
 });

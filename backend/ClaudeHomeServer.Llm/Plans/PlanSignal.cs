@@ -31,10 +31,8 @@ public sealed record PlanSignal(string Tone, string Code)
     public const string NoSnapshot = "no_snapshot";
 
     // Пороги — константы здесь, как вердикты в PlanForecast: одна шкала срочности на весь
-    // продукт. Окно читается из прогноза WindowPace (пересечение сброса и проекция к сбросу)
-    // и из факта утилизации: факт срабатывает и без прогноза (окно только началось).
-    public const double WindowHighPct = 90.0;
-    public const double WindowWarnPct = 80.0;
+    // продукт. Пороги окна здесь НЕ дублируются: их считает WindowPace.LevelOf
+    // (WindowPace.WarnPct/HighPct), Evaluate отображает уровень в коды сигналов.
     public const int EtaSoonDays = 7;
     public const int PaymentSoonDays = 3;
     public const int ManualStaleDays = 5;
@@ -52,11 +50,13 @@ public sealed record PlanSignal(string Tone, string Code)
         if (status.NextPaymentDate is DateOnly payDate && payDate < today)
             return new PlanSignal(ToneRisk, PaymentOverdue);
 
-        // Окно: прогноз текущего недельного окна (WindowPace) и факт утилизации.
-        // 89.9 — ещё warn, 90.0 — risk: границы включительные к сильному тону. Факт
-        // срабатывает и без прогноза — окно только началось, а утилизация уже высокая.
+        // Окно: уровень тревоги считает WindowPace.LevelOf (единая функция порогов —
+        // прогноз текущего недельного окна и факт утилизации; факт срабатывает и без
+        // прогноза — окно только началось, а утилизация уже высокая). risk/over →
+        // window_90; границы включительные к сильному тону: 89.9 — ещё warn, 90.0 — risk.
         var usedPct = status.WindowUsedPct;
-        if (status.WindowPace?.CrossingAt != null || usedPct >= WindowHighPct)
+        var windowLevel = WindowPace.LevelOf(usedPct, status.WindowPace);
+        if (windowLevel is "risk" or "over")
             return new PlanSignal(ToneRisk, Window90);
 
         // Прогноз исчерпания раньше даты оплаты — «не дотянет до платежа» (eta < оплаты,
@@ -65,7 +65,7 @@ public sealed record PlanSignal(string Tone, string Code)
             && eta < pay)
             return new PlanSignal(ToneRisk, EtaBeforePayment);
 
-        if (status.WindowPace?.ProjectedPct >= WindowWarnPct || usedPct >= WindowWarnPct)
+        if (windowLevel == "warn")
             return new PlanSignal(ToneWarn, Window80);
 
         // Прогноз исчерпания в горизонте недели: ровно на 7-й день — ещё сигнал,

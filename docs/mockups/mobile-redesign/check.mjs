@@ -1,7 +1,8 @@
 // Проверка витрины: node docs/mockups/mobile-redesign/check.mjs [папка-для-кадров]
 // 3 концепции и гибрид Г × 4 поверхности × 2 темы × 360/390 × «с данными / пусто» (+ карман и полшторки Г),
 // плюс раздел «Каркас Г» (kit.html): 13 примитивов × 2 темы × 360/390 × 5 состояний и их живые переходы,
-// плюс раздел «Хаб Г» (hub.html): каждый экран и слой хаба × 2 темы × 360/390 × 4 состояния и сценарий переходов:
+// плюс раздел «Хаб Г» (hub.html): каждый экран и слой хаба × 2 темы × 360/390 × 4 состояния и сценарий переходов,
+// плюс раздел «Проект Г» (project.html): каждый экран, панель и слой проекта × 2 темы × 360/390 × 4 состояния и сценарий:
 // ошибки консоли, горизонтальное переполнение, цели меньше 40 px, сырые цвета
 // вне блока токенов, совпадение блока токенов с frontend/src/lib/theme.css,
 // плюс прокликивание переходов внутри телефона.
@@ -19,7 +20,7 @@ const fails = [];
 const theme = readFileSync(join(root, 'frontend/src/lib/theme.css'), 'utf8').trimEnd();
 const START = '/* ===== ТОКЕНЫ: начало (вставлено из frontend/src/lib/theme.css) ===== */\n';
 const END = '\n/* ===== ТОКЕНЫ: конец ===== */';
-for (const file of ['index.html', 'kit.html', 'hub.html']) {
+for (const file of ['index.html', 'kit.html', 'hub.html', 'project.html']) {
   const html = readFileSync(join(here, file), 'utf8');
   const a = html.indexOf(START), b = html.indexOf(END);
   if (a < 0 || b < 0) { fails.push(`${file}: нет маркеров блока токенов`); continue; }
@@ -28,7 +29,8 @@ for (const file of ['index.html', 'kit.html', 'hub.html']) {
   const raw = outside.match(/#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/g);
   if (raw) fails.push(`${file}: сырые цвета вне токенов: ${[...new Set(raw)].join(', ')}`);
 }
-for (const [file, href, what] of [['index.html', 'kit.html', '«Каркас Г»'], ['index.html', 'hub.html', '«Хаб Г»'], ['kit.html', 'hub.html', '«Хаб Г»']])
+for (const [file, href, what] of [['index.html', 'kit.html', '«Каркас Г»'], ['index.html', 'hub.html', '«Хаб Г»'], ['kit.html', 'hub.html', '«Хаб Г»'],
+  ['index.html', 'project.html', '«Проект Г»'], ['kit.html', 'project.html', '«Проект Г»'], ['hub.html', 'project.html', '«Проект Г»']])
   if (!readFileSync(join(here, file), 'utf8').includes(`href="${href}"`)) fails.push(`${file} не ссылается на ${what} (${href})`);
 
 // 2. Живая проверка витрины концепций
@@ -475,8 +477,223 @@ if (shots) for (const t of ['light', 'dark']) {
   await page.locator('body').screenshot({ path: join(shots, `hub-390-${t}.png`) });
   await page.setViewportSize({ width: 1500, height: 900 });
 }
+// 7. «Проект Г» (project.html): каждый экран, панель и слой × 2 темы × 360/390 × 4 состояния, затем сценарий переходов
+const projUrl = pathToFileURL(join(here, 'project.html')).href;
+await page.goto('about:blank'); await page.goto(`${projUrl}#project/light/360/full`); await page.waitForSelector('.phone');
+const projSet = h => page.evaluate(x => window.projSet(x), h);
+const pEntries = await page.evaluate(() => window.projEntries());
+const projMd = readFileSync(join(here, 'screens-project.md'), 'utf8');
+// Перечень волны — группа «Проект» раздела 5 proposal.md (пункты 16–25), экран за экраном
+for (const id of ['project', 'allp', 'palette', 'pchats', 'chat', 'pocket', 'pfeats', 'feature', 'fsteps', 'fdecisions', 'fmockups', 'fevents', 'ptasks', 'pboard', 'ptask', 'tasksp', 'move', 'newtask',
+  'files', 'fileview', 'changes', 'diff', 'commit', 'where', 'docs', 'doc', 'dossier', 'team', 'skills', 'codegraph', 'arch', 'tools', 'services', 'psettings', 'pmodels', 'pusage', 'reader'])
+  if (!pEntries.some(e => e.id === id)) fails.push(`проект: нет экрана «${id}» из перечня волны`);
+for (const e of pEntries) {
+  if (!new RegExp(`^\\| \\*\\*[^|]+\\*\\* \\(\`${e.id}\`\\)[^\\n]*(\\|[^|\\n]{20,}){5}\\|$`, 'm').test(projMd)) fails.push(`screens-project.md: нет строки для «${e.id}» в таблице экранов`);
+  if (!projMd.includes(`| \`${e.id}\` |`)) fails.push(`screens-project.md: нет переходов для «${e.id}»`);
+}
+let projStates = 0;
+for (const e of pEntries) for (const t of ['light', 'dark']) for (const w of [360, 390]) for (const s of Object.keys(HUB_STATE)) {
+  const tag = `проект ${e.id}/${t}/${w}/${s}`;
+  await projSet(`${e.id}/${t}/${w}/${s}`);
+  for (const m of await measure()) fails.push(`${tag}: ${m}`);
+  // У панели состояние живёт в шторке; у экрана и слоя — в теле экрана
+  const info = await page.evaluate(([sel, panel, id]) => {
+    const ph = document.querySelector('.phone');
+    const where = panel ? ph.querySelector('.sheet') : ph;
+    return {
+      theme: document.documentElement.dataset.theme, w: Math.round(ph.getBoundingClientRect().width),
+      state: !!where?.querySelector(sel), tabbar: ph.querySelectorAll('.tabbar').length,
+      layer: ph.querySelectorAll('.sheet, .drawer, .dialog').length,
+      rail: panel ? [...ph.querySelectorAll('.sheet [role="tab"]')].map(x => x.dataset.v + ':' + x.getAttribute('aria-selected')) : [],
+      errInFull: ph.querySelectorAll('[data-state="full"] .eic.err, [data-state="full"] [aria-busy]').length,
+      retry: ph.querySelectorAll('[data-state="error"] [data-act="retry"]').length,
+      dd: [...document.querySelectorAll('#spec dd')].filter(d => d.textContent.trim().length > 20).length,
+      raw: /undefined|NaN|\$\{/.test(ph.textContent + ph.innerHTML.replace(/<path[^>]*>/g, '')),
+    };
+  }, [HUB_STATE[s], e.panel, e.id]);
+  if (info.theme !== t) fails.push(`${tag}: тема не применилась`);
+  if (Math.abs(info.w - w) > 1) fails.push(`${tag}: телефон шириной ${info.w}, а не ${w}`);
+  if (!info.state) fails.push(`${tag}: не видно состояния (${HUB_STATE[s]})${e.panel ? ' в шторке панели' : ''}`);
+  if (s === 'full' && info.errInFull) fails.push(`${tag}: в «с данными» видна ошибка или загрузка`);
+  if (s === 'error' && !info.retry) fails.push(`${tag}: у ошибки нет «Повторить»`);
+  if (e.layer && !info.layer) fails.push(`${tag}: слой не открыт`);
+  if (e.panel && (info.rail.length !== 5 || !info.rail.includes(`${e.id}:true`))) fails.push(`${tag}: рельса панелей не та (${info.rail.join(', ')})`);
+  if (!e.layer && info.tabbar !== (e.notab ? 0 : 1)) fails.push(`${tag}: таббар ${e.notab ? 'есть там, где экран отдан целиком' : 'пропал'}`);
+  if (info.dd !== 6) fails.push(`${tag}: неполная анатомия (${info.dd} из 6)`);
+  if (info.raw) fails.push(`${tag}: в разметке undefined / NaN / незакрытый шаблон`);
+  projStates++;
+}
+
+// Сценарий переходов внутри телефона: 360, светлая, с данными — весь проект подряд
+const pfail = m => fails.push(`проект: ${m}`);
+const pr = (sel, o) => page.locator(`.phone ${sel}`, o);
+const pat = async (id, why) => { const c = await page.locator('.phone .screen').getAttribute('data-screen'); if (c !== id) pfail(`${why}: ждали экран «${id}», стало «${c}»`); };
+const psheetY = async () => (await pr('.sheet').count())
+  ? pr('.sheet').evaluate(e => e.getBoundingClientRect().top - e.closest('.phone').getBoundingClientRect().top) : -1;
+const ptitle = async () => (await pr('[data-sheet-title]').count()) ? pr('[data-sheet-title]').textContent() : '(шторки нет)';
+const phas = async (sel, text) => (await pr(sel).filter({ hasText: text }).count()) > 0;
+await projSet('project/light/360/full');
+try {
+  // Шапка: имя проекта целиком, активен таб «Проекты», разделы — сегменты под шапкой
+  if ((await pr('.tab[aria-current="page"]').getAttribute('data-v')) !== 'projects') pfail('при старте активен не таб «Проекты»');
+  if (!(await pr('.hdr .htitle').evaluate(e => e.scrollWidth <= e.clientWidth))) pfail('имя проекта в шапке обрезано');
+  await pr('[aria-label="Разделы проекта"] [data-v="pchats"]').click(); await pat('pchats', 'сегмент «Чаты»');
+  // Дерево: ветки, шеврон сворачивает, поиск идёт и по веткам, пустой поиск, очистка
+  if ((await pr('.row.br').count()) !== 3) pfail('ветки в дереве не видны');
+  await pr('[aria-label="Свернуть ветки: Шапка чата: вариант D"]').click();
+  if ((await pr('.row.br').count()) !== 1) pfail('шеврон не свернул ветки');
+  await pr('[data-input="qPChats"]').fill('тёмная');
+  if ((await pr('.r56[data-v="chat"]').count()) !== 1) pfail('поиск не нашёл чат по его ветке');
+  await pr('[data-input="qPChats"]').fill('нетакогочата');
+  if (!(await pr('.empty.compact').count())) pfail('пустой поиск в дереве без компактного EmptyState');
+  await pr('[aria-label="Очистить поиск"]').click();
+  // Чат: без таббара, карман, шторка панелей на последней панели рельсы, высота, рельса
+  await pr('.r56[data-v="chat"]').first().click(); await pat('chat', 'строка дерева');
+  if (await pr('.tabbar').count()) pfail('в чате таббар не скрылся');
+  await pr('[data-act="ov"][data-v="pocket"]').click();
+  if (!(await pr('.drawer').count())) pfail('название чата не открыло карман');
+  await page.keyboard.press('Escape');
+  if (await pr('.drawer').count()) pfail('Esc не закрыл карман');
+  await pr('[aria-label="Панели проекта"]').click();
+  if ((await psheetY()) > 40) pfail('панели открылись не почти на весь экран');
+  if ((await ptitle()) !== 'Изменения') pfail('шторка открылась не на последней панели рельсы');
+  await pr('.grip').click();
+  if ((await psheetY()) < 200) pfail('ручка не опустила панели до половины');
+  await pr('[role="tab"][aria-label="Файлы"]').click();
+  if ((await ptitle()) !== 'Файлы') pfail('рельса не переключила панель');
+  if ((await psheetY()) < 200) pfail('смена панели поменяла высоту шторки');
+  // Файлы: «вверх», папка, файл экраном без таббара, «назад» — в ту же шторку, папку и высоту
+  await pr('[aria-label="На уровень вверх"]').click();
+  if (!(await phas('.row', 'mobile-redesign'))) pfail('«вверх» не поднял на уровень');
+  await pr('.row[data-act="dir"][data-v="mobile-redesign"]').click();
+  await pr('.row[data-act="file"][data-v="check.mjs"]').click(); await pat('fileview', 'файл в панели');
+  if (await pr('.sheet').count()) pfail('файл открылся в шторке, а не экраном');
+  if (await pr('.tabbar').count()) pfail('в просмотре файла таббар не скрылся');
+  await pr('[aria-label="Назад"]').click(); await pat('chat', '«назад» из файла');
+  if ((await ptitle()) !== 'Файлы') pfail('«назад» из файла не вернул шторку «Файлы»');
+  if (!(await pr('.row[data-v="check.mjs"]').count())) pfail('«назад» из файла потерял папку');
+  if ((await psheetY()) < 200) pfail('«назад» из файла не сохранил высоту шторки');
+  // Изменения: дифф, «Отменить» — диалог и Esc по одному слою, «назад» — в шторку
+  await pr('[role="tab"][aria-label="Изменения"]').click();
+  await pr('.sheet .row[data-v="diff"]').first().click(); await pat('diff', 'файл в «Изменениях»');
+  await pr('[aria-label="Отменить изменения в файле"]').click();
+  if (!(await pr('.dialog').count())) pfail('«Отменить изменения» не открыл диалог');
+  await page.keyboard.press('Escape');
+  if (await pr('.dialog').count()) pfail('Esc не закрыл диалог');
+  await pat('diff', 'Esc на диалоге');
+  await pr('[aria-label="Назад"]').click();
+  if ((await ptitle()) !== 'Изменения') pfail('«назад» из диффа не вернул шторку «Изменения»');
+  // Коммит: неактивен без сообщения, генерация включает, коммит → тост и пустые «Изменения», бейдж пропал
+  await pr('.sheet [data-v="commit"]').click(); await pat('commit', '«Коммит» в шторке');
+  if (!(await pr('[data-act="commit"]').isDisabled())) pfail('«Закоммитить» активна без сообщения');
+  await pr('[data-act="genmsg"]').click();
+  if (await pr('[data-act="commit"]').isDisabled()) pfail('сообщение не включило «Закоммитить»');
+  await pr('[data-act="commit"]').click(); await pat('chat', 'после коммита');
+  if (!(await phas('.toast', '3f2a91c'))) pfail('коммит не показал тост с хешем');
+  if (!(await pr('.sheet .empty').count())) pfail('после коммита «Изменения» не опустели');
+  if (await pr('.hdr .badge').count()) pfail('после коммита не пропал бейдж «есть изменения»');
+  await page.keyboard.press('Escape');
+  if (await pr('.sheet').count()) pfail('Esc не закрыл шторку панелей');
+  // «Где»: в половину, выбор ветки меняет чип
+  await pr('[data-act="ov"][data-v="where"]').click();
+  if ((await psheetY()) < 200) pfail('«Где» открылась не в половину');
+  await pr('[role="radio"][data-v="master"]').click();
+  if (!(await pr('[data-where]').textContent()).includes('master')) pfail('выбор ветки не поменял чип «Где»');
+  // Строка фичи → фича; вкладки меняются на месте и не растят стек
+  await pr('.fstrip').click(); await pat('feature', 'строка фичи в чате');
+  await pr('[aria-label="Вкладки фичи"] [data-v="fsteps"]').click(); await pat('fsteps', 'вкладка «Шаги»');
+  await pr('.row[data-v="ptask"]').first().click(); await pat('ptask', 'шаг фичи');
+  await pr('[aria-label="Назад"]').click(); await pat('fsteps', '«назад» из задачи шага');
+  await pr('[aria-label="Назад"]').click(); await pat('chat', '«назад» с вкладки фичи (стек не должен расти)');
+  await pr('[aria-label="Назад"]').click(); await pat('pchats', '«назад» из чата');
+  // Задачи: доска — одна колонка за раз, перенос шторкой, «назад» — с той же колонкой, новая задача
+  await pr('[aria-label="Разделы проекта"] [data-v="ptasks"]').click(); await pat('ptasks', 'сегмент «Задачи»');
+  await pr('[aria-label="Вид задач"] [data-v="pboard"]').click(); await pat('pboard', 'вид «Доска»');
+  await pr('[data-act="col"][data-v="done"]').click();
+  if (!(await phas('.tcard', 'Г1 · Каркас Г')) || (await phas('.tcard', 'Г4'))) pfail('чип колонки показал не одну колонку');
+  await pr('.tcard').first().click(); await pat('ptask', 'карточка доски');
+  await pr('[aria-label^="Переместить в…"]').click();
+  if ((await psheetY()) < 200) pfail('«Переместить в…» открылась не в половину');
+  await pr('[role="radio"][data-v="review"]').click();
+  if (await pr('.sheet').count()) pfail('выбор колонки не закрыл шторку');
+  if (!(await pr('.hdr .hsub').textContent()).includes('На проверке')) pfail('колонка задачи не сменилась');
+  await pr('[aria-label="Назад"]').click(); await pat('pboard', '«назад» из задачи на доску');
+  if ((await pr('[data-act="col"][data-v="done"]').getAttribute('aria-pressed')) !== 'true') pfail('после «назад» доска потеряла колонку');
+  await pr('.fab').click();
+  if ((await psheetY()) > 40) pfail('«Новая задача» открылась не почти на весь экран');
+  if (!(await pr('[data-act="create"]').isDisabled())) pfail('«Создать задачу» активна без названия');
+  await pr('[data-input="ntTitle"]').fill('Проверить тёмную тему');
+  await pr('[data-act="create"]').click();
+  if ((await pr('.sheet').count()) || !(await phas('.toast', 'создана'))) pfail('создание задачи не закрыло шторку с тостом');
+  // Документы и история решений: вернулись на телефон; «назад» по цепочке — в шторку «Документы»
+  await pr('[aria-label="Панели проекта"]').click(); await pr('[role="tab"][aria-label="Документы"]').click();
+  await pr('.row[data-v="ADR-023 · Контекст хода"]').click(); await pat('doc', 'документ в панели');
+  await pr('[aria-label="История решений по файлу"]').click(); await pat('dossier', '«История решений по файлу»');
+  await pr('.row[data-act="dos"][data-v="1"]').click();
+  if (!(await phas('.dos', 'Шторка с двумя высотами'))) pfail('паспорт не раскрылся');
+  await pr('[data-input="qDos"]').fill('селектор');
+  if ((await pr('.row[data-act="dos"]').count()) !== 1) pfail('поиск по решениям не отфильтровал');
+  await pr('[aria-label="Очистить поиск"]').click();
+  await pr('[aria-label="Назад"]').click(); await pat('doc', '«назад» из истории');
+  await pr('[aria-label="Назад"]').click(); await pat('pboard', '«назад» из документа');
+  if ((await ptitle()) !== 'Документы') pfail('«назад» из документа не вернул шторку «Документы»');
+  // «Все панели» → настройки → «Удалить» — диалог; модели — шторка выбора; «назад» — в «Все панели»
+  await pr('[role="tab"][aria-label="Все панели"]').click();
+  await pr('.row[data-v="psettings"]').click(); await pat('psettings', '«Настройки проекта» во всех панелях');
+  await pr('.row', { hasText: 'Удалить проект' }).click();
+  if (!(await pr('.dialog').count())) pfail('«Удалить проект» не открыл диалог');
+  await pr('.dialog .t', { hasText: 'Отмена' }).click();
+  if (await pr('.dialog').count()) pfail('«Отмена» не закрыла диалог');
+  await pr('.row[data-v="pmodels"]').click(); await pat('pmodels', '«Модели проекта»');
+  await pr('.row[data-act="pick"][data-v="strong"]').click();
+  if ((await psheetY()) < 200) pfail('выбор модели открылся не в половину');
+  await pr('[role="radio"][data-v="Sonnet 5.5"]').click();
+  if ((await pr('[data-slot="strong"]').textContent()) !== 'Sonnet 5.5') pfail('выбор модели не поменял слот');
+  await pr('[aria-label="Назад"]').click(); await pat('psettings', '«назад» из моделей');
+  await pr('[aria-label="Назад"]').click();
+  if ((await ptitle()) !== 'Все панели') pfail('«назад» из настроек не вернул «Все панели»');
+  await page.keyboard.press('Escape');
+  // Повторный тап по «Проектам» — к обзору
+  await pr('.tab[data-v="projects"]').click(); await pat('project', 'повторный тап по «Проектам»');
+  // Сервисы: кнопка меняет метку; ридер из чата без таббара; палитра AI проекта
+  await projSet('services/light/360/full');
+  await pr('[aria-label="Запустить: Бэкенд"]').click();
+  if (!(await pr('.trow', { hasText: 'Бэкенд' }).textContent()).includes('работает')) pfail('«Запустить» не поменял метку сервиса');
+  await projSet('chat/light/360/full');
+  await pr('.tcard[data-v="reader"]').click(); await pat('reader', 'карточка ссылки в чате');
+  if (await pr('.tabbar').count()) pfail('в ридере таббар не скрылся');
+  await pr('[aria-label="Назад"]').click(); await pat('chat', '«назад» из ридера');
+  await projSet('project/light/360/full');
+  await pr('.tab.ai').click();
+  if ((await psheetY()) < 200) pfail('палитра AI проекта открылась не в половину');
+  await pr('.row', { hasText: 'Новый чат в проекте' }).click(); await pat('chat', '«Новый чат в проекте»');
+  // Ошибка панели → «Повторить» → данные в шторке
+  await projSet('changes/light/360/error'); await pr('.sheet [data-act="retry"]').click();
+  if (!(await pr('.sheet [data-state="full"] .row').count())) pfail('«Повторить» в панели не вернул данные');
+  // Переключатели витрины
+  await projSet('project/light/360/full');
+  await page.click('[data-entry="pboard"]'); await pat('pboard', 'пункт витрины «Задачи · доска»');
+  await page.click('#c-theme [data-v="dark"]');
+  if ((await page.evaluate(() => document.documentElement.dataset.theme)) !== 'dark') pfail('тема не переключилась');
+  await page.click('#c-width [data-v="390"]');
+  if (Math.abs(await page.locator('.phone').evaluate(e => e.getBoundingClientRect().width) - 390) > 1) pfail('ширина 390 не применилась');
+} catch (e) { pfail(`сценарий оборвался: ${e.message.split('\n')[0]}`); }
+
+// Кадры «Проекта Г»: ключевые экраны, панели и слои, 390, обе темы — сеткой 7 × 2
+if (shots) for (const t of ['light', 'dark']) {
+  await page.goto('about:blank'); await page.goto(projUrl); await page.waitForSelector('.phone');
+  const parts = [];
+  for (const id of ['project', 'pchats', 'chat', 'changes', 'commit', 'files', 'fileview', 'feature', 'pboard', 'ptask', 'newtask', 'docs', 'dossier', 'allp']) {
+    await projSet(`${id}/${t}/390/full`); await page.waitForTimeout(150);
+    parts.push(await page.locator('.phone').screenshot());
+  }
+  await page.setViewportSize({ width: 7 * 402, height: 900 });
+  await page.setContent(`<body style="margin:0; display:flex; flex-wrap:wrap; gap:12px; width:${7 * 402}px">${parts.map(b => `<img src="data:image/png;base64,${b.toString('base64')}">`).join('')}</body>`);
+  await page.locator('body').screenshot({ path: join(shots, `project-390-${t}.png`) });
+  await page.setViewportSize({ width: 1500, height: 900 });
+}
 await browser.close();
 
-console.log(`состояний проверено: ${states} в витрине концепций, ${kitStates} в «Каркасе Г» (× 13 примитивов), ${hubStates} в «Хабе Г» (${entries.length} экранов и слоёв)`);
+console.log(`состояний проверено: ${states} в витрине концепций, ${kitStates} в «Каркасе Г» (× 13 примитивов), ${hubStates} в «Хабе Г» (${entries.length} экранов и слоёв), ${projStates} в «Проекте Г» (${pEntries.length} экранов, панелей и слоёв)`);
 if (fails.length) { console.log(`ОШИБОК: ${fails.length}`); for (const f of [...new Set(fails)].slice(0, 60)) console.log(' - ' + f); process.exit(1); }
 console.log('ок: ошибок консоли нет, переполнения нет, все цели ≥ 40 px, сырых цветов вне токенов нет');

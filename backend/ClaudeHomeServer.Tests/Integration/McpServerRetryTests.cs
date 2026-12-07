@@ -92,7 +92,12 @@ public class McpServerRetryTests
                 try { ctx = await listener.GetContextAsync(); }
                 catch (Exception) { return; }   // listener закрыт по выходу из теста
 
-                var (status, body) = respond(Interlocked.Increment(ref requests));
+                // Стартовый GET /api/auth/me (пояс пользователя, 9902a2c54) — не вызов
+                // инструмента: отвечаем без пояса и в счётчик не берём, иначе сценарий
+                // сдвигается на запрос, а «сколько раз дошёл POST» врёт на единицу
+                var (status, body) = ctx.Request.Url?.AbsolutePath == "/api/auth/me"
+                    ? (200, "{}")
+                    : respond(Interlocked.Increment(ref requests));
                 var bytes = Encoding.UTF8.GetBytes(body);
                 ctx.Response.StatusCode = status;
                 ctx.Response.ContentType = "application/json";

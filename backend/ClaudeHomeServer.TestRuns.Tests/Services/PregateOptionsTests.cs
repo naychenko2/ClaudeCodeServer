@@ -145,11 +145,14 @@ public class PregateOptionsTests
         var fast = options.Checks.Single(c => c.Name == "быстрые тесты");
         fast.Order.Should().Be(35);
         fast.WhenChanged.Should().Equal("backend/", "scripts/");
-        // Монолит и Llm.Tests (2) идут шардами по классам (scripts/test-shards.py --run-fast), остальное — одним процессом.
+        // В2-C: сборка и Fast идут через scripts/pregate-affected.py — он сужает решение до затронутых
+        // проектов (tests-affected.sh --projects) и передаёт сформированный slnx в test-shards.py --run-fast.
+        // Монолит и Llm.Tests (2) идут шардами по классам, остальное — одним процессом.
         // В --split только числа: конфиг серверный, а скрипт — из дерева ветки, и parse_split деревьев до
         // адаптивных шардов падает на «=auto». N по нагрузке включает Env, которого старый скрипт не видит
         fast.Command.Should().Be("python3");
-        fast.Args.Should().ContainInOrder("-I", "scripts/test-shards.py", "--run-fast", "backend/ClaudeHomeServer.slnx",
+        fast.Args.Should().ContainInOrder("-I", "scripts/pregate-affected.py", "fast", "backend/ClaudeHomeServer.slnx",
+            ".cc-attachments/pregate/affected.slnx",
             "--split", "backend/ClaudeHomeServer.Tests=3,backend/ClaudeHomeServer.Llm.Tests=2", "--filter",
             "Category!=Host&Category!=Slow&Category!=Integration&Category!=Node&Category!=Bench",
             "--results", ".cc-attachments/pregate-fast");
@@ -158,6 +161,12 @@ public class PregateOptionsTests
         {
             ["CCS_TEST_SHARDS_ADAPTIVE"] = "backend/ClaudeHomeServer.Tests=" + AdaptiveShards.DefaultMax,
         });
+
+        // В2-C: build тоже через скрипт — он собирает затронутое (или всё решение при фолбэке)
+        var build = options.Checks.Single(c => c.Name == "build");
+        build.Command.Should().Be("python3");
+        build.Args.Should().ContainInOrder("-I", "scripts/pregate-affected.py", "build",
+            "backend/ClaudeHomeServer.slnx", ".cc-attachments/pregate/affected.slnx");
 
         // Сторожа длительности в предгейте нет: порог по стене на общей машине — шум; он живёт в CI и в ручном --check
         options.Checks.Select(c => c.Name).Should().NotContain("сторож длительности");

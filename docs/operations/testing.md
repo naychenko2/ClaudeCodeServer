@@ -380,6 +380,20 @@ backend/X.slnx»); сборка проекта решение не покрыв�
 правилу под этим потолком; число из `--split` для него — значение без переменной. `Env` у
 `PregateCheckOptions` — поверх него служебные `DOTNET_CLI_UI_LANGUAGE=en`, `DOTNET_NOLOGO=1`.
 
+С шага В2-C проверки `build` (Order 30) и «быстрые тесты» (Order 35) идут через
+[scripts/pregate-affected.py](../../scripts/pregate-affected.py): он сужает решение до затронутых
+проектов (`scripts/tests-affected.sh --projects` — обратный граф ProjectReference) и пишет
+`.cc-attachments/pregate/affected.slnx` (атомарно, через `os.replace`); `build` собирает его,
+`fast` передаёт в `test-shards.py --run-fast` с тем же `--split`, отфильтрованным по затронутым
+(проект вне набора не собирался — его запись из `--split` отбрасывается). Фолбэк «весь исходный
+slnx» — fail-closed, побайтовая копия источника: маппер упал или вернул пусто при правках
+`backend/`, в изменениях есть `*.slnx`, `backend/Directory.Build.*`, `Directory.Packages.props`,
+`global.json`, `nuget.config` или любой файл `backend/ClaudeHomeServer.Core/` (контракты),
+список изменений пуст; причина печатается одной строкой в stdout. На деревьях без
+`scripts/pregate-affected.py` проверки получают `NotRun` («нет файла … в этом дереве») — вердикт
+не зелёный (`Unmeasured`), шаг не закрывается. Финальный полный прогон остаётся за CI — сужение
+ускоряет только итерацию (замер — [docs/research/gate-speed-baseline-2026-12.md](../research/gate-speed-baseline-2026-12.md)).
+
 Rest-процесс идёт с `-m:6` (`REST_MAX_CPUS` в скрипте): `dotnet test` на решении передаёт MSBuild
 голый `-maxcpucount` (все ядра), и без ограничения rest поднимал свои 37 тестовых проектов разом —
 дерево до 36–43 процессов, пик 16,4–17,8 ГиБ суммы RSS и 9,2 ГиБ реальной памяти cgroup; с `-m:6` —

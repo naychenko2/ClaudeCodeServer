@@ -3100,12 +3100,16 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       pocket={pocket}
       onOpenPanels={onOpenPanels}
       panelsBadge={panelsBadge}
-      onBranchChat={onBranchChat ?? (() => {
+      // Ч1д (Major 1): передаётся ФУНКЦИЯ без вызова. Прежний IIFE `?? (() => {...})()`
+      // вычислялся на рендере: открытие чата с ChatBranch и user-репликой само уходило
+      // в api.chats.branch (POST) и навигировало. Без фичи ветвления дефолт не
+      // передаётся вовсе — пункта в шторке нет, как и при отсутствии команды владельца
+      onBranchChat={onBranchChat ?? (branchAvailable ? () => {
         const anchors = branchAnchors.userIdx;
         const last = anchors.length > 0 ? anchors[anchors.length - 1] : -1;
         if (last < 0 || !branchAvailable) return;
         void handleBranch({ userMessageIndex: last, anchorText: branchAnchorText(last), include: 'turn' });
-      })()}
+      } : undefined)}
     />
   );
   // Детский режим (Ф1h, решение Андрея 19.11, разрез §16): при childFeedKinds шапка

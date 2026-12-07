@@ -1530,8 +1530,17 @@ function useMobileTurn(sessionId: string, isWaiting: boolean, enabled: boolean):
   }, [sessionId, enabled]);
 
   // Затравка и гашение от ленты: ход уже идёт — отсчёт с этого момента; лента знает
-  // финал — снимаем. Внутри одного хода повторные isWaiting не сбрасывают отсчёт.
+  // финал — снимаем. Смена чата (Ч1д Major 2): затравка прошлого хода не переезжает —
+  // сброс ДО проверки isWaiting, чтобы новый «думающий» чат заново засеялся с нуля.
+  // Внутри одного хода повторные isWaiting не сбрасывают отсчёт.
+  const seenSessionRef = useRef<string | null>(null);
   useEffect(() => {
+    const chatChanged = seenSessionRef.current !== sessionId;
+    seenSessionRef.current = sessionId;
+    if (chatChanged && startedRef.current != null) {
+      startedRef.current = null;
+      setStartedAt(null);
+    }
     if (!enabled) {
       startedRef.current = null;
       setStartedAt(null);
@@ -1544,7 +1553,7 @@ function useMobileTurn(sessionId: string, isWaiting: boolean, enabled: boolean):
       startedRef.current = null;
       setStartedAt(null);
     }
-  }, [enabled, isWaiting]);
+  }, [sessionId, enabled, isWaiting]);
 
   // Секунды — один интервал на живой ход
   useEffect(() => {

@@ -92,15 +92,29 @@ const rowProps = (over: Record<string, unknown> = {}) => ({
 });
 
 describe('Ч5 · «Обсудить с командой» на телефоне', () => {
-  it('двойной тап «Начать обсуждение» — один запуск', async () => {
-    // onStart не резолвится: замок держится до конца промиса, второй тап его видит
-    const onStart = vi.fn(() => new Promise<void>(() => {}));
+  it('двойной тап на синхронном onStart — один запуск (тапы в разных act())', async () => {
+    // Боевой onStart синхронный (возвращает undefined): замок держится ДО подтверждения
+    // отправки, а не один тик — второй тап в следующем act() блокируется busyRef
+    // (linkedom стреляет по disabled-кнопке, поэтому барьер именно замок, не disabled)
+    const onStart = vi.fn(() => {});
     await render(createElement(TeamSheetMobile, sheetProps({ onStart })));
     const btn = doc.querySelector('[data-testid="team-start"]') as HTMLButtonElement;
     expect(btn).toBeTruthy();
     expect(btn.disabled).toBe(false);
-    await act(async () => { btn.click(); btn.click(); });
+    await act(async () => { btn.click(); });
+    await act(async () => { btn.click(); });
     expect(onStart).toHaveBeenCalledTimes(1);
+  });
+
+  it('отказ onStart (false) — замок снят, повтор возможен', async () => {
+    // Отправка не ушла: шторка открыта, повтор должен быть возможен
+    const onStart = vi.fn(async () => false);
+    await render(createElement(TeamSheetMobile, sheetProps({ onStart })));
+    const btn = doc.querySelector('[data-testid="team-start"]') as HTMLButtonElement;
+    await act(async () => { btn.click(); });
+    expect(onStart).toHaveBeenCalledTimes(1);
+    await act(async () => { btn.click(); });
+    expect(onStart).toHaveBeenCalledTimes(2);
   });
 
   it('в чате вне проекта кнопки нет; в проектном — одна', async () => {
@@ -109,6 +123,60 @@ describe('Ч5 · «Обсудить с командой» на телефоне'
     await act(async () => { outside.unmount(); });
     await render(createElement(ComposerBottomRow, rowProps({ team: { active: false, onClick: () => {} } })));
     expect(doc.querySelectorAll('[data-composer-row-team]').length).toBe(1);
+  });
+
+  it('выбор механики: discuss по умолчанию, доступность по скиллам, потолок по механике', async () => {
+    const P6: Persona[] = ['Вера', 'Глеб', 'Марк', 'Майя', 'Полина', 'Тимур']
+      .map((name, i) => persona(`p${i + 1}`, name));
+    const row = (id: string) => doc.querySelector(`[data-team-row="${id}"]`) as HTMLButtonElement;
+
+    // discuss выбран по умолчанию (mech=null)
+    const root = await render(createElement(TeamSheetMobile, sheetProps({ candidates: P6 })));
+    expect((doc.querySelector('[data-team-mech="discuss"]') as HTMLElement).getAttribute('aria-pressed')).toBe('true');
+
+    // доступность механик: скилл установлен — панель активна, нет — консенсус задизейблен
+    await act(async () => {
+      root.render(createElement(TeamSheetMobile, sheetProps({
+        candidates: P6, availableSkills: ['panel-of-experts', 'review-consilium'],
+      })));
+    });
+    expect((doc.querySelector('[data-team-mech="panel"]') as HTMLButtonElement).disabled).toBe(false);
+    expect((doc.querySelector('[data-team-mech="consensus"]') as HTMLButtonElement).disabled).toBe(true);
+
+    // клик по чипу механики зовёт onPickMech
+    const onPickMech = vi.fn();
+    await act(async () => {
+      root.render(createElement(TeamSheetMobile, sheetProps({
+        candidates: P6, availableSkills: ['panel-of-experts'], onPickMech,
+      })));
+    });
+    await act(async () => { (doc.querySelector('[data-team-mech="panel"]') as HTMLElement).click(); });
+    expect(onPickMech).toHaveBeenCalledWith('panel');
+
+    // потолок дискуссии — 2: при двух выбранных остальные строки задизейблены
+    await act(async () => {
+      root.render(createElement(TeamSheetMobile, sheetProps({
+        candidates: P6, selectedIds: ['p1', 'p2'],
+      })));
+    });
+    expect(row('p3').disabled).toBe(true);
+
+    // потолок ревью — 5: при пяти выбранных шестая задизейблена, пятая активна
+    await act(async () => {
+      root.render(createElement(TeamSheetMobile, sheetProps({
+        candidates: P6, selectedIds: ['p1', 'p2', 'p3', 'p4', 'p5'], mech: 'review',
+      })));
+    });
+    expect(row('p5').disabled).toBe(false);
+    expect(row('p6').disabled).toBe(true);
+
+    // потолок командной реализации — 8: все шесть активны
+    await act(async () => {
+      root.render(createElement(TeamSheetMobile, sheetProps({
+        candidates: P6, selectedIds: P6.map(p => p.id), mech: 'implementMode',
+      })));
+    });
+    expect(row('p6').disabled).toBe(false);
   });
 
   it('пустое поле — «Начать обсуждение» неактивна с подсказкой', async () => {

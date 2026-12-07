@@ -1308,18 +1308,20 @@ function AdultComposer({
   // overrideText — отправка мимо поля ввода (режим разговора шлёт свой буфер): текст
   // берётся из аргумента, а resetInput() НЕ зовётся, иначе петля затирала бы недописанный
   // черновик пользователя вместе с высотой поля.
+  // mechOverride — механика хода от вызывающего (мобильная шторка Ч5д передаёт выбранную
+  // в ней): иначе берётся teamMech из состояния.
   // Возвращает, ушёл ли ход: петля разговора по false возвращается слушать
-  const handleSend = async (overrideText?: string): Promise<boolean> => {
+  const handleSend = async (overrideText?: string, mechOverride?: TeamMechanicId | null): Promise<boolean> => {
     // Двойной тап по «Отправить» — одно сообщение: второй вызов в полёте отклоняется
     if (sendLockRef.current) return false;
     sendLockRef.current = true;
     try {
-      return await handleSendUnlocked(overrideText);
+      return await handleSendUnlocked(overrideText, mechOverride);
     } finally {
       sendLockRef.current = false;
     }
   };
-  const handleSendUnlocked = async (overrideText?: string): Promise<boolean> => {
+  const handleSendUnlocked = async (overrideText?: string, mechOverride?: TeamMechanicId | null): Promise<boolean> => {
     // ADR-016 §3.4: локальный проект с недоступной exec (устройство офлайн/нет
     // харнеса). Причину уже показал баннер над полем, здесь только гасим Enter
     if (execBlocked) return false;
@@ -1341,9 +1343,13 @@ function AdultComposer({
     // и вернуть его в поле при прерывании — правильное поведение
     if (overrideText === undefined) loopSentRef.current = false;
 
+    // Механика хода: выбранная в состоянии (раскрывашка/пилюля) либо override вызывающего
+    // (мобильная шторка Ч5д передаёт выбранную в ней)
+    const mech = mechOverride ?? teamMech;
+
     // Режим «Командная реализация»: обвязки нет — включаем режим на сессии и отправляем
     // тему обычным сообщением, дальше чат работает штабом (планирование → волны → проверка)
-    if (teamMech === 'implementMode') {
+    if (mech === 'implementMode') {
       if (!t) { setTeamOpen(true); return false; }
       // Вне проекта команды нет — состав обязателен (подсказка в зоне настроек)
       if (!isProjectChat && teamSettings.participants.length === 0) { setTeamOpen(true); return false; }
@@ -1362,7 +1368,14 @@ function AdultComposer({
         }
       }
       setLastMechanic(sessionId, 'implementMode');
-      onSend(t, attachments);
+      // Отказ отправки (onSend бросил) — шторка/раскрывашка остаются открытыми,
+      // текст цел в поле: человек может повторить или разобраться с причиной
+      try {
+        await onSend(t, attachments);
+      } catch {
+        showToast('Командная реализация', 'Не удалось отправить — текст сохранён в поле', 'error');
+        return false;
+      }
       setTeamMech(null);
       setTeamOpen(false);
       setTeamSettings(DEFAULT_TEAM_SETTINGS);
@@ -1371,26 +1384,33 @@ function AdultComposer({
     }
 
     // Командный ход: текст поля — тема, обвязка собирается buildTeamTurnText
-    if (teamMech) {
+    if (mech) {
       // Валидация: тема обязательна везде, кроме QA-цикла и ревью/красной команды
       // (они работают по текущему диффу/контексту); дискуссии и командной реализации
       // нужен хотя бы один участник (подсказка — в зоне настроек)
-      const topicOptional = teamMech === 'qa' || teamMech === 'review' || teamMech === 'redteam';
+      const topicOptional = mech === 'qa' || mech === 'review' || mech === 'redteam';
       if (!t && !topicOptional) { setTeamOpen(true); return false; }
-      if ((teamMech === 'discuss' || teamMech === 'implement') && teamSettings.participants.length === 0) { setTeamOpen(true); return false; }
+      if ((mech === 'discuss' || mech === 'implement') && teamSettings.participants.length === 0) { setTeamOpen(true); return false; }
       // Автопилот работает только через цикл «до готово»: включаем work-loop ДО отправки
       // (PUT /chats/{id}/loop), только если он ещё не активен. Включение может не удаться
       // (чат занят, 4xx/5xx, обрыв) — тогда ход НЕ отправляем (как с «Командной реализацией»
       // выше): иначе человек думает, что автопилот работает, а ушёл один обычный ход
-      if (teamMech === 'autopilot' && !workLoop?.active && onToggleWorkLoop) {
+      if (mech === 'autopilot' && !workLoop?.active && onToggleWorkLoop) {
         try {
           await onToggleWorkLoop();
         } catch {
           return false;
         }
       }
-      setLastMechanic(sessionId, teamMech);
-      onSend(buildTeamTurnText(teamMech, t, teamSettings, chatContext), [], { auto: true });
+      setLastMechanic(sessionId, mech);
+      // Отказ отправки (onSend бросил) — шторка/раскрывашка остаются открытыми,
+      // текст цел в поле, тост-ошибка: контракт Ч5д, повтор возможен
+      try {
+        await onSend(buildTeamTurnText(mech, t, teamSettings, chatContext), [], { auto: true });
+      } catch {
+        showToast('Командный ход', 'Не удалось отправить — текст сохранён в поле', 'error');
+        return false;
+      }
       setTeamMech(null);
       setTeamOpen(false);
       setTeamSettings(DEFAULT_TEAM_SETTINGS);
@@ -1404,17 +1424,14 @@ function AdultComposer({
     return true;
   };
 
-  // Ч5: «Начать обсуждение» в мобильной шторке — тот же командный ход, что ветка
-  // teamMech в handleSendUnlocked (onSend + buildTeamTurnText): тема из поля, обвязка
-  // из настроек. Валидация (тема, участники) уже на кнопке шторки — она disabled
-  // при пустом поле и без участников, повторная не нужна
-  const startTeamDiscussion = () => {
-    setLastMechanic(sessionId, 'discuss');
-    onSend(buildTeamTurnText('discuss', text.trim(), teamSettings, chatContext), [], { auto: true });
-    setTeamMech(null);
-    setTeamOpen(false);
-    setTeamSettings(DEFAULT_TEAM_SETTINGS);
-    resetInput();
+  // Ч5д: мобильный ход штаба идёт через ТЕ ЖЕ гейты, что и десктопный — handleSend
+  // (sendLockRef: замок двойного тапа) → handleSendUnlocked (execBlocked, ветка
+  // activeMode, валидация темы/участников). Механика уже выбрана в шторке (состояние
+  // teamMech); null — дискуссия по умолчанию. При успехе ветка mech сама закрывает
+  // шторку и чистит поле; при отказе возвращается false — шторка открыта, текст цел,
+  // тост-ошибку вешает сама ветка
+  const startTeamDiscussion = async (): Promise<boolean> => {
+    return await handleSend(undefined, teamMech ?? 'discuss');
   };
 
   // Хвост выхода из разговора. ДВЕ разновидности — прерывание хода в них НЕ одно и то же:
@@ -2927,13 +2944,17 @@ function AdultComposer({
             : undefined}
         />
       )}
-      {/* Ч5: мобильная шторка «Обсудить с командой» — вход из кнопки «Команда»
-          нижнего ряда и из пилюли механики; запуск — startTeamDiscussion */}
+      {/* Ч5/Ч5д: мобильная шторка «Обсудить с командой» — вход из кнопки «Команда»
+          нижнего ряда, из пилюли механики и из пункта «⋯» (та же шторка с выбором
+          механики); запуск — startTeamDiscussion через гейты handleSend */}
       {mobileIsland && (
         <TeamSheetMobile
           open={teamOpen}
           candidates={mentionable}
           selectedIds={teamSettings.participants.map(p => p.id)}
+          mech={teamMech}
+          availableSkills={skills.map(s => s.name)}
+          onPickMech={id => setTeamMech(id)}
           onToggle={p => setTeamSettings(s => ({
             ...s,
             participants: s.participants.some(x => x.id === p.id)

@@ -29,6 +29,9 @@ vi.stubGlobal('navigator', { language: 'ru-RU', onLine: true, userAgent: 'node' 
 vi.stubGlobal('HTMLElement', win.HTMLElement);
 vi.stubGlobal('Node', win.Node);
 vi.stubGlobal('Event', win.Event);
+// toast-модуль шлёт тосты через new CustomEvent(...) из глодла; без стаба это Node-событие,
+// и linkedom-овский dispatchEvent падает на eventPhase (паттерн CommitMobile/ServicesMobile)
+vi.stubGlobal('CustomEvent', win.CustomEvent);
 vi.stubGlobal('getComputedStyle', () => ({ overflowY: 'visible', lineHeight: '', font: '', paddingLeft: '0px', paddingRight: '0px', getPropertyValue: () => '' }));
 vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
@@ -264,5 +267,62 @@ describe('Ч3: цели нижнего ряда ≥ 40 и слот Ч4 (c3-по�
     }
     // Слот чипов строки контекста зарезервирован под Ч4
     expect(doc.querySelector('[data-composer-row-context]')).toBeTruthy();
+  });
+});
+
+// — Ч5д: ход штаба на мобиле идёт через гейты handleSend (доработка по ревью R-Ч5) —
+
+const teamPersona = (id: string, name: string) => ({ id, ownerId: 'u1', name, handle: id });
+
+// Открыть шторку «Обсудить с командой» и выбрать первого участника:
+// без участника кнопка запуска задизейблена (дискуссия требует хотя бы одного)
+const openTeamSheet = async () => {
+  const teamBtn = doc.querySelector('[data-composer-row-team]') as HTMLElement | null;
+  expect(teamBtn).toBeTruthy();
+  await act(async () => { teamBtn!.click(); });
+  const row = doc.querySelector('[data-team-row="p1"]') as HTMLElement | null;
+  expect(row).toBeTruthy();
+  await act(async () => { row!.click(); });
+};
+
+describe('Ч5д: ход штаба на мобиле — гейты и отказ', () => {
+  it('execBlocked не пускает ход штаба: onSend молчит, шторка открыта, текст цел (c4)', async () => {
+    const { props } = await renderComposer({
+      isProjectChat: true,
+      personas: [teamPersona('p1', 'Вера'), teamPersona('p2', 'Глеб')],
+      project: { id: 'pr1', capabilities: { exec: { available: false, reason: 'устройство офлайн' } } },
+    });
+    await openTeamSheet();
+    await typeInto('обсудим план');
+    await act(async () => { (doc.querySelector('[data-testid="team-start"]') as HTMLElement).click(); });
+    expect(props.onSend).not.toHaveBeenCalled();
+    // Шторка осталась открытой, текст в поле цел
+    expect(doc.querySelector('[data-testid="team-start"]')).toBeTruthy();
+    expect((doc.querySelector('textarea') as HTMLTextAreaElement).value).toBe('обсудим план');
+  });
+
+  it('отказ отправки: тост-ошибка, шторка открыта, текст цел (c2)', async () => {
+    const onSend = vi.fn(() => { throw new Error('сеть отвалилась'); });
+    const { props } = await renderComposer({
+      isProjectChat: true,
+      personas: [teamPersona('p1', 'Вера')],
+      onSend,
+    });
+    const toasts: Array<{ title: string; body: string; kind?: string }> = [];
+    const onToast = (e: Event) => { toasts.push((e as CustomEvent).detail); };
+    win.addEventListener('cc-local-toast', onToast);
+    try {
+      await openTeamSheet();
+      await typeInto('обсудим план');
+      await act(async () => { (doc.querySelector('[data-testid="team-start"]') as HTMLElement).click(); });
+      expect(onSend).toHaveBeenCalledTimes(1);
+      expect(toasts.length).toBe(1);
+      expect(toasts[0].kind).toBe('error');
+      // Шторка открыта, текст цел
+      expect(doc.querySelector('[data-testid="team-start"]')).toBeTruthy();
+      expect((doc.querySelector('textarea') as HTMLTextAreaElement).value).toBe('обсудим план');
+    } finally {
+      win.removeEventListener('cc-local-toast', onToast);
+    }
   });
 });

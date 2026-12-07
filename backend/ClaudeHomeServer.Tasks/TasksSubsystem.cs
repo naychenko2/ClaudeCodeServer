@@ -88,6 +88,10 @@ public sealed class TasksSubsystem : IAppSubsystem
         // при их простое. Шовы ILocalExecutorRoster / IKeyChatCardSender (Core) реализует Main.
         services.AddPromptSectionContributor<LocalExecutorsContributor>();
         services.AddGatedHostedService<LocalIdleNudgeService>(config, "tasks");
+        // В2-W1 (orchestrator-guard): сторож фичи — напоминание в ключевой чат простаивающей
+        // фичи (кулдаун, потолок, счётчик безрезультатных; состояние на диске data/feature-watch/).
+        // Швы IKeyChatCardSender / ISessionDirectory (Core) — те же, что у пинка простоя.
+        services.AddGatedHostedService<FeatureWatchService>(config, "tasks");
         // Журнал событий фичи (волна 3, Б8a): append-only JSONL, источник точной статистики.
         // Зависимость только на IConfiguration (DataPath) — новых швов нет.
         services.AddSingleton<FeatureJournalStore>();

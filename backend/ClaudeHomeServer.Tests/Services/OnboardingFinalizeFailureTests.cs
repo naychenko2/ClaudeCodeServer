@@ -33,42 +33,52 @@ public class OnboardingFinalizeFailureCollection;
 
 [Trait("Category", "Host")]
 [Collection("OnboardingFinalizeFailure")]
-public class OnboardingFinalizeFailureTests : IDisposable
+public class OnboardingFinalizeFailureTests : IClassFixture<OnboardingFinalizeFailureTests.Host>
 {
-    private readonly TestSessionBroadcaster _broadcaster = new();
-    private readonly TestWebApplicationFactory _factory;
+    private readonly Host _host;
     private readonly HttpClient _client;
 
-    // Шов сбоя, взводимый из тела теста: стартовый прогрев хоста (StartupWarmup) сам
-    // досевает заготовку через тот же метод — «вечный» бросок сломал бы прогрев, а
-    // разовый бросок, заведённый в конструкторе, прогрев бы съел.
-    private ThrowingBindings _bindings = null!;
-
-    public OnboardingFinalizeFailureTests()
+    public OnboardingFinalizeFailureTests(Host host)
     {
-        _factory = new TestWebApplicationFactory
+        _host = host;
+        _client = host.CreateAuthenticatedClient();
+    }
+
+    // Хост на КЛАСС (храповик HostPerClassRatchet): тест в классе один, состояние хоста
+    // (UserStore, онбординг-сессия) между тестами не течёт. Записывающий вещатель и шов
+    // сбоя — поля фикстуры; xunit создаёт её сам и гасит.
+    public sealed class Host : TestWebApplicationFactory
+    {
+        // Записывающий вещатель: счёт событий onboarding_completed
+        // (регистрация позже встроенной — побеждает)
+        public readonly TestSessionBroadcaster Broadcaster = new();
+
+        // Шов сбоя, взводимый из тела теста: стартовый прогрев хоста (StartupWarmup) сам
+        // досевает заготовку через тот же метод — «вечный» бросок сломал бы прогрев, а
+        // разовый бросок, заведённый в конструкторе, прогрев бы съел.
+        private ThrowingBindings _bindings = null!;
+
+        public Host()
         {
             ExtraServices = s =>
             {
-                // Записывающий вещатель: счёт событий onboarding_completed
-                // (регистрация позже встроенной — побеждает)
-                s.AddSingleton<ISessionBroadcaster>(_broadcaster);
+                s.AddSingleton<ISessionBroadcaster>(Broadcaster);
                 // Шов сбоя (R-Б12, M1): взводится в теле теста — бросает ОДИН досев
                 s.AddSingleton<PersonaBindingsService>(sp => _bindings = new ThrowingBindings(sp));
-            }
-        };
-        _client = _factory.CreateAuthenticatedClient();
-    }
+            };
+        }
 
-    public void Dispose() => _factory.Dispose();
+        // Взвести разовый сбой досева профиля (см. ThrowingBindings.ArmThrowOnce)
+        public void ArmThrowOnce() => _bindings.ArmThrowOnce();
+    }
 
     // Число событий onboarding_completed (session-группа: одно на финализацию)
     private int CompletedEvents =>
-        _broadcaster.Session.Count(t => t.Message is OnboardingCompletedMessage);
+        _host.Broadcaster.Session.Count(t => t.Message is OnboardingCompletedMessage);
 
     private async Task EnsureHomeConfiguredAsync()
     {
-        var homes = Path.Combine(_factory.TempDir, "homes");
+        var homes = Path.Combine(_host.TempDir, "homes");
         Directory.CreateDirectory(homes);
         (await _client.PutAsJsonAsync("/api/settings", new { defaultProjectsPath = homes }))
             .EnsureSuccessStatusCode();
@@ -116,7 +126,7 @@ public class OnboardingFinalizeFailureTests : IDisposable
         // Предохранитель personas_create держит, пока жива заготовка-ассистент — снимаем
         // статус заготовки (та же деградация, что в OnboardingControllerTests): предмет
         // теста — досев персоне, созданной мастером.
-        var users = _factory.Services.GetRequiredService<UserStore>();
+        var users = _host.Services.GetRequiredService<UserStore>();
         users.SetAssistantPersona(userId, null);
 
         // Персона создана В онбординге (X-Caller-Session-Id → OnboardingCreatedPersonaId):
@@ -133,7 +143,7 @@ public class OnboardingFinalizeFailureTests : IDisposable
 
         // Взводим разовый сбой ПЕРЕД первой попыткой: прогрев хоста уже досеял заготовку
         // боевым кодом, бросить должен именно досев финализации.
-        _bindings.ArmThrowOnce();
+        _host.ArmThrowOnce();
 
         // Первая попытка: SeedDefaultPersonaProfile бросает в середине финализации →
         // 500, событие и метрика не отправлены, флаг OnboardingFinalized НЕ поставлен.

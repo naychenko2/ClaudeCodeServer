@@ -7,7 +7,7 @@
 
 import { useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { C, FONT, SP, TB } from '../../lib/design';
+import { C, FONT, FS, SP, TB } from '../../lib/design';
 import { useIsTouch } from '../../lib/breakpoints';
 import { ICON_SIZE, ICON_STROKE } from './icons';
 
@@ -94,9 +94,11 @@ export function SidebarSection({ title, count, hint, actions, collapsedActions, 
 
 const ANIM_MS = 160;
 
+// Заголовок группы — капсом FS.xxs (primitives.md, «Левый карман»: группы FS.xxs
+// капсом; тот же кегль у .cap в витрине kit.html)
 const headStyle: React.CSSProperties = {
   display: 'flex', alignItems: 'center', gap: SP.xs,
   padding: `${SP.xs}px 0`, border: 'none', background: 'transparent', cursor: 'pointer',
-  fontFamily: FONT.sans, fontSize: 11.5, fontWeight: 600, color: C.textSecondary,
+  fontFamily: FONT.sans, fontSize: FS.xxs, fontWeight: 600, color: C.textSecondary,
   textTransform: 'uppercase', letterSpacing: '.03em',
 };

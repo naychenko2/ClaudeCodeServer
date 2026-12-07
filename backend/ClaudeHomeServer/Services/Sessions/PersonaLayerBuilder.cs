@@ -477,6 +477,15 @@ public sealed class PersonaLayerBuilder
         var extra = new List<string>(byPersona ?? []);
         extra.AddRange(TeamImplementPrompts.ModeDisallowed);
         if (team.CoordinatorNoCode) extra.AddRange(TeamImplementPrompts.CoordinatorDisallowed);
+        // Ф4 (блокер мержа): ключевой чат фичи со включённым штабом — фичевые наборы
+        // добавляются независимо от настройки CoordinatorNoCode: инвариант I3 «координатор
+        // фичи не меняет проект ни одним путём» не зависит от режима штаба. Дедупликация:
+        // CoordinatorDisallowed мог уже прийти от CoordinatorNoCode.
+        if (featureCoordinator)
+        {
+            extra.AddRange(TeamImplementPrompts.CoordinatorDisallowed.Except(extra, StringComparer.Ordinal));
+            extra.AddRange(TeamImplementPrompts.FeatureCoordinatorExtraDisallowed.Except(extra, StringComparer.Ordinal));
+        }
         return extra;
     }
 }

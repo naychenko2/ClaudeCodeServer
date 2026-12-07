@@ -37,12 +37,14 @@ public class WindowPaceTests
         pace.CrossingAt.Value.Should().BeBefore(Now.AddDays(3.5));
     }
 
-    [Fact]
-    public void Crossing_ExhaustedWindow_None()
+    [Theory]
+    [InlineData(100.0)]
+    [InlineData(130.0)]
+    public void Crossing_ExhaustedWindow_None(double usedPct)
     {
-        // 100 % израсходовано: пересечение темпа приходится на «сейчас» — CrossingAt
-        // не выдаётся (условие строгое: now < crossing), уровень решает over.
-        var pace = WindowPace.Compute(100.0, Now.AddDays(3.5), Week, Now);
+        // 100 % и выше: пересечение темпа приходится на «сейчас» или в прошлое —
+        // CrossingAt не выдаётся (условие строгое: now < crossing), уровень решает over.
+        var pace = WindowPace.Compute(usedPct, Now.AddDays(3.5), Week, Now);
 
         pace!.CrossingAt.Should().BeNull();
         pace.Level.Should().Be("over");
@@ -192,6 +194,17 @@ public class WindowPaceTests
         var pace = WindowPace.Compute(20.0, Now.AddDays(3.5), Week, Now);
 
         WindowPace.LevelOf(20.0, pace).Should().Be("ok");
+    }
+
+    [Fact]
+    public void LevelOf_ProjectedJustBelowWarn_Ok()
+    {
+        // 39.95 % за половину окна → проекция 79.9 %: на йоту ниже порога — ещё ok
+        // (граница warn включительная к сильному тону: ровно 80 — уже warn).
+        var pace = WindowPace.Compute(39.95, Now.AddDays(3.5), Week, Now);
+
+        pace!.ProjectedPct.Should().BeApproximately(79.9, 1e-6);
+        WindowPace.LevelOf(39.95, pace).Should().Be("ok");
     }
 
     [Fact]

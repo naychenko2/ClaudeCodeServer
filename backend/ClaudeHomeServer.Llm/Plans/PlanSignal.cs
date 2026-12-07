@@ -31,7 +31,7 @@ public sealed record PlanSignal(string Tone, string Code)
     public const string NoSnapshot = "no_snapshot";
 
     // Пороги — константы здесь, как вердикты в PlanForecast: одна шкала срочности на весь
-    // продукт. Пороги окна (80/90) здесь НЕ дублируются: их считает WindowPace.LevelOf
+    // продукт. Пороги окна здесь НЕ дублируются: их считает WindowPace.LevelOf
     // (WindowPace.WarnPct/HighPct), Evaluate отображает уровень в коды сигналов.
     public const int EtaSoonDays = 7;
     public const int PaymentSoonDays = 3;

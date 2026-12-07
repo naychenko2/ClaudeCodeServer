@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
-  TAB_STACK_STORAGE_KEY, HIDE_TABBAR,
+  TAB_STACK_STORAGE_KEY, HIDE_TABBAR, NEW_PROJECT_HASH, DOC_HASH_PREFIX, READER_HASH_PREFIX,
+  IMAGE_HASH_PREFIX, MIDI_HASH_PREFIX, DIFF_HASH, COMMIT_HASH, INTRO_HASH, HANDS_FREE_HASH,
   readTabStack, writeTabStack, pushTabRoute, popTabRoute, resetTabStack, syncTabStack, shouldHideTabbar,
 } from '../tabStack';
 
@@ -101,8 +102,54 @@ describe('правило «таббара нет» (HIDE_TABBAR)', () => {
     expect(shouldHideTabbar('#/calendar')).toBe(false);
   });
 
-  it('каждый маршрут HIDE_TABBAR — hash-префикс со слэшами по краям', () => {
-    for (const p of HIDE_TABBAR) expect(p.startsWith('#/') && p.endsWith('/')).toBe(true);
+  // В3 (screens-onboarding.md «Новый проект»): экран создания проекта — без таббара,
+  // список проектов — раздел с таббаром. Маршрут точный, parseHash его не разбирает.
+  it('новый проект — экран без таббара, список проектов — раздел', () => {
+    expect(shouldHideTabbar(NEW_PROJECT_HASH)).toBe(true);
+    expect(shouldHideTabbar('#/projects')).toBe(false);
+  });
+
+  it('каждый маршрут HIDE_TABBAR — hash-префикс: начинается с «#/», с трейлинг-слэшем или точный', () => {
+    // Точные маршруты (без подпутей): В3 — новый проект, П5 — дифф и коммит, В2 — знакомство, Ч7 — разговор без рук
+    const exact = new Set([NEW_PROJECT_HASH, DIFF_HASH, COMMIT_HASH, INTRO_HASH, HANDS_FREE_HASH]);
+    for (const p of HIDE_TABBAR) {
+      expect(p.startsWith('#/')).toBe(true);
+      // Трейлинг-слэш нужен префиксным маршрутам с подпутями (#/chats/{id});
+      // у точных подпутей нет — слэш не требуется
+      if (!exact.has(p)) expect(p.endsWith('/')).toBe(true);
+    }
+  });
+});
+
+// П5 (screens-project.md «Дифф файла» и «Коммит»): дифф и коммит — экраны без таббара
+// (инвариант Ф3). Маршруты точные (#/diff, #/commit), parseHash их не разбирает.
+describe('дифф и коммит (П5): таббар скрыт', () => {
+  it('маршрут диффа — экран без таббара', () => {
+    expect(shouldHideTabbar(DIFF_HASH)).toBe(true);
+    expect(shouldHideTabbar('#/diff')).toBe(true);
+  });
+
+  it('маршрут коммита — экран без таббара', () => {
+    expect(shouldHideTabbar(COMMIT_HASH)).toBe(true);
+    expect(shouldHideTabbar('#/commit')).toBe(true);
+  });
+
+  it('проект с открытой панелью «Изменения» — раздел с таббаром', () => {
+    expect(shouldHideTabbar('#/project/p1')).toBe(false);
+  });
+});
+
+// В2 (screens-onboarding.md «Знакомство»): экран знакомства — overlay без таббара.
+// Маршрут точный (#/intro), parseHash его не разбирает. Мутация «убрать INTRO_HASH
+// из HIDE_TABBAR» краснит этот тест.
+describe('знакомство (В2): таббар скрыт', () => {
+  it('маршрут знакомства — экран без таббара', () => {
+    expect(shouldHideTabbar(INTRO_HASH)).toBe(true);
+    expect(shouldHideTabbar('#/intro')).toBe(true);
+  });
+
+  it('корень «Чатов» — раздел с таббаром', () => {
+    expect(shouldHideTabbar('#/chats')).toBe(false);
   });
 });
 
@@ -144,5 +191,77 @@ describe('syncTabStack — зеркало стека по nav-событию', (
     pushTabRoute('more', '#/notes');
     syncTabStack('more', '#/notes/x', '#/more');
     expect(readTabStack('more')).toEqual(['#/more', '#/notes', '#/notes/x']);
+  });
+});
+
+// П4 (screens-project.md «Просмотр файла»): файл открывается экраном без таббара
+// (решение Андрея), маршрут #/project/{id}/file/{path} — не префикс, а сегмент.
+describe('просмотр файла (П4): таббар скрыт', () => {
+  it('маршрут файла — экран без таббара', () => {
+    expect(shouldHideTabbar('#/project/p1/file/docs/a.md')).toBe(true);
+    expect(shouldHideTabbar('#/project/p1/file/check.mjs')).toBe(true);
+  });
+
+  it('проект без открытого файла — раздел с таббаром', () => {
+    expect(shouldHideTabbar('#/project/p1')).toBe(false);
+    expect(shouldHideTabbar('#/project/p1/chat/c1')).toBe(false);
+    expect(shouldHideTabbar('#/project/p1/task/t1')).toBe(false);
+  });
+});
+
+// П6 (screens-project.md «Документ» и «Ридер»): документ и ридер — экраны без
+// таббара (инвариант Ф3). Адрес несёт ключ экрана: путь документа (encodeURIComponent)
+// и URL статьи. Мутация «убрать маршрут из HIDE_TABBAR» краснит этот тест.
+describe('документ и ридер (П6): таббар скрыт', () => {
+  it('открытый документ — экран без таббара', () => {
+    expect(shouldHideTabbar(`${DOC_HASH_PREFIX}${encodeURIComponent('docs/architecture/llm-providers.md')}`)).toBe(true);
+    expect(shouldHideTabbar(`${DOC_HASH_PREFIX}README.md`)).toBe(true);
+  });
+
+  it('открытая статья ридера — экран без таббара', () => {
+    expect(shouldHideTabbar(`${READER_HASH_PREFIX}${encodeURIComponent('https://example.com/post')}`)).toBe(true);
+  });
+
+  it('без ключа экрана таббар есть: #/doc и #/reader — не маршруты экранов', () => {
+    expect(shouldHideTabbar('#/doc')).toBe(false);
+    expect(shouldHideTabbar('#/reader')).toBe(false);
+    expect(shouldHideTabbar('#/project/p1')).toBe(false);
+  });
+});
+
+// Ч6 (screens-chat.md «Картинка экраном» и «MIDI-редактор»): тап по картинке в ленте
+// и MIDI-редактор — экраны без таббара. Адрес несёт ключ экрана (адрес картинки,
+// имя MIDI-файла — encodeURIComponent). Мутация «убрать маршрут из HIDE_TABBAR»
+// краснит этот тест.
+describe('картинка и MIDI (Ч6): таббар скрыт', () => {
+  it('открытая картинка — экран без таббара', () => {
+    expect(shouldHideTabbar(`${IMAGE_HASH_PREFIX}${encodeURIComponent('https://cdn.example.com/a.png')}`)).toBe(true);
+    expect(shouldHideTabbar(`${IMAGE_HASH_PREFIX}img-1`)).toBe(true);
+  });
+
+  it('открытый MIDI-редактор — экран без таббара', () => {
+    expect(shouldHideTabbar(`${MIDI_HASH_PREFIX}${encodeURIComponent('мелодия.mid')}`)).toBe(true);
+    expect(shouldHideTabbar(`${MIDI_HASH_PREFIX}song.mid`)).toBe(true);
+  });
+
+  it('без ключа экрана таббар есть: #/image и #/midi — не маршруты экранов', () => {
+    expect(shouldHideTabbar('#/image')).toBe(false);
+    expect(shouldHideTabbar('#/midi')).toBe(false);
+    expect(shouldHideTabbar('#/chats')).toBe(false);
+  });
+});
+
+// Ч7 (screens-chat.md «Разговор без рук»): разговор без рук — отдельный экран без
+// таббара (решение Андрея). Маршрут точный (#/hands-free), parseHash его не разбирает.
+// Мутация «убрать HANDS_FREE_HASH из HIDE_TABBAR» краснит этот тест.
+describe('разговор без рук (Ч7): таббар скрыт', () => {
+  it('маршрут разговора без рук — экран без таббара', () => {
+    expect(shouldHideTabbar(HANDS_FREE_HASH)).toBe(true);
+    expect(shouldHideTabbar('#/hands-free')).toBe(true);
+  });
+
+  it('чат и разделы — таббар по-своему: чат скрыт, список чатов — раздел', () => {
+    expect(shouldHideTabbar('#/chats/abc')).toBe(true);
+    expect(shouldHideTabbar('#/chats')).toBe(false);
   });
 });

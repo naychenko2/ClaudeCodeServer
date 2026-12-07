@@ -16,12 +16,48 @@ export type TabKey = 'chats' | 'projects' | 'tasks' | 'more';
 export const TAB_STACK_STORAGE_KEY = 'cc_tabstack';
 
 // Маршруты, где таббара нет (экран отдан целиком): чат, файл, дифф, коммит, документ,
-// ридер, редактор заметки, картинка, MIDI, «Разговор без рук». Единый список: каждый
-// соседний шаг (П4/П5/П6/Х6/П6/Ч6/Ч7) дописывает свой маршрут и тест здесь.
+// ридер, редактор заметки, картинка, MIDI, «Разговор без рук», новый проект (В3).
+// Единый список: каждый соседний шаг (П4/П5/П6/Х6/П6/Ч6/Ч7/В2/В3) дописывает свой
+// маршрут и тест здесь.
 // «#/chats/» и «#/notes/» с трейлинг-слэшем: списки `#/chats` и `#/notes` остаются
 // разделами с таббаром, а конкретный чат `#/chats/{id}` и редактор заметки
 // `#/notes/{id}` — экранами без него (инвариант Ф3: таббара нет в редакторе заметки).
-export const HIDE_TABBAR: string[] = ['#/chats/', '#/notes/'];
+// «#/new-project» (В3, screens-onboarding.md «Новый проект»): ТОЧНЫЙ маршрут экрана
+// создания проекта — подпутей у него нет, поэтому без трейлинг-слэша. Разбирается
+// parseHash в null (не раздел хаба): App-навигацию не трогает, таббар гасит только
+// shouldHideTabbar. Открыт диалог — hash стоит, закрыт — history.back() на прежний.
+export const NEW_PROJECT_HASH = '#/new-project';
+// П6 (screens-project.md «Документ» и «Ридер»): документ и ридер — экраны без таббара
+// (инвариант Ф3). Маршруты-префиксы с трейлинг-слэшем: адрес несёт ключ экрана
+// (путь документа — существующий; URL статьи). parseHash их не разбирает (неизвестный
+// первый сегмент → null): App-навигацию не трогает, таббар гасит только
+// shouldHideTabbar — тот же приём, что у #/new-project (В3).
+export const DOC_HASH_PREFIX = '#/doc/';
+export const READER_HASH_PREFIX = '#/reader/';
+// Ч6 (screens-chat.md «Картинка экраном» и «MIDI-редактор»): тап по картинке в ленте
+// и MIDI-редактор — экраны без таббара. Маршруты-префиксы с трейлинг-слэшем: адрес
+// несёт ключ экрана (адрес картинки; имя MIDI-файла — encodeURIComponent). parseHash
+// их не разбирает (неизвестный первый сегмент → null): App-навигацию не трогает,
+// таббар гасит только shouldHideTabbar — тот же приём, что у #/doc (П6).
+export const IMAGE_HASH_PREFIX = '#/image/';
+export const MIDI_HASH_PREFIX = '#/midi/';
+// «#/diff» и «#/commit» (П5, screens-project.md «Дифф файла» и «Коммит»): дифф и коммит —
+// экраны без таббара (инвариант Ф3). ТОЧНЫЕ маршруты (подпутей нет) — parseHash их не
+// разбирает (неизвестный первый сегмент → null): App-навигацию не трогает, таббар гасит
+// только shouldHideTabbar — тот же приём, что у #/new-project (В3). Открыт экран — hash
+// стоит, закрыт — history.back() на прежний адрес.
+export const DIFF_HASH = '#/diff';
+export const COMMIT_HASH = '#/commit';
+// В2 (screens-onboarding.md «Знакомство»): экран знакомства — overlay без таббара.
+// Hash '#/intro' пушит в историю App при открытии оверлея (OPEN_INTRO_EVENT).
+// ТОЧНЫЙ маршрут — подпутей нет, тот же приём, что у #/diff и #/commit (П5).
+export const INTRO_HASH = '#/intro';
+// Ч7 (screens-chat.md «Разговор без рук»): разговор без рук — отдельный экран без
+// таббара (решение Андрея). ТОЧНЫЙ маршрут — подпутей нет, тот же приём, что у #/diff
+// и #/commit (П5): parseHash его не разбирает, App-навигацию не трогает, таббар гасит
+// только shouldHideTabbar. Открыт экран — hash стоит, закрыт — history.back() на прежний.
+export const HANDS_FREE_HASH = '#/hands-free';
+export const HIDE_TABBAR: string[] = ['#/chats/', '#/notes/', NEW_PROJECT_HASH, DOC_HASH_PREFIX, READER_HASH_PREFIX, IMAGE_HASH_PREFIX, MIDI_HASH_PREFIX, DIFF_HASH, COMMIT_HASH, INTRO_HASH, HANDS_FREE_HASH];
 
 // Читает стек таба. Битый JSON → пустой стек, отказ хранилища → пустой стек, без
 // исключений: приложение не должно падать на старте из-за хранилища.
@@ -105,8 +141,15 @@ function writeAll(all: Record<string, string[]>): void {
   } catch { /* хранилище недоступно — стек не сохранится, навигация работает */ }
 }
 
-// Правило «таббара нет» (screens-hub.md): единый список маршрутов HIDE_TABBAR.
+// «#/project/{id}/file/{path}» (П4, screens-project.md «Просмотр файла»): просмотр
+// файла — экран без таббара. Маршрут не префикс (посередине id проекта), поэтому
+// совпадение по сегменту: путь файла в адресе encodeURIComponent'ен («/» → %2F),
+// поэтому подстрока «/file/» встречается в хэше ровно один раз — как сегмент маршрута.
+export const FILE_HASH_SEGMENT = '/file/';
+
+// Правило «таббара нет» (screens-hub.md): единый список маршрутов HIDE_TABBAR
+// (префиксы) плюс сегмент маршрута просмотра файла (FILE_HASH_SEGMENT).
 // Префиксное совпадение по hash: `#/chats/abc` — чат без таббара, `#/chats` — раздел.
 export function shouldHideTabbar(hash: string): boolean {
-  return HIDE_TABBAR.some(prefix => hash.startsWith(prefix));
+  return HIDE_TABBAR.some(prefix => hash.startsWith(prefix)) || hash.includes(FILE_HASH_SEGMENT);
 }

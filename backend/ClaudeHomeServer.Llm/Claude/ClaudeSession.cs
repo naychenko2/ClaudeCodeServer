@@ -1299,7 +1299,8 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         var provider = _providers?.ResolveByModel(EffectiveModel);
         if (provider is null) return false;
         var needsNormalization = provider.NormalizeToolInputArrays;
-        var needsScrub = provider.ScrubLateToolBlocks;
+        // Правки тела запроса живут только на пути шлюза: late tool blocks и thinking истории (c5266392)
+        var needsScrub = provider.ScrubLateToolBlocks || provider.ScrubHistoryThinking || provider.RestoreHistoryThinking;
         var viaLocalStats = provider.IsLocal && _localModelStats?.CurrentValue.Enabled == true;
         if (!needsNormalization && !needsScrub && !viaLocalStats) return false;
         // Ключ — владелец хода (_turnOwnerId), а не Info.OwnerId: у проектной сессии OwnerId пуст
@@ -1313,7 +1314,7 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         if (Interlocked.CompareExchange(ref _gatewayDisabledWarned, 1, 0) == 0)
             (_sessionLog ?? (ILogger?)_log)?.LogWarning(
                 needsNormalization || needsScrub
-                    ? "Провайдер {Provider} требует нормализатора tool_use.input или чистки late tool blocks, но шлюз LLM выключен (LlmGateway:Enabled) — ход идёт напрямую, дефект провайдера не компенсируется"
+                    ? "Провайдер {Provider} требует нормализатора tool_use.input или правки тела запроса (late tool blocks, thinking истории), но шлюз LLM выключен (LlmGateway:Enabled) — ход идёт напрямую, дефект провайдера не компенсируется"
                     : "Локальная модель {Provider} со включённой статистикой (LocalModelStats:Enabled=true), но шлюз LLM выключен (LlmGateway:Enabled) — ход идёт напрямую, LocalModelStats:Enabled=true не сработает без LlmGateway",
                 provider.Key);
         return false;

@@ -155,6 +155,15 @@ public class UpstreamSelector(
         route.Kind == GatewayUpstreamKind.Provider
         && providers.GetByKey(route.ProviderKey) is { ScrubHistoryThinking: true };
 
+    // Папка транскриптов CLI-профиля провайдера, из которой шлюз восстанавливает thinking-блоки
+    // истории (флаг RestoreHistoryThinking, дефект c5266392); null — восстановления нет.
+    // Подписки Claude — никогда, как и у вычистки.
+    public string? HistoryThinkingTranscriptsDir(GatewayRoute route) =>
+        route.Kind == GatewayUpstreamKind.Provider
+        && providers.GetByKey(route.ProviderKey) is { RestoreHistoryThinking: true } p
+            ? Path.Combine(providers.GetProfileDir(p.Key), "projects")
+            : null;
+
     // Модель, с которой запрос уйдёт upstream.
     public string RewriteModel(GatewayRoute route, string? requested)
     {

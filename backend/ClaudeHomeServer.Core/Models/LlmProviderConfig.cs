@@ -300,6 +300,13 @@ public class LlmProviderConfig
     // провайдера идут через него же, как и ScrubLateToolBlocks. false — байты тела как есть.
     public bool ScrubHistoryThinking { get; set; }
 
+    // Та же причина (дефект c5266392), обратное лечение: шлюз ВОССТАНАВЛИВАЕТ thinking-блоки
+    // в первом запросе нового процесса CLI из транскрипта сессии (профиль провайдера,
+    // projects/*/<session_id>.jsonl) — запрос совпадает с тем, что шлёт живой процесс, кэш
+    // берёт историю целиком, а модель видит все свои рассуждения. Вместе со
+    // ScrubHistoryThinking не включать: вычистка побеждает, восстановление не делается.
+    public bool RestoreHistoryThinking { get; set; }
+
     public string EffectiveModelPrefix => string.IsNullOrWhiteSpace(ModelPrefix) ? Key : ModelPrefix;
 
     // Все префиксы для резолва по id модели (см. ModelPrefixes). Пустые строки

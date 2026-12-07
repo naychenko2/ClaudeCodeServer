@@ -175,8 +175,11 @@ public class PregateServiceTests : IDisposable
         };
 
     private PregateService Service(FakeLauncher launcher, params PregateCheckOptions[] checks) =>
-        new(launcher, new TestRunsOptions(), new PregateOptions { Checks = [.. checks] },
-            new PhasePipeline(new BuildConcurrencyGate(2), TimeSpan.FromSeconds(5)));
+        Service(launcher, new PhasePipeline(new BuildConcurrencyGate(2), TimeSpan.FromSeconds(5)), checks);
+
+    // Оверлоад с видимым конвейером: тесты отпечатка читают Fingerprints после прогона
+    private PregateService Service(FakeLauncher launcher, PhasePipeline pipeline, params PregateCheckOptions[] checks) =>
+        new(launcher, new TestRunsOptions(), new PregateOptions { Checks = [.. checks] }, pipeline);
 
     private FakeLauncher Launcher(Func<ProcessSpec, (string, int)> behave) => new(_processes, _root, behave);
 
@@ -621,6 +624,97 @@ public class PregateServiceTests : IDisposable
         var verdict = await run;
         verdict.IsGreen.Should().BeTrue();
         launcher.Specs.Select(s => s.FileName).Should().Equal("cmd-build", "cmd-tests");
+    }
+
+    // --- Отпечаток успешной проверки-сборки: run_tests после предгейта пропускает сборку ---
+
+    private void Source(string relative, string content = "class A {}")
+    {
+        var path = Path.Combine(_root, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, content);
+    }
+
+    // affected.slnx в дереве: пути проектов — относительно его каталога (.cc-attachments/pregate/)
+    private void AffectedSolution(params string[] projects)
+    {
+        var dir = Path.Combine(_root, ".cc-attachments", "pregate");
+        Directory.CreateDirectory(dir);
+        var items = string.Concat(projects.Select(p => $"<Project Path=\"../../{p}\" />"));
+        File.WriteAllText(Path.Combine(dir, "affected.slnx"), $"<Solution>{items}</Solution>");
+    }
+
+    [Fact]
+    public async Task Предгейт_ЗелёнаяСборкаAffected_РегистрируетОтпечатокПокрытияSlnx()
+    {
+        Source("backend/A/A.cs");
+        Source("backend/A/A.csproj", "<Project/>");
+        Source("backend/B/B.csproj", "<Project/>");
+        AffectedSolution("backend/A/A.csproj");
+        var pipeline = new PhasePipeline(new BuildConcurrencyGate(2), TimeSpan.FromSeconds(5));
+        var launcher = Launcher(_ => ($"{PregateService.BuiltSlnxMarker}.cc-attachments/pregate/affected.slnx\nok", 0));
+
+        var verdict = await Service(launcher, pipeline, Check("build", "python3", ["build"]))
+            .RunAsync(Request(), CancellationToken.None);
+
+        verdict.IsGreen.Should().BeTrue();
+        var tree = BuildFingerprintStore.TreeKey(_root);
+        var fp = BuildFingerprint.Compute(tree);
+        pipeline.Fingerprints.Covers(tree, "backend/A", fp).Should().NotBeNull("проект есть в affected.slnx");
+        pipeline.Fingerprints.Covers(tree, "backend/B", fp).Should().BeNull("проекта нет в affected.slnx — он соберётся");
+    }
+
+    [Fact]
+    public async Task Предгейт_КраснаяСборка_ОтпечатокНеПишется()
+    {
+        Source("backend/A/A.cs");
+        Source("backend/A/A.csproj", "<Project/>");
+        AffectedSolution("backend/A/A.csproj");
+        var pipeline = new PhasePipeline(new BuildConcurrencyGate(2), TimeSpan.FromSeconds(5));
+        var launcher = Launcher(_ => ($"{PregateService.BuiltSlnxMarker}.cc-attachments/pregate/affected.slnx\nerror CS0000", 1));
+
+        var verdict = await Service(launcher, pipeline, Check("build")).RunAsync(Request(), CancellationToken.None);
+
+        verdict.IsGreen.Should().BeFalse();
+        var tree = BuildFingerprintStore.TreeKey(_root);
+        pipeline.Fingerprints.Covers(tree, "backend/A", BuildFingerprint.Compute(tree))
+            .Should().BeNull("упавшая сборка отпечатка не пишет");
+    }
+
+    [Fact]
+    public async Task Предгейт_ПравкаВоВремяСборки_ОтпечатокНеСовпадает()
+    {
+        Source("backend/A/A.cs");
+        Source("backend/A/A.csproj", "<Project/>");
+        AffectedSolution("backend/A/A.csproj");
+        var pipeline = new PhasePipeline(new BuildConcurrencyGate(2), TimeSpan.FromSeconds(5));
+        // Правка во время сборки: отпечаток снят до старта процесса (behave зовётся внутри Start)
+        var launcher = Launcher(_ =>
+        {
+            File.SetLastWriteTimeUtc(Path.Combine(_root, "backend/A/A.cs"), DateTime.UtcNow.AddHours(1));
+            return ($"{PregateService.BuiltSlnxMarker}.cc-attachments/pregate/affected.slnx", 0);
+        });
+
+        var verdict = await Service(launcher, pipeline, Check("build")).RunAsync(Request(), CancellationToken.None);
+
+        verdict.IsGreen.Should().BeTrue();
+        var tree = BuildFingerprintStore.TreeKey(_root);
+        pipeline.Fingerprints.Covers(tree, "backend/A", BuildFingerprint.Compute(tree))
+            .Should().BeNull("зарегистрирован отпечаток до правки, текущий — другой");
+    }
+
+    [Fact]
+    public async Task Предгейт_МаркерСЧужимПутём_НеРегистрируетИНеРоняетПроверку()
+    {
+        Source("backend/A/A.cs");
+        var pipeline = new PhasePipeline(new BuildConcurrencyGate(2), TimeSpan.FromSeconds(5));
+        var launcher = Launcher(_ => ($"{PregateService.BuiltSlnxMarker}/etc/shadow", 0));
+
+        var verdict = await Service(launcher, pipeline, Check("build")).RunAsync(Request(), CancellationToken.None);
+
+        verdict.IsGreen.Should().BeTrue(" rooted-путь маркера — отказ регистрации, а не красная проверка");
+        var tree = BuildFingerprintStore.TreeKey(_root);
+        pipeline.Fingerprints.Covers(tree, "backend/A", BuildFingerprint.Compute(tree)).Should().BeNull();
     }
 
     private static ServiceCollection Services(IConfiguration config)

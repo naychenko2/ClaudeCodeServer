@@ -158,6 +158,14 @@ public sealed class PregateService : ITaskPregate
     private const int DetailLines = 10;
     private const int LineLimit = 300;
 
+    // Машинно-читаемая строка в выводе scripts/pregate-affected.py (подкоманда build):
+    // путь собранного slnx от корня дерева. По ней успешная проверка-сборка регистрирует
+    // отпечаток в общем наборе (PhasePipeline.Fingerprints) — следующий run_tests по
+    // проекту из этого slnx пропустит сборку. Имя берётся из вывода, а не из конфига:
+    // скрипт сам знает, собрал ли урезанный affected.slnx или (фолбэк) исходный slnx.
+    // Сверка со скриптом — тест PregateScriptTests в backend/ClaudeHomeServer.TestRuns.Tests
+    internal const string BuiltSlnxMarker = "CCS_BUILT_SLNX=";
+
     private readonly ILauncherFactory _launchers;
     private readonly TestRunsOptions _testRunsOptions;
     private readonly PregateOptions _options;
@@ -339,6 +347,14 @@ public sealed class PregateService : ITaskPregate
         using var slot = await _pipeline.AcquireAsync(spec, _ => { }, limit);
         if (slot is null) return null;
 
+        // Отпечаток — ДО старта процесса (сборка внутри него) и под слотом: правка во время
+        // сборки не сойдёт за собранную — следующий run_tests увидит другой отпечаток и
+        // соберёт (тот же порядок, что в DotnetBuildService). Обход дерева дешёвый, делается
+        // на каждую process-проверку: регистрация случится, только если вывод принёс маркер
+        var tree = BuildFingerprintStore.TreeKey(request.WorkingDirectory);
+        var fingerprint = BuildFingerprint.Compute(tree);
+        string? builtSlnx = null;
+
         var problems = new List<string>();
         var tail = new Queue<string>();
         var flaky = new FlakyBlock();
@@ -352,6 +368,9 @@ public sealed class PregateService : ITaskPregate
                 while (tail.Count > DetailLines) tail.Dequeue();
                 if (problems.Count < DetailLines && IsProblem(line)) problems.Add(cut);
                 flaky.Feed(cut);
+                // Маркер собранного slnx печатается скриптом до сборки; первая строка — своя
+                if (builtSlnx is null && line.StartsWith(BuiltSlnxMarker, StringComparison.Ordinal))
+                    builtSlnx = line[BuiltSlnxMarker.Length..].Trim();
             }
         }
 
@@ -360,7 +379,14 @@ public sealed class PregateService : ITaskPregate
         // Флаки зелёного прогона не прощаются молча: статус зелёный, но деталь с ними едет в сводку
         if (outcome.ExitCode == 0)
             lock (gate)
+            {
+                // Успешная проверка-сборка регистрирует отпечаток: run_tests по проекту из
+                // собранного slnx пропустит сборку («дерево не менялось»). Путь — от корня
+                // дерева: rooted и увод «..» не регистрируем (Remember читает slnx по нему)
+                if (builtSlnx is { } slnx && IsTreeRelative(slnx))
+                    _pipeline.Fingerprints.Remember(tree, slnx, fingerprint);
                 return new PregateCheckResult(check.Name, PregateStatus.Green, flaky.Detail ?? "");
+            }
         lock (gate)
         {
             var lines = problems.Count > 0 ? problems : [.. tail];
@@ -393,6 +419,10 @@ public sealed class PregateService : ITaskPregate
     private static bool IsPlainRelativePath(string a) =>
         !a.Contains(' ') && !a.Contains(':') && !a.Contains("//") && !a.Contains("\\\\")
         && !a.StartsWith('/') && !a.StartsWith('\\') && !Path.IsPathRooted(a);
+
+    // Путь от корня дерева (для маркера собранного slnx): не rooted и без сегментов «..»
+    private static bool IsTreeRelative(string path) =>
+        !Path.IsPathRooted(path) && !path.Split('/', '\\').Contains("..");
 
     private static bool PathExists(string workDir, string path)
     {

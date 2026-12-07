@@ -52,6 +52,18 @@ TEST_SHARDS = os.path.join(HERE, "test-shards.py")
 GLOBAL_CONFIG_NAMES = ("global.json", "nuget.config")
 CORE_DIR = "backend/ClaudeHomeServer.Core/"
 
+# Потолок параллельных проектов MSBuild — то же значение, что TestRunService.MaxCpuCountArg
+# (backend/ClaudeHomeServer.TestRuns/TestRunService.cs): голый -maxcpucount перебивает
+# Directory.Build.rsp, явный ключ в командной строке перебивает его. Значение одно;
+# сверка — тест PregateScriptTests в backend/ClaudeHomeServer.TestRuns.Tests.
+MAX_CPU_COUNT_ARG = "-m:6"
+
+# Машинно-читаемая строка вывода подкоманды build: какой slnx собрана (путь от корня
+# дерева). PregateService по ней регистрирует отпечаток сборки (BuildFingerprintStore):
+# имя берётся из вывода, а не из конфига, — скрипт сам знает, собрал ли урезанный
+# affected.slnx или (фолбэк) исходный slnx, и конфиг этого не выразит.
+BUILT_SLNX_MARKER = "CCS_BUILT_SLNX="
+
 
 def git(*args):
     return subprocess.run(("git",) + args, capture_output=True, text=True)
@@ -168,10 +180,14 @@ def cmd_build(slnx_path, out_path):
     # В фолбэке <out> — копия источника с путями относительно backend/: собирать нужно
     # источник, а не копию (пути копии разрешились бы относительно .cc-attachments/pregate/)
     target = slnx_path if fallback else out_path
+    # Маркер печатается ДО сборки: PregateService снимает отпечаток до старта процесса,
+    # а регистрирует его только при успешном коде выхода — строка нужна в любом исходе
+    print(f"{BUILT_SLNX_MARKER}{target}")
     env = dict(os.environ)
     env["DOTNET_CLI_UI_LANGUAGE"] = "en"
     env["DOTNET_NOLOGO"] = "1"
-    return subprocess.call(("dotnet", "build", target, "-v", "q", "-clp:ErrorsOnly"), env=env)
+    return subprocess.call(("dotnet", "build", target, MAX_CPU_COUNT_ARG, "-v", "q",
+                            "-clp:ErrorsOnly"), env=env)
 
 
 def filter_split(split_text, projects):

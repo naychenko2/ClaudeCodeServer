@@ -216,6 +216,55 @@ class PregateAffectedTests(unittest.TestCase):
                          pa.filter_split(split, projects))
         self.assertEqual("", pa.filter_split(split, ["backend/ClaudeHomeServer.Tts/ClaudeHomeServer.Tts.csproj"]))
 
+    # --- build: потолок -m:6 и маркер собранного slnx ---
+
+    def load_script(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("pa", SCRIPT)
+        pa = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pa)
+        return pa
+
+    def test_build_собирает_с_m_и_печатает_маркер_урезанного(self):
+        import contextlib
+        import io
+        import types
+        pa = self.load_script()
+        calls = []
+        # Сама сборка не гоняется: команда ловится подменой subprocess
+        pa.subprocess = types.SimpleNamespace(call=lambda argv, env=None: calls.append(argv) or 0)
+        pa.prepare = lambda s, o: (False, ["backend/ClaudeHomeServer.Tts/ClaudeHomeServer.Tts.csproj"])
+        out_path = os.path.relpath(self.out, self.repo)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = pa.cmd_build("backend/ClaudeHomeServer.slnx", out_path)
+        self.assertEqual(0, rc)
+        self.assertEqual(1, len(calls))
+        argv = calls[0]
+        self.assertEqual(out_path, argv[2], "без фолбэка собирается урезанный slnx")
+        self.assertIn(pa.MAX_CPU_COUNT_ARG, argv,
+                      "потолок параллельности — в команде сборки")
+        self.assertEqual("-m:6", pa.MAX_CPU_COUNT_ARG,
+                         "значение равно TestRunService.MaxCpuCountArg (сверка — PregateScriptTests)")
+        # Маркер — до сборки, путь от корня дерева
+        self.assertIn(f"CCS_BUILT_SLNX={out_path}", buf.getvalue())
+
+    def test_build_фолбэк_маркер_источник(self):
+        import contextlib
+        import io
+        import types
+        pa = self.load_script()
+        calls = []
+        pa.subprocess = types.SimpleNamespace(call=lambda argv, env=None: calls.append(argv) or 0)
+        pa.prepare = lambda s, o: (True, [])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = pa.cmd_build("backend/ClaudeHomeServer.slnx", os.path.relpath(self.out, self.repo))
+        self.assertEqual(0, rc)
+        # В фолбэке собирается источник (пути копии разрешились бы относительно .cc-attachments/pregate/)
+        self.assertEqual("backend/ClaudeHomeServer.slnx", calls[0][2])
+        self.assertIn("CCS_BUILT_SLNX=backend/ClaudeHomeServer.slnx", buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

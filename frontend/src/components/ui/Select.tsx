@@ -55,7 +55,7 @@ export function Select<T extends string = string>({ value, onChange, options, pl
           background: FIELD.background,
           border: `1px solid ${focused ? FIELD.borderFocus : C.border}`,
           borderRadius: mobile ? FIELD.radiusMobile : R.xl,
-          padding: mobile ? '10px 34px 10px 13px' : '10px 34px 10px 13px',
+          padding: '10px 34px 10px 13px',
           minHeight: mobile ? FIELD.heightMobile : undefined,
           fontSize: mobile ? FIELD.fontSizeMobile : FIELD.fontSize,
           color: FIELD.color, fontFamily: FONT.sans,

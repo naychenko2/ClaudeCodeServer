@@ -10,6 +10,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
+import { readFileSync } from 'node:fs';
 import { MessageSquare, Search } from 'lucide-react';
 
 const { window: win, document: doc } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
@@ -53,6 +54,21 @@ const attr = (el: Element): string => el.getAttribute('style') ?? '';
 
 const first = (host: HTMLElement): HTMLElement => host.firstElementChild as HTMLElement;
 
+// Финальный правый паддинг с учётом каскада внутри style-атрибута: shorthand
+// 'padding' перезаписывает правую сторону, если стоит ПОСЛЕ 'padding-right' —
+// простым поиском подстроки этот порядок не увидеть (он краснит мимо мутации)
+function finalPaddingRight(style: string): number {
+  let right = 0;
+  for (const d of style.matchAll(/(?:^|;)\s*([-a-z]+)\s*:\s*([^;]+)/g)) {
+    const nums = d[2].match(/[\d.]+/g)?.map(Number) ?? [];
+    if (d[1] === 'padding') {
+      const [t = 0, r = t] = nums;
+      right = r;
+    } else if (d[1] === 'padding-right') right = nums[0] ?? 0;
+  }
+  return right;
+}
+
 const buttons = (host: HTMLElement): HTMLElement[] =>
   Array.from(host.querySelectorAll('button')) as unknown as HTMLElement[];
 
@@ -79,23 +95,28 @@ describe('Мобильные цели: IconButton', () => {
   });
 
   it('самодетект: matchMedia «мобильная» включает мобильную ветку без пропа', async () => {
-    // Подменяем matchMedia на самом window: useIsMobile читает window.matchMedia
+    // Подменяем matchMedia на самом window: useIsMobile читает window.matchMedia.
+    // Восстановление — в finally: без него падение assert'а посреди теста оставляет
+    // «мобильную» заглушку следующим тестам файла и краснит их каскадом
     (win as { matchMedia?: unknown }).matchMedia = (q: string) => ({
       matches: q === '(max-width: 600px)',
       addEventListener: () => {}, removeEventListener: () => {},
       addListener: () => {}, removeListener: () => {},
     });
-    const host = await render(createElement(ui.IconButton, {
-      size: 'md', ariaLabel: 'Действие', children: createElement(MessageSquare, { size: 16 }),
-    }));
-    const btn = first(host);
-    expect(num(attr(btn), 'width'), `самодетект width; style="${attr(btn)}"`).toBe(40);
-    expect(num(attr(btn), 'height')).toBe(40);
-    // Возвращаем десктопную заглушку
-    (win as { matchMedia?: unknown }).matchMedia = () => ({
-      matches: false, addEventListener: () => {}, removeEventListener: () => {},
-      addListener: () => {}, removeListener: () => {},
-    });
+    try {
+      const host = await render(createElement(ui.IconButton, {
+        size: 'md', ariaLabel: 'Действие', children: createElement(MessageSquare, { size: 16 }),
+      }));
+      const btn = first(host);
+      expect(num(attr(btn), 'width'), `самодетект width; style="${attr(btn)}"`).toBe(40);
+      expect(num(attr(btn), 'height')).toBe(40);
+    } finally {
+      // Возвращаем десктопную заглушку
+      (win as { matchMedia?: unknown }).matchMedia = () => ({
+        matches: false, addEventListener: () => {}, removeEventListener: () => {},
+        addListener: () => {}, removeListener: () => {},
+      });
+    }
   });
 
   it('десктоп: md остаётся 32×32, радиус R.md — десктоп не менялся', async () => {
@@ -142,6 +163,77 @@ describe('Мобильные цели: Chip', () => {
     const host = await render(createElement(ui.Chip, { onClick: () => {}, children: 'Фильтр' }));
     const chip = first(host);
     expect(num(attr(chip), 'min-height')).toBe(0);  // нет minHeight — десктоп-высота от паддинга
+  });
+});
+
+// — 2а. Chip: цвета выбранного на мобиле (ревью R-Ф1) —
+
+// WCAG-контраст пары токенов: значения — из theme.css (источник правды), не из
+// захардкоженных констант: правка темы обязана краснить этот тест. Парсим секции
+// :root (светлая) и :root[data-theme="dark"] { (тёмная); « {» отсекает упоминание
+// селектора в заголовочном комментарии файла
+const css = readFileSync(new URL('../../../lib/theme.css', import.meta.url), 'utf8');
+const darkIdx = css.indexOf(':root[data-theme="dark"] {');
+const lightBlock = css.slice(css.indexOf(':root {'), darkIdx);
+const darkBlock = css.slice(darkIdx);
+const hexVar = (block: string, name: string): string =>
+  block.match(new RegExp(`--c-${name}\\s*:\\s*(#[0-9a-fA-F]{6})`))?.[1] ?? '';
+const lum = (hex: string): number => {
+  const ch = (i: number) => {
+    const v = parseInt(hex.slice(1 + i, 3 + i), 16) / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * ch(0) + 0.7152 * ch(2) + 0.0722 * ch(4);
+};
+const wcag = (a: string, b: string): number => {
+  const [l1, l2] = [lum(a), lum(b)].sort((x, y) => y - x);
+  return (l1 + 0.05) / (l2 + 0.05);
+};
+
+describe('Chip на мобиле: цвета выбранного (ревью R-Ф1)', () => {
+  const NAV = 'nav-active', ON_NAV = 'on-nav-active', INSET = 'bg-inset';
+
+  it('выбранный soft-чип: фон C.navActive, текст C.onNavActive', async () => {
+    const host = await render(createElement(ui.Chip, { isMobile: true, selected: true, onClick: () => {}, children: 'Фильтр' }));
+    const pill = (first(host) as HTMLElement).firstElementChild as HTMLElement;
+    const s = attr(pill);
+    expect(s, `фон пилюли; style="${s}"`).toContain('background:var(--c-nav-active)');
+    expect(s, `цвет текста; style="${s}"`).toContain('color:var(--c-on-nav-active)');
+  });
+
+  it('выбранный toggle-чип: тот же navActive-фон, не bgInset', async () => {
+    const host = await render(createElement(ui.Chip, {
+      variant: 'toggle', isMobile: true, selected: true, onClick: () => {}, children: 'Фильтр',
+    }));
+    const pill = (first(host) as HTMLElement).firstElementChild as HTMLElement;
+    const s = attr(pill);
+    expect(s, `фон; style="${s}"`).toContain('background:var(--c-nav-active)');
+    expect(s).not.toContain('background:var(--c-bg-inset)');
+  });
+
+  it('невыбранный: прежние C.bgInset / C.textSecondary', async () => {
+    const host = await render(createElement(ui.Chip, { isMobile: true, onClick: () => {}, children: 'Фильтр' }));
+    const pill = (first(host) as HTMLElement).firstElementChild as HTMLElement;
+    const s = attr(pill);
+    expect(s, `фон; style="${s}"`).toContain('background:var(--c-bg-inset)');
+    expect(s, `цвет; style="${s}"`).toContain('color:var(--c-text-secondary)');
+  });
+
+  it('dashed на мобиле остаётся без заливки', async () => {
+    const host = await render(createElement(ui.Chip, { isMobile: true, dashed: true, children: 'Сбросить' }));
+    const pill = (first(host) as HTMLElement).firstElementChild as HTMLElement;
+    expect(attr(pill)).toContain('background:transparent');
+  });
+
+  it('контраст navActive×onNavActive ≥ 4.5:1 в обеих темах (значения из theme.css)', () => {
+    const lightBg = hexVar(lightBlock, NAV), lightFg = hexVar(lightBlock, ON_NAV);
+    const darkBg = hexVar(darkBlock, NAV), darkFg = hexVar(darkBlock, ON_NAV);
+    expect(lightBg, 'светлая --c-nav-active найдена').toBeTruthy();
+    expect(darkBg, 'тёмная --c-nav-active найдена').toBeTruthy();
+    const rLight = wcag(lightBg, lightFg);
+    const rDark = wcag(darkBg, darkFg);
+    expect(rLight, `светлая ${lightBg}×${lightFg}`).toBeGreaterThanOrEqual(4.5);
+    expect(rDark, `тёмная ${darkBg}×${darkFg}`).toBeGreaterThanOrEqual(4.5);
   });
 });
 
@@ -202,6 +294,21 @@ describe('Мобильные цели: поля (TextField/TextArea/IconField/Se
     const s = attr(input);
     expect(num(s, 'min-height')).toBe(44);
     expect(num(s, 'font-size')).toBe(16);
+  });
+
+  // Ревью R-Ф1: MOBILE_FIELD с padding '0 13px' идёт после paddingRight и сбрасывает его —
+  // текст уезжал под кнопку микрофона. paddingRight 36 обязан выживать и на мобиле;
+  // меряем финальный паддинг с каскадом shorthand'а, не первое вхождение подстроки
+  it('TextField isMobile voice: paddingRight 36 сохраняется (не сброшен MOBILE_FIELD)', async () => {
+    const host = await render(createElement(ui.TextField, { value: '', onChange: () => {}, isMobile: true, voice: true }));
+    const s = attr(host.querySelector('input')!);
+    expect(finalPaddingRight(s), `voice-поле: style="${s}"`).toBe(36);
+    expect(num(s, 'min-height'), 'мобильная высота жива').toBe(44);
+  });
+
+  it('TextField voice десктоп: paddingRight 36 — прежнее поведение', async () => {
+    const host = await render(createElement(ui.TextField, { value: '', onChange: () => {}, voice: true }));
+    expect(finalPaddingRight(attr(host.querySelector('input')!))).toBe(36);
   });
 
   it('TextArea isMobile: текст FS.lg', async () => {

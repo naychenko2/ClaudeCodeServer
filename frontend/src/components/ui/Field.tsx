@@ -143,7 +143,9 @@ export function TextField({ value, onChange, placeholder, type = 'text', mono, a
   const wrapperStyle: CSSProperties | undefined = voice ? { position: 'relative' } : undefined;
   // Мобильное поле: minHeight 44, текст FS.lg, радиус R.lg (MOBILE_FIELD)
   const inputStyle: CSSProperties = voice
-    ? controlStyle(focused, mono, invalid, { letterSpacing, paddingRight: 36, ...(mobile ? MOBILE_FIELD : null), ...style, ...(recording ? { display: 'none' } : null) })
+    // paddingRight ПОСЛЕ spread'а MOBILE_FIELD: его padding-шорткат '0 13px' иначе
+    // сбрасывает правый отступ под иконку микрофона, и текст уезжает под неё
+    ? controlStyle(focused, mono, invalid, { letterSpacing, ...(mobile ? MOBILE_FIELD : null), paddingRight: 36, ...style, ...(recording ? { display: 'none' } : null) })
     : controlStyle(focused, mono, invalid, { letterSpacing, ...(mobile ? MOBILE_FIELD : null), ...style });
   return (
     <div style={wrapperStyle}>
@@ -313,7 +315,8 @@ export function IconField({
   const detected = useIsMobile();
   const mobile = isMobile ?? detected;
   // Мобильное поле каркаса Г: высота от 44 (проп важнее, но не ниже цели), текст FS.lg, радиус R.lg.
-  // Явные пропы (height/radius/fontSize) на мобиле сохраняют приоритет, кроме height < 44.
+  // Явный height на мобиле сохраняет приоритет (но не ниже цели 44); radius и fontSize
+  // мобильные значения держат всегда — пропы этих двух на мобиле игнорируются.
   const height = mobile ? Math.max(heightProp ?? FIELD.heightMobile, FIELD.heightMobile) : (heightProp ?? 50);
   const fontSize = mobile ? FIELD.fontSizeMobile : (fontSizeProp ?? 15);
   const radius = mobile ? FIELD.radiusMobile : (radiusProp ?? R.xxl);

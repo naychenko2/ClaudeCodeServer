@@ -106,7 +106,9 @@ const { makeNull, uiMock } = vi.hoisted(() => {
   const uiMock: any = {
     __esModule: true,
     Button: () => null,
+    Chip: () => null,
     EmptyState: () => null,
+    IconButton: () => null,
     IslandScaffold: (p: any) => h('div', null, p.left, p.right, p.center),
     Notice: (p: any) => {
       reg.notices.push({ tone: p.tone ?? 'warning', title: String(p.title ?? ''), children: p.children });
@@ -120,7 +122,7 @@ vi.mock('../components/ui/PageCanvas', async () => {
   const { createElement: h } = await import('react');
   return { __esModule: true, PageCanvas: (p: any) => h('div', null, p.children) };
 });
-vi.mock('../components/Toolbar', () => ({ __esModule: true, PillSwitch: () => null }));
+vi.mock('../components/Toolbar', () => ({ __esModule: true, PillSwitch: () => null, MobileToolbarHeader: () => null }));
 vi.mock('../components/HubHeader', () => ({ __esModule: true, HubHeader: () => null }));
 // Карточки/строки — recorder id: по ним видно, что осталось в списке после события
 const { cardMock } = vi.hoisted(() => {

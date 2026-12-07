@@ -56,7 +56,8 @@ export function Chip({
 
   // Мобильная ветка каркаса Г (primitives.md «Чипы», kit.html): прозрачная цель
   // ≥40×40 вокруг пилюли 28 (FS.sm). Цвета по спеке — обычный C.bgInset/
-  // C.textSecondary, выбранный C.navActive/C.onNavActive; dashed — пунктирная
+  // C.textSecondary, выбранный C.navActive/C.onNavActive (иначе контраст
+  // bgInset×onNavActive ≈ 1.1:1 — на мобиле нечитаемо); dashed — пунктирная
   // рамка без заливки. dense/large/touch — десктоп/планшет-режимы, на мобиле
   // цели решает каркас, поэтому игнорируются.
   if (mobile) {
@@ -64,7 +65,7 @@ export function Chip({
       display: 'inline-flex', alignItems: 'center', gap: SP.xs,
       height: 28, padding: `0 ${SP.sm}px`, borderRadius: R.max,
       fontSize: FS.sm, whiteSpace: 'nowrap', minWidth: 0, maxWidth: '100%',
-      background: dashed ? 'transparent' : C.bgInset,
+      background: dashed ? 'transparent' : (selected ? C.navActive : C.bgInset),
       color: selected ? C.onNavActive : C.textSecondary,
       fontWeight: selected ? 600 : 400,
       border: dashed ? `1px dashed ${C.dashed}` : 'none',

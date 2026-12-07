@@ -21,4 +21,20 @@ describe('Рельса мобильной шторки проекта (П1)', ()
     const noGit = projectPanelCatalogKeys(k => k !== 'git');
     expect(noGit).not.toContain('changes');
   });
+
+  // П6 (screens-project.md «docs»/«dossier»): на телефоне «Документы» и «История
+  // решений» ДОСТУПНЫ — прежний запрет isMobile снят, входы из «Все панели» (рельса
+  // по решению Андрея — без «Документов»). Мутация «вернуть запрет» (отфильтровать
+  // docs/dossiers из каталога на мобиле) краснит этот тест.
+  it('на мобиле каталог «Все панели» даёт «Документы» и «Историю решений» (запрет isMobile снят)', () => {
+    // Мобильная шторка строит каталог тем же projectPanelCatalogKeys (WorkspacePage,
+    // ProjectPanelSheet) — отдельной мобильной выборки у каталога нет, и это и есть
+    // проверка: ключи доходят до шторки в полном составе
+    const catalog = projectPanelCatalogKeys(() => true);
+    expect(catalog).toContain('docs');
+    expect(catalog).toContain('dossiers');
+    // На рельсе их нет — решение Андрея: Файлы · Задачи · Изменения · Команда + «Все панели»
+    expect(PROJECT_RAIL_KEYS).not.toContain('docs');
+    expect(PROJECT_RAIL_KEYS).not.toContain('dossiers');
+  });
 });

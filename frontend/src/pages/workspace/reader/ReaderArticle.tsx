@@ -20,9 +20,12 @@ interface Props {
   anchor: string | null;
   // Переход по ссылке ВНУТРИ статьи — грузит следующую страницу в тот же ридер
   onFollow: (url: string) => void;
+  // Размер базового текста статьи (П6, мобильный экран: FS.lg и ступени «размера
+  // текста»). По умолчанию 14 — типографика панели прежняя
+  rootFontSize?: number;
 }
 
-export function ReaderArticle({ markdown, anchor, onFollow }: Props) {
+export function ReaderArticle({ markdown, anchor, onFollow, rootFontSize }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const headings = useHeadings(rootRef, markdown);
 
@@ -85,7 +88,7 @@ export function ReaderArticle({ markdown, anchor, onFollow }: Props) {
   }), [onFollow]);
 
   return (
-    <div ref={rootRef} style={ART.root}>
+    <div ref={rootRef} style={{ ...ART.root, fontSize: rootFontSize ?? 14 }}>
       <ReactMarkdown remarkPlugins={REMARK_PLUGINS} urlTransform={defaultUrlTransform} components={components}>
         {markdown}
       </ReactMarkdown>

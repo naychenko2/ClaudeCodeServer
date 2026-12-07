@@ -61,6 +61,9 @@ interface Props {
   // вообще: обычную GFM-сноску целиком рендерит remark-gfm, как до S5e. С пропом
   // перехватываются только [^id] с записью в карте; остальные — тоже GFM.
   wikiFootnotes?: Record<string, { quote: string; source: string }>;
+  // Размер базового текста колонки (П6, мобильный экран документа: FS.lg для чтения
+  // с телефона). По умолчанию 14 — типографика прежняя. Заголовки держат свои размеры.
+  rootFontSize?: number;
 }
 
 const mono = FONT.mono;
@@ -583,7 +586,7 @@ const CUSTOM_SCHEMES = ['wikilink:', 'noteembed:', 'noteatt:', 'fnref:'];
 
 interface HoverState { x: number; y: number; data: ResolvedNote }
 
-export function MarkdownViewer({ content, blockPos, onWikilink, existingTitles, resolveNote, embedSource, embedDepth = 0, hideLeadingH1, onDocLink, resolveImageSrc, wikiFootnotes }: Props) {
+export function MarkdownViewer({ content, blockPos, onWikilink, existingTitles, resolveNote, embedSource, embedDepth = 0, hideLeadingH1, onDocLink, resolveImageSrc, wikiFootnotes, rootFontSize }: Props) {
   // Режим заметок: включаем рендер [[wikilinks]]/![[embeds]] и внешние ссылки синим
   // (info), чтобы три класса ссылок различались (живая accent / призрак / внешняя).
   const notesMode = onWikilink != null;
@@ -863,7 +866,7 @@ export function MarkdownViewer({ content, blockPos, onWikilink, existingTitles, 
     [blockPos, toRaw, notesMode, docsMode, onDocLink, resolveImageSrc, existingTitles, resolveNote, embedSource, hideLeadingH1]);
 
   return (
-    <div style={{ fontFamily: FONT.sans, fontSize: 14, lineHeight: 1.7, color: C.textHeading, width: '100%' }}>
+    <div style={{ fontFamily: FONT.sans, fontSize: rootFontSize ?? 14, lineHeight: 1.7, color: C.textHeading, width: '100%' }}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         // Порядок обязателен: raw превращает HTML-строки в узлы, sanitize следом их чистит.

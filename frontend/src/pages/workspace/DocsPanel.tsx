@@ -13,13 +13,15 @@ import { DndContext, MouseSensor, TouchSensor, closestCenter, useSensor, useSens
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 // ChevronsDownUp/ChevronsUpDown вернутся вместе с кнопками уровней папок (см. controls)
-import { BookOpenText, BookText, Check, ChevronDown, ChevronRight, ChevronsRight, FileQuestion, Folder, FolderCog, FolderTree, Home, Link2, List, Maximize2, MessageSquarePlus, PanelBottom, PenLine, Pin, PinOff, Plus, Search, SlidersHorizontal, Tags, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, BookOpenText, BookText, Check, ChevronDown, ChevronRight, ChevronsRight, FileQuestion, Folder, FolderCog, FolderTree, Home, Lightbulb, Link2, List, Maximize2, MessageSquarePlus, MoreVertical, PanelBottom, PenLine, Pin, PinOff, Plus, Search, SlidersHorizontal, Tags, Trash2, X } from 'lucide-react';
 import type { Project, DocEntry, DocDetail, DocSearchHit, DocsScopeInfo } from '../../types';
 import { api } from '../../lib/api';
 import { onFilesChanged } from '../../lib/signalr';
-import { C, FONT, FS, R, SP } from '../../lib/design';
+import { C, FONT, FS, R, SP, TB } from '../../lib/design';
+import { DOC_HASH_PREFIX } from '../../lib/tabStack';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
-import { Button, ConfirmDialog, Dot, EmptyState, FileTypeTile, IconButton, IconSegmented, Menu, MenuItem, MenuSep, PanelHeaderSlot, TextField, TocRow, useHasPanelHeader, usePanelHeaderHold } from '../../components/ui';
+import { Button, ConfirmDialog, Dot, EmptyState, FileTypeTile, IconButton, IconSegmented, Menu, MenuItem, MenuSep, PanelHeaderSlot, PressableArea, SkeletonRow, TextField, TocRow, useHasPanelHeader, usePanelHeaderHold } from '../../components/ui';
+import { MobileSheet } from '../../components/ui/MobileSheet';
 import { DocPropChip, docsSectionHeadStyle } from '../../features/docs/DocsProps';
 import { badgeKeyOf, badgeOf, propDotColor, typeOf } from '../../lib/docsTypes';
 import { DocsScopeDialog } from './DocsScopeDialog';
@@ -2638,3 +2640,336 @@ const hitStyle = {
 
 // Свой стиль поповера убран: оба списка рисует общий Menu в anchor-режиме — он
 // сам выбирает направление и не даёт краю панели себя обрезать.
+
+// === Мобильная «Документация» (П6, screens-project.md «docs» и «doc») ===
+// Панель на телефоне — шторка со списком: первой строкой «История решений»,
+// документы по разделам строками 56. Документ — экран без таббара (маршрут
+// #/doc/{path} в HIDE_TABBAR, инвариант Ф3): текст FS.lg, заголовок PT Serif,
+// «История решений по файлу»; оглавление — в «⋮».
+
+// Верхняя папка пути — раздел списка («docs/adr/x.md» → «docs»); документ
+// в корне — пустая строка (подпись «Корень»)
+function topFolderOf(path: string): string {
+  const i = path.indexOf('/');
+  return i < 0 ? '' : path.slice(0, i);
+}
+
+interface MobileListProps {
+  project: Project;
+  // Первая строка панели: экран «История решений»
+  onOpenDossiers: () => void;
+  // Строка документа: экран документа
+  onOpenDoc: (path: string) => void;
+}
+
+export function DocsMobileList({ project, onOpenDossiers, onOpenDoc }: MobileListProps) {
+  const [index, setIndex] = useState<DocEntry[] | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- сброс перед новым запросом
+    setIndex(null);
+    setLoadError(false);
+    api.docs.index(project.id)
+      .then(list => { if (!cancelled) setIndex(list); })
+      .catch(() => { if (!cancelled) { setIndex([]); setLoadError(true); } });
+    return () => { cancelled = true; };
+  }, [project.id, reloadTick]);
+
+  // Индекс приходит упорядоченным (бэкенд читает .order папок) — порядок НЕ
+  // пересортировываем: разделы и документы встают так, как их разложил репозиторий
+  const groups = useMemo(() => {
+    const out: { folder: string; docs: DocEntry[] }[] = [];
+    for (const d of index ?? []) {
+      const folder = topFolderOf(d.path);
+      const last = out[out.length - 1];
+      if (last && last.folder === folder) last.docs.push(d);
+      else out.push({ folder, docs: [d] });
+    }
+    return out;
+  }, [index]);
+
+  let body: ReactNode;
+  if (index === null) {
+    body = (
+      <div aria-busy="true">
+        <SkeletonRow isMobile /><SkeletonRow isMobile /><SkeletonRow isMobile /><SkeletonRow isMobile />
+      </div>
+    );
+  } else if (loadError) {
+    body = (
+      <EmptyState
+        compact
+        icon={<AlertTriangle size={20} strokeWidth={ICON_STROKE} />}
+        title="Не удалось загрузить документацию"
+        subtitle="Проверьте соединение и попробуйте ещё раз."
+        action={<Button variant="secondary" size="sm" onClick={() => setReloadTick(t => t + 1)}>Повторить</Button>}
+      />
+    );
+  } else if (index.length === 0) {
+    body = (
+      <EmptyState
+        compact
+        icon={<BookOpenText size={20} strokeWidth={ICON_STROKE} />}
+        title="Документов нет"
+        subtitle="Документация — это README и файлы docs/** репозитория."
+      />
+    );
+  } else {
+    body = (
+      <div style={{ flex: 1, overflow: 'auto' }}>
+        {/* Первая строка панели — «История решений» (порядок — по постановке П6) */}
+        <PressableArea
+          onPress={onOpenDossiers}
+          aria-label="История решений"
+          style={{
+            display: 'flex', alignItems: 'center', gap: SP.sm, minHeight: 56,
+            padding: `0 ${SP.md}px`, borderBottom: `1px solid ${C.borderLight}`, boxSizing: 'border-box', width: '100%',
+          }}
+        >
+          <Lightbulb size={ICON_SIZE.md} strokeWidth={ICON_STROKE} style={{ color: C.accent, flexShrink: 0 }} />
+          <span style={{ flex: 1, minWidth: 0, fontSize: FS.md, fontWeight: 600, color: C.textHeading }}>История решений</span>
+          <ChevronRight size={14} strokeWidth={ICON_STROKE} style={{ color: C.textMuted, flexShrink: 0 }} />
+        </PressableArea>
+        {groups.map(g => (
+          <div key={g.folder || '__root__'}>
+            <div style={{
+              padding: `${SP.sm}px ${SP.md}px ${SP.xxs}px`, fontSize: FS.xs, fontWeight: 700,
+              letterSpacing: 0.5, textTransform: 'uppercase', color: C.textSecondary,
+            }}>
+              {g.folder || 'Корень'}
+            </div>
+            {g.docs.map(d => (
+              <PressableArea
+                key={d.path}
+                onPress={() => onOpenDoc(d.path)}
+                aria-label={d.title}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: SP.sm, minHeight: 56,
+                  padding: `0 ${SP.md}px`, borderBottom: `1px solid ${C.borderLight}`, boxSizing: 'border-box', width: '100%',
+                }}
+              >
+                <BookText size={ICON_SIZE.md} strokeWidth={ICON_STROKE} style={{ color: C.textMuted, flexShrink: 0 }} />
+                <span style={{
+                  flex: 1, minWidth: 0, fontSize: FS.md, color: C.textHeading,
+                  overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                }}>{d.title}</span>
+                <ChevronRight size={14} strokeWidth={ICON_STROKE} style={{ color: C.textMuted, flexShrink: 0 }} />
+              </PressableArea>
+            ))}
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+      {body}
+    </div>
+  );
+}
+
+interface MobileDocScreenProps {
+  project: Project;
+  // Путь документа (ключ экрана — существующий путь из индекса)
+  path: string;
+  onBack: () => void;
+  // «История решений по файлу»: экран паспортов с фильтром по этому документу
+  onOpenDossiers: (filePath: string) => void;
+  // Ссылка ведёт на файл кода (не документ) — открыть в просмотрщике
+  onOpenFile?: (path: string) => void;
+  // Ссылка ведёт на другой документ — вызывающий меняет path (маршрут экрана
+  // следует за path, прямой записи hash здесь нет: она сбилась бы со стеклом)
+  onNavigate?: (path: string) => void;
+}
+
+export function DocMobileScreen({ project, path, onBack, onOpenDossiers, onOpenFile, onNavigate }: MobileDocScreenProps) {
+  const [doc, setDoc] = useState<DocDetail | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [tocOpen, setTocOpen] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const headings = useHeadings(bodyRef, doc?.content);
+
+  // Маршрут: пока экран открыт, hash — #/doc/{path} (таббар гасит shouldHideTabbar
+  // в App по hashchange). Внешняя смена hash (кнопка «назад» браузера) закрывает
+  // экран. Тот же приём, что у #/new-project (В3), но эффект разделен на два: при
+  // смене path (переход по ссылке внутри документа) маршрут ПЕРЕЗАПИСЫВАЕТСЯ без
+  // history.back() — иначе back() старого эффекта гасил бы новый hash, и экран
+  // закрывался вместо перехода. Возврат на прежний адрес — только при размонтировании.
+  const selfNavRef = useRef(false);
+  const onBackRef = useRef(onBack);
+  onBackRef.current = onBack;
+  const pathRef = useRef(path);
+  pathRef.current = path;
+  useEffect(() => {
+    const target = `${DOC_HASH_PREFIX}${encodeURIComponent(path)}`;
+    if (window.location.hash !== target) window.location.hash = target;
+    const onHash = () => {
+      if (selfNavRef.current) { selfNavRef.current = false; return; }
+      if (window.location.hash !== target) onBackRef.current();
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, [path]);
+  useEffect(() => {
+    return () => {
+      const target = `${DOC_HASH_PREFIX}${encodeURIComponent(pathRef.current)}`;
+      if (window.location.hash === target) {
+        selfNavRef.current = true;
+        window.history.back();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- сброс перед новым запросом
+    setDoc(null);
+    setLoadError(false);
+    api.docs.doc(project.id, path)
+      .then(d => { if (!cancelled) setDoc(d); })
+      .catch(() => { if (!cancelled) { setDoc(null); setLoadError(true); } });
+    return () => { cancelled = true; };
+  }, [project.id, path, reloadTick]);
+
+  // Esc закрывает экран; когда сверху открыта шторка оглавления, её capture-обработчик
+  // (layerStack в MobileSheet) гасит событие первым
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onBackRef.current(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Индекс корпуса — по нему resolveDocLink отличает ссылку на документ (переход
+  // на месте) от ссылки на файл кода (просмотрщик). Путь нижним регистром — как
+  // в панели: сверка регистронезависима
+  const [index, setIndex] = useState<DocEntry[] | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    api.docs.index(project.id)
+      .then(list => { if (!cancelled) setIndex(list); })
+      .catch(() => { if (!cancelled) setIndex([]); });
+    return () => { cancelled = true; };
+  }, [project.id]);
+  const knownDocs = useMemo(
+    () => new Set((index ?? []).map(d => d.path.toLowerCase())),
+    [index],
+  );
+
+  // Ссылка в тексте: документ — переходим на месте (вызывающий меняет path,
+  // маршрут следует за ним), файл кода — в просмотрщик (шторку документов
+  // закроет вызывающий)
+  const handleDocLink = (href: string) => {
+    if (!doc) return;
+    const link = resolveDocLink(doc.path, href, knownDocs);
+    if (!link) return;
+    if (link.kind === 'doc') onNavigate?.(link.target);
+    else if (link.kind === 'repo') onOpenFile?.(link.target);
+  };
+
+  const folder = folderOf(path);
+  let body: ReactNode;
+  if (doc === null) {
+    body = loadError ? (
+      <EmptyState
+        compact
+        icon={<AlertTriangle size={20} strokeWidth={ICON_STROKE} />}
+        title="Документ не прочитался"
+        subtitle="Проверьте соединение и попробуйте ещё раз."
+        action={<Button variant="secondary" size="sm" onClick={() => setReloadTick(t => t + 1)}>Повторить</Button>}
+      />
+    ) : (
+      <div aria-busy="true" style={{ padding: SP.lg }}>
+        <SkeletonRow isMobile /><SkeletonRow isMobile /><SkeletonRow isMobile />
+      </div>
+    );
+  } else if (!doc.content.trim()) {
+    body = (
+      <EmptyState
+        compact
+        icon={<BookOpenText size={20} strokeWidth={ICON_STROKE} />}
+        title="Документ пустой"
+      />
+    );
+  } else {
+    body = (
+      <div ref={bodyRef} style={{ flex: 1, overflow: 'auto', padding: `${SP.lg}px ${SP.md}px calc(${SP.xl}px + env(safe-area-inset-bottom))` }}>
+        <MarkdownViewer
+          content={doc.content}
+          rootFontSize={FS.lg}
+          onDocLink={handleDocLink}
+          resolveImageSrc={src => {
+            const target = resolveDocImage(doc.path, src);
+            return target ? api.files.fileUrl(project.id, target) : undefined;
+          }}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, background: C.bgMain }}>
+      {/* Шапка 56: «назад», заголовок и папка, «История решений по файлу», «⋮» */}
+      <div style={{
+        minHeight: TB.heightMobile, display: 'flex', alignItems: 'center', gap: SP.xs,
+        padding: '0 8px', flexShrink: 0, borderBottom: `1px solid ${C.borderLight}`, background: C.bgPanel,
+      }}>
+        <IconButton isMobile size="md" tone="muted" ariaLabel="Назад" onClick={onBack}>
+          <ArrowLeft size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+        </IconButton>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{
+            fontFamily: FONT.serif, fontWeight: 700, fontSize: FS.lg, color: C.textHeading, lineHeight: 1.2,
+            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          }}>
+            {doc?.title ?? path}
+          </div>
+          {folder && (
+            <div style={{
+              fontSize: FS.xs, color: C.textMuted, lineHeight: 1.3,
+              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            }}>
+              {folder}
+            </div>
+          )}
+        </div>
+        <IconButton isMobile size="md" tone="muted" ariaLabel="История решений по файлу" title="История решений по файлу"
+          onClick={() => onOpenDossiers(path)}>
+          <Lightbulb size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+        </IconButton>
+        <IconButton isMobile size="md" tone="muted" ariaLabel="Оглавление" aria-haspopup="true"
+          expanded={tocOpen} active={tocOpen} onClick={() => setTocOpen(true)}>
+          <MoreVertical size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+        </IconButton>
+      </div>
+
+      {body}
+
+      {/* Оглавление — в «⋮» (волна реализации П6): строки TocRow, тап — прокрутка к разделу */}
+      {tocOpen && (
+        <MobileSheet onClose={() => setTocOpen(false)} defaultHeight="half" title="Оглавление" ariaLabel="Оглавление документа">
+          <div style={{ paddingBottom: 'calc(8px + env(safe-area-inset-bottom))' }}>
+            {headings.length === 0 && (
+              <p style={{ padding: `${SP.sm}px ${SP.md}px`, fontSize: FS.sm, color: C.textMuted }}>Разделов нет</p>
+            )}
+            {headings.map((hd, i) => (
+              <TocRow
+                key={`${hd.text}-${i}`}
+                text={hd.text}
+                level={hd.level}
+                onJump={() => {
+                  setTocOpen(false);
+                  scrollToHeading(bodyRef.current, hd);
+                }}
+              />
+            ))}
+          </div>
+        </MobileSheet>
+      )}
+    </div>
+  );
+}

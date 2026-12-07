@@ -143,8 +143,9 @@ export function TextField({ value, onChange, placeholder, type = 'text', mono, a
   const wrapperStyle: CSSProperties | undefined = voice ? { position: 'relative' } : undefined;
   // Мобильное поле: minHeight 44, текст FS.lg, радиус R.lg (MOBILE_FIELD)
   const inputStyle: CSSProperties = voice
-    // paddingRight ПОСЛЕ spread'а MOBILE_FIELD: его padding-шорткат '0 13px' иначе
-    // сбрасывает правый отступ под иконку микрофона, и текст уезжает под неё
+    // paddingRight 36 — запас под иконку микрофона (22px кнопка + 8px справа + 6px).
+    // Задан явно после мобильного паддинга и перекрывает его боковые 13px, иначе
+    // текст уезжает под кнопку записи
     ? controlStyle(focused, mono, invalid, { letterSpacing, ...(mobile ? MOBILE_FIELD : null), paddingRight: 36, ...style, ...(recording ? { display: 'none' } : null) })
     : controlStyle(focused, mono, invalid, { letterSpacing, ...(mobile ? MOBILE_FIELD : null), ...style });
   return (

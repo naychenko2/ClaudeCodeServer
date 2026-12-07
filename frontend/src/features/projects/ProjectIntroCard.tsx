@@ -18,7 +18,7 @@
 // Раскладки: десктоп — горизонтальная полоска; мобиль — компактная карточка.
 
 import { useCallback, useRef, useState } from 'react';
-import { ArrowRight, Sparkles } from 'lucide-react';
+import { ArrowRight, Sparkles, Zap } from 'lucide-react';
 import { C, FONT, FS, R, SP } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { Button } from '../../components/ui';
@@ -27,6 +27,7 @@ import { api } from '../../lib/api';
 import { showToast } from '../../lib/toast';
 import { OPEN_INTRO_EVENT } from '../onboarding/OnboardingPage';
 import { setFabObstacle } from '../../lib/ai/fabObstacle';
+import { QuickIntroModal } from './QuickIntroModal';
 import type { Project } from './types';
 
 // Варианты баннера: А — нет руководителя, Б — руководитель есть, каркас не развёрнут.
@@ -82,6 +83,9 @@ export function ProjectIntroCard({
     readLater(projectId, 'lead') ? 'lead' : readLater(projectId, 'scaffold') ? 'scaffold' : null);
   // Двойной клик: кнопки выхода неактивны до ответа сервера.
   const [busy, setBusy] = useState(false);
+  // Шторка «Быстро пройти» (Ф2): открыта, пока человек не нажал «Готово, создать»
+  // или «Отмена». После успеха гаснет сама — introState становится 'done'.
+  const [quickOpen, setQuickOpen] = useState(false);
 
   // Только владелец: API всегда отдаёт ownerId, фолбэка «старые проекты без поля» нет
   const isOwner = !!me.userId && projectOwnerId === me.userId;
@@ -159,8 +163,10 @@ export function ProjectIntroCard({
 
   if (!visible || !variant) return null;
 
-  // Тексты — дословно из proposal.md:120-140. До Ф2 главной кнопка — «Настроить
-  // подробнее» (открывает тот же онбординг, что и раньше); «Быстро пройти» — Ф2.
+  // Тексты — дословно из proposal.md:120-140. Ф2: главная кнопка — «Быстро пройти»
+  // (шторка QuickIntroModal), «Настроить подробнее» — ghost (тот же онбординг, что
+  // и раньше). data-testid «intro-primary» оставлен у «Настроить подробнее»: по нему
+  // идут e2e-сценарии интервью (frontend/e2e/qa/onboarding-newuser.qa.spec.ts).
   const isScaffold = variant === 'scaffold';
   const title = isScaffold ? 'Остался один шаг — папки и правила' : 'У проекта пока нет руководителя';
   const body = isScaffold
@@ -186,8 +192,12 @@ export function ProjectIntroCard({
               <span style={{ color: C.textHeading, fontWeight: 600 }}>● Папки и правила</span>
             </div>
           )}
-          <Button variant="primary" size="md" fullWidth onClick={handleMeet} dataTestId="intro-primary"
-            leftIcon={<Sparkles size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
+          {/* Ф2: главная — «Быстро пройти» (Zap, primary), «Настроить подробнее» — ghost */}
+          <Button variant="primary" size="md" fullWidth onClick={() => setQuickOpen(true)} dataTestId="intro-quick"
+            leftIcon={<Zap size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
+            Быстро пройти
+          </Button>
+          <Button variant="ghost" size="md" fullWidth onClick={handleMeet} dataTestId="intro-primary">
             Настроить подробнее
           </Button>
           {/* Отказ и «Позже» — текстовые кнопки по краям одной строки (proposal.md:207-208);
@@ -227,12 +237,28 @@ export function ProjectIntroCard({
               leftIcon={<ArrowRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
               Позже
             </Button>
-            <Button variant="primary" size="md" onClick={handleMeet} dataTestId="intro-primary"
-              leftIcon={<Sparkles size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
+            <Button variant="ghost" size="md" onClick={handleMeet} dataTestId="intro-primary">
               Настроить подробнее
+            </Button>
+            {/* Ф2: главная — «Быстро пройти» (Zap, primary) */}
+            <Button variant="primary" size="md" onClick={() => setQuickOpen(true)} dataTestId="intro-quick"
+              leftIcon={<Zap size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
+              Быстро пройти
             </Button>
           </div>
         </div>
+      )}
+      {/* Шторка «Быстро пройти» (Ф2): рендерится только пока открыта; успех гасит
+          баннер (introState='done') — и шторка размонтируется вместе с карточкой */}
+      {quickOpen && (
+        <QuickIntroModal
+          projectId={projectId}
+          projectName={projectName}
+          leadPersonaId={defaultPersonaId ?? null}
+          presetKey={presetKey ?? null}
+          onClose={() => setQuickOpen(false)}
+          onProjectUpdated={onProjectUpdated}
+        />
       )}
     </>
   );

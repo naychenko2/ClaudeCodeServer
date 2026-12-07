@@ -296,6 +296,17 @@ export const projectsApi = {
       request<{ introState: string }>(`/projects/${encodeURIComponent(id)}/intro/decline`, { method: 'POST' }),
     restoreIntro: (id: string) =>
       request<{ introState: string | null }>(`/projects/${encodeURIComponent(id)}/intro/restore`, { method: 'POST' }),
+    // Быстрый проход знакомства «под ключ» (Ф2/Б3): руководитель + каркас одним запросом,
+    // без модели. Тело { presetKey, leadPersonaId? } — leadPersonaId не передаётся, когда
+    // руководителя нужно создать нового. Ответ { leadPersonaId, preset: {created, skipped} | null }.
+    // 409 — знакомство уже завершено/отклонено (идемпотентность: считать успехом);
+    // 502 code=preset_failed — руководитель создан, каркас упал (err.body.leadPersonaId);
+    // 400 — неизвестный ключ или leadPersonaId не из команды проекта.
+    quickIntro: (id: string, body: { presetKey: string; leadPersonaId?: string }) =>
+      request<{ leadPersonaId: string; preset: { created: string[]; skipped: { path: string; reason: string }[] } | null }>(
+        `/projects/${encodeURIComponent(id)}/intro/quick`,
+        { method: 'POST', body: JSON.stringify(body) },
+      ),
     // Code Graph: карта типов и связей проекта. 404 (граф не построен) и 403
     // (чужой проект) уходят в статус-коде ошибки — потребитель (lib/codeGraph.ts)
     // отличает их от сетевого сбоя по err.status (см. request в offline.ts).

@@ -19,6 +19,7 @@ import { KnowledgePanel } from '../components/KnowledgePanel';
 import { ModelsSpendModal } from '../features/modelsSpend/ModelsSpendModal';
 import { PaymentReminderBar } from '../features/modelsSpend/PaymentReminderBar';
 import { ProjectIntroCard } from '../features/projects/ProjectIntroCard';
+import { IntroDoneStrip } from '../features/projects/IntroDoneStrip';
 import { hasPendingOpen, subscribeModelProvidersNav } from '../lib/modelProvidersNav';
 import { joinProject, leaveProject, onMessage, onReconnected } from '../lib/signalr';
 import { readStoredUserId } from '../lib/offline';
@@ -3083,6 +3084,11 @@ const windowWidth = useWindowWidth();
             onProjectUpdated={handleProjectUpdated}
           />
         )}
+        {/* Строка-итог «Проект готов к работе» (Ф2) — рядом с баннером знакомства,
+            тот же гейт (взрослый флоу, sidebar-режим). На мобиле — без «Открыть команду» */}
+        {!isChildScreen && !openFile && mobileView === 'sidebar' && (
+          <IntroDoneStrip project={project} isMobile onOpenTeam={handleShowTeam} />
+        )}
         {/* Чат (или карточка задачи в режиме «Задачи») — ВСЕГДА в DOM; ридер,
             как и файл, вытесняет его из контентной зоны */}
         {/* Видимость контейнера — по featurePageOpen (MAJOR-2): когда открыта страница, центр
@@ -3282,6 +3288,8 @@ const windowWidth = useWindowWidth();
             isMobile={isMobile}
             onProjectUpdated={handleProjectUpdated}
           />
+          {/* Строка-итог «Проект готов к работе» (Ф2) — рядом с баннером знакомства */}
+          <IntroDoneStrip project={project} isMobile={isMobile} onOpenTeam={handleShowTeam} />
         </>
       )}
 

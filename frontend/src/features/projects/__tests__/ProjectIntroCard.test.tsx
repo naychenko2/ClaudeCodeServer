@@ -41,14 +41,22 @@ const h = {
   applyPreset: vi.fn(),
   declineIntro: vi.fn(),
   restoreIntro: vi.fn(),
+  quickIntro: vi.fn(),
+  personasList: vi.fn(),
+  personasGet: vi.fn(),
   toasts: [] as { title: string; body: string; kind?: string; action?: { label: string; onClick: () => void } }[],
 };
 
 // Путь от этого файла до lib/ на уровень дальше, чем от ProjectIntroCard.tsx: мокается
 // тот же модуль, что импортит компонент, а не имя, написанное в его импорте.
+// quickIntro/personas — для шторки «Быстро пройти» (Ф2, QuickIntroModal)
 vi.mock('../../../lib/api', () => ({
   api: {
-    projects: { get: h.get, applyPreset: h.applyPreset, declineIntro: h.declineIntro, restoreIntro: h.restoreIntro },
+    projects: {
+      get: h.get, applyPreset: h.applyPreset, declineIntro: h.declineIntro,
+      restoreIntro: h.restoreIntro, quickIntro: h.quickIntro,
+    },
+    personas: { list: h.personasList, get: h.personasGet },
   },
 }));
 vi.mock('../../../lib/toast', () => ({
@@ -97,6 +105,10 @@ beforeEach(() => {
   h.applyPreset.mockReset();
   h.declineIntro.mockReset();
   h.restoreIntro.mockReset();
+  h.quickIntro.mockReset();
+  h.personasList.mockReset();
+  h.personasGet.mockReset();
+  h.personasList.mockResolvedValue([]);
   h.toasts.length = 0;
 });
 afterEach(() => { unmount?.(); unmount = null; rerender = null; });
@@ -185,6 +197,19 @@ describe('ProjectIntroCard · баннер по серверному состо�
     await act(async () => { toast!.action!.onClick(); });
     expect(h.restoreIntro).toHaveBeenCalledWith('p1');
     expect(h.get).toHaveBeenCalledWith('p1');
+  });
+
+  it('Ф2: главная кнопка — «Быстро пройти», «Настроить подробнее» осталась отдельной', () => {
+    mount(baseProps);
+    expect(btn('intro-quick')?.textContent).toContain('Быстро пройти');
+    expect(btn('intro-primary')?.textContent).toContain('Настроить подробнее');
+  });
+
+  it('Ф2: «Быстро пройти» открывает шторку «Быстро пройти знакомство»', async () => {
+    mount(baseProps);
+    await act(async () => { btn('intro-quick')!.click(); });
+    // Шторка — портал в document.body, не в #root
+    expect(doc.body.textContent).toContain('Быстро пройти знакомство');
   });
 
   it('отказ decline → тост ошибки, без падения', async () => {

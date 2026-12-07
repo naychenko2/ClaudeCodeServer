@@ -246,6 +246,62 @@ public class ChildCliLayerFactoryTests : IClassFixture<ChildCliLayerFactoryTests
             .Should().BeEquivalentTo(baseline ?? [], "без признака запреты не добавляются");
     }
 
+    // Ф4 (обходы П4–П8 инварианта I3): FeatureCoordinatorExtraDisallowed — субагенты
+    // (Task/Agent/Workflow), запись wsp, video-editor, architecture. Имена MCP сверены
+    // с PersonaAccessPolicy.ReadOnlyDisallowed (там они сверены с каталогами серверов);
+    // имена CLI (Agent/Workflow) — живым прогоном --disallowedTools CLI 2.1.337 (без
+    // предупреждений «matches no known tool», запуск не падает).
+    [Fact]
+    public void BuildExtraDisallowed_ПризнакКоординатораФичи_ОбходыП4П8()
+    {
+        var (layer, _, _, _, _) = Build(null, "adult");
+        // Ключевой чат фичи С персоной (Access=Full — запретов персоны нет, список обходов
+        // добавляется поверх пустого базового, как у вызывающего с живым признаком Ф3)
+        var persona = new Persona { Id = "p-coord", OwnerId = "adult", Name = "Координатор" };
+        var session = KidSession("kid-cli-f4", null, null);
+        session.OwnerId = "adult";
+        session.PersonaId = persona.Id;
+
+        // Перечень шага явно — каждое имя должно быть в списке координатора фичи
+        string[] stepNames =
+        [
+            "Task", "Agent", "Workflow",
+            "mcp__wsp__files_write", "mcp__wsp__files_mkdir", "mcp__wsp__files_rename",
+            "mcp__wsp__files_delete", "mcp__wsp__files_to_markdown",
+            "mcp__wsp__git_stage", "mcp__wsp__git_commit",
+            "mcp__video-editor__video_save_scene", "mcp__video-editor__video_film_edit",
+            "mcp__video-editor__video_film_build",
+            "mcp__architecture__arch_create_element", "mcp__architecture__arch_update_element",
+            "mcp__architecture__arch_delete_element", "mcp__architecture__arch_set_connection",
+        ];
+
+        var list = layer.BuildExtraDisallowed("adult", persona, session, featureCoordinator: true);
+
+        list.Should().Contain(stepNames,
+            "обходы П4–П8 закрывают субагентов и MCP-запись мимо Edit/Write");
+        // Паритет имён: каждое MCP-имя списка — из сверенного набора ReadOnlyDisallowed
+        var mcpNames = (list ?? []).Where(t => t.StartsWith("mcp__", StringComparison.Ordinal)).ToList();
+        mcpNames.Should().NotBeEmpty("список обходов не пуст");
+        mcpNames.Should().OnlyContain(
+            t => PersonaAccessPolicy.ReadOnlyDisallowed.Contains(t, StringComparer.Ordinal),
+            "имена MCP-инструментов координатора — подмножество профиля «Только чтение»");
+
+        // Чат без фичи (признак false): ни одного нового имени
+        (layer.BuildExtraDisallowed("adult", persona, session, featureCoordinator: false) ?? [])
+            .Should().NotContain(t => stepNames.Contains(t, StringComparer.Ordinal),
+                "без признака фичи обходы не добавляются");
+        // Чат-штаб TeamImplement: список равен прежнему (ModeDisallowed + CoordinatorNoCode-
+        // правка), новых имён нет — Ф4 штабную ветку не трогает
+        var hq = KidSession("kid-cli-f4-hq", null, null);
+        hq.OwnerId = "adult";
+        hq.PersonaId = persona.Id;
+        hq.TeamImplement = new SessionTeamImplement { CoordinatorNoCode = true };
+        var hqList = layer.BuildExtraDisallowed("adult", persona, hq, featureCoordinator: false);
+        hqList.Should().Contain("ExitPlanMode", "штабная ветка прежняя: ModeDisallowed на месте");
+        hqList.Should().NotContain(t => stepNames.Contains(t, StringComparer.Ordinal),
+            "штабная ветка Ф4 не трогает");
+    }
+
     // Ф3: гейт активен только при персоне чата — ключевой чат без персоны фичу ведёт человек,
     // и шов, ответивший true, флаг не поднимает.
     [Fact]

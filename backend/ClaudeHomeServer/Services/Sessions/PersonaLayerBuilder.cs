@@ -461,10 +461,12 @@ public sealed class PersonaLayerBuilder
             // Ф3: ключевой чат фичи (с персоной — признак считает вызывающий) — правка файлов
             // запрещена, как координатору штаба: работа идёт задачами на исполнителей.
             // ModeDisallowed (ExitPlanMode) сюда НЕ добавляем — он про план-режим штаба.
+            // Ф4: поверх — обходы П4–П8 (субагенты, wsp, video-editor, architecture).
             if (featureCoordinator)
             {
                 var featureExtra = new List<string>(byPersona ?? []);
                 featureExtra.AddRange(TeamImplementPrompts.CoordinatorDisallowed);
+                featureExtra.AddRange(TeamImplementPrompts.FeatureCoordinatorExtraDisallowed);
                 return featureExtra;
             }
             return byPersona;

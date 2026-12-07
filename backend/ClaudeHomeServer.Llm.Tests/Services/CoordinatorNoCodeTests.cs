@@ -148,7 +148,8 @@ public class CoordinatorNoCodeTests : IDisposable
     }
 
     private async Task<(IReadOnlyList<string>? Args, Session Info)> RunTurnAsync(
-        ClaudeMode mode, bool coordinatorNoCode, bool hands = false)
+        ClaudeMode mode, bool coordinatorNoCode, bool hands = false,
+        IReadOnlyList<string>? extraDisallowed = null, bool withPersonaAgents = false)
     {
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var root = Path.Combine(Path.GetTempPath(), "ccs-coord-no-code-" + Guid.NewGuid().ToString("N"));
@@ -161,7 +162,13 @@ public class CoordinatorNoCodeTests : IDisposable
             PermissionRules: null, TasksMcp: null,
             Launcher: launcher, ContentRootPath: root, OwnerId: "owner-1",
             HandsEnabled: hands,
-            CoordinatorNoCode: coordinatorNoCode);
+            CoordinatorNoCode: coordinatorNoCode,
+            ExtraDisallowedTools: extraDisallowed,
+            // Ф4 (П4): персон-агенты — провайдер с одним определением; зовётся BuildArgs
+            // только если Task не в --disallowedTools (ClaudeSession.cs:4293)
+            PersonaAgentsProvider: withPersonaAgents ? () => new PersonaAgentsContext(
+                [], [], ["kira"],
+                [new PersonaAgentDef("kira", "Фронтенд", "промпт-kira", [], null, null, 10, null)]) : null);
         var providers = new LlmProviderRegistry(new ConfigurationBuilder().AddInMemoryCollection().Build());
         // Модель пустая — родной Claude: провайдер и пул ключей не нужны, ход доходит до сборки args.
         var info = new Session { Model = "", Mode = mode };
@@ -247,5 +254,23 @@ public class CoordinatorNoCodeTests : IDisposable
         var (args, _) = await RunTurnAsync(ClaudeMode.DontAsk, coordinatorNoCode: true, hands: true);
 
         ModeFlag(args).Should().Be("acceptEdits");
+    }
+
+    // Ф4 (П4): у ключевого чата фичи персон-агентов в аргументах хода нет — запрет Task
+    // в --disallowedTools выключает сборку персон-агентов (ClaudeSession.BuildArgs: провайдер
+    // зовётся только без Task в запретах), и --agents не дописывается вовсе. Запрет Task
+    // приходит из FeatureCoordinatorExtraDisallowed (TeamImplementPrompts).
+    [Fact]
+    public async Task ФлагКоординатора_ПерсонАгентовВАргументахНет()
+    {
+        var (args, _) = await RunTurnAsync(ClaudeMode.Default, coordinatorNoCode: true,
+            extraDisallowed: ["Task"], withPersonaAgents: true);
+
+        args.Should().NotContain("--agents", "запрет Task выключает персон-агентов (П4 инварианта I3)");
+
+        // Контроль: без запрета Task те же персон-агенты доезжают в --agents
+        var (control, _) = await RunTurnAsync(ClaudeMode.Default, coordinatorNoCode: false,
+            withPersonaAgents: true);
+        control.Should().Contain("--agents", "без запрета персон-агенты передаются как обычно");
     }
 }

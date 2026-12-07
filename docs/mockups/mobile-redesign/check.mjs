@@ -1,5 +1,5 @@
 // Проверка витрины: node docs/mockups/mobile-redesign/check.mjs [папка-для-кадров]
-// 3 концепции × 4 поверхности × 2 темы × 360/390 × «с данными / пусто»:
+// 3 концепции и гибрид Г × 4 поверхности × 2 темы × 360/390 × «с данными / пусто» (+ карман и полшторки Г):
 // ошибки консоли, горизонтальное переполнение, цели меньше 40 px, сырые цвета
 // вне блока токенов, совпадение блока токенов с frontend/src/lib/theme.css,
 // плюс прокликивание переходов внутри телефона.
@@ -59,15 +59,22 @@ const measure = () => page.evaluate(() => {
 });
 
 let states = 0;
-for (const v of ['A', 'B', 'C']) for (const s of ['list', 'chat', 'project', 'panel'])
+for (const v of ['A', 'B', 'C', 'D']) for (const s of ['list', 'chat', 'project', 'panel'])
   for (const t of ['light', 'dark']) for (const w of [360, 390]) for (const d of ['full', 'empty']) {
     await open(`${v}/${s}/${t}/${w}/${d}`);
     for (const m of await measure()) fails.push(`${v}/${s}/${t}/${w}/${d}: ${m}`);
     states++;
   }
+// Г: открытый левый карман и шторка, опущенная до половины
+for (const x of ['chat', 'panel']) for (const t of ['light', 'dark']) for (const w of [360, 390]) for (const d of ['full', 'empty']) {
+  const extra = x === 'chat' ? 'pocket' : 'half';
+  await open(`D/${x}/${t}/${w}/${d}/${extra}`);
+  for (const m of await measure()) fails.push(`D/${x}/${t}/${w}/${d}/${extra}: ${m}`);
+  states++;
+}
 
 // 3. Переходы: список → чат → панель → закрыть → проект → назад, в каждой концепции
-for (const v of ['A', 'B', 'C']) {
+for (const v of ['A', 'B', 'C', 'D']) {
   await open(`${v}/list/light/360`);
   const step = async (sel, expect) => {
     try { await page.locator(`.phone ${sel}`).first().click({ timeout: 3000 }); }
@@ -77,15 +84,33 @@ for (const v of ['A', 'B', 'C']) {
   };
   await step('.row[data-go="chat"]', 'chat');
   await step('[data-go="panel"]', 'panel');
+  if (v === 'D') {
+    const top0 = await page.locator('.phone .sheet').evaluate(e => e.getBoundingClientRect().top - e.closest('.phone').getBoundingClientRect().top);
+    if (top0 > 40) fails.push(`Г: шторка открылась не почти на весь экран (отступ сверху ${Math.round(top0)})`);
+    await page.locator('.phone .grip').click();
+    const top1 = await page.locator('.phone .sheet').evaluate(e => e.getBoundingClientRect().top - e.closest('.phone').getBoundingClientRect().top);
+    if (top1 < 200) fails.push('Г: ручка не опустила шторку до половины');
+  }
   if (v === 'B') { await page.locator('.phone .grip').click(); if (!(await page.locator('.phone .grip[data-detent="half"]').count())) fails.push('Б: ручка не развернула шторку'); }
   await step('[aria-label="Закрыть"][data-go="chat"]', 'chat');
   await page.keyboard.press('Escape');
+  if (v === 'D') {
+    await page.locator('.phone [data-drawer="left"]').click();
+    if (!(await page.locator('.phone .drawer').count())) fails.push('Г: тап по названию чата не открыл левый карман');
+    await page.keyboard.press('Escape');
+    if (await page.locator('.phone .drawer').count()) fails.push('Г: Esc не закрыл левый карман');
+    await page.locator('.phone [data-drawer="left"]').click();
+    await step('.drawer [data-go="list"]', 'list');
+    await open('D/project/light/360');
+    await step('[data-go="panel"]', 'panel');
+    await step('[aria-label="Закрыть"][data-go="project"]', 'project');
+  }
   await open(`${v}/project/light/360`);
   await step('[data-go="chat"], [data-go="list"]', v === 'C' ? 'chat' : 'list');
 }
 // Переключатели витрины, включая режим «Рядом»
 await page.goto(url);
-for (const [id, val] of [['c-variant', 'all'], ['c-theme', 'dark'], ['c-width', '390'], ['c-surface', 'panel'], ['c-data', 'empty']]) {
+for (const [id, val] of [['c-variant', 'D'], ['c-variant', 'all'], ['c-theme', 'dark'], ['c-width', '390'], ['c-surface', 'panel'], ['c-data', 'empty']]) {
   await page.click(`#${id} [data-v="${val}"]`);
   if ((await page.locator(`#${id} [aria-pressed="true"]`).getAttribute('data-v')) !== val) fails.push(`переключатель ${id} не встал на ${val}`);
 }
@@ -97,6 +122,20 @@ if (shots) for (const s of ['list', 'chat', 'project', 'panel']) for (const t of
   await open(`all/${s}/${t}/360`);
   await page.waitForTimeout(300);
   await page.locator('#phones').screenshot({ path: join(shots, `${s}-360-${t}.png`) });
+}
+// Гибрид Г отдельно: четыре поверхности плюс левый карман, 390, обе темы — одной полосой
+if (shots) for (const t of ['light', 'dark']) {
+  const parts = [];
+  for (const h of ['list', 'chat', 'chat///pocket', 'panel', 'project']) {
+    const [s, , , x] = h.split('/');
+    await open(`D/${s}/${t}/390/full${x ? '/' + x : ''}`);
+    await page.waitForTimeout(200);
+    parts.push(await page.locator('.phone').screenshot());
+  }
+  await page.setViewportSize({ width: 2100, height: 900 });
+  await page.setContent(`<body style="margin:0;display:inline-flex;gap:12px">${parts.map(b => `<img src="data:image/png;base64,${b.toString('base64')}">`).join('')}</body>`);
+  await page.locator('body').screenshot({ path: join(shots, `hybrid-390-${t}.png`) });
+  await page.setViewportSize({ width: 1500, height: 900 });
 }
 await browser.close();
 

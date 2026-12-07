@@ -3,10 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Мобильный UI: единый язык — витрина концепций А/Б/В</title>
+<title>Мобильный UI: единый язык — витрина концепций А/Б/В и гибрида Г</title>
 <!--
   Фича: b1bbcf43-8838-4da3-8346-21fdb02a158d · шаг Д0 (дизайн), карточка a914d622.
-  Записка — proposal.md рядом. Витрина: 3 концепции × 4 поверхности × 2 темы × 360/390.
+  Записка — proposal.md рядом. Витрина: 3 концепции + гибрид Г × 4 поверхности × 2 темы × 360/390.
   Цвета — только переменные theme.css (блок ТОКЕНЫ ниже — дословная копия файла, её сверяет check.mjs),
   размеры — только шкалы design.ts (FS/SP/R/ISLAND/TB как --fs-*/--sp-*/--r-*).
   Вне блока токенов сырых цветов нет — это проверяет check.mjs.
@@ -555,7 +555,7 @@ body {
 <div class="show">
   <div class="side">
     <h1>Мобильный UI: единый язык</h1>
-    <p class="lead">Три концепции на выбор. Тапай внутри телефона: строки ведут в чат, «назад» — обратно, кнопка панели открывает панель. Записка — <span class="mono">proposal.md</span>.</p>
+    <p class="lead">Гибрид Г по выбору Андрея и три исходные концепции. Тапай внутри телефона: строки ведут в чат, «назад» — обратно, кнопка панели открывает панель. Записка — <span class="mono">proposal.md</span>.</p>
     <div class="ctl">
       <div class="ctl-label">Концепция</div>
       <div class="seg" id="c-variant"></div>
@@ -636,8 +636,8 @@ const ftag = s => `<span class="ftag ${FTAG[s]}">${s}</span>`;
 const av = (c, size) => `<span class="av tone-${c.tone}" style="width:${size}px;height:${size}px">${c.who}</span>`;
 
 // ===== Состояние витрины =====
-const S = { variant: 'A', surface: 'list', theme: 'light', width: 360, data: 'full', detent: 'half' };
-const VARIANTS = { A: 'А · Острова', B: 'Б · Под палец', C: 'В · Рельса в кармане' };
+const S = { variant: 'D', surface: 'chat', theme: 'light', width: 360, data: 'full', detent: '', drawer: false, panelFrom: 'chat' };
+const VARIANTS = { A: 'А · Острова', B: 'Б · Под палец', C: 'В · Рельса в кармане', D: 'Г · Гибрид' };
 const SURFACES = { list: 'Список чатов и проектов', chat: 'Чат с композером', project: 'Проект и фича', panel: 'Боковая панель' };
 
 // ===== Общие куски =====
@@ -989,10 +989,93 @@ function C_panel() {
   </div>`;
 }
 
+// ================= ВАРИАНТ Г · Гибрид (выбор Андрея: основа Б + композер В + карманы В) =================
+// Оформление, списки, крупные заголовки и таббар — из Б. Композер со строкой контекста — из В.
+// Панель — шторка Б, но по высоте почти на весь экран, как в А; вверху шторки — рельса панелей
+// из правого кармана В. Левый карман В — дерево чатов и фич проекта, открывается из шапки чата.
+function D_chat() {
+  return `<div class="screen">
+    <div class="hstack" style="height:var(--tb-h); padding:0 var(--sp-xs); flex:none; gap:var(--sp-xxs); background:var(--c-bg-card); border-bottom:1px solid var(--c-border-light)">
+      ${btn('back', 'К списку чатов', 'list')}
+      <button class="t grow" data-drawer="left" aria-label="Чаты проекта" style="justify-content:flex-start; padding:0 var(--sp-xs); gap:var(--sp-sm)">
+        ${av(CHATS[0], 32)}
+        <span class="vstack grow" style="text-align:left"><span class="ell" style="font-size:var(--fs-md); font-weight:600; color:var(--c-text-heading)">Шапка чата: вариант D</span><span class="hstack muted" style="font-size:var(--fs-xs); gap:var(--sp-xxs)"><span class="ell">AI Home · Майя</span>${ic('down', 'xs')}</span></span>
+      </button>
+      <button class="chip" aria-label="Контекст и расход"><span><b>53%</b></span></button>
+      <span style="position:relative; display:inline-flex">${btn('pright', 'Панели проекта', 'panel')}<span class="badge" style="position:absolute; top:var(--sp-xxs); right:var(--sp-xxs); min-width:16px; height:16px; font-size:var(--fs-xxs); pointer-events:none">3</span></span>
+    </div>
+    ${feed('var(--sp-lg)')}
+    <div class="composer" style="margin:0 var(--sp-sm) var(--sp-sm)">
+      <div style="background:var(--c-bg-inset-soft); border-radius:var(--r-xxl) var(--r-xxl) 0 0; padding:0 var(--sp-sm)">${contextChips()}</div>
+      <div class="cfield">Напишите Майе…</div>
+      ${composerBar()}
+    </div>
+    ${S.drawer ? D_leftPocket() : ''}
+  </div>`;
+}
+// Левый карман: дерево чатов и фич проекта из сайдбара десктопа, оформление — Б
+function D_leftPocket() {
+  const tree = S.data === 'empty'
+    ? emptyState('chat', 'В проекте нет чатов', 'Начните разговор — он появится здесь, а ветки встанут под ним.', 'Новый чат')
+    : `<div class="upper" style="padding:var(--sp-md) var(--sp-lg) var(--sp-xs)">Чаты</div>
+      ${CHATS.slice(0, 5).map((c, i) => `<button class="row ${i === 0 ? 'sel' : ''}" data-drawer="" style="min-height:56px; padding:0 var(--sp-md) 0 ${i === 1 ? 'var(--sp-xxxl)' : 'var(--sp-lg)'}">
+        ${i === 1 ? '' : av(c, 32)}
+        <span class="vstack grow"><span class="ell" style="font-size:var(--fs-md); ${i === 0 ? 'font-weight:600; color:var(--c-text-heading)' : ''}">${c.t}</span>${i === 1 ? '<span class="t2">ветка</span>' : ''}</span>
+        ${c.unread ? `<span class="badge">${c.unread}</span>` : c.feat ? ftag(c.feat) : `<span class="tm">${c.time}</span>`}</button>`).join('')}
+      <div class="upper" style="padding:var(--sp-md) var(--sp-lg) var(--sp-xs)">Фичи</div>
+      <button class="row" data-go="project" style="min-height:56px; padding:0 var(--sp-md) 0 var(--sp-lg)"><span class="dot info"></span><span class="grow ell" style="font-size:var(--fs-md)">Мобильный UI: единый язык</span>${ftag('идёт')}</button>
+      <button class="row" style="min-height:56px; padding:0 var(--sp-md) 0 var(--sp-lg)"><span class="dot warn"></span><span class="grow ell" style="font-size:var(--fs-md)">Волна 6 · сводка</span>${ftag('ждёт вас')}</button>`;
+  return `<button class="dim" data-drawer="" aria-label="Закрыть карман"></button>
+    <div class="drawer" style="left:0; width:calc(100% - var(--sp-xxxl)); border-radius:0 var(--r-sheet) var(--r-sheet) 0; background:var(--c-bg-card)">
+      <div class="hstack" style="height:var(--tb-h); padding:0 var(--sp-xs) 0 var(--sp-lg); flex:none">
+        <span class="grow ell" style="font-family:var(--font-serif); font-size:var(--fs-xl); font-weight:700; color:var(--c-text-heading)">AI Home</span>
+        ${btn('x', 'Закрыть карман')}
+      </div>
+      <div class="hstack" style="padding:0 var(--sp-lg) var(--sp-sm); flex:none; gap:var(--sp-sm)">
+        <div class="field grow" style="border-radius:var(--r-xl)">${ic('search', 'sm')}<span class="ell">Поиск в проекте</span></div>
+        <button class="t primary" style="border-radius:var(--r-max)" aria-label="Новый чат">${ic('plus', 'sm')}Чат</button>
+      </div>
+      <div class="scroll" style="border-top:1px solid var(--c-border-light)">${tree}</div>
+      <button class="row" data-go="list" style="min-height:56px; padding:0 var(--sp-lg); border-top:1px solid var(--c-border-light); flex:none">${ic('back', 'sm')}<span class="grow" style="font-size:var(--fs-md)">Все чаты и проекты</span></button>
+    </div>`;
+}
+// Шторка панели: вид Б, высота почти на весь экран (как в А), рельса панелей из правого кармана В
+function D_sheet() {
+  const half = S.detent === 'half';
+  const rail = [['folder', 'Файлы', 0], ['tasks', 'Задачи', 0], ['diff', 'Изменения', 3], ['book', 'Документы', 0], ['layers', 'Контекст', 0]];
+  return `<button class="dim" data-go="${S.panelFrom || 'chat'}" aria-label="Закрыть панель"></button>
+    <div class="sheet" style="top:${half ? '45%' : 'var(--sp-xxl)'}">
+      <button class="grip" data-detent="${half ? 'full' : 'half'}" aria-label="${half ? 'Развернуть почти на весь экран' : 'Опустить до половины'}"><i></i></button>
+      <div class="hstack" style="padding:0 var(--sp-xs) 0 var(--sp-sm); flex:none; gap:var(--sp-xxs)">
+        ${rail.map(([icn, label, n], i) => `<span style="position:relative; display:inline-flex"><button class="t icon ${i === 0 ? 'ink' : ''}" ${i === 0 ? 'aria-current="page"' : ''} aria-label="${label}" title="${label}">${ic(icn)}</button>${n ? `<span class="badge" style="position:absolute; top:var(--sp-xxs); right:var(--sp-xxs); min-width:16px; height:16px; font-size:var(--fs-xxs); pointer-events:none">${n}</span>` : ''}</span>`).join('')}
+        <span class="grow"></span>${btn('x', 'Закрыть', S.panelFrom || 'chat')}
+      </div>
+      <div class="hstack" style="min-height:var(--island-head-m); padding:0 var(--sp-xs) 0 var(--sp-lg); flex:none">
+        <span class="grow ell" style="font-family:var(--font-serif); font-size:var(--fs-xl); font-weight:700; color:var(--c-text-heading)">Файлы</span>
+        ${btn('plus', 'Новый файл')}
+      </div>
+      <div style="padding:0 var(--sp-lg) var(--sp-sm); flex:none"><div class="field" style="border-radius:var(--r-xl)">${ic('search', 'sm')}<span class="ell">Найти файл</span></div></div>
+      <div class="scroll" style="padding-bottom:var(--sp-lg)">${filesList(52, 'var(--sp-lg)')}</div>
+    </div>`;
+}
+function D_panel() {
+  return `<div class="screen">${D_chat().replace(/^<div class="screen">|<\/div>$/g, '')}${D_sheet()}</div>`;
+}
+function D_list() {
+  return B_list();
+}
+function D_project() {
+  // Страница проекта Б; панели проекта — та же шторка из правого кармана, кнопка в шапке
+  return B_project()
+    .replace(`${btn('search', 'Поиск в проекте')}`, `${btn('search', 'Поиск в проекте')}${btn('pright', 'Панели проекта', 'panel')}`)
+    .replace('<button data-go="panel">Файлы</button>', '<button>Фичи</button>');
+}
+
 const RENDER = {
   A: { list: A_list, chat: A_chat, project: A_project, panel: A_panel },
   B: { list: B_list, chat: B_chat, project: B_project, panel: B_panel },
   C: { list: C_list, chat: C_chat, project: C_project, panel: C_panel },
+  D: { list: D_list, chat: D_chat, project: D_project, panel: D_panel },
 };
 
 // ===== Записки к вариантам =====
@@ -1009,6 +1092,10 @@ const NOTES = {
     take: ['Левую рельсу и сайдбар-дерево чатов — целиком, как на десктопе', 'Правую рельсу панелей и PanelShell', 'Шапку чата и композер с губой', 'Страницу фичи как вид в центре (CenterViewShell)'],
     adapt: ['Левый ящик = сайдбар плюс рельса разделов внизу; правый ящик = рельса панелей сверху и панель под ней', 'Ящик занимает ширину экрана минус 48 px, тап по полоске чата его закрывает', 'Строка дерева 48 вместо 32, иконки рельсы 40', 'Открыть ящик: кнопка в шапке или свайп от края'],
     cost: ['Навигация скрыта: пока ящик закрыт, разделов не видно', 'Плотнее всех: на 360 дерево и шаги близки к пределу читаемости', 'Конфликт жеста «свайп от края» с жестом «назад» Android — нужен выбор (см. вопросы)'] },
+  D: { title: 'Г · Гибрид', tag: 'Выбор Андрея: основа — Б, композер — из В, карманы — из В, панель — шторка Б на высоту А.',
+    take: ['Из Б: нижний таббар, крупные заголовки PT Serif, списки во всю ширину, главное действие внизу', 'Из В: композер — остров со строкой контекста «Где · С чем · Чем» в утопленной полосе', 'Из В: левый карман — дерево чатов и фич проекта прямо из чата, без возврата к списку', 'Из В: рельса панелей — вверху шторки, иконками с бейджами', 'Из А: высота панели — почти на весь экран'],
+    adapt: ['Тап по названию чата открывает левый карман; кнопка справа — шторку панелей', 'Шторка открывается почти на весь экран, ручкой опускается до половины и обратно', 'В чате таббара нет — экран целиком отдан разговору, в списках и проекте он есть', 'Все цели ≥ 40, бейджи на кнопках не перехватывают тап'],
+    cost: ['Новый примитив таббара, как в Б', 'Два способа уйти из чата: «назад» к списку и левый карман к соседнему чату — их надо различать подписью «Все чаты и проекты»', 'На десктопе и планшете таббара нет — расхождение в навигации разделов остаётся, но панели и композер совпадают'] },
 };
 const SURF_NOTE = {
   list: 'Список чатов и проектов: где живут разделы, поиск, фильтры и строка чата.',
@@ -1028,17 +1115,17 @@ function phone(v) {
 }
 function render() {
   document.documentElement.dataset.theme = S.theme;
-  seg('c-variant', { A: 'А', B: 'Б', C: 'В', all: 'Рядом' }, 'variant');
+  seg('c-variant', { D: 'Г · гибрид', A: 'А', B: 'Б', C: 'В', all: 'Рядом' }, 'variant');
   seg('c-surface', { list: 'Список', chat: 'Чат', project: 'Проект', panel: 'Панель' }, 'surface');
   seg('c-theme', { light: 'Светлая', dark: 'Тёмная' }, 'theme');
   seg('c-width', { 360: '360', 390: '390' }, 'width');
   seg('c-data', { full: 'С данными', empty: 'Пусто' }, 'data');
-  const vs = S.variant === 'all' ? ['A', 'B', 'C'] : [S.variant];
+  const vs = S.variant === 'all' ? ['B', 'C', 'D'] : [S.variant];
   document.getElementById('phones').innerHTML = vs.map(phone).join('');
-  const n = NOTES[S.variant === 'all' ? 'C' : S.variant];
+  const n = NOTES[S.variant === 'all' ? 'D' : S.variant];
   const li = a => `<ul>${a.map(x => `<li>${x}</li>`).join('')}</ul>`;
   document.getElementById('note').innerHTML = S.variant === 'all'
-    ? `<h2>Сравнение рядом</h2><p class="tag">${SURF_NOTE[S.surface]}</p><h3>Чем отличаются</h3>${li(['А — навигация сверху, всё собрано из островов, плотность средняя', 'Б — навигация снизу под палец, списки во всю ширину, строки крупные', 'В — навигация в ящиках по краям, в центре чат, плотность как на десктопе'])}<h3>Рекомендация</h3><p style="margin:0">В, а из Б взять шторку с точками остановки для «Контекста» и генерации — обоснование в proposal.md.</p>`
+    ? `<h2>Сравнение рядом</h2><p class="tag">${SURF_NOTE[S.surface]}</p><h3>Что рядом</h3>${li(['Б — основа: таббар снизу, крупные заголовки, списки во всю ширину', 'В — откуда взяты композер и карманы', 'Г — гибрид по выбору Андрея'])}<h3>Выбор</h3><p style="margin:0">Г: оформление Б, композер и карманы В, панель — шторка Б на высоту А. Подробности — proposal.md, раздел 7.</p>`
     : `<h2>${n.title}</h2><p class="tag">${n.tag}</p><p class="sec" style="margin:0">${SURF_NOTE[S.surface]}</p><h3>С десктопа берём</h3>${li(n.take)}<h3>Под палец</h3>${li(n.adapt)}<h3>Цена</h3>${li(n.cost)}`;
 }
 document.addEventListener('click', e => {
@@ -1046,18 +1133,30 @@ document.addEventListener('click', e => {
   if (k) { const key = k.dataset.k; S[key] = key === 'width' ? Number(k.dataset.v) : k.dataset.v; render(); return; }
   const d = e.target.closest('[data-detent]');
   if (d) { S.detent = d.dataset.detent; render(); return; }
+  const dr = e.target.closest('[data-drawer]');
+  if (dr) { S.drawer = dr.dataset.drawer === 'left'; render(); return; }
   const g = e.target.closest('[data-go]');
-  if (g && g.dataset.go) { S.surface = g.dataset.go; if (S.surface !== 'panel') S.detent = 'half'; render(); }
+  if (g && g.dataset.go) {
+    if (g.dataset.go === 'panel') S.panelFrom = S.surface === 'project' ? 'project' : 'chat';
+    S.surface = g.dataset.go; S.drawer = false;
+    if (S.surface !== 'panel') S.detent = '';
+    render();
+  }
 });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.surface === 'panel') { S.surface = 'chat'; render(); } });
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (S.drawer) { S.drawer = false; render(); } else if (S.surface === 'panel') { S.surface = S.panelFrom || 'chat'; render(); }
+});
 // Состояние из адреса: #A/chat/dark/390 — для прямых ссылок и прогона check.mjs
 (function fromHash() {
-  const [v, s, t, w, d] = location.hash.replace('#', '').split('/');
+  const [v, s, t, w, d, x] = location.hash.replace('#', '').split('/');
   if (v && (VARIANTS[v] || v === 'all')) S.variant = v;
   if (s && SURFACES[s]) S.surface = s;
   if (t === 'dark' || t === 'light') S.theme = t;
   if (w === '360' || w === '390') S.width = Number(w);
   if (d === 'empty') S.data = 'empty';
+  if (x === 'pocket') S.drawer = true;      // Г: открытый левый карман
+  if (x === 'half') S.detent = 'half';      // Г: шторка, опущенная до половины
 })();
 render();
 </script>

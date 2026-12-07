@@ -1,4 +1,5 @@
 using System.Text.Json;
+using ClaudeHomeServer.Services.Execution;
 using ClaudeHomeServer.Services.Files;
 using ClaudeHomeServer.Services.Git;
 
@@ -50,6 +51,12 @@ public sealed class HygieneExecutor(GitService git, ILogger<HygieneExecutor> log
     // Шов тестов: часы прохода.
     internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
 
+    // Уступка тяжёлым сборкам: читаем ЕДИНСТВЕННЫЙ на процесс счётчик (BuildConcurrencyGate.Instance),
+    // свой семафор не заводим (разрез §3.2). Дефолт null — уступка выключена: тесты не зависят
+    // от глобального Instance (чужой занятый слот не должен ронять проходы, как в
+    // WorktreeBuildWarmupTests), а бой передаёт глобальный гейт при подключении (после S2).
+    internal BuildConcurrencyGate? Gate { get; set; }
+
     public async Task<Outcome> ExecuteAsync(
         IReadOnlyList<HygieneCandidate> candidates,
         HygieneOptions options,
@@ -86,6 +93,15 @@ public sealed class HygieneExecutor(GitService git, ILogger<HygieneExecutor> log
             if (UtcNow() - start >= budget)
             {
                 aborted = $"бюджет прохода исчерпан ({options.PassBudgetMinutes} мин)";
+                break;
+            }
+            // Уступка тяжёлым сборкам: между объектами, если идёт тяжёлая сборка (Available < Limit —
+            // занят хотя бы слот), новый объект не начинаем. Проход прерывается с причиной, курсор
+            // продолжит с этого объекта позже. Свой семафор не заводим — читаем единственный счётчик.
+            // Гейт не задан (дефолт null) — уступки нет: так тесты не зависят от глобального Instance.
+            if (Gate is { } gate && gate.Available < gate.Limit)
+            {
+                aborted = "уступка тяжёлым сборкам (BuildConcurrencyGate)";
                 break;
             }
 

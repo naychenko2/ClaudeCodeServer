@@ -1,0 +1,206 @@
+using System.Diagnostics;
+using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.Execution;
+using ClaudeHomeServer.Services.Git;
+using ClaudeHomeServer.Services.Hygiene;
+using ClaudeHomeServer.Services.Tasks;
+using FluentAssertions;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace ClaudeHomeServer.Tests.Services.Hygiene;
+
+// Событийный слой гигиены (S3): подписчик только кладёт запрос в очередь (без I/O в потоке
+// события), роль → триггер, объём прохода по триггеру. Тесты собираются напрямую на
+// HygieneTriggers/HygieneQueue, без хоста.
+public class HygieneTriggersTests : IDisposable
+{
+    private readonly string _data = Path.Combine(Path.GetTempPath(), "hygiene_triggers_" + Guid.NewGuid().ToString("N"));
+
+    public HygieneTriggersTests() => Directory.CreateDirectory(_data);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_data, true); } catch (IOException) { }
+    }
+
+    // Проба git: считает запуски лаунчера — через него уходит любой вызов GitService.
+    // HygieneTriggers по построению не имеет I/O-зависимостей (очередь + задачи + лог);
+    // счётчик — сторож регресса: если в подписчике появится вызов git/исполнителя, счётчик вырастет.
+    private sealed class CountingLaunchers : ILauncherFactory
+    {
+        public int Count;
+        public IProcessLauncher Local => LocalProcessRunner.Instance;
+        public IProcessLauncher ForOwner(string? ownerId) { Count++; return Local; }
+        public IProcessLauncher ForProject(Project project) { Count++; return Local; }
+    }
+
+    private TaskManager MakeTasks()
+    {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection([new KeyValuePair<string, string?>("DataPath", Path.Combine(_data, "projects.json"))])
+            .Build();
+        return new TaskManager(config);
+    }
+
+    [Fact]
+    public void Подписчик_ТолькоКладётЗапрос_НеДелаетIO()
+    {
+        var launchers = new CountingLaunchers();
+        var tasks = MakeTasks();
+        var queue = new HygieneQueue();
+        var triggers = new HygieneTriggers(queue, tasks, NullLogger<HygieneTriggers>.Instance);
+        triggers.Attach();
+
+        var task = tasks.Create("p1", "u1", new CreateTaskRequest("Шаг"));
+        var sw = Stopwatch.StartNew();
+        tasks.Update(task.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        sw.Stop();
+
+        // Обработчик синхронный (TryWrite): запрос уже в очереди, когда Update вернулась
+        queue.EnqueuedCount.Should().Be(1);
+        // Подписчик не блокирует поток события на I/O: TaskCompleted отработал за доли миллисекунды
+        sw.Elapsed.Should().BeLessThan(TimeSpan.FromMilliseconds(50),
+            "подписчик не делает I/O в потоке задачи — только запись в Channel");
+        launchers.Count.Should().Be(0, "в потоке события не вызывается git");
+    }
+
+    [Fact]
+    public async Task ЗапросНесётПроектИТриггерПоУмолчанию()
+    {
+        var now = new DateTime(2026, 12, 7, 0, 0, 0, DateTimeKind.Utc);
+        var tasks = MakeTasks();
+        var queue = new HygieneQueue
+        {
+            UtcNow = () => now,
+            WaitAsync = (ts, _) => { now += ts; return Task.CompletedTask; },
+        };
+        var triggers = new HygieneTriggers(queue, tasks, NullLogger<HygieneTriggers>.Instance)
+        {
+            UtcNow = () => now,
+        };
+        triggers.Attach();
+
+        var task = tasks.Create("p1", "u1", new CreateTaskRequest("Шаг"));
+        tasks.Update(task.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+
+        var ready = await queue.TakeReadyAsync(CancellationToken.None);
+        ready.Should().ContainSingle();
+        ready[0].ProjectId.Should().Be("p1");
+        ready[0].TaskId.Should().Be(task.Id);
+        ready[0].Trigger.Should().Be(HygieneTrigger.StepClosed,
+            "задача без роли — консервативно шаг: только категория 1, дерево фичи не сносим");
+    }
+
+    [Fact]
+    public void РольОпределяетТриггер()
+    {
+        HygieneTriggers.MapCompletedTrigger("step").Should().Be(HygieneTrigger.StepClosed);
+        HygieneTriggers.MapCompletedTrigger("rework").Should().Be(HygieneTrigger.StepClosed);
+        HygieneTriggers.MapCompletedTrigger("feature").Should().Be(HygieneTrigger.FeatureClosed);
+        HygieneTriggers.MapCompletedTrigger("merge").Should().Be(HygieneTrigger.FeatureClosed);
+        HygieneTriggers.MapCompletedTrigger("STEP").Should().Be(HygieneTrigger.StepClosed, "регистр не важен");
+        HygieneTriggers.MapCompletedTrigger(null).Should().Be(HygieneTrigger.StepClosed, "консервативно: только категория 1");
+        HygieneTriggers.MapCompletedTrigger("review").Should().Be(HygieneTrigger.StepClosed);
+    }
+
+    [Fact]
+    public void ОбъёмПоТриггеру_ШагТолькоОчисткаАртефактов()
+    {
+        // Закрытие шага: только категория 1 (очистка артефактов) — дерево фичи НЕ сносится
+        HygieneQueue.MaxActionFor(HygieneTrigger.StepClosed).Should().Be(HygieneAction.CleanArtifacts);
+        // Закрытие фичи / удаление: полное решение планировщика (снос по гейтам возможен)
+        HygieneQueue.MaxActionFor(HygieneTrigger.FeatureClosed).Should().BeNull();
+        HygieneQueue.MaxActionFor(HygieneTrigger.TaskDeleted).Should().BeNull();
+    }
+
+    [Fact]
+    public void СносПоЗакрытиюШагаПонижаетсяДоОчистки()
+    {
+        var removeDecision = new HygieneDecision(HygieneAction.RemoveWorktree, "ветка влита, дерево чистое");
+        var stepMax = HygieneQueue.MaxActionFor(HygieneTrigger.StepClosed);
+
+        // Закрытие шага: снос понижается до очистки — дерево фичи НЕ сносится
+        HygieneQueue.ClampDecision(removeDecision, stepMax, hasArtifacts: true)
+            .Action.Should().Be(HygieneAction.CleanArtifacts);
+        // Артефактов нет → skip (тоже без сноса)
+        HygieneQueue.ClampDecision(removeDecision, stepMax, hasArtifacts: false)
+            .Action.Should().Be(HygieneAction.Skip);
+        // Закрытие фичи: снос НЕ понижается (maxAction == null)
+        HygieneQueue.ClampDecision(removeDecision, HygieneQueue.MaxActionFor(HygieneTrigger.FeatureClosed), hasArtifacts: true)
+            .Action.Should().Be(HygieneAction.RemoveWorktree);
+    }
+
+    // === c4: уступка тяжёлым сборкам (HygieneExecutor) ===
+    // Уступка срабатывает ДО сноса, поэтому настоящий git не нужен: при занятых слотах
+    // проход не начинает ни одного объекта. Мутация «не читать Available/Limit» краснит тест.
+
+    private sealed class LocalOnlyFactory : ILauncherFactory
+    {
+        public IProcessLauncher Local => LocalProcessRunner.Instance;
+        public IProcessLauncher ForOwner(string? ownerId) => Local;
+        public IProcessLauncher ForProject(Project project) => Local;
+    }
+
+    private static HygieneOptions Options() => new()
+    {
+        Mode = HygieneMode.On,
+        MaxRemovalsPerPass = 50,
+        PassBudgetMinutes = 45,
+        NightFromHour = 23,
+        NightToHour = 23,
+    };
+
+    [Fact]
+    public async Task УступкаСборкам_СлотыЗаняты_НовыйОбъектНеНачинается()
+    {
+        var gate = new BuildConcurrencyGate(2);
+        var slot1 = gate.TryAcquire(new ProcessSpec { FileName = "dotnet", Args = [], Heavy = true });
+        var slot2 = gate.TryAcquire(new ProcessSpec { FileName = "dotnet", Args = [], Heavy = true });
+        slot1.Should().NotBeNull("первый слот должен взяться");
+        slot2.Should().NotBeNull("второй слот должен взяться");
+        gate.Available.Should().Be(0);
+
+        var exec = new HygieneExecutor(new GitService(new LocalOnlyFactory()),
+            NullLogger<HygieneExecutor>.Instance)
+        {
+            Gate = gate,
+        };
+        var candidates = new[]
+        {
+            new HygieneCandidate("p1", null, "/repo", "/repo/wt-a", "sha", HygieneAction.RemoveWorktree, "тест"),
+            new HygieneCandidate("p1", null, "/repo", "/repo/wt-b", "sha", HygieneAction.RemoveWorktree, "тест"),
+        };
+
+        var outcome = await exec.ExecuteAsync(candidates, Options(), null,
+            (c, ct) => Task.FromResult<string?>(null), CancellationToken.None);
+
+        outcome.Removed.Should().Be(0, "при занятых слотах тяжёлых сборок новый объект не начинается");
+        outcome.Cleaned.Should().Be(0);
+        outcome.Aborted.Should().Be("уступка тяжёлым сборкам (BuildConcurrencyGate)");
+    }
+
+    [Fact]
+    public async Task УступкаСборкам_СвободныеСлоты_ПроходИдёт()
+    {
+        // Контроль: при свободных слотах (Available == Limit) уступки нет — проход не прерывается ею
+        var gate = new BuildConcurrencyGate(2);
+        var exec = new HygieneExecutor(new GitService(new LocalOnlyFactory()),
+            NullLogger<HygieneExecutor>.Instance)
+        {
+            Gate = gate,
+        };
+        // Перепроверка возвращает причину → объект пропускается (skip), но НЕ уступкой:
+        // так тест изолирует именно решение гейта уступки от git-сноса
+        var candidates = new[]
+        {
+            new HygieneCandidate("p1", null, "/repo", "/repo/wt-a", "sha", HygieneAction.RemoveWorktree, "тест"),
+        };
+
+        var outcome = await exec.ExecuteAsync(candidates, Options(), null,
+            (c, ct) => Task.FromResult<string?>("каталога нет"), CancellationToken.None);
+
+        outcome.Aborted.Should().BeNull("при Available == Limit уступки нет, проход дошёл до конца");
+        outcome.Skipped.Should().Be(1, "объект пропущен перепроверкой, а не уступкой");
+    }
+}

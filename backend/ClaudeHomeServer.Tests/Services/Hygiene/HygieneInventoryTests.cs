@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Execution;
+using ClaudeHomeServer.Services.Git;
 using ClaudeHomeServer.Services.Hygiene;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
@@ -379,5 +381,164 @@ public class HygieneInventoryTests : IAsyncLifetime
         _store.Save(fresh, path).Should().BeTrue();
         _store.Save(stale, path).Should().BeFalse("снимок старше уже лежащего на диске");
         _store.Load(path)!.ScannedAt.Should().Be(fresh.ScannedAt);
+    }
+
+    // === Проверка на реальном git-репозитории, продовый путь (доработка S2-д по ревью R-S2) ===
+
+    private static void Git(string repo, params string[] args)
+    {
+        var psi = new ProcessStartInfo("git", args)
+        {
+            WorkingDirectory = repo,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        using var p = Process.Start(psi)!;
+        var err = p.StandardError.ReadToEnd();
+        p.WaitForExit();
+        p.ExitCode.Should().Be(0, $"git {string.Join(' ', args)}: {err}");
+    }
+
+    private static void Commit(string repo, string file, string content, string? date = null)
+    {
+        File.WriteAllText(Path.Combine(repo, file), content);
+        foreach (var args in new[] { "add -A", $"-c user.name=test -c user.email=test@test commit -m \"t {file}\"" })
+        {
+            var psi = new ProcessStartInfo("git", args) { WorkingDirectory = repo };
+            if (date is not null)
+            {
+                psi.Environment["GIT_COMMITTER_DATE"] = date;
+                psi.Environment["GIT_AUTHOR_DATE"] = date;
+            }
+            using var p = Process.Start(psi)!;
+            p.WaitForExit();
+            p.ExitCode.Should().Be(0, $"git {args}");
+        }
+    }
+
+    // Старим дерево и файлы gitdir, которые читает LastActivityUtc (HEAD, index, logs/HEAD):
+    // иначе дерево выглядит «недавно правленым» и дешёвый этап пропускает его до дорогого.
+    private static void AgeTree(string worktreePath, TimeSpan ago)
+    {
+        var at = DateTime.UtcNow - ago;
+        var gitFile = Path.Combine(worktreePath, ".git");
+        string? gitDir = null;
+        if (File.Exists(gitFile))
+        {
+            var line = File.ReadLines(gitFile).FirstOrDefault(l => l.StartsWith("gitdir:", StringComparison.Ordinal));
+            gitDir = line?["gitdir:".Length..].Trim();
+        }
+        else if (Directory.Exists(gitFile)) gitDir = gitFile;
+        foreach (var dir in new[] { gitDir, worktreePath })
+        {
+            if (dir is null) continue;
+            foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+                File.SetLastWriteTimeUtc(file, at);
+            Directory.SetLastWriteTimeUtc(dir, at);
+        }
+    }
+
+    // Инвентарь на реальном git: продовый путь DefaultExpandAsync и настоящий кончик ветки
+    // (шива ExpandFactsAsync нет — доработка требует продовый путь)
+    private HygieneInventory MakeGitInventory(GitService git, Project project)
+    {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection([new KeyValuePair<string, string?>("DataPath", Path.Combine(_dataDir, "projects.json"))])
+            .Build();
+        var inv = new HygieneInventory(git, null!, null, null, null, new LocalOnlyFactory(), _sizes, config,
+            NullLogger<HygieneInventory>.Instance);
+        inv.ProjectsProvider = () => [project];
+        inv.ProcessProbeFactory = () => new FakeProc();
+        inv.DockerProbeFactory = () => new FakeDocker();
+        inv.TmpDirProvider = () => _tmpDir;
+        inv.MutationRootProvider = () => _mutRoot;
+        inv.WorktreesBaseProvider = _ => _wtBase;
+        inv.DataDirProvider = () => _dataDir;
+        return inv;
+    }
+
+    private static HygieneService MakeService(GitService git) =>
+        new(new ConfigurationBuilder().Build(), null!, git, null, null!, null!, null!, null!, null!, null!, null!,
+            null!, null!, new HygieneRuntimeSettings(), NullLogger<HygieneService>.Instance);
+
+    // c1 (S2-д, major 1): категория 9 через продовый DefaultExpandAsync на реальном git-
+    // репозитории — не через шов ExpandFactsAsync. Дерево не влито (ветка отошла от main),
+    // чистое, простой 40 дней → категория 9 = 1.
+    // Мутация «считать чистоту только при merged» → IsClean остаётся null, гейт
+    // IsMerged==false && IsClean==true недостижим → краснеет ровно этот тест.
+    [Fact]
+    public async Task НеВлитоеЧистоеЗаброшенноеДерево_Категория9ЧерезПродовыйПуть()
+    {
+        var repo = Path.Combine(_root, "repo9");
+        Directory.CreateDirectory(repo);
+        var git = new GitService(new LocalOnlyFactory());
+        await git.InitAsync(null, repo);
+        var old = DateTime.UtcNow.AddDays(-40).ToString("yyyy-MM-ddTHH:mm:ssZ");
+        Commit(repo, "base.txt", "a", old);
+        // Ветка по умолчанию явно названа main: кончик обязан найтись, иначе IsMerged == null
+        // и категория 9 становится недостижима по другой причине
+        Git(repo, "branch", "-M", "main");
+        var wt = Path.Combine(_root, "wt-abandon");
+        await git.WorktreeAddAsync(null, repo, wt, "feat/abandon");
+        Commit(wt, "unique.txt", "правка, которой нет в main");
+        AgeTree(wt, TimeSpan.FromDays(40));
+
+        var project = new Project { Id = "p1", Name = "Тест", RootPath = repo };
+        var inv = MakeGitInventory(git, project);
+        var snapshot = await inv.ScanAsync(Options(), "test", CancellationToken.None);
+
+        Cat(snapshot, HygieneCategory.AbandonedUnmerged).Count.Should().Be(1,
+            "не влито, чисто, простой 40 дней — категория 9 через DefaultExpandAsync");
+        var wtHead = await git.LocalTipAsync(null, wt, "HEAD");
+        var entry = snapshot.Projects[0].Trees.Single(t => t.Head == wtHead);
+        entry.Decision.Should().NotBe(nameof(HygieneAction.RemoveWorktree),
+            "ветка не влита — снос не обещаем");
+    }
+
+    // c2 (S2-д, major 2): инвентарь и ночной проход дают одно решение на одном наборе фактов.
+    // Ловушка: локальных main/master нет, а ветка worktree — строгий предок HEAD основного
+    // дерева. Старый фолбэк инвентаря (return mainHead) назвал бы это «влито» и пообещал бы
+    // снос; проход (HygieneService.ResolveBranchTipAsync → null) ничего не сносит.
+    // Мутация «вернуть mainHead в инвентаре» → решения расходятся → краснеет этот тест.
+    [Fact]
+    public async Task НетЛокальныхMainMaster_ИнвентарьИПланировщикОдноРешение()
+    {
+        var repo = Path.Combine(_root, "repo-tip");
+        Directory.CreateDirectory(repo);
+        var git = new GitService(new LocalOnlyFactory());
+        await git.InitAsync(null, repo);
+        var old = DateTime.UtcNow.AddDays(-40).ToString("yyyy-MM-ddTHH:mm:ssZ");
+        Commit(repo, "base.txt", "a", old);
+        var wt = Path.Combine(_root, "wt-behind");
+        await git.WorktreeAddAsync(null, repo, wt, "feat/behind");
+        // Основное дерево шагнуло вперёд: ветка worktree стала строгим предком HEAD основного
+        Commit(repo, "later.txt", "b", old);
+        // Переименовываем ветку по умолчанию: локальных main/master нет — кончик «не знаем»
+        Git(repo, "branch", "-M", "trunk");
+        AgeTree(wt, TimeSpan.FromDays(40));
+
+        var project = new Project { Id = "p1", Name = "Тест", RootPath = repo };
+        var inv = MakeGitInventory(git, project);
+        var snapshot = await inv.ScanAsync(Options(), "test", CancellationToken.None);
+        var wtHead = await git.LocalTipAsync(null, wt, "HEAD");
+        var entry = snapshot.Projects[0].Trees.Single(t => t.Head == wtHead);
+
+        // Решение планировщика на тех же фактах: блоки ночного прохода
+        // (HygieneService.RunPassAsync: ResolveBranchTipAsync → IsMergedAsync → IsCleanAsync → Decide)
+        var svc = MakeService(git);
+        var tip = await svc.ResolveBranchTipAsync(project, CancellationToken.None);
+        tip.Should().BeNull("нет локальной main/master — кончик неизвестен, а не HEAD основного дерева");
+        var tree = new GitWorktreeInfo(wt, wtHead, "feat/behind", false, false);
+        var merged = await svc.IsMergedAsync(project, tree, tip, CancellationToken.None);
+        var clean = merged == true ? await svc.IsCleanAsync(project, tree, CancellationToken.None) : null;
+        var ignored = await git.IgnoredFilePathsAsync(null, wt, CancellationToken.None);
+        var lastCommit = await git.LastCommitTimeAsync(null, repo, CancellationToken.None) ?? DateTime.MinValue;
+        var facts = new HygieneFacts(wt, false, true, false, false,
+            HygieneService.LastActivityUtc(wt), false, merged, clean, false, ignored ?? [], lastCommit);
+        var planner = HygienePlanner.Decide(facts, DateTime.UtcNow, TimeSpan.FromHours(24), true);
+
+        entry.Decision.Should().Be(planner.Action.ToString(),
+            "инвентарь и планировщик читают влитость одинаково: нет локальных main/master — не кандидат на снос");
+        entry.Decision.Should().NotBe(nameof(HygieneAction.RemoveWorktree));
     }
 }

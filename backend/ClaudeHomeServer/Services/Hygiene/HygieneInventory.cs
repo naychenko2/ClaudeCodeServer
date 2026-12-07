@@ -213,7 +213,9 @@ public sealed class HygieneInventory(
         var lastCommitUtc = DateTime.MinValue;
         try
         {
-            branchTip = await ResolveBranchTipAsync(project, trees[0].Head, ct);
+            // Кончик ветки — тем же контрактом, что у ночного прохода: null при отсутствии
+            // локальных main/master, без фолбэка на HEAD основного дерева (ревью R-S2, major 2)
+            branchTip = await HygieneService.ResolveBranchTipAsync(git, project, ct);
             lastCommitUtc = await git.LastCommitTimeAsync(project.OwnerId, project.RootPath, ct)
                             ?? DateTime.MinValue;
         }
@@ -412,19 +414,12 @@ public sealed class HygieneInventory(
         bool? merged = tree.Head is { Length: > 0 } head && branchTip is { Length: > 0 } tip
             ? await git.IsAncestorStrictAsync(project.OwnerId, project.RootPath, head, tip, ct)
             : null;
-        var clean = merged == true ? await IsCleanAsync(project, tree.Path, ct) : null;
+        // Чистота — свойство дерева, а не следствие влитости: категория 9 («Невлитое
+        // заброшенное дерево») требует IsClean == true при IsMerged == false. Считать её
+        // только при merged == true делало категорию 9 недостижимой в проде (ревью R-S2, major 1).
+        var clean = await IsCleanAsync(project, tree.Path, ct);
         var ignored = await git.IgnoredFilePathsAsync(project.OwnerId, tree.Path, ct);
         return facts with { IsMerged = merged, IsClean = clean, IgnoredFiles = ignored ?? [] };
-    }
-
-    private async Task<string?> ResolveBranchTipAsync(Project project, string? mainHead, CancellationToken ct)
-    {
-        foreach (var branch in new[] { "refs/heads/main", "refs/heads/master" })
-        {
-            var tip = await git.LocalTipAsync(project.OwnerId, project.RootPath, branch, ct);
-            if (tip is not null) return tip;
-        }
-        return mainHead;
     }
 
     private async Task<bool?> IsCleanAsync(Project project, string treePath, CancellationToken ct)

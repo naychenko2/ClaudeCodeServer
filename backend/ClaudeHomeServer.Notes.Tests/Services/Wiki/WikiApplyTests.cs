@@ -642,4 +642,93 @@ public class WikiApplyTests : IDisposable
         applied.Applied.Should().BeTrue(applied.Reason);
         LogLines().Single(l => l.Contains("\"op\":\"apply\"")).Should().NotContain("overrodeHuman");
     }
+
+    // ─── Дубль заголовка строки хроники не роняет пакет (решение Андрея 07.12) ────────
+
+    private const string ChronicleTitle = "Ошибка отправки сообщения 2026-11-30";
+    private const string Chronicle1Path = "Общее/Хроники/chat-1.md";
+    private const string Chronicle2Path = "Общее/Хроники/chat-2.md";
+
+    // Хроника с тем же заголовком, что у боевой пары ночи 07.12: имя чата плюс дата начала
+    // (WikiChatIngestService.ChronicleTitle) — два чата с одним именем рождают два хроника
+    // с одним заголовком, и хроника пишется мимо применения (через Хранителя, без гейта).
+    private static string Chronicle() => $$"""
+        ---
+        type: chronicle
+        aliases: []
+        owns: []
+        sources: []
+        status: active
+        ---
+
+        # {{ChronicleTitle}}
+
+        ## О чём
+
+        ## Что решили
+
+        ## Что выяснили
+
+        ## Открытые вопросы
+        """;
+
+    [Fact]
+    public async Task ДубльЗаголовкаХроникНеРоняетПакет_Применён_ПометкаВЖурнале_ХроникиНеТронуты()
+    {
+        // Ночь 07.12: две хроники с одним заголовком на диске — и каждый пакет раздела
+        // отказывал «итоговое состояние не проходит гейт» (17 пакетов apply_failed).
+        // Мутация «вернуть отказ всего пакета» (IsChronicleTitleDuplicate всегда false —
+        // хроника не определяется классом пропуска) — Applied.BeTrue краснеет: пакет отказан,
+        // пометки в журнале нет.
+        await WriteCardAndPage();
+        await WriteViaKeeper(Page2Path, Page2Base);
+        await WriteViaKeeper(Chronicle1Path, Chronicle());
+        await WriteViaKeeper(Chronicle2Path, Chronicle());
+        var chron1 = File.ReadAllBytes(PageFull(Chronicle1Path));
+        var chron2 = File.ReadAllBytes(PageFull(Chronicle2Path));
+        var pkg = CreateAccepted(
+            Op(WikiPackage.OpAppend, PagePath, "Контенер собран на второй машине"),
+            Op(WikiPackage.OpAppend, Page2Path, "Решение: перенести сборку на Linux"));
+
+        var r = await _sut.ApplyAsync(User, pkg, Ctx);
+
+        r.Applied.Should().BeTrue(r.Reason);
+        File.ReadAllText(PageFull(PagePath)).Should().Contain("Контенер собран на второй машине");
+        File.ReadAllText(PageFull(Page2Path)).Should().Contain("Решение: перенести сборку на Linux");
+        // Хроники не тронуты: дубль — накопленное состояние раздела, применение его не правит.
+        File.ReadAllBytes(PageFull(Chronicle1Path)).Should().Equal(chron1);
+        File.ReadAllBytes(PageFull(Chronicle2Path)).Should().Equal(chron2);
+        // Пометка в журнале строки применения: какая строка пропущена и почему. Какую из двух
+        // хроник назовёт гейт — зависит от порядка состояния раздела; пометка обязана называть
+        // одну из них и причину.
+        var line = LogLines().Single(l => l.Contains("\"op\":\"apply\""));
+        var skipped = JsonDocument.Parse(line).RootElement.GetProperty("skipped").EnumerateArray()
+            .Select(x => x.GetString()!).ToList();
+        skipped.Should().ContainSingle();
+        skipped[0].Should().Contain("строка хроники пропущена")
+            .And.Contain("дубль заголовок")
+            .And.Contain(ChronicleTitle.ToLowerInvariant(), "гейт называет заголовок после нормализации (регистр)");
+        (skipped[0].Contains(Chronicle1Path) || skipped[0].Contains(Chronicle2Path)).Should().BeTrue(
+            "пометка называет пропущенную строку: {0}", skipped[0]);
+    }
+
+    [Fact]
+    public async Task ДубльЗаголовкаДвухСтраницЗнаний_ОтказВсегоПакетаКакБыли()
+    {
+        // Правка не должна открывать путь браку (решение 07.12): ослаблен ровно класс хроник.
+        // Дубль заголовка двух страниц знаний — нарушение остаётся, пакет отказан целиком.
+        // Мутация «ослабить любой дубль заголовка» (IsChronicleTitleDuplicate не смотрит на
+        // type: chronicle — пропускается любой дубль заголовка) — Applied.BeFalse краснеет:
+        // пакет применился бы.
+        await WriteCardAndPage();
+        await WriteViaKeeper("Общее/Копия.md", PageBase); // тот же заголовок «Сущность», другой путь
+        var pkg = CreateAccepted(Op(WikiPackage.OpAppend, PagePath, "Контенер собран на второй машине"));
+
+        var r = await _sut.ApplyAsync(User, pkg, Ctx);
+
+        r.Applied.Should().BeFalse();
+        r.Code.Should().Be(WikiApplyService.CodeGate);
+        r.Reason.Should().Contain("дубль заголовок");
+        ReadStatus(pkg.Id).Item1.Should().Be(WikiPackage.StatusApplyFailed);
+    }
 }

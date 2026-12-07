@@ -576,6 +576,54 @@ public class WikiJudgeSweepTests : IDisposable
         after.Status.Should().Be(WikiPackage.StatusApplyFailed, "применение отказано после заявки");
     }
 
+    // Н3′ (решение Андрея 07.12): дубль заголовка строк хроник на диске не роняет применение
+    // решённого судьёй пакета — пропуск с пометкой, не сбой прохода. Ночь 07.12: такой дубль
+    // запечатывал раздел, применение отказывало, FirstFailure глушило merge-предложения на
+    // всю ночь. Мутация «вернуть отказ всего пакета» (убрать SplitChronicleTitleDuplicates) —
+    // FirstFailure.Null краснеет: причина — гейт, пакет в apply_failed.
+    [Fact]
+    public async Task ВсеСпорныеРешеныСудьей_ДубльЗаголовкаХроник_ПрименениеПроходит_FirstFailureПуст()
+    {
+        await WriteViaKeeper("Общее/Хроники/chat-1.md", Chronicle());
+        await WriteViaKeeper("Общее/Хроники/chat-2.md", Chronicle());
+        var id = NewPackage([Supersede(0, "Первый план: перенести сборку на Linux")]);
+        var llm = new FakeJudge(VerdictsJson((0, true, "цитаты подтверждают")));
+
+        var res = await Sut(llm).RunAsync(User, Root());
+
+        res.Calls.Should().Be(1);
+        res.Applied.Should().Be(1, "вердикт записан — факт прохода остаётся");
+        res.FirstFailure.Should().BeNull("дубль заголовка хроники — пропуск с пометкой, не сбой прохода");
+        var after = Read(id);
+        after.Operations[0].JudgeDecision.Should().Be(WikiPackage.HumanAccepted);
+        after.Status.Should().Be(WikiPackage.StatusApplied, "применение прошло: дубль хроник его не держит");
+    }
+
+    // Хроника с тем же заголовком, что у боевой пары ночи 07.12: две такие страницы в разделе
+    // — дубль, который гейт итогового состояния раньше ронял намертво (решение 07.12 — пропуск
+    // с пометкой).
+    private const string ChronicleTitle = "Ошибка отправки сообщения 2026-11-30";
+
+    private static string Chronicle() => $$"""
+        ---
+        type: chronicle
+        aliases: []
+        owns: []
+        sources: []
+        status: active
+        ---
+
+        # {{ChronicleTitle}}
+
+        ## О чём
+
+        ## Что решили
+
+        ## Что выяснили
+
+        ## Открытые вопросы
+        """;
+
     // Н5: недопустимый корень — исход с причиной, а не исключение: нормализация
     // названного вызывающим корня — внутри обхвата.
     [Fact]

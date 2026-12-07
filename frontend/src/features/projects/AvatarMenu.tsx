@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { C, FS, R, SHADOW, Z } from '../../lib/design';
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { C, FONT, FS, R, SHADOW, SP, Z } from '../../lib/design';
 import { ConnectionStatus } from '../../components/ConnectionStatus';
 import { SegmentedControl } from '../../components/ui';
+import { MobileSheet } from '../../components/ui/MobileSheet';
+import { useIsMobile } from '../../lib/breakpoints';
 import { useThemeMode, setThemeMode, type ThemeMode } from '../../lib/themeMode';
-import { Bell, History, Book, BriefcaseBusiness, Blocks, Gauge, Users, Lock, FlaskConical, LogOut, Mic, Coins, MonitorSmartphone, Palette, Plug, Power, Rocket, SlidersHorizontal, SquareDashedMousePointer } from 'lucide-react';
+import { Bell, History, Book, BriefcaseBusiness, Blocks, Gauge, Users, Lock, FlaskConical, LogOut, Mic, Coins, MonitorSmartphone, Palette, Plug, Power, Rocket, SlidersHorizontal, SquareDashedMousePointer, Settings, Cpu, Gift, TerminalSquare } from 'lucide-react';
 import { ICON_SIZE } from '../../components/ui/icons';
 import { isMicKeyboardFallback, clearMicKeyboardFallback } from '../../lib/voiceInput';
 import { showToast } from '../../lib/toast';
@@ -30,6 +32,37 @@ if (typeof document !== 'undefined' && !document.getElementById('cc-avatarmenu-s
 // Разделитель между смысловыми группами пунктов меню
 function MenuDivider() {
   return <div style={{ height: 1, background: C.borderLight, margin: '4px 0' }} />;
+}
+
+// Строка 48 шторки меню профиля (каркас Г, screens-hub.md «menu»): вся строка —
+// цель, иконка + подпись; опасная строка — C.danger. role="menuitem" — строки
+// шторки узнают тесты и скринридеры (как в ProjectActionsMenu).
+function SheetRow({ icon, label, tag, danger, active, onClick }: {
+  icon: ReactNode;
+  label: string;
+  tag?: ReactNode;
+  danger?: boolean;
+  active?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      role="menuitem"
+      onClick={onClick}
+      style={{
+        display: 'flex', alignItems: 'center', gap: SP.md, width: '100%',
+        minHeight: 48, padding: `0 ${SP.lg}px`,
+        background: 'none', border: 'none', cursor: 'pointer',
+        fontFamily: FONT.sans, fontSize: FS.md, fontWeight: 500,
+        color: danger ? C.danger : active ? C.accent : C.textPrimary,
+        textAlign: 'left',
+      }}
+    >
+      <span style={{ flexShrink: 0, display: 'flex', color: danger ? C.danger : C.textSecondary }}>{icon}</span>
+      <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
+      {tag}
+    </button>
+  );
 }
 
 const dropdownItem: React.CSSProperties = {
@@ -97,12 +130,16 @@ interface Props {
   // (туннель VS Code, Dify, службы). Те же условия, что у питания: админ И включённый
   // рубильник; серверная проверка всё равно идёт на каждый вызов — морда торчит наружу
   onShowRemoteCommands?: () => void;
+  // «Настройки» — пункт мобильной шторки (screens-hub.md «menu»): экран настроек
+  // (на мобиле это мобильная ветка FeatureFlagsModal). undefined — пункт не показывать
+  onShowSettings?: () => void;
 }
 
-export function AvatarMenu({ username, displayName, isAdmin, serverUrl, onLogout, onShowChangePassword, onShowFeatureFlags, onShowUserManagement, hideStatus, onShowHistory, historyBadge = 0, historyNeverSeen = false, historyActive = false, onOpenKnowledge, onOpenSpecialties, onShowModelsSpend, onOpenSpend, onShowMcpServers, onShowDevices, onShowDeploy, onShowSubsystems, onShowPower, onShowRemoteCommands, onOpenNotifications, notifBadge = 0, notifActive = false }: Props) {
+export function AvatarMenu({ username, displayName, isAdmin, serverUrl, onLogout, onShowChangePassword, onShowFeatureFlags, onShowUserManagement, hideStatus, onShowHistory, historyBadge = 0, historyNeverSeen = false, historyActive = false, onOpenKnowledge, onOpenSpecialties, onShowModelsSpend, onOpenSpend, onShowMcpServers, onShowDevices, onShowDeploy, onShowSubsystems, onShowPower, onShowRemoteCommands, onShowSettings, onOpenNotifications, notifBadge = 0, notifActive = false }: Props) {
   // Как обращаемся к пользователю; логин остаётся видимым отдельной строкой,
   // чтобы было понятно, под каким аккаунтом сидишь
   const name = displayName?.trim() || username;
+  const isMobile = useIsMobile();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLDivElement>(null);
@@ -249,7 +286,7 @@ export function AvatarMenu({ username, displayName, isAdmin, serverUrl, onLogout
         </span>
       )}
 
-      {open && (
+      {open && !isMobile && (
         <div style={{
           position: 'absolute', top: 'calc(100% + 6px)', right: 0,
           background: C.bgWhite, border: `1px solid ${C.border}`, borderRadius: R.xl,
@@ -503,6 +540,157 @@ export function AvatarMenu({ username, displayName, isAdmin, serverUrl, onLogout
             {buildStamp()}
           </div>
         </div>
+      )}
+
+      {/* Мобильная ветка (screens-hub.md «menu»): аватар открывает шторку в половину,
+          каждый пункт-экран закрывает её сам. Порядок — по спецификации: настройки,
+          поставщики, что нового, питание, пульт; далее пункты без своего таба;
+          «Выйти» — последним, красным. */}
+      {open && isMobile && (
+        <MobileSheet
+          layerId="avatar-menu"
+          defaultHeight="half"
+          title={name}
+          onClose={() => setOpen(false)}
+          ariaLabel="Меню профиля"
+        >
+          <div style={{ padding: `0 0 ${SP.md}px` }}>
+            {onShowSettings && (
+              <SheetRow
+                icon={<Settings size={ICON_SIZE.md} strokeWidth={2} />}
+                label="Настройки"
+                onClick={() => { setOpen(false); onShowSettings(); }}
+              />
+            )}
+            {onShowModelsSpend && (
+              <SheetRow
+                icon={<Cpu size={ICON_SIZE.md} strokeWidth={2} />}
+                label="Поставщики моделей"
+                onClick={() => { setOpen(false); onShowModelsSpend(); }}
+              />
+            )}
+            {onShowHistory && (
+              <SheetRow
+                icon={<Gift size={ICON_SIZE.md} strokeWidth={2} />}
+                label="Что нового"
+                tag={(historyBadge > 0 || historyNeverSeen) && (
+                  <span style={{
+                    marginLeft: 'auto',
+                    ...(historyBadge > 0
+                      ? {
+                          minWidth: 18, height: 18, padding: '0 5px', borderRadius: 9,
+                          background: C.accent, color: C.onAccent, fontSize: 11, fontWeight: 700,
+                          lineHeight: '18px', textAlign: 'center', boxSizing: 'border-box',
+                        }
+                      : { width: 8, height: 8, borderRadius: '50%', background: C.accent }),
+                  }}>
+                    {historyBadge > 0 ? (historyBadge > 99 ? '99+' : historyBadge) : ''}
+                  </span>
+                )}
+                onClick={() => { setOpen(false); onShowHistory(); }}
+              />
+            )}
+            {onShowPower && (
+              <SheetRow
+                icon={<Power size={ICON_SIZE.md} strokeWidth={2} />}
+                label="Питание компьютера"
+                onClick={() => { setOpen(false); onShowPower(); }}
+              />
+            )}
+            {onShowRemoteCommands && (
+              <SheetRow
+                icon={<TerminalSquare size={ICON_SIZE.md} strokeWidth={2} />}
+                label="Пульт управления"
+                onClick={() => { setOpen(false); onShowRemoteCommands(); }}
+              />
+            )}
+            <MenuDivider />
+            {onOpenKnowledge && (
+              <SheetRow
+                icon={<Book size={ICON_SIZE.md} strokeWidth={2} />}
+                label="Знания"
+                onClick={() => { setOpen(false); onOpenKnowledge(); }}
+              />
+            )}
+            {onOpenSpecialties && (
+              <SheetRow
+                icon={<BriefcaseBusiness size={ICON_SIZE.md} strokeWidth={2} />}
+                label="Специальности"
+                onClick={() => { setOpen(false); onOpenSpecialties(); }}
+              />
+            )}
+            {onOpenSpend && (
+              <SheetRow
+                icon={<Coins size={ICON_SIZE.md} strokeWidth={2} />}
+                label="Аналитика токенов"
+                onClick={() => { setOpen(false); onOpenSpend(); }}
+              />
+            )}
+            {isAdmin && onShowUserManagement && (
+              <SheetRow
+                icon={<Users size={ICON_SIZE.md} strokeWidth={2} />}
+                label="Пользователи"
+                onClick={() => { setOpen(false); onShowUserManagement(); }}
+              />
+            )}
+            {isAdmin && onShowSubsystems && (
+              <SheetRow
+                icon={<Blocks size={ICON_SIZE.md} strokeWidth={2} />}
+                label="Компоненты"
+                onClick={() => { setOpen(false); onShowSubsystems(); }}
+              />
+            )}
+            {onShowMcpServers && (
+              <SheetRow
+                icon={<Plug size={ICON_SIZE.md} strokeWidth={2} />}
+                label="MCP-серверы"
+                onClick={() => { setOpen(false); onShowMcpServers(); }}
+              />
+            )}
+            {onShowDevices && (
+              <SheetRow
+                icon={<MonitorSmartphone size={ICON_SIZE.md} strokeWidth={2} />}
+                label="Устройства"
+                onClick={() => { setOpen(false); onShowDevices(); }}
+              />
+            )}
+            {onShowDeploy && (
+              <SheetRow
+                icon={<Rocket size={ICON_SIZE.md} strokeWidth={2} />}
+                label="Выкатить на бой"
+                onClick={() => { setOpen(false); onShowDeploy(); }}
+              />
+            )}
+            {isAdmin && (
+              <SheetRow
+                icon={<SquareDashedMousePointer size={ICON_SIZE.md} strokeWidth={2} />}
+                label="Инспектор UI"
+                active={inspectorOn}
+                onClick={() => { setOpen(false); toggleUiInspector(); }}
+              />
+            )}
+            {micFallback && (
+              <SheetRow
+                icon={<Mic size={ICON_SIZE.md} strokeWidth={2} />}
+                label="Вернуть голосовой ввод"
+                onClick={() => {
+                  clearMicKeyboardFallback();
+                  setMicFallback(false);
+                  setOpen(false);
+                  showToast('Голосовой ввод',
+                    'Распознавание речи включено обратно. Нажми микрофон в поле ввода и проверь.');
+                }}
+              />
+            )}
+            <MenuDivider />
+            <SheetRow
+              icon={<LogOut size={ICON_SIZE.md} strokeWidth={2} />}
+              label="Выйти"
+              danger
+              onClick={() => { setOpen(false); onLogout(); }}
+            />
+          </div>
+        </MobileSheet>
       )}
     </div>
   );

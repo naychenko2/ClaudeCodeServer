@@ -8,6 +8,7 @@ import { modelFamily } from '../lib/models';
 import { useIsMobile } from '../lib/breakpoints';
 import { EmptyState } from './EmptyState';
 import { HubHeader } from './HubHeader';
+import { MobileToolbarHeader } from './Toolbar';
 import { PageCanvas } from './ui/PageCanvas';
 import type { HubTabValue } from './HubTabs';
 import { Modal, ModalActions } from './ui';
@@ -427,9 +428,12 @@ export function ProductHistory({ isMobile, onClose, auth, onLogout, onHubTab }: 
     // Страница-оверлей поверх раздела: отсюда position:'fixed' вместо потока
     // (уровень наложения — прежний, на одной ступени с модалками)
     <PageCanvas style={{ position: 'fixed', inset: 0, zIndex: 1000 }}>
-      {/* Шапка — та же, что у остальных разделов (логотип, разделы, аватар):
-          уход в любой раздел закрывает страницу */}
-      <HubHeader value="home" onTab={onHubTab} auth={auth} onLogout={onLogout} historyActive />
+      {/* Мобильная ветка (screens-hub.md «whatsnew»): экран со своим «назад» —
+          туда, откуда открыли меню профиля. Десктоп: шапка разделов, уход в любой
+          раздел закрывает страницу */}
+      {isMobile
+        ? <MobileToolbarHeader title="Что нового" onBack={onClose} backLabel="Назад" />
+        : <HubHeader value="home" onTab={onHubTab} auth={auth} onLogout={onLogout} historyActive />}
       {feed}
       {/* Единый попап-подтверждение (обновление дня / очистка истории) в стиле приложения */}
       {confirm && (

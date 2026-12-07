@@ -1,0 +1,198 @@
+// Х9 (фича b1bbcf43, stepRef Х9): мобильная шторка меню аватара и админские
+// экраны (screens-hub.md «menu», «power», «remote»).
+// Гейты: пункты «Питание компьютера» и «Пульт управления» видны ТОЛЬКО админу
+// при включённом замке сервера — и в шторке (gateAdminMenu), и на прямом
+// маршруте экрана (экран сам отказывает через canOpenAdminScreen).
+// Гонка: двойной тап «Запустить» — один запрос (блокировка inFlight в
+// RemoteCommandsModal).
+// Окружение — node + linkedom, как в ProjectActionsSheet.test.tsx: клики —
+// el.click(), поиск — по документу (порталы шторки живут в doc.body).
+import { describe, expect, it, vi, afterEach } from 'vitest';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { parseHTML } from 'linkedom';
+import type { RemoteCommandAction } from '../../../lib/api';
+
+const { window: win, document: doc } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+Object.assign(win, {
+  matchMedia: () => ({
+    matches: false, addEventListener: () => {}, removeEventListener: () => {},
+    addListener: () => {}, removeListener: () => {},
+  }),
+});
+vi.stubGlobal('window', win);
+vi.stubGlobal('document', doc);
+vi.stubGlobal('navigator', { language: 'ru-RU', onLine: true, userAgent: 'node' });
+vi.stubGlobal('HTMLElement', win.HTMLElement);
+vi.stubGlobal('Node', win.Node);
+vi.stubGlobal('Event', win.Event);
+vi.stubGlobal('KeyboardEvent', win.KeyboardEvent);
+vi.stubGlobal('CustomEvent', win.CustomEvent);
+vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+// Мобильная ветка меню аватара и экранов (useIsMobile)
+vi.mock('../../../lib/breakpoints', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../../../lib/breakpoints')>();
+  return { ...orig, useIsMobile: () => true };
+});
+vi.mock('../../../lib/toast', () => ({ showToast: vi.fn() }));
+vi.mock('../../../lib/voiceInput', () => ({
+  isMicKeyboardFallback: () => false, clearMicKeyboardFallback: vi.fn(),
+}));
+vi.mock('../../../lib/uiInspector', () => ({
+  useUiInspector: () => false, toggleUiInspector: vi.fn(),
+}));
+vi.mock('../../../lib/buildInfo', () => ({ buildStamp: () => 'тест' }));
+vi.mock('../../../hooks/useConnectionDisplayState', () => ({
+  useConnectionDisplayState: () => 'online',
+}));
+// Частичный мок:useThemeMode/setThemeMode подменены, остальные экспорты
+// (getEffectiveTheme и прочие) — настоящие: их зовут контролы из графа импорта
+vi.mock('../../../lib/themeMode', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../../../lib/themeMode')>();
+  return { ...orig, useThemeMode: () => 'system' as const, setThemeMode: vi.fn() };
+});
+vi.mock('../../../components/ConnectionStatus', () => ({ ConnectionStatus: () => null }));
+
+const apiPowerStatus = vi.hoisted(() => vi.fn());
+const apiPowerSchedule = vi.hoisted(() => vi.fn());
+const apiRemoteStatus = vi.hoisted(() => vi.fn());
+const apiRemoteRefresh = vi.hoisted(() => vi.fn());
+const apiRemoteStart = vi.hoisted(() => vi.fn());
+const apiRemoteStop = vi.hoisted(() => vi.fn());
+const apiRemoteOutput = vi.hoisted(() => vi.fn());
+vi.mock('../../../lib/api', () => ({
+  api: {
+    power: { status: apiPowerStatus, schedule: apiPowerSchedule, cancel: vi.fn() },
+    remoteCommands: {
+      status: apiRemoteStatus, refresh: apiRemoteRefresh,
+      start: apiRemoteStart, stop: apiRemoteStop, output: apiRemoteOutput,
+    },
+  },
+}));
+
+const { AvatarMenu } = await import('../AvatarMenu');
+const { gateAdminMenu, gateAvatarMenu } = await import('../../../components/avatarMenuGates');
+const { PowerModal } = await import('../../../components/PowerModal');
+const { RemoteCommandsModal } = await import('../../../components/RemoteCommandsModal');
+
+const roots: { unmount: () => void }[] = [];
+
+async function render(el: ReturnType<typeof createElement>) {
+  const host = doc.createElement('div');
+  doc.getElementById('root')!.appendChild(host);
+  const root = createRoot(host as unknown as HTMLElement);
+  await act(async () => { root.render(el); });
+  roots.push({ unmount: () => root.unmount() });
+  return host;
+}
+
+// Подписи строк открытой шторки меню аватара (role=menuitem)
+async function openAvatarSheet(props: Record<string, unknown>): Promise<string[]> {
+  const gated = gateAdminMenu(gateAvatarMenu(props, () => true), {
+    isAdmin: props.isAdmin as boolean,
+    powerEnabled: true,
+    remoteEnabled: true,
+  });
+  await render(createElement(AvatarMenu, gated));
+  const trigger = doc.querySelector('[role="button"][aria-label^="Меню пользователя"]') as HTMLElement;
+  expect(trigger, 'триггер меню аватара не найден').toBeTruthy();
+  await act(async () => { trigger.click(); });
+  return Array.from(doc.querySelectorAll('[role="menuitem"]'))
+    .map(r => r.textContent?.trim() ?? '');
+}
+
+const menuProps = (isAdmin: boolean): Record<string, unknown> => ({
+  username: 'ан',
+  displayName: 'Андрей',
+  isAdmin,
+  serverUrl: 'https://home.local',
+  onLogout: vi.fn(),
+  onShowChangePassword: vi.fn(),
+  onShowFeatureFlags: vi.fn(),
+  onShowUserManagement: vi.fn(),
+  onShowSettings: vi.fn(),
+  onShowModelsSpend: vi.fn(),
+  onShowHistory: vi.fn(),
+  onShowPower: vi.fn(),
+  onShowRemoteCommands: vi.fn(),
+});
+
+const ACTION: RemoteCommandAction = {
+  key: 'tunnel',
+  title: 'Туннель VS Code',
+  mode: 'oneshot',
+  state: 'stopped',
+  busy: false,
+  checkedAt: null,
+  lastExitCode: null,
+  url: null,
+};
+
+afterEach(() => {
+  for (const r of roots.splice(0)) {
+    try { r.unmount(); } catch { /* размонтирование не должно ронять кейс */ }
+  }
+  doc.getElementById('root')!.innerHTML = '';
+  vi.clearAllMocks();
+});
+
+describe('AvatarMenuMobile: гейты пунктов шторки (c1)', () => {
+  it('у не-админа пунктов «Питание» и «Пульт» нет в шторке, «Выйти» — последний', async () => {
+    const labels = await openAvatarSheet(menuProps(false));
+    expect(labels).not.toContain('Питание компьютера');
+    expect(labels).not.toContain('Пульт управления');
+    // Остальные пункты на месте, порядок: «Выйти» последним
+    expect(labels).toContain('Настройки');
+    expect(labels).toContain('Поставщики моделей');
+    expect(labels).toContain('Что нового');
+    expect(labels[labels.length - 1]).toBe('Выйти');
+  });
+
+  it('у админа при включённом замке пункты видны', async () => {
+    const labels = await openAvatarSheet(menuProps(true));
+    expect(labels).toContain('Питание компьютера');
+    expect(labels).toContain('Пульт управления');
+    expect(labels[labels.length - 1]).toBe('Выйти');
+  });
+});
+
+describe('AvatarMenuMobile: прямой маршрут экрана (c1)', () => {
+  // Дефолтные ответы статусов: без гейта экран дошёл бы до запроса и нарисовал
+  // бы форму — красное утверждение ниже поймал бы именно это, а не падение на мок-undefined
+  it('не-админу экран питания отказывает, статус не дёргается', async () => {
+    apiPowerStatus.mockResolvedValue({ enabled: true, available: true, delaySeconds: 60, pending: null });
+    await render(createElement(PowerModal, { isAdmin: false, onClose: vi.fn() }));
+    expect(doc.body.textContent).toContain('Экран недоступен');
+    expect(apiPowerStatus, 'отказанный доступ дёрнул статус').not.toHaveBeenCalled();
+  });
+
+  it('не-админу экран пульта отказывает, статус не дёргается', async () => {
+    apiRemoteStatus.mockResolvedValue({ enabled: true, actions: [] });
+    await render(createElement(RemoteCommandsModal, { isAdmin: false, onClose: vi.fn() }));
+    expect(doc.body.textContent).toContain('Экран недоступен');
+    expect(apiRemoteStatus, 'отказанный доступ дёрнул статус').not.toHaveBeenCalled();
+  });
+});
+
+describe('AvatarMenuMobile: гонки пульта (c2)', () => {
+  it('двойной тап Запустить — один вызов', async () => {
+    // Запрос в полёте: промис не резолвится до конца кейса; итог — как у сервера
+    let releaseStart: () => void = () => {};
+    apiRemoteStart.mockImplementation(() => new Promise(res => {
+      releaseStart = () => res({ ok: true, state: 'running', detail: null });
+    }));
+    apiRemoteStatus.mockResolvedValue({ enabled: true, actions: [ACTION] });
+    apiRemoteRefresh.mockResolvedValue({ ok: true, state: 'stopped', detail: null });
+    await render(createElement(RemoteCommandsModal, { isAdmin: true, onClose: vi.fn() }));
+    const btn = doc.querySelector('[aria-label^="Запустить"]') as HTMLElement;
+    expect(btn, 'цель «Запустить» не найдена').toBeTruthy();
+    // Два тапа подряд — запрос один
+    await act(async () => { btn.click(); btn.click(); });
+    expect(apiRemoteStart, 'двойной тап дал два запроса').toHaveBeenCalledTimes(1);
+    expect(apiRemoteStart).toHaveBeenCalledWith('tunnel');
+    await act(async () => { releaseStart(); });
+  });
+});

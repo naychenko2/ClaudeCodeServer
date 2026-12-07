@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Power, RotateCcw, Moon } from 'lucide-react';
-import { Button, Modal } from './ui';
+import { Button, ConfirmDialog, Modal } from './ui';
+import { MobileToolbarHeader } from './Toolbar';
+import { canOpenAdminScreen } from './avatarMenuGates';
 import { api, type PowerActionKind, type PowerState } from '../lib/api';
-import { C, FS, MODAL_W, SP } from '../lib/design';
+import { C, FS, MODAL_W, SP, Z } from '../lib/design';
+import { useIsMobile } from '../lib/breakpoints';
 import { ICON_SIZE } from './ui/icons';
 
 interface Props {
+  // Роль текущего пользователя: прямой маршрут в экран (в обход меню аватара)
+  // отбивается на месте — инвариант «питание видит только админ»
+  isAdmin: boolean;
   onClose: () => void;
 }
 
@@ -18,6 +24,14 @@ const ACTIONS: { kind: PowerActionKind; label: string; icon: typeof Power; hint:
   { kind: 'sleep', label: 'Усыпить', icon: Moon, hint: 'Машина уснёт; разбудить можно по сети или кнопкой.' },
 ];
 
+// Мобильный порядок (макет hub.html#power): безобидные сверху, опасная — снизу и
+// только через диалог.
+const MOBILE_ACTIONS: { kind: PowerActionKind; label: string; icon: typeof Power }[] = [
+  { kind: 'restart', label: 'Перезагрузить', icon: RotateCcw },
+  { kind: 'sleep', label: 'Сон', icon: Moon },
+  { kind: 'shutdown', label: 'Выключить', icon: Power },
+];
+
 const LABEL: Record<PowerActionKind, string> = {
   shutdown: 'Выключение',
   restart: 'Перезагрузка',
@@ -28,20 +42,29 @@ const LABEL: Record<PowerActionKind, string> = {
 // сработает, и лишний опрос ничего не уточнит.
 const TICK_MS = 500;
 
-export function PowerModal({ onClose }: Props) {
+export function PowerModal({ isAdmin, onClose }: Props) {
+  const isMobile = useIsMobile();
+  const denied = !canOpenAdminScreen(isAdmin);
   const [state, setState] = useState<PowerState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Мобильный диалог «Выключить?»: опасное действие только через подтверждение
+  const [confirmShutdown, setConfirmShutdown] = useState(false);
   // Момент срабатывания как метка времени; null — ничего не запланировано
   const [runAt, setRunAt] = useState<number | null>(null);
   const [left, setLeft] = useState(0);
   const alive = useRef(true);
+  // Блокировка повторного вызова: двойной тап по кнопке (или по подтверждению
+  // диалога) — один запрос на действие. Ref, а не state: тапы приходят до ре-рендера.
+  const inFlight = useRef<Set<PowerActionKind>>(new Set());
 
   useEffect(() => () => { alive.current = false; }, []);
 
   // Стартовый снимок. Команду мог поставить кто-то другой (или это же окно до перезагрузки
   // страницы) — тогда открытое окно обязано показать чужой обратный отсчёт, а не форму выбора.
+  // Отказанный доступ не дёргаем статус: ручка админская.
   useEffect(() => {
+    if (denied) return;
     api.power.status()
       .then(s => {
         if (!alive.current) return;
@@ -49,7 +72,7 @@ export function PowerModal({ onClose }: Props) {
         if (s.pending) setRunAt(Date.now() + s.pending.secondsLeft * 1000);
       })
       .catch(() => { if (alive.current) setError('Не удалось прочитать состояние.'); });
-  }, []);
+  }, [denied]);
 
   // Обратный отсчёт. Когда он доходит до нуля, команда уже ушла машине: дальше окно ничего не
   // решает, поэтому просто говорит об этом (продукт вот-вот погаснет вместе с машиной).
@@ -62,6 +85,8 @@ export function PowerModal({ onClose }: Props) {
   }, [runAt]);
 
   const schedule = useCallback(async (action: PowerActionKind) => {
+    if (inFlight.current.has(action)) return;
+    inFlight.current.add(action);
     setError(null);
     setBusy(true);
     try {
@@ -72,6 +97,7 @@ export function PowerModal({ onClose }: Props) {
     } catch (e) {
       if (alive.current) setError((e as Error).message || 'Команда отклонена сервером.');
     } finally {
+      inFlight.current.delete(action);
       if (alive.current) setBusy(false);
     }
   }, []);
@@ -94,6 +120,95 @@ export function PowerModal({ onClose }: Props) {
   const pendingAction = state?.pending?.action ?? null;
   const counting = runAt !== null && left > 0;
   const fired = runAt !== null && left === 0;
+
+  // Мобильная ветка (screens-hub.md «power»): экран со своим «назад», пояснение,
+  // три кнопки 48 столбиком; «Выключить» — только через диалог с объяснением,
+  // что пропадёт. Подтверждение — тост-отказ или отсчёт на месте.
+  if (isMobile) {
+    return (
+      <div style={{
+        position: 'fixed', inset: 0, zIndex: Z.modal, background: C.bgMain,
+        display: 'flex', flexDirection: 'column',
+      }}>
+        <MobileToolbarHeader title="Питание компьютера" onBack={onClose} backLabel="Назад" />
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `0 ${SP.lg}px ${SP.xxl}px` }}>
+          {denied ? (
+            <div style={{ padding: `${SP.xl}px 0`, color: C.textMuted, fontSize: FS.base, lineHeight: 1.5 }}>
+              Экран недоступен: управление питанием компьютера — только для администратора.
+            </div>
+          ) : (
+            <>
+              {error && <div style={{ color: C.danger, fontSize: FS.base, padding: `${SP.md}px 0 0` }}>{error}</div>}
+
+              {state && !state.available && (
+                <div style={{ color: C.textMuted, fontSize: FS.base, lineHeight: 1.5, padding: `${SP.md}px 0 0` }}>
+                  Машина сервера не умеет выполнять такие команды — управление питанием доступно только
+                  на Windows.
+                </div>
+              )}
+
+              {counting && (
+                <>
+                  <div style={{ fontSize: FS.base, lineHeight: 1.5, padding: `${SP.md}px 0` }}>
+                    <b>{pendingAction ? LABEL[pendingAction] : 'Команда'}</b> через <b>{left} с</b>. Это
+                    последняя возможность передумать: после срабатывания продукт станет недоступен, а
+                    активные чаты и сессии оборвутся.
+                  </div>
+                  <Button variant="ghost" size="lg" fullWidth loading={busy} onClick={() => void cancel()}>
+                    Отменить
+                  </Button>
+                </>
+              )}
+
+              {fired && (
+                <div style={{ color: C.textMuted, fontSize: FS.base, lineHeight: 1.5, padding: `${SP.md}px 0` }}>
+                  Команда ушла машине. Отменить её уже нельзя — если продукт ещё отвечает, значит
+                  система только начала завершать работу.
+                </div>
+              )}
+
+              {!counting && !fired && state?.available !== false && (
+                <>
+                  <p style={{ color: C.textMuted, fontSize: FS.base, lineHeight: 1.5, margin: `${SP.md}px 0 ${SP.lg}px` }}>
+                    Команду отдаёт сам сервер. Действие сработает через {state?.delaySeconds ?? 60} с —
+                    до этого его можно отменить. После выключения включить машину отсюда не получится.
+                  </p>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: SP.md }}>
+                    {MOBILE_ACTIONS.map(({ kind, label, icon: Icon }) => (
+                      <Button
+                        key={kind}
+                        variant={kind === 'shutdown' ? 'danger' : 'ghost'}
+                        size="lg"
+                        fullWidth
+                        disabled={busy || state === null}
+                        leftIcon={<Icon size={ICON_SIZE.sm} strokeWidth={2} />}
+                        onClick={() => {
+                          if (kind === 'shutdown') setConfirmShutdown(true);
+                          else void schedule(kind);
+                        }}
+                      >
+                        {label}
+                      </Button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </>
+          )}
+        </div>
+        {confirmShutdown && (
+          <ConfirmDialog
+            title="Выключить компьютер?"
+            subtitle="Сервер AI Home остановится, идущие ходы оборвутся. Включить машину отсюда не получится."
+            confirmLabel="Выключить"
+            confirmVariant="danger"
+            onConfirm={() => { setConfirmShutdown(false); void schedule('shutdown'); }}
+            onCancel={() => setConfirmShutdown(false)}
+          />
+        )}
+      </div>
+    );
+  }
 
   return (
     <Modal width={MODAL_W.form} title="Питание компьютера" onClose={onClose} closeOnBackdrop={!counting}>

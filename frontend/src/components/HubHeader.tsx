@@ -14,7 +14,7 @@ import { HubTabs, defaultHubTabs, subsystemTabValue, tabLabel, tabIcon, isSubsys
 import { MobileToolbarHeader } from './Toolbar';
 import { ToolbarOverflowMenu, type OverflowItem } from './ToolbarOverflowMenu';
 import { AvatarMenu } from '../features/projects/AvatarMenu';
-import { gateAvatarMenu } from './avatarMenuGates';
+import { gateAdminMenu, gateAvatarMenu } from './avatarMenuGates';
 import { UserManagementModal } from './UserManagementModal';
 import { ChangePasswordDialog } from './ChangePasswordDialog';
 import { ComponentsPage } from '../pages/ComponentsPage';
@@ -400,7 +400,7 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
                   </span>
                 )}
               </div>
-              <AvatarMenu {...gateAvatarMenu({
+              <AvatarMenu {...gateAdminMenu(gateAvatarMenu({
                 username: auth.username,
                 displayName: auth.displayName,
                 isAdmin,
@@ -414,12 +414,16 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
                 onShowUserManagement: () => setShowUserMgmt(true),
                 onShowSubsystems: isAdmin ? () => setShowSubsystems(true) : undefined,
                 hideStatus: true,
+                // «Настройки» — пункт мобильной шторки; на мобиле FeatureFlagsModal
+                // рисуется экраном настроек (тема, переключатели, строки аккаунта)
+                onShowSettings: () => setShowFeatureFlags(true),
                 onOpenKnowledge: () => onTab('knowledge'),
                 onOpenSpecialties: () => onTab('specialties'),
                 onOpenSpend: () => onTab(subsystemTabValue('spend')),
                 onShowDeploy: isAdmin && deployEnabled ? openDeployModal : undefined,
-                onShowPower: isAdmin && powerEnabled ? () => setShowPower(true) : undefined,
-                onShowRemoteCommands: isAdmin && remoteCommandsEnabled ? () => setShowRemoteCommands(true) : undefined,
+                // Питание и пульт гейтятся gateAdminMenu ниже (админ И замок сервера)
+                onShowPower: () => setShowPower(true),
+                onShowRemoteCommands: () => setShowRemoteCommands(true),
                 onShowHistory: openHistory,
                 historyBadge,
                 historyNeverSeen: neverSeen,
@@ -427,7 +431,7 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
                 onOpenNotifications: undefined,
                 notifBadge: 0,
                 notifActive: value === 'notifications',
-              }, isSubsystemEnabled)} />
+              }, isSubsystemEnabled), { isAdmin, powerEnabled, remoteEnabled: remoteCommandsEnabled })} />
             </>
           }
         />
@@ -634,7 +638,7 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
             дополнительно гейтятся по включённости подсистем (S2b-2b): выключенный
             ключ → колбэк undefined → AvatarMenu сам прячет пункт. Карта — в
             avatarMenuGates.ts; сам AvatarMenu и его поведение по undefined не меняны. */}
-        <AvatarMenu {...gateAvatarMenu({
+        <AvatarMenu {...gateAdminMenu(gateAvatarMenu({
           username: auth.username,
           displayName: auth.displayName,
           isAdmin,
@@ -661,10 +665,9 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
           // Выкатка на бой: админ И включённая в конфиге сервера фича. Одного isAdmin мало —
           // на машине, где своего раннера нет, пункт был бы кнопкой в никуда
           onShowDeploy: isAdmin && deployEnabled ? openDeployModal : undefined,
-          // Питание машины: тот же двойной замок, что и у выкатки
-          onShowPower: isAdmin && powerEnabled ? () => setShowPower(true) : undefined,
-          // Пульт управления: тот же двойной замок плюс непустой список действий
-          onShowRemoteCommands: isAdmin && remoteCommandsEnabled ? () => setShowRemoteCommands(true) : undefined,
+          // Питание и пульт: замок (админ И рубильник сервера) — в gateAdminMenu ниже
+          onShowPower: () => setShowPower(true),
+          onShowRemoteCommands: () => setShowRemoteCommands(true),
           onShowHistory: openHistory,
           historyBadge,
           historyNeverSeen: neverSeen,
@@ -675,7 +678,7 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
           onOpenNotifications: isTablet ? () => onTab('notifications') : undefined,
           notifBadge: isTablet ? notifBadge : 0,
           notifActive: value === 'notifications',
-        }, isSubsystemEnabled)} />
+        }, isSubsystemEnabled), { isAdmin, powerEnabled, remoteEnabled: remoteCommandsEnabled })} />
       </div>
       </div>
       )}
@@ -693,8 +696,10 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
     {showModelsSpend && <ModelsSpendModal onClose={() => setShowModelsSpend(false)} />}
     {showMcpServers && <McpServersModal isAdmin={isAdmin} onClose={() => setShowMcpServers(false)} />}
     {showDevices && <DevicesModal onClose={() => setShowDevices(false)} />}
-    {showPower && <PowerModal onClose={() => setShowPower(false)} />}
-    {showRemoteCommands && <RemoteCommandsModal onClose={() => setShowRemoteCommands(false)} />}
+    {/* Роль передаётся экранам: прямой маршрут в админский экран отбивается
+        на месте (canOpenAdminScreen), не дожидаясь серверного 403 */}
+    {showPower && <PowerModal isAdmin={isAdmin} onClose={() => setShowPower(false)} />}
+    {showRemoteCommands && <RemoteCommandsModal isAdmin={isAdmin} onClose={() => setShowRemoteCommands(false)} />}
     </div>
   );
 }

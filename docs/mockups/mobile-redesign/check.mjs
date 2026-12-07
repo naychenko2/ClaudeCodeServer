@@ -3,7 +3,8 @@
 // плюс раздел «Каркас Г» (kit.html): 13 примитивов × 2 темы × 360/390 × 5 состояний и их живые переходы,
 // плюс раздел «Хаб Г» (hub.html): каждый экран и слой хаба × 2 темы × 360/390 × 4 состояния и сценарий переходов,
 // плюс раздел «Проект Г» (project.html): каждый экран, панель и слой проекта × 2 темы × 360/390 × 4 состояния и сценарий,
-// плюс раздел «Чат Г» (chat.html): каждый экран, панель и слой чата × 2 темы × 360/390 × 4 состояния и сценарий:
+// плюс раздел «Чат Г» (chat.html): каждый экран, панель и слой чата × 2 темы × 360/390 × 4 состояния и сценарий,
+// плюс раздел «Композер Г» (composer.html): каждый пункт × 2 темы × 360/390 × 6 состояний, инвентаризация и сценарий:
 // ошибки консоли, горизонтальное переполнение, цели меньше 40 px, сырые цвета
 // вне блока токенов, совпадение блока токенов с frontend/src/lib/theme.css,
 // плюс прокликивание переходов внутри телефона.
@@ -21,7 +22,7 @@ const fails = [];
 const theme = readFileSync(join(root, 'frontend/src/lib/theme.css'), 'utf8').trimEnd();
 const START = '/* ===== ТОКЕНЫ: начало (вставлено из frontend/src/lib/theme.css) ===== */\n';
 const END = '\n/* ===== ТОКЕНЫ: конец ===== */';
-for (const file of ['index.html', 'kit.html', 'hub.html', 'project.html', 'chat.html']) {
+for (const file of ['index.html', 'kit.html', 'hub.html', 'project.html', 'chat.html', 'composer.html']) {
   const html = readFileSync(join(here, file), 'utf8');
   const a = html.indexOf(START), b = html.indexOf(END);
   if (a < 0 || b < 0) { fails.push(`${file}: нет маркеров блока токенов`); continue; }
@@ -32,7 +33,8 @@ for (const file of ['index.html', 'kit.html', 'hub.html', 'project.html', 'chat.
 }
 for (const [file, href, what] of [['index.html', 'kit.html', '«Каркас Г»'], ['index.html', 'hub.html', '«Хаб Г»'], ['kit.html', 'hub.html', '«Хаб Г»'],
   ['index.html', 'project.html', '«Проект Г»'], ['kit.html', 'project.html', '«Проект Г»'], ['hub.html', 'project.html', '«Проект Г»'],
-  ['index.html', 'chat.html', '«Чат Г»'], ['kit.html', 'chat.html', '«Чат Г»'], ['hub.html', 'chat.html', '«Чат Г»'], ['project.html', 'chat.html', '«Чат Г»']])
+  ['index.html', 'chat.html', '«Чат Г»'], ['kit.html', 'chat.html', '«Чат Г»'], ['hub.html', 'chat.html', '«Чат Г»'], ['project.html', 'chat.html', '«Чат Г»'],
+  ['index.html', 'composer.html', '«Композер Г»'], ['chat.html', 'composer.html', '«Композер Г»'], ['composer.html', 'chat.html', '«Чат Г»']])
   if (!readFileSync(join(here, file), 'utf8').includes(`href="${href}"`)) fails.push(`${file} не ссылается на ${what} (${href})`);
 
 // 2. Живая проверка витрины концепций
@@ -931,8 +933,216 @@ if (shots) for (const t of ['light', 'dark']) {
   await page.locator('body').screenshot({ path: join(shots, `chatg-390-${t}.png`) });
   await page.setViewportSize({ width: 1500, height: 900 });
 }
+// 9. «Композер Г» (composer.html): каждый пункт × 2 темы × 360/390 × 6 состояний, затем сценарий выбора модели, тира и собеседника
+const compUrl = pathToFileURL(join(here, 'composer.html')).href;
+await page.goto('about:blank'); await page.goto(`${compUrl}#idle/light/360/full`); await page.waitForSelector('.phone');
+const compSet = h => page.evaluate(x => window.compSet(x), h);
+const kEntries = await page.evaluate(() => window.compEntries());
+const compMd = readFileSync(join(here, 'screens-composer.md'), 'utf8');
+for (const id of ['idle', 'typed', 'attach', 'running', 'warn', 'object', 'pills', 'slash', 'rec', 'exec', 'persona', 'media', 'mode', 'bypass', 'plus', 'more', 'team', 'phrases', 'limitinfo', 'where'])
+  if (!kEntries.some(e => e.id === id)) fails.push(`композер: нет пункта «${id}»`);
+for (const e of kEntries) {
+  if (!new RegExp(`^\\| \\*\\*[^|]+\\*\\* \\(\`${e.id}\`\\)[^\\n]*(\\|[^|\\n]{20,}){5}\\|$`, 'm').test(compMd)) fails.push(`screens-composer.md: нет строки пункта «${e.id}»`);
+  if (!compMd.includes(`| \`${e.id}\` |`)) fails.push(`screens-composer.md: нет переходов для «${e.id}»`);
+}
+// Инвентаризация: каждая строка — file:line, пометка «есть на мобиле / потеряна», место в Г; «потеряна» — с объяснением
+const inv = [...compMd.matchAll(/^\| (\d+) \| ([^|]+) \| ([^|]+) \| ([^|]+) \| ([^|]+) \| ([^|]+) \|$/gm)];
+if (inv.length < 50) fails.push(`screens-composer.md: в инвентаризации ${inv.length} строк, ждали не меньше 50`);
+for (const [, n, what, loc, mob, , place] of inv) {
+  if (!/`[\w/.]+\.(tsx?|ts):\d+`/.test(loc)) fails.push(`инвентаризация №${n} «${what.trim()}»: нет file:line`);
+  if (!/есть на мобиле|потеряна/.test(mob)) fails.push(`инвентаризация №${n} «${what.trim()}»: нет пометки «есть на мобиле / потеряна»`);
+  if (place.trim().length < 20) fails.push(`инвентаризация №${n} «${what.trim()}»: место в Г не описано`);
+  if (/потеряна/.test(mob) && !/(Не переносим|Заменено|Не нужен|заменён|Вне объёма|не переносим|её смысл)/i.test(place)) fails.push(`инвентаризация №${n} «${what.trim()}»: потеряна без объяснения`);
+}
+const invText = inv.map(m => m[2]).join(' · ');
+for (const w of ['Модель', 'Тир', 'Усилие', 'Собеседник', 'Провайдер', 'Режим прав', 'Вложения', 'Голосовой ввод', 'Режим разговора', '«Где»', '«С чем»', '«Чем»', 'Чипы действий', 'Лимит', 'Стоп', '«⋯', 'Скиллы', 'Быстрые фразы', 'Цикл', 'Отдельное дерево', 'Обсудить с командой', 'Отправка'])
+  if (!invText.includes(w)) fails.push(`инвентаризация: нет элемента «${w}»`);
+const COMP_TITLE = { exec: 'Чем отвечает', mode: 'Режим прав', plus: 'Добавить и ход', team: 'Обсудить с командой', phrases: 'Быстрые фразы', limitinfo: 'Лимит подписки', where: 'Где работаем' };
+let compStates = 0;
+for (const e of kEntries) for (const t of ['light', 'dark']) for (const w of [360, 390]) for (const s of ['full', 'empty', 'loading', 'error', 'locked', 'limit']) {
+  const tag = `композер ${e.id}/${t}/${w}/${s}`;
+  await compSet(`${e.id}/${t}/${w}/${s}`);
+  for (const m of await measure()) fails.push(`${tag}: ${m}`);
+  const info = await page.evaluate(() => {
+    const ph = document.querySelector('.phone'), comp = ph.querySelector('.composer'), sheet = ph.querySelector('.sheet');
+    const cr = comp?.getBoundingClientRect(), exec = comp?.querySelector('[data-exec]')?.getBoundingClientRect();
+    const scope = sheet || ph;
+    return {
+      theme: document.documentElement.dataset.theme, w: Math.round(ph.getBoundingClientRect().width),
+      composer: ph.querySelectorAll('.composer').length, rec: comp?.dataset.composer === 'rec',
+      ctx: comp ? [...comp.querySelectorAll('.ctxrow .chip')].map(c => c.textContent.trim().startsWith('С чем') ? 'С чем' : c.textContent.trim().split(/\s/)[0]).join(' · ') : '',
+      execIn: exec ? exec.left >= cr.left - 0.5 && exec.right <= cr.right + 0.5 : false,
+      execAv: !!comp?.querySelector('[data-exec] .av'),
+      title: sheet?.querySelector('[data-sheet-title]')?.textContent || '', dlg: ph.querySelectorAll('.dialog').length,
+      state: ph.querySelector('.screen').dataset.state,
+      busy: !!scope.querySelector('[aria-busy]'), retry: !!scope.querySelector('[data-act="retry"]'),
+      empty: !!scope.querySelector('.empty, [data-empty]'), lock: !!ph.querySelector('[data-lock]'), limit: !!ph.querySelector('[data-limit]'),
+      sendOn: !!ph.querySelector('.composer [data-act="send"]:not(:disabled)'),
+      dd: [...document.querySelectorAll('#spec dd')].filter(d => d.textContent.trim().length > 20).length,
+      raw: /undefined|NaN|\$\{/.test(ph.textContent + ph.innerHTML.replace(/<path[^>]*>/g, '')),
+    };
+  });
+  if (info.theme !== t) fails.push(`${tag}: тема не применилась`);
+  if (Math.abs(info.w - w) > 1) fails.push(`${tag}: телефон шириной ${info.w}, а не ${w}`);
+  if (info.composer !== 1) fails.push(`${tag}: композер не один (${info.composer})`);
+  if (!info.rec && info.ctx !== 'Где · С чем · Чем') fails.push(`${tag}: строка контекста не «Где · С чем · Чем» (${info.ctx})`);
+  // Главное требование шага: чип «Чем» — вход в модель, тир и собеседника — виден целиком без прокрутки
+  if (!info.rec && !info.execIn) fails.push(`${tag}: чип «Чем» не помещается в карточку`);
+  if (!info.rec && !info.execAv) fails.push(`${tag}: в чипе «Чем» нет аватара собеседника`);
+  if (e.ov && info.title !== COMP_TITLE[e.ov]) fails.push(`${tag}: шторка «${info.title}», ждали «${COMP_TITLE[e.ov]}»`);
+  if (e.dlg && !info.dlg) fails.push(`${tag}: диалог не открыт`);
+  if (info.state !== s) fails.push(`${tag}: состояние не применилось`);
+  if (s === 'loading' && !info.busy) fails.push(`${tag}: нет скелета загрузки`);
+  if (s === 'error' && !info.retry) fails.push(`${tag}: у ошибки нет «Повторить»`);
+  if (s === 'locked' && !info.lock) fails.push(`${tag}: «Недоступно» ничем не объяснено`);
+  if (s === 'locked' && info.sendOn) fails.push(`${tag}: в «Недоступно» отправка активна`);
+  if (s === 'limit' && !info.limit) fails.push(`${tag}: лимит не виден`);
+  if (s === 'full' && (info.busy || info.retry || info.lock || info.limit)) fails.push(`${tag}: в «с данными» видна загрузка, ошибка, замок или лимит`);
+  if (s === 'empty' && ['exec', 'persona', 'phrases'].includes(e.tab || e.ov) && !info.empty) fails.push(`${tag}: у пустого состояния нет заглушки`);
+  if (info.dd !== 6) fails.push(`${tag}: неполная спецификация (${info.dd} из 6)`);
+  if (info.raw) fails.push(`${tag}: в разметке undefined / NaN / незакрытый шаблон`);
+  compStates++;
+}
+
+// Сценарий: 360, светлая — модель, тир, усилие, собеседник, режим, «+» и «Ход», лимит
+const kfail2 = m => fails.push(`композер: ${m}`);
+const kc = (sel, o) => page.locator(`.phone ${sel}`, o);
+const ktitle = async () => (await kc('[data-sheet-title]').count()) ? kc('[data-sheet-title]').textContent() : '(шторки нет)';
+const krows = () => kc('.sheet [data-act="setmodel"]').evaluateAll(xs => xs.map(x => x.dataset.v + ':' + x.dataset.tier + ':' + x.dataset.prov));
+const kchip = () => kc('[data-model]').textContent();
+await compSet('idle/light/360/full');
+try {
+  if (!(await kc('[aria-label="Отправить"]').isDisabled())) kfail2('«Отправить» активна без текста');
+  await kc('[data-input="draft"]').fill('Собери шапку');
+  if (await kc('[aria-label="Отправить"]').isDisabled()) kfail2('«Отправить» неактивна с текстом');
+  await kc('[data-input="draft"]').fill('');
+  // Чип «Чем» → шторка на «Модели»: группы, цены, «По умолчанию» первым
+  await kc('[data-exec]').click();
+  if ((await ktitle()) !== 'Чем отвечает') kfail2(`чип «Чем» открыл «${await ktitle()}»`);
+  if ((await kc('[role="tab"][aria-selected="true"]').textContent()) !== 'Модель') kfail2('шторка «Чем» открылась не на «Модели»');
+  const caps = await kc('.sheet .cap').evaluateAll(xs => xs.map(x => x.textContent));
+  for (const g of ['GPT', 'Claude', 'Локальные', 'Усилие']) if (!caps.includes(g)) kfail2(`в «Модели» нет группы «${g}»`);
+  const all = await krows();
+  if (!all[0]?.startsWith(':')) kfail2('«По умолчанию» не первая строка');
+  if ((await kc('.sheet [data-act="setmodel"] .ftag').count()) !== all.length) kfail2('не у каждой модели есть метка цены');
+  // Тир: «Лёгкие» оставляет только лёгкие
+  await kc('.sheet [data-act="tier"][data-v="light"]').click();
+  const light = await krows();
+  if (!light.length || light.some(r => r.split(':')[1] !== 'light')) kfail2(`фильтр «Лёгкие» оставил не только лёгкие: ${light.join(', ')}`);
+  await kc('.sheet [data-act="tier"][data-v="all"]').click();
+  // Поиск: «qwen» → одна локальная; «zzz» → пусто и сброс
+  await kc('[data-input="q"]').fill('qwen');
+  if ((await krows()).join() !== 'qwen:medium:local') kfail2(`поиск «qwen» нашёл не одну Qwen: ${(await krows()).join(', ')}`);
+  await kc('[data-input="q"]').fill('zzz');
+  if (!(await kc('.sheet .empty').count())) kfail2('поиск без результатов не показал заглушку');
+  await kc('.sheet [data-act="qreset"]').click();
+  if ((await krows()).length !== all.length) kfail2('«Сбросить поиск» не вернул весь список');
+  // Усилие: «Максимум» в подписи и в сводке, «Сбросить» — «По умолчанию»
+  await kc('.sheet [data-act="effort"][data-v="max"]').click();
+  if (!(await kc('[data-effort-label]').textContent()).startsWith('Максимум')) kfail2('усилие не стало «Максимум»');
+  if (!(await kc('[data-summary]').textContent()).includes('усилие максимум')) kfail2('сводка шторки не показала усилие');
+  // Модель другого провайдера: шторка закрыта, имя в чипе, тост о переносе
+  await kc('.sheet [data-act="setmodel"][data-v="sonnet"]').click();
+  if (await kc('.sheet').count()) kfail2('выбор модели не закрыл шторку');
+  if ((await kchip()) !== 'Sonnet 5.5') kfail2(`в чипе «Чем» не Sonnet 5.5, а «${await kchip()}»`);
+  if (!(await kc('.toast').textContent()).includes('перенесён к Claude')) kfail2('нет тоста о переносе чата к Claude');
+  // Локальная модель: раздела усилия нет, вместо него пояснение
+  await kc('[data-exec]').click(); await kc('.sheet [data-act="setmodel"][data-v="qwen"]').click(); await kc('[data-exec]').click();
+  if (!(await kc('[data-noeffort]').count()) || await kc('.sheet [data-act="effort"]').count()) kfail2('у локальной модели осталось усилие');
+  // Собеседник: Глеб → аватар в чипе и в шапке; «Без собеседника»
+  await kc('[role="tab"]', { hasText: 'Собеседник' }).click();
+  for (const g of ['Команда проекта', 'Глобальные', 'Агенты AI']) if (!(await kc('.sheet .cap', { hasText: g }).count())) kfail2(`у собеседников нет группы «${g}»`);
+  await kc('.sheet [data-act="setpersona"][data-v="gleb"]').click();
+  if ((await kc('[data-cav]').textContent()) !== 'Г' || (await kc('[data-hav]').textContent()) !== 'Г') kfail2('Глеб не попал в чип «Чем» и шапку');
+  await kc('[data-exec]').click(); await kc('[role="tab"]', { hasText: 'Собеседник' }).click();
+  await kc('[data-input="pq"]').fill('ревью');
+  const found = await kc('.sheet [data-act="setpersona"]').evaluateAll(xs => xs.map(x => x.dataset.v).join());
+  if (found !== 'gleb,designer') kfail2(`поиск собеседника «ревью» нашёл «${found}»`);
+  await kc('.sheet [aria-label="Очистить поиск"]').click();
+  // Групповой чат: кнопка активна только с двумя отмеченными
+  await kc('[data-act="gstart"]').click();
+  await kc('.sheet [data-act="gpick"][data-v="maya"]').click();
+  if (!(await kc('[data-act="gcreate"]').isDisabled())) kfail2('«Создать групповой чат» активна с одной персоной');
+  await kc('.sheet [data-act="gpick"][data-v="egor"]').click();
+  if ((await kc('[data-act="gcreate"]').isDisabled()) || !(await kc('[data-act="gcreate"]').textContent()).includes('(2)')) kfail2('«Создать групповой чат (2)» не стала активной');
+  await kc('[data-act="gcancel"]').click();
+  await kc('.sheet [data-act="setpersona"][data-v=""]').click();
+  if ((await kc('[data-cav]').textContent()) !== '✦') kfail2('«Без собеседника» не попал в чип');
+  // Режим прав: шесть режимов; «План»; крестик снимает разрешение; «Без ограничений» — только через диалог
+  await kc('[data-mode]').click();
+  if ((await kc('.sheet [data-act="setmode"]').count()) !== 6) kfail2('режимов не шесть');
+  const nAllow = await kc('[data-allow] .attc').count();
+  await kc('[aria-label="Снять разрешение для «Edit»"]').click();
+  if ((await kc('[data-allow] .attc').count()) !== nAllow - 1) kfail2('крестик не снял разрешение');
+  await kc('.sheet [data-act="setmode"][data-v="plan"]').click();
+  if ((await kc('[data-mode-label]').textContent()) !== 'План') kfail2('режим не стал «План»');
+  await kc('[data-mode]').click(); await kc('.sheet [data-act="setmode"][data-v="bypass"]').click();
+  if (!(await kc('.dialog').count())) kfail2('«Без ограничений» без диалога');
+  await page.keyboard.press('Escape');
+  if ((await kc('[data-mode-label]').textContent()) !== 'План') kfail2('Esc в диалоге сменил режим');
+  await kc('.sheet [data-act="setmode"][data-v="bypass"]').click(); await kc('[data-act="dlg-ok"]').click();
+  if ((await kc('[data-mode-label]').textContent()) !== 'Без ограничений' || !(await kc('[data-mode].danger').count())) kfail2('«Включить» не включил «Без ограничений»');
+  // «+» → «Ход»: цикл кладёт пилюлю и точку; механика; быстрая фраза уходит, черновик цел
+  await kc('[aria-label^="Добавить и ход"]').click();
+  if ((await ktitle()) !== 'Добавить и ход') kfail2('«+» не открыл «Добавить и ход»');
+  await kc('[data-act="loop"]').click(); await kc('.sheet [aria-label="Закрыть"]').click();
+  if (!(await kc('[data-pills] .chip', { hasText: 'Цикл' }).count()) || !(await kc('.dotb').count())) kfail2('цикл не дал пилюлю и точку на «+»');
+  await kc('[data-pills] .chip', { hasText: 'Цикл' }).click();
+  if ((await ktitle()) !== 'Добавить и ход' || (await kc('.sheet').getAttribute('data-detent')) !== 'full') kfail2('пилюля цикла не открыла «Ход» на всю высоту');
+  await kc('.row', { hasText: 'Обсудить с командой' }).click();
+  if ((await ktitle()) !== 'Обсудить с командой') kfail2('«Обсудить с командой» не открыл механики');
+  await kc('.sheet [data-act="setmech"][data-v="review"]').click();
+  if (!(await kc('[data-pills] .chip', { hasText: 'Ревью-консилиум' }).count()) || await kc('[aria-label="Отправить"]').isDisabled()) kfail2('ревью-консилиум не дал пилюлю или отправку пустым');
+  await kc('[data-input="draft"]').fill('черновик');
+  await kc('[aria-label^="Добавить и ход"]').click(); await kc('.row', { hasText: 'Быстрые фразы' }).click();
+  await kc('.sheet [data-act="phrase"]').first().click();
+  if (!(await kc('.msg-u', { hasText: 'Проверь свой дифф' }).count()) || (await kc('[data-input="draft"]').inputValue()) !== 'черновик') kfail2('быстрая фраза не ушла или тронула черновик');
+  // Во время хода с текстом — «Отправить следом», без текста — «Стоп»
+  if (!(await kc('[aria-label="Отправить следом"]').count())) kfail2('во время хода с текстом нет «Отправить следом»');
+  await kc('[data-input="draft"]').fill('');
+  await kc('[aria-label="Остановить ход"]').click();
+  if (!(await kc('.svc', { hasText: 'Ход остановлен' }).count())) kfail2('«Стоп» не остановил ход');
+  // «/» → скиллы над карточкой → выбор
+  await kc('[data-input="draft"]').fill('/co');
+  await kc('[data-slash] [data-act="skill"]').first().click();
+  if ((await kc('[data-input="draft"]').inputValue()) !== '/code-review ') kfail2('скилл не подставился в поле');
+  // Объект: третья вкладка «Медиа», запуск с ценой
+  await compSet('object/light/360/full');
+  if (!(await kc('[data-act="send"]').textContent()).includes('3 ₽')) kfail2('у действия нет цены на кнопке запуска');
+  await kc('[data-exec]').click();
+  if ((await kc('[role="tab"]').count()) !== 3) kfail2('с объектом у «Чем» нет вкладки «Медиа»');
+  // Лимит: плашка → «Сменить» → локальные; строка лимита → шторка
+  await compSet('idle/light/360/limit');
+  await kc('[data-act="tolocal"]').first().click();
+  if ((await krows()).join() !== 'qwen:medium:local') kfail2('«Сменить» при лимите не привёл к локальной модели');
+  await compSet('warn/light/360/full'); await kc('.limrow').click();
+  if ((await ktitle()) !== 'Лимит подписки') kfail2('строка лимита не открыла шторку');
+  // Недоступно: строки модели выключены, есть объяснение
+  await compSet('exec/light/360/locked');
+  if ((await kc('.sheet [data-act="setmodel"]:not([disabled])').count()) || !(await kc('[data-lock]', { hasText: 'владелец' }).count())) kfail2('у участника модели можно выбрать');
+  // Переключатели витрины
+  await page.click('[data-entry="persona"]');
+  if ((await kc('[role="tab"][aria-selected="true"]').textContent()) !== 'Собеседник') kfail2('пункт витрины не открыл «Собеседника»');
+  await page.click('#c-theme [data-v="dark"]');
+  if ((await page.evaluate(() => document.documentElement.dataset.theme)) !== 'dark') kfail2('тема не переключилась');
+} catch (e) { const ls = e.message.split('\n'); kfail2(`сценарий оборвался: ${ls[0]} ${(ls.find(l => l.includes('locator(')) || '').trim()}`); }
+
+// Кадры «Композера Г»: состояния и шторки, 390, обе темы — сеткой 6 × 2
+if (shots) for (const t of ['light', 'dark']) {
+  await page.goto('about:blank'); await page.goto(compUrl); await page.waitForSelector('.phone');
+  const parts = [];
+  for (const h of ['idle/full', 'attach/full', 'running/full', 'pills/full', 'idle/limit', 'object/full', 'exec/full', 'persona/full', 'media/full', 'mode/full', 'more/full', 'team/full']) {
+    const [id, s] = h.split('/');
+    await compSet(`${id}/${t}/390/${s}`); await page.waitForTimeout(150);
+    parts.push(await page.locator('.phone').screenshot({ animations: 'disabled' }));
+  }
+  await page.setViewportSize({ width: 6 * 402, height: 900 });
+  await page.setContent(`<body style="margin:0; display:flex; flex-wrap:wrap; gap:12px; width:${6 * 402}px">${parts.map(b => `<img src="data:image/png;base64,${b.toString('base64')}">`).join('')}</body>`);
+  await page.locator('body').screenshot({ path: join(shots, `composer-390-${t}.png`) });
+  await page.setViewportSize({ width: 1500, height: 900 });
+}
 await browser.close();
 
-console.log(`состояний проверено: ${states} в витрине концепций, ${kitStates} в «Каркасе Г» (× 13 примитивов), ${hubStates} в «Хабе Г» (${entries.length} экранов и слоёв), ${projStates} в «Проекте Г» (${pEntries.length} экранов, панелей и слоёв), ${chatStates} в «Чате Г» (${cEntries.length} экранов, панелей и слоёв)`);
+console.log(`состояний проверено: ${states} в витрине концепций, ${kitStates} в «Каркасе Г» (× 13 примитивов), ${hubStates} в «Хабе Г» (${entries.length} экранов и слоёв), ${projStates} в «Проекте Г» (${pEntries.length} экранов, панелей и слоёв), ${chatStates} в «Чате Г» (${cEntries.length} экранов, панелей и слоёв), ${compStates} в «Композере Г» (${kEntries.length} пунктов)`);
 if (fails.length) { console.log(`ОШИБОК: ${fails.length}`); for (const f of [...new Set(fails)].slice(0, 60)) console.log(' - ' + f); process.exit(1); }
 console.log('ок: ошибок консоли нет, переполнения нет, все цели ≥ 40 px, сырых цветов вне токенов нет');

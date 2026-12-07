@@ -3,6 +3,7 @@
 - **Фича:** b1bbcf43-8838-4da3-8346-21fdb02a158d
 - **Шаг:** Г4 «Чат», карточка `2ea546b8`; роль — дизайн
 - **Статус:** на согласование у Андрея (волна 4: каркас Г1, хаб Г2 и проект Г3 согласованы)
+- **Композер уточнён в Г4.1:** [composer.html](composer.html) и [screens-composer.md](screens-composer.md) — модель, тир, усилие, собеседник, шесть режимов прав, «+» и «Ход»; при расхождении с разделами о композере ниже прав «Композер Г»
 - **Макет:** [chat.html](chat.html) — раздел «Чат Г» витрины; примитивы — [kit.html](kit.html) и [primitives.md](primitives.md), хаб — [hub.html](hub.html), проект — [project.html](project.html) и [screens-project.md](screens-project.md), перечень поверхностей — [proposal.md](proposal.md), раздел 5 (группа «Чат», пункты 26–31)
 
 ## Сценарий

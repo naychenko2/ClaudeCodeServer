@@ -1,0 +1,383 @@
+using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services;
+using ClaudeHomeServer.Services.Execution;
+using ClaudeHomeServer.Services.Hygiene;
+using FluentAssertions;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace ClaudeHomeServer.Tests.Services.Hygiene;
+
+// Инвентарь хвостов (S2): снимок покрывает все 14 категорий разреза b3d57fd5 §2
+// (число, объём, режим); размеры не пересчитываются без изменений (кэш по пути+mtime);
+// размер основного дерева считается без вложенных деревьев; ошибка проекта не роняет скан;
+// два параллельных скана не портят inventory.json (атомарная запись).
+public class HygieneInventoryTests : IAsyncLifetime
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "hygiene_inv_" + Guid.NewGuid().ToString("N"));
+    private HygieneSizeCache _sizes = null!;
+    private HygieneInventoryStore _store = null!;
+    private string _dataDir = null!;
+    private string _tmpDir = null!;
+    private string _mutRoot = null!;
+    private string _wtBase = null!;
+
+    public Task InitializeAsync()
+    {
+        Directory.CreateDirectory(_root);
+        _sizes = new HygieneSizeCache();
+        _store = new HygieneInventoryStore();
+        _dataDir = Path.Combine(_root, "data");
+        _tmpDir = Path.Combine(_root, "tmp");
+        _mutRoot = Path.Combine(_root, "mut");
+        _wtBase = Path.Combine(_root, "wtbase");
+        foreach (var dir in new[] { _dataDir, _tmpDir, _mutRoot, _wtBase }) Directory.CreateDirectory(dir);
+        return Task.CompletedTask;
+    }
+
+    public Task DisposeAsync()
+    {
+        try { Directory.Delete(_root, true); } catch (IOException) { }
+        return Task.CompletedTask;
+    }
+
+    private sealed class LocalOnlyFactory : ILauncherFactory
+    {
+        public IProcessLauncher Local => LocalProcessRunner.Instance;
+        public IProcessLauncher ForOwner(string? ownerId) => Local;
+        public IProcessLauncher ForProject(Project project) => Local;
+    }
+
+    private sealed class FakeProc : IWorktreeProcessProbe
+    {
+        public bool Available => true;
+        public bool IsBusy(string worktreePath) => false;
+    }
+
+    private sealed class FakeDocker : IDockerMountProbe
+    {
+        public bool Available => true;
+        public bool Complete => true;
+        public bool IsBusy(string worktreePath) => false;
+    }
+
+    private static void Age(string path, TimeSpan ago) =>
+        Directory.SetLastWriteTimeUtc(path, DateTime.UtcNow - ago);
+
+    private HygieneInventory MakeInventory(Project project, IReadOnlyList<GitWorktreeInfo> trees,
+        Func<HygieneFacts, HygieneFacts>? expand = null)
+    {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection([new KeyValuePair<string, string?>("DataPath", Path.Combine(_dataDir, "projects.json"))])
+            .Build();
+        var inv = new HygieneInventory(null!, null!, null, null, null, new LocalOnlyFactory(), _sizes, config,
+            NullLogger<HygieneInventory>.Instance);
+        inv.ProjectsProvider = () => [project];
+        inv.TreesProvider = (_, _) => Task.FromResult<IReadOnlyList<GitWorktreeInfo>>(trees);
+        inv.ProcessProbeFactory = () => new FakeProc();
+        inv.DockerProbeFactory = () => new FakeDocker();
+        inv.ExpandFactsAsync = (_, _, _, facts, _) => Task.FromResult(expand?.Invoke(facts) ?? facts);
+        inv.TmpDirProvider = () => _tmpDir;
+        inv.MutationRootProvider = () => _mutRoot;
+        inv.WorktreesBaseProvider = _ => _wtBase;
+        inv.DataDirProvider = () => _dataDir;
+        return inv;
+    }
+
+    private static HygieneOptions Options(IReadOnlyList<HygieneObservePath>? observe = null) => new()
+    {
+        Mode = HygieneMode.DryRun,
+        IdleHours = 24,
+        TmpMaxAgeHours = 2,
+        ObservePaths = observe,
+    };
+
+    private InventoryCategoryEntry Cat(InventorySnapshot snapshot, HygieneCategory category) =>
+        snapshot.Categories.First(c => c.Id == (int)category);
+
+    // c1: снимок несёт запись на КАЖДУЮ из 14 категорий — число, объём, режим
+    // (авто/по кнопке/наблюдаем/не наша). Мутация «убрать категорию из реестра» → красный.
+    [Fact]
+    public async Task СнимокПокрываетВсе14Категорий()
+    {
+        var proj = Path.Combine(_root, "proj");
+        Directory.CreateDirectory(proj);
+        File.WriteAllText(Path.Combine(proj, "main.txt"), new string('a', 10));
+
+        // Дерево с артефактами (категория 1)
+        var wtArt = Path.Combine(_root, "wt-art");
+        Directory.CreateDirectory(Path.Combine(wtArt, "backend", "p", "bin"));
+        File.WriteAllText(Path.Combine(wtArt, "backend", "p", "bin", "x.dll"), new string('b', 50));
+        Age(wtArt, TimeSpan.FromDays(2));
+
+        // Влитое чистое дерево (категория 2)
+        var wtMerged = Path.Combine(_root, "wt-merged");
+        Directory.CreateDirectory(wtMerged);
+        File.WriteAllText(Path.Combine(wtMerged, "f.txt"), "x");
+        Age(wtMerged, TimeSpan.FromDays(2));
+
+        // Невлитое заброшенное (категория 9): простой > 30 дн., чистое
+        var wtAbandon = Path.Combine(_root, "wt-abandon");
+        Directory.CreateDirectory(wtAbandon);
+        File.WriteAllText(Path.Combine(wtAbandon, "f.txt"), "x");
+        Age(wtAbandon, TimeSpan.FromDays(40));
+
+        // Висячая запись (категория 4): каталога нет
+        var dangling = Path.Combine(_root, "wt-dangling");
+
+        // Вложенное дерево внутри основного каталога (категория 3)
+        var nested = Path.Combine(proj, "wt-nested");
+        Directory.CreateDirectory(nested);
+
+        // /tmp по префиксу (категория 5)
+        Directory.CreateDirectory(Path.Combine(_tmpDir, "smgr_test1"));
+
+        // Копия мутации старше 24 ч (категория 8)
+        var mutCopy = Path.Combine(_mutRoot, "copy-1");
+        Directory.CreateDirectory(mutCopy);
+        Age(mutCopy, TimeSpan.FromHours(30));
+
+        // Пустой скелет (6), каталог-сирота (10), слот ревью без аренды (7)
+        Directory.CreateDirectory(Path.Combine(_wtBase, "empty-skeleton"));
+        var orphan = Path.Combine(_wtBase, "orphan");
+        Directory.CreateDirectory(orphan);
+        File.WriteAllText(Path.Combine(orphan, "f.txt"), "x");
+        var slot = Path.Combine(_wtBase, "feat-review-1");
+        Directory.CreateDirectory(slot);
+        File.WriteAllText(slot + ReviewTreePool.MarkerSuffix, "");
+
+        // .cc-attachments старше 30 дн. (категория 11)
+        var att = Path.Combine(proj, ".cc-attachments");
+        Directory.CreateDirectory(att);
+        var oldAtt = Path.Combine(att, "old.png");
+        File.WriteAllText(oldAtt, "img");
+        File.SetLastWriteTimeUtc(oldAtt, DateTime.UtcNow.AddDays(-40));
+
+        // Наблюдаемые пути (категории 12, 13)
+        var obs12 = Path.Combine(_root, "observe12");
+        var obs13 = Path.Combine(_root, "observe13");
+        Directory.CreateDirectory(obs12);
+        Directory.CreateDirectory(obs13);
+        File.WriteAllText(Path.Combine(obs12, "cache.bin"), new string('c', 20));
+        File.WriteAllText(Path.Combine(obs13, "foreign.bin"), new string('d', 30));
+
+        var project = new Project { Id = "p1", Name = "Тест", RootPath = proj };
+        var trees = new GitWorktreeInfo[]
+        {
+            new(proj, "head1", "main", false, false),
+            new(wtArt, "head2", "wt/art", false, false),
+            new(wtMerged, "head3", "wt/merged", false, false),
+            new(wtAbandon, "head4", "wt/abandon", false, false),
+            new(dangling, "head5", "wt/dangling", false, false),
+            new(nested, "head6", "wt/nested", false, false),
+            // Слот ревью — зарегистрированный worktree (в бою попадает в git worktree list):
+            // категория 7 считается по нему, а в скелеты/сироты он не попадает
+            new(slot, "head7", "feat-review-1", false, false),
+        };
+        var inv = MakeInventory(project, trees, facts => facts.Path switch
+        {
+            var p when p.EndsWith("wt-merged", StringComparison.Ordinal) => facts with { IsMerged = true, IsClean = true },
+            var p when p.EndsWith("wt-abandon", StringComparison.Ordinal) => facts with { IsMerged = false, IsClean = true },
+            var p when p.EndsWith("wt-art", StringComparison.Ordinal) => facts with { IsMerged = false, IsClean = true },
+            _ => facts,
+        });
+
+        var observe = new List<HygieneObservePath>
+        {
+            new(obs12, (int)HygieneCategory.ToolCaches),
+            new(obs13, (int)HygieneCategory.ForeignCatalogs),
+        };
+        var snapshot = await inv.ScanAsync(Options(observe), "test", CancellationToken.None);
+
+        // Все 14 категорий — без пропусков
+        snapshot.Categories.Should().HaveCount(14);
+        snapshot.Categories.Select(c => c.Id).Should().BeEquivalentTo(Enumerable.Range(1, 14));
+        // Режимы по разрезу: 1–8 авто, 9–11 по кнопке, 12–13 наблюдаем, 14 не наша
+        for (var id = 1; id <= 8; id++)
+            Cat(snapshot, (HygieneCategory)id).Mode.Should().Be(nameof(HygieneCategoryMode.Auto), $"категория {id}");
+        for (var id = 9; id <= 11; id++)
+            Cat(snapshot, (HygieneCategory)id).Mode.Should().Be(nameof(HygieneCategoryMode.ByButton), $"категория {id}");
+        Cat(snapshot, HygieneCategory.ToolCaches).Mode.Should().Be(nameof(HygieneCategoryMode.Observe));
+        Cat(snapshot, HygieneCategory.ForeignCatalogs).Mode.Should().Be(nameof(HygieneCategoryMode.Observe));
+        Cat(snapshot, HygieneCategory.ProductData).Mode.Should().Be(nameof(HygieneCategoryMode.NotOurs));
+
+        // Находки по категориям
+        Cat(snapshot, HygieneCategory.TreeArtifacts).Count.Should().Be(1);
+        Cat(snapshot, HygieneCategory.MergedCleanTree).Count.Should().Be(1);
+        Cat(snapshot, HygieneCategory.TreesInsideProject).Count.Should().Be(1);
+        Cat(snapshot, HygieneCategory.DanglingEntries).Count.Should().Be(1);
+        Cat(snapshot, HygieneCategory.TmpDirs).Count.Should().Be(1);
+        Cat(snapshot, HygieneCategory.EmptySkeletons).Count.Should().Be(1);
+        Cat(snapshot, HygieneCategory.ReviewSlots).Count.Should().Be(1);
+        Cat(snapshot, HygieneCategory.MutationCopies).Count.Should().Be(1);
+        Cat(snapshot, HygieneCategory.AbandonedUnmerged).Count.Should().Be(1);
+        Cat(snapshot, HygieneCategory.OrphanCatalogs).Count.Should().Be(1);
+        Cat(snapshot, HygieneCategory.OldAttachments).Count.Should().Be(1);
+        Cat(snapshot, HygieneCategory.ToolCaches).Count.Should().Be(1);
+        Cat(snapshot, HygieneCategory.ForeignCatalogs).Count.Should().Be(1);
+        Cat(snapshot, HygieneCategory.ProductData).Count.Should().Be(1);
+
+        // Снимок читается из файла тем же набором категорий
+        var path = Path.Combine(_root, "inventory.json");
+        _store.Save(snapshot, path).Should().BeTrue();
+        var loaded = _store.Load(path);
+        loaded.Should().NotBeNull();
+        loaded!.Categories.Should().HaveCount(14);
+    }
+
+    // c2: повторный скан без правок не пересчитывает размеры — кэш по пути+mtime.
+    // Мутация «не брать кэш по пути+mtime» → второй скан красен.
+    [Fact]
+    public async Task ПовторныйСканБезПравокНеПересчитываетРазмеры()
+    {
+        var proj = Path.Combine(_root, "proj");
+        Directory.CreateDirectory(proj);
+        File.WriteAllText(Path.Combine(proj, "main.txt"), new string('a', 10));
+        var wt = Path.Combine(_root, "wt");
+        Directory.CreateDirectory(wt);
+        File.WriteAllText(Path.Combine(wt, "f.txt"), "x");
+        Age(wt, TimeSpan.FromDays(2));
+
+        var project = new Project { Id = "p1", Name = "Тест", RootPath = proj };
+        var trees = new GitWorktreeInfo[]
+        {
+            new(proj, "head1", "main", false, false),
+            new(wt, "head2", "wt/x", false, false),
+        };
+        var inv = MakeInventory(project, trees);
+
+        var first = await inv.ScanAsync(Options(), "test", CancellationToken.None);
+        var afterFirst = _sizes.Recomputations;
+        afterFirst.Should().BeGreaterThan(0, "первый скан обязан что-то посчитать");
+
+        var second = await inv.ScanAsync(Options(), "test", CancellationToken.None);
+        _sizes.Recomputations.Should().Be(afterFirst, "второй скан без правок берёт размеры из кэша");
+
+        // Числа снимков совпадают: ни один хвост не «исчез» между сканами
+        first.Categories.Select(c => c.Count).Should().Equal(second.Categories.Select(c => c.Count));
+    }
+
+    // c3: размер основного дерева считается БЕЗ вложенных деревьев; категория 3
+    // (деревья внутри каталога проекта) — отдельной строкой.
+    [Fact]
+    public async Task РазмерОсновногоДереваБезВложенных()
+    {
+        var proj = Path.Combine(_root, "proj");
+        Directory.CreateDirectory(proj);
+        File.WriteAllText(Path.Combine(proj, "main.txt"), new string('a', 100));
+        var nested = Path.Combine(proj, "wt-nested");
+        Directory.CreateDirectory(nested);
+        File.WriteAllText(Path.Combine(nested, "b.txt"), new string('b', 200));
+
+        var project = new Project { Id = "p1", Name = "Тест", RootPath = proj };
+        var trees = new GitWorktreeInfo[]
+        {
+            new(proj, "head1", "main", false, false),
+            new(nested, "head2", "wt/nested", false, false),
+        };
+        var inv = MakeInventory(project, trees);
+
+        var snapshot = await inv.ScanAsync(Options(), "test", CancellationToken.None);
+        var entry = snapshot.Projects[0].Trees;
+        var main = entry.Single(t => t.IsPrimary);
+        var child = entry.Single(t => t.Nested);
+
+        main.SizeBytes.Should().Be(100, "основное дерево не включает вложенное");
+        child.SizeBytes.Should().Be(200);
+        main.SizeBytes.Should().BeLessThan(main.SizeBytes + child.SizeBytes);
+        main.SizeBytes.Should().NotBe(main.SizeBytes + child.SizeBytes);
+        // Категория 3 — отдельная строка снимка
+        Cat(snapshot, HygieneCategory.TreesInsideProject).Count.Should().Be(1);
+        Cat(snapshot, HygieneCategory.TreesInsideProject).Bytes.Should().Be(200);
+    }
+
+    // c5: ошибка проекта не роняет скан — проект уходит в снимок с текстом ошибки.
+    [Fact]
+    public async Task ОшибкаПроектаНеРоняетСкан()
+    {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection([new KeyValuePair<string, string?>("DataPath", Path.Combine(_dataDir, "projects.json"))])
+            .Build();
+        var inv = new HygieneInventory(null!, null!, null, null, null, new LocalOnlyFactory(), _sizes, config,
+            NullLogger<HygieneInventory>.Instance);
+        inv.ProjectsProvider = () => [new Project { Id = "p1", Name = "Тест", RootPath = _root }];
+        inv.TreesProvider = (_, _) => throw new InvalidOperationException("список не получен");
+        inv.ProcessProbeFactory = () => new FakeProc();
+        inv.DockerProbeFactory = () => new FakeDocker();
+        inv.TmpDirProvider = () => _tmpDir;
+        inv.MutationRootProvider = () => _mutRoot;
+        inv.WorktreesBaseProvider = _ => _wtBase;
+        inv.DataDirProvider = () => _dataDir;
+
+        var snapshot = await inv.ScanAsync(Options(), "test", CancellationToken.None);
+
+        snapshot.Projects.Should().HaveCount(1);
+        snapshot.Projects[0].Error.Should().Be("список не получен");
+        snapshot.Projects[0].Trees.Should().BeEmpty();
+        // Скан не упал: категории на месте
+        snapshot.Categories.Should().HaveCount(14);
+    }
+
+    // c5 (гонка): параллельные сканы не портят inventory.json — читатель во время записей
+    // ВСЕГДА видит целый JSON. Мутация «писать напрямую в inventory.json без temp+rename»
+    // краснит: параллельная запись напрямую рвёт файл на части, читатель ловит JsonException.
+    [Fact]
+    public async Task ДваПараллельныхСканаНеПортятСнимок()
+    {
+        var proj = Path.Combine(_root, "proj");
+        Directory.CreateDirectory(proj);
+        File.WriteAllText(Path.Combine(proj, "main.txt"), "x");
+        var project = new Project { Id = "p1", Name = "Тест", RootPath = proj };
+        // Много записей деревьев (один и тот же путь) — снимок достаточно крупный,
+        // чтобы окно «direct write» поймал читатель
+        var one = new GitWorktreeInfo(proj, "head1", "main", false, false);
+        var trees = Enumerable.Repeat(one, 100).ToList();
+        var inv = MakeInventory(project, trees);
+        var path = Path.Combine(_root, "inventory.json");
+
+        var stop = new CancellationTokenSource();
+        var readerErrors = 0;
+        var reader = Task.Run(() =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                try
+                {
+                    if (File.Exists(path))
+                        System.Text.Json.JsonSerializer.Deserialize<InventorySnapshot>(File.ReadAllText(path));
+                }
+                catch (System.Text.Json.JsonException) { Interlocked.Increment(ref readerErrors); }
+            }
+        });
+
+        var saves = Enumerable.Range(0, 8).Select(_ => Task.Run(async () =>
+        {
+            var snapshot = await inv.ScanAsync(Options(), "test", CancellationToken.None);
+            _store.Save(snapshot, path);
+        })).ToList();
+        await Task.WhenAll(saves);
+        stop.Cancel();
+        await reader;
+
+        // Читатель не видел ни одного полуписанного файла
+        readerErrors.Should().Be(0, "temp+rename: читатель всегда видит целый JSON");
+        // Итог — один целый снимок
+        var loaded = _store.Load(path);
+        loaded.Should().NotBeNull();
+        loaded!.Projects.Should().HaveCount(1);
+        loaded.Projects[0].Trees.Should().HaveCount(100);
+    }
+
+    // Устаревший снимок не затирает свежий (сравнение по scannedAt)
+    [Fact]
+    public void УстаревшийСнимокНеЗатираетСвежий()
+    {
+        var path = Path.Combine(_root, "inventory.json");
+        var fresh = new InventorySnapshot(DateTime.UtcNow, InventorySnapshot.StateDone, "test", [], []);
+        var stale = fresh with { ScannedAt = DateTime.UtcNow.AddHours(-1) };
+
+        _store.Save(fresh, path).Should().BeTrue();
+        _store.Save(stale, path).Should().BeFalse("снимок старше уже лежащего на диске");
+        _store.Load(path)!.ScannedAt.Should().Be(fresh.ScannedAt);
+    }
+}

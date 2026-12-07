@@ -241,7 +241,7 @@ public class HygieneExecutorTests : IAsyncLifetime
             .AddInMemoryCollection([new KeyValuePair<string, string?>("DataPath", Path.Combine(_root, "data", "projects.json"))])
             .Build();
         var svc = new HygieneService(config, null!, _git, null, null!, null!, null!, null!, null!,
-            MakeExecutor(), NullLogger<HygieneService>.Instance);
+            MakeExecutor(), null!, null!, null!, NullLogger<HygieneService>.Instance);
         var bad = new Project { Id = "bad", Name = "Битый", RootPath = Path.Combine(_root, "bad") };
         var good = new Project { Id = "good", Name = "Целый", RootPath = goodRepo };
         svc.ProjectsProvider = () => [bad, good];

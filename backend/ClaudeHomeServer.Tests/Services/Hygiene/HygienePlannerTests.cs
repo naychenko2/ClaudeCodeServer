@@ -218,8 +218,8 @@ public class HygienePlannerTests
     }
 
     private static HygieneService MakeService(GitService git) =>
-        new(new ConfigurationBuilder().Build(), null!, git, null, null!, null!, null!, null!, null!, null!,
-            NullLogger<HygieneService>.Instance);
+        new(new ConfigurationBuilder().Build(), null!, git, null, null!, null!, null!, null!, null!, null!, null!,
+            null!, null!, NullLogger<HygieneService>.Instance);
 
     [Fact]
     public async Task ВлитаВMain_НоHEADОсновногоДереваДругой_КандидатНаСнос()
@@ -239,7 +239,7 @@ public class HygienePlannerTests
         var project = new Project { Id = "p1", RootPath = repo.Path };
         var mainHead = await git.LocalTipAsync(null, repo.Path, "HEAD");
         // Кончик main — не то, что чекаут основного дерева
-        var tip = await svc.ResolveBranchTipAsync(project, mainHead, CancellationToken.None);
+        var tip = await svc.ResolveBranchTipAsync(project, CancellationToken.None);
         tip.Should().NotBe(mainHead);
         tip.Should().Be(await git.LocalTipAsync(null, repo.Path, "refs/heads/main"));
 
@@ -261,8 +261,7 @@ public class HygienePlannerTests
 
         var svc = MakeService(git);
         var project = new Project { Id = "p1", RootPath = repo.Path };
-        var tip = await svc.ResolveBranchTipAsync(project,
-            await git.LocalTipAsync(null, repo.Path, "HEAD"), CancellationToken.None);
+        var tip = await svc.ResolveBranchTipAsync(project, CancellationToken.None);
         var treeHead = await git.LocalTipAsync(null, wt, "HEAD");
         (await svc.IsMergedAsync(project, new GitWorktreeInfo(wt, treeHead, "feat/unmerged", false, false), tip,
             CancellationToken.None)).Should().BeFalse();
@@ -271,6 +270,34 @@ public class HygienePlannerTests
         var d = HygienePlanner.Decide(facts, Now, Idle, true);
         d.Action.Should().Be(HygieneAction.Skip);
         d.Reason.Should().Be("ветка не влита");
+    }
+
+    [Fact]
+    public async Task НетЛокальныхMainMaster_КончикВеткиНеизвестен_НеHeadОсновногоДерева()
+    {
+        using var repo = new TempRepo();
+        var git = new GitService(new LocalOnlyFactory());
+        await git.InitAsync(null, repo.Path);
+        Commit(repo.Path, "base.txt", "a");
+        // Ветка по умолчанию переименована: локальных main/master нет — кончик «не знаем».
+        // Фолбэк на HEAD основного дерева (старое поведение) здесь ровно та ловушка, ради
+        // которой шаг делался: в HEAD может быть чекаут фичи (ревью R-S1, major 2).
+        Git(repo.Path, "branch", "-M", "trunk");
+
+        var svc = MakeService(git);
+        var project = new Project { Id = "p1", RootPath = repo.Path };
+        var mainHead = await git.LocalTipAsync(null, repo.Path, "HEAD");
+        mainHead.Should().NotBeNull("основное дерево зачекаучено — старое сравнение дало бы именно его");
+
+        var tip = await svc.ResolveBranchTipAsync(project, CancellationToken.None);
+        tip.Should().BeNull("нет локальной main/master — «не знаем», а не HEAD основного дерева");
+
+        // «Не знаем» → IsMerged == null → Decide не даёт RemoveWorktree
+        var wt = Path.Combine(repo.Root, "wt-x");
+        await git.WorktreeAddAsync(null, repo.Path, wt, "feat/x");
+        var treeHead = await git.LocalTipAsync(null, wt, "HEAD");
+        (await svc.IsMergedAsync(project, new GitWorktreeInfo(wt, treeHead, "feat/x", false, false), tip,
+            CancellationToken.None)).Should().BeNull();
     }
 
     [Fact]

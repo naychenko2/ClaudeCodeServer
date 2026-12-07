@@ -557,6 +557,12 @@ builder.Services.AddGatedHostedFrom(builder.Configuration, sp =>
 // Удаление деревьев — только через HygieneExecutor (единственная точка сноса, force:false);
 // режим Off/DryRun/On и потолки — секция WorktreeCleanup, перечитывается каждый тик.
 builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneExecutor>();
+// Инвентарь хвостов и история проходов (S2): кэш размеров по пути+mtime, стор снимка,
+// журнал passes.jsonl. Все — singleton: кэш и история живут между проходами.
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneSizeCache>();
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneInventoryStore>();
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygienePassHistory>();
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneInventory>();
 builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneService>();
 builder.Services.AddGatedHostedFrom(builder.Configuration, sp =>
     sp.GetRequiredService<ClaudeHomeServer.Services.Hygiene.HygieneService>());

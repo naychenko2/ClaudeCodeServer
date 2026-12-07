@@ -26,8 +26,8 @@ public class HygieneAlertTests : IDisposable
         var config = new ConfigurationBuilder()
             .AddInMemoryCollection([new KeyValuePair<string, string?>("DataPath", Path.Combine(_data, "projects.json"))])
             .Build();
-        var svc = new HygieneService(config, null!, null!, null, null!, null!, null!, null!, null!, null!,
-            NullLogger<HygieneService>.Instance);
+        var svc = new HygieneService(config, null!, null!, null, null!, null!, null!, null!, null!, null!, null!,
+            null!, null!, NullLogger<HygieneService>.Instance);
         svc.FreeBytesProvider = () => freeBytes;
         svc.AdminsProvider = () => Enumerable.Range(0, admins)
             .Select(i => new User { Id = $"admin-{i}", Role = "admin" });

@@ -23,8 +23,15 @@ public enum HygieneMode { Off, DryRun, On }
 //   "MaxRemovalsPerPass": 50,      // потолок сносов за проход (курсор продолжает следующей ночью)
 //   "PassBudgetMinutes": 45,       // бюджет времени прохода
 //   "PauseUntil": null,            // «не удалять до …» (после миграции/восстановления)
-//   "OnlyProjects": null           // белый список Id проектов; null/пусто — все серверные
+//   "OnlyProjects": null,          // белый список Id проектов; null/пусто — все серверные
+//   "ObservePaths": null           // пути наблюдения (категории 12–13 инвентаря):
+//                                  // [{"Path": "...", "Category": 12}] — только объём, без действий
 // }
+
+// Путь наблюдения для инвентаря: Category — номер категории (12 — кэши инструментов,
+// 13 — чужие каталоги); прочие значения игнорируются.
+public sealed record HygieneObservePath(string Path, int Category);
+
 public class HygieneOptions
 {
     public HygieneMode Mode { get; init; } = HygieneMode.DryRun;
@@ -41,6 +48,7 @@ public class HygieneOptions
     public int PassBudgetMinutes { get; init; } = 45;
     public DateTime? PauseUntil { get; init; }
     public IReadOnlyList<string>? OnlyProjects { get; init; }
+    public IReadOnlyList<HygieneObservePath>? ObservePaths { get; init; }
 
     public static HygieneOptions From(IConfiguration config)
     {
@@ -51,6 +59,11 @@ public class HygieneOptions
         if (!string.IsNullOrWhiteSpace(pauseRaw) && DateTime.TryParse(pauseRaw, null, System.Globalization.DateTimeStyles.RoundtripKind, out var parsed))
             pause = parsed.ToUniversalTime();
         var only = config.GetSection(s + "OnlyProjects").Get<string[]>();
+        // Пути наблюдения: только категории 12–13 и непустые пути, остальное отбрасываем
+        var observe = config.GetSection(s + "ObservePaths").Get<HygieneObservePath[]>()
+            ?.Where(o => !string.IsNullOrWhiteSpace(o.Path)
+                         && o.Category is (int)HygieneCategory.ToolCaches or (int)HygieneCategory.ForeignCatalogs)
+            .ToList();
         return new HygieneOptions
         {
             Enabled = enabled,
@@ -67,6 +80,7 @@ public class HygieneOptions
             PassBudgetMinutes = Clamp(config.GetValue<int?>(s + "PassBudgetMinutes"), 1, 480, 45),
             PauseUntil = pause,
             OnlyProjects = only is { Length: > 0 } ? only : null,
+            ObservePaths = observe is { Count: > 0 } ? observe : null,
         };
     }
 

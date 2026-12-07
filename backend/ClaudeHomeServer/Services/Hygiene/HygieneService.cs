@@ -32,13 +32,19 @@ public class HygieneService(
     ReviewTreePool? pool,
     ILauncherFactory launchers,
     HygieneExecutor executor,
+    HygieneInventory inventory,
+    HygieneInventoryStore inventoryStore,
+    HygienePassHistory history,
     ILogger<HygieneService> log) : BackgroundService
 {
     private static readonly TimeSpan Tick = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan StartupDelay = TimeSpan.FromMinutes(5);
 
     private DateTime _lastPassLocalDate = DateTime.MinValue;
+    private DateTime _lastInventoryLocalDate = DateTime.MinValue;
     private DateTime _lastAlertUtc = DateTime.MinValue;
+    // Последний снимок инвентаря: категории для записи прохода берутся из него
+    private InventorySnapshot? _lastSnapshot;
 
     public record ProjectError(string ProjectId, string ProjectName, string Message);
 
@@ -60,6 +66,10 @@ public class HygieneService(
         try { await Task.Delay(StartupDelay, stoppingToken); }
         catch (OperationCanceledException) { return; }
 
+        // Старт сервера — только инвентарь, без удалений (урок миграции 25.11: первый проход
+        // во время переноса данных снял 32 дерева). Инвентарь не удаляет ничего по построению.
+        await RunInventorySafeAsync(HygieneOptions.From(config), "startup", stoppingToken);
+
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -79,12 +89,20 @@ public class HygieneService(
         }
     }
 
-    // Тик: тревога о диске — всегда, независимо от Mode; проход — только при Mode != Off,
-    // без паузы, в ночное окно, раз в сутки.
+    // Тик: тревога о диске — всегда, независимо от Mode; инвентарь — раз в сутки в ночном
+    // окне при любом Mode (он ничего не удаляет, а панели данные нужны и при выключенной
+    // уборке); проход — только при Mode != Off, без паузы, раз в сутки. Воскресная ночь —
+    // недельная ревизия (тот же инвентарь, триггер "week"; сводка админу — S3/S5).
     internal async Task TickAsync(HygieneOptions options, CancellationToken ct)
     {
         await CheckFreeSpaceAsync(options);
         var now = DateTime.Now;
+        if (options.IsNight(now) && _lastInventoryLocalDate != now.Date)
+        {
+            _lastInventoryLocalDate = now.Date;
+            await RunInventorySafeAsync(options,
+                now.DayOfWeek == DayOfWeek.Sunday ? "week" : "night", ct);
+        }
         if (options.Mode != HygieneMode.Off && !options.IsPaused(DateTime.UtcNow)
             && options.IsNight(now) && _lastPassLocalDate != now.Date)
         {
@@ -93,7 +111,29 @@ public class HygieneService(
         }
     }
 
-    public async Task<PassReport> RunPassAsync(HygieneOptions options, CancellationToken ct)
+    // Инвентарь с защитой от сбоя: ошибка скана не роняет тик, снимок не затирает свежий.
+    // internal — шов тестов записей прохода (снимок → категории в passes.jsonl).
+    internal async Task<InventorySnapshot?> RunInventorySafeAsync(
+        HygieneOptions options, string trigger, CancellationToken ct)
+    {
+        try
+        {
+            var snapshot = await inventory.ScanAsync(options, trigger, ct);
+            _lastSnapshot = snapshot;
+            if (!inventoryStore.Save(snapshot, InventoryPath()))
+                log.LogInformation("Гигиена: снимок инвентаря не перезаписан — на диске свежее");
+            return snapshot;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return null; }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "Гигиена: инвентарь не собран");
+            return null;
+        }
+    }
+
+    public async Task<PassReport> RunPassAsync(HygieneOptions options, CancellationToken ct,
+        string trigger = "night")
     {
         var nowUtc = DateTime.UtcNow;
         var idle = TimeSpan.FromHours(options.IdleHours);
@@ -103,6 +143,7 @@ public class HygieneService(
             // Не знаем, кто что держит, — ничего не удаляем
             var abortedReport = new PassReport(0, 0, 0, 0, 0, new TmpDirCleaner.Result(0, 0, 0), "нет /proc", null, options.Mode);
             WriteJournal(abortedReport);
+            WritePassRecord(abortedReport, trigger, []);
             return abortedReport;
         }
         var docker = (DockerProbeFactory ?? DefaultDockerProbe)();
@@ -114,6 +155,8 @@ public class HygieneService(
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var candidates = new List<HygieneCandidate>();
         var branchTips = new Dictionary<string, string?>(StringComparer.Ordinal);
+        // Разбивка по проектам для структурной записи прохода (passes.jsonl)
+        var perProject = new List<HygienePassProjectCount>();
 
         foreach (var project in ProjectsProvider?.Invoke() ?? projects.GetAll())
         {
@@ -133,24 +176,32 @@ public class HygieneService(
                 // а запись в отчёте прохода: панель покажет проект как ошибку.
                 log.LogWarning(ex, "Гигиена: список для {Root} не получен", project.RootPath);
                 errors.Add(new ProjectError(project.Id, project.Name, ex.Message));
+                perProject.Add(new HygienePassProjectCount(project.Id, project.Name, 0, ex.Message));
                 continue;
             }
-            if (trees.Count == 0) continue;
+            if (trees.Count == 0)
+            {
+                perProject.Add(new HygienePassProjectCount(project.Id, project.Name, 0, null));
+                continue;
+            }
 
             var mainPath = PathNormalizer.NormalizePath(trees[0].Path);
             // Один репозиторий может быть проектом у нескольких владельцев — второй раз не идём
             if (!seen.Add(mainPath)) continue;
 
             // «Влита» — влита в ветку, на которой проект реально развивается (кончик main/master),
-            // а не в HEAD основного дерева: там может быть чекаут фичи.
-            var branchTip = await ResolveBranchTipAsync(project, trees[0].Head, ct);
+            // а не в HEAD основного дерева: там может быть чекаут фичи. Локальной main/master
+            // нет — null («не знаем»), и такое дерево не сносится.
+            var branchTip = await ResolveBranchTipAsync(project, ct);
             branchTips[project.Id] = branchTip;
             var lastCommitUtc = await git.LastCommitTimeAsync(project.OwnerId, project.RootPath, ct)
                                   ?? DateTime.MinValue;
 
+            int projectScanned = 0;
             foreach (var tree in trees)
             {
                 scanned++;
+                projectScanned++;
                 var isPrimary = PathNormalizer.NormalizePath(tree.Path) == mainPath;
                 var exists = Directory.Exists(tree.Path);
                 var facts = new HygieneFacts(
@@ -191,6 +242,7 @@ public class HygieneService(
                 }
             }
 
+            perProject.Add(new HygienePassProjectCount(project.Id, project.Name, projectScanned, null));
             try { await git.WorktreePruneAsync(project.OwnerId, project.RootPath, ct); }
             catch (Exception ex) { log.LogDebug(ex, "Гигиена: prune не удался"); }
         }
@@ -221,7 +273,28 @@ public class HygieneService(
         var report = new PassReport(scanned, cleaned, removed, skipped, freed + tmp.Bytes, tmp, aborted,
             errors.Count > 0 ? errors : null, options.Mode);
         WriteJournal(report, probe is ProcWorktreeProcessProbe p ? p.Unreadable : 0);
+        WritePassRecord(report, trigger, perProject);
         return report;
+    }
+
+    // Структурная запись прохода в data/hygiene/passes.jsonl: счётчики — из PassReport,
+    // разбивка по категориям — из последнего снимка инвентаря (если он был собран).
+    // Сбой записи не роняет проход: журнал и отчёт уже готовы.
+    private void WritePassRecord(PassReport r, string trigger, List<HygienePassProjectCount> perProject)
+    {
+        try
+        {
+            var record = new HygienePassRecord(
+                DateTime.UtcNow, trigger, r.Mode.ToString(),
+                r.Scanned, r.Cleaned, r.Removed, r.Skipped, r.FreedBytes,
+                r.Tmp.Removed, r.Tmp.Failed, r.Aborted,
+                r.Errors?.Select(e => new HygienePassError(e.ProjectId, e.ProjectName, e.Message)).ToList(),
+                _lastSnapshot?.Categories
+                    .Select(c => new HygienePassCategoryCount(c.Id, c.Name, c.Count, c.Bytes)).ToList(),
+                perProject.Count > 0 ? perProject : null);
+            history.Append(record, PassesPath());
+        }
+        catch (Exception ex) { log.LogDebug(ex, "История проходов гигиены не записана"); }
     }
 
     // Перепроверка гейтов перед удалением: с момента планирования дерево могло занять,
@@ -244,17 +317,20 @@ public class HygieneService(
         return null;
     }
 
-    // Кончик ветки, на которой проект развивается: main, затем master; ни одной — HEAD основного
-    // дерева (старое поведение). Сравнение «влито» ведётся строгим IsAncestorStrictAsync:
+    // Кончик ветки, на которой проект развивается: main, затем master. Ни одной локальной —
+    // null («не знаем»): сравнение с HEAD основного дерева ровно то, что шаг устраняет — там
+    // может быть чекаут фичи, и «влито» в него ни о чём не говорит. IsMerged == null →
+    // Decide не даёт RemoveWorktree; ls-remote/fetch не нужен: отсутствие локальной ветки —
+    // само по себе повод не сносить. Сравнение «влито» ведётся строгим IsAncestorStrictAsync:
     // любой сбой git — «не влита», то есть не удалять.
-    internal async Task<string?> ResolveBranchTipAsync(Project project, string? mainHead, CancellationToken ct)
+    internal async Task<string?> ResolveBranchTipAsync(Project project, CancellationToken ct)
     {
         foreach (var branch in new[] { "refs/heads/main", "refs/heads/master" })
         {
             var tip = await git.LocalTipAsync(project.OwnerId, project.RootPath, branch, ct);
             if (tip is not null) return tip;
         }
-        return mainHead;
+        return null;
     }
 
     internal async Task<bool?> IsMergedAsync(Project project, GitWorktreeInfo tree, string? branchTip, CancellationToken ct)
@@ -372,9 +448,14 @@ public class HygieneService(
         }
     }
 
-    private string CursorPath() =>
-        Path.Combine(ClaudeHomeServer.Services.Composition.SubsystemHostingExtensions.ResolveDataDir(config),
-            "hygiene", "cursor.json");
+    private string HygieneDir() =>
+        ClaudeHomeServer.Services.Composition.SubsystemHostingExtensions.ResolveDataDir(config, "hygiene");
+
+    private string CursorPath() => Path.Combine(HygieneDir(), "cursor.json");
+
+    private string InventoryPath() => Path.Combine(HygieneDir(), "inventory.json");
+
+    private string PassesPath() => Path.Combine(HygieneDir(), "passes.jsonl");
 
     private void SaveCursor(string path, HygieneCursor? cursor)
     {

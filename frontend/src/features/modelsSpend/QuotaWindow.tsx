@@ -218,6 +218,15 @@ export function windowValueTone(used: number, level?: string | null): string {
   return lvl && textRank(lvl) > textRank(spend) ? lvl : spend;
 }
 
+// Текст строки «прогноза нет» (макет, состояние none). Хвост «— окно только
+// началось» — только у окна со временем сброса: у окна без сброса (сервер не
+// считает прогноз без resetsAt) хвост вводил бы в заблуждение — окно не «только
+// началось», у него просто нет времени сброса (дефект c0b257bd). Арифметики нет:
+// решение принимается по наличию resetsAt
+export function noForecastText(resetsAt: string | null): string {
+  return resetsAt ? 'Прогноза пока нет — окно только началось' : 'Прогноза пока нет';
+}
+
 // Строка прогноза с иконкой и жирной головой (макет §«Правила»: жирным — только
 // голова тревожной строки, всё до первого тире: «Кончится ≈ 13 дек.», «Окно исчерпано»).
 // ЕДИННАЯ разметка строки на оба места: компактная полоска и развёрнутое окно.
@@ -343,7 +352,7 @@ export function QuotaWindow({ w, dim, labelWidth = 64 }: { w: QuotaWindowView; d
   const forecastText = !isSpendWindow ? null
     : w.forecast
       ? paceForecastText(w.forecast, w.resetsAt)
-      : 'Прогноза пока нет — окно только началось';
+      : noForecastText(w.resetsAt);
   // Черта «сейчас» — доля прошедшего окна; без прогноза черты нет (макет §«Черта»)
   const elapsed = w.forecast?.elapsedPct ?? null;
   return (

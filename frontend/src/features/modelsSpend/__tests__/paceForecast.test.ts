@@ -3,7 +3,7 @@
 // projectedPct на фронте нет. Даты строятся из ЛОКАЛЬНЫХ компонент (new Date(г, м, д, …)),
 // чтобы проверка не плавала от таймзоны машины (CI — Linux, разработка — Windows).
 import { describe, expect, it } from 'vitest';
-import { paceForecastText, paceTone } from '../QuotaWindow';
+import { noForecastText, paceForecastText, paceTone } from '../QuotaWindow';
 import { C } from '../../../lib/design';
 import type { WindowPaceInfo } from '../../spend/types';
 
@@ -82,6 +82,19 @@ describe('paceForecastText — тон и вердикт из level сервер�
       .toBe(`Кончится ≈ 13 дек. — на 13${NBSP}д раньше сброса`);
     const calm = { ...pace({ crossingAt: null, projectedPct: 64 }), level: undefined };
     expect(paceForecastText(calm, null, true)).toBe(`≈ 64${NBSP}% к сбросу — в пределах окна`);
+  });
+});
+
+describe('noForecastText — строка «прогноза нет» без ложной причины', () => {
+  it('окно со сбросом — «Прогноза пока нет — окно только началось»', () => {
+    expect(noForecastText(new Date(2026, 11, 26, 14, 0, 0).toISOString()))
+      .toBe('Прогноза пока нет — окно только началось');
+  });
+
+  it('окно без сброса — нейтральное «Прогноза пока нет», хвост не печатается', () => {
+    // Дефект c0b257bd: хвост «— окно только началось» у окна без resetsAt вводил
+    // бы в заблуждение — у окна просто нет времени сброса
+    expect(noForecastText(null)).toBe('Прогноза пока нет');
   });
 });
 

@@ -391,6 +391,38 @@ public class TaskExecutionServiceDelegationReportTests : IDisposable
             .Should().Be(1, "реакция ушла ровно один раз — прямым ходом");
     }
 
+    // (c5) Окно гонки R-Ф2 «Take между записью пометки и перепроверкой»: поток снятия
+    // паузы забирает пометку Take-ом и называет доклад в карточке снятия; перепроверка
+    // докладного потока видит паузу снятой, Clear возвращает false — прямая реакция не
+    // отправляется. Инвариант: доклад упомянут ровно один раз (назван в карточке +
+    // реакция == 1). Мутация «игнорировать результат Clear» — красное.
+    [Fact]
+    public async Task Доклад_ТейкМеждуПометкойИПерепроверкой_РеакцияРовноОдинРаз()
+    {
+        var (task, parent, epic) = await ArrangePausedFeatureAsync();
+
+        _sut.ReportPausePostMarkHook = async () =>
+        {
+            // Поток снятия паузы целиком внутри окна: Take забирает пометку, карточка называет доклад.
+            _tasks.ClearHold(epic.Id);
+            await _sut.ResumeFeatureTurnsAfterHold(epic.Id, task.OwnerId!, FeatureHoldReasons.Manual);
+        };
+
+        await _sut.TryDeliverCompletionAsync(task);
+        _sut.ReportPausePostMarkHook = null;
+
+        var history = await _sessions.GetHistoryAsync(parent.Id);
+        var staffNote = TaskExecutionService.DelegatorReactionStaffNote;
+        // «Назван в карточке снятия»: строка «Доклады за паузу…» с id задачи
+        var named = history.OfType<StoredUserMessage>().Count(m =>
+            m.Text.Contains("Доклады за паузу без реакции") && m.Text.Contains(task.Id));
+        // «Реакция» — ход с плашкой: доставленный (история) либо в очереди сессии
+        var reaction = history.OfType<StoredUserMessage>().Count(m => m.StaffNote == staffNote)
+            + _sessions.GetPending(parent.Id).Count(q => q.StaffNote == staffNote);
+        (named + reaction).Should().Be(1, "доклад упомянут ровно один раз — карточкой снятия, без прямой реакции");
+        _tasks.GetById(task.Id)!.ReportReactionPendingAt.Should().BeNull("пометка снята Take-ом карточки снятия");
+    }
+
     // (c4) Ключевого чата нет: карточка не ушла — пометка возвращена, исключение не выходит.
     [Fact]
     public async Task Снятие_НетКлючевогоЧата_ПометкаВозвращена()

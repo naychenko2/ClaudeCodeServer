@@ -131,6 +131,10 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
     // снятия паузы» — между проверкой паузы и записью пометки отложенной реакции в
     // ReportToDelegatorAsync. В проде null.
     internal Func<Task>? ReportPauseInterleaveHook { get; set; }
+    // Тестовый шов: окно гонки R-Ф2 «Take между записью пометки и перепроверкой» — после
+    // MarkReportReactionPending и перед перепроверкой паузы в ReportToDelegatorAsync.
+    // В проде null.
+    internal Func<Task>? ReportPausePostMarkHook { get; set; }
 
     public TaskExecutionService(
         TaskManager tasks, SessionManager sessions, PersonaManager personas,
@@ -2696,17 +2700,30 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             // записью пометки — окно гонки «доклад во время снятия паузы». В проде null.
             if (ReportPauseInterleaveHook is { } hook) await hook();
             _tasks.MarkReportReactionPending(task.Id, DelegatorReportSuppressReasons.FeaturePaused);
+            // Тестовый шов: окно гонки R-Ф2 «Take между записью пометки и перепроверкой». В проде null.
+            if (ReportPausePostMarkHook is { } postMark) await postMark();
             // Окно гонки: пауза могла сняться между проверкой и записью пометки — тогда снятие
             // уже прошло с пустым Take и пометка осталась бы навсегда. Перепроверка: пауза
-            // снята — забираем свою пометку (Clear) и идём штатным ШАГОМ 2.
+            // снята — забираем свою пометку (Clear): true — пометка была наша и живая, реакция
+            // уходит штатным ШАГОМ 2; false — пометку забрал Take карточки снятия паузы, она
+            // назовёт доклад, и прямая реакция продублировала бы его. Инвариант R-Ф2: реакция
+            // на доклад уходит РОВНО ОДИН раз — либо прямым ходом, либо названием в карточке
+            // снятия паузы, не оба.
             if (_tasks.FeatureIsPaused(task))
             {
                 _tasks.AppendDelegatorReportJournal(task, DelegatorReportSuppressReasons.JournalKind, DelegatorReportSuppressReasons.FeaturePaused);
                 _log.LogInformation("Доклад Z задачи {TaskId}: фича на паузе — карточка положена, реакция отложена до снятия паузы", task.Id);
                 return;
             }
-            // Пауза снялась в окне — пометка не нужна: реакция уходит штатным ШАГОМ 2 ниже.
-            _tasks.ClearReportReactionPending(task.Id);
+            // Пауза снялась в окне Mark→перепроверка. Clear возвращает false, если пометку
+            // успел забрать Take карточки снятия — прямая реакция дублировала бы доклад,
+            // поэтому ШАГ 2 выполняется только по true.
+            if (!_tasks.ClearReportReactionPending(task.Id))
+            {
+                _tasks.AppendDelegatorReportJournal(task, DelegatorReportSuppressReasons.JournalKind, DelegatorReportSuppressReasons.FeaturePaused);
+                _log.LogInformation("Доклад Z задачи {TaskId}: пометку забрало снятие паузы — реакция уйдёт карточкой снятия, прямая не отправляется", task.Id);
+                return;
+            }
         }
 
         // ШАГ 2 (платный авто-ход постановщика) — только при живом постановщике-персоне.

@@ -331,6 +331,22 @@ public class TaskPregateServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ВыполненнаяПроверка_ВКарточкеДлительность_ПропущеннаяБезНеё()
+    {
+        _pregate.Checks =
+        [
+            new PregateCheckResult("tsc", PregateStatus.Skipped, "изменения не касаются проверки"),
+            new PregateCheckResult("build", PregateStatus.Green, ElapsedSeconds: 41.2),
+            new PregateCheckResult("быстрые тесты", PregateStatus.Red, "код выхода 1", ElapsedSeconds: 0.3),
+        ];
+
+        var text = (await Run()).Text;
+
+        text.Should().Contain("✓ build — 42 с").And.Contain("✗ быстрые тесты — 1 с: код выхода 1");
+        text.Should().Contain("– tsc: изменения").And.NotContain("tsc —");
+    }
+
+    [Fact]
     public async Task ПустойНаборПроверок_NothingApplicableБезGreen()
     {
         _pregate.Checks = [];

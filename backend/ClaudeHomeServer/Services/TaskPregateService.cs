@@ -107,6 +107,8 @@ public sealed class TaskPregateService(TaskManager tasks, ProjectManager project
                 _ => "–",
             };
             text.Append(mark).Append(' ').Append(c.Name);
+            // Длительность выполненной проверки — вверх до целой секунды, чтобы короткая не читалась «0 с»
+            if (c.ElapsedSeconds is { } sec) text.Append(" — ").Append((long)Math.Ceiling(sec)).Append(" с");
             if (c.Detail.Length > 0) text.Append(": ").Append(c.Detail);
             text.Append('\n');
         }

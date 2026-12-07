@@ -203,6 +203,8 @@ public sealed class PregateService : ITaskPregate
             }
 
             PregateCheckResult? result;
+            // Одно число «от входа в проверку до результата»: очередь сборок входит в него
+            var watch = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 result = check.Kind == PregateCheckOptions.KindUiProbe
@@ -218,6 +220,9 @@ public sealed class PregateService : ITaskPregate
                     ? StoppedRefusal()
                     : CeilingRefusal(check.Name) + Progress(results),
                     results);
+            // Длительность — только у выполненной проверки: NotRun процесса не запускал
+            if (result.Status is PregateStatus.Green or PregateStatus.Red)
+                result = result with { ElapsedSeconds = watch.Elapsed.TotalSeconds };
             results.Add(result);
         }
         return new PregateVerdict(results);

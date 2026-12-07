@@ -167,6 +167,22 @@ public class PregateServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ВыполненнаяПроверка_СДлительностью_ПропущеннаяБезНеё()
+    {
+        // Базовая линия скорости гейта меряется по ElapsedSeconds: у зелёной и красной — число, у пропущенной — null
+        var launcher = Launcher(spec => spec.FileName == "npx" ? ("ok", 0) : ("error CS1002", 1));
+        var service = Service(launcher, Check("tsc", "npx", ["tsc", "-b"]), Check("build"),
+            Check("lint", whenChanged: ["frontend/"]));
+
+        var verdict = await service.RunAsync(Request(["backend/X.cs"]), CancellationToken.None);
+
+        verdict.Checks.Select(c => c.Status).Should().Equal(PregateStatus.Green, PregateStatus.Red, PregateStatus.Skipped);
+        verdict.Checks[0].ElapsedSeconds.Should().BeGreaterThan(0);
+        verdict.Checks[1].ElapsedSeconds.Should().BeGreaterThan(0);
+        verdict.Checks[2].ElapsedSeconds.Should().BeNull();
+    }
+
+    [Fact]
     public async Task WhenChangedMatches_CheckRuns()
     {
         var launcher = Launcher(_ => ("", 0));
@@ -529,7 +545,8 @@ public class PregateServiceTests : IDisposable
 
         var verdict = await Service(launcher, Check("быстрые тесты")).RunAsync(Request(), CancellationToken.None);
 
-        verdict.Checks.Single().Should().Be(new PregateCheckResult("быстрые тесты", PregateStatus.Green));
+        verdict.Checks.Single().Should().BeEquivalentTo(new PregateCheckResult("быстрые тесты", PregateStatus.Green),
+            o => o.Excluding(c => c.ElapsedSeconds));
         PregateRules.Summary(verdict).Should().BeEmpty();
     }
 }

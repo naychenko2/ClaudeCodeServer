@@ -1,0 +1,630 @@
+{
+ "_source": "GitHub Actions run 46288385650, attempt 1 (обрезано: 7 job из 16, поля шагов — имя/номер/итог/время)",
+ "run": {
+  "id": 46288385650,
+  "head_branch": "master",
+  "head_sha": "d2f8e87283106875bc5861bd544bae5b23199685",
+  "event": "push",
+  "conclusion": "failure",
+  "created_at": "2026-11-29T17:13:21Z",
+  "run_attempt": 1
+ },
+ "jobs": [
+  {
+   "name": "Frontend (lint + typecheck + build)",
+   "run_attempt": 1,
+   "conclusion": "success",
+   "started_at": "2026-11-29T17:13:23Z",
+   "completed_at": "2026-11-29T17:27:13Z",
+   "steps": [
+    {
+     "name": "Set up job",
+     "number": 1,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:13:24Z",
+     "completed_at": "2026-11-29T17:13:24Z"
+    },
+    {
+     "name": "Run actions/checkout@v4",
+     "number": 2,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:13:24Z",
+     "completed_at": "2026-11-29T17:13:31Z"
+    },
+    {
+     "name": "Run actions/setup-node@v4",
+     "number": 3,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:13:31Z",
+     "completed_at": "2026-11-29T17:13:35Z"
+    },
+    {
+     "name": "Install",
+     "number": 4,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:13:35Z",
+     "completed_at": "2026-11-29T17:14:36Z"
+    },
+    {
+     "name": "Lint (non-blocking)",
+     "number": 5,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:14:36Z",
+     "completed_at": "2026-11-29T17:17:36Z"
+    },
+    {
+     "name": "Lint remote guard (image-editor, audio-editor, video-editor, хосты контекста)",
+     "number": 6,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:17:37Z",
+     "completed_at": "2026-11-29T17:17:45Z"
+    },
+    {
+     "name": "Build (tsc -b + vite)",
+     "number": 7,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:17:45Z",
+     "completed_at": "2026-11-29T17:22:12Z"
+    },
+    {
+     "name": "Test",
+     "number": 8,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:22:12Z",
+     "completed_at": "2026-11-29T17:27:10Z"
+    },
+    {
+     "name": "Post Run actions/setup-node@v4",
+     "number": 15,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:27:10Z",
+     "completed_at": "2026-11-29T17:27:10Z"
+    },
+    {
+     "name": "Post Run actions/checkout@v4",
+     "number": 16,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:27:10Z",
+     "completed_at": "2026-11-29T17:27:11Z"
+    },
+    {
+     "name": "Complete job",
+     "number": 17,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:27:11Z",
+     "completed_at": "2026-11-29T17:27:11Z"
+    }
+   ]
+  },
+  {
+   "name": "Backend (checks)",
+   "run_attempt": 1,
+   "conclusion": "success",
+   "started_at": "2026-11-29T17:13:23Z",
+   "completed_at": "2026-11-29T17:14:26Z",
+   "steps": [
+    {
+     "name": "Set up job",
+     "number": 1,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:13:24Z",
+     "completed_at": "2026-11-29T17:13:24Z"
+    },
+    {
+     "name": "Run actions/checkout@v4",
+     "number": 2,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:13:24Z",
+     "completed_at": "2026-11-29T17:13:31Z"
+    },
+    {
+     "name": "Run actions/setup-dotnet@v4",
+     "number": 3,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:13:31Z",
+     "completed_at": "2026-11-29T17:13:37Z"
+    },
+    {
+     "name": "Test scripts (profile, shards)",
+     "number": 4,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:13:37Z",
+     "completed_at": "2026-11-29T17:13:40Z"
+    },
+    {
+     "name": "Publish DeviceAgent (win-x64)",
+     "number": 5,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:13:40Z",
+     "completed_at": "2026-11-29T17:14:24Z"
+    },
+    {
+     "name": "Check UTF-8 (no CP1251)",
+     "number": 6,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:14:24Z",
+     "completed_at": "2026-11-29T17:14:24Z"
+    },
+    {
+     "name": "Post Run actions/setup-dotnet@v4",
+     "number": 11,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:14:24Z",
+     "completed_at": "2026-11-29T17:14:24Z"
+    },
+    {
+     "name": "Post Run actions/checkout@v4",
+     "number": 12,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:14:24Z",
+     "completed_at": "2026-11-29T17:14:25Z"
+    },
+    {
+     "name": "Complete job",
+     "number": 13,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:14:25Z",
+     "completed_at": "2026-11-29T17:14:25Z"
+    }
+   ]
+  },
+  {
+   "name": "Backend (build)",
+   "run_attempt": 1,
+   "conclusion": "success",
+   "started_at": "2026-11-29T17:13:23Z",
+   "completed_at": "2026-11-29T17:17:56Z",
+   "steps": [
+    {
+     "name": "Set up job",
+     "number": 1,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:13:23Z",
+     "completed_at": "2026-11-29T17:13:24Z"
+    },
+    {
+     "name": "Run actions/checkout@v4",
+     "number": 2,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:13:24Z",
+     "completed_at": "2026-11-29T17:13:31Z"
+    },
+    {
+     "name": "Run actions/setup-dotnet@v4",
+     "number": 3,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:13:31Z",
+     "completed_at": "2026-11-29T17:13:36Z"
+    },
+    {
+     "name": "Fetch ffmpeg .deb (background)",
+     "number": 4,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:13:36Z",
+     "completed_at": "2026-11-29T17:13:36Z"
+    },
+    {
+     "name": "Build",
+     "number": 5,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:13:36Z",
+     "completed_at": "2026-11-29T17:17:30Z"
+    },
+    {
+     "name": "List tests",
+     "number": 6,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:17:30Z",
+     "completed_at": "2026-11-29T17:17:35Z"
+    },
+    {
+     "name": "Pack build output",
+     "number": 7,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:17:35Z",
+     "completed_at": "2026-11-29T17:17:44Z"
+    },
+    {
+     "name": "Run actions/upload-artifact@v4",
+     "number": 8,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:17:44Z",
+     "completed_at": "2026-11-29T17:17:47Z"
+    },
+    {
+     "name": "Wait ffmpeg .deb",
+     "number": 9,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:17:47Z",
+     "completed_at": "2026-11-29T17:17:47Z"
+    },
+    {
+     "name": "Run actions/upload-artifact@v4",
+     "number": 10,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:17:47Z",
+     "completed_at": "2026-11-29T17:17:48Z"
+    },
+    {
+     "name": "Post Run actions/setup-dotnet@v4",
+     "number": 19,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:17:48Z",
+     "completed_at": "2026-11-29T17:17:54Z"
+    },
+    {
+     "name": "Post Run actions/checkout@v4",
+     "number": 20,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:17:54Z",
+     "completed_at": "2026-11-29T17:17:55Z"
+    },
+    {
+     "name": "Complete job",
+     "number": 21,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:17:55Z",
+     "completed_at": "2026-11-29T17:17:55Z"
+    }
+   ]
+  },
+  {
+   "name": "DeviceAgent (windows)",
+   "run_attempt": 1,
+   "conclusion": "success",
+   "started_at": "2026-11-29T17:13:23Z",
+   "completed_at": "2026-11-29T17:14:53Z",
+   "steps": [
+    {
+     "name": "Set up job",
+     "number": 1,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:13:24Z",
+     "completed_at": "2026-11-29T17:13:25Z"
+    },
+    {
+     "name": "Run actions/checkout@v4",
+     "number": 2,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:13:25Z",
+     "completed_at": "2026-11-29T17:13:39Z"
+    },
+    {
+     "name": "Run actions/setup-dotnet@v4",
+     "number": 3,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:13:39Z",
+     "completed_at": "2026-11-29T17:14:00Z"
+    },
+    {
+     "name": "Restore",
+     "number": 4,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:14:00Z",
+     "completed_at": "2026-11-29T17:14:08Z"
+    },
+    {
+     "name": "Build",
+     "number": 5,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:14:08Z",
+     "completed_at": "2026-11-29T17:14:35Z"
+    },
+    {
+     "name": "Test",
+     "number": 6,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:14:35Z",
+     "completed_at": "2026-11-29T17:14:49Z"
+    },
+    {
+     "name": "Post Run actions/setup-dotnet@v4",
+     "number": 11,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:14:49Z",
+     "completed_at": "2026-11-29T17:14:49Z"
+    },
+    {
+     "name": "Post Run actions/checkout@v4",
+     "number": 12,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:14:49Z",
+     "completed_at": "2026-11-29T17:14:51Z"
+    },
+    {
+     "name": "Complete job",
+     "number": 13,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:14:51Z",
+     "completed_at": "2026-11-29T17:14:51Z"
+    }
+   ]
+  },
+  {
+   "name": "Backend (test rest 1/3)",
+   "run_attempt": 1,
+   "conclusion": "failure",
+   "started_at": "2026-11-29T17:17:58Z",
+   "completed_at": "2026-11-29T17:20:24Z",
+   "steps": [
+    {
+     "name": "Set up job",
+     "number": 1,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:17:58Z",
+     "completed_at": "2026-11-29T17:17:59Z"
+    },
+    {
+     "name": "Start background prep (artifacts, unpack, ffmpeg)",
+     "number": 2,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:17:59Z",
+     "completed_at": "2026-11-29T17:17:59Z"
+    },
+    {
+     "name": "Run actions/checkout@v4",
+     "number": 3,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:17:59Z",
+     "completed_at": "2026-11-29T17:18:03Z"
+    },
+    {
+     "name": "Run actions/setup-dotnet@v4",
+     "number": 4,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:18:03Z",
+     "completed_at": "2026-11-29T17:18:25Z"
+    },
+    {
+     "name": "Run actions/cache/restore@v4",
+     "number": 5,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:18:25Z",
+     "completed_at": "2026-11-29T17:18:25Z"
+    },
+    {
+     "name": "Дождаться фона (распаковка, ffmpeg) и выложить сборку",
+     "number": 6,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:18:25Z",
+     "completed_at": "2026-11-29T17:18:34Z"
+    },
+    {
+     "name": "Shard filter",
+     "number": 7,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:18:34Z",
+     "completed_at": "2026-11-29T17:18:34Z"
+    },
+    {
+     "name": "Test (Fast)",
+     "number": 8,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:18:34Z",
+     "completed_at": "2026-11-29T17:19:59Z"
+    },
+    {
+     "name": "Test (Host, Slow, Integration, Bench)",
+     "number": 9,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:19:59Z",
+     "completed_at": "2026-11-29T17:20:19Z"
+    },
+    {
+     "name": "Duration guard (Fast)",
+     "number": 10,
+     "conclusion": "failure",
+     "started_at": "2026-11-29T17:20:19Z",
+     "completed_at": "2026-11-29T17:20:20Z"
+    },
+    {
+     "name": "Run actions/upload-artifact@v4",
+     "number": 11,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:20:20Z",
+     "completed_at": "2026-11-29T17:20:20Z"
+    },
+    {
+     "name": "Upload hang dumps",
+     "number": 12,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:20:20Z",
+     "completed_at": "2026-11-29T17:20:22Z"
+    },
+    {
+     "name": "Post Run actions/setup-dotnet@v4",
+     "number": 23,
+     "conclusion": "skipped",
+     "started_at": "2026-11-29T17:20:22Z",
+     "completed_at": "2026-11-29T17:20:22Z"
+    },
+    {
+     "name": "Post Run actions/checkout@v4",
+     "number": 24,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:20:22Z",
+     "completed_at": "2026-11-29T17:20:23Z"
+    },
+    {
+     "name": "Complete job",
+     "number": 25,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:20:23Z",
+     "completed_at": "2026-11-29T17:20:23Z"
+    }
+   ]
+  },
+  {
+   "name": "Backend (test monolith 1/6)",
+   "run_attempt": 1,
+   "conclusion": "success",
+   "started_at": "2026-11-29T17:17:58Z",
+   "completed_at": "2026-11-29T17:21:00Z",
+   "steps": [
+    {
+     "name": "Set up job",
+     "number": 1,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:17:58Z",
+     "completed_at": "2026-11-29T17:17:59Z"
+    },
+    {
+     "name": "Start background prep (artifacts, unpack, ffmpeg)",
+     "number": 2,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:17:59Z",
+     "completed_at": "2026-11-29T17:17:59Z"
+    },
+    {
+     "name": "Run actions/checkout@v4",
+     "number": 3,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:17:59Z",
+     "completed_at": "2026-11-29T17:18:08Z"
+    },
+    {
+     "name": "Run actions/setup-dotnet@v4",
+     "number": 4,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:18:08Z",
+     "completed_at": "2026-11-29T17:18:25Z"
+    },
+    {
+     "name": "Run actions/cache/restore@v4",
+     "number": 5,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:18:25Z",
+     "completed_at": "2026-11-29T17:18:25Z"
+    },
+    {
+     "name": "Дождаться фона (распаковка, ffmpeg) и выложить сборку",
+     "number": 6,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:18:25Z",
+     "completed_at": "2026-11-29T17:18:36Z"
+    },
+    {
+     "name": "Shard filter",
+     "number": 7,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:18:36Z",
+     "completed_at": "2026-11-29T17:18:37Z"
+    },
+    {
+     "name": "Test (Fast)",
+     "number": 8,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:18:37Z",
+     "completed_at": "2026-11-29T17:19:18Z"
+    },
+    {
+     "name": "Test (Host, Slow, Integration, Bench)",
+     "number": 9,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:19:18Z",
+     "completed_at": "2026-11-29T17:20:57Z"
+    },
+    {
+     "name": "Duration guard (Fast)",
+     "number": 10,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:20:57Z",
+     "completed_at": "2026-11-29T17:20:57Z"
+    },
+    {
+     "name": "Run actions/upload-artifact@v4",
+     "number": 11,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:20:57Z",
+     "completed_at": "2026-11-29T17:20:58Z"
+    },
+    {
+     "name": "Upload hang dumps",
+     "number": 12,
+     "conclusion": "skipped",
+     "started_at": "2026-11-29T17:20:58Z",
+     "completed_at": "2026-11-29T17:20:58Z"
+    },
+    {
+     "name": "Post Run actions/setup-dotnet@v4",
+     "number": 23,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:20:58Z",
+     "completed_at": "2026-11-29T17:20:59Z"
+    },
+    {
+     "name": "Post Run actions/checkout@v4",
+     "number": 24,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:20:59Z",
+     "completed_at": "2026-11-29T17:20:59Z"
+    },
+    {
+     "name": "Complete job",
+     "number": 25,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:20:59Z",
+     "completed_at": "2026-11-29T17:20:59Z"
+    }
+   ]
+  },
+  {
+   "name": "Backend (profile)",
+   "run_attempt": 1,
+   "conclusion": "success",
+   "started_at": "2026-11-29T17:21:39Z",
+   "completed_at": "2026-11-29T17:21:57Z",
+   "steps": [
+    {
+     "name": "Set up job",
+     "number": 1,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:21:40Z",
+     "completed_at": "2026-11-29T17:21:41Z"
+    },
+    {
+     "name": "Run actions/checkout@v4",
+     "number": 2,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:21:41Z",
+     "completed_at": "2026-11-29T17:21:48Z"
+    },
+    {
+     "name": "Run actions/download-artifact@v4",
+     "number": 3,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:21:48Z",
+     "completed_at": "2026-11-29T17:21:50Z"
+    },
+    {
+     "name": "Profile",
+     "number": 4,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:21:50Z",
+     "completed_at": "2026-11-29T17:21:53Z"
+    },
+    {
+     "name": "Run actions/cache/save@v4",
+     "number": 5,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:21:53Z",
+     "completed_at": "2026-11-29T17:21:54Z"
+    },
+    {
+     "name": "Post Run actions/checkout@v4",
+     "number": 10,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:21:54Z",
+     "completed_at": "2026-11-29T17:21:54Z"
+    },
+    {
+     "name": "Complete job",
+     "number": 11,
+     "conclusion": "success",
+     "started_at": "2026-11-29T17:21:54Z",
+     "completed_at": "2026-11-29T17:21:54Z"
+    }
+   ]
+  }
+ ]
+}

@@ -708,13 +708,26 @@ public class PregateServiceTests : IDisposable
     {
         Source("backend/A/A.cs");
         var pipeline = new PhasePipeline(new BuildConcurrencyGate(2), TimeSpan.FromSeconds(5));
-        var launcher = Launcher(_ => ($"{PregateService.BuiltSlnxMarker}/etc/shadow", 0));
 
-        var verdict = await Service(launcher, pipeline, Check("build")).RunAsync(Request(), CancellationToken.None);
+        // rooted-маркер: регистрация отклоняется, проверка не падает
+        var rooted = await Service(Launcher(_ => ($"{PregateService.BuiltSlnxMarker}/etc/shadow", 0)),
+                pipeline, Check("build"))
+            .RunAsync(Request(), CancellationToken.None);
+        rooted.IsGreen.Should().BeTrue(" rooted-путь маркера — отказ регистрации, а не красная проверка");
 
-        verdict.IsGreen.Should().BeTrue(" rooted-путь маркера — отказ регистрации, а не красная проверка");
+        // маркер с уводом «..»: та же ветка IsTreeRelative, регистрация тоже отклоняется
+        var dotdot = await Service(Launcher(_ => ($"{PregateService.BuiltSlnxMarker}../x", 0)),
+                pipeline, Check("build"))
+            .RunAsync(Request(), CancellationToken.None);
+        dotdot.IsGreen.Should().BeTrue(" путь маркера с «..» — отказ регистрации, а не красная проверка");
+
         var tree = BuildFingerprintStore.TreeKey(_root);
-        pipeline.Fingerprints.Covers(tree, "backend/A", BuildFingerprint.Compute(tree)).Should().BeNull();
+        var fp = BuildFingerprint.Compute(tree);
+        pipeline.Fingerprints.Covers(tree, "backend/A", fp).Should().BeNull();
+        // Точные ключи не зарегистрированы: если проверка IsTreeRelative снята, Remember пишет
+        // (tree, "/etc/shadow") и (tree, "../x"), Covers находит точное совпадение — тест краснеет
+        pipeline.Fingerprints.Covers(tree, "/etc/shadow", fp).Should().BeNull("rooted-маркер не зарегистрирован");
+        pipeline.Fingerprints.Covers(tree, "../x", fp).Should().BeNull("маркер с «..» не зарегистрирован");
     }
 
     private static ServiceCollection Services(IConfiguration config)

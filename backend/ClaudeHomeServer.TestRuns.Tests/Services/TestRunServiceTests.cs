@@ -1172,6 +1172,31 @@ public class TestRunServiceTests : IDisposable
         From(("TestRuns:MonolithShards", "6")).MonolithShards.Should().Be(6, "после замера поднимается конфигом");
         From(("TestRuns:AdaptiveShards", "false"), ("TestRuns:MonolithShards", "3")).Should()
             .Match<TestRunsOptions>(o => !o.AdaptiveShards && o.MonolithShards == 3);
+        // Потолок полосы A — свой (развилка В2-P2): 8 без конфига, конфиг поднимает, монолитный не тронут
+        From().SolutionLaneShards.Should().Be(8);
+        From(("TestRuns:SolutionLaneShards", "10")).SolutionLaneShards.Should().Be(10);
+        From(("TestRuns:SolutionLaneShards", "10"), ("TestRuns:MonolithShards", "5")).Should()
+            .Match<TestRunsOptions>(o => o.SolutionLaneShards == 10 && o.MonolithShards == 5);
+    }
+
+    // Потолок шардов полосы A из TestRuns:SolutionLaneShards: запас памяти на 10 шардов при
+    // потолке 8 → 8; запас на 3 → 3 (формула AdaptiveShards отрезает по памяти сама)
+    [Fact]
+    public void Полосы_ПотолокПолосыА_ИзSolutionLaneShardsИПоПамяти()
+    {
+        // 48 ядер, тихая машина, запас 35 ГиБ → по памяти 35/3,5 = 10, потолок 8 → 8
+        var roomy = new TestRunService(new FakeLauncher(_processes, _ => Ok()),
+            new TestRunsOptions { SolutionLaneShards = 8 }, new BuildConcurrencyGate(1),
+            TimeSpan.FromSeconds(5), TimeSpan.Zero,
+            machine: () => new MachineSnapshot(48, 1.0, 35 * AdaptiveShards.GiB, 35 * AdaptiveShards.GiB));
+        roomy.ShardCountForLanes().Shards.Should().Be(8);
+
+        // Запас 10,5 ГиБ → 10,5/3,5 = 3 → 3
+        var tight = new TestRunService(new FakeLauncher(_processes, _ => Ok()),
+            new TestRunsOptions { SolutionLaneShards = 8 }, new BuildConcurrencyGate(1),
+            TimeSpan.FromSeconds(5), TimeSpan.Zero,
+            machine: () => new MachineSnapshot(48, 1.0, (long)(10.5 * AdaptiveShards.GiB), (long)(10.5 * AdaptiveShards.GiB)));
+        tight.ShardCountForLanes().Shards.Should().Be(3);
     }
 
     // --- Общий отпечаток с инструментом build (PhasePipeline.Fingerprints) ---
@@ -1442,6 +1467,39 @@ public class TestRunServiceTests : IDisposable
         launcher.Killed.Task.IsCompleted.Should().BeTrue("полосы гасятся по потолку");
         result.Timings!.Lanes.Should().HaveCount(3).And.OnlyContain(l => l.Aborted);
         service.FormatResult(result).Should().Contain("Не закончены: A, H, N");
+    }
+
+    // Один слот гейта на весь прогон решения: при лимите 1 чужая сборка в другом дереве ждёт
+    // до конца прогона, второй слот (семафор) не заводится
+    [Fact]
+    public async Task Полосы_ГейтЛимит1_ЧужаяСборкаЖдётДоКонцаПрогона()
+    {
+        var other = Path.Combine(Path.GetTempPath(), "ccs-lanes-gate-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(other);
+        File.WriteAllText(Path.Combine(other, "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+        var launcher = new FakeLauncher(_processes, phase => phase == TestRunPhase.Test ? new Script(Sleep: true) : Ok());
+        var gate = new BuildConcurrencyGate(1);
+        var pipeline = new PhasePipeline(gate, TimeSpan.FromSeconds(5));
+        var tests = new TestRunService(launcher, new TestRunsOptions(), pipeline, TimeSpan.FromSeconds(5), null,
+            machine: () => Quiet);
+        var build = new DotnetBuildService(launcher, new TestRunsOptions(), pipeline, TimeSpan.Zero, (_, _, _) => null);
+        using var cts = new CancellationTokenSource();
+
+        var run = tests.RunDotnetAsync(SolutionRequest(), null, cts.Token);
+        await launcher.SleepStarted.Task.WaitAsync(Wait);
+        gate.Available.Should().Be(0, "весь прогон держит единственный слот");
+
+        var buildRun = build.RunAsync(new DotnetBuildRequest(NewProject(), other, "sess-2", "App.csproj"),
+            _ => { }, CancellationToken.None);
+        // Негативная проверка «не стартовал»: короткое окно, без него гонка
+        await Task.Delay(300);
+        launcher.Specs.Where(s => s.WorkingDirectory == other).Should().BeEmpty("чужая сборка ждёт слот");
+
+        cts.Cancel();
+        await run.WaitAsync(Wait);
+        var buildResult = await buildRun.WaitAsync(Wait);
+        buildResult.Refusal.Should().BeNull("после конца прогона слот освободился и сборка прошла");
+        Directory.Delete(other, recursive: true);
     }
 }
 

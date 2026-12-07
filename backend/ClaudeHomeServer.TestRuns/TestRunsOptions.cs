@@ -33,6 +33,13 @@ public sealed class TestRunsOptions
     // false — прежний путь одним процессом (откат без пересборки)
     public bool SolutionLanes { get; init; } = true;
 
+    // Потолок шардов полосы A — свой, НЕ MonolithShards: решение полосы (23,5k быстрых тестов)
+    // втрое больше монолита, потолок 5 оставлял шарду ~550 с работы. 8 — решение Егора по
+    // развилке В2-P2 (2026-12-07); формула AdaptiveShards та же, потолок по памяти и ядрам
+    // отрезает лишнее сам. Монолитный MonolithShards=5 (В2-F) не трогается
+    public const int DefaultSolutionLaneShards = 8;
+    public int SolutionLaneShards { get; init; } = DefaultSolutionLaneShards;
+
     // Цель монолита относительно корня дерева (каталог проекта; его .csproj — тоже он)
     public const string DefaultMonolithTarget = "backend/ClaudeHomeServer.Tests";
     public string? MonolithTarget { get; init; } = DefaultMonolithTarget;
@@ -56,6 +63,9 @@ public sealed class TestRunsOptions
             MonolithShards = Math.Clamp(options.MonolithShards, 1, TestShards.MaxShards),
             AdaptiveShards = options.AdaptiveShards,
             SolutionLanes = options.SolutionLanes,
+            // Потолок полосы A отдельный: TestShards.MaxShards=6 — жёсткий предел МАНОЛИТА
+            // (пик RSS с Host-классами), fast-шарды полосы легче и живут под своим числом
+            SolutionLaneShards = Math.Clamp(options.SolutionLaneShards, 1, 16),
             MonolithTarget = options.MonolithTarget,
             MemoryDirectory = Path.Combine(dataDir, BuildRunMemory.DirName),
         };

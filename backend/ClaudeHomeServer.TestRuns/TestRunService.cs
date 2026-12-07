@@ -116,6 +116,17 @@ public sealed partial class TestRunService
         return (n, reason);
     }
 
+    // Потолок шардов полосы A — свой (TestRuns:SolutionLaneShards, 8): решение полосы (23,5k
+    // быстрых тестов) втрое больше монолита, потолок монолита 5 оставлял шарду ~550 с работы
+    // (разбор В2-P2 2026-12-07). Формула AdaptiveShards та же, потолок по памяти и ядрам отрезает
+    internal (int Shards, string? Reason) ShardCountForLanes()
+    {
+        if (!_options.AdaptiveShards) return (_options.SolutionLaneShards, null);
+        var (n, reason) = AdaptiveShards.Choose(_machine(), _options.SolutionLaneShards,
+            ShardPeakMemory.Load(_options.MemoryDirectory));
+        return (n, reason);
+    }
+
     public TestRunsOptions Options => _options;
 
     // Конвейер этого движка — для проверки, что он общий со сборкой
@@ -688,7 +699,7 @@ public sealed partial class TestRunService
                 // список пуст или не сошлась самопроверка — полоса A одним процессом с одним фильтром
                 if (lanes && list.ExitCode == 0)
                 {
-                    var (n, why) = ShardCount();
+                    var (n, why) = ShardCountForLanes();
                     laneShards = TestShards.Plan(run.ListedNames(), n);
                     timings.Shards = laneShards?.Count ?? 1;
                     timings.ShardsReason = why;

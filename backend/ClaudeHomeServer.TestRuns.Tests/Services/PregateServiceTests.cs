@@ -384,7 +384,7 @@ public class PregateServiceTests : IDisposable
         var service = new PregateService(launcher, new TestRunsOptions(),
             new PregateOptions { Checks = [Check("build")] }, pipeline);
 
-        using (pipeline.TryLockTree(_root))
+        using (pipeline.TryLockTree(_root, PhasePipeline.DotnetFamily))
         {
             var verdict = await service.RunAsync(Request(), CancellationToken.None);
 
@@ -566,7 +566,7 @@ public class PregateServiceTests : IDisposable
         var first = new PregateService(launcher, new TestRunsOptions(), options, pipeline);
         var second = new PregateService(launcher, new TestRunsOptions(), options, pipeline);
 
-        using (pipeline.TryLockTree(_root))
+        using (pipeline.TryLockTree(_root, PhasePipeline.DotnetFamily))
         {
             var verdict = await second.RunAsync(Request(), CancellationToken.None);
 
@@ -883,5 +883,51 @@ public class PregateServiceTests : IDisposable
         verdict.Checks.Single().Should().BeEquivalentTo(new PregateCheckResult("быстрые тесты", PregateStatus.Green),
             o => o.Excluding(c => c.ElapsedSeconds));
         PregateRules.Summary(verdict).Should().BeEmpty();
+    }
+
+    // Замок дерева по семействам (В2-P2): предгейт ведёт обе полосы рантайма и занимает ОБА
+    // семейства. Занятый node (vitest/npm) — отказ, и dotnet-замок после отказа СВОБОДЕН:
+    // следующий dotnet-прогон в этом дереве проходит
+    [Fact]
+    public async Task Предгейт_ЗанятNode_ОтказИDotnetЗамокСвободен()
+    {
+        var launcher = Launcher(_ => ("ok", 0));
+        var pipeline = new PhasePipeline(new BuildConcurrencyGate(2), TimeSpan.FromSeconds(5));
+        var service = new PregateService(launcher, new TestRunsOptions(),
+            new PregateOptions { Checks = [Check("build")] }, pipeline);
+
+        using (pipeline.TryLockTree(_root, PhasePipeline.NodeFamily))
+        {
+            var verdict = await service.RunAsync(Request(), CancellationToken.None);
+
+            verdict.IsGreen.Should().BeFalse();
+            verdict.Refusal.Should().Contain("(node").And.Contain("предгейт не начат");
+            launcher.Specs.Should().BeEmpty("ни одной проверки не начато");
+        }
+
+        // dotnet-семейство не утекло вместе с отказом: следующий dotnet-прогон проходит
+        var dotnetFree = await new TestRunService(launcher, new TestRunsOptions(), pipeline,
+            TimeSpan.FromSeconds(5), null)
+            .RunDotnetAsync(new TestRunRequest(new Project(), _root, "sess-1", Target: "App.Tests"),
+                null, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20));
+        dotnetFree.Refusal.Should().BeNull("dotnet-замок свободен после отказа предгейта");
+    }
+
+    // Занятый dotnet — предгейт не начат: отказ на первом семействе, node-замок не тронут
+    [Fact]
+    public async Task Предгейт_ЗанятDotnet_ОтказНаПервомСемействе()
+    {
+        var launcher = Launcher(_ => ("ok", 0));
+        var pipeline = new PhasePipeline(new BuildConcurrencyGate(2), TimeSpan.FromSeconds(5));
+        var service = new PregateService(launcher, new TestRunsOptions(),
+            new PregateOptions { Checks = [Check("build")] }, pipeline);
+
+        using (pipeline.TryLockTree(_root, PhasePipeline.DotnetFamily))
+        {
+            var verdict = await service.RunAsync(Request(), CancellationToken.None);
+
+            verdict.Refusal.Should().Contain("(dotnet");
+            launcher.Specs.Should().BeEmpty();
+        }
     }
 }

@@ -199,10 +199,21 @@ public sealed class PregateService : ITaskPregate
 
         if (_options.Checks.Count == 0) return new PregateVerdict([]);
 
-        using var treeLock = _pipeline.TryLockTree(request.WorkingDirectory);
-        if (treeLock is null)
-            return PregateVerdict.Refused("В этом дереве уже идёт сборка или прогон тестов — предгейт не начат."
+        // Предгейт ведёт обе полосы рантайма (back — dotnet, front — node), поэтому занимает
+        // ОБА семейства замка дерева. Неблокирующий захват по порядку dotnet → node: не вышло
+        // со вторым — освободить первый и отказ (без взаимной блокировки)
+        var dotnetLock = _pipeline.TryLockTree(request.WorkingDirectory, PhasePipeline.DotnetFamily);
+        if (dotnetLock is null)
+            return PregateVerdict.Refused("В этом дереве уже идёт сборка или прогон тестов (dotnet) — предгейт не начат."
                 + PhasePipeline.BusyWaitHint);
+        var nodeLock = _pipeline.TryLockTree(request.WorkingDirectory, PhasePipeline.NodeFamily);
+        if (nodeLock is null)
+        {
+            dotnetLock.Dispose();
+            return PregateVerdict.Refused("В этом дереве уже идёт сборка или прогон тестов (node — vitest, Playwright "
+                + "или npm-сборка) — предгейт не начат." + PhasePipeline.BusyWaitHint);
+        }
+        using var treeLocks = JointLock.DotnetAndNode(dotnetLock, nodeLock);
 
         // Результаты — по слоту в порядке Checks (он отсортирован по Order): каждая полоса пишет только
         // в свой индекс, сбор — после WhenAll, итог в порядке Order независимо от того, какая полоса
@@ -434,6 +445,19 @@ public sealed class PregateService : ITaskPregate
         catch (Exception e) when (e is UnauthorizedAccessException or ArgumentException or IOException or NotSupportedException)
         {
             return true; // выход за дерево или негодный путь — не наш случай, пусть решает сам процесс
+        }
+    }
+
+    // Оба занятых замка дерева до конца предгейта: Dispose в обратном порядке не важен —
+    // каждый снимает только своё семейство и (последний) маркер «дерево занято»
+    private sealed class JointLock(IDisposable dotnet, IDisposable node) : IDisposable
+    {
+        public static IDisposable DotnetAndNode(IDisposable dotnet, IDisposable node) => new JointLock(dotnet, node);
+
+        public void Dispose()
+        {
+            dotnet.Dispose();
+            node.Dispose();
         }
     }
 

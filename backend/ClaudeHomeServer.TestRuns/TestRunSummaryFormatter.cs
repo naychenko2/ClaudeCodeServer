@@ -49,6 +49,7 @@ public static class TestRunSummaryFormatter
         var text = new Budget(maxBytes - Bytes(trailer));
         text.Add(Head(r, ceilingSeconds));
         if (r.Timings is { } timings) text.Add("\n" + TimingsLine(timings, r.Phase));
+        if (r.Timings?.Lanes is { Count: > 0 } lanes) text.Add("\n" + LanesLine(lanes));
 
         if (r.BuildErrors.Count > 0)
         {
@@ -106,6 +107,30 @@ public static class TestRunSummaryFormatter
             + (t.Shards > 1 ? $" (шардов параллельно: {t.Shards}{(t.ShardsReason is { } why ? $" — {why}" : "")})" : "");
     }
 
+    // «Полосы: A — 5 процессов, 84,3 с; H — 1 процесс, 213,4 с; N — 1 процесс, 5,2 с.»
+    // Незаконченные (гашение по потолку/отмене) и сбой запуска полосы — с перечнем и текстом
+    internal static string LanesLine(IReadOnlyList<TestLaneOutcome> lanes)
+    {
+        var line = "Полосы: " + string.Join("; ", lanes.Select(l =>
+            $"{l.Name} — {l.Processes} {ProcessesWord(l.Processes)}, {FormatElapsed(l.Elapsed)}")) + ".";
+        var unfinished = lanes.Where(l => l.Aborted).ToList();
+        if (unfinished.Count > 0)
+            line += $" Не закончены: {string.Join(", ", unfinished.Select(l => l.Name))}.";
+        var broken = lanes.Where(l => l.Error is not null).ToList();
+        if (broken.Count > 0)
+            line += " Сбой запуска полосы " + string.Join(", ", broken.Select(l => $"«{l.Name}»: {l.Error}")) + ".";
+        return line;
+    }
+
+    // 1 процесс, 2–4 процесса, 5+ процессов — для строки полос
+    private static string ProcessesWord(int n)
+    {
+        int m10 = n % 10, m100 = n % 100;
+        if (m10 == 1 && m100 != 11) return "процесс";
+        if (m10 is >= 2 and <= 4 && (m100 < 10 || m100 >= 20)) return "процесса";
+        return "процессов";
+    }
+
     // Что лежит в папке артефактов: упоминаем только то, что там правда есть (на ошибке
     // сборки TRX не появляется)
     private static string ArtifactsNote(TestRunResult r)
@@ -139,6 +164,11 @@ public static class TestRunSummaryFormatter
                 + (r.Kind == TestRunKind.Dotnet
                     ? "процесс погашен. Раздели прогон аргументом filter."
                     : "процесс погашен. Раздели прогон аргументами files/filter.");
+        // Сбой запуска полосы — прогон красный без упавших тестов: называем полосу и текст,
+        // остальные полосы дошли и их счёт в сводке
+        if (r.Timings?.Lanes is { } lanes && lanes.FirstOrDefault(l => l.Error is not null) is { } broken)
+            return $"{tool}: полоса «{broken.Name}» не запустилась ({broken.Error}); остальные полосы дошли, "
+                + "их счёт в сводке.";
         if (r.Phase == TestRunPhase.Build)
             return $"{tool}: сборка не прошла (код выхода {r.ExitCode}) за {elapsed} — тесты не запускались.";
         var failed = r.Reports.Sum(rep => rep.Failed);

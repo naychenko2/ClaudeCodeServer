@@ -78,19 +78,29 @@ public class TestRunServiceTests : IDisposable
         // Снимок на старте процесса (например, свободные слоты гейта во время фазы)
         public Action<ProcessSpec>? OnStart { get; init; }
 
+        // Сбой Start для конкретного spec (например, только полосы H по её фильтру)
+        public Func<ProcessSpec, bool>? ThrowOn { get; init; }
+
+        // План по spec (различает полосы по фильтрам); null — план по фазе
+        public Func<ProcessSpec, Script>? PlanBySpec { get; init; }
+
         public Process Start(ProcessSpec spec)
         {
             Specs.Enqueue(spec);
             OnStart?.Invoke(spec);
+            if (ThrowOn?.Invoke(spec) == true) throw new InvalidOperationException("dotnet не найден");
             var phase = PhaseOf(spec);
-            var script = plan(phase);
+            var script = PlanBySpec?.Invoke(spec) ?? plan(phase);
             if (script.Throw) throw new InvalidOperationException("dotnet не найден");
             if (phase == TestRunPhase.Test && trxToCopy.Length > 0)
             {
-                // Как настоящий dotnet test: TRX в --results-directory относительно cwd
+                // Как настоящий dotnet test: TRX в --results-directory относительно cwd.
+                // Имя с номером процесса: полосы и шарды пишут одновременно в один каталог,
+                // одно имя перезаписывалось бы (у настоящего dotnet — таймстамп в имени)
                 var results = Path.Combine(spec.WorkingDirectory!, spec.Args[spec.Args.ToList().IndexOf("--results-directory") + 1]);
                 Directory.CreateDirectory(results);
-                foreach (var trx in trxToCopy) File.Copy(Fixture(trx), Path.Combine(results, "results_" + trx));
+                var index = Specs.Count;
+                foreach (var trx in trxToCopy) File.Copy(Fixture(trx), Path.Combine(results, $"results-{index}_{trx}"));
             }
             if (phase == TestRunPhase.Test && JsonReport is { } report)
             {
@@ -1258,4 +1268,180 @@ public class TestRunServiceTests : IDisposable
         TestRunService.CombineShards([new(0, false), new(0, false)]).Should().Be(new PhaseOutcome(0, false));
         TestRunService.CombineShards([new(0, false), new(null, true)]).Should().Be(new PhaseOutcome(null, true));
     }
+
+    // --- Полосы прогона решения (В2-P2) ---
+
+    private TestRunRequest SolutionRequest(string? filter = null) =>
+        new(NewProject(), _root, "sess-1", Target: "backend/App.slnx", Filter: filter);
+
+    [Fact]
+    public async Task Полосы_РешениеБезФильтра_ТриПолосыПодОднимСлотом()
+    {
+        var gate = new BuildConcurrencyGate(2);
+        var free = new ConcurrentQueue<int>();
+        var launcher = new FakeLauncher(_processes, phase => phase switch
+        {
+            TestRunPhase.Build => Ok(),
+            TestRunPhase.List => Ok("list-tests.txt"),
+            _ => new Script("console-normal.txt", 0),
+        })
+        {
+            OnStart = _ => free.Enqueue(gate.Available),
+        };
+        var service = Service(launcher, gate);
+
+        var result = await service.RunDotnetAsync(SolutionRequest(), null, CancellationToken.None).WaitAsync(Wait);
+
+        // Полосы стартуют одновременно под ОДНИМ занятым слотом: сборка+подсчёт, затем A (шарды), H и N
+        launcher.Specs.Select(PhaseOf).Should().StartWith(
+            [TestRunPhase.Build, TestRunPhase.List], "сборка и подсчёт — по одному разу на весь прогон");
+        var tests = launcher.Specs.Where(s => PhaseOf(s) == TestRunPhase.Test).ToList();
+        tests.Should().HaveCount(4, "полоса A — 2 шарда по классам решения, H и N — по одному процессу");
+        free.Should().AllSatisfy(f => f.Should().Be(1, "весь прогон держит ровно один слот из двух"));
+        var filters = tests.Select(s => s.Args[s.Args.ToList().IndexOf("--filter") + 1]).ToList();
+        filters.Should().Contain(TestRunService.LaneFilterH, "полоса H — один процесс на всё решение")
+            .And.Contain(TestRunService.LaneFilterN);
+        // Раскладка могла сойтись: шардовые фильтры обязаны идти под combined-фильтром полосы A
+        tests.Where(s => s.Args[s.Args.ToList().IndexOf("--filter") + 1].Contains("FullyQualifiedName~"))
+            .Should().AllSatisfy(s => s.Args[s.Args.ToList().IndexOf("--filter") + 1]
+                .Should().StartWith("(" + TestRunService.LaneFilterA + ")&("));
+        tests.Select(s => s.Args.Single(a => a.StartsWith("trx;", StringComparison.Ordinal))).Should()
+            .BeEquivalentTo(
+                ["trx;LogFilePrefix=results-shard1", "trx;LogFilePrefix=results-shard2",
+                 "trx;LogFilePrefix=results-laneH", "trx;LogFilePrefix=results-laneN"],
+                "у каждой полосы свой TRX-префикс — упавшие с полосой в сводке");
+        // Шарды и полосы пишут в один и тот же каталог результатов (один прогон — одна папка)
+        tests.Select(s => s.Args[s.Args.ToList().IndexOf("--results-directory") + 1])
+            .Should().OnlyContain(dir => dir == tests[0].Args[tests[0].Args.ToList().IndexOf("--results-directory") + 1]);
+        result.Timings!.Lanes.Should().NotBeNull().And.HaveCount(3);
+        result.Timings.Lanes!.Select(l => l.Name).Should().Equal("A", "H", "N");
+        result.Timings.Lanes.Should().OnlyContain(l => !l.Aborted && l.Error == null && l.ExitCode == 0);
+        service.FormatResult(result).Should().Contain("Полосы: A — ")
+            .And.Contain("H — 1 процесс").And.Contain("N — 1 процесс");
+    }
+
+    // Замок дерева по семействам: dotnet-прогон не мешает vitest в том же дереве (не дерутся
+    // за общие артефакты). Второй dotnet — по-прежнему отказ (ОдноДерево_ВторойПрогонПолучаетОтказ)
+    [Fact]
+    public async Task Полосы_DotnetИVitestВДереве_ОбаИдут()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "frontend"));
+        // Лаунчеры разные (план по фазе у лаунчера один), но конвейер общий — замок дерева общий:
+        // dotnet-прогон спит в фазе Test, vitest успевает пройти целиком рядом
+        var dotnetLauncher = new FakeLauncher(_processes, phase => phase == TestRunPhase.Test ? new Script(Sleep: true) : Ok());
+        var vitestLauncher = new FakeLauncher(_processes, phase => phase switch
+        {
+            TestRunPhase.List => Ok("vitest-list-two.txt"),
+            _ => new Script("vitest-default.txt", 1),
+        })
+        { JsonReport = "vitest-report.json" };
+        var pipeline = new PhasePipeline(new BuildConcurrencyGate(2), TimeSpan.FromSeconds(5));
+        var dotnetService = new TestRunService(dotnetLauncher, new TestRunsOptions(), pipeline,
+            TimeSpan.FromSeconds(5), null, machine: () => Quiet);
+        var vitestService = new TestRunService(vitestLauncher, new TestRunsOptions(), pipeline,
+            TimeSpan.FromSeconds(5), null, machine: () => Quiet);
+        using var cts = new CancellationTokenSource();
+
+        var dotnetRun = dotnetService.RunDotnetAsync(MonolithRequest(), null, cts.Token);
+        await dotnetLauncher.SleepStarted.Task.WaitAsync(Wait);
+
+        var vitestResult = await vitestService.RunAsync(VitestRequest(), null, CancellationToken.None).WaitAsync(Wait);
+
+        vitestResult.Refusal.Should().BeNull("vitest идёт рядом с dotnet-прогоном в том же дереве");
+        vitestResult.ExitCode.Should().Be(1);
+
+        cts.Cancel();
+        await dotnetRun.WaitAsync(Wait);
+    }
+
+    // Сводка без потерь: три полосы по 50 исходов каждая — 150 в счётчике, ничего не задвоилось
+    // и не потерялось. Полоса A одним процессом (n=1 — машина 4 ядра под нагрузкой)
+    [Fact]
+    public async Task Полосы_3ПолосыПоПолсотниРезультатов_150ВСводке()
+    {
+        var launcher = new FakeLauncher(_processes, phase => phase switch
+        {
+            TestRunPhase.Build => Ok(),
+            TestRunPhase.List => Ok("list-tests.txt"),
+            _ => new Script("console-lanes.txt", 0),
+        });
+        // 4 ядра под нагрузкой → n = min(2, max(1, 4/4)) = 1: полоса A одним процессом
+        var busy4 = new MachineSnapshot(4, 100, 31 * AdaptiveShards.GiB);
+        var service = new TestRunService(launcher, new TestRunsOptions(), new BuildConcurrencyGate(2),
+            TimeSpan.FromSeconds(5), TimeSpan.Zero, machine: () => busy4);
+
+        var result = await service.RunDotnetAsync(SolutionRequest(), null, CancellationToken.None).WaitAsync(Wait);
+
+        result.ExitCode.Should().Be(0);
+        result.Counts.Should().Be(new TestCounts(Passed: 150, Failed: 0, Skipped: 0), "3 полосы × 50 исходов");
+        result.Total.Should().Be(7, "общее число — из подсчёта всего решения");
+        result.Timings!.Lanes.Should().HaveCount(3).And.OnlyContain(l => l.ExitCode == 0 && !l.Aborted && l.Error == null);
+    }
+
+    // Падение одной полосы (красный прогон полосы) — остальные доходят, общий исход красный,
+    // исключения наружу нет
+    [Fact]
+    public async Task Полосы_ПадениеОднойПолосы_ОстальныеДоходят()
+    {
+        // Полоса H — красный прогон (упавшие из console-normal), полосы A и N — зелёные
+        var launcher = new FakeLauncher(_processes, phase => phase switch
+        {
+            TestRunPhase.Build => Ok(),
+            TestRunPhase.List => Ok("list-tests.txt"),
+            _ => new Script("console-normal.txt", 0),
+        }, "results-failed.trx", "results-passed.trx")
+        {
+            PlanBySpec = spec => spec.Args.Contains(TestRunService.LaneFilterH)
+                ? new Script("console-normal.txt", 1)
+                : new Script("console-normal.txt", 0),
+        };
+        var service = Service(launcher, new BuildConcurrencyGate(2));
+
+        var result = await service.RunDotnetAsync(SolutionRequest(), null, CancellationToken.None).WaitAsync(Wait);
+        result.Counts.Failed.Should().BeGreaterThan(0);
+        result.Timings!.Lanes.Should().HaveCount(3).And.OnlyContain(l => !l.Aborted && l.Error == null);
+        result.Timings.Lanes!.Single(l => l.Name == "H").ExitCode.Should().Be(1);
+        result.Timings.Lanes!.Where(l => l.Name != "H").Should().OnlyContain(l => l.ExitCode == 0);
+    }
+
+    // Сбой запуска одной полосы (нет dotnet / отказ среды) — красная полоса с текстом, остальные
+    // доходят, исключение наружу не выходит
+    [Fact]
+    public async Task Полосы_СбойЗапускаПолосы_КраснаяПолосаОстальныеДоходят()
+    {
+        // Бросает только процесс полосы H (по её фильтру); сборка, подсчёт и полосы A, N идут
+        var launcher = new FakeLauncher(_processes, phase => phase switch
+        {
+            TestRunPhase.Build => Ok(),
+            TestRunPhase.List => Ok("list-tests.txt"),
+            _ => new Script("console-normal.txt", 0),
+        })
+        {
+            ThrowOn = spec => spec.Args.Contains(TestRunService.LaneFilterH),
+        };
+        var service = Service(launcher, new BuildConcurrencyGate(2));
+
+        var result = await service.RunDotnetAsync(SolutionRequest(), null, CancellationToken.None).WaitAsync(Wait);
+
+        result.ExitCode.Should().BeNull("полоса H не вернула код выхода — сбой запуска");
+        result.Timings!.Lanes!.Single(l => l.Name == "H").Error.Should().Contain("dotnet не найден");
+        result.Timings.Lanes!.Where(l => l.Name != "H").Should().OnlyContain(l => l.ExitCode == 0 && l.Error == null);
+        service.FormatResult(result).Should().Contain("полоса «H» не запустилась (dotnet не найден)");
+    }
+
+    // Гашение по потолку: полосы не успели — сводка называет незаконченные полосы, исключений нет
+    [Fact]
+    public async Task Полосы_Потолок_НезаконченныеПолосыВСводке()
+    {
+        var launcher = new FakeLauncher(_processes, phase => phase == TestRunPhase.Test ? new Script(Sleep: true) : Ok());
+        var service = Service(launcher, new BuildConcurrencyGate(2), ceilingSeconds: 1);
+
+        var result = await service.RunDotnetAsync(SolutionRequest(), null, CancellationToken.None).WaitAsync(Wait);
+
+        result.TimedOut.Should().BeTrue();
+        launcher.Killed.Task.IsCompleted.Should().BeTrue("полосы гасятся по потолку");
+        result.Timings!.Lanes.Should().HaveCount(3).And.OnlyContain(l => l.Aborted);
+        service.FormatResult(result).Should().Contain("Не закончены: A, H, N");
+    }
 }
+

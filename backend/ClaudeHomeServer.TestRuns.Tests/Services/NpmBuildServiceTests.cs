@@ -485,7 +485,7 @@ public class NpmBuildServiceTests : IDisposable
         SeedFrontend();
         var service = Service(Launcher("npm-build-frontend.txt"));
 
-        using (service.Pipeline.TryLockTree(_root))
+        using (service.Pipeline.TryLockTree(_root, PhasePipeline.NodeFamily))
         {
             var refused = await service.RunAsync(Request(), null, CancellationToken.None).WaitAsync(Wait);
             refused.Refusal.Should().Contain("уже идёт сборка или прогон тестов");

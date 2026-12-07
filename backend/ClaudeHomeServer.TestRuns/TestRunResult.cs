@@ -94,8 +94,18 @@ public sealed class PhaseTimings
     public TimeSpan? List { get; set; }
     public string? ListSkipped { get; set; }
     public TimeSpan Test { get; set; }
-    // Сколько процессов шло фазой прогона: >1 — монолит шардами (TestShards)
+    // Сколько процессов шло фазой прогона: >1 — монолит шардами (TestShards); у полос — число
+    // процессов полосы A (шарды или один процесс с одним фильтром полосы)
     public int Shards { get; set; } = 1;
     // Почему столько шардов (AdaptiveShards: «load1 7,2 из 24, свободно 31 ГиБ»); null — N из настроек
     public string? ShardsReason { get; set; }
+    // Полосы прогона решения; null — полос не было (проект/монолит или filter)
+    public IReadOnlyList<TestLaneOutcome>? Lanes { get; set; }
 }
+
+// Итог одной полосы прогона решения: A (шарды по классам), H (Host/Integration, один процесс
+// — по одному testhost до аудита изоляции), N (Node). ExitCode — код выхода полосы (null —
+// процесс не вернул код); Aborted — гашение по потолку/отмене (полоса не закончена); Error —
+// сбой запуска полосы (нет dotnet, отказ среды): остальные полосы доходят, исключения наружу нет
+public sealed record TestLaneOutcome(string Name, int Processes, int? ExitCode, bool Aborted,
+    string? Error = null, TimeSpan Elapsed = default);

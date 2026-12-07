@@ -29,6 +29,10 @@ public sealed class TestRunsOptions
     // false — фиксированное N = MonolithShards (откат без пересборки: false и MonolithShards 3)
     public bool AdaptiveShards { get; init; } = true;
 
+    // Полосы прогона решения (.slnx без filter): A/H/N — см. TestRunService.RunLanesAsync.
+    // false — прежний путь одним процессом (откат без пересборки)
+    public bool SolutionLanes { get; init; } = true;
+
     // Цель монолита относительно корня дерева (каталог проекта; его .csproj — тоже он)
     public const string DefaultMonolithTarget = "backend/ClaudeHomeServer.Tests";
     public string? MonolithTarget { get; init; } = DefaultMonolithTarget;
@@ -51,6 +55,7 @@ public sealed class TestRunsOptions
             TailLines = options.TailLines > 0 ? options.TailLines : 40,
             MonolithShards = Math.Clamp(options.MonolithShards, 1, TestShards.MaxShards),
             AdaptiveShards = options.AdaptiveShards,
+            SolutionLanes = options.SolutionLanes,
             MonolithTarget = options.MonolithTarget,
             MemoryDirectory = Path.Combine(dataDir, BuildRunMemory.DirName),
         };

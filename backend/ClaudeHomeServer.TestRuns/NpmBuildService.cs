@@ -122,9 +122,9 @@ public sealed partial class NpmBuildService
         var prepared = await PrepareAsync(request, memoryPath, ct);
         if (prepared.Refusal is { } notReady) return BuildRunResult.Refused(notReady);
 
-        using var treeLock = _pipeline.TryLockTree(request.WorkingDirectory);
+        using var treeLock = _pipeline.TryLockTree(request.WorkingDirectory, PhasePipeline.NodeFamily);
         if (treeLock is null)
-            return BuildRunResult.Refused("В этом дереве уже идёт сборка или прогон тестов — дождись его конца: "
+            return BuildRunResult.Refused("В этом дереве уже идёт сборка или прогон тестов (node) — дождись его конца: "
                 + "два процесса подерутся за артефакты сборки." + PhasePipeline.BusyWaitHint);
 
         var launcher = _launchers.ForProject(request.Project);

@@ -35,6 +35,12 @@ public static class TestShards
         return string.Equals(t, m, StringComparison.Ordinal);
     }
 
+    // Цель — решение (.slnx): полный backend/ClaudeHomeServer.slnx и affected.slnx предгейта
+    // оба подходят — у обоих полосы. Старые .sln/.slnf — старый путь одним процессом
+    public static bool IsSolution(string? target) =>
+        !string.IsNullOrWhiteSpace(target)
+        && target.Trim().EndsWith(".slnx", StringComparison.OrdinalIgnoreCase);
+
     // Полное имя метода из строки списка: аргументы теории отрезаются
     public static string TestFqn(string listed)
     {

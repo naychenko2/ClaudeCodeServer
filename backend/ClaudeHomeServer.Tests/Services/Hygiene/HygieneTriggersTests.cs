@@ -110,8 +110,8 @@ public class HygieneTriggersTests : IDisposable
         ready.Should().ContainSingle();
         ready[0].ProjectId.Should().Be("p1");
         ready[0].TaskId.Should().Be(task.Id);
-        ready[0].Trigger.Should().Be(HygieneTrigger.StepClosed,
-            "задача без роли — консервативно шаг: только категория 1, дерево фичи не сносим");
+        ready[0].Trigger.Should().Be(HygieneTrigger.TaskClosed,
+            "задача без роли — обычная задача (S7): только категория 1, дерево не сносим");
     }
 
     [Fact]
@@ -122,8 +122,70 @@ public class HygieneTriggersTests : IDisposable
         HygieneTriggers.MapCompletedTrigger("feature").Should().Be(HygieneTrigger.FeatureClosed);
         HygieneTriggers.MapCompletedTrigger("merge").Should().Be(HygieneTrigger.FeatureClosed);
         HygieneTriggers.MapCompletedTrigger("STEP").Should().Be(HygieneTrigger.StepClosed, "регистр не важен");
-        HygieneTriggers.MapCompletedTrigger(null).Should().Be(HygieneTrigger.StepClosed, "консервативно: только категория 1");
-        HygieneTriggers.MapCompletedTrigger("review").Should().Be(HygieneTrigger.StepClosed);
+        // S7: задача без роли — TaskClosed (отдельный триггер истории), не StepClosed
+        HygieneTriggers.MapCompletedTrigger(null).Should().Be(HygieneTrigger.TaskClosed,
+            "обычная задача без роли: только категория 1, но триггер в истории отдельный");
+        HygieneTriggers.MapCompletedTrigger("review").Should().Be(HygieneTrigger.TaskClosed);
+        HygieneTriggers.MapCompletedTrigger("qa").Should().Be(HygieneTrigger.TaskClosed);
+        HygieneTriggers.MapCompletedTrigger("consult").Should().Be(HygieneTrigger.TaskClosed);
+    }
+
+    // S7: закрытие задачи ЛЮБОЙ роли ставит запрос в очередь — ни одна роль не теряется.
+    // Очередь склеивает по проекту, поэтому каждой роли — свой проект. Привязанные роли
+    // (step/rework/review/qa) требуют живого эпика (TaskManager.ValidateFeatureFields);
+    // merge без Ready-фичи не создаётся — покрыт чистым маппингом РольОпределяетТриггер.
+    [Fact]
+    public async Task ЗадачаЛюбойРоли_СтавитЗапросПоПроектуЗадачи()
+    {
+        var now = new DateTime(2026, 12, 7, 0, 0, 0, DateTimeKind.Utc);
+        var tasks = MakeTasks();
+        var queue = new HygieneQueue
+        {
+            UtcNow = () => now,
+            WaitAsync = (ts, _) => { now += ts; return Task.CompletedTask; },
+        };
+        var triggers = new HygieneTriggers(queue, tasks, NullLogger<HygieneTriggers>.Instance)
+        {
+            UtcNow = () => now,
+        };
+        triggers.Attach();
+
+        var expected = new List<(string TaskId, string ProjectId, HygieneTrigger Trigger)>();
+        var plain = tasks.Create("p0", "u1", new CreateTaskRequest("Обычная задача"));
+        tasks.Update(plain.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        expected.Add((plain.Id, "p0", HygieneTrigger.TaskClosed));
+
+        foreach (var (projectId, role) in new[]
+                 { ("p1", "feature"), ("p2", "step"), ("p3", "rework"), ("p4", "review"), ("p5", "qa") })
+        {
+            string? featureId = null;
+            List<string>? reviewOf = null;
+            if (role != "feature")
+            {
+                var epic = tasks.Create(projectId, "u1", new CreateTaskRequest("Эпик", Role: "feature"));
+                featureId = epic.Id;
+                // rework обязан ссылаться на review/qa/final той же фичи (TaskManager.ValidateFeatureFields)
+                if (role == "rework")
+                {
+                    var review = tasks.Create(projectId, "u1",
+                        new CreateTaskRequest("Ревью", FeatureId: epic.Id, Role: "review"));
+                    reviewOf = [review.Id];
+                }
+            }
+            var task = tasks.Create(projectId, "u1",
+                new CreateTaskRequest("Задача", FeatureId: featureId, Role: role, ReviewOf: reviewOf));
+            tasks.Update(task.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+            expected.Add((task.Id, projectId, HygieneTriggers.MapCompletedTrigger(role)));
+        }
+
+        var ready = await queue.TakeReadyAsync(CancellationToken.None);
+        ready.Should().HaveCount(expected.Count, "закрытие любой роли ставит запрос — ни одна роль не теряется");
+        foreach (var (taskId, projectId, trigger) in expected)
+        {
+            var req = ready.Should().ContainSingle(r => r.TaskId == taskId).Subject;
+            req.Trigger.Should().Be(trigger);
+            req.ProjectId.Should().Be(projectId, "запрос идёт по проекту задачи");
+        }
     }
 
     [Fact]
@@ -131,6 +193,8 @@ public class HygieneTriggersTests : IDisposable
     {
         // Закрытие шага: только категория 1 (очистка артефактов) — дерево фичи НЕ сносится
         HygieneQueue.MaxActionFor(HygieneTrigger.StepClosed).Should().Be(HygieneAction.CleanArtifacts);
+        // S7: закрытие обычной задачи — тот же объём, только артефакты
+        HygieneQueue.MaxActionFor(HygieneTrigger.TaskClosed).Should().Be(HygieneAction.CleanArtifacts);
         // Закрытие фичи / удаление: полное решение планировщика (снос по гейтам возможен)
         HygieneQueue.MaxActionFor(HygieneTrigger.FeatureClosed).Should().BeNull();
         HygieneQueue.MaxActionFor(HygieneTrigger.TaskDeleted).Should().BeNull();

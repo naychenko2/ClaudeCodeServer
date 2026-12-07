@@ -50,8 +50,18 @@ public class HygieneService(
     private DateTime _lastPassLocalDate = DateTime.MinValue;
     private DateTime _lastInventoryLocalDate = DateTime.MinValue;
     private DateTime _lastAlertUtc = DateTime.MinValue;
+    // Время последнего дневного лёгкого прохода (S7): проход идёт не чаще раза в час
+    private DateTime _lastDayPassUtc = DateTime.MinValue;
+    // Общий флаг «проход идёт» (S7): дневной лёгкий и ночной проходы не пересекаются —
+    // второй не стартует, пока первый работает. 0/1 через Interlocked.
+    private int _passRunning;
     // Последний снимок инвентаря: категории для записи прохода берутся из него
     private InventorySnapshot? _lastSnapshot;
+
+    // Швы тестов общего флага (S7): удержать «проход идёт» — второй не стартует
+    internal bool PassInProgress => Volatile.Read(ref _passRunning) == 1;
+    internal bool TryBeginPass() => Interlocked.CompareExchange(ref _passRunning, 1, 0) == 0;
+    private void EndPass() => Volatile.Write(ref _passRunning, 0);
 
     public record ProjectError(string ProjectId, string ProjectName, string Message);
 
@@ -171,10 +181,25 @@ public class HygieneService(
                 now.DayOfWeek == DayOfWeek.Sunday ? "week" : "night", ct);
         }
         if (options.Mode != HygieneMode.Off && !options.IsPaused(DateTime.UtcNow)
-            && options.IsNight(now) && _lastPassLocalDate != now.Date)
+            && options.IsNight(now) && _lastPassLocalDate != now.Date && TryBeginPass())
         {
             _lastPassLocalDate = now.Date;
-            await RunPassAsync(options, ct);
+            try { await RunPassAsync(options, ct); }
+            finally { EndPass(); }
+        }
+        // Дневной лёгкий проход (S7): раз в час в дневном окне, только Mode On (Off/DryRun —
+        // без работы), без паузы. Не пересекается с ночным: общий флаг «проход идёт» —
+        // второй не стартует; если флаг занят, повтор на следующем тике (интервал не засчитан).
+        var nowUtc = DateTime.UtcNow;
+        if (options.DayPassEnabled && options.Mode == HygieneMode.On && !options.IsPaused(nowUtc)
+            && options.IsDay(now) && nowUtc - _lastDayPassUtc >= TimeSpan.FromHours(1)
+            && TryBeginPass())
+        {
+            _lastDayPassUtc = nowUtc;
+            try { await RunDayPassAsync(options, ct); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex) { log.LogError(ex, "Гигиена: дневной лёгкий проход не выполнен"); }
+            finally { EndPass(); }
         }
     }
 
@@ -214,6 +239,142 @@ public class HygieneService(
         await RunPassCoreAsync(options, ct, req.Trigger.ToString(), req.ProjectId,
             HygieneQueue.MaxActionFor(req.Trigger), cleanTmp: false,
             cursorPath: ScopedCursorPath(req.ProjectId));
+
+    // Дневной лёгкий проход (S7): дешёвый этап по деревьям серверных проектов — чистятся
+    // только артефакты (категория 1: bin/obj/dist/node_modules) деревьев, простаивающих
+    // ≥ IdleDayHours. Деревья НЕ сносим, /tmp не трогаем, дорогих git-этапов нет
+    // (влито/чисто/ignored не проверяются). Потолки: MaxLightTreesPerPass (кандидаты режутся
+    // в сервисе — потолок исполнителя считает только сносы) и LightBudgetMinutes (время —
+    // через WithLightBudget, общий с исполнителем). Курсор — свой файл (cursor-daypass.json):
+    // ночной и скоуп-курсоры не делим. История — триггер "daypass" с освобождённым объёмом
+    // и ошибками проектов.
+    internal async Task<PassReport> RunDayPassAsync(HygieneOptions options, CancellationToken ct)
+    {
+        var nowUtc = DateTime.UtcNow;
+        var probe = (ProcessProbeFactory ?? DefaultProcessProbe)();
+        if (!probe.Available)
+        {
+            // Не знаем, кто что держит, — ничего не делаем
+            var abortedReport = new PassReport(0, 0, 0, 0, 0, new TmpDirCleaner.Result(0, 0, 0), "нет /proc", null, options.Mode);
+            WriteJournal(abortedReport);
+            WritePassRecord(abortedReport, "daypass", []);
+            return abortedReport;
+        }
+        var docker = (DockerProbeFactory ?? DefaultDockerProbe)();
+        var claims = new HygieneClaims(tasks, sessions, pool, probe, docker);
+
+        var (candidates, errors, perProject, plannerSkipped) =
+            await CollectLightAsync(options, nowUtc, probe, docker, claims, ct);
+
+        // Потолок кандидатов: порядок сортировки — как у исполнителя (ProjectId, затем
+        // TreePath), курсор отсекает отработанное, берём первые MaxLightTreesPerPass.
+        var cursorPath = DayPassCursorPath();
+        var cursor = HygieneCursor.Load(cursorPath);
+        var ordered = candidates
+            .OrderBy(c => c.ProjectId, StringComparer.Ordinal)
+            .ThenBy(c => c.TreePath, StringComparer.Ordinal)
+            .ToList();
+        if (cursor is not null) ordered = ordered.Where(c => HygieneExecutor.AfterCursor(c, cursor)).ToList();
+        var truncated = ordered.Count > options.MaxLightTreesPerPass;
+        var batch = truncated ? ordered.Take(options.MaxLightTreesPerPass).ToList() : ordered;
+
+        var outcome = await executor.ExecuteAsync(batch, options.WithLightBudget(), cursor,
+            (c, token) => RecheckAsync(c, [], claims, probe, token), ct);
+
+        // Курсор: исполнитель возвращает свой при прерывании (бюджет/уступка сборкам);
+        // при упоре в потолок и дошедшем до конца проходе — последний объект пачки.
+        // Полный проход без потолка курсор очищает.
+        var finalCursor = outcome.Cursor
+            ?? (truncated && batch.Count > 0
+                ? new HygieneCursor(batch[^1].ProjectId, batch[^1].TreePath, DateTime.UtcNow)
+                : null);
+        SaveCursor(cursorPath, finalCursor);
+
+        var report = new PassReport(perProject.Sum(p => p.Scanned), outcome.Cleaned, 0,
+            plannerSkipped + outcome.Skipped, outcome.FreedBytes,
+            new TmpDirCleaner.Result(0, 0, 0), outcome.Aborted,
+            errors.Count > 0 ? errors : null, options.Mode);
+        WriteJournal(report);
+        WritePassRecord(report, "daypass", perProject);
+        return report;
+    }
+
+    // Лёгкий сбор кандидатов (S7): те же фильтры проектов, что у ночного прохода
+    // (FilesOnServer, OnlyProjects), но только дешёвый этап: гейты SkipReason планировщика
+    // с дневным порогом простоя (IdleDayHours), без git-проверок и разрешения кончика ветки.
+    // Кандидат — только CleanArtifacts: снос деревьев в дневном проходе запрещён.
+    private async Task<(List<HygieneCandidate> Candidates, List<ProjectError> Errors,
+        List<HygienePassProjectCount> PerProject, int Skipped)>
+        CollectLightAsync(HygieneOptions options, DateTime nowUtc,
+            IWorktreeProcessProbe probe, IDockerMountProbe docker, HygieneClaims claims, CancellationToken ct)
+    {
+        var idle = TimeSpan.FromHours(options.IdleDayHours);
+        int skipped = 0;
+        var errors = new List<ProjectError>();
+        var perProject = new List<HygienePassProjectCount>();
+        var candidates = new List<HygieneCandidate>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var project in ProjectsProvider?.Invoke() ?? projects.GetAll())
+        {
+            ct.ThrowIfCancellationRequested();
+            // Worktree локального проекта лежат на его устройстве — сервер их не чистит (G10)
+            if (!ProjectCapabilities.FilesOnServer(project) || string.IsNullOrEmpty(project.RootPath)) continue;
+            if (options.OnlyProjects is { Count: > 0 } only
+                && !only.Contains(project.Id, StringComparer.Ordinal)) continue;
+            IReadOnlyList<GitWorktreeInfo> trees;
+            try
+            {
+                trees = await (TreesProvider ?? DefaultTreesProvider)(project, ct);
+            }
+            catch (Exception ex)
+            {
+                // Ошибка проекта — в отчёте прохода (панель покажет проект как ошибку), не тихий continue
+                log.LogWarning(ex, "Гигиена: список для {Root} не получен", project.RootPath);
+                errors.Add(new ProjectError(project.Id, project.Name, ex.Message));
+                perProject.Add(new HygienePassProjectCount(project.Id, project.Name, 0, ex.Message));
+                continue;
+            }
+            if (trees.Count == 0)
+            {
+                perProject.Add(new HygienePassProjectCount(project.Id, project.Name, 0, null));
+                continue;
+            }
+
+            var mainPath = PathNormalizer.NormalizePath(trees[0].Path);
+            // Один репозиторий может быть проектом у нескольких владельцев — второй раз не идём
+            if (!seen.Add(mainPath)) continue;
+
+            var lastCommitUtc = await git.LastCommitTimeAsync(project.OwnerId, project.RootPath, ct)
+                                  ?? DateTime.MinValue;
+
+            int projectScanned = 0;
+            foreach (var tree in trees)
+            {
+                ct.ThrowIfCancellationRequested();
+                projectScanned++;
+                var isPrimary = PathNormalizer.NormalizePath(tree.Path) == mainPath;
+                var exists = Directory.Exists(tree.Path);
+                var facts = new HygieneFacts(
+                    tree.Path, isPrimary, exists, tree.Locked, exists && probe.IsBusy(tree.Path),
+                    exists ? LastActivityUtc(tree.Path) : DateTime.MinValue,
+                    exists && HasArtifacts(tree.Path, options),
+                    LastCommitUtc: lastCommitUtc,
+                    Claim: claims.ReasonFor(project.Id, tree.Path));
+
+                // Дешёвый этап: те же гейты пропуска, что у ночного, но порог простоя — дневной
+                if (HygienePlanner.SkipReason(facts, nowUtc, idle) is not null) { skipped++; continue; }
+                // Только категория 1: без артефактов чистить нечего, снос запрещён
+                if (!facts.HasArtifacts) { skipped++; continue; }
+                candidates.Add(new HygieneCandidate(project.Id, project.OwnerId, project.RootPath,
+                    tree.Path, tree.Head, HygieneAction.CleanArtifacts, "дневной проход: простаивает, только артефакты"));
+            }
+
+            perProject.Add(new HygienePassProjectCount(project.Id, project.Name, projectScanned, null));
+        }
+
+        return (candidates, errors, perProject, skipped);
+    }
 
     // cursorPath — файл курсора продолжения: глобальный (CursorPath) у ночного и дискового
     // проходов, свой на проект у скоуп-прохода (S3-д, ревью 10c3e306, major 2). null — глобальный.
@@ -630,6 +791,10 @@ public class HygieneService(
         var safe = new string(projectId.Where(ch => !Path.GetInvalidFileNameChars().Contains(ch)).ToArray());
         return Path.Combine(HygieneDir(), $"cursor-{safe}.json");
     }
+
+    // Курсор дневного лёгкого прохода (S7): свой файл — ни ночной (cursor.json), ни
+    // скоуп-курсоры по проектам с ним не делятся: у дневного прохода свои потолок и бюджет.
+    internal string DayPassCursorPath() => Path.Combine(HygieneDir(), "cursor-daypass.json");
 
     public string InventoryPath() => Path.Combine(HygieneDir(), "inventory.json");
 

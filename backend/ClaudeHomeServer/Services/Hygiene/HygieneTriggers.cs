@@ -15,7 +15,8 @@ namespace ClaudeHomeServer.Services.Hygiene;
 //   epic/merge  → FeatureClosed: категории 2–3 (снос дерева по гейтам) и 7 (слоты волны
 //                                 только через ReviewTreePool.RemoveSlotsOfWaveAsync);
 //   удаление    → TaskDeleted:   освобождение аренды ревью, снос — по общим правилам ночью.
-// Прочие роли — консервативно StepClosed (только категория 1).
+// Прочие роли и задачи без роли → TaskClosed (S7): тоже только категория 1, но в истории
+// проходов отдельный триггер — закрытие обычной задачи видно в журнале отдельно от шага.
 public sealed class HygieneTriggers
 {
     private readonly HygieneQueue _queue;
@@ -71,11 +72,13 @@ public sealed class HygieneTriggers
         }
     }
 
-    // Роль → триггер. feature/merge — снос дерева фичи разрешён; step/rework и все прочие —
-    // только категория 1 (консервативно: дерево фичи общее для шагов, снос запрещён).
+    // Роль → триггер. feature/merge — снос дерева фичи разрешён; step/rework — StepClosed;
+    // все прочие роли (review/qa/consult/…) и задачи без роли — TaskClosed (S7): оба объёма
+    // консервативны (только категория 1, дерево не сносим), но в истории триггеры различимы.
     internal static HygieneTrigger MapCompletedTrigger(string? role) => role?.Trim().ToLowerInvariant() switch
     {
         "feature" or "merge" => HygieneTrigger.FeatureClosed,
-        _ => HygieneTrigger.StepClosed,
+        "step" or "rework" => HygieneTrigger.StepClosed,
+        _ => HygieneTrigger.TaskClosed,
     };
 }

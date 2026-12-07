@@ -22,6 +22,12 @@ public enum HygieneMode { Off, DryRun, On }
 //   "AlertCooldownHours": 12,
 //   "MaxRemovalsPerPass": 50,      // потолок сносов за проход (курсор продолжает следующей ночью)
 //   "PassBudgetMinutes": 45,       // бюджет времени прохода
+//   "DayPassEnabled": true,        // дневной лёгкий проход (S7): только Mode On, раз в час
+//   "DayFromHour": 9,              // дневное окно (рабочие часы, локальное время)
+//   "DayToHour": 22,
+//   "IdleDayHours": 2,             // порог простоя деревьев дневного прохода (часы)
+//   "MaxLightTreesPerPass": 20,    // потолок деревьев дневного прохода (курсор продолжает)
+//   "LightBudgetMinutes": 5,       // бюджет времени дневного прохода
 //   "PauseUntil": null,            // «не удалять до …» (после миграции/восстановления)
 //   "OnlyProjects": null,          // белый список Id проектов; null/пусто — все серверные
 //   "ObservePaths": null           // пути наблюдения (категории 12–13 инвентаря):
@@ -46,6 +52,14 @@ public class HygieneOptions
     public int AlertCooldownHours { get; init; } = 12;
     public int MaxRemovalsPerPass { get; init; } = 50;
     public int PassBudgetMinutes { get; init; } = 45;
+    // Дневной лёгкий проход (S7): раз в час в дневном окне, только Mode On (Off/DryRun —
+    // без работы), только очистка артефактов деревьев, простаивающих ≥ IdleDayHours.
+    public bool DayPassEnabled { get; init; } = true;
+    public int DayFromHour { get; init; } = 9;
+    public int DayToHour { get; init; } = 22;
+    public int IdleDayHours { get; init; } = 2;
+    public int MaxLightTreesPerPass { get; init; } = 20;
+    public int LightBudgetMinutes { get; init; } = 5;
     public DateTime? PauseUntil { get; init; }
     public IReadOnlyList<string>? OnlyProjects { get; init; }
     public IReadOnlyList<HygieneObservePath>? ObservePaths { get; init; }
@@ -78,6 +92,12 @@ public class HygieneOptions
             AlertCooldownHours = Clamp(config.GetValue<int?>(s + "AlertCooldownHours"), 1, 24 * 7, 12),
             MaxRemovalsPerPass = Clamp(config.GetValue<int?>(s + "MaxRemovalsPerPass"), 1, 1000, 50),
             PassBudgetMinutes = Clamp(config.GetValue<int?>(s + "PassBudgetMinutes"), 1, 480, 45),
+            DayPassEnabled = config.GetValue<bool?>(s + "DayPassEnabled") ?? true,
+            DayFromHour = Clamp(config.GetValue<int?>(s + "DayFromHour"), 0, 23, 9),
+            DayToHour = Clamp(config.GetValue<int?>(s + "DayToHour"), 0, 23, 22),
+            IdleDayHours = Clamp(config.GetValue<int?>(s + "IdleDayHours"), 1, 24 * 7, 2),
+            MaxLightTreesPerPass = Clamp(config.GetValue<int?>(s + "MaxLightTreesPerPass"), 1, 1000, 20),
+            LightBudgetMinutes = Clamp(config.GetValue<int?>(s + "LightBudgetMinutes"), 1, 480, 5),
             PauseUntil = pause,
             OnlyProjects = only is { Length: > 0 } ? only : null,
             ObservePaths = observe is { Count: > 0 } ? observe : null,
@@ -107,8 +127,42 @@ public class HygieneOptions
             ? local.Hour >= NightFromHour && local.Hour < NightToHour
             : local.Hour >= NightFromHour || local.Hour < NightToHour;
 
+    /// <summary>Дневное окно (рабочие часы, полуоткрытое [from, to); может переходить через полночь).</summary>
+    public bool IsDay(DateTime local) =>
+        DayFromHour <= DayToHour
+            ? local.Hour >= DayFromHour && local.Hour < DayToHour
+            : local.Hour >= DayFromHour || local.Hour < DayToHour;
+
     /// <summary>Пауза на время доверия (после миграции/восстановления): удаление не идёт.</summary>
     public bool IsPaused(DateTime nowUtc) => PauseUntil is { } until && nowUtc < until;
+
+    // Копия с лимитами дневного лёгкого прохода (S7): бюджет времени — LightBudgetMinutes.
+    // Потолок объектов (MaxLightTreesPerPass) режет список кандидатов в сервисе: потолок
+    // MaxRemovalsPerPass у исполнителя считает только сносы, а дневной проход деревья не сносит.
+    public HygieneOptions WithLightBudget() => new()
+    {
+        Enabled = Enabled,
+        Mode = Mode,
+        IdleHours = IdleHours,
+        NightFromHour = NightFromHour,
+        NightToHour = NightToHour,
+        RemoveMergedWorktrees = RemoveMergedWorktrees,
+        CleanNodeModules = CleanNodeModules,
+        TmpMaxAgeHours = TmpMaxAgeHours,
+        MinFreeGb = MinFreeGb,
+        AlertCooldownHours = AlertCooldownHours,
+        MaxRemovalsPerPass = MaxRemovalsPerPass,
+        PassBudgetMinutes = LightBudgetMinutes,
+        DayPassEnabled = DayPassEnabled,
+        DayFromHour = DayFromHour,
+        DayToHour = DayToHour,
+        IdleDayHours = IdleDayHours,
+        MaxLightTreesPerPass = MaxLightTreesPerPass,
+        LightBudgetMinutes = LightBudgetMinutes,
+        PauseUntil = PauseUntil,
+        OnlyProjects = OnlyProjects,
+        ObservePaths = ObservePaths,
+    };
 }
 
 // Runtime-оверрайды секции WorktreeCleanup, которые меняет REST-админка гигиены (S4): режим
@@ -170,6 +224,12 @@ public sealed class HygieneRuntimeSettings
         AlertCooldownHours = options.AlertCooldownHours,
         MaxRemovalsPerPass = options.MaxRemovalsPerPass,
         PassBudgetMinutes = options.PassBudgetMinutes,
+        DayPassEnabled = options.DayPassEnabled,
+        DayFromHour = options.DayFromHour,
+        DayToHour = options.DayToHour,
+        IdleDayHours = options.IdleDayHours,
+        MaxLightTreesPerPass = options.MaxLightTreesPerPass,
+        LightBudgetMinutes = options.LightBudgetMinutes,
         PauseUntil = PauseUntilEffective(options.PauseUntil),
         OnlyProjects = options.OnlyProjects,
         ObservePaths = options.ObservePaths,

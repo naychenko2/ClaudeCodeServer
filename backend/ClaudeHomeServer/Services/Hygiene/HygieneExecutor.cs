@@ -182,7 +182,9 @@ public sealed class HygieneExecutor(GitService git, ILogger<HygieneExecutor> log
             skips, removedPaths, cleanedPaths);
     }
 
-    private static bool AfterCursor(HygieneCandidate c, HygieneCursor cursor)
+    // internal (InternalsVisibleTo): дневной лёгкий проход (S7) режет список кандидатов
+    // потолком MaxLightTreesPerPass в том же порядке — фильтр курсора не дублируем.
+    internal static bool AfterCursor(HygieneCandidate c, HygieneCursor cursor)
     {
         var byProject = StringComparer.Ordinal.Compare(c.ProjectId, cursor.ProjectId);
         return byProject > 0 || (byProject == 0 && StringComparer.Ordinal.Compare(c.TreePath, cursor.TreePath) > 0);

@@ -37,6 +37,13 @@ vi.mock('../../../features/personas/PersonaAvatar', () => ({
   PersonaAvatar: () => null,
 }));
 
+// Мутабельные держатели для моков: лента useSession (полоса шагов считает по ней
+// реплики человека) и обработчики onMessage (тесты финала шлют события в шелл).
+const { mockFeedItems, onMessageHandlers } = vi.hoisted(() => ({
+  mockFeedItems: [] as Array<{ kind: string; text?: string; auto?: boolean; systemDirective?: boolean; staffNote?: string; viaAgent?: boolean }>,
+  onMessageHandlers: [] as Array<(msg: { sessionId: string; type: string }) => void>,
+}));
+
 // Моки тяжёлых зависимостей шелла (c1): ChatPanel/HubHeader тянут навигацию и ленту,
 // lib/api — все доменные API, сторы defaultPersona/personas и signalr — сеть при импорте.
 // В тестах гонки start они не вызываются (start подменён, сессия не резолвится).
@@ -50,7 +57,18 @@ vi.mock('../../../lib/api', () => ({
     personas: { quickCreate: async () => ({}), makeDefault: async () => {}, remove: async () => {} },
   },
 }));
-vi.mock('../../../lib/signalr', () => ({ onMessage: () => () => {} }));
+// Лента сессии: шелл считает реплики человека по items (своё user_message сервер
+// отправителю не бордкастит — источник истины лента, см. OnboardingPage).
+vi.mock('../../../hooks/useSession', () => ({
+  useSession: () => ({ items: mockFeedItems }),
+}));
+// onMessage перехватывается: тесты финала (c2) шлют onboarding_completed/result.
+vi.mock('../../../lib/signalr', () => ({
+  onMessage: (cb: (msg: { sessionId: string; type: string }) => void) => {
+    onMessageHandlers.push(cb);
+    return () => {};
+  },
+}));
 vi.mock('../../../lib/toast', () => ({ showToast: () => {} }));
 vi.mock('../../../lib/defaultPersona', () => ({
   useMe: () => ({ loaded: true, defaultPersonaId: null, needsOnboarding: false, onboardingSessionId: null }),
@@ -75,6 +93,13 @@ const persona = (over: Partial<Persona> = {}): Persona => ({
   avatar: { kind: 'initials', color: 'orange' },
   memoryEnabled: false,
   ...over,
+});
+
+// Сессия знакомства для тестов шелла: messageCount намеренно 0 — на фронте он
+// по ходу разговора не растёт, полоса шагов его не использует (считает ленту).
+const introSession = (id: string): Session => ({
+  id, mode: 'acceptEdits', status: 'active', messageCount: 0,
+  createdAt: '2026-12-07T00:00:00Z', updatedAt: '2026-12-07T00:00:00Z',
 });
 
 function render(ui: ReactElement) {
@@ -133,7 +158,7 @@ describe('карточка-приглашение на «Чатах» (В2)', ()
     let started = 0;
     let picked = 0;
     const container = render(createElement(IntroInviteCard, {
-      persona: persona(),
+      persona: persona(), isMobile: true,
       onStart: () => { started++; },
       onPickAnother: () => { picked++; },
     }));
@@ -147,7 +172,7 @@ describe('карточка-приглашение на «Чатах» (В2)', ()
 
   it('состояние «на середине»: «Продолжить знакомство», без «Выбрать другого ассистента»', () => {
     const container = render(createElement(IntroInviteCard, {
-      persona: persona(), going: true,
+      persona: persona(), isMobile: true, going: true,
       onStart: () => {}, onPickAnother: () => {},
     }));
     expect(container.textContent).toContain('Знакомство на середине');
@@ -161,7 +186,7 @@ describe('финал «Ассистент готов» (В2)', () => {
   it('с персоной: «Знакомьтесь: Ника», «Начать первый чат» → onStartFirstChat', async () => {
     let started = 0;
     const container = render(createElement(AssistantReadyCard, {
-      persona: persona(),
+      persona: persona(), isMobile: true,
       onStartFirstChat: () => { started++; },
       onLater: () => {},
     }));
@@ -173,7 +198,7 @@ describe('финал «Ассистент готов» (В2)', () => {
   it('стор персон не доехал (persona=null): заголовок «Ассистент готов», кнопка на месте', async () => {
     let started = 0;
     const container = render(createElement(AssistantReadyCard, {
-      persona: null,
+      persona: null, isMobile: true,
       onStartFirstChat: () => { started++; },
       onLater: () => {},
     }));
@@ -186,7 +211,7 @@ describe('финал «Ассистент готов» (В2)', () => {
   it('«К чатам» → onLater', async () => {
     let later = 0;
     const container = render(createElement(AssistantReadyCard, {
-      persona: persona(),
+      persona: persona(), isMobile: true,
       onStartFirstChat: () => {},
       onLater: () => { later++; },
     }));
@@ -236,5 +261,121 @@ describe('гонка двойного открытия шелла (В2, c1)', ()
     expect(retry).toBeDefined();
     await click(retry);
     expect(startCalls).toBe(2); // кнопка снова активна — повтор зовёт start
+  });
+});
+
+// Полоса шагов по репликам человека (В2д, c1). Событие user_message шеллу не
+// приходит: сервер исключает own-соединение при бордкасте (TurnIntake исходит
+// senderConnectionId), поэтому источник истины — лента (оптимистичный баллон
+// useSession.send + история при резюме). Мутация «introStep = 0» краснит первый
+// тест: после реплики второй отрезок не получает aria-current="step".
+describe('полоса шагов по репликам человека (В2д, c1)', () => {
+  it('до ответа — шаг 1; после user_message в ленте — второй отрезок aria-current="step"', async () => {
+    mockFeedItems.length = 0;
+    onMessageHandlers.length = 0;
+    const container = doc.createElement('div');
+    doc.body.appendChild(container);
+    const root = createRoot(container);
+    const start = async () => introSession('s-step');
+    const shell = () => createElement(IntroChatShell, {
+      kind: 'user', title: 'Знакомство', subtitle: 'тест', start, onDone: () => {},
+    });
+    await act(async () => { root.render(shell()); });
+    // До ответа человека — шаг 1: aria-current на первом отрезке
+    let lis = Array.from(container.querySelectorAll('li'));
+    expect(lis.length).toBe(3);
+    expect(lis[0].getAttribute('aria-current')).toBe('step');
+    expect(lis[1].getAttribute('aria-current')).toBeNull();
+    // Ответ человека в ленте → шаг 2 («Имя и характер», 2 из 3)
+    mockFeedItems.push({ kind: 'user_message', text: 'Меня зовут Андрей' });
+    await act(async () => { root.render(shell()); });
+    lis = Array.from(container.querySelectorAll('li'));
+    expect(lis[1].getAttribute('aria-current')).toBe('step');
+    expect(lis[0].getAttribute('aria-current')).toBeNull();
+    expect(lis[2].getAttribute('aria-current')).toBeNull();
+  });
+
+  it('затравка (systemDirective) и авто-ход — не реплики человека: шаг не двигается', async () => {
+    mockFeedItems.length = 0;
+    onMessageHandlers.length = 0;
+    const container = doc.createElement('div');
+    doc.body.appendChild(container);
+    const root = createRoot(container);
+    const start = async () => introSession('s-kickoff');
+    await act(async () => { root.render(createElement(IntroChatShell, {
+      kind: 'user', title: 'Знакомство', subtitle: 'тест', start, onDone: () => {},
+    })); });
+    // Затравка интервью и авто-ход — служебные, шаг не двигают
+    mockFeedItems.push({ kind: 'user_message', text: 'kickoff', systemDirective: true });
+    mockFeedItems.push({ kind: 'user_message', text: 'авто', auto: true });
+    await act(async () => { root.render(createElement(IntroChatShell, {
+      kind: 'user', title: 'Знакомство', subtitle: 'тест', start, onDone: () => {},
+    })); });
+    const lis = Array.from(container.querySelectorAll('li'));
+    expect(lis[0].getAttribute('aria-current')).toBe('step');
+    expect(lis[1].getAttribute('aria-current')).toBeNull();
+  });
+});
+
+// Полоса шагов закрыта на экране итога (В2д, c2): спека introdone — «полоса шагов
+// закрыта ЦЕЛИКОМ» (screens-onboarding.md:59). Мутация «убрать !readyShown» краснит:
+// <ol> остаётся в DOM после result.
+describe('полоса шагов закрыта на экране итога (В2д, c2)', () => {
+  it('readyShown — <ol> в DOM нет, карточка «Ассистент готов» на месте', async () => {
+    mockFeedItems.length = 0;
+    onMessageHandlers.length = 0;
+    const container = doc.createElement('div');
+    doc.body.appendChild(container);
+    const root = createRoot(container);
+    const start = async () => introSession('s-done');
+    await act(async () => { root.render(createElement(IntroChatShell, {
+      kind: 'user', title: 'Знакомство', subtitle: 'тест', start, onDone: () => {},
+    })); });
+    // До финала полоса на месте
+    expect(container.querySelector('ol')).not.toBeNull();
+    // Завершение онбординга + конец хода → readyShown (личное знакомство)
+    await act(async () => {
+      for (const h of onMessageHandlers) h({ sessionId: 's-done', type: 'onboarding_completed' });
+    });
+    await act(async () => {
+      for (const h of onMessageHandlers) h({ sessionId: 's-done', type: 'result', subtype: 'success' });
+    });
+    expect(container.querySelector('ol')).toBeNull();
+    expect(container.textContent).toContain('Ассистент готов');
+  });
+});
+
+// Десктопные высоты кнопок карточек (В2д, c3): isMobile — значение, а не флаг.
+// Мутация «всегда isMobile» (вернуть hardcoded true) краснит: десктопная lg-кнопка
+// получает мобильные 48 вместо 52.
+describe('десктопные высоты кнопок карточек (В2д, c3)', () => {
+  it('isMobile=false — lg-кнопка десктопной высоты (minHeight 52, не 48)', () => {
+    const desk = render(createElement(AssistantReadyCard, {
+      persona: persona(), isMobile: false,
+      onStartFirstChat: () => {}, onLater: () => {},
+    }));
+    const deskBtn = buttonWith(desk, 'Начать первый чат') as HTMLElement;
+    // Мобильный lg = 48 (height+minHeight); десктопный lg = minHeight 52 без фикс-высоты
+    expect(deskBtn.style.minHeight).toBe('52px');
+    expect(deskBtn.style.height).not.toBe('48px');
+    // Мобильная ветка — 48: обе высоты действительно различаются
+    const mob = render(createElement(AssistantReadyCard, {
+      persona: persona(), isMobile: true,
+      onStartFirstChat: () => {}, onLater: () => {},
+    }));
+    const mobBtn = buttonWith(mob, 'Начать первый чат') as HTMLElement;
+    expect(mobBtn.style.minHeight).toBe('48px');
+  });
+
+  it('IntroInviteCard: isMobile=false — десктопные высоты обеих кнопок', () => {
+    const desk = render(createElement(IntroInviteCard, {
+      persona: persona(), isMobile: false,
+      onStart: () => {}, onPickAnother: () => {},
+    }));
+    const primary = buttonWith(desk, 'Познакомиться') as HTMLElement;
+    const ghost = buttonWith(desk, 'Выбрать другого ассистента') as HTMLElement;
+    expect(primary.style.minHeight).toBe('52px'); // lg
+    expect(ghost.style.minHeight).toBe('40px');   // md, без фикс-высоты
+    expect(primary.style.height).not.toBe('48px');
   });
 });

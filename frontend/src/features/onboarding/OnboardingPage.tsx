@@ -22,6 +22,7 @@ import { PageCanvas } from '../../components/ui/PageCanvas';
 import { HubHeader } from '../../components/HubHeader';
 import type { HubTabValue } from '../../components/HubTabs';
 import { ChatPanel } from '../../components/ChatPanel';
+import { useSession } from '../../hooks/useSession';
 import { onMessage } from '../../lib/signalr';
 import { showToast } from '../../lib/toast';
 import { useIsMobile } from '../../lib/breakpoints';
@@ -182,10 +183,23 @@ export function IntroChatShell({ kind, title, subtitle, project, start, onDone, 
     ? (personas.find(p => p.id === me.defaultPersonaId) ?? null)
     : null;
 
+  // Лента разговора: по ней полоса шагов считает реплики человека. Событие
+  // user_message здесь не источник: сервер НЕ бордкастит реплику отправителю
+  // (TurnIntake исходит senderConnectionId — отправитель баллон уже нарисовал сам),
+  // а session.messageCount на фронте не растёт по ходу разговора. Лента же содержит
+  // и оптимистичный баллон useSession.send, и историю при резюме прерванного
+  // интервью — шаг верен в обоих случаях.
+  const { items: feedItems } = useSession(session?.id ?? null, project?.id);
+  // Реплики человека: затравка (systemDirective), авто-ходы и служебные плашки штаба
+  // — не ответы интервью.
+  const humanReplies = feedItems.filter(i =>
+    i.kind === 'user_message' && !i.auto && !i.systemDirective && !i.staffNote && !i.viaAgent,
+  ).length;
+
   // Полоса шагов (В2): веха, не счётчик реплик — см. комментарий к INTRO_STEPS
   const introStep = (completed || readyShown)
     ? INTRO_STEPS.length - 1
-    : (session && session.messageCount >= 2 ? 1 : 0);
+    : (humanReplies >= 1 ? 1 : 0);
 
   const load = useCallback(() => {
     setError(null);
@@ -430,8 +444,9 @@ export function IntroChatShell({ kind, title, subtitle, project, start, onDone, 
       </div>
 
       {/* Полоса шагов (В2): под шапкой, только на мобиле и только личное знакомство
-          (проектные шаги — В4). На десктопе прогресса нет (решение 2 спеки). */}
-      {isMobile && kind === 'user' && (
+          (проектные шаги — В4). На десктопе прогресса нет (решение 2 спеки).
+          На экране итога (introdone) полоса закрыта ЦЕЛИКОМ (спека, screens-onboarding.md:59). */}
+      {isMobile && kind === 'user' && !readyShown && (
         <Steps
           steps={INTRO_STEPS}
           current={introStep}
@@ -449,6 +464,7 @@ export function IntroChatShell({ kind, title, subtitle, project, start, onDone, 
           /* Финал (В2): карточка «Ассистент готов» вместо ленты — явный следующий шаг */
           <AssistantReadyCard
             persona={readyPersona}
+            isMobile={isMobile}
             onStartFirstChat={() => void startFirstChat()}
             onLater={onDone}
             starting={startingFirstChat}

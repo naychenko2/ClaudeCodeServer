@@ -21,6 +21,9 @@ import { PersonaAvatar } from '../personas/PersonaAvatar';
 export interface IntroInviteCardProps {
   // Дефолт-персона-заготовка: аватар и имя в карточке
   persona: Persona;
+  // Мобильная раскладка (высоты каркаса Г): значение из useIsMobile() вызывающего,
+  // а не флаг — на десктопе кнопки получают десктопные высоты
+  isMobile: boolean;
   // Идёт знакомство (me.onboardingSessionId): карточка «на середине»
   going?: boolean;
   // «Познакомиться» / «Продолжить знакомство» — открыть оверлей знакомства
@@ -31,7 +34,7 @@ export interface IntroInviteCardProps {
   starting?: boolean;
 }
 
-export function IntroInviteCard({ persona, going = false, onStart, onPickAnother, starting }: IntroInviteCardProps) {
+export function IntroInviteCard({ persona, isMobile, going = false, onStart, onPickAnother, starting }: IntroInviteCardProps) {
   return (
     <div style={{
       display: 'flex', flexDirection: 'column', gap: SP.md,
@@ -58,14 +61,14 @@ export function IntroInviteCard({ persona, going = false, onStart, onPickAnother
         </div>
       </div>
       <Button
-        variant="primary" size="lg" isMobile fullWidth glow loading={starting}
+        variant="primary" size="lg" isMobile={isMobile} fullWidth glow loading={starting}
         leftIcon={<Sparkles size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
         onClick={onStart}
       >
         {going ? 'Продолжить знакомство' : 'Познакомиться'}
       </Button>
       {!going && (
-        <Button variant="ghost" size="md" isMobile fullWidth onClick={onPickAnother}>
+        <Button variant="ghost" size="md" isMobile={isMobile} fullWidth onClick={onPickAnother}>
           Выбрать другого ассистента
         </Button>
       )}

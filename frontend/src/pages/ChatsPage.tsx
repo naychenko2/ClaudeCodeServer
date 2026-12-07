@@ -562,6 +562,7 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
                 <div style={{ flexShrink: 0, marginBottom: SP.md }}>
                   <IntroInviteCard
                     persona={defaultPersona}
+                    isMobile={isMobile}
                     going={!!me.onboardingSessionId}
                     onStart={() => window.dispatchEvent(new CustomEvent(OPEN_INTRO_EVENT))}
                     onPickAnother={() => onHubTab('personas')}

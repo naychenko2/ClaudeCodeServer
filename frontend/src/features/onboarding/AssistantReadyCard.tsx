@@ -14,6 +14,9 @@ export interface AssistantReadyCardProps {
   // Дефолт-персона после знакомства; null — стор персон ещё не доехал
   // (заголовок и кнопка есть, портрет и подпись скрыты)
   persona: Persona | null;
+  // Мобильная раскладка (высоты каркаса Г): значение из useIsMobile() вызывающего,
+  // а не флаг — на десктопе кнопки получают десктопные высоты
+  isMobile: boolean;
   // «Начать первый чат» — создать чат с ассистентом и открыть его
   onStartFirstChat: () => void;
   // «К чатам» — закрыть оверлей, не начиная чат
@@ -21,7 +24,7 @@ export interface AssistantReadyCardProps {
   starting?: boolean;
 }
 
-export function AssistantReadyCard({ persona, onStartFirstChat, onLater, starting }: AssistantReadyCardProps) {
+export function AssistantReadyCard({ persona, isMobile, onStartFirstChat, onLater, starting }: AssistantReadyCardProps) {
   return (
     <div style={{
       flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -50,7 +53,7 @@ export function AssistantReadyCard({ persona, onStartFirstChat, onLater, startin
           </div>
         </div>
         <Button
-          variant="primary" size="lg" isMobile fullWidth glow
+          variant="primary" size="lg" isMobile={isMobile} fullWidth glow
           loading={starting}
           leftIcon={<Sparkles size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
           onClick={onStartFirstChat}
@@ -58,7 +61,7 @@ export function AssistantReadyCard({ persona, onStartFirstChat, onLater, startin
           Начать первый чат
         </Button>
         <Button
-          variant="ghost" size="md" isMobile fullWidth
+          variant="ghost" size="md" isMobile={isMobile} fullWidth
           leftIcon={<MessageCircle size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
           onClick={onLater}
         >

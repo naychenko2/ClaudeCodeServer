@@ -17,13 +17,25 @@ namespace ClaudeHomeServer.Tests.Controllers;
 // юнит-тестами SubscriptionOAuthUsageServiceTests.LoginCommandFor_*; здесь проверяем,
 // что контроллер реально прокидывает поле в JSON-ответ для аккаунта пула.
 [Trait("Category", "Host")]
-public class UsageControllerTests : IClassFixture<TestWebApplicationFactory>
+public class UsageControllerTests : IClassFixture<TestWebApplicationFactory>, IClassFixture<UsageControllerTests.RiskHost>
 {
-    private readonly TestWebApplicationFactory _factory;
+    /// <summary>
+    /// Свой хост для теста уровня тревоги: запись снимка в UsageService (синглтон хоста)
+    /// протекла бы в тесты подсчёта снимков на общем хосте класса. Хост на класс, а не на
+    /// тест — его создаёт xunit через IClassFixture (храповик HostPerClassRatchet).
+    /// </summary>
+    public sealed class RiskHost : TestWebApplicationFactory
+    {
+        public RiskHost() => ExtraConfig[$"{ClaudeSubscriptionPool.Section}:claude:OAuthToken"] = "token-one";
+    }
 
-    public UsageControllerTests(TestWebApplicationFactory factory)
+    private readonly TestWebApplicationFactory _factory;
+    private readonly RiskHost _riskHost;
+
+    public UsageControllerTests(TestWebApplicationFactory factory, RiskHost riskHost)
     {
         _factory = factory;
+        _riskHost = riskHost;
     }
 
     // Приёмка-2 (задача 977c3ee5): «вторая подписка не отображается». Пул из двух
@@ -343,13 +355,12 @@ public class UsageControllerTests : IClassFixture<TestWebApplicationFactory>
     // Уровень тревоги окна приходит с сервером полем level прогноза (WindowPace.LevelOf —
     // единственное место расчёта порогов): 95 % израсходовано — risk по факту утилизации
     // (≥ 90), фронту не нужно гадать по проекции. Фронт пороги не сравнивает, он печатает.
-    // Своя фабрика: запись снимка в общий стор класса протекла бы в тесты подсчёта
+    // Свой хост (RiskHost): запись снимка в общий стор класса протекла бы в тесты подсчёта
     // снимков (UsageService — синглтон хоста, снимок виден всем тестам класса).
     [Fact]
     public async Task GetUsage_LevelOkna_VysokayaUtilizaciya_Risk()
     {
-        using var own = new TestWebApplicationFactory();
-        own.ExtraConfig[$"{ClaudeSubscriptionPool.Section}:claude:OAuthToken"] = "token-one";
+        var own = _riskHost;
         var usage = own.Services.GetRequiredService<UsageService>();
         var future = DateTime.UtcNow.AddHours(2).ToString("o");
         usage.Record("five_hour", 0.95, "allowed", isUsingOverage: false, resetsAt: future, subscriptionKey: "claude");

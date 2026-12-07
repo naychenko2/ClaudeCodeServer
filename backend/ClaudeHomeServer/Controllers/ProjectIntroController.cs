@@ -1,3 +1,5 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Access;
@@ -9,17 +11,47 @@ using Microsoft.AspNetCore.Mvc;
 namespace ClaudeHomeServer.Controllers;
 
 /// <summary>
-/// Выход из баннера знакомства проекта (D2, разрез онбординга): отказ и возврат.
-/// Проверка-и-запись — под <see cref="ProjectIntroLocks.For"/> по id проекта: устаревшее
-/// состояние отвечает 409 по ТЕКУЩЕМУ состоянию, повторный отказ/возврат — 409.
+/// Выход из баннера знакомства проекта (D2, разрез онбординга): отказ, возврат и быстрый
+/// проход «под ключ» (Б3). Проверка-и-запись — под <see cref="ProjectIntroLocks.For"/> по id
+/// проекта: устаревшее состояние отвечает 409 по ТЕКУЩЕМУ состоянию, повторный отказ/возврат — 409.
+/// Право — <see cref="ProjectRight.Configure"/> (классовый атрибут: ключ "id", общее право для
+/// decline/restore/quick; методный ProjectScope без Key="id" сломал бы резолв ключа маршрута).
 /// </summary>
 [ProjectCapability(ProjectCapabilityArea.Platform, ProjectKey = "id")]
 [ProjectScope(Key = "id", Right = ProjectRight.Configure)]
 [ApiController]
 [Authorize]
 [Route("api/projects/{id}/intro")]
-public class ProjectIntroController(ProjectManager projects) : ControllerBase
+public class ProjectIntroController(ProjectManager projects, ProjectQuickIntroService quick)
+    : ControllerBase
 {
+    private string UserId => User.FindFirstValue(JwtRegisteredClaimNames.Sub)!;
+
+    // Быстрый проход знакомства «под ключ» (Б3, вариант В2): руководитель проекта и каркас
+    // одним кликом человека, без вызова модели. Тело { leadPersonaId?, presetKey }. Все записи —
+    // под ProjectIntroLocks.For(id) (общий с start/preset/decline): два параллельных quick →
+    // одна персона, второй 409 (перечитывание под замком в сервисе). Ответ
+    // { leadPersonaId, preset: { created, skipped } | null }.
+    [HttpPost("quick")]
+    public async Task<IActionResult> Quick(string id, [FromBody] QuickIntroRequest req,
+        CancellationToken ct)
+    {
+        // Доступ к проекту проверил [ProjectScope] (чужой — 404, а не 403: существование не
+        // подтверждаем). Перечитывание под замком и 409 — в сервисе.
+        if (projects.GetById(id) is null) return NotFound();
+
+        var gate = ProjectIntroLocks.For(id);
+        await gate.WaitAsync(HttpContext.RequestAborted);
+        try
+        {
+            return await quick.QuickAsync(id, UserId, req.LeadPersonaId, req.PresetKey, ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     // Снять баннер знакомства: IntroState=declined, незавершённая сессия знакомства чистится
     // (ProjectManager.SetIntroState). Повторный decline → 409.
     [HttpPost("decline")]
@@ -65,3 +97,9 @@ public class ProjectIntroController(ProjectManager projects) : ControllerBase
         }
     }
 }
+
+// Тело быстрого прохода (Б3): leadPersonaId — выбрать руководителем существующую персону
+// команды проекта (иначе создаётся новая из шаблона); presetKey — ключ каркаса из каталога
+// или "none" (отказ). Оба необязательны: без leadPersonaId создаётся шаблон, без/пустой
+// presetKey трактуется как "none".
+public record QuickIntroRequest(string? LeadPersonaId, string? PresetKey);

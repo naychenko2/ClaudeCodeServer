@@ -205,10 +205,13 @@ public static class ServerMetrics
         unit: "{event}",
         description: "Начато знакомство (создана онбординг-сессия)");
 
+    // Тег via — чем завершено знакомство (Б3): "interview" — интервью/применение итогов,
+    // "quick" — быстрый проход одним кликом, "declined" — отказ от баннера. Без разбивки
+    // не увидеть, не убил ли быстрый путь персонализацию (доля passing по способу).
     public static readonly Counter<long> IntroCompleted = _meter.CreateCounter<long>(
         "ccs.intro.completed",
         unit: "{event}",
-        description: "Знакомство завершено (дефолт назначен из онбординг-сессии)");
+        description: "Знакомство завершено (via: interview | quick | declined)");
 
     // Решение по каркасу проекта (знакомство v2): применение или отказ. Тег reason —
     // ключ пресета либо "none" (отказ): без разбивки не посчитать долю принявших каркас
@@ -364,9 +367,21 @@ public static class ServerMetrics
         TelemetryHeartbeat.Add(1);
     }
 
-    // Знакомство (план 2.10): без тегов — только счётчик события.
+    // Знакомство (план 2.10): started — без тегов, только счётчик события.
     public static void RecordIntroStarted() => IntroStarted.Add(1);
-    public static void RecordIntroCompleted() => IntroCompleted.Add(1);
+
+    /// <summary>
+    /// Завершение знакомства с тегом <paramref name="via"/> (Б3). Значения — из кода
+    /// ("interview"/"quick"/"declined"), поэтому без MetricTagGuard — но форма проверяется,
+    /// чтобы случайный путь/свободный текст не завёл ряд (как у <see cref="RecordPresetApplied"/>).
+    /// </summary>
+    public static void RecordIntroCompleted(string via)
+    {
+        var tag = via is not null && via.Length <= 16
+                  && via.All(c => char.IsAsciiLetterOrDigit(c))
+            ? via : MetricTagGuard.Overflow;
+        IntroCompleted.Add(1, new KeyValuePair<string, object?>("via", tag));
+    }
 
     /// <summary>
     /// Решение по каркасу проекта. <paramref name="reason"/> — ключ пресета ("docs" / "dev" /

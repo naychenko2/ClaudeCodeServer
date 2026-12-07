@@ -582,6 +582,21 @@ public class ProjectManager : IProjectManager
         return project;
     }
 
+    // Зафиксировать завершение знакомства проекта (Б3, быстрый проход): IntroState=done
+    // (ярлык стора — повторный quick отвечает 409) и IntroCompletedVia=чем завершено
+    // ("quick"). Пишется ПОСЛЕДНИМ шагом быстрого прохода — как PresetKey в применении
+    // каркаса: до этой записи повтор добирает недостающее, после — 409.
+    public Project SetIntroCompleted(string id, string via)
+    {
+        var project = _projects.GetValueOrDefault(id)
+            ?? throw new KeyNotFoundException($"Проект не найден: {id}");
+        project.IntroState = ProjectIntroState.Done;
+        project.IntroCompletedVia = via;
+        project.UpdatedAt = DateTime.UtcNow;
+        Save();
+        return project;
+    }
+
     // Список участников общего проекта (shared-projects). Пустой список нормализует сама
     // модель в null. Валидацию (роли, дубли, владельца) делает ProjectMembershipService.
     public Project SetMembers(string id, List<ProjectMember>? members)

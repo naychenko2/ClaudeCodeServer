@@ -14,6 +14,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using ClaudeHomeServer.Services.Composition;
+using ClaudeHomeServer.Services.Onboarding;
 
 namespace ClaudeHomeServer.Controllers;
 
@@ -101,7 +102,10 @@ public class OnboardingController(SessionManager sessions, UserStore users,
         var project = projects.GetById(projectId);
         if (project is null) return NotFound();
 
-        var gate = LockFor("project:" + projectId);
+        // Замок — общий с /preset, /intro/decline, /intro/restore и /intro/quick (Б3):
+        // параллельный start и быстрый проход не должны гонять OnboardingSessionId/состояние
+        // знакомства одновременно. Реестр — ProjectIntroLocks (статический, по id проекта).
+        var gate = ProjectIntroLocks.For(projectId);
         await gate.WaitAsync(HttpContext.RequestAborted);
         Session? session = null;
         var created = false;

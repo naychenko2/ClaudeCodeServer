@@ -549,7 +549,11 @@ public sealed class PersonasCrudService(
     // сессии не требует) или баннером, поэтому живая ссылка на сессию больше не нужна.
     // Публичный — единая точка финализации для make-default, apply-transcript
     // (OnboardingController) и Б3 (POST /intro/quick); без зависимости от HttpContext.
-    public async Task FinalizeOnboardingAsync(string userId, Session onboarding, Persona persona)
+    // via — чем завершено знакомство для метрики ccs.intro.completed ("interview" по
+    // умолчанию; быстрый проход (Б3) передаёт "quick"). На поведение финализации не влияет —
+    // только тег телеметрии.
+    public async Task FinalizeOnboardingAsync(string userId, Session onboarding, Persona persona,
+        string? via = null)
     {
         var gate = FinalizeLocks.GetOrAdd(onboarding.Id, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync();
@@ -600,8 +604,9 @@ public sealed class PersonasCrudService(
             // или кнопке «Перейти в систему» — событие лишь помечает завершение
             await sessions.BroadcastSessionMessageAsync(onboarding.Id,
                 new OnboardingCompletedMessage(onboarding.OnboardingKind!, persona.Id, onboarding.ProjectId));
-            // Телеметрия знакомства (план 2.10): без разрезов по пользователю.
-            Core.Telemetry.ServerMetrics.RecordIntroCompleted();
+            // Телеметрия знакомства (план 2.10): без разрезов по пользователю, тег via —
+            // чем завершено (интервью по умолчанию, быстрый проход — "quick", Б3).
+            Core.Telemetry.ServerMetrics.RecordIntroCompleted(via ?? "interview");
             // Финализация доведена до конца (событие и метрика ушли) — только теперь
             // помечаем сессию финализированной; см. комментарий к проверке выше (R-Б12, M1).
             sessions.SetOnboardingFinalized(onboarding.Id, userId);

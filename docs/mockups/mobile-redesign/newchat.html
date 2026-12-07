@@ -1,0 +1,1321 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Новый чат Г — выбор собеседника при начале чата</title>
+<!--
+  Фича: b1bbcf43-8838-4da3-8346-21fdb02a158d · шаг Г5.1 «Выбор персоны при начале чата», карточка 993948f2 (stepRef Г5.1).
+  Раздел витрины мобильного UI: index.html — концепции, kit.html — примитивы Г1, hub.html, project.html, chat.html,
+  composer.html, onboarding.html — экраны; эта страница — как новый чат начинается с понятного выбора собеседника.
+  Спецификация — раздел «Новый чат и выбор собеседника» в screens-chat.md рядом. Цвета — только переменные theme.css
+  (блок ТОКЕНЫ — дословная копия, её сверяет check.mjs), размеры — только шкалы design.ts (--fs-*/--sp-*/--r-*).
+  Адрес: newchat.html#<экран или слой>/<тема>/<ширина>/<состояние>, например newchat.html#n-new/dark/390/locked.
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&family=PT+Serif:wght@400;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* ===== ТОКЕНЫ: начало (вставлено из frontend/src/lib/theme.css) ===== */
+/*
+ * Тема приложения через CSS custom properties.
+ * Источник правды по семантике токенов — объект C в lib/design.ts (там ключи
+ * ссылаются на эти переменные). Здесь — конкретные значения для светлой и
+ * тёмной тем.
+ *
+ * Светлая тема (:root) = РОВНО текущие исторические значения C (визуально
+ * ничего не меняется). Тёмная (:root[data-theme="dark"]) — тёплый тёмный
+ * в духе Claude/Anthropic: тёмные тёплые нейтрали, тот же accent, off-white
+ * текст. Значение data-theme проставляет lib/themeMode.ts (и inline-скрипт
+ * в index.html до рендера, чтобы не мигало).
+ */
+
+:root {
+  /* Фоны */
+  --c-bg-main:     #F4F0E8;
+  --c-bg-panel:    #EDE7DC;
+  --c-bg-card:     #FBF8F2;
+  --c-bg-white:    #FFFFFF;
+  --c-bg-selected: #E8E1D4;
+  --c-bg-inset:    #E7E0D2;
+  /* Полупрозрачный утопленный тон: ниша на дудл-холсте, сквозь которую паттерн
+     чуть просвечивает (git-бар над композером) */
+  --c-bg-inset-soft: rgba(231, 224, 210, 0.55);
+
+  /* Текст */
+  --c-text-heading:   #2A251F;
+  --c-text-primary:   #39332B;
+  --c-text-secondary: #756B5E;
+  --c-text-muted:     #9A8F7E;
+  --c-on-accent:      #FBF8F2;
+  /* Текст/иконка поверх подложки, которая НЕ меняется с темой: лайтбокс медиа,
+     надписи поверх фото, инициалы на цветных кружках из палитр. Одинаков в обеих
+     темах — иначе в тёмной теме такой текст ушёл бы в тёмный на тёмном */
+  --c-on-dark:        #FFFFFF;
+
+  /* Акцент */
+  --c-accent:       #D97757;
+  --c-accent-light: #F4ECE1;
+  --c-accent-muted: #EAD3C5;
+  --c-accent-soft:  #E8A990;
+
+  /* Границы */
+  --c-border:       #E0D7C8;
+  --c-border-light: #E8E1D4;
+  --c-divider:      #DDD4C4;
+  --c-dashed:       #D0C6B4;
+  --c-track:        #D8CFBE;
+  --c-progress-track: #D8CFBE;  /* дорожка тонкой полосы и кольцо спиннера карточки инструмента */
+  --c-smoke:        #B4A899;  /* дымок значка ожидания */
+  --c-fab-smoke:    rgba(45, 35, 28, .7);  /* дым из трубы FAB — тёмный на светлом фоне */
+
+  /* Оверлей модалок */
+  --c-overlay: rgba(23, 19, 15, 0.42);
+
+  /* Стекло — подложка под текст поверх картинки (карточки чатов с лицом собеседника) */
+  --c-glass: rgba(255, 255, 255, 0.74);
+  /* Сильное стекло — колонки чатов «Стены»: дудл-фон холста читается сквозь них,
+     иначе ряд плотных карточек превращает экран в сплошную заливку */
+  --c-glass-strong: rgba(255, 255, 255, 0.22);
+
+  /* Плашка поверх ЧУЖОЙ картинки (значок на обложке канала, метка на превью).
+     От темы НЕ зависит намеренно: под ней логотип телеканала любого цвета, и светлая
+     подложка со светлой иконкой на белом логотипе исчезала бы совсем — как и чёрные
+     поля вокруг кадра, это свойство медиа, а не оформления интерфейса. */
+  --c-media-scrim: rgba(0, 0, 0, 0.55);
+  /* Поля вокруг кадра с другим соотношением сторон — тоже свойство медиа, а не темы */
+  --c-media-backdrop: #000000;
+
+  /* Подложка ответа ассистента: полупрозрачный «лист» поверх дудл-фона страницы */
+  --c-msg-bg: rgba(251, 248, 242, 0.42);
+
+  /* Статусы */
+  --c-success:      #5E8B4E;
+  --c-success-bg:   #E9F1E8;
+  --c-success-text: #3F7A4F;
+  --c-warning:      #C9923E;
+  --c-warning-bg:   #FBEFE0;
+  --c-warning-text: #8A6A28;
+  /* Текст/цифры поверх сплошного warning-фона: тёмный в ОБЕИХ темах — жёлтый
+     сам по себе светлый, светлый текст на нём не читается */
+  --c-on-warning:   #201C18;
+  --c-danger:        #B4452F;
+  --c-danger-bg:     #FBF1EC;
+  --c-danger-text:   #B4452F;
+  --c-danger-border: #F5C6BF;
+  --c-info:    #3E7CA6;
+  --c-info-bg: #E7EFF5;
+
+  /* Режим «План» */
+  --c-rose:        #B0527C;  /* серия «glif» в аналитике расхода; вне тройки цены */
+  --c-rose-text:   #8E3D62;  /* моноширинные значения glif на подложке */
+  --c-plan:        #6C5CB0;
+  --c-plan-light:  #EEEBF8;
+  --c-plan-text:   #4E4196;
+  --c-plan-border: #D6CFEF;
+
+  /* Хаб-навигатор (верхний уровень) — своя «чернильная» гамма мимо accent:
+     тёмная плашка активного раздела в светлой теме, кремовый текст на ней */
+  --c-nav-ink:    #2A251F;
+  --c-on-nav-ink: #F4ECE1;
+  /* Активная вкладка таббара хаба. В светлой — та же чернильная плашка; в тёмной
+     своя пара (не инверсия nav-ink: светлая плашка там ярче главной кнопки) */
+  --c-nav-active:    #2A251F;
+  --c-on-nav-active: #F4ECE1;
+  --c-nav-active-edge: #2A251F; /* кромка плашки; в светлой сливается с ней */
+
+  /* Diff */
+  --c-diff-add-bg:   #E8F5E9;
+  --c-diff-add-text: #1B5E20;
+  --c-diff-rem-bg:   #FFEBEE;
+  --c-diff-rem-text: #B71C1C;
+
+  /* Вывод инструментов */
+  --c-term-bg:      #2A251F;
+  --c-term-text:    #D8CFC0;
+  --c-term-error:   #F0B8AC;
+  --c-output-bg:    #FFFFFF;
+  --c-output-border:#DED4C2;
+
+  /* Тени (rgba построены под светлый фон) */
+  /* focus-кольцо — плотное кольцо 2 px с мягким ореолом (решение владельца, доработка
+     85257ab5; по замеру Веры e9f3f875 ореол к фону 1.14–1.15:1 — как свечение не читается,
+     кольцо на глаз плотное). Ядро — затемнённый accent #B0563B: контраст к карточке
+     4.67:1 (#FBF8F2) и 4.95:1 (#FFFFFF) при пороге 3:1; одиночное кольцо accent
+     (2.95:1) норму не брало. Наружный радиус держим 4 px и не даём упираться в
+     обрезающий предок: у полосы вкладок под вкладками — запас 8 px (замер 01a1af3e). */
+  --shadow-focus:    0 0 0 2px #B0563B, 0 0 0 4px rgba(217, 119, 87, 0.14);
+  /* Кольцо на accent-заполненном контроле (включённый Toggle): ядро — светлый фон
+     #FFFFFF, 3.12:1 к accent #D97757 (обычное ядро #B0563B давало 1.59:1 — кайма едва
+     различима; карточный #FBF8F2 — 2.94:1, порога 3:1 не берёт). Ореол — прежний
+     accent: он лежит за пределами элемента, на карточке. */
+  --shadow-focus-on-accent: 0 0 0 2px #FFFFFF, 0 0 0 4px rgba(217, 119, 87, 0.14);
+  /* Мягкое danger-свечение для фокуса ошибочного поля — той же геометрии, что
+     shadow-focus, но цветом C.danger: поле подсвечено, но читается как «ошибка»,
+     а не «активный ввод» (макет docs/mockups/model-route-error-state.html) */
+  --shadow-focus-danger: 0 0 0 3px rgba(180, 69, 47, 0.14);
+  --shadow-card:     0 2px 8px rgba(60, 50, 35, 0.05);
+  --shadow-selected: 0 0 0 3px var(--c-accent-light);
+  /* Панели-острова (Islands): заметнее карточной — контактная тень + мягкий разлёт,
+     чтобы остров читался «приподнятым» над холстом */
+  --shadow-island:   0 1px 2px rgba(60, 50, 35, 0.06), 0 6px 20px rgba(60, 50, 35, 0.10);
+  /* Та же тень острова, но как filter: повторяет КОНТУР фигуры, а не её рамку —
+     для прозрачных картинок и SVG (логотип на форме входа), где box-shadow
+     обвёл бы прямоугольник вокруг рисунка */
+  --drop-island:     drop-shadow(0 1px 2px rgba(60, 50, 35, 0.06)) drop-shadow(0 6px 20px rgba(60, 50, 35, 0.10));
+  /* Та же высота, что у острова, но разлёт ВВЕРХ: для элементов, стоящих на самой
+     кромке холста (композер с губой) — там нижнюю половину обычной тени срезает край */
+  --shadow-lift:     0 -1px 2px rgba(60, 50, 35, 0.06), 0 -6px 20px rgba(60, 50, 35, 0.10);
+  /* Мягкий подъём вверх — верхняя губа композера: над ней узкий зазор и лента */
+  --shadow-lift-soft: 0 -1px 2px rgba(60, 50, 35, 0.06), 0 -3px 10px rgba(60, 50, 35, 0.08);
+  --shadow-dropdown: 0 8px 28px rgba(60, 50, 35, 0.16);
+  --shadow-modal:    0 24px 60px rgba(23, 19, 15, 0.40);
+  /* Попап-превью панели: остров, поднятый НАД раскладкой. Один размытый слой
+     читается как дымка, поэтому тень двойная — плотная контактная у самой кромки
+     плюс широкий разлёт: он и создаёт ощущение высоты над соседними панелями */
+  --shadow-peek:     0 2px 6px rgba(60, 50, 35, 0.14), 0 20px 48px rgba(23, 19, 15, 0.32);
+  --shadow-sheet:    0 -8px 40px rgba(23, 19, 15, 0.22);
+  --shadow-button:   0 4px 14px rgba(217, 119, 87, 0.30);
+  /* Индиго-ореол основной кнопки плана — та же геометрия, что у shadow-button,
+     но цветом C.plan (визуально кнопка «Одобрить и выполнить» принадлежит
+     своему режиму, а не общему accent — гайд дизайн-системы) */
+  --shadow-plan-button: 0 4px 14px rgba(108, 92, 176, 0.30);
+  --shadow-fab:      0 6px 18px rgba(217, 119, 87, 0.42);
+  /* Та же геометрия свечения, но нейтральная — для FAB без accent-заливки
+     (кнопка-логотип AI-хаба): ореол должен быть в цвет самой кнопки, а не accent */
+  --shadow-fab-neutral: 0 6px 18px rgba(60, 50, 35, 0.22);
+  /* Янтарный ореол «нужен ответ» (FAB): статичная подсветка при prefers-reduced-motion,
+     в обычном режиме кадры задаёт анимация cc-fab-alert. Тот же нейтральный контактный
+     слой, что у fab-neutral, плюс цветное кольцо цвета предупреждения. */
+  --shadow-alert:    0 0 0 4px rgba(201, 146, 62, 0.26), 0 6px 18px rgba(60, 50, 35, 0.22);
+  --shadow-thumb:    0 1px 3px rgba(42, 37, 31, 0.12);
+  /* Прожатие карточки под пальцем/курсором: тень уходит ВНУТРЬ — вместо подъёма
+     над фоном элемент проваливается в него. Держим слабой: это отклик на 150мс,
+     а не состояние, и плотная внутренняя тень читалась бы как выключенный контрол */
+  --shadow-press:    inset 0 1px 3px rgba(60, 50, 35, 0.12);
+
+  /* Скроллбар (index.css) */
+  --c-scrollbar-thumb:       #D4CFC4;
+  --c-scrollbar-thumb-hover: #BDB7AC;
+
+  /* === Фон-холст под островами (CanvasBackdrop) ===
+     ink — rgb-триплет «туши» дудл-паттерна (альфу задаёт слой),
+     glow — accent-тепло сверху, прохлада снизу. ВАЖНО: градиент симметричен
+     по горизонтали — иначе стеклянные панели у левого и правого краёв
+     подкрашиваются в разные тона */
+  --canvas-ink: 42, 37, 31;
+  --canvas-glow:
+    radial-gradient(140% 70% at 50% 0%, rgba(217, 119, 87, .13), transparent 55%),
+    radial-gradient(120% 60% at 50% 110%, rgba(110, 140, 120, .10), transparent 60%);
+
+  /* Ручки паттерна (общие для тем; значения подобраны вручную) */
+  --canvas-alpha:  0.05;  /* непрозрачность нейтральной туши дудл-паттерна */
+  --canvas-tile:   220px; /* размер тайла паттерна */
+
+  /* === Aurora-сияние в композере (режим разговора) ===
+     Свет над верхней кромкой карточки: ленты задаются ярко, мягкое затухание
+     наружу даёт filter: blur (index.css, .cc-aurora). Значения — rgba-центры
+     градиентов лент ДО размытия; финальная плотность света = эта альфа ×
+     прозрачность слоя.
+     Фазы: «я говорю» — accent (rgb совпадает с --c-accent, альфу сюда копируем:
+     ссылка на var() не даёт альфу); «AI отвечает» — цвет говорящей персоны, иначе цвет
+     проекта (auroraColorHex, альфу накладывает Composer), а без них — тоже accent. */
+  --c-aurora-user: rgba(217, 119, 87, 1);
+
+  /* Альфа ЦВЕТНОЙ (проектной) туши в themed-режиме (фича project-backgrounds).
+     Отдельна от --canvas-alpha: цвет-на-цвете даёт меньше контраста, чем тёмная
+     тушь на светлом, поэтому цветные дудлы требуют заметно плотнее — 0.07 против
+     0.05. Подобрано по макету docs/mockups/project-background-ink-final.html
+     (полный workspace с реальной геометрией пузырей и длинной перепиской, не мелкие
+     ячейки матрицы). Найденный потолок видимости — 0.14: выше муть, ниже паттерн
+     худших цветов (янтарный #F39C12 на кремовом, кофейный #8A6A28 на тёмном)
+     теряется в зазорах между пузырями. 0.07 — заметно бледнее потолка: паттерн
+     еле читается, худшие цвета почти теряются, но проектный цвет доносится нимбом
+     и dot в хабе; текст под полупрозрачными msgBg читаем. Кофейный на тёмном —
+     предельный случай (тёмная тушь на тёмном): паттерн слаб. Едино для обеих тем —
+     проверено раздельно. Чтобы увести тёмную тему плотнее/слабее, переопределить
+     тут же в :root[data-theme="dark"]. */
+  --canvas-project-alpha: 0.07;
+}
+
+/*
+ * === Тёмная тема ===
+ * Иерархия светлоты сохранена как в светлой, но инвертирована: bgMain — самый
+ * тёмный, панели чуть светлее, карточки ещё светлее (читаются как «поднятые»
+ * поверхности). Всё в тёплых коричнево-серых, не в холодном сине-чёрном.
+ */
+:root[data-theme="dark"] {
+  /* Фоны: тёплые тёмные нейтрали, восходящая светлота от main к card */
+  --c-bg-main:     #201C18;  /* самый тёмный — фон страниц */
+  --c-bg-panel:    #272320;  /* боковые панели, тулбары */
+  --c-bg-card:     #2E2A25;  /* карточки/поднятые поверхности */
+  --c-bg-white:    #2E2A25;  /* «белые» поля ввода → карточный тон */
+  --c-bg-selected: #38332D;  /* выбранная строка/hover */
+  --c-bg-inset:    #1B1815;  /* утопленные зоны/футеры — темнее main */
+  --c-bg-inset-soft: rgba(27, 24, 21, 0.55);  /* см. светлую тему */
+
+  /* Текст: тёплый off-white для основного, приглушённые для остального.
+     Основной #EDE6DB на #201C18 ≈ 12.6:1, secondary #B3A897 ≈ 6.8:1 — AA+ */
+  --c-text-heading:   #F2ECE1;
+  --c-text-primary:   #EDE6DB;
+  --c-text-secondary: #B3A897;
+  --c-text-muted:     #8A8072;
+  --c-on-accent:      #201C18;  /* тёмный текст поверх яркого accent */
+  --c-on-dark:        #FFFFFF;  /* см. светлую тему: подложка от темы не зависит — и цвет тоже */
+
+  /* Акцент: чуть ярче для контраста на тёмном */
+  --c-accent:       #E38A6A;
+  --c-accent-light: #3A2E27;  /* тёмный тёплый фон для accent-подсветок */
+  --c-accent-muted: #4A362C;
+  --c-accent-soft:  #9A5E48;  /* disabled/loading accent-кнопки */
+
+  /* Границы: чуть светлее фона, мягкие */
+  --c-border:       #3D3830;
+  --c-border-light: #34302A;
+  --c-divider:      #454037;
+  --c-dashed:       #4A443B;
+  --c-track:        #453F37;  /* дорожка выключенного тумблера */
+  /* Дорожка тонкой полосы и кольцо спиннера: светлее --c-track — на тёмном фоне 2–3 px
+     полосы и кольцо цвета границы почти не читались (дизайн-заход Веры) */
+  --c-progress-track: #5C544A;
+  --c-smoke:        #7E7566;  /* дымок значка ожидания */
+  --c-fab-smoke:    rgba(240, 235, 228, .78);  /* дым из трубы FAB — светлый на тёмном фоне */
+
+  /* Оверлей — плотнее, чтобы модалка читалась над тёмным фоном */
+  --c-overlay: rgba(0, 0, 0, 0.62);
+
+  /* Стекло — в тон карточного фона тёмной темы */
+  --c-glass: rgba(46, 42, 37, 0.74);
+  --c-glass-strong: rgba(46, 42, 37, 0.28);
+  --c-media-scrim: rgba(0, 0, 0, 0.55);  /* см. светлую тему: от темы не зависит */
+  --c-media-backdrop: #000000;           /* см. светлую тему */
+
+  /* Подложка ответа ассистента — в тон карточного фона */
+  --c-msg-bg: rgba(46, 42, 37, 0.38);
+
+  /* Статусы: приглушённые тёмные фоны, светлые читаемые тексты */
+  --c-success:      #7CB86A;
+  --c-success-bg:   #232E20;
+  --c-success-text: #8FCB79;
+  --c-warning:      #E0AC5A;
+  --c-warning-bg:   #322717;
+  --c-warning-text: #E7B96E;
+  --c-on-warning:   #201C18;
+  --c-danger:        #E8785E;
+  --c-danger-bg:     #331F1B;
+  --c-danger-text:   #EE8A72;
+  --c-danger-border: #5A302A;
+  --c-info:    #5FA0CC;
+  --c-info-bg: #1E2A33;
+
+  /* Режим «План» (индиго) */
+  --c-rose:        #D683A6;
+  --c-rose-text:   #E7A3C0;
+  --c-plan:        #9385D8;
+  --c-plan-light:  #2A2540;
+  --c-plan-text:   #B0A4E6;
+  --c-plan-border: #45406A;
+
+  /* Хаб-навигатор: в тёмной теме инверсия — светлая приподнятая плашка на
+     тёмной шапке, тёмный текст на ней (та же логика «выделен контрастом») */
+  --c-nav-ink:    #EDE6DB;
+  --c-on-nav-ink: #201C18;
+  /* Активная вкладка хаба: приподнятая поверхность на ступень выше bg-selected
+     (hover соседей), а не светлое пятно — навигация не спорит с акцентом */
+  --c-nav-active:    #463F37;
+  --c-on-nav-active: #F2ECE1;
+  /* Волосяная кромка на ступень светлее: край плашки держится на узорном фоне */
+  --c-nav-active-edge: #5A5148;
+
+  /* Diff: тёмные подложки, яркие тексты */
+  --c-diff-add-bg:   #1E2E1E;
+  --c-diff-add-text: #8FCB79;
+  --c-diff-rem-bg:   #33201E;
+  --c-diff-rem-text: #EE8A72;
+
+  /* Вывод инструментов: терминал уже тёмный — оставляем почти как есть.
+     Светлая «панель вывода» → карточный тёмный тон */
+  --c-term-bg:      #17140F;
+  --c-term-text:    #C9C0B0;
+  --c-term-error:   #F0B8AC;
+  --c-output-bg:    #262320;
+  --c-output-border:#3D3830;
+
+  /* Тени: на тёмном усилены (плотнее чёрный, больше blur).
+     Accent-свечения кнопок оставлены выразительными */
+  /* focus-кольцо — плотное кольцо 2 px с мягким ореолом (см. светлую тему):
+     непрозрачный accent-ядер 2 px (5.50:1 к карточке #2E2A25) + ореол 4 px прежней
+     альфы (1.52–1.53:1 — свечения нет, кольцо плотное). */
+  --shadow-focus:    0 0 0 2px #E38A6A, 0 0 0 4px rgba(227, 138, 106, 0.24);
+  /* Кольцо на accent-заполненном контроле (включённый Toggle): ядро — карточный фон
+     #2E2A25, 5.50:1 к accent #E38A6A (обычное ядро #E38A6A совпадало с фоном — 1.00:1,
+     кольца не было видно вовсе). Ореол — прежний accent: за пределами элемента. */
+  --shadow-focus-on-accent: 0 0 0 2px #2E2A25, 0 0 0 4px rgba(227, 138, 106, 0.24);
+  --shadow-focus-danger: 0 0 0 3px rgba(232, 120, 94, 0.26);
+  --shadow-card:     0 2px 10px rgba(0, 0, 0, 0.35);
+  --shadow-selected: 0 0 0 3px var(--c-accent-light);
+  --shadow-island:   0 1px 2px rgba(0, 0, 0, 0.30), 0 8px 24px rgba(0, 0, 0, 0.45);
+  --drop-island:     drop-shadow(0 1px 2px rgba(0, 0, 0, 0.30)) drop-shadow(0 8px 24px rgba(0, 0, 0, 0.45));
+  --shadow-lift:     0 -1px 2px rgba(0, 0, 0, 0.30), 0 -8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-lift-soft: 0 -1px 2px rgba(0, 0, 0, 0.30), 0 -4px 12px rgba(0, 0, 0, 0.35);
+  --shadow-dropdown: 0 10px 32px rgba(0, 0, 0, 0.55);
+  --shadow-modal:    0 28px 70px rgba(0, 0, 0, 0.65);
+  --shadow-peek:     0 2px 8px rgba(0, 0, 0, 0.50), 0 24px 56px rgba(0, 0, 0, 0.68);
+  --shadow-sheet:    0 -10px 46px rgba(0, 0, 0, 0.55);
+  --shadow-button:   0 4px 16px rgba(227, 138, 106, 0.34);
+  /* В тёмной теме C.plan ярче (#9385D8), ореол — от него */
+  --shadow-plan-button: 0 4px 16px rgba(147, 133, 216, 0.34);
+  --shadow-fab:      0 6px 20px rgba(227, 138, 106, 0.46);
+  --shadow-fab-neutral: 0 6px 20px rgba(0, 0, 0, 0.50);
+  --shadow-alert:    0 0 0 4px rgba(224, 172, 90, 0.30), 0 6px 20px rgba(0, 0, 0, 0.50);
+  --shadow-thumb:    0 1px 3px rgba(0, 0, 0, 0.45);
+  /* На тёмном «провал» плотнее: чёрная внутренняя тень на тёмном фоне даёт
+     меньше контраста, чем та же на кремовом */
+  --shadow-press:    inset 0 1px 4px rgba(0, 0, 0, 0.38);
+
+  /* Скроллбар */
+  --c-scrollbar-thumb:       #45403A;
+  --c-scrollbar-thumb-hover: #57514A;
+
+  /* Фон-холст: светлая тушь на тёмном; нимб — те же цвета, чуть глубже.
+     Симметрия по горизонтали — как в светлой (панели у краёв в один тон) */
+  --canvas-ink: 237, 230, 219;
+  --canvas-glow:
+    radial-gradient(140% 70% at 50% 0%, rgba(227, 138, 106, .11), transparent 55%),
+    radial-gradient(120% 60% at 50% 110%, rgba(110, 140, 120, .08), transparent 60%);
+
+  /* Aurora-сияние в композере — accent плотнее для контраста на тёмном
+     (см. светлую тему: rgb — от тёмных --c-accent светлой темы, но ярче
+     под тёмный фон) */
+  --c-aurora-user: rgba(227, 138, 106, 1);
+
+}
+/* ===== ТОКЕНЫ: конец ===== */
+
+/* Шкалы из frontend/src/lib/design.ts (FS, SP, R, ISLAND, TB) */
+:root {
+  --font-sans: 'Hanken Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-serif: 'PT Serif', Georgia, serif;
+  --font-mono: 'JetBrains Mono', 'Courier New', monospace;
+  --fs-xxs: 10px; --fs-xs: 11px; --fs-sm: 12px; --fs-base: 13px; --fs-md: 14px;
+  --fs-lg: 16px; --fs-xl: 18px; --fs-h2: 22px; --fs-h1: 28px;
+  --sp-xxs: 2px; --sp-xs: 4px; --sp-sm: 8px; --sp-md: 12px; --sp-lg: 16px;
+  --sp-xl: 24px; --sp-xxl: 32px; --sp-xxxl: 48px;
+  --r-sm: 6px; --r-md: 8px; --r-lg: 10px; --r-xl: 12px; --r-xxl: 14px;
+  --r-modal: 20px; --r-sheet: 22px; --r-max: 999px;
+  /* TB.heightMobile, TB.iconHitMobile; новые: ISLAND.headerHMobile, TB.tabbarMobile */
+  --tb-h: 56px; --hit: 40px; --island-head-m: 48px; --tabbar-h: 64px;
+  --field-h: 44px;  /* поле ввода на мобиле: цель 40 + рамка, текст FS.lg, чтобы iOS не зумил */
+  --sheet-half: 45%; /* SHEET.halfTop (новый): верх шторки, опущенной до половины */
+}
+
+/* ===== Рама витрины ===== */
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { font-family: var(--font-sans); font-size: var(--fs-base); color: var(--c-text-primary); background: var(--canvas-glow), var(--c-bg-main); min-height: 100vh; }
+.show { display: flex; gap: var(--sp-xl); padding: var(--sp-xl); align-items: flex-start; flex-wrap: wrap; }
+.side { width: 300px; max-width: 100%; display: flex; flex-direction: column; gap: var(--sp-md); position: sticky; top: var(--sp-xl); }
+.side h1 { font-family: var(--font-serif); font-size: var(--fs-h2); color: var(--c-text-heading); margin: 0; }
+.side .lead { color: var(--c-text-secondary); line-height: 1.5; margin: 0; }
+.ctl { background: var(--c-bg-card); border-radius: var(--r-xxl); box-shadow: var(--shadow-island); padding: var(--sp-md); display: flex; flex-direction: column; gap: var(--sp-sm); }
+.ctl-label { font-size: var(--fs-xxs); letter-spacing: .06em; text-transform: uppercase; color: var(--c-text-muted); font-weight: 600; }
+.seg { display: flex; flex-wrap: wrap; gap: var(--sp-xxs); background: var(--c-bg-inset); border-radius: var(--r-lg); padding: var(--sp-xxs); min-width: 0; }
+.seg button { flex: 1 1 auto; min-height: var(--hit); border: 0; background: transparent; border-radius: var(--r-md); font: inherit; font-size: var(--fs-base); color: var(--c-text-secondary); cursor: pointer; padding: 0 var(--sp-sm); }
+.seg button[aria-pressed="true"] { background: var(--c-bg-white); color: var(--c-text-heading); box-shadow: var(--shadow-thumb); font-weight: 600; }
+.seg button:disabled { opacity: .7; cursor: not-allowed; }
+.nav { display: flex; flex-direction: column; }
+.nav button { min-height: var(--hit); border: 0; background: transparent; text-align: left; font: inherit; color: var(--c-text-secondary); cursor: pointer; border-radius: var(--r-md); padding: 0 var(--sp-sm); }
+.nav button:active { background: var(--c-bg-selected); }
+.side a { color: var(--c-accent); }
+.main { flex: 1 1 640px; display: flex; flex-direction: column; gap: var(--sp-xxl); min-width: 0; }
+.prim h2 { font-family: var(--font-serif); font-size: var(--fs-h2); color: var(--c-text-heading); margin: 0 0 var(--sp-xxs); }
+.prim .plead { color: var(--c-text-secondary); margin: 0 0 var(--sp-md); }
+.prim-body { display: flex; gap: var(--sp-xl); flex-wrap: wrap; align-items: flex-start; }
+.prim-col { display: flex; flex-direction: column; gap: var(--sp-sm); align-items: flex-start; }
+.note { background: var(--c-bg-card); border-radius: var(--r-xxl); box-shadow: var(--shadow-island); padding: var(--sp-lg); line-height: 1.5; }
+.spec { flex: 1 1 320px; max-width: 520px; }
+.spec dl { margin: 0; }
+.spec dt { font-size: var(--fs-xxs); letter-spacing: .06em; text-transform: uppercase; color: var(--c-text-muted); font-weight: 600; margin-top: var(--sp-md); }
+.spec dt:first-child { margin-top: 0; }
+.spec dd { margin: var(--sp-xxs) 0 0; }
+.spec code, .note code { font-family: var(--font-mono); font-size: var(--fs-sm); background: var(--c-bg-inset); border-radius: var(--r-sm); padding: 0 var(--sp-xs); }
+.ask { margin-top: var(--sp-md); background: var(--c-warning-bg); color: var(--c-warning-text); border-radius: var(--r-xl); padding: var(--sp-md); }
+.ask b { color: var(--c-text-heading); }
+
+/* ===== Телефон ===== */
+.phone { position: relative; overflow: hidden; border-radius: var(--r-sheet); border: 1px solid var(--c-border); box-shadow: var(--shadow-modal);
+  background: var(--canvas-glow), var(--c-bg-main); color: var(--c-text-primary); font-size: var(--fs-base); display: flex; flex-direction: column; flex: none; }
+.screen { position: absolute; inset: 0; display: flex; flex-direction: column; min-width: 0; }
+.phone.auto .screen { position: relative; inset: auto; }
+.scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.ic { width: 20px; height: 20px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ic.sm { width: 16px; height: 16px; }
+.ic.xs { width: 14px; height: 14px; }
+.cap { font-size: var(--fs-xxs); letter-spacing: .06em; text-transform: uppercase; color: var(--c-text-muted); font-weight: 600; padding: var(--sp-md) var(--sp-lg) var(--sp-xs); }
+.pad { padding: 0 var(--sp-lg); }
+.ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.muted { color: var(--c-text-muted); }
+.sec { color: var(--c-text-secondary); }
+.upper { font-size: var(--fs-xxs); letter-spacing: .06em; text-transform: uppercase; color: var(--c-text-muted); font-weight: 600; }
+.mono { font-family: var(--font-mono); }
+.grow { flex: 1 1 auto; min-width: 0; }
+.hstack { display: flex; align-items: center; gap: var(--sp-sm); min-width: 0; }
+.vstack { display: flex; flex-direction: column; min-width: 0; }
+
+/* Цель: всегда ≥ 40 × 40 (TB.iconHitMobile) */
+.t { min-width: var(--hit); min-height: var(--hit); display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-xs);
+  border: 0; background: transparent; color: var(--c-text-secondary); border-radius: var(--r-lg); cursor: pointer;
+  font: inherit; font-size: var(--fs-base); padding: 0 var(--sp-sm); flex: none; }
+.t:active, .is-press { background: var(--c-bg-selected); box-shadow: var(--shadow-press); }
+.t.icon { padding: 0; width: var(--hit); }
+.t.primary { background: var(--c-accent); color: var(--c-on-accent); font-weight: 600; box-shadow: var(--shadow-button); }
+.t.primary.is-press, .t.primary:active { background: var(--c-accent-muted); box-shadow: var(--shadow-press); }
+.t.soft { background: var(--c-bg-inset); color: var(--c-text-primary); }
+.t.ink { background: var(--c-nav-active); color: var(--c-on-nav-active); font-weight: 600; }
+.t.stop { background: var(--c-nav-ink); color: var(--c-on-nav-ink); }
+.t.ghost-accent { color: var(--c-accent); font-weight: 600; }
+.t.danger { background: var(--c-danger-bg); color: var(--c-danger-text); font-weight: 600; }
+.t.danger-solid { background: var(--c-danger); color: var(--c-on-accent); font-weight: 600; }
+.t.lg { min-height: 48px; border-radius: var(--r-max); padding: 0 var(--sp-lg); font-size: var(--fs-md); }
+.t.block { width: 100%; }
+.t:disabled, .row:disabled, .chip:disabled, .tab:disabled { opacity: .7; cursor: not-allowed; box-shadow: none; }
+.t.primary:disabled, .t.danger-solid:disabled { background: var(--c-bg-inset); color: var(--c-text-muted); }
+.t:focus-visible, .row:focus-visible, .chip:focus-visible, .tab:focus-visible, .grip:focus-visible, .seg button:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+
+/* Чип: пилюля 28 внутри цели 40 */
+.chip { min-height: var(--hit); min-width: var(--hit); display: inline-flex; align-items: center; justify-content: center; border: 0; background: transparent; padding: 0; cursor: pointer; font: inherit; flex: none; max-width: 100%; }
+.chip > span { display: inline-flex; align-items: center; gap: var(--sp-xs); height: 28px; padding: 0 var(--sp-sm); border-radius: var(--r-max);
+  background: var(--c-bg-inset); color: var(--c-text-secondary); font-size: var(--fs-sm); max-width: 100%; min-width: 0; }
+.chip > span b { color: var(--c-text-primary); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.chip[aria-pressed="true"] > span { background: var(--c-nav-active); color: var(--c-on-nav-active); }
+.chip[aria-pressed="true"] > span b { color: var(--c-on-nav-active); }
+.chip.is-press { box-shadow: none; background: transparent; }
+.chip.is-press > span, .chip:active > span { box-shadow: var(--shadow-press); background: var(--c-bg-selected); }
+.hscroll { display: flex; gap: var(--sp-xs); overflow-x: auto; scrollbar-width: none; min-width: 0; }
+.hscroll::-webkit-scrollbar { display: none; }
+.fade-r { mask-image: linear-gradient(to right, black calc(100% - 24px), transparent); -webkit-mask-image: linear-gradient(to right, black calc(100% - 24px), transparent); }
+
+/* Аватары, метки, бейджи */
+.av { flex: none; border-radius: var(--r-max); display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: var(--fs-sm); }
+.tone-accent { background: var(--c-accent-light); color: var(--c-accent); }
+.tone-plan { background: var(--c-plan-light); color: var(--c-plan-text); }
+.tone-info { background: var(--c-info-bg); color: var(--c-info); }
+.tone-success { background: var(--c-success-bg); color: var(--c-success-text); }
+.tone-warning { background: var(--c-warning-bg); color: var(--c-warning-text); }
+.tone-idle { background: var(--c-bg-inset); color: var(--c-text-secondary); }
+.tone-danger { background: var(--c-danger-bg); color: var(--c-danger-text); }
+.ftag { display: inline-flex; align-items: center; height: 20px; padding: 0 var(--sp-sm); border-radius: var(--r-max); font-size: var(--fs-xs); font-weight: 600; flex: none; white-space: nowrap; }
+.dot { width: 8px; height: 8px; border-radius: var(--r-max); flex: none; }
+.dot.info { background: var(--c-info); } .dot.warn { background: var(--c-warning); } .dot.idle { background: var(--c-dashed); } .dot.ok { background: var(--c-success); }
+.badge { min-width: 20px; height: 20px; padding: 0 var(--sp-xs); border-radius: var(--r-max); background: var(--c-accent); color: var(--c-on-accent); font-size: var(--fs-xs); font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.bwrap { position: relative; display: inline-flex; flex: none; }
+.bwrap .badge, .tab .pill .badge { position: absolute; top: var(--sp-xxs); right: var(--sp-xxs); min-width: 16px; height: 16px; font-size: var(--fs-xxs); pointer-events: none; }
+
+/* Скелет и спиннер (загрузка) */
+.sk { display: block; background: var(--c-bg-inset); border-radius: var(--r-sm); animation: pulse 1.4s ease-in-out infinite; flex: none; }
+@keyframes pulse { 50% { opacity: .5; } }
+.skrow { display: flex; align-items: center; gap: var(--sp-md); padding: 0 var(--sp-lg); }
+.spin { width: 16px; height: 16px; border-radius: var(--r-max); border: 2px solid currentColor; border-right-color: transparent; animation: rot .8s linear infinite; flex: none; }
+@keyframes rot { to { transform: rotate(360deg); } }
+
+/* Шапка 56 */
+.hdr { height: var(--tb-h); display: flex; align-items: center; gap: var(--sp-xxs); padding: 0 var(--sp-xs); flex: none; background: var(--c-bg-card); border-bottom: 1px solid var(--c-border-light); min-width: 0; }
+.hdr.large { padding: 0 var(--sp-xs) 0 var(--sp-lg); background: transparent; border-bottom: 0; }
+.htitle-l { font-family: var(--font-serif); font-size: var(--fs-h1); font-weight: 700; color: var(--c-text-heading); }
+.htitle { font-size: var(--fs-md); font-weight: 600; color: var(--c-text-heading); }
+.hsub { font-size: var(--fs-xs); color: var(--c-text-muted); }
+
+/* Строки списка: вся строка — цель */
+.row { display: flex; align-items: center; gap: var(--sp-md); width: 100%; border: 0; background: transparent; text-align: left; font: inherit; color: inherit; cursor: pointer; min-width: 0; }
+.row:active { background: var(--c-bg-selected); }
+.row.sel { background: var(--c-bg-selected); }
+.row + .row { border-top: 1px solid var(--c-border-light); }
+.r72 { min-height: 72px; padding: 0 var(--sp-lg); }
+.r72 .t1 { font-size: var(--fs-lg); font-weight: 600; color: var(--c-text-heading); }
+.r72 .t2 { font-size: var(--fs-base); color: var(--c-text-secondary); }
+.r56 { min-height: 56px; padding: 0 var(--sp-md) 0 var(--sp-lg); }
+.r48 { min-height: 48px; padding: 0 var(--sp-lg); }
+.t2 { font-size: var(--fs-sm); color: var(--c-text-secondary); }
+.tm { font-size: var(--fs-xs); color: var(--c-text-muted); flex: none; }
+.lead-ic { color: var(--c-text-secondary); display: inline-flex; flex: none; }
+.list { background: var(--c-bg-card); border-top: 1px solid var(--c-border-light); border-bottom: 1px solid var(--c-border-light); }
+.trow { display: flex; align-items: center; min-width: 0; }
+.trow + .trow, .row + .trow, .trow + .row { border-top: 1px solid var(--c-border-light); }
+.trow .row { flex: 1 1 auto; }
+
+/* Карточки */
+.card { background: var(--c-bg-card); border-radius: var(--r-xl); box-shadow: var(--shadow-card); padding: var(--sp-lg); display: flex; flex-direction: column; gap: var(--sp-sm); min-width: 0; }
+.prog { height: 6px; border-radius: var(--r-max); background: var(--c-progress-track); overflow: hidden; }
+.prog > i { display: block; height: 100%; background: var(--c-accent); border-radius: var(--r-max); }
+
+/* Поля форм */
+.flabel { font-size: var(--fs-sm); font-weight: 600; color: var(--c-text-secondary); }
+.fhint { font-size: var(--fs-xs); color: var(--c-text-muted); }
+.ferr { font-size: var(--fs-xs); color: var(--c-danger-text); display: flex; align-items: center; gap: var(--sp-xs); }
+.fgroup { display: flex; flex-direction: column; gap: var(--sp-xs); min-width: 0; }
+.field { display: flex; align-items: center; gap: var(--sp-sm); min-height: var(--field-h); padding: 0 var(--sp-xxs) 0 var(--sp-md); border-radius: var(--r-lg);
+  background: var(--c-bg-white); border: 1px solid var(--c-border); color: var(--c-text-muted); font-size: var(--fs-lg); min-width: 0; }
+.field:focus-within { border-color: var(--c-accent); box-shadow: var(--shadow-focus); }
+.field.invalid { border-color: var(--c-danger-border); }
+.field.off { background: var(--c-bg-inset); }
+.field input { flex: 1 1 auto; min-width: 0; height: 42px; border: 0; background: transparent; font: inherit; font-size: var(--fs-lg); color: var(--c-text-primary); outline: none; padding: 0; }
+.field input::placeholder { color: var(--c-text-muted); }
+.field input:disabled { cursor: not-allowed; color: var(--c-text-muted); }
+.selbtn { width: 100%; justify-content: space-between; text-align: left; cursor: pointer; font: inherit; font-size: var(--fs-lg); color: var(--c-text-primary); padding-right: var(--sp-md); }
+.selbtn:disabled { cursor: not-allowed; background: var(--c-bg-inset); color: var(--c-text-muted); }
+.listbox { background: var(--c-bg-card); border: 1px solid var(--c-border); border-radius: var(--r-xl); box-shadow: var(--shadow-dropdown); overflow: hidden; }
+.cbox { width: 20px; height: 20px; border-radius: var(--r-sm); border: 2px solid var(--c-border); display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--c-on-accent); }
+[aria-checked="true"] .cbox { background: var(--c-accent); border-color: var(--c-accent); }
+.swt { width: 40px; height: 24px; border-radius: var(--r-max); background: var(--c-track); position: relative; flex: none; }
+.swt i { position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: var(--r-max); background: var(--c-bg-white); box-shadow: var(--shadow-thumb); transition: left .15s; }
+[aria-checked="true"] .swt { background: var(--c-accent); }
+[aria-checked="true"] .swt i { left: 18px; }
+
+/* Лента и композер */
+.msg-u { align-self: flex-end; max-width: 82%; background: var(--c-accent-light); border-radius: var(--r-xxl); padding: var(--sp-sm) var(--sp-md); line-height: 1.45; }
+.msg-a { background: var(--c-msg-bg); border-radius: var(--r-xxl); padding: var(--sp-sm) var(--sp-md); line-height: 1.5; }
+.plaque { font-size: var(--fs-xs); color: var(--c-text-muted); display: flex; align-items: center; gap: var(--sp-xs); }
+.composer { background: var(--c-bg-card); border-radius: var(--r-xxl); box-shadow: var(--shadow-lift); margin: 0 var(--sp-sm) var(--sp-sm); flex: none; }
+.ctxrow { background: var(--c-bg-inset-soft); border-radius: var(--r-xxl) var(--r-xxl) 0 0; padding: 0 var(--sp-sm); }
+.cfield { min-height: 44px; padding: var(--sp-sm) var(--sp-md); font-size: var(--fs-lg); color: var(--c-text-primary); display: flex; align-items: center; }
+.cfield.ph { color: var(--c-text-muted); }
+.cbar { gap: var(--sp-xxs); padding: 0 var(--sp-xs) var(--sp-xs); }
+
+/* Затемнение, шторка, карман, диалог, тост */
+.dim { position: absolute; inset: 0; background: var(--c-overlay); border: 0; padding: 0; cursor: pointer; width: 100%; }
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; background: var(--c-bg-card); border-radius: var(--r-sheet) var(--r-sheet) 0 0; box-shadow: var(--shadow-sheet); display: flex; flex-direction: column; min-height: 0; transition: top .2s; }
+.grip { align-self: center; width: 100%; min-height: var(--hit); border: 0; background: transparent; cursor: pointer; display: flex; justify-content: center; align-items: center; padding: 0; flex: none; }
+.grip i { width: 36px; height: 4px; border-radius: var(--r-max); background: var(--c-border); display: block; }
+.grip.is-press { box-shadow: none; }
+.grip.is-press i { background: var(--c-text-muted); }
+.sh-title { font-family: var(--font-serif); font-size: var(--fs-xl); font-weight: 700; color: var(--c-text-heading); }
+.drawer { position: absolute; top: 0; bottom: 0; left: 0; width: calc(100% - var(--sp-xxxl)); background: var(--c-bg-card); box-shadow: var(--shadow-modal); border-radius: 0 var(--r-sheet) var(--r-sheet) 0; display: flex; flex-direction: column; min-height: 0; }
+.dialog { position: absolute; left: var(--sp-xl); right: var(--sp-xl); top: 50%; transform: translateY(-50%); background: var(--c-bg-card); border-radius: var(--r-modal); box-shadow: var(--shadow-modal);
+  padding: var(--sp-xl) var(--sp-lg) var(--sp-lg); display: flex; flex-direction: column; gap: var(--sp-sm); }
+.dialog h4 { margin: 0; font-family: var(--font-serif); font-size: var(--fs-xl); color: var(--c-text-heading); }
+.dialog p { margin: 0 0 var(--sp-sm); color: var(--c-text-secondary); font-size: var(--fs-md); line-height: 1.5; }
+.toast { position: absolute; left: var(--sp-sm); right: var(--sp-sm); bottom: calc(100% + var(--sp-sm)); min-height: 48px; display: flex; align-items: center; gap: var(--sp-sm);
+  padding: 0 var(--sp-xxs) 0 var(--sp-md); border-radius: var(--r-xl); background: var(--c-nav-ink); color: var(--c-on-nav-ink); box-shadow: var(--shadow-dropdown); font-size: var(--fs-md); }
+.toast .t { color: var(--c-on-nav-ink); }
+.toast .t.act { font-weight: 600; }
+.toast .ti-ok { color: var(--c-success); } .toast .ti-err { color: var(--c-danger); } .toast .ti-info { color: var(--c-info); }
+
+/* Таббар 64 */
+.tabbar { height: var(--tabbar-h); flex: none; display: flex; align-items: stretch; justify-content: space-around; background: var(--c-bg-card); border-top: 1px solid var(--c-border-light); padding: 0 var(--sp-xs); }
+.tab { flex: 1 1 0; min-width: var(--hit); border: 0; background: transparent; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-xxs); font: inherit; font-size: var(--fs-xs); color: var(--c-text-muted); cursor: pointer; border-radius: var(--r-lg); }
+.tab .pill { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 52px; height: 28px; border-radius: var(--r-max); }
+.tab[aria-current="page"] { color: var(--c-text-heading); font-weight: 600; }
+.tab[aria-current="page"] .pill { background: var(--c-nav-active); color: var(--c-on-nav-active); }
+.tab.is-press { background: transparent; box-shadow: none; }
+.tab.is-press .pill, .tab:active .pill { box-shadow: var(--shadow-press); }
+.tab.ai .pill { width: 48px; height: 48px; background: var(--c-nav-ink); color: var(--c-on-nav-ink); box-shadow: var(--shadow-fab-neutral); }
+
+/* Пустое состояние (EmptyState) */
+.empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--sp-sm); padding: var(--sp-xxl) var(--sp-xl); }
+.empty .eic { width: 56px; height: 56px; border-radius: var(--r-xxl); background: var(--c-bg-inset); color: var(--c-text-secondary); display: flex; align-items: center; justify-content: center; }
+.empty .eic.err { background: var(--c-danger-bg); color: var(--c-danger-text); }
+.empty h4 { margin: 0; font-family: var(--font-serif); font-size: var(--fs-xl); color: var(--c-text-heading); }
+.empty p { margin: 0; color: var(--c-text-secondary); line-height: 1.5; }
+.empty.compact { flex-direction: row; text-align: left; padding: var(--sp-md) var(--sp-lg); gap: var(--sp-md); }
+.empty.compact .eic { width: 40px; height: 40px; border-radius: var(--r-xl); }
+.empty.compact h4 { font-family: var(--font-sans); font-size: var(--fs-md); }
+.empty.compact p { font-size: var(--fs-sm); }
+/* ===== Хаб Г: дополнения к примитивам каркаса (только шкалы и переменные тем) ===== */
+.side { width: 320px; }
+.nav .grp { font-size: var(--fs-xxs); letter-spacing: .06em; text-transform: uppercase; color: var(--c-text-muted); font-weight: 600; padding: var(--sp-sm) var(--sp-sm) var(--sp-xxs); }
+.nav button[aria-current="true"] { background: var(--c-bg-selected); color: var(--c-text-heading); font-weight: 600; }
+.nav button.layer { padding-left: var(--sp-xl); }
+.stage { display: flex; gap: var(--sp-xl); flex-wrap: wrap; align-items: flex-start; }
+.spec { max-width: 560px; }
+.toprow { display: flex; align-items: center; gap: var(--sp-sm); padding: 0 var(--sp-lg) var(--sp-sm); flex: none; min-width: 0; }
+.chiprow { padding: 0 var(--sp-md) var(--sp-xs); flex: none; }
+.segw { padding: 0 var(--sp-lg) var(--sp-sm); flex: none; }
+.phone .seg { flex-wrap: nowrap; }
+.phone .seg button { min-width: 0; }
+.field .t.icon { color: var(--c-text-muted); }
+.scroll.hasfab { padding-bottom: calc(48px + var(--sp-xl)); }
+.fab { position: absolute; right: var(--sp-lg); bottom: calc(var(--tabbar-h) + var(--sp-lg)); box-shadow: var(--shadow-fab-neutral); }
+.tile { width: 44px; height: 44px; border-radius: var(--r-xl); display: inline-flex; align-items: center; justify-content: center; flex: none; font-weight: 700; font-size: var(--fs-md); }
+.cards { display: flex; flex-direction: column; gap: var(--sp-md); padding: var(--sp-sm) var(--sp-lg) var(--sp-lg); }
+.card.flush { padding: 0; gap: 0; overflow: hidden; }
+.chead { display: flex; align-items: center; gap: var(--sp-sm); padding: var(--sp-xs) var(--sp-xs) 0 var(--sp-lg); min-height: var(--hit); }
+.qa { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-sm); }
+.qa .t { min-height: 48px; justify-content: flex-start; padding: 0 var(--sp-md); border-radius: var(--r-xl); }
+.tcard { display: flex; flex-direction: column; gap: var(--sp-xs); width: 100%; text-align: left; border: 0; font: inherit; color: inherit; cursor: pointer; background: var(--c-bg-card);
+  border-radius: var(--r-xl); box-shadow: var(--shadow-card); padding: var(--sp-md) var(--sp-lg); min-width: 0; min-height: 48px; }
+.tcard:active { background: var(--c-bg-selected); }
+.tcard .tt { font-size: var(--fs-md); font-weight: 600; color: var(--c-text-heading); }
+.wrap2 { white-space: normal; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-sm); }
+.stat { background: var(--c-bg-card); border-radius: var(--r-xl); box-shadow: var(--shadow-card); padding: var(--sp-md); display: flex; flex-direction: column; gap: var(--sp-xxs); min-width: 0; }
+.stat b { font-family: var(--font-serif); font-size: var(--fs-h2); color: var(--c-text-heading); }
+.bars { display: flex; align-items: flex-end; gap: var(--sp-xs); height: 96px; }
+.bars i { flex: 1 1 0; background: var(--c-accent); border-radius: var(--r-sm) var(--r-sm) 0 0; min-height: 4px; display: block; }
+.bars i.low { background: var(--c-accent-light); }
+.barlab { display: flex; gap: var(--sp-xs); }
+.barlab span { flex: 1 1 0; text-align: center; font-size: var(--fs-xxs); color: var(--c-text-muted); }
+.cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--sp-xxs); padding: 0 var(--sp-lg); }
+.cal .wd { text-align: center; font-size: var(--fs-xxs); color: var(--c-text-muted); font-weight: 600; text-transform: uppercase; padding: var(--sp-xs) 0; }
+.cal .day { min-width: 0; width: 100%; flex-direction: column; gap: var(--sp-xxs); padding: 0; font-size: var(--fs-md); color: var(--c-text-primary); }
+.cal .day.out { color: var(--c-text-muted); }
+.cal .day.today { box-shadow: inset 0 0 0 1px var(--c-accent); }
+.cal .day[aria-pressed="true"] { background: var(--c-nav-active); color: var(--c-on-nav-active); font-weight: 600; }
+.cal .dots { display: flex; gap: var(--sp-xxs); height: 4px; }
+.cal .dots i { width: 4px; height: 4px; border-radius: var(--r-max); background: var(--c-accent); display: block; }
+.cal .day[aria-pressed="true"] .dots i { background: var(--c-on-nav-active); }
+.monthbar { display: flex; align-items: center; padding: 0 var(--sp-xs) var(--sp-xs); flex: none; }
+.graphbox { position: relative; height: 360px; margin: var(--sp-sm) var(--sp-lg); background: var(--c-bg-card); border-radius: var(--r-xl); box-shadow: var(--shadow-card); overflow: hidden; }
+.graphbox svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.graphbox line { stroke: var(--c-border); stroke-width: 1.5; }
+.gnode { position: absolute; transform: translate(-50%, -20px); display: flex; flex-direction: column; align-items: center; gap: var(--sp-xxs); border: 0; background: transparent; cursor: pointer; padding: 0; font: inherit; min-width: var(--hit); min-height: var(--hit); max-width: 96px; }
+.gnode i { width: 16px; height: 16px; border-radius: var(--r-max); background: var(--c-bg-card); border: 2px solid var(--c-accent); display: block; margin-top: var(--sp-sm); }
+.gnode.hub i { width: 22px; height: 22px; background: var(--c-accent); margin-top: var(--sp-xs); }
+.gnode span { font-size: var(--fs-xs); color: var(--c-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 96px; }
+.gnode:active i { box-shadow: var(--shadow-press); }
+.editor { display: flex; flex-direction: column; gap: var(--sp-sm); padding: var(--sp-md) var(--sp-lg); min-height: 100%; }
+.editor .ttl { font-family: var(--font-serif); font-size: var(--fs-h2); font-weight: 700; color: var(--c-text-heading); border: 0; background: transparent; outline: none; padding: 0; min-height: var(--hit); width: 100%; }
+.editor textarea { flex: 1 1 auto; min-height: 240px; border: 0; background: transparent; resize: none; font: inherit; font-size: var(--fs-lg); line-height: 1.6; color: var(--c-text-primary); outline: none; padding: 0; width: 100%; }
+.editor .ttl::placeholder, .editor textarea::placeholder { color: var(--c-text-muted); }
+.kbar { display: flex; gap: var(--sp-xxs); padding: var(--sp-xs); background: var(--c-bg-card); border-top: 1px solid var(--c-border-light); flex: none; }
+.kbar .t.txt { font-weight: 700; font-size: var(--fs-md); }
+.danger-row { color: var(--c-danger-text); }
+.danger-row .lead-ic { color: var(--c-danger-text); }
+.profile { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--sp-xs); padding: var(--sp-xl) var(--sp-lg) var(--sp-md); }
+.profile h3 { margin: var(--sp-xs) 0 0; font-family: var(--font-serif); font-size: var(--fs-h2); color: var(--c-text-heading); }
+.para { padding: 0 var(--sp-lg); color: var(--c-text-secondary); line-height: 1.5; font-size: var(--fs-md); margin: 0; }
+.sk-msg { display: flex; flex-direction: column; gap: var(--sp-md); padding: var(--sp-md) var(--sp-lg); }
+</style>
+<style>
+/* ===== Вход Г: дополнения к примитивам каркаса (только шкалы и переменные тем) ===== */
+.auth { display: flex; flex-direction: column; gap: var(--sp-lg); padding: var(--sp-xxl) var(--sp-xl) var(--sp-lg); min-height: 100%; }
+.auth .row { padding: 0; }
+.auth .row + .row { border-top: 0; }
+.logo { width: 56px; height: 56px; border-radius: var(--r-xxl); background: var(--c-nav-ink); color: var(--c-on-nav-ink); display: flex; align-items: center; justify-content: center; box-shadow: var(--shadow-fab-neutral); flex: none; }
+.auth h1 { margin: 0; font-family: var(--font-serif); font-size: var(--fs-h1); color: var(--c-text-heading); }
+.alead { margin: 0; color: var(--c-text-secondary); font-size: var(--fs-md); line-height: 1.5; }
+.banner { display: flex; gap: var(--sp-sm); align-items: flex-start; padding: var(--sp-md); border-radius: var(--r-xl); font-size: var(--fs-md); line-height: 1.45; min-width: 0; }
+.banner.err { background: var(--c-danger-bg); color: var(--c-danger-text); }
+.banner.warn { background: var(--c-warning-bg); color: var(--c-warning-text); }
+.banner .t { color: inherit; font-weight: 600; }
+.serverline { margin-top: auto; text-align: center; font-size: var(--fs-xs); color: var(--c-text-muted); }
+.steps { display: flex; gap: var(--sp-xs); margin: 0; padding: var(--sp-sm) var(--sp-lg); flex: none; background: var(--c-bg-card); border-bottom: 1px solid var(--c-border-light); min-width: 0; }
+.steps li { flex: 1 1 0; list-style: none; display: flex; flex-direction: column; gap: var(--sp-xs); min-width: 0; font-size: var(--fs-xxs); color: var(--c-text-muted); }
+.steps li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.steps li i { height: 4px; border-radius: var(--r-max); background: var(--c-progress-track); display: block; }
+.steps li.done i, .steps li[aria-current="step"] i { background: var(--c-accent); }
+.steps li[aria-current="step"] { color: var(--c-text-heading); font-weight: 600; }
+.feed { display: flex; flex-direction: column; gap: var(--sp-md); padding: var(--sp-md) var(--sp-lg) var(--sp-lg); }
+.who { display: flex; gap: var(--sp-sm); align-items: flex-start; min-width: 0; }
+.who .msg-a { flex: 1 1 auto; min-width: 0; }
+.intro-plaque { background: var(--c-bg-inset-soft); border-radius: var(--r-xl); padding: var(--sp-md); display: flex; flex-direction: column; gap: var(--sp-xs); line-height: 1.5; }
+.intro-plaque h4 { margin: 0; font-family: var(--font-serif); font-size: var(--fs-xl); color: var(--c-text-heading); }
+.intro-plaque p { margin: 0; color: var(--c-text-secondary); font-size: var(--fs-md); }
+.intro-plaque em { color: var(--c-text-muted); font-size: var(--fs-sm); }
+.opt { background: var(--c-bg-card); border-radius: var(--r-xl); box-shadow: var(--shadow-card); padding: var(--sp-md) var(--sp-lg); display: flex; flex-direction: column; gap: var(--sp-sm); min-width: 0; }
+.opt h4 { margin: 0; font-size: var(--fs-lg); color: var(--c-text-heading); }
+.opt p { margin: 0; color: var(--c-text-secondary); line-height: 1.45; font-size: var(--fs-md); }
+.opt.inset { background: var(--c-bg-inset-soft); box-shadow: none; }
+.formc { display: flex; flex-direction: column; gap: var(--sp-lg); padding: var(--sp-lg); }
+.footbar { flex: none; padding: var(--sp-sm) var(--sp-lg) var(--sp-md); background: var(--c-bg-card); border-top: 1px solid var(--c-border-light); }
+.pathv { font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--c-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.hero { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--sp-xs); padding: var(--sp-xl) var(--sp-lg) var(--sp-sm); }
+.hero h3 { margin: var(--sp-xs) 0 0; font-family: var(--font-serif); font-size: var(--fs-h2); color: var(--c-text-heading); }
+.facts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-sm); }
+.facts li { display: flex; gap: var(--sp-sm); align-items: flex-start; font-size: var(--fs-md); line-height: 1.4; min-width: 0; }
+.facts li .ic { color: var(--c-success); margin-top: 1px; }
+.sugg { display: flex; flex-direction: column; gap: var(--sp-xs); width: 100%; }
+.sugg .t { justify-content: flex-start; border-radius: var(--r-xl); min-height: 48px; padding: 0 var(--sp-md); text-align: left; }
+.cfield input { flex: 1 1 auto; min-width: 0; min-height: var(--hit); border: 0; background: transparent; font: inherit; font-size: var(--fs-lg); color: var(--c-text-primary); outline: none; padding: 0; }
+.cfield input::placeholder { color: var(--c-text-muted); }
+.cfield { padding: var(--sp-xxs) var(--sp-md); }
+.crumbs { display: flex; align-items: center; gap: var(--sp-xs); padding: 0 var(--sp-xs) 0 var(--sp-xs); min-height: var(--hit); flex: none; border-bottom: 1px solid var(--c-border-light); }
+.chiprow.wrap { flex-wrap: wrap; padding: 0; }
+.side .ctl .seg button { white-space: nowrap; }
+/* ===== Новый чат Г: ряд «С кем поговорим?», шторка собеседника, мультивыбор (только шкалы и переменные тем) ===== */
+.facerow { flex: none; padding: var(--sp-xs) var(--sp-xs) 0; }
+.fr-cap { display: flex; align-items: center; gap: var(--sp-xs); min-height: 24px; padding: 0 var(--sp-md); font-size: var(--fs-xs); color: var(--c-text-muted); min-width: 0; }
+.fr-cap .upper { flex: none; }
+.faces { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--sp-xxs); min-width: 0; }
+.face { min-width: var(--hit); min-height: 64px; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: var(--sp-xxs); border: 0; background: transparent;
+  cursor: pointer; padding: var(--sp-xxs) 0; font: inherit; font-size: var(--fs-xs); color: var(--c-text-secondary); border-radius: var(--r-lg); min-width: 0; }
+.face:active { background: var(--c-bg-selected); }
+.face .ring { position: relative; display: inline-flex; border-radius: var(--r-max); padding: var(--sp-xxs); box-shadow: inset 0 0 0 2px transparent; }
+.face[aria-checked="true"] .ring { box-shadow: inset 0 0 0 2px var(--c-accent); }
+.face[aria-checked="true"] { color: var(--c-text-heading); font-weight: 600; }
+.face .ok { position: absolute; right: -2px; bottom: -2px; width: 16px; height: 16px; border-radius: var(--r-max); background: var(--c-accent); color: var(--c-on-accent);
+  display: inline-flex; align-items: center; justify-content: center; box-shadow: 0 0 0 2px var(--c-bg-card); }
+.face .ok .ic { width: 10px; height: 10px; stroke-width: 3; }
+.face .nm { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 var(--sp-xxs); }
+.face:disabled { cursor: not-allowed; opacity: .7; }
+.face.all .ring > span { width: 40px; height: 40px; border-radius: var(--r-max); border: 1px dashed var(--c-border); display: inline-flex; align-items: center; justify-content: center; color: var(--c-text-secondary); }
+.face:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+.lockline { display: flex; align-items: center; gap: var(--sp-xs); color: var(--c-text-muted); font-size: var(--fs-xs); line-height: 1.3; min-width: 0; }
+.ncard { margin: var(--sp-sm) var(--sp-lg) 0; }
+.avstack { display: inline-flex; align-items: center; flex: none; }
+.avstack .av + .av { margin-left: calc(-1 * var(--sp-sm)); box-shadow: 0 0 0 2px var(--c-bg-card); }
+.chip .av { font-size: var(--fs-xxs); }
+.row .sub { font-size: var(--fs-xs); color: var(--c-text-muted); }
+.pinv { width: 20px; display: inline-flex; justify-content: center; color: var(--c-accent); flex: none; }
+.ord { min-width: 20px; height: 20px; border-radius: var(--r-max); background: var(--c-accent); color: var(--c-on-accent); font-size: var(--fs-xs); font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.ord.off { background: transparent; border: 2px solid var(--c-border); }
+.gnote { display: flex; align-items: center; gap: var(--sp-xs); padding: 0 var(--sp-lg) var(--sp-xs); font-size: var(--fs-xs); color: var(--c-accent); line-height: 1.35; }
+.sheetfoot { padding: var(--sp-sm) var(--sp-lg) var(--sp-lg); border-top: 1px solid var(--c-border-light); flex: none; background: var(--c-bg-card); }
+.sfield { margin: 0 var(--sp-lg) var(--sp-xs); }
+.hero .role { font-size: var(--fs-sm); color: var(--c-text-muted); }
+.hero p { margin: 0; color: var(--c-text-secondary); font-size: var(--fs-md); line-height: 1.5; max-width: 300px; }
+.logo.sm { width: 56px; height: 56px; box-shadow: none; }
+.fab.lgx { border-radius: var(--r-max); }
+</style>
+</head>
+<body>
+<div class="show">
+  <div class="side">
+    <h1>Новый чат Г</h1>
+    <p class="lead">Шаг Г5.1: новый чат начинается с выбора собеседника. Чат открывается сразу, поле в фокусе — можно просто спросить; над полем ряд «С кем поговорим?» — лицо собеседника в один тап, «Все» — шторка с поиском, группами, «Без собеседника» и групповым чатом. Чат после выбора — в <a href="chat.html">«Чате Г»</a>, смена собеседника у начатого чата — в <a href="composer.html">«Композере Г»</a>, хаб — в <a href="hub.html">«Хабе Г»</a>, первый запуск — во <a href="onboarding.html">«Входе Г»</a>, концепции — в <a href="index.html">витрине</a>. Спецификация — раздел «Новый чат и выбор собеседника» в <span class="mono">screens-chat.md</span>.</p>
+    <div class="ctl">
+      <div class="ctl-label">Тема</div><div class="seg" id="c-theme"></div>
+      <div class="ctl-label">Ширина, CSS px</div><div class="seg" id="c-width"></div>
+      <div class="ctl-label">Состояние</div><div class="seg" id="c-state"></div>
+      <div class="ctl-label">Где начинаем</div><div class="seg" id="c-where"></div>
+    </div>
+    <div class="ctl"><div class="ctl-label">Экраны и слои</div><div class="nav" id="nav"></div></div>
+  </div>
+  <div class="main" id="main"></div>
+</div>
+
+<script>
+'use strict';
+// ===== Иконки (пути lucide, 24×24, штрих 2 — ICON_STROKE): набор «Каркаса Г» плюс иконки хаба =====
+const P = {
+  chat: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  tasks: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m9 12 2 2 4-4"/>',
+  more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  back: '<path d="m15 18-6-6 6-6"/>',
+  down: '<path d="m6 9 6 6 6-6"/>',
+  right: '<path d="m9 18 6-6-6-6"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  plus: '<path d="M5 12h14M12 5v14"/>',
+  up: '<path d="m5 12 7-7 7 7M12 19V5"/>',
+  mic: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/>',
+  branch: '<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  spark: '<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+  book: '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>',
+  pright: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/>',
+  diff: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7M11 18H8a2 2 0 0 1-2-2V9"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  layers: '<path d="m12 2 10 5-10 5L2 7Z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  trash: '<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
+  okc: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-2.73 1.16V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-2.73-1.16l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 3 15.4a1.65 1.65 0 0 0-1.51-1H1.4a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 3 9.4a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 8.6 3V2.9a2 2 0 0 1 4 0V3a1.65 1.65 0 0 0 2.73 1.16l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 21 8.6h.09a2 2 0 0 1 0 4H21a1.65 1.65 0 0 0-1.6 2.4Z"/>',
+};
+Object.assign(P, {
+  home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1Z"/>',
+  cal: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+  note: '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M2 6h4M2 10h4M2 14h4M2 18h4M16 2v20"/>',
+  graph: '<circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><path d="M7 6h10M6 8l5 8.5M18 8l-5 8.5"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
+  power: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
+  term: '<path d="m4 17 6-6-6-6M12 19h8"/>',
+  gift: '<rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7M7.5 8a2.5 2.5 0 0 1 0-5C11 3 12 8 12 8s1-5 4.5-5a2.5 2.5 0 0 1 0 5"/>',
+  db: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"/>',
+  chart: '<path d="M3 3v18h18"/><path d="M18 17V9M13 17V5M8 17v-3"/>',
+  pulse: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+  wall: '<rect x="3" y="3" width="7" height="18" rx="1"/><rect x="14" y="3" width="7" height="10" rx="1"/><rect x="14" y="17" width="7" height="4" rx="1"/>',
+  box: '<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/>',
+  sliders: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  cpu: '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+  wiki: '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>',
+  flask: '<path d="M10 2v7.5L4.5 19A2 2 0 0 0 6.2 22h11.6a2 2 0 0 0 1.7-3L14 9.5V2M8.5 2h7M7 16h10"/>',
+  play: '<path d="m6 3 14 9-14 9Z"/>',
+  kanban: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 7v7M12 7v4M16 7v9"/>',
+});
+Object.assign(P, {
+  refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  eyeoff: '<path d="m2 2 20 20"/><path d="M6.7 6.7C3.9 8.4 2 12 2 12s3.5 7 10 7c2 0 3.8-.6 5.3-1.5M10.6 5.1C11 5 11.5 5 12 5c6.5 0 10 7 10 7s-.8 1.6-2.3 3.3"/>',
+  wifioff: '<path d="m2 2 20 20M8.5 16.5a5 5 0 0 1 7 0M2 8.8a15 15 0 0 1 4.2-2.7M10.7 5.1A15 15 0 0 1 22 8.8M5 12.9a10 10 0 0 1 5.2-2.8M19 12.9a10 10 0 0 0-1.9-1.4M12 20h.01"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  server: '<rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01M6 18h.01"/>',
+  lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  crown: '<path d="m2 4 3 12h14l3-12-6 7-4-7-4 7-4-7Z"/><path d="M5 20h14"/>',
+  up2: '<path d="M17 11 12 6l-5 5M12 18V6"/>',
+});
+Object.assign(P, { users2: P.users, image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>' });
+
+// ===== Данные: собеседники в порядке CompanionSelector — команда проекта → глобальные → агенты AI (.md) =====
+const PERSONAS = [
+  { v: 'sofya', who: 'С', tone: 'info', name: 'Софья', dat: 'Софье', role: 'Оркестратор', grp: 'Команда проекта',
+    hi: 'Веду задачи команды по конвейеру. Расскажите идею — заведу фичу и раздам шаги.', tips: ['Что сейчас в работе у команды?', 'Заведи фичу из моей идеи', 'Кто свободен на ревью?'] },
+  { v: 'maya', who: 'М', tone: 'accent', name: 'Майя', dat: 'Майе', role: 'UI/UX-дизайнер', grp: 'Команда проекта',
+    hi: 'Покажите экран или опишите сценарий — верну макет в дизайн-системе, в обеих темах.', tips: ['Сделай макет пустого состояния', 'Проверь экран в тёмной теме', 'Как это ляжет на 360?'] },
+  { v: 'egor', who: 'Е', tone: 'plan', name: 'Егор', dat: 'Егору', role: 'Планировщик', grp: 'Команда проекта',
+    hi: 'Превращу задачу в план: что делаем, в каком порядке и как поймём, что готово.', tips: ['Разбей задачу на шаги', 'Что блокирует релиз?', 'Оцени сроки волны'] },
+  { v: 'gleb', who: 'Г', tone: 'success', name: 'Глеб', dat: 'Глебу', role: 'Код-ревьюер', grp: 'Команда проекта',
+    hi: 'Пришлите дифф или ветку — разберу по серьёзности находок.', tips: ['Посмотри последний коммит', 'Есть ли дыры в доступах?', 'Что поправить до мержа?'] },
+  { v: 'kira', who: 'К', tone: 'warning', name: 'Кира', dat: 'Кире', role: 'Frontend на локальной', grp: 'Команда проекта',
+    hi: 'Соберу экран по макету и спецификации — токены и состояния беру как написано.', tips: ['Собери экран по макету', 'Почему не сходится отступ?', 'Добавь мобильную раскладку'] },
+  { v: 'alisa', who: 'А', tone: 'idle', name: 'Алиса', dat: 'Алисе', role: 'Личный помощник', grp: 'Глобальные',
+    hi: 'Я держу ваши дела под рукой: задачи, напоминания, заметки.', tips: ['Что у меня на сегодня?', 'Напомни завтра в 10 позвонить', 'Запиши мысль в заметки'] },
+  { v: 'artem', who: 'А', tone: 'danger', name: 'Артём', dat: 'Артёму', role: 'IT и DevOps', grp: 'Глобальные',
+    hi: 'Знаю вашу домашнюю инфраструктуру: железо, Docker, сеть, локальные модели.', tips: ['Почему тормозит видеокарта?', 'Проверь место на диске', 'Как поднять новый сервис?'] },
+  { v: 'marina', who: 'М', tone: 'plan', name: 'Марина', dat: 'Марине', role: 'Детский психолог', grp: 'Глобальные',
+    hi: 'Помогу разобраться в трудной ситуации с подростком — бережно и по шагам.', tips: ['Как начать трудный разговор?', 'Дочь закрылась — что делать?', 'Как договориться о гаджетах?'] },
+  { v: 'scout', who: 's', tone: 'idle', name: 'scout', dat: 'агенту scout', role: 'Разведка по коду', grp: 'Агенты AI', agent: true,
+    hi: 'Агент Claude проекта: отвечает по своему файлу .claude/agents/scout.md — без характера и памяти персоны.', tips: ['Где в коде создаётся чат?', 'Кто ещё зовёт CompanionSelector?'] },
+  { v: 'designer', who: 'd', tone: 'idle', name: 'designer', dat: 'агенту designer', role: 'Ревью UI по конвенции', grp: 'Агенты AI', agent: true,
+    hi: 'Агент Claude проекта: проверяет UI по guidelines.md.', tips: ['Проверь шапку чата по конвенции'] },
+];
+const PBY = Object.fromEntries(PERSONAS.map(p => [p.v, p]));
+const NOBODY = { v: '', who: '✦', tone: 'idle', name: 'Без собеседника', dat: '', role: '' };
+// Собеседник по умолчанию: в проекте — его руководитель (Project.defaultPersonaId), вне проекта — личный ассистент
+const DEF = { proj: 'sofya', personal: 'alisa' };
+const GROUPS = ['Команда проекта', 'Глобальные', 'Агенты AI'];
+const ROW_MAX = 5;   // лиц в ряду до «Все»: шесть ячеек по 56+ px помещаются на 360 без прокрутки
+const GROUP_MAX = 8; // потолок группового чата, как в CompanionSelector
+const CHATS = {
+  personal: [
+    { t: 'Покупки на неделю', p: 'alisa', prev: 'Алиса: список готов, 14 пунктов', time: '14:02', unread: 1 },
+    { t: 'Диск забит на 92 %', p: 'artem', prev: 'Артём: почистил кэш Docker', time: '11:15', unread: 0 },
+    { t: 'Разговор с дочерью', p: 'marina', prev: 'Марина: попробуйте начать с вопроса', time: 'вчера', unread: 0 },
+    { t: 'Идеи на выходные', p: '', prev: 'Три маршрута у реки', time: 'пн', unread: 0 },
+  ],
+  proj: [
+    { t: 'Шапка чата: вариант D', p: 'maya', prev: 'Майя: собрала три варианта шапки', time: '14:02', unread: 2 },
+    { t: 'План волны Г5', p: 'egor', prev: 'Егор: разбил на четыре шага', time: '12:40', unread: 0 },
+    { t: 'Ревью ветки mobile-ui', p: 'gleb', prev: 'Глеб: две находки, обе мелкие', time: 'вчера', unread: 0 },
+    { t: 'Фича «Сводка состояния»', p: 'sofya', prev: 'Софья: шаги заведены', time: 'пн', unread: 0 },
+  ],
+};
+
+const ic = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
+const btn = (icon, label, act = '', cls = '', extra = '') =>
+  `<button class="t icon ${cls}" aria-label="${label}" title="${label}" ${act ? `data-act="${act}"` : ''} ${extra}>${ic(icon)}</button>`;
+const withBadge = (html, n) => `<span class="bwrap">${html}${n ? `<span class="badge">${n}</span>` : ''}</span>`;
+const av = (c, size, attr = '') => `<span class="av tone-${c.tone}" style="width:${size}px;height:${size}px" ${attr}>${c.who}</span>`;
+const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+
+// ===== Состояние витрины =====
+const BASE = { full: 'Обычное', empty: 'Пусто', loading: 'Загрузка', error: 'Ошибка' };
+const DEFAULTS = {
+  theme: 'light', width: 360, state: 'full', where: 'proj',
+  stack: ['n-proj'], ov: '', ovH: 'full', toast: '',
+  persona: 'sofya', draft: '', sent: [], extra: '', gsel: [], group: null, pq: '',
+};
+const K = structuredClone(DEFAULTS);
+const curId = () => K.stack[K.stack.length - 1];
+const proj = () => K.where === 'proj';
+const who = () => K.persona ? PBY[K.persona] : NOBODY;
+// Кто доступен: вне проекта — только глобальные (агенты .md живут в проекте), в общем проекте глобальных нет
+const avail = () => PERSONAS.filter(p => proj() || p.grp === 'Глобальные');
+const locked = () => K.state === 'locked';
+const placeholder = () => K.group ? 'Напишите команде…' : K.persona ? `Напишите ${who().dat}…` : 'Напишите сообщение…';
+
+// ===== Общие куски =====
+function emptyState(icon, title, text, action, o = {}) {
+  const a = action ? `<button class="t ${o.err ? 'soft' : 'primary'}" ${o.act ? `data-act="${o.act}"` : ''} ${o.v ? `data-v="${o.v}"` : ''} style="${o.compact ? '' : 'margin-top:var(--sp-sm)'}">${o.err ? ic('refresh', 'sm') : ic(o.icon || 'plus', 'sm')}${action}</button>` : '';
+  return `<div class="empty ${o.compact ? 'compact' : ''}" data-empty><div class="eic ${o.err ? 'err' : ''}">${ic(icon)}</div>
+    <div class="vstack" style="gap:var(--sp-xxs); align-items:${o.compact ? 'flex-start' : 'center'}"><h4>${title}</h4><p>${text}</p></div>${a}</div>`;
+}
+const errBox = (title, text) => emptyState('alert', title, text, 'Повторить', { err: true, act: 'retry' });
+function skRows(n, h) {
+  const big = h >= 64;
+  return `<div aria-busy="true" aria-label="Загрузка">${Array.from({ length: n }, () => `<div class="skrow" style="min-height:${h}px">
+    <span class="sk" style="width:${big ? 44 : 32}px; height:${big ? 44 : 32}px; border-radius:var(--r-max)"></span>
+    <span class="vstack grow" style="gap:var(--sp-xs)"><span class="sk" style="height:12px; width:60%"></span><span class="sk" style="height:10px; width:40%"></span></span></div>`).join('')}</div>`;
+}
+const radioMark = on => `<span class="pinv">${on ? ic('check', 'sm') : ''}</span>`;
+
+// Шапка 56 — примитив «Шапка» Г1
+function hdrRoot(title) {
+  return `<div class="hdr large"><span class="grow ell htitle-l">${title}</span>${btn('search', 'Поиск по чатам', 'toast', '', 'data-v="Поиск — в «Хабе Г»"')}
+    <button class="t icon" data-act="toast" data-v="Меню профиля — в «Хабе Г»" aria-label="Меню профиля" title="Меню профиля"><span class="av tone-accent" style="width:32px; height:32px">АН</span></button></div>`;
+}
+// Шапка чата: аватар собеседника и «где · кто» — тот же выбор, что в ряду и чипе «Чем»
+function hdrChat(title) {
+  const g = K.group, p = who();
+  const face = g ? `<span class="avstack" data-hav="${g.map(v => PBY[v].who).join('')}">${g.slice(0, 3).map(v => av(PBY[v], 28)).join('')}</span>` : av(p, 32, `data-hav="${p.who}"`);
+  const sub = g ? `Групповой · ведёт ${PBY[g[0]].name}` : `${proj() ? 'AI Home' : 'Личное'} · ${p.name}`;
+  return `<div class="hdr">${btn('back', 'Назад', 'back')}
+    <button class="t grow" data-act="toast" data-v="Карман с чатами — в «Чате Г»" aria-label="Чаты рядом" style="flex:1 1 auto; min-width:0; justify-content:flex-start; padding:0 var(--sp-xs); gap:var(--sp-sm)">
+      ${face}<span class="vstack grow" style="text-align:left; gap:var(--sp-xxs); overflow:hidden"><span class="htitle ell" data-title>${esc(title)}</span>
+      <span class="hstack hsub" style="gap:var(--sp-xxs)"><span class="ell" data-hsub>${sub}</span>${ic('down', 'xs')}</span></span></button>
+    ${btn('pright', 'Панели чата', 'toast', '', 'data-v="Шторка панелей — в «Чате Г»"')}</div>`;
+}
+function tabbar(cur) {
+  const tb = (k, icon, label) => `<button class="tab" data-act="toast" data-v="«${label}» — в «Хабе Г»" ${k === cur ? 'aria-current="page"' : ''}>
+      <span class="pill">${ic(icon)}</span>${label}</button>`;
+  return `<nav class="tabbar" aria-label="Разделы">${tb('chats', 'chat', 'Чаты')}${tb('projects', 'folder', 'Проекты')}
+    <button class="tab ai" data-act="toast" data-v="AI-действия — в «Хабе Г»" aria-label="AI-действия"><span class="pill">${ic('spark')}</span></button>
+    ${tb('tasks', 'tasks', 'Задачи')}${tb('more', 'more', 'Ещё')}</nav>`;
+}
+// Композер В: строка «Где · С чем · Чем» — в «Чем» аватар собеседника, поле, «+», режим, голос, отправка
+function composer(on = true) {
+  const can = on && K.draft.trim();
+  const g = K.group, p = who();
+  const cav = g ? `<span class="avstack" data-cav="${g.map(v => PBY[v].who).join('')}">${g.slice(0, 2).map(v => av(PBY[v], 18)).join('')}</span>` : av(p, 18, `data-cav="${p.who}"`);
+  return `<div class="composer"><div class="ctxrow"><div class="hstack hscroll fade-r">
+      <button class="chip" data-act="toast" data-v="«Где» — в «Композере Г»"><span>Где <b>${proj() ? 'AI Home' : 'Личное'}</b>${ic('down', 'xs')}</span></button><button class="chip" data-act="toast" data-v="«С чем» — в «Композере Г»"><span>С чем <b>—</b></span></button><button class="chip" data-act="chem" aria-label="Чем отвечает: ${g ? 'групповой чат' : p.name}, Авто"><span>Чем ${cav}<b>Авто</b></span></button></div></div>
+    <label class="cfield"><input data-input="draft" value="${esc(K.draft)}" placeholder="${placeholder()}" aria-label="${placeholder()}" ${on ? '' : 'disabled'}></label>
+    <div class="hstack cbar">${btn('plus', 'Прикрепить или действие', 'toast', '', 'data-v="«+» — в «Композере Г»"')}<button class="t" aria-label="Режим работы: Авто" data-act="toast" data-v="Режимы — в «Композере Г»">Авто ${ic('down', 'xs')}</button>
+      <span class="grow"></span>${btn('mic', 'Голосовой ввод', 'toast', '', 'data-v="Голос — в «Чате Г»"')}<button class="t icon primary" aria-label="Отправить" title="Отправить" data-act="send" ${can ? '' : 'disabled'}>${ic('up')}</button></div></div>`;
+}
+
+// ===== Ряд «С кем поговорим?» над композером =====
+// Лица: собеседник по умолчанию первым, выбранный — всегда в ряду, дальше команда проекта (вне проекта — глобальные),
+// не больше ROW_MAX; последняя ячейка — «Все · N», она открывает шторку. Ряд живёт до первого сообщения.
+function rowFaces() {
+  const def = DEF[K.where], list = avail().filter(p => !p.agent);
+  const pref = proj() ? list.filter(p => p.grp === 'Команда проекта') : list;
+  const ids = [def];
+  if (K.persona && !ids.includes(K.persona)) ids.push(K.persona);
+  for (const p of pref) if (ids.length < ROW_MAX && !ids.includes(p.v)) ids.push(p.v);
+  return ids;
+}
+function faceRow(st) {
+  if (st === 'empty') return '';
+  if (st === 'loading') return `<div class="facerow" aria-busy="true" aria-label="Собеседники загружаются"><div class="fr-cap"><span class="upper">С кем поговорим?</span></div>
+    <div class="faces">${Array.from({ length: 6 }, () => `<span class="face" style="cursor:default"><span class="sk" style="width:44px; height:44px; border-radius:var(--r-max)"></span><span class="sk" style="height:8px; width:32px"></span></span>`).join('')}</div></div>`;
+  if (st === 'error') return `<div class="facerow"><div class="hstack" style="padding:0 var(--sp-xs) 0 var(--sp-md); min-height:var(--hit)"><span class="ferr grow">${ic('alert', 'xs')}Собеседники не загрузились — пишет ${who().name}</span><button class="t ghost-accent" data-act="retry">${ic('refresh', 'sm')}Повторить</button></div></div>`;
+  const lk = locked();
+  const ids = rowFaces();
+  const face = id => {
+    const p = id ? PBY[id] : NOBODY, on = K.persona === id;
+    const tag = id === DEF[K.where] ? ' — по умолчанию' : '';
+    return `<button class="face" role="radio" aria-checked="${on}" data-face="${id}" data-act="face" data-v="${id}" aria-label="${p.name}${tag}" ${lk ? 'disabled' : ''}>
+      <span class="ring">${av(p, 40)}${on ? `<span class="ok">${ic('check')}</span>` : ''}</span><span class="nm">${p.name === 'Без собеседника' ? 'Без' : p.name}</span></button>`;
+  };
+  const cells = [...(K.persona === '' ? [''] : []), ...ids].slice(0, ROW_MAX).map(face).join('');
+  const total = avail().length + 1;
+  const cap = lk ? `<span class="lockline" data-lock>${ic('lock', 'xs')}<span class="ell">Собеседника меняет автор чата или владелец проекта</span></span>`
+    : `<span class="upper">С кем поговорим?</span><span class="grow"></span><span class="ell">можно сразу писать</span>`;
+  return `<div class="facerow" data-row><div class="fr-cap">${cap}</div>
+    <div class="faces" role="radiogroup" aria-label="С кем поговорим">${cells}
+      <button class="face all" data-act="ov" data-v="n-sheet" aria-label="Все собеседники: ${total}"><span class="ring"><span>${ic('more', 'sm')}</span></span><span class="nm">Все · ${total}</span></button></div></div>`;
+}
+
+// Заставка пустого чата — лицо выбранного собеседника, его приветствие и подсказки
+function hero() {
+  if (K.group) return '';
+  const p = who();
+  const face = K.persona ? av(p, 56) : `<span class="logo sm">${ic('spark')}</span>`;
+  const title = K.persona ? p.name : 'Чем помочь?';
+  const sub = K.persona ? `<span class="role">${p.role}${K.persona === DEF[K.where] ? (proj() ? ' · ведёт проект' : ' · ваш ассистент') : ''}</span>` : '';
+  const text = K.persona ? p.hi : `Обычный ассистент ${proj() ? 'проекта' : ''} — без характера и памяти персоны. Модель — «Авто».`;
+  const tips = K.persona ? p.tips : ['Что ты умеешь?', 'Найди в интернете…', 'Нарисуй картинку'];
+  return `<div class="hero" data-hero="${p.agent ? 'agent' : K.persona ? 'persona' : 'nobody'}">${face}<h3 data-hero-name>${title}</h3>${sub}<p>${text}</p></div>
+    <div class="sugg pad">${tips.map(t => `<button class="t soft" data-act="tip" data-v="${esc(t)}">${ic('spark', 'sm')}<span class="ell">${t}</span></button>`).join('')}</div>`;
+}
+
+// ===== Экраны =====
+// Поля: group, title, path, where, tab, comp, row (ряд «С кем поговорим?»), states, head(), body(st), seed, spec[6]
+const S = {};
+const chatRows = (kind, st) => {
+  if (st === 'loading') return skRows(4, 72);
+  if (st === 'error') return errBox('Чаты не загрузились', 'Список не пришёл. Проверьте связь и повторите.');
+  if (st === 'empty') return emptyState('chat', kind === 'proj' ? 'В проекте нет чатов' : 'Чатов пока нет', 'Новый чат откроется сразу — выберите собеседника над полем или просто напишите.', 'Новый чат', { act: 'newchat' });
+  return `<div class="list">${CHATS[kind].map(c => { const p = c.p ? PBY[c.p] : NOBODY; return `<button class="row r72" data-act="toast" data-v="Чат с перепиской — в «Чате Г»">${av(p, 44)}
+    <span class="vstack grow" style="gap:var(--sp-xxs)"><span class="hstack"><span class="t1 ell grow">${c.t}</span><span class="tm">${c.time}</span></span>
+    <span class="hstack"><span class="t2 ell grow">${c.prev}</span>${c.unread ? `<span class="badge">${c.unread}</span>` : ''}</span></span></button>`; }).join('')}</div>`;
+};
+const fab = `<button class="t primary lg fab lgx" data-act="newchat" aria-label="Новый чат">${ic('plus', 'sm')}Новый чат</button>`;
+
+S['n-hub'] = { group: 'Где начинают', title: '«Чаты» хаба · «Новый чат»', path: ['n-hub'], where: 'personal', tab: 'chats', states: BASE,
+  head: () => hdrRoot('Чаты'), body: st => `<div class="scroll hasfab" data-state="${st}">${chatRows('personal', st)}</div>${st === 'full' ? fab : ''}`,
+  spec: ['Корень «Чатов» хаба: крупная шапка, строки 72 с аватаром собеседника, плавающая «+ Новый чат» над таббаром. Шторки и вопросов перед чатом нет: тап сразу открывает новый чат вне проекта.',
+    'Крупная шапка раздела, строка 72 с аватаром 44 и бейджем, FAB lg 48 primary, таббар 64, EmptyState, SkeletonRow 72.',
+    '<code>ChatsPage</code> («Новый чат», «О чём поговорим?»), <code>ChatList</code>, <code>QuickActions</code> (создание чата вне проекта) — без изменений сверх «Хаба Г».',
+    'Ничего, кроме решения: «Новый чат» не спрашивает собеседника заранее — выбор переезжает в сам пустой чат, первым рядом над полем.',
+    'Обычное — четыре чата и «+ Новый чат». Пусто — «Чатов пока нет» и «Новый чат» с пояснением про выбор собеседника. Загрузка — скелет строк 72. Ошибка — «Чаты не загрузились» и «Повторить».',
+    '«+ Новый чат» → пустой новый чат вне проекта, собеседник по умолчанию — личный ассистент Алиса; строка → чат с перепиской («Чат Г»).'] };
+
+S['n-proj'] = { group: 'Где начинают', title: 'Чаты проекта · «Новый чат»', path: ['n-proj'], where: 'proj', tab: 'projects', states: BASE,
+  head: () => `<div class="hdr">${btn('back', 'К проектам', 'toast', '', 'data-v="Список проектов — в «Хабе Г»"')}<span class="vstack grow" style="gap:var(--sp-xxs)"><span class="htitle ell" data-title>AI Home</span><span class="hsub ell">ведёт Софья · 5 в команде</span></span>${btn('more', 'Ещё действия проекта', 'toast', '', 'data-v="Меню проекта — в «Проекте Г»"')}</div>
+    <div class="segw" style="padding-top:var(--sp-sm)"><div class="seg" role="group" aria-label="Раздел проекта">${[['ov', 'Обзор'], ['tasks', 'Задачи'], ['chats', 'Чаты'], ['feat', 'Фичи']].map(([k, l]) => `<button aria-pressed="${k === 'chats'}" data-act="toast" data-v="«${l}» — в «Проекте Г»">${l}</button>`).join('')}</div></div>`,
+  body: st => `<div class="scroll hasfab" data-state="${st}">${chatRows('proj', st)}</div>${st === 'full' ? fab : ''}`,
+  spec: ['Экран проекта на сегменте «Чаты»: шапка с названием и строкой «ведёт Софья · 5 в команде», сегменты «Обзор · Задачи · Чаты · Фичи», строки чатов с аватарами собеседников, «+ Новый чат» над таббаром.',
+    'Шапка вложенного экрана, сегменты, строка 72 с аватаром 44, FAB lg 48 primary, таббар 64, EmptyState, SkeletonRow 72.',
+    '<code>WorkspacePage</code> («С чего начнём?», <code>handleCreateSession</code>), дерево чатов проекта из «Проекта Г», руководитель — <code>Project.defaultPersonaId</code>.',
+    'Подпись «ведёт Софья» в шапке проекта заранее говорит, кто ответит в новом чате, если ничего не выбирать.',
+    'Обычное — четыре чата и «+ Новый чат». Пусто — «В проекте нет чатов» и «Новый чат». Загрузка — скелет строк 72. Ошибка — «Чаты не загрузились» и «Повторить».',
+    '«+ Новый чат» → пустой новый чат проекта, собеседник по умолчанию — руководитель Софья; строка → чат с перепиской.'] };
+
+const NEW_STATES = { ...BASE, nobody: 'Без собеседника', locked: 'Чужой чат' };
+const newBody = st => `<div class="scroll" data-state="${st}">${st === 'empty'
+    ? `<div data-empty>${hero()}<div class="opt inset ncard"><p>${ic('users', 'xs')} Персон пока нет — чат идёт с обычным ассистентом. Заведите персону, и она появится над полем.</p><button class="t ghost-accent" data-act="toast" data-v="Создание персоны — раздел «Персоны» в «Хабе Г»" style="align-self:flex-start; padding:0">Создать персону</button></div></div>`
+    : hero()}</div>${faceRow(st)}`;
+S['n-new'] = { group: 'Новый чат', title: 'Пустой новый чат', path: ['n-proj', 'n-new'], where: 'proj', comp: true, row: true, states: NEW_STATES,
+  head: () => hdrChat('Новый чат'), body: newBody, seed: { persona: 'sofya' },
+  spec: ['Чат открыт сразу, поле в фокусе. Шапка: аватар собеседника и «AI Home · Софья». Заставка — лицо собеседника, роль, приветствие и три подсказки. Над композером — ряд «С кем поговорим?»: собеседник по умолчанию первым и отмечен, дальше команда, последняя ячейка «Все · N». Справа в подписи — «можно сразу писать».',
+    'Шапка чата Г, аватары 40/56, ряд-радиогруппа из шести ячеек ≥ 56 × 64 (новый примитив «Ряд лиц»), кнопки soft 48 подсказок, композер В с аватаром в чипе «Чем», EmptyState, скелет ряда.',
+    '<code>ChatEmptyState</code> и <code>PersonaPills</code> («Поговорить с…», выбранная всегда в ряду, «+N ещё»), <code>useContextPersona</code> (лицо пустого чата), <code>COMPANION_LOCKED_HINT</code>; выбор пишет тот же <code>session.personaId</code>, что <code>CompanionSelector</code>.',
+    'Ряд переезжает из середины заставки вниз, к полю: на телефоне с клавиатурой он остаётся виден, а заставка уходит под неё. Подпись «можно сразу писать» — быстрый чат не требует выбора. «Без собеседника» в ряду появляется, только когда выбран в шторке.',
+    'Обычное — по умолчанию Софья. Пусто — персон нет: ряда нет, заставка «Чем помочь?» и «Создать персону». Загрузка — скелет ряда, писать уже можно. Ошибка — ряд не пришёл: строка «пишет Софья» и «Повторить». Без собеседника — в ряду «Без» отмечено, заставка «Чем помочь?». Чужой чат — ряд выключен, замок и причина, «Все» открывает список только для просмотра.',
+    'Тап по лицу → собеседник сменён сразу: шапка, заставка, чип «Чем» и подсказка поля. «Все» → шторка «С кем поговорим?». «Отправить» → чат начат, ряд исчезает. Подсказка → текст в поле. «назад» → откуда пришли, пустой чат не сохраняется.'] };
+
+S['n-picked'] = { group: 'Новый чат', title: 'Выбрана персона, чат ещё пуст', path: ['n-proj', 'n-picked'], where: 'proj', comp: true, row: true,
+  states: { full: 'Персона', agent: 'Агент AI' }, head: () => hdrChat('Новый чат'), body: newBody, seed: { persona: 'maya' },
+  spec: ['Тот же пустой чат после тапа по Майе: в ряду отмечена Майя, у Софьи отметка снята; в шапке «AI Home · Майя», в заставке — Майя, её приветствие и подсказки; в чипе «Чем» — её аватар, в поле — «Напишите Майе…».',
+    'Шапка чата Г, аватары 32/40/56, ряд лиц с отметкой (кольцо <code>C.accent</code> и галочка), кнопки soft 48, композер В.',
+    '<code>PersonaAvatar</code>, приветствие персоны (<code>Persona.greeting</code>), <code>personaTitleLines</code>; смена — <code>SetPersona</code> до первого хода, слой персоны собирается первым же ходом.',
+    'Выбор виден в четырёх местах сразу — ряд, шапка, заставка, чип «Чем»: человек не гадает, кому пишет. Выбранный из шторки, кого не было в ряду, встаёт в ряд вторым.',
+    'Персона — Майя с приветствием и тремя подсказками. Агент AI — .md-агент scout: короткое пояснение «без характера и памяти персоны», две подсказки.',
+    'Тап по другому лицу → смена без подтверждения. «Отправить» → чат с Майей. «Все» → шторка, Майя там отмечена.'] };
+
+S['n-chat'] = { group: 'Чат начат', title: 'Чат с выбранной персоной', path: ['n-proj', 'n-chat'], where: 'proj', comp: true,
+  states: { full: 'Обычное', loading: 'Отвечает', error: 'Ошибка' }, seed: { persona: 'maya', sent: ['Сделай макет пустого состояния для «Заметок»'] },
+  head: () => hdrChat(K.sent[0] ? K.sent[0].slice(0, 40) : 'Новый чат'),
+  body: st => {
+    const p = who(), first = K.sent.map(t => `<div class="msg-u">${esc(t)}</div>`).join('');
+    const tail = st === 'loading' ? `<span class="plaque" aria-busy="true">${av(p, 24)}<span class="spin"></span>${p.name} думает…</span>`
+      : st === 'error' ? `<div class="banner err" role="alert">${ic('alert', 'sm')}<span class="grow">Ответ не пришёл — связь оборвалась.</span><button class="t" data-act="retry">${ic('refresh', 'sm')}Повторить</button></div>`
+      : `<div class="who">${av(p, 32)}<div class="msg-a">Беру: «Заметки» без единой заметки. Сделаю три состояния — пусто, загрузка, ошибка — и мобильную шторку. Начну с макета на 360.</div></div>${K.extra ? `<div class="msg-u">${esc(K.extra)}</div>` : ''}`;
+    return `<div class="scroll" data-state="${st}"><div class="feed">${first}${tail}</div></div>`;
+  },
+  spec: ['Чат после первого сообщения: ряда «С кем поговорим?» больше нет; шапка с аватаром Майи и названием по первой реплике, «AI Home · Майя»; лента — реплика и ответ Майи; в чипе «Чем» — её аватар.',
+    'Шапка чата Г, реплики ленты, плашка «думает», баннер ошибки, композер В с аватаром в чипе «Чем».',
+    '<code>ChatPanel</code>, <code>ChatHeaderBar</code>, <code>Composer</code> из «Чата Г»; смена собеседника у начатого чата — вкладка «Собеседник» шторки «Чем» (<code>CompanionSelector</code> в Sheet, «Композер Г»).',
+    'Граница ясная: до первого сообщения собеседник выбирается рядом над полем, после — только через чип «Чем». Ряд не висит над перепиской.',
+    'Обычное — реплика и ответ Майи. Отвечает — плашка «Майя думает…». Ошибка — «Ответ не пришёл» и «Повторить».',
+    '«Чем» → шторка «Чем отвечает» с вкладкой «Собеседник» («Композер Г»); «назад» → чаты проекта, новый чат уже в списке первым.'] };
+
+S['n-group'] = { group: 'Чат начат', title: 'Групповой чат создан', path: ['n-proj', 'n-group'], where: 'proj', comp: true,
+  states: { full: 'Обычное', loading: 'Создаётся', error: 'Ошибка' }, seed: { group: ['maya', 'egor', 'gleb'] },
+  head: () => hdrChat('Групповой чат'),
+  body: st => {
+    if (st === 'loading') return `<div class="scroll" data-state="loading"><div class="feed" aria-busy="true"><span class="plaque"><span class="spin"></span>Создаю групповой чат…</span></div></div>`;
+    if (st === 'error') return `<div class="scroll" data-state="error">${errBox('Групповой чат не создан', 'Сервер не принял состав. Пустой чат остался как был — повторите.')}</div>`;
+    const g = K.group;
+    return `<div class="scroll" data-state="full"><div class="hero" data-hero="group"><span class="avstack">${g.map(v => av(PBY[v], 40)).join('')}</span><h3>${g.map(v => PBY[v].name).join(', ')}</h3>
+      <p>Ведёт ${PBY[g[0]].name}: отвечает первой и собирает итог, остальные подключаются по очереди. Состав меняется в шапке чата.</p></div>
+      <div class="feed">${K.sent.map(t => `<div class="msg-u">${esc(t)}</div>`).join('')}</div></div>`;
+  },
+  spec: ['Пустой чат, превращённый в групповой: в шапке стопка аватаров и «Групповой · ведёт Майя», в заставке — состав и правило «ведёт первая отмеченная», в чипе «Чем» — две аватарки; поле «Напишите команде…». Ряда «С кем поговорим?» нет — состав уже выбран.',
+    'Шапка чата Г со стопкой аватаров 28, заставка с аватарами 40, композер В, EmptyState ошибки.',
+    'Мультивыбор <code>CompanionSelector</code> (<code>onCreateGroup</code>, 2–8 персон, первая — ведущая); групповые чаты персон (<code>personas.md</code>).',
+    'На телефоне групповой чат создаётся из пустого нового чата и занимает его место — второй пустой чат не плодится.',
+    'Обычное — состав и правило ведущего. Создаётся — «Создаю групповой чат…». Ошибка — «Групповой чат не создан» и «Повторить», пустой чат остаётся.',
+    'Первое сообщение → ответ ведущей; «назад» → чаты проекта.'] };
+
+// ===== Слои: шторки поверх нового чата =====
+const L = {};
+function sheetBody(st) {
+  if (st === 'loading') return skRows(6, 56);
+  if (st === 'error') return errBox('Собеседники не загрузились', 'Список не пришёл. Чат пока идёт с собеседником по умолчанию.');
+  if (st === 'empty') return `<div class="list" role="radiogroup" aria-label="Без собеседника">${nobodyRow(false)}</div>${emptyState('users', 'Персон пока нет', 'Чат идёт с обычным ассистентом. Персону можно завести в «Персонах» — она появится здесь и в ряду над полем.', 'Создать персону', { act: 'toast', v: 'Создание персоны — раздел «Персоны» в «Хабе Г»' })}`;
+  const lk = locked(), q = K.pq.trim().toLowerCase();
+  const fit = p => !q || (p.name + ' ' + p.role).toLowerCase().includes(q);
+  let out = lk ? `<div class="opt inset ncard" data-lock style="margin-top:0; margin-bottom:var(--sp-sm)"><p class="lockline" style="font-size:var(--fs-sm)">${ic('lock', 'xs')}Собеседника меняет автор чата или владелец проекта. Список — для просмотра.</p></div>` : '';
+  out += `<label class="field sfield">${ic('search', 'sm')}<input data-input="pq" value="${esc(K.pq)}" placeholder="Имя или роль" aria-label="Поиск собеседника">${K.pq ? btn('x', 'Очистить поиск', 'pqreset') : ''}</label>`;
+  if (!q) out += `<div class="list" role="radiogroup" aria-label="Без собеседника" style="margin-top:var(--sp-xs)">${nobodyRow(lk)}</div>`;
+  const shown = avail().filter(fit);
+  if (!shown.length) return out + emptyState('search', 'Никого не нашлось', `Нет собеседника по «${esc(K.pq)}». Ищем по имени и роли.`, 'Сбросить поиск', { act: 'pqreset', icon: 'refresh' });
+  for (const grp of GROUPS) {
+    const ps = shown.filter(p => p.grp === grp);
+    if (ps.length) out += `<div class="cap">${grp}</div><div class="list" role="radiogroup" aria-label="${grp}">${ps.map(p => {
+      const on = K.persona === p.v, def = p.v === DEF[K.where];
+      return `<button class="row r56 ${on ? 'sel' : ''}" role="radio" aria-checked="${on}" data-act="pick" data-v="${p.v}" ${lk ? 'disabled' : ''}>${av(p, 32)}<span class="vstack grow" style="gap:var(--sp-xxs); min-width:0"><span class="ell" style="font-size:var(--fs-md); ${on ? 'font-weight:600; color:var(--c-text-heading)' : ''}">${p.name}</span><span class="sub ell">${p.role}${def ? ' · по умолчанию' : ''}</span></span>${radioMark(on)}</button>`;
+    }).join('')}</div>`;
+  }
+  return out;
+}
+function nobodyRow(lk) {
+  const on = K.persona === '';
+  return `<button class="row r56 ${on ? 'sel' : ''}" role="radio" aria-checked="${on}" data-act="pick" data-v="" ${lk ? 'disabled' : ''}>${av(NOBODY, 32)}<span class="vstack grow" style="gap:var(--sp-xxs)"><span style="font-size:var(--fs-md); ${on ? 'font-weight:600' : ''}">Без собеседника</span><span class="sub">обычный ассистент${proj() ? ' проекта' : ''}</span></span>${radioMark(on)}</button>`;
+}
+L['n-sheet'] = { group: 'Новый чат', title: 'Шторка «С кем поговорим?»', path: ['n-proj', 'n-new'], h: 'full', sheetTitle: 'С кем поговорим?',
+  states: { ...BASE, search: 'Поиск', nofind: 'Не нашлось', locked: 'Чужой чат' }, seed: { persona: 'maya' },
+  body: sheetBody,
+  foot: st => st === 'full' || st === 'search' ? `<div class="sheetfoot"><button class="t lg soft block" data-act="gstart">${ic('users', 'sm')}Групповой чат…</button></div>` : '',
+  spec: ['Шторка почти на весь экран «С кем поговорим?»: поиск «Имя или роль», строка «Без собеседника», группы «Команда проекта · Глобальные · Агенты AI» строками 56 с ролью; выбранная — фоном, жирным и галочкой, собеседник по умолчанию подписан «· по умолчанию». Внизу — «Групповой чат…».',
+    'Шторка Г1 (почти весь экран, ручка), поле поиска 44, строки-радио 56 с аватаром 32, подписи групп, подвал с кнопкой lg soft, компактная плашка замка, EmptyState, скелет строк 56.',
+    'Содержимое <code>CompanionSelector</code> (группы, исключение пантеона OmO, .md-агенты без дублей персон, «Глобальные» скрыты в общем проекте) — то же, что вкладка «Собеседник» шторки «Чем» в «Композере Г», без вкладок.',
+    'Новое: поиск по имени и роли, подпись «по умолчанию», свой заголовок «С кем поговорим?» — это вход нового чата, а не настройка начатого. Вне проекта групп две: «Без собеседника» и «Глобальные».',
+    'Обычное — список, отмечена Майя. Пусто — персон нет: «Без собеседника» и «Создать персону». Загрузка — скелет строк. Ошибка — «Собеседники не загрузились» и «Повторить». Поиск — «гл» оставляет Глеба. Не нашлось — «Никого не нашлось» и «Сбросить поиск». Чужой чат — замок с причиной, строки выключены, «Групповой чат…» скрыт.',
+    'Тап по строке → собеседник выбран, шторка закрывается, лицо встаёт в ряд. «Групповой чат…» → мультивыбор. Ручка опускает до половины; крестик, затемнение и Esc закрывают.'] };
+
+L['n-multi'] = { group: 'Новый чат', title: 'Шторка: групповой чат', path: ['n-proj', 'n-new'], h: 'full', sheetTitle: 'Групповой чат',
+  states: { full: 'Отмечены трое', one: 'Отмечен один' }, seed: { gsel: ['maya', 'egor', 'gleb'] },
+  body: () => {
+    const g = K.gsel, full = g.length >= GROUP_MAX;
+    return `<div class="gnote" data-group>${ic('users', 'xs')}<span>Отметьте от двух до ${GROUP_MAX}. Первая отмеченная ведёт разговор.</span></div>
+      ${GROUPS.slice(0, 2).map(grp => { const ps = avail().filter(p => p.grp === grp && !p.agent); return ps.length ? `<div class="cap">${grp}</div><div class="list" role="group" aria-label="${grp}">${ps.map(p => {
+        const i = g.indexOf(p.v), on = i >= 0;
+        return `<button class="row r56" role="checkbox" aria-checked="${on}" data-act="gpick" data-v="${p.v}" ${!on && full ? 'disabled' : ''}>${av(p, 32)}<span class="vstack grow" style="gap:var(--sp-xxs); min-width:0"><span class="ell" style="font-size:var(--fs-md)">${p.name}</span><span class="sub ell">${i === 0 ? 'ведёт разговор' : p.role}</span></span><span class="ord ${on ? '' : 'off'}" aria-hidden="true">${on ? i + 1 : ''}</span></button>`;
+      }).join('')}</div>` : ''; }).join('')}`;
+  },
+  foot: () => `<div class="sheetfoot hstack" style="gap:var(--sp-sm)"><button class="t lg soft" data-act="gcancel">Отмена</button><button class="t lg primary grow" data-act="gcreate" ${K.gsel.length < 2 ? 'disabled' : ''}>${K.gsel.length < 2 ? 'Отметьте ещё' : `Создать групповой чат (${K.gsel.length})`}</button></div>`,
+  spec: ['Та же шторка в режиме мультивыбора, заголовок «Групповой чат»: пояснение «от двух до 8, первая отмеченная ведёт», строки-флажки 56 с номером порядка, у первой подпись «ведёт разговор»; агентов AI в списке нет. Подвал — «Отмена» и «Создать групповой чат (N)».',
+    'Шторка Г1, строки-флажки 56, номер порядка в круге 20 (как бейдж), подвал с двумя кнопками lg.',
+    'Мультивыбор <code>CompanionSelector</code>: порядок выбора, первая — ведущая, 2–8 персон, «Создать групповой чат»; <code>onCreateGroup(personaIds)</code>.',
+    'Номер порядка вместо галочки — видно, кто ведёт. После восьми отметок остальные строки выключены. «Создать» превращает этот пустой чат в групповой.',
+    'Отмечены трое — «Создать групповой чат (3)» активна. Отмечен один — кнопка «Отметьте ещё» выключена.',
+    '«Создать групповой чат» → групповой чат на месте пустого. «Отмена» → обычный список шторки. Повторный тап снимает отметку и пересчитывает порядок.'] };
+
+// ===== Сборка =====
+function overlay() {
+  if (!K.ov) return '';
+  const o = L[K.ov], half = K.ovH === 'half';
+  const st = o.states[K.state] ? K.state : 'full';
+  return `<button class="dim" data-act="ov-close" aria-label="Закрыть слой"></button>
+    <div class="sheet" role="dialog" aria-label="${o.sheetTitle}" data-ov="${K.ov}" data-detent="${K.ovH}" style="top:${half ? 'var(--sheet-half)' : 'var(--sp-xxl)'}">
+      <button class="grip" data-act="grip" aria-label="${half ? 'Развернуть почти на весь экран' : 'Опустить до половины'}"><i></i></button>
+      <div class="hstack" style="min-height:var(--island-head-m); padding:0 var(--sp-xs) 0 var(--sp-lg); flex:none">${K.ov === 'n-multi' ? btn('back', 'К списку', 'gcancel') : ''}<span class="grow ell sh-title" data-sheet-title>${o.sheetTitle}</span>${btn('x', 'Закрыть', 'ov-close')}</div>
+      <div class="scroll" style="padding-bottom:var(--sp-lg)" data-state="${st}">${o.body(st)}</div>${o.foot(st)}</div>`;
+}
+function toast() {
+  if (!K.toast) return '';
+  const s = S[curId()];
+  const bottom = s.tab ? 'calc(var(--tabbar-h) + var(--sp-sm))' : 'calc(var(--sp-xxxl) * 4)';
+  return `<div class="toast" role="status" style="bottom:${bottom}"><span class="ti-ok" style="display:inline-flex">${ic('okc', 'sm')}</span><span class="grow wrap2">${K.toast}</span>${btn('x', 'Скрыть уведомление', 'toast-close')}</div>`;
+}
+function phone() {
+  const id = curId(), s = S[id];
+  // Под шторкой экран — в обычном состоянии (кроме замка: он общий у ряда и шторки)
+  const st = K.ov ? (locked() ? 'locked' : 'full') : s.states[K.state] ? K.state : 'full';
+  const compOn = !['loading', 'error'].includes(st) || s.row;
+  return `<div class="screen" data-screen="${id}" data-state="${st}">${s.head()}${s.body(st)}${s.comp ? composer(compOn && !(id === 'n-group' && st !== 'full')) : ''}${s.tab ? tabbar(s.tab) : ''}${toast()}${overlay()}</div>`;
+}
+
+// ===== Витрина =====
+let entry = 'n-new';
+const ORDER = ['Где начинают', 'Новый чат', 'Чат начат'];
+const ENTRIES = () => {
+  const out = [];
+  for (const [id, s] of Object.entries(S)) out.push([id, s.group, s.title, 0]);
+  for (const [id, l] of Object.entries(L)) out.push([id, l.group, l.title, 1]);
+  return out.sort((a, b) => ORDER.indexOf(a[1]) - ORDER.indexOf(b[1]));
+};
+const statesOf = id => (S[id] || L[id]).states;
+function specOf(id) {
+  const sp = (S[id] || L[id]).spec;
+  return `<div class="note spec" id="spec"><dl>${['Состав', 'Примитивы Г1', 'Переиспользуем', 'Новое', 'Состояния', 'Переходы'].map((k, i) => `<dt>${k}</dt><dd>${sp[i]}</dd>`).join('')}</dl></div>`;
+}
+function seg(id, opts, key) {
+  document.getElementById(id).innerHTML = Object.entries(opts).map(([k, v]) => `<button aria-pressed="${String(K[key]) === k}" data-k="${key}" data-v="${k}">${v}</button>`).join('');
+}
+function render() {
+  document.documentElement.dataset.theme = K.theme;
+  const shown = K.ov && L[entry] && entry === K.ov ? entry : curId();
+  seg('c-theme', { light: 'Светлая', dark: 'Тёмная' }, 'theme');
+  seg('c-width', { 360: '360', 390: '390' }, 'width');
+  seg('c-state', statesOf(shown), 'state');
+  seg('c-where', { proj: 'В проекте', personal: 'Вне проекта' }, 'where');
+  let g = '';
+  document.getElementById('nav').innerHTML = ENTRIES().map(([id, grp, t, layer]) => `${grp !== g ? `<div class="grp">${(g = grp)}</div>` : ''}<button class="${layer ? 'layer' : ''}" data-entry="${id}" aria-current="${entry === id}">${layer ? '◦ ' : ''}${t}</button>`).join('');
+  document.getElementById('main').innerHTML = `<div class="stage"><div class="phone" data-variant="newchat" style="width:${K.width}px; height:${K.width === 360 ? 720 : 780}px">${phone()}</div>${specOf(shown)}</div>`;
+}
+// Прыжок на пункт: стек по пути, слой — поверх, поля K — по засеву пункта и месту
+function jump(id) {
+  const e = S[id] || L[id], under = S[e.path.at(-1)];
+  K.stack = [...e.path]; K.ov = L[id] ? id : ''; K.ovH = L[id] ? L[id].h : 'full'; K.toast = '';
+  K.where = under.where; K.persona = DEF[K.where]; K.sent = []; K.extra = ''; K.group = null; K.gsel = []; K.pq = ''; K.draft = '';
+  Object.assign(K, structuredClone(under.seed || {}), structuredClone(e.seed || {}));
+  entry = id;
+}
+// Состояние пункта: у «Пусто» и «Без собеседника» свой выбор; у шторки поиск засевается запросом
+function applyState() {
+  if (K.state === 'nobody' || K.state === 'empty') K.persona = '';
+  if (K.state === 'agent') K.persona = 'scout';
+  if (K.state === 'search') K.pq = 'гл';
+  if (K.state === 'nofind') K.pq = 'вася';
+  if (K.state === 'one') K.gsel = ['maya'];
+}
+// Место чата: вне проекта корень — «Чаты» хаба, собеседник по умолчанию — личный ассистент
+function setWhere(wh) {
+  K.where = wh; K.stack[0] = wh === 'proj' ? 'n-proj' : 'n-hub';
+  if (K.persona && !avail().some(p => p.v === K.persona)) K.persona = DEF[wh];
+  if (K.persona === DEF[wh === 'proj' ? 'personal' : 'proj']) K.persona = DEF[wh];
+  K.gsel = K.gsel.filter(v => avail().some(p => p.v === v)); if (K.gsel.length < 2 && K.gsel.length) K.gsel = wh === 'proj' ? K.gsel : ['alisa', 'artem'];
+  if (K.group) K.group = wh === 'proj' ? K.group : ['alisa', 'artem', 'marina'];
+}
+// Новый чат с нуля: собеседник по умолчанию, пустое поле, ряд на месте
+function openNew() { K.stack = [K.stack[0], 'n-new']; K.ov = ''; K.state = 'full'; K.persona = DEF[K.where]; K.sent = []; K.extra = ''; K.group = null; K.draft = ''; K.pq = ''; entry = 'n-new'; }
+
+function act(a, v) {
+  K.toast = '';
+  switch (a) {
+    case 'newchat': openNew(); break;
+    case 'back': if (K.stack.length > 1) K.stack.pop(); K.ov = ''; K.state = 'full'; K.draft = ''; K.group = null; entry = curId(); break;
+    case 'face': if (locked()) return; K.persona = v; break;
+    case 'pick': if (locked()) return; K.persona = v; K.ov = ''; K.pq = ''; entry = curId(); break;
+    case 'tip': K.draft = v; break;
+    case 'send': {
+      const text = K.draft.trim();
+      if (!text) return;
+      K.draft = '';
+      if (curId() === 'n-chat' || curId() === 'n-group') { if (curId() === 'n-group') K.sent.push(text); else K.extra = text; break; }
+      K.sent = [text]; K.stack = [K.stack[0], 'n-chat']; K.state = 'full'; entry = 'n-chat'; break;
+    }
+    case 'retry': K.state = 'full'; break;
+    case 'chem': K.toast = 'У начатого чата собеседник меняется здесь — шторка «Чем», вкладка «Собеседник» («Композер Г»)'; break;
+    case 'pqreset': K.pq = ''; if (['search', 'nofind'].includes(K.state)) K.state = 'full'; break;
+    case 'gstart': K.ov = 'n-multi'; K.gsel = K.persona ? [K.persona] : []; K.state = 'full'; entry = 'n-multi'; break;
+    case 'gcancel': K.ov = 'n-sheet'; K.gsel = []; K.state = 'full'; entry = 'n-sheet'; break;
+    case 'gpick': { const i = K.gsel.indexOf(v); if (i >= 0) K.gsel.splice(i, 1); else if (K.gsel.length < GROUP_MAX) K.gsel.push(v); break; }
+    case 'gcreate': if (K.gsel.length < 2) return; K.group = [...K.gsel]; K.gsel = []; K.ov = ''; K.sent = []; K.stack = [K.stack[0], 'n-group']; K.state = 'full'; entry = 'n-group'; K.toast = `Групповой чат: ${K.group.length} участника, ведёт ${PBY[K.group[0]].name}`; break;
+    case 'ov': K.ov = v; K.ovH = L[v].h; if (!locked()) K.state = 'full'; entry = v; break;
+    case 'ov-close': K.ov = ''; K.pq = ''; if (!locked()) K.state = 'full'; entry = curId(); break;
+    case 'grip': K.ovH = K.ovH === 'half' ? 'full' : 'half'; break;
+    case 'toast': K.toast = v; break;
+    case 'toast-close': K.toast = ''; break;
+    default: return;
+  }
+  render();
+}
+
+document.addEventListener('click', e => {
+  const k = e.target.closest('[data-k]');
+  if (k) {
+    // «Где начинаем»: у списков — соседний список, у чата и шторок — тот же пункт в другом месте
+    if (k.dataset.k === 'where') { const wh = k.dataset.v; if (S[entry]?.path.length === 1) jump(wh === 'proj' ? 'n-proj' : 'n-hub'); else { jump(entry); setWhere(wh); } K.state = 'full'; render(); return; }
+    K[k.dataset.k] = k.dataset.k === 'width' ? Number(k.dataset.v) : k.dataset.v;
+    if (k.dataset.k === 'state') { const wh = K.where; jump(entry); if (wh !== K.where) setWhere(wh); K.state = k.dataset.v; applyState(); }
+    render(); return;
+  }
+  const j = e.target.closest('[data-entry]');
+  if (j) { jump(j.dataset.entry); K.state = 'full'; render(); return; }
+  const a = e.target.closest('[data-act]');
+  if (!a || a.disabled) return;
+  act(a.dataset.act, a.dataset.v);
+});
+document.addEventListener('input', e => {
+  const f = e.target.closest('[data-input]');
+  if (!f) return;
+  const key = f.dataset.input, pos = f.selectionStart;
+  K[key] = f.value; render();
+  const n = document.querySelector(`[data-input="${key}"]`);
+  if (n) { n.focus(); n.setSelectionRange(pos, pos); }
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.matches?.('[data-input="draft"]')) { act('send'); return; }
+  if (e.key !== 'Escape' || !K.ov) return;
+  K.ov = ''; K.pq = ''; if (!locked()) K.state = 'full'; entry = curId(); render();
+});
+// Адрес: newchat.html#<экран или слой>/<тема>/<ширина>/<состояние>[/<где>]
+function fromHash(h) {
+  const [id, t, w, s, wh] = h.replace('#', '').split('/');
+  Object.assign(K, structuredClone(DEFAULTS));
+  if (t === 'dark' || t === 'light') K.theme = t;
+  if (w === '360' || w === '390') K.width = Number(w);
+  jump(S[id] || L[id] ? id : 'n-new');
+  if ((wh === 'proj' || wh === 'personal') && wh !== K.where) setWhere(wh);
+  if (s && statesOf(entry)[s]) { K.state = s; applyState(); }
+}
+window.ncSet = h => { fromHash(h); render(); };   // для check.mjs: тот же разбор адреса без перезагрузки
+window.ncEntries = () => ENTRIES().map(x => { const e = S[x[0]] || L[x[0]]; return { id: x[0], layer: !!x[3], title: x[2], tab: !!e.tab, comp: !!e.comp, row: !!e.row, states: Object.keys(e.states) }; });
+fromHash(location.hash);
+render();
+</script>
+</body>
+</html>

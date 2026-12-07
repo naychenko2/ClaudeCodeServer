@@ -5,7 +5,8 @@
 // плюс раздел «Проект Г» (project.html): каждый экран, панель и слой проекта × 2 темы × 360/390 × 4 состояния и сценарий,
 // плюс раздел «Чат Г» (chat.html): каждый экран, панель и слой чата × 2 темы × 360/390 × 4 состояния и сценарий,
 // плюс раздел «Композер Г» (composer.html): каждый пункт × 2 темы × 360/390 × 6 состояний, инвентаризация и сценарий:
-// плюс раздел «Вход Г» (onboarding.html): каждый экран и слой × 2 темы × 360/390 × свои состояния и первый запуск от входа до чата:
+// плюс раздел «Вход Г» (onboarding.html): каждый экран и слой × 2 темы × 360/390 × свои состояния и первый запуск от входа до чата,
+// плюс раздел «Новый чат Г» (newchat.html): каждый экран и слой × 2 темы × 360/390 × свои состояния и начало чата с выбором собеседника:
 // ошибки консоли, горизонтальное переполнение, цели меньше 40 px, сырые цвета
 // вне блока токенов, совпадение блока токенов с frontend/src/lib/theme.css,
 // плюс прокликивание переходов внутри телефона.
@@ -23,7 +24,7 @@ const fails = [];
 const theme = readFileSync(join(root, 'frontend/src/lib/theme.css'), 'utf8').trimEnd();
 const START = '/* ===== ТОКЕНЫ: начало (вставлено из frontend/src/lib/theme.css) ===== */\n';
 const END = '\n/* ===== ТОКЕНЫ: конец ===== */';
-for (const file of ['index.html', 'kit.html', 'hub.html', 'project.html', 'chat.html', 'composer.html', 'onboarding.html']) {
+for (const file of ['index.html', 'kit.html', 'hub.html', 'project.html', 'chat.html', 'composer.html', 'onboarding.html', 'newchat.html']) {
   const html = readFileSync(join(here, file), 'utf8');
   const a = html.indexOf(START), b = html.indexOf(END);
   if (a < 0 || b < 0) { fails.push(`${file}: нет маркеров блока токенов`); continue; }
@@ -36,7 +37,8 @@ for (const [file, href, what] of [['index.html', 'kit.html', '«Каркас Г�
   ['index.html', 'project.html', '«Проект Г»'], ['kit.html', 'project.html', '«Проект Г»'], ['hub.html', 'project.html', '«Проект Г»'],
   ['index.html', 'chat.html', '«Чат Г»'], ['kit.html', 'chat.html', '«Чат Г»'], ['hub.html', 'chat.html', '«Чат Г»'], ['project.html', 'chat.html', '«Чат Г»'],
   ['index.html', 'composer.html', '«Композер Г»'], ['chat.html', 'composer.html', '«Композер Г»'], ['composer.html', 'chat.html', '«Чат Г»'],
-  ['index.html', 'onboarding.html', '«Вход Г»'], ['onboarding.html', 'chat.html', '«Чат Г»'], ['onboarding.html', 'hub.html', '«Хаб Г»']])
+  ['index.html', 'onboarding.html', '«Вход Г»'], ['onboarding.html', 'chat.html', '«Чат Г»'], ['onboarding.html', 'hub.html', '«Хаб Г»'],
+  ['index.html', 'newchat.html', '«Новый чат Г»'], ['newchat.html', 'chat.html', '«Чат Г»'], ['newchat.html', 'composer.html', '«Композер Г»']])
   if (!readFileSync(join(here, file), 'utf8').includes(`href="${href}"`)) fails.push(`${file} не ссылается на ${what} (${href})`);
 
 // 2. Живая проверка витрины концепций
@@ -1370,7 +1372,164 @@ if (shots) for (const t of ['light', 'dark']) {
   await page.setViewportSize({ width: 1500, height: 900 });
 }
 
+// 11. «Новый чат Г» (newchat.html): каждый экран и слой × 2 темы × 360/390 × свои состояния, затем начало чата пальцем
+const ncUrl = pathToFileURL(join(here, 'newchat.html')).href;
+await page.goto('about:blank'); await page.goto(`${ncUrl}#n-new/light/360/full`); await page.waitForSelector('.phone');
+const ncSet = h => page.evaluate(x => window.ncSet(x), h);
+const nEntries = await page.evaluate(() => window.ncEntries());
+const ncAll = readFileSync(join(here, 'screens-chat.md'), 'utf8');
+const ncMd = ncAll.slice(ncAll.indexOf('## Новый чат и выбор собеседника'));
+if (ncMd.length === ncAll.length) fails.push('screens-chat.md: нет раздела «Новый чат и выбор собеседника»');
+// Перечень шага Г5.1: где начинают, пустой новый чат, выбранная персона, шторка, групповой чат, начатый чат
+for (const id of ['n-hub', 'n-proj', 'n-new', 'n-picked', 'n-sheet', 'n-multi', 'n-chat', 'n-group'])
+  if (!nEntries.some(e => e.id === id)) fails.push(`новый чат: нет пункта «${id}» из перечня шага`);
+const NC_NEED = { 'n-new': 'full,empty,loading,error,nobody,locked', 'n-sheet': 'full,empty,loading,error,search,nofind,locked', 'n-multi': 'full,one' };
+for (const [id, need] of Object.entries(NC_NEED)) if (nEntries.find(e => e.id === id)?.states.join(',') !== need) fails.push(`новый чат: у «${id}» не все состояния (${need})`);
+for (const e of nEntries) {
+  if (!new RegExp(`^\\| \\*\\*[^|]+\\*\\* \\(\`${e.id}\`\\)[^\\n]*(\\|[^|\\n]{20,}){5}\\|$`, 'm').test(ncMd)) fails.push(`screens-chat.md: нет строки для «${e.id}» в таблице нового чата`);
+  if (!ncMd.includes(`| \`${e.id}\` |`)) fails.push(`screens-chat.md: нет переходов для «${e.id}»`);
+}
+// Где состояние обязано быть видно: у экрана — в телефоне, у слоя — в шторке
+const NC_STATE = {
+  full: '[data-state="full"]', empty: '[data-state="empty"] [data-empty]', loading: '[data-state="loading"] [aria-busy="true"]', error: '[data-state="error"] [data-act="retry"]',
+  nobody: '[data-state="nobody"] [data-face=""][aria-checked="true"]', locked: '[data-state="locked"] [data-lock]', agent: '[data-state="agent"] [data-hero="agent"]',
+  search: '[data-state="search"] [data-input="pq"]', nofind: '[data-state="nofind"] [data-empty]', one: '[data-state="one"] ~ .sheetfoot [data-act="gcreate"]:disabled',
+};
+let ncStates = 0;
+for (const e of nEntries) for (const t of ['light', 'dark']) for (const w of [360, 390]) for (const s of e.states) {
+  const tag = `новый чат ${e.id}/${t}/${w}/${s}`;
+  await ncSet(`${e.id}/${t}/${w}/${s}`);
+  for (const m of await measure()) fails.push(`${tag}: ${m}`);
+  const info = await page.evaluate(([sel, layer, st]) => {
+    const ph = document.querySelector('.phone'), where = layer ? ph.querySelector('.sheet') : ph;
+    const rows = [...ph.querySelectorAll('.sheet [data-act="pick"]')];
+    return {
+      theme: document.documentElement.dataset.theme, w: Math.round(ph.getBoundingClientRect().width), state: !!where?.querySelector(sel),
+      tabbar: ph.querySelectorAll('.tabbar').length, composer: ph.querySelectorAll('.composer').length, row: ph.querySelectorAll('[data-row]').length, layer: ph.querySelectorAll('.sheet').length,
+      faces: [...ph.querySelectorAll('[data-face]')].map(f => ({ on: f.getAttribute('aria-checked') === 'true', off: f.disabled, w: f.getBoundingClientRect().width })),
+      hav: ph.querySelector('[data-hav]')?.dataset.hav, cav: ph.querySelector('[data-cav]')?.dataset.cav,
+      rowsOn: rows.filter(r => !r.disabled).length, rowsSel: rows.filter(r => r.getAttribute('aria-checked') === 'true').length, foot: ph.querySelectorAll('[data-act="gstart"]').length,
+      errInFull: st === 'full' ? where.querySelectorAll('.eic.err, [aria-busy="true"], .banner.err').length : 0,
+      dd: [...document.querySelectorAll('#spec dd')].filter(d => d.textContent.trim().length > 20).length,
+      raw: /undefined|NaN|\$\{/.test(ph.textContent + ph.innerHTML.replace(/<path[^>]*>/g, '')),
+    };
+  }, [NC_STATE[s], e.layer, s]);
+  if (info.theme !== t) fails.push(`${tag}: тема не применилась`);
+  if (Math.abs(info.w - w) > 1) fails.push(`${tag}: телефон шириной ${info.w}, а не ${w}`);
+  if (!info.state) fails.push(`${tag}: не видно состояния (${NC_STATE[s]})${e.layer ? ' в шторке' : ''}`);
+  if (info.errInFull) fails.push(`${tag}: в обычном состоянии видна ошибка или загрузка`);
+  if (e.layer && !info.layer) fails.push(`${tag}: шторка не открыта`);
+  if (!e.layer && info.tabbar !== (e.tab ? 1 : 0)) fails.push(`${tag}: ${e.tab ? 'у списка нет таббара' : 'таббар внутри чата'}`);
+  if (!e.layer && info.composer !== (e.comp ? 1 : 0)) fails.push(`${tag}: ${e.comp ? 'нет композера' : 'композер на списке'}`);
+  // Ряд «С кем поговорим?» — у пустого чата всегда (кроме «персон нет»), у начатого — никогда
+  if (!e.layer && info.row !== (e.row && !['empty', 'loading', 'error'].includes(s) ? 1 : 0)) fails.push(`${tag}: ${e.row ? 'нет ряда «С кем поговорим?»' : 'ряд выбора висит над начатым чатом'}`);
+  if (info.row) {
+    if (info.faces.filter(f => f.on).length !== 1) fails.push(`${tag}: в ряду отмечено ${info.faces.filter(f => f.on).length} собеседников, а не один`);
+    if (info.faces.some(f => f.w < 39.5)) fails.push(`${tag}: лицо в ряду уже 40 px`);
+    if (s === 'locked' ? info.faces.some(f => !f.off) : info.faces.some(f => f.off)) fails.push(`${tag}: ${s === 'locked' ? 'в чужом чате лицо можно нажать' : 'лицо выключено без замка'}`);
+  }
+  // Выбор виден в шапке и в чипе «Чем» одинаково
+  if (e.comp && info.hav !== info.cav) fails.push(`${tag}: в шапке «${info.hav}», а в чипе «Чем» «${info.cav}»`);
+  if (e.id === 'n-sheet' && ['full', 'search'].includes(s) && (info.rowsSel > 1 || !info.foot)) fails.push(`${tag}: шторка без «Групповой чат…» или с двумя выбранными`);
+  if (e.id === 'n-sheet' && s === 'locked' && (info.rowsOn || info.foot)) fails.push(`${tag}: в чужом чате строки шторки или групповой чат доступны`);
+  if (info.dd !== 6) fails.push(`${tag}: неполная анатомия (${info.dd} из 6)`);
+  if (info.raw) fails.push(`${tag}: в разметке undefined / NaN / незакрытый шаблон`);
+  ncStates++;
+}
+
+// Начало чата пальцем: 360, светлая
+const nfail = m => fails.push(`новый чат: ${m}`);
+const nr = (sel, o) => page.locator(`.phone ${sel}`, o);
+const nat = async (id, why) => {
+  await page.waitForFunction(x => document.querySelector('.phone .screen')?.dataset.screen === x, id, { timeout: 2000 }).catch(() => {});
+  const c = await page.locator('.phone .screen').getAttribute('data-screen'); if (c !== id) nfail(`${why}: ждали экран «${id}», стало «${c}»`);
+};
+const nsel = () => nr('[data-face][aria-checked="true"]').getAttribute('data-face');
+const nsub = () => nr('[data-hsub]').textContent();
+try {
+  // Вне проекта: «+ Новый чат» открывает чат сразу, по умолчанию — личный ассистент; «просто спросить» без выбора
+  await ncSet('n-hub/light/360/full');
+  await nr('[data-act="newchat"]').click(); await nat('n-new', '«+ Новый чат» в хабе');
+  if (await nr('.sheet').count()) nfail('«Новый чат» открыл шторку вместо чата');
+  if ((await nsel()) !== 'alisa' || !(await nsub()).includes('Алиса')) nfail(`вне проекта по умолчанию не Алиса: «${await nsub()}»`);
+  if (await nr('[data-face="scout"]').count()) nfail('вне проекта в ряду агент AI');
+  if ((await nr('[data-input="draft"]').getAttribute('placeholder')) !== 'Напишите Алисе…') nfail('подсказка поля не про Алису');
+  await nr('[data-input="draft"]').fill('Что у меня на сегодня?'); await nr('[data-act="send"]').click(); await nat('n-chat', '«Отправить» в новом чате');
+  if (await nr('[data-row]').count()) nfail('после первого сообщения ряд выбора остался');
+  if ((await nr('[data-hav]').getAttribute('data-hav')) !== 'А') nfail('начатый чат не с Алисой');
+  await nr('[aria-label="Назад"]').click(); await nat('n-hub', '«назад» из чата');
+  // В проекте: по умолчанию руководитель; тап по лицу — смена везде сразу
+  await ncSet('n-proj/light/360/full');
+  await nr('[data-act="newchat"]').click(); await nat('n-new', '«+ Новый чат» в проекте');
+  if ((await nsel()) !== 'sofya') nfail('в проекте по умолчанию не руководитель Софья');
+  await nr('[data-face="maya"]').click();
+  if ((await nsel()) !== 'maya') nfail('тап по Майе не отметил её');
+  if (!(await nsub()).includes('Майя') || (await nr('[data-cav]').getAttribute('data-cav')) !== 'М' || (await nr('[data-hero-name]').textContent()) !== 'Майя') nfail('выбор Майи не дошёл до шапки, чипа «Чем» или заставки');
+  if ((await nr('[data-input="draft"]').getAttribute('placeholder')) !== 'Напишите Майе…') nfail('подсказка поля не про Майю');
+  // «Все» → шторка: выбранная отмечена, поиск, выбор из шторки встаёт в ряд
+  await nr('[data-act="ov"][data-v="n-sheet"]').click();
+  if ((await nr('[data-sheet-title]').textContent()) !== 'С кем поговорим?') nfail('«Все» не открыл шторку «С кем поговорим?»');
+  if ((await nr('.sheet [aria-checked="true"]').getAttribute('data-v')) !== 'maya') nfail('в шторке не отмечена Майя');
+  for (const g of ['Команда проекта', 'Глобальные', 'Агенты AI']) if (!(await nr('.sheet .cap', { hasText: g }).count())) nfail(`в шторке нет группы «${g}»`);
+  await nr('[data-input="pq"]').fill('гл');
+  if ((await nr('.sheet [data-act="pick"]').count()) !== 1 || !(await nr('.sheet [data-v="gleb"]').count())) nfail('поиск «гл» не оставил одного Глеба');
+  await nr('[data-input="pq"]').fill('вася');
+  if (!(await nr('.sheet [data-empty]').count())) nfail('пустой поиск без «Никого не нашлось»');
+  await nr('[data-act="pqreset"]').last().click();
+  await nr('.sheet [data-v="artem"]').click();
+  if (await nr('.sheet').count()) nfail('выбор в шторке не закрыл её');
+  if ((await nsel()) !== 'artem') nfail('выбранный в шторке Артём не встал в ряд отмеченным');
+  // «Без собеседника» — из шторки; в ряду появляется «Без»
+  await nr('[data-act="ov"][data-v="n-sheet"]').click(); await nr('.sheet [data-act="pick"][data-v=""]').click();
+  if ((await nsel()) !== '' || (await nr('[data-hero="nobody"]').count()) !== 1) nfail('«Без собеседника» не отметился в ряду или заставка не «Чем помочь?»');
+  if ((await nr('[data-input="draft"]').getAttribute('placeholder')) !== 'Напишите сообщение…') nfail('без собеседника подсказка поля не общая');
+  // Esc и затемнение закрывают шторку
+  await nr('[data-act="ov"][data-v="n-sheet"]').click(); await page.keyboard.press('Escape');
+  if (await nr('.sheet').count()) nfail('Esc не закрыл шторку');
+  // Групповой чат: мультивыбор, «Создать» с двух, первая ведёт, чат на месте пустого
+  await nr('[data-face="maya"]').click();
+  await nr('[data-act="ov"][data-v="n-sheet"]').click(); await nr('[data-act="gstart"]').click();
+  if ((await nr('[data-sheet-title]').textContent()) !== 'Групповой чат') nfail('«Групповой чат…» не открыл мультивыбор');
+  if (!(await nr('[data-act="gcreate"]').isDisabled())) nfail('«Создать групповой чат» активна с одной отметкой');
+  if (await nr('.sheet [data-v="scout"]').count()) nfail('в групповом выборе агент AI');
+  await nr('.sheet [data-act="gpick"][data-v="egor"]').click(); await nr('.sheet [data-act="gpick"][data-v="gleb"]').click();
+  if ((await nr('[data-act="gcreate"]').textContent()).trim() !== 'Создать групповой чат (3)') nfail('счётчик группового чата не 3');
+  await nr('[data-act="gcreate"]').click(); await nat('n-group', '«Создать групповой чат»');
+  if (!(await nsub()).includes('ведёт Майя') || await nr('[data-row]').count()) nfail('групповой чат не ведёт Майя или ряд выбора остался');
+  // Чужой чат: лица выключены, «Все» открывает список только для просмотра
+  await ncSet('n-new/light/360/locked');
+  await nr('[data-face="maya"]').click({ force: true });
+  if ((await nsel()) !== 'sofya') nfail('в чужом чате тап по лицу сменил собеседника');
+  await nr('[data-act="ov"][data-v="n-sheet"]').click();
+  if (!(await nr('.sheet [data-lock]').count()) || (await nr('.sheet [data-act="gstart"]').count())) nfail('шторка чужого чата без замка или с групповым чатом');
+  // Ошибка ряда: «Повторить» возвращает ряд, писать можно и без него
+  await ncSet('n-new/light/360/error');
+  if (await nr('[data-input="draft"]').isDisabled()) nfail('при ошибке ряда поле заперто');
+  await nr('[data-act="retry"]').click();
+  if (!(await nr('[data-row]').count())) nfail('«Повторить» не вернул ряд');
+  // Витрина: «Где начинаем» и ширина
+  await page.click('#c-where [data-v="personal"]');
+  if ((await nsel()) !== 'alisa') nfail('переключатель «Вне проекта» не сменил собеседника по умолчанию');
+  await page.click('#c-width [data-v="390"]');
+  if (Math.abs(await page.locator('.phone').evaluate(e => e.getBoundingClientRect().width) - 390) > 1) nfail('ширина 390 не применилась');
+} catch (e) { nfail(`сценарий оборвался: ${e.message.split('\n')[0]}`); }
+
+// Кадры «Нового чата Г»: 390, обе темы — сеткой 6 × 2
+if (shots) for (const t of ['light', 'dark']) {
+  await page.goto('about:blank'); await page.goto(ncUrl); await page.waitForSelector('.phone');
+  const parts = [];
+  for (const h of ['n-proj/full', 'n-new/full', 'n-picked/full', 'n-new/nobody', 'n-new/locked', 'n-new/empty', 'n-sheet/full', 'n-sheet/search', 'n-sheet/locked', 'n-multi/full', 'n-chat/full', 'n-group/full']) {
+    const [id, s] = h.split('/');
+    await ncSet(`${id}/${t}/390/${s}`); await page.waitForTimeout(150);
+    parts.push(await page.locator('.phone').screenshot());
+  }
+  await page.setViewportSize({ width: 6 * 402, height: 900 });
+  await page.setContent(`<body style="margin:0; display:flex; flex-wrap:wrap; gap:12px; width:${6 * 402}px">${parts.map(b => `<img src="data:image/png;base64,${b.toString('base64')}">`).join('')}</body>`);
+  await page.locator('body').screenshot({ path: join(shots, `newchat-390-${t}.png`) });
+  await page.setViewportSize({ width: 1500, height: 900 });
+}
+
 await browser.close();
-console.log(`состояний проверено: ${states} в витрине концепций, ${kitStates} в «Каркасе Г» (× 13 примитивов), ${hubStates} в «Хабе Г» (${entries.length} экранов и слоёв), ${projStates} в «Проекте Г» (${pEntries.length} экранов, панелей и слоёв), ${chatStates} в «Чате Г» (${cEntries.length} экранов, панелей и слоёв), ${compStates} в «Композере Г» (${kEntries.length} пунктов), ${onbStates} во «Входе Г» (${oEntries.length} экранов и слоёв)`);
+console.log(`состояний проверено: ${states} в витрине концепций, ${kitStates} в «Каркасе Г» (× 13 примитивов), ${hubStates} в «Хабе Г» (${entries.length} экранов и слоёв), ${projStates} в «Проекте Г» (${pEntries.length} экранов, панелей и слоёв), ${chatStates} в «Чате Г» (${cEntries.length} экранов, панелей и слоёв), ${compStates} в «Композере Г» (${kEntries.length} пунктов), ${onbStates} во «Входе Г» (${oEntries.length} экранов и слоёв), ${ncStates} в «Новом чате Г» (${nEntries.length} экранов и слоёв)`);
 if (fails.length) { console.log(`ОШИБОК: ${fails.length}`); for (const f of [...new Set(fails)].slice(0, 60)) console.log(' - ' + f); process.exit(1); }
 console.log('ок: ошибок консоли нет, переполнения нет, все цели ≥ 40 px, сырых цветов вне токенов нет');

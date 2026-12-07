@@ -1334,13 +1334,18 @@ const windowWidth = useWindowWidth();
       case 'skills': return <SkillsPanel projectId={project.id} project={project} onChanged={setSkillsData} />;
       case 'knowledge': return <KnowledgePanel project={project} isMobile alwaysShowIcons={isTablet} />;
       case 'docs': return <DocsPanel project={project} onOpenFile={p => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenFileFromTree(p); }} onAttachToChat={handleAttachToChat} activeFilePath={openFile} onCloseFile={backFromFile} />;
-      case 'dossiers': return <DossierHistoryPanel project={project} auth={auth} activeFilePath={openFile ?? openCommitFile} chatExcludedFromDossiers={!!activeSession?.excludeFromDossiers} onOpenChat={handleOpenTaskSession} onOpenTask={handleOpenDossierTask} onOpenCommit={(sha, path) => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenCommit(sha, path); }} />;
+      // П1д (R-П1 major 1): чат/задача из «Истории решений» уходят в чат-вью — шторку
+      // закрываем и ставим возврат, как у файла/коммита/задачи выше, иначе чат
+      // открывается ПОД шторкой (Z.modal) и тап выглядит неотвеченным
+      case 'dossiers': return <DossierHistoryPanel project={project} auth={auth} activeFilePath={openFile ?? openCommitFile} chatExcludedFromDossiers={!!activeSession?.excludeFromDossiers} onOpenChat={s => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenTaskSession(s); }} onOpenTask={id => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenDossierTask(id); }} onOpenCommit={(sha, path) => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenCommit(sha, path); }} />;
       case 'plugins': return <PluginPanelsSwitcher project={project} plugins={installedPlugins} onOpenPlugins={() => setEditProjectOpen(true)} onClose={closePanelSheet} />;
+      // П1д (R-П1 major 1): терминал/сервис уводят в чат-вью — шторку закрываем и
+      // ставим возврат, как у остальных уходов из шторки
       case 'terminal': return (
-        <DeviceAgentGate project={project}><TerminalPanelContent terminals={terminals} activeTerminalId={activeTerminalId} onSelect={id => { if (id) setMobileView('chat'); }} onCreate={handleCreateTerminal} onStop={handleStopTerminal} onActivity={setTerminalBusy} /></DeviceAgentGate>
+        <DeviceAgentGate project={project}><TerminalPanelContent terminals={terminals} activeTerminalId={activeTerminalId} onSelect={id => { if (id) { setPanelSheetOpen(false); setPanelSheetReturn(true); setMobileView('chat'); } }} onCreate={handleCreateTerminal} onStop={handleStopTerminal} onActivity={setTerminalBusy} /></DeviceAgentGate>
       );
       case 'preview': return (
-        <DeviceAgentGate project={project}><PreviewPanelContent projectId={project.id} project={project} services={previewServices} activePreviewId={activePreviewId} onSelect={id => { if (id) setMobileView('chat'); }} onStart={startService} onStop={stopService} onRefresh={refreshServices} /></DeviceAgentGate>
+        <DeviceAgentGate project={project}><PreviewPanelContent projectId={project.id} project={project} services={previewServices} activePreviewId={activePreviewId} onSelect={id => { if (id) { setPanelSheetOpen(false); setPanelSheetReturn(true); setMobileView('chat'); } }} onStart={startService} onStop={stopService} onRefresh={refreshServices} /></DeviceAgentGate>
       );
       default: return (
         // Панели без мобильного тела (notes/video/characters/voices/localModel):
@@ -2920,10 +2925,22 @@ const windowWidth = useWindowWidth();
   const backFromTask = () => {
     setSelectedTaskId(null);
     if (isMobile) setMobileView('sidebar');
+    // П1д (R-П1 major 1): задача была открыта из панели шторки — «назад» возвращает
+    // шторку туда же (тот же приём, что у файла и коммита)
+    if (isMobile && panelSheetReturn) {
+      setPanelSheetReturn(false);
+      setPanelSheetOpen(true);
+    }
     navReplace({ screen: 'project', project, view: 'sidebar', file: null, task: null });
   };
   const backFromChat = () => {
     if (isMobile) setMobileView('sidebar');
+    // П1д (R-П1 major 1): чат был открыт из панели шторки — «назад» возвращает
+    // шторку туда же (тот же приём, что у файла и коммита)
+    if (isMobile && panelSheetReturn) {
+      setPanelSheetReturn(false);
+      setPanelSheetOpen(true);
+    }
     navReplace({ screen: 'project', project, view: 'sidebar', file: null, task: null });
   };
   // «Закрыть» у ридера на мобиле — назад к чату: ридер открыт из контекста чата,
@@ -3915,14 +3932,16 @@ function ProjectOverviewMobile({ waitingTasks, features, sessions, changesCount,
           ))}
         </ProjectOverviewCard>
       )}
-      {/* Панели проекта: строки 48 — Изменения (N), Файлы, Документы, История решений */}
+      {/* Панели проекта: строки 48 — Изменения (N), Файлы, Документы, История решений.
+          П1д (R-П1 minor): выключенная подсистема из карточки пропадает — тот же предикат
+          состава, что у каталога шторки (workspaceKeysFor) */}
       <ProjectOverviewCard title="Панели проекта" more={{ label: 'Все', onClick: onAllPanels }}>
         {[
           { k: 'changes', label: 'Изменения', sub: changesCount > 0 ? `${changesCount} ${plural(changesCount, 'файл', 'файла', 'файлов')}` : null, dot: changesCount > 0 ? C.warning : undefined },
           { k: 'files', label: 'Файлы' },
           { k: 'docs', label: 'Документы' },
           { k: 'dossiers', label: 'История решений' },
-        ].map(({ k, label, sub, dot }) => (
+        ].filter(({ k }) => workspaceKeysFor(isSubsystemEnabled).includes(k as PanelKey)).map(({ k, label, sub, dot }) => (
           <ProjectOverviewRow key={k} dot={dot} title={label} subtitle={sub} onClick={() => onPanel(k)} />
         ))}
       </ProjectOverviewCard>

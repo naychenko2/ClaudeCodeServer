@@ -2618,6 +2618,34 @@ describe('WorkspacePage: центр — страница фичи соседом
     expect(hash, `адрес не содержит задачу после перехода (m2, адрес=${hash})`)
       .toContain('/task/task1');
   });
+
+  // === M1 (P8д): входы в настройки на мобиле не ведут в тупик ===
+  // В мобильном экране настроек нет секций участников/плагинов (они в десктопном EditDialog).
+  // Поэтому на мобиле: обработчик cc-open-plugins экран не открывает (гейт isMobileRef),
+  // а пункт «Участники» убран из overflow-меню. Само меню projectOverflowItems рендерится
+  // лишь в детской шапке (WorkspacePage.tsx:3256 isChildScreen), поэтому удаление пункта
+  // проверяется на уровне исходника. Мутация «убрать гейт isMobileRef» красит первое
+  // утверждение, «вернуть пункт «Участники»» — второе.
+  it('M1: cc-open-plugins не открывает экран настроек на мобиле; вход «Участники» убран', async () => {
+    (globalThis as any).window.innerWidth = 360;
+    const { container } = mount(createElement(WorkspacePage, {
+      project,
+      auth: { serverUrl: 'http://x', token: 't', username: 'u', role: 'user' },
+      onGoToProjects: () => {}, onSwitchHub: () => {}, onLogout: () => {},
+    } as any));
+    await act(async () => { vi.advanceTimersByTime(100); });
+
+    // 1. cc-open-plugins: событие не открывает экран настроек (нет заголовка «Настройки проекта»)
+    act(() => {
+      (globalThis as any).window.dispatchEvent(new CustomEvent('cc-open-plugins', { detail: { projectId: 'p1' } }));
+    });
+    await act(async () => { vi.advanceTimersByTime(100); });
+    expect(textNodes(container).join(''), 'cc-open-plugins открыл экран настроек на мобиле (M1)').not.toContain('Настройки проекта');
+
+    // 2. Пункт «Участники» убран из overflow-меню (строки item больше нет в projectOverflowItems)
+    const ws = readFileSync(new URL('./WorkspacePage.tsx', import.meta.url), 'utf8');
+    expect(ws, 'вход «Участники» всё ещё в мобильном меню (M1)').not.toContain("label: 'Участники'");
+  });
 });
 
 // === centerWinner: чистая функция «кто выигрывает центр» — табличная проверка ===

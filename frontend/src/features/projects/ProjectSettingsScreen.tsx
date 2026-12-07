@@ -109,8 +109,6 @@ function SettingsMain({ project, onClose, onProjectUpdated, onDeleted, onOpenMod
   const [groups, setGroups] = useState<ProjectGroup[]>([]);
   const [name, setName] = useState(project.name);
   const [groupId, setGroupId] = useState(project.groupId ?? '');
-  // Промпт правится во вложенном экране «Системный промпт» — здесь только чтение для строки
-  const [systemPrompt] = useState(project.systemPrompt ?? '');
   const [iconColor, setIconColor] = useState<string | null>(project.icon?.color ?? null);
   const [showHiddenFiles, setShowHiddenFiles] = useState(project.showHiddenFiles ?? false);
   const [autoImportDossiers, setAutoImportDossiers] = useState(project.autoImportDossiers ?? false);
@@ -133,12 +131,15 @@ function SettingsMain({ project, onClose, onProjectUpdated, onDeleted, onOpenMod
   // eslint-disable-next-line react-hooks/set-state-in-effect -- список групп при открытии экрана
   useEffect(() => { void loadGroups(); }, [loadGroups]);
 
-  // Название и промпт пишутся вместе (как «Сохранить» у EditDialog); остальное — сразу
+  // «Сохранить» пишет имя и цвет значка (как десктопный EditDialog). Промпт здесь НЕ
+  // дублируется: он живёт во вложенном экране «Системный промпт» (кнопка «Применить»),
+  // а замороженное при монтировании значение стёрло бы правку, сделанную вложенным экраном
+  // (П8д). Тумблеры и группа пишутся сразу через patch.
   const save = async () => {
     setSaveBusy(true);
     setSaveErr('');
     try {
-      const updated = await api.projects.update(project.id, { name: name.trim(), systemPrompt });
+      const updated = await api.projects.update(project.id, { name: name.trim(), color: iconColor ?? '' });
       invalidateProjectsCache();
       onProjectUpdated(updated);
       showToast('Сохранено', 'Настройки проекта записаны.', 'info');
@@ -265,7 +266,7 @@ function SettingsMain({ project, onClose, onProjectUpdated, onDeleted, onOpenMod
       <ListCard>
         {kvRow('Значок', project.icon?.kind === 'image' ? 'картинка' : project.icon?.glyph ? 'глиф' : 'буквы', () => setIconSheetOpen(true))}
         {kvRow(spheresOn ? 'Сфера' : 'Группа', groupName || '—', () => setGroupSheetOpen(true))}
-        {kvRow('Промпт', systemPrompt ? systemPrompt : 'не задан', onOpenPrompt, true)}
+        {kvRow('Промпт', project.systemPrompt ? project.systemPrompt : 'не задан', onOpenPrompt, true)}
       </ListCard>
 
       <Cap>Поведение</Cap>

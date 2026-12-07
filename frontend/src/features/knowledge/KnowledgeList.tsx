@@ -174,7 +174,8 @@ function pluralDocs(n: number): string {
 
 // Empty-state раздела (нет баз / Dify не настроен). Переиспользуем общий EmptyState,
 // как в NotesPage/PersonasPage — иконка/заголовок/подзаголовок/действие.
-export function KnowledgeEmptyState({ configured, onNew }: { configured: boolean; onNew: () => void }) {
+// isMobile — кнопка действия растёт до тач-цели 40 (каркас Г).
+export function KnowledgeEmptyState({ configured, onNew, isMobile }: { configured: boolean; onNew: () => void; isMobile?: boolean }) {
   return (
     <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
       <div style={{
@@ -195,7 +196,9 @@ export function KnowledgeEmptyState({ configured, onNew }: { configured: boolean
         </div>
         {configured && (
           <button onClick={onNew} style={{
-            marginTop: 12, display: 'inline-flex', alignItems: 'center', gap: 7, height: 36, padding: '0 16px',
+            // Мобильная тач-цель 40 (каркас Г), десктоп — прежние 36
+            marginTop: 12, display: 'inline-flex', alignItems: 'center', gap: 7,
+            height: isMobile ? 40 : 36, padding: '0 16px',
             borderRadius: R.md, background: C.accent, color: C.onAccent, border: 'none', cursor: 'pointer',
             fontFamily: FONT.sans, fontSize: 13.5, fontWeight: 600,
           }}><IconPlus size={16} />Новая база</button>

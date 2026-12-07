@@ -20,6 +20,7 @@ import { HubHeader } from '../../components/HubHeader';
 import { MobileToolbarHeader } from '../../components/Toolbar';
 import { PageCanvas } from '../../components/ui/PageCanvas';
 import { EmptyState } from '../../components/ui/EmptyState';
+import { SegmentedControl } from '../../components/ui';
 import { MiniSegment } from '../home/WidgetCard';
 import { C, FONT, FS, ISLAND, SHADOW, SP } from '../../lib/design';
 import { useIsMobile } from '../../lib/breakpoints';
@@ -116,15 +117,16 @@ export function TelemetryPage({ auth, onLogout, onHubTab, onOpenChat }: Props) {
         padding: `${SP.sm}px ${SP.lg}px`,
         background: C.bgInset, borderBottom: `1px solid ${C.borderLight}`,
       }}>
-        {/* MiniSegment (белая плашка), а не оранжевый сегмент: рядом в карточке живёт
-            primary «Объяснить», и второй акцент на экране спорил бы с ним */}
-        <MiniSegment
+        {/* Мобильные сегменты — SegmentedControl каркаса Г (цель 40); компактный
+            MiniSegment (~22px) на таче не годится */}
+        <SegmentedControl
           value={tab}
           options={[
             { value: 'incidents' as const, label: 'Инциденты' },
             { value: 'signoz' as const, label: 'SigNoz' },
           ]}
           onChange={setTab}
+          isMobile
         />
       </div>
     </>

@@ -158,7 +158,7 @@ export function KnowledgePage({ auth, onLogout, onHubTab }: {
   const centerPane = selected
     ? <KnowledgeView key={selected.id} kb={selected} isMobile={isMobile}
         onBack={clearKb} onAddDocument={onAddDocument} onDelete={setDeleteKb} />
-    : <KnowledgeEmptyState configured={configured} onNew={() => setNewDialog(true)} />;
+    : <KnowledgeEmptyState configured={configured} isMobile={isMobile} onNew={() => setNewDialog(true)} />;
 
   // --- Dify не настроен — весь раздел недоступен ---
   if (!configured) {
@@ -169,7 +169,7 @@ export function KnowledgePage({ auth, onLogout, onHubTab }: {
         {isMobile
           ? <MobileToolbarHeader title="Знания" onBack={() => onHubTab('more')} backLabel="Назад в «Ещё»" />
           : <HubHeader value="knowledge" onTab={onHubTab} auth={auth} onLogout={onLogout} />}
-        <div style={{ flex: 1, minHeight: 0 }}><KnowledgeEmptyState configured={false} onNew={() => setNewDialog(true)} /></div>
+        <div style={{ flex: 1, minHeight: 0 }}><KnowledgeEmptyState configured={false} isMobile={isMobile} onNew={() => setNewDialog(true)} /></div>
       </PageCanvas>
     );
   }
@@ -194,7 +194,7 @@ export function KnowledgePage({ auth, onLogout, onHubTab }: {
         {loading ? (
           <MobileKbSkeleton />
         ) : items.length === 0 ? (
-          <KnowledgeEmptyState configured onNew={() => setNewDialog(true)} />
+          <KnowledgeEmptyState configured isMobile onNew={() => setNewDialog(true)} />
         ) : filtered.length === 0 ? (
           <div style={{ padding: SP.lg }}>
             <EmptyState

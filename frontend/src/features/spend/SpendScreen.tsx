@@ -7,7 +7,7 @@ import { MoreHorizontal, Users, X } from 'lucide-react';
 import type { SpendCardRow, SpendOverviewResponse } from './types';
 // Стор режима токенов — из кита, не относительным импортом: относительный импорт
 // собрал бы вторую копию модульного состояния в remote-чанке spend (дефект D1).
-import { api, C, FONT, FS, ISLAND, R, SHADOW, SP, Z, CONTENT_MAX_W, MOBILE_MAX, TABLET_MAX, useIsMobile, useWindowWidth, IconButton, MiniSegment, MobileSheet, MobileToolbarHeader, Notice, PillSwitch, saveSpendTokenMode, useSpendTokenMode, ICON_SIZE } from 'aihome_shell/kit';
+import { api, C, FONT, FS, ISLAND, R, SHADOW, SP, Z, CONTENT_MAX_W, MOBILE_MAX, TABLET_MAX, useIsMobile, useWindowWidth, IconButton, MiniSegment, MobileSheet, MobileToolbarHeader, Notice, PillSwitch, SegmentedControl, saveSpendTokenMode, useSpendTokenMode, ICON_SIZE } from 'aihome_shell/kit';
 import { SPEND_PERIODS, periodRange, fmtDate, type SpendLevel } from './spendModel';
 import { spendQuery, type SpendFilter, type SpendOpenContext, type SpendTokenMode } from '../../lib/spendContract';
 import { SkelBlock, LoadError, WindowBadge, Chip } from './spendUi';
@@ -210,36 +210,32 @@ export function SpendScreen({ ctx, isAdmin, sharedOwner = false, sharedMember = 
       Аналитика токенов
     </span>
   );
-  const screenSeg = (
-    <MiniSegment
-      value={st.screen}
-      options={[
-        { value: 'overview' as const, label: 'Обзор' },
-        { value: 'analysis' as const, label: st.filters.length ? `Анализ · ${st.filters.length}` : 'Анализ' },
-      ]}
-      onChange={v => patch({ screen: v })}
-    />
-  );
-  const scopeSeg = isAdmin && (
-    <MiniSegment
-      value={st.scope}
-      options={[{ value: 'mine' as const, label: 'Мои' }, { value: 'all' as const, label: 'Все' }]}
-      onChange={v => {
-        // Уход из «Все»: уровень и фильтр «пользователь» вне admin-скоупа невалидны
-        setSt(prev => ({
-          ...prev, scope: v, levels: null, selKey: null,
-          filters: v === 'all' ? prev.filters : prev.filters.filter(f => f.dim !== 'user'),
-        }));
-      }}
-    />
-  );
-  const periodSeg = (
-    <MiniSegment
-      value={st.day ? '' : st.period}
-      options={SPEND_PERIODS.map(p => ({ value: p.key, label: (isMobile || isTablet) && p.key === 'q' ? '90 д' : p.label }))}
-      onChange={v => patch({ period: v, day: null, selKey: null })}
-    />
-  );
+  // Мобильные сегменты — SegmentedControl каркаса Г (цель 40, mobileTargets §7):
+  // компактный MiniSegment (~22px) на таче не годится. Десктоп и планшет — прежний.
+  const seg = <T extends string,>(
+    value: T,
+    options: { value: T; label: string }[],
+    onChange: (v: T) => void,
+  ) => isMobile
+    ? <SegmentedControl value={value} options={options} onChange={onChange} isMobile />
+    : <MiniSegment value={value} options={options} onChange={onChange} />;
+  const screenSeg = seg(st.screen, [
+    { value: 'overview' as const, label: 'Обзор' },
+    { value: 'analysis' as const, label: st.filters.length ? `Анализ · ${st.filters.length}` : 'Анализ' },
+  ], v => patch({ screen: v }));
+  const scopeSeg = isAdmin && seg(st.scope, [
+    { value: 'mine' as const, label: 'Мои' },
+    { value: 'all' as const, label: 'Все' },
+  ], v => {
+    // Уход из «Все»: уровень и фильтр «пользователь» вне admin-скоупа невалидны
+    setSt(prev => ({
+      ...prev, scope: v, levels: null, selKey: null,
+      filters: v === 'all' ? prev.filters : prev.filters.filter(f => f.dim !== 'user'),
+    }));
+  });
+  const periodSeg = seg(st.day ? '' : st.period,
+    SPEND_PERIODS.map(p => ({ value: p.key, label: (isMobile || isTablet) && p.key === 'q' ? '90 д' : p.label })),
+    v => patch({ period: v, day: null, selKey: null }));
   // Срез одного дня — чип-напоминание с крестиком прямо в шапке
   const dayChip = st.day && (
     <Chip filter maxW={isTablet ? '100%' : undefined} onClick={() => patch({ day: null, selKey: null })} title="Срез одного дня — нажмите, чтобы вернуть период">

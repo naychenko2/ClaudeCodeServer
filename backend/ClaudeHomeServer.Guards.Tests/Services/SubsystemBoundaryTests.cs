@@ -45,6 +45,7 @@ namespace ClaudeHomeServer.Tests.Services;
 /// <c>sp.GetRequiredService&lt;T&gt;()</c>, вызовы из async-state-машинок и замыканий.
 /// Обход вложенных типов обязателен: без него 3 из 7 известных швов остаются невидимыми.
 /// </summary>
+[Trait("Category", "Invariant")]
 public class SubsystemBoundaryTests
 {
     // Форс-загрузка всех вертикальных сборок (Main плюс вынесенные .Reader/.Yandex/.Video):

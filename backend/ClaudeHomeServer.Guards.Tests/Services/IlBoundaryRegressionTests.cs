@@ -16,6 +16,7 @@ namespace ClaudeHomeServer.Tests.Services;
 /// Полная разведка и таблица «шв → где нашлось» — в
 /// <c>docs/research/il-boundary-scan-2026-09.md</c> §«Вердикт по слепым пятнам».
 /// </summary>
+[Trait("Category", "Invariant")]
 public class IlBoundaryRegressionTests
 {
     private readonly ITestOutputHelper _out;

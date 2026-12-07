@@ -2949,7 +2949,9 @@ export function DocMobileScreen({ project, path, onBack, onOpenDossiers, onOpenF
 
       {body}
 
-      {/* Оглавление — в «⋮» (волна реализации П6): строки TocRow, тап — прокрутка к разделу */}
+      {/* Оглавление — в «⋮» (волна реализации П6): тап — прокрутка к разделу.
+          Строки не TocRow: у него цель 22px (плотная десктопная строка), на телефоне
+          цель обязана быть ≥ 40 — своя строка 44 с отступом на уровень заголовка */}
       {tocOpen && (
         <MobileSheet onClose={() => setTocOpen(false)} defaultHeight="half" title="Оглавление" ariaLabel="Оглавление документа">
           <div style={{ paddingBottom: 'calc(8px + env(safe-area-inset-bottom))' }}>
@@ -2957,15 +2959,25 @@ export function DocMobileScreen({ project, path, onBack, onOpenDossiers, onOpenF
               <p style={{ padding: `${SP.sm}px ${SP.md}px`, fontSize: FS.sm, color: C.textMuted }}>Разделов нет</p>
             )}
             {headings.map((hd, i) => (
-              <TocRow
+              <PressableArea
                 key={`${hd.text}-${i}`}
-                text={hd.text}
-                level={hd.level}
-                onJump={() => {
+                aria-label={hd.text}
+                onPress={() => {
                   setTocOpen(false);
                   scrollToHeading(bodyRef.current, hd);
                 }}
-              />
+                style={{
+                  display: 'flex', alignItems: 'center', minHeight: 44, width: '100%',
+                  padding: `0 ${SP.md}px`, boxSizing: 'border-box',
+                  paddingLeft: SP.sm + (hd.level - 1) * SP.md,
+                  borderBottom: `1px solid ${C.borderLight}`,
+                }}
+              >
+                <span style={{
+                  fontSize: FS.md, color: C.textHeading, lineHeight: 1.3,
+                  overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                }}>{hd.text}</span>
+              </PressableArea>
             ))}
           </div>
         </MobileSheet>

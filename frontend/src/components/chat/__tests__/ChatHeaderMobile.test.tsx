@@ -11,8 +11,13 @@
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// ToolbarOverflowMenu (шторка «⋯», рендерится в к5) читает getComputedStyle предков —
+// в node-окружении fakeDom его не даёт, без стаба тест падает ReferenceError. Паттерн
+// как у соседних тестов (ComposerMobile, Composer.history): overflowY visible — прокрутки нет
+vi.stubGlobal('getComputedStyle', () => ({ overflowY: 'visible', lineHeight: '', font: '', paddingLeft: '0px', paddingRight: '0px', getPropertyValue: () => '' }));
+
 const h = vi.hoisted(() => ({ deleteChat: vi.fn(() => Promise.resolve(null)) }));
-vi.mock('../../lib/api', () => {
+vi.mock('../../../lib/api', () => {
   const deep = (): any => {
     const fn: any = () => Promise.resolve(null);
     return new Proxy(fn, {
@@ -51,13 +56,13 @@ vi.mock('../../lib/api', () => {
   return { api, setGitSessionContext: () => {} };
 });
 // Стор аккаунта провайдера — не предмет теста (useSyncExternalStore без server snapshot)
-vi.mock('../../lib/accountUsage', () => ({
+vi.mock('../../../lib/accountUsage', () => ({
   useAccountUsage: () => null,
   accountSnapshotsFor: () => [],
 }));
 // Живые подписки: onMessage — КОЛЛЕКТОР слушателей, чтобы тест разыграл события хода (к1)
 const sig = vi.hoisted(() => ({ listeners: [] as ((m: unknown) => void)[] }));
-vi.mock('../../lib/signalr', () => {
+vi.mock('../../../lib/signalr', () => {
   const sub = () => () => {};
   const act2 = () => Promise.resolve();
   return {
@@ -76,7 +81,7 @@ vi.mock('../../lib/signalr', () => {
   };
 });
 // Офлайн-слой (readStoredUserId для owner-гейта, request для живых хуков) — без хранилища
-vi.mock('../../lib/offline', () => ({
+vi.mock('../../../lib/offline', () => ({
   __esModule: true,
   request: () => Promise.resolve(null),
   readStoredToken: () => 'tok',
@@ -87,18 +92,21 @@ vi.mock('../../lib/offline', () => ({
   readStoredUserId: () => 'u1',
 }));
 // Хуки данных шторки/кармана — подменные (живой опрос в тесте вернул бы пусто)
-vi.mock('../../features/home/useHomeSummary', () => ({ useHomeSummary: () => ({ data: null, failed: false }) }));
-vi.mock('../../features/projects/useAllProjects', () => ({ useAllProjects: () => [], onProjectIconBackfilled: () => () => {} }));
-vi.mock('../../lib/projectActivity', () => ({
+vi.mock('../../../features/home/useHomeSummary', () => ({ useHomeSummary: () => ({ data: null, failed: false }) }));
+vi.mock('../../../features/projects/useAllProjects', () => ({ useAllProjects: () => [], onProjectIconBackfilled: () => () => {} }));
+vi.mock('../../../lib/projectActivity', () => ({
   STATUS_COLOR: {}, STATUS_PULSE: {}, foldChatActivity: () => undefined, useChatActivity: () => new Map(), useRootChatActivity: () => new Map(),
 }));
 import { installFakeDom, findNodeByAttr, mount, reactProps, textNodes, uninstallFakeDom } from './fakeDom';
-import { ChatHeaderBar, type CostStats, type FalCostStats, type ChatPocketData } from './ChatHeaderBar';
+import { ChatHeaderBar, type CostStats, type FalCostStats, type ChatPocketData } from '../ChatHeaderBar';
 import type { GlifGenStats } from '../glifStats';
 import type { ChatItem, Persona, Project, Session } from '../../../types';
 
 const session = {
   id: 's-mob', mode: 'default', status: 'active', messageCount: 0,
+  // Автор — текущий человек из мока offline (u1): иначе гейт «Удалить чат»
+  // выкидывает действие из шторки «⋯» ещё до рендера
+  createdByUserId: 'u1',
   createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z',
 } as Session;
 const project = { id: 'p-turn', name: 'Проект-Тест' } as Project;
@@ -164,13 +172,18 @@ function findByAriaIncludes(root: any, part: string): any {
   walk(root);
   return hit;
 }
-// Узел-кнопка по точному/подстрочному тексту (строки шторки и диалога)
+// Узел-кнопка по точному/подстрочному тексту (строки шторки и диалога): совпадение
+// только на интерактивном узле — с живым onClick (в кнопке текстовые спаны-дети,
+// и плоский поиск по тексту может попасть не в кнопку)
 function findByText(root: any, part: string, exact = false): any {
   let hit: any = null;
   const walk = (x: any): void => {
     if (hit) return;
-    const t = textNodes(x).join('');
-    if (x.nodeType === 1 && (exact ? t === part : t.includes(part))) { hit = x; return; }
+    if (x.nodeType === 1) {
+      const t = textNodes(x).join('');
+      const clickable = typeof reactProps(x)?.onClick === 'function';
+      if (clickable && (exact ? t === part : t.includes(part))) { hit = x; return; }
+    }
     for (const c of x.childNodes) walk(c);
   };
   walk(root);
@@ -251,10 +264,12 @@ describe('Ч1: мобильная шапка чата', () => {
       isMobile: true, onBack, project, persona: null,
       pocket: { ...pocketData, onSelectChat },
     });
-    // Тач-зона названия: минимум ширины ≥ 100 — правый кластер не вправе её ужать
+    // Тач-зона названия: минимум ширины ряда ≥ 100 — правый кластер не вправе её ужать
     const zone = findNodeByAttr(container, 'aria-label', 'Соседние чаты');
     expect(zone, 'тач-зона названия в шапке').toBeTruthy();
-    expect(Number(zone!.style.minWidth.replace('px', '')), 'ширина названия ≥ 100').toBeGreaterThanOrEqual(100);
+    const titleRow = zone!.parentElement;
+    expect(titleRow, 'ряд «назад» + название — общий родитель').toBeTruthy();
+    expect(Number(String(titleRow!.style.minWidth).replace('px', '')), 'ширина названия ≥ 100').toBeGreaterThanOrEqual(100);
     // «назад» — отдельная цель, зовёт стек таба владельца
     const back = findNodeByAttr(container, 'title', 'Назад к списку');
     expect(back, 'кнопка «назад» на месте').toBeTruthy();
@@ -314,13 +329,15 @@ describe('Ч1: мобильная шапка чата', () => {
     act(() => { root.unmount(); });
   });
   it('к5 · «Удалить чат» из шторки «⋯»: двойной тап «Удалить» в диалоге — один запрос', async () => {
-    const { root } = mountHeader({ isMobile: true, project, persona: null, pocket: pocketData });
-    // «⋯» — постоянная кнопка ряда
-    const menu = findNodeByAttr((globalThis as any).document.body, 'aria-label', 'Ещё действия');
+    // onChatDeleted обязателен: без него гейт headerActionAvailable.delete
+    // выкидывает действие из шторки ещё до рендера
+    const { root, container } = mountHeader({ isMobile: true, project, persona: null, pocket: pocketData, onChatDeleted: () => {} });
+    // «⋯» — постоянная кнопка ряда (шапка монтируется в контейнер, не в body)
+    const menu = findNodeByAttr(container, 'aria-label', 'Ещё действия');
     expect(menu, 'кнопка «⋯» в шапке').toBeTruthy();
     clickOn(menu);
-    // Шторка «⋯» открылась: строка «Удалить чат» в ней
-    const del = findNodeByAttr((globalThis as any).document.body, 'aria-label', 'Удалить чат');
+    // Шторка «⋯» открылась: строка «Удалить чат» в ней (строки меню — текст, без aria-label)
+    const del = findByText((globalThis as any).document.body, 'Удалить чат', true);
     expect(del, 'строка «Удалить чат» в шторке').toBeTruthy();
     clickOn(del);
     // Диалог подтверждения открыт
@@ -330,7 +347,9 @@ describe('Ч1: мобильная шапка чата', () => {
     expect(confirm, 'кнопка «Удалить» в диалоге').toBeTruthy();
     clickOn(confirm);
     clickOn(confirm);
-    await flush();
+    // Оседание промиса удаления — внутри act: ответ .then(setDeleteAsk(false))
+    // прилетает асинхронно, и без act это «update outside a test»
+    await act(async () => { await flush(); });
     expect(h.deleteChat, 'двойной тап — один запрос').toHaveBeenCalledTimes(1);
     act(() => { root.unmount(); });
   });

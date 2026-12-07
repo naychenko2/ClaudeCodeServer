@@ -39,14 +39,21 @@ public sealed record HygieneCursor(string ProjectId, string TreePath, DateTime U
     }
 }
 
+// Пропуск объекта при исполнении плана: путь и причина (перепроверка гейтов, слот ревью,
+// отказ git на снос) — уходит в ответ POST /clean (S4) как skipped[{path, reason}].
+public sealed record HygieneSkip(string Path, string Reason);
+
 // Единственная точка удаления гигиены. Инвариант: ни одно дерево не сносится, пока не
 // пройдены все гейты — перепроверка (recheck) перед каждым объектом, снос ТОЛЬКО force:false
 // (git сам откажет грязному или заблокированному дереву), слоты ревью — никогда (через пул).
 // Потолки: MaxRemovalsPerPass (сносы), PassBudgetMinutes (время), PauseUntil (пауза до).
 public sealed class HygieneExecutor(GitService git, ILogger<HygieneExecutor> log)
 {
+    // Skips/RemovedPaths — списки для ручного clean (S4): skipped[{path, reason}] и removed[].
+    // Дефолт null — существующие 6-арные вызовы new(...) ночного прохода не ломаются.
     public record Outcome(int Removed, int Cleaned, int Skipped, long FreedBytes,
-        string? Aborted, HygieneCursor? Cursor);
+        string? Aborted, HygieneCursor? Cursor,
+        IReadOnlyList<HygieneSkip>? Skips = null, IReadOnlyList<string>? RemovedPaths = null);
 
     // Шов тестов: часы прохода.
     internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
@@ -88,6 +95,8 @@ public sealed class HygieneExecutor(GitService git, ILogger<HygieneExecutor> log
         long freed = 0;
         var lastWorked = cursor;
         string? aborted = null;
+        var skips = new List<HygieneSkip>();
+        var removedPaths = new List<string>();
 
         foreach (var cand in ordered)
         {
@@ -115,6 +124,7 @@ public sealed class HygieneExecutor(GitService git, ILogger<HygieneExecutor> log
             if (await recheck(cand, ct) is { } reason)
             {
                 log.LogInformation("Гигиена: {Path} пропущен при перепроверке: {Reason}", cand.TreePath, reason);
+                skips.Add(new HygieneSkip(cand.TreePath, reason));
                 skipped++;
                 continue;
             }
@@ -127,6 +137,7 @@ public sealed class HygieneExecutor(GitService git, ILogger<HygieneExecutor> log
                     if (File.Exists(cand.TreePath + ReviewTreePool.MarkerSuffix))
                     {
                         log.LogInformation("Гигиена: {Path} — слот ревью, снос через пул", cand.TreePath);
+                        skips.Add(new HygieneSkip(cand.TreePath, "слот ревью, снос через пул"));
                         skipped++;
                         continue;
                     }
@@ -137,17 +148,20 @@ public sealed class HygieneExecutor(GitService git, ILogger<HygieneExecutor> log
                         await git.WorktreeRemoveAsync(cand.OwnerId, cand.RootPath, cand.TreePath, force: false, ct);
                         freed += size;
                         removed++;
+                        removedPaths.Add(cand.TreePath);
                         lastWorked = new HygieneCursor(cand.ProjectId, cand.TreePath, UtcNow());
                     }
                     catch (Exception ex)
                     {
                         log.LogWarning(ex, "Гигиена: {Path} не снят", cand.TreePath);
+                        skips.Add(new HygieneSkip(cand.TreePath, ex.Message));
                         skipped++;
                     }
                     break;
                 case HygieneAction.CleanArtifacts:
                     freed += WorktreeBuildArtifacts.Clean(cand.TreePath, options.CleanNodeModules);
                     cleaned++;
+                    removedPaths.Add(cand.TreePath);
                     lastWorked = new HygieneCursor(cand.ProjectId, cand.TreePath, UtcNow());
                     break;
                 default:
@@ -158,7 +172,8 @@ public sealed class HygieneExecutor(GitService git, ILogger<HygieneExecutor> log
 
         // Проход прошёл до конца — курсор не нужен, следующая ночь начнёт с начала
         if (aborted is null) lastWorked = null;
-        return new(removed, cleaned, skipped, freed, aborted, lastWorked);
+        return new(removed, cleaned, skipped, freed, aborted, lastWorked,
+            skips, removedPaths);
     }
 
     private static bool AfterCursor(HygieneCandidate c, HygieneCursor cursor)

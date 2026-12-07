@@ -564,6 +564,11 @@ builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneInventory
 builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygienePassHistory>();
 builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneInventory>();
 builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneService>();
+// REST-админка гигиены (S4): runtime-оверрайды режима/паузы (смена на лету, без рестарта)
+// и стор планов ручной чистки (CAS по planId, TTL 1 ч). Оба — singleton: настройки и планы
+// живут между запросами.
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneRuntimeSettings>();
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygienePlanStore>();
 builder.Services.AddGatedHostedFrom(builder.Configuration, sp =>
     sp.GetRequiredService<ClaudeHomeServer.Services.Hygiene.HygieneService>());
 

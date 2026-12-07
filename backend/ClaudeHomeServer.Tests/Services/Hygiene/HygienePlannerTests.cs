@@ -219,7 +219,7 @@ public class HygienePlannerTests
 
     private static HygieneService MakeService(GitService git) =>
         new(new ConfigurationBuilder().Build(), null!, git, null, null!, null!, null!, null!, null!, null!, null!,
-            null!, null!, NullLogger<HygieneService>.Instance);
+            null!, null!, new HygieneRuntimeSettings(), NullLogger<HygieneService>.Instance);
 
     [Fact]
     public async Task ВлитаВMain_НоHEADОсновногоДереваДругой_КандидатНаСнос()

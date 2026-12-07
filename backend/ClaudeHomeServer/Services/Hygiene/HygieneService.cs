@@ -35,6 +35,7 @@ public class HygieneService(
     HygieneInventory inventory,
     HygieneInventoryStore inventoryStore,
     HygienePassHistory history,
+    HygieneRuntimeSettings runtime,
     ILogger<HygieneService> log) : BackgroundService
 {
     private static readonly TimeSpan Tick = TimeSpan.FromMinutes(30);
@@ -68,14 +69,15 @@ public class HygieneService(
 
         // Старт сервера — только инвентарь, без удалений (урок миграции 25.11: первый проход
         // во время переноса данных снял 32 дерева). Инвентарь не удаляет ничего по построению.
-        await RunInventorySafeAsync(HygieneOptions.From(config), "startup", stoppingToken);
+        await RunInventorySafeAsync(CurrentOptions(), "startup", stoppingToken);
 
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                // Режим и потолки перечитываются каждый тик: смена Mode в конфиге не требует рестарта
-                var options = HygieneOptions.From(config);
+                // Режим и потолки перечитываются каждый тик: смена Mode в конфиге не требует рестарта.
+                // Поверх конфига применяются runtime-оверрайды админки (S4): режим и пауза с PUT /settings
+                var options = CurrentOptions();
                 await TickAsync(options, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
@@ -149,14 +151,60 @@ public class HygieneService(
         var docker = (DockerProbeFactory ?? DefaultDockerProbe)();
         var claims = new HygieneClaims(tasks, sessions, pool, probe, docker);
 
-        int scanned = 0, cleaned = 0, removed = 0, skipped = 0;
+        // Сбор кандидатов — общий с ручным планом S4 (POST /plan): те же гейты планирования,
+        // что и у ночного прохода. errors/perProject нужны только отчёту ночного прохода.
+        var (candidates, branchTips, plannerSkipped, errors, perProject) =
+            await CollectCoreAsync(options, nowUtc, probe, docker, claims, ct);
+        int scanned = perProject.Sum(p => p.Scanned);
+        int cleaned = 0, removed = 0, skipped = plannerSkipped;
         long freed = 0;
+
+        // Удаление — только через исполнитель: единственная точка сноса, перепроверка гейтов
+        // на каждом объекте, потолки, бюджет, курсор. DryRun — решения в журнал, без удаления.
+        string? aborted = null;
+        if (options.Mode == HygieneMode.DryRun)
+        {
+            foreach (var c in candidates)
+                log.LogInformation("Гигиена (DryRun): {Path} — {Action}: {Reason}", c.TreePath, c.Action, c.Reason);
+        }
+        else
+        {
+            var cursorPath = CursorPath();
+            var cursor = HygieneCursor.Load(cursorPath);
+            var outcome = await executor.ExecuteAsync(candidates, options, cursor,
+                (c, token) => RecheckAsync(c, branchTips, claims, probe, token), ct);
+            removed = outcome.Removed;
+            cleaned = outcome.Cleaned;
+            skipped += outcome.Skipped;
+            freed += outcome.FreedBytes;
+            aborted = outcome.Aborted;
+            SaveCursor(cursorPath, outcome.Cursor);
+        }
+
+        var tmp = TmpDirCleaner.Clean(Path.GetTempPath(), DateTime.UtcNow, TimeSpan.FromHours(options.TmpMaxAgeHours));
+        var report = new PassReport(scanned, cleaned, removed, skipped, freed + tmp.Bytes, tmp, aborted,
+            errors.Count > 0 ? errors : null, options.Mode);
+        WriteJournal(report, probe is ProcWorktreeProcessProbe p ? p.Unreadable : 0);
+        WritePassRecord(report, trigger, perProject);
+        return report;
+    }
+
+    // Сбор кандидатов ночного прохода и ручного плана (S4): один репозиторий — один проход,
+    // держатели (задачи/сессии/аренды/процессы/docker) через HygieneClaims, влита — по кончику
+    // ветки main/master. Возвращает кандидатов, кончики веток по проектам (для перепроверки),
+    // пропуски планировщика, ошибки проектов и разбивку по проектам (для записи passes.jsonl).
+    private async Task<(List<HygieneCandidate> Candidates, Dictionary<string, string?> BranchTips,
+        int PlannerSkipped, List<ProjectError> Errors, List<HygienePassProjectCount> PerProject)>
+        CollectCoreAsync(HygieneOptions options, DateTime nowUtc,
+            IWorktreeProcessProbe probe, IDockerMountProbe docker, HygieneClaims claims, CancellationToken ct)
+    {
+        var idle = TimeSpan.FromHours(options.IdleHours);
+        int skipped = 0;
         var errors = new List<ProjectError>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var perProject = new List<HygienePassProjectCount>();
         var candidates = new List<HygieneCandidate>();
         var branchTips = new Dictionary<string, string?>(StringComparer.Ordinal);
-        // Разбивка по проектам для структурной записи прохода (passes.jsonl)
-        var perProject = new List<HygienePassProjectCount>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var project in ProjectsProvider?.Invoke() ?? projects.GetAll())
         {
@@ -200,7 +248,7 @@ public class HygieneService(
             int projectScanned = 0;
             foreach (var tree in trees)
             {
-                scanned++;
+                ct.ThrowIfCancellationRequested();
                 projectScanned++;
                 var isPrimary = PathNormalizer.NormalizePath(tree.Path) == mainPath;
                 var exists = Directory.Exists(tree.Path);
@@ -224,7 +272,7 @@ public class HygieneService(
 
                 var decision = HygienePlanner.Decide(facts, nowUtc, idle, options.RemoveMergedWorktrees);
                 // Docker-монтирования не прочитаны: держателя исключить нельзя — fail-closed,
-                // разрешена только категория 1 (очистка артефактов).
+                // разрешена только категория 1 (очистка артефакты).
                 if (!docker.Complete && decision.Action == HygieneAction.RemoveWorktree)
                     decision = facts.HasArtifacts
                         ? new HygieneDecision(HygieneAction.CleanArtifacts, "монтирования docker не прочитаны")
@@ -247,34 +295,22 @@ public class HygieneService(
             catch (Exception ex) { log.LogDebug(ex, "Гигиена: prune не удался"); }
         }
 
-        // Удаление — только через исполнитель: единственная точка сноса, перепроверка гейтов
-        // на каждом объекте, потолки, бюджет, курсор. DryRun — решения в журнал, без удаления.
-        string? aborted = null;
-        if (options.Mode == HygieneMode.DryRun)
-        {
-            foreach (var c in candidates)
-                log.LogInformation("Гигиена (DryRun): {Path} — {Action}: {Reason}", c.TreePath, c.Action, c.Reason);
-        }
-        else
-        {
-            var cursorPath = CursorPath();
-            var cursor = HygieneCursor.Load(cursorPath);
-            var outcome = await executor.ExecuteAsync(candidates, options, cursor,
-                (c, token) => RecheckAsync(c, branchTips, claims, probe, token), ct);
-            removed = outcome.Removed;
-            cleaned = outcome.Cleaned;
-            skipped += outcome.Skipped;
-            freed += outcome.FreedBytes;
-            aborted = outcome.Aborted;
-            SaveCursor(cursorPath, outcome.Cursor);
-        }
+        return (candidates, branchTips, skipped, errors, perProject);
+    }
 
-        var tmp = TmpDirCleaner.Clean(Path.GetTempPath(), DateTime.UtcNow, TimeSpan.FromHours(options.TmpMaxAgeHours));
-        var report = new PassReport(scanned, cleaned, removed, skipped, freed + tmp.Bytes, tmp, aborted,
-            errors.Count > 0 ? errors : null, options.Mode);
-        WriteJournal(report, probe is ProcWorktreeProcessProbe p ? p.Unreadable : 0);
-        WritePassRecord(report, trigger, perProject);
-        return report;
+    // Ручной план (S4, POST /plan): те же кандидаты, что собирает ночной проход, — план ничего
+    // не удаляет, исполнитель на clean перепроверяет гейты свежо. Входной фильтр projectIds —
+    // ДОПОЛНИТЕЛЬНОЕ сужение поверх белого списка OnlyProjects конфига (тот уважает CollectCoreAsync).
+    public async Task<IReadOnlyList<HygieneCandidate>> CollectCandidatesAsync(
+        HygieneOptions options, IReadOnlyList<string>? projectIds, CancellationToken ct)
+    {
+        var probe = (ProcessProbeFactory ?? DefaultProcessProbe)();
+        var docker = (DockerProbeFactory ?? DefaultDockerProbe)();
+        var claims = new HygieneClaims(tasks, sessions, pool, probe, docker);
+        var (candidates, _, _, _, _) = await CollectCoreAsync(options, DateTime.UtcNow, probe, docker, claims, ct);
+        return projectIds is { Count: > 0 } idList
+            ? candidates.Where(c => idList.Contains(c.ProjectId, StringComparer.Ordinal)).ToList()
+            : candidates;
     }
 
     // Структурная запись прохода в data/hygiene/passes.jsonl: счётчики — из PassReport,
@@ -298,7 +334,9 @@ public class HygieneService(
     }
 
     // Перепроверка гейтов перед удалением: с момента планирования дерево могло занять,
-    // привязать чат/задачу, погрязнуть или перестать быть влитым.
+    // привязать чат/задачу, погрязнуть или перестать быть влитым. Кончик ветки берётся
+    // лениво: нет в словаре — считается свежо (ночному проходу словарь уже заполнен при
+    // сборе, ручному clean из REST факты считаются на каждый объект).
     private async Task<string?> RecheckAsync(HygieneCandidate c, Dictionary<string, string?> branchTips,
         HygieneClaims claims, IWorktreeProcessProbe probe, CancellationToken ct)
     {
@@ -307,7 +345,8 @@ public class HygieneService(
         if (claims.ReasonFor(c.ProjectId, c.TreePath) is { } claim) return claim;
         if (c.Action != HygieneAction.RemoveWorktree) return null;
 
-        branchTips.TryGetValue(c.ProjectId, out var tip);
+        if (!branchTips.TryGetValue(c.ProjectId, out var tip))
+            tip = await ResolveBranchTipForProjectAsync(c.ProjectId, ct);
         var merged = c.Head is { } head && tip is { } t
                      && await git.IsAncestorStrictAsync(c.OwnerId, c.RootPath, head, t, ct);
         if (!merged) return "ветка больше не влита";
@@ -317,13 +356,39 @@ public class HygieneService(
         return null;
     }
 
+    // Свежая перепроверка одного кандидата для ручной чистки (S4, POST /clean): тот же recheck,
+    // что у ночного прохода, но факты собираются В МОМЕНТ вызова — новые держатели, процессы,
+    // влита-проверка с ленивым кончиком. Probe недоступна — отказ («нет /proc») на каждый объект:
+    // не знаем, кто что держит, — ничего не удаляем.
+    public async Task<string?> RecheckCandidateAsync(HygieneCandidate c, CancellationToken ct)
+    {
+        var probe = (ProcessProbeFactory ?? DefaultProcessProbe)();
+        if (!probe.Available) return "нет /proc";
+        var docker = (DockerProbeFactory ?? DefaultDockerProbe)();
+        var claims = new HygieneClaims(tasks, sessions, pool, probe, docker);
+        var tips = new Dictionary<string, string?>(StringComparer.Ordinal);
+        return await RecheckAsync(c, tips, claims, probe, ct);
+    }
+
+    // Кончик ветки по id проекта (ленивый recheck ручного clean): проект ушел — null («не знаем»),
+    // такое дерево не сносится.
+    internal async Task<string?> ResolveBranchTipForProjectAsync(string projectId, CancellationToken ct)
+    {
+        var project = projects.GetAll().FirstOrDefault(p => p.Id == projectId);
+        return project is null ? null : await ResolveBranchTipAsync(project, ct);
+    }
+
     // Кончик ветки, на которой проект развивается: main, затем master. Ни одной локальной —
     // null («не знаем»): сравнение с HEAD основного дерева ровно то, что шаг устраняет — там
     // может быть чекаут фичи, и «влито» в него ни о чём не говорит. IsMerged == null →
     // Decide не даёт RemoveWorktree; ls-remote/fetch не нужен: отсутствие локальной ветки —
     // само по себе повод не сносить. Сравнение «влито» ведётся строгим IsAncestorStrictAsync:
     // любой сбой git — «не влита», то есть не удалять.
-    internal async Task<string?> ResolveBranchTipAsync(Project project, CancellationToken ct)
+    //
+    // Единая реализация для ночного прохода и инвентаря (ревью R-S2, major 2): две копии
+    // разрешения кончика расходятся — инвентарь с фолбэком на HEAD основного дерева обещает
+    // снос там, где проход ничего не снесёт. Инвентарь зовёт этот же метод.
+    internal static async Task<string?> ResolveBranchTipAsync(GitService git, Project project, CancellationToken ct)
     {
         foreach (var branch in new[] { "refs/heads/main", "refs/heads/master" })
         {
@@ -332,6 +397,9 @@ public class HygieneService(
         }
         return null;
     }
+
+    internal Task<string?> ResolveBranchTipAsync(Project project, CancellationToken ct) =>
+        ResolveBranchTipAsync(git, project, ct);
 
     internal async Task<bool?> IsMergedAsync(Project project, GitWorktreeInfo tree, string? branchTip, CancellationToken ct)
     {
@@ -448,14 +516,19 @@ public class HygieneService(
         }
     }
 
-    private string HygieneDir() =>
+    // Текущие опции: конфиг + runtime-оверрайды админки (S4): режим и пауза с PUT /settings.
+    private HygieneOptions CurrentOptions() => runtime.Apply(HygieneOptions.From(config));
+
+    // Пути каталога гигиены public: REST-админка (S4) читает снимок и историю из тех же
+    // файлов, что ночной проход — единые точки построения пути, дубликатов не заводить.
+    public string HygieneDir() =>
         ClaudeHomeServer.Services.Composition.SubsystemHostingExtensions.ResolveDataDir(config, "hygiene");
 
     private string CursorPath() => Path.Combine(HygieneDir(), "cursor.json");
 
-    private string InventoryPath() => Path.Combine(HygieneDir(), "inventory.json");
+    public string InventoryPath() => Path.Combine(HygieneDir(), "inventory.json");
 
-    private string PassesPath() => Path.Combine(HygieneDir(), "passes.jsonl");
+    public string PassesPath() => Path.Combine(HygieneDir(), "passes.jsonl");
 
     private void SaveCursor(string path, HygieneCursor? cursor)
     {

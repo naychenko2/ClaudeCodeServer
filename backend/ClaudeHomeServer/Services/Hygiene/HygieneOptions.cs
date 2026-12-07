@@ -110,3 +110,66 @@ public class HygieneOptions
     /// <summary>Пауза на время доверия (после миграции/восстановления): удаление не идёт.</summary>
     public bool IsPaused(DateTime nowUtc) => PauseUntil is { } until && nowUtc < until;
 }
+
+// Runtime-оверрайды секции WorktreeCleanup, которые меняет REST-админка гигиены (S4): режим
+// и «не удалять до» (PauseUntil). Живут только в памяти — перезапуск сервера возвращает
+// значения конфига (fail-safe: «Mode=On на вечер» не переживает рестарт, уборка снова
+// закрыта режимом конфига). После первого PUT пауза управляется только из админки:
+// пустой PauseUntil в ответе значит «снято», конфиг-значение не возвращается.
+public sealed class HygieneRuntimeSettings
+{
+    private readonly object _lock = new();
+    private HygieneMode? _mode;
+    private DateTime? _pauseUntil;
+    private bool _hasPause;
+
+    /// <summary>Оверрайд режима: null — действует значение конфига.</summary>
+    public void SetMode(HygieneMode? mode)
+    {
+        lock (_lock) { _mode = mode; }
+    }
+
+    /// <summary>Оверрайд паузы: null снимает паузу (и конфиг-значение больше не возвращается).</summary>
+    public void SetPause(DateTime? until)
+    {
+        lock (_lock) { _pauseUntil = until; _hasPause = true; }
+    }
+
+    /// <summary>Убрать оверрайд паузы — снова действует значение конфига.</summary>
+    public void ClearPause()
+    {
+        lock (_lock) { _hasPause = false; }
+    }
+
+    public HygieneMode ModeEffective(HygieneMode fromConfig)
+    {
+        lock (_lock) { return _mode ?? fromConfig; }
+    }
+
+    public DateTime? PauseUntilEffective(DateTime? fromConfig)
+    {
+        lock (_lock) { return _hasPause ? _pauseUntil : fromConfig; }
+    }
+
+    // Копия опций с применёнными оверрайдами: проход и clean получают единый снимок опций
+    // на всю работу, смена режима посреди прохода не «дёргает» уже начатое. HygieneOptions —
+    // класс с init, поэтому полная копия полей.
+    public HygieneOptions Apply(HygieneOptions options) => new()
+    {
+        Enabled = options.Enabled,
+        Mode = ModeEffective(options.Mode),
+        IdleHours = options.IdleHours,
+        NightFromHour = options.NightFromHour,
+        NightToHour = options.NightToHour,
+        RemoveMergedWorktrees = options.RemoveMergedWorktrees,
+        CleanNodeModules = options.CleanNodeModules,
+        TmpMaxAgeHours = options.TmpMaxAgeHours,
+        MinFreeGb = options.MinFreeGb,
+        AlertCooldownHours = options.AlertCooldownHours,
+        MaxRemovalsPerPass = options.MaxRemovalsPerPass,
+        PassBudgetMinutes = options.PassBudgetMinutes,
+        PauseUntil = PauseUntilEffective(options.PauseUntil),
+        OnlyProjects = options.OnlyProjects,
+        ObservePaths = options.ObservePaths,
+    };
+}

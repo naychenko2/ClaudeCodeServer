@@ -147,7 +147,8 @@ public class HygienePassHistoryTests : IAsyncLifetime
 
         var executor = new HygieneExecutor(git, NullLogger<HygieneExecutor>.Instance);
         var svc = new HygieneService(config, null!, git, null, null!, null!, null!, null!,
-            new LocalOnlyFactory(), executor, inventory, store, _history, NullLogger<HygieneService>.Instance);
+            new LocalOnlyFactory(), executor, inventory, store, _history, new HygieneRuntimeSettings(),
+            NullLogger<HygieneService>.Instance);
         svc.ProjectsProvider = () => [project];
         svc.TreesProvider = (_, _) => Task.FromResult<IReadOnlyList<GitWorktreeInfo>>([tree]);
         svc.ProcessProbeFactory = () => new FakeProc();

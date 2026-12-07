@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { KnowledgeBaseSummary } from '../../types';
-import { C, FONT, R } from '../../lib/design';
+import { C, FONT, FS, R, SP } from '../../lib/design';
 import { typeIcon, IconDots, IconPlus, IconBook } from './shared';
 import { KbActionsMenu } from './KbActionsMenu';
 
@@ -97,7 +97,11 @@ function KnowledgeCard({ kb, active, isMobile, onSelect, onAddDocument, onDelete
       title={kb.deletable ? undefined : 'Привязана к разделу — удаляется через него'}
       style={{
         position: 'relative',
-        display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: R.md,
+        display: 'flex', alignItems: 'center', gap: 10,
+        // Мобильная строка 72 (хаб Г): плитка 44, minHeight 72, ⋯-цель 40
+        padding: isMobile ? `${SP.sm}px 10px` : '8px 10px',
+        minHeight: isMobile ? 72 : undefined,
+        borderRadius: R.md,
         cursor: 'pointer', transition: 'background 0.1s', marginBottom: 2,
         // Активная — accentMuted (как в NotesList/PersonaList), без тени
         background: active ? C.accentMuted : 'transparent',
@@ -105,21 +109,23 @@ function KnowledgeCard({ kb, active, isMobile, onSelect, onAddDocument, onDelete
       onMouseEnter={e => { if (!active) e.currentTarget.style.background = C.bgSelected; }}
       onMouseLeave={e => { if (!active) e.currentTarget.style.background = 'transparent'; }}
     >
-      {/* Плитка-иконка типа — квадрат R.md, как у аватара персоны */}
+      {/* Плитка-иконка типа — квадрат R.md, как у аватара персоны; на мобиле 44 */}
       <span style={{
-        width: 32, height: 32, borderRadius: R.md, flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center',
+        width: isMobile ? 44 : 32, height: isMobile ? 44 : 32, borderRadius: R.md, flex: 'none',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
         color: active ? C.accent : C.textSecondary,
         background: active ? C.bgWhite : C.bgCard,
-      }}>{typeIcon(kb.type, 17)}</span>
+      }}>{typeIcon(kb.type, isMobile ? 20 : 17)}</span>
 
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{
-          fontWeight: 600, fontSize: 13, color: C.textHeading,
+          fontWeight: 600, fontSize: isMobile ? FS.md : 13, color: C.textHeading,
           whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
         }}>{kb.title}</div>
         {/* Метаданные единым форматом: тип · кол-во док. · бейдж видимости */}
         <div style={{
-          display: 'flex', alignItems: 'center', gap: 6, marginTop: 2, fontSize: 11.5, color: C.textSecondary,
+          display: 'flex', alignItems: 'center', gap: 6, marginTop: 2,
+          fontSize: isMobile ? FS.sm : 11.5, color: C.textSecondary,
           whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
         }}>
           <span>{kb.type}</span>
@@ -132,8 +138,11 @@ function KnowledgeCard({ kb, active, isMobile, onSelect, onAddDocument, onDelete
         <button
           onClick={triggerMenu}
           title="Действия"
+          aria-label="Действия базы"
           style={{
-            width: 26, height: 26, borderRadius: R.sm, border: 'none', background: 'transparent',
+            // Мобильная цель 40×40 (каркас Г), десктоп — прежние 26
+            width: isMobile ? 40 : 26, height: isMobile ? 40 : 26,
+            borderRadius: R.sm, border: 'none', background: 'transparent',
             cursor: 'pointer', color: C.textMuted, display: 'flex', alignItems: 'center', justifyContent: 'center',
           }}
           onMouseEnter={e => { e.currentTarget.style.background = C.bgSelected; e.currentTarget.style.color = C.textPrimary; }}

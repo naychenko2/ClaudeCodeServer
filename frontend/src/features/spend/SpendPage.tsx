@@ -16,7 +16,9 @@ import { SpendScreen } from './SpendScreen';
 // если stash пуст (прямой заход на #/spend) — дефолтный пустой контекст.
 // Провайдер-проп ctx — запасной путь (прямой рендер из App.tsx), но при
 // рендере через ActiveSubsystemTab не передаётся; stash — основной механизм.
-export function SpendPage({ auth, onLogout, onHubTab, ctx = {}, onClose = () => onHubTab('home') }: SubsystemTabProps & { ctx?: SpendOpenContext; onClose?: () => void }) {
+// «Назад» мобильной шапки ведёт в «Ещё» — разделы второго эшелона открываются
+// оттуда (screens-hub.md «Расход»: «назад» → «Ещё»)
+export function SpendPage({ auth, onLogout, onHubTab, ctx = {}, onClose = () => onHubTab('more') }: SubsystemTabProps & { ctx?: SpendOpenContext; onClose?: () => void }) {
   // useState-инициализатор: вызывается один раз при первом mount.
   // consumeSpendContext() возвращает stashed context (и обнуляет stash)
   // либо null (ничего не заложено — прямой заход).

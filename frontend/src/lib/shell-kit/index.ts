@@ -219,7 +219,12 @@ export const MidiEditor = lazy(() => import('../../components/midi/MidiEditor').
 export type { MidiEditorProps } from '../../components/midi/MidiEditor';
 
 // ─── components/Toolbar ──────────────────────────────────────────────────────
-export { PillSwitch, tbBtnPrimary, tbBtnGhost, Toolbar, ToolbarIconButton } from '../../components/Toolbar';
+export { PillSwitch, tbBtnPrimary, tbBtnGhost, Toolbar, ToolbarIconButton, MobileToolbarHeader } from '../../components/Toolbar';
+
+// ─── components/ui/MobileSheet ───────────────────────────────────────────────
+// Шторка каркаса Г — примитив мобильных экранов хаба; в ui/index не входит
+// (портал + слой Esc), экспортируется точечно для remote-модулей
+export { MobileSheet } from '../../components/ui/MobileSheet';
 
 // ─── components/ToolbarOverflowMenu ──────────────────────────────────────────
 export { ToolbarOverflowMenu } from '../../components/ToolbarOverflowMenu';

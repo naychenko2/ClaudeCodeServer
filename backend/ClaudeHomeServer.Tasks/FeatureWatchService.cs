@@ -61,6 +61,9 @@ public sealed class FeatureWatchService(
     internal IFeatureEscalationChannel? Channel;
     internal ISessionDirectory? Sessions { get; set; }
     internal FeatureWatchStateStore? States;
+    // Тестовый шов: подмена таймера тика (тест ExecuteAsync — крошечный период; IntervalMinutes
+    // из-за Math.Max(1,…) не даёт субминутного).
+    internal Func<PeriodicTimer>? TimerFactory;
 
     // Замок тика и действий кнопок: тик и «Продолжить» не могут уйти вдвоём (инвариант
     // «после эскалации — ни одного напоминания и ни одной второй эскалации»).
@@ -79,10 +82,10 @@ public sealed class FeatureWatchService(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(Interval);
+        using var timer = TimerFactory?.Invoke() ?? new PeriodicTimer(Interval);
         try
         {
-            while (await timer.WaitForNextTickAsync(stoppingToken));
+            while (await timer.WaitForNextTickAsync(stoppingToken))
             {
                 try
                 {

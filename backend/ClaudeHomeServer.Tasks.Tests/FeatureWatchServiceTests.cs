@@ -757,6 +757,52 @@ public class FeatureWatchServiceTests : IDisposable
         new FeatureWatchStateStore(_kit.StateDir).Load(LocalExecutorFlowKit.Owner)
             .Escalated.Should().BeEmpty();
     }
+
+    // === ExecuteAsync: живой фоновый цикл (Major вердикта R-В2-W2, 0a874f68) ===
+
+    // Обёртка отправителя с сигналом «отправлено» — поверх китовского FakeSender: тест ждёт
+    // событие через TaskCompletionSource, не опросом.
+    private sealed class SignalingSender(IKeyChatCardSender inner) : IKeyChatCardSender
+    {
+        public TaskCompletionSource Sent { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<bool> TrySendAsync(string sessionId, string text)
+        {
+            var ok = await inner.TrySendAsync(sessionId, text);
+            Sent.TrySetResult();
+            return ok;
+        }
+    }
+
+    // Тело тика стояло ПОСЛЕ цикла while с точкой с запятой — TickAsync из фонового цикла
+    // не вызывался никогда, прегейт оставался зелёным: все тесты звали TickAsync напрямую.
+    // Тест тикает через ExecuteAsync (запуск через IHostedService.StartAsync — тот же путь,
+    // что у хоста) на крошечном таймере; наблюдаемый эффект — напоминание на фейках; остановка
+    // без исключения наружу (OCE глотается внутри, StopAsync завершается).
+    [Fact]
+    public async Task ExecuteAsync_ТикаетЧерезФоновыйЦиклИОстанавливается()
+    {
+        Arrange();
+        var signal = new SignalingSender(_kit.Sender);
+        var sut = Sut();
+        sut.Sender = signal;
+        sut.TimerFactory = () => new PeriodicTimer(TimeSpan.FromMilliseconds(50));
+        using var cts = new CancellationTokenSource();
+        var hosted = (IHostedService)sut;
+        await hosted.StartAsync(CancellationToken.None);
+        try
+        {
+            await Task.WhenAny(signal.Sent.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+            Assert.True(signal.Sent.Task.IsCompleted,
+                "TickAsync из ExecuteAsync не вызван — напоминания нет");
+            _kit.Sender.Sent.Should().ContainSingle();
+        }
+        finally
+        {
+            // Если ExecuteAsync отдаст исключение наружу — StopAsync бросит, тест красный.
+            await hosted.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
 }
 
 // Обвязка тестов сторожа фичи: TaskManager на временном каталоге, справочник сессий

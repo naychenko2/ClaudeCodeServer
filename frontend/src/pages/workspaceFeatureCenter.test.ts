@@ -2341,8 +2341,11 @@ describe('WorkspacePage: центр — страница фичи соседом
       'доска в режиме «Задачи» не закрыла страницу').toBeNull();
   });
 
-  // (minor-4) Мобильный командный центр: onShowTeam → handleShowTeam → setTeamCenterOpen(true).
-  // Удаление строки красит тест: центр не занят, страница остаётся.
+  // (minor-4) Мобильный командный центр: teamCenterOpen → центр занят → открытая страница
+  // уступает. П7: мобильная панель «Команда» — список персон (ProjectTeamMobileList),
+  // onShowTeam в ней больше нет; триггер — диплинк командного центра
+  // (cc-pending-team-center), тот же флаг, что ставит handleShowTeam.
+  // Удаление teamCenter из centerOccupancy красит тест: страница остаётся.
   it('minor-4: командный центр (мобила) закрывает открытую страницу', async () => {
     recordHistory();
     const { container } = mount(createElement(WorkspacePage, {
@@ -2351,19 +2354,10 @@ describe('WorkspacePage: центр — страница фичи соседом
       onGoToProjects: () => {}, onSwitchHub: () => {}, onLogout: () => {},
     } as any));
     await act(async () => { vi.advanceTimersByTime(100); });
-    // П1: панель «Команда» у взрослого живёт в шторке панелей — кнопка шапки → рельса
-    const panels = findNodeByAttr(container, 'aria-label', 'Панели');
-    expect(panels, 'кнопки «Панели» в шапке нет').not.toBeNull();
-    act(() => { (reactProps(panels) as { onClick?: () => void }).onClick!(); });
-    await act(async () => { vi.advanceTimersByTime(50); });
-    const team = findNodeByAttr((globalThis as any).document.body, 'aria-label', 'Команда');
-    expect(team, 'кнопки рельсы «Команда» нет').not.toBeNull();
-    act(() => { (reactProps(team) as { onClick?: () => void }).onClick!(); });
-    await act(async () => { vi.advanceTimersByTime(50); });
     await openFeature(container);
     expect(findNodeByAttr(container, 'data-testid', 'feature-page-close'), 'страница не открыта').not.toBeNull();
-    expect(personasPanelMock.onShowTeam, 'onShowTeam не пойман').toBeTruthy();
-    act(() => { personasPanelMock.onShowTeam!(); });
+    (globalThis as any).sessionStorage.setItem('cc_pending_team_center', project.id);
+    act(() => { (globalThis as any).window.dispatchEvent(new Event('cc-pending-team-center')); });
     await act(async () => { vi.advanceTimersByTime(100); });
     expect(findNodeByAttr(container, 'data-testid', 'feature-page-close'),
       'командный центр не закрыл страницу (minor-4)').toBeNull();

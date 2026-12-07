@@ -1,10 +1,10 @@
 import { useState, useEffect, useCallback, useRef, Fragment } from 'react'
 import { createPortal } from 'react-dom'
-import { Plus, Terminal, Monitor, Square, Play, RefreshCw, ChevronRight, Globe, GlobeLock, X } from 'lucide-react'
+import { Plus, Terminal, Monitor, Square, Play, RefreshCw, ChevronRight, Globe, GlobeLock, X, Plug } from 'lucide-react'
 import { C, R, FONT, FS, SP, SHADOW, Z } from '../../lib/design'
-import { Dot, EmptyState, IconButton, Button, ConfirmDialog, PanelHeaderSlot, useHasPanelHeader } from '../ui'
+import { Dot, EmptyState, IconButton, Button, ConfirmDialog, PanelHeaderSlot, useHasPanelHeader, Toggle } from '../ui'
 import { ListDateDivider } from '../ListDateDivider'
-import { ICON_STROKE } from '../ui/icons'
+import { ICON_SIZE, ICON_STROKE } from '../ui/icons'
 import { statusColor } from '../preview/PreviewView'
 import { AddServiceDialog } from '../preview/AddServiceDialog'
 import { useExternalPreviewLinks } from '../../hooks/useExternalPreviewLinks'
@@ -14,9 +14,12 @@ import { useProjectFeature, featureReason, projectRouteReason } from '../../lib/
 import { DeviceAgentGate } from '../DeviceAgentGate'
 import { CapabilityUnavailable } from '../CapabilityGate'
 import type * as ts from '../../lib/terminalSignalr'
-import type { Project, ProjectService } from '../../types'
+import type { McpBuiltinServer, McpServer, Project, ProjectService } from '../../types'
 import { ProjectFeature } from '../../types'
 import { NO_AUTOFILL } from '../../lib/noAutofill';
+import { showToast } from '../../lib/toast'
+// Мобильный экран «Инструменты» (П7): MCP-серверы строками-переключателями 56
+import { SkeletonRows, ScreenErrorTile, ListCaption } from '../../pages/workspace/sheetScreenKit'
 
 type ToolsTab = 'terminal' | 'preview'
 
@@ -823,5 +826,144 @@ function TabButton({ active, onClick, disabled, disabledReason, children }: {
     >
       {children}
     </button>
+  )
+}
+
+// === Мобильный экран «Инструменты» (П7, screens-project.md `tools`) ===
+// MCP-серверы проекта строками-переключателями 56: имя, откуда (встроенный / личный
+// реестр), метка-причина у неподключённого («нет ключа» / «нужен вход») — у такого
+// сервера переключатель неактивен. Встроенные доступны всегда: переключатель включён
+// и неактивен. Тумблер реестрового сервера — allow-list проекта (mcpServersOn),
+// оптимистично, с откатом и тостом ошибки при отказе.
+export function ToolsMobilePanel({ project }: { project: Project }) {
+  const [servers, setServers] = useState<McpServer[] | null>(null)
+  const [builtin, setBuiltin] = useState<McpBuiltinServer[]>([])
+  const [error, setError] = useState<string | null>(null)
+  const [on, setOn] = useState<string[]>(project.mcpServersOn ?? [])
+  // Порядковый номер запроса: быстрые тапы бьют пачкой, устаревший ответ не перетирает
+  // более свежий (тот же приём, что в McpProjectSection)
+  const seqRef = useRef(0)
+
+  const load = useCallback(() => {
+    setError(null)
+    Promise.all([api.mcp.list(), api.mcp.builtin().catch(() => [] as McpBuiltinServer[])])
+      .then(([list, bl]) => { setServers(list); setBuiltin(bl) })
+      .catch(e => setError(e instanceof Error && e.message ? e.message : 'Инструменты не загрузились.'))
+  }, [])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { load() }, [project.id])
+  // Настройки проекта (включая mcpServersOn) могут измениться из другого места
+  useEffect(() => { setOn(project.mcpServersOn ?? []) }, [project.id, project.mcpServersOn])
+
+  const toggleOn = (key: string, checked: boolean) => {
+    const next = checked ? [...on.filter(k => k !== key), key] : on.filter(k => k !== key)
+    const prev = on
+    const seq = ++seqRef.current
+    setOn(next)
+    api.projects.update(project.id, { mcpServersOn: next })
+      .then(saved => { if (seqRef.current !== seq) return; setOn(saved.mcpServersOn ?? []) })
+      .catch(e => {
+        if (seqRef.current !== seq) return
+        setOn(prev)
+        showToast('Инструменты', e instanceof Error && e.message ? e.message : 'Не удалось сохранить')
+      })
+  }
+
+  // Почему сервер без входа: oauth без токена или ключевой секрет не задан
+  const authReason = (s: McpServer): string | null => {
+    if (s.auth.kind === 'oauth2') return s.auth.hasTokens ? null : 'нужен вход'
+    if ((s.auth.kind === 'apikey' || s.auth.kind === 'bearer') && !s.auth.hasSecret) return 'нет ключа'
+    return s.status?.status === 'needs-auth' ? 'нужен вход' : null
+  }
+
+  if (error) return <ScreenErrorTile message={error} onRetry={load} />
+  if (servers === null) return <SkeletonRows count={5} height={56} />
+
+  const builtinRows = builtin.filter(b => b.group === 'product' || b.group === 'integration')
+  if (servers.length === 0 && builtinRows.length === 0) {
+    return (
+      <EmptyState compact
+        icon={<Plug size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
+        title="Инструментов нет"
+        subtitle="Подключите MCP-сервер в личном реестре и включите его в проекте."
+      />
+    )
+  }
+
+  const row = (name: string, sub: string, reason: string | null, checked: boolean, disabled: boolean, onToggle?: (v: boolean) => void) => (
+    <div
+      key={name}
+      role="switch"
+      aria-checked={checked}
+      aria-disabled={disabled || undefined}
+      aria-label={`${name} в проекте`}
+      tabIndex={disabled ? undefined : 0}
+      onKeyDown={disabled || !onToggle ? undefined : e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onToggle(!checked) }
+      }}
+      onClick={disabled || !onToggle ? undefined : () => onToggle(!checked)}
+      style={{
+        width: '100%', minHeight: 56, display: 'flex', alignItems: 'center', gap: SP.sm,
+        padding: `${SP.xs}px ${SP.sm}px`, borderRadius: R.lg,
+        cursor: disabled ? 'default' : 'pointer',
+        background: 'transparent', textAlign: 'left', fontFamily: FONT.sans,
+        opacity: disabled ? 0.62 : 1,
+      }}
+    >
+      <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <span style={{ display: 'flex', alignItems: 'center', gap: SP.xs, minWidth: 0 }}>
+          <span style={{
+            fontSize: FS.md, fontWeight: 600, color: C.textHeading,
+            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          }}>
+            {name}
+          </span>
+          {reason && (
+            <span style={{ flexShrink: 0, fontSize: FS.xs, fontWeight: 600, color: C.warningText, background: C.warningBg, borderRadius: R.sm, padding: '1px 6px' }}>
+              {reason}
+            </span>
+          )}
+        </span>
+        <span style={{
+          fontSize: FS.sm, color: C.textMuted,
+          overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+        }}>
+          {sub}
+        </span>
+      </span>
+      <span aria-hidden="true" style={{ pointerEvents: 'none', flexShrink: 0, display: 'inline-flex' }}>
+        <Toggle checked={checked} onChange={v => onToggle?.(v)} disabled={disabled} ariaLabel={`${name} в проекте`} isMobile />
+      </span>
+    </div>
+  )
+
+  return (
+    <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `${SP.xs}px ${SP.sm}px ${SP.md}px` }}>
+      {builtinRows.length > 0 && (
+        <>
+          <ListCaption>Встроенные</ListCaption>
+          {builtinRows.map(b => row(
+            b.key,
+            b.status?.status === 'needs-auth' ? 'встроенный · нужен вход' : 'встроенный',
+            b.status?.status === 'needs-auth' ? 'нужен вход' : null,
+            true,
+            true,
+          ))}
+        </>
+      )}
+      {servers.length > 0 && (
+        <>
+          <ListCaption>Личный реестр</ListCaption>
+          {servers.map(s => row(
+            s.label || s.key,
+            on.includes(s.key) ? 'личный реестр · выдан проекту' : 'личный реестр',
+            authReason(s),
+            on.includes(s.key),
+            !!authReason(s),
+            v => toggleOn(s.key, v),
+          ))}
+        </>
+      )}
+    </div>
   )
 }

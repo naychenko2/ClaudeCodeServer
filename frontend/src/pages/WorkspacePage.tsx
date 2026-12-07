@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo, useLayoutEffect, useReducer, type ReactNode } from 'react';
 import { anchorFor, nextFileTaskAnchor, type FileTaskAnchor } from '../lib/featureOpenFile';
-import { Plus, MessageCircle, Network, Puzzle, GitCompare, BookOpen, DraftingCompass, ListChecks, Plug, Users, Settings, Lightbulb, TriangleAlert, WifiOff, Search, LayoutGrid, type LucideIcon } from 'lucide-react';
-import type { Project, Session, SkillsData, AuthState, Task, ProjectService, SessionContextEntry, ChildSurface } from '../types';
+import { Plus, MessageCircle, Network, Puzzle, GitCompare, BookOpen, DraftingCompass, ListChecks, Plug, Users, Settings, Lightbulb, TriangleAlert, WifiOff, Search, LayoutGrid, Wrench, type LucideIcon } from 'lucide-react';
+import type { Project, Session, SkillsData, AuthState, Task, ProjectService, SessionContextEntry, ChildSurface, Persona } from '../types';
 import { displayNameOf } from '../types';
 import { DeviceAgentGate } from '../components/DeviceAgentGate';
 import { ProjectFeature } from '../types';
@@ -14,7 +14,7 @@ import { GitCommitView } from '../components/GitCommitView';
 import { GitChangesRail } from '../components/GitChangesRail';
 import { VideoPanel } from '../features/video/VideoPanel';
 import { useVideoPlaying, useVideoCenter } from '../lib/videoStage';
-import { keyAllowed, pluginPanelKey, workspaceKeysFor, childWorkspaceKeys, PROJECT_RAIL_KEYS, projectPanelCatalogKeys, PROJECT_SHEET_ALL, panelMetaResolved, RAIL_GROUPS, type PanelKey, type RailBadgeInfo } from './workspace/panelCatalog';
+import { keyAllowed, pluginPanelKey, workspaceKeysFor, childWorkspaceKeys, PROJECT_RAIL_KEYS, projectPanelCatalogKeys, PROJECT_SHEET_ALL, PROJECT_SHEET_TOOLS, panelMetaResolved, RAIL_GROUPS, type PanelKey, type RailBadgeInfo } from './workspace/panelCatalog';
 import { getPanelSheet, setPanelSheet, type PanelSheetHeight } from '../lib/panelSheetState';
 import { MobileSheet } from '../components/ui/MobileSheet';
 import { CountBadge } from '../components/ui/CountBadge';
@@ -89,7 +89,7 @@ import { ensurePersonasLoaded, setPersonasChildMode } from '../lib/personas';
 import { createChatWithContextPersona, type ProjectChatContext } from '../lib/defaultPersona';
 import { chatToRestore, createLatestGuard, encodePendingChat, parsePendingChat } from '../lib/pendingProjectChat';
 import { afterChatSwitcherClosed } from '../features/home/chatSwitcherHistory';
-import { ProjectPersonasPanel, ProjectPersonaPane } from '../features/personas/ProjectPersonasPanel';
+import { ProjectPersonasPanel, ProjectPersonaPane, ProjectTeamMobileList } from '../features/personas/ProjectPersonasPanel';
 import type { PersonaView } from '../features/personas/PersonaToolbar';
 import { TeamCommandCenter } from '../features/personas/TeamCommandCenter';
 import { ToolsSidebar } from '../components/tools/ToolsSidebar';
@@ -105,7 +105,15 @@ import { DossierHistoryPanel, DossierMobileScreen } from './workspace/DossierHis
 import { wsPanels } from './workspace/panelStackState';
 import { computeTabsFit } from './workspace/mobileTabsFit';
 import { CodeGraphPanel } from '../features/codegraph/CodeGraphPanel';
-import { SkillsPanel } from '../components/SkillsPanel';
+import { SkillsPanel, SkillsMobileList } from '../components/SkillsPanel';
+// П7: мобильные экраны из «Все панели» — граф списком, архитектура деревом,
+// инструменты (MCP) и сервисы строками
+import { CodeGraphMobileList } from '../features/codegraph/CodeGraphPanel';
+import { ArchitectureMobileTree } from '../features/architecture/ArchitecturePanel';
+import { ToolsMobilePanel } from '../components/tools/ToolsSidebar';
+import { ServicesMobileList } from '../components/preview/PreviewView';
+import { SheetScreen } from './workspace/sheetScreenKit';
+import { useSkillMuted } from '../lib/skillsMute';
 import { CodeGraphDocument } from '../features/codegraph/CodeGraphDocument';
 import { buildCodeGraph } from '../lib/codeGraph';
 import { useReaderPanel } from './workspace/reader/useReaderPanel';
@@ -1040,6 +1048,7 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
   const {
     services: previewServices, activePreviewId, setActivePreviewId, activate: activatePreview,
     refresh: refreshServices, start: startService, stop: stopService,
+    loading: servicesLoading, error: servicesError,
   } = useProjectServices(project.id, { onStarted: onServiceStarted });
 
   // Зеркало активной сессии для колбэков эффектов (реконнект SignalR читает свежее значение)
@@ -1143,10 +1152,14 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
     if (isChildScreen) return;
     api.skills.list(project.id).then(setSkillsData).catch(() => {});
   }, [project.id, isChildScreen]);
-  // Скиллы для «/» композера: глобальные + workflow-скрипты + плагины (вызываются той же командой /имя)
+  // Скиллы для «/» композера: глобальные + workflow-скрипты + плагины (вызываются той же командой /имя).
+  // П7: выключенные в мобильном списке «Навыки» не подсказываются — пометка у переключателя
+  // должна быть настоящей, иначе она врала бы про поведение ходов
+  const mutedSkills = useSkillMuted(project.id);
   const composerSkills = useMemo(
-    () => [...(skillsData?.skills ?? []), ...(skillsData?.workflows ?? []), ...(skillsData?.plugins ?? [])],
-    [skillsData]);
+    () => [...(skillsData?.skills ?? []), ...(skillsData?.workflows ?? []), ...(skillsData?.plugins ?? [])]
+      .filter(s => !mutedSkills.has(s.name)),
+    [skillsData, mutedSkills]);
   // мобайл: показываем либо sidebar, либо chat. Диплинк/перезагрузка на страницу фичи
   // (#/project/{pid}/feature/{fid}): на мобиле страница живёт в виде chat (сосед центра),
   // поэтому при feature-сегменте В АДРЕСЕ стартуем в chat — иначе адрес обещает страницу,
@@ -1364,10 +1377,32 @@ const windowWidth = useWindowWidth();
       case 'changes': return (
         <GitChangesRail project={project} onOpenDiff={p => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenGitDiff(p); }} onOpenFile={p => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenFileFromTree(p); }} onOpenCommit={(sha, path) => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenCommit(sha, path); }} activeFilePath={openFile ?? openCommitFile} activeCommitSha={openCommitSha} onCommit={handleCommitVia} changedBy={gitState.changedBy} />
       );
+      // П7: шесть экранов из «Все панели» (screens-project.md: team, skills, codegraph,
+      // arch, tools, services) — строки 56/72, четыре состояния, «назад» ведёт в каталог
       case 'team': return (
-        <ProjectPersonasPanel project={project} selectedId={personaCreating ? null : selectedPersonaId} onSelect={handlePersonaSelect} onNew={handlePersonaNew} onShowTeam={handleShowTeam} teamActive={!selectedPersonaId && !personaCreating} />
+        <SheetScreen title="Команда" onBack={() => setSheetMode('all')}>
+          <ProjectTeamMobileList project={project} onOpenChat={handleTeamOpenChat} onNew={handlePersonaNew} />
+        </SheetScreen>
       );
-      case 'skills': return <SkillsPanel projectId={project.id} project={project} onChanged={setSkillsData} />;
+      case 'skills': return (
+        <SheetScreen title="Навыки" onBack={() => setSheetMode('all')}>
+          <SkillsMobileList projectId={project.id} project={project} onChanged={setSkillsData} />
+        </SheetScreen>
+      );
+      case 'graph': return (
+        <SheetScreen title="Граф кода" onBack={() => setSheetMode('all')}>
+          <CodeGraphMobileList
+            projectId={project.id}
+            onOpenFile={(p, line) => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenFileFromTree(p, line); }}
+            onBuild={() => { void buildCodeGraph(project.id); }}
+          />
+        </SheetScreen>
+      );
+      case 'arch': return (
+        <SheetScreen title="Архитектура" onBack={() => setSheetMode('all')}>
+          <ArchitectureMobileTree projectId={project.id} />
+        </SheetScreen>
+      );
       case 'knowledge': return <KnowledgePanel project={project} isMobile alwaysShowIcons={isTablet} />;
       // П6: панель «Документы» на телефоне — список: первой строкой «История
       // решений», документы по разделам строками 56; документ — экран без таббара
@@ -1400,8 +1435,24 @@ const windowWidth = useWindowWidth();
       case 'terminal': return (
         <DeviceAgentGate project={project}><TerminalPanelContent terminals={terminals} activeTerminalId={activeTerminalId} onSelect={id => { if (id) { setPanelSheetOpen(false); setPanelSheetReturn(true); setMobileView('chat'); } }} onCreate={handleCreateTerminal} onStop={handleStopTerminal} onActivity={setTerminalBusy} /></DeviceAgentGate>
       );
+      // Ключ панели «Сервисы» остаётся preview (контракт П7): тело — мобильный список
       case 'preview': return (
-        <DeviceAgentGate project={project}><PreviewPanelContent projectId={project.id} project={project} services={previewServices} activePreviewId={activePreviewId} onSelect={id => { if (id) { setPanelSheetOpen(false); setPanelSheetReturn(true); setMobileView('chat'); } }} onStart={startService} onStop={stopService} onRefresh={refreshServices} /></DeviceAgentGate>
+        <SheetScreen title="Сервисы" onBack={() => setSheetMode('all')}>
+          <DeviceAgentGate project={project}>
+            <ServicesMobileList
+              services={previewServices} loading={servicesLoading} error={servicesError}
+              onStart={startService} onStop={stopService} onRefresh={refreshServices}
+              onOpen={id => { void activatePreview(id); setPanelSheetOpen(false); setPanelSheetReturn(true); setMobileView('chat'); }}
+            />
+          </DeviceAgentGate>
+        </SheetScreen>
+      );
+      // Псевдоключ «Инструменты» (PROJECT_SHEET_TOOLS): у панели нет своей записи в
+      // реестре — это экран из каталога, а не панель рельса
+      case PROJECT_SHEET_TOOLS: return (
+        <SheetScreen title="Инструменты" onBack={() => setSheetMode('all')}>
+          <ToolsMobilePanel project={project} />
+        </SheetScreen>
       );
       default: return (
         // Панели без мобильного тела (notes/video/characters/voices/localModel):
@@ -2434,6 +2485,17 @@ const windowWidth = useWindowWidth();
   const handleOpenPersonaChat = (session: Session) => {
     setLeftTab('sessions');
     handleSelectSession(session);
+  };
+
+  // П7: тап по персоне на мобильном экране «Команда» — чат с ней создаётся в этом
+  // проекте (тот же вызов, что у ProjectPersonaPane) и открывается на месте
+  const handleTeamOpenChat = async (persona: Persona) => {
+    try {
+      const session = await api.personas.createChat(persona.id, { projectId: project.id });
+      handleOpenPersonaChat(session);
+    } catch (e) {
+      showToast('Чат', e instanceof Error ? e.message : 'Не удалось создать чат');
+    }
   };
 
   // Пока чат открыт, приходящие в него сообщения не копят непрочитанность —
@@ -4071,9 +4133,11 @@ function ProjectPanelSheet({ project, mode, onMode, panel, onPanel, onClose, bad
   // (RAIL_GROUPS[1]); порядок внутри группы — порядок реестра
   const groups = useMemo(() => {
     const [projectKeys, toolsKeys] = RAIL_GROUPS;
+    // П7: «Инструменты» (MCP-серверы) — экран из каталога, а не панель реестра:
+    // псевдоключ PROJECT_SHEET_TOOLS добавляем в группу вручную
     return [
       { title: 'Проект', keys: catalog.filter(k => projectKeys.includes(k)) },
-      { title: 'Инструменты', keys: catalog.filter(k => toolsKeys.includes(k)) },
+      { title: 'Инструменты', keys: [...catalog.filter(k => toolsKeys.includes(k)), PROJECT_SHEET_TOOLS] },
     ].filter(g => g.keys.length > 0);
   }, [catalog]);
   return (
@@ -4091,7 +4155,8 @@ function ProjectPanelSheet({ project, mode, onMode, panel, onPanel, onClose, bad
             <div key={g.title}>
               <div style={{ padding: `${SP.sm}px 12px ${SP.xxs}px`, fontSize: FS.xs, fontWeight: 700, letterSpacing: 0.5, textTransform: 'uppercase', color: C.textSecondary }}>{g.title}</div>
               {g.keys.map(k => {
-                const m = panelMetaResolved(k);
+                // У псевдоключа «Инструменты» нет записи в реестре — мета вручную
+                const m = k === PROJECT_SHEET_TOOLS ? { title: 'Инструменты', Icon: Wrench } : panelMetaResolved(k as PanelKey);
                 const onRail = (PROJECT_RAIL_KEYS as readonly string[]).includes(k);
                 return (
                   <PressableArea key={k} onPress={() => { onMode('panel'); onPanel(k); }} style={{

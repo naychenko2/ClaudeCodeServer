@@ -10,6 +10,10 @@ import { onPreviewMessage } from '../lib/signalr';
 export function useProjectServices(projectId: string, opts?: { onStarted?: (svc: ProjectService) => void }) {
   const [services, setServices] = useState<ProjectService[]>([]);
   const [activePreviewId, setActivePreviewId] = useState<string | null>(null);
+  // Первичная загрузка и ошибка списка — состояния мобильного экрана «Сервисы» (П7):
+  // без них пустой список неотличим от «ещё грузится», а отказ — от «сервисов нет»
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const onStarted = opts?.onStarted;
   // Свежий список для activate: колбэк не должен пересоздаваться на каждый статус
   const servicesRef = useRef<ProjectService[]>([]);
@@ -19,11 +23,18 @@ export function useProjectServices(projectId: string, opts?: { onStarted?: (svc:
     try {
       const r = await api.projects.services(projectId);
       setServices(r.services);
+      setError(null);
       // Активный сервис с сервера окно НЕ открывает. Он там живёт для прокси (на чей порт
       // смотреть) и переживает перезагрузку, а раньше подставлялся сюда — и переключение
       // проектов само распахивало центральную панель с чужим сервисом, которого никто не
       // просил. Окно открывается только явным действием: запуском или «Показать страницу».
-    } catch { /* офлайн — оставляем как есть */ }
+    } catch (e) {
+      // Офлайн — оставляем список как есть, но экран «Сервисы» обязан сказать, что
+      // список не загрузился, а не показывать пустоту вместо него
+      setError(e instanceof Error && e.message ? e.message : 'Сервисы не ответили.');
+    } finally {
+      setLoading(false);
+    }
   }, [projectId]);
 
   // Смена проекта закрывает открытое окно: сервис в нём принадлежал прошлому проекту,
@@ -85,5 +96,5 @@ export function useProjectServices(projectId: string, opts?: { onStarted?: (svc:
     });
   }, [projectId]);
 
-  return { services, activePreviewId, setActivePreviewId, activate, refresh, start, stop };
+  return { services, activePreviewId, setActivePreviewId, activate, refresh, start, stop, loading, error };
 }

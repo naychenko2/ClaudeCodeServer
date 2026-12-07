@@ -92,6 +92,19 @@ vi.mock('../workspace/panels', async () => {
   };
   return { __esModule: true, TerminalPanelContent: term, PreviewPanelContent: prev };
 });
+// П7: тело панели «Сервисы» — мобильный список ServicesMobileList (экспорт модуля
+// PreviewView); записывающий стаб с той же кнопкой, что и стаб панели: тестируется
+// проводка onOpen, а не тело списка (оно — в ServicesMobile.test.tsx)
+vi.mock('../../components/preview/PreviewView', async () => {
+  const React = await import('react');
+  return {
+    __esModule: true,
+    PreviewView: () => null,
+    ServicesMobileList: (p: any) => React.createElement('div', { 'data-testid': 'services-stub' }, [
+      React.createElement('button', { key: 's', onClick: () => p.onOpen('svc1') }, 'Выбрать сервис'),
+    ]),
+  };
+});
 
 // ── транспорт: no-op (тот же набор, что child-тест) ──
 vi.mock('../../lib/signalr', () => {

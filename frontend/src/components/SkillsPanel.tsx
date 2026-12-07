@@ -1,19 +1,22 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import type { CSSProperties } from 'react';
-import { Search, Trash2 } from 'lucide-react';
+import { Search, Trash2, Puzzle } from 'lucide-react';
 import type { AgentInfo, Project, SkillInfo, SkillsData } from '../types';
 import { ProjectFeature } from '../types';
-import { C, R, FONT } from '../lib/design';
+import { C, R, FONT, FS, SP } from '../lib/design';
 import { api } from '../lib/api';
 import { useProjectFeature, featureReason } from '../lib/projectCapabilities';
 import { agentDotColor } from './AgentSelector';
 import { SkillSearchDialog } from './SkillSearchDialog';
 import { SkillGenerateDialog } from './SkillGenerateDialog';
-import { ConfirmDialog } from './ui';
+import { ConfirmDialog, Toggle, EmptyState as UiEmptyState } from './ui';
 import { DeviceAgentGate } from './DeviceAgentGate';
 import { CapabilityUnavailable } from './CapabilityGate';
 import { ICON_SIZE, ICON_STROKE } from './ui/icons';
 import { showToast } from '../lib/toast';
+// Мобильный экран «Навыки» (П7): пометка «скрыт» и её потребители
+import { useSkillMuted, setSkillMuted } from '../lib/skillsMute';
+import { SkeletonRows, ScreenErrorTile, ListCaption } from '../pages/workspace/sheetScreenKit';
 
 interface Props {
   projectId: string;
@@ -448,6 +451,122 @@ function EmptyState() {
       <span style={{ fontSize: 12, color: C.textMuted, fontFamily: FONT.sans, maxWidth: 240, lineHeight: 1.5 }}>
         Скиллы Claude Code добавляются в&nbsp;глобальную конфигурацию, агенты — в&nbsp;папку&nbsp;.claude/agents проекта
       </span>
+    </div>
+  );
+}
+
+// === Мобильный экран «Навыки» (П7, screens-project.md `skills`) ===
+// Навыки строками 56, вся строка — переключатель: гасит навык в этом проекте (пометка
+// персистентна, lib/skillsMute) — выключенный навык не подсказывается в «/»-командах
+// чатов проекта. Агенты на экран не входят: это не навыки, а исполнители.
+export function SkillsMobileList(props: Props) {
+  const skillsGate = useProjectFeature(props.project, ProjectFeature.Skills);
+  if (!props.project || !skillsGate) return <SkillsMobileBody {...props} />;
+  return <DeviceAgentGate project={props.project}><SkillsMobileBody {...props} /></DeviceAgentGate>;
+}
+
+function SkillsMobileBody({ projectId, project, onChanged }: Props) {
+  const skillsGate = useProjectFeature(project, ProjectFeature.Skills);
+  const skillsGateReason = featureReason(project, ProjectFeature.Skills);
+  const [data, setData] = useState<SkillsData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const muted = useSkillMuted(projectId);
+
+  const onChangedRef = useRef(onChanged);
+  useEffect(() => { onChangedRef.current = onChanged; });
+
+  const load = useCallback(() => {
+    setLoading(true);
+    return api.skills.list(projectId)
+      .then(d => { setData(d); setError(null); onChangedRef.current?.(d); })
+      .catch(() => setError('Не удалось загрузить скиллы и агенты'))
+      .finally(() => setLoading(false));
+  }, [projectId]);
+
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- начальная загрузка списка навыков
+  useEffect(() => { void load(); }, [load]);
+
+  if (project && !skillsGate) {
+    return <CapabilityUnavailable feature="skills" title="Навыки недоступны" reason={skillsGateReason} />;
+  }
+
+  if (loading) return <SkeletonRows count={4} height={56} />;
+  if (error) return <ScreenErrorTile message={error} onRetry={() => void load()} />;
+
+  // Порядок тот же, что у секций десктопной панели: проектные, глобальные, workflow, плагины
+  const rows: SkillInfo[] = [
+    ...(data?.projectSkills ?? []),
+    ...(data?.skills ?? []),
+    ...(data?.workflows ?? []),
+    ...(data?.plugins ?? []),
+  ];
+  if (rows.length === 0) {
+    return (
+      <UiEmptyState
+        icon={<Puzzle size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
+        title="Навыков нет"
+        subtitle="Навыки ставятся плагином или папкой .claude/skills — тогда их можно включить здесь."
+      />
+    );
+  }
+
+  return (
+    <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `${SP.xs}px ${SP.sm}px ${SP.md}px` }}>
+      {rows.map(skill => {
+        const off = muted.has(skill.name);
+        return (
+          // Строка — переключатель целиком (роль switch на самой строке); тумблер справа
+          // — визуальная дорожка из ui-кита, клики по ней не дублируются (pointer-events none)
+          <div
+            key={skill.name}
+            role="switch"
+            aria-checked={!off}
+            aria-label={`${skill.name} в проекте`}
+            tabIndex={0}
+            onKeyDown={e => {
+              if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSkillMuted(projectId, skill.name, !off); }
+            }}
+            onClick={() => setSkillMuted(projectId, skill.name, !off)}
+            style={{
+              width: '100%', minHeight: 56, display: 'flex', alignItems: 'center', gap: SP.sm,
+              padding: `${SP.xs}px ${SP.sm}px`, borderRadius: R.lg, cursor: 'pointer',
+              background: 'transparent', textAlign: 'left', fontFamily: FONT.sans,
+              opacity: off ? 0.55 : 1,
+            }}
+          >
+            <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: SP.xs, minWidth: 0 }}>
+                <span style={{
+                  fontFamily: FONT.mono, fontSize: FS.md, fontWeight: 600, color: C.textHeading,
+                  overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                }}>
+                  /{skill.name}
+                </span>
+                {off && (
+                  <span style={{ flexShrink: 0, fontSize: FS.xs, color: C.textMuted }}>скрыт</span>
+                )}
+              </span>
+              {skill.description && (
+                <span style={{
+                  fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.4,
+                  overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                }}>
+                  {skill.description}
+                </span>
+              )}
+            </span>
+            <span aria-hidden="true" style={{ pointerEvents: 'none', flexShrink: 0, display: 'inline-flex' }}>
+              <Toggle checked={!off} onChange={() => setSkillMuted(projectId, skill.name, !off)} ariaLabel={`${skill.name} в проекте`} isMobile />
+            </span>
+          </div>
+        );
+      })}
+      <ListCaption>Пояснение</ListCaption>
+      <p style={{ padding: `0 12px ${SP.sm}px`, margin: 0, fontSize: FS.sm, color: C.textMuted, fontFamily: FONT.sans, lineHeight: 1.5 }}>
+        Навык подгружается в ход, когда задача подходит под его описание. Переключатель скрывает навык в этом
+        проекте: он не подсказывается в «/»-командах чатов проекта.
+      </p>
     </div>
   );
 }

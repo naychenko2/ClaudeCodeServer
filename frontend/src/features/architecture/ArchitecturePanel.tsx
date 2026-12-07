@@ -12,6 +12,8 @@ import { useArchitecture, loadArchitecture, generateArchitecture, startBlank, re
 import { agentBlockedHint, useAgentBuild, useAgentPref } from './ArchitectureBuild';
 import { ArchitectureCreateDialog } from './ArchitectureCreateDialog';
 import { parseOutline, buildOutlineTree, outlinePath, type OutlineNode } from './modelOutline';
+// Мобильный экран «Архитектура» (П7): дерево C4 строками 56, Viaduct не открываем
+import { SkeletonRows, ScreenErrorTile } from '../../pages/workspace/sheetScreenKit';
 
 interface Props {
   projectId: string;
@@ -227,5 +229,111 @@ function Row({ onClick, title, children }: { onClick: () => void; title?: string
       }}>
       {children}
     </button>
+  );
+}
+
+// === Мобильный экран «Архитектура» (П7, screens-project.md `arch`) ===
+// Viaduct на телефоне не открываем — читаем модель деревом C4 строками 56 с отступом
+// по уровню и шевроном раскрытия (цель 40). Правки модели — только на компьютере.
+export function ArchitectureMobileTree({ projectId }: { projectId: string }) {
+  const s = useArchitecture();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { void loadArchitecture(projectId); }, [projectId]);
+
+  const elements = useMemo(() => parseOutline(s.localValue ?? s.content), [s.localValue, s.content]);
+  const tree = useMemo(() => buildOutlineTree(elements), [elements]);
+  const internalRoots = tree.filter(n => !n.el.external);
+  const externalRoots = tree.filter(n => n.el.external);
+  const { open, toggle } = useOpenBranches(projectId, internalRoots.map(n => n.el.id));
+
+  if (s.projectId !== projectId || s.status === 'idle' || s.status === 'loading') {
+    return <SkeletonRows count={6} height={56} />;
+  }
+  if (s.status === 'error') {
+    return <ScreenErrorTile message={s.error ?? 'Модель архитектуры не загрузилась.'} onRetry={() => void loadArchitecture(projectId, true)} />;
+  }
+  if ((s.status === 'missing' && !s.blank) || elements.length === 0) {
+    return (
+      <EmptyState compact
+        icon={<DraftingCompass size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
+        title="Модели пока нет"
+        subtitle="Схема проекта появится, когда в ней будет первая система."
+      />
+    );
+  }
+
+  const renderNode = (node: OutlineNode, depth: number): React.ReactNode => {
+    const expanded = open.has(node.el.id);
+    const hasKids = node.children.length > 0;
+    return (
+      <div key={node.el.id}>
+        <div style={{
+          minHeight: 56, display: 'flex', alignItems: 'center', gap: SP.xs,
+          paddingLeft: SP.xs + depth * 14, paddingRight: SP.sm,
+        }}>
+          {hasKids ? (
+            <IconButton isMobile size="md" tone="muted"
+              ariaLabel={expanded ? `Свернуть ${node.el.name}` : `Развернуть ${node.el.name}`}
+              onClick={() => toggle(node.el.id)}>
+              <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE}
+                style={{ transform: expanded ? 'rotate(90deg)' : 'none', transition: 'transform .15s' }} />
+            </IconButton>
+          ) : <span style={{ width: 40, flexShrink: 0 }} />}
+          <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <span style={{
+              fontSize: FS.md, fontWeight: 600, color: C.textHeading, fontFamily: FONT.sans,
+              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            }}>
+              {node.el.name}
+            </span>
+            {node.el.technology && (
+              <span style={{
+                fontFamily: FONT.mono, fontSize: FS.xs, color: C.textMuted,
+                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+              }}>
+                {node.el.technology}
+              </span>
+            )}
+          </span>
+          {!expanded && hasKids && (
+            <span style={{ flexShrink: 0, fontSize: FS.xs, color: C.textMuted, fontFamily: FONT.mono }}>{node.children.length}</span>
+          )}
+        </div>
+        {expanded && node.children.map(c => renderNode(c, depth + 1))}
+      </div>
+    );
+  };
+
+  return (
+    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `0 ${SP.xs}px ${SP.sm}px` }}>
+        {internalRoots.map(n => renderNode(n, 0))}
+        {externalRoots.length > 0 && (
+          <div>
+            <div style={{ minHeight: 56, display: 'flex', alignItems: 'center', gap: SP.xs, paddingLeft: SP.xs, paddingRight: SP.sm }}>
+              <IconButton isMobile size="md" tone="muted"
+                ariaLabel={open.has(EXTERNAL_GROUP) ? 'Свернуть внешние системы' : 'Развернуть внешние системы'}
+                onClick={() => toggle(EXTERNAL_GROUP)}>
+                <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE}
+                  style={{ transform: open.has(EXTERNAL_GROUP) ? 'rotate(90deg)' : 'none', transition: 'transform .15s' }} />
+              </IconButton>
+              <span style={{ flex: 1, minWidth: 0, fontSize: FS.md, fontWeight: 600, color: C.textMuted, fontFamily: FONT.sans }}>
+                Внешние · {externalRoots.length}
+              </span>
+            </div>
+            {open.has(EXTERNAL_GROUP) && externalRoots.map(n => renderNode(n, 1))}
+          </div>
+        )}
+      </div>
+      <div style={{ flexShrink: 0, padding: `${SP.sm}px ${SP.md}px ${SP.md}px` }}>
+        <div style={{
+          padding: `${SP.sm}px ${SP.md}px`, borderRadius: R.lg, background: C.bgInset,
+          fontSize: FS.sm, color: C.textMuted, fontFamily: FONT.sans, lineHeight: 1.5,
+        }}>
+          Схема рисуется на компьютере. На телефоне — дерево «система → контейнеры → компоненты»; правки модели
+          только на компьютере.
+        </div>
+      </div>
+    </div>
   );
 }

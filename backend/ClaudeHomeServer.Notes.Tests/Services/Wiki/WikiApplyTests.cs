@@ -731,4 +731,108 @@ public class WikiApplyTests : IDisposable
         r.Reason.Should().Contain("дубль заголовок");
         ReadStatus(pkg.Id).Item1.Should().Be(WikiPackage.StatusApplyFailed);
     }
+
+    // ─── Доработка MG2-CHRON-DUP: класс дубля по обоим участникам пары (вердикт cf4bdf1f) ───
+
+    private const string KnowledgeDupPath = "Общее/Знание-дубль.md";
+
+    // Страница знаний с тем же заголовком, что у хроники — второй участник смешанной пары.
+    private static string KnowledgeWithChronicleTitle() => $$"""
+        ---
+        type: topic
+        aliases: []
+        owns: []
+        sources: []
+        status: active
+        ---
+
+        # {{ChronicleTitle}}
+
+        ## Сводка
+
+        ## Хронология
+
+        ## Противоречия
+
+        ## История
+        """;
+
+    // Инвариант (вердикт cf4bdf1f): для одной и той же пары страниц исход не зависит от порядка
+    // обхода; класс «дубль заголовка хроники» = обе страницы пары type: chronicle. Гейт называет
+    // нарушителем (префикс) вторую обработанную страницу, поэтому одна и та же пара даёт нарушения
+    // в обе стороны — разбор обязан их классифицировать одинаково.
+    // Мутация «определять класс по одному участнику (нарушителю), как было» — этот тест краснеет:
+    // смешанная пара с хроникой в префиксе вернулась бы в пропуск, хотя вторая страница — знание.
+    [Fact]
+    public void КлассДубляХроники_СмешаннаяПараОтказываетсяНезависимоОтПорядкаУчастников()
+    {
+        var chronicle = new WikiGate.Draft(Chronicle1Path, Chronicle());
+        var knowledge = new WikiGate.Draft(KnowledgeDupPath, KnowledgeWithChronicleTitle());
+        var working = new List<WikiGate.Draft> { chronicle, knowledge };
+        var key = ChronicleTitle.ToLowerInvariant();
+
+        // Хроника — нарушитель (префикс), знание — владелец заголовка (хвост «— уже у»):
+        // смешанная пара — не класс хроник, нарушение остаётся (отказ).
+        WikiApplyService.IsChronicleTitleDuplicate(
+            $"{Chronicle1Path}: дубль заголовок '{key}' — уже у {KnowledgeDupPath}",
+            working).Should().BeFalse("смешанная пара: хроника в префиксе, знание в хвосте — отказ");
+        // Знание — нарушитель, хроника — владелец: та же пара, тот же исход. Порядок не меняет класс.
+        WikiApplyService.IsChronicleTitleDuplicate(
+            $"{KnowledgeDupPath}: дубль заголовок '{key}' — уже у {Chronicle1Path}",
+            working).Should().BeFalse("смешанная пара: знание в префиксе, хроника в хвосте — отказ");
+        // Обе страницы — хроники: класс сохраняется (пропуск с пометкой, как и раньше).
+        var bothChronicles = new List<WikiGate.Draft>
+            { chronicle, new WikiGate.Draft(Chronicle2Path, Chronicle()) };
+        WikiApplyService.IsChronicleTitleDuplicate(
+            $"{Chronicle2Path}: дубль заголовок '{key}' — уже у {Chronicle1Path}",
+            bothChronicles).Should().BeTrue("две хроники с одним заголовком — класс пропуска");
+
+        // Fail-closed: участник пары отсутствует в состоянии раздела или не разбирается — отказ.
+        WikiApplyService.IsChronicleTitleDuplicate(
+            $"{Chronicle1Path}: дубль заголовок '{key}' — уже у Общее/НетТакойСтраницы.md",
+            working).Should().BeFalse("владелец заголовка не найден в состоянии — fail-closed");
+        var broken = new List<WikiGate.Draft> { chronicle, new WikiGate.Draft(KnowledgeDupPath, "не страница вики") };
+        WikiApplyService.IsChronicleTitleDuplicate(
+            $"{Chronicle1Path}: дубль заголовок '{key}' — уже у {KnowledgeDupPath}",
+            broken).Should().BeFalse("страница пары не разбирается — fail-closed");
+    }
+
+    // Смешанная пара «хроника ↔ страница знаний» с одинаковым заголовком — отказ пакета.
+    // До правки класс определялся по нарушителю (префиксу): если хроника оказывалась нарушителем,
+    // пакет применялся (пропуск) — исход зависел от порядка обхода файлов. Теперь класс = обе
+    // страницы type: chronicle, поэтому смешанная пара отказывает при любом порядке.
+    // Пара записывается в обоих порядках ради инварианта карточки; порядок записи не управляет
+    // порядком обхода (его задаёт файловая система), поэтому детерминированное покрытие обеих
+    // ориентаций нарушения — юнит-тест выше.
+    [Fact]
+    public async Task СмешаннаяПараХроникаИЗнание_ХроникаЗаписанаПервой_ОтказПакета()
+    {
+        await WriteCardAndPage();
+        await WriteViaKeeper(Chronicle1Path, Chronicle());
+        await WriteViaKeeper(KnowledgeDupPath, KnowledgeWithChronicleTitle());
+        var pkg = CreateAccepted(Op(WikiPackage.OpAppend, PagePath, "Контенер собран на второй машине"));
+
+        var r = await _sut.ApplyAsync(User, pkg, Ctx);
+
+        r.Applied.Should().BeFalse();
+        r.Code.Should().Be(WikiApplyService.CodeGate);
+        r.Reason.Should().Contain("дубль заголовок");
+        ReadStatus(pkg.Id).Item1.Should().Be(WikiPackage.StatusApplyFailed);
+    }
+
+    [Fact]
+    public async Task СмешаннаяПараХроникаИЗнание_ЗнаниеЗаписанаПервой_ОтказПакета()
+    {
+        await WriteCardAndPage();
+        await WriteViaKeeper(KnowledgeDupPath, KnowledgeWithChronicleTitle());
+        await WriteViaKeeper(Chronicle1Path, Chronicle());
+        var pkg = CreateAccepted(Op(WikiPackage.OpAppend, PagePath, "Контенер собран на второй машине"));
+
+        var r = await _sut.ApplyAsync(User, pkg, Ctx);
+
+        r.Applied.Should().BeFalse();
+        r.Code.Should().Be(WikiApplyService.CodeGate);
+        r.Reason.Should().Contain("дубль заголовок");
+        ReadStatus(pkg.Id).Item1.Should().Be(WikiPackage.StatusApplyFailed);
+    }
 }

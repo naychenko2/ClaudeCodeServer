@@ -1001,18 +1001,35 @@ public sealed class WikiApplyService
     }
 
     // Форма нарушения — из AddUnique (WikiGate.cs:316): «{path}: дубль заголовок '{key}' — уже у {first}».
-    // Пропускается только дубль ЗАГОЛОВКА страницы-хроники (type: chronicle): дубль алиаса, owns
-    // и дубль заголовка любой другой страницы — нарушение остаётся (правка не открывает путь браку).
-    private static bool IsChronicleTitleDuplicate(string violation, List<WikiGate.Draft> working)
+    // Класс определяется по ПАРЕ, а не по нарушителю (доработка MG2-CHRON-DUP, вердикт cf4bdf1f):
+    // гейт называет нарушителем вторую обработанную страницу, поэтому какой участник пары окажется
+    // в префиксе — зависит от порядка обхода файлов. Пропуск — только если обе страницы пары
+    // type: chronicle; дубль алиаса, owns и дубль заголовка любой другой страницы — нарушение
+    // остаётся (правка не открывает путь браку). Неразобранная или отсутствующая страница пары —
+    // fail-closed (нарушение остаётся), как и раньше.
+    // internal, а не private: тест на порядок зовёт метод напрямую (InternalsVisibleTo).
+    internal static bool IsChronicleTitleDuplicate(string violation, List<WikiGate.Draft> working)
     {
         var cut = violation.IndexOf(": дубль заголовок '", StringComparison.Ordinal);
         if (cut <= 0)
             return false;
         var path = violation[..cut];
-        foreach (var d in working)
-            if (string.Equals(d.Path, path, StringComparison.Ordinal))
-                return WikiPage.Parse(d.Content).Model?.Frontmatter.Type == WikiFrontmatter.TypeChronicle;
-        return false;
+        // Хвост «— уже у {first}» — первый участник пары (владелец заголовка). LastIndexOf:
+        // заголовок (ключ) теоретически может содержать этот разделитель — последний и есть настоящий.
+        const string holderMarker = " — уже у ";
+        var holderCut = violation.LastIndexOf(holderMarker, StringComparison.Ordinal);
+        if (holderCut < 0)
+            return false;
+        var first = violation[(holderCut + holderMarker.Length)..];
+        return IsChronicle(path, working) && IsChronicle(first, working);
+
+        static bool IsChronicle(string pagePath, List<WikiGate.Draft> drafts)
+        {
+            foreach (var d in drafts)
+                if (string.Equals(d.Path, pagePath, StringComparison.Ordinal))
+                    return WikiPage.Parse(d.Content).Model?.Frontmatter.Type == WikiFrontmatter.TypeChronicle;
+            return false;
+        }
     }
 
     // ─── merge A → B (очередь 2, волна C) ───────────────────────────────────────

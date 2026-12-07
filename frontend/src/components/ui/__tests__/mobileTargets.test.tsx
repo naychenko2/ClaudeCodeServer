@@ -291,12 +291,13 @@ describe('Мобильные цели: BackButton', () => {
 // — 10. MobileToolbarHeader —
 
 describe('Мобильные цели: MobileToolbarHeader (шапка 56)', () => {
-  it('вложенный вид: высота 56, «назад» 40×40', async () => {
+  it('вложенный вид: высота 56, «назад» 40×40, data-mobile-toolbar на корне', async () => {
     const host = await render(createElement(MobileToolbarHeader, {
       title: 'Задачи', subtitle: 'Проект · ветка', onBack: () => {}, backLabel: 'К списку задач',
     }));
     const hdr = first(host);
     expect(num(attr(hdr), 'height')).toBe(56);
+    expect(hdr.getAttribute('data-mobile-toolbar')).toBe('true');
     const back = host.querySelector('[role="button"]')!;
     expect(num(attr(back), 'min-width')).toBe(40);
     expect(num(attr(back), 'min-height')).toBe(40);

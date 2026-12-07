@@ -7,7 +7,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, ChevronRight, Check, MessageCircle, Repeat, SquarePen, SquareStack, Trash2, Unplug, X } from 'lucide-react';
 import type { Project, Session, Task, TaskStatus, TaskPriority, UpdateTaskDto } from '../../types';
 import { C, FONT, FS, R, SHADOW, SP } from '../../lib/design';
-import { Button, IconButton, Modal, BackButton, Notice } from '../../components/ui';
+import { Button, IconButton, Modal, Notice } from '../../components/ui';
+import { MobileToolbarHeader } from '../../components/Toolbar';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { useNarrowContainer } from '../../hooks/useContainerWidth';
 import { Toolbar } from '../../components/Toolbar';
@@ -807,17 +808,24 @@ function TaskDetailsPaneInner({ task, project, isMobile, startInEdit, onBack, on
   if (isMobile) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', background: C.bgMain }}>
-        {/* Шапка — как тулбар чата: назад + название/мета + изменить */}
-        <Toolbar isMobile>
-          <BackButton onClick={onBack ?? (() => {})} style={{ flex: 1, minWidth: 0 }} title="Назад к списку">
-            {headerTitleBlock}
-          </BackButton>
-          {/* Дефект 4c4645e2: пришли с страницы фичи — тот же чип возврата, что в шапке чата. */}
-          <FeatureBackChip taskId={task.id} projectId={project?.id ?? null} isCompact />
-          {chatContextButton}
-          {executeButton}
-          {editButton}
-        </Toolbar>
+        {/* Шапка каркаса Г «вложенный»: назад 40×40 + название FS.md + подзаголовок FS.xs + цели */}
+        <MobileToolbarHeader
+          onBack={onBack ?? (() => {})}
+          backLabel="Назад к списку"
+          title={
+            <span style={{ textDecoration: task.status === 'done' ? 'line-through' : 'none' }}>{task.title}</span>
+          }
+          subtitle={`${project ? project.name : NO_PROJECT_LABEL} · ${STATUS_LABEL[task.status]} · ${PRIORITY_LABEL[task.priority]}${task.dueDate ? ` · ${dueLabel(task.dueDate)}${task.dueTime ? ` ${task.dueTime}` : ''}` : ''}`}
+          actions={(
+            <>
+              {/* Дефект 4c4645e2: пришли с страницы фичи — тот же чип возврата, что в шапке чата. */}
+              <FeatureBackChip taskId={task.id} projectId={project?.id ?? null} isCompact />
+              {chatContextButton}
+              {executeButton}
+              {editButton}
+            </>
+          )}
+        />
 
         <div style={{ flex: 1, overflowY: 'auto' }}>{content}</div>
 

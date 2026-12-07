@@ -98,14 +98,19 @@ export function MobileToolbarHeader({ title, subtitle, onBack, backLabel, action
 }) {
   const nested = !!onBack;
   return (
-    <div style={{
-      height: TB.heightMobile, flexShrink: 0,
-      display: 'flex', alignItems: 'center', gap: SP.xxs,
-      padding: nested ? `0 ${SP.xs}px` : `0 ${SP.xs}px 0 ${SP.lg}px`,
-      background: nested ? C.bgCard : 'transparent',
-      borderBottom: nested ? TB.borderBottom : 'none',
-      boxSizing: 'border-box', minWidth: 0,
-    }}>
+    <div
+      // Точка замера ui_probe (приёмка Ф1): селектор [data-mobile-toolbar] —
+      // обе мобильные шапки (раздел и вложенный) несут атрибут на корне
+      data-mobile-toolbar="true"
+      style={{
+        height: TB.heightMobile, flexShrink: 0,
+        display: 'flex', alignItems: 'center', gap: SP.xxs,
+        padding: nested ? `0 ${SP.xs}px` : `0 ${SP.xs}px 0 ${SP.lg}px`,
+        background: nested ? C.bgCard : 'transparent',
+        borderBottom: nested ? TB.borderBottom : 'none',
+        boxSizing: 'border-box', minWidth: 0,
+      }}
+    >
       {nested && <BackButton isMobile onClick={onBack} ariaLabel={backLabel} />}
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{

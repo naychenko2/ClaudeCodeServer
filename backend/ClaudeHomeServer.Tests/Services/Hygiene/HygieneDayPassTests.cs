@@ -58,7 +58,7 @@ public class HygieneDayPassTests : IAsyncLifetime
     // Опции дневного прохода: окно «весь день» (час 0..23 ∈ [0, 24)), пустое ночное окно —
     // тик-тесты не задевают ночь, диск щедр — тревога не мешает.
     private static HygieneOptions DayOptions(HygieneMode mode = HygieneMode.On, int maxLight = 20,
-        int dayFrom = 0, int dayTo = 24) => new()
+        int dayFrom = 0, int dayTo = 24, int lightBudget = 5, DateTime? pauseUntil = null) => new()
     {
         Mode = mode,
         DayPassEnabled = true,
@@ -66,20 +66,21 @@ public class HygieneDayPassTests : IAsyncLifetime
         DayToHour = dayTo,
         IdleDayHours = 2,
         MaxLightTreesPerPass = maxLight,
-        LightBudgetMinutes = 5,
+        LightBudgetMinutes = lightBudget,
+        PauseUntil = pauseUntil,
         NightFromHour = 23,
         NightToHour = 23,
         IdleHours = 24,
         TmpMaxAgeHours = 2,
     };
 
-    private HygieneService MakeService(string repo)
+    private HygieneService MakeService(string repo, HygieneExecutor? executor = null)
     {
         var config = new ConfigurationBuilder()
             .AddInMemoryCollection([new KeyValuePair<string, string?>("DataPath", Path.Combine(_root, "data", "projects.json"))])
             .Build();
         var svc = new HygieneService(config, null!, _git, null, null!, null!, null!, null!,
-            new LocalOnlyFactory(), new HygieneExecutor(_git, NullLogger<HygieneExecutor>.Instance),
+            new LocalOnlyFactory(), executor ?? new HygieneExecutor(_git, NullLogger<HygieneExecutor>.Instance),
             null!, null!, _history, new HygieneRuntimeSettings(), new HygieneQueue(),
             NullLogger<HygieneService>.Instance);
         svc.ProjectsProvider = () => [new Project { Id = "p1", Name = "Тест", RootPath = repo }];
@@ -308,5 +309,75 @@ public class HygieneDayPassTests : IAsyncLifetime
 
         (File.Exists(PassesPath) ? _history.Load(PassesPath, 30) : []).Should().BeEmpty(
             "флаг «проход идёт» удержан — дневной тик не стартует");
+    }
+
+    // === Ограничители (c2): пауза и бюджет ===
+
+    [Fact]
+    public async Task ДневнойПроход_Тик_ПаузаДо_БезРаботы()
+    {
+        var (repo, _) = await MakeRepoWithTree("pause", withArtifacts: true,
+            TimeSpan.FromHours(4), TimeSpan.FromHours(4));
+        var svc = MakeService(repo);
+
+        await svc.TickAsync(DayOptions(pauseUntil: DateTime.UtcNow.AddDays(1)), CancellationToken.None);
+
+        (File.Exists(PassesPath) ? _history.Load(PassesPath, 30) : []).Should().BeEmpty(
+            "пауза до — дневной проход без работы");
+    }
+
+    [Fact]
+    public async Task ДневнойПроход_Бюджет_Исчерпан_КурсорПродолжает()
+    {
+        var repo = Path.Combine(_root, "repo-budget");
+        Directory.CreateDirectory(repo);
+        await _git.InitAsync(null, repo);
+        var old = DateTime.UtcNow.AddHours(-4).ToString("yyyy-MM-ddTHH:mm:ssZ");
+        CommitOld(repo, "base.txt", "a", old);
+        var wts = new List<string>();
+        foreach (var name in new[] { "wt-a", "wt-b", "wt-c" })
+        {
+            var wt = Path.Combine(_root, name + "-budget");
+            await _git.WorktreeAddAsync(null, repo, wt, "feat/" + name);
+            Directory.CreateDirectory(Path.Combine(wt, "backend", "p", "bin"));
+            File.WriteAllText(Path.Combine(wt, "backend", "p", "bin", "x.dll"), new string('b', 50));
+            AgeTree(wt, TimeSpan.FromHours(4));
+            wts.Add(wt);
+        }
+
+        // Часы-счётчик исполнителя: первые три отсчёта (пауза, старт, проверка перед первым
+        // кандидатом) — начало прохода, дальше время перешагнуло бюджет LightBudgetMinutes=1
+        var exec = new HygieneExecutor(_git, NullLogger<HygieneExecutor>.Instance);
+        var start = new DateTime(2026, 12, 7, 10, 0, 0, DateTimeKind.Utc);
+        var n = 0;
+        exec.UtcNow = () => ++n <= 3 ? start : start.AddMinutes(2);
+
+        var svc = MakeService(repo, exec);
+        var report = await svc.RunDayPassAsync(DayOptions(lightBudget: 1), CancellationToken.None);
+
+        report.Cleaned.Should().Be(1, "первый объект успел до исчерпания бюджета");
+        report.Aborted.Should().Be("бюджет прохода исчерпан (1 мин)");
+        File.Exists(svc.DayPassCursorPath()).Should().BeTrue("курсор продолжает со второго дерева");
+        Directory.Exists(Path.Combine(wts[0], "backend", "p", "bin")).Should().BeFalse("первое дерево очищено");
+        Directory.Exists(Path.Combine(wts[1], "backend", "p", "bin")).Should().BeTrue("остальные не тронуты");
+    }
+
+    // === История (c4): ошибка проекта — в записи прохода ===
+
+    [Fact]
+    public async Task ДневнойПроход_ОшибкаПроекта_ВИсторииПрохода()
+    {
+        var (repo, _) = await MakeRepoWithTree("err", withArtifacts: false,
+            TimeSpan.FromHours(4), TimeSpan.FromHours(4));
+        var svc = MakeService(repo);
+        svc.TreesProvider = (_, _) => throw new InvalidOperationException("список не получен");
+
+        var report = await svc.RunDayPassAsync(DayOptions(), CancellationToken.None);
+
+        report.Errors.Should().ContainSingle(e => e.ProjectId == "p1" && e.Message.Contains("список не получен"));
+        var entries = _history.Load(PassesPath, 30);
+        entries.Should().ContainSingle();
+        entries[0].Trigger.Should().Be("daypass");
+        entries[0].Errors!.Single().Message.Should().Be("список не получен");
     }
 }

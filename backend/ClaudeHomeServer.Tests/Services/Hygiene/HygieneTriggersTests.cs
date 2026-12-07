@@ -106,6 +106,9 @@ public class HygieneTriggersTests : IDisposable
         var task = tasks.Create("p1", "u1", new CreateTaskRequest("Шаг"));
         tasks.Update(task.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
 
+        // Сторож до ожидания: TakeReadyAsync при пустом канале ждёт — без проверки
+        // мутация «не ставить запрос» висяла бы вместо падения
+        queue.EnqueuedCount.Should().Be(1, "закрытие задачи ставит запрос в очередь");
         var ready = await queue.TakeReadyAsync(CancellationToken.None);
         ready.Should().ContainSingle();
         ready[0].ProjectId.Should().Be("p1");
@@ -178,6 +181,9 @@ public class HygieneTriggersTests : IDisposable
             expected.Add((task.Id, projectId, HygieneTriggers.MapCompletedTrigger(role)));
         }
 
+        // Сторож до ожидания: пустой канал — TakeReadyAsync висит, мутация «не ставить
+        // запрос» должна краснеть падением, а не висяком
+        queue.EnqueuedCount.Should().Be(expected.Count, "закрытие любой роли ставит запрос в очередь");
         var ready = await queue.TakeReadyAsync(CancellationToken.None);
         ready.Should().HaveCount(expected.Count, "закрытие любой роли ставит запрос — ни одна роль не теряется");
         foreach (var (taskId, projectId, trigger) in expected)
@@ -288,5 +294,134 @@ public class HygieneTriggersTests : IDisposable
 
         outcome.Aborted.Should().BeNull("при Available == Limit уступки нет, проход дошёл до конца");
         outcome.Skipped.Should().Be(1, "объект пропущен перепроверкой, а не уступкой");
+    }
+
+    // === S7/c3: закрытие обычной задачи чистит артефакты на реальном git ===
+    // Цепочка целиком: TaskManager → HygieneTriggers → очередь → скоуп-проход.
+    // Мутация «не ставить запрос при закрытии задачи» (убрать Enqueue из OnTaskCompleted)
+    // краснит этот тест: очередь пуста, ContainSingle падает.
+
+    private sealed class FakeProc : IWorktreeProcessProbe
+    {
+        public bool Available => true;
+        public bool IsBusy(string worktreePath) => false;
+    }
+
+    private sealed class FakeDocker : IDockerMountProbe
+    {
+        public bool Available => true;
+        public bool Complete => true;
+        public bool IsBusy(string worktreePath) => false;
+    }
+
+    private void CommitOld(string repo, string file, string content, string date)
+    {
+        File.WriteAllText(Path.Combine(repo, file), content);
+        foreach (var args in new[] { "add -A", $"-c user.name=test -c user.email=test@test commit -m \"t {file}\"" })
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("git", args) { WorkingDirectory = repo };
+            psi.Environment["GIT_COMMITTER_DATE"] = date;
+            psi.Environment["GIT_AUTHOR_DATE"] = date;
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            p.WaitForExit();
+            p.ExitCode.Should().Be(0, $"git {args}");
+        }
+    }
+
+    private static void AgeTree(string worktreePath, TimeSpan ago)
+    {
+        var at = DateTime.UtcNow - ago;
+        var gitFile = Path.Combine(worktreePath, ".git");
+        string? gitDir = null;
+        if (File.Exists(gitFile))
+        {
+            var line = File.ReadLines(gitFile).FirstOrDefault(l => l.StartsWith("gitdir:", StringComparison.Ordinal));
+            gitDir = line?["gitdir:".Length..].Trim();
+        }
+        else if (Directory.Exists(gitFile)) gitDir = gitFile;
+        foreach (var dir in new[] { gitDir, worktreePath })
+        {
+            if (dir is null) continue;
+            foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+                File.SetLastWriteTimeUtc(file, at);
+            foreach (var sub in Directory.EnumerateDirectories(dir, "*", SearchOption.AllDirectories))
+                Directory.SetLastWriteTimeUtc(sub, at);
+            Directory.SetLastWriteTimeUtc(dir, at);
+        }
+    }
+
+    [Fact]
+    public async Task ЗакрытиеОбычнойЗадачи_ЧиститАртефактыПроекта_НаРеальномGit()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "hygiene_taskclosed_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(root);
+            var git = new GitService(new LocalOnlyFactory());
+            var repo = Path.Combine(root, "repo");
+            Directory.CreateDirectory(repo);
+            await git.InitAsync(null, repo);
+            var old = DateTime.UtcNow.AddDays(-2).ToString("yyyy-MM-ddTHH:mm:ssZ");
+            CommitOld(repo, "base.txt", "a", old);
+            var wt = Path.Combine(root, "wt");
+            await git.WorktreeAddAsync(null, repo, wt, "feat/wt");
+            Directory.CreateDirectory(Path.Combine(wt, "backend", "p", "bin"));
+            File.WriteAllText(Path.Combine(wt, "backend", "p", "bin", "x.dll"), new string('b', 50));
+            AgeTree(wt, TimeSpan.FromDays(2));
+
+            var now = DateTime.UtcNow;
+            var tasks = MakeTasks();
+            var queue = new HygieneQueue
+            {
+                UtcNow = () => now,
+                WaitAsync = (ts, _) => { now += ts; return Task.CompletedTask; },
+            };
+            var triggers = new HygieneTriggers(queue, tasks, NullLogger<HygieneTriggers>.Instance)
+            {
+                UtcNow = () => now,
+            };
+            triggers.Attach();
+
+            // Задача БЕЗ роли — обычная задача (S7): запрос TaskClosed по её проекту
+            var task = tasks.Create("p1", "u1", new CreateTaskRequest("Обычная задача"));
+            tasks.Update(task.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+
+            // Сторож до ожидания: пустой канал — TakeReadyAsync висит; мутация
+            // «не ставить запрос при закрытии» должна краснеть падением, а не висяком
+            queue.EnqueuedCount.Should().Be(1, "закрытие обычной задачи ставит запрос в очередь");
+            var ready = await queue.TakeReadyAsync(CancellationToken.None);
+            ready.Should().ContainSingle();
+            ready[0].Trigger.Should().Be(HygieneTrigger.TaskClosed);
+
+            var config = new ConfigurationBuilder()
+                .AddInMemoryCollection([new KeyValuePair<string, string?>("DataPath", Path.Combine(root, "data", "projects.json"))])
+                .Build();
+            var history = new HygienePassHistory();
+            var svc = new HygieneService(config, null!, git, null, null!, null!, null!, null!,
+                new LocalOnlyFactory(), new HygieneExecutor(git, NullLogger<HygieneExecutor>.Instance),
+                null!, null!, history, new HygieneRuntimeSettings(), queue,
+                NullLogger<HygieneService>.Instance);
+            svc.ProjectsProvider = () => [new Project { Id = "p1", Name = "Тест", RootPath = repo }];
+            svc.ProcessProbeFactory = () => new FakeProc();
+            svc.DockerProbeFactory = () => new FakeDocker();
+
+            var options = new HygieneOptions { Mode = HygieneMode.On, IdleHours = 24, TmpMaxAgeHours = 2 };
+            var report = await svc.RunScopedPassAsync(ready[0], options, CancellationToken.None);
+
+            report.Cleaned.Should().Be(1, "закрытие обычной задачи: артефакты дерева проекта очищены");
+            report.Removed.Should().Be(0, "дерево задачи не сносим");
+            Directory.Exists(wt).Should().BeTrue("дерево выжило");
+            Directory.Exists(Path.Combine(wt, "backend", "p", "bin")).Should().BeFalse("артефакты снесены");
+
+            // c4: история — триггер TaskClosed с освобождённым объёмом
+            var entries = history.Load(Path.Combine(root, "data", "hygiene", "passes.jsonl"), 30);
+            entries.Should().ContainSingle();
+            entries[0].Trigger.Should().Be("TaskClosed");
+            entries[0].FreedBytes.Should().Be(report.FreedBytes);
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch (IOException) { }
+        }
     }
 }

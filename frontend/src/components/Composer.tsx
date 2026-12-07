@@ -43,6 +43,7 @@ import { modeDraftText, modeSubmitButton, nextModeDraft, nextPrefill, type ModeD
 import { getGenDraftText, setGenDraftText } from '../lib/genDrafts';
 import { ComposerActionRow, ComposerBottomRow } from './chat/ComposerActionRow';
 import { ComposerPlusSheet } from './chat/ComposerPlusSheet';
+import { GenerationSheet, type GenKind } from './generation/GenerationSheet';
 import { PermissionModeSheet } from './chat/PermissionModeSheet';
 import { AttachPicker } from './chat/AttachPicker';
 import { ACTION_MODE_ID, actionComposerMode, type ActionModeCtx } from '../lib/chatContext/actionMode';
@@ -803,6 +804,24 @@ function AdultComposer({
   const [mobilePlusOpen, setMobilePlusOpen] = useState(false);
   const [mobileModeSheet, setMobileModeSheet] = useState(false);
   const [mobileAttachPicker, setMobileAttachPicker] = useState(false);
+  // Ч6: шторка «Генерация» — открывается пунктом «Генерация» из раздела «Ход» шторки «+»
+  const [mobileGenOpen, setMobileGenOpen] = useState(false);
+  // Ч6: «Сгенерировать» в шторке «Генерация» — заводим черновик выбранного вида тем же
+  // create-API, что и ярлыки «Картинка/Звук/Видео» (черновик становится основным объектом);
+  // промпт ложится в поле — человек продолжит в панели «Контекст» или отправит репликой.
+  // Прямой запуск с промптом (идущая карточка в ленте) — quote→startJob-цепочка
+  // контекстного механизма; шторка её не дублирует (см. отчёт Ч6).
+  const handleGenerate = (kind: GenKind, text: string) => {
+    const api = getKindApi(kind);
+    if (!api?.create) {
+      const label = kind === 'image' ? 'картинку' : kind === 'audio' ? 'звук' : 'видео';
+      showToast('Генерация', `Пока нельзя создать: ${label}`, 'error');
+      return;
+    }
+    api.create.run({ projectId: project?.id ?? null, sessionId, isMobile: true });
+    setText(text);
+    showToast(api.create.title, 'Черновик создан — продолжите в панели «Контекст»');
+  };
   // Меню с якорем само Esc не ловит
   useEffect(() => {
     if (!plusMenu) return;
@@ -3259,7 +3278,16 @@ function AdultComposer({
           setMobilePlusOpen(false);
           onModeChange(m);
         }}
+        // Ч6: «Генерация» — шторка «+» уступает место шторке «Генерация»
+        onOpenGeneration={() => { setMobilePlusOpen(false); setMobileGenOpen(true); }}
         onClose={() => setMobilePlusOpen(false)}
+      />
+    )}
+    {/* Ч6: шторка «Генерация» — вид сегментами, промпт, «Сгенерировать» 48 */}
+    {mobileGenOpen && (
+      <GenerationSheet
+        onClose={() => setMobileGenOpen(false)}
+        onGenerate={handleGenerate}
       />
     )}
     {/* Э8: пояснение замка режима на мобиле — нижняя шторка (Modal): hover недоступен

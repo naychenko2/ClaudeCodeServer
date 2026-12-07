@@ -1,15 +1,15 @@
 // Ч3 (фича b1bbcf43, шаг Ч3): шторка «+» «Добавить и ход» — вложения, фото и файл
 // проекта в разделе «В сообщение», раздел «Ход»: тумблер цикла «до готово» и те же
 // строки режимов ModeRows, что в шторке «Режим прав» (два входа — один блок выбора,
-// подтверждение «Без ограничений» на обоих). Пункты «Генерация» (Ч6) и «Голос» (Ч7)
-// лягут сюда следующими шагами — место под них в структуре раздела «Ход» зарезервировано.
+// подтверждение «Без ограничений» на обоих). Пункт «Генерация» (Ч6) — в разделе «Ход»;
+// пункт «Голос» (Ч7) ляжет сюда следующим шагом — место в структуре зарезервировано.
 import { useRef } from 'react';
 import { C, FONT, FS, SP } from '../../lib/design';
 import { type Mode } from '../../lib/modes';
 import { MobileSheet } from '../ui/MobileSheet';
 import { ModeRows } from './PermissionModeSheet';
 import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
-import { Check, FolderOpen, Image as ImageIcon, Paperclip, RefreshCw } from 'lucide-react';
+import { Check, FolderOpen, Image as ImageIcon, Paperclip, RefreshCw, Sparkles } from 'lucide-react';
 
 // Заголовок раздела шторки — стиль групп меню «＋» композера (plusGroupTitleStyle):
 // моно, uppercase, приглушённый. Своего — файл не тянет приватное из Composer.tsx.
@@ -48,12 +48,15 @@ export interface ComposerPlusSheetProps {
   modeLocked?: boolean;
   planAvailable?: boolean;
   onModePick: (m: Mode) => void;
+  // Ч6: пункт «Генерация» — открывает шторку «Генерация» (GenerationSheet). Не задан —
+  // пункта нет (вызывающий не умеет генерировать)
+  onOpenGeneration?: () => void;
   onClose: () => void;
 }
 
 export function ComposerPlusSheet({
   projectId, loopActive, onToggleLoop, onAttach, onPickPhoto, onPickProjectFile,
-  mode, modeLocked, planAvailable, onModePick, onClose,
+  mode, modeLocked, planAvailable, onModePick, onOpenGeneration, onClose,
 }: ComposerPlusSheetProps) {
   // Скрытый input «Фото или камера»: accept="image/*" + multiple — системный пикер
   // на телефоне предлагает и камеру, и галерею
@@ -92,10 +95,16 @@ export function ComposerPlusSheet({
           </button>
         )}
       </div>
-      {/* Раздел «Ход»: цикл «до готово» + строки режимов (общий блок ModeRows).
-          Пункты «Генерация» и «Голос» лягут сюда в Ч6/Ч7 */}
+      {/* Раздел «Ход»: генерация (Ч6), цикл «до готово» + строки режимов (общий блок
+          ModeRows). Пункт «Голос» ляжет сюда в Ч7 */}
       <div style={{ paddingBottom: SP.sm }}>
         <div style={groupTitle}>Ход</div>
+        {onOpenGeneration && (
+          <button type="button" data-plus-generation onClick={onOpenGeneration} style={rowStyle}>
+            <Sparkles size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} style={rowIcon} />
+            <span style={rowLabel}>Генерация</span>
+          </button>
+        )}
         {onToggleLoop && (
           <button
             type="button"

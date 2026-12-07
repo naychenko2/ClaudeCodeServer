@@ -21,6 +21,9 @@ const { _doc, FakeNode, reg, projectsList } = vi.hoisted(() => {
     childNodes: _FakeNode[] = [];
     parentElement: _FakeNode | null = null;
     _attrs: Record<string, string> = {};
+    // dataset — для themeMode: document.documentElement.dataset.theme на уровне модуля
+    // (тот же приём, что в projectRowCardShared.test.ts и components/FilterBar.test.ts)
+    dataset: Record<string, string> = {};
     style: any = { setProperty: () => {} };
     textContent = '';
     setAttribute(k: string, v: string) { this._attrs[k] = String(v); }
@@ -49,6 +52,9 @@ const { _doc, FakeNode, reg, projectsList } = vi.hoisted(() => {
     createComment: (t: string) => { const n = new _FakeNode(); n.nodeType = 8; n.textContent = t; return n; },
     body: new _FakeNode(),
     documentElement: new _FakeNode(),
+    // head нужен модульной инжекции стилей ui-компонентов (IconButton и др. пишут
+    // focus-ring в document.head при загрузке): без него загрузка падает на appendChild
+    head: new _FakeNode(),
     getElementById: () => null,
     addEventListener: () => {},
     removeEventListener: () => {},

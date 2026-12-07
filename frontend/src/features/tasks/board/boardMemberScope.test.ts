@@ -102,7 +102,8 @@ async function mountBoard() {
     root.render(createElement('div', null,
       createElement(TaskBoard, {
         tasks: TASKS, columns: DEFAULT_BOARD_COLUMNS, projectsById: MAPS,
-        onOpenTask: () => {}, isMobile: true,
+        // DnD-логика — десктопная: на мобиле (Х3) перетаскиваний нет, доска — чипы колонок
+        onOpenTask: () => {}, isMobile: false,
         quickAddProjectId: scope === 'project' ? projectId : null, scope, inlineToolbar: false,
       }),
       createElement(StoreProbe),

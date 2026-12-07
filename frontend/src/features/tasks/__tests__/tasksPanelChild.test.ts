@@ -152,7 +152,9 @@ describe('панель «Задачи»: ребёнок — разрешённа
     const { host, root } = await mountPanel(TasksPanel);
     try {
       expect(host.textContent).not.toContain('Задача 2');
-      const open = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('Новая задача'))!;
+      // Вход создания на мобиле (Х3) — FAB с иконкой: имя в aria-label
+      const open = Array.from(host.querySelectorAll('button')).find(b =>
+        b.textContent?.includes('Новая задача') || b.getAttribute('aria-label') === 'Новая задача')!;
       await act(async () => { open.dispatchEvent(new win.Event('click', { bubbles: true })); });
       await act(async () => {
         doc.getElementById('dlg-create')!.dispatchEvent(new win.Event('click', { bubbles: true }));

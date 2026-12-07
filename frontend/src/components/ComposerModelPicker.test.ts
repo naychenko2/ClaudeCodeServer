@@ -2,9 +2,11 @@
 // облачные — по провайдеру, как раньше. Мутация: группировать по provider — у Flash-Next
 // и Gemma окажутся две разные группы, первый assert краснеет; снять подсказку переноса
 // у локальной группы — краснеет последний.
-// Р-Ш7 (ревью 2449f5a5): в фикстуре есть модель с классом цены вне словаря (mystery/ultra),
-// и есть рендер-тест цены в реальной разметке меню (мок пропускает настоящий ComposerMenu):
-// удалить span цены в ComposerMenu.tsx — краснеет он.
+// S8 (Андрей 07.12): строка модели — «иконка типа → имя без провайдера и типа → тип
+// серым словом»; ценовое слово убрано из списка. Мутации: вернуть в строку priceWord
+// (COST_TIER_PILL) — краснеет тест отсутствия цены; сломать классификацию в modelClass
+// (например, перепутать ultra и strong) — краснеет тест типов; не чистить имя в
+// modelRowLabel — краснеет проверка «Сильная (GPT)» → id.
 
 import { describe, expect, it, vi } from 'vitest';
 import { act, createElement } from 'react';
@@ -13,6 +15,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { ComposerMenuGroup, ComposerMenuItem } from './ComposerMenu';
 import { parseModelAlias } from './ComposerModelPicker';
 import { COST_TIER_PILL } from '../lib/costTiers';
+import { MODEL_CLASS_TITLE } from '../lib/modelTiers';
 
 const captured = vi.hoisted(() => ({
   groups: [] as ComposerMenuGroup[],
@@ -51,6 +54,10 @@ vi.mock('../lib/api', async (importOriginal) => {
         list: async () => ({
           models: [
             { value: 'default', displayName: 'Default', provider: 'claude' },
+            // S8: Claude-семейства приходят с бэка тир-словом (ClaudeModelFamily.DisplayName) —
+            // покрывают классы «Ультра» и «Сильная», которых в фикстуре раньше не было
+            { value: 'fable', displayName: 'Ультра', provider: 'claude', contextWindow: 1_000_000 },
+            { value: 'opus', displayName: 'Сильная', provider: 'claude', contextWindow: 1_000_000 },
             { value: 'sonnet', displayName: 'Sonnet', provider: 'claude', description: 'Sonnet description', contextWindow: 1_000_000 },
             { value: 'qwen3.8-flash-500k', displayName: 'Flash-Next · окно 512K', provider: 'local-qwen', description: 'Быстрая локальная модель', contextWindow: 512_000 },
             { value: 'gemma-4-26b-a4b', displayName: 'Gemma 4 26B-A4B · окно 256K', provider: 'local-video-gemma', description: 'Локальная универсальная модель', contextWindow: 256_000 },
@@ -110,33 +117,44 @@ describe('ComposerModelPicker: GPT первым и с подсветкой', () 
   });
 });
 
-// Ш7 (аудит 1.2.4): строка модели — одна строка чтения «имя · цена · окно»; описание
-// (что модель делает) — мелким только у выбранной. Проверено мутациями: «вернуть
-// описание всем строкам» — краснеет второй тест; «убрать цену из строк» — первый.
-describe('ComposerModelPicker: строка модели — имя · цена · окно', () => {
+// S8 (Андрей 07.12): строка модели — одна строка чтения «иконка → имя → тип серым → окно».
+// Имя — ровно как называет провайдер, без имени провайдера и слова типа (modelRowLabel);
+// тип — серое слово в слоте цены (класс по id, MODEL_CLASS_TITLE); ценовое слово убрано
+// из списка. Описание (что модель делает) — мелким только у выбранной.
+describe('ComposerModelPicker: строка модели — имя · тип серым · окно', () => {
   const modelItems = () => captured.groups.filter(g => g.key !== '__default').flatMap(g => g.items);
 
-  it('каждая строка называет имя и окно; цена — только для известного класса', async () => {
+  it('каждая строка: имя без провайдера и типа, тип серым словом, цены нет', async () => {
     await loadModels();
     renderToStaticMarkup(createElement(ComposerModelPicker, { value: 'gpt-6.2-sol', onChange: () => {}, started: false }));
     const items = modelItems();
-    expect(items).toHaveLength(6);
+    expect(items).toHaveLength(8);
     const byValue = new Map(items.map(i => [i.value, i]));
-    const expectRow = (value: string, label: string, tier: string, win: string) => {
+    const expectRow = (value: string, label: string, typeWord: string | undefined, win: string) => {
       const row: ComposerMenuItem = byValue.get(value)!;
       expect(row.label).toBe(label);
-      // цена — слово из общего словаря COST_TIER_PILL по классу провайдера (costTier с бэка)
-      expect(row.price).toBe(COST_TIER_PILL[tier]);
+      // тип — серое слово в слоте цены строки: класс по id, слово из MODEL_CLASS_TITLE
+      expect(row.price).toBe(typeWord);
       // окно — бейдж строки (WindowBadge), как раньше
       expect(renderToStaticMarkup(row.badge as React.ReactElement)).toContain(win);
     };
-    expectRow('gpt-6.2-sol', 'Сильная (GPT)', 'expensive', '1M');
-    expectRow('sonnet', 'Sonnet', 'expensive', '1M');
-    expectRow('MiniMax-M3.1-Flash[1m]', 'MiniMax M3.1 Flash', 'cheap', '1M');
-    expectRow('qwen3.8-flash-500k', 'Flash-Next · окно 512K', 'free', '512K');
-    expectRow('gemma-4-26b-a4b', 'Gemma 4 26B-A4B · окно 256K', 'free', '256K');
-    // Класс цены вне словаря: строка есть (имя и окно), цены нет — priceWord возвращает undefined
-    expect(byValue.get('mystery-1')!.price).toBeUndefined();
+    // Claude: displayName с бэка — тир-слово; имя чистится до семейства, тип — слово класса
+    expectRow('fable', 'Fable', MODEL_CLASS_TITLE.ultra, '1M');
+    expectRow('opus', 'Opus', MODEL_CLASS_TITLE.strong, '1M');
+    expectRow('sonnet', 'Sonnet', MODEL_CLASS_TITLE.universal, '1M');
+    // Сторонние: имя как есть, тип по id
+    expectRow('qwen3.8-flash-500k', 'Flash-Next · окно 512K', MODEL_CLASS_TITLE.light, '512K');
+    expectRow('gemma-4-26b-a4b', 'Gemma 4 26B-A4B · окно 256K', undefined, '256K');
+    expectRow('MiniMax-M3.1-Flash[1m]', 'MiniMax M3.1 Flash', MODEL_CLASS_TITLE.light, '1M');
+    // «Сильная (GPT)»: провайдер и тип срезаны, имя не осталось → id модели
+    expectRow('gpt-6.2-sol', 'gpt-6.2-sol', undefined, '1M');
+    expectRow('mystery-1', 'Mystery M1', undefined, '128K');
+    // Ценовое слово не выводится ни в одной строке (COST_TIER_PILL убран из списка)
+    for (const item of items) {
+      for (const word of Object.values(COST_TIER_PILL)) {
+        expect(item.price, `строка ${item.value} несёт ценовое слово`).not.toBe(word);
+      }
+    }
   });
 
   it('описание видно ровно у выбранной модели; у остальных и у «По умолчанию» — нет', async () => {
@@ -146,14 +164,15 @@ describe('ComposerModelPicker: строка модели — имя · цена 
     expect(described.map(i => i.value)).toEqual(['sonnet']);
   });
 
-  it('пункт «По умолчанию»: описание, цена и окно — как у модели, которую он несёт', async () => {
+  it('пункт «По умолчанию»: описание и окно — как у модели, которую он несёт; цены нет', async () => {
     await loadModels();
-    // выбран он сам (value null → '') — описание его; цена — класс провайдера назначения (GPT)
+    // выбран он сам (value null → '') — описание его
     renderToStaticMarkup(createElement(ComposerModelPicker, { value: null, onChange: () => {}, started: false }));
     const def = captured.groups.find(g => g.key === '__default')!.items[0];
     expect(def.label).toBe('По умолчанию (Сильная (GPT))');
     expect(def.description).toBe('Модель из настроек — назначена этому виду чатов');
-    expect(def.price).toBe(COST_TIER_PILL.expensive);
+    // S8: цена убрана из строки — у «По умолчанию» нет своего типа, подпись и так называет модель
+    expect(def.price).toBeUndefined();
     expect(def.badge).toBeTruthy();
     // алиас-разбор имени — общий с триггером пикера, второго варианта не заводим
     expect(parseModelAlias('Сильная (GPT)')).toEqual({ role: 'Сильная', provider: 'GPT' });
@@ -180,13 +199,13 @@ describe('ComposerModelPicker: значок роли и провайдер на 
   });
 });
 
-// Р-Ш7 (ревью 2449f5a5): тест цены не должен заканчиваться на данных пункта — слово цены
-// обязано быть в реальной разметке строки, перед бейджем окна. Мок выше пропускает к
-// настоящему ComposerMenu (captured.realMenu), меню открывается кликом по триггеру:
-// образец FilterBar.test.ts (минимальный fake-DOM + createRoot/act). Мутации: удалить
-// span цены в ComposerMenu.tsx — краснеет первый тест; выдать цену неизвестному классу —
-// краснеет второй.
-describe('ComposerModelPicker: цена в реальной разметке строки меню', () => {
+// S8: тест типа не должен заканчиваться на данных пункта — слово типа обязано быть в
+// реальной разметке строки, перед бейджем окна, а имя — очищено от провайдера и типа.
+// Мок выше пропускает к настоящему ComposerMenu (captured.realMenu), меню открывается
+// кликом по триггеру: образец FilterBar.test.ts (минимальный fake-DOM + createRoot/act).
+// Мутации: удалить span типа в ComposerMenu.tsx — краснеет первый тест; выдать неизвестному
+// классу слово типа — краснеет второй.
+describe('ComposerModelPicker: тип и имя в реальной разметке строки меню', () => {
   // Минимальный fake-DOM (только этого теста): компоненты цепочки импорта document на
   // уровне модуля не трогают (файл работал без него), поэтому шим ставится на время
   // маунта и снимается после — чтобы не течь в другие файлы.
@@ -290,25 +309,31 @@ describe('ComposerModelPicker: цена в реальной разметке с�
     }
   };
 
-  it('строка настоящего меню: слово цены перед бейджем окна', async () => {
+  it('строка настоящего меню: слово типа перед бейджем окна; имя GPT — id без провайдера и типа', async () => {
     await loadModels();
     captured.realMenu = true;
     try {
       const container = await mountOpenMenu();
-      const row = findRow(container, 'Сильная (GPT)');
-      expect(row, 'строка GPT в открытом меню не найдена').not.toBeNull();
+      // Строка Sonnet: серое слово типа стоит перед бейджем окна
+      const row = findRow(container, 'Sonnet');
+      expect(row, 'строка Sonnet в открытом меню не найдена').not.toBeNull();
       const text = textOf(row!);
-      // Строка читается «имя · цена · окно»: слово цены — из COST_TIER_PILL и стоит перед бейджем
-      const iPrice = text.indexOf(COST_TIER_PILL.expensive);
+      const iType = text.indexOf(MODEL_CLASS_TITLE.universal);
       const iWindow = text.indexOf('1M');
-      expect(iPrice, 'в разметке строки GPT нет слова цены').toBeGreaterThanOrEqual(0);
-      expect(iWindow, 'в разметке строки GPT нет бейджа окна').toBeGreaterThan(iPrice);
+      expect(iType, 'в разметке строки Sonnet нет слова типа').toBeGreaterThanOrEqual(0);
+      expect(iWindow, 'в разметке строки Sonnet нет бейджа окна').toBeGreaterThan(iType);
+      // Строка GPT: имя очищено — «Сильная (GPT)» не осталось, вместо него id модели
+      const gptRow = findRow(container, 'gpt-6.2-sol');
+      expect(gptRow, 'строка GPT в открытом меню не найдена').not.toBeNull();
+      const gptText = textOf(gptRow!);
+      expect(gptText).toContain('gpt-6.2-sol');
+      expect(gptText, 'в имени GPT остались провайдер и тип').not.toContain('Сильная (GPT)');
     } finally {
       captured.realMenu = false;
     }
   });
 
-  it('неизвестный класс цены: строка настоящего меню есть, слова цены нет', async () => {
+  it('неизвестный класс: строка настоящего меню есть, слова типа и цены нет', async () => {
     await loadModels();
     captured.realMenu = true;
     try {
@@ -317,8 +342,11 @@ describe('ComposerModelPicker: цена в реальной разметке с�
       expect(row, 'строка Mystery в открытом меню не найдена').not.toBeNull();
       const text = textOf(row!);
       expect(text, 'окно модели должно остаться').toContain('128K');
+      for (const word of Object.values(MODEL_CLASS_TITLE)) {
+        expect(text, `неизвестный класс не выдумывает слово типа «${word}»`).not.toContain(word);
+      }
       for (const word of Object.values(COST_TIER_PILL)) {
-        expect(text, `неизвестный класс не выдумывает слово цены «${word}»`).not.toContain(word);
+        expect(text, `ценовое слово «${word}» не должно остаться в строке`).not.toContain(word);
       }
     } finally {
       captured.realMenu = false;

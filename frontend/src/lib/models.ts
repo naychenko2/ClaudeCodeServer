@@ -357,6 +357,33 @@ export function modelLabel(value?: string | null): string {
   return _models.find(m => m.value === family)?.label ?? FAMILY_LABELS[family];
 }
 
+// Имя модели для строки пикера (решение Андрея 07.12.2026): ровно как называет
+// провайдер, но без имени провайдера и без слова типа внутри названия — тип уезжает
+// серым текстом после имени. Из displayName срезаются хвост « (Провайдер)», если он
+// совпадает с ключом или именем провайдера модели, и ведущее слово типа. Если после
+// чистки не осталось ничего (имя было только «Роль (Провайдер)» или самим тир-словом)
+// — у Claude семейство (Fable/Opus/Sonnet/Haiku), у прочих id модели. modelLabel не
+// трогаем: он общий (чаты, персоны, пресеты) и продолжает показывать displayName как есть.
+const ROLE_WORD_RE = /^(Ультра|Сильная|Универсальная|Лёгкая)\s*/i;
+
+export function modelRowLabel(value: string, label: string): string {
+  let name = label.trim();
+  // Хвост « (X)» — имя провайдера, если X совпадает с ключом провайдера или его именем
+  const provider = modelProvider(value);
+  const suffix = /\s*\(([^)]+)\)\s*$/.exec(name);
+  if (suffix
+    && [provider, providerLabel(provider)].some(p => p && suffix[1].trim().toLowerCase() === p.toLowerCase())) {
+    name = name.slice(0, suffix.index).trim();
+  }
+  name = name.replace(ROLE_WORD_RE, '').trim();
+  if (!name) {
+    const family = modelFamily(value);
+    if (isClaudeFamily(family)) return FAMILY_LABELS[family];
+    return value;
+  }
+  return name;
+}
+
 // Размер контекстного окна модели (токены) для индикатора заполнения.
 // Фактическое окно хода бэкенд не присылает, поэтому у Claude окно берётся по семейству:
 // окно 1M ставит сервер при запуске, суффикса [1m] в значении нет. ВАЖНО: это спека модели;

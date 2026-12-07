@@ -114,7 +114,12 @@ export function ProjectChatsSegment({
   // «+ Чат»: блокировка от двойного тапа и открытие только живого экрана
   const busy = useRef(false);
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => {
+    // Флаг — на каждом монтировании: в dev React (StrictMode) прогоняет эффекты
+    // дважды, и без восстановления второй экземпляр считал бы себя мёртвым
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const newChat = useCallback(async () => {
     if (busy.current) return;
     busy.current = true;

@@ -42,7 +42,7 @@ vi.stubGlobal('localStorage', {
 vi.mock('../../lib/sessionsList', () => ({ listProjectSessions: vi.fn() }));
 vi.mock('../../lib/toast', () => ({ showToast: vi.fn() }));
 
-const { act, createElement } = await import('react');
+const { act, createElement, StrictMode } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { ProjectChatsSegment } = await import('../ProjectChatsSegment');
 const { listProjectSessions } = await import('../../lib/sessionsList') as unknown as {
@@ -88,19 +88,22 @@ function deferred<T>() {
 
 const mounted: { root: ReturnType<typeof createRoot>; host: HTMLElement }[] = [];
 
-async function render(createChat: () => Promise<Session>) {
+async function render(createChat: () => Promise<Session>, strict = false) {
   const host = doc.createElement('div');
   doc.getElementById('root')!.appendChild(host);
   const root = createRoot(host as unknown as HTMLElement);
   mounted.push({ root, host });
+  const el = createElement(ProjectChatsSegment, {
+    projectId: 'p-segment-test',
+    features,
+    currentSessionId: 'a',
+    createChat,
+    onSelectChat: (c: Session) => { calls.select.push(c.id); },
+  });
   await act(async () => {
-    root.render(createElement(ProjectChatsSegment, {
-      projectId: 'p-segment-test',
-      features,
-      currentSessionId: 'a',
-      createChat,
-      onSelectChat: (c: Session) => { calls.select.push(c.id); },
-    }));
+    // strict — как на проде: main.tsx оборачивает всё в StrictMode, и в dev
+    // React прогоняет эффекты дважды (смонтировало → размонтировало → снова)
+    root.render(strict ? createElement(StrictMode, null, el) : el);
   });
   // Первый useEffect-запрос списка закрывается этим же актом
   await act(async () => { await Promise.resolve(); });
@@ -139,16 +142,38 @@ async function click(el: HTMLElement | null | undefined) {
 }
 
 describe('П2 · Сегмент «Чаты»: гонка «+ Чат» (c1)', () => {
-  it('двойной тап + Чат — один чат', async () => {
+  it('двойной тап + Чат — один чат; тап после исхода создаёт второй', async () => {
     listProjectSessions.mockResolvedValue(sessions);
     const gate = deferred<Session>();
-    const createChat = vi.fn(() => gate.promise);
+    const gate2 = deferred<Session>();
+    const createChat = vi.fn()
+      .mockReturnValueOnce(gate.promise)
+      .mockReturnValueOnce(gate2.promise);
     await render(createChat);
     // Оба тапа — до исхода первого запроса: второй гасит блокировка
     await click(newChatBtn());
     await click(newChatBtn());
-    await act(async () => { gate.resolve(sess('n', 'Новый чат')); });
     expect(createChat, 'двойной тап создал два чата').toHaveBeenCalledTimes(1);
+    await act(async () => { gate.resolve(sess('n', 'Новый чат')); });
+    // Запрос завершился — блокировка снята (finally): новый тап создаёт второй чат
+    await click(newChatBtn());
+    expect(createChat, 'тап после исхода заблокирован — finally не снял блокировку').toHaveBeenCalledTimes(2);
+    await act(async () => { gate2.resolve(sess('n2', 'Новый чат 2')); });
+    expect(createChat).toHaveBeenCalledTimes(2);
+  });
+
+  it('StrictMode: созданный чат открывается и список обновляется', async () => {
+    // Как на проде (main.tsx): StrictMode прогоняет эффекты дважды — mounted-реф
+    // обязан восстановиться на повторном монтировании, иначе чат не вскроется
+    const created = sess('n', 'Новый чат');
+    let current = sessions;
+    listProjectSessions.mockImplementation(async () => current);
+    await render(() => Promise.resolve(created), true);
+    // После создания стор отдаёт список с новым чатом
+    current = [...sessions, created];
+    await click(newChatBtn());
+    expect(calls.select, 'StrictMode: созданный чат не открылся').toEqual(['n']);
+    expect(chatRow('n'), 'список не обновился после создания').toBeTruthy();
   });
 
   it('созданный чат открывается только пока экран тот же', async () => {

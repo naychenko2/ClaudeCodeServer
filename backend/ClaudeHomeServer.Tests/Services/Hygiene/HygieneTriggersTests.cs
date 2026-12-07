@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services.Execution;
 using ClaudeHomeServer.Services.Git;
@@ -63,6 +64,27 @@ public class HygieneTriggersTests : IDisposable
         sw.Elapsed.Should().BeLessThan(TimeSpan.FromMilliseconds(50),
             "подписчик не делает I/O в потоке задачи — только запись в Channel");
         launchers.Count.Should().Be(0, "в потоке события не вызывается git");
+    }
+
+    // Сторож c1: I/O-свободность подписчика структурна — git/исполнитель/лаунчеры не входят
+    // в её зависимости. Мутация «звать HygieneExecutor прямо в подписчике» (добавить зависимость
+    // в конструктор или поле) краснит этот сторож: счётчик CountingLaunchers выше срабатывает,
+    // только если лаунчеры реально подключены к подписчику, а их там по построению нет.
+    [Fact]
+    public void Подписчик_БезIOЗависимостей_СторожСоставаКонструктора()
+    {
+        var forbidden = new HashSet<Type>
+        {
+            typeof(GitService), typeof(HygieneExecutor), typeof(ILauncherFactory),
+            typeof(ClaudeHomeServer.Services.ProjectManager), typeof(ClaudeHomeServer.Services.SessionManager),
+        };
+        var ctor = typeof(HygieneTriggers).GetConstructors().Single();
+        ctor.GetParameters().Select(p => p.ParameterType).Where(forbidden.Contains)
+            .Should().BeEmpty("подписчик не делает I/O в потоке задачи: git/исполнитель в зависимостях — регрессия");
+        typeof(HygieneTriggers)
+            .GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+            .Select(f => f.FieldType).Where(forbidden.Contains)
+            .Should().BeEmpty("подписчик не делает I/O в потоке задачи: git/исполнитель в полях — регрессия");
     }
 
     [Fact]

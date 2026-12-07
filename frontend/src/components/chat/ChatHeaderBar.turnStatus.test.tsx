@@ -156,12 +156,15 @@ beforeEach(() => {
   setSpy = vi.spyOn(globalThis, 'setInterval');
   clearSpy = vi.spyOn(globalThis, 'clearInterval');
   // act() предупреждает о state вне act — собственные предупреждения наших interval-
-  // колбэков глушим; настоящие ошибки stderr остаются и проверяются последним тестом
+  // колбэков глушим; настоящие ошибки stderr остаются и проверяются последним тестом.
+  // React 19 убрал префикс «Warning: » (текст «An update to X inside a test was not
+  // wrapped in act(...)») — глушим по подстроке обоих форматов, иначе любой act-шум,
+  // прилетающий в afterEach под нагрузкой, краснит «случайный» тест (флак к5.2/к7.1/к7.3).
   realError = console.error;
   consoleErrors = [];
   console.error = (...a: unknown[]) => {
     const msg = String(a[0] ?? '');
-    if (!msg.startsWith('Warning: An update to')) consoleErrors.push(msg);
+    if (!msg.includes('was not wrapped in act')) consoleErrors.push(msg);
   };
 });
 

@@ -246,7 +246,9 @@ describe('ToolUseView — мобила: строка подписи пережи
   // Строки высотой со строку подписи (16px) — под шапкой
   const captionLines = (html: string) => html.match(/height:16px;line-height:16px/g)?.length ?? 0;
 
-  it('идёт: строка подписи и полоса; завершён: та же строка с «готово · M:SS», полосы нет', () => {
+  // Ч2 (screens-chat.md `feed`): итог и статус переехали в правый слот строки 48 —
+  // отдельной строкой под шапкой на мобиле итог больше не едет
+  it('идёт: строка подписи и полоса; завершён: статус в слоте строки, полосы нет', () => {
     viewport.mobile = true;
     const running = render(wait({ progress: { stage: 'running', label: 'шаг 3 из 20', percent: 15, exact: true } }), true);
     expect(captionLines(running)).toBe(1);
@@ -254,8 +256,8 @@ describe('ToolUseView — мобила: строка подписи пережи
     expect(running).toContain('progressbar');
 
     const done = render(wait({ result: '{"all_done":true}', finishedAt: 16_000 }), false);
-    expect(captionLines(done)).toBe(1);
-    expect(done).toContain('готово · 0:15');
+    expect(captionLines(done)).toBe(0);
+    expect(headStatus(done)).toBe('0:15 готово');
     expect(done).not.toContain('progressbar');
   });
 
@@ -410,12 +412,13 @@ describe('ToolUseView — витрина Веры', () => {
     expect(html).not.toContain('local_jobs_wait');
   });
 
-  it('п. 8: мобила — итог строкой под шапкой у любой карточки, и у Bash', () => {
+  // Ч2: итог и статус — в правом слоте строки 48 у любой карточки, и у Bash тоже
+  it('п. 8 (Ч2): мобила — статус в слоте строки у любой карточки, и у Bash', () => {
     viewport.mobile = true;
     const bash: ToolItem = { kind: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'ls' }, startedAt: 1_000, started: true, result: 'ok', finishedAt: 16_000 };
     const html = render(bash, undefined, false);
-    expect(html.match(/height:16px;line-height:16px/g)?.length ?? 0).toBe(1);
-    expect(html).toContain('готово · 0:15');
+    expect(html.match(/height:16px;line-height:16px/g)?.length ?? 0).toBe(0);
+    expect(headStatus(html)).toBe('0:15 готово');
   });
 
   it('п. 9: «прервано» — с длительностью до обрыва', () => {
@@ -601,11 +604,13 @@ describe('ToolUseView — этапы и итог run_tests', () => {
     expect(html).toContain('174 из 177');
   });
 
-  it('мобила: итог строкой под шапкой, ниже строка этапов', () => {
+  // Ч2: итог — в слоте строки (со счётчиками), строка этапов остаётся под шапкой
+  it('мобила: итог в слоте строки со счётчиками, ниже строка этапов', () => {
     viewport.mobile = true;
     const html = render(run({ result: 'итог', finishedAt: 135_000, stages: done3, totals: { passed: 177, failed: 0, total: 177 } }), undefined, false);
-    expect(html.indexOf('готово · 2:15')).toBeLessThan(html.indexOf('✓ сборка'));
+    expect(headStatus(html)).toContain('готово');
     expect(html).toContain('177 из 177');
+    expect(html.indexOf('✓ сборка')).toBeGreaterThan(html.indexOf('data-tool-status'));
   });
 });
 

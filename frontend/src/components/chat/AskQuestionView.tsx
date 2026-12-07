@@ -166,7 +166,8 @@ export function AskQuestionView({ item, online, onAnswer, onInterrupt }: {
           return (
             <button key={opt.label} disabled={disabled} onClick={() => toggleOption(qi, opt.label, !!q.multiSelect)}
               style={{
-                textAlign: 'left', padding: '9px 12px', borderRadius: R.lg, minHeight: 44, boxSizing: 'border-box',
+                // Ч2 (screens-chat.md `ask`): варианты — строки 56 на мобиле, а не мелкие радио
+                textAlign: 'left', padding: '9px 12px', borderRadius: R.lg, minHeight: isMobile ? 56 : 44, boxSizing: 'border-box',
                 cursor: disabled ? 'default' : 'pointer',
                 border: isSel ? `1.5px solid ${C.accent}` : `1px solid ${C.border}`,
                 background: isSel ? C.accentLight : C.bgWhite,
@@ -189,7 +190,7 @@ export function AskQuestionView({ item, online, onAnswer, onInterrupt }: {
           return (
             <div style={{ borderRadius: R.lg, overflow: 'hidden', border: open ? `1.5px solid ${C.accent}` : `1px dashed ${C.dashed}`, background: open ? C.accentLight : 'transparent' }}>
               <div onClick={() => !disabled && toggleCustom(qi, !!q.multiSelect)}
-                style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', minHeight: 44, boxSizing: 'border-box', cursor: disabled ? 'default' : 'pointer' }}>
+                style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', minHeight: isMobile ? 56 : 44, boxSizing: 'border-box', cursor: disabled ? 'default' : 'pointer' }}>
                 <SquarePen size={14} color={C.textMuted} strokeWidth={2} style={{ flexShrink: 0 }} />
                 <span style={{ flex: 1, fontSize: FS.base, fontWeight: 600, color: open ? C.textHeading : C.textMuted }}>Другое{open ? '' : '…'}</span>
                 {q.multiSelect && <span style={{ flexShrink: 0, display: 'flex' }}><ChoiceMarker multi selected={filled} /></span>}
@@ -235,18 +236,21 @@ export function AskQuestionView({ item, online, onAnswer, onInterrupt }: {
     </div>
   );
 
+  // Ч2: кнопки карточки — тач-цель 48 на мобиле; «Ответить» неактивна, пока ничего
+  // не выбрано (disabled + приглушение), активна — после выбора варианта
+  const btnMinH = isMobile ? 48 : 44;
   const secBtn = (label: string, onClick: () => void): React.ReactNode => (
-    <button onClick={onClick} style={{ flex: 1, minHeight: 44, background: C.bgWhite, border: `1px solid ${C.border}`, color: C.textHeading, borderRadius: R.lg, padding: '9px 16px', cursor: 'pointer', fontSize: FS.base, fontWeight: 600 }}>{label}</button>
+    <button onClick={onClick} style={{ flex: 1, minHeight: btnMinH, background: C.bgWhite, border: `1px solid ${C.border}`, color: C.textHeading, borderRadius: R.lg, padding: '9px 16px', cursor: 'pointer', fontSize: FS.base, fontWeight: 600 }}>{label}</button>
   );
   const interruptBtn = (): React.ReactNode => onInterrupt ? (
     <button onClick={onInterrupt}
-      style={{ minHeight: 44, background: 'none', border: `1px solid ${C.border}`, color: C.textMuted, borderRadius: R.lg, padding: '9px 14px', cursor: 'pointer', fontSize: FS.base, fontWeight: 600, flexShrink: 0 }}>
+      style={{ minHeight: btnMinH, background: 'none', border: `1px solid ${C.border}`, color: C.textMuted, borderRadius: R.lg, padding: '9px 14px', cursor: 'pointer', fontSize: FS.base, fontWeight: 600, flexShrink: 0 }}>
       Прервать
     </button>
   ) : null;
   const answerBtn = (full: boolean): React.ReactNode => (
     <button onClick={submit} disabled={!allAnswered}
-      style={{ flex: full ? undefined : 1, width: full ? '100%' : undefined, minHeight: 44, background: C.accent, color: C.onAccent, borderRadius: R.lg, padding: '9px 16px', border: 'none', cursor: allAnswered ? 'pointer' : 'default', fontSize: FS.base, fontWeight: 600, opacity: allAnswered ? 1 : 0.5 }}>Ответить</button>
+      style={{ flex: full ? undefined : 1, width: full ? '100%' : undefined, minHeight: btnMinH, background: C.accent, color: C.onAccent, borderRadius: R.lg, padding: '9px 16px', border: 'none', cursor: allAnswered ? 'pointer' : 'default', fontSize: FS.base, fontWeight: 600, opacity: allAnswered ? 1 : 0.5 }}>Ответить</button>
   );
 
   return (

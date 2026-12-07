@@ -69,7 +69,7 @@ export function ChatEmptyState({ hasProject, hasCLAUDEmd, onHint, session, proje
                       fontFamily: FONT.serif,
                       fontWeight: 500, fontSize: FS.xl, color: C.textHeading, letterSpacing: '-0.01em',
                     }}>
-                      Чем помочь?
+                      О чём поговорим?
                     </div>
 
                     <div style={{ fontSize: FS.base, color: C.textMuted, textAlign: 'center', maxWidth: 320 }}>
@@ -110,7 +110,7 @@ export function ChatEmptyState({ hasProject, hasCLAUDEmd, onHint, session, proje
                     fontFamily: FONT.serif,
                     fontWeight: 500, fontSize: FS.xl, color: C.textHeading, letterSpacing: '-0.01em',
                   }}>
-                    Чем помочь?
+                    О чём поговорим?
                   </div>
                 )}
               </>
@@ -122,7 +122,9 @@ export function ChatEmptyState({ hasProject, hasCLAUDEmd, onHint, session, proje
             {shortcuts.length > 0 && (
               <div data-empty-shortcuts="" style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: SP.sm }}>
                 {shortcuts.map(sc => (
-                  <Button key={sc.key} variant="secondary" size="sm" leftIcon={sc.icon}
+                  // Ч2: подсказки пустого чата — тач-цель 48 на мобиле (Button lg);
+                  // тап кладёт текст в поле (sc.onSelect → onHint)
+                  <Button key={sc.key} variant="secondary" size={isMobile ? 'lg' : 'sm'} leftIcon={sc.icon}
                     title={sc.title} onClick={sc.onSelect}>
                     {sc.title}
                   </Button>

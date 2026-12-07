@@ -60,8 +60,8 @@ FILTER_SPECIAL = set("\\()&|=!~")
 # Число шардов по нагрузке машины (`-n auto`, `--split проект=auto`). Те же константы и то же правило —
 # в backend/ClaudeHomeServer.TestRuns/TestShards.cs (AdaptiveShards); табличные тесты обеих сторон идут
 # по одним строкам, правка порога — в обоих местах сразу
-# Потолок по умолчанию (TestRuns:MonolithShards). 4, а не 6: пик RSS при N=6 не замерен (02.11 slice был
-# занят на 22 из 24 ГиБ при load1 71 — замер не влезал), поднимать после замера
+# Потолок по умолчанию (без настройки). Боевой потолок run_tests — TestRuns:MonolithShards = 5 в appsettings.json
+# по замеру 2026-12-07 (В2-F: N=5 быстрее N=4 на 35 %, N=6 не быстрее N=5); здесь 4 — умолчание предгейта и `-n auto`
 ADAPTIVE_MAX = 4
 ADAPTIVE_FALLBACK = 3       # нет /proc или он не прочитался — прежнее фиксированное значение
 ADAPTIVE_IDLE_LOAD = 0.5    # load1 < 0,5·nproc — машина свободна: потолок

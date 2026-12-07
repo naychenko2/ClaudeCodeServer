@@ -1158,7 +1158,7 @@ public class TestRunServiceTests : IDisposable
                 .AddInMemoryCollection(pairs.ToDictionary(p => p.Key, p => (string?)p.Value)).Build());
 
         From().AdaptiveShards.Should().BeTrue();
-        From().MonolithShards.Should().Be(4, "N=6 по RSS не замерен — потолок 4 до замера");
+        From().MonolithShards.Should().Be(4, "без конфига — 4; боевой потолок 5 по замеру В2-F — в appsettings.json");
         From(("TestRuns:MonolithShards", "6")).MonolithShards.Should().Be(6, "после замера поднимается конфигом");
         From(("TestRuns:AdaptiveShards", "false"), ("TestRuns:MonolithShards", "3")).Should()
             .Match<TestRunsOptions>(o => !o.AdaptiveShards && o.MonolithShards == 3);

@@ -123,8 +123,9 @@ public readonly record struct MachineSnapshot(int Cpus, double Load1, long MemAv
 // 30–50 на 24 потоках) больше трёх шардов не ускоряет, а в тихие окна три недогружают машину
 public static class AdaptiveShards
 {
-    // Потолок по умолчанию. 4, а не 6: пик RSS при N=6 не замерен (02.11 slice был занят на 22 из
-    // 24 ГиБ при load1 71 — замер не влезал), поднимать после замера
+    // Потолок по умолчанию (без настройки). Боевой потолок run_tests — TestRuns:MonolithShards = 5 в
+    // appsettings.json по замеру 2026-12-07 (В2-F: N=5 быстрее N=4 на 35 %, N=6 не быстрее N=5);
+    // 4 здесь — умолчание без конфига и потолок предгейта (CCS_TEST_SHARDS_ADAPTIVE)
     public const int DefaultMax = 4;
     // Нет /proc или он не прочитался — прежнее фиксированное значение
     public const int Fallback = 3;

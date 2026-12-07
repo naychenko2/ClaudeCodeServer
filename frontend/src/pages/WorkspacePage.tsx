@@ -10,7 +10,8 @@ import { SessionList } from '../components/SessionList';
 import { FileExplorer } from '../components/FileExplorer';
 import { ChatPanel } from '../components/ChatPanel';
 import { FileViewer } from '../components/FileViewer';
-import { GitCommitView } from '../components/GitCommitView';
+import { GitCommitView, ChangesPanelMobile, MobileCommitScreen } from '../components/GitCommitView';
+import { MobileDiffScreen } from '../components/DiffView';
 import { GitChangesRail } from '../components/GitChangesRail';
 import { VideoPanel } from '../features/video/VideoPanel';
 import { useVideoPlaying, useVideoCenter } from '../lib/videoStage';
@@ -1193,6 +1194,11 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
   // Возврат из экрана содержимого (файл/коммит) — шторка открывается заново на своём
   // состоянии (панель/высота/папка из panelSheetState)
   const [panelSheetReturn, setPanelSheetReturn] = useState(false);
+  // П5: мобильные экраны «Изменений» — дифф файла и форма коммита. Открываются из
+  // панели «Изменения» в шторке (шторка закрывается, возврат ставится); закрытие —
+  // возвращает шторку на ту же панель (приём closeCommitView/backFromFile)
+  const [mobileDiff, setMobileDiff] = useState<{ path: string; staged: boolean; statusLabel: string } | null>(null);
+  const [mobileCommit, setMobileCommit] = useState(false);
   const openPanelSheet = useCallback((opts?: { all?: boolean }) => {
     setSheetMode(opts?.all ? 'all' : 'panel');
     setSheetPanel(getPanelSheet(project.id).panel);
@@ -1376,8 +1382,16 @@ const windowWidth = useWindowWidth();
       case 'tasks': return (
         <TasksPanel project={project} selectedTaskId={selectedTaskId} onSelect={t => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleSelectTask(t); }} isMobile boardMode={projectBoard} onBoardMode={handleProjectBoard} onEditColumns={openColumnsEditor} groupTab={projectGroupTab} onGroupTab={setProjectGroupTab} filters={taskListFilters} onFilters={setTaskListFilters} />
       );
+      // П5 (screens-project.md «Панель «Изменения»»): на телефоне — упрощённая панель
+      // (строка ветки → шторка «Где», файлы строками 56 → дифф, «Коммит · N файла» →
+      // экран коммита). Десктоп-рельса (GitChangesRail) ниже не тронута: скоупы, стэши
+      // и история живут на широком экране.
       case 'changes': return (
-        <GitChangesRail project={project} onOpenDiff={p => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenGitDiff(p); }} onOpenFile={p => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenFileFromTree(p); }} onOpenCommit={(sha, path) => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenCommit(sha, path); }} activeFilePath={openFile ?? openCommitFile} activeCommitSha={openCommitSha} onCommit={handleCommitVia} changedBy={gitState.changedBy} />
+        <ChangesPanelMobile
+          project={project}
+          onOpenDiff={(path, staged, statusLabel) => { setPanelSheetOpen(false); setPanelSheetReturn(true); setMobileDiff({ path, staged, statusLabel }); }}
+          onOpenCommit={() => { setPanelSheetOpen(false); setPanelSheetReturn(true); setMobileCommit(true); }}
+        />
       );
       // П7: шесть экранов из «Все панели» (screens-project.md: team, skills, codegraph,
       // arch, tools, services) — строки 56/72, четыре состояния, «назад» ведёт в каталог
@@ -3603,6 +3617,30 @@ const windowWidth = useWindowWidth();
             defaultHeight={getPanelSheet(project.id).height}
             onHeightChange={h => setPanelSheet(project.id, { height: h })}
             renderBody={renderSheetPanelBody}
+          />
+        )}
+        {/* П5: мобильные экраны «Изменений» — дифф файла и форма коммита (без таббара:
+            маршруты #/diff и #/commit в HIDE_TABBAR). Закрытие возвращает шторку на ту же
+            панель (механика panelSheetReturn, как у closeCommitView/backFromFile) */}
+        {mobileDiff && (
+          <MobileDiffScreen
+            projectId={project.id}
+            path={mobileDiff.path}
+            staged={mobileDiff.staged}
+            statusLabel={mobileDiff.statusLabel}
+            onClose={() => {
+              setMobileDiff(null);
+              if (panelSheetReturn) { setPanelSheetReturn(false); setPanelSheetOpen(true); }
+            }}
+          />
+        )}
+        {mobileCommit && (
+          <MobileCommitScreen
+            project={project}
+            onClose={() => {
+              setMobileCommit(false);
+              if (panelSheetReturn) { setPanelSheetReturn(false); setPanelSheetOpen(true); }
+            }}
           />
         )}
         {/* Детские слоты мобильной ветки: опрос времени (мостик без графики), панель

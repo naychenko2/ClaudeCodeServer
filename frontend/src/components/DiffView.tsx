@@ -1,5 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { C, FONT, SHADOW } from '../lib/design';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Trash2 } from 'lucide-react';
+import { C, FONT, FS, R, SHADOW, SP, Z } from '../lib/design';
+import { api } from '../lib/api';
+import { DIFF_HASH } from '../lib/tabStack';
+import { showToast } from '../lib/toast';
+import { MobileToolbarHeader } from './Toolbar';
+import { ConfirmDialog, IconButton } from './ui';
+import { ICON_SIZE, ICON_STROKE } from './ui/icons';
 
 // Парсинг unified-diff (git) в строки с номерами old/new и заголовками ханков.
 // Общий модуль рендера unified-diff (используется в FileViewer для diff файла).
@@ -169,5 +177,162 @@ export function DiffView({ diff, staging }: { diff: string; staging?: DiffStagin
         </div>
       )}
     </div>
+  );
+}
+
+// === Мобильный экран диффа (П5, screens-project.md «Дифф файла») ===
+// Дифф на телефоне — экран без таббара (маршрут #/diff в HIDE_TABBAR), только одной
+// колонкой: бок о бок не помещается. Знак +/− в начале строки дублирует цвет фона
+// (DiffView выше) — не только цветом. «Отменить изменения» — диалог подтверждения;
+// «назад» возвращает в шторку «Изменения» (вызывающий закрывает экран и ставит возврат).
+// Статистика +/− считается по тексту диффа; слово статуса («новый»/«удалён»/«изменён»)
+// берётся из заголовков diff --git, если вызывающий не передал своё.
+
+// +/− по тексту unified-diff (заголовки +++/--- не считаются)
+function diffStat(diff: string): { added: number; deleted: number } {
+  let added = 0, deleted = 0;
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('+++') || line.startsWith('---')) continue;
+    if (line.startsWith('+')) added++;
+    else if (line.startsWith('-')) deleted++;
+  }
+  return { added, deleted };
+}
+
+// Слово статуса по заголовкам диффа (новый файл / удалённый файл)
+function diffStatusLabel(diff: string): string {
+  if (diff.includes('new file mode')) return 'новый';
+  if (diff.includes('deleted file mode')) return 'удалён';
+  return 'изменён';
+}
+
+export function MobileDiffScreen({ projectId, path, staged, statusLabel, onClose }: {
+  projectId: string;
+  path: string;
+  staged: boolean;
+  // Слово статуса из панели «Изменения» (буква git → слово); не задано — выводится из диффа
+  statusLabel?: string;
+  onClose: () => void;
+}) {
+  const [diff, setDiff] = useState<string | null>(null);
+  const [state, setState] = useState<'loading' | 'ok' | 'empty' | 'error'>('loading');
+  const [discardOpen, setDiscardOpen] = useState(false);
+  const [retrySeq, setRetrySeq] = useState(0);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const discardOpenRef = useRef(discardOpen);
+  discardOpenRef.current = discardOpen;
+
+  // Маршрут: пока экран открыт, hash — #/diff (таббар гасит shouldHideTabbar в App по
+  // hashchange). Закрытие — history.back() на прежний адрес; внешняя смена hash (кнопка
+  // «назад» браузера) закрывает экран. Маркер собственного back() — как у В3 (#/new-project).
+  const selfNavRef = useRef(false);
+  useEffect(() => {
+    if (window.location.hash !== DIFF_HASH) window.location.hash = DIFF_HASH;
+    const onHash = () => {
+      if (selfNavRef.current) { selfNavRef.current = false; return; }
+      if (window.location.hash !== DIFF_HASH) onCloseRef.current();
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => {
+      window.removeEventListener('hashchange', onHash);
+      if (window.location.hash === DIFF_HASH) {
+        selfNavRef.current = true;
+        window.history.back();
+      }
+    };
+  }, []);
+
+  // Esc закрывает экран; пока открыт диалог отмены — его (слой Modal снимает Esc первым)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !discardOpenRef.current) onCloseRef.current();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Дифф файла; «Повторить» — тот же запрос по счёту retrySeq
+  useEffect(() => {
+    let cancelled = false;
+    setState('loading');
+    api.git.diff(projectId, path, staged)
+      .then(r => {
+        if (cancelled) return;
+        if (r.diff && r.diff.trim()) { setDiff(r.diff); setState('ok'); }
+        else { setDiff(null); setState('empty'); }
+      })
+      .catch(() => { if (!cancelled) setState('error'); });
+    return () => { cancelled = true; };
+  }, [projectId, path, staged, retrySeq]);
+
+  const stat = diff ? diffStat(diff) : { added: 0, deleted: 0 };
+  const label = statusLabel ?? (diff ? diffStatusLabel(diff) : staged ? 'в индексе' : 'изменён');
+  const fileName = path.split('/').pop() ?? path;
+
+  const doDiscard = async () => {
+    try {
+      await api.git.discard(projectId, path);
+      setDiscardOpen(false);
+      showToast('Изменения отменены', fileName, 'success');
+      onClose();
+    } catch (e) {
+      // Ошибка — тост, диалог открыт, экран цел
+      showToast('Не удалось отменить изменения', e instanceof Error ? e.message : 'Повторите позже', 'error');
+    }
+  };
+
+  return createPortal(
+    <div style={{
+      position: 'fixed', inset: 0, zIndex: Z.modal, background: C.bgMain,
+      display: 'flex', flexDirection: 'column',
+    }}>
+      <MobileToolbarHeader
+        title={fileName}
+        subtitle={`+${stat.added} −${stat.deleted} · ${label}`}
+        onBack={onClose}
+        backLabel="Назад к изменениям"
+        actions={
+          <IconButton isMobile size="md" tone="muted" ariaLabel="Отменить изменения в файле" title="Отменить изменения" onClick={() => setDiscardOpen(true)}>
+            <Trash2 size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+          </IconButton>
+        }
+      />
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
+        {state === 'loading' && (
+          <div style={{ padding: SP.xl, color: C.textMuted, fontSize: FS.base, fontFamily: FONT.sans, textAlign: 'center' }}>Загрузка…</div>
+        )}
+        {state === 'empty' && (
+          <div style={{ padding: SP.xl, color: C.textMuted, fontSize: FS.base, fontFamily: FONT.sans, textAlign: 'center' }}>
+            Правок нет — файл совпадает с последним коммитом.
+          </div>
+        )}
+        {state === 'error' && (
+          <div style={{ padding: SP.xl, display: 'flex', flexDirection: 'column', gap: SP.md, alignItems: 'center' }}>
+            <div style={{ color: C.dangerText, fontSize: FS.base, fontFamily: FONT.sans }}>Дифф не построился.</div>
+            <button
+              onClick={() => setRetrySeq(s => s + 1)}
+              style={{
+                border: `1px solid ${C.border}`, background: C.bgWhite, color: C.textHeading,
+                borderRadius: R.md, padding: '8px 16px', fontSize: FS.base, fontFamily: FONT.sans,
+                fontWeight: 600, cursor: 'pointer', minHeight: 40,
+              }}
+            >Повторить</button>
+          </div>
+        )}
+        {state === 'ok' && diff && <DiffView diff={diff} />}
+      </div>
+      {discardOpen && (
+        <ConfirmDialog
+          title={`Отменить изменения в «${fileName}»?`}
+          subtitle="Файл вернётся к последнему коммиту, правки не восстановить."
+          confirmLabel="Отменить изменения"
+          confirmVariant="danger"
+          onConfirm={doDiscard}
+          onCancel={() => setDiscardOpen(false)}
+        />
+      )}
+    </div>,
+    document.body,
   );
 }

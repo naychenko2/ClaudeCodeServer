@@ -113,7 +113,7 @@ public class TasksToolsetDueEchoTests : IClassFixture<TestWebApplicationFactory>
     }
 
     [Fact]
-    public async Task Create_ПрошедшийСрок_Говорит_«УжеВПрошлом»()
+    public async Task Create_ПрошедшийСрок_ГоворитУжеВПрошлом()
     {
         var (_, sessionId) = await CreateProjectWithSessionAsync();
         await SetOwnerTzAsync("Europe/Moscow");

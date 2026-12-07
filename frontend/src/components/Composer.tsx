@@ -2201,7 +2201,9 @@ function AdultComposer({
           color: C.textPrimary,
           background: 'transparent',
           // Режим действия — 118 px поля целиком (макет): строка чипов, одна-две строки текста и кнопка запуска
-          minHeight: actionMode ? 40 : activeMode ? 78 : 34,
+          // Мобильный остров (Ч3): цель поля на телефоне — 40 (primitives: любая
+          // интерактивная цель меньше 40 — находка замера)
+          minHeight: actionMode ? 40 : activeMode ? 78 : isMobile ? 40 : 34,
           // Мобильный остров (Ч3): потолок поля — 6 строк (6 × 24 + 12 px паддинга),
           // дальше прокрутка внутри поля
           maxHeight: isMobile ? 156 : 200,

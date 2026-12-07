@@ -12,6 +12,7 @@ import { ICON_SIZE } from './ui/icons';
 import { ProjectIcon } from '../features/projects/ProjectIcon';
 import { HubTabs, defaultHubTabs, subsystemTabValue, tabLabel, tabIcon, isSubsystemTab, moduleIdOf, type HubTab, type HubTabValue, isModuleTab } from './HubTabs';
 import { MobileToolbarHeader } from './Toolbar';
+import { NotificationsBell } from './NotificationsSheet';
 import { ToolbarOverflowMenu, type OverflowItem } from './ToolbarOverflowMenu';
 import { AvatarMenu } from '../features/projects/AvatarMenu';
 import { gateAdminMenu, gateAvatarMenu } from './avatarMenuGates';
@@ -381,25 +382,10 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
           title={mobileTitle}
           actions={
             <>
-              <div style={{ position: 'relative', flexShrink: 0 }}>
-                <IconButton
-                  isMobile size="lg"
-                  ariaLabel={notifTip}
-                  onClick={() => onTab('notifications')}
-                >
-                  <Bell size={ICON_SIZE.sm} strokeWidth={2} />
-                </IconButton>
-                {notifBadge > 0 && (
-                  <span style={{
-                    position: 'absolute', top: 2, right: 2, minWidth: 15, height: 15,
-                    padding: '0 4px', borderRadius: 8, background: C.accent, color: C.onAccent,
-                    fontSize: 9.5, fontWeight: 700, lineHeight: '15px', textAlign: 'center',
-                    boxSizing: 'border-box', pointerEvents: 'none',
-                  }}>
-                    {notifBadge > 99 ? '99+' : notifBadge}
-                  </span>
-                )}
-              </div>
+              {/* Колокол → шторка уведомлений (Х5): бейдж и тело шторки живут в
+                  NotificationsSheet; переход в раздел #/notifications на мобиле
+                  заменён шторкой, раздел остаётся десктопным маршрутом */}
+              <NotificationsBell />
               <AvatarMenu {...gateAdminMenu(gateAvatarMenu({
                 username: auth.username,
                 displayName: auth.displayName,

@@ -3,13 +3,13 @@ import { ArrowRight, FolderPlus, MessageCirclePlus, Plus, UserPlus, Zap } from '
 import type { Project, ProjectGroup } from '../../types';
 import { api } from '../../lib/api';
 import { createChatWithContextPersona } from '../../lib/defaultPersona';
-import { C, FONT, R } from '../../lib/design';
+import { C, FONT, FS, R, SP } from '../../lib/design';
 import { openTaskInSection } from '../../lib/tasks';
 import { useRecentIds } from '../../lib/pinnedProjects';
 import type { HubTab } from '../../components/HubTabs';
 import { NewTaskDialog } from '../tasks/NewTaskDialog';
 import { useSlotItem } from '../../lib/subsystems/registry';
-import type { QuickActionNoteCtx } from '../../lib/subsystems/registryCore';
+import type { ActionButtonProps, QuickActionNoteCtx } from '../../lib/subsystems/registryCore';
 import { AddProjectDialog } from '../projects/dialogs/AddProjectDialog';
 import { ProjectIcon } from '../projects/ProjectIcon';
 import { ensureProjectsLoaded } from '../projects/useAllProjects';
@@ -40,6 +40,29 @@ function ActionButton({ icon, label, onClick, disabled }: {
     >
       <span style={{ display: 'flex', color: C.accent, flexShrink: 0 }}>{icon}</span>
       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>
+    </button>
+  );
+}
+
+// Плитка soft 48 (макет hub.html .qa .t.soft): подложка C.bgInset, текст
+// C.textPrimary, иконка слева, радиус R.xl. Мобильный вариант «Быстрых действий»
+// — сетка 2×2 таких плиток (screens-hub.md «Главная»).
+function SoftTile({ icon, label, onClick, disabled }: ActionButtonProps) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      style={{
+        display: 'flex', alignItems: 'center', gap: SP.sm, minHeight: 48,
+        padding: `0 ${SP.md}px`, borderRadius: R.xl, border: 'none',
+        background: C.bgInset, color: C.textPrimary,
+        cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.6 : 1,
+        fontFamily: FONT.sans, fontSize: FS.md, textAlign: 'left',
+        minWidth: 0, boxSizing: 'border-box',
+      }}
+    >
+      <span style={{ display: 'flex', color: C.textSecondary, flexShrink: 0 }}>{icon}</span>
+      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
     </button>
   );
 }
@@ -81,9 +104,12 @@ function LastProjectTile({ project, onClick }: { project: Project; onClick: () =
 }
 
 // «Быстрые действия»: создание чата, задачи, заметки, проекта и персоны с дашборда.
-export function QuickActions({ onHubTab, onOpenProject }: {
+// variant 'card' — карточка дашборда (десктоп); 'mobile' — сетка 2×2 soft-плиток
+// 48 без обёртки карточки (мобильная колонка «Главной», screens-hub.md «Главная»).
+export function QuickActions({ onHubTab, onOpenProject, variant = 'card' }: {
   onHubTab: (t: HubTab) => void;
   onOpenProject: (p: Project) => void;
+  variant?: 'card' | 'mobile';
 }) {
   const [creatingChat, setCreatingChat] = useState(false);
   const [newTaskOpen, setNewTaskOpen] = useState(false);
@@ -134,6 +160,60 @@ export function QuickActions({ onHubTab, onOpenProject }: {
     onHubTab('personas');
   };
 
+  // Диалоги общие для обеих раскладок
+  const dialogs = (
+    <>
+      {newTaskOpen && (
+        <NewTaskDialog
+          onCreated={(task, configure) => {
+            setNewTaskOpen(false);
+            // «Создать и настроить» — открываем задачу в ее разделе; иначе TasksWidget
+            // подхватит новую задачу сам по realtime task_changed
+            if (configure) openTaskInSection(task);
+          }}
+          onClose={() => setNewTaskOpen(false)}
+        />
+      )}
+      {newProjectOpen && (
+        <AddProjectDialog
+          groups={groups}
+          onSuccess={p => { setNewProjectOpen(false); onOpenProject(p); }}
+          onClose={() => setNewProjectOpen(false)}
+        />
+      )}
+    </>
+  );
+
+  // Мобильная колонка «Главной» (Х5): быстрые действия плиткой 2×2, soft 48.
+  // «Последний проект» и «Новая персона» сюда не входят: у проекта свой экран,
+  // персона — раздел «Персоны»; плитки несут только частые действия дня.
+  if (variant === 'mobile') {
+    return (
+      <>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: SP.sm }}>
+          <SoftTile
+            icon={<MessageCirclePlus size={16} strokeWidth={2} />}
+            label={creatingChat ? 'Создаю…' : 'Новый чат'}
+            onClick={() => void newChat()}
+            disabled={creatingChat}
+          />
+          <SoftTile
+            icon={<Plus size={16} strokeWidth={2} />}
+            label="Новая задача"
+            onClick={() => setNewTaskOpen(true)}
+          />
+          {quickNote?.render?.({ ActionButton: SoftTile })}
+          <SoftTile
+            icon={<FolderPlus size={16} strokeWidth={2} />}
+            label="Новый проект"
+            onClick={openNewProject}
+          />
+        </div>
+        {dialogs}
+      </>
+    );
+  }
+
   return (
     <WidgetCard icon={<Zap size={16} strokeWidth={2} />} title="Быстрые действия">
       {/* Сетка с равной шириной кнопок: колонки тянутся одинаково, ряды добираются сами */}
@@ -164,24 +244,7 @@ export function QuickActions({ onHubTab, onOpenProject }: {
           onClick={newPersona}
         />
       </div>
-      {newTaskOpen && (
-        <NewTaskDialog
-          onCreated={(task, configure) => {
-            setNewTaskOpen(false);
-            // «Создать и настроить» — открываем задачу в ее разделе; иначе TasksWidget
-            // подхватит новую задачу сам по realtime task_changed
-            if (configure) openTaskInSection(task);
-          }}
-          onClose={() => setNewTaskOpen(false)}
-        />
-      )}
-      {newProjectOpen && (
-        <AddProjectDialog
-          groups={groups}
-          onSuccess={p => { setNewProjectOpen(false); onOpenProject(p); }}
-          onClose={() => setNewProjectOpen(false)}
-        />
-      )}
+      {dialogs}
     </WidgetCard>
   );
 }

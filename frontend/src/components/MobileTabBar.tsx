@@ -1,10 +1,10 @@
 import { useCallback, useRef } from 'react';
 import { Calendar, Ellipsis, Folder, MessageCircle, Sparkles } from 'lucide-react';
 import { C, FONT, TB, FS, R, SHADOW } from '../lib/design';
-import { resetTabStack, type TabKey } from '../lib/tabStack';
+import type { TabKey } from '../lib/tabStack';
 import { setFabObstacle } from '../lib/ai/fabObstacle';
 import { OPEN_AI_EVENT } from '../lib/ai/openAiEvent';
-import type { HubTabValue } from './hubTabsModel';
+import { activeTabFor, type HubTabValue } from './hubTabsModel';
 
 // Таббар каркаса Г (primitives.md «Таббар»): полоса 64 (TB.tabbarMobile) плюс
 // safe-area-inset-bottom снизу, пять слотов по 1fr — пилюля 52×28 и подпись FS.xs.
@@ -27,16 +27,11 @@ const TABS: { key: TabKey; label: string; icon: typeof Calendar }[] = [
   { key: 'more', label: 'Ещё', icon: Ellipsis },
 ];
 
-export function MobileTabBar({ value, onTab }: { value: HubTabValue; onTab: (t: HubTabValue) => void }) {
-  // Активный таб таббара: прямые табы и «Задачи» (раздел calendar);
-  // разделы «Ещё»-группы подсвечивают таб «Ещё», «Уведомления» — активного нет.
-  const active: TabKey | null =
-    value === 'chats' ? 'chats'
-      : value === 'projects' || value === 'wall' ? 'projects'
-      : value === 'calendar' ? 'tasks'
-      : value === 'more' ? 'more'
-      : value === 'notifications' ? null
-      : 'more';
+export function MobileTabBar({ value, onTab }: { value: HubTabValue; onTab: (t: HubTabValue, opts?: { toRoot?: boolean }) => void }) {
+  // Активный таб таббара: прямые табы и «Задачи» (раздел calendar); «Ещё»-группа —
+  // по списку строк GROUPS (activeTabFor): подсвечен таб, в списке которого есть
+  // раздел (ревью R-Ф3, п.3); «Уведомления» и «Специальности» — активного нет.
+  const active = activeTabFor(value);
   // Препятствие для плавающей AI-кнопки (fabObstacle): ref-колбэк, как в ProjectIntroCard.
   const releaseRef = useRef<(() => void) | null>(null);
   const navRef = useCallback((el: HTMLElement | null) => {
@@ -45,10 +40,10 @@ export function MobileTabBar({ value, onTab }: { value: HubTabValue; onTab: (t: 
   }, []);
 
   const tap = (key: TabKey) => {
-    // Повторный тап по активному табу — стек к корню. Сам переход — switchHubTab:
-    // для проектов он уже умеет «открытый проект → список»
-    if (active === key) resetTabStack(key);
-    onTab(key === 'tasks' ? 'calendar' : key);
+    // Повторный тап по активному табу — к корню раздела: intent уходит в switchHubTab
+    // (Ф3д), он сбрасывает стек к основанию и ведёт к корню раздела. Сам переход —
+    // switchHubTab: для проектов он уже умеет «открытый проект → список»
+    onTab(key === 'tasks' ? 'calendar' : key, { toRoot: active === key });
   };
 
   return (

@@ -4,7 +4,7 @@
 // к основанию стека [stack[0]] (корню раздела). Здесь — чистые функции моста,
 // App зовёт их из слушателя NAV_CHANGE_EVENT и switchHubTab.
 
-import { readTabStack, resetTabStack, syncTabStack, type TabKey } from './tabStack';
+import { readTabStack, resetTabStack, type TabKey } from './tabStack';
 import { snapshotFromHash } from './nav';
 import { isModuleTab, MORE_ROW_TABS, type HubTabValue } from '../components/hubTabsModel';
 import type { NavSnapshot } from './nav';

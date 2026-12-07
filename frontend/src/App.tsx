@@ -7,7 +7,8 @@ import { ProjectListPage } from './pages/ProjectListPage'
 import { ChatsPage } from './pages/ChatsPage'
 import { MorePage } from './pages/MorePage'
 import { MobileTabBar } from './components/MobileTabBar'
-import { shouldHideTabbar } from './lib/tabStack'
+import { shouldHideTabbar, syncTabStack } from './lib/tabStack'
+import { TAB_ROOT_HASH, tabKeyOf, stackDestForTab } from './lib/tabStackNav'
 import { WorkspacePage } from './pages/WorkspacePage'
 import type { ChildSubjectWithViewers } from './features/childMode/api'
 import type { HubTabValue } from './components/HubTabs'
@@ -42,7 +43,7 @@ import { resetTerminalConnection } from './lib/terminalSignalr'
 import { resetAgentHubs } from './lib/agentHub'
 import { dropProjectFromCache, onProjectIconBackfilled } from './features/projects/useAllProjects'
 import { loadWorkspaceState } from './lib/workspaceState'
-import { navPush, navReplace, parseHash, getNav, NAV_CHANGE_EVENT, type NavSnapshot } from './lib/nav'
+import { navPush, navReplace, parseHash, getNav, NAV_CHANGE_EVENT, snapshotFromHash, type NavSnapshot } from './lib/nav'
 import { pendingChatOnPop, encodePendingChat } from './lib/pendingProjectChat'
 import { requestOpenModelsSpend } from './lib/modelProvidersNav'
 import { api } from './lib/api'
@@ -1086,7 +1087,7 @@ export default function App() {
   }), [])
   // Переключатель раздела «Чаты | Проекты». НЕ сбрасывает открытый проект — он «спит»
   // при уходе в «Чаты» и восстанавливается при возврате в «Проекты» (навигационная память).
-  const switchHubTab = (t: HubTabValue) => {
+  const switchHubTab = (t: HubTabValue, opts?: { toRoot?: boolean }) => {
     // Ушли в другой раздел — сообщение об отзыве доступа гасится (объяснить — его дело,
     // но только сразу после увода, а не постоянной плашкой на списке)
     setAccessNotice(null)
@@ -1180,16 +1181,21 @@ export default function App() {
       navPush({ screen: 'projects' })
       return
     }
+    // Ф3д: при смене таба стека — вершина стека целевого таба; повторный тап (toRoot)
+    // — к корню раздела [stack[0]] (детали — tabStackNav.ts).
+    const stack = stackDestForTab(t, hubTab, !!opts?.toRoot)
+    if (stack) t = stack.tab
     localStorage.setItem(HUB_TAB_KEY, t)
     setHubTab(t)
     const moduleId = moduleIdOf(t)
-    const dest: NavSnapshot = moduleId
+    let dest: NavSnapshot = moduleId
       ? { screen: 'module', moduleId }
       : ({ screen: t === 'home' ? 'home' : t === 'chats' ? 'chats' : t === 'wall' ? 'wall' : t === 'calendar' ? 'calendar' : t === NOTES_TAB ? 'notes' : t === SPEND_TAB ? 'spend' : t === 'personas' ? 'personas' : t === 'specialties' ? 'specialties' : t === 'knowledge' ? 'knowledge' : t === 'telemetry' ? 'telemetry' : t === 'notifications' ? 'notifications' : t === 'more' ? 'more' : 'projects' } as NavSnapshot)
     // Если на текущем табе открыто «глубокое» состояние (заметка/файл/задача/персона/база/чат) — уходя,
     // сохраняем его в истории (navPush), чтобы Back вернул именно к нему. Уход С дашборда
     // «Домой» — тоже push: дашборд — хаб-центр, Back с любого раздела возвращает на него.
     // Остальные латеральные переключения табов — replace (без разрастания истории).
+    if (stack) dest = stack.dest
     const cur = getNav()
     if (cur && (cur.note || cur.file || cur.task || cur.persona || cur.knowledge || cur.chatId)) navPush(dest)
     else if (cur?.screen === 'home' && t !== 'home') navPush(dest)
@@ -1200,6 +1206,24 @@ export default function App() {
   useEffect(() => { openProjectFromHomeRef.current = openProjectFromHome })
   useEffect(() => { switchHubTabRef.current = switchHubTab })
   useEffect(() => { goToProjectsRef.current = goToProjects })
+
+  // Ф3д: зеркало стека таба по nav-событиям. navPush/navReplace диспатчат
+  // NAV_CHANGE_EVENT; слушатель поддерживает стек текущего таба равным пути
+  // экранов: push глубины, reset на корне таба, pop при «навигации вверх»
+  // (правила — syncTabStack). Единая точка для всех страниц: страницы продолжают
+  // писать nav-снимки как раньше, стек ведёт только App. Проекты — без стека:
+  // их память (wallReturn/OPEN_PROJECT_KEY) не пересекается со стеком.
+  useEffect(() => {
+    const sync = () => {
+      const key = tabKeyOf(effectiveHubTab)
+      if (!key || key === 'projects') return
+      const hash = window.location.hash
+      if (!snapshotFromHash(hash)) return
+      syncTabStack(key, hash, TAB_ROOT_HASH[key])
+    }
+    window.addEventListener(NAV_CHANGE_EVENT, sync)
+    return () => window.removeEventListener(NAV_CHANGE_EVENT, sync)
+  }, [effectiveHubTab])
 
   // Чип «← к фиче» в разделе «Чаты» (воркспейса нет, cc-open-feature никто не принял):
   // открываем проект фичи сразу со страницей фичи — снимок с feature читает WorkspacePage

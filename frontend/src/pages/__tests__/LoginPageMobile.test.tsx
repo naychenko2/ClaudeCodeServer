@@ -12,12 +12,19 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { parseHTML } from 'linkedom';
 
 const { window: win, document: doc } = parseHTML('<!doctype html><html><body></body></html>');
-// Мобильная ветка: useIsMobile читает window.matchMedia при mount
+// Ширина вьюпорта: 360 — телефонный портрет. useIsMobile читает matchMedia при mount;
+// стаб отвечает на (max-width: Npx) по этой ширине, так что мобильная ветка включена
+// честно (360 ≤ 600), а не константой.
+let viewportWidth = 360;
 Object.assign(win, {
-  matchMedia: () => ({
-    matches: true, addEventListener: () => {}, removeEventListener: () => {},
-    addListener: () => {}, removeListener: () => {},
-  }),
+  matchMedia: (query: string) => {
+    const m = /max-width:\s*(\d+)px/.exec(query);
+    return {
+      matches: m ? viewportWidth <= Number(m[1]) : true,
+      addEventListener: () => {}, removeEventListener: () => {},
+      addListener: () => {}, removeListener: () => {},
+    };
+  },
   // У linkedom нет location — LoginPage читает window.location.origin
   location: { origin: 'http://localhost:5000', href: 'http://localhost:5000/' },
   // Таймеры компонент берёт голые (globalThis) — под vi.useFakeTimers они
@@ -76,6 +83,7 @@ const { act, createElement } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { LoginPage } = await import('../LoginPage');
 const { OfflineError } = await import('../../lib/offline');
+const { FIELD } = await import('../../lib/design');
 
 let root: ReturnType<typeof createRoot> | null = null;
 
@@ -226,5 +234,30 @@ describe('LoginPageMobile', () => {
     expect(inputUser().value, 'поля при обрыве целы').toBe('andrey');
     expect(inputPass().value).toBe('secret');
     expect(btnLogin()?.disabled).toBe(false);
+  });
+
+  // c3: размеры целей касания на ширине 360. Меряем по inline-стилю — в linkedom
+  // именованные свойства CSSStyleDeclaration не открыты, а сериализованный style-атрибут
+  // есть (приём из ui/PanelRail.touchSize.test.tsx). Мутация «кнопка 32» → этот тест красный.
+  it('ширина 360: поля 44, «Войти» ≥ 48, «показать пароль» ≥ 40×40', async () => {
+    await renderLogin();
+    const num = (style: string, prop: string): number =>
+      Number(style.match(new RegExp(`(?:^|[^-])${prop}:\\s*([\\d.]+)px`))?.[1] ?? 0);
+
+    // Поля: обёртка IconField на мобиле держит высоту FIELD.heightMobile (44)
+    const userField = inputUser().parentElement as HTMLElement;
+    expect(num(userField.getAttribute('style') ?? '', 'height'), 'высота поля логина').toBe(FIELD.heightMobile);
+    const passField = inputPass().parentElement as HTMLElement;
+    expect(num(passField.getAttribute('style') ?? '', 'height'), 'высота поля пароля').toBe(FIELD.heightMobile);
+
+    // «Войти»: мобильная ветка size=lg — minHeight ≥ 48 (явного height у lg нет)
+    const loginStyle = btnLogin()!.getAttribute('style') ?? '';
+    expect(num(loginStyle, 'min-height'), 'высота кнопки «Войти»').toBeGreaterThanOrEqual(48);
+
+    // «Показать пароль»: цель ≥ 40×40
+    const eyeStyle = (doc.querySelector('button[aria-label="Показать пароль"]') as HTMLElement)
+      .getAttribute('style') ?? '';
+    expect(num(eyeStyle, 'width'), 'ширина «показать пароль»').toBeGreaterThanOrEqual(40);
+    expect(num(eyeStyle, 'height'), 'высота «показать пароль»').toBeGreaterThanOrEqual(40);
   });
 });

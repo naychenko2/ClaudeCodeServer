@@ -116,4 +116,65 @@ public class TaskDueCalculatorTests
             Task("2026-10-25", "12:00", reminderMinutes: 12 * 60), Berlin);
         Assert.Equal(new DateTime(2026, 10, 24, 23, 0, 0, DateTimeKind.Utc), remind);
     }
+
+    // --- Эхо срока в ответе мутаций (задача 30f6a219) ---
+
+    [Fact]
+    public void DueEchoText_показывает_момент_пояса_и_остаток()
+    {
+        // now = 07.12 17:00 UTC = 20:00 МСК; срок 22:00 МСК — «через 2 ч»
+        var now = new DateTimeOffset(2026, 12, 7, 17, 0, 0, TimeSpan.Zero);
+        var echo = TaskDueCalculator.DueEchoText(Task("2026-12-07", "22:00"), Moscow, now);
+        Assert.Equal("сработает 2026-12-07 22:00 Europe/Moscow — через 2 ч 0 мин", echo);
+    }
+
+    [Fact]
+    public void DueEchoText_без_времени_поясняет_дефолт_09_00()
+    {
+        var now = new DateTimeOffset(2026, 12, 7, 17, 0, 0, TimeSpan.Zero);
+        var echo = TaskDueCalculator.DueEchoText(Task("2026-12-08"), Moscow, now);
+        Assert.Equal("сработает 2026-12-08 09:00 Europe/Moscow (время дня по умолчанию 09:00) — через 16 ч 0 мин", echo);
+    }
+
+    [Fact]
+    public void DueEchoText_прошедший_срок_говорит_об_этом_прямо()
+    {
+        var now = new DateTimeOffset(2026, 12, 7, 17, 0, 0, TimeSpan.Zero);
+        // 12:00 МСК того же дня = 09:00 UTC — на 8 часов раньше now
+        var echo = TaskDueCalculator.DueEchoText(Task("2026-12-07", "12:00"), Moscow, now);
+        Assert.Equal("сработает 2026-12-07 12:00 Europe/Moscow — уже в прошлом", echo);
+    }
+
+    [Fact]
+    public void DueEchoText_кривой_срок_даёт_null()
+    {
+        var now = new DateTimeOffset(2026, 12, 7, 17, 0, 0, TimeSpan.Zero);
+        Assert.Null(TaskDueCalculator.DueEchoText(Task("07.12.2026"), Moscow, now));
+        Assert.Null(TaskDueCalculator.DueEchoText(Task(null), Moscow, now));
+    }
+
+    [Fact]
+    public void DueEchoText_дальние_сроки_в_днях_и_часах()
+    {
+        var now = new DateTimeOffset(2026, 12, 7, 17, 0, 0, TimeSpan.Zero);
+        // 10.12 17:00 МСК = 14:00 UTC → ровно 3 суток от now (ветка ≥48 ч: «д», а не «ч»)
+        var echo = TaskDueCalculator.DueEchoText(Task("2026-12-10", "17:00"), Moscow, now);
+        Assert.Equal("сработает 2026-12-10 17:00 Europe/Moscow — через 3 д 0 ч", echo);
+    }
+
+    [Fact]
+    public void ReminderEchoText_показывает_момент_напоминания()
+    {
+        var now = new DateTimeOffset(2026, 12, 7, 17, 0, 0, TimeSpan.Zero);
+        var echo = TaskDueCalculator.ReminderEchoText(Task("2026-12-07", "22:00", reminderMinutes: 30), Moscow, now);
+        Assert.Equal("напоминание 2026-12-07 21:30 Europe/Moscow — через 1 ч 30 мин", echo);
+    }
+
+    [Fact]
+    public void ReminderEchoText_null_без_напоминания_или_кривого_срока()
+    {
+        var now = new DateTimeOffset(2026, 12, 7, 17, 0, 0, TimeSpan.Zero);
+        Assert.Null(TaskDueCalculator.ReminderEchoText(Task("2026-12-07", "22:00"), Moscow, now));
+        Assert.Null(TaskDueCalculator.ReminderEchoText(Task("07.12.2026", reminderMinutes: 30), Moscow, now));
+    }
 }

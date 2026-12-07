@@ -93,6 +93,9 @@ public class AuthController(UserStore users, JwtService jwt, FeatureFlagService 
             defaultPersonaId, needsOnboarding, onboardingSessionId = me?.OnboardingSessionId,
             subsystems = subsystems.ActiveKeys(),
             isChild, childSpaces, childSurface,
+            // Пояс пользователя (IANA) для MCP tasks-server (stdio-ветка): срок задачи
+            // считается в этом поясе, модель хода может идти по другому (CCS_CHAT_TZ).
+            timeZone = me?.TimeZone,
         });
     }
 

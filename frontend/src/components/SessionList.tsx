@@ -36,6 +36,7 @@ import { ChatFilterResetActions } from './FilterBar';
 import { ChatListToolbar } from './ChatListToolbar';
 import { ChatSearchResults, type ScopeChoice } from './ChatSearchResults';
 import { useChatSearch } from '../features/chat/useChatSearch';
+import { togglePinned } from '../features/chat/pinToggle';
 import type { SearchScope } from '../features/chat/search';
 import { useListAutoFocus } from '../lib/listAutoFocus';
 import { EmptyState } from './ui';
@@ -1373,6 +1374,9 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
         subjectHint={subjectHint(s, subjects)}
         subjectTitle={subjectOf(s, subjects) ? `Тема: ${subjectOf(s, subjects)!.name}` : 'Выбрать тему'}
         onRename={online ? name => renameSession(s, name) : undefined}
+        // Закрепление (Ф1): личная отметка user-state — работает и для проектных
+        // чатов; single-flight и тост при отказе — внутри togglePinned
+        onTogglePin={online ? () => togglePinned(s).then(u => u && handleSessionUpdated(u)) : undefined}
         onAddToWall={onAddToWall ? () => onAddToWall(s) : undefined}
         onEdited={handleSessionUpdated}
         // Архив и его действия — только онлайн: офлайн-кэш отдал бы «успех» на

@@ -5,7 +5,7 @@ import type { Project } from '../types';
 // отражается в hash-части URL (#/calendar, #/project/{id}/task/{taskId}…) —
 // адрес можно копировать/обновлять, серверного роутинга под пути не нужно.
 export interface NavSnapshot {
-  screen: 'home' | 'projects' | 'project' | 'chats' | 'wall' | 'calendar' | 'notes' | 'personas' | 'specialties' | 'knowledge' | 'notifications' | 'spend' | 'telemetry' | 'module' | 'more';
+  screen: 'home' | 'projects' | 'project' | 'chats' | 'wall' | 'modules' | 'calendar' | 'notes' | 'personas' | 'specialties' | 'knowledge' | 'notifications' | 'spend' | 'telemetry' | 'module' | 'more';
   moduleId?: string;              // когда screen === 'module' (внешний модуль платформы)
   project?: Project;              // когда screen === 'project'
   chatId?: string;                // активный чат: screen === 'chats' — глобальный, screen === 'project' — проектный
@@ -34,6 +34,7 @@ function toHash(s: NavSnapshot): string {
     case 'home': return '#/home';
     case 'chats': return s.chatId ? `#/chats/${encodeURIComponent(s.chatId)}` : '#/chats';
     case 'wall': return '#/wall';
+    case 'modules': return '#/modules';
     case 'calendar': return s.board ? '#/calendar/board' : '#/calendar';
     case 'notes': return s.note ? `#/notes/${encodeURIComponent(s.note)}` : '#/notes';
     case 'personas': {
@@ -71,7 +72,7 @@ function toHash(s: NavSnapshot): string {
 
 // Разбор hash при загрузке страницы (диплинк/обновление)
 export interface HashTarget {
-  screen: 'home' | 'projects' | 'chats' | 'wall' | 'calendar' | 'project' | 'notes' | 'personas' | 'specialties' | 'knowledge' | 'notifications' | 'spend' | 'telemetry' | 'module' | 'more';
+  screen: 'home' | 'projects' | 'chats' | 'wall' | 'modules' | 'calendar' | 'project' | 'notes' | 'personas' | 'specialties' | 'knowledge' | 'notifications' | 'spend' | 'telemetry' | 'module' | 'more';
   projectId?: string;
   moduleId?: string;             // #/module/{id}
   taskId?: string;
@@ -149,6 +150,8 @@ export function parseHash(hash: string = window.location.hash): HashTarget | nul
     case 'notifications': return { screen: 'notifications' };
     // «Стена» — экран без параметров; гейт ширины стоит в самом WallPage
     case 'wall': return { screen: 'wall' };
+    // «Модули» — экран без параметров (вход из «Ещё», группа «Рабочее место»)
+    case 'modules': return { screen: 'modules' };
     case 'spend': return { screen: 'spend' };
     case 'telemetry': {
       const target: HashTarget = { screen: 'telemetry' };
@@ -224,6 +227,7 @@ export function snapshotFromHash(hash: string): NavSnapshot | null {
     case 'home': return { screen: 'home' };
     case 'chats': return { screen: 'chats', chatId: t.chatId };
     case 'wall': return { screen: 'wall' };
+    case 'modules': return { screen: 'modules' };
     case 'calendar': return { screen: 'calendar', board: t.board };
     case 'notes': return { screen: 'notes', note: t.noteId };
     case 'personas': return { screen: 'personas', persona: t.personaId, personaView: t.personaView };

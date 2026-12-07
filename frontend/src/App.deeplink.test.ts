@@ -244,6 +244,7 @@ vi.mock('./pages/ProjectListPage', () => makeStub('ProjectListPage'));
 vi.mock('./pages/ChatsPage', () => makeStub('ChatsPage'));
 vi.mock('./pages/HomePage', () => makeStub('HomePage'));
 vi.mock('./pages/WallPage', () => makeStub('WallPage'));
+vi.mock('./pages/ModulesPage', () => makeStub('ModulesPage'));
 vi.mock('./features/tasks/CalendarPage', () => makeStub('CalendarPage'));
 vi.mock('./features/personas/PersonasPage', () => makeStub('PersonasPage'));
 vi.mock('./features/personas/SpecialtiesPage', () => makeStub('SpecialtiesPage'));

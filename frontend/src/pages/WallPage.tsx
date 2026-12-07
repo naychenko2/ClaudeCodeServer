@@ -75,8 +75,12 @@ export function WallPage({ auth, onLogout, onHubTab }: Props) {
   // колонку — ровно то, ради чего плавающий режим и заводился
   const active = w > MOBILE_MAX;
 
-  // Снимок и SignalR-группы — только когда стена реально работает
-  useEffect(() => { if (active) initWall(auth.id ?? undefined); }, [auth.id, active]);
+  // Снимок и SignalR-группы — при входе на экран НЕЗАВИСИМО от ширины: мобильная
+  // ветка рендера ниже читает loaded/chats, и без initWall стена на телефоне висела
+  // бы на вечном скелете (Х8д, вердикт R-Х8 п.1). Гвард по active убран: initWall
+  // идемпотентен (ensureWired с _wired, повторный refresh безвреден), а повторные
+  // входы на десктопе зовут его же из WallDock/WallWidget
+  useEffect(() => { initWall(auth.id ?? undefined); }, [auth.id]);
 
   // Пока режим открыт — помним его: возврат во вкладку «Проекты» из других разделов
   // приведёт обратно сюда (снимает флаг только явный выход «К проектам»)

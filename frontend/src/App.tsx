@@ -77,6 +77,7 @@ import { SpecialtiesPage } from './features/personas/SpecialtiesPage'
 import { NotificationsPage } from './features/notifications/NotificationsPage'
 import { HomePage } from './pages/HomePage'
 import { WallPage } from './pages/WallPage'
+import { ModulesPage } from './pages/ModulesPage'
 import { TelemetryPage } from './features/telemetry/TelemetryPage'
 import { setPendingIncident, INCIDENT_OPEN_EVENT } from './features/telemetry/incidentLink'
 import { OPEN_SPEND_EVENT } from './lib/spendContract'
@@ -218,6 +219,7 @@ export default function App() {
     if (initialHash?.screen === 'calendar') return 'calendar'
     if (initialHash?.screen === 'chats') return 'chats'
     if (initialHash?.screen === 'wall') return 'wall'
+    if (initialHash?.screen === 'modules') return 'modules'
     if (initialHash?.screen === 'notes') return notesOnInit ? NOTES_TAB : 'chats'
     if (initialHash?.screen === 'personas') return 'personas'
     if (initialHash?.screen === 'specialties') return 'specialties'
@@ -662,7 +664,7 @@ export default function App() {
     // погасил бы uiKitMode, и витрина закрылась бы сразу после открытия.
     if (isDevUiKitHash()) return;
     if (isDevTeamPlanSimHash()) return;
-    const seed: NavSnapshot = { screen: effectiveHubTab === 'home' ? 'home' : effectiveHubTab === 'chats' ? 'chats' : effectiveHubTab === 'wall' ? 'wall' : effectiveHubTab === 'calendar' ? 'calendar' : effectiveHubTab === NOTES_TAB ? 'notes' : effectiveHubTab === SPEND_TAB ? 'spend' : effectiveHubTab === 'personas' ? 'personas' : effectiveHubTab === 'specialties' ? 'specialties' : effectiveHubTab === 'knowledge' ? 'knowledge' : effectiveHubTab === 'telemetry' ? 'telemetry' : effectiveHubTab === 'notifications' ? 'notifications' : effectiveHubTab === 'more' ? 'more' : 'projects' }
+    const seed: NavSnapshot = { screen: effectiveHubTab === 'home' ? 'home' : effectiveHubTab === 'chats' ? 'chats' : effectiveHubTab === 'wall' ? 'wall' : effectiveHubTab === 'modules' ? 'modules' : effectiveHubTab === 'calendar' ? 'calendar' : effectiveHubTab === NOTES_TAB ? 'notes' : effectiveHubTab === SPEND_TAB ? 'spend' : effectiveHubTab === 'personas' ? 'personas' : effectiveHubTab === 'specialties' ? 'specialties' : effectiveHubTab === 'knowledge' ? 'knowledge' : effectiveHubTab === 'telemetry' ? 'telemetry' : effectiveHubTab === 'notifications' ? 'notifications' : effectiveHubTab === 'more' ? 'more' : 'projects' }
     // Диплинк #/notes/{id}: сохраняем заметку в снимок, иначе сид затрёт id в URL
     if (seed.screen === 'notes' && initialHash?.screen === 'notes') seed.note = initialHash.noteId ?? null
     // Диплинк #/personas/{id}: сохраняем персону в снимок, иначе сид затрёт id в URL
@@ -746,6 +748,9 @@ export default function App() {
       } else if (s?.screen === 'wall') {
         // «Стена» — проект «спит», как в остальных разделах хаба
         if (hubTab !== 'wall') { localStorage.setItem(HUB_TAB_KEY, 'wall'); setHubTab('wall') }
+      } else if (s?.screen === 'modules') {
+        // Раздел «Модули» — проект «спит», как в остальных разделах хаба
+        if (hubTab !== 'modules') { localStorage.setItem(HUB_TAB_KEY, 'modules'); setHubTab('modules') }
       } else if (s?.screen === 'calendar') {
         // Раздел «Календарь» — проект тоже «спит»
         if (hubTab !== 'calendar') { localStorage.setItem(HUB_TAB_KEY, 'calendar'); setHubTab('calendar') }
@@ -998,6 +1003,7 @@ export default function App() {
         case 'home': next = 'home'; break
         case 'chats': next = 'chats'; break
         case 'wall': next = 'wall'; break
+        case 'modules': next = 'modules'; break
         case 'calendar': next = 'calendar'; break
         case 'notes': next = notesOn ? NOTES_TAB : 'chats'; break
         case 'personas': next = 'personas'; break
@@ -1190,7 +1196,7 @@ export default function App() {
     const moduleId = moduleIdOf(t)
     let dest: NavSnapshot = moduleId
       ? { screen: 'module', moduleId }
-      : ({ screen: t === 'home' ? 'home' : t === 'chats' ? 'chats' : t === 'wall' ? 'wall' : t === 'calendar' ? 'calendar' : t === NOTES_TAB ? 'notes' : t === SPEND_TAB ? 'spend' : t === 'personas' ? 'personas' : t === 'specialties' ? 'specialties' : t === 'knowledge' ? 'knowledge' : t === 'telemetry' ? 'telemetry' : t === 'notifications' ? 'notifications' : t === 'more' ? 'more' : 'projects' } as NavSnapshot)
+      : ({ screen: t === 'home' ? 'home' : t === 'chats' ? 'chats' : t === 'wall' ? 'wall' : t === 'modules' ? 'modules' : t === 'calendar' ? 'calendar' : t === NOTES_TAB ? 'notes' : t === SPEND_TAB ? 'spend' : t === 'personas' ? 'personas' : t === 'specialties' ? 'specialties' : t === 'knowledge' ? 'knowledge' : t === 'telemetry' ? 'telemetry' : t === 'notifications' ? 'notifications' : t === 'more' ? 'more' : 'projects' } as NavSnapshot)
     // Если на текущем табе открыто «глубокое» состояние (заметка/файл/задача/персона/база/чат) — уходя,
     // сохраняем его в истории (navPush), чтобы Back вернул именно к нему. Уход С дашборда
     // «Домой» — тоже push: дашборд — хаб-центр, Back с любого раздела возвращает на него.
@@ -1636,6 +1642,8 @@ export default function App() {
             ? <ChatsPage auth={auth} onLogout={logout} onHubTab={switchHubTab} />
           : effectiveHubTab === 'wall'
             ? <WallPage auth={auth} onLogout={logout} onHubTab={switchHubTab} />
+          : effectiveHubTab === 'modules'
+            ? <ModulesPage auth={auth} onLogout={logout} onHubTab={switchHubTab} />
             : effectiveHubTab === 'calendar'
               ? <CalendarPage auth={auth} onLogout={logout} onHubTab={switchHubTab} onOpenTask={openTaskInProject} />
             : activeSubsystemKey

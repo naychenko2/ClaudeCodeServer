@@ -11,7 +11,7 @@ import type { TabKey } from '../lib/tabStack';
 // Фиксированные (ядровые) разделы хаба. Подсистемные вкладки (например, «Заметки»)
 // в этот union НЕ входят — они приходят из реестра как динамические значения
 // `subsystem:{key}` (см. SubsystemTab) и вставляются по manifest.order.
-export type HubTab = 'home' | 'chats' | 'wall' | 'projects' | 'calendar' | 'personas' | 'specialties' | 'knowledge' | 'notifications' | 'telemetry' | 'more';
+export type HubTab = 'home' | 'chats' | 'wall' | 'modules' | 'projects' | 'calendar' | 'personas' | 'specialties' | 'knowledge' | 'notifications' | 'telemetry' | 'more';
 
 // Значение таба хаба: фиксированный раздел ЛИБО внешний модуль (`module:{id}`, ТЗ R6)
 // ЛИБО раздел подсистемы (`subsystem:{key}`).
@@ -38,13 +38,14 @@ export function subsystemTabValue(key: string): SubsystemTab {
 // (у подсистемы — её manifest.order). Задаёт ПОЗИЦИЮ: «Заметки» (order 35) встают
 // между «Календарём» (30) и «Персонами» (50).
 const FIXED_TABBAR_ORDER: Record<HubTab, number> = {
-  home: 0, chats: 10, projects: 20, wall: 25, calendar: 30,
+  home: 0, chats: 10, projects: 20, wall: 25, modules: 26, calendar: 30,
   personas: 50, specialties: 60, knowledge: 70, notifications: 80, telemetry: 100, more: 105,
 };
 // Фиксированные разделы, получающие вкладку в таббаре. «Домой», «Знания»,
 // «Уведомления», «Специальности», «Аналитика» и «Телеметрия» вкладок не имеют —
 // вход к ним живёт в шапке (логотип, колокольчик, меню аватара). «Стена» — рабочий
-// режим раздела проектов (подсвечивает пилюлю «Проекты»), своей вкладки тоже нет.
+// режим раздела проектов (подсвечивает пилюлю «Проекты»), «Модули» — раздел из
+// группы «Рабочее место» экрана «Ещё»: своей вкладки таббара тоже нет.
 const FIXED_TABBAR: HubTab[] = ['chats', 'projects', 'calendar', 'personas'];
 
 // Полный набор вкладок таббара: фиксированные разделы + вкладки подсистем,
@@ -95,6 +96,10 @@ export const GROUPS: MoreGroup[] = [
     title: 'Рабочее место',
     rows: [
       { key: 'wall', label: 'Стена', tab: 'wall' },
+      // Экран «Модули» (список модулей + per-user тумблеры видимости): вход из
+      // «Ещё» и диплинк #/modules (Х8д, вердикт R-Х8 п.2 — без строки ModulesList
+      // оставался мёртвым кодом)
+      { key: 'modules', label: 'Модули', tab: 'modules' },
     ],
   },
 ];

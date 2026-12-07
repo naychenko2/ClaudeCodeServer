@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { defaultHubTabs, subsystemTabValue, activeTabFor } from '../../components/hubTabsModel';
+import { defaultHubTabs, subsystemTabValue, activeTabFor, GROUPS } from '../../components/hubTabsModel';
 import type { SubsystemManifest } from '../subsystems/registryCore';
 import { isSubsystemEnabled, setAllSubsystems, __resetSubsystems } from '../subsystems';
 
@@ -84,5 +84,16 @@ describe('activeTabFor — подсветка таба из списка «Ещ�
   it('раздел вне «Ещё» (specialties, notifications) — активного таба нет', () => {
     expect(activeTabFor('specialties')).toBeNull();
     expect(activeTabFor('notifications')).toBeNull();
+  });
+});
+
+// Х8д (вердикт R-Х8 п.2): строка «Модули» в группе «Рабочее место» — вход на экран
+// #/modules из «Ещё». Без неё ModulesList (тумблеры per-user) недостижим.
+describe('GROUPS: «Рабочее место» содержит «Модули»', () => {
+  it('строка есть, таб «Ещё» подсвечивается', () => {
+    const g = GROUPS.find(x => x.title === 'Рабочее место');
+    expect(g?.rows.map(r => r.key)).toEqual(['wall', 'modules']);
+    expect(g?.rows.find(r => r.key === 'modules')?.label).toBe('Модули');
+    expect(activeTabFor('modules')).toBe('more');
   });
 });

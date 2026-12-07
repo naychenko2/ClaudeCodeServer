@@ -125,6 +125,10 @@ public sealed class HygieneInventory(
     internal Func<IDockerMountProbe>? DockerProbeFactory { get; set; }
     internal Func<Project, GitWorktreeInfo, string?, HygieneFacts, CancellationToken, Task<HygieneFacts>>? ExpandFactsAsync { get; set; }
     internal Func<string>? TmpDirProvider { get; set; }
+    // Шов тестов категории 5: перечисление записей /tmp. По умолчанию — TmpDirCleaner.MatchesIn;
+    // тесты подсовывают устаревшие записи (файл удалён после перечисления) для проверки
+    // «исчезнувший элемент пропускается, скан не роняет» (дефект 3f488c8e).
+    internal Func<string, IReadOnlyList<FileSystemInfo>>? TmpEntriesProvider { get; set; }
     internal Func<string?>? MutationRootProvider { get; set; }
     internal Func<Project, string?>? WorktreesBaseProvider { get; set; }
     internal Func<string>? DataDirProvider { get; set; }
@@ -325,17 +329,28 @@ public sealed class HygieneInventory(
         HygieneOptions options, DateTime nowUtc,
         Dictionary<HygieneCategory, (int Count, long Bytes, bool Exact)> acc)
     {
-        // Категория 5: /tmp по префиксам (источник — TmpDirCleaner.MatchesIn)
+        // Категория 5: /tmp по префиксам (источник — TmpDirCleaner.MatchesIn). /tmp изменчив:
+        // запись может исчезнуть между перечислением и чтением — f.Length бросает
+        // FileNotFoundException, а SizeOf исчезнувшего каталога вернул бы (0, true) и завысил
+        // число. Исчезнувший элемент пропускаем, весь скан не роняем (дефект 3f488c8e:
+        // исключение → RunInventorySafeAsync → null → scan_failed → 503).
         var tmpDir = (TmpDirProvider ?? (() => Path.GetTempPath()))();
-        foreach (var entry in TmpDirCleaner.MatchesIn(tmpDir))
+        foreach (var entry in (TmpEntriesProvider ?? TmpDirCleaner.MatchesIn)(tmpDir))
         {
-            if (entry is DirectoryInfo dir && dir.LinkTarget is null)
+            try
             {
-                var (b, e) = sizes.SizeOf(dir.FullName);
-                AddAcc(acc, HygieneCategory.TmpDirs, b, e);
+                if (entry is DirectoryInfo dir && dir.LinkTarget is null)
+                {
+                    // Исчезнувший каталог пропускаем: SizeOf вернул бы (0, true) и завысил число
+                    if (!Directory.Exists(dir.FullName)) continue;
+                    var (b, e) = sizes.SizeOf(dir.FullName);
+                    AddAcc(acc, HygieneCategory.TmpDirs, b, e);
+                }
+                else if (entry is FileInfo f && f.LinkTarget is null) AddAcc(acc, HygieneCategory.TmpDirs, f.Length, true);
+                else AddAcc(acc, HygieneCategory.TmpDirs, 0, true);
             }
-            else if (entry is FileInfo f && f.LinkTarget is null) AddAcc(acc, HygieneCategory.TmpDirs, f.Length, true);
-            else AddAcc(acc, HygieneCategory.TmpDirs, 0, true);
+            catch (IOException) { /* исчез во время скана — пропуск */ }
+            catch (UnauthorizedAccessException) { /* недоступен — пропуск */ }
         }
 
         // Категория 8: копии мутаций старше 24 ч (~/.cache/ccs-mutation)

@@ -323,6 +323,41 @@ public class HygieneInventoryTests : IAsyncLifetime
         snapshot.Categories.Should().HaveCount(14);
     }
 
+    // Дефект 3f488c8e: файл в /tmp исчез между перечислением и чтением — скан обязан
+    // пропустить исчезнувший элемент и не упасть (иначе: FileNotFoundException из
+    // f.Length → RunInventorySafeAsync → null → scan_failed → POST /scan 503).
+    // Гонка воспроизводится детерминированно: шов перечисления (TmpEntriesProvider)
+    // возвращает FileInfo/DirectoryInfo на файл и каталог, удалённые после создания —
+    // ровно то состояние, в котором список MatchesIn держит устаревшую запись.
+    // Файл: f.Length бросает FileNotFoundException → поэлементный catch пропускает.
+    // Каталог: SizeOf на исчезнувший вернул бы (0, true) и завысил число → пропуск по
+    // Directory.Exists. Мутация «убрать catch» или «убрать проверку Exists» → красен.
+    [Fact]
+    public async Task ИсчезнувшийФайлВTmpПропускаетсяСканНеРоняет()
+    {
+        var proj = Path.Combine(_root, "proj-vanish");
+        Directory.CreateDirectory(proj);
+
+        var vanish = Path.Combine(_tmpDir, "smgr_vanish.txt");
+        File.WriteAllText(vanish, "x");
+        var staleFile = new FileInfo(vanish);
+        File.Delete(vanish);
+
+        var vanishDir = Path.Combine(_tmpDir, "smgr_vanish_dir");
+        Directory.CreateDirectory(vanishDir);
+        var staleDir = new DirectoryInfo(vanishDir);
+        Directory.Delete(vanishDir);
+
+        var project = new Project { Id = "p1", Name = "Тест", RootPath = proj };
+        var inv = MakeInventory(project, [new GitWorktreeInfo(proj, "head1", "main", false, false)]);
+        inv.TmpEntriesProvider = _ => [staleFile, staleDir];
+
+        var snapshot = await inv.ScanAsync(Options(), "test", CancellationToken.None);
+
+        snapshot.ScanState.Should().Be(InventorySnapshot.StateDone, "скан не упал");
+        Cat(snapshot, HygieneCategory.TmpDirs).Count.Should().Be(0, "исчезнувшие элементы пропущены и не посчитаны");
+    }
+
     // c5 (гонка): параллельные сканы не портят inventory.json — читатель во время записей
     // ВСЕГДА видит целый JSON. Мутация «писать напрямую в inventory.json без temp+rename»
     // краснит: параллельная запись напрямую рвёт файл на части, читатель ловит JsonException.

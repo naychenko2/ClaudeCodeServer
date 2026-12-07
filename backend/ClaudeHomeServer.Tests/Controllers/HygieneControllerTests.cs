@@ -22,7 +22,15 @@ public class HygieneControllerAccessTests : IClassFixture<TestWebApplicationFact
 {
     private readonly TestWebApplicationFactory _factory;
 
-    public HygieneControllerAccessTests(TestWebApplicationFactory factory) => _factory = factory;
+    public HygieneControllerAccessTests(TestWebApplicationFactory factory)
+    {
+        _factory = factory;
+        // POST /scan админа гоняет настоящий скан хоста — он не должен трогать реальный
+        // /tmp: шов направляет категорию 5 инвентаря в тестовый каталог (дефект 3f488c8e)
+        var tmp = Path.Combine(Path.GetTempPath(), "hygiene_access_tmp_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmp);
+        factory.Services.GetRequiredService<HygieneInventory>().TmpDirProvider = () => tmp;
+    }
 
     [Fact]
     public async Task Ручки_обычный_пользователь_403_админ_200()
@@ -74,6 +82,8 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
     public sealed class HygieneApiFactory : TestWebApplicationFactory
     {
         public string RepoRoot { get; } = Path.Combine(Path.GetTempPath(), "hygiene_api_" + Guid.NewGuid().ToString("N"));
+        // Изолированный /tmp для инвентаря: скан хоста не должен трогать настоящий /tmp
+        public string TmpRoot { get; } = Path.Combine(Path.GetTempPath(), "hygiene_api_tmp_" + Guid.NewGuid().ToString("N"));
 
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
@@ -93,6 +103,10 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
     {
         _factory = factory;
         Directory.CreateDirectory(factory.RepoRoot);
+        // Скан инвентаря хоста не должен трогать настоящий /tmp: шов направляет
+        // категорию 5 в тестовый каталог (дефект 3f488c8e — /tmp в бою изменчив)
+        Directory.CreateDirectory(factory.TmpRoot);
+        factory.Services.GetRequiredService<HygieneInventory>().TmpDirProvider = () => factory.TmpRoot;
         _git.InitAsync(null, factory.RepoRoot, default).GetAwaiter().GetResult();
         File.WriteAllText(Path.Combine(factory.RepoRoot, "base.txt"), "a");
         _git.StageAllAsync(null, factory.RepoRoot, default).GetAwaiter().GetResult();

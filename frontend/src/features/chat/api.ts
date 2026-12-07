@@ -119,6 +119,14 @@ export const chatsApi = {
         method: 'PUT',
         body: JSON.stringify(data),
       }),
+    // Личная отметка чата (Ф1): закрепление — свойство пользователя, а не чата.
+    // Общий PUT /chats/{id} доступен только автору (читателю 404), поэтому pin
+    // ходит сюда: PUT /chats/{id}/user-state, ответ — Session с отметками вызывающего.
+    setUserState: (id: string, data: { pinned?: boolean }) =>
+      request<Session>(`/chats/${encodeURIComponent(id)}/user-state`, {
+        method: 'PUT',
+        body: JSON.stringify(data),
+      }),
     // Ручная группировка чатов (drag-and-drop в списке): вложить в родительский чат
     // либо вынести в корень (parentId: null). Один эндпоинт на оба списка —
     // работает и для проектных сессий, и для чатов вне проектов

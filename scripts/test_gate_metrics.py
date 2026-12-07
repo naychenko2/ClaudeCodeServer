@@ -41,7 +41,7 @@ def trx(*artifacts):
 
 
 def miss(trx_files, affected_file):
-    real, _ = gm.classify_failures(trx_files, conclusions(), matrix())
+    real, _, _ = gm.classify_failures(trx_files, conclusions(), matrix())
     return gm.affected_miss(real, lines(affected_file))
 
 
@@ -71,11 +71,11 @@ class GateMetricsTests(unittest.TestCase):
         out = miss(trx("test-hang-artifacts-m5"), "affected-in.txt")
         self.assertEqual(0, out["affected_miss"])
         self.assertEqual([], out["failed_projects"])
-        _, flaky = gm.classify_failures(trx("test-hang-artifacts-m5"), conclusions(), matrix())
+        _, flaky, _ = gm.classify_failures(trx("test-hang-artifacts-m5"), conclusions(), matrix())
         self.assertEqual([("Mono.GammaTests.Flaky", "job-green-after-rerun")], [(f["test"], f["reason"]) for f in flaky])
 
     def test_флак_прошедший_в_другом_trx_не_промах(self):
-        real, flaky = gm.classify_failures(trx("trx-r2"), conclusions(), matrix())
+        real, flaky, _ = gm.classify_failures(trx("trx-r2"), conclusions(), matrix())
         self.assertEqual([], real)
         self.assertEqual([("Personas.DeltaTests.Once", "passed-elsewhere")], [(f["test"], f["reason"]) for f in flaky])
 
@@ -86,7 +86,7 @@ class GateMetricsTests(unittest.TestCase):
 
     def test_шард_без_матрицы_падение_считается(self):
         # key не найден в матрице — job неизвестна: падение настоящее (консервативно)
-        real, flaky = gm.classify_failures(trx("test-hang-artifacts-m5"), conclusions(), {})
+        real, flaky, _ = gm.classify_failures(trx("test-hang-artifacts-m5"), conclusions(), {})
         self.assertEqual(["Mono.GammaTests.Flaky"], [f["test"] for f in real])
         self.assertEqual([], flaky)
 
@@ -144,6 +144,24 @@ class GateMetricsTests(unittest.TestCase):
             report = json.loads(buf.getvalue())
         self.assertIsNone(report["affected"])
         self.assertIsNone(report["full_runs"]["count"])
+        self.assertIn("affected-miss н/д", gm.summary_line(report))
+
+    def test_шарды_падали_а_все_trx_битые_промах_неизвестен(self):
+        # Hang-таймаут оборвал TRX посреди XML, артефакт всё равно загружен: файл есть, разобрать нельзя
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "trx-m1"))
+            with open(fix("trx", "trx-m1", "fast.trx"), "rb") as src:
+                data = src.read()
+            with open(os.path.join(tmp, "trx-m1", "fast.trx"), "wb") as f:
+                f.write(data[:len(data) // 2])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                gm.main(["--branch", "feat/x", "--head-sha", HEAD, "--run-json", fix("run.json"),
+                         "--trx-dir", tmp, "--affected-file", fix("affected-in.txt"),
+                         "--ci-yml", fix("ci-matrix.yml"), "--full-runs", os.path.join(tmp, "нет.jsonl"), "--json-only"])
+            report = json.loads(buf.getvalue())
+        self.assertIsNone(report["affected"])
+        self.assertTrue(any("ни один не разобран" in n for n in report["notes"]))
         self.assertIn("affected-miss н/д", gm.summary_line(report))
 
     def test_без_прогона_ci(self):

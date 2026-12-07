@@ -124,14 +124,16 @@ def find_trx(root):
 # ---------- (а) affected-miss ----------
 
 def classify_failures(trx_files, job_conclusions, matrix):
-    """Упавшие тесты → (настоящие, флаки). trx_files — [(артефакт, путь)];
-    job_conclusions — {имя job: conclusion} ПОСЛЕДНЕЙ попытки; matrix — {key: name}."""
-    rows = []
+    """Упавшие тесты → (настоящие, флаки, разобрано TRX). trx_files — [(артефакт, путь)];
+    job_conclusions — {имя job: conclusion} ПОСЛЕДНЕЙ попытки; matrix — {key: name}.
+    Счётчик разобранных нужен отчёту: «TRX есть, ни один не разобран» — это не ноль падений."""
+    rows, parsed = [], 0
     for artifact, path in trx_files:
         try:
             results = read_trx(path)
         except (ET.ParseError, OSError):
             continue  # битый TRX (обрыв testhost) — падения из него не видны, шард виден по job
+        parsed += 1
         rows += [(artifact, name, project, outcome) for name, project, outcome in results]
     passed = {name for _, name, _, outcome in rows if outcome == "Passed"}
     real, flaky = {}, {}
@@ -150,7 +152,8 @@ def classify_failures(trx_files, job_conclusions, matrix):
             real.setdefault(name, item)
     # Тест, упавший в одном TRX и записанный в настоящие раньше, чем нашёлся его зелёный двойник,
     # уже отсеян множеством passed выше: решение по тесту принимается по всему набору сразу
-    return sorted(real.values(), key=lambda x: x["test"]), sorted(flaky.values(), key=lambda x: x["test"])
+    return (sorted(real.values(), key=lambda x: x["test"]), sorted(flaky.values(), key=lambda x: x["test"]),
+            parsed)
 
 
 def affected_miss(real_failures, affected_paths):
@@ -237,7 +240,7 @@ def build_report(branch, head, base, run_summary, trx_files, matrix, affected_pa
         report["affected"] = None
         report["notes"].append("нет завершённого CI-прогона на head ветки — affected-miss не считается")
     else:
-        real, flaky = classify_failures(trx_files, conclusions, matrix)
+        real, flaky, parsed = classify_failures(trx_files, conclusions, matrix)
         any_red = any(j.get("conclusion") == "failure" for j in test_jobs) or bool(run_summary.get("rerun"))
         block = affected_miss(real, affected_paths) if affected_paths is not None else None
         if affected_paths is None:
@@ -246,6 +249,12 @@ def build_report(branch, head, base, run_summary, trx_files, matrix, affected_pa
             # Шарды падали, а TRX нет (истёк срок артефактов, 7 дней): промах не виден — не ноль
             block = None
             report["notes"].append("шарды падали, а TRX прогона нет (истёк срок?) — affected-miss неизвестен")
+        elif not parsed and any_red:
+            # TRX скачаны, но все битые (hang-таймаут оборвал XML, артефакт грузится if: always) —
+            # падений не видно, и ноль был бы фиктивным
+            block = None
+            report["notes"].append("шарды падали, TRX есть (%d), ни один не разобран (обрыв testhost?) — "
+                                   "affected-miss неизвестен" % len(trx_files))
         if block is not None:
             block["failed_tests"] = real
             block["flaky_tests"] = flaky

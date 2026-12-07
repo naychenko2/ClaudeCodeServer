@@ -182,8 +182,17 @@ describe('AddProjectMobile', () => {
   // c3 (замена живого ui_probe — его инструмент в тулсете исполнителя нет, как в В1):
   // на 360 и 390 все интерактивные цели экрана и шторки ≥ 40 по inline-стилю
   // (приём PanelRail.touchSize.test.tsx; linkedom без раскладки, scrollWidth не мерить).
-  // Мутация «строка папки 32»: minHeight 56 → 32 в копии → этот тест краснеет.
+  // Правило (R-В3): цель в шторке меряется на ЖИВОМ дереве — при пустом списке
+  // шторка рендерит EmptyState, строк в DOM нет, и страж «цель ≥ 40» молча пустеет.
+  // Мутация «строка дерева 32»: minHeight 48 → 32 в FolderPickSheet.tsx (ROW_STYLE)
+  // → этот тест краснеет.
   it('ширина 360/390: все цели ≥ 40, поле названия 44, «Создать» 48', async () => {
+    // Непустой список папок: строки дерева шторки попадают в DOM и в замеры
+    h.projectsList = [{ rootPath: '/srv/ai-home', name: 'AI Home' }];
+    h.folders = [
+      { name: 'AI Home', path: '/srv/ai-home' },
+      { name: 'docs', path: '/srv/docs' },
+    ];
     const num = (style: string, prop: string): number => {
       const m = new RegExp(`(?:^|;)\\s*${prop}:\\s*([\\d.]+)px`).exec(style);
       return m ? Number.parseFloat(m[1]) : 0;
@@ -193,6 +202,8 @@ describe('AddProjectMobile', () => {
       await renderScreen();
       // Шторку открываем: её строки и кнопки меряются вместе с экраном
       await clickSettle(folderRow()!);
+      // Строка дерева присутствует — замер не остаётся пустым на EmptyState
+      expect(rowByLabel('docs'), `строка дерева «docs» в шторке на ширине ${width}`).toBeTruthy();
       const targets = Array.from(doc.querySelectorAll('button, input')) as HTMLElement[];
       expect(targets.length, `цели найдены на ширине ${width}`).toBeGreaterThan(5);
       for (const el of targets) {

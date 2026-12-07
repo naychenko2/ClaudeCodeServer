@@ -487,13 +487,13 @@ test('UI: чистка через кнопку — подтверждение и
 // WorktreeListAsync превращается в пустой список (не в исключение), а метка Error
 // в снимке ставится только при исключении. Проверяем ветку подложенным снимком:
 // data/hygiene/inventory.json — публичный контракт панели, её читает GetStatus.
-test('устойчивость: проект с ошибкой в снимке — плашка есть, панель не падает', async ({ page }) => {
+test('устойчивость: проект с ошибкой в снимке — плашка есть, панель не падает', async () => {
   // Снимок инвентаря лежит в каталоге данных стенда (не в каталоге фикстуры)
   const invPath = '/tmp/ccs-hygiene-qa-data/data/hygiene/inventory.json';
   const original = fs.readFileSync(invPath, 'utf8');
   try {
     const snap = JSON.parse(original);
-    snap.Projects = (snap.Projects ?? []).map(p => (
+    snap.Projects = (snap.Projects ?? []).map((p: { ProjectName: string }) => (
       p.ProjectName === 'qa-hygiene-demo'
         ? { ...p, Error: 'git worktree list: сбой чтения', Trees: [] }
         : p

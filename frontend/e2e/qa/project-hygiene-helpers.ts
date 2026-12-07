@@ -3,8 +3,6 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { expect, type APIRequestContext, type Page } from '@playwright/test';
-import { api, login, type Api } from './helpers';
 
 export const D = '/tmp/ccs-hygiene-qa-fixture';
 export const SHOTS = '/home/an/Sources/ClaudeCodeServer-project-hygiene/.cc-attachments/qa-hygiene';

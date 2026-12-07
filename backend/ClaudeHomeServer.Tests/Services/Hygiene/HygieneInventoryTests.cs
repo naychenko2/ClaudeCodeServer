@@ -178,7 +178,10 @@ public class HygieneInventoryTests : IAsyncLifetime
         };
         var inv = MakeInventory(project, trees, facts => facts.Path switch
         {
-            var p when p.EndsWith("wt-merged", StringComparison.Ordinal) => facts with { IsMerged = true, IsClean = true },
+            // Шов заменяет git-этап: как и продовый DefaultExpandAsync, обязан нести
+            // результат проверки ignored — null («не проверены») снос запрещает (fail-closed)
+            var p when p.EndsWith("wt-merged", StringComparison.Ordinal) =>
+                facts with { IsMerged = true, IsClean = true, IgnoredFiles = [] },
             var p when p.EndsWith("wt-abandon", StringComparison.Ordinal) => facts with { IsMerged = false, IsClean = true },
             var p when p.EndsWith("wt-art", StringComparison.Ordinal) => facts with { IsMerged = false, IsClean = true },
             _ => facts,

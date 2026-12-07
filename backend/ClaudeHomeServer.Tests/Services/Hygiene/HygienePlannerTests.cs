@@ -65,8 +65,9 @@ public class HygienePlannerTests
     [Fact]
     public void ВлитоеЧистоеПростаивающее_Снимается()
     {
+        // IgnoredFiles = [] — проверено, игнорируемых нет; null («не проверены») снос запрещает
         var d = HygienePlanner.Decide(
-            Idle25h(f => f with { IsMerged = true, IsClean = true }), Now, Idle, true);
+            Idle25h(f => f with { IsMerged = true, IsClean = true, IgnoredFiles = [] }), Now, Idle, true);
         d.Action.Should().Be(HygieneAction.RemoveWorktree);
     }
 
@@ -128,13 +129,42 @@ public class HygienePlannerTests
     // === Игнорируемый гейт (c3-а): git status ignored не видит, а снос уносит их молча ===
 
     [Fact]
-    public void ДереСIgnoredВнеБелогоСписка_НеКандидат()
+    public void IgnoredВнеБелогоСписка_БлокируетСносНоНеОчистку()
     {
+        // m1: гейт блокирует ТОЛЬКО снос — очистка артефактов ignored-файлов не касается,
+        // и дерево с appsettings.Local.json должно чиститься ночью (иначе цель фичи не достигается)
         var d = HygienePlanner.Decide(
             Idle25h(f => f with { IsMerged = true, IsClean = true, IgnoredFiles = ["appsettings.Local.json"] }),
             Now, Idle, true);
-        d.Action.Should().Be(HygieneAction.Skip);
+        d.Action.Should().Be(HygieneAction.CleanArtifacts);
         d.Reason.Should().Be("есть ignored: appsettings.Local.json");
+
+        // Артефактов нет — чистить нечего, остаётся Skip с той же причиной
+        var noArtifacts = HygienePlanner.Decide(
+            Idle25h(f => f with
+            {
+                IsMerged = true, IsClean = true, HasArtifacts = false,
+                IgnoredFiles = ["appsettings.Local.json"],
+            }),
+            Now, Idle, true);
+        noArtifacts.Action.Should().Be(HygieneAction.Skip);
+        noArtifacts.Reason.Should().Be("есть ignored: appsettings.Local.json");
+    }
+
+    [Fact]
+    public void ИгнорированныеНеПроверены_СносЗапрещён()
+    {
+        // M1: null — сбой git или ещё не считались. «Нет ignored-файлов» и «проверить не
+        // смогли» — разные утверждения: снос запрещён (fail-closed), очистка артефактов — нет
+        var d = HygienePlanner.Decide(
+            Idle25h(f => f with { IsMerged = true, IsClean = true }), Now, Idle, true);
+        d.Action.Should().Be(HygieneAction.CleanArtifacts);
+        d.Reason.Should().Be("ignored не проверены");
+
+        var noArtifacts = HygienePlanner.Decide(
+            Idle25h(f => f with { IsMerged = true, IsClean = true, HasArtifacts = false }), Now, Idle, true);
+        noArtifacts.Action.Should().Be(HygieneAction.Skip);
+        noArtifacts.Reason.Should().Be("ignored не проверены");
     }
 
     [Fact]
@@ -217,9 +247,23 @@ public class HygienePlannerTests
         }
     }
 
-    private static HygieneService MakeService(GitService git) =>
-        new(new ConfigurationBuilder().Build(), null!, git, null, null!, null!, null!, null!, null!, null!, null!,
+    private static HygieneService MakeService(GitService git, ProjectManager? projects = null) =>
+        new(new ConfigurationBuilder().Build(), projects!, git, null, null!, null!, null!, null!, null!, null!, null!,
             null!, null!, new HygieneRuntimeSettings(), new HygieneQueue(), NullLogger<HygieneService>.Instance);
+
+    // Пробы для тестов recheck: процессом дерево не занято, docker-монтирований нет
+    private sealed class FakeProc : IWorktreeProcessProbe
+    {
+        public bool Available => true;
+        public bool IsBusy(string worktreePath) => false;
+    }
+
+    private sealed class FakeDocker : IDockerMountProbe
+    {
+        public bool Available => true;
+        public bool Complete => true;
+        public bool IsBusy(string worktreePath) => false;
+    }
 
     [Fact]
     public async Task ВлитаВMain_НоHEADОсновногоДереваДругой_КандидатНаСнос()
@@ -312,6 +356,48 @@ public class HygienePlannerTests
         var when = await git.LastCommitTimeAsync(null, repo.Path, CancellationToken.None);
         when.Should().NotBeNull();
         (when!.Value - old.ToUniversalTime()).Duration().Should().BeLessThan(TimeSpan.FromMinutes(2));
+    }
+
+    // M1: перепроверка перед сносом заново смотрит ignored-файлы — git status их не видит,
+    // а worktree remove уносит молча. Между планом и чисткой в дерево мог приехать
+    // локальный конфиг: снос отменяется, дерево остаётся.
+    [Fact]
+    public async Task ПерепроверкаПередСносом_ЛовитIgnoredПоявившийсяПослеПланирования()
+    {
+        using var repo = new TempRepo();
+        var git = new GitService(new LocalOnlyFactory());
+        await git.InitAsync(null, repo.Path);
+        // .gitignore закоммичен в main: *.local.json игнорируется и вне белого списка
+        Commit(repo.Path, ".gitignore", "*.local.json\n");
+        Commit(repo.Path, "base.txt", "a");
+        var wt = Path.Combine(repo.Root, "wt-recheck");
+        await git.WorktreeAddAsync(null, repo.Path, wt, "feat/recheck");
+        Commit(wt, "feature.txt", "b");
+        // Fast-forward: кончик main == HEAD дерева, ветка влита
+        Git(repo.Path, "merge", "feat/recheck");
+
+        // Настоящий ProjectManager: recheck лениво разрешает кончик ветки по id проекта
+        var config = new ConfigurationBuilder().AddInMemoryCollection([
+            new KeyValuePair<string, string?>("DataPath", Path.Combine(repo.Root, "data", "projects.json"))]).Build();
+        var users = new UserStore(config, new Helpers.FakeHostEnvironment(), NullLogger<UserStore>.Instance);
+        var owner = users.Add("hyg-recheck", "pw-123456", "admin");
+        var projects = new ProjectManager(config, users, new AppSettingsService(config));
+        var project = projects.Create("Гигиена", repo.Path, owner.Id, owner.Username);
+        var svc = MakeService(git, projects);
+        svc.ProcessProbeFactory = () => new FakeProc();
+        svc.DockerProbeFactory = () => new FakeDocker();
+
+        var head = await git.LocalTipAsync(null, wt, "HEAD");
+        var cand = new HygieneCandidate(project.Id, null, repo.Path, wt, head,
+            HygieneAction.RemoveWorktree, "тест перепроверки");
+
+        // Все гейты пройдены: влита, чисто, ignored нет — снос разрешён
+        (await svc.RecheckCandidateAsync(cand, CancellationToken.None)).Should().BeNull();
+
+        // Игнорируемый файл вне белого списка появился в дереве после планирования
+        File.WriteAllText(Path.Combine(wt, "secret.local.json"), "{}");
+        var reason = await svc.RecheckCandidateAsync(cand, CancellationToken.None);
+        reason.Should().Be("есть ignored: secret.local.json");
     }
 
     // Временный репозиторий с удалением

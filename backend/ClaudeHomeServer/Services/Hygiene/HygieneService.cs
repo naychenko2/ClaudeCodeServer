@@ -518,7 +518,9 @@ public class HygieneService(
                     var merged = await IsMergedAsync(project, tree, branchTip, ct);
                     var clean = merged == true ? await IsCleanAsync(project, tree, ct) : null;
                     var ignored = await git.IgnoredFilePathsAsync(project.OwnerId, tree.Path, ct);
-                    facts = facts with { IsMerged = merged, IsClean = clean, IgnoredFiles = ignored ?? [] };
+                    // null (сбой git) НЕ подменяем []: «ignored-файлов нет» и «проверить не
+                    // смогли» — разные утверждения; Decide на null снос запрещает (fail-closed)
+                    facts = facts with { IsMerged = merged, IsClean = clean, IgnoredFiles = ignored };
                 }
 
                 var decision = HygienePlanner.Decide(facts, nowUtc, idle, options.RemoveMergedWorktrees);
@@ -588,7 +590,8 @@ public class HygieneService(
     }
 
     // Перепроверка гейтов перед удалением: с момента планирования дерево могло занять,
-    // привязать чат/задачу, погрязнуть или перестать быть влитым. Кончик ветки берётся
+    // привязать чат/задачу, погрязнуть, перестать быть влитым или обрасти ignored-файлами.
+    // Кончик ветки берётся
     // лениво: нет в словаре — считается свежо (ночному проходу словарь уже заполнен при
     // сборе, ручному clean из REST факты считаются на каждый объект).
     private async Task<string?> RecheckAsync(HygieneCandidate c, Dictionary<string, string?> branchTips,
@@ -607,6 +610,12 @@ public class HygieneService(
         var st = await git.StatusPathsAsync(c.OwnerId, c.TreePath, ct);
         if (!st.IsRepo || st.Staged.Count > 0 || st.Unstaged.Count > 0 || st.Untracked.Count > 0)
             return "дерево погрязло";
+        // Ignored-файлы перепроверяются ПЕРЕД сносом: git status их не видит, а worktree remove
+        // уносит молча — между планом и чисткой в дерево мог приехать локальный конфиг.
+        // null (сбой git) — fail-closed: снос запрещён.
+        var ignored = await git.IgnoredFilePathsAsync(c.OwnerId, c.TreePath, ct);
+        if (ignored is null) return "ignored не проверены";
+        if (HygienePlanner.UnexpectedIgnored(ignored) is { } ignFile) return $"есть ignored: {ignFile}";
         return null;
     }
 

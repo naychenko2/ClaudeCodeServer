@@ -419,7 +419,9 @@ public sealed class HygieneInventory(
         // только при merged == true делало категорию 9 недостижимой в проде (ревью R-S2, major 1).
         var clean = await IsCleanAsync(project, tree.Path, ct);
         var ignored = await git.IgnoredFilePathsAsync(project.OwnerId, tree.Path, ct);
-        return facts with { IsMerged = merged, IsClean = clean, IgnoredFiles = ignored ?? [] };
+        // null (сбой git) НЕ подменяем []: инвентарь обещал бы снос там, где проход его
+        // не сделает — Decide на null снос запрещает (fail-closed, единый контракт с проходом)
+        return facts with { IsMerged = merged, IsClean = clean, IgnoredFiles = ignored };
     }
 
     private async Task<bool?> IsCleanAsync(Project project, string treePath, CancellationToken ct)

@@ -6,8 +6,10 @@ public record HygieneDecision(HygieneAction Action, string Reason);
 
 // Известное о worktree к моменту решения. IsMerged/IsClean — null, пока дорогая проверка
 // через git не делалась или не удалась: «не знаем» никогда не равно «можно».
-// IgnoredFiles — null, пока не считались; Claim — причина, по которой дерево держат
-// (задача/сессия/аренда/процесс/контейнер), null — никто не держит.
+// IgnoredFiles — null, пока не считались или git не отказал: снос запрещён (fail-closed),
+// «нет ignored-файлов» и «проверить не смогли» — разные утверждения.
+// Claim — причина, по которой дерево держат (задача/сессия/аренда/процесс/контейнер),
+// null — никто не держит.
 public record HygieneFacts(
     string Path,
     bool IsPrimary,
@@ -72,10 +74,6 @@ public static class HygienePlanner
     {
         if (SkipReason(f, nowUtc, idle) is { } reason) return new(HygieneAction.Skip, reason);
 
-        // Игнорируемые файлы вне белого списка: снос унёс бы уникальные данные — не кандидат
-        if (f.IgnoredFiles is { Count: > 0 } && UnexpectedIgnored(f.IgnoredFiles) is { } ign)
-            return new(HygieneAction.Skip, $"есть ignored: {ign}");
-
         // HasOpenTask — страховка планировщика; держатели задач в основном приходят через Claim
         if (removeMerged && !f.Locked && !f.HasOpenTask)
         {
@@ -84,7 +82,23 @@ public static class HygienePlanner
                     ? new(HygieneAction.CleanArtifacts, "ветка не влита, простаивает")
                     : new(HygieneAction.Skip, "ветка не влита");
             if (f.IsMerged == true && f.IsClean == true)
-                return new(HygieneAction.RemoveWorktree, "ветка влита, дерево чистое");
+            {
+                // Игнорируемые файлы вне белого списка: снос унёс бы уникальные данные молча.
+                // Гейт блокирует ТОЛЬКО снос, не очистку артефактов (m1): артефакты
+                // воспроизводимы, а дерево с appsettings.Local.json должно чиститься ночью.
+                // null — «не знаем» (сбой git или ещё не считались): fail-closed, без сноса.
+                var ignoredBlock = f.IgnoredFiles switch
+                {
+                    null => "ignored не проверены",
+                    { } list when UnexpectedIgnored(list) is { } ign => $"есть ignored: {ign}",
+                    _ => (string?)null,
+                };
+                if (ignoredBlock is null)
+                    return new(HygieneAction.RemoveWorktree, "ветка влита, дерево чистое");
+                return f.HasArtifacts
+                    ? new(HygieneAction.CleanArtifacts, ignoredBlock)
+                    : new(HygieneAction.Skip, ignoredBlock);
+            }
         }
 
         return f.HasArtifacts

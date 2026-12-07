@@ -234,6 +234,15 @@ one-shot действия и разговор с исполнителем «Ло
 Запись — только по явной отметке человека, а **вынос секции кнопкой не делается никогда** (цена ошибки — потеря знания, оплаченного инцидентами), регулярной автоматики тоже нет.
 Устройство двух фаз — [docs/features/project-map-hygiene.md](docs/features/project-map-hygiene.md), план — [project-map-hygiene-plan-2026-09.md](docs/research/project-map-hygiene-plan-2026-09.md).
 
+## Гигиена дисков (Services/Hygiene)
+
+Ночная уборка worktree и `/tmp` + тревога о диске (секция `WorktreeCleanup`, режимы Off/DryRun/On,
+`Enabled=false` побеждает `Mode`). Подсистема **разрушающая**: удаляет только `HygieneExecutor`
+(перепроверка гейтов на каждом объекте), снос только `force:false`; ignored-файлы вне белого
+списка снос блокируют, сбой проверки ignored — тоже (fail-closed). Устройство, REST
+`api/admin/hygiene` и файлы `data/hygiene/*` — [docs/features/project-hygiene.md](docs/features/project-hygiene.md);
+эксплуатация — [docs/operations/worktree.md](docs/operations/worktree.md).
+
 ## Раздел «Архитектура» (Viaduct)
 
 C4-схема проекта в Viaduct (sandbox-iframe), модель — `docs/architecture/model.viaduct.json` под git; динамический модуль + MF-remote, фич-флага нет. **Код Viaduct здесь не правится.**

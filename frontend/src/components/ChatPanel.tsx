@@ -65,7 +65,7 @@ import { C, R, SHADOW, SP, FS, PANEL_ANIM, CHAT_MAX_W, CHAT_GUTTER_L, CHAT_GUTTE
 import { VAR_PAD_R, VAR_SHIFT, VAR_W, useChatGutter } from '../lib/chatGutter';
 import { navPush, type NavSnapshot } from '../lib/nav';
 import { FeatureChatCard, type FeatureHeaderParts } from './chat/feature/FeatureChatCard';
-import { FeatureChatStrip } from './chat/feature/FeatureChatStrip';
+import { FeatureChatStrip, featureChatStripShown } from './chat/feature/FeatureChatStrip';
 import { useIsTouch } from '../lib/breakpoints';
 import { setChatContext, AI_RECOMPUTE_EVENT } from '../lib/ai/chatContext';
 import { setFabObstacle } from '../lib/ai/fabObstacle';
@@ -3087,6 +3087,9 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       onAddToWall={onAddToWall}
       onChatDeleted={onChatDeleted}
       feature={feature}
+      // П3д (Major 3): когда под шапкой рисуется строка фичи — тихая ссылка на фичу
+      // в мете — дубль и гасится (то же условие, что у строки: featureChatStripShown).
+      hideFeatureMeta={featureChatStripShown(!!isMobile, !!embedded, childFeedKinds)}
       featureBarFeatureIds={hasFeatureRow ? featureBarIds : undefined}
       contextBar={contextBar}
       // Ч1: мобильные входы шапки — карман по названию, «Панели» с бейджем изменений
@@ -3155,7 +3158,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
           ширину, тап ведёт на страницу фичи. Только мобила: на десктопе фича живёт
           в шапке (ссылка-заголовок, крошка, кромка-трекер). В стене (embedded) и
           детском режиме строки нет — там шапка своя. */}
-      {isMobile && !embedded && !childFeedKinds && (
+      {featureChatStripShown(!!isMobile, !!embedded, childFeedKinds) && (
         <FeatureChatStrip sessionId={session.id} projectId={session.projectId ?? null} />
       )}
 

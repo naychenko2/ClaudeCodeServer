@@ -270,6 +270,20 @@ describe('FeaturePageMobile (П3)', () => {
     expect(textNodes(secondary).join(' ')).toContain('Открыть чат');
   });
 
+  // П3д (Major 2): мёртвая кнопка — ask без мержа и без sessionId: onDecide не
+  // имеет куда вести (ни диалог мержа, ни чат тревоги) и молча ничего не делал.
+  // Как у десктопного FeatureAskBlock: кнопки нет, если действия нет. Плашка и
+  // «Открыть чат» остаются. Мутация: вернуть unconditional рендер primary → тест краснеет.
+  it('ask без merge и без sessionId — primary-кнопки нет (мёртвая кнопка не рисуется)', async () => {
+    const c = await render(okPage({ brief: makeBrief({
+      kind: 'waiting_you',
+      ask: { text: 'Согласовать волну 3', source: 'wait', sessionId: null, personaId: 'p1', since: nowIso },
+    }) }));
+    expect(findNodeByAttr(c, 'data-testid', 'feature-mobile-ask'), 'плашка есть').not.toBeNull();
+    expect(findNodeByAttr(c, 'data-testid', 'feature-mobile-ask-primary'), 'мёртвая primary нарисована').toBeNull();
+    expect(findNodeByAttr(c, 'data-testid', 'feature-mobile-ask-secondary'), '«Открыть чат» на месте').not.toBeNull();
+  });
+
   it('«Мерж…» — то же решение, что десктоп: диалог мержа, не чат', async () => {
     let merged = 0;
     const c = await render(okPage({ brief: MERGE_BRIEF }), { onAnswerAsk: () => { merged++; } });

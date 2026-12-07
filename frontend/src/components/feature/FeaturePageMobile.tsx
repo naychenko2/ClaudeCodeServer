@@ -18,7 +18,7 @@
 // сбрасывается при смене фичи); ответ после смены фичи не применяется (сверка featureId);
 // ошибка — плашка остаётся, тост-ошибка (его сам шлёт openChatById).
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Flag, Gavel, Info, LayoutTemplate, ListTodo, RotateCw } from 'lucide-react';
 import { C, R, FS, SP, FONT, TB } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
@@ -36,6 +36,7 @@ import { briefNowText, briefActiveView, dativeName } from './FeatureBriefModel';
 import { stageLabel } from './FeatureStatsBits';
 import { hhmm, dateOnly } from '../chat/feature/featureTime';
 import { ensurePersonasLoaded, getPersonaById, usePersonasVersion } from '../../lib/personas';
+import { useNow } from '../../lib/useNow';
 import { openChatById } from '../../lib/openChat';
 import { openTaskInSection } from '../../lib/tasks';
 import { plural } from '../../lib/plural';
@@ -125,9 +126,9 @@ export function FeaturePageMobile({
   const data: FeaturePageData | null = page.status === 'ok' ? page.page : null;
   const run = data?.run ?? null;
   const brief: FeatureBrief | null = data?.brief ?? null;
-  // Одно «сейчас» на ответ (тот же приём, что у FeatureBriefBlock): формулировки
-  // «Сейчас» не дрейфуют между рендерами одного ответа.
-  const nowMs = useMemo(() => Date.now(), [data]);
+  // «Сейчас» — живое время через useNow (механизм проекта, lib/useNow): Date.now()
+  // в ренере флагует react-hooks/purity; формулировки «Сейчас» обновляются раз в минуту.
+  const nowMs = useNow(60_000);
   const nameOf = (id: string) => getPersonaById(id)?.name ?? '';
 
   // === Конкурентность «Ждёт вас» (постановка П3) ===
@@ -136,10 +137,12 @@ export function FeaturePageMobile({
   // (ответ старой фичи не применяется: сверка featureId).
   const decideInFlight = useRef(false);
   const lastFid = useRef(featureId);
-  if (lastFid.current !== featureId) {
+  // Сброс при смене фичи — в эффекте: чтение и запись ref в рендере флагует
+  // react-hooks/refs. Висящее решение старой фичи не блокирует тап новой.
+  useEffect(() => {
     lastFid.current = featureId;
     decideInFlight.current = false;
-  }
+  }, [featureId]);
   const ask = brief?.ask ?? null;
   const askChat = ask?.sessionId ?? null;
   const askName = ask?.personaId ? nameOf(ask.personaId) : null;
@@ -416,6 +419,10 @@ function SummaryTab({
   nowMs: number;
   nameOf: (id: string) => string;
 }) {
+  // П3д (Major 2): главная кнопка — только когда решению есть куда идти: мерж
+  // (диалог мержа) или ask.sessionId (чат тревоги). Как у десктопного FeatureAskBlock:
+  // кнопки нет, если действия нет. Иначе onDecide молча ничего не делал — мёртвая кнопка.
+  const decidable = ask != null && (ask.source === 'merge' || !!ask.sessionId);
   const active = brief ? briefActiveView(brief, { nameOf, nowMs }) : null;
   const nowText = active?.heading ?? (brief ? briefNowText(brief, { nameOf }) : null);
   const subText = active?.sub ?? null;
@@ -505,16 +512,18 @@ function SummaryTab({
           <div style={{ fontSize: FS.sm, fontWeight: 600, color: C.warningText }}>Ждёт вас</div>
           {ask?.text && <div style={{ fontSize: FS.base, fontWeight: 600, color: C.textHeading, lineHeight: 1.4 }}>{ask.text}</div>}
           <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
-            <Button
-              variant="primary" size="md" fullWidth
-              dataTestId="feature-mobile-ask-primary"
-              style={{ minHeight: TB.iconHitMobile }}
-              onClick={onDecide}
-            >
-              {ask?.source === 'merge'
-                ? 'Мерж…'
-                : askName ? `Ответить ${dativeName(askName)}` : 'Ответить'}
-            </Button>
+            {decidable && (
+              <Button
+                variant="primary" size="md" fullWidth
+                dataTestId="feature-mobile-ask-primary"
+                style={{ minHeight: TB.iconHitMobile }}
+                onClick={onDecide}
+              >
+                {ask?.source === 'merge'
+                  ? 'Мерж…'
+                  : askName ? `Ответить ${dativeName(askName)}` : 'Ответить'}
+              </Button>
+            )}
             {onOpenKeyChat && (
               <Button
                 variant="secondary" size="md" fullWidth

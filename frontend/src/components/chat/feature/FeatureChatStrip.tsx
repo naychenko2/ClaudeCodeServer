@@ -17,6 +17,14 @@ import { stepProgressFromIndex } from '../../../lib/featureProgress';
 import { featureStatusTag } from '../../../lib/chatGroups';
 import { StatusTag, toRunTag } from '../../feature/FeatureStatusTag';
 
+// Когда строка фичи рисуется (П3д, Major 3): ChatPanel берёт это ОДНОЙ функцией и для
+// самой строки, и для скрытия тихой ссылки на фичу (metaLink) в шапке — на мобиле
+// фича произносится ровно один раз. Детский режим и стена строки не получают: там
+// шапка своя (детская / колонка стены).
+export function featureChatStripShown(isMobile: boolean, embedded: boolean, childFeedKinds: string[] | undefined): boolean {
+  return isMobile && !embedded && !childFeedKinds;
+}
+
 export function FeatureChatStrip({ sessionId, projectId }: {
   sessionId: string;
   projectId: string | null;

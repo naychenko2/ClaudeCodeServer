@@ -41,6 +41,7 @@ import { FeatureStageScreen } from './FeatureStageScreen';
 import { stageNodeId } from './FeatureProcessGraphModel';
 import { nodeTitle } from './FeatureProcessGraph';
 import { analysisLineState } from './FeatureAnalysisModel';
+import { useNow } from '../../lib/useNow';
 import { runRouteKind } from './FeatureWorkflowConfirmModel';
 import type { FeatureRun, MergeTailDecision } from '../../types/featureRun';
 
@@ -110,6 +111,9 @@ function FeatureProgressWithNames(props: Omit<FeatureProgressTabProps, 'nameOf'>
 export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = false, onBack, onOpenFile }: FeaturePageProps) {
   // Данные страницы (run + events) — из стора; здесь для фолбэка заголовка и 404/503.
   const page = useFeaturePage(featureId);
+  // «Сейчас» для состояний сторожа (analysisLineState): живое время через useNow —
+  // Date.now() в ренере флагует react-hooks/purity (П3д, чистота файла).
+  const nowMs = useNow(60_000);
   const index = useFeaturesIndex(projectId);
   const feature = index.features.find(f => f.featureId === featureId) ?? null;
   // Корень «просмотра» — для правила «скрытый центр не перехватывает Esc» (useEscapeClose):
@@ -346,8 +350,26 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
     // и шторка — FeaturePageWorkflowConfirm (сама гейтится), плашка — здесь.
     const mRun = page.status === 'ok' ? page.page.run : null;
     const mProposal = mRun ? hasProposalGraph(mRun) : false;
+    // Блок состояния (П3д, Major 1 — регрессия мобильной ветки): пауза, черновик,
+    // очередь и сигнал сторожа монтируются на мобиле с ТЕМИ ЖЕ условиями, что
+    // stateBlock десктопа (FeatureFirstScreen). Без него фичу на паузе или в
+    // черновике с телефона не снять/не запустить (кнопки жили только здесь),
+    // а сигнал сторожа пропал вовсе.
+    const mHoldLike = mRun != null && (mRun.hold?.reason === 'queue' || mRun.state === 'paused' || mRun.state === 'draft');
+    const mLineKey = mRun != null && !mRun.attention ? analysisLineState(mRun, nowMs).key : null;
+    const mWatchdogOrIdle = mRun != null && (mRun.state === 'not_started' || mLineKey === 'stuck' || mLineKey === 'nudged' || mLineKey === 'quiet');
+    const mShowAlert = page.status === 'ok' && mRun != null && (mHoldLike || page.page.brief == null || mWatchdogOrIdle);
     body = (
       <>
+        {mShowAlert && mRun && (
+          <FeaturePageAlert
+            run={mRun}
+            feature={feature}
+            isMobile
+            onMerge={openMergeDialog}
+            marks={buildNavMarks(mRun, page.page.chats)}
+          />
+        )}
         {mRun && (
           <FeaturePageWorkflowConfirm
             run={mRun}
@@ -442,7 +464,7 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
     const marks = buildNavMarks(okRun, page.page.chats);
     // Состояния, которых первый экран не закрывает: сторож («без движения / молчит / тихо»,
     // только когда attention нет — иначе то же говорит плашка «от тебя») и «ещё не начата».
-    const lineKey = okRun.attention ? null : analysisLineState(okRun, Date.now()).key;
+    const lineKey = okRun.attention ? null : analysisLineState(okRun, nowMs).key;
     const watchdogOrIdle = okRun.state === 'not_started' || lineKey === 'stuck' || lineKey === 'nudged' || lineKey === 'quiet';
     const graphShown = hasRouteOfRun(okRun);
     // Граф предложения (F08): узлы есть, маршрут не подтверждён — детали этапов ждут подтверждения.

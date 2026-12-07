@@ -867,9 +867,12 @@ describe('Единая тревога (Ш4)', () => {
     expect(textNodes(alarm!).join('')).toContain('Фича ещё не начата');
   });
 
-  // П3: на 360 блока тревоги нет вовсе — состояние «стоит» говорит тег карточки
-  // сводки; старого тега в шапке нет ни на одной ширине.
-  it('тега «стоит/тихо» в шапке нет — ни на 1280, ни на 360; на 360 состояние — тегом карточки', async () => {
+  // П3д (Major 1, возврат инварианта, потерянного в П3): сигнал сторожа на 360
+  // НЕ пропал — блок состояния (feature-page-alarm) монтируется на мобиле, как
+  // на десктопе. Старого тега в шапке нет ни на одной ширине; состояние дублирует
+  // тег карточки сводки. Мутация: убрать FeaturePageAlert из мобильной ветки
+  // FeaturePage → «сигнал сторожа пропал» краснеет.
+  it('тега «стоит/тихо» в шапке нет — ни на 1280, ни на 360; на 360 сигнал сторожа — блоком состояния и тегом карточки', async () => {
     mockGetFeature.result = stuckRun();
     const c = render({});
     await settle();
@@ -881,7 +884,7 @@ describe('Единая тревога (Ш4)', () => {
     const m = render({ isMobile: true });
     await settle();
     expect(findNodeByAttr(m, 'data-testid', OLD_TAG), '360: тег остался').toBeNull();
-    expect(findNodeByAttr(m, 'data-testid', 'feature-page-alarm'), '360: блока тревоги нет').toBeNull();
+    expect(findNodeByAttr(m, 'data-testid', 'feature-page-alarm'), '360: сигнал сторожа пропал').not.toBeNull();
     const tag = findNodeByAttr(m, 'data-testid', 'feature-mobile-status');
     expect(tag, '360: тега состояния в карточке нет').not.toBeNull();
     expect(textNodes(tag!).join('')).toContain('стоит');
@@ -1043,5 +1046,58 @@ describe('Ш9a: тег статуса на 360', () => {
     const c = render({});
     await settle();
     expect(findNodeByAttr(c, 'data-testid', 'feature-page-progress'), 'без stepProgress полосы нет').toBeNull();
+  });
+});
+
+// ═══ П3д (Major 1): пауза и запуск на мобиле ═════════════════════════════════════
+// Регрессия мобильной ветки П3: главное действие тулбара только десктоп
+// (FeaturePageHeader.tsx, showPrimary = !isMobile && …), а кнопки «Снять паузу» /
+// «Запустить фичу» жили в мобильной ветке HoldStateBlock — которая рендерилась
+// только из FeaturePageAlert, а мобильная ветка тела FeaturePage его не монтировала.
+// Фичу на паузе или в черновике с телефона было не снять/не запустить.
+// Мутация (в отчёте): убрать `isMobile &&` из блока кнопок HoldStateBlock
+// (FeaturePageHeader.tsx) → кнопки исчезают → тесты краснеют.
+describe('П3д: состояние «пауза»/«черновик» на 360', () => {
+  it('360: фича на паузе — блок состояния смонтирован, «Снять паузу» доступна', async () => {
+    mockGetFeature.result = pageData({
+      state: 'paused',
+      hold: { reason: 'manual', since: new Date(NOW - 30 * 60000).toISOString() },
+      steps: oneStep,
+    });
+    const c = render({ isMobile: true });
+    await settle();
+    const alarm = findNodeByAttr(c, 'data-testid', 'feature-page-alarm');
+    expect(alarm, 'блок состояния не смонтирован').not.toBeNull();
+    expect(textNodes(alarm!).join('')).toContain('Фича на паузе');
+    const btn = findNodeByAttr(c, 'data-testid', 'feature-page-unpause');
+    expect(btn, '«Снять паузу» недоступна').not.toBeNull();
+    expect(textNodes(btn!).join('')).toContain('Снять паузу');
+  });
+
+  it('360: черновик — «Запустить фичу» доступна', async () => {
+    mockGetFeature.result = pageData({ state: 'draft', steps: oneStep });
+    const c = render({ isMobile: true });
+    await settle();
+    const alarm = findNodeByAttr(c, 'data-testid', 'feature-page-alarm');
+    expect(alarm, 'блок состояния не смонтирован').not.toBeNull();
+    expect(textNodes(alarm!).join('')).toContain('Черновик');
+    const btn = findNodeByAttr(c, 'data-testid', 'feature-page-unpause');
+    expect(btn, '«Запустить фичу» недоступна').not.toBeNull();
+    expect(textNodes(btn!).join('')).toContain('Запустить фичу');
+  });
+
+  // Очередь — не «снять паузу» (это запуск вне очереди без предупреждения):
+  // блок состояния есть, кнопки у него нет (макет feature-queue-1).
+  it('360: очередь — блок состояния есть, кнопки «Снять паузу» нет', async () => {
+    mockGetFeature.result = pageData({
+      state: 'paused',
+      hold: { reason: 'queue', since: new Date(NOW - 30 * 60000).toISOString() },
+      queue: { position: 2, length: 5 },
+      steps: oneStep,
+    });
+    const c = render({ isMobile: true });
+    await settle();
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-alarm'), 'блок очереди не смонтирован').not.toBeNull();
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-unpause'), 'кнопки у очереди нет').toBeNull();
   });
 });

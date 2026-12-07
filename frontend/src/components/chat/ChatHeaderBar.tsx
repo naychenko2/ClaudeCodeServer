@@ -1259,6 +1259,10 @@ interface ChatHeaderBarProps {
   // Контракт «задано» = «у чата есть фича»: НЕ задано (undefined/null) — шапка ровно как без
   // фичи (решает FeatureChatCard: у чата без фичи он зовёт children(null)).
   feature?: FeatureHeaderParts | null;
+  // П3д (Major 3): на мобиле под шапкой рисуется строка фичи (FeatureChatStrip) —
+  // тихая ссылка на фичу в мета-строке становится дублем и гасится. Не задан —
+  // metaLink рисуется как раньше (десктоп, стена, детский режим).
+  hideFeatureMeta?: boolean;
   // Фичи карточки в слоте (FS-FC-chip): на них чип «к фиче» в тулбаре не рисуется — возврат ведёт кнопка «К фиче» карточки; список даёт ChatPanel (FS-FCi)
   featureBarFeatureIds?: readonly string[];
   // Лента прокручена от начала — только тогда шапку отделяет линия. В начале ленты
@@ -1595,7 +1599,7 @@ function ChatTurnStatus({ turn, isCompact, budgetW }: {
   );
 }
 
-export function ChatHeaderBar({ session, project, hasMessages, online, cost, falCost, glifCost, rateWindows, isMobile, onBack, activeWorkflow, lastMechanic, onOpenSidebar, ctxEstimate, isWaiting, items, isCompacting, canCompact, compactNote, onCompact, persona, agent, participants, onSessionUpdated, onAttachmentMoves, onAddToWall, onChatDeleted, island, compact, contextBar, feature, featureBarFeatureIds, scrolled, pocket, onOpenPanels, panelsBadge, onBranchChat }: ChatHeaderBarProps) {
+export function ChatHeaderBar({ session, project, hasMessages, online, cost, falCost, glifCost, rateWindows, isMobile, onBack, activeWorkflow, lastMechanic, onOpenSidebar, ctxEstimate, isWaiting, items, isCompacting, canCompact, compactNote, onCompact, persona, agent, participants, onSessionUpdated, onAttachmentMoves, onAddToWall, onChatDeleted, island, compact, contextBar, feature, hideFeatureMeta, featureBarFeatureIds, scrolled, pocket, onOpenPanels, panelsBadge, onBranchChat }: ChatHeaderBarProps) {
   // Вклады слота chat-header-action: невидимый слушатель «Итог сессии в заметку»
   // и его пункт в правом клик-меню. Нет подсистемы — нет и вкладов, остальные
   // AI-действия чата к заметкам не относятся и остаются.
@@ -1976,7 +1980,8 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
     // после проекта и тегов (тот же порядок Д6: «проект, теги, связанная фича»). При
     // живом ходе на мобиле строка целиком принадлежит индикатору (room =0 ниже) —
     // ссылка уступает место, как теги (приоритет индикатора Ф1 сохранён).
-    if (feature?.metaLink) {
+    // П3д (Major 3): при строке фичи под шапкой (hideFeatureMeta) ссылка в мете — дубль.
+    if (feature?.metaLink && !hideFeatureMeta) {
       const ml = feature.metaLink;
       cands.push({
         // Ширина пары целей: ссылка не уже 40 (имя обрезается), переключатель — свои 40.

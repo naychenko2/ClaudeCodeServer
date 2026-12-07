@@ -847,6 +847,16 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         };
     }
 
+    // Пояс чатов (решение Андрея 07.12.2026): CLI хода и всё, что он запускает (Bash, MCP-серверы,
+    // субагенты), живут в поясе из переменной CCS_CHAT_TZ процесса сервера — на хосте и в
+    // песочнице одинаково. Сам сервер остаётся в своём TZ: по нему идут его расписания.
+    // Не задана или не IANA-зона — null, TZ не трогаем (как раньше: хост наследует TZ сервера,
+    // песочница живёт в UTC контейнера).
+    internal const string ChatTimeZoneEnv = "CCS_CHAT_TZ";
+
+    internal static string? ChatTimeZone(string? configured) =>
+        configured?.Trim() is { Length: > 0 } tz && TimeZoneInfo.TryFindSystemTimeZoneById(tz, out _) ? tz : null;
+
     // Инструменты правки файлов — используются для атрибуции file_changed
     // (FileChangeAttributor.Claim), чтобы TurnFileWatcher чужого чата того же rootPath
     // не показал карточку правки, сделанной этой сессией. NotebookEdit — единственный
@@ -5097,6 +5107,15 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
             // ВСЕ MCP-серверы хода — зависший внешний держит ход до 10 минут, «Стоп» работает.
             [McpToolTimeoutEnv] = McpToolTimeoutMs,
         };
+
+        // Пояс чатов (см. ChatTimeZone): песочница окружение хоста не наследует, поэтому TZ
+        // ставим явно; на хосте он перебивает унаследованный TZ сервера. Значение постоянное —
+        // сигнатура запуска между ходами не мерцает.
+        var chatTzRaw = Environment.GetEnvironmentVariable(ChatTimeZoneEnv);
+        if (ChatTimeZone(chatTzRaw) is { } chatTz)
+            envOverrides["TZ"] = chatTz;
+        else if (!string.IsNullOrWhiteSpace(chatTzRaw))
+            _log?.LogWarning("{Env}={Value}: не IANA-зона, пояс чату не ставлю", ChatTimeZoneEnv, chatTzRaw);
 
         // Обход прокси для локального бэкенда — жёсткое требование HTTP-транспорта MCP
         // (ADR-012): по этому адресу теперь ходит САМ CLI, и без NO_PROXY его запрос уедет

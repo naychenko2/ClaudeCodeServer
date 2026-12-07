@@ -89,12 +89,16 @@ async function render(el: ReturnType<typeof createElement>) {
   return host;
 }
 
-// Подписи строк открытой шторки меню аватара (role=menuitem)
-async function openAvatarSheet(props: Record<string, unknown>): Promise<string[]> {
+// Подписи строк открытой шторки меню аватара (role=menuitem).
+// Замки по умолчанию включены; кейсы про замок передают свои значения.
+async function openAvatarSheet(
+  props: Record<string, unknown>,
+  locks: { powerEnabled?: boolean; remoteEnabled?: boolean } = {},
+): Promise<string[]> {
   const gated = gateAdminMenu(gateAvatarMenu(props, () => true), {
     isAdmin: props.isAdmin as boolean,
-    powerEnabled: true,
-    remoteEnabled: true,
+    powerEnabled: locks.powerEnabled ?? true,
+    remoteEnabled: locks.remoteEnabled ?? true,
   });
   await render(createElement(AvatarMenu, gated));
   const trigger = doc.querySelector('[role="button"][aria-label^="Меню пользователя"]') as HTMLElement;
@@ -157,6 +161,24 @@ describe('AvatarMenuMobile: гейты пунктов шторки (c1)', () => 
     expect(labels).toContain('Пульт управления');
     expect(labels[labels.length - 1]).toBe('Выйти');
   });
+
+  // Инвариант «виден ТОЛЬКО админ ПРИ ВКЛЮЧЁННОМ замке»: выключенный серверный
+  // рубильник гасит свой пункт даже у админа — проверка замка не подменяется
+  // проверкой роли (мутация «снять !ctx.powerEnabled» обязана краснить этот кейс)
+  it('у админа при выключенном замке «Питание» и «Пульт» в шторке нет', async () => {
+    const labels = await openAvatarSheet(menuProps(true), { powerEnabled: false, remoteEnabled: false });
+    expect(labels).not.toContain('Питание компьютера');
+    expect(labels).not.toContain('Пульт управления');
+    // Остальные пункты не пострадали
+    expect(labels).toContain('Настройки');
+    expect(labels[labels.length - 1]).toBe('Выйти');
+  });
+
+  it('замки гасятся поодиночке: выключен только замок питания', async () => {
+    const labels = await openAvatarSheet(menuProps(true), { powerEnabled: false });
+    expect(labels).not.toContain('Питание компьютера');
+    expect(labels).toContain('Пульт управления');
+  });
 });
 
 describe('AvatarMenuMobile: прямой маршрут экрана (c1)', () => {
@@ -164,14 +186,30 @@ describe('AvatarMenuMobile: прямой маршрут экрана (c1)', () =
   // бы форму — красное утверждение ниже поймал бы именно это, а не падение на мок-undefined
   it('не-админу экран питания отказывает, статус не дёргается', async () => {
     apiPowerStatus.mockResolvedValue({ enabled: true, available: true, delaySeconds: 60, pending: null });
-    await render(createElement(PowerModal, { isAdmin: false, onClose: vi.fn() }));
+    await render(createElement(PowerModal, { isAdmin: false, serverEnabled: true, onClose: vi.fn() }));
     expect(doc.body.textContent).toContain('Экран недоступен');
     expect(apiPowerStatus, 'отказанный доступ дёрнул статус').not.toHaveBeenCalled();
   });
 
   it('не-админу экран пульта отказывает, статус не дёргается', async () => {
     apiRemoteStatus.mockResolvedValue({ enabled: true, actions: [] });
-    await render(createElement(RemoteCommandsModal, { isAdmin: false, onClose: vi.fn() }));
+    await render(createElement(RemoteCommandsModal, { isAdmin: false, serverEnabled: true, onClose: vi.fn() }));
+    expect(doc.body.textContent).toContain('Экран недоступен');
+    expect(apiRemoteStatus, 'отказанный доступ дёрнул статус').not.toHaveBeenCalled();
+  });
+
+  // Прямой маршрут в обход меню: админ при выключенном серверном рубильнике
+  // экрана не получает — тот же замок, что гасит пункт меню (gateAdminMenu)
+  it('админу при выключенном замке экран питания отказывает, статус не дёргается', async () => {
+    apiPowerStatus.mockResolvedValue({ enabled: true, available: true, delaySeconds: 60, pending: null });
+    await render(createElement(PowerModal, { isAdmin: true, serverEnabled: false, onClose: vi.fn() }));
+    expect(doc.body.textContent).toContain('Экран недоступен');
+    expect(apiPowerStatus, 'отказанный доступ дёрнул статус').not.toHaveBeenCalled();
+  });
+
+  it('админу при выключенном замке экран пульта отказывает, статус не дёргается', async () => {
+    apiRemoteStatus.mockResolvedValue({ enabled: true, actions: [] });
+    await render(createElement(RemoteCommandsModal, { isAdmin: true, serverEnabled: false, onClose: vi.fn() }));
     expect(doc.body.textContent).toContain('Экран недоступен');
     expect(apiRemoteStatus, 'отказанный доступ дёрнул статус').not.toHaveBeenCalled();
   });
@@ -186,7 +224,7 @@ describe('AvatarMenuMobile: гонки пульта (c2)', () => {
     }));
     apiRemoteStatus.mockResolvedValue({ enabled: true, actions: [ACTION] });
     apiRemoteRefresh.mockResolvedValue({ ok: true, state: 'stopped', detail: null });
-    await render(createElement(RemoteCommandsModal, { isAdmin: true, onClose: vi.fn() }));
+    await render(createElement(RemoteCommandsModal, { isAdmin: true, serverEnabled: true, onClose: vi.fn() }));
     const btn = doc.querySelector('[aria-label^="Запустить"]') as HTMLElement;
     expect(btn, 'цель «Запустить» не найдена').toBeTruthy();
     // Два тапа подряд — запрос один

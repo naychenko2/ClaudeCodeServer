@@ -682,10 +682,10 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
     {showModelsSpend && <ModelsSpendModal onClose={() => setShowModelsSpend(false)} />}
     {showMcpServers && <McpServersModal isAdmin={isAdmin} onClose={() => setShowMcpServers(false)} />}
     {showDevices && <DevicesModal onClose={() => setShowDevices(false)} />}
-    {/* Роль передаётся экранам: прямой маршрут в админский экран отбивается
-        на месте (canOpenAdminScreen), не дожидаясь серверного 403 */}
-    {showPower && <PowerModal isAdmin={isAdmin} onClose={() => setShowPower(false)} />}
-    {showRemoteCommands && <RemoteCommandsModal isAdmin={isAdmin} onClose={() => setShowRemoteCommands(false)} />}
+    {/* Роль И серверный рубильник передаются экранам: прямой маршрут в админский
+        экран отбивается на месте (canOpenAdminScreen), не дожидаясь серверного 403 */}
+    {showPower && <PowerModal isAdmin={isAdmin} serverEnabled={powerEnabled} onClose={() => setShowPower(false)} />}
+    {showRemoteCommands && <RemoteCommandsModal isAdmin={isAdmin} serverEnabled={remoteCommandsEnabled} onClose={() => setShowRemoteCommands(false)} />}
     </div>
   );
 }

@@ -14,6 +14,9 @@ interface Props {
   // Роль текущего пользователя: прямой маршрут в экран (в обход меню аватара)
   // отбивается на месте — инвариант «пульт видит только админ»
   isAdmin: boolean;
+  // Серверный рубильник фичи (RemoteCommands, из статуса эндпоинта):
+  // выключен — экран отказывает даже админу, тот же замок, что у пункта меню
+  serverEnabled: boolean;
   onClose: () => void;
 }
 
@@ -42,9 +45,9 @@ const STATE_HINT: Partial<Record<RemoteCommandState, string>> = {
   unknown: 'Проверить состояние не удалось — команда проверки не отработала.',
 };
 
-export function RemoteCommandsModal({ isAdmin, onClose }: Props) {
+export function RemoteCommandsModal({ isAdmin, serverEnabled, onClose }: Props) {
   const isMobile = useIsMobile();
-  const denied = !canOpenAdminScreen(isAdmin);
+  const denied = !canOpenAdminScreen(isAdmin, serverEnabled);
   const [actions, setActions] = useState<RemoteCommandAction[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Причина по действию: короткий итог последней операции или отказ сервера

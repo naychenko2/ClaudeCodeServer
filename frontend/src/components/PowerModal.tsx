@@ -12,6 +12,9 @@ interface Props {
   // Роль текущего пользователя: прямой маршрут в экран (в обход меню аватара)
   // отбивается на месте — инвариант «питание видит только админ»
   isAdmin: boolean;
+  // Серверный рубильник фичи (PowerControl:Enabled, из статуса эндпоинта):
+  // выключен — экран отказывает даже админу, тот же замок, что у пункта меню
+  serverEnabled: boolean;
   onClose: () => void;
 }
 
@@ -42,9 +45,9 @@ const LABEL: Record<PowerActionKind, string> = {
 // сработает, и лишний опрос ничего не уточнит.
 const TICK_MS = 500;
 
-export function PowerModal({ isAdmin, onClose }: Props) {
+export function PowerModal({ isAdmin, serverEnabled, onClose }: Props) {
   const isMobile = useIsMobile();
-  const denied = !canOpenAdminScreen(isAdmin);
+  const denied = !canOpenAdminScreen(isAdmin, serverEnabled);
   const [state, setState] = useState<PowerState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

@@ -233,7 +233,9 @@ public static class OnboardingPrompts
     // Живёт ли надстройка проектного знакомства (знакомство v2, п.5): нет руководителя ИЛИ
     // каркас ещё предлагают (PresetKey == "pending"). Единственная точка решения для
     // SessionManager.BuildPersonaLayer — назначение руководителя в первом же ходе не
-    // должно гасить остаток сценария (каркас, команда).
+    // должно гасить остаток сценария (каркас, команда). Человек снял баннер (D2,
+    // IntroState == "declined") — надстройка не живёт НИКОГДА, пока состояние не сброшено.
     public static bool ProjectOverlayActive(Project project) =>
-        string.IsNullOrEmpty(project.DefaultPersonaId) || project.PresetKey == ProjectPreset.Pending;
+        project.IntroState != ProjectIntroState.Declined
+        && (string.IsNullOrEmpty(project.DefaultPersonaId) || project.PresetKey == ProjectPreset.Pending);
 }

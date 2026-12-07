@@ -1557,6 +1557,20 @@ public class SubsystemBoundaryTests
                     .ToArray(),
                 Array.Empty<string>()),
         },
+        // Онбординг (D2, разрез онбординга): замок проверки-и-записи состояния знакомства
+        // (ProjectIntroLocks) — общий для контроллеров онбординга. Микро-вертикаль без
+        // IAppSubsystem и без стоража: реестр семафоров по id проекта. Зависимости —
+        // только BCL (ConcurrentDictionary), дефолтного allow-list хватает.
+        new object[]
+        {
+            new VerticalBoundary(
+                "Onboarding",
+                "ClaudeHomeServer.Services.Onboarding",
+                SharedAllowedPrefixes
+                    .Concat(new[] { "ClaudeHomeServer.Services.Onboarding" })
+                    .ToArray(),
+                Array.Empty<string>()),
+        },
     };
 
     [Theory]

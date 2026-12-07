@@ -340,6 +340,30 @@ public class WorkspaceHttpOwnerIsolationTests : IDisposable
     }
 
     /// <summary>
+    /// D2: проект, созданный через MCP projects_create, стартует с PresetKey "pending" —
+    /// та же единственная точка InitialPresetKey, что и у REST-серверного пути (каркас
+    /// можно предложить; инвариант «ни один новый проект не остаётся в pending без выхода»
+    /// закрыт дверями /preset и /intro/decline).
+    /// </summary>
+    [Fact]
+    public async Task ProjectsCreate_НачальныйPresetKey_Патдинг()
+    {
+        var client = Client;
+        var projectId = await CreateProjectAsync(client, "wsp-preset");
+        var sessionId = await CreateSessionAsync(client, projectId);
+
+        var created = await CallToolAsync(client, sessionId, "projects_create",
+            new { name = "wsp-preset-" + Guid.NewGuid().ToString("N")[..8] });
+        IsError(created).Should().BeFalse(TextOf(created));
+        var id = JsonSerializer.Deserialize<JsonElement>(TextOf(created))
+            .GetProperty("id").GetString()!;
+
+        var body = JsonSerializer.Deserialize<JsonElement>(
+            await (await client.GetAsync($"/api/projects/{id}")).Content.ReadAsStringAsync());
+        body.GetProperty("presetKey").GetString().Should().Be("pending");
+    }
+
+    /// <summary>
     /// Блокер 4: tags_apply для задачи шлёт task_changed(updated) в группу владельца —
     /// как REST-путь (TasksController.Update). Бродкаст был обязанностью контроллера и
     /// потерялся при переходе на прямые вызовы: интерфейс жил с устаревшими метками.

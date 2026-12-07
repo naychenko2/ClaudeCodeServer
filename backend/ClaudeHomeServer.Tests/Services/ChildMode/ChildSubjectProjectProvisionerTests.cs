@@ -105,6 +105,19 @@ public class ChildSubjectProjectProvisionerTests : IDisposable
         _projects.GetByOwner(_childId).Should().Contain(p => p.Id == project.Id);
     }
 
+    // D2: проект-предмет не остаётся в pending без выхода — начальный PresetKey "none"
+    // (единственная точка ProjectCapabilities.InitialPresetKey, не инлайн-проверка)
+    [Fact]
+    public async Task EnsureSubjectProjectAsync_НачальныйPresetKey_Нон()
+    {
+        var subject = AddSubject("math-preset", "Математика");
+
+        var project = await _sut.EnsureSubjectProjectAsync(_childId, subject);
+
+        project.Should().NotBeNull();
+        project!.PresetKey.Should().Be(ProjectPreset.None, "каркас предмету ребёнка не предлагают");
+    }
+
     [Fact]
     public async Task EnsureSubjectProjectAsync_Повтор_ТотЖеПроект_БезДубля()
     {

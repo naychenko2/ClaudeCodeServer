@@ -57,8 +57,16 @@ public class ProjectsController(ProjectManager projects, SessionManager sessions
         var shared = ProjectMembersView.Summary(p, UserId, users);
         // ChildSubjectId — маркер проекта-предмета (Б8a): им фронт находит предмет
         // («Новый урок», шапка урока); у обычного проекта — null, как в модели.
-        return new { p.Id, p.OwnerId, Members = shared.Members, MyRole = shared.MyRole, OwnerUsername = shared.OwnerUsername, OwnerDisplayName = shared.OwnerDisplayName, FormerMembers = shared.FormerMembers, p.Name, p.RootPath, RelativePath = relativePath, p.CreatedAt, p.UpdatedAt, p.GroupId, p.SystemPrompt, p.ShowHiddenFiles, p.PermissionRules, p.BoardColumns, p.TagRegistry, p.SubjectRegistry, p.SubjectsSweepSince, Icon = ProjectIconDto(p.Icon), p.McpServersOn, p.HandsEnabled, HandsRefusal = HandsToggleRefusal(p, device), Background = Services.Backgrounds.ProjectBackgroundView.Of(p), BuiltInSystemPrompt = ProjectManager.BuiltInSystemPrompt, SessionCount = sessions.CountByProject(p.Id), DefaultPersonaId = defaultPersonaId, p.OnboardingSessionId, p.PresetKey, p.AutoImportDossiers, p.ArchiveAfterDays, p.DeviceId, p.ChildSubjectId, Device = DeviceDto(device), Capabilities = ProjectCapabilities.For(p, device), FolderNotice = folderNotice };
+        return new { p.Id, p.OwnerId, Members = shared.Members, MyRole = shared.MyRole, OwnerUsername = shared.OwnerUsername, OwnerDisplayName = shared.OwnerDisplayName, FormerMembers = shared.FormerMembers, p.Name, p.RootPath, RelativePath = relativePath, p.CreatedAt, p.UpdatedAt, p.GroupId, p.SystemPrompt, p.ShowHiddenFiles, p.PermissionRules, p.BoardColumns, p.TagRegistry, p.SubjectRegistry, p.SubjectsSweepSince, Icon = ProjectIconDto(p.Icon), p.McpServersOn, p.HandsEnabled, HandsRefusal = HandsToggleRefusal(p, device), Background = Services.Backgrounds.ProjectBackgroundView.Of(p), BuiltInSystemPrompt = ProjectManager.BuiltInSystemPrompt, SessionCount = sessions.CountByProject(p.Id), DefaultPersonaId = defaultPersonaId, p.OnboardingSessionId, p.PresetKey, IntroState = IntroStateDto(p, defaultPersonaId), IntroCompletedVia = p.IntroCompletedVia, p.AutoImportDossiers, p.ArchiveAfterDays, p.DeviceId, p.ChildSubjectId, Device = DeviceDto(device), Capabilities = ProjectCapabilities.For(p, device), FolderNotice = folderNotice };
     }
+
+    // Производный introState знакомства (D2): "declined" — человек снял баннер; "done" —
+    // знакомство завершено (есть руководитель И каркас уже не в pending); null — идёт или
+    // не начиналось. defaultPersonaId — нормализованный (сирота → null), как в DTO выше.
+    private static string? IntroStateDto(Project p, string? defaultPersonaId) =>
+        p.IntroState == ProjectIntroState.Declined ? ProjectIntroState.Declined
+        : defaultPersonaId is not null && p.PresetKey != ProjectPreset.Pending ? "done"
+        : null;
 
     // Можно ли включить руки проекта (ADR-016 §7): матрица без тумблера самого проекта —
     // человеку нужна причина, по которой тумблер недоступен, а не «выключено тумблером».

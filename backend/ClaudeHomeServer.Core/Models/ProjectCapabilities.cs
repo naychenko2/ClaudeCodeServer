@@ -216,6 +216,17 @@ public sealed record ProjectCapabilities(
     public static bool FilesOnServer(Project project) => !IsDeviceBound(project);
 
     /// <summary>
+    /// Начальный <see cref="Project.PresetKey"/> нового проекта (D2, разрез онбординга):
+    /// ЕДИНСТВЕННАЯ точка для <c>ProjectManager.Create</c>/<c>CreateLocal</c> — инлайновых
+    /// проверок локальности в вызывающих не заводим (сторож G10). Серверный проект → "pending"
+    /// (каркас можно предложить); локальный (файлы на устройстве) и проект-предмет ребёнка
+    /// (свой состав папок, ADR-041) → "none" (каркас не предлагаем, инвариант: ни один новый
+    /// проект не остаётся в pending без выхода).
+    /// </summary>
+    public static string InitialPresetKey(Project project) =>
+        IsDeviceBound(project) || IsChildSubject(project) ? ProjectPreset.None : ProjectPreset.Pending;
+
+    /// <summary>
     /// Может ли проект быть общим (shared-projects, разрез §2.6): только серверный. У локального
     /// файлы живут на машине владельца, а запись к ним идёт только агентом по localhost с машины
     /// проекта — участник с другой машины не смог бы править их вообще. Отказ проверяется ДО

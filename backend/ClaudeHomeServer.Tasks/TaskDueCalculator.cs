@@ -75,7 +75,9 @@ public static class TaskDueCalculator
         if (left < TimeSpan.Zero) return "уже в прошлом";
         if (left < TimeSpan.FromMinutes(1)) return "через <1 мин";
         if (left < TimeSpan.FromHours(1)) return $"через {left.Minutes} мин";
-        if (left < TimeSpan.FromHours(48)) return $"через {left.TotalHours:0} ч {left.Minutes} мин";
-        return $"через {left.TotalDays:0} д {left.Hours} ч";
+        // Floor, а не формат "0": TotalHours/TotalDays дробные, "0" округляет —
+        // 1 ч 30 мин печаталось бы как «2 ч 30 мин» и модель видела неверный остаток
+        if (left < TimeSpan.FromHours(48)) return $"через {(int)left.TotalHours} ч {left.Minutes} мин";
+        return $"через {left.Days} д {left.Hours} ч";
     }
 }

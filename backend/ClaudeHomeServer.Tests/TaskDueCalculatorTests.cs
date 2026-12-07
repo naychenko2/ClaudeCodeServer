@@ -132,8 +132,9 @@ public class TaskDueCalculatorTests
     public void DueEchoText_без_времени_поясняет_дефолт_09_00()
     {
         var now = new DateTimeOffset(2026, 12, 7, 17, 0, 0, TimeSpan.Zero);
+        // 08.12 09:00 МСК = 06:00 UTC → 13 ч от now (07.12 17:00 UTC)
         var echo = TaskDueCalculator.DueEchoText(Task("2026-12-08"), Moscow, now);
-        Assert.Equal("сработает 2026-12-08 09:00 Europe/Moscow (время дня по умолчанию 09:00) — через 16 ч 0 мин", echo);
+        Assert.Equal("сработает 2026-12-08 09:00 Europe/Moscow (время дня по умолчанию 09:00) — через 13 ч 0 мин", echo);
     }
 
     [Fact]
@@ -157,9 +158,10 @@ public class TaskDueCalculatorTests
     public void DueEchoText_дальние_сроки_в_днях_и_часах()
     {
         var now = new DateTimeOffset(2026, 12, 7, 17, 0, 0, TimeSpan.Zero);
-        // 10.12 17:00 МСК = 14:00 UTC → ровно 3 суток от now (ветка ≥48 ч: «д», а не «ч»)
+        // 10.12 17:00 МСК = 14:00 UTC → 2 д 21 ч от now (ветка ≥48 ч: «д», а не «ч»;
+        // дробные TotalDays форматом "0" округлили бы до 3 — floor обязан быть)
         var echo = TaskDueCalculator.DueEchoText(Task("2026-12-10", "17:00"), Moscow, now);
-        Assert.Equal("сработает 2026-12-10 17:00 Europe/Moscow — через 3 д 0 ч", echo);
+        Assert.Equal("сработает 2026-12-10 17:00 Europe/Moscow — через 2 д 21 ч", echo);
     }
 
     [Fact]

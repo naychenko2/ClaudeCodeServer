@@ -119,15 +119,22 @@ public sealed class TasksToolset(
     // видела бы в ответе только dueDate/dueTime — те самые, что сама прислала, — и не замечала
     // сдвига. Строки строятся ПОСЛЕ компакт-фильтра (TaskDueCalculator.DueEchoText) и едут в
     // обоих режимах ответа: компактном и полном (MutationCard → null).
-    private McpToolCallResult MutationJson(TaskItem view, JsonObject arguments,
-        string? dueEcho = null, string? remindEcho = null, params string[] alsoSent)
+    // Отдельный метод, а не параметры MutationJson: позиционная строка его вызова (как
+    // "subtasks" у add_subtask) обязана остаться alsoSent, а не молча стать эхом.
+    private McpToolCallResult MutationJsonWithDueEcho(TaskItem view, JsonObject arguments, string ownerId)
     {
-        var card = MutationCard(view, arguments, alsoSent)
+        var tz = UserTimeZone(ownerId);
+        var dueEcho = TaskDueCalculator.DueEchoText(view, tz, DateTimeOffset.UtcNow);
+        var remindEcho = TaskDueCalculator.ReminderEchoText(view, tz, DateTimeOffset.UtcNow);
+        var card = MutationCard(view, arguments)
             ?? JsonSerializer.SerializeToNode(view, JsonOpts)!.AsObject();
         if (dueEcho is not null) card["dueLocal"] = dueEcho;
         if (remindEcho is { } echo) card["remindLocal"] = echo;
         return new(card.ToJsonString(JsonOpts));
     }
+
+    private McpToolCallResult MutationJson(TaskItem view, JsonObject arguments, params string[] alsoSent) =>
+        MutationCard(view, arguments, alsoSent) is { } card ? new(card.ToJsonString(JsonOpts)) : Json(view);
 
     public IReadOnlyList<McpToolSchema> ToolsFor(McpToolCallContext context) =>
         TryResolve(context, out var session, out _, out _)
@@ -398,10 +405,7 @@ public sealed class TasksToolset(
                 EpicWorkflowRecommend.Start(workflowRecommender, tasks, broadcaster, sessions, projects, log, created);
                 // Эхо срока (задача 30f6a219): пояс пользователя — по владельцу из токена хода, у
                 // ребёнка/container-пользователя он свой. Формирует TaskDueCalculator (общий с stdio).
-                var tz = UserTimeZone(context.OwnerId);
-                return MutationJson(ForCaller(created, session, context.OwnerId), arguments,
-                    dueEcho: TaskDueCalculator.DueEchoText(created, tz, DateTimeOffset.UtcNow),
-                    remindEcho: TaskDueCalculator.ReminderEchoText(created, tz, DateTimeOffset.UtcNow));
+                return MutationJsonWithDueEcho(ForCaller(created, session, context.OwnerId), arguments, context.OwnerId);
             }
 
             case "tasks_update":
@@ -759,10 +763,7 @@ public sealed class TasksToolset(
                     "штаб переписал задачу — блокер снят");
                 // Эхо срока (задача 30f6a219): как в create — модель видит фактический момент
                 // срока в поясе пользователя и остаток времени, расхождение с намерением видно сразу.
-                var tzUpdate = UserTimeZone(context.OwnerId);
-                return MutationJson(ForCaller(updated, session, context.OwnerId), arguments,
-                    dueEcho: TaskDueCalculator.DueEchoText(updated, tzUpdate, DateTimeOffset.UtcNow),
-                    remindEcho: TaskDueCalculator.ReminderEchoText(updated, tzUpdate, DateTimeOffset.UtcNow));
+                return MutationJsonWithDueEcho(ForCaller(updated, session, context.OwnerId), arguments, context.OwnerId);
             }
 
             case "tasks_complete":

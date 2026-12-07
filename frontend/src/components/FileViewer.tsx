@@ -1,5 +1,5 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, X, File, Trash2, Maximize2, Columns2, RotateCcw, Save, Download, Music, Menu, SquarePen, Eye, Code, Copy, Check, FileDiff, History, Users, MessageCircle, MessageSquare, ChevronLeft, ChevronRight, TableOfContents, Lightbulb, StickyNote, SquareStack, GitBranch } from 'lucide-react';
+import { AlertTriangle, X, File, Trash2, Maximize2, Columns2, RotateCcw, Save, Download, Music, Menu, SquarePen, Eye, Code, Copy, Check, FileDiff, History, Users, MessageCircle, MessageSquare, ChevronLeft, ChevronRight, TableOfContents, Lightbulb, StickyNote, SquareStack, GitBranch, Search } from 'lucide-react';
 import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism-light';
 import { oneLight, oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import tsx from 'react-syntax-highlighter/dist/esm/languages/prism/tsx';
@@ -66,7 +66,7 @@ import { C, FONT, FS, MODAL_W, R, SHADOW, SP, TB } from '../lib/design';
 import { ToolbarIconButton, PillSwitch } from './Toolbar';
 import { ToolbarOverflowMenu, type OverflowItem } from './ToolbarOverflowMenu';
 import { useToolbarOverflow } from '../hooks/useToolbarOverflow';
-import { Modal, ModalActions, Button, ConfirmDialog, FileTypeTile, useIsMobileModal, Menu as UiMenu, MenuItem, Chip, Notice } from './ui';
+import { Modal, ModalActions, Button, ConfirmDialog, FileTypeTile, useIsMobileModal, Menu as UiMenu, MenuItem, Chip, Notice, TextField } from './ui';
 import { DiffView } from './DiffView';
 import { SaveConflictDialog } from './SaveConflictDialog';
 import { registerCopyDoc, copyMarkdown, copyRenderedHtml } from '../lib/selectionScope';
@@ -701,6 +701,19 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
   const content = fileContent?.content ?? '';
   const hasUnsavedChanges = editing && editContent !== content;
 
+  // Поиск по файлу (П4, screens-project.md «fileview»): запрос и число совпадений
+  // для мобильного просмотра кода; сбрасывается со сменой файла в эффекте загрузки
+  const [fileFind, setFileFind] = useState('');
+  const findCount = useMemo(() => {
+    const q = fileFind.trim().toLowerCase();
+    if (!q || !content) return 0;
+    const lower = content.toLowerCase();
+    let n = 0;
+    let i = lower.indexOf(q);
+    while (i >= 0) { n++; i = lower.indexOf(q, i + q.length); }
+    return n;
+  }, [content, fileFind]);
+
   // Колонка свойств и комментариев встаёт сбоку, только если после неё документу остаётся
   // читаемая ширина. Порог считаем по просмотрщику, а не по окну: при открытых панелях
   // центр сжимается до трети экрана, и колонка в 290px оставляла документу лапшу
@@ -802,6 +815,7 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
     // Новый файл — ни прочитанной версии (etag), ни открытого конфликта (S2c-F2b)
     versionEtag.current = null;
     setSaveConflict(null);
+    setFileFind('');
     const key = `${project.id}\n${filePath}\n${sessionId ?? ''}\n${taskId ?? ''}`;
     contentKey.current = key;
     // sessionId (F2b) / taskId (FS-F1b): якорь чтения — дерево чата или дерево задачи;
@@ -970,6 +984,16 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
   // Понятный текст для ошибки мутации
   const mutationErrorText = (e: unknown, fallback: string) =>
     e instanceof OfflineError ? 'Действие недоступно офлайн' : fallback;
+
+  // «Скопировать путь» (П4, screens-project.md «fileview»): полный путь в буфер
+  const copyPath = async () => {
+    try {
+      await navigator.clipboard.writeText(filePath);
+      showToast('Путь скопирован', filePath);
+    } catch {
+      showToast('Не удалось скопировать путь', 'Буфер обмена недоступен', 'error');
+    }
+  };
 
   // ——— Конфликт сохранения (S2c-F2b, п.27) ———
   // Вид и тексты диалога держит SaveConflictDialog (S2c-F1); здесь — только данные конфликта
@@ -1452,6 +1476,12 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
   // .mid узнаём только по имени: files/content отдаёт его текстом (isBinary=false, без
   // base64), и полагаться на эти поля нельзя. Вне проекта URL файла нет
   const isMidiViewing = !loading && !loadError && tab === 'file' && isMidi && !isHostMode && !!fileContent;
+  // Мобильный просмотр простого текста (П4): код с номерами строк и поиск по файлу.
+  // Условие то же, что у ветки SyntaxHighlighter ниже, плюс мобильность
+  const mobilePlainCode = isMobile && tab === 'file' && !loading && !loadError && !!fileContent
+    && !fileContent.isBinary && !fileContent.isImage && !fileContent.isVideo && !fileContent.isAudio
+    && !fileContent.isDocument && !isMarkdown && !isNotesFile && !isDrawio && !isExcalidraw
+    && !isMidiViewing && !editing;
   const loadMidi = async () => {
     const url = viaAgent ? await agentStreamUrl(project.id, filePath) : api.files.fileUrl(project.id, filePath, sessionId, taskId);
     const r = await fetch(url);
@@ -1982,10 +2012,20 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
         // Имя файла — единственный гибкий элемент. Основа — flex-item (flex:1 1 auto, minWidth:0,
         // ellipsis — сжимается «…»), расширение — отдельный flex-item (flexShrink:0 — всегда видно,
         // не уходит под многоточие; Глеб m1 = Майя m4). title — полный путь.
-        <>
-          <span style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{nameBase}</span>
-          {nameExt && <span style={{ flexShrink: 0 }}>{nameExt}</span>}
-        </>
+        // Мобила (П4, screens-project.md «fileview»): имя и путь двумя строками в шапке 56
+        isMobile ? (
+          <span style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minWidth: 0 }}>
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{nameBase}{nameExt}</span>
+            <span style={{ fontSize: 10.5, fontWeight: 400, color: C.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {filePath.includes('/') ? filePath.slice(0, filePath.lastIndexOf('/')) : 'корень проекта'}
+            </span>
+          </span>
+        ) : (
+          <>
+            <span style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{nameBase}</span>
+            {nameExt && <span style={{ flexShrink: 0 }}>{nameExt}</span>}
+          </>
+        )
       }
       nameTitle={filePath}
       nameTestId="file-name"
@@ -2110,6 +2150,15 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
           <ToolbarOverflowMenu isMobile={isMobile} items={menuItems} title="Ещё" />
         )}
 
+        {/* «Скопировать путь» (П4): на мобиле — иконка в шапке рядом с главным действием */}
+        {isMobile && (
+          <span style={{ display: 'flex', flexShrink: 0 }}>
+            <ToolbarIconButton isMobile onClick={() => void copyPath()} title="Скопировать путь">
+              <Copy size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+            </ToolbarIconButton>
+          </span>
+        )}
+
         {/* На мобиле правого якоря нет — главное действие ставим в конце строки */}
         {isMobile && actionSlot}
 
@@ -2210,6 +2259,45 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
         <Notice tone="info" icon={GitBranch} data-testid="file-task-notice" style={{ margin: `${SP.sm}px ${SP.md}px 0`, flexShrink: 0 }}>
           {branch ? `Из ветки ${branch} · только просмотр` : 'Из ветки задачи · только просмотр'}
         </Notice>
+      )}
+
+      {/* П4 (screens-project.md «fileview»): строка правок 48 ведёт в дифф и поиск
+          по файлу — полосой под шапкой, над содержимым */}
+      {isMobile && diff && diffStats && tab !== 'diff' && !editing && (
+        <button
+          onClick={() => selectTab('diff')}
+          style={{
+            display: 'flex', alignItems: 'center', gap: 8, width: '100%', minHeight: 48,
+            padding: '0 12px', background: C.bgSelected, border: 'none',
+            borderBottom: `1px solid ${C.border}`, cursor: 'pointer', textAlign: 'left',
+            fontFamily: FONT.sans, fontSize: FS.sm, color: C.textPrimary, flexShrink: 0,
+          }}
+        >
+          <FileDiff size={16} strokeWidth={ICON_STROKE} style={{ color: C.accent, flexShrink: 0 }} />
+          <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            Есть незакоммиченные правки
+          </span>
+          <span style={{ fontFamily: FONT.mono, fontSize: 11.5, color: C.success }}>+{diffStats.added}</span>
+          <span style={{ fontFamily: FONT.mono, fontSize: 11.5, color: C.danger }}>−{diffStats.removed}</span>
+          <ChevronRight size={14} strokeWidth={ICON_STROKE} style={{ color: C.textMuted, flexShrink: 0 }} />
+        </button>
+      )}
+      {mobilePlainCode && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 12px', borderBottom: `1px solid ${C.border}`, flexShrink: 0 }}>
+          <Search size={14} strokeWidth={ICON_STROKE} style={{ color: C.textMuted, flexShrink: 0 }} />
+          <TextField
+            type="search"
+            value={fileFind}
+            onChange={v => setFileFind(v)}
+            placeholder="Поиск по файлу"
+            style={{ flex: 1, minWidth: 0, height: 40, fontSize: FS.sm }}
+          />
+          {fileFind.trim() && (
+            <span style={{ fontFamily: FONT.mono, fontSize: 11, color: findCount ? C.accent : C.textMuted, flexShrink: 0 }}>
+              {findCount ? `${findCount}` : 'нет'}
+            </span>
+          )}
+        </div>
       )}
 
       {/* Содержимое. Для .md (просмотр и редактирование) — белый «лист» вместо
@@ -2423,8 +2511,12 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
             {fileContent?.isBinary && !isMidiViewing && !fileContent.isImage && !fileContent.isVideo && !fileContent.isAudio && !fileContent.isDocument && (
               <EmptyState
                 icon={<File size={ICON_SIZE.xl} strokeWidth={ICON_STROKE} />}
-                title="Нельзя показать"
-                subtitle={`${fileName} — бинарный файл${fileSizeMb ? `, ${fileSizeMb} МБ` : ''}`}
+                // Контракт П4: на мобильном экране ошибка формулируется как «Файл не
+                // прочитался: он двоичный или слишком большой»; десктоп не трогаем
+                title={isMobile ? 'Файл не прочитался' : 'Нельзя показать'}
+                subtitle={isMobile
+                  ? 'он двоичный или слишком большой'
+                  : `${fileName} — бинарный файл${fileSizeMb ? `, ${fileSizeMb} МБ` : ''}`}
                 action={
                   fileContent.base64 ? (
                     <button onClick={handleDownload} style={{ ...btnPrimary, padding: '8px 16px' }}>
@@ -2545,6 +2637,10 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
                       </div>
                     </div>
                   )
+                  : isMobile
+                  // Мобила (П4): свой рендер кода — колонка номеров 40, перенос длинных
+                  // строк без горизонтальной прокрутки, подсветка поиска по файлу
+                  ? <MobileCodeView content={content} query={fileFind} />
                   : <div data-selection-scope="doc" data-selection-priority="2"><SyntaxHighlighter
                       language={getLanguage(filePath)}
                       style={codeTheme}
@@ -2892,6 +2988,70 @@ function BlameView({ lines }: { lines: GitBlameLine[] }) {
           </span>
           <span style={{ width: 40, textAlign: 'right', padding: '0 7px', color: C.textMuted, userSelect: 'none', flexShrink: 0 }}>{l.line}</span>
           <span style={{ flex: 1, whiteSpace: 'pre-wrap', wordBreak: 'break-all', color: C.textHeading, paddingRight: 10 }}>{l.content || ' '}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// Мобильный просмотр файла (П4, screens-project.md «fileview»): код с номерами
+// строк в колонке 40, длинные строки переносятся (pre-wrap + break-all) —
+// горизонтальной прокрутки нет. Поиск по файлу подсвечивает совпадения, первое
+// из них прокручивается в вид; пустой файл — empty-state «Файл пустой».
+function MobileCodeView({ content, query }: { content: string; query: string }) {
+  const lines = useMemo(() => content.split('\n'), [content]);
+  const q = query.trim().toLowerCase();
+  const firstMatchLine = useMemo(() => {
+    if (!q) return -1;
+    return lines.findIndex(l => l.toLowerCase().includes(q));
+  }, [lines, q]);
+  const firstRef = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => {
+    if (firstMatchLine >= 0) firstRef.current?.scrollIntoView({ block: 'center' });
+  }, [firstMatchLine]);
+
+  if (!content) {
+    return (
+      <EmptyState
+        icon={<File size={ICON_SIZE.xl} strokeWidth={ICON_STROKE} />}
+        title="Файл пустой"
+        subtitle="В нём ни одной строки. Напишите в чате, что в нём должно быть."
+      />
+    );
+  }
+
+  const renderText = (text: string) => {
+    if (!q) return text || ' ';
+    const lower = text.toLowerCase();
+    const out: ReactNode[] = [];
+    let pos = 0;
+    let k = lower.indexOf(q);
+    let n = 0;
+    while (k >= 0) {
+      if (k > pos) out.push(text.slice(pos, k));
+      out.push(
+        <mark key={n++} style={{ background: C.accentLight, color: 'inherit', borderRadius: 2 }}>
+          {text.slice(k, k + q.length)}
+        </mark>,
+      );
+      pos = k + q.length;
+      k = lower.indexOf(q, pos);
+    }
+    out.push(text.slice(pos) || ' ');
+    return out;
+  };
+
+  return (
+    <div data-selection-scope="doc" data-selection-priority="2" style={{ fontFamily: FONT.mono, fontSize: 12.5, lineHeight: 1.55, overflowX: 'hidden', paddingBottom: 24 }}>
+      {lines.map((text, i) => (
+        <div key={i} style={{ display: 'flex', alignItems: 'flex-start' }}>
+          <span style={{ width: 40, flexShrink: 0, textAlign: 'right', paddingRight: 8, color: C.textMuted, userSelect: 'none' }}>{i + 1}</span>
+          <span
+            ref={i === firstMatchLine ? firstRef : undefined}
+            style={{ flex: 1, minWidth: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-all', color: C.textHeading, paddingRight: 10 }}
+          >
+            {renderText(text)}
+          </span>
         </div>
       ))}
     </div>

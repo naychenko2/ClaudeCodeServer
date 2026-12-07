@@ -13,7 +13,7 @@ import { useIsMobile } from '../../lib/breakpoints';
 // dense — узкие поля по бокам (6 вместо 10): тесный ряд, где каждый пиксель отдан подписи.
 export function Chip({
   children, onClick, selected, dashed, title, maxW, touch, leading, onRemove,
-  variant = 'soft', large, dense, removeLabel, keyboard, minHeight, disabled, isMobile,
+  variant = 'soft', large, dense, removeLabel, keyboard, minHeight, disabled, isMobile, ariaPressed,
 }: {
   children: ReactNode;
   onClick?: () => void;
@@ -40,6 +40,9 @@ export function Chip({
   // Мобильная ветка каркаса Г: цель ≥40×40 вокруг пилюли 28. Не задан — чип
   // решает сам через useIsMobile; явный false держит десктоп-вид.
   isMobile?: boolean;
+  // aria-pressed для toggle-чипа как для КНОПКИ-переключателя (чипы-вкладки
+  // макета project.html: aria-pressed на каждой чип-кнопке). Не задан — атрибута нет.
+  ariaPressed?: boolean;
 }) {
   const detected = useIsMobile();
   const mobile = isMobile ?? detected;
@@ -84,6 +87,7 @@ export function Chip({
           onClick={onClick}
           title={title}
           aria-disabled={disabled ? 'true' : undefined}
+          aria-pressed={ariaPressed}
           style={{
             display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
             minWidth: TB.iconHitMobile, minHeight: TB.iconHitMobile, padding: 0,

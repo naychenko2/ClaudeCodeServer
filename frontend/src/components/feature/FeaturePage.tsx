@@ -32,6 +32,7 @@ import {
 } from './FeaturePageHeader';
 import { FeaturePageTabs } from './FeaturePageTabs';
 import { FeaturePageHero } from './FeaturePageHero';
+import { FeaturePageMobile } from './FeaturePageMobile';
 import { buildFeatureHeaderModel } from './FeaturePageHeroModel';
 import { FeatureFirstScreen } from './FeatureFirstScreen';
 import { FeatureProcessGraphSection } from './FeatureProcessGraphSection';
@@ -322,8 +323,66 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
 
   // Тело: одно из пяти состояний (макет §5.7). В ok — каркас: мета, тревога,
   // вкладки, содержимое вкладки.
+  //
+  // Мобила (П3, screens-project.md §«Фича · сводка»): отдельная раскладка — чипы
+  // вкладок + содержимое (FeaturePageMobile); данные — из того же стора. Ветки
+  // notFound/disabled общие: чипы бессмысленны, когда фичи нет или подсистема выключена.
   let body: ReactNode;
-  if (page.status === 'loading') {
+  if (isMobile && (page.status === 'loading' || page.status === 'error' || page.status === 'ok')) {
+    // «Ответить …» — то же решение, что десктоп: мерж — диалог мержа, ожидание — чат
+    // тревоги (тот же маршрут, что onAnswerAsk ниже, только с блокировкой двойного
+    // тапа — она живёт в плашке FeaturePageMobile).
+    const mAsk = page.status === 'ok' ? (page.page.brief?.ask ?? null) : null;
+    const mOnAnswer = mAsk?.source === 'merge'
+      ? openMergeDialog
+      : mAsk?.sessionId
+        ? () => {
+            recordFeatureReturn(featureId, { kind: 'chat', id: mAsk.sessionId! }, title);
+            void openChatById(mAsk.sessionId!);
+          }
+        : undefined;
+    // Маршрут-предложение (F08): подтверждение — блокирующий поток («исполнители не
+    // стартуют, пока маршрут не подтверждён»), на мобиле живёт над вкладками: строка
+    // и шторка — FeaturePageWorkflowConfirm (сама гейтится), плашка — здесь.
+    const mRun = page.status === 'ok' ? page.page.run : null;
+    const mProposal = mRun ? hasProposalGraph(mRun) : false;
+    body = (
+      <>
+        {mRun && (
+          <FeaturePageWorkflowConfirm
+            run={mRun}
+            featureId={featureId}
+            projectId={mRun.epic?.projectId ?? projectId ?? undefined}
+            isMobile
+            open={confirmOpen}
+            onOpen={openConfirm}
+            onSheetClosed={closeConfirmSheet}
+          />
+        )}
+        {mProposal && (
+          <div data-testid="feature-page-unconfirmed" style={{ marginTop: SP.sm }}>
+            <Notice
+              icon={Workflow}
+              action={<Button size="xs" variant="ghost" dataTestId="feature-page-unconfirmed-confirm" style={{ minHeight: TB.iconHitMobile }} onClick={openConfirm}>Подтвердить</Button>}
+            >
+              Разрез готов, дальше работа стоит: исполнители не стартуют, пока маршрут не подтверждён.
+            </Notice>
+          </div>
+        )}
+        <FeaturePageMobile
+          featureId={featureId}
+          title={title}
+          page={page}
+          headerModel={headerModel}
+          tag={tag}
+          onOpenKeyChat={onOpenKeyChat}
+          onOpenFile={onOpenFile}
+          onAnswerAsk={mOnAnswer}
+          onRetry={() => refetchFeaturePage(featureId)}
+        />
+      </>
+    );
+  } else if (page.status === 'loading') {
     body = <FeatureFirstScreen status="loading" mainTab={mainTab} isMobile={isMobile} onRetry={() => refetchFeaturePage(featureId)} />;
   } else if (page.status === 'error') {
     body = <FeatureFirstScreen status="error" mainTab={mainTab} isMobile={isMobile} onRetry={() => refetchFeaturePage(featureId)} />;
@@ -521,7 +580,12 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
       // в теле (FeaturePageHero), на любой ширине — в тулбаре его нет ни на десктопе, ни
       // на мобиле. Ряд остаётся глифом, состоянием и действиями; пустой flex-контейнер
       // CenterViewShell держит действия у правого края (как десктопная ветка).
-      name={null}
+      // Мобила (П3): имя фичи — в шапке 56 (спека: «назад», имя, «Чат фичи»); в теле
+      // у мобилы отдельного H1 нет — карточка сводки начинается с тега состояния.
+      // testid — только у мобилы: десктоп-инвариант Ш4а («имени в тулбаре нет»)
+      // проверяется отсутствием узла, пустой span с testid его сломал бы.
+      name={isMobile ? title : null}
+      nameTestId={isMobile ? 'feature-page-title' : undefined}
       leading={
         // Глиф состояния — аналог плитки типа файла (14 px).
         <span data-testid="feature-page-glyph" style={{ display: 'flex', flexShrink: 0 }}>
@@ -529,8 +593,16 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
         </span>
       }
       trailing={
-        // Тег (1280) · главное действие (1280) · ⋯ (макет §1/§11).
-        <FeaturePageToolbar run={run} feature={feature} isMobile={isMobile} onMerge={openMergeDialog} canClose={canClose} />
+        // Мобила (П3): в шапке 56 — «Чат фичи» (спека: «назад», имя, «чат фичи»);
+        // тег состояния и прогресс — в карточке сводки. Шторка ⋯ (пауза/закрытие/
+        // возобновление) остаётся: действия фичи никуда не делись.
+        // Десктоп: тег (1280) · главное действие (1280) · ⋯ (макет §1/§11).
+        <>
+          {isMobile && onOpenKeyChat && (
+            <Button size="sm" variant="ghost" dataTestId="feature-page-key-chat" style={{ minHeight: TB.iconHitMobile }} onClick={onOpenKeyChat}>Чат фичи</Button>
+          )}
+          <FeaturePageToolbar run={run} feature={feature} isMobile={isMobile} onMerge={openMergeDialog} canClose={canClose} />
+        </>
       }
       rootRef={rootRef}
       rootTestId="feature-page"
@@ -543,8 +615,9 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
         <div style={{ flex: 1, overflow: 'auto', minHeight: 0, padding: `${SP.lg}px ${SP.lg}px ${SP.xl}px` }}>
           {stageView ?? (<>
             {/* Шапка в теле: тег, название, мета (Ш4б: этап — здесь, один раз; у завершённой —
-               строка состояния и счётчики со ссылкой на «Разбор»). */}
-            <FeaturePageHero title={title} tag={tag} model={headerModel} onOpenReview={() => setFeatureMainTab('review')} isMobile={isMobile} />
+               строка состояния и счётчики со ссылкой на «Разбор»). Мобила (П3): имя — в шапке
+               56, состояние и прогресс — в карточке сводки; героя в теле нет. */}
+            {!isMobile && <FeaturePageHero title={title} tag={tag} model={headerModel} onOpenReview={() => setFeatureMainTab('review')} isMobile={isMobile} />}
             {body}
           </>)}
         </div>

@@ -65,6 +65,7 @@ import { C, R, SHADOW, SP, FS, PANEL_ANIM, CHAT_MAX_W, CHAT_GUTTER_L, CHAT_GUTTE
 import { VAR_PAD_R, VAR_SHIFT, VAR_W, useChatGutter } from '../lib/chatGutter';
 import { navPush, type NavSnapshot } from '../lib/nav';
 import { FeatureChatCard, type FeatureHeaderParts } from './chat/feature/FeatureChatCard';
+import { FeatureChatStrip } from './chat/feature/FeatureChatStrip';
 import { useIsTouch } from '../lib/breakpoints';
 import { setChatContext, AI_RECOMPUTE_EVENT } from '../lib/ai/chatContext';
 import { setFabObstacle } from '../lib/ai/fabObstacle';
@@ -334,7 +335,7 @@ function userRequestHistory(items: ChatItem[]): string[] {
     .map((it) => it.text);
 }
 
-export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader, onOpenTaskAside, pendingMessage, onPendingMessageSent, onSessionUpdated, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader }: Props) {
+export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader, onOpenTaskAside, pendingMessage, onPendingMessageSent, onSessionUpdated, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader, pocket, onOpenPanels, panelsBadge, onBranchChat }: Props) {
   const { items, isWaiting, isJoined, isHistoryLoading, isEarlierLoading, earlierRequestable, loadEarlier, rateLimits, isCompacting, compactNote, liveContextTokens, workLoop: liveWorkLoop, teamImplement: liveTeamImplement, teamPlanning: liveTeamPlanning, teamWavePulse, promptSuggestion, pending, composerRestore, consumeRestore, send: rawSend, allowPermission: rawAllowPermission, denyPermission: rawDenyPermission, allowAlways: rawAllowAlways, answerQuestion: rawAnswerQuestion, respondPlan: rawRespondPlan, respondTeamPlan: rawRespondTeamPlan, respondTeamEscalation: rawRespondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, cancelPending, preemptForPending } = useSession(session.id, project?.id, (session.participants?.length ?? 0) > 1);
   // Участник общего проекта не запускает ходы и не отвечает агенту (бэк откажет): все входы
   // вне композера идут через гейт в точке отправки, а не каждый со своей проверкой
@@ -3149,6 +3150,14 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
           рисует свою тонкую полосу-ярлык (проект + zoom), это не дубль шапки.
           headerDragProps — шапка работает второй ручкой перетаскивания колонки */}
       {headerDragProps ? <div {...headerDragProps}>{headerBar}</div> : headerBar}
+
+      {/* Строка фичи (П3, screens-chat.md §«Чат»): под шапкой — одна цель 48 на всю
+          ширину, тап ведёт на страницу фичи. Только мобила: на десктопе фича живёт
+          в шапке (ссылка-заголовок, крошка, кромка-трекер). В стене (embedded) и
+          детском режиме строки нет — там шапка своя. */}
+      {isMobile && !embedded && !childFeedKinds && (
+        <FeatureChatStrip sessionId={session.id} projectId={session.projectId ?? null} />
+      )}
 
       {/* Плашка «Этот чат в архиве» — для случая, когда архивный чат открыт намеренно
           (из режима «Архивные» или по прямой ссылке). Это НЕ случай увода центра при

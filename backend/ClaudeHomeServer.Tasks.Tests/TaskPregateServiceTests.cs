@@ -51,9 +51,13 @@ public class TaskPregateServiceTests : IDisposable
         public bool WaitCancellation { get; set; }
         // Отказ шва (как у настоящей вертикали TestRuns при оборванном прогоне)
         public string? Refusal { get; set; }
+        // Хук середины прогона: в это время боевой pregate-affected.py пишет explain.json —
+        // тесты объяснения отбора (В2-G1) пишут его так же — ПОСЛЕ старта предгейта
+        public Action? OnRun { get; set; }
         public Task<PregateVerdict> RunAsync(PregateRequest request, CancellationToken ct)
         {
             Request = request;
+            OnRun?.Invoke();
             if (WaitCancellation) ct.WaitHandle.WaitOne(TimeSpan.FromSeconds(10));
             return Task.FromResult(Refusal is { } refusal
                 ? PregateVerdict.Refused(refusal)
@@ -374,5 +378,104 @@ public class TaskPregateServiceTests : IDisposable
         PregateRules.UiRoutes("пишем про /#/ui-kit без маркера").Should().BeEmpty();
         PregateRules.UiRoutes("UI-маркеры: /a").Should().BeEmpty("имя маркера точное");
         PregateRules.UiRoutes(null).Should().BeEmpty();
+    }
+
+    // --- объяснение отбора (В2-G1) ---
+
+    // Путь объяснения отбора в дереве шага — тот же, что читает ExplainBlock
+    private string ExplainPath => Path.Combine(_dir, ".cc-attachments", "pregate", "explain.json");
+
+    private void WriteExplain(string json, double? ageSeconds = null)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(ExplainPath)!);
+        File.WriteAllText(ExplainPath, json);
+        // mtime задаём явно: у coarse-часов ядра mtime записи может отставать от UtcNow
+        // до тика (~4 мс), а боевой файл пишется скриптом через секунды после старта —
+        // «свежий» в тесте значит «позже старта на величину больше зазора»
+        if (ageSeconds is { } age)
+            File.SetLastWriteTimeUtc(ExplainPath, DateTime.UtcNow - TimeSpan.FromSeconds(age));
+        else
+            File.SetLastWriteTimeUtc(ExplainPath, DateTime.UtcNow + TimeSpan.FromSeconds(2));
+    }
+
+    // Свежий файл с двумя проектами: файл пишется ВНУТРИ прогона (OnRun) — как боевой
+    // pregate-affected.py пишет его во время проверок build/fast, после старта предгейта
+    private const string ExplainJson = "{\"base\": \"a1b2\", \"fallback\": null, \"projects\": [" +
+        "{\"path\": \"backend/A.Tests.csproj\", \"reasons\": [{\"file\": \"backend/A/Calc.cs\", \"rule\": \"own\"}]}," +
+        "{\"path\": \"backend/B.Tests.csproj\", \"reasons\": [{\"file\": \"backend/B/X.cs\", \"rule\": \"graph\"}]}]}";
+
+    [Fact]
+    public async Task СвежийExplain_ВКарточкеУровеньL0ЧислоИПеречень()
+    {
+        _pregate.OnRun = () => WriteExplain(ExplainJson);
+
+        await Run();
+
+        var record = _tasks.GetById(_task.Id)!.Pregate!;
+        record.Summary.Should().Contain("Уровень: L0")
+            .And.Contain("Затронуто тест-проектов: 2")
+            .And.Contain("backend/A.Tests.csproj ← backend/A/Calc.cs (own)")
+            .And.Contain("backend/B.Tests.csproj ← backend/B/X.cs (graph)")
+            .And.NotContain("Фолбэк");
+    }
+
+    [Fact]
+    public async Task ExplainСФолбэком_ПричинаВКарточке()
+    {
+        _pregate.OnRun = () => WriteExplain("""{"base": null, "fallback": "изменён Core (контракты) backend/Core/C.cs", "projects": []}""");
+
+        await Run();
+
+        _tasks.GetById(_task.Id)!.Pregate!.Summary.Should()
+            .Contain("Затронуто тест-проектов: 0 (сужения не было — фолбэк)")
+            .And.Contain("Фолбэк: изменён Core (контракты) backend/Core/C.cs");
+    }
+
+    [Fact]
+    public async Task НетФайлаExplain_Недоступно_ВердиктПрежний()
+    {
+        await Run();
+
+        var record = _tasks.GetById(_task.Id)!.Pregate!;
+        record.Summary.Should().Contain(TaskPregateService.ExplainUnavailable);
+        record.Green.Should().BeTrue("вердикт не меняется от отсутствия объяснения");
+    }
+
+    [Fact]
+    public async Task БитыйJson_Недоступно()
+    {
+        _pregate.OnRun = () => WriteExplain("{не json");
+
+        await Run();
+
+        _tasks.GetById(_task.Id)!.Pregate!.Summary.Should().Contain(TaskPregateService.ExplainUnavailable);
+    }
+
+    // Файл от прошлого предгейта: записан ДО старта текущего — по mtime отсекается,
+    // иначе карточка показывала бы набор проверок чужого прогона
+    [Fact]
+    public async Task УстаревшийExplain_Недоступно()
+    {
+        WriteExplain(ExplainJson, ageSeconds: 60);
+
+        await Run();
+
+        _tasks.GetById(_task.Id)!.Pregate!.Summary.Should().Contain(TaskPregateService.ExplainUnavailable);
+    }
+
+    [Fact]
+    public async Task Больше10Проектов_ДесятьСтрокИХвост()
+    {
+        var projects = string.Join(", ", Enumerable.Range(0, 12).Select(i =>
+            $$"""{"path": "backend/P{{i}}.Tests.csproj", "reasons": [{"file": "backend/P{{i}}/X.cs", "rule": "own"}]}"""));
+        _pregate.OnRun = () => WriteExplain($$"""{"base": null, "fallback": null, "projects": [{{projects}}]}""");
+
+        await Run();
+
+        var summary = _tasks.GetById(_task.Id)!.Pregate!.Summary;
+        summary.Should().Contain("Затронуто тест-проектов: 12")
+            .And.Contain("…и ещё 2 проектов без перечисления");
+        summary.Split('\n').Count(line => line.Contains("←")).Should().Be(10,
+            "перечисление — до 10 строк «проект ← файл (правило)»");
     }
 }

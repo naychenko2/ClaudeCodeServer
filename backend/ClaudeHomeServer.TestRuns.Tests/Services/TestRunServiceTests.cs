@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Text.Json;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services.Execution;
 using ClaudeHomeServer.Services.TestRuns;
@@ -1571,9 +1572,132 @@ public class TestRunServiceTests : IDisposable
         // стартует строго после гашения процессов прогона; сборка, начавшаяся при живом
         // прогоне (слот не держится), вклинилась бы раньше и последним событием стала kill
         events.Should().NotBeEmpty();
-        events.Last().Should().Be("start:other", "чужая сборка — после гашения прогона, слот держится до конца");
+        events.Last().Should().Be("start:other", "чужая сборка — после гашения прогоона, слот держится до конца");
         events.Contains("kill").Should().BeTrue("прогон при отмене гасится через launcher.Kill");
         Directory.Delete(other, recursive: true);
     }
+
+    // --- учёт полных прогонов до L2 (В2-G1) ---
+
+    // Сервис с журналом: SolutionLanes=false — обычный конвейер build/list/test
+    // (полосы решения — предмет тестов полос, не этого)
+    private TestRunService LedgerService(FakeLauncher launcher, string dir) =>
+        new(launcher, new TestRunsOptions { SolutionLanes = false, FullRunsDirectory = dir }, new BuildConcurrencyGate(1),
+            TimeSpan.FromSeconds(5), TimeSpan.Zero, machine: () => Quiet,
+            fullRuns: new FullRunLedger(null) { GitHead = _ => ("feat/x", "abc1234") });
+
+    private TestRunRequest FullRequest(string? filter = null, string target = "backend/ClaudeHomeServer.slnx") =>
+        new(NewProject(), _root, "sess-full", Target: target, Filter: filter);
+
+    [Fact]
+    public async Task ПолныйПрогон_СтрокаВЖурнале_ИОтклонениеВСводке()
+    {
+        var dir = Path.Combine(_root, "full-runs");
+        var launcher = RealRun(testExit: 0);
+        var service = LedgerService(launcher, dir);
+
+        var result = await service.RunDotnetAsync(FullRequest(), null, CancellationToken.None).WaitAsync(Wait);
+
+        result.FullSolutionRun.Should().BeTrue();
+        result.ExitCode.Should().Be(0);
+        var lines = File.ReadAllLines(Path.Combine(dir, FullRunLedger.FileName));
+        lines.Length.Should().Be(1);
+        var json = JsonDocument.Parse(lines[0]).RootElement;
+        json.GetProperty("at").GetString().Should().NotBeNullOrEmpty();
+        json.GetProperty("sessionId").GetString().Should().Be("sess-full");
+        json.GetProperty("tree").GetString().Should().Be(_root);
+        json.GetProperty("branch").GetString().Should().Be("feat/x");
+        json.GetProperty("headSha").GetString().Should().Be("abc1234");
+        json.GetProperty("target").GetString().Should().Be("backend/ClaudeHomeServer.slnx");
+        json.GetProperty("outcome").GetString().Should().Be("success");
+        service.FormatResult(result).Should().Contain(TestRunSummaryFormatter.FullRunNote,
+            "сводка полного прогона называет отклонение от процесса");
+    }
+
+    [Fact]
+    public async Task ПрогонПроектаИлиСФильтром_ЗаписейНет()
+    {
+        var dir = Path.Combine(_root, "full-runs-none");
+        var launcher = RealRun(testExit: 0);
+        var service = LedgerService(launcher, dir);
+
+        await service.RunDotnetAsync(Request(), null, CancellationToken.None).WaitAsync(Wait);
+        await service.RunDotnetAsync(FullRequest(filter: "FullyQualifiedName~X"), null, CancellationToken.None).WaitAsync(Wait);
+        await service.RunDotnetAsync(FullRequest(target: "backend/affected.slnx"), null, CancellationToken.None).WaitAsync(Wait);
+
+        File.Exists(Path.Combine(dir, FullRunLedger.FileName)).Should().BeFalse(
+            "полный — только backend/ClaudeHomeServer.slnx без filter: affected.slnx и прогоны с filter не пишутся");
+    }
+
+    // Сбой записи в журнал (каталог недоступен, шов бросил) — прогон и сводка целы,
+    // исключение наружу не выходит
+    [Fact]
+    public async Task СбойЗаписиЖурнала_ПрогонИСводкаЦелы()
+    {
+        var launcher = RealRun(testExit: 0);
+        var ledger = new FullRunLedger(null)
+        {
+            GitHead = _ => ("feat/x", "abc1234"),
+            Write = _ => throw new IOException("каталог недоступен"),
+        };
+        var service = new TestRunService(launcher, new TestRunsOptions { SolutionLanes = false }, new BuildConcurrencyGate(1),
+            TimeSpan.FromSeconds(5), TimeSpan.Zero, machine: () => Quiet, fullRuns: ledger);
+
+        var result = await service.RunDotnetAsync(FullRequest(), null, CancellationToken.None).WaitAsync(Wait);
+
+        result.Refusal.Should().BeNull("сбой записи журнал не возвращает отказом");
+        result.Phase.Should().Be(TestRunPhase.Test);
+        result.ExitCode.Should().Be(0);
+        service.FormatResult(result).Should().Contain("dotnet test: все тесты прошли")
+            .And.Contain(TestRunSummaryFormatter.FullRunNote);
+    }
+
+    // --- журнал полных прогонов: параллельная запись и исходы ---
+    [Fact]
+    public void ИсходПрогона_Строкой()
+    {
+        TestRunResult Base(string? refusal, bool cancelled = false, bool timedOut = false, int? exit = null) =>
+            new(refusal, exit, cancelled, timedOut, TimeSpan.Zero, []);
+        FullRunLedger.OutcomeOf(Base(null, exit: 0)).Should().Be("success");
+        FullRunLedger.OutcomeOf(Base(null, exit: 1)).Should().Be("failed");
+        FullRunLedger.OutcomeOf(Base(null, cancelled: true, exit: null)).Should().Be("cancelled");
+        FullRunLedger.OutcomeOf(Base(null, timedOut: true, exit: null)).Should().Be("timeout");
+        FullRunLedger.OutcomeOf(Base("дерево занято")).Should().Be("refused");
+    }
+
+    // Два одновременных полных прогона в разных деревьях — обе строки целиком без перемешивания.
+    // Все 20 задач через TCS-барьер стартуют одновременно; лок на путь файла держит строки
+    [Fact]
+    public async Task ДвадцатьПараллельныхЗаписей_СтрокиЦелые()
+    {
+        var dir = Path.Combine(_root, "full-runs-parallel");
+        var ledger = new FullRunLedger(null) { GitHead = _ => (null, null) };
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var counter = 0;
+        var workers = Enumerable.Range(0, 20).Select(i => Task.Run(() =>
+        {
+            // Обратный барьер: последний добравшийся снимает всех — Task.Delay нет
+            if (Interlocked.Increment(ref counter) == 20) ready.TrySetResult();
+            ready.Task.Wait();
+            ledger.Append(dir, "s" + i, _root, "backend/ClaudeHomeServer.slnx",
+                new TestRunResult(null, 0, false, false, TimeSpan.Zero, []));
+        })).ToArray();
+        await Task.WhenAll(workers).WaitAsync(Wait);
+
+        var lines = File.ReadAllLines(Path.Combine(dir, FullRunLedger.FileName));
+        lines.Should().HaveCount(20);
+        lines.Should().OnlyContain(line => JsonDocument.Parse(line).RootElement.GetProperty("sessionId").GetString()!.StartsWith("s"),
+            "каждая строка — валидный JSON (без перемешивания под блокировкой)");
+    }
+
+    [Fact]
+    public void КаталогNull_ЗаписиНет()
+    {
+        var ledger = new FullRunLedger(null) { GitHead = _ => ("b", "c") };
+        FluentActions.Invoking(() => ledger.Append(null, "s", _root, "backend/ClaudeHomeServer.slnx",
+            new TestRunResult(null, 0, false, false, TimeSpan.Zero, []))).Should().NotThrow();
+        File.Exists(Path.Combine(_root, FullRunLedger.FileName)).Should().BeFalse();
+    }
 }
+
 

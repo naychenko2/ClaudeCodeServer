@@ -17,6 +17,11 @@ public static class TestRunSummaryFormatter
     // объект в сообщении assert'а) иначе вытесняла все остальные детали (L-b ревью этапа 2)
     public const int MaxLineChars = 400;
 
+    // Строка сводки полного прогона решения на итерации (В2-G1): прогон не запрещается, но
+    // честно называется отклонением от процесса (docs/operations/testing.md, «Уровни прогона»)
+    internal const string FullRunNote = "Полный прогон решения до L2 — отклонение от процесса "
+        + "(docs/operations/testing.md, «Уровни прогона»).";
+
     // Escape-последовательности терминала: CSI (цвета «ESC[31m», курсор) и OSC (ссылки
     // «ESC]8;;…BEL»). Playwright кладёт цвета прямо в error.message JSON-отчёта, и
     // FORCE_COLOR=0 их не убирает — без вычистки модель и карточка видят «\u001b[2mexpect(»
@@ -48,6 +53,9 @@ public static class TestRunSummaryFormatter
         var trailer = r.ArtifactsPath is { } path ? $"\n\nАртефакты прогона: {path}/ ({ArtifactsNote(r)})." : "";
         var text = new Budget(maxBytes - Bytes(trailer));
         text.Add(Head(r, ceilingSeconds));
+        // Полный прогон решения без filter на итерации — отклонение от процесса (В2-G1):
+        // строка ставит прогон в противоречие с процессом, прогон не запрещается
+        if (r.FullSolutionRun && r.Refusal is null) text.Add("\n" + FullRunNote);
         if (r.Timings is { } timings) text.Add("\n" + TimingsLine(timings, r.Phase));
         if (r.Timings?.Lanes is { Count: > 0 } lanes) text.Add("\n" + LanesLine(lanes));
 

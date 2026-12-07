@@ -10,6 +10,7 @@ ProjectReference. Шов CCS_AFFECTED_MAPPER — только для кейсо�
 Запуск: python3 -I scripts/test_pregate_affected.py (exit 0 — зелёный).
 """
 import os
+import json
 import shutil
 import stat
 import subprocess
@@ -71,6 +72,9 @@ def make_repo(root):
     # (bash < 4.4) — «unbound variable». В настоящем дереве CLAUDE.md есть всегда
     write(os.path.join(root, "CLAUDE.md"),
           "# Карта\n\n- [Tts](backend/ClaudeHomeServer.Tts/Services/TtsService.cs)\n")
+    # Служебный каталог предгейта — вне git, как в настоящем дереве (.gitignore проекта):
+    # иначе explain.json и affected.slnx видны селектору правками и ломают сужение
+    write(os.path.join(root, ".gitignore"), ".cc-attachments/\n")
     for args in (["init", "-q"], ["config", "user.email", "test@local"], ["config", "user.name", "test"],
                  ["add", "-A"], ["commit", "-qm", "база"], ["commit", "--allow-empty", "-qm", "пустой"]):
         subprocess.run(("git",) + tuple(args), cwd=root, check=True, capture_output=True)
@@ -183,6 +187,44 @@ class PregateAffectedTests(unittest.TestCase):
         self.assert_fallback(self.run_script("slnx", mapper=mapper, stub_env=env), "пустой список")
 
     # --- атомарность и перезапись ---
+
+    def test_explain_рядом_с_out_валидный_json_с_ключами(self):
+        self.touch("backend/ClaudeHomeServer.Tts/Services/New.cs")
+        done = self.run_script("slnx")
+        self.assertEqual(0, done.returncode, done.stderr)
+        explain_path = os.path.join(os.path.dirname(self.out), "explain.json")
+        self.assertTrue(os.path.exists(explain_path))
+        with open(explain_path, "rb") as handle:
+            data = json.loads(handle.read().decode("utf-8"))
+        self.assertIn("base", data)
+        self.assertIn("fallback", data)
+        self.assertIn("projects", data)
+        # файл вертикали → её тест (по умолчанию --explain — только *.Tests.csproj):
+        # замыкание — Tts.Tests, Main без тест-зависимых дальше не идёт
+        paths = [p["path"] for p in data["projects"]]
+        self.assertEqual(
+            sorted(paths),
+            ["backend/ClaudeHomeServer.Tts.Tests/ClaudeHomeServer.Tts.Tests.csproj"])
+        # причина отбора: правка в Tts по ребру graph (обратное замыкание ProjectReference)
+        reasons = data["projects"][0]["reasons"]
+        self.assertEqual("backend/ClaudeHomeServer.Tts/Services/New.cs", reasons[0]["file"])
+        self.assertEqual("graph", reasons[0]["rule"])
+        reasons = {p["path"]: p["reasons"] for p in data["projects"]}
+        self.assertTrue(all(
+            all("file" in r and "rule" in r for r in rs) for rs in reasons.values()),
+            "у каждого проекта — причины отбора file+rule")
+        # временных файлов записи не осталось
+        leftovers = [name for name in os.listdir(os.path.dirname(self.out)) if name.startswith(".affected-")]
+        self.assertEqual([], leftovers)
+
+    def test_explain_селектор_упал_файл_не_пишется(self):
+        # Селектор --explain от того же шва вернул код ≠ 0: файл не пишем — карточка
+        # шага тогда покажет «объяснение отбора недоступно», а не враньё прошлого прогона
+        self.touch("backend/ClaudeHomeServer.Tts/Services/New.cs")
+        mapper, env = self.stub_mapper(rc=3)
+        done = self.run_script("slnx", mapper=mapper, stub_env=env)
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.out), "explain.json")))
 
     def test_мусор_на_месте_выхода_перезаписывается_целиком(self):
         self.touch("backend/ClaudeHomeServer.Tts/Services/New.cs")

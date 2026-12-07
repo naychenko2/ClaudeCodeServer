@@ -82,6 +82,11 @@ public sealed record TestRunResult(string? Refusal, int? ExitCode, bool Cancelle
     // Папка артефактов прогона ОТНОСИТЕЛЬНО рабочего дерева (console.log, *.trx, report.json)
     public string? ArtifactsPath { get; init; }
 
+    // Прогон полного решения без filter (В2-G1): форматтер добавляет строку «отклонение от
+    // процесса» — полный прогон на итерации не по процессу (docs/operations/testing.md,
+    // «Уровни прогона»); учёт записи — FullRunLedger. Прогон не запрещается
+    public bool FullSolutionRun { get; init; }
+
     public static TestRunResult Refused(string reason) => new(reason, null, false, false, TimeSpan.Zero, []);
 }
 

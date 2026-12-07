@@ -48,6 +48,10 @@ public sealed class TestRunsOptions
     // агентов; null — память не ведётся (сборка идёт с оценкой по XML). Из конфига не читается
     public string? MemoryDirectory { get; init; }
 
+    // Каталог журнала полных прогонов (FullRunLedger, В2-G1) — data/test-runs; null — учёт
+    // не ведётся. Из конфига не читается, вычисляется в From как MemoryDirectory
+    public string? FullRunsDirectory { get; init; }
+
     public static TestRunsOptions From(IConfiguration config)
     {
         var options = config.GetSection("TestRuns").Get<TestRunsOptions>() ?? new TestRunsOptions();
@@ -68,6 +72,7 @@ public sealed class TestRunsOptions
             SolutionLaneShards = Math.Clamp(options.SolutionLaneShards, 1, 16),
             MonolithTarget = options.MonolithTarget,
             MemoryDirectory = Path.Combine(dataDir, BuildRunMemory.DirName),
+            FullRunsDirectory = Path.Combine(dataDir, "test-runs"),
         };
     }
 }

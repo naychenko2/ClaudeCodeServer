@@ -18,6 +18,11 @@
                        --filter, --results; Env наследуется от предгейта.
 
 Список затронутых проектов даёт scripts/tests-affected.sh --projects (режим В2-D).
+Рядом с <out> дополнительно пишется explain.json — вывод того же селектора с флагом
+--explain (JSON: base, fallback, projects с причинами отбора). Его читает
+TaskPregateService и показывает в карточке шага, почему отобрано затронутое
+(В2-G1). Не удалось получить вывод — файл не пишется: карточка тогда покажет
+«объяснение отбора недоступно», а не враньё прошлого прогона.
 Фолбэк «весь исходный slnx» — побайтовая копия источника, не урезанный список;
 причина печатается одной строкой в stdout:
   * маппер вернул код ≠ 0 или не дал проектов;
@@ -126,6 +131,30 @@ def run_mapper():
     return done.returncode, done.stdout
 
 
+def run_explain():
+    """(код, stdout) scripts/tests-affected.sh --explain: тот же селектор с причинами отбора."""
+    mapper = os.environ.get(MAPPER_ENV) or DEFAULT_MAPPER
+    done = subprocess.run((mapper, "--explain"), capture_output=True, text=True)
+    return done.returncode, done.stdout
+
+
+# Имя файла объяснения отбора рядом с affected.slnx (.cc-attachments/pregate/explain.json).
+# Читает TaskPregateService (В2-G1): путь через dirname(out_path)
+EXPLAIN_NAME = "explain.json"
+
+
+def write_explain(out_path):
+    """Объяснение отбора рядом с <out>: вывод селектора --explain атомарно (временный файл
+    и os.replace — тот же atomic_write). Селектор не удался или вернул пустоту — файл не
+    пишем: TaskPregateService тогда покажет «объяснение отбора недоступно», а не враньё
+    прошлого прогона."""
+    rc, out = run_explain()
+    if rc != 0 or not out.strip():
+        return
+    explain_path = os.path.join(os.path.dirname(os.path.abspath(out_path)), EXPLAIN_NAME)
+    atomic_write(explain_path, out.encode("utf-8"))
+
+
 def atomic_write(out_path, data):
     """Записать <out> атомарно: временный файл в том же каталоге и os.replace.
     Оборванный прогон не оставляет полуфайл, который следующий прогон подхватил бы как свой."""
@@ -159,6 +188,7 @@ def slnx_text(projects, out_path):
 def prepare(slnx_path, out_path):
     """Сформировать <out>: затронутое или побайтовую копию источника (фолбэк).
     Возвращает (фолбэк, затронутые проекты от корня дерева)."""
+    write_explain(out_path)
     changed, _ = changed_files()
     mapper_rc, mapper_out = run_mapper()
     reason = fallback_reason(changed, mapper_rc, mapper_out)

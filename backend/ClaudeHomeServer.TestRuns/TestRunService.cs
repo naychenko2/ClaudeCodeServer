@@ -77,6 +77,8 @@ public sealed partial class TestRunService
     private readonly Func<Uri, CancellationToken, Task<bool>> _standProbe;
     // Снимок машины для числа шардов (AdaptiveShards); тесты подменяют чтение /proc
     private readonly Func<MachineSnapshot?> _machine;
+    // Журнал полных прогонов до L2 (В2-G1); тесты подставляют свой
+    private readonly FullRunLedger _fullRuns;
 
     public TestRunService(ILauncherFactory launchers, TestRunsOptions options)
         : this(launchers, options, new PhasePipeline()) { }
@@ -89,13 +91,14 @@ public sealed partial class TestRunService
     // свой шаг прогресса (по умолчанию — не чаще раза в секунду) и своя проверка стенда
     internal TestRunService(ILauncherFactory launchers, TestRunsOptions options,
         BuildConcurrencyGate? gate, TimeSpan exitGrace, TimeSpan? progressInterval = null,
-        Func<Uri, CancellationToken, Task<bool>>? standProbe = null, Func<MachineSnapshot?>? machine = null)
-        : this(launchers, options, new PhasePipeline(gate, exitGrace), progressInterval, standProbe, machine) { }
+        Func<Uri, CancellationToken, Task<bool>>? standProbe = null, Func<MachineSnapshot?>? machine = null,
+        FullRunLedger? fullRuns = null)
+        : this(launchers, options, new PhasePipeline(gate, exitGrace), progressInterval, standProbe, machine, fullRuns) { }
 
     // Для тестов: общий конвейер с движком сборки (отпечатки сборок — его) и свой снимок машины
     internal TestRunService(ILauncherFactory launchers, TestRunsOptions options, PhasePipeline pipeline,
         TimeSpan? progressInterval, Func<Uri, CancellationToken, Task<bool>>? standProbe,
-        Func<MachineSnapshot?>? machine = null)
+        Func<MachineSnapshot?>? machine = null, FullRunLedger? fullRuns = null)
     {
         _launchers = launchers;
         _options = options;
@@ -105,6 +108,8 @@ public sealed partial class TestRunService
         // Шарды идут в scope под Execution:Isolation:Slice — его запас памяти и меряем, а не только хост
         _machine = machine ?? (() => AdaptiveShards.Read(slice: IsolationOptions.Instance.Enabled
             ? IsolationOptions.Instance.Slice : null));
+        // Журнал полных прогонов: свой на экземпляр (локи у ledger статические — на путь файла)
+        _fullRuns = fullRuns ?? new FullRunLedger(launchers);
     }
 
     // Число шардов монолита: по нагрузке машины под потолком MonolithShards или само MonolithShards
@@ -320,10 +325,24 @@ public sealed partial class TestRunService
     public Task<TestRunResult> RunPlaywrightAsync(TestRunRequest request, Action<TestRunProgress>? progress,
         CancellationToken ct) => RunAsync(request with { Kind = TestRunKind.Playwright }, progress, ct);
 
+    // Точка входа: полный прогон решения (В2-G1) — строка в data/test-runs/full-runs.jsonl
+    // и флаг «отклонение от процесса» на результате. Учтён любой исход, включая ранний
+    // отказ (refused): попытка полного прогона — тоже данные для метрики. Сбой записи
+    // прогон не роняет (глотается в ledger), флаг ставится независимо от неё
+    public async Task<TestRunResult> RunAsync(TestRunRequest request, Action<TestRunProgress>? progress,
+        CancellationToken ct)
+    {
+        var result = await RunCoreAsync(request, progress, ct);
+        if (!FullSolutionRun.IsFull(request)) return result;
+        _fullRuns.Append(_options.FullRunsDirectory, request.SessionId, request.WorkingDirectory,
+            request.Target!, result);
+        return result with { FullSolutionRun = true };
+    }
+
     // Прогон конвейером. progress — живые фазы для карточки инструмента
     // (queued / build / list / running); исключения из колбэка не глотаются молча —
     // вызывающий обязан сделать его безопасным (тулсет шлёт fire-and-forget).
-    public async Task<TestRunResult> RunAsync(TestRunRequest request, Action<TestRunProgress>? progress,
+    private async Task<TestRunResult> RunCoreAsync(TestRunRequest request, Action<TestRunProgress>? progress,
         CancellationToken ct)
     {
         if (Validate(request) is { } refusal) return Refused(request, refusal);

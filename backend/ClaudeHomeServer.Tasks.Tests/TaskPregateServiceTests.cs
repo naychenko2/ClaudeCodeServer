@@ -451,6 +451,25 @@ public class TaskPregateServiceTests : IDisposable
         _tasks.GetById(_task.Id)!.Pregate!.Summary.Should().Contain(TaskPregateService.ExplainUnavailable);
     }
 
+    // JSON валиден, но структуры нет: ключа projects нет, projects: null или projects объектом.
+    // Раньше projects!.Count на JSON без массива бросал NRE: «!» подавляет только анализ, не
+    // runtime-проверку, а вызов ExplainBlock стоит до RecordPregate — предгейт падал исключением
+    // вместо «объяснение отбора недоступно», вердикт не записывался вовсе (R-В2-G1)
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"projects\": null}")]
+    [InlineData("{\"projects\": {}}")]
+    public async Task ExplainБезМассиваProjects_Недоступно_ВердиктПрежний(string json)
+    {
+        _pregate.OnRun = () => WriteExplain(json);
+
+        await Run();
+
+        var record = _tasks.GetById(_task.Id)!.Pregate!;
+        record.Summary.Should().Contain(TaskPregateService.ExplainUnavailable);
+        record.Green.Should().BeTrue("вердикт прежний — объяснение на него не влияет");
+    }
+
     // Файл от прошлого предгейта: записан ДО старта текущего — по mtime отсекается,
     // иначе карточка показывала бы набор проверок чужого прогона
     [Fact]

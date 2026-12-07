@@ -105,9 +105,10 @@ public sealed class TaskPregateService(TaskManager tasks, ProjectManager project
 
     // Блок объяснения отбора к сводке предгейта (В2-G1): уровень прогона, число затронутых
     // тест-проектов и до 10 строк «проект ← файл (правило)» из .cc-attachments/pregate/explain.json
-    // дерева шага. Файл берётся, только если он свежее начала текущего предгейта: объяснение от
+    // дерева шага. Файл берётся, только если он свежее начала текущого предгейта: объяснение от
     // прошлого прогона описывало бы чужой набор проверок. Любой сбой — строка недоступности:
-    // вердикт уже записан и от объяснения не зависит, исключение наружу не выходит
+    // вердикт от объяснения не зависит (запись вердикта идёт следом за этим вызовом),
+    // исключение наружу не выходит
     internal static string ExplainBlock(string worktreePath, DateTimeOffset startedAt)
     {
         try
@@ -121,13 +122,17 @@ public sealed class TaskPregateService(TaskManager tasks, ProjectManager project
             if (node is not System.Text.Json.Nodes.JsonObject root)
                 return ExplainUnavailable;
             var lines = new List<string> { "Уровень: L0" };
+            // Нет массива projects (ключа нет, projects: null или объект) — структура битая:
+            // недоступно, а не «0 проектов, фолбэк» (фолбэка не было). Раньше projects!.Count
+            // на хвосте бросал NRE и ронял предгейт ДО записи вердикта — вердикт терялся вовсе (R-В2-G1)
             var projects = root["projects"] as System.Text.Json.Nodes.JsonArray;
-            var count = projects?.Count ?? 0;
+            if (projects is null)
+                return ExplainUnavailable;
+            var count = projects.Count;
             lines.Add(count > 0 ? $"Затронуто тест-проектов: {count}" : "Затронуто тест-проектов: 0 (сужения не было — фолбэк)");
             if (root["fallback"] is System.Text.Json.Nodes.JsonValue fb && fb.TryGetValue<string>(out var fallback))
                 lines.Add($"Фолбэк: {fallback}");
-            foreach (var p in projects?.OfType<System.Text.Json.Nodes.JsonObject>()
-                     .Take(10) ?? [])
+            foreach (var p in projects.OfType<System.Text.Json.Nodes.JsonObject>().Take(10))
             {
                 var projectPath = p["path"] is System.Text.Json.Nodes.JsonValue pv && pv.TryGetValue<string>(out var pathValue)
                     ? pathValue : null;
@@ -141,11 +146,13 @@ public sealed class TaskPregateService(TaskManager tasks, ProjectManager project
                 lines.Add($"{projectPath} ← {file} ({rule})");
             }
             // До 10 строк перечисления; остальное — одной строкой с числом
-            if (projects!.Count > 10) lines.Add($"…и ещё {projects.Count - 10} проектов без перечисления");
+            if (projects is { Count: > 10 }) lines.Add($"…и ещё {projects.Count - 10} проектов без перечисления");
             return string.Join('\n', lines);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException
-            or System.Text.Json.JsonException or NotSupportedException or InvalidOperationException)
+        // Любой сбой чтения или разбора (включая непредвиденный) — недоступно: инварианты
+        // «нет/битый/устарел — недоступно» и «исключение не выходит». Отмены внутри блока нет
+        // (никакого токена сюда не доходит), поэтому catch (Exception) без фильтра не глотает OCE
+        catch (Exception)
         { return ExplainUnavailable; }
     }
 

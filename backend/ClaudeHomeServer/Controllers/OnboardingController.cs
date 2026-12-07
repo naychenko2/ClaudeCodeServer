@@ -21,7 +21,7 @@ namespace ClaudeHomeServer.Controllers;
 // (персона-руководитель). Онбординг — обычная
 // сессия существующего рантайма со спец-промптом (Session.OnboardingKind → врезка в
 // SessionManager.BuildPersonaLayer); финализация — make-default из этой сессии
-// (PersonasController.MakeDefault → FinalizeOnboardingAsync).
+// (PersonasCrudService.MakeDefaultAsync → FinalizeOnboardingAsync).
 [ProjectCapability(ProjectCapabilityArea.Platform)]
 [ApiController]
 [Authorize]
@@ -30,6 +30,9 @@ public class OnboardingController(SessionManager sessions, UserStore users,
     ProjectManager projects, PersonaManager personas,
     PersonaDraftService drafts, ICheapTextRunner cheap, IConfiguration config,
     IHubContext<SessionHub> hub, ILogger<OnboardingController> log,
+    // Единая точка финализации знакомства (Б2, П9): apply-transcript идёт через неё же,
+    // что и make-default — без второй копии кода и с установкой OnboardingFinalized
+    PersonasCrudService crud,
     // `= null` — обязательность для DI (S2b-1, ADR-014): на выключенной вертикали images
     // активация контроллера не должна падать. Автогенерация аватара онбординга — best-effort:
     // без сервисов вертикали персона остаётся с инициалами (тот же путь, что PersonasCrudService)
@@ -89,7 +92,8 @@ public class OnboardingController(SessionManager sessions, UserStore users,
 
     // Старт (или резюм) онбординга проекта: проектная сессия с личной дефолт-персоной
     // владельца и OnboardingKind="project". Без личного дефолта — 400 (сначала онбординг
-    // пользователя). Живая сессия из Project.OnboardingSessionId возвращается как есть.
+    // пользователя). Живая НЕфинализированная сессия из Project.OnboardingSessionId
+    // возвращается как есть; финализированная (застрявшие данные) — заменяется новой (Б2).
     [HttpPost("project/{projectId}/start")]
     [ProjectScope(Right = ProjectRight.Configure)]
     public async Task<IActionResult> StartProject(string projectId)
@@ -109,8 +113,12 @@ public class OnboardingController(SessionManager sessions, UserStore users,
             if (project is null)
                 earlyReturn = NotFound();
             // Резюм: живая сессия возвращается как есть; kickoff ниже пройдёт проверку
-            // немоты — на живом диалоге он промолчит, на «немом» чате лечит
-            else if (project.OnboardingSessionId is { } sid && sessions.GetOwned(sid, UserId) is { } existing)
+            // немоты — на живом диалоге он промолчит, на «немом» чате лечит.
+            // Финализированная сессия НЕ резюмируется (Б2): ссылка на неё — данные,
+            // застрявшие до фикса (pending-финализация ссылку не чистила) — создаётся новая
+            else if (project.OnboardingSessionId is { } sid
+                && sessions.GetOwned(sid, UserId) is { } existing
+                && !existing.OnboardingFinalized)
                 session = existing;
             else
             {
@@ -188,7 +196,7 @@ public class OnboardingController(SessionManager sessions, UserStore users,
     // Страховка «Применить итоги разговора» (план 3.2): если модель не довела интервью до
     // personas_set_default, транскрипт живой онбординг-сессии → черновик через
     // PersonaDraftService → применение к резолвленной заготовке-ассистенту → аватар → та же
-    // финализация, что у make-default из онбординг-сессии (PersonasController.FinalizeOnboardingAsync,
+    // финализация, что у make-default из онбординг-сессии (PersonasCrudService.FinalizeOnboardingAsync,
     // user-ветка). Второй персоны НЕ плодим — правим заготовку (план §3в, вопрос 3).
     //
     // Собственный семафор (apply:{user}, НЕ семафор провижна и НЕ start): здесь удерживается
@@ -254,17 +262,13 @@ public class OnboardingController(SessionManager sessions, UserStore users,
             //    Зеркалит PersonasController.TryAutoGenerateAvatarAsync.
             persona = await TryAutoGenerateAvatarAsync(persona, draft.AvatarPrompt);
 
-            // 5. Финализация — та же, что у make-default из онбординг-сессии (user-ветка):
-            //    «просыпание» персоны в этом же чате, фиксация IntroCompletedAt, снятие статуса
-            //    заготовки, очистка OnboardingSessionId, событие onboarding_completed. Досев
-            //    профиля здесь не нужен — заготовка получила его при провижне (идемпотентен).
-            sessions.SetPersona(onboarding.Id, UserId, persona.Id);
-            users.SetIntroCompleted(UserId, DateTime.UtcNow);
-            users.SetAssistantPersona(UserId, null);
-            users.SetOnboardingSession(UserId, null);
-            await sessions.BroadcastSessionMessageAsync(onboarding.Id,
-                new OnboardingCompletedMessage(OnboardingKinds.User, persona.Id, onboarding.ProjectId));
-            ServerMetrics.RecordIntroCompleted();
+            // 5. Финализация — единая точка (Б2, П9): PersonasCrudService.FinalizeOnboardingAsync,
+            //    та же, что у make-default из онбординг-сессии (user-ветка): «просыпание» персоны
+            //    в этом же чате, фиксация IntroCompletedAt, снятие статуса заготовки, очистка
+            //    OnboardingSessionId, событие onboarding_completed. Флаг OnboardingFinalized
+            //    ставит она же — повторный set_default из этой сессии уже no-op. Досев профиля
+            //    идемпотентен: заготовка получила его при провижне.
+            await crud.FinalizeOnboardingAsync(UserId, onboarding, persona);
 
             // Стор персон обновляет карточку по «updated», метка/гейт гасятся по концу хода.
             await hub.Clients.Group("user_" + UserId)

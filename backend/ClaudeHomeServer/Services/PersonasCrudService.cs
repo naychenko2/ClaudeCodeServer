@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using ClaudeHomeServer.Controllers;
 using ClaudeHomeServer.Services.Access;
@@ -534,54 +535,71 @@ public sealed class PersonasCrudService(
         return Ok(persona);
     }
 
+    // Замок проверки-и-установки OnboardingFinalized по sessionId (Б2, П8): два финала
+    // одной сессии (set_default дважды; apply-transcript + set_default) должны дать одно
+    // событие onboarding_completed. Сервис — синглтон, реестр instance-уровня; семафоры
+    // копеечные и не чистятся — ключей столько же, сколько онбординг-сессий за жизнь хоста.
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> FinalizeLocks = new();
+
     // Финализация онбординга (make-default пришёл из онбординг-сессии): досев профиля
     // дефолт-персоны, у пользовательского — «просыпание» персоны в этом же чате
     // (SetPersona: адаптер лениво пересоберётся, активный ход не рвётся) и очистка
-    // User.OnboardingSessionId; у проектного — очистка Project.OnboardingSessionId,
-    // но только когда каркас больше не предлагают (знакомство v2, п.5): пока
-    // PresetKey == "pending", точка входа обязана возвращать ту же сессию — иначе повторный
-    // start завёл бы вторую сессию «Знакомство с проектом» с новым kickoff поверх живой.
-    private async Task FinalizeOnboardingAsync(string userId, Session onboarding, Persona persona)
+    // User.OnboardingSessionId; у проектного — очистка Project.OnboardingSessionId ВСЕГДА
+    // (D3, П8): каркас после финала выбирается карточкой в той же ленте (POST /preset
+    // сессии не требует) или баннером, поэтому живая ссылка на сессию больше не нужна.
+    // Публичный — единая точка финализации для make-default, apply-transcript
+    // (OnboardingController) и Б3 (POST /intro/quick); без зависимости от HttpContext.
+    public async Task FinalizeOnboardingAsync(string userId, Session onboarding, Persona persona)
     {
-        // Повторная финализация из живой сессии — no-op: событие onboarding_completed и
-        // телеметрия уже ушли, досев идемпотентен, но второй карточки в ленте быть не должно
-        // (критерий приёмки п.5). Флаг ставится здесь первым и переживает рестарт (sessions.json).
-        if (onboarding.OnboardingFinalized) return;
-        sessions.SetOnboardingFinalized(onboarding.Id, userId);
+        var gate = FinalizeLocks.GetOrAdd(onboarding.Id, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync();
+        try
+        {
+            // Перечитываем под замком: параллельный финал мог уже поставить флаг.
+            // Повторная финализация из живой сессии — no-op: событие onboarding_completed
+            // и телеметрия уже ушли, досев идемпотентен, но второй карточки в ленте
+            // быть не должно. Флаг ставится здесь первым и переживает рестарт (sessions.json).
+            if (sessions.GetOwned(onboarding.Id, userId) is { OnboardingFinalized: true }) return;
+            sessions.SetOnboardingFinalized(onboarding.Id, userId);
 
-        // Досев профиля дефолта (Coordinator+Full+manage) — ТОЛЬКО персоне, созданной в этом
-        // онбординге (через personas_create). Выбранная существующая персона прав НЕ получает:
-        // молчаливая дозапись Access=Full+manage была бы тихой эскалацией (как и ручная смена
-        // дефолта из настроек) — пользователь назначает роль, а не соглашается расширить права.
-        if (onboarding.OnboardingCreatedPersonaId is { Length: > 0 } seededId
-            && seededId == persona.Id)
-        {
-            persona = bindings.SeedDefaultPersonaProfile(userId, persona);
+            // Досев профиля дефолта (Coordinator+Full+manage) — ТОЛЬКО персоне, созданной в этом
+            // онбординге (через personas_create). Выбранная существующая персона прав НЕ получает:
+            // молчаливая дозапись Access=Full+manage была бы тихой эскалацией (как и ручная смена
+            // дефолта из настроек) — пользователь назначает роль, а не соглашается расширить права.
+            if (onboarding.OnboardingCreatedPersonaId is { Length: > 0 } seededId
+                && seededId == persona.Id)
+            {
+                persona = bindings.SeedDefaultPersonaProfile(userId, persona);
+            }
+            if (onboarding.OnboardingKind == OnboardingKinds.User)
+            {
+                sessions.SetPersona(onboarding.Id, userId, persona.Id);
+                // Финализация знакомства (план 2.6): фиксируем момент завершения и снимаем статус
+                // заготовки — ассистент превратился в «своего». IntroCompletedAt гасит карточку-
+                // приглашение, обнулённый AssistantPersonaId убирает метку и при будущей смене дефолта.
+                users.SetIntroCompleted(userId, DateTime.UtcNow);
+                users.SetAssistantPersona(userId, null);
+                users.SetOnboardingSession(userId, null);
+            }
+            else if (onboarding.OnboardingKind == OnboardingKinds.Project && onboarding.ProjectId is { } pid)
+            {
+                // Ссылка чистится ВСЕГДА (D3, П8) — в том числе при PresetKey == "pending":
+                // каркас после финала выбирается карточкой в той же ленте или баннером.
+                // Проект мог быть удалён — чистить нечего (SetOnboardingSession бросил бы KeyNotFound).
+                if (projects.GetById(pid) is not null)
+                    projects.SetOnboardingSession(pid, null);
+            }
+            // Гейт на фронте снимается не по этому событию mid-turn, а по концу хода (result)
+            // или кнопке «Перейти в систему» — событие лишь помечает завершение
+            await sessions.BroadcastSessionMessageAsync(onboarding.Id,
+                new OnboardingCompletedMessage(onboarding.OnboardingKind!, persona.Id, onboarding.ProjectId));
+            // Телеметрия знакомства (план 2.10): без разрезов по пользователю.
+            Core.Telemetry.ServerMetrics.RecordIntroCompleted();
         }
-        if (onboarding.OnboardingKind == OnboardingKinds.User)
+        finally
         {
-            sessions.SetPersona(onboarding.Id, userId, persona.Id);
-            // Финализация знакомства (план 2.6): фиксируем момент завершения и снимаем статус
-            // заготовки — ассистент превратился в «своего». IntroCompletedAt гасит карточку-
-            // приглашение, обнулённый AssistantPersonaId убирает метку и при будущей смене дефолта.
-            users.SetIntroCompleted(userId, DateTime.UtcNow);
-            users.SetAssistantPersona(userId, null);
-            users.SetOnboardingSession(userId, null);
+            gate.Release();
         }
-        else if (onboarding.OnboardingKind == OnboardingKinds.Project && onboarding.ProjectId is { } pid)
-        {
-            var project = projects.GetById(pid);
-            // PresetKey == "pending" → сессию не чистим: надстройка сценария живёт до
-            // применения/отказа каркаса, и точка входа должна резюмить именно её
-            if (project?.PresetKey != ProjectPreset.Pending)
-                projects.SetOnboardingSession(pid, null);
-        }
-        // Гейт на фронте снимается не по этому событию mid-turn, а по концу хода (result)
-        // или кнопке «Перейти в систему» — событие лишь помечает завершение
-        await sessions.BroadcastSessionMessageAsync(onboarding.Id,
-            new OnboardingCompletedMessage(onboarding.OnboardingKind!, persona.Id, onboarding.ProjectId));
-        // Телеметрия знакомства (план 2.10): без разрезов по пользователю.
-        Core.Telemetry.ServerMetrics.RecordIntroCompleted();
     }
 
     // --- AI-команда ---

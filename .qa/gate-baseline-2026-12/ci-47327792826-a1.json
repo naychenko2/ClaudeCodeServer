@@ -1,0 +1,89 @@
+{
+  "run_id": 47327792826,
+  "attempt": 1,
+  "rerun": false,
+  "branch": "master",
+  "head_sha": "033c2422e5c726d1dacaa162a0558dbf61759812",
+  "event": "push",
+  "conclusion": "failure",
+  "created_at": "2026-12-04T11:43:41Z",
+  "wall": {
+    "start": "2026-12-04T11:43:43Z",
+    "end": "2026-12-04T11:54:14Z",
+    "seconds": 631
+  },
+  "phases": {
+    "build": {
+      "job": "Backend (build)",
+      "conclusion": "failure",
+      "seconds": 247
+    },
+    "backend-test": null,
+    "device-agent": {
+      "job": "DeviceAgent (windows)",
+      "conclusion": "success",
+      "seconds": 65
+    },
+    "frontend": {
+      "job": "Frontend (lint + typecheck + build)",
+      "conclusion": "success",
+      "seconds": 631
+    }
+  },
+  "jobs": [
+    {
+      "name": "DeviceAgent (windows)",
+      "phase": "device-agent",
+      "conclusion": "success",
+      "attempt": 1,
+      "start": "2026-12-04T11:43:45Z",
+      "end": "2026-12-04T11:44:50Z",
+      "seconds": 65
+    },
+    {
+      "name": "Backend (build)",
+      "phase": "build",
+      "conclusion": "failure",
+      "attempt": 1,
+      "start": "2026-12-04T11:43:43Z",
+      "end": "2026-12-04T11:47:50Z",
+      "seconds": 247
+    },
+    {
+      "name": "Backend (checks)",
+      "phase": null,
+      "conclusion": "success",
+      "attempt": 1,
+      "start": "2026-12-04T11:43:44Z",
+      "end": "2026-12-04T11:45:04Z",
+      "seconds": 80
+    },
+    {
+      "name": "Frontend (lint + typecheck + build)",
+      "phase": "frontend",
+      "conclusion": "success",
+      "attempt": 1,
+      "start": "2026-12-04T11:43:43Z",
+      "end": "2026-12-04T11:54:14Z",
+      "seconds": 631
+    },
+    {
+      "name": "Backend (profile)",
+      "phase": null,
+      "conclusion": "failure",
+      "attempt": 1,
+      "start": "2026-12-04T11:47:52Z",
+      "end": "2026-12-04T11:48:14Z",
+      "seconds": 22
+    },
+    {
+      "name": "Backend (test ${{ matrix.name }})",
+      "phase": null,
+      "conclusion": "skipped",
+      "attempt": 1,
+      "start": "2026-12-04T11:47:50Z",
+      "end": "2026-12-04T11:47:50Z",
+      "seconds": null
+    }
+  ]
+}

@@ -429,12 +429,13 @@ public class FeatureWatchServiceTests : IDisposable
         _kit.Sender.Sent.Should().HaveCount(2);
     }
 
-    // Следующий шаг: первый todo-шаг по порядку, у которого все шаги строки «После:» приняты.
-    // S1 принят (сдан + ревью-виток accepted) → следующий S2.
+    // Следующий шаг: первый todo-шаг по порядку, у которого все шаги строки «После:»
+    // ЕГО СОБСТВЕННОГО описания приняты (вердикт R-В2-W1, Major 2: источник — описание шага,
+    // не эпика). S1 принят (сдан + ревью-виток accepted) → следующий S2.
     [Fact]
     public async Task СледующийШаг_ПервыйTodoСПринятымиПосле()
     {
-        var epic = _kit.NewFeature("X", "После: S1\nДальше — по плану.");
+        var epic = _kit.NewFeature("X", "Дальше — по плану.");
         _kit.Sessions.GetById(LocalExecutorFlowKit.KeyChat)!.UpdatedAt = T0.AddMinutes(-60);
 
         var s1 = _kit.NewStep(epic, "S1", order: 1);
@@ -449,13 +450,94 @@ public class FeatureWatchServiceTests : IDisposable
         review.CompletedAt = T0.AddMinutes(-45);
         review.Verification = new TaskVerification { Verdict = TaskVerdicts.Accepted };
 
-        _kit.NewStep(epic, "S2", order: 2);
+        var s2 = _kit.NewStep(epic, "S2", order: 2);
+        s2.Description = "После: S1";
         var sut = Sut();
 
         await sut.TickAsync(T0);
 
         var card = _kit.Sender.Sent.Should().ContainSingle().Subject;
         card.Text.Should().Contain("Следующий: S2 — Шаг S2");
+    }
+
+    // Проба вердикта R-В2-W1 (Major 2): два todo-шага — S2 «После: S1» (S1 принят) и
+    // S3 «После: S2» (S2 ещё не принят) → «Следующий: S2»; при принятом S2 → «Следующий: S3».
+    [Fact]
+    public async Task СледующийШаг_ЦепочкаПоСтрокамПослеШагов()
+    {
+        var epic = _kit.NewFeature("X");
+        _kit.Sessions.GetById(LocalExecutorFlowKit.KeyChat)!.UpdatedAt = T0.AddMinutes(-60);
+
+        var s1 = _kit.NewStep(epic, "S1", order: 1);
+        s1.Status = TaskItemStatus.Done;
+        s1.CompletedAt = T0.AddMinutes(-50);
+        var review1 = _kit.Tasks.Create(null, LocalExecutorFlowKit.Owner,
+            new CreateTaskRequest("Ревью S1"));
+        review1.FeatureId = epic.Id;
+        review1.Role = TaskRoles.Review;
+        review1.ReviewOf = [s1.Id];
+        review1.Status = TaskItemStatus.Done;
+        review1.CompletedAt = T0.AddMinutes(-45);
+        review1.Verification = new TaskVerification { Verdict = TaskVerdicts.Accepted };
+
+        var s2 = _kit.NewStep(epic, "S2", order: 2);
+        s2.Description = "После: S1";
+        var s3 = _kit.NewStep(epic, "S3", order: 3);
+        s3.Description = "После: S2";
+        var sut = Sut();
+
+        await sut.TickAsync(T0);
+        var card1 = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        card1.Text.Should().Contain("Следующий: S2 — Шаг S2",
+            "S1 принят, S2 — первый todo со своей принятой строкой «После:»");
+
+        // S2 принят: сдан + ревью-виток accepted. Кулдаун 60 мин — следующий тик через 60 мин.
+        s2.Status = TaskItemStatus.Done;
+        s2.CompletedAt = T0.AddMinutes(-10);
+        var review2 = _kit.Tasks.Create(null, LocalExecutorFlowKit.Owner,
+            new CreateTaskRequest("Ревью S2"));
+        review2.FeatureId = epic.Id;
+        review2.Role = TaskRoles.Review;
+        review2.ReviewOf = [s2.Id];
+        review2.Status = TaskItemStatus.Done;
+        review2.CompletedAt = T0.AddMinutes(-5);
+        review2.Verification = new TaskVerification { Verdict = TaskVerdicts.Accepted };
+
+        await sut.TickAsync(T0.AddMinutes(60));
+        _kit.Sender.Sent.Should().HaveCount(2);
+        _kit.Sender.Sent.Last().Text.Should().Contain("Следующий: S3 — Шаг S3",
+            "S2 принят → следующий S3");
+    }
+
+    // Вердикт R-В2-W1 (Major 2): описание ЭПИКА — не источник «После:». В описании эпика
+    // есть «После: S1» (S1 принят), но у todo-шага S2 своей строки нет → «не определён».
+    // На старом коде (источник — epic.Description, предикат не зависит от кандидата) этот
+    // тест красен: он звал бы S2.
+    [Fact]
+    public async Task СледующийШаг_ОписаниеЭпикаНеИсточник()
+    {
+        var epic = _kit.NewFeature("X", "После: S1");
+        _kit.Sessions.GetById(LocalExecutorFlowKit.KeyChat)!.UpdatedAt = T0.AddMinutes(-60);
+
+        var s1 = _kit.NewStep(epic, "S1", order: 1);
+        s1.Status = TaskItemStatus.Done;
+        s1.CompletedAt = T0.AddMinutes(-50);
+        var review = _kit.Tasks.Create(null, LocalExecutorFlowKit.Owner,
+            new CreateTaskRequest("Ревью S1"));
+        review.FeatureId = epic.Id;
+        review.Role = TaskRoles.Review;
+        review.ReviewOf = [s1.Id];
+        review.Status = TaskItemStatus.Done;
+        review.CompletedAt = T0.AddMinutes(-45);
+        review.Verification = new TaskVerification { Verdict = TaskVerdicts.Accepted };
+
+        _kit.NewStep(epic, "S2", order: 2); // без строки «После:»
+        var sut = Sut();
+
+        await sut.TickAsync(T0);
+
+        var card = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        card.Text.Should().Contain("Следующий: следующий шаг не определён");
     }
 
     // Строка «После:» не разобрана (нет строки) — «следующий шаг не определён».

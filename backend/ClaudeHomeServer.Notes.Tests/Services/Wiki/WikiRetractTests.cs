@@ -147,6 +147,7 @@ public class WikiRetractTests : IDisposable
             MarkCalls.Add((sessionId, mark));
             return Known.ContainsKey(sessionId);
         }
+        public bool HasPendingMessage(string sessionId) => false;
     }
 
     private string Root => WikiPaths.Root(_dir, User);

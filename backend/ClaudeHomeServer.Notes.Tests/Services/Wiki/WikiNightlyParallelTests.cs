@@ -1292,6 +1292,7 @@ public class WikiNightlyParallelTests : IDisposable
             return Task.FromResult<IReadOnlyList<StoredMessage>>(History.TryGetValue(sessionId, out var h) ? h : []);
         }
         public bool SetWikiMark(string sessionId, string? mark) => true;
+        public bool HasPendingMessage(string sessionId) => false;
     }
 
     private sealed class NoSpheres : ClaudeHomeServer.Services.Spheres.ISphereDirectory

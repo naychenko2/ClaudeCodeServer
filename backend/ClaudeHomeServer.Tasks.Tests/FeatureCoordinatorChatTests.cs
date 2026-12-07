@@ -157,5 +157,6 @@ public class FeatureCoordinatorChatTests : IDisposable
             Task.FromResult<IReadOnlyList<StoredMessage>>([]);
 
         public bool SetWikiMark(string sessionId, string? mark) => false;
+        public bool HasPendingMessage(string sessionId) => false;
     }
 }

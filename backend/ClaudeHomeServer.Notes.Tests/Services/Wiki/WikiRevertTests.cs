@@ -813,6 +813,7 @@ public class WikiRevertTests : IDisposable
         public Task<IReadOnlyList<StoredMessage>> GetHistoryAsync(string sessionId) =>
             Task.FromResult<IReadOnlyList<StoredMessage>>([]);
         public bool SetWikiMark(string sessionId, string? mark) => false;
+        public bool HasPendingMessage(string sessionId) => false;
     }
 
     // Модель в этих тестах не зовётся ни разу (тот же отказной раннер, что в соседних

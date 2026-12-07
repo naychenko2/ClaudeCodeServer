@@ -261,7 +261,7 @@ public sealed class FeatureWatchService(
             sb.Append("\nНаходки: ").Append(string.Join("; ",
                 findings.Select(i => DescribeFinding(i, featureTasks))));
 
-        sb.Append("\nСледующий: ").Append(NextStepText(epic, todoSteps, accounting));
+        sb.Append("\nСледующий: ").Append(NextStepText(todoSteps, accounting));
         sb.Append("\nПоставь следующий шаг (tasks_create / tasks_run_executor) или переведи фичу в ").
             Append("«ждёт человека» с причиной (tasks_update эпика, awaitingHuman).");
         return sb.ToString();
@@ -279,16 +279,21 @@ public sealed class FeatureWatchService(
     }
 
     // Что предлагается следующим: первый todo-шаг по порядку, у которого все шаги из строки
-    // «После:» описания приняты. Строка не разобралась — «следующий шаг не определён».
-    private static string NextStepText(TaskItem epic, List<TaskItem> todoSteps,
+    // «После:» ЕГО СОБСТВЕННОГО описания приняты. Источник — описание шага, не эпика (вердикт
+    // R-В2-W1, Major 2): в трекере «После:» живёт в карточке шага, в описании эпика строки нет.
+    // Строки нет или не разобралась — шаг не кандидат; кандидатов нет — «следующий шаг не
+    // определён».
+    private static string NextStepText(List<TaskItem> todoSteps,
         FeatureStepAccounting.Result accounting)
     {
-        var afterRefs = ParseAfterLine(epic.Description);
-        if (afterRefs is null) return "следующий шаг не определён";
-        var candidate = todoSteps.FirstOrDefault(t => afterRefs.All(r => IsAccepted(accounting, r)));
-        return candidate is null
-            ? "следующий шаг не определён"
-            : $"{candidate.StepRef} — {candidate.Title}";
+        foreach (var t in todoSteps)
+        {
+            var afterRefs = ParseAfterLine(t.Description);
+            if (afterRefs is null) continue;
+            if (afterRefs.All(r => IsAccepted(accounting, r)))
+                return $"{t.StepRef} — {t.Title}";
+        }
+        return "следующий шаг не определён";
     }
 
     // Шаг принят: цепочка его stepRef с исходом accepted (FeatureStepChain.Outcome).

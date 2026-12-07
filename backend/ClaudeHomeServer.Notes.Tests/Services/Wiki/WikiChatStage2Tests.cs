@@ -524,6 +524,7 @@ public class WikiChatStage2Tests : IDisposable
             Task.FromResult<IReadOnlyList<StoredMessage>>(
                 History.TryGetValue(sessionId, out var h) ? [.. h] : new List<StoredMessage>());
         public bool SetWikiMark(string sessionId, string? mark) => true;
+        public bool HasPendingMessage(string sessionId) => false;
     }
 
     // C2R-Sh2b: зона awaiting_human показывается поверх зоны ступени 1, как rejected_skipped.

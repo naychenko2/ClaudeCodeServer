@@ -451,6 +451,7 @@ public class WikiJournalReaderTests : IDisposable
         public Task<IReadOnlyList<StoredMessage>> GetHistoryAsync(string sessionId) =>
             Task.FromResult<IReadOnlyList<StoredMessage>>([]);
         public bool SetWikiMark(string sessionId, string? mark) => Known.ContainsKey(sessionId);
+        public bool HasPendingMessage(string sessionId) => false;
     }
 
     // ─── B4b (ADR-038, предохранитель 4): overrodeHuman читается и даёт фильтр «ИИ поменял моё» ───

@@ -834,6 +834,7 @@ public class WikiReadPathsGuardTests : IDisposable
         public Task<IReadOnlyList<StoredMessage>> GetHistoryAsync(string sessionId) =>
             Task.FromResult<IReadOnlyList<StoredMessage>>(new List<StoredMessage>());
         public bool SetWikiMark(string sessionId, string? mark) => true;
+        public bool HasPendingMessage(string sessionId) => false;
     }
 
     private sealed class OwnSession(Session session) : IMcpSessionAccessor

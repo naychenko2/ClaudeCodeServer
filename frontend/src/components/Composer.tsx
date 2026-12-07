@@ -29,7 +29,10 @@ import { type Mode, MODE_META, MODES, ModeIcon, isDangerMode } from '../lib/mode
 import { DangerModeConfirm } from './DangerModeConfirm';
 import { QuickPhrasesDialog, QuickPhrasesIcon, QuickPhrasesMenu } from './QuickPhrases';
 import { useAssistantName } from './chat/contexts';
-import { Waveform, fmtRecTime } from './chat/VoiceRecordingRow';
+import { Waveform, fmtRecTime, VoiceRecordingRow } from './chat/VoiceRecordingRow';
+import { VoiceSheet } from './chat/VoiceSheet';
+import { HandsFreePage } from '../pages/HandsFreePage';
+import { HANDS_FREE_HASH } from '../lib/tabStack';
 import { getDraft, setDraft } from '../lib/drafts';
 import { middleEllipsis } from '../lib/paths';
 import { dativeName } from '../lib/russianName';
@@ -806,6 +809,11 @@ function AdultComposer({
   const [mobileAttachPicker, setMobileAttachPicker] = useState(false);
   // Ч6: шторка «Генерация» — открывается пунктом «Генерация» из раздела «Ход» шторки «+»
   const [mobileGenOpen, setMobileGenOpen] = useState(false);
+  // Ч7: шторка «Голос» (пункт «Голос» в разделе «Ход» шторки «+») и экран «Разговор
+  // без рук» — полноэкранный оверлей поверх чата. Петля при этом остаётся в Composer:
+  // экран её view, источник правды — useHandsFree выше по коду
+  const [mobileVoiceSheet, setMobileVoiceSheet] = useState(false);
+  const [mobileHandsFree, setMobileHandsFree] = useState(false);
   // Ч6: «Сгенерировать» в шторке «Генерация» — заводим черновик выбранного вида тем же
   // create-API, что и ярлыки «Картинка/Звук/Видео» (черновик становится основным объектом);
   // промпт ложится в поле — человек продолжит в панели «Контекст» или отправит репликой.
@@ -1654,6 +1662,61 @@ function AdultComposer({
     }
   };
 
+  // === Ч7 (screens-chat.md «Разговор без рук»): экран — view петли выше ===
+  // Петля живёт в Composer (useHandsFree), экран её не дублирует и не обходит: только
+  // показывает фазу и зовёт те же start/stop. Маршрут #/hands-free puts hash в историю —
+  // таббар гасит shouldHideTabbar (HIDE_TABBAR), App-навигацию hash не трогает.
+  const closeHandsFreeHash = () => {
+    if (window.location.hash === HANDS_FREE_HASH) window.history.back();
+  };
+  // Вход из шторки «Голос»: если петля выключена — запускаем тем же жестом, что и кнопка
+  // режима (прайминг аудио, микрофон, PUT голосового режима), затем открываем экран
+  const openHandsFree = () => {
+    setMobileVoiceSheet(false);
+    if (!talkActive) handleVoiceButton();
+    setMobileHandsFree(true);
+    window.location.hash = HANDS_FREE_HASH;
+  };
+  // Пауза: петля выключена, голосовой режим остаётся — ответы по-прежнему озвучиваются
+  const pauseHandsFree = () => {
+    if (talkActive) {
+      onStopSpeech?.();
+      handsFree.stop();
+    }
+  };
+  // Продолжить: петля запускается заново (тот же жест, что у кнопки режима)
+  const resumeHandsFree = () => {
+    if (!talkActive) handleVoiceButton();
+  };
+  // Завершить: петля выключена и голосовой режим погашен (exitTalk — прерывание хода,
+  // если идёт), экран закрыт, hash возвращён. Устаревший ответ после этого не озвучится:
+  // ChatPanel гейтит озвучку handsFreeActive, а экран — finishedRef (HandsFreePage)
+  const finishHandsFree = () => {
+    if (talkActive) {
+      onStopSpeech?.();
+      handsFree.stop();
+    }
+    exitTalk();
+    setMobileHandsFree(false);
+    closeHandsFreeHash();
+  };
+  // Крестик шапки: свернуть экран, разговор продолжается в фоне (петля жива, композер
+  // под экраном показывает talk-состояние). Вернуться — из шторки «Голос»
+  const collapseHandsFree = () => {
+    setMobileHandsFree(false);
+    closeHandsFreeHash();
+  };
+  // Внешняя навигация при открытом экране (browser back, переход из хаба): hash ушёл —
+  // экран закрываем, чтобы оверлей не висел поверх чужого раздела
+  useEffect(() => {
+    if (!mobileHandsFree) return;
+    const onHash = () => {
+      if (window.location.hash !== HANDS_FREE_HASH) setMobileHandsFree(false);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, [mobileHandsFree]);
+
   // Вставка файла из буфера (скриншот, документ) → отдаём File-объекты родителю на загрузку.
   // Копирование обычного текста тоже кладёт записи в items, поэтому берём только kind==='file'
   // и не гасим событие, если файлов нет — иначе сломалась бы вставка текста
@@ -2206,14 +2269,28 @@ function AdultComposer({
     </div>
   );
 
+  // Ч7 (screens-composer.md «Голосовой ввод»): мобильный композер целиком становится
+  // строкой записи — во всю ширину, с таймером и парой «Отмена»/«Готово» по 48. Десктоп
+  // оставляет компактный ряд «точка+таймер+волна» в поле, а ✕/✓ — в правой группе
+  const mobileRecording = !!isMobile && !childSet && isListening && !talkActive;
   // Поле текста — key "text": без него в детском наборе поля нет вовсе (default-deny);
   // взрослый (childSet === null) — всегда. Зоны разговора/записи у ребёнка не достигаются
   const inputArea = (!childSet || childHas('text')) ? (talkActive ? loopArea : isListening ? (
+    mobileRecording ? (
+      <VoiceRecordingRow
+        seconds={recSeconds}
+        onCancel={() => stopMic(false)}
+        onDone={() => stopMic(true)}
+        isMobile
+        style={{ width: '100%' }}
+      />
+    ) : (
     <div style={{ ...dotsStyle, gap: 10 }}>
       <span style={{ width: 9, height: 9, borderRadius: '50%', background: C.danger, animation: 'pulsedot 1s ease-in-out infinite', flexShrink: 0 }} />
       <span style={{ fontSize: 13, color: C.dangerText, fontWeight: 600, fontFamily: FONT.mono, flexShrink: 0, minWidth: 34 }}>{fmtRecTime(recSeconds)}</span>
       <Waveform />
     </div>
+    )
   ) : (
     <div style={{ flex: 1, minWidth: 0, width: isMobile ? '100%' : undefined, display: 'flex', alignItems: 'center' }}>
     {/* Обёртка нужна ghost-слою подсказки: он позиционируется поверх ПУСТОГО textarea
@@ -2502,16 +2579,19 @@ function AdultComposer({
     </button>
   );
 
-  // Голосовой ввод (диктовка) — key "voiceInput": без него в детском наборе кнопки нет
+  // Голосовой ввод (диктовка) — key "voiceInput": без него в детском наборе кнопки нет.
+  // Ч7: в мобильном нижнем ряду микрофон встаёт на месте «Отправить» — цель 40 (минимум
+  // хит-зоны каркаса Г), десктопная правая группа оставляет 32
   const micButton = hasSpeech && (!childSet || childHas('voiceInput')) ? (
     <button
       type="button"
       onClick={startMic}
       onContextMenu={(e) => e.preventDefault()}
       title="Голосовой ввод"
+      aria-label="Голосовой ввод"
       style={{
         ...iconBtnGuard,
-        width: isMobile ? 36 : 32, height: isMobile ? 36 : 32, borderRadius: R.pill, border: 'none',
+        width: isMobile ? 40 : 32, height: isMobile ? 40 : 32, borderRadius: R.pill, border: 'none',
         background: 'none', cursor: 'pointer', color: C.textMuted,
         display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
         transition: 'color 0.15s, background 0.15s',
@@ -2678,19 +2758,24 @@ function AdultComposer({
     </button>
   );
 
-  // Мобильный остров (Ч3, каркас В): нижний ряд [+ · режим · слот Ч4 · Отправить] вместо
+  // Мобильный остров (Ч3, каркас В): нижний ряд [+ · режим · слот Ч7 · Отправить] вместо
   // губы с кнопками. Правая группа поля (фразы, микрофон, разговор) в ряд не входит:
-  // голос переезжает в шторку «Голос» (Ч7), до тех пор на телефоне её не видно.
-  // Слоты ряда: talkActive — «Остановить разговор», запись — ✕/✓, режим действия —
-  // null (кнопку запуска рисует mode bar), иначе — «Отправить/Стоп/Отправить следом»
+  // голос переезжает в шторку «Голос» (Ч7). Ч7: микрофон 40 встаёт в ряд на месте
+  // «Отправить», пока поле пустое — диктовка ближе большого пальца, чем отправка,
+  // которой при пустом поле всё равно нечего нажимать. Запись (mobileRecording) —
+  // композер целиком строка записи, нижний ряд в этом состоянии скрыт.
+  // Слоты ряда: talkActive — «Остановить разговор», запись — null (ряд скрыт), режим
+  // действия — null (кнопку запуска рисует mode bar), иначе — микрофон либо отправка
   const mobileIsland = !!isMobile && !childSet;
   const mobileSendRight = talkActive
     ? talkStopButton
-    : isListening
-      ? <>{cancelRecBtn}{confirmRecBtn}</>
+    : mobileRecording
+      ? null
       : activeMode
         ? null
-        : sendButton;
+        : canSend
+          ? sendButton
+          : (micButton ?? sendButton);
 
   // Единый селектор собеседника (персона или .md-агент). Доступен и в начатом чате:
   // смена по ходу разговора разрешена (персона-слой пересобирается каждый ход).
@@ -3125,9 +3210,10 @@ function AdultComposer({
         </div>
         )}
       </div>
-      {/* Мобильный остров (Ч3): нижний ряд — «+», режим прав, слот Ч4, отправка.
-          Режим зафиксирован штабом — тап открывает пояснение (Modal), не шторку */}
-      {mobileIsland && (
+      {/* Мобильный остров (Ч3): нижний ряд — «+», режим прав, слот Ч7, отправка.
+          Режим зафиксирован штабом — тап открывает пояснение (Modal), не шторку.
+          Ч7: во время записи композер целиком строка записи — нижний ряд скрыт */}
+      {mobileIsland && !mobileRecording && (
         <ComposerBottomRow
           onPlus={() => setMobilePlusOpen(true)}
           plusDot={loopActive}
@@ -3301,6 +3387,8 @@ function AdultComposer({
         }}
         // Ч6: «Генерация» — шторка «+» уступает место шторке «Генерация»
         onOpenGeneration={() => { setMobilePlusOpen(false); setMobileGenOpen(true); }}
+        // Ч7: «Голос» — шторка «+» уступает место шторке «Голос»
+        onOpenVoice={() => { setMobilePlusOpen(false); setMobileVoiceSheet(true); }}
         onClose={() => setMobilePlusOpen(false)}
       />
     )}
@@ -3309,6 +3397,35 @@ function AdultComposer({
       <GenerationSheet
         onClose={() => setMobileGenOpen(false)}
         onGenerate={handleGenerate}
+      />
+    )}
+    {/* Ч7: шторка «Голос» — голосовой режим ответа (поле сессии), голос озвучки
+        (стиль выводится из устройства, не настраивается) и вход в «Разговор без рук» */}
+    {mobileVoiceSheet && (
+      <VoiceSheet
+        voiceMode={voiceMode}
+        onToggleVoiceMode={next => { void Promise.resolve(onToggleVoiceMode?.(next)).catch(() => {}); }}
+        voiceDeniedReason={voiceDeniedReason}
+        voiceStyleLabel={digestVoice ? 'Полный ответ, вслух — пересказ' : 'Короткий ответ, читается вслух'}
+        onOpenHandsFree={openHandsFree}
+        onClose={() => setMobileVoiceSheet(false)}
+      />
+    )}
+    {/* Ч7: «Разговор без рук» — полноэкранный оверлей поверх чата. Петля остаётся в
+        Composer (useHandsFree): экран — её view, источник правды не обходится. Маршрут
+        #/hands-free в HIDE_TABBAR: таббар гасит shouldHideTabbar */}
+    {mobileHandsFree && (
+      <HandsFreePage
+        phase={handsFree.phase}
+        buffer={handsFree.buffer}
+        voiceMode={voiceMode}
+        micDenied={!hasSpeech || isMicKeyboardFallback()}
+        onRetryMic={() => { startMic(); }}
+        onPause={pauseHandsFree}
+        onResume={resumeHandsFree}
+        onFinish={finishHandsFree}
+        onClose={collapseHandsFree}
+        speechPhase={speechPhase}
       />
     )}
     {/* Э8: пояснение замка режима на мобиле — нижняя шторка (Modal): hover недоступен

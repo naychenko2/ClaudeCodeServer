@@ -279,6 +279,10 @@ function BadgeShell({ label, amount, title, tip, ariaLabel, isMobile, isCompact,
           // прижата к скруглению
           padding: ring ? '3px 9px 3px 2px' : '3px 9px',
           boxSizing: 'border-box',
+          // Ч1 (гейт ui_probe 40): тач-цель чипа на мобиле — 40 по высоте: minHeight
+          // достраивает цель, отрицательный маргин возвращает ряду фактическую высоту
+          // (тот же приём, что у тач-зоны имени; визуал чипа не растёт)
+          ...(isMobile ? { minHeight: TB.iconHitMobile, margin: '-7px 0' } : {}),
           background: toneBg, border: `1px solid ${toneBorder}`, borderRadius: ring ? R.max : R.lg,
           cursor: 'pointer', fontFamily: FONT.mono, fontSize: FS.sm, fontWeight: 700, color: C.accent,
           whiteSpace: 'nowrap',

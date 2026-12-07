@@ -1,6 +1,7 @@
 // Проверка витрины: node docs/mockups/mobile-redesign/check.mjs [папка-для-кадров]
 // 3 концепции и гибрид Г × 4 поверхности × 2 темы × 360/390 × «с данными / пусто» (+ карман и полшторки Г),
-// плюс раздел «Каркас Г» (kit.html): 13 примитивов × 2 темы × 360/390 × 5 состояний и их живые переходы:
+// плюс раздел «Каркас Г» (kit.html): 13 примитивов × 2 темы × 360/390 × 5 состояний и их живые переходы,
+// плюс раздел «Хаб Г» (hub.html): каждый экран и слой хаба × 2 темы × 360/390 × 4 состояния и сценарий переходов:
 // ошибки консоли, горизонтальное переполнение, цели меньше 40 px, сырые цвета
 // вне блока токенов, совпадение блока токенов с frontend/src/lib/theme.css,
 // плюс прокликивание переходов внутри телефона.
@@ -18,7 +19,7 @@ const fails = [];
 const theme = readFileSync(join(root, 'frontend/src/lib/theme.css'), 'utf8').trimEnd();
 const START = '/* ===== ТОКЕНЫ: начало (вставлено из frontend/src/lib/theme.css) ===== */\n';
 const END = '\n/* ===== ТОКЕНЫ: конец ===== */';
-for (const file of ['index.html', 'kit.html']) {
+for (const file of ['index.html', 'kit.html', 'hub.html']) {
   const html = readFileSync(join(here, file), 'utf8');
   const a = html.indexOf(START), b = html.indexOf(END);
   if (a < 0 || b < 0) { fails.push(`${file}: нет маркеров блока токенов`); continue; }
@@ -27,7 +28,8 @@ for (const file of ['index.html', 'kit.html']) {
   const raw = outside.match(/#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/g);
   if (raw) fails.push(`${file}: сырые цвета вне токенов: ${[...new Set(raw)].join(', ')}`);
 }
-if (!readFileSync(join(here, 'index.html'), 'utf8').includes('href="kit.html"')) fails.push('витрина не ссылается на «Каркас Г» (kit.html)');
+for (const [file, href, what] of [['index.html', 'kit.html', '«Каркас Г»'], ['index.html', 'hub.html', '«Хаб Г»'], ['kit.html', 'hub.html', '«Хаб Г»']])
+  if (!readFileSync(join(here, file), 'utf8').includes(`href="${href}"`)) fails.push(`${file} не ссылается на ${what} (${href})`);
 
 // 2. Живая проверка витрины концепций
 const browser = await chromium.launch();
@@ -294,8 +296,187 @@ if (shots) for (const t of ['light', 'dark']) for (const w of [360, 390]) {
   await page.locator('body').screenshot({ path: join(shots, `kit-${w}-${t}.png`) });
   await page.setViewportSize({ width: 1500, height: 900 });
 }
+
+// 6. «Хаб Г» (hub.html): каждый экран и слой × 2 темы × 360/390 × 4 состояния, затем сценарий переходов
+const hubUrl = pathToFileURL(join(here, 'hub.html')).href;
+await page.goto('about:blank'); await page.goto(`${hubUrl}#chats/light/360/full`); await page.waitForSelector('.phone');
+const hubSet = h => page.evaluate(x => window.hubSet(x), h);
+const entries = await page.evaluate(() => window.hubEntries());
+const hubMd = readFileSync(join(here, 'screens-hub.md'), 'utf8');
+for (const id of ['home', 'chats', 'projects', 'tasks', 'board', 'calendar', 'notes', 'graph', 'note', 'wiki', 'personas', 'specs', 'more', 'knowledge', 'usage', 'telemetry', 'wall', 'modules', 'menu', 'settings', 'providers', 'power', 'remote', 'whatsnew'])
+  if (!entries.some(e => e.id === id)) fails.push(`хаб: нет экрана «${id}» из перечня волны`);
+// Строка таблицы экранов: «| **Название** (`id`)» и строка таблицы переходов «| `id` |»
+for (const e of entries) {
+  if (!new RegExp(`^\\| \\*\\*[^|]+\\*\\* \\(\`${e.id}\`\\)[^\\n]*(\\|[^|\\n]{20,}){5}\\|$`, 'm').test(hubMd)) fails.push(`screens-hub.md: нет строки для «${e.id}» в таблице экранов`);
+  if (!hubMd.includes(`| \`${e.id}\` |`)) fails.push(`screens-hub.md: нет переходов для «${e.id}»`);
+}
+// Где каждое состояние обязано быть видно в теле экрана
+const HUB_STATE = { full: '[data-state="full"]', empty: '[data-state="empty"] .empty', loading: '[data-state="loading"] [aria-busy]', error: '[data-state="error"] .eic.err' };
+let hubStates = 0;
+for (const e of entries) for (const t of ['light', 'dark']) for (const w of [360, 390]) for (const s of Object.keys(HUB_STATE)) {
+  const tag = `хаб ${e.id}/${t}/${w}/${s}`;
+  await hubSet(`${e.id}/${t}/${w}/${s}`);
+  for (const m of await measure()) fails.push(`${tag}: ${m}`);
+  const info = await page.evaluate(([sel]) => {
+    const ph = document.querySelector('.phone');
+    return {
+      theme: document.documentElement.dataset.theme, w: Math.round(ph.getBoundingClientRect().width),
+      state: !!ph.querySelector(sel), tabbar: ph.querySelectorAll('.tabbar').length,
+      layer: ph.querySelectorAll('.sheet, .drawer, .dialog').length,
+      errInFull: ph.querySelectorAll('[data-state="full"] .eic.err, [data-state="full"] [aria-busy]').length,
+      retry: ph.querySelectorAll('[data-state="error"] [data-act="retry"]').length,
+      dd: [...document.querySelectorAll('#spec dd')].filter(d => d.textContent.trim().length > 20).length,
+      raw: /undefined|NaN|\$\{/.test(ph.textContent + ph.innerHTML.replace(/<path[^>]*>/g, '')),
+    };
+  }, [HUB_STATE[s]]);
+  if (info.theme !== t) fails.push(`${tag}: тема не применилась`);
+  if (Math.abs(info.w - w) > 1) fails.push(`${tag}: телефон шириной ${info.w}, а не ${w}`);
+  if (!info.state) fails.push(`${tag}: не видно состояния (${HUB_STATE[s]})`);
+  if (s === 'full' && info.errInFull) fails.push(`${tag}: в «с данными» видна ошибка или загрузка`);
+  if (s === 'error' && !info.retry) fails.push(`${tag}: у ошибки нет «Повторить»`);
+  if (e.layer && !info.layer) fails.push(`${tag}: слой не открыт`);
+  if (!e.layer && info.tabbar !== (e.notab ? 0 : 1)) fails.push(`${tag}: таббар ${e.notab ? 'есть там, где экран отдан целиком' : 'пропал'}`);
+  if (info.dd !== 6) fails.push(`${tag}: неполная анатомия (${info.dd} из 6)`);
+  if (info.raw) fails.push(`${tag}: в разметке undefined / NaN / незакрытый шаблон`);
+  hubStates++;
+}
+
+// Сценарий переходов внутри телефона: 360, светлая, с данными
+const hfail = m => fails.push(`хаб: ${m}`);
+const hub = (sel, o) => page.locator(`.phone ${sel}`, o);
+const cur = () => page.locator('.phone .screen').getAttribute('data-screen');
+const at = async (id, why) => { const c = await cur(); if (c !== id) hfail(`${why}: ждали экран «${id}», стало «${c}»`); };
+const sheetY = async () => (await hub('.sheet').count())
+  ? hub('.sheet').evaluate(e => e.getBoundingClientRect().top - e.closest('.phone').getBoundingClientRect().top) : -1;
+const has = async (sel, text) => (await hub(sel).filter({ hasText: text }).count()) > 0;
+await hubSet('chats/light/360/full');
+try {
+  // Таббар, чат без таббара, «назад», карман и «Все чаты и проекты»
+  if ((await hub('.tab[aria-current="page"]').getAttribute('data-v')) !== 'chats') hfail('при старте активен не таб «Чаты»');
+  await hub('.row[data-v="chat"]').first().click(); await at('chat', 'строка списка');
+  if (await hub('.tabbar').count()) hfail('в чате таббар не скрылся');
+  await hub('[data-v="pocket"]').click();
+  if (!(await hub('.drawer').count())) hfail('тап по названию чата не открыл карман');
+  await page.keyboard.press('Escape');
+  if (await hub('.drawer').count()) hfail('Esc не закрыл карман');
+  await hub('[data-v="pocket"]').click(); await hub('[data-act="all-chats"]').click();
+  await at('chats', '«Все чаты и проекты» в кармане');
+  if ((await hub('.tabbar').count()) !== 1) hfail('после кармана не вернулся таббар');
+  await hub('.row[data-v="chat"]').first().click(); await hub('[aria-label="Назад"]').click(); await at('chats', '«назад» из чата');
+  // Инлайн-поиск: фильтр, пустой результат, очистка
+  await hub('[data-input="qChats"]').fill('ревью');
+  if ((await hub('.row[data-v="chat"]').count()) !== 1) hfail('поиск по чатам не отфильтровал список');
+  await hub('[data-input="qChats"]').fill('нетакогочата');
+  if (!(await hub('.empty.compact').count())) hfail('пустой поиск по чатам без компактного EmptyState');
+  await hub('[aria-label="Очистить поиск"]').click();
+  if ((await hub('[data-input="qChats"]').inputValue()) !== '' || (await hub('.row[data-v="chat"]').count()) < 4) hfail('крестик не очистил поиск');
+  // Шторка «Вид»: в половину, переключатель меняет список под ней, ручка — высота, Esc — закрыть
+  await hub('[aria-label="Вид списка"]').click();
+  if ((await sheetY()) < 200) hfail('шторка «Вид» открылась не в половину');
+  await hub('[role="switch"][data-v="archived"]').click();
+  if (!(await has('.row[data-v="chat"]', 'Отпуск в марте'))) hfail('«Чаты из архива» не показал архивный чат');
+  await hub('.grip').click();
+  const y = await sheetY();
+  if (y === -1) hfail('ручка «Вида» закрыла шторку вместо смены высоты'); else if (y > 40) hfail('ручка не развернула «Вид»');
+  await page.keyboard.press('Escape');
+  if (await hub('.sheet').count()) hfail('Esc не закрыл «Вид»');
+  // Проекты: «⋮» → «Удалить» → диалог; Esc снимает слои по одному
+  await hub('.tab[data-v="projects"]').click(); await at('projects', 'таб «Проекты»');
+  await hub('[data-v="pmenu"]').first().click();
+  if (!(await hub('.sheet[data-ov="pmenu"]').count())) hfail('«⋮» не открыл шторку действий');
+  await hub('.row', { hasText: 'Удалить проект' }).click();
+  if (!(await hub('.dialog').count())) hfail('«Удалить проект» не открыл диалог');
+  await page.keyboard.press('Escape');
+  if ((await hub('.dialog').count()) || !(await hub('.sheet').count())) hfail('первый Esc должен закрыть только диалог');
+  await page.keyboard.press('Escape');
+  if (await hub('.sheet').count()) hfail('второй Esc не закрыл шторку');
+  // «Назад» — куда пришли: проекты → проект → чат → назад → проект → назад → проекты
+  await hub('.row[data-v="project"]').first().click(); await at('project', 'строка проекта');
+  await hub('.row[data-v="chat"]').first().click(); await hub('[aria-label="Назад"]').click(); await at('project', '«назад» из чата проекта');
+  await hub('[aria-label="Назад"]').click(); await at('projects', '«назад» из проекта');
+  // Таб хранит свой стек, повторный тап — к корню
+  await hub('.row[data-v="project"]').first().click(); await hub('.tab[data-v="chats"]').click(); await hub('.tab[data-v="projects"]').click();
+  await at('project', 'возврат на таб «Проекты» (стек таба)');
+  await hub('.tab[data-v="projects"]').click(); await at('projects', 'повторный тап по активному табу');
+  // Задачи: сегменты, колонка доски, день календаря, задача и обратно
+  await hub('.tab[data-v="tasks"]').click(); await at('tasks', 'таб «Задачи»');
+  await hub('.seg [data-v="board"]').click(); await at('board', 'сегмент «Доска»');
+  await hub('[data-act="col"][data-v="done"]').click();
+  if (!(await has('.tcard', 'Ш9'))) hfail('чип колонки «Готово» не показал её карточки');
+  await hub('.seg [data-v="calendar"]').click(); await at('calendar', 'сегмент «Календарь»');
+  await hub('[data-act="day"][data-v="12"]').click();
+  if (!(await has('.row', 'офтальмолог'))) hfail('тап по дню не сменил повестку');
+  await hub('.row[data-v="task"]').first().click(); await at('task', 'строка повестки');
+  await hub('[aria-label="Назад"]').click(); await at('calendar', '«назад» из задачи');
+  if ((await hub('[data-act="day"][data-v="12"]').getAttribute('aria-pressed')) !== 'true') hfail('после «назад» календарь потерял выбранный день');
+  // «Ещё» → заметки: раскрытие папки, поиск, граф, редактор без таббара, «Связи»
+  await hub('.tab[data-v="more"]').click(); await at('more', 'таб «Ещё»');
+  await hub('.row[data-v="notes"]').click(); await at('notes', '«Ещё» → «Заметки»');
+  await hub('[data-act="fold"][data-v="Исследования"]').click();
+  if (!(await has('.row', 'Батарея II'))) hfail('папка не раскрылась');
+  await hub('[data-input="qNotes"]').fill('целевые');
+  if ((await hub('.row[data-v="note"]').count()) !== 1) hfail('поиск по заметкам не отфильтровал');
+  await hub('[aria-label="Очистить поиск"]').click();
+  await hub('.seg [data-v="graph"]').click(); await at('graph', 'сегмент «Граф»');
+  if ((await hub('.gnode').count()) < 5) hfail('в графе меньше пяти узлов');
+  await hub('.gnode').first().click(); await at('note', 'узел графа');
+  if (await hub('.tabbar').count()) hfail('в редакторе заметки таббар не скрылся');
+  await hub('[aria-label="Связи заметки"]').click();
+  if (!(await hub('.sheet[data-ov="links"]').count())) hfail('«Связи» не открыли шторку');
+  await page.keyboard.press('Escape');
+  await hub('[aria-label="Назад"]').click(); await at('graph', '«назад» из редактора');
+  // Персоны: профиль → «Написать» → чат → назад → профиль
+  await hub('.tab[data-v="more"]').click(); await at('more', 'повторный тап по «Ещё»');
+  await hub('.row[data-v="personas"]').click(); await hub('.row[data-v="persona"]').first().click(); await at('persona', 'строка персоны');
+  await hub('.t', { hasText: 'Написать' }).click(); await at('chat', '«Написать»');
+  await hub('[aria-label="Назад"]').click(); await at('persona', '«назад» из чата персоны');
+  // Меню профиля → «Питание» → диалог → «Отмена», подтверждение → тост, «назад» — туда, где открывали меню
+  await hub('.tab[data-v="chats"]').click(); await hub('[aria-label="Меню профиля"]').click();
+  if ((await sheetY()) < 200) hfail('меню профиля открылось не в половину');
+  await hub('.row', { hasText: 'Питание компьютера' }).click(); await at('power', 'пункт «Питание компьютера»');
+  if (await hub('.sheet').count()) hfail('пункт меню не закрыл шторку');
+  await hub('.t', { hasText: 'Выключить' }).click();
+  if (!(await hub('.dialog').count())) hfail('«Выключить» не открыл диалог');
+  await hub('.dialog .t', { hasText: 'Отмена' }).click();
+  if (await hub('.dialog').count()) hfail('«Отмена» не закрыла диалог');
+  await hub('.t', { hasText: 'Выключить' }).click(); await hub('.dialog .t.danger-solid').click();
+  if (!(await has('.toast', 'Выключаю'))) hfail('подтверждение не показало тост');
+  await hub('[aria-label="Назад"]').click(); await at('chats', '«назад» из питания');
+  // Уведомления — почти на весь экран; AI — палитра в половину, «Новый чат» ведёт в чат
+  await hub('[aria-label="Уведомления"]').click();
+  if ((await sheetY()) > 40) hfail('уведомления открылись не почти на весь экран');
+  await page.keyboard.press('Escape');
+  await hub('.tab.ai').click();
+  if ((await sheetY()) < 200) hfail('палитра AI открылась не в половину');
+  await hub('.row', { hasText: 'Новый чат' }).click(); await at('chat', '«Новый чат» в палитре');
+  // Ошибка → «Повторить» → данные
+  await hubSet('chats/light/360/error'); await hub('[data-act="retry"]').click();
+  if (!(await hub('[data-state="full"] .row').count())) hfail('«Повторить» не вернул данные');
+  // Переключатели витрины
+  await hubSet('chats/light/360/full');
+  await page.click('[data-entry="calendar"]'); await at('calendar', 'пункт витрины «Календарь»');
+  await page.click('#c-theme [data-v="dark"]');
+  if ((await page.evaluate(() => document.documentElement.dataset.theme)) !== 'dark') hfail('тема не переключилась');
+  await page.click('#c-width [data-v="390"]');
+  if (Math.abs(await page.locator('.phone').evaluate(e => e.getBoundingClientRect().width) - 390) > 1) hfail('ширина 390 не применилась');
+} catch (e) { hfail(`сценарий оборвался: ${e.message.split('\n')[0]}`); }
+
+// Кадры «Хаба Г»: ключевые экраны и слои, 390, обе темы — сеткой 7 × 2
+if (shots) for (const t of ['light', 'dark']) {
+  // После склейки кадра на странице чужой контент: возвращаем витрину перед каждой темой
+  await page.goto('about:blank'); await page.goto(hubUrl); await page.waitForSelector('.phone');
+  const parts = [];
+  for (const id of ['home', 'chats', 'view', 'projects', 'pmenu', 'board', 'calendar', 'notes', 'graph', 'note', 'personas', 'more', 'usage', 'menu']) {
+    await hubSet(`${id}/${t}/390/full`); await page.waitForTimeout(150);
+    parts.push(await page.locator('.phone').screenshot());
+  }
+  await page.setViewportSize({ width: 7 * 402, height: 900 });
+  await page.setContent(`<body style="margin:0; display:flex; flex-wrap:wrap; gap:12px; width:${7 * 402}px">${parts.map(b => `<img src="data:image/png;base64,${b.toString('base64')}">`).join('')}</body>`);
+  await page.locator('body').screenshot({ path: join(shots, `hub-390-${t}.png`) });
+  await page.setViewportSize({ width: 1500, height: 900 });
+}
 await browser.close();
 
-console.log(`состояний проверено: ${states} в витрине концепций, ${kitStates} в «Каркасе Г» (× 13 примитивов)`);
+console.log(`состояний проверено: ${states} в витрине концепций, ${kitStates} в «Каркасе Г» (× 13 примитивов), ${hubStates} в «Хабе Г» (${entries.length} экранов и слоёв)`);
 if (fails.length) { console.log(`ОШИБОК: ${fails.length}`); for (const f of [...new Set(fails)].slice(0, 60)) console.log(' - ' + f); process.exit(1); }
 console.log('ок: ошибок консоли нет, переполнения нет, все цели ≥ 40 px, сырых цветов вне токенов нет');

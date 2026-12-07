@@ -121,9 +121,11 @@ public class SelectelLocalTemplateTests
     private static JsonDocument LoadTemplate() =>
         JsonDocument.Parse(File.ReadAllText(TestRepoFiles.RepoFile(TemplateRelPath)));
 
+    // База — только appsettings.json: ровно то, что едет на ВМ (README «Конфиг»).
+    // Production сюда включать НЕЛЬЗЯ: его секция Kestrel закрыла бы листы
+    // Kestrel:Endpoints:Https:*, и возврат Https в шаблон сторож перестал бы краснить.
     private static IConfiguration LoadBaseConfig() => new ConfigurationBuilder()
         .AddJsonFile(TestRepoFiles.RepoFile("backend/ClaudeHomeServer/appsettings.json"))
-        .AddJsonFile(TestRepoFiles.RepoFile("backend/ClaudeHomeServer/appsettings.Production.json"))
         .Build();
 
     // Служебные ключи-комментарии (#comment, #comment-*, _comment) деревом не перечисляются.
@@ -195,8 +197,8 @@ public class SelectelLocalTemplateTests
             if (KnownOptionLeaves.Any(k => k == key)) continue;
             if (IsSubsystemKey(key, subsystemKeys)) continue;
 
-            Assert.Fail($"ключ «{key}» не найден ни в appsettings.json/" +
-                        "appsettings.Production.json, ни у известных опций кода");
+            Assert.Fail($"ключ «{key}» не найден ни в appsettings.json," +
+                        "ни у известных опций кода и ключей подсистем");
         }
     }
 

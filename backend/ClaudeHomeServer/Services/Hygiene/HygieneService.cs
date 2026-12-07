@@ -1,0 +1,416 @@
+using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.Execution;
+using ClaudeHomeServer.Services.Files;
+using ClaudeHomeServer.Services.Git;
+using ClaudeHomeServer.Services.Tasks;
+
+namespace ClaudeHomeServer.Services.Hygiene;
+
+// Ночная уборка worktree и /tmp + тревога о нехватке места на корне (бывший WorktreeCleanupService).
+//
+// Зачем: каждый worktree исполнителя копит ~15 ГБ bin/obj, дерево закрытой задачи никто не
+// чистит (25.10.2026 корень дошёл до 99 %, 352 ГБ сборок в 69 деревьях). Основная защита —
+// вынос артефактов (CCS_BUILD_ROOT, WorktreeBuildArtifacts) и снос деревьев при закрытии
+// (GitService.WorktreeRemoveAsync); этот сервис — страховка для тех, кто остался.
+//
+// Режим (секция WorktreeCleanup, перечитывается каждый тик): Off — только тревога о диске;
+// DryRun — проход с решениями в журнал, без удаления; On — удаление через HygieneExecutor
+// (единственная точка удаления, force:false, перепроверка гейтов на каждом объекте).
+// Тревога о диске НЕ зависит от режима: выключив уборку, нельзя выключать уведомление о месте.
+//
+// Раз в час: проверка свободного места (тревога админам с кулдауном). Раз в сутки, в ночном
+// окне: проход по worktree (busy/простой/влито → CleanArtifacts или RemoveWorktree) и /tmp.
+// Итог каждого прохода — строка в журнале data/worktree-cleanup.log.
+public class HygieneService(
+    IConfiguration config,
+    ProjectManager projects,
+    GitService git,
+    TaskManager? tasks,
+    UserStore users,
+    NotificationService notifications,
+    SessionManager sessions,
+    ReviewTreePool? pool,
+    ILauncherFactory launchers,
+    HygieneExecutor executor,
+    ILogger<HygieneService> log) : BackgroundService
+{
+    private static readonly TimeSpan Tick = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan StartupDelay = TimeSpan.FromMinutes(5);
+
+    private DateTime _lastPassLocalDate = DateTime.MinValue;
+    private DateTime _lastAlertUtc = DateTime.MinValue;
+
+    public record ProjectError(string ProjectId, string ProjectName, string Message);
+
+    public record PassReport(int Scanned, int Cleaned, int Removed, int Skipped, long FreedBytes,
+        TmpDirCleaner.Result Tmp, string? Aborted,
+        IReadOnlyList<ProjectError>? Errors = null, HygieneMode Mode = HygieneMode.DryRun);
+
+    // Швы тестов: источники фактов, пробы и отправка тревоги.
+    internal Func<IReadOnlyList<Project>>? ProjectsProvider { get; set; }
+    internal Func<Project, CancellationToken, Task<IReadOnlyList<GitWorktreeInfo>>>? TreesProvider { get; set; }
+    internal Func<IWorktreeProcessProbe>? ProcessProbeFactory { get; set; }
+    internal Func<IDockerMountProbe>? DockerProbeFactory { get; set; }
+    internal Func<long>? FreeBytesProvider { get; set; }
+    internal Func<IEnumerable<User>>? AdminsProvider { get; set; }
+    internal Func<string, string, string, string, string, string, string?, bool, Task>? AlertSender { get; set; }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        try { await Task.Delay(StartupDelay, stoppingToken); }
+        catch (OperationCanceledException) { return; }
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                // Режим и потолки перечитываются каждый тик: смена Mode в конфиге не требует рестарта
+                var options = HygieneOptions.From(config);
+                await TickAsync(options, stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
+            catch (Exception ex)
+            {
+                log.LogError(ex, "Гигиена: проход не выполнен");
+            }
+
+            try { await Task.Delay(Tick, stoppingToken); }
+            catch (OperationCanceledException) { return; }
+        }
+    }
+
+    // Тик: тревога о диске — всегда, независимо от Mode; проход — только при Mode != Off,
+    // без паузы, в ночное окно, раз в сутки.
+    internal async Task TickAsync(HygieneOptions options, CancellationToken ct)
+    {
+        await CheckFreeSpaceAsync(options);
+        var now = DateTime.Now;
+        if (options.Mode != HygieneMode.Off && !options.IsPaused(DateTime.UtcNow)
+            && options.IsNight(now) && _lastPassLocalDate != now.Date)
+        {
+            _lastPassLocalDate = now.Date;
+            await RunPassAsync(options, ct);
+        }
+    }
+
+    public async Task<PassReport> RunPassAsync(HygieneOptions options, CancellationToken ct)
+    {
+        var nowUtc = DateTime.UtcNow;
+        var idle = TimeSpan.FromHours(options.IdleHours);
+        var probe = (ProcessProbeFactory ?? DefaultProcessProbe)();
+        if (!probe.Available)
+        {
+            // Не знаем, кто что держит, — ничего не удаляем
+            var abortedReport = new PassReport(0, 0, 0, 0, 0, new TmpDirCleaner.Result(0, 0, 0), "нет /proc", null, options.Mode);
+            WriteJournal(abortedReport);
+            return abortedReport;
+        }
+        var docker = (DockerProbeFactory ?? DefaultDockerProbe)();
+        var claims = new HygieneClaims(tasks, sessions, pool, probe, docker);
+
+        int scanned = 0, cleaned = 0, removed = 0, skipped = 0;
+        long freed = 0;
+        var errors = new List<ProjectError>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var candidates = new List<HygieneCandidate>();
+        var branchTips = new Dictionary<string, string?>(StringComparer.Ordinal);
+
+        foreach (var project in ProjectsProvider?.Invoke() ?? projects.GetAll())
+        {
+            ct.ThrowIfCancellationRequested();
+            // Worktree локального проекта лежат на его устройстве — сервер их не чистит (G10).
+            if (!ProjectCapabilities.FilesOnServer(project) || string.IsNullOrEmpty(project.RootPath)) continue;
+            if (options.OnlyProjects is { Count: > 0 } only
+                && !only.Contains(project.Id, StringComparer.Ordinal)) continue;
+            IReadOnlyList<GitWorktreeInfo> trees;
+            try
+            {
+                trees = await (TreesProvider ?? DefaultTreesProvider)(project, ct);
+            }
+            catch (Exception ex)
+            {
+                // Ошибка проекта — не тихий continue (аномалия 21.11: «просмотрено 12» вместо ~800),
+                // а запись в отчёте прохода: панель покажет проект как ошибку.
+                log.LogWarning(ex, "Гигиена: список для {Root} не получен", project.RootPath);
+                errors.Add(new ProjectError(project.Id, project.Name, ex.Message));
+                continue;
+            }
+            if (trees.Count == 0) continue;
+
+            var mainPath = PathNormalizer.NormalizePath(trees[0].Path);
+            // Один репозиторий может быть проектом у нескольких владельцев — второй раз не идём
+            if (!seen.Add(mainPath)) continue;
+
+            // «Влита» — влита в ветку, на которой проект реально развивается (кончик main/master),
+            // а не в HEAD основного дерева: там может быть чекаут фичи.
+            var branchTip = await ResolveBranchTipAsync(project, trees[0].Head, ct);
+            branchTips[project.Id] = branchTip;
+            var lastCommitUtc = await git.LastCommitTimeAsync(project.OwnerId, project.RootPath, ct)
+                                  ?? DateTime.MinValue;
+
+            foreach (var tree in trees)
+            {
+                scanned++;
+                var isPrimary = PathNormalizer.NormalizePath(tree.Path) == mainPath;
+                var exists = Directory.Exists(tree.Path);
+                var facts = new HygieneFacts(
+                    tree.Path, isPrimary, exists, tree.Locked, exists && probe.IsBusy(tree.Path),
+                    exists ? LastActivityUtc(tree.Path) : DateTime.MinValue,
+                    exists && HasArtifacts(tree.Path, options),
+                    LastCommitUtc: lastCommitUtc,
+                    Claim: claims.ReasonFor(project.Id, tree.Path));
+
+                if (HygienePlanner.SkipReason(facts, nowUtc, idle) is not null) { skipped++; continue; }
+
+                // Дорогой этап — только для доживших до него: git-проверки стоят секунды на больших репо
+                if (options.RemoveMergedWorktrees && !tree.Locked)
+                {
+                    var merged = await IsMergedAsync(project, tree, branchTip, ct);
+                    var clean = merged == true ? await IsCleanAsync(project, tree, ct) : null;
+                    var ignored = await git.IgnoredFilePathsAsync(project.OwnerId, tree.Path, ct);
+                    facts = facts with { IsMerged = merged, IsClean = clean, IgnoredFiles = ignored ?? [] };
+                }
+
+                var decision = HygienePlanner.Decide(facts, nowUtc, idle, options.RemoveMergedWorktrees);
+                // Docker-монтирования не прочитаны: держателя исключить нельзя — fail-closed,
+                // разрешена только категория 1 (очистка артефактов).
+                if (!docker.Complete && decision.Action == HygieneAction.RemoveWorktree)
+                    decision = facts.HasArtifacts
+                        ? new HygieneDecision(HygieneAction.CleanArtifacts, "монтирования docker не прочитаны")
+                        : new HygieneDecision(HygieneAction.Skip, "монтирования docker не прочитаны");
+                switch (decision.Action)
+                {
+                    case HygieneAction.RemoveWorktree:
+                    case HygieneAction.CleanArtifacts:
+                        candidates.Add(new HygieneCandidate(project.Id, project.OwnerId, project.RootPath,
+                            tree.Path, tree.Head, decision.Action, decision.Reason));
+                        break;
+                    default:
+                        skipped++;
+                        break;
+                }
+            }
+
+            try { await git.WorktreePruneAsync(project.OwnerId, project.RootPath, ct); }
+            catch (Exception ex) { log.LogDebug(ex, "Гигиена: prune не удался"); }
+        }
+
+        // Удаление — только через исполнитель: единственная точка сноса, перепроверка гейтов
+        // на каждом объекте, потолки, бюджет, курсор. DryRun — решения в журнал, без удаления.
+        string? aborted = null;
+        if (options.Mode == HygieneMode.DryRun)
+        {
+            foreach (var c in candidates)
+                log.LogInformation("Гигиена (DryRun): {Path} — {Action}: {Reason}", c.TreePath, c.Action, c.Reason);
+        }
+        else
+        {
+            var cursorPath = CursorPath();
+            var cursor = HygieneCursor.Load(cursorPath);
+            var outcome = await executor.ExecuteAsync(candidates, options, cursor,
+                (c, token) => RecheckAsync(c, branchTips, claims, probe, token), ct);
+            removed = outcome.Removed;
+            cleaned = outcome.Cleaned;
+            skipped += outcome.Skipped;
+            freed += outcome.FreedBytes;
+            aborted = outcome.Aborted;
+            SaveCursor(cursorPath, outcome.Cursor);
+        }
+
+        var tmp = TmpDirCleaner.Clean(Path.GetTempPath(), DateTime.UtcNow, TimeSpan.FromHours(options.TmpMaxAgeHours));
+        var report = new PassReport(scanned, cleaned, removed, skipped, freed + tmp.Bytes, tmp, aborted,
+            errors.Count > 0 ? errors : null, options.Mode);
+        WriteJournal(report, probe is ProcWorktreeProcessProbe p ? p.Unreadable : 0);
+        return report;
+    }
+
+    // Перепроверка гейтов перед удалением: с момента планирования дерево могло занять,
+    // привязать чат/задачу, погрязнуть или перестать быть влитым.
+    private async Task<string?> RecheckAsync(HygieneCandidate c, Dictionary<string, string?> branchTips,
+        HygieneClaims claims, IWorktreeProcessProbe probe, CancellationToken ct)
+    {
+        if (!Directory.Exists(c.TreePath)) return "каталога нет";
+        if (probe.IsBusy(c.TreePath)) return "занят процессом";
+        if (claims.ReasonFor(c.ProjectId, c.TreePath) is { } claim) return claim;
+        if (c.Action != HygieneAction.RemoveWorktree) return null;
+
+        branchTips.TryGetValue(c.ProjectId, out var tip);
+        var merged = c.Head is { } head && tip is { } t
+                     && await git.IsAncestorStrictAsync(c.OwnerId, c.RootPath, head, t, ct);
+        if (!merged) return "ветка больше не влита";
+        var st = await git.StatusPathsAsync(c.OwnerId, c.TreePath, ct);
+        if (!st.IsRepo || st.Staged.Count > 0 || st.Unstaged.Count > 0 || st.Untracked.Count > 0)
+            return "дерево погрязло";
+        return null;
+    }
+
+    // Кончик ветки, на которой проект развивается: main, затем master; ни одной — HEAD основного
+    // дерева (старое поведение). Сравнение «влито» ведётся строгим IsAncestorStrictAsync:
+    // любой сбой git — «не влита», то есть не удалять.
+    internal async Task<string?> ResolveBranchTipAsync(Project project, string? mainHead, CancellationToken ct)
+    {
+        foreach (var branch in new[] { "refs/heads/main", "refs/heads/master" })
+        {
+            var tip = await git.LocalTipAsync(project.OwnerId, project.RootPath, branch, ct);
+            if (tip is not null) return tip;
+        }
+        return mainHead;
+    }
+
+    internal async Task<bool?> IsMergedAsync(Project project, GitWorktreeInfo tree, string? branchTip, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(tree.Head) || string.IsNullOrEmpty(branchTip)) return null;
+        return await git.IsAncestorStrictAsync(project.OwnerId, project.RootPath, tree.Head, branchTip, ct);
+    }
+
+    internal async Task<bool?> IsCleanAsync(Project project, GitWorktreeInfo tree, CancellationToken ct)
+    {
+        try
+        {
+            var st = await git.StatusPathsAsync(project.OwnerId, tree.Path, ct);
+            return st.IsRepo && st.Staged.Count == 0 && st.Unstaged.Count == 0 && st.Untracked.Count == 0;
+        }
+        catch (Exception) { return null; }
+    }
+
+    private IWorktreeProcessProbe DefaultProcessProbe() => new ProcWorktreeProcessProbe();
+    private IDockerMountProbe DefaultDockerProbe() => new DockerMountProbe(launchers);
+    private Task<IReadOnlyList<GitWorktreeInfo>> DefaultTreesProvider(Project p, CancellationToken ct) =>
+        git.WorktreeListAsync(p.OwnerId, p.RootPath, ct);
+
+    private static bool HasArtifacts(string path, HygieneOptions options) =>
+        WorktreeBuildArtifacts.InTreeDirs(path, options.CleanNodeModules).Count > 0
+        || (WorktreeBuildArtifacts.ExternalDirFor(path) is { } ext && Directory.Exists(ext));
+
+    // Последняя активность: ссылки на gitdir (HEAD/index — коммиты, add, checkout) и мелкая
+    // выборка времён каталогов артефактов. Обход всех файлов дерева слишком дорог.
+    public static DateTime LastActivityUtc(string worktreePath)
+    {
+        var newest = Directory.GetLastWriteTimeUtc(worktreePath);
+        void Take(string p)
+        {
+            try
+            {
+                if (File.Exists(p)) newest = Max(newest, File.GetLastWriteTimeUtc(p));
+                else if (Directory.Exists(p)) newest = Max(newest, Directory.GetLastWriteTimeUtc(p));
+            }
+            catch (Exception) { /* исчез */ }
+        }
+
+        var gitFile = Path.Combine(worktreePath, ".git");
+        string? gitDir = null;
+        try
+        {
+            if (File.Exists(gitFile))
+            {
+                var line = File.ReadLines(gitFile).FirstOrDefault(l => l.StartsWith("gitdir:", StringComparison.Ordinal));
+                gitDir = line?["gitdir:".Length..].Trim();
+            }
+            else if (Directory.Exists(gitFile)) gitDir = gitFile;
+        }
+        catch (Exception) { /* без gitdir обойдёмся временем каталогов */ }
+        if (gitDir is not null)
+        {
+            Take(Path.Combine(gitDir, "HEAD"));
+            Take(Path.Combine(gitDir, "index"));
+            Take(Path.Combine(gitDir, "logs", "HEAD"));
+        }
+
+        foreach (var dir in WorktreeBuildArtifacts.InTreeDirs(worktreePath, includeNodeModules: false))
+        {
+            Take(dir);
+            try
+            {
+                foreach (var sub in Directory.EnumerateDirectories(dir))
+                {
+                    Take(sub);
+                    foreach (var leaf in Directory.EnumerateDirectories(sub)) Take(leaf);
+                }
+            }
+            catch (Exception) { /* исчез */ }
+        }
+        if (WorktreeBuildArtifacts.ExternalDirFor(worktreePath) is { } ext) Take(ext);
+        return newest;
+    }
+
+    private static DateTime Max(DateTime a, DateTime b) => a > b ? a : b;
+
+    // Тревога о диске — НЕ внутри if (options.Enabled): выключенная уборка не выключает
+    // уведомление о нехватке места (дефект 25.11: свободно 78 ГБ при пороге 100 — тишина).
+    private async Task CheckFreeSpaceAsync(HygieneOptions options)
+    {
+        long free;
+        try
+        {
+            free = FreeBytesProvider?.Invoke()
+                   ?? new DriveInfo(Path.GetPathRoot(Path.GetFullPath(AppContext.BaseDirectory)) ?? "/").AvailableFreeSpace;
+        }
+        catch (Exception) { return; }
+
+        var freeGb = free / (1024L * 1024 * 1024);
+        if (freeGb >= options.MinFreeGb) return;
+        if (DateTime.UtcNow - _lastAlertUtc < TimeSpan.FromHours(options.AlertCooldownHours)) return;
+        _lastAlertUtc = DateTime.UtcNow;
+
+        log.LogWarning("На корневом диске свободно {Free} ГБ (порог {Min} ГБ)", freeGb, options.MinFreeGb);
+        var admins = AdminsProvider?.Invoke() ?? users.GetAll().Where(u => u.Role == "admin");
+        foreach (var admin in admins)
+        {
+            try
+            {
+                var title = $"Мало места на диске: свободно {freeGb} ГБ";
+                var body = $"Свободно {freeGb} ГБ при пороге {options.MinFreeGb} ГБ. Обычно это сборки в worktree " +
+                           "(bin/obj) и временные каталоги тестов в /tmp: ночная уборка чистит их по расписанию, " +
+                           "а сейчас можно убрать вручную или закрыть неактивные worktree.";
+                if (AlertSender is not null)
+                    await AlertSender(admin.Id, title, body, "alert", "disk_low", "", "Система", true);
+                else
+                    await notifications.SendSystemEventAsync(admin.Id, title, body,
+                        kind: "alert", type: "disk_low", url: "", tag: "Система", sendPush: true);
+            }
+            catch (Exception ex) { log.LogError(ex, "Не удалось разослать тревогу о месте"); }
+        }
+    }
+
+    private string CursorPath() =>
+        Path.Combine(ClaudeHomeServer.Services.Composition.SubsystemHostingExtensions.ResolveDataDir(config),
+            "hygiene", "cursor.json");
+
+    private void SaveCursor(string path, HygieneCursor? cursor)
+    {
+        try
+        {
+            if (cursor is null) { File.Delete(path); return; }
+            cursor.Save(path);
+        }
+        catch (Exception ex) { log.LogDebug(ex, "Курсор гигиены не сохранён"); }
+    }
+
+    private void WriteJournal(PassReport r, int unreadable = 0)
+    {
+        var gb = r.FreedBytes / 1024.0 / 1024 / 1024;
+        var mode = r.Mode switch
+        {
+            HygieneMode.Off => "Off",
+            HygieneMode.DryRun => "DryRun",
+            _ => "On",
+        };
+        var line = r.Aborted is not null
+            ? $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} проход прерван: {r.Aborted}"
+            : $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} [{mode}] worktree: просмотрено {r.Scanned}, очищено {r.Cleaned}, " +
+              $"снято {r.Removed}, пропущено {r.Skipped}; /tmp: удалено {r.Tmp.Removed}" +
+              (r.Tmp.Failed > 0 ? $" (не удалось {r.Tmp.Failed})" : "") +
+              $"; освобождено {gb:F1} ГБ" + (unreadable > 0 ? $"; процессов с нечитаемым cwd: {unreadable}" : "") +
+              (r.Errors is { Count: > 0 }
+                  ? $"; ошибок проектов: {r.Errors.Count} ({string.Join("; ", r.Errors.Select(e => e.ProjectName is { Length: > 0 } n ? n : e.ProjectId))})"
+                  : "");
+        log.LogInformation("Гигиена: {Line}", line);
+        try
+        {
+            var dir = ClaudeHomeServer.Services.Composition.SubsystemHostingExtensions.ResolveDataDir(config);
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(Path.Combine(dir, "worktree-cleanup.log"), line + Environment.NewLine);
+        }
+        catch (Exception ex) { log.LogDebug(ex, "Журнал уборки не записан"); }
+    }
+}

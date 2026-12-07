@@ -553,10 +553,13 @@ builder.Services.AddPersonaAutomation();
 builder.Services.AddSingleton<ClaudeHomeServer.Services.Backup.BackupService>();
 builder.Services.AddGatedHostedFrom(builder.Configuration, sp =>
     sp.GetRequiredService<ClaudeHomeServer.Services.Backup.BackupService>());
-// Ночная уборка worktree и /tmp, тревога о нехватке места (WorktreeCleanupService)
-builder.Services.AddSingleton<ClaudeHomeServer.Services.WorktreeCleanupService>();
+// Ночная уборка worktree и /tmp, тревога о нехватке места (HygieneService).
+// Удаление деревьев — только через HygieneExecutor (единственная точка сноса, force:false);
+// режим Off/DryRun/On и потолки — секция WorktreeCleanup, перечитывается каждый тик.
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneExecutor>();
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneService>();
 builder.Services.AddGatedHostedFrom(builder.Configuration, sp =>
-    sp.GetRequiredService<ClaudeHomeServer.Services.WorktreeCleanupService>());
+    sp.GetRequiredService<ClaudeHomeServer.Services.Hygiene.HygieneService>());
 
 // === Канал устройства (ADR-016): агент локальных проектов на машине пользователя ===
 // Реестр устройств, сопряжение, живой канал исполнения, билеты агента и его хаб-отправители,

@@ -1,0 +1,98 @@
+namespace ClaudeHomeServer.Services.Hygiene;
+
+// Режим гигиены: Off — только тревога о диске; DryRun — проход без удаления (решения в журнал);
+// On — удаление через HygieneExecutor. Совместимость со старым полем Enabled:
+// Enabled=false → Off (боевой конфиг не правится), Enabled=true без Mode → DryRun (fail-safe).
+public enum HygieneMode { Off, DryRun, On }
+
+// Настройки уборки worktree и /tmp — секция «WorktreeCleanup» (машинные значения — в
+// appsettings.Local.json). Уборка стирает только воспроизводимое (bin/obj/dist/node_modules,
+// временные каталоги тестов); снос самого worktree ограничен «влит + чисто + простаивает».
+//
+// "WorktreeCleanup": {
+//   "Enabled": true,               // false → Mode=Off независимо от Mode
+//   "Mode": "DryRun",              // Off | DryRun | On; без Mode при Enabled=true → DryRun
+//   "IdleHours": 24,               // worktree без процессов и правок столько часов — чистим
+//   "NightFromHour": 2,            // ночное окно полного прохода (локальное время)
+//   "NightToHour": 6,
+//   "RemoveMergedWorktrees": true, // снимать worktree, чья ветка влита и дерево чистое
+//   "CleanNodeModules": true,
+//   "TmpMaxAgeHours": 2,
+//   "MinFreeGb": 100,              // свободно на корне меньше — уведомление админам
+//   "AlertCooldownHours": 12,
+//   "MaxRemovalsPerPass": 50,      // потолок сносов за проход (курсор продолжает следующей ночью)
+//   "PassBudgetMinutes": 45,       // бюджет времени прохода
+//   "PauseUntil": null,            // «не удалять до …» (после миграции/восстановления)
+//   "OnlyProjects": null           // белый список Id проектов; null/пусто — все серверные
+// }
+public class HygieneOptions
+{
+    public HygieneMode Mode { get; init; } = HygieneMode.DryRun;
+    public bool Enabled { get; init; } = true;
+    public int IdleHours { get; init; } = 24;
+    public int NightFromHour { get; init; } = 2;
+    public int NightToHour { get; init; } = 6;
+    public bool RemoveMergedWorktrees { get; init; } = true;
+    public bool CleanNodeModules { get; init; } = true;
+    public int TmpMaxAgeHours { get; init; } = 2;
+    public int MinFreeGb { get; init; } = 100;
+    public int AlertCooldownHours { get; init; } = 12;
+    public int MaxRemovalsPerPass { get; init; } = 50;
+    public int PassBudgetMinutes { get; init; } = 45;
+    public DateTime? PauseUntil { get; init; }
+    public IReadOnlyList<string>? OnlyProjects { get; init; }
+
+    public static HygieneOptions From(IConfiguration config)
+    {
+        const string s = "WorktreeCleanup:";
+        var enabled = config.GetValue<bool?>(s + "Enabled") ?? true;
+        var pauseRaw = config.GetValue<string?>(s + "PauseUntil");
+        DateTime? pause = null;
+        if (!string.IsNullOrWhiteSpace(pauseRaw) && DateTime.TryParse(pauseRaw, null, System.Globalization.DateTimeStyles.RoundtripKind, out var parsed))
+            pause = parsed.ToUniversalTime();
+        var only = config.GetSection(s + "OnlyProjects").Get<string[]>();
+        return new HygieneOptions
+        {
+            Enabled = enabled,
+            Mode = ResolveMode(enabled, config.GetValue<string?>(s + "Mode")),
+            IdleHours = Clamp(config.GetValue<int?>(s + "IdleHours"), 1, 24 * 30, 24),
+            NightFromHour = Clamp(config.GetValue<int?>(s + "NightFromHour"), 0, 23, 2),
+            NightToHour = Clamp(config.GetValue<int?>(s + "NightToHour"), 0, 23, 6),
+            RemoveMergedWorktrees = config.GetValue<bool?>(s + "RemoveMergedWorktrees") ?? true,
+            CleanNodeModules = config.GetValue<bool?>(s + "CleanNodeModules") ?? true,
+            TmpMaxAgeHours = Clamp(config.GetValue<int?>(s + "TmpMaxAgeHours"), 1, 24 * 7, 2),
+            MinFreeGb = Clamp(config.GetValue<int?>(s + "MinFreeGb"), 1, 100_000, 100),
+            AlertCooldownHours = Clamp(config.GetValue<int?>(s + "AlertCooldownHours"), 1, 24 * 7, 12),
+            MaxRemovalsPerPass = Clamp(config.GetValue<int?>(s + "MaxRemovalsPerPass"), 1, 1000, 50),
+            PassBudgetMinutes = Clamp(config.GetValue<int?>(s + "PassBudgetMinutes"), 1, 480, 45),
+            PauseUntil = pause,
+            OnlyProjects = only is { Length: > 0 } ? only : null,
+        };
+    }
+
+    // Enabled=false побеждает Mode (боевой конфиг с Enabled:false остаётся Off без правки);
+    // Enabled=true без Mode или с нераспознанным значением → DryRun (fail-safe: сначала посмотреть).
+    public static HygieneMode ResolveMode(bool enabled, string? mode)
+    {
+        if (!enabled) return HygieneMode.Off;
+        return mode?.Trim().ToLowerInvariant() switch
+        {
+            "off" => HygieneMode.Off,
+            "on" => HygieneMode.On,
+            "dryrun" or "dry-run" or "dry_run" => HygieneMode.DryRun,
+            _ => HygieneMode.DryRun,
+        };
+    }
+
+    private static int Clamp(int? value, int min, int max, int fallback) =>
+        value is { } v && v >= min && v <= max ? v : fallback;
+
+    /// <summary>Ночное окно (может переходить через полночь).</summary>
+    public bool IsNight(DateTime local) =>
+        NightFromHour <= NightToHour
+            ? local.Hour >= NightFromHour && local.Hour < NightToHour
+            : local.Hour >= NightFromHour || local.Hour < NightToHour;
+
+    /// <summary>Пауза на время доверия (после миграции/восстановления): удаление не идёт.</summary>
+    public bool IsPaused(DateTime nowUtc) => PauseUntil is { } until && nowUtc < until;
+}

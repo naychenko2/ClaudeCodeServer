@@ -1,10 +1,11 @@
 // Ф2: шторка «Быстро пройти знакомство». Окружение — node + linkedom, как в
 // ProjectIntroCard.test: проверяются тело запроса (дефолт и выбор персоны),
-// ветки отказа (500/502/409), гонка двойного клика и размонтирование во время
-// запроса. Цвета и вёрстка — не здесь: их смотрят lint:design и Вера на стенде.
+// ветки отказа (500/502/409), гонка двойного клика, размонтирование во время
+// запроса и успех под React.StrictMode (R-Ф2: aliveRef не должен залипать).
+// Цвета и вёрстка — не здесь: их смотрят lint:design и Вера на стенде.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, createElement } from 'react';
+import { act, createElement, StrictMode } from 'react';
 import type { ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
@@ -64,9 +65,14 @@ const baseProps: ModalProps = {
 };
 
 let unmount: (() => void) | null = null;
-async function mount(props: ModalProps) {
+// strict=true — обёртка в React.StrictMode: в dev React прогоняет эффекты
+// mount → cleanup → mount, как на дев-стенде (R-Ф2)
+async function mount(props: ModalProps, strict = false) {
   const root = createRoot(doc.getElementById('root')!);
-  await act(async () => { root.render(createElement(QuickIntroModal, props)); });
+  const el = strict
+    ? createElement(StrictMode, null, createElement(QuickIntroModal, props))
+    : createElement(QuickIntroModal, props);
+  await act(async () => { root.render(el); });
   unmount = () => { act(() => { root.unmount(); }); };
 }
 
@@ -184,6 +190,23 @@ describe('QuickIntroModal · быстрый проход (Ф2)', () => {
     expect(unhandled).toHaveLength(0);
   });
 
+  it('успех под React.StrictMode → onProjectUpdated(fresh) и закрытие (R-Ф2)', async () => {
+    // StrictMode в dev прогоняет mount → cleanup → mount. Без восстановления
+    // aliveRef.current = true в теле эффекта успешный путь заперт: шторка не
+    // закрывается, «Отмена» мертва до перезагрузки
+    h.quickIntro.mockResolvedValue({ leadPersonaId: 'lead1', preset: null });
+    const fresh = { id: 'p1', introState: 'done' };
+    h.get.mockResolvedValue(fresh);
+    const onProjectUpdated = vi.fn();
+    const onClose = vi.fn();
+    await mount({ ...baseProps, onProjectUpdated, onClose }, true);
+    await act(async () => { btnByText('Готово, создать')!.click(); });
+    expect(h.quickIntro).toHaveBeenCalledTimes(1);
+    expect(onProjectUpdated).toHaveBeenCalledWith(fresh);
+    expect(onClose).toHaveBeenCalled();
+    expect(unhandled).toHaveLength(0);
+  });
+
   it('гонка: два клика «Готово, создать» подряд → 1 вызов quickIntro', async () => {
     h.quickIntro.mockResolvedValue({ leadPersonaId: 'lead1', preset: null });
     h.get.mockResolvedValue({ id: 'p1' });
@@ -195,9 +218,11 @@ describe('QuickIntroModal · быстрый проход (Ф2)', () => {
   });
 
   it('шторка размонтирована во время запроса → ответ без падения и setState', async () => {
+    // StrictMode: к моменту клика эффект уже прошёл цикл cleanup → mount,
+    // размонтирование обязано по-прежнему гасить ответ
     let resolveQ: ((v: { leadPersonaId: string; preset: null }) => void) | null = null;
     h.quickIntro.mockReturnValue(new Promise(res => { resolveQ = res; }));
-    await mount(baseProps);
+    await mount(baseProps, true);
     await act(async () => { btnByText('Готово, создать')!.click(); });
     act(() => { unmount?.(); unmount = null; });
     await act(async () => { resolveQ?.({ leadPersonaId: 'lead1', preset: null }); });

@@ -56,9 +56,14 @@ export function QuickIntroModal({
   const [error, setError] = useState<'lead' | 'preset' | null>(null);
   // Синхронный щит от двойного клика: state ко второму клику ещё не обновлён
   const busyRef = useRef(false);
-  // Шторка закрыта до ответа — setState после размонтирования запрещён
+  // Шторка закрыта до ответа — setState после размонтирования запрещён.
+  // StrictMode в dev прогоняет mount → cleanup → mount: флаг обязан
+  // восстанавливаться в теле эффекта, иначе успешный путь заперт (R-Ф2)
   const aliveRef = useRef(true);
-  useEffect(() => () => { aliveRef.current = false; }, []);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
 
   // Команда проекта: список + имя назначенного руководителя (его может не быть
   // в списке — тогда добираем точечным запросом)
@@ -125,7 +130,7 @@ export function QuickIntroModal({
 
   return (
     <Modal
-      width={MODAL_W.md}
+      width={MODAL_W.consent}
       title="Быстро пройти знакомство"
       subtitle={`Без интервью. Вот что появится в проекте «${projectName}»:`}
       // Во время операции шторка не рывается: оверлей и Escape гасятся

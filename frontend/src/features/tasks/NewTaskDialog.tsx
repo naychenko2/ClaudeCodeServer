@@ -17,6 +17,7 @@ import {
   addDaysIso, createTask, projectColor, todayIso,
 } from '../../lib/tasks';
 import { showToast } from '../../lib/toast';
+import { getMeSnapshot } from '../../lib/defaultPersona';
 import { useIsMobile } from '../../lib/breakpoints';
 import { personaLabel } from '../../lib/personas';
 import { PriorityFlag } from './bits';
@@ -143,6 +144,9 @@ export function NewTaskDialog({ defaultTitle, defaultProjectId, defaultDueDate, 
 
   useEffect(() => {
     if (!isMobile) return;
+    // Ребёнок не зовёт индекс фич: GET /api/tasks/features/index — взрослая ручка
+    // без [ChildAllowed] (дефект cc43582b) — тот же гейт, что в хуке useFeaturesIndex
+    if (getMeSnapshot().isChild) return;
     let alive = true;
     api.tasks.featuresIndex(projectId ?? undefined)
       .then(idx => { if (alive) setEpics(idx.features); })
@@ -178,7 +182,13 @@ export function NewTaskDialog({ defaultTitle, defaultProjectId, defaultDueDate, 
   // Шторку могли закрыть, пока создание летело: колбэк и состояние — только живому
   // компоненту («создание после закрытия шторки не открывает её снова», Х3)
   const mountedRef = useRef(true);
-  useEffect(() => () => { mountedRef.current = false; }, []);
+  // StrictMode (main.tsx): mount → cleanup → setup. Флаг обязан восстанавливаться
+  // в setup-фазе: иначе после remount теряются и onCreated, и обработка ошибки —
+  // кнопка «Создать» навсегда остаётся в загрузке (образец — usePaymentReminder.ts)
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const handleCreate = async (configure: boolean) => {
     if (!canCreate || submittingRef.current) return;

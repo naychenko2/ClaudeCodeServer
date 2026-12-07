@@ -7,6 +7,9 @@
 // Мутация к «двойной тап Создать — одна задача»: снять в handleCreate строку
 // `if (!canCreate || submittingRef.current) return;` блокировку submittingRef
 // (оставить только `if (!canCreate) return;`) → тест краснеет (два вызова).
+// Мутация к StrictMode-провам (Х3д): вернуть в NewTaskDialog пустой setup
+// `useEffect(() => () => { mountedRef.current = false; }, [])` → тест успеха
+// краснеет (onCreated: expected 1, got 0), тест отказа — кнопка не разблокируется.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { parseHTML } from 'linkedom';
@@ -48,6 +51,11 @@ vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => {}, remove
 const m = vi.hoisted(() => ({
   createTask: vi.fn(),
   listAll: vi.fn<() => Promise<unknown[]>>(async () => []),
+  // Индекс фич — счётчик вызовов: гейт isChild (дефект cc43582b) меряется вызовами
+  featuresIndex: vi.fn(async () => ({ features: [], chats: {} })),
+  showToast: vi.fn(),
+  // Состояние /me для мока getMeSnapshot: тесты переключают isChild на месте
+  meState: { isChild: false },
 }));
 
 vi.mock('../../../lib/api', () => ({
@@ -55,7 +63,7 @@ vi.mock('../../../lib/api', () => ({
     tasks: {
       listAll: () => m.listAll(),
       search: async () => [],
-      featuresIndex: async () => ({ features: [], chats: {} }),
+      featuresIndex: (...args: unknown[]) => m.featuresIndex(...args),
     },
     projects: { list: async () => [] },
     personas: { list: async () => [] },
@@ -64,6 +72,15 @@ vi.mock('../../../lib/api', () => ({
 vi.mock('../../../lib/signalr', () => ({
   joinUser: async () => {}, onMessage: () => () => {}, onReconnected: () => () => {},
 }));
+// Тост ошибки создания — счётчик: ветка ошибки на мобиле обязана тостнуть
+vi.mock('../../../lib/toast', () => ({
+  showToast: (...args: unknown[]) => m.showToast(...args),
+}));
+// Снимок /me: isChild переключается из теста (гейт индекса фич, дефект cc43582b)
+vi.mock('../../../lib/defaultPersona', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../../../lib/defaultPersona')>();
+  return { ...orig, getMeSnapshot: () => ({ ...orig.getMeSnapshot(), isChild: m.meState.isChild }) };
+});
 vi.mock('../../../lib/idb', () => ({
   idbGet: async () => undefined, idbSet: async () => {}, idbClear: async () => {},
   idbKeys: async () => [], idbDelete: async () => {},
@@ -84,7 +101,7 @@ vi.mock('../../chatContext/useContextButton', () => ({
 
 // react/react-dom импортируются ПОСЛЕ стабов: canUseDOM и isInputEventSupported
 // вычисляются на загрузке react-dom (тот же порядок, что в LoginPageMobile.test.tsx)
-const { act, createElement } = await import('react');
+const { act, createElement, StrictMode } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { TaskBoard } = await import('../board/TaskBoard');
 const { NewTaskDialog } = await import('../NewTaskDialog');
@@ -176,13 +193,24 @@ describe('мобильная доска (Х3, ширина 360)', () => {
 });
 
 describe('шторка «Новая задача» (Х3)', () => {
-  beforeEach(() => { m.createTask.mockReset(); });
+  beforeEach(() => {
+    m.createTask.mockReset();
+    m.featuresIndex.mockReset();
+    m.featuresIndex.mockImplementation(async () => ({ features: [], chats: {} }));
+    m.showToast.mockReset();
+    m.meState.isChild = false;
+  });
 
-  it('двойной тап Создать — одна задача', async () => {
+  // StrictMode-обёртка: приложение живёт в <StrictMode> (main.tsx:14), effects
+  // прогоняются mount → cleanup → setup. mountedRef обязан восстанавливаться
+  // в setup-фазе, иначе после remount onCreated теряется (вердикт Х3д, Major 1)
+  it('двойной тап Создать — одна задача; успех под StrictMode зовёт onCreated', async () => {
     m.createTask.mockResolvedValue(task(9));
+    const onCreated = vi.fn();
     const r = mount();
     await act(async () => {
-      r.render(createElement(NewTaskDialog, { onCreated: () => {}, onClose: () => {} }));
+      r.render(createElement(StrictMode, null,
+        createElement(NewTaskDialog, { onCreated, onClose: () => {} })));
       for (let i = 0; i < 8; i++) await Promise.resolve();
     });
     const input = doc.querySelector('input') as HTMLInputElement;
@@ -196,6 +224,49 @@ describe('шторка «Новая задача» (Х3)', () => {
       for (let i = 0; i < 10; i++) await Promise.resolve();
     });
     expect(m.createTask).toHaveBeenCalledTimes(1);
+    // Успех доживает до колбэка даже после StrictMode-перемонтирования
+    expect(onCreated).toHaveBeenCalledTimes(1);
+  });
+
+  it('отказ создания под StrictMode: тост-ошибка, кнопка разблокирована', async () => {
+    m.createTask.mockRejectedValue(new Error('Сервер отклонил'));
+    const r = mount();
+    await act(async () => {
+      r.render(createElement(StrictMode, null,
+        createElement(NewTaskDialog, { onCreated: () => {}, onClose: () => {} })));
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    });
+    const input = doc.querySelector('input') as HTMLInputElement;
+    await typeIn(input, 'Отказ');
+    await act(async () => {
+      createBtn()!.click();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    // Ветка ошибки на мобиле: тост, setSaving(null) — кнопка снова нажимается
+    expect(m.showToast).toHaveBeenCalledWith('Не удалось создать задачу', 'Сервер отклонил', 'error');
+    expect(createBtn()!.disabled).toBe(false);
+  });
+
+  it('ребёнок не зовёт api.tasks.featuresIndex; взрослый — зовёт', async () => {
+    // Инвариант lib/featuresIndex.ts: ребёнок не стучится в взрослую ручку
+    // индекса фич (дефект cc43582b) — гейт и в шторке NewTaskDialog
+    m.meState.isChild = true;
+    const r1 = mount();
+    await act(async () => {
+      r1.render(createElement(NewTaskDialog, { onCreated: () => {}, onClose: () => {} }));
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    });
+    expect(m.featuresIndex).not.toHaveBeenCalled();
+    act(() => { r1.unmount(); });
+    m.featuresIndex.mockClear();
+
+    m.meState.isChild = false;
+    const r2 = mount();
+    await act(async () => {
+      r2.render(createElement(NewTaskDialog, { onCreated: () => {}, onClose: () => {} }));
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    });
+    expect(m.featuresIndex).toHaveBeenCalledTimes(1);
   });
 
   it('«Создать задачу» неактивна при пустом названии', async () => {

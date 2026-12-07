@@ -141,9 +141,13 @@ export interface ComposerBottomRowProps {
   // Правый слот ряда: «Отправить / Стоп / Отправить следом» — логика общая с десктопом,
   // готовый узел передаёт Composer
   right: ReactNode;
+  // Кнопка «Команда» (Ч5): видна только в проектном чате с командой — вызывающий
+  // решает видимость; null/нет — кнопки в ряду нет. active — механика выбрана:
+  // заливка accentLight и значок accent (screens-composer.md, пункт teamon)
+  team?: { active: boolean; onClick: () => void } | null;
 }
 
-export function ComposerBottomRow({ onPlus, plusDot, mode, modeLocked, onMode, right }: ComposerBottomRowProps) {
+export function ComposerBottomRow({ onPlus, plusDot, mode, modeLocked, onMode, right, team }: ComposerBottomRowProps) {
   const dangerMode = mode === 'bypass';
   return (
     <div data-composer-row="" style={{
@@ -170,6 +174,30 @@ export function ComposerBottomRow({ onPlus, plusDot, mode, modeLocked, onMode, r
           background: C.accent,
         }} />}
       </button>
+      {/* «Команда» (Ч5): сразу за «+» (screens-composer.md «Обсудить с командой: точка
+          входа» — ряд «+ · Команда · режим · …»). Цель 40 — как весь ряд; с выбранной
+          механикой залита accentLight, значок accent */}
+      {team && (
+        <button
+          type="button"
+          data-composer-row-team=""
+          aria-haspopup="dialog"
+          aria-pressed={team.active}
+          aria-label={team.active ? 'Обсудить с командой: механика выбрана' : 'Обсудить с командой'}
+          title={team.active ? 'Обсудить с командой: механика выбрана' : 'Обсудить с командой'}
+          onClick={team.onClick}
+          style={{
+            width: COMPOSER_ROW_BTN, height: COMPOSER_ROW_BTN, flexShrink: 0,
+            borderRadius: R.pill, border: 'none',
+            background: team.active ? C.accentLight : 'none',
+            cursor: 'pointer', color: team.active ? C.accent : C.textMuted,
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            transition: 'color 0.15s, background 0.15s',
+          }}
+        >
+          <Users size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+        </button>
+      )}
       <button
         type="button"
         data-composer-row-mode=""

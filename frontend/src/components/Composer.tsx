@@ -16,7 +16,7 @@ import {
 import { useActionVisibility } from '../hooks/useActionVisibility';
 import { ComposerModelPicker } from './ComposerModelPicker';
 import { USAGE } from '../lib/models';
-import { TeamDrawer } from '../features/team/TeamDrawer';
+import { TeamDrawer, TeamSheetMobile } from '../features/team/TeamDrawer';
 import {
   DEFAULT_TEAM_SETTINGS, buildTeamTurnText, teamMechanic,
   type TeamMechanicId, type TeamMechanicSettings,
@@ -1383,6 +1383,19 @@ function AdultComposer({
     onSend(t, attachments);
     if (overrideText === undefined) resetInput();
     return true;
+  };
+
+  // Ч5: «Начать обсуждение» в мобильной шторке — тот же командный ход, что ветка
+  // teamMech в handleSendUnlocked (onSend + buildTeamTurnText): тема из поля, обвязка
+  // из настроек. Валидация (тема, участники) уже на кнопке шторки — она disabled
+  // при пустом поле и без участников, повторная не нужна
+  const startTeamDiscussion = () => {
+    setLastMechanic(sessionId, 'discuss');
+    onSend(buildTeamTurnText('discuss', text.trim(), teamSettings, chatContext), [], { auto: true });
+    setTeamMech(null);
+    setTeamOpen(false);
+    setTeamSettings(DEFAULT_TEAM_SETTINGS);
+    resetInput();
   };
 
   // Хвост выхода из разговора. ДВЕ разновидности — прерывание хода в них НЕ одно и то же:
@@ -2868,8 +2881,9 @@ function AdultComposer({
         </Notice>
       )}
       {rateWindow?.level === 'danger' && <RateLimitNotice w={rateWindow} />}
-      {/* Раскрывашка «Обсудить с командой» — над полем композера */}
-      {canDiscuss && (
+      {/* Раскрывашка «Обсудить с командой» — над полем композера. На мобиле (Ч5)
+          её заменяет шторка TeamSheetMobile: два оверлея на один teamOpen не рисуем */}
+      {canDiscuss && !mobileIsland && (
         <TeamDrawer
           open={teamOpen}
           mech={teamMech}
@@ -2892,6 +2906,24 @@ function AdultComposer({
                 setTeamOpen(false);
               }
             : undefined}
+        />
+      )}
+      {/* Ч5: мобильная шторка «Обсудить с командой» — вход из кнопки «Команда»
+          нижнего ряда и из пилюли механики; запуск — startTeamDiscussion */}
+      {mobileIsland && (
+        <TeamSheetMobile
+          open={teamOpen}
+          candidates={mentionable}
+          selectedIds={teamSettings.participants.map(p => p.id)}
+          onToggle={p => setTeamSettings(s => ({
+            ...s,
+            participants: s.participants.some(x => x.id === p.id)
+              ? s.participants.filter(x => x.id !== p.id)
+              : [...s.participants, { id: p.id, handle: p.handle, name: p.name, role: p.role }],
+          }))}
+          text={text}
+          onStart={startTeamDiscussion}
+          onClose={() => setTeamOpen(false)}
         />
       )}
     {/* Обёртка карточки ввода: держит её вместе с aurora-нимбом. Нимб — сиблинг
@@ -3063,6 +3095,10 @@ function AdultComposer({
           modeLocked={modeLocked}
           onMode={() => { if (modeLocked) { setLockInfoOpen(true); return; } setMobileModeSheet(true); }}
           right={mobileSendRight}
+          // Ч5: «Команда» — только в проектном чате с командой; механика выбрана — заливка
+          team={canDiscuss && isProjectChat && mentionable.length > 0
+            ? { active: !!teamMech, onClick: () => setTeamOpen(true) }
+            : null}
         />
       )}
       {/* Режим действия: третья строка — метка вида слева, запуск справа */}

@@ -2,9 +2,12 @@
 // и зона настроек выбранной механики (по макету team-discuss-panel). Контролируемый
 // компонент: выбранная механика и настройки живут у родителя (Composer), сюда приходят
 // пропсами. Тему пользователь пишет в самом поле композера.
-import { ShieldAlert } from 'lucide-react';
-import { C, FONT, FS, R, SHADOW, Z } from '../../lib/design';
+import { useRef, useState } from 'react';
+import { Check, ShieldAlert } from 'lucide-react';
+import { C, FONT, FS, R, SHADOW, SP, Z } from '../../lib/design';
 import { ICON_STROKE } from '../../components/ui/icons';
+import { Button } from '../../components/ui/Button';
+import { MobileSheet } from '../../components/ui/MobileSheet';
 import { teamImplementModeWarning, teamImplementSwitchesMode } from '../../lib/teamImplement';
 import type { Mode } from '../../lib/modes';
 import type { Persona } from '../../types';
@@ -576,5 +579,144 @@ export function TeamDrawer({ open, mech, settings, candidates, availableSkills, 
         {renderSettings()}
       </div>
     </div>
+  );
+}
+
+// === Мобильная шторка «Обсудить с командой» (Ч5, карточка 0a796313) ===
+
+// Строка участника — 56 (карточка Ч5 «участники строками 56», screens-composer.md teamset)
+const TEAM_ROW_H = 56;
+
+export interface TeamSheetMobileProps {
+  open: boolean;
+  // Члены команды (персоны) — кандидатов в дискуссии зовут; пусто — строка-пояснение
+  candidates: Persona[];
+  // Выбранные участники (id) и потолок: дискуссия — 2 (см. maxParticipants выше)
+  selectedIds: string[];
+  maxParticipants?: number;
+  onToggle: (p: Persona) => void;
+  // Текст поля композера: дискуссия начнётся с него; пусто — кнопка неактивна с подсказкой
+  text: string;
+  // Запуск: двойной тап — один запуск (внутренний замок); ошибка — шторка остаётся открытой
+  onStart: () => void | Promise<void>;
+  onClose: () => void;
+}
+
+// Шторка в половину (карточка Ч5): участники строками 56 с выбором, подвал —
+// «Начать обсуждение» 48 с текстом из поля. Контролируемая: выбор и текст живут
+// у вызывающего, отправка — его существующий вызов штаба (серверные вызовы не трогаем)
+export function TeamSheetMobile({
+  open, candidates, selectedIds, maxParticipants = 2, onToggle, text, onStart, onClose,
+}: TeamSheetMobileProps) {
+  // Замок двойного тапа: ref — синхронная защита внутри одного тика (state ещё не
+  // применился), state — визуальная блокировка. Снимается в finally: при ошибке
+  // шторка остаётся открытой, повтор должен быть возможен
+  const busyRef = useRef(false);
+  const [busy, setBusy] = useState(false);
+  if (!open) return null;
+
+  const start = () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      Promise.resolve(onStart()).finally(() => { busyRef.current = false; setBusy(false); });
+    } catch {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const emptyText = text.trim() === '';
+  const noOne = selectedIds.length === 0;
+  const full = selectedIds.length >= maxParticipants;
+
+  return (
+    <MobileSheet
+      onClose={onClose}
+      defaultHeight="half"
+      title="Обсудить с командой"
+      ariaLabel="Обсудить с командой"
+      footer={
+        <div style={{ padding: `0 ${SP.lg}px ${SP.lg}px`, display: 'flex', flexDirection: 'column', gap: SP.xs }}>
+          {(emptyText || noOne) && (
+            <span style={{
+              fontSize: FS.sm, fontFamily: FONT.sans,
+              color: noOne && !emptyText ? C.warningText : C.textMuted,
+            }}>
+              {emptyText
+                ? 'Напишите сообщение в поле — дискуссия начнётся с него.'
+                : 'Позовите хотя бы одного участника.'}
+            </span>
+          )}
+          <Button
+            isMobile size="lg" variant="primary" fullWidth
+            dataTestId="team-start"
+            disabled={emptyText || noOne}
+            loading={busy}
+            onClick={start}
+          >
+            Начать обсуждение
+          </Button>
+        </div>
+      }
+    >
+      {candidates.length === 0 ? (
+        <div style={{ padding: `${SP.md}px ${SP.lg}px`, fontSize: FS.sm, color: C.textMuted, fontFamily: FONT.sans }}>
+          Никого некого позвать — добавьте персону в проект.
+        </div>
+      ) : candidates.map(p => {
+        const on = selectedIds.includes(p.id);
+        const off = !on && full;
+        return (
+          <button
+            key={p.id}
+            type="button"
+            data-team-row={p.id}
+            disabled={off}
+            aria-pressed={on}
+            onClick={() => onToggle(p)}
+            style={{
+              display: 'flex', alignItems: 'center', gap: SP.md, width: '100%',
+              minHeight: TEAM_ROW_H, padding: `0 ${SP.lg}px`,
+              border: 'none', background: on ? C.accentLight : 'none',
+              cursor: off ? 'not-allowed' : 'pointer', opacity: off ? 0.5 : 1,
+              textAlign: 'left', fontFamily: FONT.sans,
+            }}
+          >
+            <PersonaAvatar persona={p} size={32} />
+            <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <span style={{
+                fontSize: FS.base, fontWeight: 600, color: C.textHeading,
+                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+              }}>
+                {p.name}
+              </span>
+              {p.role && (
+                <span style={{
+                  fontSize: FS.sm, color: C.textSecondary,
+                  overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                }}>
+                  {p.role}
+                </span>
+              )}
+            </span>
+            <span aria-hidden style={{
+              width: 20, height: 20, borderRadius: '50%', flexShrink: 0,
+              border: `1.5px solid ${on ? C.accent : C.border}`,
+              background: on ? C.accent : 'transparent',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+            }}>
+              {on && <Check size={12} strokeWidth={3} style={{ color: C.onAccent }} />}
+            </span>
+          </button>
+        );
+      })}
+      {full && (
+        <div style={{ padding: `${SP.xs}px ${SP.lg}px ${SP.md}px`, fontSize: FS.sm, color: C.textMuted, fontFamily: FONT.sans }}>
+          Не больше {maxParticipants} участников
+        </div>
+      )}
+    </MobileSheet>
   );
 }

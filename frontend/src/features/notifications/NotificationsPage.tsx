@@ -545,8 +545,10 @@ function SheetGroupCaption({ children }: { children: string }) {
   );
 }
 
-// Строка 56 шторки: тап отдаёт наверх (открыть чат + закрыть шторку)
-function SheetRow({ item, onRowTap }: { item: NotificationItem; onRowTap: (item: NotificationItem) => void }) {
+// Строка 56 шторки: тап отдаёт наверх (открыть чат + закрыть шторку).
+// Экспортируется: карточка «Ждут вас» мобильной «Главной» (Х5) переиспользует
+// ту же строку — цель 56 держится в одном месте
+export function SheetRow({ item, onRowTap }: { item: NotificationItem; onRowTap: (item: NotificationItem) => void }) {
   return (
     <button
       type="button"

@@ -19,9 +19,7 @@ import { WidgetCard, WidgetAction, WidgetEmpty } from './WidgetCard';
 // Сколько непрочитанных показываем: виджет — сигнал «загляни», а не лента.
 const SHOWN = 3;
 
-// Экспортируется для мобильной колонки «Главной» (Х5): карточка «Ждут вас»
-// переиспользует те же строки, что и виджет дашборда
-export function NotificationRow({ item, onOpen }: { item: NotificationItem; onOpen: () => void }) {
+function NotificationRow({ item, onOpen }: { item: NotificationItem; onOpen: () => void }) {
   return (
     <button
       onClick={onOpen}

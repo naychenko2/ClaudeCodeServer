@@ -14,9 +14,7 @@ import { WidgetCard, WidgetAction, WidgetEmpty, MiniSegment } from './WidgetCard
 type TaskTab = 'today' | 'soon' | 'overdue';
 const SHOWN = 5;
 
-// Экспортируется для мобильной колонки «Главной» (Х5): карточка «Задачи на сегодня»
-// переиспользует те же строки, что и виджет дашборда
-export function TaskRow({ task }: { task: Task }) {
+function TaskRow({ task }: { task: Task }) {
   const overdue = task.dueDate ? daysFromToday(task.dueDate) < 0 : false;
   return (
     <button

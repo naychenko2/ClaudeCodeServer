@@ -294,6 +294,11 @@ public class SubsystemBoundaryCoverageTests
             // Форму держит SessionCoreShapeGuardTests: пять правил, в том числе «на типы ядра
             // ссылаются только SessionManager и сами Services.Sessions».
             "ClaudeHomeServer.Services.Sessions",
+            // Уборка worktree и /tmp (S1–S4): HygieneService/HygieneExecutor/триггеры живут в Main
+            // как ядро-фоновый сервис (Program.cs + HygieneController), зовут ядро (SessionManager,
+            // TaskManager) и вертикаль Git напрямую — как вся композиция Main; вертикалью не являются
+            // (отдельной сборки нет). При выносе в отдельный .csproj — строка в Boundaries с allow-list.
+            "ClaudeHomeServer.Services.Hygiene",
         };
 
         // Все namespace, покрытые через SubsystemBoundaryTests.Boundaries (по полю

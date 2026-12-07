@@ -662,13 +662,17 @@ public sealed class NotesToolset(
         "или запиши в личные заметки (source=\"personal\").";
 
     // Отказ координатору фичи на запись в источник-ПРОЕКТ, иначе null. Разборка источника —
-    // та же, что у узкой рамки (NarrowDenied): из аргументов (source/targetSource) и из id
-    // заметки (SourceOfId). Источник personal разрешён; неразобранное (null) — тоже:
+    // та же, что у узкой рамки (NarrowDenied): из аргументов (source/targetSource/scope) и из
+    // id заметки (SourceOfId). Источник personal разрешён; неразобранное (null) — тоже:
     // некорректный id отклонит сам сервис. Персона чата обязательна — как у Ф3: ключевой
     // чат без персоны фичу ведёт человек, а не координатор. Признак читается на КАЖДОМ
     // вызове: задачи могут меняться между вызовами — отказ по текущему состоянию.
     // Чат-вызыватель — session.Id из TryResolve (хвост маршрута и есть id сессии-вызывателя,
     // контекст.CallerSessionId у него тот же, но nullable).
+    // R-Ф4: модуль комментариев покрыт тем же гейтом — annotate/reply/set_status пишут в
+    // notes/ проекта (привязка tool:notes-annotations открывала бы обход П6). В stdio-ветке
+    // обход закрыт иначе: координатору notes не объявляется вовсе (ClaudeSession,
+    // _featureCoordinator в BuildTurnMcpConfig).
     private string? FeatureCoordinatorDenied(string tool, JsonObject arguments,
         string ownerId, string chatId, string? projectId, Persona? persona)
     {
@@ -695,6 +699,14 @@ public sealed class NotesToolset(
                 (IsProjectSource(OptionalArg(arguments, "targetSource"))
                     || IsProjectSource(SourceOfId(StringArg(arguments, "id"))))
                     ? FeatureCoordinatorText : null,
+            // R-Ф4: комментарий к документу — запись в область-источник; формула та же,
+            // что у обработчика notes_annotate (scope ?? projectId ?? "personal")
+            "notes_annotate" =>
+                IsProjectSource(OptionalArg(arguments, "scope") ?? (projectId ?? "personal"))
+                    ? FeatureCoordinatorText : null,
+            // R-Ф4: ответ и статус меняют заметку-комментарий — источник берётся из её id
+            "notes_reply" or "notes_set_status" =>
+                IsProjectSource(SourceOfId(StringArg(arguments, "id"))) ? FeatureCoordinatorText : null,
             _ => null,
         };
     }

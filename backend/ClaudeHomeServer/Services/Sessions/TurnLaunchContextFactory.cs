@@ -254,6 +254,9 @@ internal sealed class TurnLaunchContextFactory
             ExtraDisallowedTools: _persona.BuildExtraDisallowed(ownerId, persona.Persona, session, featureCoordinator),
             // Ф3: итоговый флаг «координатор не пишет код» — один расчёт на сборку контекста
             CoordinatorNoCode: coordinatorNoCode,
+            // Ф4-доработка (R-Ф4, П6): чистый признак координатора фичи (без ветки штаба) —
+            // для stdio-отката notes: на откате координатору notes не объявляется вовсе
+            FeatureCoordinator: featureCoordinator,
             PersonasMcp: personasMcp,
             NotificationsMcp: notificationsMcp,
             WorkspaceMcp: workspace,

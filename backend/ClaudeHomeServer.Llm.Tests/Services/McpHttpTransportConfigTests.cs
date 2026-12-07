@@ -45,7 +45,8 @@ public class McpHttpTransportConfigTests : IDisposable
         WorkspaceMcpContext? workspace = null, NotificationsMcpContext? notifications = null,
         CodeGraphMcpContext? codeGraph = null, DifyMcpContext? dify = null,
         string? difyDatasetId = null, string? mcpConfigPath = null, Func<bool>? httpEnabled = null,
-        WatchMcpContext? watch = null, string? privateToUserId = null, bool hands = false)
+        WatchMcpContext? watch = null, string? privateToUserId = null, bool hands = false,
+        bool featureCoordinator = false)
     {
         var context = new LlmSessionContext(
             RootPath: _root,
@@ -63,7 +64,8 @@ public class McpHttpTransportConfigTests : IDisposable
             DifyMcp: dify,
             PersonaAgentsProvider: personaAgents is null ? null : () => personaAgents,
             HttpMcpEnabledProvider: httpEnabled,
-            WatchMcp: watch);
+            WatchMcp: watch,
+            FeatureCoordinator: featureCoordinator);
         var session = new ClaudeSession(new Session { PrivateToUserId = privateToUserId }, context, mcpConfigPath);
         return BuildFor(session, difyDatasetId, personaAgents, hands);
     }
@@ -626,6 +628,17 @@ public class McpHttpTransportConfigTests : IDisposable
         return new FakeServerScope(existed ? null : file);
     }
 
+    /// <summary>Кладёт заглушку notes-server/index.js рядом с exe, чтобы stdio-ветка notes реально собиралась.</summary>
+    private static IDisposable FakeNotesServer()
+    {
+        var dir = Path.Combine(AppContext.BaseDirectory, "mcp", "notes-server");
+        var file = Path.Combine(dir, "index.js");
+        var existed = File.Exists(file);
+        Directory.CreateDirectory(dir);
+        if (!existed) File.WriteAllText(file, "// заглушка для теста");
+        return new FakeServerScope(existed ? null : file);
+    }
+
     /// <summary>
     /// Приватный чат + откатный stdio: замороженный node-сервер персон ходит в REST persona_ask
     /// без гейта приватной сессии, поэтому приватному чату он не объявляется (как memory).
@@ -652,6 +665,44 @@ public class McpHttpTransportConfigTests : IDisposable
 
         servers.ContainsKey("personas").Should().BeTrue();
         keys.Should().Contain("personas:").And.Contain(":t:stdio");
+    }
+
+    /// <summary>
+    /// Ф4-доработка (R-Ф4, П6): замороженный stdio-сервер notes ходит в REST (NotesController →
+    /// NotesService) без признака чата-координатора фичи — гейт живёт только в HTTP-тулсете.
+    /// На откате (UseHttp=false) координатору фичи notes НЕ объявляется вовсе — симметрично
+    /// privateStdioMemoryBlocked: вызов notes_create без source из чата-координатора невозможен,
+    /// сервера в конфиге нет — файл в notes/ проекта не создаётся.
+    /// </summary>
+    [Fact]
+    public void Notes_КоординаторФичи_Откат_СерверНеОбъявляется()
+    {
+        using var _ = FakeNotesServer();
+        var (servers, keys) = BuildConfig(
+            notes: new NotesMcpContext("https://naychenko.me", () => "tok", "proj-1", UseHttp: false),
+            featureCoordinator: true);
+
+        servers.ContainsKey("notes").Should().BeFalse(
+            "stdio-сервер notes ходит в REST мимо гейта координатора: на откате он не объявляется");
+        keys.Should().NotContain("notes", "сервера в конфиге нет — отпечатка состава тоже нет");
+    }
+
+    /// <summary>
+    /// Контроль: обычный чат на откате объявляет stdio-notes как раньше (иначе тест выше вакуумен);
+    /// http-ветка (UseHttp=true) гейт координатора держит в тулсете — сервер объявляется всегда.
+    /// </summary>
+    [Fact]
+    public void Notes_ОбычныйЧат_Откат_СерверОбъявляетсяStdio()
+    {
+        using var _ = FakeNotesServer();
+        var (servers, keys) = BuildConfig(
+            notes: new NotesMcpContext("https://naychenko.me", () => "tok", "proj-1", UseHttp: false),
+            featureCoordinator: false);
+
+        servers["notes"]!.AsObject()["command"]!.GetValue<string>().Should().Be("node",
+            "инструмент обязан остаться у модели: тихая потеря недопустима");
+        // Отпечаток состава notes: a<annotations>:t:<транспорт> (модуль по умолчанию включён)
+        keys.Should().Contain("notes:a1:t:stdio");
     }
 
     /// <summary>

@@ -22,6 +22,8 @@ namespace ClaudeHomeServer.Tests.Services;
 ///
 /// Проверяются:
 /// — отказ notes_create/notes_update/notes_move/notes_delete с источником-проектом (дословно);
+/// — R-Ф4: тот же гейт у notes_annotate/notes_reply/notes_set_status (привязка
+///   tool:notes-annotations открывала бы обход П6);
 /// — personal-источник и чаты без признака/без персоны/без шва — как раньше;
 /// — сбой шва при чтении — разрешить (fail-open: основной замок — --disallowedTools);
 /// — состав tools/list не меняется от признака координатора.
@@ -150,6 +152,61 @@ public class NotesToolsetCoordinatorGateTests : IDisposable
         AssertDenied(Call(toolset, ctx, "notes_move", Args(("id", project), ("targetSource", "personal"))), Denied);
     }
 
+    // ── R-Ф4: модуль комментариев — тот же гейт (annotate/reply/set_status) ──
+
+    private const string DocContent = "Первый абзац.\nВторой абзац.\n";
+    private const string Anchor = "Второй абзац.";
+
+    private void WriteProjectDoc(string relPath, string content)
+    {
+        var full = Path.Combine(_dir, "projects", "p1", relPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        File.WriteAllText(full, content);
+    }
+
+    private void WritePersonalDoc(string name, string content)
+    {
+        var vault = Path.Combine(_dir, "notes", User);
+        Directory.CreateDirectory(vault);
+        File.WriteAllText(Path.Combine(vault, name), content);
+    }
+
+    private string AnnotateProjectDoc() => _notes.Annotate(User, new AnnotateRequest(
+        new AnnotateDocRef(Own, "docs/doc.md"),
+        new AnnotateSelection(0, Anchor.Length, Anchor),
+        Comment: "Комментарий", Tags: [])).Id;
+
+    [Fact]
+    public void КоординаторФичи_АннотацияВПроект_Отказ()
+    {
+        WriteProjectDoc("docs/doc.md", DocContent);
+        var (toolset, ctx) = McpEnv(new FakeFeatureLinks(coordinator: true));
+
+        // Без scope источник — проект чата (формула обработчика: scope ?? projectId ?? personal)
+        AssertDenied(Call(toolset, ctx, "notes_annotate", Args(
+            ("path", "docs/doc.md"), ("anchorText", Anchor), ("comment", "Комментарий"))), Denied);
+        // Явный scope-проект — тот же отказ
+        AssertDenied(Call(toolset, ctx, "notes_annotate", Args(
+            ("path", "docs/doc.md"), ("anchorText", Anchor), ("comment", "Комментарий"), ("scope", Own))), Denied);
+        // Файлов комментариев в notes/ проекта нет: отказ обязан быть отказом ДО записи
+        Directory.GetFiles(Path.Combine(_dir, "projects", "p1", "notes"), "*", SearchOption.AllDirectories)
+            .Should().BeEmpty("отказ не должен оставлять комментарий в проекте");
+    }
+
+    [Fact]
+    public void КоординаторФичи_ОтветИСтатусКомментарияПроекта_Отказ()
+    {
+        WriteProjectDoc("docs/doc.md", DocContent);
+        var commentId = AnnotateProjectDoc();
+        var (toolset, ctx) = McpEnv(new FakeFeatureLinks(coordinator: true));
+
+        AssertDenied(Call(toolset, ctx, "notes_reply", Args(("id", commentId), ("comment", "Ответ"))), Denied);
+        AssertDenied(Call(toolset, ctx, "notes_set_status", Args(("id", commentId), ("status", "resolved"))), Denied);
+        // Статус не изменён и файл ответа не создан: отказ обязан быть отказом ДО записи
+        _notes.GetDetail(User, commentId)!.Annotation!.Status.Should().Be("open",
+            "отказ не должен менять статус комментария проекта");
+    }
+
     // ── личное и отсутствие признака — как раньше ──
 
     [Fact]
@@ -163,6 +220,28 @@ public class NotesToolsetCoordinatorGateTests : IDisposable
         var id = CreateNote("personal");
         var updated = Call(toolset, ctx, "notes_update", Args(("id", id), ("title", "Бриф 2")));
         updated.IsError.Should().BeFalse($"правка личной заметки разрешена: {updated.Text}");
+    }
+
+    [Fact]
+    public void КоординаторФичи_ЛичныеКомментарии_КакОбычно()
+    {
+        // R-Ф4: гейт различает источник — личные комментарии координатору нужны (разбор, ответы)
+        WritePersonalDoc("личный-док.md", DocContent);
+        var commentId = _notes.Annotate(User, new AnnotateRequest(
+            new AnnotateDocRef("personal", "личный-док.md"),
+            new AnnotateSelection(0, Anchor.Length, Anchor),
+            Comment: "Комментарий", Tags: [])).Id;
+        var (toolset, ctx) = McpEnv(new FakeFeatureLinks(coordinator: true));
+
+        var annotated = Call(toolset, ctx, "notes_annotate", Args(
+            ("path", "личный-док.md"), ("anchorText", Anchor), ("comment", "Комментарий 2"), ("scope", "personal")));
+        annotated.IsError.Should().BeFalse($"личные комментарии координатору нужны: {annotated.Text}");
+
+        var replied = Call(toolset, ctx, "notes_reply", Args(("id", commentId), ("comment", "Ответ")));
+        replied.IsError.Should().BeFalse($"ответ на личный комментарий разрешён: {replied.Text}");
+
+        var status = Call(toolset, ctx, "notes_set_status", Args(("id", commentId), ("status", "resolved")));
+        status.IsError.Should().BeFalse($"статус личного комментария разрешён: {status.Text}");
     }
 
     [Fact]

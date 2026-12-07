@@ -736,6 +736,12 @@ public class PregateServiceTests : IDisposable
         var options = PregateOptions.From(config);
         options.Checks.Should().NotContain(c => c.Kind == PregateCheckOptions.KindUiProbe, "ui_probe мерит стенд чужого checkout и не входит в набор по умолчанию");
 
+        // В2-E (5ec89535e): «инварианты» идут ВСЕГДА (WhenChanged пусто), а проверка пути
+        // (PregateService.RunProcessAsync) не находит каталог тест-проекта в фиктивном дереве → NotRun.
+        // Создаём каталоги тест-проектов: фиктивный лаунчер вернёт exit 0 — проверки зелёные, замер состоялся.
+        Directory.CreateDirectory(Path.Combine(_root, "backend", "ClaudeHomeServer.Guards.Tests"));
+        Directory.CreateDirectory(Path.Combine(_root, "backend", "ClaudeHomeServer.Personas.Tests"));
+
         var launcher = Launcher(_ => ("", 0));
         var service = new PregateService(launcher, new TestRunsOptions(), options,
             new PhasePipeline(new BuildConcurrencyGate(2), TimeSpan.FromSeconds(5)));
@@ -744,7 +750,8 @@ public class PregateServiceTests : IDisposable
 
         verdict.IsGreen.Should().BeTrue();
         verdict.Unmeasured.Should().BeNull();
-        verdict.Checks.Where(c => c.Status == PregateStatus.Green).Select(c => c.Name).Should().Equal("tsc", "lint:design");
+        verdict.Checks.Where(c => c.Status == PregateStatus.Green).Select(c => c.Name)
+            .Should().Equal("tsc", "lint:design", "инварианты", "инварианты personas");
     }
 
     [Fact]

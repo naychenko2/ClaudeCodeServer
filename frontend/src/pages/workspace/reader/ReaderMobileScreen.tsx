@@ -76,16 +76,28 @@ export function ReaderMobileScreen({ state, actions, onClose }: Props) {
 
   // Маршрут: пока экран открыт, hash — #/reader/{url} (таббар гасит shouldHideTabbar
   // в App по hashchange). Внешняя смена hash закрывает экран. Тот же приём, что у
-  // #/new-project (В3), но эффект разделен на два: при переходе внутри статьи
-  // (follow меняет url) маршрут ПЕРЕЗАПИСЫВАЕТСЯ без history.back() — иначе back()
-  // старого эффекта гасил бы новый hash, и экран закрывался вместо перехода.
+  // #/new-project (В3), но эффект разделен на два. Открытие экрана ПУШИТ запись —
+  // «назад» вернёт на адрес до открытия. Переход по ссылке внутри статьи (follow
+  // меняет url) ПЕРЕЗАПИСЫВАЕТ текущую запись через replaceState: push копил бы по
+  // записи на каждый переход, и единственный back() при закрытии не доходил бы до
+  // адреса до открытия — hash оставался бы #/reader/…, таббар гас, восстановителя
+  // нет (тот же дефект, что чинили в DocMobileScreen, R-П6 major 1). replaceState
+  // hashchange не диспатчит — стражу selfNavRef он не виден.
   // Возврат на прежний адрес — только при размонтировании.
   const selfNavRef = useRef(false);
   const urlRef = useRef(state.url);
   urlRef.current = state.url;
   useEffect(() => {
     const target = `${READER_HASH_PREFIX}${encodeURIComponent(state.url ?? '')}`;
-    if (window.location.hash !== target) window.location.hash = target;
+    if (window.location.hash !== target) {
+      if (window.location.hash.startsWith(READER_HASH_PREFIX)) {
+        // Экран уже открыт (hash — адрес прежней статьи): переход на месте
+        window.history.replaceState(window.history.state, '', target);
+      } else {
+        // Открытие экрана: пушим запись — back() при закрытии вернёт адрес до открытия
+        window.location.hash = target;
+      }
+    }
     const onHash = () => {
       if (selfNavRef.current) { selfNavRef.current = false; return; }
       if (window.location.hash !== target) onCloseRef.current();

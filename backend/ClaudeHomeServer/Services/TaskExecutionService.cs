@@ -127,6 +127,10 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
     private readonly ReviewTreePool? _reviewTrees;
     // Потолок списка грязных путей дерева волны в постановке ревьюера
     private const int ReviewDirtyPathsLimit = 30;
+    // Тестовый шов (образец — ConfirmWorkflowInterleaveHook): окно гонки «доклад во время
+    // снятия паузы» — между проверкой паузы и записью пометки отложенной реакции в
+    // ReportToDelegatorAsync. В проде null.
+    internal Func<Task>? ReportPauseInterleaveHook { get; set; }
 
     public TaskExecutionService(
         TaskManager tasks, SessionManager sessions, PersonaManager personas,
@@ -1670,17 +1674,59 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         // Общий путь карточки (п.4, дефект bec00347): любое снятие будит оркестратора в ключевом
         // чате. Берётся первое живое звено цепочки, как в KeySession (чужой/удалённый чат
         // пропускается).
+        // Ф2: отложенные доклады за паузу названы в карточке снятия. Take атомарен
+        // (TaskManager, общий _saveLock): два параллельных снятия называют доклад ровно в одной
+        // карточке. Если карточка не ушла (нет ключевого чата, пауза встала заново, сбой
+        // доставки) — пометки возвращаются (Restore): повторное снятие паузы подхватит их снова.
+        var pendingReports = await _tasks.TakeReportReactionsPending(featureId, ownerId);
         var key = FeatureKeyChain.FirstLive(keyChain, _sessions, ownerId);
-        if (key is null) return resumed;
+        // Ф2: локальный помощник — вернуть взятые пометки, если карточка не ушла. Причина
+        // одна (Take снимает поля, поэтому из задач её не вернуть): пометка ставится
+        // только для feature_paused (DelegatorReportSuppressReasons.FeaturePaused).
+        void RestorePendingReports()
+        {
+            if (pendingReports.Count > 0)
+                _tasks.RestoreReportReactionPending(
+                    pendingReports.Select(t => t.Id).ToList(),
+                    DelegatorReportSuppressReasons.FeaturePaused);
+        }
+        if (key is null)
+        {
+            RestorePendingReports();
+            return resumed;
+        }
         // W4-HOLD-N (хвост R-N п.2): карточка «пауза снята» не уходит, если за время
-        // продолжений пауза встала заново: она противоречила бы состоянию фичи.
-        if (HeldNow()) return resumed;
+        // продолжений пауза встала заново: она противоречила бы состоянию фичи. Взятые
+        // пометки возвращаются — повторное снятие паузы назовёт доклады снова.
+        if (HeldNow())
+        {
+            RestorePendingReports();
+            return resumed;
+        }
+        // Ф2: строка отложенных докладов — одинаковый хвост всех ветвей карточки снятия:
+        // оркестратору названы конкретные шаги и дано правило решения (фичевая ветка Ф1).
+        string reportsPart = "";
+        if (pendingReports.Count > 0)
+        {
+            var named = string.Join(", ", pendingReports.Select(t => $"«{t.Title}» (id: {t.Id})"));
+            reportsPart =
+                "\n\nДоклады за паузу без реакции: " + named + ". " +
+                "По каждому прими решение по правилам доклада шага фичи: следующий шаг фичи " +
+                "действием трекера или решение за человеком — awaitingHuman на эпике.";
+        }
+        // Ф2: доставка с откатом — карточка не ушла, пометки вернулись.
+        async Task<bool> SendCardAsync(string text)
+        {
+            var sent = await DeliverKeyChatCardAsync(key, text + reportsPart);
+            if (!sent) RestorePendingReports();
+            return sent;
+        }
         if (holdReason == FeatureHoldReasons.Draft) {
             // «Фича запущена» (контракт :103): кнопка снимает гейт, шаги по плану запускает
             // оркестратор — будить его здесь и есть смысл запроса. Пока фича стояла под
             // гейтом, доклады ложились карточками без пробуждения (контракт §1, :249-251) —
             // их надо разобрать и при снятии черновика.
-            await DeliverKeyChatCardAsync(key,
+            await SendCardAsync(
                 "Фича запущена: черновик снят, фича активна. Начни конвейер по плану; " +
                 "разбери доклады, накопленные за паузу.");
             return resumed; // у черновика прерванных ходов не бывает — 0
@@ -1695,7 +1741,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             if (expired > 0)
                 queueTail += $" {expired} {PluralSteps(expired)} не продолжены — чат исполнителя исчез, " +
                     "их нужно перезапустить штатным tasks_run_executor.";
-            await DeliverKeyChatCardAsync(key,
+            await SendCardAsync(
                 "Фича запущена из очереди: слот проекта освободился, пауза снята, запуски разрешены." +
                 queueTail + " Начни конвейер по плану; разбери доклады, накопленные за ожидание.");
             return resumed;
@@ -1707,7 +1753,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
                 // штатным исполнителем.
                 var ev = expired == 1 ? "продолжен" : "продолжены";
                 var obj = expired == 1 ? "его" : "их";
-                await DeliverKeyChatCardAsync(key,
+                await SendCardAsync(
                     $"Пауза снята: {expired} {PluralSteps(expired)} не {ev} — чат исполнителя исчез, " +
                     $"{obj} нужно перезапустить штатным tasks_run_executor. " +
                     "Разбери доклады, накопленные за паузу.");
@@ -1716,7 +1762,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             // R-HOLD-K (п.2): тот же мотив контракта §1, :249-251: доклады за паузу
             // накопились и здесь — оркестратору надо их разобрать, а не только знать,
             // что запуски разрешены.
-            await DeliverKeyChatCardAsync(key,
+            await SendCardAsync(
                 "Пауза снята: прерванных шагов нет, запуски разрешены; " +
                 "разбери доклады, накопленные за паузу.");
             return 0;
@@ -1729,7 +1775,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             ? $"{expired} {PluralSteps(expired)} не {(expired == 1 ? "продолжен" : "продолжены")} — " +
               $"чат исполнителя исчез, {(expired == 1 ? "его" : "их")} нужно перезапустить. "
             : "";
-        await DeliverKeyChatCardAsync(key,
+        await SendCardAsync(
             $"Пауза фичи снята: {verb} {resumed} {PluralSteps(resumed)}. {expiredPart}" +
             "Доклады, накопленные за паузу, — в лентах этих шагов; разбери их.");
         return resumed;
@@ -1793,11 +1839,12 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
 
     // R-HOLD-K (хвост): карточка в ключевой чат — фоновая нотификация: сбой доставки
     // логируется сервисом и не всплывает до ручки — продолжение уже завершено, и отказ
-    // уведомления не должен читаться как отказ возврата.
+    // уведомления не должен читаться как отказ возврата. Ф2: результат доставки наружу —
+    // при сбое ResumeFeatureTurnsAfterHold возвращает пометки отложенных докладов.
     // W4-HOLD-N (хвост R-N): причина карточки — HoldCard, не HoldResume: карточка — сама
     // нотификация снятия паузы, а не продолжение прерванного хода (у черновика прерванных
     // ходов не бывает вовсе). HoldResume остаётся честным для продолжений в чаты шагов.
-    private async Task DeliverKeyChatCardAsync(string sessionId, string text) =>
+    private async Task<bool> DeliverKeyChatCardAsync(string sessionId, string text) =>
         await ((IKeyChatCardSender)this).TrySendAsync(sessionId, text);
 
     // Шов IKeyChatCardSender (Core): та же доставка для серверного пинка простоя (вертикаль Tasks).
@@ -2639,14 +2686,27 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             && _sessions.ResolveOwnerId(creatorSession) == task.OwnerId)
             await AppendReportCardAsync(creatorId);
 
-        // Фича задачи на паузе (W4-HOLD-I, контракт §1 :183): карточка доклада остаётся —
-        // человек её видит, — но ход постановщика не поднимается: причина молчания — пауза,
-        // платный ход во время остановки пустой.
+        // Фича задачи на паузе (W4-HOLD-I, контракт §1 :183; Ф2 orchestrator-guard): карточка
+        // доклада остаётся — человек её видит, — но ход постановщика не поднимается: причина
+        // молчания — пауза, платный ход во время остановки пустой. Реакция не теряется: пометка
+        // «реакция отложена» подхватывается снятием паузы (ResumeFeatureTurnsAfterHold).
         if (_tasks.FeatureIsPaused(task))
         {
-            _tasks.AppendDelegatorReportJournal(task, DelegatorReportSuppressReasons.JournalKind, DelegatorReportSuppressReasons.FeaturePaused);
-            _log.LogInformation("Доклад Z задачи {TaskId}: фича на паузе — карточка положена, ход постановщика не поднят", task.Id);
-            return;
+            // Тестовый шов (образец — ConfirmWorkflowInterleaveHook): между проверкой паузы и
+            // записью пометки — окно гонки «доклад во время снятия паузы». В проде null.
+            if (ReportPauseInterleaveHook is { } hook) await hook();
+            _tasks.MarkReportReactionPending(task.Id, DelegatorReportSuppressReasons.FeaturePaused);
+            // Окно гонки: пауза могла сняться между проверкой и записью пометки — тогда снятие
+            // уже прошло с пустым Take и пометка осталась бы навсегда. Перепроверка: пауза
+            // снята — забираем свою пометку (Clear) и идём штатным ШАГОМ 2.
+            if (_tasks.FeatureIsPaused(task))
+            {
+                _tasks.AppendDelegatorReportJournal(task, DelegatorReportSuppressReasons.JournalKind, DelegatorReportSuppressReasons.FeaturePaused);
+                _log.LogInformation("Доклад Z задачи {TaskId}: фича на паузе — карточка положена, реакция отложена до снятия паузы", task.Id);
+                return;
+            }
+            // Пауза снялась в окне — пометка не нужна: реакция уходит штатным ШАГОМ 2 ниже.
+            _tasks.ClearReportReactionPending(task.Id);
         }
 
         // ШАГ 2 (платный авто-ход постановщика) — только при живом постановщике-персоне.

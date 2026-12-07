@@ -256,6 +256,193 @@ public class TaskExecutionServiceDelegationReportTests : IDisposable
         Sent<UserMessageMessage>().Should().BeEmpty("во время паузы постановщик не будится ходом-реакцией");
     }
 
+    // --- Ф2 orchestrator-guard: отложенная реакция на доклад за паузу ---
+
+    // Эпик фичи на паузе, чей ключевой чат — чат постановщика (SourceSessionId эпика).
+    private async Task<(TaskItem Task, Session Parent, TaskItem Epic)> ArrangePausedFeatureAsync(
+        string epicTitle = "Фича Ф2")
+    {
+        var (task, parent, _) = await ArrangeDelegatedTaskAsync();
+        var epic = _tasks.Create(null, task.OwnerId!, new CreateTaskRequest(epicTitle, Role: "feature"));
+        epic.SourceSessionId = parent.Id;
+        _tasks.SetHold(epic.Id, FeatureHoldReasons.Manual);
+        task.FeatureId = epic.Id;
+        return (task, parent, epic);
+    }
+
+    // Стаб чата с перехватом отправленных ходов/карточек (тот же white-box приём, что StubProcess).
+    private void StubCapture(Session session, List<string> bag)
+    {
+        var field = typeof(SessionManager).GetProperty("_sessions",
+            BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var entry = ((System.Collections.IDictionary)field.GetValue(_sessions)!)[session.Id]!;
+        var adapter = new Mock<ILlmSessionAdapter>();
+        adapter.SetupGet(a => a.Info).Returns(session);
+        adapter.Setup(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<string?>()))
+            .Callback((string text, IReadOnlyList<string> _, int _, bool _, string? _) => bag.Add(text))
+            .Returns(Task.CompletedTask);
+        entry.GetType().GetField("Process")!.SetValue(entry, adapter.Object);
+    }
+
+    // Стаб чата, чей адаптер всегда кидает — TrySendAsync вернёт false (сбой доставки карточки).
+    private void StubThrow(Session session)
+    {
+        var field = typeof(SessionManager).GetProperty("_sessions",
+            BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var entry = ((System.Collections.IDictionary)field.GetValue(_sessions)!)[session.Id]!;
+        var adapter = new Mock<ILlmSessionAdapter>();
+        adapter.SetupGet(a => a.Info).Returns(session);
+        adapter.Setup(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>())).ThrowsAsync(new InvalidOperationException("boom"));
+        entry.GetType().GetField("Process")!.SetValue(entry, adapter.Object);
+    }
+
+    // (c1) Доклад на паузе: пометка отложенной реакции; снятие паузы называет доклад ровно
+    // в одной карточке и снимает пометку; повторное снятие ничего не называет; цикл задачи
+    // (Status/CompletedAt) путь не трогает.
+    [Fact]
+    public async Task Доклад_НаПаузеПометкаСнятиеПаузыНазываетДокладОдинРаз()
+    {
+        var (task, parent, epic) = await ArrangePausedFeatureAsync();
+
+        await _sut.TryDeliverCompletionAsync(task);
+
+        var delivered = _tasks.GetById(task.Id)!;
+        delivered.CompletionDelivered.Should().BeTrue("CAS карточки не откладывается");
+        delivered.ReportReactionPendingAt.Should().NotBeNull("реакция на доклад отложена");
+        delivered.Status.Should().Be(TaskItemStatus.Done);
+        Sent<GuestTextMessage>().Should().ContainSingle("карточка доклада одна");
+        Sent<UserMessageMessage>().Should().BeEmpty("на паузе ход-реакция не поднимается");
+
+        var cycleBefore = (delivered.Status, delivered.CompletedAt);
+        _tasks.ClearHold(epic.Id);
+        await _sut.ResumeFeatureTurnsAfterHold(epic.Id, task.OwnerId!, FeatureHoldReasons.Manual);
+
+        var history = await _sessions.GetHistoryAsync(parent.Id);
+        history.OfType<StoredTextMessage>().Count(m => m.DelegationTaskId == task.Id)
+            .Should().Be(1, "карточка доклада не дублируется при снятии паузы");
+        var named = history.OfType<StoredUserMessage>().Where(m => m.Text.Contains(task.Id)).ToList();
+        named.Should().ContainSingle("доклад назван ровно в одной карточке снятия паузы");
+        named[0].Text.Should().Contain("Доклады за паузу без реакции").And.Contain(task.Title);
+        var after = _tasks.GetById(task.Id)!;
+        after.ReportReactionPendingAt.Should().BeNull("пометка снята доставкой карточки");
+        (after.Status, after.CompletedAt).Should().Be(cycleBefore, "снятие паузы цикл задачи не трогает");
+
+        var namedBefore = named.Count;
+        await _sut.ResumeFeatureTurnsAfterHold(epic.Id, task.OwnerId!, FeatureHoldReasons.Manual);
+        var history2 = await _sessions.GetHistoryAsync(parent.Id);
+        history2.OfType<StoredUserMessage>().Count(m => m.Text.Contains(task.Id))
+            .Should().Be(namedBefore, "повторное снятие доклад не называет — пометки уже нет");
+    }
+
+    // (c2) Два параллельных снятия паузы одной фичи: атомарный Take называет доклад ровно
+    // один раз суммарно. Мутация в копии «Take читает без снятия пометки» — красное.
+    [Fact]
+    public async Task Снятие_ДваПараллельныхВызова_ДокладНазванОдинРаз()
+    {
+        var (task, parent, epic) = await ArrangePausedFeatureAsync();
+        await _sut.TryDeliverCompletionAsync(task);
+        var bag = new List<string>();
+        StubCapture(parent, bag);
+        _tasks.ClearHold(epic.Id);
+
+        // Барьер: оба потока доходят до Take, затем одновременно идут в общий лок TaskManager.
+        var arrived = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var arrivals = 0;
+        _tasks.ReportReactionTakeInterleaveHook = async () =>
+        {
+            if (Interlocked.Increment(ref arrivals) == 2) arrived.TrySetResult(true);
+            await arrived.Task;
+        };
+
+        var r1 = _sut.ResumeFeatureTurnsAfterHold(epic.Id, task.OwnerId!, FeatureHoldReasons.Manual);
+        var r2 = _sut.ResumeFeatureTurnsAfterHold(epic.Id, task.OwnerId!, FeatureHoldReasons.Manual);
+        await Task.WhenAll(r1, r2);
+        _tasks.ReportReactionTakeInterleaveHook = null;
+
+        bag.Count(t => t.Contains(task.Id)).Should().Be(1,
+            "доклад назван ровно в одной карточке — второй Take получил пусто");
+    }
+
+    // (c3) Доклад во время снятия паузы (окно между проверкой паузы и записью пометки):
+    // перепроверка после записи забирает свою пометку — реакция уходит прямым ходом ровно
+    // один раз, пометка снята. Мутация «убрать перепроверку паузы после записи» — красное.
+    [Fact]
+    public async Task Доклад_ПаузаСняласьПоХодДоклада_РеакцияПрямымХодомОдинРаз()
+    {
+        var (task, parent, epic) = await ArrangePausedFeatureAsync();
+        _sut.ReportPauseInterleaveHook = async () =>
+        {
+            // Снятие паузы целиком внутри окна: Take пусто, карточка снятия уходит без докладов.
+            _tasks.ClearHold(epic.Id);
+            await _sut.ResumeFeatureTurnsAfterHold(epic.Id, task.OwnerId!, FeatureHoldReasons.Manual);
+        };
+
+        await _sut.TryDeliverCompletionAsync(task);
+        _sut.ReportPauseInterleaveHook = null;
+
+        _tasks.GetById(task.Id)!.ReportReactionPendingAt.Should().BeNull("пометка снята: реакция ушла прямым ходом");
+        // Реакция «ушла» в обоих исходах доставки: доставленная (история) либо в очереди сессии —
+        // ход карточки снятия держит чат Working, поэтому реакция встала в очередь сессии.
+        var history = await _sessions.GetHistoryAsync(parent.Id);
+        (history.OfType<StoredUserMessage>().Count(m => m.StaffNote == TaskExecutionService.DelegatorReactionStaffNote)
+         + _sessions.GetPending(parent.Id).Count(q => q.StaffNote == TaskExecutionService.DelegatorReactionStaffNote))
+            .Should().Be(1, "реакция ушла ровно один раз — прямым ходом");
+    }
+
+    // (c4) Ключевого чата нет: карточка не ушла — пометка возвращена, исключение не выходит.
+    [Fact]
+    public async Task Снятие_НетКлючевогоЧата_ПометкаВозвращена()
+    {
+        var (task, parent, _) = await ArrangeDelegatedTaskAsync();
+        var epic = _tasks.Create(null, task.OwnerId!,
+            new CreateTaskRequest("Фича без ключевого чата", Role: "feature"));
+        _tasks.SetHold(epic.Id, FeatureHoldReasons.Manual);
+        task.FeatureId = epic.Id;
+        await _sut.TryDeliverCompletionAsync(task);
+        _tasks.GetById(task.Id)!.ReportReactionPendingAt.Should().NotBeNull("предусловие: пометка стоит");
+
+        _tasks.ClearHold(epic.Id);
+        await _sut.Invoking(s => s.ResumeFeatureTurnsAfterHold(epic.Id, task.OwnerId!, FeatureHoldReasons.Manual))
+            .Should().NotThrowAsync();
+        _tasks.GetById(task.Id)!.ReportReactionPendingAt.Should().NotBeNull("карточка не ушла — пометка возвращена");
+    }
+
+    // (c4) Пауза встала заново после Take: карточка противоречила бы состоянию — пометки возвращены.
+    [Fact]
+    public async Task Снятие_ПаузаВсталаЗановоПослеТейка_ПометкиВозвращены()
+    {
+        var (task, parent, epic) = await ArrangePausedFeatureAsync();
+        await _sut.TryDeliverCompletionAsync(task);
+        _tasks.ReportReactionTakeInterleaveHook = () =>
+        {
+            // В шове лок TaskManager свободен: пауза встаёт в окне между Take и проверкой HeldNow.
+            _tasks.SetHold(epic.Id, FeatureHoldReasons.Manual);
+            return Task.CompletedTask;
+        };
+        _tasks.ClearHold(epic.Id);
+
+        await _sut.Invoking(s => s.ResumeFeatureTurnsAfterHold(epic.Id, task.OwnerId!, FeatureHoldReasons.Manual))
+            .Should().NotThrowAsync();
+        _tasks.ReportReactionTakeInterleaveHook = null;
+        _tasks.GetById(task.Id)!.ReportReactionPendingAt.Should().NotBeNull("пауза заново — пометка возвращена");
+    }
+
+    // (c4) Сбой доставки карточки: пометка возвращена, исключение наружу не выходит.
+    [Fact]
+    public async Task Снятие_СбойДоставкиКарточки_ПометкаВозвращена()
+    {
+        var (task, parent, epic) = await ArrangePausedFeatureAsync();
+        await _sut.TryDeliverCompletionAsync(task);
+        StubThrow(parent);
+        _tasks.ClearHold(epic.Id);
+
+        await _sut.Invoking(s => s.ResumeFeatureTurnsAfterHold(epic.Id, task.OwnerId!, FeatureHoldReasons.Manual))
+            .Should().NotThrowAsync("сбой доставки локализован в TrySendAsync");
+        _tasks.GetById(task.Id)!.ReportReactionPendingAt.Should().NotBeNull("карточка не ушла — пометка возвращена");
+    }
+
     // --- Адресат доклада — запустивший исполнителя, а не только создатель карточки ---
 
     private async Task<Session> LaunchChatAsync(TaskItem task, string name)

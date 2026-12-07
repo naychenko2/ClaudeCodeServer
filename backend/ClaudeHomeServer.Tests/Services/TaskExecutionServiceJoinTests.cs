@@ -715,6 +715,24 @@ public class TaskExecutionServiceJoinTests : IDisposable
         await act.Should().NotThrowAsync("доклад закрытого цикла снят вместе со статусом — карточка исполняется снова");
     }
 
+    // Ф2 (c4): отложенная реакция — атрибут закрытого цикла, как CompletionDelivered:
+    // штатное переоткрытие из Done снимает пометку вместе с ней.
+    [Fact]
+    public void Update_ПереоткрытиеDone_СнимаетПометкуОтложеннойРеакции()
+    {
+        var user = _userStore.Add("reopen-pending-owner", "password123", "user");
+        var task = _tasks.Create(null, user.Id, new CreateTaskRequest("Доклад за паузу"));
+        _tasks.MarkReportReactionPending(task.Id, "feature_paused");
+        task.Status = TaskItemStatus.Done;
+        _tasks.GetById(task.Id)!.ReportReactionPendingAt.Should().NotBeNull("предусловие: пометка стоит");
+
+        _tasks.Update(task.Id, new UpdateTaskRequest(Status: TaskItemStatus.InProgress));
+
+        var reopened = _tasks.GetById(task.Id)!;
+        reopened.ReportReactionPendingAt.Should().BeNull("пометка снята вместе с закрытым циклом");
+        reopened.ReportReactionPendingReason.Should().BeNull();
+    }
+
     [Fact]
     public async Task TryDeliverCompletionAsync_ПерезапускПослеДоставки_НеШлётВторойДоклад()
     {

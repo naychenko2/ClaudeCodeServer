@@ -152,7 +152,11 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // allowMidTurnSteering — вердикт флага владельца, посчитанный хабом (W1-FLAG): ядро его ещё не
     // читает (его читает приём W2-INTAKE), поведение не меняется; параметр доезжает заранее,
     // чтобы W2-INTAKE не менял сигнатуру всей цепочки.
-    private async Task<SendUserOutcome> SendMessageCoreAsync(string sessionId, string text, IReadOnlyList<string> attachedPaths, string? mode, bool systemDirective, bool auto, string? senderPersonaId, bool suppressTasksExecute, string? senderOrigin, string? senderChatName, string? senderConnectionId, string? staffNote, DeliveryCause cause, int agentDepth, string? senderUserId, bool queuedShown, bool allowMidTurnSteering = false)
+    private async Task<SendUserOutcome> SendMessageCoreAsync(string sessionId, string text, IReadOnlyList<string> attachedPaths, string? mode, bool systemDirective, bool auto, string? senderPersonaId, bool suppressTasksExecute, string? senderOrigin, string? senderChatName, string? senderConnectionId, string? staffNote, DeliveryCause cause, int agentDepth, string? senderUserId, bool queuedShown, bool allowMidTurnSteering = false,
+        // Ф1 (orchestrator-guard): задача и момент постановки хода-реакции на доклад задачи
+        // фичи — доезжают до старта хода (NoteRunDelegation) для публикации события
+        // turn/delegator-reaction на его конце. null — не ход-реакция.
+        string? reportTaskId = null, DateTime reportWindowStart = default)
     {
         if (!_sessions.TryGetValue(sessionId, out var entry))
             throw new InvalidOperationException("Сессия не найдена");
@@ -311,7 +315,8 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
 
         var refusedBeforeAccept = await SendDirectAsync(sessionId, entry, text, attachedPaths, mode, systemDirective, auto,
             senderPersonaId, suppressTasksExecute, senderOrigin, senderChatName: senderChatName, senderConnectionId: senderConnectionId, staffNote: staffNote, cause: cause, agentDepth: agentDepth,
-            senderUserId: senderUserId, queuedShown: queuedShown);
+            senderUserId: senderUserId, queuedShown: queuedShown,
+            reportTaskId: reportTaskId, reportWindowStart: reportWindowStart);
         // Исход для клиента — про реплику, а не про ход: «refused» только там, где реплика не
         // дошла до live-рассылки (отказ сферы, отказ не-владельца детского чата) — её нет ни в
         // ленте, ни в истории, и оптимистичный баллон рисовать нечем. Всё, что дошло до
@@ -720,7 +725,11 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // при записанной при приёме истории новый баллон снятой на месте меткой разъехался
         // бы с ней на F5 (тот же класс дефекта, что закрыл RepairSteerAsync). 0 — записи
         // прежнего формата без метки: прежнее поведение, время самой доставки.
-        long intakeTimestampMs = 0)
+        long intakeTimestampMs = 0,
+        // Ф1 (orchestrator-guard): задача и момент постановки хода-реакции на доклад задачи
+        // фичи — едут до NoteRunDelegation: без них ход-реакция на терминале не опознаётся
+        // (публикация turn/delegator-reaction невозможна).
+        string? reportTaskId = null, DateTime reportWindowStart = default)
     {
         // Общая точка доставки хода: сюда идут и три входа с отметкой, и разбор очереди отложенных
         // после рестарта (DrainRestoredPendingAsync → DeliverPendingAsync), которая отметки не ставила
@@ -1039,7 +1048,8 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // не адресован (MINOR B-п.5) — в карточке остаётся то, что он видел последним.
         if (!systemDirective)
             entry.Info.LastMessage = ChatPreview(text);
-        SessionStore.NoteRunDelegation(entry, agentDepth, suppressTasksExecute, fromHuman: !auto && !systemDirective);
+        SessionStore.NoteRunDelegation(entry, agentDepth, suppressTasksExecute, fromHuman: !auto && !systemDirective,
+            reportTaskId: reportTaskId, reportWindowStart: reportWindowStart);
         var humanTurn = !auto && !systemDirective && agentDepth == 0 && !suppressTasksExecute;
         _store.NoteTurnActor(entry, senderUserId, humanTurn);
         Volatile.Write(ref entry.TurnFromHuman, humanTurn ? 1 : 0);
@@ -1486,7 +1496,11 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         string? senderPersonaId = null, string? senderOrigin = null,
         bool silent = false, bool suppressTasksExecute = false, string? staffNote = null,
         PendingKind kind = PendingKind.Agent, string? senderUserId = null, string? senderChatName = null,
-        DeliveryCause cause = DeliveryCause.Direct)
+        DeliveryCause cause = DeliveryCause.Direct,
+        // Ф1 (orchestrator-guard): задача, по которой поднимался ход-реакция на доклад.
+        // Едет в очередь (QueuedMessage.ReportTaskId) либо сразу в ход (NoteRunDelegation):
+        // по нему на терминале хода публикуется turn/delegator-reaction.
+        string? reportTaskId = null)
     {
         if (!_sessions.TryGetValue(sessionId, out var entry))
             throw new InvalidOperationException("Сессия не найдена");
@@ -1495,7 +1509,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         {
             await _pending.EnqueuePendingAsync(sessionId, entry, text, senderPersonaId, senderOrigin,
                 agentDepth: 0, silent, suppressTasksExecute, senderChatName: senderChatName, kind: kind,
-                staffNote: staffNote, senderUserId: senderUserId);
+                staffNote: staffNote, senderUserId: senderUserId, reportTaskId: reportTaskId);
             return true;
         }
 
@@ -1506,7 +1520,8 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             senderPersonaId: senderPersonaId, suppressTasksExecute: suppressTasksExecute,
             senderOrigin: senderOrigin, senderChatName: senderChatName, senderConnectionId: null,
             staffNote: staffNote, cause: cause, agentDepth: 0,
-            senderUserId: senderUserId, queuedShown: false);
+            senderUserId: senderUserId, queuedShown: false,
+            reportTaskId: reportTaskId, reportWindowStart: DateTime.UtcNow);
         return false;
     }
 
@@ -1954,12 +1969,14 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             else
                 // Глубина сообщения едет в ход: агентское из очереди так же делегированное,
                 // как поданное сразу (иначе chats_send, отстоявший очередь, получил бы
-                // возможности хода человека)
+                // возможности хода человека). Report-реакция несёт задачу и момент постановки:
+                // без них ход-реакция на терминале не опознаётся (Ф1).
                 await SendMessageCoreAsync(sessionId, next.Text, [], mode: null, systemDirective: false, auto: true,
                     senderPersonaId: next.SenderPersonaId, suppressTasksExecute: next.SuppressTasksExecute,
                     senderOrigin: next.SenderOrigin, senderChatName: next.SenderChatName, senderConnectionId: null, staffNote: next.StaffNote,
                     cause: DeliveryCause.QueueAgent, agentDepth: next.AgentDepth,
-                    senderUserId: next.SenderUserId, queuedShown: queuedShown);
+                    senderUserId: next.SenderUserId, queuedShown: queuedShown,
+                    reportTaskId: next.ReportTaskId, reportWindowStart: next.EnqueuedAt);
             return true;
         }
         catch (Exception ex)

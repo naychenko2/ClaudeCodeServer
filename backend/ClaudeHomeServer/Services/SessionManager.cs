@@ -1277,9 +1277,12 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         string? senderPersonaId = null, string? senderOrigin = null,
         bool silent = false, bool suppressTasksExecute = false, string? staffNote = null,
         PendingKind kind = PendingKind.Agent, string? senderUserId = null, string? senderChatName = null,
-        DeliveryCause cause = DeliveryCause.Direct)
+        DeliveryCause cause = DeliveryCause.Direct,
+        // Ф1 (orchestrator-guard): задача, по которой поднимался ход-реакция на доклад
+        // задачи фичи — доезжает до конца хода для события turn/delegator-reaction.
+        string? reportTaskId = null)
         => _intake.SendOrEnqueueAsync(sessionId, text, senderPersonaId, senderOrigin, silent,
-            suppressTasksExecute, staffNote, kind, senderUserId, senderChatName, cause);
+            suppressTasksExecute, staffNote, kind, senderUserId, senderChatName, cause, reportTaskId);
 
     // === Отчёт «наверх»: в родительский чат ===
 

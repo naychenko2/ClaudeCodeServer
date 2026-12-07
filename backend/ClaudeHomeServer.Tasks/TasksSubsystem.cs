@@ -106,6 +106,11 @@ public sealed class TasksSubsystem : IAppSubsystem
         // IHostedService (Tasks, не Main — граница подсистем держится), явная регистрация
         // по образцу строки выше.
         services.AddGatedHostedService<AwaitingHumanAnswerSubscriber>(config, "tasks");
+        // Ф1 (orchestrator-guard): след молчания хода-реакции на доклад задачи фичи — подписчик
+        // turn/delegator-reaction пишет report_silent в журнал фичи и ставит «ждёт человека»
+        // на эпике. IHostedService (Tasks, не Main — граница подсистем держится), явная
+        // регистрация по образцу подписчиков выше.
+        services.AddGatedHostedService<DelegatorReactionSubscriber>(config, "tasks");
         // Стор шаблонов процесса фичи (data/workflow-templates.json): singleton — лок на файл один.
         services.AddSingleton<WorkflowTemplateStore>();
         // Стор стартов фич (data/feature-starts.json, B1 разреза «Персоны заводят фичи сами»):

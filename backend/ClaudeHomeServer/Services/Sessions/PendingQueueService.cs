@@ -137,7 +137,11 @@ public sealed class PendingQueueService
         string? mode = null, string? staffNote = null, string? senderUserId = null,
         string? steerId = null, bool historyRecorded = false, bool livePublished = false,
         string? senderConnectionId = null, bool steerModelReplay = false,
-        long intakeTimestampMs = 0)
+        long intakeTimestampMs = 0,
+        // Ф1 (orchestrator-guard): задача, по которой поднимался ход-реакция на доклад —
+        // едет через очередь до старта хода (NoteRunDelegation) и его конца (событие
+        // turn/delegator-reaction). null — не ход-реакция.
+        string? reportTaskId = null)
     {
         _store.ClaimFirstMessage(entry);
         // Тестовый барьер (ревью 2500323f, тест 15f): точка остановки ровно в окне
@@ -172,7 +176,8 @@ public sealed class PendingQueueService
             entry.Pending.Add(new QueuedMessage(Guid.NewGuid().ToString("N"), text, senderPersonaId,
                 senderOrigin, agentDepth, DateTime.UtcNow, silent, suppressTasksExecute, senderChatName,
                 kind, attachedPaths, mode, staffNote, senderUserId, steerId, historyRecorded,
-                livePublished, senderConnectionId, steerModelReplay, intakeTimestampMs));
+                livePublished, senderConnectionId, steerModelReplay, intakeTimestampMs,
+                ReportTaskId: reportTaskId));
             position = entry.Pending.Count;
 
             // Защита от гонки TOCTOU: статус занятости читается БЕЗ лока выше (в SendMessageAsync/

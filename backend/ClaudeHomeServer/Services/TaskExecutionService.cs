@@ -2484,6 +2484,23 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         return key is null || key == task.LinkedSessionId ? null : _sessions.GetById(key);
     }
 
+    // Машинные коды причин гашения доклада (Ф1 orchestrator-guard): значения Reason записи
+    // report_suppressed в журнале фичи. Константы в одном месте — по ним ищут «почему
+    // оркестратор не проснулся»; строки по месту не заводить (постановка Ф1, п.2).
+    internal static class DelegatorReportSuppressReasons
+    {
+        // Вид записи журнала фичи (словарь FeatureJournalEntry.Kind): код причины едет полем Reason.
+        public const string JournalKind = "report_suppressed";
+
+        public const string NotDelegated = "not_delegated";
+        public const string ParentDetached = "parent_detached";
+        public const string NoTargetChat = "no_target_chat";
+        public const string NoChatNoPersona = "no_chat_no_persona";
+        public const string FeaturePaused = "feature_paused";
+        public const string NoDelegatorPersona = "no_delegator_persona";
+        public const string GroupWithoutDelegator = "group_without_delegator";
+    }
+
     // Модель Z: активный доклад о завершении делегированной задачи — в отличие от L0-тоста
     // (NotifyDelegatorAsync) кладёт репорт прямо в чат постановщика. ШАГ 1 — гостевая реплика
     // исполнителя B с готовым resultMarkdown (0 токенов, без агентского хода); ШАГ 2 — сразу
@@ -2494,6 +2511,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
     {
         if (!ShouldReportToDelegator(task, executor))
         {
+            _tasks.AppendDelegatorReportJournal(task, DelegatorReportSuppressReasons.JournalKind, DelegatorReportSuppressReasons.NotDelegated);
             _log.LogInformation("Доклад Z задачи {TaskId}: пропуск — задача не делегирована из чата либо исполнитель сам себе постановщик", task.Id);
             return;
         }
@@ -2508,6 +2526,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         var executorSession = task.LinkedSessionId is not null ? _sessions.GetById(task.LinkedSessionId) : null;
         if (executorSession?.ParentDetached == true)
         {
+            _tasks.AppendDelegatorReportJournal(task, DelegatorReportSuppressReasons.JournalKind, DelegatorReportSuppressReasons.ParentDetached);
             _log.LogInformation("Доклад Z задачи {TaskId}: пропуск — чат-исполнитель явно вынесен в корень (ParentDetached)", task.Id);
             return;
         }
@@ -2533,6 +2552,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             ?? ResolveReportTarget(executorSession, task.SourceSessionId, new TaskLookupAdapter(_tasks), out fromFallback);
         if (targetId is null)
         {
+            _tasks.AppendDelegatorReportJournal(task, DelegatorReportSuppressReasons.JournalKind, DelegatorReportSuppressReasons.NoTargetChat);
             _log.LogInformation("Доклад Z задачи {TaskId}: пропуск — нет целевого чата для доклада", task.Id);
             return;
         }
@@ -2571,6 +2591,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         {
             // Родительский чат мёртв/чужой, а персоны-постановщика нет — заводить новый чат
             // не от чьего лица; ограничиваемся L0-тостом, отправленным выше
+            _tasks.AppendDelegatorReportJournal(task, DelegatorReportSuppressReasons.JournalKind, DelegatorReportSuppressReasons.NoChatNoPersona);
             _log.LogInformation("Доклад Z задачи {TaskId}: родительский чат недоступен, постановщика-персоны нет — только тост", task.Id);
             return;
         }
@@ -2623,6 +2644,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         // платный ход во время остановки пустой.
         if (_tasks.FeatureIsPaused(task))
         {
+            _tasks.AppendDelegatorReportJournal(task, DelegatorReportSuppressReasons.JournalKind, DelegatorReportSuppressReasons.FeaturePaused);
             _log.LogInformation("Доклад Z задачи {TaskId}: фича на паузе — карточка положена, ход постановщика не поднят", task.Id);
             return;
         }
@@ -2634,6 +2656,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         // связи), плюс L0-тост отправлен выше в NotifyDelegatorAsync.
         if (!ShouldSendDelegatorReaction(delegator))
         {
+            _tasks.AppendDelegatorReportJournal(task, DelegatorReportSuppressReasons.JournalKind, DelegatorReportSuppressReasons.NoDelegatorPersona);
             _log.LogInformation("Доклад Z задачи {TaskId}: нет постановщика-персоны — гостевая реплика без авто-хода", task.Id);
             return;
         }
@@ -2644,6 +2667,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         // ходом; иначе реагировать некому — ограничиваемся гостевой репликой B + L0-тостом.
         if (delegator is not null && !CanSendDelegatorReaction(targetSession?.Participants, delegator.Id))
         {
+            _tasks.AppendDelegatorReportJournal(task, DelegatorReportSuppressReasons.JournalKind, DelegatorReportSuppressReasons.GroupWithoutDelegator);
             _log.LogInformation("Доклад Z задачи {TaskId}: групповой чат {SessionId} без постановщика среди участников — реакция не отправлена", task.Id, targetSessionId);
             return;
         }
@@ -2674,7 +2698,8 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             BuildDelegatorReactionPrompt(task, executor),
             senderPersonaId: delegator?.Id, silent: true, suppressTasksExecute: true,
             staffNote: DelegatorReactionStaffNote,
-            kind: Sessions.PendingKind.Report);
+            kind: Sessions.PendingKind.Report,
+            reportTaskId: task.Id);
         _log.LogInformation("Доклад Z задачи {TaskId}: отправлен (гостевая реплика + реакция{Deferred}) в чат {SessionId}",
             task.Id, deferred ? " отложена — чат занят" : "", targetSessionId);
     }
@@ -2766,15 +2791,35 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             ? $"Персона-исполнитель {PersonaLabel(executor)} завершила"
             : "Исполнитель-Claude (без персоны) завершил";
         var head = $"{who} делегированную тобой задачу «{task.Title}» (id: {task.Id}). ";
+
+        // Задача вне фичи — прежний текст байт-в-байт (критерий c2 Ф1): маркер молчания
+        // разрешён, пустой ход не оставляет следа, и это норма для обычной делегации.
+        if (task.FeatureId is null)
+        {
+            return head +
+                "Отчёт исполнителя уже показан выше в ленте — пересказывать его не нужно.\n\n" +
+                "Реши, что дальше: продолжаем работу (скажи, что делаешь), ставим новую задачу " +
+                "или работа по этой линии закрыта. Пиши только решение и следующий шаг.\n\n" +
+                // Маркер даём БЕЗ обратных кавычек: в код-блоке (в т.ч. инлайн-`…`) он не считается
+                // активным ни стрижкой, ни HasNoReplyMarker — модель, скопировав оформление из
+                // промпта, оставила бы его в ленте буквальным текстом
+                $"Решать нечего — ответь ровно {TeamProtocolMarkers.NoReplyMarker} и больше ничем: " +
+                "тогда реплика в ленте не появится.";
+        }
+
+        // Фичевая ветка (Ф1 orchestrator-guard): по докладу шага фичи молчание исключено —
+        // ход обязан закончиться решением: (а) следующий шаг + действие трекером, либо
+        // (б) фича ждёт человека (awaitingHuman на эпике). Одна-две строки решения текстом —
+        // всегда: иначе ход остаётся невидимым следом (TurnAccumulator гасит пустой текст),
+        // и постановка п.4 пишет report_silent и ставит фичу в «ждёт человека».
         return head +
             "Отчёт исполнителя уже показан выше в ленте — пересказывать его не нужно.\n\n" +
-            "Реши, что дальше: продолжаем работу (скажи, что делаешь), ставим новую задачу " +
-            "или работа по этой линии закрыта. Пиши только решение и следующий шаг.\n\n" +
-            // Маркер даём БЕЗ обратных кавычек: в код-блоке (в т.ч. инлайн-`…`) он не считается
-            // активным ни стрижкой, ни HasNoReplyMarker — модель, скопировав оформление из
-            // промпта, оставила бы его в ленте буквальным текстом
-            $"Решать нечего — ответь ровно {TeamProtocolMarkers.NoReplyMarker} и больше ничем: " +
-            "тогда реплика в ленте не появится.";
+            "Реши, что дальше, — молчать нельзя. Ход обязан закончиться одним из двух:\n" +
+            "а) назови следующий шаг фичи и сделай действие трекером: ревью шага (tasks_complete " +
+            "по нему с вердиктом), следующий шаг или доработка (tasks_create, запуск — tasks_run_executor);\n" +
+            "б) решение за человеком — tasks_update эпика этой фичи с awaitingHuman {ask} " +
+            "и причиной одной строкой.\n" +
+            "Всегда напиши одну-две строки решения текстом.";
     }
 
     // Уведомление «ждёт ответа» (permission_request / AskUserQuestion)

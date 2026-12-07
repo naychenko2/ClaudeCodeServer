@@ -412,6 +412,24 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         }
     }
 
+    // Публичная запись в журнал фичи по задаче (Ф1 orchestrator-guard): обёртка над AppendJournal
+    // с той же страховкой — сбой не роняет вызывающий путь (журнал пишется из фоновых путей
+    // доставки доклада, где исключение отменило бы сам доклад). Пишет ТОЛЬКО для дочерней
+    // задачи фичи: у задачи без FeatureId журнала по «задаче» нет, эпик исключён — его журнал
+    // живёт по id эпика и пишется мутациями самого эпика (WriteJournalTransitions).
+    public void AppendDelegatorReportJournal(TaskItem task, string kind, string? reason = null, string? sessionId = null)
+    {
+        if (task.FeatureId is null || task.Role == TaskRoles.Feature) return;
+        AppendJournal(task.OwnerId ?? "", task.FeatureId, new FeatureJournalEntry
+        {
+            At = DateTime.UtcNow,
+            Kind = kind,
+            TaskId = task.Id,
+            Reason = reason,
+            SessionId = sessionId,
+        });
+    }
+
     // Каскад: файл журнала фичи удаляется ТОЛЬКО вместе с её ЭПИКОМ (Role=feature,
     // ключ — id самого эпика). У дочерней задачи (шаг/ревью/консультация) эпик жив,
     // поэтому её журнал НЕ сносится — иначе удаление ЛЮБОГО шага стирало бы всю историю

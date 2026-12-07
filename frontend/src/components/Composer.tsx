@@ -41,7 +41,10 @@ import { SLOT_COMPOSER_CHIP, useSlot } from '../lib/subsystems/registry';
 import type { ComposerChipCtx } from '../lib/subsystems/registry';
 import { modeDraftText, modeSubmitButton, nextModeDraft, nextPrefill, type ModeDraftState, type PrefillState } from '../lib/composerActionMemory';
 import { getGenDraftText, setGenDraftText } from '../lib/genDrafts';
-import { ComposerActionRow } from './chat/ComposerActionRow';
+import { ComposerActionRow, ComposerBottomRow } from './chat/ComposerActionRow';
+import { ComposerPlusSheet } from './chat/ComposerPlusSheet';
+import { PermissionModeSheet } from './chat/PermissionModeSheet';
+import { AttachPicker } from './chat/AttachPicker';
 import { ACTION_MODE_ID, actionComposerMode, type ActionModeCtx } from '../lib/chatContext/actionMode';
 import { rememberAction, takePreset, useActionMemoryVersion } from '../lib/chatContext/actionMemory';
 import { getKindApi } from '../lib/chatContext/registry';
@@ -574,6 +577,30 @@ function RateStripe({ w, isMobile }: { w: RateWindow; isMobile?: boolean }) {
   );
 }
 
+// Мобильный остров (Ч3): плашка лимита подписки НАД ПОЛЕМ с остатком и временем сброса.
+// warn — строка в карточке над полем (неинтерактивная: все данные в тексте, шторка «Лимит
+// подписки» — поверхность Г-спеки, в Ч3 её нет); danger на мобиле рисует RateLimitNotice
+// над карточкой — обе не блокируют отправку, как на десктопе
+function MobileRateRow({ w }: { w: RateWindow }) {
+  const c = RATE_COLORS[w.level];
+  const reset = fmtReset(w.resetsAt);
+  return (
+    <div data-rate-row="" style={{
+      display: 'flex', alignItems: 'center', gap: 6, minWidth: 0,
+      margin: `0 2px ${SP.xs}px`, padding: '7px 9px', borderRadius: R.md,
+      background: c.bg, border: `1px solid ${c.border}`,
+    }}>
+      <AlertTriangle size={16} strokeWidth={ICON_STROKE} style={{ flexShrink: 0, color: c.text }} />
+      <span style={{
+        fontSize: FS.sm, color: c.text, fontWeight: 600, minWidth: 0,
+        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+      }}>
+        {`${windowLabel(w.limitType)}: ${w.hasUtil ? `${w.pct}%` : 'почти исчерпан'}${reset ? ` · сброс ${reset}` : ''}`}
+      </span>
+    </div>
+  );
+}
+
 // Строка состояния озвучки НАД полем ввода — общая для обоих стилей. Поле остаётся
 // полем: в голосовом режиме без петли человек продолжает печатать, и подменять его
 // плашкой нельзя. Действий у строки нет намеренно: продолжение разговора висело здесь
@@ -769,6 +796,13 @@ function AdultComposer({
   // Ярлыки «Картинка», «Звук», «Видео» (create видов контекста) превращают «＋» в меню; без них «＋» прикрепляет сразу
   const stripShortcuts = useCreateShortcuts(project?.id ?? null, sessionId);
   const [plusMenu, setPlusMenu] = useState<DOMRect | null>(null);
+  // Мобильный остров (Ч3): шторка «+» и шторка «Режим прав» — обе открываются
+  // из нижнего ряда; шторка режимов ещё и из раздела «Ход» шторки «+». Живут ВНУТРИ
+  // Composer, а Composer перемонтируется по key=sessionId при смене чата — поэтому
+  // открытая шторка чужого чата исчезает вместе с ним и не применяет режим к чужой сессии
+  const [mobilePlusOpen, setMobilePlusOpen] = useState(false);
+  const [mobileModeSheet, setMobileModeSheet] = useState(false);
+  const [mobileAttachPicker, setMobileAttachPicker] = useState(false);
   // Меню с якорем само Esc не ловит
   useEffect(() => {
     if (!plusMenu) return;
@@ -1247,11 +1281,26 @@ function AdultComposer({
     }
   };
 
+  // Замок двойной отправки (Ч3, конкурентность): пока предыдущий handleSend не дошёл
+  // до конца (включая await внутри — onEnableTeamImplement, onToggleWorkLoop), повторный
+  // тап по «Отправить» второй ход не шлёт. Десктоп получает тот же замок — двойной
+  // клик по кнопке или Enter+клик шлёт одно сообщение
+  const sendLockRef = useRef(false);
   // overrideText — отправка мимо поля ввода (режим разговора шлёт свой буфер): текст
   // берётся из аргумента, а resetInput() НЕ зовётся, иначе петля затирала бы недописанный
   // черновик пользователя вместе с высотой поля.
   // Возвращает, ушёл ли ход: петля разговора по false возвращается слушать
   const handleSend = async (overrideText?: string): Promise<boolean> => {
+    // Двойной тап по «Отправить» — одно сообщение: второй вызов в полёте отклоняется
+    if (sendLockRef.current) return false;
+    sendLockRef.current = true;
+    try {
+      return await handleSendUnlocked(overrideText);
+    } finally {
+      sendLockRef.current = false;
+    }
+  };
+  const handleSendUnlocked = async (overrideText?: string): Promise<boolean> => {
     // ADR-016 §3.4: локальный проект с недоступной exec (устройство офлайн/нет
     // харнеса). Причину уже показал баннер над полем, здесь только гасим Enter
     if (execBlocked) return false;
@@ -1791,8 +1840,9 @@ function AdultComposer({
   const columnRight = tallInput && !talkActive && !isListening;
 
   // Полоска лимита закрывает верх белого поля — содержимое сдвигаем вниз на половину её
-  // толщины, чтобы оно стояло по центру видимой части. Высота карточки при этом та же
-  const stripeShift = rateWindow?.level === 'warn' ? RATE_STRIPE_H / 2 : 0;
+  // толщины, чтобы оно стояло по центру видимой части. Высота карточки при этом та же.
+  // На мобиле полоски нет (Ч3): warn рисует MobileRateRow над полем, сдвиг не нужен
+  const stripeShift = rateWindow?.level === 'warn' && !isMobile ? RATE_STRIPE_H / 2 : 0;
   // Стили контейнера — поле всегда активно (доступно для ввода и во время генерации)
   const containerStyle: React.CSSProperties = {
     position: 'relative',
@@ -2152,7 +2202,9 @@ function AdultComposer({
           background: 'transparent',
           // Режим действия — 118 px поля целиком (макет): строка чипов, одна-две строки текста и кнопка запуска
           minHeight: actionMode ? 40 : activeMode ? 78 : 34,
-          maxHeight: 200,
+          // Мобильный остров (Ч3): потолок поля — 6 строк (6 × 24 + 12 px паддинга),
+          // дальше прокрутка внутри поля
+          maxHeight: isMobile ? 156 : 200,
           lineHeight: '1.5',
           padding: isMobile ? '6px 8px' : '6px 4px',
           fontFamily: 'inherit',
@@ -2521,11 +2573,13 @@ function AdultComposer({
       type="button"
       onClick={onStop}
       onContextMenu={(e) => e.preventDefault()}
+      aria-label="Остановить"
+      data-state="stop"
       title="Остановить"
       style={{
         ...iconBtnGuard,
-        width: isMobile ? 38 : 34,
-        height: isMobile ? 38 : 34,
+        width: isMobile ? 40 : 34,
+        height: isMobile ? 40 : 34,
         borderRadius: R.pill,
         border: 'none',
         // Пара активной вкладки хаба: в светлой — чернильный круг, в тёмной — приподнятый, а не белое пятно
@@ -2544,7 +2598,8 @@ function AdultComposer({
   );
 
   // «Стоп» показываем, только когда чат активен и в поле ничего не введено.
-  // Как только появился текст — кнопка становится «Отправить» (даже во время генерации).
+  // Как только появился текст — кнопка становится «Отправить» (даже во время генерации):
+  // реплика встаёт в очередь следом за идущим ходом («Отправить следом»)
   const sendButton = isGenerating && !canSend ? stopButton : (
     <button
       type="button"
@@ -2552,13 +2607,19 @@ function AdultComposer({
       onContextMenu={(e) => e.preventDefault()}
       disabled={!canSend || execBlocked}
       data-composer-send
+      data-state={isGenerating ? 'follow' : 'send'}
+      aria-label={isMobile
+        ? (isGenerating ? 'Отправить следом' : 'Отправить')
+        : undefined}
       title={execBlocked
         ? (participantGate.blocked ? participantSendTitle(participantGate) : `Не отправится: ${execGate.reason ?? 'ход сейчас недоступен'}`)
-        : isMobile ? 'Отправить' : 'Отправить (Enter) · Shift+Enter — новая строка'}
+        : isMobile
+          ? (isGenerating ? 'Отправить следом' : 'Отправить')
+          : 'Отправить (Enter) · Shift+Enter — новая строка'}
       style={{
         ...iconBtnGuard,
-        width: isMobile ? 38 : 34,
-        height: isMobile ? 38 : 34,
+        width: isMobile ? 40 : 34,
+        height: isMobile ? 40 : 34,
         borderRadius: R.pill,
         border: 'none',
         background: canSend && !execBlocked ? C.accent : C.bgSelected,
@@ -2574,6 +2635,20 @@ function AdultComposer({
       <ArrowUp size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
     </button>
   );
+
+  // Мобильный остров (Ч3, каркас В): нижний ряд [+ · режим · слот Ч4 · Отправить] вместо
+  // губы с кнопками. Правая группа поля (фразы, микрофон, разговор) в ряд не входит:
+  // голос переезжает в шторку «Голос» (Ч7), до тех пор на телефоне её не видно.
+  // Слоты ряда: talkActive — «Остановить разговор», запись — ✕/✓, режим действия —
+  // null (кнопку запуска рисует mode bar), иначе — «Отправить/Стоп/Отправить следом»
+  const mobileIsland = !!isMobile && !childSet;
+  const mobileSendRight = talkActive
+    ? talkStopButton
+    : isListening
+      ? <>{cancelRecBtn}{confirmRecBtn}</>
+      : activeMode
+        ? null
+        : sendButton;
 
   // Единый селектор собеседника (персона или .md-агент). Доступен и в начатом чате:
   // смена по ходу разговора разрешена (персона-слой пересобирается каждый ход).
@@ -2862,8 +2937,9 @@ function AdultComposer({
           Отпустите — прикрепим к сообщению
         </div>
       )}
-      {/* Полоска-прогресс лимита подписки по кромке карточки (warn; danger — плашкой выше) */}
-      {rateWindow?.level === 'warn' && <RateStripe w={rateWindow} isMobile={isMobile} />}
+      {/* Полоска-прогресс лимита подписки по кромке карточки (warn; danger — плашкой выше).
+          На мобиле (Ч3) её заменяет MobileRateRow над полем */}
+      {rateWindow?.level === 'warn' && !mobileIsland && <RateStripe w={rateWindow} isMobile={isMobile} />}
       {/* Dropdown скиллов (показывается над полем ввода при /query) */}
       {showSkillsDropdown && skills.length > 0 && (
         <SkillsDropdown
@@ -2963,8 +3039,11 @@ function AdultComposer({
       {activeMode?.hint && !talkActive && (
         <div data-composer-mode-hint="" style={{ padding: `${SP.xxs}px ${SP.sm}px 0` }}>{activeMode.hint(modeCtx)}</div>
       )}
+      {/* Мобильный остров (Ч3): лимит-плашка над полем */}
+      {mobileIsland && rateWindow?.level === 'warn' && <MobileRateRow w={rateWindow} />}
       <div style={{ display: 'flex', alignItems: columnRight ? 'flex-end' : 'center', gap: 6 }}>
         {inputArea}
+        {mobileIsland ? null : (
         <div style={{ display: 'flex', flexDirection: columnRight ? 'column' : 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           {/* Три ветки правой группы. В петле — ВСЕГДА одна кнопка «остановить», в любой
               фазе (решение владельца): один жест глушит чтение, прерывает ход и выходит
@@ -2979,7 +3058,20 @@ function AdultComposer({
                 ? null
                 : <>{phrasesButton}{micButton}{!canSend && !isGenerating && voiceButton ? voiceButton : sendButton}</>}
         </div>
+        )}
       </div>
+      {/* Мобильный остров (Ч3): нижний ряд — «+», режим прав, слот Ч4, отправка.
+          Режим зафиксирован штабом — тап открывает пояснение (Modal), не шторку */}
+      {mobileIsland && (
+        <ComposerBottomRow
+          onPlus={() => setMobilePlusOpen(true)}
+          plusDot={loopActive}
+          mode={displayMode}
+          modeLocked={modeLocked}
+          onMode={() => { if (modeLocked) { setLockInfoOpen(true); return; } setMobileModeSheet(true); }}
+          right={mobileSendRight}
+        />
+      )}
       {/* Режим действия: третья строка — метка вида слева, запуск справа */}
       {activeMode && !talkActive && !isListening && (
         <div data-composer-mode-bar="" style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, padding: `0 ${SP.xxs}px ${SP.xxs}px` }}>
@@ -3011,6 +3103,9 @@ function AdultComposer({
         zIndex тут ЗАПРЕЩЁН: стокинг-контекст запер бы попапы губы (Z.dropdown)
         под карточкой — «композер над попапами». Губа и так ниже карточки: она
         стоит в DOM раньше и обе позиционированы в одном контексте обёртки */}
+    {/* Мобильный остров (Ч3): губы с кнопками и пикерами на телефоне у взрослого нет —
+        её место занял нижний ряд [+ · режим · слот Ч4 · Отправить] в карточке */}
+    {!mobileIsland && (
     <div ref={stripRef} className={isMobile ? undefined : 'cc-ghost-zone'} onContextMenu={isMobile ? undefined : e => {
       // Правый клик по губе (desktop) — полное меню всех кнопок ряда у курсора
       e.preventDefault();
@@ -3096,6 +3191,7 @@ function AdultComposer({
         </div>
       )}
     </div>
+    )}
 
     {/* Десктоп-только: на мобиле пояснение лока уходит в шторку (Modal внутри modeButton) */}
     {!isMobile && lockInfoCallout}
@@ -3115,13 +3211,68 @@ function AdultComposer({
 
     {plusMenuNode}
 
+    {/* Мобильный остров (Ч3): шторка «+» «Добавить и ход» — вложения, фото, файл
+        проекта, раздел «Ход»: цикл и строки режимов (общий блок с шторкой режимов) */}
+    {mobilePlusOpen && (
+      <ComposerPlusSheet
+        projectId={onReplaceAttachments ? project?.id ?? null : null}
+        loopActive={loopActive}
+        onToggleLoop={toggleWorkLoopSafe}
+        onAttach={() => { setMobilePlusOpen(false); onAttach(); }}
+        onPickPhoto={files => { setMobilePlusOpen(false); onAttachFiles?.(files); }}
+        onPickProjectFile={() => { setMobilePlusOpen(false); setMobileAttachPicker(true); }}
+        mode={mode}
+        modeLocked={modeLocked}
+        planAvailable={planAvailable}
+        onModePick={m => {
+          if (isDangerMode(m) && m !== mode) { setPendingMode(m); return; }
+          setMobilePlusOpen(false);
+          onModeChange(m);
+        }}
+        onClose={() => setMobilePlusOpen(false)}
+      />
+    )}
+    {/* Шторка «Режим прав»: вход из нижнего ряда. Опасный режим — через подтверждение:
+        шторка остаётся открытой поверх диалога, «Включить режим» включает и закрывает всё */}
+    {mobileModeSheet && (
+      <PermissionModeSheet
+        value={mode}
+        onPick={m => {
+          if (isDangerMode(m) && m !== mode) { setPendingMode(m); return; }
+          setMobileModeSheet(false);
+          onModeChange(m);
+        }}
+        locked={modeLocked}
+        lockedReason={TEAM_IMPLEMENT_MODE_LOCKED_TOOLTIP}
+        planAvailable={planAvailable}
+        autoAllow={autoAllow}
+        onRevoke={tool => { void onRevokeAutoAllow?.(tool); }}
+        onClose={() => setMobileModeSheet(false)}
+      />
+    )}
+    {/* «Файл проекта»: пикер файлов проекта поверх шторки «+» — выбор добавляет путь
+        к вложениям через onReplaceAttachments (список владеет ChatPanel) */}
+    {mobileAttachPicker && project && (
+      <AttachPicker
+        projectId={project.id}
+        selected={attachments}
+        onToggle={path => {
+          const next = attachments.includes(path)
+            ? attachments.filter(p => p !== path)
+            : [...attachments, path];
+          onReplaceAttachments?.(next);
+        }}
+        onClose={() => setMobileAttachPicker(false)}
+      />
+    )}
+
     {pendingMode && (
       <DangerModeConfirm
         mode={pendingMode}
         assistantName={asstName}
-        onConfirm={() => { onModeChange(pendingMode); setPendingMode(null); }}
+        onConfirm={() => { onModeChange(pendingMode); setPendingMode(null); setMobileModeSheet(false); setMobilePlusOpen(false); }}
         onCancel={() => setPendingMode(null)}
-      />
+        />
     )}
     </div>
   );

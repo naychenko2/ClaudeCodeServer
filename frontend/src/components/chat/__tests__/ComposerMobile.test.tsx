@@ -1,0 +1,227 @@
+// Ч3 (фича b1bbcf43, шаг Ч3): композер-остров на телефоне. Окружение — node + linkedom,
+// как в MobileSheet.test: размеры читаются по inline-стилю, клики — el.click().
+// Инварианты шага: двойной тап «Отправить» — одно сообщение (замок sendLockRef);
+// «Без ограничений» в шторке режимов и в шторке «+» — только через подтверждение;
+// во время хода при пустом поле «Стоп», с текстом — «Отправить следом»; цели ряда ≥ 40.
+import { describe, expect, it, vi, afterEach } from 'vitest';
+import type { Root } from 'react-dom/client';
+import { parseHTML } from 'linkedom';
+
+const { window: win, document: doc } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+Object.assign(win, {
+  matchMedia: () => ({
+    matches: false, addEventListener: () => {}, removeEventListener: () => {},
+    addListener: () => {}, removeListener: () => {},
+  }),
+});
+// oninput сбрасываем, getComputedStyle и Selection-шим ставим как в Composer.history.test:
+// без них autoResize/подсказка поля ведут себя иначе, чем в рабочем тесте соседа
+(doc as unknown as { oninput?: unknown }).oninput = null;
+const proto = (win as unknown as { HTMLTextAreaElement: { prototype: object } }).HTMLTextAreaElement.prototype;
+Object.defineProperty(proto, 'selectionStart', { configurable: true, get(this: { _sel?: [number, number]; value: string }) { return this._sel?.[0] ?? this.value.length; } });
+Object.defineProperty(proto, 'selectionEnd', { configurable: true, get(this: { _sel?: [number, number]; value: string }) { return this._sel?.[1] ?? this.value.length; } });
+Object.defineProperty(proto, 'setSelectionRange', { configurable: true, value: function (this: { _sel?: [number, number] }, s: number, e: number) { this._sel = [s, e]; } });
+vi.stubGlobal('window', win);
+vi.stubGlobal('document', doc);
+vi.stubGlobal('navigator', { language: 'ru-RU', onLine: true, userAgent: 'node' });
+vi.stubGlobal('HTMLElement', win.HTMLElement);
+vi.stubGlobal('Node', win.Node);
+vi.stubGlobal('Event', win.Event);
+vi.stubGlobal('getComputedStyle', () => ({ overflowY: 'visible', lineHeight: '', font: '', paddingLeft: '0px', paddingRight: '0px', getPropertyValue: () => '' }));
+vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+// Заметочная затравка «Спросить Claude про это» читает sessionStorage на монтировании
+vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+// react/react-dom грузятся ПОСЛЕ заглушек окружения — иначе event system захватывает
+// не тот документ и onChange поля не срабатывает (так же устроен Composer.history.test)
+const { act, createElement } = await import('react');
+const { createRoot } = await import('react-dom/client');
+
+// SignalR на монтировании цепляет хаб — в node-тесте сети нет: мокаем модуль целиком
+// plain-объектом (Proxy-фабрика в vitest ломает загрузку: модуль-thenable). Набор имён —
+// как в ChatPanel.feedDays.test
+vi.mock('../../../lib/signalr', () => {
+  const sub = () => () => {};
+  const act2 = () => Promise.resolve();
+  return {
+    __esModule: true,
+    onMessage: sub, onReconnected: sub, onFilesChanged: sub, onPreviewMessage: sub,
+    onLocalModelMessage: sub, onGitStatusChanged: sub, onAgentHubMessage: sub,
+    joinProject: act2, leaveProject: act2, joinSession: act2, leaveSession: act2,
+    joinUser: act2, leaveUser: act2, sendMessage: act2, respondPermission: act2,
+  };
+});
+
+// Композер импортируется после заглушек окружения
+const { Composer } = await import('../../Composer');
+
+// — хелперы —
+
+const styleOf = (el: Element | null): string => (el ? el.getAttribute('style') ?? '' : '');
+const num = (style: string, prop: string): number =>
+  Number(style.match(new RegExp(`(?:^|[^-])${prop}:\\s*([\\d.]+)px`))?.[1] ?? 0);
+
+// Полный набор пропсов взрослого композера на мобиле; каждый кейс переопределяет своё
+const baseProps = (over: Record<string, unknown> = {}) => ({
+  sessionId: 's1',
+  onSend: vi.fn(),
+  onStop: vi.fn(),
+  onAttach: vi.fn(),
+  isGenerating: false,
+  mode: 'default' as const,
+  onModeChange: vi.fn(),
+  attachments: [] as string[],
+  onRemoveAttachment: vi.fn(),
+  isMobile: true,
+  ...over,
+});
+
+const roots: Root[] = [];
+async function renderComposer(props: Record<string, unknown> = {}) {
+  const host = doc.createElement('div');
+  doc.getElementById('root')!.appendChild(host);
+  const root = createRoot(host);
+  const propsBuilt = baseProps(props);
+  await act(async () => {
+    root.render(createElement(Composer, propsBuilt));
+  });
+  roots.push(root);
+  return { root, props: propsBuilt };
+}
+
+afterEach(() => {
+  for (const r of roots.splice(0)) {
+    try { r.unmount(); } catch { /* размонтирование не должно ронять кейс */ }
+  }
+  // #root живёт В body — body целиком не стираем, только лишнее вокруг него
+  // (порталы шторок unmount убирает сам)
+  for (const child of Array.from(doc.body.children)) {
+    if (child.id !== 'root') child.remove();
+  }
+  doc.getElementById('root')!.innerHTML = '';
+});
+
+// — поиск элементов —
+
+const sendBtn = () => doc.querySelector('button[data-composer-send]') as HTMLElement | null;
+const stopBtn = () => doc.querySelector('button[data-state="stop"]') as HTMLElement | null;
+const plusBtn = () => doc.querySelector('button[data-composer-row-plus]') as HTMLElement | null;
+const modeBtn = () => doc.querySelector('button[data-composer-row-mode]') as HTMLElement | null;
+const modeRow = (m: string) => doc.querySelector(`button[data-mode-row="${m}"]`) as HTMLElement | null;
+const byText = (text: string) =>
+  (Array.from(doc.body.querySelectorAll('button')) as HTMLElement[])
+    .find(b => (b.textContent ?? '').includes(text)) ?? null;
+// Ввод — через сеттер прототипа (value-tracker React), как в Composer.history.test:
+// прямое присваивание .value трекер не видит и onChange не срабатывает. Присваивание —
+// вне act, диспатч — внутри: иначе React успевает перезаписать значение своим стейтом
+const typeInto = async (value: string) => {
+  const ta = doc.querySelector('textarea')!;
+  const desc = Object.getOwnPropertyDescriptor(
+    (win as unknown as { HTMLTextAreaElement: { prototype: Record<string, unknown> } }).HTMLTextAreaElement.prototype, 'value',
+  );
+  if (desc && typeof (desc as { set?: unknown }).set === 'function') (desc as { set: (v: string) => void }).set.call(ta, value);
+  else (ta as unknown as { value: string }).value = value;
+  await act(async () => { ta.dispatchEvent(new win.Event('input', { bubbles: true })); });
+};
+
+describe('Ч3: двойной тап Отправить — одно сообщение (c1)', () => {
+  it('два клика в одном батче шлют одну реплику', async () => {
+    const { props } = await renderComposer();
+    await typeInto('привет');
+    const btn = sendBtn()!;
+    expect(btn).toBeTruthy();
+    await act(async () => {
+      btn.click();
+      btn.click();
+    });
+    expect(props.onSend).toHaveBeenCalledTimes(1);
+    expect(props.onSend).toHaveBeenCalledWith('привет', []);
+  });
+
+  it('после сброса поля новый тап шлёт снова (замок не залипает)', async () => {
+    const { props } = await renderComposer();
+    await typeInto('первое');
+    await act(async () => { sendBtn()!.click(); });
+    expect(props.onSend).toHaveBeenCalledTimes(1);
+    // Поле после отправки пусто, кнопка серая; новый текст — новая отправка
+    await typeInto('второе');
+    await act(async () => { sendBtn()!.click(); });
+    expect(props.onSend).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Ч3: во время хода — «Стоп» и «Отправить следом» (c2)', () => {
+  it('пустое поле при ходе: «Стоп», тап вызывает onStop', async () => {
+    const { props } = await renderComposer({ isGenerating: true });
+    const stop = stopBtn()!;
+    expect(stop).toBeTruthy();
+    expect(stop.getAttribute('aria-label')).toBe('Остановить');
+    await act(async () => { stop.click(); });
+    expect(props.onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('текст в поле при ходе: «Отправить следом», тап шлёт в очередь', async () => {
+    const { props } = await renderComposer({ isGenerating: true });
+    await typeInto('в очередь');
+    const btn = sendBtn()!;
+    expect(btn.getAttribute('aria-label')).toBe('Отправить следом');
+    expect(btn.getAttribute('data-state')).toBe('follow');
+    await act(async () => { btn.click(); });
+    expect(props.onSend).toHaveBeenCalledWith('в очередь', []);
+  });
+});
+
+describe('Ч3: «Без ограничений» — только через подтверждение (c2)', () => {
+  it('шторка режимов: тап по bypass не включает, диалог «Включить режим» включает', async () => {
+    const { props } = await renderComposer();
+    await act(async () => { modeBtn()!.click(); });
+    const row = modeRow('bypass')!;
+    expect(row).toBeTruthy();
+    await act(async () => { row.click(); });
+    // Режим не сменился без подтверждения
+    expect(props.onModeChange).not.toHaveBeenCalled();
+    // Диалог подтверждения открылся
+    const confirm = byText('Включить режим');
+    expect(confirm).toBeTruthy();
+    await act(async () => { confirm!.click(); });
+    expect(props.onModeChange).toHaveBeenCalledWith('bypass');
+  });
+
+  it('шторка «+»: тот же инвариант на разделе «Ход»', async () => {
+    const { props } = await renderComposer();
+    await act(async () => { plusBtn()!.click(); });
+    const row = modeRow('bypass')!;
+    expect(row).toBeTruthy();
+    await act(async () => { row.click(); });
+    expect(props.onModeChange).not.toHaveBeenCalled();
+    const confirm = byText('Включить режим');
+    expect(confirm).toBeTruthy();
+    await act(async () => { confirm!.click(); });
+    expect(props.onModeChange).toHaveBeenCalledWith('bypass');
+  });
+
+  it('неопасный режим включается сразу, без диалога', async () => {
+    const { props } = await renderComposer();
+    await act(async () => { modeBtn()!.click(); });
+    await act(async () => { modeRow('acceptEdits')!.click(); });
+    expect(props.onModeChange).toHaveBeenCalledWith('acceptEdits');
+    // Диалог не открывался: после закрытия шторки его кнопки нет
+    expect(byText('Включить режим')).toBeNull();
+  });
+});
+
+describe('Ч3: цели нижнего ряда ≥ 40 и слот Ч4 (c3-подготовка)', () => {
+  it('ряд: «+», режим, «Отправить» — каждая цель не меньше 40×40', async () => {
+    await renderComposer();
+    const row = doc.querySelector('[data-composer-row]')!;
+    expect(row).toBeTruthy();
+    for (const btn of [plusBtn(), modeBtn(), sendBtn()]) {
+      expect(btn).toBeTruthy();
+      expect(num(styleOf(btn), 'height')).toBeGreaterThanOrEqual(40);
+    }
+    // Слот чипов строки контекста зарезервирован под Ч4
+    expect(doc.querySelector('[data-composer-row-context]')).toBeTruthy();
+  });
+});

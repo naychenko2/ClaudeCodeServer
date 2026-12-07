@@ -2,7 +2,8 @@
 // быстрых выборов колонки. Сверка номера запроса: устаревший ответ первого не
 // перетирает колонку второго; мутация «без сверки номера» обязана краснить кейс
 // гонки. Плюс: текущая колонка отмечена и строка 56, выбор закрывает шторку и
-// даёт тост «Перенесено», ошибка откатывает колонку с тостом-ошибкой.
+// даёт тост «Перенесено»; смешанный исход (успех первого + отказ второго) —
+// стор перечитывается из источника истины и остаётся на колонке сервера.
 // Окружение — node + linkedom, как в MobileSheet.test.tsx (Ф2).
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { act, createElement } from 'react';
@@ -16,6 +17,10 @@ const m = vi.hoisted(() => ({
   // Отложенные ответы updateTask: порядок прихода задаёт тест
   deferreds: [] as { resolve: (t: Task) => void; reject: (e: Error) => void }[],
   toasts: [] as { title: string; kind: string }[],
+  // Фактическое состояние сервера: reloadTasks перечитывает стор из него
+  serverColumn: 'todo' as string,
+  // Сколько раз шторка перезагрузила стор из источника истины
+  reloadCalls: 0,
 }));
 
 vi.mock('../../../lib/tasks', async importOriginal => {
@@ -28,6 +33,11 @@ vi.mock('../../../lib/tasks', async importOriginal => {
       new Promise<Task>((resolve, reject) => {
         m.deferreds.push({ resolve: (t: Task) => resolve(t), reject });
       })),
+    // Перечитывание из источника истины: стор получает фактическое состояние сервера
+    reloadTasks: vi.fn(async () => {
+      m.reloadCalls++;
+      m.store.set('t1', { ...task(), columnId: m.serverColumn });
+    }),
   };
 });
 vi.mock('../../../lib/toast', () => ({
@@ -108,6 +118,8 @@ afterEach(() => {
   m.store.clear();
   m.deferreds.length = 0;
   m.toasts.length = 0;
+  m.serverColumn = 'todo';
+  m.reloadCalls = 0;
 });
 
 describe('шторка «Переместить в…» (Х4)', () => {
@@ -143,13 +155,32 @@ describe('шторка «Переместить в…» (Х4)', () => {
     expect(m.toasts.some(t => t.title === 'Перенесено')).toBe(true);
   });
 
-  it('ошибка — колонка откатывается, тост-ошибка, без необработанного rejection', async () => {
+  it('успех первого + отказ второго: UI остаётся в колонке серверно подтверждённого первого', async () => {
+    await mount(task());
+    // «К выполнению» → тап «В работе» (seq=1), тап «Готово» (seq=2)
+    await clickRow('В работе');
+    await clickRow('Готово');
+    // Сервер применил первый перенос; его ответ приходит устаревшим (seq=1 ≠ 2)
+    m.serverColumn = 'inProgress';
+    await resolveReq(0, { ...task(), columnId: 'inProgress' });
+    // Второй перенос сервер отклонил
+    await rejectReq(1, new Error('500'));
+    // Отказ не откатывает карточку снимком пропса, а перечитывает из источника истины
+    expect(m.reloadCalls).toBe(1);
+    // Стор на фактическом состоянии сервера — «В работе», а не «К выполнению»
+    expect(m.store.get('t1')?.columnId).toBe('inProgress');
+    expect(m.toasts.some(t => t.kind === 'error')).toBe(true);
+    expect(m.toasts.some(t => t.title === 'Перенесено')).toBe(false);
+  });
+
+  it('ошибка — стор перезагружается из источника истины, тост-ошибка, без необработанного rejection', async () => {
     await mount(task());
     await clickRow('В работе');
     // Оптимистичная запись уже в сторе
     expect(m.store.get('t1')?.columnId).toBe('inProgress');
     await rejectReq(0, new Error('403'));
-    // Откат к подтверждённой колонке (исходной — «К выполнению»)
+    // Откат — перечитыванием из источника истины (сервер отклонил — колонка исходная)
+    expect(m.reloadCalls).toBe(1);
     expect(m.store.get('t1')?.columnId).toBe('todo');
     expect(m.toasts.some(t => t.kind === 'error')).toBe(true);
     // Шторка не закрывается — пользователь может повторить выбор

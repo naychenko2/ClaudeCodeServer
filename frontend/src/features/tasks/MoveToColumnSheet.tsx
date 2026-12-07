@@ -4,8 +4,11 @@
 //
 // Смена колонки — существующий tasks_update с columnId (контракт соседей Х4).
 // Гонка двух быстрых выборов гасится сверкой номера запроса: побеждает последний,
-// устаревший ответ не перетирает колонку второго. Отказ — колонка откатывается
-// к подтверждённой и показывается тост-ошибка, без необработанного rejection.
+// устаревший ответ не перетирает колонку второго. Отказ — тост-ошибка и
+// перезагрузка стора из источника истины (reloadTasks, как TaskBoard): локальный
+// откат снимком пропса откатил бы карточку в устаревшую колонку, если успех
+// первого выбора пришёл уже после ответа второго, и затёр бы правки, пришедшие
+// за время жизни шторки.
 
 import { useRef, useState } from 'react';
 import { Check } from 'lucide-react';
@@ -14,7 +17,7 @@ import { C, FONT, FS, SP } from '../../lib/design';
 import { MobileSheet } from '../../components/ui/MobileSheet';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { showToast } from '../../lib/toast';
-import { taskColumnKey, updateTask, upsertTaskLocal } from '../../lib/tasks';
+import { reloadTasks, taskColumnKey, updateTask, upsertTaskLocal } from '../../lib/tasks';
 
 interface Props {
   task: Task;
@@ -27,8 +30,6 @@ export function MoveToColumnSheet({ task, columns, onClose }: Props) {
   // Номер последнего запроса переноса: ответ применяется, только если он ещё
   // последний. Без сверки поздний ответ первого запроса перетёр бы колонку второго.
   const seqRef = useRef(0);
-  // Колонка, подтверждённая сервером (или исходная): куда откатываться при ошибке
-  const confirmedRef = useRef(taskColumnKey(task, columns));
   const [pendingId, setPendingId] = useState<string | null>(null);
 
   const select = (col: BoardColumn) => {
@@ -42,17 +43,18 @@ export function MoveToColumnSheet({ task, columns, onClose }: Props) {
       .then(updated => {
         // Устаревший ответ (пришёл позже более позднего запроса) — не перетираем
         if (seq !== seqRef.current) return;
-        confirmedRef.current = col.id;
         if (updated) upsertTaskLocal(updated);
         showToast('Перенесено', `Колонка: ${col.name}`);
         onClose();
       })
       .catch(e => {
         if (seq !== seqRef.current) return;
-        // Отказ: колонка откатывается к подтверждённой, тост-ошибка вместо rejection
-        upsertTaskLocal({ ...task, columnId: confirmedRef.current });
+        // Отказ: тост-ошибка вместо rejection и перезагрузка из источника истины —
+        // стор вернёт фактическое состояние сервера (в т.ч. успех более раннего
+        // выбора, ответ которого уже пришёл и был отброшен как устаревший)
         showToast('Не удалось перенести',
           e instanceof Error ? e.message : 'Сервер отклонил перенос', 'error');
+        void reloadTasks();
       })
       .finally(() => {
         if (seq === seqRef.current) setPendingId(null);

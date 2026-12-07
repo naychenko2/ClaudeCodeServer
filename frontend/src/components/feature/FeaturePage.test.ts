@@ -1519,13 +1519,14 @@ describe('F2: «Закрыть фичу» — пункт ⋯ (Ш4: кнопки 
     const cancel = findNodeByAttr((globalThis as any).document.body, 'data-testid', 'feature-page-close-cancel')!;
     await act(async () => { (reactProps(cancel)!.onClick as () => void)(); });
     expect(stillOpen(), '«Отмена» в полёте не закрывает').not.toBeNull();
-    // Esc: обработчик модалки висит на document (fakeDom — настоящая подписка).
-    // Фиктивному событию даём preventDefault: обработчик Modal зовёт его (ui/Modal.tsx:58),
-    // без метода на фиктиве он бросил бы TypeError.
+    // Esc: обработчики модалки висят на document (fakeDom — настоящая подписка):
+    // bubble-обработчик Modal (preventDefault) и capture-обработчик шторки MobileSheet
+    // (stopPropagation при снятии верхнего слоя, MobileSheet.tsx:65). Фиктив даёт оба
+    // метода — без них прод-код бросил бы TypeError.
     const pressEsc = () => {
       act(() => {
         for (const f of ((globalThis as any).document.listeners?.keydown ?? new Set<Function>())) {
-          f({ key: 'Escape', defaultPrevented: false, preventDefault: () => {} });
+          f({ key: 'Escape', defaultPrevented: false, preventDefault: () => {}, stopPropagation: () => {} });
         }
       });
     };

@@ -1,8 +1,14 @@
 // Х5 (фича b1bbcf43, stepRef Х5): шторка «Уведомления» из колокола шапки.
-// Три кейса приёмки: гонка «новое во время Прочитать все остаётся непрочитанным»
-// (двойной тап — один запрос; мутация «помечать все локально» в сторе обязана
-// покраснить этот кейс), тап по уведомлению закрывает шторку и зовёт переход в
-// чат, и бейдж колокола исчезает из DOM при нуле непрочитанных.
+// Р-Х5д: «Прочитать все» считает по серверной правде (result.marked), а не по
+// локальному id-снимку — серверный PUT /read-all помечает ВСЕ непрочитанные
+// (NotificationStore.MarkAllReadAsync, без фильтра по id). Кейсы:
+// (1) пришедшее во время запроса сервер помечает тоже; двойной тап — один запрос;
+// (2) marked=120 при 40 локальных — счётчик 0, не 80, бейдж исчезает из DOM
+//     (мутация «считать по локальному снимку» обязана покраснить этот кейс);
+// (3) marked=2 при счётчике 3 — счётчик 1, не 0 (мутация «unreadCount = 0»
+//     обязана покраснить этот кейс);
+// (4) тап по уведомлению закрывает шторку и зовёт переход в чат;
+// (5) при нуле непрочитанных бейджа колокола в DOM нет.
 // Окружение — node + linkedom, как в LoginPageMobile.test.tsx: стор уведомлений
 // настоящий (гонка живёт в нём), под моками только request (lib/offline) и
 // onMessage (lib/signalr) — тест сам держит запрос read-all в полёте и сам
@@ -103,6 +109,13 @@ function Harness() {
     createElement(NotificationsSheet, { open, onClose: () => setOpen(false) }));
 }
 
+// Шторка + колокол в одном дереве: бейдж в DOM — живой подписчик стора
+function BellAndSheet() {
+  return createElement('div', null,
+    createElement(Harness),
+    createElement(NotificationsBell));
+}
+
 const button = (text: string) =>
   Array.from(doc.querySelectorAll('button')).find(
     b => (b.textContent ?? '').includes(text)) as HTMLButtonElement | undefined;
@@ -137,7 +150,7 @@ afterEach(() => {
 });
 
 describe('NotificationsSheet', () => {
-  it('новое во время Прочитать все остаётся непрочитанным', async () => {
+  it('пришедшее во время «Прочитать все» сервер помечает тоже — серверная правда, не снимок id', async () => {
     h.seed = [notif('n1', false, '#/chats/a'), notif('n2', false)];
     h.unreadSeed = 2;
     await store.loadNotifications();
@@ -155,9 +168,71 @@ describe('NotificationsSheet', () => {
       'двойной тап — ровно один запрос read-all',
     ).toHaveLength(1);
 
-    // Уведомление пришло, пока запрос в полёте: сервер его ещё не видел
+    // Уведомление пришло, пока запрос в полёте: сервер создал его до обработки
+    // read-all и помечает вместе со всеми (Р-Х5, находка 1б)
     await act(async () => {
       h.msg!({ type: 'notification', notificationId: 'n3', kind: 'info', title: 'Новое во время запроса', body: 'Тело' });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+
+    await act(async () => {
+      h.pending.get(0)!.resolve({ marked: 3 });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+
+    const items = store.getNotifications();
+    expect(items.find(i => i.id === 'n1')!.isRead, 'снимок прочитан').toBe(true);
+    expect(items.find(i => i.id === 'n2')!.isRead, 'снимок прочитан').toBe(true);
+    expect(items.find(i => i.id === 'n3')!.isRead, 'пришедшее во время запроса — сервер помечает').toBe(true);
+    expect(store.getUnreadCount(), 'счётчик по серверной правде').toBe(0);
+
+    // И в DOM: непрочитанных нет — группы «Ждут вас» нет, всё ушло в «Раньше»
+    const text = doc.body.textContent ?? '';
+    expect(text).toContain('Новое во время запроса');
+    expect(text.indexOf('Ждут вас'), 'группы «Ждут вас» нет').toBe(-1);
+    expect(text.indexOf('Раньше')).toBeGreaterThanOrEqual(0);
+  });
+
+  it('marked=120 при 40 локальных: счётчик 0, не 80 — бейдж исчезает (Р-Х5, находка 1а)', async () => {
+    // 40 непрочитанных в загруженной странице, но на сервере непрочитанных 120:
+    // read-all помечает все 120, клиент обязан вычесть marked, а не длину снимка
+    h.seed = Array.from({ length: 40 }, (_, i) => notif(`big${i}`, false));
+    h.unreadSeed = 120;
+    await store.loadNotifications();
+    await mount(createElement(BellAndSheet));
+    expect(store.getUnreadCount(), 'исходно счётчик серверный').toBe(120);
+
+    const markAll = button('Прочитать все')!;
+    await act(async () => {
+      markAll.click();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    await act(async () => {
+      h.pending.get(0)!.resolve({ marked: 120 });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+
+    expect(store.getUnreadCount(), 'счётчик 0, не 80 (120−40 по локальному снимку)').toBe(0);
+    expect(doc.querySelector('[data-testid="notif-bell-badge"]'), 'бейдж исчез из DOM').toBeNull();
+    expect(store.getNotifications().every(i => i.isRead), 'все 40 страницы прочитаны').toBe(true);
+  });
+
+  it('счётчик уменьшается на marked, а не обнуляется: созданное после обработки read-all остаётся в счёте', async () => {
+    h.seed = [notif('n1', false), notif('n2', false)];
+    h.unreadSeed = 2;
+    await store.loadNotifications();
+    await mount(createElement(BellAndSheet));
+
+    const markAll = button('Прочитать все')!;
+    await act(async () => {
+      markAll.click();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+
+    // Сервер уже обработал read-all (помечены n1, n2), а n3 создан ПОСЛЕ —
+    // клиент узнаёт о нём по SignalR раньше, чем получит ответ
+    await act(async () => {
+      h.msg!({ type: 'notification', notificationId: 'n3', kind: 'info', title: 'Позднее', body: '' });
       for (let i = 0; i < 10; i++) await Promise.resolve();
     });
 
@@ -166,19 +241,9 @@ describe('NotificationsSheet', () => {
       for (let i = 0; i < 10; i++) await Promise.resolve();
     });
 
-    const items = store.getNotifications();
-    expect(items.find(i => i.id === 'n1')!.isRead, 'снимок прочитан').toBe(true);
-    expect(items.find(i => i.id === 'n2')!.isRead, 'снимок прочитан').toBe(true);
-    expect(items.find(i => i.id === 'n3')!.isRead, 'пришедшее во время запроса — непрочитано').toBe(false);
-
-    // И в DOM: n3 в группе «Ждут вас», прочитанные ушли в «Раньше» под ней
-    const text = doc.body.textContent ?? '';
-    expect(text).toContain('Новое во время запроса');
-    const waiting = text.indexOf('Ждут вас');
-    const earlier = text.indexOf('Раньше');
-    expect(waiting, 'группа «Ждут вас» на месте').toBeGreaterThanOrEqual(0);
-    expect(earlier, 'группа «Раньше» на месте').toBeGreaterThanOrEqual(0);
-    expect(waiting).toBeLessThan(earlier);
+    // На момент ответа непрочитанных 3, сервер пометил 2 — остаётся 1, не 0
+    expect(store.getUnreadCount(), 'счётчик по marked, а не обнуление').toBe(1);
+    expect(doc.querySelector('[data-testid="notif-bell-badge"]')?.textContent, 'бейдж показывает остаток').toBe('1');
   });
 
   it('тап по уведомлению закрывает шторку и зовёт переход в чат', async () => {

@@ -74,17 +74,18 @@ export async function markRead(id: string) {
   }
 }
 
-// «Прочитать все» со сверкой id (Х5, гонка с realtime): список непрочитанных
-// снимается ДО запроса, после ответа помечаются только те id, что были в снимке.
-// Уведомление, пришедшее через SignalR пока запрос в полёте, сервер не трогал —
-// оно остаётся непрочитанным, и счётчик его не гасит. При ошибке запроса список
-// не мутируется вовсе: отметки не накладываются (откат не нужен — их не было).
+// «Прочитать все» считает по серверной правде (R-Х5, находка 1): PUT /read-all
+// помечает ВСЕ непрочитанные (NotificationStore.MarkAllReadAsync — без фильтра
+// по id), поэтому id-снимок не нужен: весь список становится прочитанным, а
+// счётчик уменьшается на result.marked. Иначе при 120 непрочитанных на сервере
+// и 40 в загруженной странице бейдж загорался бы «80» при полностью прочитанном
+// сервере. Уведомление, пришедшее через SignalR пока запрос в полёте, сервер
+// помечает вместе со всеми. При ошибке запроса список не мутируется вовсе:
+// отметки не накладываются (откат не нужен — их не было).
 export async function markAllRead() {
-  const unreadIds = items.filter(i => !i.isRead).map(i => i.id);
   const result = await api<{ marked: number }>(`${BASE}/read-all`, { method: 'PUT' });
-  const idSet = new Set(unreadIds);
-  items.forEach(i => { if (idSet.has(i.id)) { i.isRead = true; } });
-  unreadCount = Math.max(0, unreadCount - unreadIds.length);
+  items.forEach(i => { i.isRead = true; });
+  unreadCount = Math.max(0, unreadCount - result.marked);
   notify();
   return result.marked;
 }

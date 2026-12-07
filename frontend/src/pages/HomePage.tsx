@@ -25,7 +25,7 @@ import { BackupWidget } from '../features/home/BackupWidget';
 import { WallWidget } from '../features/home/WallWidget';
 import { openSession, rowTitle } from '../features/home/SessionRow';
 import { PersonaAvatar } from '../features/personas/PersonaAvatar';
-import { SheetRow } from '../features/notifications/NotificationsPage';
+import { SheetRow } from '../features/notifications/NotificationsSheetList';
 import { WidgetCard, WidgetEmpty, relTime } from '../features/home/WidgetCard';
 import { dueLabel, ensureTasksLoaded, openTaskInSection, PRIORITY_COLOR, todayIso, useTasks } from '../lib/tasks';
 import {

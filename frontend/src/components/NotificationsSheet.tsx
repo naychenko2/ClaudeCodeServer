@@ -11,7 +11,7 @@ import {
   subscribeToNotifications,
 } from '../lib/notifications';
 import { openNotificationUrl } from '../features/notifications/kindMeta';
-import { NotificationsSheetList } from '../features/notifications/NotificationsPage';
+import { NotificationsSheetList } from '../features/notifications/NotificationsSheetList';
 import { showToast } from '../lib/toast';
 import { MobileSheet } from './ui/MobileSheet';
 import { IconButton } from './ui/IconButton';
@@ -20,7 +20,9 @@ import { ICON_SIZE } from './ui/icons';
 // Шторка «Уведомления» (Х5, макет hub.html#notif): колокол шапки раздела открывает
 // шторку почти на весь экран — «Прочитать все», группы «Ждут вас» и «Раньше»,
 // строки 56. Тап по уведомлению открывает чат и сам закрывает шторку.
-// Тело списка живёт в NotificationsPage.tsx (NotificationsSheetList).
+// Тело списка живёт в features/notifications/NotificationsSheetList.tsx —
+// отдельный файл, чтобы шторка не тянула за собой NotificationsPage → HubHeader
+// (цикл импортов через components/NotificationsSheet, R-Х5, хвост ревью).
 export function NotificationsSheet({ open, onClose }: {
   open: boolean;
   onClose: () => void;
@@ -35,8 +37,8 @@ export function NotificationsSheet({ open, onClose }: {
     if (inFlight.current) return;
     inFlight.current = true;
     try {
-      // Стор сам сверяет id: уведомление, пришедшее во время запроса, останется
-      // непрочитанным. При ошибке список не мутируется — отметок нет, откатывать нечего
+      // Стор считает по серверной правде (result.marked): read-all помечает все
+      // непрочитанные. При ошибке список не мутируется — отметок нет, откатывать нечего
       await markAllRead();
     } catch {
       showToast('Не удалось отметить прочитанными', 'Сервер не ответил — отметки не изменены.', 'error');

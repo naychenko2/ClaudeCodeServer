@@ -1676,10 +1676,12 @@ export default function App() {
       )}
       {/* В разделе «Телеметрия» iframe SigNoz занимает весь экран, и плавающая
           AI-кнопка перекрывала бы его контролы в правом нижнем углу — прячем её там */}
-      {/* Плавающая AI-кнопка — только десктоп/планшет: на мобиле каркас Г уводит AI
-          в центр таббара (заглушка Ф3, палитра — Ф4), примитив «AI-кнопка и палитра»:
-          «AiLauncher 36 → 48, больше не плавает». В чате AI-кнопки нет вовсе. */}
-      {auth && !authChecking && effectiveHubTab !== 'telemetry' && !isMobileView && <AiLauncher />}
+      {/* AI-хаб: на десктопе/планшете — плавающая кнопка (на «Телеметрии» спрятана:
+          iframe SigNoz перекрывала бы её контролы), на мобиле — только слушатель
+          'cc-open-ai' для кнопки таббара: сам круг Ф4 внутрь AiLauncher по isMobile
+          не рендерит («AiLauncher 36 → 48, больше не плавает»), в чате AI-кнопки нет
+          вовсе — там таббара нет. Примитив «AI-кнопка и палитра». */}
+      {auth && !authChecking && (isMobileView || effectiveHubTab !== 'telemetry') && <AiLauncher />}
       {auth && aiSearchOpen && <GlobalSearch onClose={() => setAiSearchOpen(false)} />}
       {/* Оверлей UI-инспектора — в общем хвосте, ПОСЛЕ ранних return'ов (#/ui-kit,
           #/boot, #/boom, #/team-plan-sim): на dev-витринах режим осознанно не работает */}

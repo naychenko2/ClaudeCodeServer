@@ -1,0 +1,129 @@
+// Ф4 (фича b1bbcf43, stepRef Ф4): правило «один тост на мобиле» и таймер ухода со
+// сверкой id (primitives.md «Тост»). Мутация «закрывать без сверки id» обязана
+// краснеть в кейсе «таймер старого не гасит новый».
+// Окружение — node + linkedom, как в мобильных тестах Ф1/Ф2 (MobileSheet.test.tsx):
+// размеры и role читаются по DOM, клики — el.click() внутри act.
+import { describe, expect, it, vi, afterEach } from 'vitest';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { parseHTML } from 'linkedom';
+
+const { window: win, document: doc } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+// Мобильная раскладка: matchMedia отвечает matches=true на любой запрос — и useIsMobile,
+// и свежий isMobileViewport() внутри pushToast видят телефон
+Object.assign(win, {
+  matchMedia: () => ({
+    matches: true, addEventListener: () => {}, removeEventListener: () => {},
+    addListener: () => {}, removeListener: () => {},
+  }),
+});
+vi.stubGlobal('window', win);
+vi.stubGlobal('document', doc);
+vi.stubGlobal('navigator', { language: 'ru-RU', onLine: true, userAgent: 'node' });
+vi.stubGlobal('HTMLElement', win.HTMLElement);
+vi.stubGlobal('Node', win.Node);
+vi.stubGlobal('Event', win.Event);
+vi.stubGlobal('CustomEvent', win.CustomEvent);
+vi.stubGlobal('KeyboardEvent', win.KeyboardEvent);
+vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+// Подписки тост-слоя в тесте не нужны: signalr-соединения нет, закреплённых уведомлений
+// не грузим. NotificationAvatar тянет AgentSelector и стор персон — заменяем заглушкой.
+vi.mock('./signalr', () => ({
+  joinUser: () => Promise.resolve(),
+  onMessage: () => () => {},
+  onReconnected: () => () => {},
+}));
+vi.mock('./notifications', () => ({
+  loadUnreadCount: () => Promise.resolve(0),
+  loadUnreadSticky: () => Promise.resolve([]),
+  markRead: () => Promise.resolve(),
+}));
+vi.mock('./offline', () => ({ readStoredUserId: () => null }));
+vi.mock('../features/notifications/NotificationAvatar', () => ({
+  NotificationAvatar: () => null,
+  hasPersona: (t: { personaId?: string }) => !!t.personaId,
+  notifPersonaLabel: () => '',
+}));
+
+const { NotificationToasts } = await import('../components/NotificationToasts');
+const { showToast } = await import('./toast');
+
+// Мобильная строка тоста несёт data-testid="toast" (тот же ключ, что у десктопной карточки)
+const toastEls = () => Array.from(doc.querySelectorAll('[data-testid="toast"]')) as HTMLElement[];
+
+const roots: { unmount: () => void }[] = [];
+
+async function renderToasts() {
+  const host = doc.createElement('div');
+  doc.getElementById('root')!.appendChild(host);
+  const root = createRoot(host as unknown as HTMLElement);
+  await act(async () => {
+    root.render(createElement(NotificationToasts, { onNavigate: () => {} }));
+  });
+  roots.push({ unmount: () => root.unmount() });
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  for (const r of roots.splice(0)) {
+    try { r.unmount(); } catch { /* размонтирование не должно ронять кейс */ }
+  }
+});
+
+describe('toast: правило «один на мобиле»', () => {
+  it('после трёх showToast в DOM ровно 1 тост — виден последний (новый заменяет старый)', async () => {
+    vi.useFakeTimers();
+    await renderToasts();
+    await act(async () => {
+      showToast('Первый', 'тело 1');
+      showToast('Второй', 'тело 2');
+      showToast('Третий', 'тело 3');
+    });
+    const els = toastEls();
+    expect(els.length, `в DOM ${els.length} тостов, должен быть один`).toBe(1);
+    expect(els[0].textContent).toContain('Третий');
+    // Мобильная строка, а не десктопная карточка: role=status и строка от 48
+    expect(els[0].getAttribute('role')).toBe('status');
+    expect(els[0].getAttribute('style') ?? '').toContain('min-height:48px');
+  });
+
+  it('ошибка через 5 с (подменённые часы) всё ещё в DOM — уходит только по крестику', async () => {
+    vi.useFakeTimers();
+    await renderToasts();
+    await act(async () => { showToast('Отказ', 'сеть отвалилась', 'error'); });
+    expect(toastEls().length).toBe(1);
+    // Ошибка — role=alert (озвучка скринридером без ожидания)
+    expect(toastEls()[0].getAttribute('role')).toBe('alert');
+    await act(async () => { vi.advanceTimersByTime(5000); });
+    // Таймера у ошибки нет: пять секунд прошли, тост висит
+    expect(toastEls().length, 'ошибка не должна уходить по таймеру').toBe(1);
+    // Крестик 40 снимает её
+    const x = toastEls()[0].querySelector('button[aria-label="Скрыть уведомление"]')!;
+    expect(x.getAttribute('style') ?? '').toContain('width:40px');
+    await act(async () => { x.click(); });
+    expect(toastEls().length).toBe(0);
+  });
+
+  it('таймер старого не гасит новый (сверка id)', async () => {
+    vi.useFakeTimers();
+    await renderToasts();
+    // t=0: старый тост, его таймер — на t=4000
+    await act(async () => { showToast('Старый', 'a'); });
+    expect(toastEls().length).toBe(1);
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    // t=1000: новый заменяет старый (правило «один на экране»), его таймер — на t=5000
+    await act(async () => { showToast('Новый', 'b'); });
+    expect(toastEls().length).toBe(1);
+    expect(toastEls()[0].textContent).toContain('Новый');
+    // t=4000: срабатывает таймер СТАРОГО тоста. Старый снят правилом ещё на замене,
+    // но таймер жив — без сверки id он снял бы последний тост в списке (мутация)
+    await act(async () => { vi.advanceTimersByTime(3000); });
+    expect(toastEls().length, 'таймер старого тоста не должен трогать новый').toBe(1);
+    expect(toastEls()[0].textContent).toContain('Новый');
+    // t=5000: собственный таймер нового — снимает его
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(toastEls().length).toBe(0);
+  });
+});

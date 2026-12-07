@@ -3,12 +3,14 @@ import { Calendar, Ellipsis, Folder, MessageCircle, Sparkles } from 'lucide-reac
 import { C, FONT, TB, FS, R, SHADOW } from '../lib/design';
 import { resetTabStack, type TabKey } from '../lib/tabStack';
 import { setFabObstacle } from '../lib/ai/fabObstacle';
+import { OPEN_AI_EVENT } from '../lib/ai/openAiEvent';
 import type { HubTabValue } from './hubTabsModel';
 
 // Таббар каркаса Г (primitives.md «Таббар»): полоса 64 (TB.tabbarMobile) плюс
 // safe-area-inset-bottom снизу, пять слотов по 1fr — пилюля 52×28 и подпись FS.xs.
-// В центре AI-кнопка 48 (C.navInk/C.onNavInk + SHADOW.fabNeutral) — заглушка входа,
-// палитра AI — шаг Ф4. Активный раздел — aria-current="page"; повторный тап по
+// В центре AI-кнопка 48 (C.navInk/C.onNavInk + SHADOW.fabNeutral) — тап открывает
+// палитру шторкой (Ф4, событие 'cc-open-ai' ловит AiLauncher). Активный раздел —
+// aria-current="page"; повторный тап по
 // активному табу — к корню раздела: resetTabStack + switchHubTab (App ведёт к корню
 // сам: открытый проект → список; иначе остаёмся на корне).
 //
@@ -108,16 +110,17 @@ function TabButton({ tab, active, onTab }: {
   );
 }
 
-// AI — заглушка входа (палитра — шаг Ф4): кнопка 48 navInk/onNavInk + fabNeutral,
-// без действия.
+// AI-вход (Ф4, primitives.md «AI-кнопка и палитра»): кнопка 48 navInk/onNavInk +
+// fabNeutral в центре таббара. Тап — событие 'cc-open-ai': палитру открывает AiLauncher
+// (он же решает, чат это или раздел, и рисует шторку). В чате таббара нет — и кнопки нет.
 function AiButton() {
   return (
     <button
       type="button"
-      aria-label="AI"
-      aria-disabled="true"
+      aria-label="AI-действия"
+      onClick={() => window.dispatchEvent(new Event(OPEN_AI_EVENT))}
       style={{
-        border: 'none', cursor: 'default', display: 'flex', alignItems: 'center', justifyContent: 'center',
+        border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
         background: 'transparent', minWidth: 40,
       }}
     >

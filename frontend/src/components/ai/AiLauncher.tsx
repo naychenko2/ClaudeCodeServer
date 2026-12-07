@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { C, FONT, R, Z, SHADOW } from '../../lib/design';
+import { Search, X } from 'lucide-react';
+import { C, FIELD, FONT, FS, R, SP, Z, SHADOW } from '../../lib/design';
 import { getNav, NAV_CHANGE_EVENT } from '../../lib/nav';
 import { useAiBusy } from '../../lib/ai/busy';
 import { useAiAwaiting, ensureAiAwaitingLoaded, type AiAwaitingRec } from '../../lib/ai/awaiting';
@@ -15,11 +16,13 @@ import { getChatContext, AI_RECOMPUTE_EVENT } from '../../lib/ai/chatContext';
 import { getFileContext, useFileContext } from '../../lib/ai/fileContext';
 import {
   getFabObstacles, subscribeFabObstacle, isFabNoRaise, placeFab, unionBox, fabSpotBlocker, stepFabSettle, initialFabSettle,
-  PLACE_HIDDEN, FAB_FULL, FAB_SMALL, FAB_EDGE_INSET, FAB_CLEARANCE, FAB_MOBILE_RIGHT,
+  PLACE_HIDDEN, FAB_FULL, FAB_SMALL, FAB_EDGE_INSET,
   type FabPlacement, type FabSettle,
 } from '../../lib/ai/fabObstacle';
 import { fabControlsAt } from '../../lib/ai/fabProbe';
 import { OPEN_AI_EVENT } from '../../lib/ai/openAiEvent';
+import { startChatWithPrompt } from '../../lib/ai/startChat';
+import { MobileSheet } from '../ui/MobileSheet';
 import { useIsMobile } from '../../lib/breakpoints';
 import { useGenSheetRaised } from '../../lib/genSheet';
 import { useListAutoFocus } from '../../lib/listAutoFocus';
@@ -181,17 +184,18 @@ export function AiLauncher() {
   // Режим «Стены» — кнопка там всегда компактная (см. эффект на NAV_CHANGE_EVENT)
   const [wallMode, setWallMode] = useState(() => getNav()?.screen === 'wall');
   // Композер чата (или футер мастера персон) дошёл до угла кнопки → ужимаем её, а угол
-  // занят и ужатой — поднимаем над ним (см. useFabPlacement). Мобилу не исключаем: там
-  // композер во всю ширину и угол занят всегда — без подъёма кнопка легла бы на отправку
+  // занят и ужатой — поднимаем над ним (см. useFabPlacement). Мобилу замер не нужен:
+  // Ф4 увёл AI из плавающего слоя в центр таббара — круга над композером больше нет
   const fabAnchorRef = useRef<HTMLSpanElement>(null);
-  const fabPlace = useFabPlacement(fabAnchorRef, !open);
+  const fabPlace = useFabPlacement(fabAnchorRef, !open && !isMobile);
   const obstacleOverlap = fabPlace.small;
   // Компактный круг: на стене всегда, в остальных местах — когда снизу подпёрло
   const fabSmall = wallMode || obstacleOverlap;
   // Прижатая к краю кнопка (режим edge) стоит inline-стилем — балуны над ней едут следом
   const balloonEdge: React.CSSProperties | null = fabPlace.edge ? { right: FAB_EDGE_INSET } : null;
-  // Балуны висят над кнопкой: спрятана она (места нет) — прячутся и они, иначе легли бы на композер
-  const balloonsOn = !open && !fabPlace.hidden;
+  // Балуны висят над кнопкой: спрятана она (места нет) — прячутся и они, иначе легли бы на композер.
+  // Ф4: на мобиле кнопки нет — и балунов тоже (их якорь — угол круга)
+  const balloonsOn = !open && !fabPlace.hidden && !isMobile;
   // Подъём над препятствием — единственный писатель --cc-fab-raise. Переменная, а не
   // inline-стиль: по ней же встают балуны над кнопкой.
   // Layout-эффект, а не обычный: видимость кнопки ставится в том же рендере inline-стилем,
@@ -202,16 +206,9 @@ export function AiLauncher() {
     root.style.setProperty('--cc-fab-raise', `${fabPlace.raise}px`);
     return () => { root.style.removeProperty('--cc-fab-raise'); };
   }, [fabPlace.raise]);
-  // Нижний отступ прокручиваемых списков под кнопку (FAB_CLEAR_PAD): на телефоне круг
-  // висит над концом любого списка, и последний контрол без запаса так и оставался бы под
-  // ним — дальше листать некуда. Пишем только мы: нет кнопки (выключен AI-хаб) — нет и отступа
-  useEffect(() => {
-    const root = document.documentElement;
-    if (isMobile) root.style.setProperty('--cc-fab-clear',
-      `calc(env(safe-area-inset-bottom, 0px) + var(--cc-fab-bottom, 20px) + ${FAB_SMALL + FAB_CLEARANCE}px)`);
-    else root.style.removeProperty('--cc-fab-clear');
-    return () => { root.style.removeProperty('--cc-fab-clear'); };
-  }, [isMobile]);
+  // Отступ списков под плавающий круг (--cc-fab-clear) больше не ставим: на мобиле
+  // Ф4 увёл AI из плавающего слоя в центр таббара — круга над списком нет, и запас
+  // под него только висел бы лишним.
   // Лицо AI-хаба: «хозяин контекста», а НЕ собеседник текущего чата.
   // personaId: null осознанно пропускает уровень «персона чата» в резолвере
   // (contextPersona.ts): в проекте кнопка/палитра носят лицо дефолт-персоны проекта (даже
@@ -410,6 +407,14 @@ export function AiLauncher() {
 
   const close = () => setOpen(false);
   const fire = (a: AiAction) => { close(); a.run(buildCtx()); };
+  // «Ничего не подошло» (Ф4): свободный текст уходит в свежий чат с AI тем же каналом,
+  // что действия-затравки, — startChatWithPrompt подберёт персону под запрос и откроет чат
+  const askAi = () => {
+    const text = q.trim();
+    if (!text) return;
+    close();
+    void startChatWithPrompt(text, buildCtx());
+  };
 
   // Проактивный движок: тихо опрашиваем контекст, после короткого «дожития» на
   // одном месте предлагаем релевантное действие (с дозировкой из proactive.ts).
@@ -696,11 +701,10 @@ export function AiLauncher() {
           только «работа»; маячок «нужен ответ» и accent-ореол «идеи» — в CSS по data-state.
           Геометрия (размер, наведение, ужимание) осталась inline; ореол и анимации — в CSS,
           т.к. box-shadow/transform анимаций inline-стилем не перебить. */}
-      {/* Якорь замера: базовая точка кнопки (угол без подъёма), см. useFabPlacement */}
-      <span ref={fabAnchorRef} aria-hidden style={{
-        ...fabAnchorStyle, ...(isMobile ? { right: FAB_MOBILE_RIGHT } : {}),
-      }} />
-      {!open && !sheetRaised && (
+      {/* Якорь замера: базовая точка кнопки (угол без подъёма), см. useFabPlacement.
+          Ф4: на мобиле плавающего круга нет вовсе (AI — в центре таббара), якорь не нужен */}
+      {!isMobile && <span ref={fabAnchorRef} aria-hidden style={fabAnchorStyle} />}
+      {!open && !sheetRaised && !isMobile && (
         <button
           ref={fabRef}
           className="cc-fab" data-cc-fab=""
@@ -722,8 +726,6 @@ export function AiLauncher() {
             // Наведение растит кнопку до полного размера — как в компактном режиме панелей.
             // Исключение — подпёртая композером: там расти некуда, круг накрыл бы поле ввода.
             ...(fabHover && !isMobile && !obstacleOverlap ? { width: FAB_FULL, height: FAB_FULL } : {}),
-            // Телефон: центр круга на оси кнопки «Вниз» (FAB_MOBILE_RIGHT), якорь замера — так же
-            ...(isMobile ? { right: FAB_MOBILE_RIGHT, width: FAB_SMALL, height: FAB_SMALL } : {}),
             ...(fabPlace.edge ? { right: FAB_EDGE_INSET } : {}),
             // Места нет нигде (композер растянут во весь экран) — прячемся, а не ложимся
             // поверх поля ввода. Палитра остаётся на ⌘K, а на телефоне, где хоткея нет, —
@@ -792,10 +794,104 @@ export function AiLauncher() {
         </button>
       )}
 
-      {open && createPortal(
-        <div style={{ ...overlayStyle, ...(isMobile ? { alignItems: 'flex-end', paddingTop: 0 } : {}) }} onMouseDown={close}>
+      {/* Мобильная палитра (Ф4, primitives.md «AI-кнопка и палитра»): шторка в половину —
+          «Что сделать?», поле-фильтр и быстрые действия строками 48 с пояснением.
+          Ничего не подошло — «Спросить AI» свободным текстом. MobileSheet сам портит
+          в body; Esc и затемнение закрывают (стек слоёв шторки) */}
+      {open && isMobile && (
+        <MobileSheet
+          onClose={close}
+          defaultHeight="half"
+          title="Что сделать?"
+          ariaLabel="AI-палитра"
+          headerSlot={
+            <div style={{ padding: `0 ${SP.lg}px ${SP.sm}px` }}>
+              <div style={{
+                display: 'flex', alignItems: 'center', gap: SP.sm,
+                minHeight: FIELD.heightMobile,
+                background: C.bgWhite, border: `1px solid ${C.border}`, borderRadius: R.lg,
+                padding: `0 ${SP.md}px`,
+              }}>
+                <span style={{ display: 'flex', flexShrink: 0, color: C.textMuted }}><Search size={18} /></span>
+                <input
+                  ref={inputRef} value={q} onChange={e => setQ(e.target.value)} onKeyDown={onInputKey}
+                  placeholder="Что сделать с помощью AI…" {...NO_AUTOFILL}
+                  style={{
+                    flex: 1, minWidth: 0, border: 'none', background: 'transparent', outline: 'none',
+                    fontFamily: FONT.sans, fontSize: FS.lg, color: C.textHeading,
+                  }}
+                />
+                {q && (
+                  <button
+                    type="button"
+                    aria-label="Очистить"
+                    onClick={() => setQ('')}
+                    style={{
+                      flexShrink: 0, width: 40, height: 40, border: 'none', background: 'none',
+                      cursor: 'pointer', color: C.textMuted,
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    }}
+                  >
+                    <X size={18} />
+                  </button>
+                )}
+              </div>
+            </div>
+          }
+        >
+          <div style={{ padding: SP.sm, display: 'flex', flexDirection: 'column', gap: 2 }}>
+            {items.length === 0 ? (
+              q.trim() ? (
+                <button type="button" onClick={askAi} style={sheetRowStyle}>
+                  <span style={{ ...itemIco, background: C.accent, color: C.onAccent }}>
+                    <SparkleIcon size={16} />
+                  </span>
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span style={itemTitle}>Спросить AI</span>
+                    <span style={itemHint}>«{q.trim()}» — свободным текстом</span>
+                  </span>
+                </button>
+              ) : (
+                <div style={emptyStyle}>Нет доступных действий</div>
+              )
+            ) : items.map((it, i) => {
+              const prev = items[i - 1];
+              const zone = zoneOf(it.action.section);
+              // Разделитель зоны — перед первым действием зоны (как в десктопной палитре)
+              const showZoneHeader = !prev || zoneOf(prev.action.section) !== zone;
+              return (
+                <div key={it.action.id}>
+                  {showZoneHeader && <ZoneDivider title={ZONE_LABEL[zone]} first={i === 0} />}
+                  <button
+                    type="button"
+                    onClick={() => fire(it.action)}
+                    style={{
+                      ...sheetRowStyle,
+                      background: it.recLevel ? C.bgSelected : 'transparent',
+                      // Рекомендованные — акцентная левая полоса, как в палитре
+                      boxShadow: it.recLevel ? `inset 3px 0 0 ${C.accent}` : undefined,
+                    }}
+                  >
+                    <span style={{ ...itemIco, background: it.recLevel ? C.accent : C.bgSelected, color: it.recLevel ? C.onAccent : C.accent }}>
+                      {it.action.icon}
+                    </span>
+                    <span style={{ flex: 1, minWidth: 0 }}>
+                      <span style={itemTitle}>{it.action.title}</span>
+                      <span style={itemHint}>{it.action.hint}</span>
+                    </span>
+                    {it.recLevel && <span style={recBadge(it.recLevel)}>{levelLabel(it.recLevel)}</span>}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </MobileSheet>
+      )}
+
+      {open && !isMobile && createPortal(
+        <div style={overlayStyle} onMouseDown={close}>
           <div
-            style={{ ...paletteStyle, ...(isMobile ? { width: '100%', maxWidth: '100%', borderRadius: `${R.sheet}px ${R.sheet}px 0 0`, maxHeight: '82vh' } : {}) }}
+            style={paletteStyle}
             onMouseDown={e => e.stopPropagation()} role="dialog" aria-label="AI-палитра">
             {/* Поиск + бейдж контекста; слева — лицо хаба (аватар релевантной персоны,
                 fallback — нейтральная искра) */}
@@ -991,6 +1087,13 @@ const ctxBadge: React.CSSProperties = {
 const itemStyle: React.CSSProperties = {
   display: 'flex', alignItems: 'center', gap: 12, width: '100%', textAlign: 'left',
   border: 'none', cursor: 'pointer', borderRadius: R.lg, padding: '9px 10px', fontFamily: FONT.sans,
+};
+// Строка 48 мобильной шторки (primitives.md «AI-кнопка и палитра»): быстрые действия
+// строками 48 с пояснением; minHeight держит цель ≥48 (на 360 — требование c3)
+const sheetRowStyle: React.CSSProperties = {
+  display: 'flex', alignItems: 'center', gap: 12, width: '100%', textAlign: 'left',
+  border: 'none', cursor: 'pointer', borderRadius: R.lg, padding: '8px 10px',
+  fontFamily: FONT.sans, minHeight: 48,
 };
 const itemIco: React.CSSProperties = {
   width: 30, height: 30, borderRadius: R.md, display: 'grid', placeItems: 'center',

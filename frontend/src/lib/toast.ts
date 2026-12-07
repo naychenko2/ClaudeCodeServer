@@ -1,7 +1,38 @@
 // Локальный тост (без сервера): показать краткое уведомление в том же стеке, что и
 // SignalR-уведомления. NotificationToasts слушает событие 'cc-local-toast'.
 
+import { MOBILE_QUERY } from './breakpoints';
+
 export type ToastKind = 'reminder' | 'claude' | 'info' | 'success' | 'error';
+
+// Скорость ухода тоста. Мобильная строка (primitives.md «Тост») живёт 4 с;
+// десктопный стек — прежние 8 с.
+export const MOBILE_TOAST_MS = 4000;
+export const DESKTOP_TOAST_MS = 8000;
+
+// Мобильная раскладка прямо сейчас (свежий matchMedia, а не состояние компонента:
+// pushToast вызывается из подписки и не должен держать устаревший флаг).
+// Вне браузера — false.
+export function isMobileViewport(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia(MOBILE_QUERY).matches
+    : false;
+}
+
+// Правило списка тостов: на мобиле на экране ОДИН — новый заменяет старый
+// (primitives.md «Тост»); десктоп — стек до max, переполнение вытесняет самый старый.
+export function nextToastList<T extends { id: number }>(prev: T[], item: T, mobile: boolean, max: number): T[] {
+  return mobile ? [item] : [...prev, item].slice(-max);
+}
+
+// Через сколько тост уходит сам; null — не уходит (закреплённый, а на мобиле и ошибка:
+// висит до крестика, primitives.md «Тост»). Десктопное поведение прежнее: всё уходит,
+// кроме закреплённого.
+export function autoDismissMs(kind: string, sticky: boolean | undefined, mobile: boolean): number | null {
+  if (sticky) return null;
+  if (mobile) return kind === 'error' ? null : MOBILE_TOAST_MS;
+  return DESKTOP_TOAST_MS;
+}
 
 // Действие внутри тоста: одна кнопка справа от текста («Отменить», «Открыть»…).
 // Задан — NotificationToasts рендерит её отдельной строкой под body; не задан —

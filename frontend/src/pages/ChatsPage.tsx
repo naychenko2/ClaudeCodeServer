@@ -7,7 +7,7 @@ import { archiveApi } from '../api/chats';
 import { chatNeighborForArchive } from '../lib/chatUpdate';
 import { joinUser, onMessage, onReconnected } from '../lib/signalr';
 import { startVisiblePoll, throttleRefetch } from '../lib/visiblePoll';
-import { navPush, navReplace, getNav, type NavSnapshot } from '../lib/nav';
+import { navPush, navReplace, getNav, NAV_CHANGE_EVENT, type NavSnapshot } from '../lib/nav';
 import { showToast } from '../lib/toast';
 import { showArchivedToast } from '../lib/archiveToast';
 import { C, FONT, CHAT_COLUMN_W, SPLASH_W } from '../lib/design';
@@ -53,6 +53,9 @@ interface Props {
 
 export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
   const [chats, setChats] = useState<Session[]>([]);
+  // Состояние списка для мобильной ветки (Х1): первичная загрузка — 6 скелетов 72,
+  // отказ — плитка с «Повторить». Поллинг показанный список в ошибку не роняет
+  const [listStatus, setListStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [activeId, setActiveId] = useState<string | null>(() => {
     const nav = getNav();
     return nav?.chatId ?? localStorage.getItem(OPEN_CHAT_KEY);
@@ -114,7 +117,18 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
         performance.measure('cpw2:sessions-fresh', 'cpw2:sessions-request-start', 'cpw2:sessions-fresh-applied');
       }
       setChats(list);
-    }).catch(() => {});
+      setListStatus('ready');
+    }).catch(() => {
+      // Ошибка — только пока списка на экране нет: показанный список поллинг
+      // не роняет в плитку ошибки (данные у человека уже есть)
+      setListStatus(prev => (prev === 'ready' ? prev : 'error'));
+    });
+  };
+
+  // «Повторить» из плитки ошибки мобильной ветки: перечитываем список
+  const retryList = () => {
+    setListStatus('loading');
+    refresh(true);
   };
 
   // Первичная загрузка + поллинг + realtime-обновление статусов через user-группу
@@ -205,6 +219,22 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  // Ф3д: та же синхронизация по nav-событию (NAV_CHANGE_EVENT): switchHubTab при
+  // возврате на таб и повторном тапе восстанавливает экран через nav-снимок
+  // (вершина стека таба, см. tabStackNav.ts) — ChatsPage догоняет снимок, когда
+  // перемонтирования нет (тот же раздел остаётся на экране).
+  useEffect(() => {
+    const sync = () => {
+      const s = getNav();
+      if (s?.screen !== 'chats') return;
+      setActiveId(s.chatId ?? null);
+      if (s.chatId) localStorage.setItem(OPEN_CHAT_KEY, s.chatId);
+      else localStorage.removeItem(OPEN_CHAT_KEY);
+    };
+    window.addEventListener(NAV_CHANGE_EVENT, sync);
+    return () => window.removeEventListener(NAV_CHANGE_EVENT, sync);
   }, []);
 
   // Форк «Сменить персону» из открытого чата: App переключает сюда, а мы открываем
@@ -494,8 +524,21 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
         ) : (
           <>
             <HubHeader value="chats" onTab={onHubTab} auth={auth} onLogout={onLogout} />
-            <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: '12px 16px 14px' }}>
-              <ChatList chats={chats} activeId={activeId} onSelect={selectChat} onNew={newChat} creating={creating} onEdited={handleChatEdited} onDeleted={handleChatDeleted} onArchive={handleArchive} isMobile workflowRunningFor={workflowRunningFor ?? undefined} />
+            <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: '12px 16px 14px', position: 'relative' }}>
+              <ChatList chats={chats} activeId={activeId} onSelect={selectChat} onNew={newChat} creating={creating} onEdited={handleChatEdited} onDeleted={handleChatDeleted} onArchive={handleArchive} isMobile workflowRunningFor={workflowRunningFor ?? undefined} status={listStatus} onRetry={retryList} />
+              {/* Главная «+ Новый чат» 48 над таббаром (Х1, screens-hub.md:113):
+                  висит над концом списка; в состояниях загрузки/ошибки скрыта —
+                  создавать из пустого экрана смысла нет */}
+              {listStatus === 'ready' && (
+                <Button
+                  variant="primary" size="lg" isMobile glow loading={creating}
+                  onClick={newChat}
+                  leftIcon={<Plus size={ICON_SIZE.sm} strokeWidth={2} />}
+                  style={{ position: 'absolute', right: 16, bottom: 14, zIndex: 2 }}
+                >
+                  Новый чат
+                </Button>
+              )}
             </div>
           </>
         )}

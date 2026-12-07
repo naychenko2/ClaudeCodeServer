@@ -211,3 +211,30 @@ export function navReplace(s: NavSnapshot) {
 export function getNav(): NavSnapshot | null {
   return (window.history.state as NavSnapshot | null) ?? null;
 }
+
+// Nav-снимок из hash (Ф3д): восстановление экрана по вершине стека таба — обратная
+// операция к parseHash + маппинг полей HashTarget → NavSnapshot. Экраны, чьи поля
+// hash не отражает (project: снимок несёт полный объект Project — по id не собрать
+// синхронно), не восстанавливаются — null: слушатель стека такие маршруты не пушит,
+// а восстановление по такой вершине ведёт к корню таба.
+export function snapshotFromHash(hash: string): NavSnapshot | null {
+  const t = parseHash(hash);
+  if (!t) return null;
+  switch (t.screen) {
+    case 'home': return { screen: 'home' };
+    case 'chats': return { screen: 'chats', chatId: t.chatId };
+    case 'wall': return { screen: 'wall' };
+    case 'calendar': return { screen: 'calendar', board: t.board };
+    case 'notes': return { screen: 'notes', note: t.noteId };
+    case 'personas': return { screen: 'personas', persona: t.personaId, personaView: t.personaView };
+    case 'specialties': return { screen: 'specialties', specialty: t.specialtyKey, specialtyEdit: t.specialtyEdit };
+    case 'knowledge': return { screen: 'knowledge', knowledge: t.knowledgeId };
+    case 'spend': return { screen: 'spend' };
+    case 'telemetry': return { screen: 'telemetry' };
+    case 'notifications': return { screen: 'notifications' };
+    case 'projects': return { screen: 'projects' };
+    case 'more': return { screen: 'more' };
+    case 'module': return t.moduleId ? { screen: 'module', moduleId: t.moduleId } : null;
+    case 'project': return null;
+  }
+}

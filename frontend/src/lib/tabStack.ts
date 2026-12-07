@@ -18,9 +18,10 @@ export const TAB_STACK_STORAGE_KEY = 'cc_tabstack';
 // Маршруты, где таббара нет (экран отдан целиком): чат, файл, дифф, коммит, документ,
 // ридер, редактор заметки, картинка, MIDI, «Разговор без рук». Единый список: каждый
 // соседний шаг (П4/П5/П6/Х6/П6/Ч6/Ч7) дописывает свой маршрут и тест здесь.
-// «#/chats/» с трейлинг-слэшем: список чатов `#/chats` остаётся разделом с таббаром,
-// а конкретный чат `#/chats/{id}` — экраном без него.
-export const HIDE_TABBAR: string[] = ['#/chats/'];
+// «#/chats/» и «#/notes/» с трейлинг-слэшем: списки `#/chats` и `#/notes` остаются
+// разделами с таббаром, а конкретный чат `#/chats/{id}` и редактор заметки
+// `#/notes/{id}` — экранами без него (инвариант Ф3: таббара нет в редакторе заметки).
+export const HIDE_TABBAR: string[] = ['#/chats/', '#/notes/'];
 
 // Читает стек таба. Битый JSON → пустой стек, отказ хранилища → пустой стек, без
 // исключений: приложение не должно падать на старте из-за хранилища.
@@ -36,9 +37,30 @@ export function writeTabStack(tab: TabKey, stack: string[]): void {
   writeAll(all);
 }
 
-// Повторный тап по активному табу — стек к корню (в макете: stacks[v] = [stacks[v][0]]).
+// Повторный тап по активному табу — стек к корню раздела (в макете: stacks[v] = [stacks[v][0]]):
+// основание стека остаётся, глубины снимаются. Пустой стек остаётся пустым.
 export function resetTabStack(tab: TabKey): void {
-  writeTabStack(tab, []);
+  const stack = readTabStack(tab);
+  writeTabStack(tab, stack.length ? [stack[0]] : []);
+}
+
+// Зеркало стека по nav-событию (Ф3д): App-слушатель NAV_CHANGE_EVENT зовёт её на каждый
+// navPush/navReplace, чтобы стек таба всегда описывал путь экранов текущего таба.
+// hash — адрес открытого экрана (window.location.hash), rootHash — корень таба
+// (например '#/chats'). Правила:
+//   вершина стека == hash            → стек уже актуален;
+//   hash == корень таба              → reset к основанию ([stack[0]]): backToList и
+//                                      «назад» из more-раздела идут на корень/список «Ещё»,
+//                                      глубины из стека снимаются;
+//   предпоследний элемент == hash    → навигация вверх по стеку (заметка x → список заметок):
+//                                      pop вершины;
+//   иначе                            → push (дедуп подряд внутри pushTabRoute).
+export function syncTabStack(tab: TabKey, hash: string, rootHash: string): void {
+  const stack = readTabStack(tab);
+  if (stack[stack.length - 1] === hash) return;
+  if (hash === rootHash) { resetTabStack(tab); return; }
+  if (stack[stack.length - 2] === hash) { popTabRoute(tab); return; }
+  pushTabRoute(tab, hash);
 }
 
 // Записывает маршрут вглубь в стек таба

@@ -6,6 +6,7 @@
 // включённости (isSubsystemEnabled) — забота вызывающего (HubTabs/HubHeader).
 
 import type { SubsystemManifest } from '../lib/subsystems/registryCore';
+import type { TabKey } from '../lib/tabStack';
 
 // Фиксированные (ядровые) разделы хаба. Подсистемные вкладки (например, «Заметки»)
 // в этот union НЕ входят — они приходят из реестра как динамические значения
@@ -58,4 +59,57 @@ export function defaultHubTabs(subs: SubsystemManifest[]): HubTabValue[] {
     .filter(m => m.tab && !m.noPill)
     .map(m => ({ v: subsystemTabValue(m.key) as HubTabValue, o: m.order }));
   return [...fixed, ...sub].sort((a, b) => a.o - b.o).map(x => x.v);
+}
+
+// === Состав «Ещё» (Ф3) — модель навигации хаба, страница только рендерит ===
+// Группы и строки экрана «Ещё» (screens-hub.md «Ещё · раздел»). Единый источник
+// подсветки таба «Ещё» (ревью R-Ф3, п.3): подсвечен таб, в списке которого есть
+// раздел — MobileTabBar берёт состав из MORE_ROW_TABS (плоский список строк GROUPS),
+// а не дефолтом. Гейты строк (выключенная подсистема, админ-only «Телеметрия») —
+// забота вызывающего (MorePage).
+export interface MoreRow {
+  key: string;
+  label: string;
+  tab: HubTabValue;
+}
+export interface MoreGroup { title: string; rows: MoreRow[] }
+
+export const GROUPS: MoreGroup[] = [
+  {
+    title: 'Каждый день',
+    rows: [
+      { key: 'home', label: 'Главная', tab: 'home' },
+      { key: 'notes', label: 'Заметки', tab: subsystemTabValue('notes') },
+      { key: 'personas', label: 'Персоны', tab: 'personas' },
+    ],
+  },
+  {
+    title: 'Данные',
+    rows: [
+      { key: 'knowledge', label: 'Знания', tab: 'knowledge' },
+      { key: 'spend', label: 'Расход', tab: subsystemTabValue('spend') },
+      { key: 'telemetry', label: 'Телеметрия', tab: 'telemetry' },
+    ],
+  },
+  {
+    title: 'Рабочее место',
+    rows: [
+      { key: 'wall', label: 'Стена', tab: 'wall' },
+    ],
+  },
+];
+
+// Табы-разделы «Ещё» — плоский список строк GROUPS
+export const MORE_ROW_TABS: HubTabValue[] = GROUPS.flatMap(g => g.rows.map(r => r.tab));
+
+// Таб таббара для значения хаб-вкладки (Ф3д): прямые табы и «Задачи» (раздел calendar);
+// «Ещё»-группа (GROUPS + внешние модули) подсвечивает таб «Ещё»;
+// «Уведомления» и «Специальности» — вне списка «Ещё» — активного таба нет.
+export function activeTabFor(value: HubTabValue): TabKey | null {
+  if (value === 'chats') return 'chats';
+  if (value === 'projects' || value === 'wall') return 'projects';
+  if (value === 'calendar') return 'tasks';
+  if (value === 'more') return 'more';
+  if (value === 'specialties' || value === 'notifications') return null;
+  return GROUPS.flatMap(g => g.rows).some(r => r.tab === value) || isModuleTab(value) ? 'more' : null;
 }

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   TAB_STACK_STORAGE_KEY, HIDE_TABBAR,
-  readTabStack, writeTabStack, pushTabRoute, popTabRoute, resetTabStack, shouldHideTabbar,
+  readTabStack, writeTabStack, pushTabRoute, popTabRoute, resetTabStack, syncTabStack, shouldHideTabbar,
 } from '../tabStack';
 
 // Мок sessionStorage: прогон в node (vitest.config — environment node).
@@ -42,10 +42,11 @@ describe('стек таба: хранение по ключу таба', () => {
     expect(readTabStack('more')).toEqual(['#/home']);
   });
 
-  it('повторный тап по активному ведёт к корню — стек таба чистится', () => {
+  it('повторный тап по активному ведёт к корню раздела — основание остаётся, глубины снимаются', () => {
     pushTabRoute('more', '#/notes');
+    pushTabRoute('more', '#/notes/x');
     resetTabStack('more');
-    expect(readTabStack('more')).toEqual([]);
+    expect(readTabStack('more')).toEqual(['#/notes']);
   });
 
   it('pushTabRoute не растит стек дублем подряд', () => {
@@ -85,6 +86,15 @@ describe('правило «таббара нет» (HIDE_TABBAR)', () => {
     expect(shouldHideTabbar('#/chats')).toBe(false);
   });
 
+  // Х6 (инвариант Ф3): таббара нет в редакторе заметки — экран отдан целиком
+  it('в редакторе заметки таббара нет', () => {
+    expect(shouldHideTabbar('#/notes/abc-123')).toBe(true);
+  });
+
+  it('список заметок — раздел с таббаром', () => {
+    expect(shouldHideTabbar('#/notes')).toBe(false);
+  });
+
   it('прочие разделы хаба — таббар есть', () => {
     expect(shouldHideTabbar('#/projects')).toBe(false);
     expect(shouldHideTabbar('#/more')).toBe(false);
@@ -93,5 +103,46 @@ describe('правило «таббара нет» (HIDE_TABBAR)', () => {
 
   it('каждый маршрут HIDE_TABBAR — hash-префикс со слэшами по краям', () => {
     for (const p of HIDE_TABBAR) expect(p.startsWith('#/') && p.endsWith('/')).toBe(true);
+  });
+});
+
+// Ф3д: зеркало стека по nav-событию — App-слушатель зовёт syncTabStack на каждый
+// navPush/navReplace (страницы продолжают писать nav-снимки как раньше).
+describe('syncTabStack — зеркало стека по nav-событию', () => {
+  beforeEach(() => { sessionStorage.removeItem(TAB_STACK_STORAGE_KEY); });
+
+  it('вершина стека == hash — стек уже актуален', () => {
+    pushTabRoute('chats', '#/chats/a');
+    syncTabStack('chats', '#/chats/a', '#/chats');
+    expect(readTabStack('chats')).toEqual(['#/chats/a']);
+  });
+
+  it('hash == корень таба — reset к основанию [stack[0]]', () => {
+    pushTabRoute('chats', '#/chats/a');
+    pushTabRoute('chats', '#/chats/b');
+    syncTabStack('chats', '#/chats', '#/chats');
+    expect(readTabStack('chats')).toEqual(['#/chats/a']);
+  });
+
+  it('hash == корень таба при стеке [корень] — основание сохраняется', () => {
+    pushTabRoute('chats', '#/chats');
+    pushTabRoute('chats', '#/chats/a');
+    syncTabStack('chats', '#/chats', '#/chats');
+    expect(readTabStack('chats')).toEqual(['#/chats']);
+  });
+
+  it('hash == предпоследний — навигация вверх: pop вершины', () => {
+    pushTabRoute('more', '#/more');
+    pushTabRoute('more', '#/notes');
+    pushTabRoute('more', '#/notes/x');
+    syncTabStack('more', '#/notes', '#/more');
+    expect(readTabStack('more')).toEqual(['#/more', '#/notes']);
+  });
+
+  it('новый маршрут вглубь — push', () => {
+    pushTabRoute('more', '#/more');
+    pushTabRoute('more', '#/notes');
+    syncTabStack('more', '#/notes/x', '#/more');
+    expect(readTabStack('more')).toEqual(['#/more', '#/notes', '#/notes/x']);
   });
 });

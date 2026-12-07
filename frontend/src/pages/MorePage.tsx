@@ -4,7 +4,7 @@ import { C, FONT, FS, SP, R } from '../lib/design';
 import { useIsMobile } from '../lib/breakpoints';
 import { isSubsystemEnabled } from '../lib/subsystems';
 import { useModules } from '../lib/modules';
-import { subsystemKeyOf, subsystemTabValue } from '../components/hubTabsModel';
+import { subsystemKeyOf, GROUPS, type MoreRow } from '../components/hubTabsModel';
 import { PageCanvas } from '../components/ui/PageCanvas';
 import { HubHeader } from '../components/HubHeader';
 import { tabIcon } from '../components/HubTabs';
@@ -17,41 +17,8 @@ interface Props {
   onHubTab: (t: HubTabValue) => void;
 }
 
-// Строка «Ещё» — кнопка 48: иконка, подпись, шеврон. tab — значение для switchHubTab.
-interface MoreRow {
-  key: string;
-  label: string;
-  tab: HubTabValue;
-}
-
-// Группы «Ещё» (screens-hub.md «Ещё · раздел»): «Каждый день» — главная, заметки,
-// персоны; «Данные» — знания, расход, телеметрия; «Рабочее место» — стена, модули.
-// Иконки и гейты — в компоненте (реестр подсистем и модули готовы к рендеру, порядок — из спеки).
-const GROUPS: { title: string; rows: MoreRow[] }[] = [
-  {
-    title: 'Каждый день',
-    rows: [
-      { key: 'home', label: 'Главная', tab: 'home' },
-      { key: 'notes', label: 'Заметки', tab: subsystemTabValue('notes') },
-      { key: 'personas', label: 'Персоны', tab: 'personas' },
-    ],
-  },
-  {
-    title: 'Данные',
-    rows: [
-      { key: 'knowledge', label: 'Знания', tab: 'knowledge' },
-      { key: 'spend', label: 'Расход', tab: subsystemTabValue('spend') },
-      { key: 'telemetry', label: 'Телеметрия', tab: 'telemetry' },
-    ],
-  },
-  {
-    title: 'Рабочее место',
-    rows: [
-      { key: 'wall', label: 'Стена', tab: 'wall' },
-    ],
-  },
-];
-
+// MoreRow и GROUPS теперь в hubTabsModel (единый источник состава «Ещё» и
+// подсветки таба «Ещё» — ревью R-Ф3, п.3): страница только рендерит с гейтами.
 export function MorePage({ auth, onLogout, onHubTab }: Props) {
   const isMobile = useIsMobile();
   const isAdmin = auth.role === 'admin';

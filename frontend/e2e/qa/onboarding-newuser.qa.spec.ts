@@ -53,10 +53,11 @@ async function createProject(token: string, name: string): Promise<string> {
   return p.id;
 }
 
-// Внешние домены блокируем ДО первой загрузки: без сети наружу Chromium роняет
-// локальные запросы (ERR_NETWORK_CHANGED), страница остаётся пустой.
+// Внешние домены (шрифты) отдаём пустым ответом ДО первой загрузки. Именно fulfill, а не
+// abort: abort рвёт сетевой стек Chromium, и он начинает валить ЛОКАЛЬНЫЕ запросы
+// ERR_NETWORK_CHANGED — страница остаётся пустой (проверено 07.12.2026).
 async function blockExternal(page: Page): Promise<void> {
-  await page.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, r => r.abort());
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, r => r.fulfill({ status: 204, body: '' }));
 }
 
 // Hash-SPA: смена hash без перезагрузки не переключает экран (память qa-hash-spa-needs-reload).
@@ -70,9 +71,19 @@ async function goHash(page: Page, route: string): Promise<void> {
   page.on('pageerror', e => pageErrors.push(String(e).slice(0, 200)));
   for (let attempt = 1; attempt <= 5; attempt++) {
     navSeq += 1;
-    await page.goto(`/?r=${navSeq}${route}`);
+    // Навигация иногда обрывается (ERR_ABORTED: приложение перезагружает страницу само) —
+    // это не повод падать, следующая попытка цикла.
+    const navigated = await page.goto(`/?r=${navSeq}${route}`)
+      .then(() => true).catch(() => false);
+    if (!navigated) continue;
+    // Ждём РЕНДЕР, а не просто видимость: #root есть в статическом index.html и «виден»
+    // раньше, чем React смонтирует содержимое (проверено 07.12.2026 — evaluate сразу даёт 0).
+    // И ждём конца проверки входа: заставка «Проверяю вход» — тоже ребёнок #root, при быстрых
+    // переходах она залипает и страница выглядит готовой, хотя приложение ещё не поднялось.
     const appeared = await root.waitFor({ state: 'visible', timeout: 30_000 })
-      .then(() => root.evaluate(el => el.childElementCount > 0)).catch(() => false);
+      .then(() => root.locator(':scope > *').first().waitFor({ state: 'attached', timeout: 30_000 }))
+      .then(() => expect(page.getByText('Проверяю вход')).toHaveCount(0, { timeout: 30_000 }))
+      .then(() => true).catch(() => false);
     if (appeared) return;
     // Между попытками снимаю SW и кэши (память qa-stand-project-switch-and-sw:
     // SW может молча отдать кэш); затем перезагрузка идёт уже без SW
@@ -122,7 +133,7 @@ async function loginViaUi(page: Page, username: string, password: string): Promi
 
 // Скриншот-свидетельство: пишем рядом с артефактами прогона.
 async function shot(page: Page, name: string): Promise<void> {
-  await page.screenshot({ path: `test-results/qa-onboarding/${name}.png`, fullPage: false });
+  await page.screenshot({ path: `test-results/qa-onboarding-w1/${name}.png`, fullPage: false });
 }
 
 // Дождаться, пока ассистент ответит: ждём появления текста в ленте.
@@ -204,10 +215,18 @@ function realErrors(errors: string[]): string[] {
     && !e.includes('Failed to fetch dynamically imported module'));
 }
 
+// Переключить режим мок-движка: его ручки живут вне стенда (свой порт).
+// 'project-nomarker' — сценарий без маркера <project-preset> (волна 1, пункт 4).
+const MOCK_URL = process.env.QA_MOCK_URL || 'http://127.0.0.1:18199';
+async function mockMode(mode: 'auto' | 'user' | 'project' | 'project-nomarker'): Promise<void> {
+  const r = await request.post(`${MOCK_URL}/mock/interview`, { data: { mode } });
+  expect(r.ok(), `мок-движок: режим ${mode} → ${r.status()}`).toBeTruthy();
+}
+
 test.beforeAll(async ({ playwright, baseURL }) => {
   request = await playwright.request.newContext({ baseURL });
-  const r = await request.post('/api/auth/login', { data: { username: 'admin', password: '12345' } });
-  expect(r.ok(), `вход admin → ${r.status()}`).toBeTruthy();
+  const r = await request.post('/api/auth/login', { data: { username: process.env.E2E_USER || 'admin', password: process.env.E2E_PASS || '12345' } });
+  expect(r.ok(), `вход admin → ${r.status()} (пароль свежего стенда — из лога, env E2E_PASS)`).toBeTruthy();
   adminToken = (await r.json()).token as string;
   admin = api(request, adminToken);
 });
@@ -301,6 +320,18 @@ test('A2: личное знакомство до конца — персона �
 // ── Хелпер: личное знакомство до конца (нужно всем проектным сценариям) ───────
 // Оверлей закрывается сам по result финализирующего хода (set_default без подтверждения).
 // Страница должна быть РЕАЛЬНО отрисована, иначе «баннера нет» — истина на пустом экране
+// Открыть страницу проекта и дождаться баннера знакомства. Приложение изредка залипает
+// на заставке при быстрых переходах подряд (B3 открывает два проекта один за другим) —
+// тогда повторяем навигацию, а не ждём мёртвые 180 с.
+async function goProjectWithBanner(page: Page, pid: string): Promise<void> {
+  const primary = page.getByTestId('intro-primary');
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await goHash(page, `/#/project/${pid}`);
+    if (await primary.waitFor({ state: 'visible', timeout: 20_000 }).then(() => true).catch(() => false)) return;
+  }
+  await expect(primary, 'баннер знакомства проекта').toBeVisible({ timeout: 10_000 });
+}
+
 async function expectPageRendered(page: Page): Promise<void> {
   await expect(page.locator('#root')).not.toBeEmpty({ timeout: 60_000 });
   await expect(page.getByText('Чаты').first()).toBeVisible({ timeout: 60_000 });
@@ -330,10 +361,10 @@ test('A3: проектное знакомство (разработка софт
   const cl = await userApi(u.token);
   await goHash(page, `/#/project/${projectId}`);
 
-  // Баннер рабочего пространства: руководителя нет
+  // Баннер рабочего пространства: руководителя нет — открываем по первичной кнопке
   await expect(page.getByText('У проекта пока нет руководителя')).toBeVisible({ timeout: 30_000 });
   await shot(page, 'a3-01-баннер-проекта');
-  await page.getByRole('button', { name: 'Познакомиться', exact: true }).first().click();
+  await page.getByTestId('intro-primary').click();
   await expect(page.getByRole('button', { name: 'Из разговора' })).toBeVisible({ timeout: 30_000 });
 
   await waitForText(page, 'Знакомимся с проектом');
@@ -381,8 +412,8 @@ test('A4: обычный проект (документы) — тоже дохо
   const projectId = await createProject(u.token, `${PREFIX}a4-договоры`);
   const cl = await userApi(u.token);
   await goHash(page, `/#/project/${projectId}`);
-  await expect(page.getByText('У проекта пока нет руководителя')).toBeVisible({ timeout: 30_000 });
-  await page.getByRole('button', { name: 'Познакомиться', exact: true }).first().click();
+  await expect(page.getByText('У проекта пока нет руководителя').first()).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId('intro-primary').click();
   await expect(page.getByRole('button', { name: 'Из разговора' })).toBeVisible({ timeout: 30_000 });
 
   await waitForText(page, 'Знакомимся с проектом');
@@ -419,7 +450,7 @@ test('B1: отказ от каркаса («Не нужно») — отказ з
 
   const projectId = await createProject(u.token, `${PREFIX}b1-разработка`);
   await goHash(page, `/#/project/${projectId}`);
-  await page.getByRole('button', { name: 'Познакомиться', exact: true }).first().click();
+  await page.getByTestId('intro-primary').click();
   await expect(page.getByRole('button', { name: 'Из разговора' })).toBeVisible({ timeout: 30_000 });
 
   await waitForText(page, 'Знакомимся с проектом');
@@ -479,8 +510,8 @@ test('B3: два проекта подряд — у каждого своя се
       await page.evaluate(() => history.replaceState(null, '', ' '));
       await goHash(page, '/#/projects');
     }
-    await goHash(page, `/#/project/${pid}`);
-    await page.getByRole('button', { name: 'Познакомиться', exact: true }).first().click();
+    await goProjectWithBanner(page, pid);
+    await page.getByTestId('intro-primary').click();
     await expect(page.getByRole('button', { name: 'Из разговора' })).toBeVisible({ timeout: 30_000 });
     await waitForText(page, 'Знакомимся с проектом');
     const psid = (await cl.get<any>(`/api/projects/${pid}`)).onboardingSessionId as string;
@@ -530,21 +561,25 @@ test('B5: повторное открытие знакомства после ф
   expect(m.needsOnboarding, 'финал не сбрасывается повторным открытием').toBe(false);
 });
 
-// B6: карточка каркаса закрыта БЕЗ выбора — что происходит с баннером рабочего пространства
-test('B6: карточка каркаса без выбора — баннер рабочего пространства не завершается', async ({ page }) => {
+// B6 (волна 1, D1+D3): карточку каркаса закрыли БЕЗ выбора — баннер «Остался один шаг»
+// завершается «Закончить без папок» БЕЗ перезагрузки (presetKey='none'), а «Настроить
+// подробнее» открывает НОВУЮ сессию знакомства (≠ завершённой).
+test('B6: каркас без выбора — «Закончить без папок» гасит баннер без перезагрузки; «Настроить подробнее» — новая сессия', async ({ page }) => {
   const u = await freshUser('b6');
   const errors = collectConsoleErrors(page);
   const fails = trackFails(page);
+  const cl = await userApi(u.token);
   await loginViaUi(page, u.username, u.password);
   await finishUserIntro(page, u.token);
 
   const projectId = await createProject(u.token, `${PREFIX}b6-каркас-без-выбора`);
-  const cl = await userApi(u.token);
   await goHash(page, `/#/project/${projectId}`);
   await expect(page.getByText('У проекта пока нет руководителя')).toBeVisible({ timeout: 30_000 });
-  await page.getByRole('button', { name: 'Познакомиться', exact: true }).first().click();
+  await page.getByTestId('intro-primary').click();
+  await expect(page.getByRole('button', { name: 'Из разговора' })).toBeVisible({ timeout: 30_000 });
   await waitForText(page, 'Знакомимся с проектом');
   const psid = (await cl.get<any>(`/api/projects/${projectId}`)).onboardingSessionId as string;
+  expect(psid, 'сессия знакомства открыта').toBeTruthy();
 
   // Доводим интервью до предложения каркаса
   await sayRestProject(page, u.token, projectId, psid, 'Это про разработку софта — внутренний сервис.');
@@ -552,60 +587,52 @@ test('B6: карточка каркаса без выбора — баннер �
   await expect(page.getByText('Разложить проект по полочкам')).toBeVisible({ timeout: 30_000 });
   await shot(page, 'b6-01-карточка-каркаса');
 
-  // КЛЮЧЕВОЙ шаг B: закрываем карточку каркаса, НЕ выбирая ни «Создать», ни «Не нужно».
-  // Продолжаем разговор — ассистент доходит до создания персоны и финализирует знакомство.
+  // КЛЮЧЕВОЙ шаг D1: карточку НЕ выбираем — разговор продолжается до финала знакомства.
   await sayRestProject(page, u.token, projectId, psid, 'Да, давай собери команду.');
   await waitForText(page, 'я бы позвал Тимур');
   await sayRestProject(page, u.token, projectId, psid, 'Да, давай.');
   await expect(page.getByRole('button', { name: 'Из разговора' })).toBeHidden({ timeout: 90_000 });
-  await shot(page, 'b6-02-знакомство-завершено-без-выбора-каркаса');
+  await shot(page, 'b6-02-знакомство-завершено-без-выбора');
 
-  // Состояние проекта после финала без выбора каркаса
+  // Состояние после финала без выбора каркаса
   const pr = await cl.get<any>(`/api/projects/${projectId}`);
-  console.log('B6 проект:', JSON.stringify({ presetKey: pr.presetKey, hasLead: !!pr.defaultPersonaId, onboardingSessionId: pr.onboardingSessionId }));
   expect(pr.defaultPersonaId, 'руководитель назначен').toBeTruthy();
   expect(pr.presetKey, 'каркас остался pending — человек его не выбрал').toBe('pending');
+  expect(pr.onboardingSessionId ?? null, 'сессия знакомства закрыта').toBeNull();
 
-  // Баннер рабочего пространства: какой вариант и что с ним делать
+  // Баннер варианта Б по серверному состоянию
   await goHash(page, `/#/project/${projectId}`);
   await expectPageRendered(page);
-  const banner1 = await page.getByText('У проекта пока нет руководителя').count();
-  const banner2 = await page.getByText('Разложить проект по полочкам?').count();
-  console.log('B6 баннеры: без-руководителя =', banner1, ', разложить-по-полочкам =', banner2);
-  await shot(page, 'b6-03-баннер-после-финала');
+  await expect(page.getByText('Остался один шаг — папки и правила')).toBeVisible({ timeout: 30_000 });
+  await shot(page, 'b6-03-баннер-остался-один-шаг');
 
-  if (banner2 > 0) {
-    // Пробуем завершить знакомство прямо из баннера
-    await page.getByRole('button', { name: 'Продолжить знакомство' }).first().click();
-    await page.waitForTimeout(10_000);
-    // Карточку каркаса в ленте знакомства должно быть видно — иначе баннер нечем закрыть
-    const vis = (l: any) => l.filter({ visible: true }).count();
-    const cardTitle = await vis(page.getByText('Разложить проект по полочкам', { exact: true }));
-    const createBtn = await vis(page.getByRole('button', { name: 'Создать', exact: true }));
-    const declineBtn = await vis(page.getByRole('button', { name: 'Не нужно' }));
-    console.log('B6 в оверлее (ВИДИМЫЕ): карточка каркаса =', cardTitle, ', «Создать» =', createBtn, ', «Не нужно» =', declineBtn);
-    console.log('B6 в оверлее (в DOM): карточка =', await page.getByText('Разложить проект по полочкам', { exact: true }).count());
-    await shot(page, 'b6-04-оверлей-после-продолжить');
+  // D3: «Настроить подробнее» после финала — новая сессия знакомства (≠ завершённой)
+  await page.getByTestId('intro-primary').click();
+  await expect(page.getByRole('button', { name: 'Из разговора' })).toBeVisible({ timeout: 30_000 });
+  await waitForText(page, 'Знакомимся с проектом');
+  const pr2 = await cl.get<any>(`/api/projects/${projectId}`);
+  expect(pr2.onboardingSessionId, 'новая сессия открыта').toBeTruthy();
+  expect(pr2.onboardingSessionId, 'новая сессия ≠ завершённой').not.toBe(psid);
 
-    // Решающий шаг: можно ли в оверлее ДОЖИМАТЬ каркас (т.е. завершить баннер)?
-    let applied = false;
-    try {
-      await page.getByRole('button', { name: 'Создать', exact: true }).first().click({ timeout: 10_000 });
-      await page.waitForTimeout(10_000);
-      const pr2 = await cl.get<any>(`/api/projects/${projectId}`);
-      applied = pr2.presetKey === 'dev';
-      console.log('B6 после клика «Создать»: presetKey =', pr2.presetKey, ', применён =', applied);
-    } catch (e) {
-      console.log('B6 клик по «Создать» не удался:', String(e).split('\n')[0].slice(0, 140));
-    }
-    await shot(page, 'b6-05-после-попытки-применить-каркас');
-    console.log('B6 ИТОГ: каркас можно применить из баннера =', applied);
-  }
+  // Выходим из оверлея: «Позже» в шапке оверлея (title про сохранение разговора).
+  // Кнопка баннера «Позже» тоже есть, но у неё другой title («Скрыть на этом устройстве»)
+  await page.locator('button[title*="Выйти — разговор сохранится"]').first().click();
+  await expect(page.getByRole('button', { name: 'Из разговора' })).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.getByText('Остался один шаг — папки и правила')).toBeVisible({ timeout: 30_000 });
+
+  // D1: «Закончить без папок» — баннер гаснет БЕЗ перезагрузки страницы
+  await page.evaluate(() => { (window as any).__qaNoReload = true; });
+  await page.getByTestId('intro-decline').click();
+  await expect(page.getByText('Остался один шаг — папки и правила')).toHaveCount(0, { timeout: 30_000 });
+  const noReload = await page.evaluate(() => (window as any).__qaNoReload === true);
+  expect(noReload, 'баннер погас без перезагрузки страницы').toBe(true);
+  await shot(page, 'b6-04-после-закончить-без-папок');
+  const pr3 = await cl.get<any>(`/api/projects/${projectId}`);
+  expect(pr3.presetKey, 'presetKey=none зафиксирован').toBe('none');
 
   if (realErrors(errors).length) console.log('сеть:', JSON.stringify(fails));
   expect(realErrors(errors), 'в консоли не должно быть ошибок фичи').toEqual([]);
 });
-
 // B7: отложить знакомство («Позже») и вернуться позже + страховка «Начать заново»
 test('B7: «Позже» откладывает знакомство, возврат продолжает тот же разговор', async ({ page }) => {
   const u = await freshUser('b7');
@@ -651,5 +678,143 @@ test('B7: «Позже» откладывает знакомство, возвр
   console.log('B7 сессия после «Начать заново»:', sid3, '— новая =', sid3 !== sid1);
 
   if (realErrors(errors).length) console.log('сеть:', JSON.stringify(fails));
+  expect(realErrors(errors), 'в консоли не должно быть ошибок фичи').toEqual([]);
+});
+
+// B8 (волна 1, D2): «Больше не предлагать» — серверный отказ, он переживает другой
+// браузер (новый browser context с чистым storage); «Вернуть» в тосте возвращает баннер.
+test('B8: отказ переживает новый браузер, «Вернуть» в тосте возвращает баннер', async ({ page, browser }) => {
+  const u = await freshUser('b8');
+  const errors = collectConsoleErrors(page);
+  const fails = trackFails(page);
+  const cl = await userApi(u.token);
+  await loginViaUi(page, u.username, u.password);
+  const projectId = await createProject(u.token, `${PREFIX}b8-отказ-знакомство`);
+  await goHash(page, `/#/project/${projectId}`);
+  await expect(page.getByText('У проекта пока нет руководителя')).toBeVisible({ timeout: 30_000 });
+
+  // Второй контекст логиним ДО «Больше не предлагать»: у тоста «Вернуть» потолок 8 с,
+  // поэтому тяжёлый вход — до клика, а сам клик «Вернуть» — сразу после него
+  const ctx2 = await browser.newContext();
+  const page2 = await ctx2.newPage();
+  await loginViaUi(page2, u.username, u.password);
+  await goHash(page2, `/#/project/${projectId}`);
+  await expect(page2.getByText('У проекта пока нет руководителя')).toBeVisible({ timeout: 30_000 });
+  await shot(page2, 'b8-01-второй-контекст-баннер-есть');
+
+  // Цикл 1: отказ → «Вернуть» в тосте (в пределах окна 8 с) — баннер вернулся
+  await page.getByTestId('intro-decline').click();
+  await expect(page.getByTestId('toast')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('toast').getByRole('button', { name: 'Вернуть' })).toBeVisible();
+  await page.getByTestId('toast').getByRole('button', { name: 'Вернуть' }).click();
+  await expect(page.getByText('У проекта пока нет руководителя')).toBeVisible({ timeout: 30_000 });
+  const r1 = await cl.get<any>(`/api/projects/${projectId}`);
+  expect(r1.introState ?? null, 'после «Вернуть» отказ снят').not.toBe('declined');
+
+  // Цикл 2: отказ снова — теперь проверяем новый контекст (чистый storage)
+  await page.getByTestId('intro-decline').click();
+  await expect(page.getByTestId('toast')).toBeVisible({ timeout: 15_000 });
+  const r2 = await cl.get<any>(`/api/projects/${projectId}`);
+  expect(r2.introState, 'отказ дошёл до сервера (D2)').toBe('declined');
+  // Обновляем второй контекст через goHash: у него ретраи на пустой #root и залипшую
+  // «Проверяю вход» — голый reload на этом стенде иногда отдаёт пустую страницу
+  await goHash(page2, `/#/project/${projectId}`);
+  await expectPageRendered(page2);
+  await expect(page2.getByText('У проекта пока нет руководителя')).toHaveCount(0, { timeout: 30_000 });
+  await shot(page2, 'w1-d2-новый-контекст-баннера-нет');
+  // «Вернуть» — баннер возвращается в обоих браузерах после обновления
+  await page.getByTestId('toast').getByRole('button', { name: 'Вернуть' }).click();
+  await expect(page.getByText('У проекта пока нет руководителя')).toBeVisible({ timeout: 30_000 });
+  const r3 = await cl.get<any>(`/api/projects/${projectId}`);
+  expect(r3.introState ?? null, 'после второго «Вернуть» отказ снят').not.toBe('declined');
+  await shot(page2, 'w1-d2-второй-контекст-после-возврата');
+  await ctx2.close();
+
+  if (realErrors(errors).length) console.log('сеть:', JSON.stringify(fails));
+  expect(realErrors(errors), 'в консоли не должно быть ошибок фичи').toEqual([]);
+});
+
+// B9 (волна 1, сценарий 4): модель НЕ выдала маркер <project-preset> — карточка каркаса
+// не показывается, знакомство доходит до финала, руководитель назначен, баннер варианта Б
+// завершается «Закончить без папок» (presetKey='none').
+test('B9: маркера нет — карточки каркаса нет, «Закончить без папок» работает', async ({ page }) => {
+  const u = await freshUser('b9');
+  const errors = collectConsoleErrors(page);
+  const fails = trackFails(page);
+  const cl = await userApi(u.token);
+  await loginViaUi(page, u.username, u.password);
+  await finishUserIntro(page, u.token);
+  const projectId = await createProject(u.token, `${PREFIX}b9-без-маркера`);
+  await goHash(page, `/#/project/${projectId}`);
+  await page.getByTestId('intro-primary').click();
+  await expect(page.getByRole('button', { name: 'Из разговора' })).toBeVisible({ timeout: 30_000 });
+  await waitForText(page, 'Знакомимся с проектом');
+  const psid = (await cl.get<any>(`/api/projects/${projectId}`)).onboardingSessionId as string;
+
+  // Режим мока «без маркера» — на шаге каркаса <project-preset> не выдаётся
+  await mockMode('project-nomarker');
+  try {
+    await sayRestProject(page, u.token, projectId, psid, 'Это про разработку софта — внутренний сервис.');
+    await sayRestProject(page, u.token, projectId, psid, 'Нужна задача отслеживания багов.');
+    // Карточки каркаса нет: маркера не было
+    await expect(page.getByText('Разложить проект по полочкам')).toHaveCount(0, { timeout: 10_000 });
+    await shot(page, 'b9-01-карточки-каркаса-нет');
+  } finally {
+    await mockMode('auto');
+  }
+
+  // Дальше разговор идёт обычным сценарием (режим вернули в auto)
+  await sayRestProject(page, u.token, projectId, psid, 'Да, давай собери команду.');
+  await waitForText(page, 'я бы позвал Тимур');
+  await sayRestProject(page, u.token, projectId, psid, 'Да, давай.');
+  await expect(page.getByRole('button', { name: 'Из разговора' })).toBeHidden({ timeout: 90_000 });
+  await shot(page, 'b9-02-финал-без-маркера');
+
+  const pr = await cl.get<any>(`/api/projects/${projectId}`);
+  expect(pr.defaultPersonaId, 'руководитель назначен').toBeTruthy();
+  expect(pr.presetKey, 'каркас остался pending').toBe('pending');
+  expect(pr.onboardingSessionId ?? null, 'сессия знакомства закрыта').toBeNull();
+
+  // Вариант Б: «Закончить без папок» работает и когда маркера не было
+  await goHash(page, `/#/project/${projectId}`);
+  await expectPageRendered(page);
+  await expect(page.getByText('Остался один шаг — папки и правила')).toBeVisible({ timeout: 30_000 });
+  await page.evaluate(() => { (window as any).__qaNoReload = true; });
+  await page.getByTestId('intro-decline').click();
+  await expect(page.getByText('Остался один шаг — папки и правила')).toHaveCount(0, { timeout: 30_000 });
+  expect(await page.evaluate(() => (window as any).__qaNoReload === true), 'баннер погас без перезагрузки').toBe(true);
+  await shot(page, 'b9-03-после-закончить-без-папок');
+  const pr2 = await cl.get<any>(`/api/projects/${projectId}`);
+  expect(pr2.presetKey, 'presetKey=none зафиксирован').toBe('none');
+
+  if (realErrors(errors).length) console.log('сеть:', JSON.stringify(fails));
+  expect(realErrors(errors), 'в консоли не должно быть ошибок фичи').toEqual([]);
+});
+
+// B10 (волна 1, сценарий 5): на ширине 360 px кнопки баннера — не меньше 40 px по высоте
+// (тач-цель, proposal.md:204-216). Проверяем вариант А: он появляется сразу после создания
+// проекта, без интервью. Кнопки обоих вариантов — один компонент Button size="md".
+test('B10: ширина 360 — кнопки баннера не ниже 40 px', async ({ page }) => {
+  const u = await freshUser('b10');
+  const errors = collectConsoleErrors(page);
+  await page.setViewportSize({ width: 360, height: 780 });
+  await loginViaUi(page, u.username, u.password);
+  const projectId = await createProject(u.token, `${PREFIX}b10-360`);
+  await goHash(page, `/#/project/${projectId}`);
+  await expect(page.getByText('У проекта пока нет руководителя')).toBeVisible({ timeout: 30_000 });
+  await shot(page, 'b10-01-баннер-360');
+
+  // Кнопки баннера — по testId: primary, decline, later
+  const ids = ['intro-primary', 'intro-decline', 'intro-later'];
+  const heights: Record<string, number> = {};
+  for (const id of ids) {
+    const box = await page.getByTestId(id).boundingBox();
+    expect(box, `кнопка ${id} видна на 360`).not.toBeNull();
+    heights[id] = Math.round((box?.height ?? 0) * 10) / 10;
+    expect(heights[id], `высота ${id} ≥ 40 px`).toBeGreaterThanOrEqual(40);
+  }
+  console.log('B10 высоты кнопок:', JSON.stringify(heights));
+
+  if (realErrors(errors).length) console.log('ошибки консоли:', JSON.stringify(realErrors(errors)));
   expect(realErrors(errors), 'в консоли не должно быть ошибок фичи').toEqual([]);
 });

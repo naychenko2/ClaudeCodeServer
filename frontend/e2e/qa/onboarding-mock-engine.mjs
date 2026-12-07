@@ -16,7 +16,11 @@
 //
 // Управление:
 //   POST /mock/text {text}        — финальный текст ответа (для обычных ходов);
-//   POST /mock/interview {mode}    — 'user' | 'project' | 'auto' (по умолчанию auto);
+//   POST /mock/interview {mode}    — 'user' | 'project' | 'project-nomarker' | 'auto'
+//                                    (по умолчанию auto);
+//   'project-nomarker' (волна 1, сценарий 4): как 'project', но на шаге каркаса маркер
+//   <project-preset> НЕ выдаётся — модель «промолчала» маркером, фронт не показывает
+//   карточку «Создать / Не нужно», знакомство доходит до финала без выбора каркаса.
 //   GET  /mock/log                 — журнал запросов;
 //   GET  /mock/state               — текущее состояние.
 
@@ -232,7 +236,7 @@ const PRESET_OFFER = {
   personal: 'Создам три папки: `Материалы`, `Заметки` и `Архив`. Плюс `Статус.md` — короткая сводка по делу.',
 };
 
-function respondProject(res, body, model) {
+function respondProject(res, body, model, noMarker = false) {
   const text = allText(body);
   const replies = userReplies(body);
   const used = toolResults(body);
@@ -276,7 +280,11 @@ function respondProject(res, body, model) {
   }
   if (n === 2) {
     // Шаг каркаса: предлагаем пресет маркером — фронт покажет карточку «Создать / Не нужно».
-    textBlock(res, `${PRESET_OFFER[kind]}\n<project-preset key="${kind}"/>`);
+    // В режиме noMarker маркер НЕ выдаётся: модель «промолчала» маркером, фронт карточку
+    // не показывает, знакомство идёт дальше без выбора каркаса (волна 1, сценарий 4).
+    textBlock(res, noMarker
+      ? PRESET_OFFER[kind]
+      : `${PRESET_OFFER[kind]}\n<project-preset key="${kind}"/>`);
     sseEnd(res, 'end_turn');
     return;
   }
@@ -376,9 +384,9 @@ const server = http.createServer(async (req, res) => {
         tools: toolResults(body),
       },
     });
-    const project = interviewMode === 'project' || (interviewMode === 'auto' && text.includes('Знакомство с проектом'));
+    const project = ['project', 'project-nomarker'].includes(interviewMode) || (interviewMode === 'auto' && text.includes('Знакомство с проектом'));
     const user = interviewMode === 'user' || (interviewMode === 'auto' && text.includes('Мастер настройки'));
-    if (project) return respondProject(res, body, model);
+    if (project) return respondProject(res, body, model, interviewMode === 'project-nomarker');
     if (user) return respondUser(res, body, model);
     sseStart(res, model);
     textBlock(res, finalText);

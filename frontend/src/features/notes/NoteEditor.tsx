@@ -8,8 +8,7 @@ import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap,
   type CompletionContext, type CompletionResult } from '@codemirror/autocomplete';
 import { markdown } from '@codemirror/lang-markdown';
 import { tags as t } from '@lezer/highlight';
-import { C, FONT, FS, getEffectiveTheme, subscribeThemeMode, useNotes, codeMask } from 'aihome_shell/kit';
-import { useVoiceInput } from '../../hooks/useVoiceInput';
+import { C, FONT, FS, getEffectiveTheme, subscribeThemeMode, useNotes, codeMask, useVoiceInput } from 'aihome_shell/kit';
 import { NoteMarkupBar } from './NoteMarkupBar';
 
 // Редактор заметок на CodeMirror 6 с Obsidian-подобным Live Preview:

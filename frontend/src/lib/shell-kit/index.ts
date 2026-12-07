@@ -196,6 +196,13 @@ export { useOnline } from '../../hooks/useOnline';
 // ─── hooks/useContainerWidth ─────────────────────────────────────────────────
 export { useContainerWidth } from '../../hooks/useContainerWidth';
 
+// ─── hooks/useVoiceInput ─────────────────────────────────────────────────────
+// Диктовка в мобильном редакторе заметок (Х6): хук берётся через кит, а не
+// относительным импортом из src/hooks — тот тянет lib/toast напрямую и lib/api
+// (offline, signalr) транзитивно, и remote собирает вторую копию сторов ядра
+// (транзитивный страж сборки notes, дефект 96bf6e58).
+export { useVoiceInput } from '../../hooks/useVoiceInput';
+
 // ─── components/ui ───────────────────────────────────────────────────────────
 export {
   Button, IconButton, Badge, Modal, ConfirmDialog, BackButton,

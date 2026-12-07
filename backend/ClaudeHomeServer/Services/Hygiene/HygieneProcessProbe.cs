@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Text.Json;
 using ClaudeHomeServer.Services.Execution;
 
@@ -66,36 +68,101 @@ public sealed class ProcWorktreeProcessProbe : IWorktreeProcessProbe
 // и пробой /proc не ловятся. Снимок строится один раз за проход (docker ps + inspect).
 public interface IDockerMountProbe
 {
-    /// <summary>false — docker CLI/демон недоступны: контейнеров нет, монтирования не нужны.</summary>
+    /// <summary>true — docker CLI есть и `docker ps` отработал: список контейнеров достоверен.
+    /// false — CLI отсутствует (контейнеров нет, монтирования не нужны) ИЛИ список не прочитан
+    /// (тогда Complete=false, fail-closed).</summary>
     bool Available { get; }
-    /// <summary>false — контейнер есть, но его монтирования не прочитаны: проект fail-closed
-    /// (разрешена только категория 1 — очистка артефактов).</summary>
+    /// <summary>false — docker есть, но список контейнеров/монтирования не прочитаны: контейнеры
+    /// могут работать, держателя исключить нельзя — проект fail-closed (разрешена только
+    /// категория 1 — очистка артефактов).</summary>
     bool Complete { get; }
     bool IsBusy(string worktreePath);
 }
 
 public sealed class DockerMountProbe : IDockerMountProbe
 {
+    // Исход команды docker: Ok — код возврата 0; CliMissing — CLI отсутствует (код 127
+    // «command not found» или процесс не стартовал, ENOENT): контейнеров нет; Failed — docker
+    // есть, но команда не завершилась (ненулевой код, таймаут): что работает — не знаем.
+    internal enum RunKind { Ok, CliMissing, Failed }
+
+    internal sealed record RunOutcome(RunKind Kind, string? Stdout);
+
     private readonly List<string> _mounts = [];
 
     public bool Available { get; private set; }
     public bool Complete { get; private set; } = true;
 
     public DockerMountProbe(ILauncherFactory launchers)
+        => Init(args => RunViaLauncher(launchers, args));
+
+    // Конструктор для тестов: исполнение команд задано швом (реальный docker не нужен).
+    internal DockerMountProbe(Func<IReadOnlyList<string>, RunOutcome> run) => Init(run);
+
+    private void Init(Func<IReadOnlyList<string>, RunOutcome> run)
     {
         try
         {
-            var ids = Run(launchers, ["ps", "-q"]);
-            if (ids is null) return;   // docker недоступен: контейнеров нет
+            var ps = run(["ps", "-q"]);
+            // docker CLI отсутствует: контейнеров нет, монтирования не нужны
+            if (ps.Kind == RunKind.CliMissing) return;
+            // docker есть, но список не получен (ненулевой код, таймаут): контейнеры могут
+            // работать — fail-closed, иначе снос возможен при живых контейнерах (ревью R-S1)
+            if (ps.Kind != RunKind.Ok) { Complete = false; return; }
             Available = true;
-            foreach (var id in ids.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            foreach (var id in ps.Stdout!.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
-                var mounts = Run(launchers, ["inspect", "--format", "{{json .Mounts}}", id]);
-                if (mounts is null) { Complete = false; continue; }
-                _mounts.AddRange(ParseMounts(mounts));
+                var mounts = run(["inspect", "--format", "{{json .Mounts}}", id]);
+                if (mounts.Kind != RunKind.Ok) { Complete = false; continue; }
+                _mounts.AddRange(ParseMounts(mounts.Stdout!));
             }
         }
         catch (Exception) { Complete = false; }
+    }
+
+    // Отображение кода возврата docker-команды в исход: 0 — успех; 127 — «command not found»
+    // (CLI отсутствует); любой другой ненулевой — docker есть, но команда не отработала.
+    internal static RunKind ClassifyExit(int exitCode) => exitCode switch
+    {
+        0 => RunKind.Ok,
+        127 => RunKind.CliMissing,
+        _ => RunKind.Failed,
+    };
+
+    private static RunOutcome RunViaLauncher(ILauncherFactory launchers, IReadOnlyList<string> args)
+    {
+        Process process;
+        try
+        {
+            process = launchers.Local.Start(new ProcessSpec
+            {
+                FileName = "docker",
+                Args = args,
+                Track = false,
+            });
+        }
+        // NativeErrorCode, не ErrorCode: у Win32Exception ErrorCode — HRESULT (E_FAIL),
+        // а код ОС (ENOENT / ERROR_FILE_NOT_FOUND = 2) лежит в NativeErrorCode — то же
+        // свойство читает классификатор хода у Win32Exception от Process.Start
+        // (ClaudeSession.cs:3009-3010, инцидент dc641949).
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 2) // docker CLI не найден
+        {
+            return new(RunKind.CliMissing, null);
+        }
+        try
+        {
+            var stdout = process.StandardOutput.ReadToEnd();
+            if (!process.WaitForExit(10_000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch (Exception) { /* уже мёртв */ }
+                return new(RunKind.Failed, null);
+            }
+            return new(ClassifyExit(process.ExitCode), stdout);
+        }
+        finally
+        {
+            process.Dispose();
+        }
     }
 
     // Вывод `docker inspect --format '{{json .Mounts}}'`: [{"Type":"bind","Source":"/host/...",...}].

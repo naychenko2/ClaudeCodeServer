@@ -150,6 +150,28 @@ public class HygieneExecutorTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task РежимНеOn_ТочкаУдаленияНеСноситДажеЕслиПозвалиНапрямую()
+    {
+        var a = await AddTree("wt-dryrun");
+        var exec = MakeExecutor();
+        // S3/S4 по контракту зовут исполнитель напрямую; боевой конфиг по умолчанию DryRun —
+        // гейт режима стоит в самой точке удаления, а не только в вызывающем (ревью R-S1)
+        var options = new HygieneOptions
+        {
+            Mode = HygieneMode.DryRun,
+            NightFromHour = 23,
+            NightToHour = 23,
+        };
+
+        var outcome = await exec.ExecuteAsync([Cand("p1", _repo, a)], options, null, NoRecheck, CancellationToken.None);
+
+        outcome.Removed.Should().Be(0);
+        outcome.Cleaned.Should().Be(0);
+        outcome.Aborted.Should().StartWith("режим не On");
+        Directory.Exists(a).Should().BeTrue("в DryRun точка удаления не сносит — даже при прямом вызове");
+    }
+
+    [Fact]
     public async Task ПерепроверкаОтказала_КандидатПропускается()
     {
         var a = await AddTree("wt-a");

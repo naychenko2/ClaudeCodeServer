@@ -64,6 +64,13 @@ public sealed class HygieneExecutor(GitService git, ILogger<HygieneExecutor> log
         Func<HygieneCandidate, CancellationToken, Task<string?>> recheck,
         CancellationToken ct)
     {
+        // Гейт режима В ТОЧКЕ УДАЛЕНИЯ: S3/S4 по контракту зовут исполнитель напрямую, а боевой
+        // конфиг по умолчанию DryRun — снос возможен только при Mode On. Инвариант «удаляет
+        // только HygieneExecutor» читается целиком: исполнитель — единственное место, где
+        // решается, можно ли удалять, и режим здесь не зависит от вызывающего.
+        if (options.Mode != HygieneMode.On)
+            return new(0, 0, 0, 0, $"режим не On ({options.Mode})", cursor);
+
         var now = UtcNow();
         if (options.IsPaused(now))
             return new(0, 0, 0, 0, $"пауза до {options.PauseUntil:yyyy-MM-dd HH:mm} UTC", cursor);

@@ -33,7 +33,13 @@ export function CharacterFacePhotos({ photos, onAdd, onRemove, uploading, disabl
   const [removing, setRemoving] = useState<FacePhoto | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const alive = useRef(true);
-  useEffect(() => () => { alive.current = false; }, []);
+  // StrictMode (main.tsx): mount → cleanup → setup. Флаг обязан восстанавливаться
+  // в setup-фазе: иначе после remount исход загрузки выбрасывается — «Загружаем…»
+  // висит, а причина не показывается (образец — usePaymentReminder.ts)
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
 
   const busy = !!disabled || !!uploading || pending > 0;
   const atMin = photos.length <= MIN_PHOTOS;

@@ -61,7 +61,13 @@ export function PowerModal({ isAdmin, serverEnabled, onClose }: Props) {
   // диалога) — один запрос на действие. Ref, а не state: тапы приходят до ре-рендера.
   const inFlight = useRef<Set<PowerActionKind>>(new Set());
 
-  useEffect(() => () => { alive.current = false; }, []);
+  // StrictMode (main.tsx): mount → cleanup → setup. Флаг обязан восстанавливаться
+  // в setup-фазе: иначе после remount теряются и стартовый снимок, и исход действия
+  // (образец — usePaymentReminder.ts)
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
 
   // Стартовый снимок. Команду мог поставить кто-то другой (или это же окно до перезагрузки
   // страницы) — тогда открытое окно обязано показать чужой обратный отсчёт, а не форму выбора.

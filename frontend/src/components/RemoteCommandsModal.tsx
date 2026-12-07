@@ -63,7 +63,13 @@ export function RemoteCommandsModal({ isAdmin, serverEnabled, onClose }: Props) 
   // когда disabled на кнопке ещё не успел встать.
   const inFlight = useRef<Set<string>>(new Set());
 
-  useEffect(() => () => { alive.current = false; }, []);
+  // StrictMode (main.tsx): mount → cleanup → setup. Флаг обязан восстанавливаться
+  // в setup-фазе: иначе после remount список не грузится, а исходы операций и
+  // блокировки кнопок не применяются (образец — usePaymentReminder.ts)
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
 
   // Итог операции ложится поверх карточки: сервер уже прогнал Status и вернул конечное
   // состояние, второй запрос за ним не нужен.

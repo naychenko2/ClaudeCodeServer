@@ -421,7 +421,7 @@ export function HygienePanel() {
                   <div style={{ marginTop: SP.sm }}>
                     <Button
                       variant="secondary" size="md" fullWidth
-                      data-testid="hygiene-clean-btn"
+                      dataTestId="hygiene-clean-btn"
                       disabled={busyPlan || busyClean || scanning}
                       onClick={() => { void doPlan(true); }}
                     >
@@ -457,7 +457,7 @@ export function HygienePanel() {
                     {categoryCleanable(cat.mode) && (
                       <Button
                         variant="secondary" size="sm"
-                        data-testid="hygiene-clean-btn"
+                        dataTestId="hygiene-clean-btn"
                         disabled={busyPlan || busyClean || scanning}
                         onClick={() => { void doPlan(true); }}
                       >
@@ -477,9 +477,11 @@ export function HygienePanel() {
         <h3 style={sectionTitle}>Проекты</h3>
         {/* Фильтры раскрытых деревьев: кандидат / защищено / ошибка */}
         <div style={{ display: 'flex', gap: SP.xs, marginTop: SP.sm, flexWrap: isMobile ? 'nowrap' : 'wrap', overflowX: isMobile ? 'auto' : undefined }}>
-          <Chip variant="toggle" selected={filters.has('candidates')} onClick={() => toggleFilter('candidates')} touch={isMobile}>кандидаты</Chip>
-          <Chip variant="toggle" selected={filters.has('protected')} onClick={() => toggleFilter('protected')} touch={isMobile}>защищено</Chip>
-          <Chip variant="toggle" selected={filters.has('error')} onClick={() => toggleFilter('error')} touch={isMobile}>ошибка</Chip>
+          {/* Тач-цели на мобиле ≥ 40: у toggle-чипа touch на размер не влияет —
+              работают large + minHeight (образец NotesPage.tsx:451) */}
+          <Chip variant="toggle" selected={filters.has('candidates')} onClick={() => toggleFilter('candidates')} large={isMobile} minHeight={isMobile ? 40 : undefined}>кандидаты</Chip>
+          <Chip variant="toggle" selected={filters.has('protected')} onClick={() => toggleFilter('protected')} large={isMobile} minHeight={isMobile ? 40 : undefined}>защищено</Chip>
+          <Chip variant="toggle" selected={filters.has('error')} onClick={() => toggleFilter('error')} large={isMobile} minHeight={isMobile ? 40 : undefined}>ошибка</Chip>
         </div>
 
         {nothingFound ? (

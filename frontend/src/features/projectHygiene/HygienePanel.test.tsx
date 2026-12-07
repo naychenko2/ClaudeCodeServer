@@ -441,6 +441,32 @@ describe('HygienePanel на 360', () => {
       expect(root.querySelector('table')).toBeNull();
     } finally { unmount(); mobileMatches = false; }
   });
+
+  it('чипы-фильтры — тач-цели ≥ 40 (large + minHeight, не touch)', async () => {
+    mobileMatches = true;
+    const { root, unmount } = await mountPanel();
+    try {
+      // Три чипа-фильтра раскрываемых деревьев
+      const chips = [...root.querySelectorAll('button')].filter(
+        b => b.textContent === 'кандидаты' || b.textContent === 'защищено' || b.textContent === 'ошибка',
+      );
+      expect(chips.length).toBe(3);
+      for (const chip of chips) {
+        const minH = Number((chip as HTMLElement).style.minHeight.replace('px', ''));
+        expect(minH, `чип «${chip.textContent}» ниже 40`).toBeGreaterThanOrEqual(40);
+      }
+    } finally { unmount(); mobileMatches = false; }
+  });
+
+  it('data-testid кнопки «Почистить» доходит до DOM', async () => {
+    const { root, unmount } = await mountPanel();
+    try {
+      const btns = root.querySelectorAll('button[data-testid="hygiene-clean-btn"]');
+      // Ровно у двух чистимых категорий (Auto + ByButton)
+      expect(btns.length).toBe(2);
+      for (const b of btns) expect(b.textContent).toBe('Почистить');
+    } finally { unmount(); }
+  });
 });
 
 // ===== F. Точка рельса: три состояния, подсказка, клик (критерий c6) =====

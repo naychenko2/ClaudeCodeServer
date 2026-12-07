@@ -1,9 +1,11 @@
 // В2 (screens-onboarding.md «Знакомство»): мобильные части личного знакомства —
-// полоса шагов Steps, карточка-приглашение на «Чатах» и финальная карточка
-// «Ассистент готов». Проверяются презентационные примитивы и карточки (вешают
-// действия на пропсы): состав и подписи состояний, aria-current текущего шага,
-// вызовы колбэков по клику. Гонка «Позже» (c1) — отдельная история: серверного
-// отказа от личного приглашения на ветке нет, вопрос у Софьи (см. отчёт задачи).
+// полоса шагов Steps, карточка-приглашение на «Чатах», финальная карточка
+// «Ассистент готов» и гонка двойного открытия шелла (c1). Проверяются
+// презентационные примитивы и карточки (вешают действия на пропсы): состав и
+// подписи состояний, aria-current текущего шага, вызовы колбэков по клику;
+// гонка start — подменённый start вызывается ровно один раз при повторном
+// рендере, а при отказе start кнопка «Повторить» снова активна и rejection
+// обработан (состояние ошибки, а не unhandled rejection).
 //
 // Окружение — node + linkedom, как в соседних .test.tsx волны; PersonaAvatar
 // заглушён (тянет lib/api и AgentSelector — в этих тестах он чистая декорация).
@@ -12,7 +14,7 @@ import { act, createElement } from 'react';
 import type { ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
-import type { Persona } from '../../../types';
+import type { Persona, Session } from '../../../types';
 
 const { window: win, document: doc } = parseHTML('<!doctype html><html><body></body></html>');
 // Мобильная ветка: Button/IconButton читают window.matchMedia при mount
@@ -35,9 +37,37 @@ vi.mock('../../../features/personas/PersonaAvatar', () => ({
   PersonaAvatar: () => null,
 }));
 
+// Моки тяжёлых зависимостей шелла (c1): ChatPanel/HubHeader тянут навигацию и ленту,
+// lib/api — все доменные API, сторы defaultPersona/personas и signalr — сеть при импорте.
+// В тестах гонки start они не вызываются (start подменён, сессия не резолвится).
+vi.mock('../../../components/ChatPanel', () => ({ ChatPanel: () => null }));
+vi.mock('../../../components/HubHeader', () => ({ HubHeader: () => null }));
+vi.mock('../../../lib/api', () => ({
+  api: {
+    onboarding: { applyTranscript: async () => {} },
+    sessions: { delete: async () => {}, getHistory: async () => [] },
+    chats: { delete: async () => {}, getHistory: async () => [] },
+    personas: { quickCreate: async () => ({}), makeDefault: async () => {}, remove: async () => {} },
+  },
+}));
+vi.mock('../../../lib/signalr', () => ({ onMessage: () => () => {} }));
+vi.mock('../../../lib/toast', () => ({ showToast: () => {} }));
+vi.mock('../../../lib/defaultPersona', () => ({
+  useMe: () => ({ loaded: true, defaultPersonaId: null, needsOnboarding: false, onboardingSessionId: null }),
+  refreshMe: async () => {},
+  createChatWithContextPersona: async () => ({ id: 'chat-1' }),
+}));
+vi.mock('../../../lib/personas', () => ({
+  usePersonas: () => [],
+  ensurePersonasLoaded: async () => {},
+  bumpPersonas: () => {},
+  personaLabel: (p: { name: string }) => p.name,
+}));
+
 const { Steps } = await import('../../../components/ui/Steps');
 const { IntroInviteCard } = await import('../IntroInviteCard');
 const { AssistantReadyCard } = await import('../AssistantReadyCard');
+const { IntroChatShell } = await import('../OnboardingPage');
 
 const persona = (over: Partial<Persona> = {}): Persona => ({
   id: 'p-1', ownerId: 'u-1', name: 'Ника', role: 'Личный помощник',
@@ -162,5 +192,49 @@ describe('финал «Ассистент готов» (В2)', () => {
     }));
     await click(buttonWith(container, 'К чатам'));
     expect(later).toBe(1);
+  });
+});
+
+// Гонка двойного открытия шелла (В2, c1). «Познакомиться» дважды = OPEN_INTRO_EVENT
+// два раза подряд: App перерисовывает IntroChatPage, у инлайновой стрелки start
+// (IntroChatPage: `start={() => api.onboarding.startUser()}`) новая идентичность.
+// Шелл не размонтируется — он перерисовывается, и guard startedRef не даёт второму
+// проходу load() позвать start ещё раз. Мутация «снять блокировку» (убрать
+// `if (startedRef.current) return;`) краснит первый тест: startCalls станет 2.
+describe('гонка двойного открытия шелла (В2, c1)', () => {
+  it('Познакомиться дважды — один start', () => {
+    let startCalls = 0;
+    const mkStart = () => () => { startCalls++; return new Promise<Session>(() => {}); };
+    const container = doc.createElement('div');
+    doc.body.appendChild(container);
+    const root = createRoot(container);
+    const shell = (start: () => Promise<Session>) => createElement(IntroChatShell, {
+      kind: 'user', title: 'Знакомство', subtitle: 'тест', start, onDone: () => {},
+    });
+    act(() => { root.render(shell(mkStart())); });
+    expect(startCalls).toBe(1);
+    // Второе «Познакомиться»: перерендер со свежей идентичностью start
+    act(() => { root.render(shell(mkStart())); });
+    expect(startCalls).toBe(1);
+  });
+
+  it('start отказал — «Повторить» активна, rejection обработан (не unhandled)', async () => {
+    let startCalls = 0;
+    const failingStart = async (): Promise<Session> => { startCalls++; throw new Error('Сервер недоступен'); };
+    const container = doc.createElement('div');
+    doc.body.appendChild(container);
+    const root = createRoot(container);
+    // async-act: отказ start приходит микротаской (.catch в load) — синхронный act
+    // её не сбрасывает, и состояние ошибки не успевает отрендериться
+    await act(async () => { root.render(createElement(IntroChatShell, {
+      kind: 'user', title: 'Знакомство', subtitle: 'тест', start: failingStart, onDone: () => {},
+    })); });
+    // Отказ перехвачен load().catch — рисуется состояние ошибки, а не unhandled rejection
+    expect(container.textContent).toContain('Не удалось запустить знакомство');
+    expect(container.textContent).toContain('Сервер недоступен');
+    const retry = buttonWith(container, 'Повторить');
+    expect(retry).toBeDefined();
+    await click(retry);
+    expect(startCalls).toBe(2); // кнопка снова активна — повтор зовёт start
   });
 });

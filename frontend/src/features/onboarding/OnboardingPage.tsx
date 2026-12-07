@@ -134,7 +134,8 @@ function IntroPlaque({ kind, isMobile }: { kind: 'user' | 'project'; isMobile: b
 // Общий каркас чата знакомства: старт/резюм сессии, чат-стек, завершение, страховки.
 // kind='user' дорабатывает существующую заготовку-ассистента через apply-transcript;
 // kind='project' создаёт персону-руководителя с нуля через quick-create (заготовки нет).
-function IntroChatShell({ kind, title, subtitle, project, start, onDone, onHubTab }: {
+// Экспортируется для теста гонки двойного открытия (OnboardingMobile.test.tsx, c1).
+export function IntroChatShell({ kind, title, subtitle, project, start, onDone, onHubTab }: {
   kind: 'user' | 'project';
   title: string;
   subtitle: string;

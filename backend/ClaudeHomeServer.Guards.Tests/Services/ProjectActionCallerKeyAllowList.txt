@@ -170,7 +170,9 @@ backend/ClaudeHomeServer/Controllers/GitController.cs|4
 # места, что KM-G1 в ChatsController. Ключом хранилищ не служит: статус и список БЗ адресуются
 # GetScopedProject(projectId) — корнем проекта арендатора.
 backend/ClaudeHomeServer/Controllers/KnowledgeController.cs|5
-backend/ClaudeHomeServer/Controllers/OnboardingController.cs|18
+# Б2 (6b3374c4b, единая точка финализации): OnboardingController 18→15 — apply-transcript
+# идёт через FinalizeOnboardingAsync, три места с id вызывающего свёрнуты в неё
+backend/ClaudeHomeServer/Controllers/OnboardingController.cs|15
 # 94c2fd37 доработка 1: PersonasController 110→111 — AskCallerIsPrivateOrUnknown: id вызывающего входит
 # только в GetOwnedVisible (видит ли человек чат-вызыватель persona_ask) для признака «приватный или
 # неизвестный» (fail-closed: запись фактов консультации в память отключена). Ключом хранилищ не стал.

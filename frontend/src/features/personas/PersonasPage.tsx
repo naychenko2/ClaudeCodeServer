@@ -3,7 +3,7 @@ import { Sparkles } from 'lucide-react';
 import type { AuthState, Persona, Project, Session } from '../../types';
 import type { HubTabValue } from '../../components/HubTabs';
 import { HubHeader } from '../../components/HubHeader';
-import { C, FONT, FS, R, SP, PANEL_ANIM, CONTENT_MAX_W, FAB_CLEAR_PAD } from '../../lib/design';
+import { C, FONT, FS, R, SP, CONTENT_MAX_W } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { AGENT_COLORS } from '../../components/AgentSelector';
 import { api } from '../../lib/api';
@@ -22,7 +22,6 @@ import { PERSONAS_KEYS } from '../../pages/workspace/panelCatalog';
 import { PersonaList, type PersonaListMode } from './PersonaList';
 import { PersonaForm, type PersonaFormHandle, type PersonaFormStatus } from './PersonaForm';
 import { PersonaToolbar, type PersonaView } from './PersonaToolbar';
-import { PersonaEditFab } from './PersonaEditFab';
 import { PersonaPreview } from './PersonaPreview';
 import { PersonaMemoryPanel } from './PersonaMemoryPanel';
 import { PersonaBindingsPanel } from './PersonaBindingsPanel';
@@ -30,9 +29,10 @@ import { PersonaTasksPanel } from './PersonaTasksPanel';
 import { PersonaAutomationPanel } from './PersonaAutomationPanel';
 import { PersonaWizard } from './PersonaWizard';
 import { PersonasHub } from './PersonasHub';
-import { PersonaActivityFeed } from './PersonaActivityFeed';
-import { usePersonasActivity } from './personasActivity';
 import { DeletePersonaDialog } from './DeletePersonaDialog';
+import { PersonasMobile } from './PersonasMobile';
+import { MobileSheet } from '../../components/ui/MobileSheet';
+import { setChatBackOrigin } from '../../lib/chatBackOrigin';
 import { isProjectPersona, isSpherePersona, zoneLabel as zoneLabelOf } from '../../lib/personaZone';
 import { personaRole, canPersona } from './personaRights';
 import { useSpheres } from '../../lib/useSpheres';
@@ -75,18 +75,14 @@ export function PersonasPage({ auth, onLogout, onHubTab }: {
   const me = useMe();
   const defaultPersona = me.defaultPersonaId ? allPersonas.find(p => p.id === me.defaultPersonaId) : undefined;
   const showMobileInvite = isMobile && me.loaded && me.needsOnboarding && !!defaultPersona;
-  // Отклик на тап «Выбрать другого ассистента» (Д-3): scrollIntoView контейнера здесь
-  // бесполезен — прокрутка живёт внутри самого PersonaList, а контейнер и так во вьюпорте,
-  // поэтому браузер ничего не делал, и тап выглядел мёртвой кнопкой. Короткая рамка C.accent
-  // (~400мс) честнее по смыслу «вот он, список»: видна всегда, даже когда список прокручен.
-  const [listHighlight, setListHighlight] = useState(false);
-  const highlightTimer = useRef<number | undefined>(undefined);
-  const focusMobileList = () => {
-    setListHighlight(true);
-    window.clearTimeout(highlightTimer.current);
-    highlightTimer.current = window.setTimeout(() => setListHighlight(false), 400);
-  };
-  useEffect(() => () => window.clearTimeout(highlightTimer.current), []);
+  // Размонтирован ли экран (Х7, конкурентность): ответ createChat после ухода с экрана
+  // не перебрасывает в чат. Строгий режим React прогоняет эффекты дважды — поэтому
+  // флаг ставится в setup, а не только в cleanup.
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
 
   useEffect(() => { void ensurePersonasLoaded(); }, []);
   useEffect(() => { api.projects.list().then(setProjects).catch(() => {}); }, []);
@@ -162,6 +158,14 @@ export function PersonasPage({ auth, onLogout, onHubTab }: {
   // Отсюда в него уводит мостик со специальностью в карточке персоны.
   const openSpecialties = () => onHubTab('specialties');
 
+  // Строка специальности на мобильном сегменте (Х7): открыть раздел с визиткой роли.
+  // Ключ едет через sessionStorage — SpecialtiesPage подхватывает его при монтировании
+  // (визитка роли — вложенный экран волны 3, адрес #/specialties/{roleKey} её родной).
+  const openSpecialtiesRole = (key: string) => {
+    try { sessionStorage.setItem('cc_pending_specialty', key); } catch { /* хранилище недоступно — откроется корень раздела */ }
+    onHubTab('specialties');
+  };
+
   // view — опционально сразу открыть конкретную вкладку студии (бэйдж автоматизации
   // в чате, клик по событию памяти в ленте активности хаба и т.п.)
   const selectPersona = (id: string, view?: PersonaView) => {
@@ -197,6 +201,8 @@ export function PersonasPage({ auth, onLogout, onHubTab }: {
     setTalking(true);
     try {
       const session = await api.personas.createChat(p.id, {});
+      // Устаревшее (Х7, конкурентность): экран уже ушёл — ответ не перебрасывает в чат
+      if (!aliveRef.current) return;
       if (session.projectId) {
         const proj = projects.find(x => x.id === session.projectId);
         if (!proj) { showToast('Персоны', 'Проект персоны недоступен.'); return; }
@@ -204,6 +210,9 @@ export function PersonasPage({ auth, onLogout, onHubTab }: {
         sessionStorage.setItem('cc_pending_session', JSON.stringify(session));
         window.dispatchEvent(new CustomEvent('cc-open-session', { detail: { project: proj } }));
       } else {
+        // Источник «назад» (Х7): из чата, открытого «Написать», «назад» ведёт в профиль
+        // персоны — адрес забирает ChatsPage.backToList (см. lib/chatBackOrigin)
+        setChatBackOrigin(session.id, `#/personas/${encodeURIComponent(p.id)}`);
         // Глобальная персона: её чат живёт среди обычных чатов. Активный чат ChatsPage
         // читает из localStorage (ключ cc_open_chat) при монтировании.
         localStorage.setItem('cc_open_chat', session.id);
@@ -277,16 +286,33 @@ export function PersonasPage({ auth, onLogout, onHubTab }: {
 
   const hasContent = creating || !!selected;
 
-  // «Активность» на мобиле (QA Fold 8 round 2, F2): PersonasHub в мобильную ветку не
-  // попадает, и лента активности там пропадала совсем. Рисуем её отдельной карточкой
-  // под витриной (на мобиле витрина — сам список персон), во всю ширину и со своим
-  // потолком прокрутки: без потолка лента вытесняет список за нижнюю кромку экрана.
-  // Хук зовём всегда (правило хуков), фетч дешёвый и общий с хабом.
-  const { items: mobileActivityItems, loading: mobileActivityLoading } = usePersonasActivity(personas);
-  const [mobileActivityOpen, setMobileActivityOpen] = useState(false);
+  // Карточка-приглашение «знакомство» на мобиле (п.5.1.2) — PersonasHub в мобильную
+  // ветку не попадает вовсе, без этой точки рендера знакомство на мобиле необнаружимо.
+  // Живёт над списком PersonasMobile (Х7). Кнопка «Выбрать другого ассистента» сюда
+  // не входит: она подсвечивала спрятанный список — на новом экране список виден
+  // всегда, подсвечивать нечего.
+  const inviteCard = showMobileInvite && defaultPersona ? (
+    <div style={mobileInviteCard}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm }}>
+        <div style={{ position: 'relative', flex: 'none' }}>
+          <PersonaAvatar persona={defaultPersona} size={32} />
+          <IntroDot size={6} />
+        </div>
+        <div style={mobileInviteTitle}>Ваш ассистент пока стандартный</div>
+      </div>
+      <div style={mobileInviteText}>Познакомьтесь — он получит имя, характер и будет помнить, чем вы занимаетесь. Пара минут разговора.</div>
+      <Button variant="primary" size="md" fullWidth leftIcon={<Sparkles size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}
+        onClick={() => window.dispatchEvent(new CustomEvent(OPEN_INTRO_EVENT))}>
+        Познакомиться
+      </Button>
+    </div>
+  ) : null;
 
   const body = isMobile ? (
-    (mobileView === 'card' && hasContent)
+    // Профиль (студия) — отдельный экран. Списка здесь нет: список с сегментами
+    // «Персоны · Специальности» рисует PersonasMobile (Х7), а мастер создания —
+    // шагами в шторке MobileSheet (см. рендер ниже).
+    (mobileView === 'card' && selected)
       ? (
         <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: C.bgPanel }}>
           <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflowY: 'auto' }}>
@@ -295,47 +321,15 @@ export function PersonasPage({ auth, onLogout, onHubTab }: {
         </div>
       )
       : (
-        <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: C.bgPanel }}>
-          {showMobileInvite && defaultPersona && (
-            <div style={mobileInviteCard}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm }}>
-                <div style={{ position: 'relative', flex: 'none' }}>
-                  <PersonaAvatar persona={defaultPersona} size={32} />
-                  <IntroDot size={6} />
-                </div>
-                <div style={mobileInviteTitle}>Ваш ассистент пока стандартный</div>
-              </div>
-              <div style={mobileInviteText}>Познакомьтесь — он получит имя, характер и будет помнить, чем вы занимаетесь. Пара минут разговора.</div>
-              <Button variant="primary" size="md" fullWidth leftIcon={<Sparkles size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}
-                onClick={() => window.dispatchEvent(new CustomEvent(OPEN_INTRO_EVENT))}>
-                Познакомиться
-              </Button>
-              <Button variant="ghost" size="md" fullWidth onClick={focusMobileList}>Выбрать другого ассистента</Button>
-            </div>
-          )}
-          {!mobileActivityOpen && (
-            <div style={{
-              flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column',
-              // Рамка всегда 2px (outline не двигает layout), анимируется только её цвет —
-              // переход берём из PANEL_ANIM, новых значений в шкалы не заводим
-              outline: `2px solid ${listHighlight ? C.accent : 'transparent'}`,
-              outlineOffset: -2,
-              transition: `outline-color ${PANEL_ANIM}`,
-            }}>{sidebar}</div>
-          )}
-          <div style={mobileActivityOpen ? mobileActivityCardOpen : mobileActivityCard}>
-            <PersonaActivityFeed
-              personas={personas}
-              items={mobileActivityItems}
-              loading={mobileActivityLoading}
-              expanded={mobileActivityOpen}
-              onToggleExpanded={() => setMobileActivityOpen(v => !v)}
-              onOpenSession={openSession}
-              onOpenPersonaView={selectPersona}
-              scrollMaxHeight={mobileActivityOpen ? undefined : MOBILE_ACTIVITY_FEED_H}
-            />
-          </div>
-        </div>
+        <PersonasMobile
+          personas={personas}
+          listMode={listMode}
+          onModeChange={setListMode}
+          onSelect={selectPersona}
+          onCreate={startCreate}
+          onOpenRole={openSpecialtiesRole}
+          invite={inviteCard}
+        />
       )
   ) : (
     // Десктоп: рельса панелей по краям | центр на холсте (hero-стиль: студия сама
@@ -361,6 +355,27 @@ export function PersonasPage({ auth, onLogout, onHubTab }: {
     <PageCanvas>
       <HubHeader value="personas" onTab={onHubTab} auth={auth} onLogout={onLogout} />
       <div style={{ flex: 1, minHeight: 0 }}>{body}</div>
+      {/* Мастер создания — шагами в шторке (Х7, screens-hub.md строка personas):
+          на мобиле создание персоны не карточный экран, а шторка поверх списка */}
+      {isMobile && creating && (
+        <MobileSheet
+          onClose={() => setCreating(false)}
+          title="Новая персона"
+          defaultHeight="full"
+          ariaLabel="Мастер создания персоны"
+        >
+          <div style={{ padding: `0 ${SP.md}px ${SP.md}px` }}>
+            <PersonaWizard
+              scope="global"
+              projects={projects}
+              onOpenStudio={p => { setCreating(false); selectPersona(p.id); }}
+              onStartChat={p => { setCreating(false); void talk(p); }}
+              onCancel={() => setCreating(false)}
+              isMobile
+            />
+          </div>
+        </MobileSheet>
+      )}
       {deleteTarget && (
         <DeletePersonaDialog
           persona={deleteTarget}
@@ -552,7 +567,10 @@ export function PersonaStudio({ persona, projects, talking, initialView, onDelet
         isDefault={isDefault}
         onMakeDefault={mayLead ? requestMakeDefault : undefined}
         onSave={() => void formRef.current?.save()}
-        onBack={onBack}
+        // Мобильный профиль (Х7): из вида раздела «назад» ведёт в профиль, из
+        // профиля — к списку (onBack родителя); «Изменить» — в шапке
+        onBack={view === 'preview' ? onBack : () => goView('preview')}
+        mobileEditInHeader={isMobile}
         isMobile={isMobile}
         hero={hero}
       />
@@ -561,10 +579,8 @@ export function PersonaStudio({ persona, projects, talking, initialView, onDelet
       <div style={{ flex: 'none', height: 2, background: `${accent}55` }} />
       {content}
 
-      {/* Плавающая «Редактировать» на мобиле — вместо карандаша в тулбаре */}
-      {isMobile && view === 'preview' && !editing && (
-        <PersonaEditFab accent={accent} onClick={() => setEditing(true)} />
-      )}
+      {/* «Редактировать» на мобиле — карандаш в шапке тулбара (Х7): плавающая
+          кнопка сюда не возвращается, две точки правки путают */}
 
       {confirmDiscard && (
         <ConfirmDialog
@@ -605,22 +621,3 @@ const mobileInviteTitle: React.CSSProperties = {
   fontFamily: FONT.serif, fontSize: FS.md, fontWeight: 600, color: C.textHeading, lineHeight: 1.3,
 };
 const mobileInviteText: React.CSSProperties = { fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.5 };
-
-// «Активность» на мобиле (F2): своя карточка под списком персон, во всю ширину.
-// Потолок ленты 220 — по спеке; выше ленты живёт её шапка с фильтрами, поэтому карточка
-// сама по себе получается ощутимо выше и в поток встаёт фиксированным блоком (flex: none).
-const MOBILE_ACTIVITY_FEED_H = 220;
-const mobileActivityCard: React.CSSProperties = {
-  flex: 'none', background: C.bgCard, border: `1px solid ${C.borderLight}`,
-  borderRadius: R.xl, padding: SP.md, margin: SP.md,
-};
-// Раскрытая «Активность» («Показать всё») забирает пространство списка — так же, как в
-// хабе разворот ленты вытесняет витрину. Прокрутка тут своя, потолок ленты снимается —
-// а с ним и отступ ленты под круглешок AI, поэтому запас под кнопку (FAB_CLEAR_PAD) несёт
-// сама карточка: иначе последняя строка и «Показать ещё» остаются под кнопкой
-const mobileActivityCardOpen: React.CSSProperties = {
-  flex: 1, minHeight: 0, overflowY: 'auto',
-  background: C.bgCard, border: `1px solid ${C.borderLight}`,
-  borderRadius: R.xl, padding: SP.md, margin: SP.md,
-  paddingBottom: `max(${SP.md}px, ${FAB_CLEAR_PAD})`,
-};

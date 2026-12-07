@@ -42,6 +42,7 @@ import { markChatRead, useUnreadChatCount } from '../lib/chatReadState';
 import { isArchivedChat, matchChatFilter, loadChatFilters } from '../lib/chatFilters';
 import { useWatchdogPresence } from '../lib/watchdogPresence';
 import { acceptDraftReplyByChat } from '../lib/draftReply';
+import { takeChatBackOrigin } from '../lib/chatBackOrigin';
 
 const OPEN_CHAT_KEY = 'cc_open_chat';
 
@@ -284,10 +285,15 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
 
   // Возврат из открытого чата к списку (мобилка). Детерминированно, не полагаясь на history.back():
   // снимаем активный чат и откатываем запись истории с chatId к списку.
+  // Исключение (Х7, screens-hub.md persona): чат, открытый «Написать» в профиле
+  // персоны, — «назад» ведёт в профиль: адрес-источник уходит в App диплинком
+  // (тот же канал cc-open-url, что у уведомлений), App смонтирует «Персоны».
   const backToList = () => {
+    const originUrl = takeChatBackOrigin(activeId ?? '');
     setActiveId(null);
     localStorage.removeItem(OPEN_CHAT_KEY);
     if (getNav()?.chatId) navReplace({ screen: 'chats' });
+    if (originUrl) window.dispatchEvent(new CustomEvent('cc-open-url', { detail: { url: originUrl } }));
   };
 
   const newChat = async () => {

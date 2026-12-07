@@ -77,6 +77,17 @@ export function SpecialtiesPage({ auth, onLogout, onHubTab }: {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
+  // Строка специальности с мобильного сегмента персон (Х7): ключ приехал через
+  // sessionStorage — при монтировании открываем визитку этой роли
+  useEffect(() => {
+    let pending: string | null = null;
+    try {
+      pending = sessionStorage.getItem('cc_pending_specialty');
+      if (pending) sessionStorage.removeItem('cc_pending_specialty');
+    } catch { /* хранилище недоступно — откроется корень раздела */ }
+    if (pending) { setRoleKey(pending); setViewMode('role'); }
+  }, []);
+
   const goList = useCallback(() => {
     setRoleKey(null); setViewMode('list');
     navPush(snapshot(null, 'list'));
@@ -134,6 +145,7 @@ export function SpecialtiesPage({ auth, onLogout, onHubTab }: {
           <PersonasSpecialties
             roleKey={roleKey}
             viewMode={viewMode}
+            isMobile={isMobile}
             onNavigateList={goList}
             onNavigateRole={goRole}
             onNavigateEdit={goEdit}

@@ -100,8 +100,8 @@ import { DesktopWorkspace, pageYieldsCenterToFile } from './workspace/DesktopWor
 import { useProjectTerminals } from '../hooks/useProjectTerminals';
 import { useProjectServices } from '../hooks/useProjectServices';
 import { TerminalPanelContent, PreviewPanelContent } from './workspace/panels';
-import { DocsPanel } from './workspace/DocsPanel';
-import { DossierHistoryPanel } from './workspace/DossierHistoryPanel';
+import { DocsPanel, DocsMobileList, DocMobileScreen } from './workspace/DocsPanel';
+import { DossierHistoryPanel, DossierMobileScreen } from './workspace/DossierHistoryPanel';
 import { wsPanels } from './workspace/panelStackState';
 import { computeTabsFit } from './workspace/mobileTabsFit';
 import { CodeGraphPanel } from '../features/codegraph/CodeGraphPanel';
@@ -109,8 +109,7 @@ import { SkillsPanel } from '../components/SkillsPanel';
 import { CodeGraphDocument } from '../features/codegraph/CodeGraphDocument';
 import { buildCodeGraph } from '../lib/codeGraph';
 import { useReaderPanel } from './workspace/reader/useReaderPanel';
-import { ReaderHeaderBar } from './workspace/reader/ReaderHeaderBar';
-import { ReaderBody } from './workspace/reader/ReaderBody';
+import { ReaderMobileScreen } from './workspace/reader/ReaderMobileScreen';
 import { ChatContextBar } from '../features/chatContext/ChatContextBar';
 import { useHasChatContext } from '../lib/chatContext';
 import { listProjectSessions } from '../lib/sessionsList';
@@ -1189,6 +1188,42 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
     setPanelSheetReturn(false);
   }, []);
 
+  // П6: мобильные экраны «Документ» и «История решений» — оверлеи контентной зоны
+  // (тот же приём, что у графа/архитектуры ниже). Ключ документа — существующий путь.
+  const [mobileDoc, setMobileDoc] = useState<string | null>(null);
+  const [dossierScreen, setDossierScreen] = useState<{ file: string | null } | null>(null);
+
+  // П6: «История решений» и документ — ЭКРАНЫ, а не панели в шторке (спека П6):
+  // шторку закрываем и ставим возврат — «назад» вернёт её на ту же панель/высоту
+  const openDossierScreen = (file: string | null) => {
+    setPanelSheetOpen(false);
+    setPanelSheetReturn(true);
+    setDossierScreen({ file });
+  };
+  // «Назад» с экрана паспортов: из документа — в документ (он под оверлеем,
+  // mobileDoc уже этот путь), из шторки/обзора — шторка на своё состояние
+  const closeDossierScreen = () => {
+    const file = dossierScreen?.file ?? null;
+    setDossierScreen(null);
+    if (file) { setMobileDoc(file); return; }
+    if (panelSheetReturn) {
+      setPanelSheetReturn(false);
+      setPanelSheetOpen(true);
+    }
+  };
+  const openDocScreen = (path: string) => {
+    setPanelSheetOpen(false);
+    setPanelSheetReturn(true);
+    setMobileDoc(path);
+  };
+  const closeDocScreen = () => {
+    setMobileDoc(null);
+    if (panelSheetReturn) {
+      setPanelSheetReturn(false);
+      setPanelSheetOpen(true);
+    }
+  };
+
 const windowWidth = useWindowWidth();
   const viewportH = useViewportHeight();
   const isMobile = windowWidth <= MOBILE_MAX;
@@ -1297,7 +1332,11 @@ const windowWidth = useWindowWidth();
           onOpenFeature={fid => { setOpenFeatureId(fid); navReplace({ screen: 'project', project, view: isMobile ? 'chat' : 'sidebar', file: null, task: null, feature: fid }); }}
           onOpenChat={s => handleSelectSession(s)}
           onSection={handleSectionSwitch}
-          onPanel={k => { setSheetPanel(k); setPanelSheet(project.id, { panel: k }); setSheetMode('panel'); setPanelSheetOpen(true); }}
+          onPanel={k => {
+            // П6: «История решений» — экран, а не панель шторки
+            if (k === 'dossiers') { openDossierScreen(null); return; }
+            setSheetPanel(k); setPanelSheet(project.id, { panel: k }); setSheetMode('panel'); setPanelSheetOpen(true);
+          }}
           onAllPanels={() => openPanelSheet({ all: true })}
         />
       );
@@ -1330,11 +1369,31 @@ const windowWidth = useWindowWidth();
       );
       case 'skills': return <SkillsPanel projectId={project.id} project={project} onChanged={setSkillsData} />;
       case 'knowledge': return <KnowledgePanel project={project} isMobile alwaysShowIcons={isTablet} />;
-      case 'docs': return <DocsPanel project={project} onOpenFile={p => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenFileFromTree(p); }} onAttachToChat={handleAttachToChat} activeFilePath={openFile} onCloseFile={backFromFile} />;
+      // П6: панель «Документы» на телефоне — список: первой строкой «История
+      // решений», документы по разделам строками 56; документ — экран без таббара
+      case 'docs': return (
+        <DocsMobileList
+          project={project}
+          onOpenDossiers={() => openDossierScreen(null)}
+          onOpenDoc={p => openDocScreen(p)}
+        />
+      );
       // П1д (R-П1 major 1): чат/задача из «Истории решений» уходят в чат-вью — шторку
       // закрываем и ставим возврат, как у файла/коммита/задачи выше, иначе чат
       // открывается ПОД шторкой (Z.modal) и тап выглядит неотвеченным
-      case 'dossiers': return <DossierHistoryPanel project={project} auth={auth} activeFilePath={openFile ?? openCommitFile} chatExcludedFromDossiers={!!activeSession?.excludeFromDossiers} onOpenChat={s => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenTaskSession(s); }} onOpenTask={id => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenDossierTask(id); }} onOpenCommit={(sha, path) => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenCommit(sha, path); }} />;
+      // П6: «История решений» — экран; в шторку ветка попадает лишь из сохранённой
+      // раскладки прежних шагов — там экран рисуется телом шторки (onBack закрывает её)
+      case 'dossiers': return (
+        <DossierMobileScreen
+          project={project} auth={auth}
+          activeFilePath={openFile ?? openCommitFile}
+          chatExcludedFromDossiers={!!activeSession?.excludeFromDossiers}
+          onBack={() => setPanelSheetOpen(false)}
+          onOpenChat={s => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenTaskSession(s); }}
+          onOpenTask={id => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenDossierTask(id); }}
+          onOpenCommit={(sha, path) => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenCommit(sha, path); }}
+        />
+      );
       case 'plugins': return <PluginPanelsSwitcher project={project} plugins={installedPlugins} onOpenPlugins={() => setEditProjectOpen(true)} onClose={closePanelSheet} />;
       // П1д (R-П1 major 1): терминал/сервис уводят в чат-вью — шторку закрываем и
       // ставим возврат, как у остальных уходов из шторки
@@ -3362,12 +3421,12 @@ const windowWidth = useWindowWidth();
             <FileViewer project={project} filePath={openFile} isMobile onClose={backFromFile} initialTab={openFileDiffMode ? 'diff' : undefined} gitStagePath={gitStagePath ?? undefined} scrollToLine={scrollToLine} onOpenFile={handleOpenDocLink} scrollToAnchor={scrollToAnchor} onFileBack={handleFileBack} onFileForward={handleFileForward} canFileBack={canFileBack} canFileForward={canFileForward} changedBy={gitState.changedBy.get(openFile ?? '')} onOpenChat={handleOpenTaskSession} sessionId={openFileSessionId} taskId={openFileTaskId} branch={openFileBranch} backLabel={pageYieldsToFile ? 'К фиче' : undefined} />
           </div>
         )}
-        {/* Ридер ссылок из контекста чата — та же контентная зона, что у файла.
-            isTablet=true убирает тумблер «Сплит|Полный»: разворачивать некуда */}
+        {/* Ридер ссылок из контекста чата (П6) — экран во весь телефон: шапка 56
+            с доменом и временем чтения, «размер текста», следующая ссылка строкой 48.
+            Таббара нет: маршрут #/reader/{url} в HIDE_TABBAR (инвариант Ф3) */}
         {readerOpenMobile && (
           <div style={{ flex: 1, overflow: 'hidden', display: featurePageOpen ? 'none' : 'flex', flexDirection: 'column' }}>
-            <ReaderHeaderBar state={reader.state} actions={reader.actions} onClose={closeReaderMobile} isTablet />
-            <ReaderBody state={reader.state} actions={reader.actions} onClose={closeReaderMobile} />
+            <ReaderMobileScreen state={reader.state} actions={reader.actions} onClose={closeReaderMobile} />
           </div>
         )}
         {/* Конец контентной зоны: экраны состояния ребёнка — её дети (Г27-д2) */}
@@ -3388,6 +3447,34 @@ const windowWidth = useWindowWidth();
         {!openFile && archOpen && archEnabled && (
           <div style={{ position: 'absolute', inset: 0, zIndex: 800, display: 'flex', background: C.bgMain }}>
             {archDoc?.render?.({ projectId: project.id, projectName: project.name, isMobile: true, onClose: handleGraphClose, onShowFile: handleOpenFileFromTree })}
+          </div>
+        )}
+        {/* П6: документ и «История решений» — экраны-оверлеи контентной зоны (как граф).
+            Таббара у документа нет по маршруту #/doc/{path} в HIDE_TABBAR (инвариант Ф3);
+            у паспортов таббар остаётся (спека П6: «dossier» — с таббаром) */}
+        {mobileDoc && (
+          <div style={{ position: 'absolute', inset: 0, zIndex: 800, display: 'flex', background: C.bgMain }}>
+            <DocMobileScreen
+              project={project}
+              path={mobileDoc}
+              onBack={closeDocScreen}
+              onOpenDossiers={p => openDossierScreen(p)}
+              onOpenFile={p => { setMobileDoc(null); handleOpenFileFromTree(p); }}
+              onNavigate={p => setMobileDoc(p)}
+            />
+          </div>
+        )}
+        {dossierScreen && (
+          <div style={{ position: 'absolute', inset: 0, zIndex: 800, display: 'flex', background: C.bgMain }}>
+            <DossierMobileScreen
+              project={project} auth={auth}
+              activeFilePath={dossierScreen.file}
+              chatExcludedFromDossiers={!!activeSession?.excludeFromDossiers}
+              onBack={closeDossierScreen}
+              onOpenChat={s => { setDossierScreen(null); handleOpenTaskSession(s); }}
+              onOpenTask={id => { setDossierScreen(null); handleOpenDossierTask(id); }}
+              onOpenCommit={(sha, path) => { setDossierScreen(null); handleOpenCommit(sha, path); }}
+            />
           </div>
         )}
         {columnsDialogEl}
@@ -3427,7 +3514,11 @@ const windowWidth = useWindowWidth();
             mode={sheetMode}
             onMode={setSheetMode}
             panel={sheetPanel}
-            onPanel={k => { setPanelSheet(project.id, { panel: k }); setSheetPanel(k); }}
+            onPanel={k => {
+              // П6: «История решений» из каталога «Все панели» — экран, а не панель
+              if (k === 'dossiers') { openDossierScreen(null); return; }
+              setPanelSheet(project.id, { panel: k }); setSheetPanel(k);
+            }}
             onClose={closePanelSheet}
             badges={railBadges}
             defaultHeight={getPanelSheet(project.id).height}

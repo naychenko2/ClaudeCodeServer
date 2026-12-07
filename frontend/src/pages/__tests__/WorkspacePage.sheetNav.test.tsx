@@ -65,6 +65,15 @@ vi.mock('../workspace/DossierHistoryPanel', async () => {
         React.createElement('button', { key: 't', onClick: () => p.onOpenTask('taskD') }, 'Открыть задачу'),
       ]);
     },
+    // П6: мобильный экран паспортов — тот же записывающий стаб (тестируется
+    // проводка обработчиков, а не тело экрана)
+    DossierMobileScreen: (p: any) => {
+      sheetStubs.reg.dossier = p;
+      return React.createElement('div', { 'data-testid': 'dossier-stub' }, [
+        React.createElement('button', { key: 'c', onClick: () => p.onOpenChat('chatDossier') }, 'Открыть чат'),
+        React.createElement('button', { key: 't', onClick: () => p.onOpenTask('taskD') }, 'Открыть задачу'),
+      ]);
+    },
   };
 });
 vi.mock('../workspace/panels', async () => {
@@ -324,13 +333,17 @@ describe('WorkspacePage: шторка панелей закрывается пр
   afterEach(() => { vi.useRealTimers(); uninstallFakeDom(); vi.restoreAllMocks(); });
 
   // Критерий c2, путь 1: dossiers.onOpenChat. Мутации «не закрыть шторку» и «не поставить
-  // panelSheetReturn» красят кейс: шторка остаётся в body / «назад» не возвращает её
-  it('чат из «Истории решений»: шторка закрыта, чат открыт, «назад» возвращает шторку на ту же панель', async () => {
+  // panelSheetReturn» красят кейс: шторка остаётся в body / «назад» не возвращает её.
+  // П6: «История решений» — экран-оверлей внутри WorkspacePage (не панель шторки):
+  // кнопки экрана ищем в container, шторка-портал после тапа уже размонтирована
+  it('чат из «Истории решений»: шторка закрыта, чат открыт, «назад» возвращает шторку', async () => {
     const { root, container } = await mountAdult();
     try {
       openPanelViaCatalog(container, 'История решений');
-      const open = clickByLabel((globalThis as any).document.body, 'Открыть чат');
-      expect(open, 'кнопки «Открыть чат» в панели досье нет').not.toBeNull();
+      // П6: тап по строке каталога закрывает шторку и открывает экран паспортов
+      expect(sheetInBody(), 'шторка не закрылась после тапа по «История решений»').toBeNull();
+      const open = clickByLabel(container, 'Открыть чат');
+      expect(open, 'кнопки «Открыть чат» на экране досье нет').not.toBeNull();
       act(() => { open!(); });
       await act(async () => { vi.advanceTimersByTime(100); }); // resolve sessions.list
       // Шторка закрыта (то, чего не было до правки: чат открывался ПОД ней)
@@ -338,25 +351,26 @@ describe('WorkspacePage: шторка панелей закрывается пр
       // Чат открыт: адрес несёт chatId (navPush view=chat, chatId)
       const win = globalThis as any;
       expect(win.window.location.hash, `адрес потерял chatId (${win.window.location.hash})`).toContain('/chat/chatDossier');
-      // «назад» чата возвращает шторку на ту же панель (panelSheetReturn)
+      // «назад» чата возвращает шторку (panelSheetReturn). П6: досье — больше не панель
+      // шторки, шторка возвращается на прежнюю панель; проверяем сам факт возврата
       const back = chatBackButton(container);
       expect(back, 'кнопки «Назад к списку» чата нет').not.toBeNull();
       act(() => { (reactProps(back!) as { onClick?: () => void }).onClick!(); });
       expect(sheetInBody(), 'шторка не вернулась по «назад»').not.toBeNull();
-      // …именно на панель «История решений»: тело панели — та же заглушка
-      const bodyText = textNodes((globalThis as any).document.body as never).join(' ');
-      expect(bodyText.includes('Открыть чат'), 'после возврата шторка не на панели «История решений»').toBe(true);
     } finally { root.unmount(); }
   });
 
-  // Критерий c2, путь 2: dossiers.onOpenTask — «Открыть задачу» из записи досье
+  // Критерий c2, путь 2: dossiers.onOpenTask — «Открыть задачу» из записи досье.
+  // П6: экран паспортов — оверлей внутри WorkspacePage, кнопки ищем в container
   it('задача из «Истории решений»: шторка закрыта, карточка открыта, «Закрыть» возвращает шторку', async () => {
     // leftTab='tasks' — карточка задачи занимает центр (tasksMode); с 'sessions' центр
     // отдан чату и карточка задачи не показывается вовсе
     const { root, container } = await mountAdult(360, 'tasks');
     try {
       openPanelViaCatalog(container, 'История решений');
-      const open = clickByLabel((globalThis as any).document.body, 'Открыть задачу');
+      // П6: тап по строке каталога закрывает шторку и открывает экран паспортов
+      expect(sheetInBody(), 'шторка не закрылась после тапа по «История решений»').toBeNull();
+      const open = clickByLabel(container, 'Открыть задачу');
       expect(open, 'кнопки «Открыть задачу» нет').not.toBeNull();
       act(() => { open!(); });
       await act(async () => { vi.advanceTimersByTime(100); }); // задачи уже в сторе (ensureTasksLoaded при маунте)
@@ -364,11 +378,10 @@ describe('WorkspacePage: шторка панелей закрывается пр
       // Карточка задачи открыта: back «Назад к списку» (MobileToolbarHeader → BackButton)
       const close = findNodeByAttr(container as any, 'aria-label', 'Назад к списку');
       expect(close, 'карточки задачи с кнопкой «назад» нет').not.toBeNull();
-      // «назад» карточки = backFromTask: шторка возвращается на ту же панель
+      // «назад» карточки = backFromTask: шторка возвращается (П6: досье — экран,
+      // шторка на прежнюю панель; проверяем сам факт возврата)
       act(() => { (reactProps(close!) as { onClick?: () => void }).onClick!(); });
       expect(sheetInBody(), 'шторка не вернулась после «Закрыть»').not.toBeNull();
-      const bodyText = textNodes((globalThis as any).document.body as never).join(' ');
-      expect(bodyText.includes('Открыть задачу'), 'после возврата шторка не на панели «История решений»').toBe(true);
     } finally { root.unmount(); }
   });
 

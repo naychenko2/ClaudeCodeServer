@@ -5,6 +5,7 @@
 // плюс раздел «Проект Г» (project.html): каждый экран, панель и слой проекта × 2 темы × 360/390 × 4 состояния и сценарий,
 // плюс раздел «Чат Г» (chat.html): каждый экран, панель и слой чата × 2 темы × 360/390 × 4 состояния и сценарий,
 // плюс раздел «Композер Г» (composer.html): каждый пункт × 2 темы × 360/390 × 6 состояний, инвентаризация и сценарий:
+// плюс раздел «Вход Г» (onboarding.html): каждый экран и слой × 2 темы × 360/390 × свои состояния и первый запуск от входа до чата:
 // ошибки консоли, горизонтальное переполнение, цели меньше 40 px, сырые цвета
 // вне блока токенов, совпадение блока токенов с frontend/src/lib/theme.css,
 // плюс прокликивание переходов внутри телефона.
@@ -22,7 +23,7 @@ const fails = [];
 const theme = readFileSync(join(root, 'frontend/src/lib/theme.css'), 'utf8').trimEnd();
 const START = '/* ===== ТОКЕНЫ: начало (вставлено из frontend/src/lib/theme.css) ===== */\n';
 const END = '\n/* ===== ТОКЕНЫ: конец ===== */';
-for (const file of ['index.html', 'kit.html', 'hub.html', 'project.html', 'chat.html', 'composer.html']) {
+for (const file of ['index.html', 'kit.html', 'hub.html', 'project.html', 'chat.html', 'composer.html', 'onboarding.html']) {
   const html = readFileSync(join(here, file), 'utf8');
   const a = html.indexOf(START), b = html.indexOf(END);
   if (a < 0 || b < 0) { fails.push(`${file}: нет маркеров блока токенов`); continue; }
@@ -34,7 +35,8 @@ for (const file of ['index.html', 'kit.html', 'hub.html', 'project.html', 'chat.
 for (const [file, href, what] of [['index.html', 'kit.html', '«Каркас Г»'], ['index.html', 'hub.html', '«Хаб Г»'], ['kit.html', 'hub.html', '«Хаб Г»'],
   ['index.html', 'project.html', '«Проект Г»'], ['kit.html', 'project.html', '«Проект Г»'], ['hub.html', 'project.html', '«Проект Г»'],
   ['index.html', 'chat.html', '«Чат Г»'], ['kit.html', 'chat.html', '«Чат Г»'], ['hub.html', 'chat.html', '«Чат Г»'], ['project.html', 'chat.html', '«Чат Г»'],
-  ['index.html', 'composer.html', '«Композер Г»'], ['chat.html', 'composer.html', '«Композер Г»'], ['composer.html', 'chat.html', '«Чат Г»']])
+  ['index.html', 'composer.html', '«Композер Г»'], ['chat.html', 'composer.html', '«Композер Г»'], ['composer.html', 'chat.html', '«Чат Г»'],
+  ['index.html', 'onboarding.html', '«Вход Г»'], ['onboarding.html', 'chat.html', '«Чат Г»'], ['onboarding.html', 'hub.html', '«Хаб Г»']])
   if (!readFileSync(join(here, file), 'utf8').includes(`href="${href}"`)) fails.push(`${file} не ссылается на ${what} (${href})`);
 
 // 2. Живая проверка витрины концепций
@@ -1179,8 +1181,196 @@ if (shots) for (const t of ['light', 'dark']) {
   await page.locator('body').screenshot({ path: join(shots, `composer-390-${t}.png`) });
   await page.setViewportSize({ width: 1500, height: 900 });
 }
-await browser.close();
 
-console.log(`состояний проверено: ${states} в витрине концепций, ${kitStates} в «Каркасе Г» (× 13 примитивов), ${hubStates} в «Хабе Г» (${entries.length} экранов и слоёв), ${projStates} в «Проекте Г» (${pEntries.length} экранов, панелей и слоёв), ${chatStates} в «Чате Г» (${cEntries.length} экранов, панелей и слоёв), ${compStates} в «Композере Г» (${kEntries.length} пунктов)`);
+// 10. «Вход Г» (onboarding.html): каждый экран и слой × 2 темы × 360/390 × свои состояния, затем первый запуск пальцем
+const onbUrl = pathToFileURL(join(here, 'onboarding.html')).href;
+await page.goto('about:blank'); await page.goto(`${onbUrl}#login/light/360/full`); await page.waitForSelector('.phone');
+const onbSet = h => page.evaluate(x => window.onbSet(x), h);
+const oEntries = await page.evaluate(() => window.onbEntries());
+const onbMd = readFileSync(join(here, 'screens-onboarding.md'), 'utf8');
+// Перечень волны — пункт 32 раздела 5 proposal.md: вход, знакомство, онбординг проекта, переходы
+for (const id of ['login', 'start', 'intro', 'introdone', 'intromenu', 'newproj', 'folder', 'model', 'pstart', 'lead', 'pintro', 'pdone', 'chat', 'chats'])
+  if (!oEntries.some(e => e.id === id)) fails.push(`вход: нет экрана «${id}» из перечня волны`);
+if (oEntries.find(e => e.id === 'login')?.states.join(',') !== 'full,empty,loading,error,rate,offline') fails.push('вход: у формы входа нет трёх ошибок (неверная пара, лимит, сеть)');
+for (const e of oEntries) {
+  if (!new RegExp(`^\\| \\*\\*[^|]+\\*\\* \\(\`${e.id}\`\\)[^\\n]*(\\|[^|\\n]{20,}){5}\\|$`, 'm').test(onbMd)) fails.push(`screens-onboarding.md: нет строки для «${e.id}» в таблице экранов`);
+  if (!onbMd.includes(`| \`${e.id}\` |`)) fails.push(`screens-onboarding.md: нет переходов для «${e.id}»`);
+}
+// Где каждое состояние обязано быть видно: в теле экрана, а у слоя — в шторке
+const ONB_STATE = {
+  full: '[data-state="full"]', empty: '[data-state="empty"] :is(.empty, [data-empty])', loading: '[data-state="loading"] [aria-busy="true"]',
+  error: '[data-state="error"] :is(.eic.err, .ferr)', rate: '[data-state="rate"] .ferr', offline: '[data-state="offline"] .ferr',
+};
+let onbStates = 0;
+for (const e of oEntries) for (const t of ['light', 'dark']) for (const w of [360, 390]) for (const s of e.states) {
+  const tag = `вход ${e.id}/${t}/${w}/${s}`;
+  await onbSet(`${e.id}/${t}/${w}/${s}`);
+  for (const m of await measure()) fails.push(`${tag}: ${m}`);
+  const info = await page.evaluate(([sel, layer, st]) => {
+    const ph = document.querySelector('.phone');
+    const where = layer ? ph.querySelector('.sheet') : ph;
+    const cur = ph.querySelectorAll('.steps [aria-current="step"]').length, all = ph.querySelectorAll('.steps li').length, done = ph.querySelectorAll('.steps li.done').length;
+    return {
+      theme: document.documentElement.dataset.theme, w: Math.round(ph.getBoundingClientRect().width),
+      state: !!where?.querySelector(sel), tabbar: ph.querySelectorAll('.tabbar').length, composer: ph.querySelectorAll('.composer').length,
+      layer: ph.querySelectorAll('.sheet').length, steps: all, stepOk: all > 0 && (cur === 1 || done === all),
+      retry: !!where?.querySelector(`[data-state="${st}"] [data-act="retry"]`), login: ph.querySelector('[data-act="login"]')?.disabled,
+      errInFull: ph.querySelectorAll('[data-state="full"] .eic.err, [data-state="full"] [aria-busy], [data-state="full"] .ferr').length,
+      dd: [...document.querySelectorAll('#spec dd')].filter(d => d.textContent.trim().length > 20).length,
+      raw: /undefined|NaN|\$\{/.test(ph.textContent + ph.innerHTML.replace(/<path[^>]*>/g, '')),
+    };
+  }, [ONB_STATE[s], e.layer, s]);
+  if (info.theme !== t) fails.push(`${tag}: тема не применилась`);
+  if (Math.abs(info.w - w) > 1) fails.push(`${tag}: телефон шириной ${info.w}, а не ${w}`);
+  if (!info.state) fails.push(`${tag}: не видно состояния (${ONB_STATE[s]})${e.layer ? ' в шторке' : ''}`);
+  if (s === 'full' && info.errInFull) fails.push(`${tag}: в обычном состоянии видна ошибка или загрузка`);
+  if ((s === 'error' || s === 'offline') && !info.retry) fails.push(`${tag}: у ошибки нет «Повторить»`);
+  if (s === 'rate' && !info.login) fails.push(`${tag}: при лимите попыток «Войти» активна`);
+  if (e.layer && !info.layer) fails.push(`${tag}: шторка не открыта`);
+  // Таббар — только у корня «Чатов», откуда начинается работа; до входа и в знакомстве его нет
+  if (!e.layer && info.tabbar !== (e.tab ? 1 : 0)) fails.push(`${tag}: ${e.tab ? 'у «Чатов» нет таббара' : 'таббар на экране первого запуска'}`);
+  if (!e.layer && info.composer !== (e.comp ? 1 : 0)) fails.push(`${tag}: ${e.comp ? 'нет композера' : 'композер там, где разговора нет'}`);
+  if (e.steps && !info.stepOk) fails.push(`${tag}: полоса шагов без текущего шага`);
+  if (info.dd !== 6) fails.push(`${tag}: неполная анатомия (${info.dd} из 6)`);
+  if (info.raw) fails.push(`${tag}: в разметке undefined / NaN / незакрытый шаблон`);
+  onbStates++;
+}
+
+// Первый запуск пальцем: 360, светлая — вход → знакомство → «Позже» → возврат → итог → проект → руководитель → чат
+const ofail = m => fails.push(`вход: ${m}`);
+const or = (sel, o) => page.locator(`.phone ${sel}`, o);
+const oat = async (id, why) => {
+  await page.waitForFunction(x => document.querySelector('.phone .screen')?.dataset.screen === x, id, { timeout: 2000 }).catch(() => {});
+  const c = await page.locator('.phone .screen').getAttribute('data-screen'); if (c !== id) ofail(`${why}: ждали экран «${id}», стало «${c}»`);
+};
+const ostep = () => or('.steps [aria-current="step"]').count().then(n => n ? or('.steps [aria-current="step"]').textContent() : '(нет)');
+const otitle = async () => (await or('[data-sheet-title]').count()) ? or('[data-sheet-title]').textContent() : '(шторки нет)';
+await onbSet('login/light/360/empty');
+try {
+  // Вход: пустая форма заперта, ввод открывает «Войти», «Вхожу…» ведёт в «Чаты» первого запуска
+  if (!(await or('[data-act="login"]').isDisabled())) ofail('«Войти» активна при пустых полях');
+  await or('[data-input="user"]').fill('andrey'); await or('[data-input="pass"]').fill('parol');
+  if (await or('[data-act="login"]').isDisabled()) ofail('«Войти» не ожила после ввода имени и пароля');
+  await or('[aria-label="Показать пароль"]').click();
+  if ((await or('[data-input="pass"]').getAttribute('type')) !== 'text') ofail('«Показать пароль» не показал пароль');
+  await or('[data-act="login"]').click();
+  if (!(await or('[aria-busy="true"]').count())) ofail('после «Войти» не видно «Вхожу…»');
+  await oat('start', '«Войти» в первый запуск');
+  if (!(await or('.tabbar').count())) ofail('у «Чатов» первого запуска нет таббара');
+  // Знакомство: шаг 1 → ответ → шаг 2 → «Позже» → карточка «Продолжить» → тот же шаг
+  await or('[data-act="intro-open"]').click(); await oat('intro', '«Познакомиться»');
+  if ((await ostep()) !== 'О вас') ofail(`знакомство началось не с «О вас», а с «${await ostep()}»`);
+  if (await or('.tabbar').count()) ofail('в знакомстве виден таббар');
+  if (!(await or('[data-act="send"]').isDisabled())) ofail('«Отправить» активна с пустым полем');
+  await or('[data-input="draft"]').fill('Андрей, делаю AI Home'); await or('[data-act="send"]').click();
+  if ((await ostep()) !== 'Имя и характер') ofail('ответ не перевёл знакомство на шаг «Имя и характер»');
+  if (!(await or('.msg-u', { hasText: 'Андрей, делаю AI Home' }).count())) ofail('ответ не встал в ленту');
+  await or('[data-act="intro-later"]').first().click(); await oat('start', '«Позже» в знакомстве');
+  if (!(await or('[data-act="intro-open"]', { hasText: 'Продолжить знакомство' }).count())) ofail('после «Позже» карточка не предлагает «Продолжить знакомство»');
+  if (!(await or('.toast').count())) ofail('«Позже» не сказал, что разговор сохранён');
+  await or('[data-act="intro-open"]').click();
+  if ((await ostep()) !== 'Имя и характер') ofail('«Продолжить знакомство» не вернуло на тот же шаг');
+  // «⋯» → «Применить итоги» → диалог → «Ассистент готов»; Esc снимает диалог, затем шторку
+  await or('[aria-label="Ещё действия знакомства"]').click();
+  if ((await otitle()) !== 'Знакомство') ofail('«⋯» не открыл шторку знакомства');
+  await or('[data-act="dlg"][data-v="apply"]').click();
+  if (!(await or('.dialog').count())) ofail('«Применить итоги» без подтверждения');
+  await page.keyboard.press('Escape');
+  if (await or('.dialog').count()) ofail('Esc не снял диалог');
+  await or('[data-act="dlg"][data-v="apply"]').click(); await or('[data-act="dlg-ok"]').click();
+  await oat('introdone', '«Применить итоги»');
+  if ((await or('.steps li.done').count()) !== 3) ofail('в итоге знакомства полоса шагов не закрыта');
+  // Новый проект: пустое название запирает «Создать», путь новой папки идёт за названием, модель и папка — из шторок
+  await or('[data-act="go"][data-v="newproj"]').click(); await oat('newproj', '«Создать первый проект»');
+  await or('[data-input="pName"]').fill('');
+  if (!(await or('[data-act="create"]').isDisabled())) ofail('«Создать проект» активна без названия');
+  await or('[data-input="pName"]').fill('Блог про сад');
+  if (!(await or('[data-path]').textContent()).endsWith('/blog-pro-sad')) ofail(`путь новой папки не идёт за названием: ${await or('[data-path]').textContent()}`);
+  await or('[aria-label^="Модель по умолчанию"]').click();
+  if ((await otitle()) !== 'Модель по умолчанию') ofail('поле модели не открыло шторку');
+  await or('[data-act="pick-model"][data-v="sonnet"]').click();
+  if ((await or('[data-model]').textContent()) !== 'Sonnet 5.5' || (await or('.sheet').count())) ofail('выбор модели не встал в поле или шторка не закрылась');
+  await or('[data-act="fmode"][data-v="existing"]').click();
+  if (!(await or('[data-act="create"]').isDisabled())) ofail('«Создать проект» активна без выбранной папки');
+  await or('[aria-label="Выбрать папку"]').click();
+  if ((await otitle()) !== 'Папка проекта') ofail('поле папки не открыло шторку');
+  if (!(await or('[data-act="pick-folder"][data-v$="AI Home"]').isDisabled())) ofail('занятую проектом папку можно выбрать');
+  await or('.grip').click();
+  if ((await or('.sheet').getAttribute('data-detent')) !== 'half') ofail('ручка не опустила шторку папки до половины');
+  await or('[data-act="pick-folder"][data-v$="moj-sajt"]').click();
+  if ((await or('[data-path]').textContent()) !== '/home/an/Projects/moj-sajt') ofail('выбранная папка не встала в поле');
+  await or('[data-act="create"]').click(); await oat('pstart', '«Создать проект»');
+  if ((await or('[data-title]').textContent()) !== 'Блог про сад') ofail('проект открылся не с тем названием');
+  // Шторка «Руководитель проекта»: путь «под ключ» и путь интервью
+  await or('[data-act="ov"][data-v="lead"]').click();
+  if ((await otitle()) !== 'Руководитель проекта') ofail('карточка не открыла шторку «Руководитель проекта»');
+  if ((await or('[data-act="quick"][aria-pressed="true"]').count())) ofail('тип проекта выбран заранее');
+  await page.keyboard.press('Escape');
+  if (await or('.sheet').count()) ofail('Esc не закрыл шторку руководителя');
+  await or('[data-act="ov"][data-v="lead"]').click(); await or('[data-act="pintro-open"]').click(); await oat('pintro', '«Познакомиться с проектом»');
+  if ((await ostep()) !== 'Тип') ofail('знакомство с проектом началось не с «Тип»');
+  for (const a of ['Код: сайт', 'Блог и страницы']) { await or('[data-input="draft"]').fill(a); await or('[data-act="send"]').click(); }
+  if ((await ostep()) !== 'Каркас' || !(await or('[data-card="preset"]').count())) ofail('после двух ответов нет шага «Каркас» с карточкой');
+  await or('[data-act="intro-later"]').first().click(); await oat('pstart', '«Позже» в знакомстве с проектом');
+  if (!(await or('[data-act="pintro-open"]', { hasText: 'Продолжить знакомство' }).count())) ofail('карточка проекта не предлагает «Продолжить знакомство»');
+  await or('[data-act="pintro-open"]').click();
+  if ((await ostep()) !== 'Каркас') ofail('возврат в знакомство с проектом не на «Каркас»');
+  await or('[data-act="preset-yes"]').click();
+  if ((await ostep()) !== 'Команда' || !(await or('[data-card="persona"]').count())) ofail('«Создать» каркас не довёл до «Команды» с карточкой персоны');
+  await or('[data-act="lead-make"]').click(); await oat('pdone', '«Сделать персоной по умолчанию»');
+  await or('[data-act="chat-proj"]').click(); await oat('chat', '«Открыть первый чат»');
+  if (!(await or('.hdr', { hasText: 'Лев' }).count())) ofail('первый чат проекта не с руководителем');
+  if (await or('.tabbar').count()) ofail('в чате виден таббар');
+  await or('[data-act="tip"]').first().click();
+  if (!(await or('[data-input="draft"]').inputValue())) ofail('подсказка не легла в поле');
+  await or('[data-act="send"]').click();
+  if (!(await or('.msg-u').count())) ofail('реплика из подсказки не встала в ленту');
+  await or('[aria-label="Назад"]').click(); await oat('pdone', '«назад» из чата');
+  await or('[data-act="to-project"]').click(); await oat('pstart', '«К проекту»');
+  if (!(await or('.opt', { hasText: 'Лев ведёт проект' }).count())) ofail('обзор проекта не показывает руководителя');
+  // «Под ключ по типу»: новый проект без руководителя → чип → руководитель есть, интервью не нужно
+  await onbSet('lead/light/360/full');
+  await or('[data-act="quick"][data-v="docs"]').click();
+  if (await or('.sheet').count()) ofail('чип типа не закрыл шторку');
+  if (!(await or('.opt', { hasText: 'Каркас «Документы»' }).count())) ofail('«Под ключ» не дал руководителя с каркасом «Документы»');
+  // Проект уже есть: вход ведёт сразу к списку, строка — в чат с перепиской, «назад» — к списку
+  await onbSet('login/light/360/full');
+  await page.click('#c-flow [data-v="back"]');
+  await or('[data-act="login"]').click(); await oat('chats', '«Войти» при готовом проекте');
+  if (await or('[data-card="intro"]').count()) ofail('при готовом проекте висит приглашение к знакомству');
+  await or('[data-act="chat-list"]').first().click(); await oat('chat', 'строка «Чатов»');
+  if (!(await or('.msg-a').count())) ofail('чат из списка без переписки');
+  await or('[aria-label="Назад"]').click(); await oat('chats', '«назад» из чата списка');
+  // Ошибки входа: «Ввести пароль заново» чистит пароль, «Повторить» снимает «нет сети»
+  await onbSet('login/light/360/error');
+  await or('[data-act="retry"]').click();
+  if ((await or('[data-input="pass"]').inputValue()) || (await or('.ferr').count())) ofail('«Ввести пароль заново» не очистил пароль или ошибку');
+  await onbSet('login/light/360/offline');
+  await or('[data-act="retry"]').click();
+  if (await or('.banner').count()) ofail('«Повторить» не снял «Нет соединения»');
+  // Витрина: переключатели ширины и состояния
+  await page.click('#c-width [data-v="390"]');
+  if (Math.abs(await page.locator('.phone').evaluate(e => e.getBoundingClientRect().width) - 390) > 1) ofail('ширина 390 не применилась');
+  await page.click('#c-state [data-v="rate"]');
+  if (!(await or('[data-state="rate"]').count())) ofail('переключатель состояния не показал лимит попыток');
+} catch (e) { ofail(`сценарий оборвался: ${e.message.split('\n')[0]}`); }
+
+// Кадры «Входа Г»: весь первый запуск, 390, обе темы — сеткой 7 × 2
+if (shots) for (const t of ['light', 'dark']) {
+  await page.goto('about:blank'); await page.goto(onbUrl); await page.waitForSelector('.phone');
+  const parts = [];
+  for (const h of ['login/full', 'login/error', 'login/rate', 'login/offline', 'start/full', 'intro/full', 'introdone/full', 'newproj/full', 'folder/full', 'pstart/full', 'lead/full', 'pintro/full', 'pdone/full', 'chat/full']) {
+    const [id, s] = h.split('/');
+    await onbSet(`${id}/${t}/390/${s}`); await page.waitForTimeout(150);
+    parts.push(await page.locator('.phone').screenshot());
+  }
+  await page.setViewportSize({ width: 7 * 402, height: 900 });
+  await page.setContent(`<body style="margin:0; display:flex; flex-wrap:wrap; gap:12px; width:${7 * 402}px">${parts.map(b => `<img src="data:image/png;base64,${b.toString('base64')}">`).join('')}</body>`);
+  await page.locator('body').screenshot({ path: join(shots, `onboarding-390-${t}.png`) });
+  await page.setViewportSize({ width: 1500, height: 900 });
+}
+
+await browser.close();
+console.log(`состояний проверено: ${states} в витрине концепций, ${kitStates} в «Каркасе Г» (× 13 примитивов), ${hubStates} в «Хабе Г» (${entries.length} экранов и слоёв), ${projStates} в «Проекте Г» (${pEntries.length} экранов, панелей и слоёв), ${chatStates} в «Чате Г» (${cEntries.length} экранов, панелей и слоёв), ${compStates} в «Композере Г» (${kEntries.length} пунктов), ${onbStates} во «Входе Г» (${oEntries.length} экранов и слоёв)`);
 if (fails.length) { console.log(`ОШИБОК: ${fails.length}`); for (const f of [...new Set(fails)].slice(0, 60)) console.log(' - ' + f); process.exit(1); }
 console.log('ок: ошибок консоли нет, переполнения нет, все цели ≥ 40 px, сырых цветов вне токенов нет');

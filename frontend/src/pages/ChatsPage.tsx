@@ -10,7 +10,7 @@ import { startVisiblePoll, throttleRefetch } from '../lib/visiblePoll';
 import { navPush, navReplace, getNav, NAV_CHANGE_EVENT, type NavSnapshot } from '../lib/nav';
 import { showToast } from '../lib/toast';
 import { showArchivedToast } from '../lib/archiveToast';
-import { C, FONT, CHAT_COLUMN_W, SPLASH_W } from '../lib/design';
+import { C, FONT, CHAT_COLUMN_W, SPLASH_W, SP } from '../lib/design';
 import { useIsMobile, useWindowWidth, MOBILE_MAX, TABLET_MAX } from '../lib/breakpoints';
 import { Button, Island, IslandScaffold } from '../components/ui';
 import { PageCanvas } from '../components/ui/PageCanvas';
@@ -35,8 +35,10 @@ import { REVEAL_PANEL_EVENT, SLOT_WORKSPACE_PANEL_DEF, useSlot } from '../lib/su
 import type { RevealPanelDetail, WorkspacePanelDefApi, WorkspacePanelDefCtx } from '../lib/subsystems/registryCore';
 import { isGenPanelKey, markGenPanelDismissed } from '../lib/genPanelDismissed';
 import { plural } from '../lib/plural';
-import { ensurePersonasLoaded } from '../lib/personas';
-import { createChatWithContextPersona } from '../lib/defaultPersona';
+import { ensurePersonasLoaded, usePersonas } from '../lib/personas';
+import { createChatWithContextPersona, useMe } from '../lib/defaultPersona';
+import { OPEN_INTRO_EVENT } from '../features/onboarding/OnboardingPage';
+import { IntroInviteCard } from '../features/onboarding/IntroInviteCard';
 import { ensureTasksLoaded } from '../lib/tasks';
 import { markChatRead, useUnreadChatCount } from '../lib/chatReadState';
 import { isArchivedChat, matchChatFilter, loadChatFilters } from '../lib/chatFilters';
@@ -81,6 +83,16 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
 
   // Стор персон — чтобы ChatList показал аватар/имя персоны у её чатов
   useEffect(() => { void ensurePersonasLoaded(); }, []);
+  // Карточка-приглашение знакомства (В2, screens-onboarding.md «Первый вход · Чаты»):
+  // у новичка корень «Чатов» на мобиле — до раздела «Персоны» не дойти, приглашение
+  // стоит над списком. Гейт — производная одного состояния (me.needsOnboarding),
+  // никакого localStorage: «Позже»/завершение гасят карточку перечитыванием /me.
+  const me = useMe();
+  const personas = usePersonas();
+  const defaultPersona = me.defaultPersonaId
+    ? personas.find(p => p.id === me.defaultPersonaId)
+    : undefined;
+  const showIntroInvite = me.loaded && me.needsOnboarding && !!defaultPersona;
   // Стор задач — для резолва контекста «в рамках какой задачи» (ChatOriginBadge/артефакты)
   useEffect(() => { void ensureTasksLoaded(); }, []);
 
@@ -531,6 +543,20 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
           <>
             <HubHeader value="chats" onTab={onHubTab} auth={auth} onLogout={onLogout} />
             <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: '12px 16px 14px', position: 'relative' }}>
+              {/* Приглашение знакомства (В2): над списком, у новичка — до списка дел.
+                  «Познакомиться» открывает оверлей #/intro (OPEN_INTRO_EVENT слушает App),
+                  «Выбрать другого ассистента» — раздел «Персоны» (пикер не поднимаем:
+                  удалённый шаг-пикер не должен вернуться через заднюю дверь). */}
+              {showIntroInvite && defaultPersona && (
+                <div style={{ flexShrink: 0, marginBottom: SP.md }}>
+                  <IntroInviteCard
+                    persona={defaultPersona}
+                    going={!!me.onboardingSessionId}
+                    onStart={() => window.dispatchEvent(new CustomEvent(OPEN_INTRO_EVENT))}
+                    onPickAnother={() => onHubTab('personas')}
+                  />
+                </div>
+              )}
               <ChatList chats={chats} activeId={activeId} onSelect={selectChat} onNew={newChat} creating={creating} onEdited={handleChatEdited} onDeleted={handleChatDeleted} onArchive={handleArchive} isMobile workflowRunningFor={workflowRunningFor ?? undefined} status={listStatus} onRetry={retryList} />
               {/* Главная «+ Новый чат» 48 над таббаром (Х1, screens-hub.md:113):
                   висит над концом списка; в состояниях загрузки/ошибки скрыта —

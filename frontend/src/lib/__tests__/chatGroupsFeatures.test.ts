@@ -14,7 +14,7 @@
 // Тесты независимы от пояса: время — только ISO-строки фикстуры.
 
 import { describe, it, expect } from 'vitest';
-import { groupByFeatures, featureGroupTreeRows, sharedFeatureTitles, featureRoleFor, FEATURE_KIND_LABEL, featureKindCounts, featureMatchesKinds, shownFiltersModel, featureListSections } from '../chatGroups';
+import { groupByFeatures, featurePinnedChats, featureGroupTreeRows, sharedFeatureTitles, featureRoleFor, FEATURE_KIND_LABEL, featureKindCounts, featureMatchesKinds, shownFiltersModel, featureListSections } from '../chatGroups';
 import { ALL_FEATURE_KINDS, type FeatureKind } from '../chatFilters';
 import type { FeatureBucket, FeatureChatLink, FeatureIndexFeature, FeaturesIndex } from '../../types/featureIndex';
 import type { Session } from '../../types';
@@ -730,4 +730,68 @@ describe('FS-FL2a: сторож — featureListSections читает тольк�
   });
 });
 
+// === F2: секция «Закреплённые» и ключевой чат мимо фильтров (решение Андрея, 07.12) ===
+//   1. Закреплённый неключевой — в секции «Закреплённые» (featurePinnedChats),
+//      из групп фич и «Без фичи» убирается (excludeIds в groupByFeatures).
+//   2. Ключевой чат виден в группе первым при любых фильтрах (isVisible не отсекает).
+//   3. Закреплённый КЛЮЧЕВОЙ — в группе первым, в «Закреплённые» не попадает.
+describe('F2: закреплённые и ключевой чат (решение Андрея, 07.12)', () => {
+  // Фича A с ключевым чатом 'key'; чаты: 'a' (исполнитель), 'key' (ключевой),
+  // 'pin' (закреплённый неключевой, без фичи), 'child' (ребёнок закреплённого —
+  // проверка, что resolve и родители считаются по полному входу)
+  const mk = () => {
+    const feats = [{ ...feature('A', 'running'), keySessionId: 'key' }];
+    const idx = index(feats, { 'a': [link('A')], 'key': [link('A', 'key')] });
+    const chats = [
+      chat('a'),
+      chat('key'),
+      chat('pin', { isPinned: true }),
+      chat('child', { parentSessionId: 'pin' }),
+    ];
+    return { idx, chats };
+  };
 
+  it('а) закреплённый уходит в верхнюю секцию (неключевой): есть в featurePinnedChats, нет ни в одной группе с excludeIds', () => {
+    const { idx, chats } = mk();
+    const pinned = featurePinnedChats(chats, idx);
+    // В секции — только 'pin' (закреплённый, не ключевой)
+    expect(pinned.map(c => c.id)).toEqual(['pin']);
+    // С excludeIds — 'pin' отсутствует во всех группах (и в «Без фичи» тоже)
+    const groups = groupByFeatures(chats, idx, 'newest', { excludeIds: new Set(pinned.map(c => c.id)) });
+    expect(allChatIds(groups)).not.toContain('pin');
+    // Без excludeIds он был бы в «Без фичи» — sanity: исключение его действительно убрало
+    const without = groupByFeatures(chats, idx);
+    expect(allChatIds(without)).toContain('pin');
+    // Ребёнок закреплённого не теряется: его группа родителя считается по полному входу
+    // (у 'child' нет своей фичи, родитель 'pin' — без фичи → «Без фичи», но сам он там есть)
+    expect(allChatIds(groups)).toContain('child');
+  });
+
+  it('б) ключевой чат виден при фильтрах, которые его отсекают (isVisible = false, архивный ключевой)', () => {
+    const { idx, chats } = mk();
+    // Ключевой убран в архив: архивный срез — isVisible его не пропускает
+    const archivedKey = chats.map(c => c.id === 'key' ? { ...c, archivedAt: '2026-12-01T00:00:00Z' } : c);
+    const groups = groupByFeatures(archivedKey, idx);
+    const gA = groups.find(g => g.feature?.featureId === 'A')!;
+    // Мутация (в отчёте): убрать `c.id === keyId ||` из видимости featureGroupTreeRows
+    // → при isVisible=false строк нет вовсе — этот тест краснеет.
+    const rows = featureGroupTreeRows(gA.sessions, 'key', null, {
+      isVisible: () => false, collapsedIds: new Set<string>(), activeId: null,
+    });
+    expect(rows.map(r => r.chat.id)).toContain('key');
+    expect(rows[0].chat.id).toBe('key');
+  });
+
+  it('в) закреплённый ключевой: нет в featurePinnedChats, первой строкой в группе своей фичи', () => {
+    const { idx, chats } = mk();
+    // 'key' закреплён И ключевой → в «Закреплённые» не попадает (п. 3 решения)
+    const pinnedKey = chats.map(c => c.id === 'key' ? { ...c, isPinned: true } : c);
+    expect(featurePinnedChats(pinnedKey, idx).map(c => c.id)).toEqual(['pin']);
+    // В группе фичи — первым, хотя старый по дате
+    const older = pinnedKey.map(c => c.id === 'key' ? { ...c, updatedAt: '2026-10-18T08:00:00Z' } : c);
+    const groups = groupByFeatures(older, idx, 'newest', { excludeIds: new Set(['pin']) });
+    const gA = groups.find(g => g.feature?.featureId === 'A')!;
+    const rows = featureGroupTreeRows(gA.sessions, 'key', null, noTreeOpts);
+    expect(rows[0].chat.id).toBe('key');
+  });
+});

@@ -52,7 +52,7 @@ import { ChatCard, ROW_GAP } from './ChatCard';
 import { ChatTreeBranch, nestTreeRows, type ChatTreeNode } from './ChatTreeRow';
 import { ChatGroupingDnd } from './ChatGroupingDnd';
 import { ListDateDivider } from './ListDateDivider';
-import { groupChats, groupByTags, groupBySubjects, groupByFeatures, sortChatsFlat, chatTagsSorted, featureGroupByOptions, featureGroupChats, featureGroupTreeRows, featureRoleFor, NO_SUBJECT_KEY, featureListSections, type FeatureChatGroup, type FeatureGroupChats, type SubjectChatGroup, type TagChatGroup } from '../lib/chatGroups';
+import { groupChats, groupByTags, groupBySubjects, groupByFeatures, sortChatsFlat, chatTagsSorted, featureGroupByOptions, featureGroupChats, featureGroupTreeRows, featureRoleFor, featurePinnedChats, NO_SUBJECT_KEY, featureListSections, type FeatureChatGroup, type FeatureGroupChats, type SubjectChatGroup, type TagChatGroup } from '../lib/chatGroups';
 import { tagColor } from '../lib/tagRegistry';
 import { dateOnly } from './chat/feature/featureTime';
 import { TagAssignMenu } from './TagChip';
@@ -986,17 +986,28 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   // не готов (первый вход) — групп нет вовсе: экран рисует строку загрузки, а не
   // «Без фичи» — иначе приход индекса переносит все карточки из контейнера
   // «no-feature» в группы и весь список монтируется заново.
+  // F2 (решение Андрея, 07.12): секция «Закреплённые» режима «Фичи» — закреплённые
+  // чаты, не являющиеся ключевыми ни одной фичи индекса. Из групп фич и «Без фичи»
+  // они убираются (excludeIds ниже), но resolve и родители в groupByFeatures
+  // считаются по полному входу. Фильтры чата к секции применяются при рендере.
+  const featurePinned = useMemo(
+    () => (featuresMode && featuresReady)
+      ? featurePinnedChats(projectSessions, featuresIndex, sortOrder)
+      : [],
+    [featuresMode, featuresReady, projectSessions, featuresIndex, sortOrder],
+  );
+  const featurePinnedIds = useMemo(() => new Set(featurePinned.map(c => c.id)), [featurePinned]);
   const featureGroups: FeatureChatGroup[] | null = useMemo(
     () => {
       if (!(featuresMode && featuresReady)) return null;
       // Замер L1 (разрез §6.4): группировка по фичам и сортировка — фаза «группировка+сортировка»
       performance.mark('cpw2:group-features:start');
-      const groups = groupByFeatures(projectSessions, featuresIndex, sortOrder);
+      const groups = groupByFeatures(projectSessions, featuresIndex, sortOrder, { excludeIds: featurePinnedIds });
       performance.mark('cpw2:group-features:end');
       performance.measure('cpw2:group-features', 'cpw2:group-features:start', 'cpw2:group-features:end');
       return groups;
     },
-    [featuresMode, featuresReady, projectSessions, featuresIndex, sortOrder],
+    [featuresMode, featuresReady, projectSessions, featuresIndex, sortOrder, featurePinnedIds],
   );
   // Подсказка про залежи: чаты «без темы» старше нижней границы фона модель сама не тронет
   const sweepSince = project.subjectsSweepSince ? new Date(project.subjectsSweepSince).getTime() : null;
@@ -1294,8 +1305,19 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
       </div>
     );
 
+    // F2 (решение Андрея, 07.12, п. 1): секция «Закреплённые» — первой, над всеми
+    // секциями фич. Заголовок — тот же ListDateDivider, что у дней (мобила общая).
+    // Фильтры чата применяются как обычно (matchesFilters); окно монтажа не нужно —
+    // закреплённых мало, карточки рисуются напрямую.
+    const pinnedVisible = featurePinned.filter(matchesFilters);
     return (
       <>
+        {pinnedVisible.length > 0 && (
+          <div style={{ marginBottom: GROUP_GAP, display: 'flow-root' }}>
+            <ListDateDivider title="Закреплённые" plain />
+            {pinnedVisible.map(c => renderCard(c))}
+          </div>
+        )}
         {noFeaturesState}
         {calm}
         {sections.map(sec => sec.key === 'closed' ? (

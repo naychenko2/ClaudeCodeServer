@@ -16,6 +16,13 @@ public interface IFeatureChatLinks
     // для имени нет: обычный/исполнительский/общий неоднозначный чат, чат удалён или чужой.
     // Старые входы переименования чата по этому ответу отказывают (FeatureChatRenameRequired).
     string? KeyFeatureIdOf(string ownerId, string chatId);
+
+    // Ф3 (гейт координатора фичи): чат — ключевой чат фичи для ПРАВИЛ, а не для имени.
+    // true, если чат — первое живое звено цепочки FeatureKeyChain хотя бы одного эпика
+    // владельца (Role=feature) со статусом не Done: то же правило, по которому идут доклады
+    // (TaskExecutionService.ResolveFeatureKeyChat), а не KeyChatOf для имени (Б1).
+    // Гейт «координатор не пишет код» действует только при этом признаке И персоне чата.
+    bool IsFeatureCoordinatorChat(string ownerId, string chatId);
 }
 
 // Отказ старого входа переименования чата (Б1): имя ключевого чата задаёт название фичи.

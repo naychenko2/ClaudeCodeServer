@@ -35,13 +35,17 @@ public sealed class PersonaLayerBuilder
     private readonly ISphereDirectory? _spheres;
     private readonly ILogger<PersonaLayerBuilder> _log;
     private readonly ChildMode.IChildModeGate? _childGate;
+    // Ф3 (гейт координатора фичи): шов «чат — ключевой чат фичи». Ленивый (Lazy<…>, как у
+    // ChatNaming/ChatVisibility): нет подсистемы задач — шва нет, признак false.
+    private readonly Lazy<IFeatureChatLinks>? _featureLinks;
 
     public PersonaLayerBuilder(SessionStore store, McpEndpoint endpoint, PersonaManager personas,
         PersonaBindingsService bindings, PersonaAgentFileSync? agentSync, ProjectManager projects,
         ISphereDirectory? spheres, ILogger<PersonaLayerBuilder> log,
-        ChildMode.IChildModeGate? childGate = null)
+        ChildMode.IChildModeGate? childGate = null, Lazy<IFeatureChatLinks>? featureLinks = null)
     {
         _childGate = childGate;
+        _featureLinks = featureLinks;
         _store = store;
         _endpoint = endpoint;
         _personas = personas;
@@ -420,7 +424,29 @@ public sealed class PersonaLayerBuilder
     internal static readonly string[] ChildDisallowedBuiltins =
         ["Bash", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Skill"];
 
-    internal IReadOnlyList<string>? BuildExtraDisallowed(string? ownerId, Persona? persona, Session session)
+    // Ф3 (гейт координатора фичи): чат — ключевой чат фичи (первое живое звено цепочки
+    // FeatureKeyChain хотя бы одного открытого эпика владельца). Шов резолвится лениво
+    // (Lazy<IFeatureChatLinks>, как у ChatNaming): нет шва или владельца — false. Сбой шва
+    // (чтение задач бросило) — false с предупреждением в лог: признак не роняет сборку
+    // контекста, ход стартует без гейта (fail-open только на сбое шва, не на данных).
+    internal bool IsFeatureCoordinatorChat(Session session, string? ownerId)
+    {
+        if (_featureLinks is null || ownerId is null) return false;
+        try
+        {
+            return _featureLinks.Value.IsFeatureCoordinatorChat(ownerId, session.Id);
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex,
+                "Признак чата-координатора фичи не посчитан ({ChatId}): шов задач бросил — гейт не действует",
+                session.Id);
+            return false;
+        }
+    }
+
+    internal IReadOnlyList<string>? BuildExtraDisallowed(string? ownerId, Persona? persona, Session session,
+        bool featureCoordinator = false)
     {
         var byPersona = PersonaAccessPolicy.BuildExtraDisallowed(persona,
             webAllowed: _bindings.EffectiveToolEnabled(ownerId, persona, "web"),
@@ -430,7 +456,19 @@ public sealed class PersonaLayerBuilder
         // второй рубеж и признак для ветки сабагентов (Task в запретах = персон-агентов ходу не даём).
         if (_childGate?.IsChild(ownerId) == true)
             byPersona = [.. (byPersona ?? []), .. ChildDisallowedBuiltins.Except(byPersona ?? [], StringComparer.Ordinal)];
-        if (session.TeamImplement is not { } team) return byPersona;
+        if (session.TeamImplement is not { } team)
+        {
+            // Ф3: ключевой чат фичи (с персоной — признак считает вызывающий) — правка файлов
+            // запрещена, как координатору штаба: работа идёт задачами на исполнителей.
+            // ModeDisallowed (ExitPlanMode) сюда НЕ добавляем — он про план-режим штаба.
+            if (featureCoordinator)
+            {
+                var featureExtra = new List<string>(byPersona ?? []);
+                featureExtra.AddRange(TeamImplementPrompts.CoordinatorDisallowed);
+                return featureExtra;
+            }
+            return byPersona;
+        }
         // Режим включён — ExitPlanMode запрещён всегда (Э8): на стадиях интервью и планирования
         // штаб сидит в план-режиме, и штатная карточка plan_review дала бы второе согласование
         // поверх командной карточки плана. Правки файлов режет отдельная настройка.

@@ -511,4 +511,12 @@ public sealed record LlmSessionContext(
     // сервер тоже держит сам (адаптер его не передаёт). Аргументы — (text, steerId).
     // true — поставлено либо уже было (дедуп по steerId); false — отказ постановки (QueueFull).
     // null — шов не подан (тесты/старый контракт): адаптер восстановление не предлагает.
-    Func<string, string, Task<bool>>? RestoreSteer = null);
+    Func<string, string, Task<bool>>? RestoreSteer = null,
+    // Ф3 (гейт координатора фичи): «координатор не пишет код» — Edit/Write/NotebookEdit
+    // запрещены запуску, shell-запись гардится (CoordinatorWriteGuard), режим прав
+    // поднимается до Auto (PermissionModeGuard). Считается ОДИН раз при сборке контекста
+    // запуска (TurnLaunchContextFactory.Compose): TeamImplement.CoordinatorNoCode ИЛИ
+    // ключевой чат фичи с персоной (признак шва IFeatureChatLinks). Хранимый Session.Mode
+    // не переписывается: смена признака возвращает чат в режим, выбранный человеком.
+    // false — гейт не действует.
+    bool CoordinatorNoCode = false);

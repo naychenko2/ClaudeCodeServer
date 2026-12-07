@@ -496,11 +496,25 @@ describe('WorkspacePage: sessionId чата доезжает до FileViewer', (
 // ── Заглушки: ловим пропсы ChatPanel и FileViewer ──
 
 
-  const mountPage = () => mount(createElement(WorkspacePage, {
+  const mountPage = (): any => mount(createElement(WorkspacePage, {
     project,
     auth: { serverUrl: 'http://x', token: 't', username: 'u', role: 'user' },
     onGoToProjects: () => {}, onSwitchHub: () => {}, onLogout: () => {},
   } as any));
+
+  // П1: панель «Изменения» у взрослого живёт в шторке панелей — открываем её
+  // кнопкой шапки «Панели» (в container) и кнопкой рельсы «Изменения» (шторка —
+  // портал в body, fake-DOM).
+  const openChangesSheet = async (container: any) => {
+    const panels = findNodeByAttr(container, 'aria-label', 'Панели');
+    expect(panels, 'кнопки «Панели» в шапке нет').not.toBeNull();
+    act(() => { (reactProps(panels) as { onClick?: () => void }).onClick!(); });
+    await act(async () => { vi.advanceTimersByTime(50); });
+    const changes = findNodeByAttr((globalThis as any).document.body, 'aria-label', 'Изменения');
+    expect(changes, 'кнопки рельсы «Изменения» нет').not.toBeNull();
+    act(() => { (reactProps(changes) as { onClick?: () => void }).onClick!(); });
+    await act(async () => { vi.advanceTimersByTime(50); });
+  };
 
   it('мобильная ветка: файл из ленты чата открывается с sessionId этого чата', async () => {
     (globalThis as any).window.innerWidth = 360;
@@ -538,8 +552,10 @@ describe('WorkspacePage: sessionId чата доезжает до FileViewer', (
   it('открытие из дерева сбрасывает пару: тот же файл, открытый из чата, затем из дерева — без sessionId', async () => {
     (globalThis as any).window.innerWidth = 360;
     wsState.leftTab = 'changes';
-    mountPage();
+    const { container } = mountPage();
     await act(async () => { vi.advanceTimersByTime(100); });
+    // П1: шторку панелей открываем ДО открытия файла — открытый файл скрывает шапку
+    await openChangesSheet(container);
     act(() => { cap.chatOnOpenFile!('docs/a.md', 'chatA'); });
     await act(async () => { vi.advanceTimersByTime(100); });
     expect(cap.viewer, 'контроль: из чата — с sessionId').toEqual({ filePath: 'docs/a.md', sessionId: 'chatA' });
@@ -575,8 +591,10 @@ describe('WorkspacePage: sessionId чата доезжает до FileViewer', (
   it('FS-F1g: страница фичи открыта — taskId и branch до FileViewer; из дерева — оба сброшены, подпись «К фиче»', async () => {
     (globalThis as any).window.innerWidth = 360;
     wsState.leftTab = 'changes';
-    mountPage();
+    const { container } = mountPage();
     await act(async () => { vi.advanceTimersByTime(100); });
+    // П1: шторку панелей открываем ДО открытия файла — открытый файл скрывает шапку
+    await openChangesSheet(container);
     act(() => {
       (globalThis as any).window.dispatchEvent(new CustomEvent('cc-open-feature', {
         detail: { featureId: 'f1', fromChatId: 'chatA', fromChat: true },
@@ -588,6 +606,8 @@ describe('WorkspacePage: sessionId чата доезжает до FileViewer', (
     expect(cap.viewerTaskId, 'контроль: taskId со страницы фичи').toBe('t1');
     expect(cap.viewerBranch, 'branch доехал до FileViewer').toBe('feat/x');
     expect(cap.viewerBackLabel, 'со страницы фичи — «К фиче»').toBe('К фиче');
+    expect(treeCap.onOpenFile, 'дерево отдало обработчик открытия').not.toBeNull();
+    expect(treeCap.onOpenFile, 'дерево отдало обработчик открытия').not.toBeNull();
     act(() => { treeCap.onOpenFile!('docs/a.md'); });
     await act(async () => { vi.advanceTimersByTime(100); });
     expect(cap.viewerTaskId, 'из дерева taskId сброшен').toBeUndefined();
@@ -608,8 +628,10 @@ describe('WorkspacePage: sessionId чата доезжает до FileViewer', (
   it('FS-F1g: страница фичи не открыта — подпись возврата не ставится', async () => {
     (globalThis as any).window.innerWidth = 360;
     wsState.leftTab = 'changes';
-    mountPage();
+    const { container } = mountPage();
     await act(async () => { vi.advanceTimersByTime(100); });
+    await openChangesSheet(container);
+    expect(treeCap.onOpenFile, 'дерево отдало обработчик открытия').not.toBeNull();
     act(() => { treeCap.onOpenFile!('docs/a.md'); });
     await act(async () => { vi.advanceTimersByTime(100); });
     expect(cap.viewer?.filePath).toBe('docs/a.md');

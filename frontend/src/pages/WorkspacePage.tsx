@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo, useLayoutEffect, useReducer, type ReactNode } from 'react';
 import { anchorFor, nextFileTaskAnchor, type FileTaskAnchor } from '../lib/featureOpenFile';
-import { Plus, MessageCircle, Network, Puzzle, GitCompare, BookOpen, DraftingCompass, ListChecks, Plug, Users, Settings, Lightbulb, TriangleAlert, WifiOff, type LucideIcon } from 'lucide-react';
+import { Plus, MessageCircle, Network, Puzzle, GitCompare, BookOpen, DraftingCompass, ListChecks, Plug, Users, Settings, Lightbulb, TriangleAlert, WifiOff, Search, LayoutGrid, type LucideIcon } from 'lucide-react';
 import type { Project, Session, SkillsData, AuthState, Task, ProjectService, SessionContextEntry, ChildSurface } from '../types';
 import { displayNameOf } from '../types';
 import { DeviceAgentGate } from '../components/DeviceAgentGate';
@@ -14,7 +14,15 @@ import { GitCommitView } from '../components/GitCommitView';
 import { GitChangesRail } from '../components/GitChangesRail';
 import { VideoPanel } from '../features/video/VideoPanel';
 import { useVideoPlaying, useVideoCenter } from '../lib/videoStage';
-import { keyAllowed, pluginPanelKey, workspaceKeysFor, childWorkspaceKeys, type PanelKey, type RailBadgeInfo } from './workspace/panelCatalog';
+import { keyAllowed, pluginPanelKey, workspaceKeysFor, childWorkspaceKeys, PROJECT_RAIL_KEYS, projectPanelCatalogKeys, PROJECT_SHEET_ALL, panelMetaResolved, RAIL_GROUPS, type PanelKey, type RailBadgeInfo } from './workspace/panelCatalog';
+import { getPanelSheet, setPanelSheet, type PanelSheetHeight } from '../lib/panelSheetState';
+import { MobileSheet } from '../components/ui/MobileSheet';
+import { CountBadge } from '../components/ui/CountBadge';
+import { InlineSegmented } from '../components/ui/InlineSegmented';
+import { ProjectIcon } from '../features/projects/ProjectIcon';
+import { useFeaturesIndex } from '../lib/featuresIndex';
+import type { FeatureIndexFeature } from '../types/featureIndex';
+import { ProgressBar } from '../components/ui/ProgressBar';
 import { KnowledgePanel } from '../components/KnowledgePanel';
 import { ModelsSpendModal } from '../features/modelsSpend/ModelsSpendModal';
 import { PaymentReminderBar } from '../features/modelsSpend/PaymentReminderBar';
@@ -25,7 +33,7 @@ import { readStoredUserId } from '../lib/offline';
 import { loadWorkspaceState, saveWorkspaceState, loadFileFullscreenPref, saveFileFullscreenPref, isLeftTab, LEFT_TABS, type LeftTab } from '../lib/workspaceState';
 import { api, type PluginInfo, type PluginPanelView } from '../lib/api';
 import { chatNeighborForArchive } from '../lib/chatUpdate';
-import { SUBSYSTEMS, useActiveSubsystemKeys, useSubsystem } from '../lib/subsystems';
+import { SUBSYSTEMS, useActiveSubsystemKeys, useSubsystem, isSubsystemEnabled } from '../lib/subsystems';
 import { REVEAL_PANEL_EVENT, SLOT_WORKSPACE_PANEL_DEF, useSlot, useSlotItem, type RevealPanelDetail } from '../lib/subsystems/registry';
 import { markGenPanelDismissed } from '../lib/genPanelDismissed';
 import { ContextPanelHost } from '../components/generation/ContextPanelHost';
@@ -35,7 +43,7 @@ import { markChatRead } from '../lib/chatReadState';
 import { refreshProjectActivity } from '../lib/projectActivity';
 import { useWatchdogPresence } from '../lib/watchdogPresence';
 import { acceptDraftReplyInWorkspace } from '../lib/draftReply';
-import { C, FONT, SHADOW, SP } from '../lib/design';
+import { C, FONT, FS, R, SHADOW, SP } from '../lib/design';
 import { MOBILE_MAX, MOBILE_QUERY, TABLET_MAX } from '../lib/breakpoints';
 import { PillSwitch } from '../components/Toolbar';
 import { ToolbarOverflowMenu, type OverflowItem } from '../components/ToolbarOverflowMenu';
@@ -45,6 +53,7 @@ import { getLocalModelEngineStats, useLocalModelWatcher } from '../features/loca
 import { menuStatus, triggerDot, triggerTitleFor } from '../features/localModel/format';
 import { PluginFrame, PluginPanelsSwitcher, useHasInstalledPlugins, useInstalledPlugins, panelDisplayName, pluginIconFor } from '../features/plugins';
 import { BackButton, Button, IconButton, Modal } from '../components/ui';
+import { PressableArea } from '../components/ui/PressableArea';
 import { Menu, MenuItem } from '../components/ui/Menu';
 import { LogOut, User } from 'lucide-react';
 import { PageCanvas } from '../components/ui/PageCanvas';
@@ -125,6 +134,10 @@ import { EmptyState } from '../components/ui/EmptyState';
 // его свежим, а лишний запрос на каждый переход не нужен. Устаревший список без нужного чата не годится
 // (mustContain) — идём на сервер.
 const FRESH_LIST_MS = 10_000;
+
+// Секции проекта под шапкой 56 (П1 волны мобильного редизайна): смена на месте,
+// стек не растёт. leftTab синхронизируется: «Чаты» → 'sessions', «Задачи» → 'tasks'.
+type ProjectSection = 'overview' | 'chats' | 'features' | 'tasks';
 
 interface Props {
   project: Project;
@@ -1142,6 +1155,38 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
     return parseHash(window.location.hash)?.featureId != null ? 'chat' : 'sidebar';
   });
 
+  // ===== П1 волны мобильного редизайна: секции проекта и шторка панелей =====
+  // Секции под шапкой («Обзор · Чаты · Фичи · Задачи», screens-project.md): смена на
+  // месте, стек не растёт. leftTab остаётся источником для ребёнка и для кода,
+  // завязанного на него (tasksMode, центральные режимы): взрослые секции синхронизируют
+  // его, чтобы центр/задачи/чат продолжали работать (сегмент «Задачи» → leftTab='tasks').
+  const [projectSection, setProjectSection] = useState<ProjectSection>(() => {
+    // Чат в адресе (диплинк на страницу фичи) — стартуем с «Чатов»: возврат из чата
+    // ведёт туда, откуда пришли, а чат открывается из «Чатов» и «Обзора»
+    return parseHash(window.location.hash)?.featureId != null ? 'chats' : 'overview';
+  });
+  // Шторка панелей открыта. Содержимое (панель/высота/папка) живёт в panelSheetState
+  // по projectId: «назад» с экрана содержимого возвращает шторку туда же (спека,
+  // «Правила переходов», п. 1). mode 'all' — каталог «Все панели», в состояние стора
+  // не пишется: закрыв шторку, вернёмся на панель, с которой уходили в каталог.
+  const [panelSheetOpen, setPanelSheetOpen] = useState(false);
+  const [sheetMode, setSheetMode] = useState<'panel' | 'all'>('panel');
+  // Зеркало панели стора в стейте (стор модульный, рендер не подписывает): меняется
+  // тапом по рельсе/каталогу, при открытии шторки перечитывается из panelSheetState
+  const [sheetPanel, setSheetPanel] = useState(() => getPanelSheet(project.id).panel);
+  // Возврат из экрана содержимого (файл/коммит) — шторка открывается заново на своём
+  // состоянии (панель/высота/папка из panelSheetState)
+  const [panelSheetReturn, setPanelSheetReturn] = useState(false);
+  const openPanelSheet = useCallback((opts?: { all?: boolean }) => {
+    setSheetMode(opts?.all ? 'all' : 'panel');
+    setSheetPanel(getPanelSheet(project.id).panel);
+    setPanelSheetOpen(true);
+  }, [project.id]);
+  const closePanelSheet = useCallback(() => {
+    setPanelSheetOpen(false);
+    setPanelSheetReturn(false);
+  }, []);
+
 const windowWidth = useWindowWidth();
   const viewportH = useViewportHeight();
   const isMobile = windowWidth <= MOBILE_MAX;
@@ -1192,6 +1237,120 @@ const windowWidth = useWindowWidth();
   // Все источники — уже подписанные сторы/стейт; git тянем тем же глобальным стором
   // (ensureGit — идемпотентная первичная загрузка, чтобы кружок был виден до открытия панели).
   const gitState = useGitState(project.id);
+
+  // ===== П1: данные шапки 56 и «Обзора» =====
+  // Текущая ветка git для шапки 56 (имя и ветка): первая current из списка веток.
+  const sheetBranch = useMemo(
+    () => (gitState.branches ?? []).find(b => b.current)?.name ?? null,
+    [gitState.branches]);
+  // Кнопка «Панели» с бейджем изменений (счётчик незафиксированных файлов git —
+  // тот же источник, что у рельсы десктопа)
+  const sheetChangesCount = useMemo(() => {
+    if (!gitState.status) return 0;
+    return new Set([...gitState.status.staged, ...gitState.status.unstaged, ...gitState.status.untracked].map(f => f.path)).size;
+  }, [gitState.status]);
+
+  // «Идущая фича» и список фич для сегмента «Фичи»: срез индекса проекта.
+  const featureIndex = useFeaturesIndex(project.id);
+  // Недавние чаты для «Обзора»: список проекта, топ-2 по updatedAt.
+  const [overviewSessions, setOverviewSessions] = useState<Session[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    listProjectSessions(project.id).then(list => {
+      if (!cancelled) setOverviewSessions(list.slice(0, 2));
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [project.id]);
+  // «Ждут вас»: задачи проекта со стопом исполнителя, явным ожиданием человека или
+  // ожиданием устройства — тот же предикат, что «исполнитель ждёт человека» в карточках.
+  const overviewWaitingTasks = useMemo(() => allTasks
+    .filter(t => t.projectId === project.id
+      && t.status !== 'done'
+      && (t.awaitingHumanSince != null || t.executorStoppedAt != null || t.deviceWaitSince != null))
+    .slice(0, 2), [allTasks, project.id]);
+
+  // Переключение секции взрослого: сегмент меняет содержимое на месте (стек не растёт).
+  // leftTab синхронизируется: «Чаты» → 'sessions', «Задачи» → 'tasks' — центр
+  // (tasksMode = leftTab === 'tasks') и чат продолжают работать.
+  const handleSectionSwitch = useCallback((s: ProjectSection) => {
+    setProjectSection(s);
+    if (s === 'chats') setLeftTab('sessions');
+    if (s === 'tasks') setLeftTab('tasks');
+  }, []);
+  // Поиск в шапке 56: сегмент «Чаты» — там инлайн-поиск чатов SessionList'а.
+  const handleHeaderSearch = useCallback(() => handleSectionSwitch('chats'), [handleSectionSwitch]);
+
+  // Содержимое секций взрослого на телефоне: обзор / чаты / фичи / задачи.
+  // «Чаты» и «Задачи» — те же панели, что у ребёнка (leftTab синхронизируется).
+  const renderSectionContent = () => {
+    switch (projectSection) {
+      case 'overview': return (
+        <ProjectOverviewMobile
+          waitingTasks={overviewWaitingTasks}
+          features={featureIndex.features}
+          sessions={overviewSessions}
+          changesCount={sheetChangesCount}
+          onOpenTask={t => { setLeftTab('tasks'); handleSelectTask(t); }}
+          // На страницу фичи без роста стека: setOpenFeatureId + navReplace — адрес с featureId
+          onOpenFeature={fid => { setOpenFeatureId(fid); navReplace({ screen: 'project', project, view: isMobile ? 'chat' : 'sidebar', file: null, task: null, feature: fid }); }}
+          onOpenChat={s => handleSelectSession(s)}
+          onSection={handleSectionSwitch}
+          onPanel={k => { setSheetPanel(k); setPanelSheet(project.id, { panel: k }); setSheetMode('panel'); setPanelSheetOpen(true); }}
+          onAllPanels={() => openPanelSheet({ all: true })}
+        />
+      );
+      case 'chats': return <SessionList project={project} activeSession={activeSession} onSelect={handleSelectSession} onSessionUpdated={handleSessionUpdated} onSessionsListChanged={handleSessionsListChanged} onCleared={handleClearSession} onActiveDeleted={leaveActiveChat} isMobile={isMobile} workflowRunningFor={workflowRunningFor ?? undefined} />;
+      case 'features': return (
+        <ProjectFeaturesMobile
+          features={featureIndex.features}
+          onOpenFeature={fid => { setOpenFeatureId(fid); navReplace({ screen: 'project', project, view: 'sidebar', file: null, task: null, feature: fid }); }}
+        />
+      );
+      case 'tasks': return <TasksPanel project={project} selectedTaskId={selectedTaskId} onSelect={handleSelectTask} isMobile={isMobile} boardMode={projectBoard} onBoardMode={handleProjectBoard} onEditColumns={openColumnsEditor} groupTab={projectGroupTab} onGroupTab={setProjectGroupTab} filters={taskListFilters} onFilters={setTaskListFilters} />;
+      default: return null;
+    }
+  };
+
+  // П1: тело панели в мобильной шторке — те же ветки, что у прежних вкладок телефона
+  // (один источник тел; для ребёнка тот же набор остаётся вкладками). Открытие
+  // содержимого (файл/дифф/коммит/задача) закрывает шторку и ставит возврат:
+  // «назад» вернёт шторку на ту же панель/высоту/папку.
+  const renderSheetPanelBody = (key: string): ReactNode => {
+    switch (key) {
+      case 'files': return (
+        <div style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+          <FileExplorer project={project} activeFilePath={openFile} isMobile alwaysShowIcons={isTablet} onOpenFile={p => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenFileFromTree(p); }} onAddToKnowledge={handleAddToKnowledge} onAddFolderToKnowledge={handleAddFolderToKnowledge} onRemoveFromKnowledge={handleRemoveFromKnowledge} indexedFileNames={indexedFileNames} indexingFiles={indexingFiles} indexingFolders={indexingFolders} onAttachToChat={activeSession && !fileFullscreen ? handleAttachToChat : undefined} />
+        </div>
+      );
+      case 'tasks': return (
+        <TasksPanel project={project} selectedTaskId={selectedTaskId} onSelect={t => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleSelectTask(t); }} isMobile boardMode={projectBoard} onBoardMode={handleProjectBoard} onEditColumns={openColumnsEditor} groupTab={projectGroupTab} onGroupTab={setProjectGroupTab} filters={taskListFilters} onFilters={setTaskListFilters} />
+      );
+      case 'changes': return (
+        <GitChangesRail project={project} onOpenDiff={p => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenGitDiff(p); }} onOpenFile={p => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenFileFromTree(p); }} onOpenCommit={(sha, path) => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenCommit(sha, path); }} activeFilePath={openFile ?? openCommitFile} activeCommitSha={openCommitSha} onCommit={handleCommitVia} changedBy={gitState.changedBy} />
+      );
+      case 'team': return (
+        <ProjectPersonasPanel project={project} selectedId={personaCreating ? null : selectedPersonaId} onSelect={handlePersonaSelect} onNew={handlePersonaNew} onShowTeam={handleShowTeam} teamActive={!selectedPersonaId && !personaCreating} />
+      );
+      case 'skills': return <SkillsPanel projectId={project.id} project={project} onChanged={setSkillsData} />;
+      case 'knowledge': return <KnowledgePanel project={project} isMobile alwaysShowIcons={isTablet} />;
+      case 'docs': return <DocsPanel project={project} onOpenFile={p => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenFileFromTree(p); }} onAttachToChat={handleAttachToChat} activeFilePath={openFile} onCloseFile={backFromFile} />;
+      case 'dossiers': return <DossierHistoryPanel project={project} auth={auth} activeFilePath={openFile ?? openCommitFile} chatExcludedFromDossiers={!!activeSession?.excludeFromDossiers} onOpenChat={handleOpenTaskSession} onOpenTask={handleOpenDossierTask} onOpenCommit={(sha, path) => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenCommit(sha, path); }} />;
+      case 'plugins': return <PluginPanelsSwitcher project={project} plugins={installedPlugins} onOpenPlugins={() => setEditProjectOpen(true)} onClose={closePanelSheet} />;
+      case 'terminal': return (
+        <DeviceAgentGate project={project}><TerminalPanelContent terminals={terminals} activeTerminalId={activeTerminalId} onSelect={id => { if (id) setMobileView('chat'); }} onCreate={handleCreateTerminal} onStop={handleStopTerminal} onActivity={setTerminalBusy} /></DeviceAgentGate>
+      );
+      case 'preview': return (
+        <DeviceAgentGate project={project}><PreviewPanelContent projectId={project.id} project={project} services={previewServices} activePreviewId={activePreviewId} onSelect={id => { if (id) setMobileView('chat'); }} onStart={startService} onStop={stopService} onRefresh={refreshServices} /></DeviceAgentGate>
+      );
+      default: return (
+        // Панели без мобильного тела (notes/video/characters/voices/localModel):
+        // честное пустое состояние — вид панели на телефоне приходит в следующих шагах
+        <div style={{ padding: SP.md }}>
+          <EmptyState icon={<LayoutGrid size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />} title="Панель на компьютере" subtitle="Этот раздел пока открывается в полной версии на компьютере." />
+        </div>
+      );
+    }
+  };
   // Открытые наружу дев-серверы — второй кружок «Сервисов». Список сквозной по проектам
   // владельца (тот же, что в блоке «Открыто наружу» внутри панели): забытая витрина
   // соседнего проекта — ровно то, ради чего индикатор и нужен, и прятать её за
@@ -2714,6 +2873,11 @@ const windowWidth = useWindowWidth();
   const closeCommitView = () => {
     setOpenCommitSha(null);
     if (isMobile) setMobileView('sidebar');
+    // П1: коммит был открыт из панели шторки — «назад» возвращает шторку туда же
+    if (isMobile && panelSheetReturn) {
+      setPanelSheetReturn(false);
+      setPanelSheetOpen(true);
+    }
   };
 
   // Смена git-скоупа/коммита в панели «Изменения» — центральную область сбрасываем
@@ -2742,6 +2906,12 @@ const windowWidth = useWindowWidth();
     setGitStagePath(null);
     setFileFullscreen(false);
     if (isMobile) setMobileView('sidebar');
+    // П1: файл был открыт из панели шторки — «назад» возвращает шторку туда же:
+    // та же панель, та же высота, та же папка (panelSheetState по projectId)
+    if (isMobile && panelSheetReturn) {
+      setPanelSheetReturn(false);
+      setPanelSheetOpen(true);
+    }
     // feature: openFeatureId — файл, открытый СО СТРАНИЦЫ ФИЧИ, при закрытии возвращает
     // адрес к сегменту фичи (иначе navReplace схлопнул бы его и «назад» вёл мимо).
     // Вне страницы фичи openFeatureId=null — поведение не меняется.
@@ -2936,7 +3106,9 @@ const windowWidth = useWindowWidth();
         {/* Верхняя шапка — только в режиме списка (sidebar). В режиме чата своя
             самодостаточная шапка ChatHeaderBar с кнопкой «назад»; у файла — шапка FileViewer */}
         {!openFile && mobileView === 'sidebar' && (
-          <div ref={projectTabsHeaderRef} data-testid="mobile-header" style={{ position: 'relative', padding: '10px 14px', borderBottom: `1px solid ${C.border}`, background: C.bgPanel, display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+          <div ref={projectTabsHeaderRef} data-testid="mobile-header" style={{ position: 'relative', padding: 0, borderBottom: `1px solid ${C.border}`, background: C.bgPanel, display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
+            {isChildScreen ? (
+            <div style={{ position: 'relative', padding: '10px 14px', display: 'flex', alignItems: 'center', gap: 10 }}>
             {/* Скрытый эталон: compact-пилюли всех вкладок — по ним меряем, сколько влезает */}
             <div ref={projectTabsProbeRef} aria-hidden style={{ position: 'absolute', visibility: 'hidden', pointerEvents: 'none', top: 0, left: 0, display: 'flex', gap: 3, whiteSpace: 'nowrap' }}>
               {leftTabOptions.map((opt, i) => (
@@ -3001,6 +3173,19 @@ const windowWidth = useWindowWidth();
                 )}
               </div>
             )}
+            </div>
+            ) : (
+              <ProjectMobileHeader
+                project={project}
+                branch={sheetBranch}
+                section={projectSection}
+                onSection={handleSectionSwitch}
+                onBack={onGoToProjects}
+                onSearch={handleHeaderSearch}
+                onPanels={() => openPanelSheet()}
+                changesCount={sheetChangesCount}
+              />
+            )}
           </div>
         )}
         {/* Полоса-напоминание об оплате (макет spend-payment-reminder.md §2): на телефоне
@@ -3019,7 +3204,7 @@ const windowWidth = useWindowWidth();
             Ридер, как и файл, занимает контентную зону целиком — сайдбар уступает */}
         <div style={{ flex: 1, display: !openFile && !readerOpenMobile && mobileView === 'sidebar' ? 'flex' : 'none', flexDirection: 'column', overflow: 'hidden' }}>
           <div style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-            {leftTab === 'sessions'
+            {isChildScreen ? (leftTab === 'sessions'
               // Ребёнку — детская панель уроков (Х-W4-78, дефект fab7e418): в штатном
               // SessionList ребёнку нечем действовать (тулбар фильтров и действия карточек
               // закрыты И11), а «Новый урок» — та же детская точка создания, что в доке
@@ -3060,7 +3245,7 @@ const windowWidth = useWindowWidth();
                   <FileExplorer project={project} activeFilePath={openFile} isMobile={isMobile} alwaysShowIcons={isTablet} onOpenFile={handleOpenFileFromTree} onAddToKnowledge={handleAddToKnowledge} onAddFolderToKnowledge={handleAddFolderToKnowledge} onRemoveFromKnowledge={handleRemoveFromKnowledge} indexedFileNames={indexedFileNames} indexingFiles={indexingFiles} indexingFolders={indexingFolders} onAttachToChat={activeSession && !fileFullscreen ? handleAttachToChat : undefined} />
                 </div>
               )
-            }
+            ) : renderSectionContent()}
           </div>
         </div>
         {/* Мягкое приглашение к знакомству с проектом (фича default-personas-onboarding).
@@ -3202,6 +3387,22 @@ const windowWidth = useWindowWidth();
             onProjectUpdated={handleProjectUpdated}
             openMembers={editMembersOpen}
             onClose={closeProjectSettings}
+          />
+        )}
+        {/* П1: шторка панелей проекта — MobileSheet с рельсой из пяти и каталогом
+            «Все панели». Панель/высота/папка помнятся по projectId (panelSheetState) */}
+        {panelSheetOpen && (
+          <ProjectPanelSheet
+            project={project}
+            mode={sheetMode}
+            onMode={setSheetMode}
+            panel={sheetPanel}
+            onPanel={k => { setPanelSheet(project.id, { panel: k }); setSheetPanel(k); }}
+            onClose={closePanelSheet}
+            badges={railBadges}
+            defaultHeight={getPanelSheet(project.id).height}
+            onHeightChange={h => setPanelSheet(project.id, { height: h })}
+            renderBody={renderSheetPanelBody}
           />
         )}
         {/* Детские слоты мобильной ветки: опрос времени (мостик без графики), панель
@@ -3497,5 +3698,347 @@ const windowWidth = useWindowWidth();
         />
       )}
     </PageCanvas>
+  );
+}
+
+// ===== П1 волны мобильного редизайна: внутренние компоненты проекта =====
+
+// Шапка 56 (screens-project.md, экран «Обзор»): назад, значок, имя и ветка, поиск,
+// «Панели» с бейджем изменений. Пилюли вкладок ушли — имя получает всю ширину:
+// «qa3…» короткого имени больше не режется (ellipsis остаётся для физически
+// не влезающего длинного имени).
+function ProjectMobileHeader({ project, branch, section, onSection, onBack, onSearch, onPanels, changesCount }: {
+  project: Project;
+  branch: string | null;
+  section: ProjectSection;
+  onSection: (s: ProjectSection) => void;
+  onBack: () => void;
+  onSearch: () => void;
+  onPanels: () => void;
+  changesCount: number;
+}) {
+  return (
+    <>
+      <div style={{ height: 56, display: 'flex', alignItems: 'center', gap: 6, padding: '0 10px 0 4px' }}>
+        <BackButton isMobile onClick={onBack} title={project.name} ariaLabel="К проектам" />
+        <ProjectIcon project={project} size={32} />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontWeight: 700, fontSize: FS.md, color: C.textHeading, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', lineHeight: 1.2 }}>{project.name}</div>
+          {branch && <div style={{ fontSize: FS.xs, color: C.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', lineHeight: 1.3 }}>{branch}</div>}
+        </div>
+        <IconButton isMobile size="md" tone="muted" ariaLabel="Поиск" onClick={onSearch}>
+          <Search size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+        </IconButton>
+        <span style={{ position: 'relative', flexShrink: 0 }}>
+          <IconButton isMobile size="md" tone="muted" ariaLabel="Панели" onClick={onPanels}>
+            <LayoutGrid size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+          </IconButton>
+          {changesCount > 0 && <CountBadge value={changesCount} tone="muted" />}
+        </span>
+      </div>
+      {/* Сегменты «Обзор · Чаты · Фичи · Задачи»: смена на месте, стек не растёт */}
+      <div style={{ padding: '2px 12px 10px', borderTop: `1px solid ${C.borderLight}` }}>
+        <InlineSegmented<ProjectSection> full isMobile value={section} onChange={onSection} options={[
+          { value: 'overview', label: 'Обзор', title: 'Обзор' },
+          { value: 'chats', label: 'Чаты', title: 'Чаты' },
+          { value: 'features', label: 'Фичи', title: 'Фичи' },
+          { value: 'tasks', label: 'Задачи', title: 'Задачи' },
+        ]} />
+      </div>
+    </>
+  );
+}
+
+// Метка фичи по bucket индекса: тот же язык, что карточки фич в обзоре.
+function projectFeatureTag(bucket: FeatureIndexFeature['bucket']): { label: string; color: string } | null {
+  switch (bucket) {
+    case 'attention': return { label: 'ждёт вас', color: C.warning };
+    case 'running': return { label: 'идёт', color: C.accent };
+    case 'merged': return { label: 'смержена', color: C.accent };
+    case 'idle': return { label: 'стоит', color: C.textMuted };
+    case 'closed': return { label: 'готова', color: C.textMuted };
+    default: return null;
+  }
+}
+
+// Сегмент «Фичи» на телефоне (П1): существующие данные индекса, вид — П2.
+function ProjectFeaturesMobile({ features, onOpenFeature }: {
+  features: FeatureIndexFeature[];
+  onOpenFeature: (featureId: string) => void;
+}) {
+  // Порядок: сначала то, что ждёт человека, потом идущие, потом остальное
+  const order: Record<FeatureIndexFeature['bucket'], number> = { attention: 0, running: 1, merged: 2, idle: 3, closed: 4 };
+  const sorted = [...features].sort((a, b) => order[a.bucket] - order[b.bucket]);
+  if (sorted.length === 0) {
+    return (
+      <EmptyState icon={<ListChecks size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />} title="Фич пока нет" subtitle="Фичу заводит руководитель проекта — здесь появится её состояние и шаги." />
+    );
+  }
+  return (
+    <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch', display: 'flex', flexDirection: 'column', gap: SP.sm, padding: `${SP.sm}px ${SP.md}px ${SP.xl}px` }}>
+      {sorted.map(f => {
+        const rail = f.rail ?? [];
+        const done = rail.filter(s => s.state === 'done').length;
+        const total = rail.length || 8;
+        const tag = projectFeatureTag(f.bucket);
+        return (
+          <PressableArea key={f.featureId} onPress={() => onOpenFeature(f.featureId)} style={{
+            background: C.bgCard, border: `1px solid ${C.borderLight}`, borderRadius: R.xl,
+            padding: SP.sm, display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'stretch',
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, minWidth: 0 }}>
+              {tag && <span style={{ width: 8, height: 8, borderRadius: '50%', background: tag.color, flexShrink: 0 }} />}
+              <span style={{ fontSize: FS.md, fontWeight: 600, color: C.textHeading, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left' }}>{f.title}</span>
+              {tag && <span style={{ fontSize: FS.xs, fontWeight: 600, color: tag.color, flexShrink: 0 }}>{tag.label}</span>}
+            </div>
+            <ProgressBar value={total ? done / total : 0} style={{ height: 4 }} />
+            <span style={{ fontSize: FS.xs, color: C.textMuted, textAlign: 'left' }}>{done} из {total} {plural(total, 'стадия', 'стадии', 'стадий')}</span>
+          </PressableArea>
+        );
+      })}
+    </div>
+  );
+}
+
+// Строка 56 «Обзора» (макет .row.r56): точка-статус, название, подпись справа/снизу.
+function ProjectOverviewRow({ dot, title, subtitle, badge, onClick }: {
+  dot?: string;
+  title: string;
+  subtitle?: string | null;
+  badge?: string;
+  onClick: () => void;
+}) {
+  return (
+    <PressableArea onPress={onClick} style={{
+      display: 'flex', alignItems: 'center', gap: SP.sm, minHeight: 56, padding: '8px 10px',
+      borderRadius: R.lg, width: '100%',
+    }}>
+      {dot && <span style={{ width: 8, height: 8, borderRadius: '50%', background: dot, flexShrink: 0 }} />}
+      <span style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: 1, minWidth: 0 }}>
+        <span style={{ fontSize: FS.md, color: C.textHeading, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left' }}>{title}</span>
+        {subtitle && <span style={{ fontSize: FS.xs, color: C.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left' }}>{subtitle}</span>}
+      </span>
+      {badge && <span style={{ fontSize: FS.xs, fontWeight: 600, color: C.warning, flexShrink: 0 }}>{badge}</span>}
+    </PressableArea>
+  );
+}
+
+// Карточка-секция «Обзора» (макет .card): заголовок-капс + строки.
+function ProjectOverviewCard({ title, more, children }: {
+  title: string;
+  more?: { label: string; onClick: () => void };
+  children: ReactNode;
+}) {
+  return (
+    <div style={{
+      background: C.bgCard, border: `1px solid ${C.borderLight}`, borderRadius: R.xl,
+      padding: SP.sm, display: 'flex', flexDirection: 'column', gap: 2,
+    }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, padding: '2px 10px 6px' }}>
+        <span style={{ fontSize: FS.xs, fontWeight: 700, letterSpacing: 0.5, textTransform: 'uppercase', color: C.textSecondary, flex: 1, textAlign: 'left' }}>{title}</span>
+        {more && (
+          // Цель 40 и по ширине: короткое «Все» само по себе уже 40 (ui_probe 360/390)
+          <Button size="xs" variant="ghost" onClick={more.onClick} style={{ minWidth: 40 }}>{more.label}</Button>
+        )}
+      </div>
+      {children}
+    </div>
+    );
+}
+
+// Обзор проекта (screens-project.md, экран «project»): «Ждут вас», идущая фича,
+// недавние чаты, вход в панели. Четыре блока, каждый — карточка-секция.
+function ProjectOverviewMobile({ waitingTasks, features, sessions, changesCount, onOpenTask, onOpenFeature, onOpenChat, onSection, onPanel, onAllPanels }: {
+  waitingTasks: Task[];
+  features: FeatureIndexFeature[];
+  sessions: Session[];
+  changesCount: number;
+  onOpenTask: (t: Task) => void;
+  onOpenFeature: (featureId: string) => void;
+  onOpenChat: (s: Session) => void;
+  onSection: (s: ProjectSection) => void;
+  onPanel: (k: string) => void;
+  onAllPanels: () => void;
+}) {
+  // Идущие фичи — bucket 'running'; идущая фича — первая из них
+  const running = features.filter(f => f.bucket === 'running');
+  const runningProgress = (f: FeatureIndexFeature): { done: number; total: number } => {
+    const rail = f.rail ?? [];
+    const done = rail.filter(s => s.state === 'done').length;
+    return { done, total: rail.length || 8 };
+  };
+  return (
+    <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch', display: 'flex', flexDirection: 'column', gap: SP.sm, padding: `${SP.sm}px ${SP.md}px ${SP.xl}px` }}>
+      {/* «Ждут вас»: задачи со стопом/ожиданием; пусто — карточки нет (не шумим) */}
+      {waitingTasks.length > 0 && (
+        <ProjectOverviewCard title={`Ждут вас · ${waitingTasks.length}`}>
+          {waitingTasks.map(t => (
+            <ProjectOverviewRow
+              key={t.id}
+              dot={C.warning}
+              title={t.title}
+              subtitle={t.awaitingHumanReason ?? t.executorStopReason ?? t.deviceWaitReason ?? null}
+              badge="ждёт вас"
+              onClick={() => onOpenTask(t)}
+            />
+          ))}
+        </ProjectOverviewCard>
+      )}
+      {/* Идущие фичи: карточка-кнопка с прогрессом; «Все» — сегмент «Фичи» */}
+      {running.length > 0 && (
+        <ProjectOverviewCard title={`Фичи · ${running.length} ид${running.length === 1 ? 'ёт' : 'ут'}`} more={{ label: 'Все', onClick: () => onSection('features') }}>
+          {running.slice(0, 2).map(f => {
+            const { done, total } = runningProgress(f);
+            return (
+              <PressableArea key={f.featureId} onPress={() => onOpenFeature(f.featureId)} style={{
+                display: 'flex', flexDirection: 'column', gap: 6, minHeight: 56, padding: '10px 12px',
+                borderRadius: R.lg, width: '100%', alignItems: 'stretch',
+              }}>
+                <span style={{ fontSize: FS.md, color: C.textHeading, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left' }}>{f.title}</span>
+                <ProgressBar value={total ? done / total : 0} style={{ height: 4 }} />
+                <span style={{ fontSize: FS.xs, color: C.textMuted, textAlign: 'left' }}>{done} из {total} {plural(total, 'стадия', 'стадии', 'стадий')}</span>
+              </PressableArea>
+            );
+          })}
+        </ProjectOverviewCard>
+      )}
+      {/* Недавние чаты: строки 56 (аватар/иконка, имя, время), «Все» → сегмент «Чаты» */}
+      {sessions.length > 0 && (
+        <ProjectOverviewCard title="Недавние чаты" more={{ label: 'Все', onClick: () => onSection('chats') }}>
+          {sessions.map(s => (
+            <ProjectOverviewRow
+              key={s.id}
+              title={s.name ?? 'Без названия'}
+              subtitle={s.lastMessage ?? null}
+              onClick={() => onOpenChat(s)}
+            />
+          ))}
+        </ProjectOverviewCard>
+      )}
+      {/* Панели проекта: строки 48 — Изменения (N), Файлы, Документы, История решений */}
+      <ProjectOverviewCard title="Панели проекта" more={{ label: 'Все', onClick: onAllPanels }}>
+        {[
+          { k: 'changes', label: 'Изменения', sub: changesCount > 0 ? `${changesCount} ${plural(changesCount, 'файл', 'файла', 'файлов')}` : null, dot: changesCount > 0 ? C.warning : undefined },
+          { k: 'files', label: 'Файлы' },
+          { k: 'docs', label: 'Документы' },
+          { k: 'dossiers', label: 'История решений' },
+        ].map(({ k, label, sub, dot }) => (
+          <ProjectOverviewRow key={k} dot={dot} title={label} subtitle={sub} onClick={() => onPanel(k)} />
+        ))}
+      </ProjectOverviewCard>
+    </div>
+  );
+}
+
+// Кнопка рельсы 40×40: иконка панели + бейдж (счётчики railBadges).
+function ProjectRailButton({ k, active, badge, onClick }: {
+  k: string;
+  active: boolean;
+  badge?: RailBadgeInfo;
+  onClick: () => void;
+}) {
+  // «Все панели» — псевдоключ режима каталога, меты в реестре у него нет
+  const meta = k === PROJECT_SHEET_ALL
+    ? { title: 'Все панели', Icon: LayoutGrid }
+    : panelMetaResolved(k as PanelKey);
+  const Icon = meta.Icon;
+  return (
+    <span style={{ position: 'relative', flexShrink: 0 }}>
+      <IconButton isMobile size="md" tone="muted" ariaLabel={meta.title} title={meta.title} active={active} onClick={onClick}>
+        <Icon size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+      </IconButton>
+      {badge?.primary != null && badge.primary > 0 && (
+        <CountBadge value={badge.primary} tone={badge.primaryTone ?? 'accent'} />
+      )}
+    </span>
+  );
+}
+
+// Рельса шторки (решение Андрея): Файлы · Задачи · Изменения · Команда + пятой
+// «Все панели» — каталог группами. Рельса меняет панель в той же шторке, высота
+// сохраняется (panelCatalog: PROJECT_RAIL_KEYS).
+function ProjectRail({ active, allActive, badges, onPanel, onAll }: {
+  active: string | null;
+  allActive: boolean;
+  badges: Partial<Record<PanelKey, RailBadgeInfo>>;
+  onPanel: (k: string) => void;
+  onAll: () => void;
+}) {
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '4px 10px 2px' }}>
+      {PROJECT_RAIL_KEYS.map(k => (
+        <ProjectRailButton key={k} k={k} active={allActive === false && active === k} badge={badges[k]} onClick={() => onPanel(k)} />
+      ))}
+      {/* Пятая кнопка — «Все панели»: каталог остальных, панелью не является */}
+      <span style={{ flex: 1 }} />
+      <ProjectRailButton k="__all__" active={allActive} badge={undefined} onClick={onAll} />
+    </div>
+  );
+}
+
+// Шторка панелей проекта (П1, screens-project.md «Панели» и «Все панели»): MobileSheet
+// с рельсой из пяти; панель рисуется в теле шторки; каталог — панель PROJECT_SHEET_ALL
+// группами строк 48 с пометкой «на рельсе». Высота и панель помнятся по projectId
+// (panelSheetState), рельса меняет панель, высоту не трогает.
+function ProjectPanelSheet({ project, mode, onMode, panel, onPanel, onClose, badges, defaultHeight, onHeightChange, renderBody }: {
+  project: Project;
+  mode: 'panel' | 'all';
+  onMode: (m: 'panel' | 'all') => void;
+  panel: string;
+  onPanel: (k: string) => void;
+  onClose: () => void;
+  badges: Partial<Record<PanelKey, RailBadgeInfo>>;
+  defaultHeight: PanelSheetHeight;
+  onHeightChange: (h: PanelSheetHeight) => void;
+  renderBody: (k: string) => ReactNode;
+}) {
+  // Каталог: панели воркспейса проекта минус чатные/сессионные, выключенная
+  // подсистема пропадает (workspaceKeysFor с предикатом состава)
+  const catalog = useMemo(() => projectPanelCatalogKeys(k => isSubsystemEnabled(k)), [project.id]);
+  // Группы каталогa: сначала содержимое проекта (RAIL_GROUPS[0]), потом инструменты
+  // (RAIL_GROUPS[1]); порядок внутри группы — порядок реестра
+  const groups = useMemo(() => {
+    const [projectKeys, toolsKeys] = RAIL_GROUPS;
+    return [
+      { title: 'Проект', keys: catalog.filter(k => projectKeys.includes(k)) },
+      { title: 'Инструменты', keys: catalog.filter(k => toolsKeys.includes(k)) },
+    ].filter(g => g.keys.length > 0);
+  }, [catalog]);
+  return (
+    <MobileSheet
+      onClose={onClose}
+      defaultHeight={defaultHeight}
+      onHeightChange={onHeightChange}
+      rail={<ProjectRail active={panel} allActive={mode === 'all'} badges={badges} onPanel={k => { onMode('panel'); onPanel(k); }} onAll={() => onMode('all')} />}
+      ariaLabel="Панели проекта"
+    >
+      {mode === 'all' ? (
+        /* Каталог «Все панели» группами строк 48: иконка, заголовок, пометка «на рельсе» */
+        <div style={{ display: 'flex', flexDirection: 'column', padding: `${SP.xs}px ${SP.md}px ${SP.xl}px`, gap: 2 }}>
+          {groups.map(g => (
+            <div key={g.title}>
+              <div style={{ padding: `${SP.sm}px 12px ${SP.xxs}px`, fontSize: FS.xs, fontWeight: 700, letterSpacing: 0.5, textTransform: 'uppercase', color: C.textSecondary }}>{g.title}</div>
+              {g.keys.map(k => {
+                const m = panelMetaResolved(k);
+                const onRail = (PROJECT_RAIL_KEYS as readonly string[]).includes(k);
+                return (
+                  <PressableArea key={k} onPress={() => { onMode('panel'); onPanel(k); }} style={{
+                    display: 'flex', alignItems: 'center', gap: SP.sm, minHeight: 48, padding: '6px 12px', borderRadius: R.lg, width: '100%',
+                  }}>
+                    <span style={{ color: C.textSecondary, display: 'inline-flex' }}><m.Icon size={ICON_SIZE.md} strokeWidth={ICON_STROKE} /></span>
+                    <span style={{ flex: 1, minWidth: 0, textAlign: 'left', fontSize: FS.md, color: C.textHeading }}>{m.title}</span>
+                    {onRail && <span style={{ fontSize: FS.xs, color: C.textMuted, flexShrink: 0 }}>на рельсе</span>}
+                  </PressableArea>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+          {renderBody(panel)}
+        </div>
+      )}
+    </MobileSheet>
   );
 }

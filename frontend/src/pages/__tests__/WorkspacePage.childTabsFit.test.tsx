@@ -347,12 +347,14 @@ describe('мобильная шапка проекта: резерв детск�
       expect(badgeNode, 'плашки времени в детской шапке нет').not.toBeNull();
       expect(menuNode, 'кнопки «Меню» в детской шапке нет').not.toBeNull();
 
-      // Узлы шапки: пилюля → трек PillSwitch → шапка; скрытый эталон пилюль — первый
-      // ребёнок шапки (WorkspacePage.tsx:2779); детские обёртки — родители слотов
+      // Узлы шапки: пилюля → трек PillSwitch → ряд детской шапки → колонка-обёртка
+      // (П1 дала обёртку: у взрослого — своя шапка 56 в той же колонке); скрытый
+      // эталон пилюль — первый ребёнок ряда; детские обёртки — родители слотов
       const pill = findNodeByAttr(container as any, 'aria-label', 'Чаты');
       expect(pill, 'пилюли «Чаты» нет в ряду').not.toBeNull();
-      const header = pill!.parentNode!.parentNode! as NodeLike;
-      const probe = (header as any).children[0];
+      const row = pill!.parentNode!.parentNode! as NodeLike;
+      const header = row.parentNode as NodeLike;
+      const probe = (row as any).children[0];
       const probePills = (probe as any).children as NodeLike[];
       expect(probePills.length, 'числа вкладок ребёнка в эталоне').toBe(4);
       (header as any).clientWidth = 360;

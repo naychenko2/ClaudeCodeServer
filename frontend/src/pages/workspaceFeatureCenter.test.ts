@@ -2078,6 +2078,11 @@ describe('WorkspacePage: центр — страница фичи соседом
       onGoToProjects: () => {}, onSwitchHub: () => {}, onLogout: () => {},
     } as any));
     await act(async () => { vi.advanceTimersByTime(100); });
+    // П1: список чатов взрослого — сегмент «Чаты» (стартовый раздел — обзор)
+    const chatsSeg = findNodeByAttr(container, 'aria-label', 'Чаты');
+    expect(chatsSeg, 'сегмента «Чаты» у взрослого нет').not.toBeNull();
+    act(() => { (reactProps(chatsSeg) as { onClick?: () => void }).onClick!(); });
+    await act(async () => { vi.advanceTimersByTime(50); });
     await openFeature(container);
     expect(findNodeByAttr(container, 'data-testid', 'feature-page-close'),
       'страница фичи не открыта (MAJOR-3)').not.toBeNull();
@@ -2320,13 +2325,21 @@ describe('WorkspacePage: центр — страница фичи соседом
   // Удаление строки красит тест: центр не занят, страница остаётся.
   it('minor-4: командный центр (мобила) закрывает открытую страницу', async () => {
     recordHistory();
-    wsState.leftTab = 'personas';
     const { container } = mount(createElement(WorkspacePage, {
       project,
       auth: { serverUrl: 'http://x', token: 't', username: 'u', role: 'user' },
       onGoToProjects: () => {}, onSwitchHub: () => {}, onLogout: () => {},
     } as any));
     await act(async () => { vi.advanceTimersByTime(100); });
+    // П1: панель «Команда» у взрослого живёт в шторке панелей — кнопка шапки → рельса
+    const panels = findNodeByAttr(container, 'aria-label', 'Панели');
+    expect(panels, 'кнопки «Панели» в шапке нет').not.toBeNull();
+    act(() => { (reactProps(panels) as { onClick?: () => void }).onClick!(); });
+    await act(async () => { vi.advanceTimersByTime(50); });
+    const team = findNodeByAttr((globalThis as any).document.body, 'aria-label', 'Команда');
+    expect(team, 'кнопки рельсы «Команда» нет').not.toBeNull();
+    act(() => { (reactProps(team) as { onClick?: () => void }).onClick!(); });
+    await act(async () => { vi.advanceTimersByTime(50); });
     await openFeature(container);
     expect(findNodeByAttr(container, 'data-testid', 'feature-page-close'), 'страница не открыта').not.toBeNull();
     expect(personasPanelMock.onShowTeam, 'onShowTeam не пойман').toBeTruthy();

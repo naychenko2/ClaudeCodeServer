@@ -400,8 +400,32 @@ export const PROJECT_KEYS: readonly PanelKey[] = PANEL_KEYS.filter(
 export const RAIL_GROUPS: readonly (readonly PanelKey[])[] = [
   PROJECT_KEYS,
   TOOLS_KEYS,
-  [...SESSION_KEYS, ...CENTER_KEYS],
+  [ ...SESSION_KEYS, ...CENTER_KEYS ],
 ];
+
+// Рельса мобильной шторки панелей проекта (П1 волны мобильного редизайна, решение
+// Андрея): Файлы · Задачи · Изменения · Команда + пятой «Все панели». «Все панели» —
+// не панель, а режим шторки (каталог), поэтому пятой кнопки в этом наборе нет:
+// её рисует сама шторка. Порядок — по постановке, как выше.
+export const PROJECT_RAIL_KEYS: readonly StaticPanelKey[] = ['files', 'tasks', 'changes', 'team'];
+
+// Каталог «Все панели» проекта: панели воркспейса минус чатные и сессионные.
+// chats — сегмент «Чаты» проекта, chatContext — контекст чата, сессионные
+// (plan/agents/context) и центральные (toc) живут в чате — в каталоге проекта им
+// нечего показывать. Гейт подсистем применяет workspaceKeysFor на месте вызова:
+// каталог сам состав пользователя не знает (как и реестр).
+export function projectPanelCatalogKeys(isEnabled: (key: string) => boolean): PanelKey[] {
+  const excluded: readonly string[] = ['chats', 'chatContext', ...SESSION_KEYS, ...CENTER_KEYS];
+  return workspaceKeysFor(isEnabled).filter(k =>
+    !excluded.includes(k)
+    // Плагинные панели: тело — PluginPanelsSwitcher, одна строка каталога вместо
+    // семейства plugin:* (реальные ключи до загрузки плагинов не известны)
+    && k !== 'pluginPanels',
+  );
+}
+
+// Псевдоключ режима «Все панели» шторки: не панель, в panelSheetState не пишется.
+export const PROJECT_SHEET_ALL = '__all__';
 
 // Реестра панелей «полной высоты» здесь нет намеренно. Потребность в высоте зависит
 // не от ключа, а от состояния самой панели («Документация» тянется до низа только с

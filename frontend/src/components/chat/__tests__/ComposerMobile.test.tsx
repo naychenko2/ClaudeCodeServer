@@ -6,6 +6,8 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import type { Root } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
+import type { SessionTeamImplement } from '../../../features/team/types';
+import { TEAM_IMPLEMENT_MODE_LOCKED_TOOLTIP } from '../../../lib/teamImplement';
 
 const { window: win, document: doc } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
 Object.assign(win, {
@@ -209,6 +211,45 @@ describe('Ч3: «Без ограничений» — только через п�
     expect(props.onModeChange).toHaveBeenCalledWith('acceptEdits');
     // Диалог не открывался: после закрытия шторки его кнопки нет
     expect(byText('Включить режим')).toBeNull();
+  });
+});
+
+describe('Ч3д: замок режима — модалка из нижнего ряда (доработка по ревью)', () => {
+  // Э8: REST-гидратация до первого события team_implement — замок считается сам из
+  // savedMode (teamImplementModeLocked). Ровно этот путь на мобиле давал недостижимую
+  // модалку: до правки она жила внутри modeButton, а губа с ним на телефоне не рендерится
+  const teamImplLocked = (): SessionTeamImplement => ({
+    stage: 'planning',
+    waveNumber: 0,
+    plannedWaves: 0,
+    autoWaves: false,
+    stopped: false,
+    executorPersonaIds: [],
+    budget: { tasksUsed: 0, wavesUsed: 0, runsUsed: 0, retriesUsed: 0, wakeupsUsed: 0, maxTasks: 0, maxWaves: 0, maxRuns: 0, maxRetries: 0, maxWakeups: 0, maxWavesAfter: 0, maxTasksAfter: 0 },
+    coordinatorNoCode: true,
+    planVersion: 0,
+    savedMode: 'plan',
+  });
+
+  it('тап по «Заблокирован» открывает модалку с пояснением штаба (c1)', async () => {
+    const { props } = await renderComposer({ teamImplement: teamImplLocked() });
+    const btn = modeBtn()!;
+    expect(btn).toBeTruthy();
+    expect(btn.textContent).toContain('Заблокирован');
+    // Замок — не смена режима: тап открывает пояснение, onModeChange молчит
+    await act(async () => { btn.click(); });
+    expect(props.onModeChange).not.toHaveBeenCalled();
+    // Пояснение в DOM — отдельным узлом общего дерева (c2), не из нерендерящейся губы
+    expect(doc.body.textContent).toContain(TEAM_IMPLEMENT_MODE_LOCKED_TOOLTIP);
+  });
+
+  it('модалка не открывается по тапу без замка, режим меняется как раньше (c2)', async () => {
+    const { props } = await renderComposer();
+    await act(async () => { modeBtn()!.click(); });
+    // Без замка тап открывает шторку режима, а не пояснение замка
+    expect(doc.body.textContent).not.toContain(TEAM_IMPLEMENT_MODE_LOCKED_TOOLTIP);
+    await act(async () => { modeRow('acceptEdits')!.click(); });
+    expect(props.onModeChange).toHaveBeenCalledWith('acceptEdits');
   });
 });
 

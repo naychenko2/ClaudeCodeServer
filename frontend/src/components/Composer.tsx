@@ -2405,15 +2405,6 @@ function AdultComposer({
           )}
         </div>
       )}
-      {/* Пояснение лока (Э8), мобила — нижняя шторка: hover недоступен на тач, поэтому
-          тап открывает Modal вместо статичного каллаута десктопа */}
-      {lockInfoOpen && isMobile && (
-        <Modal title="Штаб планирует" onClose={() => setLockInfoOpen(false)} width={MODAL_W.confirm}>
-          <p style={{ fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.5, margin: 0 }}>
-            {TEAM_IMPLEMENT_MODE_LOCKED_TOOLTIP}
-          </p>
-        </Modal>
-      )}
     </div>
   );
 
@@ -3195,7 +3186,8 @@ function AdultComposer({
     </div>
     )}
 
-    {/* Десктоп-только: на мобиле пояснение лока уходит в шторку (Modal внутри modeButton) */}
+    {/* Десктоп-только: на мобиле пояснение лока — нижняя шторка (Modal отдельным
+        узлом рядом со шторкой режима) */}
     {!isMobile && lockInfoCallout}
 
     {/* Быстрые фразы: попап списка (клик по фразе = обычная отправка мимо поля ввода,
@@ -3233,6 +3225,18 @@ function AdultComposer({
         }}
         onClose={() => setMobilePlusOpen(false)}
       />
+    )}
+    {/* Э8: пояснение замка режима на мобиле — нижняя шторка (Modal): hover недоступен
+        на тач, поэтому тап открывает Modal вместо статичного каллаута десктопа.
+        Вне modeButton намеренно: на телефоне губа с modeButton не рендерится
+        (mobileIsland), а нижний ряд зовёт эту шторку тапом по «Заблокирован» —
+        рендер пояснения не должен зависеть от modeButton (доработка Ч3д) */}
+    {lockInfoOpen && isMobile && (
+      <Modal title="Штаб планирует" onClose={() => setLockInfoOpen(false)} width={MODAL_W.confirm}>
+        <p style={{ fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.5, margin: 0 }}>
+          {TEAM_IMPLEMENT_MODE_LOCKED_TOOLTIP}
+        </p>
+      </Modal>
     )}
     {/* Шторка «Режим прав»: вход из нижнего ряда. Опасный режим — через подтверждение:
         шторка остаётся открытой поверх диалога, «Включить режим» включает и закрывает всё */}

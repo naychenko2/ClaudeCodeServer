@@ -39,11 +39,16 @@ public static class WikiManifest
     // OverrodeHuman — «ИИ поменял моё» (ADR-038, предохранитель 4): строка применения, где ИИ сам
     // заменил или оспорил утверждение человека. Поле аддитивно и пишется только при true: у прочих
     // строк его нет вовсе (старые читатели его не видят, строка не пухнет).
+    // Skipped — пометки пропущенных строк применения (дубль заголовка хроники — решение Андрея
+    // 07.12): какая строка пропущена и почему. Та же аддитивность: пишется только при непустом
+    // списке, у прочих строк поля нет.
     private sealed record LogLine(
         DateTimeOffset Ts, string Op, string Section, IReadOnlyList<string> Pages, string? Source, string Actor, string? Policy,
         IReadOnlyList<string>? Packages,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        bool? OverrodeHuman = null);
+        bool? OverrodeHuman = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        IReadOnlyList<string>? Skipped = null);
 
     /// <summary>Безопасная форма ключа раздела для имени файла манифеста: «/» в ключе —
     /// разделитель ключа, не папка: манифесты всех разделов лежат в одной директории.
@@ -134,16 +139,18 @@ public static class WikiManifest
     /// применения (мера 6); для системных операций — null. packages — id откатанных пакетов
     /// строки op=retract (мера 5) и id применённого пакета строки op=apply (SV1-В: по нему
     /// читатель находит пакет точно, склейка по источнику — лишь фолбэк старых строк); для
-    /// прочих операций — null.</summary>
+    /// прочих операций — null. skipped — пометки пропущенных строк применения (дубль заголовка
+    /// хроники — решение Андрея 07.12); для прочих операций и при отсутствии пропусков — null.</summary>
     public static void AppendLog(
         string root, string op, string section, IReadOnlyList<string> pages, string? source, string actor,
-        string? policy = null, IReadOnlyList<string>? packages = null, bool overrodeHuman = false)
+        string? policy = null, IReadOnlyList<string>? packages = null, bool overrodeHuman = false,
+        IReadOnlyList<string>? skipped = null)
     {
         var full = SafePath.Join(root, LogRelPath);
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
         var line = JsonSerializer.Serialize(
             new LogLine(DateTimeOffset.UtcNow, op, section, pages, source, actor, policy, packages,
-                overrodeHuman ? true : null), JsonOpts);
+                overrodeHuman ? true : null, skipped is { Count: > 0 } ? skipped : null), JsonOpts);
         File.AppendAllText(full, line + "\n");
     }
 

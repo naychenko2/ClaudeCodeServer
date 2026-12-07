@@ -37,7 +37,7 @@ cd frontend; npm run build     # production-сборка (tsc -b + vite)
 
 Хостовый дев-стенд поднимаем **только через `dotnet run`** (или с явным `ASPNETCORE_ENVIRONMENT=Development`): порождённые процессы наследуют `Production`, а там `Kestrel:Endpoints` уводит стенд на занятый боевым инстансом :80, и `ASPNETCORE_URLS` это не чинит. Стенд :5000 раздаёт `frontend/dist` ПОСЛЕДНЕЙ сборки (`wwwroot` в репозитории не живёт). Разбор и фоновый запуск — [docs/operations/dev-stand-host.md](docs/operations/dev-stand-host.md).
 
-Свежий worktree подготавливается скриптом `scripts/worktree-setup.sh` (symlink `frontend/node_modules` → primary checkout; без него `CodeGraph.Tests` падает). Чек-лист — [worktree.md](docs/operations/worktree.md).
+Свежий worktree подготавливается скриптом `scripts/worktree-setup.sh` (symlink `frontend/node_modules` → primary checkout; без него `CodeGraph.Tests` падает). Чек-лист — [worktree.md](docs/operations/worktree.md). Ночная уборка и тревога о диске — `HygieneService` (`WorktreeCleanup`, режимы Off/DryRun/On, `Enabled=false` побеждает `Mode`): удаляет только `HygieneExecutor`, снос только `force:false`, ignored-файлы и сбой их проверки снос блокируют (fail-closed); устройство, REST `api/admin/hygiene` и файлы `data/hygiene/*` — [project-hygiene.md](docs/features/project-hygiene.md).
 
 ## Среда исполнения пользователей (local / container)
 
@@ -233,15 +233,6 @@ one-shot действия и разговор с исполнителем «Ло
 Кнопка в настройках проекта проверяет корневой `CLAUDE.md` (размер, длинные секции, мёртвые ссылки, вложенные карты) и предлагает, что прибрать.
 Запись — только по явной отметке человека, а **вынос секции кнопкой не делается никогда** (цена ошибки — потеря знания, оплаченного инцидентами), регулярной автоматики тоже нет.
 Устройство двух фаз — [docs/features/project-map-hygiene.md](docs/features/project-map-hygiene.md), план — [project-map-hygiene-plan-2026-09.md](docs/research/project-map-hygiene-plan-2026-09.md).
-
-## Гигиена дисков (Services/Hygiene)
-
-Ночная уборка worktree и `/tmp` + тревога о диске (секция `WorktreeCleanup`, режимы Off/DryRun/On,
-`Enabled=false` побеждает `Mode`). Подсистема **разрушающая**: удаляет только `HygieneExecutor`
-(перепроверка гейтов на каждом объекте), снос только `force:false`; ignored-файлы вне белого
-списка снос блокируют, сбой проверки ignored — тоже (fail-closed). Устройство, REST
-`api/admin/hygiene` и файлы `data/hygiene/*` — [docs/features/project-hygiene.md](docs/features/project-hygiene.md);
-эксплуатация — [docs/operations/worktree.md](docs/operations/worktree.md).
 
 ## Раздел «Архитектура» (Viaduct)
 

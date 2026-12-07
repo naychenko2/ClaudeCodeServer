@@ -83,11 +83,87 @@ public class PregateServiceTests : IDisposable
 
     private Project NewProject() => new() { Id = "p1", OwnerId = "u1", Name = "Предгейт", RootPath = _root };
 
+    // Лаунчер тестов полос: старт проверки задерживается на delayMs (длительность проверке задаёт
+    // пауза старта, сам процесс мгновенный — «cat файл; exit»), одновременные запуски считает счётчик
+    // с максимумом; счётчик ведёт всю фазу работы проверки — от входа в Start до запуска процесса.
+    // Сигналы «стартовала» — TCS по имени команды: ожидание — await TCS, без Task.Delay
+    private sealed class LaneLauncher(List<Process> processes, string root, int delayMs,
+        Func<ProcessSpec, (string Output, int Exit)>? behave = null) : IProcessLauncher, ILauncherFactory
+    {
+        private readonly object _gate = new();
+        private int _running, _max;
+
+        // Максимум одновременно идущих проверок (наблюдаемая параллельность)
+        public int MaxRunning { get { lock (_gate) return _max; } }
+        public ConcurrentQueue<ProcessSpec> Specs { get; } = new();
+
+        // Старт проверки с этим именем команды завершает её TCS
+        public Dictionary<string, TaskCompletionSource> Started { get; } = new(StringComparer.Ordinal);
+
+        // Конец фазы работы проверки (по нему ловится последовательность внутри полосы)
+        public Dictionary<string, TaskCompletionSource> Finished { get; } = new(StringComparer.Ordinal);
+
+        public bool IsSandboxed => false;
+        public bool TargetIsWindows => OperatingSystem.IsWindows();
+        public IPathMapper Paths => IdentityPathMapper.Instance;
+        public string ClaudeCliCommand => "claude";
+        public string HostTempDir => Path.GetTempPath();
+        public string? McpApiUrlOverride => null;
+
+        public IProcessLauncher Local => this;
+        public IProcessLauncher ForOwner(string? ownerId) => this;
+        public IProcessLauncher ForProject(Project project) => this;
+
+        public Process Start(ProcessSpec spec)
+        {
+            Specs.Enqueue(spec);
+            lock (_gate)
+            {
+                if (Started.TryGetValue(spec.FileName, out var started)) started.TrySetResult();
+                _running++;
+                if (_running > _max) _max = _running;
+            }
+            // «Работа» проверки — пауза старта; процесс запускается после неё и мгновенно выходит
+            Thread.Sleep(delayMs);
+            var (output, exit) = behave?.Invoke(spec) ?? ("ok", 0);
+            var file = Path.Combine(root, Guid.NewGuid().ToString("N") + ".out");
+            File.WriteAllText(file, output);
+            var win = OperatingSystem.IsWindows();
+            var command = win ? $"type \"{file}\" & exit {exit}" : $"cat '{file}'; exit {exit}";
+            var process = LocalProcessRunner.Instance.Start(new ProcessSpec
+            {
+                FileName = win ? "cmd.exe" : "/bin/sh",
+                Args = win ? ["/c", command] : ["-c", command],
+                WorkingDirectory = root,
+                StdioEncoding = spec.StdioEncoding,
+                RedirectStdin = false,
+                Track = false,
+            });
+            lock (processes) processes.Add(process);
+            // Фаза работы проверки закончена (сам процесс мгновенный): счётчик можно гасить сразу,
+            // не дожидаясь выхода процесса — обратно в Start другой проверки мы всё равно не
+            // попали бы раньше его слота в гейте
+            lock (_gate)
+            {
+                _running--;
+                if (Finished.TryGetValue(spec.FileName, out var finished)) finished.TrySetResult();
+            }
+            return process;
+        }
+
+        public void Kill(Process process, string? turnId = null)
+        {
+            try { process.Kill(entireProcessTree: true); } catch { /* уже мёртв */ }
+        }
+
+        public int EstimateCommandLineLength(ProcessSpec spec) => 0;
+    }
+
     private PregateRequest Request(IReadOnlyCollection<string>? changed = null) =>
         new(NewProject(), _root, "sess-1", changed);
 
     private static PregateCheckOptions Check(string name, string command = "dotnet", string[]? args = null,
-        string[]? whenChanged = null, string workingDirectory = ".") =>
+        string[]? whenChanged = null, string workingDirectory = ".", string lane = "") =>
         new()
         {
             Name = name,
@@ -95,6 +171,7 @@ public class PregateServiceTests : IDisposable
             Args = [.. args ?? []],
             WhenChanged = [.. whenChanged ?? []],
             WorkingDirectory = workingDirectory,
+            Lane = lane,
         };
 
     private PregateService Service(FakeLauncher launcher, params PregateCheckOptions[] checks) =>
@@ -384,6 +461,7 @@ public class PregateServiceTests : IDisposable
             ["Pregate:Checks:tsc:Args:1"] = "-b",
             ["Pregate:Checks:tsc:WorkingDirectory"] = "frontend",
             ["Pregate:Checks:tsc:WhenChanged:0"] = "frontend/",
+            ["Pregate:Checks:tsc:Lane"] = "front",
             ["Pregate:Checks:ui:Kind"] = "ui-probe",
             ["Pregate:Checks:ui:Origin"] = "http://127.0.0.1:5555",
             ["Pregate:Checks:ui:Viewports:0"] = "360",
@@ -396,10 +474,153 @@ public class PregateServiceTests : IDisposable
         options.Checks.Should().HaveCount(2);
         options.Checks[0].Should().BeEquivalentTo(new PregateCheckOptions
         {
-            Name = "tsc", Command = "npx", Args = ["tsc", "-b"], WorkingDirectory = "frontend", WhenChanged = ["frontend/"],
+            Name = "tsc", Command = "npx", Args = ["tsc", "-b"], WorkingDirectory = "frontend", WhenChanged = ["frontend/"], Lane = "front",
         });
         options.Checks[1].Kind.Should().Be(PregateCheckOptions.KindUiProbe);
         options.Checks[1].Viewports.Should().Equal(360, 1280);
+    }
+
+    // === Полосы (В2-B): фронтовые и бэковые проверки идут одновременно под общим гейтом ===
+
+    // Потолок очереди сборок общий на обе полосы: при лимите 1 полосы выполняются строго по одной —
+    // наблюдаемый максимум одновременных проверок 1, второго семафора быть не должно (мутация
+    // «локальный SemaphoreSlim(2) вместо AcquireAsync» краснит именно этот тест)
+    [Fact]
+    public async Task Полосы_ЛимитГейта1_МаксимумОдновременныхРовно1()
+    {
+        var launcher = new LaneLauncher(_processes, _root, delayMs: 400);
+        launcher.Started["cmd-front"] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        launcher.Started["cmd-back"] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var service = new PregateService(launcher, new TestRunsOptions(),
+            new PregateOptions { Checks = [
+                Check("tsc", "cmd-front") with { Order = 10, Lane = "front" },
+                Check("build", "cmd-back") with { Order = 20 }] },
+            new PhasePipeline(new BuildConcurrencyGate(1), TimeSpan.FromSeconds(5)));
+
+        var run = service.RunAsync(Request(), CancellationToken.None);
+        await launcher.Started["cmd-front"].Task;
+        await launcher.Started["cmd-back"].Task; // придёт только после выхода front: слот гейта один
+        launcher.MaxRunning.Should().Be(1, "общий потолок тяжёлых — единственный BuildConcurrencyGate");
+
+        var verdict = await run;
+        verdict.IsGreen.Should().BeTrue();
+        launcher.Specs.Select(s => s.FileName).Should().Equal("cmd-front", "cmd-back");
+    }
+
+    // При лимите 2 полосы пересекаются: обе проверки в работе одновременно
+    [Fact]
+    public async Task Полосы_ЛимитГейта2_ПолосыПересекаются()
+    {
+        var launcher = new LaneLauncher(_processes, _root, delayMs: 400);
+        launcher.Started["cmd-front"] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        launcher.Started["cmd-back"] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var service = new PregateService(launcher, new TestRunsOptions(),
+            new PregateOptions { Checks = [
+                Check("tsc", "cmd-front") with { Order = 10, Lane = "front" },
+                Check("build", "cmd-back") with { Order = 20 }] },
+            new PhasePipeline(new BuildConcurrencyGate(2), TimeSpan.FromSeconds(5)));
+
+        var run = service.RunAsync(Request(), CancellationToken.None);
+        await launcher.Started["cmd-front"].Task;
+        await launcher.Started["cmd-back"].Task;
+        launcher.MaxRunning.Should().Be(2, "общий потолок 2 — полосы идут одновременно");
+
+        var verdict = await run;
+        verdict.IsGreen.Should().BeTrue();
+    }
+
+    // Список результатов пишут две полосы — сбор по индексам: ровно N результатов в порядке Order,
+    // результат не теряется при любом чередовании полос (50 повторов)
+    [Fact]
+    public async Task Полосы_ИтогВПорядкеOrder_ГонкаНеТеряетРезультаты()
+    {
+        for (var repeat = 0; repeat < 50; repeat++)
+        {
+            var launcher = Launcher(_ => ("ok", 0));
+            var service = Service(launcher,
+                Check("f1", "cmd1", lane: "front") with { Order = 10 },
+                Check("f2", "cmd2", lane: "front") with { Order = 11 },
+                Check("f3", "cmd3", lane: "front") with { Order = 12 },
+                Check("b1", "cmd4", lane: "back") with { Order = 20 },
+                Check("b2", "cmd5", lane: "back") with { Order = 21 },
+                Check("b3", "cmd6", lane: "back") with { Order = 22 });
+
+            var verdict = await service.RunAsync(Request(), CancellationToken.None);
+
+            verdict.IsGreen.Should().BeTrue();
+            verdict.Checks.Select(c => c.Name).Should().Equal("f1", "f2", "f3", "b1", "b2", "b3");
+        }
+    }
+
+    // Замок дерева — по ПУТИ, не по экземпляру сервиса: два одновременных предгейта в одном дереве —
+    // второй получает отказ «уже идёт сборка»
+    [Fact]
+    public async Task Полосы_ВТомЖеДеревеВторойПредгейтRefused()
+    {
+        var launcher = Launcher(_ => ("", 0));
+        var pipeline = new PhasePipeline(new BuildConcurrencyGate(2), TimeSpan.FromSeconds(5));
+        var options = new PregateOptions { Checks = [Check("build")] };
+        var first = new PregateService(launcher, new TestRunsOptions(), options, pipeline);
+        var second = new PregateService(launcher, new TestRunsOptions(), options, pipeline);
+
+        using (pipeline.TryLockTree(_root))
+        {
+            var verdict = await second.RunAsync(Request(), CancellationToken.None);
+
+            verdict.IsGreen.Should().BeFalse();
+            verdict.Refusal.Should().Contain("уже идёт сборка");
+            launcher.Specs.Should().BeEmpty("второй предгейт не начал ни одной проверки");
+        }
+    }
+
+    // Сбой старта проверки в одной полосе (бросающий лаунчер) — Red с текстом, соседняя полоса
+    // доходит до результата, исключение из RunAsync наружу не выходит
+    [Fact]
+    public async Task Полосы_ИсключениеВОднойПолосе_RedВтораяПолосаДоходить()
+    {
+        var launcher = Launcher(spec => spec.FileName == "cmd-fail"
+            ? throw new InvalidOperationException("среда запуска сломалась")
+            : ("ok", 0));
+        var service = Service(launcher,
+            Check("front-лом", "cmd-fail", lane: "front") with { Order = 10 },
+            Check("back-ок", "cmd-ok", lane: "back") with { Order = 20 });
+
+        var verdict = await service.RunAsync(Request(), CancellationToken.None);
+
+        verdict.IsGreen.Should().BeFalse();
+        var broken = verdict.Checks.Single(c => c.Name == "front-лом");
+        broken.Status.Should().Be(PregateStatus.Red);
+        broken.Detail.Should().Contain("среда запуска сломалась");
+        verdict.Checks.Single(c => c.Name == "back-ок").Status.Should().Be(PregateStatus.Green);
+        verdict.Checks.Select(c => c.Name).Should().Equal("front-лом", "back-ок");
+    }
+
+    // Внутри полосы проверки строго по Order: идущие --no-build тесты не стартуют, пока идёт
+    // сборка (те же bin/obj). Инвариант детерминированный: к моменту старта tests фаза работы
+    // build обязана быть закончена — в правильном коде tests стартует только после выхода build,
+    // в мутации «полоса без последовательности» tests стартует параллельно с 400-миллисекундной
+    // работой build, и инвариант краснеет
+    [Fact]
+    public async Task Полосы_ВнутриПолосы_BuildЗавершаетсяДоТестов()
+    {
+        var launcher = new LaneLauncher(_processes, _root, delayMs: 400);
+        launcher.Started["cmd-build"] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        launcher.Started["cmd-tests"] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        launcher.Finished["cmd-build"] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var service = new PregateService(launcher, new TestRunsOptions(),
+            new PregateOptions { Checks = [
+                Check("build", "cmd-build") with { Order = 30 },
+                Check("быстрые тесты", "cmd-tests") with { Order = 35 }] },
+            new PhasePipeline(new BuildConcurrencyGate(2), TimeSpan.FromSeconds(5)));
+
+        var run = service.RunAsync(Request(), CancellationToken.None);
+        await launcher.Started["cmd-tests"].Task;
+        launcher.Finished["cmd-build"].Task.IsCompleted.Should().BeTrue(
+            "внутри полосы build обязан закончиться до старта идущих --no-build тестов");
+
+        var verdict = await run;
+        verdict.IsGreen.Should().BeTrue();
+        launcher.Specs.Select(s => s.FileName).Should().Equal("cmd-build", "cmd-tests");
     }
 
     private static ServiceCollection Services(IConfiguration config)

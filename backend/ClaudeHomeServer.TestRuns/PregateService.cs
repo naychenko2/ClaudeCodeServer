@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Services.Execution;
@@ -122,6 +123,11 @@ public sealed record PregateCheckOptions
     // Порядок прогона; без Order — в конец
     public int Order { get; init; } = int.MaxValue;
 
+    // Полоса параллельности: проверки одной полосы идут последовательно по Order (внутри бэковой
+    // полосы build обязан закончиться до идущих --no-build тестов — те же bin/obj), разные полосы —
+    // одновременно. Пусто = «back»; потолок тяжёлых у всех общий — единственный BuildConcurrencyGate
+    public string Lane { get; init; } = "";
+
     public string Kind { get; init; } = KindProcess;
 
     // Префиксы путей от корня дерева (через «/»): проверка идёт, только если изменён файл под
@@ -190,15 +196,46 @@ public sealed class PregateService : ITaskPregate
             return PregateVerdict.Refused("В этом дереве уже идёт сборка или прогон тестов — предгейт не начат."
                 + PhasePipeline.BusyWaitHint);
 
-        var results = new List<PregateCheckResult>();
+        // Результаты — по слоту в порядке Checks (он отсортирован по Order): каждая полоса пишет только
+        // в свой индекс, сбор — после WhenAll, итог в порядке Order независимо от того, какая полоса
+        // закончила раньше. Красная проверка одной полосы другую не отменяет — верди́кт обязан быть полным
+        var slots = new PregateCheckResult?[_options.Checks.Count];
+        // Индексы оборванных (потолок/отмена) — из них отказ называет первую по Order
+        var aborted = new ConcurrentBag<int>();
         // Потолок — один на весь прогон (очередь сборок входит в него, как у run_tests): сумма проверок
         // обязана укладываться в MCP_TOOL_TIMEOUT хода, иначе CLI отваливается, а прогон держит замок дерева
         using var limit = PhasePipeline.Ceiling(CeilingSeconds, ct);
-        foreach (var check in _options.Checks)
+
+        // Полосы: проверки одной полосы — последовательно по Order (внутри бэковой полосы build обязан
+        // закончиться до идущих --no-build тестов: те же bin/obj), разные полосы — одновременно.
+        // Потолок тяжёлых — единственный BuildConcurrencyGate через тот же _pipeline.AcquireAsync на
+        // каждую проверку; второго семафора нет сознательно (CLAUDE.md: «счётчик единственный на процесс»)
+        var lanes = _options.Checks
+            .Select((check, index) => (Index: index, Check: check))
+            .GroupBy(pair => LaneKey(pair.Check.Lane), StringComparer.OrdinalIgnoreCase);
+        await Task.WhenAll(lanes.Select(lane => Task.Run(() => RunLaneAsync(lane, request, slots, aborted, limit.Token))));
+
+        var results = slots.Where(r => r is not null).Select(r => r!).ToList();
+        if (aborted.IsEmpty) return new PregateVerdict(results);
+
+        // Потолок/отмена оборвали полосы (общий токен гасит обе): отказ называет первую по Order из
+        // оборванных, прогресс — по завершённым обеих полос
+        var first = aborted.Min();
+        return PregateVerdict.Refused(ct.IsCancellationRequested
+            ? StoppedRefusal()
+            : CeilingRefusal(_options.Checks[first].Name) + Progress(results),
+            results);
+    }
+
+    // Проверки одной полосы — последовательно; полосы между собой ничего не делят, потолок и токен — общие
+    private async Task RunLaneAsync(IGrouping<string, (int Index, PregateCheckOptions Check)> lane,
+        PregateRequest request, PregateCheckResult?[] slots, ConcurrentBag<int> aborted, CancellationToken limit)
+    {
+        foreach (var (index, check) in lane)
         {
             if (!Applies(check, request.ChangedFiles))
             {
-                results.Add(new PregateCheckResult(check.Name, PregateStatus.Skipped, "изменения не касаются проверки"));
+                slots[index] = new PregateCheckResult(check.Name, PregateStatus.Skipped, "изменения не касаются проверки");
                 continue;
             }
 
@@ -208,25 +245,36 @@ public sealed class PregateService : ITaskPregate
             try
             {
                 result = check.Kind == PregateCheckOptions.KindUiProbe
-                    ? await RunUiProbeAsync(check, request, limit.Token)
-                    : await RunProcessAsync(check, request, limit.Token);
+                    ? await RunUiProbeAsync(check, request, limit)
+                    : await RunProcessAsync(check, request, limit);
             }
             catch (OperationCanceledException)
             {
                 result = null;
             }
+            catch (Exception e)
+            {
+                // Сбой проверки (нет команды, отказ среды запуска) — красная проверка этой полосы, а не
+                // крушение предгейта: параллельная полоса обязана дойти до своего результата
+                result = new PregateCheckResult(check.Name, PregateStatus.Red, e.Message);
+            }
             if (result is null)
-                return PregateVerdict.Refused(ct.IsCancellationRequested
-                    ? StoppedRefusal()
-                    : CeilingRefusal(check.Name) + Progress(results),
-                    results);
+            {
+                // Потолок/отмена — общий токен гасит обе полосы; свою полосу заканчиваем,
+                // отказ соберётся после WhenAll по всем оборванным
+                aborted.Add(index);
+                return;
+            }
             // Длительность — только у выполненной проверки: NotRun процесса не запускал
             if (result.Status is PregateStatus.Green or PregateStatus.Red)
                 result = result with { ElapsedSeconds = watch.Elapsed.TotalSeconds };
-            results.Add(result);
+            slots[index] = result;
         }
-        return new PregateVerdict(results);
     }
+
+    // Ключ полосы: пустая или пробельная Lane — «back»
+    internal static string LaneKey(string? lane) =>
+        string.IsNullOrWhiteSpace(lane) ? "back" : lane.Trim();
 
     // Отказ «предгейт остановлен»: потолок называем обязательно. Потолок потребителя
     // (TaskPregateService) ставится ДО git-проверок дерева, поэтому истекает он раньше

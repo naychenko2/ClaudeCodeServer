@@ -3885,5 +3885,297 @@ class АтрибуцияПромахаTests(unittest.TestCase):
         self.assertIn("s2", proxy._отпечатки)
 
 
+# --- Заметки посреди истории → <system-reminder> в роли user (2026-12-07) -------------------
+
+# Тексты — как их шлёт CLI 2.1.337 (вложение edited_text_file и уведомление фоновой задачи).
+ЗАМЕТКА = ("Note: /home/an/ccs/HygieneService.cs changed on disk since you last read it. That's "
+           "usually deliberate, so take it as the current state rather than reverting it.")
+УВЕДОМЛЕНИЕ = ("[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task "
+               "event, NOT a message from the user.")
+БЮДЖЕТ = "<total_tokens>14000000 tokens left</total_tokens>"
+
+
+def напоминание(текст):
+    return f"<system-reminder>\n{текст}\n</system-reminder>"
+
+
+def система(текст, метка=False):
+    """System-сообщение посреди истории. `метка` — форма хвоста запроса: CLI шлёт заметку
+    списком с cache_control, пока на ней метка кэша, и строкой, когда метка ушла дальше."""
+    if метка:
+        return {"role": "system", "content": [
+            {"type": "text", "text": текст, "cache_control": {"type": "ephemeral"}}]}
+    return {"role": "system", "content": текст}
+
+
+def беседа():
+    """Первый ход: реплика, ранние system-сообщения CLI до первого ответа, один вызов Read."""
+    return [{"role": "user", "content": "почини HygieneService"},
+            система("Today's date is 2026-12-07."),
+            система("Available agent types for the Agent tool:\n- Explore"),
+            система("# Environment\n- Working directory: /home/an/ccs\n- Platform: linux\n"),
+            tool_use(0), tool_result(0, "class HygieneService {}")]
+
+
+def как_видит_vllm(тело):
+    """Модель merge_inline_system: все role=system из messages уходят в верхний системный блок.
+
+    Возвращает (системный блок, история в каноническом JSON). Кэш движка переживает запрос,
+    только если системный блок тот же, а история прошлого запроса — префикс новой.
+    """
+    системный = [тело.get("system") or ""]
+    история = []
+    for m in тело["messages"]:
+        if m.get("role") == "system":
+            c = m["content"]
+            системный.append(c if isinstance(c, str) else "".join(b.get("text", "") for b in c))
+        else:
+            история.append(json.dumps(m, ensure_ascii=False, sort_keys=True))
+    return "\n\n".join(системный), история
+
+
+def system_после_первого_ответа(msgs):
+    первый = next(i for i, m in enumerate(msgs) if m["role"] == "assistant")
+    return [m for m in msgs[первый:] if m["role"] == "system"]
+
+
+class ЗаметкиПосредиИсторииTests(unittest.TestCase):
+    """inline_system_to_user: заметка остаётся на месте, но в роли user, а не в системном блоке."""
+
+    def test_заметка_о_файле_переносится_на_место_как_напоминание_user(self):
+        msgs = беседа() + [tool_use(1), tool_result(1, "ok"), система(ЗАМЕТКА, метка=True),
+                           tool_use(2), tool_result(2, "ok")]
+        out, перенесено, оставлено = proxy.inline_system_to_user(msgs)
+        self.assertEqual((перенесено, оставлено), (1, 0))
+        self.assertEqual(system_после_первого_ответа(out), [])
+        # Порядок и число прочих сообщений те же: заметка влилась в результат инструмента,
+        # за которым CLI её и поставил, — последним text-блоком, после tool_result.
+        self.assertEqual(len(out), len(msgs) - 1)
+        self.assertEqual(out[:7], msgs[:7])
+        self.assertEqual(out[7]["content"], [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "ok"},
+            {"type": "text", "text": напоминание(ЗАМЕТКА)}])
+        self.assertEqual(out[8:], msgs[9:])
+
+    def test_ранние_system_сообщения_не_меняются(self):
+        msgs = беседа() + [tool_use(1), tool_result(1), система(ЗАМЕТКА)]
+        out, _, _ = proxy.inline_system_to_user(msgs)
+        for i in (1, 2, 3):
+            self.assertIs(out[i], msgs[i], "ранние system-сообщения — те же объекты на тех же местах")
+        первый_ход = беседа()[:4]  # ответа ассистента ещё нет — трогать нечего
+        self.assertIs(proxy.inline_system_to_user(первый_ход)[0], первый_ход)
+
+    def test_детерминизм_и_вход_не_мутируется(self):
+        msgs = беседа() + [tool_use(1), tool_result(1), система(ЗАМЕТКА, метка=True),
+                           tool_use(2), tool_result(2), система(УВЕДОМЛЕНИЕ)]
+        до = copy.deepcopy(msgs)
+        первый = proxy.inline_system_to_user(msgs)
+        второй = proxy.inline_system_to_user(copy.deepcopy(msgs))
+        self.assertEqual(msgs, до, "вход не мутируется")
+        self.assertEqual(json.dumps(первый[0], ensure_ascii=False),
+                         json.dumps(второй[0], ensure_ascii=False))
+        self.assertEqual(proxy.inline_system_to_user(первый[0])[1:], (0, 0), "повторный проход — пустой")
+
+    def test_заметка_в_любой_форме_даёт_один_текст(self):
+        """CLI шлёт одну заметку по-разному: на хвосте — списком с меткой кэша (эфемерный хвост —
+        отдельным блоком), ходом позже — строкой, где хвост приклеен через «\\n\\n» (или снят).
+        Результат обязан совпасть бит в бит: иначе заметка, перешедшая из хвоста в историю, рвала
+        бы префикс на следующем ходу."""
+        база = беседа() + [tool_use(1), tool_result(1)]
+
+        def с_меткой(*тексты):
+            return {"role": "system", "content": [
+                {"type": "text", "text": тексты[0], "cache_control": {"type": "ephemeral"}}]
+                + [{"type": "text", "text": т} for т in тексты[1:]]}
+
+        подсказка = "Remember to keep the todo list current."
+        группы = [
+            # бюджет на хвосте — тот же шум, что и отдельным сообщением: снимается в любой форме
+            [система(ЗАМЕТКА), с_меткой(ЗАМЕТКА), с_меткой(ЗАМЕТКА, БЮДЖЕТ),
+             система(ЗАМЕТКА + "\n\n" + БЮДЖЕТ)],
+            # прочий эфемерный хвост — информация: остаётся, склейка как у строковой формы CLI
+            [с_меткой(ЗАМЕТКА, подсказка), система(ЗАМЕТКА + "\n\n" + подсказка)],
+        ]
+        for формы in группы:
+            итоги = {json.dumps(proxy.inline_system_to_user(база + [ф])[0], ensure_ascii=False)
+                     for ф in формы}
+            self.assertEqual(len(итоги), 1, итоги)
+        self.assertIn(подсказка, итоги.pop())
+
+    def test_реплика_человека_получает_шов_и_блок_напоминания(self):
+        msgs = беседа() + [{"role": "assistant", "content": [{"type": "text", "text": "готово"}]},
+                           {"role": "user", "content": "а теперь тесты"}, система(ЗАМЕТКА)]
+        out, перенесено, _ = proxy.inline_system_to_user(msgs)
+        self.assertEqual(перенесено, 1)
+        # Как CLI сливает соседние user: строка — в text-блок, шов «\n» между текстами.
+        self.assertEqual(out[-1], {"role": "user", "content": [
+            {"type": "text", "text": "а теперь тесты\n"},
+            {"type": "text", "text": напоминание(ЗАМЕТКА)}]})
+
+    def test_две_заметки_подряд_ложатся_по_порядку(self):
+        msgs = беседа() + [tool_use(1), tool_result(1, "ok"), система(ЗАМЕТКА), система(УВЕДОМЛЕНИЕ)]
+        out, перенесено, _ = proxy.inline_system_to_user(msgs)
+        self.assertEqual(перенесено, 2)
+        self.assertEqual(out[-1]["content"][1:], [
+            {"type": "text", "text": напоминание(ЗАМЕТКА) + "\n"},
+            {"type": "text", "text": напоминание(УВЕДОМЛЕНИЕ)}])
+
+    def test_соседа_user_нет_отдельное_сообщение_на_том_же_месте(self):
+        """CLI так не шлёт (за assistant он сам делает заметку user), но чужой клиент может."""
+        ответ = {"role": "assistant", "content": [{"type": "text", "text": "готово"}]}
+        msgs = беседа() + [ответ, система(ЗАМЕТКА), {"role": "user", "content": "дальше"}]
+        out, перенесено, _ = proxy.inline_system_to_user(msgs)
+        self.assertEqual(перенесено, 1)
+        self.assertEqual(out[6:], [ответ,
+                                   {"role": "user", "content": [{"type": "text", "text": напоминание(ЗАМЕТКА)}]},
+                                   {"role": "user", "content": "дальше"}])
+
+    def test_незнакомую_форму_не_трогаем(self):
+        незнакомые = [
+            {"role": "system", "content": [{"type": "text", "text": "# Environment"},
+                                           {"type": "tool_addition", "tool": {"type": "tool_reference", "name": "X"}}]},
+            {"role": "system", "content": "Ephemeral note", "clear_at": "next_user_message"},
+            {"role": "system", "content": [], "output_config": {"effort": "low"}},
+            {"role": "system", "content": "   "},
+            {"role": "system", "content": [{"type": "text", "text": "x", "citations": []}]},
+        ]
+        for m in незнакомые:
+            msgs = беседа() + [tool_use(1), tool_result(1), m]
+            out, перенесено, оставлено = proxy.inline_system_to_user(msgs)
+            self.assertIs(out, msgs, m)
+            self.assertEqual((перенесено, оставлено), (0, 1), m)
+
+    def test_уже_обёрнутое_не_заворачиваем_второй_раз(self):
+        msgs = беседа() + [tool_use(1), tool_result(1), система(напоминание(ЗАМЕТКА))]
+        out, _, _ = proxy.inline_system_to_user(msgs)
+        self.assertEqual(out[-1]["content"][-1], {"type": "text", "text": напоминание(ЗАМЕТКА)})
+
+    def test_заметка_не_становится_репликой_человека(self):
+        """Картинки последней реплики человека защищены от прунинга. Отдельный user-напоминание
+        после результатов инструментов стал бы такой «репликой» и снял бы защиту; слитый с
+        результатами — нет."""
+        msgs = чат_со_скриншотами(6, человек=6) + [система(ЗАМЕТКА)]
+        out, перенесено, _ = proxy.inline_system_to_user(msgs)
+        self.assertEqual(перенесено, 1)
+        self.assertEqual(proxy._last_human_index(out), 0)
+        без, итог = proxy.prune_images(out, keep=4, max_images=12)
+        self.assertEqual(итог, proxy.prune_images(msgs[:-1], keep=4, max_images=12)[1],
+                         "решения по картинкам те же, что без заметки")
+        self.assertEqual(итог["pruned"], 2, "режутся старые скриншоты инструментов")
+        self.assertEqual(картинок(без[:1]), 6, "картинки человека целы")
+
+
+class ЗаметкиСквозныеTests(unittest.TestCase):
+    """Через настоящий сокет: что уходит в движок ПОСЛЕ правок прокси (на нём же считается и
+    отпечаток для атрибуции промахов)."""
+
+    def setUp(self):
+        class Модель(МодельЗаглушка):
+            принятые = []
+
+        self.Модель = Модель
+        self.модель = поднять(Модель)
+        self.прокси = поднять(proxy.Handler)
+        self.сохранено = (proxy.UP_HOST, proxy.UP_PORT, proxy.PRUNE_MODE, proxy.IMAGE_PRUNE,
+                          proxy.COMPACT_UPSTREAM, proxy.BACKEND_EVENTS_URL,
+                          proxy.INLINE_SYSTEM_TO_USER, dict(proxy.stats))
+        proxy.UP_HOST, proxy.UP_PORT = "127.0.0.1", self.модель.server_address[1]
+        proxy.PRUNE_MODE, proxy.IMAGE_PRUNE, proxy.COMPACT_UPSTREAM = "off", "off", ""
+        proxy.BACKEND_EVENTS_URL, proxy.INLINE_SYSTEM_TO_USER = "", "on"
+        proxy.stats.update(inline_system_to_user=0, inline_system_left=0)
+
+    def tearDown(self):
+        (proxy.UP_HOST, proxy.UP_PORT, proxy.PRUNE_MODE, proxy.IMAGE_PRUNE,
+         proxy.COMPACT_UPSTREAM, proxy.BACKEND_EVENTS_URL,
+         proxy.INLINE_SYSTEM_TO_USER, стат) = self.сохранено
+        proxy.stats.clear()
+        proxy.stats.update(стат)
+        for с in (self.модель, self.прокси):
+            с.shutdown()
+            с.server_close()
+
+    def спросить(self, msgs):
+        """Ход через прокси; возвращает тело, которое приняла «модель»."""
+        тело = json.dumps({"model": "qwen3.8-27b", "max_tokens": 8192, "system": "системный промпт",
+                           "tools": [{"name": "Read"}], "messages": msgs}).encode()
+        c = http.client.HTTPConnection("127.0.0.1", self.прокси.server_address[1], timeout=30)
+        c.request("POST", "/v1/messages", body=тело,
+                  headers={"Content-Type": "application/json", "Content-Length": str(len(тело))})
+        c.getresponse().read()
+        c.close()
+        return json.loads(self.Модель.принятые[-1][1])
+
+    def два_хода(self):
+        """Второй запрос — первый плюс хвост с новой заметкой, бюджетом и снимком окружения."""
+        первый = беседа() + [tool_use(1), tool_result(1, "ok"), система(ЗАМЕТКА)]
+        второй = первый + [система(БЮДЖЕТ), tool_use(2), tool_result(2, "ok"),
+                           система(УВЕДОМЛЕНИЕ),
+                           система("# Environment update\n- Working directory: /home/an/ccs/src\n")]
+        return self.спросить(первый), self.спросить(второй)
+
+    def test_бюджет_и_повторный_env_вырезаются_по_прежнему(self):
+        msgs = беседа() + [система(БЮДЖЕТ), tool_use(1), tool_result(1, "ok"),
+                           система("# Environment update\n- Working directory: /home/an/ccs/src\n" + БЮДЖЕТ),
+                           система(ЗАМЕТКА, метка=True), tool_use(2), tool_result(2, "ok"),
+                           система("# Environment update\n- Working directory: /tmp\n\nGit: switched to branch x")]
+        тело = self.спросить(msgs)
+        ушло = json.dumps(тело["messages"], ensure_ascii=False)
+        self.assertNotIn("total_tokens", ушло, "чистый бюджет вырезан, как раньше")
+        self.assertNotIn("/home/an/ccs/src", ушло, "повторный снимок «заголовок + пункты» вырезан")
+        self.assertEqual(тело["messages"][:4], беседа()[:4], "ранние system-сообщения на месте")
+        self.assertEqual(system_после_первого_ответа(тело["messages"]), [])
+        # Снимок со сверх-пунктами раньше оставался system-сообщением (информация дороже кэша) —
+        # теперь он на месте и с той же информацией, но в роли user.
+        self.assertEqual(тело["messages"][-1]["content"][-1]["text"], напоминание(
+            "# Environment update\n- Working directory: /tmp\n\nGit: switched to branch x"))
+        self.assertEqual(ушло.count("changed on disk"), 1)
+        self.assertEqual((proxy.stats["inline_system_to_user"], proxy.stats["inline_system_left"]), (2, 0))
+
+    def test_второй_запрос_продолжает_первый_после_правок_прокси(self):
+        тело1, тело2 = self.два_хода()
+        m1, m2 = тело1["messages"], тело2["messages"]
+        self.assertEqual(m2[:len(m1)], m1)
+        с1, с2 = json.dumps(m1, ensure_ascii=False), json.dumps(m2, ensure_ascii=False)
+        self.assertTrue(с2.startswith(с1[:-1]), "сериализованные messages первого — префикс второго")
+        # Атрибуция промахов считает отпечаток по телу ПОСЛЕ правок — он обязан видеть продолжение.
+        о1, о2 = proxy.fingerprint(тело1), proxy.fingerprint(тело2)
+        self.assertEqual(о1["system"], о2["system"])
+        self.assertEqual(о2["msgs"][:len(о1["msgs"])], о1["msgs"])
+        self.assertIn(f"история продолжает прошлую ({len(m1)}→{len(m2)} сообщений)",
+                      proxy.miss_verdict(о1, о2, 0, 1000))
+        # И движок: системный блок (с ранними system-сообщениями) тот же, история — продолжение.
+        сис1, ист1 = как_видит_vllm(тело1)
+        сис2, ист2 = как_видит_vllm(тело2)
+        self.assertEqual(сис1, сис2)
+        self.assertEqual(ист2[:len(ист1)], ист1)
+        self.assertEqual(m2[-1]["content"][-1], {"type": "text", "text": напоминание(УВЕДОМЛЕНИЕ)},
+                         "новая заметка — на своём месте в хвосте, снимок «заголовок + пункты» вырезан")
+
+    def test_метка_кэша_на_хвостовой_заметке_не_рвёт_префикс(self):
+        """На хвосте CLI шлёт заметку списком с cache_control, ходом позже — строкой без метки."""
+        хвост = беседа() + [tool_use(1), tool_result(1, "ok")]
+        тело1 = self.спросить(хвост + [система(ЗАМЕТКА, метка=True)])
+        тело2 = self.спросить(хвост + [система(ЗАМЕТКА), tool_use(2), tool_result(2, "ok")])
+        self.assertEqual(тело2["messages"][:len(тело1["messages"])], тело1["messages"])
+
+    def test_без_флага_заметка_уезжает_в_системный_блок(self):
+        """Контроль: так было до правки — новая заметка меняет системный блок движка, и кэш
+        рвётся сразу за system+tools, хотя история — точное продолжение."""
+        proxy.INLINE_SYSTEM_TO_USER = "off"
+        тело1, тело2 = self.два_хода()
+        self.assertEqual(len(system_после_первого_ответа(тело2["messages"])), 2)
+        self.assertNotEqual(как_видит_vllm(тело1)[0], как_видит_vllm(тело2)[0])
+        self.assertEqual(proxy.stats["inline_system_to_user"], 0)
+
+    def test_счётчики_и_флаг_в_stats(self):
+        self.два_хода()
+        c = http.client.HTTPConnection("127.0.0.1", self.прокси.server_address[1], timeout=10)
+        c.request("GET", "/__proxy/stats")
+        отдано = json.loads(c.getresponse().read())
+        c.close()
+        self.assertEqual((отдано["inline_system_to_user"], отдано["inline_system_left"],
+                          отдано["inline_system"]), (1 + 2, 0, "on"))
+
+
 if __name__ == "__main__":
     unittest.main()

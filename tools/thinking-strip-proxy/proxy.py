@@ -2,8 +2,10 @@
 # Прокси между claude CLI и vLLM локальной модели: правит тело запроса ради prefix cache.
 #
 # Что делает: вырезает output_config (см. ниже), вырезает напоминания <total_tokens> и
-# повторные снимки «# Environment», по желанию обрезает старые выводы инструментов
-# (PRUNE_TOOL_RESULTS). Всё остальное проксируется как есть. Устройство и замеры — README.md.
+# повторные снимки «# Environment», переносит прочие system-заметки посреди истории в
+# <system-reminder> соседнего user-сообщения (INLINE_SYSTEM_TO_USER), по желанию обрезает
+# старые выводы инструментов (PRUNE_TOOL_RESULTS). Всё остальное проксируется как есть.
+# Устройство и замеры — README.md.
 #
 # Зачем: CLI шлёт "output_config": {"effort": ...} на каждом ходу (без --effort — "high",
 # который шаблон модели отвергает 400). vLLM по любому допустимому effort сам подставляет
@@ -539,7 +541,7 @@ stats = {"requests": 0, "stripped": 0, "pruned_blocks": 0, "pruned_chars": 0,
          "loops_truncated": 0, "loop_guard_errors": 0,
          "junk_aborts": 0, "junk_words_max_ratio": 0.0, "guard_dumps": 0,
          "quarantine_retries": 0, "quarantine_failed": 0, "quarantine_salted": 0,
-         "quarantine_loop_reused": 0}
+         "quarantine_loop_reused": 0, "inline_system_to_user": 0, "inline_system_left": 0}
 
 # CLI вставляет в историю system-сообщение "<total_tokens>N tokens left</total_tokens>" на
 # каждом шаге, и N каждый раз новое. Шаблон Qwen требует system только первым, поэтому
@@ -584,6 +586,119 @@ def _system_text(m):
 
 def _is_budget_reminder(m):
     return bool(_BUDGET_RE.match(_system_text(m)))
+
+
+# --- Заметки посреди истории → <system-reminder> в роли user (2026-12-07) ---------------------
+#
+# CLI 2.1.337 (бета mid-conversation system) шлёт посреди истории и другие role="system"-сообщения:
+# «Note: <файл> changed on disk since you last read it…» (вложение edited_text_file), «[SYSTEM
+# NOTIFICATION - NOT USER INPUT] …» (фоновые задачи, очередь CCS), смену даты в полночь. Их тоже
+# уносит в верхний системный блок merge_inline_system, и каждая новая заметка рвёт кэш сразу за
+# system+tools: из кэша ~21–28k токенов вместо всей истории. Прод 07.12.2026: запрос — точное
+# продолжение прошлого (keep 232/232, 154/154, 74/74), а из кэша 10–19 % промпта на заметке о
+# файле и 26 % на уведомлении очереди. Вырезать их нельзя — в них информация.
+#
+# Поэтому заметка остаётся на своём месте, но в роли user и в обёртке <system-reminder>\n…\n
+# </system-reminder> — ровно так CLI шлёт её сам, когда сервер не принимает role="system" (фолбэк
+# беты): isMeta-сообщение user, слитое с соседним user-сообщением (tool_result-блоки первыми, между
+# соседними текстовыми блоками шов «\n»). Сливаем, а не ставим отдельным user-сообщением:
+#   - role="system" CLI оставляет только сразу за user-сообщением (за assistant он сам превращает
+#     заметку в user), так что сосед слева — это результаты инструментов или реплика человека, и
+#     пары user → user в теле не возникает. За результатами инструментов адаптер vLLM выносит
+#     tool_result в tool-сообщения и ставит текст за ними — для шаблона это те же токены, что дал
+#     бы отдельный user, но без расчёта на то, что адаптер терпит два user подряд;
+#   - прочие правки считают «репликой человека» user без tool_result (картинки последней реплики
+#     защищены от прунинга): отдельный user-напоминание после результатов инструментов стал бы
+#     такой «репликой», слитый с ними — нет.
+# Перед заметкой не user (CLI так не шлёт) — отдельное user-сообщение на том же месте.
+#
+# Ранние system-сообщения (до первого ответа ассистента: «Today's date…», «Available agent
+# types…», первый «# Environment») не трогаем: они стабильны и уже лежат в системном блоке каждой
+# идущей беседы — их перенос порвал бы кэш всем беседам разом в момент выкатки.
+#
+# Детерминизм — условие кэша: одно и то же тело даёт один и тот же результат, заметка в истории
+# не меняется, и следующий запрос продолжает предыдущий. Поэтому текст заметки нормализуется:
+# cache_control отбрасывается (CLI ставит метку только на хвост, ходом позже её нет, vLLM её не
+# читает), текстовые блоки склеиваются через «\n\n» (так CLI склеивает заметку с эфемерным хвостом,
+# когда шлёт её строкой, — заметка в обеих формах даёт один текст), хвостовой <total_tokens>
+# снимается (тот же бюджет, что вырезаем выше; по коду CLI он может приехать эфемерным хвостом
+# заметки, пока она последняя, и пропасть ходом позже).
+# Незнакомую форму (не только text, поля сверх role/content вроде clear_at и output_config, пустой
+# текст) не трогаем — лучше потерять кэш, чем информацию; таких считает inline_system_left.
+#
+# Дефолт off: код новой фичи не меняет поведение живого стенда до отмашки — включает mode.conf.
+# Откат: INLINE_SYSTEM_TO_USER=off и рестарт.
+INLINE_SYSTEM_TO_USER = os.environ.get("INLINE_SYSTEM_TO_USER", "off")
+_BUDGET_TAIL_RE = re.compile(r"\s*<total_tokens>\d+ tokens left</total_tokens>\s*$")
+
+
+def _reminder_text(m):
+    """Текст system-заметки в обёртке <system-reminder> или None — форму не трогаем."""
+    if not isinstance(m, dict) or m.get("role") != "system" or set(m) != {"role", "content"}:
+        return None
+    c = m["content"]
+    if isinstance(c, str):
+        текст = c
+    elif isinstance(c, list) and all(
+            isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
+            and set(b) <= {"type", "text", "cache_control"} for b in c):
+        текст = "\n\n".join(b["text"] for b in c if b["text"])
+    else:
+        return None
+    текст = _BUDGET_TAIL_RE.sub("", текст)
+    голый = текст.strip()
+    if not голый:
+        return None
+    if голый.startswith("<system-reminder>") and голый.endswith("</system-reminder>"):
+        return текст  # уже в обёртке — второй раз не заворачиваем
+    return f"<system-reminder>\n{текст}\n</system-reminder>"
+
+
+def _with_reminder(m, текст):
+    """Копия user-сообщения с напоминанием последним text-блоком. Вход не мутирует.
+
+    Как CLI сливает соседние user-сообщения: строка становится text-блоком, к текстовому блоку
+    слева дописывается шов «\\n» — иначе шаблон склеил бы реплику и тег впритык.
+    """
+    c = m["content"]
+    блоки = [{"type": "text", "text": c}] if isinstance(c, str) else list(c)
+    if блоки and isinstance(блоки[-1], dict) and блоки[-1].get("type") == "text" \
+            and isinstance(блоки[-1].get("text"), str):
+        блоки[-1] = dict(блоки[-1], text=блоки[-1]["text"] + "\n")
+    блоки.append({"type": "text", "text": текст})
+    return dict(m, content=блоки)
+
+
+def inline_system_to_user(msgs):
+    """System-заметки после первого ответа ассистента → <system-reminder> в соседнем user.
+
+    Возвращает (сообщения, перенесено, оставлено); «оставлено» — system-сообщения после первого
+    ответа незнакомой формы, их vLLM по-прежнему унесёт в системный блок. Вход не мутирует;
+    переносить нечего — те же самые `msgs`. Решение зависит только от тела: история дописывается
+    в хвост, поэтому заметка, перенесённая однажды, переносится так же во всех следующих запросах.
+    """
+    первый = next((i for i, m in enumerate(msgs)
+                   if isinstance(m, dict) and m.get("role") == "assistant"), None)
+    if первый is None:
+        return msgs, 0, 0
+    out, перенесено, оставлено = list(msgs[:первый + 1]), 0, 0
+    for m in msgs[первый + 1:]:
+        if not (isinstance(m, dict) and m.get("role") == "system"):
+            out.append(m)
+            continue
+        текст = _reminder_text(m)
+        if текст is None:
+            out.append(m)
+            оставлено += 1
+            continue
+        сосед = out[-1]
+        if isinstance(сосед, dict) and сосед.get("role") == "user" \
+                and isinstance(сосед.get("content"), (str, list)):
+            out[-1] = _with_reminder(сосед, текст)
+        else:
+            out.append({"role": "user", "content": [{"type": "text", "text": текст}]})
+        перенесено += 1
+    return (out if перенесено else msgs), перенесено, оставлено
 
 
 # Прунинг старых выводов инструментов. Основную массу контекста агентного чата дают выводы
@@ -2517,7 +2632,8 @@ class Handler(BaseHTTPRequestHandler):
                                   junk_guard=(f"{JUNK_GUARD}: доля {JUNK_RATIO} в {JUNK_WINDOW} "
                                               f"словах, не раньше {JUNK_MIN_WORDS}, цепочка {JUNK_RUN}"),
                                   image_prune=(f"{IMAGE_PRUNE}: свежих {IMAGE_KEEP}, "
-                                               f"потолок {IMAGE_MAX}"))).encode()
+                                               f"потолок {IMAGE_MAX}"),
+                                  inline_system=INLINE_SYSTEM_TO_USER)).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(msg)))
@@ -2657,6 +2773,17 @@ class Handler(BaseHTTPRequestHandler):
                                 with lock:
                                     stats["pruned_blocks"] += blocks
                                     stats["pruned_chars"] += freed
+                        # Заметки посреди истории — в <system-reminder> соседнего user. Последним
+                        # шагом: картинки и выводы решают по истории без переноса, и их решения
+                        # от него не зависят.
+                        if INLINE_SYSTEM_TO_USER == "on":
+                            с_заметками, перенесено, оставлено = inline_system_to_user(doc["messages"])
+                            if перенесено:
+                                doc["messages"] = с_заметками
+                                stripped = True
+                            with lock:
+                                stats["inline_system_to_user"] += перенесено
+                                stats["inline_system_left"] += оставлено
                         # Карточка — только на СДВИГЕ границы (или нового вырезания картинок:
                         # это тот же промах кэша). Решение принимаем здесь, до запроса, а
                         # отправляем по концу ответа: замер prefill — это и есть «сколько

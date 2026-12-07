@@ -61,6 +61,8 @@ interface Props {
   activeSession: Session | null;
   onSelectSession: (s: Session, firstMessage?: string, autoSelect?: boolean) => void;
   onSessionUpdated: (s: Session) => void;
+  // Освежение DTO проекта после действий карточки каркаса (D2) — до ChatPanel
+  onProjectUpdated?: (p: Project) => void;
   // Полный список сессий проекта → WorkspacePage (N1): тот же колбэк, что у мобильной
   // раскладки. Без него на десктопе sessions пуст.
   onSessionsListChanged?: (sessions: Session[]) => void;
@@ -456,7 +458,7 @@ export function DesktopWorkspace(p: Props) {
       // центр отдан одному режиму целиком, и карточка доклада откроет детали модалкой
       onOpenTaskAside={p.isTablet ? undefined : p.onOpenTaskAside}
       pendingMessage={p.pendingMessage} onPendingMessageSent={p.onPendingMessageSent}
-      onSessionUpdated={p.onSessionUpdated} isMobile={false} onWorkflowRunning={p.onWorkflowRunning}
+      onSessionUpdated={p.onSessionUpdated} onProjectUpdated={p.onProjectUpdated} isMobile={false} onWorkflowRunning={p.onWorkflowRunning}
       skills={p.skills} agents={p.agents}
       attachedFiles={p.attachedFiles} onAttachedFilesChange={p.onAttachedFilesChange}
       headerIsland={headerIsland}

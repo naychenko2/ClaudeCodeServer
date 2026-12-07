@@ -286,6 +286,16 @@ export const projectsApi = {
         `/projects/${encodeURIComponent(id)}/preset`,
         { method: 'POST', body: JSON.stringify({ presetKey }) },
       ),
+    // Один проект (GET /projects/{id}): освежение после действий баннера знакомства (D2) —
+    // ответ тот же DTO, что и в списке (WithCount), включая производный introState.
+    get: (id: string) =>
+      request<Project>(`/projects/${encodeURIComponent(id)}`).then(noted),
+    // Выход из баннера знакомства (D2): decline → introState='declined', restore → null.
+    // Повторный decline/restore — 409, тело { error } — текст с бэка (err.body.error).
+    declineIntro: (id: string) =>
+      request<{ introState: string }>(`/projects/${encodeURIComponent(id)}/intro/decline`, { method: 'POST' }),
+    restoreIntro: (id: string) =>
+      request<{ introState: string | null }>(`/projects/${encodeURIComponent(id)}/intro/restore`, { method: 'POST' }),
     // Code Graph: карта типов и связей проекта. 404 (граф не построен) и 403
     // (чужой проект) уходят в статус-коде ошибки — потребитель (lib/codeGraph.ts)
     // отличает их от сетевого сбоя по err.status (см. request в offline.ts).

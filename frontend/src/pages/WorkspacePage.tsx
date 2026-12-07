@@ -3074,10 +3074,13 @@ const windowWidth = useWindowWidth();
         {!isChildScreen && !openFile && mobileView === 'sidebar' && (
           <ProjectIntroCard
             projectId={project.id}
+            projectName={project.name}
             projectOwnerId={project.ownerId}
             defaultPersonaId={projectDefaultId}
             presetKey={project.presetKey}
+            introState={project.introState}
             isMobile={isMobile}
+            onProjectUpdated={handleProjectUpdated}
           />
         )}
         {/* Чат (или карточка задачи в режиме «Задачи») — ВСЕГДА в DOM; ридер,
@@ -3118,7 +3121,7 @@ const windowWidth = useWindowWidth();
               ? (
                 // Детская проводка (Ф1f): те же пропы, что десктопу через DesktopWorkspace, —
                 // мобильная ветка рисует ChatPanel сама (точка названа в отчёте Ф1j)
-                <ChatPanel session={activeSession} project={project} onOpenFile={handleOpenFileFromChat} onOpenReader={handleOpenReader} pendingMessage={pendingMessage} onPendingMessageSent={() => setPendingMessage(undefined)} onSessionUpdated={handleSessionUpdated} isMobile={isMobile} onBack={backFromChat} onWorkflowRunning={handleWorkflowRunning} skills={composerSkills} agents={skillsData?.agents} attachedFiles={attachedFiles} onAttachedFilesChange={setAttachedFiles} onChatDeleted={handleClearSession} contextBar={contextChipsMobile} availableChatIds={availableSessionIds} childFeatures={childProps?.features} childFeedKinds={childProps?.feedKinds} childHeader={childProps?.header} />
+                <ChatPanel session={activeSession} project={project} onOpenFile={handleOpenFileFromChat} onOpenReader={handleOpenReader} pendingMessage={pendingMessage} onPendingMessageSent={() => setPendingMessage(undefined)} onSessionUpdated={handleSessionUpdated} onProjectUpdated={handleProjectUpdated} isMobile={isMobile} onBack={backFromChat} onWorkflowRunning={handleWorkflowRunning} skills={composerSkills} agents={skillsData?.agents} attachedFiles={attachedFiles} onAttachedFilesChange={setAttachedFiles} onChatDeleted={handleClearSession} contextBar={contextChipsMobile} availableChatIds={availableSessionIds} childFeatures={childProps?.features} childFeedKinds={childProps?.feedKinds} childHeader={childProps?.header} />
               )
               : NoSession
             }
@@ -3271,10 +3274,13 @@ const windowWidth = useWindowWidth();
           <OwnerSettingsNotice project={projectForEdit} revoked={accessRevoked} onGoHome={() => onSwitchHub('home')} />
           <ProjectIntroCard
             projectId={project.id}
+            projectName={project.name}
             projectOwnerId={project.ownerId}
             defaultPersonaId={projectDefaultId}
             presetKey={project.presetKey}
+            introState={project.introState}
             isMobile={isMobile}
+            onProjectUpdated={handleProjectUpdated}
           />
         </>
       )}
@@ -3289,6 +3295,7 @@ const windowWidth = useWindowWidth();
       {/* Тело десктопа и планшета: рельсы панелей по краям, центр между ними */}
         <DesktopWorkspace
           isTablet={isTablet}
+          onProjectUpdated={handleProjectUpdated}
           // Показ страницы гейтится по флагу: при выключенном передаём null (open=false),
           // чтобы DesktopWorkspace/FeatureCenter не рисовали страницу (dark launch).
           openFeatureId={featurePageOpen ? openFeatureId : null}

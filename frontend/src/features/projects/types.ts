@@ -199,6 +199,14 @@ export interface Project {
   // Каркас знакомства v2: null/отсутствует — проект создан до фичи (не предлагаем),
   // "pending" — новый (можно предложить), "none" — человек отказался, иначе — ключ пресета
   presetKey?: string | null;
+  // Выход из баннера знакомства (D2): null — обычный проект, 'declined' — человек снял
+  // баннер (POST /intro/decline), обратно — /intro/restore; 'done' — знакомство завершено
+  // (есть руководитель И каркас уже не в pending). Производный на бэке
+  // (ProjectsController.IntroStateDto); старые записи читаются как null.
+  introState?: 'declined' | 'done' | null;
+  // Чем знакомство завершено: null — не завершено, 'quick' — быстрый проход,
+  // 'interview' — интервью. Пишет финализация; DTO отдаёт как есть.
+  introCompletedVia?: string | null;
   // Фон рабочего пространства: null/отсутствует — генерацию не пробовали
   // (стандартный фон). Меняет только владелец проекта
   background?: ProjectBackground | null;

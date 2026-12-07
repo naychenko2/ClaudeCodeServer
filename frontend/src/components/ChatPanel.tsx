@@ -133,6 +133,10 @@ interface Props {
   pendingMessage?: string;
   onPendingMessageSent?: () => void;
   onSessionUpdated?: (session: Session) => void;
+  // Освежение DTO проекта после действий карточки каркаса (D2): GET проекта и свежий
+  // DTO наверх — баннер знакомства гаснет без перезагрузки. Не передан — не освежаем
+  // (чаты вне воркспейса: баннера там нет).
+  onProjectUpdated?: (project: Project) => void;
   isMobile?: boolean;
   onBack?: () => void;
   onWorkflowRunning?: (active: boolean, sessionId: string) => void;
@@ -322,7 +326,7 @@ function userRequestHistory(items: ChatItem[]): string[] {
     .map((it) => it.text);
 }
 
-export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader, onOpenTaskAside, pendingMessage, onPendingMessageSent, onSessionUpdated, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader }: Props) {
+export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader, onOpenTaskAside, pendingMessage, onPendingMessageSent, onSessionUpdated, onProjectUpdated, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader }: Props) {
   const { items, isWaiting, isJoined, isHistoryLoading, isEarlierLoading, earlierRequestable, loadEarlier, rateLimits, isCompacting, compactNote, liveContextTokens, workLoop: liveWorkLoop, teamImplement: liveTeamImplement, teamPlanning: liveTeamPlanning, teamWavePulse, promptSuggestion, pending, composerRestore, consumeRestore, send: rawSend, allowPermission: rawAllowPermission, denyPermission: rawDenyPermission, allowAlways: rawAllowAlways, answerQuestion: rawAnswerQuestion, respondPlan: rawRespondPlan, respondTeamPlan: rawRespondTeamPlan, respondTeamEscalation: rawRespondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, cancelPending, preemptForPending } = useSession(session.id, project?.id, (session.participants?.length ?? 0) > 1);
   // Участник общего проекта не запускает ходы и не отвечает агенту (бэк откажет): все входы
   // вне композера идут через гейт в точке отправки, а не каждый со своей проверкой
@@ -2078,6 +2082,17 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   // и попадут в ветку активной кнопки (старый проект → 409 на клике). Хелпер
   // resolvePresetCardState ниже трактует и null, и undefined одинаково — `hidden`.
   const effectivePresetKey = presetOverride ?? project?.presetKey;
+  // После успешного действия карточки каркаса: свежий DTO с сервера (D2) — баннер
+  // знакомства в воркспейсе гаснет без перезагрузки. Устаревший ответ (fresh.id ≠
+  // текущему проекту) — не применяем.
+  const refreshProject = useCallback(async () => {
+    if (!project) return;
+    try {
+      const fresh = await api.projects.get(project.id);
+      if (fresh.id !== project.id) return;
+      onProjectUpdated?.(fresh);
+    } catch { /* офлайн — DTO освежится при следующем заходе */ }
+  }, [project, onProjectUpdated]);
   const applyPreset = useCallback(async (key: string) => {
     if (!project) return;
     if (presetBusy) return;
@@ -2088,6 +2103,8 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       // Сразу отражаем успех на DTO — пользователь увидит «Каркас создан» ещё до того,
       // как WorkspacePage обновит объект проекта после рефреша
       setPresetOverride(key);
+      // Свежий DTO проекта наверх: баннер знакомства гаснет без перезагрузки (D2)
+      void refreshProject();
       // Краткий итог для подписи в карточке, если бэк что-то пропустил (например, файл занят)
       const skipped = report.skipped?.length ?? 0;
       const created = report.created?.length ?? 0;
@@ -2113,7 +2130,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     } finally {
       setPresetBusy(false);
     }
-  }, [project, presetBusy, send, atBottomRef, effectivePresetKey]);
+  }, [project, presetBusy, send, atBottomRef, effectivePresetKey, refreshProject]);
   const declinePreset = useCallback(async () => {
     if (!project) return;
     if (presetBusy) return;
@@ -2122,6 +2139,8 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     try {
       await api.projects.applyPreset(project.id, 'none');
       setPresetOverride('none');
+      // Свежий DTO проекта наверх: баннер знакомства гаснет без перезагрузки (D2)
+      void refreshProject();
       // Доклад в ленту тем же путём, что и applyPreset: обычный ход с текстом,
       // а не systemDirective — тот рвёт цикл. Без этого хода модель не узнаёт, что
       // человек отказался, и сценарий знакомства повиснет на ожидании команды.
@@ -2132,7 +2151,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     } finally {
       setPresetBusy(false);
     }
-  }, [project, presetBusy, send, atBottomRef]);
+  }, [project, presetBusy, send, atBottomRef, refreshProject]);
 
   // Состояние карточки — функция от серверного `presetKey`. Логика вынесена в
   // `resolvePresetCardState` (чистая функция, покрыта тестом): «pending» с

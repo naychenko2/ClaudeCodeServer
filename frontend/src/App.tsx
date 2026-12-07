@@ -5,6 +5,9 @@ import { ChildSubjectPicker } from './features/childMode/ChildSubjectPicker'
 import { LoginPage } from './pages/LoginPage'
 import { ProjectListPage } from './pages/ProjectListPage'
 import { ChatsPage } from './pages/ChatsPage'
+import { MorePage } from './pages/MorePage'
+import { MobileTabBar } from './components/MobileTabBar'
+import { shouldHideTabbar } from './lib/tabStack'
 import { WorkspacePage } from './pages/WorkspacePage'
 import type { ChildSubjectWithViewers } from './features/childMode/api'
 import type { HubTabValue } from './components/HubTabs'
@@ -39,7 +42,7 @@ import { resetTerminalConnection } from './lib/terminalSignalr'
 import { resetAgentHubs } from './lib/agentHub'
 import { dropProjectFromCache, onProjectIconBackfilled } from './features/projects/useAllProjects'
 import { loadWorkspaceState } from './lib/workspaceState'
-import { navPush, navReplace, parseHash, getNav, type NavSnapshot } from './lib/nav'
+import { navPush, navReplace, parseHash, getNav, NAV_CHANGE_EVENT, type NavSnapshot } from './lib/nav'
 import { pendingChatOnPop, encodePendingChat } from './lib/pendingProjectChat'
 import { requestOpenModelsSpend } from './lib/modelProvidersNav'
 import { api } from './lib/api'
@@ -220,6 +223,7 @@ export default function App() {
     if (initialHash?.screen === 'knowledge') return 'knowledge'
     if (initialHash?.screen === 'spend') return SPEND_TAB
     if (initialHash?.screen === 'telemetry') return 'telemetry'
+    if (initialHash?.screen === 'more') return 'more'
     if (initialHash?.screen === 'notifications') return 'notifications'
     if (initialHash?.screen === 'module' && initialHash.moduleId) return `module:${initialHash.moduleId}` as HubTabValue
     if (initialHash?.screen === 'projects' || initialHash?.screen === 'project') return 'projects'
@@ -438,6 +442,21 @@ export default function App() {
   }, [])
   const isMobileView = useIsMobile()
 
+  // Таббар каркаса Г (Ф3): по маршруту решает tabStack (HIDE_TABBAR). Слушаем nav-событие
+  // (navPush/navReplace его шлют сами) и popstate (назад/вперёд браузера): так таббар
+  // скрывается сразу при открытии чата (navPush из ChatsPage) и возвращается на списке.
+  const [hideTabbar, setHideTabbar] = useState(() => shouldHideTabbar(window.location.hash))
+  useEffect(() => {
+    const sync = () => setHideTabbar(shouldHideTabbar(window.location.hash))
+    window.addEventListener(NAV_CHANGE_EVENT, sync)
+    window.addEventListener('popstate', sync)
+    window.addEventListener('hashchange', sync)
+    return () => {
+      window.removeEventListener(NAV_CHANGE_EVENT, sync)
+      window.removeEventListener('popstate', sync)
+      window.removeEventListener('hashchange', sync)
+    }
+  }, [])
   // Стор дефолт-персоны/онбординга (фича default-personas-onboarding): обязательного
   // гейта первого входа больше нет (знакомство — приглашение из раздела «Персоны»,
   // см. п.5), но стор нужен ниже — оверлей знакомства (п.4.5) ждёт me.loaded.
@@ -642,7 +661,7 @@ export default function App() {
     // погасил бы uiKitMode, и витрина закрылась бы сразу после открытия.
     if (isDevUiKitHash()) return;
     if (isDevTeamPlanSimHash()) return;
-    const seed: NavSnapshot = { screen: effectiveHubTab === 'home' ? 'home' : effectiveHubTab === 'chats' ? 'chats' : effectiveHubTab === 'wall' ? 'wall' : effectiveHubTab === 'calendar' ? 'calendar' : effectiveHubTab === NOTES_TAB ? 'notes' : effectiveHubTab === SPEND_TAB ? 'spend' : effectiveHubTab === 'personas' ? 'personas' : effectiveHubTab === 'specialties' ? 'specialties' : effectiveHubTab === 'knowledge' ? 'knowledge' : effectiveHubTab === 'telemetry' ? 'telemetry' : effectiveHubTab === 'notifications' ? 'notifications' : 'projects' }
+    const seed: NavSnapshot = { screen: effectiveHubTab === 'home' ? 'home' : effectiveHubTab === 'chats' ? 'chats' : effectiveHubTab === 'wall' ? 'wall' : effectiveHubTab === 'calendar' ? 'calendar' : effectiveHubTab === NOTES_TAB ? 'notes' : effectiveHubTab === SPEND_TAB ? 'spend' : effectiveHubTab === 'personas' ? 'personas' : effectiveHubTab === 'specialties' ? 'specialties' : effectiveHubTab === 'knowledge' ? 'knowledge' : effectiveHubTab === 'telemetry' ? 'telemetry' : effectiveHubTab === 'notifications' ? 'notifications' : effectiveHubTab === 'more' ? 'more' : 'projects' }
     // Диплинк #/notes/{id}: сохраняем заметку в снимок, иначе сид затрёт id в URL
     if (seed.screen === 'notes' && initialHash?.screen === 'notes') seed.note = initialHash.noteId ?? null
     // Диплинк #/personas/{id}: сохраняем персону в снимок, иначе сид затрёт id в URL
@@ -757,6 +776,9 @@ export default function App() {
       } else if (s?.screen === 'notifications') {
         // Раздел «Уведомления» — проект «спит»
         if (hubTab !== 'notifications') { localStorage.setItem(HUB_TAB_KEY, 'notifications'); setHubTab('notifications') }
+      } else if (s?.screen === 'more') {
+        // Раздел «Ещё» — проект «спит»
+        if (hubTab !== 'more') { localStorage.setItem(HUB_TAB_KEY, 'more'); setHubTab('more') }
       } else if (s?.screen === 'module' && s.moduleId) {
         // Раздел внешнего модуля — проект «спит»
         const tab = `module:${s.moduleId}` as HubTabValue
@@ -1163,7 +1185,7 @@ export default function App() {
     const moduleId = moduleIdOf(t)
     const dest: NavSnapshot = moduleId
       ? { screen: 'module', moduleId }
-      : ({ screen: t === 'home' ? 'home' : t === 'chats' ? 'chats' : t === 'wall' ? 'wall' : t === 'calendar' ? 'calendar' : t === NOTES_TAB ? 'notes' : t === SPEND_TAB ? 'spend' : t === 'personas' ? 'personas' : t === 'specialties' ? 'specialties' : t === 'knowledge' ? 'knowledge' : t === 'telemetry' ? 'telemetry' : t === 'notifications' ? 'notifications' : 'projects' } as NavSnapshot)
+      : ({ screen: t === 'home' ? 'home' : t === 'chats' ? 'chats' : t === 'wall' ? 'wall' : t === 'calendar' ? 'calendar' : t === NOTES_TAB ? 'notes' : t === SPEND_TAB ? 'spend' : t === 'personas' ? 'personas' : t === 'specialties' ? 'specialties' : t === 'knowledge' ? 'knowledge' : t === 'telemetry' ? 'telemetry' : t === 'notifications' ? 'notifications' : t === 'more' ? 'more' : 'projects' } as NavSnapshot)
     // Если на текущем табе открыто «глубокое» состояние (заметка/файл/задача/персона/база/чат) — уходя,
     // сохраняем его в истории (navPush), чтобы Back вернул именно к нему. Уход С дашборда
     // «Домой» — тоже push: дашборд — хаб-центр, Back с любого раздела возвращает на него.
@@ -1574,6 +1596,14 @@ export default function App() {
         ? <LoadingScreen hint="Проверяю вход" />
         : !auth
           ? <LoginPage onConnect={a => { setAuthChecking(true); setAuth(a) }} />
+          // Обёртка-колонка каркаса Г (Ф3): страница занимает оставшееся место, таббар —
+          // внизу. Страницы (PageCanvas height:100dvh) сжимаются flex-shrink'ом, контент
+          // под таббар не уезжает; при скрытом таббаре (чат) страница занимает всё.
+          : (
+      <div style={{ height: '100dvh', display: 'flex', flexDirection: 'column' }}>
+      <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+          {effectiveHubTab === 'more'
+            ? <MorePage auth={auth} onLogout={logout} onHubTab={switchHubTab} />
           : effectiveHubTab === 'home'
             ? <HomePage auth={auth} onLogout={logout} onHubTab={switchHubTab} onOpenProject={openProjectFromHome} />
           : effectiveHubTab === 'chats'
@@ -1613,7 +1643,13 @@ export default function App() {
                 // нового проекта и на экране остаётся чат/файл/вкладка старого
                 ? <WorkspacePage key={project.id} project={project} onProjectUpdated={handleOpenProjectUpdated} onGoToProjects={goToProjects} onSwitchHub={switchHubTab} auth={auth} onLogout={logout} />
                 : <ProjectListPage onOpen={openProject} onLogout={logout} auth={auth} onHubTab={switchHubTab} accessNotice={accessNotice} />
-      }
+          }
+      </div>
+      {!hideTabbar && isMobileView && (
+        <MobileTabBar value={effectiveHubTab} onTab={switchHubTab} />
+      )}
+      </div>
+          )}
       {auth && historyOpen && (
         <ProductHistory
           isMobile={isMobileView}
@@ -1640,7 +1676,10 @@ export default function App() {
       )}
       {/* В разделе «Телеметрия» iframe SigNoz занимает весь экран, и плавающая
           AI-кнопка перекрывала бы его контролы в правом нижнем углу — прячем её там */}
-      {auth && !authChecking && effectiveHubTab !== 'telemetry' && <AiLauncher />}
+      {/* Плавающая AI-кнопка — только десктоп/планшет: на мобиле каркас Г уводит AI
+          в центр таббара (заглушка Ф3, палитра — Ф4), примитив «AI-кнопка и палитра»:
+          «AiLauncher 36 → 48, больше не плавает». В чате AI-кнопки нет вовсе. */}
+      {auth && !authChecking && effectiveHubTab !== 'telemetry' && !isMobileView && <AiLauncher />}
       {auth && aiSearchOpen && <GlobalSearch onClose={() => setAiSearchOpen(false)} />}
       {/* Оверлей UI-инспектора — в общем хвосте, ПОСЛЕ ранних return'ов (#/ui-kit,
           #/boot, #/boom, #/team-plan-sim): на dev-витринах режим осознанно не работает */}

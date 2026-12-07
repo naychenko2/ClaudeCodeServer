@@ -5,7 +5,7 @@ import type { Project } from '../types';
 // отражается в hash-части URL (#/calendar, #/project/{id}/task/{taskId}…) —
 // адрес можно копировать/обновлять, серверного роутинга под пути не нужно.
 export interface NavSnapshot {
-  screen: 'home' | 'projects' | 'project' | 'chats' | 'wall' | 'calendar' | 'notes' | 'personas' | 'specialties' | 'knowledge' | 'notifications' | 'spend' | 'telemetry' | 'module';
+  screen: 'home' | 'projects' | 'project' | 'chats' | 'wall' | 'calendar' | 'notes' | 'personas' | 'specialties' | 'knowledge' | 'notifications' | 'spend' | 'telemetry' | 'module' | 'more';
   moduleId?: string;              // когда screen === 'module' (внешний модуль платформы)
   project?: Project;              // когда screen === 'project'
   chatId?: string;                // активный чат: screen === 'chats' — глобальный, screen === 'project' — проектный
@@ -53,6 +53,7 @@ function toHash(s: NavSnapshot): string {
     case 'module': return s.moduleId ? `#/module/${encodeURIComponent(s.moduleId)}` : '#/home';
     case 'notifications': return '#/notifications';
     case 'projects': return '#/projects';
+    case 'more': return '#/more';
     case 'project': {
       if (!s.project) return '#/projects';
       let h = `#/project/${s.project.id}`;
@@ -70,7 +71,7 @@ function toHash(s: NavSnapshot): string {
 
 // Разбор hash при загрузке страницы (диплинк/обновление)
 export interface HashTarget {
-  screen: 'home' | 'projects' | 'chats' | 'wall' | 'calendar' | 'project' | 'notes' | 'personas' | 'specialties' | 'knowledge' | 'notifications' | 'spend' | 'telemetry' | 'module';
+  screen: 'home' | 'projects' | 'chats' | 'wall' | 'calendar' | 'project' | 'notes' | 'personas' | 'specialties' | 'knowledge' | 'notifications' | 'spend' | 'telemetry' | 'module' | 'more';
   projectId?: string;
   moduleId?: string;             // #/module/{id}
   taskId?: string;
@@ -162,6 +163,7 @@ export function parseHash(hash: string = window.location.hash): HashTarget | nul
       return { screen: 'module', moduleId: decodeURIComponent(parts[1]) };
     }
     case 'projects': return { screen: 'projects' };
+    case 'more': return { screen: 'more' };
     case 'project': {
       if (!parts[1]) return { screen: 'projects' };
       const target: HashTarget = { screen: 'project', projectId: parts[1] };

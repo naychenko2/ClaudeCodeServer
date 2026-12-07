@@ -4,12 +4,14 @@ import type { AuthState, Project } from '../types';
 import { C, FONT, R, TB } from '../lib/design';
 import { useIsMobile, useWindowWidth, MOBILE_MAX, TABLET_MAX } from '../lib/breakpoints';
 import { isSubsystemEnabled } from '../lib/subsystems';
+import { useModules } from '../lib/modules';
 import { useRegisteredSubsystems } from '../lib/subsystems/registry';
 import { IconButton } from './ui/IconButton';
 import { Tooltip } from './ui/Tooltip';
 import { ICON_SIZE } from './ui/icons';
 import { ProjectIcon } from '../features/projects/ProjectIcon';
-import { HubTabs, defaultHubTabs, subsystemTabValue, tabLabel, tabIcon, isSubsystemTab, type HubTab, type HubTabValue, isModuleTab } from './HubTabs';
+import { HubTabs, defaultHubTabs, subsystemTabValue, tabLabel, tabIcon, isSubsystemTab, moduleIdOf, type HubTab, type HubTabValue, isModuleTab } from './HubTabs';
+import { MobileToolbarHeader } from './Toolbar';
 import { ToolbarOverflowMenu, type OverflowItem } from './ToolbarOverflowMenu';
 import { AvatarMenu } from '../features/projects/AvatarMenu';
 import { gateAvatarMenu } from './avatarMenuGates';
@@ -250,13 +252,11 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
     return () => { alive = false; };
   }, [isAdmin]);
 
-  // Мобильный хаб: в таббаре три primary-раздела, «Домой», «Заметки» и «Персоны» —
-  // в «⋯ Разделы», иначе вкладки лезут под обрез экрана. «Знания» и «Что нового»
-  // живут в меню аватара, поэтому здесь их нет.
-  // «Стена» вкладки в таббаре НЕ имеет вовсе: вход — из воркспейса
-  // проекта (док стены под доком проектов, DnD чата туда / пункт меню чата).
-  // Активная стена подсвечивает пилюлю «Проекты» (displayValue в HubTabs) —
-  // это рабочий режим раздела проектов. Диплинк #/wall работает.
+  // Мобильная ветка шапки — шапка раздела из Ф1 (MobileToolbarHeader «раздел»):
+  // заголовок текущего раздела PT Serif FS.h1, справа колокольчик и аватар.
+  // Компакт-табы и «⋯ Разделы» ушли: их заменяет таббар внизу (App монтирует
+  // MobileTabBar) и экран «Ещё» (#/more). Диплинк #/wall работает.
+
 
   // Полный набор таббара (фиксированные + подсистемные вкладки из реестра) — он же
   // эталон замера «5 табов влезают». Подсистемные вкладки идут по manifest.order.
@@ -266,21 +266,22 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
   const activeSubs = subs.filter(m => m.tab && isSubsystemEnabled(m.key));
   const defaultTabs = defaultHubTabs(activeSubs);
 
-  const PRIMARY_MOBILE: HubTab[] = ['chats', 'projects', 'calendar'];
-  // Спрятанные ФИКСИРОВАННЫЕ разделы, показываемые 4-й вкладкой при активности.
-  // Подсистемные вкладки («Заметки») дописывает сам HubTabs — он знает активные ключи.
-  const HIDDEN_MOBILE: HubTab[] = ['personas'];
-  // Самая длинная подпись в полном наборе — для скрытого компактного эталона.
-  // Активный сегмент берётся с ней, чтобы замер покрывал худший случай (любой
-  // реальный активный таб даст ряд не шире эталона). Дубликаты длин режутся по
-  // порядку в defaultTabs — для нашего набора самые длинные «Проекты»/«Календарь».
+  // Самая длинная подпись в полном наборе — для скрытого компактного эталона
+  // планшетного замера (подпись у активного сегмента — худший случай ширины ряда).
   const longestHubLabel = defaultTabs.reduce(
     (acc, t) => (tabLabel(t).length > acc.length ? tabLabel(t) : acc),
     '',
   );
+
+  // Планшетный откат (ступень 2): полный ряд из 5 табов не влезает — сокращённый
+  // набор «3 primary + ⋯ Разделы». Это ПЛАНШЕТНАЯ ветка, не мобильная: на телефоне
+  // шапка — шапка раздела из Ф1, навигация — таббар внизу (App монтирует MobileTabBar).
+  const PRIMARY_MOBILE: HubTab[] = ['chats', 'projects', 'calendar'];
+  // Спрятанные ФИКСИРОВАННЫЕ разделы, показываемые 4-й вкладкой при активности.
+  // Подсистемные вкладки («Заметки») дописывает сам HubTabs — он знает активные ключи.
+  const HIDDEN_MOBILE: HubTab[] = ['personas'];
   // Активен спрятанный фиксированный раздел — показываем его 4-й вкладкой, чтобы
-  // подсветка была верной (подсистемные и модульные табы — не из HubTab, их
-  // добавляет сам HubTabs из реестра)
+  // подсветка была верной (подсистемные и модульные табы — не из HubTab)
   const mobileTabs = !isModuleTab(value) && !isSubsystemTab(value) && HIDDEN_MOBILE.includes(value as HubTab)
     ? [...PRIMARY_MOBILE, value as HubTab] : PRIMARY_MOBILE;
   // active — подсветка текущего раздела: эти пункты живут в «⋯», и без неё
@@ -359,11 +360,79 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
     </>
   );
 
+  // Заголовок мобильной шапки раздела: подпись раздела из табов; для внешнего модуля —
+  // displayName модуля (tabLabel знает только подсистемы и фиксированные разделы).
+  const modules = useModules();
+  const modId = isModuleTab(value) ? moduleIdOf(value) : null;
+  const mobileTitle = modId
+    ? modules.find(m => m.id === modId)?.displayName ?? tabLabel(value)
+    : tabLabel(value);
+
   return (
     // Обёртка-колонка (макет spend-payment-reminder.md §2, вариант А): строка шапки +
     // под ней полоса-напоминания. headerRef остаётся на СТРОКЕ — замер ширины таббара
     // (RO выше) не меняется; модалки остаются в обёртке (они fixed-оверлеи, полосе не мешают).
     <div style={{ flexShrink: 0, display: 'flex', flexDirection: 'column' }}>
+      {/* Мобильная ветка — шапка раздела из Ф1 (каркас Г, шапка 56 «раздел»): заголовок
+          раздела PT Serif FS.h1, справа колокольчик и аватар. Таббар — внизу, его
+          монтирует App. Компакт-табы и «⋯ Разделы» ушли вместе с мобильной веткой. */}
+      {isMobile && (
+        <MobileToolbarHeader
+          title={mobileTitle}
+          actions={
+            <>
+              <div style={{ position: 'relative', flexShrink: 0 }}>
+                <IconButton
+                  isMobile size="lg"
+                  ariaLabel={notifTip}
+                  onClick={() => onTab('notifications')}
+                >
+                  <Bell size={ICON_SIZE.sm} strokeWidth={2} />
+                </IconButton>
+                {notifBadge > 0 && (
+                  <span style={{
+                    position: 'absolute', top: 2, right: 2, minWidth: 15, height: 15,
+                    padding: '0 4px', borderRadius: 8, background: C.accent, color: C.onAccent,
+                    fontSize: 9.5, fontWeight: 700, lineHeight: '15px', textAlign: 'center',
+                    boxSizing: 'border-box', pointerEvents: 'none',
+                  }}>
+                    {notifBadge > 99 ? '99+' : notifBadge}
+                  </span>
+                )}
+              </div>
+              <AvatarMenu {...gateAvatarMenu({
+                username: auth.username,
+                displayName: auth.displayName,
+                isAdmin,
+                serverUrl,
+                onLogout,
+                onShowChangePassword: () => setShowChangePassword(true),
+                onShowFeatureFlags: () => setShowFeatureFlags(true),
+                onShowModelsSpend: () => setShowModelsSpend(true),
+                onShowMcpServers: () => setShowMcpServers(true),
+                onShowDevices: devicesMenu ? () => setShowDevices(true) : undefined,
+                onShowUserManagement: () => setShowUserMgmt(true),
+                onShowSubsystems: isAdmin ? () => setShowSubsystems(true) : undefined,
+                hideStatus: true,
+                onOpenKnowledge: () => onTab('knowledge'),
+                onOpenSpecialties: () => onTab('specialties'),
+                onOpenSpend: () => onTab(subsystemTabValue('spend')),
+                onShowDeploy: isAdmin && deployEnabled ? openDeployModal : undefined,
+                onShowPower: isAdmin && powerEnabled ? () => setShowPower(true) : undefined,
+                onShowRemoteCommands: isAdmin && remoteCommandsEnabled ? () => setShowRemoteCommands(true) : undefined,
+                onShowHistory: openHistory,
+                historyBadge,
+                historyNeverSeen: neverSeen,
+                historyActive,
+                onOpenNotifications: undefined,
+                notifBadge: 0,
+                notifActive: value === 'notifications',
+              }, isSubsystemEnabled)} />
+            </>
+          }
+        />
+      )}
+      {!isMobile && (
       <div ref={headerRef} style={{
         flexShrink: 0, display: 'flex', alignItems: 'center', gap: HEADER_GAP,
         height: isMobile ? TB.heightMobile : TB.heightDesktop,
@@ -458,10 +527,10 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
               })}
             </div>
           )}
-          {/* На мобиле и при откате на планшете — «Домой», «Заметки» и «Персоны» в «⋯»;
-              когда 5 табов влезают, меню не нужно. */}
-          {(isMobile || compactOverflow) && (
-            <ToolbarOverflowMenu isMobile={isMobile} title="Разделы" items={sectionItems} />
+          {/* При откате на планшете — «Домой», «Заметки» и «Персоны» в «⋯»;
+              когда 5 табов влезают, меню не нужно. Мобильная ветка ушла: таббар — внизу. */}
+          {compactOverflow && (
+            <ToolbarOverflowMenu isMobile={false} title="Разделы" items={sectionItems} />
           )}
         </div>
       ) : (
@@ -609,6 +678,7 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
         }, isSubsystemEnabled)} />
       </div>
       </div>
+      )}
 
     {/* Полоса-напоминание об оплате (макет spend-payment-reminder.md, вариант А): после
         строки шапки, в обёртке-колонке. Гейт роли снаружи — не-админу компонент не

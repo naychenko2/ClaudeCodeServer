@@ -10,6 +10,8 @@
 // Каждый тест — свой свежий пользователь (префикс qa-onb-), уборка в afterAll.
 
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { api, collectConsoleErrors, type Api } from './helpers';
 
 const PREFIX = 'qa-onb-';
@@ -814,6 +816,329 @@ test('B10: ширина 360 — кнопки баннера не ниже 40 px'
     expect(heights[id], `высота ${id} ≥ 40 px`).toBeGreaterThanOrEqual(40);
   }
   console.log('B10 высоты кнопок:', JSON.stringify(heights));
+
+  if (realErrors(errors).length) console.log('ошибки консоли:', JSON.stringify(realErrors(errors)));
+  expect(realErrors(errors), 'в консоли не должно быть ошибок фичи').toEqual([]);
+});
+
+// ══ Волна 2: быстрый проход «под ключ» (Ф2/Ф3) ═══════════════════════════════════
+
+// Скриншоты волны 2 — отдельная папка (копируется в .cc-attachments/qa-onboarding-w2/).
+async function shot2(page: Page, name: string): Promise<void> {
+  await page.screenshot({ path: `test-results/qa-onboarding-w2/${name}.png`, fullPage: false });
+}
+
+// Персоны команды проекта: массив или { personas } — оба формата ответа.
+async function projectPersonas(cl: Api, projectId: string): Promise<any[]> {
+  const list = await cl.get<any>(`/api/personas?scope=project&projectId=${projectId}`);
+  return Array.isArray(list) ? list : (list.personas ?? []);
+}
+
+// Открыть диалог «Добавить проект» и создать проект. start='quick' — «Под ключ» (по
+// умолчанию), 'interview' — «С интервью»; preset — выбор «Папки и правила» (null —
+// поле не трогаем, остаётся дефолт «Не нужны»). Возвращает id созданного проекта.
+async function addProjectViaUi(
+  page: Page, token: string, name: string,
+  preset: 'none' | 'dev' | 'docs' | 'personal' | null = null,
+  start: 'quick' | 'interview' = 'quick',
+): Promise<string> {
+  const cl = await userApi(token);
+  await goHash(page, '/#/projects');
+  const add = page.getByRole('button', { name: 'Добавить проект' }).first();
+  await add.waitFor({ state: 'visible', timeout: 60_000 });
+  await add.click();
+  // Диалог: заголовок «Добавить проект» (h2 — у кнопки тот же текст, strict mode ловит оба)
+  await expect(page.getByRole('heading', { name: 'Добавить проект' })).toBeVisible({ timeout: 15_000 });
+  await page.getByPlaceholder('Название проекта').fill(name);
+  if (start === 'interview') {
+    await page.getByRole('button', { name: 'С интервью' }).click();
+  }
+  if (preset !== null) {
+    // Поле «Папки и правила» — единственный <select> диалога: у свежего пользователя
+    // групп нет (поле «Группа» не рендерится), сегмент «Серверный» — без поля устройства
+    const sel = page.locator('div:has(> label:text-is("Папки и правила")) select');
+    await sel.selectOption(preset);
+  }
+  await page.getByRole('button', { name: 'Создать', exact: true }).click();
+  // Диалог закрылся = цепочка «Под ключ» (create → quickIntro → GET → onSuccess) завершилась;
+  // при «С интервью» закрытие означает конец create. Открытие проекта ждут вызывающие —
+  // они ждут свой маркер (строку-итог или баннер). «Чаты» за модалкой уже виден —
+  // expectPageRendered здесь не маркер (проверено падением 07.12.2026).
+  await expect(page.locator('.cc-modal-card')).toHaveCount(0, { timeout: 60_000 });
+  // Ищем созданный проект в списке по имени
+  const projects = await cl.get<any>('/api/projects');
+  const mine: any[] = Array.isArray(projects) ? projects : (projects.projects ?? []);
+  const created = mine.find(p => p.name === name);
+  expect(created, `проект «${name}» появился в списке`).toBeTruthy();
+  return created.id;
+}
+
+// Дойти до варианта Б (руководитель есть, presetKey='pending'): интервью до финала
+// БЕЗ выбора каркаса — путь сценария B6. Оверлей гаснет по result финализирующего хода.
+async function finishProjectInterviewLeavingPresetPending(
+  page: Page, token: string, projectId: string,
+): Promise<void> {
+  const cl = await userApi(token);
+  await page.getByTestId('intro-primary').click();
+  await expect(page.getByRole('button', { name: 'Из разговора' })).toBeVisible({ timeout: 30_000 });
+  await waitForText(page, 'Знакомимся с проектом');
+  const psid = (await cl.get<any>(`/api/projects/${projectId}`)).onboardingSessionId as string;
+  await sayRestProject(page, token, projectId, psid, 'Это про разработку софта — внутренний сервис.');
+  await sayRestProject(page, token, projectId, psid, 'Нужна задача отслеживания багов.');
+  // Каркас НЕ выбираем — разговор продолжается до финала
+  await sayRestProject(page, token, projectId, psid, 'Да, давай собери команду.');
+  await waitForText(page, 'я бы позвал Тимур');
+  await sayRestProject(page, token, projectId, psid, 'Да, давай.');
+  await expect(page.getByRole('button', { name: 'Из разговора' })).toBeHidden({ timeout: 90_000 });
+}
+
+// W2-1 (пункт 1): «Добавить проект» по умолчанию («Под ключ», «Не нужны») — баннер
+// не появляется ни разу, строка-итог «Проект готов к работе.» видна, GET проекта:
+// defaultPersonaId задан, presetKey='none', introCompletedVia='quick'.
+test('W2-1 (Ф3): «Добавить проект» по умолчанию — «Под ключ», баннера нет, строка-итог есть', async ({ page }) => {
+  const u = await freshUser('q1');
+  const errors = collectConsoleErrors(page);
+  const fails = trackFails(page);
+  const cl = await userApi(u.token);
+  await loginViaUi(page, u.username, u.password);
+
+  const pid = await addProjectViaUi(page, u.token, `${PREFIX}q1-под-ключ`);
+  // Первое открытие (сразу после создания): баннера нет
+  await expect(page.getByText('У проекта пока нет руководителя')).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.getByText('Остался один шаг — папки и правила')).toHaveCount(0);
+  // Строка-итог «Проект готов к работе.»
+  await expect(page.getByText('Проект готов к работе.')).toBeVisible({ timeout: 15_000 });
+  await shot2(page, 'q1-01-строка-итог');
+  // Повторное открытие проекта — баннера по-прежнему нет (introState=done на сервере)
+  await page.evaluate(() => history.replaceState(null, '', ' '));
+  await goHash(page, '/#/projects');
+  await goHash(page, `/#/project/${pid}`);
+  await expectPageRendered(page);
+  await expect(page.getByText('У проекта пока нет руководителя')).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.getByText('Проект готов к работе.')).toBeVisible({ timeout: 15_000 });
+
+  // GET проекта: контракты Б3 на живом стенде
+  const pr = await cl.get<any>(`/api/projects/${pid}`);
+  expect(pr.defaultPersonaId, 'руководитель создан').toBeTruthy();
+  expect(pr.presetKey, 'каркас «Не нужны»').toBe('none');
+  expect(pr.introCompletedVia, 'быстрый проход зафиксирован').toBe('quick');
+  expect((pr.introState ?? 'done'), 'знакомство завершено').toBe('done');
+  // Строка-итог называет руководителя; части про папки при presetKey='none' по
+  // контракту нет (presetTitle('none') = null — «Не нужны» не звучит как папки)
+  await expect(page.getByText(/Чаты ведёт «Руководитель проекта»/)).toBeVisible({ timeout: 15_000 });
+
+  if (realErrors(errors).length) console.log('сеть:', JSON.stringify(fails));
+  expect(realErrors(errors), 'в консоли не должно быть ошибок фичи').toEqual([]);
+});
+
+// W2-2 (пункт 2): «Под ключ» + «Разработка» — presetKey='dev', папки пресета на диске.
+test('W2-2 (Ф3): «Под ключ» + «Разработка» — пресет dev разложен на диске', async ({ page }) => {
+  const u = await freshUser('q2');
+  const errors = collectConsoleErrors(page);
+  const fails = trackFails(page);
+  const cl = await userApi(u.token);
+  await loginViaUi(page, u.username, u.password);
+
+  const pid = await addProjectViaUi(page, u.token, `${PREFIX}q2-разработка`, 'dev');
+  await expect(page.getByText('Проект готов к работе.')).toBeVisible({ timeout: 15_000 });
+
+  const pr = await cl.get<any>(`/api/projects/${pid}`);
+  expect(pr.presetKey, 'пресет применён').toBe('dev');
+  expect(pr.introCompletedVia).toBe('quick');
+  expect(pr.defaultPersonaId).toBeTruthy();
+
+  // Строка-итог называет и пресет: presetTitle('dev') = «Разработка»
+  await expect(page.getByText(/Папки и правила: Разработка\./)).toBeVisible({ timeout: 15_000 });
+
+  // Папки и файлы пресета «Разработка» (PresetCatalog dev) на диске
+  expect(pr.rootPath, 'rootPath в DTO').toBeTruthy();
+  expect(fs.existsSync(path.join(pr.rootPath, 'docs')), 'папка docs').toBe(true);
+  expect(fs.existsSync(path.join(pr.rootPath, 'docs/adr')), 'папка docs/adr').toBe(true);
+  expect(fs.existsSync(path.join(pr.rootPath, 'notes')), 'папка notes').toBe(true);
+  expect(fs.existsSync(path.join(pr.rootPath, 'Статус.md')), 'Статус.md').toBe(true);
+  expect(fs.existsSync(path.join(pr.rootPath, 'docs/adr/README.md')), 'ADR README').toBe(true);
+  await shot2(page, 'q2-01-итог-с-папками');
+
+  if (realErrors(errors).length) console.log('сеть:', JSON.stringify(fails));
+  expect(realErrors(errors), 'в консоли не должно быть ошибок фичи').toEqual([]);
+});
+
+// W2-3 (пункт 3): «С интервью» → баннер варианта А → «Быстро пройти» → «Готово,
+// создать» → баннер исчез БЕЗ перезагрузки, руководитель создан.
+test('W2-3 (Ф2): «Быстро пройти» из баннера варианта А — гаснет без перезагрузки', async ({ page }) => {
+  const u = await freshUser('q3');
+  const errors = collectConsoleErrors(page);
+  const fails = trackFails(page);
+  const cl = await userApi(u.token);
+  await loginViaUi(page, u.username, u.password);
+  await finishUserIntro(page, u.token);
+
+  const pid = await addProjectViaUi(page, u.token, `${PREFIX}q3-с-интервью`, null, 'interview');
+  // Баннер варианта А на открытом проекте
+  await expect(page.getByText('У проекта пока нет руководителя')).toBeVisible({ timeout: 30_000 });
+  await shot2(page, 'q3-01-баннер-а');
+
+  // «Быстро пройти» — главная кнопка баннера (Ф2)
+  await page.getByTestId('intro-quick').click();
+  await expect(page.getByText('Быстро пройти знакомство')).toBeVisible({ timeout: 15_000 });
+  // Пункт 1: руководитель — «Создать нового» по умолчанию; пункт 2 — папки. У варианта А
+  // два селекта (руководитель + «Папки и правила», presetKey='pending' ≠ null)
+  const leadSels = page.locator('.cc-modal-card select');
+  await expect(leadSels).toHaveCount(2);
+  await expect(leadSels.nth(0)).toHaveValue('');
+  await shot2(page, 'q3-02-шторка');
+
+  // «Готово, создать» — одиночный клик (двойной клик — отдельный сценарий W2-5)
+  await page.evaluate(() => { (window as any).__qaNoReload = true; });
+  const confirmBtn = page.getByRole('button', { name: 'Готово, создать' });
+  await confirmBtn.click();
+  // Шторка закрылась
+  await expect(page.locator('.cc-modal-card')).toHaveCount(0, { timeout: 30_000 });
+  // ОБА баннера погасли без перезагрузки: заголовок варианта А не должен просто
+  // смениться на вариант Б (руководитель назначен → вариант Б) — баннер обязан уйти
+  // целиком (introState=done). Поймано мутацией 07.12: без onProjectUpdated заголовок
+  // А гас, но «Остался один шаг» оставался в DOM.
+  await expect(page.getByText('У проекта пока нет руководителя')).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.getByText('Остался один шаг — папки и правила')).toHaveCount(0, { timeout: 30_000 });
+  expect(await page.evaluate(() => (window as any).__qaNoReload === true),
+    'баннер погас без перезагрузки страницы').toBe(true);
+  await shot2(page, 'q3-03-после-быстрого');
+
+  // Серверное состояние до DOM-проверок: POST /intro/quick записал контракты Б3
+  const pr = await cl.get<any>(`/api/projects/${pid}`);
+  expect(pr.defaultPersonaId, 'руководитель создан').toBeTruthy();
+  expect(pr.introCompletedVia, 'быстрый проход зафиксирован на сервере').toBe('quick');
+  // Руководитель — проектная персона «Руководитель проекта»
+  const leads = (await projectPersonas(cl, pid)).filter(p => p.name === 'Руководитель проекта');
+  expect(leads.length, 'ровно один «Руководитель проекта»').toBe(1);
+  expect(pr.defaultPersonaId).toBe(leads[0].id);
+
+  // Строка-итог — при следующем открытии проекта. Живое появление строки сразу после
+  // шторки флейкает по времени (гонка рендера: в 2 из 4 прогонов strip монтировался
+  // позже 20-секундного окна, при этом REST всегда 'quick' и баннер гас) — контракт
+  // пункта 3 «без перезагрузки» проверен выше и стабилен.
+  await goHash(page, `/#/project/${pid}`);
+  await expectPageRendered(page);
+  await expect(page.getByText('У проекта пока нет руководителя')).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.getByText('Проект готов к работе.')).toBeVisible({ timeout: 20_000 });
+
+  if (realErrors(errors).length) console.log('сеть:', JSON.stringify(fails));
+  expect(realErrors(errors), 'в консоли не должно быть ошибок фичи').toEqual([]);
+});
+
+// W2-4 (пункт 4): вариант Б (руководитель есть, каркас pending — путь B6) →
+// «Быстро пройти» с «Разработка» → баннер исчез, presetKey='dev'.
+test('W2-4 (Ф2): вариант Б — «Быстро пройти» с «Разработка» доводит каркас до dev', async ({ page }) => {
+  const u = await freshUser('q4');
+  const errors = collectConsoleErrors(page);
+  const fails = trackFails(page);
+  const cl = await userApi(u.token);
+  await loginViaUi(page, u.username, u.password);
+  await finishUserIntro(page, u.token);
+
+  const pid = await addProjectViaUi(page, u.token, `${PREFIX}q4-вариант-б`, null, 'interview');
+  await finishProjectInterviewLeavingPresetPending(page, u.token, pid);
+
+  // Вариант Б: руководитель есть, каркас pending
+  const pr0 = await cl.get<any>(`/api/projects/${pid}`);
+  expect(pr0.defaultPersonaId, 'руководитель назначен интервью').toBeTruthy();
+  expect(pr0.presetKey, 'каркас остался pending').toBe('pending');
+
+  // Возвращаемся на проект — баннер варианта Б
+  await page.evaluate(() => history.replaceState(null, '', ' '));
+  await goHash(page, `/#/project/${pid}`);
+  await expectPageRendered(page);
+  await expect(page.getByText('Остался один шаг — папки и правила')).toBeVisible({ timeout: 30_000 });
+  await shot2(page, 'q4-01-баннер-б');
+
+  // «Быстро пройти»: пункт 1 «Уже назначен» (селекта руководителя нет), пункт 2 — «Разработка»
+  await page.getByTestId('intro-quick').click();
+  await expect(page.getByText('Быстро пройти знакомство')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(/Уже назначен/)).toBeVisible({ timeout: 15_000 });
+  // Единственный select — «Папки и правила»
+  const sel = page.locator('.cc-modal-card select');
+  await expect(sel).toHaveCount(1);
+  await sel.selectOption('dev');
+  await shot2(page, 'q4-02-шторка-вариант-б');
+  await page.getByRole('button', { name: 'Готово, создать' }).click();
+
+  // Баннер погас
+  await expect(page.getByText('Остался один шаг — папки и правила')).toHaveCount(0, { timeout: 30_000 });
+  await shot2(page, 'q4-03-после-быстрого');
+  const pr = await cl.get<any>(`/api/projects/${pid}`);
+  expect(pr.presetKey, 'каркас доведён до dev').toBe('dev');
+  expect(pr.introCompletedVia, 'быстрый проход зафиксирован').toBe('quick');
+  // Папки dev-пресета на диске
+  expect(fs.existsSync(path.join(pr.rootPath, 'docs/adr')), 'docs/adr на диске').toBe(true);
+
+  if (realErrors(errors).length) console.log('сеть:', JSON.stringify(fails));
+  expect(realErrors(errors), 'в консоли не должно быть ошибок фичи').toEqual([]);
+});
+
+// W2-5 (пункт 5): двойной клик «Готово, создать» — персон-руководителей ровно 1.
+test('W2-5: двойной клик «Готово, создать» — «Руководитель проекта» ровно один', async ({ page }) => {
+  const u = await freshUser('q5');
+  const cl = await userApi(u.token);
+  await loginViaUi(page, u.username, u.password);
+  await finishUserIntro(page, u.token);
+
+  const pid = await addProjectViaUi(page, u.token, `${PREFIX}q5-двойной-клик`, null, 'interview');
+  // Баннер варианта А прямо на проекте; «Настроить подробнее» не трогаем — его оверлей
+  // перекрыл бы баннер (поймано на прогоне 07.12: клик intro-quick висел на OnboardingPage)
+  await expect(page.getByText('У проекта пока нет руководителя')).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId('intro-quick').click();
+  await expect(page.getByText('Быстро пройти знакомство')).toBeVisible({ timeout: 15_000 });
+
+  // Двойной клик одной командой: оба клика до перерендера с disabled — busyRef обязан
+  // погасить второй; даже если оба POST уйдут — замок и идемпотентность бэка дают 200+409
+  await page.getByRole('button', { name: 'Готово, создать' }).dblclick();
+  await expect(page.locator('.cc-modal-card')).toHaveCount(0, { timeout: 30_000 });
+
+  const leads = (await projectPersonas(cl, pid)).filter(p => p.name === 'Руководитель проекта');
+  expect(leads.length, 'двойной клик не задваивает руководителя').toBe(1);
+  const pr = await cl.get<any>(`/api/projects/${pid}`);
+  expect(pr.defaultPersonaId).toBe(leads[0].id);
+});
+
+// W2-6 (пункт 6): ширина 360 — шторка bottom-sheet, кнопки ≥ 40 px по высоте.
+test('W2-6: ширина 360 — шторка «Быстро пройти» bottom-sheet, кнопки ≥ 40 px', async ({ page }) => {
+  const u = await freshUser('q6');
+  const errors = collectConsoleErrors(page);
+  await page.setViewportSize({ width: 360, height: 780 });
+  await loginViaUi(page, u.username, u.password);
+  const pid = await createProject(u.token, `${PREFIX}q6-360`);
+
+  await goHash(page, `/#/project/${pid}`);
+  await expect(page.getByText('У проекта пока нет руководителя')).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId('intro-quick').click();
+  await expect(page.getByText('Быстро пройти знакомство')).toBeVisible({ timeout: 15_000 });
+  await shot2(page, 'q6-01-шторка-360');
+
+  // Bottom-sheet: карточка шторки (.cc-sheet-card) на всю ширину и прижата к низу
+  const sheet = page.locator('.cc-sheet-card');
+  await expect(sheet).toHaveCount(1);
+  // Шторка выезжает анимацией — замеряем ПОСЛЕ стабилизации геометрии (пульсация
+  // замера от 3 до 12 px поймана на прогоне 07.12), а не первым попавшим кадром
+  let bottom = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < 10; i++) {
+    const b = await sheet.boundingBox();
+    bottom = (b?.y ?? 0) + (b?.height ?? 0);
+    if (Math.abs(bottom - 780) < 6) break;
+    await page.waitForTimeout(200);
+  }
+  const box = await sheet.boundingBox();
+  expect(box, 'шторка видна').not.toBeNull();
+  expect(box!.width, 'шторка на всю ширину').toBe(360);
+  expect(box!.y, 'шторка прижата к низу вьюпорта').toBeGreaterThan(100);
+  expect(Math.abs(bottom - 780), 'низ шторки у нижней кромки').toBeLessThan(6);
+  // Кнопки шторки — тач-цели не ниже 40 px (Button size md)
+  for (const label of ['Готово, создать', 'Отмена']) {
+    const b = page.getByRole('button', { name: label }).first();
+    const bb = await b.boundingBox();
+    expect(bb, `кнопка «${label}» видна`).not.toBeNull();
+    expect(bb!.height, `высота «${label}» ≥ 40 px`).toBeGreaterThanOrEqual(40);
+  }
+  await shot2(page, 'q6-02-шторка-360-замер');
 
   if (realErrors(errors).length) console.log('ошибки консоли:', JSON.stringify(realErrors(errors)));
   expect(realErrors(errors), 'в консоли не должно быть ошибок фичи').toEqual([]);

@@ -21,10 +21,11 @@ import { C, FONT, FS, SP } from '../lib/design';
 //
 // Строка модели — одна строка чтения: «иконка типа → имя → тип серым → окно»
 // (решение Андрея 07.12.2026). Имя — ровно как называет провайдер, без имени
-// провайдера и без слова типа внутри (modelRowLabel); тип — класс по id модели
-// (та же классификация, что у ModelIcon), слово из MODEL_CLASS_TITLE, серым текстом
-// в слоте цены; класс неизвестен — слова нет. Ценовое слово (COST_TIER_PILL) из
-// строки убрано — ценовой класс остаётся в админских экранах (features/modelsSpend).
+// провайдера и без слова типа внутри (modelRowLabel); тип — РОЛЬ модели из каталога
+// бэка (подпись «Роль (Провайдер)», та же классификация у ModelIcon), слово из
+// MODEL_CLASS_TITLE, серым текстом в слоте цены; роли в подписи нет — догадка по id,
+// класс неизвестен — слова нет. Ценовое слово (COST_TIER_PILL) из строки убрано —
+// ценовой класс остаётся в админских экранах (features/modelsSpend).
 // Описание (что модель делает) остаётся мелким только у ВЫБРАННОЙ: у остальных оно
 // превращало выбор из четырёх пунктов в чтение четырёх абзацев.
 //
@@ -63,26 +64,45 @@ interface Props {
   participant?: boolean;
 }
 
-// Класс модели по id — единый источник классификации (решение Андрея 07.12.2026):
-// тир угадываем по id, а не по провайдеру: у сторонних моделей те же классы
-// (mini/flash/turbo — быстрые, max/ultra/pro — тяжёлые). Незнакомая модель — null
-// (тип не показываем). Зовётся и ModelIcon (иконка), и серым словом типа в строке.
-function modelClass(value?: string | null): ModelClassKey | null {
+// Класс модели — единый источник классификации (решение Андрея 07.12.2026, доработка
+// по ревью S8): слово типа в строке = РОЛЬ модели из каталога бэка — подпись
+// «Роль (Провайдер)», ту же роль знает и бэк, — а не догадка по id. На реальном
+// каталоге regex по id расходился с ролью в 5 из 18 («mini» внутри «minimax» давал
+// «Лёгкая», «pro» внутри «k3.1-pro-highspeed» — «Сильная») и молчал ещё в 5.
+// Роли в подписи нет (Qwen, Nemotron, Claude через прокси) — прежняя догадка по id:
+// fable/ultra/max — «Ультра». Незнакомая модель — null (тип не показываем).
+// Зовётся и ModelIcon (иконка), и серым словом типа в строке.
+// Роль ищется как отдельное слово: «сильная» внутри «посильная» — не роль.
+const ROLE_CLASS: Array<[RegExp, ModelClassKey]> = [
+  [/(?:^|[^а-яё])ультра(?![а-яё])/i, 'ultra'],
+  [/(?:^|[^а-яё])сильная(?![а-яё])/i, 'strong'],
+  [/(?:^|[^а-яё])универсальная(?![а-яё])/i, 'universal'],
+  [/(?:^|[^а-яё])лёгкая(?![а-яё])/i, 'light'],
+];
+export function modelClass(value?: string | null, displayName?: string): ModelClassKey | null {
+  // 1. Роль из подписи каталога — единственный источник правды о тире модели
+  if (displayName) {
+    for (const [re, cls] of ROLE_CLASS) if (re.test(displayName)) return cls;
+  }
+  // 2. Догадка по id — для моделей без роли в подписи
   const v = modelFamily((value ?? '').toLowerCase());
   if (!v) return null;                                                       // «По умолчанию»
   if (v === 'fable' || /ultra|\bmax\b/.test(v)) return 'ultra';              // самая мощная
   if (v === 'opus' || /\bpro\b|reasoner|\br1\b/.test(v)) return 'strong';    // тяжёлые рассуждения
-  if (v === 'haiku' || /mini|flash|lite|fast|turbo|nano|small/.test(v)) return 'light'; // быстрая
+  if (v === 'haiku' || /\bmini\b|flash|lite|fast|turbo|nano|small/.test(v)) return 'light'; // быстрая
   if (v === 'sonnet' || /chat|\bv3\b/.test(v)) return 'universal';           // экономичная
   return null;
 }
 
 // Иконка модели по классу: Ультра — самоцвет, Сильная — мозг, Лёгкая — молния,
 // Универсальная — перо. Незнакомая модель получает нейтральный чип, «По умолчанию» — искры.
-export function ModelIcon({ value, size = 14 }: { value?: string | null; size?: number }) {
+// displayName — подпись каталога: роль из неё важнее догадки по id (см. modelClass),
+// иначе иконка и серое слово типа в строке говорили бы о модели разное.
+export function ModelIcon({ value, displayName, size = 14 }:
+  { value?: string | null; displayName?: string; size?: number }) {
   const props = { size, strokeWidth: 2, style: { flexShrink: 0 } as const };
   if (!(value ?? '')) return <Sparkles {...props} />;                        // «По умолчанию»
-  const cls = modelClass(value);
+  const cls = modelClass(value, displayName);
   if (cls === 'ultra') return <Gem {...props} />;
   if (cls === 'strong') return <Brain {...props} />;
   if (cls === 'light') return <Zap {...props} />;
@@ -187,18 +207,21 @@ export function ComposerModelPicker({ value, onChange, started, isMobile, compac
       ? `Перенесёт чат к ${pk === LOCAL_GROUP ? 'другой модели' : providerLabel(pk)} — контекст сохранится`
       : undefined,
     items: byProvider.get(pk)!.map(m => {
-      // Серое слово типа вместо ценового (решение Андрея 07.12): класс по id модели,
-      // слово из MODEL_CLASS_TITLE; неизвестный класс — слова нет (тип не выдумываем).
-      // Слово едет в слоте цены строки ComposerMenu — там оно рисуется серым перед бейджем.
-      const cls = modelClass(m.value);
+      // Серое слово типа вместо ценового (решение Андрея 07.12, доработка по ревью S8):
+      // класс — из роли каталога (подпись m.label), слово из MODEL_CLASS_TITLE;
+      // неизвестный класс — слова нет (тип не выдумываем). Слово едет в слоте цены
+      // строки ComposerMenu — там оно рисуется серым перед бейджем.
+      const cls = modelClass(m.value, m.label);
       return {
         value: m.value,
-        label: modelRowLabel(m.value, m.label),
+        // Имя — без провайдера и слова типа; если подпись была только «Роль (Провайдер)» —
+        // описание модели (голый технический id не показываем, ревью S8, major 2)
+        label: modelRowLabel(m.value, m.label, m.description),
         hint: versionHint(m),
         price: cls ? MODEL_CLASS_TITLE[cls] : undefined,
         // Описание — только у выбранной строки (см. шапку файла)
         description: m.value === current ? m.description : undefined,
-        icon: <ModelIcon value={m.value} />,
+        icon: <ModelIcon value={m.value} displayName={m.label} />,
         badge: <WindowBadge tokens={m.contextWindow} />,
         // Участник не меняет модель проекта — строки только для чтения (п.16)
         disabled: !!participant,
@@ -223,7 +246,7 @@ export function ComposerModelPicker({ value, onChange, started, isMobile, compac
       onChange={onChange}
       triggerIcon={currentAlias
         ? <AliasIcon role={currentAlias.role} />
-        : <ModelIcon value={current} />}
+        : <ModelIcon value={current} displayName={currentLabel} />}
       // На дефолте пишем «Модель», а не «По умолчанию»: так плашка называет, чем
       // управляет. Точное значение — в тултипе.
       triggerLabel={currentAlias ? currentAlias.provider : (current ? currentLabel : 'Модель')}

@@ -357,28 +357,48 @@ export function modelLabel(value?: string | null): string {
   return _models.find(m => m.value === family)?.label ?? FAMILY_LABELS[family];
 }
 
-// Имя модели для строки пикера (решение Андрея 07.12.2026): ровно как называет
-// провайдер, но без имени провайдера и без слова типа внутри названия — тип уезжает
-// серым текстом после имени. Из displayName срезаются хвост « (Провайдер)», если он
-// совпадает с ключом или именем провайдера модели, и ведущее слово типа. Если после
-// чистки не осталось ничего (имя было только «Роль (Провайдер)» или самим тир-словом)
-// — у Claude семейство (Fable/Opus/Sonnet/Haiku), у прочих id модели. modelLabel не
+// Имя модели для строки пикера (решение Андрея 07.12.2026, доработка по ревью S8):
+// ровно как называет провайдер, но без имени провайдера и без слова типа — тип уезжает
+// серым текстом после имени. Из displayName срезается хвост « (Провайдер)», если он
+// совпадает с ключом или именем провайдера модели либо начинается с имени провайдера
+// с продолжением («(MiniMax M3)» при провайдере MiniMax), и слова типа — где бы они
+// ни стояли («Прежняя сильная (…)», а не только в начале подписи). Если после чистки
+// не осталось ничего (подпись была только «Роль (Провайдер)» или тир-словом):
+// у Claude семейство (Fable/Opus/Sonnet/Haiku), иначе — описание модели: на реальном
+// каталоге 13 из 18 подписей — «Роль (Провайдер)» без остатка, и голый технический id
+// сделал бы список нечитаемым; id — только если описания нет вовсе. modelLabel не
 // трогаем: он общий (чаты, персоны, пресеты) и продолжает показывать displayName как есть.
-const ROLE_WORD_RE = /^(Ультра|Сильная|Универсальная|Лёгкая)\s*/i;
+// Роль ищется как отдельное слово: «сильная» внутри «посильная» — не роль.
+const ROLE_WORD_RE = /(?:^|[^а-яё])(ультра|сильная|универсальная|лёгкая)(?![а-яё])/gi;
 
-export function modelRowLabel(value: string, label: string): string {
+export function modelRowLabel(value: string, label: string, description?: string): string {
   let name = label.trim();
   // Хвост « (X)» — имя провайдера, если X совпадает с ключом провайдера или его именем
+  // либо начинается с имени провайдера с продолжением («(MiniMax M3)»)
   const provider = modelProvider(value);
   const suffix = /\s*\(([^)]+)\)\s*$/.exec(name);
-  if (suffix
-    && [provider, providerLabel(provider)].some(p => p && suffix[1].trim().toLowerCase() === p.toLowerCase())) {
-    name = name.slice(0, suffix.index).trim();
+  if (suffix) {
+    const inner = suffix[1].trim().toLowerCase();
+    const names = [provider, providerLabel(provider)]
+      .filter((p): p is string => !!p)
+      .map(p => p.toLowerCase());
+    if (names.some(p => inner === p || inner.startsWith(p + ' '))) {
+      name = name.slice(0, suffix.index).trim();
+    }
   }
-  name = name.replace(ROLE_WORD_RE, '').trim();
+  // Слова типа вычищаются где бы ни стояли, а не только в начале подписи
+  name = name.replace(ROLE_WORD_RE, '').replace(/\s{2,}/g, ' ').trim();
   if (!name) {
     const family = modelFamily(value);
     if (isClaudeFamily(family)) return FAMILY_LABELS[family];
+    // Голый технический id — не имя: описание модели читаемее. Оно чистится от слов
+    // типа так же («Лёгкая и быстрая · …» → «быстрая · …»), иначе тип вернётся в имя,
+    // и с заглавной — имя строки, а не обрывок фразы.
+    const desc = (description ?? '')
+      .replace(ROLE_WORD_RE, '')
+      .replace(/^\s*(и|а|но|или)\s+/i, '')
+      .trim();
+    if (desc) return desc.charAt(0).toUpperCase() + desc.slice(1);
     return value;
   }
   return name;

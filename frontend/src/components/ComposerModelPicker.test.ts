@@ -3,10 +3,11 @@
 // и Gemma окажутся две разные группы, первый assert краснеет; снять подсказку переноса
 // у локальной группы — краснеет последний.
 // S8 (Андрей 07.12): строка модели — «иконка типа → имя без провайдера и типа → тип
-// серым словом»; ценовое слово убрано из списка. Мутации: вернуть в строку priceWord
-// (COST_TIER_PILL) — краснеет тест отсутствия цены; сломать классификацию в modelClass
-// (например, перепутать ultra и strong) — краснеет тест типов; не чистить имя в
-// modelRowLabel — краснеет проверка «Сильная (GPT)» → id.
+// серым словом»; ценовое слово убрано из списка. S8-д (ревью a7f9afc9): тип — из роли
+// каталога (DisplayName), имя — без провайдера и слова типа, голый id не показываем.
+// Мутации: вернуть в строку priceWord (COST_TIER_PILL) — краснеет тест отсутствия цены;
+// сломать классификацию в modelClass (например, перепутать ultra и strong) — краснеет
+// тест типов; не чистить имя в modelRowLabel — краснеет проверка «Сильная (GPT)» → описание.
 
 import { describe, expect, it, vi } from 'vitest';
 import { act, createElement } from 'react';
@@ -146,8 +147,9 @@ describe('ComposerModelPicker: строка модели — имя · тип с
     expectRow('qwen3.8-flash-500k', 'Flash-Next · окно 512K', MODEL_CLASS_TITLE.light, '512K');
     expectRow('gemma-4-26b-a4b', 'Gemma 4 26B-A4B · окно 256K', undefined, '256K');
     expectRow('MiniMax-M3.1-Flash[1m]', 'MiniMax M3.1 Flash', MODEL_CLASS_TITLE.light, '1M');
-    // «Сильная (GPT)»: провайдер и тип срезаны, имя не осталось → id модели
-    expectRow('gpt-6.2-sol', 'gpt-6.2-sol', undefined, '1M');
+    // «Сильная (GPT)»: провайдер и тип срезаны, имени из подписи не осталось →
+    // описание модели (голый id не показываем), тип — из роли «Сильная» (S8-д, major 1+2)
+    expectRow('gpt-6.2-sol', 'Модель для долгих задач', MODEL_CLASS_TITLE.strong, '1M');
     expectRow('mystery-1', 'Mystery M1', undefined, '128K');
     // Ценовое слово не выводится ни в одной строке (COST_TIER_PILL убран из списка)
     for (const item of items) {
@@ -322,11 +324,12 @@ describe('ComposerModelPicker: тип и имя в реальной размет
       const iWindow = text.indexOf('1M');
       expect(iType, 'в разметке строки Sonnet нет слова типа').toBeGreaterThanOrEqual(0);
       expect(iWindow, 'в разметке строки Sonnet нет бейджа окна').toBeGreaterThan(iType);
-      // Строка GPT: имя очищено — «Сильная (GPT)» не осталось, вместо него id модели
-      const gptRow = findRow(container, 'gpt-6.2-sol');
+      // Строка GPT: имя очищено — «Сильная (GPT)» не осталось, вместо него описание
+      // модели (S8-д: голый id не показываем, тип — из роли)
+      const gptRow = findRow(container, 'Модель для долгих задач');
       expect(gptRow, 'строка GPT в открытом меню не найдена').not.toBeNull();
       const gptText = textOf(gptRow!);
-      expect(gptText).toContain('gpt-6.2-sol');
+      expect(gptText).toContain('Модель для долгих задач');
       expect(gptText, 'в имени GPT остались провайдер и тип').not.toContain('Сильная (GPT)');
     } finally {
       captured.realMenu = false;

@@ -133,8 +133,18 @@ Fast — **исключение категорий**, а не перечень �
 toolchain-конфиги, сбой git/разбора входа) сохранён. Обычный вывод без флагов — байт-в-байт
 прежний. Кейсы обоих режимов — в `scripts/test_tests_affected.py`.
 
-**Аудит карты внешних чтений (В2-D, 2026-12-07): пробелов не найдено.** Четыре класса
-из постановки:
+**Аудит карты внешних чтений (В2-D, 2026-12-07; доработка по ревью R-В2-D).** Первичная
+версия аудита заключала «пробелов не найдено» — вывод был неверен: ревью нашло три
+внешних чтения, не покрытых картой. Все три закрыты строками карты
+`scripts/tests-affected.sh` и кейсами `scripts/test_tests_affected.py`:
+
+| Пробел (найден ревью) | Кто читает | Строка карты | Кейс |
+|---|---|---|---|
+| `frontend/src/components/feature/FeaturePageHeader.tsx` | `FeatureQueuePolicyTests` (Tasks.Tests): сверяет список `QUEUE_DENIED` с фронтом | точечная строка tsx → Tasks.Tests (плюс общие владельцы `frontend/src/**`) | правка tsx → Tasks.Tests в наборе |
+| `backend/modules/**` | repo-wide сторожи перечисляют `backend/**/*.cs` с исключением `*.Tests`: `SourceLinkGuardTests`, `SsrfSafeHandlerTests` (монолит), `DirectProjectAccessGuardTests` (Guards.Tests) | `backend/modules/**` → монолит + Guards.Tests | правка `StubModule.cs` → оба проекта в наборе |
+| исходники `Guards.Tests` и `ClaudeHomeServer.Tests` | `ConsumersTailContributorTests` (CodeGraph.Tests) читает `*.cs` обоих проектов по `ContractGuardMap` | каталоги обоих тест-проектов → CodeGraph.Tests | правка файла каждого проекта → CodeGraph.Tests в наборе |
+
+Четыре класса первичного аудита — перепроверены, вердикты не изменились:
 
 | Класс | Что проверено | Вердикт |
 |---|---|---|

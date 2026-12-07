@@ -60,10 +60,18 @@
 #     PersonaZoneGuardTests) + CodeGraph.Tests (TypeScriptGraphProviderTests строит граф
 #     по всему frontend/src); frontend/src/features/team/teamMechanics.ts — дополнительно
 #     Team.Tests (TeamMechanicsCatalogTests читает этот файл точечно);
+#     frontend/src/components/feature/FeaturePageHeader.tsx — дополнительно
+#     Tasks.Tests (FeatureQueuePolicyTests читает этот файл точечно);
 #     frontend/modules/** → монолит (DynamicModuleFrontendGuardTests);
 #     docs/architecture/features.md → монолит (PlansControllerTests);
 #     deploy/agent-install/** → монолит (AgentDownloadsControllerTests);
 #     deploy/comfyui/audio/workers/worker_acestep.py → Images.Tests (LocalMediaAudioTests);
+#     backend/modules/** → монолит + Guards.Tests (repo-wide сторожи читают backend/**:
+#     SourceLinkGuardTests, SsrfSafeHandlerTests, DirectProjectAccessGuardTests; сам
+#     модуль — не тест-проект, жёстких рёбер к нему нет);
+#     backend/ClaudeHomeServer.Guards.Tests/** и backend/ClaudeHomeServer.Tests/** →
+#     CodeGraph.Tests (ConsumersTailContributorTests читает *.cs этих проектов
+#     по ContractGuardMap);
 #   * контракты ADR, которые читают .NET-тесты (M-правка тоже): docs/adr/ADR-013-turn-event-bus.md
 #     → Turn.Tests (TurnEventsMapContractTests); docs/adr/ADR-022-video-editor.md → VideoEditor.Tests
 #     (VideoContractExamplesTests); docs/adr/ADR-023-contracts.md → ChatContext.Tests
@@ -109,6 +117,7 @@ PERSONAS_TESTS="backend/ClaudeHomeServer.Personas.Tests/ClaudeHomeServer.Persona
 GUARDS_TESTS="backend/ClaudeHomeServer.Guards.Tests/ClaudeHomeServer.Guards.Tests.csproj"
 IMAGES_TESTS="backend/ClaudeHomeServer.Images.Tests/ClaudeHomeServer.Images.Tests.csproj"
 TEAM_TESTS="backend/ClaudeHomeServer.Team.Tests/ClaudeHomeServer.Team.Tests.csproj"
+TASKS_TESTS="backend/ClaudeHomeServer.Tasks.Tests/ClaudeHomeServer.Tasks.Tests.csproj"
 CODEGRAPH_TESTS="backend/ClaudeHomeServer.CodeGraph.Tests/ClaudeHomeServer.CodeGraph.Tests.csproj"
 TURN_TESTS="backend/ClaudeHomeServer.Turn.Tests/ClaudeHomeServer.Turn.Tests.csproj"
 VIDEOEDITOR_TESTS="backend/ClaudeHomeServer.VideoEditor.Tests/ClaudeHomeServer.VideoEditor.Tests.csproj"
@@ -149,7 +158,8 @@ while IFS= read -r csproj; do
 done < <(find backend -name '*.csproj' -not -path '*/bin/*' -not -path '*/obj/*' -not -path '*/node_modules/*' | sort)
 
 for p in "$MONOLITH" "$PERSONAS_TESTS" "$GUARDS_TESTS" "$IMAGES_TESTS" \
-         "$TEAM_TESTS" "$CODEGRAPH_TESTS" "$TURN_TESTS" "$VIDEOEDITOR_TESTS" "$CHATCONTEXT_TESTS"; do
+         "$TEAM_TESTS" "$TASKS_TESTS" "$CODEGRAPH_TESTS" "$TURN_TESTS" \
+         "$VIDEOEDITOR_TESTS" "$CHATCONTEXT_TESTS"; do
   [ -n "${PROJ_DIR[$p]:-}" ] || die "карта внешних владельцев ссылается на несуществующий проект: $p"
 done
 
@@ -286,6 +296,14 @@ classify_file() {  # путь + статус → владельцы или по�
     backend/*)
       o="$(owner_of "$f")"
       if [ -n "$o" ]; then add_owner "$o" "$f" own; else full_set "общий конфиг backend/ вне каталога проекта" "$f"; fi
+      # внешние читатели этих путей — repo-wide сторожи и ConsumersTailContributorTests
+      case "$f" in
+        backend/modules/*)
+          add_owner "$MONOLITH" "$f" external-map
+          add_owner "$GUARDS_TESTS" "$f" external-map ;;
+        backend/ClaudeHomeServer.Guards.Tests/*|backend/ClaudeHomeServer.Tests/*)
+          add_owner "$CODEGRAPH_TESTS" "$f" external-map ;;
+      esac
       return 0 ;;
     scripts/*|.github/*)
       full_set "меняется сам раннер/гейт проверки" "$f"; return 0 ;;
@@ -293,6 +311,11 @@ classify_file() {  # путь + статус → владельцы или по�
       # точечный читатель — TeamMechanicsCatalogTests (Team.Tests); остальной frontend/src — нет
       add_owner "$MONOLITH" "$f" external-map; add_owner "$PERSONAS_TESTS" "$f" external-map
       add_owner "$TEAM_TESTS" "$f" external-map; add_owner "$CODEGRAPH_TESTS" "$f" external-map; return 0 ;;
+    frontend/src/components/feature/FeaturePageHeader.tsx)
+      # точечный читатель — FeatureQueuePolicyTests (QUEUE_DENIED); остальной frontend/src — без Tasks.Tests
+      add_owner "$MONOLITH" "$f" external-map; add_owner "$PERSONAS_TESTS" "$f" external-map
+      add_owner "$CODEGRAPH_TESTS" "$f" external-map; add_owner "$TASKS_TESTS" "$f" external-map
+      return 0 ;;
     frontend/src/*)
       # CodeGraph.Tests строит TS-граф по всему frontend/src (TypeScriptGraphProviderTests)
       add_owner "$MONOLITH" "$f" external-map; add_owner "$PERSONAS_TESTS" "$f" external-map

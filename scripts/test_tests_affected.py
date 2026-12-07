@@ -22,6 +22,7 @@ PERSONAS = "backend/ClaudeHomeServer.Personas.Tests/ClaudeHomeServer.Personas.Te
 GUARDS = "backend/ClaudeHomeServer.Guards.Tests/ClaudeHomeServer.Guards.Tests.csproj"
 IMAGES = "backend/ClaudeHomeServer.Images.Tests/ClaudeHomeServer.Images.Tests.csproj"
 TEAM = "backend/ClaudeHomeServer.Team.Tests/ClaudeHomeServer.Team.Tests.csproj"
+TASKS = "backend/ClaudeHomeServer.Tasks.Tests/ClaudeHomeServer.Tasks.Tests.csproj"
 CODEGRAPH = "backend/ClaudeHomeServer.CodeGraph.Tests/ClaudeHomeServer.CodeGraph.Tests.csproj"
 TURN = "backend/ClaudeHomeServer.Turn.Tests/ClaudeHomeServer.Turn.Tests.csproj"
 VIDEOEDITOR = "backend/ClaudeHomeServer.VideoEditor.Tests/ClaudeHomeServer.VideoEditor.Tests.csproj"
@@ -125,8 +126,28 @@ class СелекторЗатронутыхТестов(unittest.TestCase):
 
     def test_мягкое_ребро_входит_в_набор_но_не_замыкается(self):
         # __stub: на него ссылается только Main с ReferenceOutputAssembly=false →
-        # тест-проектов не тянем, пустой вывод здесь правильный
-        self.assertEqual([], out(["M\tbackend/modules/__stub/StubModule.cs"]))
+        # замыкания графа нет. Но repo-wide сторожи (SourceLinkGuardTests,
+        # SsrfSafeHandlerTests, DirectProjectAccessGuardTests) перечисляют
+        # backend/**/*.cs с исключением *.Tests — modules/ попадает, поэтому
+        # карта даёт монолит и Guards.Tests
+        self.assertEqual(sorted([MONOLITH, GUARDS]),
+                        out(["M\tbackend/modules/__stub/StubModule.cs"]))
+
+    def test_feature_page_header_читаётся_и_tasks_tests(self):
+        # FeatureQueuePolicyTests читает этот файл точечно (список QUEUE_DENIED)
+        self.assertEqual(sorted([MONOLITH, PERSONAS, TASKS, CODEGRAPH]),
+                        out(["M\tfrontend/src/components/feature/FeaturePageHeader.tsx"]))
+
+    def test_исходники_чужих_тест_проектов_тянут_codegraph(self):
+        # ConsumersTailContributorTests читает *.cs из Guards.Tests и
+        # ClaudeHomeServer.Tests по ContractGuardMap — правка любого файла
+        # этих проектов выбирает CodeGraph.Tests
+        got = out(["M\tbackend/ClaudeHomeServer.Guards.Tests/Services/DirectProjectAccessGuardTests.cs"])
+        self.assertIn(GUARDS, got)
+        self.assertIn(CODEGRAPH, got)
+        got = out(["M\tbackend/ClaudeHomeServer.Tests/Subsystems/SourceLinkGuardTests.cs"])
+        self.assertIn(MONOLITH, got)
+        self.assertIn(CODEGRAPH, got)
 
     def test_общий_конфиг_backend_даёт_полный_набор(self):
         self.assertEqual(all_test_projects(), out(["M\tbackend/Directory.Build.props"]))

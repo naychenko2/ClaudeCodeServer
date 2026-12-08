@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useDraggable, useDroppable } from '@dnd-kit/core';
 import { C, R, FONT, FS, SP, TB } from '../lib/design';
@@ -94,6 +94,9 @@ export function ChatTreeRow({ row, isMobile, onToggleCollapse, pocket, children 
     disabled: draggingId !== null && !isValidTarget(chatId),
   });
   const setRefs = (node: HTMLElement | null) => { setDragRef(node); setDropRef(node); };
+  // В кармане DnD не применяется (см. ветку pocket ниже) — там обычный domRef,
+  // без связи с дроп-зоной dnd-kit
+  const pocketRef = useRef<HTMLDivElement>(null);
   // Наведение на самого себя означает «вынести из группы» — рамкой «вложить сюда» не мигаем
   const highlight = isOver && !isDragging;
 
@@ -115,7 +118,7 @@ export function ChatTreeRow({ row, isMobile, onToggleCollapse, pocket, children 
   if (pocket) {
     return (
       <div
-        ref={setRefs}
+        ref={pocketRef}
         style={{
           position: 'relative',
           display: 'flex',

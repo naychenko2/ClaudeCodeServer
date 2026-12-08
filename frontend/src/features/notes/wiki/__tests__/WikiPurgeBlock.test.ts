@@ -61,7 +61,6 @@ vi.mock('../../../../lib/breakpoints', async (orig) => ({
 }));
 
 import { WikiError } from '../../../../lib/wiki';
-import { FAB_CLEAR_PAD } from '../../../../lib/design';
 
 type Cont = ReturnType<typeof mount>['container'];
 type AnyNode = Cont;
@@ -375,23 +374,19 @@ describe('блок «Начать вики заново» (J-F4)', () => {
     expect(src).toContain("size={isMobile ? 'lg' : 'sm'}");
   });
 
-  it('резерв под круглешок AI на мобиле (дефект 64bf0dbd): из общей константы; на десктопе — нет', () => {
-    // FAB прибит к нижнему правому углу окна, а полоса прижата sticky ровно туда: без резерва
-    // круглешок накрывает ~четверть ширины «Начать заново…» (elementFromPoint отдаёт SPAN FAB).
+  it('резерва под круглешок AI нет ни в одной ветке: писателя --cc-fab-clear сняли в Ф4', () => {
+    // FAB больше не висит над списком (Ф4 увёл AI из плавающего слоя в центр таббара),
+    // и резерв мёртв: полоса держит базовый отступ в обеих ветках (R-M2: в высоту не растёт).
+    // Мутация: вернуть `paddingBottom: max(..., var(--cc-fab-clear))` — проверка краснеет.
     const stripStyle = (c: Cont): Record<string, string> =>
       ((reactProps(findNodeByAttr(c, 'data-testid', 'wiki-purge-strip')!) as { style?: Record<string, string> }).style ?? {});
 
     mobileFlag.v = true;
     const styleM = stripStyle(render());
-    // резерв — только значение общей константы (FAB_CLEAR_PAD), не число; и через max с базой:
-    // при выключенном AI-хабе (--cc-fab-clear не поставлен) остаётся базовый отступ
-    // мутация (10): снять строку резерва — эта проверка краснеет
-    expect(String(styleM.paddingBottom)).toContain(FAB_CLEAR_PAD);
-    expect(String(styleM.paddingBottom)).toContain('max(');
+    expect(String(styleM.paddingBottom ?? '')).not.toMatch(/cc-fab-clear|max\(/);
 
-    // десктоп: резерва нет вовсе — стиль полосы такой же, что и до правки (R-M2: высота не растёт)
     mobileFlag.v = false;
     const styleD = stripStyle(render());
-    expect(styleD.paddingBottom ?? '').not.toContain('cc-fab-clear');
+    expect(String(styleD.paddingBottom ?? '')).not.toMatch(/cc-fab-clear|max\(/);
   });
 });

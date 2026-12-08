@@ -260,16 +260,17 @@ export function ChatPocket({
                   {shownFeatures.map(f => {
                     const tone = BUCKET_TONE[f.bucket];
                     return (
-                      <button
+                      // Не кнопка: действия к фиче пока нет (переход — за пределами Ф5),
+                      // а <button> без onClick объявляет пустое действие скринридеру.
+                      // При заведении перехода в фичу — вернуть действие (или ссылку).
+                      <div
                         key={f.featureId}
-                        type="button"
                         data-testid={`pocket-feature-${f.featureId}`}
                         style={{
                           width: '100%', boxSizing: 'border-box',
                           minHeight: TB.heightMobile,
                           display: 'flex', alignItems: 'center', gap: SP.md,
                           padding: `0 ${SP.md}px 0 ${SP.lg}px`,
-                          border: 'none', background: 'transparent', cursor: 'default',
                           textAlign: 'left', fontFamily: FONT.sans,
                         }}
                       >
@@ -286,7 +287,7 @@ export function ChatPocket({
                         {/* Слово состояния — из того же словаря, что у чипов оси
                             featureKinds; у старых ответов kind нет — остаётся точка */}
                         {f.kind && <Badge tone={tone} size="xs">{FEATURE_KIND_LABEL[f.kind]}</Badge>}
-                      </button>
+                      </div>
                     );
                   })}
                 </SidebarSection>

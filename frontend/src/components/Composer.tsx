@@ -878,17 +878,22 @@ function AdultComposer({
   // sessionId в deps: в воркспейсе смена чата НЕ ремоунтит композер (ChatPanel без key
   // по сессии), а затравка нового чата (startChatInProject при открытом чате того же
   // проекта) кладётся в sessionStorage до переключения — без повторного consume она бы
-  // молча терялась. Функциональный апдейтер обязателен: он применяется в очереди ПОСЛЕ
-  // плоского setText(getDraft(...)) из эффекта черновика выше и заполняет только пустое
-  // поле; проверка text из замыкания дала бы stale-значение.
+  // молча терялась. Реплика ложится ЗАМЕНОЙ: старое «prev ? prev : pending» молча
+  // теряло реплику, если поле было непустым (ревью R-Ч2). По событию поле получает
+  // фокус — спека плана (screens-chat.md) требует «фокус в композере»; при mount
+  // текст кладётся без фокуса, чтобы клавиатура не поднималась сама собой.
   useEffect(() => {
-    const consume = () => {
+    const consume = (focus: boolean) => {
       const pending = sessionStorage.getItem('cc_pending_chat_prompt');
-      if (pending) { sessionStorage.removeItem('cc_pending_chat_prompt'); setText(prev => prev ? prev : pending); }
+      if (!pending) return;
+      sessionStorage.removeItem('cc_pending_chat_prompt');
+      setText(pending);
+      if (focus) textareaRef.current?.focus();
     };
-    consume();
-    window.addEventListener('cc-compose-prefill', consume);
-    return () => window.removeEventListener('cc-compose-prefill', consume);
+    consume(false);
+    const onPrefill = () => consume(true);
+    window.addEventListener('cc-compose-prefill', onPrefill);
+    return () => window.removeEventListener('cc-compose-prefill', onPrefill);
   }, [sessionId]);
   // Возврат прерванного сообщения по «Стоп» (фича «честная очередь», событие composer_restore).
   // Только в ПУСТОЕ поле: набранный черновик пользователя важнее серверного restore.

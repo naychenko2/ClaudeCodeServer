@@ -12,8 +12,10 @@ interface Props {
   // Роль текущего пользователя: прямой маршрут в экран (в обход меню аватара)
   // отбивается на месте — инвариант «питание видит только админ»
   isAdmin: boolean;
-  // Серверный рубильник фичи (PowerControl:Enabled, из статуса эндпоинта):
-  // выключен — экран отказывает даже админу, тот же замок, что у пункта меню
+  // Серверный замок фичи: не только рубильник (PowerControl:Enabled), но и
+  // enabled && available — HubHeader спрашивает статус-эндпоинт: на не-Windows
+  // команду отдавать нечем, и пункт был бы кнопкой в никуда. Выключен — экран
+  // отказывает даже админу, тот же замок, что у пункта меню
   serverEnabled: boolean;
   onClose: () => void;
 }
@@ -130,6 +132,12 @@ export function PowerModal({ isAdmin, serverEnabled, onClose }: Props) {
   const counting = runAt !== null && left > 0;
   const fired = runAt !== null && left === 0;
 
+  // Причина отказа разведена: «не админ» и «фича выключена на сервере» — разные
+  // ситуации, один текст называл бы причину неверно. Один и тот же в обеих ветках.
+  const deniedText = isAdmin
+    ? 'Экран недоступен: управление питанием компьютера выключено на сервере (PowerControl:Enabled).'
+    : 'Экран недоступен: управление питанием компьютера — только для администратора.';
+
   // Мобильная ветка (screens-hub.md «power»): экран со своим «назад», пояснение,
   // три кнопки 48 столбиком; «Выключить» — только через диалог с объяснением,
   // что пропадёт. Подтверждение — тост-отказ или отсчёт на месте.
@@ -143,7 +151,7 @@ export function PowerModal({ isAdmin, serverEnabled, onClose }: Props) {
         <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `0 ${SP.lg}px ${SP.xxl}px` }}>
           {denied ? (
             <div style={{ padding: `${SP.xl}px 0`, color: C.textMuted, fontSize: FS.base, lineHeight: 1.5 }}>
-              Экран недоступен: управление питанием компьютера — только для администратора.
+              {deniedText}
             </div>
           ) : (
             <>
@@ -222,58 +230,66 @@ export function PowerModal({ isAdmin, serverEnabled, onClose }: Props) {
   return (
     <Modal width={MODAL_W.form} title="Питание компьютера" onClose={onClose} closeOnBackdrop={!counting}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: SP.md, fontSize: FS.base, color: C.textPrimary }}>
-        {error && <div style={{ color: C.danger }}>{error}</div>}
-
-        {state && !state.available && (
-          <div style={{ color: C.textMuted }}>
-            Машина сервера не умеет выполнять такие команды — управление питанием доступно только
-            на Windows.
-          </div>
-        )}
-
-        {counting && (
+        {/* Отказ — и на десктопе: прямой маршрут в окно (в обход меню аватара) отбивается
+            на месте, тот же canOpenAdminScreen, что и у мобильной ветки */}
+        {denied ? (
+          <div style={{ color: C.textMuted, lineHeight: 1.5 }}>{deniedText}</div>
+        ) : (
           <>
-            <div style={{ lineHeight: 1.5 }}>
-              <b>{pendingAction ? LABEL[pendingAction] : 'Команда'}</b> через <b>{left} с</b>. Это
-              последняя возможность передумать: после срабатывания продукт станет недоступен, а
-              активные чаты и сессии оборвутся.
-            </div>
-            <Button variant="ghost" fullWidth loading={busy} onClick={() => void cancel()}>
-              Отменить
-            </Button>
-          </>
-        )}
+            {error && <div style={{ color: C.danger }}>{error}</div>}
 
-        {fired && (
-          <div style={{ color: C.textMuted, lineHeight: 1.5 }}>
-            Команда ушла машине. Отменить её уже нельзя — если продукт ещё отвечает, значит
-            система только начала завершать работу.
-          </div>
-        )}
+            {state && !state.available && (
+              <div style={{ color: C.textMuted }}>
+                Машина сервера не умеет выполнять такие команды — управление питанием доступно только
+                на Windows.
+              </div>
+            )}
 
-        {!counting && !fired && state?.available !== false && (
-          <>
-            <div style={{ color: C.textMuted, lineHeight: 1.5 }}>
-              Действие сработает через {state?.delaySeconds ?? 60} с — до этого его можно отменить.
-              Несохранённые данные в открытых на машине программах будут потеряны: завершение
-              работы принудительное, спрашивать там некому.
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
-              {ACTIONS.map(({ kind, label, icon: Icon, hint }) => (
-                <div key={kind} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <Button
-                    variant={kind === 'shutdown' ? 'danger' : 'ghost'}
-                    fullWidth
-                    disabled={busy || state === null}
-                    leftIcon={<Icon size={ICON_SIZE.sm} strokeWidth={2} />}
-                    onClick={() => void schedule(kind)}
-                  >
-                    {label}
-                  </Button>
-                  <div style={{ color: C.textMuted, fontSize: FS.sm, lineHeight: 1.4 }}>{hint}</div>
+            {counting && (
+              <>
+                <div style={{ lineHeight: 1.5 }}>
+                  <b>{pendingAction ? LABEL[pendingAction] : 'Команда'}</b> через <b>{left} с</b>. Это
+                  последняя возможность передумать: после срабатывания продукт станет недоступен, а
+                  активные чаты и сессии оборвутся.
                 </div>
-              ))}
-            </div>
+                <Button variant="ghost" fullWidth loading={busy} onClick={() => void cancel()}>
+                  Отменить
+                </Button>
+              </>
+            )}
+
+            {fired && (
+              <div style={{ color: C.textMuted, lineHeight: 1.5 }}>
+                Команда ушла машине. Отменить её уже нельзя — если продукт ещё отвечает, значит
+                система только начала завершать работу.
+              </div>
+            )}
+
+            {!counting && !fired && state?.available !== false && (
+              <>
+                <div style={{ color: C.textMuted, lineHeight: 1.5 }}>
+                  Действие сработает через {state?.delaySeconds ?? 60} с — до этого его можно отменить.
+                  Несохранённые данные в открытых на машине программах будут потеряны: завершение
+                  работы принудительное, спрашивать там некому.
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
+                  {ACTIONS.map(({ kind, label, icon: Icon, hint }) => (
+                    <div key={kind} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <Button
+                        variant={kind === 'shutdown' ? 'danger' : 'ghost'}
+                        fullWidth
+                        disabled={busy || state === null}
+                        leftIcon={<Icon size={ICON_SIZE.sm} strokeWidth={2} />}
+                        onClick={() => void schedule(kind)}
+                      >
+                        {label}
+                      </Button>
+                      <div style={{ color: C.textMuted, fontSize: FS.sm, lineHeight: 1.4 }}>{hint}</div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
           </>
         )}
       </div>

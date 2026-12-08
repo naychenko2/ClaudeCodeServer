@@ -146,8 +146,10 @@ export function TextField({ value, onChange, placeholder, type = 'text', mono, a
     // paddingRight 36 — запас под иконку микрофона (22px кнопка + 8px справа + 6px).
     // Задан явно после мобильного паддинга и перекрывает его боковые 13px, иначе
     // текст уезжает под кнопку записи
-    ? controlStyle(focused, mono, invalid, { letterSpacing, ...(mobile ? MOBILE_FIELD : null), paddingRight: 36, ...style, ...(recording ? { display: 'none' } : null) })
-    : controlStyle(focused, mono, invalid, { letterSpacing, ...(mobile ? MOBILE_FIELD : null), ...style });
+    // letterSpacing — только непустым: пустая строка сериализовалась бы в style
+    // как пустая декларация `letter-spacing:` (шум в DOM-атрибуте, ревью R-Ф1д)
+    ? controlStyle(focused, mono, invalid, { ...(letterSpacing ? { letterSpacing } : null), ...(mobile ? MOBILE_FIELD : null), paddingRight: 36, ...style, ...(recording ? { display: 'none' } : null) })
+    : controlStyle(focused, mono, invalid, { ...(letterSpacing ? { letterSpacing } : null), ...(mobile ? MOBILE_FIELD : null), ...style });
   return (
     <div style={wrapperStyle}>
       <input

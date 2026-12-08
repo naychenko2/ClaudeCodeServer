@@ -3,7 +3,7 @@ import { Eye, EyeOff } from 'lucide-react';
 import type { AuthState } from '../types';
 import { api } from '../lib/api';
 import { OfflineError, invalidateTokenCache } from '../lib/offline';
-import { C, R, FONT, SHADOW, FIELD } from '../lib/design';
+import { C, R, FONT, SHADOW } from '../lib/design';
 import { IconField, Toggle, Button, PageCanvas } from '../components/ui';
 import { ICON_STROKE } from '../components/ui/icons';
 
@@ -109,10 +109,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onConnect }) => {
 
   // Гонка двух вызовов (двойной тап «Войти» или Enter + тап): single-flight —
   // пока запрос в полёте, повторный тап отбрасывается, запрос уходит один.
-  // gen страхует от устаревшего ответа: если попытка всё же сменилась, ответ
-  // первой не перетирает результат второй.
+  // Отдельная страховка от устаревшего ответа не нужна: при inFlight вторая
+  // попытка не стартует вовсе, так что «первый» ответ всегда и есть последний.
   const inFlightRef = useRef(false);
-  const genRef = useRef(0);
 
   // Обратный отсчёт 429: один interval с функциональным апдейтером — каждое
   // тикание уменьшает остаток независимо от того, когда React отрендерит
@@ -137,18 +136,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onConnect }) => {
     // Лимит попыток: пока отсчёт не дошёл до нуля, отправка запрещена
     if (inFlightRef.current || rateLeft > 0) return;
     inFlightRef.current = true;
-    const gen = ++genRef.current;
     setPageState('loading');
     setErrorKind(null);
     setErrorMessage('');
     try {
       const result = await api.auth.login(username, password);
       const auth = await finishLogin(result, remember, serverUrl);
-      // Устаревший ответ (попытка сменилась) — не перетираем результат новой
-      if (gen !== genRef.current) return;
       onConnect(auth);
     } catch (err: unknown) {
-      if (gen !== genRef.current) return;
       const status = (err as { status?: number } | null)?.status;
       if (status === 429) {
         // Время лифта — из заголовка Retry-After; нет или не разобрано — 30 с
@@ -209,8 +204,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onConnect }) => {
         </p>
 
         {/* Поля в островной тени. Тень на обёртке, а не на самом поле: у поля
-            box-shadow занят focus-ring'ом, и своя тень его бы затёрла.
-            Высота — FIELD.heightMobile 44 (мобильная ветка IconField не опускается ниже) */}
+            box-shadow занят focus-ring'ом, и своя тень его бы затёрла. Высота
+            не задаётся: мобильная ветка IconField и так держит 44, десктопный — 50 */}
         <div style={{ marginBottom: 12, borderRadius: R.xxl, boxShadow: SHADOW.island }}>
           <IconField
             type="text"
@@ -219,7 +214,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onConnect }) => {
             onChange={setUsername}
             placeholder="Имя пользователя"
             disabled={isLoading}
-            height={FIELD.heightMobile}
             onEnter={() => passwordRef.current?.focus()}
             icon={
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
@@ -240,7 +234,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onConnect }) => {
             placeholder="Пароль"
             disabled={isLoading}
             mono
-            height={FIELD.heightMobile}
             inputRef={passwordRef}
             // Под кнопку-глаз справа запас: иначе текст пароля заезжает под неё
             style={{ paddingRight: 50 }}

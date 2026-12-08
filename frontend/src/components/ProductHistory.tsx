@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { AlertTriangle, ChevronRight, History, RefreshCw, Settings, Trash2 } from 'lucide-react';
 import type { AuthState, ChangelogDay, ChangelogGeneration, ChangelogItem, DaySummaryStub, ChangelogStatus } from '../types';
 import { api } from '../lib/api';
-import { C, FONT, FS, R, MODAL_W, SHADOW, CHAT_MAX_W } from '../lib/design';
+import { C, FONT, FS, R, MODAL_W, SHADOW, CHAT_MAX_W, TB } from '../lib/design';
 import { modelFamily } from '../lib/models';
 import { useIsMobile } from '../lib/breakpoints';
 import { EmptyState } from './EmptyState';
@@ -893,6 +893,8 @@ function ArrowBtn({ dir, onClick }: { dir: 'left' | 'right'; onClick: () => void
 
 // Чип фильтра по исполнителю: активный — accent-обводка/фон, иначе приглушённый
 function FilterChip({ label, emoji, count, active, onClick }: { label: string; emoji?: string; count?: number; active: boolean; onClick: () => void }) {
+  // Чип — тач-цель на мобиле (каркас Г: ≥40), хвост ревью 46b2e5b6
+  const isMobile = useIsMobile();
   return (
     <button
       onClick={onClick}
@@ -900,6 +902,7 @@ function FilterChip({ label, emoji, count, active, onClick }: { label: string; e
         display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer',
         fontSize: 12.5, fontWeight: 600, fontFamily: 'inherit',
         padding: '4px 11px', borderRadius: 14,
+        minHeight: isMobile ? TB.iconHitMobile : undefined,
         background: active ? C.accentLight : C.bgCard,
         color: active ? C.accent : C.textSecondary,
         border: `1px solid ${active ? C.accent : C.border}`,

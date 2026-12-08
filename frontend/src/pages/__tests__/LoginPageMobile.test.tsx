@@ -236,6 +236,49 @@ describe('LoginPageMobile', () => {
     expect(btnLogin()?.disabled).toBe(false);
   });
 
+  it('Enter на тумблере + тап «Войти» в полёте — один запрос', async () => {
+    await renderLogin();
+    await fillForm();
+    // Ссылку держим до Enter: после старта кнопка показывает «Вхожу…» и по
+    // тексту «Войти» уже не находится — тот же приём, что в «двойной сабмит»
+    const btn = btnLogin()!;
+
+    // Enter в форме — только на тумблере «Запомнить меня» (onEnter у Toggle):
+    // он и есть Enter-сабмит. Запускает вход, запрос держится in-flight
+    const toggle = doc.querySelector('[role="switch"]') as HTMLElement;
+    await act(async () => {
+      const e = new win.Event('keydown', { bubbles: true });
+      (e as unknown as { key: string }).key = 'Enter';
+      toggle.dispatchEvent(e);
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    expect(h.calls, 'Enter на тумблере — запрос ушёл').toHaveLength(1);
+
+    // Тап «Войти», пока запрос в полёте, отбрасывается single-flight'ом
+    await act(async () => {
+      btn.click();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    expect(h.calls, 'Enter + тап в полёте — ровно один запрос').toHaveLength(1);
+
+    await act(async () => {
+      h.pending.get(0)!.resolve({ token: 't-a', username: 'andrey', displayName: null });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+  });
+
+  it('429 — строка лимита, поля остаются целыми', async () => {
+    await renderLogin();
+    await fillForm();
+    await clickSettle(btnLogin()!);
+    await rejectInFlight(Object.assign(new Error('Слишком много попыток'), { status: 429 }));
+
+    expect(alertLine()?.textContent).toContain('Повторить через');
+    expect(inputUser().value, 'поля при лимите целы').toBe('andrey');
+    expect(inputPass().value).toBe('secret');
+    expect(btnLogin()?.disabled, 'при лимите кнопка заперта').toBe(true);
+  });
+
   // c3: размеры целей касания на ширине 360. Меряем по inline-стилю — в linkedom
   // именованные свойства CSSStyleDeclaration не открыты, а сериализованный style-атрибут
   // есть (приём из ui/PanelRail.touchSize.test.tsx). Мутация «кнопка 32» → этот тест красный.

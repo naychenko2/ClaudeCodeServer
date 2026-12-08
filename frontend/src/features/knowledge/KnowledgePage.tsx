@@ -4,7 +4,7 @@ import type { AuthState, KnowledgeBaseSummary } from '../../types';
 import type { HubTabValue } from '../../components/HubTabs';
 import { HubHeader } from '../../components/HubHeader';
 import { MobileToolbarHeader } from '../../components/Toolbar';
-import { C, FONT, FS, ISLAND, R, SHADOW, SP, FAB_CLEAR_PAD } from '../../lib/design';
+import { C, FONT, FS, ISLAND, R, SHADOW, SP } from '../../lib/design';
 import { useKnowledge, useKnowledgeConfigured, ensureKnowledgeLoaded, bumpKnowledge } from '../../lib/knowledge';
 import { api } from '../../lib/api';
 import { parseHash, navPush, navReplace, getNav, type NavSnapshot } from '../../lib/nav';
@@ -132,7 +132,7 @@ export function KnowledgePage({ auth, onLogout, onHubTab }: {
   const sidebar = (
     <>
       {sidebarControls}
-      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingBottom: FAB_CLEAR_PAD }}>
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
         <KnowledgeList
           items={filtered}
           selectedId={selectedId}

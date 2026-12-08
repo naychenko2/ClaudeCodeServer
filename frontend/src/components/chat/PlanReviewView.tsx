@@ -401,7 +401,7 @@ export function PlanReviewView({ item, online, onRespond, version, showBadge, sh
           <Button
             variant="secondary"
             size="lg"
-            disabled={busy}
+            // busy здесь не стоит: fixPlan — синхронный dispatch события, respond не зовётся
             dataTestId="plan-fix"
             style={{ flex: 1 }}
             onClick={fixPlan}

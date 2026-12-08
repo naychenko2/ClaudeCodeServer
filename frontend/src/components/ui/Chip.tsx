@@ -59,10 +59,11 @@ export function Chip({
 
   // Мобильная ветка каркаса Г (primitives.md «Чипы», kit.html): прозрачная цель
   // ≥40×40 вокруг пилюли 28 (FS.sm). Цвета по спеке — обычный C.bgInset/
-  // C.textSecondary, выбранный C.navActive/C.onNavActive (иначе контраст
-  // bgInset×onNavActive ≈ 1.1:1 — на мобиле нечитаемо); dashed — пунктирная
-  // рамка без заливки. dense/large/touch — десктоп/планшет-режимы, на мобиле
-  // цели решает каркас, поэтому игнорируются.
+  // C.textSecondary, выбранный C.navActive/C.onNavActive: в СВЕТЛОЙ теме контраст
+  // bgInset×onNavActive ≈ 1.1:1 — нечитаемо (в тёмной 15.03:1 — читаема, но спека
+  // требует navActive в обеих темах); dashed — пунктирная рамка без заливки.
+  // dense/large/touch — десктоп/планшет-режимы, на мобиле цели решает каркас,
+  // поэтому игнорируются.
   if (mobile) {
     const pill: CSSProperties = {
       display: 'inline-flex', alignItems: 'center', gap: SP.xs,

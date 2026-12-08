@@ -14,8 +14,10 @@ interface Props {
   // Роль текущего пользователя: прямой маршрут в экран (в обход меню аватара)
   // отбивается на месте — инвариант «пульт видит только админ»
   isAdmin: boolean;
-  // Серверный рубильник фичи (RemoteCommands, из статуса эндпоинта):
-  // выключен — экран отказывает даже админу, тот же замок, что у пункта меню
+  // Серверный замок фичи: не только рубильник (RemoteCommands), но и enabled &&
+  // список действий непуст — HubHeader спрашивает статус-эндпоинт: пустой список —
+  // та же «фичи нет», пункт открывал бы окно ни с чем. Выключен — экран отказывает
+  // даже админу, тот же замок, что у пункта меню
   serverEnabled: boolean;
   onClose: () => void;
 }
@@ -164,6 +166,12 @@ export function RemoteCommandsModal({ isAdmin, serverEnabled, onClose }: Props) 
 
   const empty = actions !== null && actions.length === 0;
 
+  // Причина отказа разведена: «не админ» и «фича выключена на сервере» — разные
+  // ситуации, один текст называл бы причину неверно. Один и тот же в обеих ветках.
+  const deniedText = isAdmin
+    ? 'Экран недоступен: пульт управления выключен на сервере (RemoteCommands).'
+    : 'Экран недоступен: пульт управления — только для администратора.';
+
   // Мобильная ветка (screens-hub.md «remote»): экран со своим «назад», процессы
   // строками 56: имя, способ запуска, слово-метка и отдельная цель 40 справа
   // «Запустить / Остановить»; строка сама не нажимается.
@@ -177,7 +185,7 @@ export function RemoteCommandsModal({ isAdmin, serverEnabled, onClose }: Props) 
         <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `0 ${SP.lg}px ${SP.xxl}px` }}>
           {denied ? (
             <div style={{ padding: `${SP.xl}px 0`, color: C.textMuted, fontSize: FS.base, lineHeight: 1.5 }}>
-              Экран недоступен: пульт управления — только для администратора.
+              {deniedText}
             </div>
           ) : (
             <>
@@ -237,41 +245,49 @@ export function RemoteCommandsModal({ isAdmin, serverEnabled, onClose }: Props) 
   return (
     <Modal width={MODAL_W.form} title="Пульт управления" onClose={onClose}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: SP.md, fontSize: FS.base, color: C.textPrimary }}>
-        {error && <div style={{ color: C.danger }}>{error}</div>}
-
-        {actions === null && !error && <div style={{ color: C.textMuted }}>Читаю состояние…</div>}
-
-        {empty && (
-          <div style={{ color: C.textMuted, lineHeight: 1.5 }}>
-            Действий нет. Список объявляется в конфиге сервера на диске
-            (<code>RemoteCommands</code> в <code>appsettings.Local.json</code>) и применяется
-            после его перезапуска — из веб-морды команды не заводятся.
-          </div>
-        )}
-
-        {actions !== null && actions.length > 0 && (
+        {/* Отказ — и на десктопе: прямой маршрут в окно (в обход меню аватара) отбивается
+            на месте, тот же canOpenAdminScreen, что и у мобильной ветки */}
+        {denied ? (
+          <div style={{ color: C.textMuted, lineHeight: 1.5 }}>{deniedText}</div>
+        ) : (
           <>
-            <div style={{ color: C.textMuted, lineHeight: 1.5 }}>
-              Действия объявлены в конфиге сервера; отсюда их можно только запускать и
-              останавливать. Состояние сервер берёт из команды проверки, а не из памяти,
-              поэтому оно честно и после его перезапуска.
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
-              {actions.map(a => (
-                <ActionCard
-                  key={a.key}
-                  action={a}
-                  detail={details[a.key] ?? null}
-                  pending={!!pending[a.key]}
-                  isMobile={isMobile}
-                  outputOpen={!!openOutput[a.key]}
-                  output={outputs[a.key] ?? null}
-                  onRun={op => void run(a.key, op)}
-                  onRefresh={() => void refreshOne(a.key)}
-                  onToggleOutput={() => void toggleOutput(a.key)}
-                />
-              ))}
-            </div>
+            {error && <div style={{ color: C.danger }}>{error}</div>}
+
+            {actions === null && !error && <div style={{ color: C.textMuted }}>Читаю состояние…</div>}
+
+            {empty && (
+              <div style={{ color: C.textMuted, lineHeight: 1.5 }}>
+                Действий нет. Список объявляется в конфиге сервера на диске
+                (<code>RemoteCommands</code> в <code>appsettings.Local.json</code>) и применяется
+                после его перезапуска — из веб-морды команды не заводятся.
+              </div>
+            )}
+
+            {actions !== null && actions.length > 0 && (
+              <>
+                <div style={{ color: C.textMuted, lineHeight: 1.5 }}>
+                  Действия объявлены в конфиге сервера; отсюда их можно только запускать и
+                  останавливать. Состояние сервер берёт из команды проверки, а не из памяти,
+                  поэтому оно честно и после его перезапуска.
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
+                  {actions.map(a => (
+                    <ActionCard
+                      key={a.key}
+                      action={a}
+                      detail={details[a.key] ?? null}
+                      pending={!!pending[a.key]}
+                      isMobile={isMobile}
+                      outputOpen={!!openOutput[a.key]}
+                      output={outputs[a.key] ?? null}
+                      onRun={op => void run(a.key, op)}
+                      onRefresh={() => void refreshOne(a.key)}
+                      onToggleOutput={() => void toggleOutput(a.key)}
+                    />
+                  ))}
+                </div>
+              </>
+            )}
           </>
         )}
       </div>

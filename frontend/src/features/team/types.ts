@@ -214,7 +214,10 @@ export type TeamEscalationKind =
   | 'waveAdded'
   // Тупик в волне (Э8): координатор не знает, как действовать дальше — требования неясны.
   // Волны на паузе, дальше — интервью (ASK-карточки); без кнопок, тон не тревожный
-  | 'needsClarification';
+  | 'needsClarification'
+  // Сторож фичи (В2-W2): фича стоит и ждёт решения человека. Публикуется в КЛЮЧЕВОМ
+  // чате фичи, где режима штаба нет — ответ на кнопки уходит тем же RespondTeamEscalation
+  | 'feature_stalled';
 
 // Кнопка карточки остановки: id — wire-токен решения, label — подпись для человека
 export interface TeamEscalationAction {

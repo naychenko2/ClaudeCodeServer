@@ -148,6 +148,7 @@ public class TeamMemoryAutolearnPrivateChatTests : IDisposable
             return Task.FromResult(History);
         }
         public bool SetWikiMark(string sessionId, string? mark) => false;
+        public bool HasPendingMessage(string sessionId) => false;
     }
 
     // Стаб раннера: «[]» — парсер читает как «нечего запоминать»; счётчик и сигнал вызова.

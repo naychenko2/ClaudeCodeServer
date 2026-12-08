@@ -1,0 +1,273 @@
+{
+  "run_id": 46288385650,
+  "attempt": 1,
+  "rerun": false,
+  "branch": "master",
+  "head_sha": "d2f8e87283106875bc5861bd544bae5b23199685",
+  "event": "push",
+  "conclusion": "success",
+  "created_at": "2026-11-29T17:13:21Z",
+  "wall": {
+    "start": "2026-11-29T17:13:23Z",
+    "end": "2026-11-29T17:27:13Z",
+    "seconds": 830
+  },
+  "phases": {
+    "build": {
+      "job": "Backend (build)",
+      "conclusion": "success",
+      "seconds": 273
+    },
+    "backend-test": {
+      "max_seconds": 219,
+      "max_shard": "rest 2/3",
+      "complete": true,
+      "shards": [
+        {
+          "name": "Llm.Tests 1/2",
+          "conclusion": "success",
+          "attempt": 1,
+          "seconds": 85,
+          "fast_seconds": 32,
+          "not_fast_seconds": 24
+        },
+        {
+          "name": "Llm.Tests 2/2",
+          "conclusion": "success",
+          "attempt": 1,
+          "seconds": 66,
+          "fast_seconds": 29,
+          "not_fast_seconds": 14
+        },
+        {
+          "name": "monolith 1/6",
+          "conclusion": "success",
+          "attempt": 1,
+          "seconds": 182,
+          "fast_seconds": 41,
+          "not_fast_seconds": 99
+        },
+        {
+          "name": "monolith 2/6",
+          "conclusion": "success",
+          "attempt": 1,
+          "seconds": 171,
+          "fast_seconds": 24,
+          "not_fast_seconds": 110
+        },
+        {
+          "name": "monolith 3/6",
+          "conclusion": "success",
+          "attempt": 1,
+          "seconds": 135,
+          "fast_seconds": 24,
+          "not_fast_seconds": 78
+        },
+        {
+          "name": "monolith 4/6",
+          "conclusion": "success",
+          "attempt": 1,
+          "seconds": 115,
+          "fast_seconds": 29,
+          "not_fast_seconds": 54
+        },
+        {
+          "name": "monolith 5/6",
+          "conclusion": "failure",
+          "attempt": 1,
+          "seconds": 136,
+          "fast_seconds": 27,
+          "not_fast_seconds": 76
+        },
+        {
+          "name": "monolith 6/6",
+          "conclusion": "success",
+          "attempt": 1,
+          "seconds": 109,
+          "fast_seconds": 23,
+          "not_fast_seconds": 43
+        },
+        {
+          "name": "rest 1/3",
+          "conclusion": "failure",
+          "attempt": 1,
+          "seconds": 146,
+          "fast_seconds": 85,
+          "not_fast_seconds": 20
+        },
+        {
+          "name": "rest 2/3",
+          "conclusion": "success",
+          "attempt": 1,
+          "seconds": 219,
+          "fast_seconds": 154,
+          "not_fast_seconds": 42
+        },
+        {
+          "name": "rest 3/3",
+          "conclusion": "failure",
+          "attempt": 1,
+          "seconds": 147,
+          "fast_seconds": 44,
+          "not_fast_seconds": 58
+        }
+      ]
+    },
+    "device-agent": {
+      "job": "DeviceAgent (windows)",
+      "conclusion": "success",
+      "seconds": 90
+    },
+    "frontend": {
+      "job": "Frontend (lint + typecheck + build)",
+      "conclusion": "success",
+      "seconds": 830
+    }
+  },
+  "jobs": [
+    {
+      "name": "Frontend (lint + typecheck + build)",
+      "phase": "frontend",
+      "conclusion": "success",
+      "attempt": 1,
+      "start": "2026-11-29T17:13:23Z",
+      "end": "2026-11-29T17:27:13Z",
+      "seconds": 830
+    },
+    {
+      "name": "Backend (checks)",
+      "phase": null,
+      "conclusion": "success",
+      "attempt": 1,
+      "start": "2026-11-29T17:13:23Z",
+      "end": "2026-11-29T17:14:26Z",
+      "seconds": 63
+    },
+    {
+      "name": "Backend (build)",
+      "phase": "build",
+      "conclusion": "success",
+      "attempt": 1,
+      "start": "2026-11-29T17:13:23Z",
+      "end": "2026-11-29T17:17:56Z",
+      "seconds": 273
+    },
+    {
+      "name": "DeviceAgent (windows)",
+      "phase": "device-agent",
+      "conclusion": "success",
+      "attempt": 1,
+      "start": "2026-11-29T17:13:23Z",
+      "end": "2026-11-29T17:14:53Z",
+      "seconds": 90
+    },
+    {
+      "name": "Backend (test monolith 6/6)",
+      "phase": "backend-test",
+      "conclusion": "success",
+      "attempt": 1,
+      "start": "2026-11-29T17:17:58Z",
+      "end": "2026-11-29T17:19:47Z",
+      "seconds": 109
+    },
+    {
+      "name": "Backend (test monolith 5/6)",
+      "phase": "backend-test",
+      "conclusion": "failure",
+      "attempt": 1,
+      "start": "2026-11-29T17:17:58Z",
+      "end": "2026-11-29T17:20:14Z",
+      "seconds": 136
+    },
+    {
+      "name": "Backend (test monolith 4/6)",
+      "phase": "backend-test",
+      "conclusion": "success",
+      "attempt": 1,
+      "start": "2026-11-29T17:17:58Z",
+      "end": "2026-11-29T17:19:53Z",
+      "seconds": 115
+    },
+    {
+      "name": "Backend (test rest 1/3)",
+      "phase": "backend-test",
+      "conclusion": "failure",
+      "attempt": 1,
+      "start": "2026-11-29T17:17:58Z",
+      "end": "2026-11-29T17:20:24Z",
+      "seconds": 146
+    },
+    {
+      "name": "Backend (test monolith 2/6)",
+      "phase": "backend-test",
+      "conclusion": "success",
+      "attempt": 1,
+      "start": "2026-11-29T17:17:58Z",
+      "end": "2026-11-29T17:20:49Z",
+      "seconds": 171
+    },
+    {
+      "name": "Backend (test monolith 3/6)",
+      "phase": "backend-test",
+      "conclusion": "success",
+      "attempt": 1,
+      "start": "2026-11-29T17:17:58Z",
+      "end": "2026-11-29T17:20:13Z",
+      "seconds": 135
+    },
+    {
+      "name": "Backend (test monolith 1/6)",
+      "phase": "backend-test",
+      "conclusion": "success",
+      "attempt": 1,
+      "start": "2026-11-29T17:17:58Z",
+      "end": "2026-11-29T17:21:00Z",
+      "seconds": 182
+    },
+    {
+      "name": "Backend (test rest 3/3)",
+      "phase": "backend-test",
+      "conclusion": "failure",
+      "attempt": 1,
+      "start": "2026-11-29T17:17:58Z",
+      "end": "2026-11-29T17:20:25Z",
+      "seconds": 147
+    },
+    {
+      "name": "Backend (test Llm.Tests 1/2)",
+      "phase": "backend-test",
+      "conclusion": "success",
+      "attempt": 1,
+      "start": "2026-11-29T17:17:58Z",
+      "end": "2026-11-29T17:19:23Z",
+      "seconds": 85
+    },
+    {
+      "name": "Backend (test rest 2/3)",
+      "phase": "backend-test",
+      "conclusion": "success",
+      "attempt": 1,
+      "start": "2026-11-29T17:17:58Z",
+      "end": "2026-11-29T17:21:37Z",
+      "seconds": 219
+    },
+    {
+      "name": "Backend (test Llm.Tests 2/2)",
+      "phase": "backend-test",
+      "conclusion": "success",
+      "attempt": 1,
+      "start": "2026-11-29T17:17:58Z",
+      "end": "2026-11-29T17:19:04Z",
+      "seconds": 66
+    },
+    {
+      "name": "Backend (profile)",
+      "phase": null,
+      "conclusion": "success",
+      "attempt": 1,
+      "start": "2026-11-29T17:21:39Z",
+      "end": "2026-11-29T17:21:57Z",
+      "seconds": 18
+    }
+  ]
+}

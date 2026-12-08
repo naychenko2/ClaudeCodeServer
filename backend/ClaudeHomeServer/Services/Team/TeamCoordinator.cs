@@ -57,6 +57,11 @@ internal sealed class TeamCoordinator
     // исполнителя — иначе волна не закрывалась до ручного tasks_complete (Minor, волна 3).
     internal Func<string, string, Task>? SubtaskDropHandler { get; set; }
 
+    // Карточка FeatureStalled сторожа фичи (В2-W2, orchestrator-guard): действие кнопки
+    // исполняет вертикаль Tasks (реализация IFeatureStallActionHandler — FeatureWatchService).
+    // Вешает FeatureEscalationChannel при прогреве (StartupWarmup), читает TeamDecisionService.
+    internal IFeatureStallActionHandler? FeatureStallHandler { get; set; }
+
     // Текст причины отказа для карточки (по Failure): разные советы под разные корни —
     // обрыв по токенам не то же, что «уточните задачу», и таймаут не вина человека.
     public static string PlannerFailureReason(TeamPlanningService.Failure f) => f switch

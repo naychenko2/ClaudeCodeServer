@@ -1,0 +1,67 @@
+{
+  "label": "прогон 2 из 3",
+  "tree": "/home/an/Sources/ClaudeCodeServer-wt/gate-baseline-b2a",
+  "head": "ef04b1d0a56cc371becdb21d6f4995bd35c91be4",
+  "clean_tree": true,
+  "machine_before": {
+    "at": "2026-12-07T10:07:59Z",
+    "load1": 38.76,
+    "nproc": 192,
+    "mem_total_bytes": 248764174336,
+    "mem_available_bytes": 70587166720,
+    "slice_memory_current_bytes": 42823335936
+  },
+  "checks": [
+    {
+      "name": "tsc",
+      "exit_code": 0,
+      "status": "Green",
+      "seconds": 73.0,
+      "tail": []
+    },
+    {
+      "name": "lint:design",
+      "exit_code": 0,
+      "status": "Green",
+      "seconds": 48.1,
+      "tail": []
+    },
+    {
+      "name": "build:notes",
+      "exit_code": 0,
+      "status": "Green",
+      "seconds": 27.9,
+      "tail": []
+    },
+    {
+      "name": "build",
+      "exit_code": 0,
+      "status": "Green",
+      "seconds": 16.4,
+      "tail": []
+    },
+    {
+      "name": "быстрые тесты",
+      "exit_code": 0,
+      "status": "Green",
+      "seconds": 213.9,
+      "tail": []
+    },
+    {
+      "name": "сторожа границ",
+      "exit_code": 0,
+      "status": "Green",
+      "seconds": 21.7,
+      "tail": []
+    }
+  ],
+  "wall_seconds": 400.9,
+  "machine_after": {
+    "at": "2026-12-07T10:14:40Z",
+    "load1": 22.68,
+    "nproc": 192,
+    "mem_total_bytes": 248764174336,
+    "mem_available_bytes": 73396011008,
+    "slice_memory_current_bytes": 27394789376
+  }
+}

@@ -164,3 +164,18 @@ public sealed record ChildStopSignalMarker(TurnContext Turn) : ITurnNotification
 {
     public const string Event = "child/stop-signal-marker";
 }
+
+// turn/delegator-reaction — ход-реакция постановщика на доклад задачи фичи завершился (Ф1
+// orchestrator-guard). Издатель — TurnCompletion (конец хода: здесь есть текст хода и признаки
+// входа — entry.ReportReactionTaskId из очереди). Silent — ход закончился без видимого текста:
+// ровно маркер молчания (HasNoReplyMarker) или пустота после стрижки маркеров. TaskId — задача,
+// по которой поднимался ход-реакция (едет через очередь в QueuedMessage.ReportTaskId).
+// [WindowStart, WindowEnd] — границы для проверки «изменение задач фичи за время хода»
+// по журналу фичи: постановка хода-реакции в очередь и конец хода (half-open интервал).
+// Подписчик (DelegatorReactionSubscriber, Tasks-вертикаль) по нему пишет report_silent.
+public sealed record DelegatorReactionCompleted(
+    TurnContext Turn, string TaskId, bool Silent, DateTime WindowStart, DateTime WindowEnd)
+    : ITurnNotification
+{
+    public const string Event = "turn/delegator-reaction";
+}

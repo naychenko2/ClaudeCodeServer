@@ -17,13 +17,23 @@ namespace ClaudeHomeServer.Tests.Controllers;
 // юнит-тестами SubscriptionOAuthUsageServiceTests.LoginCommandFor_*; здесь проверяем,
 // что контроллер реально прокидывает поле в JSON-ответ для аккаунта пула.
 [Trait("Category", "Host")]
-public class UsageControllerTests : IClassFixture<TestWebApplicationFactory>
+public class UsageControllerTests : IClassFixture<TestWebApplicationFactory>, IClassFixture<UsageControllerTests.LevelHost>
 {
     private readonly TestWebApplicationFactory _factory;
+    private readonly LevelHost _levelHost;
 
-    public UsageControllerTests(TestWebApplicationFactory factory)
+    // Отдельный хост теста уровня тревоги: запись снимка в общий стор протекла бы в тесты
+    // подсчёта снимков. Хост на класс через фикстуру (сторож HostPerClassRatchetGuardTests),
+    // а не new в теле теста; пишет в него только GetUsage_LevelOkna_*.
+    public sealed class LevelHost : TestWebApplicationFactory
+    {
+        public LevelHost() => ExtraConfig[$"{ClaudeSubscriptionPool.Section}:claude:OAuthToken"] = "token-one";
+    }
+
+    public UsageControllerTests(TestWebApplicationFactory factory, LevelHost levelHost)
     {
         _factory = factory;
+        _levelHost = levelHost;
     }
 
     // Приёмка-2 (задача 977c3ee5): «вторая подписка не отображается». Пул из двух
@@ -343,13 +353,12 @@ public class UsageControllerTests : IClassFixture<TestWebApplicationFactory>
     // Уровень тревоги окна приходит с сервером полем level прогноза (WindowPace.LevelOf —
     // единственное место расчёта порогов): 95 % израсходовано — risk по факту утилизации
     // (≥ 90), фронту не нужно гадать по проекции. Фронт пороги не сравнивает, он печатает.
-    // Своя фабрика: запись снимка в общий стор класса протекла бы в тесты подсчёта
+    // Своя фабрика (LevelHost): запись снимка в общий стор класса протекла бы в тесты подсчёта
     // снимков (UsageService — синглтон хоста, снимок виден всем тестам класса).
     [Fact]
     public async Task GetUsage_LevelOkna_VysokayaUtilizaciya_Risk()
     {
-        using var own = new TestWebApplicationFactory();
-        own.ExtraConfig[$"{ClaudeSubscriptionPool.Section}:claude:OAuthToken"] = "token-one";
+        var own = _levelHost;
         var usage = own.Services.GetRequiredService<UsageService>();
         var future = DateTime.UtcNow.AddHours(2).ToString("o");
         usage.Record("five_hour", 0.95, "allowed", isUsingOverage: false, resetsAt: future, subscriptionKey: "claude");

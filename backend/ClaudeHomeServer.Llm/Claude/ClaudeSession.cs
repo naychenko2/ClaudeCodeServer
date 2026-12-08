@@ -785,6 +785,30 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
     // через --disallowedTools; список задаётся из конфига (Claude:DisallowedTools).
     private readonly string[] _disallowedTools;
 
+    // Ф3 (гейт координатора фичи): «координатор не пишет код» — признак ЗАПУСКА из контекста
+    // (TeamImplement.CoordinatorNoCode ИЛИ ключевой чат фичи с персоной), считается один раз
+    // при сборке контекста. Хранимый Session.Mode не переписывается: эффективный режим
+    // поднимается здесь по флагу (EffectiveMode), смена признака между ходами пересоздаёт
+    // процесс штатной сигнатурой запуска.
+    private readonly bool _coordinatorNoCode;
+
+    // Ф4-доработка (R-Ф4, П6): «ключевой чат фичи с персоной» — признак ЗАПУСКА из контекста
+    // (тот же расчёт, что у _coordinatorNoCode, но без ветки штаба). Гейт координатора фичи
+    // (NotesToolset.FeatureCoordinatorDenied) живёт только в HTTP-тулсете; замороженный
+    // stdio-сервер notes ходит в REST (NotesController → NotesService) без признака чата —
+    // на откате координатору фичи notes не объявляется вовсе (симметрично
+    // privateStdioMemoryBlocked в BuildTurnMcpConfig).
+    private readonly bool _featureCoordinator;
+
+    // Эффективный режим прав запуска (Ф3): флаг «координатор не пишет код» поднимает
+    // acceptEdits/bypass/dontAsk до Auto (PermissionModeGuard) — в этих режимах CLI не
+    // выносит Bash на сервер, и CoordinatorWriteGuard остался бы без вызова (шапка гарда).
+    // Строка флага у acceptEdits и Auto совпадает (ToCliFlag деградирует Auto в acceptEdits —
+    // headless-CLI не исполняет настоящий auto), но серверные проверки авто-режима идут по
+    // ЭФФЕКТИВНОМУ режиму, а bypass/dontAsk меняют строку флага по-настоящему. Остальные
+    // режимы (default/plan/auto) не трогаются: они и так спрашивают разрешение.
+    private ClaudeMode EffectiveMode => PermissionModeGuard.GuardCompatibleMode(Info.Mode, _coordinatorNoCode);
+
     // Встроенные Task-инструменты Claude Code делятся на ДВА набора с разной судьбой.
     // ВНИМАНИЕ: «Task» (без суффикса) — это тул ЗАПУСКА СУБАГЕНТА (делегирование), его
     // НЕ трогаем ни при каких условиях; здесь только трекерные, с суффиксом.
@@ -1510,6 +1534,10 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         _browserEnabled = context.BrowserEnabled;
         _handsEnabled = context.HandsEnabled;
         _launcher = context.Launcher ?? Execution.LocalProcessRunner.Instance;
+        // Ф3: флаг «координатор не пишет код» — из контекста запуска, один расчёт на сессию
+        _coordinatorNoCode = context.CoordinatorNoCode;
+        // Ф4-доработка (R-Ф4, П6): чистый признак координатора фичи — для stdio-отката notes
+        _featureCoordinator = context.FeatureCoordinator;
         // Запреты конфига + ограничения возможностей персоны (ExtraDisallowedTools)
         _disallowedTools = context.ExtraDisallowedTools is { Count: > 0 } extra
             ? [.. (disallowedTools ?? []), .. extra]
@@ -1608,7 +1636,17 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         var hasTasks = _tasksMcp is not null && (tasksHttp || tasksServerPath is not null);
         var notesServerPath = _notesMcp is not null && !notesHttp
             ? MapMcpPath(NotesServerLocator.FindNotesServerPath()) : null;
-        var hasNotes = _notesMcp is not null && (notesHttp || notesServerPath is not null);
+        // Ф4-доработка (R-Ф4, П6): гейт координатора фичи (NotesToolset.FeatureCoordinatorDenied)
+        // живёт только в HTTP-тулсете; замороженный stdio-сервер notes ходит в REST
+        // (NotesController → NotesService) без признака чата-координатора — обход П6.
+        // На откате (notesHttp=false) координатору фичи notes НЕ объявляется вовсе —
+        // симметрично privateStdioMemoryBlocked (ниже). Признак — свойство ЗАПУСКА
+        // (TurnLaunchContextFactory.Compose, как у --disallowedTools Ф3): смена между
+        // ходами меняет состав серверов → сигнатура запуска → CLI пересоздаётся штатно.
+        // Личные заметки координатор на откате теряет — принятая цена отката, http-ветка
+        // их сохраняет (гейт на вызове различает источник).
+        var hasNotes = _notesMcp is not null
+            && (notesHttp || (notesServerPath is not null && !_featureCoordinator));
         var hasConsultants = personaAgents is { MemoryServers.Count: > 0 };
         // Память живёт в Kestrel (ADR-012, фаза 2), но путь stdio-сервера всё равно нужен
         // отложившимся на stdio: сам сервер чата без http И любой pmem-консультант без http
@@ -3485,11 +3523,13 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         // файловых инструментов не разрешить (fail-closed).
         if (_childPolicy?.Invoke() is not null) return ChildPermissionDecision(toolName);
 
-        // Гард «координатор не пишет код сам» (Э7-фикс): жёстче project-правил и «всегда
+        // Гард «координатор не пишет код сам» (Э7-фикс, Ф3): жёстче project-правил и «всегда
         // разрешать» — иначе достаточно один раз кликнуть «Разрешить всегда» на Bash, и
         // настройка перестаёт что-либо значить. См. CoordinatorWriteGuard про эвристику
-        // и про то, почему это работает не в любом --permission-mode.
-        if (Info.TeamImplement is { CoordinatorNoCode: true }
+        // и про то, почему это работает не в любом --permission-mode. Условие — флаг
+        // контекста запуска: TeamImplement.CoordinatorNoCode даёт тот же true (штаб),
+        // ключевой чат фичи — через признак шва (Ф3); поведение штаба не меняется.
+        if (_coordinatorNoCode
             && CoordinatorWriteGuard.IsShellTool(toolName)
             && inputEl.ValueKind == JsonValueKind.Object
             && inputEl.TryGetProperty("command", out var cmdEl)
@@ -3512,8 +3552,11 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         // Режим «Авто» обещает «действует сам»: shell-команды разрешаем без карточки,
         // необратимые (стоп-список IrreversibleCommandGuard) — как раньше спрашивают.
         // Строго ПОСЛЕ deny-правил проекта: явный запрет сильнее авто-разрешения.
+        // Режим — ЭФФЕКТИВНЫЙ (Ф3): у координатора фичи хранимый AcceptEdits поднят до Auto
+        // в аргументах запуска, и авто-разрешение shell должно следовать за ним, а не за
+        // хранимым режимом.
         if (ruleDecision == null
-            && Info.Mode == ClaudeMode.Auto
+            && EffectiveMode == ClaudeMode.Auto
             && IrreversibleCommandGuard.IsShellTool(toolName)
             && inputEl.ValueKind == JsonValueKind.Object
             && inputEl.TryGetProperty("command", out var autoCmdEl)
@@ -3523,8 +3566,9 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         // Прогон тестов и сборка в «Авто» — как безопасный Bash: без карточки. Только эти два
         // инструмента, другие MCP сюда не расширять. Персону без Bash/ReadOnly режут узел
         // (BuildTestsContext) и сам вызов (TestsToolset, DevToolset) — авто-разрешение их не обходит.
+        // Режим — ЭФФЕКТИВНЫЙ (Ф3), как у shell-авто-разрешения выше.
         if (ruleDecision == null
-            && Info.Mode == ClaudeMode.Auto
+            && EffectiveMode == ClaudeMode.Auto
             && (string.Equals(toolName, RunTestsToolName, StringComparison.Ordinal)
                 || string.Equals(toolName, BuildToolName, StringComparison.Ordinal)
                 || string.Equals(toolName, StartStandToolName, StringComparison.Ordinal)
@@ -4117,8 +4161,11 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         if (handsActive)
         {
             // Ход с руками идёт с явным режимом всегда: без флага CLI взял бы defaultMode из
-            // .claude/settings*.json проекта, а там может стоять bypassPermissions
-            var mode = forceNonPlan && Info.Mode == ClaudeMode.Plan ? ClaudeMode.Default : Info.Mode;
+            // .claude/settings*.json проекта, а там может стоять bypassPermissions.
+            // Режим — ЭФФЕКТИВНЫЙ (Ф3): хранимый dontAsk/bypass координатора не проходит
+            // гард режима (CLI в них не выносит Bash на сервер) — HandsPermissionMode понижает
+            // только Bypass, dontAsk прошёл бы как есть и погасил CoordinatorWriteGuard.
+            var mode = forceNonPlan && Info.Mode == ClaudeMode.Plan ? ClaudeMode.Default : EffectiveMode;
             if (forceNonPlan) _forceNonPlanNextTurn = false;
             args.AddRange(["--permission-mode", HandsPermissionMode(mode).ToCliFlag()]);
             if (mode != ClaudeMode.Bypass) _bypassDowngradeNoticed = false;
@@ -4131,7 +4178,9 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         else if (forceNonPlan)
             _forceNonPlanNextTurn = false;
         else
-            args.AddRange(["--permission-mode", Info.Mode.ToCliFlag()]);
+            // ЭФФЕКТИВНЫЙ режим (Ф3): хранимый Session.Mode не переписывается — смена
+            // признака (фича закрылась) возвращает чат в режим, выбранный человеком.
+            args.AddRange(["--permission-mode", EffectiveMode.ToCliFlag()]);
 
         // --restricted (CLI ≥ 2.1.248): для персон «Только чтение» (консультанты) — убирает
         // встроенные инструменты запуска команд и WebFetch, держит файловые инструменты внутри

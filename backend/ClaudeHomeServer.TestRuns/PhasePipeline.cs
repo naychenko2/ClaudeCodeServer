@@ -7,9 +7,11 @@ namespace ClaudeHomeServer.Services.TestRuns;
 // Конвейер фаз: общая часть движков, запускающих тяжёлые процессы агента в среде проекта, —
 // прогона тестов (TestRunService) и сборки/стенда инструментов `dev`
 // (docs/research/build-stand-progress-2026-10.md, раздел «Движок»). Что умеет сам конвейер:
-//  • блокировка «одно рабочее дерево — один тяжёлый прогон»: `dotnet build` и `dotnet test`
-//    в одном дереве дерутся за obj/bin, поэтому блокировка общая для всех видов прогонов —
-//    экземпляр конвейера обязан быть один на процесс (DI-синглтон);
+//  • блокировка «одно дерево — один тяжёлый прогон ВНУТРИ семейства рантайма»: dotnet-прогоны
+//    (dotnet build/test, бэковая полоса предгейта) дерутся за obj/bin, node-прогоны (npm build,
+//    vitest, Playwright, фронтовая полоса предгейта) — за node_modules и выходные каталоги;
+//    между семействами общих артефактов нет, поэтому dotnet и node в одном дереве идут
+//    одновременно. Экземпляр конвейера обязан быть один на процесс (DI-синглтон);
 //  • папка артефактов `.cc-attachments/{подкаталог}/{runId}`;
 //  • серверный потолок, общий на весь конвейер вместе с ожиданием очереди;
 //  • захват слота BuildConcurrencyGate с сигналом «встал в очередь»;
@@ -21,9 +23,25 @@ public sealed class PhasePipeline
     private readonly BuildConcurrencyGate? _gate;
     private readonly TimeSpan _exitGrace;
 
-    // Деревья с идущим прогоном; ключ — нормализованный полный путь
+    // Семейства замка дерева: dotnet (dotnet build/test, бэковая полоса предгейта) и node
+    // (npm build, vitest, Playwright, фронтовая полоса предгейта). Одно дерево + одно семейство —
+    // отказ («подерутся за obj/bin»); разные семейства одного дерева — оба идут.
+    public const string DotnetFamily = "dotnet";
+    public const string NodeFamily = "node";
+
+    // Идущие прогоны: ключ «семейство + нормализованный полный путь дерева»
     private readonly ConcurrentDictionary<string, byte> _running =
         new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+    // Сколько семейств держат дерево прямо сейчас (для маркера «дерево занято»): маркер один
+    // на дерево — сторож агента ждёт его исчезновения, значит сносить его вправе последний
+    private readonly ConcurrentDictionary<string, int> _markerOwners =
+        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+    // Порядок захвата маркера и записи в оба словаря: TryLockTree/TreeLock.Dispose читают и
+    // пишут их вместе; без него гонка двух TryLockTree одного дерева из двух семейств могла
+    // бы снять маркер в окне между проверкой счётчика и записью
+    private readonly object _sync = new();
 
     public PhasePipeline() : this(gate: null, exitGrace: TimeSpan.FromSeconds(10)) { }
 
@@ -41,15 +59,28 @@ public sealed class PhasePipeline
     // Гейт читается на каждый прогон: Configure со старта хоста подменяет Instance
     public BuildConcurrencyGate Gate => _gate ?? BuildConcurrencyGate.Instance;
 
-    // Занять дерево под прогон; null — в нём уже идёт другой. Освобождение — Dispose
-    public IDisposable? TryLockTree(string workingDirectory)
+    // Занять дерево под прогон СВОЕГО семейства; null — семейство уже занято другим прогоном.
+    // Освобождение — Dispose
+    public IDisposable? TryLockTree(string workingDirectory, string family)
     {
-        var key = Path.GetFullPath(workingDirectory)
+        var tree = Path.GetFullPath(workingDirectory)
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        if (!_running.TryAdd(key, 0)) return null;
-        var marker = Path.Combine(key, BusyMarker);
-        PutBusyMarker(key, marker);
-        return new TreeLock(_running, key, marker);
+        var key = family + "\x1f" + tree;
+        lock (_sync)
+        {
+            if (_running.ContainsKey(key)) return null;
+            _running.TryAdd(key, 0);
+            // Маркер ставит первый захвативший дерево, снимает последний освободивший: на время
+            // одного node-прогона маркер живёт и в окне идущего рядом dotnet-прогона
+            var owners = _markerOwners.AddOrUpdate(tree, 1, (_, count) => count + 1);
+            if (owners == 1)
+            {
+                var marker = Path.Combine(tree, BusyMarker);
+                PutBusyMarker(tree, marker);
+                return new TreeLock(this, key, tree, marker);
+            }
+        }
+        return new TreeLock(this, key, tree, Path.Combine(tree, BusyMarker));
     }
 
     // Файл-маркер «дерево занято»: блокировка живёт в памяти, а ждать её конца агенту нужно
@@ -79,16 +110,25 @@ public sealed class PhasePipeline
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
-    private sealed class TreeLock(ConcurrentDictionary<string, byte> running, string key, string marker) : IDisposable
+    // Замок одного семейства одного дерева: снимает запись в словаре и (последний) — маркер
+    private sealed class TreeLock(PhasePipeline owner, string key, string tree, string marker) : IDisposable
     {
         public void Dispose()
         {
-            try
+            lock (owner._sync)
             {
-                if (TreeFiles.NoLinksUnder(key, marker)) File.Delete(marker);
+                owner._running.TryRemove(key, out _);
+                var owners = owner._markerOwners.AddOrUpdate(tree, 0, (_, count) => Math.Max(0, count - 1));
+                if (owners == 0)
+                {
+                    owner._markerOwners.TryRemove(tree, out _);
+                    try
+                    {
+                        if (TreeFiles.NoLinksUnder(tree, marker)) File.Delete(marker);
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                }
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-            running.TryRemove(key, out _);
         }
     }
 

@@ -356,6 +356,7 @@ public class PersonaMemoryAutolearnPrivateChatTests : IDisposable
             return Task.FromResult(History);
         }
         public bool SetWikiMark(string sessionId, string? mark) => false;
+        public bool HasPendingMessage(string sessionId) => false;
     }
 
     // Дублёр журнала: поднимает сигнал на событии MemoryLearned — сервис отдаёт его только после

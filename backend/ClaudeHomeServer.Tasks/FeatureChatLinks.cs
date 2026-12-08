@@ -39,6 +39,22 @@ public sealed class FeatureChatLinks(
             : null;
     }
 
+    // Ф3 (гейт координатора фичи): чат — первое живое звено цепочки FeatureKeyChain хотя бы
+    // одного эпика владельца со статусом не Done. Правило то же, что у докладов
+    // (TaskExecutionService.ResolveFeatureKeyChat), а не KeyChatOf для имени (Б1): гейту
+    // не нужна однозначность чата, ему достаточно «эту цепочку ведёт этот чат».
+    public bool IsFeatureCoordinatorChat(string ownerId, string chatId)
+    {
+        var owner = tasks.GetByOwner(ownerId).ToList();
+        foreach (var epic in owner.Where(t => t.Role == TaskRoles.Feature && t.Status != TaskItemStatus.Done))
+        {
+            var featureTasks = owner.Where(t => t.FeatureId == epic.Id).ToList();
+            var key = FeatureKeyChain.FirstLive(FeatureKeyChain.Of(epic, featureTasks), sessions, ownerId);
+            if (string.Equals(key, chatId, StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
+
     private List<FeatureIndexSession> Snapshot(string ownerId) =>
         sessions.GetAll()
             .Where(s => sessions.ResolveOwnerId(s) == ownerId)

@@ -7,6 +7,9 @@ namespace ClaudeHomeServer.Tests.Services;
 // тянет ни одного NuGet-пакета — иначе пакет вертикали (SkiaSharp у Images) незаметно
 // растекается по всем сборкам через Core. Раньше правило держало только ревью.
 // Источник правды — сам .csproj; Directory.Build.props пакетов в Core тоже не добавляет.
+// Категория Invariant (В2-E): сторож дешёвый (один .csproj), без хоста — входит в набор
+// инвариантов предгейта; из монолита перенесён сюда, чтобы проверка не собирала монолит.
+[Trait("Category", "Invariant")]
 public class CorePackageReferenceGuardTests
 {
     [Fact]

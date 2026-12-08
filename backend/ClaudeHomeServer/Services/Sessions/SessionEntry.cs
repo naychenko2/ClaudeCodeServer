@@ -255,6 +255,14 @@ internal sealed class SessionEntry
     // Под PendingLock: читают его потоки MCP-вызовов.
     public TurnDelegationState RunDelegation;
     public TurnDelegationState SubmitDelegation;
+    // Ф1 (orchestrator-guard): признаки хода-реакции на доклад задачи фичи. TaskId — задача,
+    // по которой ход поднимался (едет через очередь: QueuedMessage.ReportTaskId); WindowStart —
+    // момент постановки хода в очередь (QueuedMessage.EnqueuedAt), нижняя граница окна для
+    // проверки «изменения задач фичи за время хода» по журналу фичи. Записывает NoteRunDelegation
+    // при старте хода, читает и гасит TurnCompletion на терминале хода (публикация события
+    // turn/delegator-reaction); на обычных ходах — null. Не персистится.
+    public string? ReportReactionTaskId;
+    public DateTime? ReportReactionWindowStart;
     // Актор хода (S2a-1): 1:1 с делегированием, те же замок и правила жизни. SubmitActor — актор
     // идущей подачи, RunActor — «липкий» актор прогона, пока живы его фоновые агенты. null —
     // не записан; UnknownActor — подача без инициатора (fail-closed). Под PendingLock.
@@ -444,7 +452,13 @@ public record QueuedMessage(
     // продуктовую историю при приёме. Дописывающая доставка (RepairSteerAsync) не вправе
     // снимать новую: при записанной истории дописанный баллон разъехался бы с ней на F5.
     // 0 — метка приёма неизвестна (записи прежнего формата): дописка берёт своё время.
-    long IntakeTimestampMs = 0);
+    long IntakeTimestampMs = 0,
+    // Ф1 (orchestrator-guard): задача, по которой поднимался ход-реакция на доклад. Ставит
+    // TaskExecutionService.ReportToDelegatorAsync, доставляет DeliverPendingAsync — признак
+    // доезжает до старта хода (NoteRunDelegation) и до его конца (публикация события
+    // turn/delegator-reaction). null — не ход-реакция. null у старых pending.json читается
+    // как раньше: поле дописано в конец формата, совместимо.
+    string? ReportTaskId = null);
 
 // Вид ожидающего сообщения. Report отделён от Agent: при активном цикле «до готово» Report
 // будит ждущий цикл (как User), а обычные Agent-сообщения посторонних агентов продолжают

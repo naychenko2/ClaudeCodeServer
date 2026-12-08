@@ -212,6 +212,9 @@ public sealed class TurnCompletion : ITurnMessageSink
                             // ход целиком — квадрат по длине ответа. В штабе так нельзя:
                             // там весь текст хода разбирается на маркеры в его конце.
                             if (entry.Info.TeamImplement is null
+                                // Ф1: у хода-реакции на доклад буфер живёт до result — по нему
+                                // на терминале вычисляется Silent (виден ли текст решения).
+                                && entry.ReportReactionTaskId is null
                                 && entry.TeamTurnShownLength == entry.TeamTurnText.Length)
                             {
                                 entry.TeamTurnText.Clear();
@@ -644,13 +647,14 @@ public sealed class TurnCompletion : ITurnMessageSink
             // что — довешиваем как обычный текст и обнуляем буфер под следующий ход.
             var turnText = "";
             var turnAsked = false;
+            var finalSafe = "";
             if (msg is ResultMessage or ErrorMessage)
             {
                 string? catchUpDelta;
                 lock (entry.TeamTurnLock)
                 {
                     turnText = entry.TeamTurnText.ToString();
-                    var finalSafe = TeamProtocolMarkers.StripTeamProtocolMarkers(turnText);
+                    finalSafe = TeamProtocolMarkers.StripTeamProtocolMarkers(turnText);
                     // Тот же гард, что в живой трансляции: ход, ответивший ровно маркером,
                     // не должен догнать ленту пробелами вокруг вырезанного маркера.
                     catchUpDelta = finalSafe.Length > entry.TeamTurnShownLength && finalSafe.Trim().Length > 0
@@ -674,6 +678,27 @@ public sealed class TurnCompletion : ITurnMessageSink
                     && TeamProtocolMarkers.HasStopSignalMarker(turnText))
                     _ = _turnEvents?.PublishAsync(new Turn.ChildStopSignalMarker(
                         new Turn.TurnContext(sessionId, childId, entry.LastTurnSeq, 0, entry.Info.ProjectId)));
+                // Ф1 (orchestrator-guard): ход-реакция на доклад задачи фичи дошёл до терминала —
+                // публикуем turn/delegator-reaction для подписчика журнала фичи (Tasks-вертикаль,
+                // граница подсистем по правилу CLAUDE.md «Внутренние подсистемы»). Публикуем только
+                // на штатный result (не отказанный, без subtype=error): ошибка хода — не «молчание».
+                // Признак входа гасим на любом терминале: он не должен пережить ход.
+                var reactionTaskId = entry.ReportReactionTaskId;
+                var reactionWindowStart = entry.ReportReactionWindowStart;
+                if (reactionTaskId is not null && !refusedRun)
+                {
+                    entry.ReportReactionTaskId = null;
+                    entry.ReportReactionWindowStart = null;
+                    if (msg is ResultMessage { Subtype: not "error" })
+                        _ = _turnEvents?.PublishAsync(new Turn.DelegatorReactionCompleted(
+                            new Turn.TurnContext(sessionId, _store.ResolveOwnerId(entry.Info),
+                                entry.LastTurnSeq, entry.SubmitDelegation.AgentDepth, entry.Info.ProjectId),
+                            reactionTaskId,
+                            Silent: TeamProtocolMarkers.HasNoReplyMarker(turnText)
+                                || string.IsNullOrWhiteSpace(finalSafe),
+                            WindowStart: reactionWindowStart ?? DateTime.UtcNow,
+                            WindowEnd: DateTime.UtcNow));
+                }
                 if (!string.IsNullOrEmpty(catchUpDelta))
                 {
                     // Догоняющая дельта — единственная порция придержанного текста: слить её нельзя

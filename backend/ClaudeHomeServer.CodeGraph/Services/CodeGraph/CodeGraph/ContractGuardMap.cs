@@ -26,7 +26,9 @@ internal static class ContractGuardMap
         new("backend/ClaudeHomeServer.Core/",
         [
             Guard.Test(GuardsTests, "SubsystemBoundaryTests", "CoreDll_СодержитТолькоРазрешённыеНеймспейсы"),
-            Guard.Test(MainTests, "CorePackageReferenceGuardTests"),
+            // В2-E: сторож переехал из монолита в Guards.Tests (категория Invariant —
+            // проверка предгейта не собирает монолит)
+            Guard.Test(GuardsTests, "CorePackageReferenceGuardTests"),
         ]),
         new("backend/ClaudeHomeServer.",
         [

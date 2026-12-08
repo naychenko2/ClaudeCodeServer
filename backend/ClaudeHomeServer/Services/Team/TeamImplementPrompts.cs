@@ -21,6 +21,35 @@ public static class TeamImplementPrompts
     // deny-правиле роняет запуск claude).
     public static readonly string[] CoordinatorDisallowed = ["Edit", "Write", "NotebookEdit"];
 
+    // Ф4 (гейт координатора фичи): обходы П4–П8 инварианта I3 «координатор фичи не меняет
+    // файлы проекта ни одним путём» — поверх CoordinatorDisallowed (П1–П3 закрыты в Ф3).
+    // П4 субагенты: Task — запуск сабагента (запрет Task выключает и передачу персон-агентов
+    // --agents, ClaudeSession.BuildArgs); Agent/Workflow — те же имена в каталоге инструментов
+    // CLI 2.1.x (сверено живым прогоном: claude -p --disallowedTools с полным списком не
+    // роняет запуск и не даёт предупреждений «matches no known tool» — неизвестное имя в
+    // deny-правиле роняет запуск, см. историю MultiEdit в PersonaAccessPolicy).
+    // П5 wsp: запись файлов и git. П7 video-editor: сохранение в проект, правка, сборка.
+    // П8 architecture: запись docs/architecture/model.viaduct.json.
+    // Имена MCP-инструментов сверены с PersonaAccessPolicy.ReadOnlyDisallowed (там они
+    // сверены с каталогами серверов). Заметки проекта (notes_create/update/move/delete)
+    // запрещены НЕ здесь: --disallowedTools не различает источник заметки, а личные заметки
+    // координатору нужны (брифы, конспекты) — отказ на сервере, в NotesToolset (Ф4, п.3).
+    public static readonly string[] FeatureCoordinatorExtraDisallowed =
+    [
+        // П4: субагенты (Task — запуск сабагента; Agent/Workflow — имена каталога CLI 2.1.x)
+        "Task", "Agent", "Workflow",
+        // П5: wsp — запись файлов и git
+        "mcp__wsp__files_write", "mcp__wsp__files_mkdir", "mcp__wsp__files_rename",
+        "mcp__wsp__files_delete", "mcp__wsp__files_to_markdown",
+        "mcp__wsp__git_stage", "mcp__wsp__git_commit",
+        // П7: video-editor — сохранение в проект, правка и сборка фильма
+        "mcp__video-editor__video_save_scene", "mcp__video-editor__video_film_edit",
+        "mcp__video-editor__video_film_build",
+        // П8: architecture — запись элементов и связей модели
+        "mcp__architecture__arch_create_element", "mcp__architecture__arch_update_element",
+        "mcp__architecture__arch_delete_element", "mcp__architecture__arch_set_connection",
+    ];
+
     // Запрет ExitPlanMode координатору (Э8). На стадиях интервью и планирования штаб сидит в
     // настоящем план-режиме, а в нём CLI сам предлагает завершить планирование карточкой
     // `plan_review` — и человек получал бы ДВА согласования подряд: штатное и наше командное.

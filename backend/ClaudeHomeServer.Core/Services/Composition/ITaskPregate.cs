@@ -52,8 +52,11 @@ public enum PregateStatus
 }
 
 // Detail — для красной проверки текст проблемы (строки с предупреждением или ошибкой), для
-// пропущенной — причина; для зелёной пусто
-public sealed record PregateCheckResult(string Name, PregateStatus Status, string Detail = "");
+// пропущенной — причина; для зелёной пусто. ElapsedSeconds — стена проверки от входа в неё до
+// результата (вместе с ожиданием слота очереди сборок); null — проверка не выполнялась (Skipped,
+// NotRun) — базовая линия скорости гейта меряется по нему (docs/research/gate-speed-baseline-2026-12.md)
+public sealed record PregateCheckResult(string Name, PregateStatus Status, string Detail = "",
+    double? ElapsedSeconds = null);
 
 // Refusal — предгейт не состоялся (дерево занято, оборван по «Стопу» или потолку): вердикт тогда
 // красный, а проверки — те, что успели. Пустой набор проверок — зелёный: проверять нечего

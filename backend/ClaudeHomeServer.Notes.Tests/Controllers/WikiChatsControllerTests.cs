@@ -798,6 +798,7 @@ public class WikiChatsControllerTests : IDisposable
             s.WikiMark = mark;
             return true;
         }
+        public bool HasPendingMessage(string sessionId) => false;
     }
 
     private sealed class WikiFlagOn : ClaudeHomeServer.Services.Composition.IFeatureFlagGate

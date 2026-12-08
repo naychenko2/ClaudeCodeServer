@@ -112,7 +112,7 @@ public class ChildCliLayerFactoryTests : IClassFixture<ChildCliLayerFactoryTests
     }
 
     private (PersonaLayerBuilder Layer, TurnLaunchContextFactory Factory, IServiceProvider Sp, string? ProjectId, string? LeaderId)
-        Build(ChildPolicySnapshot? snapshot, string owner)
+        Build(ChildPolicySnapshot? snapshot, string owner, Lazy<IFeatureChatLinks>? featureLinks = null)
     {
         _ = _host.CreateClient();
         var sp = _host.Services;
@@ -141,7 +141,7 @@ public class ChildCliLayerFactoryTests : IClassFixture<ChildCliLayerFactoryTests
             sp.GetRequiredService<PersonaManager>(), sp.GetRequiredService<PersonaBindingsService>(),
             sp.GetService<PersonaAgentFileSync>(), sp.GetRequiredService<ProjectManager>(),
             sp.GetService<ClaudeHomeServer.Services.Spheres.ISphereDirectory>(),
-            NullLogger<PersonaLayerBuilder>.Instance, gate);
+            NullLogger<PersonaLayerBuilder>.Instance, gate, featureLinks);
         var builtin = new BuiltinMcpContexts(
             sp.GetRequiredService<McpEndpoint>(), sp.GetRequiredService<FeatureFlagService>(),
             sp.GetRequiredService<PersonaBindingsService>(), sp,
@@ -221,5 +221,196 @@ public class ChildCliLayerFactoryTests : IClassFixture<ChildCliLayerFactoryTests
         ((ObjectResult)add.Result!).StatusCode.Should().Be(403);
         ((ObjectResult)upd.Result!).StatusCode.Should().Be(403);
         adultAdd.Result.Should().BeOfType<NotFoundResult>("взрослого гейт не трогает — дальше обычная проверка персоны");
+    }
+
+    // Ф3 (гейт координатора фичи): признак передаётся параметром — чату-координатору фичи
+    // даются те же запреты правки файлов, что координатору штаба (CoordinatorDisallowed).
+    // ModeDisallowed (ExitPlanMode) НЕ добавляется: он про план-режим штаба.
+    [Fact]
+    public void BuildExtraDisallowed_ПризнакКоординатораФичи_ЗапретыПравкиФайлов()
+    {
+        var (layer, _, _, _, _) = Build(null, "adult");
+        var session = KidSession("kid-cli-coord", null, null);
+        session.OwnerId = "adult";
+        session.PersonaId = null;
+
+        var list = layer.BuildExtraDisallowed("adult", null, session, featureCoordinator: true);
+
+        list.Should().Contain("Edit", "Write", "NotebookEdit",
+            "координатор фичи работает задачами, а не руками");
+        list.Should().NotContain("ExitPlanMode", "ModeDisallowed — про план-режим штаба");
+        // Отрицательные кейсы (чат без фичи, эпик Done, чат без персоны — признак у вызывающего
+        // false): список равен списку без признака.
+        var baseline = layer.BuildExtraDisallowed("adult", null, session);
+        (layer.BuildExtraDisallowed("adult", null, session, featureCoordinator: false) ?? [])
+            .Should().BeEquivalentTo(baseline ?? [], "без признака запреты не добавляются");
+    }
+
+    // Ф4 (обходы П4–П8 инварианта I3): FeatureCoordinatorExtraDisallowed — субагенты
+    // (Task/Agent/Workflow), запись wsp, video-editor, architecture. Имена MCP сверены
+    // с PersonaAccessPolicy.ReadOnlyDisallowed (там они сверены с каталогами серверов);
+    // имена CLI (Agent/Workflow) — живым прогоном --disallowedTools CLI 2.1.337 (без
+    // предупреждений «matches no known tool», запуск не падает).
+    [Fact]
+    public void BuildExtraDisallowed_ПризнакКоординатораФичи_ОбходыП4П8()
+    {
+        var (layer, _, _, _, _) = Build(null, "adult");
+        // Ключевой чат фичи С персоной (Access=Full — запретов персоны нет, список обходов
+        // добавляется поверх пустого базового, как у вызывающего с живым признаком Ф3)
+        var persona = new Persona { Id = "p-coord", OwnerId = "adult", Name = "Координатор" };
+        var session = KidSession("kid-cli-f4", null, null);
+        session.OwnerId = "adult";
+        session.PersonaId = persona.Id;
+
+        // Перечень шага явно — каждое имя должно быть в списке координатора фичи
+        string[] stepNames =
+        [
+            "Task", "Agent", "Workflow",
+            "mcp__wsp__files_write", "mcp__wsp__files_mkdir", "mcp__wsp__files_rename",
+            "mcp__wsp__files_delete", "mcp__wsp__files_to_markdown",
+            "mcp__wsp__git_stage", "mcp__wsp__git_commit",
+            "mcp__video-editor__video_save_scene", "mcp__video-editor__video_film_edit",
+            "mcp__video-editor__video_film_build",
+            "mcp__architecture__arch_create_element", "mcp__architecture__arch_update_element",
+            "mcp__architecture__arch_delete_element", "mcp__architecture__arch_set_connection",
+        ];
+
+        var list = layer.BuildExtraDisallowed("adult", persona, session, featureCoordinator: true);
+
+        list.Should().Contain(stepNames,
+            "обходы П4–П8 закрывают субагентов и MCP-запись мимо Edit/Write");
+        // Паритет имён: каждое MCP-имя списка — из сверенного набора ReadOnlyDisallowed
+        var mcpNames = (list ?? []).Where(t => t.StartsWith("mcp__", StringComparison.Ordinal)).ToList();
+        mcpNames.Should().NotBeEmpty("список обходов не пуст");
+        mcpNames.Should().OnlyContain(
+            t => PersonaAccessPolicy.ReadOnlyDisallowed.Contains(t, StringComparer.Ordinal),
+            "имена MCP-инструментов координатора — подмножество профиля «Только чтение»");
+
+        // Чат без фичи (признак false): ни одного нового имени
+        (layer.BuildExtraDisallowed("adult", persona, session, featureCoordinator: false) ?? [])
+            .Should().NotContain(t => stepNames.Contains(t, StringComparer.Ordinal),
+                "без признака фичи обходы не добавляются");
+        // Чат-штаб TeamImplement: список равен прежнему (ModeDisallowed + CoordinatorNoCode-
+        // правка), новых имён нет — Ф4 штабную ветку не трогает
+        var hq = KidSession("kid-cli-f4-hq", null, null);
+        hq.OwnerId = "adult";
+        hq.PersonaId = persona.Id;
+        hq.TeamImplement = new SessionTeamImplement { CoordinatorNoCode = true };
+        var hqList = layer.BuildExtraDisallowed("adult", persona, hq, featureCoordinator: false);
+        hqList.Should().Contain("ExitPlanMode", "штабная ветка прежняя: ModeDisallowed на месте");
+        hqList.Should().NotContain(t => stepNames.Contains(t, StringComparer.Ordinal),
+            "штабная ветка Ф4 не трогает");
+    }
+
+    // Ф4 (блокер мержа): штаб + ключевой чат фичи — фичевые наборы (CoordinatorDisallowed
+    // и FeatureCoordinatorExtraDisallowed) добавляются независимо от ветки штаба и от
+    // настройки CoordinatorNoCode: инвариант I3 «координатор фичи не меняет проект ни
+    // одним путём» не зависит от режима «Командная реализация».
+    [Fact]
+    public void BuildExtraDisallowed_ШтабИКлючевойЧатФичи_ФичевыеНаборыНеЗависятОтВеткиШтаба()
+    {
+        var (layer, _, _, _, _) = Build(null, "adult");
+        var persona = new Persona { Id = "p-coord-hq", OwnerId = "adult", Name = "Координатор" };
+        var session = KidSession("kid-cli-f4-hq2", null, null);
+        session.OwnerId = "adult";
+        session.PersonaId = persona.Id;
+        session.TeamImplement = new SessionTeamImplement { CoordinatorNoCode = false };
+
+        string[] stepNames =
+        [
+            "Task", "Agent", "Workflow",
+            "mcp__wsp__files_write", "mcp__wsp__files_mkdir", "mcp__wsp__files_rename",
+            "mcp__wsp__files_delete", "mcp__wsp__files_to_markdown",
+            "mcp__wsp__git_stage", "mcp__wsp__git_commit",
+            "mcp__video-editor__video_save_scene", "mcp__video-editor__video_film_edit",
+            "mcp__video-editor__video_film_build",
+            "mcp__architecture__arch_create_element", "mcp__architecture__arch_update_element",
+            "mcp__architecture__arch_delete_element", "mcp__architecture__arch_set_connection",
+        ];
+
+        var list = layer.BuildExtraDisallowed("adult", persona, session, featureCoordinator: true);
+
+        list.Should().Contain("Edit", "Write", "NotebookEdit",
+            "правка файлов закрыта и при включённом штабе");
+        list.Should().Contain(stepNames, "обходы П4–П8 закрыты и при включённом штабе");
+        list.Should().Contain("ExitPlanMode", "штабная ветка сохранена: ModeDisallowed на месте");
+        list.Should().OnlyHaveUniqueItems("CoordinatorDisallowed не дублируется");
+
+        // Контроль 1: тот же чат, признак фичи false — штабная ветка как была, новых имён нет
+        (layer.BuildExtraDisallowed("adult", persona, session, featureCoordinator: false) ?? [])
+            .Should().NotContain(t => stepNames.Contains(t, StringComparer.Ordinal),
+                "без признака фичи обходы не добавляются даже со штабом");
+
+        // Контроль 2: CoordinatorNoCode=true — набор тот же, дублирования нет
+        session.TeamImplement = new SessionTeamImplement { CoordinatorNoCode = true };
+        var withNoCode = layer.BuildExtraDisallowed("adult", persona, session, featureCoordinator: true);
+        withNoCode.Should().Contain(stepNames);
+        withNoCode.Should().OnlyHaveUniqueItems("CoordinatorDisallowed из двух источников не дублируется");
+
+        // Контроль 3: обычный чат (без штаба, без фичи) — новых имён нет
+        var plain = KidSession("kid-cli-f4-plain", null, null);
+        plain.OwnerId = "adult";
+        plain.PersonaId = persona.Id;
+        (layer.BuildExtraDisallowed("adult", persona, plain, featureCoordinator: false) ?? [])
+            .Should().NotContain(t => stepNames.Contains(t, StringComparer.Ordinal),
+                "обычный чат фичевых запретов не получает");
+    }
+
+    // Ф3: гейт активен только при персоне чата — ключевой чат без персоны фичу ведёт человек,
+    // и шов, ответивший true, флаг не поднимает.
+    [Fact]
+    public void КоординаторФичи_БезПерсоны_ГейтНеДействует()
+    {
+        var (_, factory, _, _, _) = Build(null, "adult", featureLinks:
+            new Lazy<IFeatureChatLinks>(new FakeFeatureLinks(coordinator: true)));
+        var session = KidSession("kid-cli-nopersona", null, null);
+        session.OwnerId = "adult";
+        session.PersonaId = null;
+
+        var ctx = Launch(factory, session);
+
+        ctx.CoordinatorNoCode.Should().BeFalse("без персоны фичу ведёт человек");
+        (ctx.ExtraDisallowedTools ?? []).Should().NotContain("Edit");
+    }
+
+    // Ф3: сбой шва (исключение при чтении задач) → признак false с предупреждением в лог,
+    // сборка контекста не падает: ход стартует без гейта (fail-open только на сбое шва).
+    [Fact]
+    public void КоординаторФичи_БросающийШов_ХодСтартуетБезГейта()
+    {
+        var (_, factory, _, _, _) = Build(null, "adult", featureLinks:
+            new Lazy<IFeatureChatLinks>(() => throw new InvalidOperationException("шов задач бросил")));
+        var session = KidSession("kid-cli-throw", null, null);
+        session.OwnerId = "adult";
+        // PersonaId стоит (дефолт KidSession): гейт активен только с персоной — шов зовётся и бросает
+
+        var ctx = Launch(factory, session);
+
+        ctx.CoordinatorNoCode.Should().BeFalse("сбой шва — fail-open без гейта, ход не падает");
+        (ctx.ExtraDisallowedTools ?? []).Should().NotContain("Edit");
+    }
+
+    // Ф3: шов отвечает «чат — ключевой чат фичи» → флаг уезжает в контекст запуска,
+    // запреты правки файлов — в ExtraDisallowedTools (один расчёт Compose, не второй).
+    [Fact]
+    public void КоординаторФичи_ШовTrue_ФлагКонтекстаИЗапретыПравки()
+    {
+        var (_, factory, _, _, _) = Build(null, "adult", featureLinks:
+            new Lazy<IFeatureChatLinks>(new FakeFeatureLinks(coordinator: true)));
+        var session = KidSession("kid-cli-true", null, null);
+        session.OwnerId = "adult";
+
+        var ctx = Launch(factory, session);
+
+        ctx.CoordinatorNoCode.Should().BeTrue();
+        ctx.ExtraDisallowedTools.Should().Contain("Edit", "Write", "NotebookEdit");
+    }
+
+    // Ф3: заглушка шва — важен только признак координатора, остальное как у NoFeatureChatLinks.
+    private sealed class FakeFeatureLinks(bool coordinator) : IFeatureChatLinks
+    {
+        public bool IsBoundToFeature(string ownerId, string chatId) => false;
+        public string? KeyFeatureIdOf(string ownerId, string chatId) => null;
+        public bool IsFeatureCoordinatorChat(string ownerId, string chatId) => coordinator;
     }
 }

@@ -89,9 +89,9 @@ public sealed class DotnetBuildService
     {
         if (Validate(request) is { } refusal) return BuildRunResult.Refused(refusal);
 
-        using var treeLock = _pipeline.TryLockTree(request.WorkingDirectory);
+        using var treeLock = _pipeline.TryLockTree(request.WorkingDirectory, PhasePipeline.DotnetFamily);
         if (treeLock is null)
-            return BuildRunResult.Refused("В этом дереве уже идёт сборка или прогон тестов — дождись его конца: "
+            return BuildRunResult.Refused("В этом дереве уже идёт сборка или прогон тестов (dotnet) — дождись его конца: "
                 + "два процесса подерутся за obj/bin." + PhasePipeline.BusyWaitHint);
 
         var launcher = _launchers.ForProject(request.Project);

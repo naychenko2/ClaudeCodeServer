@@ -4,7 +4,7 @@
 // выделяли на этой версии; кусок обрезается и правится в редакторе звука.
 // Версия «в MIDI» (без основного звука) под флагом midi-editor показывает ноты просмотрщиком кита.
 
-import { Suspense, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { Download, FileText } from 'lucide-react';
 import {
   Button, IconButton, MidiEditor, Modal, C, FONT, FS, R, SP, ICON_SIZE, ICON_STROKE, useIsMobile,
@@ -62,8 +62,20 @@ function MidiBlock({ scope, sessionId, thread, version }: Props) {
   // history.back() на прежний адрес (тот же приём, что у #/image/ Ч6 и #/new-project В3).
   const mobile = useIsMobile();
   const file = midiFileOf(version);
+  const name = file ? (file.path.split('/').pop() ?? file.path) : '';
+  // Ч6д: внешняя смена hash (системный back) закрывает экран — тот же рецепт, что у
+  // ReaderMobileScreen: сверяем с адресом своего экрана. Собственная смена (openFull)
+  // ставит ровно этот адрес, поэтому слушатель её игнорирует.
+  useEffect(() => {
+    if (!full || !mobile) return;
+    const target = MIDI_HASH_PREFIX + encodeURIComponent(name);
+    const onHash = () => {
+      if (window.location.hash !== target) setFull(false);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, [full, mobile, name]);
   if (!file) return null;
-  const name = file.path.split('/').pop() ?? file.path;
   const load = () => fetch(audioApi.versionFileUrl(scope, sessionId, thread.id, version.id, 'midi')).then(r => {
     if (!r.ok) throw new Error('Не удалось загрузить MIDI');
     return r.arrayBuffer();

@@ -1,4 +1,4 @@
-import { useState, useRef, useContext } from 'react';
+import { useState, useRef, useContext, useEffect } from 'react';
 import { getExplorerCreateInDir } from '../FileExplorer';
 import { api } from '../../lib/api';
 import { C, FONT, R, SHADOW, SP } from '../../lib/design';
@@ -455,6 +455,19 @@ export function MediaBlock({
     setLightbox(false);
     if (mobile && window.location.hash.startsWith(IMAGE_HASH_PREFIX)) window.history.back();
   };
+
+  // Ч6д: внешняя смена hash (системный back) закрывает экран — тот же рецепт, что у
+  // ReaderMobileScreen: сверяем с адресом своего экрана. Собственная смена
+  // (openImageScreen) ставит ровно этот адрес, поэтому слушатель её игнорирует.
+  useEffect(() => {
+    if (!lightbox || !mobile) return;
+    const target = IMAGE_HASH_PREFIX + encodeURIComponent(m.url);
+    const onHash = () => {
+      if (window.location.hash !== target) setLightbox(false);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, [lightbox, mobile, m.url]);
 
   const handleImageClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (mobile || isTouch.current) {

@@ -97,7 +97,6 @@ test('360: геометрия пилюли, элементыFromPoint в цен�
   // Полная подпись — в aria-label (доступность не пострадала)
   expect(p.aria, 'aria-label с полным контекстом').toContain('Контекст 42%');
 
-  const pillRight = p.pill.x + p.pill.width;
   const overlap = p.zone ? (p.zone.x + p.zone.width) - p.pill.x : null;
   console.log('[QA3-360] pill', JSON.stringify(p.pill), 'zone', JSON.stringify(p.zone),
     'face', p.faceText, 'aria', p.aria,
@@ -135,7 +134,8 @@ test('360: тап в центр пилюли открывает «Контекс
   if (pocketOpen) {
     const dialogs = await page.evaluate(() =>
       Array.from(document.querySelectorAll('[role="dialog"]')).map(d => d.getAttribute('aria-label')).filter(Boolean));
-    expect.fail(`тап у левой кромки пилюли открыл не «Контекст и расход»: видимые диалоги ${JSON.stringify(dialogs)} — фикс неполный`);
+    // У Playwright'овского expect нет статического fail (в отличие от Jest) — бросаем явно
+    throw new Error(`тап у левой кромки пилюли открыл не «Контекст и расход»: видимые диалоги ${JSON.stringify(dialogs)} — фикс неполный`);
   }
   await expect(usage, 'тап у левой кромки открыл шторку «Контекст и расход»').toBeVisible();
 

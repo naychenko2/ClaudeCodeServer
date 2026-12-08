@@ -590,6 +590,189 @@ systemctl enable sing-box
 --now sing-box` и прокси явно — `HTTPS_PROXY` в окружении `ccs.service` и `Sandbox:Proxy`
 в `appsettings.Local.json`.
 
+## Dify: установка и обновление
+
+Сделано 2026-12-08 (Р17) по SSH `root@87.228.24.16`. Dify — базы знаний продукта
+(`Dify:*`, подсистема `knowledge`), живёт на той же ВМ отдельным compose-проектом
+`ccs-dify`.
+
+### Состав
+
+[`dify-compose.yml`](dify-compose.yml) — урезанный официальный `docker/docker-compose.yaml`
+Dify **1.20.0**: только то, что нужно базам знаний. Песочница кода, агент, `ssrf_proxy`,
+`certbot` и websocket-сервис не поднимаются.
+
+| Сервис | Образ | Зачем | Лимит |
+|---|---|---|---|
+| `api` | `langgenius/dify-api:1.20.0` | Knowledge API `/v1`, консоль `/console/api`, миграции БД при старте | 1280 МиБ |
+| `worker` | `langgenius/dify-api:1.20.0` | Celery: индексация документов (без него документы навсегда в `waiting`) | 1536 МиБ |
+| `worker_beat` | `langgenius/dify-api:1.20.0` | периодические задачи | 768 МиБ |
+| `web` | `langgenius/dify-web:1.20.0` | консоль (выпуск ключа, модели эмбеддингов) | 512 МиБ |
+| `plugin_daemon` | `langgenius/dify-plugin-daemon:0.6.15-local` | плагины моделей (эмбеддинги для `high_quality`) | 768 МиБ |
+| `postgres` | `postgres:15.20-alpine` | БД `dify` и `dify_plugin` | 1024 МиБ |
+| `redis` | `redis:6.2.24-alpine` | кэш, брокер Celery | 256 МиБ |
+| `weaviate` | `cr.weaviate.io/semitechnologies/weaviate:1.39.13` | векторы (`high_quality`), анонимный доступ выключен | 1600 МиБ |
+| `nginx` | `nginx:1.30.8-alpine` | единая точка входа на `127.0.0.1:8080` | 128 МиБ |
+| | | **итого** | **7872 МиБ = 7,69 ГиБ** |
+
+Версии `plugin_daemon` и `weaviate` — те, что в официальном compose релиза 1.20.0;
+`postgres`/`redis` — последние патчи веток из того же compose (`15-alpine`, `6-alpine`).
+
+### Где что лежит
+
+| Что | На ВМ | В репозитории |
+|---|---|---|
+| Compose | `/opt/ccs-dify/dify-compose.yml`, root 644 | [`dify-compose.yml`](dify-compose.yml) |
+| Секреты compose | `/opt/ccs-dify/.env`, **root:root 600** | образец [`dify.env.example`](dify.env.example) |
+| Данные | `/srv/ccs-dify/{postgres,redis,weaviate,app-storage,plugin-daemon}` (bind-mount'ы) | — |
+| Первый админ консоли | `/root/rr-dify-admin.json`, root 600 (`email`, `name`, `password`) | — (секрет) |
+| Dataset-ключ Knowledge API | `/root/rr-dify-knowledge-key`, root 600 | — (секрет) |
+
+Отдельного тома 60 ГБ нет — решение владельца «один диск» («ВМ и сеть» → «Диск»):
+`/srv/ccs-dify` лежит на `/`, 60 ГБ — бюджет каталога, а не раздел. Следить за ним —
+алерт по диску Р14 (`du -s /srv/ccs-dify` плюс общие пороги 80/90 % на `/`).
+
+### Установка
+
+Под root, из каталога с `dify-compose.yml` и `dify.env.example` (`scp` в `/root`). Все шаги
+идемпотентны: существующий `.env` не перезаписывается.
+
+```bash
+install -d -m 755 /opt/ccs-dify /srv/ccs-dify
+install -m 644 /root/dify-compose.yml /opt/ccs-dify/dify-compose.yml
+install -d -m 700 /srv/ccs-dify/redis /srv/ccs-dify/weaviate
+install -d -o 70 -g 70 -m 700 /srv/ccs-dify/postgres                      # uid postgres в alpine
+install -d -o 1001 -g 1001 -m 750 /srv/ccs-dify/app-storage /srv/ccs-dify/plugin-daemon  # uid dify
+if [ ! -f /opt/ccs-dify/.env ]; then (umask 077
+  sed -e "s|{SECRET_KEY}|$(openssl rand -base64 42 | tr -d '\n')|" \
+      -e "s|{DB_PASSWORD}|$(openssl rand -hex 24)|" \
+      -e "s|{REDIS_PASSWORD}|$(openssl rand -hex 24)|" \
+      -e "s|{WEAVIATE_API_KEY}|$(openssl rand -hex 24)|" \
+      -e "s|{PLUGIN_DAEMON_KEY}|$(openssl rand -base64 42 | tr -d '\n')|" \
+      -e "s|{PLUGIN_DIFY_INNER_API_KEY}|$(openssl rand -base64 42 | tr -d '\n')|" \
+      -e "s|{INIT_PASSWORD}|$(openssl rand -hex 12)|" \
+      /root/dify.env.example > /opt/ccs-dify/.env); fi
+chown root:root /opt/ccs-dify/.env && chmod 600 /opt/ccs-dify/.env
+cd /opt/ccs-dify && docker compose -f dify-compose.yml pull && docker compose -f dify-compose.yml up -d
+```
+
+Грабли, на которые наступили при установке:
+- **Каталог postgres — владельцем uid 70.** Entrypoint создаёт `pgdata` от root, потом
+  понижается до `postgres` (70) и повторяет `mkdir -p` — через корень тома root 700 уже не
+  пройти: `mkdir: can't create directory '/var/lib/postgresql/data/pgdata': Permission denied`,
+  контейнер в цикле рестартов.
+- **`INIT_PASSWORD` — не длиннее 30 символов**, иначе `POST /console/api/init` → 422.
+- **`worker_beat` грузит всё приложение**: на 320 МиБ убит OOM при старте
+  (`Memory cgroup out of memory: Killed process … (celery)`), на 512 МиБ в покое anon 492 МиБ.
+
+### Первичная настройка и ключ
+
+Сразу после первого старта (пока `/install` свободен), под root на ВМ. Пароль админа
+уходит в консоль base64 — так его шлёт веб-морда Dify 1.20; открытым текстом вход отвечает
+`Invalid encrypted data`.
+
+```bash
+umask 077; B=http://127.0.0.1:8080/console/api; J=/root/.dify-cookies; F=/root/rr-dify-admin.json
+[ -f $F ] || jq -n --arg p "Rr1$(openssl rand -hex 14)" \
+  '{email:"dify-admin@rr.local",name:"rr-admin",password:$p}' > $F
+INIT=$(grep ^INIT_PASSWORD= /opt/ccs-dify/.env | cut -d= -f2-)
+curl -s -c $J -b $J -H 'Content-Type: application/json' -d "{\"password\":\"$INIT\"}" $B/init
+curl -s -c $J -b $J -H 'Content-Type: application/json' -d @$F $B/setup
+jq '{email, password: (.password|@base64), remember_me: true}' $F \
+  | curl -s -c $J -b $J -H 'Content-Type: application/json' -d @- $B/login
+CSRF=$(awk '$6=="csrf_token"{print $7}' $J)
+curl -s -b $J -H "X-CSRF-Token: $CSRF" -X POST $B/datasets/api-keys | jq -r .token > /root/rr-dify-knowledge-key
+rm -f $J
+```
+
+Ключ (`dataset-…`) из `/root/rr-dify-knowledge-key` переносится в `Dify:ApiKey`
+`/opt/ccs/app/appsettings.Local.json` при выкладке (Р5-д/Р6), в трекер и чат не пишется.
+Консоль в браузере — только через туннель: `ssh -L 8080:127.0.0.1:8080 root@87.228.24.16`,
+затем `http://localhost:8080`.
+
+### Неймспейс
+
+**`Dify:Namespace` = `rr`** — значение для `{DIFY_NAMESPACE}` в `appsettings.Local.json`
+(раздел «Конфиг»). Пустым не оставлять: на общем Dify пустой неймспейс смешал бы контуры.
+
+### Порты
+
+Наружу Dify не публикует ничего: единственный опубликованный порт — nginx на
+`127.0.0.1:8080` (`/console/api`, `/api`, `/v1`, `/files` → `api`; остальное → `web`).
+Postgres, Redis, Weaviate, `plugin_daemon` (в официальном compose его порт отладки 5003
+висит на `0.0.0.0`) — только во внутренней сети compose. Правил ufw Dify не требует.
+
+Учесть: loopback-порт достаётся любому процессу хоста, включая local-ходы агентов от `ccs`.
+Консоль закрыта паролем админа, Knowledge API — dataset-ключом; `INIT_PASSWORD` закрывает
+`/install` до первичной настройки.
+
+### Проверка
+
+| Критерий | Команда | Факт 2026-12-08 |
+|---|---|---|
+| c1 сервисы | `docker compose -f /opt/ccs-dify/dify-compose.yml ps` | 9 сервисов `Up`; `api`, `web`, `postgres`, `redis`, `weaviate`, `worker`, `nginx` — `(healthy)`; `plugin_daemon`, `worker_beat` — без healthcheck; рестартов 0, OOM нет; exit 0 |
+| c2 порты | `ss -lntp \| grep ':8080'`; `ss -lntp \| grep -E ':(5432\|6379\|8081)'` | только `127.0.0.1:8080` (`docker-proxy`); второй — пусто |
+| c3 изнутри | `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/console/api/setup` | `200` |
+| c3 снаружи | с `185.10.130.23` на `87.228.24.16:{8080,5432,6379,3000,5003}` + `tcpdump -ni eth0` на ВМ | SYN доходят до `eth0`, ответа нет — timeout. Проверять только `tcpdump`'ом: с `worker` исходящие идут через его TUN, и `curl`/`/dev/tcp` там дают ложный «connect» |
+| Knowledge API | `curl -H "Authorization: Bearer $(cat /root/rr-dify-knowledge-key)" 'http://127.0.0.1:8080/v1/datasets?limit=1'` | `200`, `{"data":[],…,"total":0}`; без ключа — `401` |
+| Индексация | база `economy` → документ `create-by-text` → `indexing-status` → `retrieve` → удаление | `completed`, найдено 1, `DELETE` → `204`, баз 0 |
+| Weaviate | из `api`: `curl http://weaviate:8080/v1/schema` без ключа / с `WEAVIATE_API_KEY` | `401` / `200` |
+| c4 лимиты | `docker inspect -f '{{.HostConfig.Memory}}'` по контейнерам `ccs-dify` | сумма 8 254 390 272 B = **7872 МиБ ≤ 8 ГиБ** |
+| c5 секреты | `stat -c %a /opt/ccs-dify/.env`; `grep -c '^SECRET_KEY=.' …` | `600`, `1`; неймспейс — выше |
+
+### Память
+
+`docker stats --no-stream` 2026-12-08, в покое после старта (баз нет):
+
+| Сервис | Факт / лимит |
+|---|---|
+| `api` | 525 МиБ / 1,25 ГиБ |
+| `worker` | 712 МиБ / 1,5 ГиБ |
+| `worker_beat` | 521 МиБ / 768 МиБ |
+| `web` | 115 МиБ / 512 МиБ |
+| `postgres` | 81 МиБ / 1 ГиБ |
+| `weaviate` | 38 МиБ / 1,56 ГиБ (`GOMEMLIMIT=1250MiB`) |
+| `plugin_daemon` | 15 МиБ / 768 МиБ |
+| `nginx` | 9 МиБ / 128 МиБ |
+| `redis` | 4 МиБ / 256 МиБ |
+| **итого** | **~2,0 ГиБ** из 7,69 ГиБ лимита |
+
+Weaviate растёт с числом векторов: при росте баз — снова `docker stats`, при упоре в лимит
+поднимать его за счёт `worker` (тот в покое на половине).
+
+**`MemoryMax` `ccs-agents.slice` под Dify не пересчитан.** Расчёт в «ОС и юниты» делался без
+Dify: остаток 18 ГиБ → 16G. С потолком Dify 7,69 ГиБ остаток ~10 ГиБ, то есть при
+одновременном упоре всех соседей в лимиты 16G даёт глобальный OOM (подкачки нет). Пересчёт
+и правка `50-memory-limits.conf` — решение по Р3, вынесено в открытые пункты.
+
+### Обновление
+
+Регламент — Р15; порядок для Dify:
+
+1. Новый тег — из официального `docker/docker-compose.yaml` целевого релиза: `api`/`web`
+   одной версией, `plugin_daemon` и `weaviate` — как там. Сверить список переменных
+   окружения сервисов с официальными `envs/*.defaults` релиза.
+2. Бэкап: `docker compose -f /opt/ccs-dify/dify-compose.yml stop` → `tar -C /srv -czf
+   /srv/ccs-backup/dify-$(date +%F).tar.gz ccs-dify` плюс копия `/opt/ccs-dify/.env` в архив
+   секретов → `start`. Без остановки снимок postgres/weaviate не консистентен.
+3. Правка тегов в репозитории, выкладка `dify-compose.yml` в `/opt/ccs-dify/`,
+   `pull` и `up -d`. Миграции БД `api` прогоняет сам при старте (`MIGRATION_ENABLED=true`);
+   `worker` и `worker_beat` их не запускают.
+4. Проверка — таблица выше. Откат: старые теги, `stop`, восстановление `/srv/ccs-dify` из
+   архива (миграции вниз Dify не откатывает), `up -d`.
+
+`SECRET_KEY` при обновлении не менять: им зашифрованы ключи провайдеров моделей в БД.
+
+### Открытые пункты Dify
+
+| # | Пункт | Состояние |
+|---|---|---|
+| 1 | Модель эмбеддингов: в шаблоне продукта `Dify:IndexingTechnique` не задан → дефолт `high_quality`, а провайдера эмбеддингов в воркспейсе нет — создание базы `high_quality` упадёт | ждём Р1, п.1 (модель); до него — либо плагин провайдера в консоли, либо `Dify:IndexingTechnique=economy` в `appsettings.Local.json` (Р5-д) |
+| 2 | `MemoryMax` `ccs-agents.slice` с учётом Dify (сейчас 16G, по правилу выходит ~10G) | решение по Р3 |
+| 3 | Админ консоли `dify-admin@rr.local` — наш служебный; админ заказчика — приглашением из консоли | после передачи площадки |
+| 4 | Алерт по `/srv/ccs-dify` (бюджет 60 ГБ) | Р14 |
+| 5 | Бэкап `/srv/ccs-dify` в offsite | Р13 |
+
 ## Решения заказчика
 
 Вопросы из разреза `2f815b01` §6. Для модели, домена, сайзинга, обновлений и git
@@ -648,7 +831,7 @@ nano /opt/ccs/app/appsettings.Local.json   # замена плейсхолдер
 | `{DOMAIN}` | домен инсталляции — `AllowedHosts`, `Cors:AllowedOrigins` и `OnlyOffice:AllowedCallbackHosts` |
 | `{CLAUDE_OAUTH_TOKEN}` | токен от `claude setup-token` (вариант А) — в реальной записи пул ClaudeSubscriptions |
 | `{DIFY_API_KEY}` | dataset-ключ Knowledge API — генерится в консоли Dify (Knowledge → API) **после первого старта** Dify (Р17, п.2); формат `dataset-...`, не путать с flask-секретом `SECRET_KEY` из `.env` compose Dify — с ним Knowledge API вернёт 401 |
-| `{DIFY_NAMESPACE}` | непустой неймспейс контура RR на Dify, например `rr` (Р17); пустой на общем Dify смешал бы контуры |
+| `{DIFY_NAMESPACE}` | **`rr`** — неймспейс контура RR на Dify (Р17, раздел «Dify» → «Неймспейс»); пустой на общем Dify смешал бы контуры. Ключ для `{DIFY_API_KEY}` лежит на ВМ в `/root/rr-dify-knowledge-key` |
 | `{ONLYOFFICE_JWT_SECRET}` | секрет OnlyOffice DS — совпадает с `JWT_SECRET` контейнера DS (Р18/Р19); при JWT_ENABLED=true пустой или незаменённый плейсхолдер = редактор не откроется |
 
 Оба варианта модели (`ClaudeSubscriptions` — подписки, `LlmProviders` — API-ключ провайдера)

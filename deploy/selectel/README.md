@@ -832,8 +832,23 @@ family», `auto` уходит в `gemini-embedding-001`, на которую н�
 просят создать как `high_quality` (параметр `indexing_technique` инструмента Dify),
 по-прежнему упадёт.
 
+**OpenCode Go эмбеддингов не даёт (Р32, проверено 2026-12-08).** Запрос
+`{"model":"text-embedding-3-large","input":["проверка"]}` ключом подписки, оба аккаунта Go:
+
+| Эндпоинт | Ответ |
+|---|---|
+| `POST https://opencode.ai/inference/openai/v1/embeddings` | `402` `invalid_request_error`: «This model is from OpenCode API, which is billed from your balance, not your Go subscription. Your balance is empty.» |
+| `POST https://opencode.ai/inference/go/openai/v1/embeddings` | `400` `server_error`: «Model text-embedding-3-large isn't included in OpenCode Go.» |
+| `POST https://opencode.ai/zen/go/v1/embeddings` | `404`, пустое тело |
+
+Вывод: в подписку Go эмбеддинги не входят, `text-embedding-3-large` — модель платного
+OpenCode API (списание с баланса, не с подписки). Остаёмся на `economy`; для `high_quality`
+нужен отдельный эмбеддер — Mistral `mistral-embed` (резерв, если FreeLLMAPI остаётся),
+пополненный баланс OpenCode API, ключ OpenAI/Jina или локальная модель. **Rerank не
+ищем:** у OpenCode его нет, Dify без него работает (переранжирование выключено).
+
 **Открытый пункт — вернуть `high_quality`.** Когда появится рабочая модель эмбеддингов
-(Mistral embed включён в FreeLLMAPI, ключ OpenAI или Jina, либо локальная модель):
+(Mistral embed включён в FreeLLMAPI, ключ OpenAI или Jina, баланс OpenCode API, либо локальная модель):
 1. В консоли Dify поставить плагин провайдера и назначить модель эмбеддингов по
    умолчанию воркспейса.
 2. Убрать `Dify:IndexingTechnique` из `/opt/ccs/app/appsettings.Local.json` (или поставить
@@ -865,7 +880,7 @@ family», `auto` уходит в `gemini-embedding-001`, на которую н�
 
 | # | Пункт | Состояние |
 |---|---|---|
-| 1 | Смысловой поиск: базы в `economy` (keyword-only) — шаблон перекрывает `high_quality` из базового `backend/ClaudeHomeServer/appsettings.json`, рабочей модели эмбеддингов нет | вернуть `high_quality`, когда появится модель (Mistral embed, ключ OpenAI/Jina или локальная), — порядок и приёмка по смыслу в «Эмбеддинги» |
+| 1 | Смысловой поиск: базы в `economy` (keyword-only) — шаблон перекрывает `high_quality` из базового `backend/ClaudeHomeServer/appsettings.json`, рабочей модели эмбеддингов нет; подписка OpenCode Go эмбеддингов не даёт (Р32: `402`/`400`) | вернуть `high_quality`, когда появится модель (Mistral embed, ключ OpenAI/Jina, баланс OpenCode API или локальная), — порядок и приёмка по смыслу в «Эмбеддинги» |
 | 2 | `MemoryMax` `ccs-agents.slice` пересчитан с Dify по факту: 16G → 13G (`50-memory-limits.conf`) | в репозитории сделано; применить на ВМ до Р12, дальше — по правилу пересчёта («Расчёт `MemoryMax`») |
 | 3 | Админ консоли `dify-admin@rr.local` — наш служебный; приглашение заказчику не дойдёт (нет SMTP) | при передаче площадки — `flask create-tenant` или смена пароля служебного админа («Доступ админа заказчика») |
 | 4 | Алерт по `/srv/ccs-dify` (бюджет 60 ГБ) | Р14 |

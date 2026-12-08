@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo, useLayoutEffect, useReducer, type ReactNode } from 'react';
 import { anchorFor, nextFileTaskAnchor, type FileTaskAnchor } from '../lib/featureOpenFile';
 import { Plus, MessageCircle, Network, Puzzle, GitCompare, BookOpen, DraftingCompass, ListChecks, Plug, Settings, Lightbulb, TriangleAlert, WifiOff, Search, LayoutGrid, Wrench, type LucideIcon } from 'lucide-react';
-import type { Project, Session, SkillsData, AuthState, Task, ProjectService, SessionContextEntry, ChildSurface, Persona } from '../types';
+import type { Project, Session, SkillsData, SkillInfo, AuthState, Task, ProjectService, SessionContextEntry, ChildSurface, Persona } from '../types';
 import { displayNameOf } from '../types';
 import { DeviceAgentGate } from '../components/DeviceAgentGate';
 import { ProjectFeature } from '../types';
@@ -390,6 +390,17 @@ export function projectChatContextFor(
     ownerId: project.ownerId ?? null,
     myRole: project.myRole,
   };
+}
+
+// Скиллы для «/»-команд композера (П7, хвост R-П7): глобальные + workflow-скрипты +
+// плагины (вызываются той же командой /имя) минус выключенные в мобильном списке
+// «Навыки». Пометка у переключателя должна быть настоящей: выключенный навык не
+// подсказывается в «/»-командах чатов проекта, иначе она врала бы про поведение ходов.
+// Чистая функция вынесена ради теста (фильтр по mutedSkills иначе не проверяется —
+// паттерн projectChatContextFor).
+export function composerSkillsFor(skillsData: SkillsData | null, muted: Set<string>): SkillInfo[] {
+  return [...(skillsData?.skills ?? []), ...(skillsData?.workflows ?? []), ...(skillsData?.plugins ?? [])]
+    .filter(s => !muted.has(s.name));
 }
 
 // Единственное пространство детского режима (ADR-041): опрос времени и heartbeat — под ним.
@@ -1155,13 +1166,10 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
     if (isChildScreen) return;
     api.skills.list(project.id).then(setSkillsData).catch(() => {});
   }, [project.id, isChildScreen]);
-  // Скиллы для «/» композера: глобальные + workflow-скрипты + плагины (вызываются той же командой /имя).
-  // П7: выключенные в мобильном списке «Навыки» не подсказываются — пометка у переключателя
-  // должна быть настоящей, иначе она врала бы про поведение ходов
+  // Скиллы для «/» композера: сборка и mute-фильтр — в composerSkillsFor (см. выше)
   const mutedSkills = useSkillMuted(project.id);
   const composerSkills = useMemo(
-    () => [...(skillsData?.skills ?? []), ...(skillsData?.workflows ?? []), ...(skillsData?.plugins ?? [])]
-      .filter(s => !mutedSkills.has(s.name)),
+    () => composerSkillsFor(skillsData, mutedSkills),
     [skillsData, mutedSkills]);
   // мобайл: показываем либо sidebar, либо chat. Диплинк/перезагрузка на страницу фичи
   // (#/project/{pid}/feature/{fid}): на мобиле страница живёт в виде chat (сосед центра),

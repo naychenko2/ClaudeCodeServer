@@ -254,9 +254,10 @@ export function statusColor(status: string): string {
 
 // === Мобильный экран «Сервисы» (П7, screens-project.md `services`) ===
 // Дев-серверы строками 56: имя, команда и порт, метка «работает / остановлен» и
-// отдельная цель 40 «Запустить / Остановить» справа. Двойной тап по «Запустить» —
-// один запуск (замок по id сервиса); метка состояния берётся из списка (последний
-// ответ стора), при отказе запуск не повторяется и ошибка показывается тостом.
+// отдельная цель 40 «Запустить / Остановить» справа. Двойной тап по «Запустить» или
+// «Остановить» — один вызов (замок по id сервиса, хвост R-П7); метка состояния берётся
+// из списка (последний ответ стора), при отказе запуска он не повторяется и ошибка
+// показывается тостом.
 export function ServicesMobileList({ services, loading, error, onStart, onStop, onRefresh, onOpen }: {
   services: ProjectService[]
   loading: boolean
@@ -266,7 +267,8 @@ export function ServicesMobileList({ services, loading, error, onStart, onStop, 
   onRefresh: () => void
   onOpen: (id: string) => void
 }) {
-  // Замок идущих запусков: повторный тап по тому же сервису, пока запрос жив, — no-op
+  // Замок идущих запусков и остановок: повторный тап по тому же сервису, пока запрос
+  // жив, — no-op
   const inflight = useRef<Set<string>>(new Set())
 
   const start = (svc: ProjectService) => {
@@ -275,6 +277,17 @@ export function ServicesMobileList({ services, loading, error, onStart, onStop, 
     Promise.resolve(onStart(svc))
       .catch(e => showToast('Сервисы', e instanceof Error && e.message ? e.message : 'Не удалось запустить сервис'))
       .finally(() => inflight.current.delete(svc.id))
+  }
+
+  // Остановка под тем же замком (хвост R-П7): двойной тап «Остановить» не шлёт два
+  // stop-вызова. Отказ остановки не тостится — хук useProjectServices отражает его
+  // статусом сервиса; catch здесь лишь бы отклонённый промис не стал unhandled.
+  const stop = (id: string) => {
+    if (inflight.current.has(id)) return
+    inflight.current.add(id)
+    Promise.resolve(onStop(id))
+      .catch(() => {})
+      .finally(() => inflight.current.delete(id))
   }
 
   if (loading) return <SkeletonRows count={3} height={56} />
@@ -344,7 +357,7 @@ export function ServicesMobileList({ services, loading, error, onStart, onStop, 
               tone="muted"
               ariaLabel={`${running && !external ? 'Остановить' : 'Запустить'}: ${svc.name}`}
               title={running && !external ? 'Остановить' : 'Запустить'}
-              onClick={() => { if (running && !external) onStop(svc.id); else start(svc) }}
+              onClick={() => { if (running && !external) stop(svc.id); else start(svc) }}
             >
               {running && !external
                 ? <Square size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />

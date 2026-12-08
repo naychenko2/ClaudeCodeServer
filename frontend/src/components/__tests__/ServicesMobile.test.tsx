@@ -1,11 +1,14 @@
 // П7 (фича b1bbcf43, screens-project.md `services`): мобильный экран «Сервисы».
 //   • двойной тап «Запустить» — один запуск (замок по id сервиса, inflight в PreviewView);
+//   • двойной тап «Остановить» — один stop-вызов (тот же замок, хвост R-П7 94c3626f);
 //   • отказ запуска — тост, замок снят (повторный тап запускает снова);
 //   • ошибка списка — плитка с «Повторить» (onRefresh); пустой список — «Сервисов нет».
 // Окружение — node + linkedom (приём CommitMobile.test.tsx).
 //
 // Мутация к «двойной тап Запустить — один вызов»: снять в PreviewView.tsx строку
-// `if (inflight.current.has(svc.id)) return` → тест краснеет (два вызова onStart).
+// `if (inflight.current.has(svc.id)) return` в start → тест краснеет (два вызова onStart).
+// Мутация к «двойной тап Остановить — один вызов»: снять аналогичную строку в stop →
+// тест краснеет (два вызова onStop).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { parseHTML } from 'linkedom';
@@ -45,6 +48,8 @@ vi.stubGlobal('sessionStorage', {
 const h = vi.hoisted(() => ({
   startCalls: [] as unknown[],
   pendingStart: new Map<number, { resolve: (v: unknown) => void; reject: (e: unknown) => void }>(),
+  stopCalls: [] as string[],
+  pendingStop: new Map<number, { resolve: (v: unknown) => void; reject: (e: unknown) => void }>(),
   toasts: [] as { title?: string; body?: string }[],
 }));
 
@@ -103,6 +108,8 @@ const btn = (aria: string) =>
 beforeEach(() => {
   h.startCalls = [];
   h.pendingStart.clear();
+  h.stopCalls = [];
+  h.pendingStop.clear();
   h.toasts = [];
 });
 
@@ -141,6 +148,36 @@ describe('ServicesMobileList', () => {
       for (let i = 0; i < 10; i++) await Promise.resolve();
     });
     expect(h.startCalls.length, 'после ответа замок снят').toBe(2);
+  });
+
+  it('двойной тап Остановить — один вызов (замок по id сервиса, хвост R-П7)', async () => {
+    await renderList({
+      services: [svc({ status: 'started' })],
+      onStop: id => {
+        h.stopCalls.push(id);
+        const i = h.stopCalls.length - 1;
+        return new Promise((res, rej) => { h.pendingStop.set(i, { resolve: res, reject: rej }); });
+      },
+    });
+    const b = btn('Остановить: Бэк');
+    expect(b, 'у работающего сервиса цель «Остановить» есть').toBeTruthy();
+
+    // Двойной тап до ответа: второй клик отбрасывается замком по id сервиса
+    await act(async () => {
+      b.click();
+      b.click();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    expect(h.stopCalls.length, 'один stop на два тапа').toBe(1);
+
+    // Ответ пришёл — замок снят, следующий тап снова останавливает
+    h.pendingStop.get(0)!.resolve(undefined);
+    await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
+    await act(async () => {
+      b.click();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    expect(h.stopCalls.length, 'после ответа замок снят').toBe(2);
   });
 
   it('отказ запуска — тост, замок снят', async () => {

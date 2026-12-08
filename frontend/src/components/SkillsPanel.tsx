@@ -494,12 +494,14 @@ function SkillsMobileBody({ projectId, project, onChanged }: Props) {
   if (loading) return <SkeletonRows count={4} height={56} />;
   if (error) return <ScreenErrorTile message={error} onRetry={() => void load()} />;
 
-  // Порядок тот же, что у секций десктопной панели: проектные, глобальные, workflow, плагины
-  const rows: SkillInfo[] = [
-    ...(data?.projectSkills ?? []),
-    ...(data?.skills ?? []),
-    ...(data?.workflows ?? []),
-    ...(data?.plugins ?? []),
+  // Порядок тот же, что у секций десктопной панели: проектные, глобальные, workflow, плагины.
+  // Ключ составной (источник + имя, хвост R-П7): одноимённый проектный и глобальный навык —
+  // легальная ситуация, ключ по одному имени давал бы duplicate key.
+  const rows: { source: string; skill: SkillInfo }[] = [
+    ...(data?.projectSkills ?? []).map(skill => ({ source: 'project', skill })),
+    ...(data?.skills ?? []).map(skill => ({ source: 'global', skill })),
+    ...(data?.workflows ?? []).map(skill => ({ source: 'workflow', skill })),
+    ...(data?.plugins ?? []).map(skill => ({ source: 'plugin', skill })),
   ];
   if (rows.length === 0) {
     return (
@@ -513,13 +515,13 @@ function SkillsMobileBody({ projectId, project, onChanged }: Props) {
 
   return (
     <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `${SP.xs}px ${SP.sm}px ${SP.md}px` }}>
-      {rows.map(skill => {
+      {rows.map(({ source, skill }) => {
         const off = muted.has(skill.name);
         return (
           // Строка — переключатель целиком (роль switch на самой строке); тумблер справа
           // — визуальная дорожка из ui-кита, клики по ней не дублируются (pointer-events none)
           <div
-            key={skill.name}
+            key={`${source}:${skill.name}`}
             role="switch"
             aria-checked={!off}
             aria-label={`${skill.name} в проекте`}

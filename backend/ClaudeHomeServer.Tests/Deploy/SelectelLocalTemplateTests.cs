@@ -1,7 +1,10 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Composition;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
@@ -560,5 +563,54 @@ public class SelectelLocalTemplateTests
         Regex.Matches(ports.Groups[1].Value, @"-\s*""?([^""\s]+)").Select(m => m.Groups[1].Value)
             .Should().NotBeEmpty().And.OnlyContain(p => p.StartsWith("127.0.0.1:"),
                 "порт FreeLLMAPI публикуется только на loopback, наружу — только через Caddy");
+    }
+
+    // Р35: набор специальностей площадки (deploy/selectel/specialties.rr.json) — секции
+    // промптов и типовые умения, наложение на стенд — apply-specialties.sh. Файл читается
+    // теми же опциями, что стор настроек (case-insensitive + camelCase enum), и обязан
+    // проходить ту же проверку, что гейт записи слоя (SpecialtySettingsStore.ValidateLayer —
+    // та же функция, которую зовёт SetGlobal). Ячейки моделей и DefaultTier набор не задаёт
+    // (у стенда свои, Р27), права не переопределяет (их скрипт несёт из текущего слоя
+    // стенда), скиллов не упоминает (у чистой установки их каталога нет), и не содержит
+    // привязок к нашему контуру (критерий обобщения Р35). Мутация: добавить в запись
+    // tierStrong — тест обязан покраснеть.
+    [Fact]
+    public void НаборСпециальностей_СекцииБезМоделейСкилловИЛокальныхПривязок()
+    {
+        var path = TestRepoFiles.RepoFile("deploy/selectel/specialties.rr.json");
+        var opts = new JsonSerializerOptions
+        {
+            PropertyNameCaseInsensitive = true,
+            Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+        };
+        var layer = JsonSerializer.Deserialize<SpecialtySettingsLayer>(File.ReadAllText(path), opts)!;
+
+        // Та же проверка, что гейт записи SetGlobal: секции из каталога, без дублей,
+        // тексты в лимите 1024; умения — валидные типы/режимы, conditions в лимите.
+        SpecialtySettingsStore.ValidateLayer(layer).Should().BeNull(
+            "файл обязан проходить валидацию слоя без правок");
+
+        // Постановка Р35: ячейки моделей и DefaultTier набор не задаёт, права не переопределяет.
+        layer.Specialties.Should().NotBeEmpty();
+        foreach (var rec in layer.Specialties.Values)
+        {
+            rec.TierStrong.Should().BeNull();
+            rec.TierMedium.Should().BeNull();
+            rec.TierWeak.Should().BeNull();
+            rec.DefaultTier.Should().BeNull();
+            rec.Access.Should().Be(PersonaAccess.Full, "права несёт скрипт из текущего слоя стенда");
+            rec.Tools.Should().BeNull();
+            rec.DisallowedTools.Should().BeNull();
+            rec.PromptSections.Should().NotBeEmpty("запись заведена ради секций промпта");
+        }
+
+        // Скиллы — каталог владельца, у чистой установки его нет: типовые умения без «Навыков».
+        layer.Specialties.Values.SelectMany(r => r.DefaultBindings ?? [])
+            .Should().NotContain(b => b.Type == PersonaBindingType.Skill);
+
+        // Критерий обобщения Р35 (c2): без имён, продуктов и путей нашего контура.
+        var text = File.ReadAllText(path);
+        Regex.IsMatch(text, @"AI Home|ClaudeCodeServer|Андре|design\.ts|backend/|frontend/|Егор|Глеб|Марк|Майя|Полин|Тимур|Вер[аы]|Софь|Кир[аы]|Денис|Кузьм", RegexOptions.IgnoreCase)
+            .Should().BeFalse("набор обязан быть универсальным: без привязок к нашему контуру");
     }
 }

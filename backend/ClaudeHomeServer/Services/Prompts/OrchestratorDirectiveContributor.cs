@@ -1,7 +1,6 @@
-using ClaudeHomeServer.Services.Prompts;
 using ClaudeHomeServer.Services.Turn;
 
-namespace ClaudeHomeServer.Services.Sessions;
+namespace ClaudeHomeServer.Services.Prompts;
 
 // Директива оркестратора (ADR-043 §3): секция orchestrator-directive в СИСТЕМНОМ БЛОКЕ
 // для ключевого чата фичи и штаба («Командная реализация»). Гейт — ЕДИНЫЙ флаг
@@ -14,6 +13,11 @@ namespace ClaudeHomeServer.Services.Sessions;
 // Секция едет в системном блоке, не хвостом хода: признак меняется только между ходами
 // и уже пересоздаёт процесс CLI через сигнатуру запуска (--disallowedTools), prefix cache
 // не страдает. Состав tools/list не меняется.
+//
+// Пространство имён Services.Prompts, а не ядро сессий (Services.Sessions): тип не роль
+// ядра, и правило 4 SessionCoreShapeGuardTests допускает ссылки на типы Services.Sessions
+// только от фасада, самого ядра и allow-list корней композиции — регистрация в Program (Main)
+// краснела бы на ссылке на тип ядра сессий.
 public sealed class OrchestratorDirectiveContributor : IPromptSectionContributor
 {
     public string Key => "orchestrator-directive";
@@ -22,7 +26,10 @@ public sealed class OrchestratorDirectiveContributor : IPromptSectionContributor
     public string Group => "misc";
 
     // Гейт читает ТОЛЬКО перенесённый флаг — не пересчитывает роль из Session (I4).
-    public bool IsEnabled(PromptSessionContext sessionContext) => sessionContext.OrchestratorRole;
+    // IsChild — fail-closed (ADR-041 §4): директива оркестратора детскому ходу не нужна;
+    // тип стоит в списке ClosedForChild сторожа PromptSectionContributorsChildGuardTests.
+    public bool IsEnabled(PromptSessionContext sessionContext) =>
+        sessionContext.OrchestratorRole && !sessionContext.IsChild;
 
     public Task<PromptSectionContribution?> BuildAsync(
         PromptSessionContext sessionContext, string? turnText) =>

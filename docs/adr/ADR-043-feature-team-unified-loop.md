@@ -102,7 +102,7 @@ TeamStageProjection.Of(phase, openDecisionCards, planningInFlight, featureTasks)
   (сейчас стр. 235–237 — там же, где `featureCoordinator`/`coordinatorNoCode`) и передаётся
   в `PromptSessionContext.OrchestratorRole`. Второе вычисление в контрибьюторе запрещено:
   директива без гейта — пустое слово, гейт без директивы — модель бьётся в отказы.
-- **Где:** контрибьютор `OrchestratorDirectiveContributor` (Main, `Services/Sessions`), секция
+- **Где:** контрибьютор `OrchestratorDirectiveContributor` (Main, `Services/Prompts`), секция
   `orchestrator-directive` в **системном блоке**, не хвостом хода: признак меняется только между
   ходами и уже пересоздаёт процесс CLI через `--disallowedTools` (сигнатура запуска), prefix cache
   не страдает. Состав `tools/list` не меняется.
@@ -231,7 +231,7 @@ TeamStageProjection.Of(phase, openDecisionCards, planningInFlight, featureTasks)
 - **A1 · Директива** (backend). `Core/Services/Prompts/OrchestratorDirective.cs`;
   `PromptSessionContext.OrchestratorRole` (`Core/Services/Turn/IPromptSectionContributor.cs`);
   вычисление в `Services/Sessions/TurnLaunchContextFactory.cs` + проброс туда, где строится
-  `PromptSessionContext`; `Services/Sessions/OrchestratorDirectiveContributor.cs` + регистрация;
+  `PromptSessionContext`; `Services/Prompts/OrchestratorDirectiveContributor.cs` + регистрация;
   `Services/Team/TeamImplementPrompts.cs` — дубль правила на ссылку. Тесты: golden обычного
   чата без секции, фича/штаб с секцией, паритет с гейтом.
 - **A2 · Проекция стадии в тени** (backend). `Services/Team/TeamStageProjection.cs` (чистая

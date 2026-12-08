@@ -1,6 +1,5 @@
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services.Prompts;
-using ClaudeHomeServer.Services.Sessions;
 using ClaudeHomeServer.Services.Turn;
 using FluentAssertions;
 
@@ -15,8 +14,8 @@ public class OrchestratorDirectiveParityTests
 {
     private readonly OrchestratorDirectiveContributor _contributor = new();
 
-    private static PromptSessionContext Ctx(Session session, bool orchestratorRole) =>
-        new(session, "owner-1", null, "/root", OrchestratorRole: orchestratorRole);
+    private static PromptSessionContext Ctx(Session session, bool orchestratorRole, bool isChild = false) =>
+        new(session, "owner-1", null, "/root", OrchestratorRole: orchestratorRole, IsChild: isChild);
 
     [Fact]
     public void Гейт_ФлагИстина_СекцияЕсть_ДажеЕслиSessionПустой()
@@ -39,6 +38,17 @@ public class OrchestratorDirectiveParityTests
 
         _contributor.IsEnabled(ctx).Should().BeFalse(
             "гейт читает перенесённый флаг OrchestratorRole, а не пересчитывает роль из Session");
+    }
+
+    [Fact]
+    public void Гейт_ДетскийХод_СекцииНет_ДажеЕслиФлагИстина()
+    {
+        // M2 (ADR-041 §4): директива оркестратора детскому ходу не нужна — гейт fail-closed
+        // по IsChild; тип стоит в списке ClosedForChild сторожа PromptSectionContributorsChildGuardTests.
+        var ctx = Ctx(new Session(), orchestratorRole: true, isChild: true);
+
+        _contributor.IsEnabled(ctx).Should().BeFalse(
+            "директива оркестратора детскому ходу не нужна (IsEnabled при IsChild=true == false)");
     }
 
     [Fact]

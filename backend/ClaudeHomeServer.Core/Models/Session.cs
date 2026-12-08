@@ -250,7 +250,8 @@ public class SessionTeamImplement
     // step-задачи фичи). Пишется под локом записи сессии (TeamStateService.SetPhase).
     // Дефолт None — старые записи sessions.json читаются без поля; легаси-поля Stage/
     // StageBeforeDecision/WaveNumber/ClosedWave/PlannedWaves/WaveStartedAt/WaveActivityAt
-    // из старых записей игнорируются (формат бэкапа не менялся, поля удалены в C1c).
+    // из старых записей игнорируются: поля удалены в C1c, SchemaVersion бэкапа поднята
+    // 11→12 — удаление поля ломающее, архив на 12 старый код обязан отвергнуть (BackupSchema).
     public TeamImplementPhase Phase { get; set; }
     // Авто-волны: true — между волнами карточки согласования не появляются (дефолт включён).
     // Переключается на ходу отдельным эндпоинтом (PUT {id}/team-implement/auto).

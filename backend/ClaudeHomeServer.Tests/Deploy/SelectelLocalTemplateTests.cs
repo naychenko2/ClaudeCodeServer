@@ -362,22 +362,29 @@ public class SelectelLocalTemplateTests
         }, "ключи шаблона обязаны существовать в appsettings.json или у известных опций");
     }
 
-    // Доработка Р17 (решение владельца 2026-12-08): рабочей модели эмбеддингов нет, а
-    // high_quality без неё падает при создании базы — шаблон перекрывает high_quality из
-    // appsettings.json значением economy. economy = keyword-only (Dify подменяет search_method),
-    // и README обязан говорить это прямо, вместе с открытым пунктом «вернуть high_quality».
-    // Мутация: вернуть в шаблон high_quality или убрать ключ — тест обязан покраснеть.
+    // Р33 (решение владельца 2026-12-08): эмбеддер bge-m3 на CPU поднят юнитом ccs-embeddings,
+    // шаблон снова задаёт high_quality явно — economy молча отрезал бы смысловой поиск
+    // (Dify подменяет search_method на keyword_search). Юнит эмбеддера публикует порт только на
+    // loopback хоста (Docker-порты идут мимо ufw), образ закреплён по digest, лимит памяти явный.
+    // Мутация: economy в шаблоне или -p 8099:8080 без 127.0.0.1 в юните — тест обязан покраснеть.
     [Fact]
-    public void Dify_EconomyПокаНетМоделиЭмбеддингов()
+    public void Dify_HighQualityИЭмбеддерТолькоНаLoopback()
     {
         using var doc = LoadTemplate();
-        doc.RootElement.GetProperty("Dify").TryGetProperty("IndexingTechnique", out var it)
-            .Should().BeTrue("без ключа действует high_quality из appsettings.json — создание базы упадёт");
-        it.GetString().Should().Be("economy");
+        doc.RootElement.GetProperty("Dify").GetProperty("IndexingTechnique").GetString()
+            .Should().Be("high_quality");
+
+        var unit = File.ReadAllText(TestRepoFiles.RepoFile("deploy/selectel/ccs-embeddings.service"));
+        Regex.Matches(unit, @"(?m)(?:^|\s)-p\s+(\S+)").Select(m => m.Groups[1].Value)
+            .Should().Equal(new[] { "127.0.0.1:8099:8080" }, "наружу эмбеддер не публикуется");
+        unit.Should().MatchRegex(@"llama\.cpp@sha256:[0-9a-f]{64}", "образ — по digest, не плавающим тегом");
+        unit.Should().MatchRegex(@"--memory \d+[gm] --memory-swap \d+[gm]");
+        unit.Should().Contain("Restart=always");
+        unit.Should().NotMatchRegex(@"(?m)^Slice=", "эмбеддер живёт вне slice агентов");
 
         var readme = File.ReadAllText(TestRepoFiles.RepoFile("deploy/selectel/README.md"));
-        readme.Should().Contain("### Эмбеддинги: временно `economy` (keyword-only)");
-        readme.Should().Contain("**Открытый пункт — вернуть `high_quality`.**");
+        readme.Should().Contain("### Эмбеддинги");
+        readme.Should().NotContain("временно `economy`");
     }
 
     private const string SiteProviderKey = "opencode";

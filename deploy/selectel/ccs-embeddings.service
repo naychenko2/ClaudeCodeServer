@@ -1,0 +1,41 @@
+# Эмбеддер bge-m3 для Dify площадки Selectel (Р33): llama.cpp llama-server на CPU.
+# Ставится в /etc/systemd/system/ccs-embeddings.service (системный юнит под root, вне
+# ccs-agents.slice). Порядок установки и проверки — README, «Dify» → «Эмбеддинги».
+#
+# Почему контейнер, а не бинарь на хосте: Dify живёт в Docker, и его plugin_daemon
+# (он и зовёт эмбеддер) до loopback хоста не дотягивается. Контейнер подключается к сети
+# compose-проекта Dify (ccs-dify_default) под именем ccs-embeddings, а на хост публикуется
+# только 127.0.0.1:8099 — для проверок и диагностики.
+#
+# Лимит памяти — у Docker (--memory): контейнер живёт в своём cgroup
+# system.slice/docker-<id>.scope, MemoryMax юнита на него не действует.
+[Unit]
+Description=AI Home: эмбеддер bge-m3 для Dify (llama.cpp, CPU)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+# Образ закреплён по digest (llama.cpp 1.1.1-dev, build 13043, commit 6606b17dd).
+Environment=CCS_EMB_IMAGE=ghcr.io/ggml-org/llama.cpp@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a
+Environment=CCS_EMB_MODEL=bge-m3-Q8_0.gguf
+# Остаток прошлого запуска (крах dockerd, kill -9) иначе занял бы имя.
+ExecStartPre=-/usr/bin/docker rm -f ccs-embeddings
+# -c/-b/-ub 4096: вход эмбеддинга обязан целиком влезть в физический батч; куски Dify
+# (до 1000 токенов) с запасом. -t 6 из 8 vCPU: индексация не забирает машину целиком.
+ExecStart=/usr/bin/docker run --rm --name ccs-embeddings \
+  --network ccs-dify_default --network-alias ccs-embeddings \
+  -p 127.0.0.1:8099:8080 \
+  --memory 2g --memory-swap 2g --cpus 6 \
+  --user 65534:65534 --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -v /opt/ccs/models/embeddings:/models:ro \
+  ${CCS_EMB_IMAGE} \
+  -m /models/${CCS_EMB_MODEL} --alias bge-m3 --embeddings \
+  -c 4096 -b 4096 -ub 4096 -np 1 -t 6 --host 0.0.0.0 --port 8080
+ExecStop=/usr/bin/docker stop -t 10 ccs-embeddings
+Restart=always
+RestartSec=10s
+
+[Install]
+WantedBy=multi-user.target

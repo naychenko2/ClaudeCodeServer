@@ -32,10 +32,12 @@ vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeIt
 vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-// Мобильная ветка меню аватара и экранов (useIsMobile)
+// Ветка меню аватара и экранов (useIsMobile): по умолчанию мобильная,
+// десктопный кейс click-outside выключает флаг на время себя
+const mobileFlag = vi.hoisted(() => ({ value: true }));
 vi.mock('../../../lib/breakpoints', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../../lib/breakpoints')>();
-  return { ...orig, useIsMobile: () => true };
+  return { ...orig, useIsMobile: () => mobileFlag.value };
 });
 vi.mock('../../../lib/toast', () => ({ showToast: vi.fn() }));
 vi.mock('../../../lib/voiceInput', () => ({
@@ -136,6 +138,7 @@ const ACTION: RemoteCommandAction = {
 };
 
 afterEach(() => {
+  mobileFlag.value = true;
   for (const r of roots.splice(0)) {
     try { r.unmount(); } catch { /* размонтирование не должно ронять кейс */ }
   }
@@ -274,6 +277,21 @@ describe('AvatarMenuMobile: поток тапа по строке шторки (
       row.dispatchEvent(new Event('click', { bubbles: true }));
     });
     expect(onShowRemoteCommands, 'onShowRemoteCommands не вызван — дефект М-2').toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('AvatarMenuMobile: десктопный click-outside не пострадал (М-2, c4)', () => {
+  // Фикс М-2 отключил document-mousedown только на мобильной ветке. Десктопный
+  // дропдаун живёт внутри ref.current, и клик вне его обязан закрывать меню —
+  // этот кейс сторожит, что десктопная ветка осталась прежней.
+  it('десктоп: клик вне выпадающего меню закрывает его', async () => {
+    mobileFlag.value = false;
+    await render(createElement(AvatarMenu, menuProps(true)));
+    const trigger = doc.querySelector('[role="button"][aria-label^="Меню пользователя"]') as HTMLElement;
+    await act(async () => { trigger.click(); });
+    expect(doc.body.textContent, 'выпадающее меню открылось').toContain('Выйти');
+    await act(async () => { doc.body.dispatchEvent(new Event('mousedown', { bubbles: true })); });
+    expect(doc.body.textContent, 'клик вне меню закрыл дропдаун').not.toContain('Выйти');
   });
 });
 

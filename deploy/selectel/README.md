@@ -509,7 +509,7 @@ nano /opt/ccs/app/appsettings.Local.json   # замена плейсхолдер
 |---|---|
 | `{DOMAIN}` | домен инсталляции — `AllowedHosts`, `Cors:AllowedOrigins` и `OnlyOffice:AllowedCallbackHosts` |
 | `{CLAUDE_OAUTH_TOKEN}` | токен от `claude setup-token` (вариант А) — в реальной записи пул ClaudeSubscriptions |
-| `{DIFY_API_KEY}` | ключ API Dify инсталляции — задаётся секретом compose Dify (`DIFY_SECRET_KEY`, Р17) |
+| `{DIFY_API_KEY}` | dataset-ключ Knowledge API — генерится в консоли Dify (Knowledge → API) **после первого старта** Dify (Р17, п.2); формат `dataset-...`, не путать с flask-секретом `SECRET_KEY` из `.env` compose Dify — с ним Knowledge API вернёт 401 |
 | `{DIFY_NAMESPACE}` | непустой неймспейс контура RR на Dify, например `rr` (Р17); пустой на общем Dify смешал бы контуры |
 | `{ONLYOFFICE_JWT_SECRET}` | секрет OnlyOffice DS — совпадает с `JWT_SECRET` контейнера DS (Р18/Р19); при JWT_ENABLED=true пустой или незаменённый плейсхолдер = редактор не откроется |
 

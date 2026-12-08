@@ -170,7 +170,7 @@ systemctl stop ufw-safety-rollback.timer
 | 22/tcp | разрешён всем | SSH (только ключи, root без пароля) | новая сессия входит |
 | 80/tcp | разрешён | HTTP → редирект на HTTPS / ACME | пробный `python3 -m http.server 80`: `HTTP/1.0 200 OK` |
 | 443/tcp | разрешён | HTTPS (обратный прокси перед бэкендом) | `tcpdump` на ВМ: SYN доходит, ВМ отвечает SYN-ACK |
-| 5000/tcp | **закрыт** (default deny) | бэкенд Kestrel, только локально за прокси | журнал ВМ: `UFW BLOCK SRC=185.10.130.23 … DPT=5000` |
+| 5000/tcp | **закрыт** (default deny); открыт только с `docker0` (Р4, см. «Песочница») | бэкенд Kestrel, только локально за прокси | журнал ВМ: `UFW BLOCK SRC=185.10.130.23 … DPT=5000`; после Р4 `tcpdump` на `eth0`: SYN снаружи без ответа |
 | прочие | закрыты | — | `UFW BLOCK … DPT=81`, `DPT=5999` |
 
 `ufw` включён в автозапуск (`systemctl is-enabled ufw` = `enabled`), политики
@@ -311,6 +311,146 @@ systemctl --user -M ccs@ is-enabled ccs                                     # en
 caddy validate --config /etc/caddy/Caddyfile                                # Valid configuration
 curl -sS -o /dev/null -w '%{http_code}\n' https://87.228.24.16.sslip.io/    # 502 до старта, TLS без -k
 ```
+
+## Песочница
+
+Сделано 2026-12-08 (Р4) по SSH `root@87.228.24.16`.
+
+### Docker Engine
+
+Официальный репозиторий Docker (`download.docker.com`, suite `resolute` для Ubuntu 26.04
+есть). Пакет Ubuntu `docker.io` не используем.
+
+```bash
+export DEBIAN_FRONTEND=noninteractive
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+. /etc/os-release
+cat > /etc/apt/sources.list.d/docker.sources <<EOF
+Types: deb
+URIs: https://download.docker.com/linux/ubuntu
+Suites: $VERSION_CODENAME
+Components: stable
+Architectures: $(dpkg --print-architecture)
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF
+apt-get update
+apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+usermod -aG docker ccs
+systemctl enable --now docker containerd
+```
+
+| Что | Значение |
+|---|---|
+| Docker Engine | 29.10.1 (клиент и сервер), buildx 0.39.1, Compose 5.8.1 |
+| cgroup | v2, драйвер `systemd`, хранилище `overlayfs`, корень `/var/lib/docker` (на `/`) |
+| `ccs` | uid 1000, группы `ccs`, `docker` (983) |
+| Реестры с ВМ | Docker Hub, `mcr.microsoft.com`, `registry.npmjs.org` — доступны без прокси |
+
+Группа `docker` равна root на хосте — это цена того, что бэкенд от `ccs` сам создаёт
+контейнер `cc-sandbox`; другим пользователям ВМ группу не выдавать.
+
+### Образ
+
+Собирается из ревизии, которую выкатываем, от имени `ccs`. Копии репозитория на ВМ нет —
+дерево выкладывается `git archive` той же ревизии (без незакоммиченного):
+
+```bash
+# на worker, из корня репозитория
+SHA=$(git rev-parse --short=9 HEAD)
+git archive --format=tar.gz HEAD | ssh root@87.228.24.16 \
+  "d=/opt/ccs/staging/src-$SHA; rm -rf \$d; install -d -o ccs -g ccs \$d; tar -xzf - -C \$d; chown -R ccs:ccs \$d"
+# на ВМ
+cd /opt/ccs/staging/src-$SHA
+sudo -u ccs docker build --target sandbox --build-arg APP_UID=$(id -u ccs) \
+  -t claude-sandbox:latest -t claude-sandbox:$SHA -f backend/ClaudeHomeServer/Dockerfile .
+```
+
+| Что | Значение |
+|---|---|
+| Ревизия | `dd82cb5cd` (ветка `feat/rr-selectel`), сборка ~1,5 мин |
+| Теги | `claude-sandbox:latest` (его ждёт `Sandbox:Image` по умолчанию) и `claude-sandbox:dd82cb5cd` — откат на прошлый образ сменой тега |
+| Размер | 2,75 ГБ |
+| `APP_UID` | **1000** = `id -u ccs` = владелец `/srv/ccs/projects` и `/srv/ccs/data`. Без `--build-arg` дефолт Dockerfile тоже 1000, но аргумент передаём всегда: при другом uid `ccs` песочница не пишет в `/projects` (инцидент 02.10, [sandbox.md](../../docs/architecture/sandbox.md)) |
+| База | `node:22-bookworm` (Debian 12.15) |
+
+`Sandbox:ProjectsRoot` в шаблоне — `/srv/ccs/sandbox-projects`: каталог создаётся владельцем
+`ccs` (uid 1000) до первого хода container-пользователя (Р5).
+
+### Проверка образа
+
+У образа `ENTRYPOINT ["sleep", "infinity"]` — контейнер `cc-sandbox` живёт idle-хостом
+для `docker exec`. Поэтому `docker run --rm claude-sandbox:latest id -u` не работает
+(`id -u` уходит аргументом в `sleep`: `sleep: invalid option -- 'u'`); команда
+проверки — через `--entrypoint`:
+
+```bash
+docker run --rm --entrypoint id claude-sandbox:latest -u                                # 1000
+docker run --rm --entrypoint claude claude-sandbox:latest --version                     # 2.1.337 (Claude Code)
+docker run --rm --entrypoint sh claude-sandbox:latest -c 'git --version && node --version'  # git 2.39.5, v22.23.5
+sudo -u ccs docker ps                                                                   # exit 0
+```
+
+### Версия CLI
+
+| Где | Версия |
+|---|---|
+| Образ (`npm i -g @anthropic-ai/claude-code`, без пина) | **2.1.337** = `latest` в npm на 2026-12-08 |
+| Хост `~ccs/.local/share/claude/versions` | **нет** — CLI на хосте не установлен (`downloads.claude.ai` отвечает 403 из региона, «ВМ и сеть» → «Открытые пункты», п.4) |
+
+Пин в Dockerfile не ставился: расходиться не с чем. Как это работает дальше: при
+`Sandbox:UseHostCli=true` (дефолт) и наличии каталога версий на хосте `SandboxManager`
+монтирует его в контейнер (`/opt/claude-host/versions:ro`), и ходы идут на версии хоста;
+npm-копия образа — запасной путь. Когда CLI появится на хосте (Р5, через прокси или
+зеркало) — сверить версию с образом; разъехались — пересобрать образ, пин build-arg'ом
+только тогда.
+
+### `host.docker.internal` и фаервол
+
+Контейнер песочницы создаёт сам бэкенд (`SandboxManager.BuildRunArgsForHost`), а не
+compose: `--add-host host.docker.internal:host-gateway` в аргументах `docker run` уже
+есть, руками ничего добавлять не нужно. Без него имя внутри контейнера не резолвится
+(проверено: `getent hosts` пусто), с ним — `172.17.0.1` (адрес `docker0`).
+
+Резолва мало: `ufw` (default deny incoming) режет вход с `docker0` на хост, и контейнер
+не достаёт `host.docker.internal:5000` (`curl` timeout, в журнале `UFW BLOCK … DPT=5000`).
+Открыт только 5000 и только с интерфейса `docker0`:
+
+```bash
+ufw allow in on docker0 to any port 5000 proto tcp comment "sandbox -> backend"
+```
+
+Проверка: пробный слушатель на `0.0.0.0:5000`, изнутри контейнера с `--add-host` —
+`200`; снаружи (`185.10.130.23` → `87.228.24.16:5000`) SYN доходит до `eth0`, ответа нет.
+Kestrel в шаблоне слушает `http://0.0.0.0:5000` — это и нужно: на `127.0.0.1` контейнер
+бэкенд не увидит.
+
+### Тулчейны в образе
+
+Ответа Р1, п.7 (стек и git заказчика) нет — «Решения заказчика» TBD. Фактический состав
+образа:
+
+| Тулчейн | В образе |
+|---|---|
+| node / npm | v22.23.5 / 10.9.9 |
+| git | 2.39.5 |
+| python3 | 3.11.2, **без `pip`** |
+| dotnet | **нет** |
+| браузеры Playwright / chromium | **нет** |
+| прочее | `claude` 2.1.337, `skills` 1.10.1, `mc`, `pty-bridge` |
+
+**Разрыв:** если у заказчика .NET, Python с зависимостями или e2e на Playwright —
+container-пользователи их собрать и прогнать не смогут. Dockerfile в Р4 не дописывался;
+решение — после ответа на п.7.
+
+### Открытые пункты песочницы
+
+| # | Пункт | Состояние |
+|---|---|---|
+| 1 | **Порты dev-серверов песочницы открыты в интернет.** `SandboxManager` публикует диапазон `Sandbox:PortRangeStart..+Size` (`42000-42019`) как `-p 42000-42019:…` — на `0.0.0.0`, а Docker пишет свои правила iptables мимо ufw. Проверено пробным контейнером: `http://87.228.24.16:42000/` снаружи — `200`. Сейчас контейнера нет, дыра откроется с первым ходом container-пользователя | дефект `605c559a`; до исправления — не включать container-пользователей либо закрыть вход на диапазон в цепочке `DOCKER-USER` |
+| 2 | Тулчейны стека заказчика (dotnet, pip, Playwright) | ждём Р1, п.7 |
+| 3 | CLI на хосте и сверка версии с образом | Р5, после решения по egress (п.4 «ВМ и сеть») |
 
 ## Решения заказчика
 

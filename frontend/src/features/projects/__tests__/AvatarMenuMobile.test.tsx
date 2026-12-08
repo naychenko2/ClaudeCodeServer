@@ -234,6 +234,49 @@ describe('AvatarMenuMobile: прямой маршрут экрана (c1)', () =
   });
 });
 
+describe('AvatarMenuMobile: поток тапа по строке шторки (М-2)', () => {
+  // Дефект М-2: document-mousedown (click-outside десктопного выпадающего меню)
+  // считал тап по строке шторки «внешним» — шторка монтируется порталом в body
+  // (MobileSheet), т.е. вне ref.current триггера. На mousedown шторка
+  // размонтировалась раньше mouseup, click по строке не доходил до onClick —
+  // экран (питание/пульт) не открывался. Тап ниже воспроизводит последовательность
+  // браузера: mousedown → mouseup → click.
+  it('тап по строке «Питание компьютера» зовёт onShowPower', async () => {
+    const onShowPower = vi.fn();
+    await render(createElement(AvatarMenu, { ...menuProps(true), onShowPower }));
+    const trigger = doc.querySelector('[role="button"][aria-label^="Меню пользователя"]') as HTMLElement;
+    await act(async () => { trigger.click(); });
+    const row = Array.from(doc.querySelectorAll('[role="menuitem"]'))
+      .find(r => r.textContent?.includes('Питание компьютера')) as HTMLElement;
+    expect(row, 'строка «Питание компьютера» не найдена').toBeTruthy();
+    // mousedown: шторка не обязана закрываться от «внешнего» клика — она модальна
+    await act(async () => { row.dispatchEvent(new Event('mousedown', { bubbles: true })); });
+    expect(doc.body.contains(row), 'шторка размонтирована на mousedown — дефект М-2').toBeTruthy();
+    await act(async () => {
+      row.dispatchEvent(new Event('mouseup', { bubbles: true }));
+      row.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    expect(onShowPower, 'onShowPower не вызван — дефект М-2').toHaveBeenCalledTimes(1);
+  });
+
+  it('тап по строке «Пульт управления» зовёт onShowRemoteCommands', async () => {
+    const onShowRemoteCommands = vi.fn();
+    await render(createElement(AvatarMenu, { ...menuProps(true), onShowRemoteCommands }));
+    const trigger = doc.querySelector('[role="button"][aria-label^="Меню пользователя"]') as HTMLElement;
+    await act(async () => { trigger.click(); });
+    const row = Array.from(doc.querySelectorAll('[role="menuitem"]'))
+      .find(r => r.textContent?.includes('Пульт управления')) as HTMLElement;
+    expect(row, 'строка «Пульт управления» не найдена').toBeTruthy();
+    await act(async () => { row.dispatchEvent(new Event('mousedown', { bubbles: true })); });
+    expect(doc.body.contains(row), 'шторка размонтирована на mousedown — дефект М-2').toBeTruthy();
+    await act(async () => {
+      row.dispatchEvent(new Event('mouseup', { bubbles: true }));
+      row.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    expect(onShowRemoteCommands, 'onShowRemoteCommands не вызван — дефект М-2').toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('AvatarMenuMobile: гонки пульта (c2)', () => {
   it('двойной тап Запустить — один вызов', async () => {
     // Запрос в полёте: промис не резолвится до конца кейса; итог — как у сервера

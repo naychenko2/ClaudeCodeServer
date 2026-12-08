@@ -193,13 +193,20 @@ export function AvatarMenu({ username, displayName, isAdmin, serverUrl, onLogout
         buttonRef.current?.focus();
       }
     };
-    document.addEventListener('mousedown', onMouseDown);
+    // Click-outside — только для десктопного выпадающего меню: оно рендерится
+    // ВНУТРИ ref.current, и «внешний» клик по нему не приходит. Мобильная шторка
+    // — портал в document.body (MobileSheet), т.е. для этого обработчика всегда
+    // «снаружи»: на mousedown она размонтировалась бы раньше mouseup, и click по
+    // строке не доходил до onClick — экран (питание/пульт) не открывался (дефект
+    // М-2). Шторка модальна: закрывается затемнением, крестиком и Esc — ей
+    // click-outside не нужен вовсе.
+    if (!isMobile) document.addEventListener('mousedown', onMouseDown);
     document.addEventListener('keydown', onKeyDown);
     return () => {
-      document.removeEventListener('mousedown', onMouseDown);
+      if (!isMobile) document.removeEventListener('mousedown', onMouseDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [open]);
+  }, [open, isMobile]);
 
   return (
     <div ref={ref} style={{ position: 'relative', flexShrink: 0 }}>

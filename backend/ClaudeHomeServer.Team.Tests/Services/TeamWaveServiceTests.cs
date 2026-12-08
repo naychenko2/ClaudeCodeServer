@@ -672,7 +672,10 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
 
         var text = TeamImplementPrompts.CoordinatorTurn(team);
 
-        text.Should().Contain("без задачи");
+        // A1 (ADR-043 §3, 669404bfb): дубль правила заменён ссылкой на директиву — ход
+        // несёт правило как отсылку, а не пересказ (дефект 1753d461)
+        text.Should().Contain("через задачу");
+        text.Should().Contain("директиве оркестратора", "правило живёт в директиве, ход — отсылка");
         text.Should().Contain("волна 1 из 2");
         text.Should().Contain("Сам файлы не правишь", "правило включено по умолчанию");
     }

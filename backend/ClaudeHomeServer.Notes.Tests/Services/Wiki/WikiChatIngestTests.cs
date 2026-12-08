@@ -2110,6 +2110,7 @@ public class WikiChatIngestTests : IDisposable
                 History.TryGetValue(sessionId, out var h) ? h : new List<StoredMessage>());
         }
         public bool SetWikiMark(string sessionId, string? mark) => true;
+        public bool HasPendingMessage(string sessionId) => false;
     }
 
     // Исключение, причина которого сама не читается: guard RunProtectedAsync спотыкается

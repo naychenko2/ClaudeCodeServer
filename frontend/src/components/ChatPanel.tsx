@@ -36,7 +36,7 @@ import {
 import {
   buildProjectPresetOffer, resolvePresetCardState, type PresetCardState,
 } from '../features/onboarding/ProjectPresetOffer';
-import { teamPlanningIndicatorVisible, resolvePlannerPersonaId, itemIdxToNodePos, computeJumpHidden } from '../lib/teamImplement';
+import { teamPlanningIndicatorVisible, resolvePlannerPersonaId, itemIdxToNodePos, computeJumpHidden, teamEscalationCtxMode } from '../lib/teamImplement';
 import { WINDOW_FIRST, WINDOW_STEP, effectiveHidden, localExpandHidden, serverPrependHidden, earlierControlVisible, compensateScrollTop, targetTopFor, removedAboveBoundary, documentTop, pickAnchorIndex, sentinelFireGate } from '../lib/chatFeedWindow';
 import { EscalationStickyBanner, findOpenEscalations } from './chat/EscalationStickyBanner';
 import { setLastMechanic } from '../lib/lastMechanic';
@@ -2020,13 +2020,24 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   // jumpToEscalation объявлен ниже — после renderedItems, от которого зависит
   // (порядок определения в JS важен — иначе ReferenceError)
 
+  // Режим контекста ответа на карточки — единая точка (teamEscalationCtxMode):
+  // 'staff' — режим включён; 'featureGuard' — режима нет, но в ленте есть открытая
+  // карточка сторожа фичи (ключевой чат, В2-W2); null — карточки только читаются
+  const escalationCtxMode = useMemo(
+    () => teamEscalationCtxMode(!!teamImplementState, items),
+    [teamImplementState, items],
+  );
+
   // Обвязка карточек остановки (Э4): решение уходит в хаб, карточка гаснет.
   // Стоит ЗДЕСЬ, потому что teamEscalationCtx зависит от openEscalations (флаг
   // coordinatorTurnActive) — перенеси выше и будет цикл: ctx использует openEscalations,
-  // topEscalation зависит от openEscalations. Контекст живёт, пока включён режим —
-  // в выключенном чате карточки только читаются
+  // topEscalation зависит от openEscalations. Контекст живёт, пока включён режим
+  // ИЛИ в ленте есть открытая карточка сторожа фичи — в остальных чатах карточки
+  // только читаются
   const handleRespondTeamEscalation = useCallback((escalationId: string, actionId?: string, comment?: string) => {
-    respondTeamEscalation(escalationId, actionId, comment)?.catch((err: unknown) => {
+    // Промис возвращается наружу: карточка блокирует кнопки на время отправки
+    // (двойной клик не отправит второй вызов). Текст ошибки — как у штаба, тост отсюда
+    return respondTeamEscalation(escalationId, actionId, comment)?.catch((err: unknown) => {
       showToast('Командная реализация', err instanceof Error ? err.message : 'Не удалось отправить решение');
     });
   }, [respondTeamEscalation]);
@@ -2040,9 +2051,24 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   // с блокером, которого нет
   const coordinatorTurnActive = isWaiting
     && openEscalations.some(e => e.item.escalation.kind === 'blocker');
-  const teamEscalationCtx = useMemo<TeamEscalationChatContext | null>(() => teamImplementState
-    ? { onRespond: handleRespondTeamEscalation, coordinatorTurnActive }
-    : null, [teamImplementState, handleRespondTeamEscalation, coordinatorTurnActive]);
+  // Единая точка создания контекста ответа — зовётся ИЗ ОБЕИХ ВЕТОК (штабный чат
+  // и ключевой чат фичи с карточкой сторожа), объект контекста не копируется.
+  // sessionId параметром не берём: handleRespondTeamEscalation привязан к этому же
+  // чату через useSession(session.id), контекст создаётся внутри ChatPanel —
+  // передавать нечего, мёртвый параметр только врал бы о том, откуда берутся данные
+  const makeTeamEscalationCtx = useCallback((staff: boolean): TeamEscalationChatContext => ({
+    onRespond: handleRespondTeamEscalation,
+    coordinatorTurnActive,
+    staff,
+  }), [handleRespondTeamEscalation, coordinatorTurnActive]);
+  const teamEscalationCtx = useMemo<TeamEscalationChatContext | null>(() => {
+    // Ветка штаба: режим включён — карточки отвечаются как раньше
+    if (escalationCtxMode === 'staff') return makeTeamEscalationCtx(true);
+    // Ветка ключевого чата фичи: режима нет, но открытая карточка сторожа
+    // (feature_stalled) должна быть активна — контекст живёт, пока карточка открыта
+    if (escalationCtxMode === 'featureGuard') return makeTeamEscalationCtx(false);
+    return null;
+  }, [escalationCtxMode, makeTeamEscalationCtx]);
 
   const runTeamMechanic = useCallback(async (offer: TeamMechanicOffer, offerIndex: number) => {
     setClickedOfferIndices(prev => new Set(prev).add(offerIndex));

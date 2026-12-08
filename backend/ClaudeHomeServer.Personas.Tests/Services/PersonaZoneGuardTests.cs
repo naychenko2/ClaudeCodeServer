@@ -19,6 +19,11 @@ namespace ClaudeHomeServer.Tests.Services;
 /// зону персоны, не назвав ни одного из этих признаков, сторож не увидит: это сознательный
 /// пропуск детекции, а не дыра в allow-list — allow-list пуста.
 /// </summary>
+// Категория Invariant (В2-E): сторож зоны персоны — дешёвый общий сторож, входит в набор
+// инвариантов предгейта. Класс остаётся в Personas.Tests: он единственный читатель
+// frontend/src в этом проекте, и карта tests-affected.sh гоняет Personas.Tests по правкам
+// фронта именно из-за него; перенос потребовал бы каскадных правок карты (зона В2-D).
+[Trait("Category", "Invariant")]
 public class PersonaZoneGuardTests
 {
     private const string Scope = @"(?:[A-Za-z_][A-Za-z0-9_]*\.)*PersonaScope\.(Project|Sphere)";

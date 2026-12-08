@@ -753,7 +753,11 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
     // того ещё живы фоновые агенты (авто-ход глубины 0 их делегированность не обнуляет), а
     // без живых агентов прошлое забывается — действует только признак этой подачи.
     internal static void NoteRunDelegation(SessionEntry entry, int agentDepth, bool suppressTasksExecute,
-        bool fromHuman)
+        bool fromHuman,
+        // Ф1 (orchestrator-guard): признаки хода-реакции на доклад задачи фичи. Перезаписываются
+        // при КАЖДОМ старте хода: null гасит признак предыдущего хода — свой ход чата не должен
+        // притворяться чужой реакцией на конец хода-реакции.
+        string? reportTaskId = null, DateTime reportWindowStart = default)
     {
         var human = fromHuman && agentDepth == 0 && !suppressTasksExecute;
         var keep = !human && RunAgentsAlive(entry.Process);
@@ -765,6 +769,9 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
                 ? default
                 : new TurnDelegationState(Math.Max(prev.AgentDepth, agentDepth),
                     prev.ExecutorSuppressed || suppressTasksExecute);
+            // Ф1: признаки хода-реакции живут на entry до терминала хода; обычный ход гасит.
+            entry.ReportReactionTaskId = reportTaskId;
+            entry.ReportReactionWindowStart = reportWindowStart == default ? null : reportWindowStart;
         }
     }
 

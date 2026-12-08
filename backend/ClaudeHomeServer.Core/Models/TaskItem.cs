@@ -115,6 +115,16 @@ public class TaskItem
     // Сбрасывается при штатном переоткрытии (уход из Done через TaskManager.Update,
     // расследование 88444536): переоткрытая для доработки карточка обязана исполняться снова.
     public bool CompletionDelivered { get; set; }
+    // Ф2 orchestrator-guard: доклад задачи, положенный карточкой на паузе фичи (feature_paused),
+    // обязан получить реакцию постановщика при снятии паузы. CAS CompletionDelivered при этом
+    // НЕ откладывается: он защищает карточку (ШАГ 1) от дубля при двух сигналах R/D, а пометка
+    // означает «ход ещё должен случиться». Ставится только для feature_paused — остальные
+    // причины Ф1 нетранзитивны (parent_detached — «не докладывай»; без персоны карточка в ленте
+    // и есть доставка). Снимается доставкой в карточке снятия паузы (TakeReportReactionsPending),
+    // переоткрытием из Done и прямым ходом реакции при гонке «пауза снялась до записи пометки».
+    // Аддитивные nullable — BackupSchema.Version не растёт (прецедент HoldResumeDeliveredAt).
+    public DateTime? ReportReactionPendingAt { get; set; }
+    public string? ReportReactionPendingReason { get; set; }
     // Markdown-описание итога выполнения (прикрепляет исполнитель через tasks_complete/
     // tasks_update). null — результата нет; "" — очищен. Не переносится в следующий
     // экземпляр регулярной задачи (как ClaudeResult/LinkedSessionId — серия начинается заново).

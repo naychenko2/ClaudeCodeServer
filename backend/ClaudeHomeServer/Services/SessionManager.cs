@@ -1277,9 +1277,12 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         string? senderPersonaId = null, string? senderOrigin = null,
         bool silent = false, bool suppressTasksExecute = false, string? staffNote = null,
         PendingKind kind = PendingKind.Agent, string? senderUserId = null, string? senderChatName = null,
-        DeliveryCause cause = DeliveryCause.Direct)
+        DeliveryCause cause = DeliveryCause.Direct,
+        // Ф1 (orchestrator-guard): задача, по которой поднимался ход-реакция на доклад
+        // задачи фичи — доезжает до конца хода для события turn/delegator-reaction.
+        string? reportTaskId = null)
         => _intake.SendOrEnqueueAsync(sessionId, text, senderPersonaId, senderOrigin, silent,
-            suppressTasksExecute, staffNote, kind, senderUserId, senderChatName, cause);
+            suppressTasksExecute, staffNote, kind, senderUserId, senderChatName, cause, reportTaskId);
 
     // === Отчёт «наверх»: в родительский чат ===
 
@@ -1346,6 +1349,12 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
 
     // Снимок очереди для клиента и REST (тело — в PendingQueueService, S3-2)
     public IReadOnlyList<QueuedMessage> GetPending(string sessionId) => _pending.GetPending(sessionId);
+
+    // В2-W1 (Major 1, вердикт R-В2-W1): ISessionDirectory.HasPendingMessage — боевой ответ
+    // «есть ли в очереди ожидающее». SessionManager сам реализует шов (см. список интерфейсов
+    // класса), DIM-заглушка «false» в интерфейсе удалена — сторож фичи больше не получает
+    // молчаливое «очереди нет» ни через адаптер, ни напрямую.
+    public bool HasPendingMessage(string sessionId) => GetPending(sessionId).Count > 0;
 
     // «Прервать ход и доставить ждущее сейчас» (S3-7): тело — в ядре приёма (прерывание
     // принадлежит той же границе, что и очередь). Фасад — переадресация кнопки карточки.

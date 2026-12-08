@@ -39,6 +39,10 @@ public sealed class TaskPregateService(TaskManager tasks, ProjectManager project
         if (project is null)
             return new(TaskPregateStatus.NotRun, "Проект задачи не найден — предгейт не запущен.");
 
+        // Начало предгейта: объяснение отбора (explain.json) берётся, только если оно свежее
+        // этого момента — файл от прошлого предгейта описывал бы чужой набор проверок (В2-G1)
+        var startedAt = DateTimeOffset.UtcNow;
+
         // Потолок прогона — от первого касания дерева: git-проверки (Head/IsClean/ChangedFiles)
         // входят в тот же бюджет, что и сами проверки. Иначе сумма (git + проверки) могла бы
         // перевалить MCP_TOOL_TIMEOUT хода, а ход обязан успеть ответить модели.
@@ -88,8 +92,68 @@ public sealed class TaskPregateService(TaskManager tasks, ProjectManager project
         var redKey = red.Count == 0 ? null : string.Join("|", red.Select(c => c.Name).Order(StringComparer.Ordinal));
         var nothing = verdict.NothingApplicable || verdict.Checks.Count == 0;
         if (nothing) summary = "NotRun: изменения не касаются ни одной проверки";
+        // Объяснение отбора затронутого — в карточку шага рядом с вердиктом; вердикт не меняет
+        var explain = ExplainBlock(task.WorktreePath!, startedAt);
+        summary = summary.Length == 0 ? explain : summary + "\n" + explain;
         var record = tasks.RecordPregate(task.Id, sha, verdict.IsGreen && !nothing, summary, redKey, nothing);
         return new(TaskPregateStatus.Recorded, Format(verdict, sha, record, nothing), record);
+    }
+
+    // Строка «объяснение отбора недоступно» — и когда файла нет, и когда он не разбирается.
+    // public: текст в карточке шага — контракт, на который опирается тест
+    public const string ExplainUnavailable = "объяснение отбора недоступно";
+
+    // Блок объяснения отбора к сводке предгейта (В2-G1): уровень прогона, число затронутых
+    // тест-проектов и до 10 строк «проект ← файл (правило)» из .cc-attachments/pregate/explain.json
+    // дерева шага. Файл берётся, только если он свежее начала текущого предгейта: объяснение от
+    // прошлого прогона описывало бы чужой набор проверок. Любой сбой — строка недоступности:
+    // вердикт от объяснения не зависит (запись вердикта идёт следом за этим вызовом),
+    // исключение наружу не выходит
+    internal static string ExplainBlock(string worktreePath, DateTimeOffset startedAt)
+    {
+        try
+        {
+            var path = SafePath.Join(worktreePath, ".cc-attachments/pregate/explain.json");
+            var info = new FileInfo(path);
+            // mtime ≥ начала предгейта: файл от прошлого прогона отсекается по времени
+            if (!info.Exists || info.LastWriteTimeUtc < startedAt.ToUniversalTime())
+                return ExplainUnavailable;
+            var node = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path));
+            if (node is not System.Text.Json.Nodes.JsonObject root)
+                return ExplainUnavailable;
+            var lines = new List<string> { "Уровень: L0" };
+            // Нет массива projects (ключа нет, projects: null или объект) — структура битая:
+            // недоступно, а не «0 проектов, фолбэк» (фолбэка не было). Раньше projects!.Count
+            // на хвосте бросал NRE и ронял предгейт ДО записи вердикта — вердикт терялся вовсе (R-В2-G1)
+            var projects = root["projects"] as System.Text.Json.Nodes.JsonArray;
+            if (projects is null)
+                return ExplainUnavailable;
+            var count = projects.Count;
+            lines.Add(count > 0 ? $"Затронуто тест-проектов: {count}" : "Затронуто тест-проектов: 0 (сужения не было — фолбэк)");
+            if (root["fallback"] is System.Text.Json.Nodes.JsonValue fb && fb.TryGetValue<string>(out var fallback))
+                lines.Add($"Фолбэк: {fallback}");
+            foreach (var p in projects.OfType<System.Text.Json.Nodes.JsonObject>().Take(10))
+            {
+                var projectPath = p["path"] is System.Text.Json.Nodes.JsonValue pv && pv.TryGetValue<string>(out var pathValue)
+                    ? pathValue : null;
+                var reason = p["reasons"] as System.Text.Json.Nodes.JsonArray;
+                var first = reason?.OfType<System.Text.Json.Nodes.JsonObject>().FirstOrDefault();
+                var file = first?["file"] is System.Text.Json.Nodes.JsonValue fv && fv.TryGetValue<string>(out var fileValue)
+                    ? fileValue : null;
+                var rule = first?["rule"] is System.Text.Json.Nodes.JsonValue rv && rv.TryGetValue<string>(out var ruleValue)
+                    ? ruleValue : null;
+                if (projectPath is null || file is null || rule is null) return ExplainUnavailable;
+                lines.Add($"{projectPath} ← {file} ({rule})");
+            }
+            // До 10 строк перечисления; остальное — одной строкой с числом
+            if (projects is { Count: > 10 }) lines.Add($"…и ещё {projects.Count - 10} проектов без перечисления");
+            return string.Join('\n', lines);
+        }
+        // Любой сбой чтения или разбора (включая непредвиденный) — недоступно: инварианты
+        // «нет/битый/устарел — недоступно» и «исключение не выходит». Отмены внутри блока нет
+        // (никакого токена сюда не доходит), поэтому catch (Exception) без фильтра не глотает OCE
+        catch (Exception)
+        { return ExplainUnavailable; }
     }
 
     private static string Format(PregateVerdict verdict, string sha, PregateRecord? record, bool nothing)
@@ -107,6 +171,8 @@ public sealed class TaskPregateService(TaskManager tasks, ProjectManager project
                 _ => "–",
             };
             text.Append(mark).Append(' ').Append(c.Name);
+            // Длительность выполненной проверки — вверх до целой секунды, чтобы короткая не читалась «0 с»
+            if (c.ElapsedSeconds is { } sec) text.Append(" — ").Append((long)Math.Ceiling(sec)).Append(" с");
             if (c.Detail.Length > 0) text.Append(": ").Append(c.Detail);
             text.Append('\n');
         }

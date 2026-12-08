@@ -8,4 +8,7 @@ public sealed class NoFeatureChatLinks : IFeatureChatLinks
 
     // Б1: без подсистемы задач ключевых привязок нет — старые входы переименования работают.
     public string? KeyFeatureIdOf(string ownerId, string chatId) => null;
+
+    // Ф3: без подсистемы задач чат-координатором фичи не быть — гейт не действует.
+    public bool IsFeatureCoordinatorChat(string ownerId, string chatId) => false;
 }

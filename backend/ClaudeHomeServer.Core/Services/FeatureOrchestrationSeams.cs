@@ -46,3 +46,31 @@ public interface IKeyChatCardSender
 {
     Task<bool> TrySendAsync(string sessionId, string text);
 }
+
+// Эскалация сторожа фичи (В2-W2, orchestrator-guard): публикация карточки FeatureStalled
+// в ключевой чат фичи и гашение открытой карточки по id. Реализация — в Main поверх ядра
+// штаба (хук EscalationRaiser даёт карточку + уведомление + push; гашение — тем же ядром
+// ResolveEscalationAsync с CAS, что у кнопки человека). false — не удалось.
+public interface IFeatureEscalationChannel
+{
+    // Опубликовать карточку остановки фичи в чат. false — чата нет или публикация не удалась:
+    // признак «эскалировано» сторож в этом случае не ставит и попытается снова на следующем тике.
+    Task<bool> PublishAsync(string sessionId, TeamEscalation card);
+
+    // Погасить открытую карточку по id тем же ядром CAS (ResolveEscalationAsync): у сторожа —
+    // гашение по факту сдвига фичи (правило Ф1), подпись «Снят штабом: <note>». false —
+    // карточки нет или она уже погашена.
+    Task<bool> ResolveByIdAsync(string sessionId, string escalationId, string note);
+}
+
+// Действия человека по карточке FeatureStalled («Продолжить», «Пауза», «Взять вручную»):
+// реализация — в вертикали Tasks (FeatureWatchService — он владеет состоянием сторожа),
+// вызов — из Main (TeamDecisionService) ПОСЛЕ выигранного CAS ядра. Вертикаль Tasks на
+// Main/Team не ссылается.
+public interface IFeatureStallActionHandler
+{
+    // actionId — id кнопки карточки (continue | pause | take_manual); featureId — id эпика
+    // (поле TaskId карточки). Исключения глотает вызывающая сторона с логом — карточка
+    // уже погашена CAS'ом, ход-реакции у этого вида нет.
+    Task HandleAsync(string ownerId, string featureId, string escalationId, string actionId);
+}

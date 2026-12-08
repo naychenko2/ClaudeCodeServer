@@ -541,6 +541,36 @@ internal sealed class TeamDecisionService
         var label = escalation.Actions.FirstOrDefault(a => a.Id == actionId)?.Label ?? actionId;
         var kind = escalation.Kind;
 
+        // В2-W2 (orchestrator-guard): FeatureStalled — карточка сторожа фичи в ключевом чате,
+        // чат не штаб (TeamImplement не задан): координатора нет, состояние практики не трогаем.
+        // CAS уже выигран ResolveEscalationAsync выше (двойное нажатие обрабатывается там —
+        // второй ответ вернёт null и сюда не дойдёт); действие исполняет вертикаль Tasks через
+        // хук TeamCoordinator.FeatureStallHandler (реализация — FeatureWatchService). Общий
+        // хвост ниже шлёт ход-реакцию EscalationResolvedTurn координатору — для этого вида
+        // её нет: действие уже сделано, ход в ключевой чат был бы просто лишним будильником.
+        if (kind == TeamEscalationKind.FeatureStalled)
+        {
+            if (_sessions.TeamHandlers.FeatureStallHandler is { } stall)
+            {
+                try { await stall.HandleAsync(ownerId, escalation.TaskId ?? "", escalationId, actionId ?? ""); }
+                catch (Exception ex)
+                {
+                    _log.LogWarning(ex, "Действие {Action} по карточке FeatureStalled (фича {FeatureId}, чат {SessionId}) не удалось",
+                        actionId, escalation.TaskId, sessionId);
+                }
+            }
+            else
+            {
+                _log.LogWarning("Действие {Action} по карточке FeatureStalled (чат {SessionId}): обработчик не вешан — карточка погашена без действия",
+                    actionId, sessionId);
+            }
+            await _sessions.BroadcastAsync(sessionId, new TeamEscalationMessage(escalationId,
+                kind.ToWireToken(), escalation.Title, escalation.Details, escalation.Actions,
+                escalation.TaskId, escalation.Wave, Resolved: true, ChosenActionId: actionId,
+                escalation.PersonaId, ResolutionNote: null, TaskTitle: escalation.TaskTitle));
+            return true;
+        }
+
         if (session.TeamImplement is not null)
         {
             // Всё состояние решения — одной транзакцией: потолки, «Стоп», стадия и отсечки

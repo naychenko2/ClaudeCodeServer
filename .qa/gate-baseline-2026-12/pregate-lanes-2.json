@@ -1,0 +1,85 @@
+{
+  "label": "после В2-B, прогон 2",
+  "tree": "/home/an/Sources/ClaudeCodeServer-pregate-lanes",
+  "head": "40cca833aa8f1aeff7a17fa251a9eff811e054b1",
+  "clean_tree": true,
+  "machine_before": {
+    "at": "2026-12-07T11:31:04Z",
+    "load1": 59.73,
+    "nproc": 192,
+    "mem_total_bytes": 248764174336,
+    "mem_available_bytes": 64297332736,
+    "slice_memory_current_bytes": 44305104896
+  },
+  "checks": [
+    {
+      "name": "tsc",
+      "order": 10,
+      "lane": "front",
+      "exit_code": 0,
+      "status": "Green",
+      "seconds": 108.2,
+      "tail": []
+    },
+    {
+      "name": "lint:design",
+      "order": 20,
+      "lane": "front",
+      "exit_code": 0,
+      "status": "Green",
+      "seconds": 52.2,
+      "tail": []
+    },
+    {
+      "name": "build:notes",
+      "order": 25,
+      "lane": "front",
+      "exit_code": 0,
+      "status": "Green",
+      "seconds": 29.7,
+      "tail": []
+    },
+    {
+      "name": "build",
+      "order": 30,
+      "lane": "back",
+      "exit_code": 0,
+      "status": "Green",
+      "seconds": 20.0,
+      "tail": []
+    },
+    {
+      "name": "быстрые тесты",
+      "order": 35,
+      "lane": "back",
+      "exit_code": 1,
+      "status": "Red",
+      "seconds": 243.8,
+      "tail": [
+        "  ClaudeHomeServer.Tests.Services.TurnEventsMapContractTests.Карта_ADR_Совпадает_СКодом",
+        "Перезапуск упавших: 1 (по одному разу, последовательно)",
+        "Перезапуск: стена 2.4 с, запусков 1; TRX и логи — .cc-attachments/pregate-fast/rerun",
+        "Упали дважды: 1",
+        "  ClaudeHomeServer.Tests.Services.TurnEventsMapContractTests.Карта_ADR_Совпадает_СКодом"
+      ]
+    },
+    {
+      "name": "сторожа границ",
+      "order": 40,
+      "lane": "back",
+      "exit_code": 0,
+      "status": "Green",
+      "seconds": 39.7,
+      "tail": []
+    }
+  ],
+  "wall_seconds": 303.5,
+  "machine_after": {
+    "at": "2026-12-07T11:36:08Z",
+    "load1": 162.34,
+    "nproc": 192,
+    "mem_total_bytes": 248764174336,
+    "mem_available_bytes": 69132693504,
+    "slice_memory_current_bytes": 58107592704
+  }
+}

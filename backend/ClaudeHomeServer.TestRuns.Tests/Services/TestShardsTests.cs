@@ -71,6 +71,20 @@ public class TestShardsTests
     public void Монолит_ПоКаталогуИлиCsproj(string? target, bool expected) =>
         TestShards.IsMonolith(target, TestRunsOptions.DefaultMonolithTarget).Should().Be(expected);
 
+    // Цель-решение (.slnx): полосы A/H/N — полный backend/ClaudeHomeServer.slnx и affected.slnx
+    // предгейта; .csproj и старые .sln — прежний путь одним процессом
+    [Theory]
+    [InlineData("backend/ClaudeHomeServer.slnx", true)]
+    [InlineData("Backend/ClaudeHomeServer.SLNX", true)]
+    [InlineData(".cc-attachments/pregate/affected.slnx", true)]
+    [InlineData("backend/ClaudeHomeServer.Tests", false)]
+    [InlineData("backend/App.sln", false)]
+    [InlineData("backend/App.slnf", false)]
+    [InlineData("backend/App.Tests/App.Tests.csproj", false)]
+    [InlineData(null, false)]
+    public void Решение_ПoSlnx(string? target, bool expected) =>
+        TestShards.IsSolution(target).Should().Be(expected);
+
     // Те же строки — в scripts/test_test_shards.py (ADAPTIVE_ROWS): nproc, load1, MemAvailable ГиБ
     // (-1 — снимка нет), запас cgroup ГиБ (-1 — cgroup нет), пик на шард прошлого прогона ГиБ (-1 — записи
     // нет), потолок, ожидаемое N. Мутации краснят: порог 0,5→0,6 — строку 12.0; память на шард 3,5→3 —

@@ -69,7 +69,12 @@ public sealed class NotesToolset(
     // опциональны: без швов проверка выключена (тестовая обвязка вне DI), гейт актора на составе
     // инструментов остаётся; в DI оба типа зарегистрированы (Program).
     ITurnActorRegistry? turnActors = null,
-    IProjectAccess? access = null) : IMcpParameterizedToolset
+    IProjectAccess? access = null,
+    // Ф4 (гейт координатора фичи, П6): шов «чат — ключевой чат фичи» (контракт в Core,
+    // реализация в вертикали Tasks; при выключенной подсистеме задач регистрируется честная
+    // заглушка NoFeatureChatLinks — CoreRegistration). Опционален: тестовая обвязка без шва
+    // собирается, проверок координатора при этом нет (правило отключаемости подсистем).
+    IFeatureChatLinks? featureLinks = null) : IMcpParameterizedToolset
 {
     // Корень data — для признака заведённой вики (WikiPaths) и корня чтения её разделов.
     // Та же формула, что у всех сервисов вертикали (DataPath указывает на projects.json).
@@ -134,6 +139,17 @@ public sealed class NotesToolset(
         if (actorGate.Denied(ActorToolRights.Notes, tool, context.CallerSessionId, context.OwnerId, projectId)
             is { } actorDenied)
             return Deny(actorDenied);
+
+        // Ф4 (гейт координатора фичи, П6): координатор фичи не пишет в заметки ПРОЕКТА —
+        // личные заметки ему нужны (брифы, конспекты), а --disallowedTools не различает
+        // источник заметки, поэтому отказ здесь, на вызове. Состав tools/list не меняется
+        // (McpToolsetStabilityTests). Шва нет (подсистема задач выключена) или у чата нет
+        // персоны — проверки нет; сбой шва при чтении — разрешить (fail-open: основной
+        // замок — запрет MCP-записи в --disallowedTools, FeatureCoordinatorExtraDisallowed,
+        // заметки — защита второго рубежа).
+        if (FeatureCoordinatorDenied(tool, arguments, context.OwnerId, session.Id, projectId, persona)
+            is { } fcDenied)
+            return Deny(fcDenied);
 
         switch (tool)
         {
@@ -638,6 +654,65 @@ public sealed class NotesToolset(
         }
         catch (FormatException) { return null; }
     }
+
+    // --- Ф4: гейт координатора фичи (П6 инварианта I3) ---
+
+    private const string FeatureCoordinatorText =
+        "Координатор фичи не пишет в заметки проекта: оформи это задачей исполнителю " +
+        "или запиши в личные заметки (source=\"personal\").";
+
+    // Отказ координатору фичи на запись в источник-ПРОЕКТ, иначе null. Разборка источника —
+    // та же, что у узкой рамки (NarrowDenied): из аргументов (source/targetSource/scope) и из
+    // id заметки (SourceOfId). Источник personal разрешён; неразобранное (null) — тоже:
+    // некорректный id отклонит сам сервис. Персона чата обязательна — как у Ф3: ключевой
+    // чат без персоны фичу ведёт человек, а не координатор. Признак читается на КАЖДОМ
+    // вызове: задачи могут меняться между вызовами — отказ по текущему состоянию.
+    // Чат-вызыватель — session.Id из TryResolve (хвост маршрута и есть id сессии-вызывателя,
+    // контекст.CallerSessionId у него тот же, но nullable).
+    // R-Ф4: модуль комментариев покрыт тем же гейтом — annotate/reply/set_status пишут в
+    // notes/ проекта (привязка tool:notes-annotations открывала бы обход П6). В stdio-ветке
+    // обход закрыт иначе: координатору notes не объявляется вовсе (ClaudeSession,
+    // _featureCoordinator в BuildTurnMcpConfig).
+    private string? FeatureCoordinatorDenied(string tool, JsonObject arguments,
+        string ownerId, string chatId, string? projectId, Persona? persona)
+    {
+        if (featureLinks is null || persona is null) return null;
+        bool coordinator;
+        try
+        {
+            coordinator = featureLinks.IsFeatureCoordinatorChat(ownerId, chatId);
+        }
+        catch
+        {
+            // Сбой шва при чтении — разрешить (fail-open, см. комментарий в CallAsync):
+            // основной замок — --disallowedTools, этот гейт — защита второго рубежа.
+            return null;
+        }
+        if (!coordinator) return null;
+        return tool switch
+        {
+            "notes_create" => IsProjectSource(OptionalArg(arguments, "source") ?? (projectId ?? "personal"))
+                ? FeatureCoordinatorText : null,
+            "notes_update" or "notes_delete" =>
+                IsProjectSource(SourceOfId(StringArg(arguments, "id"))) ? FeatureCoordinatorText : null,
+            "notes_move" =>
+                (IsProjectSource(OptionalArg(arguments, "targetSource"))
+                    || IsProjectSource(SourceOfId(StringArg(arguments, "id"))))
+                    ? FeatureCoordinatorText : null,
+            // R-Ф4: комментарий к документу — запись в область-источник; формула та же,
+            // что у обработчика notes_annotate (scope ?? projectId ?? "personal")
+            "notes_annotate" =>
+                IsProjectSource(OptionalArg(arguments, "scope") ?? (projectId ?? "personal"))
+                    ? FeatureCoordinatorText : null,
+            // R-Ф4: ответ и статус меняют заметку-комментарий — источник берётся из её id
+            "notes_reply" or "notes_set_status" =>
+                IsProjectSource(SourceOfId(StringArg(arguments, "id"))) ? FeatureCoordinatorText : null,
+            _ => null,
+        };
+    }
+
+    private static bool IsProjectSource(string? source) =>
+        source is not null && source != "personal";
 
     // Карточка без ссылок и упоминаний из других источников (названия личных заметок владельца)
     private static NoteDetail NarrowDetail(NoteDetail d, string projectId) => d with

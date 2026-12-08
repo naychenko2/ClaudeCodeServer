@@ -470,6 +470,7 @@ public class WikiChatWindowReturnTests : IDisposable
             return History.TryGetValue(sessionId, out var h) ? h : new List<StoredMessage>();
         }
         public bool SetWikiMark(string sessionId, string? mark) => true;
+        public bool HasPendingMessage(string sessionId) => false;
     }
 
     private sealed class NoSpheres : ISphereDirectory

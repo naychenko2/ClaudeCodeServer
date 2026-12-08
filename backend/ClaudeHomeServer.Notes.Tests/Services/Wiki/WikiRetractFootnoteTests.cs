@@ -179,6 +179,7 @@ public class WikiRetractFootnoteTests : IDisposable
         public Task<IReadOnlyList<StoredMessage>> GetHistoryAsync(string sessionId) =>
             Task.FromResult<IReadOnlyList<StoredMessage>>([]);
         public bool SetWikiMark(string sessionId, string? mark) => Known.ContainsKey(sessionId);
+        public bool HasPendingMessage(string sessionId) => false;
     }
 
     private string Root => WikiPaths.Root(_dir, User);

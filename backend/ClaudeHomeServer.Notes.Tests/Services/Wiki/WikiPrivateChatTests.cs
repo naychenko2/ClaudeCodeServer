@@ -247,6 +247,7 @@ public class WikiPrivateChatTests : IDisposable
         public Task<IReadOnlyList<StoredMessage>> GetHistoryAsync(string sessionId) =>
             Task.FromResult<IReadOnlyList<StoredMessage>>(History.TryGetValue(sessionId, out var h) ? h : []);
         public bool SetWikiMark(string sessionId, string? mark) => true;
+        public bool HasPendingMessage(string sessionId) => false;
     }
 
     private sealed class Flag : ClaudeHomeServer.Services.Composition.IFeatureFlagGate

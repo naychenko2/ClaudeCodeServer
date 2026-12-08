@@ -32,6 +32,11 @@ public sealed class SessionDirectoryAdapter(SessionManager sessions) : ISessionD
         sessions.GetHistoryAsync(sessionId);
 
     public bool SetWikiMark(string sessionId, string? mark) => sessions.SetWikiMark(sessionId, mark);
+
+    // В2-W1 (Major 1, вердикт R-В2-W1): боевой ответ «есть ли в очереди» — через публичный
+    // SessionManager.GetPending. DIM-заглушка «false» в интерфейсе удалена: сторож фичи больше
+    // не получает молчаливое «очереди нет» на боевом пути.
+    public bool HasPendingMessage(string sessionId) => sessions.GetPending(sessionId).Count > 0;
 }
 
 public sealed class PersonaLookupAdapter(PersonaManager personas) : IPersonaLookup

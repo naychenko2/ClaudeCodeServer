@@ -4,7 +4,7 @@ import type { ChatItem, TeamEscalationAction, TeamEscalationKind } from '../../t
 import { C, FS, FONT, R, SHADOW, SP } from '../../lib/design';
 import {
   teamEscalationTone, teamEscalationNeedsComment, teamEscalationInformational,
-  teamEscalationDetailsMarkdown,
+  teamEscalationDetailsMarkdown, isFeatureStalledEscalation,
   TEAM_ESCALATION_REPLY_PLACEHOLDER, TEAM_ESCALATION_REPLY_HINT_DECISION,
 } from '../../lib/teamImplement';
 import { MarkdownContent } from './MarkdownContent';
@@ -130,7 +130,15 @@ export function TeamEscalationView({ item, online }: {
   const esc = item.escalation;
   const tone = teamEscalationTone(esc.kind);
   const informational = teamEscalationInformational(esc.kind);
-  const canAct = online && !!ctx && !esc.resolved;
+  // Контекст ответа: штабный чат (staff !== false) — активны все виды. Ключевой чат
+  // фичи (staff === false, В2-W2) — только карточка сторожа feature_stalled; остальные
+  // виды вне штаба остаются неактивными, как и при ctx === null раньше
+  const staffCtx = ctx?.staff !== false;
+  const canAct = online && !!ctx && !esc.resolved
+    && (staffCtx || isFeatureStalledEscalation(esc.kind));
+  // Идёт отправка ответа: кнопки заблокированы, повторный клик не уходит на сервер.
+  // Снимается в любом исходе вызова (успех/отказ) — см. respond
+  const [pending, setPending] = useState(false);
 
   // Автор карточки (Э8): координатор ИЗ КАРТОЧКИ — фиксируется в момент публикации,
   // авторство истории не меняется при смене координатора. null — у штаба нет персоны,
@@ -150,8 +158,19 @@ export function TeamEscalationView({ item, online }: {
         : { background: C.warningBg, color: C.warningText };
 
   const respond = (actionId?: string, comment?: string) => {
-    ctx?.onRespond(esc.id, actionId, comment);
+    // Двойной клик: пока первый вызов не вернулся, второй не уходит — кнопки
+    // заблокированы на время ответа (pending). Отказ хаба карточку не заложничивает:
+    // лок снимается в любом исходе, кнопки снова активны; текст ошибки показал
+    // ChatPanel (тот же тост, что у штаба), необработанного исключения не остаётся
+    if (pending || !ctx) return;
+    setPending(true);
     setReplying(null);
+    try {
+      const r = ctx.onRespond(esc.id, actionId, comment);
+      Promise.resolve(r).then(() => setPending(false), () => setPending(false));
+    } catch {
+      setPending(false);
+    }
   };
 
   // === Решено: карточка гаснет, но остаётся в ленте с отметкой выбранного действия ===
@@ -283,7 +302,7 @@ export function TeamEscalationView({ item, online }: {
                   key={a.id}
                   size="sm"
                   variant={actionVariant(i, informational)}
-                  disabled={!canAct}
+                  disabled={!canAct || pending}
                   onClick={() => {
                     // «Ответить» у блокера не решает вопрос сам — раскрываем поле
                     if (a.id === 'answer') setReplying(a);

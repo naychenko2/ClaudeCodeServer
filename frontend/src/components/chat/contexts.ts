@@ -90,8 +90,15 @@ export const TeamPlanContext = createContext<TeamPlanChatContext | null>(null);
 // читает. Это НЕ новое событие и не запрос — данные уже в сторе (этап 2.5:
 // убираем догадки, что делает штаб, теперь видно)
 export interface TeamEscalationChatContext {
-  onRespond: (escalationId: string, actionId?: string, comment?: string) => void;
+  // Возвращает промис (или ничего) — карточка блокирует кнопки на время отправки:
+  // двойной клик не отправляет второй вызов, пока первый не вернулся
+  onRespond: (escalationId: string, actionId?: string, comment?: string) => void | Promise<void>;
   coordinatorTurnActive?: boolean;
+  // Чат — штаб режима (включена «Командная реализация»). false — контекст заведён
+  // только ради карточек сторожа фичи (feature_stalled) в ключевом чате без штаба:
+  // из остальных видов кнопки там неактивны, как и при ctx === null. По умолчанию
+  // (undefined) считается штабом — старые потребители и тесты не сломались
+  staff?: boolean;
 }
 export const TeamEscalationContext = createContext<TeamEscalationChatContext | null>(null);
 

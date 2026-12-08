@@ -19,6 +19,7 @@ namespace ClaudeHomeServer.Tests.Services;
 /// в Boundaries отсутствовала — сторож границ по ней не работал, и любая новая
 /// зависимость из Watchdog в другую вертикаль прошла бы мимо.
 /// </summary>
+[Trait("Category", "Invariant")]
 public class SubsystemBoundaryCoverageTests
 {
     // Форс-загрузка всех вертикальных сборок (Main плюс вынесенные .Reader/.Yandex/.Video).

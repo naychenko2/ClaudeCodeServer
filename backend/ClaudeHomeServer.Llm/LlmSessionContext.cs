@@ -515,4 +515,19 @@ public sealed record LlmSessionContext(
     // сервер тоже держит сам (адаптер его не передаёт). Аргументы — (text, steerId).
     // true — поставлено либо уже было (дедуп по steerId); false — отказ постановки (QueueFull).
     // null — шов не подан (тесты/старый контракт): адаптер восстановление не предлагает.
-    Func<string, string, Task<bool>>? RestoreSteer = null);
+    Func<string, string, Task<bool>>? RestoreSteer = null,
+    // Ф3 (гейт координатора фичи): «координатор не пишет код» — Edit/Write/NotebookEdit
+    // запрещены запуску, shell-запись гардится (CoordinatorWriteGuard), режим прав
+    // поднимается до Auto (PermissionModeGuard). Считается ОДИН раз при сборке контекста
+    // запуска (TurnLaunchContextFactory.Compose): TeamImplement.CoordinatorNoCode ИЛИ
+    // ключевой чат фичи с персоной (признак шва IFeatureChatLinks). Хранимый Session.Mode
+    // не переписывается: смена признака возвращает чат в режим, выбранный человеком.
+    // false — гейт не действует.
+    bool CoordinatorNoCode = false,
+    // Ф4-доработка (R-Ф4, П6): «ключевой чат фичи с персоной» — тот же расчёт, что у
+    // CoordinatorNoCode, но БЕЗ ветки штаба (штаб не координатор фичи). Нужен для stdio-
+    // отката notes: гейт координатора живёт только в HTTP-тулсете, замороженный node-
+    // сервер ходит в REST без признака чата — на откате координатору notes не объявляется.
+    // Свойство ЗАПУСКА (не хода): смена между ходами меняет состав серверов → сигнатура
+    // запуска → CLI пересоздаётся штатным механизмом (как --disallowedTools Ф3).
+    bool FeatureCoordinator = false);

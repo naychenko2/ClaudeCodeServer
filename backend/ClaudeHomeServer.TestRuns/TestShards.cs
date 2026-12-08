@@ -35,6 +35,12 @@ public static class TestShards
         return string.Equals(t, m, StringComparison.Ordinal);
     }
 
+    // Цель — решение (.slnx): полный backend/ClaudeHomeServer.slnx и affected.slnx предгейта
+    // оба подходят — у обоих полосы. Старые .sln/.slnf — старый путь одним процессом
+    public static bool IsSolution(string? target) =>
+        !string.IsNullOrWhiteSpace(target)
+        && target.Trim().EndsWith(".slnx", StringComparison.OrdinalIgnoreCase);
+
     // Полное имя метода из строки списка: аргументы теории отрезаются
     public static string TestFqn(string listed)
     {
@@ -123,8 +129,11 @@ public readonly record struct MachineSnapshot(int Cpus, double Load1, long MemAv
 // 30–50 на 24 потоках) больше трёх шардов не ускоряет, а в тихие окна три недогружают машину
 public static class AdaptiveShards
 {
-    // Потолок по умолчанию. 4, а не 6: пик RSS при N=6 не замерен (02.11 slice был занят на 22 из
-    // 24 ГиБ при load1 71 — замер не влезал), поднимать после замера
+    // Потолок по умолчанию (без настройки). Боевой потолок run_tests — TestRuns:MonolithShards = 5 в
+    // appsettings.json по замеру 2026-12-07 (В2-F): N=5 даёт ≥10 % стены к N=4 в обоих кругах (медиана
+    // 172,2 против 266,6 с; окно не тихое, load1 93–186); N=6 выигрыша ≥10 % не даёт (круг 1 — быстрее
+    // на 8,8 %, круг 2 — медленнее на 23,6 %). 4 здесь — умолчание без конфига и потолок предгейта
+    // (CCS_TEST_SHARDS_ADAPTIVE)
     public const int DefaultMax = 4;
     // Нет /proc или он не прочитался — прежнее фиксированное значение
     public const int Fallback = 3;

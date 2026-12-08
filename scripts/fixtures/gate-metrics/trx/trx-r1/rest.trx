@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="00000000-0000-0000-0000-0000000000b1" name="r1" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Results>
+    <UnitTestResult executionId="e1" testId="t1" testName="Fails" duration="00:00:00.2000000" outcome="Failed" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Fails" id="t1" storage="d:\a\backend\ClaudeHomeServer.Notes.Tests\bin\Release\net10.0\ClaudeHomeServer.Notes.Tests.dll"><TestMethod className="Notes.BetaTests" name="Fails" /></UnitTest>
+  </TestDefinitions>
+</TestRun>

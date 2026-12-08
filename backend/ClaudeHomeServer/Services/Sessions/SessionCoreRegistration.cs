@@ -255,7 +255,10 @@ public static class SessionCoreRegistration
             sp.GetRequiredService<ProjectManager>(),
             sp.GetService<Spheres.ISphereDirectory>(),
             sp.GetRequiredService<ILogger<PersonaLayerBuilder>>(),
-            sp.GetService<ClaudeHomeServer.Services.ChildMode.IChildModeGate>()));
+            sp.GetService<ClaudeHomeServer.Services.ChildMode.IChildModeGate>(),
+            // Ф3 (гейт координатора фичи): шов ключевых чатов фич — ленивый, без подсистемы
+            // задач признак false (тот же резолв, что у ChatNaming/ChatVisibility).
+            sp.GetService<Lazy<IFeatureChatLinks>>()));
         // Внешние серверы владельца и рабочий пространство. Реестр/секреты/OAuth — GetService:
         // без них реестровых серверов в ход нет (та же опциональность, что у параметров фасада).
         services.AddSingleton(sp => new ExternalMcpContexts(

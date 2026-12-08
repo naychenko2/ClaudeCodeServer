@@ -1,0 +1,6 @@
+{"at":"2026-12-07T10:00:00+00:00","sessionId":"s1","tree":"/w","branch":"feat/x","headSha":"0123456789abcdef0123456789abcdef01234567","target":"backend/ClaudeHomeServer.slnx","outcome":"success"}
+{"at":"2026-12-07T11:00:00+00:00","sessionId":"s1","tree":"/w","branch":"feat/x","headSha":"0123456789abcdef0123456789abcdef01234567","target":"backend/ClaudeHomeServer.slnx","outcome":"failed"}
+{"at":"2026-12-07T11:05:00+00:00","sessionId":"s2","tree":"/w","branch":"feat/x","headSha":"0123456789abcdef0123456789abcdef01234567","target":"backend/ClaudeHomeServer.slnx","outcome":"refused"}
+{"at":"2026-12-07T12:00:00+00:00","sessionId":"s3","tree":"/v","branch":"feat/other","headSha":"fedcba9876543210fedcba9876543210fedcba98","target":"backend/ClaudeHomeServer.slnx","outcome":"success"}
+{"at":"2026-12-07T12:30:00+00:00","sessionId":"s4","tree":"/g","branch":null,"headSha":"0123456789abcdef0123456789abcdef01234567","target":"backend/ClaudeHomeServer.slnx","outcome":"timeout"}
+{"at":"2026-12-07T13:00:00+00:00","sessionId":"s5","tree":"/w","branch":"feat/x","headSha":"01234

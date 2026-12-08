@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Text.Json;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services.Execution;
 using ClaudeHomeServer.Services.TestRuns;
@@ -62,6 +63,9 @@ public class TestRunServiceTests : IDisposable
         public TaskCompletionSource<ProcessSpec> SleepStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<string?> Killed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ConcurrentQueue<ProcessSpec> Specs { get; } = new();
+        // Порядок стартов и гашений: «чужая сборка — после гашения прогона» без окон ожидания.
+        // Тест передаёт свою очередь, чтобы OnStart и Kill писали в одну и ту же
+        public ConcurrentQueue<string> Events { get; init; } = new();
         public int Starts => Specs.Count;
 
         public bool IsSandboxed => false;
@@ -78,19 +82,29 @@ public class TestRunServiceTests : IDisposable
         // Снимок на старте процесса (например, свободные слоты гейта во время фазы)
         public Action<ProcessSpec>? OnStart { get; init; }
 
+        // Сбой Start для конкретного spec (например, только полосы H по её фильтру)
+        public Func<ProcessSpec, bool>? ThrowOn { get; init; }
+
+        // План по spec (различает полосы по фильтрам); null — план по фазе
+        public Func<ProcessSpec, Script>? PlanBySpec { get; init; }
+
         public Process Start(ProcessSpec spec)
         {
             Specs.Enqueue(spec);
             OnStart?.Invoke(spec);
+            if (ThrowOn?.Invoke(spec) == true) throw new InvalidOperationException("dotnet не найден");
             var phase = PhaseOf(spec);
-            var script = plan(phase);
+            var script = PlanBySpec?.Invoke(spec) ?? plan(phase);
             if (script.Throw) throw new InvalidOperationException("dotnet не найден");
             if (phase == TestRunPhase.Test && trxToCopy.Length > 0)
             {
-                // Как настоящий dotnet test: TRX в --results-directory относительно cwd
+                // Как настоящий dotnet test: TRX в --results-directory относительно cwd.
+                // Имя с номером процесса: полосы и шарды пишут одновременно в один каталог,
+                // одно имя перезаписывалось бы (у настоящего dotnet — таймстамп в имени)
                 var results = Path.Combine(spec.WorkingDirectory!, spec.Args[spec.Args.ToList().IndexOf("--results-directory") + 1]);
                 Directory.CreateDirectory(results);
-                foreach (var trx in trxToCopy) File.Copy(Fixture(trx), Path.Combine(results, "results_" + trx));
+                var index = Specs.Count;
+                foreach (var trx in trxToCopy) File.Copy(Fixture(trx), Path.Combine(results, $"results-{index}_{trx}"));
             }
             if (phase == TestRunPhase.Test && JsonReport is { } report)
             {
@@ -121,6 +135,7 @@ public class TestRunServiceTests : IDisposable
 
         public void Kill(Process process, string? turnId = null)
         {
+            Events.Enqueue("kill");
             try { process.Kill(entireProcessTree: true); } catch { /* уже мёртв */ }
             Killed.TrySetResult(turnId);
         }
@@ -1158,10 +1173,38 @@ public class TestRunServiceTests : IDisposable
                 .AddInMemoryCollection(pairs.ToDictionary(p => p.Key, p => (string?)p.Value)).Build());
 
         From().AdaptiveShards.Should().BeTrue();
-        From().MonolithShards.Should().Be(4, "N=6 по RSS не замерен — потолок 4 до замера");
+        From().MonolithShards.Should().Be(4, "без конфига — 4; боевой потолок 5 по замеру В2-F — в appsettings.json");
         From(("TestRuns:MonolithShards", "6")).MonolithShards.Should().Be(6, "после замера поднимается конфигом");
         From(("TestRuns:AdaptiveShards", "false"), ("TestRuns:MonolithShards", "3")).Should()
             .Match<TestRunsOptions>(o => !o.AdaptiveShards && o.MonolithShards == 3);
+        // Потолок полосы A — свой (развилка В2-P2): 8 без конфига, конфиг поднимает, монолитный не тронут
+        From().SolutionLaneShards.Should().Be(8);
+        From(("TestRuns:SolutionLaneShards", "10")).SolutionLaneShards.Should().Be(10);
+        From(("TestRuns:SolutionLaneShards", "10"), ("TestRuns:MonolithShards", "5")).Should()
+            .Match<TestRunsOptions>(o => o.SolutionLaneShards == 10 && o.MonolithShards == 5);
+        // Clamp 1..16 с обеих сторон — мусор из конфига не снимает потолок полосы A
+        From(("TestRuns:SolutionLaneShards", "0")).SolutionLaneShards.Should().Be(1);
+        From(("TestRuns:SolutionLaneShards", "100")).SolutionLaneShards.Should().Be(16);
+    }
+
+    // Потолок шардов полосы A из TestRuns:SolutionLaneShards: запас памяти на 10 шардов при
+    // потолке 8 → 8; запас на 3 → 3 (формула AdaptiveShards отрезает по памяти сама)
+    [Fact]
+    public void Полосы_ПотолокПолосыА_ИзSolutionLaneShardsИПоПамяти()
+    {
+        // 48 ядер, тихая машина, запас 35 ГиБ → по памяти 35/3,5 = 10, потолок 8 → 8
+        var roomy = new TestRunService(new FakeLauncher(_processes, _ => Ok()),
+            new TestRunsOptions { SolutionLaneShards = 8 }, new BuildConcurrencyGate(1),
+            TimeSpan.FromSeconds(5), TimeSpan.Zero,
+            machine: () => new MachineSnapshot(48, 1.0, 35 * AdaptiveShards.GiB, 35 * AdaptiveShards.GiB));
+        roomy.ShardCountForLanes().Shards.Should().Be(8);
+
+        // Запас 10,5 ГиБ: после вычета бюджета H+N (7 ГиБ) остаётся 3,5 → один шард
+        var tight = new TestRunService(new FakeLauncher(_processes, _ => Ok()),
+            new TestRunsOptions { SolutionLaneShards = 8 }, new BuildConcurrencyGate(1),
+            TimeSpan.FromSeconds(5), TimeSpan.Zero,
+            machine: () => new MachineSnapshot(48, 1.0, (long)(10.5 * AdaptiveShards.GiB), (long)(10.5 * AdaptiveShards.GiB)));
+        tight.ShardCountForLanes().Shards.Should().Be(1, "запас после H+N (7 ГиБ) — 3,5 ГиБ на один шард");
     }
 
     // --- Общий отпечаток с инструментом build (PhasePipeline.Fingerprints) ---
@@ -1258,4 +1301,403 @@ public class TestRunServiceTests : IDisposable
         TestRunService.CombineShards([new(0, false), new(0, false)]).Should().Be(new PhaseOutcome(0, false));
         TestRunService.CombineShards([new(0, false), new(null, true)]).Should().Be(new PhaseOutcome(null, true));
     }
+
+    // --- Полосы прогона решения (В2-P2) ---
+
+    private TestRunRequest SolutionRequest(string? filter = null) =>
+        new(NewProject(), _root, "sess-1", Target: "backend/App.slnx", Filter: filter);
+
+    [Fact]
+    public async Task Полосы_РешениеБезФильтра_ТриПолосыПодОднимСлотом()
+    {
+        var gate = new BuildConcurrencyGate(2);
+        var free = new ConcurrentQueue<int>();
+        var launcher = new FakeLauncher(_processes, phase => phase switch
+        {
+            TestRunPhase.Build => Ok(),
+            TestRunPhase.List => Ok("list-tests.txt"),
+            _ => new Script("console-normal.txt", 0),
+        })
+        {
+            OnStart = _ => free.Enqueue(gate.Available),
+        };
+        var service = Service(launcher, gate);
+
+        var result = await service.RunDotnetAsync(SolutionRequest(), null, CancellationToken.None).WaitAsync(Wait);
+
+        // Полосы стартуют одновременно под ОДНИМ занятым слотом: сборка+подсчёт, затем A (шарды), H и N
+        launcher.Specs.Select(PhaseOf).Should().StartWith(
+            [TestRunPhase.Build, TestRunPhase.List], "сборка и подсчёт — по одному разу на весь прогон");
+        var tests = launcher.Specs.Where(s => PhaseOf(s) == TestRunPhase.Test).ToList();
+        tests.Should().HaveCount(4, "полоса A — 2 шарда по классам решения, H и N — по одному процессу");
+        free.Should().AllSatisfy(f => f.Should().Be(1, "весь прогон держит ровно один слот из двух"));
+        var filters = tests.Select(s => s.Args[s.Args.ToList().IndexOf("--filter") + 1]).ToList();
+        filters.Should().Contain(TestRunService.LaneFilterH, "полоса H — один процесс на всё решение")
+            .And.Contain(TestRunService.LaneFilterN);
+        // Раскладка могла сойтись: шардовые фильтры обязаны идти под combined-фильтром полосы A
+        tests.Where(s => s.Args[s.Args.ToList().IndexOf("--filter") + 1].Contains("FullyQualifiedName~"))
+            .Should().AllSatisfy(s => s.Args[s.Args.ToList().IndexOf("--filter") + 1]
+                .Should().StartWith("(" + TestRunService.LaneFilterA + ")&("));
+        // H — строго одна xunit-сборка за раз (-m:1), остальные — потолок решения (-m:6)
+        var hSpec = tests.Single(s => s.Args.Contains(TestRunService.LaneFilterH));
+        hSpec.Args.Should().Contain(TestRunService.LaneMaxCpuCountArg, "полоса H — не больше одного testhost")
+            .And.NotContain(TestRunService.MaxCpuCountArg);
+        tests.Where(s => s != hSpec).Should().AllSatisfy(s => s.Args.Should().Contain(TestRunService.MaxCpuCountArg));
+        tests.Select(s => s.Args.Single(a => a.StartsWith("trx;", StringComparison.Ordinal))).Should()
+            .BeEquivalentTo(
+                ["trx;LogFilePrefix=results-laneA-shard1", "trx;LogFilePrefix=results-laneA-shard2",
+                 "trx;LogFilePrefix=results-laneH", "trx;LogFilePrefix=results-laneN"],
+                "у каждой полосы свой TRX-префикс — упавшие с полосой в сводке");
+        // Шарды и полосы пишут в один и тот же каталог результатов (один прогон — одна папка)
+        tests.Select(s => s.Args[s.Args.ToList().IndexOf("--results-directory") + 1])
+            .Should().OnlyContain(dir => dir == tests[0].Args[tests[0].Args.ToList().IndexOf("--results-directory") + 1]);
+        result.Timings!.Lanes.Should().NotBeNull().And.HaveCount(3);
+        result.Timings.Lanes!.Select(l => l.Name).Should().Equal("A", "H", "N");
+        result.Timings.Lanes.Should().OnlyContain(l => !l.Aborted && l.Error == null && l.ExitCode == 0);
+        service.FormatResult(result).Should().Contain("Полосы: A — ")
+            .And.Contain("H — 1 процесс").And.Contain("N — 1 процесс");
+    }
+
+    // Инвариант полосы H: строго одна xunit-сборка за раз. Механизм — ключ -m:1 в спеке H:
+    // dotnet test передаёт его MSBuild, и -m:N задаёт число одновременных vstest/testhost
+    // (замер 2026-10-19: -m:6 давал 6; эталон H 2026-12-07: 6 одновременных из 40 сборок).
+    // Testhost внутри одного dotnet-процесса фейк-лаунчеру недостижим — контракт спека
+    // здесь единственная проверяемая поверхность; живая проба — подсчёт перекрытий в логе
+    [Fact]
+    public async Task Полосы_H_МаксимумОдинTesthost()
+    {
+        var launcher = new FakeLauncher(_processes, phase => phase switch
+        {
+            TestRunPhase.Build => Ok(),
+            TestRunPhase.List => Ok("list-tests.txt"),
+            _ => new Script("console-normal.txt", 0),
+        });
+        var service = Service(launcher, new BuildConcurrencyGate(2));
+
+        var result = await service.RunDotnetAsync(SolutionRequest(), null, CancellationToken.None).WaitAsync(Wait);
+
+        result.ExitCode.Should().Be(0);
+        launcher.Specs.Count(s => s.Args.Contains(TestRunService.LaneFilterH)).Should().Be(1, "H — один процесс");
+        var hSpec = launcher.Specs.Single(s => s.Args.Contains(TestRunService.LaneFilterH));
+        hSpec.Args.Should().Contain(TestRunService.LaneMaxCpuCountArg, "одна xunit-сборка за раз")
+            .And.NotContain(TestRunService.MaxCpuCountArg, "-m:6 давал 6 одновременных vstest из 40 сборок");
+    }
+
+    // Потолок полосы A с поправкой на соседние полосы: H и N держат бюджет шарда каждый —
+    // формула не должна считать их ядра и память свободными (Major 2 из R-В2-P2 2026-12-07)
+    [Fact]
+    public void Полосы_ПотолокПолосыА_УчитываетHиN()
+    {
+        // 24 ядра, тихо (load 0), запас 28 ГиБ: без поправки формула дала бы 6 шардов
+        // (24/4; память 28/3,5 = 8 не режет), с поправкой H+N (8 ядер, 7 ГиБ): 16/4 = 4
+        var service = new TestRunService(new FakeLauncher(_processes, _ => Ok()), new TestRunsOptions { MonolithShards = 8 },
+            new BuildConcurrencyGate(1), TimeSpan.FromSeconds(5), TimeSpan.Zero,
+            machine: () => new MachineSnapshot(24, 0.0, 28 * AdaptiveShards.GiB, 28 * AdaptiveShards.GiB));
+        service.ShardCountForLanes().Shards.Should().Be(4, "H и N держат бюджет 2 шардов: 8 ядер и 7 ГиБ");
+        service.ShardCount().Shards.Should().Be(6, "монолит смотрит на машину без поправки на полосы");
+
+        // Снапшота нет (/proc не читается) — Fallback, поправка не падает
+        var noProc = new TestRunService(new FakeLauncher(_processes, _ => Ok()), new TestRunsOptions(),
+            new BuildConcurrencyGate(1), TimeSpan.FromSeconds(5), TimeSpan.Zero, machine: () => null);
+        noProc.ShardCountForLanes().Shards.Should().Be(3, "нет /proc — фиксированное Fallback-значение");
+    }
+
+    // TRX-префиксы полос: у полосы A и её шардов — results-laneA*, H и N — свои; шарды
+    // монолита (results-shardN) БЕЗ полосы — ложный [A] у не-полосного прогона (R-В2-P2)
+    [Theory]
+    [InlineData("results-laneA-shard2_net10.0_1.trx", "A")]
+    [InlineData("results-laneA_net10.0_1.trx", "A")]
+    [InlineData("results-laneH_net10.0_1.trx", "H")]
+    [InlineData("results-laneN_net10.0_1.trx", "N")]
+    [InlineData("results-shard1_net10.0_1.trx", null)]
+    [InlineData("results_net10.0_1.trx", null)]
+    public void TrxLane_ПрефиксыПолос(string file, string? lane) => TestRunService.TrxLane(file).Should().Be(lane);
+
+    // Замок дерева по семействам: dotnet-прогон не мешает vitest в том же дереве (не дерутся
+    // за общие артефакты). Второй dotnet — по-прежнему отказ (ОдноДерево_ВторойПрогонПолучаетОтказ)
+    [Fact]
+    public async Task Полосы_DotnetИVitestВДереве_ОбаИдут()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "frontend"));
+        // Лаунчеры разные (план по фазе у лаунчера один), но конвейер общий — замок дерева общий:
+        // dotnet-прогон спит в фазе Test, vitest успевает пройти целиком рядом
+        var dotnetLauncher = new FakeLauncher(_processes, phase => phase == TestRunPhase.Test ? new Script(Sleep: true) : Ok());
+        var vitestLauncher = new FakeLauncher(_processes, phase => phase switch
+        {
+            TestRunPhase.List => Ok("vitest-list-two.txt"),
+            _ => new Script("vitest-default.txt", 1),
+        })
+        { JsonReport = "vitest-report.json" };
+        var pipeline = new PhasePipeline(new BuildConcurrencyGate(2), TimeSpan.FromSeconds(5));
+        var dotnetService = new TestRunService(dotnetLauncher, new TestRunsOptions(), pipeline,
+            TimeSpan.FromSeconds(5), null, machine: () => Quiet);
+        var vitestService = new TestRunService(vitestLauncher, new TestRunsOptions(), pipeline,
+            TimeSpan.FromSeconds(5), null, machine: () => Quiet);
+        using var cts = new CancellationTokenSource();
+
+        var dotnetRun = dotnetService.RunDotnetAsync(MonolithRequest(), null, cts.Token);
+        await dotnetLauncher.SleepStarted.Task.WaitAsync(Wait);
+
+        var vitestResult = await vitestService.RunAsync(VitestRequest(), null, CancellationToken.None).WaitAsync(Wait);
+
+        vitestResult.Refusal.Should().BeNull("vitest идёт рядом с dotnet-прогоном в том же дереве");
+        vitestResult.ExitCode.Should().Be(1);
+
+        cts.Cancel();
+        await dotnetRun.WaitAsync(Wait);
+    }
+
+    // Сводка без потерь: три полосы по 50 исходов каждая — 150 в счётчике, ничего не задвоилось
+    // и не потерялось. Полоса A одним процессом (n=1 — машина 4 ядра под нагрузкой)
+    [Fact]
+    public async Task Полосы_3ПолосыПоПолсотниРезультатов_150ВСводке()
+    {
+        var launcher = new FakeLauncher(_processes, phase => phase switch
+        {
+            TestRunPhase.Build => Ok(),
+            TestRunPhase.List => Ok("list-tests.txt"),
+            _ => new Script("console-lanes.txt", 0),
+        });
+        // 4 ядра под нагрузкой → n = min(2, max(1, 4/4)) = 1: полоса A одним процессом
+        var busy4 = new MachineSnapshot(4, 100, 31 * AdaptiveShards.GiB);
+        var service = new TestRunService(launcher, new TestRunsOptions(), new BuildConcurrencyGate(2),
+            TimeSpan.FromSeconds(5), TimeSpan.Zero, machine: () => busy4);
+
+        var result = await service.RunDotnetAsync(SolutionRequest(), null, CancellationToken.None).WaitAsync(Wait);
+
+        result.ExitCode.Should().Be(0);
+        result.Counts.Should().Be(new TestCounts(Passed: 150, Failed: 0, Skipped: 0), "3 полосы × 50 исходов");
+        result.Total.Should().Be(7, "общее число — из подсчёта всего решения");
+        result.Timings!.Lanes.Should().HaveCount(3).And.OnlyContain(l => l.ExitCode == 0 && !l.Aborted && l.Error == null);
+    }
+
+    // Падение одной полосы (красный прогон полосы) — остальные доходят, общий исход красный,
+    // исключения наружу нет
+    [Fact]
+    public async Task Полосы_ПадениеОднойПолосы_ОстальныеДоходят()
+    {
+        // Полоса H — красный прогон (упавшие из console-normal), полосы A и N — зелёные
+        var launcher = new FakeLauncher(_processes, phase => phase switch
+        {
+            TestRunPhase.Build => Ok(),
+            TestRunPhase.List => Ok("list-tests.txt"),
+            _ => new Script("console-normal.txt", 0),
+        }, "results-failed.trx", "results-passed.trx")
+        {
+            PlanBySpec = spec => spec.Args.Contains(TestRunService.LaneFilterH)
+                ? new Script("console-normal.txt", 1)
+                : new Script("console-normal.txt", 0),
+        };
+        var service = Service(launcher, new BuildConcurrencyGate(2));
+
+        var result = await service.RunDotnetAsync(SolutionRequest(), null, CancellationToken.None).WaitAsync(Wait);
+        result.Counts.Failed.Should().BeGreaterThan(0);
+        result.Timings!.Lanes.Should().HaveCount(3).And.OnlyContain(l => !l.Aborted && l.Error == null);
+        result.Timings.Lanes!.Single(l => l.Name == "H").ExitCode.Should().Be(1);
+        result.Timings.Lanes!.Where(l => l.Name != "H").Should().OnlyContain(l => l.ExitCode == 0);
+    }
+
+    // Сбой запуска одной полосы (нет dotnet / отказ среды) — красная полоса с текстом, остальные
+    // доходят, исключение наружу не выходит
+    [Fact]
+    public async Task Полосы_СбойЗапускаПолосы_КраснаяПолосаОстальныеДоходят()
+    {
+        // Бросает только процесс полосы H (по её фильтру); сборка, подсчёт и полосы A, N идут
+        var launcher = new FakeLauncher(_processes, phase => phase switch
+        {
+            TestRunPhase.Build => Ok(),
+            TestRunPhase.List => Ok("list-tests.txt"),
+            _ => new Script("console-normal.txt", 0),
+        })
+        {
+            ThrowOn = spec => spec.Args.Contains(TestRunService.LaneFilterH),
+        };
+        var service = Service(launcher, new BuildConcurrencyGate(2));
+
+        var result = await service.RunDotnetAsync(SolutionRequest(), null, CancellationToken.None).WaitAsync(Wait);
+
+        result.ExitCode.Should().BeNull("полоса H не вернула код выхода — сбой запуска");
+        result.Timings!.Lanes!.Single(l => l.Name == "H").Error.Should().Contain("dotnet не найден");
+        result.Timings.Lanes!.Where(l => l.Name != "H").Should().OnlyContain(l => l.ExitCode == 0 && l.Error == null);
+        service.FormatResult(result).Should().Contain("полоса «H» не запустилась (dotnet не найден)");
+    }
+
+    // Гашение по потолку: полосы не успели — сводка называет незаконченные полосы, исключений нет
+    [Fact]
+    public async Task Полосы_Потолок_НезаконченныеПолосыВСводке()
+    {
+        var launcher = new FakeLauncher(_processes, phase => phase == TestRunPhase.Test ? new Script(Sleep: true) : Ok());
+        var service = Service(launcher, new BuildConcurrencyGate(2), ceilingSeconds: 1);
+
+        var result = await service.RunDotnetAsync(SolutionRequest(), null, CancellationToken.None).WaitAsync(Wait);
+
+        result.TimedOut.Should().BeTrue();
+        launcher.Killed.Task.IsCompleted.Should().BeTrue("полосы гасятся по потолку");
+        result.Timings!.Lanes.Should().HaveCount(3).And.OnlyContain(l => l.Aborted);
+        service.FormatResult(result).Should().Contain("Не закончены: A, H, N");
+    }
+
+    // Один слот гейта на весь прогон решения: при лимите 1 чужая сборка в другом дереве ждёт
+    // до конца прогона, второй слот (семафор) не заводится
+    [Fact]
+    public async Task Полосы_ГейтЛимит1_ЧужаяСборкаЖдётДоКонцаПрогона()
+    {
+        var other = Path.Combine(Path.GetTempPath(), "ccs-lanes-gate-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(other);
+        File.WriteAllText(Path.Combine(other, "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+        var gate = new BuildConcurrencyGate(1);
+        var events = new ConcurrentQueue<string>();
+        var launcher = new FakeLauncher(_processes, phase => phase == TestRunPhase.Test ? new Script(Sleep: true) : Ok())
+        {
+            Events = events,
+            OnStart = spec => events.Enqueue(spec.WorkingDirectory == other ? "start:other" : "start:run"),
+        };
+        var pipeline = new PhasePipeline(gate, TimeSpan.FromSeconds(5));
+        var tests = new TestRunService(launcher, new TestRunsOptions(), pipeline, TimeSpan.FromSeconds(5), null,
+            machine: () => Quiet);
+        var build = new DotnetBuildService(launcher, new TestRunsOptions(), pipeline, TimeSpan.Zero, (_, _, _) => null);
+        using var cts = new CancellationTokenSource();
+
+        var run = tests.RunDotnetAsync(SolutionRequest(), null, cts.Token);
+        await launcher.SleepStarted.Task.WaitAsync(Wait);
+        gate.Available.Should().Be(0, "весь прогон держит единственный слот");
+
+        var buildRun = build.RunAsync(new DotnetBuildRequest(NewProject(), other, "sess-2", "App.csproj"),
+            _ => { }, CancellationToken.None);
+        cts.Cancel();
+        await run.WaitAsync(Wait);
+        var buildResult = await buildRun.WaitAsync(Wait);
+        buildResult.Refusal.Should().BeNull("после конца прогона слот освободился и сборка прошла");
+        // «Чужая сборка ждёт слот» — порядок стартов и гашений, а не окно ожидания: сборка
+        // стартует строго после гашения процессов прогона; сборка, начавшаяся при живом
+        // прогоне (слот не держится), вклинилась бы раньше и последним событием стала kill
+        events.Should().NotBeEmpty();
+        events.Last().Should().Be("start:other", "чужая сборка — после гашения прогоона, слот держится до конца");
+        events.Contains("kill").Should().BeTrue("прогон при отмене гасится через launcher.Kill");
+        Directory.Delete(other, recursive: true);
+    }
+
+    // --- учёт полных прогонов до L2 (В2-G1) ---
+
+    // Сервис с журналом: SolutionLanes=false — обычный конвейер build/list/test
+    // (полосы решения — предмет тестов полос, не этого)
+    private TestRunService LedgerService(FakeLauncher launcher, string dir) =>
+        new(launcher, new TestRunsOptions { SolutionLanes = false, FullRunsDirectory = dir }, new BuildConcurrencyGate(1),
+            TimeSpan.FromSeconds(5), TimeSpan.Zero, machine: () => Quiet,
+            fullRuns: new FullRunLedger(null) { GitHead = _ => ("feat/x", "abc1234") });
+
+    private TestRunRequest FullRequest(string? filter = null, string target = "backend/ClaudeHomeServer.slnx") =>
+        new(NewProject(), _root, "sess-full", Target: target, Filter: filter);
+
+    [Fact]
+    public async Task ПолныйПрогон_СтрокаВЖурнале_ИОтклонениеВСводке()
+    {
+        var dir = Path.Combine(_root, "full-runs");
+        var launcher = RealRun(testExit: 0);
+        var service = LedgerService(launcher, dir);
+
+        var result = await service.RunDotnetAsync(FullRequest(), null, CancellationToken.None).WaitAsync(Wait);
+
+        result.FullSolutionRun.Should().BeTrue();
+        result.ExitCode.Should().Be(0);
+        var lines = File.ReadAllLines(Path.Combine(dir, FullRunLedger.FileName));
+        lines.Length.Should().Be(1);
+        var json = JsonDocument.Parse(lines[0]).RootElement;
+        json.GetProperty("at").GetString().Should().NotBeNullOrEmpty();
+        json.GetProperty("sessionId").GetString().Should().Be("sess-full");
+        json.GetProperty("tree").GetString().Should().Be(_root);
+        json.GetProperty("branch").GetString().Should().Be("feat/x");
+        json.GetProperty("headSha").GetString().Should().Be("abc1234");
+        json.GetProperty("target").GetString().Should().Be("backend/ClaudeHomeServer.slnx");
+        json.GetProperty("outcome").GetString().Should().Be("success");
+        service.FormatResult(result).Should().Contain(TestRunSummaryFormatter.FullRunNote,
+            "сводка полного прогона называет отклонение от процесса");
+    }
+
+    [Fact]
+    public async Task ПрогонПроектаИлиСФильтром_ЗаписейНет()
+    {
+        var dir = Path.Combine(_root, "full-runs-none");
+        var launcher = RealRun(testExit: 0);
+        var service = LedgerService(launcher, dir);
+
+        await service.RunDotnetAsync(Request(), null, CancellationToken.None).WaitAsync(Wait);
+        await service.RunDotnetAsync(FullRequest(filter: "FullyQualifiedName~X"), null, CancellationToken.None).WaitAsync(Wait);
+        await service.RunDotnetAsync(FullRequest(target: "backend/affected.slnx"), null, CancellationToken.None).WaitAsync(Wait);
+
+        File.Exists(Path.Combine(dir, FullRunLedger.FileName)).Should().BeFalse(
+            "полный — только backend/ClaudeHomeServer.slnx без filter: affected.slnx и прогоны с filter не пишутся");
+    }
+
+    // Сбой записи в журнал (каталог недоступен, шов бросил) — прогон и сводка целы,
+    // исключение наружу не выходит
+    [Fact]
+    public async Task СбойЗаписиЖурнала_ПрогонИСводкаЦелы()
+    {
+        var launcher = RealRun(testExit: 0);
+        var ledger = new FullRunLedger(null)
+        {
+            GitHead = _ => ("feat/x", "abc1234"),
+            Write = _ => throw new IOException("каталог недоступен"),
+        };
+        var service = new TestRunService(launcher, new TestRunsOptions { SolutionLanes = false }, new BuildConcurrencyGate(1),
+            TimeSpan.FromSeconds(5), TimeSpan.Zero, machine: () => Quiet, fullRuns: ledger);
+
+        var result = await service.RunDotnetAsync(FullRequest(), null, CancellationToken.None).WaitAsync(Wait);
+
+        result.Refusal.Should().BeNull("сбой записи журнал не возвращает отказом");
+        result.Phase.Should().Be(TestRunPhase.Test);
+        result.ExitCode.Should().Be(0);
+        service.FormatResult(result).Should().Contain("dotnet test: все тесты прошли")
+            .And.Contain(TestRunSummaryFormatter.FullRunNote);
+    }
+
+    // --- журнал полных прогонов: параллельная запись и исходы ---
+    [Fact]
+    public void ИсходПрогона_Строкой()
+    {
+        TestRunResult Base(string? refusal, bool cancelled = false, bool timedOut = false, int? exit = null) =>
+            new(refusal, exit, cancelled, timedOut, TimeSpan.Zero, []);
+        FullRunLedger.OutcomeOf(Base(null, exit: 0)).Should().Be("success");
+        FullRunLedger.OutcomeOf(Base(null, exit: 1)).Should().Be("failed");
+        FullRunLedger.OutcomeOf(Base(null, cancelled: true, exit: null)).Should().Be("cancelled");
+        FullRunLedger.OutcomeOf(Base(null, timedOut: true, exit: null)).Should().Be("timeout");
+        FullRunLedger.OutcomeOf(Base("дерево занято")).Should().Be("refused");
+    }
+
+    // Два одновременных полных прогона в разных деревьях — обе строки целиком без перемешивания.
+    // Все 20 задач через TCS-барьер стартуют одновременно; лок на путь файла держит строки
+    [Fact]
+    public async Task ДвадцатьПараллельныхЗаписей_СтрокиЦелые()
+    {
+        var dir = Path.Combine(_root, "full-runs-parallel");
+        var ledger = new FullRunLedger(null) { GitHead = _ => (null, null) };
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var counter = 0;
+        var workers = Enumerable.Range(0, 20).Select(i => Task.Run(() =>
+        {
+            // Обратный барьер: последний добравшийся снимает всех — Task.Delay нет
+            if (Interlocked.Increment(ref counter) == 20) ready.TrySetResult();
+            ready.Task.Wait();
+            ledger.Append(dir, "s" + i, _root, "backend/ClaudeHomeServer.slnx",
+                new TestRunResult(null, 0, false, false, TimeSpan.Zero, []));
+        })).ToArray();
+        await Task.WhenAll(workers).WaitAsync(Wait);
+
+        var lines = File.ReadAllLines(Path.Combine(dir, FullRunLedger.FileName));
+        lines.Should().HaveCount(20);
+        lines.Should().OnlyContain(line => JsonDocument.Parse(line).RootElement.GetProperty("sessionId").GetString()!.StartsWith("s"),
+            "каждая строка — валидный JSON (без перемешивания под блокировкой)");
+    }
+
+    [Fact]
+    public void КаталогNull_ЗаписиНет()
+    {
+        var ledger = new FullRunLedger(null) { GitHead = _ => ("b", "c") };
+        FluentActions.Invoking(() => ledger.Append(null, "s", _root, "backend/ClaudeHomeServer.slnx",
+            new TestRunResult(null, 0, false, false, TimeSpan.Zero, []))).Should().NotThrow();
+        File.Exists(Path.Combine(_root, FullRunLedger.FileName)).Should().BeFalse();
+    }
 }
+
+

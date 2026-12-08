@@ -412,6 +412,24 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         }
     }
 
+    // Публичная запись в журнал фичи по задаче (Ф1 orchestrator-guard): обёртка над AppendJournal
+    // с той же страховкой — сбой не роняет вызывающий путь (журнал пишется из фоновых путей
+    // доставки доклада, где исключение отменило бы сам доклад). Пишет ТОЛЬКО для дочерней
+    // задачи фичи: у задачи без FeatureId журнала по «задаче» нет, эпик исключён — его журнал
+    // живёт по id эпика и пишется мутациями самого эпика (WriteJournalTransitions).
+    public void AppendDelegatorReportJournal(TaskItem task, string kind, string? reason = null, string? sessionId = null)
+    {
+        if (task.FeatureId is null || task.Role == TaskRoles.Feature) return;
+        AppendJournal(task.OwnerId ?? "", task.FeatureId, new FeatureJournalEntry
+        {
+            At = DateTime.UtcNow,
+            Kind = kind,
+            TaskId = task.Id,
+            Reason = reason,
+            SessionId = sessionId,
+        });
+    }
+
     // Каскад: файл журнала фичи удаляется ТОЛЬКО вместе с её ЭПИКОМ (Role=feature,
     // ключ — id самого эпика). У дочерней задачи (шаг/ревью/консультация) эпик жив,
     // поэтому её журнал НЕ сносится — иначе удаление ЛЮБОГО шага стирало бы всю историю
@@ -1821,6 +1839,10 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             if (wasDone)
             {
                 task.CompletionDelivered = false;
+                // Ф2: отложенная реакция — атрибут закрытого цикла, как CompletionDelivered:
+                // переоткрытая задача ждёт новый цикл, а не доставку доклада старого.
+                task.ReportReactionPendingAt = null;
+                task.ReportReactionPendingReason = null;
                 task.ClaudeResult = null;
                 // Отказ ревью b6c2bca9 (major 1): отметка запуска сбрасывается вместе с результатом —
                 // пара принадлежит закрытому циклу целиком. ClaudeStartedAt без ClaudeResult читается
@@ -2877,6 +2899,99 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         if (task is not null) WriteJournalTransitions(task, before);
         ScheduleSave();
         return claimed;
+    }
+
+    // Ф2 orchestrator-guard: пометка «реакция на доклад отложена» (task.ReportReactionPendingAt).
+    // Ставится в ReportToDelegatorAsync для причины feature_paused: карточка доклада остаётся,
+    // ход постановщика не поднимался, и при снятии паузы реакция обязана случиться. Снимается
+    // доставкой в карточке снятия паузы (Take), переоткрытием из Done (Update) и прямым ходом
+    // при гонке «пауза снялась до записи» (ClearReportReactionPending).
+    public TaskItem? MarkReportReactionPending(string id, string reason)
+    {
+        var task = _tasks.GetValueOrDefault(id);
+        if (task is null) return null;
+        var before = Capture(task);
+        task.ReportReactionPendingAt = DateTime.UtcNow;
+        task.ReportReactionPendingReason = reason;
+        WriteJournalTransitions(task, before);
+        ScheduleSave();
+        return task;
+    }
+
+    // Атомарный Take: возвращает задачи фичи владельца с живой пометкой и снимает её.
+    // Второй вызов получает пусто (CAS) — два параллельных снятия паузы называют доклад
+    // ровно в одной карточке снятия. Под тем же _saveLock, что TryMarkCompletionDelivered;
+    // журнал и Save — вне лока (Lock не реентерабелен, Save берёт тот же _saveLock).
+    // Шов перед локом — барьер двух параллельных снятий в тестах (гонка Take); в проде null.
+    internal Func<Task>? ReportReactionTakeInterleaveHook { get; set; }
+    public async Task<IReadOnlyList<TaskItem>> TakeReportReactionsPending(string featureId, string ownerId)
+    {
+        if (ReportReactionTakeInterleaveHook is { } hook) await hook();
+        var taken = new List<TaskItem>();
+        var snapshots = new List<(TaskItem Task, TaskTransition Snapshot)>();
+        lock (_saveLock)
+        {
+            foreach (var t in _tasks.Values)
+            {
+                if (t.FeatureId != featureId || t.OwnerId != ownerId || t.ReportReactionPendingAt is null) continue;
+                taken.Add(t);
+                snapshots.Add((t, Capture(t)));
+                t.ReportReactionPendingAt = null;
+                t.ReportReactionPendingReason = null;
+            }
+        }
+        foreach (var (t, s) in snapshots) WriteJournalTransitions(t, s);
+        if (taken.Count > 0) ScheduleSave();
+        return taken;
+    }
+
+    // Вернуть пометку: карточка снятия паузы не ушла (нет ключевого чата, пауза встала
+    // заново, доставка сорвалась) — шаг остаётся с отложенной реакцией, повторное снятие
+    // паузы подхватит его снова.
+    public void RestoreReportReactionPending(IReadOnlyCollection<string> ids, string reason)
+    {
+        if (ids.Count == 0) return;
+        var restored = new List<(TaskItem Task, TaskTransition Snapshot)>();
+        lock (_saveLock)
+        {
+            foreach (var id in ids)
+            {
+                var t = _tasks.GetValueOrDefault(id);
+                if (t is null || t.ReportReactionPendingAt is not null) continue;
+                restored.Add((t, Capture(t)));
+                t.ReportReactionPendingAt = DateTime.UtcNow;
+                t.ReportReactionPendingReason = reason;
+            }
+        }
+        foreach (var (t, s) in restored) WriteJournalTransitions(t, s);
+        if (restored.Count > 0) ScheduleSave();
+    }
+
+    // Снять свою пометку (одна задача): пауза снялась между проверкой FeatureIsPaused и
+    // записью пометки в ReportToDelegatorAsync — снятие паузы уже прошло с пустым Take,
+    // поэтому реакция уйдёт штатным ходом, пометка не нужна. Атомарно с Take (общий _saveLock).
+    public bool ClearReportReactionPending(string id)
+    {
+        bool cleared = false;
+        TaskItem? task = null;
+        var before = default(TaskTransition);
+        lock (_saveLock)
+        {
+            task = _tasks.GetValueOrDefault(id);
+            if (task is not null && task.ReportReactionPendingAt is not null)
+            {
+                before = Capture(task);
+                task.ReportReactionPendingAt = null;
+                task.ReportReactionPendingReason = null;
+                cleared = true;
+            }
+        }
+        if (task is not null && cleared)
+        {
+            WriteJournalTransitions(task, before);
+            ScheduleSave();
+        }
+        return cleared;
     }
 
     // Тестовый шов (образец — IndexSwapInterleaveHook): вызывается внутри атома удаления

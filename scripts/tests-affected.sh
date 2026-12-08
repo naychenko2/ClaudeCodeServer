@@ -25,11 +25,32 @@
 #   git diff --name-only A B | scripts/tests-affected.sh -   # список файлов со stdin
 #   git diff --name-status A B | scripts/tests-affected.sh - # то же со статусами (A/M/D/R…)
 #   scripts/tests-affected.sh -v [<base>|-]  # причины отбора — в stderr
+#   scripts/tests-affected.sh --explain [<base>|-]  # JSON с причинами отбора — в stdout
+#   scripts/tests-affected.sh --projects [<base>|-] # ВСЕ затронутые .csproj (не только *.Tests)
 #
 # Вывод: пути *.Tests.csproj от корня репозитория, по одному в строке, отсортированы;
 # пусто — тест-проекты не затронуты. Диагностика — только в stderr. Пример прогона
 # затронутых:
 #   scripts/tests-affected.sh | xargs -r -n1 dotnet test -v q -clp:ErrorsOnly
+#
+# Коды правил --explain (фиксированный словарь; машина читает, ПОЧЕМУ выбран проект):
+#   own              — файл внутри каталога проекта (backend/<проект>/…)
+#   graph            — проект достигнут по ProjectReference (жёсткое ребро), транзитивно
+#   soft             — мягкое ребро ReferenceOutputAssembly="false" (в набор, без продолжения)
+#   external-map     — точечная карта внешних чтений (frontend/src, frontend/modules,
+#                      docs/architecture/features.md, deploy/agent-install, worker_acestep)
+#   adr-contract     — контракт ADR, который читают .NET-тесты (ADR-013/022/023/025)
+#   claude-md        — CLAUDE.md (корень или вложенный) → Guards.Tests
+#   docs-add-delete  — A/D/R/C-правка docs/** или цели ссылки из карты → Guards.Tests + монолит
+#   fallback-all     — фолбэк «все тесты»: неизвестный путь, scripts/**, .github/**,
+#                      общие toolchain-конфиги, сбой git/разбора входа
+#
+# Формат --explain (stdout, один объект JSON):
+#   {"base": "<sha>"|null, "fallback": null|"<причина>",
+#    "projects": [{"path": "<csproj>", "reasons": [{"file": "<путь>", "rule": "<код>"}]}]}
+# base — null при входе из stdin; fallback — строка при фолбэке «все тесты» (у каждого
+# проекта появляется причина fallback-all). --projects меняет набор (все .csproj, в том
+# числе без тест-зависимых), --explain меняет формат; флаги комбинируются.
 #
 # Правила (консервативные — лучше лишний тест-проект, чем пропущенный):
 #   * файл внутри каталога проекта → этот проект (самый вложенный каталог с .csproj);
@@ -39,10 +60,18 @@
 #     PersonaZoneGuardTests) + CodeGraph.Tests (TypeScriptGraphProviderTests строит граф
 #     по всему frontend/src); frontend/src/features/team/teamMechanics.ts — дополнительно
 #     Team.Tests (TeamMechanicsCatalogTests читает этот файл точечно);
+#     frontend/src/components/feature/FeaturePageHeader.tsx — дополнительно
+#     Tasks.Tests (FeatureQueuePolicyTests читает этот файл точечно);
 #     frontend/modules/** → монолит (DynamicModuleFrontendGuardTests);
 #     docs/architecture/features.md → монолит (PlansControllerTests);
 #     deploy/agent-install/** → монолит (AgentDownloadsControllerTests);
 #     deploy/comfyui/audio/workers/worker_acestep.py → Images.Tests (LocalMediaAudioTests);
+#     backend/modules/** → монолит + Guards.Tests (repo-wide сторожи читают backend/**:
+#     SourceLinkGuardTests, SsrfSafeHandlerTests, DirectProjectAccessGuardTests; сам
+#     модуль — не тест-проект, жёстких рёбер к нему нет);
+#     backend/ClaudeHomeServer.Guards.Tests/** и backend/ClaudeHomeServer.Tests/** →
+#     CodeGraph.Tests (ConsumersTailContributorTests читает *.cs этих проектов
+#     по ContractGuardMap);
 #   * контракты ADR, которые читают .NET-тесты (M-правка тоже): docs/adr/ADR-013-turn-event-bus.md
 #     → Turn.Tests (TurnEventsMapContractTests); docs/adr/ADR-022-video-editor.md → VideoEditor.Tests
 #     (VideoContractExamplesTests); docs/adr/ADR-023-contracts.md → ChatContext.Tests
@@ -63,8 +92,17 @@ set -euo pipefail
 export LC_ALL=C
 
 VERBOSE=0
-if [ "${1:-}" = "-v" ]; then VERBOSE=1; shift; fi
-BASE_ARG="${1:-}"
+EXPLAIN=0
+MODE_PROJECTS=0
+BASE_ARG=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -v) VERBOSE=1; shift ;;
+    --explain) EXPLAIN=1; shift ;;
+    --projects) MODE_PROJECTS=1; shift ;;
+    *) BASE_ARG="$1"; shift; break ;;
+  esac
+done
 
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
@@ -79,6 +117,7 @@ PERSONAS_TESTS="backend/ClaudeHomeServer.Personas.Tests/ClaudeHomeServer.Persona
 GUARDS_TESTS="backend/ClaudeHomeServer.Guards.Tests/ClaudeHomeServer.Guards.Tests.csproj"
 IMAGES_TESTS="backend/ClaudeHomeServer.Images.Tests/ClaudeHomeServer.Images.Tests.csproj"
 TEAM_TESTS="backend/ClaudeHomeServer.Team.Tests/ClaudeHomeServer.Team.Tests.csproj"
+TASKS_TESTS="backend/ClaudeHomeServer.Tasks.Tests/ClaudeHomeServer.Tasks.Tests.csproj"
 CODEGRAPH_TESTS="backend/ClaudeHomeServer.CodeGraph.Tests/ClaudeHomeServer.CodeGraph.Tests.csproj"
 TURN_TESTS="backend/ClaudeHomeServer.Turn.Tests/ClaudeHomeServer.Turn.Tests.csproj"
 VIDEOEDITOR_TESTS="backend/ClaudeHomeServer.VideoEditor.Tests/ClaudeHomeServer.VideoEditor.Tests.csproj"
@@ -86,6 +125,7 @@ CHATCONTEXT_TESTS="backend/ClaudeHomeServer.ChatContext.Tests/ClaudeHomeServer.C
 
 # --- список изменённых файлов: строки "STATUS<TAB>ПУТЬ"; пустой статус — статус неизвестен ---
 INPUT=""
+BASE_SHA=""   # SHA базы для --explain; пуст при входе из stdin
 if [ "$BASE_ARG" = "-" ]; then
   RAW="$(cat)"
   if [ -z "$RAW" ]; then
@@ -100,6 +140,7 @@ if [ "$BASE_ARG" = "-" ]; then
 else
   BASE="${BASE_ARG:-$(git merge-base HEAD master 2>/dev/null || git rev-parse HEAD~1 2>/dev/null || true)}"
   [ -n "$BASE" ] || die "не удалось определить base: нет master и нет аргумента <base>"
+  BASE_SHA="$(git rev-parse "$BASE" 2>/dev/null || true)"
   INPUT="$(git diff --name-status "$BASE")" || die "git diff --name-status $BASE не удался"
   while IFS= read -r f; do
     [ -n "$f" ] && INPUT+=$'\nA\t'"$f"
@@ -117,7 +158,8 @@ while IFS= read -r csproj; do
 done < <(find backend -name '*.csproj' -not -path '*/bin/*' -not -path '*/obj/*' -not -path '*/node_modules/*' | sort)
 
 for p in "$MONOLITH" "$PERSONAS_TESTS" "$GUARDS_TESTS" "$IMAGES_TESTS" \
-         "$TEAM_TESTS" "$CODEGRAPH_TESTS" "$TURN_TESTS" "$VIDEOEDITOR_TESTS" "$CHATCONTEXT_TESTS"; do
+         "$TEAM_TESTS" "$TASKS_TESTS" "$CODEGRAPH_TESTS" "$TURN_TESTS" \
+         "$VIDEOEDITOR_TESTS" "$CHATCONTEXT_TESTS"; do
   [ -n "${PROJ_DIR[$p]:-}" ] || die "карта внешних владельцев ссылается на несуществующий проект: $p"
 done
 
@@ -204,11 +246,18 @@ is_map_target() {  # путь → является ли целью ссылки 
 
 # --- файлы → затронутые проекты (прямо) ---
 declare -A AFFECTED
+declare -A REASONS        # проект → строки "файл|правило" (для --explain)
+FALLBACK_FILES=""         # файлы, вызвавшие фолбэк «все тесты» (по строке на файл)
 FULL_REASON=""
 
-add_owner() { AFFECTED["$1"]="$2"; why "файл $2 → проект $1"; }
+add_owner() {  # проект файл правило
+  AFFECTED["$1"]="$2"
+  REASONS["$1"]+="$2|$3"$'\n'
+  why "файл $2 → проект $1 ($3)"
+}
 full_set() {
   [ -n "$FULL_REASON" ] || FULL_REASON="$1"
+  FALLBACK_FILES+="$2"$'\n'
   why "файл $2 → все тесты: $1"
 }
 
@@ -231,41 +280,54 @@ classify_file() {  # путь + статус → владельцы или по�
 
   case "$f" in
     CLAUDE.md|*/CLAUDE.md)
-      add_owner "$GUARDS_TESTS" "$f"
+      add_owner "$GUARDS_TESTS" "$f" claude-md
       o="$(owner_of "$f")"
-      [ -n "$o" ] && add_owner "$o" "$f"
+      [ -n "$o" ] && add_owner "$o" "$f" own
       return 0 ;;
   esac
 
   if status_sensitive "$st" && is_map_target "$f"; then
     why "файл $f — цель ссылки из карты"
-    add_owner "$GUARDS_TESTS" "$f"
-    add_owner "$MONOLITH" "$f"
+    add_owner "$GUARDS_TESTS" "$f" docs-add-delete
+    add_owner "$MONOLITH" "$f" docs-add-delete
   fi
 
   case "$f" in
     backend/*)
       o="$(owner_of "$f")"
-      if [ -n "$o" ]; then add_owner "$o" "$f"; else full_set "общий конфиг backend/ вне каталога проекта" "$f"; fi
+      if [ -n "$o" ]; then add_owner "$o" "$f" own; else full_set "общий конфиг backend/ вне каталога проекта" "$f"; fi
+      # внешние читатели этих путей — repo-wide сторожи и ConsumersTailContributorTests
+      case "$f" in
+        backend/modules/*)
+          add_owner "$MONOLITH" "$f" external-map
+          add_owner "$GUARDS_TESTS" "$f" external-map ;;
+        backend/ClaudeHomeServer.Guards.Tests/*|backend/ClaudeHomeServer.Tests/*)
+          add_owner "$CODEGRAPH_TESTS" "$f" external-map ;;
+      esac
       return 0 ;;
     scripts/*|.github/*)
       full_set "меняется сам раннер/гейт проверки" "$f"; return 0 ;;
     frontend/src/features/team/teamMechanics.ts)
       # точечный читатель — TeamMechanicsCatalogTests (Team.Tests); остальной frontend/src — нет
-      add_owner "$MONOLITH" "$f"; add_owner "$PERSONAS_TESTS" "$f"
-      add_owner "$TEAM_TESTS" "$f"; add_owner "$CODEGRAPH_TESTS" "$f"; return 0 ;;
+      add_owner "$MONOLITH" "$f" external-map; add_owner "$PERSONAS_TESTS" "$f" external-map
+      add_owner "$TEAM_TESTS" "$f" external-map; add_owner "$CODEGRAPH_TESTS" "$f" external-map; return 0 ;;
+    frontend/src/components/feature/FeaturePageHeader.tsx)
+      # точечный читатель — FeatureQueuePolicyTests (QUEUE_DENIED); остальной frontend/src — без Tasks.Tests
+      add_owner "$MONOLITH" "$f" external-map; add_owner "$PERSONAS_TESTS" "$f" external-map
+      add_owner "$CODEGRAPH_TESTS" "$f" external-map; add_owner "$TASKS_TESTS" "$f" external-map
+      return 0 ;;
     frontend/src/*)
       # CodeGraph.Tests строит TS-граф по всему frontend/src (TypeScriptGraphProviderTests)
-      add_owner "$MONOLITH" "$f"; add_owner "$PERSONAS_TESTS" "$f"
-      add_owner "$CODEGRAPH_TESTS" "$f"; return 0 ;;
+      add_owner "$MONOLITH" "$f" external-map; add_owner "$PERSONAS_TESTS" "$f" external-map
+      add_owner "$CODEGRAPH_TESTS" "$f" external-map; return 0 ;;
     frontend/modules/*)
-      add_owner "$MONOLITH" "$f"; return 0 ;;
+      add_owner "$MONOLITH" "$f" external-map; return 0 ;;
     docs/architecture/features.md)
-      add_owner "$MONOLITH" "$f"; return 0 ;;
+      add_owner "$MONOLITH" "$f" external-map; return 0 ;;
     deploy/agent-install/*)
-      add_owner "$MONOLITH" "$f"; return 0 ;;
+      add_owner "$MONOLITH" "$f" external-map; return 0 ;;
     deploy/comfyui/audio/workers/worker_acestep.py)
-      add_owner "$IMAGES_TESTS" "$f"; return 0 ;;
+      add_owner "$IMAGES_TESTS" "$f" external-map; return 0 ;;
     package.json|package-lock.json|global.json|frontend/package.json|frontend/package-lock.json|frontend/tsconfig*.json|frontend/vite.config.*|frontend/vitest.config.*|frontend/playwright*.config.*|frontend/eslint*.config.*|frontend/eslint-rules/*)
       full_set "общий package/toolchain-конфиг влияет за пределы фронта" "$f"; return 0 ;;
     frontend/*)
@@ -273,13 +335,13 @@ classify_file() {  # путь + статус → владельцы или по�
     docs/*)
       # контракты этих ADR читают .NET-тесты — их владелец добавляется и при M-правке текста
       case "$f" in
-        docs/adr/ADR-013-turn-event-bus.md) add_owner "$TURN_TESTS" "$f" ;;
-        docs/adr/ADR-022-video-editor.md) add_owner "$VIDEOEDITOR_TESTS" "$f" ;;
-        docs/adr/ADR-023-contracts.md) add_owner "$CHATCONTEXT_TESTS" "$f" ;;
-        docs/adr/ADR-025-contracts.md) add_owner "$MONOLITH" "$f" ;;
+        docs/adr/ADR-013-turn-event-bus.md) add_owner "$TURN_TESTS" "$f" adr-contract ;;
+        docs/adr/ADR-022-video-editor.md) add_owner "$VIDEOEDITOR_TESTS" "$f" adr-contract ;;
+        docs/adr/ADR-023-contracts.md) add_owner "$CHATCONTEXT_TESTS" "$f" adr-contract ;;
+        docs/adr/ADR-025-contracts.md) add_owner "$MONOLITH" "$f" adr-contract ;;
       esac
       if status_sensitive "$st"; then
-        add_owner "$GUARDS_TESTS" "$f"; add_owner "$MONOLITH" "$f"
+        add_owner "$GUARDS_TESTS" "$f" docs-add-delete; add_owner "$MONOLITH" "$f" docs-add-delete
       else
         why "файл $f — правка содержимого документа: внешних .NET-владельцев нет"
       fi
@@ -329,11 +391,91 @@ while [ "${#queue[@]}" -gt 0 ]; do
   done
 done
 
-# --- вывод: только *.Tests.csproj ---
+# --- причины отбора (для --explain): фиксированная точка по тому же графу ---
+# Причина проекта-приёмника = причины его источников с кодом правила ребра (graph/soft).
+# Каждая итерация ПЕРЕСОБИРАЕТ карту из предыдущей с дедупликацией sort -u: инкрементальное
+# накопление копий растит списки причин экспоненциально и не сходится. Итеративность нужна,
+# потому что причины могут прийти в проект уже после его «раскрытия» (входящее ребро из
+# проекта, раскрытого позже).
+declare -A REASONS_FINAL
+if [ "$EXPLAIN" = 1 ]; then
+  declare -A CUR NEXT
+  for p in "${!SEEN[@]}"; do CUR["$p"]="${REASONS[$p]:-}"; done
+  changed=1
+  while [ "$changed" = 1 ]; do
+    changed=0
+    unset NEXT; declare -A NEXT
+    for p in "${!SEEN[@]}"; do NEXT["$p"]="${REASONS[$p]:-}"; done
+    for p in "${!EXPANDED[@]}"; do
+      for entry in ${RDEPS[$p]:-}; do
+        dep="${entry%|soft}"
+        if [ "$entry" = "$dep" ]; then rule="graph"; else rule="soft"; fi
+        while IFS= read -r e; do
+          [ -n "$e" ] || continue
+          NEXT["$dep"]+="${e%%|*}|$rule"$'\n'
+        done <<< "${CUR[$p]:-}"
+      done
+    done
+    for p in "${!SEEN[@]}"; do
+      a="$(printf '%s\n' "${CUR[$p]:-}" | sort -u)"
+      b="$(printf '%s\n' "${NEXT[$p]:-}" | sort -u)"
+      CUR["$p"]="$b"
+      REASONS_FINAL["$p"]="$b"
+      [ "$a" = "$b" ] || changed=1
+    done
+  done
+fi
+
+# --- JSON-вывод (--explain) ---
+json_escape() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+
+emit_explain() {
+  local base_json="null" fb_json="null" out first p entries e f r rfirst
+  [ -n "$BASE_SHA" ] && base_json="\"$(json_escape "$BASE_SHA")\""
+  [ -n "$FULL_REASON" ] && fb_json="\"$(json_escape "$FULL_REASON")\""
+  out="{\"base\": $base_json, \"fallback\": $fb_json, \"projects\": ["
+  first=1
+  for p in "${ALL_PROJECTS[@]}"; do
+    # --projects расширяет набор до всех .csproj; по умолчанию — только *.Tests.csproj
+    if [ "$MODE_PROJECTS" = 0 ]; then
+      case "$p" in *.Tests.csproj) : ;; *) continue ;; esac
+    fi
+    { [ -n "$FULL_REASON" ] || [ -n "${SEEN[$p]:-}" ]; } || continue
+    [ "$first" = 1 ] || out+=", "
+    first=0
+    out+="{\"path\": \"$(json_escape "$p")\", \"reasons\": ["
+    entries="${REASONS_FINAL[$p]:-}"
+    if [ -n "$FULL_REASON" ]; then
+      while IFS= read -r f; do
+        [ -n "$f" ] && entries+=$'\n'"$f|fallback-all"
+      done <<< "$FALLBACK_FILES"
+      entries="$(printf '%s\n' "$entries" | sort -u)"
+    fi
+    rfirst=1
+    while IFS= read -r e; do
+      [ -n "$e" ] || continue
+      f="${e%%|*}"; r="${e##*|}"
+      [ "$rfirst" = 1 ] || out+=", "
+      rfirst=0
+      out+="{\"file\": \"$(json_escape "$f")\", \"rule\": \"$r\"}"
+    done <<< "$entries"
+    out+="]}"
+  done
+  out+="]}"
+  printf '%s\n' "$out"
+}
+
+if [ "$EXPLAIN" = 1 ]; then
+  emit_explain
+  exit 0
+fi
+
+# --- вывод: только *.Tests.csproj (или все .csproj с --projects) ---
 {
   for p in "${ALL_PROJECTS[@]}"; do
-    case "$p" in *.Tests.csproj)
-      if [ -n "$FULL_REASON" ] || [ -n "${SEEN[$p]:-}" ]; then echo "$p"; fi ;;
-    esac
+    if [ "$MODE_PROJECTS" = 0 ]; then
+      case "$p" in *.Tests.csproj) : ;; *) continue ;; esac
+    fi
+    if [ -n "$FULL_REASON" ] || [ -n "${SEEN[$p]:-}" ]; then echo "$p"; fi
   done
 } | sort -u

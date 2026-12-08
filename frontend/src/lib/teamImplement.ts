@@ -391,8 +391,42 @@ export function teamEscalationTone(kind: TeamEscalationKind): TeamEscalationTone
     case 'needsClarification':
       return 'muted';
     case 'waveAdded': return 'work';
+    // Сторож фичи (В2-W2): фича стоит и ждёт решения человека — проблема, а не
+    // плановая пауза. Явный кейс, чтобы вид не читался как «незнакомый с бэка»
+    case 'feature_stalled': return 'warning';
     default: return 'warning';
   }
+}
+
+// Сторож фичи (В2-W2): карточка «фича стоит» публикуется в КЛЮЧЕВОМ чате фичи,
+// где режима штаба нет (session.teamImplement не задан), но человек должен мочь
+// ответить её кнопками («Продолжить» / «Пауза» / «Взять вручную») — тем же методом
+// хаба RespondTeamEscalation, что у карточек штаба. Заголовок, подпись и кнопки
+// берутся из карточки (бэкенд — источник правды), на фронте у вида своя только
+// распознающая логика: этот вид отвечает и вне штаба, остальные — нет
+export function isFeatureStalledEscalation(kind: TeamEscalationKind): boolean {
+  return kind === 'feature_stalled';
+}
+
+// Есть ли в ленте открытая карточка сторожа фичи. По ней ChatPanel заводит контекст
+// ответа в чате без штаба: иначе кнопки карточки остались бы серыми (ctx === null)
+export function hasOpenFeatureStalledCard(items: ChatItem[]): boolean {
+  return items.some(it => it.kind === 'team_escalation' && !it.escalation.resolved
+    && isFeatureStalledEscalation(it.escalation.kind));
+}
+
+// Какой контекст ответа нужен чату: 'staff' — режим включён (штабный чат);
+// 'featureGuard' — режима нет, но в ленте есть открытая карточка сторожа
+// (ключевой чат фичи, В2-W2); null — контекст не нужен, карточки только читаются.
+// Единая точка: ChatPanel создаёт ctx через неё, и тесты строят ctx той же функцией —
+// откат условия (например, «только teamImplementState») покраснит тест
+// «3 активные кнопки вне штаба»
+export type TeamEscalationCtxMode = 'staff' | 'featureGuard' | null;
+
+export function teamEscalationCtxMode(hasStaffMode: boolean, items: ChatItem[]): TeamEscalationCtxMode {
+  if (hasStaffMode) return 'staff';
+  if (hasOpenFeatureStalledCard(items)) return 'featureGuard';
+  return null;
 }
 
 // Информационная карточка: практика НЕ остановлена, работа идёт (зеркало

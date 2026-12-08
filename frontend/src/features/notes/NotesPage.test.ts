@@ -41,11 +41,14 @@ function findButtonByText(container: AnyNode, text: string): AnyNode | null {
   walk(container);
   return hit;
 }
-// Пилюля чипа — единственный element-ребёнок кнопки мобильной ветки ui/Chip
+// Пилюля чипа — единственный element-ребёнок кнопки мобильной ветки ui/Chip.
+// Хелпер требует РОВНО ОДНОГО element-ребёнка, а не берёт первого: если в Chip
+// появится ведущая иконка/бейдж вне пилюли, кейсы покраснеют с внятной ошибкой,
+// а не тихо проверят не тот узел.
 function pillOf(btn: AnyNode): AnyNode {
-  const pill = btn.childNodes.find(c => c.nodeType === 1);
-  if (!pill) throw new Error('у чипа нет пилюли');
-  return pill;
+  const els = btn.childNodes.filter(c => c.nodeType === 1);
+  if (els.length !== 1) throw new Error(`у чипа ${els.length} element-детей, ожидалась одна пилюля`);
+  return els[0];
 }
 
 // === Мок leaf-зависимостей (kit реэкспортирует из тех же модулей) ===
@@ -232,7 +235,7 @@ describe('NotesPage: клик по ui/Chip переключает фильтр',
     root.unmount();
   });
 
-  it('повторный клик снимает фильтр (selected → transparent)', () => {
+  it('повторный клик снимает фильтр (selected → bgInset)', () => {
     const { root, container } = mountNotes();
     expandFilters(container);
     const btn = findButtonByText(container, 'идея');

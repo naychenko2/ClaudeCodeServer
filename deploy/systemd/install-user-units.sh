@@ -21,6 +21,16 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 USER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+
+# Машинно-специфичные файлы — переопределяются env под другую площадку (например,
+# deploy/selectel/). Дефолты — боевые файлы этой машины.
+#   CCS_SERVICE_UNIT  — юнит ccs.service;
+#   CCS_SLICE_LIMITS  — drop-in MemoryMax для ccs-agents.slice;
+#   CCS_GC_HEAPS      — drop-in потолка куч GC; пустая строка — не ставить
+#                       (нужен только на машинах с большим числом ядер).
+SERVICE_UNIT="${CCS_SERVICE_UNIT:-$REPO_ROOT/deploy/systemd/ccs.service}"
+SLICE_LIMITS="${CCS_SLICE_LIMITS:-$REPO_ROOT/deploy/systemd/ccs-agents.slice.d/50-memory-limits.conf}"
+GC_HEAPS="${CCS_GC_HEAPS-$REPO_ROOT/deploy/systemd/ccs.service.d/55-gc-heaps.conf}"
 DRY_RUN=0
 RESTART=0
 
@@ -59,12 +69,13 @@ fi
 run install -d -m 0755 "$USER_DIR/ccs.service.d"
 run install -d -m 0755 "$USER_DIR/ccs-agents.slice.d"
 
-run install -m 0644 "$REPO_ROOT/deploy/systemd/ccs.service" "$USER_DIR/ccs.service"
+run install -m 0644 "$SERVICE_UNIT" "$USER_DIR/ccs.service"
 run install -m 0644 "$REPO_ROOT/deploy/systemd/ccs.service.d/50-oom-preference.conf" \
   "$USER_DIR/ccs.service.d/50-oom-preference.conf"
-run install -m 0644 "$REPO_ROOT/deploy/systemd/ccs.service.d/55-gc-heaps.conf" \
-  "$USER_DIR/ccs.service.d/55-gc-heaps.conf"
-run install -m 0644 "$REPO_ROOT/deploy/systemd/ccs-agents.slice.d/50-memory-limits.conf" \
+if [[ -n $GC_HEAPS ]]; then
+  run install -m 0644 "$GC_HEAPS" "$USER_DIR/ccs.service.d/55-gc-heaps.conf"
+fi
+run install -m 0644 "$SLICE_LIMITS" \
   "$USER_DIR/ccs-agents.slice.d/50-memory-limits.conf"
 run install -m 0644 "$REPO_ROOT/deploy/systemd/ccs-agents.slice.d/50-oom-preference.conf" \
   "$USER_DIR/ccs-agents.slice.d/50-oom-preference.conf"

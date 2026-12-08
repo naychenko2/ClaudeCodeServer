@@ -189,6 +189,129 @@ systemctl stop ufw-safety-rollback.timer
 | 3 | Ограничить 22/tcp списком адресов (наш выход `185.10.130.23` + админы заказчика) | заказчик (список адресов), мы (правило ufw) | не сделано: без согласованного списка есть риск потерять вход; пока 22 открыт всем, вход только по ключу |
 | 4 | Egress до Anthropic (`api.anthropic.com`, `downloads.claude.ai` — 403 из региона) | заказчик (решение по модели/прокси) | ждём п.1 «Решений заказчика» |
 
+## ОС и юниты
+
+Сделано 2026-12-08 (Р3) по SSH `root@87.228.24.16`.
+
+### Пакеты
+
+| Пакет | Версия | Откуда |
+|---|---|---|
+| `dotnet-sdk-10.0`, `aspnetcore-runtime-10.0` | SDK 10.0.115, рантайм 10.0.15 (`/usr/bin/dotnet`) | Ubuntu (`resolute-updates`) |
+| `git` | 2.53.0 | Ubuntu |
+| `nodejs`, `npm` | 22.22.1 (LTS), npm 9.2.0 | Ubuntu |
+| `jq` | 1.8.1 | Ubuntu |
+| `rclone` | 1.60.1 (для Р13) | Ubuntu |
+| `caddy` | 2.11.9 | официальный репозиторий Caddy (cloudsmith): в Ubuntu 2.6.2 |
+
+```bash
+export DEBIAN_FRONTEND=noninteractive
+apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl gpg
+curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/gpg.key \
+  | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt \
+  -o /etc/apt/sources.list.d/caddy-stable.list
+apt-get update
+apt-get install -y dotnet-sdk-10.0 aspnetcore-runtime-10.0 git nodejs npm jq rclone caddy
+```
+
+Docker ставится в Р4 (образ песочницы).
+
+### Пользователь и каталоги
+
+`ccs` (uid 1000): без sudo, пароль заблокирован (`passwd -S` → `L`), вход только по ключу
+`ccs-selectel-rr`. Все команды идемпотентны.
+
+```bash
+id ccs >/dev/null 2>&1 || useradd --create-home --shell /bin/bash --user-group ccs
+passwd -l ccs
+install -d -o ccs -g ccs -m 700 /home/ccs/.ssh
+grep ccs-selectel-rr /root/.ssh/authorized_keys > /home/ccs/.ssh/authorized_keys
+chown ccs:ccs /home/ccs/.ssh/authorized_keys && chmod 600 /home/ccs/.ssh/authorized_keys
+loginctl enable-linger ccs
+install -d -o ccs -g ccs -m 755 /opt/ccs /opt/ccs/{app,staging,releases,agent-releases} /srv/ccs
+install -d -o ccs -g ccs -m 750 /srv/ccs/{data,projects}
+```
+
+### Юниты
+
+Копии под площадку лежат здесь, боевые `deploy/systemd/*` не меняются:
+
+| Файл | Отличие от боевого |
+|---|---|
+| [`ccs.service`](ccs.service) | пользователь `ccs` в `PATH`, нет файла NT-хэшей WebDAV, заготовка `HTTPS_PROXY`/`NO_PROXY` закомментирована до решения по модели (п.1) |
+| [`ccs-agents.slice.d/50-memory-limits.conf`](ccs-agents.slice.d/50-memory-limits.conf) | `MemoryMax=16G` под эту ВМ, расчёт — ниже |
+
+Drop-in потолка куч GC (`55-gc-heaps.conf`) на площадке не ставится: он под машину на
+192 потока, здесь 8 vCPU. Остальные drop-in'ы (`50-oom-preference.conf` у сервиса и
+slice) — штатные.
+
+Установка — штатными скриптами из копии репозитория на ВМ; машинные файлы подменяются
+env-переменными `install-user-units.sh` (дефолты — боевые файлы, на нашем бою поведение
+прежнее):
+
+```bash
+# root: порог oomd на user@.service и лимиты inotify
+./deploy/systemd/install-system-tuning.sh
+# ccs (ssh ccs@…): юниты, drop-in'ы, таймер уборки /tmp; сервис не запускается
+CCS_SERVICE_UNIT=$PWD/deploy/selectel/ccs.service \
+CCS_SLICE_LIMITS=$PWD/deploy/selectel/ccs-agents.slice.d/50-memory-limits.conf \
+CCS_GC_HEAPS= \
+  ./deploy/systemd/install-user-units.sh
+```
+
+`ccs.service` только включён (`enabled`), стартует впервые после выкладки сборки (Р5–Р6).
+
+### Расчёт `MemoryMax`
+
+По правилу [deploy/systemd/README.md](../systemd/README.md) «Как считать `MemoryMax`»:
+
+| Потребитель | Объём |
+|---|---|
+| RAM ВМ (`free -b`: 33 649 414 144 B), swap нет | 31 GiB |
+| `ccs.service` (бэкенд) | −3 GiB |
+| песочница `cc-sandbox` (Docker, вне slice) | −4 GiB |
+| OnlyOffice DS (Docker, вне slice) | −3 GiB |
+| система, journald, Caddy, файловый кэш (~10 %) | −3 GiB |
+| **остаток на `ccs-agents.slice`** | ~18 GiB |
+| `MemoryMax` | **16G** (`17179869184`) |
+
+`MemoryHigh` не ставится (`infinity`). Подкачки нет, поэтому потолок — единственная
+защита от глобального OOM. Сменился размер ВМ или состав соседей (Dify, медиа) —
+пересчитать. Per-scope лимит `Execution:Isolation` (Р5) — не выше 16G.
+
+### Обратный прокси
+
+[`Caddyfile`](Caddyfile) → `/etc/caddy/Caddyfile`, домен — переменная `CCS_DOMAIN`
+(дефолт в файле — временный `87.228.24.16.sslip.io`):
+
+```bash
+install -m 0644 deploy/selectel/Caddyfile /etc/caddy/Caddyfile
+install -d /etc/systemd/system/caddy.service.d
+printf '[Service]\nEnvironment=CCS_DOMAIN=87.228.24.16.sslip.io\n' \
+  > /etc/systemd/system/caddy.service.d/10-ccs-domain.conf
+systemctl daemon-reload && systemctl enable --now caddy && systemctl restart caddy
+```
+
+Смена домена — правка drop-in и `systemctl restart caddy`; сертификат Caddy получит сам.
+Пути `/hubs/*`, `/api/devices/exec`, `/gw/t/*` идут без буферизации (`flush_interval -1`)
+и без сжатия, таймауты до бэкенда — 24 ч, WebSocket при перезагрузке конфига живут до 1 ч.
+Kestrel — только `http://127.0.0.1:5000` (Р5).
+
+Сертификат Let's Encrypt (`CN = 87.228.24.16.sslip.io`, издатель `YE1`) выпущен
+2026-12-08, до первого старта бэкенда ответ — 502. Сразу после выпуска пошли сканеры
+по CT-логу (`/.git/HEAD`, `/secrets.json`): адрес публичный с первой минуты.
+
+### Проверка
+
+```bash
+systemctl --user -M ccs@ show ccs-agents.slice -p MemoryMax -p MemoryHigh   # 17179869184 / infinity
+loginctl show-user ccs -p Linger                                            # Linger=yes
+systemctl --user -M ccs@ is-enabled ccs                                     # enabled
+caddy validate --config /etc/caddy/Caddyfile                                # Valid configuration
+curl -sS -o /dev/null -w '%{http_code}\n' https://87.228.24.16.sslip.io/    # 502 до старта, TLS без -k
+```
+
 ## Решения заказчика
 
 Вопросы из разреза `2f815b01` §6. Для модели, домена, сайзинга, обновлений и git

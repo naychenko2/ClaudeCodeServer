@@ -21,9 +21,12 @@ import { loadRemote, registerRemotes } from '@module-federation/runtime';
 import { api } from '../api';
 // Статические фичи (пока не MF-remote): side-effect-импорт регистрирует манифест
 // при загрузке реестра. «Локальные модели» — панель правого рельса, гейт — у фичи;
-// «Плагины» — вклад в ленту чата (карточка черновика build-it-yourself)
+// «Плагины» — вклад в ленту чата (карточка черновика build-it-yourself);
+// «Гигиена проектов» — админ-панель правого рельса с точкой состояния (S5),
+// гейт — у фичи (только админ)
 import '../../features/localModel/registry';
 import '../../features/plugins/registry';
+import '../../features/projectHygiene/registry';
 
 // ===== Загрузка subsystem-remotes через Module Federation =====
 

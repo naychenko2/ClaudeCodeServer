@@ -25,6 +25,7 @@ import { useDevicesMenuVisible } from '../features/desktop/deviceOptions';
 import { openDeployModal } from '../lib/deployState';
 import { PowerModal } from './PowerModal';
 import { RemoteCommandsModal } from './RemoteCommandsModal';
+import { HygieneModal } from '../features/projectHygiene/HygienePanel';
 import { api } from '../lib/api';
 import { MembersStack } from '../features/projects/members/MembersStack';
 import { isParticipant, ownerNameOf } from '../features/projects/members/participantGate';
@@ -90,6 +91,8 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
   const [showDevices, setShowDevices] = useState(false);
   const [showPower, setShowPower] = useState(false);
   const [showRemoteCommands, setShowRemoteCommands] = useState(false);
+  // «Гигиена диска» (S5): админ-панель уборки хвостов — окно во весь экран
+  const [showHygiene, setShowHygiene] = useState(false);
   // «Даже компактный ряд табов не влезает в центр таббара» — на планшете
   // переключаем набор с полного (5 разделов) на сокращённый (3 primary + «⋯ Разделы»).
   // Замер делаем сами, по ПОСТОЯННОМУ скрытому эталону полного набора 5 табов —
@@ -596,6 +599,8 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
           onShowPower: isAdmin && powerEnabled ? () => setShowPower(true) : undefined,
           // Пульт управления: тот же двойной замок плюс непустой список действий
           onShowRemoteCommands: isAdmin && remoteCommandsEnabled ? () => setShowRemoteCommands(true) : undefined,
+          // Гигиена диска (S5): только админ — ручки S4 под [Authorize(Roles="admin")]
+          onShowHygiene: isAdmin ? () => setShowHygiene(true) : undefined,
           onShowHistory: openHistory,
           historyBadge,
           historyNeverSeen: neverSeen,
@@ -625,6 +630,7 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
     {showDevices && <DevicesModal onClose={() => setShowDevices(false)} />}
     {showPower && <PowerModal onClose={() => setShowPower(false)} />}
     {showRemoteCommands && <RemoteCommandsModal onClose={() => setShowRemoteCommands(false)} />}
+    {showHygiene && <HygieneModal onClose={() => setShowHygiene(false)} />}
     </div>
   );
 }

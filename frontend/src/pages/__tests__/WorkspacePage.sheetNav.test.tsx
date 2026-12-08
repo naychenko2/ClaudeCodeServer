@@ -135,6 +135,20 @@ vi.mock('../../components/preview/PreviewView', async () => {
     },
   };
 });
+// М-1: панель «Файлы» шторки — стаб проводки (тело FileExplorer не предмет теста;
+// важна проводка onOpenFile: шторка закрыта, флаг возврата поставлен, файл открыт).
+// В шторке и в сайдбаре рисуются два экземпляра — кнопки ищем ВНУТРИ портала шторки
+vi.mock('../../components/FileExplorer', async () => {
+  const React = await import('react');
+  return {
+    __esModule: true,
+    FileExplorer: (p: any) => React.createElement('div', { 'data-testid': 'files-stub' }, [
+      React.createElement('button', { key: 'o', onClick: () => p.onOpenFile('big.txt') }, 'Открыть файл'),
+    ]),
+    // Соседний экспорт модуля (MediaBlock): без него мок уронил бы рендер при импорте
+    getExplorerCreateInDir: () => '',
+  };
+});
 // П1д2: ToolsPaneView монтирует TerminalView при leftTab='tools' — записывающий стаб.
 // В fake DOM display:none текст не прячет, поэтому факт активации (activeTerminalId)
 // проверяем не по тексту, а по props стаба: terminalId и visible
@@ -548,6 +562,44 @@ describe('WorkspacePage: шторка панелей закрывается пр
       act(() => { (reactProps(back!) as { onClick?: () => void }).onClick!(); });
       openPanelViaCatalog(container, 'Сервисы');
       expect(sheetStubs.reg.previewView?.service?.id, 'активация потерялась после ухода в сайдбар').toBe('svc1');
+    } finally { root.unmount(); }
+  });
+
+  // М-1 (дефект 13e12295, screens-project.md «Правила переходов» п.1): системный
+  // «назад» с экрана файла, открытого из шторки «Файлы», возвращает шторку туда же —
+  // та же панель, та же папка. Шторка — не запись истории: popstate-обработчик
+  // (deps []) видит флаг возврата только через зеркало panelSheetReturnRef.
+  // Мутации, красящие кейс: убрать блок panelSheetReturn из onPop — шторка не
+  // вернулась; убрать зеркало (ref всегда false) — тот же красный.
+  it('системный «назад» с файла из шторки: шторка «Файлы» возвращается (М-1)', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      // Шторка стартует на панели «Файлы» (сценарий М-1)
+      setPanelSheet('p1d', { panel: 'files', height: 'full', folder: null });
+      // Предыдущая запись истории (уровень проекта до файла): системный «назад»
+      // возвращает именно на неё. Ставим ДО тапа по файлу: navPush файла кладёт
+      // запись поверх (state уже не null — pushState, а не replaceState)
+      const win = globalThis as any;
+      const seedSnapshot = { screen: 'project', project, view: 'sidebar', file: null, task: null };
+      win.window.history.state = seedSnapshot;
+      // «Панели» → шторка на панели «Файлы»
+      const panelsBtn = findNodeByAttr(container as any, 'aria-label', 'Панели');
+      expect(panelsBtn, 'кнопки «Панели» в шапке телефона нет').not.toBeNull();
+      act(() => { (reactProps(panelsBtn!) as { onClick?: () => void }).onClick!(); });
+      expect(sheetInBody(), 'шторки после «Панелей» нет').not.toBeNull();
+      // Тап по файлу в панели шторки: шторка закрыта, возврат поставлен, файл открыт.
+      // Кнопку ищем ВНУТРИ портала шторки: в сайдбаре рисуется второй экземпляр стаба
+      const openFile = clickByLabel(sheetInBody(), 'Открыть файл');
+      expect(openFile, 'кнопки «Открыть файл» в панели «Файлы» шторки нет').not.toBeNull();
+      act(() => { openFile!(); });
+      expect(sheetInBody(), 'шторка не закрылась после тапа по файлу').toBeNull();
+      expect(win.window.location.hash, 'адрес потерял /file/ (файл не открылся)').toContain('/file/big.txt');
+      // Системный «назад»: popstate с прежним снимком (file: null)
+      act(() => { win.window.dispatchEvent({ type: 'popstate', state: seedSnapshot }); });
+      // Шторка «Файлы» вернулась туда же (та же панель — стаб файлов внутри портала)
+      expect(sheetInBody(), 'системный «назад» не вернул шторку «Файлы» (М-1)').not.toBeNull();
+      expect(clickByLabel(sheetInBody(), 'Открыть файл'),
+        'шторка вернулась не на панель «Файлы»').not.toBeNull();
     } finally { root.unmount(); }
   });
 

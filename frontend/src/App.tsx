@@ -698,9 +698,16 @@ export default function App() {
       // Диплинк #/project/{id}/feature/{fid}: сохраняем страницу фичи в снимке, иначе сид
       // схлопнул бы адрес, и WorkspacePage не открыл бы страницу при первом монтировании.
       const featureFromHash = initialHash?.screen === 'project' && initialHash.featureId ? initialHash.featureId : null
-      navPush({ screen: 'project', project, view: chatFromHash ? undefined : 'sidebar', file: null, chatId: chatFromHash, feature: featureFromHash })
+      // М-3 (диплинк #/project/{id}/file/{path}): файл едет в снимке — иначе сид схлопывает
+      // адрес в #/project/{id}: на экране файла виден мобильный таббар (shouldHideTabbar
+      // гасит его по hash, FILE_HASH_SEGMENT в tabStack.ts), а системный «назад» ведёт себя
+      // иначе, чем при входе из шторки
+      const fileFromHash = initialHash?.screen === 'project' ? initialHash.file ?? null : null
+      navPush({ screen: 'project', project, view: chatFromHash ? undefined : 'sidebar', file: fileFromHash, chatId: chatFromHash, feature: featureFromHash })
       const ws = loadWorkspaceState(project.id)
-      if (ws?.openFile && !chatFromHash) navPush({ screen: 'project', project, view: 'sidebar', file: ws.openFile })
+      // Файл диплинка уже в снимке: восстановленный файл воркспейса перезаписал бы адрес
+      // своим путём (вторая запись истории)
+      if (ws?.openFile && !chatFromHash && !fileFromHash) navPush({ screen: 'project', project, view: 'sidebar', file: ws.openFile })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -814,7 +821,9 @@ export default function App() {
           // featureId из хэша кладём в снимок (и view как в сиде): инициализатор openFeatureId
           // WorkspacePage берёт getNav()?.feature, и без него адрес схлопывается в #/project/{pid}
           // ещё до прихода /me — страница не открывается в свежем браузере / из другого проекта.
-          navPush({ screen: 'project', project: p, view: initialHash.chatId ? undefined : 'sidebar', file: null, chatId: initialHash.chatId || undefined, feature: initialHash.featureId ?? null })
+          // М-3: file из хэша — тем же каналом, иначе адрес схлопывается в #/project/{pid}
+          // и таббар не гасится (shouldHideTabbar читает hash).
+          navPush({ screen: 'project', project: p, view: initialHash.chatId ? undefined : 'sidebar', file: initialHash.file ?? null, chatId: initialHash.chatId || undefined, feature: initialHash.featureId ?? null })
         }
       })
       .catch(() => { /* офлайн/нет доступа — остаёмся на восстановленном состоянии */ })

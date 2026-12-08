@@ -593,13 +593,16 @@ export function ProjectListPage({ onOpen, onLogout, auth, onHubTab, accessNotice
             <span style={{ color: C.textMuted, marginRight: 8, display: 'flex', alignItems: 'center' }}>
               <Search size={ICON_SIZE.sm} strokeWidth={2} />
             </span>
+            {/* М-4 (QA a5988083): тач-цель ≥ 40 px и доступное имя — ui_probe на 360/390
+                мерил сам input (224×21, без имени): высота 40 внутри контрола 44 px */}
             <input
               type="search"
               autoComplete="off"
               placeholder="Поиск проектов…"
+              aria-label="Поиск проектов"
               value={search}
               onChange={e => setSearch(e.target.value)}
-              style={{ border: 'none', background: 'none', flex: 1, minWidth: 0, fontSize: 14.5, color: C.textHeading, fontFamily: 'inherit', outline: 'none' }}
+              style={{ border: 'none', background: 'none', flex: 1, minWidth: 0, height: 40, fontSize: 14.5, color: C.textHeading, fontFamily: 'inherit', outline: 'none' }}
             />
           </div>
           {online && (

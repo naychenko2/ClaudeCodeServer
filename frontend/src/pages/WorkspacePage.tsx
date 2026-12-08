@@ -1204,6 +1204,12 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
   // Возврат из экрана содержимого (файл/коммит) — шторка открывается заново на своём
   // состоянии (панель/высота/папка из panelSheetState)
   const [panelSheetReturn, setPanelSheetReturn] = useState(false);
+  // М-1 (screens-project.md «Правила переходов» п.1): зеркало для popstate-обработчика
+  // (подписка на весь жизненный цикл, deps []): системный «назад» с экрана содержимого
+  // возвращает шторку туда же. Шторка — не запись истории, без зеркала обработчик
+  // не видит флаг возврата (кнопки «назад» экранов видят состояние напрямую)
+  const panelSheetReturnRef = useRef(false);
+  useEffect(() => { panelSheetReturnRef.current = panelSheetReturn; }, [panelSheetReturn]);
   // П5: мобильные экраны «Изменений» — дифф файла и форма коммита. Открываются из
   // панели «Изменения» в шторке (шторка закрывается, возврат ставится); закрытие —
   // возвращает шторку на ту же панель (приём closeCommitView/backFromFile)
@@ -2788,6 +2794,15 @@ const windowWidth = useWindowWidth();
       setOpenFile(f);
       if (f === null) setFileFullscreen(false);
       if (f && s.revealInTree) revealPanelKey('files');
+      // М-1 (screens-project.md «Правила переходов» п.1): системный «назад» с экрана
+      // содержимого (файл/задача/коммит, открытые из шторки панелей) возвращает шторку
+      // туда же — та же панель, та же папка (panelSheetState по projectId). Кнопки
+      // «назад» экранов (backFromFile/backFromTask/closeCommitView) делают это сами;
+      // шторка — не запись истории, popstate без флага возврата её не вернул бы
+      if (f === null && panelSheetReturnRef.current) {
+        setPanelSheetReturn(false);
+        setPanelSheetOpen(true);
+      }
       setSelectedTaskId(s.task ?? null);
       setProjectBoard(!!s.board);   // режим доски проекта из снимка истории
       // Страница фичи из снимка: «назад/вперёд» открывает/закрывает её (чат под ней

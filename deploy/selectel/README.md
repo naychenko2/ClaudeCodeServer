@@ -367,8 +367,10 @@ nano /opt/ccs/app/appsettings.Local.json   # замена плейсхолдер
 
 | Плейсхолдер | Что вписать |
 |---|---|
-| `{DOMAIN}` | домен инсталляции — `AllowedHosts` и `Cors:AllowedOrigins` |
+| `{DOMAIN}` | домен инсталляции — `AllowedHosts`, `Cors:AllowedOrigins` и `OnlyOffice:AllowedCallbackHosts` |
 | `{CLAUDE_OAUTH_TOKEN}` | токен от `claude setup-token` (вариант А) — в реальной записи пул ClaudeSubscriptions |
+| `{DIFY_API_KEY}` | ключ API Dify инсталляции — задаётся секретом compose Dify (`DIFY_SECRET_KEY`, Р17) |
+| `{DIFY_NAMESPACE}` | непустой неймспейс контура RR на Dify, например `rr` (Р17); пустой на общем Dify смешал бы контуры |
 | `{ONLYOFFICE_JWT_SECRET}` | секрет OnlyOffice DS — совпадает с `JWT_SECRET` контейнера DS (Р18/Р19); при JWT_ENABLED=true пустой или незаменённый плейсхолдер = редактор не откроется |
 
 Оба варианта модели (`ClaudeSubscriptions` — подписки, `LlmProviders` — API-ключ провайдера)
@@ -377,11 +379,13 @@ nano /opt/ccs/app/appsettings.Local.json   # замена плейсхолдер
 
 ### host.docker.internal на Linux
 
-`Sandbox:McpApiUrl` и `AllowedHosts` в шаблоне используют `host.docker.internal`.
-На Linux-Docker этот адрес **не резолвится по умолчанию** — контейнер песочницы
-запускается с `--add-host=host.docker.internal:host-gateway` (в compose — `extra_hosts`).
-Требование внесено в шаг Р4 (сборка образа песочницы). Без него контейнер песочницы не увидит
-бэкенд, и ходы container-пользователей упадут на MCP-вызовах.
+`Sandbox:McpApiUrl`, `AllowedHosts` и `OnlyOffice:BackendUrl` в шаблоне используют
+`host.docker.internal`. На Linux-Docker этот адрес **не резолвится по умолчанию** —
+контейнер песочницы запускается с `--add-host=host.docker.internal:host-gateway`
+(в compose — `extra_hosts`), требование внесено в шаг Р4; контейнер OnlyOffice DS —
+с `extra_hosts: host.docker.internal:host-gateway` (Р18). Без него контейнер песочницы не увидит
+бэкенд, и ходы container-пользователей упадут на MCP-вызовах; без него DS не дотянется
+до бэкенда по `OnlyOffice:BackendUrl`, и callback сохранения не дойдёт.
 
 ### Где лежат секреты
 
@@ -404,8 +408,14 @@ nano /opt/ccs/app/appsettings.Local.json   # замена плейсхолдер
 `Subsystems: deploy, video, yandex, tts, images, backgrounds, plugins — Enabled=false`;
 `DynamicModules` 3/5/6 (imageeditor, audioeditor, videoeditor) — `Enabled=false`;
 `LocalMedia`, `PowerControl`, `RemoteCommands`, Telemetry (бэкенды и алерты),
-`Forgejo`, `Dify`, OnlyOffice — выключены или пустые; `WebDav:NtlmUserFile` пустой
-(только Basic по HTTPS); `Desktop:AllowSameHostPairing=false` — отладочная дыра в бою не нужна.
+`Forgejo` — выключены; `WebDav:NtlmUserFile` пустой (только Basic по HTTPS);
+`Desktop:AllowSameHostPairing=false` — отладочная дыра в бою не нужна.
+
+**Включены** (Р5-д, плейсхолдеры заменить при установке): Dify (базы знаний —
+`Dify:ApiUrl/ApiKey/Namespace`, `Subsystems:knowledge:Enabled=true` — явно) и OnlyOffice
+(редактор документов — `ServerUrl` loopback `:8090`, `BackendUrl` — docker-мост
+`host.docker.internal`, как проверяет критерий приёмки Р18; `JwtSecret` — тот же секрет,
+что `JWT_SECRET` контейнера DS).
 
 ### Проверка шаблона
 

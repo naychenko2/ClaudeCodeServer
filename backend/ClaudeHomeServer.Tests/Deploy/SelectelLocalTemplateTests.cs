@@ -250,4 +250,41 @@ public class SelectelLocalTemplateTests
         var text = File.ReadAllText(TestRepoFiles.RepoFile(TemplateRelPath));
         Regex.IsMatch(text, @"naychenko|/home/an|C:\\").Should().BeFalse();
     }
+
+    // Р5-д: Dify, OnlyOffice и knowledge в шаблоне включены реальными значениями/плейсхолдерами —
+    // пустой Dify:ApiKey и пустые OnlyOffice:ServerUrl/BackendUrl больше не «глушат» сервисы.
+    // Namespace обязан быть непустым: пустой на общем Dify смешал бы контуры (Р17). Мутация:
+    // опустошить Dify:Namespace в шаблоне — тест обязан покраснеть.
+    [Fact]
+    public void ДифиИOnlyOffice_ВключеныИЗаданыПлейсхолдерами()
+    {
+        using var doc = LoadTemplate();
+        var root = doc.RootElement;
+
+        var dify = root.GetProperty("Dify");
+        dify.GetProperty("ApiUrl").GetString().Should().NotBeNullOrEmpty("Dify включён — плейсхолдер заменяется при установке");
+        dify.GetProperty("ApiKey").GetString().Should().NotBeNullOrEmpty("плейсхолдер {DIFY_API_KEY}; пустой ключ = выключенный сервис");
+        dify.GetProperty("Namespace").GetString().Should().NotBeNullOrEmpty("плейсхолдер {DIFY_NAMESPACE}; пустой на общем Dify смешал бы контуры");
+
+        var oo = root.GetProperty("OnlyOffice");
+        oo.GetProperty("ServerUrl").GetString().Should().NotBeNullOrEmpty("DS публикуется только на loopback (Р18)");
+        oo.GetProperty("BackendUrl").GetString().Should().NotBeNullOrEmpty("docker-мост host.docker.internal — Р18, критерий c4");
+        oo.GetProperty("JwtSecret").GetString().Should().NotBeNullOrEmpty("плейсхолдер {ONLYOFFICE_JWT_SECRET}, тот же секрет, что JWT_SECRET контейнера DS (Р18/Р19)");
+        oo.GetProperty("AllowedCallbackHosts").EnumerateArray().Select(e => e.GetString())
+            .Should().BeEquivalentTo(new[] { "{DOMAIN}", "host.docker.internal", "onlyoffice-ds" });
+
+        // Гейт fail-open: отсутствие секции неотличимо от true, поэтому проверяем
+        // literal в файле шаблона, а не resolved-конфиг.
+        root.GetProperty("Subsystems").GetProperty("knowledge").GetProperty("Enabled").GetBoolean()
+            .Should().BeTrue("знания включены явно (Р5-д), а не по умолчанию гейта");
+
+        // Ключи Dify/OnlyOffice обязаны жить и в базовом конфиге: снос секции из
+        // appsettings.json краснит именно здесь с понятным сообщением.
+        var baseKeys = LoadBaseConfig().AsEnumerable().Select(kv => kv.Key).ToHashSet();
+        baseKeys.Should().Contain(new[]
+        {
+            "Dify:ApiUrl", "Dify:ApiKey", "Dify:Namespace",
+            "OnlyOffice:ServerUrl", "OnlyOffice:BackendUrl", "OnlyOffice:AllowedCallbackHosts", "OnlyOffice:JwtSecret",
+        }, "ключи шаблона обязаны существовать в appsettings.json или у известных опций");
+    }
 }

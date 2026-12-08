@@ -929,9 +929,12 @@ rm -f $J
 | b2 Dify | `c "$B/workspaces/current/default-model?model_type=text-embedding"`; база через продукт (`POST /api/projects/{id}/knowledge/index`) → Knowledge API `GET /v1/datasets/{id}` | модель по умолчанию `bge-m3`; база `rr:admin:rr-emb-check` — `high_quality`, `bge-m3`, `embedding_available: true` |
 | b2 по смыслу | `GET /api/projects/{id}/knowledge/search?q=…` по перефразу; для контраста Knowledge API `retrieve` с `keyword_search` | «можно ли вернуть средства, если я передумал стартовать» → `возврат.md` 0,646 (следующий 0,355); «где перекусить и попить во время забега» → `питание.md` 0,607; «куда поставить машину» → `парковка.md` 0,596. `keyword_search` по тем же запросам — пусто |
 | b3 память | `VmHWM` выше; `systemctl --user -M ccs@ show ccs-agents.slice -p MemoryMax` | пик 0,91 ГиБ; `MemoryMax=11811160064` (11G) применён на ВМ |
-| b4 перезагрузка | `reboot`; затем `systemctl is-active ccs-embeddings`, `docker compose … ps`, `systemctl --user -M ccs@ is-active ccs`, пробный `/v1/embeddings` и поиск через продукт | не проверено: на стенде шёл ход владельца, перезагрузка — в окно без ходов |
+| b4 перезагрузка | `reboot`; затем `systemctl is-active ccs-embeddings`, `docker compose … ps`, `systemctl --user -M ccs@ is-active ccs`, пробный `/v1/embeddings` и поиск через продукт | `systemctl reboot` в 15:58:31 UTC (окно без ходов); через 68 с: эмбеддер `200`, `/api/health` `204`, Dify `200`, 9 сервисов Dify, `freellmapi`, `onlyoffice-ds` и `ccs-embeddings` — `Up`, `NRestarts=0`, `MemoryMax` 11G на месте; поиск через продукт после перезагрузки — `возврат.md` 0,646 |
 
 Временный проект проверки `rr-emb-check` (`admin`) после приёмки удалён вместе с базой.
+Первая боевая база на `bge-m3` — память персоны (`rr:andrey:persona:…`, создана продуктом
+2026-12-08): 21 документ, все `completed`. После перезагрузки веса учтены в cgroup
+эмбеддера: `docker stats` — 807 МиБ, `weaviate` — 165 МиБ.
 
 **История: почему не облачный эмбеддер (Р17, Р32).** FreeLLMAPI давал Mistral только для
 чата (`mistral-embed` — «No enabled providers for embedding family»). Подписка OpenCode Go

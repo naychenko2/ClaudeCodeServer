@@ -6,10 +6,12 @@ namespace ClaudeHomeServer.Controllers;
 
 /// <summary>
 /// Админ-ручки режима поставщика картинок площадки (ADR-043): проверка связи с медиа-шлюзом
-/// кнопкой и просмотр настроек. Только JWT + роль admin — как у MediaGatewayAdminController.
+/// кнопкой, просмотр и ЗАПИСЬ настроек (К11). Только JWT + роль admin — как у
+/// MediaGatewayAdminController.
 ///
 /// Настройки отдают режим и адрес шлюза; ключ инсталляции — только в маске, сам ключ
-/// наружу не выезжает ни здесь, ни в логах тихого клиента.
+/// наружу не выезжает ни здесь, ни в логах тихого клиента. Запись тоже не возвращает ключ:
+/// ответ PUT — свежий снимок настроек с маской.
 /// </summary>
 [ApiController]
 [Route("api/admin/local-media")]
@@ -50,13 +52,98 @@ public class LocalMediaAdminController(LocalMediaProviderSettingsStore settings,
     [HttpGet("settings")]
     public IActionResult GetSettings()
     {
+        return Ok(SettingsSnapshot());
+    }
+
+    /// <summary>
+    /// Запись настроек из админки (К11): режим (off|comfy|gateway), адрес шлюза и ключ.
+    /// Ключ — с триадой «пустая строка = не менять / непустая = сохранить / clearKey = сбросить»:
+    /// фронт не знает текущий ключ, поэтому PUT не обязан его передавать. Валидация ДО записи:
+    /// режим — из трёх, адрес — https (http только loopback), gateway без адреса или без ключа
+    /// (существующего и переданного) — 400 с понятным текстом; невалидное на диск не ложится.
+    /// </summary>
+    [HttpPut("settings")]
+    public IActionResult PutSettings([FromBody] UpdateSettingsRequest request)
+    {
+        var currentKey = settings.ReadKey();
+
+        // Режим обязателен: PUT задаёт полный снимок режима и адреса; пусто — не «дефолт»,
+        // а ошибка запроса (снисходительный дефолт comfy молча бы переключил поставщика)
+        var rawMode = (request.Mode ?? "").Trim().ToLowerInvariant();
+        if (rawMode.Length == 0)
+            return BadRequest(new { error = "Режим поставщика обязателен: off, comfy или gateway" });
+
+        // Незнакомый режим — 400 с текстом стора (перечисляет допустимые)
+        string mode;
+        try
+        {
+            mode = LocalMediaProviderSettings.NormalizeMode(rawMode);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+
+        // Ключ: противоречие «новый ключ + clearKey» — ошибка запроса, а не выбор за админа
+        var rawKey = (request.Key ?? "").Trim();
+        if (request.ClearKey && rawKey.Length > 0)
+            return BadRequest(new { error = "Нельзя одновременно передать новый ключ и clearKey — выбери одно: либо ключ, либо сброс" });
+
+        // Эффективный ключ: переданный, либо (при clear) null, либо существующий без изменений
+        var newKey = rawKey.Length > 0 ? rawKey : request.ClearKey ? null : currentKey;
+
+        // Валидация адреса ДО записи: невалидное на диск не ложится
+        var url = (request.GatewayUrl ?? "").Trim();
+        try
+        {
+            LocalMediaProviderSettings.ValidateGatewayUrl(url, mode);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+
+        // gateway без ключа (ни переданного, ни уже хранимого) — 400 с понятным текстом
+        if (mode == LocalMediaProviderSettings.ModeGateway && newKey is null)
+            return BadRequest(new { error = "Для режима «gateway» нужен ключ инсталляции: передай ключ или не сбрасывай существующий" });
+
+        // Валидно целиком — пишем: настройки, затем ключ/сброс. IO-сбой между записями
+        // оставляет безопасное состояние (comfy/off без ключа или с новым ключом при прежнем
+        // режиме): оба читаются устойчиво
+        settings.Save(new LocalMediaProviderSettings(mode, url));
+        if (rawKey.Length > 0)
+            settings.SaveKey(rawKey);
+        else if (request.ClearKey)
+            settings.ClearKey();
+
+        // Ответ — свежий снимок, как у GET: режим, адрес, маска. Ключ наружу не выезжает
+        return Ok(SettingsSnapshot());
+    }
+
+    // Свежий снимок настроек (общий для GET и ответа PUT): режим, адрес, маска ключа.
+    // Возвращает payload, а не IActionResult: Ok(IActionResult) дважды обёрнул бы ответ
+    private object SettingsSnapshot()
+    {
         var current = settings.Read();
         var key = settings.ReadKey();
-        return Ok(new
+        return new
         {
             mode = current.Mode,
             gatewayUrl = current.GatewayUrl,
             keyMasked = key is null ? null : "••••" + key[^Math.Min(4, key.Length)..],
-        });
+        };
+    }
+
+    /// <summary>Тело PUT: режим и адрес обязательны, ключ и сброс — опциональны.</summary>
+    public sealed record UpdateSettingsRequest
+    {
+        public string? Mode { get; init; }
+        public string? GatewayUrl { get; init; }
+
+        // Пустая строка или null — «не менять»; непустая — сохранить новый
+        public string? Key { get; init; }
+
+        // true — удалить секретный файл: ReadKey снова null
+        public bool ClearKey { get; init; }
     }
 }

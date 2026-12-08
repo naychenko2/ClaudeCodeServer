@@ -104,4 +104,60 @@ public class LocalMediaProviderSettingsTests : IDisposable
         ClaudeHomeServer.Services.InstanceSecretFiles.Names
             .Should().Contain(LocalMediaProviderSettingsStore.SecretFileName);
     }
+
+    [Fact]
+    public void СохранитьКлюч_ПишетСекретныйФайл_Права600()
+    {
+        var store = Store();
+
+        store.SaveKey("store-key-5555");
+
+        store.ReadKey().Should().Be("store-key-5555");
+        var path = Path.Combine(_dir, LocalMediaProviderSettingsStore.SecretFileName);
+        File.Exists(path).Should().BeTrue();
+        // Группа/другие не читают секрет; Windows — прав нет (umask/NTFS ACL)
+        if (!OperatingSystem.IsWindows())
+            File.GetUnixFileMode(path)
+                .Should().Be(System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite);
+    }
+
+    [Fact]
+    public void СохранитьКлюч_ПерезаписываетПрежний()
+    {
+        var store = Store();
+        store.SaveKey("first-key-1111");
+
+        store.SaveKey("second-key-2222");
+
+        store.ReadKey().Should().Be("second-key-2222");
+    }
+
+    [Fact]
+    public void СохранитьКлюч_Пустой_Отказ()
+    {
+        var act = () => Store().SaveKey("");
+
+        act.Should().Throw<ArgumentException>().WithMessage("*не должен быть пустым*");
+    }
+
+    [Fact]
+    public void СброситьКлюч_ФайлУдалён_ЧтениеДаетNull()
+    {
+        var store = Store();
+        store.SaveKey("store-key-5555");
+
+        store.ClearKey();
+
+        store.ReadKey().Should().BeNull();
+        File.Exists(Path.Combine(_dir, LocalMediaProviderSettingsStore.SecretFileName))
+            .Should().BeFalse();
+    }
+
+    [Fact]
+    public void СброситьКлюч_БезФайла_ТихоОк()
+    {
+        var act = () => Store().ClearKey();
+
+        act.Should().NotThrow();
+    }
 }

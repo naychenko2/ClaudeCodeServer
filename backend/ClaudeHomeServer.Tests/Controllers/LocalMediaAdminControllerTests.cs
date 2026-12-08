@@ -129,3 +129,207 @@ public class LocalMediaAdminControllerTests : IClassFixture<LocalMediaAdminContr
         response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
     }
 }
+
+/// <summary>
+/// Запись настроек из админки (К11): PUT api/admin/local-media/settings — режим (обязателен),
+/// адрес шлюза, ключ (пустая = «не менять», clearKey = сброс). Отдельный хост БЕЗ начальных
+/// файлов: каждый тест сам выставляет состояние в TempDir (стор читает живьём), чтобы тесты
+/// не зависели от соседей по fixture.
+/// </summary>
+[Trait("Category", "Host")]
+public class LocalMediaAdminSettingsControllerTests : IClassFixture<LocalMediaAdminSettingsControllerTests.SettingsHosts>
+{
+    public class SettingsHosts : TestWebApplicationFactory
+    {
+        public SettingsHosts() => Directory.CreateDirectory(TempDir);
+
+        // Выставить файлы настроек и секрета перед тестом: null — файл удалить
+        public void ResetFiles(string? settingsJson, string? secretJson)
+        {
+            var settingsPath = Path.Combine(TempDir, LocalMediaProviderSettingsStore.FileName);
+            var secretPath = Path.Combine(TempDir, LocalMediaProviderSettingsStore.SecretFileName);
+            if (settingsJson is null) File.Delete(settingsPath);
+            else File.WriteAllText(settingsPath, settingsJson);
+            if (secretJson is null) File.Delete(secretPath);
+            else File.WriteAllText(secretPath, secretJson);
+        }
+    }
+
+    private readonly SettingsHosts _factory;
+
+    public LocalMediaAdminSettingsControllerTests(SettingsHosts factory) => _factory = factory;
+
+    // Старт каждого теста: дефолт comfy, ключа нет
+    private void ResetToComfy() => _factory.ResetFiles(null, null);
+
+    [Fact]
+    public async Task Пут_МеняетРежимИАдрес_КлючВСекретныйФайл()
+    {
+        ResetToComfy();
+        var admin = _factory.CreateAuthenticatedClient();
+
+        var response = await admin.PutAsJsonAsync("/api/admin/local-media/settings",
+            new { mode = "gateway", gatewayUrl = "https://gw.example.com", key = "test-key-7777-9999" });
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("mode").GetString().Should().Be("gateway");
+        body.GetProperty("gatewayUrl").GetString().Should().Be("https://gw.example.com");
+        body.GetProperty("keyMasked").GetString().Should().Be("••••9999");
+
+        // Ключ — только в секретном файле; в файле настроек его нет
+        var settingsFile = File.ReadAllText(Path.Combine(_factory.TempDir, LocalMediaProviderSettingsStore.FileName));
+        settingsFile.Should().Contain("\"gateway\"");
+        settingsFile.Should().Contain("https://gw.example.com");
+        settingsFile.Should().NotContain("test-key-7777-9999");
+
+        var secretFile = File.ReadAllText(Path.Combine(_factory.TempDir, LocalMediaProviderSettingsStore.SecretFileName));
+        secretFile.Should().Contain("test-key-7777-9999");
+
+        // Права 600 на Unix: группа/другие секрет площадки не читают
+        if (!OperatingSystem.IsWindows())
+            File.GetUnixFileMode(Path.Combine(_factory.TempDir, LocalMediaProviderSettingsStore.SecretFileName))
+                .Should().Be(System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite);
+    }
+
+    [Fact]
+    public async Task Пут_ПустойКлюч_НеМеняетСуществующий()
+    {
+        _factory.ResetFiles(
+            """{"Mode":"gateway","GatewayUrl":"https://gw.test"}""",
+            """{"Key":"existing-secret-key-1234"}""");
+        var admin = _factory.CreateAuthenticatedClient();
+
+        var response = await admin.PutAsJsonAsync("/api/admin/local-media/settings",
+            new { mode = "gateway", gatewayUrl = "https://gw-new.test", key = "" });
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("gatewayUrl").GetString().Should().Be("https://gw-new.test");
+        body.GetProperty("keyMasked").GetString().Should().Be("••••1234");
+
+        // Секрет не перезаписан
+        var secretFile = File.ReadAllText(Path.Combine(_factory.TempDir, LocalMediaProviderSettingsStore.SecretFileName));
+        secretFile.Should().Contain("existing-secret-key-1234");
+    }
+
+    [Fact]
+    public async Task Пут_ClearKey_СбрасываетКлюч()
+    {
+        // Сброс ключа возможен только с уходом из gateway (gateway без ключа → 400),
+        // поэтому режим off
+        _factory.ResetFiles(
+            """{"Mode":"gateway","GatewayUrl":"https://gw.test"}""",
+            """{"Key":"existing-secret-key-1234"}""");
+        var admin = _factory.CreateAuthenticatedClient();
+
+        var response = await admin.PutAsJsonAsync("/api/admin/local-media/settings",
+            new { mode = "off", gatewayUrl = "", clearKey = true });
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("keyMasked").ValueKind.Should().Be(JsonValueKind.Null);
+        body.GetProperty("mode").GetString().Should().Be("off");
+        File.Exists(Path.Combine(_factory.TempDir, LocalMediaProviderSettingsStore.SecretFileName))
+            .Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Пут_ClearKey_ВGateway_400()
+    {
+        // gateway без ключа (сброшенного) — 400, как и gateway вообще без ключа
+        _factory.ResetFiles(
+            """{"Mode":"gateway","GatewayUrl":"https://gw.test"}""",
+            """{"Key":"existing-secret-key-1234"}""");
+        var admin = _factory.CreateAuthenticatedClient();
+
+        var response = await admin.PutAsJsonAsync("/api/admin/local-media/settings",
+            new { mode = "gateway", gatewayUrl = "https://gw.test", clearKey = true });
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        var text = await response.Content.ReadAsStringAsync();
+        text.Should().Contain("ключ");
+    }
+
+    [Fact]
+    public async Task Пут_GatewayБезКлюча_400()
+    {
+        ResetToComfy();
+        var admin = _factory.CreateAuthenticatedClient();
+
+        var response = await admin.PutAsJsonAsync("/api/admin/local-media/settings",
+            new { mode = "gateway", gatewayUrl = "https://gw.example.com" });
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        var text = await response.Content.ReadAsStringAsync();
+        text.Should().Contain("ключ");
+    }
+
+    [Fact]
+    public async Task Пут_GatewayБезАдреса_400()
+    {
+        ResetToComfy();
+        var admin = _factory.CreateAuthenticatedClient();
+
+        var response = await admin.PutAsJsonAsync("/api/admin/local-media/settings",
+            new { mode = "gateway", gatewayUrl = "" });
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        var text = await response.Content.ReadAsStringAsync();
+        text.Should().Contain("адрес шлюза");
+    }
+
+    [Fact]
+    public async Task Пут_НебезопасныйАдрес_400()
+    {
+        ResetToComfy();
+        var admin = _factory.CreateAuthenticatedClient();
+
+        var response = await admin.PutAsJsonAsync("/api/admin/local-media/settings",
+            new { mode = "gateway", gatewayUrl = "http://example.com" });
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        var text = await response.Content.ReadAsStringAsync();
+        text.Should().Contain("https");
+    }
+
+    [Fact]
+    public async Task Пут_НезнакомыйРежим_400()
+    {
+        ResetToComfy();
+        var admin = _factory.CreateAuthenticatedClient();
+
+        var response = await admin.PutAsJsonAsync("/api/admin/local-media/settings",
+            new { mode = "turbo", gatewayUrl = "" });
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        var text = await response.Content.ReadAsStringAsync();
+        text.Should().Contain("off");
+    }
+
+    [Fact]
+    public async Task Пут_КлючИClearKey_Противоречие_400()
+    {
+        ResetToComfy();
+        var admin = _factory.CreateAuthenticatedClient();
+
+        var response = await admin.PutAsJsonAsync("/api/admin/local-media/settings",
+            new { mode = "gateway", gatewayUrl = "https://gw.example.com", key = "k", clearKey = true });
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        var text = await response.Content.ReadAsStringAsync();
+        text.Should().Contain("clearKey");
+    }
+
+    [Fact]
+    public async Task НеАдмин_ПутЗапрещён()
+    {
+        ResetToComfy();
+        var user = _factory.CreateAuthenticatedClient(TestWebApplicationFactory.SecondUsername,
+            TestWebApplicationFactory.SecondPassword);
+
+        var response = await user.PutAsJsonAsync("/api/admin/local-media/settings",
+            new { mode = "off", gatewayUrl = "" });
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+}

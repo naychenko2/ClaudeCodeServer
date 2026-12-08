@@ -134,6 +134,39 @@ public sealed class LocalMediaProviderSettingsStore
         return key.Length == 0 ? null : key;
     }
 
+    // ─── Ключ инсталляции: запись и сброс из админки (К11) ──────────────────────────
+
+    // Запись ключа: атомарно через JsonFileStore, права 600 на Unix — секрет площадки не
+    // должен читаться группой/другими. Пустой ключ — отказ: по контракту PUT пустая строка
+    // означает «не менять», сброс идёт отдельным полем ClearKey
+    public void SaveKey(string key)
+    {
+        var value = (key ?? "").Trim();
+        if (value.Length == 0)
+            throw new ArgumentException("Ключ не должен быть пустым: пустая строка означает «не менять», сброс — поле clearKey.", nameof(key));
+
+        var path = Path.Combine(_dir, SecretFileName);
+        lock (_writeLock)
+        {
+            JsonFileStore.Save(path, new ProviderSecretFile { Key = value }, LoadOptions);
+            // Группа/другие не должны читать секрет площадки; Windows — права нет, umask/NTFS ACL
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+    }
+
+    // Сброс ключа из админки: файл удаляется, ReadKey снова null. Файл в реестре
+    // InstanceSecretFiles — в основной бэкап не едет, удаление безопасно. Guard: сброс
+    // без файла (и без каталога data) — no-op, не ошибка
+    public void ClearKey()
+    {
+        lock (_writeLock)
+        {
+            var path = Path.Combine(_dir, SecretFileName);
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
     private sealed class ProviderSettingsFile
     {
         public string? Mode { get; set; }

@@ -1757,14 +1757,19 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 Шаги (worker → ВМ, `<старый>` — `sha` из `build-id.txt` стенда):
 
 ```bash
-# 1. worker: инкрементальный bundle master и снимок отката на ВМ
-git bundle create /tmp/rr-master.bundle ^<старый> master
-scp /tmp/rr-master.bundle root@87.228.24.16:/tmp/
+# 1. worker: инкрементальный bundle master и снимок отката на ВМ.
+#    <старый> = tip master — выкатывать нечего: bundle был бы пустым («Refusing to create empty bundle»)
+OLD=$(git rev-parse --verify <старый>^{commit}) && if [ "$OLD" = "$(git rev-parse master)" ]
+  then echo "стенд уже на master $OLD — выкатки нет, дальше не идти"
+  else git bundle create /tmp/rr-master.bundle ^$OLD master && scp /tmp/rr-master.bundle root@87.228.24.16:/tmp/; fi
 ssh root@87.228.24.16 'cp -a /opt/ccs/app /opt/ccs/app.prev-<старый>
   cp -p /opt/ccs/app/appsettings.Local.json /root/appsettings.Local.pre-<ревизия>.json'
-# 2. ВМ, под ccs: master в staging-чекаут (полная история — версия агента = rev-list --count)
+# 2. ВМ, под ccs: master в staging-чекаут (полная история — версия агента = rev-list --count).
+#    Не master:master — в выгруженную ветку git fetch не пишет («refusing to fetch into branch
+#    'refs/heads/master' checked out»): сначала в отдельный ref, затем перевод master на него
 cd /opt/ccs/staging/repo && git bundle verify /tmp/rr-master.bundle \
-  && git fetch /tmp/rr-master.bundle master:master && git checkout master && git status --porcelain
+  && git fetch /tmp/rr-master.bundle master:refs/remotes/bundle/master \
+  && git checkout master && git reset --hard refs/remotes/bundle/master && git status --porcelain
 # 3. ВМ, под ccs: сборка (staging → switch), ~10 мин с фронтом
 PUBLISH_DIR=/opt/ccs/app AGENT_RELEASES=/opt/ccs/agent-releases BUILD_FRONTEND=1 BUILD_DIFY=1 \
   scripts/ops/publish-linux.sh
@@ -1778,8 +1783,12 @@ systemctl --user -M ccs@ restart ccs     # ждать /api/health = 204
 вернуть `appsettings.Local.json` из копии, рестарт.
 
 **Сверка конфига с шаблоном.** Живой `appsettings.Local.json` = шаблон этого каталога, в котором
-плейсхолдеры `{…}` заменены машинными значениями. Пересобрать его из шаблона, не печатая
-секретов (берутся из живого файла):
+плейсхолдеры `{…}` заменены машинными значениями. Пересобрать его из шаблона (секреты берутся
+из живого файла и не попадают ни в вывод, ни в аргументы процессов) и сверить в **обе стороны**:
+ключ, который есть только в живом файле (`Name` моделей до Р34, значение, включённое на стенде
+до мержа), пересборка из шаблона молча потеряла бы. Поэтому `install` — только при пустом отчёте; непустой отчёт —
+остановка: расхождение сначала вносится в шаблон (коммитом в `master`) или признаётся
+ошибкой живого файла, и сверка повторяется.
 
 ```bash
 L=/opt/ccs/app/appsettings.Local.json; T=/root/appsettings.Local.rr.example.json   # шаблон — scp с worker
@@ -1787,9 +1796,17 @@ jq --slurpfile live $L 'reduce (paths(scalars)) as $p (.;
     if (getpath($p)|type)=="string" and (getpath($p)|test("^[^{]*\\{[A-Z_]+\\}"))
        and ($p|map(tostring)|any(startswith("#"))|not)
     then setpath($p; $live[0]|getpath($p)) else . end)' $T > /root/new.json
-f(){ jq -S 'walk(if type=="object" then with_entries(select(.key|startswith("#")|not)) else . end)' "$1"; }
-diff <(f /root/new.json) <(f $L)          # функциональная разница; пусто — совпадает
-install -o ccs -g ccs -m 600 /root/new.json $L && rm /root/new.json   # и рестарт
+# Функциональная часть: без комментариев «#…» и «_comment»
+f(){ jq -S 'walk(if type=="object" then with_entries(select(.key|startswith("#") or .=="_comment"|not)) else . end)' "$1"; }
+# Отчёт — только пути листьев, без значений (секреты не печатаются); false и null — тоже листья
+R=$(jq -rn --slurpfile a <(f /root/new.json) --slurpfile b <(f $L) '
+  def leaves: [paths(type|IN("object","array")|not)]; $a[0] as $n | $b[0] as $l |
+  ($n|leaves) as $N | ($l|leaves) as $Lv | def s: map(tostring)|join(".");
+  ($Lv - $N | .[] | "только в живом (потеряется): " + s),
+  ($N - $Lv | .[] | "только в шаблоне: " + s),
+  ($N - ($N - $Lv) | .[] | . as $p | select(($n|getpath($p)) != ($l|getpath($p))) | "разное значение: " + s)')
+if [ -z "$R" ]; then install -o ccs -g ccs -m 600 /root/new.json $L && rm /root/new.json && echo "совпадает, установлен"
+else printf '%s\n' "$R"; echo "СТОП: расхождение, живой конфиг не тронут"; fi   # совпал — рестарт не нужен
 ```
 
 Машинные значения (отличаются от шаблона по построению): `{DOMAIN}` (`AllowedHosts`,

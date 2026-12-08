@@ -402,7 +402,7 @@ sudo -u ccs docker ps                                                           
 | Где | Версия |
 |---|---|
 | Образ (`npm i -g @anthropic-ai/claude-code`, без пина) | **2.1.337** = `latest` в npm на 2026-12-08 |
-| Хост `~ccs/.local/share/claude/versions` | **нет** — CLI на хосте не установлен (`downloads.claude.ai` отвечает 403 из региона, «ВМ и сеть» → «Открытые пункты», п.4) |
+| Хост `~ccs/.local/share/claude/versions` | **2.1.337** с 2026-12-08 (Р6): бинарник взят из образа (`docker cp` нативного `claude.exe` npm-пакета), симлинк `~ccs/.local/bin/claude` → `versions/2.1.337`. `downloads.claude.ai` по-прежнему 403 — «Первый старт» |
 
 Пин в Dockerfile не ставился: расходиться не с чем. Как это работает дальше: при
 `Sandbox:UseHostCli=true` (дефолт) и наличии каталога версий на хосте `SandboxManager`
@@ -455,7 +455,7 @@ container-пользователи их собрать и прогнать не 
 |---|---|---|
 | 1 | Порты dev-серверов песочницы: **фикс Р21 в коде** — публикация только на loopback (`-p 127.0.0.1:42000-42019:…`), смена публикации включена в `ConfigHash` → живой контейнер пересоздастся при первом ходе container-пользователя после выкатки. До выкатки контейнера ещё нет, дыра не активна | дефект `605c559a`; пункт закрывается проверкой снаружи после выкатки; до неё — не включать container-пользователей либо (временная мера) закрыть вход на диапазон в цепочке `DOCKER-USER` |
 | 2 | Тулчейны стека заказчика (dotnet, pip, Playwright) | ждём Р1, п.7 |
-| 3 | CLI на хосте и сверка версии с образом | Р5, после решения по egress (п.4 «ВМ и сеть») |
+| 3 | CLI на хосте и сверка версии с образом | сделано в Р6: хост = образ = 2.1.337; автообновление хоста без egress не дотянется до `downloads.claude.ai` |
 
 ## Egress
 
@@ -901,7 +901,7 @@ c4 с живым бэкендом после Р6; сквозное «откры�
 
 | # | Пункт | Состояние |
 |---|---|---|
-| 1 | c4 с живым бэкендом вместо пробного слушателя | после Р6 |
+| 1 | c4 с живым бэкендом вместо пробного слушателя | сделано в Р6: `docker exec onlyoffice-ds curl http://host.docker.internal:5000/api/health` → `204` |
 | 2 | Сквозная проверка «открыть документ → правка → сохранение callback'ом» | после Р19 |
 | 3 | Алерт по `/srv/ccs-onlyoffice` и бэкап в offsite | Р14 / Р13 |
 
@@ -1320,6 +1320,88 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 | 3 | `MemoryMax` `ccs-agents.slice` с учётом +1 ГиБ FreeLLMAPI (к Dify 7,69 ГиБ и DS 3 ГиБ) | решение по Р3, вместе с пунктом Dify |
 | 4 | Бэкап тома `freellmapi-data` вместе с `.env` в offsite | Р13 |
 
+## Первый старт
+
+Сделано 2026-12-08 (Р6) по SSH `root@` / `ccs@87.228.24.16`.
+
+### Ревизия и доставка
+
+| Что | Значение |
+|---|---|
+| Ревизия | **`feat/rr-selectel` `4dfd4b17f`**, а не `master`: в `master` нет фиксов площадки (порты песочницы на loopback Р21, JWT OnlyOffice Р19) и фикса `/api/health` ниже; образ песочницы Р4 собран с этой же ветки. Переход на `master` — после мержа фичи, обычным обновлением (Р15) |
+| Доставка | приватный репозиторий на ВМ не клонируется — `git bundle create … feat/rr-selectel` на `worker` → `scp` → `git clone` в `/opt/ccs/staging/repo` (история нужна: версия агента — `rev-list --count`); следующая ревизия — инкрементальным bundle `<старый>..feat/rr-selectel` и `git pull --ff-only` |
+| Пакеты сборки | `apt-get install zip libc6-dev`: без `zip` не пакуется агент win-x64, без `libc6-dev` не линкуется статический `pty-bridge` |
+| Сборка | под `ccs`: `PUBLISH_DIR=/opt/ccs/app AGENT_RELEASES=/opt/ccs/agent-releases BUILD_FRONTEND=1 BUILD_DIFY=1 scripts/ops/publish-linux.sh` — ~10 мин с фронтом; `[ Module Federation DTS ] Error … #TYPE-001` в логе фронта не фатальны. Релиз агента `1.13064.0` |
+
+> **Грабля для Р15:** `publish-linux.sh` переключает каталог `rsync --delete` и **возвращает
+> `appsettings.Production.json`** на каждой выкатке. До старта после каждой сборки:
+> `rm -f /opt/ccs/app/appsettings.Production.json` (иначе Kestrel уйдёт на 443 с
+> Windows-сертификатами и старт упадёт).
+
+### Конфиг
+
+`appsettings.Local.json` собран из шаблона `jq`'ом прямо на ВМ — секреты читаются из файлов
+и не печатаются: `{DIFY_API_KEY}` ← `/root/rr-dify-knowledge-key`, `{ONLYOFFICE_JWT_SECRET}` ←
+`JWT_SECRET` из `/opt/ccs-onlyoffice/.env`, `{FREELLM_BEARER_KEY}` ← `/opt/ccs-freellmapi/.env`,
+`{DOMAIN}` = `87.228.24.16.sslip.io`, `{DIFY_NAMESPACE}` = `rr`. Копия — `/root/appsettings.Local.p6.json`
+(root 600). Заведены `/srv/ccs/sandbox-projects` (ccs 750) и `/srv/ccs-backup/{data,secrets}` (ccs 700).
+
+**`DataPath` — путь к файлу `projects.json`**, каталог данных — его родитель. Шаблон Р5 задавал
+каталог `/srv/ccs/data`, и первый старт положил `users.json`, `jwt-secret.txt` и прочее в
+`/srv/ccs`. Исправлено (шаблон и сторож `SelectelLocalTemplateTests`), данные перенесены в
+`/srv/ccs/data` при остановленном сервисе.
+
+### Перехват пароля админа
+
+1. `data/users.json` нет → `systemctl --user -M ccs@ start ccs`; дождаться `/api/health` = 204.
+2. Пароль — из журнала (`journalctl _UID=1000 --since <старт> -o cat | grep -oP 'Пароль: \K[A-Za-z0-9]+'`)
+   в переменную скрипта, на экран не выводится.
+3. Вход старым паролем → `PUT /api/auth/password` с новым (`openssl rand`, 24 символа, JSON —
+   через stdin, не аргументами `curl`).
+4. Проверка: новый — `200`, старый — `401`.
+5. Вычистка: `journalctl --rotate`, удалить архивы журнала, где встречается стартовый пароль
+   (`grep -rlaF` по `/var/log/journal` — нашёлся только `user-1000@….journal`), затем
+   `grep` по `/var/log/journal`, `/srv/ccs`, `/opt/ccs`, `/home/ccs` — 0 совпадений.
+
+| Учётка | Среда | Где пароль |
+|---|---|---|
+| `admin` (admin) | `local` | `/root/rr-ccs-admin.txt` (root 600) — владелец забирает сам по SSH-ключу площадки; в чат и трекер не пишется |
+| `rr-qa-container` (user) | `container` | `/root/rr-qa-container.txt` (root 600) |
+
+Остальные пользователи — только `container` (у `local` Bash агента видит весь `data/`, включая
+`jwt-secret.txt`). Среду задавать при создании: смена при существующих чатах запрещена.
+
+### Найдено на первом старте
+
+- **`/api/health` → 500** при `Subsystems:deploy:Enabled=false`: `HealthController` требовал
+  `BuildIdProvider`, который регистрирует только подсистема `deploy`. Фикс в ядре — `4dfd4b17f`
+  (`TryAddSingleton<BuildIdProvider>` после `AddSubsystems`), дефект есть и в `master`.
+- **`DataPath`** — см. «Конфиг».
+
+### Проверка
+
+С ВМ — через Caddy (`curl --resolve 87.228.24.16.sslip.io:443:127.0.0.1`), c1 ещё и снаружи с `worker`.
+
+| Критерий | Факт 2026-12-08 |
+|---|---|
+| c1 `/api/health` | `HTTP/2 204`, `x-build: 20261208-140717` (и снаружи с `worker`) |
+| c2 вход `admin` | новый пароль — `200`, стартовый — `401` |
+| c3 права | `600 ccs:ccs` — `appsettings.Local.json` и `/srv/ccs/data/jwt-secret.txt` |
+| c4 10 минут | `journalctl --user -u ccs` (от `ccs`) с 14:10:31: 43 строки, `Unhandled exception`/`Application startup exception` — 0, `warn`/`fail`/`crit` — 0, `NRestarts=0` |
+| c5 выключенные подсистемы | `/api/video` `404`, `/api/deploy` `404`, `/api/plugins` `503`, `/api/projects` `200` |
+| c6 Dify / DS | `200` / `200`; DS → бэкенд `host.docker.internal:5000` — `204` |
+| c7 конфиг | `jq -e …` — exit 0 |
+
+### Открытые пункты первого старта
+
+| # | Пункт | Состояние |
+|---|---|---|
+| 1 | Базы знаний: создание и смысловой поиск | после решения по эмбеддингам (D-Р17); базу в Р6 не создавали |
+| 2 | Открытие документа OnlyOffice в браузере | после дефектов a7139ef7 / 8b424993 (Р19, адрес) |
+| 3 | Порты песочницы снаружи (Р21) | контейнер `cc-sandbox` ещё не создан (ходов `rr-qa-container` не было); проверить снаружи после первого хода |
+| 4 | Модель: egress (`sing-box`) выключен, подписок нет | ходы — только через `freellmapi` и только у `local` (см. «FreeLLMAPI» → «Подключение в продукт») |
+| 5 | `appsettings.Production.json` возвращается каждой выкаткой | регламент Р15: удалять до старта или исключить из `rsync` скрипта |
+
 ## Решения заказчика
 
 Вопросы из разреза `2f815b01` §6. Для модели, домена, сайзинга, обновлений и git
@@ -1402,7 +1484,7 @@ nano /opt/ccs/app/appsettings.Local.json   # замена плейсхолдер
   `appsettings.Local.json`; отслеживаемые `appsettings*.json` секретов не содержат.
 - Секреты инстанса (`jwt-secret.txt`, `vapid-keys.json`, `module-keys.json`,
   `mcp-secrets.json`, `plugin-secrets.json`) сервер генерирует сам в `data/`
-  (= `DataPath`) при первом старте.
+  (каталог `DataPath` — `/srv/ccs/data`) при первом старте.
   Их резервная копия — отдельный архив `ccs-secrets-*.zip` в `Backup:SecretsPath`
   (`/srv/ccs-backup/secrets`).
 - Архивы `data/` — в `Backup:Path` (`/srv/ccs-backup/data`). Оба каталога бэкапа —

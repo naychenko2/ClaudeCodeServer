@@ -511,6 +511,13 @@ test('B3: два проекта подряд — у каждого своя се
       // где лежит снимок прежнего проекта. Чищу state и выхожу на список проектов
       await page.evaluate(() => history.replaceState(null, '', ' '));
       await goHash(page, '/#/projects');
+      // Гонка восстановления проекта (App.tsx: useState читает cc_open_project из
+      // localStorage, а эффект сверки ставит setProject(прежний) — если его ответ
+      // приходит позже ответа эффекта диплинка, переключение перетирается). Снимок
+      // снимаем ДО перезагрузки на второй проект: с чистым localStorage диплинк
+      // открывает нужный проект однозначно. Это грабля навигации, а не знакомства —
+      // отдельным дефектом (см. карточку), здесь тест обязан проверять своё.
+      await page.evaluate(() => localStorage.removeItem('cc_open_project'));
     }
     await goProjectWithBanner(page, pid);
     await page.getByTestId('intro-primary').click();

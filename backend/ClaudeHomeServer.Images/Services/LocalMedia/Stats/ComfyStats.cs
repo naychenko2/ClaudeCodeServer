@@ -87,6 +87,27 @@ public sealed class ComfyStats(
                 Unsupported: []);
 
         var snap = monitor.Snapshot;
+
+        // Режим gateway (К5): снимок очереди — из GET /v1/queue монитора. Поимённых прогонов,
+        // истории и данных узла шлюз не отдаёт: слоты — длина общей очереди, остальное пусто
+        if (snap?.GatewayQueueLength is { } gatewayLength)
+        {
+            var gatewayDown = monitor.Down;
+            return new ComfyMediaStatsSnapshot(
+                Configured: true,
+                Status: gatewayDown ? "down" : gatewayLength > 0 ? "busy" : "working",
+                DownSince: monitor.DownSince,
+                Version: null,
+                Gpus: [],
+                LoadedModels: [],
+                SlotsUsed: gatewayLength,
+                SlotsLimit: options.MaxComfyQueue,
+                Running: [],
+                Queue: [],
+                LastHour: [],
+                Unsupported: []);
+        }
+
         var running = snap?.Running ?? [];
         var pending = snap?.Pending ?? [];
         var foreign = snap?.Foreign ?? [];

@@ -28,6 +28,8 @@ public sealed class LocalImageMediaAdapter : ILocalImageMedia
     private readonly ComfyPromptLedger? ledger;
     private readonly ComfyProgressTracker? steps;
     private readonly ComfyQueueMonitor? monitor;
+    // Режим поставщика картинок: в gateway/off локальный адаптер не ходит в ComfyUI и Available=false
+    private readonly LocalMediaProviderSettingsStore? provider;
     // Снимок очереди GPU (шаг 26б): общий билдер — логика изоляции/процента/ETA не дублируется по адаптерам
     private readonly ComfyGpuSnapshotBuilder _gpuBuilder;
 
@@ -38,7 +40,8 @@ public sealed class LocalImageMediaAdapter : ILocalImageMedia
 
     public LocalImageMediaAdapter(ComfyClient comfy, IConfiguration config, ILogger<LocalImageMediaAdapter> log,
         IImageRaster? raster = null, LocalMediaJobStore? store = null, ComfyPromptLedger? ledger = null,
-        ComfyProgressTracker? steps = null, ComfyQueueMonitor? monitor = null)
+        ComfyProgressTracker? steps = null, ComfyQueueMonitor? monitor = null,
+        LocalMediaProviderSettingsStore? provider = null)
     {
         this.store = store;
         this.comfy = comfy;
@@ -48,10 +51,11 @@ public sealed class LocalImageMediaAdapter : ILocalImageMedia
         this.ledger = ledger;
         this.steps = steps;
         this.monitor = monitor;
+        this.provider = provider;
         this._gpuBuilder = new(monitor, ledger, steps, log);
         // Прогрев: к первому вопросу каталога ответ ComfyUI обычно уже есть, и поставщик
-        // не мигает «скрыт» на старте
-        if (LocalMediaOptions.IsEnabled(config)) StartProbe();
+        // не мигает «скрыт» на старте. В режиме не comfy в ComfyUI не ходим вовсе
+        if (LocalMediaOptions.IsEnabled(config) && IsComfyMode()) StartProbe();
     }
 
     // Не блокирует никогда: отдаёт последний известный ответ, а устаревший освежает в фоне.
@@ -60,7 +64,7 @@ public sealed class LocalImageMediaAdapter : ILocalImageMedia
     {
         get
         {
-            if (!LocalMediaOptions.IsEnabled(config)) return false;
+            if (!LocalMediaOptions.IsEnabled(config) || !IsComfyMode()) return false;
             lock (_probeGate)
             {
                 if (DateTime.UtcNow - _probedAt >= ProbeTtl) StartProbe();
@@ -69,7 +73,11 @@ public sealed class LocalImageMediaAdapter : ILocalImageMedia
         }
     }
 
-    public bool Configured => LocalMediaOptions.IsEnabled(config);
+    public bool Configured => LocalMediaOptions.IsEnabled(config) && IsComfyMode();
+
+    // Поставщик — локальный ComfyUI. Адаптер без стора режима (старые вызовы и тесты) считается
+    // локальным: режим по умолчанию — comfy
+    private bool IsComfyMode() => provider is null || provider.Read().Mode == LocalMediaProviderSettings.ModeComfy;
 
     // Задача опроса в процессе
     internal Task? Probing

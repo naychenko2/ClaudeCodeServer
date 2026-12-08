@@ -20,6 +20,8 @@ public sealed record ComfyForeignRun(string PromptId, ComfyForeignKind Kind);
 // Только class_type узлов (текст промптов/входов не читается) — сериализация не утечает чужой граф.
 // Ccs — кэш ответа маршрута /ccs/stats узла (шаг 31): «загружено сейчас» + карты; null —
 // узел не сообщает (маршрут не установлен) или ещё не опрашивали.
+// GatewayQueueLength — длина очереди шлюза (GET /v1/queue, К5): задана только в режиме gateway,
+// тогда Running/Pending пусты — шлюз отдаёт обезличенную длину, а не поимённые прогоны.
 public sealed record ComfyQueueMonitorSnapshot(
     bool Down,
     DateTimeOffset? DownSince,
@@ -27,7 +29,8 @@ public sealed record ComfyQueueMonitorSnapshot(
     IReadOnlyList<ComfyQueueItem> Running,
     IReadOnlyList<ComfyQueueItem> Pending,
     IReadOnlyList<ComfyForeignRun> Foreign,
-    ComfyCcsStats? Ccs);
+    ComfyCcsStats? Ccs,
+    int? GatewayQueueLength = null);
 
 // Фоновый монитор очереди ComfyUI (шаг 24): опрашивает /queue и /system_stats, ведёт внутренний
 // снимок (running/queue/lastHour/slots/status) для будущей IComfyStats (шаг 26). Период: 2с, пока
@@ -39,7 +42,10 @@ public sealed class ComfyQueueMonitor(
     ComfyPromptLedger ledger,
     IConfiguration config,
     ILogger<ComfyQueueMonitor> log,
-    TimeProvider? time = null) : BackgroundService
+    TimeProvider? time = null,
+    // Шлюз (К5): в режиме gateway ComfyUI на площадке нет — очередь панели берётся из GET /v1/queue
+    MediaGatewayClient? gateway = null,
+    LocalMediaProviderSettingsStore? provider = null) : BackgroundService
 {
     // Периоды: 2с — активные/панель, 15с — только живость
     internal TimeSpan ActivePoll { get; init; } = TimeSpan.FromSeconds(2);
@@ -127,6 +133,15 @@ public sealed class ComfyQueueMonitor(
         var active = ledger.HasActive() || RecentlyTouched();
         LastDelay = active ? ActivePoll : IdlePoll;
 
+        // Режим не comfy (К5): ComfyUI не трогаем. gateway — снимок панели из обезличенной
+        // очереди шлюза (GET /v1/queue); off — локального стенда нет, снимка нет
+        var mode = provider?.Read().Mode;
+        if (mode is not null && mode != LocalMediaProviderSettings.ModeComfy)
+        {
+            if (mode == LocalMediaProviderSettings.ModeGateway) await TickGatewayAsync(ct);
+            return;
+        }
+
         try
         {
             var queue = await comfy.GetQueueAsync(ct);
@@ -152,6 +167,39 @@ public sealed class ComfyQueueMonitor(
         }
 
         await FinalizeLeftAsync(ct);
+    }
+
+    // Тик в режиме gateway (К5): GET /v1/queue даёт длину общей очереди и живость стенда.
+    // Поимённых прогонов и /ccs/stats шлюз не отдаёт — Running/Pending/Version пусты, снимок
+    // панели (ComfyStats) строится по GatewayQueueLength. Сбой шлюза — down, цикл продолжается
+    private async Task TickGatewayAsync(CancellationToken ct)
+    {
+        if (gateway is null) return;
+        try
+        {
+            var queue = await gateway.GetQueueAsync(ct);
+            SetDown(!queue.Alive);
+            Snapshot = new ComfyQueueMonitorSnapshot(
+                Down: !queue.Alive,
+                DownSince: queue.Alive ? null : DownSince,
+                Version: null,
+                Running: [],
+                Pending: [],
+                Foreign: [],
+                Ccs: Ccs,
+                GatewayQueueLength: queue.QueueLength);
+        }
+        catch (MediaGatewayException ex)
+        {
+            log.LogDebug("Монитор очереди шлюза: {Error}", ex.Message);
+            SetDown(true);
+            Snapshot = new ComfyQueueMonitorSnapshot(true, DownSince, null, [], [], [], Ccs);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            // Страховка в корне (C1): сбой разбора ответа шлюза не роняет цикл монитора
+            WarnPollThrottled(ex);
+        }
     }
 
     // Опрос /ccs/stats с кэшем (TTL): активная панель/работа — ~5 с, простое — ~30 с. null —

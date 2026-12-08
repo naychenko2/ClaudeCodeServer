@@ -61,11 +61,13 @@ public class LocalMediaDiTests
         // ComfyStats (обязательный конструктор ComfyQueueMonitor) строится
         provider.GetRequiredService<IComfyStats>().Should().NotBeNull("ComfyStats должен резолвиться, когда монитор — singleton");
 
-        // Адаптеры получают тот же экземпляр монитора (резолвим через швы ILocal*Media —
-        // аудио/image-адаптеры в DI зарегистрированы только через интерфейсы, не по типу)
+        // Адаптеры получают тот же экземпляр монитора. Шов ILocalImageMedia — маршрутизатор (К5),
+        // поэтому монитор ищем у КОНКРЕТНОГО локального адаптера, который берут звук и видео
         MonitorOf(provider.GetRequiredService<ILocalVideoMedia>()).Should().BeSameAs(monitor, "видео-адаптер — тот же монитор");
         MonitorOf(provider.GetRequiredService<ILocalAudioMedia>()).Should().BeSameAs(monitor, "аудио-адаптер — тот же монитор");
-        MonitorOf(provider.GetRequiredService<ILocalImageMedia>()).Should().BeSameAs(monitor, "image-адаптер — тот же монитор");
+        MonitorOf(provider.GetRequiredService<LocalImageMediaAdapter>()).Should().BeSameAs(monitor, "локальный image-адаптер — тот же монитор");
+        provider.GetRequiredService<ILocalImageMedia>().Should().BeOfType<LocalImageMediaRouter>(
+            "шов картинок — маршрутизатор по режиму поставщика");
     }
 
     [Fact]

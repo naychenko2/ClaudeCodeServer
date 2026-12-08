@@ -9,11 +9,12 @@ namespace ClaudeHomeServer.Services.Images.LocalMedia;
 // и пишет результат в .cc-attachments проекта (LocalMediaCollector собрал бы его второй раз), а модуль
 // кладёт клип в свою рабочую папку. Белый список размеров — ComfyWorkflows.VideoSizes, потолок длины —
 // LocalMediaOptions.MaxVideoSeconds, проверка кадров и ETA — статика LocalMediaService. Живость ComfyUI
-// общая с картинками: её кеширует адаптер ILocalImageMedia.
+// общая с картинками: её кеширует адаптер ILocalImageMedia. Берём КОНКРЕТНЫЙ LocalImageMediaAdapter:
+// через шлюз видео не идёт, и в режиме не comfy адаптер видит Available=false (К5).
 public sealed partial class LocalVideoMediaAdapter(
     ComfyClient comfy,
     IConfiguration config,
-    ILocalImageMedia images,
+    LocalImageMediaAdapter images,
     ILogger<LocalVideoMediaAdapter> log,
     LocalMediaCleanup? cleanup = null,
     TimeProvider? time = null,

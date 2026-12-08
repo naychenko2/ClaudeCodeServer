@@ -51,9 +51,13 @@ public static class LocalMediaRegistration
         services.AddSingleton(sp => new ComfyProgressTracker(
             sp.GetRequiredService<LocalMediaJobStore>(), sp.GetRequiredService<ComfyPromptLedger>()));
         services.AddSingleton<LocalMediaService>();
-        // Шов для поставщика «Локальные модели» редактора картинок (модуль ImageEditor)
-        services.AddSingleton<ClaudeHomeServer.Services.ImageEditor.ILocalImageMedia, LocalImageMediaAdapter>();
-        // Шов локальных аудио-моделей для модуля «Звук» (ADR-021)
+        // Локальный адаптер шва — КОНКРЕТНЫМ типом: его берут звук и видео (в режиме не comfy
+        // видят Available=false), а роутер выбирает его же в режиме comfy (К5)
+        services.AddSingleton<LocalImageMediaAdapter>();
+        // Шов для поставщика «Локальные модели» редактора картинок (модуль ImageEditor):
+        // маршрутизатор по режиму поставщика — comfy → ComfyUI, gateway → шлюз, off → недоступно
+        services.AddSingleton<ClaudeHomeServer.Services.ImageEditor.ILocalImageMedia, LocalImageMediaRouter>();
+        // Шов локальных аудио-моделей для модуля «Звук» (ADR-021) — только локальный адаптер
         services.AddSingleton<ClaudeHomeServer.Services.Media.ILocalAudioMedia, LocalAudioMediaAdapter>();
         // Шов локальной съёмки видео для модуля «Видео» (ADR-022)
         services.AddSingleton<LocalVideoMediaAdapter>();

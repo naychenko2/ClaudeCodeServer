@@ -7,10 +7,16 @@
 // (кейс д), на маунте фокус не поднимается (кейс е).
 // Плюс фокус поля по событию — спека screens-chat.md:199 требует «фокус в
 // композере» (M4 ревью: снятие .focus() не краснило ни один тест).
+// Хв-4 (вердикт R-Хв-3, major): дедуп по содержимому поля, а не по ref прошлой
+// затравки — кейсы (ж) «стёр поле → та же затравка снова легла» (минор из
+// вердикта: кейс (г) не покрывал «стёр — вернуть»), (з) «фокус всегда, включая
+// подавленный дубль», (и) «смена чата сбрасывает условия дедупа».
 // Окружение — node + linkedom, шимы те же, что в Composer.history.test.tsx.
 // Мутации: setText(pending) вместо сложения → кейсы (а) и (б) красные;
 // снятие .focus() → кейс (в) красный; снятие дедупа → (г); prev вместо
-// prev.trim() → (д); consume(false) → consume(true) → (е).
+// prev.trim() → (д); consume(false) → consume(true) → (е); возврат к
+// ref-дедупу (pending === lastPrefillRef → return) → (ж) и (з) красные;
+// дедуп-состояние на уровне модуля (общее для маунтов) → (ж), (з) и (и) красные.
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { parseHTML } from 'linkedom';
@@ -161,7 +167,7 @@ describe('Хв-2: префилл не стирает черновик', () => {
     await act(async () => { win.dispatchEvent(new win.Event('cc-compose-prefill')); });
     ssStore.set('cc_pending_chat_prompt', 'Поправь план: ');
     await act(async () => { win.dispatchEvent(new win.Event('cc-compose-prefill')); });
-    // Мутация «снять дедуп lastPrefillRef» краснит: поле стало бы
+    // Мутация «снять дедуп по содержимому поля» краснит: поле стало бы
     // «Поправь план: \nПоправь план: » — вторая копия и висячий разделитель
     expect(field(), 'повторная затравка не дублируется').toBe('Поправь план: ');
   });
@@ -186,5 +192,54 @@ describe('Хв-2: префилл не стирает черновик', () => {
     // Мутация «consume(false) → consume(true)» краснит: фокус поднялся бы на маунте
     expect(spy, 'на маунте фокуса нет').not.toHaveBeenCalled();
     spy.mockRestore();
+  });
+
+  // Хв-4 (вердикт R-Хв-3): дедуп по содержимому поля, а не по ref прошлой затравки.
+  // Ref-гард на последнем тексте терял затравку после стирания поля: ключ
+  // cc_pending_chat_prompt уже снят, гард упирается в return — пользователь жмёт
+  // кнопку и не получает ничего, без следа на экране.
+
+  it('(ж) стёр поле → та же затравка снова → легла (дедуп по содержимому, не по ref)', async () => {
+    freshRender({ sessionId: 'prefill-zh' });
+    ssStore.set('cc_pending_chat_prompt', 'Поправь план: ');
+    await act(async () => { win.dispatchEvent(new win.Event('cc-compose-prefill')); });
+    expect(field(), 'первая затравка легла').toBe('Поправь план: ');
+    // Пользователь стёр поле
+    await typeInto('');
+    expect(field(), 'поле стёрто').toBe('');
+    ssStore.set('cc_pending_chat_prompt', 'Поправь план: ');
+    await act(async () => { win.dispatchEvent(new win.Event('cc-compose-prefill')); });
+    // Мутация «возврат к ref-дедупу» краснит: при pending === lastPrefillRef
+    // consume делал бы ранний return — поле осталось бы пустым
+    expect(field(), 'после стирания та же затравка снова ложится').toBe('Поправь план: ');
+  });
+
+  it('(з) фокус по событию всегда, включая подавленный дубль', async () => {
+    freshRender({ sessionId: 'prefill-ii' });
+    const el = ta();
+    const spy = vi.spyOn(el, 'focus');
+    ssStore.set('cc_pending_chat_prompt', 'Поправь план: ');
+    await act(async () => { win.dispatchEvent(new win.Event('cc-compose-prefill')); });
+    ssStore.set('cc_pending_chat_prompt', 'Поправь план: ');
+    await act(async () => { win.dispatchEvent(new win.Event('cc-compose-prefill')); });
+    // Мутация «ранний return до focus» (ref-дедуп) краснит: второй клик не
+    // поднимал бы фокус, хотя спека screens-chat.md:199 требует фокус по событию
+    expect(spy, 'фокус поднят на оба события, дедуп его не пропускает').toHaveBeenCalledTimes(2);
+  });
+
+  it('(и) смена чата сбрасывает условия дедупа: та же затравка ложится в поле нового чата', async () => {
+    freshRender({ sessionId: 'prefill-1' });
+    ssStore.set('cc_pending_chat_prompt', 'Поправь план: ');
+    await act(async () => { win.dispatchEvent(new win.Event('cc-compose-prefill')); });
+    expect(field(), 'затравка легла в первый чат').toBe('Поправь план: ');
+    // Смена чата = перемонтирование (key=session.id, ChatPanel): поле нового
+    // чата — отдельный черновик, условия дедупа сбрасываются сами
+    freshRender({ sessionId: 'prefill-2' });
+    expect(field(), 'поле нового чата — его собственный черновик (пустой)').toBe('');
+    ssStore.set('cc_pending_chat_prompt', 'Поправь план: ');
+    await act(async () => { win.dispatchEvent(new win.Event('cc-compose-prefill')); });
+    // Мутация «дедуп-состояние на уровне модуля» краснит: глобальный ref помнил бы
+    // затравку первого чата и проглотил бы повтор в новом
+    expect(field(), 'новый чат принимает ту же затравку').toBe('Поправь план: ');
   });
 });

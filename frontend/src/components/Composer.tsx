@@ -887,20 +887,20 @@ function AdultComposer({
   // не поднималась сама собой.
   // Повторная одна и та же затравка не дублируется: второй клик «Поправь план»
   // (тот же текст) не кладёт в поле вторую копию и не плодит разделители
-  // (ревью R-Хв-2). Гард сбрасывается при смене чата — затравки разных чатов
-  // независимы.
-  const lastPrefillRef = useRef<string | null>(null);
+  // (ревью R-Хв-2). Дедуп — по СОДЕРЖИМОМУ поля, а не по ref с прошлой затравкой
+  // (ревью R-Хв-4): пользователь стёр поле — та же затравка снова ложится;
+  // затравка в поле уже есть — не дублируется. Фокус по событию вызывается
+  // всегда, включая подавленный дубль. Смена чата (key=session.id, ChatPanel)
+  // перемонтирует композер: поле нового чата — отдельный черновик, условия
+  // дедупа сбрасываются сами.
   useEffect(() => {
-    lastPrefillRef.current = null;
     const consume = (focus: boolean) => {
       const pending = sessionStorage.getItem('cc_pending_chat_prompt');
       if (!pending) return;
       sessionStorage.removeItem('cc_pending_chat_prompt');
-      if (pending === lastPrefillRef.current) return;
-      lastPrefillRef.current = pending;
       // Черновик из одних пробелов пуст — то же правило, что у гейта restore ниже:
       // висячего разделителя перед репликой не возникает (ревью R-Хв-2)
-      setText(prev => (prev.trim() ? `${prev}\n${pending}` : pending));
+      setText(prev => (prev.includes(pending) ? prev : prev.trim() ? `${prev}\n${pending}` : pending));
       if (focus) textareaRef.current?.focus();
     };
     consume(false);

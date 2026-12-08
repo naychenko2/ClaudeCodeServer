@@ -9,9 +9,12 @@ using Xunit;
 namespace ClaudeHomeServer.Tests.Services;
 
 // Вычисляемые волны (B2, ADR-043): уровни графа `after`, нарезка по свободным слотам
-// локального движка, теневое сравнение WaveNumber/PlannedWaves/ClosedWave и гонка раздачи.
-// Чистое вычисление (уровни, слоты, расхождение) проверяется без стенда — SelectWave и
-// хелперы статические. Гонка и проводка слотов — на графе TeamWaveServiceTests.Fixture.
+// локального движка, закрытый уровень и гонка раздачи. Чистое вычисление (уровни, слоты,
+// закрытый уровень) проверяется без стенда — SelectWave и хелперы статические. Гонка и
+// проводка слотов — на графе TeamWaveServiceTests.Fixture.
+//
+// Теневое сравнение волновой модели (WaveModelDivergences/ComputedPlannedWaves) удалено
+// в C1c (I5) вместе с хранимыми полями — тесты тени не мигрированы, а удалены.
 public class TeamWaveComputationTests : IClassFixture<TeamWaveServiceTests.Fixture>
 {
     private readonly TeamWaveServiceTests.Fixture _fx;
@@ -218,58 +221,32 @@ public class TeamWaveComputationTests : IClassFixture<TeamWaveServiceTests.Fixtu
         subtasks.Should().HaveCount(3, "локальных исполнителей нет — нарезки нет");
     }
 
-    // === Теневое сравнение (расхождение) ===
+    // === Теневое сравнение волновой модели УДАЛЕНО в C1c (I5) ===
+    // WaveModelDivergences_СовпадениеПусто, WaveModelDivergences_РасхождениеВидноПоВсемПолям
+    // и ComputedPlannedWaves_ПоГрафуИПоПлану удалены: хранимых WaveNumber/PlannedWaves/
+    // ClosedWave больше нет (I5), сравнивать нечего — TeamWaveService.WaveModelDivergences
+    // и ComputedPlannedWaves удалены из main-кода.
+
+    // === Закрытый уровень вычисленной модели (ComputedClosedWave → ComputedClosedLevel, C1c) ===
 
     [Fact]
-    public void WaveModelDivergences_СовпадениеПусто()
-    {
-        var diffs = TeamWaveService.WaveModelDivergences((1, 2, 0), (1, 2, 0));
-
-        diffs.Should().BeEmpty();
-    }
-
-    [Fact]
-    public void WaveModelDivergences_РасхождениеВидноПоВсемПолям()
-    {
-        var diffs = TeamWaveService.WaveModelDivergences((2, 1, 1), (1, 2, 0));
-
-        diffs.Should().HaveCount(3, "номер, число волн и закрытая волна разошлись");
-    }
-
-    [Fact]
-    public void ComputedPlannedWaves_ПоГрафуИПоПлану()
-    {
-        var plan = PlanOf(("A", 1), ("B", 1), ("C", 2));
-        var graph = new Dictionary<string, IReadOnlyList<string>>
-        {
-            ["A"] = [],
-            ["B"] = [],
-            ["C"] = ["A"],
-        };
-
-        // Граф: A, B — уровень 1, C — уровень 2 → два уровня. План: волны 1, 2 → две.
-        TeamWaveService.ComputedPlannedWaves(plan, graph).Should().Be(2);
-        TeamWaveService.ComputedPlannedWaves(plan, null).Should().Be(2);
-    }
-
-    [Fact]
-    public void ComputedClosedWave_ВсеDoneЗакрываетУровень()
+    public void ComputedClosedLevel_ВсеDoneЗакрываетУровень()
     {
         var plan = PlanOf(("A", 1), ("B", 1));
         plan.Subtasks[0].TaskId = "tA";
         plan.Subtasks[1].TaskId = "tB";
 
-        TeamWaveService.ComputedClosedWave(plan, _ => true, null).Should().Be(1);
+        TeamWaveService.ComputedClosedLevel(plan, _ => true, null).Should().Be(1);
     }
 
     [Fact]
-    public void ComputedClosedWave_НезакрытыйНеДаётВолны()
+    public void ComputedClosedLevel_НезакрытыйНеДаётВолны()
     {
         var plan = PlanOf(("A", 1), ("B", 1));
         plan.Subtasks[0].TaskId = "tA";
         // B не роздана (TaskId null) — уровень 1 не закрыт.
 
-        TeamWaveService.ComputedClosedWave(plan, _ => true, null).Should().Be(0);
+        TeamWaveService.ComputedClosedLevel(plan, _ => true, null).Should().Be(0);
     }
 
     // === Стенд: гонка раздачи и проводка слотов ===
@@ -288,11 +265,11 @@ public class TeamWaveComputationTests : IClassFixture<TeamWaveServiceTests.Fixtu
         var session = await _fx.Sessions.CreateAsync(project.Id, ClaudeMode.Auto, personaId: coordinator.Id);
         await _fx.Sessions.SetTeamImplementAsync(session.Id, enabled: true,
             coordinatorPersonaId: coordinator.Id, userId: UserId);
-        // Стадия Planning — иначе StartWaveAsync держал бы волну (стадия Interview, M2).
-        // C1b1: Phase сбрасывается вместе со стадией (в проде переход из интервью пишет оба).
+        // Включение режима ставит фазу Interview (TeamEnableService) — гард M2 придержал бы
+        // волну. C1c (I5): стадии больше нет, гард смотрит на проекцию — сбрасываем фазу в
+        // None, проекция даёт Idle, раздача идёт.
         ((ITeamRunState)_fx.Sessions).WithTeamState(session.Id, t =>
         {
-            t.Stage = TeamImplementStage.Planning;
             t.Phase = TeamImplementPhase.None;
             return true;
         });

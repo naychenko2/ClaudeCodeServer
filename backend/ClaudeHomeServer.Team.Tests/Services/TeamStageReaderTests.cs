@@ -12,41 +12,44 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ClaudeHomeServer.Tests.Services;
 
-// Единый читатель стадии штаба (ADR-043 §2, шаг C1a): легаси-фолбэк на сохранённый Stage,
-// проекция от фактической фазы (Phase), теневое сравнение с логом и счётчиком расхождения
-// и запись Phase под локом записи сессии (гонка двух одновременных смен).
+// Единый читатель стадии штаба (ADR-043 §2, шаги C1a/C1c, инвариант I5): стадия НЕ хранится —
+// легаси-штаб (FeatureId == null) всегда Idle, у штаба-фичи стадия — проекция от фактической
+// фазы (Phase) и сырых фактов (карточки, планирование, задачи фичи), плюс запись Phase под
+// локом записи сессии (гонка двух одновременных смен).
 //
 // Швы (ITeamHistoryStore/ITeamRunState) — настоящие: internal-интерфейсы Moq не проксирует
 // (нет InternalsVisibleTo("DynamicProxyGenAssembly2")), а конвенция вертикали Team —
 // настоящий SessionManager (как в TeamWaveServiceTests/TeamBlockerResolveTests). Легаси-тест
 // проверяет «швы не тронуты» подменой их null: любой вызов дал бы NRE.
+//
+// Теневое сравнение стадии (DivergenceCount/ShadowCompare) удалено в C1c вместе с хранимыми
+// полями (I5) — тесты тени не мигрированы, а удалены.
 public class TeamStageReaderTests : IClassFixture<TeamStageReaderTests.Fixture>
 {
     private readonly Fixture _fx;
 
     public TeamStageReaderTests(Fixture fx) => _fx = fx;
 
-    // === Легаси-фолбэк: FeatureId == null → сохранённый Stage ===
+    // === Легаси-штаб: FeatureId == null → Idle (C1c, I5: хранимой стадии больше нет) ===
 
     [Fact]
-    public void Легаси_БезФичи_ЧитаетСохранённыйStage()
+    public void Легаси_БезФичи_ВсегдаIdle()
     {
-        var team = new SessionTeamImplement { FeatureId = null, Stage = TeamImplementStage.Wave };
-        // Швы — null: легаси-ветка обязана вернуть Stage, не трогая ни карточки, ни
+        var team = new SessionTeamImplement { FeatureId = null };
+        // Швы — null: легаси-ветка обязана вернуть Idle, не трогая ни карточки, ни
         // планирование, ни задачи (любой вызов — NRE, тест покраснел бы).
         TeamStageReader.Read("chat-1", team, null!, null!, null, NullLogger.Instance)
-            .Should().Be(TeamImplementStage.Wave);
+            .Should().Be(TeamImplementStage.Idle);
     }
 
     // === Штаб-фича: стадия — проекция от фактической фазы ===
 
     [Fact]
-    public async Task ШтабФича_ФазаИнтервьюСтаршеСохранённойСтадии()
+    public async Task ШтабФича_ФазаИнтервью_ПроекцияInterview()
     {
-        // Записан Stage=Wave (старая машина), но Phase=Interview: читатель отдаёт
-        // проекцию (правило 2 — интервью), а не сохранённую стадию. Phase — источник правды.
-        var session = await MakeTeamAsync("interview", "feat-1",
-            TeamImplementStage.Wave, TeamImplementPhase.Interview);
+        // Phase=Interview, карточек нет, планирования нет, задач нет: правило 2 —
+        // интервью. Phase — единственный хранимый источник фазы (C1c, I5).
+        var session = await MakeTeamAsync("interview", "feat-1", TeamImplementPhase.Interview);
 
         var stage = TeamStageReader.Read(session.Id, session.TeamImplement!,
             (ITeamHistoryStore)_fx.Sessions, (ITeamRunState)_fx.Sessions, null, NullLogger.Instance);
@@ -61,7 +64,7 @@ public class TeamStageReaderTests : IClassFixture<TeamStageReaderTests.Fixture>
         // Карточка публикуется настоящим швом: у сессии задан ClaudeSessionId, поэтому карточка
         // ложится в историю на диске и синхронный читатель её видит.
         var session = await MakeTeamAsync("card", "feat-1",
-            TeamImplementStage.Planning, TeamImplementPhase.None, resumeSessionId: "csid-card");
+            TeamImplementPhase.None, resumeSessionId: "csid-card");
         await ((ITeamHistoryStore)_fx.Sessions).PublishTeamEscalationAsync(session.Id,
             new TeamEscalation { Kind = TeamEscalationKind.Blocker, Title = "Блокер" });
 
@@ -75,9 +78,8 @@ public class TeamStageReaderTests : IClassFixture<TeamStageReaderTests.Fixture>
     public async Task ШтабФича_ПланированиеВПолёте_ПроекцияPlanning()
     {
         // Планирование в полёте (шв ITeamRunState), Phase=None, карточек нет: правило 3 —
-        // Planning. Записан Stage=Wave — проекция обязана победить сохранённую стадию.
-        var session = await MakeTeamAsync("planning", "feat-1",
-            TeamImplementStage.Wave, TeamImplementPhase.None);
+        // Planning.
+        var session = await MakeTeamAsync("planning", "feat-1", TeamImplementPhase.None);
         ((ITeamRunState)_fx.Sessions).SetPlanningInFlight(session.Id, true);
 
         var stage = TeamStageReader.Read(session.Id, session.TeamImplement!,
@@ -91,8 +93,7 @@ public class TeamStageReaderTests : IClassFixture<TeamStageReaderTests.Fixture>
     {
         // Step-задача чата-штаба не Done: правило 5 — волна. Задача создаётся в настоящем
         // TaskManager с SourceSessionId — покрыта проводка задач читателя (не null-ветка).
-        var session = await MakeTeamAsync("wave", "feat-1",
-            TeamImplementStage.Planning, TeamImplementPhase.None);
+        var session = await MakeTeamAsync("wave", "feat-1", TeamImplementPhase.None);
         var dir = Path.Combine(Path.GetTempPath(), "team_stage_reader_tasks_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try
@@ -124,46 +125,16 @@ public class TeamStageReaderTests : IClassFixture<TeamStageReaderTests.Fixture>
         }
     }
 
-    // === Теневое сравнение: счётчик расхождения ===
-
-    [Fact]
-    public async Task СовпадениеПроекцииСоСтадией_СчётчикРасхожденияНоль()
-    {
-        // Согласованная фикстура: Phase=None, карточек нет, планирования нет, задач нет —
-        // проекция Idle, записанная стадия тоже Idle. Расхождения нет.
-        var session = await MakeTeamAsync("agree", "feat-1",
-            TeamImplementStage.Idle, TeamImplementPhase.None);
-
-        var stage = TeamStageReader.Read(session.Id, session.TeamImplement!,
-            (ITeamHistoryStore)_fx.Sessions, (ITeamRunState)_fx.Sessions, null, NullLogger.Instance);
-
-        stage.Should().Be(TeamImplementStage.Idle);
-        TeamStageReader.DivergenceCount(session.Id).Should().Be(0);
-    }
-
-    [Fact]
-    public async Task РасхождениеПроекцииСоСтадией_ЛогируетсяИСчитается()
-    {
-        // Phase=None, задач нет — проекция Idle, а записана Stage=Wave: расхождение.
-        var session = await MakeTeamAsync("diverge", "feat-1",
-            TeamImplementStage.Wave, TeamImplementPhase.None);
-        var log = new CollectingLogger();
-
-        var stage = TeamStageReader.Read(session.Id, session.TeamImplement!,
-            (ITeamHistoryStore)_fx.Sessions, (ITeamRunState)_fx.Sessions, null, log);
-
-        stage.Should().Be(TeamImplementStage.Idle);
-        TeamStageReader.DivergenceCount(session.Id).Should().Be(1);
-        log.Lines.Should().ContainSingle().Which.Should().Contain("расхождение");
-    }
+    // Теневое сравнение стадии (СовпадениеПроекцииСоСтадией_СчётчикРасхожденияНоль,
+    // РасхождениеПроекцииСоСтадией_ЛогируетсяИСчитается) УДАЛЕНО в C1c (I5): хранимой
+    // стадии больше нет — сравнивать нечего, TeamStageReader.DivergenceCount удалён.
 
     // === Гонка: Phase под локом записи сессии ===
 
     [Fact]
     public async Task ПараллельныеСменыФазы_БезПотери()
     {
-        var session = await MakeTeamAsync("phase-race", null,
-            TeamImplementStage.Planning, TeamImplementPhase.None);
+        var session = await MakeTeamAsync("phase-race", null, TeamImplementPhase.None);
         var state = GetTeamStateService(_fx.Sessions);
 
         var inTransaction = new ManualResetEventSlim(false);
@@ -196,9 +167,10 @@ public class TeamStageReaderTests : IClassFixture<TeamStageReaderTests.Fixture>
 
     // Чат-штаб с привязанным состоянием режима. Состояние прикрепляется ВРУЧНУЮ: тесты
     // проверяют читатель и лок записи, а не flow включения (SetTeamImplementAsync тащит
-    // гарды и старт фичи — здесь не нужны).
+    // гарды и старт фичи — здесь не нужны). C1c (I5): хранимой стадии нет — остаётся
+    // только фаза (Phase).
     private async Task<Session> MakeTeamAsync(string name, string? featureId,
-        TeamImplementStage stage, TeamImplementPhase phase, string? resumeSessionId = null)
+        TeamImplementPhase phase, string? resumeSessionId = null)
     {
         var created = await _fx.Sessions.CreateAsync(_fx.Project.Id, ClaudeMode.Auto,
             resumeSessionId: resumeSessionId);
@@ -206,7 +178,6 @@ public class TeamStageReaderTests : IClassFixture<TeamStageReaderTests.Fixture>
         session.TeamImplement = new SessionTeamImplement
         {
             FeatureId = featureId,
-            Stage = stage,
             Phase = phase,
         };
         return session;
@@ -246,20 +217,6 @@ public class TeamStageReaderTests : IClassFixture<TeamStageReaderTests.Fixture>
             _host.Dispose();
             TestFs.DeleteDirectoryResilient(Dir);
             GC.SuppressFinalize(this);
-        }
-    }
-
-    private sealed class CollectingLogger : ILogger
-    {
-        public List<string> Lines { get; } = [];
-
-        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
-            Func<TState, Exception?, string> formatter)
-        {
-            lock (Lines) Lines.Add(formatter(state, exception));
         }
     }
 }

@@ -295,20 +295,11 @@ public class TeamWaveService
         return graph;
     }
 
-    // Число волн вычисленной модели (B2): число различных уровней графа (легаси — номера
-    // Wave плана). Для теневого сравнения с PlannedWaves.
-    internal static int ComputedPlannedWaves(TeamImplementPlan plan,
-        IReadOnlyDictionary<string, IReadOnlyList<string>>? afterGraph)
-    {
-        if (afterGraph is null) return plan.Subtasks.Select(s => s.Wave).Distinct().Count();
-        var levels = ComputeWaveLevels(afterGraph);
-        return plan.Subtasks.Select(s => levels.TryGetValue(s.Id, out var l) ? l : 1).Distinct().Count();
-    }
-
-    // Закрытая волна вычисленной модели (B2): максимальный уровень L, у которого ВСЕ
-    // под-задачи с уровнем ≤ L розданы и в Done. 0 — нечего закрыть. Для теневого сравнения
-    // с ClosedWave.
-    internal static int ComputedClosedWave(TeamImplementPlan plan, Func<string, bool> isTaskDone,
+    // Закрытый уровень вычисленной модели (B2 → C1c): максимальный уровень L, у которого ВСЕ
+    // под-задачи с уровнем ≤ L розданы и в Done. 0 — нечего закрыть. Единственный источник
+    // истины о закрытости волны: в сессии волновые поля не хранятся (I5), идемпотентность
+    // закрытия и текст гейт-карточки берут этот уровень из графа `after`.
+    internal static int ComputedClosedLevel(TeamImplementPlan plan, Func<string, bool> isTaskDone,
         IReadOnlyDictionary<string, IReadOnlyList<string>>? afterGraph)
     {
         var levels = afterGraph is null ? null : ComputeWaveLevels(afterGraph);
@@ -323,57 +314,6 @@ public class TeamWaveService
             closed = level;
         }
         return closed;
-    }
-
-    // Теневое сравнение вычисленной волны с записанными полями (B2, ADR-043): номер волны,
-    // число волн и закрытая волна сверяются с вычисленными; при расхождении — лог и счётчик.
-    // Поведение НЕ меняется: поля не переписываются вычислением, номер нигде не хранится
-    // отдельно; переключение читателей — шаг C1 (по нулевому расхождению на живых штабах).
-    // Чистая функция: пустой список — модели совпали.
-    internal static List<string> WaveModelDivergences(
-        (int Wave, int PlannedWaves, int ClosedWave) computed,
-        (int WaveNumber, int PlannedWaves, int ClosedWave) stored)
-    {
-        var diffs = new List<string>();
-        if (computed.Wave != stored.WaveNumber)
-            diffs.Add($"WaveNumber: записано {stored.WaveNumber}, вычислено {computed.Wave}");
-        if (computed.PlannedWaves != stored.PlannedWaves)
-            diffs.Add($"PlannedWaves: записано {stored.PlannedWaves}, вычислено {computed.PlannedWaves}");
-        if (computed.ClosedWave != stored.ClosedWave)
-            diffs.Add($"ClosedWave: записано {stored.ClosedWave}, вычислено {computed.ClosedWave}");
-        return diffs;
-    }
-
-    // Счётчик расхождений вычисленной модели (по чату) — как у тени стадии A2: два
-    // одновременных вызова не теряют инкремент (Interlocked по ячейке).
-    private sealed class WaveDivergenceCell { public long Count; }
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, WaveDivergenceCell>
-        _waveDivergences = new();
-
-    // Число расхождений вычисленной волны по чату (для теста и диагностики).
-    internal static long WaveDivergenceCount(string sessionId) =>
-        _waveDivergences.TryGetValue(sessionId, out var cell) ? Interlocked.Read(ref cell.Count) : 0;
-
-    // Точка вызова тени из раздачи: расчёт не роняет ход (исключение — с логом).
-    private void ShadowCompareWaves(string sessionId,
-        (int Wave, int PlannedWaves, int ClosedWave) computed,
-        (int WaveNumber, int PlannedWaves, int ClosedWave) stored)
-    {
-        try
-        {
-            var diffs = WaveModelDivergences(computed, stored);
-            if (diffs.Count == 0) return;
-            var cell = _waveDivergences.GetOrAdd(sessionId, _ => new WaveDivergenceCell());
-            Interlocked.Increment(ref cell.Count);
-            _log.LogWarning("Тень вычисленной волны (B2, ADR-043): чат {SessionId} — {Diffs}; " +
-                "расхождение учтено счётчиком (всего {Count})",
-                sessionId, string.Join("; ", diffs), WaveDivergenceCount(sessionId));
-        }
-        catch (Exception ex)
-        {
-            _log.LogWarning(ex, "Тень вычисленной волны (B2): сбой сравнения в чате {SessionId} — ход продолжается",
-                sessionId);
-        }
     }
 
     // Раздача очередной волны плана: создание задач + пакетный запуск исполнителей.
@@ -436,16 +376,17 @@ public class TeamWaveService
         // «проверить остаток» и «списать по факту» давали перерасход: между ними успевали
         // пройти квота хода координатора и соседняя раздача. Резервируем всю волну сразу:
         // она либо помещается в остаток целиком, либо не стартует и даёт карточку с расходом.
-        // Здесь же — стадия, номер волны и отсечки сторожа: одно состояние, одна запись.
+        // C1c (I5): номер волны, плановое число и отсечки сторожа не хранятся — здесь
+        // списывается только бюджет и ставится фаза; волна вычисляется из step-задач.
         // Reserved=false у сессии без режима: WithTeamState отдаёт default, и молчаливое
         // «резерв прошёл» на выключенном режиме было бы худшим исходом.
-        // C1b1: стадия — через единый читатель (штаб-фича — проекция от фазы и фактов,
-        // легаси — сохранённая Stage). Читается ДО транзакции: швы читателя синхронны.
+        // C1b1: стадия — через единый читатель (проекция от фазы и фактов). Читается ДО
+        // транзакции: швы читателя синхронны.
         var stage = TeamStageReader.Read(session.Id, team, _history, _run, _tasks, _log);
         var gate = _run.WithTeamState(session.Id, t =>
         {
             // Человек нажал «Остановить»: текущие исполнители дорабатывают, новые не стартуют
-            if (t.Stopped) return (Reserved: false, Stopped: true, Exceeded: (string?)null, Held: (string?)null, Gate: false, ClosedWave: 0);
+            if (t.Stopped) return (Reserved: false, Stopped: true, Exceeded: (string?)null, Held: (string?)null, Gate: false, Closed: 0);
             // M2: волна не стартует поверх стадий, которые ждут человека. Окно clarify→vN+1:
             // координатор объявил тупик (версия плана ещё та же, гард версий пропускает), а
             // доехавшие задачи волны запускали следующую — стадия затиралась в Wave, интервью
@@ -464,35 +405,25 @@ public class TeamWaveService
                 return (false, false, null,
                     $"версия плана {plan.Version} ещё не подтверждена человеком", false, 0);
             if (t.Budget.ExceededReasonForWave(subtasks.Count) is { } reason)
-                return (Reserved: false, Stopped: false, Exceeded: reason, Held: (string?)null, Gate: false, ClosedWave: 0);
+                return (Reserved: false, Stopped: false, Exceeded: reason, Held: (string?)null, Gate: false, Closed: 0);
             // D1 (ревью 2026-08-17): докрут конвейера по состоянию при снятых авто-волнах —
             // не раздача, а гейт-карточка: следующая волна идёт только по явной кнопке
             // человека. Явная кнопка (runNext/addBudget/resume, подтверждение плана) сюда
             // не попадает: у неё trigger=UserCommand. Бюджет проверен выше — его карточка
             // информативнее, чем гейт, за которым сразу последовал бы отказ по квоте.
             if (trigger == TeamWaveTrigger.StateCatchUp && !t.AutoWaves)
-                return (Reserved: false, Stopped: false, Exceeded: null, Held: null, Gate: true, t.ClosedWave);
+                return (Reserved: false, Stopped: false, Exceeded: null, Held: null, Gate: true,
+                    ComputedClosedLevel(plan, isTaskDone, afterGraph));
 
-            // Тень (B2, ADR-043): вычисленная модель волны против записанных полей — лог и
-            // счётчик, поведение не меняется. Номер нигде не хранится отдельно; переключение
-            // читателей — шаг C1 (по нулевому расхождению на живых штабах).
-            if (afterGraph is not null)
-                ShadowCompareWaves(session.Id,
-                    (wave, ComputedPlannedWaves(plan, afterGraph), ComputedClosedWave(plan, isTaskDone, afterGraph)),
-                    (t.WaveNumber, t.PlannedWaves, t.ClosedWave));
+            // C1c (I5): номер волны и плановое число не записываются — их вычисляет
+            // TeamStageReader.ReadWave из step-задач; отсечки сторожа не хранятся
+            // (активность волны — UpdatedAt задач и ходов, BuildWaveSnapshot).
             t.Budget.TasksUsed += subtasks.Count;
             t.Budget.RunsUsed += subtasks.Count;
             t.Budget.WavesUsed++;
-            t.WaveNumber = wave;
-            if (t.PlannedWaves < plan.WaveCount) t.PlannedWaves = plan.WaveCount;
-            t.Stage = TeamImplementStage.Wave;
-            // C1b1 (хвост C1a, п.12): Phase пишется в тех же точках, где писался Stage.
             // Волна — не разговорная фаза: None.
             t.Phase = TeamImplementPhase.None;
-            // Отсечки для сторожа зависших волн (Э4): волна идёт, пока поля не обнулены
-            t.WaveStartedAt = DateTime.UtcNow;
-            t.WaveActivityAt = DateTime.UtcNow;
-            return (Reserved: true, Stopped: false, Exceeded: null, Held: (string?)null, Gate: false, ClosedWave: 0);
+            return (Reserved: true, Stopped: false, Exceeded: null, Held: (string?)null, Gate: false, Closed: 0);
         });
         if (gate.Stopped)
         {
@@ -526,7 +457,7 @@ public class TeamWaveService
         // «Запустить» на самой карточке (trigger=UserCommand, повторного гейта не будет).
         if (gate.Gate)
         {
-            await RaiseWaveGateAsync(session, plan, gate.ClosedWave, wave);
+            await RaiseWaveGateAsync(session, plan, gate.Closed, wave);
             return [];
         }
         // Режим успели выключить между проверкой в начале и транзакцией — раздавать некуда
@@ -739,7 +670,7 @@ public class TeamWaveService
 
     private async Task RaiseLaunchFailedAsync(Session session, TaskItem task, string details)
     {
-        // C1b1: номер волны в карточке — вычисленный (WaveView), а не сохранённый WaveNumber.
+        // C1b1: номер волны в карточке — вычисленный (WaveView); C1c: хранимого номера нет.
         var wave = session.TeamImplement is { } team ? WaveView(session, team).Wave : 0;
         try
         {
@@ -839,13 +770,9 @@ public class TeamWaveService
     {
         var (session, team, plan) = await ResolveContextAsync(task);
         if (session is null || team is null || plan is null) return;
-        // Закрытая задача — активность волны: пока они закрываются, сторож молчит,
-        // сколько бы волна ни шла (таймаут считается от последней активности).
-        _run.WithTeamState(session.Id, t =>
-        {
-            if (t.WaveStartedAt is not null) t.WaveActivityAt = DateTime.UtcNow;
-            return true;
-        });
+        // C1c (I5): активность волны не отсечается в сессии — сторож считает её из
+        // UpdatedAt задач и ходов (BuildWaveSnapshot), закрывающаяся задача двигает
+        // её сама.
         await CloseWaveIfDoneAsync(session, team, plan, task);
     }
 
@@ -879,31 +806,32 @@ public class TeamWaveService
         {
             // C1b1 доработка (R-C1b1 major, решение Александра — вариант «а»): final-задачу
             // штаб-фичи заводит сам штаб при закрытии последней волны. Проверка стоит ПЕРЕД
-            // гардом ClosedWave намеренно: для прод-фичи со всеми уже закрытыми волнами тот
-            // же идемпотентный чек срабатывает на ближайшем событии задачи (сверка).
+            // гардом закрытого уровня намеренно: для прод-фичи со всеми уже закрытыми волнами
+            // тот же идемпотентный чек срабатывает на ближайшем событии задачи (сверка).
             var finalTask = await EnsureFinalTaskAsync(session, team, plan);
 
             // C1b1: волна ВЫЧИСЛЯЕТСЯ — уровень закрываемой волны берётся из графа `after`
-            // (легаси-штаб — из номера Wave плана), а не из сохранённого WaveNumber.
+            // (легаси-штаб — из номера Wave плана).
             var afterGraph = BuildAfterGraph(session, team.FeatureId, plan);
             var levels = afterGraph is null ? null : ComputeWaveLevels(afterGraph);
             var closedSubtask = plan.Subtasks.FirstOrDefault(s => s.TaskId == closedTask.Id);
             var wave = closedSubtask is null ? 0
                 : levels is not null && levels.TryGetValue(closedSubtask.Id, out var l) ? l : closedSubtask.Wave;
-            // Волну закрываем ровно один раз: колбэки завершения задач приходят из разных
-            // потоков, а между ними стадия могла уйти в «ждёт решения» (блокер исполнителя) —
-            // это закрытию не мешает, работа-то доделана. Гард ДВУХСТОРОННИЙ:
-            // • сохранённая ClosedWave — идемпотентность: повторный колбэк того же уровня
-            //   (событие TaskManager и прямой вызов OnTeamTaskDoneAsync — два входа) обязан
-            //   отклониться, иначе повторное закрытие перетирает стадию (гейт-дедуп ставит
-            //   AwaitingDecision, ветка !hasNext — Checking) поверх свежей стадии практики;
-            // • вычисленная закрытая волна — уровень берётся из графа `after`, а не из
-            //   сохранённого WaveNumber: идём дальше, только если ЭТО завершение закрыло
-            //   именно этот уровень (TaskCompleted стреляет на переход в Done,
-            //   TaskManager.cs:1954).
+            // Гард закрытия (C1c, I5 — хранимой ClosedWave больше нет): идём дальше, только
+            // если ЭТО завершение закрыло именно этот уровень — вычисленный закрытый уровень
+            // (ComputedClosedLevel по графу `after`) совпал с закрываемым. Гард покрывает оба
+            // прежних назначения:
+            // • порядок колбэков: TaskCompleted стреляет на переход в Done
+            //   (TaskManager.cs:1954), колбэки приходят из разных потоков — завершение
+            //   более раннего уровня отклонится, пока не закрыт этот;
+            // • повторный прямой вызов OnTeamTaskDoneAsync того же уровня: TaskCompleted
+            //   на повторный переход не стреляет, а прямой вызов упрётся в тот же гард,
+            //   пока уровень не поднят следующей раздачей.
+            // Стадия между колбэками (блокер исполнителя → «ждёт решения») закрытию не
+            // мешает: работа доделана, waitsHuman ниже решит, двигать ли конвейер.
             Func<string, bool> isTaskDone = id => _tasks.GetById(id)?.Status == TaskItemStatus.Done;
-            if (wave == 0 || team.ClosedWave >= wave) return;
-            if (ComputedClosedWave(plan, isTaskDone, afterGraph) != wave) return;
+            if (wave == 0) return;
+            if (ComputedClosedLevel(plan, isTaskDone, afterGraph) != wave) return;
 
             int LevelOf(TeamImplementSubtask s) =>
                 levels is not null && levels.TryGetValue(s.Id, out var lv) ? lv : s.Wave;
@@ -911,14 +839,9 @@ public class TeamWaveService
             if (current.Count == 0) return;
             if (!current.All(s => IsDone(s.TaskId!))) return;
 
-            _run.WithTeamState(session.Id, t =>
-            {
-                t.ClosedWave = wave;
-                t.WaveStartedAt = null;
-                t.WaveActivityAt = null;
-                return true;
-            });
-            await _dir.PersistAndBroadcastAsync(session.Id);
+            // C1c (I5): закрывать нечего записывать — факт закрытия держат сами задачи
+            // (все Done), а его вычисляет ComputedClosedLevel; бродкаст состояния не нужен,
+            // состояние сессии не менялось.
             var hasNext = plan.Subtasks.Any(s => s.TaskId is null);
             var nextWave = hasNext ? plan.Subtasks.Where(s => s.TaskId is null).Min(s => LevelOf(s)) : (int?)null;
             _log.LogInformation("Волна {Wave} чата-штаба {SessionId} закрыта: {Count} задач, следующая — {Next}",
@@ -928,7 +851,7 @@ public class TeamWaveService
             // поверх стадий, ждущих человека, нельзя: следующая волна затирала бы интервью,
             // гейт-карточка и «проверка» подменяли бы стадию, в которой человек как раз
             // отвечает. Дождёмся его — он вернёт практику в работу (кнопкой или сообщением).
-            // C1b1: стадия — через единый читатель (штаб-фича — проекция, легаси — Stage).
+            // C1c (I5): стадия — через единый читатель (проекция от фазы и фактов).
             var waitsHuman = TeamStageReader.Read(session.Id, team, _history, _run, _tasks, _log)
                 is TeamImplementStage.Interview or TeamImplementStage.AwaitingDecision;
             if (waitsHuman)
@@ -954,11 +877,11 @@ public class TeamWaveService
             }
             else if (!hasNext)
             {
-                // Волны кончились — стадия проверки: сборка/тесты и итоговый отчёт
+                // Волны кончились — стадия проверки: сборка/тесты и итоговый отчёт.
+                // C1c (I5): «проверка» даёт проекция (final/review-задача не Done,
+                // правило 6) — в хранилище пишется только фаза.
                 _run.WithTeamState(session.Id, t =>
                 {
-                    t.Stage = TeamImplementStage.Checking;
-                    // C1b1 (хвост C1a, п.12): Phase в тех же точках, где писался Stage.
                     t.Phase = TeamImplementPhase.None;
                     return true;
                 });
@@ -988,7 +911,7 @@ public class TeamWaveService
     //
     // «Последняя волна» вычисляется из задач, хранимого флага нет: в плане нет шагов без
     // задачи (все розданы) и все step-задачи фичи в Done. Чек идемпотентен и дешёв и стоит
-    // ПЕРЕД гардом ClosedWave — для прод-фичи со всеми уже закрытыми волнами тот же чек
+    // ПЕРЕД гардом закрытого уровня — для прод-фичи со всеми уже закрытыми волнами тот же чек
     // срабатывает на ближайшем событии задачи (сверка).
     //
     // Идемпотентность (R-C1b1 c2): если у итерации уже есть final — новую не заводим.
@@ -1069,26 +992,14 @@ public class TeamWaveService
     // Дедуп (D4, приёмка круга 2): каждое сообщение человека при висящем гейте снова зовёт
     // докрут по состоянию — без проверки в ленте росли одинаковые открытые гейты (каждый со
     // своим уведомлением, push и счётчиком напоминаний). Открытый гейт той же закрытой волны
-    // уже ждёт ответа: карточку не дублируем, но стадию, как и публикация, возвращаем
-    // в «ждёт решения» — иначе докрут оставил бы практику «в волне» без идущей волны.
+    // уже ждёт ответа: карточку не дублируем. C1c (I5): возвращать стадию нечем и незачем —
+    // открытая решающая карточка сама ставит проекцию в «ждёт решения» (правило 1),
+    // докрут не оставит практику «в волне» без идущей волны.
     private async Task RaiseWaveGateAsync(Session session, TeamImplementPlan plan, int closedWave, int nextWave)
     {
         if ((await _history.GetOpenTeamEscalationsAsync(session.Id))
             .Any(c => c.Kind == TeamEscalationKind.WaveGate && c.Wave == closedWave))
-        {
-            _run.WithTeamState(session.Id, t =>
-            {
-                t.Stage = TeamImplementStage.AwaitingDecision;
-                // C1b1 (контракт C1b2 п.1): гейт волны — не терминальная карточка, Phase
-                // не обнуляем (в волне она и так None; обнуление здесь было бы записью
-                // фазы в точке публикации нефинальной карточки).
-                t.WaveStartedAt = null;
-                t.WaveActivityAt = null;
-                return true;
-            });
-            await _dir.PersistAndBroadcastAsync(session.Id);
             return;
-        }
         await RaiseEscalationAsync(session, new TeamEscalation
         {
             Kind = TeamEscalationKind.WaveGate,
@@ -1160,8 +1071,8 @@ public class TeamWaveService
                 subtask.Attempts++;
                 t.Budget.RetriesUsed++;
                 t.Budget.RunsUsed++;
-                // Перевыдача — тоже движение волны: сторож зависаний отсчитывает срок заново
-                if (t.WaveStartedAt is not null) t.WaveActivityAt = DateTime.UtcNow;
+                // C1c (I5): отсечки сторожа не хранятся — его активность вычисляется
+                // из UpdatedAt задач и ходов (BuildWaveSnapshot), перевыдача двигает её сама.
                 return true;
             });
 
@@ -1382,7 +1293,7 @@ public class TeamWaveService
         // Снапшот-гейт как у поповера: стадия обязана быть Wave/Checking, иначе кнопки нет
         if (BuildWaveSnapshot(session) is not { } snap)
             throw new InvalidOperationException("Волна не идёт — перезапускать нечего");
-        // C1b1: номер текущей волны — вычисленный (WaveView), а не сохранённый WaveNumber.
+        // C1b1: номер текущей волны — вычисленный (WaveView); C1c: хранимого номера нет.
         var view = WaveView(session, team);
         if (view.Wave == 0)
             throw new InvalidOperationException("Волна не идёт — перезапускать нечего");
@@ -1443,12 +1354,8 @@ public class TeamWaveService
                 if (launch.Ok) reissued++; else failed++;
             }
 
-            // Перезапуск — движение волны: сторож зависаний отсчитывает срок заново
-            _run.WithTeamState(session.Id, t =>
-            {
-                if (t.WaveStartedAt is not null) t.WaveActivityAt = DateTime.UtcNow;
-                return true;
-            });
+            // C1c (I5): отсечки сторожа не хранятся — перезапуск двигает UpdatedAt
+            // перевыданных задач, и вычисленная активность волны обновляется сама.
 
             var parts = new List<string> { $"перевыдано задач: {reissued}" };
             if (escalated > 0) parts.Add($"перевыдача не разрешена: {escalated} (карточки — в ленте штаба)");
@@ -1467,7 +1374,7 @@ public class TeamWaveService
         {
             if (session.TeamImplement is not { } team) continue;
             // C1b1: стадия — через единый читатель; номер волны и активность — вычисленные
-            // (WaveView / BuildWaveSnapshot), а не сохранённые WaveNumber/WaveActivityAt.
+            // (WaveView / BuildWaveSnapshot); C1c: хранимых отсечек сторожа нет.
             var stage = TeamStageReader.Read(session.Id, team, _history, _run, _tasks, _log);
             if (stage != TeamImplementStage.Wave) continue;
             var view = WaveView(session, team);
@@ -1512,7 +1419,7 @@ public class TeamWaveService
     }
 
     // Страховка мёртвой зоны конвейера: волна закрыта (активных задач её нет — C1b1:
-    // TasksActive снапшота, а не ClosedWave == WaveNumber), в плане есть нерозданные
+    // TasksActive снапшота; C1c: хранимой закрытой волны нет), в плане есть нерозданные
     // под-задачи, а раздача следующей не стартовала — раздачу никто не позвал (любой
     // БУДУЩИЙ путь в такое состояние, не только прод-инцидент 17.08). Отсчёт — от
     // UpdatedAt чата: в мёртвой зоне это последний факт в нём (решение по карточке, конец
@@ -1521,7 +1428,7 @@ public class TeamWaveService
     // зона, стойкость там выбрана осознанно.
     // Состояние перечитывается под локом волны непосредственно перед публикацией (Minor,
     // ревью 2026-08-17): между дешёвой проверкой выше и карточкой параллельная раздача
-    // успевает выставить Stage=Wave с отсечками и стартовать исполнителей — публикация
+    // успевает стартовать следующую волну и исполнителей — публикация
     // перетёрла бы это на «ждёт решения», и волна шла бы, чего бэкенд уже не знает.
     private async Task CheckDeadZoneStallAsync(Session session, SessionTeamImplement team,
         (int Wave, int Planned, List<TaskItem> Tasks) view)
@@ -1565,18 +1472,18 @@ public class TeamWaveService
         finally { gate.Release(); }
     }
 
-    // Вычисленный вид волны (C1b1): номер текущей волны, плановое число волн и задачи
+    // Вычисленный вид волны (C1b1 → C1c): номер текущей волны, плановое число волн и задачи
     // волны — из графа `after` step-задач фичи (уровень = глубина в графе). Легаси-штаб
-    // (FeatureId null) или фича ещё без step-задач — сохранённые поля и метки плана.
+    // (FeatureId null) или фича ещё без step-задач — вычисленного источника нет: нули
+    // (то же определение, что у TeamStageReader.ReadWave; легаси-штаб до первой вводной
+    // в Idle, волна ему не показывается).
     // Читатель волны: только чтение, ни одной записи.
     private (int Wave, int Planned, List<TaskItem> Tasks) WaveView(Session session, SessionTeamImplement team)
     {
-        if (team.FeatureId is not { } featureId)
-            return (team.WaveNumber, team.PlannedWaves, WaveTasks(session, team.WaveNumber));
+        if (team.FeatureId is not { } featureId) return (0, 0, []);
         var steps = _tasks.GetBySourceSession(session.Id)
             .Where(t => t.Role == TaskRoles.Step && t.FeatureId == featureId).ToList();
-        if (steps.Count == 0)
-            return (team.WaveNumber, team.PlannedWaves, WaveTasks(session, team.WaveNumber));
+        if (steps.Count == 0) return (0, 0, []);
         var graph = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
         foreach (var s in steps)
             graph[s.StepRef ?? s.Id] = s.Stage?.After ?? [];
@@ -1619,7 +1526,7 @@ public class TeamWaveService
     {
         if (session.TeamImplement is not { } team) return null;
         // C1b1: стадия — через единый читатель; номер и плановое число волн — вычисленные
-        // (WaveView), а не сохранённые WaveNumber/PlannedWaves.
+        // (WaveView); C1c: хранимых номера и планового числа нет.
         var stage = TeamStageReader.Read(session.Id, team, _history, _run, _tasks, _log);
         if (stage is not (TeamImplementStage.Wave or TeamImplementStage.Checking)) return null;
 
@@ -1630,7 +1537,7 @@ public class TeamWaveService
         // Последняя активность волны: старт/закрытие/перевыдача её задач (их UpdatedAt —
         // TaskManager.Update двигает) плюс ходы дочерних чатов-исполнителей (ParentSessionId
         // вычисляется из Task.SourceSessionId). Max по всем точкам: двигалась ЛЮБАЯ часть
-        // волны — волна жива. C1b1: якорь — UpdatedAt чата, а не WaveStartedAt: активность
+        // волны — волна жива. C1b1: якорь — UpdatedAt чата (C1c: отсечек сторожа нет): активность
         // берётся из задач и ходов, отсечки сторожа в расчёте не участвуют.
         // Живой прогон CLI — активность «сейчас»: все UpdatedAt-якоря двигаются только на
         // границах ходов (ApplyStatusAsync), и пока ход идёт, они статичны — честная
@@ -1660,19 +1567,6 @@ public class TeamWaveService
             WaveTasks: waveTasks.OrderBy(t => t.CreatedAt).ToList(),
             QuietMinutes: (int)_quietThreshold.TotalMinutes,
             StalledMinutes: (int)_stalledThreshold.TotalMinutes);
-    }
-
-    // Задачи волны (включая закрытые): по ним REST-поповер показывает прогресс
-    // «2 из 5 закрыто», а пульс считает активные.
-    private List<TaskItem> WaveTasks(Session session, int wave)
-    {
-        if (wave == 0) return [];
-        var ownerId = session.OwnerId
-            ?? (session.ProjectId is { } pid ? _projects.GetById(pid)?.OwnerId : null);
-        IReadOnlyCollection<TaskItem> pool = session.ProjectId is { } projectId
-            ? _tasks.GetByProject(projectId)
-            : ownerId is not null ? _tasks.GetByOwner(ownerId) : [];
-        return [.. pool.Where(t => t.SourceSessionId == session.Id && t.Labels.Contains($"волна {wave}"))];
     }
 
     // Классификация живости. dead приоритетнее тишины: «штаб Working без живого прогона»

@@ -128,7 +128,8 @@ public partial class SessionManagerHierarchyTests : SessionManagerTestBase
         var card = (await WaitForEscalationCardsAsync(stab.Id, minCount: 1)).Single();
         card.Kind.Should().Be("blocker");
         card.Details.Should().Contain("нет доступа");
-        _sut.GetById(stab.Id)!.TeamImplement!.Stage.Should().Be(TeamImplementStage.AwaitingDecision);
+        // C1c (I5): стадия вычисляется проекцией — открытая карточка-блокер → AwaitingDecision (правило 1).
+        ReadStage(stab.Id).Should().Be(TeamImplementStage.AwaitingDecision);
     }
 
     [Fact]
@@ -1781,8 +1782,10 @@ public partial class SessionManagerHierarchyTests : SessionManagerTestBase
         _sut.GetById(session.Id)!.Status.Should().Be(SessionStatus.Active,
             "главное: в чат снова можно писать");
         var team = _sut.GetById(session.Id)!.TeamImplement!;
-        team.Stage.Should().Be(TeamImplementStage.Wave, "стадия пережила перезапуск");
-        team.WaveNumber.Should().Be(1);
+        // C1c (I5): стадия и номер волны вычисляются — MkStuckTeamSessionAsync завёл две
+        // step-задачи (волна 1 открыта → ReadStage=Wave, ReadWave.WaveNumber=1).
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Wave, "стадия пережила перезапуск");
+        ReadWaveSnapshot(session.Id).WaveNumber.Should().Be(1);
         team.PlanVersion.Should().Be(2, "версия плана не сброшена");
         team.Budget.RunsUsed.Should().Be(2, "расход бюджета не изменился");
         _sut.GetById(session.Id)!.ClaudeSessionId.Should().Be(csid,

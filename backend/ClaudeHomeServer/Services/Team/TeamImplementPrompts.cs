@@ -63,12 +63,13 @@ public static class TeamImplementPrompts
     // Обвязка хода штаба: правило «любая работа — через задачу» + текущая стадия + бюджет
     // и протокол эскалации (Э4). Дописывается к тексту для CLI, в историю и UI не попадает
     // (как протокол work-loop).
-    // C1b1: стадия приходит параметром из единого читателя (TeamStageReader.Read) —
-    // вызывающий (TurnIntake, слой сессий, шаг C1b2) передаёт проекцию; null — читается
-    // сохранённая Stage (тесты и вызовы без швов).
-    public static string CoordinatorTurn(SessionTeamImplement team, TeamImplementStage? stage = null)
+    // C1c (I5): стадия и волна — обязательные параметры из единого читателя
+    // (TeamStageReader.Read/ReadWave через ITeamNotifier.ReadTeamPromptState): в Session
+    // больше нет ни Stage, ни WaveNumber/PlannedWaves, читать их в промпте негде.
+    public static string CoordinatorTurn(SessionTeamImplement team, TeamImplementStage stage,
+        int wave = 0, int plannedWaves = 0)
     {
-        var st = stage ?? team.Stage;
+        var st = stage;
         var sb = new StringBuilder();
         sb.AppendLine("[Режим «Командная реализация»] Этот чат — штаб фичи.");
         // ADR-043 §3: правило «любая работа — через задачу» здесь НЕ пересказывается —
@@ -86,8 +87,8 @@ public static class TeamImplementPrompts
             TeamImplementStage.Interview => "Стадия: интервью — сначала спроси человека, потом планируй.",
             TeamImplementStage.Planning => "Стадия: планирование — разбери вводную и подготовь план.",
             TeamImplementStage.Confirming => "Стадия: план опубликован и ждёт подтверждения человека.",
-            TeamImplementStage.Wave => $"Стадия: идёт волна {team.WaveNumber}" +
-                                       (team.PlannedWaves > 0 ? $" из {team.PlannedWaves}" : "") +
+            TeamImplementStage.Wave => $"Стадия: идёт волна {wave}" +
+                                       (plannedWaves > 0 ? $" из {plannedWaves}" : "") +
                                        " — задачи розданы исполнителям, дождись их докладов.",
             TeamImplementStage.AwaitingDecision => "Стадия: практика ждёт решения человека.",
             TeamImplementStage.Checking => "Стадия: проверка результата волн (сборка/тесты).",

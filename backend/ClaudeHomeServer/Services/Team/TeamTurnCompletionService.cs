@@ -24,12 +24,11 @@ namespace ClaudeHomeServer.Services.Team;
 //     упавшей и успешной проверки. Самый крупный блок штаба — 132 строки тела, и
 //     он держит все развилки исходов хода координатора.
 //
-//   • RestoreWaveWatchdogIfPausedAsync — отсечки сторожа, погашенные вопросом ASK
-//     в волне, возвращаются по завершении хода (ответ получен / прерывание без
-//     result). Без восстановления волна осталась бы без надзора, и настоящий stall
-//     никто бы не поймал. Статические хелперы (BuildSilentStallEscalation/
-//     AllPlannedWavesClosed) живут рядом — они узкие и другому сервису вертикали
-//     не нужны.
+//   • RestoreWaveWatchdogIfPausedAsync — крючок конца хода «вернуть отсечки сторожа
+//     волн». C1c (I5): отсечки не хранятся (активность волны вычисляется из задач
+//     и ходов), крючок идемпотентен по построению. Статический хелпер
+//     BuildSilentStallEscalation живёт рядом — он узкий и другому сервису вертикали
+//     не нужен.
 //
 //   • ReportBlockerAsync — публичный метод ядра (ChatsController и фичи вызова
 //     из чата исполнителя): пробуждает штаб через `TryConsumeTeamWakeup` и шлёт
@@ -329,30 +328,25 @@ internal sealed class TeamTurnCompletionService
         // грейс тишины тут не лечит (это не потолок длительности). ShouldSuppressAsyncAgentStallGuard
         // подавляет гард ТОЛЬКО пока длительность подавления в окне порога (10 мин, см.
         // TeamAsyncAgentStallGuard); дольше — гард поднимает карточку молчаливого тупика.
-        // C1b1: стадия — через единый читатель.
+        // C1c (I5): стадия и волна — через единый читатель (волна из снимка step-задач).
         var stalledStageNow = TeamStageReader.Read(sessionId, team, _history, _run, _tasks, _log);
+        var stalledWaveNow = TeamStageReader.ReadWave(sessionId, team, _tasks);
         var stalledStage = stalledStageNow == TeamImplementStage.Interview
-            || (stalledStageNow == TeamImplementStage.Planning && team.WaveNumber == 0);
+            || (stalledStageNow == TeamImplementStage.Planning && stalledWaveNow.WaveNumber == 0);
         if (stalledStage && !asked && !_run.IsPlanningInFlight(sessionId)
             && !_run.ShouldSuppressAsyncAgentStallGuard(sessionId))
         {
             // Атомарный pre-claim под WithTeamState (Minor 1, идемпотентность против
-            // гонки с HandleBgAgentDoneAsync): без него оба пути прочитали бы
-            // team.Stage == Planning, дошли до publish и опубликовали карточку дважды —
-            // shared snapshot всё ещё показывал Planning, пока второй поток не мутировал
-            // объект. Pre-claim атомарно резервирует AwaitingDecision; параллельный
-            // путь увидит её в собственном TryClaimSilentStall и выйдет. Снимок для
-            // построения карточки (Stage/WaveNumber) и отката при сбое публикации берётся ДО мутации.
-            if (!_run.TryClaimSilentStall(sessionId, out var claim))
+            // гонки с HandleBgAgentDoneAsync): без него оба пути прочитали бы одну и ту же
+            // проекцию (Planning), дошли до publish и опубликовали карточку дважды.
+            // C1c (I5): стадия не хранится и мьютексом быть не может — клеймо резервирует
+            // рантайм-маркер SessionEntry.SilentStallClaimed под тем же локом состояния
+            // (TryClaimSilentStall); параллельный путь увидит маркер в собственном
+            // TryClaimSilentStall и выйдет. Снимок для построения карточки (стадия/волна)
+            // читается из единого читателя ДО клейма.
+            if (!_run.TryClaimSilentStall(sessionId))
                 return;
 
-            // Снимок для BuildSilentStallEscalation: оригинальный объект уже
-            // AwaitingDecision внутри pre-claim, читать из него напрямую нельзя.
-            var snapshot = new SessionTeamImplement
-            {
-                Stage = claim.Stage,
-                WaveNumber = claim.WaveNumber,
-            };
             // Волна 6 (живая приёмка волны 5): ход мог не завершиться маркером по ДВУМ разным
             // причинам, и текст карточки должен их различать. «Координатор не понял вводную»/
             // «Уточнения так и не пришли» — координатор ОТВЕТИЛ, но без маркера: это честная
@@ -368,18 +362,20 @@ internal sealed class TeamTurnCompletionService
                     Kind = TeamEscalationKind.ProductDecision,
                     Title = "Ход прервался",
                     Details = TeamImplementPrompts.TurnInterruptedDetails(),
-                    Wave = snapshot.WaveNumber,
+                    Wave = stalledWaveNow.WaveNumber,
                     Actions = TeamEscalationActions.For(TeamEscalationKind.ProductDecision),
                 }
-                : BuildSilentStallEscalation(snapshot, turnText, claim.Stage);
-            // Публикация карточки ПОСЛЕ успешного claim: если она упадёт (AppendAsync
-            // бросил исключение), клеймо откатывается через RollbackSilentStallClaim под
-            // тем же WithTeamState. Без отката чат зависнет в AwaitingDecision БЕЗ карточки:
-            // stalledStage для этой стадии больше не true, гард больше никогда не сработает,
-            // а исключение раньше молча уходило в Console.Error (см. ниже, обёртка
-            // HandleTeamTurnCompletedAsync). Случай «чат удалён» этим catch НЕ покрыт —
-            // PublishTeamEscalationAsync там делает ранний return БЕЗ исключения, и клеймо
-            // остаётся до следующего гарда (отдельный нечастый кейс, отдельная диагностика).
+                : BuildSilentStallEscalation(stalledWaveNow.WaveNumber, turnText, stalledStageNow);
+            // Публикация карточки ПОСЛЕ успешного claim. Резерв снимается
+            // RollbackSilentStallClaim в ОБОИХ исходах (finally): публикация упала — гард
+            // снова открыт (следующий конец хода поднимет карточку); опубликовалась — гард
+            // закрыт фактом открытой карточки (правило 1 проекции), метка не нужна. Без
+            // снятия при успехе маркер остался бы взведённым до рестарта — гард молчаливого
+            // тупика для чата умер бы навсегда (карточку погасили, а новый тупик уже не
+            // зарезервировал бы публикацию).
+            // Гонки нет: от проверки гарда до claim — синхронный блок (без await), второй
+            // путь либо провалится в своём claim (маркер наш), либо проверит гард уже после
+            // публикации (карточка открыта → stalledStage false) и до claim не дойдёт.
             try
             {
                 if (_sessions.TeamHandlers.EscalationRaiser is { } raise)
@@ -387,12 +383,11 @@ internal sealed class TeamTurnCompletionService
                 else
                     await _history.PublishTeamEscalationAsync(sessionId, stalled);
             }
-            catch
+            finally
             {
-                if (!_run.RollbackSilentStallClaim(sessionId, claim))
-                    _log.LogInformation("Молчаливый тупик {SessionId}: хвост публикации карточки «{Title}» упал после того, как она уже опубликована — клеймо не откатываем",
+                if (!_run.RollbackSilentStallClaim(sessionId))
+                    _log.LogInformation("Молчаливый тупик {SessionId}: резерв публикации карточки «{Title}» не был взведён — откат пропущен",
                         sessionId, stalled.Title);
-                throw;
             }
             return;
         }
@@ -416,11 +411,9 @@ internal sealed class TeamTurnCompletionService
         {
             _run.WithTeamState(sessionId, t =>
             {
-                t.Stage = TeamImplementStage.Idle;
-                // C1b1 (хвост C1a, п.12): Phase в тех же точках, где писался Stage.
+                // C1c (I5): «Idle» не записывается — его даёт проекция (final/review-задачи
+                // закрыты, правил 1-6 не срабатывают); отсечки сторожа не хранятся.
                 t.Phase = TeamImplementPhase.None;
-                t.WaveStartedAt = null;
-                t.WaveActivityAt = null;
                 return true;
             });
             await _dir.PersistAndBroadcastAsync(sessionId);
@@ -461,7 +454,8 @@ internal sealed class TeamTurnCompletionService
                     Title = TeamImplementPrompts.EscalationTitle(TeamEscalationKind.Blocker, text),
                     Details = text,
                     TaskId = chat?.TaskId,
-                    Wave = heldTeam.WaveNumber,
+                    // C1c (I5): номер волны — из снимка step-задач (вычисляемое значение).
+                    Wave = TeamStageReader.ReadWave(parentId!, heldTeam, _tasks).WaveNumber,
                     Actions = TeamEscalationActions.For(TeamEscalationKind.Blocker),
                 };
                 if (_sessions.TeamHandlers.EscalationRaiser is { } raiseHeld) await raiseHeld(heldStab, card);
@@ -501,7 +495,8 @@ internal sealed class TeamTurnCompletionService
                     Details = $"{text.Trim()}\n\nКоординатор не разбужен: {wake.Reason}.\n\n"
                               + TeamImplementPrompts.BudgetLine(blockedTeam.Budget),
                     TaskId = chat?.TaskId,
-                    Wave = blockedTeam.WaveNumber,
+                    // C1c (I5): номер волны — из снимка step-задач (вычисляемое значение).
+                    Wave = TeamStageReader.ReadWave(parentId!, blockedTeam, _tasks).WaveNumber,
                     Actions = TeamEscalationActions.For(blockedTeam.Stopped
                         ? TeamEscalationKind.Stopped
                         : TeamEscalationKind.BudgetExhausted),
@@ -531,7 +526,8 @@ internal sealed class TeamTurnCompletionService
                 Title = TeamImplementPrompts.EscalationTitle(TeamEscalationKind.Blocker, text),
                 Details = text,
                 TaskId = chat?.TaskId,
-                Wave = team.WaveNumber,
+                // C1c (I5): номер волны — из снимка step-задач (вычисляемое значение).
+                Wave = TeamStageReader.ReadWave(parentId, team, _tasks).WaveNumber,
                 Actions = TeamEscalationActions.For(TeamEscalationKind.Blocker),
             };
             if (_sessions.TeamHandlers.EscalationRaiser is { } raise) await raise(stab, escalation);
@@ -542,20 +538,20 @@ internal sealed class TeamTurnCompletionService
 
     // Карточка молчаливого тупика (ход завершился штатно, но без маркера) — вынесено из
     // HandleTeamTurnEndAsync, чтобы её не спутать с веткой инфраструктурного обрыва (см. там).
-    // C1b1: стадия приходит параметром из единого читателя (в вызове — claim.Stage
-    // pre-claim'а), поле Stage внутри не читается.
-    private static TeamEscalation BuildSilentStallEscalation(SessionTeamImplement team, string turnText,
+    // C1c (I5): стадия и номер волны приходят параметрами из единого читателя (в вызове —
+    // снимок до клейма), в сессии волновых полей больше нет.
+    private static TeamEscalation BuildSilentStallEscalation(int waveNumber, string turnText,
         TeamImplementStage stage)
     {
-        var clarifyStall = stage == TeamImplementStage.Interview && team.WaveNumber > 0;
+        var clarifyStall = stage == TeamImplementStage.Interview && waveNumber > 0;
         return new TeamEscalation
         {
             Kind = TeamEscalationKind.ProductDecision,
             Title = clarifyStall ? "Уточнения так и не пришли" : "Координатор не понял вводную",
             Details = clarifyStall
-                ? TeamImplementPrompts.ClarifyStallDetails(turnText, team.WaveNumber)
+                ? TeamImplementPrompts.ClarifyStallDetails(turnText, waveNumber)
                 : TeamImplementPrompts.SilentPlanningStallDetails(turnText),
-            Wave = team.WaveNumber,
+            Wave = waveNumber,
             Actions = TeamEscalationActions.For(TeamEscalationKind.ProductDecision),
         };
     }
@@ -595,7 +591,8 @@ internal sealed class TeamTurnCompletionService
                 ? $"Обсуждающая механика завершилась без маркера итога.\n\n{summary}\n\n"
                 : "Обсуждающая механика завершилась без маркера итога.\n\n")
                 + "Завести фичу по итогам обсуждения или признать, что не пошло?",
-            Wave = team.WaveNumber,
+            // C1c (I5): номер волны — из снимка step-задач (вычисляемое значение).
+            Wave = TeamStageReader.ReadWave(sessionId, team, _tasks).WaveNumber,
             Actions = TeamEscalationActions.For(TeamEscalationKind.DiscussionOutcome),
         };
         try
@@ -642,16 +639,14 @@ internal sealed class TeamTurnCompletionService
     // 3. Minor 1 (идемпотентность против гонки с HandleTeamTurnEndAsync — НЕ про
     //    HasAsyncAgent): оба пути могут прийти к публикации почти одновременно
     //    (Task.Run штабного разбора идёт параллельно с read-loop OnMessageAsync);
-    //    без атомарного pre-claim оба читали team.Stage == Planning (объект общий,
-    //    между read и publish параллельный поток успевает мутировать) и публиковали
-    //    карточку дважды. Закрывается через ITeamRunState.TryClaimSilentStall — общий
-    //    лок TeamStateService.WithTeamState сериализует оба пути: первый переводит
-    //    стадию в AwaitingDecision под локом, второй видит её в собственном
-    //    TryClaimSilentStall и выходит. Снимок Stage/WaveNumber/WaveStartedAt/
-    //    WaveActivityAt берётся ДО мутации (объект уже AwaitingDecision
-    //    внутри лока) — BuildSilentStallEscalation читает первые два для заголовка,
-    //    а паре TryClaimSilentStall/RollbackSilentStallClaim нужен полный набор
-    //    для отката при сбое публикации карточки.
+    //    без атомарного pre-claim оба читали бы одну и ту же проекцию (Planning)
+    //    и публиковали карточку дважды. Закрывается через ITeamRunState.TryClaimSilentStall
+    //    — общий лок SessionStore.WithTeamState сериализует оба пути: C1c (I5) стадия
+    //    не хранится и мьютексом быть не может, клеймо резервирует рантайм-маркер
+    //    SessionEntry.SilentStallClaimed под тем же локом: первый ставит маркер,
+    //    второй видит его в собственном TryClaimSilentStall и выходит. Снимок
+    //    стадии/волны для заголовка карточки читается из единого читателя ДО клейма;
+    //    откат при сбое публикации — RollbackSilentStallClaim (снимает маркер).
     //
     // Метод, а не шов: вертикаль TeamTurnCompletionService уже владеет гардом и его
     // эскалацией (BuildSilentStallEscalation + EscalationRaiser/PublishTeamEscalationAsync),
@@ -672,37 +667,30 @@ internal sealed class TeamTurnCompletionService
         // проверке HasAsyncAgent.
         if (!aborted) return;
 
-        // Зеркало гарда из HandleTeamTurnEndAsync (строки 244–247), но без 10-минутного
-        // суппрессирования (агент уже мёртв, ждать дальше нечего).
-        // C1b1: стадия — через единый читатель.
+        // Зеркало гарда из HandleTeamTurnEndAsync, но без 10-минутного суппрессирования
+        // (агент уже мёртв, ждать дальше нечего).
+        // C1c (I5): стадия и волна — через единый читатель.
         var bgStage = TeamStageReader.Read(sessionId, team, _history, _run, _tasks, _log);
+        var bgWave = TeamStageReader.ReadWave(sessionId, team, _tasks);
         var stalledStage = bgStage == TeamImplementStage.Interview
-            || (bgStage == TeamImplementStage.Planning && team.WaveNumber == 0);
+            || (bgStage == TeamImplementStage.Planning && bgWave.WaveNumber == 0);
         if (!stalledStage) return;
         if (asked) return;
         if (_run.IsPlanningInFlight(sessionId)) return;
 
-        // 3. Minor 1: атомарный pre-claim. Снимок для заголовка карточки и для отката при сбое
-        // публикации берётся ДО мутации — полный набор, см. xml-doc TryClaimSilentStall.
-        if (!_run.TryClaimSilentStall(sessionId, out var claim))
+        // 3. Minor 1: атомарный pre-claim (маркер SessionEntry.SilentStallClaimed под
+        // локом состояния — см. xml-doc TryClaimSilentStall). Снимок для заголовка
+        // карточки читается из единого читателя ДО клейма.
+        if (!_run.TryClaimSilentStall(sessionId))
             return;
-
-        var snapshot = new SessionTeamImplement
-        {
-            Stage = claim.Stage,
-            WaveNumber = claim.WaveNumber,
-        };
 
         // turnText намеренно пуст: BgAgentDoneMessage не несёт координаторского текста,
         // и цитировать в карточке нечего. Формулировка «Координатор не понял вводную» и
         // так говорит, что текста-ответа не было.
-        var escalation = BuildSilentStallEscalation(snapshot, turnText: string.Empty, claim.Stage);
-        // Публикация карточки ПОСЛЕ успешного claim: если она упадёт (AppendAsync
-        // бросил исключение), клеймо откатывается через RollbackSilentStallClaim под тем же
-        // WithTeamState. Без отката чат зависнет в AwaitingDecision БЕЗ карточки: stalledStage
-        // для этой стадии больше не true, гард больше никогда не сработает. Случай «чат удалён»
-        // этим catch НЕ покрыт — PublishTeamEscalationAsync там делает ранний return БЕЗ
-        // исключения, и клеймо остаётся до следующего гарда (отдельный нечастый кейс).
+        var escalation = BuildSilentStallEscalation(bgWave.WaveNumber, turnText: string.Empty, bgStage);
+        // Публикация карточки ПОСЛЕ успешного claim. Резерв снимается в ОБОИХ исходах
+        // (finally) — см. комментарий в HandleTeamTurnEndAsync: без снятия при успехе
+        // маркер умер бы гард навсегда (до рестарта).
         try
         {
             if (_sessions.TeamHandlers.EscalationRaiser is { } raise)
@@ -710,12 +698,11 @@ internal sealed class TeamTurnCompletionService
             else
                 await _history.PublishTeamEscalationAsync(sessionId, escalation);
         }
-        catch
+        finally
         {
-            if (!_run.RollbackSilentStallClaim(sessionId, claim))
-                _log.LogInformation("Молчаливый тупик {SessionId} через хук: хвост публикации карточки «{Title}» упал после того, как она уже опубликована — клеймо не откатываем",
+            if (!_run.RollbackSilentStallClaim(sessionId))
+                _log.LogInformation("Молчаливый тупик {SessionId} через хук: резерв публикации карточки «{Title}» не был взведён — откат пропущен",
                     sessionId, escalation.Title);
-            throw;
         }
     }
 }

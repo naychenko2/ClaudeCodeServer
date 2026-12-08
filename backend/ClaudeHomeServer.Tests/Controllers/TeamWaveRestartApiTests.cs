@@ -122,10 +122,8 @@ public class TeamWaveRestartApiTests : IClassFixture<TestWebApplicationFactory>
         ((ITeamRunState)sessions).WithTeamState(session.Id, t =>
         {
             // C1b2: номер и плановое число волн — вычисленные (WaveView из step-задач с after),
-            // отсечки сторожа в расчёте пульса не участвуют. Фаза вне разговора (None):
-            // проекция даёт Wave по незакрытой step-задаче. Stage оставлен легаси-записью —
-            // его читает ассерт перезапуска хода («стадия пережила перезапуск»), до C1c.
-            t.Stage = TeamImplementStage.Wave;
+            // отсечки сторожа в расчёте пульса не участвуют. C1c (I5): хранимой стадии нет —
+            // «волна» даёт проекция (правило 5: taskA не Done) при фазе вне разговора (None).
             t.Phase = TeamImplementPhase.None;
             t.PlanCardId = plan.Id;
             t.PlanVersion = 1;
@@ -260,8 +258,12 @@ public class TeamWaveRestartApiTests : IClassFixture<TestWebApplicationFactory>
             "новый ход с --resume доставил застрявшее сообщение — это и есть «работа не потеряна»");
         sessions.GetById(sessionId)!.Status.Should().BeOneOf(
             SessionStatus.Working, SessionStatus.Active, SessionStatus.Finished);
-        sessions.GetById(sessionId)!.TeamImplement!.Stage.Should().Be(TeamImplementStage.Wave,
-            "режим и стадия пережили перезапуск");
+        // C1c (I5): стадия не хранится — читается проекцией (TeamStageReader) из фактов:
+        // фаза None + незакрытая step-задача taskA → Wave. Режим и стадия пережили перезапуск.
+        var tasks = _factory.Services.GetRequiredService<TaskManager>();
+        TeamStageReader.Read(sessionId, sessions.GetById(sessionId)!.TeamImplement!,
+                (ITeamHistoryStore)sessions, (ITeamRunState)sessions, tasks, null)
+            .Should().Be(TeamImplementStage.Wave, "режим и стадия пережили перезапуск");
     }
 
     [Fact]

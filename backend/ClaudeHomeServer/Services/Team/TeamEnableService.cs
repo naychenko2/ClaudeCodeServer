@@ -1,5 +1,6 @@
 ﻿using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
+using ClaudeHomeServer.Services.Tasks;
 
 namespace ClaudeHomeServer.Services.Team;
 
@@ -54,10 +55,12 @@ internal sealed class TeamEnableService
     private readonly ITeamRunState _run;
     private readonly ILogger<TeamEnableService> _log;
     private readonly TeamStateService _state;
+    // C1c (I5): стор задач — для вычисленного снимка волны (TeamStageReader.ReadWave).
+    private readonly TaskManager? _tasks;
 
     internal TeamEnableService(SessionManager sessions, ITeamSessionDirectory dir,
         ITeamHistoryStore history, ITeamRunState run, TeamStateService state,
-        ILogger<TeamEnableService> log)
+        ILogger<TeamEnableService> log, TaskManager? tasks = null)
     {
         _sessions = sessions;
         _dir = dir;
@@ -65,6 +68,7 @@ internal sealed class TeamEnableService
         _run = run;
         _state = state;
         _log = log;
+        _tasks = tasks;
     }
 
     // Режим «Командная реализация»: вкл/выкл режима чата-штаба. При включении задаётся
@@ -95,8 +99,11 @@ internal sealed class TeamEnableService
         // Minor (волна 3): выключение режима посреди незакрытой волны раньше не оставляло
         // следа — задачи волны сиротели молча (доисполняются, но никто не подводит итог).
         // Снимок ДО обнуления TeamImplement ниже.
-        var interruptedWave = !enabled && session.TeamImplement is { WaveNumber: > 0 } wi
-            && wi.WaveNumber > wi.ClosedWave ? wi.WaveNumber : (int?)null;
+        // C1c (I5): открытость волны — вычисленный снимок step-задач (есть активная задача —
+        // волна не закрыта), хранимых номера и закрытой волны больше нет.
+        var interruptedWave = !enabled && session.TeamImplement is { } wi
+            && TeamStageReader.ReadWave(sessionId, wi, _tasks) is { HasOpenWave: true } iw
+            ? iw.WaveNumber : (int?)null;
         var interruptedWaveAuthor = interruptedWave is not null
             ? session.TeamImplement!.CoordinatorPersonaId ?? session.PersonaId : null;
 
@@ -149,10 +156,9 @@ internal sealed class TeamEnableService
                         // режима и первой вводной мог показать «планирование» — тексту спеки
                         // соответствует только по совпадению (первая вводная тут же переводит
                         // стадию через ResetTeamIterationOnUserInput).
-                        Stage = TeamImplementStage.Interview,
-                        // C1b1 (хвост C1a, п.12): Phase в тех же точках, где писался Stage —
-                        // включение режима открывает интервью; читатель стадии (правило 2)
-                        // берёт фазу отсюда.
+                        // C1c (I5): включение режима открывает разговорную фазу Interview —
+                        // единственное хранимое поле фазы; читатель стадии (правило 2) берёт
+                        // фазу отсюда, стадия вычисляется.
                         Phase = TeamImplementPhase.Interview,
                         AutoWaves = autoWaves,
                         CoordinatorPersonaId = coordinatorPersonaId,

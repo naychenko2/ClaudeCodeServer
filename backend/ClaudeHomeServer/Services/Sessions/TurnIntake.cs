@@ -1192,7 +1192,13 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // через задачу» и свою стадию. Без напоминания координатор срезает углы и делает
         // работу сам — гард на инструменты правки его только останавливает, но не направляет.
         if (entry.Info.TeamImplement is { } team)
-            result += "\n\n" + Team.TeamImplementPrompts.CoordinatorTurn(team);
+        {
+            // C1c (I5): стадия/волна — из единого читателя через шов ITeamNotifier
+            // (швы читателя принадлежат ядру сессий; здесь их нет). Шов всегда
+            // сконструирован (Lazy от SessionManager), но на всякий случай — фолбэк.
+            var (stage, wave, plannedWaves) = _teamNotifier.Value.ReadTeamPromptState(entry.Info.Id);
+            result += "\n\n" + Team.TeamImplementPrompts.CoordinatorTurn(team, stage, wave, plannedWaves);
+        }
 
         // Магслова oh-my-claudecode (ultrawork, ralph, autopilot…): хук keyword-detector
         // плагина отключён вместе со всеми хуками (disableAllHooks — иначе окна консоли

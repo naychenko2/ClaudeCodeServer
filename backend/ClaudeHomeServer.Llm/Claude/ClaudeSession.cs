@@ -3269,7 +3269,10 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
             // отклоняем прямо на permission-канале — тем же приёмом, что CoordinatorWriteGuard
             // (см. DecidePermissionAsync), только для другого инструмента. Само правило —
             // Core-контракт `TeamInterviewLimit`, общий с текстами штаба.
-            if (Info.TeamImplement is { Stage: TeamImplementStage.Interview } team
+            // C1c (I5): стадия не хранится — лимит раундов проверяется по хранимой фазе
+            // интервью (Phase пишется в тех же точках, где писалась Stage; проекция
+            // правила 2 переводит её в стадию Interview).
+            if (Info.TeamImplement is { Phase: TeamImplementPhase.Interview } team
                 && TeamInterviewLimit.Exhausted(team))
             {
                 SendControlResponse(requestId, new

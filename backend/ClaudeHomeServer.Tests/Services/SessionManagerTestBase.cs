@@ -825,38 +825,23 @@ public abstract class SessionManagerTestBase : IDisposable
     protected static void SetAsyncAgentStallSince(object entry, DateTime? value) =>
         entry.GetType().GetField("AsyncAgentStallSince")!.SetValue(entry, value);
 
-    // --- Этап 4 / шаг 2в: восстановление отсечек сторожа волн через шину turn/completed ---
-    // Хелпер: штаб в стадии Wave, волна открыта, отсечки сторожа погашены (WaveStartedAt=null).
-    // Это именно то состояние, которое погасил OnAskQuestionStabAsync: координатор задал
-    // вопрос ASK посреди волны, сторож отключён, и теперь ход оборвался — старая ветка в
-    // OnMessageAsync (9441) возвращала отсечки синхронно по ExitedMessage. Перенесли на шину.
+    // --- C1c (I5): штаб в стадии «волна» ---
+    // Хелпер: штаб-фича с открытой волной (незакрытая step-задача, фаза вне разговора).
+    // Отсечки сторожа волн БОЛЬШЕ НЕ ХРАНЯТСЯ (RestoreWaveWatchdogIfPaused — no-op по
+    // построению, активность вычисляется из UpdatedAt задач и ходов), поэтому «погасить
+    // отсечки» больше нечем — волна открывается самим фактом розданной step-задачи.
     protected async Task<(Session Session, Persona Backend, Persona Frontend)> MakeStabInWaveWithPausedWatchdogAsync(
         string suffix)
     {
         var (session, backend, frontend) = await MakeTeamStabAsync(suffix);
+        var featureId = _sut.GetById(session.Id)!.TeamImplement!.FeatureId!;
         ((ITeamRunState)_sut).WithTeamState(session.Id, t =>
         {
-            t.Stage = TeamImplementStage.Wave;
-            t.WaveNumber = 1;
-            t.ClosedWave = 0; // волна открыта
-            t.WaveStartedAt = null; // отсечки погашены вопросом ASK
+            t.Phase = TeamImplementPhase.None; // волна — не разговорная фаза
             return true;
         });
+        CreateStep(session.ProjectId!, featureId, session.Id, "шаг волны");
         return (session, backend, frontend);
-    }
-
-    // Чтение WaveStartedAt после шины — асинхронное (шина — fire-and-forget), ждём момент.
-    protected static async Task<DateTimeOffset?> GetWaveStartedAtAsync(SessionManager sut, string sessionId,
-        int attempts = 20)
-    {
-        for (var i = 0; i < attempts; i++)
-        {
-            var ti = sut.GetById(sessionId)?.TeamImplement;
-            if (ti is not null && ti.WaveStartedAt is not null)
-                return ti.WaveStartedAt;
-            await Task.Delay(25);
-        }
-        return sut.GetById(sessionId)?.TeamImplement?.WaveStartedAt;
     }
 
     // Хелпер: довести штабный чат до стадии Wave и опубликовать turn/completed без полного
@@ -919,7 +904,70 @@ public abstract class SessionManagerTestBase : IDisposable
 
         var session = await _sut.CreateAsync(project.Id, ClaudeMode.Auto, personaId: coordinator.Id);
         await _sut.SetTeamImplementAsync(session.Id, enabled: true, userId: TestUserId);
+        // C1c (I5): в тестовом хосте шов FeatureStartService НЕ зарегистрирован (TasksGlue не
+        // вызывается), поэтому SetTeamImplementAsync эпик не стартует и FeatureId остаётся null
+        // (легаси-штаб: TeamStageReader.Read для него всегда Idle, гард молчаливого тупика и
+        // проекция стадии по фазе/фактам не работают).prod-путь: включение режима стартует фичу
+        // сама. Здесь штаб-фича заводится ВРУЧНУЮ — тот же приём, что в TeamWaveServiceTests
+        // .StartWave_ШтабНаФиче: эпик в настоящем TaskManager + FeatureId в состояние команды.
+        // Фаза остаётся Interview (её поставил SetTeamImplementAsync) — проекция даёт Interview.
+        var epic = CreateEpic(session.ProjectId!, session.Id);
+        ((ITeamRunState)_sut).WithTeamState(session.Id, t => { t.FeatureId = epic.Id; return true; });
         return (session, backend, frontend);
+    }
+
+    // --- C1c (I5): вычисляемые стадия/волна — хелперы тестов ---
+    // Стадия и волна больше не хранятся в SessionTeamImplement: их вычисляет TeamStageReader
+    // из сырых фактов (разговорная фаза Phase, открытые решающие карточки, планирование, задачи
+    // фичи). Тесты настраивают ФАКТЫ и читают стадию/волну через тот же читатель, что и боевой код.
+
+    // Эпик фичи штаба в настоящем TaskManager (Role=feature). Сам по себе на проекцию стадии не
+    // влияет (правила 3/5/6 смотрят на plan/step/review-qa-final), но привязка FeatureId включает
+    // ветку проекции и снимок волны (ReadWave фильтрует step-задачи по FeatureId команды).
+    protected TaskItem CreateEpic(string projectId, string sessionId, string title = "Фича штаба") =>
+        _taskStore.Create(projectId, TestUserId, new CreateTaskRequest(
+            Title: title, Role: TaskRoles.Feature, SourceSessionId: sessionId, CreatedByHuman: false));
+
+    // Step-задача фичи штаба (Role=step, FeatureId, SourceSessionId). after — id предшественника
+    // (уровень графа `after`); null — уровень 1. Незакрытая step-задача → стадия Wave (правило 5),
+    // номер волны и плановое число — из снимка задач (ReadWave).
+    protected TaskItem CreateStep(string projectId, string featureId, string sessionId,
+        string title, TaskItemStatus status = TaskItemStatus.Todo, string? after = null)
+    {
+        var task = _taskStore.Create(projectId, TestUserId, new CreateTaskRequest(
+            Title: title, Role: TaskRoles.Step, FeatureId: featureId,
+            SourceSessionId: sessionId, Status: status, CreatedByHuman: false));
+        var stored = _taskStore.GetById(task.Id)!;
+        if (after is not null) stored.Stage = new StageSnapshot { After = [after] };
+        return stored;
+    }
+
+    // Задача review/qa/final фичи (правило 6 проекции: не Done → стадия Checking).
+    // C1c (I5): роль — строковая константа TaskRoles (static class), не тип параметра.
+    protected TaskItem CreateFeatureTask(string projectId, string featureId, string sessionId,
+        string title, TaskItemStatus status = TaskItemStatus.Todo, string role = TaskRoles.Final)
+    {
+        var task = _taskStore.Create(projectId, TestUserId, new CreateTaskRequest(
+            Title: title, Role: role, FeatureId: featureId,
+            SourceSessionId: sessionId, Status: status, CreatedByHuman: false));
+        return _taskStore.GetById(task.Id)!;
+    }
+
+    // Стадия штаба через единый читатель (C1c, I5) — вычисляемая проекция, не хранимое поле.
+    protected TeamImplementStage ReadStage(string sessionId)
+    {
+        var team = _sut.GetById(sessionId)!.TeamImplement!;
+        return TeamStageReader.Read(sessionId, team,
+            (ITeamHistoryStore)_sut, (ITeamRunState)_sut, _taskStore, null);
+    }
+
+    // Снимок волны через единый читатель (номер/плановое число/открытость/закрытость/активность).
+    // C1c (I5): WaveRead — internal-тип (TeamStageReader internal), поэтому метод не может быть
+    // protected (CS0050); internal-доступа производным тест-классов той же сборки достаточно.
+    internal TeamStageReader.WaveRead ReadWaveSnapshot(string sessionId)
+    {
+        var team = _sut.GetById(sessionId)!.TeamImplement!;
+        return TeamStageReader.ReadWave(sessionId, team, _taskStore);
     }
 
     protected void SetPlannerAnswer(Persona backend, Persona frontend) => _plannerAnswer = $$"""
@@ -1092,8 +1140,20 @@ public abstract class SessionManagerTestBase : IDisposable
 
     // Стадия «волна» — предпосылка гейта запуска с Э7-фикса (Major №2): квота проверяет
     // не только бюджет, но и что план опубликован и подтверждён (единственное согласование).
-    protected void SetWaveStage(string sessionId) =>
-        ((ITeamRunState)_sut).WithTeamState(sessionId, t => { t.Stage = TeamImplementStage.Wave; return true; });
+    // C1c (I5): волна вычисляется — штаб-фича с незакрытой step-задачей, фаза вне разговора
+    // (правило 2 «Interview» стоит ВЫШЕ правила 5 «Wave», поэтому фазу нужно обнулить,
+    // иначе проекция вернёт Interview, а не Wave).
+    protected void SetWaveStage(string sessionId)
+    {
+        var session = _sut.GetById(sessionId)!;
+        var featureId = session.TeamImplement!.FeatureId!;
+        ((ITeamRunState)_sut).WithTeamState(sessionId, t =>
+        {
+            t.Phase = TeamImplementPhase.None;
+            return true;
+        });
+        CreateStep(session.ProjectId!, featureId, sessionId, "шаг волны");
+    }
 
     // Запрос MCP-сервера от лица чата: заголовок X-Caller-Session-Id + sub владельца в JWT.
     // Так фильтр [DenyOnDelegatedTurn] видит запрос в бою (общий api() каждого сервера).
@@ -1149,9 +1209,20 @@ public abstract class SessionManagerTestBase : IDisposable
         _sut.TeamHandlers.WaveStarter = (s, p, _) =>
         {
             handed = p;
-            // Как настоящая раздача (TeamWaveService.StartWaveCore): реально стартовавшая
-            // волна сама переводит стадию — ответ на карточку её больше не форсирует
-            s.TeamImplement!.Stage = TeamImplementStage.Wave;
+            // C1c (I5): волна вычисляется — настоящая раздача (TeamWaveService.StartWaveCore)
+            // создаёт step-задачи, и стадия Wave вычисляется проекцией (правило 5), а не из
+            // записанной стадии. Тестовый хук заводит одну незакрытую step-задачу: проекция
+            // вернёт Wave, номер волны — из снимка (ReadWave). Ответ на карточку стадию
+            // больше не форсирует — её даёт сам факт розданной задачи.
+            // Раздача гасит разговорную фазу (зеркало TeamWaveService.StartWaveCore): иначе
+            // правило 4 (Confirming) перебьёт правило 5 (step-задача → Wave).
+            ((ITeamRunState)_sut).WithTeamState(s.Id, t =>
+            {
+                t.Phase = TeamImplementPhase.None;
+                return true;
+            });
+            var featureId = s.TeamImplement!.FeatureId!;
+            CreateStep(s.ProjectId!, featureId, s.Id, "шаг волны");
             return Task.CompletedTask;
         };
         return (session, plan!, () => handed);
@@ -1166,10 +1237,9 @@ public abstract class SessionManagerTestBase : IDisposable
         SetPlannerAnswer(backend, frontend);
         var (plan, _) = await _sut.CreateTeamPlanAsync(session.Id, "Экспорт", TestUserId);
         await _sut.RespondTeamPlanAsync(session.Id, plan!.Id, TeamPlanDecision.Run, userId: TestUserId);
-        // Волны отработали, проверка подведена координатором — стадия ожидания вводной
-        await _sut.HandleTeamTurnEndAsync(session.Id, "итог: всё готово", failed: false);
-        _sut.GetById(session.Id)!.TeamImplement!.Stage = TeamImplementStage.Checking;
-        await _sut.HandleTeamTurnEndAsync(session.Id, "Итерация завершена: 2 задачи, проверка пройдена", failed: false);
+        // C1c (I5): после «Запустить» фаза None, step-задач и открытых карточек нет — проекция
+        // возвращает Idle (режим ждёт следующую вводную). Старая симуляция «волны отработали →
+        // проверка (Stage=Checking) → итог» удалена: стадия вычисляется, хранимой Stage больше нет.
         ClearSent();
         return (session, backend, frontend);
     }
@@ -1595,11 +1665,14 @@ public abstract class SessionManagerTestBase : IDisposable
     protected async Task<Session> MkStuckTeamSessionAsync(string suffix, string? claudeSessionId = null)
     {
         var (session, _, _) = await MakeTeamStabAsync(suffix);
+        var featureId = _sut.GetById(session.Id)!.TeamImplement!.FeatureId!;
+        // C1c (I5): волна вычисляется — две step-задачи: волна 1 (уровень 1, не закрыта) и
+        // волна 2 (уровень 2, after=[шаг1], не закрыта). ReadWave: WaveNumber=1 (минимальный
+        // уровень среди незакрытых), PlannedWaves=2 (два уровня). Фаза вне разговора —
+        // проекция вернёт Wave (правило 5), хранимой стадии больше нет.
         ((ITeamRunState)_sut).WithTeamState(session.Id, t =>
         {
-            t.Stage = TeamImplementStage.Wave;
-            t.WaveNumber = 1;
-            t.PlannedWaves = 2;
+            t.Phase = TeamImplementPhase.None;
             t.Budget.TasksUsed = 2;
             t.Budget.RunsUsed = 2;
             t.Budget.WavesUsed = 1;
@@ -1607,6 +1680,8 @@ public abstract class SessionManagerTestBase : IDisposable
             t.ApprovedPlanVersion = 2;
             return true;
         });
+        var step1 = CreateStep(session.ProjectId!, featureId, session.Id, "шаг волны 1");
+        CreateStep(session.ProjectId!, featureId, session.Id, "шаг волны 2", after: step1.Id);
         var info = _sut.GetById(session.Id)!;
         info.Status = SessionStatus.Working;
         info.ClaudeSessionId = claudeSessionId;

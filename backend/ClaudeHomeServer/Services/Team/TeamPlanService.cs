@@ -1,5 +1,6 @@
 ﻿using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
+using ClaudeHomeServer.Services.Tasks;
 
 namespace ClaudeHomeServer.Services.Team;
 
@@ -49,10 +50,13 @@ internal sealed class TeamPlanService
     private readonly IProjectManager _projects;
     private readonly ILogger<TeamPlanService> _log;
     private readonly TeamStateService _state;
+    // C1c (I5): стор задач — для вычисленного номера волны в карточках (TeamStageReader.ReadWave).
+    private readonly TaskManager? _tasks;
 
     internal TeamPlanService(SessionManager sessions, ITeamHistoryStore history, ITeamRunState run,
         TeamPlanningService? planning, TeamCoordinator coordinator, PersonaManager personas,
-        IProjectManager projects, TeamStateService state, ILogger<TeamPlanService> log)
+        IProjectManager projects, TeamStateService state, ILogger<TeamPlanService> log,
+        TaskManager? tasks = null)
     {
         _sessions = sessions;
         _history = history;
@@ -63,6 +67,7 @@ internal sealed class TeamPlanService
         _projects = projects;
         _state = state;
         _log = log;
+        _tasks = tasks;
     }
 
     // Построить план по вводной и опубликовать карточкой в ленту штаба.
@@ -191,25 +196,21 @@ internal sealed class TeamPlanService
                 // Перепланирование закончилось публикацией: дальше по этому плану идёт обычный
                 // цикл, а признак снимаем — иначе следующая версия считалась бы от него же.
                 t.Replanning = false;
-                // Новый план — новый счёт волн итерации: без обнуления ClosedWave волна 1
-                // добавочного плана считалась бы уже закрытой и никогда не закрылась бы снова.
+                // C1c (I5): счёт волн итерации не хранится — вычисляется из step-задач
+                // (TeamStageReader.ReadWave), обнулять нечего.
                 if (additional)
                 {
-                    t.Stage = TeamImplementStage.Wave;
-                    t.WaveNumber = 0;
-                    t.ClosedWave = 0;
-                    t.PlannedWaves += plan.WaveCount;
                     // Добавочная волна при авто клика не ждёт: точкой контроля была сама
                     // вводная человека — значит эта версия плана и есть подтверждённая.
                     t.ApprovedPlanVersion = plan.Version;
-                    // C1b1 (хвост C1a, п.12): Phase в тех же точках, где писался Stage.
+                    // Волна — не разговорная фаза: None (стадия «волна» даёт проекция —
+                    // розданные step-задачи, правило 5).
                     t.Phase = TeamImplementPhase.None;
                 }
                 else
                 {
-                    t.Stage = TeamImplementStage.Confirming;
-                    // C1b1 (хвост C1a, п.12): карточка плана ждёт «Запустить» — фаза
-                    // подтверждения; читатель стадии (правило 4) берёт её отсюда.
+                    // Карточка плана ждёт «Запустить» — фаза подтверждения; читатель
+                    // стадии (правило 4) берёт её отсюда.
                     t.Phase = TeamImplementPhase.Confirming;
                 }
                 return true;
@@ -237,7 +238,10 @@ internal sealed class TeamPlanService
             Title = TeamImplementPrompts.EscalationTitle(TeamEscalationKind.WaveAdded,
                 string.IsNullOrWhiteSpace(plan.Summary) ? plan.Request : plan.Summary),
             Details = TeamImplementPrompts.WaveAddedDetails(plan),
-            Wave = session.TeamImplement?.WaveNumber ?? 0,
+            // C1c (I5): номер волны — из снимка step-задач (вычисляемое значение).
+            Wave = session.TeamImplement is { } waveTeam
+                ? TeamStageReader.ReadWave(sessionId, waveTeam, _tasks).WaveNumber
+                : 0,
             Actions = TeamEscalationActions.For(TeamEscalationKind.WaveAdded),
         };
         if (_coordinator.EscalationRaiser is { } raise) await raise(session, card);
@@ -352,7 +356,8 @@ internal sealed class TeamPlanService
                 Kind = TeamEscalationKind.ProductDecision,
                 Title = title,
                 Details = details,
-                Wave = team.WaveNumber,
+                // C1c (I5): номер волны — из снимка step-задач (вычисляемое значение).
+                Wave = TeamStageReader.ReadWave(sessionId, team, _tasks).WaveNumber,
                 // Кнопка повторяет планирование по сохранённой вводной и правке (retryPlan в
                 // RespondTeamEscalationAsync) — без хода координатору и без повторного интервью.
                 Actions = [new TeamEscalationAction("retryPlan", "Повторить планирование")],

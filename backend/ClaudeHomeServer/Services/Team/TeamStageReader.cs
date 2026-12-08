@@ -1,61 +1,52 @@
-using System.Collections.Concurrent;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services.Tasks;
 
 namespace ClaudeHomeServer.Services.Team;
 
-// Единая точка чтения стадии штаба (ADR-043 §2, шаг C1a). Легаси-штаб (FeatureId == null,
-// B1) читает сохранённый Stage как раньше; штаб-фича — стадия есть проекция из сырых фактов
-// (разговорная фаза, открытые решающие карточки, планирование, задачи фичи), её считает
-// TeamStageProjection.Of от ФАКТИЧЕСКОЙ фазы (Phase), а не от записанной стадии.
+// Единая точка чтения стадии и волны штаб-чата (ADR-043 §2, шаги C1a/C1c, инвариант I5).
+// Стадия и волна НЕ хранятся: стадия — проекция из сырых фактов (разговорная фаза, открытые
+// решающие карточки, планирование, задачи фичи), её считает TeamStageProjection.Of; номер
+// волны, плановое число, открытость и закрытость — из step-задач фичи (граф `after` →
+// ComputeWaveLevels), та же арифметика, что у TeamWaveService.WaveView (номер для UI совпадает).
 //
-// Теневой режим: проекция докладывается рядом с сохранённым Stage — при расхождении лог
-// (не чаще одного раза на связку) и счётчик. Поведение НЕ меняется: из продакшн-кода
-// читатель ещё не вызывается — переключение читателей C1b1/C1b2, удаление полей C1c.
+// Легаси-штаб (FeatureId == null, B1) — Idle до первой вводной: B1 ставит FeatureId на первой
+// вводной (ResetTeamIterationOnUserInput), до этого проекция по фичевым фактам не считается.
+// Снимок волны вычисляется в момент события и в полях сессии не кэшируется.
 internal static class TeamStageReader
 {
-    // Текущая стадия чата-штаба. Швы — те же источники, что у TeamStageProjection.ShadowCompare:
-    // карточки и планирование — синхронные читатели, задачи — задачи, созданные чатом-штабом.
+    // Текущая стадия чата-штаба. Швы — карточки и планирование синхронные читатели, задачи —
+    // задачи, созданные чатом-штабом. log необязателен: точка без логгера (рассылка бейджа
+    // фронту) не логирует сбой шва — бейдж важнее дельты.
     internal static TeamImplementStage Read(string sessionId, SessionTeamImplement team,
-        ITeamHistoryStore history, ITeamRunState run, TaskManager? tasks, ILogger log)
+        ITeamHistoryStore history, ITeamRunState run, TaskManager? tasks, ILogger? log)
     {
-        // Легаси-штаб: фичи нет — читаем сохранённый Stage, швы не трогаем.
-        if (team.FeatureId is null) return team.Stage;
+        // Легаси-штаб: фичи нет — Idle до первой вводной (B1 её ставит).
+        if (team.FeatureId is null) return TeamImplementStage.Idle;
 
-        // Штаб-фича: стадия — проекция от фактической фазы. Phase — источник правды
-        // (ADR-043 §2), Stage в этой ветке — только объект теневой сверки.
-        // Чтение стадии не роняет ход (хвост C1a, п.10): сбой шва — лог и откат к
-        // сохранённой стадии, тот же приём, что у TeamStageProjection.ShadowCore.
+        // Чтение стадии не роняет ход (хвост C1a, п.10): сбой шва — лог и Idle (режим жив,
+        // ждёт новой вводной: пульс и сторож волн в Idle молчат, ложной эскалации нет).
         try
         {
-            var projected = TeamStageProjection.Of(
+            return TeamStageProjection.Of(
                 ToConversationPhase(team.Phase),
                 history.GetOpenTeamEscalationsSync(sessionId),
                 run.IsPlanningInFlight(sessionId),
                 tasks?.GetBySourceSession(sessionId) ?? []);
-
-            LogDivergence(sessionId, team.Stage, projected, log);
-            return projected;
         }
         catch (Exception ex)
         {
-            log.LogWarning(ex, "Чтение стадии (C1b1, ADR-043 §2): сбой шва в чате {SessionId} — ход продолжается, откат к сохранённой стадии",
-                sessionId);
-            return team.Stage;
+            log?.LogWarning(ex, "Чтение стадии (C1c, ADR-043 §2): сбой шва в чате {SessionId} — " +
+                "ход продолжается, стадия Idle", sessionId);
+            return TeamImplementStage.Idle;
         }
     }
 
-    // Чтение волны (C1b2, ADR-043 §2): номер текущей волны, плановое число, открытость и
-    // закрытость — из step-задач фичи (граф `after` → ComputeWaveLevels), та же арифметика,
-    // что у TeamWaveService.WaveView (номер для UI совпадает). Снимок считается в момент
-    // события и в полях сессии не кэшируется.
-    //
-    // Ветки:
-    // — легаси-штаб (FeatureId null): сохранённые волновые поля (их ещё не удаляли — C1c);
-    // — штаб-фича без step-задач (волна не роздана или задачи отменены): номер и плановое
-    //   число — сохранённые поля (та же ветка, что у WaveView), открытость — по сохранённым
-    //   полям, закрытость — false: пустой набор уровней не подтверждает закрытие (c2);
-    // — штаб-фича со step-задачами: всё вычислено из задач.
+    // Чтение волны (C1b2/C1c, ADR-043 §2): номер текущей волны, плановое число, открытость
+    // и закрытость — из step-задач фичи. Ветки:
+    // — легаси-штаб (FeatureId null) либо фича без step-задач (волна не роздана или задачи
+    //   отменены): вычисленного источника нет — нули; пустой набор уровней не подтверждает
+    //   закрытие (c2): AllClosed=false;
+    // — фича со step-задачами: всё вычислено из задач.
     internal sealed record WaveRead(
         int WaveNumber,
         int PlannedWaves,
@@ -63,20 +54,18 @@ internal static class TeamStageReader
         bool AllClosed,
         DateTime? LastActivityAt);
 
+    // Пустой снимок: волн нет (легаси-штаб, фича без step-задач).
+    private static readonly WaveRead EmptyWave = new(0, 0, false, false, null);
+
     internal static WaveRead ReadWave(string sessionId, SessionTeamImplement team, TaskManager? tasks)
     {
-        // Легаси-штаб: фичи нет — сохранённые волновые поля.
-        if (team.FeatureId is null) return LegacyWave(team);
+        if (team.FeatureId is not { } featureId) return EmptyWave;
 
         var steps = (tasks?.GetBySourceSession(sessionId) ?? [])
-            .Where(t => t.Role == TaskRoles.Step && t.FeatureId == team.FeatureId)
+            .Where(t => t.Role == TaskRoles.Step && t.FeatureId == featureId)
             .ToList();
-        // Step-задач нет: номер/плановое число/открытость — сохранённые поля (ветка WaveView),
-        // закрытость — false: пустой набор уровней не подтверждает закрытие (c2).
-        if (steps.Count == 0)
-            return new WaveRead(team.WaveNumber, team.PlannedWaves,
-                team.WaveNumber > 0 && team.ClosedWave < team.WaveNumber,
-                false, team.WaveActivityAt);
+        // Step-задач нет: волна не роздана (или задачи отменены) — нули, закрытие не подтверждено.
+        if (steps.Count == 0) return EmptyWave;
 
         var graph = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
         foreach (var s in steps) graph[s.StepRef ?? s.Id] = s.Stage?.After ?? [];
@@ -95,34 +84,8 @@ internal static class TeamStageReader
             waveTasks.Count > 0 ? waveTasks.Max(t => t.UpdatedAt) : null);
     }
 
-    // Легаси-ветка снимка: все поля — сохранённые (волновые поля живут до C1c).
-    private static WaveRead LegacyWave(SessionTeamImplement team) =>
-        new(team.WaveNumber, team.PlannedWaves,
-            team.WaveNumber > 0 && team.ClosedWave < team.WaveNumber,
-            team.PlannedWaves > 0 && team.ClosedWave >= team.PlannedWaves,
-            team.WaveActivityAt);
-
-    // Число расхождений теневого режима по чату (для теста и диагностики).
-    internal static long DivergenceCount(string sessionId) =>
-        _divergences.TryGetValue(sessionId, out var cell) ? Interlocked.Read(ref cell.Count) : 0;
-
-    // Расхождение проекции с сохранённой стадией: лог (не чаще одного раза на связку
-    // «чат, записанная стадия, проекция») и счётчик — считает КАЖДОЕ расхождение.
-    // Тот же паттерн, что у TeamStageProjection (шаг A2).
-    private static void LogDivergence(string sessionId, TeamImplementStage written,
-        TeamImplementStage projected, ILogger log)
-    {
-        if (projected == written) return;
-        var cell = _divergences.GetOrAdd(sessionId, _ => new DivergenceCell());
-        Interlocked.Increment(ref cell.Count);
-        if (_logged.TryAdd((sessionId, written, projected), 0))
-            log.LogWarning("Читатель стадии (C1a, ADR-043 §2): чат {SessionId} записал Stage={Written}, "
-                + "проекция даёт {Projected} — расхождение учтено счётчиком (всего {Count})",
-                sessionId, written.ToWireToken(), projected.ToWireToken(), DivergenceCount(sessionId));
-    }
-
     // Разговорная фаза (Models, C1a) → фаза проекции (internal-enum шага A2): два enum
-    // живут параллельно, пока C1c не удалит легаси-поле Stage.
+    // живут параллельно — у проекции свой набор фаз (None/Interview/Confirming).
     private static TeamStageProjection.TeamConversationPhase ToConversationPhase(TeamImplementPhase phase) =>
         phase switch
         {
@@ -130,14 +93,4 @@ internal static class TeamStageReader
             TeamImplementPhase.Confirming => TeamStageProjection.TeamConversationPhase.Confirming,
             _ => TeamStageProjection.TeamConversationPhase.None,
         };
-
-    private sealed class DivergenceCell
-    {
-        public long Count;
-    }
-
-    private static readonly ConcurrentDictionary<string, DivergenceCell> _divergences = new();
-
-    // Дедуп лога: ключ (чат, записанная стадия, проекция).
-    private static readonly ConcurrentDictionary<(string, TeamImplementStage, TeamImplementStage), byte> _logged = new();
 }

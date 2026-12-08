@@ -191,7 +191,8 @@ internal sealed class TeamBudgetService
             Title = TeamImplementPrompts.EscalationTitle(TeamEscalationKind.BudgetExhausted, reason),
             Details = $"Запуск исполнителя отклонён: {reason}.\n\n"
                       + TeamImplementPrompts.BudgetLine(team.Budget),
-            Wave = team.WaveNumber,
+            // C1c (I5): номер волны — из снимка step-задач (вычисляемое значение).
+            Wave = TeamStageReader.ReadWave(stabId, team, _tasks).WaveNumber,
             Actions = TeamEscalationActions.For(TeamEscalationKind.BudgetExhausted),
         };
         if (_sessions.TeamHandlers.EscalationRaiser is { } raise) await raise(stab, card);

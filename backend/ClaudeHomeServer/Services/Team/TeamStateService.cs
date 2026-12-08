@@ -100,23 +100,25 @@ internal sealed class TeamStateService
         // здесь, а не в момент записи в карточку, чтобы число ехало в каждом WS-снимке —
         // иначе фронт показывал бы устаревшее значение до следующей правки бюджета.
         if (ti?.Budget is not null) await FillAfterBudgetAsync(sessionId, ti);
-        // C1b1: стадия в рассылке — через единый читатель (штаб-фича — проекция от фазы
-        // и фактов, легаси — сохранённая Stage). Без логгера читатель не зовём: бейдж
-        // фронту важнее дельты, чем точность проекции при отсутствующем шве.
-        var stageToken = ti is not null && _log is not null
+        // C1c (I5): стадия и волна в рассылке — через единый читатель (проекция от фазы
+        // и фактов; волна — из снимка step-задач). Хранимого Stage/WaveNumber больше нет:
+        // фолбэка нет и быть не может. Читатель зовётся и без логгера (log необязателен):
+        // бейдж фронту важнее дельты, чем точность проекции при отсутствующем шве.
+        var stageToken = ti is not null
             ? TeamStageReader.Read(sessionId, ti, _history, _run, _tasks, _log).ToWireToken()
-            : ti?.Stage.ToWireToken();
+            : (string?)null;
+        var waveRead = ti is not null ? TeamStageReader.ReadWave(sessionId, ti, _tasks) : null;
         await _sessions.BroadcastAsync(sessionId, new TeamImplementMessage(
             ti is not null,
             stageToken,
-            ti?.WaveNumber ?? 0,
+            waveRead?.WaveNumber ?? 0,
             ti?.AutoWaves ?? true,
             ti?.CoordinatorPersonaId,
             ti?.PlannerPersonaId,
             ti?.ExecutorPersonaIds,
             ti?.Budget,
             ti?.PlanCardId,
-            ti?.PlannedWaves ?? 0,
+            waveRead?.PlannedWaves ?? 0,
             ti?.CoordinatorNoCode ?? true,
             ti?.Stopped ?? false,
             ti?.SavedMode is not null,

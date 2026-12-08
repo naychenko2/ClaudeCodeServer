@@ -1180,85 +1180,39 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
         return false;
     }
 
-    // Атомарный pre-claim публикации карточки молчаливого тупика (волна 3 задачи b63fd8ea).
-    // Под WithTeamState (тот же лок, что в PublishTeamEscalationAsync,
-    // TeamDecisionService.cs:428) проверяем stalledStage (Interview или Planning && WaveNumber==0);
-    // если выполнен — переводим стадию в AwaitingDecision (побочный эффект) и отдаём СНИМОК
-    // ПОЛНОГО состояния ДО мутации. Возвращаемый bool — единственный источник правды: либо
-    // вызывающий код публикует карточку, либо уже опубликовал параллельный путь.
-    // Снимок нужен BuildSilentStallEscalation (читает Stage/WaveNumber) для заголовка карточки,
-    // а сам объект уже мутирован внутри лока — снапшок берётся ДО мутации и возвращается через
-    // out. Полный набор полей (Stage/StageBeforeDecision/WaveStartedAt/WaveActivityAt) нужен
-    // паре: этот метод + RollbackSilentStallClaim — откат клейма при сбое публикации карточки
-    // (AppendAsync бросил исключение). Случай «чат удалён» здесь не покрыт — там ранний return
-    // БЕЗ исключения, и клеймо остаётся до следующего гарда (отдельный нечастый кейс).
-    // Без отката чат зависал бы в AwaitingDecision без карточки: stalledStage для этой стадии
-    // больше не true, гард больше никогда не сработает.
-    // out-параметры нельзя писать внутри лямбды (CS1628), поэтому захватываем через
-    // локальный массив из одного элемента: внутри лямбды — присвоение по индексу,
-    // снаружи — чтение после возврата.
-    bool ITeamRunState.TryClaimSilentStall(string sessionId, out SilentStallClaim claim)
+    // Атомарный pre-claim публикации карточки молчаливого тупика (волна 3 задачи b63fd8ea;
+    // C1c, I5: резерв — рантайм-метка SessionEntry.SilentStallClaimed, стадия вычисляется
+    // и резервироваться не может). Под WithTeamState (тот же лок, что в PublishTeamEscalationAsync,
+    // TeamDecisionService.cs:428): метки нет — ставим и возвращаем true (резерв этот вызов);
+    // метка есть — false (параллельный путь уже зарезервировал). Гард (вычисленная стадия
+    // и волна) проверяет вызывающий код ПЕРЕД claim'ом — см. xml-doc ITeamRunState.
+    // TryClaimSilentStall. Случай «чат удалён» не покрыт — там ранний return БЕЗ исключения,
+    // и метка живёт до удаления записи чата (entry исчезает из реестра — метка вместе с ней).
+    bool ITeamRunState.TryClaimSilentStall(string sessionId)
     {
-        claim = default;
-        var captured = new SessionTeamImplement?[] { null };
-        var claimed = WithTeamState(sessionId, t =>
+        if (!Sessions.TryGetValue(sessionId, out var entry)) return false;
+        return WithTeamState(sessionId, _ =>
         {
-            var stalledStage = t.Stage == TeamImplementStage.Interview
-                || (t.Stage == TeamImplementStage.Planning && t.WaveNumber == 0);
-            if (!stalledStage)
-                return false;
-            captured[0] = new SessionTeamImplement
-            {
-                Stage = t.Stage,
-                WaveNumber = t.WaveNumber,
-                WaveStartedAt = t.WaveStartedAt,
-                WaveActivityAt = t.WaveActivityAt,
-            };
-            t.Stage = TeamImplementStage.AwaitingDecision;
-            t.WaveStartedAt = null;
-            t.WaveActivityAt = null;
+            if (entry.SilentStallClaimed) return false;
+            entry.SilentStallClaimed = true;
             return true;
         });
-        if (claimed && captured[0] is { } snap)
-        {
-            claim = new SilentStallClaim(
-                Stage: snap.Stage,
-                WaveNumber: snap.WaveNumber,
-                WaveStartedAt: snap.WaveStartedAt,
-                WaveActivityAt: snap.WaveActivityAt);
-        }
-        return claimed;
     }
 
-    // Откат успешного TryClaimSilentStall. CAS-подобная проверка: восстанавливаем снимок
-    // ТОЛЬКО если состояние всё ещё соответствует тому, что оставил клейм (стадия AwaitingDecision
-    // и StageBeforeDecision равен исходной стадии из снимка). Прод-сценарий «хвост публикации
-    // упал после того, как карточка уже в ленте»: без CAS-гейта стадия бы откатилась в
-    // Planning/Interview, и следующий заход гарда поднял бы ВТОРУЮ карточку поверх уже
-    // видимой пользователю. С гейтом — false на выходе, состояние не трогается, дублирования
-    // нет. Под тем же локом WithTeamState, что и сам claim: между откатом и параллельным
-    // новым claim нет гонки — оба сериализуются. Сторона вызова не имеет дела с другими
-    // полями SessionTeamImplement и не должна их трогать: меняются ровно те, что заявлены
-    // в SilentStallClaim.
-    bool ITeamRunState.RollbackSilentStallClaim(string sessionId, SilentStallClaim claim)
+    // Снятие резерва после ЛЮБОГО исхода публикации карточки: упала — гард снова открыт
+    // (следующий конец хода поднимет карточку); опубликовалась — гард закрыт фактом открытой
+    // карточки (правило 1 проекции), метка не нужна. CAS-гейт прежнего отката не нужен:
+    // вычисленная стадия от метки не зависит, состояние она не трогает. Под тем же локом
+    // WithTeamState, что и сам claim: между снятием и параллельным новым claim нет гонки —
+    // оба сериализуются.
+    bool ITeamRunState.RollbackSilentStallClaim(string sessionId)
     {
-        var rolled = false;
-        WithTeamState(sessionId, t =>
+        if (!Sessions.TryGetValue(sessionId, out var entry)) return false;
+        return WithTeamState(sessionId, _ =>
         {
-            // Клеймо «живое»: стадия ровно та, что мы поставили в TryClaimSilentStall.
-            // Любое другое состояние означает, что либо карточка уже опубликована, либо
-            // параллельный путь уже отменил клеймо — откатывать НЕЛЬЗЯ. (C1b1: CAS по
-            // одной стадии — StageBeforeDecision удалён из клейма и из модели чтения.)
-            if (t.Stage != TeamImplementStage.AwaitingDecision)
-            {
-                return true;
-            }
-            t.Stage = claim.Stage;
-            t.WaveStartedAt = claim.WaveStartedAt;
-            t.WaveActivityAt = claim.WaveActivityAt;
-            rolled = true;
+            if (!entry.SilentStallClaimed) return false;
+            entry.SilentStallClaimed = false;
             return true;
         });
-        return rolled;
     }
 }

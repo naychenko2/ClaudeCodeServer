@@ -1518,8 +1518,9 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
     public async Task КвотаЗапуска_ДоПубликацииПлана_Отказ()
     {
         var (session, _, _) = await MakeTeamStabAsync("ti-quota-before-plan");
-        // MakeTeamStabAsync только включает режим — стадия по умолчанию interview,
-        // план ещё не публиковался (см. SessionTeamImplement.Stage)
+        // MakeTeamStabAsync только включает режим — фаза по умолчанию interview,
+        // план ещё не публиковался (C1c, I5: хранимой стадии нет — фазу ставит
+        // SetTeamImplementAsync, см. SessionTeamImplement.Phase)
 
         var (verdict, reason) = _sut.TryConsumeTeamImplementRun(session.Id, TestUserId);
 
@@ -1571,8 +1572,16 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
         var budget = _sut.GetById(session.Id)!.TeamImplement!.Budget;
         var maxTasksBefore = budget.MaxTasks;
         budget.RunsUsed = budget.MaxRuns;
-        // Исчерпание бюджета случается на ходу итерации — волна уже стартовала
-        _sut.GetById(session.Id)!.TeamImplement!.WaveNumber = 1;
+        // Исчерпание бюджета случается на ходу итерации — волна уже стартовала.
+        // C1c (I5): хранимой волны нет — факт «волна стартовала» это розданная step-задача
+        // фичи; фаза вне разговора, иначе правило 2 (Interview) перебьёт правило 5 (Wave).
+        var featureId = _sut.GetById(session.Id)!.TeamImplement!.FeatureId!;
+        ((ITeamRunState)_sut).WithTeamState(session.Id, t =>
+        {
+            t.Phase = TeamImplementPhase.None;
+            return true;
+        });
+        CreateStep(session.ProjectId!, featureId, session.Id, "шаг волны");
 
         // Действие агента (гейт запуска) потолки не двигает — оно их только читает
         _sut.TryConsumeTeamImplementRun(session.Id, TestUserId);
@@ -1593,7 +1602,9 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
         var after = _sut.GetById(session.Id)!.TeamImplement!;
         after.Budget.MaxTasks.Should().BeGreaterThan(maxTasksBefore);
         after.Budget.MaxRuns.Should().BeGreaterThan(after.Budget.RunsUsed, "работа может продолжиться");
-        after.Stage.Should().Be(TeamImplementStage.Wave, "практика вернулась в работу");
+        // C1c (I5): стадия вычисляется — «addBudget» вернул практику в работу: фаза None,
+        // step-задача волны не Done (правило 5 проекции).
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Wave, "практика вернулась в работу");
     }
 
     [Fact]
@@ -1616,7 +1627,9 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
         card.Kind.Should().Be("blocker");
         card.Resolved.Should().BeFalse();
         card.Actions.Select(a => a.Id).Should().Contain(["answer", "reassign", "drop"]);
-        _sut.GetById(session.Id)!.TeamImplement!.Stage.Should().Be(TeamImplementStage.AwaitingDecision,
+        // C1c (I5): стадия вычисляется — открытая решающая карточка ставит проекцию
+        // в «ждёт решения» (правило 1), хранимой стадии нет.
+        ReadStage(session.Id).Should().Be(TeamImplementStage.AwaitingDecision,
             "молчаливых остановок в режиме не бывает");
     }
 
@@ -1658,8 +1671,16 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
     public async Task КарточкаОстановки_ОтветЧеловека_ГаситКарточкуИВозвращаетВРаботу()
     {
         var (session, _, _) = await MakeTeamStabAsync("ti-escalation-answer");
-        // Блокер приходит от исполнителя идущей волны
-        _sut.GetById(session.Id)!.TeamImplement!.WaveNumber = 1;
+        // Блокер приходит от исполнителя идущей волны.
+        // C1c (I5): хранимой волны нет — факт «волна идёт» это розданная step-задача
+        // фичи (не Done); фаза вне разговора, иначе правило 2 (Interview) перебьёт правило 5.
+        var featureId = _sut.GetById(session.Id)!.TeamImplement!.FeatureId!;
+        ((ITeamRunState)_sut).WithTeamState(session.Id, t =>
+        {
+            t.Phase = TeamImplementPhase.None;
+            return true;
+        });
+        CreateStep(session.ProjectId!, featureId, session.Id, "шаг волны");
         var escalation = new TeamEscalation
         {
             Kind = TeamEscalationKind.Blocker,
@@ -1675,17 +1696,20 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
         var last = Sent<TeamEscalationMessage>().Last();
         last.Resolved.Should().BeTrue();
         last.ChosenActionId.Should().Be("answer");
-        _sut.GetById(session.Id)!.TeamImplement!.Stage.Should().Be(TeamImplementStage.Wave);
+        // C1c (I5): стадия вычисляется — «answer» вернул практику в работу: фаза None,
+        // step-задача волны не Done (правило 5 проекции).
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Wave);
         // Служебный ход координатору — с подписью плашки механики вместо пузыря «Автоматически»
         Sent<UserMessageMessage>().Last().StaffNote
             .Should().Be("Ответ на карточку передан координатору");
     }
 
     // Прод 2026-07-31: ответ на карточку «Координатор не понял вводную» (кнопок нет — ответ
-    // полем, actionId=null) ставил Stage=Wave при WaveNumber=0 и PlanCardId=null — «волна-
-    // призрак»: статус врёт «идёт волна 0, дождись докладов», волн/задач/плана нет, сторож
-    // не тикает (WaveStartedAt=null). Ответ до первой волны возвращает практику в стадию,
-    // из которой пришла карточка.
+    // полем, actionId=null) ставил Stage=Wave при волне=0 и PlanCardId=null — «волна-
+    // призрак»: статус врёт «идёт волна 0, дождись докладов», волн/задач/плана нет.
+    // C1c (I5): хранимой стадии нет вовсе — «волна-призрак» теперь выразима только
+    // неверной проекцией; ответ до первой волны возвращает практику в разговорную фазу
+    // карточки (Phase), номер волны вычисляется из step-задач (их нет — 0).
     [Fact]
     public async Task КарточкаНеПонялВводную_ОтветЧеловека_ВозвращаетВИнтервьюАНеВПризрачнуюВолну()
     {
@@ -1693,15 +1717,18 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
         await _sut.HandleTeamTurnEndAsync(session.Id, "Хорошо, посмотрю что тут можно сделать.", failed: false);
         var card = Sent<TeamEscalationMessage>().Last();
         card.Kind.Should().Be("productDecision");
-        _sut.GetById(session.Id)!.TeamImplement!.Stage.Should().Be(TeamImplementStage.AwaitingDecision);
+        // C1c (I5): стадия вычисляется — открытая решающая карточка (правило 1 проекции).
+        ReadStage(session.Id).Should().Be(TeamImplementStage.AwaitingDecision);
 
         var ok = await _sut.RespondTeamEscalationAsync(session.Id, card.EscalationId, null,
             "нужен экспорт именно в CSV, кнопка в тулбаре", TestUserId);
 
         ok.Should().BeTrue();
-        var ti = _sut.GetById(session.Id)!.TeamImplement!;
-        ti.WaveNumber.Should().Be(0);
-        ti.Stage.Should().Be(TeamImplementStage.Interview,
+        // C1c (I5): номер волны вычисляется из step-задач — волна не стартовала, задач нет.
+        ReadWaveSnapshot(session.Id).WaveNumber.Should().Be(0);
+        // Стадия вычисляется: ответ до первой волны вернул практику в разговорную фазу
+        // карточки (Phase=Interview — её поставил вход в интервью), а не в «волну-призрак».
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Interview,
             "до первой волны ответ на эскалацию возвращает практику в стадию карточки, " +
             "а не в «волну-призрак» без плана и сторожа");
     }
@@ -1712,7 +1739,15 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
     public async Task RespondEscalation_СвободныйТекст_ДоезжаетДоКоординатораДословно()
     {
         var (session, _, _) = await MakeTeamStabAsync("ti-escalation-freetext");
-        _sut.GetById(session.Id)!.TeamImplement!.WaveNumber = 1;
+        // Сценарий — блокер посреди идущей волны. C1c (I5): хранимой волны нет — факт
+        // «волна идёт» это розданная step-задача фичи (не Done), фаза вне разговора.
+        var featureId = _sut.GetById(session.Id)!.TeamImplement!.FeatureId!;
+        ((ITeamRunState)_sut).WithTeamState(session.Id, t =>
+        {
+            t.Phase = TeamImplementPhase.None;
+            return true;
+        });
+        CreateStep(session.ProjectId!, featureId, session.Id, "шаг волны");
         var escalation = new TeamEscalation
         {
             Kind = TeamEscalationKind.Blocker,
@@ -1737,7 +1772,8 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
         TeamEscalationKind kind, string actionId)
     {
         // Худший отказ автономного режима — молчаливый тупик после явного действия человека:
-        // кнопка нажата, а волна не стартует, WaveStartedAt пуст и сторож молчит
+        // кнопка нажата, а волна не стартует. C1c (I5): отсечек сторожа нет — «волна не
+        // стартует» проверяется тем же фактом (раздача не звалась) и вычисленной стадией.
         var (session, plan, handed) = await MakeStabWithPlanAndStarterAsync("ti-resume-" + actionId);
         var escalation = new TeamEscalation
         {
@@ -1751,7 +1787,9 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
 
         ok.Should().BeTrue();
         handed().Should().BeSameAs(plan, $"после «{actionId}» практика обязана поехать сама");
-        _sut.GetById(session.Id)!.TeamImplement!.Stage.Should().Be(TeamImplementStage.Wave);
+        // C1c (I5): стадия вычисляется — тестовый WaveStarter-хук зеркалил настоящую раздачу:
+        // погасил фазу и завёл step-задачу, проекция даёт Wave (правило 5).
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Wave);
     }
 
     [Fact]
@@ -1769,24 +1807,47 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
         await _sut.RespondTeamEscalationAsync(session.Id, escalation.Id, "finish", userId: TestUserId);
 
         handed().Should().BeNull("«Завершить итерацию» новую работу не разворачивает");
-        _sut.GetById(session.Id)!.TeamImplement!.Stage.Should().Be(TeamImplementStage.Checking);
+        // C1c (I5): стадия вычисляется — «finish» не заводит review/qa/final-задач (правило 6
+        // проекции), фактов работы нет: проекция даёт Idle (итерация завершена, режим ждёт
+        // вводную), а не Wave — практику в волну не возвращают.
+        ReadStage(session.Id).Should().NotBe(TeamImplementStage.Wave,
+            "«Завершить итерацию» не возвращает практику в волну");
+    }
+
+    // C1c (I5): форма «мёртвой зоны конвейера» (волна закрыта, следующая не роздана)
+    // выражается ФАКТАМИ — хранимой закрытой волны (ClosedWave/WaveNumber/PlannedWaves)
+    // больше нет:
+    // — step-задача фичи в Done: волна 1 закрыта (ReadWave: AllClosed, открытого уровня нет);
+    // — step-задача ДРУГОЙ фичи, созданная чатом-штабом, не в Done: проекция (правило 5)
+    //   смотрит на все step-задачи чата — стадия Wave, а снимок волны (ReadWave) — только
+    //   на задачи своей фичи. Именно это состояние держит предикат WaveStartPendingAfterDecision
+    //   (stage==Wave && волна закрыта && есть нерозданные под-задачи).
+    // Фаза вне разговора: волна — не разговорная фаза.
+    private void MakeDeadZoneFacts(Session session)
+    {
+        var featureId = _sut.GetById(session.Id)!.TeamImplement!.FeatureId!;
+        ((ITeamRunState)_sut).WithTeamState(session.Id, t =>
+        {
+            t.Phase = TeamImplementPhase.None;
+            return true;
+        });
+        CreateStep(session.ProjectId!, featureId, session.Id, "шаг волны 1",
+            status: TaskItemStatus.Done);
+        var otherEpic = CreateEpic(session.ProjectId!, session.Id, "Другая фича штаба");
+        CreateStep(session.ProjectId!, otherEpic.Id, session.Id, "шаг другой фичи");
     }
 
     // Прод 2026-08-17 («мёртвая зона конвейера»): карточка PlanDeviation висела ПОСЛЕ
     // закрытия волны — авто-раздача следующей была подавлена, «Разрешить» в белый список
     // actionId не входил, и после ответа практика возвращалась в Wave без раздачи. Теперь
-    // признак «пора звать раздачу» — состояние (ClosedWave == WaveNumber + нерозданные
-    // под-задачи), а не кнопка.
+    // признак «пора звать раздачу» — состояние (вычисленная стадия Wave + закрытая волна
+    // + нерозданные под-задачи), а не кнопка.
     [Fact]
     public async Task RespondEscalation_AllowПослеЗакрытойВолны_РаздаётСледующуюВолну()
     {
         var (session, plan, handed) = await MakeStabWithPlanAndStarterAsync("ti-allow-deadzone");
         // Одна волна роздана и закрыта, вторая ждёт — форма мёртвой зоны инцидента
-        ((ITeamRunState)_sut).WithTeamState(session.Id, t =>
-        {
-            t.WaveNumber = 1; t.ClosedWave = 1; t.PlannedWaves = 2;
-            return true;
-        });
+        MakeDeadZoneFacts(session);
         var escalation = new TeamEscalation
         {
             Kind = TeamEscalationKind.PlanDeviation,
@@ -1800,7 +1861,9 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
         ok.Should().BeTrue();
         handed().Should().BeSameAs(plan,
             "«Разрешить» по карточке, висевшей после закрытия волны, обязан раздать следующую волну");
-        _sut.GetById(session.Id)!.TeamImplement!.Stage.Should().Be(TeamImplementStage.Wave);
+        // C1c (I5): стадия вычисляется — раздача (WaveStarter-хук) завела step-задачу,
+        // проекция даёт Wave (правило 5).
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Wave);
     }
 
     // Тот же инцидент, второй вход в него: ответ обычным сообщением (у текста нет actionId,
@@ -1809,11 +1872,7 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
     public async Task ТекстВОжиданииРешения_ПослеЗакрытойВолны_РаздаётСледующуюВолну()
     {
         var (session, plan, handed) = await MakeStabWithPlanAndStarterAsync("ti-text-deadzone");
-        ((ITeamRunState)_sut).WithTeamState(session.Id, t =>
-        {
-            t.WaveNumber = 1; t.ClosedWave = 1; t.PlannedWaves = 2;
-            return true;
-        });
+        MakeDeadZoneFacts(session);
         await ((ITeamHistoryStore)_sut).PublishTeamEscalationAsync(session.Id, new TeamEscalation
         {
             Kind = TeamEscalationKind.PlanDeviation,
@@ -1826,7 +1885,9 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
 
         handed().Should().BeSameAs(plan,
             "текстовый ответ после закрытой волны тоже обязан запустить раздачу следующей");
-        _sut.GetById(session.Id)!.TeamImplement!.Stage.Should().Be(TeamImplementStage.Wave);
+        // C1c (I5): стадия вычисляется — раздача (WaveStarter-хук) завела step-задачу,
+        // проекция даёт Wave (правило 5).
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Wave);
     }
 
     [Fact]

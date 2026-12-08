@@ -170,7 +170,7 @@ systemctl stop ufw-safety-rollback.timer
 | 22/tcp | разрешён всем | SSH (только ключи, root без пароля) | новая сессия входит |
 | 80/tcp | разрешён | HTTP → редирект на HTTPS / ACME | пробный `python3 -m http.server 80`: `HTTP/1.0 200 OK` |
 | 443/tcp | разрешён | HTTPS (обратный прокси перед бэкендом) | `tcpdump` на ВМ: SYN доходит, ВМ отвечает SYN-ACK |
-| 5000/tcp | **закрыт** (default deny); открыт только с `docker0` (Р4, см. «Песочница») | бэкенд Kestrel, только локально за прокси | журнал ВМ: `UFW BLOCK SRC=185.10.130.23 … DPT=5000`; после Р4 `tcpdump` на `eth0`: SYN снаружи без ответа |
+| 5000/tcp | **закрыт** (default deny); открыт только с `docker0` (Р4, см. «Песочница») и с `br-ccs-office` (Р18, см. «OnlyOffice») | бэкенд Kestrel, только локально за прокси | журнал ВМ: `UFW BLOCK SRC=185.10.130.23 … DPT=5000`; после Р4 `tcpdump` на `eth0`: SYN снаружи без ответа |
 | прочие | закрыты | — | `UFW BLOCK … DPT=81`, `DPT=5999` |
 
 `ufw` включён в автозапуск (`systemctl is-enabled ufw` = `enabled`), политики
@@ -772,6 +772,127 @@ Dify: остаток 18 ГиБ → 16G. С потолком Dify 7,69 ГиБ о�
 | 3 | Админ консоли `dify-admin@rr.local` — наш служебный; админ заказчика — приглашением из консоли | после передачи площадки |
 | 4 | Алерт по `/srv/ccs-dify` (бюджет 60 ГБ) | Р14 |
 | 5 | Бэкап `/srv/ccs-dify` в offsite | Р13 |
+
+## OnlyOffice: установка и обновление
+
+Сделано 2026-12-08 (Р18) по SSH `root@87.228.24.16`. OnlyOffice Document Server (DS) —
+редактор документов продукта (`OnlyOffice:*`), живёт на той же ВМ отдельным
+compose-проектом `ccs-onlyoffice`, один контейнер `onlyoffice-ds`.
+
+### Состав
+
+[`onlyoffice-compose.yml`](onlyoffice-compose.yml): образ `onlyoffice/documentserver:10.0.0.1`
+(версия DS `10.0.0.169`; на 2026-12-08 тег `latest` указывает на него же), лимит памяти
+3 ГиБ (`mem_limit` = `memswap_limit`), healthcheck — из образа (`/healthcheck` = `true`).
+
+| Переменная | Значение | Зачем |
+|---|---|---|
+| `JWT_ENABLED` | `true` | без JWT DS — открытый редактор для любого, кто дотянется до порта |
+| `JWT_SECRET` | из `.env` (`${JWT_SECRET:?}`) | пустой секрет DS молча заменил бы случайным — продукт с ним бы не совпал |
+| `ALLOW_PRIVATE_IP_ADDRESS` | `true` | DS скачивает документ и шлёт callback на `host.docker.internal` (172.17.0.1, приватный адрес); без разрешения фильтр запросов DS его режет. Метаданные облака (`ALLOW_META_IP_ADDRESS`) закрыты |
+| `PLUGINS_ENABLED` | `false` | менеджер плагинов при старте ходит в интернет за обновлениями |
+| `WOPI_ENABLED` | `false` | продукт работает через Docs API, WOPI не нужен |
+
+### Где что лежит
+
+| Что | На ВМ | В репозитории |
+|---|---|---|
+| Compose | `/opt/ccs-onlyoffice/onlyoffice-compose.yml`, root 644 | [`onlyoffice-compose.yml`](onlyoffice-compose.yml) |
+| Секрет JWT | `/opt/ccs-onlyoffice/.env`, **root:root 600** | образец [`onlyoffice.env.example`](onlyoffice.env.example) |
+| Данные | `/srv/ccs-onlyoffice/{data,lib,logs,fonts}` (bind-mount'ы) | — |
+
+**Данные — bind-mount'ы на `/srv/ccs-onlyoffice`, а не named volumes** в `/var/lib/docker`:
+так же, как у Dify, — один корень для бэкапа (Р13) и для алерта по диску (Р14); диск у ВМ
+один («ВМ и сеть» → «Диск»), так что по месту варианты равны. Документы DS не хранит:
+источник правды — файлы проекта в продукте, в `lib` лежит кэш конвертации, в `data` —
+`runtime.json` и служебные ключи DS. Внутренние postgres/rabbitmq/redis DS живут в слое
+контейнера: при пересоздании теряются только незакрытые сессии правки (см. «Обновление»).
+
+**Тот же секрет — в продукте.** Значение `JWT_SECRET` из `/opt/ccs-onlyoffice/.env`
+переносится в `OnlyOffice:JwtSecret` файла `/opt/ccs/app/appsettings.Local.json` при
+выкладке (Р5-д/Р6, плейсхолдер `{ONLYOFFICE_JWT_SECRET}`), в трекер и чат не пишется.
+Им продукт подписывает конфигурацию редактора (Р19). Разошлись — редактор не откроется.
+
+### Установка
+
+Под root, из каталога с `onlyoffice-compose.yml` и `onlyoffice.env.example` (`scp` в
+`/root`). Шаги идемпотентны: существующий `.env` не перезаписывается.
+
+```bash
+install -d -m 755 /opt/ccs-onlyoffice /srv/ccs-onlyoffice
+install -m 644 /root/onlyoffice-compose.yml /opt/ccs-onlyoffice/onlyoffice-compose.yml
+install -d -m 755 /srv/ccs-onlyoffice/data /srv/ccs-onlyoffice/lib /srv/ccs-onlyoffice/logs /srv/ccs-onlyoffice/fonts
+if [ ! -f /opt/ccs-onlyoffice/.env ]; then (umask 077
+  sed -e "s|{ONLYOFFICE_JWT_SECRET}|$(openssl rand -hex 32)|" \
+      /root/onlyoffice.env.example > /opt/ccs-onlyoffice/.env); fi
+chown root:root /opt/ccs-onlyoffice/.env && chmod 600 /opt/ccs-onlyoffice/.env
+ufw allow in on br-ccs-office to any port 5000 proto tcp comment "onlyoffice ds -> backend"
+cd /opt/ccs-onlyoffice && docker compose -f onlyoffice-compose.yml pull && docker compose -f onlyoffice-compose.yml up -d
+```
+
+Первый старт до `healthy` — ~15 с, в покое 426 МиБ из 3 ГиБ.
+
+### Сеть и порты
+
+- **Наружу — ничего.** Единственный опубликованный порт — `127.0.0.1:8090` → `80`
+  контейнера; продукт ходит туда по `OnlyOffice:ServerUrl` и проксирует `/web-apps/*` и
+  версионные пути. Опубликованные Docker'ом порты идут мимо ufw, поэтому `0.0.0.0` в
+  compose недопустим. Учесть: loopback-порт достаётся любому процессу хоста, включая
+  local-ходы агентов от `ccs`; без подписи JWT DS отвечает отказом (см. «Проверка»).
+- **Путь к бэкенду (callback).** `extra_hosts: host.docker.internal:host-gateway` даёт
+  контейнеру имя → `172.17.0.1` (адрес `docker0`); `OnlyOffice:BackendUrl` =
+  `http://host.docker.internal:5000`. Kestrel слушает `0.0.0.0:5000` (Р5).
+- **Свой мост с фиксированным именем `br-ccs-office`.** Compose заводит сеть проекта на
+  своём мосте, а не на `docker0`, и правило Р4 «5000 только с `docker0`» DS не пускает —
+  пакеты к `172.17.0.1` входят в хост с интерфейса моста. Имя моста зафиксировано
+  (`com.docker.network.bridge.name`), чтобы правило ufw не зависело от случайного
+  `br-<id>`. Отдельная сеть ещё и отделяет DS от песочницы на `docker0`: код агентов до
+  DS напрямую по мосту не дотянется. Проверено: без правила `curl` из DS к
+  `host.docker.internal:5000` — `000` (timeout), с правилом — `204`.
+
+### Проверка
+
+Бэкенда на ВМ на 2026-12-08 ещё нет (Р6), поэтому c4 — с пробным слушателем
+`python3` на `0.0.0.0:5000`, отвечающим `204` на `/api/health` (как в Р4). Повторить
+c4 с живым бэкендом после Р6; сквозное «открыть документ» — после Р19.
+
+| Критерий | Команда | Факт 2026-12-08 |
+|---|---|---|
+| c1 | `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/healthcheck`; `docker inspect -f '{{.State.Status}}' onlyoffice-ds` | `200` (тело `true`); `running`, `(healthy)`, рестартов 0, OOM нет |
+| c2 изнутри | `ss -lntp \| grep ':8090'` | только `127.0.0.1:8090` (`docker-proxy`) |
+| c2 снаружи | с `185.10.130.23` на `87.228.24.16:8090` + `tcpdump -ni eth0 'tcp port 8090'` на ВМ | только повторы SYN, ответа нет. Как и у Dify — проверять `tcpdump`'ом: с `worker` исходящие идут через его TUN |
+| c3 | `docker exec onlyoffice-ds printenv JWT_ENABLED`; `stat -c %a /opt/ccs-onlyoffice/.env` | `true`; `600` (`root:root`), секрет — 64 hex, попал в `local.json` DS |
+| JWT в деле | `POST /coauthoring/CommandService.ashx` `{"c":"version"}` без токена / с HS256-токеном на секрете из `.env` | `{"error":6}` (неверный токен) / `{"error":0,"version":"10.0.0.169"}` |
+| c4 | `docker exec onlyoffice-ds curl -s -o /dev/null -w '%{http_code}' http://host.docker.internal:5000/api/health` | `204` (пробный слушатель); `getent hosts host.docker.internal` = `172.17.0.1` |
+| c5 | `docker inspect -f '{{.HostConfig.Memory}}' onlyoffice-ds` | `3221225472` = 3 ГиБ (своп тот же — без подкачки) |
+
+### Обновление
+
+Регламент — Р15; порядок для DS:
+
+1. Новый тег — конкретная сборка (`X.Y.Z.N`), не `latest` и не `X.Y`. Сверить в журнале
+   изменений DS, не поменялись ли переменные entrypoint (`/app/ds/run-document-server.sh`:
+   `JWT_*`, `ALLOW_PRIVATE_IP_ADDRESS`, `PLUGINS_ENABLED`).
+2. Закрыть сессии правки: пока документ открыт, несохранённые изменения живут во
+   внутренней БД контейнера и при пересоздании пропадут. Окно — когда редакторов нет;
+   после ухода последнего DS сам отдаёт файл продукту callback'ом.
+3. Бэкап: `docker compose -f /opt/ccs-onlyoffice/onlyoffice-compose.yml stop` →
+   `tar -C /srv -czf /srv/ccs-backup/onlyoffice-$(date +%F).tar.gz ccs-onlyoffice` плюс
+   копия `/opt/ccs-onlyoffice/.env` в архив секретов.
+4. Правка тега в репозитории, выкладка `onlyoffice-compose.yml` в `/opt/ccs-onlyoffice/`,
+   `pull` и `up -d`. Проверка — таблица выше плюс открытие документа в продукте. Откат —
+   старый тег, восстановление `/srv/ccs-onlyoffice` из архива, `up -d`.
+
+**`JWT_SECRET` при обновлении не менять** — `.env` не трогается. Смена секрета — только
+вместе с `OnlyOffice:JwtSecret` продукта и перезапуском обоих.
+
+### Открытые пункты OnlyOffice
+
+| # | Пункт | Состояние |
+|---|---|---|
+| 1 | c4 с живым бэкендом вместо пробного слушателя | после Р6 |
+| 2 | Сквозная проверка «открыть документ → правка → сохранение callback'ом» | после Р19 |
+| 3 | Алерт по `/srv/ccs-onlyoffice` и бэкап в offsite | Р14 / Р13 |
 
 ## Решения заказчика
 

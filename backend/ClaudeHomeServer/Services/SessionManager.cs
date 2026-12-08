@@ -2109,11 +2109,10 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     // «Остановить» (кнопка человека): текущие исполнители дорабатывают, новые волны не
     // стартуют. Единая точка остановки для кнопки режима (ChatsController) и кнопки
     // «Остановить» информационной карточки волны (RespondTeamEscalationAsync): состояние И
-    // карточка возврата живут здесь — без карточки продолжать остановленную практику
-    // было бы нечем (сбой 28.08.2026). Тело переехало в TeamDecisionService (волна Д):
-    // вертикаль публикует карточку возврата и поднимает состояние. Обёртка сохранена ради
-    // публичной сигнатуры — ChatsController и RespondTeamEscalationAsync зовут её
-    // по этому контракту.
+    // карточка возврата живут в TeamDecisionService (тело переехало туда, волна Д) —
+    // без карточки продолжать остановленную практику было бы нечем (сбой 28.08.2026).
+    // Обёртка сохранена ради публичной сигнатуры — ChatsController и
+    // RespondTeamEscalationAsync зовут её по этому контракту.
     public Task<Session?> StopTeamImplementAsync(string sessionId, string? userId = null) =>
         _teamDecision.StopTeamImplementAsync(sessionId, userId);
 
@@ -2202,16 +2201,20 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     {
         if (entry.Info.TeamImplement is not { } team) return;
         // C1b2: стадия — через единый читатель (C1a, ADR-043 §2): штаб-фича — проекция
-        // от фазы и фактов, легаси — сохранённая Stage. Отсечки сторожа (WaveStartedAt)
-        // и арифметика волн — легаси-поля, живут до C1c.
+        // от фазы и фактов, легаси — сохранённая Stage. Открытость волны и время активности
+        // — из снимка step-задач (ReadWave), легаси-арифметика полей здесь не читается.
         var stage = TeamStageReader.Read(sessionId, team, _teamHistory, _teamRunState, _tasks, _log);
         if (stage != TeamImplementStage.Wave || team.WaveStartedAt is not null) return;
-        if (team.WaveNumber == 0 || team.ClosedWave >= team.WaveNumber) return;
+        // Есть ли открытая волна: снимок (открытый уровень = незакрытая step-задача фичи).
+        var wave = TeamStageReader.ReadWave(sessionId, team, _tasks);
+        if (!wave.HasOpenWave) return;
 
         WithTeamState(sessionId, t =>
         {
             t.WaveStartedAt = DateTime.UtcNow;
-            t.WaveActivityAt = DateTime.UtcNow;
+            // Активность — max(UpdatedAt) задач открытого уровня, а не «сейчас»: отсчёт
+            // сторожа идёт от фактической активности задач волны (c3).
+            t.WaveActivityAt = wave.LastActivityAt ?? DateTime.UtcNow;
             return true;
         });
         entry.Info.UpdatedAt = DateTime.UtcNow;
@@ -2285,7 +2288,9 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         // team:work, или итерация финиширована (все плановые волны закрыты). Иначе карточка
         // уместна — координатор реально ждёт решения человека, оставляем как есть.
         var hasWork = TeamProtocolMarkers.ParseWorkMarker(turnText) is not null;
-        var allWavesClosed = AllPlannedWavesClosed(team);
+        // C1b2: закрытость волн — из снимка step-задач (уровни непусты и все в терминальном
+        // статусе), легаси-арифметика полей не читается.
+        var allWavesClosed = TeamStageReader.ReadWave(sessionId, team, _tasks).AllClosed;
         if (!hasWork && !allWavesClosed) return false;
 
         // Сведение к общей точке (волна 1 team-blocker-honest): taskId берём из самой карточки
@@ -2475,16 +2480,20 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
                 TaskTitle: card.TaskTitle));
         }
 
+        // C1b2: волна — из снимка step-задач (открытый уровень — реализация, все закрыты —
+        // закрытие; то же определение «закрыто», что в гейте гашения блокера). Снимок
+        // считается до транзакции: в полях сессии он не кэшируется.
+        var wave = TeamStageReader.ReadWave(sessionId, team, _tasks);
         WithTeamState(sessionId, t =>
         {
             // C1b1 (критерий c5, образец C1b2): легаси-поле «стадия до решения» удалено —
             // «откуда ушли в ожидание» хранит Phase (C1a): возврат до первой волны идёт по
             // TeamDecisionService.RestoredPreWaveStage (интервью → интервью, подтверждение →
-            // подтверждение, иначе планирование); арифметика волн легаси-поля, живут до C1c.
+            // подтверждение, иначе планирование).
             // Стадия возврата — в локал: поле Stage внутри транзакции не читается.
-            var restored = t.WaveNumber == 0
+            var restored = wave.WaveNumber == 0
                 ? TeamDecisionService.RestoredPreWaveStage(t.Phase)
-                : AllPlannedWavesClosed(t)
+                : wave.AllClosed
                     ? TeamImplementStage.Idle
                     : TeamImplementStage.Wave;
             t.Stage = restored;
@@ -2496,10 +2505,10 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
                     : TeamImplementPhase.None;
             // Вернулись в волну — заводим страховку таймаута заново (как решение по карточке):
             // без отсечки сторож молчал бы, и повторное зависание осталось бы незамеченным
-            if (restored == TeamImplementStage.Wave && t.WaveNumber > 0 && t.ClosedWave < t.WaveNumber)
+            if (restored == TeamImplementStage.Wave && wave.HasOpenWave)
             {
                 t.WaveStartedAt = DateTime.UtcNow;
-                t.WaveActivityAt = DateTime.UtcNow;
+                t.WaveActivityAt = wave.LastActivityAt ?? DateTime.UtcNow;
             }
             return true;
         });
@@ -2519,9 +2528,11 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         {
             var plan = await ((ITeamHistoryStore)this).GetTeamPlanAsync(sessionId, planId);
             // C1b2: стадия для предиката — через единый читатель (карточки погашены выше,
-            // правило 1 проекции не срабатывает; образец C1b1, stageNow).
+            // правило 1 проекции не срабатывает; образец C1b1, stageNow). Волна — из снимка
+            // step-задач (ReadWave), легаси-арифметика полей в предикате не читается.
             var stageNow = TeamStageReader.Read(sessionId, teamNow, _teamHistory, _teamRunState, _tasks, _log);
-            if (plan is not null && WaveStartPendingAfterDecision(teamNow, plan, stageNow))
+            var waveNow = TeamStageReader.ReadWave(sessionId, teamNow, _tasks);
+            if (plan is not null && WaveStartPendingAfterDecision(plan, stageNow, waveNow))
             {
                 try { await starter(entry.Info, plan, TeamWaveTrigger.StateCatchUp); }
                 catch (Exception ex)
@@ -2532,36 +2543,25 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         }
     }
 
-    // Все плановые волны итерации закрыты — работа по плану закончена. P23: это сигнал того,
-    // что карточка блокера стала неактуальна финалом итерации (координатор подвёл итог, а
-    // стадия зависла в AwaitingDecision), и критерий терминального состояния при возврате из
-    // «ждёт решения» (RespondTeamEscalation / ResumeTeamFromDecisionOnUserInput) — иначе
-    // практика формально «в волне N из N» после полностью закрытых волн. PlannedWaves == 0
-    // (план не запускался) никогда не считаем закрытым набором.
-    // Дубликат TeamDecisionService.AllPlannedWavesClosed: используется и ядром (в этой же
-    // функции для возврата стадии), и вертикалью (волна Г). Критерий закрытия волн — чистая
-    // арифметика легаси-полей (живут до C1c), и тащить ради неё шов нерационально.
-    private static bool AllPlannedWavesClosed(SessionTeamImplement team) =>
-        team.PlannedWaves > 0 && team.ClosedWave >= team.PlannedWaves;
-
     // Мёртвая зона конвейера (прод 2026-08-17): карточка остановки висела ПОСЛЕ закрытия
     // волны — авто-раздача следующей уже была подавлена («практика ждёт человека»), а белый
     // список actionId ответа её не покрывал: конвейер замолкал до ручного «Остановить →
     // Продолжить». Признак «раздачу нужно позвать» после решения человека: практика вернулась
-    // в Wave, все РОЗДАННЫЕ волны закрыты (ClosedWave == WaveNumber), а в плане есть
-    // нерозданные под-задачи. Решение «раздать или поднять карточку» остаётся за
-    // TeamWaveService (бюджет, версии плана, «Остановить») — здесь только «пора ли звать».
+    // в Wave, все РОЗДАННЫЕ волны закрыты (в снимке — открытый уровень без стартовавших
+    // задач), а в плане есть нерозданные под-задачи. Решение «раздать или поднять карточку»
+    // остаётся за TeamWaveService (бюджет, версии плана, «Остановить») — здесь только
+    // «пора ли звать».
     // Дубликат TeamDecisionService.WaveStartPendingAfterDecision: та же логика «пора ли
     // звать» для текстового ответа (D1) и кнопок — вызывается и из ядра (здесь), и из
     // вертикали (волна Г). Дубликат намеренный: это предикат без сайд-эффектов, и тащить
     // ради него шов нерационально.
-    // C1b2: стадия приходит параметром из единого читателя (образец C1b1) — поле стадии
-    // внутри предиката не читается; арифметика волн — легаси-поля, живут до C1c.
-    private static bool WaveStartPendingAfterDecision(SessionTeamImplement team, TeamImplementPlan plan,
-        TeamImplementStage stage) =>
+    // C1b2: стадия и волна приходят параметрами из единого читателя (образец C1b1) — поле
+    // стадии и легаси-арифметика волн внутри предиката не читаются.
+    private static bool WaveStartPendingAfterDecision(TeamImplementPlan plan,
+        TeamImplementStage stage, TeamStageReader.WaveRead wave) =>
         stage == TeamImplementStage.Wave
-        && team.WaveNumber > 0
-        && team.ClosedWave == team.WaveNumber
+        && wave.WaveNumber > 0
+        && !wave.HasOpenWave
         && plan.Subtasks.Any(s => s.TaskId is null);
 
     // Возврат в интервью (Э8). Два входа: координатор сказал маркером `clarify`, что дальше
@@ -2576,7 +2576,8 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     {
         if (!_sessions.TryGetValue(sessionId, out var entry)) return;
         if (entry.Info.TeamImplement is not { } team) return;
-        var wave = team.WaveNumber;
+        // C1b2: номер текущей волны — из снимка step-задач (тот же, что в WaveView для UI).
+        var wave = TeamStageReader.ReadWave(sessionId, team, _tasks).WaveNumber;
         // C1b2: стадия — через единый читатель (штаб-фича — проекция от фазы и фактов,
         // легаси — сохранённая Stage).
         var stage = TeamStageReader.Read(sessionId, team, _teamHistory, _teamRunState, _tasks, _log);
@@ -2866,7 +2867,8 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
             Kind = kind,
             Title = TeamImplementPrompts.EscalationTitle(kind, details),
             Details = details,
-            Wave = team.WaveNumber,
+            // C1b2: номер волны — из снимка step-задач (тот же, что в WaveView для UI).
+            Wave = TeamStageReader.ReadWave(sessionId, team, _tasks).WaveNumber,
             Actions = TeamEscalationActions.For(kind),
         };
         if (_teamCoordinator.EscalationRaiser is { } raise) await raise(entry.Info, escalation);

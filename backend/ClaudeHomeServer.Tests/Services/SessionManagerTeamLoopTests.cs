@@ -870,6 +870,187 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
             "возвращать в Wave некуда — все волны плана закрыты, итерация завершена");
     }
 
+    // === C1b2 доработка: волновые чтения ядра через снимок step-задач (ReadWave) ===
+    //
+    // Штаб-фича в SessionCoreTestHost: шов FeatureStartService не зарегистрирован (TasksGlue
+    // не вызывается), поэтому SetTeamImplementAsync эпик не стартует и FeatureId остаётся null
+    // (легаси-штаб). Для вычисляемой ветки снимка эпик заводится ВРУЧНУЮ и FeatureId привязывается
+    // к команде — тот же приём, что в TeamWaveServiceTests.StartWave_ШтабНаФиче.
+
+    // Штаб-фича с привязанным эпиком и фазой вне разговора (None — проекция не мешает:
+    // стадия считается по задачам, а не по фазе). Возвращает сессию и id эпика (= FeatureId).
+    private async Task<(Session Session, string FeatureId)> MakeFeatureTeamAsync(string suffix)
+    {
+        var (session, _, _) = await MakeTeamStabAsync(suffix);
+        var epic = _taskStore.Create(session.ProjectId, TestUserId, new CreateTaskRequest(
+            Title: "Фича штаба", Role: TaskRoles.Feature, SourceSessionId: session.Id,
+            CreatedByHuman: false));
+        ((ITeamRunState)_sut).WithTeamState(session.Id, t =>
+        {
+            t.FeatureId = epic.Id;
+            t.Phase = TeamImplementPhase.None;
+            return true;
+        });
+        return (session, epic.Id);
+    }
+
+    // Step-задача фичи штаба в настоящем TaskManager (Role=step, FeatureId, SourceSessionId).
+    // after — id предшественника (уровень графа `after`); null — уровень 1.
+    private TaskItem CreateStep(string projectId, string featureId, string sessionId,
+        string title, TaskItemStatus status = TaskItemStatus.Todo, string? after = null)
+    {
+        var task = _taskStore.Create(projectId, TestUserId, new CreateTaskRequest(
+            Title: title, Role: TaskRoles.Step, FeatureId: featureId,
+            SourceSessionId: sessionId, Status: status, CreatedByHuman: false));
+        var stored = _taskStore.GetById(task.Id)!;
+        if (after is not null) stored.Stage = new StageSnapshot { After = [after] };
+        return stored;
+    }
+
+    // c2 (тест 1): AllClosed снимка — пустой план или все задачи отменены (удалены) → false.
+    // Пустой набор уровней не подтверждает закрытие, даже если легаси-поля кричат «закрыто».
+    [Fact]
+    public async Task СнимокВолны_ПустойПланИлиОтменённыеЗадачи_НеЗакрыт()
+    {
+        var (session, featureId) = await MakeFeatureTeamAsync("ti-wave-closed-empty");
+        var team = _sut.GetById(session.Id)!.TeamImplement!;
+
+        // Пустой план: step-задач нет — закрытость не подтверждена.
+        TeamStageReader.ReadWave(session.Id, team, _taskStore).AllClosed
+            .Should().BeFalse("пустой план — набор уровней пуст, закрывать нечего");
+
+        // Все отменены: задачи заведены и закрыты (снимок подтверждает), затем удалены.
+        var task = CreateStep(session.ProjectId!, featureId, session.Id, "шаг волны",
+            TaskItemStatus.Done);
+        TeamStageReader.ReadWave(session.Id, team, _taskStore).AllClosed
+            .Should().BeTrue("все step-задачи в Done — волны закрыты");
+        _taskStore.Delete(task.Id);
+        TeamStageReader.ReadWave(session.Id, team, _taskStore).AllClosed
+            .Should().BeFalse("задачи отменены (удалены) — набор уровней снова пуст");
+    }
+
+    // c2 (тест 2): в последнюю волну досоздана задача → снимок открыт, блокер не гасится.
+    // Легаси-поля говорят «все закрыты», но снимок смотрит на задачи — гасить нечего.
+    [Fact]
+    public async Task ГашениеБлокера_ВПоследнююВолнуДосозданаЗадача_СнимокОткрытБлокерНеГаснет()
+    {
+        var (session, featureId) = await MakeFeatureTeamAsync("ti-blocker-late-task");
+        // Волна 1: A (уровень 1); волна 2: B (after=[A], уровень 2) — обе Done.
+        var taskA = CreateStep(session.ProjectId!, featureId, session.Id, "шаг A", TaskItemStatus.Done);
+        CreateStep(session.ProjectId!, featureId, session.Id, "шаг B", TaskItemStatus.Done, after: taskA.Id);
+        // Легаси-поля: «все волны закрыты» — но гейт теперь читает снимок, а не поля.
+        ((ITeamRunState)_sut).WithTeamState(session.Id, t =>
+        {
+            t.WaveNumber = 2; t.PlannedWaves = 2; t.ClosedWave = 2;
+            return true;
+        });
+        var blocker = new TeamEscalation
+        {
+            Kind = TeamEscalationKind.Blocker,
+            Title = "Исполнитель застрял",
+            Details = "нет доступа к API",
+            Actions = TeamEscalationActions.For(TeamEscalationKind.Blocker),
+        };
+        await ((ITeamHistoryStore)_sut).PublishTeamEscalationAsync(session.Id, blocker);
+
+        // Досоздана задача в последнюю волну (уровень 2, after=[A]) — Todo: снимок открыт.
+        CreateStep(session.ProjectId!, featureId, session.Id, "шаг C", TaskItemStatus.Todo, after: taskA.Id);
+
+        await _sut.HandleTeamTurnEndAsync(session.Id, "Итог: задача закрыта, волна выполнена.", failed: false);
+
+        Sent<TeamEscalationMessage>().Should()
+            .NotContain(m => m.EscalationId == blocker.Id && m.Resolved,
+                "в последнюю волну досоздана задача — снимок открыт, авто-гашения быть не должно");
+        _sut.GetById(session.Id)!.TeamImplement!.Stage.Should().Be(TeamImplementStage.AwaitingDecision,
+            "блокер актуален — практика ждёт решения человека");
+    }
+
+    // c3 (тест 1): сторож тишины при открытой волне на паузе — отсчёт от активности задач,
+    // а не «сейчас». Задача волны молчит 2 часа — восстановленная активность равна её UpdatedAt.
+    [Fact]
+    public async Task СторожТишины_ОткрытаяВолна_ОтсчётОтАктивностиЗадач()
+    {
+        var (session, featureId) = await MakeFeatureTeamAsync("ti-watchdog-open");
+        var task = CreateStep(session.ProjectId!, featureId, session.Id, "шаг волны");
+        var past = DateTime.UtcNow.AddHours(-2);
+        task.UpdatedAt = past;
+        // Сторож погашен (как после вопроса ASK): отсечки нет.
+        ((ITeamRunState)_sut).WithTeamState(session.Id, t =>
+        {
+            t.WaveStartedAt = null;
+            t.WaveActivityAt = null;
+            return true;
+        });
+
+        _sut.RestoreWaveWatchdogIfPaused(session.Id);
+
+        var ti = _sut.GetById(session.Id)!.TeamImplement!;
+        ti.WaveStartedAt.Should().NotBeNull("открытая волна (незакрытая step-задача) — отсечки восстановлены");
+        ti.WaveActivityAt.Should().BeCloseTo(past, TimeSpan.FromSeconds(5),
+            "активность — max(UpdatedAt) задач открытого уровня, а не DateTime.UtcNow");
+        ti.WaveActivityAt!.Should().BeBefore(DateTime.UtcNow.AddMinutes(-30),
+            "отсчёт от активности задач: волна не «взволнована» мгновенно");
+    }
+
+    // c3 (тест 2): все волны закрыты (все step-задачи Done) — сторож не поднимается.
+    [Fact]
+    public async Task СторожТишины_ВсеВолныЗакрыты_НеПоднимается()
+    {
+        var (session, featureId) = await MakeFeatureTeamAsync("ti-watchdog-closed");
+        var taskA = CreateStep(session.ProjectId!, featureId, session.Id, "шаг A", TaskItemStatus.Done);
+        CreateStep(session.ProjectId!, featureId, session.Id, "шаг B", TaskItemStatus.Done, after: taskA.Id);
+        ((ITeamRunState)_sut).WithTeamState(session.Id, t => { t.WaveStartedAt = null; return true; });
+
+        var team = _sut.GetById(session.Id)!.TeamImplement!;
+        var wave = TeamStageReader.ReadWave(session.Id, team, _taskStore);
+        wave.HasOpenWave.Should().BeFalse("все step-задачи Done — открытого уровня нет");
+        wave.AllClosed.Should().BeTrue();
+
+        _sut.RestoreWaveWatchdogIfPaused(session.Id);
+
+        _sut.GetById(session.Id)!.TeamImplement!.WaveStartedAt.Should().BeNull(
+            "все волны закрыты — отсечки сторожа не восстанавливаются");
+    }
+
+    // c3 (тест 3): нет активной задачи (step-задач фичи нет вовсе) — сторож не поднимается.
+    [Fact]
+    public async Task СторожТишины_НетАктивнойЗадачи_НеПоднимается()
+    {
+        var (session, _) = await MakeFeatureTeamAsync("ti-watchdog-no-task");
+        ((ITeamRunState)_sut).WithTeamState(session.Id, t => { t.WaveStartedAt = null; return true; });
+
+        var team = _sut.GetById(session.Id)!.TeamImplement!;
+        TeamStageReader.ReadWave(session.Id, team, _taskStore).HasOpenWave
+            .Should().BeFalse("step-задач нет — открытой волны нет");
+
+        _sut.RestoreWaveWatchdogIfPaused(session.Id);
+
+        _sut.GetById(session.Id)!.TeamImplement!.WaveStartedAt.Should().BeNull(
+            "нет активной задачи — отсечки сторожа не восстанавливаются");
+    }
+
+    // c4: номер волны в карточке эскалации координатора во второй волне = 2 — из снимка
+    // (тот же, что в WaveView для UI), а не из легаси-поля.
+    [Fact]
+    public async Task КарточкаЭскалации_ВтораяВолна_НомерИзСнимка()
+    {
+        var (session, featureId) = await MakeFeatureTeamAsync("ti-escalation-wave2");
+        // Волна 1: A (уровень 1, Done); волна 2: B (after=[A], уровень 2, Todo) — текущая = 2.
+        var taskA = CreateStep(session.ProjectId!, featureId, session.Id, "шаг A", TaskItemStatus.Done);
+        CreateStep(session.ProjectId!, featureId, session.Id, "шаг B", TaskItemStatus.Todo, after: taskA.Id);
+        // Легаси-поле отстаёт намеренно: карточка обязана брать номер из снимка, а не отсюда.
+        ((ITeamRunState)_sut).WithTeamState(session.Id, t => { t.WaveNumber = 1; return true; });
+
+        await _sut.RaiseCoordinatorEscalationAsync(session.Id,
+            TeamEscalationKind.PlanDeviation, "расхождение с планом");
+
+        Sent<TeamEscalationMessage>()
+            .Should().ContainSingle(m => m.Kind == "planDeviation")
+            .Which.Wave.Should().Be(2,
+                "номер волны — из снимка step-задач (минимальный уровень среди незакрытых = 2), "
+                + "тот же, что в WaveView для UI, а не легаси-поле WaveNumber=1");
+    }
+
     // Minor «дубль уведомления эскалации» (волна 3): ветка is_error в ClaudeSession шлёт
     // синтетический ErrorMessage(ExpectResultFollows: true) и следом безусловно ResultMessage
     // того же хода — раньше OnMessageAsync независимо запускал HandleTeamTurnEndAsync на КАЖДОМ

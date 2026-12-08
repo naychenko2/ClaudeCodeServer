@@ -1927,6 +1927,37 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
             .Should().Be(WaveLiveness.Alive);
     }
 
+    // C1b2 (критерий c4): номер волны читателя (TeamStageReader.ReadWave — источник номера
+    // карточки эскалации) и WaveView (через BuildWaveSnapshot — номер для UI) совпадают:
+    // обе арифметики — ComputeWaveLevels по графу `after` + минимальный уровень среди
+    // незакрытых. Разные реализации одной формулы — расхождение было бы дефектом.
+    [Fact]
+    public async Task ReadWave_SovpadaetSWaveView_NomerVolny()
+    {
+        var (session, _, _) = await MakeStabAsync("readwave-match");
+        var epic = _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
+            Title: "Фича штаба", Role: TaskRoles.Feature, SourceSessionId: session.Id,
+            CreatedByHuman: false));
+        ((ITeamRunState)_sessions).WithTeamState(session.Id, t => { t.FeatureId = epic.Id; return true; });
+        // Два уровня: A (уровень 1, Done), B (after=[A], уровень 2, Todo) — текущая волна = 2.
+        var taskA = _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
+            Title: "A", Role: TaskRoles.Step, FeatureId: epic.Id, SourceSessionId: session.Id,
+            Status: TaskItemStatus.Done, CreatedByHuman: false));
+        var taskB = _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
+            Title: "B", Role: TaskRoles.Step, FeatureId: epic.Id, SourceSessionId: session.Id,
+            CreatedByHuman: false));
+        _tasks.GetById(taskB.Id)!.Stage = new StageSnapshot { After = [taskA.Id] };
+
+        var info = _sessions.GetById(session.Id)!;
+        var read = TeamStageReader.ReadWave(session.Id, info.TeamImplement!, _tasks);
+        read.WaveNumber.Should().Be(2, "минимальный уровень среди незакрытых = 2 (B — уровень 2, Todo)");
+
+        var snap = _sut.BuildWaveSnapshot(info);
+        snap.Should().NotBeNull("стадия Wave — проекция правило 5 (B не Done)");
+        snap!.WaveNumber.Should().Be(read.WaveNumber,
+            "номер карточки (ReadWave) совпадает с номером UI (WaveView)");
+    }
+
     // Сценарий A (major, ревью этапа 1): последняя задача волны, исполнитель честно
     // собирает проект 45 минут. Все UpdatedAt-якоря статичны (двигаются только на границах
     // ходов), но прогон CLI ребёнка жив — это активность «сейчас», а не «зависло».

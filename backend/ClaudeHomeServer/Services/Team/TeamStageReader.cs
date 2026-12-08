@@ -45,6 +45,63 @@ internal static class TeamStageReader
         }
     }
 
+    // Чтение волны (C1b2, ADR-043 §2): номер текущей волны, плановое число, открытость и
+    // закрытость — из step-задач фичи (граф `after` → ComputeWaveLevels), та же арифметика,
+    // что у TeamWaveService.WaveView (номер для UI совпадает). Снимок считается в момент
+    // события и в полях сессии не кэшируется.
+    //
+    // Ветки:
+    // — легаси-штаб (FeatureId null): сохранённые волновые поля (их ещё не удаляли — C1c);
+    // — штаб-фича без step-задач (волна не роздана или задачи отменены): номер и плановое
+    //   число — сохранённые поля (та же ветка, что у WaveView), открытость — по сохранённым
+    //   полям, закрытость — false: пустой набор уровней не подтверждает закрытие (c2);
+    // — штаб-фича со step-задачами: всё вычислено из задач.
+    internal sealed record WaveRead(
+        int WaveNumber,
+        int PlannedWaves,
+        bool HasOpenWave,
+        bool AllClosed,
+        DateTime? LastActivityAt);
+
+    internal static WaveRead ReadWave(string sessionId, SessionTeamImplement team, TaskManager? tasks)
+    {
+        // Легаси-штаб: фичи нет — сохранённые волновые поля.
+        if (team.FeatureId is null) return LegacyWave(team);
+
+        var steps = (tasks?.GetBySourceSession(sessionId) ?? [])
+            .Where(t => t.Role == TaskRoles.Step && t.FeatureId == team.FeatureId)
+            .ToList();
+        // Step-задач нет: номер/плановое число/открытость — сохранённые поля (ветка WaveView),
+        // закрытость — false: пустой набор уровней не подтверждает закрытие (c2).
+        if (steps.Count == 0)
+            return new WaveRead(team.WaveNumber, team.PlannedWaves,
+                team.WaveNumber > 0 && team.ClosedWave < team.WaveNumber,
+                false, team.WaveActivityAt);
+
+        var graph = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        foreach (var s in steps) graph[s.StepRef ?? s.Id] = s.Stage?.After ?? [];
+        var levels = TeamWaveService.ComputeWaveLevels(graph);
+        int LevelOf(TaskItem t) => levels.TryGetValue(t.StepRef ?? t.Id, out var l) ? l : 1;
+        var active = steps.Where(t => t.Status != TaskItemStatus.Done).ToList();
+        // Текущая волна — минимальный уровень среди незакрытых; всё закрыто — максимальный
+        // уровень (та же арифметика, что у WaveView: номер для UI совпадает).
+        var wave = active.Count > 0 ? active.Min(LevelOf) : steps.Max(LevelOf);
+        var waveTasks = steps.Where(t => LevelOf(t) == wave).ToList();
+        return new WaveRead(
+            wave,
+            levels.Values.Distinct().Count(),
+            active.Count > 0,
+            steps.All(t => t.Status == TaskItemStatus.Done),
+            waveTasks.Count > 0 ? waveTasks.Max(t => t.UpdatedAt) : null);
+    }
+
+    // Легаси-ветка снимка: все поля — сохранённые (волновые поля живут до C1c).
+    private static WaveRead LegacyWave(SessionTeamImplement team) =>
+        new(team.WaveNumber, team.PlannedWaves,
+            team.WaveNumber > 0 && team.ClosedWave < team.WaveNumber,
+            team.PlannedWaves > 0 && team.ClosedWave >= team.PlannedWaves,
+            team.WaveActivityAt);
+
     // Число расхождений теневого режима по чату (для теста и диагностики).
     internal static long DivergenceCount(string sessionId) =>
         _divergences.TryGetValue(sessionId, out var cell) ? Interlocked.Read(ref cell.Count) : 0;

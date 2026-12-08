@@ -481,6 +481,26 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
             }
     }
 
+    // S9: GET /api/admin/hygiene отдаёт рядом с freeBytes полный объём диска totalBytes
+    // (тот же DriveInfo, что у тревоги — второй расчёт не заводим). freeBytes и
+    // belowThreshold не меняются. Мутация «убрать totalBytes из ответа» → краснеет.
+    [Fact]
+    public async Task Get_отдаёт_totalBytes_рядом_с_freeBytes()
+    {
+        var client = _factory.CreateAuthenticatedClient();
+        var get = await client.GetAsync("/api/admin/hygiene");
+        get.EnsureSuccessStatusCode();
+        var disk = JsonDocument.Parse(await get.Content.ReadAsStringAsync()).RootElement
+            .GetProperty("disk");
+        disk.GetProperty("freeBytes").GetInt64().Should().BeGreaterThan(0);
+        disk.GetProperty("totalBytes").GetInt64().Should().BeGreaterThan(0,
+            "полный объём диска бэкенда отдаётся панелью v2");
+        disk.GetProperty("totalBytes").GetInt64()
+            .Should().BeGreaterThanOrEqualTo(disk.GetProperty("freeBytes").GetInt64());
+        disk.GetProperty("minFreeGb").GetInt32().Should().BeGreaterThan(0);
+        disk.GetProperty("belowThreshold").GetBoolean();
+    }
+
     // c5: два параллельных clean одного плана — ровно один 200, второй 409 plan_used;
     // удалено не больше числа объектов плана.
     [Fact]

@@ -73,7 +73,7 @@ public class HygieneInventoryTests : IAsyncLifetime
             .AddInMemoryCollection([new KeyValuePair<string, string?>("DataPath", Path.Combine(_dataDir, "projects.json"))])
             .Build();
         var inv = new HygieneInventory(null!, null!, null, null, null, new LocalOnlyFactory(), _sizes, config,
-            NullLogger<HygieneInventory>.Instance);
+            NullLogger<HygieneInventory>.Instance, null);
         inv.ProjectsProvider = () => [project];
         inv.TreesProvider = (_, _) => Task.FromResult<IReadOnlyList<GitWorktreeInfo>>(trees);
         inv.ProcessProbeFactory = () => new FakeProc();
@@ -304,7 +304,7 @@ public class HygieneInventoryTests : IAsyncLifetime
             .AddInMemoryCollection([new KeyValuePair<string, string?>("DataPath", Path.Combine(_dataDir, "projects.json"))])
             .Build();
         var inv = new HygieneInventory(null!, null!, null, null, null, new LocalOnlyFactory(), _sizes, config,
-            NullLogger<HygieneInventory>.Instance);
+            NullLogger<HygieneInventory>.Instance, null);
         inv.ProjectsProvider = () => [new Project { Id = "p1", Name = "Тест", RootPath = _root }];
         inv.TreesProvider = (_, _) => throw new InvalidOperationException("список не получен");
         inv.ProcessProbeFactory = () => new FakeProc();
@@ -421,6 +421,84 @@ public class HygieneInventoryTests : IAsyncLifetime
         _store.Load(path)!.ScannedAt.Should().Be(fresh.ScannedAt);
     }
 
+    // S9: снимок несёт имя владельца проекта во ВСЕХ трёх возвратах ScanProjectAsync:
+    // обычный (деревья есть), ошибка (список не получен), пустой список деревьев.
+    // Мутация «не заполнять OwnerName в одном из возвратов» → краснеет соответствующий шаг.
+    [Fact]
+    public async Task СнимокНесётИмяВладельцаВоВсеВозвратах()
+    {
+        var proj = Path.Combine(_root, "proj-owner");
+        Directory.CreateDirectory(proj);
+        var project = new Project { Id = "p1", Name = "Тест", RootPath = proj, OwnerId = "u1" };
+        var inv = MakeInventory(project, [new GitWorktreeInfo(proj, "head1", "main", false, false)]);
+        inv.OwnerNameProvider = _ => "Андрей";
+
+        // 1) Обычный возврат: деревья есть
+        var snapshot = await inv.ScanAsync(Options(), "test", CancellationToken.None);
+        snapshot.Projects.Should().HaveCount(1);
+        snapshot.Projects[0].OwnerName.Should().Be("Андрей");
+        snapshot.Projects[0].Trees.Should().NotBeEmpty();
+
+        // 2) Возврат с ошибкой: список деревьев не получен
+        inv.TreesProvider = (_, _) => throw new InvalidOperationException("список не получен");
+        snapshot = await inv.ScanAsync(Options(), "test", CancellationToken.None);
+        snapshot.Projects[0].Error.Should().Be("список не получен");
+        snapshot.Projects[0].Trees.Should().BeEmpty();
+        snapshot.Projects[0].OwnerName.Should().Be("Андрей");
+
+        // 3) Возврат с пустым списком деревьев
+        inv.TreesProvider = (_, _) => Task.FromResult<IReadOnlyList<GitWorktreeInfo>>([]);
+        snapshot = await inv.ScanAsync(Options(), "test", CancellationToken.None);
+        snapshot.Projects[0].Error.Should().BeNull();
+        snapshot.Projects[0].Trees.Should().BeEmpty();
+        snapshot.Projects[0].OwnerName.Should().Be("Андрей");
+    }
+
+    // S9: простой дерева в снимке — эффективная активность max(mtime активности, время
+    // последнего коммита), ровно та, по которой гейт SkipReason меряет простой; у
+    // несуществующего дерева (висячая запис) — null. Мутация «брать только LastActivityUtc»
+    // или «не null у висячей» → краснеет соответствующий шаг.
+    [Fact]
+    public async Task ПростойДереваМаксимумИзАктивностиИКоммита()
+    {
+        var proj = Path.Combine(_root, "proj-idle");
+        Directory.CreateDirectory(proj);
+        var wt = Path.Combine(_root, "wt-idle");
+        Directory.CreateDirectory(wt);
+        File.WriteAllText(Path.Combine(wt, "f.txt"), "x");
+        var dangling = Path.Combine(_root, "wt-idle-dangling");
+
+        var activity = DateTime.UtcNow.AddDays(-2);
+        Directory.SetLastWriteTimeUtc(proj, activity);
+        Directory.SetLastWriteTimeUtc(wt, activity);
+
+        // Шов заменяет git-этап: время последнего коммита разное у деревьев —
+        // у wt коммит СВЕЖЕ активности, у proj — СТАРШЕ
+        var commitNewer = DateTime.UtcNow.AddHours(-1);
+        var commitOlder = DateTime.UtcNow.AddDays(-5);
+        var project = new Project { Id = "p1", Name = "Тест", RootPath = proj };
+        var trees = new GitWorktreeInfo[]
+        {
+            new(proj, "head1", "main", false, false),
+            new(wt, "head2", "wt/idle", false, false),
+            new(dangling, "head3", "wt/dangling", false, false),
+        };
+        var inv = MakeInventory(project, trees, facts => facts.Path == wt
+            ? facts with { LastCommitUtc = commitNewer }
+            : facts with { LastCommitUtc = commitOlder });
+
+        var snapshot = await inv.ScanAsync(Options(), "test", CancellationToken.None);
+        var entries = snapshot.Projects[0].Trees;
+
+        // Основное дерево: коммит старше активности — простой = активность (mtime каталога)
+        entries.Single(t => t.IsPrimary).LastActivityUtc.Should()
+            .BeCloseTo(activity, TimeSpan.FromSeconds(2), "коммит старше активности — берётся активность");
+        // Дерево со свежим коммитом: простой = время коммита (опровергает старый mtime)
+        entries.Single(t => t.Path == wt).LastActivityUtc.Should().Be(commitNewer);
+        // Висячая запис (каталога нет) — null, а не MinValue
+        entries.Single(t => t.Path == dangling).LastActivityUtc.Should().BeNull();
+    }
+
     // === Проверка на реальном git-репозитории, продовый путь (доработка S2-д по ревью R-S2) ===
 
     private static void Git(string repo, params string[] args)
@@ -484,7 +562,7 @@ public class HygieneInventoryTests : IAsyncLifetime
             .AddInMemoryCollection([new KeyValuePair<string, string?>("DataPath", Path.Combine(_dataDir, "projects.json"))])
             .Build();
         var inv = new HygieneInventory(git, null!, null, null, null, new LocalOnlyFactory(), _sizes, config,
-            NullLogger<HygieneInventory>.Instance);
+            NullLogger<HygieneInventory>.Instance, null);
         inv.ProjectsProvider = () => [project];
         inv.ProcessProbeFactory = () => new FakeProc();
         inv.DockerProbeFactory = () => new FakeDocker();

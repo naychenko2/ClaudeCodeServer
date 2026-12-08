@@ -91,7 +91,7 @@ const { CountBadge } = await import('../../components/ui/CountBadge');
 function snap(over: Partial<HygieneSnapshot> = {}): HygieneSnapshot {
   return {
     mode: 'On',
-    disk: { freeBytes: 78 * GB, minFreeGb: 100, belowThreshold: true },
+    disk: { freeBytes: 78 * GB, totalBytes: 2000 * GB, minFreeGb: 100, belowThreshold: true },
     lastPass: {
       atUtc: '2026-12-06T03:14:00Z', trigger: 'night', mode: 'On',
       scanned: 800, cleaned: 47, removed: 47, skipped: 3, freedBytes: 87 * GB,
@@ -110,8 +110,8 @@ function snap(over: Partial<HygieneSnapshot> = {}): HygieneSnapshot {
       {
         projectId: 'p1', projectName: 'AI Home', ownerName: 'andrey', error: null,
         trees: [
-          { path: '/home/an/Sources/ccs-b11741fb', head: 'fix/fallback-local-probe', decision: 'Skip', reason: 'держит задача b3d57fd5', sizeBytes: 420 * MB, sizePrecision: 'точно', isPrimary: false, nested: false },
-          { path: '/home/an/Sources/ccs-curator', head: 'feat/curator-console', decision: 'RemoveWorktree', reason: 'ветка влита, дерево чистое', sizeBytes: Math.round(1.2 * GB), sizePrecision: 'точно', isPrimary: false, nested: false },
+          { path: '/home/an/Sources/ccs-b11741fb', head: 'fix/fallback-local-probe', decision: 'Skip', reason: 'держит задача b3d57fd5', sizeBytes: 420 * MB, sizePrecision: 'точно', isPrimary: false, nested: false, lastActivityUtc: '2026-12-06T03:14:00Z' },
+          { path: '/home/an/Sources/ccs-curator', head: 'feat/curator-console', decision: 'RemoveWorktree', reason: 'ветка влита, дерево чистое', sizeBytes: Math.round(1.2 * GB), sizePrecision: 'точно', isPrimary: false, nested: false, lastActivityUtc: '2026-12-04T03:14:00Z' },
         ],
       },
       { projectId: 'p2', projectName: 'Русская Strava', ownerName: null, error: 'git: таймаут', trees: [] },
@@ -473,42 +473,42 @@ describe('HygienePanel на 360', () => {
 
 describe('точка рельса (indicator)', () => {
   it('красная — свободное место ниже порога', () => {
-    expect(hygieneDot(snap({ disk: { freeBytes: 78 * GB, minFreeGb: 100, belowThreshold: true } }))).toBe('danger');
+    expect(hygieneDot(snap({ disk: { freeBytes: 78 * GB, totalBytes: 2000 * GB, minFreeGb: 100, belowThreshold: true } }))).toBe('danger');
   });
 
   it('янтарная — кандидатов ≥ 50 ГБ при достаточном диске', () => {
-    const s = snap({ disk: { freeBytes: 300 * GB, minFreeGb: 100, belowThreshold: false } });
+    const s = snap({ disk: { freeBytes: 300 * GB, totalBytes: 2000 * GB, minFreeGb: 100, belowThreshold: false } });
     // Кандидаты фикстуры ~1.6 ГБ — добавим проект с 60 ГБ кандидатов
     s.projects.push({
       projectId: 'p3', projectName: 'Big', ownerName: null, error: null,
-      trees: [{ path: '/big', head: null, decision: 'RemoveWorktree', reason: 'влито', sizeBytes: 60 * GB, sizePrecision: 'точно', isPrimary: false, nested: false }],
+      trees: [{ path: '/big', head: null, decision: 'RemoveWorktree', reason: 'влито', sizeBytes: 60 * GB, sizePrecision: 'точно', isPrimary: false, nested: false, lastActivityUtc: null }],
     });
     expect(hygieneDot(s)).toBe('warning');
   });
 
   it('красная важнее янтарной: ниже порога И ≥ 50 ГБ кандидатов', () => {
-    const s = snap({ disk: { freeBytes: 78 * GB, minFreeGb: 100, belowThreshold: true } });
+    const s = snap({ disk: { freeBytes: 78 * GB, totalBytes: 2000 * GB, minFreeGb: 100, belowThreshold: true } });
     s.projects.push({
       projectId: 'p3', projectName: 'Big', ownerName: null, error: null,
-      trees: [{ path: '/big', head: null, decision: 'RemoveWorktree', reason: 'влито', sizeBytes: 60 * GB, sizePrecision: 'точно', isPrimary: false, nested: false }],
+      trees: [{ path: '/big', head: null, decision: 'RemoveWorktree', reason: 'влито', sizeBytes: 60 * GB, sizePrecision: 'точно', isPrimary: false, nested: false, lastActivityUtc: null }],
     });
     expect(hygieneDot(s)).toBe('danger');
   });
 
   it('иначе точки нет; снимка нет — тоже', () => {
-    expect(hygieneDot(snap({ disk: { freeBytes: 300 * GB, minFreeGb: 100, belowThreshold: false } }))).toBeNull();
+    expect(hygieneDot(snap({ disk: { freeBytes: 300 * GB, totalBytes: 2000 * GB, minFreeGb: 100, belowThreshold: false } }))).toBeNull();
     expect(hygieneDot(null)).toBeNull();
   });
 
   it('подсказка: «Свободно X ГБ · можно освободить ≈Y ГБ»', () => {
-    const s = snap({ disk: { freeBytes: 78 * GB, minFreeGb: 100, belowThreshold: true } });
+    const s = snap({ disk: { freeBytes: 78 * GB, totalBytes: 2000 * GB, minFreeGb: 100, belowThreshold: true } });
     expect(hygieneHint(s)).toMatch(/^Свободно 78 ГБ · можно освободить ≈\d+ ГБ$/);
     expect(hygieneHint(null)).toBeNull();
   });
 
   it('статус мобильного меню: тон и текст той же точки', () => {
     expect(hygieneMenuStatus(snap())).toEqual({ text: 'мало места', tone: 'danger' });
-    expect(hygieneMenuStatus(snap({ disk: { freeBytes: 300 * GB, minFreeGb: 100, belowThreshold: false } }))).toBeNull();
+    expect(hygieneMenuStatus(snap({ disk: { freeBytes: 300 * GB, totalBytes: 2000 * GB, minFreeGb: 100, belowThreshold: false } }))).toBeNull();
   });
 
   it('геттер манифеста: админ со снимком — точка и подсказка; не-админ — нет', () => {

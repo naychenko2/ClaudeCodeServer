@@ -42,16 +42,17 @@ public class HygieneController(
         var categories = snapshot?.Categories
             ?? HygieneCategories.All.Select(info => new InventoryCategoryEntry(
                 info.Id, info.Name, info.Mode.ToString(), 0, 0, "точно")).ToList();
-        var disk = TryFreeBytes();
+        var disk = TryDiskSpace();
         return Ok(new
         {
             mode = options.Mode.ToString(),
             enabled = options.Enabled,
             disk = disk is null ? null : new
             {
-                freeBytes = disk,
+                freeBytes = disk.Value.Free,
+                totalBytes = disk.Value.Total,
                 minFreeGb = options.MinFreeGb,
-                belowThreshold = disk / 1024L / 1024 / 1024 < options.MinFreeGb,
+                belowThreshold = disk.Value.Free / 1024L / 1024 / 1024 < options.MinFreeGb,
             },
             lastPass = history.Load(hygiene.PassesPath(), days: 30).LastOrDefault(),
             nextPass = NextNightWindow(options),
@@ -222,16 +223,18 @@ public class HygieneController(
     // Текущие опции: конфиг + runtime-оверрайды админки (режим/пауза).
     private HygieneOptions CurrentOptions() => settings.Apply(HygieneOptions.From(config));
 
-    // Свободное место на корне диска бэкенда — тем же расчётом, что у тревоги HygieneService.
-    private long? TryFreeBytes()
+    // Свободное и полный объём на корне диска бэкенда — тем же расчётом (тот же DriveInfo),
+    // что у тревоги HygieneService: второй расчёт диска не заводим.
+    private (long Free, long Total)? TryDiskSpace()
     {
         try
         {
-            return new DriveInfo(Path.GetPathRoot(Path.GetFullPath(AppContext.BaseDirectory)) ?? "/").AvailableFreeSpace;
+            var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(AppContext.BaseDirectory)) ?? "/");
+            return (drive.AvailableFreeSpace, drive.TotalSize);
         }
         catch (Exception ex)
         {
-            log.LogDebug(ex, "Гигиена: свободное место не прочитано");
+            log.LogDebug(ex, "Гигиена: объём диска не прочитан");
             return null;
         }
     }

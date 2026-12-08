@@ -6,9 +6,10 @@
 // Режим уборки: Off — выключена, DryRun — только считает, On — чистит в ночь
 export type HygieneMode = 'Off' | 'On' | 'DryRun';
 
-// Диск: свободное место на корне бэкенда, порог тревоги и признак нехватки
+// Диск: свободное и полный объём на корне бэкенда, порог тревоги и признак нехватки
 export interface HygieneDisk {
   freeBytes: number;
+  totalBytes: number;
   minFreeGb: number;
   belowThreshold: boolean;
 }
@@ -25,7 +26,8 @@ export interface HygieneCategoryEntry {
 }
 
 // Дерево в снимке: путь, HEAD, решение планировщика (Skip/CleanArtifacts/RemoveWorktree)
-// с причиной, размер с точностью, признаки «основное» и «вложено в каталог основного»
+// с причиной, размер с точностью, признаки «основное» и «вложено в каталог основного»,
+// простой дерева (ISO-время; null — у висячей записи, каталога нет)
 export interface HygieneTreeEntry {
   path: string;
   head: string | null;
@@ -35,12 +37,13 @@ export interface HygieneTreeEntry {
   sizePrecision: string;
   isPrimary: boolean;
   nested: boolean;
+  lastActivityUtc: string | null;
 }
 
 // Проект в снимке: деревья с решениями. Error — текст ошибки (список деревьев не
 // получен), тогда Trees пуст и панель показывает проект плашкой.
-// OwnerName бэк S4 пока не отдаёт — поле опционально, панель показывает его,
-// если появится (требование разреза: проекты всех владельцев — с именем владельца).
+// OwnerName — имя владельца (DisplayName, иначе Username; неизвестный владелец — null);
+// бэк отдаёт его с S9.
 export interface HygieneProjectEntry {
   projectId: string;
   projectName: string;

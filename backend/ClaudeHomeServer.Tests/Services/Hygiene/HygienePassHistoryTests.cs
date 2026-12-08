@@ -135,7 +135,7 @@ public class HygienePassHistoryTests : IAsyncLifetime
         var sizes = new HygieneSizeCache();
         var store = new HygieneInventoryStore();
         var inventory = new HygieneInventory(git, null!, null, null, null, new LocalOnlyFactory(), sizes, config,
-            NullLogger<HygieneInventory>.Instance);
+            NullLogger<HygieneInventory>.Instance, null);
         inventory.ProjectsProvider = () => [project];
         inventory.TreesProvider = (_, _) => Task.FromResult<IReadOnlyList<GitWorktreeInfo>>([tree]);
         inventory.ProcessProbeFactory = () => new FakeProc();

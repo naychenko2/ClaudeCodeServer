@@ -2,11 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Trash2 } from 'lucide-react';
 import { C, FONT, FS, R, SHADOW, SP, Z } from '../lib/design';
-import { api } from '../lib/api';
+// DiffView общий для host и remote «Заметок» (SaveConflictDialog → DiffView): сторы ядра
+// (api, toast) — только через кит хоста, иначе remote соберёт вторую копию
+// (страж aihome-notes-store-graph-guard).
+import { api, showToast } from 'aihome_shell/kit';
 import { DIFF_HASH } from '../lib/tabStack';
-import { showToast } from '../lib/toast';
 import { MobileToolbarHeader } from './Toolbar';
-import { ConfirmDialog, IconButton } from './ui';
+import { ConfirmDialog } from './ui/ConfirmDialog';
+import { IconButton } from './ui/IconButton';
 import { ICON_SIZE, ICON_STROKE } from './ui/icons';
 
 // Парсинг unified-diff (git) в строки с номерами old/new и заголовками ханков.

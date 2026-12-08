@@ -50,6 +50,9 @@ public class TeamWaveService
     private readonly TaskExecutionService? _exec;
     private readonly NotificationService? _notif;
     private readonly PersonaManager _personas;
+    // B2 (ADR-043): свободные слоты локального движка для нарезки волны. null — локальных
+    // исполнителей нет: волна по слотам не режется (SlotsFor возвращает null).
+    private readonly ILocalExecutorRoster? _roster;
     private readonly ILogger<TeamWaveService> _log;
     // Таймаут волны (Э4): волна молчит дольше — сторож поднимает эскалацию.
     private readonly TimeSpan _waveTimeout;
@@ -96,7 +99,10 @@ public class TeamWaveService
         TaskExecutionService? exec = null,
         // Опционально: уведомление + web push на каждую остановку (Э4)
         NotificationService? notif = null,
-        IConfiguration? config = null)
+        IConfiguration? config = null,
+        // Опционально (B2, ADR-043): реестр локальных исполнителей — свободные слоты движка
+        // режут волну по лимиту машины. Нет шва в DI — волна не режется (как без локальных).
+        ILocalExecutorRoster? roster = null)
     {
         _sessions = sessions;
         _dir = sessions;
@@ -110,6 +116,7 @@ public class TeamWaveService
         _exec = exec;
         _notif = notif;
         _personas = personas;
+        _roster = roster;
         // Дефолт великоват намеренно: таймаут считается от ПОСЛЕДНЕЙ активности волны, и
         // срабатывать он должен на настоящем зависании, а не на длинной честной работе
         // (сборка + тесты у исполнителя легко занимают полчаса).
@@ -161,22 +168,186 @@ public class TeamWaveService
         return open.Any(e => e.Kind == TeamEscalationKind.Blocker && e.TaskId == task.Id);
     }
 
-    // Под-задачи очередной волны: минимальный номер волны среди нерозданных, и только если
-    // все под-задачи предыдущих волн уже закрыты (это и есть «нет невыполненных зависимостей»).
-    // Пустой результат — раздавать нечего либо предыдущая волна ещё в работе.
+    // Под-задачи очередной волны (B2, ADR-043): волна ВЫЧИСЛЯЕТСЯ, а не хранится. Источник —
+    // граф `after` step-задач фичи (уровень = глубина в графе зависимостей) плюс нарезка по
+    // свободным слотам локального движка. afterGraph == null — легаси-источник (номера Wave
+    // плана): штаб без step-задач (первая волна) либо легаси-штаб без FeatureId. freeSlots ==
+    // null — нарезки нет (локальных исполнителей нет). Пустой результат — раздавать нечего
+    // либо предыдущая волна ещё в работе. Зависимость `after` сильнее порядка карточек.
     internal static (int Wave, List<TeamImplementSubtask> Subtasks) SelectWave(
-        TeamImplementPlan plan, Func<string, bool> isTaskDone)
+        TeamImplementPlan plan, Func<string, bool> isTaskDone,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? afterGraph = null,
+        int? freeSlots = null)
     {
         var pending = plan.Subtasks.Where(s => s.TaskId is null).ToList();
         if (pending.Count == 0) return (0, []);
 
-        var wave = pending.Min(s => s.Wave);
-        // Зависимость волны — все под-задачи с меньшим номером: не роздана либо не закрыта =
-        // ждём. Иначе исполнители следующей волны сели бы на неготовый результат предыдущей.
-        var blocked = plan.Subtasks.Any(s => s.Wave < wave && (s.TaskId is null || !isTaskDone(s.TaskId)));
-        if (blocked) return (wave, []);
+        int wave;
+        List<TeamImplementSubtask> candidates;
+        if (afterGraph is null)
+        {
+            // Легаси-источник: минимальный номер Wave среди нерозданных; зависимость — все
+            // под-задачи с меньшим номером (не роздана либо не закрыта = ждём).
+            wave = pending.Min(s => s.Wave);
+            var blockedLegacy = plan.Subtasks.Any(
+                s => s.Wave < wave && (s.TaskId is null || !isTaskDone(s.TaskId)));
+            if (blockedLegacy) return (wave, []);
+            candidates = pending.Where(s => s.Wave == wave).ToList();
+        }
+        else
+        {
+            // Вычисляемый источник: уровни по графу `after`. Незакрытый предшественник
+            // (любого уровня глубже) держит всю волну: исполнители следующего уровня не сели
+            // бы на неготовый результат предыдущего.
+            var levels = ComputeWaveLevels(afterGraph);
+            int LevelOf(TeamImplementSubtask s) => levels.TryGetValue(s.Id, out var l) ? l : 1;
+            wave = pending.Min(LevelOf);
+            var blocked = plan.Subtasks.Any(
+                s => LevelOf(s) < wave && (s.TaskId is null || !isTaskDone(s.TaskId)));
+            if (blocked) return (wave, []);
+            candidates = pending.Where(s => LevelOf(s) == wave).ToList();
+        }
 
-        return (wave, pending.Where(s => s.Wave == wave).ToList());
+        // Нарезка по свободным слотам (B2): волна стартует в пределах лимита машины.
+        // freeSlots == null — локальных исполнителей нет, нарезки нет (как раньше). Free = 0 —
+        // запусков нет: волна не раздаётся, отказ без исключения.
+        if (freeSlots is { } free && candidates.Count > free)
+            candidates = [.. candidates.Take(Math.Max(0, free))];
+
+        return (wave, candidates);
+    }
+
+    // Уровни графа `after` (B2): level(n) = 1 + max(level предшественников), предшественники =
+    // After(n) ∩ узлы графа. Неизвестные ссылки (например «plan» — этап маршрута, а не
+    // step-задача) уровня не создают. Цикл режется: обратное ребро игнорируется (граф — DAG,
+    // но битый план не должен вешать вычисление).
+    internal static IReadOnlyDictionary<string, int> ComputeWaveLevels(
+        IReadOnlyDictionary<string, IReadOnlyList<string>> afterGraph)
+    {
+        var levels = new Dictionary<string, int>(StringComparer.Ordinal);
+        var visiting = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in afterGraph.Keys) Visit(node);
+
+        int Visit(string node)
+        {
+            if (levels.TryGetValue(node, out var cached)) return cached;
+            // Цикл: узел уже вычисляется по этому пути — обратное ребро, уровень 0.
+            if (!visiting.Add(node)) return 0;
+            var max = 0;
+            if (afterGraph.TryGetValue(node, out var after))
+                foreach (var pred in after)
+                    if (afterGraph.ContainsKey(pred))
+                        max = Math.Max(max, Visit(pred));
+            var level = max + 1;
+            levels[node] = level;
+            return level;
+        }
+        return levels;
+    }
+
+    // Граф `after` step-задач фичи (B2): StepRef → Stage.After каждого step-задачи. Граф
+    // покрывает ВСЕ под-задачи плана: под-задача без step-задачи (ещё не роздана) получает
+    // пустой After — известных зависимостей нет. null — источника нет: легаси-штаб (FeatureId
+    // null) либо step-задач ещё нет (первая волна — графу нечего сказать, легаси-источник
+    // по номерам Wave плана).
+    private IReadOnlyDictionary<string, IReadOnlyList<string>>? BuildAfterGraph(
+        Session session, string? featureId, TeamImplementPlan plan)
+    {
+        if (featureId is null) return null;
+        var stepAfter = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        foreach (var t in _tasks.GetBySourceSession(session.Id))
+        {
+            if (t.Role != TaskRoles.Step || t.FeatureId != featureId) continue;
+            if (t.StepRef is not { Length: > 0 } stepRef) continue;
+            stepAfter[stepRef] = t.Stage?.After ?? [];
+        }
+        // Step-задач нет — первая волна фичи: граф ещё не чем наполнить, легаси-источник.
+        if (stepAfter.Count == 0) return null;
+        var graph = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        foreach (var s in plan.Subtasks)
+            graph[s.Id] = stepAfter.TryGetValue(s.Id, out var after) ? after : [];
+        return graph;
+    }
+
+    // Число волн вычисленной модели (B2): число различных уровней графа (легаси — номера
+    // Wave плана). Для теневого сравнения с PlannedWaves.
+    internal static int ComputedPlannedWaves(TeamImplementPlan plan,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? afterGraph)
+    {
+        if (afterGraph is null) return plan.Subtasks.Select(s => s.Wave).Distinct().Count();
+        var levels = ComputeWaveLevels(afterGraph);
+        return plan.Subtasks.Select(s => levels.TryGetValue(s.Id, out var l) ? l : 1).Distinct().Count();
+    }
+
+    // Закрытая волна вычисленной модели (B2): максимальный уровень L, у которого ВСЕ
+    // под-задачи с уровнем ≤ L розданы и в Done. 0 — нечего закрыть. Для теневого сравнения
+    // с ClosedWave.
+    internal static int ComputedClosedWave(TeamImplementPlan plan, Func<string, bool> isTaskDone,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? afterGraph)
+    {
+        var levels = afterGraph is null ? null : ComputeWaveLevels(afterGraph);
+        int LevelOf(TeamImplementSubtask s) =>
+            levels is not null && levels.TryGetValue(s.Id, out var l) ? l : s.Wave;
+        var closed = 0;
+        foreach (var level in plan.Subtasks.Select(LevelOf).Distinct().OrderBy(l => l))
+        {
+            var allDone = plan.Subtasks.Where(s => LevelOf(s) <= level)
+                .All(s => s.TaskId is not null && isTaskDone(s.TaskId!));
+            if (!allDone) break;
+            closed = level;
+        }
+        return closed;
+    }
+
+    // Теневое сравнение вычисленной волны с записанными полями (B2, ADR-043): номер волны,
+    // число волн и закрытая волна сверяются с вычисленными; при расхождении — лог и счётчик.
+    // Поведение НЕ меняется: поля не переписываются вычислением, номер нигде не хранится
+    // отдельно; переключение читателей — шаг C1 (по нулевому расхождению на живых штабах).
+    // Чистая функция: пустой список — модели совпали.
+    internal static List<string> WaveModelDivergences(
+        (int Wave, int PlannedWaves, int ClosedWave) computed,
+        (int WaveNumber, int PlannedWaves, int ClosedWave) stored)
+    {
+        var diffs = new List<string>();
+        if (computed.Wave != stored.WaveNumber)
+            diffs.Add($"WaveNumber: записано {stored.WaveNumber}, вычислено {computed.Wave}");
+        if (computed.PlannedWaves != stored.PlannedWaves)
+            diffs.Add($"PlannedWaves: записано {stored.PlannedWaves}, вычислено {computed.PlannedWaves}");
+        if (computed.ClosedWave != stored.ClosedWave)
+            diffs.Add($"ClosedWave: записано {stored.ClosedWave}, вычислено {computed.ClosedWave}");
+        return diffs;
+    }
+
+    // Счётчик расхождений вычисленной модели (по чату) — как у тени стадии A2: два
+    // одновременных вызова не теряют инкремент (Interlocked по ячейке).
+    private sealed class WaveDivergenceCell { public long Count; }
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, WaveDivergenceCell>
+        _waveDivergences = new();
+
+    // Число расхождений вычисленной волны по чату (для теста и диагностики).
+    internal static long WaveDivergenceCount(string sessionId) =>
+        _waveDivergences.TryGetValue(sessionId, out var cell) ? Interlocked.Read(ref cell.Count) : 0;
+
+    // Точка вызова тени из раздачи: расчёт не роняет ход (исключение — с логом).
+    private void ShadowCompareWaves(string sessionId,
+        (int Wave, int PlannedWaves, int ClosedWave) computed,
+        (int WaveNumber, int PlannedWaves, int ClosedWave) stored)
+    {
+        try
+        {
+            var diffs = WaveModelDivergences(computed, stored);
+            if (diffs.Count == 0) return;
+            var cell = _waveDivergences.GetOrAdd(sessionId, _ => new WaveDivergenceCell());
+            Interlocked.Increment(ref cell.Count);
+            _log.LogWarning("Тень вычисленной волны (B2, ADR-043): чат {SessionId} — {Diffs}; " +
+                "расхождение учтено счётчиком (всего {Count})",
+                sessionId, string.Join("; ", diffs), WaveDivergenceCount(sessionId));
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Тень вычисленной волны (B2): сбой сравнения в чате {SessionId} — ход продолжается",
+                sessionId);
+        }
     }
 
     // Раздача очередной волны плана: создание задач + пакетный запуск исполнителей.
@@ -215,7 +386,13 @@ public class TeamWaveService
         // чем освободить семафор (SavePlanCardAsync ниже — синхронно до return/release).
         plan = await _history.GetTeamPlanAsync(session.Id, plan.Id) ?? plan;
 
-        var (wave, subtasks) = SelectWave(plan, id => _tasks.GetById(id)?.Status == TaskItemStatus.Done);
+        // B2 (ADR-043): волна вычисляется — уровни по графу `after` step-задач фичи плюс
+        // нарезка по свободным слотам локального движка. Снимок задач читается здесь, перед
+        // раздачей (под тем же семафором), — закрытая волна второй раз не раздаётся.
+        var afterGraph = BuildAfterGraph(session, team.FeatureId, plan);
+        var freeSlots = _roster?.SlotsFor(ownerId, session.ProjectId)?.Free;
+        Func<string, bool> isTaskDone = id => _tasks.GetById(id)?.Status == TaskItemStatus.Done;
+        var (wave, subtasks) = SelectWave(plan, isTaskDone, afterGraph, freeSlots);
         if (subtasks.Count == 0)
         {
             _log.LogInformation("Волна {Wave} плана {PlanId} не стартовала: нечего раздавать или предыдущая волна не закрыта",
@@ -261,6 +438,13 @@ public class TeamWaveService
             if (trigger == TeamWaveTrigger.StateCatchUp && !t.AutoWaves)
                 return (Reserved: false, Stopped: false, Exceeded: null, Held: null, Gate: true, t.ClosedWave);
 
+            // Тень (B2, ADR-043): вычисленная модель волны против записанных полей — лог и
+            // счётчик, поведение не меняется. Номер нигде не хранится отдельно; переключение
+            // читателей — шаг C1 (по нулевому расхождению на живых штабах).
+            if (afterGraph is not null)
+                ShadowCompareWaves(session.Id,
+                    (wave, ComputedPlannedWaves(plan, afterGraph), ComputedClosedWave(plan, isTaskDone, afterGraph)),
+                    (t.WaveNumber, t.PlannedWaves, t.ClosedWave));
             t.Budget.TasksUsed += subtasks.Count;
             t.Budget.RunsUsed += subtasks.Count;
             t.Budget.WavesUsed++;

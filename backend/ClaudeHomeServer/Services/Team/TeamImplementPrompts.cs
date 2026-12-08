@@ -498,14 +498,21 @@ public static class TeamImplementPrompts
     }
 
     // Ход координатору при закрытии волны: сводка и что делать дальше.
-    public static string WaveClosedTurn(int wave, int doneCount, int totalCount, bool nextStarted, int? nextWave)
+    // finalTaskId (C1b1 доработка, R-C1b1 major) — id final-задачи, заведённой автоматически
+    // при закрытии последней волны: текст не велит координатору заводить финал сам (стадия
+    // не должна зависеть от его памяти), а называет уже существующую задачу. null — финала
+    // нет (легаси-штаб без фичи): прежний текст.
+    public static string WaveClosedTurn(int wave, int doneCount, int totalCount, bool nextStarted,
+        int? nextWave, string? finalTaskId = null)
     {
         var sb = new StringBuilder();
         sb.AppendLine($"[Режим «Командная реализация»] Волна {wave} закрыта: {doneCount} из {totalCount}.");
         sb.Append(nextStarted
             ? $"Волна {nextWave} уже роздана исполнителям — опубликуй короткую сводку закрытой волны и жди докладов."
             : nextWave is null
-                ? "Волн больше нет: проверь результат (сборка/тесты) и подведи итог итерации."
+                ? finalTaskId is not null
+                    ? $"Волн больше нет: final-задача заведена автоматически (id: {finalTaskId}) — проверь результат (сборка/тесты) и подведи итог итерации."
+                    : "Волн больше нет: проверь результат (сборка/тесты) и подведи итог итерации."
                 : $"Волна {nextWave} ждёт решения человека — опубликуй сводку закрытой волны.");
         return sb.ToString();
     }

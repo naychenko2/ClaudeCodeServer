@@ -877,6 +877,12 @@ public class TeamWaveService
         await gate.WaitAsync();
         try
         {
+            // C1b1 доработка (R-C1b1 major, решение Александра — вариант «а»): final-задачу
+            // штаб-фичи заводит сам штаб при закрытии последней волны. Проверка стоит ПЕРЕД
+            // гардом ClosedWave намеренно: для прод-фичи со всеми уже закрытыми волнами тот
+            // же идемпотентный чек срабатывает на ближайшем событии задачи (сверка).
+            var finalTask = await EnsureFinalTaskAsync(session, team, plan);
+
             // C1b1: волна ВЫЧИСЛЯЕТСЯ — уровень закрываемой волны берётся из графа `after`
             // (легаси-штаб — из номера Wave плана), а не из сохранённого WaveNumber.
             var afterGraph = BuildAfterGraph(session, team.FeatureId, plan);
@@ -959,8 +965,11 @@ public class TeamWaveService
                 await _dir.PersistAndBroadcastAsync(session.Id);
             }
 
-            // Сводку волны публикует координатор — ему и уходит ход с фактами закрытия
-            summaryTurn = TeamImplementPrompts.WaveClosedTurn(wave, current.Count, current.Count, started, nextWave);
+            // Сводку волны публикует координатор — ему и уходит ход с фактами закрытия.
+            // finalTaskId — id final-задачи, заведённой при закрытии последней волны: текст
+            // хода не велит координатору заводить финал сам, он уже заведён (C1b1 доработка).
+            summaryTurn = TeamImplementPrompts.WaveClosedTurn(wave, current.Count, current.Count,
+                started, nextWave, finalTask?.Id);
             summaryNote = TeamStaffNotes.WaveClosed(wave);
         }
         finally { gate.Release(); }
@@ -969,6 +978,88 @@ public class TeamWaveService
             await _intake.SendOrEnqueueAsync(session.Id, summaryTurn,
                 senderPersonaId: null, silent: true, suppressTasksExecute: true,
                 staffNote: summaryNote);
+    }
+
+    // Автозавод final-задачи штаб-фичи (C1b1 доработка, R-C1b1 major, решение Александра —
+    // вариант «а» — автомат): при закрытии ПОСЛЕДНЕЙ волны штаб сам заводит final-задачу —
+    // правило 6 проекции (review/qa/final не Done → Checking) становится достижимым в проде,
+    // и обработка конца хода (TeamTurnCompletionService) распознаёт завершение итерации.
+    // Директива координатору не нужна: стадия не должна зависеть от того, вспомнит ли модель.
+    //
+    // «Последняя волна» вычисляется из задач, хранимого флага нет: в плане нет шагов без
+    // задачи (все розданы) и все step-задачи фичи в Done. Чек идемпотентен и дешёв и стоит
+    // ПЕРЕД гардом ClosedWave — для прод-фичи со всеми уже закрытыми волнами тот же чек
+    // срабатывает на ближайшем событии задачи (сверка).
+    //
+    // Идемпотентность (R-C1b1 c2): если у итерации уже есть final — новую не заводим.
+    // Returned-final «закрыл» свою итерацию: новая нужна лишь после того, как закроется
+    // волна, открытая позже неё — порядок по времени (создание последней final против
+    // самого свежего закрытия step-задач), новое поле не вводится. Живая final (не Done
+    // и не Returned) блокирует завод при любом порядке — дубль идущей проверки не создаётся.
+    //
+    // reviewOf — step-задачи, закрытые после последней final (первая итерация — все
+    // step-задачи фичи): список собирается из реестра задач в момент создания, а не из
+    // плана (план мог устареть/быть заменён). Исполнитель — персона стадии final маршрута
+    // эпика: её подставляет TaskManager.ApplyWorkflowStage (нет персоны у стадии — без
+    // personaId, в код не зашито). Координатор final не исполняет (I3).
+    //
+    // Возвращает final-задачу итерации (созданную или уже существующую) — id уходит в текст
+    // хода координатору (WaveClosedTurn). null — final не заводился и заводить не нужно.
+    private async Task<TaskItem?> EnsureFinalTaskAsync(Session session, SessionTeamImplement team,
+        TeamImplementPlan plan)
+    {
+        if (team.FeatureId is not { } featureId) return null;
+        var ownerId = session.OwnerId
+            ?? (session.ProjectId is { } pid ? _projects.GetById(pid)?.OwnerId : null);
+        if (ownerId is null) return null;
+
+        var own = _tasks.GetBySourceSession(session.Id);
+        var steps = own.Where(t => t.Role == TaskRoles.Step && t.FeatureId == featureId).ToList();
+        // Не последняя волна: в плане ещё есть нерозданные шаги либо не все step-задачи в Done.
+        if (steps.Count == 0 || plan.Subtasks.Any(s => s.TaskId is null)) return null;
+        if (!steps.All(t => t.Status == TaskItemStatus.Done)) return null;
+
+        var finals = own.Where(t => t.Role == TaskRoles.Final && t.FeatureId == featureId).ToList();
+        // Живая final (не Done и не returned) — дубль идущей проверки не создаём.
+        var live = finals.FirstOrDefault(f => f.Status != TaskItemStatus.Done
+            && f.Verification?.Verdict != TaskVerdicts.Returned);
+        if (live is not null) return live;
+        // Временной порядок (Александр): final, созданная после последнего закрытия step-задач,
+        // уже покрывает это закрытие — новая не нужна. Так Returned-final «закрывает» свою
+        // итерацию: без новой волны (открытой позже неё) дубль не заведётся.
+        var lastStepClosedAt = steps.Max(t => t.CompletedAt ?? t.UpdatedAt);
+        if (finals.Any(f => f.CreatedAt > lastStepClosedAt)) return null;
+
+        // reviewOf — шаги, закрытые после последней final; первая итерация — все шаги.
+        // Пустой результат (границы времени совпали) — все шаги: финал без ревью хуже.
+        DateTime? lastFinalAt = finals.Count == 0 ? null : finals.Max(f => f.CreatedAt);
+        var reviewed = steps.Where(t => lastFinalAt is null
+            || (t.CompletedAt ?? t.UpdatedAt) > lastFinalAt).Select(t => t.Id).ToList();
+        if (reviewed.Count == 0) reviewed = [.. steps.Select(t => t.Id)];
+
+        var final = _tasks.Create(session.ProjectId, ownerId, new CreateTaskRequest(
+            Title: "Финальная проверка",
+            Description: "Итоговая проверка итерации штаб-фичи: сборка/тесты и итог. "
+                + "Заведена автоматически при закрытии последней волны.",
+            // Дерево штаба — источником правды полем: чат-исполнитель стартует прямо в нём
+            WorktreePath: session.WorktreePath,
+            WorktreeBranch: session.WorktreeBranch,
+            // Исполнитель — персона стадии final маршрута эпика: подставит
+            // TaskManager.ApplyWorkflowStage (нет персоны у стадии — без personaId).
+            // Координатор final не исполняет (I3).
+            PersonaId: null,
+            SourceSessionId: session.Id,
+            CreatedByPersonaId: team.CoordinatorPersonaId ?? session.PersonaId,
+            CreatedByActorUserId: session.CreatedByUserId ?? ownerId,
+            FeatureId: featureId,
+            Role: TaskRoles.Final,
+            ReviewOf: reviewed,
+            Labels: ["Командная реализация"]));
+        await _broadcaster.ToTaskBoard(ownerId, final.ProjectId, new TaskChangedMessage("created", final));
+        _log.LogInformation("Финальная проверка {TaskId} заведена автоматически при закрытии " +
+            "последней волны чата-штаба {SessionId} (reviewOf: {Count})",
+            final.Id, session.Id, reviewed.Count);
+        return final;
     }
 
     // Гейт-карточка следующей волны при снятых авто-волнах: единая сборка для закрытия

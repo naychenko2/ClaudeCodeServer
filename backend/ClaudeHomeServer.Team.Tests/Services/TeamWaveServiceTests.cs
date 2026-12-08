@@ -1528,42 +1528,216 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
                 "активность волны берётся из задач, а не из сохранённых отсечек WaveActivityAt");
     }
 
-    // C1b1 c2: штаб-фича — после последней волны стадия через единый читатель Checking:
-    // маршрут builtin-team заводит final-задачу, правило 6 проекции видит её не в Done.
-    [Fact]
-    public async Task ПослеПоследнейВолны_ПроекцияChecking()
+    // Штаб-фича для проб автозавода final-задачи (C1b1 доработка): эпик с маршрутом
+    // builtin-team (маршрут подтверждается самой раздачей — ConfirmTeamRouteIfNeeded),
+    // план ДВЕХ волн через CreateTeamPlanAsync (публикация ставит PlanCardId — без него
+    // ResolveContextAsync не узнаёт задачи волны и OnTeamTaskDoneAsync выходит рано) и
+    // «занятой» штаб: при Working сводка закрытия волны уходит в очередь, а не запускает
+    // РЕАЛЬНЫЙ ход CLI (тот же приём, что у MakeRunningStabAsync).
+    private async Task<(Session Session, TaskItem Epic, TeamImplementPlan Plan, Persona Backend, Persona Frontend)>
+        MakeFeatureStabAsync(string name)
     {
-        var (session, backend, _) = await MakeStabAsync("proj-checking");
+        var (session, backend, frontend) = await MakeStabAsync(name);
         var epic = _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
             Title: "Фича штаба", Role: TaskRoles.Feature, SourceSessionId: session.Id,
             CreatedByHuman: false));
         ((ITeamRunState)_sessions).WithTeamState(session.Id, t => { t.FeatureId = epic.Id; return true; });
-        var plan = MakePlan(backend, backend);
-        var created = await _sut.StartWaveAsync(_sessions.GetById(session.Id)!, plan,
-            TeamWaveTrigger.UserCommand);
-        created.Should().NotBeEmpty("волна роздана");
-        // Маршрут подтверждается самой раздачей (ConfirmTeamRouteIfNeeded) и содержит
-        // этап финала — final-задачу заводит маршрут.
-        var route = _tasks.GetById(epic.Id)?.Workflow;
-        route.Should().NotBeNull("штаб-фича получает маршрут builtin-team");
-        route!.Stages.Any(s => s.Role == TaskRoles.Final).Should().BeTrue();
-        // Step-задачи закрыты — волна закрыта.
-        foreach (var t in created)
-        {
-            _tasks.Update(t.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
-            await _sut.OnTeamTaskDoneAsync(_tasks.GetById(t.Id)!);
-        }
-        // Final-задача существует (её заводит маршрут при Create) и не в Done.
-        var final = _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
-            Title: "Финальная проверка", Role: TaskRoles.Final, FeatureId: epic.Id,
-            SourceSessionId: session.Id, CreatedByHuman: false));
-        final.Status.Should().NotBe(TaskItemStatus.Done);
+        _fx.PlannerAnswer = $$"""
+            {"summary":"Экспорт задач в CSV","subtasks":[
+              {"title":"Эндпоинт экспорта","goal":"GET /api/tasks/export",
+               "executorPersonaId":"{{backend.Id}}","executorRationale":"Серверная часть — его зона",
+               "files":["backend/ClaudeHomeServer/Controllers/TasksController.cs"],"wave":1,"doneCriteria":"отдаёт CSV"},
+              {"title":"Кнопка «Экспорт»","goal":"Кнопка в тулбаре",
+               "executorPersonaId":"{{frontend.Id}}","executorRationale":"UI — её зона",
+               "files":["frontend/src/components/Toolbar.tsx"],"wave":2,"doneCriteria":"файл скачивается"}]}
+            """;
+        var (plan, reason) = await _sessions.CreateTeamPlanAsync(session.Id, "Экспорт задач в CSV", UserId);
+        reason.Should().BeNull();
+        var running = _sessions.GetById(session.Id)!;
+        running.Status = SessionStatus.Working;
+        return (running, epic, plan!, backend, frontend);
+    }
 
-        var stage = TeamStageReader.Read(session.Id, Team(session.Id)!,
+    // Закрытие обеих волн плана штаб-фичи (бэк — волна 1, фронт — волна 2): волна 2
+    // раздаётся второй раздачей — вычисленная модель закрывает уровень только когда все
+    // step-задачи в Done, а нерозданная под-задача уровень держит (легаси-ветка раздаёт
+    // волну 2 по номерам плана). Возвращает задачи обеих волн.
+    private async Task<(List<TaskItem> First, List<TaskItem> Second)> CloseBothWavesAsync(
+        Session session, TeamImplementPlan plan)
+    {
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        first.Should().NotBeEmpty("волна 1 роздана");
+        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
+        var second = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        second.Should().NotBeEmpty("волна 2 роздана после закрытия волны 1");
+        _tasks.Update(second[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(second[0].Id)!);
+        return (first.ToList(), second.ToList());
+    }
+
+    private TeamImplementStage ReadStage(string sessionId) =>
+        TeamStageReader.Read(sessionId, Team(sessionId)!,
             (ITeamHistoryStore)_sessions, (ITeamRunState)_sessions, _tasks,
             Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
-        stage.Should().Be(TeamImplementStage.Checking,
+
+    // C1b1 доработка (R-C1b1 major, проба 1): закрыта ПОСЛЕДНЯЯ волна штаб-фичи — штаб сам
+    // завёл final-задачу (без ручного Create(Role: Final)): role=final, featureId эпика,
+    // reviewOf — все step-задачи итерации из реестра задач, исполнитель — персона стадии
+    // final маршрута (не координатор, I3). Проекция (правило 6) даёт Checking.
+    [Fact]
+    public async Task ПослеПоследнейВолны_ПроекцияChecking()
+    {
+        var (session, epic, plan, _, _) = await MakeFeatureStabAsync("proj-checking");
+        var (first, second) = await CloseBothWavesAsync(session, plan);
+
+        // Маршрут подтверждается самой раздачей (ConfirmTeamRouteIfNeeded)
+        var route = _tasks.GetById(epic.Id)?.Workflow;
+        route.Should().NotBeNull("штаб-фича получает маршрут builtin-team");
+
+        // Final-задача заведена автоматически — ровно одна, не в Done.
+        var finals = _tasks.GetByProject(session.ProjectId!)
+            .Where(t => t.Role == TaskRoles.Final && t.FeatureId == epic.Id).ToList();
+        finals.Should().ContainSingle("закрытие последней волны заводит ровно одну final");
+        var final = finals[0];
+        final.Status.Should().NotBe(TaskItemStatus.Done);
+        final.ReviewOf.Should().BeEquivalentTo([first[0].Id, second[0].Id],
+            "reviewOf — все step-задачи итерации, собраны из реестра задач в момент создания");
+        // Проба 6 (I3): исполнитель final — персона стадии final маршрута (слотом задачи:
+        // TaskManager.ApplyWorkflowStage подставляет её из маршрута; нет персоны у стадии —
+        // без personaId, в код не зашита), а не координатор.
+        final.PersonaId.Should().Be(final.Stage?.PersonaId,
+            "исполнитель — персона стадии final маршрута, в код не зашита");
+        final.PersonaId.Should().NotBe(session.TeamImplement!.CoordinatorPersonaId,
+            "I3: координатор final не исполняет");
+
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Checking,
             "после последней волны правило 6 проекции: final-задача не в Done");
+    }
+
+    // C1b1 доработка, проба 2: промежуточная волна — final НЕ создаётся, стадия Wave
+    // (задача следующей волны не в Done — правило 5 проекции).
+    [Fact]
+    public async Task ПромежуточнаяВолна_FinalНеСоздаётся_СтадияВолна()
+    {
+        var (session, epic, plan, _, _) = await MakeFeatureStabAsync("proj-intermediate");
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
+        // Волна 2 роздана — её задача ещё не в Done.
+        var second = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        second.Should().NotBeEmpty();
+
+        _tasks.GetByProject(session.ProjectId!)
+            .Where(t => t.Role == TaskRoles.Final && t.FeatureId == epic.Id)
+            .Should().BeEmpty("промежуточная волна final не создаёт");
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Wave,
+            "задача следующей волны не в Done — правило 5 проекции");
+    }
+
+    // C1b1 доработка, проба 3: final в Done (принят) — новая final не создаётся (повторное
+    // событие последней step-задачи), проекция даёт Idle: итерация завершена. В лексике
+    // контура фичи это стадия Merge (финал принят — фича ждёт мержа); проекция штаба даёт
+    // ближайшее существующее значение — новых стадий доработка не заводит (решение Александра).
+    [Fact]
+    public async Task FinalDone_НоваяФиналНеСоздаётся()
+    {
+        var (session, epic, plan, _, _) = await MakeFeatureStabAsync("proj-final-done");
+        var (_, second) = await CloseBothWavesAsync(session, plan);
+        var final = _tasks.GetByProject(session.ProjectId!)
+            .Single(t => t.Role == TaskRoles.Final && t.FeatureId == epic.Id);
+        _tasks.Update(final.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done,
+            Verification: new TaskVerification
+            {
+                VerifiedAt = DateTime.UtcNow,
+                Verdict = TaskVerdicts.Accepted,
+            }));
+
+        // Повторное событие последней step-задачи — чек автозавода срабатывает снова.
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(second[0].Id)!);
+
+        _tasks.GetByProject(session.ProjectId!)
+            .Where(t => t.Role == TaskRoles.Final && t.FeatureId == epic.Id)
+            .Should().HaveCount(1, "принятая final не порождает дубль");
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Idle,
+            "финал принят — итерация завершена (в контуре фичи это стадия Merge)");
+    }
+
+    // C1b1 доработка, проба 4: final Returned — сначала следующая волна (добавочный план:
+    // авто-подтверждение, ClosedWave сброшен) и стадия Wave; после её закрытия заводится
+    // НОВАЯ final (reviewOf — шаги, закрытые после последней final), Returned-final
+    // остаётся в истории.
+    [Fact]
+    public async Task FinalReturned_ПослеСледующейВолны_НоваяФинал()
+    {
+        var (session, epic, plan, backend, _) = await MakeFeatureStabAsync("proj-final-returned");
+        var (_, second) = await CloseBothWavesAsync(session, plan);
+        var firstFinal = _tasks.GetByProject(session.ProjectId!)
+            .Single(t => t.Role == TaskRoles.Final && t.FeatureId == epic.Id);
+        // Финал возвращён.
+        _tasks.Update(firstFinal.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done,
+            Verification: new TaskVerification
+            {
+                VerifiedAt = DateTime.UtcNow,
+                Verdict = TaskVerdicts.Returned,
+            }));
+
+        // Перепланирование: добавочный план при AutoWaves подтверждается автоматически,
+        // счётчик волн итерации сбрасывается (ClosedWave = 0).
+        _fx.PlannerAnswer = $$"""
+            {"summary":"Правка после возврата финала","subtasks":[
+              {"title":"Правка по замечаниям","goal":"Исправить замечания финала",
+               "executorPersonaId":"{{backend.Id}}","executorRationale":"Серверная часть — его зона",
+               "files":["backend/ClaudeHomeServer/Controllers/TasksController.cs"],"wave":1,
+               "doneCriteria":"замечания исправлены"}]}
+            """;
+        var (plan2, reason) = await _sessions.CreateTeamPlanAsync(
+            session.Id, "Правка после возврата финала", UserId);
+        reason.Should().BeNull("добавочный план при авто-волнах подтверждается сам");
+        // Добавочный план при авто-волнах раздаётся сам (PublishTeamPlanAsync → WaveStarter):
+        // отдельный «Запустить» не нужен.
+        plan2!.Subtasks[0].TaskId.Should().NotBeNull("волна новой итерации роздана раздачей плана");
+
+        // Стадия: задача новой волны не в Done — Wave (Building).
+        var newStep = _tasks.GetById(plan2.Subtasks[0].TaskId!)!;
+        newStep.Status.Should().NotBe(TaskItemStatus.Done);
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Wave,
+            "задача новой волны не в Done — стадия Wave (Building)");
+
+        // Новая волна закрыта — временной порядок (создание последней final против самого
+        // свежего закрытия step-задач) разрешает заводу новой final.
+        _tasks.Update(newStep.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(newStep.Id)!);
+
+        var finals = _tasks.GetByProject(session.ProjectId!)
+            .Where(t => t.Role == TaskRoles.Final && t.FeatureId == epic.Id)
+            .OrderBy(t => t.CreatedAt).ToList();
+        finals.Should().HaveCount(2,
+            "Returned-final остаётся в истории, после следующей волны заводится новая");
+        var newFinal = finals[1];
+        newFinal.Status.Should().NotBe(TaskItemStatus.Done);
+        newFinal.ReviewOf.Should().BeEquivalentTo([newStep.Id],
+            "reviewOf — step-задачи, закрытые после последней final");
+    }
+
+    // C1b1 доработка, проба 5 / R-C1b1 c2: повторный и параллельный вызовы закрытия
+    // последней волны — final ровно одна (идемпотентность под локом волны).
+    [Fact]
+    public async Task CloseWaveДваждыИПараллельно_ОднаФинал()
+    {
+        var (session, epic, plan, _, _) = await MakeFeatureStabAsync("proj-idempotent");
+        var (first, second) = await CloseBothWavesAsync(session, plan);
+
+        // Повторное событие последней step-задачи (второй вход закрытия).
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(second[0].Id)!);
+        // Два параллельных закрытия той же задачи.
+        await Task.WhenAll(
+            _sut.OnTeamTaskDoneAsync(_tasks.GetById(second[0].Id)!),
+            _sut.OnTeamTaskDoneAsync(_tasks.GetById(second[0].Id)!));
+
+        _tasks.GetByProject(session.ProjectId!)
+            .Where(t => t.Role == TaskRoles.Final && t.FeatureId == epic.Id)
+            .Should().ContainSingle("повторный и параллельный CloseWave не дублируют final");
     }
 
     [Fact]

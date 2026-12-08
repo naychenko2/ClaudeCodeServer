@@ -6,8 +6,10 @@
 // (включено / выключено / ниже порога / идёт скан / DryRun / пауза / нет данных /
 // ошибка), три числа («Свободно», «Освободить», «Проход») с полосой 4 px
 // (freeBytes/totalBytes, отметка minFreeGb/totalBytes), два действия — безопасное
-// «Сканировать» и опасное «Почистить» в отдельном красном блоке (ручная чистка
-// удаляет и в DryRun). Всё остальное — четыре раскрытия DisclosureSection,
+// «Сканировать» и опасное «Почистить» в отдельном красном блоке: бэк принимает
+// ручную чистку только при Mode=On (иначе 409 mode_not_on), поэтому в DryRun и
+// Off кнопка честно недоступна, а подпись ведёт к плану. Всё остальное — четыре
+// раскрытия DisclosureSection,
 // свёрнутые при открытии: «Категории хвостов», «Проекты и причины», «История»,
 // «Режим уборки». Кнопок «Почистить» в строках категорий нет: раньше каждая
 // вызывала один и тот же общий план.
@@ -279,7 +281,7 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
           {error}
         </Notice>
         <div style={{ marginTop: SP.md }}>
-          <Button variant="secondary" size="sm" onClick={() => { void refresh(); }}>Повторить</Button>
+          <Button variant="secondary" size={isMobile ? 'md' : 'sm'} onClick={() => { void refresh(); }}>Повторить</Button>
         </div>
       </div>
     );
@@ -297,6 +299,9 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
     : disk.belowThreshold
       ? (disk.freeBytes < (disk.minFreeGb * 1024 ** 3) / 3 ? C.danger : C.warning)
       : C.accent;
+  // Ручная чистка по контракту бэка возможна только при Mode=On (иначе 409
+  // mode_not_on): в DryRun и Off кнопка честно недоступна, подпись ведёт к плану
+  const cleanAllowed = snapshot?.mode === 'On';
 
   return (
     <div
@@ -312,7 +317,7 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
         <Notice
           tone="danger" icon={AlertTriangle} title={actionError}
           action={actionError.includes('заново')
-            ? <Button variant="secondary" size="sm" onClick={() => { void doPlan(true); }}>Составить план заново</Button>
+            ? <Button variant="secondary" size={isMobile ? 'md' : 'sm'} onClick={() => { void doPlan(true); }}>Составить план заново</Button>
             : undefined}
         />
       )}
@@ -333,7 +338,7 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
             type="button"
             onClick={() => { void removePause(); }}
             style={{
-              border: 'none', background: 'none', padding: 0, minHeight: 24, cursor: 'pointer',
+              border: 'none', background: 'none', padding: 0, minHeight: isMobile ? 40 : 24, cursor: 'pointer',
               fontSize: FS.xs, fontWeight: 700, color: 'inherit', textDecoration: 'underline',
               fontFamily: 'inherit', flexShrink: 0,
             }}
@@ -415,14 +420,15 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
               {scanning ? 'Сканируем…' : 'Сканировать'}
             </Button>
             <Button
-              variant="ghost" size="sm" disabled={busyPlan}
+              variant="ghost" size={isMobile ? 'md' : 'sm'} disabled={busyPlan}
               onClick={() => { void doPlan(false); }}
             >
               <FlaskConical size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
               Показать план уборки
             </Button>
-            {/* Опасное действие — отдельный блок через воздух: ручная чистка
-                удаляет и в DryRun, поэтому подпись стоит на видном месте */}
+            {/* Опасное действие — отдельный блок через воздух. Подпись подчиняется
+                контракту бэка: ручная чистка работает только при Mode=On, поэтому
+                в DryRun и Off кнопка недоступна, а подпись ведёт к плану */}
             <div style={{
               border: `1px solid ${C.dangerBorder}`, background: C.dangerBg, borderRadius: R.xl,
               padding: SP.sm, display: 'flex', flexDirection: 'column', gap: SP.sm, marginTop: SP.xs,
@@ -435,16 +441,37 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
               </span>
               <Button
                 variant="danger" size={isMobile ? 'md' : 'sm'} fullWidth
-                disabled={busyPlan || busyClean || scanning}
+                disabled={busyPlan || busyClean || scanning || !cleanAllowed}
+                title={cleanAllowed ? undefined
+                  : snapshot.mode === 'DryRun' ? 'В сухом прогоне удаления нет' : 'Уборка выключена'}
                 dataTestId="hygiene-clean-btn"
-                onClick={() => { void doPlan(true); }}
+                onClick={() => { if (cleanAllowed) void doPlan(true); }}
               >
                 Почистить
               </Button>
               <span style={{ fontSize: FS.xs, color: C.textSecondary, lineHeight: 1.4 }}>
-                Ручная чистка удаляет и в сухом прогоне. Ветки останутся; удалится только то,
-                что прошло перепроверку.
+                {cleanAllowed
+                  ? 'Ручная чистка удалит только то, что прошло перепроверку. Ветки останутся — удаляются рабочие каталоги.'
+                  : snapshot.mode === 'DryRun'
+                    ? 'В сухом прогоне удаления нет — посмотрите план уборки'
+                    : 'Уборка выключена — ручная чистка недоступна'}
               </span>
+              {/* Ссылка на план рядом с недоступной кнопкой: в сухом прогоне план
+                  показывает, что именно удалится при «Вкл» */}
+              {!cleanAllowed && snapshot.mode === 'DryRun' && (
+                <button
+                  type="button"
+                  onClick={() => { void doPlan(false); }}
+                  style={{
+                    border: 'none', background: 'none', padding: 0,
+                    minHeight: isMobile ? 40 : 24, alignSelf: 'flex-start',
+                    cursor: 'pointer', fontSize: FS.xs, fontWeight: 700,
+                    color: C.accent, textDecoration: 'underline', fontFamily: 'inherit',
+                  }}
+                >
+                  Посмотреть план уборки
+                </button>
+              )}
             </div>
           </div>
 
@@ -506,6 +533,8 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
                             display: 'flex', alignItems: 'center', gap: SP.sm, width: '100%',
                             padding: `${SP.xs}px 0`, background: 'none', border: 'none',
                             cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit',
+                            // Тач-цель на мобиле: строка проекта ниже 40 px не бывает
+                            minHeight: isMobile ? 40 : undefined,
                           }}
                         >
                           {isOpen
@@ -527,7 +556,7 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
                             <Notice
                               tone="danger" icon={AlertTriangle}
                               title="Список деревьев проекта получить не удалось"
-                              action={<Button variant="secondary" size="sm" onClick={() => { void refresh(); }}>Повторить</Button>}
+                              action={<Button variant="secondary" size={isMobile ? 'md' : 'sm'} onClick={() => { void refresh(); }}>Повторить</Button>}
                             >
                               {p.error}
                             </Notice>
@@ -675,8 +704,8 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
                 Следующий проход — {formatWhen(snapshot.nextPass)} · чистятся хвосты режима «авто»
               </div>
               <div style={{ fontSize: FS.xs, color: C.textMuted, marginTop: SP.xs, lineHeight: 1.4 }}>
-                Сухой прогон считает план ночной уборки и ничего не удаляет. Ручная кнопка
-                «Почистить» удаляет и в этом режиме — поэтому она в красном блоке. Пауза
+                Сухой прогон считает план ночной уборки и ничего не удаляет; ручная чистка
+                в этом режиме недоступна — кнопка «Почистить» работает только при «Вкл». Пауза
                 снимается в строке состояния; ставится она вне панели.
               </div>
             </DisclosureSection>

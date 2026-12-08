@@ -8,7 +8,9 @@
 //  • «снять админ-гейт в manifest.tsx» → блок G (гейт);
 //  • «задать фиксированную ширину 480» → обход DOM на 360 (I);
 //  • «убрать порог точки» (hygieneDot) → три состояния точки (H);
-//  • «хост всегда отрисовывает Modal» → блок C (десктоп без role="dialog").
+//  • «хост всегда отрисовывает Modal» → блок C (десктоп без role="dialog");
+//  • «вернуть прежнюю подпись и активную кнопку в DryRun» → блок J (S10-д);
+//  • «убрать мобильную ветку у тач-цели» → блок I (вторая проверка, 66a6ec3d).
 
 import { act, createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -260,9 +262,11 @@ describe('HygienePanel: первый экран v2', () => {
       expect(clean).toBeTruthy();
       expect(clean!.textContent).toBe('Почистить');
       const text = root.textContent ?? '';
-      // Опасное действие — отдельным блоком с подписью про DryRun
+      // Опасное действие — отдельным блоком; подпись в режиме On честная:
+      // обещания удаления в сухом прогоне больше нет (дефект 0eaac732)
       expect(text).toContain('Опасное действие');
-      expect(text).toContain('удаляет и в сухом прогоне');
+      expect(text).toContain('Ручная чистка удалит только то, что прошло перепроверку');
+      expect(text).not.toContain('удаляет и в сухом прогоне');
     } finally { unmount(); }
   });
 });
@@ -693,6 +697,88 @@ describe('HygienePanel на 360', () => {
       // Таблиц нигде нет: строки категорий — карточки
       expect(root.querySelector('table')).toBeNull();
     } finally { unmount(); mobileMatches = false; }
+  });
+
+  it('каждая кнопка панели на 360 — тач-цель ≥ 40 px по высоте', async () => {
+    mobileMatches = true;
+    // minHeight не выставлен — тоже нарушение: цель без ограничения высоты
+    // на мобиле может быть меньше 40 (дефект 66a6ec3d)
+    const under40 = (root: HTMLElement) => [...root.querySelectorAll('button')]
+      .map(b => ({
+        text: (b as HTMLElement).textContent?.slice(0, 30) ?? '?',
+        h: parseFloat((b as HTMLElement).style.minHeight || '0'),
+      }))
+      .filter(x => x.h < 40);
+    const { root, unmount } = await mountPanel();
+    try {
+      const small = under40(root);
+      expect(small, `тач-цели < 40 px: ${JSON.stringify(small)}`).toEqual([]);
+    } finally { unmount(); }
+    // В DryRun та же раскладка: недоступная «Почистить» и новая ссылка на план — тоже ≥ 40
+    m.status.mockResolvedValue(snap({ mode: 'DryRun' }));
+    const dry = await mountPanel();
+    try {
+      const smallDry = under40(dry.root);
+      expect(smallDry, `тач-цели < 40 px в DryRun: ${JSON.stringify(smallDry)}`).toEqual([]);
+    } finally { dry.unmount(); mobileMatches = false; }
+  });
+});
+
+// ===== J. Честная подпись DryRun (доработка S10-д, дефект 0eaac732) =====
+// Контракт бэка: POST /clean отвечает 409 mode_not_on при Mode != On
+// (HygieneController.cs). Подпись и доступность кнопки подчиняются контракту:
+// в DryRun и Off кнопка недоступна, в DryRun подпись ведёт к плану.
+
+describe('HygienePanel: ручная чистка только при Mode=On', () => {
+  it('DryRun: кнопка «Почистить» недоступна, подпись про план, запросов plan/clean нет', async () => {
+    m.status.mockResolvedValue(snap({ mode: 'DryRun' }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const clean = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLButtonElement;
+      expect(clean.disabled).toBe(true);
+      // Клик по неактивной кнопке не шлёт ни план, ни чистку
+      await act(async () => { clean.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.plan).not.toHaveBeenCalled();
+      expect(m.clean).not.toHaveBeenCalled();
+      // Честная подпись: удаления в сухом прогоне нет, обещаний больше нет
+      const text = root.textContent ?? '';
+      expect(text).toContain('В сухом прогоне удаления нет — посмотрите план уборки');
+      expect(text).not.toContain('удаляет и в сухом прогоне');
+      // Рядом — ссылка на план; она строит план и ничего не удаляет
+      const link = btnByText(root, 'Посмотреть план уборки');
+      expect(link).toBeTruthy();
+      await act(async () => { link.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.plan).toHaveBeenCalledTimes(1);
+      expect(m.clean).not.toHaveBeenCalled();
+    } finally { unmount(); }
+  });
+
+  it('On: кнопка «Почистить» активна, подпись без обещания DryRun, поведение не меняется', async () => {
+    const { root, unmount } = await mountPanel();
+    try {
+      const clean = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLButtonElement;
+      expect(clean.disabled).toBe(false);
+      const text = root.textContent ?? '';
+      expect(text).toContain('Ручная чистка удалит только то, что прошло перепроверку');
+      expect(text).not.toContain('В сухом прогоне удаления нет');
+      // Клик строит план и открывает подтверждение — как прежде
+      await act(async () => { clean.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.plan).toHaveBeenCalledTimes(1);
+      expect(doc.body.textContent).toContain('Почистить хвосты?');
+    } finally { unmount(); }
+  });
+
+  it('Off: кнопка недоступна — бэк отвечает 409 mode_not_on и в этом режиме', async () => {
+    m.status.mockResolvedValue(snap({ mode: 'Off' }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const clean = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLButtonElement;
+      expect(clean.disabled).toBe(true);
+      await act(async () => { clean.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.plan).not.toHaveBeenCalled();
+      expect(m.clean).not.toHaveBeenCalled();
+      expect(root.textContent).toContain('Уборка выключена — ручная чистка недоступна');
+    } finally { unmount(); }
   });
 });
 

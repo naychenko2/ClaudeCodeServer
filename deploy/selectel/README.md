@@ -1194,15 +1194,34 @@ FreeLLMAPI окажется в env хода внутри песочницы, а 
 | TLS | Let's Encrypt (HTTP-01), выпущен 2026-12-08, издатель `YE1`, продление — Caddy сам |
 | Сайт | [`freellm-web.caddy`](freellm-web.caddy) → `/etc/caddy/sites.d/freellm-web.caddy` (root:caddy 640) |
 
-**Почему `/api/*` с Bearer идёт мимо `basic_auth`.** После входа дашборд шлёт на `/api/*`
-свой `Authorization: Bearer <сессия>`, и он вытесняет Basic, который браузер подставил бы
-сам. Без исключения `basic_auth` отбил бы каждый такой запрос, и дашборд не работал бы. Эти
-запросы проверяет `requireAuth` FreeLLMAPI: без живой сессии — `401`. Всегда за
-`basic_auth` остаются три группы: точки, доступные без сессии (`/api/auth/login`, `setup`,
-`desktop-session`, `forgot-password`, `reset-password`), Ollama-совместимый прокси на `/api`
+**Почему часть `/api/*` с Bearer идёт мимо `basic_auth`.** После входа дашборд шлёт на
+`/api/*` свой `Authorization: Bearer <сессия>`, и он вытесняет Basic, который браузер
+подставил бы сам. Без исключения `basic_auth` отбил бы каждый такой запрос, и дашборд не
+работал бы. Исключение — **allow-list**, а не «весь `/api` кроме…»: мимо `basic_auth` с
+Bearer идут только префиксы, которые FreeLLMAPI v0.16.27 монтирует за `requireAuth`
+(`server/src/app.ts`: `keys`, `client-profiles`, `conversations`, `logs`, `models`,
+`profiles`, `fallback`, `embeddings`, `media`, `search`, `decisions`, `analytics`, `health`,
+`free-tier`, `settings`, `premium`, `backups`, `cache`, `compression`, `update`), и
+сессионные `/api/auth/status`, `me`, `logout`, `change-email`, `change-password`. Без живой
+сессии они отвечают `401` самого FreeLLMAPI. Единственный из них, что отвечает и без сессии, —
+`/api/auth/status` (`needsSetup`, `authenticated`, `email` только своей сессии): его зовёт
+дашборд с Bearer, содержимое безобидно.
+
+Всё остальное — за `basic_auth`, в том числе любой новый `/api`-путь будущих версий:
+точки без сессии (`/api/auth/login`, `setup`, `desktop-session`, `forgot-password`,
+`reset-password`), `/api/ping`, Ollama-совместимый прокси (`/api/tags`, `version`, `show`,
+`chat`, `generate`, `embed` и `POST /api/embeddings` ровно — легаси-эмбеддинги единым ключом)
 и весь `/v1`. Значит, перебирать пароль дашборда снаружи без пароля Caddy нельзя, а единым
-ключом наружу не сходить. Плейграунд дашборда, который ходит в `/v1` с единым ключом, через
-поддомен не работает — для него есть туннель.
+ключом наружу не сходить. `/api/auth/desktop-session` с Bearer получит `401` Caddy — это не
+поломка: в Docker-установке (`FREEAPI_DESKTOP` не задан, `Host` не loopback) дашборд его не
+зовёт, а сервер ответил бы `403`. Плейграунд дашборда, который ходит в `/v1` с единым
+ключом, через поддомен не работает — для него есть туннель.
+
+**Обновил FreeLLMAPI — сверь allow-list** в `freellm-web.caddy` с `app.use('/api/…',
+requireAuth, …)` нового `server/src/app.ts`: новый раздел дашборда без строки в списке
+получит `401` Caddy (отказ в закрытую сторону), а путь, переставший требовать сессию, из
+списка надо убрать. Регистр путей в правиле строгий: `/API/KEYS` уходит в `basic_auth`.
+Сторож шаблона — `SelectelLocalTemplateTests.FreeLlmWeb_*`.
 
 Установка (под root, `freellm-web.caddy` — `scp` в `/root`). Пароль передаётся
 `caddy hash-password` через stdin, а не аргументом — иначе он виден в `ps`:

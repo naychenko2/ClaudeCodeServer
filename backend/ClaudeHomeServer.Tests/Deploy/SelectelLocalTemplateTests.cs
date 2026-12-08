@@ -380,4 +380,119 @@ public class SelectelLocalTemplateTests
                 .Should().BeFalse($"в {Path.GetFileName(file)} не должно быть единого ключа FreeLLMAPI");
         }
     }
+
+    // Р24: веб-морда FreeLLMAPI наружу через Caddy (deploy/selectel/freellm-web.caddy). Сайт
+    // кладётся на ВМ в /etc/caddy/sites.d, хеш пароля подставляется там же — в git только
+    // плейсхолдер. Мутации: снять basic_auth из запасного handle — краснеет
+    // FreeLlmWeb_BasicAuthИПлейсхолдерХеша; вписать bcrypt-хеш вместо плейсхолдера — краснеет он же.
+    private const string FreeLlmWebRelPath = "deploy/selectel/freellm-web.caddy";
+
+    // Текст caddy-файла без строк-комментариев: в комментариях упоминаются и basic_auth, и
+    // пути — сторож обязан смотреть только на директивы.
+    private static string CaddyDirectives(string relPath) => string.Join('\n',
+        File.ReadAllLines(TestRepoFiles.RepoFile(relPath)).Where(l => !l.TrimStart().StartsWith('#')));
+
+    // Тело блока «{заголовок} { … }» с учётом вложенных скобок; null — блока нет. Скобки
+    // плейсхолдеров ({FREELLM_WEB_HASH}, {$CCS_DOMAIN}) — не блоки: за «{» идёт заглавная или $.
+    private static string? CaddyBlock(string text, string headerPattern)
+    {
+        var m = Regex.Match(text, @"(?m)^\s*" + headerPattern + @"\s*\{");
+        if (!m.Success) return null;
+        var depth = 1;
+        for (var i = m.Index + m.Length; i < text.Length; i++)
+        {
+            if (text[i] == '{' && i + 1 < text.Length && (char.IsUpper(text[i + 1]) || text[i + 1] == '$'))
+                i = text.IndexOf('}', i) is var end and >= 0 ? end : text.Length; // плейсхолдер — перепрыгнуть целиком
+            else if (text[i] == '{') depth++;
+            else if (text[i] == '}' && --depth == 0) return text[(m.Index + m.Length)..i];
+        }
+        return null;
+    }
+
+    [Fact]
+    public void FreeLlmWeb_BasicAuthИПлейсхолдерХеша()
+    {
+        var raw = File.ReadAllText(TestRepoFiles.RepoFile(FreeLlmWebRelPath));
+        Regex.IsMatch(raw, @"\$2[abxy]?\$\d{2}\$[./A-Za-z0-9]{53}").Should().BeFalse(
+            "bcrypt-хеш пароля живёт только на ВМ (/etc/caddy/sites.d), в git — плейсхолдер {FREELLM_WEB_HASH}");
+
+        var text = CaddyDirectives(FreeLlmWebRelPath);
+        // Запасной handle без матчера ловит всё, что не попало в allow-list: он и есть замок.
+        var fallback = CaddyBlock(text, @"handle");
+        fallback.Should().NotBeNull("запасной handle без матчера обязан быть");
+        var basicAuth = CaddyBlock(fallback!, @"basic_auth");
+        basicAuth.Should().NotBeNull("всё вне allow-list обязано идти за basic_auth");
+        Regex.IsMatch(basicAuth!, @"^\s*\S+\s+\{FREELLM_WEB_HASH\}\s*$", RegexOptions.Multiline)
+            .Should().BeTrue("учётка basic_auth — имя и плейсхолдер хеша, без самого хеша");
+        fallback.Should().MatchRegex(@"(?m)^\s*reverse_proxy\s+127\.0\.0\.1:3001\s*$");
+
+        // Любой reverse_proxy сайта — только на loopback-порт FreeLLMAPI.
+        Regex.Matches(text, @"(?m)^\s*reverse_proxy\s+(\S+)").Select(m => m.Groups[1].Value)
+            .Should().NotBeEmpty().And.OnlyContain(t => t == "127.0.0.1:3001");
+    }
+
+    [Fact]
+    public void FreeLlmWeb_МимоBasicAuthТолькоAllowListСессионныхПутей()
+    {
+        var text = CaddyDirectives(FreeLlmWebRelPath);
+        var matcher = CaddyBlock(text, @"@dashboard_api")!;
+        matcher.Should().NotBeNull();
+        matcher.Should().MatchRegex(@"(?m)^\s*header\s+Authorization\s+""Bearer \*""\s*$",
+            "мимо basic_auth — только запросы с сессией дашборда");
+        // Широкий path /api/* превращает правило обратно в deny-list: любой новый /api-путь
+        // с Bearer уехал бы мимо пароля Caddy.
+        var outsideNot = Regex.Replace(matcher!, @"(?m)^\s*not\s*\{[^}]*\}", "");
+        Regex.IsMatch(outsideNot, @"(?m)^\s*path\s").Should().BeFalse("пути задаются только allow-list'ом path_regexp");
+        var regexes = Regex.Matches(matcher, @"(?m)^\s*path_regexp\s+(\S+)\s*$").Select(m => m.Groups[1].Value).ToList();
+        regexes.Should().ContainSingle();
+        var allow = new Regex(regexes[0]);
+
+        // Разделы дашборда за requireAuth и сессионные точки /api/auth — мимо basic_auth.
+        foreach (var p in new[]
+                 {
+                     "/api/keys", "/api/keys/5", "/api/keys/export", "/api/settings/api-key", "/api/models",
+                     "/api/health/check/3", "/api/embeddings", "/api/embeddings/custom/1", "/api/free-tier",
+                     "/api/auth/status", "/api/auth/me", "/api/auth/logout", "/api/auth/change-password",
+                 })
+            allow.IsMatch(p).Should().BeTrue($"{p} — раздел дашборда за requireAuth");
+
+        // Точки без сессии, ping, Ollama-прокси, /v1 и неизвестные пути — всегда за basic_auth.
+        foreach (var p in new[]
+                 {
+                     "/api/auth/login", "/api/auth/setup", "/api/auth/desktop-session", "/api/auth/forgot-password",
+                     "/api/auth/reset-password", "/api/auth/statusX", "/api/ping", "/api/tags", "/api/version",
+                     "/api/show", "/api/chat", "/api/generate", "/api/embed", "/api/new-section", "/api/keysX",
+                     "/API/KEYS", "/v1/models", "/", "/api",
+                 })
+            allow.IsMatch(p).Should().BeFalse($"{p} обязан остаться за basic_auth");
+
+        // POST ровно на /api/embeddings — легаси-эмбеддинги Ollama единым ключом: исключён явно.
+        var exclusion = CaddyBlock(matcher, @"not");
+        exclusion.Should().NotBeNull("POST /api/embeddings обязан быть исключён из allow-list");
+        exclusion.Should().MatchRegex(@"(?m)^\s*method\s+POST\s*$").And.MatchRegex(@"(?m)^\s*path\s+/api/embeddings\s*$");
+    }
+
+    [Fact]
+    public void FreeLlmWeb_СайтПодключёнИПоддоменВAllowedHosts()
+    {
+        CaddyDirectives("deploy/selectel/Caddyfile")
+            .Should().MatchRegex(@"(?m)^\s*import\s+/etc/caddy/sites\.d/\*\.caddy\s*$",
+                "основной Caddyfile подхватывает сайты площадки из sites.d");
+
+        var site = Regex.Match(CaddyDirectives(FreeLlmWebRelPath), @"(?m)^([a-z0-9.-]+\.[a-z]{2,})\s*\{");
+        site.Success.Should().BeTrue("сайт задан явным именем хоста (TLS Let's Encrypt)");
+        var host = site.Groups[1].Value;
+
+        var compose = File.ReadAllText(TestRepoFiles.RepoFile("deploy/selectel/freellmapi-compose.yml"));
+        var allowed = Regex.Match(compose, @"(?m)^\s*ALLOWED_HOSTS:\s*(\S+)\s*$");
+        allowed.Success.Should().BeTrue();
+        allowed.Groups[1].Value.Split(',').Should().Contain(host,
+            "Caddy передаёт Host клиента как есть — без поддомена в ALLOWED_HOSTS FreeLLMAPI ответит 403");
+
+        var ports = Regex.Match(compose, @"(?m)^[ \t]*ports:[ \t]*\n((?:[ \t]*-[ \t]*.+\n?)+)");
+        ports.Success.Should().BeTrue();
+        Regex.Matches(ports.Groups[1].Value, @"-\s*""?([^""\s]+)").Select(m => m.Groups[1].Value)
+            .Should().NotBeEmpty().And.OnlyContain(p => p.StartsWith("127.0.0.1:"),
+                "порт FreeLLMAPI публикуется только на loopback, наружу — только через Caddy");
+    }
 }

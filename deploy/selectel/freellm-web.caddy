@@ -10,16 +10,23 @@
 freellm.87.228.24.16.sslip.io {
 	# Дашборд после входа шлёт на /api/* свой заголовок Authorization: Bearer <сессия>, и он
 	# вытесняет Basic, который браузер подставил бы сам, — basic_auth такие запросы отбил бы,
-	# дашборд не работал бы. Поэтому /api/* с Bearer идёт к проверке сессии самого FreeLLMAPI
-	# (requireAuth: непрошедшая сессия = 401). Исключения — точки, доступные без сессии (вход,
-	# первичная настройка, сброс пароля), и Ollama-совместимый прокси на /api: они всегда за
-	# basic_auth, перебор пароля дашборда снаружи без basic_auth невозможен. /v1 наружу не
-	# пропускается вовсе (без Basic — 401 Caddy).
+	# дашборд не работал бы. Поэтому мимо basic_auth идёт только ALLOW-LIST: префиксы, которые
+	# FreeLLMAPI v0.16.27 монтирует за requireAuth (server/src/app.ts: непрошедшая сессия = 401),
+	# и сессионные точки /api/auth (status, me, logout, change-email, change-password). Всё
+	# прочее — за basic_auth: вход, первичная настройка, сброс пароля, desktop-session, /api/ping,
+	# Ollama-совместимый прокси (/api/tags, /api/chat, …) и любой новый /api-путь будущих версий.
+	# POST ровно на /api/embeddings — легаси-эмбеддинги Ollama (единым ключом), он тоже за
+	# basic_auth. /api/auth/status отвечает и без сессии, но его зовёт дашборд с Bearer, а
+	# содержимое безобидно (needsSetup, authenticated, email только своей сессии). Регистр путей
+	# в regexp строгий: /API/KEYS уходит в basic_auth (отказ в закрытую сторону). /v1 наружу не
+	# пропускается вовсе (без Basic — 401 Caddy). Обновил FreeLLMAPI — сверь список с app.ts.
 	@dashboard_api {
-		path /api/*
 		header Authorization "Bearer *"
-		not path /api/auth/setup /api/auth/login /api/auth/desktop-session /api/auth/forgot-password /api/auth/reset-password
-		not path /api/tags /api/version /api/show /api/chat /api/generate /api/embed
+		path_regexp ^/api/(?:(?:keys|client-profiles|conversations|logs|models|profiles|fallback|embeddings|media|search|decisions|analytics|health|free-tier|settings|premium|backups|cache|compression|update)(?:/.*)?|auth/(?:status|me|logout|change-email|change-password))$
+		not {
+			method POST
+			path /api/embeddings
+		}
 	}
 	handle @dashboard_api {
 		reverse_proxy 127.0.0.1:3001

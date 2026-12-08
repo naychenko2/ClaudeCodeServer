@@ -7,8 +7,8 @@
 //     инвариант): кнопка «показать совпадение» открывает окно вокруг совпадения;
 //   • R-P4х m1 — смена файла на месте (onFilesChanged) сбрасывает окно до 1000;
 //   • R-P4м 1 — сброс окна при смене файла происходит ПРИ РЕНДЕРЕ, а не эффектом:
-//     наблюдатель перезаписей строк в DOM краснит до-фиксный useEffect-вариант
-//     (первый коммит нового файла со старым окном);
+//     наблюдатель перезаписей И пересозданий строк в DOM краснит до-фиксный
+//     useEffect-вариант (первый коммит нового файла со старым окном);
 //   • R-P4м 2 — смена файла сбрасывает и start окна: после «показать совпадение»
 //     новый файл открывается с первой строки;
 //   • R-P4х m2 — поле «Поиск по файлу» мобильное по флагу панели, не по ширине
@@ -121,12 +121,23 @@ function typeInFind(container: unknown, value: string) {
 const nLines = (n: number) =>
   Array.from({ length: n }, (_, i) => `line-${String(i + 1).padStart(4, '0')}`).join('\n');
 
-// Наблюдатель порядка сброса окна (R-P4м 1): текстовые узлы, чей ТЕКУЩИЙ текст
-// совпал с pattern, переводятся в аксессор nodeValue и считают последующие
-// перезаписи. React обновляет текст строки через node.nodeValue = text — счётчик
-// ловит каждый коммит. Возвращает функцию чтения счётчика.
-function countLineWrites(container: unknown, pattern: RegExp): () => number {
+// Наблюдатель порядка сброса окна (R-P4м 1): считает ДВА механизма коммита React:
+//   • перезаписи существующих текстовых узлов — чей ТЕКУЩИЙ текст совпал с pattern,
+//     узел переводится в аксессор nodeValue и считает последующие записи;
+//   • пересоздания новых текстовых узлов — document.createTextNode с текстом,
+//     совпадающим с newPattern.
+// Какой механизм сработает, зависит от рефакторинга рендера строк (ключи по номеру
+// строки → переиспользование узлов и перезаписи; ключи по содержимому → пересоздание),
+// но инвариант один: первый коммит нового файла уже с окном 1000. Возвращает функцию
+// чтения счётчика.
+function countLineWrites(container: unknown, pattern: RegExp, newPattern: RegExp): () => number {
   let count = 0;
+  const doc = (globalThis as any).document;
+  const origCreate = doc.createTextNode.bind(doc);
+  doc.createTextNode = (text: string) => {
+    if (newPattern.test(text)) count += 1;
+    return origCreate(text);
+  };
   const patch = (node: any) => {
     if (node.nodeType === 3 && pattern.test(node.nodeValue)) {
       let v: string = node.nodeValue;
@@ -289,10 +300,12 @@ describe('FileViewer мобильный (хвосты R-P4)', () => {
   // R-P4м 1: сброс окна при смене файла — ПРИ РЕНДЕРЕ, а не в useEffect (проба Глеба:
   // до-фиксный useEffect-вариант держал первый коммит нового файла со СТАРЫМ окном,
   // а кейс m1 проверял только конечное состояние и на эту поломку не краснел).
-  // Наблюдатель: узлы строк A переведены в аксессор nodeValue и считают перезаписи.
-  // Сброс при рендере — ровно 1000 записей (окно 1000); useEffect-вариант — 1500
-  // (первый коммит со старым окном 2000 покрыл весь файл B, хвост отбрасывается
-  // БЕЗ записей). Мутация «вернуть useEffect» → 1500 ≠ 1000 → red.
+  // Наблюдатель: перезаписи узлов строк A (аксессор nodeValue) + пересоздания строк B
+  // (createTextNode). Какой механизм сработает — зависит от рефакторинга рендера строк
+  // (ключи по номеру строки → перезаписи; ключи по содержимому → пересоздания);
+  // инвариант про ПОРЯДОК сброса: при рендере — ровно 1000 (окно 1000);
+  // useEffect-вариант — 1500 (первый коммит со старым окном 2000 покрыл весь файл B,
+  // хвост отбрасывается БЕЗ записей). Мутация «вернуть useEffect» → 1500 ≠ 1000 → red.
   it('R-P4м 1: смена файла сбрасывает окно при рендере — наблюдатель перезаписей строк', async () => {
     contentSpy!.mockResolvedValue({ content: nLines(1500), isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 1 });
     const { container } = mountViewer(true);
@@ -303,7 +316,7 @@ describe('FileViewer мобильный (хвосты R-P4)', () => {
     expect(more, 'файл A: кнопка «показать ещё» на месте').not.toBeNull();
     await act(async () => { (reactProps(more as never) as { onClick: () => void }).onClick(); });
     expect(textNodes(container as never).join(''), 'файл A: окно расширено до всего файла').toContain('line-1500');
-    const writes = countLineWrites(container, /^line-\d{4}$/);
+    const writes = countLineWrites(container, /^line-\d{4}$/, /^b-\d{4}$/);
     expect(writes(), 'до смены файла записей нет').toBe(0);
     // Файл изменён извне: контент меняется на месте, MobileCodeView не перемонтируется
     const bLines = Array.from({ length: 1500 }, (_, i) => `b-${String(i + 1).padStart(4, '0')}`);
@@ -311,7 +324,7 @@ describe('FileViewer мобильный (хвосты R-P4)', () => {
     await act(async () => { for (const h of sigMocks.filesChanged) h({ projectId: 'p1', paths: ['docs/readme.txt'] }); });
     await flush();
     // Первый (и единственный) коммит нового файла — окно 1000 строк
-    expect(writes(), 'первый коммит файла B: записей не больше MOBILE_CODE_WINDOW').toBe(1000);
+    expect(writes(), 'первый коммит файла B: перезаписи + пересоздания ровно MOBILE_CODE_WINDOW').toBe(1000);
   });
 
   // R-P4м 2: смена файла сбрасывает и start окна. После «показать совпадение» окно

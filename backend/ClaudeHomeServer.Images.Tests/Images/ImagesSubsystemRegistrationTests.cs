@@ -11,7 +11,7 @@ namespace ClaudeHomeServer.Tests.Services.Images;
 
 // Сторож регистрации `ImagesSubsystem`: гарантирует, что подсистема подключает
 // ВСЕ ожидаемые сервисы раздела генерации картинок (роутер, настройки, очередь
-// догоняющей генерации и оба драйвера fal/glif). Если кто-то тихо уберёт вызов
+// догоняющей генерации и драйверы fal/glif/local). Если кто-то тихо уберёт вызов
 // `new ImagesSubsystem()` из Program.cs, тест упадёт с понятным сообщением, а не
 // молча сломает аватар персоны в проде (отсутствующая регистрация = пустой набор
 // IImageGenerator = невозможно сгенерировать картинку).
@@ -56,17 +56,19 @@ public class ImagesSubsystemRegistrationTests
         Assert.NotNull(provider.GetService<ImageBackfillStore>());
         Assert.NotNull(provider.GetService<ImageGenerationService>());
 
-        // Роутер собирает IEnumerable<IImageGenerator> — их должно быть ровно 2
-        // (fal и glif). Если кто-то добавит третий драйвер без расширения allow-list
-        // вертикали в SubsystemBoundaryTests, тест укажет на расхождение.
+        // Роутер собирает IEnumerable<IImageGenerator> — их должно быть ровно 3
+        // (fal, glif и local). Если кто-то добавит четвёртый драйвер без расширения
+        // allow-list вертикали в SubsystemBoundaryTests, тест укажет на расхождение.
         var drivers = provider.GetServices<IImageGenerator>().ToList();
-        Assert.Equal(2, drivers.Count);
+        Assert.Equal(3, drivers.Count);
 
         // Конкретные классы драйверов тоже должны быть в контейнере (`AddImageDriver<T>`
         // регистрирует и по своему типу, и в набор IImageGenerator). Драйверы
-        // резолвятся через IHttpClientFactory (добавлен в NewHost).
+        // резолвятся через IHttpClientFactory (добавлен в NewHost); LocalImageGenerator —
+        // через шов ILocalImageMedia, который регистрирует AddLocalMedia (та же подсистема).
         Assert.NotNull(provider.GetService<FalImageService>());
         Assert.NotNull(provider.GetService<GlifImageGenerator>());
+        Assert.NotNull(provider.GetService<LocalImageGenerator>());
 
         // ImageBackfillService резолвится НЕ здесь: его конструктор тянет PersonaManager,
         // IHubContext<SessionHub>, IHostApplicationLifetime — для теста регистрации

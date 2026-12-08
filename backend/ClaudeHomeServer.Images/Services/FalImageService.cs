@@ -79,8 +79,11 @@ public class FalImageService : IImageGenerator
         GenerateManyAsync(prompt, count, null, ct);
 
     // Перегрузка с явной моделью (null — дефолт из конфига Fal:ImageModel).
+    // ownerId/projectId — контракт IImageGenerator (атрибуция прогона); у синхронного fal
+    // они не нужны: учёт пишет роутер, Origin есть только у локального драйвера.
     public async Task<ImageGenerationResult> GenerateManyAsync(
-        string prompt, int count, string? model, CancellationToken ct = default)
+        string prompt, int count, string? model, CancellationToken ct = default,
+        string? ownerId = null, string? projectId = null)
     {
         if (!Enabled || string.IsNullOrWhiteSpace(prompt)) return ImageGenerationResult.Empty;
         count = Math.Clamp(count, 1, 4);

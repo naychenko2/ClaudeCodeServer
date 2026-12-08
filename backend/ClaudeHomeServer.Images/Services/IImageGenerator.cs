@@ -50,8 +50,18 @@ public interface IImageGenerator
     // трата остаётся как до этой правки (оно для заглушек, у которых своей модели нет).
     string? DefaultModel => null;
 
+    // Участвует ли провайдер в режиме «Автоматически». По умолчанию да; локальный генератор
+    // (LocalImageGenerator, ключ "local") ставит false: auto — для облачных провайдеров,
+    // local выбирается только явно. Фильтруется в единственной точке — ImageGenerationService
+    // в auto-ветке Resolve, даже когда Enabled = true.
+    bool AutoEligible => true;
+
     // Сгенерировать варианты изображения. model = null → дефолтная модель драйвера.
     // Ошибка/выключенный провайдер → пустой Images (вызывающие показывают внятный отказ).
+    // ownerId/projectId передаёт роутер (ImageGenerationService.GenerateManyAsync) — они
+    // нужны драйверу для атрибуции прогона (LocalImageGenerator кладёт их в Origin задачи
+    // ComfyUI); облачным драйверам (fal, glif) они не нужны и игнорируются.
     Task<ImageGenerationResult> GenerateManyAsync(
-        string prompt, int count, string? model, CancellationToken ct = default);
+        string prompt, int count, string? model, CancellationToken ct = default,
+        string? ownerId = null, string? projectId = null);
 }

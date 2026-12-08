@@ -33,7 +33,8 @@ internal sealed class AlwaysImagesGenerator : IImageGenerator
     public IReadOnlyList<ImageModelInfo> Models => [];
 
     public Task<ImageGenerationResult> GenerateManyAsync(
-        string prompt, int count, string? model, CancellationToken ct = default) =>
+        string prompt, int count, string? model, CancellationToken ct = default,
+        string? ownerId = null, string? projectId = null) =>
         Task.FromResult(ReturnImages
             ? new ImageGenerationResult(
                 Enumerable.Range(1, count).Select(_ => new GeneratedImage([1, 2, 3], "image/png")).ToList(), null)

@@ -38,13 +38,18 @@ public class LocalImageGeneratorTests
             Task.FromResult<IReadOnlyList<string>?>(null);
         public int? EtaSeconds(LocalImageOp op, int count, int images) => null;
 
+        // Хук после успешного Submit: для теста отмены вызывающего (отмена должна прийтись
+        // на момент ПОСЛЕ приёма задачи в очередь и ДО первого опроса)
+        public Action? OnSubmitted { get; set; }
+
         public Task<LocalImageSubmitted> SubmitAsync(LocalImageRequest request, CancellationToken ct)
         {
             SubmitCalls++;
             LastRequest = request;
-            return SubmitThrows is null
-                ? Task.FromResult(SubmitResult)
-                : Task.FromException<LocalImageSubmitted>(SubmitThrows);
+            if (SubmitThrows is not null)
+                return Task.FromException<LocalImageSubmitted>(SubmitThrows);
+            OnSubmitted?.Invoke();
+            return Task.FromResult(SubmitResult);
         }
 
         public Task<LocalImagePoll> PollAsync(string ticket, CancellationToken ct)
@@ -130,6 +135,33 @@ public class LocalImageGeneratorTests
         Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(1300),
             $"тест провисел дольше потолка + 1с: {sw.Elapsed}");
         Assert.True(media.PollCalls > 0, "опрос не начинался — потолок сработал до первого poll");
+    }
+
+    [Fact]
+    public async Task ОтменаВызывающего_ПробрасываетсяИОпросНеПродолжается()
+    {
+        // Инвариант К7: отмена вызывающего — не «наша ошибка» (в отличие от своего потолка):
+        // GenerateManyAsync обязана пробросить OperationCanceledException наружу, а не
+        // превратить её в пустой результат, и дальнейших опросов быть не должно.
+        // Отмена прийтись на момент после успешного SubmitAsync и до первого PollAsync.
+        var cts = new CancellationTokenSource();
+        var media = new FakeLocalMedia
+        {
+            // Completed с картинкой: если отмена «проглотится», тест получит результат, а не бросок
+            PollAnswer = _ => new LocalImagePoll(LocalImageState.Completed, null,
+                [new LocalImageFile([1], "image/png")], null),
+            OnSubmitted = cts.Cancel,
+        };
+        var gen = Gen(media);
+        gen.PollInterval = TimeSpan.FromMilliseconds(10);
+
+        // TaskCanceledException — наследник OperationCanceledException (бросает Task.Delay
+        // по отменённому токену), поэтому ThrowsAny, а не Throws с точным типом
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => gen.GenerateManyAsync("кот", 1, null, cts.Token, "u-1", "proj-1"));
+
+        Assert.Equal(1, media.SubmitCalls);
+        Assert.Equal(0, media.PollCalls);
     }
 
     [Fact]

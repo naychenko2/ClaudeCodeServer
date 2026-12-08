@@ -284,3 +284,58 @@ describe('ChatHeaderBar: лента кэша без нового литерал�
     expect(feedGuard.test('dialog.items.filter(t => t.sel)'), 'dialog.items.filter( — не лента').toBe(false);
   });
 });
+
+// === М-5 (дефект cbd15e75): подпись «Ctx» на лице пилюли ===
+// На 360 пилюля не помещалась в контейнер бейджей шапки (обёртка BadgeShell flexShrink: 0):
+// её обрезали слева, центр тапа попадал в обрезанную часть, тап уходил в зону «Соседние
+// чаты» вместо панели «Контекст и расход». Решение (вердикт Софьи): на мобиле подпись
+// «Ctx» с лица убрана — кольцо и процент остаются, полная подпись в aria-label и поповере.
+// Десктоп/планшет — лицо без изменений (c4). Пиксели здесь не меряются (layout в jsdom
+// нет) — проверяются прямые следы: наличие/отсутствие подписи на лице и сохранность
+// aria-label. Живой замер 360/390 и elementsFromPoint — Вера.
+describe('RingPillBadge: подпись «Ctx» на лице пилюли (М-5)', () => {
+  const renderFace = (over: { isMobile?: boolean; isCompacting?: boolean; estimate?: ContextEstimate } = {}): string =>
+    renderToStaticMarkup(createElement(RingPillBadge, {
+      estimate: over.estimate ?? estimate, isWaiting: false, isCompacting: over.isCompacting ?? false,
+      canCompact: false, onCompact: () => {},
+      online: true, assistantName: 'Тест',
+      isCliProvider: false, providerName: 'Claude', cost, falCost, glifCost, balance, windows,
+      isMobile: over.isMobile ?? false,
+    }));
+
+  it('десктоп: лицо — «Ctx 42%», подпись на месте', () => {
+    const html = renderFace({ isMobile: false });
+    expect(html, 'подпись «Ctx» на лице').toContain('>Ctx</span>');
+    expect(html, 'процент на лице').toContain('>42%</span>');
+  });
+
+  it('мобил: лица «Ctx» нет — процент и кольцо остаются', () => {
+    const html = renderFace({ isMobile: true });
+    expect(html, 'подпись «Ctx» с лица убрана').not.toContain('>Ctx</span>');
+    expect(html, 'процент на месте').toContain('>42%</span>');
+    expect(html, 'кольцо (RingIcon) на месте').toContain('<svg');
+  });
+
+  it('мобил, сжатие: «Ctx …» → «…»', () => {
+    const html = renderFace({ isMobile: true, isCompacting: true });
+    expect(html, 'подпись «Ctx» с лица убрана').not.toContain('>Ctx</span>');
+    expect(html, 'многоточие на месте').toContain('>…</span>');
+  });
+
+  it('мобил, свежий контекст: «Ctx ✦» → «✦»', () => {
+    const fresh: ContextEstimate = { window: 200000, pct: undefined, fresh: true, level: 'normal' };
+    const html = renderFace({ isMobile: true, estimate: fresh });
+    expect(html, 'подпись «Ctx» с лица убрана').not.toContain('>Ctx</span>');
+    expect(html, '✦ на месте').toContain('>✦</span>');
+  });
+
+  it('мобил: aria-label по-прежнему «Контекст 42%» — доступность не пострадала', () => {
+    expect(renderAriaLabel(undefined, true)).toContain('Контекст 42%');
+  });
+
+  it('десктоп, сжатие и свежий контекст: подпись «Ctx» сохраняется (c4)', () => {
+    expect(renderFace({ isCompacting: true }), 'сжатие — подпись на месте').toContain('>Ctx</span>');
+    const fresh: ContextEstimate = { window: 200000, pct: undefined, fresh: true, level: 'normal' };
+    expect(renderFace({ estimate: fresh }), 'свежий — подпись на месте').toContain('>Ctx</span>');
+  });
+});

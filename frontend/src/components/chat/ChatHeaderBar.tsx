@@ -1027,26 +1027,37 @@ export function RingPillBadge(props: {
   const tone = worseTone(ctxTone, costTone);
 
   const labelStyle: React.CSSProperties = { color: C.textMuted, fontWeight: 600 };
+  // М-5 (мобил, дефект cbd15e75): подпись «Ctx» с лица пилюли убрана — на 360 пилюля
+  // не помещалась в контейнер бейджей (обёртка flexShrink: 0), её обрезали слева, центр
+  // тапа попадал в обрезанную часть и уходил в зону «Соседние чаты» вместо панели
+  // «Контекст и расход». Кольцо и процент остаются; полная подпись — в aria-label и
+  // поповере. Десктоп/планшет — лицо без изменений (критерий c4). Подписи окон и
+  // провайдера («5ч», «GLM») не трогаем — решение касалось именно «Ctx».
+  const showCtxLabel = !isMobile;
   const face: ReactNode = wfActive ? (
     <span style={{ color: C.accent }}>
       WF{activeWorkflow!.phasesTotal > 0 ? ` ${activeWorkflow!.phasesDone}/${activeWorkflow!.phasesTotal}` : ''}
     </span>
   ) : isCompacting ? (
     // Идёт сжатие — пользователь ждёт именно контекст, он перебивает худшее окно
-    <><span style={labelStyle}>Ctx</span> <span style={{ color: C.accent }}>…</span></>
+    showCtxLabel
+      ? <><span style={labelStyle}>Ctx</span> <span style={{ color: C.accent }}>…</span></>
+      : <span style={{ color: C.accent }}>…</span>
   ) : !head ? (
     <span style={{ color: C.textMuted }}>—</span>
   ) : head.kind === 'fresh' ? (
     // lineHeight 1: ✦ берётся из запасного шрифта с более высокой строкой и раздувал
     // пилюлю на 1px — высоту пилюли задаёт строка основного шрифта
-    <><span style={labelStyle}>Ctx</span> <span style={{ color: C.accent, lineHeight: 1 }}>✦</span></>
+    showCtxLabel
+      ? <><span style={labelStyle}>Ctx</span> <span style={{ color: C.accent, lineHeight: 1 }}>✦</span></>
+      : <span style={{ color: C.accent, lineHeight: 1 }}>✦</span>
   ) : head.kind === 'calm' ? (
     <span style={{ color: C.textSecondary }}>в норме</span>
   ) : head.kind === 'unknown' ? (
     <span style={{ color: C.textMuted }}>—</span>
   ) : (
     <>
-      {head.label && <><span style={labelStyle}>{head.label}</span>{' '}</>}
+      {head.label && (showCtxLabel || head.label !== 'Ctx') && <><span style={labelStyle}>{head.label}</span>{' '}</>}
       <span style={{ color: head.level === 'normal' ? C.textSecondary : RATE_COLORS[head.level].text }}>{head.text}</span>
     </>
   );

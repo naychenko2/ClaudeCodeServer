@@ -292,7 +292,11 @@ describe('входы запуска хода вне композера (гейт
     // а не «я участник»: мутация «вернуть isMember» краснит это утверждение
     expect(src).toContain('const isShared = isSharedProject(project);');
     expect(src).toContain('sharedProject={isShared}');
-    expect(src).toContain('sharedProject: isShared,');
+    // Блок чипов (MobileContextChips) переехал из Composer в ChatPanel (ДР-2, cb5575f8f):
+    // объектного литерала `sharedProject: isShared,` в Composer больше нет. Признак
+    // «проект общий» пикеру «Чем отвечает» (MobileModelChip.answerBy) передаёт ChatPanel
+    const panel = readFileSync(new URL('../../../../components/ChatPanel.tsx', import.meta.url), 'utf8');
+    expect(panel).toContain('sharedProject: isSharedProject(project),');
   });
 
   it('isSharedProject: общий для всех ролей, включая владельца; личный проект — нет', () => {

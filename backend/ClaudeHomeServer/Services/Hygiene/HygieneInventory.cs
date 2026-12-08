@@ -77,8 +77,8 @@ public sealed record InventoryProjectEntry(string ProjectId, string ProjectName,
     IReadOnlyList<InventoryTreeEntry> Trees, string? OwnerName = null);
 
 // Дерево в снимке: путь, HEAD, решение планировщика с причиной, размер с точностью,
-// признаки «основное» и «вложено в каталог основного». LastActivityUtc — эффективная
-// активность max(LastActivityUtc, LastCommitUtc), по которой гейт меряет простой
+// признаки «основное» и «вложено в каталог основного». LastActivityUtc — активность
+// дерева (reflog, HEAD/index, корень, артефакты), по которой гейт меряет простой
 // (HygienePlanner.SkipReason); у несуществующего дерева (висячая запис) — null.
 public sealed record InventoryTreeEntry(string Path, string? Head, string Decision, string Reason,
     long SizeBytes, string SizePrecision, bool IsPrimary, bool Nested, DateTime? LastActivityUtc = null);
@@ -218,17 +218,14 @@ public sealed class HygieneInventory(
             .Select(t => PathNormalizer.NormalizePath(t.Path))
             .ToList();
 
-        // Git-прелюдия не должна ронять скан: сломанный репозиторий — «кончик неизвестен,
-        // последний коммит неизвестен», решение деградирует до «не кандидат» (fail-safe)
+        // Git-прелюдия не должна ронять скан: сломанный репозиторий — «кончик неизвестен»,
+        // решение деградирует до «не кандидат» (fail-safe)
         string? branchTip = null;
-        var lastCommitUtc = DateTime.MinValue;
         try
         {
             // Кончик ветки — тем же контрактом, что у ночного прохода: null при отсутствии
             // локальных main/master, без фолбэка на HEAD основного дерева (ревью R-S2, major 2)
             branchTip = await HygieneService.ResolveBranchTipAsync(git, project, ct);
-            lastCommitUtc = await git.LastCommitTimeAsync(project.OwnerId, project.RootPath, ct)
-                            ?? DateTime.MinValue;
         }
         catch (Exception ex) { log.LogDebug(ex, "Гигиена: инвентарь — git-факты проекта не получены"); }
         var treeEntries = new List<InventoryTreeEntry>();
@@ -245,7 +242,6 @@ public sealed class HygieneInventory(
                 exists && probe.IsBusy(tree.Path),
                 exists ? HygieneService.LastActivityUtc(tree.Path) : DateTime.MinValue,
                 exists && HasArtifacts(tree.Path, options),
-                LastCommitUtc: lastCommitUtc,
                 Claim: claims.ReasonFor(project.Id, tree.Path));
 
             var skip = HygienePlanner.SkipReason(facts, nowUtc, idle);
@@ -272,14 +268,11 @@ public sealed class HygieneInventory(
             var exact = true;
             if (exists)
                 (size, exact) = sizes.SizeOf(tree.Path, isPrimary ? nestedPaths : null);
-            // Простой дерева — та же эффективная активность, по которой гейт SkipReason
-            // меряет простой: max(mtime активности, время последнего коммита)
-            var effectiveActivity = facts.LastCommitUtc > facts.LastActivityUtc
-                ? facts.LastCommitUtc : facts.LastActivityUtc;
+            // Простой дерева — та же активность, по которой гейт SkipReason меряет простой
             treeEntries.Add(new InventoryTreeEntry(
                 tree.Path, tree.Head, decision.Action.ToString(), decision.Reason,
                 size, exact ? "точно" : "оценка", isPrimary, nested,
-                exists ? effectiveActivity : null));
+                exists ? facts.LastActivityUtc : null));
 
             // Категории по дереву
             if (!exists) AddAcc(acc, HygieneCategory.DanglingEntries, 0, true);
@@ -295,8 +288,7 @@ public sealed class HygieneInventory(
             if (!isPrimary && exists && skip is null
                 && facts.IsMerged == false && facts.IsClean == true)
             {
-                var effective = facts.LastCommitUtc > facts.LastActivityUtc ? facts.LastCommitUtc : facts.LastActivityUtc;
-                if (nowUtc - effective > AbandonedIdle) AddAcc(acc, HygieneCategory.AbandonedUnmerged, size, exact);
+                if (nowUtc - facts.LastActivityUtc > AbandonedIdle) AddAcc(acc, HygieneCategory.AbandonedUnmerged, size, exact);
             }
         }
 

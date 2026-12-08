@@ -328,6 +328,8 @@ public class HygieneTriggersTests : IDisposable
         }
     }
 
+    // Reflog старим и по СОДЕРЖИМОМУ: LastActivityUtc (S11) берёт время из строки записи,
+    // а не из mtime файла — иначе свежая запись «worktree add» держала бы гейт простоя.
     private static void AgeTree(string worktreePath, TimeSpan ago)
     {
         var at = DateTime.UtcNow - ago;
@@ -348,6 +350,27 @@ public class HygieneTriggersTests : IDisposable
                 Directory.SetLastWriteTimeUtc(sub, at);
             Directory.SetLastWriteTimeUtc(dir, at);
         }
+        if (gitDir is not null) AgeReflogContent(Path.Combine(gitDir, "logs", "HEAD"), at);
+    }
+
+    // В строках reflog (<old> <new> <имя> <email> <unix> <tz>\t<сообщение>) заменяем unix-токен
+    private static void AgeReflogContent(string reflogPath, DateTime at)
+    {
+        if (!File.Exists(reflogPath)) return;
+        var unix = new DateTimeOffset(at).ToUnixTimeSeconds()
+            .ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var lines = File.ReadAllLines(reflogPath);
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var tab = lines[i].IndexOf('\t');
+            var meta = tab >= 0 ? lines[i][..tab] : lines[i];
+            var sp = meta.LastIndexOf(' ');
+            if (sp < 0) continue;
+            var sp2 = meta.LastIndexOf(' ', sp - 1);
+            if (sp2 < 0) continue;
+            lines[i] = meta[..(sp2 + 1)] + unix + meta[sp..];
+        }
+        File.WriteAllText(reflogPath, string.Join('\n', lines) + (lines.Length > 0 ? "\n" : ""));
     }
 
     [Fact]

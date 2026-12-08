@@ -455,12 +455,12 @@ public class HygieneInventoryTests : IAsyncLifetime
         snapshot.Projects[0].OwnerName.Should().Be("Андрей");
     }
 
-    // S9: простой дерева в снимке — эффективная активность max(mtime активности, время
-    // последнего коммита), ровно та, по которой гейт SkipReason меряет простой; у
-    // несуществующего дерева (висячая запис) — null. Мутация «брать только LastActivityUtc»
-    // или «не null у висячей» → краснеет соответствующий шаг.
+    // S11: простой дерева в снимке — LastActivityUtc (сигналы самого дерева), ровно та
+    // величина, по которой гейт SkipReason меряет простой; у несуществующего дерева
+    // (висячая запис) — null. Мутация «брать mtime(logs/HEAD)» или «не null у висячей»
+    // → краснеет соответствующий шаг.
     [Fact]
-    public async Task ПростойДереваМаксимумИзАктивностиИКоммита()
+    public async Task ПростойДереваПоАктивностиДерева()
     {
         var proj = Path.Combine(_root, "proj-idle");
         Directory.CreateDirectory(proj);
@@ -473,10 +473,8 @@ public class HygieneInventoryTests : IAsyncLifetime
         Directory.SetLastWriteTimeUtc(proj, activity);
         Directory.SetLastWriteTimeUtc(wt, activity);
 
-        // Шов заменяет git-этап: время последнего коммита разное у деревьев —
-        // у wt коммит СВЕЖЕ активности, у proj — СТАРШЕ
-        var commitNewer = DateTime.UtcNow.AddHours(-1);
-        var commitOlder = DateTime.UtcNow.AddDays(-5);
+        // Шов заменяет git-этап: активность у деревьев разная — у wt СВЕЖЕ, у proj — СТАРАЯ
+        var activityFresh = DateTime.UtcNow.AddHours(-1);
         var project = new Project { Id = "p1", Name = "Тест", RootPath = proj };
         var trees = new GitWorktreeInfo[]
         {
@@ -485,19 +483,53 @@ public class HygieneInventoryTests : IAsyncLifetime
             new(dangling, "head3", "wt/dangling", false, false),
         };
         var inv = MakeInventory(project, trees, facts => facts.Path == wt
-            ? facts with { LastCommitUtc = commitNewer }
-            : facts with { LastCommitUtc = commitOlder });
+            ? facts with { LastActivityUtc = activityFresh }
+            : facts);
 
         var snapshot = await inv.ScanAsync(Options(), "test", CancellationToken.None);
         var entries = snapshot.Projects[0].Trees;
 
-        // Основное дерево: коммит старше активности — простой = активность (mtime каталога)
+        // Основное дерево: простой = активность (mtime каталога)
         entries.Single(t => t.IsPrimary).LastActivityUtc.Should()
-            .BeCloseTo(activity, TimeSpan.FromSeconds(2), "коммит старше активности — берётся активность");
-        // Дерево со свежим коммитом: простой = время коммита (опровергает старый mtime)
-        entries.Single(t => t.Path == wt).LastActivityUtc.Should().Be(commitNewer);
+            .BeCloseTo(activity, TimeSpan.FromSeconds(2));
+        // Дерево со свежей активностью: в снимке ровно она
+        entries.Single(t => t.Path == wt).LastActivityUtc.Should().Be(activityFresh);
         // Висячая запис (каталога нет) — null, а не MinValue
         entries.Single(t => t.Path == dangling).LastActivityUtc.Should().BeNull();
+    }
+
+    // S11 (c3): свежий коммит в основном checkout не должен держать влитое чистое
+    // простаивающее дерево. Старая формула брала максимум активности дерева и времени
+    // коммита основного checkout: свежий коммит в main держал ВСЕ деревья репозитория
+    // (факт A разреза 17c307d3). Мутация «вернуть max(активность, коммит)» → решение
+    // Skip «правки моложе порога» → тест краснеет.
+    [Fact]
+    public async Task СвежийКоммитMaster_НеДержитВлитоеЧистоеДерево()
+    {
+        var repo = Path.Combine(_root, "repo-fresh-master");
+        Directory.CreateDirectory(repo);
+        var git = new GitService(new LocalOnlyFactory());
+        await git.InitAsync(null, repo);
+        var old = DateTime.UtcNow.AddDays(-40).ToString("yyyy-MM-ddTHH:mm:ssZ");
+        Commit(repo, "base.txt", "a", old);
+        // Ветка по умолчанию явно названа main: кончик обязан найтись, иначе IsMerged == null
+        Git(repo, "branch", "-M", "main");
+        var wt = Path.Combine(_root, "wt-fresh-master");
+        await git.WorktreeAddAsync(null, repo, wt, "feat/merged");
+        Commit(repo, "later.txt", "b", old); // main шагнула вперёд: ветка — строгий предок
+        Commit(repo, "fresh.txt", "c");      // свежий коммит в main (текущее время)
+        AgeTree(wt, TimeSpan.FromDays(40));
+
+        var project = new Project { Id = "p1", Name = "Тест", RootPath = repo };
+        var inv = MakeGitInventory(git, project);
+        var snapshot = await inv.ScanAsync(Options(), "test", CancellationToken.None);
+
+        var wtHead = await git.LocalTipAsync(null, wt, "HEAD");
+        var entry = snapshot.Projects[0].Trees.Single(t => t.Head == wtHead);
+        entry.Decision.Should().Be(nameof(HygieneAction.RemoveWorktree),
+            "свежий коммит в main не держит влитое чистое простаивающее дерево (S11)");
+        Cat(snapshot, HygieneCategory.MergedCleanTree).Count.Should().Be(1,
+            "категория «Влитое чистое дерево» — дерево в плане");
     }
 
     // S9 (c1): продовый резолв имени владельца через UserStore (не шов): непустой
@@ -617,6 +649,8 @@ public class HygieneInventoryTests : IAsyncLifetime
 
     // Старим дерево и файлы gitdir, которые читает LastActivityUtc (HEAD, index, logs/HEAD):
     // иначе дерево выглядит «недавно правленым» и дешёвый этап пропускает его до дорогого.
+    // Reflog старим и по СОДЕРЖИМОМУ: LastActivityUtc (S11) берёт время из строки записи,
+    // а не из mtime файла — иначе свежая запись «worktree add» держала бы гейт простоя.
     private static void AgeTree(string worktreePath, TimeSpan ago)
     {
         var at = DateTime.UtcNow - ago;
@@ -635,6 +669,27 @@ public class HygieneInventoryTests : IAsyncLifetime
                 File.SetLastWriteTimeUtc(file, at);
             Directory.SetLastWriteTimeUtc(dir, at);
         }
+        if (gitDir is not null) AgeReflogContent(Path.Combine(gitDir, "logs", "HEAD"), at);
+    }
+
+    // В строках reflog (<old> <new> <имя> <email> <unix> <tz>\t<сообщение>) заменяем unix-токен
+    private static void AgeReflogContent(string reflogPath, DateTime at)
+    {
+        if (!File.Exists(reflogPath)) return;
+        var unix = new DateTimeOffset(at).ToUnixTimeSeconds()
+            .ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var lines = File.ReadAllLines(reflogPath);
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var tab = lines[i].IndexOf('\t');
+            var meta = tab >= 0 ? lines[i][..tab] : lines[i];
+            var sp = meta.LastIndexOf(' ');
+            if (sp < 0) continue;
+            var sp2 = meta.LastIndexOf(' ', sp - 1);
+            if (sp2 < 0) continue;
+            lines[i] = meta[..(sp2 + 1)] + unix + meta[sp..];
+        }
+        File.WriteAllText(reflogPath, string.Join('\n', lines) + (lines.Length > 0 ? "\n" : ""));
     }
 
     // Инвентарь на реальном git: продовый путь DefaultExpandAsync и настоящий кончик ветки
@@ -731,9 +786,8 @@ public class HygieneInventoryTests : IAsyncLifetime
         var merged = await svc.IsMergedAsync(project, tree, tip, CancellationToken.None);
         var clean = merged == true ? await svc.IsCleanAsync(project, tree, CancellationToken.None) : null;
         var ignored = await git.IgnoredFilePathsAsync(null, wt, CancellationToken.None);
-        var lastCommit = await git.LastCommitTimeAsync(null, repo, CancellationToken.None) ?? DateTime.MinValue;
         var facts = new HygieneFacts(wt, false, true, false, false,
-            HygieneService.LastActivityUtc(wt), false, merged, clean, false, ignored ?? [], lastCommit);
+            HygieneService.LastActivityUtc(wt), false, merged, clean, false, ignored ?? []);
         var planner = HygienePlanner.Decide(facts, DateTime.UtcNow, TimeSpan.FromHours(24), true);
 
         entry.Decision.Should().Be(planner.Action.ToString(),

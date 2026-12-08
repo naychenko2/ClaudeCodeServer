@@ -303,6 +303,8 @@ public class HygieneExecutorTests : IAsyncLifetime
 
     // Старим дерево и файлы gitdir, которые читает LastActivityUtc (HEAD, index, logs/HEAD):
     // иначе дерево выглядит «недавно правленым» и дешёвый этап пропускает его до дорогого.
+    // Reflog старим и по СОДЕРЖИМОМУ: LastActivityUtc (S11) берёт время из строки записи,
+    // а не из mtime файла — иначе свежая запись «worktree add» держала бы гейт простоя.
     private static void AgeTree(string worktreePath, TimeSpan ago)
     {
         var at = DateTime.UtcNow - ago;
@@ -325,6 +327,27 @@ public class HygieneExecutorTests : IAsyncLifetime
                 Directory.SetLastWriteTimeUtc(sub, at);
             Directory.SetLastWriteTimeUtc(dir, at);
         }
+        if (gitDir is not null) AgeReflogContent(Path.Combine(gitDir, "logs", "HEAD"), at);
+    }
+
+    // В строках reflog (<old> <new> <имя> <email> <unix> <tz>\t<сообщение>) заменяем unix-токен
+    private static void AgeReflogContent(string reflogPath, DateTime at)
+    {
+        if (!File.Exists(reflogPath)) return;
+        var unix = new DateTimeOffset(at).ToUnixTimeSeconds()
+            .ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var lines = File.ReadAllLines(reflogPath);
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var tab = lines[i].IndexOf('\t');
+            var meta = tab >= 0 ? lines[i][..tab] : lines[i];
+            var sp = meta.LastIndexOf(' ');
+            if (sp < 0) continue;
+            var sp2 = meta.LastIndexOf(' ', sp - 1);
+            if (sp2 < 0) continue;
+            lines[i] = meta[..(sp2 + 1)] + unix + meta[sp..];
+        }
+        File.WriteAllText(reflogPath, string.Join('\n', lines) + (lines.Length > 0 ? "\n" : ""));
     }
 
     private HygieneService MakeScopedService(GitService git, params (string Id, string Repo)[] projects)
@@ -392,6 +415,64 @@ public class HygieneExecutorTests : IAsyncLifetime
 
         report.Removed.Should().Be(1, "закрытие фичи: снос по общим гейтам (влито, чисто, простаивает)");
         Directory.Exists(wt).Should().BeFalse();
+    }
+
+    // S11 (c3): свежий коммит в основном checkout не держит влитое чистое простаивающее
+    // дерево — скоуп-проход его сносит. Старая формула брала максимум активности дерева
+    // и времени коммита основного checkout: свежий коммит в main держал ВСЕ деревья
+    // репозитория (факт A разреза 17c307d3). Мутация «вернуть max(активность, коммит)» →
+    // гейт «правки моложе порога» → Removed == 0 → тест краснеет.
+    [Fact]
+    public async Task СкоупПроход_СвежийКоммитMaster_ВлитоеЧистоеДеревоСносится()
+    {
+        var old = DateTime.UtcNow.AddDays(-40).ToString("yyyy-MM-ddTHH:mm:ssZ");
+        var repo = Path.Combine(_root, "repo-fresh-master");
+        Directory.CreateDirectory(repo);
+        var git = new GitService(new LocalOnlyFactory());
+        await git.InitAsync(null, repo);
+        CommitOld(repo, "base.txt", "a", old);
+        Git(repo, "branch", "-M", "main");
+        var wt = Path.Combine(_root, "wt-fresh-master");
+        await git.WorktreeAddAsync(null, repo, wt, "feat/merged");
+        CommitOld(repo, "later.txt", "b", old); // main шагнула вперёд: ветка — строгий предок
+        // Свежий коммит в main (текущее время): старая формула держала бы им все деревья
+        CommitOld(repo, "fresh.txt", "c", DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"));
+        AgeTree(wt, TimeSpan.FromDays(40));
+
+        var svc = MakeScopedService(git, ("p1", repo));
+        var report = await svc.RunScopedPassAsync(
+            new HygieneRequest("p1", "t1", HygieneTrigger.FeatureClosed, DateTime.UtcNow),
+            Options(), CancellationToken.None);
+
+        report.Removed.Should().Be(1, "свежий коммит в main не держит влитое чистое простаивающее дерево (S11)");
+        Directory.Exists(wt).Should().BeFalse();
+    }
+
+    // Инвариант S11: свои git-вызовы гигиены не двигают сигналы дерева. IsCleanAsync
+    // (status через RunReadAsync, GIT_OPTIONAL_LOCKS=0) на дереве с устаревшим stat-cache
+    // не переписывает индекс — иначе гигиена сама «освежала» бы простой дерева.
+    // Мутация «убрать GIT_OPTIONAL_LOCKS в RunReadAsync» → status обновит stat-cache,
+    // mtime индекса изменится → тест краснеет.
+    [Fact]
+    public async Task IsCleanAsync_УстаревшийStatCache_НеДвигаетMtimeIndex()
+    {
+        var wt = await AddTree("wt-statcache");
+        // Устаревший stat-cache: содержимое то же, mtime другой
+        File.SetLastWriteTimeUtc(Path.Combine(wt, "base.txt"), new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        var gitFile = Path.Combine(wt, ".git");
+        var line = File.ReadLines(gitFile).First(l => l.StartsWith("gitdir:", StringComparison.Ordinal));
+        var indexPath = Path.Combine(line["gitdir:".Length..].Trim(), "index");
+        var oldMtime = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(indexPath, oldMtime);
+
+        var svc = MakeScopedService(_git, ("p1", _repo));
+        var project = new Project { Id = "p1", Name = "Тест", RootPath = _repo };
+        var head = await _git.LocalTipAsync(null, wt, "HEAD");
+        var tree = new GitWorktreeInfo(wt, head, "feat/wt-statcache", false, false);
+
+        (await svc.IsCleanAsync(project, tree, CancellationToken.None)).Should().BeTrue();
+        File.GetLastWriteTimeUtc(indexPath).Should().Be(oldMtime,
+            "read-only статус (GIT_OPTIONAL_LOCKS=0) не переписывает индекс");
     }
 
     [Fact]

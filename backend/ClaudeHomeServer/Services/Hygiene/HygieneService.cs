@@ -345,9 +345,6 @@ public class HygieneService(
             // Один репозиторий может быть проектом у нескольких владельцев — второй раз не идём
             if (!seen.Add(mainPath)) continue;
 
-            var lastCommitUtc = await git.LastCommitTimeAsync(project.OwnerId, project.RootPath, ct)
-                                  ?? DateTime.MinValue;
-
             int projectScanned = 0;
             foreach (var tree in trees)
             {
@@ -359,7 +356,6 @@ public class HygieneService(
                     tree.Path, isPrimary, exists, tree.Locked, exists && probe.IsBusy(tree.Path),
                     exists ? LastActivityUtc(tree.Path) : DateTime.MinValue,
                     exists && HasArtifacts(tree.Path, options),
-                    LastCommitUtc: lastCommitUtc,
                     Claim: claims.ReasonFor(project.Id, tree.Path));
 
                 // Дешёвый этап: те же гейты пропуска, что у ночного, но порог простоя — дневной
@@ -493,8 +489,6 @@ public class HygieneService(
             // нет — null («не знаем»), и такое дерево не сносится.
             var branchTip = await ResolveBranchTipAsync(project, ct);
             branchTips[project.Id] = branchTip;
-            var lastCommitUtc = await git.LastCommitTimeAsync(project.OwnerId, project.RootPath, ct)
-                                  ?? DateTime.MinValue;
 
             int projectScanned = 0;
             foreach (var tree in trees)
@@ -507,7 +501,6 @@ public class HygieneService(
                     tree.Path, isPrimary, exists, tree.Locked, exists && probe.IsBusy(tree.Path),
                     exists ? LastActivityUtc(tree.Path) : DateTime.MinValue,
                     exists && HasArtifacts(tree.Path, options),
-                    LastCommitUtc: lastCommitUtc,
                     Claim: claims.ReasonFor(project.Id, tree.Path));
 
                 if (HygienePlanner.SkipReason(facts, nowUtc, idle) is not null) { skipped++; continue; }
@@ -689,8 +682,10 @@ public class HygieneService(
         WorktreeBuildArtifacts.InTreeDirs(path, options.CleanNodeModules).Count > 0
         || (WorktreeBuildArtifacts.ExternalDirFor(path) is { } ext && Directory.Exists(ext));
 
-    // Последняя активность: ссылки на gitdir (HEAD/index — коммиты, add, checkout) и мелкая
-    // выборка времён каталогов артефактов. Обход всех файлов дерева слишком дорог.
+    // Последняя активность: сигналы САМОГО дерева (S11, разрез 17c307d3): время последней
+    // записи reflog, mtime HEAD/index gitdir и мелкая выборка времён каталогов артефактов.
+    // Обход всех файлов дерева слишком дорог. Время коммита основного checkout сюда не
+    // входит: свежий коммит в main не должен держать все влитые деревья репозитория.
     public static DateTime LastActivityUtc(string worktreePath)
     {
         var newest = Directory.GetLastWriteTimeUtc(worktreePath);
@@ -720,7 +715,9 @@ public class HygieneService(
         {
             Take(Path.Combine(gitDir, "HEAD"));
             Take(Path.Combine(gitDir, "index"));
-            Take(Path.Combine(gitDir, "logs", "HEAD"));
+            // Reflog — по ВРЕМЕНИ из строки, не по mtime файла: gc/repack переписывает
+            // logs/HEAD у всех деревьев разом и обнуляет всем простой (факт B разреза)
+            newest = Max(newest, ReflogLastUtc(Path.Combine(gitDir, "logs", "HEAD")));
         }
 
         foreach (var dir in WorktreeBuildArtifacts.InTreeDirs(worktreePath, includeNodeModules: false))
@@ -738,6 +735,52 @@ public class HygieneService(
         }
         if (WorktreeBuildArtifacts.ExternalDirFor(worktreePath) is { } ext) Take(ext);
         return newest;
+    }
+
+    // Unix-время ПОСЛЕДНЕЙ полной записи reflog (gitdir/logs/HEAD). Читается хвост ≤ 4 КБ:
+    // файл может быть большим, а нужна последняя строка. Время берётся из самой строки
+    // (формат: <old> <new> <имя> <email> <unix> <tz>\t<сообщение> — токен перед таймзоной),
+    // а НЕ из mtime файла: gc переписывает logs/HEAD и обнуляет простой (факт B разреза
+    // 17c307d3). Reflog дописывает git параллельно: хвост может оборваться на середине
+    // строки — незавершённую игнорируем. Нет файла / пусто / не разобралось → MinValue
+    // только для этого сигнала; исключение наружу не выходит.
+    private static DateTime ReflogLastUtc(string reflogPath)
+    {
+        try
+        {
+            var len = new FileInfo(reflogPath).Length;
+            if (len == 0) return DateTime.MinValue;
+            const int tailBytes = 4096;
+            var read = (int)Math.Min(tailBytes, len);
+            var truncated = len > tailBytes;
+            byte[] buf;
+            // FileShare.ReadWrite: git может держать файл открытым на дозапись
+            using (var fs = new FileStream(reflogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                fs.Seek(len - read, SeekOrigin.Begin);
+                buf = new byte[read];
+                var got = fs.Read(buf, 0, read);
+                if (got == 0) return DateTime.MinValue;
+                Array.Resize(ref buf, got);
+            }
+            var text = System.Text.Encoding.UTF8.GetString(buf);
+            var parts = text.Split('\n');
+            // При обрезке хвоста первая строка могла оборваться — отбрасываем. Последняя
+            // полная строка — parts[^2]: если файл кончается '\n', parts[^1] пустой хвост,
+            // если нет — parts[^1] незавершённая дозапись (обе — не строка).
+            var start = truncated ? 1 : 0;
+            var last = parts.Length - 2;
+            if (last < start) return DateTime.MinValue;
+            // Время — предпоследний токен части до табуляции (последний — таймзона)
+            var meta = parts[last].Split('\t')[0];
+            var tokens = meta.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length < 2) return DateTime.MinValue;
+            return long.TryParse(tokens[^2], out var unix) && unix > 0
+                ? DateTimeOffset.FromUnixTimeSeconds(unix).UtcDateTime
+                : DateTime.MinValue;
+        }
+        catch (Exception) { /* исчез между проверкой и чтением — сигнал не засчитывается */ }
+        return DateTime.MinValue;
     }
 
     private static DateTime Max(DateTime a, DateTime b) => a > b ? a : b;

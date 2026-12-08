@@ -245,8 +245,8 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
             throw new InvalidOperationException($"git {string.Join(' ', args)}: {err} | stdout: {@out}");
     }
 
-    // Коммит со старой дата (committer+author): гейт «правки моложе порога» меряет простой
-    // по более позднему из mtime активности и времени последнего коммита репозитория.
+    // Коммит со старой дата (committer+author): с S11 время коммита репозитория — не сигнал
+    // простоя дерева, но старая дата держит фикстуру детерминированной.
     // Дата с явным Z: без суффикса git трактует её как локальное время машины, и «3 ч назад»
     // на машине в западном часовом поясе уезжает В БУДУЩЕЕ — деревья отсекает гейт простоя.
     private static void CommitOld(string dir, string message, int hoursAgo)
@@ -283,7 +283,8 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
     }
 
     // Дерево выглядит простаивающим для LastActivityUtc: mtime каталога дерева, .git-файла
-    // и gitdir-файлов (HEAD/index/logs) сдвинуты на 3 ч назад.
+    // и gitdir-файлов (HEAD/index/logs) сдвинуты на 3 ч назад. Reflog старится и по
+    // СОДЕРЖИМОМУ: LastActivityUtc (S11) берёт время из строки записи, а не из mtime файла.
     private static void MakeTreeIdle(string treePath, string repo)
     {
         var stamp = DateTime.UtcNow.AddHours(-3);
@@ -296,6 +297,27 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
         if (string.IsNullOrEmpty(gitDir)) return;
         foreach (var f in new[] { "HEAD", "index", "logs/HEAD" })
             if (File.Exists(Path.Combine(gitDir, f))) File.SetLastWriteTimeUtc(Path.Combine(gitDir, f), stamp);
+        AgeReflogContent(Path.Combine(gitDir, "logs", "HEAD"), stamp);
+    }
+
+    // В строках reflog (<old> <new> <имя> <email> <unix> <tz>\t<сообщение>) заменяем unix-токен
+    private static void AgeReflogContent(string reflogPath, DateTime at)
+    {
+        if (!File.Exists(reflogPath)) return;
+        var unix = new DateTimeOffset(at).ToUnixTimeSeconds()
+            .ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var lines = File.ReadAllLines(reflogPath);
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var tab = lines[i].IndexOf('\t');
+            var meta = tab >= 0 ? lines[i][..tab] : lines[i];
+            var sp = meta.LastIndexOf(' ');
+            if (sp < 0) continue;
+            var sp2 = meta.LastIndexOf(' ', sp - 1);
+            if (sp2 < 0) continue;
+            lines[i] = meta[..(sp2 + 1)] + unix + meta[sp..];
+        }
+        File.WriteAllText(reflogPath, string.Join('\n', lines) + (lines.Length > 0 ? "\n" : ""));
     }
 
     private string GetUserId()

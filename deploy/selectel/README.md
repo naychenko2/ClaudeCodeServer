@@ -1766,10 +1766,16 @@ ssh root@87.228.24.16 'cp -a /opt/ccs/app /opt/ccs/app.prev-<старый>
   cp -p /opt/ccs/app/appsettings.Local.json /root/appsettings.Local.pre-<ревизия>.json'
 # 2. ВМ, под ccs: master в staging-чекаут (полная история — версия агента = rev-list --count).
 #    Не master:master — в выгруженную ветку git fetch не пишет («refusing to fetch into branch
-#    'refs/heads/master' checked out»): сначала в отдельный ref, затем перевод master на него
-cd /opt/ccs/staging/repo && git bundle verify /tmp/rr-master.bundle \
-  && git fetch /tmp/rr-master.bundle master:refs/remotes/bundle/master \
-  && git checkout master && git reset --hard refs/remotes/bundle/master && git status --porcelain
+#    'refs/heads/master' checked out»): сначала в отдельный ref, затем перевод master на него.
+#    reset --hard затирает незакоммиченные правки молча, поэтому чистота дерева проверяется ДО
+#    него: любая строка status (правка, новый файл) — остановка, дерево не трогается; правку
+#    сначала разобрать руками (закоммитить в master через worker или удалить), затем повторить шаг
+cd /opt/ccs/staging/repo && D=$(git status --porcelain) && if [ -n "$D" ]
+  then printf 'staging не чистый — остановка, дерево не тронуто:\n%s\n' "$D"; false
+  else git bundle verify /tmp/rr-master.bundle \
+    && git fetch /tmp/rr-master.bundle master:refs/remotes/bundle/master \
+    && git checkout master && git reset --hard refs/remotes/bundle/master \
+    && echo "staging = $(git rev-parse HEAD)"; fi
 # 3. ВМ, под ccs: сборка (staging → switch), ~10 мин с фронтом
 PUBLISH_DIR=/opt/ccs/app AGENT_RELEASES=/opt/ccs/agent-releases BUILD_FRONTEND=1 BUILD_DIFY=1 \
   scripts/ops/publish-linux.sh

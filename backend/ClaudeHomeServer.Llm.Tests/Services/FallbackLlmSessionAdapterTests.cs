@@ -3312,6 +3312,124 @@ public class FallbackLlmSessionAdapterTests
         providers.IsProviderUnavailable("opencode-go", health).Should().BeTrue("оба аккаунта на паузе");
     }
 
+    // ===== Пауза аккаунта RateLimit по сроку провайдера (инцидент 2026-12-08) =====
+
+    [Fact]
+    public async Task АккаунтыПровайдера_429ССроком_ПаузаПоСрокуАНеПятьМинут()
+    {
+        var health = new ProviderHealthRegistry();
+        var providers = TwoAccountRegistry(health);
+        var (sut, inner) = BuildSut(BuildPool("acc-a"), providers, model: "oc-model", provider: "opencode-go",
+            chain: ["oc-model", "deepseek-chat"], health: health);
+        // «Стоп» обрыву не нужен: Emit(Exited) по Interrupt завершает уборку мгновенно
+        inner.OnInterrupt = () => inner.Emit(new ExitedMessage());
+
+        // 429 с Retry-After 20 с (> дефолтного порога обрыва 5 с): оба аккаунта ушли на паузу,
+        // ход продолжился на DeepSeek
+        inner.Scripts.Enqueue(() => inner.Emit(new ApiRetryMessage(1, 20_000, "429", "rate limited")));
+        inner.Scripts.Enqueue(() => inner.Emit(new ApiRetryMessage(1, 20_000, "429", "rate limited")));
+        inner.Scripts.Enqueue(() => inner.Emit(Success()));
+
+        await sut.SendMessageAsync("сделай");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+        await WaitForAsync(() => !sut.FallbackTurnActive, "завершение оркестрации");
+
+        inner.Attempts.Should().Equal([("opencode-go", "oc-model"), ("opencode-go", "oc-model"), ("deepseek", "deepseek-chat")]);
+        Downstream().OfType<ProviderSwitchedMessage>().Should().ContainSingle()
+            .Which.Reason.Should().Be("rate_limit");
+        var now = DateTimeOffset.UtcNow;
+        health.UnavailableUntil("opencode-go").Should().BeCloseTo(now.AddSeconds(20), TimeSpan.FromSeconds(5),
+            "срок провайдера (Retry-After 20 с), а не фиксированные 5 минут");
+        health.UnavailableUntil("opencode-go#2").Should().BeCloseTo(now.AddSeconds(20), TimeSpan.FromSeconds(5));
+        (health.UnavailableUntil("opencode-go")!.Value - now).Should().BeLessThan(TimeSpan.FromMinutes(1),
+            "пауза по сроку провайдера заметно короче прежних 5 минут");
+    }
+
+    // Без срока (result-based 429 без Retry-After) — прежние CooldownMinutes.
+    [Fact]
+    public async Task АккаунтыПровайдера_429БезСрока_ПрежниеПятьМинут()
+    {
+        var health = new ProviderHealthRegistry();
+        var providers = TwoAccountRegistry(health);
+        var (sut, inner) = BuildSut(BuildPool("acc-a"), providers, model: "oc-model", provider: "opencode-go",
+            chain: ["oc-model", "deepseek-chat"], health: health);
+
+        // 429 без срока: оба аккаунта уходят на паузу CooldownMinutes, ход продолжился на DeepSeek
+        inner.Scripts.Enqueue(() => inner.Emit(ApiError("429")));
+        inner.Scripts.Enqueue(() => inner.Emit(ApiError("429")));
+        inner.Scripts.Enqueue(() => inner.Emit(Success()));
+
+        await sut.SendMessageAsync("сделай");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+        await WaitForAsync(() => !sut.FallbackTurnActive, "завершение оркестрации");
+
+        inner.Attempts.Should().Equal([("opencode-go", "oc-model"), ("opencode-go", "oc-model"), ("deepseek", "deepseek-chat")]);
+        var now = DateTimeOffset.UtcNow;
+        health.UnavailableUntil("opencode-go").Should().BeCloseTo(now.AddMinutes(ProviderHealthRegistry.CooldownMinutes),
+            TimeSpan.FromMinutes(2), "срок провайдер не сообщал — прежний TTL");
+        health.UnavailableUntil("opencode-go#2").Should().BeCloseTo(now.AddMinutes(ProviderHealthRegistry.CooldownMinutes),
+            TimeSpan.FromMinutes(2));
+    }
+
+    // Провайдер с Retry-порогом 100 мс и «мёртвым» вторым шагом цепочки (без ApiKey):
+    // после обрыва ожидания повтора цепочка кандидата не даёт — next is null.
+    private static LlmProviderRegistry RetryProviderWithDeadStep() =>
+        new(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["LlmProviders:Retry:AbortRetryDelayMs"] = "100",
+            ["LlmProviders:oc:ApiKey"] = "k",
+            ["LlmProviders:oc:AnthropicBaseUrl"] = "https://oc.example.com",
+            ["LlmProviders:oc:Models:0:Id"] = "oc-model",
+            ["LlmProviders:dead:AnthropicBaseUrl"] = "https://dead.example.com",
+            ["LlmProviders:dead:Models:0:Id"] = "dead-chat",
+        }).Build(), health: null);
+
+    // Последний живой шаг на короткой паузе RateLimit: цепочка кандидата не даёт (второй шаг
+    // не настроен) — ход дожидается паузы и повторяет той же пары вместо «Ни одна не ответила».
+    [Fact]
+    public async Task ХодНаПоследнемШаге_КороткийRateLimit_ДожидаетсяИПовторяет()
+    {
+        var providers = RetryProviderWithDeadStep();
+        var (sut, inner) = BuildSut(BuildPool("acc-a"), providers, model: "oc-model", provider: "oc",
+            chain: ["oc-model", "dead-chat"]);
+        inner.OnInterrupt = () => inner.Emit(new ExitedMessage());
+
+        // 429 с Retry-After 150 мс (≥ Retry-порога 100 мс): обрыв → next is null → ожидание ~150 мс → повтор
+        inner.Scripts.Enqueue(() => inner.Emit(new ApiRetryMessage(1, 150, "429", "rate limited")));
+        inner.Scripts.Enqueue(() => inner.Emit(Success()));
+
+        await sut.SendMessageAsync("сделай");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+        await WaitForAsync(() => !sut.FallbackTurnActive, "завершение оркестрации");
+
+        inner.Attempts.Should().Equal([("oc", "oc-model"), ("oc", "oc-model")],
+            "одна короткая пауза — дождаться и повторить той же пары");
+        Downstream().OfType<ResultMessage>().Should().ContainSingle()
+            .Which.Subtype.Should().Be("success", "ход состоялся, а не «Ни одна не ответила»");
+        Downstream().OfType<ProviderSwitchedMessage>().Should().BeEmpty("подмен не было");
+    }
+
+    // Пауза дольше порога (35 с > 30 с) — ждать нечего: честный финал, ожидания нет.
+    [Fact]
+    public async Task ХодНаПоследнемШаге_ДолгаяПаузаRateLimit_ЧестныйФиналБезОжидания()
+    {
+        var providers = RetryProviderWithDeadStep();
+        var (sut, inner) = BuildSut(BuildPool("acc-a"), providers, model: "oc-model", provider: "oc",
+            chain: ["oc-model", "dead-chat"]);
+        inner.OnInterrupt = () => inner.Emit(new ExitedMessage());
+
+        // 429 с Retry-After 35 с: больше RateLimitWaitThreshold — ход завершается ошибкой сразу
+        inner.Scripts.Enqueue(() => inner.Emit(new ApiRetryMessage(1, 35_000, "429", "rate limited")));
+
+        await sut.SendMessageAsync("сделай");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+        await WaitForAsync(() => !sut.FallbackTurnActive, "завершение оркестрации");
+
+        inner.Attempts.Should().HaveCount(1, "долгую паузу не ждём — честный финал");
+        Downstream().OfType<ResultMessage>().Should().ContainSingle()
+            .Which.Subtype.Should().Be("error");
+    }
+
     // ===== GLM-Q1: [1310] Weekly/Monthly Limit Exhausted → UsageLimit → общий кулдаун GLM =====
     // Цепочка: glm-a → glm-b (ОДНА ключевая запись «glm», одна квота) → deepseek. Первая попытка
     // на GLM — боевой обезличенный [1310]… с статусом 429: класс UsageLimit → штатный

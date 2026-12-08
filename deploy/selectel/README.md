@@ -1880,9 +1880,26 @@ systemctl --user -M ccs@ restart ccs                                            
 curl -s -X PUT -H "$H" -H 'Content-Type: application/json' -d '{"route":"tier:medium"}' $B/api/admin/local-actions/chat-new
 ```
 
-Места «Чат с персоной» и «Исполнитель задач» остались на `tier:strong`. Поэтому в пикере чата
-с ассистентом строка «По умолчанию» называет Kimi: фронт подписывает её по месту
-`chat-persona`, хотя сам чат создаётся на DeepSeek Flash.
+В Р41 место «Чат с персоной» осталось на `tier:strong`, и в пикере чата с ассистентом строка
+«По умолчанию» называла Kimi: фронт подписывает её по месту `chat-persona`, хотя сам чат
+создавался на DeepSeek Flash. Закрыто в Р42 — абзац ниже.
+
+**Чаты с персонами (Р42, 2026-12-08).** По решению владельца место «Чат с персоной»
+(`chat-persona`) тоже переведено со `tier:strong` на `tier:medium` — DeepSeek Flash. Действует на
+персоны без своей модели (`model`/`tierStrong`/`tierMedium`/`tierWeak` пустые); закреплённая
+персона идёт своей. Слоты не тронуты. Снимок до правки — с датой в имени, чтобы повтор не затирал
+прежний: `/root/local-actions.pre-r42-<UTC>.json` (сейчас `…pre-r42-20261208T191915Z.json`).
+Правка и откат — одна PUT-команда (окружение `B`, `H` — как выше):
+
+```bash
+S=/root/local-actions.pre-r42-$(date -u +%Y%m%dT%H%M%SZ).json; cp -p /srv/ccs/data/local-actions.json $S
+curl -s -X PUT -H "$H" -H 'Content-Type: application/json' -d '{"route":"tier:medium"}' $B/api/admin/local-actions/chat-persona
+# откат:
+curl -s -X PUT -H "$H" -H 'Content-Type: application/json' -d '{"route":"tier:strong"}' $B/api/admin/local-actions/chat-persona
+```
+
+Править `local-actions.json` руками на живом сервисе нельзя: стор держит места в памяти и при
+первой же записи из API или интерфейса перепишет файл своим снимком.
 
 **Проверка 2026-12-08** (стенд `b740eeed`):
 
@@ -1892,6 +1909,16 @@ curl -s -X PUT -H "$H" -H 'Content-Type: application/json' -d '{"route":"tier:me
 | «Сейчас пойдёт» | `chat-new` → `deepseek-v4.1-flash` (`place-assignment`; было `kimi-k3.1-pro`); `chat-persona`, `tasks-executor` → `kimi-k3.1-pro`; слоты не изменились |
 | Пикер | Playwright, `admin`, 1280 px, новый чат: справа роль у всех семи строк («Универсальная», «Сильная» ×5, «Лёгкая»), «Ультра» нет; кнопка — «DeepSeek Flash», тултип «Модель: Универсальная (DeepSeek Flash)»; модель созданного чата в `/api/chats` — `deepseek-v4.1-flash` |
 | Стенд | после рестарта `/api/health` 204, `ccs` `active` |
+
+**Проверка Р42 2026-12-08:**
+
+| Что | Факт |
+|---|---|
+| Место | `PUT …/local-actions/chat-persona` 200; в файле `chat-persona: tier:medium`; `wiki-judge`, `team-implement-plan`, `project-background` — `tier:strong`, как были |
+| «Сейчас пойдёт» | `chat-new`, `chat-persona` → `deepseek-v4.1-flash` (`place-assignment`); слоты `kimi-k3.1-pro` / `deepseek-v4.1-flash` / `minimax-m3.1-flash` |
+| Пикер | Playwright через туннель, `admin`, 1280 px: в чате с ассистентом и в чате с явной персоной «Ассистент» (модель не закреплена) кнопка «DeepSeek Flash», строка «По умолчанию (Универсальная (DeepSeek Flash))» |
+| Ответ | 17+25 → «42», 19+19 → «38»; модель чата после хода `deepseek-v4.1-flash`, провайдер `opencode` |
+| Попутно | в те же секунды из интерфейса админом применён пресет «Tiers» и `tasks-executor` → `tier:medium`, `chat-title` → `tier:weak`; это не правка Р42 — по журналу `ccs` |
 
 ## Агент устройства
 

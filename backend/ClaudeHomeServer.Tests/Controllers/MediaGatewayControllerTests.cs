@@ -309,6 +309,35 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         record.GetProperty("status").GetString().Should().Be("completed");
     }
 
+    // ── К6 доработка: снятие задачи из очереди → исход cancelled в журнале ─────
+
+    [Fact]
+    public async Task SnyatayaZadachaVZhurnaleIshodCancelled()
+    {
+        ResetMedia();
+        var (key, _) = await IssueKeyAsync(_factory);
+        using var client = KeyClient(_factory, key);
+        var submit = await client.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new { op = "generate", prompt = "лес", count = 1 }));
+        submit.EnsureSuccessStatusCode();
+        var jobId = (await submit.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+
+        // Снятие ожидающей задачи: фейк-шов подтверждает отмену (CancelResult = true по умолчанию)
+        var del = await client.DeleteAsync($"/api/media-gw/v1/jobs/{jobId}");
+        del.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        _factory.Media.Cancelled.Should().ContainSingle("снята именно задача шва");
+
+        // Журнал: одна запись finished с outcome=cancelled по ключу id задачи шлюза
+        var day = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        var lines = File.ReadAllLines(Path.Combine(_factory.TempDir, "local-media-history", day + ".jsonl"));
+        var finished = lines
+            .Where(l => l.Contains($"\"id\":\"{jobId}\"") && l.Contains("\"t\":\"finished\""))
+            .ToList();
+        finished.Should().HaveCount(1, "снятие пишет ровно одну запись finished");
+        finished.Single().Should().Contain("\"outcome\":\"cancelled\"",
+            "снятая задача — не failed (MediaGatewayController.DeleteJob)");
+    }
+
     // ── Фейк шва ───────────────────────────────────────────────────────────────
 
     public sealed class FakeLocalImageMedia : ILocalImageMedia

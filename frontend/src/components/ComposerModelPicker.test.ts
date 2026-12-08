@@ -64,6 +64,8 @@ vi.mock('../lib/api', async (importOriginal) => {
             { value: 'gemma-4-26b-a4b', displayName: 'Gemma 4 26B-A4B · окно 256K', provider: 'local-video-gemma', description: 'Локальная универсальная модель', contextWindow: 256_000 },
             { value: 'MiniMax-M3.1-Flash[1m]', displayName: 'MiniMax M3.1 Flash', provider: 'minimax', description: 'Быстрая облачная модель', contextWindow: 1_000_000 },
             { value: 'gpt-6.2-sol', displayName: 'Сильная (GPT)', provider: 'gpt', description: 'Сильная модель для долгих задач', contextWindow: 1_000_000 },
+            // Прямой DeepSeek API — группа стоит ПОСЛЕДНЕЙ (решение Андрея 08.12)
+            { value: 'deepseek-v4.2', displayName: 'DeepSeek V4.2', provider: 'deepseek', description: 'Модель прямого DeepSeek API', contextWindow: 128_000 },
             // Класс цены вне словаря ('ultra'): строка в меню есть, слова цены нет — цену не выдумываем
             { value: 'mystery-1', displayName: 'Mystery M1', provider: 'mystery', description: 'Модель с незнакомым классом цены', contextWindow: 128_000 },
           ],
@@ -76,6 +78,7 @@ vi.mock('../lib/api', async (importOriginal) => {
             'local-video-gemma': { provider: 'local-video-gemma', ...caps('Локальная Gemma 4 (Video)', true, 'free') },
             minimax: { provider: 'minimax', ...caps('MiniMax', false, 'cheap') },
             gpt: { provider: 'gpt', ...caps('ChatGPT', false, 'expensive') },
+            deepseek: { provider: 'deepseek', ...caps('DeepSeek', false, 'cheap') },
             // 'ultra' вне COST_TIER_PILL: бэк может вернуть класс, которого фронт не знает
             mystery: { provider: 'mystery', ...caps('Mystery', false, 'ultra') },
           },
@@ -107,14 +110,18 @@ describe('ComposerModelPicker: группа «Локальные»', () => {
   });
 });
 
-describe('ComposerModelPicker: GPT первым и с подсветкой', () => {
-  it('группа GPT идёт первой среди провайдеров и помечена accent', async () => {
+describe('ComposerModelPicker: порядок групп провайдеров', () => {
+  // Андрей 08.12: GPT по-прежнему первой, группа deepseek (прямой DeepSeek API) —
+  // последней, после всех, включая «Локальные»; цветовое выделение (accent) снято —
+  // оно больше не ставится ни одной группе.
+  it('GPT первой, deepseek последней (после «Локальных»), accent нет ни у одной группы', async () => {
     await loadModels();
     renderToStaticMarkup(createElement(ComposerModelPicker, { value: 'gpt-6.2-sol', onChange: () => {}, started: false }));
     const providerGroups = captured.groups.filter(g => g.key !== '__default' && g.key !== '__local');
     expect(providerGroups[0].key).toBe('gpt');
-    expect(providerGroups[0].accent).toBe(true);
-    expect(providerGroups.slice(1).every(g => !g.accent)).toBe(true);
+    // deepseek — последней из ВСЕХ групп, включая «Локальные» (rank 3 > 2)
+    expect(captured.groups[captured.groups.length - 1].key).toBe('deepseek');
+    expect(captured.groups.every(g => !g.accent)).toBe(true);
   });
 });
 
@@ -129,7 +136,7 @@ describe('ComposerModelPicker: строка модели — имя · тип с
     await loadModels();
     renderToStaticMarkup(createElement(ComposerModelPicker, { value: 'gpt-6.2-sol', onChange: () => {}, started: false }));
     const items = modelItems();
-    expect(items).toHaveLength(8);
+    expect(items).toHaveLength(9);
     const byValue = new Map(items.map(i => [i.value, i]));
     const expectRow = (value: string, label: string, typeWord: string | undefined, win: string) => {
       const row: ComposerMenuItem = byValue.get(value)!;
@@ -151,6 +158,8 @@ describe('ComposerModelPicker: строка модели — имя · тип с
     // описание модели (голый id не показываем), тип — из роли «Сильная» (S8-д, major 1+2)
     expectRow('gpt-6.2-sol', 'Модель для долгих задач', MODEL_CLASS_TITLE.strong, '1M');
     expectRow('mystery-1', 'Mystery M1', undefined, '128K');
+    // Прямой DeepSeek API: имя как есть, класс по id неизвестен — слова типа нет
+    expectRow('deepseek-v4.2', 'DeepSeek V4.2', undefined, '128K');
     // Ценовое слово не выводится ни в одной строке (COST_TIER_PILL убран из списка)
     for (const item of items) {
       for (const word of Object.values(COST_TIER_PILL)) {

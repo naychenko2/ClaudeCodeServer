@@ -184,6 +184,58 @@ describe('FileViewer мобильный (хвосты R-P4)', () => {
     expect(countRendered(), 'после клика окно всё ещё в пределе').toBeLessThanOrEqual(1000);
   });
 
+  // R-P4д3 (Major 1): после перехода к строке 9000 и смены запроса совпадение
+  // в НАЧАЛЕ файла не теряется: кнопка перехода есть (совпадение левее окна),
+  // по клику совпадение в DOM, окно в пределе. Мутация «matchBeyond снова
+  // только вправо» → после смены запроса кнопки нет → red.
+  it('R-P4д3: совпадение левее окна — кнопка перехода есть и работает', async () => {
+    const lines = Array.from({ length: 10000 }, (_, i) => `line-${String(i + 1).padStart(4, '0')}`);
+    lines[8999] = 'NEEDLE here';
+    lines[4] = 'EARLY here';
+    contentSpy!.mockResolvedValue({ content: lines.join('\n'), isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 1 });
+    const { container } = mountViewer(true);
+    await flush();
+    await typeInFind(container, 'needle');
+    const jump = findNodeByAttr(container, 'data-testid', 'mobile-code-jump-to-match');
+    expect(jump, 'кнопка перехода к строке 9000 на месте').not.toBeNull();
+    await act(async () => { (reactProps(jump as never) as { onClick: () => void }).onClick(); });
+    // Окно у строки 9000 (8800–9800): меняем запрос на совпадение в начале файла
+    await typeInFind(container, 'early');
+    expect(textNodes(container as never).join(''), 'до клика EARLY не в DOM').not.toContain('EARLY');
+    const jump2 = findNodeByAttr(container, 'data-testid', 'mobile-code-jump-to-match');
+    expect(jump2, 'кнопка для совпадения левее окна на месте').not.toBeNull();
+    expect(textNodes(jump2 as never).join(''), 'кнопка называет строку 5').toContain('строка 5');
+    await act(async () => { (reactProps(jump2 as never) as { onClick: () => void }).onClick(); });
+    const text = textNodes(container as never).join('');
+    expect(text, 'после клика совпадение видно').toContain('EARLY here');
+    const countRendered = () => textNodes(container as never).filter(t => /^line-\d{4}$/.test(t)).length;
+    expect(countRendered(), 'окно всё ещё в пределе MOBILE_CODE_WINDOW').toBeLessThanOrEqual(1000);
+  });
+
+  // R-P4д3 (Major 2): после перехода к совпадению шапка файла достижима —
+  // при windowStart > 0 есть кнопка «В начало», по клику строка 1 в DOM,
+  // а старое совпадение остаётся достижимым (кнопка matchAfter). Мутация
+  // «убрать кнопку В начало» → строка 1 недостижима → red.
+  it('R-P4д3: после перехода к совпадению шапка достижима — кнопка «В начало»', async () => {
+    const lines = Array.from({ length: 10000 }, (_, i) => `line-${String(i + 1).padStart(4, '0')}`);
+    lines[8999] = 'NEEDLE here';
+    contentSpy!.mockResolvedValue({ content: lines.join('\n'), isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 1 });
+    const { container } = mountViewer(true);
+    await flush();
+    await typeInFind(container, 'needle');
+    const jump = findNodeByAttr(container, 'data-testid', 'mobile-code-jump-to-match');
+    expect(jump, 'кнопка перехода на месте').not.toBeNull();
+    await act(async () => { (reactProps(jump as never) as { onClick: () => void }).onClick(); });
+    expect(textNodes(container as never).join('\n'), 'окно у строки 9000: строка 1 не отрендерена').not.toContain('line-0001');
+    const toStart = findNodeByAttr(container, 'data-testid', 'mobile-code-to-start');
+    expect(toStart, 'кнопка «В начало» на месте').not.toBeNull();
+    await act(async () => { (reactProps(toStart as never) as { onClick: () => void }).onClick(); });
+    const text = textNodes(container as never).join('\n');
+    expect(text, 'после клика строка 1 видна').toContain('line-0001');
+    expect(text, 'окно в начале: строка 1001 не отрендерена').not.toContain('line-1001');
+    expect(findNodeByAttr(container, 'data-testid', 'mobile-code-jump-to-match'), 'совпадение на 9000 остаётся достижимым').not.toBeNull();
+  });
+
   // R-P4х m1: смена файла НА МЕСТЕ (onFilesChanged — внешняя правка, компонент не
   // перемонтируется) сбрасывает окно до 1000 строк. Мутация «убрать сброс при смене
   // контента» → файл B рендерится со старым окном 2000 → 'b-1001' виден → red.

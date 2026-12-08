@@ -1,4 +1,4 @@
-import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { AlertTriangle, X, File, Trash2, Maximize2, Columns2, RotateCcw, Save, Download, Music, Menu, SquarePen, Eye, Code, Copy, Check, FileDiff, History, Users, MessageCircle, MessageSquare, ChevronLeft, ChevronRight, TableOfContents, Lightbulb, StickyNote, SquareStack, GitBranch, Search } from 'lucide-react';
 import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism-light';
 import { oneLight, oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
@@ -3022,9 +3022,12 @@ function BlameView({ lines }: { lines: GitBlameLine[] }) {
 // на телефоне десятки тысяч DOM-узлов; виртуализация не заводится (постановка
 // задачи это запрещает явно). Хвост R-P4х (M1): поиск НЕ расширяет окно —
 // иначе совпадение на строке 9000 файла в 10 тыс. строк снимало бы потолок
-// рендера. Совпадение за окном достижимо кнопкой «показать совпадение (строка
-// N)»: она открывает окно вокруг совпадения, отрендерено по-прежнему не больше
-// окна. Инвариант: строк в DOM ≤ MOBILE_CODE_WINDOW при любом состоянии поиска.
+// рендера. Совпадение на ЛЮБОЙ из сторон окна достижимо кнопкой «показать
+// совпадение (строка N)» (R-P4д3, Major 1): она открывает окно вокруг
+// совпадения, отрендерено по-прежнему не больше окна. Если голова файла
+// скрыта (windowStart > 0), сверху появляется кнопка «В начало» (R-P4д3,
+// Major 2): после перехода к совпадению на строке 9000 шапка достижима.
+// Инвариант: строк в DOM ≤ MOBILE_CODE_WINDOW при любом состоянии поиска.
 const MOBILE_CODE_WINDOW = 1000;
 // Сколько строк показать до совпадения при переходе к нему
 const MATCH_LEAD = 200;
@@ -3045,8 +3048,13 @@ function MobileCodeView({ content, query }: { content: string; query: string }) 
     return lines.findIndex(l => l.toLowerCase().includes(q));
   }, [lines, q]);
   const windowEnd = Math.min(windowStart + windowSize, lines.length);
-  // Совпадение за окном — кнопка перехода; окно при этом НЕ расширяется (M1)
-  const matchBeyond = firstMatchLine >= windowEnd;
+  // Совпадение за окном — кнопка перехода; окно при этом НЕ расширяется (M1).
+  // R-P4д3 (Major 1): кнопка — для совпадения на ЛЮБОЙ стороне окна. Старый
+  // matchBeyond смотрел только вправо: после перехода к строке 9000 и смены
+  // запроса совпадение на строке 5 терялось молча — кнопки не было, строка
+  // не рендерилась, scrollIntoView не срабатывал.
+  const matchBefore = firstMatchLine >= 0 && firstMatchLine < windowStart;
+  const matchAfter = firstMatchLine >= 0 && firstMatchLine >= windowEnd;
   const firstRef = useRef<HTMLSpanElement | null>(null);
   useEffect(() => {
     // Границы окна в зависимостях: после смены окна строка совпадения появляется
@@ -3086,9 +3094,41 @@ function MobileCodeView({ content, query }: { content: string; query: string }) 
   };
 
   const hidden = lines.length - windowEnd;
+  // Общий стиль кнопок навигации окна и перехода к совпадению
+  const ghostBtn: CSSProperties = {
+    display: 'flex', alignItems: 'center', justifyContent: 'center',
+    width: '100%', minHeight: 44, marginTop: 8,
+    background: 'transparent', border: `1px solid ${C.border}`, borderRadius: R.lg,
+    fontFamily: FONT.sans, fontSize: FS.sm, color: C.accent, cursor: 'pointer',
+  };
+  // Переход к совпадению: окно вокруг совпадения (MATCH_LEAD строк до него),
+  // размер окна не растёт — инвариант «строк в DOM ≤ MOBILE_CODE_WINDOW»
+  const jumpToMatch = (
+    <button
+      data-testid="mobile-code-jump-to-match"
+      onClick={() => setWin(w => ({ ...w, start: Math.max(0, firstMatchLine + 1 - MATCH_LEAD) }))}
+      style={ghostBtn}
+    >
+      Показать совпадение (строка {firstMatchLine + 1})
+    </button>
+  );
 
   return (
     <div data-selection-scope="doc" data-selection-priority="2" style={{ fontFamily: FONT.mono, fontSize: 12.5, lineHeight: 1.55, overflowX: 'hidden', paddingBottom: 24 }}>
+      {/* R-P4д3 (Major 1): совпадение ЛЕВЕЕ окна — кнопка сверху, до строк */}
+      {matchBefore && jumpToMatch}
+      {/* R-P4д3 (Major 2): голова файла скрыта — кнопка «В начало», иначе после
+          перехода к совпадению на строке 9000 строки 1…8799 недостижимы, а
+          «Показать ещё N строк» считало только хвост и молчало про голову */}
+      {windowStart > 0 && (
+        <button
+          data-testid="mobile-code-to-start"
+          onClick={() => setWin(w => ({ ...w, start: 0 }))}
+          style={ghostBtn}
+        >
+          В начало
+        </button>
+      )}
       {lines.slice(windowStart, windowEnd).map((text, i) => {
         const lineNo = windowStart + i;
         return (
@@ -3103,30 +3143,12 @@ function MobileCodeView({ content, query }: { content: string; query: string }) 
           </div>
         );
       })}
-      {matchBeyond && (
-        <button
-          data-testid="mobile-code-jump-to-match"
-          onClick={() => setWin(w => ({ ...w, start: Math.max(0, firstMatchLine + 1 - MATCH_LEAD) }))}
-          style={{
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            width: '100%', minHeight: 44, marginTop: 8,
-            background: 'transparent', border: `1px solid ${C.border}`, borderRadius: R.lg,
-            fontFamily: FONT.sans, fontSize: FS.sm, color: C.accent, cursor: 'pointer',
-          }}
-        >
-          Показать совпадение (строка {firstMatchLine + 1})
-        </button>
-      )}
+      {matchAfter && jumpToMatch}
       {hidden > 0 && (
         <button
           data-testid="mobile-code-more"
           onClick={() => setWin(w => ({ ...w, size: w.size + MOBILE_CODE_WINDOW }))}
-          style={{
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            width: '100%', minHeight: 44, marginTop: 8,
-            background: 'transparent', border: `1px solid ${C.border}`, borderRadius: R.lg,
-            fontFamily: FONT.sans, fontSize: FS.sm, color: C.accent, cursor: 'pointer',
-          }}
+          style={ghostBtn}
         >
           Показать ещё {hidden} строк
         </button>

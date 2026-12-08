@@ -685,14 +685,14 @@ describe('Мобильная шапка: одна строка при видим
     act(() => { tablet.root.unmount(); });
   });
 
-  it('к5.2 · обычный чат, 360, Ctx видима: второй строки нет; индикатор хода сохранён', () => {
+  it('к5.2 · обычный чат, 360, Ctx видима: второй строки нет; статус хода в подзаголовке (Ч1)', () => {
     (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
     const h = header({ isMobile: true, ctxEstimate: ctxWithPct, isWaiting: true, items: [userMsg, toolUse('t1')] });
     const root = toolbarRoot(h.container);
     expect(root.style.flexWrap, 'обычный мобильный чат не получает второй ряд').toBe('nowrap');
     expect(hasCtxPill(h.container), 'пилюля Ctx остаётся в шапке').toBe(true);
-    // индикатор обычного хода на месте (его не вытеснить из шапки)
-    expect(h.turn().length).toBe(1);
+    // статус хода на месте (Ч1: подзаголовок — «думает · 0:00», старого индикатора нет)
+    expect(findAll(h.container, 'chat-mobile-turn').length).toBe(1);
     act(() => { h.root.unmount(); });
   });
 
@@ -790,9 +790,9 @@ describe('«Шторка»: подробности хода — в сущест�
     (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
     stubHistoryLocation();
     const h = header({ isMobile: true, onBack: () => {}, isWaiting: true, items: [userMsg, toolUse('t1')] });
-    // видимое в шапке не меняется: короткая форма + полная в title (к6.6)
-    expect(textNodes(h.turn()[0]).join('')).toBe('идёт');
-    expect(h.turn()[0].getAttribute('title')).toContain('1 действие');
+    // Ч1: в шапке статус-подзаголовок «думает · 0:00», старого индикатора нет
+    expect(findAll(h.container, 'chat-mobile-turn').length).toBe(1);
+    expect(findAll(h.container, 'chat-mobile-turn')[0].getAttribute('title')).toBeFalsy();
     openSheet(h.container);
     const notes = turnNotes();
     expect(notes.length, 'строка подробностей в шторке ровно одна').toBe(1);
@@ -842,14 +842,12 @@ describe('«Шторка»: подробности хода — в сущест�
     // живой → живой с СОВПАДАЮЩИМ индексом реплики: идентичность по одному индексу здесь
     // та же (0), поэтому без привязки к чату прежний отсчёт пережил бы переход
     render({ session: { ...session, id: 's-live' } as Session, isWaiting: true, items: [userMsg, toolUse('t2')] });
-    expect(h.turn().length, 'живой ход нового чата показан').toBe(1);
-    expect(textNodes(h.turn()[0]).join(''), 'видимая форма на 360 — короткая').toBe('идёт');
-    const title = h.turn()[0].getAttribute('title');
-    expect(title, 'секунд прежнего хода нет').not.toContain('5 с');
-    expect(title, 'отсчёт нового хода — со своего нуля').toContain('0 с');
-    expect(title, 'действия — своего хода').toContain('1 действие');
+    // Ч1: идентичность держит статус-подзаголовок — прежних 5 с в нём нет
+    expect(findAll(h.container, 'chat-mobile-turn').length, 'живой ход нового чата показан').toBe(1);
+    const sub = textNodes(findAll(h.container, 'chat-mobile-turn')[0]).join('');
+    expect(sub, 'видимая форма — «думает · 0:00»').toBe('думает · 0:00');
     act(() => { vi.advanceTimersByTime(1_000); });
-    expect(h.turn()[0].getAttribute('title'), 'тик идёт от нуля нового хода, а не от 5 с').toContain('1 с');
+    expect(textNodes(findAll(h.container, 'chat-mobile-turn')[0]).join(''), 'тик идёт от нуля нового хода, а не от 5 с').toBe('думает · 0:01');
     // шторка нового чата — со своими деталями (та же открытая шторка, что была у прежнего)
     expect(textNodes(turnNotes()[0]).join('')).toBe('идёт · 1 с · 1 действие');
     act(() => { h.root.unmount(); });
@@ -870,5 +868,38 @@ describe('«Шторка»: подробности хода — в сущест�
     openSheet(c.container);
     expect(turnNotes().length).toBe(0);
     act(() => { c.root.unmount(); });
+  });
+
+  // Дельта R-Ч6д, ловившая «флак» к5.2/к7.1/к7.3, гоняла файл в окно, когда ассерты
+  // тройки были ещё в прежней формулировке (ожидание chat-turn-status на мобиле), а
+  // компонент уже нёс Ч1 (на мобиле вместо него рисуется chat-mobile-turn): старая
+  // пара падает на новом компоненте каждый прогон — проверено в копии дерева, 2/2.
+  // Разбор показал и настоящую дыру покрытия: к7.3 проходит смену чата через ПУСТОЙ
+  // (промежуточный) чат — его ветка !isWaiting гасит затравку useMobileTurn, поэтому
+  // ПРЯМОЙ переход живой → живой (isWaiting=true на обоих) тест не ловил, и сброс
+  // затравки по id чата (правка Ч1д Major 2) жил без собственной проверки. Здесь он
+  // проверен: ассерты не ослаблены — усилены.
+  it('к7.5 · прямой переход живой → живой, без промежуточного пустого: отсчёт нового чата с нуля', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    stubHistoryLocation();
+    const h = header({ isMobile: true, onBack: () => {}, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    act(() => { vi.advanceTimersByTime(5_000); });
+    openSheet(h.container);
+    expect(textNodes(turnNotes()[0]).join(''), 'ход идёт — детали прежнего чата в открытой шторке').toContain('5 с');
+    // Прямой переход — тем же root'ом, без remount'а и без промежуточного чата
+    const render = (over: Record<string, unknown>) => act(() => {
+      h.root.render(createElement(ChatHeaderBar, { ...base, isMobile: true, onBack: () => {}, ...over } as never));
+    });
+    render({ session: { ...session, id: 's-live' } as Session, isWaiting: true, items: [userMsg, toolUse('t2')] });
+    // Затравка прошлого хода не переезжает: подзаголовок нового чата — со своего нуля
+    expect(findAll(h.container, 'chat-mobile-turn').length, 'живой ход нового чата показан').toBe(1);
+    expect(textNodes(findAll(h.container, 'chat-mobile-turn')[0]).join(''), 'видимая форма — «думает · 0:00»').toBe('думает · 0:00');
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(textNodes(findAll(h.container, 'chat-mobile-turn')[0]).join(''), 'тик нового хода от нуля, а не от 5 с').toBe('думает · 0:01');
+    // Индикатор шторки тикает от нуля нового хода: тик уже прошёл — 1 с; при переезде
+    // затравки прежнего чата было бы 6 с (5 до перехода + 1 тик)
+    expect(textNodes(turnNotes()[0]).join(''), 'детали шторки — нового хода с нуля').toBe('идёт · 1 с · 1 действие');
+    act(() => { h.root.unmount(); });
+    expect(turnNotes().length, 'со снятой шапкой снята и её шторка').toBe(0);
   });
 });

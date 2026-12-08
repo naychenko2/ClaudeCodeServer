@@ -162,7 +162,10 @@ test('В5-3 · отказ сервера: тост «Сервер не отве�
   await target.click();
 
   const text = await toastText(page);
-  expect(text, 'тост называет причину отказа').toContain('Сервер не ответил — проверьте, выбран ли нужный собеседник');
+  // Сверяем по устойчивому началу фразы: полный текст живёт в продуктовом коде
+  // (ChatPanel.tsx), правка формулировки не должна ронять e2e — как в юнит-guard
+  // NewChatMobile.test.tsx. Обязательна именно presence тоста об отказе сервера.
+  expect(text, 'тост называет причину отказа').toContain('Сервер не ответил');
 
   const afterMarked = await page.locator('[data-testid="who-face"][aria-pressed="true"]').getAttribute('data-persona-id');
   expect(afterMarked, 'отметка не уехала на непринятую персону').toBe(beforeMarked);

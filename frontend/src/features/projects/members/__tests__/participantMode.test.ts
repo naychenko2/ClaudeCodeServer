@@ -97,7 +97,7 @@ vi.mock('../../../../components/ui/Button', async () => {
 import { MembersStack } from '../MembersStack';
 import { OwnerSettingsNotice } from '../OwnerSettingsNotice';
 import {
-  ACCESS_REVOKED_TITLE, accessRevokedOwnerLine, canCreateChats, canWriteTasks, composerExecBlocked, guardTurnAction, ownerDecisionDeniedReason, taskWriteDeniedReason, TASK_WRITE_DENIED, turnDeniedReason, participantComposerGate, participantComposerText,
+  ACCESS_REVOKED_TITLE, accessRevokedOwnerLine, canCreateChats, canWriteTasks, composerExecBlocked, guardTurnAction, isSharedProject, ownerDecisionDeniedReason, taskWriteDeniedReason, TASK_WRITE_DENIED, turnDeniedReason, participantComposerGate, participantComposerText,
 } from '../participantGate';
 
 type FN = InstanceType<typeof FakeNode>;
@@ -288,7 +288,20 @@ describe('входы запуска хода вне композера (гейт
     const src = readFileSync(new URL('../../../../components/Composer.tsx', import.meta.url), 'utf8');
     expect(src).toContain('const isMember = isParticipant(project);');
     expect(src).toContain('participant={isMember}');
-    expect(src).toContain('sharedProject={isMember}');
+    // Хвост Ч4 (п.17 карты): sharedProject — признак «проект общий» (включая владельца),
+    // а не «я участник»: мутация «вернуть isMember» краснит это утверждение
+    expect(src).toContain('const isShared = isSharedProject(project);');
+    expect(src).toContain('sharedProject={isShared}');
+    expect(src).toContain('sharedProject: isShared,');
+  });
+
+  it('isSharedProject: общий для всех ролей, включая владельца; личный проект — нет', () => {
+    // Мутация «вернуть isParticipant» (только editor/reader) краснит строку с own
+    expect(isSharedProject(own)).toBe(true);
+    expect(isSharedProject(editor)).toBe(true);
+    expect(isSharedProject(reader)).toBe(true);
+    expect(isSharedProject(base)).toBe(false);
+    expect(isSharedProject(null)).toBe(false);
   });
 
   it.each(entries)('%s: владелец и обычный проект проходят', (name) => {

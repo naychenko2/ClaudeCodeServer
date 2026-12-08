@@ -2,7 +2,7 @@ import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Check, ChevronDown, Lock, MessageCircle, Users } from 'lucide-react';
 import { ICON_SIZE, ICON_STROKE } from './ui/icons';
 import type { Persona, AgentInfo } from '../types';
-import { C, FS, R, FONT, SHADOW, Z } from '../lib/design';
+import { C, FS, R, FONT, SHADOW, SP, Z } from '../lib/design';
 import { personaLabel } from '../lib/personas';
 import { modelProvider } from '../lib/models';
 import { PersonaAvatar } from '../features/personas/PersonaAvatar';
@@ -63,6 +63,176 @@ export const COMPANION_LOCKED_HINT = 'Собеседника меняет авт
 // выбрано / персона / .md-агент / закрыто по праву) — тест находит триггер в любом
 // состоянии и убеждается, что второй экземпляр селектора нигде не появился
 export const COMPANION_SELECTOR_TESTID = 'companion-selector';
+
+// ── Строки списка собеседника (Ч4): общий вид дропдауна и встраиваемого CompanionList ──
+
+// Заголовок группы/подгруппы в списке
+export function CompanionGroupHeader({ text }: { text: string }) {
+  return (
+    <div style={{
+      padding: '7px 10px 3px', fontSize: 10.5, fontWeight: 700, color: C.textMuted,
+      textTransform: 'uppercase', letterSpacing: '0.06em', fontFamily: FONT.sans,
+    }}>{text}</div>
+  );
+}
+
+// Строка персоны: аватар, «Роль (Имя)», краткое описание второй строкой, галка у выбранной
+export function CompanionPersonaRow({ persona, active, onPick }: {
+  persona: Persona; active: boolean; onPick: () => void;
+}) {
+  const desc = (persona.description ?? '').trim();
+  return (
+    <button
+      type="button"
+      data-companion-row={persona.id}
+      aria-pressed={active}
+      onClick={onPick}
+      onMouseEnter={e => { if (!active) (e.currentTarget as HTMLElement).style.background = C.accentLight; }}
+      onMouseLeave={e => { if (!active) (e.currentTarget as HTMLElement).style.background = 'transparent'; }}
+      style={{
+        width: '100%', display: 'flex', alignItems: 'center', gap: 9, padding: '8px 10px',
+        borderRadius: R.md, border: 'none', background: active ? C.accentLight : 'transparent',
+        cursor: 'pointer', textAlign: 'left',
+      }}
+    >
+      <PersonaAvatar persona={persona} size={28} />
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{ display: 'block', fontSize: 13, fontWeight: 600, color: C.textHeading, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {personaLabel(persona)}
+        </span>
+        {desc && (
+          <span style={{ display: 'block', fontSize: 11.5, color: C.textMuted, marginTop: 1, lineHeight: 1.35, overflow: 'hidden' }}>
+            {desc.length > 80 ? desc.slice(0, 80) + '…' : desc}
+          </span>
+        )}
+      </span>
+      {active && (
+        <Check size={15} strokeWidth={2.5} stroke={C.accent} style={{ flexShrink: 0 }} />
+      )}
+    </button>
+  );
+}
+
+// Строка .md-агента: цветная точка, имя, описание, галка у выбранного
+export function CompanionAgentRow({ agent, active, onPick }: {
+  agent: AgentInfo; active: boolean; onPick: () => void;
+}) {
+  const dot = agentDotColor(agent.color);
+  return (
+    <button
+      type="button"
+      data-companion-row={agent.fileName}
+      aria-pressed={active}
+      onClick={onPick}
+      onMouseEnter={e => { if (!active) (e.currentTarget as HTMLElement).style.background = C.accentLight; }}
+      onMouseLeave={e => { if (!active) (e.currentTarget as HTMLElement).style.background = 'transparent'; }}
+      style={{
+        width: '100%', display: 'flex', alignItems: 'flex-start', gap: 8, padding: '8px 10px',
+        borderRadius: R.md, border: 'none', background: active ? C.accentLight : 'transparent',
+        cursor: 'pointer', textAlign: 'left',
+      }}
+    >
+      <span style={{ width: 8, height: 8, borderRadius: '50%', background: dot, flexShrink: 0, marginTop: 5 }} />
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{ display: 'block', fontSize: 13, fontWeight: 600, color: C.textHeading }}>
+          {agent.name}
+        </span>
+        {agent.description && (
+          <span style={{ display: 'block', fontSize: 11.5, color: C.textMuted, marginTop: 1, lineHeight: 1.35, overflow: 'hidden' }}>
+            {agent.description.length > 80 ? agent.description.slice(0, 80) + '…' : agent.description}
+          </span>
+        )}
+      </span>
+      {active && (
+        <Check size={15} strokeWidth={2.5} stroke={C.accent} style={{ flexShrink: 0, marginTop: 2 }} />
+      )}
+    </button>
+  );
+}
+
+// Ч4: встраиваемый список собеседника без поповера — вкладка «Собеседник» шторки
+// «Чем отвечает». Те же строки и группы, что у дропдауна: «Без собеседника», Команда
+// проекта, Глобальные, Агенты AI. Замок по праву (locked) — строка-пояснение вместо списка.
+export function CompanionList({ personas, agents, selectedPersona, selectedAgentName, onSelect, sharedProject, locked }: {
+  personas: Persona[];
+  agents: AgentInfo[];
+  selectedPersona: Persona | null;
+  selectedAgentName: string | null;
+  onSelect: (sel: CompanionSelection) => void;
+  sharedProject?: boolean;
+  locked?: boolean;
+}) {
+  // Файлы-агенты из персон в списке не дублируем (фильтр — по всем персонам, как в дропдауне)
+  const personaHandles = new Set(personas.map(p => p.handle));
+  const plainAgents = agents.filter(a => !personaHandles.has(a.fileName));
+  const projectPersonas = personas.filter(isZonedPersona);
+  const allGlobalPersonas = personas.filter(p => p.scope === 'global' && !p.templateKey);
+  // В общем проекте глобальные персоны недоступны ни у кого (п.17 карты)
+  const regularGlobals = sharedProject ? [] : allGlobalPersonas;
+  const globalsHidden = !!sharedProject && allGlobalPersonas.length > 0;
+  const hasSelection = !!selectedPersona || !!selectedAgentName;
+
+  if (locked) {
+    return (
+      <div data-companion-locked="" style={{
+        display: 'flex', alignItems: 'center', gap: SP.sm, padding: `${SP.sm}px 10px`,
+        fontSize: FS.sm, color: C.textMuted, fontFamily: FONT.sans, lineHeight: 1.35,
+      }}>
+        <Lock size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} style={{ flexShrink: 0 }} />
+        {COMPANION_LOCKED_HINT}
+      </div>
+    );
+  }
+  if (projectPersonas.length === 0 && regularGlobals.length === 0 && plainAgents.length === 0) {
+    return (
+      <div data-companion-empty="" style={{ padding: `${SP.sm}px 10px`, fontSize: FS.sm, color: C.textMuted, fontFamily: FONT.sans }}>
+        Персон пока нет
+      </div>
+    );
+  }
+  return (
+    <div data-companion-list="" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+      {hasSelection && (
+        <button
+          type="button"
+          data-companion-none=""
+          onClick={() => onSelect({ persona: null, agent: null })}
+          style={{
+            width: '100%', display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px',
+            borderRadius: R.md, border: 'none', background: 'transparent', cursor: 'pointer',
+            textAlign: 'left', color: C.textMuted, fontSize: 12.5, fontFamily: FONT.sans,
+          }}
+        >
+          <span style={{ width: 20, height: 20, borderRadius: R.full, border: `1.5px dashed ${C.border}`, flexShrink: 0 }} />
+          Без собеседника
+        </button>
+      )}
+      {projectPersonas.length > 0 && <CompanionGroupHeader text="Команда проекта" />}
+      {projectPersonas.map(p => (
+        <CompanionPersonaRow key={p.id} persona={p} active={selectedPersona?.id === p.id}
+          onPick={() => onSelect({ persona: p, agent: null })} />
+      ))}
+      {regularGlobals.length > 0 && <CompanionGroupHeader text="Глобальные" />}
+      {regularGlobals.map(p => (
+        <CompanionPersonaRow key={p.id} persona={p} active={selectedPersona?.id === p.id}
+          onPick={() => onSelect({ persona: p, agent: null })} />
+      ))}
+      {plainAgents.length > 0 && <CompanionGroupHeader text="Агенты AI" />}
+      {plainAgents.map(a => (
+        <CompanionAgentRow key={a.fileName} agent={a} active={selectedAgentName === a.fileName}
+          onPick={() => onSelect({ persona: null, agent: a })} />
+      ))}
+      {globalsHidden && (
+        <div style={{
+          marginTop: 2, padding: '6px 10px 4px', borderTop: `1px solid ${C.divider}`,
+          fontSize: FS.xs, color: C.textMuted, lineHeight: 1.35, fontFamily: FONT.sans,
+        }}>
+          Глобальные персоны в общем проекте недоступны
+        </div>
+      )}
+    </div>
+  );
+}
 
 // Единый селектор «собеседника» чата: персоны (наша фича) и стандартные .md-агенты
 // Claude в одном дропдауне. Заменяет пару PersonaSelector + AgentSelector в композере.
@@ -214,80 +384,27 @@ export function CompanionSelector({ personas, agents, selectedPersona, selectedA
         borderRadius: R.xl, boxShadow: SHADOW.dropdown, padding: 4, zIndex: Z.dropdown,
       };
 
-  // Заголовок группы/подгруппы в списке
-  const groupHeader = (text: string) => (
-    <div key={`h-${text}`} style={{
-      padding: '7px 10px 3px', fontSize: 10.5, fontWeight: 700, color: C.textMuted,
-      textTransform: 'uppercase', letterSpacing: '0.06em', fontFamily: FONT.sans,
-    }}>{text}</div>
+  // Строки списка — общие для дропдауна и встраиваемого CompanionList (Ч4):
+  // заголовок группы, персона, .md-агент. Выбор приходит колбэком onPick
+  const groupHeader = (text: string) => <CompanionGroupHeader key={`h-${text}`} text={text} />;
+
+  const personaItem = (persona: Persona) => (
+    <CompanionPersonaRow
+      key={`p-${persona.id}`}
+      persona={persona}
+      active={selectedPersona?.id === persona.id}
+      onPick={() => { onSelect({ persona, agent: null }); setOpen(false); }}
+    />
   );
 
-  const personaItem = (persona: Persona) => {
-    const active = selectedPersona?.id === persona.id;
-    // Краткое описание второй строкой — как у .md-агентов
-    const desc = (persona.description ?? '').trim();
-    return (
-      <button
-        key={`p-${persona.id}`}
-        onClick={() => { onSelect({ persona, agent: null }); setOpen(false); }}
-        onMouseEnter={e => { if (!active) (e.currentTarget as HTMLElement).style.background = C.accentLight; }}
-        onMouseLeave={e => { if (!active) (e.currentTarget as HTMLElement).style.background = 'transparent'; }}
-        style={{
-          width: '100%', display: 'flex', alignItems: 'center', gap: 9, padding: '8px 10px',
-          borderRadius: R.md, border: 'none', background: active ? C.accentLight : 'transparent',
-          cursor: 'pointer', textAlign: 'left',
-        }}
-      >
-        <PersonaAvatar persona={persona} size={28} />
-        <span style={{ flex: 1, minWidth: 0 }}>
-          <span style={{ display: 'block', fontSize: 13, fontWeight: 600, color: C.textHeading, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {personaLabel(persona)}
-          </span>
-          {desc && (
-            <span style={{ display: 'block', fontSize: 11.5, color: C.textMuted, marginTop: 1, lineHeight: 1.35, overflow: 'hidden' }}>
-              {desc.length > 80 ? desc.slice(0, 80) + '…' : desc}
-            </span>
-          )}
-        </span>
-        {active && (
-          <Check size={15} strokeWidth={2.5} stroke={C.accent} style={{ flexShrink: 0 }} />
-        )}
-      </button>
-    );
-  };
-
-  const agentItem = (agent: AgentInfo) => {
-    const active = selectedAgentName === agent.fileName;
-    const dot = agentDotColor(agent.color);
-    return (
-      <button
-        key={`a-${agent.fileName}`}
-        onClick={() => { onSelect({ persona: null, agent }); setOpen(false); }}
-        onMouseEnter={e => { if (!active) (e.currentTarget as HTMLElement).style.background = C.accentLight; }}
-        onMouseLeave={e => { if (!active) (e.currentTarget as HTMLElement).style.background = 'transparent'; }}
-        style={{
-          width: '100%', display: 'flex', alignItems: 'flex-start', gap: 8, padding: '8px 10px',
-          borderRadius: R.md, border: 'none', background: active ? C.accentLight : 'transparent',
-          cursor: 'pointer', textAlign: 'left',
-        }}
-      >
-        <span style={{ width: 8, height: 8, borderRadius: '50%', background: dot, flexShrink: 0, marginTop: 5 }} />
-        <span style={{ flex: 1, minWidth: 0 }}>
-          <span style={{ display: 'block', fontSize: 13, fontWeight: 600, color: C.textHeading }}>
-            {agent.name}
-          </span>
-          {agent.description && (
-            <span style={{ display: 'block', fontSize: 11.5, color: C.textMuted, marginTop: 1, lineHeight: 1.35, overflow: 'hidden' }}>
-              {agent.description.length > 80 ? agent.description.slice(0, 80) + '…' : agent.description}
-            </span>
-          )}
-        </span>
-        {active && (
-          <Check size={15} strokeWidth={2.5} stroke={C.accent} style={{ flexShrink: 0, marginTop: 2 }} />
-        )}
-      </button>
-    );
-  };
+  const agentItem = (agent: AgentInfo) => (
+    <CompanionAgentRow
+      key={`a-${agent.fileName}`}
+      agent={agent}
+      active={selectedAgentName === agent.fileName}
+      onPick={() => { onSelect({ persona: null, agent }); setOpen(false); }}
+    />
+  );
 
   // Схлопнутый триггер — аватар/иконка + шеврон без подписи (шеврон отличает список
   // выбора от кнопки-действия, поэтому остаётся и в узкой полосе). compactCompanion —

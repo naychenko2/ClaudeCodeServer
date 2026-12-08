@@ -20,6 +20,13 @@ import { RowNotice } from './RowNotice';
 import { FormatBody } from '../generation/format/FormatBody';
 import { FormatChip } from '../generation/format/FormatChip';
 import { groupExecutorRows, rowPriceShort, EXECUTOR_GROUP_LABEL, type ExecutorRow } from '../generation/ExecutorList';
+// Ч4: чипы нижнего ряда композера — «Где» (шторка П5) и «Чем» (шторка «Чем отвечает»)
+import { WhereSheet } from '../WhereSheet';
+import { AnswerBySheet, type AnswerBySheetProps } from './AnswerBySheet';
+import { ModelIcon, parseModelAlias } from '../ComposerModelPicker';
+import { modelLabel } from '../../lib/models';
+import { useGitState } from '../../lib/git';
+import { COMPOSER_ROW_BTN } from './ComposerActionRow';
 
 export const ROW_H = 30;
 export const ROW_H_MOBILE = 32;
@@ -756,3 +763,80 @@ export function ContextRowView(props: ContextRowViewProps) {
     </div>
   );
 }
+
+// ── Чипы нижнего ряда композера (Ч4) ──
+
+export interface MobileContextChipsProps {
+  // Проект чата: без него чипа «Где» нет (ветки не у какого проекта)
+  projectId: string | null;
+  // Модель чата (session.model): чип «Чем» показывает значок тира и короткое имя
+  model: string | null;
+  // Всё, что нужно шторке «Чем отвечает», кроме onClose — им владеет сам чип
+  answerBy: Omit<AnswerBySheetProps, 'onClose'>;
+}
+
+// Чипы строки контекста в нижнем ряду Ч3 (слот data-composer-row-context):
+// «Где» — хвост ветки, тап открывает шторку П5; «Чем» — значок тира и короткое имя модели,
+// тап открывает шторку «Чем отвечает» (Модель · Собеседник · Медиа). Чип «Чем» не режется
+// никогда: ужимается «Где» (хвост ветки — под многоточием), как в спеке screens-composer.
+export function MobileContextChips({ projectId, model, answerBy }: MobileContextChipsProps) {
+  const [where, setWhere] = useState(false);
+  const [answerByOpen, setAnswerByOpen] = useState(false);
+  // Ветка — из того же стора, что у чипа строки контекста; ensureGit зовёт строка чата.
+  // Мок-сторы тестов могут не нести branches — читаем defensively
+  const st = useGitState(projectId ?? '');
+  const branch = (st.branches ?? []).find(b => b.current)?.name ?? st.status?.branch ?? null;
+  // Хвост ветки: после последнего «/» (feat/mobile-ui → mobile-ui)
+  const tail = branch ? (branch.includes('/') ? branch.split('/').pop() ?? branch : branch) : null;
+  // Короткое имя модели: у алиасов — провайдер («Сильная (GPT)» → «GPT»), иначе имя;
+  // без модели — «Модель» (как плашка десктопа)
+  const label = model ? modelLabel(model) : '';
+  const alias = model ? parseModelAlias(label) : null;
+  const shortName = alias ? alias.provider : (label || 'Модель');
+
+  const chipStyle: CSSProperties = {
+    display: 'inline-flex', alignItems: 'center', gap: 6, height: COMPOSER_ROW_BTN,
+    padding: `0 ${SP.md - 2}px`, borderRadius: R.pill, border: `1px solid ${C.border}`,
+    background: C.bgCard, color: C.textSecondary, cursor: 'pointer',
+    fontSize: FS.sm, fontFamily: FONT.sans, minWidth: 0,
+  };
+
+  return (
+    <>
+      <span data-context-chips="" style={{
+        marginLeft: 'auto', display: 'flex', alignItems: 'center', justifyContent: 'flex-end',
+        gap: SP.xs, minWidth: 0, flexShrink: 1,
+      }}>
+        {projectId && tail && (
+          <button
+            type="button"
+            data-chip-where=""
+            aria-haspopup="dialog"
+            aria-label={`Где работаем: ветка ${branch}`}
+            title={`Ветка: ${branch}`}
+            onClick={() => setWhere(true)}
+            style={{ ...chipStyle, flexShrink: 1 }}
+          >
+            <GitBranch size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} color={C.textMuted} style={{ flexShrink: 0 }} />
+            <span data-chip-where-label="" style={{ ...ellipsis, fontFamily: FONT.mono, fontSize: FS.sm, maxWidth: 96 }}>{tail}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          data-chip-answer=""
+          aria-haspopup="dialog"
+          aria-label={`Чем отвечает: ${shortName}`}
+          title={`Чем отвечает: ${label || 'модель по умолчанию'}`}
+          onClick={() => setAnswerByOpen(true)}
+          style={{ ...chipStyle, flexShrink: 0 }}
+        >
+          <ModelIcon value={model} size={ICON_SIZE.xs} />
+          <span data-chip-answer-label="" style={{ whiteSpace: 'nowrap', fontWeight: 600, color: C.textHeading }}>{shortName}</span>
+        </button>
+      </span>
+      {where && projectId && <WhereSheet projectId={projectId} onClose={() => setWhere(false)} />}
+      {answerByOpen && <AnswerBySheet {...answerBy} onClose={() => setAnswerByOpen(false)} />}
+    </>
+  );
+}
+

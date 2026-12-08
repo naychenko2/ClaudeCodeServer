@@ -145,9 +145,12 @@ export interface ComposerBottomRowProps {
   // решает видимость; null/нет — кнопки в ряду нет. active — механика выбрана:
   // заливка accentLight и значок accent (screens-composer.md, пункт teamon)
   team?: { active: boolean; onClick: () => void } | null;
+  // Ч4: чипы строки контекста в слот ряда («Где», «Чем» — MobileContextChips);
+  // не заданы — слот пуст (детский набор, личный чат без выбора)
+  context?: ReactNode;
 }
 
-export function ComposerBottomRow({ onPlus, plusDot, mode, modeLocked, onMode, right, team }: ComposerBottomRowProps) {
+export function ComposerBottomRow({ onPlus, plusDot, mode, modeLocked, onMode, right, team, context }: ComposerBottomRowProps) {
   const dangerMode = mode === 'bypass';
   return (
     <div data-composer-row="" style={{
@@ -220,8 +223,11 @@ export function ComposerBottomRow({ onPlus, plusDot, mode, modeLocked, onMode, r
           {modeLocked ? 'Заблокирован' : MODE_META[mode].label}
         </span>
       </button>
-      {/* Слот чипов строки контекста — место под Ч4 («Чем», «Где») */}
-      <span data-composer-row-context="" style={{ flex: 1, minWidth: 0 }} />
+      {/* Слот чипов строки контекста — место под Ч4 («Чем», «Где»): чипы прижаты
+          к правому краю, ужимается «Где» первым (спека screens-composer) */}
+      <span data-composer-row-context="" style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'flex-end' }}>
+        {context}
+      </span>
       <span data-composer-row-send="" style={{ display: 'inline-flex', flexShrink: 0 }}>{right}</span>
     </div>
   );

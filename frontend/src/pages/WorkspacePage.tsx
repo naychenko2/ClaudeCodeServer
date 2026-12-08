@@ -8,6 +8,8 @@ import { ProjectFeature } from '../types';
 import { useProjectFeature, projectPanelKeysAllowed } from '../lib/projectCapabilities';
 import { SessionList } from '../components/SessionList';
 import { FileExplorer } from '../components/FileExplorer';
+// Ч4: панель «Контекст» на рельсе чата (шторка П1)
+import { ContextRailPanel } from '../components/chat/ContextSheet';
 import { ChatPanel } from '../components/ChatPanel';
 import { FileViewer } from '../components/FileViewer';
 import { GitCommitView, ChangesPanelMobile, MobileCommitScreen } from '../components/GitCommitView';
@@ -1188,6 +1190,8 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
   // не пишется: закрыв шторку, вернёмся на панель, с которой уходили в каталог.
   const [panelSheetOpen, setPanelSheetOpen] = useState(false);
   const [sheetMode, setSheetMode] = useState<'panel' | 'all'>('panel');
+  // Ч4: шторка открыта из чата — рельса чата (Контекст вместо Команды), см. openPanelSheet
+  const [sheetFromChat, setSheetFromChat] = useState(false);
   // Зеркало панели стора в стейте (стор модульный, рендер не подписывает): меняется
   // тапом по рельсе/каталогу, при открытии шторки перечитывается из panelSheetState
   const [sheetPanel, setSheetPanel] = useState(() => getPanelSheet(project.id).panel);
@@ -1199,13 +1203,21 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
   // возвращает шторку на ту же панель (приём closeCommitView/backFromFile)
   const [mobileDiff, setMobileDiff] = useState<{ path: string; staged: boolean; statusLabel: string } | null>(null);
   const [mobileCommit, setMobileCommit] = useState(false);
-  const openPanelSheet = useCallback((opts?: { all?: boolean }) => {
+  // Ч4: fromChat — шторка открыта из чата («Панели» в шапке чата): рельса чата
+  // (Файлы · Задачи · Изменения · Контекст · «Все панели») вместо проектной.
+  // Сохранённая панель «Команда» на рельсе чата не светится — переносим на «Файлы»
+  const openPanelSheet = useCallback((opts?: { all?: boolean; fromChat?: boolean }) => {
     setSheetMode(opts?.all ? 'all' : 'panel');
-    setSheetPanel(getPanelSheet(project.id).panel);
+    setSheetFromChat(!!opts?.fromChat);
+    const saved = getPanelSheet(project.id).panel;
+    const panel = opts?.fromChat && saved === 'team' ? 'files' : saved;
+    if (panel !== saved) setPanelSheet(project.id, { panel });
+    setSheetPanel(panel);
     setPanelSheetOpen(true);
   }, [project.id]);
   const closePanelSheet = useCallback(() => {
     setPanelSheetOpen(false);
+    setSheetFromChat(false);
     setPanelSheetReturn(false);
   }, []);
 
@@ -1445,6 +1457,15 @@ const windowWidth = useWindowWidth();
           onOpenCommit={(sha, path) => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenCommit(sha, path); }}
         />
       );
+      // Ч4 (screens-chat.md «Панель «Контекст»»): основной объект, референсы, исполнитель
+      // и формат. Панель открывает только человек — кнопка рельса чата и чип «С чем»
+      case 'chatContext': return activeSession
+        ? <ContextRailPanel session={activeSession} project={project} />
+        : (
+          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.textMuted, fontSize: 14 }}>
+            Контекст пуст
+          </div>
+        );
       case 'plugins': return <PluginPanelsSwitcher project={project} plugins={installedPlugins} onOpenPlugins={() => setEditProjectOpen(true)} onClose={closePanelSheet} />;
       // П1д2 (R-П1д major): уход из шторки в инструмент обязан показать этот инструмент —
       // вызываем существующий обработчик выбора (активация терминала) и переводим
@@ -3476,7 +3497,8 @@ const windowWidth = useWindowWidth();
                   // Ч1: карман проекта по тапу на название, «Панели» с бейджем изменений —
                   // та же шторка П1 (openPanelSheet), счётчик тот же, что у рельсы
                   pocket={{ projectName: project.name, projectId: project.id, sessions, features: featureIndex.features, onSelectChat: handleSelectSession }}
-                  onOpenPanels={() => openPanelSheet()}
+                  // Ч4: из чата — рельса чата (Контекст вместо Команды)
+                  onOpenPanels={() => openPanelSheet({ fromChat: true })}
                   panelsBadge={sheetChangesCount}
                 />
               )
@@ -3606,6 +3628,8 @@ const windowWidth = useWindowWidth();
             project={project}
             mode={sheetMode}
             onMode={setSheetMode}
+            // Ч4: из чата — рельса чата: Файлы · Задачи · Изменения · Контекст · «Все панели»
+            railKeys={sheetFromChat && activeSession ? CHAT_SHEET_RAIL_KEYS : undefined}
             panel={sheetPanel}
             onPanel={k => {
               // П6: «История решений» из каталога «Все панели» — экран, а не панель
@@ -4144,19 +4168,26 @@ function ProjectRailButton({ k, active, badge, onClick }: {
   );
 }
 
+// Ч4 (screens-chat.md «Рельса в чате»): рельса чата — «Контекст» на месте «Команды»
+// (решение Андрея: Команда, Документы, История решений, Заметки и медиа — в каталоге)
+const CHAT_SHEET_RAIL_KEYS: readonly PanelKey[] = ['files', 'tasks', 'changes', 'chatContext'];
+
 // Рельса шторки (решение Андрея): Файлы · Задачи · Изменения · Команда + пятой
 // «Все панели» — каталог группами. Рельса меняет панель в той же шторке, высота
-// сохраняется (panelCatalog: PROJECT_RAIL_KEYS).
-function ProjectRail({ active, allActive, badges, onPanel, onAll }: {
+// сохраняется (panelCatalog: PROJECT_RAIL_KEYS). keys — рельса чата (Ч4), по умолчанию
+// проектная.
+function ProjectRail({ active, allActive, badges, onPanel, onAll, keys }: {
   active: string | null;
   allActive: boolean;
   badges: Partial<Record<PanelKey, RailBadgeInfo>>;
   onPanel: (k: string) => void;
   onAll: () => void;
+  keys?: readonly PanelKey[];
 }) {
+  const railKeys = keys ?? PROJECT_RAIL_KEYS;
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '4px 10px 2px' }}>
-      {PROJECT_RAIL_KEYS.map(k => (
+      {railKeys.map(k => (
         <ProjectRailButton key={k} k={k} active={allActive === false && active === k} badge={badges[k]} onClick={() => onPanel(k)} />
       ))}
       {/* Пятая кнопка — «Все панели»: каталог остальных, панелью не является */}
@@ -4170,7 +4201,7 @@ function ProjectRail({ active, allActive, badges, onPanel, onAll }: {
 // с рельсой из пяти; панель рисуется в теле шторки; каталог — панель PROJECT_SHEET_ALL
 // группами строк 48 с пометкой «на рельсе». Высота и панель помнятся по projectId
 // (panelSheetState), рельса меняет панель, высоту не трогает.
-function ProjectPanelSheet({ project, mode, onMode, panel, onPanel, onClose, badges, defaultHeight, onHeightChange, renderBody }: {
+function ProjectPanelSheet({ project, mode, onMode, panel, onPanel, onClose, badges, defaultHeight, onHeightChange, renderBody, railKeys }: {
   project: Project;
   mode: 'panel' | 'all';
   onMode: (m: 'panel' | 'all') => void;
@@ -4181,6 +4212,8 @@ function ProjectPanelSheet({ project, mode, onMode, panel, onPanel, onClose, bad
   defaultHeight: PanelSheetHeight;
   onHeightChange: (h: PanelSheetHeight) => void;
   renderBody: (k: string) => ReactNode;
+  // Ч4: рельса чата (Контекст вместо Команды); не задана — проектная
+  railKeys?: readonly PanelKey[];
 }) {
   // Каталог: панели воркспейса проекта минус чатные/сессионные, выключенная
   // подсистема пропадает (workspaceKeysFor с предикатом состава)
@@ -4201,7 +4234,7 @@ function ProjectPanelSheet({ project, mode, onMode, panel, onPanel, onClose, bad
       onClose={onClose}
       defaultHeight={defaultHeight}
       onHeightChange={onHeightChange}
-      rail={<ProjectRail active={panel} allActive={mode === 'all'} badges={badges} onPanel={k => { onMode('panel'); onPanel(k); }} onAll={() => onMode('all')} />}
+      rail={<ProjectRail active={panel} allActive={mode === 'all'} badges={badges} keys={railKeys} onPanel={k => { onMode('panel'); onPanel(k); }} onAll={() => onMode('all')} />}
       ariaLabel="Панели проекта"
     >
       {mode === 'all' ? (
@@ -4213,7 +4246,7 @@ function ProjectPanelSheet({ project, mode, onMode, panel, onPanel, onClose, bad
               {g.keys.map(k => {
                 // У псевдоключа «Инструменты» нет записи в реестре — мета вручную
                 const m = k === PROJECT_SHEET_TOOLS ? { title: 'Инструменты', Icon: Wrench } : panelMetaResolved(k as PanelKey);
-                const onRail = (PROJECT_RAIL_KEYS as readonly string[]).includes(k);
+                const onRail = (railKeys ?? PROJECT_RAIL_KEYS).includes(k as PanelKey);
                 return (
                   <PressableArea key={k} onPress={() => { onMode('panel'); onPanel(k); }} style={{
                     display: 'flex', alignItems: 'center', gap: SP.sm, minHeight: 48, padding: '6px 12px', borderRadius: R.lg, width: '100%',

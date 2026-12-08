@@ -45,6 +45,8 @@ import type { ComposerChipCtx } from '../lib/subsystems/registry';
 import { modeDraftText, modeSubmitButton, nextModeDraft, nextPrefill, type ModeDraftState, type PrefillState } from '../lib/composerActionMemory';
 import { getGenDraftText, setGenDraftText } from '../lib/genDrafts';
 import { ComposerActionRow, ComposerBottomRow } from './chat/ComposerActionRow';
+// Ч4: чипы строки контекста в слот нижнего ряда («Где» → шторка П5, «Чем» → «Чем отвечает»)
+import { MobileContextChips } from './chat/ContextRowView';
 import { ComposerPlusSheet } from './chat/ComposerPlusSheet';
 import { GenerationSheet, type GenKind } from './generation/GenerationSheet';
 import { PermissionModeSheet } from './chat/PermissionModeSheet';
@@ -3225,6 +3227,31 @@ function AdultComposer({
           team={canDiscuss && isProjectChat && mentionable.length > 0
             ? { active: !!teamMech, onClick: () => setTeamOpen(true) }
             : null}
+          // Ч4: чипы строки контекста в отведённом Ч3 слоте. Тот же гейт, что у правой
+          // группы губы (модель/собеседник): детскому набору и чату без выбора их нет
+          context={!childSet && (onModelChange || companionSelector) ? (
+            <MobileContextChips
+              projectId={project?.id ?? null}
+              model={model ?? null}
+              answerBy={{
+                sessionId,
+                projectId: project?.id ?? null,
+                model: model ?? null,
+                onModelChange: m => { if (onModelChange) onModelChange(m); },
+                effort,
+                onEffortChange,
+                personas,
+                agents,
+                selectedPersona,
+                selectedAgentName,
+                onCompanionChange: sel => { if (onCompanionChange) onCompanionChange(sel); },
+                companionLocked,
+                started: chatStarted,
+                participant: isMember,
+                usage: selectedPersona ? USAGE.chatPersona : USAGE.chatNew,
+              }}
+            />
+          ) : undefined}
         />
       )}
       {/* Режим действия: третья строка — метка вида слева, запуск справа */}

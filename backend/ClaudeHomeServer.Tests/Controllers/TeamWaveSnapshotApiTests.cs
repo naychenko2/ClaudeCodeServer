@@ -26,8 +26,9 @@ public class TeamWaveSnapshotApiTests : IClassFixture<TestWebApplicationFactory>
         _client = factory.CreateAuthenticatedClient();
     }
 
-    // Штаб с розданной волной 1 (задача через SourceSessionId + лейбл, как их создаёт
-    // TeamWaveService) и состоянием WaveNumber/PlannedWaves. Возвращает id сессии и задачи.
+    // Штаб-фича с вычисленной волной 1: step-задачи (Role=step, FeatureId) с after-графом —
+    // номер и плановое число волн считает WaveView, волновых полей нет (C1b2). Возвращает id
+    // сессии и задачи волны 1.
     private async Task<(string SessionId, string TaskId)> MakeWaveAsync()
     {
         var users = _factory.Services.GetRequiredService<UserStore>();
@@ -47,20 +48,31 @@ public class TeamWaveSnapshotApiTests : IClassFixture<TestWebApplicationFactory>
         var session = await sessions.CreateAsync(project.Id, ClaudeMode.Auto, personaId: coordinator.Id);
         await sessions.SetTeamImplementAsync(session.Id, enabled: true,
             coordinatorPersonaId: coordinator.Id, userId: ownerId);
+        // C1b2: волна вычисляется из step-задач с after (WaveView), а не из волновых полей.
+        // Штаб фичи: эпик создан стартом режима. Фаза вне разговора (None — штаб работает):
+        // проекция даёт Wave по незакрытой step-задаче (правило 5), а не Interview по фазе.
+        var featureId = sessions.GetById(session.Id)!.TeamImplement!.FeatureId!;
         ((ITeamRunState)sessions).WithTeamState(session.Id, t =>
         {
-            t.Stage = TeamImplementStage.Wave;
-            t.WaveNumber = 1;
-            t.PlannedWaves = 2;
-            t.WaveStartedAt = DateTime.UtcNow;
+            t.Phase = TeamImplementPhase.None;
             return true;
         });
 
-        var task = tasks.Create(project.Id, ownerId, new CreateTaskRequest(
+        // Волна 1 из двух step-задач: A — уровень 1 (без предшественников), B — уровень 2
+        // (after=[A]). Вычисленная волна = минимальный уровень среди незакрытых = 1;
+        // плановое число волн = число уровней графа = 2; в саму волну 1 входит только A.
+        var taskA = tasks.Create(project.Id, ownerId, new CreateTaskRequest(
             Title: "Эндпоинт экспорта",
-            SourceSessionId: session.Id,
-            Labels: ["Командная реализация", "волна 1"]));
-        return (session.Id, task.Id);
+            Role: TaskRoles.Step,
+            FeatureId: featureId,
+            SourceSessionId: session.Id));
+        var taskB = tasks.Create(project.Id, ownerId, new CreateTaskRequest(
+            Title: "Кнопка «Экспорт»",
+            Role: TaskRoles.Step,
+            FeatureId: featureId,
+            SourceSessionId: session.Id));
+        tasks.GetById(taskB.Id)!.Stage = new StageSnapshot { After = [taskA.Id] };
+        return (session.Id, taskA.Id);
     }
 
     [Fact]
@@ -112,7 +124,9 @@ public class TeamWaveSnapshotApiTests : IClassFixture<TestWebApplicationFactory>
     {
         var (sessionId, _) = await MakeWaveAsync();
         var sessions = _factory.Services.GetRequiredService<SessionManager>();
-        ((ITeamRunState)sessions).WithTeamState(sessionId, t => { t.Stage = TeamImplementStage.Planning; return true; });
+        // C1b2: стадия штаб-фичи — проекция от фазы и фактов. Вне волны — фаза Interview
+        // (разговор, не работа): проекция даёт Interview, снапшота нет.
+        ((ITeamRunState)sessions).WithTeamState(sessionId, t => { t.Phase = TeamImplementPhase.Interview; return true; });
 
         var response = await _client.GetAsync($"/api/chats/{sessionId}/team-wave-snapshot");
 

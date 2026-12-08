@@ -77,6 +77,8 @@ public class HygieneService(
     internal Func<long>? FreeBytesProvider { get; set; }
     internal Func<IEnumerable<User>>? AdminsProvider { get; set; }
     internal Func<string, string, string, string, string, string, string?, bool, Task>? AlertSender { get; set; }
+    // Шов тестов: каталог /tmp для уборки категории 5 (по умолчанию — системный tmp).
+    internal Func<string>? TmpDirProvider { get; set; }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -421,9 +423,15 @@ public class HygieneService(
             SaveCursor(path, outcome.Cursor);
         }
 
-        var tmp = cleanTmp
-            ? TmpDirCleaner.Clean(Path.GetTempPath(), DateTime.UtcNow, TimeSpan.FromHours(options.TmpMaxAgeHours))
-            : new TmpDirCleaner.Result(0, 0, 0);
+        // /tmp (категория 5): удаление — ровно при Mode=On. DryRun — только инвентаризация:
+        // TmpRemoved означает «к удалению», Failed=0, Bytes=0 (дефект efc0cf1d — сухой проход
+        // не должен реально чистить /tmp). Событийный проход (cleanTmp=false) /tmp не трогает.
+        var tmpDir = TmpDirProvider?.Invoke() ?? Path.GetTempPath();
+        var tmp = !cleanTmp
+            ? new TmpDirCleaner.Result(0, 0, 0)
+            : options.Mode == HygieneMode.On
+                ? TmpDirCleaner.Clean(tmpDir, DateTime.UtcNow, TimeSpan.FromHours(options.TmpMaxAgeHours))
+                : TmpDirCleaner.Scan(tmpDir, DateTime.UtcNow, TimeSpan.FromHours(options.TmpMaxAgeHours));
         var report = new PassReport(scanned, cleaned, removed, skipped, freed + tmp.Bytes, tmp, aborted,
             errors.Count > 0 ? errors : null, options.Mode);
         WriteJournal(report, probe is ProcWorktreeProcessProbe p ? p.Unreadable : 0);

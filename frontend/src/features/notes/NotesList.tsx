@@ -756,8 +756,10 @@ export function NotesList({ notes: notesInput, selectedId, onSelect, onMoved, on
         <div
           onMouseDown={e => e.stopPropagation()}
           // Симметрично mousedown (R-М2): меню закрывается и на window-touchstart
-          // (:171) — без стопа тап по пункту закрывал меню до pointerdown, и
-          // действие («Переместить в…») не выполнялось
+          // (:171) — без стопа тап по пункту закрывал меню по touchstart раньше,
+          // чем браузер досылал click, и действие («Переместить в…») не выполнялось
+          // (порядок Pointer Events: pointerdown → touchstart → … → click; слушатель
+          // закрывает меню именно на touchstart, pointerdown его не интересует)
           onTouchStart={e => e.stopPropagation()}
           onContextMenu={e => e.preventDefault()}
           style={{

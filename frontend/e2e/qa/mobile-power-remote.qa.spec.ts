@@ -8,11 +8,17 @@ import { api, login, type Api } from './helpers';
 // gateAdminMenu — админ видит их ТОЛЬКО при включённом на сервере замке. Экраны с
 // отказом («выключено на сервере», «недоступно на этой машине», «сервер не ответил»)
 // через UI недостижимы: пункт прячется раньше, чем экран мог бы назвать причину.
+// У пульта к этому добавляется инвариант «пустой список команд = фичи нет»
+// (serverLocks.ts: 'empty', комментарий HubHeader.tsx): замок с actions: [] даёт
+// remoteLock='empty' → remoteEnabled=false → пункта в меню НЕТ, и empty-state
+// «Команд нет» на мобильном экране при этом замке недостижим в принципе.
 // Отсюда проверяется фактически:
 //   П-1 — выключенный рубильник: пунктов в меню НЕТ (fail-closed);
 //   П-2 — включённый замок (route-подмена статуса «on»): пункты появляются, мобильные
 //         экраны открываются и отдают свои формы;
-//   П-4 — не-админ: пунктов нет.
+//   П-3 — замок пульта с ПУСТЫМ списком команд: пункта НЕТ (fail-closed);
+//   П-4 — замок пульта с НЕПУСТЫМ списком: пункт есть, тап открывает мобильный экран;
+//   П-5 — не-админ: пунктов нет.
 // Недостижимость текстов отказа зафиксирована в отчёте задачи как расхождение
 // с формулировкой критерия (экран рисует deniedText, но открыть его не из чего).
 
@@ -114,11 +120,12 @@ test('П-2 · включённый замок: пункт есть, мобиль
   expect(body, 'форма питания: кнопка перезагрузки на месте').toContain('Перезагрузить');
 });
 
-// П-3 (R-М2, минор 3): симметричная приёмка пульта по образцу П-2 — route-замок
-// remote-commands → тап по «Пульт управления» → мобильный экран пульта. Замок
-// отдаёт пустой список действий: экран показывает empty-state «Команд нет» —
-// маркер, которого нет ни в меню аватара, ни на экране питания.
-test('П-3 · включённый замок: тап по «Пульт управления» открывает мобильный экран пульта', async ({ page }) => {
+// П-3 (M2х-2, переписан по вердикту R-М2х): прежняя версия проверяла тап по пункту
+// при actions: [] — но такой замок разбирается в 'empty' (serverLocks.ts:18-19),
+// remoteEnabled = remoteLock === 'on' (HubHeader.tsx:435, :682) → пункта в меню НЕТ
+// (инвариант «пустой список команд = фичи нет», сторож HubHeaderLocks.test.tsx:167).
+// Проверять здесь нечего: fail-closed — сам факт отсутствия пункта.
+test('П-3 · замок пульта с пустым списком команд: пункта «Пульт управления» в меню нет (fail-closed)', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 780 });
   await loginViaUi(page, 'admin', '12345');
   await page.route('**/api/admin/power/status', route => route.fulfill({
@@ -133,16 +140,60 @@ test('П-3 · включённый замок: тап по «Пульт упра
   await page.waitForTimeout(4000);
 
   await openAvatarMenu(page);
-  expect(await bodyText(page), 'пункт пульта появился при включённом замке').toContain('Пульт управления');
+  const body = await bodyText(page);
+  // Меню живо и открыто, соседний замок (питание «on») свой пункт даёт —
+  // отсутствие пульта обусловлено именно 'empty', а не сломанным меню
+  expect(body, 'меню аватара открылось').toContain('Выйти');
+  expect(body, 'питание при «on» по-прежнему в меню').toContain('Питание компьютера');
+  expect(body, 'пункта пульта при пустом списке команд нет').not.toContain('Пульт управления');
+});
+
+// П-4 (M2х-2): симметричная приёмка пульта по образцу П-2 — но замок с НЕПУСТЫМ
+// списком: только при actions.length > 0 remoteLock='on' и пункт в меню появляется.
+// Статус и refresh подменены route'ами: на стенде RemoteCommands выключен, живой
+// refresh вернул бы 403 и зашумил карточку строкой ошибки.
+test('П-4 · замок пульта с непустым списком: пункт есть, тап открывает мобильный экран пульта', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await loginViaUi(page, 'admin', '12345');
+  await page.route('**/api/admin/power/status', route => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({ enabled: true, available: true, delaySeconds: 60, pending: null }),
+  }));
+  // refresh одного действия: экран дёргает его по каждому действию после снимка
+  await page.route('**/api/admin/remote-commands/*/refresh', route => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({ ok: true, state: 'stopped', busy: false, checkedAt: '2026-12-08T09:00:00Z', lastExitCode: null }),
+  }));
+  await page.route('**/api/admin/remote-commands', route => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({
+      enabled: true,
+      actions: [{
+        key: 'tunnel', title: 'Туннель VS Code', mode: 'daemon', state: 'stopped',
+        busy: false, checkedAt: null, lastExitCode: null, url: null,
+      }],
+    }),
+  }));
+  await page.goto(`/?qa=${Date.now()}#/chats`);
+  await page.waitForTimeout(4000);
+
+  await openAvatarMenu(page);
+  expect(await bodyText(page), 'пункт пульта появился при непустом списке команд').toContain('Пульт управления');
 
   await page.getByText('Пульт управления', { exact: true }).first().click();
   await page.waitForTimeout(1800);
   const body = await bodyText(page);
-  expect(body, 'мобильный экран пульта открылся (empty-state)').toContain('Команд нет');
-  expect(body, 'подсказка empty-state пульта на месте').toContain('appsettings.Local.json');
+  // Маркеры мобильной строки действия (RemoteCommandsModal MobileActionRow): имя,
+  // способ запуска, слово-метка состояния и вторичные кнопки. «Запустить» — только
+  // title/aria-label кнопки, в innerText его нет, поэтому не проверяется.
+  expect(body, 'мобильный экран пульта открылся (строка действия)').toContain('Туннель VS Code');
+  expect(body, 'способ запуска виден').toContain('демон');
+  expect(body, 'слово-метка состояния на месте').toContain('Остановлен');
+  expect(body, 'вторичные кнопки строки на месте').toContain('Обновить');
+  expect(body, 'empty-state при непустом списке не показывается').not.toContain('Команд нет');
 });
 
-test('П-4 · не-админ: пунктов питания и пульта в меню аватара нет (гейт fail-closed)', async ({ page }) => {
+test('П-5 · не-админ: пунктов питания и пульта в меню аватара нет (гейт fail-closed)', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 780 });
   const u = await client.post<{ id: string }>('/api/users', {
     username: 'qanotadmin', password: 'QaUser123!', role: 'user',
@@ -159,7 +210,7 @@ test('П-4 · не-админ: пунктов питания и пульта в 
   expect(body, 'пункта пульта у не-админа нет').not.toContain('Пульт управления');
 });
 
-test('П-5 · десктоп-контроль 1280: тот же поток открывает окно питания', async ({ page }) => {
+test('П-6 · десктоп-контроль 1280: тот же поток открывает окно питания', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await loginViaUi(page, 'admin', '12345');
   await page.route('**/api/admin/power/status', route => route.fulfill({

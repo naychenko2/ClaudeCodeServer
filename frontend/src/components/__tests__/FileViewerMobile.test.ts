@@ -128,15 +128,22 @@ const nLines = (n: number) =>
 //     совпадающим с newPattern.
 // Какой механизм сработает, зависит от рефакторинга рендера строк (ключи по номеру
 // строки → переиспользование узлов и перезаписи; ключи по содержимому → пересоздание),
-// но инвариант один: первый коммит нового файла уже с окном 1000. Возвращает функцию
-// чтения счётчика.
-function countLineWrites(container: unknown, pattern: RegExp, newPattern: RegExp): () => number {
-  let count = 0;
+// но инвариант один: первый коммит нового файла уже с окном 1000. Счёт по УНИКАЛЬНЫМ
+// узлам (Set): двойной вызов рендера/монтирования (гипотетический StrictMode — в
+// текущей тест-инфре его нет, fakeDom рендерит без него) писал бы в те же узлы
+// дважды, и счёт не удвоился бы — кейс не стал бы ложно-красным. Возвращает счётчик
+// и restore патча createTextNode: корректность не должна держаться на неявной
+// механике fakeDom (новый FDoc на каждый installFakeDom) — при смене механики
+// патч утекл бы в соседние тесты. Аксессор nodeValue живёт на узле и выбрасывается
+// вместе с FDoc — восстанавливать нечего.
+function countLineWrites(container: unknown, pattern: RegExp, newPattern: RegExp): { count: () => number; restore: () => void } {
+  const written = new Set<unknown>();
   const doc = (globalThis as any).document;
-  const origCreate = doc.createTextNode.bind(doc);
+  const origCreate = doc.createTextNode;
   doc.createTextNode = (text: string) => {
-    if (newPattern.test(text)) count += 1;
-    return origCreate(text);
+    const node = origCreate.call(doc, text);
+    if (newPattern.test(text)) written.add(node);
+    return node;
   };
   const patch = (node: any) => {
     if (node.nodeType === 3 && pattern.test(node.nodeValue)) {
@@ -144,13 +151,16 @@ function countLineWrites(container: unknown, pattern: RegExp, newPattern: RegExp
       Object.defineProperty(node, 'nodeValue', {
         configurable: true,
         get: () => v,
-        set: (nv: string) => { count += 1; v = nv; },
+        set: (nv: string) => { written.add(node); v = nv; },
       });
     }
     for (const c of node.childNodes) patch(c);
   };
   patch(container);
-  return () => count;
+  return {
+    count: () => written.size,
+    restore: () => { doc.createTextNode = origCreate; },
+  };
 }
 
 describe('FileViewer мобильный (хвосты R-P4)', () => {
@@ -316,15 +326,19 @@ describe('FileViewer мобильный (хвосты R-P4)', () => {
     expect(more, 'файл A: кнопка «показать ещё» на месте').not.toBeNull();
     await act(async () => { (reactProps(more as never) as { onClick: () => void }).onClick(); });
     expect(textNodes(container as never).join(''), 'файл A: окно расширено до всего файла').toContain('line-1500');
-    const writes = countLineWrites(container, /^line-\d{4}$/, /^b-\d{4}$/);
-    expect(writes(), 'до смены файла записей нет').toBe(0);
-    // Файл изменён извне: контент меняется на месте, MobileCodeView не перемонтируется
-    const bLines = Array.from({ length: 1500 }, (_, i) => `b-${String(i + 1).padStart(4, '0')}`);
-    contentSpy!.mockResolvedValue({ content: bLines.join('\n'), isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 1 });
-    await act(async () => { for (const h of sigMocks.filesChanged) h({ projectId: 'p1', paths: ['docs/readme.txt'] }); });
-    await flush();
-    // Первый (и единственный) коммит нового файла — окно 1000 строк
-    expect(writes(), 'первый коммит файла B: перезаписи + пересоздания ровно MOBILE_CODE_WINDOW').toBe(1000);
+    const observer = countLineWrites(container, /^line-\d{4}$/, /^b-\d{4}$/);
+    try {
+      expect(observer.count(), 'до смены файла записей нет').toBe(0);
+      // Файл изменён извне: контент меняется на месте, MobileCodeView не перемонтируется
+      const bLines = Array.from({ length: 1500 }, (_, i) => `b-${String(i + 1).padStart(4, '0')}`);
+      contentSpy!.mockResolvedValue({ content: bLines.join('\n'), isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 1 });
+      await act(async () => { for (const h of sigMocks.filesChanged) h({ projectId: 'p1', paths: ['docs/readme.txt'] }); });
+      await flush();
+      // Первый (и единственный) коммит нового файла — окно 1000 строк
+      expect(observer.count(), 'первый коммит файла B: перезаписи + пересоздания ровно MOBILE_CODE_WINDOW').toBe(1000);
+    } finally {
+      observer.restore();
+    }
   });
 
   // R-P4м 2: смена файла сбрасывает и start окна. После «показать совпадение» окно

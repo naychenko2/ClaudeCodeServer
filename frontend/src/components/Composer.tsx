@@ -878,16 +878,19 @@ function AdultComposer({
   // sessionId в deps: в воркспейсе смена чата НЕ ремоунтит композер (ChatPanel без key
   // по сессии), а затравка нового чата (startChatInProject при открытом чате того же
   // проекта) кладётся в sessionStorage до переключения — без повторного consume она бы
-  // молча терялась. Реплика ложится ЗАМЕНОЙ: старое «prev ? prev : pending» молча
-  // теряло реплику, если поле было непустым (ревью R-Ч2). По событию поле получает
-  // фокус — спека плана (screens-chat.md) требует «фокус в композере»; при mount
-  // текст кладётся без фокуса, чтобы клавиатура не поднималась сама собой.
+  // молча терялась. Реплика ложится ПОСЛЕ набранного, а не вместо: черновик
+  // пользователя важнее затравки — тот же инвариант, что у startChat.ts:26 и у
+  // гейта restore ниже; замена стирала бы набранное (ревью R-Хв, MAJOR-1), а
+  // «prev ? prev : pending» теряло реплику (ревью R-Ч2) — сложение держит оба.
+  // По событию поле получает фокус — спека плана (screens-chat.md) требует
+  // «фокус в композере»; при mount текст кладётся без фокуса, чтобы клавиатура
+  // не поднималась сама собой.
   useEffect(() => {
     const consume = (focus: boolean) => {
       const pending = sessionStorage.getItem('cc_pending_chat_prompt');
       if (!pending) return;
       sessionStorage.removeItem('cc_pending_chat_prompt');
-      setText(pending);
+      setText(prev => (prev ? `${prev}\n${pending}` : pending));
       if (focus) textareaRef.current?.focus();
     };
     consume(false);

@@ -272,7 +272,17 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
   // шторки («Ещё») не фильтруется — это новое «+N» прежнего пустого состояния
   const faces = useMemo(() => {
     const pickable = personas.filter(p => !p.templateKey);
-    const leader = leaderId ? pickable.find(p => p.id === leaderId) : undefined;
+    // Лидер ищется в ПОЛНОМ списке, а не в pickable: пантеонный руководитель
+    // (project.defaultPersonaId — материализованный Ом) существует, но собеседником
+    // не выбирают — первый слот ряда свободен. Молчание недопустимо: почему
+    // «первого лица» нет, видно в dev-консоли (тот же приём, что у catch звена)
+    const leaderInList = leaderId ? personas.find(p => p.id === leaderId) : undefined;
+    const leader = leaderInList && !leaderInList.templateKey ? leaderInList : undefined;
+    if (leaderId && !leader) {
+      console.warn(leaderInList
+        ? `[who-row] руководитель проекта — пантеонная персона «${leaderInList.name}»: в ряд не входит, первый слот свободен`
+        : `[who-row] руководитель проекта (id ${leaderId}) не найден среди персон: первый слот свободен`);
+    }
     const recent = pickable
       .filter(p => p.id !== leader?.id)
       .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
@@ -303,10 +313,18 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
             timer = setTimeout(() => { ac.abort(); reject(new Error('chain-timeout')); }, CHAIN_TIMEOUT_MS);
           }),
         ]);
-      } catch {
+      } catch (e) {
         // отказ или таймаут — ряд показывает прежнего (отметка идёт от selectedPersonaId);
         // тост-ошибка на стороне вызывающего: при отмене он видит signal.aborted и
-        // называет причину («Сервер не ответил, выбор не применён»)
+        // называет причину («Сервер не ответил, выбор не применён»).
+        // Отказ виден в dev-консоли: «таймаут» и «сервер отказал» — разные
+        // диагностики; отмена звена — единственная причина abort сигнала, поэтому
+        // signal.aborted различает их без нового типа ошибки
+        if (ac.signal.aborted) {
+          console.warn('[who-row] звено выбора упало по таймауту — запрос отменён:', e);
+        } else {
+          console.warn('[who-row] сервер отказал в выборе собеседника:', e);
+        }
       } finally {
         if (timer !== undefined) clearTimeout(timer);
         setPickingId(prev => (prev === p.id ? null : prev));

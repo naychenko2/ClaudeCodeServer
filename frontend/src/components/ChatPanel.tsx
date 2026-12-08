@@ -878,6 +878,20 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   }
   if (pending.length > 0) turnStartedRef.current = true;
 
+  // Отмена хода возвращает право выбора (R-В5х, п.4): пока сообщение в очереди,
+  // флаг липкий — ход вот-вот стартует. После успешной отмены, если это было
+  // единственное сообщение очереди, сервер его выбросил и ход не стартовал —
+  // запрет снят. Если в очереди остались ДРУГИЕ сообщения, флаг держит их.
+  // Гонка «отмена vs доставка» узка: доставленное сообщение попадает в ленту,
+  // ряд не рисуется (items.length > 0) — там сброс ни на что не влияет; в
+  // субсекундном окне между отменой и снимком сервера ряд теоретически может
+  // нарисоваться, ревью это «узкое достижение» приняло. При отказе (not_sender)
+  // промис отклоняется выше — сброса нет, сообщение в очереди
+  const handleCancelPending = useCallback(async (messageId: string) => {
+    await cancelPending(messageId);
+    if (pending.length <= 1) turnStartedRef.current = false;
+  }, [cancelPending, pending.length]);
+
   // Выбранный .md-агент чата (Session.agentName) — для селектора и индикации в шапке.
   // Если агента нет в списке (файл удалили/вне проекта) — показываем имя как есть.
   const chatAgent = useMemo(
@@ -3434,7 +3448,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
         <PendingMessageList items={pending} isMobile={isMobile}
           sessionId={session.id}
           canCancelItem={p => canCancelPending(project, p.senderUserId, readStoredUserId())}
-          onCancel={online ? cancelPending : undefined}
+          onCancel={online ? handleCancelPending : undefined}
           onPreempt={online && isWaiting ? preemptForPending : undefined} />
 
         {/* Баннер прерванной сессии — в конце ленты, после истории. Возобновление — НА МЕСТЕ:

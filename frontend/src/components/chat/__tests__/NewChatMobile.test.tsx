@@ -146,6 +146,29 @@ describe('В5 · Ряд «С кем поговорим?» — гонка и от
     expect(faceBy(container, 'b')!.getAttribute('aria-pressed'), 'устаревшая персона отмечена').toBe('false');
   });
 
+  it('отмена хода возвращает право выбора: флаг снят — тап уходит', async () => {
+    // R-В5х, п.4: после cancelPending очередь пуста — ChatPanel снимает флаг
+    // (handleCancelPending, его место сторожит source-guard ниже), ряд получает
+    // turnStarted=false и отвечает на тап. Зеркало кейса выше: там флаг взведён
+    const onPickPersona = vi.fn(async () => {});
+    const el = (turnStarted: boolean) => (
+      <WhoToTalkRow personas={[ASYA, BORIS, VERA]} selectedPersonaId="a" onPickPersona={onPickPersona} turnStarted={turnStarted} />
+    );
+    const { root, container } = mount(el(true));
+    await flush();
+
+    // Флаг взведён: тап не уходит
+    click(faceBy(container, 'b')!);
+    await flush();
+    expect(onPickPersona, 'тап ушёл при взведённом флаге').toHaveBeenCalledTimes(0);
+
+    // Отмена хода: флаг снят — тап уходит
+    act(() => { root.render(el(false)); });
+    click(faceBy(container, 'b')!);
+    await flush();
+    expect(onPickPersona, 'право выбора не восстановлено после отмены').toHaveBeenCalledTimes(1);
+  });
+
   it('два быстрых тапа — у чата personaId последнего тапа, запросы сериализованы', async () => {
     const deferred: { resolve: (v?: unknown) => void }[] = [];
     const onPickPersona = vi.fn(() => new Promise<void>(resolve => { deferred.push({ resolve }); }));
@@ -183,6 +206,7 @@ describe('В5 · Ряд «С кем поговорим?» — гонка и от
     // ChatPanel.handleCompanionChange показывает тост и отклоняет промис (throw e):
     // catch звена цепочки гасит отказ, следующий тап уходит
     const onPickPersona = vi.fn(async () => { throw new Error('400 Bad Request'); });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { container } = mount(
       <WhoToTalkRow personas={[ASYA, BORIS, VERA]} selectedPersonaId="a" onPickPersona={onPickPersona} />,
     );
@@ -190,6 +214,11 @@ describe('В5 · Ряд «С кем поговорим?» — гонка и от
 
     click(faceBy(container, 'b')!);
     await flush();
+
+    // Отказ виден в dev-консоли (R-В5х, п.2): «сервер отказал» — отдельная
+    // диагностика от «таймаута» (та — в кейсе таймаута ниже)
+    expect(warn.mock.calls.map(c => c.join(' ')).join('\n'),
+      'отказ сервера не залогирован').toContain('сервер отказал');
 
     // Отказ: selectedPersonaId не изменился — отметка осталась на Асе.
     // Мутация «применять по резолву» (локальная копия отметки после await) красит этот кейс
@@ -242,6 +271,7 @@ describe('В5 · Ряд «С кем поговорим?» — гонка и от
     vi.useFakeTimers();
     try {
       const CHAT = { id: 's1', personaId: 'a' } as Session;
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const onPickPersona = vi.fn((_p: Persona, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
         // «Сервер» отвечает через 10 с — дольше таймаута звена; отмена сигнала его прерывает
         const t = setTimeout(() => resolve(), 10_000);
@@ -270,6 +300,11 @@ describe('В5 · Ряд «С кем поговорим?» — гонка и от
       await flush();
       const signal = onPickPersona.mock.calls[0][1];
       expect(signal.aborted, 'таймаут не отменил запрос (сигнал не abort)').toBe(true);
+
+      // Таймаут виден в dev-консоли (R-В5х, п.2): «таймаут» отличается от
+      // «сервер отказал» — диагностика в консоли различима
+      expect(warn.mock.calls.map(c => c.join(' ')).join('\n'),
+        'таймаут не залогирован (диагностика неразличима)').toContain('таймаут');
 
       // Полное время «сервера» (10 с) прошло: без отмены отметка поехала бы на Бориса
       await act(async () => { vi.advanceTimersByTime(10_000); });
@@ -400,6 +435,36 @@ describe('В5 · Порядок лиц и хвосты шторки (R-В5)', ()
     expect(faces(container).map(f => f.getAttribute('data-persona-id')),
       'пантеонная персона попала в ряд').toEqual(['b', 'a']);
     expect(faceBy(container, 'om'), 'пантеонная персона в ряду').toBeFalsy();
+  });
+
+  it('пантеонный руководитель: первый слот свободен, отсутствие видно в dev-консоли', async () => {
+    // R-В5х, п.1: project.defaultPersonaId — материализованный Ом (templateKey).
+    // Собеседником его не выбирают, поэтому первый слот свободен — но молчание
+    // недопустимо: почему «первого лица» нет, логируется в dev-консоли.
+    // Мутация «лидер ищется в pickable (без templateKey)» — молча без лога — красит этот кейс
+    const om = { ...mkPersona('om', 'Ом', 'Пантеон', '2026-12-05T00:00:00Z'), templateKey: 'om-key' };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { container } = mount(
+      <WhoToTalkRow personas={[ASYA, BORIS, om]} leaderId="om" selectedPersonaId="a" onPickPersona={() => {}} />,
+    );
+    await flush();
+    // Первый слот свободен: ряд — по updatedAt (Борис 12-02 свежее Аси 12-01), Ома нет
+    expect(faces(container).map(f => f.getAttribute('data-persona-id')),
+      'пантеонный лидер занял слот или сдвинул порядок').toEqual(['b', 'a']);
+    expect(warn.mock.calls.map(c => c.join(' ')).join('\n'),
+      'отсутствие лидера молчит').toContain('пантеонная персона');
+  });
+
+  it('лидер не найден среди персон: первый слот свободен, причина залогирована', async () => {
+    // Устаревший defaultPersonaId (персона удалена) — тоже не молчание
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { container } = mount(
+      <WhoToTalkRow personas={[ASYA, BORIS]} leaderId="gone" selectedPersonaId="a" onPickPersona={() => {}} />,
+    );
+    await flush();
+    expect(faces(container).map(f => f.getAttribute('data-persona-id'))).toEqual(['b', 'a']);
+    expect(warn.mock.calls.map(c => c.join(' ')).join('\n'),
+      'отсутствие лидера молчит').toContain('не найден');
   });
 
   it('в шторке руководитель подписан «· по умолчанию»', async () => {
@@ -538,19 +603,32 @@ describe('В5 · Связка чата в ChatPanel (guard по исходник
     expect(CHAT_PANEL_SRC, 'ChatPanel не передаёт обработчик выбора в ряд').toContain('onPickPersona={handlePersonaChange}');
   });
 
-  it('turnStarted липкий внутри сессии и сбрасывается при её смене (пара «сессия+флаг»)', () => {
+  it('turnStarted липкий внутри сессии: сбросов ровно два, и каждый на своём месте (структурная проверка пары)', () => {
     // Мутация «вернуть turnStarted={pending.length > 0}» (флаг не липкий) красит этот кейс
     expect(CHAT_PANEL_SRC, 'нет липкого флага старта хода (turnStartedRef)').toContain('if (pending.length > 0) turnStartedRef.current = true;');
     expect(CHAT_PANEL_SRC, 'ряд получает не липкий флаг').toContain('turnStarted={turnStartedRef.current}');
-    // Сброс флага — ровно один и только при смене сессии (ChatPanel живёт без key:
-    // смена чата — тот же инстанс). Мутация «сброс не по смене сессии» (по опустошению
-    // очереди, безусловный, второй сброс) красит этот кейс: запрет после старта хода
-    // обязан переживать опустошение очереди в той же сессии
+    // Сброс 1 — смена сессии (ChatPanel живёт без key: смена чата — тот же инстанс).
+    // Сброс обязан быть ВНУТРИ блока if (turnSessionRef !== session.id), а не «рядом»:
+    // старое окно в 120 символов ловило session.id из соседнего useRef(session.id)
+    // (хвост R-В5х) — сброс в useEffect по session.id проходил бы окно. Мутация
+    // «сброс вне блока смены сессии» красит этот кейс
+    const sessionReset = CHAT_PANEL_SRC.match(/if \(turnSessionRef\.current !== session\.id\) \{[^}]*\}/);
+    expect(sessionReset, 'нет пары «смена сессии → сброс флага» (if turnSessionRef !== session.id)').toBeTruthy();
+    expect(sessionReset![0], 'в блоке смены сессии нет обновления turnSessionRef').toContain('turnSessionRef.current = session.id;');
+    expect(sessionReset![0], 'в блоке смены сессии нет сброса флага').toContain('turnStartedRef.current = false;');
+    // Сброс 2 — отмена хода (R-В5х, п.4): отмена возвращает право выбора. Сброс
+    // обязан стоять в handleCancelPending после await cancelPending. Мутация
+    // «убрать сброс из отмены» красит этот кейс
+    const cancelReset = CHAT_PANEL_SRC.match(/const handleCancelPending = useCallback\(async \(messageId: string\) => \{[\s\S]*?\}, \[cancelPending, pending\.length\]\);/);
+    expect(cancelReset, 'handleCancelPending не найден (отмена не возвращает право выбора)').toBeTruthy();
+    expect(cancelReset![0], 'отмена не зовёт cancelPending').toContain('await cancelPending(messageId);');
+    expect(cancelReset![0], 'в handleCancelPending нет сброса флага').toContain('turnStartedRef.current = false;');
+    // Всего сбросов ровно два: любой ТРЕТИЙ (по опустошению очереди, в useEffect
+    // по session.id) — дефект: запрет после старта хода обязан переживать
+    // опустошение очереди в той же сессии. Мутация «добавить третий сброс»
+    // (в т.ч. useEffect по session.id — окно 120 символов его не ловило) красит этот кейс
     const resets = CHAT_PANEL_SRC.split('turnStartedRef.current = false;').length - 1;
-    expect(resets, 'сбросов флага старта хода должно быть ровно один').toBe(1);
-    const at = CHAT_PANEL_SRC.indexOf('turnStartedRef.current = false;');
-    expect(CHAT_PANEL_SRC.slice(Math.max(0, at - 120), at),
-      'сброс флага не защищён проверкой смены сессии (turnSessionRef)').toContain('session.id');
+    expect(resets, 'сбросов флага старта хода должно быть ровно два (смена сессии + отмена)').toBe(2);
   });
 
   it('handleCompanionChange отклоняет промис после тоста: catch цепочки выбора живой', () => {

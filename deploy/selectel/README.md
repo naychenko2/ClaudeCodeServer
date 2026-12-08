@@ -815,17 +815,23 @@ compose-проектом `ccs-onlyoffice`, один контейнер `onlyoffi
 
 ### Установка
 
-Под root, из каталога с `onlyoffice-compose.yml` и `onlyoffice.env.example` (`scp` в
-`/root`). Шаги идемпотентны: существующий `.env` не перезаписывается.
+Под root, `onlyoffice-compose.yml` предварительно `scp` в `/root`. Шаги идемпотентны:
+существующий `.env` не перезаписывается. `.env` генерируется целиком, а не из образца
+[`onlyoffice.env.example`](onlyoffice.env.example): там `JWT_SECRET` пуст намеренно —
+`${JWT_SECRET:?}` в compose отвергает пустое значение, но принял бы любой текст из git
+(плейсхолдер `{ONLYOFFICE_JWT_SECRET}` в том числе) как секрет. Проверка перед `up`
+пропускает только 64 hex и сам секрет не печатает.
 
 ```bash
 install -d -m 755 /opt/ccs-onlyoffice /srv/ccs-onlyoffice
 install -m 644 /root/onlyoffice-compose.yml /opt/ccs-onlyoffice/onlyoffice-compose.yml
 install -d -m 755 /srv/ccs-onlyoffice/data /srv/ccs-onlyoffice/lib /srv/ccs-onlyoffice/logs /srv/ccs-onlyoffice/fonts
 if [ ! -f /opt/ccs-onlyoffice/.env ]; then (umask 077
-  sed -e "s|{ONLYOFFICE_JWT_SECRET}|$(openssl rand -hex 32)|" \
-      /root/onlyoffice.env.example > /opt/ccs-onlyoffice/.env); fi
+  printf 'JWT_SECRET=%s\nDS_DATA_DIR=%s\n' "$(openssl rand -hex 32)" /srv/ccs-onlyoffice \
+    > /opt/ccs-onlyoffice/.env); fi
 chown root:root /opt/ccs-onlyoffice/.env && chmod 600 /opt/ccs-onlyoffice/.env
+grep -Eqx 'JWT_SECRET=[0-9a-f]{64}' /opt/ccs-onlyoffice/.env \
+  || { echo 'JWT_SECRET в /opt/ccs-onlyoffice/.env — не 64 hex, compose не поднимаю' >&2; exit 1; }
 ufw allow in on br-ccs-office to any port 5000 proto tcp comment "onlyoffice ds -> backend"
 cd /opt/ccs-onlyoffice && docker compose -f onlyoffice-compose.yml pull && docker compose -f onlyoffice-compose.yml up -d
 ```

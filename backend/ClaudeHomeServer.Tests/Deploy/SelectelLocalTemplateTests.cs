@@ -271,6 +271,26 @@ public class SelectelLocalTemplateTests
         Regex.IsMatch(text, @"naychenko|/home/an|C:\\").Should().BeFalse();
     }
 
+    // Р18 (доработка): ${JWT_SECRET:?} в onlyoffice-compose.yml отвергает только ПУСТОЕ
+    // значение — плейсхолдер или любой иной текст из образца compose принял бы как секрет,
+    // опубликованный в git. Поэтому в образце JWT_SECRET пуст, а шаг установки в README
+    // генерирует .env целиком, а не подстановкой в образец. Мутация: вернуть в образец
+    // JWT_SECRET={ONLYOFFICE_JWT_SECRET} — тест обязан покраснеть.
+    [Fact]
+    public void OnlyOfficeEnvОбразец_СекретПуст()
+    {
+        var lines = File.ReadAllLines(TestRepoFiles.RepoFile("deploy/selectel/onlyoffice.env.example"))
+            .Where(l => !l.TrimStart().StartsWith('#'))
+            .ToArray();
+        lines.Where(l => l.StartsWith("JWT_SECRET=", StringComparison.Ordinal))
+            .Should().Equal(new[] { "JWT_SECRET=" }, "в образце секрет только пустой — иначе compose стартует с секретом из git");
+        lines.Should().NotContain(l => l.Contains('{'), "плейсхолдер в образце .env compose не отвергнет");
+
+        var readme = File.ReadAllText(TestRepoFiles.RepoFile("deploy/selectel/README.md"));
+        readme.Should().NotContain("/root/onlyoffice.env.example >", "шаг установки генерирует .env целиком, а не из образца");
+        readme.Should().Contain("grep -Eqx 'JWT_SECRET=[0-9a-f]{64}' /opt/ccs-onlyoffice/.env", "перед up проверяется, что секрет сгенерирован");
+    }
+
     // Р5-д: Dify, OnlyOffice и knowledge в шаблоне включены реальными значениями/плейсхолдерами —
     // пустой Dify:ApiKey и пустые OnlyOffice:ServerUrl/BackendUrl больше не «глушат» сервисы.
     // Namespace обязан быть непустым: пустой на общем Dify смешал бы контуры (Р17). Мутация:

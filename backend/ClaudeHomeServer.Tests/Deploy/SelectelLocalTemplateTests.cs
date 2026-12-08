@@ -422,6 +422,39 @@ public class SelectelLocalTemplateTests
                 .Should().BeFalse($"в {Path.GetFileName(file)} не должно быть ключа медиа-шлюза");
     }
 
+    // К13: gatewayUrl — база ручек шлюза с префиксом /api/media-gw, а не голый хост: клиент сам
+    // дописывает /v1/*, голый хост даёт 404 на каждом вызове (грабли К10). Проверяются оба
+    // документа: JSON-значения "gatewayUrl":"…", образец адреса в бэктиках и curl к ручкам /v1.
+    // Голый хост допустим только как явный антипример («Голый `https://<наш-бой>`»).
+    // Мутация: убрать /api/media-gw из любого gatewayUrl README — тест обязан покраснеть.
+    [Theory]
+    [InlineData("deploy/selectel/README.md")]
+    [InlineData("docs/features/local-media.md")]
+    public void МедиаШлюз_GatewayUrlВДокахСПрефиксомApiMediaGw(string relPath)
+    {
+        var text = File.ReadAllText(TestRepoFiles.RepoFile(relPath));
+        var form = new Regex(@"^https://[^/\s""`]+/api/media-gw/?$");
+
+        // Значения gatewayUrl: JSON-присваивания плюс образцы адреса шлюза в бэктиках
+        var values = Regex.Matches(text, @"""gatewayUrl""\s*:\s*""([^""]*)""")
+            .Select(m => m.Groups[1].Value)
+            .Concat(Regex.Matches(text, @"`(https://<наш-бой>/api/media-gw[^`]*)`").Select(m => m.Groups[1].Value))
+            .ToList();
+        values.Should().NotBeEmpty($"в {relPath} должен быть образец gatewayUrl вида https://<наш-бой>/api/media-gw");
+        foreach (var v in values)
+            v.Should().MatchRegex(form.ToString(), $"gatewayUrl в {relPath} — база ручек шлюза https://…/api/media-gw");
+
+        // Голого хоста в роли адреса шлюза нет: ни в JSON, ни в бэктиках (кроме антипримера)
+        Regex.IsMatch(text, @"""gatewayUrl""\s*:\s*""https://[^/""]+/?""")
+            .Should().BeFalse($"в {relPath} gatewayUrl не бывает голым хостом");
+        Regex.IsMatch(text, @"(?<![Гг]олый\s+)`https://<наш-бой>/?`")
+            .Should().BeFalse($"в {relPath} голый хост допустим только как антипример «Голый `https://<наш-бой>`»");
+
+        // curl к ручкам шлюза — тот же путь, что строит клиент: gatewayUrl + /v1/*
+        foreach (Match m in Regex.Matches(text, @"https://<наш-бой>[^\s`""']*/v1/[^\s`""']*"))
+            m.Value.Should().Contain("/api/media-gw/v1/", $"в {relPath} ручки шлюза живут под api/media-gw/v1");
+    }
+
     // Р27б: OpenCode Go — основной провайдер площадки (заменил FreeLLMAPI Р22). Адреса — https
     // шлюза Go (http или чужой хост увёл бы ключ мимо TLS или не туда), ключ — плейсхолдер.
     // Ключ Console имеет вид oc_sk_<12 hex>_<…>, единый ключ FreeLLMAPI — freellmapi-<48 hex>:

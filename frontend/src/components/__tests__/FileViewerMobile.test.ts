@@ -1,11 +1,16 @@
-// Хвосты ревью R-P4/R-P4х (коммиты caaab21a5, ecb4885b5): мобильный FileViewer. Кейсы на то, что
-// реально изменилось:
+// Хвосты ревью R-P4/R-P4х/R-P4м (коммиты caaab21a5, ecb4885b5, a31c33368, b353062e9):
+// мобильный FileViewer. Кейсы на то, что реально изменилось:
 //   • п.2 — MobileCodeView рендерится окном: первые 1000 строк + «показать ещё».
 //     Мутация «снять ограничение окна» (lines.map вместо lines.slice) краснит
 //     тест «окно в действии»;
 //   • R-P4х M1 — совпадение поиска за окном НЕ расширяет окно (потолок рендера
 //     инвариант): кнопка «показать совпадение» открывает окно вокруг совпадения;
 //   • R-P4х m1 — смена файла на месте (onFilesChanged) сбрасывает окно до 1000;
+//   • R-P4м 1 — сброс окна при смене файла происходит ПРИ РЕНДЕРЕ, а не эффектом:
+//     наблюдатель перезаписей строк в DOM краснит до-фиксный useEffect-вариант
+//     (первый коммит нового файла со старым окном);
+//   • R-P4м 2 — смена файла сбрасывает и start окна: после «показать совпадение»
+//     новый файл открывается с первой строки;
 //   • R-P4х m2 — поле «Поиск по файлу» мобильное по флагу панели, не по ширине
 //     окна (в тестах matchMedia.matches=false — без явного пропа minHeight 44 нет);
 //   • п.3 — отказ для бинарника на мобиле возвращает имя и размер в текст;
@@ -115,6 +120,27 @@ function typeInFind(container: unknown, value: string) {
 
 const nLines = (n: number) =>
   Array.from({ length: n }, (_, i) => `line-${String(i + 1).padStart(4, '0')}`).join('\n');
+
+// Наблюдатель порядка сброса окна (R-P4м 1): текстовые узлы, чей ТЕКУЩИЙ текст
+// совпал с pattern, переводятся в аксессор nodeValue и считают последующие
+// перезаписи. React обновляет текст строки через node.nodeValue = text — счётчик
+// ловит каждый коммит. Возвращает функцию чтения счётчика.
+function countLineWrites(container: unknown, pattern: RegExp): () => number {
+  let count = 0;
+  const patch = (node: any) => {
+    if (node.nodeType === 3 && pattern.test(node.nodeValue)) {
+      let v: string = node.nodeValue;
+      Object.defineProperty(node, 'nodeValue', {
+        configurable: true,
+        get: () => v,
+        set: (nv: string) => { count += 1; v = nv; },
+      });
+    }
+    for (const c of node.childNodes) patch(c);
+  };
+  patch(container);
+  return () => count;
+}
 
 describe('FileViewer мобильный (хвосты R-P4)', () => {
   beforeEach(setupMocks);
@@ -239,6 +265,8 @@ describe('FileViewer мобильный (хвосты R-P4)', () => {
   // R-P4х m1: смена файла НА МЕСТЕ (onFilesChanged — внешняя правка, компонент не
   // перемонтируется) сбрасывает окно до 1000 строк. Мутация «убрать сброс при смене
   // контента» → файл B рендерится со старым окном 2000 → 'b-1001' виден → red.
+  // Порядок сброса (при рендере vs отложенным эффектом) этот кейс НЕ ловит —
+  // конечное состояние одинаково; его наблюдает соседний кейс R-P4м 1.
   it('R-P4х m1: смена файла через onFilesChanged сбрасывает окно до 1000 строк', async () => {
     contentSpy!.mockResolvedValue({ content: nLines(1500), isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 1 });
     const { container } = mountViewer(true);
@@ -256,6 +284,61 @@ describe('FileViewer мобильный (хвосты R-P4)', () => {
     expect(text, 'файл B: строка 1000 в окне').toContain('b-1000');
     expect(text, 'файл B: окно сброшено — строка 1001 не отрендерена').not.toContain('b-1001');
     expect(findNodeByAttr(container, 'data-testid', 'mobile-code-more'), 'файл B: «показать ещё» вернулась').not.toBeNull();
+  });
+
+  // R-P4м 1: сброс окна при смене файла — ПРИ РЕНДЕРЕ, а не в useEffect (проба Глеба:
+  // до-фиксный useEffect-вариант держал первый коммит нового файла со СТАРЫМ окном,
+  // а кейс m1 проверял только конечное состояние и на эту поломку не краснел).
+  // Наблюдатель: узлы строк A переведены в аксессор nodeValue и считают перезаписи.
+  // Сброс при рендере — ровно 1000 записей (окно 1000); useEffect-вариант — 1500
+  // (первый коммит со старым окном 2000 покрыл весь файл B, хвост отбрасывается
+  // БЕЗ записей). Мутация «вернуть useEffect» → 1500 ≠ 1000 → red.
+  it('R-P4м 1: смена файла сбрасывает окно при рендере — наблюдатель перезаписей строк', async () => {
+    contentSpy!.mockResolvedValue({ content: nLines(1500), isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 1 });
+    const { container } = mountViewer(true);
+    await flush();
+    // Старое окно расширяем до 2000: без этого до-фиксный вариант рисовал бы те же
+    // 1000 строк и наблюдатель не различал бы Good/Bad
+    const more = findNodeByAttr(container, 'data-testid', 'mobile-code-more');
+    expect(more, 'файл A: кнопка «показать ещё» на месте').not.toBeNull();
+    await act(async () => { (reactProps(more as never) as { onClick: () => void }).onClick(); });
+    expect(textNodes(container as never).join(''), 'файл A: окно расширено до всего файла').toContain('line-1500');
+    const writes = countLineWrites(container, /^line-\d{4}$/);
+    expect(writes(), 'до смены файла записей нет').toBe(0);
+    // Файл изменён извне: контент меняется на месте, MobileCodeView не перемонтируется
+    const bLines = Array.from({ length: 1500 }, (_, i) => `b-${String(i + 1).padStart(4, '0')}`);
+    contentSpy!.mockResolvedValue({ content: bLines.join('\n'), isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 1 });
+    await act(async () => { for (const h of sigMocks.filesChanged) h({ projectId: 'p1', paths: ['docs/readme.txt'] }); });
+    await flush();
+    // Первый (и единственный) коммит нового файла — окно 1000 строк
+    expect(writes(), 'первый коммит файла B: записей не больше MOBILE_CODE_WINDOW').toBe(1000);
+  });
+
+  // R-P4м 2: смена файла сбрасывает и start окна. После «показать совпадение» окно
+  // открыто с середины (start=8800); смена файла на месте должна открыть новый файл
+  // с первой строки. Мутация «сохранить start при сбросе» (start: win.start) → окно
+  // нового файла открыто с 8800-й строки: 'b-0001' не в DOM, кнопка «В начало»
+  // на месте → red.
+  it('R-P4м 2: смена файла после перехода к совпадению открывает окно с первой строки', async () => {
+    const lines = Array.from({ length: 10000 }, (_, i) => `line-${String(i + 1).padStart(4, '0')}`);
+    lines[8999] = 'NEEDLE here';
+    contentSpy!.mockResolvedValue({ content: lines.join('\n'), isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 1 });
+    const { container } = mountViewer(true);
+    await flush();
+    await typeInFind(container, 'needle');
+    const jump = findNodeByAttr(container, 'data-testid', 'mobile-code-jump-to-match');
+    expect(jump, 'кнопка перехода к совпадению на месте').not.toBeNull();
+    await act(async () => { (reactProps(jump as never) as { onClick: () => void }).onClick(); });
+    expect(findNodeByAttr(container, 'data-testid', 'mobile-code-to-start'), 'после перехода окно с середины — «В начало» на месте').not.toBeNull();
+    // Файл изменён извне: окно должно открыться с первой строки нового файла
+    const bLines = Array.from({ length: 1500 }, (_, i) => `b-${String(i + 1).padStart(4, '0')}`);
+    contentSpy!.mockResolvedValue({ content: bLines.join('\n'), isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 1 });
+    await act(async () => { for (const h of sigMocks.filesChanged) h({ projectId: 'p1', paths: ['docs/readme.txt'] }); });
+    await flush();
+    const text = textNodes(container as never).join('\n');
+    expect(text, 'файл B: первая строка в окне').toContain('b-0001');
+    expect(text, 'файл B: окно в начале — строка 1001 не отрендерена').not.toContain('b-1001');
+    expect(findNodeByAttr(container, 'data-testid', 'mobile-code-to-start'), 'файл B: окно с начала — кнопки «В начало» нет').toBeNull();
   });
 
   // R-P4х m2: поле «Поиск по файлу» мобильное по ЯВНОМУ пропу isMobile от панели.

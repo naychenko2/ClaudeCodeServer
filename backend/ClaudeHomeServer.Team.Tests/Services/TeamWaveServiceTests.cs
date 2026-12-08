@@ -8,6 +8,7 @@ using ClaudeHomeServer.Services.Tasks;
 using ClaudeHomeServer.Services.Knowledge;
 using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Team;
+using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
@@ -203,6 +204,10 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
             return SessionCoreTestHost.Build(Dir, s =>
             {
                 s.AddSingleton<global::ClaudeHomeServer.Services.ProjectManager>(Projects);
+                // C1c (I5): стадия и волна вычисляются из step-задач — SessionManager обязан
+                // получить ТОТ ЖЕ TaskManager, что и тест (предикат мёртвой зоны и проекция
+                // стадии без него видят пустой снимок и решения человека не раздают остаток).
+                s.AddSingleton(Tasks);
                 s.AddSingleton<global::ClaudeHomeServer.Services.ChatHistoryService>(history);
                 s.AddSingleton<global::Microsoft.Extensions.Configuration.IConfiguration>(config);
                 s.AddSingleton<global::ClaudeHomeServer.Services.Llm.ILlmSessionAdapterFactory>(adapters);
@@ -343,6 +348,18 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
 
     private static void ClearAccumulator(object entry) =>
         entry.GetType().GetField("Accumulator")!.SetValue(entry, null);
+
+    // Карточка из истории активного чата (Accumulator) — для проверки подписи гашения;
+    // та же техника белого ящика, что у TeamBlockerResolveTests.
+    private StoredTeamEscalationMessage ReadEscalation(string sessionId, string escalationId)
+    {
+        var entry = GetEntry(sessionId);
+        var acc = entry.GetType().GetField("Accumulator",
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)!.GetValue(entry)!;
+        var all = (List<StoredMessage>)acc.GetType().GetMethod("GetAll")!.Invoke(acc, null)!;
+        return all.OfType<StoredTeamEscalationMessage>()
+            .Single(m => m.EscalationId == escalationId);
+    }
 
     // M7: ходы в тестах завершаются прямым HandleTeamTurnEndAsync, минуя запуск — флаг
     // «вводная от человека» проставляем явно, как это сделал бы запуск по сообщению человека.
@@ -936,6 +953,28 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         StageOf(session.Id).Should().Be(TeamImplementStage.AwaitingDecision);
     }
 
+    // C1b3 (доработка по блокеру): в интервью и на подтверждении плана человек решает план
+    // сам — авто-гейт-карточка «Запустить следующую?» не поднимается поверх его решения
+    // (в интервью она ещё и вторая карточка в ленте, на подтверждении — гейт мимо плана).
+    [Theory]
+    [InlineData(TeamImplementPhase.Interview)]
+    [InlineData(TeamImplementPhase.Confirming)]
+    public async Task ЗакрытиеВолны_ПокаЧеловекРешаетПлан_ГейтНеПоднимает(TeamImplementPhase phase)
+    {
+        var (session, plan) = await MakeRunningStabAsync($"wave-phase-{phase}", autoWaves: false);
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        SetPhase(session.Id, phase);
+
+        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
+
+        var open = await _sessions.ListOpenEscalationsAsync(session.Id);
+        open.Should().NotContain(c => c.Kind == TeamEscalationKind.WaveGate,
+            "человек решает план сам — авто-гейт пришёл бы поверх его решения");
+        _tasks.GetByProject(session.ProjectId!).Where(t => t.Labels.Contains("волна 2"))
+            .Should().BeEmpty("без карточки-гейта раздачи без человека нет");
+    }
+
     [Fact]
     public async Task ЗакрытиеВолны_ПовторныйКолбэк_ВторойРазНеЗакрывает()
     {
@@ -1129,7 +1168,9 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         ok.Should().BeTrue();
         _tasks.GetByProject(session.ProjectId!).Where(t => t.Labels.Contains("волна 2"))
             .Should().BeEmpty("«Завершить итерацию» новую работу не разворачивает");
-        StageOf(session.Id).Should().Be(TeamImplementStage.Checking);
+        // C1c (I5): стадия — проекция; волна не последняя (остаток плана нероздан), final
+        // не заведена — итоговой проверки нет, режим ждёт новой вводной.
+        StageOf(session.Id).Should().Be(TeamImplementStage.Idle);
     }
 
     [Fact]
@@ -1287,9 +1328,13 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     // «Завершить с замечаниями» — в проверку, «Изменить остаток» — в интервью,
     // «Повторить планирование» — в планирование. Новая работа ни в одном случае не уходит.
     [Theory]
-    [InlineData("finishWithIssues", TeamImplementStage.Checking)]
+    // C1c (I5): ожидаемые стадии — то, что даёт проекция от фактов. «Завершить с
+    // замечаниями» и повтор планирования не оставляют в задачах незакрытого final и
+    // планирования в полёте (оба прошли синхронно), поэтому стадия — Idle; интервью держит
+    // сохранённая фаза.
+    [InlineData("finishWithIssues", TeamImplementStage.Idle)]
     [InlineData("editRest", TeamImplementStage.Interview)]
-    [InlineData("retryPlan", TeamImplementStage.Planning)]
+    [InlineData("retryPlan", TeamImplementStage.Idle)]
     public async Task RespondEscalation_ДействияВнеВолны_СледующуюВолнуНеРаздают(
         string actionId, TeamImplementStage expected)
     {
@@ -1391,8 +1436,10 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         ok.Should().BeTrue();
         _tasks.GetByProject(session.ProjectId!).Where(t => t.Labels.Contains("волна 2"))
             .Should().BeEmpty("плановые волны закрыты — новую работу решение не разворачивает");
-        StageOf(session.Id).Should().Be(TeamImplementStage.Idle,
-            "итерация завершена: Idle, а не вечная «волна N из N»");
+        // C1c (I5): стадия — проекция; закрытие последней волны завело final (C1b1), поэтому
+        // итерация в проверке, а не Idle. «Вечной волны N из N» нет: раздачи не было.
+        StageOf(session.Id).Should().Be(TeamImplementStage.Checking,
+            "последняя волна закрыта — идёт итоговая проверка (final заведена)");
     }
 
     // Сторож мёртвой зоны не должен путать «конвейер встал» со стадиями, где работы и не
@@ -2239,7 +2286,9 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
             .Single(p => p.Message.SessionId == sessionA.Id).Message;
         a.Stage.Should().Be("wave");
         a.WaveNumber.Should().Be(1);
-        a.PlannedWaves.Should().Be(2);
+        // C1c (I5): плановое число считается из снимка step-задач (её уровни), а план сюда
+        // не читается — роздана одна волна, значит уровней известно один.
+        a.PlannedWaves.Should().Be(1);
         a.TasksTotal.Should().Be(1);
         a.Liveness.Should().Be("alive");
     }
@@ -2272,6 +2321,44 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
             .Should().ContainSingle("«Добавить бюджет» — кнопка человека: гейт авто-волн ей не нужен");
     }
 
+    // C1b3 (доработка по блокеру): «Добавить бюджет» — решение человека по плану, и
+    // висящая авто-гейт-карточка после него устарела: она снимается штатным путём с
+    // явной причиной, волна раздаётся один раз, повторный StartWave дублей не создаёт.
+    [Fact]
+    public async Task RespondEscalation_AddBudgetПриОткрытомГейте_ГаситГейтИРаздаётВолнуОдинРаз()
+    {
+        var (session, plan) = await MakeRunningStabAsync("qa-addbudget-gate", autoWaves: false);
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
+        var gateCard = (await _sessions.ListOpenEscalationsAsync(session.Id))
+            .Should().ContainSingle(c => c.Kind == TeamEscalationKind.WaveGate).Subject;
+
+        var budgetCard = new TeamEscalation
+        {
+            Kind = TeamEscalationKind.BudgetExhausted,
+            Title = "Бюджет итерации исчерпан",
+            Wave = 1,
+            Actions = TeamEscalationActions.For(TeamEscalationKind.BudgetExhausted),
+        };
+        await ((ITeamHistoryStore)_sessions).PublishTeamEscalationAsync(session.Id, budgetCard);
+
+        var ok = await _sessions.RespondTeamEscalationAsync(session.Id, budgetCard.Id, "addBudget",
+            userId: UserId);
+
+        ok.Should().BeTrue();
+        var stored = ReadEscalation(session.Id, gateCard.Id);
+        stored.Escalation.Resolved.Should().BeTrue("решение по плану снимает устаревший гейт");
+        stored.Escalation.ChosenActionId.Should().Be("planAction");
+        stored.Escalation.ResolutionNote.Should().Be("решение принято действием в плане");
+        _tasks.GetByProject(session.ProjectId!).Where(t => t.Labels.Contains("волна 2"))
+            .Should().ContainSingle("«Добавить бюджет» раздаёт волну сама");
+
+        var again = await _sut.StartWaveAsync(_sessions.GetById(session.Id)!, plan, TeamWaveTrigger.UserCommand);
+        again.Should().BeEmpty("после авто-раздачи StartWave дублей не создаёт");
+        _tasks.GetByProject(session.ProjectId!).Should().HaveCount(2, "двух задач плана достаточно");
+    }
+
     // D1, обратная сторона: «Продолжить» после «Остановить» — тоже явная кнопка.
     [Fact]
     public async Task RespondEscalation_ResumeПриСнятыхАвтоволнах_РаздаётВолнуБезГейта()
@@ -2281,14 +2368,11 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
         await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
         await _sessions.StopTeamImplementAsync(session.Id, UserId);
-        var stopCard = new TeamEscalation
-        {
-            Kind = TeamEscalationKind.Stopped,
-            Title = "Практика остановлена",
-            Wave = 1,
-            Actions = TeamEscalationActions.For(TeamEscalationKind.Stopped),
-        };
-        await ((ITeamHistoryStore)_sessions).PublishTeamEscalationAsync(session.Id, stopCard);
+        // C1c (I5): карточку «Практика остановлена» публикует сама остановка; вторая такая
+        // же открытая карточка осталась бы ждать человека (правило 1 проекции) и держала
+        // стадию «ждёт решения» после ответа по первой.
+        var stopCard = (await ((ITeamHistoryStore)_sessions).GetOpenTeamEscalationsAsync(session.Id))
+            .Single(c => c.Kind == TeamEscalationKind.Stopped);
 
         var ok = await _sessions.RespondTeamEscalationAsync(session.Id, stopCard.Id, "resume", userId: UserId);
 
@@ -3016,6 +3100,15 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         }
         StageOf(session.Id).Should().Be(TeamImplementStage.Checking);
         await _sessions.HandleTeamTurnEndAsync(session.Id, "Итерация завершена: 2 задачи", failed: false);
+        // C1c (I5): стадия вычисляется от фактов — закрытие последней волны завело final
+        // (C1b1), а ход координатора её не закрывает: итерация в проверке, не Idle.
+        StageOf(session.Id).Should().Be(TeamImplementStage.Checking,
+            "финальная задача итерации ещё не закрыта — стадия проверки");
+        // Финал итерации закрывает исполнитель проверки; без этого следующая вводная
+        // стартовала бы поверх незакрытого финала (проекция держит Checking).
+        foreach (var fin in _tasks.GetByProject(session.ProjectId!)
+                     .Where(t => t.Role == TaskRoles.Final && t.Status != TaskItemStatus.Done))
+            _tasks.Update(fin.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
         StageOf(session.Id).Should().Be(TeamImplementStage.Idle, "режим не выключился вместе с планом");
         var spent = Team(session.Id).Budget;
         spent.TasksUsed.Should().Be(2, "предпосылка: бюджет прошлой итерации израсходован");
@@ -3402,6 +3495,9 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         var (session, a, b) = await MakeStalledWaveAsync("restart-wave-empty");
         _tasks.Update(a.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
         _tasks.Update(b.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        // Закрытие последней волны заводит final (C1b1) в фоновой задаче события Done —
+        // дожидаемся его явным вызовом, иначе снапшот-гейт перезапуска гоняется с ним.
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(b.Id)!);
 
         var result = await _sut.RestartWaveAsync(_sessions.GetById(session.Id)!, confirm: true);
 

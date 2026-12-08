@@ -252,9 +252,8 @@ internal sealed class TeamDecisionService
             && _sessions.TeamHandlers.WaveStarter is { } starter)
         {
             var plan = await _history.GetTeamPlanAsync(sessionId, planId);
-            var stageNow = TeamStageReader.Read(sessionId, teamNow, _history, _run, _tasks, _log);
             var waveNow = TeamStageReader.ReadWave(sessionId, teamNow, _tasks);
-            if (plan is not null && WaveStartPendingAfterDecision(plan, stageNow, waveNow))
+            if (plan is not null && WaveStartPendingAfterDecision(plan, waveNow))
             {
                 try { await starter(session, plan, TeamWaveTrigger.StateCatchUp); }
                 catch (Exception ex)
@@ -694,6 +693,13 @@ internal sealed class TeamDecisionService
         if (actionId == "stop" && session.TeamImplement is not null)
             await StopTeamImplementAsync(sessionId, userId);
 
+        // C1b3 (доработка по блокеру): любое решение человека по карточке делает висящую
+        // авто-гейт-карточку волны устаревшей («решил по-своему — гейт больше не висит»).
+        // Гасим её штатным путём (ResolveEscalationAsync, как ответ человека) ДО раздачи:
+        // открытая решающая карточка даёт проекции стадию «ждёт решения», и M2-гард раздачи
+        // не пустил бы волну (гард не правим — снимаем причину, а не следствие).
+        await CloseStaleWaveGatesAsync(sessionId, actionId);
+
         // Раздача волны по решению человека — — тем же путём, что автоволна: план лежит в
         // карточке, раздаёт TeamWaveService (хук разрывает цикл DI). Явных кнопок четыре:
         // «Запустить», «Добавить бюджет», «Продолжить» и «Перезапустить» — после них практика
@@ -722,10 +728,14 @@ internal sealed class TeamDecisionService
             var trigger = actionId is "runNext" or "addBudget" or "resume" or "restart"
                 ? TeamWaveTrigger.UserCommand
                 : TeamWaveTrigger.StateCatchUp;
-            var stageNow = TeamStageReader.Read(sessionId, teamNow, _history, _run, _tasks, _log);
+            // Действия, которые конвейер НЕ двигают: завершение, остановка, перепланирование.
+            // В вычисляемой модели (C1c) их «финальную» стадию в предикате не различить —
+            // решение принимается по намерению действия, которое здесь и известно.
+            var movesPipeline = actionId is not ("finish" or "finishWithIssues" or "stop"
+                or "retryPlan" or "editRest");
             var waveNow = TeamStageReader.ReadWave(sessionId, teamNow, _tasks);
             if (plan is not null && (trigger == TeamWaveTrigger.UserCommand
-                    || WaveStartPendingAfterDecision(plan, stageNow, waveNow)))
+                    || (movesPipeline && WaveStartPendingAfterDecision(plan, waveNow))))
             {
                 try { await starter(session, plan, trigger); }
                 catch (Exception ex)
@@ -759,6 +769,10 @@ internal sealed class TeamDecisionService
         {
             await _sessions.EnterInterviewAsync(sessionId, "человек попросил изменить остаток плана",
                 withTurn: true);
+            // C1b3 (доработка по блокеру): фаза уже Interview — закрытие волны карточку
+            // больше не поднимет (проверка фазы в TeamWaveService), а уже висящую
+            // устаревшую снимаем штатным путём под тем же локом волны.
+            await CloseStaleWaveGatesAsync(sessionId, actionId);
             return true;
         }
 
@@ -786,6 +800,25 @@ internal sealed class TeamDecisionService
             senderPersonaId: null, silent: true, suppressTasksExecute: true,
             staffNote: TeamStaffNotes.EscalationResolved, senderUserId: actorUserId);
         return true;
+    }
+
+    // Снятие устаревших авто-гейт-карточек волны человеческим решением по плану (C1b3,
+    // доработка по блокеру): карточку гасит реализация в TeamWaveService — только она
+    // держит лок волны, под которым закрытие волны эту карточку публикует, поэтому
+    // сироты между гашением и публикацией нет. Причина пишется прямо в карточку: человек
+    // видит, почему гейт снят без ответа на него.
+    private async Task CloseStaleWaveGatesAsync(string sessionId, string? actionId)
+    {
+        if (_sessions.TeamHandlers.WaveGateCloser is not { } closer) return;
+        try
+        {
+            await closer(sessionId, "решение принято действием в плане");
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Гейт-карточки волны после решения {Action} (чат {SessionId}) не сняты",
+                actionId, sessionId);
+        }
     }
 
     // «Остановить» (кнопка человека): текущие исполнители дорабатывают, новые волны не
@@ -840,15 +873,17 @@ internal sealed class TeamDecisionService
 
     // Та же логика предиката, что у двух других точек выхода из ожидания (ResumeTeamFromDecision
     // OnUserInput и ответ по карточке остановки) — она собственная для вертикали Team, и
-    // внешнему коду знать её незачем. Старая логика (SessionManager.WaveStartPendingAfterDecision
-    // до волны Г): волна закрыта (открытого уровня в снимке нет), ещё в стадии Wave, есть
+    // внешнему коду знать её незачем. Волна закрыта (открытого уровня в снимке нет), есть
     // неразданные под-задачи — тогда пора звать TeamWaveService.
-    // C1c (I5): стадия и волна приходят параметрами из единого читателя — поля стадии
-    // и волновые поля внутри предиката не читаются (сигнатура как у копии SessionManager).
+    // C1c (I5): стадия в предикате больше не проверяется. Она вычисляется от фактов, и в
+    // мёртвой зоне (все розданные step-задачи Done, final ещё нет) проекция даёт Idle или
+    // Checking, а не хранимую «волну»: условие stage == Wave делало предикат недостижимым,
+    // и решение человека после закрытой волны не разворачивало остаток плана (мёртвая зона
+    // инцидента 2026-08-17). «Двигает ли действие конвейер» решает вызывающий: финальные
+    // действия (finish/finishWithIssues/stop/retryPlan/editRest) раздачу по состоянию не зовут.
     private static bool WaveStartPendingAfterDecision(TeamImplementPlan plan,
-        TeamImplementStage stage, TeamStageReader.WaveRead wave) =>
-        stage == TeamImplementStage.Wave
-        && wave.WaveNumber > 0
+        TeamStageReader.WaveRead wave) =>
+        wave.WaveNumber > 0
         && !wave.HasOpenWave
         && plan.Subtasks.Any(s => s.TaskId is null);
 

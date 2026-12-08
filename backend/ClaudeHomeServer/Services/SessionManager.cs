@@ -2512,12 +2512,10 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
             && _teamCoordinator.WaveStarter is { } starter)
         {
             var plan = await ((ITeamHistoryStore)this).GetTeamPlanAsync(sessionId, planId);
-            // C1b2: стадия для предиката — через единый читатель (карточки погашены выше,
-            // правило 1 проекции не срабатывает; образец C1b1, stageNow). Волна — из снимка
-            // step-задач (ReadWave), легаси-арифметика полей в предикате не читается.
-            var stageNow = TeamStageReader.Read(sessionId, teamNow, _teamHistory, _teamRunState, _tasks, _log);
+            // C1c: волна — из снимка step-задач (ReadWave); стадия в предикате не читается
+            // (в мёртвой зоне проекция даёт Idle/Checking, а не «волну») — см. предикат ниже.
             var waveNow = TeamStageReader.ReadWave(sessionId, teamNow, _tasks);
-            if (plan is not null && WaveStartPendingAfterDecision(plan, stageNow, waveNow))
+            if (plan is not null && WaveStartPendingAfterDecision(plan, waveNow))
             {
                 try { await starter(entry.Info, plan, TeamWaveTrigger.StateCatchUp); }
                 catch (Exception ex)
@@ -2540,12 +2538,13 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     // звать» для текстового ответа (D1) и кнопок — вызывается и из ядра (здесь), и из
     // вертикали (волна Г). Дубликат намеренный: это предикат без сайд-эффектов, и тащить
     // ради него шов нерационально.
-    // C1b2: стадия и волна приходят параметрами из единого читателя (образец C1b1) — поле
-    // стадии и легаси-арифметика волн внутри предиката не читаются.
+    // C1c (I5): стадия в предикате не читается — в мёртвой зоне (все розданные step-задачи
+    // Done) проекция даёт Idle/Checking, а не «волну», и условие stage == Wave делало
+    // предикат недостижимым. Решение «раздать или поднять карточку» остаётся за
+    // TeamWaveService; здесь только факты волны и нерозданный остаток плана.
     private static bool WaveStartPendingAfterDecision(TeamImplementPlan plan,
-        TeamImplementStage stage, TeamStageReader.WaveRead wave) =>
-        stage == TeamImplementStage.Wave
-        && wave.WaveNumber > 0
+        TeamStageReader.WaveRead wave) =>
+        wave.WaveNumber > 0
         && !wave.HasOpenWave
         && plan.Subtasks.Any(s => s.TaskId is null);
 

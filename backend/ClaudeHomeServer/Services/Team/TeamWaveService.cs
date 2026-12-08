@@ -141,6 +141,8 @@ public class TeamWaveService
         // Minor (волна 3): кнопки skip/drop карточки эскалации закрывают под-задачу тем же
         // путём, что доклад исполнителя — иначе волна не закрывалась до ручного tasks_complete
         _sessions.TeamHandlers.SubtaskDropHandler = DropSubtaskAsync;
+        // C1b3 (доработка): человеческое решение по плану снимает устаревший гейт волны
+        _sessions.TeamHandlers.WaveGateCloser = CloseStaleWaveGateCardsAsync;
         // Закрытие волны ловим на переходе задачи в Done — единственном пути в Done (Update)
         _tasks.TaskCompleted += OnTaskDone;
         // Провал хода исполнителя: одна перевыдача, второй провал — эскалация
@@ -930,7 +932,20 @@ public class TeamWaveService
             }
             else if (hasNext && !team.Stopped)
             {
-                await RaiseWaveGateAsync(session, plan, wave, nextWave!.Value);
+                // C1b3 (доработка по блокеру, решение Александра): человек в интервью или на
+                // подтверждении плана решает план сам — авто-гейт-карточка «Запустить
+                // следующую?» пришла бы поверх его собственного решения (вторая карточка в
+                // ленте, конвейер мимо плана). Phase читается транзакцией — под тем же локом,
+                // которым её пишут EnterInterviewAsync/RespondTeamEscalationAsync (I5: фаза —
+                // единственное хранимое поле); публикация карточки ниже идёт под локом волны,
+                // а гашение из TeamDecisionService берёт тот же лок — карточка-сирота между
+                // проверкой и публикацией не остаётся.
+                var phase = _run.WithTeamState(session.Id, t => t.Phase);
+                if (phase is TeamImplementPhase.Interview or TeamImplementPhase.Confirming)
+                    _log.LogInformation("Волна {Wave} чата-штаба {SessionId} закрыта, гейт-карточка не поднята: " +
+                        "практика в фазе {Phase} (человек решает план)", wave, session.Id, phase);
+                else
+                    await RaiseWaveGateAsync(session, plan, wave, nextWave!.Value);
             }
             else if (!hasNext)
             {
@@ -1040,6 +1055,36 @@ public class TeamWaveService
             "последней волны чата-штаба {SessionId} (reviewOf: {Count})",
             final.Id, session.Id, reviewed.Count);
         return final;
+    }
+
+    // Снятие устаревших гейт-карточек волны человеческим решением по плану (C1b3 доработка,
+    // блокер снят Александром): «Добавить бюджет» и «Изменить остаток плана» — решение
+    // человека О ПЛАНЕ, и после него карточка «Волна N закрыта. Запустить следующую?»
+    // устарела. Гасим штатным путём ResolveEscalationAsync — тем же, каким гасится ответ
+    // человека, — с явной причиной в карточке. Под локом волны: публикация карточки
+    // закрытием волны и гашение не пересекаются, иначе карточка-сирота.
+    internal async Task CloseStaleWaveGateCardsAsync(string sessionId, string reason)
+    {
+        var gate = _waveLocks.GetOrAdd(sessionId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync();
+        try
+        {
+            foreach (var card in await _history.GetOpenTeamEscalationsAsync(sessionId))
+            {
+                if (card.Kind != TeamEscalationKind.WaveGate) continue;
+                var resolved = await _sessions.ResolveEscalationAsync(
+                    sessionId, card.Id, "planAction", reason);
+                if (resolved is null) continue;
+                _log.LogInformation("Гейт-карточка волны {Wave} чата-штаба {SessionId} снята " +
+                    "решением по плану: {Reason}", card.Wave, sessionId, reason);
+                // Карточка живёт в ленте — гашение рассылаем, иначе подпись «снята» не дойдёт
+                await _sessions.BroadcastAsync(sessionId, new TeamEscalationMessage(card.Id,
+                    card.Kind.ToWireToken(), card.Title, card.Details, card.Actions,
+                    card.TaskId, card.Wave, Resolved: true, ChosenActionId: "planAction",
+                    card.PersonaId, ResolutionNote: reason, TaskTitle: card.TaskTitle));
+            }
+        }
+        finally { gate.Release(); }
     }
 
     // Гейт-карточка следующей волны при снятых авто-волнах: единая сборка для закрытия

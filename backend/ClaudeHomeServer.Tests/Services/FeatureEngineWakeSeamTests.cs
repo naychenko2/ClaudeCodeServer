@@ -48,4 +48,32 @@ public class FeatureEngineWakeSeamTests
         (await seam.WakeAsync("o", "f", "c", DateTime.UtcNow))
             .Should().Be(FeatureWakeVerdict.NotMine);
     }
+
+    // ADR-043 I9 / ревью M4 (дефект 01937d1e): при ВКЛЮЧЁнной Tasks шов резолвится из
+    // TasksSubsystem (пока no-op-заглушка; настоящая реализация TeamFeatureEngineWake
+    // приедет в C2C3). AddSubsystems зовёт Register только при включённой подсистеме
+    // (дефолт true) — прямой вызов Register имитирует включённый режим. Мутация — убрать
+    // регистрацию шва из TasksSubsystem → этот тест и CompositionNamespaceResolutionTests
+    // краснеют (шов при включённой Tasks резолвиться больше нечем).
+    [Fact]
+    public void TasksВключена_ШовРезолвитсяИзTasksSubsystem()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "wake-seam-" + Guid.NewGuid().ToString("N"));
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DataPath"] = Path.Combine(dir, "projects.json"),
+                ["Subsystems:tasks:Enabled"] = "true",
+            })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        // IConfiguration в бою регистрирует Program; TasksSubsystem его только читает.
+        services.AddSingleton<IConfiguration>(config);
+        new ClaudeHomeServer.Services.Tasks.TasksSubsystem().Register(services, config);
+        using var sp = services.BuildServiceProvider();
+
+        var seam = sp.GetRequiredService<IFeatureEngineWake>();
+        seam.Should().BeOfType<NoFeatureEngineWake>();
+    }
 }

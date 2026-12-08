@@ -151,8 +151,10 @@ public class ProjectManager : IProjectManager
             OwnerId = userId,
             GroupId = string.IsNullOrEmpty(groupId) ? null : groupId,
             Icon = new ProjectIcon { Color = string.IsNullOrEmpty(color) ? null : color },
-            PresetKey = ProjectPreset.Pending,
         };
+        // Новый проект — кандидат на предложение каркаса (знакомство v2); локальный и
+        // проект-предмет — нет (D2: единственная точка InitialPresetKey, не инлайн-проверки)
+        project.PresetKey = ProjectCapabilities.InitialPresetKey(project);
         _projects[project.Id] = project;
         Save();
         return project;
@@ -228,11 +230,12 @@ public class ProjectManager : IProjectManager
             OwnerId = userId,
             GroupId = string.IsNullOrEmpty(groupId) ? null : groupId,
             Icon = new ProjectIcon { Color = string.IsNullOrEmpty(color) ? null : color },
-            // Новый проект — кандидат на предложение каркаса (знакомство v2); созданные
-            // до фичи проекты остаются с null и предложение не получают никогда
-            PresetKey = ProjectPreset.Pending,
             ChildSubjectId = string.IsNullOrWhiteSpace(childSubjectId) ? null : childSubjectId,
         };
+        // Новый проект — кандидат на предложение каркаса (знакомство v2); проект-предмет —
+        // нет (D2: единственная точка InitialPresetKey). Созданные до фичи проекты в сторе
+        // остаются с null и предложение не получают никогда
+        project.PresetKey = ProjectCapabilities.InitialPresetKey(project);
         _projects[project.Id] = project;
         Save();
         return project;
@@ -560,6 +563,35 @@ public class ProjectManager : IProjectManager
         var project = _projects.GetValueOrDefault(id)
             ?? throw new KeyNotFoundException($"Проект не найден: {id}");
         project.PresetKey = key;
+        project.UpdatedAt = DateTime.UtcNow;
+        Save();
+        return project;
+    }
+
+    // Зафиксировать состояние знакомства проекта (D2): "declined" — человек снял баннер,
+    // незавершённая сессия знакомства чистится вместе с ним; null — восстановлено.
+    // Проверку устаревшего состояния (409) делает вызывающий под ProjectIntroLocks.
+    public Project SetIntroState(string id, string? state)
+    {
+        var project = _projects.GetValueOrDefault(id)
+            ?? throw new KeyNotFoundException($"Проект не найден: {id}");
+        project.IntroState = state;
+        if (state == ProjectIntroState.Declined) project.OnboardingSessionId = null;
+        project.UpdatedAt = DateTime.UtcNow;
+        Save();
+        return project;
+    }
+
+    // Зафиксировать завершение знакомства проекта (Б3, быстрый проход): IntroState=done
+    // (ярлык стора — повторный quick отвечает 409) и IntroCompletedVia=чем завершено
+    // ("quick"). Пишется ПОСЛЕДНИМ шагом быстрого прохода — как PresetKey в применении
+    // каркаса: до этой записи повтор добирает недостающее, после — 409.
+    public Project SetIntroCompleted(string id, string via)
+    {
+        var project = _projects.GetValueOrDefault(id)
+            ?? throw new KeyNotFoundException($"Проект не найден: {id}");
+        project.IntroState = ProjectIntroState.Done;
+        project.IntroCompletedVia = via;
         project.UpdatedAt = DateTime.UtcNow;
         Save();
         return project;

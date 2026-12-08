@@ -5,6 +5,7 @@ using ClaudeHomeServer.Core.Telemetry;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using ClaudeHomeServer.Services.Composition;
+using ClaudeHomeServer.Services.Onboarding;
 
 namespace ClaudeHomeServer.Controllers;
 
@@ -27,38 +28,57 @@ public class ProjectPresetsController(ProjectManager projects, ProjectPresetServ
     // Применить пресет ({ presetKey: "<ключ каталога>" }) или зафиксировать отказ
     // ({ presetKey: "none" }). Идемпотентность: PresetKey != "pending" → 409 —
     // действует и на применение, и на отказ, и на проекты, созданные до фичи (null).
+    // Проверка-и-запись — под ProjectIntroLocks (гонка параллельных /preset).
+    // FileBound снят с метода (D2): отказ "none" не ходит на диск и обязан работать у
+    // локального проекта (его файлы на устройстве); раскладкой папок правит только
+    // ветка реального пресета — она проверяет FileBound в теле (отказ — 409 local_project).
     [HttpPost]
-    // Раскладывает папки и файлы пресета в папку проекта
-    [ProjectCapability(ProjectCapabilityArea.FileBound, ProjectKey = "id")]
-    public ActionResult Apply(string id, [FromBody] ApplyPresetRequest req)
+    public async Task<IActionResult> Apply(string id, [FromBody] ApplyPresetRequest req)
     {
-        if (Scoped(id) is not { } project) return NotFound();
+        if (Scoped(id) is null) return NotFound();
 
         var key = (req.PresetKey ?? "").Trim();
         if (key.Length == 0)
             return BadRequest(new { error = "Пустой presetKey" });
 
-        if (project.PresetKey != ProjectPreset.Pending)
-            return Conflict(new
-            {
-                error = "Каркас для этого проекта уже применён, отклонён или проект создан до фичи",
-            });
-
-        // Отказ — не пресет: зарезервированное значение, валидацию каталога не проходит
-        if (key == ProjectPreset.None)
+        var gate = ProjectIntroLocks.For(id);
+        await gate.WaitAsync(HttpContext.RequestAborted);
+        try
         {
-            projects.SetPresetKey(id, ProjectPreset.None);
-            ServerMetrics.RecordPresetApplied(ProjectPreset.None);
-            return Ok(new PresetApplyResult([], []));
+            // Перечитываем под замком: параллельный запрос мог уже применить каркас
+            if (projects.GetById(id) is not { } current) return NotFound();
+            if (current.PresetKey != ProjectPreset.Pending)
+                return Conflict(new
+                {
+                    error = "Каркас для этого проекта уже применён, отклонён или проект создан до фичи",
+                });
+
+            // Отказ — не пресет: зарезервированное значение, валидацию каталога не проходит.
+            // На диск не ходит — FileBound не проверяется
+            if (key == ProjectPreset.None)
+            {
+                projects.SetPresetKey(id, ProjectPreset.None);
+                ServerMetrics.RecordPresetApplied(ProjectPreset.None);
+                return Ok(new PresetApplyResult([], []));
+            }
+
+            // Реальный пресет раскладывает папки и файлы в папку проекта — только серверная
+            // группа FileBound (у локального проекта файлы на устройстве)
+            if (ProjectCapabilityGuard.Refusal(current, ProjectCapabilityArea.FileBound) is { } refusal)
+                return ProjectCapabilityGuard.Denied(refusal);
+
+            var preset = PresetCatalog.Find(key);
+            if (preset is null)
+                return BadRequest(new { error = $"Неизвестный пресет: {key}" });
+
+            var report = presets.Apply(current, preset);
+            ServerMetrics.RecordPresetApplied(preset.Key);
+            return Ok(report);
         }
-
-        var preset = PresetCatalog.Find(key);
-        if (preset is null)
-            return BadRequest(new { error = $"Неизвестный пресет: {key}" });
-
-        var report = presets.Apply(project, preset);
-        ServerMetrics.RecordPresetApplied(preset.Key);
-        return Ok(report);
+        finally
+        {
+            gate.Release();
+        }
     }
 }
 

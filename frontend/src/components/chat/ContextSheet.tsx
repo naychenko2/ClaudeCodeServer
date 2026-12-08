@@ -52,14 +52,6 @@ function LibrarySheet({ panelKey, project, session, onClose }: { panelKey: Libra
   return <>{(def.render as (c: WorkspacePanelDefCtx) => ReactNode)(ctx)}</>;
 }
 
-// Ч4: панель «Контекст» на рельсе чата (шторка П1: Файлы · Задачи · Изменения · Контекст):
-// тело панели само — основной объект, референсы, исполнитель и формат. В отличие от
-// ContextSheet выше, не ждёт запроса показа: рельса открывает панель тапом. Панель
-// «Контекст» открывает только человек — кнопка рельса и чип «С чем».
-export function ContextRailPanel({ session, project }: { session: Session; project: Project | null }) {
-  return <ContextPanelHost session={session} project={project} isMobile layout="column" />;
-}
-
 export function ContextSheet({ session, project }: { session: Session; project: Project | null }) {
   const narrow = useGenerationSheet();
   const [open, setOpen] = useState(false);

@@ -8,8 +8,6 @@ import { ProjectFeature } from '../types';
 import { useProjectFeature, projectPanelKeysAllowed } from '../lib/projectCapabilities';
 import { SessionList } from '../components/SessionList';
 import { FileExplorer } from '../components/FileExplorer';
-// Ч4: панель «Контекст» на рельсе чата (шторка П1)
-import { ContextRailPanel } from '../components/chat/ContextSheet';
 import { ChatPanel } from '../components/ChatPanel';
 import { FileViewer } from '../components/FileViewer';
 import { GitCommitView, ChangesPanelMobile, MobileCommitScreen } from '../components/GitCommitView';
@@ -1460,7 +1458,9 @@ const windowWidth = useWindowWidth();
       // Ч4 (screens-chat.md «Панель «Контекст»»): основной объект, референсы, исполнитель
       // и формат. Панель открывает только человек — кнопка рельса чата и чип «С чем»
       case 'chatContext': return activeSession
-        ? <ContextRailPanel session={activeSession} project={project} />
+        // Ч4д (п.3 вердикта): тело панели — тот же ContextPanelHost, что и в слоте
+        // десктопа ниже; обёртка-дубль (ContextRailPanel) убрана, тело одно на все раскладки
+        ? <ContextPanelHost session={activeSession} project={project} isMobile layout="column" />
         : (
           <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.textMuted, fontSize: 14 }}>
             Контекст пуст

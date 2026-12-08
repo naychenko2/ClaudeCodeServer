@@ -53,6 +53,9 @@ export interface AnswerBySheetProps {
   onCompanionChange: (sel: CompanionSelection) => void;
   // Замок по праву (участник общего проекта): список только для чтения
   companionLocked?: boolean;
+  // Общий проект (участник): глобальные персоны недоступны ни у кого (п.17 карты) —
+  // CompanionList убирает группу «Глобальные» и ставит пояснение, как в дропдауне
+  sharedProject?: boolean;
   // Чат уже начат — пометки переноса у групп моделей
   started?: boolean;
   // Участник общего проекта: модель выбирает владелец, строки выключены
@@ -226,6 +229,7 @@ export function AnswerBySheet(props: AnswerBySheetProps) {
             selectedPersona={props.selectedPersona}
             selectedAgentName={props.selectedAgentName}
             onSelect={sel => { void commit(() => props.onCompanionChange(sel)); }}
+            sharedProject={props.sharedProject}
             locked={props.companionLocked}
           />
         )}

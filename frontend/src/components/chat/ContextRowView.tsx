@@ -818,7 +818,7 @@ export function MobileContextChips({ projectId, model, answerBy }: MobileContext
             style={{ ...chipStyle, flexShrink: 1 }}
           >
             <GitBranch size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} color={C.textMuted} style={{ flexShrink: 0 }} />
-            <span data-chip-where-label="" style={{ ...ellipsis, fontFamily: FONT.mono, fontSize: FS.sm, maxWidth: 96 }}>{tail}</span>
+            <span data-chip-where-label="" style={{ ...ellipsis, fontFamily: FONT.mono, fontSize: FS.sm }}>{tail}</span>
           </button>
         )}
         <button

@@ -14,6 +14,7 @@
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { Root } from 'react-dom/client';
+import type { Persona } from '../../../types';
 import { parseHTML } from 'linkedom';
 
 const { window: win, document: doc } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
@@ -114,6 +115,7 @@ vi.mock('../../../lib/chatContext/api', async (importOriginal) => {
 
 // Компоненты — после заглушек
 const { AnswerBySheet, ANSWER_BY_TABS } = await import('../AnswerBySheet');
+const { CompanionSelector, COMPANION_SELECTOR_TESTID } = await import('../../CompanionSelector');
 const { MobileContextChips } = await import('../ContextRowView');
 const { getChatContextState, __resetChatContextStore } = await import('../../../lib/chatContext/store');
 
@@ -246,6 +248,28 @@ describe('Ч4: конкурентность записи', () => {
       win.removeEventListener('cc-local-toast', onToast);
     }
   });
+
+  // Ч4д (п.2 вердикта): «две быстрые смены — уходит последняя». Обе записи висят
+  // (onModelChange не резолвится сам), показ держит ПОСЛЕДНИЙ запрос. Мутация
+  // `pickModel → setPendingModel(p => p ?? v)` краснит этот кейс: показ замирает
+  // на первой смене (claude-sonnet), а не на последней («По умолчанию»).
+  it('две быстрые смены — показ и записанное значение: уходит последняя', async () => {
+    const gates: (() => void)[] = [];
+    const onModelChange = vi.fn((_m: string) => new Promise<void>(resolve => { gates.push(resolve); }));
+    await render(createElement(AnswerBySheet, baseAnswerBy({ model: 'gpt-5', onModelChange })));
+    // первая смена: claude-sonnet (запись висит)
+    await click(q('[data-model-row="claude-sonnet"]'));
+    // вторая смена: «По умолчанию» (запись висит) — показ уже её
+    await click(q('[data-model-row="__default"]'));
+    // записаны обе, последняя — '' (По умолчанию)
+    expect(onModelChange.mock.calls.map(c => c[0])).toEqual(['claude-sonnet', '']);
+    // показ держит ПОСЛЕДНИЙ запрос: активна «По умолчанию», а не claude-sonnet
+    expect(q('[data-model-row="__default"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(q('[data-model-row="claude-sonnet"]')?.getAttribute('aria-pressed')).toBe('false');
+    // обе записи завершились — pending отпущен, показ = модель родителя (gpt-5)
+    await act(async () => { gates[0](); gates[1](); });
+    expect(q('[data-model-row="gpt-5"]')?.getAttribute('aria-pressed')).toBe('true');
+  });
 });
 
 // — чипы нижнего ряда —
@@ -273,6 +297,12 @@ describe('Ч4: чипы нижнего ряда', () => {
     // чип «Чем» не режется никогда (спека screens-composer): подпись — nowrap, без ограничения ширины
     const answerLabel = q('[data-chip-answer-label]')!;
     expect(answerLabel.getAttribute('style')).toContain('white-space:nowrap');
+    // Ч4д (п.3 вердикта): «Где» ужимается контейнером, а не фиксированной шириной —
+    // у подписи нет жёсткого потолка (max-width); сжатие даёт flex чипа (flex-shrink:1)
+    // и многоточие (min-width:0 + overflow:hidden из ellipsis)
+    const whereLabel = q('[data-chip-where-label]')!;
+    expect(whereLabel.getAttribute('style') ?? '', 'у «Где» остался фиксированный потолок ширины').not.toContain('max-width');
+    expect(whereLabel.getAttribute('style') ?? '').toContain('min-width');
     // тап по «Где» — шторка П5
     await click(where);
     expect(q('[data-where-sheet]')).toBeTruthy();
@@ -288,5 +318,40 @@ describe('Ч4: чипы нижнего ряда', () => {
     expect(q('[data-chip-where]')).toBeNull();
     await click(q('[data-chip-answer]'));
     expect(qa('[data-answer-tab]')).toHaveLength(3);
+  });
+});
+
+// — Ч4д: доступ к глобальным персонам в общем проекте (п.17 карты) —
+// Инвариант: «набор собеседников в шторке и в дропдауне совпадает». В общем проекте
+// глобальные персоны недоступны ни у кого: группа «Глобальные» убрана, внизу — пояснение.
+// Мутация «не передать sharedProject в CompanionList» (AnswerBySheet.tsx) краснит кейс:
+// в шторке остаётся глобальная персона, набор расходится с дропдауном.
+
+describe('Ч4д: общий проект — глобальные персоны вне списка', () => {
+  const polina = { id: 'pp', handle: 'polina', name: 'Полина', role: 'Frontend', scope: 'project', projectId: 'p1' } as Persona;
+  const alisa = { id: 'pg', handle: 'alisa', name: 'Алиса', role: 'Помощник', scope: 'global' } as Persona;
+  const HINT = 'Глобальные персоны в общем проекте недоступны';
+
+  it('шторка и дропдаун — одинаковый набор: «Глобальные» нет, пояснение есть', async () => {
+    // Шторка «Чем отвечает», вкладка «Собеседник» (список — внутри портала MobileSheet)
+    await render(createElement(AnswerBySheet, baseAnswerBy({ sharedProject: true, personas: [polina, alisa] })));
+    await click(q('[data-answer-tab="companion"]'));
+    const sheetList = q('[data-companion-list]')!;
+    const sheetRows = Array.from(sheetList.querySelectorAll('[data-companion-row]'))
+      .map(r => r.getAttribute('data-companion-row'));
+    expect(sheetRows, 'в шторке осталась глобальная персона').toEqual(['pp']);
+    expect(sheetList.textContent, 'в шторке нет пояснения об убранной группе').toContain(HINT);
+
+    // Дропдаун рядом (CompanionSelector) — тот же проп sharedProject, что и у шторки
+    await render(createElement(CompanionSelector, {
+      personas: [polina, alisa], agents: [], selectedPersona: null, selectedAgentName: null,
+      onSelect: () => {}, sharedProject: true,
+    }));
+    await click(q(`[data-testid="${COMPANION_SELECTOR_TESTID}"]`));
+    const dropRoot = q(`[data-testid="${COMPANION_SELECTOR_TESTID}"]`)!.parentElement!;
+    const dropRows = Array.from(dropRoot.querySelectorAll('[data-companion-row]'))
+      .map(r => r.getAttribute('data-companion-row'));
+    expect(dropRows, 'набор дропдауна не совпал с набором шторки').toEqual(sheetRows);
+    expect(dropRoot.textContent, 'в дропдауне нет пояснения об убранной группе').toContain(HINT);
   });
 });

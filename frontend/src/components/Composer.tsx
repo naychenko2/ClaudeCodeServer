@@ -3248,6 +3248,9 @@ function AdultComposer({
                 companionLocked,
                 started: chatStarted,
                 participant: isMember,
+                // П.17 карты: в общем проекте глобальные персоны недоступны ни у кого —
+                // шторка «Чем отвечает» прячет группу «Глобальные», как и дропдаун рядом
+                sharedProject: isMember,
                 usage: selectedPersona ? USAGE.chatPersona : USAGE.chatNew,
               }}
             />

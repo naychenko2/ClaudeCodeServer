@@ -1829,6 +1829,14 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     // null-семантика прежняя: обработчик не назначен (тесты ядра без штаба) — ветка молчит.
     internal TeamCoordinator TeamHandlers => _teamCoordinator;
 
+    // B1 (ADR-043 §3): старт штаба = старт фичи в текущем чате. FeatureStartService —
+    // синглтон подсистемы задач (TasksGlue) и сам зависит от SessionManager, поэтому
+    // резолвится в момент вызова, а не в конструкторе: цикл «ядро ↔ старт фичи» разорван
+    // отложенным резолвом. Подсистема задач выключена → null → штаб работает как раньше
+    // (I9: отключаемость), а легаси-штаб получает фичу на первой вводной.
+    internal Composition.FeatureStartService? FeatureStarts =>
+        _services?.GetService<Composition.FeatureStartService>();
+
     // --- Э4: автономный цикл, бюджет и эскалации ---
 
     // Сессии с включённым режимом — сторожу зависших волн (TeamWaveWatchdog) и сводкам.
@@ -2325,8 +2333,32 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         if (team.FirstIterationOpened || team.PlanCardId is not null
             || team.Stage is not (TeamImplementStage.Planning or TeamImplementStage.Interview)) return;
 
+        // B1 (ADR-043 П10): легаси-штаб (без FeatureId) получает фичу на первой вводной:
+        // эпик создаётся в текущем чате тем же ядром старта, что и включение режима.
+        // Отказ не фатален: лог, итерация идёт как раньше — легаси-штаб работает без фичи.
+        // Ядро синхронно, FeatureId пишется в той же транзакции состояния ниже; рассылка
+        // task_changed(created) уходит в фон (ход уже ждёт приём сообщения).
+        string? legacyFeatureId = null;
+        if (team.FeatureId is null && FeatureStarts is { } starts)
+        {
+            var ownerId = ResolveOwnerId(entry.Info);
+            var start = starts.StartInCurrentChat(ownerId ?? "", entry.Info, null, null,
+                entry.Info.CreatedByUserId);
+            if (start is { Ok: true, EpicId: { } epicId })
+            {
+                legacyFeatureId = epicId;
+                FireAndForget(starts.BroadcastEpicCreatedAsync(ownerId ?? "", epicId),
+                    $"рассылка эпика легаси-штаба ({sessionId})");
+            }
+            else
+                _log.LogWarning("Старт фичи легаси-штаба не удался ({SessionId}): {Error}",
+                    sessionId, start.Error);
+        }
+
         WithTeamState(sessionId, t =>
         {
+            // B1: эпик легаси-штаба, созданный выше, — привязка фичи в той же транзакции
+            if (legacyFeatureId is not null) t.FeatureId = legacyFeatureId;
             t.Budget = NewTeamImplementBudget();
             t.WaveNumber = 0;
             t.ClosedWave = 0;

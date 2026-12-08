@@ -273,6 +273,12 @@ public class SessionTeamImplement
     public bool CoordinatorNoCode { get; set; } = true;
     // id карточки плана в ленте чата (Э2 — новый тип сообщения). null — план ещё не опубликован.
     public string? PlanCardId { get; set; }
+    // Фича, к которой привязан штаб (B1, ADR-043 §3): id эпика-фичи в трекере. Штаб всегда
+    // привязан к фиче — гейт фичи (П10) действует по этой привязке, а «Запустить» заводит
+    // step-задачи фичи. null — легаси-штаб (создан до B1) либо подсистема задач выключена:
+    // фичу получает на первой вводной (ResetTeamIterationOnUserInput). Аддитивное nullable-
+    // поле: старые записи sessions.json читаются как null, формат бэкапа не меняется.
+    public string? FeatureId { get; set; }
 
     // --- Э8: интервью, план-режим и версии плана ---
 

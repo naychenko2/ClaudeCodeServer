@@ -334,6 +334,14 @@ public class TeamWaveService
                 // он, и автозапуск исполнителей наследует его актора (F-9). Автор не записан —
                 // старый чат, ход шёл с правами владельца
                 CreatedByActorUserId: session.CreatedByUserId ?? ownerId,
+                // B1 (ADR-043 §3): штаб привязан к фиче — step-задача несёт фичу и свою роль;
+                // StepRef — id под-задачи плана (стабилен и уникален между перепланированиями:
+                // доработка склеивается со своим шагом по нему). Легаси-штаб (FeatureId null):
+                // роль не ставится — роль step требует featureId (ValidateFeatureFields).
+                // Stage.After («после») подставит TaskManager из маршрута эпика при Create.
+                FeatureId: team.FeatureId,
+                Role: team.FeatureId is null ? null : TaskRoles.Step,
+                StepRef: team.FeatureId is null ? null : subtask.Id,
                 Labels: ["Командная реализация", $"волна {subtask.Wave}"]));
             // Поля под-задачи правит и перевыдача (OnTaskFailedAsync) — держим их под тем же
             // локом состояния, иначе на одном объекте плана было бы два разных лока
@@ -346,6 +354,28 @@ public class TeamWaveService
             });
             created.Add(task);
             await _broadcaster.ToTaskBoard(ownerId, task.ProjectId, new TaskChangedMessage("created", task));
+        }
+
+        // B1 (ADR-043 §3): plan-задача фичи закрывается ПОСЛЕ создания всех step-задач
+        // волны (порядок контракта), а эпик получает task_changed(updated): доска и
+        // проектор видят движение фичи. Легаси-штаб (FeatureId null) — как раньше.
+        if (team.FeatureId is { } featureId && session.ProjectId is { } projectId)
+        {
+            var planTask = _tasks.GetByProject(projectId).FirstOrDefault(t =>
+                t.FeatureId == featureId && t.Role == TaskRoles.Plan
+                && t.Status != TaskItemStatus.Done);
+            if (planTask is not null)
+            {
+                var closed = _tasks.Update(planTask.Id, new UpdateTaskRequest(
+                    Status: TaskItemStatus.Done,
+                    ResultMarkdown: $"План выдан: step-задачи волны {wave} созданы."));
+                if (closed is not null)
+                    await _broadcaster.ToTaskBoard(ownerId, closed.ProjectId,
+                        new TaskChangedMessage("updated", closed));
+            }
+            if (_tasks.GetById(featureId) is { } epic)
+                await _broadcaster.ToTaskBoard(ownerId, epic.ProjectId,
+                    new TaskChangedMessage("updated", epic));
         }
 
         // Состояние и бюджет уже записаны транзакцией-резервом выше (счёт ведёт бэкенд

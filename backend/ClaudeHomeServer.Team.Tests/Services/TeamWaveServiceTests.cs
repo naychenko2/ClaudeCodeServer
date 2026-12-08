@@ -376,6 +376,46 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         ti.Budget.WavesUsed.Should().Be(1);
     }
 
+    // B1 (ADR-043 §3): штаб привязан к фиче — «Запустить» заводит step-задачи с фичей,
+    // ролью, StepRef и слотом маршрута (After из подтверждённого маршрута эпика) и закрывает
+    // plan-задачу фичи ПОСЛЕ создания всех step-задач волны.
+    [Fact]
+    public async Task StartWave_ШтабНаФиче_SozdaetStepZadachiSSlotamiIKryvaetPlan()
+    {
+        var (session, backend, frontend) = await MakeStabAsync("wave-feature");
+        // Маршрут эпика — пресет контура штаба: step-задача получает слот с After=["plan"]
+        var templates = new WorkflowTemplateStore(Path.Combine(_dir, "wave-feature", "wf.json"));
+        var template = templates.Get("builtin-team", WorkflowTemplateScope.Global)!;
+        var epic = _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
+            Title: "Фича штаба", Role: TaskRoles.Feature, SourceSessionId: session.Id,
+            CreatedByHuman: false));
+        _tasks.ConfirmWorkflow(epic.Id, new FeatureWorkflow
+        {
+            TemplateId = template.Id,
+            Scope = "global",
+            Stages = WorkflowGraph.Resolve(template, []),
+            ConfirmedVersion = template.Version,
+            ConfirmedAt = DateTime.UtcNow,
+        });
+        var planTask = _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
+            Title: "План фичи штаба", Role: TaskRoles.Plan, FeatureId: epic.Id,
+            CreatedByHuman: false));
+        ((ITeamRunState)_sessions).WithTeamState(session.Id, t => { t.FeatureId = epic.Id; return true; });
+        var plan = MakePlan(backend, frontend);
+
+        var created = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+
+        created.Should().HaveCount(1, "волна 1 — серверная под-задача");
+        var task = created[0];
+        task.FeatureId.Should().Be(epic.Id, "step-задача привязана к фиче штаба");
+        task.Role.Should().Be(TaskRoles.Step);
+        task.StepRef.Should().Be(plan.Subtasks[0].Id, "StepRef — id под-задачи плана");
+        task.Stage.Should().NotBeNull("слот подставлен из маршрута эпика");
+        task.Stage!.After.Should().Contain("plan", "шаг идёт после плана");
+        // Порядок контракта: plan-задача закрыта после создания step-задач
+        _tasks.GetById(planTask.Id)!.Status.Should().Be(TaskItemStatus.Done);
+    }
+
     // B3 приёмки: исполнитель не стартовал (модель недоступна, лимит провайдера, задача
     // удалена) — раньше это уходило только в лог, и человек видел лишь исчезнувшую задачу.
     [Fact]

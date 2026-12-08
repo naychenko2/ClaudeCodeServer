@@ -43,6 +43,11 @@ namespace ClaudeHomeServer.Services.Team;
 // SessionManager будут сняты.
 internal sealed class TeamEnableService
 {
+    // B1 (ADR-043 §3): старт фичи штаба не удался при включении режима. Контракт «отказ
+    // операции»: режим не включается, ошибка уходит вызывающему без необработанного
+    // исключения — тот же путь, что у гардов B2/B4 приёмки.
+    public const string FeatureStartFailedCode = "team_implement_feature_start_failed";
+
     private readonly SessionManager _sessions;
     private readonly ITeamSessionDirectory _dir;
     private readonly ITeamHistoryStore _history;
@@ -100,6 +105,24 @@ internal sealed class TeamEnableService
         // в план-режиме, который ему навязал штаб (Э8).
         if (!enabled) _state.RestoreUserMode(sessionId);
 
+        // B1 (ADR-043 §3): штаб привязан к фиче — включение стартует фичу в ТЕКУЩЕМ чате
+        // (чат-руководитель не создаётся: чат сам становится чатом фичи). Старт — ДО записи
+        // режима: старт не удался, режим не включается и ошибка уходит вызывающему.
+        // Повторное включение поверх активного режима (M4) и выключенная подсистема задач
+        // (шов null) не стартуют: FeatureId остаётся null — легаси-штаб получает фичу на
+        // первой вводной. Гонка двух включений держится замком по чату внутри старта:
+        // проигравший находит уже созданный эпик и возвращает тот же id.
+        string? featureId = null;
+        if (enabled && session.TeamImplement is null && _sessions.FeatureStarts is { } starts)
+        {
+            var start = await starts.StartInCurrentChatAsync(
+                _sessions.ResolveOwnerId(session) ?? "", session, null, null, userId);
+            if (!start.Ok)
+                throw new TeamImplementSetupException(FeatureStartFailedCode,
+                    start.Error ?? "Старт фичи штаба не удался");
+            featureId = start.EpicId;
+        }
+
         // S2d-7b-3: включение режима — проверка приватности и запись TeamImplement под замком
         // видимости (через шов ядра); выключение разрешено всегда.
         void ApplyMode()
@@ -133,12 +156,15 @@ internal sealed class TeamEnableService
                         ExecutorPersonaIds = executorPersonaIds?.ToList() ?? [],
                         Budget = _state.NewTeamImplementBudget(),
                         CoordinatorNoCode = coordinatorNoCode,
+                        // B1 (ADR-043 §3): штаб привязан к фиче — эпик, стартованный в этом чате
+                        // (null — подсистема задач выключена или старт не требовался: легаси).
+                        FeatureId = featureId,
                     }
                     : null;
                 // Тень (A2, ADR-043 §2): проекция рядом с записью Stage (интервью при включении
-                // режима). Реестра задач у сервиса нет: до B1 (фича штаба) задач фичи у штаба
-                // всё равно нет. Ветка M4 (правка настроек поверх активного режима) Stage не
-                // пишет — тени у неё нет.
+                // режима). Реестра задач у сервиса нет: эпик фичи штаба создаёт FeatureStartService
+                // (B1), проекция от него не зависит. Ветка M4 (правка настроек поверх активного
+                // режима) Stage не пишет — тени у неё нет.
                 if (session.TeamImplement is { } created)
                     TeamStageProjection.ShadowCompare(sessionId, created.Stage, _history, _run, null, _log);
             }

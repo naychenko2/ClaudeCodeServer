@@ -186,8 +186,22 @@ public class ReviewTreePoolTests : IAsyncLifetime, IDisposable
         leases.Select(l => l!.SlotPath).Distinct().Should().HaveCount(2);
     }
 
-    private async Task<bool> InWorktreeList(string path) =>
-        (await _git.WorktreeListAsync(null, _repo)).Any(w => Path.GetFullPath(w.Path) == Path.GetFullPath(path));
+    // В списке worktree всегда есть главное дерево _repo, поэтому ПУСТОЙ список — однозначный
+    // признак сбоя чтения git (WorktreeListAsync при !r.Ok молча отдаёт [], GitService.cs),
+    // а не «деревьев нет». Под параллельной нагрузкой разовое чтение может отвалиться —
+    // без ретрая такой сбой выглядел бы как «дерево снесли» (флаки в шардированном прогоне).
+    // Строгость не теряется: реально снесённое дерево даёт НЕпустой список без него — ретрая
+    // нет, Any(...) == false.
+    private async Task<bool> InWorktreeList(string path)
+    {
+        var list = await _git.WorktreeListAsync(null, _repo);
+        for (var attempt = 0; list.Count == 0 && attempt < 4; attempt++)
+        {
+            await Task.Delay(50);
+            list = await _git.WorktreeListAsync(null, _repo);
+        }
+        return list.Any(w => Path.GetFullPath(w.Path) == Path.GetFullPath(path));
+    }
 
     [Fact]
     public async Task RemoveSlotsOfWave_Сносит_Оба_Слота_Волны_Даже_Под_Арендой_И_Не_Трогает_Чужие()

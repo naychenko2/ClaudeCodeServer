@@ -242,6 +242,12 @@ describe('Ч3д: замок режима — модалка из нижнего 
     // Замок — не смена режима: тап открывает пояснение, onModeChange молчит
     await act(async () => { btn.click(); });
     expect(props.onModeChange).not.toHaveBeenCalled();
+    // Признак именно МОДАЛКИ замка — её заголовок, а не текст тултипа: тот же текст
+    // рендерится и в шторке «Режим прав» (lockedReason), поэтому проверка по тексту
+    // не отличала бы модалку от шторки (дельта Р-Ч3д). Шторка режимов при этом закрыта
+    const h2s = Array.from(doc.querySelectorAll('h2')).map(h => h.textContent);
+    expect(h2s).toContain('Штаб планирует');
+    expect(h2s).not.toContain('Режим прав');
     // Пояснение в DOM — отдельным узлом общего дерева (c2), не из нерендерящейся губы
     expect(doc.body.textContent).toContain(TEAM_IMPLEMENT_MODE_LOCKED_TOOLTIP);
   });

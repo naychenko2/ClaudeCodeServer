@@ -173,6 +173,40 @@ public class OnboardingPromptsTests
                 "дословная формулировка из заметки для выбора существующей персоны");
         }
 
+        // ФИН Б2, п.1: повторный вход после финала интервью (руководитель назначен,
+        // каркас pending) — оверлей не ведёт к personas_create/set_default: только каркас.
+        [Fact]
+        public void Оверлей_СЖивымРуководителем_ТолькоКаркасБезСозданияПерсон()
+        {
+            var text = OnboardingPrompts.ProjectOnboardingOverlay("Банк", Pending,
+                personasAvailable: true, leaderName: "Тимур");
+
+            text.Should().Contain("## Руководитель уже есть", "ветка названа в оверлее");
+            text.Should().Contain("Тимур", "имя руководителя доезжает до инструкции");
+            text.Should().Contain("<project-preset key=\"ключ\"/>",
+                "каркас при pending всё ещё предлагается");
+            // Интервью и шаг команды убраны: повторного интервью и выбора руководителя нет
+            text.Should().NotContain("этот проект больше про документы", "вопрос о типе не повторяется");
+            text.Should().NotContain("3–4 вопроса о сути");
+            text.Should().NotContain("Создавай участников через", "инструкции создавать команду нет");
+            text.Should().NotContain("Кто из них ведёт проект");
+            text.Should().NotContain("ТОЛЬКО после явного выбора вызови mcp__personas__personas_set_default",
+                "назначение руководителя — не шаг сценария");
+            text.Should().Contain("НЕ вызывай mcp__personas__personas_create",
+                "явный запрет создавать вторую персону-руководителя");
+        }
+
+        [Fact]
+        public void Оверлей_СЖивымРуководителемКаркасРешён_ПроектГотов()
+        {
+            var text = OnboardingPrompts.ProjectOnboardingOverlay("Банк", "docs",
+                personasAvailable: true, leaderName: "Тимур");
+
+            text.Should().NotContain("<project-preset", "каркас уже решён — маркера нет");
+            text.Should().Contain("уже решён");
+            text.Should().Contain("проект готов к работе");
+        }
+
         [Fact]
         public void Оверлей_СерверПерсонВыключен_ЧестноеОграничениеСловами()
         {

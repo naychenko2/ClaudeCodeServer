@@ -139,8 +139,15 @@ public sealed class PersonaLayerContributor : IPromptSectionContributor
                 && _projects.GetById(prjId) is { } prj
                 && Prompts.OnboardingPrompts.ProjectOverlayActive(prj))
             {
+                // Живой руководитель проекта (ФИН Б2): повторный вход после финала интервью
+                // не должен вести к второй персоне-руководителю — в оверлей уходит ветка
+                // «руководитель уже есть». Мёртвый id (персону удалили) — как отсутствие:
+                // сценарий полный, предохранитель create в этом состоянии разрешает.
+                var leader = prj.DefaultPersonaId is { Length: > 0 } leaderId
+                    ? _personas.Get(leaderId, ownerId)
+                    : null;
                 built += "\n\n" + Prompts.OnboardingPrompts.ProjectOnboardingOverlay(
-                    prj.Name, prj.PresetKey, _personasEnabled());
+                    prj.Name, prj.PresetKey, _personasEnabled(), leader?.Name);
             }
             agentPrompt = built;
         }

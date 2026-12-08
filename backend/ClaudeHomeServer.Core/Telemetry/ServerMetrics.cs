@@ -52,6 +52,7 @@ public static class ServerMetrics
         "session_kind",// human | executor — чат человека или чат-исполнитель задачи
         "ceiling_hit", // true | false — ожидание смерти прогона прошлого хода достигло потолка
         "orchestration",// true | false — ожидание держала только фолбэк-оркестрация (прогон мёртв)
+        "via",         // чем завершено знакомство (ccs.intro.completed): interview | quick | declined
     };
 
     private static readonly Meter _meter = new(MeterName, MeterVersion);

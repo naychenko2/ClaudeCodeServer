@@ -2021,8 +2021,8 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
         // Мобила (П4, screens-project.md «fileview»): имя и путь двумя строками в шапке 56.
         // Хвост R-P4 п.7 — проверено, принято как факт, правка не нужна: две строки
         // (имя FS.base 13 + путь 10.5 ≈ 30px) помещаются в minHeight 56 тулбара минус
-        // паддинги 2×SP.sm (Toolbar.tsx:43-44); контейнер имени — единственный flex-item,
-        // поэтому его alignItems:'baseline' (CenterViewShell.tsx:105) строку пути не смещает;
+        // паддинги 2×SP.sm (Toolbar.tsx:43-44); мобильный контейнер имени — column flex
+        // (см. ниже), alignItems:'baseline' к его строкам отношения не имеет;
         // у строки пути собственный ellipsis, путь не уезжает.
         isMobile ? (
           <span style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minWidth: 0 }}>
@@ -2299,12 +2299,15 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
           {/* Хвост R-P4 п.1 — принято как факт: цель 44, а не 40. Мобильный TextField
               держит minHeight 44 (Field.tsx MOBILE_FIELD ← FIELD.heightMobile); прежнее
               height:40 здесь было мертвым (min-height побеждает height) — убрано, цель
-              макета обеспечивает поле каркаса. */}
+              макета обеспечивает поле каркаса. isMobile передаётся явно (R-P4х m2):
+              мобильный вид поля привязан к флагу панели, а не к совпадению порогов
+              ширины окна (useIsMobile внутри TextField). */}
           <TextField
             type="search"
             value={fileFind}
             onChange={v => setFileFind(v)}
             placeholder="Поиск по файлу"
+            isMobile={isMobile}
             style={{ flex: 1, minWidth: 0, fontSize: FS.sm }}
           />
           {fileFind.trim() && (
@@ -3028,10 +3031,14 @@ const MATCH_LEAD = 200;
 
 function MobileCodeView({ content, query }: { content: string; query: string }) {
   const lines = useMemo(() => content.split('\n'), [content]);
-  const [windowStart, setWindowStart] = useState(0);
-  const [windowSize, setWindowSize] = useState(MOBILE_CODE_WINDOW);
-  // Смена файла — окно сбрасывается: компонент при смене файла не перемонтируется
-  useEffect(() => { setWindowStart(0); setWindowSize(MOBILE_CODE_WINDOW); }, [content]);
+  // Смена файла — окно сбрасывается СРАЗУ, до первого рендера нового файла
+  // (R-P4х m1): useEffect отработал бы ПОСЛЕ тяжёлого рендера со старым
+  // windowSize (после «показать ещё» — до 10k строк чужого файла). Сброс при
+  // рендере — штатный паттерн React для «скорректировать state по смене пропса».
+  const [win, setWin] = useState({ content, start: 0, size: MOBILE_CODE_WINDOW });
+  if (win.content !== content) setWin({ content, start: 0, size: MOBILE_CODE_WINDOW });
+  const windowStart = win.start;
+  const windowSize = win.size;
   const q = query.trim().toLowerCase();
   const firstMatchLine = useMemo(() => {
     if (!q) return -1;
@@ -3099,7 +3106,7 @@ function MobileCodeView({ content, query }: { content: string; query: string }) 
       {matchBeyond && (
         <button
           data-testid="mobile-code-jump-to-match"
-          onClick={() => setWindowStart(Math.max(0, firstMatchLine + 1 - MATCH_LEAD))}
+          onClick={() => setWin(w => ({ ...w, start: Math.max(0, firstMatchLine + 1 - MATCH_LEAD) }))}
           style={{
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             width: '100%', minHeight: 44, marginTop: 8,
@@ -3113,7 +3120,7 @@ function MobileCodeView({ content, query }: { content: string; query: string }) 
       {hidden > 0 && (
         <button
           data-testid="mobile-code-more"
-          onClick={() => setWindowSize(w => w + MOBILE_CODE_WINDOW)}
+          onClick={() => setWin(w => ({ ...w, size: w.size + MOBILE_CODE_WINDOW }))}
           style={{
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             width: '100%', minHeight: 44, marginTop: 8,

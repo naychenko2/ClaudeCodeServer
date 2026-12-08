@@ -1,10 +1,13 @@
-// Хвосты ревью R-P4 (коммит c0fc8d5d8): мобильный FileViewer. Кейсы на то, что
+// Хвосты ревью R-P4/R-P4х (коммиты caaab21a5, ecb4885b5): мобильный FileViewer. Кейсы на то, что
 // реально изменилось:
 //   • п.2 — MobileCodeView рендерится окном: первые 1000 строк + «показать ещё».
 //     Мутация «снять ограничение окна» (lines.map вместо lines.slice) краснит
 //     тест «окно в действии»;
 //   • R-P4х M1 — совпадение поиска за окном НЕ расширяет окно (потолок рендера
 //     инвариант): кнопка «показать совпадение» открывает окно вокруг совпадения;
+//   • R-P4х m1 — смена файла на месте (onFilesChanged) сбрасывает окно до 1000;
+//   • R-P4х m2 — поле «Поиск по файлу» мобильное по флагу панели, не по ширине
+//     окна (в тестах matchMedia.matches=false — без явного пропа minHeight 44 нет);
 //   • п.3 — отказ для бинарника на мобиле возвращает имя и размер в текст;
 //   • п.6 — урезание зафиксировано: у .md на мобиле нет панели «Поиск по файлу»
 //     (осознанно, см. комментарий у mobilePlainCode в FileViewer.tsx);
@@ -24,11 +27,18 @@ import { installFakeDom, uninstallFakeDom, mount, findNodeByAttr, textNodes, rea
 vi.mock('../MarkdownViewer', () => ({ MarkdownViewer: () => null }));
 vi.mock('../../lib/toast', () => ({ showToast: () => {} }));
 vi.mock('../../hooks/useOnline', () => ({ useOnline: () => true }));
+// Подписки onFilesChanged копим списком: кейс m1 дёргает их, чтобы контент сменился
+// НА МЕСТЕ (без размонтирования MobileCodeView — как при внешней правке файла).
+// Список, а не один обработчик: на FileViewer подписаны и сам вьюер, и useDocProps
+// (последний при enabled=false — no-op), как в реальном event-bus.
+const sigMocks = vi.hoisted(() => ({
+  filesChanged: [] as ((e: { projectId: string; paths: string[] }) => void)[],
+}));
 vi.mock('../../lib/signalr', () => ({
   getConnection: () => ({ start: async () => {}, on: () => {}, stop: async () => {} }),
   onMessage: () => () => {},
   onPreviewMessage: () => () => {},
-  onFilesChanged: () => () => {},
+  onFilesChanged: (h: (e: { projectId: string; paths: string[] }) => void) => { sigMocks.filesChanged.push(h); return () => {}; },
   onGitStatusChanged: () => () => {},
   onLocalModelMessage: () => () => {},
   onReconnected: () => () => {},
@@ -71,6 +81,7 @@ let contentSpy: { mockResolvedValue: (v: unknown) => void; mock: { calls: unknow
 
 function setupMocks() {
   vi.useFakeTimers();
+  sigMocks.filesChanged.length = 0;
   const store: Record<string, string> = {};
   (globalThis as any).localStorage = {
     getItem: (k: string) => (k in store ? store[k] : null),
@@ -171,6 +182,41 @@ describe('FileViewer мобильный (хвосты R-P4)', () => {
     await act(async () => { onClick.onClick!(); });
     expect(textNodes(container as never).join(''), 'после клика совпадение видно').toContain('NEEDLE here');
     expect(countRendered(), 'после клика окно всё ещё в пределе').toBeLessThanOrEqual(1000);
+  });
+
+  // R-P4х m1: смена файла НА МЕСТЕ (onFilesChanged — внешняя правка, компонент не
+  // перемонтируется) сбрасывает окно до 1000 строк. Мутация «убрать сброс при смене
+  // контента» → файл B рендерится со старым окном 2000 → 'b-1001' виден → red.
+  it('R-P4х m1: смена файла через onFilesChanged сбрасывает окно до 1000 строк', async () => {
+    contentSpy!.mockResolvedValue({ content: nLines(1500), isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 1 });
+    const { container } = mountViewer(true);
+    await flush();
+    const more = findNodeByAttr(container, 'data-testid', 'mobile-code-more');
+    expect(more, 'файл A: кнопка «показать ещё» на месте').not.toBeNull();
+    await act(async () => { (reactProps(more as never) as { onClick: () => void }).onClick(); });
+    expect(textNodes(container as never).join(''), 'файл A: окно расширено до всего файла').toContain('line-1500');
+    // Файл изменён извне: контент меняется на месте, MobileCodeView не перемонтируется
+    const bLines = Array.from({ length: 1500 }, (_, i) => `b-${String(i + 1).padStart(4, '0')}`);
+    contentSpy!.mockResolvedValue({ content: bLines.join('\n'), isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 1 });
+    await act(async () => { for (const h of sigMocks.filesChanged) h({ projectId: 'p1', paths: ['docs/readme.txt'] }); });
+    await flush();
+    const text = textNodes(container as never).join('\n');
+    expect(text, 'файл B: строка 1000 в окне').toContain('b-1000');
+    expect(text, 'файл B: окно сброшено — строка 1001 не отрендерена').not.toContain('b-1001');
+    expect(findNodeByAttr(container, 'data-testid', 'mobile-code-more'), 'файл B: «показать ещё» вернулась').not.toBeNull();
+  });
+
+  // R-P4х m2: поле «Поиск по файлу» мобильное по ЯВНОМУ пропу isMobile от панели.
+  // В fakeDom matchMedia.matches=false — useIsMobile внутри TextField даёт false,
+  // так что без пропа мобильный вид не включился бы. Мутация «убрать isMobile={isMobile}»
+  // → нет minHeight 44 → red.
+  it('R-P4х m2: поле «Поиск по файлу» — мобильный вид по флагу панели (minHeight 44)', async () => {
+    contentSpy!.mockResolvedValue({ content: 'hello', isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 5 });
+    const { container } = mountViewer(true);
+    await flush();
+    const input = findNodeByAttr(container, 'placeholder', 'Поиск по файлу');
+    expect(input, 'поле на месте').not.toBeNull();
+    expect((input as { style: Record<string, string> }).style.minHeight, 'мобильное поле: minHeight 44').toBe('44px');
   });
 
   // Контракт П4: поиск по файлу со счётчиком совпадений. Мутация «счётчик всегда 0»

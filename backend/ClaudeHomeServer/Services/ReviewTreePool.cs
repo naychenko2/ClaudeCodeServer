@@ -168,6 +168,13 @@ public sealed class ReviewTreePool
         }
     }
 
+    // Пути активных арендованных слотов: гигиена защищает деревья под арендой
+    // (HygieneClaims) и не сносит слоты сама — только через RemoveSlotsOfWaveAsync.
+    public IReadOnlyList<string> ActiveLeasePaths()
+    {
+        lock (_gate) return _leases.Keys.ToList();
+    }
+
     // Только слоты пула (с маркером): bin/ и obj/ проектов под backend/. Исходники и git не трогаем
     internal static void PurgeBuildArtifacts(string slotPath)
     {

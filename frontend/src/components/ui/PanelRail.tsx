@@ -488,7 +488,9 @@ function RailButton({ item, side, itemSize }: { item: RailItem; side: 'left' | '
             {!item.badge && item.dot && !closing && !pinning
               ? (
                 <span style={{ position: 'absolute', top: -3, right: -4, display: 'flex' }}>
-                  <Dot color={item.dot === 'muted' ? C.textMuted : item.dot === 'warning' ? C.warning : item.dot === 'info' ? C.info : C.accent} size={8} />
+                  {/* Тон точки — роль из BadgeTone: danger (красный) — тревога,
+                      которую нельзя откладывать (точка «Гигиены» на рельсе) */}
+                  <Dot color={item.dot === 'muted' ? C.textMuted : item.dot === 'warning' ? C.warning : item.dot === 'info' ? C.info : item.dot === 'danger' ? C.danger : C.accent} size={8} />
                 </span>
               )
               : null}

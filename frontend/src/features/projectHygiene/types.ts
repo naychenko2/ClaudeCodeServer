@@ -1,0 +1,130 @@
+// Типы данных админ-панели «Гигиена диска» — зеркало REST-контракта S4
+// (backend/ClaudeHomeServer/Controllers/HygieneController.cs). Имена полей — camelCase:
+// так их сериализует ASP.NET Core. Фронт ничего не персистит: снимок живёт в сторе
+// хука useHygieneSnapshot и обновляется опросом, пока скан в работе.
+
+// Режим уборки: Off — выключена, DryRun — только считает, On — чистит в ночь
+export type HygieneMode = 'Off' | 'On' | 'DryRun';
+
+// Диск: свободное место на корне бэкенда, порог тревоги и признак нехватки
+export interface HygieneDisk {
+  freeBytes: number;
+  minFreeGb: number;
+  belowThreshold: boolean;
+}
+
+// Категория хвостов в снимке: число объектов, объём, режим
+// (Auto/ByButton/Observe/NotOurs) и точность размера («точно»/«оценка»)
+export interface HygieneCategoryEntry {
+  id: number;
+  name: string;
+  mode: string;
+  count: number;
+  bytes: number;
+  sizePrecision: string;
+}
+
+// Дерево в снимке: путь, HEAD, решение планировщика (Skip/CleanArtifacts/RemoveWorktree)
+// с причиной, размер с точностью, признаки «основное» и «вложено в каталог основного»
+export interface HygieneTreeEntry {
+  path: string;
+  head: string | null;
+  decision: string;
+  reason: string;
+  sizeBytes: number;
+  sizePrecision: string;
+  isPrimary: boolean;
+  nested: boolean;
+}
+
+// Проект в снимке: деревья с решениями. Error — текст ошибки (список деревьев не
+// получен), тогда Trees пуст и панель показывает проект плашкой.
+// OwnerName бэк S4 пока не отдаёт — поле опционально, панель показывает его,
+// если появится (требование разреза: проекты всех владельцев — с именем владельца).
+export interface HygieneProjectEntry {
+  projectId: string;
+  projectName: string;
+  ownerName?: string | null;
+  error: string | null;
+  trees: HygieneTreeEntry[];
+}
+
+// Состояние скана в снимке: бэк S4 отдаёт его в ответе POST /scan; в GET-снимок
+// пока не входит — поле опционально, опрос ведётся только пока state === 'running'
+export interface HygieneScanState {
+  state?: string;
+  trigger?: string;
+}
+
+// Снимок статуса (GET /api/admin/hygiene)
+export interface HygieneSnapshot {
+  mode: string;
+  disk: HygieneDisk | null;
+  lastPass: HygienePassRecord | null;
+  nextPass: string | null;
+  pauseUntil: string | null;
+  categories: HygieneCategoryEntry[];
+  projects: HygieneProjectEntry[];
+  scan?: HygieneScanState | null;
+}
+
+// Ответ POST /api/admin/hygiene/scan: свежий снимок инвентаря (без режима, диска
+// и истории — они в GET-снимке)
+export interface HygieneScanResult {
+  scannedAt: string;
+  state: string;
+  trigger: string;
+  categories: HygieneCategoryEntry[];
+  projects: HygieneProjectEntry[];
+}
+
+// Элемент плана чистки (POST /plan): решение по одному дереву
+export interface HygienePlanItem {
+  projectId: string;
+  ownerId: string | null;
+  rootPath: string;
+  treePath: string;
+  head: string | null;
+  action: string;
+  reason: string;
+}
+
+// План чистки: planId живёт час (старше — 409 plan_stale на clean)
+export interface HygienePlan {
+  planId: string;
+  createdAt: string;
+  items: HygienePlanItem[];
+}
+
+// Итог исполнения плана (POST /clean): удалённые пути, пропуски с причинами,
+// прерывание, освобождённые байты
+export interface HygieneCleanResult {
+  removed: string[];
+  skipped: { path: string; reason: string }[];
+  aborted: string | null;
+  freedBytes: number;
+  planId: string;
+}
+
+// Запись одного прохода (журнал passes.jsonl)
+export interface HygienePassRecord {
+  atUtc: string;
+  trigger: string;
+  mode: string;
+  scanned: number;
+  cleaned: number;
+  removed: number;
+  skipped: number;
+  freedBytes: number;
+  tmpRemoved: number;
+  tmpFailed: number;
+  aborted: string | null;
+  errors?: { projectId: string; projectName: string; message: string }[] | null;
+  categories?: { id: number; name: string; count: number; bytes: number }[] | null;
+  projects?: { projectId: string; projectName: string; scanned: number; error: string | null }[] | null;
+}
+
+// Ответ GET /api/admin/hygiene/history
+export interface HygieneHistory {
+  passes: HygienePassRecord[];
+}

@@ -23,6 +23,18 @@ public static class TmpDirCleaner
         Prefixes.Any(p => name.StartsWith(p, StringComparison.Ordinal))
         || PidPrefixes.Any(p => name.StartsWith(p, StringComparison.Ordinal));
 
+    // Записи tmpDir, подходящие под префиксы (источник данных инвентаря, категория 5):
+    // только просмотр, ничего не удаляет.
+    public static IReadOnlyList<FileSystemInfo> MatchesIn(string tmpDir)
+    {
+        try
+        {
+            return new DirectoryInfo(tmpDir).EnumerateFileSystemInfos()
+                .Where(e => Matches(e.Name)).ToList();
+        }
+        catch (Exception) { return []; }
+    }
+
     /// <summary>pid из имени сокета («dotnet-diagnostic-1234-…»); null — имя не такого вида.</summary>
     public static int? PidOf(string name)
     {

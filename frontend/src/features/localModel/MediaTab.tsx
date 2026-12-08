@@ -11,7 +11,7 @@
 // загрузка — скелетоны; карта gpus==null — деградация «карта не сообщает».
 
 import { type CSSProperties, type ReactNode } from 'react';
-import { AlertTriangle, Check, Image as ImageIcon, Clapperboard, AudioLines, Weight, Plug } from 'lucide-react';
+import { AlertTriangle, Check, Cloud, Image as ImageIcon, Clapperboard, AudioLines, Weight, Plug, Server } from 'lucide-react';
 import { C, FONT, FS, R, SP, ICON_SIZE, ICON_STROKE } from 'aihome_shell/kit';
 import { Button, EmptyState, ProgressBar } from '../../components/ui';
 import { useAllProjects } from '../projects/useAllProjects';
@@ -125,7 +125,9 @@ function LoadedModelLine({ media }: { media: LocalModelMedia }) {
 // обязателен — строка не может существовать без перехода (хвост Р-Ф2д, «мёртвый контрол»).
 function MediaGpuCard({ media, onOpenHardware }: { media: LocalModelMedia; onOpenHardware: () => void }) {
   const brief = media.hardware;
-  if (!brief || brief.gpus.length === 0) return null;
+  // gateway: сводки «Железо» у площадки нет вовсе (стенд на стороне поставщика) —
+  // строка-ссылка «Стенды» скрыта и по этому guard'у, а не только по пустым данным
+  if (media.gateway || !brief || brief.gpus.length === 0) return null;
   const mediaUuids = new Set((media.gpus ?? []).filter(g => g.roles.includes('media')).map(g => g.uuid));
   const mediaBrief = { ...brief, gpus: brief.gpus.filter(g => mediaUuids.has(g.uuid)) };
   if (mediaBrief.gpus.length === 0) return null;
@@ -270,7 +272,30 @@ function RunningCard({ media, isMobile, onOpen }: { media: LocalModelMedia; isMo
 }
 
 // === «Видеокарта свободна» (нет ни идущего, ни очереди) ===
-function GpuFreeCard() {
+// gateway — карта не наша: «Видеокарта свободна» было бы враньём. Нейтральная строка
+// без числовых счётчиков: очередь и всё прочее — на стенде поставщика (ADR-043 §7).
+function GpuFreeCard({ remote }: { remote?: boolean }) {
+  if (remote) {
+    return (
+      <Card title="Сейчас считается">
+        <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm }}>
+          <span style={{
+            width: 36, height: 36, flex: '0 0 36px', borderRadius: R.full,
+            background: C.bgInset, color: C.textSecondary,
+            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+          }}>
+            <Cloud size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+          </span>
+          <div>
+            <b style={{ display: 'block', fontSize: FS.sm, fontWeight: 700, color: C.textHeading }}>
+              Очередь свободна
+            </b>
+            <span style={{ fontSize: FS.xs, color: C.textSecondary }}>Генерации считает стенд на стороне поставщика</span>
+          </div>
+        </div>
+      </Card>
+    );
+  }
   return (
     <Card title="Сейчас считается">
       <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm }}>
@@ -436,6 +461,24 @@ function MediaNotConnected() {
   );
 }
 
+// === «Стенд на стороне поставщика» (режим gateway, ADR-043 §7) ===
+// Честный пустой ответ вместо заглушек «нет данных»: своё железо к генерациям на площадке
+// отношения не имеет, очередь и история при этом продолжают жить (снимок из шлюза).
+function MediaGatewayState() {
+  return (
+    <EmptyState
+      icon={<Server size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />}
+      title="Стенд на стороне поставщика"
+      subtitle={
+        <>
+          Картинки считает медиа-стенд поставщика (режим шлюза): его карта, загруженные
+          модели и железо здесь не показываются. Очередь и история ниже — свои.
+        </>
+      }
+    />
+  );
+}
+
 // === Загрузка: скелетоны ===
 function MediaTabSkeleton() {
   const reduced = usePrefersReducedMotion();
@@ -465,7 +508,11 @@ export function MediaTab({ data, loading, isMobile, onOpenChat, onRefetch, onOpe
   // Первое открытие до первого ответа — скелетоны
   if (loading && !data) return <MediaTabSkeleton />;
   if (!data) return null;
-  if (!data.configured || data.comfy.status === 'disabled') return <MediaNotConnected />;
+  // gateway: ComfyUI на площадке может быть не настроен вовсе (configured:false) —
+  // но это не «не подключено», а работа через шлюз: показываем поставщика, не Plug.
+  if (!data.configured || data.comfy.status === 'disabled') {
+    return data.gateway ? <MediaGatewayState /> : <MediaNotConnected />;
+  }
 
   const down = data.comfy.status === 'down';
   const stale: CSSProperties = down
@@ -484,7 +531,7 @@ export function MediaTab({ data, loading, isMobile, onOpenChat, onRefetch, onOpe
         <LoadedModelLine media={data} />
         {!self && <MediaGpuCard media={data} onOpenHardware={onOpenHardware} />}
         {data.running.length === 0 && data.queue.length === 0
-          ? <GpuFreeCard />
+          ? <GpuFreeCard remote={data.gateway} />
           : <>
               <RunningCard media={data} isMobile={isMobile} onOpen={onOpenChat} />
               <QueueCard media={data} isMobile={isMobile} onOpen={onOpenChat} />

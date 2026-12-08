@@ -1323,6 +1323,11 @@ public class LocalModelStatsControllerTests : IClassFixture<LocalModelStatsContr
             body.GetProperty("gpus").ValueKind.Should().Be(JsonValueKind.Null, "gpu площадки — не наши gpu");
             body.GetProperty("loadedModels").ValueKind.Should().Be(JsonValueKind.Null,
                 "«Загружено сейчас» — модели стенда поставщика");
+            // Флаг режима фронту: по нему рисуется «стенд на стороне поставщика», а не «нет данных»
+            body.GetProperty("gateway").GetBoolean().Should().BeTrue();
+            // Сводка фермы тоже несёт флаг — вкладка «Стенды» по нему показывает то же состояние
+            var farm = await (await admin.GetAsync("/api/local-model/hardware/farm")).Content.ReadFromJsonAsync<JsonElement>();
+            farm.GetProperty("gateway").GetBoolean().Should().BeTrue();
         }
         finally
         {
@@ -1335,6 +1340,7 @@ public class LocalModelStatsControllerTests : IClassFixture<LocalModelStatsContr
         var comfyBody = await comfy.Content.ReadFromJsonAsync<JsonElement>();
         comfyBody.GetProperty("gpus").GetArrayLength().Should().Be(1, "в comfy — как раньше");
         comfyBody.GetProperty("loadedModels").GetArrayLength().Should().Be(1);
+        comfyBody.GetProperty("gateway").GetBoolean().Should().BeFalse("comfy — свой стенд");
     }
 
     // ─── Второй стенд (Б3c): регрессия основного ответа ─────────────────────────────────

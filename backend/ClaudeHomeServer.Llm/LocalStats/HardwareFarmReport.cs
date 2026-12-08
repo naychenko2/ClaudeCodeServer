@@ -27,4 +27,9 @@ public sealed record HardwareUpsDto(
     int?[] LoadSpark15m, int?[] ChargeSpark15m, int?[] InputVSpark15m, int?[] BatteryDeciVSpark15m);
 
 // Порядок FarmNodes — как в конфиге (порядок карточек на фронте). Ups — null, если ИБП не настроен.
-public sealed record HardwareFarmReport(long At, string Level, HardwareFarmNodeDto[] FarmNodes, HardwareUpsDto? Ups = null);
+// Gateway ставит контроллер (главный процесс знает режим поставщика, Llm про него не знает):
+// true — медиа считает стенд поставщика (ADR-043 §7), вкладка «Стенды» показывает это состояние.
+public sealed record HardwareFarmReport(long At, string Level, HardwareFarmNodeDto[] FarmNodes, HardwareUpsDto? Ups = null)
+{
+    public bool Gateway { get; init; }
+}

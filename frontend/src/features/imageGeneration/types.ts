@@ -25,7 +25,7 @@ export interface ImageModelInfo {
 }
 
 export interface ImageGeneratorInfo {
-  key: string;                  // 'fal' | 'glif'
+  key: string;                  // 'fal' | 'glif' | 'local' (локальный медиа-стенд, ADR-043)
   displayName: string;
   enabled: boolean;             // настроен (есть ключ/токен) и может генерировать
   models: ImageModelInfo[];     // пустой список — драйвер всегда идёт на свой дефолт

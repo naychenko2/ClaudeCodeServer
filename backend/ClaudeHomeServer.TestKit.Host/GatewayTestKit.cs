@@ -69,6 +69,17 @@ public sealed class GatewayTestKit : IDisposable
             ["LlmProviders:scrub:ApiKey"] = "scrub-key",
             ["LlmProviders:scrub:ScrubLateToolBlocks"] = "true",
             ["LlmProviders:scrub:Models:0:Id"] = "scrub-m1",
+            // Провайдеры с правкой thinking истории (дефект c5266392): тело запроса правит шлюз
+            ["LlmProviders:thinkscrub:DisplayName"] = "Think Scrub",
+            ["LlmProviders:thinkscrub:AnthropicBaseUrl"] = "https://thinkscrub.test/anthropic",
+            ["LlmProviders:thinkscrub:ApiKey"] = "thinkscrub-key",
+            ["LlmProviders:thinkscrub:ScrubHistoryThinking"] = "true",
+            ["LlmProviders:thinkscrub:Models:0:Id"] = "thinkscrub-m1",
+            ["LlmProviders:thinkrestore:DisplayName"] = "Think Restore",
+            ["LlmProviders:thinkrestore:AnthropicBaseUrl"] = "https://thinkrestore.test/anthropic",
+            ["LlmProviders:thinkrestore:ApiKey"] = "thinkrestore-key",
+            ["LlmProviders:thinkrestore:RestoreHistoryThinking"] = "true",
+            ["LlmProviders:thinkrestore:Models:0:Id"] = "thinkrestore-m1",
             // Локальный провайдер (vLLM): IsLocal=true, без API-ключа. Тесты наблюдателя
             // метрик (LlmGatewayObserverTests) проверяют, что шлюз создаёт наблюдателя
             // только на локальном маршруте. Модели не пересекаются с deepseek/mmx/подписками.

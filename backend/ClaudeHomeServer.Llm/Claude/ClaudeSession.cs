@@ -871,6 +871,16 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         };
     }
 
+    // Пояс чатов (решение Андрея 07.12.2026): CLI хода и всё, что он запускает (Bash, MCP-серверы,
+    // субагенты), живут в поясе из переменной CCS_CHAT_TZ процесса сервера — на хосте и в
+    // песочнице одинаково. Сам сервер остаётся в своём TZ: по нему идут его расписания.
+    // Не задана или не IANA-зона — null, TZ не трогаем (как раньше: хост наследует TZ сервера,
+    // песочница живёт в UTC контейнера).
+    internal const string ChatTimeZoneEnv = "CCS_CHAT_TZ";
+
+    internal static string? ChatTimeZone(string? configured) =>
+        configured?.Trim() is { Length: > 0 } tz && TimeZoneInfo.TryFindSystemTimeZoneById(tz, out _) ? tz : null;
+
     // Инструменты правки файлов — используются для атрибуции file_changed
     // (FileChangeAttributor.Claim), чтобы TurnFileWatcher чужого чата того же rootPath
     // не показал карточку правки, сделанной этой сессией. NotebookEdit — единственный
@@ -1323,7 +1333,8 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         var provider = _providers?.ResolveByModel(EffectiveModel);
         if (provider is null) return false;
         var needsNormalization = provider.NormalizeToolInputArrays;
-        var needsScrub = provider.ScrubLateToolBlocks;
+        // Правки тела запроса живут только на пути шлюза: late tool blocks и thinking истории (c5266392)
+        var needsScrub = provider.ScrubLateToolBlocks || provider.ScrubHistoryThinking || provider.RestoreHistoryThinking;
         var viaLocalStats = provider.IsLocal && _localModelStats?.CurrentValue.Enabled == true;
         if (!needsNormalization && !needsScrub && !viaLocalStats) return false;
         // Ключ — владелец хода (_turnOwnerId), а не Info.OwnerId: у проектной сессии OwnerId пуст
@@ -1337,7 +1348,7 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         if (Interlocked.CompareExchange(ref _gatewayDisabledWarned, 1, 0) == 0)
             (_sessionLog ?? (ILogger?)_log)?.LogWarning(
                 needsNormalization || needsScrub
-                    ? "Провайдер {Provider} требует нормализатора tool_use.input или чистки late tool blocks, но шлюз LLM выключен (LlmGateway:Enabled) — ход идёт напрямую, дефект провайдера не компенсируется"
+                    ? "Провайдер {Provider} требует нормализатора tool_use.input или правки тела запроса (late tool blocks, thinking истории), но шлюз LLM выключен (LlmGateway:Enabled) — ход идёт напрямую, дефект провайдера не компенсируется"
                     : "Локальная модель {Provider} со включённой статистикой (LocalModelStats:Enabled=true), но шлюз LLM выключен (LlmGateway:Enabled) — ход идёт напрямую, LocalModelStats:Enabled=true не сработает без LlmGateway",
                 provider.Key);
         return false;
@@ -4725,6 +4736,16 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
                       "список и доступность (полный/только чтение) — tasks_list_projects; в tasks_create/tasks_list " +
                       "передай их projectId явно, чтобы адресовать задачу туда."
                     : "";
+                // Пояс пользователя для сроков задач (задача 30f6a219): CLI хода может идти по
+                // другому поясу (CCS_CHAT_TZ), а срок сервер считает в User.TimeZone. Без этой
+                // подсказки модель ставила «через 2 часа» по своему локальному часу — срок уезжал
+                // на 8 часов. Способ узнать время — команда TZ=date; эхо dueLocal в ответе
+                // tasks_create/tasks_update даёт самопроверку после постановки.
+                var tzHint = _tasksMcp.UserTimeZone is { Length: > 0 } userTz
+                    ? $" Сроки (dueDate/dueTime) — в поясе пользователя {userTz}, не по твоему локальному часу: " +
+                      $"CLI хода может идти по другому поясу (CCS_CHAT_TZ). Текущее время пользователя: TZ={userTz} date. " +
+                      "Фактический момент покажет dueLocal в ответе tasks_create/tasks_update."
+                    : "";
                 var tasksHint =
                     "У пользователя есть встроенная система задач (вкладка «Задачи» в проекте и раздел «Календарь»). " +
                     "Управляй ею через MCP-инструменты mcp__tasks__* (" +
@@ -4739,7 +4760,7 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
                     (ToolOffered("tasks", "tasks_list") ? "Часто мелькнул вопрос про планы — загляни в tasks_list, прежде чем отвечать «ничего не запланировано». " : "") +
                     "Не путай их со встроенными TaskCreate/TaskUpdate: те ведут план ТЕКУЩЕГО хода " +
                     "(шаги работы, видны пользователю чек-листом в ленте) и в систему задач не попадают. " +
-                    "Задача пользователя — только mcp__tasks__*." + columnsHint + executeHint + delegateHint + personaExecHint + resultHint + crossProjectHint;
+                    "Задача пользователя — только mcp__tasks__*." + columnsHint + executeHint + delegateHint + personaExecHint + resultHint + crossProjectHint + tzHint;
                 Add("mcp-tasks", "Как работать с задачами", tasksHint, group: "mcp");
             }
 
@@ -5145,6 +5166,15 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
             // ВСЕ MCP-серверы хода — зависший внешний держит ход до 10 минут, «Стоп» работает.
             [McpToolTimeoutEnv] = McpToolTimeoutMs,
         };
+
+        // Пояс чатов (см. ChatTimeZone): песочница окружение хоста не наследует, поэтому TZ
+        // ставим явно; на хосте он перебивает унаследованный TZ сервера. Значение постоянное —
+        // сигнатура запуска между ходами не мерцает.
+        var chatTzRaw = Environment.GetEnvironmentVariable(ChatTimeZoneEnv);
+        if (ChatTimeZone(chatTzRaw) is { } chatTz)
+            envOverrides["TZ"] = chatTz;
+        else if (!string.IsNullOrWhiteSpace(chatTzRaw))
+            _log?.LogWarning("{Env}={Value}: не IANA-зона, пояс чату не ставлю", ChatTimeZoneEnv, chatTzRaw);
 
         // Обход прокси для локального бэкенда — жёсткое требование HTTP-транспорта MCP
         // (ADR-012): по этому адресу теперь ходит САМ CLI, и без NO_PROXY его запрос уедет

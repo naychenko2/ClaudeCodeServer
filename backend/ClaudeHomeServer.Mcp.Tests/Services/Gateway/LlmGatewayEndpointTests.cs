@@ -169,6 +169,43 @@ public sealed class LlmGatewayEndpointTests : IAsyncDisposable
         up.Headers.GetValues("x-api-key").Should().Equal("mmx-key");
     }
 
+    // Дефект c5266392: первый запрос нового процесса CLI идёт без thinking-блоков истории —
+    // шлюз провайдера с RestoreHistoryThinking возвращает их из транскрипта сессии до upstream.
+    [Fact]
+    public async Task RestoreHistoryThinking_РассужденияИзТранскриптаДоходятДоUpstream()
+    {
+        const string sessionId = "11111111-1111-4111-8111-111111111111";
+        var dir = Path.Combine(_kit.Providers.GetProfileDir("thinkrestore"), "projects", "-srv-proj");
+        Directory.CreateDirectory(dir);
+        File.WriteAllLines(Path.Combine(dir, sessionId + ".jsonl"),
+        [
+            """{"type":"assistant","message":{"id":"msg-1","role":"assistant","content":[{"type":"thinking","thinking":"план","signature":"s"}]}}""",
+            """{"type":"assistant","message":{"id":"msg-1","role":"assistant","content":[{"type":"tool_use","id":"tool-1","name":"Bash","input":{}}]}}""",
+        ]);
+        var t = _kit.Selector.StartTurn(_tokens, "owner", "chat", null, "thinkrestore-m1", TurnTokenLifetime.Process).Token!;
+        var userId = JsonSerializer.Serialize(new { device_id = "d", account_uuid = "", session_id = sessionId });
+        var json = JsonSerializer.Serialize(new
+        {
+            model = "thinkrestore-m1",
+            max_tokens = 1,
+            thinking = new { type = "adaptive" },
+            metadata = new { user_id = userId },
+            messages = new object[]
+            {
+                new { role = "user", content = "задача" },
+                new { role = "assistant", content = new object[] { new { type = "tool_use", id = "tool-1", name = "Bash", input = new { } } } },
+                new { role = "user", content = new object[] { new { type = "tool_result", tool_use_id = "tool-1", content = "ok" } } },
+            },
+        });
+
+        var resp = await _client.SendAsync(ServerReq(t, "v1/messages", json));
+
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var blocks = JsonNode.Parse(_upstream.Calls.Single().Body)!["messages"]![1]!["content"]!.AsArray();
+        blocks.Select(b => b!["type"]!.GetValue<string>()).Should().Equal("thinking", "tool_use");
+        blocks[0]!["thinking"]!.GetValue<string>().Should().Be("план");
+    }
+
     // Запрос-суммаризация: CLI помечает его x-claude-code-compaction (ADR-029), шлюз вырезает
     // hint-заголовок и ставит собственный маркер x-ccs-compaction — по нему прокси локальной
     // модели шлёт сжатие в облако, не глядя на тело.

@@ -196,6 +196,10 @@ export interface WindowPaceInfo {
   pacePct: number;
   crossingAt: string | null;
   minutesToReset: number;
+  // Уровень тревоги окна (бэк: WindowPace.LevelOf — единственное место порогов,
+  // WarnPct=80). Фронт только печатает тон и текст, projectedPct с порогами не
+  // сравнивает. Отсутствует у старых бэков — тон тогда нейтральный
+  level?: 'ok' | 'warn' | 'risk' | 'over';
 }
 
 export interface ProviderQuotaWindow {

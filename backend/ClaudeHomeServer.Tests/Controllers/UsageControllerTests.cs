@@ -330,11 +330,35 @@ public class UsageControllerTests : IClassFixture<TestWebApplicationFactory>
         var fullPaces = full.GetProperty("subscriptions").GetProperty("claude").GetProperty("windowPaces");
         fullPaces.ValueKind.Should().Be(JsonValueKind.Object);
         fullPaces.EnumerateObject().Select(p => p.Name).Should().Contain("five_hour");
+        // Уровень тревоги едет в прогнозе полем level (WindowPace.LevelOf): 30 % за 60 %
+        // окна → проекция 50 % — спокойное окно.
+        fullPaces.GetProperty("five_hour").GetProperty("level").GetString().Should().Be("ok");
 
         // Лёгкий ответ: прогноза нет вовсе — null, не пустой словарь.
         var limits = await client.GetFromJsonAsync<JsonElement>("/api/usage?scope=limits");
         limits.GetProperty("subscriptions").GetProperty("claude").GetProperty("windowPaces")
             .ValueKind.Should().Be(JsonValueKind.Null, "шапке чата окно не нужно (инвариант scope=limits)");
+    }
+
+    // Уровень тревоги окна приходит с сервером полем level прогноза (WindowPace.LevelOf —
+    // единственное место расчёта порогов): 95 % израсходовано — risk по факту утилизации
+    // (≥ 90), фронту не нужно гадать по проекции. Фронт пороги не сравнивает, он печатает.
+    // Своя фабрика: запись снимка в общий стор класса протекла бы в тесты подсчёта
+    // снимков (UsageService — синглтон хоста, снимок виден всем тестам класса).
+    [Fact]
+    public async Task GetUsage_LevelOkna_VysokayaUtilizaciya_Risk()
+    {
+        using var own = new TestWebApplicationFactory();
+        own.ExtraConfig[$"{ClaudeSubscriptionPool.Section}:claude:OAuthToken"] = "token-one";
+        var usage = own.Services.GetRequiredService<UsageService>();
+        var future = DateTime.UtcNow.AddHours(2).ToString("o");
+        usage.Record("five_hour", 0.95, "allowed", isUsingOverage: false, resetsAt: future, subscriptionKey: "claude");
+
+        var client = own.CreateAuthenticatedClient();
+        var full = await client.GetFromJsonAsync<JsonElement>("/api/usage");
+
+        full.GetProperty("subscriptions").GetProperty("claude").GetProperty("windowPaces")
+            .GetProperty("five_hour").GetProperty("level").GetString().Should().Be("risk");
     }
 
     // WithWebHostBuilder возвращает базовый WebApplicationFactory<Program> — расширение

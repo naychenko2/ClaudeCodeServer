@@ -195,17 +195,19 @@ public class LocalMediaAdminSettingsControllerTests : IClassFixture<LocalMediaAd
     [Fact]
     public async Task Пут_ПустойКлюч_НеМеняетСуществующий()
     {
+        // Адрес при пустом ключе не меняется: смена адреса с унаследованным ключом — 400 (К14),
+        // поэтому ротация ключа без смены адресата — тот же адрес
         _factory.ResetFiles(
             """{"Mode":"gateway","GatewayUrl":"https://gw.test"}""",
             """{"Key":"existing-secret-key-1234"}""");
         var admin = _factory.CreateAuthenticatedClient();
 
         var response = await admin.PutAsJsonAsync("/api/admin/local-media/settings",
-            new { mode = "gateway", gatewayUrl = "https://gw-new.test", key = "" });
+            new { mode = "gateway", gatewayUrl = "https://gw.test", key = "" });
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
         var body = await response.Content.ReadFromJsonAsync<JsonElement>();
-        body.GetProperty("gatewayUrl").GetString().Should().Be("https://gw-new.test");
+        body.GetProperty("gatewayUrl").GetString().Should().Be("https://gw.test");
         body.GetProperty("keyMasked").GetString().Should().Be("••••1234");
 
         // Секрет не перезаписан
@@ -331,5 +333,130 @@ public class LocalMediaAdminSettingsControllerTests : IClassFixture<LocalMediaAd
         var response = await user.PutAsJsonAsync("/api/admin/local-media/settings",
             new { mode = "off", gatewayUrl = "" });
         response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    // ─── К14: секрет не покидает контур и не остаётся на диске в широких правах ─────
+
+    // Прямой путь утечки: gateway остаётся, адрес меняется, ключ унаследован — клиент
+    // вешал бы прежний ключ на нового адресата
+    [Fact]
+    public async Task Пут_СменаАдресаБезНовогоКлюча_400()
+    {
+        _factory.ResetFiles(
+            """{"Mode":"gateway","GatewayUrl":"https://gw.test"}""",
+            """{"Key":"existing-secret-key-1234"}""");
+        var admin = _factory.CreateAuthenticatedClient();
+
+        var response = await admin.PutAsJsonAsync("/api/admin/local-media/settings",
+            new { mode = "gateway", gatewayUrl = "https://gw-new.test", key = "" });
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        var text = await response.Content.ReadAsStringAsync();
+        text.Should().Contain("ключ");
+    }
+
+    // Обход через два шага (сначала comfy с новым адресом, потом gateway) закрыт тем же
+    // guard: адрес меняется, ключ унаследован — 400 независимо от целевого режима
+    [Fact]
+    public async Task Пут_СменаАдресаВComfyСУнаследованнымКлючом_400()
+    {
+        _factory.ResetFiles(
+            """{"Mode":"comfy","GatewayUrl":"https://gw.test"}""",
+            """{"Key":"existing-secret-key-1234"}""");
+        var admin = _factory.CreateAuthenticatedClient();
+
+        var response = await admin.PutAsJsonAsync("/api/admin/local-media/settings",
+            new { mode = "comfy", gatewayUrl = "https://gw-other.test", key = "" });
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        var text = await response.Content.ReadAsStringAsync();
+        text.Should().Contain("ключ");
+    }
+
+    // Невалидный PUT на диск не ложится: после 400 файл настроек и секрет ровно как были
+    [Fact]
+    public async Task Пут_400_ФайлНастроекНеИзменён()
+    {
+        const string settingsJson = """{"Mode":"comfy","GatewayUrl":"https://gw.test"}""";
+        _factory.ResetFiles(settingsJson, null);
+        var admin = _factory.CreateAuthenticatedClient();
+
+        // gateway без ключа — ровно тот 400, запись в котором стояла бы сразу после валидации
+        var response = await admin.PutAsJsonAsync("/api/admin/local-media/settings",
+            new { mode = "gateway", gatewayUrl = "https://gw.test" });
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        File.ReadAllText(Path.Combine(_factory.TempDir, LocalMediaProviderSettingsStore.FileName))
+            .Should().Be(settingsJson);
+        File.Exists(Path.Combine(_factory.TempDir, LocalMediaProviderSettingsStore.SecretFileName))
+            .Should().BeFalse();
+    }
+
+    // Успешный PUT обязан быть виден следующему GET (хранимое желание, а не одноразовый ответ)
+    [Fact]
+    public async Task Пут_Успех_СледующийГетВидитЗапись()
+    {
+        ResetToComfy();
+        var admin = _factory.CreateAuthenticatedClient();
+
+        var put = await admin.PutAsJsonAsync("/api/admin/local-media/settings",
+            new { mode = "gateway", gatewayUrl = "https://gw.example.com", key = "persisted-key-5555" });
+        put.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var get = await admin.GetAsync("/api/admin/local-media/settings");
+        get.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await get.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("mode").GetString().Should().Be("gateway");
+        body.GetProperty("gatewayUrl").GetString().Should().Be("https://gw.example.com");
+        body.GetProperty("keyMasked").GetString().Should().Be("••••5555");
+    }
+
+    // Инвариант «gateway ⇒ ключ есть» (К14 п.3): ключ пишется ДО настроек, поэтому сбой
+    // записи ключа не оставляет режим gateway на диске. Сбой — каталог на пути секрета
+    [Fact]
+    public async Task Пут_СбойЗаписиКлюча_РежимНеОстаётсяGateway()
+    {
+        _factory.ResetFiles("""{"Mode":"comfy","GatewayUrl":""}""", null);
+        var secretPath = Path.Combine(_factory.TempDir, LocalMediaProviderSettingsStore.SecretFileName);
+        Directory.CreateDirectory(secretPath);
+        var store = new LocalMediaProviderSettingsStore(_factory.TempDir);
+        var admin = _factory.CreateAuthenticatedClient();
+        try
+        {
+            var response = await admin.PutAsJsonAsync("/api/admin/local-media/settings",
+                new { mode = "gateway", gatewayUrl = "https://gw.example.com", key = "new-key-1234" });
+            response.IsSuccessStatusCode.Should().BeFalse();
+
+            store.Read().Mode.Should().NotBe("gateway");
+        }
+        finally
+        {
+            Directory.Delete(secretPath, recursive: true);
+        }
+    }
+
+    // Маска не раскрывает короткий ключ целиком: хвост только при длине > 4
+    [Fact]
+    public async Task Гет_КороткийКлюч_МаскаБезСимволовКлюча()
+    {
+        _factory.ResetFiles("""{"Mode":"comfy","GatewayUrl":""}""", """{"Key":"abc"}""");
+        var admin = _factory.CreateAuthenticatedClient();
+
+        var response = await admin.GetAsync("/api/admin/local-media/settings");
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("keyMasked").GetString().Should().Be("••••");
+
+        // Пограничная длина 4 — ещё без хвоста (иначе он раскрыл бы ключ целиком)
+        _factory.ResetFiles("""{"Mode":"comfy","GatewayUrl":""}""", """{"Key":"abcd"}""");
+        var second = await admin.GetAsync("/api/admin/local-media/settings");
+        var secondBody = await second.Content.ReadFromJsonAsync<JsonElement>();
+        secondBody.GetProperty("keyMasked").GetString().Should().Be("••••");
+
+        // Длина 5 — хвост 4 символа уже показывается
+        _factory.ResetFiles("""{"Mode":"comfy","GatewayUrl":""}""", """{"Key":"abcde"}""");
+        var third = await admin.GetAsync("/api/admin/local-media/settings");
+        var thirdBody = await third.Content.ReadFromJsonAsync<JsonElement>();
+        thirdBody.GetProperty("keyMasked").GetString().Should().Be("••••bcde");
     }
 }

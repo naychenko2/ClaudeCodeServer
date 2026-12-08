@@ -60,11 +60,13 @@ public class LocalMediaAdminController(LocalMediaProviderSettingsStore settings,
     /// Ключ — с триадой «пустая строка = не менять / непустая = сохранить / clearKey = сбросить»:
     /// фронт не знает текущий ключ, поэтому PUT не обязан его передавать. Валидация ДО записи:
     /// режим — из трёх, адрес — https (http только loopback), gateway без адреса или без ключа
-    /// (существующего и переданного) — 400 с понятным текстом; невалидное на диск не ложится.
+    /// (существующего и переданного) — 400 с понятным текстом; смена адреса с унаследованным
+    /// ключом — 400 (ключ не уезжает новому адресату сам); невалидное на диск не ложится.
     /// </summary>
     [HttpPut("settings")]
     public IActionResult PutSettings([FromBody] UpdateSettingsRequest request)
     {
+        var current = settings.Read();
         var currentKey = settings.ReadKey();
 
         // Режим обязателен: PUT задаёт полный снимок режима и адреса; пусто — не «дефолт»,
@@ -107,14 +109,31 @@ public class LocalMediaAdminController(LocalMediaProviderSettingsStore settings,
         if (mode == LocalMediaProviderSettings.ModeGateway && newKey is null)
             return BadRequest(new { error = "Для режима «gateway» нужен ключ инсталляции: передай ключ или не сбрасывай существующий" });
 
-        // Валидно целиком — пишем: настройки, затем ключ/сброс. IO-сбой между записями
-        // оставляет безопасное состояние (comfy/off без ключа или с новым ключом при прежнем
-        // режиме): оба читаются устойчиво
-        settings.Save(new LocalMediaProviderSettings(mode, url));
-        if (rawKey.Length > 0)
-            settings.SaveKey(rawKey);
-        else if (request.ClearKey)
-            settings.ClearKey();
+        // Смена адреса шлюза с унаследованным ключом отправила бы прежний ключ новому
+        // адресату (клиент вешает ключ на адрес из того же снимка настроек): ключ не должен
+        // покидать контур сам — при смене адреса его передают заново или сбрасывают
+        if (!string.Equals(url, current.GatewayUrl, StringComparison.Ordinal) && newKey is not null && rawKey.Length == 0)
+            return BadRequest(new
+            {
+                error = "Адрес шлюза изменился — передай ключ инсталляции заново или сбрось его (clearKey): прежний ключ новому адресату не отправляется",
+            });
+
+        // Валидно целиком — пишем. Инвариант «gateway ⇒ ключ есть» держится порядком:
+        // в gateway ключ ложится ДО настроек (сбой записи настроек оставит прежний режим,
+        // а он gateway-инвариант не ломает); из gateway — наоборот, настройки ДО сброса
+        // ключа (сбой сброса оставит ключ при негateway-режиме — это безопасно)
+        if (mode == LocalMediaProviderSettings.ModeGateway)
+        {
+            if (rawKey.Length > 0)
+                settings.SaveKey(rawKey);
+            settings.Save(new LocalMediaProviderSettings(mode, url));
+        }
+        else
+        {
+            settings.Save(new LocalMediaProviderSettings(mode, url));
+            if (request.ClearKey)
+                settings.ClearKey();
+        }
 
         // Ответ — свежий снимок, как у GET: режим, адрес, маска. Ключ наружу не выезжает
         return Ok(SettingsSnapshot());
@@ -130,7 +149,9 @@ public class LocalMediaAdminController(LocalMediaProviderSettingsStore settings,
         {
             mode = current.Mode,
             gatewayUrl = current.GatewayUrl,
-            keyMasked = key is null ? null : "••••" + key[^Math.Min(4, key.Length)..],
+            // Хвост ключа наружу только при длине > 4: у короткого ключа «хвост из 4»
+            // раскрыл бы его целиком
+            keyMasked = key is null ? null : key.Length > 4 ? "••••" + key[^4..] : "••••",
         };
     }
 

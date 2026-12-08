@@ -305,8 +305,13 @@ public static class JsonFileStore
     /// <summary>
     /// Атомарно записывает значение как JSON: во временный файл {path}.{uid}.tmp рядом,
     /// затем File.Move с заменой. Директория создаётся при необходимости.
+    /// <paramref name="unixCreateMode"/> — права при создании inode tmp (только Unix,
+    /// на Windows игнорируется): для секретов, у которых окно существования файла
+    /// с umask-правами недопустимо. Переименование права сохраняет, поэтому и tmp
+    /// при обрыве записи, и целевой файл всегда лежат в заданном режиме.
     /// </summary>
-    public static void Save<T>(string path, T value, JsonSerializerOptions? options = null)
+    public static void Save<T>(string path, T value, JsonSerializerOptions? options = null,
+        UnixFileMode? unixCreateMode = null)
     {
         var dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
@@ -322,7 +327,15 @@ public static class JsonFileStore
             // выключении ФС (ext4 delalloc, NTFS) успевает сохранить rename, но не
             // содержимое — и на месте стора остаётся файл нулевой длины или из нулей.
             // Так дважды терялся sessions.json (17.09 и 19.09.2026).
-            using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var fs = new FileStream(tmpPath, new FileStreamOptions
+                   {
+                       Mode = FileMode.CreateNew,
+                       Access = FileAccess.Write,
+                       Share = FileShare.None,
+                       // Права при создании inode: narrow-режим секретов закрывает окно
+                       // до chmod, которого раньше не было; null — umask как раньше
+                       UnixCreateMode = unixCreateMode,
+                   }))
             {
                 JsonSerializer.Serialize(fs, value, options);
                 fs.Flush(flushToDisk: true);

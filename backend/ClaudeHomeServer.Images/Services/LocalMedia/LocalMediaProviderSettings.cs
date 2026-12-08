@@ -136,9 +136,11 @@ public sealed class LocalMediaProviderSettingsStore
 
     // ─── Ключ инсталляции: запись и сброс из админки (К11) ──────────────────────────
 
-    // Запись ключа: атомарно через JsonFileStore, права 600 на Unix — секрет площадки не
-    // должен читаться группой/другими. Пустой ключ — отказ: по контракту PUT пустая строка
-    // означает «не менять», сброс идёт отдельным полем ClearKey
+    // Запись ключа: атомарно через JsonFileStore с правами 600 при создании inode tmp —
+    // секрет площадки не должен читаться группой/другими НИ В ОДНОМ окне записи (крэш
+    // посреди записи оставил бы tmp с ключом в umask-правах). Переименование права
+    // сохраняет, поэтому chmod после записи не нужен. Пустой ключ — отказ: по контракту
+    // PUT пустая строка означает «не менять», сброс идёт отдельным полем ClearKey
     public void SaveKey(string key)
     {
         var value = (key ?? "").Trim();
@@ -148,14 +150,14 @@ public sealed class LocalMediaProviderSettingsStore
         var path = Path.Combine(_dir, SecretFileName);
         lock (_writeLock)
         {
-            JsonFileStore.Save(path, new ProviderSecretFile { Key = value }, LoadOptions);
-            // Группа/другие не должны читать секрет площадки; Windows — права нет, umask/NTFS ACL
-            if (!OperatingSystem.IsWindows())
-                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            // Windows — права нет, umask/NTFS ACL; UnixCreateMode на ней игнорируется
+            JsonFileStore.Save(path, new ProviderSecretFile { Key = value }, LoadOptions,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
     }
 
-    // Сброс ключа из админки: файл удаляется, ReadKey снова null. Файл в реестре
+    // Сброс ключа из админки: файл удаляется вместе с резервными копиями JsonFileStore
+    // (.corrupt-*/.partial-* — в них те же байты ключа), ReadKey снова null. Файл в реестре
     // InstanceSecretFiles — в основной бэкап не едет, удаление безопасно. Guard: сброс
     // без файла (и без каталога data) — no-op, не ошибка
     public void ClearKey()
@@ -164,6 +166,13 @@ public sealed class LocalMediaProviderSettingsStore
         {
             var path = Path.Combine(_dir, SecretFileName);
             if (File.Exists(path)) File.Delete(path);
+
+            // .corrupt-*.bak и .partial-*.bak стора — тот же секрет, сброс сносит их тоже
+            var dir = Path.GetDirectoryName(Path.GetFullPath(path));
+            var name = Path.GetFileName(path);
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+            foreach (var bak in new DirectoryInfo(dir).GetFiles($"{name}.*.bak"))
+                File.Delete(bak.FullName);
         }
     }
 

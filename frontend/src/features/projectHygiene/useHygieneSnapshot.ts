@@ -94,8 +94,9 @@ export function useHygieneSnapshot(isAdmin: boolean): {
         setHygieneSnapshot(s);
         setError(null);
         setLoading(false);
-        // Опрос живёт, пока скан в работе; закончился — замираем на свежем снимке
-        if (s.scan?.state === 'running') timer = window.setTimeout(() => { void poll(); }, HYGIENE_POLL_MS);
+        // Опрос живёт, пока скан в работе; закончился — замираем на свежем снимке.
+        // s может быть null (бэк отдал пустой ответ) — опрос тогда не продолжается.
+        if (s?.scan?.state === 'running') timer = window.setTimeout(() => { void poll(); }, HYGIENE_POLL_MS);
       } catch (e) {
         if (cancelled) return;
         setError(errorMessage(e));

@@ -32,6 +32,9 @@ interface ModalProps {
   // прокручивается только children. Липкая шапка внутри скролла держалась бы на отступах
   // тела — поменяй их, и она съедет. Пара к одноимённому слоту Menu
   header?: ReactNode;
+  // data-testid карточки: тестам хоста нужно отличать полноэкранную оболочку
+  // от тела панели (S10). Ставится на карточку во всех трёх ветках.
+  dataTestId?: string;
 }
 
 // Единое модальное окно.
@@ -44,6 +47,7 @@ interface ModalProps {
 export function Modal({
   width = 440, title, subtitle, footer, onClose,
   closeOnBackdrop = true, hideCloseButton = false, children, cardStyle, size = 'default', wrapTitle = false, header,
+  dataTestId,
 }: ModalProps) {
   const isMobile = useIsMobileModal();
   // Только при wrapTitle: рвём длинный заголовок/подзаголовок в произвольном месте.
@@ -144,6 +148,7 @@ export function Modal({
       >
         <div
           className={isMobile ? undefined : 'cc-modal-card'}
+          data-testid={dataTestId}
           style={{
             background: C.bgMain, borderRadius: isMobile ? 0 : R.modal,
             width: '100%', height: isMobile ? '100dvh' : '100%',
@@ -191,6 +196,7 @@ export function Modal({
       >
         <div
           className="cc-sheet-card"
+          data-testid={dataTestId}
           style={{
             background: C.bgMain,
             borderTopLeftRadius: R.sheet, borderTopRightRadius: R.sheet,
@@ -251,6 +257,7 @@ export function Modal({
     >
       <div
         className="cc-modal-card"
+        data-testid={dataTestId}
         style={{
           background: C.bgMain, borderRadius: R.modal,
           width, maxWidth: '100%', maxHeight: 'calc(100vh - 32px)',

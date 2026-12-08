@@ -106,9 +106,40 @@ test('П-2 · включённый замок: пункт есть, мобиль
   await page.getByText('Питание компьютера', { exact: true }).first().click();
   await page.waitForTimeout(1800);
   const body = await bodyText(page);
-  expect(body, 'мобильный экран питания открылся').toContain('Перезагрузить');
-  // Отказ НЕ показывается: замок «on», экран отдаёт форму (кнопки действий)
+  // Маркеры разведены (R-М2, минор 2): раньше оба expect смотрели одно слово
+  // «Перезагрузить» — дубль. «Сон» — кнопка ТОЛЬКО мобильной формы (десктопный
+  // вариант — «Усыпить»), подтверждает мобильную ветку; «Перезагрузить» —
+  // кнопка действия формы. Отказ НЕ показывается: замок «on», экран отдаёт форму.
+  expect(body, 'мобильный экран питания открылся (мобильная форма)').toContain('Сон');
   expect(body, 'форма питания: кнопка перезагрузки на месте').toContain('Перезагрузить');
+});
+
+// П-3 (R-М2, минор 3): симметричная приёмка пульта по образцу П-2 — route-замок
+// remote-commands → тап по «Пульт управления» → мобильный экран пульта. Замок
+// отдаёт пустой список действий: экран показывает empty-state «Команд нет» —
+// маркер, которого нет ни в меню аватара, ни на экране питания.
+test('П-3 · включённый замок: тап по «Пульт управления» открывает мобильный экран пульта', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await loginViaUi(page, 'admin', '12345');
+  await page.route('**/api/admin/power/status', route => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({ enabled: true, available: true, delaySeconds: 60, pending: null }),
+  }));
+  await page.route('**/api/admin/remote-commands', route => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({ enabled: true, actions: [] }),
+  }));
+  await page.goto(`/?qa=${Date.now()}#/chats`);
+  await page.waitForTimeout(4000);
+
+  await openAvatarMenu(page);
+  expect(await bodyText(page), 'пункт пульта появился при включённом замке').toContain('Пульт управления');
+
+  await page.getByText('Пульт управления', { exact: true }).first().click();
+  await page.waitForTimeout(1800);
+  const body = await bodyText(page);
+  expect(body, 'мобильный экран пульта открылся (empty-state)').toContain('Команд нет');
+  expect(body, 'подсказка empty-state пульта на месте').toContain('appsettings.Local.json');
 });
 
 test('П-4 · не-админ: пунктов питания и пульта в меню аватара нет (гейт fail-closed)', async ({ page }) => {

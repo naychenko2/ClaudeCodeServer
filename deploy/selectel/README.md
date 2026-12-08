@@ -298,6 +298,11 @@ systemctl daemon-reload && systemctl enable --now caddy && systemctl restart cad
 и без сжатия, таймауты до бэкенда — 24 ч, WebSocket при перезагрузке конфига живут до 1 ч.
 Kestrel — только `http://127.0.0.1:5000` (Р5).
 
+Последней строкой Caddyfile импортирует `/etc/caddy/sites.d/*.caddy` — дополнительные сайты
+площадки, которые несут секреты (хеши `basic_auth`) и поэтому живут только на ВМ. Пустой
+каталог — не ошибка. Сейчас там один сайт — веб-морда FreeLLMAPI (Р24, «FreeLLMAPI» →
+«Доступ к дашборду FreeLLMAPI»).
+
 Сертификат Let's Encrypt (`CN = 87.228.24.16.sslip.io`, издатель `YE1`) выпущен
 2026-12-08, до первого старта бэкенда ответ — 502. Сразу после выпуска пошли сканеры
 по CT-логу (`/.git/HEAD`, `/secrets.json`): адрес публичный с первой минуты.
@@ -920,7 +925,7 @@ Anthropic-совместимый `/v1/messages`, ключи провайдеро
 | Реестр | GHCR, пакет **публичный** | анонимный pull с ВМ проходит, GHCR-токен не нужен |
 | Порт | `127.0.0.1:3001` → `3001` | бэкенду на хосте; опубликованные Docker'ом порты идут мимо ufw, поэтому `0.0.0.0` недопустим |
 | `ENCRYPTION_KEY` | из `.env` (`${ENCRYPTION_KEY:?}`), 64 hex | им зашифрованы ключи провайдеров в SQLite; в production без него сервер не стартует |
-| `ALLOWED_HOSTS` | `localhost` | включает проверку заголовка `Host` (защита от DNS-rebinding): проходят loopback-имена и перечисленные; пустой список проверку выключает |
+| `ALLOWED_HOSTS` | `localhost,freellm.87.228.24.16.sslip.io` | поддомен веб-морды (Р24) — Caddy передаёт `Host` клиента как есть; список включает проверку заголовка `Host` (защита от DNS-rebinding): проходят loopback-имена и перечисленные; пустой список проверку выключает |
 | Том | `freellmapi-data` → `/app/server/data` | `freeapi.db` (+ `-wal`, `-shm`) |
 | Лимит памяти | 1 ГиБ (`mem_limit` = `memswap_limit`) | в покое ~95 МиБ |
 | healthcheck | из образа: `GET /api/ping` каждые 30 с | |
@@ -936,6 +941,8 @@ Anthropic-совместимый `/v1/messages`, ключи провайдеро
 | Секреты | `/opt/ccs-freellmapi/.env`, **root:root 600** | образец [`freellmapi.env.example`](freellmapi.env.example) |
 | Данные | именованный том `freellmapi-data` (`/var/lib/docker/volumes/freellmapi-data/_data`) | — |
 | Учётка дашборда | `/root/rr-freellmapi-admin.json`, root 600 (`email`, `password`) | — (секрет) |
+| Сайт веб-морды (Р24) | `/etc/caddy/sites.d/freellm-web.caddy`, root:caddy 640 (с хешем пароля) | [`freellm-web.caddy`](freellm-web.caddy) (плейсхолдер `{FREELLM_WEB_HASH}`) |
+| Пароль `basic_auth` | `/root/rr-freellm-web.txt`, root 600 | — (секрет) |
 
 **Том именованный, а не bind на `/srv`, как у Dify и DS** — так в постановке Р22 (то же
 имя, что на Host A, — проще перенос дампа). Имя зафиксировано (`name: freellmapi-data`),
@@ -983,8 +990,9 @@ sed -i "s|^FREELLM_BEARER_KEY=.*|FREELLM_BEARER_KEY=$KEY|" /opt/ccs-freellmapi/.
 
 Ключ из `FREELLM_BEARER_KEY` переносится в `LlmProviders.freellmapi.ApiKey`
 `/opt/ccs/app/appsettings.Local.json` при выкладке (Р5-д/Р6), в трекер и чат не пишется.
-Дашборд в браузере — только через туннель: `ssh -L 3001:127.0.0.1:3001 root@87.228.24.16`,
-затем `http://localhost:3001`, вход — из `/root/rr-freellmapi-admin.json`.
+Дашборд в браузере — через поддомен с паролем (Р24, «Доступ к дашборду FreeLLMAPI» ниже)
+или через туннель: `ssh -L 3001:127.0.0.1:3001 root@87.228.24.16`, затем
+`http://localhost:3001`; вход в сам дашборд — из `/root/rr-freellmapi-admin.json`.
 
 ### Перенос данных с Host A
 
@@ -1170,6 +1178,72 @@ FreeLLMAPI окажется в env хода внутри песочницы, а 
 `ccs`. `/v1` закрыт единым ключом, дашборд — учёткой; первичная настройка закрыта сразу
 после старта (см. «Установка»).
 
+### Доступ к дашборду FreeLLMAPI
+
+Сделано 2026-12-08 (Р24). Веб-морда открыта владельцу снаружи через Caddy; сам сервис
+по-прежнему слушает только `127.0.0.1:3001`.
+
+| Что | Значение |
+|---|---|
+| URL | `https://freellm.87.228.24.16.sslip.io` |
+| Первый замок — `basic_auth` Caddy | логин `andrey`, пароль — `/root/rr-freellm-web.txt` на ВМ (root 600) |
+| Второй замок — вход в дашборд | учётка из `/root/rr-freellmapi-admin.json` |
+| TLS | Let's Encrypt (HTTP-01), выпущен 2026-12-08, издатель `YE1`, продление — Caddy сам |
+| Сайт | [`freellm-web.caddy`](freellm-web.caddy) → `/etc/caddy/sites.d/freellm-web.caddy` (root:caddy 640) |
+
+**Почему `/api/*` с Bearer идёт мимо `basic_auth`.** После входа дашборд шлёт на `/api/*`
+свой `Authorization: Bearer <сессия>`, и он вытесняет Basic, который браузер подставил бы
+сам. Без исключения `basic_auth` отбил бы каждый такой запрос, и дашборд не работал бы. Эти
+запросы проверяет `requireAuth` FreeLLMAPI: без живой сессии — `401`. Всегда за
+`basic_auth` остаются три группы: точки, доступные без сессии (`/api/auth/login`, `setup`,
+`desktop-session`, `forgot-password`, `reset-password`), Ollama-совместимый прокси на `/api`
+и весь `/v1`. Значит, перебирать пароль дашборда снаружи без пароля Caddy нельзя, а единым
+ключом наружу не сходить. Плейграунд дашборда, который ходит в `/v1` с единым ключом, через
+поддомен не работает — для него есть туннель.
+
+Установка (под root, `freellm-web.caddy` — `scp` в `/root`). Пароль передаётся
+`caddy hash-password` через stdin, а не аргументом — иначе он виден в `ps`:
+
+```bash
+P=/root/rr-freellm-web.txt
+[ -f $P ] || (umask 077; openssl rand -base64 24 > $P)
+H=$(tr -d '\n' < $P | caddy hash-password)
+install -d -o root -g caddy -m 750 /etc/caddy/sites.d
+(umask 027; sed "s|{FREELLM_WEB_HASH}|$H|" /root/freellm-web.caddy > /etc/caddy/sites.d/freellm-web.caddy)
+chown root:caddy /etc/caddy/sites.d/freellm-web.caddy
+CCS_DOMAIN=87.228.24.16.sslip.io caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy
+```
+
+Поддомен обязан стоять в `ALLOWED_HOSTS` в [`freellmapi-compose.yml`](freellmapi-compose.yml).
+Без него FreeLLMAPI ответит `403` на любой запрос с этим `Host`. После правки списка —
+`docker compose -f freellmapi-compose.yml up -d` (контейнер пересоздаётся, том остаётся).
+Смена домена — поменять имя в обоих файлах, сертификат Caddy выпустит сам.
+
+**Сменить пароль:** перегенерировать файл и пересобрать сайт той же командой:
+`rm /root/rr-freellm-web.txt`, затем установка целиком (новый `openssl rand`, новый хеш,
+`reload`). Браузер переспросит пароль при следующем запросе.
+
+**Закрыть доступ:** удалить сайт и перезагрузить Caddy. Основной сайт `{$CCS_DOMAIN}` это не
+задевает, пустой `sites.d` допустим.
+
+```bash
+rm /etc/caddy/sites.d/freellm-web.caddy && systemctl reload caddy
+```
+
+Для полной уборки ещё вернуть `ALLOWED_HOSTS: localhost` в compose (`up -d`) и удалить
+`/root/rr-freellm-web.txt`. Сертификат Caddy догниёт в своём хранилище сам.
+
+Проверка 2026-12-08 с внешней точки (`worker`, не с ВМ):
+
+| Критерий | Команда | Факт |
+|---|---|---|
+| c1 TLS | `openssl s_client -connect freellm.87.228.24.16.sslip.io:443 …` \| `openssl x509 -noout -issuer -subject -enddate`; `curl` без `-k` | `CN = freellm.87.228.24.16.sslip.io`, `Let's Encrypt YE1`, до 2027-03-08; `ssl_verify_result=0` |
+| c2 без пароля | `curl -o /dev/null -w '%{http_code}' https://freellm.87.228.24.16.sslip.io/` | `401`; неверный пароль — `401`; `/api/ping` без пароля — `401` |
+| c2 с паролем | `curl -K <файл с user = "andrey:…">` (не `-u`, чтобы пароль не попал в `ps`) | `200 text/html`, `<title>FreeLLMAPI · Unified LLM Router</title>`; `/api/ping` — `200` |
+| Дашборд целиком | вход `POST /api/auth/login` с Basic → `GET /api/keys` с Bearer-сессией без Basic | токен сессии получен, `/api/keys` — `200`; мусорный Bearer — `401`; `/api/auth/login` и `/v1/models` с Bearer без Basic — `401` |
+| c3 порт 3001 | на ВМ `ss -lntp \| grep 3001` и `tcpdump -ni eth0 'tcp port 3001'` во время `nc -vz 87.228.24.16 3001` с `worker` | слушает только `127.0.0.1:3001`; на `eth0` — только повторы SYN с `185.10.130.23`, ответа нет (timeout). «succeeded» у `nc` на `worker` — его локальный TUN, не ВМ |
+| ALLOWED_HOSTS | `docker inspect freellmapi` → `Config.Env`; `curl http://127.0.0.1:3001/api/ping` | `localhost,freellm.87.228.24.16.sslip.io`, `healthy`, `200` |
+
 ### Обновление и бэкап
 
 1. Новый тег — релиз `vX.Y.Z` с digest'ом (`GET https://ghcr.io/v2/tashfeenahmed/freellmapi/manifests/vX.Y.Z`,
@@ -1210,7 +1284,8 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 провайдер упадут отказом соединения). Полное удаление с данными — `down -v`, затем
 `rm -rf /opt/ccs-freellmapi /root/rr-freellmapi-admin.json`; ключи провайдеров при этом
 теряются безвозвратно, если нет бэкапа тома с его `ENCRYPTION_KEY`. Правил ufw FreeLLMAPI
-не заводит — снимать нечего.
+не заводит — снимать нечего; веб-морду закрыть отдельно (`rm /etc/caddy/sites.d/freellm-web.caddy`,
+`systemctl reload caddy`) — иначе поддомен будет отвечать `502`.
 
 ### Открытые пункты FreeLLMAPI
 

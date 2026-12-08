@@ -29,8 +29,9 @@ services:
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY не задан в .env}
       # Защита от DNS-rebinding: пустой список выключает проверку Host. Со списком
       # проходят loopback-имена (localhost, 127.0.0.1, ::1) и перечисленные — бэкенду
-      # на хосте этого достаточно.
-      ALLOWED_HOSTS: localhost
+      # на хосте этого достаточно. Поддомен веб-морды (Р24, freellm-web.caddy): Caddy
+      # передаёт Host клиента как есть — без него дашборд снаружи получит 403.
+      ALLOWED_HOSTS: localhost,freellm.87.228.24.16.sslip.io
     ports:
       - "127.0.0.1:3001:3001"
     volumes:

@@ -33,3 +33,7 @@
 		reverse_proxy 127.0.0.1:5000
 	}
 }
+
+# Дополнительные сайты площадки (Р24: веб-морда FreeLLMAPI, freellm-web.caddy). Файлы несут
+# секреты (хеши basic_auth) и живут только на ВМ; пустой каталог — не ошибка.
+import /etc/caddy/sites.d/*.caddy

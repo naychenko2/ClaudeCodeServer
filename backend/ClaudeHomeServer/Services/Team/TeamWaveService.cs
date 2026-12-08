@@ -189,7 +189,12 @@ public class TeamWaveService
 
         int wave;
         List<TeamImplementSubtask> candidates;
-        if (afterGraph is null || !IsAfterGraphComplete(plan, afterGraph, routeStageIds))
+        // C1b3 (дефект 5ebcfcdc): единый гейт вычисляемых уровней — ResolveWaveLevels
+        // (полный граф → уровни по `after`, иначе null → легаси-номера Wave плана). Тот же
+        // гейт у ComputedClosedLevel и CloseWaveIfDoneAsync: копия условия в трёх местах —
+        // и снова дефект (закрытие расходилось с раздачей).
+        var levels = ResolveWaveLevels(plan, afterGraph, routeStageIds);
+        if (levels is null)
         {
             // Легаси-источник: минимальный номер Wave среди нерозданных; зависимость — все
             // под-задачи с меньшим номером (не роздана либо не закрыта = ждём).
@@ -201,11 +206,10 @@ public class TeamWaveService
         }
         else
         {
-            // Вычисляемый источник: уровни по графу `after`. Ветка достижима только при
-            // ПОЛНОМ графе (гейт выше), поэтому Незакрытый предшественник (любого уровня
-            // глубже) держит всю волну: исполнители следующего уровня не сели бы на неготовый
-            // результат предыдущего.
-            var levels = ComputeWaveLevels(afterGraph);
+            // Вычисляемый источник: уровни по графу `after` (гейт — ResolveWaveLevels).
+            // Ветка достижима только при ПОЛНОМ графе, поэтому Незакрытый предшественник
+            // (любого уровня глубже) держит всю волну: исполнители следующего уровня не
+            // сели бы на неготовый результат предыдущего.
             int LevelOf(TeamImplementSubtask s) => levels.TryGetValue(s.Id, out var l) ? l : 1;
             wave = pending.Min(LevelOf);
             var blocked = plan.Subtasks.Any(
@@ -269,6 +273,46 @@ public class TeamWaveService
         return levels;
     }
 
+    // C1b3 (дефект 5ebcfcdc): ЕДИНЫЙ гейт вычисляемых уровней волн. Уровни по графу `after`
+    // — только при ПОЛНОМ графе (IsAfterGraphComplete); иначе null — вызывающие идут по
+    // номерам Wave плана (легаси-ветка). Неполный граф: нерозданная под-задача имеет пустой
+    // After (уровень 1), и ComputeWaveLevels посчитал бы её и её предшественников уровнем 1 —
+    // закрытый уровень застрял бы на 0 и промежуточная волна не закрывалась бы (гард
+    // CloseWaveIfDoneAsync выходил бы раньше). Тот же гейт, что у SelectWave.
+    //
+    // При полном графе уровень под-задачи = max(глубина в графе, номер Wave плана). Флор
+    // номерами плана держит закрытый уровень только растущим при переходе «номера Wave →
+    // граф» (граф стал полным посередине плана): в проде у step-задач After = id этапа
+    // маршрута, межподзадачных связей нет, и чистый граф схлопнул бы все уровни в 1 —
+    // закрытый уровень «прыгнул» бы вниз (с 2 до 1), а повторный колбэк закрыл бы волну снова.
+    internal static IReadOnlyDictionary<string, int>? ResolveWaveLevels(
+        TeamImplementPlan plan,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? afterGraph,
+        IReadOnlyCollection<string>? routeStageIds)
+    {
+        if (afterGraph is null) return null;
+        if (!IsAfterGraphComplete(plan, afterGraph, routeStageIds)) return null;
+        var levels = ComputeWaveLevels(afterGraph);
+        // Флор номерами Wave плана: уровень под-задачи не ниже её планового номера.
+        var floored = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var s in plan.Subtasks)
+        {
+            var level = levels.TryGetValue(s.Id, out var l) ? l : 1;
+            floored[s.Id] = Math.Max(level, s.Wave);
+        }
+        return floored;
+    }
+
+    // C1b1: id этапов маршрута эпика — для сужения IsAfterGraphComplete (After, ссылающийся
+    // на чужую под-задачу, делает граф неполным → легаси-ветка). Этапы маршрута («plan»,
+    // «step» и компания) — легальные ссылки в After; ComputeWaveLevels их игнорирует.
+    // Единственный источник routeStageIds для ResolveWaveLevels (раздача и закрытие волны).
+    private IReadOnlyCollection<string>? GetRouteStageIds(SessionTeamImplement team) =>
+        team.FeatureId is { } graphRouteId
+        && _tasks.GetById(graphRouteId) is { Workflow: { } route }
+            ? route.Stages.Select(s => s.Id).ToList()
+            : null;
+
     // Граф `after` step-задач фичи (B2): StepRef → Stage.After каждого step-задачи. Граф
     // покрывает ВСЕ под-задачи плана: под-задача без step-задачи (ещё не роздана) получает
     // пустой After — известных зависимостей нет. Пока волна в середине пути, из-за этого граф
@@ -299,10 +343,15 @@ public class TeamWaveService
     // под-задачи с уровнем ≤ L розданы и в Done. 0 — нечего закрыть. Единственный источник
     // истины о закрытости волны: в сессии волновые поля не хранятся (I5), идемпотентность
     // закрытия и текст гейт-карточки берут этот уровень из графа `after`.
+    // C1b3 (дефект 5ebcfcdc): гейт — ResolveWaveLevels (полный граф → уровни по `after`,
+    // иначе null). При null — легаси-номера Wave плана: раньше здесь стоял чистый
+    // ComputeWaveLevels по НЕПОЛНОМУ графу, где нерозданная под-задача имела пустой After
+    // (уровень 1), и закрытый уровень застревал на 0 — промежуточная волна не закрывалась.
     internal static int ComputedClosedLevel(TeamImplementPlan plan, Func<string, bool> isTaskDone,
-        IReadOnlyDictionary<string, IReadOnlyList<string>>? afterGraph)
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? afterGraph,
+        IReadOnlyCollection<string>? routeStageIds = null)
     {
-        var levels = afterGraph is null ? null : ComputeWaveLevels(afterGraph);
+        var levels = ResolveWaveLevels(plan, afterGraph, routeStageIds);
         int LevelOf(TeamImplementSubtask s) =>
             levels is not null && levels.TryGetValue(s.Id, out var l) ? l : s.Wave;
         var closed = 0;
@@ -358,12 +407,8 @@ public class TeamWaveService
         var afterGraph = BuildAfterGraph(session, team.FeatureId, plan);
         var freeSlots = _roster?.SlotsFor(ownerId, session.ProjectId)?.Free;
         Func<string, bool> isTaskDone = id => _tasks.GetById(id)?.Status == TaskItemStatus.Done;
-        // C1b1: id этапов маршрута эпика — для сужения IsAfterGraphComplete (After,
-        // ссылающийся на чужую под-задачу, делает граф неполным → легаси-ветка).
-        var routeStageIds = team.FeatureId is { } graphRouteId
-            && _tasks.GetById(graphRouteId) is { Workflow: { } route }
-                ? route.Stages.Select(s => s.Id).ToList()
-                : null;
+        // C1b1: id этапов маршрута эпика — для сужения IsAfterGraphComplete (GetRouteStageIds).
+        var routeStageIds = GetRouteStageIds(team);
         var (wave, subtasks) = SelectWave(plan, isTaskDone, afterGraph, freeSlots, routeStageIds);
         if (subtasks.Count == 0)
         {
@@ -413,7 +458,7 @@ public class TeamWaveService
             // информативнее, чем гейт, за которым сразу последовал бы отказ по квоте.
             if (trigger == TeamWaveTrigger.StateCatchUp && !t.AutoWaves)
                 return (Reserved: false, Stopped: false, Exceeded: null, Held: null, Gate: true,
-                    ComputedClosedLevel(plan, isTaskDone, afterGraph));
+                    ComputedClosedLevel(plan, isTaskDone, afterGraph, routeStageIds));
 
             // C1c (I5): номер волны и плановое число не записываются — их вычисляет
             // TeamStageReader.ReadWave из step-задач; отсечки сторожа не хранятся
@@ -811,9 +856,12 @@ public class TeamWaveService
             var finalTask = await EnsureFinalTaskAsync(session, team, plan);
 
             // C1b1: волна ВЫЧИСЛЯЕТСЯ — уровень закрываемой волны берётся из графа `after`
-            // (легаси-штаб — из номера Wave плана).
+            // (легаси-штаб — из номера Wave плана). C1b3 (дефект 5ebcfcdc): гейт —
+            // ResolveWaveLevels (полный граф → уровни по `after`, иначе null → номера Wave
+            // плана); тот же гейт, что у SelectWave и ComputedClosedLevel.
             var afterGraph = BuildAfterGraph(session, team.FeatureId, plan);
-            var levels = afterGraph is null ? null : ComputeWaveLevels(afterGraph);
+            var routeStageIds = GetRouteStageIds(team);
+            var levels = ResolveWaveLevels(plan, afterGraph, routeStageIds);
             var closedSubtask = plan.Subtasks.FirstOrDefault(s => s.TaskId == closedTask.Id);
             var wave = closedSubtask is null ? 0
                 : levels is not null && levels.TryGetValue(closedSubtask.Id, out var l) ? l : closedSubtask.Wave;
@@ -830,8 +878,17 @@ public class TeamWaveService
             // Стадия между колбэками (блокер исполнителя → «ждёт решения») закрытию не
             // мешает: работа доделана, waitsHuman ниже решит, двигать ли конвейер.
             Func<string, bool> isTaskDone = id => _tasks.GetById(id)?.Status == TaskItemStatus.Done;
+            // C1b3 (дефект 5ebcfcdc): неполный граф + план без номеров Wave (все ≤ 0 — парсер
+            // плана даёт ≥ 1, так только ручная сборка): легаси-ветка молча считала бы всё
+            // одним «нулевым» уровнем. Волну не закрываем — закрывать нечего, но и не молчим.
+            if (levels is null && closedSubtask is not null && wave <= 0)
+            {
+                _log.LogInformation("Волна чата-штаба {SessionId} не закрывается по задаче {TaskId}: " +
+                    "граф `after` неполон, а план без номеров Wave", session.Id, closedTask.Id);
+                return;
+            }
             if (wave == 0) return;
-            if (ComputedClosedLevel(plan, isTaskDone, afterGraph) != wave) return;
+            if (ComputedClosedLevel(plan, isTaskDone, afterGraph, routeStageIds) != wave) return;
 
             int LevelOf(TeamImplementSubtask s) =>
                 levels is not null && levels.TryGetValue(s.Id, out var lv) ? lv : s.Wave;

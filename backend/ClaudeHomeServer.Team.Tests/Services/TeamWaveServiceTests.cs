@@ -1629,10 +1629,10 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         return (running, epic, plan!, backend, frontend);
     }
 
-    // Закрытие обеих волн плана штаб-фичи (бэк — волна 1, фронт — волна 2): волна 2
-    // раздаётся второй раздачей — вычисленная модель закрывает уровень только когда все
-    // step-задачи в Done, а нерозданная под-задача уровень держит (легаси-ветка раздаёт
-    // волну 2 по номерам плана). Возвращает задачи обеих волн.
+    // Закрытие обеих волн плана штаб-фичи (бэк — волна 1, фронт — волна 2). C1b3 (дефект
+    // 5ebcfcdc): волна 2 раздаётся АВТОМАТИЧЕСКИ при закрытии волны 1 (авто-волны по умолчанию
+    // в штаб-фиче) — явный StartWave после авто-раздачи идемпотентен и дубли не создаёт (c2).
+    // Возвращает задачи обеих волн.
     private async Task<(List<TaskItem> First, List<TaskItem> Second)> CloseBothWavesAsync(
         Session session, TeamImplementPlan plan)
     {
@@ -1640,11 +1640,17 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         first.Should().NotBeEmpty("волна 1 роздана");
         _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
         await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
-        var second = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-        second.Should().NotBeEmpty("волна 2 роздана после закрытия волны 1");
+        // Волна 2 роздана автоматически при закрытии волны 1 — отдельная раздача не нужна.
+        var second = _tasks.GetByProject(session.ProjectId!)
+            .Where(t => t.Labels.Contains("волна 2")).ToList();
+        second.Should().NotBeEmpty("волна 2 роздана автоматически при закрытии волны 1");
+        // c2: явный StartWave после авто-раздачи идемпотентен — нерозданных под-задач нет,
+        // дублей задач не появляется.
+        var repeat = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        repeat.Should().BeEmpty("StartWave после авто-раздачи ничего не раздаёт");
         _tasks.Update(second[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
         await _sut.OnTeamTaskDoneAsync(_tasks.GetById(second[0].Id)!);
-        return (first.ToList(), second.ToList());
+        return (first.ToList(), second);
     }
 
     private TeamImplementStage ReadStage(string sessionId) =>
@@ -1695,8 +1701,10 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
         _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
         await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
-        // Волна 2 роздана — её задача ещё не в Done.
-        var second = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        // C1b3 (дефект 5ebcfcdc): волна 2 роздана АВТОМАТИЧЕСКИ при закрытии волны 1 —
+        // её задача ещё не в Done.
+        var second = _tasks.GetByProject(session.ProjectId!)
+            .Where(t => t.Labels.Contains("волна 2")).ToList();
         second.Should().NotBeEmpty();
 
         _tasks.GetByProject(session.ProjectId!)
@@ -1809,6 +1817,72 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         _tasks.GetByProject(session.ProjectId!)
             .Where(t => t.Role == TaskRoles.Final && t.FeatureId == epic.Id)
             .Should().ContainSingle("повторный и параллельный CloseWave не дублируют final");
+    }
+
+    // --- C1b3 (дефект 5ebcfcdc): закрытие промежуточной волны на неполном графе ---
+
+    // Прямой repro карточки дефекта. Штаб-фича, план из двух волн, авто-волны включены.
+    // Волна 1 роздана и закрыта (OnTeamTaskDoneAsync) — волна 2 раздаётся САМА, без явного
+    // StartWave. До правки CloseWaveIfDoneAsync считал закрытый уровень по НЕПОЛНОМУ графу
+    // (у нерозданной под-задачи пустой After = уровень 1), закрытый уровень застревал на 0,
+    // гард `!= wave` выходил раньше — волна 2 не раздавалась, гейт не поднимался.
+    [Fact]
+    public async Task НерозданныйОстаток_Волна1Закрывается_Волна2РаздаётсяСама()
+    {
+        var (session, epic, plan, _, _) = await MakeFeatureStabAsync("c1b3-auto-dispatch");
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        first.Should().ContainSingle("волна 1 — одна под-задача");
+
+        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
+
+        // Волна 2 роздана автоматически — явный StartWave не вызывался.
+        _tasks.GetByProject(session.ProjectId!)
+            .Where(t => t.Labels.Contains("волна 2"))
+            .Should().ContainSingle("волна 2 роздана сама при закрытии волны 1 (авто-волны)");
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Wave,
+            "задача волны 2 не в Done — правило 5 проекции");
+    }
+
+    // При СНЯТЫХ авто-волнах закрытие промежуточной волны 1 поднимает гейт-карточку «запустить
+    // волну 2?», а не раздачу. До правки гард закрывал уровень раньше (закрытый уровень = 0) —
+    // гейт не поднимался вовсе, конвейер стопорился до явной кнопки.
+    [Fact]
+    public async Task НерозданныйОстаток_АвтоВолныСняты_ГейтКарточка()
+    {
+        var (session, epic, plan, _, _) = await MakeFeatureStabAsync("c1b3-gate");
+        await _sessions.SetTeamImplementAutoAsync(session.Id, false, UserId);
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
+
+        _tasks.GetByProject(session.ProjectId!)
+            .Where(t => t.Labels.Contains("волна 2"))
+            .Should().BeEmpty("снятые авто-волны — волна 2 ждёт кнопки человека");
+        (await ((ITeamHistoryStore)_sessions).GetOpenTeamEscalationsAsync(session.Id))
+            .Should().ContainSingle(c => c.Kind == TeamEscalationKind.WaveGate,
+                "закрытие промежуточной волны поднимает гейт");
+        ReadStage(session.Id).Should().Be(TeamImplementStage.AwaitingDecision);
+    }
+
+    // Гонка закрытия и явной кнопки: OnTeamTaskDoneAsync (авто-раздача волны 2) и
+    // StartWaveAsync (кнопка «Запустить») приходят одновременно. Идемпотентность — под тем
+    // же замком _waveLocks (CloseWaveIfDoneAsync и StartWaveAsync берут его), а не
+    // предпроверкой: раздача волны 2 ровно одна, дублей под-задач нет.
+    [Fact]
+    public async Task ПараллельноеЗакрытиеИStartWave_ОднаРаздачаВолны2()
+    {
+        var (session, epic, plan, _, _) = await MakeFeatureStabAsync("c1b3-race");
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+
+        await Task.WhenAll(
+            _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!),
+            Task.Run(() => _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand)));
+
+        _tasks.GetByProject(session.ProjectId!)
+            .Where(t => t.Labels.Contains("волна 2"))
+            .Should().ContainSingle("параллельные закрытие и StartWave — раздача волны 2 ровно одна");
     }
 
     [Fact]

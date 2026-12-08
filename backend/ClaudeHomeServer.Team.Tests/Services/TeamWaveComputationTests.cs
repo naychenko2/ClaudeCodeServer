@@ -249,6 +249,35 @@ public class TeamWaveComputationTests : IClassFixture<TeamWaveServiceTests.Fixtu
         TeamWaveService.ComputedClosedLevel(plan, _ => true, null).Should().Be(0);
     }
 
+    // C1b3 (дефект 5ebcfcdc, c3): граф стал полным посередине плана — закрытый уровень не
+    // уменьшается. План трёх волн, все под-задачи розданы (граф может быть полным), первые
+    // две в Done, третья — нет. After у всех = id этапа маршрута «plan» (как в проде:
+    // межподзадачных связей нет). Чистый граф без флора номерами Wave плана схлопнул бы все
+    // уровни в 1 и дал закрытый уровень 0 (меньше легаси-2); с флором — 2 (не убавился).
+    [Fact]
+    public void ComputedClosedLevel_ГрафПолонПосередине_УровеньНеУбавляется()
+    {
+        var plan = PlanOf(("A", 1), ("B", 2), ("C", 3));
+        plan.Subtasks[0].TaskId = "tA";
+        plan.Subtasks[1].TaskId = "tB";
+        plan.Subtasks[2].TaskId = "tC";
+        var graph = new Dictionary<string, IReadOnlyList<string>>
+        {
+            ["A"] = ["plan"],
+            ["B"] = ["plan"],
+            ["C"] = ["plan"],
+        };
+        var route = new[] { "plan" };
+        // A, B в Done; C роздана, но не в Done — «граф полный посередине плана».
+        var isDone = (string id) => id is "tA" or "tB";
+
+        // Легаси-ветка (неполный граф): закрытый уровень 2 (A, B Done, C — нет).
+        TeamWaveService.ComputedClosedLevel(plan, isDone, null).Should().Be(2);
+        // Полный граф посередине: закрытый уровень не убавился — 2 (флор номерами Wave
+        // плана), а не 0 (чистый граф схлопнул бы A, B, C в уровень 1).
+        TeamWaveService.ComputedClosedLevel(plan, isDone, graph, route).Should().Be(2);
+    }
+
     // === Стенд: гонка раздачи и проводка слотов ===
 
     private async Task<(Session Session, List<Persona> Executors)> MakeStabAsync(string name, int executors)

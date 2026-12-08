@@ -98,6 +98,45 @@ public class FeatureWatchServiceTests : IDisposable
         _kit.Sender.Sent.Should().BeEmpty();
     }
 
+    // R-C2C3 (в): не штаб-фича с ClaudeResult==null — гард «живая работа» срабатывает и тик
+    // не доходит до шага 2: шов движка не зовётся (движок — зона штаб-фич, сюда не доходим).
+    [Fact]
+    public async Task ЖивойInProgressНеШтаб_ГардСрабатывает_ДвижокНеЗовётся()
+    {
+        var epic = Arrange();
+        var step = _kit.NewStep(epic, "S3", order: 3);
+        step.Status = TaskItemStatus.InProgress; // ход не завершён: ClaudeResult == null
+        var wake = new FakeWake(FeatureWakeVerdict.Mine);
+        var sut = Sut();
+        sut.Wake = wake;
+
+        await sut.TickAsync(T0);
+
+        wake.Calls.Should().Be(0, "гард «живая работа» отсекает тик до шага 2");
+        _kit.Sender.Sent.Should().BeEmpty();
+    }
+
+    // R-C2C3 (major 1, штаб-фича): гард «живая работа» НЕ применяется к штаб-фиче на стадии Wave —
+    // тик проходит к шагу 2, движок зовётся (решает сам, идемпотентен). Пара к (в): там не штаб —
+    // гард срабатывает. Мутация «вернуть гард как был» (снять !IsHeadquartersWave) → красный.
+    [Fact]
+    public async Task ШтабФичаСЖивымInProgress_ГардНеМешает_ДвижокЗовётся()
+    {
+        var epic = Arrange();
+        var step = _kit.NewStep(epic, "S3", order: 3);
+        step.Status = TaskItemStatus.InProgress; // ход не завершён: ClaudeResult == null
+        // Штаб-фича: ключевой чат — чат-штаб с привязкой к эпику (TeamImplement.FeatureId).
+        _kit.Sessions.GetById(LocalExecutorFlowKit.KeyChat)!.TeamImplement =
+            new SessionTeamImplement { FeatureId = epic.Id };
+        var wake = new FakeWake(FeatureWakeVerdict.Mine);
+        var sut = Sut();
+        sut.Wake = wake;
+
+        await sut.TickAsync(T0);
+
+        wake.Calls.Should().Be(1, "штаб-фича на стадии Wave: гард пропускает тик к движку");
+    }
+
     // Ход завершён, но чат исполнителя занят (Starting/Working/Waiting — формула Busy): живая работа.
     [Fact]
     public async Task InProgressХодЗавершёнЧатЗанят_НеПинаем()

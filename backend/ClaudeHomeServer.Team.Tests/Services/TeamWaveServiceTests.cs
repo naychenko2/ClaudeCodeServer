@@ -1654,6 +1654,60 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
             "сторож не поднимает карточку — стадия остаётся «волна»");
     }
 
+    // ADR-043 §4 (шаг C2C3, R-C2C3): таймаут волны штаб-фичи доставляет единый будильник
+    // (AlarmTickAsync) — сторож на штаб-фичах молчит (I2). Два тика будильника подряд: первый
+    // поднимает ОДНУ карточку WaveStalled и переводит практику в «ждёт решения» (правило 1
+    // проекции); второй видит открытую карточку (стадия уже не Wave) и молчит. Замена skip-тесту
+    // СторожВолн_ВолнаМолчитДольшеТаймаута_ПоднимаетКарточку.
+    [Fact]
+    public async Task AlarmTick_ВолнаМолчитДольшеТаймаута_ОднаКарточкаИЖдётРешения()
+    {
+        var (session, plan) = await MakeRunningStabAsync("alarm-timeout");
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        // Волна не подаёт признаков жизни четыре часа — при дефолтном таймауте это зависание.
+        // Активность берётся из задач (BuildWaveSnapshot), стареем сами задачи волны.
+        var aged = DateTime.UtcNow.AddHours(-4);
+        foreach (var t in first) _tasks.GetById(t.Id)!.UpdatedAt = aged;
+        // Сценарий зависшего хода (R-C2C3, major 1): step InProgress, ClaudeResult == null.
+        _tasks.GetById(first[0].Id)!.Status = TaskItemStatus.InProgress;
+
+        var raised = await _sut.AlarmTickAsync(_sessions.GetById(session.Id)!, DateTime.UtcNow);
+        raised.Should().BeTrue("движок взял пробуждение: карточка поднята");
+
+        StageOf(session.Id).Should().Be(TeamImplementStage.AwaitingDecision);
+        var open = await ((ITeamHistoryStore)_sessions).GetOpenTeamEscalationsAsync(session.Id);
+        open.Where(c => c.Kind == TeamEscalationKind.WaveStalled).Should().ContainSingle();
+
+        // Второй тик: карточка открыта — стадия уже не Wave, движок молчит.
+        var again = await _sut.AlarmTickAsync(_sessions.GetById(session.Id)!, DateTime.UtcNow);
+        again.Should().BeFalse("открытая карточка — стадия уже не Wave");
+        open = await ((ITeamHistoryStore)_sessions).GetOpenTeamEscalationsAsync(session.Id);
+        open.Where(c => c.Kind == TeamEscalationKind.WaveStalled).Should().ContainSingle(
+            "ту же волну повторно не эскалирует");
+    }
+
+    // R-C2C3 (major 2б): выпуск карточки таймаута — под per-session локом волны
+    // (_waveLocks): параллельные тики будильника не должны выпустить две карточки одной
+    // зависшей волны. Вызовов 8 (не 2) — для надёжного пересечения на потоках пула (приём
+    // ДваПараллельныхЗапускаВолны_ОднаРаздача); мутация «снять _waveLocks» → красный
+    // (несколько карточек / несколько true).
+    [Fact]
+    public async Task AlarmTick_ПараллельныеТики_ОднаКарточка()
+    {
+        var (session, plan) = await MakeRunningStabAsync("alarm-race");
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        var aged = DateTime.UtcNow.AddHours(-4);
+        foreach (var t in first) _tasks.GetById(t.Id)!.UpdatedAt = aged;
+
+        var results = await Task.WhenAll(Enumerable.Range(0, 8)
+            .Select(_ => Task.Run(() => _sut.AlarmTickAsync(_sessions.GetById(session.Id)!, DateTime.UtcNow))));
+
+        results.Count(r => r).Should().Be(1, "пробуждение движок взял ровно один раз");
+        var open = await ((ITeamHistoryStore)_sessions).GetOpenTeamEscalationsAsync(session.Id);
+        open.Where(c => c.Kind == TeamEscalationKind.WaveStalled).Should().ContainSingle(
+            "параллельные тики не плодят дублей карточки");
+    }
+
     // C1b1 c3: сторож берёт активность из снапшота (UpdatedAt задач): задачи свежие —
     // карточки нет. C1c (I5): сохранённых отсечек больше нет вовсе — протухать нечему,
     // тест держит вторую половину контракта (свежие задачи = жива).

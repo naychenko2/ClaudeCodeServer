@@ -216,7 +216,11 @@ public sealed class FeatureWatchService(
 
         // Живая работа: InProgress с незавершённым ходом или занятым чатом исполнителя.
         // InProgress с завершённым ходом и свободным чатом — reported_open: сторожа не глушит.
-        if (featureTasks.Any(t => t.Status == TaskItemStatus.InProgress && IsLiveWork(t, sessions))) return false;
+        // Штаб-фича на стадии Wave — гард не применяется (R-C2C3, major 1): тик проходит к шагу 2,
+        // движок сам решает (таймаут волны — его зона) и идемпотентен; условие таймаута здесь
+        // не дублируется. Остальные фичи (не штаб) — гард как был.
+        if (!IsHeadquartersWave(epic, featureTasks, sessions)
+            && featureTasks.Any(t => t.Status == TaskItemStatus.InProgress && IsLiveWork(t, sessions))) return false;
         // Мерж не Done — фича ждёт мерж, а не оркестратора.
         if (featureTasks.Any(t => t.Role == TaskRoles.Merge && t.Status != TaskItemStatus.Done)) return false;
 
@@ -548,6 +552,14 @@ public sealed class FeatureWatchService(
         }
         return true;
     }
+
+    // Штаб-фича на стадии Wave (R-C2C3): есть чат-штаб с привязкой к эпику
+    // (TeamImplement.FeatureId) и открытая волна — есть step не Done (правило 5 проекции
+    // стадии). Точную стадию (открытые карточки, интервью, планирование) гард считать не
+    // может — швы стадии живут в Main; её перепроверяет движок (TeamWaveService.AlarmTickAsync).
+    private static bool IsHeadquartersWave(TaskItem epic, List<TaskItem> featureTasks, ISessionDirectory sessions) =>
+        sessions.GetAll().Any(s => s.TeamImplement?.FeatureId == epic.Id)
+        && featureTasks.Any(t => t.Role == TaskRoles.Step && t.Status != TaskItemStatus.Done);
 
     // Активность фичи: максимум из At записей журнала фичи и UpdatedAt ключевого чата.
     private static DateTime? LastActivity(string ownerId, string featureId,

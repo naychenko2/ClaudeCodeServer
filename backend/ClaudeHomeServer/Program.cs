@@ -875,6 +875,8 @@ builder.Services.Configure<ClaudeHomeServer.Models.TurnAutoResumeOptions>(builde
 // ключей инсталляции — единственный писатель data/media-gateway.json (хеши, не секреты)
 builder.Services.Configure<MediaGatewayOptions>(builder.Configuration.GetSection(MediaGatewayOptions.Section));
 builder.Services.AddSingleton<InstallationStore>();
+// Реестр задач шлюза (id шлюза → ticket ComfyUI) и живость стенда: in-memory, на диск не пишется
+builder.Services.AddSingleton<MediaGatewayJobRegistry>();
 // Фоновый оркестратор: шов-хост (адаптер над SessionManager) + hosted-сервис (в Testing не стартует)
 builder.Services.AddSingleton<ClaudeHomeServer.Services.Composition.ITurnAutoResumeHost, ClaudeHomeServer.Services.SessionManagerTurnResumeHost>();
 builder.Services.AddGatedHostedService<ClaudeHomeServer.Services.TurnAutoResume.TurnAutoResumeService>(builder.Configuration);

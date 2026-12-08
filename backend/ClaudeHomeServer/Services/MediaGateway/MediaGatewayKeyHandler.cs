@@ -49,10 +49,16 @@ public sealed class MediaGatewayKeyHandler : AuthenticationHandler<Authenticatio
         if (!header.StartsWith(TokenPrefix, StringComparison.OrdinalIgnoreCase))
             return Task.FromResult(AuthenticateResult.NoResult());
 
-        // Рубильник выключен — ключ не открывает ничего: схема зарегистрирована,
-        // но аутентификация мертва (MediaGateway:Enabled=false по умолчанию)
+        // Рубильник выключен — шлюза нет: ключ не опознаётся (принципал пустой, без install_id),
+        // а ручки контроллера отвечают 404 «как будто их нет» (проверка в начале каждой ручки,
+        // ADR-043 §1). Схема зарегистрирована, но ничего не даёт: 401/403 не светит —
+        // клиент видит 404, как у несуществующего пути.
         if (!_gatewayOptions.CurrentValue.Enabled)
-            return Task.FromResult(AuthenticateResult.Fail("Медиа-шлюз выключен"));
+        {
+            var empty = new ClaimsPrincipal(new ClaimsIdentity([], SchemeName));
+            return Task.FromResult(AuthenticateResult.Success(
+                new AuthenticationTicket(empty, Scheme.Name)));
+        }
 
         var raw = header[TokenPrefix.Length..].Trim();
         var installation = _store.Authenticate(raw);

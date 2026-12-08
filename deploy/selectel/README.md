@@ -1848,6 +1848,51 @@ else printf '%s\n' "$R"; echo "СТОП: расхождение, живой ко
 | Эмбеддер и Dify | `ccs-embeddings` `active`, `NRestarts=0`, `/v1/embeddings` 200; Dify console 200, контейнеры `ccs-dify-*` `Up (healthy)` |
 | Специальности | после двух перезапусков слой совпадает с набором дословно — команда и факт в [specialties.rr.md](specialties.rr.md), «Сверка слоя после выкатки» |
 
+### Роли всех моделей и дефолт нового чата (Р41)
+
+Сделано 2026-12-08 по замечанию владельца: у четырёх моделей `opencode` справа в пикере не было
+роли, `qwen4-max` по слову `max` в id получал «Ультра», а новый чат стартовал на сильной Kimi.
+
+**Подписи.** Всем семи моделям шаблона заданы `DisplayName` «Роль (короткое имя)» и `Name`;
+роль — по цене Go за 1M токенов вход/выход (models.dev, провайдер `opencode-go`): Flash-класс
+`$0.15/$0.60` — «Универсальная» (`deepseek-v4.1-flash`) и «Лёгкая» (`minimax-m3.1-flash`) по
+слотам; `minimax-m4` `$0.80/$3.10`, `glm-5.4` `$1.40/$4.40`, `qwen4-max` `$1.50/$4.50`,
+`kimi-k3.1-pro` `$2/$10`, `gemini-4-argon` `$4/$20` — «Сильная». `qwen4-max` не топ подписки
+(дешевле Kimi и Gemini) — не «Ультра». Сторож `OpenCode_GoШлюзИПлейсхолдерКлюча` держит формат
+подписи и `Name` у каждой модели, а не только у слотовых. Перенос в живой конфиг — только
+`Models` и комментарий провайдера, остальное (ключ) не трогается:
+
+```bash
+umask 077; C=/opt/ccs/app/appsettings.Local.json; T=/root/appsettings.Local.rr.example.json   # шаблон — scp с worker
+cp -p $C /root/appsettings.Local.pre-r41.json                                                   # откат — вернуть и рестарт
+jq --slurpfile t $T '.LlmProviders.opencode.Models = $t[0].LlmProviders.opencode.Models
+  | .LlmProviders.opencode["#comment"] = $t[0].LlmProviders.opencode["#comment"]' $C > /root/new.json
+install -o ccs -g ccs -m 600 /root/new.json $C && rm /root/new.json
+systemctl --user -M ccs@ restart ccs                                                            # дождаться /api/health = 204
+```
+
+**Дефолт нового чата.** Слоты не меняются (`kimi-k3.1-pro` / `deepseek-v4.1-flash` /
+`minimax-m3.1-flash`): место «Новый чат» переведено со `tier:strong` на `tier:medium`, то есть
+на слот «Универсальная». Запись живёт в `data/local-actions.json` — после потери `data/`
+повторить. Откат — тот же PUT с `tier:strong` (копия файла — `/root/local-actions.pre-r41.json`).
+
+```bash
+curl -s -X PUT -H "$H" -H 'Content-Type: application/json' -d '{"route":"tier:medium"}' $B/api/admin/local-actions/chat-new
+```
+
+Места «Чат с персоной» и «Исполнитель задач» остались на `tier:strong`. Поэтому в пикере чата
+с ассистентом строка «По умолчанию» называет Kimi: фронт подписывает её по месту
+`chat-persona`, хотя сам чат создаётся на DeepSeek Flash.
+
+**Проверка 2026-12-08** (стенд `b740eeed`):
+
+| Что | Факт |
+|---|---|
+| Каталог | `GET /api/models`: у всех 7 моделей `opencode` подпись с ролью и `name`; `qwen4-max` — «Сильная (Qwen4 Max)» |
+| «Сейчас пойдёт» | `chat-new` → `deepseek-v4.1-flash` (`place-assignment`; было `kimi-k3.1-pro`); `chat-persona`, `tasks-executor` → `kimi-k3.1-pro`; слоты не изменились |
+| Пикер | Playwright, `admin`, 1280 px, новый чат: справа роль у всех семи строк («Универсальная», «Сильная» ×5, «Лёгкая»), «Ультра» нет; кнопка — «DeepSeek Flash», тултип «Модель: Универсальная (DeepSeek Flash)»; модель созданного чата в `/api/chats` — `deepseek-v4.1-flash` |
+| Стенд | после рестарта `/api/health` 204, `ccs` `active` |
+
 ## Агент устройства
 
 Раздача агента локальных проектов (ADR-016) — анонимные ручки `/agent/*` на этом же сервере.

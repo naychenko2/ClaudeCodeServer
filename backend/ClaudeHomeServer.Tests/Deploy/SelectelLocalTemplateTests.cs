@@ -54,14 +54,15 @@ public class SelectelLocalTemplateTests
         "Telemetry:Alerts:Enabled",        // AlertsOptions.cs:45
     };
 
-    // Провайдер freellmapi (Р22/Р23) в appsettings.json не заведён — он машинный: секция
+    // Провайдер площадки opencode (Р27б; до него — freellmapi Р22/Р23) в appsettings.json не
+    // заведён — он машинный: секция
     // LlmProviders биндится целиком (LlmProviderRegistry.Section). Его листы сверяются с
     // СВОЙСТВАМИ LlmProviderConfig и LlmModelConfig (Models:{i}:{поле}) — по имени поля, а
     // не префиксом секции: опечатка вида TierStorng краснит так же, как в KnownOptionLeaves.
-    private static bool IsFreeLlmApiProviderLeaf(string key)
+    private static bool IsSiteProviderLeaf(string key)
     {
         var parts = key.Split(':');
-        if (parts.Length < 3 || parts[0] != "LlmProviders" || parts[1] != "freellmapi") return false;
+        if (parts.Length < 3 || parts[0] != "LlmProviders" || parts[1] != SiteProviderKey) return false;
         static bool HasProperty(Type t, string name) =>
             t.GetProperty(name, BindingFlags.Public | BindingFlags.Instance) is { CanWrite: true };
         return parts.Length switch
@@ -247,7 +248,7 @@ public class SelectelLocalTemplateTests
         {
             if (baseKeys.Contains(key)) continue;
             if (KnownOptionLeaves.Any(k => k == key)) continue;
-            if (IsFreeLlmApiProviderLeaf(key)) continue;
+            if (IsSiteProviderLeaf(key)) continue;
             if (IsSubsystemKey(key, subsystemKeys)) continue;
 
             Assert.Fail($"ключ «{key}» не найден ни в appsettings.json," +
@@ -379,55 +380,62 @@ public class SelectelLocalTemplateTests
         readme.Should().Contain("**Открытый пункт — вернуть `high_quality`.**");
     }
 
-    // Р22: FreeLLMAPI — основной провайдер тестов, контейнер на той же ВМ только на loopback
-    // :3001. Адреса — loopback (публичный адрес означал бы, что порт открыт наружу), ключ —
-    // плейсхолдер. Единый ключ FreeLLMAPI имеет вид freellmapi-<48 hex>: такой строки не
-    // должно быть ни в одном файле каталога площадки (шаблон, .env-образец, README, compose).
-    // Мутация: вписать в ApiKey реальный формат ключа — тест обязан покраснеть.
+    private const string SiteProviderKey = "opencode";
+
+    // Р27б: OpenCode Go — основной провайдер площадки (заменил FreeLLMAPI Р22). Адреса — https
+    // шлюза Go (http или чужой хост увёл бы ключ мимо TLS или не туда), ключ — плейсхолдер.
+    // Ключ Console имеет вид oc_sk_<12 hex>_<…>, единый ключ FreeLLMAPI — freellmapi-<48 hex>:
+    // ни того, ни другого не должно быть ни в одном файле каталога площадки (шаблон, .env-образцы,
+    // README, compose). Мутация: вписать в ApiKey реальный формат ключа — тест обязан покраснеть.
     [Fact]
-    public void FreeLlmApi_LoopbackИПлейсхолдерКлюча()
+    public void OpenCode_GoШлюзИПлейсхолдерКлюча()
     {
         using var doc = LoadTemplate();
-        var p = doc.RootElement.GetProperty("LlmProviders").GetProperty("freellmapi");
-        p.GetProperty("AnthropicBaseUrl").GetString().Should().Be("http://127.0.0.1:3001");
-        p.GetProperty("ApiBaseUrl").GetString().Should().Be("http://127.0.0.1:3001/v1");
-        p.GetProperty("ApiKey").GetString().Should().Be("{FREELLM_BEARER_KEY}",
-            "секрет живёт только в /opt/ccs-freellmapi/.env и appsettings.Local.json на ВМ");
+        var providers = doc.RootElement.GetProperty("LlmProviders");
+        providers.TryGetProperty("freellmapi", out _).Should().BeFalse(
+            "FreeLLMAPI снят с продукта (Р27б): вторая запись с алиасами auto* вернула бы ходы на роутер");
+        var p = providers.GetProperty(SiteProviderKey);
+        p.GetProperty("AnthropicBaseUrl").GetString().Should().Be("https://opencode.ai/inference/go/anthropic");
+        p.GetProperty("ApiBaseUrl").GetString().Should().Be("https://opencode.ai/inference/go/openai/v1");
+        p.GetProperty("ApiKey").GetString().Should().Be("{OPENCODE_API_KEY}",
+            "секрет живёт только в /root/rr-opencode-key.txt и appsettings.Local.json на ВМ");
 
-        // Р23: чат выбирает провайдера по id модели (LlmProviderRegistry.ResolveByModel →
+        // Чат выбирает провайдера по id модели (LlmProviderRegistry.ResolveByModel →
         // FindModel), поэтому без Models провайдер недостижим, а слот или Medium/SmallModel
-        // вне Models уводит ход на чужой провайдер или в отказ. Мутация: убрать auto:fast из
-        // Models — тест обязан покраснеть на TierWeak/SmallModel.
+        // вне Models уводит ход на чужой провайдер или в отказ. Мутация: убрать
+        // deepseek-v4.1-flash из Models — тест обязан покраснеть на слотах.
         var ids = p.GetProperty("Models").EnumerateArray()
             .Select(m => m.GetProperty("Id").GetString()).ToHashSet();
-        ids.Should().NotBeEmpty("без Models freellmapi не попадает в каталог и чат его не выберет");
+        ids.Should().NotBeEmpty("без Models opencode не попадает в каталог и чат его не выберет");
         foreach (var field in new[] { "TierStrong", "TierMedium", "TierWeak", "MediumModel", "SmallModel" })
             ids.Should().Contain(p.GetProperty(field).GetString(), $"{field} обязан ссылаться на модель из Models");
 
         // Тот же резолв, что у чата: настоящий реестр поверх appsettings.json + шаблон (как на ВМ).
-        // Плейсхолдер ключа непуст — провайдер Enabled, как после подстановки ключа. Каждый id из
-        // Models обязан резолвиться именно в freellmapi и не принадлежать никому больше: при
-        // совпадении с id базового провайдера (glm-5.3-flash у glm, …) ResolveByModel берёт
-        // первого по порядку секций (алфавит), и ход одного из двух молча уезжает к другому.
-        // Мутация: добавить в Models id glm-5.3-flash — тест обязан покраснеть.
+        // Id Go начинаются с ключей базовых провайдеров (kimi-…, deepseek-…, minimax-…, glm-…):
+        // от ухода к ним по префиксу спасает только точное совпадение в Models, а совпадение с
+        // id базового провайдера отдало бы ход первому по порядку секций. Мутация: добавить в
+        // Models id glm-5.3-flash — тест обязан покраснеть.
         var registry = new ClaudeHomeServer.Services.Llm.LlmProviderRegistry(new ConfigurationBuilder()
             .AddJsonFile(TestRepoFiles.RepoFile("backend/ClaudeHomeServer/appsettings.json"))
             .AddJsonFile(TestRepoFiles.RepoFile(TemplateRelPath))
             .AddInMemoryCollection(new Dictionary<string, string?> { ["DataPath"] = Path.GetTempPath() })
             .Build());
-        var provider = registry.All.Single(x => x.Key == "freellmapi");
+        var provider = registry.All.Single(x => x.Key == SiteProviderKey);
         provider.Enabled.Should().BeTrue();
         foreach (var id in ids)
         {
-            registry.ResolveByModel(id)?.Key.Should().Be("freellmapi", $"модель «{id}» обязана вести в freellmapi");
-            registry.All.Where(x => x.Key != "freellmapi" && x.FindModel(id) is not null)
+            registry.ResolveByModel(id)?.Key.Should().Be(SiteProviderKey, $"модель «{id}» обязана вести в {SiteProviderKey}");
+            registry.All.Where(x => x.Key != SiteProviderKey && x.FindModel(id) is not null)
                 .Select(x => x.Key).Should().BeEmpty($"id «{id}» уже занят другим провайдером");
         }
 
         var dir = Path.GetDirectoryName(TestRepoFiles.RepoFile(TemplateRelPath))!;
         foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
         {
-            Regex.IsMatch(File.ReadAllText(file), @"freellmapi-[0-9a-f]{16,}")
+            var text = File.ReadAllText(file);
+            Regex.IsMatch(text, @"oc_sk_[0-9a-f]{12}_[A-Za-z0-9_-]{8,}")
+                .Should().BeFalse($"в {Path.GetFileName(file)} не должно быть ключа OpenCode");
+            Regex.IsMatch(text, @"freellmapi-[0-9a-f]{16,}")
                 .Should().BeFalse($"в {Path.GetFileName(file)} не должно быть единого ключа FreeLLMAPI");
         }
     }

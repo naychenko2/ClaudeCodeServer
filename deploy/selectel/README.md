@@ -1229,6 +1229,11 @@ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" $B/api/keys/5               
 
 ### Подключение в продукт
 
+> **С 2026-12-08 (Р27б) FreeLLMAPI от продукта отключён**: записи `LlmProviders.freellmapi`
+> в `appsettings.Local.json` нет, провайдер площадки — OpenCode Go («Переход на OpenCode Go»
+> ниже). Контейнер `freellmapi` живёт дальше и продуктом не используется; раздел ниже — на
+> случай возврата.
+
 `LlmProviders.freellmapi` в `/opt/ccs/app/appsettings.Local.json` (шаблон — раздел
 «Конфиг»): `AnthropicBaseUrl` = `http://127.0.0.1:3001` (CLI сам добавляет
 `/v1/messages`), `ApiBaseUrl` = `http://127.0.0.1:3001/v1` (OpenAI-совместимые фоновые
@@ -1275,6 +1280,9 @@ FreeLLMAPI окажется в env хода внутри песочницы, а 
 после старта (см. «Установка»).
 
 ### Слоты моделей и фоновые действия (Р27)
+
+> **С Р27б слоты — `deepseek-v4.1-flash` провайдера OpenCode Go**, а не `auto*` FreeLLMAPI
+> («Переход на OpenCode Go» ниже). Механика ниже та же: глобальные слоты плюс `tier:medium` у мест.
 
 Сделано 2026-12-08 (Р27). **Без этого шага стенд ходит в Anthropic, а он здесь не залогинен**:
 пустой глобальный слот = «дефолт CLI» (родной Claude) → «Not logged in · Please run /login».
@@ -1338,6 +1346,69 @@ for p in chat-new persona-ai-team chat-title; do curl -s -H "$H" "$B/api/models/
 выбирает «GLM 5.3 Flash (NV)», NVIDIA отвечает `451`, и клиент получает `502` без перехода к
 живому провайдеру. Ход чата выживает за счёт повтора CLI, но с лишним кругом. Дефект `58f8320b`.
 Лечится в FreeLLMAPI (выключить модель nvidia или ключ), слоты продукта не трогать.
+
+### Переход на OpenCode Go (Р27б)
+
+Сделано 2026-12-08 по решению владельца: FreeLLMAPI снят с продукта, провайдер площадки —
+**OpenCode Go** (подписка владельца на `opencode.ai`). ВМ ходит в `opencode.ai` напрямую, без
+egress. Блок провайдера — в шаблоне ([`appsettings.Local.rr.example.json`](appsettings.Local.rr.example.json),
+`LlmProviders.opencode`), сторож — `SelectelLocalTemplateTests.OpenCode_GoШлюзИПлейсхолдерКлюча`.
+
+| Что | Значение |
+|---|---|
+| Шлюз | `https://opencode.ai/inference/go`: Anthropic — `/anthropic` (CLI добавляет `/v1/messages`), OpenAI — `/openai/v1`. Старый адрес `/zen/go/v1` требует `x-opencode-session` и для CLI не годится |
+| Ключ | персональный ключ Console, **Restricted → Models: Request** (или All). Ключ **Read only** видит каталог и `/v1/usage`, но на вызов отвечает `403 «This API key can't call models»` |
+| Сессия | `x-opencode-session` не нужен: Go распознаёт родной заголовок сессии Claude Code |
+| Модели | `deepseek-v4.1-flash` (по умолчанию: все три слота, `MediumModel`, `SmallModel`), `kimi-k3.1-pro`, `qwen4-max`, `glm-5.4`, `minimax-m4`, `minimax-m3.1-flash`, `gemini-4-argon`; окно ~1 млн, картинки на входе у всех |
+| Пересечения | id начинаются с ключей базовых провайдеров (`kimi`, `deepseek`, `minimax`, `glm`), но точного совпадения с их `Models` нет — ход ведёт точное совпадение в `opencode`, сторож это держит |
+| DeepSeek | работает **только при регионе Global** в Console → Settings → Privacy → Regions. Без него — `400 «hosted outside Europe and the United States»`, и падает всё, что стоит на слоте по умолчанию, включая фоновые места |
+| Хранение запросов | у Gemini 4 Argon — до 55 дней (условия Google), у остальных шести — 0 |
+| Лимиты | общая квота подписки: 5 часов — 20 % месяца, неделя — 50 %; остаток — `GET https://opencode.ai/inference/go/v1/usage` с тем же ключом |
+
+**Шаги на ВМ** (под root; ключ — из файла, на экран не выводится):
+
+```bash
+umask 077; C=/opt/ccs/app/appsettings.Local.json
+cp -p $C /root/appsettings.Local.pre-opencode.json           # откат — вернуть этот файл и рестарт
+# ключ: printf '%s' "<ключ>" | ssh root@87.228.24.16 'umask 077; cat > /root/rr-opencode-key.txt'
+jq --rawfile k /root/rr-opencode-key.txt --slurpfile t /root/appsettings.Local.rr.example.json '
+  del(.LlmProviders.freellmapi)
+  | .LlmProviders.opencode = ($t[0].LlmProviders.opencode | .ApiKey = ($k|rtrimstr("\n")))' \
+  /root/appsettings.Local.pre-opencode.json > /root/new.json
+install -o ccs -g ccs -m 600 /root/new.json $C && rm /root/new.json
+systemctl --user -M ccs@ restart ccs                          # дождаться /api/health = 204
+```
+
+Затем глобальные слоты — тем же `PUT /api/settings`, что в «Слоты моделей и фоновые действия»,
+со значениями `deepseek-v4.1-flash`. Фоновые места трогать не нужно: они на `tier:medium` и
+идут за слотом. **Слоты меняются после рестарта**: пока `freellmapi` снят, а слоты ещё `auto*`,
+ход уходит в родной Claude («Not logged in»).
+
+Проверка ключа и моделей до переключения (ожидается `200 "OK"` у каждой):
+
+```bash
+K=$(cat /root/rr-opencode-key.txt)
+for m in deepseek-v4.1-flash kimi-k3.1-pro qwen4-max glm-5.4 minimax-m4 minimax-m3.1-flash gemini-4-argon; do
+  printf '%s' "{\"model\":\"$m\",\"max_tokens\":300,\"messages\":[{\"role\":\"user\",\"content\":\"Reply with: OK\"}]}" \
+  | curl -s -o /tmp/o -w "$m %{http_code} " -H "Authorization: Bearer $K" -H 'anthropic-version: 2023-06-01' \
+      -H 'Content-Type: application/json' --data-binary @- https://opencode.ai/inference/go/anthropic/v1/messages
+  jq -c '[.content[]?|select(.type=="text")|.text][0] // .error' /tmp/o
+done; rm -f /tmp/o
+```
+
+**Проверка 2026-12-08:**
+
+| Что | Факт |
+|---|---|
+| Модели напрямую | `kimi-k3.1-pro`, `qwen4-max`, `glm-5.4`, `minimax-m4`, `minimax-m3.1-flash`, `gemini-4-argon` — `200 "OK"` за 1–5 с; `deepseek-v4.1-flash` — `400`, регион Global не включён |
+| Каталог продукта | `GET /api/models` — 7 моделей провайдера `opencode`, `freellmapi` нет |
+| «Сейчас пойдёт» | `chat-new` → `deepseek-v4.1-flash` (`instance-slot`); `persona-ai-team`, `chat-title` → `deepseek-v4.1-flash` (`place-assignment`) |
+| Чат на `glm-5.4` | «Париж» за 5 с |
+| Чат по умолчанию | `API Error: 400 … Select Global …` — ждёт региона Global |
+
+**Старые чаты** заморожены на `auto`/`auto:smart` и без `freellmapi` уходят в родной Claude:
+продолжать в новом чате или «Продолжить на …» (`POST /api/chats/{id}/migrate-provider`,
+только владелец чата).
 
 ### Доступ к дашборду FreeLLMAPI
 
@@ -1477,7 +1548,8 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 | 2 | Groq / Gemini / OpenRouter / Cerebras / Cohere / NVIDIA закрыты по региону | после включения egress Р20 — повторить таблицу «Провайдеры и egress» |
 | 3 | `MemoryMax` `ccs-agents.slice` с учётом FreeLLMAPI | учтён по факту (0,5 ГиБ на 0,12 ГиБ замера) в пересчёте 16G → 13G, «Расчёт `MemoryMax`»; применить на ВМ до Р12 |
 | 4 | Бэкап тома `freellmapi-data` вместе с `.env` в offsite | Р13 |
-| 7 | `auto:smart` через раз уходит в `nvidia` → `451` → `502` | дефект `58f8320b`, «Слоты моделей и фоновые действия (Р27)» |
+| 7 | `auto:smart` через раз уходит в `nvidia` → `451` → `502` | дефект `58f8320b`; с Р27б FreeLLMAPI продуктом не используется |
+| 8 | DeepSeek на OpenCode Go | включить регион Global в Console → Settings → Privacy, затем повторить проверку «Чат по умолчанию» |
 
 ## Первый старт
 
@@ -1692,7 +1764,7 @@ nano /opt/ccs/app/appsettings.Local.json   # замена плейсхолдер
 | `{DIFY_API_KEY}` | dataset-ключ Knowledge API — генерится в консоли Dify (Knowledge → API) **после первого старта** Dify (Р17, п.2); формат `dataset-...`, не путать с flask-секретом `SECRET_KEY` из `.env` compose Dify — с ним Knowledge API вернёт 401 |
 | `{DIFY_NAMESPACE}` | **`rr`** — неймспейс контура RR на Dify (Р17, раздел «Dify» → «Неймспейс»); пустой на общем Dify смешал бы контуры. Ключ для `{DIFY_API_KEY}` лежит на ВМ в `/root/rr-dify-knowledge-key` |
 | `{ONLYOFFICE_JWT_SECRET}` | секрет OnlyOffice DS — совпадает с `JWT_SECRET` контейнера DS (Р18/Р19); при JWT_ENABLED=true пустой или незаменённый плейсхолдер = редактор не откроется |
-| `{FREELLM_BEARER_KEY}` | единый Bearer-ключ FreeLLMAPI (`freellmapi-…`) из `FREELLM_BEARER_KEY` файла `/opt/ccs-freellmapi/.env` (Р22, раздел «FreeLLMAPI»); провайдер тестов `LlmProviders.freellmapi`. Отказ от него — пустая строка, см. «FreeLLMAPI» → «Замена на другой провайдер» |
+| `{OPENCODE_API_KEY}` | персональный ключ OpenCode Console (`oc_sk_…`) с правом **Models: Request** — провайдер площадки `LlmProviders.opencode` (Р27б, раздел «FreeLLMAPI» → «Переход на OpenCode Go»). На ВМ — `/root/rr-opencode-key.txt` (root 600) |
 
 Оба варианта модели (`ClaudeSubscriptions` — подписки, `LlmProviders` — API-ключ провайдера)
 лежат в шаблоне комментарием `#comment`; выбор — Р1, п.1.

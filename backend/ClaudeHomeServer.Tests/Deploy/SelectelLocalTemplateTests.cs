@@ -424,9 +424,11 @@ public class SelectelLocalTemplateTests
 
     // К13: gatewayUrl — база ручек шлюза с префиксом /api/media-gw, а не голый хост: клиент сам
     // дописывает /v1/*, голый хост даёт 404 на каждом вызове (грабли К10). Проверяются оба
-    // документа: JSON-значения "gatewayUrl":"…", образец адреса в бэктиках и curl к ручкам /v1.
-    // Голый хост допустим только как явный антипример («Голый `https://<наш-бой>`»).
-    // Мутация: убрать /api/media-gw из любого gatewayUrl README — тест обязан покраснеть.
+    // документа: JSON-значения "gatewayUrl":"…", образцы адреса шлюза в бэктиках и curl к ручкам /v1.
+    // Имя хоста-плейсхолдера тест не знает: переименование `<наш-бой>` его не роняет.
+    // Голый хост допустим только как явный антипример («Голый `https://<хост>`»).
+    // Мутации: убрать /api/media-gw из любого gatewayUrl README; вписать голый `https://<хост>`
+    // в абзац про gatewayUrl — тест обязан покраснеть.
     [Theory]
     [InlineData("deploy/selectel/README.md")]
     [InlineData("docs/features/local-media.md")]
@@ -435,23 +437,27 @@ public class SelectelLocalTemplateTests
         var text = File.ReadAllText(TestRepoFiles.RepoFile(relPath));
         var form = new Regex(@"^https://[^/\s""`]+/api/media-gw/?$");
 
-        // Значения gatewayUrl: JSON-присваивания плюс образцы адреса шлюза в бэктиках
+        // Значения gatewayUrl: JSON-присваивания плюс образцы адреса шлюза в бэктиках (любой хост)
         var values = Regex.Matches(text, @"""gatewayUrl""\s*:\s*""([^""]*)""")
             .Select(m => m.Groups[1].Value)
-            .Concat(Regex.Matches(text, @"`(https://<наш-бой>/api/media-gw[^`]*)`").Select(m => m.Groups[1].Value))
+            .Concat(Regex.Matches(text, @"`(https://[^/\s`""]+/api/media-gw[^`]*)`").Select(m => m.Groups[1].Value))
             .ToList();
-        values.Should().NotBeEmpty($"в {relPath} должен быть образец gatewayUrl вида https://<наш-бой>/api/media-gw");
+        values.Should().NotBeEmpty($"в {relPath} должен быть образец gatewayUrl вида https://<хост>/api/media-gw");
         foreach (var v in values)
             v.Should().MatchRegex(form.ToString(), $"gatewayUrl в {relPath} — база ручек шлюза https://…/api/media-gw");
 
-        // Голого хоста в роли адреса шлюза нет: ни в JSON, ни в бэктиках (кроме антипримера)
+        // Голого хоста в роли адреса шлюза нет: ни в JSON, ни в бэктиках абзацев про gatewayUrl
+        // (кроме антипримера). Абзацы без gatewayUrl не смотрим: там живут посторонние адреса
+        // вроде `https://github.com` из таблиц доступности.
         Regex.IsMatch(text, @"""gatewayUrl""\s*:\s*""https://[^/""]+/?""")
             .Should().BeFalse($"в {relPath} gatewayUrl не бывает голым хостом");
-        Regex.IsMatch(text, @"(?<![Гг]олый\s+)`https://<наш-бой>/?`")
-            .Should().BeFalse($"в {relPath} голый хост допустим только как антипример «Голый `https://<наш-бой>`»");
+        var bareHost = new Regex(@"(?<![Гг]олый\s+)`https://[^/\s`""]+/?`");
+        foreach (var para in Regex.Split(text, @"\r?\n\s*\r?\n").Where(p => p.Contains("gatewayUrl")))
+            bareHost.Match(para).Success.Should().BeFalse(
+                $"в {relPath} голый хост рядом с gatewayUrl допустим только как антипример «Голый `https://<хост>`»: {bareHost.Match(para).Value}");
 
         // curl к ручкам шлюза — тот же путь, что строит клиент: gatewayUrl + /v1/*
-        foreach (Match m in Regex.Matches(text, @"https://<наш-бой>[^\s`""']*/v1/[^\s`""']*"))
+        foreach (Match m in Regex.Matches(text, @"https://<[^>\s]+>[^\s`""']*/v1/[^\s`""']*"))
             m.Value.Should().Contain("/api/media-gw/v1/", $"в {relPath} ручки шлюза живут под api/media-gw/v1");
     }
 

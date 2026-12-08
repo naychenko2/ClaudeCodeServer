@@ -1,4 +1,5 @@
-﻿using ClaudeHomeServer.Models;
+﻿using System.Collections.Concurrent;
+using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services.Tasks;
 using ClaudeHomeServer.Services.Turn;
 using ClaudeHomeServer.Services.Sessions;
@@ -67,10 +68,22 @@ internal sealed class TeamTurnCompletionService
     // и гейт CI dotnet build -warnaserror (ci.yml:54) не допускает non-nullable. Смысл R-HOLD-I
     // сохранён: недостающий реестр — не молчаливое «паузы нет», а fail-fast в самом гейте.
     private readonly TaskManager? _tasks;
+    // Стор persisted-операций старта фичи (D1): факт «tasks_start_feature вызван в ходе» —
+    // запись с CallerSessionId == чат и CreatedAt не раньше начала хода. Nullable: без стора
+    // (подсистема задач выключена) факт не находится — карточка исход обсуждения ставит,
+    // как если бы вызова не было (fail-open в сторону карточки, не в сторону молчания).
+    private readonly FeatureStartStore? _featureStarts;
+    // Флаги «этот ход — ход обсуждающей механики» (D1, ADR-043 §1.6): ключ — (чат, ход),
+    // значение — момент приёмки сообщения (граница для поиска факта tasks_start_feature).
+    // Ставится хуком приёма хода (OnHumanTurnAccepted), потребляется атомарным TryRemove на
+    // конце хода — тот же CAS «одна карточка на ход», что требует контракт шага. Живут в
+    // памяти (не в файле): переживают только свой ход, после TryRemove записи о ходе нет.
+    private readonly ConcurrentDictionary<(string SessionId, int TurnSeq), DateTime> _discussionTurns = new();
 
     internal TeamTurnCompletionService(SessionManager sessions, ITeamSessionDirectory dir,
         ITeamHistoryStore history, ITeamRunState run, TeamDecisionService decision,
-        ILogger<TeamTurnCompletionService> log, TaskManager? tasks)
+        ILogger<TeamTurnCompletionService> log, TaskManager? tasks,
+        FeatureStartStore? featureStarts = null)
     {
         _sessions = sessions;
         _dir = dir;
@@ -79,6 +92,27 @@ internal sealed class TeamTurnCompletionService
         _decision = decision;
         _log = log;
         _tasks = tasks;
+        _featureStarts = featureStarts;
+    }
+
+    // Хук приёма хода (D1): ядро зовёт его на доставке пользовательского сообщения
+    // (TurnIntake.SendDirectAsync, там же где публикация HumanMessageAccepted) — текст хода
+    // и номер хода доступны только здесь, на конце хода остаётся один ответ координатора.
+    // Метка «ход — обсуждающая механика» живёт до конца хода и потребляется там же (TryRemove).
+    // turnSeq <= 0 — синтетический ход (local voice): метку не ставим, исход у него не ждут.
+    public void OnHumanTurnAccepted(string sessionId, int turnSeq, string text)
+    {
+        if (turnSeq <= 0) return;
+        if (!TeamProtocolMarkers.IsDiscussionMechanic(text)) return;
+        // Свучка мёртвых меток: запись на тот же ключ перезаписывается (повторная доставка
+        // того же сообщения), а записи чужих ходов этого чата старше часа — удалены (ход
+        // длиннее часа без конца хода — это уже не «обсуждение без исхода», а зависание,
+        // его ловят сторожа, не этот словарь).
+        var now = DateTime.UtcNow;
+        foreach (var (key, since) in _discussionTurns)
+            if (key.SessionId == sessionId && now - since > TimeSpan.FromHours(1))
+                _discussionTurns.TryRemove(key, out _);
+        _discussionTurns[(sessionId, turnSeq)] = now;
     }
 
     // Подписчик шины turn/completed (этап 4 / шаг 1в): план вызова HandleTeamTurnEndAsync
@@ -152,7 +186,8 @@ internal sealed class TeamTurnCompletionService
         {
             try
             {
-                await HandleTeamTurnEndAsync(sessionId, turnText ?? string.Empty, failed, asked);
+                // turnSeq проброшен для CAS карточки исхода обсуждения (D1): ключ «чат + ход»
+                await HandleTeamTurnEndAsync(sessionId, turnText ?? string.Empty, failed, asked, turnSeq);
             }
             catch (Exception ex)
             {
@@ -171,7 +206,7 @@ internal sealed class TeamTurnCompletionService
     // и гард молчаливого тупика молчит (иначе карточка «вопросов не будет» приходила бы
     // ровно поверх пришедших вопросов).
     public async Task HandleTeamTurnEndAsync(string sessionId, string turnText, bool failed,
-        bool asked = false)
+        bool asked = false, int turnSeq = 0)
     {
         var session = _sessions.GetById(sessionId);
         if (session is null) return;
@@ -237,6 +272,26 @@ internal sealed class TeamTurnCompletionService
         if (TeamProtocolMarkers.HasTalkMarker(turnText))
         {
             await _decision.CloseTeamTalkAsync(sessionId);
+            return;
+        }
+
+        // === Исход обсуждения (D1, ADR-043 §1.6) ===
+        // Ход был обсуждающей механикой (метку поставил хук приёма хода OnHumanTurnAccepted):
+        // обсуждение обязано кончиться исходом. Порядок проверки — по контракту шага: факт
+        // tasks_start_feature в ходе СИЛЬНЕЕ маркера (факт — действие, маркер — слова модели),
+        // но оба гасят карточку; нет ни того, ни другого — карточка DiscussionOutcome
+        // («Завести фичу» / «Не пошло»). Метка потребляется атомарным TryRemove — тот же CAS
+        // «одна карточка на ход»: повторный конец хода того же хода (гонка двух вызовов)
+        // второй карточки не поставит. Упавший ход (failed) исхода не ждёт: итог не подведён,
+        // карточку поднимет гард инфраструктурного обрыва ниже.
+        if (!failed && turnSeq > 0
+            && _discussionTurns.TryRemove((sessionId, turnSeq), out var turnStartedAt))
+        {
+            if (TeamProtocolMarkers.ParseDiscussionOutcome(turnText) is null
+                && !HasFeatureStartFact(sessionId, turnStartedAt))
+                await PublishDiscussionOutcomeCardAsync(sessionId, turnText, team);
+            // Ход-обсуждение отработан (исход найден или карточка поставлена) — до гарда
+            // молчаливого тупика и разбора проверки дело не доходит
             return;
         }
 
@@ -492,6 +547,58 @@ internal sealed class TeamTurnCompletionService
             Wave = team.WaveNumber,
             Actions = TeamEscalationActions.For(TeamEscalationKind.ProductDecision),
         };
+    }
+
+    // === Исход обсуждения (D1) — помощники разбора конца хода механики ===
+
+    // Факт «tasks_start_feature вызван в этом ходе»: persisted-операция старта фичи
+    // (FeatureStartStore, data/feature-starts.json) с CallerSessionId == этот чат и CreatedAt
+    // не раньше приёмки сообщения обсуждения (граница хода). Старые записи (фича стартовала
+    // прошлым ходом) карточку не гасят. Факт сильнее маркера (контракт шага): это действие,
+    // а не слова модели.
+    private bool HasFeatureStartFact(string sessionId, DateTime turnStartedAt)
+    {
+        if (_featureStarts is null) return false;
+        if (_sessions.GetById(sessionId) is not { } session) return false;
+        var ownerId = _sessions.ResolveOwnerId(session);
+        if (ownerId is null) return false;
+        return _featureStarts.All(ownerId)
+            .Any(r => r.CallerSessionId == sessionId && r.CreatedAt >= turnStartedAt);
+    }
+
+    // Карточка DiscussionOutcome: обсуждение кончилось без исхода. Публикуется тем же раизером,
+    // что и прочие штабные карточки (push и уведомление — его забота); без раизера — прямо в
+    // историю (переживает рестарт). Ошибка публикации логируется и НЕ роняет ход (контракт
+    // шага: «отказ операции»); метка хода к этому моменту уже потреблена CAS'ом, повтора
+    // публикации конец хода не устроит — это осознанная цена редкого сбоя записи.
+    private async Task PublishDiscussionOutcomeCardAsync(string sessionId, string turnText,
+        SessionTeamImplement team)
+    {
+        var summary = turnText.Trim();
+        if (summary.Length > 500) summary = string.Concat(summary.AsSpan(0, 500), "…");
+        var card = new TeamEscalation
+        {
+            Kind = TeamEscalationKind.DiscussionOutcome,
+            Title = "Обсуждение кончилось без итога",
+            Details = (summary.Length > 0
+                ? $"Обсуждающая механика завершилась без маркера итога.\n\n{summary}\n\n"
+                : "Обсуждающая механика завершилась без маркера итога.\n\n")
+                + "Завести фичу по итогам обсуждения или признать, что не пошло?",
+            Wave = team.WaveNumber,
+            Actions = TeamEscalationActions.For(TeamEscalationKind.DiscussionOutcome),
+        };
+        try
+        {
+            if (_sessions.TeamHandlers.EscalationRaiser is { } raise
+                && _sessions.GetById(sessionId) is { } session)
+                await raise(session, card);
+            else
+                await _history.PublishTeamEscalationAsync(sessionId, card);
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Карточка исхода обсуждения ({SessionId}) не опубликована", sessionId);
+        }
     }
 
     // Хук на завершение фонового async-агента (волна 3 задачи b63fd8ea).

@@ -392,8 +392,12 @@ public class SessionManager : IDisposable, ITeamNotifier, ISessionDirectory,
         // Шапка разбора хода штаба и доклад о блокере (волна Ж): owning-паттерн по тому же
         // рецепту, что у _teamDecision/_teamBudget. Подписчик turn/completed переехал в
         // вертикаль — шинная подписка ниже регистрирует делегат на метод TeamTurnCompletionService.
+        // FeatureStartStore (D1): факт «tasks_start_feature вызван в ходе» для исхода
+        // обсуждения. Берётся из контейнера (зарегистрирован в TasksSubsystem); без стора
+        // (подсистема задач выключена) вертикаль деградирует до «факта нет».
         _teamTurnCompletion = new TeamTurnCompletionService(this, this, _teamHistory, _teamRunState,
-            _teamDecision, loggerFactory.CreateLogger<TeamTurnCompletionService>(), tasks);
+            _teamDecision, loggerFactory.CreateLogger<TeamTurnCompletionService>(), tasks,
+            services.GetService<FeatureStartStore>());
         // Включение и переключение режима «Командная реализация» (волна Ж): SetTeamImplementAsync
         // и SetTeamImplementAutoAsync. Owning-паттерн по тому же рецепту, что и _teamBudget.
         _teamEnable = new TeamEnableService(this, this, _teamHistory, _teamRunState, _teamState,
@@ -2197,8 +2201,9 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     // отдельные развилки «Accumulator vs диск» и обратные рёбра в ядро. Обёртка сохранена
     // ради публичной сигнатуры: HandleTeamTurnCompletedShim и тесты SessionManagerTests
     // зовут HandleTeamTurnEndAsync напрямую.
-    public Task HandleTeamTurnEndAsync(string sessionId, string turnText, bool failed, bool asked = false)
-        => _teamTurnCompletion.HandleTeamTurnEndAsync(sessionId, turnText, failed, asked);
+    public Task HandleTeamTurnEndAsync(string sessionId, string turnText, bool failed, bool asked = false,
+        int turnSeq = 0)
+        => _teamTurnCompletion.HandleTeamTurnEndAsync(sessionId, turnText, failed, asked, turnSeq);
 
     // Волна 3 задачи b63fd8ea: хук на завершение фонового async-агента (BgAgentDoneMessage).
     // Внутри вертикали читается session, стадия, планирование — то, что вертикаль уже умеет.
@@ -2551,6 +2556,16 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         if (!_sessions.TryGetValue(sessionId, out var entry)) return;
         await ResumeTeamFromDecisionOnUserInput(sessionId, entry);
     }
+
+    // D1 (ADR-043 §1.6): ход запущен сообщением человека — метка «ход обсуждающей механики»
+    // для исхода обсуждения. Тело живёт в вертикали (TeamTurnCompletionService.OnHumanTurnAccepted).
+    void ITeamNotifier.OnHumanTurnAccepted(string sessionId, int turnSeq, string text)
+        => _teamTurnCompletion.OnHumanTurnAccepted(sessionId, turnSeq, text);
+
+    // Публичная обёртка хука приёма хода (D1): ITeamNotifier — явная реализация, тесты зовут
+    // исход обсуждения через этот метод (боевой путь — шов из TurnIntake.SendDirectAsync).
+    public void MarkDiscussionTurn(string sessionId, int turnSeq, string text)
+        => _teamTurnCompletion.OnHumanTurnAccepted(sessionId, turnSeq, text);
 
     Task ITeamNotifier.OnAskQuestionStabAsync(string sessionId)
         => OnAskQuestionStabAsync(sessionId);

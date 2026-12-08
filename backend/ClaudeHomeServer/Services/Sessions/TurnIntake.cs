@@ -1060,10 +1060,17 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // не «текущий пользователь»). Номер хода — ближайший будущий: SubmitTurn присвоит его
         // этой подаче (контракт события); у локального голосового хода CLI-прогона нет — 0.
         if (humanTurn)
+        {
+            var acceptedTurnSeq = localVoice ? 0 : (int)entry.Process!.SubmittedTurnSeq + 1;
             _ = _process.TurnEvents?.PublishAsync(new Turn.HumanMessageAccepted(
                 new Turn.TurnContext(sessionId, _store.ResolveOwnerId(entry.Info),
-                    localVoice ? 0 : (int)entry.Process!.SubmittedTurnSeq + 1, agentDepth,
-                    entry.Info.ProjectId)));
+                    acceptedTurnSeq, agentDepth, entry.Info.ProjectId)));
+            // D1 (ADR-043 §1.6): исход обсуждения — пометить ход как ход обсуждающей механики.
+            // Текст и номер хода доступны только здесь (на доставке); на конце хода остаётся
+            // один ответ координатора. Хук синхронный и дешёвый (запись в словарь флагов),
+            // зовётся до старта хода — к концу хода метка гарантированно на месте.
+            _teamNotifier.Value.OnHumanTurnAccepted(sessionId, acceptedTurnSeq, text);
+        }
         // Диспетчеризация: локальный голосовой ход идёт мимо CLI (fire-and-forget — как
         // CLI-ветка, где SendMessageAsync лишь ставит ход в процесс; ответ приходит
         // событиями через OnMessageAsync). Реплика уже в аккумуляторе: её записал в начале

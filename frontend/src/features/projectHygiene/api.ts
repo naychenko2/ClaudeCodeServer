@@ -33,6 +33,10 @@ export const hygieneApi = {
     request<{ mode: string; pauseUntil: string | null }>('/admin/hygiene/settings', {
       method: 'PUT', body: JSON.stringify(body),
     }),
+  // Сброс к конфигу (S12/S13): удалить файл настроек и оверрайд — снова действует
+  // конфиг. Ответ — тот же, что у PUT settings.
+  resetSettings: () =>
+    request<{ mode: string; pauseUntil: string | null }>('/admin/hygiene/settings', { method: 'DELETE' }),
 };
 
 // Тело 409-конфликта гигиены: { error, detail } — error и есть код

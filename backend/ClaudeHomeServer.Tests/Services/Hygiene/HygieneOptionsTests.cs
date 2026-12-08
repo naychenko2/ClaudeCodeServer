@@ -1,6 +1,7 @@
 using ClaudeHomeServer.Services.Hygiene;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ClaudeHomeServer.Tests.Services.Hygiene;
 
@@ -108,12 +109,216 @@ public class HygieneOptionsTests
     public void Apply_EnabledFalse_оверрайдНеПоднимаетРежимВышеOff()
     {
         var settings = new HygieneRuntimeSettings();
-        settings.SetMode(HygieneMode.On);
+        settings.TryUpdate(new HygieneSettingsUpdate(true, HygieneMode.On, false, null, "admin"))
+            .Should().BeTrue();
         settings.Apply(new HygieneOptions { Enabled = false, Mode = HygieneMode.Off })
             .Mode.Should().Be(HygieneMode.Off);
         // Контроль: при Enabled=true тот же оверрайд действует
         settings.Apply(new HygieneOptions { Enabled = true, Mode = HygieneMode.DryRun })
             .Mode.Should().Be(HygieneMode.On);
+    }
+
+    // === S12: режим и пауза переживают рестарт (data/hygiene/settings.json) ===
+
+    private static string MakeSettingsDir()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "hygiene_settings_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private static HygieneRuntimeSettings MakeSettings(string path) =>
+        new(new HygieneSettingsStore(), path, NullLogger<HygieneRuntimeSettings>.Instance);
+
+    // c1: PUT режима → новый экземпляр HygieneRuntimeSettings на том же каталоге
+    // даёт PUT-режим (рестарт). Мутация «не читать файл при старте» краснит этот тест.
+    [Fact]
+    public void Restart_РежимИзФайлаПереживаетРестарт()
+    {
+        var dir = MakeSettingsDir();
+        var path = Path.Combine(dir, "settings.json");
+        try
+        {
+            var first = MakeSettings(path);
+            first.TryUpdate(new HygieneSettingsUpdate(true, HygieneMode.On, false, null, "admin"))
+                .Should().BeTrue();
+
+            // «Рестарт»: новый экземпляр на том же каталоге читает файл один раз
+            var second = MakeSettings(path);
+            second.Apply(new HygieneOptions { Enabled = true, Mode = HygieneMode.DryRun })
+                .Mode.Should().Be(HygieneMode.On, "режим из файла переживает рестарт");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    // c2 (юнит-часть): Reset удаляет файл — новый экземпляр берёт режим из конфига.
+    [Fact]
+    public void Reset_УдаляетФайл_РежимИзКонфига()
+    {
+        var dir = MakeSettingsDir();
+        var path = Path.Combine(dir, "settings.json");
+        try
+        {
+            var first = MakeSettings(path);
+            first.TryUpdate(new HygieneSettingsUpdate(true, HygieneMode.On, false, null, "admin"))
+                .Should().BeTrue();
+
+            first.Reset().Should().BeTrue();
+            File.Exists(path).Should().BeFalse("DELETE убирает файл настроек");
+
+            var second = MakeSettings(path);
+            second.Apply(new HygieneOptions { Enabled = true, Mode = HygieneMode.DryRun })
+                .Mode.Should().Be(HygieneMode.DryRun, "после сброса действует конфиг");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    // c3: Enabled=false + файл On → Off (правило Apply распространяется и на файловый оверрайд).
+    [Fact]
+    public void EnabledFalse_ФайлOn_естьOff()
+    {
+        var dir = MakeSettingsDir();
+        var path = Path.Combine(dir, "settings.json");
+        try
+        {
+            var first = MakeSettings(path);
+            first.TryUpdate(new HygieneSettingsUpdate(true, HygieneMode.On, false, null, "admin"))
+                .Should().BeTrue();
+
+            var second = MakeSettings(path);
+            second.Apply(new HygieneOptions { Enabled = false, Mode = HygieneMode.On })
+                .Mode.Should().Be(HygieneMode.Off, "выключенная в конфиге уборка не поднимается файлом");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    // c4: пауза берётся БОЛЬШАЯ из конфиг- и файловой: конфиг 10.12 + файл 12.12 → 12.12;
+    // конфиг 12.12 + файл 12.11 → 12.12. Мутация «файл перекрывает конфиг» краснит.
+    [Fact]
+    public void Пауза_БерётсяБольшаяИзКонфигаИФайла()
+    {
+        var dir = MakeSettingsDir();
+        var path = Path.Combine(dir, "settings.json");
+        var utc = DateTimeKind.Utc;
+        try
+        {
+            var settings = MakeSettings(path);
+            settings.TryUpdate(new HygieneSettingsUpdate(false, null, true,
+                new DateTime(2026, 12, 12, 0, 0, 0, utc), "admin")).Should().BeTrue();
+            settings.PauseUntilEffective(new DateTime(2026, 12, 10, 0, 0, 0, utc))
+                .Should().Be(new DateTime(2026, 12, 12, 0, 0, 0, utc), "пауза файла позже конфиг-паузы");
+
+            // Файловая пауза РАНЬШЕ конфиг-паузы — побеждает конфиг (берётся большая)
+            var settings2 = MakeSettings(path);
+            settings2.TryUpdate(new HygieneSettingsUpdate(false, null, true,
+                new DateTime(2026, 12, 11, 0, 0, 0, utc), "admin")).Should().BeTrue();
+            settings2.PauseUntilEffective(new DateTime(2026, 12, 12, 0, 0, 0, utc))
+                .Should().Be(new DateTime(2026, 12, 12, 0, 0, 0, utc), "конфиг-пауза позже файловой");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    // c4: PUT pauseUntil:null и DELETE не снимают паузу из конфига — файл убирает
+    // только свою паузу, конфиг-пауза продолжает действовать.
+    [Fact]
+    public void Пауза_PutNullИReset_НеСнимаютКонфигПаузу()
+    {
+        var dir = MakeSettingsDir();
+        var path = Path.Combine(dir, "settings.json");
+        var configPause = new DateTime(2026, 12, 10, 0, 0, 0, DateTimeKind.Utc);
+        try
+        {
+            var settings = MakeSettings(path);
+            // PUT pauseUntil:null — файловой паузы нет, конфиг-пауза действует
+            settings.TryUpdate(new HygieneSettingsUpdate(false, null, true, null, "admin"))
+                .Should().BeTrue();
+            settings.PauseUntilEffective(configPause).Should().Be(configPause,
+                "PUT pauseUntil:null снимает только файловую паузу");
+
+            // DELETE — файла нет, конфиг-пауза действует
+            settings.Reset().Should().BeTrue();
+            var afterReset = MakeSettings(path);
+            afterReset.PauseUntilEffective(configPause).Should().Be(configPause,
+                "DELETE не снимает паузу из конфига");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    // c5: битый файл → режим конфига, .corrupt-*.bak создан, исключения нет.
+    [Fact]
+    public void БитыйФайл_РежимКонфига_CorruptСоздан()
+    {
+        var dir = MakeSettingsDir();
+        var path = Path.Combine(dir, "settings.json");
+        try
+        {
+            File.WriteAllText(path, "{ это не JSON");
+            var settings = MakeSettings(path);
+            settings.Apply(new HygieneOptions { Enabled = true, Mode = HygieneMode.DryRun })
+                .Mode.Should().Be(HygieneMode.DryRun, "битый файл — действует конфиг");
+            Directory.GetFiles(dir, "settings.json.corrupt-*.bak")
+                .Should().HaveCount(1, "битый файл уходит в .corrupt-*.bak");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    // c5: неизвестный mode в файле → Warning, файл в .corrupt, режим конфига.
+    [Fact]
+    public void НеизвестныйModeВФайле_РежимКонфига_CorruptСоздан()
+    {
+        var dir = MakeSettingsDir();
+        var path = Path.Combine(dir, "settings.json");
+        try
+        {
+            File.WriteAllText(path,
+                """{"version":1,"mode":"какая-то дичь","pauseUntil":null,"updatedAt":"2026-12-08T00:00:00Z","updatedBy":"admin"}""");
+            var settings = MakeSettings(path);
+            settings.Apply(new HygieneOptions { Enabled = true, Mode = HygieneMode.DryRun })
+                .Mode.Should().Be(HygieneMode.DryRun);
+            Directory.GetFiles(dir, "settings.json.corrupt-*.bak").Should().HaveCount(1);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    // c5: version > 1 → файл не принимается (Warning, .corrupt), режим конфига.
+    [Fact]
+    public void ВерсияБольшеЕдиницы_РежимКонфига_CorruptСоздан()
+    {
+        var dir = MakeSettingsDir();
+        var path = Path.Combine(dir, "settings.json");
+        try
+        {
+            File.WriteAllText(path,
+                """{"version":2,"mode":"On","pauseUntil":null,"updatedAt":"2026-12-08T00:00:00Z","updatedBy":"admin"}""");
+            var settings = MakeSettings(path);
+            settings.Apply(new HygieneOptions { Enabled = true, Mode = HygieneMode.DryRun })
+                .Mode.Should().Be(HygieneMode.DryRun);
+            Directory.GetFiles(dir, "settings.json.corrupt-*.bak").Should().HaveCount(1);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    // c5: сбой записи (каталог вместо файла — File.Move не пройдёт) → TryUpdate false,
+    // память не изменилась; конструктор при этом не упал (конфиг действует).
+    [Fact]
+    public void СбойЗаписи_TryUpdateFalse_ПамятьНеИзменилась()
+    {
+        var dir = MakeSettingsDir();
+        var path = Path.Combine(dir, "settings.json");
+        try
+        {
+            // По пути файла — КАТАЛОГ: атомарная запись (File.Move) об него падает
+            Directory.CreateDirectory(path);
+            var settings = MakeSettings(path);
+            settings.ModeEffective(HygieneMode.DryRun).Should().Be(HygieneMode.DryRun,
+                "файл не прочитан — действует конфиг, старт не упал");
+
+            settings.TryUpdate(new HygieneSettingsUpdate(true, HygieneMode.On, false, null, "admin"))
+                .Should().BeFalse("запись не удалась");
+            settings.ModeEffective(HygieneMode.DryRun).Should().Be(HygieneMode.DryRun,
+                "память не изменилась после сбоя записи");
+        }
+        finally { Directory.Delete(dir, true); }
     }
 
     // === S7: дневной лёгкий проход — параметры конфига ===

@@ -6,9 +6,10 @@
 // Режим уборки: Off — выключена, DryRun — только считает, On — чистит в ночь
 export type HygieneMode = 'Off' | 'On' | 'DryRun';
 
-// Диск: свободное место на корне бэкенда, порог тревоги и признак нехватки
+// Диск: свободное и полный объём на корне бэкенда, порог тревоги и признак нехватки
 export interface HygieneDisk {
   freeBytes: number;
+  totalBytes: number;
   minFreeGb: number;
   belowThreshold: boolean;
 }
@@ -25,7 +26,8 @@ export interface HygieneCategoryEntry {
 }
 
 // Дерево в снимке: путь, HEAD, решение планировщика (Skip/CleanArtifacts/RemoveWorktree)
-// с причиной, размер с точностью, признаки «основное» и «вложено в каталог основного»
+// с причиной, размер с точностью, признаки «основное» и «вложено в каталог основного»,
+// простой дерева (ISO-время; null — у висячей записи, каталога нет)
 export interface HygieneTreeEntry {
   path: string;
   head: string | null;
@@ -35,12 +37,13 @@ export interface HygieneTreeEntry {
   sizePrecision: string;
   isPrimary: boolean;
   nested: boolean;
+  lastActivityUtc: string | null;
 }
 
 // Проект в снимке: деревья с решениями. Error — текст ошибки (список деревьев не
 // получен), тогда Trees пуст и панель показывает проект плашкой.
-// OwnerName бэк S4 пока не отдаёт — поле опционально, панель показывает его,
-// если появится (требование разреза: проекты всех владельцев — с именем владельца).
+// OwnerName — имя владельца (DisplayName, иначе Username; неизвестный владелец — null);
+// бэк отдаёт его с S9.
 export interface HygieneProjectEntry {
   projectId: string;
   projectName: string;
@@ -66,6 +69,17 @@ export interface HygieneSnapshot {
   categories: HygieneCategoryEntry[];
   projects: HygieneProjectEntry[];
   scan?: HygieneScanState | null;
+  // Источник режима и паузы (бэк S12): configMode — режим из конфига;
+  // modeSource — откуда действует режим (config — из конфига, panel — из файла
+  // панели, disabled — Enabled=false в конфиге); pauseSource — источник паузы
+  // (config — из конфига, panel — из файла панели, null — паузы нет);
+  // settingsUpdatedAt/By — когда и кто писал файл настроек (ISO-время; null —
+  // файла нет). Поля опциональны: бэк до S12 их не отдавал.
+  configMode?: string;
+  modeSource?: 'config' | 'panel' | 'disabled';
+  pauseSource?: 'config' | 'panel' | null;
+  settingsUpdatedAt?: string | null;
+  settingsUpdatedBy?: string | null;
 }
 
 // Ответ POST /api/admin/hygiene/scan: свежий снимок инвентаря (без режима, диска

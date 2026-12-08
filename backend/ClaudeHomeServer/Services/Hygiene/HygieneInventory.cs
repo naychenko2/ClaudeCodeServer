@@ -70,14 +70,18 @@ public sealed record InventoryCategoryEntry(int Id, string Name, string Mode, in
     string SizePrecision);
 
 // Проект в снимке: деревья с решением и причиной; Error — текст ошибки (список деревьев
-// не получен), тогда Trees пуст и панель покажет проект плашкой.
+// не получен), тогда Trees пуст и панель покажет проект плашкой. OwnerName — имя владельца
+// (DisplayName, иначе Username; неизвестный владелец — null). Новые поля — параметрами в
+// КОНЕЦ: старый inventory.json читается без миграции (STJ: нет поля — значение по умолчанию).
 public sealed record InventoryProjectEntry(string ProjectId, string ProjectName, string? Error,
-    IReadOnlyList<InventoryTreeEntry> Trees);
+    IReadOnlyList<InventoryTreeEntry> Trees, string? OwnerName = null);
 
 // Дерево в снимке: путь, HEAD, решение планировщика с причиной, размер с точностью,
-// признаки «основное» и «вложено в каталог основного».
+// признаки «основное» и «вложено в каталог основного». LastActivityUtc — активность
+// дерева (reflog, HEAD/index, корень, артефакты), по которой гейт меряет простой
+// (HygienePlanner.SkipReason); у несуществующего дерева (висячая запис) — null.
 public sealed record InventoryTreeEntry(string Path, string? Head, string Decision, string Reason,
-    long SizeBytes, string SizePrecision, bool IsPrimary, bool Nested);
+    long SizeBytes, string SizePrecision, bool IsPrimary, bool Nested, DateTime? LastActivityUtc = null);
 
 // Снимок инвентаря: когда собран (scannedAt), состояние скана, разбивка по 14 категориям
 // и по проектам. Читателями: панель (S5) через HygieneInventoryStore и запись прохода.
@@ -107,7 +111,8 @@ public sealed class HygieneInventory(
     ILauncherFactory launchers,
     HygieneSizeCache sizes,
     IConfiguration config,
-    ILogger<HygieneInventory> log)
+    ILogger<HygieneInventory> log,
+    UserStore? users)
 {
     // Семафор по проекту: два параллельных скана не обходят один проект дважды
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> ProjectLocks = new(StringComparer.Ordinal);
@@ -132,6 +137,8 @@ public sealed class HygieneInventory(
     internal Func<string?>? MutationRootProvider { get; set; }
     internal Func<Project, string?>? WorktreesBaseProvider { get; set; }
     internal Func<string>? DataDirProvider { get; set; }
+    // Шов тестов: имя владельца проекта для снимка. По умолчанию — резолв через UserStore.
+    internal Func<Project, string?>? OwnerNameProvider { get; set; }
 
     public async Task<InventorySnapshot> ScanAsync(HygieneOptions options, string trigger, CancellationToken ct)
     {
@@ -196,9 +203,9 @@ public sealed class HygieneInventory(
             // Ошибка проекта — не тихий continue (аномалия 21.11): проект уходит в снимок
             // с текстом ошибки, панель покажет его плашкой
             log.LogWarning(ex, "Гигиена: инвентарь — список для {Root} не получен", project.RootPath);
-            return new InventoryProjectEntry(project.Id, project.Name, ex.Message, []);
+            return new InventoryProjectEntry(project.Id, project.Name, ex.Message, [], ResolveOwnerName(project));
         }
-        if (trees.Count == 0) return new InventoryProjectEntry(project.Id, project.Name, null, []);
+        if (trees.Count == 0) return new InventoryProjectEntry(project.Id, project.Name, null, [], ResolveOwnerName(project));
 
         var mainPath = PathNormalizer.NormalizePath(trees[0].Path);
         var registered = new HashSet<string>(
@@ -211,17 +218,14 @@ public sealed class HygieneInventory(
             .Select(t => PathNormalizer.NormalizePath(t.Path))
             .ToList();
 
-        // Git-прелюдия не должна ронять скан: сломанный репозиторий — «кончик неизвестен,
-        // последний коммит неизвестен», решение деградирует до «не кандидат» (fail-safe)
+        // Git-прелюдия не должна ронять скан: сломанный репозиторий — «кончик неизвестен»,
+        // решение деградирует до «не кандидат» (fail-safe)
         string? branchTip = null;
-        var lastCommitUtc = DateTime.MinValue;
         try
         {
             // Кончик ветки — тем же контрактом, что у ночного прохода: null при отсутствии
             // локальных main/master, без фолбэка на HEAD основного дерева (ревью R-S2, major 2)
             branchTip = await HygieneService.ResolveBranchTipAsync(git, project, ct);
-            lastCommitUtc = await git.LastCommitTimeAsync(project.OwnerId, project.RootPath, ct)
-                            ?? DateTime.MinValue;
         }
         catch (Exception ex) { log.LogDebug(ex, "Гигиена: инвентарь — git-факты проекта не получены"); }
         var treeEntries = new List<InventoryTreeEntry>();
@@ -238,7 +242,6 @@ public sealed class HygieneInventory(
                 exists && probe.IsBusy(tree.Path),
                 exists ? HygieneService.LastActivityUtc(tree.Path) : DateTime.MinValue,
                 exists && HasArtifacts(tree.Path, options),
-                LastCommitUtc: lastCommitUtc,
                 Claim: claims.ReasonFor(project.Id, tree.Path));
 
             var skip = HygienePlanner.SkipReason(facts, nowUtc, idle);
@@ -265,9 +268,11 @@ public sealed class HygieneInventory(
             var exact = true;
             if (exists)
                 (size, exact) = sizes.SizeOf(tree.Path, isPrimary ? nestedPaths : null);
+            // Простой дерева — та же активность, по которой гейт SkipReason меряет простой
             treeEntries.Add(new InventoryTreeEntry(
                 tree.Path, tree.Head, decision.Action.ToString(), decision.Reason,
-                size, exact ? "точно" : "оценка", isPrimary, nested));
+                size, exact ? "точно" : "оценка", isPrimary, nested,
+                exists ? facts.LastActivityUtc : null));
 
             // Категории по дереву
             if (!exists) AddAcc(acc, HygieneCategory.DanglingEntries, 0, true);
@@ -283,8 +288,7 @@ public sealed class HygieneInventory(
             if (!isPrimary && exists && skip is null
                 && facts.IsMerged == false && facts.IsClean == true)
             {
-                var effective = facts.LastCommitUtc > facts.LastActivityUtc ? facts.LastCommitUtc : facts.LastActivityUtc;
-                if (nowUtc - effective > AbandonedIdle) AddAcc(acc, HygieneCategory.AbandonedUnmerged, size, exact);
+                if (nowUtc - facts.LastActivityUtc > AbandonedIdle) AddAcc(acc, HygieneCategory.AbandonedUnmerged, size, exact);
             }
         }
 
@@ -321,7 +325,7 @@ public sealed class HygieneInventory(
             }
         }
 
-        return new InventoryProjectEntry(project.Id, project.Name, null, treeEntries);
+        return new InventoryProjectEntry(project.Id, project.Name, null, treeEntries, ResolveOwnerName(project));
     }
 
     // Категории 5, 8, 12–14: не привязаны к списку деревьев проектов.
@@ -447,6 +451,18 @@ public sealed class HygieneInventory(
             return st.IsRepo && st.Staged.Count == 0 && st.Unstaged.Count == 0 && st.Untracked.Count == 0;
         }
         catch (Exception) { return null; }
+    }
+
+    // Имя владельца проекта для снимка: шов тестов или продовый резолв через UserStore
+    private string? ResolveOwnerName(Project project) =>
+        (OwnerNameProvider ?? DefaultOwnerName)(project);
+
+    // Боевой резолв: непустой DisplayName, иначе Username; неизвестный id — null
+    private string? DefaultOwnerName(Project project)
+    {
+        var user = project.OwnerId is { } ownerId ? users?.GetById(ownerId) : null;
+        if (user is null) return null;
+        return string.IsNullOrEmpty(user.DisplayName) ? user.Username : user.DisplayName;
     }
 
     private IWorktreeProcessProbe DefaultProcessProbe() => new ProcWorktreeProcessProbe();

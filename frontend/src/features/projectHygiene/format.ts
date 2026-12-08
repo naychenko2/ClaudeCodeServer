@@ -105,3 +105,80 @@ export function categoryModeLabel(mode: string): string {
 export function categoryCleanable(mode: string): boolean {
   return mode === 'Auto' || mode === 'ByButton';
 }
+
+// ===== Лёгкая панель v2 (S10): строка состояния, три числа, полоса =====
+
+// Чистимые категории (авто / по кнопке): суммарный объём, число объектов и число
+// категорий. Число «Освободить» на первом экране — сумма этих категорий: прежние
+// кнопки в строках убраны, один план «Почистить» охватывает все чистимые.
+export function cleanableTotals(s: HygieneSnapshot | null): { bytes: number; count: number; categories: number } {
+  if (!s) return { bytes: 0, count: 0, categories: 0 };
+  let bytes = 0;
+  let count = 0;
+  let categories = 0;
+  for (const c of s.categories) {
+    if (categoryCleanable(c.mode)) { bytes += c.bytes; count += c.count; categories += 1; }
+  }
+  return { bytes, count, categories };
+}
+
+// Полоса диска: ширина заливки и отметка порога — проценты ПОЛНОГО объёма
+// (totalBytes в снимке с S9). Полоса не рисуется, если объёма нет или данные
+// бессмысленны (totalBytes отсутствует/0/отрицателен либо меньше freeBytes —
+// бэк не отдал поле на нестандартной ФС): врать шкалой и не показывать
+// «занято 100%» нельзя. Подпись — для screen reader: «Свободно X из Y ГБ, порог Z ГБ».
+export function diskBar(s: HygieneSnapshot | null): { fillPct: number; markPct: number; ariaLabel: string } | null {
+  const d = s?.disk;
+  // !(totalBytes > 0) ловит и 0, и undefined, и NaN — поле могло не прийти
+  if (!d || !(d.totalBytes > 0) || d.totalBytes < d.freeBytes) return null;
+  const clamp = (v: number): number => Math.max(0, Math.min(100, v));
+  return {
+    fillPct: clamp((d.freeBytes / d.totalBytes) * 100),
+    markPct: clamp((d.minFreeGb * GB / d.totalBytes) * 100),
+    ariaLabel: `Свободно ${formatGb(d.freeBytes)} из ${formatGb(d.totalBytes)}, порог ${d.minFreeGb} ГБ`,
+  };
+}
+
+// Относительный простой дерева из lastActivityUtc: «12 дн», «2 мес», «1 г».
+// null (висячая запись, каталога нет) — null: панель показывает «—».
+export function idleLabel(iso: string | null | undefined, now: number = Date.now()): string | null {
+  if (!iso) return null;
+  const at = new Date(iso).getTime();
+  if (Number.isNaN(at)) return null;
+  const days = Math.floor((now - at) / (24 * 60 * 60 * 1000));
+  if (days < 0) return 'сегодня';
+  if (days < 30) return `${days} дн`;
+  if (days < 365) return `${Math.floor(days / 30)} мес`;
+  return `${Math.floor(days / 365)} г`;
+}
+
+// Короткая дата последнего прохода для числа «Проход»: «06.12»
+export function passShort(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}`;
+}
+
+// Строка состояния первого экрана: тон (цвет точки/плашки) и текст.
+// Приоритет: скан > пауза > порог диска > DryRun > выключено > включено.
+// Снимка нет — «Инвентарь ещё не собран» (пустое состояние, не ошибка).
+export function statusLine(
+  s: HygieneSnapshot | null,
+  scanning: boolean,
+): { tone: 'ok' | 'info' | 'warn' | 'bad' | 'muted'; text: string } {
+  if (scanning) return { tone: 'info', text: 'Идёт проход…' };
+  if (!s) return { tone: 'muted', text: 'Инвентарь ещё не собран' };
+  if (s.pauseUntil && new Date(s.pauseUntil).getTime() > Date.now()) {
+    return { tone: 'warn', text: `Пауза до ${formatWhen(s.pauseUntil)} · проходов не будет` };
+  }
+  const d = s.disk;
+  if (d?.belowThreshold) {
+    const deficit = Math.max(0, d.minFreeGb * GB - d.freeBytes);
+    return { tone: 'bad', text: `Свободно ниже порога на ${formatGb(deficit)}` };
+  }
+  if (s.mode === 'DryRun') return { tone: 'info', text: 'Сухой прогон · ночная уборка не удаляет' };
+  if (s.mode === 'Off') return { tone: 'muted', text: 'Уборка выключена' };
+  return { tone: 'ok', text: `Включено · следующий проход ${formatWhen(s.nextPass)}` };
+}

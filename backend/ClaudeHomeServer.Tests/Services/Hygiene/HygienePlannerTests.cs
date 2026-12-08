@@ -190,21 +190,22 @@ public class HygienePlannerTests
         HygienePlanner.IsIgnoredWhitelisted("qa/data.json").Should().BeFalse();
     }
 
-    // === Простой по времени последнего коммита (c3-г): копия с сохранёнными mtime ===
+    // === Простой по сигналам самого дерева (S11): время коммита основного checkout
+    // в расчёт не входит — граница полуполуинтервала [idle, ∞) ===
 
     [Fact]
-    public void СвежийКоммитРепозитория_ОпровергаетСтарыйMtime()
+    public void АктивностьРовноНаПороге_Кандидат()
     {
-        // Копия с сохранёнными mtime выглядит забытой (25 ч), но последний коммит — час назад
-        var f = Idle25h(f => f with { LastCommitUtc = Now.AddHours(-1) });
-        HygienePlanner.SkipReason(f, Now, Idle).Should().Be("правки моложе порога");
+        // Полуполуинтервал: активность ровно на пороге простоя — уже кандидат
+        var f = Idle25h(f => f with { LastActivityUtc = Now.AddHours(-24) });
+        HygienePlanner.SkipReason(f, Now, Idle).Should().BeNull();
     }
 
     [Fact]
-    public void СтарыйКоммитИСтарыйMtime_Кандидат()
+    public void АктивностьМоложеПорогаНаСекунду_Пропускается()
     {
-        var f = Idle25h(f => f with { LastCommitUtc = Now.AddHours(-30) });
-        HygienePlanner.SkipReason(f, Now, Idle).Should().BeNull();
+        var f = Idle25h(f => f with { LastActivityUtc = Now.AddHours(-24).AddSeconds(1) });
+        HygienePlanner.SkipReason(f, Now, Idle).Should().Be("правки моложе порога");
     }
 
     // === Git-этап на настоящем репозитории ===
@@ -344,18 +345,138 @@ public class HygienePlannerTests
             CancellationToken.None)).Should().BeNull();
     }
 
-    [Fact]
-    public async Task LastCommitTimeAsync_ЧитаетВремяКоммита()
+    // === S11: простой по сигналам самого дерева (LastActivityUtc) на реальном git ===
+
+    private static string ResolveGitDir(string worktreePath)
     {
+        var gitFile = Path.Combine(worktreePath, ".git");
+        if (Directory.Exists(gitFile)) return gitFile;
+        var line = File.ReadLines(gitFile).First(l => l.StartsWith("gitdir:", StringComparison.Ordinal));
+        return line["gitdir:".Length..].Trim();
+    }
+
+    // Старим сигналы дерева на заданное время: корень, HEAD/index и СОДЕРЖИМОЕ reflog —
+    // LastActivityUtc берёт время из строки reflog, а не из mtime файла
+    private static void AgeSignals(string worktreePath, DateTime at)
+    {
+        var gitDir = ResolveGitDir(worktreePath);
+        Directory.SetLastWriteTimeUtc(worktreePath, at);
+        foreach (var f in new[] { "HEAD", "index" })
+            File.SetLastWriteTimeUtc(Path.Combine(gitDir, f), at);
+        var reflog = Path.Combine(gitDir, "logs", "HEAD");
+        AgeReflogContent(reflog, at);
+        File.SetLastWriteTimeUtc(reflog, at);
+    }
+
+    // В строках reflog (<old> <new> <имя> <email> <unix> <tz>\t<сообщение>) заменяем unix-токен
+    private static void AgeReflogContent(string reflogPath, DateTime at)
+    {
+        if (!File.Exists(reflogPath)) return;
+        var unix = new DateTimeOffset(at).ToUnixTimeSeconds()
+            .ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var lines = File.ReadAllLines(reflogPath);
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var tab = lines[i].IndexOf('\t');
+            var meta = tab >= 0 ? lines[i][..tab] : lines[i];
+            var sp = meta.LastIndexOf(' ');
+            if (sp < 0) continue;
+            var sp2 = meta.LastIndexOf(' ', sp - 1);
+            if (sp2 < 0) continue;
+            lines[i] = meta[..(sp2 + 1)] + unix + meta[sp..];
+        }
+        File.WriteAllText(reflogPath, string.Join('\n', lines) + (lines.Length > 0 ? "\n" : ""));
+    }
+
+    [Fact]
+    public async Task ReflogMtime_НеСигнал_TouchLogsHead_НеМеняетАктивность()
+    {
+        // (а) имитация gc: файл logs/HEAD перезаписан (mtime свежий), а запись reflog,
+        // HEAD и index — старые. Активность не меняется: mtime файла — не сигнал.
         using var repo = new TempRepo();
         var git = new GitService(new LocalOnlyFactory());
         await git.InitAsync(null, repo.Path);
-        var old = DateTime.UtcNow.AddHours(-30);
-        Commit(repo.Path, "old.txt", "a", old.ToString("yyyy-MM-ddTHH:mm:ssZ"));
+        Commit(repo.Path, "base.txt", "a");
+        var wt = Path.Combine(repo.Root, "wt-touch");
+        await git.WorktreeAddAsync(null, repo.Path, wt, "feat/touch");
+        var old = DateTime.UtcNow.AddHours(-40);
+        AgeSignals(wt, old);
+        File.SetLastWriteTimeUtc(Path.Combine(ResolveGitDir(wt), "logs", "HEAD"), DateTime.UtcNow);
 
-        var when = await git.LastCommitTimeAsync(null, repo.Path, CancellationToken.None);
-        when.Should().NotBeNull();
-        (when!.Value - old.ToUniversalTime()).Duration().Should().BeLessThan(TimeSpan.FromMinutes(2));
+        var activity = HygieneService.LastActivityUtc(wt);
+        activity.Should().BeCloseTo(old, TimeSpan.FromSeconds(5),
+            "mtime logs/HEAD не сигнал: gc его перезаписывает и обнуляет простой всем деревьям");
+    }
+
+    [Fact]
+    public async Task GcИReflogExpire_НеРаститАктивность()
+    {
+        // (б) ночное обслуживание git: gc + полная вычистка reflog. logs/HEAD обнуляется,
+        // HEAD/index не трогаются — активность не растёт.
+        using var repo = new TempRepo();
+        var git = new GitService(new LocalOnlyFactory());
+        await git.InitAsync(null, repo.Path);
+        Commit(repo.Path, "base.txt", "a");
+        var wt = Path.Combine(repo.Root, "wt-gc");
+        await git.WorktreeAddAsync(null, repo.Path, wt, "feat/gc");
+        var old = DateTime.UtcNow.AddHours(-40);
+        AgeSignals(wt, old);
+
+        Git(repo.Path, "gc", "--quiet");
+        Git(repo.Path, "reflog", "expire", "--expire=now", "--all");
+
+        var activity = HygieneService.LastActivityUtc(wt);
+        activity.Should().BeCloseTo(old, TimeSpan.FromSeconds(5),
+            "gc переписывает logs/HEAD — простой не должен обнуляться");
+    }
+
+    [Fact]
+    public async Task НовыйКоммитВДереве_АктивностьРавнаВремениЗаписиReflog()
+    {
+        // (в) новый коммит в дереве с известным committer date: запись reflog получает
+        // ровно это время. HEAD/index старим обратно — единственный новый сигнал запись reflog.
+        using var repo = new TempRepo();
+        var git = new GitService(new LocalOnlyFactory());
+        await git.InitAsync(null, repo.Path);
+        Commit(repo.Path, "base.txt", "a");
+        var wt = Path.Combine(repo.Root, "wt-commit");
+        await git.WorktreeAddAsync(null, repo.Path, wt, "feat/commit");
+        var old = DateTime.UtcNow.AddHours(-40);
+        AgeSignals(wt, old);
+        var commitAt = DateTime.UtcNow.AddHours(-1);
+        Commit(wt, "feature.txt", "b", commitAt.ToString("yyyy-MM-ddTHH:mm:ssZ"));
+        var gitDir = ResolveGitDir(wt);
+        File.SetLastWriteTimeUtc(Path.Combine(gitDir, "HEAD"), old);
+        File.SetLastWriteTimeUtc(Path.Combine(gitDir, "index"), old);
+        Directory.SetLastWriteTimeUtc(wt, old);
+
+        var activity = HygieneService.LastActivityUtc(wt);
+        activity.Should().BeCloseTo(commitAt, TimeSpan.FromSeconds(5),
+            "Activity = время ПОСЛЕДНЕЙ записи reflog, а не первой и не mtime");
+    }
+
+    [Fact]
+    public async Task БитыйИлиПустойReflog_РезультатПоHeadИIndex_БезИсключения()
+    {
+        // (г) пустой reflog (после reflog expire) и битый — сигнал не засчитывается,
+        // простой считается по HEAD/index, исключения наружу нет
+        using var repo = new TempRepo();
+        var git = new GitService(new LocalOnlyFactory());
+        await git.InitAsync(null, repo.Path);
+        Commit(repo.Path, "base.txt", "a");
+        var wt = Path.Combine(repo.Root, "wt-corrupt");
+        await git.WorktreeAddAsync(null, repo.Path, wt, "feat/corrupt");
+        var old = DateTime.UtcNow.AddHours(-40);
+        AgeSignals(wt, old);
+        var reflog = Path.Combine(ResolveGitDir(wt), "logs", "HEAD");
+
+        File.WriteAllText(reflog, "");
+        HygieneService.LastActivityUtc(wt).Should().BeCloseTo(old, TimeSpan.FromSeconds(5),
+            "пустой reflog — результат по HEAD/index");
+
+        File.WriteAllText(reflog, "мусор без разбора\n12345 abc\n");
+        HygieneService.LastActivityUtc(wt).Should().BeCloseTo(old, TimeSpan.FromSeconds(5),
+            "битый reflog — без исключения, результат по HEAD/index");
     }
 
     // M1: перепроверка перед сносом заново смотрит ignored-файлы — git status их не видит,

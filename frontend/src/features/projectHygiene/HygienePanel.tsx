@@ -1,56 +1,60 @@
-// Панель «Гигиена диска» — четыре блока макета project-hygiene-panel-v1 (§5):
-// шапка (диск, режим, пауза, проходы, кнопки), категории хвостов, проекты всех
-// владельцев с причинами решений, история освобождённого. Содержимое чатов панель
-// не раскрывает — только имя проекта и владельца.
+// Панель «Гигиена диска» — ЛЁГКОЕ ТЕЛО v2 (макет project-hygiene-panel-v2.html).
+// Остров, шапку с иконкой и крестиком рисует PanelShell зоны рельса (образец —
+// LocalModelPanel): тело отдаёт только содержимое и берёт isMobile из ctx.
+//
+// Первый экран отвечает на три вопроса и не растёт от деталей: строка состояния
+// (включено / выключено / ниже порога / идёт скан / DryRun / пауза / нет данных /
+// ошибка), три числа («Свободно», «Освободить», «Проход») с полосой 4 px
+// (freeBytes/totalBytes, отметка minFreeGb/totalBytes), два действия — безопасное
+// «Сканировать» и опасное «Почистить» в отдельном красном блоке: бэк принимает
+// ручную чистку только при Mode=On (иначе 409 mode_not_on), поэтому в DryRun и
+// Off кнопка честно недоступна, а подпись ведёт к плану. Всё остальное — четыре
+// раскрытия DisclosureSection,
+// свёрнутые при открытии: «Категории хвостов», «Проекты и причины», «История»,
+// «Режим уборки». Кнопок «Почистить» в строках категорий нет: раньше каждая
+// вызывала один и тот же общий план.
 //
 // Данные — только из снимка S4 (GET /api/admin/hygiene) и истории
-// (GET /api/admin/hygiene/history): живой скан панель не запускает, «Проверить
-// сейчас» ставит инвентарь в очередь бэка. Чистка — только через план:
-// POST /plan → подтверждение со списком того, что исчезнет → POST /clean;
-// план старше часа — 409 plan_stale, панель предлагает составить план заново.
+// (GET /api/admin/hygiene/history): живой скан панель не запускает, «Сканировать»
+// ставит инвентарь в очередь бэка. Чистка — только через план: POST /plan →
+// подтверждение со списком того, что исчезнет → POST /clean; план старше часа —
+// 409 plan_stale, панель предлагает составить план заново.
+//
+// Хост (S10): в рабочей области панель живёт только в колонке рельса; полноэкранная
+// оболочка остаётся там, где рельса нет — хаб (HygieneModal) и ширина 360
+// (HygienePanelHost при ctx.isMobile). Диалоги плана, чистки и итога — Modal.
 
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { AlertTriangle, ChevronDown, ChevronRight, FlaskConical, RefreshCw } from 'lucide-react';
-import { C, FONT, FS, ISLAND, MODAL_W, R, SP } from '../../lib/design';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { AlertTriangle, ChevronDown, ChevronRight, FlaskConical, HardDrive, RefreshCw } from 'lucide-react';
+import { C, FONT, FS, MODAL_W, R, SP } from '../../lib/design';
 import { useIsMobile } from '../../lib/breakpoints';
-import { Button, Chip, EmptyState, Modal, ModalActions, Notice, SegmentedControl } from '../../components/ui';
+import type { WorkspacePanelDefCtx } from '../../lib/subsystems/registryCore';
+import { Button, DisclosureSection, EmptyState, Modal, ModalActions, Notice, SegmentedControl } from '../../components/ui';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { hygieneApi, hygieneConflictCode } from './api';
 import {
-  categoryCleanable, categoryModeLabel, formatBytes, formatGb, formatWhen, triggerLabel,
+  categoryCleanable, categoryModeLabel, cleanableTotals, diskBar, formatBytes, formatGb,
+  formatWhen, idleLabel, passShort, statusLine, triggerLabel,
 } from './format';
 import {
   getHygieneSnapshot, mergeScanResult, setHygieneSnapshot, useHygieneSnapshot,
 } from './useHygieneSnapshot';
-import type { HygieneCleanResult, HygienePlan, HygienePassRecord, HygieneTreeEntry } from './types';
-
-const GB = 1024 ** 3;
-
-// Остров тела панели: карточка на C.bgCard с тонкой рамкой (макет §5)
-const islandStyle: CSSProperties = {
-  background: C.bgCard, border: `1px solid ${C.borderLight}`,
-  borderRadius: R.xl, padding: SP.md, minWidth: 0,
-};
-
-// Заголовок секции острова
-const sectionTitle: CSSProperties = {
-  fontFamily: FONT.sans, fontSize: FS.base, fontWeight: 700, color: C.textHeading, margin: 0,
-};
+import type { HygieneCleanResult, HygienePlan, HygienePassRecord, HygieneSnapshot, HygieneTreeEntry } from './types';
 
 // Моноширинные числа (объёмы, счётчики)
 const mono: CSSProperties = { fontFamily: FONT.mono, fontSize: FS.sm, color: C.textSecondary };
 
 // Пилюля режима категории: «авто» — зелёная, «по кнопке» — синяя,
-// «наблюдаем»/«не наша» — приглушённые (макет §5)
+// «наблюдаем»/«не наша» — приглушённые (макет v2)
 function ModePill({ mode }: { mode: string }) {
   const style: CSSProperties = mode === 'Auto'
     ? { background: C.successBg, color: C.successText }
     : mode === 'ByButton'
       ? { background: C.infoBg, color: C.info }
-      : { background: C.bgInset, color: C.textMuted };
+      : { background: C.bgSelected, color: C.textMuted };
   return (
     <span style={{
-      display: 'inline-block', padding: '2px 8px', borderRadius: R.pill,
+      display: 'inline-block', padding: '2px 8px', borderRadius: R.max,
       fontSize: FS.xs, fontWeight: 600, whiteSpace: 'nowrap', ...style,
     }}>
       {categoryModeLabel(mode)}
@@ -68,12 +72,65 @@ function decisionTone(decision: string): string {
   return decision === 'Skip' ? C.warningText : C.successText;
 }
 
-// Фильтр раскрытых деревьев: кандидат / защищено / ошибка проекта
-type TreeFilter = 'candidates' | 'protected' | 'error';
+// Подпись источника режима (S13): откуда действует текущий режим. null — бэк
+// ещё без полей источника (до S12): подпись не рисуем, ничего не угадываем.
+function modeSourceLabel(s: HygieneSnapshot): string | null {
+  switch (s.modeSource) {
+    case 'config': return 'из конфига';
+    case 'panel': {
+      const who = s.settingsUpdatedBy ? `, ${s.settingsUpdatedBy}` : '';
+      return `выбран в панели ${formatWhen(s.settingsUpdatedAt)}${who}`;
+    }
+    case 'disabled': return 'выключено в конфиге (Enabled=false)';
+    default: return null;
+  }
+}
 
-export function HygienePanel() {
+// Точка 6 px строки состояния (макет v2: C.success/warning/danger/info/textMuted)
+function StatusDot({ tone }: { tone: 'ok' | 'info' | 'warn' | 'bad' | 'muted' }) {
+  const color = tone === 'ok' ? C.success
+    : tone === 'info' ? C.info
+      : tone === 'warn' ? C.warning
+        : tone === 'bad' ? C.danger
+          : C.textMuted;
+  return <span style={{ width: 6, height: 6, borderRadius: R.full, flexShrink: 0, background: color }} />;
+}
+
+// Спиннер «идёт скан» (та же анимация cc-spin, что в v1)
+function Spinner() {
+  return (
+    <span style={{
+      width: 12, height: 12, borderRadius: R.full, flexShrink: 0,
+      border: `2px solid ${C.track}`, borderTopColor: C.accent,
+      animation: 'cc-spin 0.8s linear infinite',
+    }} />
+  );
+}
+
+// Число первого экрана: капс-подпись, моноширинное значение, приписка
+function Num({ label, value, sub, valueColor, testId }: {
+  label: string; value: string; sub: string; valueColor?: string; testId?: string;
+}) {
+  return (
+    <div style={{ minWidth: 0 }}>
+      <span style={{
+        display: 'block', fontSize: FS.xxs, fontWeight: 700, textTransform: 'uppercase',
+        color: C.textSecondary, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+      }}>{label}</span>
+      <span data-testid={testId} style={{
+        display: 'block', fontFamily: FONT.mono, fontSize: FS.lg, fontWeight: 700, lineHeight: 1.35,
+        color: valueColor ?? C.textHeading, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+      }}>{value}</span>
+      <span style={{
+        display: 'block', fontSize: FS.xxs, color: C.textMuted,
+        whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+      }}>{sub}</span>
+    </div>
+  );
+}
+
+export function HygienePanel({ isMobile }: { isMobile: boolean }) {
   const { snapshot, loading, error, refresh } = useHygieneSnapshot(true);
-  const isMobile = useIsMobile();
 
   // История проходов — отдельный запрос (GET /history), живёт в панели
   const [history, setHistory] = useState<HygienePassRecord[] | null>(null);
@@ -84,12 +141,15 @@ export function HygienePanel() {
   // Ошибки действий и признак занятости кнопок
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyScan, setBusyScan] = useState(false);
+  // Защита от двойного клика: state обновляется асинхронно, два клика до
+  // перерисовки читают один и тот же false — блокируем рефом, не состоянием
+  const busyScanRef = useRef(false);
   const [busyPlan, setBusyPlan] = useState(false);
   const [busyClean, setBusyClean] = useState(false);
-  // Фильтры проектов
-  const [filters, setFilters] = useState<Set<TreeFilter>>(new Set());
-  // Раскрытые проекты
+  // Раскрытые проекты (внутри раскрытия «Проекты и причины»)
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  // Четыре раскрытия первого экрана: все свёрнуты при открытии панели
+  const [open, setOpen] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     let cancelled = false;
@@ -100,10 +160,14 @@ export function HygienePanel() {
   }, []);
 
   const scanning = snapshot?.scan?.state === 'running' || busyScan;
+  const paused = !!snapshot?.pauseUntil && new Date(snapshot.pauseUntil).getTime() > Date.now();
 
-  // «Проверить сейчас»: POST /scan → свежий снимок в стор → GET-обновление
-  // (режим, диск, история — их в ответе скана нет)
+  // «Сканировать»: POST /scan → свежий снимок в стор → GET-обновление
+  // (режим, диск, история — их в ответе скана нет). Двойной клик не даёт двух
+  // параллельных POST: кнопка блокируется на busyScan/scanning.
   const doScan = async (): Promise<void> => {
+    if (busyScanRef.current) return;
+    busyScanRef.current = true;
     setBusyScan(true);
     setActionError(null);
     try {
@@ -114,6 +178,7 @@ export function HygienePanel() {
       const err = e as { body?: { detail?: string }; message?: string } | null;
       setActionError(err?.body?.detail || err?.message || 'Скан не удался — см. логи сервера');
     } finally {
+      busyScanRef.current = false;
       setBusyScan(false);
     }
   };
@@ -174,10 +239,32 @@ export function HygienePanel() {
     }
   };
 
-  const toggleFilter = (f: TreeFilter): void => {
-    setFilters(prev => {
+  // Сброс к конфигу (S13): DELETE /settings → перечитать снимок. Двойной клик
+  // не даёт двух DELETE — блокировка рефом, как у скана (state обновляется
+  // асинхронно, два клика до перерисовки читают один и тот же false).
+  const busyResetRef = useRef(false);
+  const [busyReset, setBusyReset] = useState(false);
+
+  const resetSettings = async (): Promise<void> => {
+    if (busyResetRef.current) return;
+    busyResetRef.current = true;
+    setBusyReset(true);
+    setActionError(null);
+    try {
+      await hygieneApi.resetSettings();
+      await refresh();
+    } catch {
+      setActionError('Не удалось сбросить настройки к конфигу');
+    } finally {
+      busyResetRef.current = false;
+      setBusyReset(false);
+    }
+  };
+
+  const toggleOpen = (id: string): void => {
+    setOpen(prev => {
       const next = new Set(prev);
-      if (next.has(f)) next.delete(f); else next.add(f);
+      if (next.has(id)) next.delete(id); else next.add(id);
       return next;
     });
   };
@@ -190,17 +277,8 @@ export function HygienePanel() {
     });
   };
 
-  // Дерево видно ли под текущими фильтрами
-  const treeVisible = (t: HygieneTreeEntry, hasError: boolean): boolean => {
-    if (filters.size === 0) return true;
-    if (filters.has('candidates') && t.decision !== 'Skip') return true;
-    if (filters.has('protected') && t.decision === 'Skip') return true;
-    if (filters.has('error') && hasError) return true;
-    return false;
-  };
-
-  // Столбчатая диаграмма «освобождено по дням» за 30 дней (макет §5)
-  const chart = useMemo(() => {
+  // Спарклайн «освобождено по дням» за 30 дней (макет v2: мини-график в «Истории»)
+  const spark = useMemo(() => {
     const days: { label: string; freed: number }[] = [];
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -220,17 +298,18 @@ export function HygienePanel() {
     return days;
   }, [history]);
 
+  // Первый заход: снимок ещё не прочитан — скелетоны
   if (loading && !snapshot) {
     return (
-      <div data-testid="hygiene-panel" style={{ display: 'flex', flexDirection: 'column', gap: ISLAND.gap, padding: SP.lg }}>
-        {/* Скелетоны первого захода: снимок ещё не прочитан */}
+      <div data-testid="hygiene-panel" style={{ display: 'flex', flexDirection: 'column', gap: SP.md, padding: SP.lg }}>
         {[120, 80, 80].map((h, i) => (
-          <div key={i} data-testid="hygiene-skeleton" style={{ ...islandStyle, height: h, background: C.bgInset }} />
+          <div key={i} data-testid="hygiene-skeleton" style={{ height: h, background: C.bgInset, borderRadius: R.xl }} />
         ))}
       </div>
     );
   }
 
+  // Ошибка чтения: плашка с причиной и «Повторить», цифры не выдумываем
   if (error && !snapshot) {
     return (
       <div data-testid="hygiene-panel" style={{ padding: SP.lg }}>
@@ -238,36 +317,35 @@ export function HygienePanel() {
           {error}
         </Notice>
         <div style={{ marginTop: SP.md }}>
-          <Button variant="secondary" size="sm" onClick={() => { void refresh(); }}>Повторить</Button>
+          <Button variant="secondary" size={isMobile ? 'md' : 'sm'} onClick={() => { void refresh(); }}>Повторить</Button>
         </div>
       </div>
     );
   }
 
   const disk = snapshot?.disk ?? null;
-  const paused = !!snapshot?.pauseUntil && new Date(snapshot.pauseUntil).getTime() > Date.now();
-  const mode = snapshot?.mode ?? 'Off';
-  // Полоса диска: масштаб — максимум из свободного и порога с запасом; отметка
-  // порога — вертикальная черта. «Занято» не рисуем: бэк S4 отдаёт только
-  // свободное место (полного объёма диска в снимке нет).
-  const scaleBytes = disk ? Math.max(disk.freeBytes, disk.minFreeGb * GB) * 1.15 : GB;
-  const fillPct = disk ? Math.min(100, (disk.freeBytes / scaleBytes) * 100) : 0;
-  const markPct = disk ? Math.min(100, (disk.minFreeGb * GB / scaleBytes) * 100) : 0;
-  const fillTone = !disk ? C.accent
-    : disk.belowThreshold
-      ? (disk.freeBytes < (disk.minFreeGb * GB) / 3 ? C.danger : C.warning)
-      : C.accent;
-
+  const st = statusLine(snapshot, scanning);
+  const totals = cleanableTotals(snapshot);
+  const bar = diskBar(snapshot);
   const categories = snapshot?.categories ?? [];
   const projects = snapshot?.projects ?? [];
   const nothingFound = categories.every(c => c.count === 0) && projects.length === 0;
+  const lastIdle = idleLabel(snapshot?.lastPass?.atUtc);
+  const fillTone = !disk ? C.accent
+    : disk.belowThreshold
+      ? (disk.freeBytes < (disk.minFreeGb * 1024 ** 3) / 3 ? C.danger : C.warning)
+      : C.accent;
+  // Ручная чистка по контракту бэка возможна только при Mode=On (иначе 409
+  // mode_not_on): в DryRun и Off кнопка честно недоступна, подпись ведёт к плану
+  const cleanAllowed = snapshot?.mode === 'On';
 
   return (
     <div
       data-testid="hygiene-panel"
       style={{
-        display: 'flex', flexDirection: 'column', gap: ISLAND.gap,
-        padding: SP.lg, background: C.bgMain, boxSizing: 'border-box', width: '100%',
+        flex: 1, minHeight: 0, overflowY: 'auto', boxSizing: 'border-box',
+        display: 'flex', flexDirection: 'column', gap: SP.md,
+        padding: isMobile ? SP.lg : SP.md,
       }}
     >
       {/* Ошибка действия (план/чистка/режим) — баннер с лекарством */}
@@ -275,379 +353,438 @@ export function HygienePanel() {
         <Notice
           tone="danger" icon={AlertTriangle} title={actionError}
           action={actionError.includes('заново')
-            ? <Button variant="secondary" size="sm" onClick={() => { void doPlan(true); }}>Составить план заново</Button>
+            ? <Button variant="secondary" size={isMobile ? 'md' : 'sm'} onClick={() => { void doPlan(true); }}>Составить план заново</Button>
             : undefined}
         />
       )}
 
-      {/* ===== Блок 1: шапка — диск, режим, пауза, проходы, кнопки ===== */}
-      <section data-testid="hygiene-disk" style={islandStyle}>
-        <h3 style={sectionTitle}>Диск</h3>
-        {disk ? (
-          <div style={{ marginTop: SP.sm }}>
-            {/* Полоса 10px: дорожка, заливка по тону нехватки, отметка порога */}
-            <div style={{ position: 'relative', height: 10, borderRadius: R.pill, background: C.track, overflow: 'visible' }}>
-              <div style={{
-                position: 'absolute', left: 0, top: 0, bottom: 0, width: `${fillPct}%`,
-                borderRadius: R.pill, background: fillTone,
-              }} />
-              <div style={{
-                position: 'absolute', left: `${markPct}%`, top: -3, bottom: -3, width: 2,
-                background: C.textPrimary, borderRadius: 1,
-              }} />
+      {/* ===== Строка состояния: одна линия на первом экране ===== */}
+      <div data-testid="hygiene-status" style={{
+        display: 'flex', alignItems: 'center', gap: SP.sm,
+        ...(st.tone === 'bad'
+          ? { background: C.dangerBg, border: `1px solid ${C.dangerBorder}`, borderRadius: R.lg, padding: SP.sm, color: C.dangerText }
+          : st.tone === 'warn'
+            ? { background: C.warningBg, borderRadius: R.lg, padding: SP.sm, color: C.warningText }
+            : { fontSize: FS.xs, color: C.textSecondary }),
+      }}>
+        {scanning ? <Spinner /> : <StatusDot tone={st.tone} />}
+        <span style={{ flex: 1, minWidth: 0, fontSize: isMobile ? FS.sm : FS.xs }}>{st.text}</span>
+        {/* Пауза из конфига (S13) панель не отменяет: кнопки «Снять» нет,
+            вместо неё — подсказка, что снимается правкой конфига */}
+        {paused && snapshot?.pauseSource !== 'config' && (
+          <button
+            type="button"
+            onClick={() => { void removePause(); }}
+            style={{
+              border: 'none', background: 'none', padding: 0, minHeight: isMobile ? 40 : 24, cursor: 'pointer',
+              fontSize: FS.xs, fontWeight: 700, color: 'inherit', textDecoration: 'underline',
+              fontFamily: 'inherit', flexShrink: 0,
+            }}
+          >
+            Снять
+          </button>
+        )}
+        {paused && snapshot?.pauseSource === 'config' && (
+          <span data-testid="hygiene-pause-config-hint" style={{
+            fontSize: FS.xs, fontWeight: 600, color: 'inherit', flexShrink: 0, whiteSpace: 'nowrap',
+          }}>
+            снимается правкой конфига
+          </span>
+        )}
+      </div>
+
+      {/* ===== Пустое состояние: снимка нет — только приглашение запустить скан ===== */}
+      {!snapshot ? (
+        <EmptyState
+          compact inline
+          icon={<HardDrive size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
+          title="Пока нет данных"
+          subtitle="Запустите скан — соберём инвентарь и покажем, сколько места можно освободить."
+          action={
+            <Button variant="primary" size={isMobile ? 'md' : 'sm'} disabled={busyScan} onClick={() => { void doScan(); }}>
+              <RefreshCw size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
+              Сканировать
+            </Button>
+          }
+        />
+      ) : (
+        <>
+          {/* ===== Три числа + полоса 4 px ===== */}
+          <div data-testid="hygiene-nums" style={{ background: C.bgInset, borderRadius: R.xl, padding: `${SP.sm}px ${SP.md}px` }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.18fr 0.92fr', gap: SP.sm }}>
+              <Num
+                label="Свободно" testId="hygiene-free-value"
+                value={disk ? formatGb(disk.freeBytes) : '—'}
+                sub={disk ? `порог ${disk.minFreeGb} ГБ` : 'диск не прочитан'}
+                valueColor={disk?.belowThreshold ? C.dangerText : C.textHeading}
+              />
+              <Num
+                label="Освободить"
+                value={formatBytes(totals.bytes)}
+                sub={`${totals.count} объектов · ${totals.categories} кат.`}
+              />
+              <Num
+                label="Проход"
+                value={passShort(snapshot.lastPass?.atUtc) ?? '—'}
+                sub={snapshot.lastPass && lastIdle ? `${lastIdle} назад` : 'проходов не было'}
+                valueColor={snapshot.lastPass ? C.textHeading : C.textMuted}
+              />
             </div>
-            <div style={{ display: 'flex', gap: SP.lg, marginTop: SP.sm, flexWrap: 'wrap' }}>
-              <span style={{ ...mono, color: disk.belowThreshold ? C.dangerText : C.textSecondary }}>
-                свободно {formatGb(disk.freeBytes)}
-              </span>
-              <span style={mono}>порог {disk.minFreeGb} ГБ</span>
-            </div>
-            {disk.belowThreshold && (
-              <div style={{ fontSize: FS.sm, color: C.dangerText, marginTop: SP.xs }}>
-                Свободного места ниже порога — тревога о диске приходит админам отдельно от уборки
+            {bar && (
+              <div
+                data-testid="hygiene-bar" role="img" aria-label={bar.ariaLabel}
+                style={{ position: 'relative', height: 4, borderRadius: R.max, background: C.track, marginTop: SP.sm }}
+              >
+                <div
+                  data-testid="hygiene-bar-fill"
+                  style={{
+                    position: 'absolute', left: 0, top: 0, bottom: 0, width: `${bar.fillPct}%`,
+                    borderRadius: R.max, background: fillTone,
+                  }}
+                />
+                <div
+                  data-testid="hygiene-bar-mark"
+                  style={{
+                    position: 'absolute', left: `${bar.markPct}%`, top: -2, bottom: -2, width: 2,
+                    background: C.textPrimary, borderRadius: 1,
+                  }}
+                />
               </div>
             )}
           </div>
-        ) : (
-          <div style={{ fontSize: FS.sm, color: C.textMuted, marginTop: SP.xs }}>Свободное место не прочитано</div>
-        )}
 
-        {/* Режим: пилюля состояния + сегмент-выбор (runtime-оверрайд бэка) */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: SP.md, marginTop: SP.md, flexWrap: 'wrap' }}>
-          <span style={{
-            padding: '2px 10px', borderRadius: R.pill, fontSize: FS.xs, fontWeight: 600, whiteSpace: 'nowrap',
-            ...(mode === 'On'
-              ? { background: C.successBg, color: C.successText }
-              : mode === 'DryRun'
-                ? { background: C.infoBg, color: C.info }
-                : { background: C.bgInset, color: C.textMuted }),
-          }}>
-            {mode === 'On' ? 'Включено' : mode === 'DryRun' ? 'Сухой прогон' : 'Выключено'}
-          </span>
-          <div style={{ flex: 1, minWidth: 220 }}>
-            <SegmentedControl
-              value={mode}
-              options={[
-                { value: 'Off', label: 'Выкл' },
-                { value: 'DryRun', label: 'Сухой прогон' },
-                { value: 'On', label: 'Вкл' },
-              ]}
-              onChange={v => { void setMode(v); }}
-              touch={isMobile}
-            />
-          </div>
-        </div>
-
-        {/* Пауза: видна, но в v1 не ставится из панели — только снимается */}
-        {paused && (
-          <div style={{ marginTop: SP.md }}>
-            <Notice tone="warning" icon={AlertTriangle} title={`Уборка на паузе до ${formatWhen(snapshot?.pauseUntil)} — в ночь ничего не удалится`}>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: SP.sm }}>
-                Пауза до {formatWhen(snapshot?.pauseUntil)}
-                <Button variant="ghost" size="sm" onClick={() => { void removePause(); }}>Снять паузу</Button>
-              </span>
-            </Notice>
-          </div>
-        )}
-
-        {/* Проходы: последний и следующий */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xxs, marginTop: SP.md, fontSize: FS.sm, color: C.textSecondary }}>
-          <div>
-            Последний проход —{' '}
-            {snapshot?.lastPass
-              ? <span>
-                  {formatWhen(snapshot.lastPass.atUtc)} · {triggerLabel(snapshot.lastPass.trigger)} ·{' '}
-                  <span style={{ ...mono, color: C.successText }}>освобождено {formatBytes(snapshot.lastPass.freedBytes)}</span>
-                </span>
-              : 'ещё не было'}
-          </div>
-          <div>
-            Следующий проход — {formatWhen(snapshot?.nextPass)} · чистятся хвосты режима «авто»
-          </div>
-        </div>
-
-        {/* Кнопки: пока идёт проверка — спиннер и блокировка */}
-        <div style={{ display: 'flex', gap: SP.sm, marginTop: SP.md, flexWrap: 'wrap' }}>
-          {scanning ? (
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: SP.sm, fontSize: FS.sm, color: C.textSecondary }}>
+          {/* ===== Действия: безопасное и опасное — разнесены по смыслу ===== */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
+            <Button
+              variant="primary" size={isMobile ? 'md' : 'sm'} fullWidth
+              loading={busyScan} disabled={busyPlan || busyClean}
+              dataTestId="hygiene-scan-btn"
+              onClick={() => { void doScan(); }}
+            >
+              <RefreshCw size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
+              {scanning ? 'Сканируем…' : 'Сканировать'}
+            </Button>
+            <Button
+              variant="ghost" size={isMobile ? 'md' : 'sm'} disabled={busyPlan}
+              onClick={() => { void doPlan(false); }}
+            >
+              <FlaskConical size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
+              Показать план уборки
+            </Button>
+            {/* Опасное действие — отдельный блок через воздух. Подпись подчиняется
+                контракту бэка: ручная чистка работает только при Mode=On, поэтому
+                в DryRun и Off кнопка недоступна, а подпись ведёт к плану */}
+            <div style={{
+              border: `1px solid ${C.dangerBorder}`, background: C.dangerBg, borderRadius: R.xl,
+              padding: SP.sm, display: 'flex', flexDirection: 'column', gap: SP.sm, marginTop: SP.xs,
+            }}>
               <span style={{
-                width: 14, height: 14, borderRadius: R.full, flexShrink: 0,
-                border: `2px solid ${C.track}`, borderTopColor: C.accent,
-                animation: 'cc-spin 0.8s linear infinite',
-              }} />
-              Проверяем…
-            </span>
-          ) : (
-            <>
-              <Button
-                variant="secondary" size={isMobile ? 'md' : 'sm'} fullWidth={isMobile}
-                disabled={busyPlan || busyClean}
-                onClick={() => { void doScan(); }}
-              >
-                <RefreshCw size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
-                Проверить сейчас
-              </Button>
-              <Button
-                variant="primary" size={isMobile ? 'md' : 'sm'} fullWidth={isMobile}
-                disabled={busyPlan || busyClean}
-                onClick={() => { void doPlan(false); }}
-              >
-                <FlaskConical size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
-                Сухой прогон
-              </Button>
-            </>
-          )}
-        </div>
-      </section>
-
-      {/* ===== Блок 2: категории хвостов ===== */}
-      <section data-testid="hygiene-categories" style={islandStyle}>
-        <h3 style={sectionTitle}>Категории хвостов</h3>
-        {isMobile ? (
-          // Мобила: таблица не помещается — строка становится карточкой
-          <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm, marginTop: SP.sm }}>
-            {categories.map(cat => (
-              <div key={cat.id} data-testid={`hygiene-category-${cat.id}`} style={{
-                background: C.bgPanel, border: `1px solid ${C.borderLight}`,
-                borderRadius: R.lg, padding: SP.md,
-                opacity: categoryCleanable(cat.mode) ? 1 : 0.65,
+                fontSize: FS.xxs, fontWeight: 700, letterSpacing: '0.07em', textTransform: 'uppercase',
+                color: C.dangerText,
               }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm }}>
-                  <span style={{ flex: 1, minWidth: 0, fontSize: FS.base, fontWeight: 600, color: C.textHeading }}>{cat.name}</span>
-                  <ModePill mode={cat.mode} />
-                </div>
-                <div style={{ ...mono, marginTop: SP.xs }}>{cat.count} · {sizeText(cat.bytes, cat.sizePrecision)}</div>
-                {categoryCleanable(cat.mode) && (
-                  <div style={{ marginTop: SP.sm }}>
-                    <Button
-                      variant="secondary" size="md" fullWidth
-                      dataTestId="hygiene-clean-btn"
-                      disabled={busyPlan || busyClean || scanning}
-                      onClick={() => { void doPlan(true); }}
-                    >
-                      Почистить
-                    </Button>
-                  </div>
-                )}
-              </div>
-            ))}
+                Опасное действие
+              </span>
+              <Button
+                variant="danger" size={isMobile ? 'md' : 'sm'} fullWidth
+                disabled={busyPlan || busyClean || scanning || !cleanAllowed}
+                title={cleanAllowed ? undefined
+                  : snapshot.mode === 'DryRun' ? 'В сухом прогоне удаления нет' : 'Уборка выключена'}
+                dataTestId="hygiene-clean-btn"
+                onClick={() => { if (cleanAllowed) void doPlan(true); }}
+              >
+                Почистить
+              </Button>
+              <span style={{ fontSize: FS.xs, color: C.textSecondary, lineHeight: 1.4 }}>
+                {cleanAllowed
+                  ? 'Ручная чистка удалит только то, что прошло перепроверку. Ветки останутся — удаляются рабочие каталоги.'
+                  : snapshot.mode === 'DryRun'
+                    ? 'В сухом прогоне удаления нет — посмотрите план уборки'
+                    : 'Уборка выключена — ручная чистка недоступна'}
+              </span>
+              {/* Ссылка на план рядом с недоступной кнопкой: в сухом прогоне план
+                  показывает, что именно удалится при «Вкл» */}
+              {!cleanAllowed && snapshot.mode === 'DryRun' && (
+                <button
+                  type="button"
+                  onClick={() => { void doPlan(false); }}
+                  style={{
+                    border: 'none', background: 'none', padding: 0,
+                    minHeight: isMobile ? 40 : 24, alignSelf: 'flex-start',
+                    cursor: 'pointer', fontSize: FS.xs, fontWeight: 700,
+                    color: C.accent, textDecoration: 'underline', fontFamily: 'inherit',
+                  }}
+                >
+                  Посмотреть план уборки
+                </button>
+              )}
+            </div>
           </div>
-        ) : (
-          <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: SP.sm, fontSize: FS.base }}>
-            <thead>
-              <tr style={{ textAlign: 'left', color: C.textMuted, fontSize: FS.xs }}>
-                <th style={{ padding: '4px 8px', fontWeight: 600 }}>Категория</th>
-                <th style={{ padding: '4px 8px', fontWeight: 600, textAlign: 'right' }}>Число</th>
-                <th style={{ padding: '4px 8px', fontWeight: 600, textAlign: 'right' }}>Объём</th>
-                <th style={{ padding: '4px 8px', fontWeight: 600 }}>Режим</th>
-                <th style={{ padding: '4px 8px' }} />
-              </tr>
-            </thead>
-            <tbody>
-              {categories.map(cat => (
-                <tr key={cat.id} data-testid={`hygiene-category-${cat.id}`} style={{
-                  borderTop: `1px solid ${C.borderLight}`,
-                  opacity: categoryCleanable(cat.mode) ? 1 : 0.65,
-                }}>
-                  <td style={{ padding: '6px 8px', color: categoryCleanable(cat.mode) ? C.textPrimary : C.textMuted }}>{cat.name}</td>
-                  <td style={{ ...mono, padding: '6px 8px', textAlign: 'right' }}>{cat.count}</td>
-                  <td style={{ ...mono, padding: '6px 8px', textAlign: 'right' }}>{sizeText(cat.bytes, cat.sizePrecision)}</td>
-                  <td style={{ padding: '6px 8px' }}><ModePill mode={cat.mode} /></td>
-                  <td style={{ padding: '6px 8px', textAlign: 'right' }}>
-                    {categoryCleanable(cat.mode) && (
-                      <Button
-                        variant="secondary" size="sm"
-                        dataTestId="hygiene-clean-btn"
-                        disabled={busyPlan || busyClean || scanning}
-                        onClick={() => { void doPlan(true); }}
-                      >
-                        Почистить
-                      </Button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </section>
 
-      {/* ===== Блок 3: проекты всех владельцев ===== */}
-      <section data-testid="hygiene-projects" style={islandStyle}>
-        <h3 style={sectionTitle}>Проекты</h3>
-        {/* Фильтры раскрытых деревьев: кандидат / защищено / ошибка */}
-        <div style={{ display: 'flex', gap: SP.xs, marginTop: SP.sm, flexWrap: isMobile ? 'nowrap' : 'wrap', overflowX: isMobile ? 'auto' : undefined }}>
-          {/* Тач-цели на мобиле ≥ 40: у toggle-чипа touch на размер не влияет —
-              работают large + minHeight (образец NotesPage.tsx:451) */}
-          <Chip variant="toggle" selected={filters.has('candidates')} onClick={() => toggleFilter('candidates')} large={isMobile} minHeight={isMobile ? 40 : undefined}>кандидаты</Chip>
-          <Chip variant="toggle" selected={filters.has('protected')} onClick={() => toggleFilter('protected')} large={isMobile} minHeight={isMobile ? 40 : undefined}>защищено</Chip>
-          <Chip variant="toggle" selected={filters.has('error')} onClick={() => toggleFilter('error')} large={isMobile} minHeight={isMobile ? 40 : undefined}>ошибка</Chip>
-        </div>
-
-        {nothingFound ? (
-          <EmptyState
-            compact inline
-            icon={<span aria-hidden>🧹</span>}
-            title="Хвостов не найдено"
-            subtitle="Чистить нечего — инвентарь пуст. «Проверить сейчас» соберёт первый снимок."
-          />
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs, marginTop: SP.sm }}>
-            {projects.map(p => {
-              const candidates = p.trees.filter(t => t.decision !== 'Skip').length;
-              const protectedCount = p.trees.length - candidates;
-              const volume = p.trees.reduce((s, t) => s + t.sizeBytes, 0);
-              const isOpen = expanded.has(p.projectId);
-              const visibleTrees = p.trees.filter(t => treeVisible(t, !!p.error));
-              return (
-                <div key={p.projectId} data-testid={`hygiene-project-${p.projectId}`} style={{
-                  border: `1px solid ${C.borderLight}`, borderRadius: R.lg, background: C.bgPanel,
-                }}>
-                  <button
-                    type="button"
-                    aria-expanded={isOpen}
-                    onClick={() => toggleExpanded(p.projectId)}
-                    style={{
-                      display: 'flex', alignItems: 'center', gap: SP.sm, width: '100%',
-                      padding: `${SP.sm}px ${SP.md}px`, background: 'none', border: 'none',
-                      cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit',
-                    }}
-                  >
-                    {isOpen
-                      ? <ChevronDown size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} color={C.textMuted} />
-                      : <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} color={C.textMuted} />}
-                    <span style={{ flex: 1, minWidth: 0 }}>
-                      <span style={{ display: 'block', fontSize: FS.md, fontWeight: 700, color: C.textHeading }}>{p.projectName}</span>
-                      {p.ownerName && (
-                        <span style={{ display: 'block', fontSize: FS.xs, color: C.textMuted }}>владелец: {p.ownerName}</span>
-                      )}
-                    </span>
-                    <span style={{ ...mono, whiteSpace: isMobile ? 'normal' : 'nowrap', textAlign: 'right' }}>
-                      деревьев {p.trees.length} · кандидатов {candidates} · защищено {protectedCount} · {formatBytes(volume)}
-                    </span>
-                  </button>
-                  {/* Ошибка проекта — плашкой, остальные проекты видны как есть */}
-                  {p.error && (
-                    <div style={{ padding: `0 ${SP.md}px ${SP.sm}px` }}>
-                      <Notice
-                        tone="danger" icon={AlertTriangle}
-                        title="Список деревьев проекта получить не удалось"
-                        action={<Button variant="secondary" size="sm" onClick={() => { void refresh(); }}>Повторить</Button>}
-                      >
-                        {p.error}
-                      </Notice>
+          {/* ===== Раскрытие 1: категории хвостов — только чтение ===== */}
+          <div data-testid="hygiene-disclosure">
+            <DisclosureSection
+              title="Категории хвостов"
+              meta={`${totals.categories} · ${formatBytes(totals.bytes)}`}
+              open={open.has('cats')} onToggle={() => toggleOpen('cats')} isMobile={isMobile}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                {categories.map(cat => (
+                  <div key={cat.id} data-testid={`hygiene-category-${cat.id}`} style={{
+                    display: 'flex', alignItems: 'flex-start', gap: SP.sm,
+                    padding: `${SP.xs}px 0`, borderTop: `1px dashed ${C.borderLight}`,
+                    opacity: categoryCleanable(cat.mode) ? 1 : 0.65,
+                  }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: FS.sm, color: C.textPrimary, wordBreak: 'break-word' }}>{cat.name}</div>
+                      <div style={{ fontFamily: FONT.mono, fontSize: FS.xxs, color: C.textMuted, marginTop: 1 }}>
+                        {cat.count} · {sizeText(cat.bytes, cat.sizePrecision)}
+                      </div>
                     </div>
-                  )}
-                  {isOpen && !p.error && (
-                    <div style={{ padding: `0 ${SP.md}px ${SP.sm}px`, display: 'flex', flexDirection: 'column', gap: SP.sm }}>
-                      {visibleTrees.length === 0 && (
-                        <div style={{ fontSize: FS.sm, color: C.textMuted }}>Под фильтром деревьев нет</div>
+                    <ModePill mode={cat.mode} />
+                  </div>
+                ))}
+                <div style={{ fontSize: FS.xs, color: C.textMuted, marginTop: SP.xs, lineHeight: 1.4 }}>
+                  Строки только читают: один план «Почистить» охватывает все чистимые категории —
+                  прежние кнопки в каждой строке запускали тот же план.
+                </div>
+              </div>
+            </DisclosureSection>
+          </div>
+
+          {/* ===== Раскрытие 2: проекты и причины ===== */}
+          <div data-testid="hygiene-disclosure">
+            <DisclosureSection
+              title="Проекты и причины"
+              meta={`деревьев ${projects.reduce((s, p) => s + p.trees.length, 0)}`}
+              open={open.has('proj')} onToggle={() => toggleOpen('proj')} isMobile={isMobile}
+            >
+              {nothingFound ? (
+                <div style={{ fontSize: FS.sm, color: C.textMuted }}>Хвостов не найдено — чистить нечего</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs }}>
+                  {projects.map(p => {
+                    const candidates = p.trees.filter(t => t.decision !== 'Skip').length;
+                    const volume = p.trees.reduce((s, t) => s + t.sizeBytes, 0);
+                    const isOpen = expanded.has(p.projectId);
+                    return (
+                      <div key={p.projectId} data-testid={`hygiene-project-${p.projectId}`} style={{
+                        borderTop: `1px dashed ${C.borderLight}`, paddingTop: SP.xs,
+                      }}>
+                        <button
+                          type="button"
+                          aria-expanded={isOpen}
+                          onClick={() => toggleExpanded(p.projectId)}
+                          style={{
+                            display: 'flex', alignItems: 'center', gap: SP.sm, width: '100%',
+                            padding: `${SP.xs}px 0`, background: 'none', border: 'none',
+                            cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit',
+                            // Тач-цель на мобиле: строка проекта ниже 40 px не бывает
+                            minHeight: isMobile ? 40 : undefined,
+                          }}
+                        >
+                          {isOpen
+                            ? <ChevronDown size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} color={C.textMuted} />
+                            : <ChevronRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} color={C.textMuted} />}
+                          <span style={{ flex: 1, minWidth: 0 }}>
+                            <span style={{ display: 'block', fontSize: FS.sm, fontWeight: 700, color: C.textHeading }}>{p.projectName}</span>
+                            {p.ownerName && (
+                              <span style={{ display: 'block', fontSize: FS.xxs, color: C.textMuted }}>владелец: {p.ownerName}</span>
+                            )}
+                          </span>
+                          <span style={{ ...mono, fontSize: FS.xxs, whiteSpace: isMobile ? 'normal' : 'nowrap', textAlign: 'right' }}>
+                            {candidates} из {p.trees.length} · {formatBytes(volume)}
+                          </span>
+                        </button>
+                        {/* Ошибка проекта — плашкой, остальные проекты видны как есть */}
+                        {p.error && (
+                          <div style={{ padding: `0 0 ${SP.xs}px` }}>
+                            <Notice
+                              tone="danger" icon={AlertTriangle}
+                              title="Список деревьев проекта получить не удалось"
+                              action={<Button variant="secondary" size={isMobile ? 'md' : 'sm'} onClick={() => { void refresh(); }}>Повторить</Button>}
+                            >
+                              {p.error}
+                            </Notice>
+                          </div>
+                        )}
+                        {isOpen && !p.error && (
+                          <div style={{ padding: `0 0 ${SP.xs}px ${SP.md}px`, display: 'flex', flexDirection: 'column', gap: SP.sm }}>
+                            {p.trees.length === 0 && (
+                              <div style={{ fontSize: FS.xs, color: C.textMuted }}>Деревьев нет — у проекта чисто</div>
+                            )}
+                            {p.trees.map((t: HygieneTreeEntry, i: number) => {
+                              // Простой рисуем только когда lastActivityUtc есть: у
+                              // несуществующего дерева и старых снимков поля нет (S9)
+                              const idle = idleLabel(t.lastActivityUtc);
+                              return (
+                              <div key={`${t.path}-${i}`} data-testid="hygiene-tree" style={{
+                                borderTop: `1px solid ${C.borderLight}`, paddingTop: SP.xs, minWidth: 0,
+                              }}>
+                                <div style={{
+                                  fontFamily: FONT.mono, fontSize: FS.xxs, color: C.textPrimary,
+                                  whiteSpace: isMobile ? 'normal' : 'nowrap',
+                                  overflow: isMobile ? 'visible' : 'hidden',
+                                  textOverflow: isMobile ? undefined : 'ellipsis',
+                                  wordBreak: isMobile ? 'break-all' : undefined,
+                                }}>
+                                  {t.path}
+                                </div>
+                                <div style={{ display: 'flex', gap: SP.sm, flexWrap: 'wrap', marginTop: SP.xxs }}>
+                                  {t.head && <span style={{ ...mono, fontSize: FS.xxs }}>ветка: {t.head}</span>}
+                                  {idle !== null && (
+                                    <span style={{ ...mono, fontSize: FS.xxs }}>простой {idle}</span>
+                                  )}
+                                  <span style={{ ...mono, fontSize: FS.xxs }}>{sizeText(t.sizeBytes, t.sizePrecision)}</span>
+                                </div>
+                                {/* Причина решения — обязательная строка: почему дерево не удаляется */}
+                                <div data-testid="hygiene-tree-reason" style={{
+                                  fontSize: FS.xs, marginTop: SP.xxs, color: decisionTone(t.decision),
+                                }}>
+                                  {t.decision === 'Skip' ? 'Оставить' : 'Кандидат'}: {t.reason}
+                                </div>
+                              </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </DisclosureSection>
+          </div>
+
+          {/* ===== Раскрытие 3: история — мини-спарклайн и строки проходов ===== */}
+          <div data-testid="hygiene-disclosure">
+            <DisclosureSection
+              title="История"
+              meta="за 30 дней"
+              open={open.has('hist')} onToggle={() => toggleOpen('hist')} isMobile={isMobile}
+            >
+              {(() => {
+                const max = Math.max(1, ...spark.map(d => d.freed));
+                const total = spark.reduce((s, d) => s + d.freed, 0);
+                return (
+                  <>
+                    <div
+                      data-testid="hygiene-spark" role="img"
+                      aria-label={`Освобождено по дням за 30 дней, всего ${formatBytes(total)}`}
+                      style={{
+                        display: 'flex', alignItems: 'flex-end', gap: 1, height: 44,
+                        borderBottom: `1px solid ${C.borderLight}`,
+                      }}
+                    >
+                      {spark.map((d, i) => (
+                        <div
+                          key={i}
+                          title={`${d.label}: ${formatBytes(d.freed)}`}
+                          style={{
+                            flex: 1, borderRadius: '1px 1px 0 0',
+                            minHeight: 2,
+                            height: d.freed > 0 ? Math.max(3, Math.round((d.freed / max) * 40)) : 2,
+                            background: d.freed > 0 ? C.accent : C.track,
+                          }}
+                        />
+                      ))}
+                    </div>
+                    <div style={{
+                      display: 'flex', justifyContent: 'space-between', marginTop: SP.xxs,
+                      fontFamily: FONT.mono, fontSize: FS.xxs, color: C.textMuted,
+                    }}>
+                      <span>30 дней назад</span>
+                      <span>всего {formatBytes(total)}</span>
+                      <span>сегодня</span>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs, marginTop: SP.sm }}>
+                      {(history ?? []).length === 0 && (
+                        <div style={{ fontSize: FS.xs, color: C.textMuted }}>Проходов ещё не было</div>
                       )}
-                      {visibleTrees.map((t, i) => (
-                        <div key={`${t.path}-${i}`} data-testid="hygiene-tree" style={{
-                          borderTop: `1px solid ${C.borderLight}`, paddingTop: SP.sm, minWidth: 0,
+                      {(history ?? []).slice().reverse().map((p, i) => (
+                        <div key={i} data-testid="hygiene-pass" style={{
+                          display: 'flex', alignItems: 'center', gap: SP.sm, flexWrap: 'wrap',
+                          borderTop: `1px solid ${C.borderLight}`, paddingTop: SP.xs, fontSize: FS.xs, color: C.textSecondary,
                         }}>
-                          <div style={{
-                            fontFamily: FONT.mono, fontSize: FS.sm, color: C.textPrimary,
-                            whiteSpace: isMobile ? 'normal' : 'nowrap',
-                            overflow: isMobile ? 'visible' : 'hidden',
-                            textOverflow: isMobile ? undefined : 'ellipsis',
-                            wordBreak: isMobile ? 'break-all' : undefined,
-                          }}>
-                            {t.path}
-                          </div>
-                          <div style={{ display: 'flex', gap: SP.md, flexWrap: 'wrap', marginTop: SP.xxs }}>
-                            {t.head && <span style={{ ...mono, fontSize: FS.xs }}>ветка: {t.head}</span>}
-                            <span style={{ ...mono, fontSize: FS.xs }}>{sizeText(t.sizeBytes, t.sizePrecision)}</span>
-                          </div>
-                          {/* Причина решения — обязательная строка: почему дерево не удаляется */}
-                          <div data-testid="hygiene-tree-reason" style={{
-                            fontSize: FS.sm, marginTop: SP.xxs, color: decisionTone(t.decision),
-                          }}>
-                            {t.decision === 'Skip' ? 'Оставить' : 'Кандидат'}: {t.reason}
-                          </div>
+                          <span style={{ fontFamily: FONT.mono, fontSize: FS.xxs }}>{formatWhen(p.atUtc)}</span>
+                          <span>{triggerLabel(p.trigger)}</span>
+                          <span style={{ ...mono, fontSize: FS.xxs }}>снято {p.removed} · пропущено {p.skipped}</span>
+                          <span style={{ ...mono, fontSize: FS.xxs, color: C.successText, marginLeft: isMobile ? 0 : 'auto' }}>
+                            {formatBytes(p.freedBytes)}
+                          </span>
+                          {p.aborted && (
+                            <span style={{
+                              padding: '1px 8px', borderRadius: R.max, fontSize: FS.xxs, fontWeight: 600,
+                              background: C.warningBg, color: C.warningText, whiteSpace: 'nowrap',
+                            }}>
+                              прерван: {p.aborted}
+                            </span>
+                          )}
                         </div>
                       ))}
                     </div>
-                  )}
-                </div>
-              );
-            })}
+                  </>
+                );
+              })()}
+            </DisclosureSection>
           </div>
-        )}
-      </section>
 
-      {/* ===== Блок 4: история — освобождено по дням и список проходов ===== */}
-      <section data-testid="hygiene-history" style={islandStyle}>
-        <h3 style={sectionTitle}>История за 30 дней</h3>
-        {/* Столбчатая диаграмма: дни без освобождения — короткие чёрточки дорожки */}
-        <svg
-          data-testid="hygiene-chart"
-          viewBox="0 0 600 110"
-          preserveAspectRatio="none"
-          style={{ width: '100%', height: 110, marginTop: SP.sm, display: 'block' }}
-          role="img"
-          aria-label="Освобождено по дням за 30 дней"
-        >
-          {[0.25, 0.5, 0.75].map(f => (
-            <line key={f} x1={0} x2={600} y1={90 - f * 80} y2={90 - f * 80} stroke={C.borderLight} strokeWidth={1} />
-          ))}
-          {chart.map((d, i) => {
-            const max = Math.max(1, ...chart.map(x => x.freed));
-            const h = d.freed > 0 ? Math.max(2, (d.freed / max) * 80) : 2;
-            const w = 600 / chart.length;
-            return (
-              <rect
-                key={i}
-                x={i * w + 1}
-                y={90 - h}
-                width={Math.max(1, w - 2)}
-                height={h}
-                rx={1}
-                fill={d.freed > 0 ? C.accent : C.track}
-              >
-                <title>{`${d.label}: ${formatBytes(d.freed)}`}</title>
-              </rect>
-            );
-          })}
-          <line x1={0} x2={600} y1={90} y2={90} stroke={C.borderLight} strokeWidth={1} />
-          <text x={0} y={104} fontSize={FS.xxs} fontFamily={FONT.mono} fill={C.textMuted}>{chart[0]?.label}</text>
-          <text x={600} y={104} fontSize={FS.xxs} fontFamily={FONT.mono} fill={C.textMuted} textAnchor="end">{chart[chart.length - 1]?.label}</text>
-        </svg>
-
-        {/* Список проходов */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs, marginTop: SP.sm }}>
-          {(history ?? []).length === 0 && (
-            <div style={{ fontSize: FS.sm, color: C.textMuted }}>Проходов ещё не было</div>
-          )}
-          {(history ?? []).slice().reverse().map((p, i) => (
-            <div key={i} data-testid="hygiene-pass" style={{
-              display: 'flex', alignItems: 'center', gap: SP.md, flexWrap: 'wrap',
-              borderTop: `1px solid ${C.borderLight}`, paddingTop: SP.xs, fontSize: FS.sm, color: C.textSecondary,
-            }}>
-              <span>{formatWhen(p.atUtc)}</span>
-              <span>{triggerLabel(p.trigger)}</span>
-              <span style={mono}>снято {p.removed} · очищено {p.cleaned} · пропущено {p.skipped}</span>
-              <span style={{ ...mono, color: C.successText, marginLeft: isMobile ? 0 : 'auto' }}>
-                {formatBytes(p.freedBytes)}
-              </span>
-              {p.aborted && (
-                <span style={{
-                  padding: '1px 8px', borderRadius: R.pill, fontSize: FS.xs, fontWeight: 600,
-                  background: C.warningBg, color: C.warningText, whiteSpace: 'nowrap',
-                }}>
-                  прерван: {p.aborted}
-                </span>
+          {/* ===== Раскрытие 4: режим уборки ===== */}
+          <div data-testid="hygiene-disclosure">
+            <DisclosureSection
+              title="Режим уборки"
+              meta={snapshot.mode === 'On' ? 'Включено' : snapshot.mode === 'DryRun' ? 'Сухой прогон' : 'Уборка выключена'}
+              open={open.has('mode')} onToggle={() => toggleOpen('mode')} isMobile={isMobile}
+            >
+              {/* Enabled=false в конфиге (S13): режим задан конфигом, сегменты
+                  выбора неактивны — менять на лету нечего */}
+              <SegmentedControl
+                value={snapshot.mode}
+                options={[
+                  { value: 'Off', label: 'Выкл', disabled: snapshot.modeSource === 'disabled' },
+                  { value: 'DryRun', label: 'Сухой прогон', disabled: snapshot.modeSource === 'disabled' },
+                  { value: 'On', label: 'Вкл', disabled: snapshot.modeSource === 'disabled' },
+                ]}
+                onChange={v => { void setMode(v); }}
+                touch={isMobile}
+              />
+              {/* Источник режима (S13): из конфига, выбран в панели (кто и когда)
+                  или выключен конфигом */}
+              {modeSourceLabel(snapshot) !== null && (
+                <div data-testid="hygiene-mode-source" style={{ fontSize: FS.xs, color: C.textMuted, marginTop: SP.xs }}>
+                  {modeSourceLabel(snapshot)}
+                </div>
               )}
-            </div>
-          ))}
-        </div>
-      </section>
+              {/* Сброс к конфигу (S13): виден, только когда режим или пауза
+                  выбраны в панели — сбрасывать нечего, если источник конфиг */}
+              {(snapshot.modeSource === 'panel' || snapshot.pauseSource === 'panel') && (
+                <div style={{ marginTop: SP.xs }}>
+                  <Button
+                    variant="ghost" size={isMobile ? 'md' : 'sm'}
+                    loading={busyReset}
+                    dataTestId="hygiene-reset-btn"
+                    onClick={() => { void resetSettings(); }}
+                  >
+                    Как в конфиге
+                  </Button>
+                </div>
+              )}
+              <div style={{ fontSize: FS.xs, color: C.textSecondary, marginTop: SP.sm }}>
+                Следующий проход — {formatWhen(snapshot.nextPass)} · чистятся хвосты режима «авто»
+              </div>
+              <div style={{ fontSize: FS.xs, color: C.textMuted, marginTop: SP.xs, lineHeight: 1.4 }}>
+                Сухой прогон считает план ночной уборки и ничего не удаляет; ручная чистка
+                в этом режиме недоступна — кнопка «Почистить» работает только при «Вкл». Режим
+                и пауза сохраняются после перезапуска; пауза из конфига снимается правкой конфига.
+              </div>
+            </DisclosureSection>
+          </div>
+        </>
+      )}
 
-      {/* ===== Диалог сухого прогона: план ничего не удаляет ===== */}
+      {/* ===== Диалог плана: ничего не удаляет ===== */}
       {planDialog && (
         <Modal
-          title="Сухой прогон: план уборки"
+          title="План уборки"
           subtitle="Ничего не удалится — только расчёт по каждому дереву"
           width={MODAL_W.wide}
           onClose={() => setPlanDialog(null)}
@@ -751,9 +888,28 @@ export function HygienePanel() {
   );
 }
 
-// Обёртка слота: окно во весь экран (макет §1). Тело панели само держит отступы —
-// у fullscreen-модалки тело без полей.
+// Хост слота (S10): в рабочей области панель — тело колонки рельса (остров и
+// шапку рисует PanelShell зоны); там, где рельса нет (мобильный вызов WorkspacePage
+// с isMobile: true), — та же оболочка fullscreen, что у хаба.
+export function HygienePanelHost({ ctx }: { ctx: WorkspacePanelDefCtx }) {
+  if (ctx.isMobile) {
+    return (
+      <Modal
+        size="fullscreen"
+        title="Гигиена диска"
+        onClose={ctx.onClose}
+        dataTestId="hygiene-fullscreen"
+      >
+        <HygienePanel isMobile />
+      </Modal>
+    );
+  }
+  return <HygienePanel isMobile={false} />;
+}
+
+// Оболочка хаба (HubHeader): окно во весь экран, тело то же.
 export function HygieneModal({ onClose }: { onClose: () => void }) {
+  const isMobile = useIsMobile();
   return (
     <Modal
       size="fullscreen"
@@ -761,8 +917,7 @@ export function HygieneModal({ onClose }: { onClose: () => void }) {
       subtitle="панель администратора"
       onClose={onClose}
     >
-      <HygienePanel />
+      <HygienePanel isMobile={isMobile} />
     </Modal>
   );
 }
-

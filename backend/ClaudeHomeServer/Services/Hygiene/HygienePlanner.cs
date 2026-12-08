@@ -22,7 +22,6 @@ public record HygieneFacts(
     bool? IsClean = null,
     bool HasOpenTask = false,
     IReadOnlyList<string>? IgnoredFiles = null,
-    DateTime LastCommitUtc = default,
     string? Claim = null);
 
 // Выбор кандидатов — чистая логика без диска и git (тестируется напрямую). Два этапа,
@@ -46,11 +45,10 @@ public static class HygienePlanner
         if (!f.Exists) return "каталога нет";
         if (f.Busy) return "занят процессом";
         if (f.Claim is { } claim) return claim;
-        // Простой меряется по более позднему из двух: mtime активности и время последнего
-        // коммита репозитория. Копия с сохранёнными mtime (миграция) выглядит забытой,
-        // но свежий коммит репозитория опровергает это.
-        var effective = f.LastCommitUtc > f.LastActivityUtc ? f.LastCommitUtc : f.LastActivityUtc;
-        if (nowUtc - effective < idle) return "правки моложе порога";
+        // Простой меряется только по сигналам самого дерева (S11): reflog, HEAD/index,
+        // корень, артефакты. Время коммита основного checkout сюда не входит: свежий коммит
+        // в main не должен держать все влитые деревья репозитория (факт A разреза 17c307d3).
+        if (nowUtc - f.LastActivityUtc < idle) return "правки моложе порога";
         return null;
     }
 

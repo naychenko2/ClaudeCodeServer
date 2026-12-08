@@ -1704,24 +1704,6 @@ public sealed class GitService(ILauncherFactory launchers, ILogger<GitService>? 
         }
     }
 
-    // Время последнего коммита HEAD репозитория (UTC). null — коммитов нет либо git не ответил.
-    // Гигиена меряет простой по более позднему из mtime-активности и этого времени: копия
-    // с сохранёнными mtime (миграция) выглядит забытой, но свежий коммит репозитория опровергает.
-    public async Task<DateTime?> LastCommitTimeAsync(string? ownerId, string root, CancellationToken ct = default)
-    {
-        if (!IsGitRepo(root)) return null;
-        try
-        {
-            var r = await RunReadAsync(ownerId, root, ["log", "-1", "--format=%ct"], ct: ct);
-            if (!r.Ok) return null;
-            var s = r.Stdout.Trim();
-            return long.TryParse(s, out var unix) && unix > 0
-                ? DateTimeOffset.FromUnixTimeSeconds(unix).UtcDateTime
-                : null;
-        }
-        catch (GitCommandException) { return null; }
-    }
-
     // Подключить/обновить origin (идемпотентно)
     public async Task SetRemoteAsync(string? ownerId, string root, string url, CancellationToken ct = default)
     {

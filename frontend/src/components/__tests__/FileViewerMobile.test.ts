@@ -3,8 +3,8 @@
 //   • п.2 — MobileCodeView рендерится окном: первые 1000 строк + «показать ещё».
 //     Мутация «снять ограничение окна» (lines.map вместо lines.slice) краснит
 //     тест «окно в действии»;
-//   • п.2 — совпадение поиска за окном расширяет окно (иначе поиск молча теряет
-//     совпадения в длинных файлах);
+//   • R-P4х M1 — совпадение поиска за окном НЕ расширяет окно (потолок рендера
+//     инвариант): кнопка «показать совпадение» открывает окно вокруг совпадения;
 //   • п.3 — отказ для бинарника на мобиле возвращает имя и размер в текст;
 //   • п.6 — урезание зафиксировано: у .md на мобиле нет панели «Поиск по файлу»
 //     (осознанно, см. комментарий у mobilePlainCode в FileViewer.tsx);
@@ -128,19 +128,49 @@ describe('FileViewer мобильный (хвосты R-P4)', () => {
     expect(findNodeByAttr(container, 'data-testid', 'mobile-code-more'), 'окно покрыло файл — кнопки нет').toBeNull();
   });
 
-  // п.2: совпадение поиска за окном — окно расширяется до него. Мутация «убрать
-  // эффект расширения» → 'NEEDLE' не появляется → red.
-  it('п.2: совпадение поиска за окном — окно расширяется и совпадение видно', async () => {
+  // R-P4х M1: совпадение за окном достижимо кнопкой, окно вокруг совпадения.
+  // Мутация «вернуть расширение окна под совпадение» → 'NEEDLE' виден до клика
+  // и кнопки нет → red.
+  it('R-P4х M1: совпадение за окном — кнопка «показать совпадение», окно вокруг совпадения', async () => {
     const lines = Array.from({ length: 1500 }, (_, i) => `line-${String(i + 1).padStart(4, '0')}`);
     lines[1200] = 'NEEDLE here';
     contentSpy!.mockResolvedValue({ content: lines.join('\n'), isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 1 });
     const { container } = mountViewer(true);
     await flush();
     await typeInFind(container, 'needle');
+    // До клика совпадение за окном НЕ отрендерено — окно не расширено
+    expect(textNodes(container as never).join(''), 'до клика совпадение не отрендерено').not.toContain('NEEDLE');
+    const jump = findNodeByAttr(container, 'data-testid', 'mobile-code-jump-to-match');
+    expect(jump, 'кнопка «показать совпадение» на месте').not.toBeNull();
+    expect(textNodes(jump as never).join(''), 'кнопка называет номер строки').toContain('1201');
+    const onClick = (reactProps(jump as never) ?? {}) as { onClick?: () => void };
+    await act(async () => { onClick.onClick!(); });
     // Склейка без разделителя: совпадение подсвечено <mark> — текст строки разрезан
     // на узлы 'NEEDLE' + ' here', join('\n') разорвал бы фразу
     const text = textNodes(container as never).join('');
-    expect(text, 'совпадение на строке 1201 показано после расширения окна').toContain('NEEDLE here');
+    expect(text, 'после клика совпадение на строке 1201 видно').toContain('NEEDLE here');
+  });
+
+  // R-P4х M1, проба из вердикта: файл 10 000 строк, редкое слово на строке 9000.
+  // Мутация «снять потолок» (расширение окна под совпадение) → отрендерено ~9000
+  // строк → first expect краснеет.
+  it('R-P4х M1: 10 000 строк, совпадение на 9000 — окно остаётся в пределе', async () => {
+    const lines = Array.from({ length: 10000 }, (_, i) => `line-${String(i + 1).padStart(4, '0')}`);
+    lines[8999] = 'NEEDLE here';
+    contentSpy!.mockResolvedValue({ content: lines.join('\n'), isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 1 });
+    const { container } = mountViewer(true);
+    await flush();
+    await typeInFind(container, 'needle');
+    // Строк в DOM не больше окна: считаем текстовые узлы содержимого 'line-NNNN'
+    const countRendered = () => textNodes(container as never).filter(t => /^line-\d{4}$/.test(t)).length;
+    expect(countRendered(), 'отрендерено не больше MOBILE_CODE_WINDOW').toBeLessThanOrEqual(1000);
+    expect(textNodes(container as never).join(''), 'совпадение за окном не отрендерено').not.toContain('NEEDLE');
+    const jump = findNodeByAttr(container, 'data-testid', 'mobile-code-jump-to-match');
+    expect(jump, 'кнопка перехода к совпадению на месте').not.toBeNull();
+    const onClick = (reactProps(jump as never) ?? {}) as { onClick?: () => void };
+    await act(async () => { onClick.onClick!(); });
+    expect(textNodes(container as never).join(''), 'после клика совпадение видно').toContain('NEEDLE here');
+    expect(countRendered(), 'после клика окно всё ещё в пределе').toBeLessThanOrEqual(1000);
   });
 
   // Контракт П4: поиск по файлу со счётчиком совпадений. Мутация «счётчик всегда 0»

@@ -3014,33 +3014,38 @@ function BlameView({ lines }: { lines: GitBlameLine[] }) {
 // строк в колонке 40, длинные строки переносятся (pre-wrap + break-all) —
 // горизонтальной прокрутки нет. Поиск по файлу подсвечивает совпадения, первое
 // из них прокручивается в вид; пустой файл — empty-state «Файл пустой».
-// Хвост R-P4 п.2: файл рендерится ОКНОМ — первые MOBILE_CODE_WINDOW строк,
+// Хвост R-P4 п.2: файл рендерится ОКНОМ — MOBILE_CODE_WINDOW строк,
 // «показать ещё» добавляет следующее окно. Без окна файл в 5–10 тыс. строк даёт
 // на телефоне десятки тысяч DOM-узлов; виртуализация не заводится (постановка
-// задачи это запрещает явно). Совпадение поиска за окном — окно расширяется до
-// него, иначе «поиск по файлу» молча терял бы совпадения в длинных файлах.
+// задачи это запрещает явно). Хвост R-P4х (M1): поиск НЕ расширяет окно —
+// иначе совпадение на строке 9000 файла в 10 тыс. строк снимало бы потолок
+// рендера. Совпадение за окном достижимо кнопкой «показать совпадение (строка
+// N)»: она открывает окно вокруг совпадения, отрендерено по-прежнему не больше
+// окна. Инвариант: строк в DOM ≤ MOBILE_CODE_WINDOW при любом состоянии поиска.
 const MOBILE_CODE_WINDOW = 1000;
+// Сколько строк показать до совпадения при переходе к нему
+const MATCH_LEAD = 200;
 
 function MobileCodeView({ content, query }: { content: string; query: string }) {
   const lines = useMemo(() => content.split('\n'), [content]);
+  const [windowStart, setWindowStart] = useState(0);
   const [windowSize, setWindowSize] = useState(MOBILE_CODE_WINDOW);
   // Смена файла — окно сбрасывается: компонент при смене файла не перемонтируется
-  useEffect(() => { setWindowSize(MOBILE_CODE_WINDOW); }, [content]);
+  useEffect(() => { setWindowStart(0); setWindowSize(MOBILE_CODE_WINDOW); }, [content]);
   const q = query.trim().toLowerCase();
   const firstMatchLine = useMemo(() => {
     if (!q) return -1;
     return lines.findIndex(l => l.toLowerCase().includes(q));
   }, [lines, q]);
-  // Совпадение за окном — расширяем окно, чтобы показать его
-  useEffect(() => {
-    if (firstMatchLine >= windowSize) setWindowSize(firstMatchLine + 1);
-  }, [firstMatchLine, windowSize]);
+  const windowEnd = Math.min(windowStart + windowSize, lines.length);
+  // Совпадение за окном — кнопка перехода; окно при этом НЕ расширяется (M1)
+  const matchBeyond = firstMatchLine >= windowEnd;
   const firstRef = useRef<HTMLSpanElement | null>(null);
   useEffect(() => {
-    // windowSize в зависимостях: после расширения окна строка совпадения появляется
+    // Границы окна в зависимостях: после смены окна строка совпадения появляется
     // в DOM только на следующем коммите — scrollIntoView должен сработать после него
-    if (firstMatchLine >= 0 && firstMatchLine < windowSize) firstRef.current?.scrollIntoView({ block: 'center' });
-  }, [firstMatchLine, windowSize]);
+    if (firstMatchLine >= windowStart && firstMatchLine < windowEnd) firstRef.current?.scrollIntoView({ block: 'center' });
+  }, [firstMatchLine, windowStart, windowEnd]);
 
   if (!content) {
     return (
@@ -3073,22 +3078,38 @@ function MobileCodeView({ content, query }: { content: string; query: string }) 
     return out;
   };
 
-  const visibleCount = Math.min(windowSize, lines.length);
-  const hidden = lines.length - visibleCount;
+  const hidden = lines.length - windowEnd;
 
   return (
     <div data-selection-scope="doc" data-selection-priority="2" style={{ fontFamily: FONT.mono, fontSize: 12.5, lineHeight: 1.55, overflowX: 'hidden', paddingBottom: 24 }}>
-      {lines.slice(0, visibleCount).map((text, i) => (
-        <div key={i} style={{ display: 'flex', alignItems: 'flex-start' }}>
-          <span style={{ width: 40, flexShrink: 0, textAlign: 'right', paddingRight: 8, color: C.textMuted, userSelect: 'none' }}>{i + 1}</span>
-          <span
-            ref={i === firstMatchLine ? firstRef : undefined}
-            style={{ flex: 1, minWidth: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-all', color: C.textHeading, paddingRight: 10 }}
-          >
-            {renderText(text)}
-          </span>
-        </div>
-      ))}
+      {lines.slice(windowStart, windowEnd).map((text, i) => {
+        const lineNo = windowStart + i;
+        return (
+          <div key={lineNo} style={{ display: 'flex', alignItems: 'flex-start' }}>
+            <span style={{ width: 40, flexShrink: 0, textAlign: 'right', paddingRight: 8, color: C.textMuted, userSelect: 'none' }}>{lineNo + 1}</span>
+            <span
+              ref={lineNo === firstMatchLine ? firstRef : undefined}
+              style={{ flex: 1, minWidth: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-all', color: C.textHeading, paddingRight: 10 }}
+            >
+              {renderText(text)}
+            </span>
+          </div>
+        );
+      })}
+      {matchBeyond && (
+        <button
+          data-testid="mobile-code-jump-to-match"
+          onClick={() => setWindowStart(Math.max(0, firstMatchLine + 1 - MATCH_LEAD))}
+          style={{
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            width: '100%', minHeight: 44, marginTop: 8,
+            background: 'transparent', border: `1px solid ${C.border}`, borderRadius: R.lg,
+            fontFamily: FONT.sans, fontSize: FS.sm, color: C.accent, cursor: 'pointer',
+          }}
+        >
+          Показать совпадение (строка {firstMatchLine + 1})
+        </button>
+      )}
       {hidden > 0 && (
         <button
           data-testid="mobile-code-more"

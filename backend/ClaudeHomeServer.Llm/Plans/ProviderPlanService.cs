@@ -140,6 +140,11 @@ public sealed class ProviderPlanService(
     // Одна точка матрицы и состояния плана: её же спрашивает запись (TryUpsert) и закрытие
     // (TryClosePeriodAsync) — чтение, запись и закрытие не могут разойтись по разным матрицам.
     ProviderBillingResolver billing,
+    // Единая точка «claude может провести ход» (Р29): её же спрашивает синтетический
+    // кандидат claude при пустом пуле (Р37). На площадке без подписки Anthropic и входа
+    // кандидат рисовал бы в панели квот заглушку «Claude» — план для подписки, которой
+    // нет, кандидату не нужен.
+    LlmProviderAvailability availability,
     // Необязательный шв остаётся последним параметром с дефолтом: только так DI собирает
     // сервис при снятой регистрации Spend («аналитика выключена», а не 500).
     ISpendProviderReader? spendReader = null)
@@ -220,7 +225,10 @@ public sealed class ProviderPlanService(
         }
         // Пустой пул — родная подписка всё равно существует (её окна видны в usage как "claude"):
         // план для неё должен быть доступен, иначе полоса пустая на машине без доп. подписок.
-        if (pool.All.Count == 0 && !byKey.ContainsKey($"{ProviderPlanKinds.Subscription}\nclaude")) {
+        // Но только при живом входе (Р37): без подписки пула и токена основного входа
+        // кандидат рисовал бы в панели квот карточку «Claude» на стенде без подписки.
+        if (pool.All.Count == 0 && !byKey.ContainsKey($"{ProviderPlanKinds.Subscription}\nclaude")
+            && availability.IsAvailable(LlmCapabilitiesCatalog.Claude.Provider)) {
             var scope = billing.ResolvePlanScope(ProviderPlanKinds.Subscription, "claude", null);
             list.Add(new PlanCandidate(ProviderPlanKinds.Subscription, "claude", "Claude",
                 scope.Model, scope.ModelVersion, scope.AllowedUnits, scope.RequiresModel,

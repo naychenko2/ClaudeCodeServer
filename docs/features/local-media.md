@@ -843,7 +843,9 @@ flowchart LR
 ### Клиент (площадка)
 
 - Режим поставщика — `data/local-media-provider.json` (`mode`: `off` | `comfy` | `gateway`,
-  дефолт `comfy`; `gatewayUrl` — только `https`, `http` лишь для loopback). Читается живьём на
+  дефолт `comfy`; `gatewayUrl` — только `https`, `http` лишь для loopback). `gatewayUrl` —
+  база публичных ручек шлюза, а не адрес хоста: `https://<наш-бой>/api/media-gw`, клиент сам
+  дописывает `v1/*` (голый хост — `404` на каждом вызове). Читается живьём на
   каждый вызов — смена режима без рестарта; незнакомое значение режим не меняет молча.
 - Ключ инсталляции — отдельный секретный файл `data/local-media-provider-secret.json`
   (`InstanceSecretFiles`: в основной бэкап не едет); в конфиг, git и ответы API он не попадает,

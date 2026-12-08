@@ -420,6 +420,23 @@ public class SelectelLocalTemplateTests
         foreach (var field in new[] { "TierStrong", "TierMedium", "TierWeak", "MediumModel", "SmallModel" })
             ids.Should().Contain(p.GetProperty(field).GetString(), $"{field} обязан ссылаться на модель из Models");
 
+        // Р34: модели слотов подписаны «Роль (короткое имя модели)» и несут Name. Кнопка пикера
+        // показывает текст из скобок подписи — с провайдером там («opencode-go») человек видел
+        // провайдера вместо модели (замечание владельца 08.12). Без Name строка списка теряет
+        // имя модели, а двусторонняя сверка Р31 останавливает выкатку на трёх путях Name.
+        // Мутация: вернуть «Сильная (opencode-go)» или убрать Name у kimi-k3.1-pro — красный.
+        foreach (var field in new[] { "TierStrong", "TierMedium", "TierWeak" })
+        {
+            var id = p.GetProperty(field).GetString();
+            var m = p.GetProperty("Models").EnumerateArray().Single(x => x.GetProperty("Id").GetString() == id);
+            m.TryGetProperty("Name", out var name).Should().BeTrue($"у модели слота {field} ({id}) обязан быть Name");
+            name.GetString().Should().NotBeNullOrWhiteSpace($"Name модели {id}");
+            var alias = Regex.Match(m.GetProperty("DisplayName").GetString() ?? "", @"^(Сильная|Универсальная|Лёгкая)\s*\((.+)\)$");
+            alias.Success.Should().BeTrue($"подпись {id} — в формате «Роль (модель)»: по ней пикер берёт значок роли");
+            new[] { SiteProviderKey, "opencode-go", p.GetProperty("DisplayName").GetString() }
+                .Should().NotContain(alias.Groups[2].Value.Trim(), $"в скобках подписи {id} — имя модели, а не провайдер: его кнопка пикера показывает как название");
+        }
+
         // Тот же резолв, что у чата: настоящий реестр поверх appsettings.json + шаблон (как на ВМ).
         // Id Go начинаются с ключей базовых провайдеров (kimi-…, deepseek-…, minimax-…, glm-…):
         // от ухода к ним по префиксу спасает только точное совпадение в Models, а совпадение с

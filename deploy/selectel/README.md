@@ -1384,8 +1384,9 @@ FreeLLMAPI окажется в env хода внутри песочницы, а 
 
 > **С Р27б слоты — модели провайдера OpenCode Go**, а не `auto*` FreeLLMAPI
 > («Переход на OpenCode Go» ниже). С Р31 слоты разведены по ролям: strong — `kimi-k3.1-pro`
-> («Сильная (opencode-go)»), medium — `deepseek-v4.1-flash` («Универсальная (opencode-go)»),
-> weak — `minimax-m3.1-flash` («Лёгкая (opencode-go)»). Механика ниже та же: глобальные слоты
+> («Сильная (Kimi K3.1 Pro)»), medium — `deepseek-v4.1-flash` («Универсальная (DeepSeek Flash)»),
+> weak — `minimax-m3.1-flash` («Лёгкая (MiniMax Flash)»); подписи — с Р34, до него в скобках
+> стоял провайдер `opencode-go` и кнопка пикера показывала его вместо модели. Механика ниже та же: глобальные слоты
 > плюс `tier:medium` у мест.
 
 Сделано 2026-12-08 (Р27). **Без этого шага стенд ходит в Anthropic, а он здесь не залогинен**:

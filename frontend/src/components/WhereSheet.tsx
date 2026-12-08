@@ -77,6 +77,16 @@ export function WhereSheet({ projectId, onClose }: { projectId: string; onClose:
   return (
     <MobileSheet onClose={onClose} defaultHeight="half" title="Где работаем" ariaLabel="Шторка «Где»: выбор ветки">
       <div style={{ padding: `0 ${SP.md}px ${SP.lg}px`, display: 'flex', flexDirection: 'column', gap: SP.xs }}>
+        {/* Причина отказа checkout/создания ветки: стор пишет её в error (mutate), а без
+            этой строки шторка молча снимала busy — человек не понимал, почему ветка не
+            переключилась (ревю R-П5, MINOR). Следующая мутация сбрасывает error — строка
+            гаснет сама перед новой попыткой */}
+        {st.error && (
+          <div role="alert" style={{
+            fontSize: FS.sm, color: C.dangerText, fontFamily: FONT.sans,
+            background: C.dangerBg, borderRadius: R.md, padding: `${SP.sm}px ${SP.md}px`,
+          }}>{st.error}</div>
+        )}
         <div style={{
           fontSize: FS.xxs, fontWeight: 700, letterSpacing: 0.6, textTransform: 'uppercase',
           color: C.textMuted, fontFamily: FONT.sans, padding: `${SP.xs}px 0 2px`,

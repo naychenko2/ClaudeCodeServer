@@ -104,7 +104,10 @@ vi.mock('../../lib/git', () => ({
 // react/react-dom импортируются ПОСЛЕ стабов: canUseDOM вычисляется на загрузке react-dom
 const { act, createElement } = await import('react');
 const { createRoot } = await import('react-dom/client');
-const { MobileCommitScreen } = await import('../GitCommitView');
+const { MobileCommitScreen, ChangesPanelMobile } = await import('../GitCommitView');
+// Замоченный lib/git: loadGitRemote — vi.fn из фабрики выше; по нему ChangesPanelMobile
+// сверяет загрузку remote на маунте (P5d, MAJOR: тумблер push на свежей сессии)
+const gitMock = await import('../../lib/git');
 import type { Project } from '../../types';
 import type { GitProjectState } from '../../types';
 
@@ -180,6 +183,7 @@ beforeEach(() => {
   h.gitState = gitStateWithFiles();
   lsStore.clear();
   (win.location as { hash: string }).hash = '';
+  vi.mocked(gitMock.loadGitRemote).mockClear();
 });
 
 afterEach(() => {
@@ -310,5 +314,47 @@ describe('MobileCommitScreen', () => {
     expect(h.toasts.some(t => t.kind === 'error'), 'тост-ошибка').toBe(true);
     expect(textarea().value, 'сообщение цело').toBe('feat: тест');
     expect(btnCommit(), 'экран открыт, кнопка на месте').toBeDefined();
+  });
+});
+
+// P5d (ревю R-П5, MAJOR): push с телефона был недостижим на свежей мобильной сессии —
+// remote в сторе null (ensureGit грузит только статус), loadGitRemote не звали, и
+// hasOrigin на экране коммита всегда false. Панель «Изменения» теперь грузит remote
+// сама; тумблер push появляется при origin и скрыт без него.
+//
+// Мутация к «loadGitRemote зовётся на маунте»: убрать эффект
+// `useEffect(() => { void loadGitRemote(project.id); }, [project.id])` из
+// ChangesPanelMobile (GitCommitView.tsx) → первый тест краснеет (вызова нет).
+describe('ChangesPanelMobile: доступность push с телефона', () => {
+  it('свежий стор без remote: loadGitRemote зовётся на маунте панели', async () => {
+    // Свежая сессия: remote ещё не загружен (null) — панель обязана подтянуть его сама
+    h.gitState = { ...gitStateWithFiles(), remote: null };
+    const host = doc.createElement('div');
+    doc.body.appendChild(host);
+    root = createRoot(host as unknown as HTMLElement);
+    await act(async () => {
+      root!.render(createElement(ChangesPanelMobile, { project, onOpenDiff: () => {}, onOpenCommit: () => {} }));
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    expect(gitMock.loadGitRemote, 'remote загружен на маунте панели — тумблер push достижим')
+      .toHaveBeenCalledWith('p1');
+  });
+
+  it('тумблер push: есть при подключённом origin, скрыт без него', async () => {
+    // Origin подключён — тумблер на экране коммита
+    h.gitState = {
+      ...gitStateWithFiles(),
+      remote: { serverEnabled: true, remoteUrl: 'git@host:p1.git', originUrl: 'git@host:p1.git', htmlUrl: null, autoCommit: false, autoPush: false },
+    };
+    await renderScreen();
+    expect(doc.body.textContent, 'с origin — тумблер на месте').toContain('Сразу отправить (push)');
+
+    // Без origin (свежая сессия, remote не подтянут) — тумблера нет
+    await act(async () => { root?.unmount(); });
+    root = null;
+    doc.body.innerHTML = '';
+    h.gitState = gitStateWithFiles(); // originUrl: null
+    await renderScreen();
+    expect(doc.body.textContent, 'без origin — тумблера нет').not.toContain('Сразу отправить (push)');
   });
 });

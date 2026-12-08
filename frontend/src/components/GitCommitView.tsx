@@ -478,6 +478,12 @@ export function ChangesPanelMobile({ project, onOpenDiff, onOpenCommit }: {
   const [whereOpen, setWhereOpen] = useState(false);
   // Стор git мог ещё не загрузиться (панель открыта первой) — ensureGit идемпотентен
   useEffect(() => { ensureGit(project.id); }, [project.id]);
+  // Remote (origin) на свежей мобильной сессии не загружен: ensureGit тянет только статус,
+  // а loadGitRemote до П5 звали десктоп-панель, FileViewer и действия git-init/connect.
+  // Без него hasOrigin на экране коммита всегда false — тумблер push недостижим
+  // (ревю R-П5, MAJOR). Грузим на маунте панели — как mount-эффект десктоп-просмотра
+  // коммита выше в файле.
+  useEffect(() => { void loadGitRemote(project.id); }, [project.id]);
 
   const rows = useMemo(() => mergeChanges(st.status), [st.status]);
   const branch = st.status?.branch ?? null;

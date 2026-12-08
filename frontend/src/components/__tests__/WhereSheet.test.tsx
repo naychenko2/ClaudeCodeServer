@@ -1,0 +1,125 @@
+// П5д (ревю R-П5, MINOR): шторка «Где» молчала при отказе checkout/создания ветки —
+// pick/create снимали busy и оставляли шторку без объяснения. Теперь причина из стора
+// (st.error пишет mutate) рендерится в шторке.
+//
+// Окружение — node + linkedom (приём CommitMobile.test.tsx). lib/api и lib/signalr —
+// моки, lib/git — НАСТОЯЩИЙ (стор + mutate): тест гоняет полную цепочку — клик по
+// ветке → отказ API → ошибка в сторе → перерендер → причина в DOM.
+//
+// Покрыт путь pick (gitCheckout → ok=false → st.error в шторке). Отдельного теста на
+// create-путь (gitCreateBranch) нет: в linkedom диспатч события 'input' не вызывает
+// onChange у controlled <input> (у <textarea> в CommitMobile.test.tsx — вызывает),
+// поэтому поле имени не заполняется и create не запускается. Create-путь рендерит
+// тот же блок {st.error && …}, что и pick, — его рендер покрыт pick-тестом.
+//
+// Мутация к «отказ checkout — причина показана»: убрать блок `{st.error && …}` из
+// WhereSheet.tsx → тест краснеет (текста в DOM нет).
+
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { parseHTML } from 'linkedom';
+
+const { window: win, document: doc } = parseHTML('<!doctype html><html><body></body></html>');
+Object.assign(win, {
+  matchMedia: (query: string) => {
+    const m = /max-width:\s*(\d+)px/.exec(query);
+    return {
+      matches: m ? true : true,
+      addEventListener: () => {}, removeEventListener: () => {},
+      addListener: () => {}, removeListener: () => {},
+    };
+  },
+  location: { origin: 'http://localhost:5000', href: 'http://localhost:5000/', hash: '' },
+  history: { back: () => {} },
+});
+vi.stubGlobal('window', win);
+vi.stubGlobal('document', doc);
+vi.stubGlobal('navigator', { language: 'ru-RU', onLine: true, userAgent: 'node' });
+vi.stubGlobal('HTMLElement', win.HTMLElement);
+vi.stubGlobal('Node', win.Node);
+vi.stubGlobal('Event', win.Event);
+vi.stubGlobal('CustomEvent', win.CustomEvent);
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const lsStore = new Map<string, string>();
+vi.stubGlobal('localStorage', {
+  getItem: (k: string) => lsStore.get(k) ?? null,
+  setItem: (k: string, v: string) => { lsStore.set(k, String(v)); },
+  removeItem: (k: string) => { lsStore.delete(k); },
+});
+const ssStore = new Map<string, string>();
+vi.stubGlobal('sessionStorage', {
+  getItem: (k: string) => ssStore.get(k) ?? null,
+  setItem: (k: string, v: string) => { ssStore.set(k, String(v)); },
+  removeItem: (k: string) => { ssStore.delete(k); },
+});
+
+// api: ветки и статус — зелёные ответы, checkout — отказ (как сервер на грязном
+// дереве). getGitSessionContext — импорт настоящего lib/git.
+vi.mock('../../lib/api', () => ({
+  api: {
+    git: {
+      branches: vi.fn(() => Promise.resolve([
+        { name: 'main', current: true, upstream: null },
+        { name: 'feat/x', current: false, upstream: null },
+      ])),
+      status: vi.fn(() => Promise.resolve({
+        isRepo: true, branch: 'main', upstream: null, ahead: 0, behind: 0, detached: false,
+        staged: [], unstaged: [], untracked: [], isWorktree: false,
+      })),
+      checkout: vi.fn(() => Promise.reject(new Error('Грязное дерево — сервер правки не тронет'))),
+      createBranch: vi.fn(() => Promise.reject(new Error('Ветка с таким именем уже есть'))),
+      remote: vi.fn(() => Promise.resolve({ serverEnabled: false, remoteUrl: null, originUrl: null, htmlUrl: null, autoCommit: false, autoPush: false })),
+    },
+  },
+  getGitSessionContext: () => null,
+}));
+
+// signalr: стор подписывается только из ensureGit (шторка его не зовёт), но модуль
+// импортируется настоящим lib/git — подписки no-op
+vi.mock('../../lib/signalr', () => ({
+  joinUser: () => Promise.resolve(),
+  onFilesChanged: () => () => {},
+  onGitStatusChanged: () => () => {},
+  onReconnected: () => () => {},
+}));
+
+// react/react-dom импортируются ПОСЛЕ стабов: canUseDOM вычисляется на загрузке react-dom
+const { act, createElement } = await import('react');
+const { createRoot } = await import('react-dom/client');
+const { WhereSheet } = await import('../WhereSheet');
+
+let root: ReturnType<typeof createRoot> | null = null;
+
+async function renderSheet(projectId: string) {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  root = createRoot(host as unknown as HTMLElement);
+  await act(async () => {
+    root!.render(createElement(WhereSheet, { projectId, onClose: () => {} }));
+    for (let i = 0; i < 30; i++) await Promise.resolve();
+  });
+}
+
+const findButton = (text: string) =>
+  Array.from(doc.querySelectorAll('button')).find(b => (b.textContent ?? '').includes(text)) as HTMLButtonElement | undefined;
+
+afterEach(() => {
+  act(() => { root?.unmount(); });
+  root = null;
+  doc.body.innerHTML = '';
+});
+
+describe('WhereSheet: отказ checkout — причина в шторке', () => {
+  it('отказ checkout — шторка показывает причину из стора', async () => {
+    // projectId свой: стор lib/git — модульный Map на весь прогон файла
+    await renderSheet('ws-pick');
+    const row = findButton('feat/x');
+    expect(row, 'строка ветки отрисовалась после loadGitBranches').toBeDefined();
+
+    await act(async () => {
+      row!.click();
+      for (let i = 0; i < 30; i++) await Promise.resolve();
+    });
+    expect(doc.body.textContent, 'причина отказа checkout в шторке').toContain('Грязное дерево — сервер правки не тронет');
+  });
+});

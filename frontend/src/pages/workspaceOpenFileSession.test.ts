@@ -390,15 +390,19 @@ vi.mock('../components/ChatPanel', async () => {
     },
   };
 });
-// GitChangesRail — один из путей «открытие из дерева» (onOpenFile = handleOpenFileFromTree):
-// заглушка отдаёт тесту этот обработчик
-const treeCap = vi.hoisted(() => ({ onOpenFile: null as ((path: string) => void) | null }));
-vi.mock('../components/GitChangesRail', async () => {
+// ChangesPanelMobile — мобильная панель «Изменения» (П5): файл открывается ДИФФОМ
+// (onOpenDiff → MobileDiffScreen), а не FileViewer (handleOpenFileFromTree). Заглушка
+// отдаёт тесту этот обработчик. GitChangesRail на мобильной ветке не монтируется (он
+// живёт в десктоп-зонах), поэтому мок ему больше не нужен.
+const changesPanelMock = vi.hoisted(() => ({ onOpenDiff: null as ((path: string, staged: boolean, statusLabel: string) => void) | null }));
+vi.mock('../components/GitCommitView', async (importOriginal) => {
   const { createElement } = await import('react');
+  const orig = await importOriginal<typeof import('../components/GitCommitView')>();
   return {
-    GitChangesRail: (props: { onOpenFile?: (path: string) => void }) => {
-      treeCap.onOpenFile = props.onOpenFile ?? null;
-      return createElement('div', { 'data-testid': 'git-changes-stub' });
+    ...orig,
+    ChangesPanelMobile: (props: { onOpenDiff?: (path: string, staged: boolean, statusLabel: string) => void }) => {
+      changesPanelMock.onOpenDiff = props.onOpenDiff ?? null;
+      return createElement('div', { 'data-testid': 'changes-panel-mobile-stub' });
     },
   };
 });
@@ -485,7 +489,7 @@ describe('WorkspacePage: sessionId чата доезжает до FileViewer', (
     cap.viewerBackLabel = undefined;
     cap.viewerOnOpenFile = null;
     cap.featureOnOpenFile = null;
-    treeCap.onOpenFile = null;
+    changesPanelMock.onOpenDiff = null;
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -545,24 +549,28 @@ describe('WorkspacePage: sessionId чата доезжает до FileViewer', (
     expect(cap.viewer).toEqual({ filePath: 'docs/a.md', sessionId: undefined });
   });
 
-  // Хвост п.22 (FINAL, шаг П): открытие из дерева — единственный путь, где правка файла
-  // разрешена (FileViewer прячет её для файла из неосновного дерева), поэтому «пара»
-  // путь+чат обязана сбрасываться. Мутация: убрать setOpenFileChat(null) в
-  // handleOpenFileFromTree → viewer остаётся с sessionId прошлого открытия из чата → краснеет.
-  it('открытие из дерева сбрасывает пару: тот же файл, открытый из чата, затем из дерева — без sessionId', async () => {
+  // П5: мобильная панель «Изменения» — ChangesPanelMobile; файл открывается ДИФФОМ
+  // (onOpenDiff → MobileDiffScreen), а не FileViewer (handleOpenFileFromTree). Пара
+  // путь+чат из чата не сбрасывается: дифф — отдельный оверлей, вьюер за ним хранит
+  // свои пропы. Мутация: убрать setMobileDiff в onOpenDiff (WorkspacePage) → экран
+  // диффа не открывается → краснеет.
+  it('мобильная ветка: файл из панели «Изменения» открывается диффом, FileViewer не вызывается', async () => {
     (globalThis as any).window.innerWidth = 360;
     wsState.leftTab = 'changes';
     const { container } = mountPage();
     await act(async () => { vi.advanceTimersByTime(100); });
     // П1: шторку панелей открываем ДО открытия файла — открытый файл скрывает шапку
     await openChangesSheet(container);
+    // Контроль: открытие из чата по-прежнему доезжает до FileViewer с sessionId
     act(() => { cap.chatOnOpenFile!('docs/a.md', 'chatA'); });
     await act(async () => { vi.advanceTimersByTime(100); });
     expect(cap.viewer, 'контроль: из чата — с sessionId').toEqual({ filePath: 'docs/a.md', sessionId: 'chatA' });
-    expect(treeCap.onOpenFile, 'дерево отдало обработчик открытия').not.toBeNull();
-    act(() => { treeCap.onOpenFile!('docs/a.md'); });
+    // П5: из панели — дифф (портал в body: тулбар с кнопкой возврата)
+    expect(changesPanelMock.onOpenDiff, 'панель отдала обработчик открытия диффа').not.toBeNull();
+    act(() => { changesPanelMock.onOpenDiff!('docs/a.md', false, 'изменён'); });
     await act(async () => { vi.advanceTimersByTime(100); });
-    expect(cap.viewer, 'из дерева — корень проекта, пара сброшена').toEqual({ filePath: 'docs/a.md', sessionId: undefined });
+    expect(findNodeByAttr((globalThis as any).document.body, 'aria-label', 'Назад к изменениям'), 'экран диффа открыт').not.toBeNull();
+    expect(cap.viewer, 'FileViewer не вызывался: пара из чата целы').toEqual({ filePath: 'docs/a.md', sessionId: 'chatA' });
   });
 
   // FS-F1c: якорь taskId привязан к пути файла. Мутация: в WorkspacePage anchorFor(openFileTask, openFile)
@@ -584,11 +592,11 @@ describe('WorkspacePage: sessionId чата доезжает до FileViewer', (
   });
 
   // FS-F1g (конкурентность): страница фичи открыта по-настоящему (cc-open-feature). Файл со страницы
-  // (taskId + branch) → «К фиче»; затем тот же файл из дерева — branch и taskId сброшены (плашки нет),
-  // а подпись остаётся «К фиче» по НАЗНАЧЕНИЮ: страница смонтирована и скрыта за файлом, кнопка ведёт на неё.
-  // Мутации: убрать setOpenFileTask(null) в handleOpenFileFromTree → viewerBranch остаётся → краснеет;
-  // снять backLabel у FileViewer (WorkspacePage) → viewerBackLabel undefined → краснеет.
-  it('FS-F1g: страница фичи открыта — taskId и branch до FileViewer; из дерева — оба сброшены, подпись «К фиче»', async () => {
+  // (taskId + branch) → «К фиче». П5: из панели «Изменения» файл открывается ДИФФОМ — FileViewer
+  // не вызывается, вьюер за экраном диффа хранит якорь страницы фичи (дифф — не открытие файла).
+  // Мутации: убрать setMobileDiff в onOpenDiff (WorkspacePage) → экран диффа не открывается →
+  // краснеет; снять backLabel у FileViewer (WorkspacePage) → viewerBackLabel undefined → краснеет.
+  it('FS-F1g: страница фичи открыта — taskId и branch до FileViewer; из панели — дифф, вьюер не тронут', async () => {
     (globalThis as any).window.innerWidth = 360;
     wsState.leftTab = 'changes';
     const { container } = mountPage();
@@ -606,13 +614,14 @@ describe('WorkspacePage: sessionId чата доезжает до FileViewer', (
     expect(cap.viewerTaskId, 'контроль: taskId со страницы фичи').toBe('t1');
     expect(cap.viewerBranch, 'branch доехал до FileViewer').toBe('feat/x');
     expect(cap.viewerBackLabel, 'со страницы фичи — «К фиче»').toBe('К фиче');
-    expect(treeCap.onOpenFile, 'дерево отдало обработчик открытия').not.toBeNull();
-    expect(treeCap.onOpenFile, 'дерево отдало обработчик открытия').not.toBeNull();
-    act(() => { treeCap.onOpenFile!('docs/a.md'); });
+    // П5: из панели — дифф (портал в body), FileViewer не вызывается
+    expect(changesPanelMock.onOpenDiff, 'панель отдала обработчик открытия диффа').not.toBeNull();
+    act(() => { changesPanelMock.onOpenDiff!('docs/a.md', false, 'изменён'); });
     await act(async () => { vi.advanceTimersByTime(100); });
-    expect(cap.viewerTaskId, 'из дерева taskId сброшен').toBeUndefined();
-    expect(cap.viewerBranch, 'из дерева branch сброшен').toBeUndefined();
-    expect(cap.viewerBackLabel, 'подпись по назначению: страница под файлом жива — «К фиче»').toBe('К фиче');
+    expect(findNodeByAttr((globalThis as any).document.body, 'aria-label', 'Назад к изменениям'), 'экран диффа открыт').not.toBeNull();
+    expect(cap.viewerTaskId, 'вьюер за диффом: taskId не сброшен').toBe('t1');
+    expect(cap.viewerBranch, 'вьюер за диффом: branch не сброшен').toBe('feat/x');
+    expect(cap.viewerBackLabel, 'подпись по назначению: страница под диффом жива — «К фиче»').toBe('К фиче');
   });
 
   // FS-T3/FS-T12: beforeEach грязит viewerBranch/viewerBackLabel значениями и сбрасывает их —
@@ -625,17 +634,22 @@ describe('WorkspacePage: sessionId чата доезжает до FileViewer', (
     expect(cap.viewerBackLabel, 'backLabel прошлого теста не доехал').toBeUndefined();
   });
 
-  it('FS-F1g: страница фичи не открыта — подпись возврата не ставится', async () => {
+  it('FS-F1g: страница фичи не открыта — подпись возврата не ставится, панель открывает дифф', async () => {
     (globalThis as any).window.innerWidth = 360;
     wsState.leftTab = 'changes';
     const { container } = mountPage();
     await act(async () => { vi.advanceTimersByTime(100); });
     await openChangesSheet(container);
-    expect(treeCap.onOpenFile, 'дерево отдало обработчик открытия').not.toBeNull();
-    act(() => { treeCap.onOpenFile!('docs/a.md'); });
+    // Контроль: открытие из чата без страницы фичи — FileViewer отрисован, подписи возврата нет
+    act(() => { cap.chatOnOpenFile!('docs/a.md'); });
     await act(async () => { vi.advanceTimersByTime(100); });
     expect(cap.viewer?.filePath).toBe('docs/a.md');
-    expect(cap.viewerBackLabel).toBeUndefined();
+    expect(cap.viewerBackLabel, 'без страницы фичи подписи возврата нет').toBeUndefined();
+    // П5: из панели — дифф (портал в body)
+    expect(changesPanelMock.onOpenDiff, 'панель отдала обработчик открытия диффа').not.toBeNull();
+    act(() => { changesPanelMock.onOpenDiff!('docs/a.md', false, 'изменён'); });
+    await act(async () => { vi.advanceTimersByTime(100); });
+    expect(findNodeByAttr((globalThis as any).document.body, 'aria-label', 'Назад к изменениям'), 'экран диффа открыт').not.toBeNull();
   });
 
   // ChatPanel и стена в fake-DOM целиком не монтируются — их звенья проверяем по исходнику.

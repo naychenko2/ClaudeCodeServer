@@ -63,6 +63,14 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
     // чтения секции LocalModelStats (связывание в Program.cs).
     private readonly IOptions<LocalModelStatsMediaOptions> _mediaOptions = mediaOptions;
 
+    // Режим поставщика картинок (data/local-media-provider.json): gateway — медиа-стенд на
+    // стороне поставщика, своё железо к локальным картинкам отношения не имеет (ADR-043 §7):
+    // «Железо» и «Загружено сейчас» в stats/media честно пустые. Опционально: подсистема
+    // images отключаема — без неё режима gateway нет.
+    private bool GatewayMode => HttpContext.RequestServices
+        .GetService<ClaudeHomeServer.Services.Images.LocalMedia.LocalMediaProviderSettingsStore>()
+        ?.Read().IsGateway == true;
+
     private string? UserId => User.FindFirstValue(JwtRegisteredClaimNames.Sub);
 
     // Роль admin: «Текст» — только админ, «Медиа» — любой аутентифицированный.
@@ -633,15 +641,16 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
                 Version = snap.Version,
             },
             Slots = new MediaSlotsDto { Used = snap.SlotsUsed, Limit = snap.SlotsLimit },
-            Gpus = gpus,
+            // gateway: стенд на стороне поставщика — gpu/загруженные модели свои не перечисляем
+            Gpus = GatewayMode ? null : gpus,
             // «Загружено сейчас»: имена моделей с узла; null — узел не сообщает (маршрут не установлен)
-            LoadedModels = snap.LoadedModels.Count > 0 ? [.. snap.LoadedModels] : null,
+            LoadedModels = GatewayMode || snap.LoadedModels.Count == 0 ? null : [.. snap.LoadedModels],
             Running = running,
             Queue = queue,
             LastHour = lastHour,
             Unsupported = [.. snap.Unsupported],
-            // Только админ (scope "all"): у не-админа поля нет.
-            Hardware = isAdmin ? _hardware?.Brief() : null,
+            // Только админ (scope "all"); gateway — «Железо» пустая: стенд у поставщика (ADR-043 §7).
+            Hardware = isAdmin && !GatewayMode ? _hardware?.Brief() : null,
         });
     }
 

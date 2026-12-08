@@ -40,6 +40,10 @@ public class MediaGatewayController(
     // Шов: подсистема images отключаема — без неё сервис не зарегистрирован (GetService → null)
     private ILocalImageMedia? Media => services.GetService<ILocalImageMedia>();
 
+    // Реестр прогонов вертикали Images (журнал истории): опционально, как Media — подсистема
+    // images отключаема, без неё журнал не пишется (задачи шлюза живут только в registry)
+    private ComfyPromptLedger? Ledger => services.GetService<ComfyPromptLedger>();
+
     private bool Enabled => options.CurrentValue.Enabled;
 
     // Белый список полей тела: всё, чего в контракте v1 нет (lora, путь, граф, ...), — 400.
@@ -109,7 +113,7 @@ public class MediaGatewayController(
             {
                 if (job.Ticket is not { } ticket) continue;
                 var poll = await media.PollAsync(ticket, ct);
-                registry.SetState(job.Id, poll.State);
+                TrackState(job, poll);
                 if (poll.QueuePosition is int position) positions.Add(position);
             }
         }
@@ -188,7 +192,7 @@ public class MediaGatewayController(
         if (job is null || job.Ticket is not { } ticket) return JobNotFound();
 
         var poll = await media.PollAsync(ticket, ct);
-        registry.SetState(job.Id, poll.State);
+        TrackState(job, poll);
         return Ok(new MediaGatewayJobStatusResponse(
             job.Id, StateString(poll.State), poll.QueuePosition, job.EtaSeconds, poll.Error));
     }
@@ -208,7 +212,7 @@ public class MediaGatewayController(
         if (job is null || job.Ticket is not { } ticket) return JobNotFound();
 
         var poll = await media.PollAsync(ticket, ct);
-        registry.SetState(job.Id, poll.State);
+        TrackState(job, poll);
         if (poll.State != LocalImageState.Completed)
         {
             // Не 404: задача своя и жива, просто ещё не готова — «попробуй позже»
@@ -238,7 +242,7 @@ public class MediaGatewayController(
         if (job is null || job.Ticket is not { } ticket) return JobNotFound();
 
         var poll = await media.PollAsync(ticket, ct);
-        registry.SetState(job.Id, poll.State);
+        TrackState(job, poll);
 
         if (poll.State is LocalImageState.Completed or LocalImageState.Failed)
         {
@@ -262,6 +266,9 @@ public class MediaGatewayController(
         }
 
         registry.Remove(job.Id, installId);
+        // Снятие из очереди — исход cancelled в журнале (дедуп даёт ledger: повторный Complete
+        // на записи, уже ушедшей в кольцо, — no-op)
+        Ledger?.Complete(job.Id, "cancelled", RunSecondsOf(Ledger, job.Id), null);
         return NoContent();
     }
 
@@ -279,7 +286,7 @@ public class MediaGatewayController(
         {
             if (own.Ticket is not { } ownTicket) continue;
             var poll = await media.PollAsync(ownTicket, ct);
-            registry.SetState(own.Id, poll.State);
+            TrackState(own, poll);
         }
 
         var maxQueued = options.CurrentValue.MaxQueuedPerInstall;
@@ -321,6 +328,11 @@ public class MediaGatewayController(
         }
 
         registry.SetTicket(job.Id, ticket);
+        // Журнал истории (К6, ADR-043 §5): enqueued под ключом = id задачи шлюза (не prompt_id
+        // ComfyUI, которого площадка не знает), источник media-gateway. Промпт не пишем —
+        // контент площадки у нас не хранится; модель и параметры — да.
+        Ledger?.Register(job.Id, origin, job.EtaSeconds, new LocalRunDetails(
+            req.Model ?? LocalImageModels.Quality, prompt: "", @params: new LocalRunParams(Count: req.Count)));
         logger.LogInformation("Шлюз: инсталляция {Install}, операция {Op}, модель {Model} — задача {Job} в очереди",
             installId, req.Op, req.Model ?? "qwen", job.Id);
         return Ok(new MediaGatewayJobSubmitResponse(job.Id));
@@ -373,6 +385,35 @@ public class MediaGatewayController(
         return null;
     }
 
+    // ── Журнал истории (К6, ADR-043 §5) ─────────────────────────────────────────
+
+    // Опрос шва → журнал: started при первом Running, finished при первом терминальном.
+    // Дедуп даёт реестр: MarkStarted пишет started один раз, Complete переносит запись в
+    // кольцо завершённых и повторный Complete на ней — no-op (ComfyPromptLedger.cs:91–102).
+    // Ключ записи — id задачи шлюза; длительность — по часам шлюза: от постановки
+    // (record.EnqueuedAt) до терминального опроса. poll.Error — недоверенный текст шва,
+    // потолок 500 символов срежет ComfyRunHistory.Finished (MaxErrorLength).
+    private void TrackState(MediaGatewayJobRegistry.Job job, LocalImagePoll poll)
+    {
+        registry.SetState(job.Id, poll.State);
+        var ledger = Ledger;
+        if (ledger is null) return;
+
+        if (poll.State == LocalImageState.Running)
+            ledger.MarkStarted(job.Id);
+
+        if (poll.State is LocalImageState.Completed or LocalImageState.Failed)
+            ledger.Complete(job.Id,
+                poll.State == LocalImageState.Completed ? "completed" : "failed",
+                RunSecondsOf(ledger, job.Id), poll.Error);
+    }
+
+    // Длительность по часам шлюза: от постановки (реестр) до терминального события; реестра
+    // нет — null (журнал переживёт без длительности)
+    private static int? RunSecondsOf(ComfyPromptLedger? ledger, string jobId) =>
+        ledger is not null && ledger.TryGet(jobId, out var record) && record is not null
+            ? (int)(DateTimeOffset.UtcNow - record.EnqueuedAt).TotalSeconds
+            : null;
     // ── Вспомогательное ─────────────────────────────────────────────────────────
 
     private static readonly string[] ModelIds =

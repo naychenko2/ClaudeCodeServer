@@ -32,6 +32,8 @@ public class LocalModelStatsHistoryTests : IClassFixture<LocalModelStatsHistoryT
         // Часы и старт процесса — управляемые: старт индекса фиксирован 2026-10-15 12:00 UTC
         public HistoryHost Clock { get; } = new(processStart: new DateTimeOffset(2026, 10, 15, 12, 0, 0, TimeSpan.Zero));
         public HistoryHost MediaOff { get; } = new(config: ("LocalModelStats:MediaForUsers", "false"));
+        // ADR-043 §7: рубильник AdminForeignContent=false — админ без чужого контента
+        public HistoryHost ForeignOff { get; } = new(config: ("LocalModelStats:AdminForeignContent", "false"));
         // Несуществующий ffmpeg: генерация миниатюры гарантированно не удаётся
         public HistoryHost NoFfmpeg { get; } = new(config: ("AudioDsp:FfmpegPath",
             Path.Combine(Path.GetTempPath(), "no-such-ffmpeg-" + Guid.NewGuid().ToString("N"))));
@@ -41,6 +43,7 @@ public class LocalModelStatsHistoryTests : IClassFixture<LocalModelStatsHistoryT
             Main.Dispose();
             Clock.Dispose();
             MediaOff.Dispose();
+            ForeignOff.Dispose();
             NoFfmpeg.Dispose();
         }
     }
@@ -387,6 +390,86 @@ public class LocalModelStatsHistoryTests : IClassFixture<LocalModelStatsHistoryT
         // Своя запись → 200 (файл отдаётся).
         var respOwn = await h.NonAdmin.GetAsync("/api/local-model/history/p_nonadmin/file");
         respOwn.StatusCode.Should().Be(HttpStatusCode.OK, "своя запись — 200");
+    }
+
+    // ─── AdminForeignContent=false (ADR-043 §7, К6) ──────────────────────────────
+
+    // Админ при выключенном рубильнике видит чужие строки (кто, когда, что, исход), но без
+    // промпта; своя — с промптом. При true — поведение прежнее (промпт у обеих).
+    // Мутация: не маскировать чужие строки в индексе — тест краснеет.
+    [Fact]
+    public async Task AdminForeignOff_ChuzhayaBezPrompta_SvoyaSPromptom()
+    {
+        using var h = new Harness(_hosts.ForeignOff, "test-source", null);
+        h.WriteRecord("p_own", "test-source");                            // своя (админа)
+        h.WriteRecord("p_foreign", "test-source", ownerId: h.NonAdminId); // чужая для админа
+
+        var resp = await h.Admin.GetAsync("/api/local-model/history");
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        // Строки видны (не 404, не фильтр): «кто, когда, что, исход» остаются
+        Ids(body).Should().BeEquivalentTo("p_own", "p_foreign");
+        var own = body.GetProperty("records").EnumerateArray()
+            .Single(r => r.GetProperty("id").GetString() == "p_own");
+        own.GetProperty("prompt").GetString().Should().Be("a cat", "своя запись — с промптом");
+        own.GetProperty("owner").GetString().Should().NotBeNullOrEmpty();
+        var foreign = body.GetProperty("records").EnumerateArray()
+            .Single(r => r.GetProperty("id").GetString() == "p_foreign");
+        foreign.GetProperty("prompt").GetString().Should().BeNullOrEmpty("чужая запись — без промпта");
+        foreign.GetProperty("owner").GetString().Should().Be(TestWebApplicationFactory.SecondUsername,
+            "«кто» — логин владельца остаётся");
+
+        // При true поведение прежнее: чужая строка с промптом
+        using var hTrue = new Harness(_hosts.Main, "test-source", null);
+        hTrue.WriteRecord("p_foreign", "test-source", ownerId: hTrue.NonAdminId);
+        var respTrue = await hTrue.Admin.GetAsync("/api/local-model/history");
+        var bodyTrue = await respTrue.Content.ReadFromJsonAsync<JsonElement>();
+        bodyTrue.GetProperty("records").EnumerateArray()
+            .Single(r => r.GetProperty("id").GetString() == "p_foreign")
+            .GetProperty("prompt").GetString().Should().Be("a cat", "при true — как раньше");
+    }
+
+    // Админ при false: файл чужой записи → 404 (вместе с миниатюрой — проверка одна, до ветки
+    // size); своя — 200. При true — файл чужой отдаётся (200).
+    // Мутация: снять проверку владельца для админа — тест краснеет.
+    [Fact]
+    public async Task AdminForeignOff_FileChuzhoy_404_Svoy200()
+    {
+        using var file = new TempFile();
+        using var h = new Harness(_hosts.ForeignOff, "test-source",
+            (r, n) => new MediaHistoryResolution(1, file.FilePath, "image/png", null));
+        h.WriteRecord("p_own", "test-source");
+        h.WriteRecord("p_foreign", "test-source", ownerId: h.NonAdminId);
+
+        var foreignFull = await h.Admin.GetAsync("/api/local-model/history/p_foreign/file");
+        foreignFull.StatusCode.Should().Be(HttpStatusCode.NotFound, "чужой файл при false — 404");
+        var foreignThumb = await h.Admin.GetAsync("/api/local-model/history/p_foreign/file?size=thumb");
+        foreignThumb.StatusCode.Should().Be(HttpStatusCode.NotFound, "миниатюра чужой — та же проверка");
+        var own = await h.Admin.GetAsync("/api/local-model/history/p_own/file");
+        own.StatusCode.Should().Be(HttpStatusCode.OK, "свой файл при false — 200");
+
+        // При true — прежнее поведение: админ получает файл чужой записи
+        using var hTrue = new Harness(_hosts.Main, "test-source",
+            (r, n) => new MediaHistoryResolution(1, file.FilePath, "image/png", null));
+        hTrue.WriteRecord("p_foreign", "test-source", ownerId: hTrue.NonAdminId);
+        var respTrue = await hTrue.Admin.GetAsync("/api/local-model/history/p_foreign/file");
+        respTrue.StatusCode.Should().Be(HttpStatusCode.OK, "при true — как раньше");
+    }
+
+    // ─── media-gateway: результата в истории нет — 410 no_result (ADR-043 §5, К6) ──
+
+    // Источник подбирается по origin.Source записи: фейк харнесса остаётся test-source,
+    // запись — media-gateway, отвечать должен БОЕВОЙ MediaGatewayHistorySource.
+    // Мутация: убрать регистрацию — контроллер отвечает source_disabled, тест краснеет.
+    [Fact]
+    public async Task MediaGateway_Zapis_File_410NoResult()
+    {
+        using var h = new Harness(_hosts.Main, "test-source", null);
+        h.WriteRecord("p_gw", "media-gateway", ownerId: h.AdminId);
+        var resp = await h.Admin.GetAsync("/api/local-model/history/p_gw/file");
+        resp.StatusCode.Should().Be(HttpStatusCode.Gone);
+        var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("reason").GetString().Should().Be("no_result");
     }
 
     // ─── fail-closed: пустой владелец не расширяет выдачу (ADR-030, 2026-10-18) ─────────

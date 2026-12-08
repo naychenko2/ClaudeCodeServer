@@ -33,6 +33,12 @@ public sealed class MediaHistoryQuery
     public string? Cursor { get; init; }
     // Лимит (по умолчанию 50)
     public int Limit { get; init; } = PageLimit;
+    // Рубильник AdminForeignContent=false (ADR-043 §7): маскировать промпт/параметры чужих строк.
+    // Чужой — владелец записи != ViewerId; записи без origin считаются чужими (fail-closed).
+    // «Кто, когда, что, исход» остаётся: owner/model/op/время/статус не маскируются.
+    public bool HideForeignContent { get; init; }
+    // Кто смотрит (id): сравнение с Origin.OwnerId записи при HideForeignContent.
+    public string? ViewerId { get; init; }
 }
 
 // Строка списка: одна запись. JSON-имена стабильны (фронт, Кира).

@@ -119,7 +119,8 @@ public sealed class MediaHistoryIndex : IMediaHistoryEventSink, IDisposable
         return new MediaHistoryPage
         {
             // scope "self" (не-админ) — логин владельца не раскрываем (только свои записи).
-            Records = page.Select(r => ToDto(r, q.Scope == "self")).ToList(),
+            // AdminForeignContent=false (ADR-043 §7): промпт/параметры чужих строк — null.
+            Records = page.Select(r => ToDto(r, q.Scope == "self", q.HideForeignContent, q.ViewerId)).ToList(),
             NextCursor = nextCursor,
             Counters = counters,
             Scope = q.Scope,
@@ -208,24 +209,33 @@ public sealed class MediaHistoryIndex : IMediaHistoryEventSink, IDisposable
         r.Origin?.OwnerId is { } owner ? _users.GetById(owner)?.Username : null;
 
     // hideOwner — не-админ (scope "self"): логин владельца не раскрываем (только свои).
-    private MediaHistoryRecordDto ToDto(MediaHistoryRecord r, bool hideOwner) => new()
+    // hideForeignContent (AdminForeignContent=false, ADR-043 §7): промпт/параметры чужих
+    // записей — null («кто, когда, что, исход» остаётся); чужой — владелец != viewerId,
+    // без origin — чужая (fail-closed).
+    private MediaHistoryRecordDto ToDto(MediaHistoryRecord r, bool hideOwner, bool hideForeignContent, string? viewerId)
     {
-        Id = r.PromptId,
-        Kind = r.Kind,
-        Op = r.Op,
-        Model = r.Model,
-        Prompt = r.Prompt,
-        Params = r.Params,
-        Owner = hideOwner ? null : OwnerLogin(r),
-        Status = r.Status,
-        Outcome = r.FinishedAt is not null ? r.Outcome : null,
-        Error = r.Error,
-        RunSeconds = r.RunSeconds,
-        EnqueuedAt = r.EnqueuedAt,
-        StartedAt = r.StartedAt,
-        FinishedAt = r.FinishedAt,
-        Source = r.Origin?.Source,
-    };
+        // fail-closed: запись без origin не подтверждает владельца — считаем чужой
+        var foreign = r.Origin?.OwnerId is not { } ownerId || ownerId != viewerId;
+        var masked = hideForeignContent && foreign;
+        return new MediaHistoryRecordDto
+        {
+            Id = r.PromptId,
+            Kind = r.Kind,
+            Op = r.Op,
+            Model = r.Model,
+            Prompt = masked ? null : r.Prompt,
+            Params = masked ? null : r.Params,
+            Owner = hideOwner ? null : OwnerLogin(r),
+            Status = r.Status,
+            Outcome = r.FinishedAt is not null ? r.Outcome : null,
+            Error = r.Error,
+            RunSeconds = r.RunSeconds,
+            EnqueuedAt = r.EnqueuedAt,
+            StartedAt = r.StartedAt,
+            FinishedAt = r.FinishedAt,
+            Source = r.Origin?.Source,
+        };
+    }
 
     // Курсор = base64("{ticks}|{promptId}"): стабильный ключ (время desc, promptId)
     private static string EncodeCursor(DateTimeOffset time, string promptId) =>

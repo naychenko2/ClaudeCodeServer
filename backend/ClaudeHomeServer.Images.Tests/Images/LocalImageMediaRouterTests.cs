@@ -89,7 +89,7 @@ public class LocalImageMediaRouterTests : IDisposable
         var store = Store(LocalMediaProviderSettings.ModeComfy);
         var local = new LocalImageMediaAdapter(Comfy(config), config, NullLogger<LocalImageMediaAdapter>.Instance,
             provider: store);
-        var remote = new RemoteImageMediaAdapter(Gateway(), store, NullLogger<RemoteImageMediaAdapter>.Instance);
+        var remote = new RemoteImageMediaAdapter(Gateway(), store, ledger: null, log: NullLogger<RemoteImageMediaAdapter>.Instance);
         var router = Router(local, remote, store);
 
         // comfy: задача уходит в ComfyUI
@@ -278,7 +278,7 @@ public class LocalImageMediaRouterTests : IDisposable
         var store = Store(LocalMediaProviderSettings.ModeGateway);
         var local = new LocalImageMediaAdapter(Comfy(config), config, NullLogger<LocalImageMediaAdapter>.Instance,
             provider: store);
-        var remote = new RemoteImageMediaAdapter(Gateway(), store, NullLogger<RemoteImageMediaAdapter>.Instance);
+        var remote = new RemoteImageMediaAdapter(Gateway(), store, ledger: null, log: NullLogger<RemoteImageMediaAdapter>.Instance);
         var router = Router(local, remote, store);
 
         var pose = await router.FacePoseAsync([LocalMediaTestImages.Png(8, 8)], default);

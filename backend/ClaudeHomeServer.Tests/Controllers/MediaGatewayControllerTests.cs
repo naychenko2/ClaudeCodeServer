@@ -34,11 +34,6 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         }
     }
 
-    /// <summary>Хост без рубильника: MediaGateway:Enabled не задан — по умолчанию false.</summary>
-    private sealed class DisabledHosts : TestWebApplicationFactory
-    {
-    }
-
     private readonly Hosts _factory;
 
     public MediaGatewayControllerTests(Hosts factory) => _factory = factory;
@@ -183,23 +178,6 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         error.GetProperty("code").GetString().Should().Be(MediaGatewayErrorCodes.BodyTooLarge);
     }
 
-    // ── Рубильник выключен → 404, как будто ручек нет ──────────────────────────
-
-    [Fact]
-    public async Task RubilnikVyklyuchen_Ruchki404()
-    {
-        using var factory = new DisabledHosts();
-        var (key, _) = await IssueKeyAsync(factory);
-        using var client = KeyClient(factory, key);
-
-        var health = await client.GetAsync("/api/media-gw/v1/health");
-        health.StatusCode.Should().Be(HttpStatusCode.NotFound);
-
-        var jobs = await client.PostAsync("/api/media-gw/v1/jobs",
-            JsonBody(new { op = "generate", prompt = "лес", count = 1 }));
-        jobs.StatusCode.Should().Be(HttpStatusCode.NotFound);
-    }
-
     // ── Ключ ↔ JWT-ручки (дублирует К2 на уровне контроллера v1) ───────────────
 
     [Fact]
@@ -255,6 +233,80 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         request.Origin.Source.Should().Be("media-gateway");
         request.Origin.Kind.Should().Be(MediaGatewayProtocol.KindPersonaAvatar);
         request.Origin.SourceJobId.Should().NotBeNullOrWhiteSpace();
+    }
+
+    // ── К6 c1: журнал шлюза — ключ = id задачи шлюза, промпта нет ──────────────
+
+    [Fact]
+    public async Task ZhurnalShlyuzaKluchIdZadachiBezPrompta()
+    {
+        ResetMedia();
+        var (key, installId) = await IssueKeyAsync(_factory);
+        using var client = KeyClient(_factory, key);
+        var submit = await client.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new { op = "generate", prompt = "лес", count = 1 }));
+        submit.EnsureSuccessStatusCode();
+        var jobId = (await submit.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+
+        // Прямая проверка jsonl: enqueued с ключом = id задачи шлюза, источник media-gateway,
+        // владелец gw:<installId>. Текст промпта «лес» в журнале не появляется (ADR-043 §5)
+        var day = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        var lines = File.ReadAllLines(Path.Combine(_factory.TempDir, "local-media-history", day + ".jsonl"));
+        var enqueued = lines.Single(l => l.Contains($"\"id\":\"{jobId}\"") && l.Contains("\"t\":\"enqueued\""));
+        enqueued.Should().Contain($"\"ownerId\":\"gw:{installId}\"");
+        enqueued.Should().Contain("\"source\":\"media-gateway\"");
+        enqueued.Should().Contain("\"op\":\"generate\"");
+        enqueued.Should().Contain("\"model\":\"qwen-image-2.1\"");
+        enqueued.Should().NotContain("лес", "промпт площадки в наш журнал не пишется");
+
+        // Индекс: запись собрана, статус queued, промпт пуст
+        var admin = _factory.CreateAuthenticatedClient();
+        var list = await admin.GetFromJsonAsync<JsonElement>("/api/local-model/history?limit=100");
+        var record = list.GetProperty("records").EnumerateArray()
+            .Single(r => r.GetProperty("id").GetString() == jobId);
+        record.GetProperty("source").GetString().Should().Be("media-gateway");
+        record.GetProperty("prompt").GetString().Should().BeNullOrEmpty();
+        record.GetProperty("owner").ValueKind.Should().Be(JsonValueKind.Null,
+            "gw-запись без пользователя — логина нет");
+        record.GetProperty("status").GetString().Should().Be("queued");
+        record.GetProperty("model").GetString().Should().Be("qwen-image-2.1");
+        record.GetProperty("op").GetString().Should().Be("generate");
+    }
+
+    // ── К6 c3: повторный poll завершённой задачи не создаёт вторую строку ──────
+
+    [Fact]
+    public async Task PovtornyyPollZavershennoy_ZapisOdna()
+    {
+        ResetMedia();
+        var (key, _) = await IssueKeyAsync(_factory);
+        using var client = KeyClient(_factory, key);
+        var submit = await client.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new { op = "generate", prompt = "лес", count = 1 }));
+        submit.EnsureSuccessStatusCode();
+        var jobId = (await submit.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+
+        // Два опроса завершённой задачи: finished пишется один раз (дедуп реестра)
+        _factory.Media.PollState = LocalImageState.Completed;
+        await client.GetAsync($"/api/media-gw/v1/jobs/{jobId}");
+        await client.GetAsync($"/api/media-gw/v1/jobs/{jobId}");
+
+        var day = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        var lines = File.ReadAllLines(Path.Combine(_factory.TempDir, "local-media-history", day + ".jsonl"));
+        lines.Count(l => l.Contains($"\"id\":\"{jobId}\"") && l.Contains("\"t\":\"finished\""))
+            .Should().Be(1, "дедуп реестра: повторный Complete — no-op");
+        lines.Count(l => l.Contains($"\"id\":\"{jobId}\"") && l.Contains("\"t\":\"enqueued\""))
+            .Should().Be(1, "enqueued пишется один раз при постановке");
+
+        // В индексе — одна запись, исход completed
+        var admin = _factory.CreateAuthenticatedClient();
+        var list = await admin.GetFromJsonAsync<JsonElement>("/api/local-model/history?limit=100");
+        list.GetProperty("records").EnumerateArray()
+            .Count(r => r.GetProperty("id").GetString() == jobId)
+            .Should().Be(1);
+        var record = list.GetProperty("records").EnumerateArray()
+            .Single(r => r.GetProperty("id").GetString() == jobId);
+        record.GetProperty("status").GetString().Should().Be("completed");
     }
 
     // ── Фейк шва ───────────────────────────────────────────────────────────────

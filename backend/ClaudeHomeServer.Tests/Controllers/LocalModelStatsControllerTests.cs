@@ -1284,6 +1284,59 @@ public class LocalModelStatsControllerTests : IClassFixture<LocalModelStatsContr
         body.GetProperty("scope").GetString().Should().Be("all");
     }
 
+    // Режим поставщика gateway (ADR-043 §7): стенд на стороне поставщика — «Железо» и
+    // «Загружено сейчас» в stats/media честно пустые (hardware/gpus/loadedModels пусты), своё
+    // железо к локальным картинкам отношения не имеет. Папки-файл нет — comfy: как раньше
+    // (gpu и модели узла приходят). Мутация: не гасить блоки в gateway — gpus приходят, тест краснеет.
+    [Fact]
+    public async Task Media_GatewayMode_ZhelezoIGruzkaPusty()
+    {
+        var fake = new FakeComfyStats();
+        var factory = _hosts.Plain.UseComfy(fake);
+        using var admin = factory.CreateAuthenticatedClient();
+        fake.Snapshot = new ComfyMediaStatsSnapshot(
+            Configured: true,
+            Status: "working",
+            DownSince: null,
+            Version: "1.0",
+            Gpus: [new ComfyGpuInfo(0, "", "NVIDIA GeForce RTX 3090", 97, 21874, 24576, 71, 338, 350)],
+            LoadedModels: ["qwen_image.safetensors"],
+            SlotsUsed: 1,
+            SlotsLimit: 4,
+            Running: [],
+            Queue: [],
+            LastHour: [],
+            Unsupported: []);
+
+        // gateway-режим включается файлом поставщика рядом с DataPath (чтение живьём);
+        // хост стартует лениво — каталог создаём сами
+        Directory.CreateDirectory(factory.TempDir);
+        var providerFile = Path.Combine(factory.TempDir, "local-media-provider.json");
+        File.WriteAllText(providerFile, """{"mode":"gateway"}""");
+        try
+        {
+            var resp = await admin.GetAsync("/api/local-model/stats/media");
+            resp.EnsureSuccessStatusCode();
+            var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
+            // Hardware с WhenWritingNull: при null поля в JSON нет вовсе
+            body.TryGetProperty("hardware", out _).Should().BeFalse("«Железо» — стенд на стороне поставщика");
+            body.GetProperty("gpus").ValueKind.Should().Be(JsonValueKind.Null, "gpu площадки — не наши gpu");
+            body.GetProperty("loadedModels").ValueKind.Should().Be(JsonValueKind.Null,
+                "«Загружено сейчас» — модели стенда поставщика");
+        }
+        finally
+        {
+            File.Delete(providerFile);
+        }
+
+        // comfy (файла нет) — прежнее поведение: gpu и модели узла приходят
+        var comfy = await admin.GetAsync("/api/local-model/stats/media");
+        comfy.EnsureSuccessStatusCode();
+        var comfyBody = await comfy.Content.ReadFromJsonAsync<JsonElement>();
+        comfyBody.GetProperty("gpus").GetArrayLength().Should().Be(1, "в comfy — как раньше");
+        comfyBody.GetProperty("loadedModels").GetArrayLength().Should().Be(1);
+    }
+
     // ─── Второй стенд (Б3c): регрессия основного ответа ─────────────────────────────────
 
     // Снапшот снят на коде ДО Б3c (временным StatsSnapshotCapture, та же фикстура): ответ

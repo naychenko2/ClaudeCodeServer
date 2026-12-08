@@ -39,11 +39,13 @@ public class ChildRulesControllerTests : IClassFixture<ChildRulesControllerTests
             // Политика — цепочка обёрток (см. ниже): RacePolicy для одного ребёнка по имени роняет
             // профиль после первого чтения (тот же приём, что у ChildStatusControllerTests);
             // VanishingPolicy поверх неё для другого — гасит профиль после второго успешного
-            // чтения с момента взвода тестом. Для всех прочих — точная делегация боевой политике.
+            // чтения с момента взвода тестом; RouteChangePolicy для третьего — меняет маршрут
+            // профиля при чтении из сверки запуска (детерминированный repro гонки «PUT ↔ вход»,
+            // Г32 c4). Для всех прочих — точная делегация боевой политике.
             services.AddSingleton<IChildModePolicy>(sp =>
             {
                 var users = sp.GetRequiredService<IUserStore>();
-                return new VanishingPolicy(new RacePolicy(users), users);
+                return new VanishingPolicy(new RouteChangePolicy(new RacePolicy(users), users), users);
             });
         };
     }
@@ -56,6 +58,11 @@ public class ChildRulesControllerTests : IClassFixture<ChildRulesControllerTests
     // обёртка гасит после второго успешного чтения с момента взвода — гейт и первая
     // проверка контроллера проходят по живому профилю, вторая проверка и запись — уже без него.
     private const string VanishUsername = "kid-rules-profile-vanish";
+
+    // Ребёнок детерминированного repro гонки «PUT ↔ вход» (Г32 c4): единственный, чей профиль
+    // обёртка меняет при чтении из сверки запуска (LaunchMismatch) — сверка видит новый маршрут,
+    // а чат правил ещё на старом (догон читал старый профиль).
+    private const string RouteChangeUsername = "kid-rules-catchup-det";
 
     /// <summary>
     /// Обёртка боевой политики, воспроизводящая гонку гейта и контроллера — одну из дорог к
@@ -93,6 +100,9 @@ public class ChildRulesControllerTests : IClassFixture<ChildRulesControllerTests
         private bool _armed;
         private int _armedReads;
 
+        // Соседняя обёртка цепочки (RouteChangePolicy) — для взвода тестом гонки «PUT ↔ вход».
+        internal IChildModePolicy Inner => inner;
+
         public void Arm() => _armed = true;
 
         public ChildPolicySnapshot? For(string ownerId)
@@ -103,6 +113,44 @@ public class ChildRulesControllerTests : IClassFixture<ChildRulesControllerTests
                 ++_armedReads == 2)
                 users.GetById(ownerId)!.ChildMode = null;
             return snapshot;
+        }
+    }
+
+    /// <summary>
+    /// Детерминированный repro гонки «PUT ↔ вход» (Г32 c4): с момента взвода меняет маршрут ребёнка
+    /// в сторе (kids-api/sonnet → deepseek) в тот момент, когда чтение профиля приходит из сверки
+    /// запуска (LaunchMismatch в стеке) — так, будто параллельный PUT админа зафиксировал новый
+    /// маршрут, а чат правил ещё не перезакреплён (RepinChildRulesAsync PUT'а зовётся только после
+    /// провижна). Догон (LiveRulesRouteFor) к этому моменту уже видел СТАРЫЙ профиль, а сверка
+    /// видит НОВЫЙ, чат на старом → расхождение. Без повторного догона в Start вход отказал бы
+    /// 409 chat_mismatch; с ним — догон тянет чат за живым профилем и вход 200. Тот же приём,
+    /// что у RacePolicy/VanishingPolicy: обёртка симулирует «правку взрослого посреди запроса».
+    /// </summary>
+    private sealed class RouteChangePolicy(IChildModePolicy inner, IUserStore users) : IChildModePolicy
+    {
+        private bool _armed;
+
+        public void Arm() => _armed = true;
+
+        public ChildPolicySnapshot? For(string ownerId)
+        {
+            if (_armed && users.GetById(ownerId) is { Username: RouteChangeUsername, ChildMode: { } profile })
+            {
+                // Маршрут меняется, когда чтение пришло из сверки запуска (LaunchMismatch в стеке):
+                // догон (LiveRulesRouteFor) уже видел СТАРЫЙ профиль, а сверка обязана увидеть НОВЫЙ —
+                // это и есть гонка «PUT ↔ вход» (Г32 c4). Скан стека, а не номер чтения: сверка —
+                // не последнее чтение по счёту (политику читает и limits.Evaluate в FirstEntryRefusal),
+                // и индекс был бы хрупок. Догон (LiveRulesRouteFor) в стеке LaunchMismatch не имеет —
+                // он остаётся на старом профиле, чат не трогает.
+                var frames = new System.Diagnostics.StackTrace(1, false).GetFrames();
+                if (frames is not null
+                    && Array.Exists(frames, f => f.GetMethod()?.Name == nameof(ChildModeGate.LaunchMismatch)))
+                {
+                    profile.ProviderKey = "deepseek";
+                    profile.Model = "deepseek-v4-pro";
+                }
+            }
+            return inner.For(ownerId);
         }
     }
 
@@ -661,6 +709,38 @@ public class ChildRulesControllerTests : IClassFixture<ChildRulesControllerTests
         File.Exists(dst).Should().BeTrue("копия транскрипта — одна");
         Sessions.GetProjectlessChats(id).Count(c => c.OnboardingKind == OnboardingKinds.ChildRules)
             .Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Start_ParallelnyPutMezhduDogonomISverkoy_PovtornyDogonDaet200()
+    {
+        // Детерминированный repro флейка Start_ParallelnyePutIVhodPosledniyMartBezDvoynogoPereneza
+        // (Г32 c4): гонка «PUT ↔ вход» ловится под нагрузкой редко (окно — между записью профиля PUT
+        // и его RepinChildRulesAsync), поэтому здесь чередование форсировано обёрткой политики:
+        // RouteChangePolicy на чтении из сверки запуска (LaunchMismatch в стеке) меняет маршрут,
+        // как параллельный PUT, зафиксировавший новый маршрут, а чат правил ещё не перезакреплён
+        // (догон читал старый).
+        // Мутация «убрать повторный догон в Start» — красный этот тест: вход получил бы 409
+        // chat_mismatch вместо 200. С повторным догоном — чат дотянут к живому профилю, ровно один переезд.
+        var id = await NewChild(RouteChangeUsername);
+        var client = ChildClient(RouteChangeUsername);
+        var sid = await StartAs(client);
+        var dst = SeedTranscript(id, Sessions.GetById(sid)!, KidsKey, "csid-rules-catchup-det", "deepseek");
+        var before = CountSwitches(sid);
+
+        var policy = (RouteChangePolicy)((VanishingPolicy)_hosts.Services.GetRequiredService<IChildModePolicy>()).Inner;
+        policy.Arm();
+        var (s, b) = await ReadAsync(await client.PostAsync("/api/child/rules/start", null));
+
+        s.Should().Be(HttpStatusCode.OK, $"параллельный вход отказал: {b}");
+        b.GetProperty("sessionId").GetString().Should().Be(sid);
+        var live = Sessions.GetById(sid)!;
+        live.Provider.Should().Be("deepseek", "повторный догон привёл чат к живому профилю");
+        live.Model.Should().Be("deepseek-v4-pro");
+        CountSwitches(sid).Should().Be(before + 1, "повторный догон дал ровно один переезд");
+        File.Exists(dst).Should().BeTrue("транскрипт скопирован в профиль нового поставщика");
+        Sessions.GetProjectlessChats(id).Count(c => c.OnboardingKind == OnboardingKinds.ChildRules)
+            .Should().Be(1, "догон не создаёт второго чата правил");
     }
 
     [Fact]

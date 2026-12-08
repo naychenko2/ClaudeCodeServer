@@ -1037,11 +1037,11 @@ export function RingPillBadge(props: {
   // из константы CTX_PILL_LABEL (минор R-М5): при переименовании метки в rateLimit.ts
   // мобильный guard следует за константой, а не за устаревшим литералом.
   const showCtxLabel = !isMobile;
-  // Структурный признак подписи контекста (минор R-Z3 M1): метка считается ctx, если она
-  // не пустая и не принадлежит подписям окон/провайдера (они — в others). Признак не
-  // зависит от текста метки и начертания: мобильный тест ищет на лице отсутствие
-  // data-pill-label="ctx", а не font-weight.
-  const headLabelIsCtx = head !== null && head.label !== '' && !others.some(o => o.label === head.label);
+  // Структурный признак подписи контекста (минор R-Z3 M1, уточнён R-Z3х, пункт 1):
+  // «это контекст» — свойство кандидата от ringPillHead (RingPillHead.ctx), а не
+  // вычисление по списку others. Маркер data-pill-label="ctx" ставится только подписи
+  // контекста: новый источник подписей в others маркер автоматически не получает.
+  // Мобильный тест ищет на лице отсутствие data-pill-label="ctx", а не font-weight.
   const face: ReactNode = wfActive ? (
     <span style={{ color: C.accent }}>
       WF{activeWorkflow!.phasesTotal > 0 ? ` ${activeWorkflow!.phasesDone}/${activeWorkflow!.phasesTotal}` : ''}
@@ -1065,7 +1065,7 @@ export function RingPillBadge(props: {
     <span style={{ color: C.textMuted }}>—</span>
   ) : (
     <>
-      {head.label && (showCtxLabel || head.label !== CTX_PILL_LABEL) && <><span style={labelStyle} data-pill-label={headLabelIsCtx ? 'ctx' : undefined}>{head.label}</span>{' '}</>}
+      {head.label && (showCtxLabel || head.label !== CTX_PILL_LABEL) && <><span style={labelStyle} data-pill-label={head.ctx ? 'ctx' : undefined}>{head.label}</span>{' '}</>}
       <span style={{ color: head.level === 'normal' ? C.textSecondary : RATE_COLORS[head.level].text }}>{head.text}</span>
     </>
   );

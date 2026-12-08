@@ -319,12 +319,12 @@ describe('RingPillBadge: подпись «Ctx» на лице пилюли (М-5
     const html = renderFace({ isMobile: true });
     expect(html, 'подпись «Ctx» с лица убрана').not.toContain(`>${CTX_PILL_LABEL}</span>`);
     // Инвариант «на мобиле лицо без подписи-метки, КАКОЙ БЫ ОНА НИ БЫЛА» — структурным
-    // признаком вместо начертания (минор R-Z3 M1): компонент помечает подпись
-    // контекста атрибутом data-pill-label="ctx" (в ветке head — по признаку «метка не
-    // пустая и не принадлежит подписям окон/провайдера»). Проверка не зависит ни от текста
-    // метки, ни от веса: смена font-weight в labelStyle/BadgeShell тест не трогает, а
-    // рассинхрон метки в rateLimit.ts (значение в обход CTX_PILL_LABEL) заставляет guard
-    // пропустить метку — она выйдет на лицо с маркером, и тест покраснеет.
+    // признаком вместо начертания (минор R-Z3 M1, уточнён R-Z3х): компонент помечает
+    // подпись контекста атрибутом data-pill-label="ctx" по свойству кандидата
+    // RingPillHead.ctx от ringPillHead. Проверка не зависит ни от текста метки, ни от
+    // веса: смена font-weight в labelStyle/BadgeShell тест не трогает, а рассинхрон
+    // метки в rateLimit.ts (значение в обход CTX_PILL_LABEL) заставляет guard пропустить
+    // метку — она выйдет на лицо с маркером, и тест покраснеет.
     expect(html, 'на лице нет НИКАКОЙ подписи-метки (любая — регресс guard\'а)').not.toContain('data-pill-label="ctx"');
     expect(html, 'процент на месте').toContain('>42%</span>');
     expect(html, 'кольцо (RingIcon) на месте').toContain('<svg');
@@ -341,6 +341,16 @@ describe('RingPillBadge: подпись «Ctx» на лице пилюли (М-5
     expect(html, 'подпись контекста по-прежнему не на лице').not.toContain(`>${CTX_PILL_LABEL}</span>`);
     // Маркер ctx не должен разойтись по чужим подписям: у окна он не проставляется
     expect(html, 'у подписи окна нет маркера ctx').not.toContain('data-pill-label="ctx"');
+  });
+
+  // Проба инварианта (минор R-Z3х, пункт 1): маркер ctx ставится только подписи
+  // контекста. Кандидат с непустой уникальной подписью в others (окно 61% бьёт
+  // контекст 42%) — на десктопе, где подпись видна, маркера на нём нет.
+  it('десктоп, окно в head: подпись окна без маркера ctx', () => {
+    const fiveHour: RateWindow = { limitType: 'five_hour', utilization: 61, pct: 61, hasUtil: true, level: 'normal' };
+    const html = renderFace({ isMobile: false, windows: [fiveHour] });
+    expect(html, 'подпись окна на месте').toContain('>5ч</span>');
+    expect(html, 'на чужой подписи маркера ctx нет').not.toContain('data-pill-label="ctx"');
   });
 
   it('мобил, сжатие: «Ctx …» → «…»', () => {

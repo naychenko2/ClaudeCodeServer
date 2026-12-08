@@ -1210,12 +1210,10 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
             captured[0] = new SessionTeamImplement
             {
                 Stage = t.Stage,
-                StageBeforeDecision = t.StageBeforeDecision,
                 WaveNumber = t.WaveNumber,
                 WaveStartedAt = t.WaveStartedAt,
                 WaveActivityAt = t.WaveActivityAt,
             };
-            t.StageBeforeDecision = t.Stage;
             t.Stage = TeamImplementStage.AwaitingDecision;
             t.WaveStartedAt = null;
             t.WaveActivityAt = null;
@@ -1226,7 +1224,6 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
             claim = new SilentStallClaim(
                 Stage: snap.Stage,
                 WaveNumber: snap.WaveNumber,
-                StageBeforeDecision: snap.StageBeforeDecision,
                 WaveStartedAt: snap.WaveStartedAt,
                 WaveActivityAt: snap.WaveActivityAt);
         }
@@ -1248,17 +1245,15 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
         var rolled = false;
         WithTeamState(sessionId, t =>
         {
-            // Клеймо «живое»: стадия ровно та, что мы поставили в TryClaimSilentStall,
-            // и StageBeforeDecision хранит исходную стадию (Planning/Interview) из снимка.
+            // Клеймо «живое»: стадия ровно та, что мы поставили в TryClaimSilentStall.
             // Любое другое состояние означает, что либо карточка уже опубликована, либо
-            // параллельный путь уже отменил клеймо — откатывать НЕЛЬЗЯ.
-            if (t.Stage != TeamImplementStage.AwaitingDecision
-                || t.StageBeforeDecision != claim.Stage)
+            // параллельный путь уже отменил клеймо — откатывать НЕЛЬЗЯ. (C1b1: CAS по
+            // одной стадии — StageBeforeDecision удалён из клейма и из модели чтения.)
+            if (t.Stage != TeamImplementStage.AwaitingDecision)
             {
                 return true;
             }
             t.Stage = claim.Stage;
-            t.StageBeforeDecision = claim.StageBeforeDecision;
             t.WaveStartedAt = claim.WaveStartedAt;
             t.WaveActivityAt = claim.WaveActivityAt;
             rolled = true;

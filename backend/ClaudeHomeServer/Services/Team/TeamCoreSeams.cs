@@ -335,9 +335,11 @@ internal interface ITeamRunState
 
     /// <summary>
     /// Откатить успешный <see cref="TryClaimSilentStall"/> ТОЛЬКО если состояние всё ещё
-    /// соответствует тому, что оставил клейм: <c>t.Stage == AwaitingDecision</c> и
-    /// <c>t.StageBeforeDecision == claim.Stage</c>. Под локом <see cref="WithTeamState{T}"/>
-    /// восстанавливает <paramref name="claim"/>.<c>Stage</c>, <c>StageBeforeDecision</c>,
+    /// соответствует тому, что оставил клейм: <c>t.Stage == AwaitingDecision</c> (C1b1:
+    /// легаси-поле «стадия до решения» удалено — CAS по одной стадии достаточен, любой
+    /// возврат в работу уводит стадию из AwaitingDecision, и параллельный claim при
+    /// AwaitingDecision невозможен).
+    /// Под локом <see cref="WithTeamState{T}"/> восстанавливает <paramref name="claim"/>.<c>Stage</c>,
     /// <c>WaveStartedAt</c>, <c>WaveActivityAt</c> (<c>WaveNumber</c> не менялся pre-claim'ом,
     /// не трогаем).
     ///
@@ -353,7 +355,8 @@ internal interface ITeamRunState
 /// <summary>
 /// Снимок состояния под локом <see cref="ITeamRunState.WithTeamState{T}"/> ДО мутации в
 /// <see cref="ITeamRunState.TryClaimSilentStall"/>. Содержит ровно те поля, что метод
-/// меняет: <c>Stage</c>, <c>StageBeforeDecision</c>, <c>WaveStartedAt</c>, <c>WaveActivityAt</c>.
+/// меняет: <c>Stage</c>, <c>WaveStartedAt</c>, <c>WaveActivityAt</c> (C1b1: легаси-поле
+/// «стадия до решения» удалено — читатель стадии больше не читает сохранённую стадию штаб-фичи).
 /// <c>WaveNumber</c> идёт полем — он не меняется pre-claim'ом, но нужен для построения
 /// заголовка карточки и потому возвращается вместе со снимком. Живёт на уровне namespace,
 /// чтобы реализация <see cref="ITeamRunState"/> в ядре и оба вызывающих кода видели тип
@@ -363,7 +366,6 @@ internal interface ITeamRunState
 internal readonly record struct SilentStallClaim(
     TeamImplementStage Stage,
     int WaveNumber,
-    TeamImplementStage? StageBeforeDecision,
     DateTime? WaveStartedAt,
     DateTime? WaveActivityAt);
 

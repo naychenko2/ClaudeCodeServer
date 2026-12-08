@@ -150,6 +150,10 @@ internal sealed class TeamEnableService
                         // соответствует только по совпадению (первая вводная тут же переводит
                         // стадию через ResetTeamIterationOnUserInput).
                         Stage = TeamImplementStage.Interview,
+                        // C1b1 (хвост C1a, п.12): Phase в тех же точках, где писался Stage —
+                        // включение режима открывает интервью; читатель стадии (правило 2)
+                        // берёт фазу отсюда.
+                        Phase = TeamImplementPhase.Interview,
                         AutoWaves = autoWaves,
                         CoordinatorPersonaId = coordinatorPersonaId,
                         PlannerPersonaId = plannerPersonaId,
@@ -161,12 +165,6 @@ internal sealed class TeamEnableService
                         FeatureId = featureId,
                     }
                     : null;
-                // Тень (A2, ADR-043 §2): проекция рядом с записью Stage (интервью при включении
-                // режима). Реестра задач у сервиса нет: эпик фичи штаба создаёт FeatureStartService
-                // (B1), проекция от него не зависит. Ветка M4 (правка настроек поверх активного
-                // режима) Stage не пишет — тени у неё нет.
-                if (session.TeamImplement is { } created)
-                    TeamStageProjection.ShadowCompare(sessionId, created.Stage, _history, _run, null, _log);
             }
         }
         if (enabled) _dir.WriteUnlessPrivate(sessionId, ApplyMode);

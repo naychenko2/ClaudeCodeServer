@@ -223,7 +223,9 @@ internal sealed class TeamTurnCompletionService
         // итог при закрытых волнах плана. Карточку не держать: иначе она висит по решённому
         // вопросу, стадия стоит в AwaitingDecision, а человек отвечает кнопкой на уже ненужную
         // эскалацию (прогон Веры P23). Если погасили — перечитываем состояние команды.
-        if (team.Stage == TeamImplementStage.AwaitingDecision
+        // C1b1: стадия — через единый читатель (штаб-фича — проекция, легаси — Stage).
+        if (TeamStageReader.Read(sessionId, team, _history, _run, _tasks, _log)
+                == TeamImplementStage.AwaitingDecision
             && await _sessions.TryAutoResolveTeamBlockerAsync(sessionId, turnText)
             && session.TeamImplement is { } teamAfterResolve)
         {
@@ -238,7 +240,8 @@ internal sealed class TeamTurnCompletionService
         // Координатор в одном ходу снял блокер и попросил решение — карточка развилки не
         // публиковалась; снял блокер и дал team:work — волна не стартовала.
         if (TeamProtocolMarkers.ParseResolvedMarker(turnText) is { } resolvedNote
-            && team.Stage == TeamImplementStage.AwaitingDecision)
+            && TeamStageReader.Read(sessionId, team, _history, _run, _tasks, _log)
+                == TeamImplementStage.AwaitingDecision)
         {
             var openBlockers = (await _history.GetOpenTeamEscalationsAsync(sessionId))
                 .Where(c => c.Kind == TeamEscalationKind.Blocker && c.TaskId is not null)
@@ -326,8 +329,10 @@ internal sealed class TeamTurnCompletionService
         // грейс тишины тут не лечит (это не потолок длительности). ShouldSuppressAsyncAgentStallGuard
         // подавляет гард ТОЛЬКО пока длительность подавления в окне порога (10 мин, см.
         // TeamAsyncAgentStallGuard); дольше — гард поднимает карточку молчаливого тупика.
-        var stalledStage = team.Stage == TeamImplementStage.Interview
-            || (team.Stage == TeamImplementStage.Planning && team.WaveNumber == 0);
+        // C1b1: стадия — через единый читатель.
+        var stalledStageNow = TeamStageReader.Read(sessionId, team, _history, _run, _tasks, _log);
+        var stalledStage = stalledStageNow == TeamImplementStage.Interview
+            || (stalledStageNow == TeamImplementStage.Planning && team.WaveNumber == 0);
         if (stalledStage && !asked && !_run.IsPlanningInFlight(sessionId)
             && !_run.ShouldSuppressAsyncAgentStallGuard(sessionId))
         {
@@ -366,7 +371,7 @@ internal sealed class TeamTurnCompletionService
                     Wave = snapshot.WaveNumber,
                     Actions = TeamEscalationActions.For(TeamEscalationKind.ProductDecision),
                 }
-                : BuildSilentStallEscalation(snapshot, turnText);
+                : BuildSilentStallEscalation(snapshot, turnText, claim.Stage);
             // Публикация карточки ПОСЛЕ успешного claim: если она упадёт (AppendAsync
             // бросил исключение), клеймо откатывается через RollbackSilentStallClaim под
             // тем же WithTeamState. Без отката чат зависнет в AwaitingDecision БЕЗ карточки:
@@ -395,7 +400,9 @@ internal sealed class TeamTurnCompletionService
         // Ход проверки упал (процесс умер, лимит провайдера, ошибка): итог не подведён, но и
         // висеть в «проверке» вечно нельзя — сторож волн сюда не смотрит, а новая вводная
         // из этой стадии не разворачивается. Зовём человека карточкой «проверка не прошла».
-        if (failed && team.Stage == TeamImplementStage.Checking)
+        // C1b1: стадия — через единый читатель.
+        var endStage = TeamStageReader.Read(sessionId, team, _history, _run, _tasks, _log);
+        if (failed && endStage == TeamImplementStage.Checking)
         {
             await _sessions.RaiseCoordinatorEscalationAsync(sessionId, TeamEscalationKind.CheckFailed,
                 "Ход проверки завершился ошибкой — итог итерации не подведён. "
@@ -405,13 +412,13 @@ internal sealed class TeamTurnCompletionService
 
         // Проверка завершилась без эскалации — итерация закрыта, режим ждёт следующую вводную
         // (сам режим при этом НЕ выключается: выключает его только человек из бейджа).
-        if (!failed && team.Stage == TeamImplementStage.Checking)
+        if (!failed && endStage == TeamImplementStage.Checking)
         {
             _run.WithTeamState(sessionId, t =>
             {
                 t.Stage = TeamImplementStage.Idle;
-                // Тень (A2, ADR-043 §2): проекция рядом с записью Stage.
-                TeamStageProjection.ShadowCompare(sessionId, t.Stage, _history, _run, _tasks, _log);
+                // C1b1 (хвост C1a, п.12): Phase в тех же точках, где писался Stage.
+                t.Phase = TeamImplementPhase.None;
                 t.WaveStartedAt = null;
                 t.WaveActivityAt = null;
                 return true;
@@ -482,7 +489,8 @@ internal sealed class TeamTurnCompletionService
             // причине ещё одну карточку и ещё один push — спам вместо сигнала.
             if (quiet is (ReportUpResult.Delivered or ReportUpResult.Queued)
                 && _sessions.GetById(parentId!) is { TeamImplement: { } blockedTeam } blockedStab
-                && blockedTeam.Stage != TeamImplementStage.AwaitingDecision)
+                && TeamStageReader.Read(parentId!, blockedTeam, _history, _run, _tasks, _log)
+                    != TeamImplementStage.AwaitingDecision)
             {
                 var card = new TeamEscalation
                 {
@@ -534,9 +542,12 @@ internal sealed class TeamTurnCompletionService
 
     // Карточка молчаливого тупика (ход завершился штатно, но без маркера) — вынесено из
     // HandleTeamTurnEndAsync, чтобы её не спутать с веткой инфраструктурного обрыва (см. там).
-    private static TeamEscalation BuildSilentStallEscalation(SessionTeamImplement team, string turnText)
+    // C1b1: стадия приходит параметром из единого читателя (в вызове — claim.Stage
+    // pre-claim'а), поле Stage внутри не читается.
+    private static TeamEscalation BuildSilentStallEscalation(SessionTeamImplement team, string turnText,
+        TeamImplementStage stage)
     {
-        var clarifyStall = team.Stage == TeamImplementStage.Interview && team.WaveNumber > 0;
+        var clarifyStall = stage == TeamImplementStage.Interview && team.WaveNumber > 0;
         return new TeamEscalation
         {
             Kind = TeamEscalationKind.ProductDecision,
@@ -636,8 +647,8 @@ internal sealed class TeamTurnCompletionService
     //    карточку дважды. Закрывается через ITeamRunState.TryClaimSilentStall — общий
     //    лок TeamStateService.WithTeamState сериализует оба пути: первый переводит
     //    стадию в AwaitingDecision под локом, второй видит её в собственном
-    //    TryClaimSilentStall и выходит. Снимок Stage/WaveNumber/StageBeforeDecision/
-    //    WaveStartedAt/WaveActivityAt берётся ДО мутации (объект уже AwaitingDecision
+    //    TryClaimSilentStall и выходит. Снимок Stage/WaveNumber/WaveStartedAt/
+    //    WaveActivityAt берётся ДО мутации (объект уже AwaitingDecision
     //    внутри лока) — BuildSilentStallEscalation читает первые два для заголовка,
     //    а паре TryClaimSilentStall/RollbackSilentStallClaim нужен полный набор
     //    для отката при сбое публикации карточки.
@@ -663,8 +674,10 @@ internal sealed class TeamTurnCompletionService
 
         // Зеркало гарда из HandleTeamTurnEndAsync (строки 244–247), но без 10-минутного
         // суппрессирования (агент уже мёртв, ждать дальше нечего).
-        var stalledStage = team.Stage == TeamImplementStage.Interview
-            || (team.Stage == TeamImplementStage.Planning && team.WaveNumber == 0);
+        // C1b1: стадия — через единый читатель.
+        var bgStage = TeamStageReader.Read(sessionId, team, _history, _run, _tasks, _log);
+        var stalledStage = bgStage == TeamImplementStage.Interview
+            || (bgStage == TeamImplementStage.Planning && team.WaveNumber == 0);
         if (!stalledStage) return;
         if (asked) return;
         if (_run.IsPlanningInFlight(sessionId)) return;
@@ -683,7 +696,7 @@ internal sealed class TeamTurnCompletionService
         // turnText намеренно пуст: BgAgentDoneMessage не несёт координаторского текста,
         // и цитировать в карточке нечего. Формулировка «Координатор не понял вводную» и
         // так говорит, что текста-ответа не было.
-        var escalation = BuildSilentStallEscalation(snapshot, turnText: string.Empty);
+        var escalation = BuildSilentStallEscalation(snapshot, turnText: string.Empty, claim.Stage);
         // Публикация карточки ПОСЛЕ успешного claim: если она упадёт (AppendAsync
         // бросил исключение), клеймо откатывается через RollbackSilentStallClaim под тем же
         // WithTeamState. Без отката чат зависнет в AwaitingDecision БЕЗ карточки: stalledStage

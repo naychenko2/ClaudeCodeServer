@@ -1,4 +1,5 @@
 ﻿using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.Tasks;
 
 namespace ClaudeHomeServer.Services.Team;
 
@@ -42,9 +43,13 @@ internal sealed class TeamBudgetService
     private readonly ITeamHistoryStore _history;
     private readonly ILogger<TeamBudgetService> _log;
     private readonly TeamStateService _state;
+    // C1b1: стор задач для единого читателя стадии (правила 5–7 проекции — step-задачи
+    // фичи). null — читатель без задач, правила 5–7 молчат.
+    private readonly TaskManager? _tasks;
 
     internal TeamBudgetService(SessionManager sessions, ITeamSessionDirectory dir,
-        ITeamRunState run, TeamStateService state, ILogger<TeamBudgetService> log)
+        ITeamRunState run, TeamStateService state, ILogger<TeamBudgetService> log,
+        TaskManager? tasks = null)
     {
         _sessions = sessions;
         _dir = dir;
@@ -52,6 +57,7 @@ internal sealed class TeamBudgetService
         _history = sessions;
         _state = state;
         _log = log;
+        _tasks = tasks;
     }
 
     // Вердикт квоты запуска исполнителя со штабного хода-реакции (Э4). Enum живёт в Models
@@ -76,6 +82,8 @@ internal sealed class TeamBudgetService
         // Причина именно из бюджета (а не «остановлено»/«ждёт решения»/«план не подтверждён») —
         // по ней ниже поднимается карточка с кнопкой «Добавить бюджет»
         string? budgetReason = null;
+        // C1b1: стадия — через единый читатель (штаб-фича — проекция, легаси — Stage).
+        var stage = TeamStageReader.Read(stabId, team, _history, _run, _tasks, _log);
         // WithTeamState — единственная транзакция над SessionTeamImplement (TeamStateService):
         // иначе «int++» не атомарен и счётчик теряет инкременты между потоками (раздача волны,
         // колбэки задач, HTTP-фильтр).
@@ -96,11 +104,11 @@ internal sealed class TeamBudgetService
                 return true;
             }
             // Стадия — после потолков
-            if (t.Stage == TeamImplementStage.AwaitingDecision)
+            if (stage == TeamImplementStage.AwaitingDecision)
             {
                 // «ждёт решения» — допустимая стадия: проверка открытых карточек ниже
             }
-            else if (t.Stage != TeamImplementStage.Wave)
+            else if (stage != TeamImplementStage.Wave)
             {
                 reason = "план ещё не подтверждён человеком — запуск исполнителей доступен только " +
                          "в стадии волны, единственное согласование — карточка плана";
@@ -115,7 +123,9 @@ internal sealed class TeamBudgetService
         // и запуск исполнителя не должен отбиваться текстом про «ждёт вашего решения».
         // Если открытых карточек вообще нет — стадия «ждёт решения» осталась по инерции
         // (TryResolveBlockerByFactAsync должен был вернуть её), и запуск всё равно разрешён.
-        if (reason is null && stab.TeamImplement?.Stage == TeamImplementStage.AwaitingDecision)
+        if (reason is null && stab.TeamImplement is { } stabTeam
+            && TeamStageReader.Read(stabId, stabTeam, _history, _run, _tasks, _log)
+                == TeamImplementStage.AwaitingDecision)
         {
             // Sync-over-async был здесь: гейт вызывается из MVC-фильтра DenyOnDelegatedTurn
             // на запросном потоке, у неактивного чата читался диск через .GetAwaiter().GetResult().
@@ -171,7 +181,9 @@ internal sealed class TeamBudgetService
     private async Task RaiseTeamBudgetExhaustedAsync(string stabId, string reason)
     {
         if (_sessions.GetById(stabId) is not { TeamImplement: { } team } stab) return;
-        if (team.Stage == TeamImplementStage.AwaitingDecision) return;
+        // C1b1: стадия — через единый читатель.
+        if (TeamStageReader.Read(stabId, team, _history, _run, _tasks, _log)
+                == TeamImplementStage.AwaitingDecision) return;
 
         var card = new TeamEscalation
         {

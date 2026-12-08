@@ -24,14 +24,25 @@ internal static class TeamStageReader
 
         // Штаб-фича: стадия — проекция от фактической фазы. Phase — источник правды
         // (ADR-043 §2), Stage в этой ветке — только объект теневой сверки.
-        var projected = TeamStageProjection.Of(
-            ToConversationPhase(team.Phase),
-            history.GetOpenTeamEscalationsSync(sessionId),
-            run.IsPlanningInFlight(sessionId),
-            tasks?.GetBySourceSession(sessionId) ?? []);
+        // Чтение стадии не роняет ход (хвост C1a, п.10): сбой шва — лог и откат к
+        // сохранённой стадии, тот же приём, что у TeamStageProjection.ShadowCore.
+        try
+        {
+            var projected = TeamStageProjection.Of(
+                ToConversationPhase(team.Phase),
+                history.GetOpenTeamEscalationsSync(sessionId),
+                run.IsPlanningInFlight(sessionId),
+                tasks?.GetBySourceSession(sessionId) ?? []);
 
-        LogDivergence(sessionId, team.Stage, projected, log);
-        return projected;
+            LogDivergence(sessionId, team.Stage, projected, log);
+            return projected;
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "Чтение стадии (C1b1, ADR-043 §2): сбой шва в чате {SessionId} — ход продолжается, откат к сохранённой стадии",
+                sessionId);
+            return team.Stage;
+        }
     }
 
     // Число расхождений теневого режима по чату (для теста и диагностики).

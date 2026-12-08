@@ -63,8 +63,12 @@ public static class TeamImplementPrompts
     // Обвязка хода штаба: правило «любая работа — через задачу» + текущая стадия + бюджет
     // и протокол эскалации (Э4). Дописывается к тексту для CLI, в историю и UI не попадает
     // (как протокол work-loop).
-    public static string CoordinatorTurn(SessionTeamImplement team)
+    // C1b1: стадия приходит параметром из единого читателя (TeamStageReader.Read) —
+    // вызывающий (TurnIntake, слой сессий, шаг C1b2) передаёт проекцию; null — читается
+    // сохранённая Stage (тесты и вызовы без швов).
+    public static string CoordinatorTurn(SessionTeamImplement team, TeamImplementStage? stage = null)
     {
+        var st = stage ?? team.Stage;
         var sb = new StringBuilder();
         sb.AppendLine("[Режим «Командная реализация»] Этот чат — штаб фичи.");
         // ADR-043 §3: правило «любая работа — через задачу» здесь НЕ пересказывается —
@@ -77,7 +81,7 @@ public static class TeamImplementPrompts
         if (team.CoordinatorNoCode)
             sb.AppendLine("Сам файлы не правишь — инструменты правки отключены намеренно. " +
                           "Нужна правка — это под-задача исполнителю.");
-        sb.AppendLine(team.Stage switch
+        sb.AppendLine(st switch
         {
             TeamImplementStage.Interview => "Стадия: интервью — сначала спроси человека, потом планируй.",
             TeamImplementStage.Planning => "Стадия: планирование — разбери вводную и подготовь план.",
@@ -93,11 +97,11 @@ public static class TeamImplementPrompts
         // подталкивает завершить планирование через ExitPlanMode. Инструмент отключён —
         // говорим об этом прямо, иначе координатор будет биться в запрещённый вызов вместо
         // того, чтобы отдать постановку маркером.
-        if (team.Stage.IsPlanPhase())
+        if (st.IsPlanPhase())
             sb.AppendLine(PlanPhaseNote);
         // Э8: в интервью классифицировать нечего — вводная уже признана работой, идёт разговор
         // по ней. Вместо этого протокол вопросов: ASK-карточками, максимум 2 раунда.
-        if (team.Stage == TeamImplementStage.Interview)
+        if (st == TeamImplementStage.Interview)
         {
             sb.AppendLine(InterviewProtocol(team));
             // M6: легальный выход без работы. Без него честный разговорный ответ (файлы
@@ -108,12 +112,12 @@ public static class TeamImplementPrompts
         // Э5: разбор вводной нужен там, где итерация ещё не идёт — на входе в неё
         // (планирование) и в ожидании следующей. В работающей итерации сообщение человека
         // разбирать нечего: волна уже роздана, а вторую по ходу дела мы не разворачиваем.
-        else if (team.Stage is TeamImplementStage.Planning or TeamImplementStage.Idle)
+        else if (st is TeamImplementStage.Planning or TeamImplementStage.Idle)
             sb.AppendLine(WorkClassificationProtocol);
         // Правка плана на подтверждении: кнопкой «Изменить план» правку обрабатывает сервер
         // (ход координатору не приходит вовсе), а правка ТЕКСТОМ в чате обязана стать
         // перепланированием через маркер работы — без маркера новая версия плана не появится.
-        else if (team.Stage == TeamImplementStage.Confirming)
+        else if (st == TeamImplementStage.Confirming)
             sb.AppendLine(PlanEditProtocol);
         sb.AppendLine(BudgetLine(team.Budget));
         sb.Append(EscalationProtocol);

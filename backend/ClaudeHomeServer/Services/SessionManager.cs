@@ -242,6 +242,13 @@ public class SessionManager : IDisposable, ITeamNotifier, ISessionDirectory,
     // Включение и переключение режима «Командная реализация» (волна Ж): SetTeamImplementAsync
     // и SetTeamImplementAutoAsync. Owning-паттерн по тому же рецепту.
     private readonly TeamEnableService _teamEnable;
+    // Стор задач (C1b2): шов читателя стадии TeamStageReader — задачи фичи (правила 3/5/6
+    // проекции) читаются по SourceSessionId чата-штаба. В конструктор фасада приходит
+    // опционально (подсистема задач может быть выключена — тогда null, и читатель
+    // деградирует до правил 1/2/4 без задач). Services-типу TeamDecisionService/
+    // TeamTurnCompletionService тот же стор передаётся конструктором, но ядру он раньше
+    // не хранился — читатель стадии в гейтах ядра требует его полем.
+    private readonly TaskManager? _tasks;
     // Конец хода (S3-6): разбор сообщений адаптера — аккумулятор, статусы, гейты прогона,
     // очередь рассылки и наблюдатели. Фасад держет делегирующие обёртки прежних internal-входов
     // (тесты и тела приёма хода зовут их по-прежнему) и аксессоры события наблюдателей.
@@ -301,6 +308,9 @@ public class SessionManager : IDisposable, ITeamNotifier, ISessionDirectory,
         // Стор — первым: на него опираются реестр, швы штаба и всё, что ниже читает сессии.
         _store = store;
         _services = services;
+        // C1b2: стор задач для читателя стадии (TeamStageReader) — присваивается до сборки
+        // штабных сервисов, ниже они получают тот же параметр.
+        _tasks = tasks;
         _subagentRuns = subagentRuns;
         _sandbox = sandbox;
         _personas = personas;
@@ -363,7 +373,8 @@ public class SessionManager : IDisposable, ITeamNotifier, ISessionDirectory,
         // WithTeamState) могло идти через TeamStateService сразу. Owning по тому же шаблону,
         // что _teamCoordinator. Волна Б: вертикаль сама проверяет
         // CapabilitiesFor(model).SupportsPlanMode при входе в план-фазу.
-        _teamState = new TeamStateService(this, teamPlanning, projects, config, llmProviders);
+        _teamState = new TeamStateService(this, teamPlanning, projects, config, llmProviders,
+            tasks, loggerFactory.CreateLogger<TeamStateService>());
         // Волна В: создаётся ПОСЛЕ _teamState, потому что TeamPlanService зовёт публичные
         // обёртки ядра (RestoreUserMode, SaveSessions, BroadcastTeamImplementAsync,
         // ResolveTeamPlanRoot) и видит швы данных через сам SessionManager. Жизненный цикл
@@ -388,7 +399,7 @@ public class SessionManager : IDisposable, ITeamNotifier, ISessionDirectory,
         // TeamBudgetService хочет SessionManager» — вертикаль видит ядро по прямой ссылке,
         // а ядро знает о вертикали через поле _teamBudget.
         _teamBudget = new TeamBudgetService(this, this, _teamRunState, _teamState,
-            loggerFactory.CreateLogger<TeamBudgetService>());
+            loggerFactory.CreateLogger<TeamBudgetService>(), tasks);
         // Шапка разбора хода штаба и доклад о блокере (волна Ж): owning-паттерн по тому же
         // рецепту, что у _teamDecision/_teamBudget. Подписчик turn/completed переехал в
         // вертикаль — шинная подписка ниже регистрирует делегат на метод TeamTurnCompletionService.
@@ -2190,7 +2201,11 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     private void RestoreWaveWatchdogIfPaused(string sessionId, SessionEntry entry)
     {
         if (entry.Info.TeamImplement is not { } team) return;
-        if (team.Stage != TeamImplementStage.Wave || team.WaveStartedAt is not null) return;
+        // C1b2: стадия — через единый читатель (C1a, ADR-043 §2): штаб-фича — проекция
+        // от фазы и фактов, легаси — сохранённая Stage. Отсечки сторожа (WaveStartedAt)
+        // и арифметика волн — легаси-поля, живут до C1c.
+        var stage = TeamStageReader.Read(sessionId, team, _teamHistory, _teamRunState, _tasks, _log);
+        if (stage != TeamImplementStage.Wave || team.WaveStartedAt is not null) return;
         if (team.WaveNumber == 0 || team.ClosedWave >= team.WaveNumber) return;
 
         WithTeamState(sessionId, t =>
@@ -2254,7 +2269,10 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     private async Task<bool> TryAutoResolveTeamBlockerInternalAsync(string sessionId, SessionEntry entry, string turnText)
     {
         if (entry.Info.TeamImplement is not { } team) return false;
-        if (team.Stage != TeamImplementStage.AwaitingDecision) return false;
+        // C1b2: стадия — через единый читатель (штаб-фича — проекция: решающая открытая
+        // карточка даёт AwaitingDecision по правилу 1, легаси — сохранённая Stage).
+        var stage = TeamStageReader.Read(sessionId, team, _teamHistory, _teamRunState, _tasks, _log);
+        if (stage != TeamImplementStage.AwaitingDecision) return false;
 
         // Последняя открытая карточка блокера в истории чата (вехи остановки живут дольше хода).
         var openBlocker = entry.Accumulator?.GetAll()
@@ -2324,14 +2342,17 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     private void ResetTeamIterationOnUserInput(string sessionId, SessionEntry entry)
     {
         if (entry.Info.TeamImplement is not { } team) return;
-        // Stage по-прежнему исключает волну/ожидание/проверку (как раньше — тест «вводная
-        // посреди волны бюджет не сбрасывает» ставит их напрямую, без PlanCardId). Но одного
-        // Stage мало: с волны 3 дефолтная стадия свежего режима — тоже Interview (спека Э8),
-        // и сам по себе Stage больше не отличает «ни одного сообщения ещё не было» от «уже
-        // второй раунд интервью» — оба со Stage=Interview, PlanCardId=null. Различает
-        // FirstIterationOpened — взводится только этим методом, один раз за итерацию.
+        // C1b2: стадия — через единый читатель (штаб-фича — проекция от фазы и фактов,
+        // легаси — сохранённая Stage). Гейт по-прежнему исключает волну/ожидание/проверку
+        // (как раньше — тест «вводная посреди волны бюджет не сбрасывает» ставит их
+        // напрямую, без PlanCardId). Но одной стадии мало: с волны 3 дефолтная стадия
+        // свежего режима — тоже Interview (спека Э8), и сама стадия не отличает «ни одного
+        // сообщения ещё не было» от «уже второй раунд интервью» — оба со стадией Interview,
+        // PlanCardId=null. Различает FirstIterationOpened — взводится только этим методом,
+        // один раз за итерацию.
+        var stage = TeamStageReader.Read(sessionId, team, _teamHistory, _teamRunState, _tasks, _log);
         if (team.FirstIterationOpened || team.PlanCardId is not null
-            || team.Stage is not (TeamImplementStage.Planning or TeamImplementStage.Interview)) return;
+            || stage is not (TeamImplementStage.Planning or TeamImplementStage.Interview)) return;
 
         // B1 (ADR-043 П10): легаси-штаб (без FeatureId) получает фичу на первой вводной:
         // эпик создаётся в текущем чате тем же ядром старта, что и включение режима.
@@ -2371,6 +2392,10 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
             // кристальная постановка даёт «вопросов нет» и допущения в карточке плана.
             // Счётчик раундов и признак перепланирования — с нуля: они живут на вводную.
             t.Stage = TeamImplementStage.Interview;
+            // C1b2 (хвост C1a, п.12): Phase пишется в тех же точках, где писался Stage —
+            // вход в итерацию есть разговорная фаза Interview (источник правды проекции,
+            // ADR-043 §2). Stage остаётся легаси-записью до C1c.
+            t.Phase = TeamImplementPhase.Interview;
             t.InterviewRounds = 0;
             t.Replanning = false;
             t.FirstIterationOpened = true;
@@ -2416,7 +2441,11 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
 
     private async Task ResumeTeamFromDecisionOnUserInput(string sessionId, SessionEntry entry)
     {
-        if (entry.Info.TeamImplement is not { Stage: TeamImplementStage.AwaitingDecision }) return;
+        if (entry.Info.TeamImplement is not { } team) return;
+        // C1b2: стадия — через единый читатель. Штаб-фича: AwaitingDecision даёт проекция
+        // (решающая открытая карточка, правило 1); легаси — сохранённая Stage.
+        var stage = TeamStageReader.Read(sessionId, team, _teamHistory, _teamRunState, _tasks, _log);
+        if (stage != TeamImplementStage.AwaitingDecision) return;
 
         // S5 (фикс-волна): гасим сообщением ТОЛЬКО карточки, чьё решение и есть текст.
         // Не-гасимые (BudgetExhausted, WaveGate, Stopped) оставляем открытыми — иначе
@@ -2440,15 +2469,26 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
 
         WithTeamState(sessionId, t =>
         {
-            t.Stage = t.WaveNumber == 0
-                ? t.StageBeforeDecision ?? TeamImplementStage.Planning
+            // C1b1 (критерий c5, образец C1b2): легаси-поле «стадия до решения» удалено —
+            // «откуда ушли в ожидание» хранит Phase (C1a): возврат до первой волны идёт по
+            // TeamDecisionService.RestoredPreWaveStage (интервью → интервью, подтверждение →
+            // подтверждение, иначе планирование); арифметика волн легаси-поля, живут до C1c.
+            // Стадия возврата — в локал: поле Stage внутри транзакции не читается.
+            var restored = t.WaveNumber == 0
+                ? TeamDecisionService.RestoredPreWaveStage(t.Phase)
                 : AllPlannedWavesClosed(t)
                     ? TeamImplementStage.Idle
                     : TeamImplementStage.Wave;
-            t.StageBeforeDecision = null;
+            t.Stage = restored;
+            // C1b2 (хвост C1a, п.12): Phase пишется в тех же точках, где писался Stage.
+            t.Phase = restored == TeamImplementStage.Interview
+                ? TeamImplementPhase.Interview
+                : restored == TeamImplementStage.Confirming
+                    ? TeamImplementPhase.Confirming
+                    : TeamImplementPhase.None;
             // Вернулись в волну — заводим страховку таймаута заново (как решение по карточке):
             // без отсечки сторож молчал бы, и повторное зависание осталось бы незамеченным
-            if (t.Stage == TeamImplementStage.Wave && t.WaveNumber > 0 && t.ClosedWave < t.WaveNumber)
+            if (restored == TeamImplementStage.Wave && t.WaveNumber > 0 && t.ClosedWave < t.WaveNumber)
             {
                 t.WaveStartedAt = DateTime.UtcNow;
                 t.WaveActivityAt = DateTime.UtcNow;
@@ -2470,7 +2510,10 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
             && _teamCoordinator.WaveStarter is { } starter)
         {
             var plan = await ((ITeamHistoryStore)this).GetTeamPlanAsync(sessionId, planId);
-            if (plan is not null && WaveStartPendingAfterDecision(teamNow, plan))
+            // C1b2: стадия для предиката — через единый читатель (карточки погашены выше,
+            // правило 1 проекции не срабатывает; образец C1b1, stageNow).
+            var stageNow = TeamStageReader.Read(sessionId, teamNow, _teamHistory, _teamRunState, _tasks, _log);
+            if (plan is not null && WaveStartPendingAfterDecision(teamNow, plan, stageNow))
             {
                 try { await starter(entry.Info, plan, TeamWaveTrigger.StateCatchUp); }
                 catch (Exception ex)
@@ -2488,9 +2531,8 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     // практика формально «в волне N из N» после полностью закрытых волн. PlannedWaves == 0
     // (план не запускался) никогда не считаем закрытым набором.
     // Дубликат TeamDecisionService.AllPlannedWavesClosed: используется и ядром (в этой же
-    // функции для возврата стадии), и вертикалью (волна Г). Стадия по StageBeforeDecision
-    // зависит от вертикального решения о возврате в планирование, но критерий закрытия
-    // волн — чистая арифметика, и тащить ради неё шов нерационально.
+    // функции для возврата стадии), и вертикалью (волна Г). Критерий закрытия волн — чистая
+    // арифметика легаси-полей (живут до C1c), и тащить ради неё шов нерационально.
     private static bool AllPlannedWavesClosed(SessionTeamImplement team) =>
         team.PlannedWaves > 0 && team.ClosedWave >= team.PlannedWaves;
 
@@ -2505,8 +2547,11 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     // звать» для текстового ответа (D1) и кнопок — вызывается и из ядра (здесь), и из
     // вертикали (волна Г). Дубликат намеренный: это предикат без сайд-эффектов, и тащить
     // ради него шов нерационально.
-    private static bool WaveStartPendingAfterDecision(SessionTeamImplement team, TeamImplementPlan plan) =>
-        team.Stage == TeamImplementStage.Wave
+    // C1b2: стадия приходит параметром из единого читателя (образец C1b1) — поле стадии
+    // внутри предиката не читается; арифметика волн — легаси-поля, живут до C1c.
+    private static bool WaveStartPendingAfterDecision(SessionTeamImplement team, TeamImplementPlan plan,
+        TeamImplementStage stage) =>
+        stage == TeamImplementStage.Wave
         && team.WaveNumber > 0
         && team.ClosedWave == team.WaveNumber
         && plan.Subtasks.Any(s => s.TaskId is null);
@@ -2524,15 +2569,21 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         if (!_sessions.TryGetValue(sessionId, out var entry)) return;
         if (entry.Info.TeamImplement is not { } team) return;
         var wave = team.WaveNumber;
+        // C1b2: стадия — через единый читатель (штаб-фича — проекция от фазы и фактов,
+        // легаси — сохранённая Stage).
+        var stage = TeamStageReader.Read(sessionId, team, _teamHistory, _teamRunState, _tasks, _log);
         // Уже в интервью — второй карточки и второго хода не надо, но план-режим подтвердим:
         // сюда можно попасть и после рестарта сервера, и повторным вопросом того же раунда.
-        var alreadyInterview = team.Stage == TeamImplementStage.Interview;
+        var alreadyInterview = stage == TeamImplementStage.Interview;
 
         var hadPlan = team.PlanCardId is not null;
         var nextVersion = team.PlanVersion + 1;
         WithTeamState(sessionId, t =>
         {
             t.Stage = TeamImplementStage.Interview;
+            // C1b2 (хвост C1a, п.12): Phase пишется в тех же точках, где писался Stage —
+            // возврат в интервью есть разговорная фаза Interview (источник правды проекции).
+            t.Phase = TeamImplementPhase.Interview;
             // Перепланирование: план в итерации уже был, значит следующий — новая версия,
             // и подтверждение карточкой обязательно даже при включённых авто-волнах.
             if (t.PlanCardId is not null) t.Replanning = true;
@@ -2753,14 +2804,17 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         if (!_sessions.TryGetValue(sessionId, out var entry)) return;
         if (entry.Info.TeamImplement is not { } team) return;
 
-        if (team.Stage == TeamImplementStage.Interview)
+        // C1b2: стадия — через единый читатель (штаб-фича — проекция от фазы и фактов,
+        // легаси — сохранённая Stage).
+        var stage = TeamStageReader.Read(sessionId, team, _teamHistory, _teamRunState, _tasks, _log);
+        if (stage == TeamImplementStage.Interview)
         {
             WithTeamState(sessionId, t => { t.InterviewRounds++; return true; });
             entry.Info.UpdatedAt = DateTime.UtcNow;
             SaveSessions();
             await BroadcastTeamImplementAsync(sessionId, entry);
         }
-        else if (team.Stage == TeamImplementStage.Wave)
+        else if (stage == TeamImplementStage.Wave)
         {
             // Пока человек отвечает на ASK, гасим отсечки сторожа волн — ожидание человека
             // не зависание (тот же приём, что у стадии «ждёт решения» в

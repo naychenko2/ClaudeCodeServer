@@ -250,7 +250,15 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         // Этот файл тестирует раздачу волн, а не интервью: дефолтная стадия свежего режима —
         // Interview (волна 3, спека Э8) — сюда не годится, StartWaveAsync держал бы волну (M2).
         // Тесты, которым нужна другая стадия, переставляют её сами уже после этого вызова.
-        ((ITeamRunState)_sessions).WithTeamState(session.Id, t => { t.Stage = TeamImplementStage.Planning; return true; });
+        // C1b1: Phase сбрасывается вместе со стадией — в проде переход из интервью в
+        // планирование пишет оба (StartTeamWorkAsync), arrange повторяет его; иначе
+        // проекция читателя (правило 2) держала бы волну для штаба-фичи.
+        ((ITeamRunState)_sessions).WithTeamState(session.Id, t =>
+        {
+            t.Stage = TeamImplementStage.Planning;
+            t.Phase = TeamImplementPhase.None;
+            return true;
+        });
         return (_sessions.GetById(session.Id)!, backend, frontend);
     }
 
@@ -1471,11 +1479,12 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     public async Task СторожВолн_ВолнаМолчитДольшеТаймаута_ПоднимаетКарточку()
     {
         var (session, plan) = await MakeRunningStabAsync("wave-stalled");
-        await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-        // Волна не подаёт признаков жизни четыре часа — при дефолтном таймауте это зависание
-        var stalledTeam = Team(session.Id);
-        stalledTeam.WaveStartedAt = DateTime.UtcNow.AddHours(-4);
-        stalledTeam.WaveActivityAt = DateTime.UtcNow.AddHours(-4);
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        // Волна не подаёт признаков жизни четыре часа — при дефолтном таймауте это зависание.
+        // C1b1: сторож берёт активность из задач (BuildWaveSnapshot), а не из отсечек
+        // WaveStartedAt/WaveActivityAt — стареем самими задачами волны.
+        var aged = DateTime.UtcNow.AddHours(-4);
+        foreach (var t in first) _tasks.GetById(t.Id)!.UpdatedAt = aged;
 
         await _sut.CheckStalledWavesAsync();
 
@@ -1495,16 +1504,78 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         Team(session.Id).Stage.Should().Be(TeamImplementStage.Wave);
     }
 
+    // C1b1 c3: сторож берёт активность из снапшота (UpdatedAt задач), а не из сохранённых
+    // отсечек: WaveActivityAt/WaveStartedAt протухли, задачи свежие — карточки нет.
+    // Мутация: вернуть сторожу чтение WaveActivityAt → тест краснеет.
+    [Fact]
+    public async Task Сторож_АктивностьИзЗадач()
+    {
+        var (session, plan) = await MakeRunningStabAsync("watch-activity-from-tasks");
+        await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        // Сохранённые отсечки протухли (как будто волна молчит пять часов) — но сторож
+        // их больше не читает: активность берётся из задач (BuildWaveSnapshot).
+        ((ITeamRunState)_sessions).WithTeamState(session.Id, t =>
+        {
+            t.WaveStartedAt = DateTime.UtcNow.AddHours(-5);
+            t.WaveActivityAt = DateTime.UtcNow.AddHours(-5);
+            return true;
+        });
+
+        await _sut.CheckStalledWavesAsync();
+
+        (await ((ITeamHistoryStore)_sessions).GetOpenTeamEscalationsAsync(session.Id))
+            .Where(c => c.Kind == TeamEscalationKind.WaveStalled).Should().BeEmpty(
+                "активность волны берётся из задач, а не из сохранённых отсечек WaveActivityAt");
+    }
+
+    // C1b1 c2: штаб-фича — после последней волны стадия через единый читатель Checking:
+    // маршрут builtin-team заводит final-задачу, правило 6 проекции видит её не в Done.
+    [Fact]
+    public async Task ПослеПоследнейВолны_ПроекцияChecking()
+    {
+        var (session, backend, _) = await MakeStabAsync("proj-checking");
+        var epic = _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
+            Title: "Фича штаба", Role: TaskRoles.Feature, SourceSessionId: session.Id,
+            CreatedByHuman: false));
+        ((ITeamRunState)_sessions).WithTeamState(session.Id, t => { t.FeatureId = epic.Id; return true; });
+        var plan = MakePlan(backend, backend);
+        var created = await _sut.StartWaveAsync(_sessions.GetById(session.Id)!, plan,
+            TeamWaveTrigger.UserCommand);
+        created.Should().NotBeEmpty("волна роздана");
+        // Маршрут подтверждается самой раздачей (ConfirmTeamRouteIfNeeded) и содержит
+        // этап финала — final-задачу заводит маршрут.
+        var route = _tasks.GetById(epic.Id)?.Workflow;
+        route.Should().NotBeNull("штаб-фича получает маршрут builtin-team");
+        route!.Stages.Any(s => s.Role == TaskRoles.Final).Should().BeTrue();
+        // Step-задачи закрыты — волна закрыта.
+        foreach (var t in created)
+        {
+            _tasks.Update(t.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+            await _sut.OnTeamTaskDoneAsync(_tasks.GetById(t.Id)!);
+        }
+        // Final-задача существует (её заводит маршрут при Create) и не в Done.
+        var final = _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
+            Title: "Финальная проверка", Role: TaskRoles.Final, FeatureId: epic.Id,
+            SourceSessionId: session.Id, CreatedByHuman: false));
+        final.Status.Should().NotBe(TaskItemStatus.Done);
+
+        var stage = TeamStageReader.Read(session.Id, Team(session.Id)!,
+            (ITeamHistoryStore)_sessions, (ITeamRunState)_sessions, _tasks,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        stage.Should().Be(TeamImplementStage.Checking,
+            "после последней волны правило 6 проекции: final-задача не в Done");
+    }
+
     [Fact]
     public async Task СторожВолн_ДолгаяНоЖиваяВолна_НеЭскалируется()
     {
         // Таймаут считается от последней активности: волна из долгих задач идёт часами,
         // но пока в ней что-то закрывается — она живая, а не зависшая
         var (session, plan) = await MakeRunningStabAsync("wave-long-alive");
-        await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-        var team = Team(session.Id);
-        team.WaveStartedAt = DateTime.UtcNow.AddHours(-6);
-        team.WaveActivityAt = DateTime.UtcNow.AddMinutes(-5);
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        // C1b1: активность — из задач: старт шесть часов назад, последняя активность
+        // задачи пять минут назад — волна живая (отсечки сторожа в расчёте не участвуют).
+        foreach (var t in first) _tasks.GetById(t.Id)!.UpdatedAt = DateTime.UtcNow.AddMinutes(-5);
 
         await _sut.CheckStalledWavesAsync();
 
@@ -1876,12 +1947,10 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     {
         var (session, plan) = await MakeRunningStabAsync("qa-stalled-drop");
         var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-        ((ITeamRunState)_sessions).WithTeamState(session.Id, t =>
-        {
-            t.WaveStartedAt = DateTime.UtcNow.AddHours(-5);
-            t.WaveActivityAt = DateTime.UtcNow.AddHours(-5);
-            return true;
-        });
+        // C1b1: тишина волны считается по задачам ( сторож читает BuildWaveSnapshot),
+        // а не по отсечкам WaveStartedAt/WaveActivityAt.
+        var aged = DateTime.UtcNow.AddHours(-5);
+        foreach (var t in first) _tasks.GetById(t.Id)!.UpdatedAt = aged;
 
         await _sut.CheckStalledWavesAsync();
 

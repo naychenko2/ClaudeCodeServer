@@ -2,6 +2,7 @@
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services.Llm;
+using ClaudeHomeServer.Services.Tasks;
 
 namespace ClaudeHomeServer.Services.Team;
 
@@ -41,13 +42,19 @@ internal sealed class TeamStateService
     private readonly TeamPlanningService? _teamPlanning;
     private readonly IProjectManager _projects;
     private readonly IConfiguration? _config;
+    // C1b1: стор задач для единого читателя стадии (правила 5–7 проекции смотрят step-
+    // и review/qa/final-задачи фичи). null — читатель работает без задач (правила 5–7
+    // молчат), как у вызовов без стора.
+    private readonly TaskManager? _tasks;
+    private readonly ILogger<TeamStateService>? _log;
     // Реестр приходит от фасада и обязателен: llm — неотключаемая подсистема (ADR-014 §5),
     // её регистрации в контейнере не отсутствует. Возможности модели решает сам реестр: для
     // нерезолвленной модели он отдаёт родной Claude (CapabilitiesFor, LlmProviderRegistry.cs:443)
     // — своей запасной таблицы здесь нет и заводить нечего.
     private readonly LlmProviderRegistry _llmProviders;
     internal TeamStateService(SessionManager sessions, TeamPlanningService? teamPlanning,
-        IProjectManager projects, IConfiguration? config, LlmProviderRegistry llmProviders)
+        IProjectManager projects, IConfiguration? config, LlmProviderRegistry llmProviders,
+        TaskManager? tasks = null, ILogger<TeamStateService>? log = null)
     {
         _sessions = sessions;
         _dir = sessions;
@@ -57,6 +64,8 @@ internal sealed class TeamStateService
         _projects = projects;
         _config = config;
         _llmProviders = llmProviders;
+        _tasks = tasks;
+        _log = log;
     }
 
     // Транзакция над состоянием режима: ЕДИНСТВЕННЫЙ способ править счётчики бюджета и
@@ -91,9 +100,15 @@ internal sealed class TeamStateService
         // здесь, а не в момент записи в карточку, чтобы число ехало в каждом WS-снимке —
         // иначе фронт показывал бы устаревшее значение до следующей правки бюджета.
         if (ti?.Budget is not null) await FillAfterBudgetAsync(sessionId, ti);
+        // C1b1: стадия в рассылке — через единый читатель (штаб-фича — проекция от фазы
+        // и фактов, легаси — сохранённая Stage). Без логгера читатель не зовём: бейдж
+        // фронту важнее дельты, чем точность проекции при отсутствующем шве.
+        var stageToken = ti is not null && _log is not null
+            ? TeamStageReader.Read(sessionId, ti, _history, _run, _tasks, _log).ToWireToken()
+            : ti?.Stage.ToWireToken();
         await _sessions.BroadcastAsync(sessionId, new TeamImplementMessage(
             ti is not null,
-            ti?.Stage.ToWireToken(),
+            stageToken,
             ti?.WaveNumber ?? 0,
             ti?.AutoWaves ?? true,
             ti?.CoordinatorPersonaId,

@@ -202,14 +202,16 @@ internal sealed class TeamPlanService
                     // Добавочная волна при авто клика не ждёт: точкой контроля была сама
                     // вводная человека — значит эта версия плана и есть подтверждённая.
                     t.ApprovedPlanVersion = plan.Version;
+                    // C1b1 (хвост C1a, п.12): Phase в тех же точках, где писался Stage.
+                    t.Phase = TeamImplementPhase.None;
                 }
                 else
+                {
                     t.Stage = TeamImplementStage.Confirming;
-                // Тень (A2, ADR-043 §2): проекция рядом с записью Stage — запись сделана в
-                // одной из двух веток выше. Реестра задач у сервиса нет: до B1 (фича штаба)
-                // задач фичи у штаба всё равно нет, входы проекции деградируют до карточек
-                // и планирования.
-                TeamStageProjection.ShadowCompare(sessionId, t.Stage, _history, _run, null, _log);
+                    // C1b1 (хвост C1a, п.12): карточка плана ждёт «Запустить» — фаза
+                    // подтверждения; читатель стадии (правило 4) берёт её отсюда.
+                    t.Phase = TeamImplementPhase.Confirming;
+                }
                 return true;
             });
             // B1: добавочный план при авто-волнах согласования не ждёт — работа уже пошла,

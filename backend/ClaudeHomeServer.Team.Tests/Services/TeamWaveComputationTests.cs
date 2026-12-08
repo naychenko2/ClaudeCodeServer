@@ -154,6 +154,36 @@ public class TeamWaveComputationTests : IClassFixture<TeamWaveServiceTests.Fixtu
         subtasks.Select(s => s.Id).Should().Equal("A", "B", "C");
     }
 
+    // C1b1 c4: сужение IsAfterGraphComplete — After с ЧУЖИМ id (под-задача другого плана)
+    // или чужой ключ графа делают граф неполным: вычисляемая ветка посчитала бы уровни
+    // без этой зависимости и раздала волну раньше предшественника.
+    [Fact]
+    public void IsAfterGraphComplete_ЧужаяAfterФalse()
+    {
+        var plan = PlanOf(("A", 1), ("B", 1));
+        var route = new[] { "plan", "step" };
+
+        var foreign = new Dictionary<string, IReadOnlyList<string>>
+        {
+            ["A"] = ["plan"],
+            ["B"] = ["ghost-step"],
+        };
+        TeamWaveService.IsAfterGraphComplete(plan, foreign, route).Should().BeFalse(
+            "After B ссылается на чужой id — граф неполон, легаси-ветка");
+
+        var clean = new Dictionary<string, IReadOnlyList<string>>
+        {
+            ["A"] = ["plan"],
+            ["B"] = ["A"],
+        };
+        TeamWaveService.IsAfterGraphComplete(plan, clean, route).Should().BeTrue(
+            "After содержит id под-задачи или этап маршрута — граф полон");
+
+        var extraKey = new Dictionary<string, IReadOnlyList<string>>(clean) { ["ghost"] = ["A"] };
+        TeamWaveService.IsAfterGraphComplete(plan, extraKey, route).Should().BeFalse(
+            "в графе ключ не из под-задач плана — чужая запись");
+    }
+
     // === Слоты локального движка (критерий c2) ===
 
     [Fact]
@@ -259,7 +289,13 @@ public class TeamWaveComputationTests : IClassFixture<TeamWaveServiceTests.Fixtu
         await _fx.Sessions.SetTeamImplementAsync(session.Id, enabled: true,
             coordinatorPersonaId: coordinator.Id, userId: UserId);
         // Стадия Planning — иначе StartWaveAsync держал бы волну (стадия Interview, M2).
-        ((ITeamRunState)_fx.Sessions).WithTeamState(session.Id, t => { t.Stage = TeamImplementStage.Planning; return true; });
+        // C1b1: Phase сбрасывается вместе со стадией (в проде переход из интервью пишет оба).
+        ((ITeamRunState)_fx.Sessions).WithTeamState(session.Id, t =>
+        {
+            t.Stage = TeamImplementStage.Planning;
+            t.Phase = TeamImplementPhase.None;
+            return true;
+        });
         return (_fx.Sessions.GetById(session.Id)!, personas);
     }
 

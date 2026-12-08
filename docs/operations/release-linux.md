@@ -23,6 +23,7 @@
 | `/opt/ccs/switch-release.sh` | swap + systemd restart + health-гейт + автооткат + ротация снимков | копия `scripts/ops/switch-release.sh`, ставится по разделу ниже; на машине руками не правится |
 | `/opt/ccs/check-release.sh` | проверка «прод на сборке X»: `exit 0` если `build-id.txt` содержит нужный sha8 и health 2xx | парный к `switch-release.sh` |
 | `/opt/ccs/deploy-<timestamp>.log` | лог выкатки (фазы, health-попытки, автооткат при провале) | `switch-release.sh` |
+| `/opt/ccs/config-apply.sh` | правка `appsettings.Local.json` / `.mcp.json` прода внутри HA-выкатки с автооткатом | копия `scripts/ops/config-apply.sh`, раздел «Правка машинного конфига» |
 
 Заголовок `X-Build` у `GET /api/health` отдаёт первую строку `build-id.txt`
 ([`BuildIdProvider`](../../backend/ClaudeHomeServer.Deploy/Services/Deploy/BuildIdProvider.cs));
@@ -80,6 +81,37 @@
 5. **После будильника сторожа** — прод на новой сборке, health зелёный
    (204 + `X-Build` = свежий `build-id.txt`). Лог выкатки в
    `/opt/ccs/deploy-<ts>.log` фиксирует фазы и финальный результат.
+
+## Правка машинного конфига (`appsettings.Local.json`, `.mcp.json`)
+
+**Напрямую в `/opt/ccs/app` эти файлы не правятся никогда.** HA-хук
+`ccs-sync-deploy-hook` перед каждым стартом `ccs.service` сверяет код и оба файла с
+релизом, опубликованным на синхронном томе DRBD: по этому релизу вторая машина
+поднимает ту же версию с тем же конфигом при переезде. Прямая правка ломает сверку,
+и ближайший рестарт не проходит `ExecStartPre`: прод лежит в цикле рестартов с
+`active source differs from published release` (04.12.2026, 08.12.2026).
+
+Штатный путь — одна команда:
+
+```bash
+cp /opt/ccs/app/appsettings.Local.json ~/cfg.json   # правим копию
+$EDITOR ~/cfg.json
+/opt/ccs/config-apply.sh ~/cfg.json                 # [--mcp ~/mcp.json]
+```
+
+Скрипт до любых изменений проверяет JSON, наличие отличий и то, что живая сборка
+совпадает с релизом (`prepare`), а затем отдельным user-юнитом проходит
+`begin → stop → подмена → start → health → confirm → end`. При провале health он
+возвращает прежний файл (`rollback`). Коды выхода: 0 — применено; 1 — откачено, прод
+жив; 2 — отказ проверки, ничего не тронуто; 3 — прод лежит; 4 — идёт другая выкатка.
+Прежний файл остаётся рядом как `*.bak-<stamp>-config-apply`. Проверка на подставном
+хуке — `scripts/ops/test-config-apply.sh`.
+
+**Если прод уже лёг от прямой правки:** отложить изменённый файл, вернуть опубликованный
+байт в байт из `/opt/ccs/releases/<последний>/appsettings.Local.json` (сверить
+sha256), `systemctl --user reset-failed ccs.service && systemctl --user restart
+ccs.service`, дождаться health и уже потом применить отложенный файл через
+`config-apply.sh`.
 
 ## Ротация снимков и установка скрипта
 

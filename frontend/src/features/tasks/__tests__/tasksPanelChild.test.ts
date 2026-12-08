@@ -123,13 +123,17 @@ async function mountPanel(TasksPanel: typeof import('../TasksPanel').TasksPanel)
 }
 
 // Явный таймаут (принятый приём — как в App.deeplink.test.ts): холодный импорт графа TasksPanel
-// под нагрузкой не укладывается в дефолтные 5 с, и первый кейс упирался в testTimeout
-describe('панель «Задачи»: ребёнок — разрешённая детская ручка, взрослый — своя', { timeout: 20_000 }, () => {
+// под нагрузкой не укладывается в дефолтные 5 с. 20 с (5310724c1) тоже не хватило: на MERGE-2
+// 501077b3 прогрев в beforeAll упёрся в 20 с и вся сюита ушла в skipped (4/4 за 20 045 мс).
+// 60 с — с запасом на параллельную нагрузку воркеров; сами кейсы после прогрева быстрые
+describe('панель «Задачи»: ребёнок — разрешённая детская ручка, взрослый — своя', { timeout: 60_000 }, () => {
   // Прогрев графа импорта до кейсов: первая трансформация TasksPanel дорогая, но кэш
-  // трансформации Vite переживает vi.resetModules — после прогрева freshModules дёшев
+  // трансформации Vite переживает vi.resetModules — после прогрева freshModules дёшев.
+  // Таймаут явный: хуки НЕ наследуют таймаут сюиты, у них свой hookTimeout (дефолт 10 с) —
+  // без явного 60 с прогрев падал с «Hook timed out in 10000ms» и вся сюита уходила в skipped
   beforeAll(async () => {
     await import('../TasksPanel');
-  }, 20_000);
+  }, 60_000);
   it('ребёнок: доска из обёртки { tasks, viewers } детской ручки, взрослая ручка не зовётся', async () => {
     const { TasksPanel, setMeFromServer } = await freshModules();
     setMeFromServer({ userId: 'u-child', isChild: true } as Me);

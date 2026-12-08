@@ -10,15 +10,20 @@ import { C, FONT, FS, MODAL_W, R, SP, Z } from '../lib/design';
 import { ICON_SIZE, ICON_STROKE } from './ui/icons';
 import { useIsMobile } from '../lib/breakpoints';
 
+// Серверный замок фичи С ПРИЧИНОЙ: 'on' — открыт, 'disabled' — рубильник
+// выключен (RemoteCommands), 'empty' — в конфиге нет ни одной команды. Раньше
+// экран получал один boolean (enabled && список непуст) и подписывал обе
+// серверные причины как «выключено на сервере» — формулировка врала (хвост R-Хв)
+export type RemoteServerLock = 'on' | 'disabled' | 'empty';
+
 interface Props {
   // Роль текущего пользователя: прямой маршрут в экран (в обход меню аватара)
   // отбивается на месте — инвариант «пульт видит только админ»
   isAdmin: boolean;
-  // Серверный замок фичи: не только рубильник (RemoteCommands), но и enabled &&
-  // список действий непуст — HubHeader спрашивает статус-эндпоинт: пустой список —
-  // та же «фичи нет», пункт открывал бы окно ни с чем. Выключен — экран отказывает
-  // даже админу, тот же замок, что у пункта меню
-  serverEnabled: boolean;
+  // Серверный замок фичи с причиной: HubHeader спрашивает статус-эндпоинт и
+  // различает рубильник и пустой список. Закрыт — экран отказывает даже админу,
+  // тот же замок, что у пункта меню
+  serverLock: RemoteServerLock;
   onClose: () => void;
 }
 
@@ -47,9 +52,9 @@ const STATE_HINT: Partial<Record<RemoteCommandState, string>> = {
   unknown: 'Проверить состояние не удалось — команда проверки не отработала.',
 };
 
-export function RemoteCommandsModal({ isAdmin, serverEnabled, onClose }: Props) {
+export function RemoteCommandsModal({ isAdmin, serverLock, onClose }: Props) {
   const isMobile = useIsMobile();
-  const denied = !canOpenAdminScreen(isAdmin, serverEnabled);
+  const denied = !canOpenAdminScreen(isAdmin, serverLock === 'on');
   const [actions, setActions] = useState<RemoteCommandAction[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Причина по действию: короткий итог последней операции или отказ сервера
@@ -166,11 +171,14 @@ export function RemoteCommandsModal({ isAdmin, serverEnabled, onClose }: Props) 
 
   const empty = actions !== null && actions.length === 0;
 
-  // Причина отказа разведена: «не админ» и «фича выключена на сервере» — разные
-  // ситуации, один текст называл бы причину неверно. Один и тот же в обеих ветках.
-  const deniedText = isAdmin
-    ? 'Экран недоступен: пульт управления выключен на сервере (RemoteCommands).'
-    : 'Экран недоступен: пульт управления — только для администратора.';
+  // Причина отказа разведена на три: «не админ», «рубильник выключен на сервере»
+  // и «список команд пуст» — serverLock различает их, один текст называл бы
+  // причину неверно. Один и тот же в обеих ветках (мобильной и десктопной).
+  const deniedText = !isAdmin
+    ? 'Экран недоступен: пульт управления — только для администратора.'
+    : serverLock === 'disabled'
+      ? 'Экран недоступен: пульт управления выключен на сервере (RemoteCommands).'
+      : 'Экран недоступен: на сервере не заведено ни одной команды пульта — список команд пуст.';
 
   // Мобильная ветка (screens-hub.md «remote»): экран со своим «назад», процессы
   // строками 56: имя, способ запуска, слово-метка и отдельная цель 40 справа

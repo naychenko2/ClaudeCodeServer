@@ -272,6 +272,8 @@ export function ChatPocket({
                           display: 'flex', alignItems: 'center', gap: SP.md,
                           padding: `0 ${SP.md}px 0 ${SP.lg}px`,
                           textAlign: 'left', fontFamily: FONT.sans,
+                          // Неинтерактивная строка — курсор как у текста, не стрелка-«кнопка»
+                          cursor: 'default',
                         }}
                       >
                         <span aria-hidden style={{

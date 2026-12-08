@@ -29,9 +29,11 @@ if (typeof document !== 'undefined' && !document.getElementById('cc-avatarmenu-s
   document.head.appendChild(el);
 }
 
-// Разделитель между смысловыми группами пунктов меню
+// Разделитель между смысловыми группами пунктов меню. role="separator" —
+// контейнер объявлен role="menu", а ARIA-структура menu допускает потомками
+// лишь menuitem/group/separator (хвост ревью R-Хв)
 function MenuDivider() {
-  return <div style={{ height: 1, background: C.borderLight, margin: '4px 0' }} />;
+  return <div role="separator" style={{ height: 1, background: C.borderLight, margin: '4px 0' }} />;
 }
 
 // Строка 48 шторки меню профиля (каркас Г, screens-hub.md «menu»): вся строка —

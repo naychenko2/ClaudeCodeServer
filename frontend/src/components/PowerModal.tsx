@@ -8,15 +8,20 @@ import { C, FS, MODAL_W, SP, Z } from '../lib/design';
 import { useIsMobile } from '../lib/breakpoints';
 import { ICON_SIZE } from './ui/icons';
 
+// Серверный замок фичи С ПРИЧИНОЙ: 'on' — открыт, 'disabled' — рубильник
+// выключен (PowerControl:Enabled), 'unavailable' — машина не Windows. Раньше
+// экран получал один boolean (enabled && available) и подписывал обе серверные
+// причины как «выключено на сервере» — формулировка врала (хвост ревью R-Хв)
+export type PowerServerLock = 'on' | 'disabled' | 'unavailable';
+
 interface Props {
   // Роль текущего пользователя: прямой маршрут в экран (в обход меню аватара)
   // отбивается на месте — инвариант «питание видит только админ»
   isAdmin: boolean;
-  // Серверный замок фичи: не только рубильник (PowerControl:Enabled), но и
-  // enabled && available — HubHeader спрашивает статус-эндпоинт: на не-Windows
-  // команду отдавать нечем, и пункт был бы кнопкой в никуда. Выключен — экран
-  // отказывает даже админу, тот же замок, что у пункта меню
-  serverEnabled: boolean;
+  // Серверный замок фичи с причиной: HubHeader спрашивает статус-эндпоинт и
+  // различает рубильник и не-Windows. Закрыт — экран отказывает даже админу,
+  // тот же замок, что у пункта меню
+  serverLock: PowerServerLock;
   onClose: () => void;
 }
 
@@ -47,9 +52,9 @@ const LABEL: Record<PowerActionKind, string> = {
 // сработает, и лишний опрос ничего не уточнит.
 const TICK_MS = 500;
 
-export function PowerModal({ isAdmin, serverEnabled, onClose }: Props) {
+export function PowerModal({ isAdmin, serverLock, onClose }: Props) {
   const isMobile = useIsMobile();
-  const denied = !canOpenAdminScreen(isAdmin, serverEnabled);
+  const denied = !canOpenAdminScreen(isAdmin, serverLock === 'on');
   const [state, setState] = useState<PowerState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -132,11 +137,14 @@ export function PowerModal({ isAdmin, serverEnabled, onClose }: Props) {
   const counting = runAt !== null && left > 0;
   const fired = runAt !== null && left === 0;
 
-  // Причина отказа разведена: «не админ» и «фича выключена на сервере» — разные
-  // ситуации, один текст называл бы причину неверно. Один и тот же в обеих ветках.
-  const deniedText = isAdmin
-    ? 'Экран недоступен: управление питанием компьютера выключено на сервере (PowerControl:Enabled).'
-    : 'Экран недоступен: управление питанием компьютера — только для администратора.';
+  // Причина отказа разведена на три: «не админ», «рубильник выключен на сервере»
+  // и «машина не Windows» — serverLock различает их, один текст называл бы
+  // причину неверно. Один и тот же в обеих ветках (мобильной и десктопной).
+  const deniedText = !isAdmin
+    ? 'Экран недоступен: управление питанием компьютера — только для администратора.'
+    : serverLock === 'disabled'
+      ? 'Экран недоступен: управление питанием компьютера выключено на сервере (PowerControl:Enabled).'
+      : 'Экран недоступен: управление питанием компьютера недоступно на этой машине — работает только на Windows.';
 
   // Мобильная ветка (screens-hub.md «power»): экран со своим «назад», пояснение,
   // три кнопки 48 столбиком; «Выключить» — только через диалог с объяснением,

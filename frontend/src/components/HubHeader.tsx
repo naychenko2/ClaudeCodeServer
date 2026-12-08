@@ -26,8 +26,8 @@ import { McpServersModal } from '../features/mcp/McpServersModal';
 import { DevicesModal } from '../features/desktop/DevicesModal';
 import { useDevicesMenuVisible } from '../features/desktop/deviceOptions';
 import { openDeployModal } from '../lib/deployState';
-import { PowerModal } from './PowerModal';
-import { RemoteCommandsModal } from './RemoteCommandsModal';
+import { PowerModal, type PowerServerLock } from './PowerModal';
+import { RemoteCommandsModal, type RemoteServerLock } from './RemoteCommandsModal';
 import { api } from '../lib/api';
 import { MembersStack } from '../features/projects/members/MembersStack';
 import { isParticipant, ownerNameOf } from '../features/projects/members/participantGate';
@@ -226,29 +226,38 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
     return () => { alive = false; };
   }, [isAdmin]);
 
-  // Доступно ли управление питанием машины. Условия те же, что у выкатки: фича admin-only и
-  // выключена в конфиге по умолчанию — на чужой машине пункта быть не должно. Спрашиваем ещё и
-  // available: на не-Windows команду отдавать нечем, и пункт был бы кнопкой в никуда.
-  const [powerEnabled, setPowerEnabled] = useState(false);
+  // Замок управления питанием машины С ПРИЧИНОЙ. Условия те же, что у выкатки:
+  // фича admin-only и выключена в конфиге по умолчанию — на чужой машине пункта
+  // быть не должно. Причина нужна экрану: «рубильник выключен» и «машина не
+  // Windows» (available=false) — разные формулировки отказа (хвост ревью R-Хв).
+  // До ответа статус-эндпоинта и при обрыве считаем фичу закрытой ('disabled').
+  const [powerLock, setPowerLock] = useState<PowerServerLock>('disabled');
   useEffect(() => {
     if (!isAdmin) return;
     let alive = true;
     api.power.status()
-      .then(s => { if (alive) setPowerEnabled(s.enabled && s.available); })
+      .then(s => {
+        if (!alive) return;
+        setPowerLock(!s.enabled ? 'disabled' : s.available ? 'on' : 'unavailable');
+      })
       .catch(() => { /* нет ответа — считаем, что фичи нет */ });
     return () => { alive = false; };
   }, [isAdmin]);
 
   // Пульт удалённых команд. Замок тот же, что у питания (админ И включённый в конфиге
   // сервера рубильник), плюс третье условие: пустой список действий — та же «фичи нет»,
-  // пункт открывал бы окно ни с чем. Статус-эндпоинт отвечает 200 и при выключенном
-  // рубильнике — специально, чтобы монтирование шапки не шумело ошибкой в консоли.
-  const [remoteCommandsEnabled, setRemoteCommandsEnabled] = useState(false);
+  // пункт открывал бы окно ни с чем. Причина ('empty') нужна экрану для формулировки
+  // отказа. Статус-эндпоинт отвечает 200 и при выключенном рубильнике — специально,
+  // чтобы монтирование шапки не шумело ошибкой в консоли.
+  const [remoteLock, setRemoteLock] = useState<RemoteServerLock>('disabled');
   useEffect(() => {
     if (!isAdmin) return;
     let alive = true;
     api.remoteCommands.status()
-      .then(s => { if (alive) setRemoteCommandsEnabled(s.enabled && s.actions.length > 0); })
+      .then(s => {
+        if (!alive) return;
+        setRemoteLock(!s.enabled ? 'disabled' : s.actions.length > 0 ? 'on' : 'empty');
+      })
       .catch(() => { /* нет ответа — считаем, что фичи нет */ });
     return () => { alive = false; };
   }, [isAdmin]);
@@ -417,7 +426,7 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
                 onOpenNotifications: undefined,
                 notifBadge: 0,
                 notifActive: value === 'notifications',
-              }, isSubsystemEnabled), { isAdmin, powerEnabled, remoteEnabled: remoteCommandsEnabled })} />
+              }, isSubsystemEnabled), { isAdmin, powerEnabled: powerLock === 'on', remoteEnabled: remoteLock === 'on' })} />
             </>
           }
         />
@@ -664,7 +673,7 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
           onOpenNotifications: isTablet ? () => onTab('notifications') : undefined,
           notifBadge: isTablet ? notifBadge : 0,
           notifActive: value === 'notifications',
-        }, isSubsystemEnabled), { isAdmin, powerEnabled, remoteEnabled: remoteCommandsEnabled })} />
+        }, isSubsystemEnabled), { isAdmin, powerEnabled: powerLock === 'on', remoteEnabled: remoteLock === 'on' })} />
       </div>
       </div>
       )}
@@ -684,8 +693,8 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
     {showDevices && <DevicesModal onClose={() => setShowDevices(false)} />}
     {/* Роль И серверный рубильник передаются экранам: прямой маршрут в админский
         экран отбивается на месте (canOpenAdminScreen), не дожидаясь серверного 403 */}
-    {showPower && <PowerModal isAdmin={isAdmin} serverEnabled={powerEnabled} onClose={() => setShowPower(false)} />}
-    {showRemoteCommands && <RemoteCommandsModal isAdmin={isAdmin} serverEnabled={remoteCommandsEnabled} onClose={() => setShowRemoteCommands(false)} />}
+    {showPower && <PowerModal isAdmin={isAdmin} serverLock={powerLock} onClose={() => setShowPower(false)} />}
+    {showRemoteCommands && <RemoteCommandsModal isAdmin={isAdmin} serverLock={remoteLock} onClose={() => setShowRemoteCommands(false)} />}
     </div>
   );
 }

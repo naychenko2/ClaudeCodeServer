@@ -57,7 +57,7 @@ async function renderStrict(): Promise<HTMLElement> {
     // strict — как на проде: main.tsx оборачивает всё в StrictMode, и в dev React
     // прогоняет эффекты дважды (смонтировало → размонтировало → снова)
     root.render(createElement(StrictMode, null, createElement(RemoteCommandsModal, {
-      isAdmin: true, serverEnabled: true, onClose: () => {},
+      isAdmin: true, serverLock: 'on', onClose: () => {},
     })));
   });
   await act(async () => { await Promise.resolve(); });

@@ -186,31 +186,50 @@ describe('AvatarMenuMobile: прямой маршрут экрана (c1)', () =
   // бы форму — красное утверждение ниже поймал бы именно это, а не падение на мок-undefined
   it('не-админу экран питания отказывает, статус не дёргается', async () => {
     apiPowerStatus.mockResolvedValue({ enabled: true, available: true, delaySeconds: 60, pending: null });
-    await render(createElement(PowerModal, { isAdmin: false, serverEnabled: true, onClose: vi.fn() }));
+    await render(createElement(PowerModal, { isAdmin: false, serverLock: 'on', onClose: vi.fn() }));
     expect(doc.body.textContent).toContain('Экран недоступен');
     expect(apiPowerStatus, 'отказанный доступ дёрнул статус').not.toHaveBeenCalled();
   });
 
   it('не-админу экран пульта отказывает, статус не дёргается', async () => {
     apiRemoteStatus.mockResolvedValue({ enabled: true, actions: [] });
-    await render(createElement(RemoteCommandsModal, { isAdmin: false, serverEnabled: true, onClose: vi.fn() }));
+    await render(createElement(RemoteCommandsModal, { isAdmin: false, serverLock: 'on', onClose: vi.fn() }));
     expect(doc.body.textContent).toContain('Экран недоступен');
     expect(apiRemoteStatus, 'отказанный доступ дёрнул статус').not.toHaveBeenCalled();
   });
 
   // Прямой маршрут в обход меню: админ при выключенном серверном рубильнике
   // экрана не получает — тот же замок, что гасит пункт меню (gateAdminMenu)
-  it('админу при выключенном замке экран питания отказывает, статус не дёргается', async () => {
+  it('админу при выключенном рубильнике экран питания называет причину, статус не дёргается', async () => {
     apiPowerStatus.mockResolvedValue({ enabled: true, available: true, delaySeconds: 60, pending: null });
-    await render(createElement(PowerModal, { isAdmin: true, serverEnabled: false, onClose: vi.fn() }));
-    expect(doc.body.textContent).toContain('Экран недоступен');
+    await render(createElement(PowerModal, { isAdmin: true, serverLock: 'disabled', onClose: vi.fn() }));
+    expect(doc.body.textContent).toContain('выключено на сервере (PowerControl:Enabled)');
     expect(apiPowerStatus, 'отказанный доступ дёрнул статус').not.toHaveBeenCalled();
   });
 
-  it('админу при выключенном замке экран пульта отказывает, статус не дёргается', async () => {
+  // Третья причина (хвост R-Хв): не-Windows — это НЕ «выключено на сервере»,
+  // формулировка обязана называть машину
+  it('админу на не-Windows экран питания говорит про недоступность на машине', async () => {
+    apiPowerStatus.mockResolvedValue({ enabled: true, available: true, delaySeconds: 60, pending: null });
+    await render(createElement(PowerModal, { isAdmin: true, serverLock: 'unavailable', onClose: vi.fn() }));
+    expect(doc.body.textContent).toContain('недоступно на этой машине');
+    expect(doc.body.textContent).not.toContain('выключено на сервере');
+    expect(apiPowerStatus, 'отказанный доступ дёрнул статус').not.toHaveBeenCalled();
+  });
+
+  it('админу при выключенном рубильнике экран пульта называет причину, статус не дёргается', async () => {
     apiRemoteStatus.mockResolvedValue({ enabled: true, actions: [] });
-    await render(createElement(RemoteCommandsModal, { isAdmin: true, serverEnabled: false, onClose: vi.fn() }));
-    expect(doc.body.textContent).toContain('Экран недоступен');
+    await render(createElement(RemoteCommandsModal, { isAdmin: true, serverLock: 'disabled', onClose: vi.fn() }));
+    expect(doc.body.textContent).toContain('выключен на сервере (RemoteCommands)');
+    expect(apiRemoteStatus, 'отказанный доступ дёрнул статус').not.toHaveBeenCalled();
+  });
+
+  // Третья причина пульта: в конфиге нет ни одной команды — не «выключено»
+  it('админу при пустом списке экран пульта говорит про пустой список команд', async () => {
+    apiRemoteStatus.mockResolvedValue({ enabled: true, actions: [] });
+    await render(createElement(RemoteCommandsModal, { isAdmin: true, serverLock: 'empty', onClose: vi.fn() }));
+    expect(doc.body.textContent).toContain('список команд пуст');
+    expect(doc.body.textContent).not.toContain('выключено на сервере');
     expect(apiRemoteStatus, 'отказанный доступ дёрнул статус').not.toHaveBeenCalled();
   });
 });
@@ -224,7 +243,7 @@ describe('AvatarMenuMobile: гонки пульта (c2)', () => {
     }));
     apiRemoteStatus.mockResolvedValue({ enabled: true, actions: [ACTION] });
     apiRemoteRefresh.mockResolvedValue({ ok: true, state: 'stopped', detail: null });
-    await render(createElement(RemoteCommandsModal, { isAdmin: true, serverEnabled: true, onClose: vi.fn() }));
+    await render(createElement(RemoteCommandsModal, { isAdmin: true, serverLock: 'on', onClose: vi.fn() }));
     const btn = doc.querySelector('[aria-label^="Запустить"]') as HTMLElement;
     expect(btn, 'цель «Запустить» не найдена').toBeTruthy();
     // Два тапа подряд — запрос один

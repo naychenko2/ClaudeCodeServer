@@ -613,4 +613,46 @@ public class SelectelLocalTemplateTests
         Regex.IsMatch(text, @"AI Home|ClaudeCodeServer|Андре|design\.ts|backend/|frontend/|Егор|Глеб|Марк|Майя|Полин|Тимур|Вер[аы]|Софь|Кир[аы]|Денис|Кузьм", RegexOptions.IgnoreCase)
             .Should().BeFalse("набор обязан быть универсальным: без привязок к нашему контуру");
     }
+
+    // Доработка Р35 (вердикт R-Р35, задача 42219577): apply-specialties.sh брал head -n 1
+    // из вывода python, а python печатал дифф ПЕРВЫМИ строками и JSON слоя — последней:
+    // в PUT уезжал заголовок «=== Набор…» вместо слоя. Сторож держит контракт вывода
+    // (stdout python — ровно JSON слоя, дифф — в stderr), jq-гейт перед PUT на три ключа
+    // слоя и семантику наложения: права/матрицы — из текущей записи слоя (r), секции и
+    // умения — из набора (rec). Без хоста — Fast. Мутация: вернуть head -n 1 — тест
+    // обязан покраснеть.
+    [Fact]
+    public void ПрименениеНабора_РазборВыводаPythonИГейтСлояПередПут()
+    {
+        var script = File.ReadAllText(TestRepoFiles.RepoFile("deploy/selectel/apply-specialties.sh"));
+
+        // 1. Слой — весь stdout python, не обрезка по номеру строки.
+        Regex.IsMatch(script, @"head\s+-\s*n?\s*1\b|sed\s+-n\s+'?1p'?").Should().BeFalse(
+            "слой не извлекается обрезкой первой строки: дифф печатается раньше JSON");
+        script.Should().Contain("layer=\"$out\"");
+
+        // 2. Python-блок: дифф — в stderr (три print), JSON слоя — единственное в stdout.
+        var py = Regex.Match(script, @"(?s)PYEOF'\n(.*?)\nPYEOF").Groups[1].Value;
+        py.Should().NotBeEmpty("python-блок наложения обязан присутствовать");
+        Regex.Matches(py, @"file=sys\.stderr").Should().HaveCount(3,
+            "дифф (заголовок, строки •, defaultSpecialty) печатается в stderr, не в stdout");
+        py.IndexOf("file=sys.stderr").Should().BeLessThan(
+            py.IndexOf("print(json.dumps({"),
+            "stderr-дифф заканчивается до печати JSON слоя в stdout");
+        py.Should().Contain("print(json.dumps({");
+
+        // 3. Гейт перед PUT: слой обязан парситься jq и нести три ключа слоя.
+        script.Should().MatchRegex(
+            @"jq\s+-e\s+'has\(""specialties""\) and has\(""defaultSpecialty""\) and has\(""presets""\)'",
+            "перед PUT слой проверяется jq на specialties/defaultSpecialty/presets");
+
+        // 4. Наложение: права и матрицы — из r (текущая запись слоя стенда),
+        // секции и умения — из rec (набор specialties.rr.json).
+        py.Should().Contain("\"tierStrong\": r.get(\"tierStrong\")",
+            "матрицы моделей несёт текущая запись слоя, набор их не задаёт");
+        py.Should().Contain("\"promptSections\": rec.get(\"promptSections\")",
+            "секции промпта берутся из набора");
+        py.Should().Contain("\"defaultBindings\": rec.get(\"defaultBindings\")",
+            "умения берутся из набора");
+    }
 }

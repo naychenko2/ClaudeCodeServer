@@ -54,7 +54,7 @@ catalog=$(curl "${curl_opts[@]}" "${auth[@]}" "$BASE_URL/api/specialties") \
   || { echo "GET /api/specialties не удался" >&2; exit 1; }
 
 # --- Наложение и дифф: python3 (на ВМ есть 3.11, стандартная библиотека) ---
-# stdout первой строки — JSON нового слоя; остальной вывод — человекочитаемый дифф.
+# Контракт вывода: stdout — ровно JSON нового слоя (один документ), дифф — в stderr.
 out=$(python3 - "$settings" "$catalog" <<'PYEOF'
 import json, sys
 
@@ -89,7 +89,8 @@ for key, rec in overlay.items():
     }
 
 # Дифф: только promptSections/defaultBindings; defaultSpecialty набором не задан.
-print("=== Набор: %d специальностей; права и матрицы — из текущего слоя, без изменений ===" % len(overlay))
+print("=== Набор: %d специальностей; права и матрицы — из текущего слоя, без изменений ===" % len(overlay),
+      file=sys.stderr)
 for key in sorted(overlay):
     old = cur.get(key)
     old_ps = old.get("promptSections") if old else None
@@ -101,8 +102,9 @@ for key in sorted(overlay):
     def m(x):
         return "%d умений" % len(x) if x else "не заданы"
     print("• %s: promptSections %s (было: %s), defaultBindings %s (было: %s)" % (
-        key, n(ps), n(old_ps), m(db), m(old_db)))
-print("=== defaultSpecialty: не задан набором, остаётся как в текущем слое ===")
+        key, n(ps), n(old_ps), m(db), m(old_db)), file=sys.stderr)
+print("=== defaultSpecialty: не задан набором, остаётся как в текущем слое ===",
+      file=sys.stderr)
 print(json.dumps({
     "specialties": new_specialties,
     "defaultSpecialty": settings["global"].get("defaultSpecialty"),
@@ -111,9 +113,13 @@ print(json.dumps({
 PYEOF
 ) || { echo "Ошибка python3-наложения" >&2; exit 1; }
 
-# Первая строка вывода python — JSON нового слоя, остальное — дифф.
-layer=$(head -n 1 <<<"$out")
-printf '%s\n' "${out#"$layer"}" | tail -n +2
+# stdout python — ровно JSON слоя; дифф ушёл в stderr на терминал.
+layer="$out"
+
+# Гейт перед PUT: слой обязан парситься jq и нести три ключа слоя
+# (specialties/defaultSpecialty/presets) — иначе PUT уйдёт мусором.
+jq -e 'has("specialties") and has("defaultSpecialty") and has("presets")' >/dev/null <<<"$layer" \
+  || { echo "Слой не валиден (jq): ${layer:0:200}" >&2; exit 1; }
 
 # --- PUT обновлённого слоя (если не dry-run) ---
 if [ "$DRY_RUN" -eq 1 ]; then

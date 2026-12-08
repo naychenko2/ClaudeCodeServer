@@ -5,6 +5,8 @@
 // Р-Ш7 (ревью 2449f5a5): в фикстуре есть модель с классом цены вне словаря (mystery/ultra),
 // и есть рендер-тест цены в реальной разметке меню (мок пропускает настоящий ComposerMenu):
 // удалить span цены в ComposerMenu.tsx — краснеет он.
+// Р30: в фикстуре есть недоступный провайдер dead (available=false); снять фильтр
+// доступности в пикере — краснеет describe «недоступный провайдер скрыт».
 
 import { describe, expect, it, vi } from 'vitest';
 import { act, createElement } from 'react';
@@ -20,6 +22,11 @@ const captured = vi.hoisted(() => ({
   triggerIcon: null as unknown,
   // Р-Ш7: true — мок пропускает к настоящему ComposerMenu (тест реальной разметки)
   realMenu: false,
+  // Р30: перекрытие назначений (assignments) для тестов доступности провайдеров;
+  // правь и перечитывай каталог loadModels()
+  override: null as Record<string, string | null> | null,
+  // Р30: доступность провайдеров фикстуры; правь и перечитывай каталог loadModels()
+  avail: { claude: true } as Record<string, boolean>,
 }));
 vi.mock('./ComposerMenu', async (importOriginal) => {
   const orig = await importOriginal<typeof import('./ComposerMenu')>();
@@ -38,8 +45,8 @@ vi.mock('./ComposerMenu', async (importOriginal) => {
 });
 vi.mock('../lib/api', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../lib/api')>();
-  const caps = (displayName: string, isLocal: boolean, costTier: string) => ({
-    displayName, isLocal, costTier, supportsPlanMode: false, supportsCompact: true, supportsMcp: true,
+  const caps = (displayName: string, isLocal: boolean, costTier: string, available = true) => ({
+    displayName, isLocal, costTier, available, supportsPlanMode: false, supportsCompact: true, supportsMcp: true,
     supportsEffort: false, supportsPermissionModes: true, supportsImages: false, supportsAgents: true,
   });
   return {
@@ -58,18 +65,23 @@ vi.mock('../lib/api', async (importOriginal) => {
             { value: 'gpt-6.2-sol', displayName: 'Сильная (GPT)', provider: 'gpt', description: 'Сильная модель для долгих задач', contextWindow: 1_000_000 },
             // Класс цены вне словаря ('ultra'): строка в меню есть, слова цены нет — цену не выдумываем
             { value: 'mystery-1', displayName: 'Mystery M1', provider: 'mystery', description: 'Модель с незнакомым классом цены', contextWindow: 128_000 },
+            // Р30: модель недоступного провайдера (available=false): строка не должна попасть в список
+            { value: 'dead-1', displayName: 'Dead M1', provider: 'dead', description: 'Модель недоступного провайдера', contextWindow: 64_000 },
           ],
           // Назначение места «новый чат» — на GPT: пункт «По умолчанию» в пикере
-          // должен нести её описание, цену и окно
-          assignments: { 'chat-new': 'gpt-6.2-sol' },
+          // должен нести её описание, цену и окно. Р30: тесты доступности перекрывают
+          // его через captured.override
+          assignments: captured.override ?? { 'chat-new': 'gpt-6.2-sol' },
           providers: {
-            claude: { provider: 'claude', ...caps('Claude', false, 'expensive') },
+            claude: { provider: 'claude', ...caps('Claude', false, 'expensive', captured.avail.claude) },
             'local-qwen': { provider: 'local-qwen', ...caps('Локальная Flash-Next (Strata)', true, 'free') },
             'local-video-gemma': { provider: 'local-video-gemma', ...caps('Локальная Gemma 4 (Video)', true, 'free') },
             minimax: { provider: 'minimax', ...caps('MiniMax', false, 'cheap') },
             gpt: { provider: 'gpt', ...caps('ChatGPT', false, 'expensive') },
             // 'ultra' вне COST_TIER_PILL: бэк может вернуть класс, которого фронт не знает
             mystery: { provider: 'mystery', ...caps('Mystery', false, 'ultra') },
+            // Р30: провайдер с available=false — его группа выпадает из пикера
+            dead: { provider: 'dead', ...caps('Dead', false, 'cheap', false) },
           },
         }),
       },
@@ -177,6 +189,55 @@ describe('ComposerModelPicker: значок роли и провайдер на 
     expect(captured.triggerLabel).toBe('Flash-Next · окно 512K');
     const icon = renderToStaticMarkup(captured.triggerIcon as React.ReactElement);
     expect(icon).not.toContain('lucide-brain');
+  });
+});
+
+// Р30: недоступный провайдер (available=false с бэка, Р29) скрывается, как *-direct:
+// ни группы, ни строк. Пункт «По умолчанию» решается по модели назначения места:
+// недоступна — пункта нет; доступна — остаётся, даже если тег провайдера ''-записи
+// каталога (claude) недоступен. Мутации: снять фильтр доступности — краснеют первые
+// два теста; вернуть условие «selectable.some(m => !m.value)» — краснеет последний.
+// Describe стоит до рендер-тестов Р-Ш7: их createRoot-маунт остаётся подписчиком
+// каталога (unmount'а нет), и loadModels() после него будит зомби-подписку —
+// файл падает uncaught'ом «window is not defined».
+describe('ComposerModelPicker: недоступный провайдер скрыт (Р30)', () => {
+  const allItems = () => captured.groups.flatMap(g => g.items);
+
+  it('группа недоступного провайдера выпала, доступные остались', async () => {
+    await loadModels();
+    renderToStaticMarkup(createElement(ComposerModelPicker, { value: 'gpt-6.2-sol', onChange: () => {}, started: false }));
+    expect(captured.groups.some(g => g.key === 'dead')).toBe(false);
+    expect(allItems().some(i => i.value === 'dead-1')).toBe(false);
+    expect(allItems().map(i => i.value)).toEqual(expect.arrayContaining(['sonnet', 'gpt-6.2-sol', 'MiniMax-M3.1-Flash[1m]']));
+  });
+
+  it('«По умолчанию» с моделью недоступного провайдера не рисуется', async () => {
+    captured.override = { 'chat-new': 'dead-1' };
+    try {
+      await loadModels();
+      renderToStaticMarkup(createElement(ComposerModelPicker, { value: null, onChange: () => {}, started: false }));
+      expect(captured.groups.find(g => g.key === '__default')).toBeUndefined();
+    } finally {
+      captured.override = null;
+    }
+  });
+
+  it('«По умолчанию» остаётся, когда его модель доступна', async () => {
+    await loadModels();
+    renderToStaticMarkup(createElement(ComposerModelPicker, { value: null, onChange: () => {}, started: false }));
+    expect(captured.groups.find(g => g.key === '__default')).toBeDefined();
+  });
+
+  it('claude недоступен, назначение — на доступную модель: «По умолчанию» остаётся, группы Claude нет', async () => {
+    captured.avail.claude = false;
+    try {
+      await loadModels();
+      renderToStaticMarkup(createElement(ComposerModelPicker, { value: null, onChange: () => {}, started: false }));
+      expect(captured.groups.some(g => g.key === 'claude')).toBe(false);
+      expect(captured.groups.find(g => g.key === '__default')).toBeDefined();
+    } finally {
+      captured.avail.claude = true;
+    }
   });
 });
 

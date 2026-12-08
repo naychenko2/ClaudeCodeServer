@@ -47,6 +47,10 @@ export interface ProviderCapabilities {
   // LlmCapabilities.IsLocal). Машин-специфичные локальные ключи фронту неизвестны,
   // поэтому признак локальности берём с бэка, а не угадываем по ключу.
   isLocal?: boolean;
+  // Провайдер может провести ход (available=false — ход упадёт: у CLI-провайдера нет
+  // ключа/включённости, у claude нет подписки). Р29 отдаёт его в /api/models; поле
+  // отсутствует (старый бэк, fallback-каталог) — считаем провайдера доступным.
+  available?: boolean;
   // Аккаунты провайдера (несколько подписок одного провайдера) — только когда их больше
   // одного. Ключ аккаунта «opencode-go#2», у основного — ключ провайдера. У каждого свои
   // лимиты: «Расход» рисует по карточке на аккаунт (/api/providers/{ключ аккаунта}/usage).
@@ -284,6 +288,14 @@ export function providerLabel(key: string): string {
 // Возможности провайдера по ключу (для вкладок «Использования» и т.п.)
 export function providerCapsByKey(key: string): ProviderCapabilities {
   return _providers[key] ?? CLAUDE_CAPS;
+}
+
+// Провайдер может провести ход? available=false с бэка (Р29: ключ не задан или
+// выключен, у claude нет подписки) — нет. Флаг отсутствует (старый бэк,
+// fallback-каталог, ключ вне каталога) — считаем доступным: фронт не должен
+// скрывать то, о чём не знает.
+export function providerAvailable(key: string): boolean {
+  return providerCapsByKey(key).available !== false;
 }
 
 // Ключи CLI-провайдеров (без claude) — для generic-обвязки (вкладки «Использования»).

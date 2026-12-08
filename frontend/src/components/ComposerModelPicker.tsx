@@ -1,5 +1,5 @@
 import { Sparkles, Gem, Brain, Feather, Lock, Zap, Cpu } from 'lucide-react';
-import { useModels, modelProvider, providerLabel, providerCapsByKey, modelLabel, useDefaultModelOption,
+import { useModels, modelProvider, providerLabel, providerCapsByKey, providerAvailable, modelLabel, useDefaultModelOption,
   modelFamily, versionHint,
   USAGE, type UsageKey } from '../lib/models';
 import { effortLabel } from '../lib/effort';
@@ -17,7 +17,9 @@ import { C, FONT, FS, SP } from '../lib/design';
 //
 // Провайдер-агностичен: модели группируются по провайдеру (Claude, DeepSeek, GLM,
 // OpenRouter, …), группа Claude идёт первой. Модели прямого HTTP-адаптера
-// (provider «…-direct») скрыты — они только для фоновых задач, не для чата.
+// (provider «…-direct») скрыты — они только для фоновых задач, не для чата. Так же
+// скрыты модели недоступных провайдеров (available=false с бэка): ход на них упадёт
+// (инцидент стенда RR — модели Claude в пикере без подписки Anthropic).
 //
 // Строка модели — одна строка чтения: «имя · цена · окно». Описание (что модель делает)
 // остаётся мелким только у ВЫБРАННОЙ: у остальных оно превращало выбор из четырёх
@@ -111,8 +113,13 @@ export function ComposerModelPicker({ value, onChange, started, isMobile, compac
   const models = useModels();
   const defaultOption = useDefaultModelOption(usage);
 
-  // Прямой HTTP-адаптер в чате не годится (нужны агентские вызовы) — прячем
-  const selectable = models.filter(m => !(m.provider ?? 'claude').endsWith('-direct'));
+  // Прямой HTTP-адаптер в чате не годится (нужны агентские вызовы) — прячем. Так же
+  // прячем недоступного провайдера (available=false с бэка, Р29): ход на его моделях
+  // упадёт. Флаг отсутствует — провайдер считается доступным (fallback-каталог, старый бэк).
+  const selectable = models.filter(m => {
+    const provider = m.provider ?? 'claude';
+    return !provider.endsWith('-direct') && providerAvailable(provider);
+  });
   if (selectable.length === 0) return null;
 
   // «По умолчанию» лежит в каталоге как value '', а в сессии тот же смысл несёт null —
@@ -142,8 +149,14 @@ export function ComposerModelPicker({ value, onChange, started, isMobile, compac
   // Заголовки групп нужны, только когда провайдеров больше одного
   const showHeaders = providerKeys.length > 1;
 
-  // Отдельная группа-шапка с единственным пунктом «По умолчанию (<модель>)»
-  const defaultGroup: ComposerMenuGroup[] = selectable.some(m => !m.value) ? [{
+  // Отдельная группа-шапка с единственным пунктом «По умолчанию (<модель>)». Показываем,
+  // только если модель за пунктом доступна: её провайдер — у модели назначения места,
+  // не задано — дефолтный claude. Недоступен — пункт ведёт на падающий ход, не рисуем.
+  // Наличие ''-записи проверяем по всему каталогу: тег провайдера у неё (claude) не о
+  // том, чья модель стоит за пунктом — назначение может указывать и на чужую модель.
+  const defaultVisible = models.some(m => !m.value)
+    && providerAvailable(modelProvider('', usage));
+  const defaultGroup: ComposerMenuGroup[] = defaultVisible ? [{
     key: '__default',
     label: undefined,
     // Отчерк: при одном провайдере заголовков групп нет, и пункт сливался бы со списком

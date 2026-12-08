@@ -1382,8 +1382,11 @@ FreeLLMAPI окажется в env хода внутри песочницы, а 
 
 ### Слоты моделей и фоновые действия (Р27)
 
-> **С Р27б слоты — `deepseek-v4.1-flash` провайдера OpenCode Go**, а не `auto*` FreeLLMAPI
-> («Переход на OpenCode Go» ниже). Механика ниже та же: глобальные слоты плюс `tier:medium` у мест.
+> **С Р27б слоты — модели провайдера OpenCode Go**, а не `auto*` FreeLLMAPI
+> («Переход на OpenCode Go» ниже). С Р31 слоты разведены по ролям: strong — `kimi-k3.1-pro`
+> («Сильная (opencode-go)»), medium — `deepseek-v4.1-flash` («Универсальная (opencode-go)»),
+> weak — `minimax-m3.1-flash` («Лёгкая (opencode-go)»). Механика ниже та же: глобальные слоты
+> плюс `tier:medium` у мест.
 
 Сделано 2026-12-08 (Р27). **Без этого шага стенд ходит в Anthropic, а он здесь не залогинен**:
 пустой глобальный слот = «дефолт CLI» (родной Claude) → «Not logged in · Please run /login».
@@ -1485,13 +1488,16 @@ systemctl --user -M ccs@ restart ccs                          # дождатьс
 идут за слотом. **Слоты меняются после рестарта**: пока `freellmapi` снят, а слоты ещё `auto*`,
 ход уходит в родной Claude («Not logged in»).
 
-Проверка ключа и моделей до переключения (ожидается `200 "OK"` у каждой):
+Проверка ключа и моделей до переключения (ожидается `200 "OK"` у каждой). Прямой вызов без
+`x-opencode-session` с 2026-12-08 получает `400 MissingSessionID`; CLI шлёт родной заголовок
+сессии и этого не касается (ход продукта проверен в Р31):
 
 ```bash
 K=$(cat /root/rr-opencode-key.txt)
 for m in deepseek-v4.1-flash kimi-k3.1-pro qwen4-max glm-5.4 minimax-m4 minimax-m3.1-flash gemini-4-argon; do
   printf '%s' "{\"model\":\"$m\",\"max_tokens\":300,\"messages\":[{\"role\":\"user\",\"content\":\"Reply with: OK\"}]}" \
   | curl -s -o /tmp/o -w "$m %{http_code} " -H "Authorization: Bearer $K" -H 'anthropic-version: 2023-06-01' \
+      -H 'x-opencode-session: rr-check' \
       -H 'Content-Type: application/json' --data-binary @- https://opencode.ai/inference/go/anthropic/v1/messages
   jq -c '[.content[]?|select(.type=="text")|.text][0] // .error' /tmp/o
 done; rm -f /tmp/o
@@ -1660,7 +1666,7 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 
 | Что | Значение |
 |---|---|
-| Ревизия | **`feat/rr-selectel` `4dfd4b17f`**, а не `master`: в `master` нет фиксов площадки (порты песочницы на loopback Р21, JWT OnlyOffice Р19) и фикса `/api/health` ниже; образ песочницы Р4 собран с этой же ветки. Переход на `master` — после мержа фичи, обычным обновлением (Р15) |
+| Ревизия | первый старт — `feat/rr-selectel` `4dfd4b17f` (фиксов площадки тогда в `master` не было). **С Р31 стенд собирается только из `master`** — «Обновление стенда: только master» ниже |
 | Доставка | приватный репозиторий на ВМ не клонируется — `git bundle create … feat/rr-selectel` на `worker` → `scp` → `git clone` в `/opt/ccs/staging/repo` (история нужна: версия агента — `rev-list --count`); следующая ревизия — инкрементальным bundle `<старый>..feat/rr-selectel` и `git pull --ff-only` |
 | Пакеты сборки | `apt-get install zip libc6-dev`: без `zip` не пакуется агент win-x64, без `libc6-dev` не линкуется статический `pty-bridge` |
 | Сборка | под `ccs`: `PUBLISH_DIR=/opt/ccs/app AGENT_RELEASES=/opt/ccs/agent-releases BUILD_FRONTEND=1 BUILD_DIFY=1 scripts/ops/publish-linux.sh` — ~10 мин с фронтом; `[ Module Federation DTS ] Error … #TYPE-001` в логе фронта не фатальны. Релиз агента `1.13064.0` |
@@ -1733,6 +1739,75 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 | 3 | Порты песочницы снаружи (Р21) | контейнер `cc-sandbox` ещё не создан (ходов `rr-qa-container` не было); проверить снаружи после первого хода |
 | 4 | Модель: egress (`sing-box`) выключен, подписок нет | ходы — только через `freellmapi` и только у `local` (см. «FreeLLMAPI» → «Подключение в продукт») |
 | 5 | `appsettings.Production.json` возвращается каждой выкаткой | регламент Р15: удалять до старта или исключить из `rsync` скрипта |
+
+### Обновление стенда: только master (Р31)
+
+**Решение владельца 2026-12-08: стенд собирается ТОЛЬКО из `master`** (или из тега, отведённого
+от `master`). Выкатка ветки фичи или произвольной ревизии запрещена: ветка живёт до мержа,
+стенд получает `master`. Будущий `update.sh` (Р15) обязан отказывать, если чекаут
+`/opt/ccs/staging/repo` стоит не на `master` и не на теге, достижимом из `master`; до него
+правило держит регламент ниже. Проверка после сборки: в `/opt/ccs/app/build-id.txt`
+`ref=master` и `dirty=False`.
+
+**Основной провайдер стенда — OpenCode Go** (`LlmProviders.opencode`, в пикере подписан
+`opencode-go`). FreeLLMAPI с продукта снят (Р27б): в `appsettings.Local.json` его блока нет,
+контейнер `freellmapi` на ВМ ещё работает, но продукт в него не ходит. Подписки Claude на стенде
+нет: строка журнала «В окружении бэкенда нет CLAUDE_CODE_OAUTH_TOKEN» на старте ожидаема.
+
+Шаги (worker → ВМ, `<старый>` — `sha` из `build-id.txt` стенда):
+
+```bash
+# 1. worker: инкрементальный bundle master и снимок отката на ВМ
+git bundle create /tmp/rr-master.bundle ^<старый> master
+scp /tmp/rr-master.bundle root@87.228.24.16:/tmp/
+ssh root@87.228.24.16 'cp -a /opt/ccs/app /opt/ccs/app.prev-<старый>
+  cp -p /opt/ccs/app/appsettings.Local.json /root/appsettings.Local.pre-<ревизия>.json'
+# 2. ВМ, под ccs: master в staging-чекаут (полная история — версия агента = rev-list --count)
+cd /opt/ccs/staging/repo && git bundle verify /tmp/rr-master.bundle \
+  && git fetch /tmp/rr-master.bundle master:master && git checkout master && git status --porcelain
+# 3. ВМ, под ccs: сборка (staging → switch), ~10 мин с фронтом
+PUBLISH_DIR=/opt/ccs/app AGENT_RELEASES=/opt/ccs/agent-releases BUILD_FRONTEND=1 BUILD_DIFY=1 \
+  scripts/ops/publish-linux.sh
+# 4. ВМ, root: до рестарта убрать Production-конфиг, затем рестарт и health
+rm -f /opt/ccs/app/appsettings.Production.json
+systemctl --user -M ccs@ restart ccs     # ждать /api/health = 204
+```
+
+Затем — сверка «агент = сервер» («Агент устройства» → «Правило…», п. 4) и сверка конфига с
+шаблоном (ниже). Откат: остановить сервис, `rsync -a --delete /opt/ccs/app.prev-<старый>/ /opt/ccs/app/`,
+вернуть `appsettings.Local.json` из копии, рестарт.
+
+**Сверка конфига с шаблоном.** Живой `appsettings.Local.json` = шаблон этого каталога, в котором
+плейсхолдеры `{…}` заменены машинными значениями. Пересобрать его из шаблона, не печатая
+секретов (берутся из живого файла):
+
+```bash
+L=/opt/ccs/app/appsettings.Local.json; T=/root/appsettings.Local.rr.example.json   # шаблон — scp с worker
+jq --slurpfile live $L 'reduce (paths(scalars)) as $p (.;
+    if (getpath($p)|type)=="string" and (getpath($p)|test("^[^{]*\\{[A-Z_]+\\}"))
+       and ($p|map(tostring)|any(startswith("#"))|not)
+    then setpath($p; $live[0]|getpath($p)) else . end)' $T > /root/new.json
+f(){ jq -S 'walk(if type=="object" then with_entries(select(.key|startswith("#")|not)) else . end)' "$1"; }
+diff <(f /root/new.json) <(f $L)          # функциональная разница; пусто — совпадает
+install -o ccs -g ccs -m 600 /root/new.json $L && rm /root/new.json   # и рестарт
+```
+
+Машинные значения (отличаются от шаблона по построению): `{DOMAIN}` (`AllowedHosts`,
+`Cors.AllowedOrigins`, `OnlyOffice.AllowedCallbackHosts`), `{DIFY_NAMESPACE}`, секреты
+`Dify.ApiKey`, `LlmProviders.opencode.ApiKey`, `OnlyOffice.JwtSecret`.
+
+**Проверка 2026-12-08 (Р31, `master` `2f446579b`):**
+
+| Что | Факт |
+|---|---|
+| Ревизия | `build-id.txt`: `sha=2f446579 ref=master dirty=False`; снаружи `/api/health` → `HTTP/2 204`, `x-build: 20261208-160839` |
+| Агент | `want=1.13183.0 pointer=1.13183.0 served=1.13183.0` (`rev-list --count master` = 13183) |
+| Код | `SandboxGatewayRewriter` (Р28) — `ClaudeHomeServer.Core.dll`, `LlmProviderAvailability` (Р29) — `ClaudeHomeServer.Llm.dll`; `/api/models`: `available=true` только у `opencode`, у `claude` — `false`. Р30 (скрытие недоступных в пикере) и Р33 в этот `master` ещё не входили |
+| Конфиг | собран из шаблона ветки `feat/rr-selectel` (Р31: подписи ролей и слоты провайдера); функциональная разница с прежним живым — только эти 5 значений, плейсхолдеров в значениях — 0. Против шаблона `master` `2f446579b`: `Dify.IndexingTechnique=high_quality` (Р33 включён на стенде до мержа) и подписи/слоты Р31 — уйдут в `master` следующим мержем |
+| Слоты и места | глобальные слоты `kimi-k3.1-pro` / `deepseek-v4.1-flash` / `minimax-m3.1-flash`; 64 фоновых места — `tier:medium`. `preview`: `chat-new` → `kimi-k3.1-pro` (`instance-slot`), `persona-ai-team`, `chat-title`, `chat-voice` → `deepseek-v4.1-flash` (`place-assignment`) |
+| Ход `admin` (local) | новый чат, модель `kimi-k3.1-pro`, провайдер `opencode`; вызов `mcp__tasks__tasks_list` прошёл, ответ за 15 с |
+| Ход `rr-qa-container` (container) | то же: `opencode`, `mcp__tasks__tasks_list` прошёл, ответ за 10 с; `cc-sandbox` создан этим ходом |
+| Журнал | `Unhandled exception`/`startup exception`/`crit` — 0 |
 
 ## Агент устройства
 

@@ -200,6 +200,20 @@ public class SelectelLocalTemplateTests
         doc.RootElement.ValueKind.Should().Be(JsonValueKind.Object);
     }
 
+    // DataPath — путь к ФАЙЛУ projects.json, каталог данных = его родитель
+    // (ProjectManager, Program.cs: Path.GetDirectoryName(DataPath)). Шаблон Р5 задавал
+    // каталог «/srv/ccs/data», и на первом старте (Р6) users.json, jwt-secret.txt и логи
+    // легли уровнем выше — в /srv/ccs, рядом с projects/ и sandbox-projects/.
+    [Fact]
+    public void DataPath_УказываетНаProjectsJsonВКаталогеДанных()
+    {
+        using var doc = LoadTemplate();
+        var dataPath = doc.RootElement.GetProperty("DataPath").GetString();
+
+        dataPath.Should().Be("/srv/ccs/data/projects.json",
+            "DataPath — файл projects.json, каталог данных — /srv/ccs/data (его родитель)");
+    }
+
     [Fact]
     public void КлючиШаблона_СуществуютВКонфигеИлиИзвестныхОпциях()
     {

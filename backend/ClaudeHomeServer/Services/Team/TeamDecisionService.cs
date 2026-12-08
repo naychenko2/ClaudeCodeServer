@@ -871,17 +871,20 @@ internal sealed class TeamDecisionService
         (team.PlanCardId is { } currentId && currentId != planId)
         || (team.PlanVersion > 0 && plan.Version > 0 && plan.Version < team.PlanVersion);
 
-    // Та же логика предиката, что у двух других точек выхода из ожидания (ResumeTeamFromDecision
-    // OnUserInput и ответ по карточке остановки) — она собственная для вертикали Team, и
-    // внешнему коду знать её незачем. Волна закрыта (открытого уровня в снимке нет), есть
-    // неразданные под-задачи — тогда пора звать TeamWaveService.
-    // C1c (I5): стадия в предикате больше не проверяется. Она вычисляется от фактов, и в
-    // мёртвой зоне (все розданные step-задачи Done, final ещё нет) проекция даёт Idle или
-    // Checking, а не хранимую «волну»: условие stage == Wave делало предикат недостижимым,
-    // и решение человека после закрытой волны не разворачивало остаток плана (мёртвая зона
-    // инцидента 2026-08-17). «Двигает ли действие конвейер» решает вызывающий: финальные
-    // действия (finish/finishWithIssues/stop/retryPlan/editRest) раздачу по состоянию не зовут.
-    private static bool WaveStartPendingAfterDecision(TeamImplementPlan plan,
+    // Предикат «пора ли звать раздачу» после решения человека — ЕДИНЫЙ источник (п.19 ревью
+    // C1b3: дубликат в ядре сессий сведён сюда). Зовётся из этой вертикали — ответ по карточке
+    // остановки (RespondTeamEscalationAsync:738) и выход из интервью (CloseTeamTalkAsync:256) —
+    // и из ядра SessionManager.ResumeTeamFromDecisionOnUserInput (SessionManager.cs:2520,
+    // текстовый ответ человека — мёртвая зона конвейера, прод 2026-08-17): логика одна, шов
+    // ради чистого предиката без сайд-эффектов не нужен. Волна закрыта (открытого уровня в
+    // снимке нет), есть неразданные под-задачи — тогда пора звать TeamWaveService.
+    // C1c (I5): стадия в предикате не проверяется. Она вычисляется от фактов, и в мёртвой
+    // зоне (все розданные step-задачи Done, final ещё нет) проекция даёт Idle или Checking,
+    // а не хранимую «волну»: условие stage == Wave делало предикат недостижимым, и решение
+    // человека после закрытой волны не разворачивало остаток плана (мёртвая зона инцидента
+    // 2026-08-17). «Двигает ли действие конвейер» решает вызывающий: финальные действия
+    // (finish/finishWithIssues/stop/retryPlan/editRest) раздачу по состоянию не зовут.
+    internal static bool WaveStartPendingAfterDecision(TeamImplementPlan plan,
         TeamStageReader.WaveRead wave) =>
         wave.WaveNumber > 0
         && !wave.HasOpenWave

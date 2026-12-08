@@ -2513,9 +2513,11 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         {
             var plan = await ((ITeamHistoryStore)this).GetTeamPlanAsync(sessionId, planId);
             // C1c: волна — из снимка step-задач (ReadWave); стадия в предикате не читается
-            // (в мёртвой зоне проекция даёт Idle/Checking, а не «волну») — см. предикат ниже.
+            // (в мёртвой зоне проекция даёт Idle/Checking, а не «волну»). Предикат — единый
+            // источник TeamDecisionService.WaveStartPendingAfterDecision (п.19 ревью C1b3:
+            // дубликат в ядре сведён, та же логика «пора ли звать» для кнопок и текста).
             var waveNow = TeamStageReader.ReadWave(sessionId, teamNow, _tasks);
-            if (plan is not null && WaveStartPendingAfterDecision(plan, waveNow))
+            if (plan is not null && TeamDecisionService.WaveStartPendingAfterDecision(plan, waveNow))
             {
                 try { await starter(entry.Info, plan, TeamWaveTrigger.StateCatchUp); }
                 catch (Exception ex)
@@ -2525,28 +2527,6 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
             }
         }
     }
-
-    // Мёртвая зона конвейера (прод 2026-08-17): карточка остановки висела ПОСЛЕ закрытия
-    // волны — авто-раздача следующей уже была подавлена («практика ждёт человека»), а белый
-    // список actionId ответа её не покрывал: конвейер замолкал до ручного «Остановить →
-    // Продолжить». Признак «раздачу нужно позвать» после решения человека: практика вернулась
-    // в Wave, все РОЗДАННЫЕ волны закрыты (в снимке — открытый уровень без стартовавших
-    // задач), а в плане есть нерозданные под-задачи. Решение «раздать или поднять карточку»
-    // остаётся за TeamWaveService (бюджет, версии плана, «Остановить») — здесь только
-    // «пора ли звать».
-    // Дубликат TeamDecisionService.WaveStartPendingAfterDecision: та же логика «пора ли
-    // звать» для текстового ответа (D1) и кнопок — вызывается и из ядра (здесь), и из
-    // вертикали (волна Г). Дубликат намеренный: это предикат без сайд-эффектов, и тащить
-    // ради него шов нерационально.
-    // C1c (I5): стадия в предикате не читается — в мёртвой зоне (все розданные step-задачи
-    // Done) проекция даёт Idle/Checking, а не «волну», и условие stage == Wave делало
-    // предикат недостижимым. Решение «раздать или поднять карточку» остаётся за
-    // TeamWaveService; здесь только факты волны и нерозданный остаток плана.
-    private static bool WaveStartPendingAfterDecision(TeamImplementPlan plan,
-        TeamStageReader.WaveRead wave) =>
-        wave.WaveNumber > 0
-        && !wave.HasOpenWave
-        && plan.Subtasks.Any(s => s.TaskId is null);
 
     // Возврат в интервью (Э8). Два входа: координатор сказал маркером `clarify`, что дальше
     // действовать не может (тупик в волне), либо просто задал человеку вопрос ASK-карточкой —

@@ -1583,19 +1583,18 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
         });
         CreateStep(session.ProjectId!, featureId, session.Id, "шаг волны");
 
-        // Действие агента (гейт запуска) потолки не двигает — оно их только читает
+        // Действие агента (гейт запуска) потолки не двигает — оно их только читает.
+        // Отказ по бюджету поднимает карточку исчерпания сам гейт
+        // (RaiseTeamBudgetExhaustedAsync, TeamBudgetService) — это и есть «карточка
+        // из хаба»: ждём её рассылку и отвечаем на неё же, без второй самодельной.
         _sut.TryConsumeTeamImplementRun(session.Id, TestUserId);
         budget.MaxRuns.Should().Be(budget.RunsUsed, "агент не может добавить себе бюджет");
 
-        // Путь человека: карточка исчерпания + кнопка «Добавить бюджет» из хаба
-        var escalation = new TeamEscalation
-        {
-            Kind = TeamEscalationKind.BudgetExhausted,
-            Title = "Бюджет итерации израсходован",
-            Actions = TeamEscalationActions.For(TeamEscalationKind.BudgetExhausted),
-        };
-        await ((ITeamHistoryStore)_sut).PublishTeamEscalationAsync(session.Id, escalation);
-        var ok = await _sut.RespondTeamEscalationAsync(session.Id, escalation.Id, "addBudget",
+        // Путь человека: карточка исчерпания от гейта + кнопка «Добавить бюджет» из хаба
+        var cards = await WaitForEscalationCardsAsync(session.Id, 1);
+        var gate = cards.Where(c => c.Kind == "budgetExhausted").Should()
+            .ContainSingle("гейт поднимает ровно одну карточку исчерпания бюджета").Subject;
+        var ok = await _sut.RespondTeamEscalationAsync(session.Id, gate.EscalationId, "addBudget",
             userId: TestUserId);
 
         ok.Should().BeTrue();

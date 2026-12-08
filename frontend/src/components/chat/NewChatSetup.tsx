@@ -205,12 +205,17 @@ export function NewChatSetup({ session, project, onSessionUpdated, isMobile }: {
 // встанет последним слотом. Не больше ПЯТИ лиц + ячейка «Ещё» → шторка PersonaPickSheet.
 // Ряд живёт до первого сообщения: EmptyState размонтируется, когда лента непуста.
 //
-// Гонка (конкурентность В5):
-// • два быстрых выбора — номер запроса (revRef): ответ применяется, пока номер не сменился,
-//   у чата остаётся последний personaId, ревизия по порядку;
-// • устаревшее: выбор, ответ на который пришёл после старта первого хода (turnStarted),
-//   не меняет собеседника — сервер отказывает, UI показывает фактического;
-// • отказ: ошибка — ряд показывает прежний выбор (тост показывает вызывающий, ChatPanel).
+// Гонка (конкурентность В5, доработка В5д):
+// • два быстрых выбора — запросы сериализованы (chainRef): следующий тап уходит только
+//   после завершения предыдущего, поэтому у чата остаётся personaId последнего по порядку
+//   тапа. Параллельные запросы отдавали чат тому, чей ответ пришёл последним: при ответе
+//   первого после второго onSessionUpdated возвращал personaId чата к первому тапу;
+// • отметка — только по пропсу selectedPersonaId (источник истины session.personaId):
+//   при отказе сервера проп не меняется, ряд показывает прежнего. Локальной «оптимистичной»
+//   копии нет: вызывающий (ChatPanel.handleCompanionChange) глотает ошибку API и резолвится
+//   успешно, поэтому отметка «по резолву» уезжала на непринятую персону;
+// • устаревшее: тап после старта первого хода (turnStarted) запрос не отправляет вовсе —
+//   сервер бы отказал, UI показывает фактического.
 
 // Не больше пяти лиц в ряду + ячейка «Ещё» (критерий В5 c2)
 const FACE_MAX = 5;
@@ -231,17 +236,20 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
   locked?: boolean;
 }) {
   const [sheetOpen, setSheetOpen] = useState(false);
-  // Оптимистичная отметка: синхронизируется с серверным значением (session.personaId);
-  // при отказе сервера проп не меняется — ряд показывает прежний выбор
-  const [appliedId, setAppliedId] = useState<string | undefined>(selectedPersonaId);
-  // eslint-disable-next-line react-hooks/set-state-in-effect -- синк оптимистичной отметки с серверным значением
-  useEffect(() => { setAppliedId(selectedPersonaId); }, [selectedPersonaId]);
+  // Отметка — только по пропсу selectedPersonaId (источник истины session.personaId):
+  // при отказе сервера проп не меняется, ряд показывает прежнего. Локальной копии нет —
+  // «оптимистичная» отметка по резолву уезжала на непринятую персону (вызывающий глотает
+  // ошибку API и резолвится успешно)
 
-  // Номер запроса выбора: растёт на каждый тап; ответ живёт, пока номер не сменился
-  const revRef = useRef(0);
   // Зеркало пропа turnStarted: асинхронные продолжения читают свежее значение
   const turnRef = useRef(turnStarted === true);
   useEffect(() => { turnRef.current = turnStarted === true; }, [turnStarted]);
+
+  // Цепочка сериализации запросов выбора: каждый тап встаёт в хвост, следующий запрос
+  // уходит только после завершения (успех или отказ) предыдущего — порядок тапов
+  // сохраняется и на сервере. Ошибка гасится на месте: тост показывает вызывающий
+  // (ChatPanel), а цепочка обязана жить дальше, иначе следующий тап зависнет навсегда
+  const chainRef = useRef<Promise<void>>(Promise.resolve());
 
   // Порядок лиц: руководитель первым, дальше последние по updatedAt; выбранная — всегда в ряду
   const faces = useMemo(() => {
@@ -259,19 +267,16 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
   }, [personas, leaderId, selectedPersonaId]);
 
   const pick = (p: Persona) => {
-    const rev = ++revRef.current;
-    void (async () => {
+    // Первый ход стартовал — выбор устарел: сервер бы отказал, запрос не уходит
+    if (turnRef.current) return;
+    chainRef.current = chainRef.current.then(async () => {
       try {
         await onPickPersona(p);
-        // пришёл более свежий выбор — этот ответ устарел номером (ревизия по порядку)
-        if (rev !== revRef.current) return;
-        // первый ход стартовал — выбор устарел: сервер отказывает, UI показывает фактического
-        if (turnRef.current) return;
-        setAppliedId(p.id);
       } catch {
-        // ошибка — ряд показывает прежний выбор; тост-ошибка на стороне вызывающего
+        // отказ — ряд показывает прежнего (отметка идёт от selectedPersonaId);
+        // тост-ошибка на стороне вызывающего
       }
-    })();
+    });
   };
 
   return (
@@ -296,7 +301,7 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
       )}
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center', maxWidth: 480 }}>
         {faces.map(p => {
-          const marked = p.id === appliedId;
+          const marked = p.id === selectedPersonaId;
           return (
             <button
               key={p.id}

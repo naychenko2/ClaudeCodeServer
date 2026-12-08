@@ -1,0 +1,93 @@
+using ClaudeHomeServer.Services.MediaGateway;
+using FluentAssertions;
+
+namespace ClaudeHomeServer.Tests.Services;
+
+/// <summary>
+/// Реестр ключей инсталляции медиа-шлюза (К2), юнит-уровень: гонка выпусков, мгновенность
+/// отзыва через кеш аутентификации, неизменяемость снимка.
+/// </summary>
+public class MediaGatewayInstallationStoreTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(
+        Path.GetTempPath(), "ccs_mgw_store_" + Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_dir)) Directory.Delete(_dir, recursive: true);
+    }
+
+    [Fact]
+    public void ДваОдновременныхВыпуска_НеТеряютЗапись()
+    {
+        var store = new InstallationStore(_dir);
+
+        // Восемь параллельных выпусков: стор — единственный писатель файла,
+        // запись под замком, ни один выпуск не должен перезаписать чужой
+        var results = Enumerable.Range(0, 8)
+            .AsParallel()
+            .WithDegreeOfParallelism(8)
+            .Select(_ => store.Issue("инсталляция"))
+            .ToList();
+
+        store.Snapshot().Count.Should().Be(8);
+        results.Select(r => r.Key).Distinct().Should().HaveCount(8);
+
+        // На диске — все восемь записей с разными хешами: перечитываем stor заново
+        var reloaded = new InstallationStore(_dir);
+        reloaded.Snapshot().Count.Should().Be(8);
+        reloaded.Snapshot().Select(i => i.KeyHash).Distinct().Should().HaveCount(8);
+    }
+
+    [Fact]
+    public void Отзыв_СразуДелаетКлючНегодным()
+    {
+        var store = new InstallationStore(_dir);
+        var (installation, key) = store.Issue("стенд");
+
+        // Ключ работает и ложится в кеш аутентификации
+        store.Authenticate(key).Should().NotBeNull();
+
+        store.Revoke(installation.Id).Should().BeTrue();
+
+        // Кеш не переживает отзыв: следующий же запрос — null
+        store.Authenticate(key).Should().BeNull();
+
+        // Повторный отзыв идемпотентен, чужой id — false
+        store.Revoke(installation.Id).Should().BeTrue();
+        store.Revoke("нет-такой").Should().BeFalse();
+    }
+
+    [Fact]
+    public void ЧужойИПустойКлюч_НеПроходят()
+    {
+        var store = new InstallationStore(_dir);
+        store.Issue("стенд");
+
+        store.Authenticate(null).Should().BeNull();
+        store.Authenticate("").Should().BeNull();
+        store.Authenticate("какой-то-чужой-ключ").Should().BeNull();
+    }
+
+    [Fact]
+    public void Снимок_НеизменяемДляСтора()
+    {
+        var store = new InstallationStore(_dir);
+        store.Issue("стенд");
+
+        var snapshot = store.Snapshot();
+        snapshot[0].Name = "перезаписано-наружу";
+
+        // Копии записей — живым объектам стора имя не меняется
+        store.Snapshot()[0].Name.Should().Be("стенд");
+    }
+
+    [Fact]
+    public void ПустоеИмя_Отклоняется()
+    {
+        var store = new InstallationStore(_dir);
+
+        var act = () => store.Issue("   ");
+        act.Should().Throw<InvalidOperationException>();
+    }
+}

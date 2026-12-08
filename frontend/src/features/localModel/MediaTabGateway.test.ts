@@ -8,13 +8,14 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { C } from 'aihome_shell/kit';
 import { MediaTab } from './MediaTab';
 import { mockLocalModelMedia } from './localModel.fixtures';
 import { loadedModelLine } from './mediaFormat';
 
 const data = mockLocalModelMedia('gateway');
-const render = () => renderToStaticMarkup(createElement(MediaTab, {
-  data, loading: false, isMobile: false,
+const render = (d = data) => renderToStaticMarkup(createElement(MediaTab, {
+  data: d, loading: false, isMobile: false,
   onOpenChat: () => {}, onRefetch: () => {}, onOpenHardware: () => {},
 }));
 
@@ -40,6 +41,21 @@ describe('вкладка «Медиа» в режиме gateway (К9)', () => {
     const html = render();
     expect(html).toContain('Генерации считает стенд на стороне поставщика');
     expect(html).not.toContain('Видеокарта свободна');
+  });
+
+  // R-К9: бэк в gateway отдаёт занятость в slots.used (длина очереди шлюза) и status=busy,
+  // Running/Queue при этом пустые — карточка обязана показывать занятость, а не «Очередь свободна»
+  it('слоты шлюза заняты — карточка показывает занятость (slotsLine), не «Очередь свободна»', () => {
+    const busy = {
+      ...data,
+      comfy: { ...data.comfy, status: 'busy' as const },
+      slots: { used: 2, limit: 4 },
+    };
+    const html = render(busy);
+    expect(html).toContain('2 из 4 мест занято');
+    expect(html).not.toContain('Очередь свободна');
+    // Тон занятости в тон пилюле «Занят»: warning у круга карточки
+    expect(html).toContain(C.warningBg);
   });
 
   it('очередь и история живут: снимок из шлюза честный, вкладка не сворачивается в заглушку', () => {

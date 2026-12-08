@@ -273,22 +273,26 @@ function RunningCard({ media, isMobile, onOpen }: { media: LocalModelMedia; isMo
 
 // === «Видеокарта свободна» (нет ни идущего, ни очереди) ===
 // gateway — карта не наша: «Видеокарта свободна» было бы враньём. Нейтральная строка
-// без числовых счётчиков: очередь и всё прочее — на стенде поставщика (ADR-043 §7).
-function GpuFreeCard({ remote }: { remote?: boolean }) {
+// без поимённого списка: очередь на стенде поставщика (ADR-043 §7). Занятость шлюза
+// бэк несёт в slots.used (длина общей очереди, Running/Queue пустые — ComfyStats К5):
+// пока слоты заняты, карточка показывает занятость (slotsLine), а не «Очередь свободна».
+function GpuFreeCard({ remote, slots }: { remote?: boolean; slots: { used: number; limit: number } }) {
   if (remote) {
+    const busy = slots.used > 0;
     return (
       <Card title="Сейчас считается">
         <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm }}>
           <span style={{
             width: 36, height: 36, flex: '0 0 36px', borderRadius: R.full,
-            background: C.bgInset, color: C.textSecondary,
+            background: busy ? C.warningBg : C.bgInset,
+            color: busy ? C.warningText : C.textSecondary,
             display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
           }}>
             <Cloud size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
           </span>
-          <div>
+          <div style={{ minWidth: 0 }}>
             <b style={{ display: 'block', fontSize: FS.sm, fontWeight: 700, color: C.textHeading }}>
-              Очередь свободна
+              {busy ? slotsLine(slots) : 'Очередь свободна'}
             </b>
             <span style={{ fontSize: FS.xs, color: C.textSecondary }}>Генерации считает стенд на стороне поставщика</span>
           </div>
@@ -461,9 +465,9 @@ function MediaNotConnected() {
   );
 }
 
-// === «Стенд на стороне поставщика» (режим gateway, ADR-043 §7) ===
-// Честный пустой ответ вместо заглушек «нет данных»: своё железо к генерациям на площадке
-// отношения не имеет, очередь и история при этом продолжают жить (снимок из шлюза).
+// === «Стенд на стороне поставщика» (gateway без настроенного ComfyUI, ADR-043 §7) ===
+// Честный пустой ответ вместо «ComfyUI не подключён»: своё железо к генерациям на площадке
+// отношения не имеет. Рисуется ранним return — ниже ничего нет, очередь и историю не обещаем.
 function MediaGatewayState() {
   return (
     <EmptyState
@@ -472,7 +476,7 @@ function MediaGatewayState() {
       subtitle={
         <>
           Картинки считает медиа-стенд поставщика (режим шлюза): его карта, загруженные
-          модели и железо здесь не показываются. Очередь и история ниже — свои.
+          модели и железо здесь не показываются.
         </>
       }
     />
@@ -531,7 +535,7 @@ export function MediaTab({ data, loading, isMobile, onOpenChat, onRefetch, onOpe
         <LoadedModelLine media={data} />
         {!self && <MediaGpuCard media={data} onOpenHardware={onOpenHardware} />}
         {data.running.length === 0 && data.queue.length === 0
-          ? <GpuFreeCard remote={data.gateway} />
+          ? <GpuFreeCard remote={data.gateway} slots={data.slots} />
           : <>
               <RunningCard media={data} isMobile={isMobile} onOpen={onOpenChat} />
               <QueueCard media={data} isMobile={isMobile} onOpen={onOpenChat} />

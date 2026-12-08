@@ -1,7 +1,10 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Composition;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
@@ -362,22 +365,29 @@ public class SelectelLocalTemplateTests
         }, "ключи шаблона обязаны существовать в appsettings.json или у известных опций");
     }
 
-    // Доработка Р17 (решение владельца 2026-12-08): рабочей модели эмбеддингов нет, а
-    // high_quality без неё падает при создании базы — шаблон перекрывает high_quality из
-    // appsettings.json значением economy. economy = keyword-only (Dify подменяет search_method),
-    // и README обязан говорить это прямо, вместе с открытым пунктом «вернуть high_quality».
-    // Мутация: вернуть в шаблон high_quality или убрать ключ — тест обязан покраснеть.
+    // Р33 (решение владельца 2026-12-08): эмбеддер bge-m3 на CPU поднят юнитом ccs-embeddings,
+    // шаблон снова задаёт high_quality явно — economy молча отрезал бы смысловой поиск
+    // (Dify подменяет search_method на keyword_search). Юнит эмбеддера публикует порт только на
+    // loopback хоста (Docker-порты идут мимо ufw), образ закреплён по digest, лимит памяти явный.
+    // Мутация: economy в шаблоне или -p 8099:8080 без 127.0.0.1 в юните — тест обязан покраснеть.
     [Fact]
-    public void Dify_EconomyПокаНетМоделиЭмбеддингов()
+    public void Dify_HighQualityИЭмбеддерТолькоНаLoopback()
     {
         using var doc = LoadTemplate();
-        doc.RootElement.GetProperty("Dify").TryGetProperty("IndexingTechnique", out var it)
-            .Should().BeTrue("без ключа действует high_quality из appsettings.json — создание базы упадёт");
-        it.GetString().Should().Be("economy");
+        doc.RootElement.GetProperty("Dify").GetProperty("IndexingTechnique").GetString()
+            .Should().Be("high_quality");
+
+        var unit = File.ReadAllText(TestRepoFiles.RepoFile("deploy/selectel/ccs-embeddings.service"));
+        Regex.Matches(unit, @"(?m)(?:^|\s)-p\s+(\S+)").Select(m => m.Groups[1].Value)
+            .Should().Equal(new[] { "127.0.0.1:8099:8080" }, "наружу эмбеддер не публикуется");
+        unit.Should().MatchRegex(@"llama\.cpp@sha256:[0-9a-f]{64}", "образ — по digest, не плавающим тегом");
+        unit.Should().MatchRegex(@"--memory \d+[gm] --memory-swap \d+[gm]");
+        unit.Should().Contain("Restart=always");
+        unit.Should().NotMatchRegex(@"(?m)^Slice=", "эмбеддер живёт вне slice агентов");
 
         var readme = File.ReadAllText(TestRepoFiles.RepoFile("deploy/selectel/README.md"));
-        readme.Should().Contain("### Эмбеддинги: временно `economy` (keyword-only)");
-        readme.Should().Contain("**Открытый пункт — вернуть `high_quality`.**");
+        readme.Should().Contain("### Эмбеддинги");
+        readme.Should().NotContain("временно `economy`");
     }
 
     private const string SiteProviderKey = "opencode";
@@ -553,5 +563,96 @@ public class SelectelLocalTemplateTests
         Regex.Matches(ports.Groups[1].Value, @"-\s*""?([^""\s]+)").Select(m => m.Groups[1].Value)
             .Should().NotBeEmpty().And.OnlyContain(p => p.StartsWith("127.0.0.1:"),
                 "порт FreeLLMAPI публикуется только на loopback, наружу — только через Caddy");
+    }
+
+    // Р35: набор специальностей площадки (deploy/selectel/specialties.rr.json) — секции
+    // промптов и типовые умения, наложение на стенд — apply-specialties.sh. Файл читается
+    // теми же опциями, что стор настроек (case-insensitive + camelCase enum), и обязан
+    // проходить ту же проверку, что гейт записи слоя (SpecialtySettingsStore.ValidateLayer —
+    // та же функция, которую зовёт SetGlobal). Ячейки моделей и DefaultTier набор не задаёт
+    // (у стенда свои, Р27), права не переопределяет (их скрипт несёт из текущего слоя
+    // стенда), скиллов не упоминает (у чистой установки их каталога нет), и не содержит
+    // привязок к нашему контуру (критерий обобщения Р35). Мутация: добавить в запись
+    // tierStrong — тест обязан покраснеть.
+    [Fact]
+    public void НаборСпециальностей_СекцииБезМоделейСкилловИЛокальныхПривязок()
+    {
+        var path = TestRepoFiles.RepoFile("deploy/selectel/specialties.rr.json");
+        var opts = new JsonSerializerOptions
+        {
+            PropertyNameCaseInsensitive = true,
+            Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+        };
+        var layer = JsonSerializer.Deserialize<SpecialtySettingsLayer>(File.ReadAllText(path), opts)!;
+
+        // Та же проверка, что гейт записи SetGlobal: секции из каталога, без дублей,
+        // тексты в лимите 1024; умения — валидные типы/режимы, conditions в лимите.
+        SpecialtySettingsStore.ValidateLayer(layer).Should().BeNull(
+            "файл обязан проходить валидацию слоя без правок");
+
+        // Постановка Р35: ячейки моделей и DefaultTier набор не задаёт, права не переопределяет.
+        layer.Specialties.Should().NotBeEmpty();
+        foreach (var rec in layer.Specialties.Values)
+        {
+            rec.TierStrong.Should().BeNull();
+            rec.TierMedium.Should().BeNull();
+            rec.TierWeak.Should().BeNull();
+            rec.DefaultTier.Should().BeNull();
+            rec.Access.Should().Be(PersonaAccess.Full, "права несёт скрипт из текущего слоя стенда");
+            rec.Tools.Should().BeNull();
+            rec.DisallowedTools.Should().BeNull();
+            rec.PromptSections.Should().NotBeEmpty("запись заведена ради секций промпта");
+        }
+
+        // Скиллы — каталог владельца, у чистой установки его нет: типовые умения без «Навыков».
+        layer.Specialties.Values.SelectMany(r => r.DefaultBindings ?? [])
+            .Should().NotContain(b => b.Type == PersonaBindingType.Skill);
+
+        // Критерий обобщения Р35 (c2): без имён, продуктов и путей нашего контура.
+        var text = File.ReadAllText(path);
+        Regex.IsMatch(text, @"AI Home|ClaudeCodeServer|Андре|design\.ts|backend/|frontend/|Егор|Глеб|Марк|Майя|Полин|Тимур|Вер[аы]|Софь|Кир[аы]|Денис|Кузьм", RegexOptions.IgnoreCase)
+            .Should().BeFalse("набор обязан быть универсальным: без привязок к нашему контуру");
+    }
+
+    // Доработка Р35 (вердикт R-Р35, задача 42219577): apply-specialties.sh брал head -n 1
+    // из вывода python, а python печатал дифф ПЕРВЫМИ строками и JSON слоя — последней:
+    // в PUT уезжал заголовок «=== Набор…» вместо слоя. Сторож держит контракт вывода
+    // (stdout python — ровно JSON слоя, дифф — в stderr), jq-гейт перед PUT на три ключа
+    // слоя и семантику наложения: права/матрицы — из текущей записи слоя (r), секции и
+    // умения — из набора (rec). Без хоста — Fast. Мутация: вернуть head -n 1 — тест
+    // обязан покраснеть.
+    [Fact]
+    public void ПрименениеНабора_РазборВыводаPythonИГейтСлояПередПут()
+    {
+        var script = File.ReadAllText(TestRepoFiles.RepoFile("deploy/selectel/apply-specialties.sh"));
+
+        // 1. Слой — весь stdout python, не обрезка по номеру строки.
+        Regex.IsMatch(script, @"head\s+-\s*n?\s*1\b|sed\s+-n\s+'?1p'?").Should().BeFalse(
+            "слой не извлекается обрезкой первой строки: дифф печатается раньше JSON");
+        script.Should().Contain("layer=\"$out\"");
+
+        // 2. Python-блок: дифф — в stderr (три print), JSON слоя — единственное в stdout.
+        var py = Regex.Match(script, @"(?s)PYEOF'\n(.*?)\nPYEOF").Groups[1].Value;
+        py.Should().NotBeEmpty("python-блок наложения обязан присутствовать");
+        Regex.Matches(py, @"file=sys\.stderr").Should().HaveCount(3,
+            "дифф (заголовок, строки •, defaultSpecialty) печатается в stderr, не в stdout");
+        py.IndexOf("file=sys.stderr").Should().BeLessThan(
+            py.IndexOf("print(json.dumps({"),
+            "stderr-дифф заканчивается до печати JSON слоя в stdout");
+        py.Should().Contain("print(json.dumps({");
+
+        // 3. Гейт перед PUT: слой обязан парситься jq и нести три ключа слоя.
+        script.Should().MatchRegex(
+            @"jq\s+-e\s+'has\(""specialties""\) and has\(""defaultSpecialty""\) and has\(""presets""\)'",
+            "перед PUT слой проверяется jq на specialties/defaultSpecialty/presets");
+
+        // 4. Наложение: права и матрицы — из r (текущая запись слоя стенда),
+        // секции и умения — из rec (набор specialties.rr.json).
+        py.Should().Contain("\"tierStrong\": r.get(\"tierStrong\")",
+            "матрицы моделей несёт текущая запись слоя, набор их не задаёт");
+        py.Should().Contain("\"promptSections\": rec.get(\"promptSections\")",
+            "секции промпта берутся из набора");
+        py.Should().Contain("\"defaultBindings\": rec.get(\"defaultBindings\")",
+            "умения берутся из набора");
     }
 }

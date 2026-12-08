@@ -240,7 +240,7 @@ install -d -o ccs -g ccs -m 750 /srv/ccs/{data,projects}
 | Файл | Отличие от боевого |
 |---|---|
 | [`ccs.service`](ccs.service) | пользователь `ccs` в `PATH`, нет файла NT-хэшей WebDAV, заготовка `HTTPS_PROXY`/`NO_PROXY` закомментирована до решения по модели (п.1) |
-| [`ccs-agents.slice.d/50-memory-limits.conf`](ccs-agents.slice.d/50-memory-limits.conf) | `MemoryMax=13G` под эту ВМ, расчёт — ниже |
+| [`ccs-agents.slice.d/50-memory-limits.conf`](ccs-agents.slice.d/50-memory-limits.conf) | `MemoryMax=11G` под эту ВМ, расчёт — ниже |
 
 Drop-in потолка куч GC (`55-gc-heaps.conf`) на площадке не ставится: он под машину на
 192 потока, здесь 8 vCPU. Остальные drop-in'ы (`50-oom-preference.conf` у сервиса и
@@ -266,25 +266,27 @@ CCS_GC_HEAPS= \
 
 По правилу [deploy/systemd/README.md](../systemd/README.md) «Как считать `MemoryMax`»:
 соседи считаются по **факту** (`docker stats`, `systemd-cgtop`, пики), а не по своим
-`mem_limit`. Пересчитано 2026-12-08 (доработка Р17) с учётом Dify и FreeLLMAPI; первый
-расчёт Р3 (16G) соседей Dify и FreeLLMAPI не знал и при их факте не оставлял резерва.
+`mem_limit`. Пересчитано 2026-12-08 (Р33) с эмбеддером `ccs-embeddings`; до него — 13G
+(доработка Р17, с Dify и FreeLLMAPI), первый расчёт Р3 (16G) соседей не знал вовсе.
 
 | Потребитель | Объём | Основа |
 |---|---|---|
 | RAM ВМ (`free -b`: 33 649 414 144 B), swap нет | 31 GiB | |
-| `ccs.service` (бэкенд) | −3 GiB | бюджет; факт без нагрузки 0,15 GiB |
+| `ccs.service` (бэкенд) | −3 GiB | бюджет; факт `MemoryPeak` 0,57 GiB |
 | песочница `cc-sandbox` (Docker, вне slice) | −4 GiB | бюджет; ещё не запускалась |
 | OnlyOffice DS (Docker, вне slice) | −3 GiB | бюджет = лимит; факт 0,36 GiB, пик конвертаций не замерен |
-| Dify, 9 контейнеров (Docker, вне slice) | −2,5 GiB | факт 1,95 GiB + запас на индексацию в `worker` |
-| FreeLLMAPI (Docker, вне slice) | −0,5 GiB | факт 0,12 GiB |
+| Dify, 9 контейнеров (Docker, вне slice) | −2,5 GiB | факт 2,2 GiB после первой базы `high_quality` (`weaviate` 40 МиБ) + запас на индексацию в `worker` |
+| FreeLLMAPI (Docker, вне slice) | −0,5 GiB | факт 0,15 GiB |
+| эмбеддер `ccs-embeddings` (Docker, вне slice) | −1,5 GiB | пик RSS 0,91 GiB под полным батчем, лимит контейнера 2 GiB (Dify → «Эмбеддинги») |
 | система, journald, Caddy, файловый кэш (~10 %) | −3 GiB | |
-| **остаток на `ccs-agents.slice`** | ~15 GiB | |
-| `MemoryMax` (запас вниз 2 GiB) | **13G** (`13958643712`) | |
+| **остаток на `ccs-agents.slice`** | ~13,5 GiB | |
+| `MemoryMax` (запас вниз 2 GiB) | **11G** (`11811160064`) | |
 
-Факт снят 2026-12-08 на ВМ в покое: `docker stats --no-stream` (Dify 1996 МиБ суммой,
-`freellmapi` 117 МиБ, `onlyoffice-ds` 371 МиБ), `systemctl --user -M ccs@ show ccs.service
--p MemoryPeak` (152 МиБ). Если все соседи разом упрутся в свои `mem_limit` (Dify 7,69 ГиБ,
-DS 3, FreeLLMAPI 1), а slice — в 13G, памяти не хватит: этот риск принят сознательно —
+Факт снят 2026-12-08 на ВМ (Р33): `docker stats --no-stream` после первой индексации
+(Dify 2269 МиБ суммой, `freellmapi` 149 МиБ, `onlyoffice-ds` 374 МиБ, `ccs-embeddings`
+144 МиБ cgroup), `VmHWM` эмбеддера 930 МиБ, `systemctl --user -M ccs@ show ccs.service
+-p MemoryPeak` (580 МиБ). Если все соседи разом упрутся в свои `mem_limit` (Dify 7,69 ГиБ,
+DS 3, FreeLLMAPI 1, эмбеддер 2), а slice — в 11G, памяти не хватит: этот риск принят сознательно —
 лимиты соседей держатся как предохранитель от утечки, а не как ожидаемое потребление.
 
 **Правило пересчёта.** Формула та же: `MemoryMax` = RAM − сумма строк таблицы − запас
@@ -292,18 +294,20 @@ DS 3, FreeLLMAPI 1), а slice — в 13G, памяти не хватит: это
 - сменился размер ВМ или состав соседей (песочница, медиа, новый compose-проект);
 - факт Dify (`docker stats --no-stream $(docker ps -q -f name=ccs-dify)`, сумма `MEM USAGE`)
   вырос выше 2,5 GiB — базы растут, `worker` под индексацией;
-- включили `high_quality` (Dify «Открытые пункты», п.1): векторы растят `weaviate`
-  (лимит 1,56 ГиБ), его факт переснять после первых баз;
+- базы в `high_quality` растят `weaviate` (лимит 1,56 ГиБ) — он входит в факт Dify выше;
+- сменили модель или параметры эмбеддера (`-c/-ub`, квант): переснять его `VmHWM` под
+  полным батчем (Dify → «Эмбеддинги» → «Память»);
 - у бюджетной строки (бэкенд, песочница, DS) замерен пик выше бюджета.
 
 Проверка после правки — раздел
 «Проверка» ниже. Применение на ВМ: под `ccs` повторить `install-user-units.sh` (блок выше,
-`daemon-reload` он даёт сам). **На ВМ на 2026-12-08 ещё стоит 16G** (`17179869184`): 13G
-применить до ввода площадки в работу (Р12), после мержа этой правки.
+`daemon-reload` он даёт сам) либо положить один файл в
+`/home/ccs/.config/systemd/user/ccs-agents.slice.d/` (`ccs:ccs 644`) и `systemctl --user -M
+ccs@ daemon-reload`. **11G применены на ВМ 2026-12-08 (Р33)**, вместо стоявших там 16G.
 
 `MemoryHigh` не ставится (`infinity`). Подкачки нет, поэтому потолок — единственная
 защита от глобального OOM. Per-scope лимит `Execution:Isolation` (Р5) — не выше `MemoryMax`
-slice (13G).
+slice (11G); на 2026-12-08 `Execution:Isolation` в конфиге ВМ не задан.
 
 ### Обратный прокси
 
@@ -335,7 +339,7 @@ Kestrel — только `http://127.0.0.1:5000` (Р5).
 ### Проверка
 
 ```bash
-systemctl --user -M ccs@ show ccs-agents.slice -p MemoryMax -p MemoryHigh   # 13958643712 / infinity
+systemctl --user -M ccs@ show ccs-agents.slice -p MemoryMax -p MemoryHigh   # 11811160064 / infinity
 loginctl show-user ccs -p Linger                                            # Linger=yes
 systemctl --user -M ccs@ is-enabled ccs                                     # enabled
 caddy validate --config /etc/caddy/Caddyfile                                # Valid configuration
@@ -802,61 +806,143 @@ Postgres, Redis, Weaviate, `plugin_daemon` (в официальном compose е
 Повторный замер в тот же день (перед пересчётом `MemoryMax`) — 1996 МиБ суммой, разница с
 таблицей в пределах шума.
 
-Weaviate растёт с числом векторов: при росте баз — снова `docker stats`, при упоре в лимит
-поднимать его за счёт `worker` (тот в покое на половине). В режиме `economy` (см.
-«Эмбеддинги») векторов нет и weaviate не растёт.
+Weaviate растёт с числом векторов (`high_quality`, см. «Эмбеддинги»): при росте баз — снова
+`docker stats`, при упоре в лимит поднимать его за счёт `worker` (тот в покое на половине).
 
 `MemoryMax` `ccs-agents.slice` посчитан с Dify **по факту** — 2,5 ГиБ (1,95 + запас на
 индексацию), а не по сумме лимитов 7,69 ГиБ: расчёт и правило пересчёта при росте баз —
 «ОС и юниты» → «Расчёт `MemoryMax`».
 
-### Эмбеддинги: временно `economy` (keyword-only)
+### Эмбеддинги
 
-Решение владельца 2026-12-08: на первом этапе базы знаний создаются в режиме **`economy`**
-— `Dify:IndexingTechnique=economy` в шаблоне
-[`appsettings.Local.rr.example.json`](appsettings.Local.rr.example.json) (базовый
-`appsettings.json` задаёт `high_quality`, шаблон его перекрывает).
+Сделано 2026-12-08 (Р33, решение владельца): базы знаний — **`high_quality`**, эмбеддинги
+считает своя модель **`bge-m3`** на CPU (GPU на площадке нет), как `nomic-embed-text` рядом
+с чат-моделью на `worker`. `Dify:IndexingTechnique=high_quality` — явно в шаблоне
+[`appsettings.Local.rr.example.json`](appsettings.Local.rr.example.json) и на ВМ.
 
-Почему не `high_quality`: создание такой базы Dify 1.20 начинает с дефолтной модели
-эмбеддингов воркспейса (`dataset_service.py:335-349`) и без неё падает
-`ProviderTokenNotInitError`, а рабочей модели нет. Проверено 2026-12-08: FreeLLMAPI даёт
-Mistral только для чата — `mistral-embed` отвечает «No enabled providers for embedding
-family», `auto` уходит в `gemini-embedding-001`, на которую нет ключей.
-
-**Что это значит: поиск только по ключевым словам.** В `economy` Dify принудительно
-подменяет `search_method` на `keyword_search` (`hit_testing_service.py:150-153`,
-`dataset_retrieval.py:746-749`). Продукт шлёт `hybrid_search`
-(`KnowledgeService.RetrieveAsync`), но выдача всё равно keyword-only; смыслового поиска
-(синонимы, перефразирование, другой язык запроса) нет. Приёмка знаний на этом этапе —
-только по ключевым словам. Шаблон задаёт лишь значение по умолчанию: база, которую явно
-просят создать как `high_quality` (параметр `indexing_technique` инструмента Dify),
-по-прежнему упадёт.
-
-**OpenCode Go эмбеддингов не даёт (Р32, проверено 2026-12-08).** Запрос
-`{"model":"text-embedding-3-large","input":["проверка"]}` ключом подписки, оба аккаунта Go:
-
-| Эндпоинт | Ответ |
+| Что | Значение |
 |---|---|
-| `POST https://opencode.ai/inference/openai/v1/embeddings` | `402` `invalid_request_error`: «This model is from OpenCode API, which is billed from your balance, not your Go subscription. Your balance is empty.» |
-| `POST https://opencode.ai/inference/go/openai/v1/embeddings` | `400` `server_error`: «Model text-embedding-3-large isn't included in OpenCode Go.» |
-| `POST https://opencode.ai/zen/go/v1/embeddings` | `404`, пустое тело |
+| Сервер | llama.cpp `llama-server --embeddings`, образ `ghcr.io/ggml-org/llama.cpp@sha256:fd349ea1…` (1.1.1-dev, build 13043) |
+| Модель | `bge-m3` Q8_0 (`gpustack/bge-m3-GGUF`, 634 553 760 B, sha256 `950f4a8e5e19477a6d3c26d2f162233c20002c601f75e4b002e3239997821167`), 1024 измерения, мультиязычная |
+| Веса | `/opt/ccs/models/embeddings/bge-m3-Q8_0.gguf`, root 644, в контейнер — только чтение |
+| Юнит | [`ccs-embeddings.service`](ccs-embeddings.service) → `/etc/systemd/system/`, системный, `enabled`, `Restart=always`, вне `ccs-agents.slice` |
+| Адрес | хост: `127.0.0.1:8099` (только loopback, для проверок); Dify: `http://ccs-embeddings:8080/v1` |
+| Параметры | `-c/-b/-ub 4096` (вход целиком в физический батч), `-np 1`, `-t 6`, `--cpus 6` |
+| Лимит памяти | `--memory 2g --memory-swap 2g` (у Docker: контейнер живёт в своём cgroup, `MemoryMax` юнита на него не действует) |
+| Авторизация | нет: порт только на loopback хоста и во внутренней сети compose Dify |
 
-Вывод: в подписку Go эмбеддинги не входят, `text-embedding-3-large` — модель платного
-OpenCode API (списание с баланса, не с подписки). Остаёмся на `economy`; для `high_quality`
-нужен отдельный эмбеддер — Mistral `mistral-embed` (резерв, если FreeLLMAPI остаётся),
-пополненный баланс OpenCode API, ключ OpenAI/Jina или локальная модель. **Rerank не
-ищем:** у OpenCode его нет, Dify без него работает (переранжирование выключено).
+**Почему контейнер, а не бинарь на хосте.** Эмбеддер зовёт `plugin_daemon` Dify, а он живёт в
+Docker: `127.0.0.1` изнутри контейнера — сам контейнер, до loopback хоста он не дотягивается.
+Поэтому `llama-server` запущен контейнером в сети `ccs-dify_default` (DNS-имя
+`ccs-embeddings`), а на хост опубликован только `127.0.0.1:8099`. Docker-порты идут мимо
+ufw, поэтому публикация — строго на loopback (сторож `SelectelLocalTemplateTests`).
 
-**Открытый пункт — вернуть `high_quality`.** Когда появится рабочая модель эмбеддингов
-(Mistral embed включён в FreeLLMAPI, ключ OpenAI или Jina, баланс OpenCode API, либо локальная модель):
-1. В консоли Dify поставить плагин провайдера и назначить модель эмбеддингов по
-   умолчанию воркспейса.
-2. Убрать `Dify:IndexingTechnique` из `/opt/ccs/app/appsettings.Local.json` (или поставить
-   `high_quality`), перезапустить `ccs`; новые базы пойдут с векторами.
-3. Существующие базы `economy` Dify сам не переводит — переиндексировать (смена режима в
-   настройках базы) или пересоздать.
-4. Приёмка знаний по смыслу (запрос перефразом находит документ) и пересчёт `MemoryMax`
-   после первых баз: weaviate начнёт расти.
+**Грабли — `docker compose down` у Dify.** Сеть `ccs-dify_default` с подключённым эмбеддером
+compose не удалит («has active endpoints»). Порядок: `systemctl stop ccs-embeddings` →
+`down`/`up -d` → `systemctl start ccs-embeddings`. Регламентное обновление (`stop`/`up -d`,
+«Обновление» ниже) сеть не пересоздаёт, его это не касается. Если сети нет (Dify ещё не
+поднят), юнит падает и повторяет запуск раз в 10 с.
+
+#### Установка
+
+Под root; `ccs-embeddings.service` — `scp` в `/root`. Шаги идемпотентны.
+
+```bash
+install -d -m 755 /opt/ccs/models /opt/ccs/models/embeddings
+cd /opt/ccs/models/embeddings
+[ -f bge-m3-Q8_0.gguf ] || { curl -fsSL -o bge-m3-Q8_0.gguf.part \
+  https://huggingface.co/gpustack/bge-m3-GGUF/resolve/main/bge-m3-Q8_0.gguf \
+  && mv bge-m3-Q8_0.gguf.part bge-m3-Q8_0.gguf; }
+echo '950f4a8e5e19477a6d3c26d2f162233c20002c601f75e4b002e3239997821167  bge-m3-Q8_0.gguf' | sha256sum -c
+docker pull ghcr.io/ggml-org/llama.cpp@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a  # ~1,2 ГБ, ~5 мин
+install -m 644 /root/ccs-embeddings.service /etc/systemd/system/ccs-embeddings.service
+systemctl daemon-reload && systemctl enable --now ccs-embeddings
+```
+
+#### Подключение в Dify
+
+Через консольное API под служебным админом (вход — как в «Первичная настройка и ключ»),
+под root на ВМ. Плагин OpenAI-совместимого провайдера — из marketplace
+(`marketplace.dify.ai` с ВМ доступен, зависимости плагин тянет из PyPI). Ключ — любая
+непустая строка: эмбеддер без авторизации, а Dify требует поле.
+
+```bash
+umask 077; B=http://127.0.0.1:8080/console/api; J=/root/.dify-cookies; F=/root/rr-dify-admin.json
+jq '{email, password: (.password|@base64), remember_me: true}' $F \
+  | curl -s -c $J -b $J -H 'Content-Type: application/json' -d @- $B/login
+CSRF=$(awk '$6=="csrf_token"{print $7}' $J)
+c(){ curl -s -b $J -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' "$@"; }
+# 1. плагин (идентификатор — latest_package_identifier из marketplace API)
+c -X POST $B/workspaces/current/plugin/install/marketplace -d '{"plugin_unique_identifiers":
+  ["langgenius/openai_api_compatible:0.0.87@f91aff12eb99ddf7a35c82403f25f086fd65391914c3f5d48ce6f702bc7274ef"]}'
+#    статус: c $B/workspaces/current/plugin/tasks/<task_id> | jq .task.status   → success
+# 2. модель (сначала .../models/credentials/validate тем же телом без name → success)
+P=langgenius/openai_api_compatible/openai_api_compatible
+c -X POST $B/workspaces/current/model-providers/$P/models/credentials -d '{"model":"bge-m3",
+  "model_type":"text-embedding","name":"ccs-embeddings","credentials":{"api_key":"local-no-auth",
+  "endpoint_url":"http://ccs-embeddings:8080/v1","endpoint_model_name":"bge-m3",
+  "context_size":"4096","max_chunks":"16","encoding_format":"float"}}'
+# 3. модель эмбеддингов по умолчанию воркспейса — без неё создание базы high_quality падает
+c -X POST $B/workspaces/current/default-model -d "{\"model_settings\":[{\"model_type\":
+  \"text-embedding\",\"provider\":\"$P\",\"model\":\"bge-m3\"}]}"
+rm -f $J
+```
+
+Дальше — `Dify:IndexingTechnique=high_quality` в `/opt/ccs/app/appsettings.Local.json`
+(`jq` во временный файл, `ccs:ccs 600`, `mv`) и перезапуск `ccs`. Базы, созданные раньше в
+`economy`, Dify сам не переводит — переиндексировать (смена режима в настройках базы) или
+пересоздать. На 2026-12-08 баз на площадке не было: у единственного проекта `Test`
+(владелец `andrey`) индексация не включалась.
+
+#### Обновление модели или сервера
+
+- **Образ llama.cpp** — новый digest в `CCS_EMB_IMAGE` юнита (в репозитории и
+  `/etc/systemd/system/`), `docker pull` по digest, `daemon-reload`, `restart ccs-embeddings`,
+  проверка ниже. Откат — прежний digest.
+- **Другой квант той же модели** (F16 — точнее, ~1,2 ГБ весов) — файл в
+  `/opt/ccs/models/embeddings/`, `CCS_EMB_MODEL` в юните, рестарт. Векторы совместимы
+  (та же модель и размерность), переиндексация не нужна.
+- **Другая модель** (`nomic-embed-text` — 768 измерений) — векторы несовместимы: новая модель
+  в Dify (шаг 2 с другим `model`, `--alias` в юните), смена модели по умолчанию (шаг 3) и
+  смена модели эмбеддингов **в каждой базе** с переиндексацией. Старую модель не удалять,
+  пока на ней есть базы.
+
+#### Память
+
+Пик RSS `llama-server` под полным батчем (16 входов, 7126 токенов) — **0,91 ГиБ** (`VmHWM`
+952 548 kB: anon 313 МиБ + веса через mmap 611 МиБ); в покое 0,74 ГиБ. Лимит контейнера —
+2 ГиБ, в расчёте `MemoryMax` — строка 1,5 ГиБ («ОС и юниты» → «Расчёт `MemoryMax`»).
+Замер: `grep -E 'VmHWM|RssAnon|RssFile' /proc/$(docker inspect -f '{{.State.Pid}}' ccs-embeddings)/status`.
+`memory.peak` cgroup контейнера ниже RSS: страницы весов, уже лежавшие в кэше после
+скачивания, учтены за другим cgroup. Ориентир — `VmHWM`.
+
+Скорость на 8 vCPU (6 потоков): батч из 33 входов на 2946 токенов — 11 с. Первая
+индексация (3 документа по 1 КБ, от `POST /knowledge/index` до `completed` у всех) — **9 с**,
+основное время уходит на очередь Celery. Большая база будет индексироваться долго: это
+приемлемо, площадка небольшая.
+
+#### Проверка
+
+| Критерий | Команда | Факт 2026-12-08 |
+|---|---|---|
+| b1 эмбеддер | `curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"model":"bge-m3","input":"проверка"}' http://127.0.0.1:8099/v1/embeddings`; `ss -lntp \| grep 8099` | `200`, 1024 измерения; слушает только `127.0.0.1:8099` (`docker-proxy`); из `plugin_daemon` `http://ccs-embeddings:8080/health` → `200` |
+| b2 Dify | `c "$B/workspaces/current/default-model?model_type=text-embedding"`; база через продукт (`POST /api/projects/{id}/knowledge/index`) → Knowledge API `GET /v1/datasets/{id}` | модель по умолчанию `bge-m3`; база `rr:admin:rr-emb-check` — `high_quality`, `bge-m3`, `embedding_available: true` |
+| b2 по смыслу | `GET /api/projects/{id}/knowledge/search?q=…` по перефразу; для контраста Knowledge API `retrieve` с `keyword_search` | «можно ли вернуть средства, если я передумал стартовать» → `возврат.md` 0,646 (следующий 0,355); «где перекусить и попить во время забега» → `питание.md` 0,607; «куда поставить машину» → `парковка.md` 0,596. `keyword_search` по тем же запросам — пусто |
+| b3 память | `VmHWM` выше; `systemctl --user -M ccs@ show ccs-agents.slice -p MemoryMax` | пик 0,91 ГиБ; `MemoryMax=11811160064` (11G) применён на ВМ |
+| b4 перезагрузка | `reboot`; затем `systemctl is-active ccs-embeddings`, `docker compose … ps`, `systemctl --user -M ccs@ is-active ccs`, пробный `/v1/embeddings` и поиск через продукт | `systemctl reboot` в 15:58:31 UTC (окно без ходов); через 68 с: эмбеддер `200`, `/api/health` `204`, Dify `200`, 9 сервисов Dify, `freellmapi`, `onlyoffice-ds` и `ccs-embeddings` — `Up`, `NRestarts=0`, `MemoryMax` 11G на месте; поиск через продукт после перезагрузки — `возврат.md` 0,646 |
+
+Временный проект проверки `rr-emb-check` (`admin`) после приёмки удалён вместе с базой.
+Первая боевая база на `bge-m3` — память персоны (`rr:andrey:persona:…`, создана продуктом
+2026-12-08): 21 документ, все `completed`. После перезагрузки веса учтены в cgroup
+эмбеддера: `docker stats` — 807 МиБ, `weaviate` — 165 МиБ.
+
+**История: почему не облачный эмбеддер (Р17, Р32).** FreeLLMAPI давал Mistral только для
+чата (`mistral-embed` — «No enabled providers for embedding family»). Подписка OpenCode Go
+эмбеддингов не включает: `/inference/openai/v1/embeddings` — `402` (платный OpenCode API, с
+баланса), `/inference/go/openai/v1/embeddings` — `400` «isn't included in OpenCode Go»,
+`/zen/go/v1/embeddings` — `404`. До Р33 площадка жила в `economy`: Dify в нём подменяет
+`search_method` на `keyword_search`, смыслового поиска нет. **Rerank не ставим:** Dify без
+него работает, переранжирование выключено.
 
 ### Обновление
 
@@ -880,8 +966,8 @@ OpenCode API (списание с баланса, не с подписки). О�
 
 | # | Пункт | Состояние |
 |---|---|---|
-| 1 | Смысловой поиск: базы в `economy` (keyword-only) — шаблон перекрывает `high_quality` из базового `backend/ClaudeHomeServer/appsettings.json`, рабочей модели эмбеддингов нет; подписка OpenCode Go эмбеддингов не даёт (Р32: `402`/`400`) | вернуть `high_quality`, когда появится модель (Mistral embed, ключ OpenAI/Jina, баланс OpenCode API или локальная), — порядок и приёмка по смыслу в «Эмбеддинги» |
-| 2 | `MemoryMax` `ccs-agents.slice` пересчитан с Dify по факту: 16G → 13G (`50-memory-limits.conf`) | в репозитории сделано; применить на ВМ до Р12, дальше — по правилу пересчёта («Расчёт `MemoryMax`») |
+| 1 | Смысловой поиск | **закрыт (Р33)**: эмбеддер `bge-m3` на CPU, `high_quality`, приёмка по смыслу — «Эмбеддинги» |
+| 2 | `MemoryMax` `ccs-agents.slice` пересчитан по факту с Dify и эмбеддером: 11G (`50-memory-limits.conf`) | применено на ВМ (Р33); дальше — по правилу пересчёта («Расчёт `MemoryMax`») |
 | 3 | Админ консоли `dify-admin@rr.local` — наш служебный; приглашение заказчику не дойдёт (нет SMTP) | при передаче площадки — `flask create-tenant` или смена пароля служебного админа («Доступ админа заказчика») |
 | 4 | Алерт по `/srv/ccs-dify` (бюджет 60 ГБ) | Р14 |
 | 5 | Бэкап `/srv/ccs-dify` в offsite | Р13 |
@@ -1296,8 +1382,11 @@ FreeLLMAPI окажется в env хода внутри песочницы, а 
 
 ### Слоты моделей и фоновые действия (Р27)
 
-> **С Р27б слоты — `deepseek-v4.1-flash` провайдера OpenCode Go**, а не `auto*` FreeLLMAPI
-> («Переход на OpenCode Go» ниже). Механика ниже та же: глобальные слоты плюс `tier:medium` у мест.
+> **С Р27б слоты — модели провайдера OpenCode Go**, а не `auto*` FreeLLMAPI
+> («Переход на OpenCode Go» ниже). С Р31 слоты разведены по ролям: strong — `kimi-k3.1-pro`
+> («Сильная (opencode-go)»), medium — `deepseek-v4.1-flash` («Универсальная (opencode-go)»),
+> weak — `minimax-m3.1-flash` («Лёгкая (opencode-go)»). Механика ниже та же: глобальные слоты
+> плюс `tier:medium` у мест.
 
 Сделано 2026-12-08 (Р27). **Без этого шага стенд ходит в Anthropic, а он здесь не залогинен**:
 пустой глобальный слот = «дефолт CLI» (родной Claude) → «Not logged in · Please run /login».
@@ -1399,13 +1488,16 @@ systemctl --user -M ccs@ restart ccs                          # дождатьс
 идут за слотом. **Слоты меняются после рестарта**: пока `freellmapi` снят, а слоты ещё `auto*`,
 ход уходит в родной Claude («Not logged in»).
 
-Проверка ключа и моделей до переключения (ожидается `200 "OK"` у каждой):
+Проверка ключа и моделей до переключения (ожидается `200 "OK"` у каждой). Прямой вызов без
+`x-opencode-session` с 2026-12-08 получает `400 MissingSessionID`; CLI шлёт родной заголовок
+сессии и этого не касается (ход продукта проверен в Р31):
 
 ```bash
 K=$(cat /root/rr-opencode-key.txt)
 for m in deepseek-v4.1-flash kimi-k3.1-pro qwen4-max glm-5.4 minimax-m4 minimax-m3.1-flash gemini-4-argon; do
   printf '%s' "{\"model\":\"$m\",\"max_tokens\":300,\"messages\":[{\"role\":\"user\",\"content\":\"Reply with: OK\"}]}" \
   | curl -s -o /tmp/o -w "$m %{http_code} " -H "Authorization: Bearer $K" -H 'anthropic-version: 2023-06-01' \
+      -H 'x-opencode-session: rr-check' \
       -H 'Content-Type: application/json' --data-binary @- https://opencode.ai/inference/go/anthropic/v1/messages
   jq -c '[.content[]?|select(.type=="text")|.text][0] // .error' /tmp/o
 done; rm -f /tmp/o
@@ -1561,7 +1653,7 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 | 5 | Временный ключ GLM владельца (`custom`, id 5) | убрать, когда появятся постоянные ключи (дамп Host A, ключи заказчика или egress Р20) — «Провайдеры и ключи» |
 | 6 | Container-пользователи не доходят до `127.0.0.1:3001` | дефект продукта: ход песочницы с loopback-провайдером должен идти через шлюз `/gw`; до исправления — только `local`-пользователи |
 | 2 | Groq / Gemini / OpenRouter / Cerebras / Cohere / NVIDIA закрыты по региону | после включения egress Р20 — повторить таблицу «Провайдеры и egress» |
-| 3 | `MemoryMax` `ccs-agents.slice` с учётом FreeLLMAPI | учтён по факту (0,5 ГиБ на 0,12 ГиБ замера) в пересчёте 16G → 13G, «Расчёт `MemoryMax`»; применить на ВМ до Р12 |
+| 3 | `MemoryMax` `ccs-agents.slice` с учётом FreeLLMAPI | учтён по факту (0,5 ГиБ на 0,15 ГиБ замера), «Расчёт `MemoryMax`»; на ВМ применено 11G (Р33) |
 | 4 | Бэкап тома `freellmapi-data` вместе с `.env` в offsite | Р13 |
 | 7 | `auto:smart` через раз уходит в `nvidia` → `451` → `502` | дефект `58f8320b`; с Р27б FreeLLMAPI продуктом не используется |
 | 8 | DeepSeek на OpenCode Go | включить регион Global в Console → Settings → Privacy, затем повторить проверку «Чат по умолчанию» |
@@ -1574,7 +1666,7 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 
 | Что | Значение |
 |---|---|
-| Ревизия | **`feat/rr-selectel` `4dfd4b17f`**, а не `master`: в `master` нет фиксов площадки (порты песочницы на loopback Р21, JWT OnlyOffice Р19) и фикса `/api/health` ниже; образ песочницы Р4 собран с этой же ветки. Переход на `master` — после мержа фичи, обычным обновлением (Р15) |
+| Ревизия | первый старт — `feat/rr-selectel` `4dfd4b17f` (фиксов площадки тогда в `master` не было). **С Р31 стенд собирается только из `master`** — «Обновление стенда: только master» ниже |
 | Доставка | приватный репозиторий на ВМ не клонируется — `git bundle create … feat/rr-selectel` на `worker` → `scp` → `git clone` в `/opt/ccs/staging/repo` (история нужна: версия агента — `rev-list --count`); следующая ревизия — инкрементальным bundle `<старый>..feat/rr-selectel` и `git pull --ff-only` |
 | Пакеты сборки | `apt-get install zip libc6-dev`: без `zip` не пакуется агент win-x64, без `libc6-dev` не линкуется статический `pty-bridge` |
 | Сборка | под `ccs`: `PUBLISH_DIR=/opt/ccs/app AGENT_RELEASES=/opt/ccs/agent-releases BUILD_FRONTEND=1 BUILD_DIFY=1 scripts/ops/publish-linux.sh` — ~10 мин с фронтом; `[ Module Federation DTS ] Error … #TYPE-001` в логе фронта не фатальны. Релиз агента `1.13064.0` |
@@ -1647,6 +1739,100 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 | 3 | Порты песочницы снаружи (Р21) | контейнер `cc-sandbox` ещё не создан (ходов `rr-qa-container` не было); проверить снаружи после первого хода |
 | 4 | Модель: egress (`sing-box`) выключен, подписок нет | ходы — только через `freellmapi` и только у `local` (см. «FreeLLMAPI» → «Подключение в продукт») |
 | 5 | `appsettings.Production.json` возвращается каждой выкаткой | регламент Р15: удалять до старта или исключить из `rsync` скрипта |
+
+### Обновление стенда: только master (Р31)
+
+**Решение владельца 2026-12-08: стенд собирается ТОЛЬКО из `master`** (или из тега, отведённого
+от `master`). Выкатка ветки фичи или произвольной ревизии запрещена: ветка живёт до мержа,
+стенд получает `master`. Будущий `update.sh` (Р15) обязан отказывать, если чекаут
+`/opt/ccs/staging/repo` стоит не на `master` и не на теге, достижимом из `master`; до него
+правило держит регламент ниже. Проверка после сборки: в `/opt/ccs/app/build-id.txt`
+`ref=master` и `dirty=False`.
+
+**Основной провайдер стенда — OpenCode Go** (`LlmProviders.opencode`, в пикере подписан
+`opencode-go`). FreeLLMAPI с продукта снят (Р27б): в `appsettings.Local.json` его блока нет,
+контейнер `freellmapi` на ВМ ещё работает, но продукт в него не ходит. Подписки Claude на стенде
+нет: строка журнала «В окружении бэкенда нет CLAUDE_CODE_OAUTH_TOKEN» на старте ожидаема.
+
+Шаги (worker → ВМ, `<старый>` — `sha` из `build-id.txt` стенда):
+
+```bash
+# 1. worker: инкрементальный bundle master и снимок отката на ВМ.
+#    <старый> = tip master — выкатывать нечего: bundle был бы пустым («Refusing to create empty bundle»)
+OLD=$(git rev-parse --verify <старый>^{commit}) && if [ "$OLD" = "$(git rev-parse master)" ]
+  then echo "стенд уже на master $OLD — выкатки нет, дальше не идти"
+  else git bundle create /tmp/rr-master.bundle ^$OLD master && scp /tmp/rr-master.bundle root@87.228.24.16:/tmp/; fi
+ssh root@87.228.24.16 'cp -a /opt/ccs/app /opt/ccs/app.prev-<старый>
+  cp -p /opt/ccs/app/appsettings.Local.json /root/appsettings.Local.pre-<ревизия>.json'
+# 2. ВМ, под ccs: master в staging-чекаут (полная история — версия агента = rev-list --count).
+#    Не master:master — в выгруженную ветку git fetch не пишет («refusing to fetch into branch
+#    'refs/heads/master' checked out»): сначала в отдельный ref, затем перевод master на него.
+#    reset --hard затирает незакоммиченные правки молча, поэтому чистота дерева проверяется ДО
+#    него: любая строка status (правка, новый файл) — остановка, дерево не трогается; правку
+#    сначала разобрать руками (закоммитить в master через worker или удалить), затем повторить шаг
+cd /opt/ccs/staging/repo && D=$(git status --porcelain) && if [ -n "$D" ]
+  then printf 'staging не чистый — остановка, дерево не тронуто:\n%s\n' "$D"; false
+  else git bundle verify /tmp/rr-master.bundle \
+    && git fetch /tmp/rr-master.bundle master:refs/remotes/bundle/master \
+    && git checkout master && git reset --hard refs/remotes/bundle/master \
+    && echo "staging = $(git rev-parse HEAD)"; fi
+# 3. ВМ, под ccs: сборка (staging → switch), ~10 мин с фронтом
+PUBLISH_DIR=/opt/ccs/app AGENT_RELEASES=/opt/ccs/agent-releases BUILD_FRONTEND=1 BUILD_DIFY=1 \
+  scripts/ops/publish-linux.sh
+# 4. ВМ, root: до рестарта убрать Production-конфиг, затем рестарт и health
+rm -f /opt/ccs/app/appsettings.Production.json
+systemctl --user -M ccs@ restart ccs     # ждать /api/health = 204
+```
+
+Затем — сверка «агент = сервер» («Агент устройства» → «Правило…», п. 4) и сверка конфига с
+шаблоном (ниже). Откат: остановить сервис, `rsync -a --delete /opt/ccs/app.prev-<старый>/ /opt/ccs/app/`,
+вернуть `appsettings.Local.json` из копии, рестарт.
+
+**Сверка конфига с шаблоном.** Живой `appsettings.Local.json` = шаблон этого каталога, в котором
+плейсхолдеры `{…}` заменены машинными значениями. Пересобрать его из шаблона (секреты берутся
+из живого файла и не попадают ни в вывод, ни в аргументы процессов) и сверить в **обе стороны**:
+ключ, который есть только в живом файле (`Name` моделей до Р34, значение, включённое на стенде
+до мержа), пересборка из шаблона молча потеряла бы. Поэтому `install` — только при пустом отчёте; непустой отчёт —
+остановка: расхождение сначала вносится в шаблон (коммитом в `master`) или признаётся
+ошибкой живого файла, и сверка повторяется.
+
+```bash
+L=/opt/ccs/app/appsettings.Local.json; T=/root/appsettings.Local.rr.example.json   # шаблон — scp с worker
+jq --slurpfile live $L 'reduce (paths(scalars)) as $p (.;
+    if (getpath($p)|type)=="string" and (getpath($p)|test("^[^{]*\\{[A-Z_]+\\}"))
+       and ($p|map(tostring)|any(startswith("#"))|not)
+    then setpath($p; $live[0]|getpath($p)) else . end)' $T > /root/new.json
+# Функциональная часть: без комментариев «#…» и «_comment»
+f(){ jq -S 'walk(if type=="object" then with_entries(select(.key|startswith("#") or .=="_comment"|not)) else . end)' "$1"; }
+# Отчёт — только пути листьев, без значений (секреты не печатаются); false и null — тоже листья
+R=$(jq -rn --slurpfile a <(f /root/new.json) --slurpfile b <(f $L) '
+  def leaves: [paths(type|IN("object","array")|not)]; $a[0] as $n | $b[0] as $l |
+  ($n|leaves) as $N | ($l|leaves) as $Lv | def s: map(tostring)|join(".");
+  ($Lv - $N | .[] | "только в живом (потеряется): " + s),
+  ($N - $Lv | .[] | "только в шаблоне: " + s),
+  ($N - ($N - $Lv) | .[] | . as $p | select(($n|getpath($p)) != ($l|getpath($p))) | "разное значение: " + s)')
+if [ -z "$R" ]; then install -o ccs -g ccs -m 600 /root/new.json $L && rm /root/new.json && echo "совпадает, установлен"
+else printf '%s\n' "$R"; echo "СТОП: расхождение, живой конфиг не тронут"; fi   # совпал — рестарт не нужен
+```
+
+Машинные значения (отличаются от шаблона по построению): `{DOMAIN}` (`AllowedHosts`,
+`Cors.AllowedOrigins`, `OnlyOffice.AllowedCallbackHosts`), `{DIFY_NAMESPACE}`, секреты
+`Dify.ApiKey`, `LlmProviders.opencode.ApiKey`, `OnlyOffice.JwtSecret`.
+
+**Проверка 2026-12-08 (Р31, `master` `2f446579b`):**
+
+| Что | Факт |
+|---|---|
+| Ревизия | `build-id.txt`: `sha=2f446579 ref=master dirty=False`; снаружи `/api/health` → `HTTP/2 204`, `x-build: 20261208-160839` |
+| Агент | `want=1.13183.0 pointer=1.13183.0 served=1.13183.0` (`rev-list --count master` = 13183) |
+| Код | `SandboxGatewayRewriter` (Р28) — `ClaudeHomeServer.Core.dll`, `LlmProviderAvailability` (Р29) — `ClaudeHomeServer.Llm.dll`; `/api/models`: `available=true` только у `opencode`, у `claude` — `false`. Р30 (скрытие недоступных в пикере) и Р33 в этот `master` ещё не входили |
+| Конфиг | собран из шаблона ветки `feat/rr-selectel` (Р31: подписи ролей и слоты провайдера); функциональная разница с прежним живым — только эти 5 значений, плейсхолдеров в значениях — 0. Против шаблона `master` `2f446579b`: `Dify.IndexingTechnique=high_quality` (Р33 включён на стенде до мержа) и подписи/слоты Р31 — уйдут в `master` следующим мержем |
+| Слоты и места | глобальные слоты `kimi-k3.1-pro` / `deepseek-v4.1-flash` / `minimax-m3.1-flash`; 64 фоновых места — `tier:medium`. `preview`: `chat-new` → `kimi-k3.1-pro` (`instance-slot`), `persona-ai-team`, `chat-title`, `chat-voice` → `deepseek-v4.1-flash` (`place-assignment`) |
+| Ход `admin` (local) | новый чат, модель `kimi-k3.1-pro`, провайдер `opencode`; вызов `mcp__tasks__tasks_list` прошёл, ответ за 15 с |
+| Ход `rr-qa-container` (container) | то же: `opencode`, `mcp__tasks__tasks_list` прошёл, ответ за 10 с; `cc-sandbox` создан этим ходом |
+| Пикер | скриншот открытого пикера `admin`: справа серое слово роли («Универсальная», «Сильная», у `qwen4-max` — «Ультра» по id), ценового слова нет; в бандле композера `дешёвый` не встречается (только в админском `HubHeader-*.js`) |
+| `Name` моделей | пикер `master` вырезает роль из подписи `Роль (Провайдер)`, а хвост `(opencode-go)` не совпадает с ключом `opencode`: без `Name` строка называлась «(opencode-go)». В живом конфиге трём моделям задан `Name` (`DeepSeek V4.1 Flash`, `Kimi K3.1 Pro`, `MiniMax M3.1 Flash`). **В шаблон ветки `Name` не внесён**: в её `LlmModelConfig` поля нет, и сторож шаблона покраснел бы. Внести в шаблон после мержа ветки в `master` — до этого единственное немашинное расхождение живого конфига |
+| Журнал | `Unhandled exception`/`startup exception`/`crit` — 0 |
 
 ## Агент устройства
 
@@ -1821,8 +2007,8 @@ nano /opt/ccs/app/appsettings.Local.json   # замена плейсхолдер
 
 **Включены** (Р5-д, плейсхолдеры заменить при установке): Dify (базы знаний —
 `Dify:ApiUrl/ApiKey/Namespace`, `Subsystems:knowledge:Enabled=true` — явно;
-`Dify:IndexingTechnique=economy` — поиск только по ключевым словам, пока нет модели
-эмбеддингов, раздел «Dify» → «Эмбеддинги») и OnlyOffice
+`Dify:IndexingTechnique=high_quality` — смысловой поиск через эмбеддер `ccs-embeddings`,
+раздел «Dify» → «Эмбеддинги») и OnlyOffice
 (редактор документов — `ServerUrl` loopback `:8090`, `BackendUrl` — docker-мост
 `host.docker.internal`, как проверяет критерий приёмки Р18; `JwtSecret` — тот же секрет,
 что `JWT_SECRET` контейнера DS).
@@ -1833,6 +2019,7 @@ nano /opt/ccs/app/appsettings.Local.json   # замена плейсхолдер
 (`backend/ClaudeHomeServer.Tests/Deploy/`): парсинг, каждый ключ жив в
 `appsettings.json`/`appsettings.Production.json` или у известных опций кода,
 индексы `DynamicModules` совпадают с `Key` модулей, машинных значений нет,
-`Dify:IndexingTechnique=economy`. Compose-файлы площадки (`*-compose.yml`) стережёт
+`Dify:IndexingTechnique=high_quality`, юнит эмбеддера публикует порт только на `127.0.0.1`,
+образ по digest, лимит памяти явный. Compose-файлы площадки (`*-compose.yml`) стережёт
 `SelectelComposeGuardTests` там же: порты только на `127.0.0.1`, образы с тегом версии
 (не `latest`), каждая переменная — обязательная `${VAR:?}`, кроме путей `*_DATA_DIR`.

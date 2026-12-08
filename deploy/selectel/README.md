@@ -1031,9 +1031,80 @@ TOKEN=$(curl -s -H 'Content-Type: application/json' -d @/root/rr-freellmapi-admi
   http://127.0.0.1:3001/api/auth/login | jq -r .token)
 ```
 
+### Провайдеры и ключи (Р23)
+
+Сделано 2026-12-08 (Р23). Живые провайдеры **есть**, без Anthropic и без egress:
+
+| id | Платформа | Ключ | Модели | Статус | Ограничение |
+|---|---|---|---|---|---|
+| 1 | `ovh` (OVH AI Endpoints) | без ключа (анонимно) | 11 включено: `gpt-oss-20b/120b`, Llama 3.3 70B, Qwen3.x, Mistral Small 3.2… | `healthy` | ~2 запроса в минуту на модель с IP, на деле строже: под нагрузкой — `429` |
+| 2 | `aihorde` (AI Horde) | без ключа (анонимно) | 31, волонтёрские воркеры | `healthy` | очередь, часто `no worker` / `rate_limited`; запасной |
+| 5 | `custom` → `https://api.z.ai/api/coding/paas/v4` | **ВРЕМЕННЫЙ** ключ GLM владельца | `glm-5.3-flash` | `healthy` | тариф z.ai Coding Plan владельца — см. ниже |
+
+Модели-классификаторы OVH `Qwen3Guard-Gen-0.6B` (db id 177) и `Qwen3Guard-Gen-8B` (176)
+**выключены**: маршрут `auto:smart` уводил на них чат, и вместо ответа приходило «Safety:
+Safe». Синк каталога выключенное оператором обратно не включает (`catalog-sync.js`: «enabled=true
+never re-enables a model the user turned off»).
+
+**Временный ключ GLM.** Ключ — `LlmProviders.glm.ApiKey` боевого инстанса владельца на
+`worker` (`/opt/ccs/app/appsettings.Local.json`), разрешение владельца от 2026-12-08. На ВМ он
+лежит только в SQLite тома `freellmapi-data`, зашифрованный `ENCRYPTION_KEY`; в git, трекер и
+чат не попадал, на ВМ передавался через stdin `ssh`. В дашборде он подписан
+«ВРЕМЕННЫЙ: GLM владельца…». Почему `custom`, а не встроенная платформа `zhipu`: `zhipu` ходит
+на `open.bigmodel.cn` и уходит на `api.z.ai` только если bigmodel ключ **отверг** (401/403). Этот
+ключ bigmodel принимает, но отвечает `429 1309` «GLM Coding Plan истёк», а на `api.z.ai` тот
+же ключ живой. Поэтому endpoint задан явно; coding-путь выбран потому, что продукт ходит в z.ai
+по тому же тарифу (`/api/anthropic`), без поштучной оплаты токенов.
+
+Убрать временный ключ (под root на ВМ):
+
+```bash
+B=http://127.0.0.1:3001
+TOKEN=$(curl -s -H 'Content-Type: application/json' -d @/root/rr-freellmapi-admin.json $B/api/auth/login | jq -r .token)
+curl -s -H "Authorization: Bearer $TOKEN" $B/api/keys | jq -c '.[] | {id,platform,label,status}'   # найти строку «ВРЕМЕННЫЙ»
+curl -s -X DELETE -H "Authorization: Bearer $TOKEN" $B/api/keys/5                                 # id из списка
+```
+
+Модель `glm-5.3-flash` custom-endpoint'а уходит вместе с ключом. Бэкап тома (см. «Обновление и
+бэкап») ключ тоже содержит: после удаления старые архивы тома — с ключом.
+
+**Как добавить провайдера** — дашборд (Keys) или тот же API с сессией дашборда (`$TOKEN`
+выше; единым ключом `/api/*` отвечает `401`). Секрет — только через stdin или файл с правами
+600, не аргументом командной строки: аргументы видны в `ps` и истории shell.
+
+| Что | Запрос | Тело |
+|---|---|---|
+| Бесключевая платформа (`ovh`, `aihorde`, `kilo`) | `POST /api/keys` | `{"platform":"ovh","label":"…"}` — сервер хранит заглушку `no-key` |
+| Платформа каталога с ключом | `POST /api/keys` | `{"platform":"mistral","key":"…","label":"…"}`; список платформ — `GET /api/keys/providers` |
+| Свой OpenAI-совместимый endpoint | `POST /api/keys/custom` | `{"baseUrl":"https://…/v1","apiKey":"…","label":"…","models":[{"model":"id","supportsTools":true}]}` |
+| Проверка здоровья | `POST /api/health/check/{id}` | — ответ `{"status":"healthy"}` |
+| Выключить модель | `PATCH /api/models/{id}` | `{"enabled":false}`; id — из `GET /api/models` |
+| Удалить ключ | `DELETE /api/keys/{id}` | — |
+
+Пример с секретом из файла: `jq -n --rawfile k /root/key.txt '{platform:"mistral",key:($k|rtrimstr("\n"))}' | curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' --data-binary @- $B/api/keys`.
+
+**Без ключа и без egress** (проверено с ВМ 2026-12-08): живы `ovh` и `aihorde`. Не подходят:
+`kilo` — `403 Forbidden` по региону; `llm7` — сам `api.llm7.io` анонимно отвечает (модель
+`default` → `gemma4:31b`), но в бесплатном каталоге v0.16.27 у платформы 0 моделей, строку
+ключа пришлось удалить. Подключить его можно только как `custom` (`https://api.llm7.io/v1`,
+ключ — любая строка). `pollinations` в этой версии требует publishable-ключ: бесплатная квота
+— 1 pollen в час на IP.
+
+Сквозная проверка 2026-12-08 (единый ключ из `.env`, с хоста):
+
+| Запрос | Модель запроса | `X-Routed-Via` | Ответ |
+|---|---|---|---|
+| `POST /v1/chat/completions` | `auto` | `ovh/gpt-oss-20b` | `200`, «Париж» (122 токена) |
+| `POST /v1/chat/completions`, `stream:true` | `auto` | OVH Llama 3.3 70B | SSE-чанки с `OK` |
+| `POST /v1/messages` | `auto` / `auto:fast` | `ovh/Mistral-Small-3.2…` / `ovh/gpt-oss-120b` | `200`, `OK`, `end_turn` |
+| `POST /v1/messages`, `stream:true` | `auto` | — | полный набор событий: `message_start` … `message_stop` |
+| `POST /v1/chat/completions` | `glm-5.3-flash` | `custom/glm-5.3-flash` | `200`, «Париж» (78 токенов) |
+| `POST /v1/messages` | `glm-5.3-flash` / `auto:smart` | `custom/glm-5.3-flash` | `200`, `OK` |
+| без ключа | `auto` | — | `401` |
+
 ### Провайдеры и egress
 
-Живых провайдеров на 2026-12-08 **нет** — ключей нет (см. «Перенос»). Доступность
+Сеть провайдеров из контейнера на 2026-12-08 (до Р23 ключей не было). Доступность
 эндпоинтов провайдеров **из контейнера** (`fetch` изнутри `freellmapi`, `sing-box`
 выключен — выход прямой через `eth0`):
 
@@ -1056,6 +1127,38 @@ TOKEN=$(curl -s -H 'Content-Type: application/json' -d @/root/rr-freellmapi-admi
 `/v1/messages`), `ApiBaseUrl` = `http://127.0.0.1:3001/v1` (OpenAI-совместимые фоновые
 вызовы), `ApiKey` = `FREELLM_BEARER_KEY`. Бэкенд на хосте ходит по loopback; песочница
 (`docker0`) до `127.0.0.1` хоста не дотягивается и в FreeLLMAPI напрямую не ходит.
+
+**Модели (Р23, доработка ревью Р22).** Записи `freellmapi` в `appsettings.json` нет, поэтому
+шаблон несёт свой курируемый список: `Models` = `auto`, `auto:fast`, `auto:smart` (алиасы
+маршрутизатора FreeLLMAPI, он сам выбирает живого провайдера). Слоты `TierStrong`/`TierMedium`/`TierWeak`
+= `auto:smart`/`auto`/`auto:fast`, `MediumModel`=`auto`, `SmallModel`=`auto:fast`,
+`QueryModelsApi`=`false`, `SupportsImages`=`false`. Без `Models` провайдер включён, но чат
+его не выберет: ход резолвит провайдера по id модели (`LlmProviderRegistry.ResolveByModel` →
+`FindModel`). Сторож `SelectelLocalTemplateTests` поднимает настоящий реестр поверх
+`appsettings.json` и шаблона и проверяет: каждый id ведёт в `freellmapi` и не занят другим
+провайдером, слоты ссылаются на `Models`.
+
+**`QueryModelsApi: true` и `ModelPrefixes` не ставим — намеренно**, хотя ревью Р22 предлагало.
+`/v1/models` FreeLLMAPI отдаёт 326 **голых** id без префиксов платформ (`glm-5.3-flash`,
+`gpt-oss-20b`, `zhipuai-glm-4.5-air`), так что префиксы `openai/`, `zhipu/` ничего не поймают.
+Опрос вывалил бы эти id в каталог под `freellmapi`, и выбор такой модели сломал бы ход двумя
+способами. Id, совпавший с базовым провайдером (`glm-5.3-flash` есть у `glm`), резолвится в
+него: ход уйдёт напрямую в z.ai с ключом `glm` или в отказ «провайдер не настроен». Id без
+владельца (`gpt-oss-20b`) не резолвится никуда, и ход уйдёт в родной Claude, а тот с этой ВМ
+отвечает 403. Конкретную модель FreeLLMAPI можно добавить в `Models` руками, если её id не
+занят базовыми провайдерами (сторож это проверит).
+
+**Ограничение: container-пользователи до FreeLLMAPI не доходят.** CLI песочницы получает
+`ANTHROPIC_BASE_URL` провайдера как есть (`LlmProviderRegistry.BuildCliEnv` →
+`DockerProcessRunner.BuildTurnEnv`, loopback переписывается только у MCP-серверов —
+`ClaudeSession.RewriteLoopbackUrl`), и `127.0.0.1:3001` внутри контейнера — это сам контейнер.
+Шлюз `/gw/t/{turnId}/llm`, через который бэкенд на хосте сходил бы в loopback сам, включается
+только флагами провайдера (`NormalizeToolInputArrays`, `Scrub*`/`RestoreHistoryThinking`, локальная
+модель со статистикой), не по признаку песочницы. Пользователи по умолчанию —
+`ExecutionEnvironment=local` (CLI на хосте), у них чат через `freellmapi` работает.
+Container-пользователей на `freellmapi` не переводить, пока это не исправлено в продукте
+(дефект в трекере). Публиковать порт `3001` на `docker0` вместо шлюза не стоит: единый ключ
+FreeLLMAPI окажется в env хода внутри песочницы, а шлюз подменяет его заглушкой.
 
 Учесть: loopback-порт достаётся любому процессу хоста, включая local-ходы агентов от
 `ccs`. `/v1` закрыт единым ключом, дашборд — учёткой; первичная настройка закрыта сразу
@@ -1107,7 +1210,9 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 
 | # | Пункт | Состояние |
 |---|---|---|
-| 1 | Дамп `freellmapi-data.tar.gz` и `.env` с Host A `192.168.7.65` | ждём от владельца; до него ключей провайдеров нет — `/v1` отвечает `no_provider` |
+| 1 | Дамп `freellmapi-data.tar.gz` и `.env` с Host A `192.168.7.65` | ждём от владельца. С Р23 есть живые провайдеры (OVH и AI Horde без ключа, GLM по временному ключу). Перенос дампа **заменит** том целиком: ключи Р23 пропадут, временный GLM — тоже |
+| 5 | Временный ключ GLM владельца (`custom`, id 5) | убрать, когда появятся постоянные ключи (дамп Host A, ключи заказчика или egress Р20) — «Провайдеры и ключи» |
+| 6 | Container-пользователи не доходят до `127.0.0.1:3001` | дефект продукта: ход песочницы с loopback-провайдером должен идти через шлюз `/gw`; до исправления — только `local`-пользователи |
 | 2 | Groq / Gemini / OpenRouter / Cerebras / Cohere / NVIDIA закрыты по региону | после включения egress Р20 — повторить таблицу «Провайдеры и egress» |
 | 3 | `MemoryMax` `ccs-agents.slice` с учётом +1 ГиБ FreeLLMAPI (к Dify 7,69 ГиБ и DS 3 ГиБ) | решение по Р3, вместе с пунктом Dify |
 | 4 | Бэкап тома `freellmapi-data` вместе с `.env` в offsite | Р13 |

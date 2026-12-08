@@ -52,12 +52,26 @@ public class SelectelLocalTemplateTests
         "Telemetry:Backends:Production:Enabled", // ObservabilityExtensions.cs:53 (GetSection("Telemetry") целиком)
         "Telemetry:Backends:Dev:Enabled",  // ObservabilityExtensions.cs:53
         "Telemetry:Alerts:Enabled",        // AlertsOptions.cs:45
-        // Провайдер freellmapi (Р22) в appsettings.json не заведён — он машинный: секция
-        // LlmProviders биндится целиком (LlmProviderRegistry.Section), поля — LlmProviderConfig.cs:16/18/19.
-        "LlmProviders:freellmapi:AnthropicBaseUrl",
-        "LlmProviders:freellmapi:ApiBaseUrl",
-        "LlmProviders:freellmapi:ApiKey",
     };
+
+    // Провайдер freellmapi (Р22/Р23) в appsettings.json не заведён — он машинный: секция
+    // LlmProviders биндится целиком (LlmProviderRegistry.Section). Его листы сверяются с
+    // СВОЙСТВАМИ LlmProviderConfig и LlmModelConfig (Models:{i}:{поле}) — по имени поля, а
+    // не префиксом секции: опечатка вида TierStorng краснит так же, как в KnownOptionLeaves.
+    private static bool IsFreeLlmApiProviderLeaf(string key)
+    {
+        var parts = key.Split(':');
+        if (parts.Length < 3 || parts[0] != "LlmProviders" || parts[1] != "freellmapi") return false;
+        static bool HasProperty(Type t, string name) =>
+            t.GetProperty(name, BindingFlags.Public | BindingFlags.Instance) is { CanWrite: true };
+        return parts.Length switch
+        {
+            3 => HasProperty(typeof(ClaudeHomeServer.Models.LlmProviderConfig), parts[2]),
+            5 => parts[2] == "Models" && int.TryParse(parts[3], out _)
+                 && HasProperty(typeof(ClaudeHomeServer.Models.LlmModelConfig), parts[4]),
+            _ => false,
+        };
+    }
 
     // Сборки-якоря BFS по ссылкам: Main тянет все вертикали ProjectReference'ом; Notes и
     // Spend — динамические модули (Main их не тянет), поэтому якорятся отдельно. Ключ
@@ -200,6 +214,7 @@ public class SelectelLocalTemplateTests
         {
             if (baseKeys.Contains(key)) continue;
             if (KnownOptionLeaves.Any(k => k == key)) continue;
+            if (IsFreeLlmApiProviderLeaf(key)) continue;
             if (IsSubsystemKey(key, subsystemKeys)) continue;
 
             Assert.Fail($"ключ «{key}» не найден ни в appsettings.json," +
@@ -307,6 +322,36 @@ public class SelectelLocalTemplateTests
         p.GetProperty("ApiBaseUrl").GetString().Should().Be("http://127.0.0.1:3001/v1");
         p.GetProperty("ApiKey").GetString().Should().Be("{FREELLM_BEARER_KEY}",
             "секрет живёт только в /opt/ccs-freellmapi/.env и appsettings.Local.json на ВМ");
+
+        // Р23: чат выбирает провайдера по id модели (LlmProviderRegistry.ResolveByModel →
+        // FindModel), поэтому без Models провайдер недостижим, а слот или Medium/SmallModel
+        // вне Models уводит ход на чужой провайдер или в отказ. Мутация: убрать auto:fast из
+        // Models — тест обязан покраснеть на TierWeak/SmallModel.
+        var ids = p.GetProperty("Models").EnumerateArray()
+            .Select(m => m.GetProperty("Id").GetString()).ToHashSet();
+        ids.Should().NotBeEmpty("без Models freellmapi не попадает в каталог и чат его не выберет");
+        foreach (var field in new[] { "TierStrong", "TierMedium", "TierWeak", "MediumModel", "SmallModel" })
+            ids.Should().Contain(p.GetProperty(field).GetString(), $"{field} обязан ссылаться на модель из Models");
+
+        // Тот же резолв, что у чата: настоящий реестр поверх appsettings.json + шаблон (как на ВМ).
+        // Плейсхолдер ключа непуст — провайдер Enabled, как после подстановки ключа. Каждый id из
+        // Models обязан резолвиться именно в freellmapi и не принадлежать никому больше: при
+        // совпадении с id базового провайдера (glm-5.3-flash у glm, …) ResolveByModel берёт
+        // первого по порядку секций (алфавит), и ход одного из двух молча уезжает к другому.
+        // Мутация: добавить в Models id glm-5.3-flash — тест обязан покраснеть.
+        var registry = new ClaudeHomeServer.Services.Llm.LlmProviderRegistry(new ConfigurationBuilder()
+            .AddJsonFile(TestRepoFiles.RepoFile("backend/ClaudeHomeServer/appsettings.json"))
+            .AddJsonFile(TestRepoFiles.RepoFile(TemplateRelPath))
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["DataPath"] = Path.GetTempPath() })
+            .Build());
+        var provider = registry.All.Single(x => x.Key == "freellmapi");
+        provider.Enabled.Should().BeTrue();
+        foreach (var id in ids)
+        {
+            registry.ResolveByModel(id)?.Key.Should().Be("freellmapi", $"модель «{id}» обязана вести в freellmapi");
+            registry.All.Where(x => x.Key != "freellmapi" && x.FindModel(id) is not null)
+                .Select(x => x.Key).Should().BeEmpty($"id «{id}» уже занят другим провайдером");
+        }
 
         var dir = Path.GetDirectoryName(TestRepoFiles.RepoFile(TemplateRelPath))!;
         foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))

@@ -2,6 +2,7 @@ using ClaudeHomeServer.Services.Auth;
 using ClaudeHomeServer.Services.Composition.Llm;
 using ClaudeHomeServer.Services.Files;
 using ClaudeHomeServer.Services.Git;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace ClaudeHomeServer.Services.Composition;
 
@@ -124,11 +125,15 @@ public static class CoreRegistration
         if (!ClaudeHomeServer.Services.Composition.SubsystemGate.IsEnabled(config, "tasks"))
         {
             services.AddSingleton<ClaudeHomeServer.Services.IFeatureChatLinks, ClaudeHomeServer.Services.NoFeatureChatLinks>();
-            // ADR-043 I9 (шаг A3): при выключенной Tasks шов пробуждения движка — no-op
-            // («не моё» на любое пробуждение). Настоящая реализация (TeamFeatureEngineWake)
-            // приедет с C2C3 и регистрируется в TasksSubsystem; в A3 шов ещё не зовётся.
-            services.AddSingleton<IFeatureEngineWake, NoFeatureEngineWake>();
         }
+        // ADR-043 I9 (шаг A3, дефект 01937d1e): шов пробуждения движка — no-op
+        // («не моё» на любое пробуждение), пока нет настоящей реализации. Регистрация
+        // ВНЕ гейта Tasks: шов Composition-namespace обязан резолвиться при любой
+        // конфигурации (CompositionNamespaceResolutionTests). TryAdd: TasksSubsystem
+        // (C2C3) регистрирует TeamFeatureEngineWake своим AddSingleton — при любом
+        // порядке сборки контейнера победит последняя регистрация (GetService берёт
+        // последнюю), а при выключенной Tasks остаётся единственный no-op.
+        services.TryAddSingleton<IFeatureEngineWake, NoFeatureEngineWake>();
         // Шов для вертикалей (Этап 3, волна 1): вместо прямой зависимости от ProjectManager
         // вертикали берут узкий контракт IProjectRootLookup. Реализация — тонкая обёртка
         // над ProjectManager в `Services/ProjectRootLookup`, живёт здесь же в Main.

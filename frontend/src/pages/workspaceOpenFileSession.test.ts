@@ -549,6 +549,28 @@ describe('WorkspacePage: sessionId чата доезжает до FileViewer', (
     expect(cap.viewer).toEqual({ filePath: 'docs/a.md', sessionId: undefined });
   });
 
+  // Хвост R-П5д (minor-1): файл, открытый из дерева/страницы фичи, НЕ наследует sessionId
+  // прошлого открытия из чата. handleOpenFileFromTree сбрасывает пару путь+chat
+  // (setOpenFileChat(null), WorkspacePage) — без сброса openFileSessionId (openFileChat.path
+  // === openFile) оставил бы вьюеру чат прежнего открытия. Тот же путь ('docs/a.md') —
+  // иначе проверка ушла бы в undefined по несовпадению пути, а не по сбросу.
+  // Мутация: убрать setOpenFileChat(null) в handleOpenFileFromTree → второй кейс краснеет
+  // (viewer.sessionId === 'chatA' вместо undefined).
+  it('открытие из дерева/фичи сбрасывает пару путь+chat: sessionId чата не наследуется', async () => {
+    (globalThis as any).window.innerWidth = 360;
+    mountPage();
+    await act(async () => { vi.advanceTimersByTime(100); });
+    // Контроль: открытие из чата ставит пару путь+чат
+    act(() => { cap.chatOnOpenFile!('docs/a.md', 'chatA'); });
+    await act(async () => { vi.advanceTimersByTime(100); });
+    expect(cap.viewer).toEqual({ filePath: 'docs/a.md', sessionId: 'chatA' });
+    // То же открытие НЕ из чата (страница фичи → handleOpenFileFromTree): пара сбрасывается
+    expect(cap.featureOnOpenFile, 'FeatureCenter не получил onOpenFile').not.toBeNull();
+    act(() => { cap.featureOnOpenFile!('docs/a.md'); });
+    await act(async () => { vi.advanceTimersByTime(100); });
+    expect(cap.viewer, 'из дерева — без sessionId прошлого чата').toEqual({ filePath: 'docs/a.md', sessionId: undefined });
+  });
+
   // П5: мобильная панель «Изменения» — ChangesPanelMobile; файл открывается ДИФФОМ
   // (onOpenDiff → MobileDiffScreen), а не FileViewer (handleOpenFileFromTree). Пара
   // путь+чат из чата не сбрасывается: дифф — отдельный оверлей, вьюер за ним хранит

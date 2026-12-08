@@ -21,6 +21,11 @@ export interface GitProjectState {
   branches: GitBranchInfo[];
   stashes: GitStashEntry[];
   remote: GitRemoteInfo | null;  // удалённый репозиторий + авто-коммит (null — не загружено)
+  // Remote ХОТЬ РАЗ загружен (включая «origin нет» — ответ null). Кэш-guard loadGitRemote:
+  // панель «Изменения» перемонтируется при каждом открытии шторки, и без него /git/remote
+  // перезапрашивался бы на каждый маунт (ревю R-П5д, minor-4). Отличается от «remote !== null»:
+  // у проекта без origin ответ — легитимный null, и повторный запрос не нужен.
+  remoteLoaded: boolean;
   error: string | null;    // последняя ошибка операции (409 { error }) — компактная строка в UI
   // Последняя ошибка — расхождение с origin (409 { diverged: true }): у неё есть лекарство,
   // и UI предлагает «Подтянуть и опубликовать» вместо простого текста ошибки
@@ -60,7 +65,7 @@ const EMPTY: GitProjectState = {
   status: null, statusLoaded: false,
   log: [], logLoaded: false,
   unpushed: [], unpushedLoaded: false,
-  branches: [], stashes: [], remote: null, error: null, diverged: false, conflictFiles: [], busy: false,
+  branches: [], stashes: [], remote: null, remoteLoaded: false, error: null, diverged: false, conflictFiles: [], busy: false,
   changedBy: new Map(),
   myChangedPaths: undefined,
   dirtySessionIds: undefined,
@@ -337,12 +342,18 @@ export async function loadGitStash(projectId: string): Promise<void> {
   } catch { /* секция стэшей просто останется пустой */ }
 }
 
-export async function loadGitRemote(projectId: string): Promise<void> {
+// force — принудительная сверка с сервером, минуя кэш-guard: у неё есть повод
+// (PublishDialog сверяется перед публикацией, git-init только что создал origin).
+export async function loadGitRemote(projectId: string, force = false): Promise<void> {
+  // Кэш-guard (ревю R-П5д, minor-4): панель «Изменения» перемонтируется при каждом
+  // открытии шторки — уже загруженный remote не перезапрашиваем. Ошибка загрузки
+  // remoteLoaded не ставит: следующий маунт повторит попытку.
+  if (!force && get(projectId).remoteLoaded) return;
   const gen = _gen;
   try {
     const remote = await api.git.remote(projectId);
     if (gen !== _gen) return;
-    patch(projectId, { remote });
+    patch(projectId, { remote, remoteLoaded: true });
   } catch { /* без remote-инфо скрываем кнопку Forgejo и настройки авто-коммита */ }
 }
 
@@ -491,7 +502,8 @@ export async function gitInit(projectId: string): Promise<{ ok: boolean; htmlUrl
     const r = await api.git.init(projectId);
     if (gen !== _gen) return { ok: false, htmlUrl: null }; // репозиторий создан, но снимок — чужой: перечитается заново
     patch(projectId, { status: r.status, statusLoaded: true, busy: false });
-    void loadGitRemote(projectId);
+    // force: init мог только что создать origin — кэш «remote не загружен/нет» устарел
+    void loadGitRemote(projectId, true);
     return { ok: true, htmlUrl: r.htmlUrl };
   } catch (e) {
     if (gen !== _gen) return { ok: false, htmlUrl: null };
@@ -510,7 +522,7 @@ async function connectRemote(projectId: string, op: () => Promise<GitRemoteInfo>
   try {
     const remote = await op();
     if (gen !== _gen) return false;
-    patch(projectId, { remote, busy: false });
+    patch(projectId, { remote, remoteLoaded: true, busy: false });
     await loadGitStatus(projectId);
     await loadUnpushedLog(projectId);
     return true;

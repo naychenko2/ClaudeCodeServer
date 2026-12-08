@@ -1,6 +1,8 @@
 // П5д (ревю R-П5, MINOR): шторка «Где» молчала при отказе checkout/создания ветки —
-// pick/create снимали busy и оставляли шторку без объяснения. Теперь причина из стора
-// (st.error пишет mutate) рендерится в шторке.
+// pick/create снимали busy и оставляли шторку без объяснения. Теперь причина показывается.
+// Хвост R-П5д (minor-2): причина берётся из провала СВОЕЙ операции (локальный opError),
+// а не из st.error общего стора — ошибка чужой операции (неудачный discard из панели
+// «Изменения») в шторке не показывается и гаснет при закрытии (шторка монтируется заново).
 //
 // Окружение — node + linkedom (приём CommitMobile.test.tsx). lib/api и lib/signalr —
 // моки, lib/git — НАСТОЯЩИЙ (стор + mutate): тест гоняет полную цепочку — клик по
@@ -12,8 +14,9 @@
 // поэтому поле имени не заполняется и create не запускается. Create-путь рендерит
 // тот же блок {st.error && …}, что и pick, — его рендер покрыт pick-тестом.
 //
-// Мутация к «отказ checkout — причина показана»: убрать блок `{st.error && …}` из
-// WhereSheet.tsx → тест краснеет (текста в DOM нет).
+// Мутации:
+//   • убрать блок `{opError && …}` из WhereSheet.tsx → первый тест краснеет (текста в DOM нет);
+//   • вернуть шторке чтение st.error (общий стор) → второй тест краснеет (чужая ошибка видна).
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { parseHTML } from 'linkedom';
@@ -68,6 +71,7 @@ vi.mock('../../lib/api', () => ({
       })),
       checkout: vi.fn(() => Promise.reject(new Error('Грязное дерево — сервер правки не тронет'))),
       createBranch: vi.fn(() => Promise.reject(new Error('Ветка с таким именем уже есть'))),
+      discard: vi.fn(() => Promise.reject(new Error('Чужая ошибка — discard из панели не удался'))),
       remote: vi.fn(() => Promise.resolve({ serverEnabled: false, remoteUrl: null, originUrl: null, htmlUrl: null, autoCommit: false, autoPush: false })),
     },
   },
@@ -121,5 +125,21 @@ describe('WhereSheet: отказ checkout — причина в шторке', (
       for (let i = 0; i < 30; i++) await Promise.resolve();
     });
     expect(doc.body.textContent, 'причина отказа checkout в шторке').toContain('Грязное дерево — сервер правки не тронет');
+  });
+
+  // Хвост R-П5д (minor-2): стор git общий на проект — ошибка чужой операции (неудачный
+  // discard из панели «Изменения») не должна попадать в шторку.
+  it('ошибка чужой операции в сторе — шторка её не показывает', async () => {
+    const { gitDiscard, getGitState } = await import('../../lib/git');
+    // Чужая операция падает и пишет ошибку в общий стор проекта
+    await act(async () => {
+      await gitDiscard('ws-foreign', 'src/a.ts');
+      for (let i = 0; i < 30; i++) await Promise.resolve();
+    });
+    expect(getGitState('ws-foreign').error, 'контроль: стор содержит чужую ошибку').toContain('Чужая ошибка');
+    // Шторка открывается на том же проекте — чужую ошибку не показывает
+    await renderSheet('ws-foreign');
+    expect(doc.body.textContent, 'чужая ошибка в шторке не видна').not.toContain('Чужая ошибка');
+    expect(doc.querySelector('[role="alert"]'), 'блока ошибки в шторке нет').toBeNull();
   });
 });

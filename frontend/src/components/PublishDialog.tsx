@@ -57,7 +57,9 @@ export function PublishDialog({ projectId, onClose }: { projectId: string; onClo
   useEffect(() => {
     let alive = true;
     void (async () => {
-      await loadGitRemote(projectId);
+      // force: диалог сверяется с сервером при каждом открытии — кэш-guard loadGitRemote
+      // (ревю R-П5д, minor-4) здесь только навредил бы: origin мог появиться с другого устройства
+      await loadGitRemote(projectId, true);
       if (!alive) return;
       if (getGitState(projectId).remote?.originUrl) await gitFetch(projectId);
       if (!alive) return;

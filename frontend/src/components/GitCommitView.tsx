@@ -17,6 +17,7 @@ import { MobileToolbarHeader } from './Toolbar';
 import { Button, Checkbox, EmptyState, IconButton, Menu, MenuItem, Modal, ModalActions, SkeletonRow, TextArea, Toggle } from './ui';
 import { ICON_SIZE, ICON_STROKE } from './ui/icons';
 import { NO_AUTOFILL } from '../lib/noAutofill';
+import { useMe } from '../lib/defaultPersona';
 
 // Цвета статус-бейджей — как в панели «Изменения» и дереве файлов
 const BADGE: Record<string, { color: string; bg: string; label: string }> = {
@@ -476,14 +477,24 @@ export function ChangesPanelMobile({ project, onOpenDiff, onOpenCommit }: {
 }) {
   const st = useGitState(project.id);
   const [whereOpen, setWhereOpen] = useState(false);
+  // Ребёнок git не опрашивает: GitController без [ChildAllowed] (решение 77) — тот же
+  // гейт по Me.isChild, что у GitChangesRail (X-W4-60; ревю R-П5д, minor-3).
+  const me = useMe();
   // Стор git мог ещё не загрузиться (панель открыта первой) — ensureGit идемпотентен
-  useEffect(() => { ensureGit(project.id); }, [project.id]);
+  useEffect(() => {
+    if (me.isChild) return;
+    ensureGit(project.id);
+  }, [project.id, me.isChild]);
   // Remote (origin) на свежей мобильной сессии не загружен: ensureGit тянет только статус,
   // а loadGitRemote до П5 звали десктоп-панель, FileViewer и действия git-init/connect.
   // Без него hasOrigin на экране коммита всегда false — тумблер push недостижим
   // (ревю R-П5, MAJOR). Грузим на маунте панели — как mount-эффект десктоп-просмотра
-  // коммита выше в файле.
-  useEffect(() => { void loadGitRemote(project.id); }, [project.id]);
+  // коммита выше в файле. Кэш-guard внутри loadGitRemote: повторный маунт шторки
+  // не перезапрашивает уже загруженный remote (ревю R-П5д, minor-4).
+  useEffect(() => {
+    if (me.isChild) return;
+    void loadGitRemote(project.id);
+  }, [project.id, me.isChild]);
 
   const rows = useMemo(() => mergeChanges(st.status), [st.status]);
   const branch = st.status?.branch ?? null;

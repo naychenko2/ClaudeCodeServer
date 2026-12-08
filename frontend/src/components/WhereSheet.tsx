@@ -7,7 +7,7 @@
 import { useEffect, useState } from 'react';
 import { Check, GitBranch, Plus } from 'lucide-react';
 import { C, FONT, FS, R, SP } from '../lib/design';
-import { useGitState, loadGitBranches, gitCheckout, gitCreateBranch } from '../lib/git';
+import { useGitState, loadGitBranches, gitCheckout, gitCreateBranch, getGitState } from '../lib/git';
 import { MobileSheet } from './ui/MobileSheet';
 import { Button, TextField } from './ui';
 import { ICON_SIZE, ICON_STROKE } from './ui/icons';
@@ -55,37 +55,47 @@ export function WhereSheet({ projectId, onClose }: { projectId: string; onClose:
   const [newBranchOpen, setNewBranchOpen] = useState(false);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
+  // Ошибка ТОЛЬКО веточной операции (ревю R-П5д, minor-2): стор git общий на проект, и
+  // st.error показывал бы провал чужой операции (неудачный discard из панели «Изменения»),
+  // да ещё и не гасся при закрытии шторки. Своя ошибка снимается со стора сразу после
+  // провала checkout/создания и живёт в локальном состоянии — шторка монтируется заново
+  // при каждом открытии, так что при закрытии она гаснет сам собой.
+  const [opError, setOpError] = useState<string | null>(null);
   useEffect(() => { void loadGitBranches(projectId); }, [projectId]);
 
   const branch = st.status?.branch ?? null;
   const pick = async (b: string) => {
     if (b === branch || busy) return;
     setBusy(true);
+    setOpError(null);
     const ok = await gitCheckout(projectId, b);
     setBusy(false);
     if (ok) onClose();
+    else setOpError(getGitState(projectId).error);
   };
   const create = async () => {
     const n = name.trim();
     if (!n || busy) return;
     setBusy(true);
+    setOpError(null);
     const ok = await gitCreateBranch(projectId, n);
     setBusy(false);
     if (ok) { setName(''); setNewBranchOpen(false); onClose(); }
+    else setOpError(getGitState(projectId).error);
   };
 
   return (
     <MobileSheet onClose={onClose} defaultHeight="half" title="Где работаем" ariaLabel="Шторка «Где»: выбор ветки">
       <div style={{ padding: `0 ${SP.md}px ${SP.lg}px`, display: 'flex', flexDirection: 'column', gap: SP.xs }}>
-        {/* Причина отказа checkout/создания ветки: стор пишет её в error (mutate), а без
-            этой строки шторка молча снимала busy — человек не понимал, почему ветка не
-            переключилась (ревю R-П5, MINOR). Следующая мутация сбрасывает error — строка
-            гаснет сама перед новой попыткой */}
-        {st.error && (
+        {/* Причина отказа checkout/создания ветки: без этой строки шторка молча снимала
+            busy — человек не понимал, почему ветка не переключилась (ревю R-П5, MINOR).
+            Берётся из провала СВОЕЙ операции (opError), а не из st.error общего стора —
+            иначе шторка показала бы ошибку чужой операции (ревю R-П5д, minor-2). */}
+        {opError && (
           <div role="alert" style={{
             fontSize: FS.sm, color: C.dangerText, fontFamily: FONT.sans,
             background: C.dangerBg, borderRadius: R.md, padding: `${SP.sm}px ${SP.md}px`,
-          }}>{st.error}</div>
+          }}>{opError}</div>
         )}
         <div style={{
           fontSize: FS.xxs, fontWeight: 700, letterSpacing: 0.6, textTransform: 'uppercase',

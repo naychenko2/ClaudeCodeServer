@@ -101,6 +101,11 @@ vi.mock('../../lib/git', () => ({
   gitRestoreFile: vi.fn(() => Promise.resolve(true)),
 }));
 
+// GitCommitView (ChangesPanelMobile) гейтит git-опросы по Me.isChild (ревю R-П5д, minor-3):
+// useMe — из стора defaultPersona, который тянул бы signalr в это окружение. Заменяем на
+// взрослого пользователя; детский кейс — в CommitRemoteIntegration.test.tsx (настоящий lib/git).
+vi.mock('../../lib/defaultPersona', () => ({ useMe: () => ({ isChild: false }) }));
+
 // react/react-dom импортируются ПОСЛЕ стабов: canUseDOM вычисляется на загрузке react-dom
 const { act, createElement } = await import('react');
 const { createRoot } = await import('react-dom/client');
@@ -134,6 +139,7 @@ function gitStateWithFiles(): GitProjectState {
     branches: [{ name: 'main', current: true, upstream: null }],
     stashes: [],
     remote: { serverEnabled: false, remoteUrl: null, originUrl: null, htmlUrl: null, autoCommit: false, autoPush: false },
+    remoteLoaded: true,
     error: null, diverged: false, conflictFiles: [], busy: false,
     changedBy: undefined, myChangedPaths: undefined, dirtySessionIds: undefined,
   };

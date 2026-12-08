@@ -383,20 +383,12 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     public async Task StartWave_ШтабНаФиче_SozdaetStepZadachiSSlotamiIKryvaetPlan()
     {
         var (session, backend, frontend) = await MakeStabAsync("wave-feature");
-        // Маршрут эпика — пресет контура штаба: step-задача получает слот с After=["plan"]
-        var templates = new WorkflowTemplateStore(Path.Combine(_dir, "wave-feature", "wf.json"));
-        var template = templates.Get("builtin-team", WorkflowTemplateScope.Global)!;
+        // Эпик БЕЗ маршрута (доработка B1, ревью R-B1D1 M1): маршрут builtin-team подтверждает
+        // сам «Запустить» штатным механизмом (ConfirmWorkflow, пометка автоподтверждения) —
+        // ручного ConfirmWorkflow в тесте больше нет, он маскировал запертый гейтом сценарий.
         var epic = _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
             Title: "Фича штаба", Role: TaskRoles.Feature, SourceSessionId: session.Id,
             CreatedByHuman: false));
-        _tasks.ConfirmWorkflow(epic.Id, new FeatureWorkflow
-        {
-            TemplateId = template.Id,
-            Scope = "global",
-            Stages = WorkflowGraph.Resolve(template, []),
-            ConfirmedVersion = template.Version,
-            ConfirmedAt = DateTime.UtcNow,
-        });
         var planTask = _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
             Title: "План фичи штаба", Role: TaskRoles.Plan, FeatureId: epic.Id,
             CreatedByHuman: false));
@@ -412,8 +404,45 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         task.StepRef.Should().Be(plan.Subtasks[0].Id, "StepRef — id под-задачи плана");
         task.Stage.Should().NotBeNull("слот подставлен из маршрута эпика");
         task.Stage!.After.Should().Contain("plan", "шаг идёт после плана");
+        // Доработка B1 (R-B1D1 M1): маршрут подтвердил сам «Запустить» — с пометкой
+        // автоподтверждения, как у других дверей; гейт запуска step-задачу не запирает
+        var route = _tasks.GetById(epic.Id)!.Workflow;
+        route.Should().NotBeNull("штаб-фича получает маршрут builtin-team на «Запустить»");
+        route!.TemplateId.Should().Be("builtin-team", "пресет контура штаба из кода");
+        route.AutoConfirmed.Should().BeTrue("автоподтверждение — не выбор человека");
+        route.ConfirmedByUser.Should().BeFalse("автоподтверждение не выдает решение человека");
+        _tasks.FeatureRouteLaunchRefusal(task).Should().BeNull("гейт маршрута step-задачу не запирает");
         // Порядок контракта: plan-задача закрыта после создания step-задач
         _tasks.GetById(planTask.Id)!.Status.Should().Be(TaskItemStatus.Done);
+    }
+
+    // Доработка B1 (ревью R-B1D1 M1, требование теста): повторный «Запустить» НЕ переподтверждает
+    // маршрут — onlyIfUnconfirmed держит первое подтверждение (ConfirmedAt не двигается, шаблон
+    // тот же). Легаси-штаб (эпик, созданный до правки, без маршрута) получает маршрут на первом
+    // «Запустить» — то же единичное подтверждение, второй запуск его не повторяет.
+    [Fact]
+    public async Task StartWave_ШтабНаФиче_PovtorniyZapuskNePodtverzhdaetMarshrutDvaZhda()
+    {
+        var (session, backend, frontend) = await MakeStabAsync("wave-feature-repeat");
+        // Легаси-штаб: эпик есть, маршрута нет (создан до правки R-B1D1)
+        var epic = _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
+            Title: "Фича штаба", Role: TaskRoles.Feature, SourceSessionId: session.Id,
+            CreatedByHuman: false));
+        ((ITeamRunState)_sessions).WithTeamState(session.Id, t => { t.FeatureId = epic.Id; return true; });
+        var plan = MakePlan(backend, frontend);
+
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        first.Should().HaveCount(1, "волна 1 — серверная под-задача");
+        var route = _tasks.GetById(epic.Id)!.Workflow;
+        route.Should().NotBeNull("легаси-штаб получает маршрут на первом «Запустить»");
+        var confirmedAt = route!.ConfirmedAt;
+
+        var second = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        second.Should().HaveCount(1, "волна 2 — фронтовая под-задача");
+        var routeAfter = _tasks.GetById(epic.Id)!.Workflow!;
+        routeAfter.ConfirmedAt.Should().Be(confirmedAt, "повторный «Запустить» не переподтверждает маршрут");
+        routeAfter.TemplateId.Should().Be("builtin-team");
+        routeAfter.AutoConfirmed.Should().BeTrue();
     }
 
     // B3 приёмки: исполнитель не стартовал (модель недоступна, лимит провайдера, задача

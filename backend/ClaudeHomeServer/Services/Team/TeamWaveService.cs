@@ -497,6 +497,15 @@ public class TeamWaveService
         // Режим успели выключить между проверкой в начале и транзакцией — раздавать некуда
         if (!gate.Reserved) return [];
 
+        // Доработка B1 (ревью R-B1D1 M1): штаб-фича получает маршрут builtin-team штатным
+        // механизмом подтверждения — ConfirmWorkflow (единственный писатель epic.Workflow) с
+        // onlyIfUnconfirmed, до создания step-задач: они получают Stage из маршрута при Create.
+        // Это НЕ обход гейта: FeatureRouteLaunchRefusal остаётся как есть, step-задача просто
+        // видит подтверждённый маршрут. Легаси-штаб (эпик, созданный до правки, без маршрута)
+        // получает маршрут на первом «Запустить»; повторный запуск его не переподтверждает.
+        if (team.FeatureId is { } routeFeatureId)
+            ConfirmTeamRouteIfNeeded(routeFeatureId);
+
         var created = new List<TaskItem>();
         foreach (var subtask in subtasks)
         {
@@ -575,6 +584,33 @@ public class TeamWaveService
         // и состояние волны человек должен увидеть сразу после клика «Запустить».
         if (_exec is not null) _ = Task.Run(() => LaunchAllAsync(session, created));
         return created;
+    }
+
+    // Автоподтверждение маршрута штаб-фичи (доработка B1, ревью R-B1D1 M1): пресет builtin-team
+    // из кода (BuiltInPreset — статика, от каталога шаблонов не зависит) подтверждается с той же
+    // пометкой автоподтверждения, что и у других дверей (AutoConfirmed=true, ConfirmedByUser
+    // =false — образец M3, WorkflowRecommender.TryAutoConfirm). onlyIfUnconfirmed: маршрут,
+    // подтверждённый человеком или прежним авто-выбором, не затирается — повторный «Запустить»
+    // не переподтверждает (проверка «маршрута ещё нет» внутри замка ConfirmWorkflow).
+    private void ConfirmTeamRouteIfNeeded(string epicId)
+    {
+        var epic = _tasks.GetById(epicId);
+        if (epic is null || epic.Workflow is not null) return;
+        var preset = WorkflowTemplateStore.BuiltInPreset(WorkflowTemplateStore.TeamKey);
+        var written = _tasks.ConfirmWorkflow(epicId, new FeatureWorkflow
+        {
+            TemplateId = preset.Id,
+            Scope = "global",
+            Stages = WorkflowGraph.Resolve(preset, []),
+            Skipped = [],
+            ConfirmedVersion = preset.Version,
+            ConfirmedAt = DateTime.UtcNow,
+            ConfirmedByUser = false,
+            AutoConfirmed = true,
+        }, onlyIfUnconfirmed: true);
+        if (written is not null)
+            _log.LogInformation("Фича штаба {Epic}: маршрут {Template} подтверждён автоматически (R-B1D1 M1)",
+                epicId, preset.Id);
     }
 
     // Пакетный старт исполнителей волны: провал одного не отменяет остальных —

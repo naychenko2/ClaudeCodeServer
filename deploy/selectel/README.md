@@ -187,7 +187,7 @@ systemctl stop ufw-safety-rollback.timer
 | 1 | Домен/TLS: домен отложен, A-запись не ставим. Временный вариант — `87.228.24.16.sslip.io` (резолвится публично в IP ВМ, годится для Let's Encrypt по HTTP-01 через 80) | заказчик (выбор домена), мы (Р3 — сертификат) | ждём п.2 «Решений заказчика» |
 | 2 | Проброс 80/443 на NAT заказчика | заказчик | по факту 2026-12-08 работает (NAT 1:1, все порты); подтвердить, что это постоянная настройка, а не временная |
 | 3 | Ограничить 22/tcp списком адресов (наш выход `185.10.130.23` + админы заказчика) | заказчик (список адресов), мы (правило ufw) | не сделано: без согласованного списка есть риск потерять вход; пока 22 открыт всем, вход только по ключу |
-| 4 | Egress до Anthropic (`api.anthropic.com`, `downloads.claude.ai` — 403 из региона) | заказчик (решение по модели/прокси) | ждём п.1 «Решений заказчика» |
+| 4 | Egress до Anthropic (`api.anthropic.com`, `downloads.claude.ai` — 403 из региона) | мы (Р20), потом заказчик (свой прокси) | временно — наши TUIC-серверы под отдельной учёткой, см. «Egress»; клиент готов, ждёт регистрации учётки на серверах |
 
 ## ОС и юниты
 
@@ -451,6 +451,144 @@ container-пользователи их собрать и прогнать не 
 | 1 | **Порты dev-серверов песочницы открыты в интернет.** `SandboxManager` публикует диапазон `Sandbox:PortRangeStart..+Size` (`42000-42019`) как `-p 42000-42019:…` — на `0.0.0.0`, а Docker пишет свои правила iptables мимо ufw. Проверено пробным контейнером: `http://87.228.24.16:42000/` снаружи — `200`. Сейчас контейнера нет, дыра откроется с первым ходом container-пользователя | дефект `605c559a`; до исправления — не включать container-пользователей либо закрыть вход на диапазон в цепочке `DOCKER-USER` |
 | 2 | Тулчейны стека заказчика (dotnet, pip, Playwright) | ждём Р1, п.7 |
 | 3 | CLI на хосте и сверка версии с образом | Р5, после решения по egress (п.4 «ВМ и сеть») |
+
+## Egress
+
+Сделано 2026-12-08 (Р20) по SSH `root@87.228.24.16`. **Решение владельца (2026-12-08):**
+временно выходим наружу через наши TUIC-серверы, как `worker`, но под ОТДЕЛЬНОЙ
+учёткой; позже меняем на прокси заказчика.
+
+### Схема
+
+```mermaid
+flowchart LR
+  APP["ccs, claude CLI, Docker, apt"] --> TUN["tun0 (sing-box, auto_route)"]
+  TUN -->|"частные сети, geosite-ru / geoip-ru"| DIR["direct → eth0"]
+  TUN -->|"всё остальное"| SEL["selector proxy → urltest auto"]
+  SEL --> DE["TUIC DE-fra 79.174.2.67:8444"]
+  SEL --> FIN["TUIC FIN-hel 5.61.89.40:8444"]
+  IN["входящие SSH / 80 / 443"] -.->|"ответы: ip rule pref 100 → main"| ETH["eth0"]
+```
+
+- Весь исходящий трафик хоста и контейнеров идёт через TUN `tun0` (sing-box, `stack: system`).
+  Мимо TUN — частные сети и подсети Docker (`route_exclude_address`), RU-домены и RU-адреса
+  (`geosite-ru`, `geoip-ru` → `direct`). Остальное — в `proxy`: `urltest` выбирает живой
+  из двух TUIC-серверов, при падении одного переключается на второй.
+- DNS перехватывается (`hijack-dns`): RU-домены — резолвер Selectel `188.93.16.19` напрямую,
+  остальное — DoH `1.1.1.1` через прокси. QUIC (`udp/443`) режется, клиенты падают на TCP.
+- **Ответы на входящие соединения уходят мимо TUN.** NAT заказчика 1:1 сохраняет публичный
+  адрес клиента, поэтому ответ sshd/Caddy без исключения попал бы в таблицу TUN и умер в
+  прокси. Drop-in `90-inbound-replies.conf` ставит `ip rule pref 100 ipproto tcp sport
+  22|80|443 lookup main` ДО подъёма `tun0`. Проверка (`ip route get 185.10.130.23 from
+  192.168.0.3 ipproto tcp sport N`): `22`/`443` → `dev eth0`, порт без правила (`2222`) →
+  `dev tun0 table 2022`. **Новый входящий порт** (если появится) — добавить в этот цикл.
+- **ufw: `allow in on tun0`.** При `stack: system` перехваченные соединения входят в ядро
+  с `tun0` на `172.19.0.1`, и `default deny incoming` их режет (`[UFW BLOCK] IN=tun0
+  SRC=172.19.0.2 DST=172.19.0.1`) — без правила не работает даже `direct`.
+
+Отличия от `worker`: там основной sing-box отдаёт трафик в локальный `video-local-egress`
+(`127.0.0.1:21980`), а TUIC-учётки живут в `/etc/video-egress/gateway.json`. Здесь
+`video-local-egress` и `gateway.json` **не переносились** (`systemctl status
+video-local-egress` → `could not be found`): TUIC-outbound'ы держит сам основной sing-box.
+Drop-in `80-video-tun-dns.conf` с `worker` тоже не переносился — DNS перехватывает TUN.
+
+### Где что лежит
+
+| Что | На ВМ | В репозитории |
+|---|---|---|
+| Бинарник sing-box 1.14.1 (копия с `worker`, sha256 `f766eb1d…0236e`) | `/usr/local/bin/sing-box` | — |
+| Конфиг (с учёткой) | `/etc/sing-box/config.json`, `root:sing-box 640` | шаблон [`sing-box/config.template.json`](sing-box/config.template.json), плейсхолдеры `{TUIC_UUID}`, `{TUIC_PASSWORD}` |
+| Юнит | `/etc/systemd/system/sing-box.service` | [`sing-box/sing-box.service`](sing-box/sing-box.service) |
+| Исключение входящих | `/etc/systemd/system/sing-box.service.d/90-inbound-replies.conf` | [`sing-box/90-inbound-replies.conf`](sing-box/90-inbound-replies.conf) |
+| Откат | `/usr/local/sbin/egress-rollback.sh` | [`sing-box/egress-rollback.sh`](sing-box/egress-rollback.sh) |
+| Rule-set'ы | `/var/lib/sing-box/geosite-ru.srs`, `geoip-ru.srs` (копия с `worker`) | — |
+| Учётка TUIC площадки | `/root/rr-tuic-user.json`, `root 600`: `name` `rr-selectel`, `uuid`, `password` | — (секрет) |
+
+**Учётка отдельная от `worker`** (критерий c5): сгенерирована на ВМ (`/proc/sys/kernel/random/uuid`
+и `openssl rand`), с `worker` не копировалась; сверка uuid и паролей с
+`/etc/video-egress/gateway.json` на `worker` — 0 совпадений. Отзыв учётки площадки на
+TUIC-серверах не задевает `worker`, и наоборот.
+
+**Регистрация учётки на TUIC-серверах.** Клиентская половина готова; на обоих серверах
+(`79.174.2.67`, `5.61.89.40`, порт `8444`) пользователь `rr-selectel` должен быть добавлен
+в список `users` TUIC-inbound'а значениями из `/root/rr-tuic-user.json`. Пока его нет,
+сервер рвёт поток после рукопожатия (`TLS connect error: unexpected eof`). Сетевой путь
+проверен без учётки: `tcpdump` на `eth0` ловит ответы обоих серверов на `udp/8444`
+(DE — 7 исходящих / 11 входящих пакетов, FIN — 7/7), UDP наружу не режется.
+
+### Включение
+
+Новый конфиг включается только под страховкой таймером, как ufw в Р2:
+
+```bash
+# на worker: шаблон и юниты на ВМ (scp в /root), затем на ВМ:
+install -m 755 sing-box /usr/local/bin/sing-box
+id sing-box || useradd --system --no-create-home --shell /usr/sbin/nologin sing-box
+install -d -o sing-box -g sing-box /var/lib/sing-box   # + geosite-ru.srs, geoip-ru.srs
+install -m 644 sing-box.service /etc/systemd/system/
+install -D -m 644 90-inbound-replies.conf /etc/systemd/system/sing-box.service.d/90-inbound-replies.conf
+install -m 755 egress-rollback.sh /usr/local/sbin/
+install -d -o root -g sing-box -m 750 /etc/sing-box
+# config.json — из шаблона с uuid/password из /root/rr-tuic-user.json, root:sing-box 640
+ufw allow in on tun0 comment "sing-box tun (stack system)"
+systemctl daemon-reload
+sudo -u sing-box sing-box -D /var/lib/sing-box -C /etc/sing-box check
+
+systemd-run --on-active=300 --unit=egress-safety-rollback /usr/local/sbin/egress-rollback.sh   # страховка 5 мин
+systemctl start sing-box
+# НОВОЙ сессией: ssh ... 'echo ok'; снаружи curl http://87.228.24.16/ — и только потом:
+systemctl stop egress-safety-rollback.timer
+systemctl enable sing-box
+```
+
+### Проверка
+
+| Что | Ожидание | Факт 2026-12-08 |
+|---|---|---|
+| `systemctl is-active sing-box` | `active` | `active` под таймером; сейчас **выключен** — ждёт регистрации учётки |
+| `systemctl status video-local-egress` | не найден | `Unit video-local-egress.service could not be found` |
+| SSH под TUN | новая сессия входит | `ssh-ok`; снаружи `http://87.228.24.16/` → `308` (Caddy), `https://87.228.24.16.sslip.io/` → `502` (бэкенд не запущен) |
+| RU напрямую под TUN | отвечает | `https://ya.ru` → `302`, `https://api.selectel.ru` → `301` |
+| `https://api.anthropic.com` | не 403/timeout | **ждёт учётку** (без неё — timeout через прокси) |
+| `https://downloads.claude.ai` | доступен | **ждёт учётку**; домен не RU — пойдёт через прокси, отдельный маршрут не нужен |
+| `https://claude.ai` | 200/403 зафиксировать | **ждёт учётку** |
+| `https://github.com`, `https://open.bigmodel.cn` | не хуже прямого (200/200) | **ждёт учётку** |
+| Откат по таймеру | сервис выключен, сеть прямая | таймер сработал в 11:06: `inactive`, `disabled`, `tun0` нет, `ip rule` — только системные; `github` → `200`, `api.anthropic.com` → `403` (как до Р20) |
+
+### Откат
+
+```bash
+/usr/local/sbin/egress-rollback.sh
+```
+
+Гасит sing-box, снимает его с автозапуска, убирает `ip rule pref 100` и остатки правил
+`auto_route` (`pref 9000–9099`) и `tun0`. Выход возвращается к прямому через `eth0`
+(Anthropic снова 403). Правило ufw `allow in on tun0` без интерфейса ничего не открывает;
+снять при полном удалении — `ufw delete allow in on tun0`.
+
+### Замена на прокси заказчика
+
+Меняется только блок `outbounds` и, по необходимости, правила `route` в
+`/etc/sing-box/config.json` (и шаблоне); TUN, исключения входящих и откат остаются.
+
+1. Добавить outbound заказчика по его протоколу, например HTTP CONNECT:
+   `{"type": "http", "tag": "customer", "server": "<хост>", "server_port": <порт>,
+   "username": "…", "password": "…"}` (для SOCKS — `"type": "socks"`, `"version": "5"`).
+2. В `proxy` (`selector`) поставить `"outbounds": ["customer"]`, `"default": "customer"`;
+   удалить `auto`, `DE-fra`, `FIN-hel`.
+3. Если прокси заказчика пускает только избранные домены — сузить `route`: перед `final`
+   добавить правило `{"domain_suffix": ["anthropic.com", "claude.ai", "claude.com", "github.com",
+   "githubusercontent.com"], "outbound": "proxy"}` и поменять `"final": "direct"`.
+4. Если прокси заказчика стоит в частной сети — его адрес уже идёт мимо TUN
+   (`ip_is_private` → `direct`); если публичный — sing-box ходит к нему сам с `eth0`
+   (`auto_detect_interface`), петли нет.
+5. `sing-box check`, включение под таймером (раздел «Включение»), проверка по таблице выше.
+6. После перехода — отозвать учётку `rr-selectel` на наших TUIC-серверах и удалить
+   `/root/rr-tuic-user.json`.
+
+Альтернатива без TUN (если заказчик против прозрачного прокси хоста): `systemctl disable
+--now sing-box` и прокси явно — `HTTPS_PROXY` в окружении `ccs.service` и `Sandbox:Proxy`
+в `appsettings.Local.json`.
 
 ## Решения заказчика
 

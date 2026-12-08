@@ -163,20 +163,28 @@ public class ProjectsController(ProjectManager projects, SessionManager sessions
         // дома (override домашней папки или ручной выбор при создании). Тот же набор, из которого
         // создание проекта выбирает папку (Create/SetDevice → ResolveServerRoot), поэтому папка,
         // которую создание проекта примет, листингом уже достижима.
+        // Корень, который канонизовать не удалось (цикл ссылок на пути корня), пропускается с
+        // предупреждением: он недостижим из листинга в любом случае (гейт такой путь отколет
+        // 403), а отказ всей ручки из-за одного битого корня превращал бы один битый проект
+        // в отказ листинга у владельца с десятком живых проектов. Если не канонизуется ВСЁ
+        // (включая дом) — гейт ниже отдаёт 403: листать нечего, fail-closed сохранён.
         var canonicalRoots = new[] { home }.Concat(projects.GetByOwner(UserId)
                 .Where(p => ProjectCapabilities.FilesOnServer(p))
                 .Select(p => p.RootPath))
-            .Select(r => SafePath.Canonical(r))
+            .Select(r => (Raw: r, Canon: SafePath.Canonical(r)))
             .ToList();
-        // Корень, который канонизовать не удалось (цикл ссылок на пути корня), — fail-closed:
-        // без него часть разрешённых мест стала бы недостижима, а с ним — открыт вопрос о границе.
-        if (canonicalRoots.Any(r => r is null))
-            return StatusCode(403, new { error = "Разрешённые корни не удалось безопасно разобрать" });
+        foreach (var (raw, canon) in canonicalRoots.Where(r => r.Canon is null))
+            logger.LogWarning("Корень {Root} не канонизуется (цикл ссылок?): листинг ограничен остальными корнями", raw);
+        var roots = canonicalRoots.Where(r => r.Canon is not null).Select(r => r.Canon!).ToList();
 
         string full;
         if (string.IsNullOrWhiteSpace(path)) full = home;
         else
         {
+            // NUL в пути: ни один syscall его не примет, а .NET на GetFullPath/Canonical
+            // с NUL на Unix бросает — отказ раньше с текстом, не 500.
+            if (path.Contains('\0'))
+                return BadRequest(new { error = "Путь содержит недопустимые символы" });
             // IsPathFullyQualified, а не IsPathRooted: «C:x» (drive-relative) GetFullPath склеит
             // с cwd процесса — неоднозначная форма; границу держит гейт, но отказ раньше чище.
             if (!Path.IsPathFullyQualified(path))
@@ -191,23 +199,38 @@ public class ProjectsController(ProjectManager projects, SessionManager sessions
         var canonicalPath = SafePath.Canonical(full);
         if (canonicalPath is null)
             return StatusCode(403, new { error = "Путь не удалось безопасно разобрать (возможен цикл ссылок)" });
-        if (!canonicalRoots.Any(r => WithinRoot(canonicalPath, r!)))
+        if (!roots.Any(r => WithinRoot(canonicalPath, r)))
             return StatusCode(403, new { error = "Доступен только дом владельца и корни его проектов" });
 
         if (!Directory.Exists(full)) return NotFound(new { error = "Папка не найдена" });
 
         // Только директории верхнего уровня. ReparsePoint-записи (символьные ссылки, монтирования)
         // в выдачу не раскрываем: их содержимое за границей листинг не показывает, а вход в них
-        // решает канонический гейт отдельно. IgnoreInaccessible: недоступный каталог — пропуск, не отказ.
-        var entries = Directory.EnumerateDirectories(full, "*", new EnumerationOptions
-            {
-                AttributesToSkip = FileAttributes.ReparsePoint,
-                IgnoreInaccessible = true,
-            })
-            .Select(d => (Name: Path.GetFileName(d), Path: Path.GetFullPath(d)))
-            .OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(e => new { name = e.Name, path = e.Path })
-            .ToList();
+        // решает канонический гейт отдельно. IgnoreInaccessible=false: недоступный сам каталог —
+        // честный 403 из постановки, а не [] , который легко принять за «папка пуста»;
+        // перечисление верхнего уровня прав на записи-детей не требует. DirectoryNotFoundException —
+        // папку снесли между Exists и листингом (гонка): тот же отказ, что у не найденной заранее.
+        List<object> entries;
+        try
+        {
+            entries = Directory.EnumerateDirectories(full, "*", new EnumerationOptions
+                {
+                    AttributesToSkip = FileAttributes.ReparsePoint,
+                    IgnoreInaccessible = false,
+                })
+                .Select(d => (Name: Path.GetFileName(d), Path: Path.GetFullPath(d)))
+                .OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(e => (object)new { name = e.Name, path = e.Path })
+                .ToList();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return StatusCode(403, new { error = "Каталог недоступен" });
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return NotFound(new { error = "Папка не найдена" });
+        }
 
         return Ok(entries);
     }

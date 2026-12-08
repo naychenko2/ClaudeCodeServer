@@ -988,8 +988,9 @@ public class TeamWaveService
             _run.WithTeamState(session.Id, t =>
             {
                 t.Stage = TeamImplementStage.AwaitingDecision;
-                // C1b1 (хвост C1a, п.12): Phase в тех же точках, где писался Stage.
-                t.Phase = TeamImplementPhase.None;
+                // C1b1 (контракт C1b2 п.1): гейт волны — не терминальная карточка, Phase
+                // не обнуляем (в волне она и так None; обнуление здесь было бы записью
+                // фазы в точке публикации нефинальной карточки).
                 t.WaveStartedAt = null;
                 t.WaveActivityAt = null;
                 return true;

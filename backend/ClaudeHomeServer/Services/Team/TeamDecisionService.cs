@@ -984,8 +984,14 @@ internal sealed class TeamDecisionService
                     ? TeamImplementStage.Idle
                     : TeamImplementStage.Wave;
             t.Stage = restored;
-            // C1b1 (хвост C1a, п.12): Phase в тех же точках, где писался Stage.
-            t.Phase = TeamImplementPhase.None;
+            // C1b1 (хвост C1a, п.12): Phase в тех же точках, где писался Stage. Карточка
+            // закрыта фактом — фаза возвращается по восстановленной стадии (та же карта,
+            // что в default-ветке ответа на карточку): интервью остаётся интервью.
+            t.Phase = restored == TeamImplementStage.Interview
+                ? TeamImplementPhase.Interview
+                : restored == TeamImplementStage.Confirming
+                    ? TeamImplementPhase.Confirming
+                    : TeamImplementPhase.None;
             if (restored == TeamImplementStage.Wave && t.WaveNumber > 0
                 && t.ClosedWave < t.WaveNumber)
             {

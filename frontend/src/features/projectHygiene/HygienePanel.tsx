@@ -39,7 +39,7 @@ import {
 import {
   getHygieneSnapshot, mergeScanResult, setHygieneSnapshot, useHygieneSnapshot,
 } from './useHygieneSnapshot';
-import type { HygieneCleanResult, HygienePlan, HygienePassRecord, HygieneTreeEntry } from './types';
+import type { HygieneCleanResult, HygienePlan, HygienePassRecord, HygieneSnapshot, HygieneTreeEntry } from './types';
 
 // Моноширинные числа (объёмы, счётчики)
 const mono: CSSProperties = { fontFamily: FONT.mono, fontSize: FS.sm, color: C.textSecondary };
@@ -70,6 +70,20 @@ function sizeText(bytes: number, precision: string): string {
 // Решение дерева: кандидат (зелёный) или «оставить» (жёлтый) — причина всегда видна
 function decisionTone(decision: string): string {
   return decision === 'Skip' ? C.warningText : C.successText;
+}
+
+// Подпись источника режима (S13): откуда действует текущий режим. null — бэк
+// ещё без полей источника (до S12): подпись не рисуем, ничего не угадываем.
+function modeSourceLabel(s: HygieneSnapshot): string | null {
+  switch (s.modeSource) {
+    case 'config': return 'из конфига';
+    case 'panel': {
+      const who = s.settingsUpdatedBy ? `, ${s.settingsUpdatedBy}` : '';
+      return `выбран в панели ${formatWhen(s.settingsUpdatedAt)}${who}`;
+    }
+    case 'disabled': return 'выключено в конфиге (Enabled=false)';
+    default: return null;
+  }
 }
 
 // Точка 6 px строки состояния (макет v2: C.success/warning/danger/info/textMuted)
@@ -225,6 +239,28 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
     }
   };
 
+  // Сброс к конфигу (S13): DELETE /settings → перечитать снимок. Двойной клик
+  // не даёт двух DELETE — блокировка рефом, как у скана (state обновляется
+  // асинхронно, два клика до перерисовки читают один и тот же false).
+  const busyResetRef = useRef(false);
+  const [busyReset, setBusyReset] = useState(false);
+
+  const resetSettings = async (): Promise<void> => {
+    if (busyResetRef.current) return;
+    busyResetRef.current = true;
+    setBusyReset(true);
+    setActionError(null);
+    try {
+      await hygieneApi.resetSettings();
+      await refresh();
+    } catch {
+      setActionError('Не удалось сбросить настройки к конфигу');
+    } finally {
+      busyResetRef.current = false;
+      setBusyReset(false);
+    }
+  };
+
   const toggleOpen = (id: string): void => {
     setOpen(prev => {
       const next = new Set(prev);
@@ -333,7 +369,9 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
       }}>
         {scanning ? <Spinner /> : <StatusDot tone={st.tone} />}
         <span style={{ flex: 1, minWidth: 0, fontSize: isMobile ? FS.sm : FS.xs }}>{st.text}</span>
-        {paused && (
+        {/* Пауза из конфига (S13) панель не отменяет: кнопки «Снять» нет,
+            вместо неё — подсказка, что снимается правкой конфига */}
+        {paused && snapshot?.pauseSource !== 'config' && (
           <button
             type="button"
             onClick={() => { void removePause(); }}
@@ -345,6 +383,13 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
           >
             Снять
           </button>
+        )}
+        {paused && snapshot?.pauseSource === 'config' && (
+          <span data-testid="hygiene-pause-config-hint" style={{
+            fontSize: FS.xs, fontWeight: 600, color: 'inherit', flexShrink: 0, whiteSpace: 'nowrap',
+          }}>
+            снимается правкой конфига
+          </span>
         )}
       </div>
 
@@ -690,23 +735,46 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
               meta={snapshot.mode === 'On' ? 'Включено' : snapshot.mode === 'DryRun' ? 'Сухой прогон' : 'Уборка выключена'}
               open={open.has('mode')} onToggle={() => toggleOpen('mode')} isMobile={isMobile}
             >
+              {/* Enabled=false в конфиге (S13): режим задан конфигом, сегменты
+                  выбора неактивны — менять на лету нечего */}
               <SegmentedControl
                 value={snapshot.mode}
                 options={[
-                  { value: 'Off', label: 'Выкл' },
-                  { value: 'DryRun', label: 'Сухой прогон' },
-                  { value: 'On', label: 'Вкл' },
+                  { value: 'Off', label: 'Выкл', disabled: snapshot.modeSource === 'disabled' },
+                  { value: 'DryRun', label: 'Сухой прогон', disabled: snapshot.modeSource === 'disabled' },
+                  { value: 'On', label: 'Вкл', disabled: snapshot.modeSource === 'disabled' },
                 ]}
                 onChange={v => { void setMode(v); }}
                 touch={isMobile}
               />
+              {/* Источник режима (S13): из конфига, выбран в панели (кто и когда)
+                  или выключен конфигом */}
+              {modeSourceLabel(snapshot) !== null && (
+                <div data-testid="hygiene-mode-source" style={{ fontSize: FS.xs, color: C.textMuted, marginTop: SP.xs }}>
+                  {modeSourceLabel(snapshot)}
+                </div>
+              )}
+              {/* Сброс к конфигу (S13): виден, только когда режим или пауза
+                  выбраны в панели — сбрасывать нечего, если источник конфиг */}
+              {(snapshot.modeSource === 'panel' || snapshot.pauseSource === 'panel') && (
+                <div style={{ marginTop: SP.xs }}>
+                  <Button
+                    variant="ghost" size={isMobile ? 'md' : 'sm'}
+                    loading={busyReset}
+                    dataTestId="hygiene-reset-btn"
+                    onClick={() => { void resetSettings(); }}
+                  >
+                    Как в конфиге
+                  </Button>
+                </div>
+              )}
               <div style={{ fontSize: FS.xs, color: C.textSecondary, marginTop: SP.sm }}>
                 Следующий проход — {formatWhen(snapshot.nextPass)} · чистятся хвосты режима «авто»
               </div>
               <div style={{ fontSize: FS.xs, color: C.textMuted, marginTop: SP.xs, lineHeight: 1.4 }}>
                 Сухой прогон считает план ночной уборки и ничего не удаляет; ручная чистка
-                в этом режиме недоступна — кнопка «Почистить» работает только при «Вкл». Пауза
-                снимается в строке состояния; ставится она вне панели.
+                в этом режиме недоступна — кнопка «Почистить» работает только при «Вкл». Режим
+                и пауза сохраняются после перезапуска; пауза из конфига снимается правкой конфига.
               </div>
             </DisclosureSection>
           </div>

@@ -69,6 +69,17 @@ export interface HygieneSnapshot {
   categories: HygieneCategoryEntry[];
   projects: HygieneProjectEntry[];
   scan?: HygieneScanState | null;
+  // Источник режима и паузы (бэк S12): configMode — режим из конфига;
+  // modeSource — откуда действует режим (config — из конфига, panel — из файла
+  // панели, disabled — Enabled=false в конфиге); pauseSource — источник паузы
+  // (config — из конфига, panel — из файла панели, null — паузы нет);
+  // settingsUpdatedAt/By — когда и кто писал файл настроек (ISO-время; null —
+  // файла нет). Поля опциональны: бэк до S12 их не отдавал.
+  configMode?: string;
+  modeSource?: 'config' | 'panel' | 'disabled';
+  pauseSource?: 'config' | 'panel' | null;
+  settingsUpdatedAt?: string | null;
+  settingsUpdatedBy?: string | null;
 }
 
 // Ответ POST /api/admin/hygiene/scan: свежий снимок инвентаря (без режима, диска

@@ -37,6 +37,7 @@ const m = vi.hoisted(() => ({
   plan: vi.fn<(ids?: string[]) => Promise<unknown>>(),
   clean: vi.fn<(planId: string) => Promise<unknown>>(),
   settings: vi.fn<(body: unknown) => Promise<unknown>>(),
+  reset: vi.fn<() => Promise<unknown>>(),
 }));
 vi.mock('./api', () => ({
   hygieneApi: {
@@ -46,6 +47,7 @@ vi.mock('./api', () => ({
     plan: (ids?: string[]) => m.plan(ids),
     clean: (planId: string) => m.clean(planId),
     settings: (body: unknown) => m.settings(body),
+    resetSettings: () => m.reset(),
   },
   hygieneConflictCode: (e: unknown): string | null => {
     const err = e as { status?: number; body?: { error?: string } } | null;
@@ -203,6 +205,7 @@ beforeEach(() => {
   });
   m.clean.mockReset().mockResolvedValue({ removed: ['/home/an/Sources/ccs-curator'], skipped: [], aborted: null, freedBytes: Math.round(1.2 * GB), planId: 'plan-1' });
   m.settings.mockReset().mockResolvedValue({ mode: 'On', pauseUntil: null });
+  m.reset.mockReset().mockResolvedValue({ mode: 'On', pauseUntil: null });
   setHygieneSnapshot(null);
   clearMe();
   mobileMatches = false;
@@ -588,6 +591,115 @@ describe('HygienePanel: действия', () => {
       await act(async () => { unpause.click(); await Promise.resolve(); await Promise.resolve(); });
       expect(m.settings).toHaveBeenCalledWith({ pauseUntil: null });
     } finally { unmount(); }
+  });
+});
+
+// ===== S13: источник режима, сброс к конфигу, пауза из конфига =====
+
+describe('HygienePanel: источник режима и сброс к конфигу (S13)', () => {
+  it('modeSource=config: подпись «из конфига», кнопки сброса нет', async () => {
+    m.status.mockResolvedValue(snap({ modeSource: 'config', configMode: 'On' }));
+    const { root, unmount } = await mountPanel();
+    try {
+      expect(root.querySelector('[data-testid="hygiene-mode-source"]')!.textContent).toBe('из конфига');
+      expect(root.querySelector('[data-testid="hygiene-reset-btn"]')).toBeNull();
+    } finally { unmount(); }
+  });
+
+  it('modeSource=panel: подпись с датой и автором; «Как в конфиге» шлёт DELETE и перечитывает снимок', async () => {
+    m.status.mockResolvedValue(snap({
+      modeSource: 'panel', configMode: 'On',
+      settingsUpdatedAt: '2026-12-07T10:00:00Z', settingsUpdatedBy: 'andrey',
+    }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const label = root.querySelector('[data-testid="hygiene-mode-source"]')!.textContent ?? '';
+      expect(label).toContain('выбран в панели');
+      expect(label).toContain('andrey');
+      const btn = root.querySelector('[data-testid="hygiene-reset-btn"]') as HTMLButtonElement;
+      expect(btn).toBeTruthy();
+      const before = m.status.mock.calls.length;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.reset).toHaveBeenCalledTimes(1);
+      // После сброса снимок перечитан (ещё один GET /status)
+      expect(m.status.mock.calls.length).toBeGreaterThan(before);
+    } finally { unmount(); }
+  });
+
+  it('двойной клик по «Как в конфиге» — один DELETE', async () => {
+    m.status.mockResolvedValue(snap({
+      modeSource: 'panel', settingsUpdatedAt: '2026-12-07T10:00:00Z', settingsUpdatedBy: 'andrey',
+    }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-reset-btn"]') as HTMLButtonElement;
+      await act(async () => { btn.click(); btn.click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.reset).toHaveBeenCalledTimes(1);
+    } finally { unmount(); }
+  });
+
+  it('modeSource=disabled: подпись про конфиг, сегменты режима неактивны, PUT не уходит', async () => {
+    m.status.mockResolvedValue(snap({ mode: 'Off', modeSource: 'disabled', configMode: 'On' }));
+    const { root, unmount } = await mountPanel();
+    try {
+      expect(root.querySelector('[data-testid="hygiene-mode-source"]')!.textContent)
+        .toBe('выключено в конфиге (Enabled=false)');
+      for (const seg of ['Выкл', 'Сухой прогон', 'Вкл']) {
+        const b = btnByText(root, seg) as HTMLButtonElement;
+        expect(b.disabled, `сегмент «${seg}» активен при Enabled=false`).toBe(true);
+      }
+      await act(async () => { btnByText(root, 'Вкл').click(); await Promise.resolve(); });
+      expect(m.settings).not.toHaveBeenCalled();
+    } finally { unmount(); }
+  });
+
+  it('pauseSource=config: пауза без кнопки «Снять», подсказка «снимается правкой конфига»', async () => {
+    m.status.mockResolvedValue(snap({ pauseUntil: '2026-12-12T00:00:00Z', pauseSource: 'config' }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const status = root.querySelector('[data-testid="hygiene-status"]') as HTMLElement;
+      expect(status.textContent).toContain('Пауза до');
+      const unpause = [...status.querySelectorAll('button')].filter(b => b.textContent === 'Снять');
+      expect(unpause.length, 'пауза из конфига не снимается кнопкой').toBe(0);
+      expect(status.textContent).toContain('снимается правкой конфига');
+    } finally { unmount(); }
+  });
+
+  it('pauseSource=panel: «Снять» на месте, «Как в конфиге» видна', async () => {
+    m.status.mockResolvedValue(snap({ pauseUntil: '2026-12-12T00:00:00Z', pauseSource: 'panel' }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const status = root.querySelector('[data-testid="hygiene-status"]') as HTMLElement;
+      expect(btnByText(status, 'Снять')).toBeTruthy();
+      expect(root.querySelector('[data-testid="hygiene-reset-btn"]')).toBeTruthy();
+    } finally { unmount(); }
+  });
+
+  it('подсказка раскрытия: настройки сохраняются после перезапуска', async () => {
+    const { root, unmount } = await mountPanel();
+    try {
+      expect(root.textContent).toContain('сохраняются после перезапуска');
+    } finally { unmount(); }
+  });
+});
+
+// ===== S13: гонка ответов снимка закрывается номером запроса =====
+
+describe('fetchSnapshot: номер запроса', () => {
+  it('ответ, начатый до более нового запроса, в стор не ложится', async () => {
+    const { fetchSnapshot } = await import('./useHygieneSnapshot');
+    let resolveOld!: (v: unknown) => void;
+    m.status
+      .mockImplementationOnce(() => new Promise(res => { resolveOld = res; }))
+      .mockResolvedValue(snap({ modeSource: 'config' }));
+    const oldPromise = fetchSnapshot();
+    const newPromise = fetchSnapshot();
+    await newPromise;
+    expect(getHygieneSnapshot()?.modeSource).toBe('config');
+    resolveOld(snap({ modeSource: 'panel' }));
+    await oldPromise;
+    // Ответ, начатый раньше, устарел: стор не перезаписан
+    expect(getHygieneSnapshot()?.modeSource).toBe('config');
   });
 });
 

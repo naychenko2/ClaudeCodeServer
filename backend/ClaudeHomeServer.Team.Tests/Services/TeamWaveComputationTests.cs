@@ -1,5 +1,6 @@
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services.Composition;
+using ClaudeHomeServer.Services.Tasks;
 using ClaudeHomeServer.Services.Team;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -106,9 +107,13 @@ public class TeamWaveComputationTests : IClassFixture<TeamWaveServiceTests.Fixtu
     public void SelectWave_ПоГрафуЦепочкаДаётТриВолны()
     {
         var plan = PlanOf(("A", 1), ("B", 1), ("C", 1));
+        // After корня — ["plan"] (этап маршрута): граф должен быть ПОЛНЫМ (у каждой
+        // под-задачи непустой After), иначе SelectWave включает легаси-ветку по Wave плана
+        // (доработка по R-B2). В живом пути Stage.After корневой step-задачи содержит
+        // «plan» (TeamWaveServiceTests.StartWave_ШтабНаФиче_SozdaetStepZadachiSSlotamiIKryvaetPlan).
         var graph = new Dictionary<string, IReadOnlyList<string>>
         {
-            ["A"] = [],
+            ["A"] = ["plan"],
             ["B"] = ["A"],
             ["C"] = ["B"],
         };
@@ -134,11 +139,13 @@ public class TeamWaveComputationTests : IClassFixture<TeamWaveServiceTests.Fixtu
     public void SelectWave_ПоГрафуНезависимыеВОднуВолну()
     {
         var plan = PlanOf(("A", 1), ("B", 1), ("C", 1));
+        // Полный граф: у каждой под-задачи непустой After (["plan"] — этап маршрута),
+        // иначе SelectWave ушёл бы в легаси-ветку (доработка по R-B2).
         var graph = new Dictionary<string, IReadOnlyList<string>>
         {
-            ["A"] = [],
-            ["B"] = [],
-            ["C"] = [],
+            ["A"] = ["plan"],
+            ["B"] = ["plan"],
+            ["C"] = ["plan"],
         };
 
         var (wave, subtasks) = TeamWaveService.SelectWave(plan, _ => false, graph);
@@ -317,6 +324,45 @@ public class TeamWaveComputationTests : IClassFixture<TeamWaveServiceTests.Fixtu
         var created = await sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
 
         created.Should().HaveCount(2, "Free=2 — волна из трёх под-задач стартует вдвоём");
+    }
+
+    // Доработка по R-B2 (major M): штаб-фича с планом A(1)→B(2)→C(3). После закрытия A
+    // раздача 2 даёт ровно B: граф `after` ещё НЕПОЛНЫЙ (у B и C step-задач нет — пустой
+    // After), поэтому вычисляемая ветка SelectWave выключена и работает легаси-ветка по
+    // Wave плана. С вычисляемой веткой на неполном графе B и C свалились бы в уровень 1
+    // и раздались разом (инвариант: исполнитель следующего уровня не стартует, пока
+    // предшественник не Done).
+    [Fact]
+    public async Task РаздачаПоФиче_НеполныйГрафAfter_ВтораяВолнаТолькоB()
+    {
+        var (session, personas) = await MakeStabAsync("wave-incomplete-after", 3);
+        var epic = _fx.Tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
+            Title: "Фича штаба", Role: TaskRoles.Feature, SourceSessionId: session.Id,
+            CreatedByHuman: false));
+        ((ITeamRunState)_fx.Sessions).WithTeamState(session.Id, t => { t.FeatureId = epic.Id; return true; });
+        var plan = new TeamImplementPlan
+        {
+            Request = "цепочка A→B→C",
+            Summary = "цепочка A→B→C",
+            Approved = true,
+            Subtasks =
+            [
+                new TeamImplementSubtask { Title = "A", ExecutorPersonaId = personas[0].Id, Wave = 1 },
+                new TeamImplementSubtask { Title = "B", ExecutorPersonaId = personas[1].Id, Wave = 2 },
+                new TeamImplementSubtask { Title = "C", ExecutorPersonaId = personas[2].Id, Wave = 3 },
+            ],
+        };
+
+        var first = await _fx.Sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        first.Should().HaveCount(1, "волна 1 — под-задача A");
+        first[0].Title.Should().Be("A");
+
+        _fx.Tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        var second = await _fx.Sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+
+        second.Should().HaveCount(1, "волна 2 — ровно B: C ждёт своей волны");
+        second[0].Title.Should().Be("B");
+        plan.Subtasks[2].TaskId.Should().BeNull("C ещё не роздана");
     }
 
     // Фейковый реестр локальных исполнителей: слоты задаются конструктором, For/LocalTurnOf

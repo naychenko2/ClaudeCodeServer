@@ -170,10 +170,15 @@ public class TeamWaveService
 
     // Под-задачи очередной волны (B2, ADR-043): волна ВЫЧИСЛЯЕТСЯ, а не хранится. Источник —
     // граф `after` step-задач фичи (уровень = глубина в графе зависимостей) плюс нарезка по
-    // свободным слотам локального движка. afterGraph == null — легаси-источник (номера Wave
-    // плана): штаб без step-задач (первая волна) либо легаси-штаб без FeatureId. freeSlots ==
-    // null — нарезки нет (локальных исполнителей нет). Пустой результат — раздавать нечего
-    // либо предыдущая волна ещё в работе. Зависимость `after` сильнее порядка карточек.
+    // свободным слотам локального движка. Вычисляемая ветка включается только при ПОЛНОМ
+    // графе: у каждой под-задачи плана есть непустой After из step-задач (IsAfterGraphComplete).
+    // Нерозданная под-задача step-задачи ещё не имеет — BuildAfterGraph даёт ей пустой After
+    // (уровень 1), и вычисляемая ветка раздала бы все нерозданные разом (R-B2, major M).
+    // При неполном графе — легаси-источник (номера Wave плана): штаб без step-задач (первая
+    // волна), легаси-штаб без FeatureId либо волна в середине пути. Вычисление при этом
+    // остаётся в тени (теневое сравнение в StartWaveCoreAsync). freeSlots == null — нарезки
+    // нет (локальных исполнителей нет). Пустой результат — раздавать нечего либо предыдущая
+    // волна ещё в работе. Зависимость `after` сильнее порядка карточек.
     internal static (int Wave, List<TeamImplementSubtask> Subtasks) SelectWave(
         TeamImplementPlan plan, Func<string, bool> isTaskDone,
         IReadOnlyDictionary<string, IReadOnlyList<string>>? afterGraph = null,
@@ -184,7 +189,7 @@ public class TeamWaveService
 
         int wave;
         List<TeamImplementSubtask> candidates;
-        if (afterGraph is null)
+        if (afterGraph is null || !IsAfterGraphComplete(plan, afterGraph))
         {
             // Легаси-источник: минимальный номер Wave среди нерозданных; зависимость — все
             // под-задачи с меньшим номером (не роздана либо не закрыта = ждём).
@@ -196,9 +201,10 @@ public class TeamWaveService
         }
         else
         {
-            // Вычисляемый источник: уровни по графу `after`. Незакрытый предшественник
-            // (любого уровня глубже) держит всю волну: исполнители следующего уровня не сели
-            // бы на неготовый результат предыдущего.
+            // Вычисляемый источник: уровни по графу `after`. Ветка достижима только при
+            // ПОЛНОМ графе (гейт выше), поэтому Незакрытый предшественник (любого уровня
+            // глубже) держит всю волну: исполнители следующего уровня не сели бы на неготовый
+            // результат предыдущего.
             var levels = ComputeWaveLevels(afterGraph);
             int LevelOf(TeamImplementSubtask s) => levels.TryGetValue(s.Id, out var l) ? l : 1;
             wave = pending.Min(LevelOf);
@@ -216,6 +222,14 @@ public class TeamWaveService
 
         return (wave, candidates);
     }
+
+    // Полнота графа `after` (доработка по R-B2): у КАЖДОЙ под-задачи плана есть непустой
+    // After из step-задач. Нерозданная под-задача step-задачи ещё не имеет — BuildAfterGraph
+    // даёт ей пустой After (уровень 1), и вычисляемая ветка раздала бы все нерозданные
+    // разом. Неполный граф — легаси-ветка по номерам Wave плана.
+    internal static bool IsAfterGraphComplete(TeamImplementPlan plan,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> afterGraph) =>
+        plan.Subtasks.All(s => afterGraph.TryGetValue(s.Id, out var after) && after.Count > 0);
 
     // Уровни графа `after` (B2): level(n) = 1 + max(level предшественников), предшественники =
     // After(n) ∩ узлы графа. Неизвестные ссылки (например «plan» — этап маршрута, а не
@@ -247,9 +261,11 @@ public class TeamWaveService
 
     // Граф `after` step-задач фичи (B2): StepRef → Stage.After каждого step-задачи. Граф
     // покрывает ВСЕ под-задачи плана: под-задача без step-задачи (ещё не роздана) получает
-    // пустой After — известных зависимостей нет. null — источника нет: легаси-штаб (FeatureId
-    // null) либо step-задач ещё нет (первая волна — графу нечего сказать, легаси-источник
-    // по номерам Wave плана).
+    // пустой After — известных зависимостей нет. Пока волна в середине пути, из-за этого граф
+    // НЕПОЛОН, и SelectWave по нему вычисляемую ветку не включает (IsAfterGraphComplete) —
+    // раздача идёт по легаси-номерам Wave плана. null — источника нет: легаси-штаб
+    // (FeatureId null) либо step-задач ещё нет (первая волна — графу нечего сказать,
+    // легаси-источник по номерам Wave плана).
     private IReadOnlyDictionary<string, IReadOnlyList<string>>? BuildAfterGraph(
         Session session, string? featureId, TeamImplementPlan plan)
     {

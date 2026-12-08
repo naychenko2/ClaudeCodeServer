@@ -437,6 +437,17 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         route.Should().NotBeNull("легаси-штаб получает маршрут на первом «Запустить»");
         var confirmedAt = route!.ConfirmedAt;
 
+        // Инвариант R-B2: граф `after` неполон (у волны 2 step-задачи ещё нет), поэтому
+        // раздача идёт по легаси-номерам Wave плана — волна 2 при незакрытой волне 1
+        // отказывает. Раньше вычисляемая ветка на пустом After раздавала волну 2,
+        // не дожидаясь закрытия волны 1.
+        var blocked = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        blocked.Should().BeEmpty("волна 2 зависит от незакрытой волны 1");
+        plan.Subtasks[1].TaskId.Should().BeNull();
+
+        // Волна 1 закрыта — второй «Запустить» доходит до раздачи и проверяет
+        // неповерхность маршрута (onlyIfUnconfirmed не переподтверждает).
+        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
         var second = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
         second.Should().HaveCount(1, "волна 2 — фронтовая под-задача");
         var routeAfter = _tasks.GetById(epic.Id)!.Workflow!;

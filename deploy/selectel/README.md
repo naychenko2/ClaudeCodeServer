@@ -1,0 +1,1838 @@
+# Установка AI Home под Russia Running (Selectel)
+
+Каталог `deploy/selectel/` — артефакты чистой установки AI Home для заказчика
+Russia Running на ВМ Selectel (Linux). Порядок шагов — Р1–Р16 плана
+«Развёртывание AI Home для Russia Running» (фича `b26af270`).
+
+Боевой контур naychenko.me этой установкой не затрагивается: ни DNS-зона, ни
+машина, ни ключи у него с площадкой Selectel не общие.
+
+## Доступы
+
+Машину готовит заказчик. Мы отдаём ему публичный ключ и требования, вход — только
+по SSH-ключу, без паролей.
+
+### SSH-ключ площадки
+
+| Что | Значение |
+|---|---|
+| Метка (комментарий ключа) | `ccs-selectel-rr` |
+| Тип | ed25519, без парольной фразы (нужен `BatchMode` для `deploy-linux.sh`) |
+| Приватный ключ | `~/.ssh/id_ed25519_ccs-selectel-rr` на нашей машине `worker` (пользователь `an`), права 600, каталог `~/.ssh` — 700. В репозиторий и бэкапы `data/` не едет |
+| Публичный ключ | [`deploy/selectel/ssh/ccs-selectel-rr.pub`](ssh/ccs-selectel-rr.pub) в репозитории (копия `~/.ssh/id_ed25519_ccs-selectel-rr.pub`), строка ниже |
+| Отпечаток | `SHA256:higw82/G1tNrIaDeeIrJfPDIouSHhnV1HoUP0N9TKKk` (`ssh-keygen -lf …pub`) |
+| Сгенерирован | 2026-12-08 (Р1) |
+
+Публичный ключ для заказчика — добавить в `~/.ssh/authorized_keys` пользователя
+из таблицы «Хост» ниже:
+
+```
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIUk+X/UAGYttsm4khoicy41kN9UlzbvoWJ+lHf03CEh ccs-selectel-rr
+```
+
+Ключ отдельный под эту площадку: отзыв или ротация не задевают другие контуры.
+Ротация — новая пара с той же меткой и датой в имени файла, заказчик меняет строку
+в `authorized_keys`, отпечаток здесь обновляется.
+
+**Потеря приватного ключа** — восстанавливать нечего: сгенерировать новую пару и
+отдать заказчику. Копию приватного ключа держит только `worker`; если нужен второй
+оператор — у него своя пара, а не копия этой.
+
+### Хост
+
+| Что | Значение | Статус |
+|---|---|---|
+| Хост / IP | TBD | ждём от заказчика |
+| SSH-порт | TBD | ждём от заказчика |
+| Пользователь | TBD (с sudo для Р2–Р4) | ждём от заказчика |
+| Jump-хост | TBD (нет / адрес) | ждём от заказчика |
+| Ключ добавлен в `authorized_keys` | нет подтверждения | ждём от заказчика |
+| Отпечаток host-ключа сервера | TBD (сверить с заказчиком при первом входе) | — |
+
+### Как заходить
+
+После ответа заказчика добавить в `~/.ssh/config` на `worker` блок (подставить значения
+из таблицы):
+
+```
+Host rr-selectel
+    HostName <хост>
+    Port <порт>
+    User <пользователь>
+    IdentityFile ~/.ssh/id_ed25519_ccs-selectel-rr
+    IdentitiesOnly yes
+    # ProxyJump <jump-хост>   # если заказчик дал jump-хост
+```
+
+Проверка доступа (критерий Р1):
+
+```bash
+ssh -o BatchMode=yes -i ~/.ssh/id_ed25519_ccs-selectel-rr <пользователь>@<хост> -p <порт> uname -a; echo "exit=$?"
+```
+
+Результат проверки: **не выполнена** — хост ещё не получен.
+
+### Домен и DNS
+
+| Что | Значение | Статус |
+|---|---|---|
+| Домен / поддомен инсталляции | TBD | ждём от заказчика |
+| Кто держит зону, где у нас право записи | TBD | ждём от заказчика |
+| `dig +short NS <домен>` | не снят | после ответа |
+| A-запись на IP ВМ | **не ставится** — домен отложен (Р2), см. «ВМ и сеть» → «Открытые пункты» | отложено |
+
+Требование к домену: публичный сертификат (канал агента устройства — только HTTPS,
+без пининга, системные CA), поэтому домен должен резолвиться публично.
+
+## ВМ и сеть
+
+Снято 2026-12-08 (Р2) по SSH `root@87.228.24.16`, ключ `ccs-selectel-rr`.
+
+### Факты машины
+
+| Что | Значение | Команда |
+|---|---|---|
+| ОС | Ubuntu 26.04.1 LTS, ядро 7.0.0-48-generic, x86_64 | `cat /etc/os-release`, `uname -a` |
+| Имя хоста | `lab-test-server` | `hostname` |
+| Виртуализация | KVM, full | `lscpu` |
+| CPU | 8 vCPU, Intel Xeon Gold 6240 @ 2.60GHz | `nproc`, `lscpu` |
+| RAM | 31 GiB, swap **нет** (0 B) | `free -h`, `swapon --show` |
+| Диск | `sda` 500 ГБ: `sda1` 500 ГБ ext4 на `/` (493 ГБ, занято 1,1 ГБ), `sda14` 8 МБ (BIOS boot) | `lsblk`, `df -h /` |
+| Корень | `/dev/sda1 ext4` | `findmnt -no SOURCE,FSTYPE /` |
+| cgroup | v2 (`cgroup2fs`) | `stat -fc %T /sys/fs/cgroup` |
+| systemd | 259 (259.9-0ubuntu0.1), `is-system-running` = `running` | `systemctl --version` |
+| Время | UTC, синхронизировано | `timedatectl` |
+| sshd | порт 22, `PermitRootLogin prohibit-password`, `PasswordAuthentication no` | `sshd -T` |
+| Host-ключ ED25519 | `SHA256:hK+e2h9jM5vfiicm1QKK7dmo8pJjqcmuC+HDXvL8WjA` | `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` |
+
+Отсутствие swap учесть в Р3 при расчёте `MemoryMax` для `ccs-agents.slice`: потолок
+cgroup — единственная защита от OOM, подкачки под ним нет.
+
+### Диск: один том
+
+**Решение владельца:** отдельные тома не создаём, разделы не трогаем. Все каталоги
+(`/opt/ccs`, `DataPath`, `/srv/ccs-backup`, Docker `/var/lib/docker`) живут на `/`
+(`sda1`) и создаются в Р3.
+
+Следствия:
+- `data/`, образы Docker, журналы и локальные бэкапы делят одно место: забитый диск
+  роняет всё сразу. Пороги по месту на `/`: **80 % — предупреждение** (чистка
+  `docker image prune`, ротация архивов), **90 % — авария** (останов новых ходов и
+  разбор вручную). Мониторинг порогов — Р13/Р14.
+- Локальные архивы `Backup:Path`/`SecretsPath` на том же диске защищают только от
+  логических ошибок, не от потери ВМ: offsite-копия (бакет Selectel, Р13) обязательна.
+
+### Сеть
+
+| Что | Значение |
+|---|---|
+| Внутренний адрес | `192.168.0.3/24` на `eth0`, шлюз `192.168.0.1` |
+| Внешний адрес | `87.228.24.16` (NAT на стороне заказчика) |
+| Проброс | 1:1 на все порты: в журнал UFW ВМ приходят SYN снаружи и на 22/80/443, и на 81/5000/5999; адрес источника сохраняется (виден реальный IP клиента, не шлюз) |
+| IPv6 | глобального адреса нет |
+| Слушает до установки | только `sshd :22` и `systemd-resolved` на `127.0.0.53/54` |
+
+Исходящие с ВМ (`curl -s -o /dev/null -w '%{http_code}'`, ответ за < 1 с, не timeout):
+
+| Адрес | Код | Вывод |
+|---|---|---|
+| `https://github.com` | 200 | доступен |
+| `https://api.deepseek.com` | 401 | доступен (нужен ключ) |
+| `https://open.bigmodel.cn` (GLM) | 200 | доступен |
+| `https://api.anthropic.com` | **403** `{"type":"forbidden","message":"Request not allowed"}` | **блок по региону** — без egress-прокси подписки/API Anthropic с этой ВМ не работают |
+| `https://downloads.claude.ai` | **403** `AccessDenied` | **блок по региону** — установка claude CLI на хост и устройства тоже через прокси или зеркало |
+
+Ответ на п.1 «Решений заказчика» (модель) обязан это учитывать: вариант Anthropic
+без прокси (`Sandbox:Proxy` и прокси хоста, Р3/Р5) не взлетит.
+
+### Фаервол (ufw)
+
+Установлен `ufw 0.36.2` (на чистой ВМ его не было, `iptables` — всё ACCEPT).
+Порядок включения — без риска отрезать SSH: сначала таймер автоотката, потом правила,
+потом `enable`, проверка входом новой сессией, и только после неё снятие таймера.
+
+```bash
+apt-get install -y ufw
+systemd-run --on-active=600 --unit=ufw-safety-rollback /usr/sbin/ufw disable   # страховка 10 мин
+ufw default deny incoming
+ufw default allow outgoing
+ufw default deny routed
+ufw allow 22/tcp  comment ssh
+ufw allow 80/tcp  comment http
+ufw allow 443/tcp comment https
+ufw --force enable
+# новой сессией: ssh ... 'echo ok' — и только потом:
+systemctl stop ufw-safety-rollback.timer
+```
+
+| Порт | Вход | Зачем | Проверено снаружи (2026-12-08, с `185.10.130.23`) |
+|---|---|---|---|
+| 22/tcp | разрешён всем | SSH (только ключи, root без пароля) | новая сессия входит |
+| 80/tcp | разрешён | HTTP → редирект на HTTPS / ACME | пробный `python3 -m http.server 80`: `HTTP/1.0 200 OK` |
+| 443/tcp | разрешён | HTTPS (обратный прокси перед бэкендом) | `tcpdump` на ВМ: SYN доходит, ВМ отвечает SYN-ACK |
+| 5000/tcp | **закрыт** (default deny); открыт только с `docker0` (Р4, см. «Песочница») и с `br-ccs-office` (Р18, см. «OnlyOffice») | бэкенд Kestrel, только локально за прокси | журнал ВМ: `UFW BLOCK SRC=185.10.130.23 … DPT=5000`; после Р4 `tcpdump` на `eth0`: SYN снаружи без ответа |
+| прочие | закрыты | — | `UFW BLOCK … DPT=81`, `DPT=5999` |
+
+`ufw` включён в автозапуск (`systemctl is-enabled ufw` = `enabled`), политики
+продублированы на IPv6.
+
+> **Грабли для Р4:** порты, опубликованные Docker (`-p`/`ports:`), идут мимо ufw —
+> Docker пишет свои цепочки в `iptables` раньше правил ufw. Контейнеры (песочница,
+> OnlyOffice DS) публикуют порты только на `127.0.0.1:` или не публикуют вовсе.
+
+### Открытые пункты
+
+| # | Пункт | Владелец | Состояние |
+|---|---|---|---|
+| 1 | Домен/TLS: домен отложен, A-запись не ставим. Временный вариант — `87.228.24.16.sslip.io` (резолвится публично в IP ВМ, годится для Let's Encrypt по HTTP-01 через 80) | заказчик (выбор домена), мы (Р3 — сертификат) | ждём п.2 «Решений заказчика» |
+| 2 | Проброс 80/443 на NAT заказчика | заказчик | по факту 2026-12-08 работает (NAT 1:1, все порты); подтвердить, что это постоянная настройка, а не временная |
+| 3 | Ограничить 22/tcp списком адресов (наш выход `185.10.130.23` + админы заказчика) | заказчик (список адресов), мы (правило ufw) | не сделано: без согласованного списка есть риск потерять вход; пока 22 открыт всем, вход только по ключу |
+| 4 | Egress до Anthropic (`api.anthropic.com`, `downloads.claude.ai` — 403 из региона) | мы (Р20), потом заказчик (свой прокси) | временно — наши TUIC-серверы под отдельной учёткой, см. «Egress»; клиент готов, ждёт регистрации учётки на серверах |
+
+## ОС и юниты
+
+Сделано 2026-12-08 (Р3) по SSH `root@87.228.24.16`.
+
+### Пакеты
+
+| Пакет | Версия | Откуда |
+|---|---|---|
+| `dotnet-sdk-10.0`, `aspnetcore-runtime-10.0` | SDK 10.0.115, рантайм 10.0.15 (`/usr/bin/dotnet`) | Ubuntu (`resolute-updates`) |
+| `git` | 2.53.0 | Ubuntu |
+| `nodejs`, `npm` | 22.22.1 (LTS), npm 9.2.0 | Ubuntu |
+| `jq` | 1.8.1 | Ubuntu |
+| `rclone` | 1.60.1 (для Р13) | Ubuntu |
+| `caddy` | 2.11.9 | официальный репозиторий Caddy (cloudsmith): в Ubuntu 2.6.2 |
+
+```bash
+export DEBIAN_FRONTEND=noninteractive
+apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl gpg
+curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/gpg.key \
+  | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt \
+  -o /etc/apt/sources.list.d/caddy-stable.list
+apt-get update
+apt-get install -y dotnet-sdk-10.0 aspnetcore-runtime-10.0 git nodejs npm jq rclone caddy
+```
+
+Docker ставится в Р4 (образ песочницы).
+
+### Пользователь и каталоги
+
+`ccs` (uid 1000): без sudo, пароль заблокирован (`passwd -S` → `L`), вход только по ключу
+`ccs-selectel-rr`. Все команды идемпотентны.
+
+```bash
+id ccs >/dev/null 2>&1 || useradd --create-home --shell /bin/bash --user-group ccs
+passwd -l ccs
+install -d -o ccs -g ccs -m 700 /home/ccs/.ssh
+grep ccs-selectel-rr /root/.ssh/authorized_keys > /home/ccs/.ssh/authorized_keys
+chown ccs:ccs /home/ccs/.ssh/authorized_keys && chmod 600 /home/ccs/.ssh/authorized_keys
+loginctl enable-linger ccs
+install -d -o ccs -g ccs -m 755 /opt/ccs /opt/ccs/{app,staging,releases,agent-releases} /srv/ccs
+install -d -o ccs -g ccs -m 750 /srv/ccs/{data,projects}
+```
+
+### Юниты
+
+Копии под площадку лежат здесь, боевые `deploy/systemd/*` не меняются:
+
+| Файл | Отличие от боевого |
+|---|---|
+| [`ccs.service`](ccs.service) | пользователь `ccs` в `PATH`, нет файла NT-хэшей WebDAV, заготовка `HTTPS_PROXY`/`NO_PROXY` закомментирована до решения по модели (п.1) |
+| [`ccs-agents.slice.d/50-memory-limits.conf`](ccs-agents.slice.d/50-memory-limits.conf) | `MemoryMax=13G` под эту ВМ, расчёт — ниже |
+
+Drop-in потолка куч GC (`55-gc-heaps.conf`) на площадке не ставится: он под машину на
+192 потока, здесь 8 vCPU. Остальные drop-in'ы (`50-oom-preference.conf` у сервиса и
+slice) — штатные.
+
+Установка — штатными скриптами из копии репозитория на ВМ; машинные файлы подменяются
+env-переменными `install-user-units.sh` (дефолты — боевые файлы, на нашем бою поведение
+прежнее):
+
+```bash
+# root: порог oomd на user@.service и лимиты inotify
+./deploy/systemd/install-system-tuning.sh
+# ccs (ssh ccs@…): юниты, drop-in'ы, таймер уборки /tmp; сервис не запускается
+CCS_SERVICE_UNIT=$PWD/deploy/selectel/ccs.service \
+CCS_SLICE_LIMITS=$PWD/deploy/selectel/ccs-agents.slice.d/50-memory-limits.conf \
+CCS_GC_HEAPS= \
+  ./deploy/systemd/install-user-units.sh
+```
+
+`ccs.service` только включён (`enabled`), стартует впервые после выкладки сборки (Р5–Р6).
+
+### Расчёт `MemoryMax`
+
+По правилу [deploy/systemd/README.md](../systemd/README.md) «Как считать `MemoryMax`»:
+соседи считаются по **факту** (`docker stats`, `systemd-cgtop`, пики), а не по своим
+`mem_limit`. Пересчитано 2026-12-08 (доработка Р17) с учётом Dify и FreeLLMAPI; первый
+расчёт Р3 (16G) соседей Dify и FreeLLMAPI не знал и при их факте не оставлял резерва.
+
+| Потребитель | Объём | Основа |
+|---|---|---|
+| RAM ВМ (`free -b`: 33 649 414 144 B), swap нет | 31 GiB | |
+| `ccs.service` (бэкенд) | −3 GiB | бюджет; факт без нагрузки 0,15 GiB |
+| песочница `cc-sandbox` (Docker, вне slice) | −4 GiB | бюджет; ещё не запускалась |
+| OnlyOffice DS (Docker, вне slice) | −3 GiB | бюджет = лимит; факт 0,36 GiB, пик конвертаций не замерен |
+| Dify, 9 контейнеров (Docker, вне slice) | −2,5 GiB | факт 1,95 GiB + запас на индексацию в `worker` |
+| FreeLLMAPI (Docker, вне slice) | −0,5 GiB | факт 0,12 GiB |
+| система, journald, Caddy, файловый кэш (~10 %) | −3 GiB | |
+| **остаток на `ccs-agents.slice`** | ~15 GiB | |
+| `MemoryMax` (запас вниз 2 GiB) | **13G** (`13958643712`) | |
+
+Факт снят 2026-12-08 на ВМ в покое: `docker stats --no-stream` (Dify 1996 МиБ суммой,
+`freellmapi` 117 МиБ, `onlyoffice-ds` 371 МиБ), `systemctl --user -M ccs@ show ccs.service
+-p MemoryPeak` (152 МиБ). Если все соседи разом упрутся в свои `mem_limit` (Dify 7,69 ГиБ,
+DS 3, FreeLLMAPI 1), а slice — в 13G, памяти не хватит: этот риск принят сознательно —
+лимиты соседей держатся как предохранитель от утечки, а не как ожидаемое потребление.
+
+**Правило пересчёта.** Формула та же: `MemoryMax` = RAM − сумма строк таблицы − запас
+2 GiB, вниз до целого G. Пересчитать и обновить таблицу и `50-memory-limits.conf`, когда:
+- сменился размер ВМ или состав соседей (песочница, медиа, новый compose-проект);
+- факт Dify (`docker stats --no-stream $(docker ps -q -f name=ccs-dify)`, сумма `MEM USAGE`)
+  вырос выше 2,5 GiB — базы растут, `worker` под индексацией;
+- включили `high_quality` (Dify «Открытые пункты», п.1): векторы растят `weaviate`
+  (лимит 1,56 ГиБ), его факт переснять после первых баз;
+- у бюджетной строки (бэкенд, песочница, DS) замерен пик выше бюджета.
+
+Проверка после правки — раздел
+«Проверка» ниже. Применение на ВМ: под `ccs` повторить `install-user-units.sh` (блок выше,
+`daemon-reload` он даёт сам). **На ВМ на 2026-12-08 ещё стоит 16G** (`17179869184`): 13G
+применить до ввода площадки в работу (Р12), после мержа этой правки.
+
+`MemoryHigh` не ставится (`infinity`). Подкачки нет, поэтому потолок — единственная
+защита от глобального OOM. Per-scope лимит `Execution:Isolation` (Р5) — не выше `MemoryMax`
+slice (13G).
+
+### Обратный прокси
+
+[`Caddyfile`](Caddyfile) → `/etc/caddy/Caddyfile`, домен — переменная `CCS_DOMAIN`
+(дефолт в файле — временный `87.228.24.16.sslip.io`):
+
+```bash
+install -m 0644 deploy/selectel/Caddyfile /etc/caddy/Caddyfile
+install -d /etc/systemd/system/caddy.service.d
+printf '[Service]\nEnvironment=CCS_DOMAIN=87.228.24.16.sslip.io\n' \
+  > /etc/systemd/system/caddy.service.d/10-ccs-domain.conf
+systemctl daemon-reload && systemctl enable --now caddy && systemctl restart caddy
+```
+
+Смена домена — правка drop-in и `systemctl restart caddy`; сертификат Caddy получит сам.
+Пути `/hubs/*`, `/api/devices/exec`, `/gw/t/*` идут без буферизации (`flush_interval -1`)
+и без сжатия, таймауты до бэкенда — 24 ч, WebSocket при перезагрузке конфига живут до 1 ч.
+Kestrel — только `http://127.0.0.1:5000` (Р5).
+
+Последней строкой Caddyfile импортирует `/etc/caddy/sites.d/*.caddy` — дополнительные сайты
+площадки, которые несут секреты (хеши `basic_auth`) и поэтому живут только на ВМ. Пустой
+каталог — не ошибка. Сейчас там один сайт — веб-морда FreeLLMAPI (Р24, «FreeLLMAPI» →
+«Доступ к дашборду FreeLLMAPI»).
+
+Сертификат Let's Encrypt (`CN = 87.228.24.16.sslip.io`, издатель `YE1`) выпущен
+2026-12-08, до первого старта бэкенда ответ — 502. Сразу после выпуска пошли сканеры
+по CT-логу (`/.git/HEAD`, `/secrets.json`): адрес публичный с первой минуты.
+
+### Проверка
+
+```bash
+systemctl --user -M ccs@ show ccs-agents.slice -p MemoryMax -p MemoryHigh   # 13958643712 / infinity
+loginctl show-user ccs -p Linger                                            # Linger=yes
+systemctl --user -M ccs@ is-enabled ccs                                     # enabled
+caddy validate --config /etc/caddy/Caddyfile                                # Valid configuration
+curl -sS -o /dev/null -w '%{http_code}\n' https://87.228.24.16.sslip.io/    # 502 до старта, TLS без -k
+```
+
+## Песочница
+
+Сделано 2026-12-08 (Р4) по SSH `root@87.228.24.16`.
+
+### Docker Engine
+
+Официальный репозиторий Docker (`download.docker.com`, suite `resolute` для Ubuntu 26.04
+есть). Пакет Ubuntu `docker.io` не используем.
+
+```bash
+export DEBIAN_FRONTEND=noninteractive
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+. /etc/os-release
+cat > /etc/apt/sources.list.d/docker.sources <<EOF
+Types: deb
+URIs: https://download.docker.com/linux/ubuntu
+Suites: $VERSION_CODENAME
+Components: stable
+Architectures: $(dpkg --print-architecture)
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF
+apt-get update
+apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+usermod -aG docker ccs
+systemctl enable --now docker containerd
+```
+
+| Что | Значение |
+|---|---|
+| Docker Engine | 29.10.1 (клиент и сервер), buildx 0.39.1, Compose 5.8.1 |
+| cgroup | v2, драйвер `systemd`, хранилище `overlayfs`, корень `/var/lib/docker` (на `/`) |
+| `ccs` | uid 1000, группы `ccs`, `docker` (983) |
+| Реестры с ВМ | Docker Hub, `mcr.microsoft.com`, `registry.npmjs.org` — доступны без прокси |
+
+Группа `docker` равна root на хосте — это цена того, что бэкенд от `ccs` сам создаёт
+контейнер `cc-sandbox`; другим пользователям ВМ группу не выдавать.
+
+### Образ
+
+Собирается из ревизии, которую выкатываем, от имени `ccs`. Копии репозитория на ВМ нет —
+дерево выкладывается `git archive` той же ревизии (без незакоммиченного):
+
+```bash
+# на worker, из корня репозитория
+SHA=$(git rev-parse --short=9 HEAD)
+git archive --format=tar.gz HEAD | ssh root@87.228.24.16 \
+  "d=/opt/ccs/staging/src-$SHA; rm -rf \$d; install -d -o ccs -g ccs \$d; tar -xzf - -C \$d; chown -R ccs:ccs \$d"
+# на ВМ
+cd /opt/ccs/staging/src-$SHA
+sudo -u ccs docker build --target sandbox --build-arg APP_UID=$(id -u ccs) \
+  -t claude-sandbox:latest -t claude-sandbox:$SHA -f backend/ClaudeHomeServer/Dockerfile .
+```
+
+| Что | Значение |
+|---|---|
+| Ревизия | `dd82cb5cd` (ветка `feat/rr-selectel`), сборка ~1,5 мин |
+| Теги | `claude-sandbox:latest` (его ждёт `Sandbox:Image` по умолчанию) и `claude-sandbox:dd82cb5cd` — откат на прошлый образ сменой тега |
+| Размер | 2,75 ГБ |
+| `APP_UID` | **1000** = `id -u ccs` = владелец `/srv/ccs/projects` и `/srv/ccs/data`. Без `--build-arg` дефолт Dockerfile тоже 1000, но аргумент передаём всегда: при другом uid `ccs` песочница не пишет в `/projects` (инцидент 02.10, [sandbox.md](../../docs/architecture/sandbox.md)) |
+| База | `node:22-bookworm` (Debian 12.15) |
+
+`Sandbox:ProjectsRoot` в шаблоне — `/srv/ccs/sandbox-projects`: каталог создаётся владельцем
+`ccs` (uid 1000) до первого хода container-пользователя (Р5).
+
+### Проверка образа
+
+У образа `ENTRYPOINT ["sleep", "infinity"]` — контейнер `cc-sandbox` живёт idle-хостом
+для `docker exec`. Поэтому `docker run --rm claude-sandbox:latest id -u` не работает
+(`id -u` уходит аргументом в `sleep`: `sleep: invalid option -- 'u'`); команда
+проверки — через `--entrypoint`:
+
+```bash
+docker run --rm --entrypoint id claude-sandbox:latest -u                                # 1000
+docker run --rm --entrypoint claude claude-sandbox:latest --version                     # 2.1.337 (Claude Code)
+docker run --rm --entrypoint sh claude-sandbox:latest -c 'git --version && node --version'  # git 2.39.5, v22.23.5
+sudo -u ccs docker ps                                                                   # exit 0
+```
+
+### Версия CLI
+
+| Где | Версия |
+|---|---|
+| Образ (`npm i -g @anthropic-ai/claude-code`, без пина) | **2.1.337** = `latest` в npm на 2026-12-08 |
+| Хост `~ccs/.local/share/claude/versions` | **2.1.337** с 2026-12-08 (Р6): бинарник взят из образа (`docker cp` нативного `claude.exe` npm-пакета), симлинк `~ccs/.local/bin/claude` → `versions/2.1.337`. `downloads.claude.ai` по-прежнему 403 — «Первый старт» |
+
+Пин в Dockerfile не ставился: расходиться не с чем. Как это работает дальше: при
+`Sandbox:UseHostCli=true` (дефолт) и наличии каталога версий на хосте `SandboxManager`
+монтирует его в контейнер (`/opt/claude-host/versions:ro`), и ходы идут на версии хоста;
+npm-копия образа — запасной путь. Когда CLI появится на хосте (Р5, через прокси или
+зеркало) — сверить версию с образом; разъехались — пересобрать образ, пин build-arg'ом
+только тогда.
+
+### `host.docker.internal` и фаервол
+
+Контейнер песочницы создаёт сам бэкенд (`SandboxManager.BuildRunArgsForHost`), а не
+compose: `--add-host host.docker.internal:host-gateway` в аргументах `docker run` уже
+есть, руками ничего добавлять не нужно. Без него имя внутри контейнера не резолвится
+(проверено: `getent hosts` пусто), с ним — `172.17.0.1` (адрес `docker0`).
+
+Резолва мало: `ufw` (default deny incoming) режет вход с `docker0` на хост, и контейнер
+не достаёт `host.docker.internal:5000` (`curl` timeout, в журнале `UFW BLOCK … DPT=5000`).
+Открыт только 5000 и только с интерфейса `docker0`:
+
+```bash
+ufw allow in on docker0 to any port 5000 proto tcp comment "sandbox -> backend"
+```
+
+Проверка: пробный слушатель на `0.0.0.0:5000`, изнутри контейнера с `--add-host` —
+`200`; снаружи (`185.10.130.23` → `87.228.24.16:5000`) SYN доходит до `eth0`, ответа нет.
+Kestrel в шаблоне слушает `http://0.0.0.0:5000` — это и нужно: на `127.0.0.1` контейнер
+бэкенд не увидит.
+
+### Тулчейны в образе
+
+Ответа Р1, п.7 (стек и git заказчика) нет — «Решения заказчика» TBD. Фактический состав
+образа:
+
+| Тулчейн | В образе |
+|---|---|
+| node / npm | v22.23.5 / 10.9.9 |
+| git | 2.39.5 |
+| python3 | 3.11.2, **без `pip`** |
+| dotnet | **нет** |
+| браузеры Playwright / chromium | **нет** |
+| прочее | `claude` 2.1.337, `skills` 1.10.1, `mc`, `pty-bridge` |
+
+**Разрыв:** если у заказчика .NET, Python с зависимостями или e2e на Playwright —
+container-пользователи их собрать и прогнать не смогут. Dockerfile в Р4 не дописывался;
+решение — после ответа на п.7.
+
+### Открытые пункты песочницы
+
+| # | Пункт | Состояние |
+|---|---|---|
+| 1 | Порты dev-серверов песочницы: **фикс Р21 в коде** — публикация только на loopback (`-p 127.0.0.1:42000-42019:…`), смена публикации включена в `ConfigHash` → живой контейнер пересоздастся при первом ходе container-пользователя после выкатки. До выкатки контейнера ещё нет, дыра не активна | дефект `605c559a`; пункт закрывается проверкой снаружи после выкатки; до неё — не включать container-пользователей либо (временная мера) закрыть вход на диапазон в цепочке `DOCKER-USER` |
+| 2 | Тулчейны стека заказчика (dotnet, pip, Playwright) | ждём Р1, п.7 |
+| 3 | CLI на хосте и сверка версии с образом | сделано в Р6: хост = образ = 2.1.337; автообновление хоста без egress не дотянется до `downloads.claude.ai` |
+
+## Egress
+
+Сделано 2026-12-08 (Р20) по SSH `root@87.228.24.16`. **Решение владельца (2026-12-08):**
+временно выходим наружу через наши TUIC-серверы, как `worker`, но под ОТДЕЛЬНОЙ
+учёткой; позже меняем на прокси заказчика.
+
+### Схема
+
+```mermaid
+flowchart LR
+  APP["ccs, claude CLI, Docker, apt"] --> TUN["tun0 (sing-box, auto_route)"]
+  TUN -->|"частные сети, geosite-ru / geoip-ru"| DIR["direct → eth0"]
+  TUN -->|"всё остальное"| SEL["selector proxy → urltest auto"]
+  SEL --> DE["TUIC DE-fra 79.174.2.67:8444"]
+  SEL --> FIN["TUIC FIN-hel 5.61.89.40:8444"]
+  IN["входящие SSH / 80 / 443"] -.->|"ответы: ip rule pref 100 → main"| ETH["eth0"]
+```
+
+- Весь исходящий трафик хоста и контейнеров идёт через TUN `tun0` (sing-box, `stack: system`).
+  Мимо TUN — частные сети и подсети Docker (`route_exclude_address`), RU-домены и RU-адреса
+  (`geosite-ru`, `geoip-ru` → `direct`). Остальное — в `proxy`: `urltest` выбирает живой
+  из двух TUIC-серверов, при падении одного переключается на второй.
+- DNS перехватывается (`hijack-dns`): RU-домены — резолвер Selectel `188.93.16.19` напрямую,
+  остальное — DoH `1.1.1.1` через прокси. QUIC (`udp/443`) режется, клиенты падают на TCP.
+- **Ответы на входящие соединения уходят мимо TUN.** NAT заказчика 1:1 сохраняет публичный
+  адрес клиента, поэтому ответ sshd/Caddy без исключения попал бы в таблицу TUN и умер в
+  прокси. Drop-in `90-inbound-replies.conf` ставит `ip rule pref 100 ipproto tcp sport
+  22|80|443 lookup main` ДО подъёма `tun0`. Проверка (`ip route get 185.10.130.23 from
+  192.168.0.3 ipproto tcp sport N`): `22`/`443` → `dev eth0`, порт без правила (`2222`) →
+  `dev tun0 table 2022`. **Новый входящий порт** (если появится) — добавить в этот цикл.
+- **ufw: `allow in on tun0`.** При `stack: system` перехваченные соединения входят в ядро
+  с `tun0` на `172.19.0.1`, и `default deny incoming` их режет (`[UFW BLOCK] IN=tun0
+  SRC=172.19.0.2 DST=172.19.0.1`) — без правила не работает даже `direct`.
+
+Отличия от `worker`: там основной sing-box отдаёт трафик в локальный `video-local-egress`
+(`127.0.0.1:21980`), а TUIC-учётки живут в `/etc/video-egress/gateway.json`. Здесь
+`video-local-egress` и `gateway.json` **не переносились** (`systemctl status
+video-local-egress` → `could not be found`): TUIC-outbound'ы держит сам основной sing-box.
+Drop-in `80-video-tun-dns.conf` с `worker` тоже не переносился — DNS перехватывает TUN.
+
+### Где что лежит
+
+| Что | На ВМ | В репозитории |
+|---|---|---|
+| Бинарник sing-box 1.14.1 (копия с `worker`, sha256 `f766eb1d…0236e`) | `/usr/local/bin/sing-box` | — |
+| Конфиг (с учёткой) | `/etc/sing-box/config.json`, `root:sing-box 640` | шаблон [`sing-box/config.template.json`](sing-box/config.template.json), плейсхолдеры `{TUIC_UUID}`, `{TUIC_PASSWORD}` |
+| Юнит | `/etc/systemd/system/sing-box.service` | [`sing-box/sing-box.service`](sing-box/sing-box.service) |
+| Исключение входящих | `/etc/systemd/system/sing-box.service.d/90-inbound-replies.conf` | [`sing-box/90-inbound-replies.conf`](sing-box/90-inbound-replies.conf) |
+| Откат | `/usr/local/sbin/egress-rollback.sh` | [`sing-box/egress-rollback.sh`](sing-box/egress-rollback.sh) |
+| Rule-set'ы | `/var/lib/sing-box/geosite-ru.srs`, `geoip-ru.srs` (копия с `worker`) | — |
+| Учётка TUIC площадки | `/root/rr-tuic-user.json`, `root 600`: `name` `rr-selectel`, `uuid`, `password` | — (секрет) |
+
+**Учётка отдельная от `worker`** (критерий c5): сгенерирована на ВМ (`/proc/sys/kernel/random/uuid`
+и `openssl rand`), с `worker` не копировалась; сверка uuid и паролей с
+`/etc/video-egress/gateway.json` на `worker` — 0 совпадений. Отзыв учётки площадки на
+TUIC-серверах не задевает `worker`, и наоборот.
+
+**Регистрация учётки на TUIC-серверах.** Клиентская половина готова; на обоих серверах
+(`79.174.2.67`, `5.61.89.40`, порт `8444`) пользователь `rr-selectel` должен быть добавлен
+в список `users` TUIC-inbound'а значениями из `/root/rr-tuic-user.json`. Пока его нет,
+сервер рвёт поток после рукопожатия (`TLS connect error: unexpected eof`). Сетевой путь
+проверен без учётки: `tcpdump` на `eth0` ловит ответы обоих серверов на `udp/8444`
+(DE — 7 исходящих / 11 входящих пакетов, FIN — 7/7), UDP наружу не режется.
+
+### Включение
+
+Новый конфиг включается только под страховкой таймером, как ufw в Р2:
+
+```bash
+# на worker: шаблон и юниты на ВМ (scp в /root), затем на ВМ:
+install -m 755 sing-box /usr/local/bin/sing-box
+id sing-box || useradd --system --no-create-home --shell /usr/sbin/nologin sing-box
+install -d -o sing-box -g sing-box /var/lib/sing-box   # + geosite-ru.srs, geoip-ru.srs
+install -m 644 sing-box.service /etc/systemd/system/
+install -D -m 644 90-inbound-replies.conf /etc/systemd/system/sing-box.service.d/90-inbound-replies.conf
+install -m 755 egress-rollback.sh /usr/local/sbin/
+install -d -o root -g sing-box -m 750 /etc/sing-box
+# config.json — из шаблона с uuid/password из /root/rr-tuic-user.json, root:sing-box 640
+ufw allow in on tun0 comment "sing-box tun (stack system)"
+systemctl daemon-reload
+sudo -u sing-box sing-box -D /var/lib/sing-box -C /etc/sing-box check
+
+systemd-run --on-active=300 --unit=egress-safety-rollback /usr/local/sbin/egress-rollback.sh   # страховка 5 мин
+systemctl start sing-box
+# НОВОЙ сессией: ssh ... 'echo ok'; снаружи curl http://87.228.24.16/ — и только потом:
+systemctl stop egress-safety-rollback.timer
+systemctl enable sing-box
+```
+
+### Проверка
+
+| Что | Ожидание | Факт 2026-12-08 |
+|---|---|---|
+| `systemctl is-active sing-box` | `active` | `active` под таймером; сейчас **выключен** — ждёт регистрации учётки |
+| `systemctl status video-local-egress` | не найден | `Unit video-local-egress.service could not be found` |
+| SSH под TUN | новая сессия входит | `ssh-ok`; снаружи `http://87.228.24.16/` → `308` (Caddy), `https://87.228.24.16.sslip.io/` → `502` (бэкенд не запущен) |
+| RU напрямую под TUN | отвечает | `https://ya.ru` → `302`, `https://api.selectel.ru` → `301` |
+| `https://api.anthropic.com` | не 403/timeout | **ждёт учётку** (без неё — timeout через прокси) |
+| `https://downloads.claude.ai` | доступен | **ждёт учётку**; домен не RU — пойдёт через прокси, отдельный маршрут не нужен |
+| `https://claude.ai` | 200/403 зафиксировать | **ждёт учётку** |
+| `https://github.com`, `https://open.bigmodel.cn` | не хуже прямого (200/200) | **ждёт учётку** |
+| Откат по таймеру | сервис выключен, сеть прямая | таймер сработал в 11:06: `inactive`, `disabled`, `tun0` нет, `ip rule` — только системные; `github` → `200`, `api.anthropic.com` → `403` (как до Р20) |
+
+### Откат
+
+```bash
+/usr/local/sbin/egress-rollback.sh
+```
+
+Гасит sing-box, снимает его с автозапуска, убирает `ip rule pref 100` и остатки правил
+`auto_route` (`pref 9000–9099`) и `tun0`. Выход возвращается к прямому через `eth0`
+(Anthropic снова 403). Правило ufw `allow in on tun0` без интерфейса ничего не открывает;
+снять при полном удалении — `ufw delete allow in on tun0`.
+
+### Замена на прокси заказчика
+
+Меняется только блок `outbounds` и, по необходимости, правила `route` в
+`/etc/sing-box/config.json` (и шаблоне); TUN, исключения входящих и откат остаются.
+
+1. Добавить outbound заказчика по его протоколу, например HTTP CONNECT:
+   `{"type": "http", "tag": "customer", "server": "<хост>", "server_port": <порт>,
+   "username": "…", "password": "…"}` (для SOCKS — `"type": "socks"`, `"version": "5"`).
+2. В `proxy` (`selector`) поставить `"outbounds": ["customer"]`, `"default": "customer"`;
+   удалить `auto`, `DE-fra`, `FIN-hel`.
+3. Если прокси заказчика пускает только избранные домены — сузить `route`: перед `final`
+   добавить правило `{"domain_suffix": ["anthropic.com", "claude.ai", "claude.com", "github.com",
+   "githubusercontent.com"], "outbound": "proxy"}` и поменять `"final": "direct"`.
+4. Если прокси заказчика стоит в частной сети — его адрес уже идёт мимо TUN
+   (`ip_is_private` → `direct`); если публичный — sing-box ходит к нему сам с `eth0`
+   (`auto_detect_interface`), петли нет.
+5. `sing-box check`, включение под таймером (раздел «Включение»), проверка по таблице выше.
+6. После перехода — отозвать учётку `rr-selectel` на наших TUIC-серверах и удалить
+   `/root/rr-tuic-user.json`.
+
+Альтернатива без TUN (если заказчик против прозрачного прокси хоста): `systemctl disable
+--now sing-box` и прокси явно — `HTTPS_PROXY` в окружении `ccs.service` и `Sandbox:Proxy`
+в `appsettings.Local.json`.
+
+## Dify: установка и обновление
+
+Сделано 2026-12-08 (Р17) по SSH `root@87.228.24.16`. Dify — базы знаний продукта
+(`Dify:*`, подсистема `knowledge`), живёт на той же ВМ отдельным compose-проектом
+`ccs-dify`.
+
+### Состав
+
+[`dify-compose.yml`](dify-compose.yml) — урезанный официальный `docker/docker-compose.yaml`
+Dify **1.20.0**: только то, что нужно базам знаний. Песочница кода, агент, `ssrf_proxy`,
+`certbot` и websocket-сервис не поднимаются.
+
+| Сервис | Образ | Зачем | Лимит |
+|---|---|---|---|
+| `api` | `langgenius/dify-api:1.20.0` | Knowledge API `/v1`, консоль `/console/api`, миграции БД при старте | 1280 МиБ |
+| `worker` | `langgenius/dify-api:1.20.0` | Celery: индексация документов (без него документы навсегда в `waiting`) | 1536 МиБ |
+| `worker_beat` | `langgenius/dify-api:1.20.0` | периодические задачи | 768 МиБ |
+| `web` | `langgenius/dify-web:1.20.0` | консоль (выпуск ключа, модели эмбеддингов) | 512 МиБ |
+| `plugin_daemon` | `langgenius/dify-plugin-daemon:0.6.15-local` | плагины моделей (эмбеддинги для `high_quality`) | 768 МиБ |
+| `postgres` | `postgres:15.20-alpine` | БД `dify` и `dify_plugin` | 1024 МиБ |
+| `redis` | `redis:6.2.24-alpine` | кэш, брокер Celery | 256 МиБ |
+| `weaviate` | `cr.weaviate.io/semitechnologies/weaviate:1.39.13` | векторы (`high_quality`), анонимный доступ выключен | 1600 МиБ |
+| `nginx` | `nginx:1.30.8-alpine` | единая точка входа на `127.0.0.1:8080` | 128 МиБ |
+| | | **итого** | **7872 МиБ = 7,69 ГиБ** |
+
+Версии `plugin_daemon` и `weaviate` — те, что в официальном compose релиза 1.20.0.
+`postgres`/`redis` в официальном compose — плавающие теги веток `15-alpine`/`6-alpine`;
+у нас те же ветки, закреплённые конкретными патчами (`15.20-alpine`, `6.2.24-alpine`).
+
+### Где что лежит
+
+| Что | На ВМ | В репозитории |
+|---|---|---|
+| Compose | `/opt/ccs-dify/dify-compose.yml`, root 644 | [`dify-compose.yml`](dify-compose.yml) |
+| Секреты compose | `/opt/ccs-dify/.env`, **root:root 600** | образец [`dify.env.example`](dify.env.example) |
+| Данные | `/srv/ccs-dify/{postgres,redis,weaviate,app-storage,plugin-daemon}` (bind-mount'ы) | — |
+| Первый админ консоли | `/root/rr-dify-admin.json`, root 600 (`email`, `name`, `password`) | — (секрет) |
+| Dataset-ключ Knowledge API | `/root/rr-dify-knowledge-key`, root 600 | — (секрет) |
+
+Отдельного тома 60 ГБ нет — решение владельца «один диск» («ВМ и сеть» → «Диск»):
+`/srv/ccs-dify` лежит на `/`, 60 ГБ — бюджет каталога, а не раздел. Следить за ним —
+алерт по диску Р14 (`du -s /srv/ccs-dify` плюс общие пороги 80/90 % на `/`).
+
+### Установка
+
+Под root, из каталога с `dify-compose.yml` и `dify.env.example` (`scp` в `/root`). Все шаги
+идемпотентны: существующий `.env` не перезаписывается.
+
+```bash
+install -d -m 755 /opt/ccs-dify /srv/ccs-dify
+install -m 644 /root/dify-compose.yml /opt/ccs-dify/dify-compose.yml
+install -d -m 700 /srv/ccs-dify/redis /srv/ccs-dify/weaviate
+install -d -o 70 -g 70 -m 700 /srv/ccs-dify/postgres                      # uid postgres в alpine
+install -d -o 1001 -g 1001 -m 750 /srv/ccs-dify/app-storage /srv/ccs-dify/plugin-daemon  # uid dify
+if [ ! -f /opt/ccs-dify/.env ]; then (umask 077
+  sed -e "s|{SECRET_KEY}|$(openssl rand -base64 42 | tr -d '\n')|" \
+      -e "s|{DB_PASSWORD}|$(openssl rand -hex 24)|" \
+      -e "s|{REDIS_PASSWORD}|$(openssl rand -hex 24)|" \
+      -e "s|{WEAVIATE_API_KEY}|$(openssl rand -hex 24)|" \
+      -e "s|{PLUGIN_DAEMON_KEY}|$(openssl rand -base64 42 | tr -d '\n')|" \
+      -e "s|{PLUGIN_DIFY_INNER_API_KEY}|$(openssl rand -base64 42 | tr -d '\n')|" \
+      -e "s|{INIT_PASSWORD}|$(openssl rand -hex 12)|" \
+      /root/dify.env.example > /opt/ccs-dify/.env); fi
+chown root:root /opt/ccs-dify/.env && chmod 600 /opt/ccs-dify/.env
+cd /opt/ccs-dify && docker compose -f dify-compose.yml pull && docker compose -f dify-compose.yml up -d
+```
+
+Грабли, на которые наступили при установке:
+- **Каталог postgres — владельцем uid 70.** Entrypoint создаёт `pgdata` от root, потом
+  понижается до `postgres` (70) и повторяет `mkdir -p` — через корень тома root 700 уже не
+  пройти: `mkdir: can't create directory '/var/lib/postgresql/data/pgdata': Permission denied`,
+  контейнер в цикле рестартов.
+- **`INIT_PASSWORD` — не длиннее 30 символов**, иначе `POST /console/api/init` → 422.
+- **`worker_beat` грузит всё приложение**: на 320 МиБ убит OOM при старте
+  (`Memory cgroup out of memory: Killed process … (celery)`), на 512 МиБ в покое anon 492 МиБ.
+
+### Первичная настройка и ключ
+
+Сразу после первого старта (пока `/install` свободен), под root на ВМ. Пароль админа
+уходит в консоль base64 — так его шлёт веб-морда Dify 1.20; открытым текстом вход отвечает
+`Invalid encrypted data`.
+
+```bash
+umask 077; B=http://127.0.0.1:8080/console/api; J=/root/.dify-cookies; F=/root/rr-dify-admin.json
+[ -f $F ] || jq -n --arg p "Rr1$(openssl rand -hex 14)" \
+  '{email:"dify-admin@rr.local",name:"rr-admin",password:$p}' > $F
+INIT=$(grep ^INIT_PASSWORD= /opt/ccs-dify/.env | cut -d= -f2-)
+curl -s -c $J -b $J -H 'Content-Type: application/json' -d "{\"password\":\"$INIT\"}" $B/init
+curl -s -c $J -b $J -H 'Content-Type: application/json' -d @$F $B/setup
+jq '{email, password: (.password|@base64), remember_me: true}' $F \
+  | curl -s -c $J -b $J -H 'Content-Type: application/json' -d @- $B/login
+CSRF=$(awk '$6=="csrf_token"{print $7}' $J)
+curl -s -b $J -H "X-CSRF-Token: $CSRF" -X POST $B/datasets/api-keys | jq -r .token > /root/rr-dify-knowledge-key
+rm -f $J
+```
+
+Ключ (`dataset-…`) из `/root/rr-dify-knowledge-key` переносится в `Dify:ApiKey`
+`/opt/ccs/app/appsettings.Local.json` при выкладке (Р5-д/Р6), в трекер и чат не пишется.
+Консоль в браузере — только через туннель: `ssh -L 8080:127.0.0.1:8080 root@87.228.24.16`,
+затем `http://localhost:8080`.
+
+### Доступ админа заказчика
+
+**Приглашение из консоли не работает**: SMTP в compose не настроен (`MAIL_TYPE`, `SMTP_*`
+не заданы), а задача отправки приглашения Dify 1.20 при `not mail.is_inited()` молча
+выходит (`mail_invite_member_mail_task.py:20-22`) — участник числится приглашённым, письма
+со ссылкой активации нет. Рабочих пути два, оба под root на ВМ:
+
+1. **Свой аккаунт и воркспейс** — CLI Dify внутри контейнера `api` (`commands/account.py`),
+   без почты:
+   ```bash
+   docker compose -f /opt/ccs-dify/dify-compose.yml exec api \
+     flask create-tenant --email <почта-заказчика> --name <имя-воркспейса>
+   ```
+   Команда печатает сгенерированный пароль (`Account and tenant created … Password: …`)
+   — передать заказчику по защищённому каналу, в трекер и чат не писать. Это **отдельный** воркспейс: базы продукта живут в
+   воркспейсе `dify-admin@rr.local` (его dataset-ключ в `Dify:ApiKey`), и в новом их не
+   видно.
+2. **Передать служебного админа** `dify-admin@rr.local` — сменить ему пароль и отдать
+   заказчику (тогда базы продукта видны в консоли):
+   ```bash
+   docker compose -f /opt/ccs-dify/dify-compose.yml exec api \
+     flask reset-password --email dify-admin@rr.local \
+       --new-password '<новый>' --password-confirm '<новый>'
+   ```
+   Пароль — буквы и цифры, от 8 символов (`valid_password`), открытым текстом: base64
+   нужен только входу через консоль. Новый пароль сохранить в `/root/rr-dify-admin.json`
+   (поле `password`).
+
+Подключить SMTP (`MAIL_TYPE=smtp`, `SMTP_*` в общее окружение compose) — тогда заработает
+и приглашение; до решения заказчика по почте не ставим.
+
+### Неймспейс
+
+**`Dify:Namespace` = `rr`** — значение для `{DIFY_NAMESPACE}` в `appsettings.Local.json`
+(раздел «Конфиг»). Пустым не оставлять: на общем Dify пустой неймспейс смешал бы контуры.
+
+### Порты
+
+Наружу Dify не публикует ничего: единственный опубликованный порт — nginx на
+`127.0.0.1:8080` (`/console/api`, `/api`, `/v1`, `/files` → `api`; остальное → `web`).
+Postgres, Redis, Weaviate, `plugin_daemon` (в официальном compose его порт отладки 5003
+висит на `0.0.0.0`) — только во внутренней сети compose. Правил ufw Dify не требует.
+
+Учесть: loopback-порт достаётся любому процессу хоста, включая local-ходы агентов от `ccs`.
+Консоль закрыта паролем админа, Knowledge API — dataset-ключом; `INIT_PASSWORD` закрывает
+`/install` до первичной настройки.
+
+### Проверка
+
+| Критерий | Команда | Факт 2026-12-08 |
+|---|---|---|
+| c1 сервисы | `docker compose -f /opt/ccs-dify/dify-compose.yml ps` | 9 сервисов `Up`; `api`, `web`, `postgres`, `redis`, `weaviate`, `worker`, `nginx` — `(healthy)`; `plugin_daemon`, `worker_beat` — без healthcheck; рестартов 0, OOM нет; exit 0 |
+| c2 порты | `ss -lntp \| grep ':8080'`; `ss -lntp \| grep -E ':(5432\|6379\|8081)'` | только `127.0.0.1:8080` (`docker-proxy`); второй — пусто |
+| c3 изнутри | `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/console/api/setup` | `200` |
+| c3 снаружи | с `185.10.130.23` на `87.228.24.16:{8080,5432,6379,3000,5003}` + `tcpdump -ni eth0` на ВМ | SYN доходят до `eth0`, ответа нет — timeout. Проверять только `tcpdump`'ом: с `worker` исходящие идут через его TUN, и `curl`/`/dev/tcp` там дают ложный «connect» |
+| Knowledge API | `curl -H "Authorization: Bearer $(cat /root/rr-dify-knowledge-key)" 'http://127.0.0.1:8080/v1/datasets?limit=1'` | `200`, `{"data":[],…,"total":0}`; без ключа — `401` |
+| Индексация | база `economy` → документ `create-by-text` → `indexing-status` → `retrieve` → удаление | `completed`, найдено 1, `DELETE` → `204`, баз 0 |
+| Weaviate | из `api`: `curl http://weaviate:8080/v1/schema` без ключа / с `WEAVIATE_API_KEY` | `401` / `200` |
+| c4 лимиты | `docker inspect -f '{{.HostConfig.Memory}}'` по контейнерам `ccs-dify` | сумма 8 254 390 272 B = **7872 МиБ ≤ 8 ГиБ** |
+| c5 секреты | `stat -c %a /opt/ccs-dify/.env`; `grep -c '^SECRET_KEY=.' …` | `600`, `1`; неймспейс — выше |
+
+### Память
+
+`docker stats --no-stream` 2026-12-08, в покое после старта (баз нет):
+
+| Сервис | Факт / лимит |
+|---|---|
+| `api` | 525 МиБ / 1,25 ГиБ |
+| `worker` | 712 МиБ / 1,5 ГиБ |
+| `worker_beat` | 521 МиБ / 768 МиБ |
+| `web` | 115 МиБ / 512 МиБ |
+| `postgres` | 81 МиБ / 1 ГиБ |
+| `weaviate` | 38 МиБ / 1,56 ГиБ (`GOMEMLIMIT=1250MiB`) |
+| `plugin_daemon` | 15 МиБ / 768 МиБ |
+| `nginx` | 9 МиБ / 128 МиБ |
+| `redis` | 4 МиБ / 256 МиБ |
+| **итого** | **~2,0 ГиБ** из 7,69 ГиБ лимита |
+
+Повторный замер в тот же день (перед пересчётом `MemoryMax`) — 1996 МиБ суммой, разница с
+таблицей в пределах шума.
+
+Weaviate растёт с числом векторов: при росте баз — снова `docker stats`, при упоре в лимит
+поднимать его за счёт `worker` (тот в покое на половине). В режиме `economy` (см.
+«Эмбеддинги») векторов нет и weaviate не растёт.
+
+`MemoryMax` `ccs-agents.slice` посчитан с Dify **по факту** — 2,5 ГиБ (1,95 + запас на
+индексацию), а не по сумме лимитов 7,69 ГиБ: расчёт и правило пересчёта при росте баз —
+«ОС и юниты» → «Расчёт `MemoryMax`».
+
+### Эмбеддинги: временно `economy` (keyword-only)
+
+Решение владельца 2026-12-08: на первом этапе базы знаний создаются в режиме **`economy`**
+— `Dify:IndexingTechnique=economy` в шаблоне
+[`appsettings.Local.rr.example.json`](appsettings.Local.rr.example.json) (базовый
+`appsettings.json` задаёт `high_quality`, шаблон его перекрывает).
+
+Почему не `high_quality`: создание такой базы Dify 1.20 начинает с дефолтной модели
+эмбеддингов воркспейса (`dataset_service.py:335-349`) и без неё падает
+`ProviderTokenNotInitError`, а рабочей модели нет. Проверено 2026-12-08: FreeLLMAPI даёт
+Mistral только для чата — `mistral-embed` отвечает «No enabled providers for embedding
+family», `auto` уходит в `gemini-embedding-001`, на которую нет ключей.
+
+**Что это значит: поиск только по ключевым словам.** В `economy` Dify принудительно
+подменяет `search_method` на `keyword_search` (`hit_testing_service.py:150-153`,
+`dataset_retrieval.py:746-749`). Продукт шлёт `hybrid_search`
+(`KnowledgeService.RetrieveAsync`), но выдача всё равно keyword-only; смыслового поиска
+(синонимы, перефразирование, другой язык запроса) нет. Приёмка знаний на этом этапе —
+только по ключевым словам. Шаблон задаёт лишь значение по умолчанию: база, которую явно
+просят создать как `high_quality` (параметр `indexing_technique` инструмента Dify),
+по-прежнему упадёт.
+
+**OpenCode Go эмбеддингов не даёт (Р32, проверено 2026-12-08).** Запрос
+`{"model":"text-embedding-3-large","input":["проверка"]}` ключом подписки, оба аккаунта Go:
+
+| Эндпоинт | Ответ |
+|---|---|
+| `POST https://opencode.ai/inference/openai/v1/embeddings` | `402` `invalid_request_error`: «This model is from OpenCode API, which is billed from your balance, not your Go subscription. Your balance is empty.» |
+| `POST https://opencode.ai/inference/go/openai/v1/embeddings` | `400` `server_error`: «Model text-embedding-3-large isn't included in OpenCode Go.» |
+| `POST https://opencode.ai/zen/go/v1/embeddings` | `404`, пустое тело |
+
+Вывод: в подписку Go эмбеддинги не входят, `text-embedding-3-large` — модель платного
+OpenCode API (списание с баланса, не с подписки). Остаёмся на `economy`; для `high_quality`
+нужен отдельный эмбеддер — Mistral `mistral-embed` (резерв, если FreeLLMAPI остаётся),
+пополненный баланс OpenCode API, ключ OpenAI/Jina или локальная модель. **Rerank не
+ищем:** у OpenCode его нет, Dify без него работает (переранжирование выключено).
+
+**Открытый пункт — вернуть `high_quality`.** Когда появится рабочая модель эмбеддингов
+(Mistral embed включён в FreeLLMAPI, ключ OpenAI или Jina, баланс OpenCode API, либо локальная модель):
+1. В консоли Dify поставить плагин провайдера и назначить модель эмбеддингов по
+   умолчанию воркспейса.
+2. Убрать `Dify:IndexingTechnique` из `/opt/ccs/app/appsettings.Local.json` (или поставить
+   `high_quality`), перезапустить `ccs`; новые базы пойдут с векторами.
+3. Существующие базы `economy` Dify сам не переводит — переиндексировать (смена режима в
+   настройках базы) или пересоздать.
+4. Приёмка знаний по смыслу (запрос перефразом находит документ) и пересчёт `MemoryMax`
+   после первых баз: weaviate начнёт расти.
+
+### Обновление
+
+Регламент — Р15; порядок для Dify:
+
+1. Новый тег — из официального `docker/docker-compose.yaml` целевого релиза: `api`/`web`
+   одной версией, `plugin_daemon` и `weaviate` — как там. Сверить список переменных
+   окружения сервисов с официальными `envs/*.defaults` релиза.
+2. Бэкап: `docker compose -f /opt/ccs-dify/dify-compose.yml stop` → `tar -C /srv -czf
+   /srv/ccs-backup/dify-$(date +%F).tar.gz ccs-dify` плюс копия `/opt/ccs-dify/.env` в архив
+   секретов → `start`. Без остановки снимок postgres/weaviate не консистентен.
+3. Правка тегов в репозитории, выкладка `dify-compose.yml` в `/opt/ccs-dify/`,
+   `pull` и `up -d`. Миграции БД `api` прогоняет сам при старте (`MIGRATION_ENABLED=true`);
+   `worker` и `worker_beat` их не запускают.
+4. Проверка — таблица выше. Откат: старые теги, `stop`, восстановление `/srv/ccs-dify` из
+   архива (миграции вниз Dify не откатывает), `up -d`.
+
+`SECRET_KEY` при обновлении не менять: им зашифрованы ключи провайдеров моделей в БД.
+
+### Открытые пункты Dify
+
+| # | Пункт | Состояние |
+|---|---|---|
+| 1 | Смысловой поиск: базы в `economy` (keyword-only) — шаблон перекрывает `high_quality` из базового `backend/ClaudeHomeServer/appsettings.json`, рабочей модели эмбеддингов нет; подписка OpenCode Go эмбеддингов не даёт (Р32: `402`/`400`) | вернуть `high_quality`, когда появится модель (Mistral embed, ключ OpenAI/Jina, баланс OpenCode API или локальная), — порядок и приёмка по смыслу в «Эмбеддинги» |
+| 2 | `MemoryMax` `ccs-agents.slice` пересчитан с Dify по факту: 16G → 13G (`50-memory-limits.conf`) | в репозитории сделано; применить на ВМ до Р12, дальше — по правилу пересчёта («Расчёт `MemoryMax`») |
+| 3 | Админ консоли `dify-admin@rr.local` — наш служебный; приглашение заказчику не дойдёт (нет SMTP) | при передаче площадки — `flask create-tenant` или смена пароля служебного админа («Доступ админа заказчика») |
+| 4 | Алерт по `/srv/ccs-dify` (бюджет 60 ГБ) | Р14 |
+| 5 | Бэкап `/srv/ccs-dify` в offsite | Р13 |
+
+## OnlyOffice: установка и обновление
+
+Сделано 2026-12-08 (Р18) по SSH `root@87.228.24.16`. OnlyOffice Document Server (DS) —
+редактор документов продукта (`OnlyOffice:*`), живёт на той же ВМ отдельным
+compose-проектом `ccs-onlyoffice`, один контейнер `onlyoffice-ds`.
+
+### Состав
+
+[`onlyoffice-compose.yml`](onlyoffice-compose.yml): образ `onlyoffice/documentserver:10.0.0.1`
+(версия DS `10.0.0.169`; на 2026-12-08 тег `latest` указывает на него же), лимит памяти
+3 ГиБ (`mem_limit` = `memswap_limit`), healthcheck — из образа (`/healthcheck` = `true`).
+
+| Переменная | Значение | Зачем |
+|---|---|---|
+| `JWT_ENABLED` | `true` | без JWT DS — открытый редактор для любого, кто дотянется до порта |
+| `JWT_SECRET` | из `.env` (`${JWT_SECRET:?}`) | пустой секрет DS молча заменил бы случайным — продукт с ним бы не совпал |
+| `ALLOW_PRIVATE_IP_ADDRESS` | `true` | DS скачивает документ и шлёт callback на `host.docker.internal` (172.17.0.1, приватный адрес); без разрешения фильтр запросов DS его режет. Метаданные облака (`ALLOW_META_IP_ADDRESS`) закрыты |
+| `PLUGINS_ENABLED` | `false` | менеджер плагинов при старте ходит в интернет за обновлениями |
+| `WOPI_ENABLED` | `false` | продукт работает через Docs API, WOPI не нужен |
+
+### Где что лежит
+
+| Что | На ВМ | В репозитории |
+|---|---|---|
+| Compose | `/opt/ccs-onlyoffice/onlyoffice-compose.yml`, root 644 | [`onlyoffice-compose.yml`](onlyoffice-compose.yml) |
+| Секрет JWT | `/opt/ccs-onlyoffice/.env`, **root:root 600** | образец [`onlyoffice.env.example`](onlyoffice.env.example) |
+| Данные | `/srv/ccs-onlyoffice/{data,lib,logs,fonts}` (bind-mount'ы) | — |
+
+**Данные — bind-mount'ы на `/srv/ccs-onlyoffice`, а не named volumes** в `/var/lib/docker`:
+так же, как у Dify, — один корень для бэкапа (Р13) и для алерта по диску (Р14); диск у ВМ
+один («ВМ и сеть» → «Диск»), так что по месту варианты равны. Документы DS не хранит:
+источник правды — файлы проекта в продукте, в `lib` лежит кэш конвертации, в `data` —
+`runtime.json` и служебные ключи DS. Внутренние postgres/rabbitmq/redis DS живут в слое
+контейнера: при пересоздании теряются только незакрытые сессии правки (см. «Обновление»).
+
+**Тот же секрет — в продукте.** Значение `JWT_SECRET` из `/opt/ccs-onlyoffice/.env`
+переносится в `OnlyOffice:JwtSecret` файла `/opt/ccs/app/appsettings.Local.json` при
+выкладке (Р5-д/Р6, плейсхолдер `{ONLYOFFICE_JWT_SECRET}`), в трекер и чат не пишется.
+Им продукт подписывает конфигурацию редактора (Р19). Разошлись — редактор не откроется.
+
+### Установка
+
+Под root, `onlyoffice-compose.yml` предварительно `scp` в `/root`. Шаги идемпотентны:
+существующий `.env` не перезаписывается. `.env` генерируется целиком, а не из образца
+[`onlyoffice.env.example`](onlyoffice.env.example): там `JWT_SECRET` пуст намеренно —
+`${JWT_SECRET:?}` в compose отвергает пустое значение, но принял бы любой текст из git
+(плейсхолдер `{ONLYOFFICE_JWT_SECRET}` в том числе) как секрет. Проверка перед `up`
+пропускает только 64 hex и сам секрет не печатает.
+
+```bash
+install -d -m 755 /opt/ccs-onlyoffice /srv/ccs-onlyoffice
+install -m 644 /root/onlyoffice-compose.yml /opt/ccs-onlyoffice/onlyoffice-compose.yml
+install -d -m 755 /srv/ccs-onlyoffice/data /srv/ccs-onlyoffice/lib /srv/ccs-onlyoffice/logs /srv/ccs-onlyoffice/fonts
+if [ ! -f /opt/ccs-onlyoffice/.env ]; then (umask 077
+  printf 'JWT_SECRET=%s\nDS_DATA_DIR=%s\n' "$(openssl rand -hex 32)" /srv/ccs-onlyoffice \
+    > /opt/ccs-onlyoffice/.env); fi
+chown root:root /opt/ccs-onlyoffice/.env && chmod 600 /opt/ccs-onlyoffice/.env
+grep -Eqx 'JWT_SECRET=[0-9a-f]{64}' /opt/ccs-onlyoffice/.env \
+  || { echo 'JWT_SECRET в /opt/ccs-onlyoffice/.env — не 64 hex, compose не поднимаю' >&2; exit 1; }
+ufw allow in on br-ccs-office to any port 5000 proto tcp comment "onlyoffice ds -> backend"
+cd /opt/ccs-onlyoffice && docker compose -f onlyoffice-compose.yml pull && docker compose -f onlyoffice-compose.yml up -d
+```
+
+Первый старт до `healthy` — ~15 с, в покое 426 МиБ из 3 ГиБ.
+
+### Сеть и порты
+
+- **Наружу — ничего.** Единственный опубликованный порт — `127.0.0.1:8090` → `80`
+  контейнера; продукт ходит туда по `OnlyOffice:ServerUrl` и проксирует `/web-apps/*` и
+  версионные пути. Опубликованные Docker'ом порты идут мимо ufw, поэтому `0.0.0.0` в
+  compose недопустим. Учесть: loopback-порт достаётся любому процессу хоста, включая
+  local-ходы агентов от `ccs`; без подписи JWT DS отвечает отказом (см. «Проверка»).
+- **Путь к бэкенду (callback).** `extra_hosts: host.docker.internal:host-gateway` даёт
+  контейнеру имя → `172.17.0.1` (адрес `docker0`); `OnlyOffice:BackendUrl` =
+  `http://host.docker.internal:5000`. Kestrel слушает `0.0.0.0:5000` (Р5).
+- **Свой мост с фиксированным именем `br-ccs-office`.** Compose заводит сеть проекта на
+  своём мосте, а не на `docker0`, и правило Р4 «5000 только с `docker0`» DS не пускает —
+  пакеты к `172.17.0.1` входят в хост с интерфейса моста. Имя моста зафиксировано
+  (`com.docker.network.bridge.name`), чтобы правило ufw не зависело от случайного
+  `br-<id>`. Отдельная сеть ещё и отделяет DS от песочницы на `docker0`: код агентов до
+  DS напрямую по мосту не дотянется. Проверено: без правила `curl` из DS к
+  `host.docker.internal:5000` — `000` (timeout), с правилом — `204`.
+
+### Проверка
+
+Бэкенда на ВМ на 2026-12-08 ещё нет (Р6), поэтому c4 — с пробным слушателем
+`python3` на `0.0.0.0:5000`, отвечающим `204` на `/api/health` (как в Р4). Повторить
+c4 с живым бэкендом после Р6; сквозное «открыть документ» — после Р19.
+
+| Критерий | Команда | Факт 2026-12-08 |
+|---|---|---|
+| c1 | `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/healthcheck`; `docker inspect -f '{{.State.Status}}' onlyoffice-ds` | `200` (тело `true`); `running`, `(healthy)`, рестартов 0, OOM нет |
+| c2 изнутри | `ss -lntp \| grep ':8090'` | только `127.0.0.1:8090` (`docker-proxy`) |
+| c2 снаружи | с `185.10.130.23` на `87.228.24.16:8090` + `tcpdump -ni eth0 'tcp port 8090'` на ВМ | только повторы SYN, ответа нет. Как и у Dify — проверять `tcpdump`'ом: с `worker` исходящие идут через его TUN |
+| c3 | `docker exec onlyoffice-ds printenv JWT_ENABLED`; `stat -c %a /opt/ccs-onlyoffice/.env` | `true`; `600` (`root:root`), секрет — 64 hex, попал в `local.json` DS |
+| JWT в деле | `POST /coauthoring/CommandService.ashx` `{"c":"version"}` без токена / с HS256-токеном на секрете из `.env` | `{"error":6}` (неверный токен) / `{"error":0,"version":"10.0.0.169"}` |
+| c4 | `docker exec onlyoffice-ds curl -s -o /dev/null -w '%{http_code}' http://host.docker.internal:5000/api/health` | `204` (пробный слушатель); `getent hosts host.docker.internal` = `172.17.0.1` |
+| c5 | `docker inspect -f '{{.HostConfig.Memory}}' onlyoffice-ds` | `3221225472` = 3 ГиБ (своп тот же — без подкачки) |
+
+### Обновление
+
+Регламент — Р15; порядок для DS:
+
+1. Новый тег — конкретная сборка (`X.Y.Z.N`), не `latest` и не `X.Y`. Сверить в журнале
+   изменений DS, не поменялись ли переменные entrypoint (`/app/ds/run-document-server.sh`:
+   `JWT_*`, `ALLOW_PRIVATE_IP_ADDRESS`, `PLUGINS_ENABLED`).
+2. Закрыть сессии правки: пока документ открыт, несохранённые изменения живут во
+   внутренней БД контейнера и при пересоздании пропадут. Окно — когда редакторов нет;
+   после ухода последнего DS сам отдаёт файл продукту callback'ом.
+3. Бэкап: `docker compose -f /opt/ccs-onlyoffice/onlyoffice-compose.yml stop` →
+   `tar -C /srv -czf /srv/ccs-backup/onlyoffice-$(date +%F).tar.gz ccs-onlyoffice` плюс
+   копия `/opt/ccs-onlyoffice/.env` в архив секретов.
+4. Правка тега в репозитории, выкладка `onlyoffice-compose.yml` в `/opt/ccs-onlyoffice/`,
+   `pull` и `up -d`. Проверка — таблица выше плюс открытие документа в продукте. Откат —
+   старый тег, восстановление `/srv/ccs-onlyoffice` из архива, `up -d`.
+
+**`JWT_SECRET` при обновлении не менять** — `.env` не трогается. Смена секрета — только
+вместе с `OnlyOffice:JwtSecret` продукта и перезапуском обоих.
+
+### Открытые пункты OnlyOffice
+
+| # | Пункт | Состояние |
+|---|---|---|
+| 1 | c4 с живым бэкендом вместо пробного слушателя | сделано в Р6: `docker exec onlyoffice-ds curl http://host.docker.internal:5000/api/health` → `204` |
+| 2 | Сквозная проверка «открыть документ → правка → сохранение callback'ом» | после Р19 |
+| 3 | Алерт по `/srv/ccs-onlyoffice` и бэкап в offsite | Р14 / Р13 |
+
+## FreeLLMAPI
+
+Сделано 2026-12-08 (Р22) по SSH `root@87.228.24.16`. **Решение владельца (2026-12-08):**
+FreeLLMAPI на этой же ВМ — основной провайдер для тестов. Это роутер бесплатных
+LLM-провайдеров за одним эндпоинтом: OpenAI-совместимый `/v1/chat/completions` и
+Anthropic-совместимый `/v1/messages`, ключи провайдеров зашифрованы в своей SQLite.
+Отдельный compose-проект `ccs-freellmapi`, один контейнер `freellmapi`.
+
+### Состав
+
+[`freellmapi-compose.yml`](freellmapi-compose.yml): образ
+`ghcr.io/tashfeenahmed/freellmapi:v0.16.27@sha256:d8abf575de736efde81482a42143e142a4b40662ebd47a75d740b32bc110d788`
+(коммит `2a7205ae`, собран 2026-11-12).
+
+| Что | Значение | Зачем |
+|---|---|---|
+| Тег | `v0.16.27` + digest, **не `latest`** | `latest` собирается с `main` и уезжает вперёд релизов: 2026-12-08 его digest `3087a05c…` ≠ `v0.16.27` |
+| Реестр | GHCR, пакет **публичный** | анонимный pull с ВМ проходит, GHCR-токен не нужен |
+| Порт | `127.0.0.1:3001` → `3001` | бэкенду на хосте; опубликованные Docker'ом порты идут мимо ufw, поэтому `0.0.0.0` недопустим |
+| `ENCRYPTION_KEY` | из `.env` (`${ENCRYPTION_KEY:?}`), 64 hex | им зашифрованы ключи провайдеров в SQLite; в production без него сервер не стартует |
+| `ALLOWED_HOSTS` | `localhost,freellm.87.228.24.16.sslip.io` | поддомен веб-морды (Р24) — Caddy передаёт `Host` клиента как есть; список включает проверку заголовка `Host` (защита от DNS-rebinding): проходят loopback-имена и перечисленные; пустой список проверку выключает |
+| Том | `freellmapi-data` → `/app/server/data` | `freeapi.db` (+ `-wal`, `-shm`) |
+| Лимит памяти | 1 ГиБ (`mem_limit` = `memswap_limit`) | в покое ~95 МиБ |
+| healthcheck | из образа: `GET /api/ping` каждые 30 с | |
+
+Обновление каталога моделей сервис тянет сам (`catalog-sync` с `api.freellmapi.co` раз в
+12 ч) — это данные, не код; образ меняется только правкой тега.
+
+### Где что лежит
+
+| Что | На ВМ | В репозитории |
+|---|---|---|
+| Compose | `/opt/ccs-freellmapi/freellmapi-compose.yml`, root 644 | [`freellmapi-compose.yml`](freellmapi-compose.yml) |
+| Секреты | `/opt/ccs-freellmapi/.env`, **root:root 600** | образец [`freellmapi.env.example`](freellmapi.env.example) |
+| Данные | именованный том `freellmapi-data` (`/var/lib/docker/volumes/freellmapi-data/_data`) | — |
+| Учётка дашборда | `/root/rr-freellmapi-admin.json`, root 600 (`email`, `password`) | — (секрет) |
+| Сайт веб-морды (Р24) | `/etc/caddy/sites.d/freellm-web.caddy`, root:caddy 640 (с хешем пароля) | [`freellm-web.caddy`](freellm-web.caddy) (плейсхолдер `{FREELLM_WEB_HASH}`) |
+| Пароль `basic_auth` | `/root/rr-freellm-web.txt`, root 600 | — (секрет) |
+
+**Том именованный, а не bind на `/srv`, как у Dify и DS** — так в постановке Р22 (то же
+имя, что на Host A, — проще перенос дампа). Имя зафиксировано (`name: freellmapi-data`),
+префикса проекта нет. Бэкап (Р13) берёт его отдельно — команда ниже.
+
+**Два разных секрета в `.env`:**
+- `ENCRYPTION_KEY` — читает сервер. **Ключ и том — пара**: с чужим ключом сервер не
+  расшифрует ни одного ключа провайдера (`isKeyStoreDecryptable` = false, провайдеры
+  отваливаются один за другим).
+- `FREELLM_BEARER_KEY` — сервер его **не читает**. Единый Bearer-ключ клиентов сервер
+  генерирует сам при первом старте и хранит в SQLite (`settings.unified_api_key`, вид
+  `freellmapi-<48 hex>`), в лог не печатает. В `.env` — копия для переноса в
+  `LlmProviders.freellmapi.ApiKey` продукта. Перевыпустили ключ в дашборде — обновить и
+  `.env`, и `appsettings.Local.json`.
+
+### Установка (чистая)
+
+Под root, из каталога с `freellmapi-compose.yml` и `freellmapi.env.example` (`scp` в
+`/root`). Шаги идемпотентны: существующий `.env` не перезаписывается.
+
+```bash
+install -d -m 755 /opt/ccs-freellmapi
+install -m 644 /root/freellmapi-compose.yml /opt/ccs-freellmapi/freellmapi-compose.yml
+if [ ! -f /opt/ccs-freellmapi/.env ]; then (umask 077
+  sed -e "s|{FREELLMAPI_ENCRYPTION_KEY}|$(openssl rand -hex 32)|" \
+      /root/freellmapi.env.example > /opt/ccs-freellmapi/.env); fi
+chown root:root /opt/ccs-freellmapi/.env && chmod 600 /opt/ccs-freellmapi/.env
+cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml up -d
+```
+
+До `healthy` — ~15 с. **Сразу после старта — первичная настройка** (пока дашборд никем не
+занят). Запрос с хоста приходит в контейнер с адреса docker-моста, а не с loopback,
+поэтому нужен одноразовый код из лога (`First-run setup code: …`); после настройки код
+гаснет. Без этого шага первую учётку заберёт любой процесс хоста, дотянувшийся до порта.
+
+```bash
+umask 077; B=http://127.0.0.1:3001; F=/root/rr-freellmapi-admin.json
+[ -f $F ] || jq -n --arg p "$(openssl rand -hex 16)" '{email:"freellmapi-admin@rr.local",password:$p}' > $F
+CODE=$(docker logs freellmapi 2>&1 | sed -n 's/.*First-run setup code: //p' | tail -1)
+TOKEN=$(jq --arg c "$CODE" '. + {setupCode:$c}' $F \
+  | curl -s -H 'Content-Type: application/json' -d @- $B/api/auth/setup | jq -r .token)
+KEY=$(curl -s -H "Authorization: Bearer $TOKEN" $B/api/settings/api-key | jq -r .apiKey)
+sed -i "s|^FREELLM_BEARER_KEY=.*|FREELLM_BEARER_KEY=$KEY|" /opt/ccs-freellmapi/.env
+```
+
+Ключ из `FREELLM_BEARER_KEY` переносится в `LlmProviders.freellmapi.ApiKey`
+`/opt/ccs/app/appsettings.Local.json` при выкладке (Р5-д/Р6), в трекер и чат не пишется.
+Дашборд в браузере — через поддомен с паролем (Р24, «Доступ к дашборду FreeLLMAPI» ниже)
+или через туннель: `ssh -L 3001:127.0.0.1:3001 root@87.228.24.16`, затем
+`http://localhost:3001`; вход в сам дашборд — из `/root/rr-freellmapi-admin.json`.
+
+### Перенос данных с Host A
+
+**Состояние на 2026-12-08: данных нет.** Дамп `freellmapi-data.tar.gz` и `.env`
+(`ENCRYPTION_KEY`, `FREELLM_BEARER_KEY`) с Host A `192.168.7.65` ждём от владельца; с
+`worker` Host A недоступен (`No route to host`). Поднят чистый экземпляр: ключей
+провайдеров 0, учётка дашборда — наша служебная.
+
+Когда дамп будет (оба файла — `scp` в `/root`, права 600):
+
+```bash
+tar -tzf /root/freellmapi-data.tar.gz | head   # где лежит freeapi.db: в корне архива или в data/
+cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml stop
+docker run --rm --entrypoint sh -v freellmapi-data:/data -v /root:/in:ro \
+  ghcr.io/tashfeenahmed/freellmapi@sha256:d8abf575de736efde81482a42143e142a4b40662ebd47a75d740b32bc110d788 \
+  -c 'rm -rf /data/* && tar -xzf /in/freellmapi-data.tar.gz -C /data && chown -R node:node /data && ls -la /data'
+# .env: ENCRYPTION_KEY и FREELLM_BEARER_KEY — значениями с Host A (ключ — пара к тому)
+docker compose -f freellmapi-compose.yml up -d
+```
+
+После переноса учётка дашборда — та, что была на Host A (`users` едет в дампе), наш
+`/root/rr-freellmapi-admin.json` к ней не подходит — удалить. Если в архиве есть
+верхний каталог (`data/…`), `freeapi.db` должен оказаться прямо в `/data` — поправить
+`-C`/`--strip-components=1`. Проверка — таблица ниже, плюс `GET /api/keys` с числом
+ключей > 0 и `GET /api/health` дашборда: ключи расшифровываются (иначе — не тот
+`ENCRYPTION_KEY`).
+
+Ручная настройка без дампа: в дашборде (Keys) добавить ключи бесплатных тарифов
+провайдеров — достаточно двух-трёх из «доступных с ВМ» ниже, каждый выдаётся на сайте
+провайдера по регистрации.
+
+### Проверка
+
+| Критерий | Команда | Факт 2026-12-08 |
+|---|---|---|
+| c1 контейнер | `docker inspect -f '{{.State.Health.Status}} {{.RestartCount}} {{.State.OOMKilled}}' freellmapi` | `healthy 0 false`, ~95 МиБ из 1 ГиБ |
+| c1 порт изнутри | `ss -lntp \| grep ':3001'` | только `127.0.0.1:3001` (`docker-proxy`) |
+| c1 порт снаружи | с `185.10.130.23` на `87.228.24.16:3001` + `tcpdump -ni eth0 'tcp port 3001'` на ВМ | только повторы SYN, ответа нет. Проверять `tcpdump`'ом: с `worker` исходящие идут через его TUN, `/dev/tcp` там врёт «connect» |
+| c2 ping | `curl -s http://127.0.0.1:3001/api/ping` | `200` `{"status":"ok",…}` |
+| c2 keys | `curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3001/api/keys` (сессия дашборда, см. ниже) | `200`, `[]` — ключей провайдеров 0; без токена — `401` |
+| Единый ключ | `curl -s -H "Authorization: Bearer $FREELLM_BEARER_KEY" http://127.0.0.1:3001/v1/models` | `200`, 323 модели каталога; без ключа — `401` |
+| Ход без ключей | `POST /v1/chat/completions` и `/v1/messages` с единым ключом | `503 no_provider` / `overloaded_error`: «437 models skipped: no key configured for their platform» — маршруты живы, провайдеров нет |
+| c3 секреты | `stat -c '%a %U:%G' /opt/ccs-freellmapi/.env`; `grep -c '^ENCRYPTION_KEY=[0-9a-f]\{64\}$'` | `600 root:root`, `1` |
+
+**`/api/keys` открывается сессией дашборда, а не единым ключом**: единым ключом — `401`
+(он только для `/v1`, `/mcp`). Сессия — вход учёткой дашборда:
+
+```bash
+TOKEN=$(curl -s -H 'Content-Type: application/json' -d @/root/rr-freellmapi-admin.json \
+  http://127.0.0.1:3001/api/auth/login | jq -r .token)
+```
+
+### Провайдеры и ключи (Р23)
+
+Сделано 2026-12-08 (Р23). Живые провайдеры **есть**, без Anthropic и без egress:
+
+| id | Платформа | Ключ | Модели | Статус | Ограничение |
+|---|---|---|---|---|---|
+| 1 | `ovh` (OVH AI Endpoints) | без ключа (анонимно) | 11 включено: `gpt-oss-20b/120b`, Llama 3.3 70B, Qwen3.x, Mistral Small 3.2… | `healthy` | ~2 запроса в минуту на модель с IP, на деле строже: под нагрузкой — `429` |
+| 2 | `aihorde` (AI Horde) | без ключа (анонимно) | 31, волонтёрские воркеры | `healthy` | очередь, часто `no worker` / `rate_limited`; запасной |
+| 5 | `custom` → `https://api.z.ai/api/coding/paas/v4` | **ВРЕМЕННЫЙ** ключ GLM владельца | `glm-5.3-flash` | `healthy` | тариф z.ai Coding Plan владельца — см. ниже |
+
+Модели-классификаторы OVH `Qwen3Guard-Gen-0.6B` (db id 177) и `Qwen3Guard-Gen-8B` (176)
+**выключены**: маршрут `auto:smart` уводил на них чат, и вместо ответа приходило «Safety:
+Safe». Синк каталога выключенное оператором обратно не включает (`catalog-sync.js`: «enabled=true
+never re-enables a model the user turned off»).
+
+**Временный ключ GLM.** Ключ — `LlmProviders.glm.ApiKey` боевого инстанса владельца на
+`worker` (`/opt/ccs/app/appsettings.Local.json`), разрешение владельца от 2026-12-08. На ВМ он
+лежит только в SQLite тома `freellmapi-data`, зашифрованный `ENCRYPTION_KEY`; в git, трекер и
+чат не попадал, на ВМ передавался через stdin `ssh`. В дашборде он подписан
+«ВРЕМЕННЫЙ: GLM владельца…». Почему `custom`, а не встроенная платформа `zhipu`: `zhipu` ходит
+на `open.bigmodel.cn` и уходит на `api.z.ai` только если bigmodel ключ **отверг** (401/403). Этот
+ключ bigmodel принимает, но отвечает `429 1309` «GLM Coding Plan истёк», а на `api.z.ai` тот
+же ключ живой. Поэтому endpoint задан явно; coding-путь выбран потому, что продукт ходит в z.ai
+по тому же тарифу (`/api/anthropic`), без поштучной оплаты токенов.
+
+Убрать временный ключ (под root на ВМ):
+
+```bash
+B=http://127.0.0.1:3001
+TOKEN=$(curl -s -H 'Content-Type: application/json' -d @/root/rr-freellmapi-admin.json $B/api/auth/login | jq -r .token)
+curl -s -H "Authorization: Bearer $TOKEN" $B/api/keys | jq -c '.[] | {id,platform,label,status}'   # найти строку «ВРЕМЕННЫЙ»
+curl -s -X DELETE -H "Authorization: Bearer $TOKEN" $B/api/keys/5                                 # id из списка
+```
+
+Модель `glm-5.3-flash` custom-endpoint'а уходит вместе с ключом. Бэкап тома (см. «Обновление и
+бэкап») ключ тоже содержит: после удаления старые архивы тома — с ключом.
+
+**Как добавить провайдера** — дашборд (Keys) или тот же API с сессией дашборда (`$TOKEN`
+выше; единым ключом `/api/*` отвечает `401`). Секрет — только через stdin или файл с правами
+600, не аргументом командной строки: аргументы видны в `ps` и истории shell.
+
+| Что | Запрос | Тело |
+|---|---|---|
+| Бесключевая платформа (`ovh`, `aihorde`, `kilo`) | `POST /api/keys` | `{"platform":"ovh","label":"…"}` — сервер хранит заглушку `no-key` |
+| Платформа каталога с ключом | `POST /api/keys` | `{"platform":"mistral","key":"…","label":"…"}`; список платформ — `GET /api/keys/providers` |
+| Свой OpenAI-совместимый endpoint | `POST /api/keys/custom` | `{"baseUrl":"https://…/v1","apiKey":"…","label":"…","models":[{"model":"id","supportsTools":true}]}` |
+| Проверка здоровья | `POST /api/health/check/{id}` | — ответ `{"status":"healthy"}` |
+| Выключить модель | `PATCH /api/models/{id}` | `{"enabled":false}`; id — из `GET /api/models` |
+| Удалить ключ | `DELETE /api/keys/{id}` | — |
+
+Пример с секретом из файла: `jq -n --rawfile k /root/key.txt '{platform:"mistral",key:($k|rtrimstr("\n"))}' | curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' --data-binary @- $B/api/keys`.
+
+**Без ключа и без egress** (проверено с ВМ 2026-12-08): живы `ovh` и `aihorde`. Не подходят:
+`kilo` — `403 Forbidden` по региону; `llm7` — сам `api.llm7.io` анонимно отвечает (модель
+`default` → `gemma4:31b`), но в бесплатном каталоге v0.16.27 у платформы 0 моделей, строку
+ключа пришлось удалить. Подключить его можно только как `custom` (`https://api.llm7.io/v1`,
+ключ — любая строка). `pollinations` в этой версии требует publishable-ключ: бесплатная квота
+— 1 pollen в час на IP.
+
+Сквозная проверка 2026-12-08 (единый ключ из `.env`, с хоста):
+
+| Запрос | Модель запроса | `X-Routed-Via` | Ответ |
+|---|---|---|---|
+| `POST /v1/chat/completions` | `auto` | `ovh/gpt-oss-20b` | `200`, «Париж» (122 токена) |
+| `POST /v1/chat/completions`, `stream:true` | `auto` | OVH Llama 3.3 70B | SSE-чанки с `OK` |
+| `POST /v1/messages` | `auto` / `auto:fast` | `ovh/Mistral-Small-3.2…` / `ovh/gpt-oss-120b` | `200`, `OK`, `end_turn` |
+| `POST /v1/messages`, `stream:true` | `auto` | — | полный набор событий: `message_start` … `message_stop` |
+| `POST /v1/chat/completions` | `glm-5.3-flash` | `custom/glm-5.3-flash` | `200`, «Париж» (78 токенов) |
+| `POST /v1/messages` | `glm-5.3-flash` / `auto:smart` | `custom/glm-5.3-flash` | `200`, `OK` |
+| без ключа | `auto` | — | `401` |
+
+### Провайдеры и egress
+
+Сеть провайдеров из контейнера на 2026-12-08 (до Р23 ключей не было). Доступность
+эндпоинтов провайдеров **из контейнера** (`fetch` изнутри `freellmapi`, `sing-box`
+выключен — выход прямой через `eth0`):
+
+| Доступен напрямую (2xx или 401 «нужен ключ») | Закрыт по региону |
+|---|---|
+| Mistral (`401`), Zhipu `open.bigmodel.cn` (`401`), z.ai (`401`), SiliconFlow (`401`), ModelScope (`200`), Hugging Face Router (`200`), Ollama Cloud (`200`), LLM7 (`200`), Pollinations (`200`), GitHub Models (`200`), Cloudflare API (`404` на корне — отвечает) | Groq (`403 Forbidden`), Google Gemini (`403 Permission denied`), OpenRouter (`403 Access denied by security policy`), Cerebras (`403`), Cohere (`403`), NVIDIA NIM (`451`) |
+
+Основу бесплатного пула (Groq, Gemini, OpenRouter, Cerebras) с ВМ напрямую не достать.
+Варианта два:
+- **egress Р20** (`sing-box`, TUN): весь исходящий трафик хоста и контейнеров уходит в
+  прокси, RU — напрямую. Включится после регистрации учётки `rr-selectel` на TUIC-серверах
+  (раздел «Egress»); после — повторить таблицу.
+- **прокси внутри FreeLLMAPI** (дашборд → настройки прокси; в логе старта
+  `[proxy] Not configured — outbound requests go direct`) — если TUN на хосте не нужен.
+
+### Подключение в продукт
+
+> **С 2026-12-08 (Р27б) FreeLLMAPI от продукта отключён**: записи `LlmProviders.freellmapi`
+> в `appsettings.Local.json` нет, провайдер площадки — OpenCode Go («Переход на OpenCode Go»
+> ниже). Контейнер `freellmapi` живёт дальше и продуктом не используется; раздел ниже — на
+> случай возврата.
+
+`LlmProviders.freellmapi` в `/opt/ccs/app/appsettings.Local.json` (шаблон — раздел
+«Конфиг»): `AnthropicBaseUrl` = `http://127.0.0.1:3001` (CLI сам добавляет
+`/v1/messages`), `ApiBaseUrl` = `http://127.0.0.1:3001/v1` (OpenAI-совместимые фоновые
+вызовы), `ApiKey` = `FREELLM_BEARER_KEY`. Бэкенд на хосте ходит по loopback; песочница
+(`docker0`) до `127.0.0.1` хоста не дотягивается и в FreeLLMAPI напрямую не ходит.
+
+**Модели (Р23, доработка ревью Р22).** Записи `freellmapi` в `appsettings.json` нет, поэтому
+шаблон несёт свой курируемый список: `Models` = `auto`, `auto:fast`, `auto:smart` (алиасы
+маршрутизатора FreeLLMAPI, он сам выбирает живого провайдера). Слоты `TierStrong`/`TierMedium`/`TierWeak`
+= `auto:smart`/`auto`/`auto:fast`, `MediumModel`=`auto`, `SmallModel`=`auto:fast`,
+`QueryModelsApi`=`false`, `SupportsImages`=`false`. Без `Models` провайдер включён, но чат
+его не выберет: ход резолвит провайдера по id модели (`LlmProviderRegistry.ResolveByModel` →
+`FindModel`). Сторож `SelectelLocalTemplateTests` поднимает настоящий реестр поверх
+`appsettings.json` и шаблона и проверяет: каждый id ведёт в `freellmapi` и не занят другим
+провайдером, слоты ссылаются на `Models`.
+
+**`QueryModelsApi: true` и `ModelPrefixes` не ставим — намеренно**, хотя ревью Р22 предлагало.
+`/v1/models` FreeLLMAPI отдаёт 326 **голых** id без префиксов платформ (`glm-5.3-flash`,
+`gpt-oss-20b`, `zhipuai-glm-4.5-air`), так что префиксы `openai/`, `zhipu/` ничего не поймают.
+Опрос вывалил бы эти id в каталог под `freellmapi`, и выбор такой модели сломал бы ход двумя
+способами. Первый — id уезжает в базового провайдера: либо совпал с его моделью
+(`glm-5.3-flash` есть у `glm`), либо начинается с его ключа (`gpt-oss-20b` → `gpt`,
+`kimi-…` → `kimi`, `minimax-…` → `minimax`, `deepseek-…` → `deepseek`: префикс по умолчанию
+равен `Key`, среди префиксов выигрывает самый длинный). Ход уйдёт напрямую к этому провайдеру
+с его ключом (`glm` — в z.ai) или в отказ «провайдер не настроен». Второй — остальные id (без
+владельца и без префикса) уходят в родной Claude, а он с этой ВМ отвечает 403. Конкретную
+модель FreeLLMAPI можно добавить в `Models` руками, если её id не занят базовыми провайдерами
+(сторож это проверит).
+
+**Ограничение: container-пользователи до FreeLLMAPI не доходят.** CLI песочницы получает
+`ANTHROPIC_BASE_URL` провайдера как есть (`LlmProviderRegistry.BuildCliEnv` →
+`DockerProcessRunner.BuildTurnEnv`, loopback переписывается только у MCP-серверов —
+`ClaudeSession.RewriteLoopbackUrl`), и `127.0.0.1:3001` внутри контейнера — это сам контейнер.
+Шлюз `/gw/t/{turnId}/llm`, через который бэкенд на хосте сходил бы в loopback сам, включается
+только флагами провайдера (`NormalizeToolInputArrays`, `Scrub*`/`RestoreHistoryThinking`, локальная
+модель со статистикой), не по признаку песочницы. Пользователи по умолчанию —
+`ExecutionEnvironment=local` (CLI на хосте), у них чат через `freellmapi` работает.
+Container-пользователей на `freellmapi` не переводить, пока это не исправлено в продукте
+(дефект в трекере). Публиковать порт `3001` на `docker0` вместо шлюза не стоит: единый ключ
+FreeLLMAPI окажется в env хода внутри песочницы, а шлюз подменяет его заглушкой.
+
+Учесть: loopback-порт достаётся любому процессу хоста, включая local-ходы агентов от
+`ccs`. `/v1` закрыт единым ключом, дашборд — учёткой; первичная настройка закрыта сразу
+после старта (см. «Установка»).
+
+### Слоты моделей и фоновые действия (Р27)
+
+> **С Р27б слоты — `deepseek-v4.1-flash` провайдера OpenCode Go**, а не `auto*` FreeLLMAPI
+> («Переход на OpenCode Go» ниже). Механика ниже та же: глобальные слоты плюс `tier:medium` у мест.
+
+Сделано 2026-12-08 (Р27). **Без этого шага стенд ходит в Anthropic, а он здесь не залогинен**:
+пустой глобальный слот = «дефолт CLI» (родной Claude) → «Not logged in · Please run /login».
+Слоты `TierStrong/Medium/Weak` в `LlmProviders.freellmapi` шаблона — это слоты
+*провайдера*, а не инстанса: продукт их сам в слоты инстанса не переносит.
+
+Второй источник того же отказа — фоновые места с дефолтом «Локальная»: локали на ВМ нет
+(`ollama.enabled=false`), и такое место падает не в слот, а в модель действия (`haiku`, то есть
+в Claude). Поэтому каждому текстовому месту маршрут ставится явно.
+
+| Что | Значение | Где хранится |
+|---|---|---|
+| Глобальные слоты strong / medium / weak | `auto:smart` / `auto` / `auto:fast` | `/srv/ccs/data/app-settings.json` |
+| Личные слоты пользователей | пусто, наследуют глобальные (у новых пользователей тоже пусто) | `users.json` |
+| Все текстовые фоновые места (64, включая «Состав команды персон» `persona-ai-team`) | `tier:medium` → `auto` | `/srv/ccs/data/local-actions.json` |
+| Агентные места («Новый чат», «Чат с персоной», «Исполнитель задач», знакомство/онбординг) | не переопределены: идут на свой уровень по каталогу, то есть в глобальный слот | — |
+| Места с картинками (`character-photo-angle`, `character-photo-emotion`) | не тронуты: у FreeLLMAPI `SupportsImages=false`, сервер маршрут без зрения отклоняет (400) | — |
+
+Оба файла лежат в `data/`, поэтому переживают выкатку и попадают в бэкап. Нужно повторить
+после чистой установки или потери `data/`.
+
+**Через интерфейс** (админ): аватар → «Модели и расход» (диплинк `#/models`). Вкладка
+«Модели» — три слота «Модели по умолчанию»: выбрать «FreeLLM Smart / Auto / Fast».
+Вкладка «Применение» — места: исполнитель «Средняя» для каждого текстового места, а в строке
+**«Сейчас пойдёт»** видно итоговую модель места.
+
+**Через API** (под root на ВМ; пароль из `/root/rr-ccs-admin.txt` на экран не попадает):
+
+```bash
+B=http://127.0.0.1:5000
+T=$(jq -n --arg p "$(tr -d '\n' < /root/rr-ccs-admin.txt)" '{username:"admin",password:$p}' \
+  | curl -s -H 'Content-Type: application/json' -d @- $B/api/auth/login | jq -r .token)
+H="Authorization: Bearer $T"
+# 1. Глобальные слоты (патч: незаданные поля не трогаются)
+curl -s -X PUT -H "$H" -H 'Content-Type: application/json' \
+  -d '{"modelTierStrong":"auto:smart","modelTierMedium":"auto","modelTierWeak":"auto:fast"}' $B/api/settings
+# 2. Все текстовые неагентные места -> tier:medium (ожидается 200 на каждое)
+for k in $(curl -s -H "$H" $B/api/usage | jq -r '.ollama.actions[] | select(.agentic==false and .input=="text") | .key'); do
+  curl -s -o /dev/null -w "$k %{http_code}\n" -X PUT -H "$H" -H 'Content-Type: application/json' \
+    -d '{"route":"tier:medium"}' $B/api/admin/local-actions/$k
+done
+# 3. «Сейчас пойдёт» — серверный резолв места
+for p in chat-new persona-ai-team chat-title; do curl -s -H "$H" "$B/api/models/preview?place=$p" | jq -c '{model,source}'; done
+```
+
+Откат: удалить строки из `local-actions.json` (или «Вернуть значение из конфигурации» у места) и
+очистить слоты (`""` в `PUT /api/settings`). При неработающем Claude откат вернёт тот же отказ.
+
+**Проверка 2026-12-08:**
+
+| Критерий | Как | Факт |
+|---|---|---|
+| c1 слоты | `GET /api/settings`; `jq` по `users.json` | `auto:smart`/`auto`/`auto:fast`; у `admin`, `andrey`, `rr-qa-container` личные слоты `null` |
+| «Сейчас пойдёт» | `GET /api/models/preview?place=…` | `chat-new` → `auto:smart` (`instance-slot`); `persona-ai-team`, `chat-title` → `auto` (`place-assignment`) |
+| c2 чат | новый чат `admin` (`POST /api/chats`) + `POST /api/sessions/{id}/messages` | ответ «Париж» за 4 с; в журнале FreeLLMAPI (`GET /api/analytics/requests`, сессия дашборда) — запрос `claude-code` → `custom/glm-5.3-flash`, `success` |
+| `X-Routed-Via` | `POST /v1/messages` единым ключом | `auto`, `auto:fast` → `200`, `custom/glm-5.3-flash`; `auto:smart` — см. ниже |
+| c3 генератор состава | `POST /api/personas/ai/team` во временном проекте | `200`, 4 черновика (аналитик, дизайнер, фронтендер, ревьюер); вызовы — `custom/glm-5.3-flash`, все `success`. Первый вызов вернул пустой `members` при успешном ответе модели: бесплатная модель не всегда даёт разбираемый JSON, повтор кнопкой помогает |
+| «Not logged in» | `journalctl --since <старт проверки> \| grep -ci 'not logged in'` | `0` |
+
+**Грабля `auto:smart`:** в FreeLLMAPI добавлен ключ `nvidia` (id 7), маршрутизатор через раз
+выбирает «GLM 5.3 Flash (NV)», NVIDIA отвечает `451`, и клиент получает `502` без перехода к
+живому провайдеру. Ход чата выживает за счёт повтора CLI, но с лишним кругом. Дефект `58f8320b`.
+Лечится в FreeLLMAPI (выключить модель nvidia или ключ), слоты продукта не трогать.
+
+### Переход на OpenCode Go (Р27б)
+
+Сделано 2026-12-08 по решению владельца: FreeLLMAPI снят с продукта, провайдер площадки —
+**OpenCode Go** (подписка владельца на `opencode.ai`). ВМ ходит в `opencode.ai` напрямую, без
+egress. Блок провайдера — в шаблоне ([`appsettings.Local.rr.example.json`](appsettings.Local.rr.example.json),
+`LlmProviders.opencode`), сторож — `SelectelLocalTemplateTests.OpenCode_GoШлюзИПлейсхолдерКлюча`.
+
+| Что | Значение |
+|---|---|
+| Шлюз | `https://opencode.ai/inference/go`: Anthropic — `/anthropic` (CLI добавляет `/v1/messages`), OpenAI — `/openai/v1`. Старый адрес `/zen/go/v1` требует `x-opencode-session` и для CLI не годится |
+| Ключ | персональный ключ Console, **Restricted → Models: Request** (или All). Ключ **Read only** видит каталог и `/v1/usage`, но на вызов отвечает `403 «This API key can't call models»` |
+| Сессия | `x-opencode-session` не нужен: Go распознаёт родной заголовок сессии Claude Code |
+| Модели | `deepseek-v4.1-flash` (по умолчанию: все три слота, `MediumModel`, `SmallModel`), `kimi-k3.1-pro`, `qwen4-max`, `glm-5.4`, `minimax-m4`, `minimax-m3.1-flash`, `gemini-4-argon`; окно ~1 млн, картинки на входе у всех |
+| Пересечения | id начинаются с ключей базовых провайдеров (`kimi`, `deepseek`, `minimax`, `glm`), но точного совпадения с их `Models` нет — ход ведёт точное совпадение в `opencode`, сторож это держит |
+| DeepSeek | работает **только при регионе Global** в Console → Settings → Privacy → Regions. Без него — `400 «hosted outside Europe and the United States»`, и падает всё, что стоит на слоте по умолчанию, включая фоновые места |
+| Хранение запросов | у Gemini 4 Argon — до 55 дней (условия Google), у остальных шести — 0 |
+| Лимиты | общая квота подписки: 5 часов — 20 % месяца, неделя — 50 %; остаток — `GET https://opencode.ai/inference/go/v1/usage` с тем же ключом |
+
+**Шаги на ВМ** (под root; ключ — из файла, на экран не выводится):
+
+```bash
+umask 077; C=/opt/ccs/app/appsettings.Local.json
+cp -p $C /root/appsettings.Local.pre-opencode.json           # откат — вернуть этот файл и рестарт
+# ключ: printf '%s' "<ключ>" | ssh root@87.228.24.16 'umask 077; cat > /root/rr-opencode-key.txt'
+jq --rawfile k /root/rr-opencode-key.txt --slurpfile t /root/appsettings.Local.rr.example.json '
+  del(.LlmProviders.freellmapi)
+  | .LlmProviders.opencode = ($t[0].LlmProviders.opencode | .ApiKey = ($k|rtrimstr("\n")))' \
+  /root/appsettings.Local.pre-opencode.json > /root/new.json
+install -o ccs -g ccs -m 600 /root/new.json $C && rm /root/new.json
+systemctl --user -M ccs@ restart ccs                          # дождаться /api/health = 204
+```
+
+Затем глобальные слоты — тем же `PUT /api/settings`, что в «Слоты моделей и фоновые действия»,
+со значениями `deepseek-v4.1-flash`. Фоновые места трогать не нужно: они на `tier:medium` и
+идут за слотом. **Слоты меняются после рестарта**: пока `freellmapi` снят, а слоты ещё `auto*`,
+ход уходит в родной Claude («Not logged in»).
+
+Проверка ключа и моделей до переключения (ожидается `200 "OK"` у каждой):
+
+```bash
+K=$(cat /root/rr-opencode-key.txt)
+for m in deepseek-v4.1-flash kimi-k3.1-pro qwen4-max glm-5.4 minimax-m4 minimax-m3.1-flash gemini-4-argon; do
+  printf '%s' "{\"model\":\"$m\",\"max_tokens\":300,\"messages\":[{\"role\":\"user\",\"content\":\"Reply with: OK\"}]}" \
+  | curl -s -o /tmp/o -w "$m %{http_code} " -H "Authorization: Bearer $K" -H 'anthropic-version: 2023-06-01' \
+      -H 'Content-Type: application/json' --data-binary @- https://opencode.ai/inference/go/anthropic/v1/messages
+  jq -c '[.content[]?|select(.type=="text")|.text][0] // .error' /tmp/o
+done; rm -f /tmp/o
+```
+
+**Проверка 2026-12-08:**
+
+| Что | Факт |
+|---|---|
+| Модели напрямую | `kimi-k3.1-pro`, `qwen4-max`, `glm-5.4`, `minimax-m4`, `minimax-m3.1-flash`, `gemini-4-argon` — `200 "OK"` за 1–5 с; `deepseek-v4.1-flash` — `400`, регион Global не включён |
+| Каталог продукта | `GET /api/models` — 7 моделей провайдера `opencode`, `freellmapi` нет |
+| «Сейчас пойдёт» | `chat-new` → `deepseek-v4.1-flash` (`instance-slot`); `persona-ai-team`, `chat-title` → `deepseek-v4.1-flash` (`place-assignment`) |
+| Чат на `glm-5.4` | «Париж» за 5 с |
+| Чат по умолчанию | `API Error: 400 … Select Global …` — ждёт региона Global |
+
+**Старые чаты** заморожены на `auto`/`auto:smart` и без `freellmapi` уходят в родной Claude:
+продолжать в новом чате или «Продолжить на …» (`POST /api/chats/{id}/migrate-provider`,
+только владелец чата).
+
+### Доступ к дашборду FreeLLMAPI
+
+Сделано 2026-12-08 (Р24). Веб-морда открыта владельцу снаружи через Caddy; сам сервис
+по-прежнему слушает только `127.0.0.1:3001`.
+
+| Что | Значение |
+|---|---|
+| URL | `https://freellm.87.228.24.16.sslip.io` |
+| Первый замок — `basic_auth` Caddy | логин `andrey`, пароль — `/root/rr-freellm-web.txt` на ВМ (root 600) |
+| Второй замок — вход в дашборд | учётка из `/root/rr-freellmapi-admin.json` |
+| TLS | Let's Encrypt (HTTP-01), выпущен 2026-12-08, издатель `YE1`, продление — Caddy сам |
+| Сайт | [`freellm-web.caddy`](freellm-web.caddy) → `/etc/caddy/sites.d/freellm-web.caddy` (root:caddy 640) |
+
+**Почему часть `/api/*` с Bearer идёт мимо `basic_auth`.** После входа дашборд шлёт на
+`/api/*` свой `Authorization: Bearer <сессия>`, и он вытесняет Basic, который браузер
+подставил бы сам. Без исключения `basic_auth` отбил бы каждый такой запрос, и дашборд не
+работал бы. Исключение — **allow-list**, а не «весь `/api` кроме…»: мимо `basic_auth` с
+Bearer идут только префиксы, которые FreeLLMAPI v0.16.27 монтирует за `requireAuth`
+(`server/src/app.ts`: `keys`, `client-profiles`, `conversations`, `logs`, `models`,
+`profiles`, `fallback`, `embeddings`, `media`, `search`, `decisions`, `analytics`, `health`,
+`free-tier`, `settings`, `premium`, `backups`, `cache`, `compression`, `update`), и
+сессионные `/api/auth/status`, `me`, `logout`, `change-email`, `change-password`. Без живой
+сессии они отвечают `401` самого FreeLLMAPI. Единственный из них, что отвечает и без сессии, —
+`/api/auth/status` (`needsSetup`, `authenticated`, `email` только своей сессии): его зовёт
+дашборд с Bearer, содержимое безобидно.
+
+Всё остальное — за `basic_auth`, в том числе любой новый `/api`-путь будущих версий:
+точки без сессии (`/api/auth/login`, `setup`, `desktop-session`, `forgot-password`,
+`reset-password`), `/api/ping`, Ollama-совместимый прокси (`/api/tags`, `version`, `show`,
+`chat`, `generate`, `embed` и `POST /api/embeddings` ровно — легаси-эмбеддинги единым ключом)
+и весь `/v1`. Значит, перебирать пароль дашборда снаружи без пароля Caddy нельзя, а единым
+ключом наружу не сходить. `/api/auth/desktop-session` с Bearer получит `401` Caddy — это не
+поломка: в Docker-установке (`FREEAPI_DESKTOP` не задан, `Host` не loopback) дашборд его не
+зовёт, а сервер ответил бы `403`. Плейграунд дашборда, который ходит в `/v1` с единым
+ключом, через поддомен не работает — для него есть туннель.
+
+**Обновил FreeLLMAPI — сверь allow-list** в `freellm-web.caddy` с `app.use('/api/…',
+requireAuth, …)` нового `server/src/app.ts`: новый раздел дашборда без строки в списке
+получит `401` Caddy (отказ в закрытую сторону), а путь, переставший требовать сессию, из
+списка надо убрать. Регистр путей в правиле строгий: `/API/KEYS` уходит в `basic_auth`.
+Сторож шаблона — `SelectelLocalTemplateTests.FreeLlmWeb_*`.
+
+Установка (под root, `freellm-web.caddy` — `scp` в `/root`). Пароль передаётся
+`caddy hash-password` через stdin, а не аргументом — иначе он виден в `ps`:
+
+```bash
+P=/root/rr-freellm-web.txt
+[ -f $P ] || (umask 077; openssl rand -base64 24 > $P)
+H=$(tr -d '\n' < $P | caddy hash-password)
+install -d -o root -g caddy -m 750 /etc/caddy/sites.d
+(umask 027; sed "s|{FREELLM_WEB_HASH}|$H|" /root/freellm-web.caddy > /etc/caddy/sites.d/freellm-web.caddy)
+chown root:caddy /etc/caddy/sites.d/freellm-web.caddy
+CCS_DOMAIN=87.228.24.16.sslip.io caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy
+```
+
+Поддомен обязан стоять в `ALLOWED_HOSTS` в [`freellmapi-compose.yml`](freellmapi-compose.yml).
+Без него FreeLLMAPI ответит `403` на любой запрос с этим `Host`. После правки списка —
+`docker compose -f freellmapi-compose.yml up -d` (контейнер пересоздаётся, том остаётся).
+Смена домена — поменять имя в обоих файлах, сертификат Caddy выпустит сам.
+
+**Сменить пароль:** перегенерировать файл и пересобрать сайт той же командой:
+`rm /root/rr-freellm-web.txt`, затем установка целиком (новый `openssl rand`, новый хеш,
+`reload`). Браузер переспросит пароль при следующем запросе.
+
+**Закрыть доступ:** удалить сайт и перезагрузить Caddy. Основной сайт `{$CCS_DOMAIN}` это не
+задевает, пустой `sites.d` допустим.
+
+```bash
+rm /etc/caddy/sites.d/freellm-web.caddy && systemctl reload caddy
+```
+
+Для полной уборки ещё вернуть `ALLOWED_HOSTS: localhost` в compose (`up -d`) и удалить
+`/root/rr-freellm-web.txt`. Сертификат Caddy догниёт в своём хранилище сам.
+
+Проверка 2026-12-08 с внешней точки (`worker`, не с ВМ):
+
+| Критерий | Команда | Факт |
+|---|---|---|
+| c1 TLS | `openssl s_client -connect freellm.87.228.24.16.sslip.io:443 …` \| `openssl x509 -noout -issuer -subject -enddate`; `curl` без `-k` | `CN = freellm.87.228.24.16.sslip.io`, `Let's Encrypt YE1`, до 2027-03-08; `ssl_verify_result=0` |
+| c2 без пароля | `curl -o /dev/null -w '%{http_code}' https://freellm.87.228.24.16.sslip.io/` | `401`; неверный пароль — `401`; `/api/ping` без пароля — `401` |
+| c2 с паролем | `curl -K <файл с user = "andrey:…">` (не `-u`, чтобы пароль не попал в `ps`) | `200 text/html`, `<title>FreeLLMAPI · Unified LLM Router</title>`; `/api/ping` — `200` |
+| Дашборд целиком | вход `POST /api/auth/login` с Basic → `GET /api/keys` с Bearer-сессией без Basic | токен сессии получен, `/api/keys` — `200`; мусорный Bearer — `401`; `/api/auth/login` и `/v1/models` с Bearer без Basic — `401` |
+| c3 порт 3001 | на ВМ `ss -lntp \| grep 3001` и `tcpdump -ni eth0 'tcp port 3001'` во время `nc -vz 87.228.24.16 3001` с `worker` | слушает только `127.0.0.1:3001`; на `eth0` — только повторы SYN с `185.10.130.23`, ответа нет (timeout). «succeeded» у `nc` на `worker` — его локальный TUN, не ВМ |
+| ALLOWED_HOSTS | `docker inspect freellmapi` → `Config.Env`; `curl http://127.0.0.1:3001/api/ping` | `localhost,freellm.87.228.24.16.sslip.io`, `healthy`, `200` |
+
+### Обновление и бэкап
+
+1. Новый тег — релиз `vX.Y.Z` с digest'ом (`GET https://ghcr.io/v2/tashfeenahmed/freellmapi/manifests/vX.Y.Z`,
+   заголовок `docker-content-digest`), не `latest`. Сверить в `CHANGELOG` релиза
+   переменные окружения (`ENCRYPTION_KEY`, `ALLOWED_HOSTS`, `FREEAPI_DB_PATH`).
+2. Бэкап тома (SQLite с WAL — только при остановленном контейнере):
+   ```bash
+   cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml stop
+   tar -C /var/lib/docker/volumes/freellmapi-data/_data -czf /srv/ccs-backup/freellmapi-$(date +%F).tar.gz .
+   docker compose -f freellmapi-compose.yml start
+   ```
+   плюс копия `/opt/ccs-freellmapi/.env` в архив секретов — **вместе**: архив тома без
+   `ENCRYPTION_KEY` бесполезен.
+3. Правка тега в репозитории, выкладка `freellmapi-compose.yml` в `/opt/ccs-freellmapi/`,
+   `pull` и `up -d`; миграции БД сервис гонит сам при старте. Проверка — таблица выше.
+   Откат — старый тег и восстановление тома из архива (миграции вниз не откатываются).
+
+`ENCRYPTION_KEY` при обновлении не менять.
+
+### Замена на другой провайдер
+
+FreeLLMAPI — провайдер для тестов, не единственный путь. Переход на другой (например,
+`glm` или ключ заказчика):
+
+1. В `/opt/ccs/app/appsettings.Local.json` вписать ключ в `LlmProviders.<другой>.ApiKey`
+   (`glm` уже есть в шаблоне; у провайдеров из `appsettings.json` адреса берутся оттуда).
+2. `LlmProviders.freellmapi.ApiKey` — пустая строка: пустой ключ = провайдер выключен.
+3. Перезапуск `ccs.service`; назначения слотов и мест — в диалоге «Поставщики моделей».
+4. Контейнер можно оставить (не мешает) или погасить — «Откат» ниже.
+
+### Откат
+
+```bash
+cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # том freellmapi-data остаётся
+```
+
+Плюс `LlmProviders.freellmapi.ApiKey` в продукте — пустая строка (иначе ходы на этот
+провайдер упадут отказом соединения). Полное удаление с данными — `down -v`, затем
+`rm -rf /opt/ccs-freellmapi /root/rr-freellmapi-admin.json`; ключи провайдеров при этом
+теряются безвозвратно, если нет бэкапа тома с его `ENCRYPTION_KEY`. Правил ufw FreeLLMAPI
+не заводит — снимать нечего; веб-морду закрыть отдельно (`rm /etc/caddy/sites.d/freellm-web.caddy`,
+`systemctl reload caddy`) — иначе поддомен будет отвечать `502`.
+
+### Открытые пункты FreeLLMAPI
+
+| # | Пункт | Состояние |
+|---|---|---|
+| 1 | Дамп `freellmapi-data.tar.gz` и `.env` с Host A `192.168.7.65` | ждём от владельца. С Р23 есть живые провайдеры (OVH и AI Horde без ключа, GLM по временному ключу). Перенос дампа **заменит** том целиком: ключи Р23 пропадут, временный GLM — тоже |
+| 5 | Временный ключ GLM владельца (`custom`, id 5) | убрать, когда появятся постоянные ключи (дамп Host A, ключи заказчика или egress Р20) — «Провайдеры и ключи» |
+| 6 | Container-пользователи не доходят до `127.0.0.1:3001` | дефект продукта: ход песочницы с loopback-провайдером должен идти через шлюз `/gw`; до исправления — только `local`-пользователи |
+| 2 | Groq / Gemini / OpenRouter / Cerebras / Cohere / NVIDIA закрыты по региону | после включения egress Р20 — повторить таблицу «Провайдеры и egress» |
+| 3 | `MemoryMax` `ccs-agents.slice` с учётом FreeLLMAPI | учтён по факту (0,5 ГиБ на 0,12 ГиБ замера) в пересчёте 16G → 13G, «Расчёт `MemoryMax`»; применить на ВМ до Р12 |
+| 4 | Бэкап тома `freellmapi-data` вместе с `.env` в offsite | Р13 |
+| 7 | `auto:smart` через раз уходит в `nvidia` → `451` → `502` | дефект `58f8320b`; с Р27б FreeLLMAPI продуктом не используется |
+| 8 | DeepSeek на OpenCode Go | включить регион Global в Console → Settings → Privacy, затем повторить проверку «Чат по умолчанию» |
+
+## Первый старт
+
+Сделано 2026-12-08 (Р6) по SSH `root@` / `ccs@87.228.24.16`.
+
+### Ревизия и доставка
+
+| Что | Значение |
+|---|---|
+| Ревизия | **`feat/rr-selectel` `4dfd4b17f`**, а не `master`: в `master` нет фиксов площадки (порты песочницы на loopback Р21, JWT OnlyOffice Р19) и фикса `/api/health` ниже; образ песочницы Р4 собран с этой же ветки. Переход на `master` — после мержа фичи, обычным обновлением (Р15) |
+| Доставка | приватный репозиторий на ВМ не клонируется — `git bundle create … feat/rr-selectel` на `worker` → `scp` → `git clone` в `/opt/ccs/staging/repo` (история нужна: версия агента — `rev-list --count`); следующая ревизия — инкрементальным bundle `<старый>..feat/rr-selectel` и `git pull --ff-only` |
+| Пакеты сборки | `apt-get install zip libc6-dev`: без `zip` не пакуется агент win-x64, без `libc6-dev` не линкуется статический `pty-bridge` |
+| Сборка | под `ccs`: `PUBLISH_DIR=/opt/ccs/app AGENT_RELEASES=/opt/ccs/agent-releases BUILD_FRONTEND=1 BUILD_DIFY=1 scripts/ops/publish-linux.sh` — ~10 мин с фронтом; `[ Module Federation DTS ] Error … #TYPE-001` в логе фронта не фатальны. Релиз агента `1.13064.0` |
+
+> **Грабля для Р15:** `publish-linux.sh` переключает каталог `rsync --delete` и **возвращает
+> `appsettings.Production.json`** на каждой выкатке. До старта после каждой сборки:
+> `rm -f /opt/ccs/app/appsettings.Production.json` (иначе Kestrel уйдёт на 443 с
+> Windows-сертификатами и старт упадёт).
+
+### Конфиг
+
+`appsettings.Local.json` собран из шаблона `jq`'ом прямо на ВМ — секреты читаются из файлов
+и не печатаются: `{DIFY_API_KEY}` ← `/root/rr-dify-knowledge-key`, `{ONLYOFFICE_JWT_SECRET}` ←
+`JWT_SECRET` из `/opt/ccs-onlyoffice/.env`, `{FREELLM_BEARER_KEY}` ← `/opt/ccs-freellmapi/.env`,
+`{DOMAIN}` = `87.228.24.16.sslip.io`, `{DIFY_NAMESPACE}` = `rr`. Копия — `/root/appsettings.Local.p6.json`
+(root 600). Заведены `/srv/ccs/sandbox-projects` (ccs 750) и `/srv/ccs-backup/{data,secrets}` (ccs 700).
+
+**`DataPath` — путь к файлу `projects.json`**, каталог данных — его родитель. Шаблон Р5 задавал
+каталог `/srv/ccs/data`, и первый старт положил `users.json`, `jwt-secret.txt` и прочее в
+`/srv/ccs`. Исправлено (шаблон и сторож `SelectelLocalTemplateTests`), данные перенесены в
+`/srv/ccs/data` при остановленном сервисе.
+
+### Перехват пароля админа
+
+1. `data/users.json` нет → `systemctl --user -M ccs@ start ccs`; дождаться `/api/health` = 204.
+2. Пароль — из журнала (`journalctl _UID=1000 --since <старт> -o cat | grep -oP 'Пароль: \K[A-Za-z0-9]+'`)
+   в переменную скрипта, на экран не выводится.
+3. Вход старым паролем → `PUT /api/auth/password` с новым (`openssl rand`, 24 символа, JSON —
+   через stdin, не аргументами `curl`).
+4. Проверка: новый — `200`, старый — `401`.
+5. Вычистка: `journalctl --rotate`, удалить архивы журнала, где встречается стартовый пароль
+   (`grep -rlaF` по `/var/log/journal` — нашёлся только `user-1000@….journal`), затем
+   `grep` по `/var/log/journal`, `/srv/ccs`, `/opt/ccs`, `/home/ccs` — 0 совпадений.
+
+| Учётка | Среда | Где пароль |
+|---|---|---|
+| `admin` (admin) | `local` | `/root/rr-ccs-admin.txt` (root 600) — владелец забирает сам по SSH-ключу площадки; в чат и трекер не пишется |
+| `rr-qa-container` (user) | `container` | `/root/rr-qa-container.txt` (root 600) |
+
+Остальные пользователи — только `container` (у `local` Bash агента видит весь `data/`, включая
+`jwt-secret.txt`). Среду задавать при создании: смена при существующих чатах запрещена.
+
+### Найдено на первом старте
+
+- **`/api/health` → 500** при `Subsystems:deploy:Enabled=false`: `HealthController` требовал
+  `BuildIdProvider`, который регистрирует только подсистема `deploy`. Фикс в ядре — `4dfd4b17f`
+  (`TryAddSingleton<BuildIdProvider>` после `AddSubsystems`), дефект есть и в `master`.
+- **`DataPath`** — см. «Конфиг».
+
+### Проверка
+
+С ВМ — через Caddy (`curl --resolve 87.228.24.16.sslip.io:443:127.0.0.1`), c1 ещё и снаружи с `worker`.
+
+| Критерий | Факт 2026-12-08 |
+|---|---|
+| c1 `/api/health` | `HTTP/2 204`, `x-build: 20261208-140717` (и снаружи с `worker`) |
+| c2 вход `admin` | новый пароль — `200`, стартовый — `401` |
+| c3 права | `600 ccs:ccs` — `appsettings.Local.json` и `/srv/ccs/data/jwt-secret.txt` |
+| c4 10 минут | `journalctl --user -u ccs` (от `ccs`) с 14:10:31: 43 строки, `Unhandled exception`/`Application startup exception` — 0, `warn`/`fail`/`crit` — 0, `NRestarts=0` |
+| c5 выключенные подсистемы | `/api/video` `404`, `/api/deploy` `404`, `/api/plugins` `503`, `/api/projects` `200` |
+| c6 Dify / DS | `200` / `200`; DS → бэкенд `host.docker.internal:5000` — `204` |
+| c7 конфиг | `jq -e …` — exit 0 |
+
+### Открытые пункты первого старта
+
+| # | Пункт | Состояние |
+|---|---|---|
+| 1 | Базы знаний: создание и смысловой поиск | после решения по эмбеддингам (D-Р17); базу в Р6 не создавали |
+| 2 | Открытие документа OnlyOffice в браузере | после дефектов a7139ef7 / 8b424993 (Р19, адрес) |
+| 3 | Порты песочницы снаружи (Р21) | контейнер `cc-sandbox` ещё не создан (ходов `rr-qa-container` не было); проверить снаружи после первого хода |
+| 4 | Модель: egress (`sing-box`) выключен, подписок нет | ходы — только через `freellmapi` и только у `local` (см. «FreeLLMAPI» → «Подключение в продукт») |
+| 5 | `appsettings.Production.json` возвращается каждой выкаткой | регламент Р15: удалять до старта или исключить из `rsync` скрипта |
+
+## Агент устройства
+
+Раздача агента локальных проектов (ADR-016) — анонимные ручки `/agent/*` на этом же сервере.
+Как она устроена, смотри в [device-agent-distribution.md](../../docs/architecture/device-agent-distribution.md),
+разделы «Раздача» и «Операции». Сделано 2026-12-08 (Р7) по SSH `root@87.228.24.16` и снаружи с `worker`.
+
+### Где что лежит
+
+| Что | Значение |
+|---|---|
+| Каталог релизов | `/opt/ccs/agent-releases/{версия}/`: `manifest.json`, `agent-{v}-win-x64.zip` и `agent-{v}-linux-x64.tar.gz` (ccs). Лежит вне `/opt/ccs/app`, поэтому `rsync --delete` выкатки его не трогает. Хранятся последние `AGENT_KEEP` версий, по умолчанию 4 |
+| Указатель текущей версии | `/opt/ccs/app/agent-release.json`: `DeviceAgent:ReleasePointerPath` пуст, указатель лежит рядом со сборкой. Пишет его `publish-linux.sh` |
+| `DeviceAgent:ReleasesPath` | `/opt/ccs/agent-releases` (в `appsettings.Local.json`). Пустое значение — `/agent/*` отвечают 503 |
+| `DeviceAgent:CliVersion` | **пусто намеренно**: устройства получают версию CLI хоста из `claude --version`. Сейчас это **2.1.337**, та же версия, что в образе песочницы и в `~ccs/.local/share/claude/versions`. Песочница монтирует версии хоста, поэтому все три версии совпадают автоматически (см. «Песочница» → «Версия CLI»). Пин нужен только в аварии: если CLI хоста не отвечает (тогда устройства получат «харнес не готов») или устройства надо удержать на старой версии. Если пин задан, при каждом обновлении CLI хоста его нужно двигать руками, иначе устройства отстанут от хоста. Сервис видит CLI по `PATH` юнита: `/home/ccs/.local/bin/claude` |
+| Состояние на 2026-12-08 | указатель **1.13064.0** = `1.$(git rev-list --count 4dfd4b17f).0`, это ревизия сервера из `build-id.txt`. В каталоге 1.13063.0 и 1.13064.0. Журнал: `Раздача агента: текущая версия 1.13064.0, RID win-x64, linux-x64, версий в каталоге 2` |
+
+Дефект `c3a3d927` (хвост `+sha8` в имени каталога) здесь не проявляется: в каталоге и в
+манифесте каноническая версия, а `+sha8` есть только в `InformationalVersion`.
+
+### Правило «версия агента = версия сервера»
+
+Версия агента — `1.<git rev-list --count HEAD>.0` того же чекаута, из которого собран сервер.
+Агент узнаёт `AgentLatestVersion` в ack на своё hello. После рестарта сервера агент
+переподключается, видит новую версию и обновляется сам по `/agent/{v}/{rid}/{file}`. Правило
+держится, если сервер и агент собираются **одним прогоном** скрипта. Поэтому при каждом
+обновлении:
+
+1. Чекаут `/opt/ccs/staging/repo` содержит **полную историю**: доставка bundle'ом с
+   `git pull --ff-only` («Первый старт» → «Ревизия и доставка»). Shallow-клон даёт другой
+   `rev-list --count`, и номер версии уедет. Дерево чистое (`dirty=False` в `build-id.txt`).
+   Иначе версия получит хвост `-dirty.<TS>`.
+2. Собирать штатной командой из «Первый старт» → «Ревизия и доставка» **без** `SKIP_AGENT` и
+   `AGENT_ONLY`.
+   - `SKIP_AGENT=1` выходит до `switch_server`, и сервер тоже не переключится.
+   - `AGENT_ONLY=1` (только агент, пишет указатель в `PUBLISH_DIR`) — лишь для починки
+     раздачи при неизменной ревизии сервера: `PUBLISH_DIR=/opt/ccs/app AGENT_RELEASES=/opt/ccs/agent-releases AGENT_ONLY=1 scripts/ops/publish-linux.sh`.
+3. Проверить лог сборки. Строка `warning:` о сборке агента означает, что агент не собрался.
+   Тогда скрипт копирует **прошлый** указатель, и сервер новый, а агент старый. Это нарушение
+   правила: чинить сборку и выкатывать заново.
+4. Сверка после старта (с ВМ):
+
+```bash
+cd /opt/ccs/staging/repo
+sha=$(sed -n 's/^sha=//p' /opt/ccs/app/build-id.txt)
+want="1.$(git -c safe.directory=$PWD rev-list --count "$sha").0"
+got=$(jq -r .version /opt/ccs/app/agent-release.json)
+served=$(curl -s --resolve 87.228.24.16.sslip.io:443:127.0.0.1 https://87.228.24.16.sslip.io/agent/manifest.json | jq -r .version)
+echo "want=$want pointer=$got served=$served"; [ "$want" = "$got" ] && [ "$got" = "$served" ]
+```
+
+Откат агента вместе с сервером и без пересборки описан в device-agent-distribution.md, раздел
+«Операции». Автоматизация сверки — Р15.
+
+### Проверка
+
+Снаружи с `worker`, `D=https://87.228.24.16.sslip.io`, без токена:
+
+| Критерий | Факт 2026-12-08 |
+|---|---|
+| c1 `/agent/install.sh`, `/agent/install.ps1`, `/agent/manifest.json` | GET `200`, HEAD `200`. Для сравнения `/api/projects` без токена — `401`: Caddy пропускает `/agent/*` анонимно, а не весь сайт |
+| c2 версия | `manifest.json` `.version` = `1.13064.0` = свежайший каталог в `/opt/ccs/agent-releases` = `agent-release.json` |
+| c3 архивы | оба RID в манифесте. `/agent/1.13064.0/win-x64/…zip` — `200`, sha256 `d58e72e9…02ce`. `/agent/1.13064.0/linux-x64/…tar.gz` — `200`, sha256 `5d5705d1…c334`. Оба совпадают с манифестом |
+| отказы | чужая версия и чужой RID — `404`. `manifest.json` отдаётся с `cache-control: no-store` |
+
+### Открытые пункты агента
+
+| # | Пункт | Состояние |
+|---|---|---|
+| 1 | Сопряжение реального устройства и ход на нём | Р11: нужны ОС и прокси машин разработчиков и доступ к `downloads.claude.ai` («Решения заказчика» № 8). С ВМ `downloads.claude.ai` отвечает 403 |
+| 2 | Сверка «агент = сервер» в скрипте обновления | Р15 |
+
+## Решения заказчика
+
+Вопросы из разреза `2f815b01` §6. Для модели, домена, сайзинга, обновлений и git
+TBD недопустим: пока они открыты, Р1 не закрыт.
+
+| # | Вопрос | Ответ заказчика | Что от ответа зависит |
+|---|---|---|---|
+| 1 | Модель: подписки Claude через `setup-token`, API-ключ провайдера, отечественный провайдер или своя GPU; нужен ли egress-прокси до Anthropic из РФ | TBD | `ClaudeSubscriptions` / `LlmProviders`, `LlmGateway:AllowSubscriptions`, `Sandbox:Proxy`, прокси хоста (Р3, Р5) |
+| 2 | Домен (или поддомен) и делегирование записи | TBD | `{DOMAIN}` в шаблоне, сертификат, A-запись (Р2, Р3) |
+| 3 | 152-ФЗ и срок хранения бэкапов | TBD | выбор провайдера модели, Dify/память на ПДн, ротация архивов (Р13) |
+| 4 | Число пользователей и параллельных ходов | TBD | размер ВМ, `MemoryMax` `ccs-agents.slice`, CPU песочницы (Р2, Р3) |
+| 5 | Нужны ли общие проекты (`SharedProjects`, dark launch) | TBD | `SharedProjects:Enabled` и флаг `shared-projects` |
+| 6 | Кто инициирует обновления: наш `deploy-linux.sh` по SSH или CI заказчика | TBD | регламент обновлений, доступ CI к ВМ (Р15) |
+| 7 | Git: GitHub или GitLab, облако или self-hosted, HTTPS или SSH-remote, сервисный аккаунт или PAT на пользователя | TBD | путь А (Р8) или Б (Р9–Р10), egress 443/22, связность с self-hosted |
+| 8 | ОС и прокси машин разработчиков, доступ к `downloads.claude.ai` | TBD | агент устройства (macOS не поддерживается), Р7, Р11 |
+| 9 | Опции: медиа, Dify, OnlyOffice, плагины, сферы, телеметрия | TBD (по умолчанию в шаблоне всё выключено) | `Subsystems:*`, `DynamicModules`, `Dify:*`, `Telemetry:*` |
+| 10 | Бакет для offsite и кто держит архив секретов | TBD | `Backup:Path`/`SecretsPath`, выгрузка в объектное хранилище (Р13) |
+
+## Конфиг
+
+Единственное место машинного и секретов — `/opt/ccs/app/appsettings.Local.json`
+(в репозиторий не едет: `.gitignore`).
+
+**`appsettings.Production.json` на ВМ не выкладывается.** Это конфиг Windows-боя:
+его секция `Kestrel` (`https://0.0.0.0:443` и сертификаты `C:\certs\...`) на Linux
+роняет старт хоста. Если по какой-то причине он всё же оказался рядом — из него
+вырезается секция `Kestrel` целиком (иначе та же ошибка «The endpoint Https is
+missing the required 'Url' parameter» из ревью Р5). На ВМ едут только
+`appsettings.json` → `appsettings.Local.json`: последний перекрывает всё, включая
+эндпоинт `http://0.0.0.0:5000` из секции `Kestrel`.
+
+### Как получить
+
+```bash
+install -o ccs -g ccs -m 600 deploy/selectel/appsettings.Local.rr.example.json \
+  /opt/ccs/app/appsettings.Local.json
+nano /opt/ccs/app/appsettings.Local.json   # замена плейсхолдеров и секретов
+```
+
+Права 600 — не перестраховка: в файле живут секреты (ключи LLM-провайдеров,
+токены подписок Claude), читать его должен только ОС-пользователь ccs, от которого работает сервер.
+
+### Опциональные значения
+
+Плейсхолдер-значения у опциональных полей (`Sandbox:Proxy`, `DeviceAgent:CliVersion`,
+`LlmProviders.glm.ApiKey`) в шаблоне не используются — там пустые строки: плейсхолдер
+уехал бы в рантайм как значение. Заполнять их только при необходимости:
+- `Sandbox:Proxy` — egress-прокси песочницы; пусто — прямой выход.
+- `DeviceAgent:CliVersion` — пин версии claude CLI для устройств; пусто — за версией хоста.
+- `LlmProviders.glm.ApiKey` — API-ключ (вариант Б модели); пусто = провайдер выключен.
+
+### Плейсхолдеры
+
+| Плейсхолдер | Что вписать |
+|---|---|
+| `{DOMAIN}` | домен инсталляции — `AllowedHosts`, `Cors:AllowedOrigins` и `OnlyOffice:AllowedCallbackHosts` |
+| `{CLAUDE_OAUTH_TOKEN}` | токен от `claude setup-token` (вариант А) — в реальной записи пул ClaudeSubscriptions |
+| `{DIFY_API_KEY}` | dataset-ключ Knowledge API — генерится в консоли Dify (Knowledge → API) **после первого старта** Dify (Р17, п.2); формат `dataset-...`, не путать с flask-секретом `SECRET_KEY` из `.env` compose Dify — с ним Knowledge API вернёт 401 |
+| `{DIFY_NAMESPACE}` | **`rr`** — неймспейс контура RR на Dify (Р17, раздел «Dify» → «Неймспейс»); пустой на общем Dify смешал бы контуры. Ключ для `{DIFY_API_KEY}` лежит на ВМ в `/root/rr-dify-knowledge-key` |
+| `{ONLYOFFICE_JWT_SECRET}` | секрет OnlyOffice DS — совпадает с `JWT_SECRET` контейнера DS (Р18/Р19); при JWT_ENABLED=true пустой или незаменённый плейсхолдер = редактор не откроется |
+| `{OPENCODE_API_KEY}` | персональный ключ OpenCode Console (`oc_sk_…`) с правом **Models: Request** — провайдер площадки `LlmProviders.opencode` (Р27б, раздел «FreeLLMAPI» → «Переход на OpenCode Go»). На ВМ — `/root/rr-opencode-key.txt` (root 600) |
+
+Оба варианта модели (`ClaudeSubscriptions` — подписки, `LlmProviders` — API-ключ провайдера)
+лежат в шаблоне комментарием `#comment`; выбор — Р1, п.1.
+`LlmGateway:Enabled=true` и `LlmGateway:Egress:Enabled=true` обязательны для локальных проектов (ADR-016).
+
+### host.docker.internal на Linux
+
+`Sandbox:McpApiUrl`, `AllowedHosts` и `OnlyOffice:BackendUrl` в шаблоне используют
+`host.docker.internal`. На Linux-Docker этот адрес **не резолвится по умолчанию** —
+контейнер песочницы запускается с `--add-host=host.docker.internal:host-gateway`
+(в compose — `extra_hosts`), требование внесено в шаг Р4; контейнер OnlyOffice DS —
+с `extra_hosts: host.docker.internal:host-gateway` (Р18). Без него контейнер песочницы не увидит
+бэкенд, и ходы container-пользователей упадут на MCP-вызовах; без него DS не дотянется
+до бэкенда по `OnlyOffice:BackendUrl`, и callback сохранения не дойдёт.
+
+### Где лежат секреты
+
+- Ключи LLM-провайдеров, токены подписок Claude, ключ Dify — **только** в
+  `appsettings.Local.json`; отслеживаемые `appsettings*.json` секретов не содержат.
+- Секреты инстанса (`jwt-secret.txt`, `vapid-keys.json`, `module-keys.json`,
+  `mcp-secrets.json`, `plugin-secrets.json`) сервер генерирует сам в `data/`
+  (каталог `DataPath` — `/srv/ccs/data`) при первом старте.
+  Их резервная копия — отдельный архив `ccs-secrets-*.zip` в `Backup:SecretsPath`
+  (`/srv/ccs-backup/secrets`).
+- Архивы `data/` — в `Backup:Path` (`/srv/ccs-backup/data`). Оба каталога бэкапа —
+  на отдельном томе от `DataPath`, лучше — бакет объектного хранилища Selectel (Р13):
+  на той же ВМ они погибнут вместе с ней.
+- `.credentials.json` профилей claude (`data/claude-profiles/`) в бэкапы не попадают никогда.
+- Пароль первого админа печатается в лог **один раз** при первом старте (Р6) — перехватить его
+  из `docker logs`/`journalctl`, потом сменить в профиле.
+
+### Что выключено в шаблоне
+
+`Subsystems: deploy, video, yandex, tts, images, backgrounds, plugins — Enabled=false`;
+`DynamicModules` 3/5/6 (imageeditor, audioeditor, videoeditor) — `Enabled=false`;
+`LocalMedia`, `PowerControl`, `RemoteCommands`, Telemetry (бэкенды и алерты),
+`Forgejo` — выключены; `WebDav:NtlmUserFile` пустой (только Basic по HTTPS);
+`Desktop:AllowSameHostPairing=false` — отладочная дыра в бою не нужна.
+
+**Включены** (Р5-д, плейсхолдеры заменить при установке): Dify (базы знаний —
+`Dify:ApiUrl/ApiKey/Namespace`, `Subsystems:knowledge:Enabled=true` — явно;
+`Dify:IndexingTechnique=economy` — поиск только по ключевым словам, пока нет модели
+эмбеддингов, раздел «Dify» → «Эмбеддинги») и OnlyOffice
+(редактор документов — `ServerUrl` loopback `:8090`, `BackendUrl` — docker-мост
+`host.docker.internal`, как проверяет критерий приёмки Р18; `JwtSecret` — тот же секрет,
+что `JWT_SECRET` контейнера DS).
+
+### Проверка шаблона
+
+Шаблон стережёт тест `SelectelLocalTemplateTests`
+(`backend/ClaudeHomeServer.Tests/Deploy/`): парсинг, каждый ключ жив в
+`appsettings.json`/`appsettings.Production.json` или у известных опций кода,
+индексы `DynamicModules` совпадают с `Key` модулей, машинных значений нет,
+`Dify:IndexingTechnique=economy`. Compose-файлы площадки (`*-compose.yml`) стережёт
+`SelectelComposeGuardTests` там же: порты только на `127.0.0.1`, образы с тегом версии
+(не `latest`), каждая переменная — обязательная `${VAR:?}`, кроме путей `*_DATA_DIR`.

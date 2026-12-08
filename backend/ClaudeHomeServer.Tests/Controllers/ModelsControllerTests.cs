@@ -143,6 +143,56 @@ public class ModelsControllerTests : IClassFixture<TestWebApplicationFactory>
         providers.GetProperty("claude").GetProperty("costTier").GetString().Should().Be("expensive");
     }
 
+    // Контракт /api/models (Р29): providers[].available — «провайдер может провести ход»
+    // (единая точка LlmProviderAvailability). Пикер композера (Р30) скрывает группы с
+    // available=false. Инцидент стенда RR: модели Claude висели в пикере без подписки
+    // Anthropic, любой ход падал «Not logged in».
+    [Fact]
+    public async Task Get_ПризнакДоступностиПровайдера()
+    {
+        using var factory = new TestWebApplicationFactory
+        {
+            ExtraConfig =
+            {
+                ["LlmProviders:cloud-test:DisplayName"] = "Облачный тестовый",
+                ["LlmProviders:cloud-test:ApiKey"] = "test-key",
+                ["LlmProviders:cloud-test:AnthropicBaseUrl"] = "https://api.example.com/anthropic",
+                // Запись без ключа (не локальный) — ход не пройдёт
+                ["LlmProviders:empty-test:DisplayName"] = "Без ключа",
+                ["LlmProviders:empty-test:AnthropicBaseUrl"] = "https://api.example.com/anthropic",
+            },
+        };
+        var client = factory.CreateAuthenticatedClient();
+
+        var response = await client.GetAsync("/api/models");
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = JsonSerializer.Deserialize<JsonElement>(await response.Content.ReadAsStringAsync());
+        var providers = body.GetProperty("providers");
+
+        providers.GetProperty("cloud-test").GetProperty("available").GetBoolean().Should().BeTrue();
+        providers.GetProperty("empty-test").GetProperty("available").GetBoolean().Should().BeFalse();
+
+        // Тестовый хост: пул подписок пуст, профиль CLI пуст (TestWebApplicationFactory),
+        // appsettings.Testing.json токенов не задаёт → claude недоступен. Env-токен
+        // CLAUDE_CODE_OAUTH_TOKEN (если прод-машина экспортировала его в шелл) — вне
+        // контроля теста, поэтому проверка claude срабатывает только на чистом env.
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN")))
+            providers.GetProperty("claude").GetProperty("available").GetBoolean().Should().BeFalse();
+
+        // Подписка в конфиге → claude доступен (то же правило, что в юнит-тестах
+        // LlmProviderAvailabilityTests, но через живой ответ эндпоинта)
+        using var factoryWithSub = new TestWebApplicationFactory
+        {
+            ExtraConfig = { ["ClaudeSubscriptions:second:OAuthToken"] = "tok-setup" },
+        };
+        var clientWithSub = factoryWithSub.CreateAuthenticatedClient();
+        var responseWithSub = await clientWithSub.GetAsync("/api/models");
+        responseWithSub.StatusCode.Should().Be(HttpStatusCode.OK);
+        var bodyWithSub = JsonSerializer.Deserialize<JsonElement>(await responseWithSub.Content.ReadAsStringAsync());
+        bodyWithSub.GetProperty("providers").GetProperty("claude").GetProperty("available")
+            .GetBoolean().Should().BeTrue();
+    }
+
     [Fact]
     public async Task Preview_ЯчейкаПерсоныБезУровня_ИдётМодельюЯчейки()
     {

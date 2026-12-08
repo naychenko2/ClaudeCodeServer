@@ -10,6 +10,7 @@ using ClaudeHomeServer.Services.Auth;
 using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Services.Composition.Llm;
 using ClaudeHomeServer.Services.Composition.Notifications;
+using ClaudeHomeServer.Services.Deploy;
 using ClaudeHomeServer.Services.Knowledge;
 using ClaudeHomeServer.Services.Devices;
 using ClaudeHomeServer.Services.Docs;
@@ -38,6 +39,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.StaticFiles;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Yarp.ReverseProxy.Forwarder;
 
 JwtSecurityTokenHandler.DefaultMapInboundClaims = false;
@@ -777,6 +779,12 @@ builder.Services.AddSubsystems(builder.Configuration,
     // CoreSeamsGlue (реализация sink'а и сервисы вертикали подключаются CS-2/CS-3),
     // обязательных зависимостей от неё вне вертикали нет.
     new ClaudeHomeServer.Services.ChatSearch.ChatSearchSubsystem());
+
+// X-Build у /api/health (ADR-010) читает HealthController — ядро, а регистрирует провайдер
+// подсистема `deploy`. При `Subsystems:deploy:Enabled=false` (площадки без выкатки из чата,
+// шаблон Selectel) её Register не вызывается, и активация контроллера давала 500 на каждый
+// пинг здоровья. TryAdd: включённая подсистема уже положила свой экземпляр — он и остаётся.
+builder.Services.TryAddSingleton<BuildIdProvider>();
 
 // Строки ядра состава (S2b-1): функциональность продукта, которая не `IAppSubsystem` —
 // сессии и чат, проекты, вход, файлы. Они всегда в процессе, гейта не имеют и в панели

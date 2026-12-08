@@ -114,4 +114,33 @@ public class DockerProcessRunnerEnvTests : IDisposable
 
         env.Should().NotContainKey("CLAUDE_CODE_OAUTH_TOKEN");
     }
+
+    // Р28 (блокер Р12): провайдер на loopback хоста изнутри песочницы недостижим —
+    // адрес переписывается на шлюз в единой точке подмены (SandboxGatewayRewriter).
+    // Мутация «снять вызов RewriteProviderEnv из BuildTurnEnv» → этот тест красный.
+    [Fact]
+    public void BuildTurnEnv_ПереписываетLoopbackПровайдераНаШлюз()
+    {
+        var runner = CreateRunner("owner-1");
+
+        var env = runner.BuildTurnEnv(new Dictionary<string, string>
+        {
+            ["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:3001",
+        });
+
+        env["ANTHROPIC_BASE_URL"].Should().Be("http://host.docker.internal:3001");
+    }
+
+    [Fact]
+    public void BuildTurnEnv_ВнешнийАдресПровайдераНеТрогает()
+    {
+        var runner = CreateRunner("owner-1");
+
+        var env = runner.BuildTurnEnv(new Dictionary<string, string>
+        {
+            ["ANTHROPIC_BASE_URL"] = "https://api.minimax.io/anthropic",
+        });
+
+        env["ANTHROPIC_BASE_URL"].Should().Be("https://api.minimax.io/anthropic");
+    }
 }

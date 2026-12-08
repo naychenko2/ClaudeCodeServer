@@ -170,6 +170,10 @@ class СелекторЗатронутыхТестов(unittest.TestCase):
     def test_agent_install_даёт_монолит(self):
         self.assertEqual([MONOLITH], out(["M\tdeploy/agent-install/install.sh"]))
 
+    def test_площадка_selectel_даёт_монолит(self):
+        # шаблон и compose-файлы площадки читают SelectelLocalTemplateTests/SelectelComposeGuardTests
+        self.assertEqual([MONOLITH], out(["M\tdeploy/selectel/dify-compose.yml"]))
+
     def test_воркер_audio_даёт_images(self):
         self.assertEqual([IMAGES], out(["M\tdeploy/comfyui/audio/workers/worker_acestep.py"]))
 

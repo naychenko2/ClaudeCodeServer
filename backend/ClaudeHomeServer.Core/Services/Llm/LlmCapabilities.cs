@@ -35,7 +35,15 @@ public sealed record LlmCapabilities(
     // Аккаунты провайдера (LlmProviders:{key}:Accounts) — только когда их больше одного.
     // Фронт рисует по карточке лимитов на аккаунт (/api/providers/{ключ аккаунта}/usage).
     // Ключи доступа сюда не попадают никогда: только ключ аккаунта и подпись.
-    IReadOnlyList<LlmAccountInfo>? Accounts = null);
+    IReadOnlyList<LlmAccountInfo>? Accounts = null,
+    // Может ли провайдер провести ход (Р29): единая точка резолва —
+    // LlmProviderAvailability.IsAvailable. CLI-провайдер — ключ задан и провайдер
+    // включён; claude — есть рабочий OAuth-профиль/подписка (пул ClaudeSubscriptions
+    // либо вход основного аккаунта), а не просто наличие бинарника CLI. В ответе
+    // /api/models пикер скрывает группы недоступных провайдеров. НЕ путать с
+    // Configured: у claude оно всегда true (плитка поставщиков его не ломает).
+    // Дефолт true — реальное значение ставит только ModelsController.
+    bool Available = true);
 
 // Аккаунт провайдера для UI: ключ («opencode-go#2», у основного — ключ провайдера) и подпись.
 public sealed record LlmAccountInfo(string Key, string Label);

@@ -1,0 +1,41 @@
+# Веб-морда FreeLLMAPI наружу (Р24): TLS Let's Encrypt + basic_auth перед дашбордом.
+# Ставится в /etc/caddy/sites.d/freellm-web.caddy (root:caddy 640), основной Caddyfile
+# подхватывает его через import. {FREELLM_WEB_HASH} — bcrypt-хеш пароля (caddy hash-password),
+# подставляется на ВМ при установке; сам пароль — /root/rr-freellm-web.txt (600), в git не едет.
+# Закрыть доступ — удалить файл и systemctl reload caddy (README, «Доступ к дашборду FreeLLMAPI»).
+#
+# Сервис по-прежнему слушает только 127.0.0.1:3001. Поддомен обязан стоять в ALLOWED_HOSTS
+# freellmapi-compose.yml: Caddy передаёт Host клиента как есть, иначе FreeLLMAPI ответит 403.
+
+freellm.87.228.24.16.sslip.io {
+	# Дашборд после входа шлёт на /api/* свой заголовок Authorization: Bearer <сессия>, и он
+	# вытесняет Basic, который браузер подставил бы сам, — basic_auth такие запросы отбил бы,
+	# дашборд не работал бы. Поэтому мимо basic_auth идёт только ALLOW-LIST: префиксы, которые
+	# FreeLLMAPI v0.16.27 монтирует за requireAuth (server/src/app.ts: непрошедшая сессия = 401),
+	# и сессионные точки /api/auth (status, me, logout, change-email, change-password). Всё
+	# прочее — за basic_auth: вход, первичная настройка, сброс пароля, desktop-session, /api/ping,
+	# Ollama-совместимый прокси (/api/tags, /api/chat, …) и любой новый /api-путь будущих версий.
+	# POST ровно на /api/embeddings — легаси-эмбеддинги Ollama (единым ключом), он тоже за
+	# basic_auth. /api/auth/status отвечает и без сессии, но его зовёт дашборд с Bearer, а
+	# содержимое безобидно (needsSetup, authenticated, email только своей сессии). Регистр путей
+	# в regexp строгий: /API/KEYS уходит в basic_auth (отказ в закрытую сторону). /v1 наружу не
+	# пропускается вовсе (без Basic — 401 Caddy). Обновил FreeLLMAPI — сверь список с app.ts.
+	@dashboard_api {
+		header Authorization "Bearer *"
+		path_regexp ^/api/(?:(?:keys|client-profiles|conversations|logs|models|profiles|fallback|embeddings|media|search|decisions|analytics|health|free-tier|settings|premium|backups|cache|compression|update)(?:/.*)?|auth/(?:status|me|logout|change-email|change-password))$
+		not {
+			method POST
+			path /api/embeddings
+		}
+	}
+	handle @dashboard_api {
+		reverse_proxy 127.0.0.1:3001
+	}
+
+	handle {
+		basic_auth {
+			andrey {FREELLM_WEB_HASH}
+		}
+		reverse_proxy 127.0.0.1:3001
+	}
+}

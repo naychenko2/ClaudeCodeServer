@@ -1,0 +1,64 @@
+# OnlyOffice Document Server (редактор документов) рядом с AI Home на ВМ Selectel — Р18
+# плана «Развёртывание AI Home для Russia Running». Устройство, установка и обновление —
+# README.md, раздел «OnlyOffice: установка и обновление».
+#
+# Инварианты:
+#   - Наружу не публикуется НИЧЕГО: единственный порт — 127.0.0.1:8090 (бэкенд на хосте
+#     ходит по loopback и проксирует /web-apps/* и версионные пути). Опубликованные
+#     Docker'ом порты идут мимо ufw, поэтому 0.0.0.0 здесь недопустим.
+#   - Образ — только по тегу версии, не latest.
+#   - JWT включён всегда: без него DS — открытый редактор для любого, кто дотянется до
+#     порта. JWT_SECRET — только из .env рядом с этим файлом (права 600, не в git), тот же,
+#     что OnlyOffice:JwtSecret в appsettings.Local.json продукта. Пустой секрет DS заменил
+#     бы случайным (и продукт перестал бы с ним совпадать) — поэтому ${JWT_SECRET:?}.
+#   - Лимит памяти — 3 ГиБ (заложен в расчёт MemoryMax ccs-agents.slice).
+#   - Сеть — своя, с фиксированным именем моста br-ccs-office: правило ufw
+#     «вход с br-ccs-office на 5000» открывает DS путь к бэкенду (callback сохранения).
+#
+# Запуск (на ВМ, root): docker compose -f /opt/ccs-onlyoffice/onlyoffice-compose.yml up -d
+
+name: ccs-onlyoffice
+
+services:
+  documentserver:
+    image: onlyoffice/documentserver:10.0.0.1
+    container_name: onlyoffice-ds
+    restart: always
+    environment:
+      JWT_ENABLED: "true"
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET не задан в .env}
+      JWT_HEADER: Authorization
+      # DS скачивает документ и шлёт callback на http://host.docker.internal:5000 —
+      # это приватный адрес моста; без разрешения фильтр запросов DS его режет.
+      # Адреса метаданных облака (169.254.0.0/16) остаются закрытыми.
+      ALLOW_PRIVATE_IP_ADDRESS: "true"
+      ALLOW_META_IP_ADDRESS: "false"
+      WOPI_ENABLED: "false"
+      # Менеджер плагинов при старте ходит в интернет за обновлениями — не нужен.
+      PLUGINS_ENABLED: "false"
+    ports:
+      - "127.0.0.1:8090:80"
+    extra_hosts:
+      # На Linux имя не резолвится само; host-gateway = адрес docker0 (172.17.0.1).
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ${DS_DATA_DIR:-/srv/ccs-onlyoffice}/data:/var/www/onlyoffice/Data
+      - ${DS_DATA_DIR:-/srv/ccs-onlyoffice}/lib:/var/lib/onlyoffice
+      - ${DS_DATA_DIR:-/srv/ccs-onlyoffice}/logs:/var/log/onlyoffice
+      - ${DS_DATA_DIR:-/srv/ccs-onlyoffice}/fonts:/usr/share/fonts/truetype/custom
+    mem_limit: 3g
+    memswap_limit: 3g
+    # healthcheck — из образа: curl http://127.0.0.1/healthcheck = "true".
+    networks:
+      - office
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  office:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-ccs-office

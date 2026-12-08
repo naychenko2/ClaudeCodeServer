@@ -158,6 +158,23 @@ public sealed class SandboxManager
         finally { _lock.Release(); }
     }
 
+    // Адрес публикации preview-портов на хосте — ТОЛЬКО loopback. Docker пишет правила
+    // iptables мимо ufw, публикация без адреса (0.0.0.0 + [::]) открывает диапазон в
+    // интернет (дефект 605c559a, площадка Selectel). Внутрь ходят preview-форвардер и
+    // LoopbackResolver с хоста: IPv4 127.0.0.1 пробуется первым, ::1 — только фолбэк.
+    // Изменяемое internal лишь ради теста «ConfigHash зависит от адреса публикации».
+    internal static string PortPublishHost = "127.0.0.1";
+
+    // Полная форма -p «{хост}:{хостовой диапазон}:{контейнерный диапазон}». Одна и та же
+    // строка идёт и в args запуска, и в payload ConfigHash: смена публикации обязана
+    // пересоздать живой контейнер, иначе он останется с прежними правилами iptables.
+    internal static string PortPublishSpec(SandboxOptions opts)
+    {
+        var start = opts.PortRangeStart;
+        var end = start + opts.PortRangeSize - 1;
+        return $"{PortPublishHost}:{start}-{end}:{start}-{end}";
+    }
+
     // Pure-вариант для тестов: путь к SystemPrompts задаётся параметром, чтобы тесты
     // работали во временном каталоге и не трогали общий bin/SystemPrompts (см. ревью
     // 2026-09-05, H-3). Прод-код идёт через приватную BuildRunArgs ниже.
@@ -170,7 +187,6 @@ public sealed class SandboxManager
         string? hostCliVersions = null,
         string? pluginsHostDir = null)
     {
-        var portEnd = opts.PortRangeStart + opts.PortRangeSize - 1;
         // Каталога нет (поставка без карты — bareProvider.SystemPromptFile пустой или
         // BareMode не используется) — bind-mount подавляем, чтобы не плодить пустой
         // каталог в контейнере.
@@ -187,7 +203,7 @@ public sealed class SandboxManager
             "-v", $"{opts.ProjectsRoot}:{ProjectsMount}",
             "-v", $"{profilesHostDir}:{ProfilesMount}",
             "-v", $"{tmpHostDir}:{TmpMount}",
-            "-p", $"{opts.PortRangeStart}-{portEnd}:{opts.PortRangeStart}-{portEnd}",
+            "-p", PortPublishSpec(opts),
             "--add-host", "host.docker.internal:host-gateway",
         };
         if (systemPromptsExists)
@@ -261,7 +277,7 @@ public sealed class SandboxManager
         var pluginsExists = pluginsHostDir is not null && Directory.Exists(pluginsHostDir);
         var payload = string.Join("\n",
             imageId, opts.ProjectsRoot, profilesHostDir, tmpHostDir,
-            opts.PortRangeStart.ToString(), opts.PortRangeSize.ToString(),
+            PortPublishSpec(opts),
             opts.Proxy, opts.Memory, opts.Cpus,
             systemPromptsExists ? systemPromptsHost : "",
             pluginsExists ? pluginsHostDir : "",

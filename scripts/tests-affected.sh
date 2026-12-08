@@ -38,7 +38,8 @@
 #   graph            — проект достигнут по ProjectReference (жёсткое ребро), транзитивно
 #   soft             — мягкое ребро ReferenceOutputAssembly="false" (в набор, без продолжения)
 #   external-map     — точечная карта внешних чтений (frontend/src, frontend/modules,
-#                      docs/architecture/features.md, deploy/agent-install, worker_acestep)
+#                      docs/architecture/features.md, deploy/agent-install, deploy/selectel,
+#                      worker_acestep)
 #   adr-contract     — контракт ADR, который читают .NET-тесты (ADR-013/022/023/025)
 #   claude-md        — CLAUDE.md (корень или вложенный) → Guards.Tests
 #   docs-add-delete  — A/D/R/C-правка docs/** или цели ссылки из карты → Guards.Tests + монолит
@@ -65,6 +66,7 @@
 #     frontend/modules/** → монолит (DynamicModuleFrontendGuardTests);
 #     docs/architecture/features.md → монолит (PlansControllerTests);
 #     deploy/agent-install/** → монолит (AgentDownloadsControllerTests);
+#     deploy/selectel/** → монолит (SelectelLocalTemplateTests, SelectelComposeGuardTests);
 #     deploy/comfyui/audio/workers/worker_acestep.py → Images.Tests (LocalMediaAudioTests);
 #     backend/modules/** → монолит + Guards.Tests (repo-wide сторожи читают backend/**:
 #     SourceLinkGuardTests, SsrfSafeHandlerTests, DirectProjectAccessGuardTests; сам
@@ -325,6 +327,10 @@ classify_file() {  # путь + статус → владельцы или по�
     docs/architecture/features.md)
       add_owner "$MONOLITH" "$f" external-map; return 0 ;;
     deploy/agent-install/*)
+      add_owner "$MONOLITH" "$f" external-map; return 0 ;;
+    deploy/selectel/*)
+      # шаблон, compose-файлы и README площадки читают сторожа SelectelLocalTemplateTests
+      # и SelectelComposeGuardTests монолита
       add_owner "$MONOLITH" "$f" external-map; return 0 ;;
     deploy/comfyui/audio/workers/worker_acestep.py)
       add_owner "$IMAGES_TESTS" "$f" external-map; return 0 ;;

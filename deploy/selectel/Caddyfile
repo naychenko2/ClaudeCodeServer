@@ -1,0 +1,39 @@
+# Обратный прокси AI Home на площадке Selectel (шаг Р3).
+# Ставится в /etc/caddy/Caddyfile; Caddy из официального репозитория (cloudsmith), 2.11+.
+#
+# Домен — переменная окружения CCS_DOMAIN (drop-in caddy.service, см. deploy/selectel/README.md
+# «ОС и юниты»). Дефолт — временный 87.228.24.16.sslip.io, пока заказчик не дал свой домен
+# (открытый пункт 1 раздела «ВМ и сеть»). TLS — Let's Encrypt автоматически (HTTP-01 на :80,
+# TLS-ALPN-01 на :443); :80 Caddy сам отдаёт редиректом на HTTPS.
+#
+# Kestrel слушает только http://127.0.0.1:5000 (шаг Р5), наружу порт 5000 закрыт ufw.
+
+{$CCS_DOMAIN:87.228.24.16.sslip.io} {
+	# Долгоживущие потоки: SignalR-хабы (/hubs/*), канал исполнения агента устройства
+	# (/api/devices/exec) и шлюз хода локальных проектов (/gw/t/{turnId}/llm|mcp|egress —
+	# WebSocket и потоковые ответы модели). Ход живёт часами, поэтому:
+	# - flush_interval -1 — ответ отдаётся клиенту сразу, без буферизации (SSE, стрим модели);
+	# - таймауты чтения/записи до бэкенда — сутки, а не дефолт;
+	# - stream_close_delay — при перезагрузке конфига Caddy не рвёт открытые WebSocket сразу.
+	# Сжатие (encode) здесь не включаем: оно копит ответ в буфере.
+	@streams path /hubs/* /api/devices/exec /api/devices/exec/* /gw/t/*
+	handle @streams {
+		reverse_proxy 127.0.0.1:5000 {
+			flush_interval -1
+			stream_close_delay 1h
+			transport http {
+				read_timeout 24h
+				write_timeout 24h
+			}
+		}
+	}
+
+	handle {
+		encode zstd gzip
+		reverse_proxy 127.0.0.1:5000
+	}
+}
+
+# Дополнительные сайты площадки (Р24: веб-морда FreeLLMAPI, freellm-web.caddy). Файлы несут
+# секреты (хеши basic_auth) и живут только на ВМ; пустой каталог — не ошибка.
+import /etc/caddy/sites.d/*.caddy

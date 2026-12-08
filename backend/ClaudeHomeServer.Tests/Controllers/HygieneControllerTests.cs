@@ -15,21 +15,61 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace ClaudeHomeServer.Tests.Controllers;
 
+// Проба docker-монтирований — заглушка (дефект 2eca7f17): тестовый хост не должен опрашивать
+// настоящий docker-демон — на машине с десятками контейнеров каждый scan/plan/clean платил
+// docker ps + inspect на контейнер (минуты под нагрузкой, таймаут HttpClient 100 с).
+// Семантика — «docker CLI отсутствует»: контейнеров нет, монтирований нет, fail-closed нет.
+internal sealed class NoDockerMountProbe : IDockerMountProbe
+{
+    public bool Available => false;
+    public bool Complete => true;
+    public bool IsBusy(string worktreePath) => false;
+}
+
 // Права админки гигиены: 6 ручек — обычный пользователь 403, admin 200. clean по пустому
 // плану даёт 200 без побочных эффектов (нет деревьев-кандидатов — нет удалений).
 [Trait("Category", "Host")]
-public class HygieneControllerAccessTests : IClassFixture<TestWebApplicationFactory>
+public class HygieneControllerAccessTests : IClassFixture<HygieneControllerAccessTests.AccessFactory>
 {
-    private readonly TestWebApplicationFactory _factory;
+    // Фикстура-хост (дефект 2eca7f17): ВСЕ корни скана инвентаря — внутри временного
+    // каталога фикстуры. Без подмены POST /scan админа обходил настоящий хост:
+    // ~/.cache/ccs-mutation (гигабайты копий мутаций), data-каталог — тесты зависели
+    // от состояния машины, один оборвался по таймауту HttpClient под нагрузкой.
+    public sealed class AccessFactory : TestWebApplicationFactory
+    {
+        public string TmpRoot { get; } = Path.Combine(Path.GetTempPath(), "hygiene_access_tmp_" + Guid.NewGuid().ToString("N"));
+        public string MutationRoot { get; } = Path.Combine(Path.GetTempPath(), "hygiene_access_mut_" + Guid.NewGuid().ToString("N"));
+        public string ObserveRoot { get; } = Path.Combine(Path.GetTempPath(), "hygiene_access_obs_" + Guid.NewGuid().ToString("N"));
 
-    public HygieneControllerAccessTests(TestWebApplicationFactory factory)
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            base.ConfigureWebHost(builder);
+            // Пути наблюдения (категории 12–13 инвентаря) — только каталог фикстуры
+            builder.ConfigureAppConfiguration((_, cfg) => cfg.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["WorktreeCleanup:ObservePaths:0:Path"] = ObserveRoot,
+                ["WorktreeCleanup:ObservePaths:0:Category"] = "12",
+            }));
+        }
+    }
+
+    private readonly AccessFactory _factory;
+
+    public HygieneControllerAccessTests(AccessFactory factory)
     {
         _factory = factory;
-        // POST /scan админа гоняет настоящий скан хоста — он не должен трогать реальный
-        // /tmp: шов направляет категорию 5 инвентаря в тестовый каталог (дефект 3f488c8e)
-        var tmp = Path.Combine(Path.GetTempPath(), "hygiene_access_tmp_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tmp);
-        factory.Services.GetRequiredService<HygieneInventory>().TmpDirProvider = () => tmp;
+        Directory.CreateDirectory(factory.TmpRoot);
+        Directory.CreateDirectory(factory.MutationRoot);
+        Directory.CreateDirectory(factory.ObserveRoot);
+        var inv = factory.Services.GetRequiredService<HygieneInventory>();
+        // Швы направляют все корни скана в фикстуру: /tmp — категория 5 (дефект 3f488c8e:
+        // /tmp в бою изменчив), корень мутаций — категория 8, data-каталог — категория 14
+        inv.TmpDirProvider = () => factory.TmpRoot;
+        inv.MutationRootProvider = () => factory.MutationRoot;
+        inv.DataDirProvider = () => factory.TempDir;
+        // Проба docker — заглушка: настоящий демон машины не опрашивается (дефект 2eca7f17)
+        inv.DockerProbeFactory = () => new NoDockerMountProbe();
+        factory.Services.GetRequiredService<HygieneService>().DockerProbeFactory = () => new NoDockerMountProbe();
     }
 
     [Fact]
@@ -84,14 +124,21 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
         public string RepoRoot { get; } = Path.Combine(Path.GetTempPath(), "hygiene_api_" + Guid.NewGuid().ToString("N"));
         // Изолированный /tmp для инвентаря: скан хоста не должен трогать настоящий /tmp
         public string TmpRoot { get; } = Path.Combine(Path.GetTempPath(), "hygiene_api_tmp_" + Guid.NewGuid().ToString("N"));
+        // Корни категорий 8 и 12 — каталоги фикстуры (дефект 2eca7f17: по умолчанию скан
+        // обходил настоящий хост — ~/.cache/ccs-mutation гигабайтами, тесты шли минутами)
+        public string MutationRoot { get; } = Path.Combine(Path.GetTempPath(), "hygiene_api_mut_" + Guid.NewGuid().ToString("N"));
+        public string ObserveRoot { get; } = Path.Combine(Path.GetTempPath(), "hygiene_api_obs_" + Guid.NewGuid().ToString("N"));
 
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             base.ConfigureWebHost(builder);
-            // Порог простоя 1 ч: деревья, постаренные тестом на 3 ч, проходят гейт планировщика
             builder.ConfigureAppConfiguration((_, cfg) => cfg.AddInMemoryCollection(new Dictionary<string, string?>
             {
+                // Порог простоя 1 ч: деревья, постаренные тестом на 3 ч, проходят гейт планировщика
                 ["WorktreeCleanup:IdleHours"] = "1",
+                // Пути наблюдения (категории 12–13 инвентаря) — только каталог фикстуры
+                ["WorktreeCleanup:ObservePaths:0:Path"] = ObserveRoot,
+                ["WorktreeCleanup:ObservePaths:0:Category"] = "12",
             }));
         }
     }
@@ -103,10 +150,20 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
     {
         _factory = factory;
         Directory.CreateDirectory(factory.RepoRoot);
-        // Скан инвентаря хоста не должен трогать настоящий /tmp: шов направляет
-        // категорию 5 в тестовый каталог (дефект 3f488c8e — /tmp в бою изменчив)
+        // Скан инвентаря не должен трогать настоящий хост: швы направляют ВСЕ корни в
+        // фикстуру — /tmp (дефект 3f488c8e: /tmp в бою изменчив), корень мутаций и
+        // data-каталог (дефект 2eca7f17: по умолчанию скан обходил настоящий хост)
         Directory.CreateDirectory(factory.TmpRoot);
-        factory.Services.GetRequiredService<HygieneInventory>().TmpDirProvider = () => factory.TmpRoot;
+        Directory.CreateDirectory(factory.MutationRoot);
+        Directory.CreateDirectory(factory.ObserveRoot);
+        var inv = factory.Services.GetRequiredService<HygieneInventory>();
+        inv.TmpDirProvider = () => factory.TmpRoot;
+        inv.MutationRootProvider = () => factory.MutationRoot;
+        inv.DataDirProvider = () => factory.TempDir;
+        // Проба docker — заглушка: настоящий демон машины не опрашивается (дефект 2eca7f17:
+        // docker ps + inspect на каждый контейнер в каждом scan/plan/clean)
+        inv.DockerProbeFactory = () => new NoDockerMountProbe();
+        factory.Services.GetRequiredService<HygieneService>().DockerProbeFactory = () => new NoDockerMountProbe();
         _git.InitAsync(null, factory.RepoRoot, default).GetAwaiter().GetResult();
         File.WriteAllText(Path.Combine(factory.RepoRoot, "base.txt"), "a");
         _git.StageAllAsync(null, factory.RepoRoot, default).GetAwaiter().GetResult();
@@ -385,6 +442,43 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
         {
             await SetModeAsync(client, "dryrun");
         }
+    }
+
+    // Дефект 2eca7f17: скан инвентаря обязан оставаться в пределах временного каталога
+    // фикстуры. Сентинелы в корнях фикстуры доказывают, что скан читает ИХ (категории
+    // 5, 8, 12, 14 — по записи на каждую), а не настоящий хост; все пути деревьев
+    // снимка — под RepoRoot фикстуры.
+    [Fact]
+    public async Task Скан_инвентаря_остаётся_в_пределах_фикстуры()
+    {
+        // Сентинелы: старая копия мутаций (категория 8 — старше 24 ч), запись /tmp
+        // с подходящим префиксом (категория 5), каталоги наблюдения и data-каталога
+        // уже созданы фикстурой (категории 12 и 14)
+        var oldCopy = Path.Combine(_factory.MutationRoot, "old-copy");
+        Directory.CreateDirectory(oldCopy);
+        Directory.SetLastWriteTimeUtc(oldCopy, DateTime.UtcNow.AddHours(-48));
+        Directory.CreateDirectory(Path.Combine(_factory.TmpRoot, "smgr_sentinel"));
+
+        var client = _factory.CreateAuthenticatedClient();
+        var scan = await PostJsonAsync(client, "/api/admin/hygiene/scan", new { });
+        scan.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = JsonDocument.Parse(await scan.Content.ReadAsStringAsync()).RootElement;
+
+        var counts = body.GetProperty("categories").EnumerateArray()
+            .ToDictionary(c => c.GetProperty("id").GetInt32(), c => c.GetProperty("count").GetInt32());
+        counts[5].Should().BeGreaterThanOrEqualTo(1, "сентинел /tmp лежит в каталоге фикстуры");
+        counts[8].Should().BeGreaterThanOrEqualTo(1, "старая копия мутаций лежит в каталоге фикстуры");
+        counts[12].Should().BeGreaterThanOrEqualTo(1, "каталог наблюдения — каталог фикстуры");
+        counts[14].Should().BeGreaterThanOrEqualTo(1, "data-каталог — TempDir фикстуры");
+
+        // Все деревья снимка — под каталогом фикстуры: скан не вышел за её пределы
+        var rootNorm = PathNormalizer.NormalizePath(_factory.RepoRoot);
+        foreach (var project in body.GetProperty("projects").EnumerateArray())
+            foreach (var tree in project.GetProperty("trees").EnumerateArray())
+            {
+                var path = PathNormalizer.NormalizePath(tree.GetProperty("path").GetString()!);
+                path.Should().StartWith(rootNorm, "скан не покидает каталог фикстуры");
+            }
     }
 
     // c5: два параллельных clean одного плана — ровно один 200, второй 409 plan_used;

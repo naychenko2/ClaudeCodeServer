@@ -1268,7 +1268,6 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
       setPanelSheetOpen(true);
     }
   };
-
 const windowWidth = useWindowWidth();
   const viewportH = useViewportHeight();
   const isMobile = windowWidth <= MOBILE_MAX;
@@ -2072,10 +2071,10 @@ const windowWidth = useWindowWidth();
     }] : []),
     ...overflowTabItems.slice(splitAt),
     ...(!childTabKeys ? [
-      // M1: вход «Участники» убран с мобилы — секции участников в мобильном экране
-      // настроек нет, пункт вёл бы в тупик (возврат секций — отдельная волна).
       // Шестерёнка из крошки HubHeader на телефоне не рисуется (шапки там нет) — вход в
-      // настройки проекта живёт здесь, тем же колбэком, что и на десктопе
+      // настройки проекта живёт здесь, тем же колбэком, что и на десктопе.
+      // Пункт «Участники» с мобилы убран: секции участников в экране настроек нет, и вход
+      // вёл в тупик (M1) — вернём вместе с секциями отдельной волной.
       {
         key: 'project-settings', label: 'Настройки проекта',
         icon: <Settings size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />,
@@ -3632,8 +3631,9 @@ const windowWidth = useWindowWidth();
             {localModelRender({ projectId: project.id, sessionId: activeSessionId ?? null, isMobile: true, onClose: () => setLocalModelOpen(false) })}
           </Modal>
         )}
-        {/* П8: на телефоне настройки — экран со своим «назад» (screens-project.md `psettings`),
-            модалка остаётся десктопной подачей */}
+        {/* П8: на телефоне настройки — экран со своим «назад» (screens-project.md `psettings`).
+            Десктопная модалка EditDialog рендерится в десктопной ветке ниже; ветка !isMobile
+            здесь была мёртвой (дубль) — убрана (хвост M1). */}
         {editProjectOpen && isMobile && (
           <ProjectSettingsScreen
             project={projectForEdit}
@@ -3642,8 +3642,6 @@ const windowWidth = useWindowWidth();
             onDeleted={() => { closeProjectSettings(); onGoToProjects(); }}
           />
         )}
-        {/* Десктопная модалка EditDialog рендерится в десктопной ветке ниже; ветка !isMobile
-            здесь была мёртвой (дубль) — убрана (хвост M1) */}
         {/* П1: шторка панелей проекта — MobileSheet с рельсой из пяти и каталогом
             «Все панели». Панель/высота/папка помнятся по projectId (panelSheetState) */}
         {panelSheetOpen && (

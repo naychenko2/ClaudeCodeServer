@@ -2,7 +2,7 @@ using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Files;
 using FluentAssertions;
 
-namespace ClaudeHomeServer.Tests.Services;
+namespace ClaudeHomeServer.Tests.Services.Hygiene;
 
 // Файловая часть уборки на настоящих каталогах во временной папке: что удаляется, а что
 // не должно удаляться никогда (исходники, чужое дерево без .git, симлинки).

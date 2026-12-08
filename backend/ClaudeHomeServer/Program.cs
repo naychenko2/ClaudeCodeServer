@@ -553,10 +553,41 @@ builder.Services.AddPersonaAutomation();
 builder.Services.AddSingleton<ClaudeHomeServer.Services.Backup.BackupService>();
 builder.Services.AddGatedHostedFrom(builder.Configuration, sp =>
     sp.GetRequiredService<ClaudeHomeServer.Services.Backup.BackupService>());
-// Ночная уборка worktree и /tmp, тревога о нехватке места (WorktreeCleanupService)
-builder.Services.AddSingleton<ClaudeHomeServer.Services.WorktreeCleanupService>();
+// Ночная уборка worktree и /tmp, тревога о нехватке места (HygieneService).
+// Удаление деревьев — только через HygieneExecutor (единственная точка сноса, force:false);
+// режим Off/DryRun/On и потолки — секция WorktreeCleanup, перечитывается каждый тик.
+// Уступка тяжёлым сборкам (S3): исполнитель получает ЕДИНСТВЕННЫЙ на процесс счётчик
+// BuildConcurrencyGate.Instance при подключении — свой семафор не заводим (счётчик единственный).
+builder.Services.AddSingleton(sp =>
+{
+    var executor = new ClaudeHomeServer.Services.Hygiene.HygieneExecutor(
+        sp.GetRequiredService<GitService>(),
+        sp.GetRequiredService<ILogger<ClaudeHomeServer.Services.Hygiene.HygieneExecutor>>());
+    executor.Gate = ClaudeHomeServer.Services.Execution.BuildConcurrencyGate.Instance;
+    return executor;
+});
+// Инвентарь хвостов и история проходов (S2): кэш размеров по пути+mtime, стор снимка,
+// журнал passes.jsonl. Все — singleton: кэш и история живут между проходами.
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneSizeCache>();
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneInventoryStore>();
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygienePassHistory>();
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneInventory>();
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneService>();
+// REST-админка гигиены (S4): runtime-оверрайды режима/паузы (смена на лету, без рестарта)
+// и стор планов ручной чистки (CAS по planId, TTL 1 ч). Оба — singleton: настройки и планы
+// живут между запросами.
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneRuntimeSettings>();
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygienePlanStore>();
+// Событийная гигиена (S3): очередь запросов уборки (Channel — без I/O в потоке события) и
+// подписки на TaskManager. TaskManager берётся через GetService: задач нет — подписок нет
+// (ADR-014, как у ReviewTreePool/HygieneClaims). Исполняет очередь HygieneService.QueueLoopAsync.
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneQueue>();
+builder.Services.AddSingleton(sp => new ClaudeHomeServer.Services.Hygiene.HygieneTriggers(
+    sp.GetRequiredService<ClaudeHomeServer.Services.Hygiene.HygieneQueue>(),
+    sp.GetService<ClaudeHomeServer.Services.Tasks.TaskManager>(),
+    sp.GetRequiredService<ILogger<ClaudeHomeServer.Services.Hygiene.HygieneTriggers>>()));
 builder.Services.AddGatedHostedFrom(builder.Configuration, sp =>
-    sp.GetRequiredService<ClaudeHomeServer.Services.WorktreeCleanupService>());
+    sp.GetRequiredService<ClaudeHomeServer.Services.Hygiene.HygieneService>());
 
 // === Канал устройства (ADR-016): агент локальных проектов на машине пользователя ===
 // Реестр устройств, сопряжение, живой канал исполнения, билеты агента и его хаб-отправители,
@@ -1071,6 +1102,11 @@ if (subsystemsFiles is not null) app.Lifetime.ApplicationStopped.Register(subsys
 // пост-билд инициализаций и до middleware-конвейера, чтобы зависящие от него
 // шаги (например, MigrateFromProjects в Knowledge) уже видели результат.
 app.UseSubsystems();
+
+// Событийные триггеры гигиены (S3): подписки на TaskManager.TaskCompleted/TaskDeleted ставятся
+// один раз при старте. Подписчик только кладёт запрос в HygieneQueue (без I/O в потоке события);
+// исполняет HygieneService.QueueLoopAsync (hosted — в Production и при EnableHostedServices).
+app.Services.GetRequiredService<ClaudeHomeServer.Services.Hygiene.HygieneTriggers>().Attach();
 
 // Стартовый ряд после Build(): статические логгеры и корни транскриптов, доводка после
 // восстановления, прогрев обязательных сервисов, разовые миграции сторов — в

@@ -1,0 +1,1173 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Гигиена диска — админ-панель · макет v1</title>
+<style>
+/* ===== Токены тем: копия frontend/src/lib/theme.css, вложена, чтобы макет открывался
+   сам по себе (file:// и в CCS). При смене токенов в продукте — обновить копию. ===== */
+/*
+ * Тема приложения через CSS custom properties.
+ * Источник правды по семантике токенов — объект C в lib/design.ts (там ключи
+ * ссылаются на эти переменные). Здесь — конкретные значения для светлой и
+ * тёмной тем.
+ *
+ * Светлая тема (:root) = РОВНО текущие исторические значения C (визуально
+ * ничего не меняется). Тёмная (:root[data-theme="dark"]) — тёплый тёмный
+ * в духе Claude/Anthropic: тёмные тёплые нейтрали, тот же accent, off-white
+ * текст. Значение data-theme проставляет lib/themeMode.ts (и inline-скрипт
+ * в index.html до рендера, чтобы не мигало).
+ */
+
+:root {
+  /* Фоны */
+  --c-bg-main:     #F4F0E8;
+  --c-bg-panel:    #EDE7DC;
+  --c-bg-card:     #FBF8F2;
+  --c-bg-white:    #FFFFFF;
+  --c-bg-selected: #E8E1D4;
+  --c-bg-inset:    #E7E0D2;
+  /* Полупрозрачный утопленный тон: ниша на дудл-холсте, сквозь которую паттерн
+     чуть просвечивает (git-бар над композером) */
+  --c-bg-inset-soft: rgba(231, 224, 210, 0.55);
+
+  /* Текст */
+  --c-text-heading:   #2A251F;
+  --c-text-primary:   #39332B;
+  --c-text-secondary: #756B5E;
+  --c-text-muted:     #9A8F7E;
+  --c-on-accent:      #FBF8F2;
+  /* Текст/иконка поверх подложки, которая НЕ меняется с темой: лайтбокс медиа,
+     надписи поверх фото, инициалы на цветных кружках из палитр. Одинаков в обеих
+     темах — иначе в тёмной теме такой текст ушёл бы в тёмный на тёмном */
+  --c-on-dark:        #FFFFFF;
+
+  /* Акцент */
+  --c-accent:       #D97757;
+  --c-accent-light: #F4ECE1;
+  --c-accent-muted: #EAD3C5;
+  --c-accent-soft:  #E8A990;
+
+  /* Границы */
+  --c-border:       #E0D7C8;
+  --c-border-light: #E8E1D4;
+  --c-divider:      #DDD4C4;
+  --c-dashed:       #D0C6B4;
+  --c-track:        #D8CFBE;
+  --c-progress-track: #D8CFBE;  /* дорожка тонкой полосы и кольцо спиннера карточки инструмента */
+  --c-smoke:        #B4A899;  /* дымок значка ожидания */
+  --c-fab-smoke:    rgba(45, 35, 28, .7);  /* дым из трубы FAB — тёмный на светлом фоне */
+
+  /* Оверлей модалок */
+  --c-overlay: rgba(23, 19, 15, 0.42);
+
+  /* Стекло — подложка под текст поверх картинки (карточки чатов с лицом собеседника) */
+  --c-glass: rgba(255, 255, 255, 0.74);
+  /* Сильное стекло — колонки чатов «Стены»: дудл-фон холста читается сквозь них,
+     иначе ряд плотных карточек превращает экран в сплошную заливку */
+  --c-glass-strong: rgba(255, 255, 255, 0.22);
+
+  /* Плашка поверх ЧУЖОЙ картинки (значок на обложке канала, метка на превью).
+     От темы НЕ зависит намеренно: под ней логотип телеканала любого цвета, и светлая
+     подложка со светлой иконкой на белом логотипе исчезала бы совсем — как и чёрные
+     поля вокруг кадра, это свойство медиа, а не оформления интерфейса. */
+  --c-media-scrim: rgba(0, 0, 0, 0.55);
+  /* Поля вокруг кадра с другим соотношением сторон — тоже свойство медиа, а не темы */
+  --c-media-backdrop: #000000;
+
+  /* Подложка ответа ассистента: полупрозрачный «лист» поверх дудл-фона страницы */
+  --c-msg-bg: rgba(251, 248, 242, 0.42);
+
+  /* Статусы */
+  --c-success:      #5E8B4E;
+  --c-success-bg:   #E9F1E8;
+  --c-success-text: #3F7A4F;
+  --c-warning:      #C9923E;
+  --c-warning-bg:   #FBEFE0;
+  --c-warning-text: #8A6A28;
+  /* Текст/цифры поверх сплошного warning-фона: тёмный в ОБЕИХ темах — жёлтый
+     сам по себе светлый, светлый текст на нём не читается */
+  --c-on-warning:   #201C18;
+  --c-danger:        #B4452F;
+  --c-danger-bg:     #FBF1EC;
+  --c-danger-text:   #B4452F;
+  --c-danger-border: #F5C6BF;
+  --c-info:    #3E7CA6;
+  --c-info-bg: #E7EFF5;
+
+  /* Режим «План» */
+  --c-rose:        #B0527C;  /* серия «glif» в аналитике расхода; вне тройки цены */
+  --c-rose-text:   #8E3D62;  /* моноширинные значения glif на подложке */
+  --c-plan:        #6C5CB0;
+  --c-plan-light:  #EEEBF8;
+  --c-plan-text:   #4E4196;
+  --c-plan-border: #D6CFEF;
+
+  /* Хаб-навигатор (верхний уровень) — своя «чернильная» гамма мимо accent:
+     тёмная плашка активного раздела в светлой теме, кремовый текст на ней */
+  --c-nav-ink:    #2A251F;
+  --c-on-nav-ink: #F4ECE1;
+  /* Активная вкладка таббара хаба. В светлой — та же чернильная плашка; в тёмной
+     своя пара (не инверсия nav-ink: светлая плашка там ярче главной кнопки) */
+  --c-nav-active:    #2A251F;
+  --c-on-nav-active: #F4ECE1;
+  --c-nav-active-edge: #2A251F; /* кромка плашки; в светлой сливается с ней */
+
+  /* Diff */
+  --c-diff-add-bg:   #E8F5E9;
+  --c-diff-add-text: #1B5E20;
+  --c-diff-rem-bg:   #FFEBEE;
+  --c-diff-rem-text: #B71C1C;
+
+  /* Вывод инструментов */
+  --c-term-bg:      #2A251F;
+  --c-term-text:    #D8CFC0;
+  --c-term-error:   #F0B8AC;
+  --c-output-bg:    #FFFFFF;
+  --c-output-border:#DED4C2;
+
+  /* Тени (rgba построены под светлый фон) */
+  /* focus-кольцо — плотное кольцо 2 px с мягким ореолом (решение владельца, доработка
+     85257ab5; по замеру Веры e9f3f875 ореол к фону 1.14–1.15:1 — как свечение не читается,
+     кольцо на глаз плотное). Ядро — затемнённый accent #B0563B: контраст к карточке
+     4.67:1 (#FBF8F2) и 4.95:1 (#FFFFFF) при пороге 3:1; одиночное кольцо accent
+     (2.95:1) норму не брало. Наружный радиус держим 4 px и не даём упираться в
+     обрезающий предок: у полосы вкладок под вкладками — запас 8 px (замер 01a1af3e). */
+  --shadow-focus:    0 0 0 2px #B0563B, 0 0 0 4px rgba(217, 119, 87, 0.14);
+  /* Кольцо на accent-заполненном контроле (включённый Toggle): ядро — светлый фон
+     #FFFFFF, 3.12:1 к accent #D97757 (обычное ядро #B0563B давало 1.59:1 — кайма едва
+     различима; карточный #FBF8F2 — 2.94:1, порога 3:1 не берёт). Ореол — прежний
+     accent: он лежит за пределами элемента, на карточке. */
+  --shadow-focus-on-accent: 0 0 0 2px #FFFFFF, 0 0 0 4px rgba(217, 119, 87, 0.14);
+  /* Мягкое danger-свечение для фокуса ошибочного поля — той же геометрии, что
+     shadow-focus, но цветом C.danger: поле подсвечено, но читается как «ошибка»,
+     а не «активный ввод» (макет docs/mockups/model-route-error-state.html) */
+  --shadow-focus-danger: 0 0 0 3px rgba(180, 69, 47, 0.14);
+  --shadow-card:     0 2px 8px rgba(60, 50, 35, 0.05);
+  --shadow-selected: 0 0 0 3px var(--c-accent-light);
+  /* Панели-острова (Islands): заметнее карточной — контактная тень + мягкий разлёт,
+     чтобы остров читался «приподнятым» над холстом */
+  --shadow-island:   0 1px 2px rgba(60, 50, 35, 0.06), 0 6px 20px rgba(60, 50, 35, 0.10);
+  /* Та же тень острова, но как filter: повторяет КОНТУР фигуры, а не её рамку —
+     для прозрачных картинок и SVG (логотип на форме входа), где box-shadow
+     обвёл бы прямоугольник вокруг рисунка */
+  --drop-island:     drop-shadow(0 1px 2px rgba(60, 50, 35, 0.06)) drop-shadow(0 6px 20px rgba(60, 50, 35, 0.10));
+  /* Та же высота, что у острова, но разлёт ВВЕРХ: для элементов, стоящих на самой
+     кромке холста (композер с губой) — там нижнюю половину обычной тени срезает край */
+  --shadow-lift:     0 -1px 2px rgba(60, 50, 35, 0.06), 0 -6px 20px rgba(60, 50, 35, 0.10);
+  /* Мягкий подъём вверх — верхняя губа композера: над ней узкий зазор и лента */
+  --shadow-lift-soft: 0 -1px 2px rgba(60, 50, 35, 0.06), 0 -3px 10px rgba(60, 50, 35, 0.08);
+  --shadow-dropdown: 0 8px 28px rgba(60, 50, 35, 0.16);
+  --shadow-modal:    0 24px 60px rgba(23, 19, 15, 0.40);
+  /* Попап-превью панели: остров, поднятый НАД раскладкой. Один размытый слой
+     читается как дымка, поэтому тень двойная — плотная контактная у самой кромки
+     плюс широкий разлёт: он и создаёт ощущение высоты над соседними панелями */
+  --shadow-peek:     0 2px 6px rgba(60, 50, 35, 0.14), 0 20px 48px rgba(23, 19, 15, 0.32);
+  --shadow-sheet:    0 -8px 40px rgba(23, 19, 15, 0.22);
+  --shadow-button:   0 4px 14px rgba(217, 119, 87, 0.30);
+  /* Индиго-ореол основной кнопки плана — та же геометрия, что у shadow-button,
+     но цветом C.plan (визуально кнопка «Одобрить и выполнить» принадлежит
+     своему режиму, а не общему accent — гайд дизайн-системы) */
+  --shadow-plan-button: 0 4px 14px rgba(108, 92, 176, 0.30);
+  --shadow-fab:      0 6px 18px rgba(217, 119, 87, 0.42);
+  /* Та же геометрия свечения, но нейтральная — для FAB без accent-заливки
+     (кнопка-логотип AI-хаба): ореол должен быть в цвет самой кнопки, а не accent */
+  --shadow-fab-neutral: 0 6px 18px rgba(60, 50, 35, 0.22);
+  /* Янтарный ореол «нужен ответ» (FAB): статичная подсветка при prefers-reduced-motion,
+     в обычном режиме кадры задаёт анимация cc-fab-alert. Тот же нейтральный контактный
+     слой, что у fab-neutral, плюс цветное кольцо цвета предупреждения. */
+  --shadow-alert:    0 0 0 4px rgba(201, 146, 62, 0.26), 0 6px 18px rgba(60, 50, 35, 0.22);
+  --shadow-thumb:    0 1px 3px rgba(42, 37, 31, 0.12);
+  /* Прожатие карточки под пальцем/курсором: тень уходит ВНУТРЬ — вместо подъёма
+     над фоном элемент проваливается в него. Держим слабой: это отклик на 150мс,
+     а не состояние, и плотная внутренняя тень читалась бы как выключенный контрол */
+  --shadow-press:    inset 0 1px 3px rgba(60, 50, 35, 0.12);
+
+  /* Скроллбар (index.css) */
+  --c-scrollbar-thumb:       #D4CFC4;
+  --c-scrollbar-thumb-hover: #BDB7AC;
+
+  /* === Фон-холст под островами (CanvasBackdrop) ===
+     ink — rgb-триплет «туши» дудл-паттерна (альфу задаёт слой),
+     glow — accent-тепло сверху, прохлада снизу. ВАЖНО: градиент симметричен
+     по горизонтали — иначе стеклянные панели у левого и правого краёв
+     подкрашиваются в разные тона */
+  --canvas-ink: 42, 37, 31;
+  --canvas-glow:
+    radial-gradient(140% 70% at 50% 0%, rgba(217, 119, 87, .13), transparent 55%),
+    radial-gradient(120% 60% at 50% 110%, rgba(110, 140, 120, .10), transparent 60%);
+
+  /* Ручки паттерна (общие для тем; значения подобраны вручную) */
+  --canvas-alpha:  0.05;  /* непрозрачность нейтральной туши дудл-паттерна */
+  --canvas-tile:   220px; /* размер тайла паттерна */
+
+  /* === Aurora-сияние в композере (режим разговора) ===
+     Свет над верхней кромкой карточки: ленты задаются ярко, мягкое затухание
+     наружу даёт filter: blur (index.css, .cc-aurora). Значения — rgba-центры
+     градиентов лент ДО размытия; финальная плотность света = эта альфа ×
+     прозрачность слоя.
+     Фазы: «я говорю» — accent (rgb совпадает с --c-accent, альфу сюда копируем:
+     ссылка на var() не даёт альфу); «AI отвечает» — цвет говорящей персоны, иначе цвет
+     проекта (auroraColorHex, альфу накладывает Composer), а без них — тоже accent. */
+  --c-aurora-user: rgba(217, 119, 87, 1);
+
+  /* Альфа ЦВЕТНОЙ (проектной) туши в themed-режиме (фича project-backgrounds).
+     Отдельна от --canvas-alpha: цвет-на-цвете даёт меньше контраста, чем тёмная
+     тушь на светлом, поэтому цветные дудлы требуют заметно плотнее — 0.07 против
+     0.05. Подобрано по макету docs/mockups/project-background-ink-final.html
+     (полный workspace с реальной геометрией пузырей и длинной перепиской, не мелкие
+     ячейки матрицы). Найденный потолок видимости — 0.14: выше муть, ниже паттерн
+     худших цветов (янтарный #F39C12 на кремовом, кофейный #8A6A28 на тёмном)
+     теряется в зазорах между пузырями. 0.07 — заметно бледнее потолка: паттерн
+     еле читается, худшие цвета почти теряются, но проектный цвет доносится нимбом
+     и dot в хабе; текст под полупрозрачными msgBg читаем. Кофейный на тёмном —
+     предельный случай (тёмная тушь на тёмном): паттерн слаб. Едино для обеих тем —
+     проверено раздельно. Чтобы увести тёмную тему плотнее/слабее, переопределить
+     тут же в :root[data-theme="dark"]. */
+  --canvas-project-alpha: 0.07;
+}
+
+/*
+ * === Тёмная тема ===
+ * Иерархия светлоты сохранена как в светлой, но инвертирована: bgMain — самый
+ * тёмный, панели чуть светлее, карточки ещё светлее (читаются как «поднятые»
+ * поверхности). Всё в тёплых коричнево-серых, не в холодном сине-чёрном.
+ */
+:root[data-theme="dark"] {
+  /* Фоны: тёплые тёмные нейтрали, восходящая светлота от main к card */
+  --c-bg-main:     #201C18;  /* самый тёмный — фон страниц */
+  --c-bg-panel:    #272320;  /* боковые панели, тулбары */
+  --c-bg-card:     #2E2A25;  /* карточки/поднятые поверхности */
+  --c-bg-white:    #2E2A25;  /* «белые» поля ввода → карточный тон */
+  --c-bg-selected: #38332D;  /* выбранная строка/hover */
+  --c-bg-inset:    #1B1815;  /* утопленные зоны/футеры — темнее main */
+  --c-bg-inset-soft: rgba(27, 24, 21, 0.55);  /* см. светлую тему */
+
+  /* Текст: тёплый off-white для основного, приглушённые для остального.
+     Основной #EDE6DB на #201C18 ≈ 12.6:1, secondary #B3A897 ≈ 6.8:1 — AA+ */
+  --c-text-heading:   #F2ECE1;
+  --c-text-primary:   #EDE6DB;
+  --c-text-secondary: #B3A897;
+  --c-text-muted:     #8A8072;
+  --c-on-accent:      #201C18;  /* тёмный текст поверх яркого accent */
+  --c-on-dark:        #FFFFFF;  /* см. светлую тему: подложка от темы не зависит — и цвет тоже */
+
+  /* Акцент: чуть ярче для контраста на тёмном */
+  --c-accent:       #E38A6A;
+  --c-accent-light: #3A2E27;  /* тёмный тёплый фон для accent-подсветок */
+  --c-accent-muted: #4A362C;
+  --c-accent-soft:  #9A5E48;  /* disabled/loading accent-кнопки */
+
+  /* Границы: чуть светлее фона, мягкие */
+  --c-border:       #3D3830;
+  --c-border-light: #34302A;
+  --c-divider:      #454037;
+  --c-dashed:       #4A443B;
+  --c-track:        #453F37;  /* дорожка выключенного тумблера */
+  /* Дорожка тонкой полосы и кольцо спиннера: светлее --c-track — на тёмном фоне 2–3 px
+     полосы и кольцо цвета границы почти не читались (дизайн-заход Веры) */
+  --c-progress-track: #5C544A;
+  --c-smoke:        #7E7566;  /* дымок значка ожидания */
+  --c-fab-smoke:    rgba(240, 235, 228, .78);  /* дым из трубы FAB — светлый на тёмном фоне */
+
+  /* Оверлей — плотнее, чтобы модалка читалась над тёмным фоном */
+  --c-overlay: rgba(0, 0, 0, 0.62);
+
+  /* Стекло — в тон карточного фона тёмной темы */
+  --c-glass: rgba(46, 42, 37, 0.74);
+  --c-glass-strong: rgba(46, 42, 37, 0.28);
+  --c-media-scrim: rgba(0, 0, 0, 0.55);  /* см. светлую тему: от темы не зависит */
+  --c-media-backdrop: #000000;           /* см. светлую тему */
+
+  /* Подложка ответа ассистента — в тон карточного фона */
+  --c-msg-bg: rgba(46, 42, 37, 0.38);
+
+  /* Статусы: приглушённые тёмные фоны, светлые читаемые тексты */
+  --c-success:      #7CB86A;
+  --c-success-bg:   #232E20;
+  --c-success-text: #8FCB79;
+  --c-warning:      #E0AC5A;
+  --c-warning-bg:   #322717;
+  --c-warning-text: #E7B96E;
+  --c-on-warning:   #201C18;
+  --c-danger:        #E8785E;
+  --c-danger-bg:     #331F1B;
+  --c-danger-text:   #EE8A72;
+  --c-danger-border: #5A302A;
+  --c-info:    #5FA0CC;
+  --c-info-bg: #1E2A33;
+
+  /* Режим «План» (индиго) */
+  --c-rose:        #D683A6;
+  --c-rose-text:   #E7A3C0;
+  --c-plan:        #9385D8;
+  --c-plan-light:  #2A2540;
+  --c-plan-text:   #B0A4E6;
+  --c-plan-border: #45406A;
+
+  /* Хаб-навигатор: в тёмной теме инверсия — светлая приподнятая плашка на
+     тёмной шапке, тёмный текст на ней (та же логика «выделен контрастом») */
+  --c-nav-ink:    #EDE6DB;
+  --c-on-nav-ink: #201C18;
+  /* Активная вкладка хаба: приподнятая поверхность на ступень выше bg-selected
+     (hover соседей), а не светлое пятно — навигация не спорит с акцентом */
+  --c-nav-active:    #463F37;
+  --c-on-nav-active: #F2ECE1;
+  /* Волосяная кромка на ступень светлее: край плашки держится на узорном фоне */
+  --c-nav-active-edge: #5A5148;
+
+  /* Diff: тёмные подложки, яркие тексты */
+  --c-diff-add-bg:   #1E2E1E;
+  --c-diff-add-text: #8FCB79;
+  --c-diff-rem-bg:   #33201E;
+  --c-diff-rem-text: #EE8A72;
+
+  /* Вывод инструментов: терминал уже тёмный — оставляем почти как есть.
+     Светлая «панель вывода» → карточный тёмный тон */
+  --c-term-bg:      #17140F;
+  --c-term-text:    #C9C0B0;
+  --c-term-error:   #F0B8AC;
+  --c-output-bg:    #262320;
+  --c-output-border:#3D3830;
+
+  /* Тени: на тёмном усилены (плотнее чёрный, больше blur).
+     Accent-свечения кнопок оставлены выразительными */
+  /* focus-кольцо — плотное кольцо 2 px с мягким ореолом (см. светлую тему):
+     непрозрачный accent-ядер 2 px (5.50:1 к карточке #2E2A25) + ореол 4 px прежней
+     альфы (1.52–1.53:1 — свечения нет, кольцо плотное). */
+  --shadow-focus:    0 0 0 2px #E38A6A, 0 0 0 4px rgba(227, 138, 106, 0.24);
+  /* Кольцо на accent-заполненном контроле (включённый Toggle): ядро — карточный фон
+     #2E2A25, 5.50:1 к accent #E38A6A (обычное ядро #E38A6A совпадало с фоном — 1.00:1,
+     кольца не было видно вовсе). Ореол — прежний accent: за пределами элемента. */
+  --shadow-focus-on-accent: 0 0 0 2px #2E2A25, 0 0 0 4px rgba(227, 138, 106, 0.24);
+  --shadow-focus-danger: 0 0 0 3px rgba(232, 120, 94, 0.26);
+  --shadow-card:     0 2px 10px rgba(0, 0, 0, 0.35);
+  --shadow-selected: 0 0 0 3px var(--c-accent-light);
+  --shadow-island:   0 1px 2px rgba(0, 0, 0, 0.30), 0 8px 24px rgba(0, 0, 0, 0.45);
+  --drop-island:     drop-shadow(0 1px 2px rgba(0, 0, 0, 0.30)) drop-shadow(0 8px 24px rgba(0, 0, 0, 0.45));
+  --shadow-lift:     0 -1px 2px rgba(0, 0, 0, 0.30), 0 -8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-lift-soft: 0 -1px 2px rgba(0, 0, 0, 0.30), 0 -4px 12px rgba(0, 0, 0, 0.35);
+  --shadow-dropdown: 0 10px 32px rgba(0, 0, 0, 0.55);
+  --shadow-modal:    0 28px 70px rgba(0, 0, 0, 0.65);
+  --shadow-peek:     0 2px 8px rgba(0, 0, 0, 0.50), 0 24px 56px rgba(0, 0, 0, 0.68);
+  --shadow-sheet:    0 -10px 46px rgba(0, 0, 0, 0.55);
+  --shadow-button:   0 4px 16px rgba(227, 138, 106, 0.34);
+  /* В тёмной теме C.plan ярче (#9385D8), ореол — от него */
+  --shadow-plan-button: 0 4px 16px rgba(147, 133, 216, 0.34);
+  --shadow-fab:      0 6px 20px rgba(227, 138, 106, 0.46);
+  --shadow-fab-neutral: 0 6px 20px rgba(0, 0, 0, 0.50);
+  --shadow-alert:    0 0 0 4px rgba(224, 172, 90, 0.30), 0 6px 20px rgba(0, 0, 0, 0.50);
+  --shadow-thumb:    0 1px 3px rgba(0, 0, 0, 0.45);
+  /* На тёмном «провал» плотнее: чёрная внутренняя тень на тёмном фоне даёт
+     меньше контраста, чем та же на кремовом */
+  --shadow-press:    inset 0 1px 4px rgba(0, 0, 0, 0.38);
+
+  /* Скроллбар */
+  --c-scrollbar-thumb:       #45403A;
+  --c-scrollbar-thumb-hover: #57514A;
+
+  /* Фон-холст: светлая тушь на тёмном; нимб — те же цвета, чуть глубже.
+     Симметрия по горизонтали — как в светлой (панели у краёв в один тон) */
+  --canvas-ink: 237, 230, 219;
+  --canvas-glow:
+    radial-gradient(140% 70% at 50% 0%, rgba(227, 138, 106, .11), transparent 55%),
+    radial-gradient(120% 60% at 50% 110%, rgba(110, 140, 120, .08), transparent 60%);
+
+  /* Aurora-сияние в композере — accent плотнее для контраста на тёмном
+     (см. светлую тему: rgb — от тёмных --c-accent светлой темы, но ярче
+     под тёмный фон) */
+  --c-aurora-user: rgba(227, 138, 106, 1);
+
+}
+</style>
+<style>
+/* ===== Обвязка макета (не продукт) ===== */
+* { box-sizing:border-box; }
+body { margin:0; background:var(--c-bg-main); color:var(--c-text-primary);
+  font-family:"Hanken Grotesk","Segoe UI",system-ui,-apple-system,sans-serif; font-size:13px; line-height:1.5; }
+button { font-family:inherit; }
+.mono { font-family:"JetBrains Mono","Courier New",monospace; }
+.bar { position:sticky; top:0; z-index:500; display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+  padding:12px 24px; background:var(--c-bg-panel); border-bottom:1px solid var(--c-border); }
+.bar h1 { margin:0; font-size:15px; font-weight:600; color:var(--c-text-heading); flex:1; min-width:220px; }
+.tog { display:flex; border:1px solid var(--c-border); border-radius:10px; overflow:hidden; }
+.tog button { font-size:12px; padding:6px 14px; cursor:pointer; background:transparent; border:none; color:var(--c-text-secondary); }
+.tog button.on { background:var(--c-text-heading); color:var(--c-on-nav-ink); }
+.wrap { max-width:1680px; margin:0 auto; padding:24px 24px 96px; }
+h2.sec { margin:40px 0 4px; font-size:20px; font-weight:600; color:var(--c-text-heading); font-family:"PT Serif",Georgia,serif; }
+p.note { margin:0 0 14px; color:var(--c-text-secondary); max-width:96ch; }
+p.note code, td code, .note code { background:var(--c-bg-inset); padding:1px 5px; border-radius:6px; font-size:12px; font-family:"JetBrains Mono",monospace; }
+.cap { font-size:11px; text-transform:uppercase; letter-spacing:.05em; color:var(--c-text-muted); margin:0 0 6px; }
+.row { display:flex; gap:24px; flex-wrap:wrap; align-items:flex-start; }
+.row > * { flex:0 0 auto; }
+
+/* ===== Рабочее окно (Modal size="fullscreen") ===== */
+.win { background:var(--c-bg-panel); border:1px solid var(--c-border-light); border-radius:14px;
+  box-shadow:var(--shadow-modal); overflow:hidden; display:flex; flex-direction:column; }
+.whead { height:48px; flex:0 0 48px; display:flex; align-items:center; gap:8px; padding:0 8px 0 16px;
+  background:var(--c-bg-inset); border-bottom:1px solid var(--c-border-light); }
+.whead .t { font-family:"PT Serif",Georgia,serif; font-size:16px; font-weight:600; color:var(--c-text-heading); }
+.whead .who { font-size:11px; color:var(--c-text-muted); }
+.whead .sp { flex:1; }
+.whead .x { width:32px; height:32px; display:flex; align-items:center; justify-content:center; border-radius:8px;
+  color:var(--c-text-muted); cursor:pointer; border:none; background:transparent; }
+.whead .x:hover { background:var(--c-bg-selected); color:var(--c-text-heading); }
+.whead .x svg { width:16px; height:16px; }
+.wbody { padding:16px; display:flex; flex-direction:column; gap:16px; background:var(--c-bg-main); }
+
+/* ===== Карточка-остров ===== */
+.card { background:var(--c-bg-card); border:1px solid var(--c-border-light); border-radius:12px; padding:12px; }
+.sect { font-size:11px; font-weight:700; color:var(--c-text-muted); text-transform:uppercase; letter-spacing:.4px;
+  margin:0 0 8px; display:flex; align-items:center; gap:8px; }
+.sect .r { margin-left:auto; text-transform:none; letter-spacing:0; font-weight:400; }
+
+/* ===== Кнопки (ui/Button) ===== */
+.btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; height:32px; padding:0 14px;
+  border-radius:12px; font-size:13px; font-weight:600; cursor:pointer; white-space:nowrap; }
+.btn.p { background:var(--c-accent); color:var(--c-on-accent); border:none; box-shadow:var(--shadow-button); }
+.btn.s { background:var(--c-bg-white); color:var(--c-text-primary); border:1px solid var(--c-border); }
+.btn.d { background:var(--c-danger-bg); color:var(--c-danger-text); border:1px solid var(--c-danger-border); }
+.btn.sm { height:28px; padding:0 10px; font-size:12px; border-radius:10px; }
+.btn:focus-visible { outline:none; box-shadow:var(--shadow-focus); }
+.btn.s:hover { background:var(--c-bg-selected); }
+.btn svg { width:15px; height:15px; }
+
+/* ===== Сегменты (ui/SegmentedControl / InlineSegmented) ===== */
+.seg { display:inline-flex; gap:2px; background:var(--c-bg-selected); border-radius:10px; padding:2px; }
+.seg button { display:inline-flex; align-items:center; justify-content:center; gap:5px; border:none; border-radius:7px;
+  font-size:11px; font-weight:600; padding:4px 10px; min-height:28px; background:transparent; color:var(--c-text-muted); cursor:pointer; }
+.seg button.on { background:var(--c-accent-light); color:var(--c-accent); }
+.seg button:focus-visible { outline:none; box-shadow:var(--shadow-focus); }
+
+/* ===== Полоса диска с отметкой порога ===== */
+.disk { display:flex; flex-direction:column; gap:6px; }
+.dbar { position:relative; height:10px; background:var(--c-track); border-radius:999px; overflow:hidden; }
+.dbar i { position:absolute; left:0; top:0; bottom:0; border-radius:999px; background:var(--c-accent); }
+.dbar i.warn { background:var(--c-warning); }
+.dbar i.danger { background:var(--c-danger); }
+.dbar .mark { position:absolute; top:-3px; bottom:-3px; width:2px; background:var(--c-text-primary); }
+.dbar .mark::after { content:attr(data-l); position:absolute; left:5px; top:-14px; font-size:10px; color:var(--c-text-secondary); white-space:nowrap; }
+.dlegend { display:flex; gap:16px; flex-wrap:wrap; font-size:12px; color:var(--c-text-secondary); }
+.dlegend b { font-family:"JetBrains Mono",monospace; color:var(--c-text-heading); }
+
+/* ===== Пилюли статуса ===== */
+.pill { display:inline-flex; align-items:center; gap:5px; font-size:11px; font-weight:700; padding:2px 8px;
+  border-radius:999px; white-space:nowrap; }
+.pill i { width:7px; height:7px; border-radius:50%; display:block; }
+.pill.ok { background:var(--c-success-bg); color:var(--c-success-text); } .pill.ok i { background:var(--c-success); }
+.pill.warn { background:var(--c-warning-bg); color:var(--c-warning-text); } .pill.warn i { background:var(--c-warning); }
+.pill.danger { background:var(--c-danger-bg); color:var(--c-danger-text); } .pill.danger i { background:var(--c-danger); }
+.pill.info { background:var(--c-info-bg); color:var(--c-info); } .pill.info i { background:var(--c-info); }
+.pill.mute { background:var(--c-bg-inset); color:var(--c-text-muted); } .pill.mute i { background:var(--c-text-muted); }
+
+/* ===== Строки «ключ — значение» ===== */
+.kv { display:flex; justify-content:space-between; gap:12px; font-size:12px; padding:2px 0; }
+.kv .k { color:var(--c-text-secondary); }
+.kv .v { font-family:"JetBrains Mono",monospace; font-weight:600; color:var(--c-text-primary); white-space:nowrap; }
+.grid2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+.grid3 { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; }
+.hint { font-size:11px; color:var(--c-text-muted); line-height:1.4; }
+.hint svg { width:15px; height:15px; flex:0 0 15px; }
+
+/* ===== Таблица категорий ===== */
+table.cat { border-collapse:collapse; width:100%; font-size:12.5px; }
+table.cat th { text-align:left; font-size:11px; text-transform:uppercase; letter-spacing:.4px; color:var(--c-text-muted);
+  font-weight:700; padding:6px 8px; border-bottom:1px solid var(--c-divider); }
+table.cat td { padding:8px; border-bottom:1px solid var(--c-border-light); vertical-align:middle; }
+table.cat tr:last-child td { border-bottom:none; }
+table.cat .nm { color:var(--c-text-heading); font-weight:600; }
+table.cat .num { font-family:"JetBrains Mono",monospace; text-align:right; white-space:nowrap; }
+table.cat .act { text-align:right; white-space:nowrap; }
+.mob-only { display:none; }
+
+/* ===== Чип фильтра (ui/Chip) ===== */
+.chip { display:inline-flex; align-items:center; gap:6px; font-size:11px; font-weight:600; padding:3px 10px;
+  border-radius:999px; background:var(--c-bg-inset); color:var(--c-text-secondary); white-space:nowrap; }
+.chip.on { background:var(--c-accent-light); color:var(--c-accent); }
+
+/* ===== Проекты ===== */
+.proj { background:var(--c-bg-white); border:1px solid var(--c-border-light); border-radius:12px; overflow:hidden; }
+.proj + .proj { margin-top:8px; }
+.phead { display:flex; align-items:center; gap:10px; padding:10px 12px; cursor:pointer; background:transparent;
+  border:none; width:100%; text-align:left; color:inherit; font:inherit; }
+.phead:hover { background:var(--c-bg-selected); }
+.phead:focus-visible { outline:none; box-shadow:var(--shadow-focus); }
+.phead .caret { color:var(--c-text-muted); flex:0 0 16px; }
+.phead .caret svg { width:16px; height:16px; }
+.phead .pn { font-weight:700; color:var(--c-text-heading); font-size:13.5px; }
+.phead .owner { font-size:11px; color:var(--c-text-muted); }
+.phead .sp { flex:1; }
+.phead .stat { font-family:"JetBrains Mono",monospace; font-size:12px; color:var(--c-text-secondary); white-space:nowrap; }
+.pbody { border-top:1px solid var(--c-border-light); }
+.tree { display:flex; align-items:flex-start; gap:10px; padding:9px 12px; border-bottom:1px solid var(--c-border-light); }
+.tree:last-child { border-bottom:none; }
+.tree .path { font-family:"JetBrains Mono",monospace; font-size:11.5px; color:var(--c-text-primary);
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; min-width:0; }
+.tree .meta { display:flex; gap:10px; flex-wrap:wrap; font-size:11px; color:var(--c-text-muted); }
+.tree .why { font-size:11.5px; }
+.tree .why.keep { color:var(--c-warning-text); }
+.tree .why.go { color:var(--c-success-text); }
+.tree .sz { font-family:"JetBrains Mono",monospace; font-size:11.5px; color:var(--c-text-secondary); white-space:nowrap; }
+
+/* ===== Ошибка проекта ===== */
+.err { display:flex; gap:8px; align-items:flex-start; padding:10px 12px; border-radius:10px;
+  background:var(--c-danger-bg); border:1px solid var(--c-danger-border); color:var(--c-danger-text); font-size:12px; }
+.err svg { width:16px; height:16px; flex:0 0 16px; margin-top:1px; }
+.err b { color:var(--c-danger-text); }
+
+/* ===== Баннеры ===== */
+.banner { display:flex; gap:8px; align-items:flex-start; padding:10px 12px; border-radius:10px; font-size:12px; }
+.banner.wn { background:var(--c-warning-bg); color:var(--c-warning-text); }
+.banner.dz { background:var(--c-danger-bg); border:1px solid var(--c-danger-border); color:var(--c-danger-text); }
+.banner svg { width:16px; height:16px; flex:0 0 16px; margin-top:1px; }
+
+/* ===== История: столбцы и список проходов ===== */
+.chart { width:100%; height:110px; display:block; }
+.chart .grid { stroke:var(--c-border-light); stroke-width:1; }
+.chart .ax { font-family:"JetBrains Mono",monospace; font-size:9px; fill:var(--c-text-muted); }
+.chart .bar { fill:var(--c-accent); }
+.chart .bar.zero { fill:var(--c-track); }
+.pass { display:flex; align-items:center; gap:10px; padding:8px 0; border-bottom:1px solid var(--c-border-light); font-size:12px; }
+.pass:last-child { border-bottom:none; }
+.pass .when { font-family:"JetBrains Mono",monospace; color:var(--c-text-secondary); white-space:nowrap; }
+.pass .trig { color:var(--c-text-secondary); }
+.pass .sp { flex:1; }
+.pass .freed { font-family:"JetBrains Mono",monospace; font-weight:700; color:var(--c-success-text); white-space:nowrap; }
+
+/* ===== Модалка подтверждения (ui/ConfirmDialog) ===== */
+.dlgbox { position:relative; width:520px; max-width:100%; border:1px solid var(--c-border-light); border-radius:14px;
+  overflow:hidden; box-shadow:var(--shadow-modal); background:var(--c-bg-main); }
+.dlgstage { position:relative; padding:24px; background:var(--c-bg-main); min-height:280px; display:flex; align-items:center; }
+.overlay { position:absolute; inset:0; background:var(--c-overlay); display:flex; align-items:center; justify-content:center; padding:24px; }
+.dlg { width:420px; max-width:100%; background:var(--c-bg-card); border:1px solid var(--c-border-light);
+  border-radius:20px; box-shadow:var(--shadow-modal); overflow:hidden; }
+.dlg .dh { padding:16px 16px 8px; font-family:"PT Serif",Georgia,serif; font-size:16px; font-weight:600; color:var(--c-text-heading); }
+.dlg .db { padding:0 16px 12px; display:flex; flex-direction:column; gap:10px; font-size:12.5px; color:var(--c-text-primary); }
+.dlg .df { display:flex; gap:8px; justify-content:flex-end; padding:12px 16px; background:var(--c-bg-inset);
+  border-top:1px solid var(--c-border-light); }
+.dlg ul { margin:0; padding-left:18px; }
+.dlg li { margin:2px 0; }
+.warnbox { background:var(--c-warning-bg); color:var(--c-warning-text); border-radius:10px; padding:10px 12px; font-size:12px; }
+
+/* ===== Пустое состояние / загрузка ===== */
+.empty { padding:32px 20px; display:flex; flex-direction:column; align-items:center; gap:10px; text-align:center; }
+.empty .ic { width:48px; height:48px; border-radius:50%; background:var(--c-bg-inset); color:var(--c-text-muted);
+  display:flex; align-items:center; justify-content:center; }
+.empty .ic svg { width:22px; height:22px; }
+.empty h4 { margin:0; font-family:"PT Serif",Georgia,serif; font-size:16px; color:var(--c-text-heading); font-weight:600; }
+.empty p { margin:0; color:var(--c-text-secondary); font-size:12.5px; max-width:320px; }
+.sk { background:var(--c-bg-inset); border-radius:6px; animation:sk 1.4s ease-in-out infinite; }
+@keyframes sk { 0%,100% { opacity:.5 } 50% { opacity:1 } }
+@media (prefers-reduced-motion: reduce) { .sk { animation:none; } }
+
+/* ===== Мобила ===== */
+.phone { position:relative; width:360px; height:780px; border:1px solid var(--c-border); border-radius:18px;
+  overflow:hidden; background:var(--c-bg-main); }
+.phone .tb { height:52px; display:flex; align-items:center; gap:8px; padding:0 14px; border-bottom:1px solid var(--c-border);
+  font-weight:600; color:var(--c-text-heading); }
+.phone .tb .x { margin-left:auto; color:var(--c-text-muted); display:flex; }
+.phone .tb .x svg { width:18px; height:18px; }
+.phone .scroll { height:calc(100% - 52px); overflow-y:auto; overflow-x:hidden; padding:12px; display:flex; flex-direction:column; gap:12px; }
+.phone .wbody { padding:0; gap:12px; background:var(--c-bg-main); }
+.phone .win { border-radius:0; border:none; box-shadow:none; flex:0 0 auto; }
+.phone .wbody { flex:0 0 auto; }
+.phone table.cat { display:none; }
+.phone .mob-only { display:block; }
+.phone .sect .r { display:none; }
+.phone .btn { min-height:44px; height:44px; }
+.phone .seg button { min-height:40px; }
+.phone .mrow .btn { width:100%; }
+/* На телефоне длинный путь не режем многоточием — ломаем по слэшам */
+.phone .tree .path { white-space:normal; word-break:break-all; line-height:1.35; }
+.phone .proj .phead { flex-wrap:wrap; }
+.phone .proj .phead .stat { width:100%; padding-left:26px; white-space:normal; }
+/* Строка прохода на телефоне: время и триггер сверху, итог справа, «снято» — под ними */
+.phone .pass { flex-wrap:wrap; row-gap:4px; }
+.phone .pass .when { width:100%; }
+.phone .pass .freed { margin-left:auto; }
+.phone .pass .sp { display:none; }
+.mrow { background:var(--c-bg-card); border:1px solid var(--c-border-light); border-radius:12px; padding:10px; }
+.mrow + .mrow { margin-top:8px; }
+.mrow .top { display:flex; align-items:center; gap:8px; }
+.mrow .nm { font-weight:600; color:var(--c-text-heading); flex:1; min-width:0; }
+.mrow .nums { display:flex; gap:12px; font-family:"JetBrains Mono",monospace; font-size:11.5px; color:var(--c-text-secondary); margin-top:6px; }
+.mrow .foot { display:flex; align-items:center; gap:8px; margin-top:8px; }
+.mrow .foot .sp { flex:1; }
+.mrow .why { font-size:11.5px; margin-top:4px; }
+
+/* ===== Пункт рельса (ui/PanelRail → RailIconButton + RailFlyout) ===== */
+.rstage { position:relative; display:flex; gap:8px; padding:12px; background:var(--c-bg-panel);
+  border:1px solid var(--c-border-light); border-radius:14px; }
+.rcenter { width:290px; background:var(--c-bg-card); border:1px solid var(--c-border-light); border-radius:12px;
+  box-shadow:var(--shadow-island); padding:12px; display:flex; flex-direction:column; gap:8px; }
+.rcenter .sk { height:8px; animation:none; }
+.rail { width:40px; flex:0 0 40px; display:flex; flex-direction:column; align-items:center; gap:4px; padding:4px 0;
+  background:var(--c-bg-main); border-radius:12px; box-shadow:var(--shadow-island); align-self:flex-start; position:relative; }
+.rail .rsep { width:20px; height:1px; background:var(--c-divider); margin:2px 0; }
+.rbtn { position:relative; width:32px; height:32px; display:flex; align-items:center; justify-content:center;
+  border:none; border-radius:8px; background:transparent; color:var(--c-text-muted); cursor:pointer; padding:0; }
+.rbtn svg.ic { width:17px; height:17px; }
+.rbtn:hover, .rbtn.hov { background:var(--c-bg-selected); color:var(--c-text-heading); }
+.rbtn.act { background:var(--c-accent-muted); color:var(--c-accent); }
+.rbtn:focus-visible { outline:none; box-shadow:var(--shadow-focus); }
+.rbtn .dot { position:absolute; top:4px; right:3px; width:8px; height:8px; }
+.rbtn .dot circle.warn { fill:var(--c-warning); } .rbtn .dot circle.danger { fill:var(--c-danger); }
+/* Выноска — справа налево от правой рельсы, как RailFlyout side="right" */
+.rfly { position:absolute; right:44px; display:flex; flex-direction:column; padding:4px 10px; white-space:nowrap;
+  background:var(--c-bg-white); border:1px solid var(--c-border); border-radius:8px; box-shadow:var(--shadow-dropdown);
+  font-size:13px; color:var(--c-text-primary); z-index:2; }
+.rfly .t { font-weight:600; color:var(--c-text-heading); }
+.rfly .ln { display:flex; align-items:center; gap:5px; font-size:11px; color:var(--c-text-secondary); margin-top:2px; }
+.rfly .ln i { width:6px; height:6px; border-radius:50%; display:block; flex:0 0 6px; background:var(--c-text-muted); }
+.rfly .ln i.warn { background:var(--c-warning); } .rfly .ln i.danger { background:var(--c-danger); }
+.rlink { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; width:150px;
+  align-self:center; text-align:center; font-size:12px; color:var(--c-text-secondary); }
+.rlink svg { width:48px; height:20px; color:var(--c-accent); }
+.thumb { width:461px; height:330px; overflow:hidden; border-radius:12px; border:1px solid var(--c-border-light);
+  box-shadow:var(--shadow-modal); }
+.thumb > .win { max-width:none !important; transform:scale(.36); transform-origin:0 0; pointer-events:none; }
+/* Телефон: «⋯ Ещё» в шапке проекта с точкой и пунктом меню */
+.mbar { height:52px; display:flex; align-items:center; gap:8px; padding:0 10px 0 14px; border-bottom:1px solid var(--c-border);
+  background:var(--c-bg-panel); font-weight:700; color:var(--c-text-heading); font-size:15px; }
+.mbar .sp { flex:1; }
+.mmore { position:relative; width:40px; height:40px; display:flex; align-items:center; justify-content:center;
+  border:none; border-radius:8px; background:var(--c-bg-selected); color:var(--c-text-heading); }
+.mmore svg { width:18px; height:18px; }
+.mmore .mdot { position:absolute; top:6px; right:6px; width:8px; height:8px; border-radius:50%;
+  background:var(--c-danger); border:2px solid var(--c-bg-panel); box-sizing:content-box; }
+.mmenu { position:absolute; top:56px; right:10px; width:240px; background:var(--c-bg-white); border:1px solid var(--c-border);
+  border-radius:12px; box-shadow:var(--shadow-dropdown); padding:4px; z-index:2; }
+.mitem { display:flex; align-items:center; gap:10px; min-height:44px; padding:0 10px; border-radius:8px; font-size:13px; color:var(--c-text-primary); }
+.mitem svg { width:16px; height:16px; color:var(--c-text-muted); flex:0 0 16px; }
+.mitem.on { background:var(--c-bg-selected); }
+.mitem .st { margin-left:auto; font-size:11px; color:var(--c-danger-text); white-space:nowrap; }
+
+/* ===== Таблица спецификации ===== */
+table.sp { border-collapse:collapse; font-size:12px; margin:8px 0 0; max-width:1100px; }
+table.sp td, table.sp th { border:1px solid var(--c-border); padding:6px 10px; text-align:left; vertical-align:top; }
+table.sp th { background:var(--c-bg-panel); color:var(--c-text-heading); font-weight:600; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <h1>Гигиена диска — админ-панель · макет v1</h1>
+  <div class="tog" id="theme"><button class="on" data-t="light">Светлая</button><button data-t="dark">Тёмная</button></div>
+  <div class="tog" id="state">
+    <button class="on" data-s="full">Обычное</button>
+    <button data-s="scan">Идёт проверка</button>
+    <button data-s="empty">Пусто</button>
+    <button data-s="paused">Пауза</button>
+  </div>
+</div>
+
+<div class="wrap">
+  <p class="note">Сценарий: диск кончился (свободно 78 ГБ при пороге 100 ГБ), а прошлый ночной проход уборки
+  <b>выключили</b> — и никто не знает, сколько места можно вернуть и что при этом нельзя трогать. Панель отвечает
+  сверху вниз: <b>сколько занято и где порог → что за режим и когда следующий проход → что за хвосты по категориям
+  → по каким проектам → что освобождалось раньше</b>. Вход из меню аватара, только админу; содержимое чатов панель
+  не раскрывает — показывает имя проекта и владельца.</p>
+  <p class="note">Все числа — правдоподобный снимок на 07.12.2026 (корень 505/589 ГБ, свободно 78 ГБ). Панель
+  <b>не запускает живой скан</b>: она читает снимок последнего инвентаря и историю проходов, а кнопка «Проверить сейчас»
+  ставит инвентарь в очередь.</p>
+
+  <h2 class="sec">1. Рабочее окно — 1280</h2>
+  <p class="note">Модальное окно во весь экран (<code>Modal size="fullscreen"</code>): контента много, а колонок
+  три — шапка, список категорий, проекты. Модалка на 720 не вместит ни дерево со списком файлов, ни историю за 30 дней.</p>
+  <div class="row" id="desk"></div>
+
+  <h2 class="sec">2. Рабочее окно — 768 (планшет) и 360 (телефон)</h2>
+  <p class="note">На 768 — две колонки: категории и проекты встают друг под друга. На 360 одна колонка: таблица
+  категорий превращается в карточки-строки, фильтры проектов едут горизонтально, кнопки в шапке — под заголовком.</p>
+  <div class="row" id="tab"></div>
+  <div class="row" id="mob"></div>
+
+  <h2 class="sec">3. Подтверждение чистки</h2>
+  <p class="note">Чистка всегда через подтверждение: сколько деревьев, сколько места и <b>что именно исчезнет</b>.
+  Для <code>.cc-attachments</code> — отдельное предупреждение: картинки пропадут из истории чатов.</p>
+  <div class="row" id="dlg"></div>
+
+  <h2 class="sec">4. Вход: пункт рельса «Гигиена»</h2>
+  <p class="note">Админ не открывает панель, чтобы узнать, всё ли в порядке: пункт в правой рельсе рабочей области
+  сам говорит точкой, когда пора заглянуть, а подсказка при наведении даёт два главных числа. Клик открывает то же
+  окно, что в разделе 1. Пункт есть только у админа — по образцу «Фермы» (<code>indicator</code> в манифесте).</p>
+  <p class="cap">1280 · три состояния точки (подсказка показана как при наведении)</p>
+  <div class="row" id="rails"></div>
+  <p class="cap" style="margin-top:20px">1280 · клик по пункту → окно «Гигиена диска»</p>
+  <div class="row" id="railopen"></div>
+  <p class="cap" style="margin-top:20px">360 · рельсы нет: пункт в «⋯ Ещё», точка — на самой кнопке «⋯»</p>
+  <div class="row" id="railmob"></div>
+
+  <h2 class="sec">5. Спецификация для Киры</h2>
+  <table class="sp">
+    <tr><th>Блок</th><th>Токены и поведение</th></tr>
+    <tr><td>Оболочка</td><td><code>Modal size="fullscreen"</code>: шапка 48 на <code>C.bgInset</code>, заголовок <code>FONT.serif</code> <code>FS.lg</code> 600 <code>C.textHeading</code>, справа подпись «только админ» (<code>FS.xs</code> <code>C.textMuted</code>) и крестик <code>IconButton</code> (<code>ICON_SIZE.xs</code>). Тело — <code>C.bgMain</code>, паддинг <code>SP.lg</code>, зазор между островами <code>ISLAND.gap</code> 8. Острова: <code>C.bgCard</code>, рамка <code>C.borderLight</code>, <code>R.xl</code>, паддинг <code>SP.md</code>.</td></tr>
+    <tr><td>Шапка: диск</td><td>Полоса 10 px: дорожка <code>C.track</code>, заливка <code>C.accent</code>; при свободном месте ниже порога — <code>C.warning</code>, ниже трети порога — <code>C.danger</code>. Отметка порога — вертикальная черта 2 px <code>C.textPrimary</code> с подписью «порог 100 ГБ» (<code>FS.xxs</code>). Под полосой три числа моно: занято, свободно, порог; «свободно» при нехватке — <code>C.dangerText</code>.</td></tr>
+    <tr><td>Шапка: режим</td><td><code>SegmentedControl</code> из <code>ui/</code>: «Выкл», «Сухой прогон», «Вкл». Выбранный сегмент — <code>C.accentLight</code>/<code>C.accent</code>, невыбранные <code>C.textMuted</code>, высота 28. Слева от переключателя — состояние пилюлей: «Выключено» (<code>C.bgInset</code>/<code>C.textMuted</code>), «Сухой прогон» (<code>C.infoBg</code>/<code>C.info</code>), «Включено» (<code>C.successBg</code>/<code>C.successText</code>).</td></tr>
+    <tr><td>Шапка: пауза</td><td>Строка «Пауза до» + дата (<code>FS.sm</code> <code>C.textSecondary</code>) и кнопка-ссылка «Снять паузу». Пока пауза действует — баннер <code>C.warningBg</code>/<code>C.warningText</code>: «Уборка на паузе до 12.12 — в ночь ничего не удалится». В v1 пауза ставится только человеком; кнопки «Пауза» в панели нет.</td></tr>
+    <tr><td>Шапка: проходы</td><td>Две строки «ключ — значение»: последний проход (когда, триггер, освобождено) и следующий проход (когда, что будет чистить). Триггер — <code>FS.sm</code> <code>C.textSecondary</code>: «ночное окно», «порог диска», «вручную», «после мержа». Освобождено — моно <code>C.successText</code>.</td></tr>
+    <tr><td>Шапка: кнопки</td><td>«Проверить сейчас» — <code>Button variant="secondary"</code>, «Сухой прогон» — <code>Button variant="primary"</code>. Пока идёт проверка — вместо кнопок <code>WaitingIndicator</code> и подпись «Проверяем…»; кнопки блокируются.</td></tr>
+    <tr><td>Категории</td><td>Таблица: категория (название + короткая подпись) · число · объём · режим · действие. Режим — пилюля: «авто» (<code>C.successBg</code>), «по кнопке» (<code>C.infoBg</code>), «наблюдаем» (<code>C.bgInset</code>), «не наша» (<code>C.bgInset</code>). У «авто» и «по кнопке» — кнопка «Почистить» (<code>Button size="sm"</code>). Число и объём — моно, объём с оценкой «≈» помечается титлом. Строки «наблюдаем» и «не наша» — приглушены (<code>C.textMuted</code>), действий не имеют.</td></tr>
+    <tr><td>Категории: мобила</td><td>Таблица не помещается — строка становится карточкой: название сверху, ниже моно «312 · 4,1 ГБ», рядом режим-пилюля, внизу кнопка «Почистить» на всю ширину.</td></tr>
+    <tr><td>Проекты</td><td>Список свёрнутых строк: имя проекта (<code>FS.md</code> 700 <code>C.textHeading</code>), под ним владелец (<code>FS.xs</code> <code>C.textMuted</code>, для чужих — «владелец: <code>имя</code>»); справа моно «деревьев 72 · кандидатов 19 · защищено 53». Раскрытие — список деревьев: путь (моно 11,5, многоточие), ветка, простой, размер и <b>причина решения</b> отдельной строкой.</td></tr>
+    <tr><td>Причины</td><td>Человеческим текстом, всегда объясняет, <b>почему строка не удаляется</b>: «Защищено: дерево держит задача», «Ветка не влита», «Есть локальные файлы вне git», «Дерево занято процессом», «Простой меньше порога». Причина «кандидат» — <code>C.successText</code>, «оставить» — <code>C.warningText</code>.</td></tr>
+    <tr><td>Фильтры</td><td>Ряд чипов <code>Chip</code> над списком: проект, категория, решение (кандидат / защищено / ошибка). Активный чип — <code>C.accentLight</code>/<code>C.accent</code>, снятие — <code>ChipX</code>. На 360 ряд едет горизонтально со скроллом.</td></tr>
+    <tr><td>Ошибка проекта</td><td>Отдельная плашка <code>C.dangerBg</code>/<code>C.dangerBorder</code>/<code>C.dangerText</code>: «Список деревьев проекта получить не удалось» + причина («git: таймаут») + «Повторить». Ошибка не прячет остальные проекты.</td></tr>
+    <tr><td>История</td><td>Столбчатая диаграмма «освобождено по дням» за 30 дней: SVG 110 px, столбцы <code>C.accent</code>, дни без освобождения — <code>C.track</code>, сетка <code>C.borderLight</code>, подписи осей моно 9 px. Под ней — список проходов: когда, триггер, снято/очищено/пропущено, освобождено (моно <code>C.successText</code>), прерван — пилюля <code>C.warning</code>.</td></tr>
+    <tr><td>Подтверждение</td><td><code>ConfirmDialog</code> (<code>MODAL_W.confirm</code> 380 — но с длинным списком берём <code>MODAL_W.form</code> 440): заголовок «Почистить «Влитое чистое дерево»?», строка «47 деревьев · 2,3 ГБ», список того, что исчезнет, и действия «Отмена» (<code>variant="ghost"</code>) / «Почистить» (<code>variant="danger"</code>). Для <code>.cc-attachments</code> — жёлтый блок <code>C.warningBg</code>: «Картинки пропадут из истории чатов — восстановить их будет нельзя».</td></tr>
+    <tr><td>Пусто и загрузка</td><td>Первый запуск — скелетоны (<code>C.bgInset</code>, пульс гаснет при reduced-motion). Пустое состояние: «Хвостов не найдено» (<code>EmptyState</code>) с пояснением, что чистить нечего. Ошибка чтения — баннер <code>C.dangerBg</code> с кнопкой «Повторить».</td></tr>
+    <tr><td>Мобила и темы</td><td>Одна колонка, строки 44 px под палец, кнопки в шапке переносятся под заголовок. Тёмная тема — те же токены, своих значений нет.</td></tr>
+    <tr><td>Рельс: пункт</td><td>Слот <code>workspace-panel-def</code> по образцу <code>features/localModel/manifest.tsx</code>: <code>title</code> «Гигиена», иконка lucide <code>HardDrive</code> (<code>ICON_SIZE.sm</code>, <code>ICON_STROKE</code>), <code>isAvailable</code> — только админ. Кнопка — штатная <code>RailButton</code> из <code>ui/PanelRail</code>: покой <code>C.textMuted</code>, наведение <code>C.bgSelected</code>, фокус <code>SHADOW.focus</code>. Клик открывает <code>Modal size="fullscreen"</code> «Гигиена диска» (раздел 1) — своей панели в раскладке у пункта нет, поэтому и активного состояния нет: окно закрывает рельс целиком.</td></tr>
+    <tr><td>Рельс: точка</td><td>Геттер <code>indicator</code> из снимка инвентаря (тот же, что читает окно; живого скана нет). Приоритет сверху вниз: <b>красная</b> <code>C.danger</code> — свободно меньше порога; <b>янтарная</b> <code>C.warning</code> — объём кандидатов ≥ 50 ГБ; иначе <b>точки нет</b>. Точка — <code>Dot size=8</code> в верхнем правом углу иконки, как у «Фермы». В объединении тонов точки рельса сейчас нет красного — добавить <code>'danger'</code> → <code>C.danger</code> в <code>PanelRail</code> (и тот же тон строки подсказки в <code>RailFlyout</code>/<code>BadgeTone</code>); новых цветов не нужно, токен уже в обеих темах. Снимка ещё нет или он не прочитался — точки нет.</td></tr>
+    <tr><td>Рельс: подсказка</td><td><code>hint</code> одной строкой: «Свободно 78 ГБ · можно освободить ≈386 ГБ» (числа — из снимка, «≈» — объём кандидатов оценочный). Тон кружка строки повторяет точку; без точки — <code>muted</code>. Та же строка уходит в <code>aria-label</code> (так делает <code>RailIconButton</code>), на таче плашка поднимается долгим нажатием.</td></tr>
+    <tr><td>Рельс: телефон</td><td>Рельсы на 360 нет — пункт «Гигиена» живёт в меню <code>ToolbarOverflowMenu</code> «⋯ Ещё» в шапке проекта (как «Ферма»): строка 44 px, справа короткий статус <code>FS.xs</code> — «мало места» (<code>C.dangerText</code>) или «можно освободить» (<code>C.warningText</code>), в норме статуса нет. Точка того же тона — на кнопке «⋯» через <code>indicator</code>, обводка 2 px <code>C.bgPanel</code>. Тап открывает окно на весь экран (раздел 2, 360).</td></tr>
+  </table>
+</div>
+
+<script>
+const I = {
+  x:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+  chev:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>',
+  alert:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>',
+  scan:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></svg>',
+  broom:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3 8 8M4 20l6-6M9 8l7 7-4 4-7-7z"/></svg>',
+  folder:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1h-7.5L10 4H4a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1Z"/></svg>',
+};
+
+// ===== Данные снимка =====
+const CATS = [
+  ['Артефакты простаивающих деревьев','bin/obj, dist, свой node_modules','312','4,1 ГБ','auto','чистить'],
+  ['Влитое чистое дерево','ветка влита, дерево чистое','47','2,3 ГБ','auto','чистить'],
+  ['Деревья внутри основного каталога','rs-wt, .worktrees, .claude/worktrees','86','18 ГБ','auto','чистить'],
+  ['Висячие записи','каталога нет — prune','23','0','auto','чистить'],
+  ['Каталоги в /tmp','по префиксам продукта','41','1,2 ГБ','auto','чистить'],
+  ['Пустые каталоги-скелеты','в корнях деревьев','54','0','auto','чистить'],
+  ['Слоты ревью без аренды','волна снята','9','12 ГБ','auto','чистить'],
+  ['Копии мутаций старше 24 ч','~/.cache/ccs-mutation','14','330 МБ','auto','чистить'],
+  ['Заброшенное невлитое дерево','простой больше 30 дней','31','26 ГБ','btn','чистить'],
+  ['Каталоги-сироты','не в git и не пустые','12','3,4 ГБ','btn','чистить'],
+  ['.cc-attachments старше 30 дней','картинки прошлых чатов','1','1,4 ГБ','btn','чистить'],
+  ['Кэши Gradle и SDK','держат стенды и сборки','6','33 ГБ','watch','—'],
+  ['Чужие каталоги','не наши проекты','4','20,3 ГБ','watch','—'],
+  ['Данные продукта','/srv/ccs/data','1','49 ГБ','ours','—'],
+];
+const MODE_PILL = { auto:['ok','авто'], btn:['info','по кнопке'], watch:['mute','наблюдаем'], ours:['mute','не наша'] };
+
+const PROJ = [
+  { name:'AI Home', owner:'andrey', trees:72, cand:19, prot:53, vol:'50 ГБ',
+    list:[
+      ['/home/an/Sources/ClaudeCodeServer-b11741fb','fix/fallback-local-probe','2 ч','420 МБ','keep','Защищено: дерево держит задача'],
+      ['/home/an/Sources/ClaudeCodeServer-curator-console','feat/curator-console','9 дн','1,2 ГБ','go','Кандидат: ветка влита, дерево чистое'],
+      ['/home/an/Sources/ClaudeCodeServer-cli-wave4','feat/cli-wave4','12 дн','860 МБ','keep','Есть локальные файлы вне git'],
+      ['/home/an/Sources/ClaudeCodeServer-spend-forecast','design/spend-plans','31 дн','2,4 ГБ','keep','Ветка не влита'],
+      ['/home/an/Sources/ClaudeCodeServer-perf-lucide','perf/frontend-lucide-startup','18 ч','180 МБ','keep','Дерево занято процессом'],
+    ] },
+  { name:'Русская Strava', owner:'andrey', trees:1372, cand:1146, prot:226, vol:'126 ГБ',
+    list:[
+      ['/home/an/Projects/rs-wt/rs-wt-0417','feat/calendar-v2','4 дн','310 МБ','go','Кандидат: ветка влита, дерево чистое'],
+      ['/home/an/Projects/rs-wt/rs-wt-0418','feat/calendar-v2','4 дн','280 МБ','keep','Защищено: дерево держит задачу'],
+      ['/home/an/Projects/rs-wt/rs-wt-0390','fix/sync-queue','2 мес','1,1 ГБ','keep','Ветка не влита'],
+    ] },
+  { name:'Platformex', owner:'andrey', trees:48, cand:30, prot:18, vol:'10 ГБ', list:[] },
+  { name:'Кассетный архив', owner:'maria', trees:6, cand:2, prot:4, vol:'340 МБ', list:[] },
+];
+
+const TREES = [
+  { name:'AI Home', owner:'andrey', trees:72, cand:19, prot:53, vol:'50 ГБ', err:false,
+    list:[
+      ['/home/an/Sources/ClaudeCodeServer-b11741fb','fix/fallback-local-probe','2 ч','420 МБ','keep','Защищено: дерево держит задача'],
+      ['/home/an/Sources/ClaudeCodeServer-curator-console','feat/curator-console','9 дн','1,2 ГБ','go','Кандидат: ветка влита, дерево чистое'],
+      ['/home/an/Sources/ClaudeCodeServer-cli-wave4','feat/cli-wave4','12 дн','860 МБ','keep','Есть локальные файлы вне git'],
+      ['/home/an/Sources/ClaudeCodeServer-spend-forecast','design/spend-plans','31 дн','2,4 ГБ','keep','Ветка не влита'],
+      ['/home/an/Sources/ClaudeCodeServer-perf-lucide','perf/frontend-lucide-startup','18 ч','180 МБ','keep','Дерево занято процессом'],
+    ] },
+  { name:'Русская Strava', owner:'andrey', trees:1372, cand:1146, prot:226, vol:'126 ГБ', err:true,
+    list:[
+      ['/home/an/Projects/rs-wt/rs-wt-0417','feat/calendar-v2','4 дн','310 МБ','go','Кандидат: ветка влита, дерево чистое'],
+      ['/home/an/Projects/rs-wt/rs-wt-0390','fix/sync-queue','2 мес','1,1 ГБ','keep','Ветка не влита'],
+    ] },
+  { name:'Platformex', owner:'andrey', trees:48, cand:30, prot:18, vol:'10 ГБ', err:false, list:[] },
+  { name:'Кассетный архив', owner:'maria', trees:6, cand:2, prot:4, vol:'340 МБ', err:false, list:[] },
+];
+
+function diskBlock(mode) {
+  const busy = mode === 'scan';
+  const free = mode === 'empty' ? 214 : 78;
+  const total = 589, used = total - free, pct = Math.round(used/total*100);
+  const markPct = Math.round(100/total*100); // порог 100 ГБ от 589
+  const cls = free < 100 ? (free < 34 ? 'danger' : 'warn') : '';
+  return `<div class="card"><div class="sect">Диск</div>
+    <div class="disk">
+      <div class="dbar"><i class="${cls}" style="width:${pct}%"></i><span class="mark" data-l="порог 100 ГБ свободных" style="left:${(total-100)/total*100}%"></span></div>
+      <div class="dlegend">
+        <span>занято <b>${used} ГБ</b></span>
+        <span>свободно <b style="${cls==='danger'?'color:var(--c-danger-text)':cls==='warn'?'color:var(--c-warning-text)':''}">${free} ГБ</b></span>
+        <span>порог <b>100 ГБ</b></span>
+      </div>
+      ${cls ? `<div class="hint">Свободного места меньше порога: ночной проход не состоится, пока есть пауза. Тревога приходит админам отдельно от уборки.</div>` : ''}
+    </div></div>`;
+}
+
+function modeBlock(mode) {
+  const sel = mode === 'paused' ? 'off' : (mode === 'scan' ? 'dry' : 'dry');
+  const pill = mode === 'paused' ? '<span class="pill mute"><i></i>На паузе</span>'
+    : sel === 'dry' ? '<span class="pill info"><i></i>Сухой прогон</span>'
+    : '<span class="pill ok"><i></i>Включено</span>';
+  return `<div class="card"><div class="sect">Режим уборки</div>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">${pill}
+      <div class="seg" role="group" aria-label="Режим уборки">
+        <button class="${sel==='off'?'on':''}">Выкл</button>
+        <button class="${sel==='dry'?'on':''}">Сухой прогон</button>
+        <button class="${sel==='on'?'on':''}">Вкл</button>
+      </div>
+      <span class="hint" style="flex:1;min-width:180px">${mode==='paused'
+        ? 'Пауза до 12.12.2026 — в ночь ничего не удалится.'
+        : 'Сухой прогон только считает и показывает план: ничего не удаляется.'}</span>
+    </div>
+    ${mode==='paused' ? `<div class="banner wn" style="margin-top:10px">${I.alert}<div><b>Уборка на паузе до 12.12.2026.</b> Проходы не идут, но инвентарь обновляется. Пауза снимается вручную.</div></div>` : ''}
+  </div>`;
+}
+
+function passesBlock(mode) {
+  if (mode === 'empty') {
+    return `<div class="card"><div class="sect">Проходы</div>
+      <div class="empty" style="padding:20px"><div class="ic">${I.folder}</div>
+        <h4>Проходов ещё не было</h4>
+        <p>Ночная уборка выключена. Нажмите «Проверить сейчас», чтобы собрать первый инвентарь.</p></div></div>`;
+  }
+  return `<div class="card"><div class="sect">Проходы</div>
+    <div class="grid2">
+      <div>
+        <div class="kv"><span class="k">Последний проход</span><span class="v">25.11.2026, 02:59</span></div>
+        <div class="kv"><span class="k">Триггер</span><span class="v" style="font-family:inherit;font-weight:400;color:var(--c-text-secondary)">ночное окно</span></div>
+        <div class="kv"><span class="k">Освобождено</span><span class="v" style="color:var(--c-success-text)">87,6 ГБ</span></div>
+        <div class="kv"><span class="k">Снято / очищено</span><span class="v">32 / 7</span></div>
+      </div>
+      <div>
+        <div class="kv"><span class="k">Следующий проход</span><span class="v">сегодня, 02:00</span></div>
+        <div class="kv"><span class="k">Что будет чистить</span><span class="v" style="font-family:inherit;font-weight:400;color:var(--c-text-secondary)">авто-категории, потолок 50 деревьев</span></div>
+        <div class="kv"><span class="k">Инвентарь собран</span><span class="v">вчера, 23:40</span></div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function actionsBlock(mode) {
+  const busy = mode === 'scan';
+  return `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    ${busy
+      ? `<span class="hint" style="display:flex;align-items:center;gap:6px">${I.scan}Проверяем… обычно 3–8 минут</span>`
+      : `<button class="btn s">${I.scan}Проверить сейчас</button>`}
+    <button class="btn p" ${busy?'disabled style="opacity:.5"':''}>${I.broom}Сухой прогон</button>
+    <span class="hint" style="flex:1;min-width:220px">Сухой прогон покажет план по каждому дереву и ничего не удалит.</span>
+  </div>`;
+}
+
+function catTable(mode) {
+  if (mode === 'empty') {
+    return `<div class="card"><div class="sect">Категории</div>
+      <div class="empty" style="padding:20px"><div class="ic">${I.folder}</div>
+        <h4>Хвостов не найдено</h4>
+        <p>Чистить нечего: все деревья влиты и убраны, временных каталогов нет.</p></div></div>`;
+  }
+  const rows = CATS.map(c => {
+    const [nm, sub, cnt, vol, modeKey, act] = c;
+    const p = MODE_PILL[modeKey];
+    return `<tr>
+      <td><div class="nm">${nm}</div><div class="hint">${sub}</div></td>
+      <td class="num">${cnt}</td>
+      <td class="num">${vol}</td>
+      <td><span class="pill ${p[0]}"><i></i>${p[1]}</span></td>
+      <td class="act">${act === 'чистить'
+        ? `<button class="btn s sm">Почистить</button>`
+        : `<span class="hint">${act}</span>`}</td>
+    </tr>`;
+  }).join('');
+  return `<div class="card"><div class="sect">Категории хвостов <span class="r hint">${mode==='scan' ? 'данные от 23:40 — идёт свежая проверка' : '14 категорий · авто-категории чистятся сами, если пройдены все проверки'}</span></div>
+    <table class="cat"><thead><tr><th>Категория</th><th style="text-align:right">Объектов</th><th style="text-align:right">Объём</th><th>Режим</th><th style="text-align:right">Действие</th></tr></thead>
+    <tbody>${rows}</tbody></table>
+    <div class="mob-only">${CATS.map(c => {
+      const [nm, sub, cnt, vol, modeKey, act] = c; const p = MODE_PILL[modeKey];
+      return `<div class="mrow"><div class="top"><span class="nm">${nm}</span><span class="pill ${p[0]}"><i></i>${p[1]}</span></div>
+        <div class="nums"><span>${cnt}</span><span>${vol}</span></div>
+        <div class="why hint">${sub}</div>
+        ${act==='чистить'?'<div class="foot"><span class="sp"></span><button class="btn s sm">Почистить</button></div>':''}</div>`;
+    }).join('')}</div>
+  </div>`;
+}
+
+function filters() {
+  return `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+    <span class="hint" style="margin-right:4px">Фильтры:</span>
+    <span class="chip on">Проект: AI Home</span>
+    <span class="chip">Категория: влитое дерево</span>
+    <span class="chip on">Решение: кандидат</span>
+  </div>`;
+}
+
+function projList(mode) {
+  const list = mode === 'empty' ? [] : TREES;
+  const errs = mode === 'empty' ? [] : [{ name:'Русская Strava', why:'git: таймаут при списке деревьев' }];
+  return `<div class="card"><div class="sect">Проекты <span class="r hint">${mode==='scan' ? 'данные от 23:40 — идёт свежая проверка' : 'показываем имя проекта и владельца: содержимое чатов панель не раскрывает'}</span></div>
+    ${filters()}
+    ${errs.map(e => `<div class="err" style="margin-top:10px">${I.alert}<div><b>Проект «${e.name}»: список деревьев получить не удалось.</b> ${e.why}. Остальные проекты показаны как есть.
+      <div style="margin-top:6px"><button class="btn s sm">Повторить</button></div></div></div>`).join('')}
+    <div style="margin-top:10px">
+    ${list.map(p => `
+      <div class="proj">
+        <button class="phead"><span class="caret">${I.chev}</span>
+          <span><span class="pn">${p.name}</span> <span class="owner">· владелец ${p.owner}</span></span>
+          <span class="sp"></span>
+          <span class="stat">деревьев ${p.trees} · кандидатов ${p.cand} · защищено ${p.prot}</span>
+        </button>
+        <div class="pbody">
+          ${p.list.map(t => `
+            <div class="tree">
+              <div style="flex:1;min-width:0">
+                <div class="path">${t[0]}</div>
+                <div class="meta"><span>ветка ${t[1]}</span><span>простой ${t[2]}</span></div>
+                <div class="why ${t[4]}">${t[5]}</div>
+              </div>
+              <span class="sz">${t[3]}</span>
+            </div>`).join('')}
+          ${p.list.length ? '' : '<div class="tree"><div class="hint">Деревьев нет — у проекта чисто.</div></div>'}
+        </div>
+      </div>`).join('')}
+    </div>
+  </div>`;
+}
+
+function historyBlock(mode) {
+  if (mode === 'empty') {
+    return `<div class="card"><div class="sect">История</div>
+      <div class="empty" style="padding:20px"><div class="ic">${I.folder}</div>
+        <h4>Истории пока нет</h4>
+        <p>Здесь появится освобождённое место по дням и список проходов уборки.</p></div></div>`;
+  }
+  // 30 дней: столбцы освобождённого места
+  const days = [0,0,0,12.4,0,0,4.1,0,0,0,31.2,0,0,0,0,87.6,0,0,2.8,0,0,0,0,18.3,0,0,5.2,0,0,0];
+  const max = Math.max(...days);
+  const W = 640, H = 110, L = 30, R = 8, T = 6, B = 18, n = days.length;
+  const bw = (W - L - R) / n;
+  let bars = '';
+  days.forEach((v, i) => {
+    const h = v ? Math.max(3, (H - T - B) * (v / max)) : 2;
+    bars += `<rect class="${v ? 'bar' : 'bar zero'}" x="${(L + i*bw + 1).toFixed(1)}" y="${(H - B - h).toFixed(1)}" width="${(bw - 2).toFixed(1)}" height="${h.toFixed(1)}" rx="1"/>`;
+    if (i % 5 === 0) bars += `<text class="ax" x="${(L + i*bw + bw/2).toFixed(1)}" y="${H-5}" text-anchor="middle">${i+1}</text>`;
+  });
+  let grid = '';
+  [0, 0.5, 1].forEach(f => {
+    const y = T + (H-T-B) * (1-f);
+    grid += `<line class="grid" x1="${L}" x2="${W-R}" y1="${y}" y2="${y}"/><text class="ax" x="${L-4}" y="${y+3}" text-anchor="end">${Math.round(max*f)}</text>`;
+  });
+  const svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${grid}${bars}</svg>`;
+
+  const passes = [
+    ['25.11.2026 02:59','ночное окно','32 / 7 / 14','87,6 ГБ',false],
+    ['24.11.2026 02:31','ночное окно','114 / 22 / 61','50,2 ГБ',false],
+    ['23.11.2026 03:04','после мержа','18 / 0 / 9','12,1 ГБ',false],
+    ['22.11.2026 02:26','порог диска','0 / 9 / 0','3,4 ГБ',true],
+  ];
+  return `<div class="card"><div class="sect">История <span class="r hint">освобождено по дням за 30 дней</span></div>
+    ${svg}
+    <div class="hint">Столбцы — гигабайты, освобождённые за день. Пустой день — <span class="mono">C.track</span>.</div>
+    <div style="margin-top:8px">
+      ${passes.map(p => `<div class="pass"><span class="when">${p[0]}</span><span class="trig">${p[1]}</span>
+        <span class="hint">снято ${p[2]}</span><span class="sp"></span>
+        ${p[4] ? '<span class="pill warn"><i></i>прерван</span>' : ''}
+        <span class="freed">${p[3]}</span></div>`).join('')}
+    </div>
+  </div>`;
+}
+
+function windowBody(mode, opts={}) {
+  if (mode === 'empty') {
+    return `<div class="wbody">
+      ${diskBlock(mode)}
+      <div class="card"><div class="sect">Уборка</div>
+        <div class="empty" style="padding:24px"><div class="ic">${I.folder}</div>
+          <h4>Хвостов не найдено</h4>
+          <p>Все деревья влиты и убраны, временных каталогов нет. Проверка сейчас покажет, не появилось ли что-то новое.</p>
+          <button class="btn p" style="margin-top:6px">Проверить сейчас</button></div></div>
+    </div>`;
+  }
+  return `<div class="wbody">
+    ${opts.narrow ? '' : diskBlock(mode)}
+    ${opts.narrow ? '' : modeBlock(mode)}
+    ${opts.narrow ? '' : passesBlock(mode)}
+    ${opts.narrow ? '' : actionsBlock(mode)}
+    ${catTable(mode)}
+    ${opts.narrow ? '' : projList(mode)}
+    ${opts.narrow ? '' : historyBlock(mode)}
+  </div>`;
+}
+
+function win(mode, width) {
+  return `<div class="win" style="width:${width}px;max-width:100%">
+    <div class="whead"><span class="t">Гигиена диска</span><span class="who">только админ</span><span class="sp"></span>
+      <button class="x" title="Закрыть">${I.x}</button></div>
+    ${windowBody(mode)}
+  </div>`;
+}
+
+// ===== Модалка подтверждения =====
+function dlg(kind) {
+  if (kind === 'attachments') {
+    return `<div class="overlay"><div class="dlg" style="width:440px">
+      <div class="dh">Почистить «.cc-attachments старше 30 дней»?</div>
+      <div class="db">
+        <div>Уйдёт <b>1 каталог · 1,4 ГБ</b>.</div>
+        <div class="warnbox">Картинки и видео из этих каталогов <b>пропадут из истории чатов</b> — восстановить их будет нельзя. В чатах останутся сами сообщения, но без вложений.</div>
+        <div style="font-size:11.5px;color:var(--c-text-secondary)">Удаляется: <span class="mono">/home/an/Sources/ClaudeCodeServer/.cc-attachments/2026-10</span> — 1,4 ГБ, 2 140 файлов.</div>
+      </div>
+      <div class="df"><button class="btn s">Отмена</button><button class="btn d">Почистить</button></div>
+    </div></div>`;
+  }
+  if (kind === 'dry') {
+    return `<div class="overlay"><div class="dlg" style="width:440px">
+      <div class="dh">Сухой прогон: план уборки</div>
+      <div class="db">
+        <div>По снимку от 06.12.2026 кандидатами считаются <b>1 197 деревьев · 47 ГБ</b>. Ничего не удалится — план только показывается.</div>
+        <ul style="color:var(--c-text-secondary)">
+          <li>Влитое чистое дерево — 47 шт., 2,3 ГБ</li>
+          <li>Деревья внутри основного каталога — 86 шт., 18 ГБ</li>
+          <li>Заброшенное невлитое дерево — 31 шт., 26 ГБ</li>
+        </ul>
+        <div class="hint">Потолок прохода — 50 деревьев. Остальное переедет на следующую ночь.</div>
+      </div>
+      <div class="df"><button class="btn s">Закрыть</button><button class="btn p">Сохранить план</button></div>
+    </div></div>`;
+  }
+  return `<div class="overlay"><div class="dlg" style="width:440px">
+    <div class="dh">Почистить «Влитое чистое дерево»?</div>
+    <div class="db">
+      <div>Уйдут <b>47 деревьев · 2,3 ГБ</b>.</div>
+      <ul>
+        <li><span class="mono">ClaudeCodeServer-curator-console</span> — 1,2 ГБ</li>
+        <li><span class="mono">rs-wt-0417</span> — 310 МБ</li>
+        <li>и ещё 45 деревьев</li>
+      </ul>
+      <div class="hint">Ветки останутся на месте — удаляются только рабочие каталоги. Дерево, занятое задачей или процессом, будет пропущено — и панель покажет причину.</div>
+    </div>
+    <div class="df"><button class="btn s">Отмена</button><button class="btn d">Почистить</button></div>
+  </div></div>`;
+}
+
+// ===== Сборка по состоянию =====
+function renderDesk(mode) {
+  document.getElementById('desk').innerHTML = win(mode, 1280);
+  document.getElementById('tab').innerHTML = `<div><p class="cap">768</p><div class="win" style="width:768px;max-width:100%">
+    <div class="whead"><span class="t">Гигиена диска</span><span class="who">только админ</span><span class="sp"></span>
+      <button class="x" title="Закрыть">${I.x}</button></div>
+    <div class="wbody" style="padding:12px;gap:12px">
+      ${diskBlock(mode)}${modeBlock(mode)}${actionsBlock(mode)}
+      ${catTable(mode)}${projList(mode)}${historyBlock(mode)}
+    </div></div></div>`;
+  document.getElementById('mob').innerHTML = `<div><p class="cap">360</p><div class="phone">
+    <div class="tb">Гигиена диска <span class="x">${I.x}</span></div>
+    <div class="scroll"><div class="win"><div class="wbody" style="gap:12px">
+      ${diskBlock(mode)}
+      <div class="card"><div class="sect">Режим уборки</div>
+        <div class="seg" role="group" aria-label="Режим уборки" style="width:100%">
+          <button style="flex:1" class="${mode==='paused'?'on':''}">Выкл</button>
+          <button style="flex:1" class="${mode==='paused'?'':'on'}">Сухой прогон</button>
+          <button style="flex:1">Вкл</button>
+        </div>
+        <div class="hint" style="margin-top:8px">Сухой прогон только считает и показывает план: ничего не удаляется.</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn s" style="flex:1;min-width:150px">${I.scan}Проверить сейчас</button>
+        <button class="btn p" style="flex:1;min-width:150px">${I.broom}Сухой прогон</button>
+      </div>
+      ${catTable(mode)}
+      ${projList(mode)}
+      ${historyBlock(mode)}
+    </div></div></div></div></div>`;
+}
+
+// Модалка подтверждения показывается поверх окна
+const dlgFrame = (cap, inner) => `<div><p class="cap">${cap}</p><div class="dlgbox">
+  <div class="whead"><span class="t">Гигиена диска</span><span class="who">только админ</span><span class="sp"></span>
+    <button class="x" title="Закрыть">${I.x}</button></div>
+  <div class="dlgstage">${inner}</div></div></div>`;
+
+document.getElementById('dlg').innerHTML =
+  dlgFrame('Категория с предупреждением', dlg('attachments')) +
+  dlgFrame('Обычная категория', dlg('cat')) +
+  dlgFrame('Сухой прогон', dlg('dry'));
+
+// ===== Пункт рельса «Гигиена» =====
+const RI = {
+  drive:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><path d="M6 16h.01M10 16h.01"/></svg>',
+  files:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1h-7.5L10 4H4a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1Z"/></svg>',
+  git:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M18 10.5c0 4-6 3-11 5.5"/></svg>',
+  cpu:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg>',
+  more:'<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>',
+  arrow:'<svg viewBox="0 0 48 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10h42M36 3l8 7-8 7"/></svg>',
+};
+// Три состояния: тон точки (null — нет), подсказка, подпись под кадром
+const RAIL_STATES = [
+  { dot:null, hint:'Свободно 214 ГБ · можно освободить ≈12 ГБ', cap:'Всё в норме — точки нет',
+    why:'свободно больше порога, кандидатов меньше 50 ГБ' },
+  { dot:'warn', hint:'Свободно 214 ГБ · можно освободить ≈62 ГБ', cap:'Янтарная — есть что убрать',
+    why:'кандидатов ≥ 50 ГБ, места пока хватает' },
+  { dot:'danger', hint:'Свободно 78 ГБ · можно освободить ≈386 ГБ', cap:'Красная — места мало',
+    why:'свободно меньше порога 100 ГБ' },
+];
+const dotSvg = tone => tone ? `<svg class="dot" viewBox="-0.5 -0.5 9 9" aria-hidden="true"><circle class="${tone}" cx="4" cy="4" r="4"/></svg>` : '';
+
+function railFrag(s, opts={}) {
+  const hovered = !opts.noFly;
+  return `<div class="rstage">
+    <div class="rcenter" aria-hidden="true"><div class="sk" style="width:70%"></div><div class="sk"></div><div class="sk" style="width:85%"></div><div class="sk" style="width:55%"></div></div>
+    <div class="rail">
+      <button class="rbtn" aria-label="Файлы">${RI.files}</button>
+      <button class="rbtn" aria-label="Git">${RI.git}</button>
+      <div class="rsep"></div>
+      <button class="rbtn" aria-label="Ферма">${RI.cpu}</button>
+      <button class="rbtn ${hovered ? 'hov' : ''} ${opts.act ? 'act' : ''}" aria-label="Гигиена. ${s.hint}">${RI.drive}${dotSvg(s.dot)}</button>
+      ${hovered ? `<div class="rfly" style="top:118px">
+        <span class="t">Гигиена</span>
+        <span class="ln"><i class="${s.dot || ''}"></i>${s.hint}</span>
+      </div>` : ''}
+    </div>
+  </div>`;
+}
+
+document.getElementById('rails').innerHTML = RAIL_STATES.map(s =>
+  `<div><p class="cap">${s.cap}</p>${railFrag(s)}<p class="hint" style="margin:6px 0 0;max-width:250px">${s.why}</p></div>`).join('');
+
+document.getElementById('railopen').innerHTML = `
+  <div><p class="cap">Пункт под курсором</p>${railFrag(RAIL_STATES[2])}</div>
+  <div class="rlink">${RI.arrow}<span><b>Клик</b> — окно «Гигиена диска» во весь экран, то же, что в разделе 1</span></div>
+  <div><p class="cap">Modal size="fullscreen" · масштаб 36%</p><div class="thumb">${win('full', 1280)}</div></div>`;
+
+document.getElementById('railmob').innerHTML = `
+  <div><p class="cap">Точка на «⋯»</p><div class="phone" style="height:360px">
+    <div class="mbar">AI Home<span class="sp"></span>
+      <button class="mmore" aria-label="Ещё. Гигиена: мало места">${RI.more}<span class="mdot"></span></button></div>
+    <div class="mmenu" role="menu">
+      <div class="mitem" role="menuitem">${RI.cpu}Ферма</div>
+      <div class="mitem on" role="menuitem">${RI.drive}Гигиена<span class="st">мало места</span></div>
+      <div class="mitem" role="menuitem">${RI.git}Git</div>
+    </div>
+    <div style="padding:12px;display:flex;flex-direction:column;gap:8px" aria-hidden="true">
+      <div class="sk" style="height:10px;width:60%;animation:none"></div><div class="sk" style="height:10px;animation:none"></div>
+    </div>
+  </div></div>
+  <div class="rlink">${RI.arrow}<span><b>Тап</b> — окно на весь экран, как в разделе 2 (360)</span></div>`;
+
+let state = 'full';
+renderDesk(state);
+document.querySelectorAll('#state button').forEach(b => b.onclick = () => {
+  state = b.dataset.s;
+  document.querySelectorAll('#state button').forEach(x => x.classList.toggle('on', x === b));
+  renderDesk(state);
+});
+document.querySelectorAll('#theme button').forEach(b => b.onclick = () => {
+  document.documentElement.dataset.theme = b.dataset.t;
+  document.querySelectorAll('#theme button').forEach(x => x.classList.toggle('on', x === b));
+});
+</script>
+</body>
+</html>

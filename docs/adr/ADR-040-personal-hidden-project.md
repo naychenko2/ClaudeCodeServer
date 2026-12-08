@@ -150,7 +150,7 @@ flowchart TD
 | `PathGuards.IsInside` / `SafePath` / `FileService.SafeJoinPublic` | чистые функции «путь внутри корня», корень передаёт вызывающий | собственной выборки проектов не делают: путь «Личного» будет проверяться против `Project.RootPath` из `scope.Project` (медиа), а не против списка проектов; чужой проект «Личным» не станет |
 | `SandboxManager` | монтирует `Sandbox:ProjectsRoot` целиком (`/projects`, `:187`) | container-агент **физически** видит `{home}/Personal` внутри `ProjectsRoot` (как и папки других своих проектов) — относится к вопросу 4 |
 | `PermissionRules` | в `backend` отдельного файла с таким именем нет (проверено `git ls-files`); права агента определяются `cwd` процесса и песочницей | расширения прав на «Личное» не нужно: сервер пишет в папку сам, не агент |
-| `PersonaAgentFileSync`, `GitAutoCommitService`, `HumanEditCommitter`, `WorktreeCleanupService`, `GitController` | ходят по проектам из `ProjectManager` | «Личное» не видят: файлов агентов, коммитов и воркдеревьев в нём нет |
+| `PersonaAgentFileSync`, `GitAutoCommitService`, `HumanEditCommitter`, `HygieneService`, `GitController` | ходят по проектам из `ProjectManager` | «Личное» не видят: файлов агентов, коммитов и воркдеревьев в нём нет |
 | `UsersController.Update` (смена имени) | перерасчёта корней нет | корень «Личного» хранится как есть и не пересчитывается |
 
 **Единственный путь, который мог бы привести к «Личному» по id, — `GetByIdIncludingPersonal`, и он вызывается только из явного списка 2.1 (LoRA-финишер, `FilmMusicComposer`, область медиа), где id берётся из *серверного* состояния (задача обучения, событие фильма, область личного чата), а не из пользовательского ввода.** Новый вызов — это осознанная строка в коде; на него добавляется сторож (шаг Ф2-1, см. §7): `GetByIdIncludingPersonal`/`GetAllPersonal` разрешены только в allow-list файлов (как `DirectProjectAccessAllowList.txt`).
@@ -364,7 +364,7 @@ scope.HasFolder => Project is not null   // новый признак: «ест�
 | `ProjectBackgroundBackfill`, `ProjectIconMigration`, `ProjectBackgroundWriterAdapter` | генерация фона и значка (платный LLM) | **нет** — платной генерации для «Личного» не будет, в том числе после отката/повторной выкатки |
 | `ProjectKnowledgeSyncService`, `UserKnowledgeCascade`, `DifyDatasetId` | датасеты Dify на папку проекта | нет: датасета не заводится |
 | `CodeGraphService` (`:400`), `ProjectServices*`, `DevServerService`, `ProjectServiceDiscovery`, `SessionHandsController`, `ProjectRunCaller` | граф кода, dev-серверы, «руки» | нет |
-| `GitAutoCommitService`, `HumanEditCommitter` (`:142`), `CommitAttributionService` (`:85`), `WorktreeCleanupService` (`:85`), `GitController` | git-операции проекта | нет: папка не репозиторий |
+| `GitAutoCommitService`, `HumanEditCommitter` (`:142`), `CommitAttributionService` (`:85`), `HygieneService`, `GitController` | git-операции проекта | нет: папка не репозиторий |
 | `FileWatcherService`, `ProjectFileSessionsIndex`, `ChatArchiveService` (`:107`), `ChatSubjectSweeper` (`:96`), `ProjectsController` (счётчики сессий) | обход проектов и чатов | нет; чатов у «Личного» нет |
 | `WebDavHandler` (`:137`, `:361`), `FilesController`, `FileService` | файловый доступ извне и в UI | нет; просмотр личной папки — вопрос 3 |
 | `SphereManager` (`:57`), `ProjectGroupsController`, `ProjectMembershipService` (`:184`), `McpServersController` (`:242`) | сферы, группы, участники, MCP на проекте | нет: `GroupId = null`, участников нет |

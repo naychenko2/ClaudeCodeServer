@@ -373,7 +373,7 @@ describe('проект-предмет: профиль Б8a и набор пан�
     expect(out).toEqual([
       // порядок — рельса WORKSPACE_KEYS: в ней arch стоит раньше team
       'chats', 'files', 'tasks', 'knowledge', 'notes', 'arch', 'team',
-      'plan', 'agents', 'context', 'toc', 'video', 'characters', 'localModel', 'voices',
+      'plan', 'agents', 'context', 'toc', 'video', 'characters', 'localModel', 'hygiene', 'voices',
       'chatContext', 'pluginPanels',
     ]);
   });
@@ -421,6 +421,9 @@ const PANELS_WITHOUT_MATRIX_GATE: Record<string, string> = {
   voices: 'модуль audio-editor: свой гейт, не ProjectFeatures',
   // Core-фича без бэкового тумблера: гейтится своим isAvailable (local-model-stats).
   localModel: 'фича: свой isAvailable, бэкового тумблера нет',
+  // «Гигиена диска» (S5): админ-панель, не управляется фичей проекта —
+  // гейт у фичи (isAvailable манифеста читает роль из /me), не в матрице ProjectFeatures.
+  hygiene: 'админ-панель, не управляется фичей проекта',
   // Маркер семейства плагинов: отдельная возможность Plugins, свой гейт.
   pluginPanels: 'маркер семейства плагинов: свой гейт (флаг + возможности проекта)',
 };

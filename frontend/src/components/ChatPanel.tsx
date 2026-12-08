@@ -1868,6 +1868,11 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   useFeaturesIndex(session.projectId ?? null);
   const featureBarIds = featureOf(session.id).map(f => f.feature.featureId);
   const hasFeatureRow = featureBarIds.length > 0;
+  // Ключевой чат фичи (ADR-043 П9): связь curator (эпик SourceSessionId == чат) или key
+  // в индексе фич — вход скрытия рабочих механик меню. Сам фильтр живёт в механиках
+  // (mechanicsForChat), здесь только факт. Без useMemo: featureOf читает стор индекса,
+  // и мемоизация по session.id сохранила бы устаревший результат после догрузки индекса
+  const isFeatureKeyChat = featureOf(session.id).some(e => e.link.kind === 'key' || e.link.kind === 'curator');
 
 
   // Снимок промпта и размер контекста ДЛЯ КАЖДОГО индекса ленты: у постов ассистента
@@ -2063,6 +2068,9 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     // Ветка ключевого чата фичи: режима нет, но открытая карточка сторожа
     // (feature_stalled) должна быть активна — контекст живёт, пока карточка открыта
     if (escalationCtxMode === 'featureGuard') return makeTeamEscalationCtx(false);
+    // Ветка обычного чата с открытым исходом обсуждения (D1, ADR-043 §1.6):
+    // обсуждение шло вне штаба, кнопки «Завести фичу» / «Не пошло» работают
+    if (escalationCtxMode === 'discussion') return makeTeamEscalationCtx(false);
     return null;
   }, [escalationCtxMode, makeTeamEscalationCtx]);
 
@@ -3602,6 +3610,11 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
             onDisableTeamImplement={teamImplementState ? handleDisableTeamImplement : undefined}
             onStopTeamImplement={teamImplementState ? handleStopTeamImplement : undefined}
             onEnableTeamImplement={handleEnableTeamImplement}
+            // Ключевой чат фичи (curator/key в индексе фич) и фича штаба из REST-снимка:
+            // вход скрытия рабочих механик (П9) и строка «Фича» в поповере бейджа (B1).
+            // featureId — из снимка сессии, не из live-состояния: событие поле не несёт
+            isFeatureKeyChat={isFeatureKeyChat}
+            teamFeatureId={session.teamImplement?.featureId ?? null}
             isProjectChat={!!project}
             // Онбординг-интервью: команды ещё нет — «Обсудить с командой» скрываем
             onboarding={!!session.onboardingKind}

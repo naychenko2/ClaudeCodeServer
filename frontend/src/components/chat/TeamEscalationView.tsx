@@ -4,7 +4,7 @@ import type { ChatItem, TeamEscalationAction, TeamEscalationKind } from '../../t
 import { C, FS, FONT, R, SHADOW, SP } from '../../lib/design';
 import {
   teamEscalationTone, teamEscalationNeedsComment, teamEscalationInformational,
-  teamEscalationDetailsMarkdown, isFeatureStalledEscalation,
+  teamEscalationDetailsMarkdown, isFeatureStalledEscalation, isDiscussionOutcomeEscalation,
   TEAM_ESCALATION_REPLY_PLACEHOLDER, TEAM_ESCALATION_REPLY_HINT_DECISION,
 } from '../../lib/teamImplement';
 import { MarkdownContent } from './MarkdownContent';
@@ -27,6 +27,9 @@ function KindIcon({ kind, size = 14 }: { kind: TeamEscalationKind; size?: number
     case 'stopped': return <Pause size={size} strokeWidth={2.2} fill="currentColor" />;
     case 'waveGate': return <Check size={size} strokeWidth={2.4} />;
     case 'waveAdded': return <ListPlus size={size} strokeWidth={2.2} />;
+    // Исход обсуждения (D1): тоже вопрос человеку («завести фичу?»), а не проблема —
+    // иконка та же, что у продуктовой развилки; различие держит тон карточки (muted)
+    case 'discussionOutcome': return <CircleHelp size={size} strokeWidth={2.2} />;
     default: return <AlertTriangle size={size} strokeWidth={2.2} />;
   }
 }
@@ -131,11 +134,13 @@ export function TeamEscalationView({ item, online }: {
   const tone = teamEscalationTone(esc.kind);
   const informational = teamEscalationInformational(esc.kind);
   // Контекст ответа: штабный чат (staff !== false) — активны все виды. Ключевой чат
-  // фичи (staff === false, В2-W2) — только карточка сторожа feature_stalled; остальные
-  // виды вне штаба остаются неактивными, как и при ctx === null раньше
+  // фичи (staff === false, В2-W2) — карточка сторожа feature_stalled; обычный чат,
+  // где шло обсуждение (D1, ADR-043 §1.6) — карточка исхода discussionOutcome
+  // («Завести фичу» / «Не пошло» работают и без режима штаба); остальные виды вне
+  // штаба остаются неактивными, как и при ctx === null раньше
   const staffCtx = ctx?.staff !== false;
   const canAct = online && !!ctx && !esc.resolved
-    && (staffCtx || isFeatureStalledEscalation(esc.kind));
+    && (staffCtx || isFeatureStalledEscalation(esc.kind) || isDiscussionOutcomeEscalation(esc.kind));
   // Идёт отправка ответа: кнопки заблокированы, повторный клик не уходит на сервер.
   // Снимается в любом исходе вызова (успех/отказ) — см. respond
   const [pending, setPending] = useState(false);

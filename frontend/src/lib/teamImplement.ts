@@ -3,6 +3,7 @@
 // и макета docs/mockups/team-implement-mode.html (короткие формы маркера).
 
 import type { ChatItem, SessionTeamImplement, TeamEscalationKind, TeamImplementBudget, TeamImplementStage, TeamPlan, TeamWaveLiveness, TeamWavePulse, TeamWaveTask, TeamWaveTaskStatus } from '../types';
+import { teamMechanic } from '../features/team/teamMechanics';
 import { MODE_META, type Mode } from './modes';
 
 // Тон по тому, кто должен действовать: work — команда работает (accent),
@@ -123,10 +124,11 @@ export function teamPulseBadgeShort(pulse: TeamWavePulse): string {
   }
 }
 
-// Имя механики «КР» — единая точка, чтобы не дублировать teamMechanic('implementMode').shortName
-// и не зависеть от модуля team/TeamMechanicBadge внутри lib/. Должно совпадать с маркером
-// композера и маркером списка чатов
-export const TEAM_IMPLEMENT_SHORT_NAME = 'КР';
+// Имя механики «КР» — единая точка словаря механик (shortName из TEAM_MECHANICS):
+// бейдж, маркер композера и маркер списка чатов обязаны показывать одно и то же,
+// поэтому короткое имя не дублируется литералом. Литерал «КР» правится в одном
+// месте — frontend/src/features/team/teamMechanics.ts
+export const TEAM_IMPLEMENT_SHORT_NAME = teamMechanic('implementMode').shortName;
 const teamMechanicShort = TEAM_IMPLEMENT_SHORT_NAME;
 
 // === Список задач в поповере бейджа ===
@@ -244,9 +246,10 @@ export function teamPlanRunLabel(
   return `План запущен — идёт волна ${Math.min(ctx.waveNumber, plan.waveCount)} из ${plan.waveCount}`;
 }
 
-// Правило «Координатор не пишет код» — строка состояния в поповере бейджа
-export const TEAM_IMPLEMENT_NO_CODE_ON = 'Координатор не пишет код — любая работа идёт задачей исполнителю';
-export const TEAM_IMPLEMENT_NO_CODE_OFF = 'Координатор может править файлы сам, минуя задачи';
+// Правило «Координатор не пишет код» — теперь всегда включено у штаба на фиче
+// (гейт координатора фичи, ADR-043 §3): настройка снята из UI, тумблера и строки
+// состояния в поповере бейджа больше нет. Тексты TEAM_IMPLEMENT_NO_CODE_* удалены,
+// поле coordinatorNoCode на проводе осталось для легаси — фронт его не читает.
 
 // === Режим прав чата под правилом «координатор не пишет код» ===
 // Гард проверяет shell-команду в момент permission-запроса, а CLI спрашивает разрешение
@@ -394,6 +397,10 @@ export function teamEscalationTone(kind: TeamEscalationKind): TeamEscalationTone
     // Сторож фичи (В2-W2): фича стоит и ждёт решения человека — проблема, а не
     // плановая пауза. Явный кейс, чтобы вид не читался как «незнакомый с бэка»
     case 'feature_stalled': return 'warning';
+    // Исход обсуждения (D1, ADR-043 §1.6): не проблема и не авария — обсуждение просто
+    // кончилось без итога, и человек решает «завести фичу или нет». Тот же спокойный
+    // тон, что у пауз: тревожный янтарь читался бы «что-то сломалось»
+    case 'discussionOutcome': return 'muted';
     default: return 'warning';
   }
 }
@@ -415,17 +422,35 @@ export function hasOpenFeatureStalledCard(items: ChatItem[]): boolean {
     && isFeatureStalledEscalation(it.escalation.kind));
 }
 
+// Исход обсуждения (D1, ADR-043 §1.6): вид карточки, который отвечает вне штаба.
+// Обсуждающие механики работают в ЛЮБОМ чате, и карточка «завести фичу?» появляется
+// там же, где шло обсуждение, — её кнопки не привязаны к режиму штаба
+export function isDiscussionOutcomeEscalation(kind: TeamEscalationKind): boolean {
+  return kind === 'discussionOutcome';
+}
+
+// Есть ли в ленте открытая карточка исхода обсуждения — основание для контекста
+// ответа в обычном чате (режима штаба нет, а кнопки «Завести фичу» / «Не пошло»
+// должны работать)
+export function hasOpenDiscussionOutcomeCard(items: ChatItem[]): boolean {
+  return items.some(it => it.kind === 'team_escalation' && !it.escalation.resolved
+    && isDiscussionOutcomeEscalation(it.escalation.kind));
+}
+
 // Какой контекст ответа нужен чату: 'staff' — режим включён (штабный чат);
 // 'featureGuard' — режима нет, но в ленте есть открытая карточка сторожа
-// (ключевой чат фичи, В2-W2); null — контекст не нужен, карточки только читаются.
+// (ключевой чат фичи, В2-W2); 'discussion' — режима нет, но есть открытая карточка
+// исхода обсуждения (обычный чат, где шла обсуждение, D1); null — контекст не нужен,
+// карточки только читаются.
 // Единая точка: ChatPanel создаёт ctx через неё, и тесты строят ctx той же функцией —
 // откат условия (например, «только teamImplementState») покраснит тест
 // «3 активные кнопки вне штаба»
-export type TeamEscalationCtxMode = 'staff' | 'featureGuard' | null;
+export type TeamEscalationCtxMode = 'staff' | 'featureGuard' | 'discussion' | null;
 
 export function teamEscalationCtxMode(hasStaffMode: boolean, items: ChatItem[]): TeamEscalationCtxMode {
   if (hasStaffMode) return 'staff';
   if (hasOpenFeatureStalledCard(items)) return 'featureGuard';
+  if (hasOpenDiscussionOutcomeCard(items)) return 'discussion';
   return null;
 }
 

@@ -5,6 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   detectTeamMechanic, describeTeamTurn, teamTurnPreview, teamMechanic, buildTeamTurnText,
+  mechanicsForChat, DISCUSSION_MECHANIC_IDS, TEAM_OUTCOME_SUFFIX,
   DEFAULT_TEAM_SETTINGS, TEAM_MECHANICS,
 } from './teamMechanics';
 
@@ -37,7 +38,62 @@ describe('детектор командных ходов', () => {
     const text = buildTeamTurnText('implementMode', 'Реализовать фичу', DEFAULT_TEAM_SETTINGS);
     expect(text).toBe('Реализовать фичу');
     expect(detectTeamMechanic(text)).toBeNull();
-    expect(teamMechanic('implementMode').name).toBe('Командная реализация');
+    // ADR-043 §1.6: меню предлагает запуск фичи командой, а не абстрактный режим
+    expect(teamMechanic('implementMode').name).toBe('Запустить фичу командой');
+  });
+});
+
+// Обвязка исхода (ADR-043 §1.6): обсуждающая механика обязана кончиться исходом —
+// маркером <team:outcome> либо карточкой «завести фичу?» с сервера. Обвязка едет
+// хвостом: префикс хода остаётся первым (сервер опознаёт обсуждение по префиксу),
+// рабочие механики обвязку не несут
+describe('обвязка исхода обсуждающих механик', () => {
+  it('каждая обсуждающая механика получает маркеры исхода хвостом, сохраняя префикс', () => {
+    for (const id of DISCUSSION_MECHANIC_IDS) {
+      const text = buildTeamTurnText(id, 'Тема', DEFAULT_TEAM_SETTINGS);
+      expect(text.endsWith(TEAM_OUTCOME_SUFFIX), `${id}: обвязка — хвост хода`).toBe(true);
+      expect(text).toContain('<team:outcome feature="id_эпика"/>');
+      expect(text).toContain('<team:outcome declined>');
+      expect(detectTeamMechanic(text), `${id}: префикс хода жив — сервер опознает обсуждение`).toBe(id);
+    }
+  });
+
+  it('рабочие механики обвязки исхода не несут', () => {
+    for (const id of ['autopilot', 'qa', 'implement'] as const) {
+      const text = buildTeamTurnText(id, 'Тема', DEFAULT_TEAM_SETTINGS);
+      expect(text).not.toContain('team:outcome');
+      expect(text).not.toContain('исходом');
+    }
+    // Режим чата тоже не обсуждающий — исхода обсуждения от него не ждут
+    expect(buildTeamTurnText('implementMode', 'Тема', DEFAULT_TEAM_SETTINGS)).not.toContain('team:outcome');
+  });
+});
+
+// Скрытие рабочих механик (ADR-043 П9): в штабе и ключевом чате фичи спринт, автопилот
+// и QA-цикл скрыты — там работа идёт задачей фичи. Контекст чата — единственный вход
+// скрытия; порядок — реестра (по ключу), фильтрация не переупорядочивает
+describe('меню механик по контексту чата', () => {
+  it('обычный чат показывает все механики', () => {
+    expect(mechanicsForChat('normal')).toEqual(TEAM_MECHANICS);
+  });
+
+  it('штаб и ключевой чат скрывают рабочие одноходовки, остальное — на месте', () => {
+    for (const chat of ['staff', 'key'] as const) {
+      const ids = mechanicsForChat(chat).map(m => m.id);
+      for (const id of ['autopilot', 'implement', 'qa'] as const)
+        expect(ids, `${chat}: ${id} скрыт`).not.toContain(id);
+      // Обсуждающие и «Запустить фичу командой» остаются: обсуждение — вход в фичу,
+      // новая вводная в штабе — легальный ход
+      expect(ids).toContain('implementMode');
+      for (const id of DISCUSSION_MECHANIC_IDS)
+        expect(ids).toContain(id);
+    }
+  });
+
+  it('фильтрация сохраняет порядок реестра', () => {
+    const full = TEAM_MECHANICS.map(m => m.id);
+    const filtered = mechanicsForChat('staff').map(m => m.id);
+    expect(full.filter(id => filtered.includes(id))).toEqual(filtered);
   });
 });
 

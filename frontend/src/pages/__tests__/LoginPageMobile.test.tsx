@@ -250,12 +250,17 @@ describe('LoginPageMobile', () => {
     // кнопка ещё не заперта, клик доходит до handleConnect, и отбросить второй
     // запрос обязан single-flight-гард (inFlightRef), а не disabled кнопки.
     // Тап в отдельном акте ловил бы disabled, а не гард (ревью R-Хв, MAJOR-2):
-    // мутация «снять inFlightRef-гард» краснит этот кейс
+    // мутация «снять inFlightRef-гард» краснит этот кейс.
+    // Хвост R-Хв-2: промежуточная проверка после Enter фиксирует, что первый
+    // запрос ушёл именно от него — мутация «убрать dispatch Enter, оставив
+    // btn.click()» краснит её (после Enter запросов ещё нет)
     const toggle = doc.querySelector('[role="switch"]') as HTMLElement;
     await act(async () => {
       const e = new win.Event('keydown', { bubbles: true });
       (e as unknown as { key: string }).key = 'Enter';
       toggle.dispatchEvent(e);
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(h.calls, 'первый запрос ушёл от Enter').toHaveLength(1);
       btn.click();
       for (let i = 0; i < 10; i++) await Promise.resolve();
     });

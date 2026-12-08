@@ -22,8 +22,9 @@ import { getChatContext } from './chatContext';
 const PENDING_KEY = 'cc_pending_chat_prompt';
 
 // Положить затравку в УЖЕ открытый композер (тот же канал, что «Про файл …» в FileViewer
-// и цитата раздела в DocsPanel). Текст ложится только в пустое поле — набранный черновик
-// важнее. Композера нет — затравка дождётся его в sessionStorage (Composer.consume на маунте).
+// и цитата раздела в DocsPanel). Реплика ложится ПОСЛЕ набранного (сложение, а не
+// замена — см. Composer.consume): набранный текст не стирается. Композера нет —
+// затравка дождётся его в sessionStorage (Composer.consume на маунте).
 export function prefillComposer(text: string): void {
   sessionStorage.setItem(PENDING_KEY, text);
   window.dispatchEvent(new Event('cc-compose-prefill'));
@@ -87,7 +88,8 @@ export async function startChatWithPrompt(
   sessionStorage.setItem(PENDING_KEY, text);
   try {
     // Композер уже смонтирован (текущий чат — проектный сплит-вид или раздел «Чаты»):
-    // наполняем его напрямую, не создавая лишний чат. Заполнится, только если пусто.
+    // наполняем его напрямую, не создавая лишний чат. Реплика ляжет после набранного
+    // (правило сложения — в Composer.consume).
     if (ctx.chat.active) {
       window.dispatchEvent(new Event('cc-compose-prefill'));
       return;

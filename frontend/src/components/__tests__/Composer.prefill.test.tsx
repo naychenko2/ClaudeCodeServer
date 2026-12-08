@@ -2,12 +2,15 @@
 // Инвариант: набранный пользователем текст в поле не пропадает ни при префилле
 // по событию cc-compose-prefill, ни при подборе затравки cc_pending_chat_prompt
 // на маунте — реплика ложится ПОСЛЕ черновика, но не выбрасывает его
-// (ревью R-Хв, MAJOR-1; инвариант тот же, что у startChat.ts:26 и гейта restore).
+// (ревью R-Хв, MAJOR-1). Хвосты R-Хв-2: повторная одна и та же затравка не
+// дублируется (кейс г), черновик из одних пробелов не даёт висячего разделителя
+// (кейс д), на маунте фокус не поднимается (кейс е).
 // Плюс фокус поля по событию — спека screens-chat.md:199 требует «фокус в
 // композере» (M4 ревью: снятие .focus() не краснило ни один тест).
 // Окружение — node + linkedom, шимы те же, что в Composer.history.test.tsx.
 // Мутации: setText(pending) вместо сложения → кейсы (а) и (б) красные;
-// снятие .focus() → кейс (в) красный.
+// снятие .focus() → кейс (в) красный; снятие дедупа → (г); prev вместо
+// prev.trim() → (д); consume(false) → consume(true) → (е).
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { parseHTML } from 'linkedom';
@@ -148,5 +151,40 @@ describe('Хв-2: префилл не стирает черновик', () => {
     await act(async () => { win.dispatchEvent(new win.Event('cc-compose-prefill')); });
     // Мутация «убрать .focus()» краснит: событие обязано поднимать фокус в композере
     expect(spy, 'фокус поля по событию').toHaveBeenCalled();
+  });
+
+  it('(г) повторная одна и та же затравка: в поле одна реплика, без разделителей', async () => {
+    freshRender({ sessionId: 'prefill-g' });
+    // Два события cc-compose-prefill с одинаковым pending — сценарий «Поправь план»
+    // → «Поправь план» из PlanReviewView
+    ssStore.set('cc_pending_chat_prompt', 'Поправь план: ');
+    await act(async () => { win.dispatchEvent(new win.Event('cc-compose-prefill')); });
+    ssStore.set('cc_pending_chat_prompt', 'Поправь план: ');
+    await act(async () => { win.dispatchEvent(new win.Event('cc-compose-prefill')); });
+    // Мутация «снять дедуп lastPrefillRef» краснит: поле стало бы
+    // «Поправь план: \nПоправь план: » — вторая копия и висячий разделитель
+    expect(field(), 'повторная затравка не дублируется').toBe('Поправь план: ');
+  });
+
+  it('(д) черновик из одних пробелов + префилл: без висячего разделителя', async () => {
+    freshRender({ sessionId: 'prefill-d' });
+    await typeInto('   ');
+    ssStore.set('cc_pending_chat_prompt', 'затравка-д');
+    await act(async () => { win.dispatchEvent(new win.Event('cc-compose-prefill')); });
+    // Мутация «prev вместо prev.trim()» краснит: поле стало бы «   \nзатравка-д» —
+    // пробельный хвост с разделителем перед репликой. Гейт restore (trim) считает
+    // такой черновик пустым — правило одно
+    expect(field(), 'пробельный черновик не даёт разделитель').toBe('затравка-д');
+  });
+
+  it('(е) на маунте с затравкой: текст ложится, но фокус не поднимается', async () => {
+    // Спека: на маунте клавиатура не поднимается сама собой — фокус только по событию
+    const spy = vi.spyOn(win.HTMLElement.prototype, 'focus');
+    ssStore.set('cc_pending_chat_prompt', 'затравка-е');
+    freshRender({ sessionId: 'prefill-e' });
+    expect(field(), 'затравка на маунте не потерялась').toContain('затравка-е');
+    // Мутация «consume(false) → consume(true)» краснит: фокус поднялся бы на маунте
+    expect(spy, 'на маунте фокуса нет').not.toHaveBeenCalled();
+    spy.mockRestore();
   });
 });

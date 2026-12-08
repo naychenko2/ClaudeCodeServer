@@ -565,9 +565,9 @@ export function AvatarMenu({ username, displayName, isAdmin, serverUrl, onLogout
           onClose={() => setOpen(false)}
           ariaLabel="Меню профиля"
         >
-          // role="menu": строки-пункты несут role="menuitem" — контейнер обязан
-          // объявлять меню, иначе скринридер видит пункты без оглавления
-          // (хвост ревью 46b2e5b6)
+          {/* role="menu": строки-пункты несут role="menuitem" — контейнер обязан
+              объявлять меню, иначе скринридер видит пункты без оглавления
+              (хвост ревью 46b2e5b6) */}
           <div role="menu" style={{ padding: `0 0 ${SP.md}px` }}>
             {onShowSettings && (
               <SheetRow

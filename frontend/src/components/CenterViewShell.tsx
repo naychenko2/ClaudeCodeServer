@@ -17,7 +17,7 @@ export function CenterViewShell({
   isMobile, onClose,
   closeLabel, closeTitle = 'Закрыть', mobileTitle,
   closeTestId,
-  name, nameTitle, nameTestId,
+  name, nameTitle, nameTestId, nameMinWidth,
   leftExtra, leading, trailing,
   rootRef, stripRef, fixedLeftRef,
   rootStyle, rootTestId,
@@ -43,6 +43,10 @@ export function CenterViewShell({
   nameTitle?: string;
   // data-testid имени (тесты FeaturePage: feature-page-title); FileViewer — нет.
   nameTestId?: string;
+  // Наименьшая ширина имени: ниже неё оно не сжимается (мобильный экран файла —
+  // имя обязано быть видно, а не превращаться в 0 px под несжимаемым трейлингом).
+  // Не задана — прежнее поведение (flex 1 1 auto, minWidth 0).
+  nameMinWidth?: number;
   // Внутри fixedLeftRef, после close (FileViewer: ☰ + back/forward; FeaturePage: пусто).
   leftExtra?: ReactNode;
   // Вне fixedLeftRef, перед именем (FileViewer: FileTypeTile; FeaturePage: глиф).
@@ -102,7 +106,7 @@ export function CenterViewShell({
             data-testid={nameTestId}
             title={nameTitle}
             style={{
-              display: 'flex', alignItems: 'baseline', flex: '1 1 auto', minWidth: 0,
+              display: 'flex', alignItems: 'baseline', flex: '1 1 auto', minWidth: nameMinWidth ?? 0,
               overflow: 'hidden',
               fontFamily: FONT.mono, fontWeight: 700, fontSize: FS.base, color: C.textHeading,
             }}

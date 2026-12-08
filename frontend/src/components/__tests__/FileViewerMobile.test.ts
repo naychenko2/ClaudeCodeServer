@@ -404,6 +404,38 @@ describe('FileViewer мобильный (хвосты R-P4)', () => {
     expect(text, 'формулировка П4').toContain('он двоичный или слишком большой');
   });
 
+  // К5 (ДР-1, аудит 87845a16): на мобиле [data-testid="file-name"] был шириной 0 px —
+  // трейлинг (чипы и трек вкладок) съедал всё место. Теперь имя держит резерв 72,
+  // плитка типа на мобиле не рисуется, вкладки — кнопкой-меню, чипы на месте.
+  // Мутации: снять nameMinWidth (min-width:0), вернуть FileTypeTile на мобиле,
+  // вернуть трек вкладок вместо кнопки-меню — каждый кейс краснеет.
+  it('К5: у имени файла на мобиле есть резерв ширины, плитки типа нет, чип дерева на месте', async () => {
+    contentSpy!.mockResolvedValue({
+      content: 'hello world', isBinary: false, isImage: false,
+      mimeType: 'application/json', fileSize: 11, branch: 'feat/mobile-unified-ui',
+    });
+    const { container } = mountViewer(true, 'docs/config.json', { sessionId: 's1' });
+    await flush();
+    const name = findNodeByAttr(container, 'data-testid', 'file-name');
+    expect(name, 'имя файла в шапке').not.toBeNull();
+    expect((name as unknown as { style: { minWidth?: string } }).style.minWidth, 'резерв имени на мобиле').toBe('72px');
+    expect(findNodeByAttr(container, 'data-testid', 'file-type-tile'), 'плитка типа на мобиле не нужна').toBeNull();
+    expect(findNodeByAttr(container, 'data-testid', 'file-tree-chip'), 'чип «из дерева» сохранён').not.toBeNull();
+  });
+
+  // К5: при нескольких вкладках на мобиле они — кнопка текущей вкладки с меню, а не
+  // растянутый трек PillSwitch: трек отнимал у имени файла десятки пикселей.
+  // Мутация «вернуть трек на мобиле» (снять isMobile из условия меню-ветки) краснит кейс.
+  it('К5: вкладки на мобиле — кнопка-меню «Вкладка: …», трек не растянут', async () => {
+    (api.files.getDiff as unknown as { mockResolvedValue: (v: unknown) => void })
+      .mockResolvedValue({ diff: 'diff --git a/config.json b/config.json' });
+    const { container } = mountViewer(true, 'docs/config.json');
+    await flush();
+    expect(findNodeByAttr(container, 'title', 'Вкладка: Файл'), 'кнопка-меню вкладок на мобиле').not.toBeNull();
+    // Сегменты трека несут aria-label = подписи вкладок; на мобиле их быть не должно
+    expect(findNodeByAttr(container, 'aria-label', 'Файл'), 'трек вкладок не растянут на мобиле').toBeNull();
+  });
+
   // п.6: урезание зафиксировано — у .md на мобиле нет панели «Поиск по файлу»
   // (осознанно, см. комментарий у mobilePlainCode). Мутация «снять !isMarkdown из
   // mobilePlainCode» → панель появляется → red.

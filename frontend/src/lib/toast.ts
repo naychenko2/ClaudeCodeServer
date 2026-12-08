@@ -25,12 +25,16 @@ export function nextToastList<T extends { id: number }>(prev: T[], item: T, mobi
   return mobile ? [item] : [...prev, item].slice(-max);
 }
 
-// Через сколько тост уходит сам; null — не уходит (закреплённый, а на мобиле и ошибка:
+// Через сколько тост уходит сам; null — не уходит (на мобиле — только ошибка:
 // висит до крестика, primitives.md «Тост»). Десктопное поведение прежнее: всё уходит,
 // кроме закреплённого.
+// Мобильное правило «один тост на экране, уходит через 4 с» действует и для закреплённых
+// (sticky): закрепление значит «не помечать прочитанным», а не «занимать экран вечно» —
+// уведомление вернётся при следующем входе (loadUnreadSticky), пока его не открыли.
+// Иначе sticky-уведомление о новой версии CLI висело поверх FAB бессрочно.
 export function autoDismissMs(kind: string, sticky: boolean | undefined, mobile: boolean): number | null {
-  if (sticky) return null;
   if (mobile) return kind === 'error' ? null : MOBILE_TOAST_MS;
+  if (sticky) return null;
   return DESKTOP_TOAST_MS;
 }
 

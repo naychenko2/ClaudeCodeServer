@@ -204,8 +204,29 @@ describe('просмотр файла (П4): таббар скрыт', () => {
 
   it('проект без открытого файла — раздел с таббаром', () => {
     expect(shouldHideTabbar('#/project/p1')).toBe(false);
-    expect(shouldHideTabbar('#/project/p1/chat/c1')).toBe(false);
     expect(shouldHideTabbar('#/project/p1/task/t1')).toBe(false);
+  });
+});
+
+// Чат проекта (screens-chat.md «Чат проекта»): адрес #/project/{id}/chat/{chatId} —
+// сегмент в середине маршрута. Мутация «убрать CHAT_HASH_SEGMENT из shouldHideTabbar»
+// краснит этот тест.
+describe('чат проекта: таббар скрыт', () => {
+  it('чат внутри проекта — экран без таббара', () => {
+    expect(shouldHideTabbar('#/project/p1/chat/c1')).toBe(true);
+    expect(shouldHideTabbar('#/project/p1/chat/8fc6f5af-f6c7-466b-9a17-52db02e9428c')).toBe(true);
+  });
+
+  it('проект без чата и другие его экраны — раздел с таббаром', () => {
+    expect(shouldHideTabbar('#/project/p1')).toBe(false);
+    expect(shouldHideTabbar('#/project/p1/task/t1')).toBe(false);
+    expect(shouldHideTabbar('#/project/p1/board')).toBe(false);
+    expect(shouldHideTabbar('#/project/p1/feature/f1')).toBe(false);
+  });
+
+  it('глобальный чат и список чатов — прежнее поведение', () => {
+    expect(shouldHideTabbar('#/chats/abc')).toBe(true);
+    expect(shouldHideTabbar('#/chats')).toBe(false);
   });
 });
 

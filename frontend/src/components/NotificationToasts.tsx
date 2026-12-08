@@ -249,7 +249,11 @@ function MobileToastRow({ t, bottom, onDismiss, onAction }: {
         background: C.navInk, color: C.onNavInk,
         borderRadius: R.xl, boxShadow: SHADOW.dropdown,
         fontFamily: FONT.sans, fontSize: FS.md,
-        zIndex: Z.modal + 10, pointerEvents: 'none',
+        // Слой — строго ниже FAB (Z.dropdown - 1 в AiLauncher) и шторок (Z.modal):
+        // уведомление не встаёт над круглешком AI и не перекрывает открытую шторку меню.
+        // Выше ленты, композера (15) и препятствий низа — строка и так сидит над ними
+        // по геометрии (К6, аудит 87845a16: было Z.modal + 10 = 1010).
+        zIndex: Z.dropdown - 2, pointerEvents: 'none',
       }}
     >
       <span style={{ display: 'flex', flexShrink: 0, color: tone }}>

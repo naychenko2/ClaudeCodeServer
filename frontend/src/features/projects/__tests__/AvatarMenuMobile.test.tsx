@@ -295,6 +295,19 @@ describe('AvatarMenuMobile: десктопный click-outside не постра
   });
 });
 
+// ДР-1 (аудит 87845a16, К1): объяснение к role="menu" стояло в детях JSX обычными
+// `//`-комментариями — React рисовал их текстом в шторке. Теперь это JSX-комментарий
+// {…}. Мутация «вернуть //-строки внутрь MobileSheet» краснит этот кейс.
+describe('AvatarMenuMobile: служебный комментарий не рисуется в шторке', () => {
+  it('текст шторки не содержит «role="menu":»', async () => {
+    await openAvatarSheet(menuProps(true));
+    const menu = doc.querySelector('[role="menu"]');
+    expect(menu, 'контейнер шторки с role=menu не найден').toBeTruthy();
+    expect(menu!.textContent ?? '').not.toContain('role="menu":');
+    expect(doc.body.textContent ?? '').not.toContain('role="menu":');
+  });
+});
+
 describe('AvatarMenuMobile: гонки пульта (c2)', () => {
   it('двойной тап Запустить — один вызов', async () => {
     // Запрос в полёте: промис не резолвится до конца кейса; итог — как у сервера

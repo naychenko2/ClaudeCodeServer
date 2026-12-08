@@ -1545,7 +1545,9 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
     : 'tight';
   // Узкая ступень десктопа: главное действие — иконкой, ☰ уезжает в «···»
   const iconTier = !isMobile && (tier === 'narrow' || tier === 'tight');
-  const rowGap = !isMobile && tier === 'tight' ? SP.xs : TB.gap;
+  // К5 (аудит 87845a16): на мобиле зазор шапки ужат до SP.xs — вместе с кнопкой-меню
+  // вкладок это высвобождает имя файла при 360; на десктопе прежние ступени.
+  const rowGap = isMobile || tier === 'tight' ? SP.xs : TB.gap;
   // Сколько места держим под имя файла при подсчёте влезающих кнопок
   const nameReserve = isMobile ? 90 : tier === 'tight' ? 40 : tier === 'narrow' ? 90 : 120;
   const iconBox = isMobile ? TB.iconHitMobile : TB.iconHitDesktop;
@@ -2040,6 +2042,10 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
       }
       nameTitle={filePath}
       nameTestId="file-name"
+      // Мобила (К5): имя и путь — обязательная часть шапки (экран чтения), а трейлинг
+      // (чипы, вкладки, контролы) несжимаем. Резерв 72 держит имя видимым с многоточием
+      // при 360 вместо 0 px (аудит 87845a16: ширина имени была 0).
+      nameMinWidth={isMobile ? 72 : undefined}
       leftExtra={
         // ☰ + back/forward (в fixedLeftRef, после close): useToolbarOverflow учитывает их.
         <>
@@ -2061,7 +2067,9 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
           )}
         </>
       }
-      leading={<FileTypeTile name={fileName} />}
+      // К5: на мобиле тип файла не отдельной плиткой — расширение уже в имени; плитка
+      // съедала место у имени при 360 (аудит 87845a16).
+      leading={isMobile ? null : <FileTypeTile name={fileName} />}
       trailing={
         <>
         {/* Бейджи + вкладки — несжимаемый блок */}
@@ -2073,7 +2081,9 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
           <span data-testid="file-tree-chip" style={{ display: 'flex', flexShrink: 0 }}>
             <Chip
               dense
-              maxW={isMobile ? 120 : 220}
+              // К5: на мобиле чип ужат (было 120) — иначе вместе с вкладками он оставлял
+              // имени 0 px; полная ветка — в title чипа.
+              maxW={isMobile ? 96 : 220}
               title={fileContent!.isAnchor === false
                 ? `Файл взят не из основного дерева, а из worktree ${fileContent!.branch}. Правка и дифф доступны для файла из основного дерева`
                 : `Файл открыт из дерева вашего чата (${fileContent!.branch}), только чтение. Правка и дифф доступны для файла из основного дерева`}
@@ -2109,9 +2119,10 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
 
         {/* Вкладки: Просмотр · Код (HTML) · Diff · История · Кто менял — один трек.
             Скрыты для Office-файлов и на время загрузки. comfort — с подписями,
-            cozy/narrow — только иконки, tight — кнопка текущей вкладки + меню. */}
+            cozy/narrow — только иконки, tight и мобила — кнопка текущей вкладки + меню
+            (К5: на 360 трек вкладок вместе с чипами съедал имя файла целиком). */}
         {showTabs && (
-          !isMobile && tier === 'tight' ? (
+          isMobile || tier === 'tight' ? (
             <>
               <ToolbarIconButton
                 isMobile={isMobile}

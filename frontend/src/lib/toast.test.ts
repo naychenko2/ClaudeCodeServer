@@ -28,11 +28,13 @@ vi.stubGlobal('KeyboardEvent', win.KeyboardEvent);
 vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-// Подписки тост-слоя в тесте не нужны: signalr-соединения нет, закреплённых уведомлений
-// не грузим. NotificationAvatar тянет AgentSelector и стор персон — заменяем заглушкой.
+// SignalR-соединения нет: сообщения кейсы эмитят в сохранённый обработчик подписки, а
+// закреплённые при входе не грузятся (loadUnreadSticky ниже отдаёт пустой список).
+// NotificationAvatar тянет AgentSelector и стор персон — заменяем заглушкой.
+const signalrEmit = vi.hoisted(() => ({ handler: null as ((m: unknown) => void) | null }));
 vi.mock('./signalr', () => ({
   joinUser: () => Promise.resolve(),
-  onMessage: () => () => {},
+  onMessage: (cb: (m: unknown) => void) => { signalrEmit.handler = cb; return () => {}; },
   onReconnected: () => () => {},
 }));
 vi.mock('./notifications', () => ({
@@ -104,6 +106,40 @@ describe('toast: правило «один на мобиле»', () => {
     expect(x.getAttribute('style') ?? '').toContain('width:40px');
     await act(async () => { x.click(); });
     expect(toastEls().length).toBe(0);
+  });
+
+  // К6 (аудит 87845a16): мобильный тост стоял на Z.modal + 10 = 1010 — поверх FAB
+  // (Z.dropdown - 1) и шторок (Z.modal), и закреплённое уведомление о новой версии CLI
+  // висело бессрочно. Мутации: вернуть zIndex Z.modal + 10 или `if (sticky) return null`
+  // в autoDismissMs — оба кейса ниже краснеют.
+  it('слой мобильной строки ниже FAB (49) и шторок (1000)', async () => {
+    await renderToasts();
+    await act(async () => { showToast('Слой', 'ниже FAB'); });
+    const style = toastEls()[0].getAttribute('style') ?? '';
+    const z = Number(/z-index:(\d+)/.exec(style)?.[1] ?? NaN);
+    expect(z, `z-index тоста ${z}`).toBe(48);
+    expect(z).toBeLessThan(49);      // FAB: Z.dropdown - 1
+    expect(z).toBeLessThan(1000);    // шторки: Z.modal
+  });
+
+  it('закреплённое (sticky) уведомление на мобиле уходит по таймеру, а не висит', async () => {
+    vi.useFakeTimers();
+    await renderToasts();
+    expect(signalrEmit.handler, 'подписка на уведомления не поднялась').toBeTruthy();
+    await act(async () => {
+      signalrEmit.handler!({
+        type: 'notification',
+        title: 'Доступна новая версия claude CLI',
+        body: 'На сервере 2.1.0, вышла 2.2.0: выполните claude update на сервере.',
+        kind: 'claude',
+        sticky: true,
+        notificationId: 'n-cli',
+      });
+    });
+    expect(toastEls().length, 'sticky-тост не показался').toBe(1);
+    expect(toastEls()[0].textContent).toContain('Доступна новая версия claude CLI');
+    await act(async () => { vi.advanceTimersByTime(4000); });
+    expect(toastEls().length, 'закреплённый тост обязан уйти через 4 с (макет «Тост»)').toBe(0);
   });
 
   it('таймер старого не гасит новый (сверка id)', async () => {

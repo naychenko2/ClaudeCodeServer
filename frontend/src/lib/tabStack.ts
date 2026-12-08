@@ -147,9 +147,20 @@ function writeAll(all: Record<string, string[]>): void {
 // поэтому подстрока «/file/» встречается в хэше ровно один раз — как сегмент маршрута.
 export const FILE_HASH_SEGMENT = '/file/';
 
+// Чат проекта «#/project/{id}/chat/{chatId}» (screens-chat.md «Чат проекта»): в чате
+// таббара нет — то же правило, что у `#/chats/{id}`. Префикс здесь не подходит: между
+// «#/project/» и чатом стоит id проекта, поэтому совпадение по сегменту — приём FILE.
+// Ложных срабатываний нет: id проекта и chatId в адресе encodeURIComponent'ены, а путь
+// файла/документа/картинки тоже закодирован — «/» в них остаётся разделителем маршрута,
+// и «/chat/» может быть только сегментом чата проекта.
+export const CHAT_HASH_SEGMENT = '/chat/';
+
 // Правило «таббара нет» (screens-hub.md): единый список маршрутов HIDE_TABBAR
-// (префиксы) плюс сегмент маршрута просмотра файла (FILE_HASH_SEGMENT).
+// (префиксы) плюс сегменты маршрутов, где ключ стоит в середине адреса
+// (FILE_HASH_SEGMENT — просмотр файла, CHAT_HASH_SEGMENT — чат проекта).
 // Префиксное совпадение по hash: `#/chats/abc` — чат без таббара, `#/chats` — раздел.
 export function shouldHideTabbar(hash: string): boolean {
-  return HIDE_TABBAR.some(prefix => hash.startsWith(prefix)) || hash.includes(FILE_HASH_SEGMENT);
+  return HIDE_TABBAR.some(prefix => hash.startsWith(prefix))
+    || hash.includes(FILE_HASH_SEGMENT)
+    || hash.includes(CHAT_HASH_SEGMENT);
 }

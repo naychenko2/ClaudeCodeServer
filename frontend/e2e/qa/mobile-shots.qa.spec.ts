@@ -73,7 +73,6 @@ test('С-1 · шторка Контекста чата проекта откры
   await page.waitForTimeout(1500);
   // Панель chatContext открывается шторкой/панелью
   const body = (await page.locator('body').innerText()).replace(/\s+/g, ' ');
-  console.log('DBG-CTX:', body.slice(0, 220));
   await page.screenshot({ path: `${OUT}/360-chat-context-sheet.png`, fullPage: false });
   expect(body, 'панель Контекста названа в интерфейсе').toMatch(/Контекст/i);
 });

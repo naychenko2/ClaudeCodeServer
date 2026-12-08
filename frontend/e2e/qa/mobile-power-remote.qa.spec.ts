@@ -237,6 +237,5 @@ test('П-6 · десктоп-контроль 1280: тот же поток от�
   await page.waitForTimeout(1200);
   await page.getByText('Питание компьютера', { exact: true }).first().click({ timeout: 15000 });
   await page.waitForTimeout(1500);
-  console.log('DBG-P5:', (await bodyText(page)).slice(-300));
   expect(await bodyText(page), 'на десктопе окно питания открылось').toContain('Перезагрузить');
 });

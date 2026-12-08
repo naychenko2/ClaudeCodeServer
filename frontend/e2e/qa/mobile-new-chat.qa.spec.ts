@@ -85,7 +85,6 @@ test('В5-1 · тап по лицу: спиннер ожидания, потом
   chatId = chat.id;
   await openChat(page, chatId);
 
-  console.log('DBG url', page.url(), 'chat', chatId);
   const row = page.locator('[data-testid="who-face"]');
   await expect(row.first(), 'ряд «С кем поговорим?» показан в пустом чате').toBeVisible({ timeout: 20000 });
   await expect(page.getByText('С кем поговорим?').first()).toBeVisible();
@@ -119,7 +118,6 @@ test('В5-2 · повторный тап во время ожидания: за�
   await loginViaUi(page, 'admin', '12345');
   await openChat(page, chatId);
 
-  console.log('DBG2 url', page.url(), 'chat', chatId, 'body', (await page.locator('body').innerText()).slice(0, 300));
   const row = page.locator('[data-testid="who-face"]');
   await expect(row.first()).toBeVisible({ timeout: 15000 });
   const count = await row.count();

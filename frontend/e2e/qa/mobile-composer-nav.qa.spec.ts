@@ -159,7 +159,6 @@ test('Н-1 · системный «назад» на экране файла в�
   await loginViaUi(page, 'admin', '12345');
   await page.goto(`/?qa=${Date.now()}#/project/${projectId}`);
   await page.waitForTimeout(4500);
-  console.log('DBG-N1 body:', (await page.locator('[data-testid="mobile-header"]').innerText().catch(() => 'нет шапки')).slice(0, 200));
 
   // Открываем файл через шторку панелей: «Панели» → «Файлы» → тап по файлу
   await page.goto(`/?qa=${Date.now()}#/project/${projectId}`);

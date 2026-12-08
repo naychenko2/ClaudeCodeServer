@@ -575,8 +575,14 @@ builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneInventory
 builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneService>();
 // REST-админка гигиены (S4): runtime-оверрайды режима/паузы (смена на лету, без рестарта)
 // и стор планов ручной чистки (CAS по planId, TTL 1 ч). Оба — singleton: настройки и планы
-// живут между запросами.
-builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneRuntimeSettings>();
+// живут между запросами. С S12 оверрайды персистентны: PUT сначала атомарно пишет
+// data/hygiene/settings.json, потом память; файл читается один раз при создании
+// синглтона (битый файл → Warning и .corrupt-*.bak, действует конфиг).
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygieneSettingsStore>();
+builder.Services.AddSingleton(sp => new ClaudeHomeServer.Services.Hygiene.HygieneRuntimeSettings(
+    sp.GetRequiredService<ClaudeHomeServer.Services.Hygiene.HygieneSettingsStore>(),
+    ClaudeHomeServer.Services.Composition.SubsystemHostingExtensions.ResolveDataDir(builder.Configuration, "hygiene", "settings.json"),
+    sp.GetRequiredService<ILogger<ClaudeHomeServer.Services.Hygiene.HygieneRuntimeSettings>>()));
 builder.Services.AddSingleton<ClaudeHomeServer.Services.Hygiene.HygienePlanStore>();
 // Событийная гигиена (S3): очередь запросов уборки (Channel — без I/O в потоке события) и
 // подписки на TaskManager. TaskManager берётся через GetService: задач нет — подписок нет

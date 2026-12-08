@@ -37,7 +37,8 @@ public class HygieneController(
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public IActionResult GetStatus()
     {
-        var options = CurrentOptions();
+        var configOptions = HygieneOptions.From(config);
+        var options = settings.Apply(configOptions);
         var snapshot = inventoryStore.Load(hygiene.InventoryPath());
         var categories = snapshot?.Categories
             ?? HygieneCategories.All.Select(info => new InventoryCategoryEntry(
@@ -47,6 +48,14 @@ public class HygieneController(
         {
             mode = options.Mode.ToString(),
             enabled = options.Enabled,
+            // S12: источник действующих режима и паузы — конфиг или панель (файл
+            // data/hygiene/settings.json); settingsUpdatedAt/By — кто и когда писал.
+            configMode = configOptions.Mode.ToString(),
+            modeSource = !configOptions.Enabled ? "disabled"
+                : settings.FileMode is not null ? "panel" : "config",
+            pauseSource = PauseSource(configOptions.PauseUntil, settings.FilePauseUntil),
+            settingsUpdatedAt = settings.FileUpdatedAt,
+            settingsUpdatedBy = settings.FileUpdatedBy,
             disk = disk is null ? null : new
             {
                 freeBytes = disk.Value.Free,
@@ -167,17 +176,21 @@ public class HygieneController(
     }
 
     /// <summary>
-    /// Смена режима и паузы на лету (runtime-оверрайд в памяти: перезапуск возвращает конфиг).
+    /// Смена режима и паузы (S12: переживают рестарт — сначала файл, потом память).
     /// mode — off/on/dryrun. pauseUntil различает «поле не прислано» и «явный null»: не
     /// прислано — пауза не трогается (смена режима не снимает паузу из конфига), явный
-    /// null — снята, дата (ISO) — «не удалять до».
+    /// null — снята ФАЙЛОВАЯ пауза (пауза из конфига действует, панель её не отменяет),
+    /// дата (ISO) — «не удалять до». Сбой записи файла — 500 settings_not_saved,
+    /// память не меняется.
     /// </summary>
     [HttpPut("settings")]
     public IActionResult Settings([FromBody] SettingsRequest? request)
     {
+        HygieneMode? mode = null;
+        var modeSpecified = false;
         if (request?.Mode is { } raw)
         {
-            HygieneMode? mode = raw.Trim().ToLowerInvariant() switch
+            mode = raw.Trim().ToLowerInvariant() switch
             {
                 "off" => HygieneMode.Off,
                 "on" => HygieneMode.On,
@@ -186,12 +199,14 @@ public class HygieneController(
             };
             if (mode is null)
                 return BadRequest(new { error = "bad_mode", detail = $"неизвестный режим «{raw}» — допустимы off/on dryrun" });
-            settings.SetMode(mode);
+            modeSpecified = true;
         }
         // Пауза ставится/снимается только когда поле прислано: default(JsonElement) —
-        // Undefined — «поле не прислано», конфиг-пауза действует (смена режима не снимает
-        // паузу); Null — снято; ISO-строка — поставлено. (JsonElement? не годится: STJ
-        // null-литерал даёт Nullable без значения — неотличимо от отсутствия поля.)
+        // Undefined — «поле не прислано», пауза не трогается; Null — снята (файловая);
+        // ISO-строка — поставлено. (JsonElement? не годится: STJ null-литерал даёт
+        // Nullable без значения — неотличимо от отсутствия поля.)
+        DateTime? pause = null;
+        var pauseSpecified = false;
         if (request is not null)
         {
             switch (request.PauseUntil.ValueKind)
@@ -199,15 +214,34 @@ public class HygieneController(
                 case JsonValueKind.Undefined:
                     break;
                 case JsonValueKind.Null:
-                    settings.SetPause(null);
+                    pauseSpecified = true;
                     break;
-                case JsonValueKind.String when DateTime.TryParse(request.PauseUntil.GetString(), null, System.Globalization.DateTimeStyles.RoundtripKind, out var pause):
-                    settings.SetPause(pause.ToUniversalTime());
+                case JsonValueKind.String when DateTime.TryParse(request.PauseUntil.GetString(), null, System.Globalization.DateTimeStyles.RoundtripKind, out var parsed):
+                    pause = parsed.ToUniversalTime();
+                    pauseSpecified = true;
                     break;
                 default:
                     return BadRequest(new { error = "bad_pause_until", detail = "pauseUntil — ISO-строка или null" });
             }
         }
+        // Сначала файл атомарно, потом память: сбой записи — 500, память не меняется.
+        // Пустой запрос (ни mode, ни pauseUntil) — нечего записывать, ответ — текущее состояние.
+        if ((modeSpecified || pauseSpecified) &&
+            !settings.TryUpdate(new HygieneSettingsUpdate(modeSpecified, mode, pauseSpecified, pause, User.Identity?.Name)))
+            return StatusCode(500, new { error = "settings_not_saved", detail = "файл настроек не записан — см. логи сервера" });
+        var options = CurrentOptions();
+        return Ok(new { mode = options.Mode.ToString(), pauseUntil = options.PauseUntil });
+    }
+
+    /// <summary>
+    /// Сброс настроек (S12): удалить data/hygiene/settings.json и оверрайд — снова
+    /// действует конфиг. Ответ — тот же, что у PUT.
+    /// </summary>
+    [HttpDelete("settings")]
+    public IActionResult DeleteSettings()
+    {
+        if (!settings.Reset())
+            return StatusCode(500, new { error = "settings_not_saved", detail = "файл настроек не удалён — см. логи сервера" });
         var options = CurrentOptions();
         return Ok(new { mode = options.Mode.ToString(), pauseUntil = options.PauseUntil });
     }
@@ -222,6 +256,14 @@ public class HygieneController(
 
     // Текущие опции: конфиг + runtime-оверрайды админки (режим/пауза).
     private HygieneOptions CurrentOptions() => settings.Apply(HygieneOptions.From(config));
+
+    // Источник действующей паузы: файл даёт паузу, только когда она БОЛЬШЕ конфиг-паузы
+    // (панель продлевает, но не отменяет); равная/пустая файловая — источник конфиг.
+    private static string? PauseSource(DateTime? configPause, DateTime? filePause)
+    {
+        if (filePause is not null && (configPause is null || filePause > configPause)) return "panel";
+        return configPause is not null ? "config" : null;
+    }
 
     // Свободное и полный объём на корне диска бэкенда — тем же расчётом (тот же DriveInfo),
     // что у тревоги HygieneService: второй расчёт диска не заводим.

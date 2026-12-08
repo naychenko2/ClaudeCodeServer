@@ -3,9 +3,10 @@
 // провайдеров карточка появляется лишь при ненастроенном источнике квоты — называем
 // настоящую причину и подсказываем, что задать (Balance/BalanceUrl).
 //
-// Мутация этого прогона (вывод — в отчёт задачи): в unavailableQuotaText заменить
+// Мутации этого прогона (вывод — в отчёт задачи): в unavailableQuotaText заменить
 // проверку `providerKeyOf(key) === 'alibabacloud'` на `false` — тест «Alibaba — прежний
-// текст» краснеет.
+// текст» краснеет; в providerKeyOf отключить отрезку (`providerKeyOf(key) → key`) —
+// краснеет тест «ключ аккаунта Alibaba».
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
@@ -37,6 +38,13 @@ describe('unavailableQuotaText — выбор текста по провайде
 
   it('Alibaba Cloud — прежний текст про веб-сессию консоли', () => {
     expect(unavailableQuotaText('alibabacloud'))
+      .toBe('Квота недоступна — эндпоинт требует веб-сессию консоли. Расход виден в аналитике.');
+  });
+
+  // Ключ аккаунта Alibaba («alibabacloud#2») обязан отрезаться до ключа провайдера:
+  // без отрезки (мутация `providerKeyOf(key) → key`) этот тест краснеет.
+  it('ключ аккаунта Alibaba («alibabacloud#2») — тоже прежний текст', () => {
+    expect(unavailableQuotaText('alibabacloud#2'))
       .toBe('Квота недоступна — эндпоинт требует веб-сессию консоли. Расход виден в аналитике.');
   });
 });

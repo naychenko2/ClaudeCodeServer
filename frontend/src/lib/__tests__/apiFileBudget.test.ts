@@ -17,7 +17,9 @@ import { FROZEN_TYPES_INDEX_DECLARATIONS } from './typesIndexExports';
 // объявлениям файла.
 // Если список краснеет после мержа master: порядок сверки и то, кто добавляет
 // новые имена, — в шапке typesIndexExports.ts; расхождение не правится руками.
-const MAX_API_LINES = 174;
+// К8: +4 строки под домен «Шлюз медиа» (import + spread) — образец imageGenerationApi;
+// новый код не в api.ts: логика домена живёт в features/mediaGateway/api.ts
+const MAX_API_LINES = 178;
 
 const lines = (rel: string) => readFileSync(resolve(__dirname, rel), 'utf-8').split('\n').length - 1;
 

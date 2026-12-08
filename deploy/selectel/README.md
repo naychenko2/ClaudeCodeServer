@@ -1274,6 +1274,71 @@ FreeLLMAPI окажется в env хода внутри песочницы, а 
 `ccs`. `/v1` закрыт единым ключом, дашборд — учёткой; первичная настройка закрыта сразу
 после старта (см. «Установка»).
 
+### Слоты моделей и фоновые действия (Р27)
+
+Сделано 2026-12-08 (Р27). **Без этого шага стенд ходит в Anthropic, а он здесь не залогинен**:
+пустой глобальный слот = «дефолт CLI» (родной Claude) → «Not logged in · Please run /login».
+Слоты `TierStrong/Medium/Weak` в `LlmProviders.freellmapi` шаблона — это слоты
+*провайдера*, а не инстанса: продукт их сам в слоты инстанса не переносит.
+
+Второй источник того же отказа — фоновые места с дефолтом «Локальная»: локали на ВМ нет
+(`ollama.enabled=false`), и такое место падает не в слот, а в модель действия (`haiku`, то есть
+в Claude). Поэтому каждому текстовому месту маршрут ставится явно.
+
+| Что | Значение | Где хранится |
+|---|---|---|
+| Глобальные слоты strong / medium / weak | `auto:smart` / `auto` / `auto:fast` | `/srv/ccs/data/app-settings.json` |
+| Личные слоты пользователей | пусто, наследуют глобальные (у новых пользователей тоже пусто) | `users.json` |
+| Все текстовые фоновые места (64, включая «Состав команды персон» `persona-ai-team`) | `tier:medium` → `auto` | `/srv/ccs/data/local-actions.json` |
+| Агентные места («Новый чат», «Чат с персоной», «Исполнитель задач», знакомство/онбординг) | не переопределены: идут на свой уровень по каталогу, то есть в глобальный слот | — |
+| Места с картинками (`character-photo-angle`, `character-photo-emotion`) | не тронуты: у FreeLLMAPI `SupportsImages=false`, сервер маршрут без зрения отклоняет (400) | — |
+
+Оба файла лежат в `data/`, поэтому переживают выкатку и попадают в бэкап. Нужно повторить
+после чистой установки или потери `data/`.
+
+**Через интерфейс** (админ): аватар → «Модели и расход» (диплинк `#/models`). Вкладка
+«Модели» — три слота «Модели по умолчанию»: выбрать «FreeLLM Smart / Auto / Fast».
+Вкладка «Применение» — места: исполнитель «Средняя» для каждого текстового места, а в строке
+**«Сейчас пойдёт»** видно итоговую модель места.
+
+**Через API** (под root на ВМ; пароль из `/root/rr-ccs-admin.txt` на экран не попадает):
+
+```bash
+B=http://127.0.0.1:5000
+T=$(jq -n --arg p "$(tr -d '\n' < /root/rr-ccs-admin.txt)" '{username:"admin",password:$p}' \
+  | curl -s -H 'Content-Type: application/json' -d @- $B/api/auth/login | jq -r .token)
+H="Authorization: Bearer $T"
+# 1. Глобальные слоты (патч: незаданные поля не трогаются)
+curl -s -X PUT -H "$H" -H 'Content-Type: application/json' \
+  -d '{"modelTierStrong":"auto:smart","modelTierMedium":"auto","modelTierWeak":"auto:fast"}' $B/api/settings
+# 2. Все текстовые неагентные места -> tier:medium (ожидается 200 на каждое)
+for k in $(curl -s -H "$H" $B/api/usage | jq -r '.ollama.actions[] | select(.agentic==false and .input=="text") | .key'); do
+  curl -s -o /dev/null -w "$k %{http_code}\n" -X PUT -H "$H" -H 'Content-Type: application/json' \
+    -d '{"route":"tier:medium"}' $B/api/admin/local-actions/$k
+done
+# 3. «Сейчас пойдёт» — серверный резолв места
+for p in chat-new persona-ai-team chat-title; do curl -s -H "$H" "$B/api/models/preview?place=$p" | jq -c '{model,source}'; done
+```
+
+Откат: удалить строки из `local-actions.json` (или «Вернуть значение из конфигурации» у места) и
+очистить слоты (`""` в `PUT /api/settings`). При неработающем Claude откат вернёт тот же отказ.
+
+**Проверка 2026-12-08:**
+
+| Критерий | Как | Факт |
+|---|---|---|
+| c1 слоты | `GET /api/settings`; `jq` по `users.json` | `auto:smart`/`auto`/`auto:fast`; у `admin`, `andrey`, `rr-qa-container` личные слоты `null` |
+| «Сейчас пойдёт» | `GET /api/models/preview?place=…` | `chat-new` → `auto:smart` (`instance-slot`); `persona-ai-team`, `chat-title` → `auto` (`place-assignment`) |
+| c2 чат | новый чат `admin` (`POST /api/chats`) + `POST /api/sessions/{id}/messages` | ответ «Париж» за 4 с; в журнале FreeLLMAPI (`GET /api/analytics/requests`, сессия дашборда) — запрос `claude-code` → `custom/glm-5.3-flash`, `success` |
+| `X-Routed-Via` | `POST /v1/messages` единым ключом | `auto`, `auto:fast` → `200`, `custom/glm-5.3-flash`; `auto:smart` — см. ниже |
+| c3 генератор состава | `POST /api/personas/ai/team` во временном проекте | `200`, 4 черновика (аналитик, дизайнер, фронтендер, ревьюер); вызовы — `custom/glm-5.3-flash`, все `success`. Первый вызов вернул пустой `members` при успешном ответе модели: бесплатная модель не всегда даёт разбираемый JSON, повтор кнопкой помогает |
+| «Not logged in» | `journalctl --since <старт проверки> \| grep -ci 'not logged in'` | `0` |
+
+**Грабля `auto:smart`:** в FreeLLMAPI добавлен ключ `nvidia` (id 7), маршрутизатор через раз
+выбирает «GLM 5.3 Flash (NV)», NVIDIA отвечает `451`, и клиент получает `502` без перехода к
+живому провайдеру. Ход чата выживает за счёт повтора CLI, но с лишним кругом. Дефект `58f8320b`.
+Лечится в FreeLLMAPI (выключить модель nvidia или ключ), слоты продукта не трогать.
+
 ### Доступ к дашборду FreeLLMAPI
 
 Сделано 2026-12-08 (Р24). Веб-морда открыта владельцу снаружи через Caddy; сам сервис
@@ -1412,6 +1477,7 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 | 2 | Groq / Gemini / OpenRouter / Cerebras / Cohere / NVIDIA закрыты по региону | после включения egress Р20 — повторить таблицу «Провайдеры и egress» |
 | 3 | `MemoryMax` `ccs-agents.slice` с учётом FreeLLMAPI | учтён по факту (0,5 ГиБ на 0,12 ГиБ замера) в пересчёте 16G → 13G, «Расчёт `MemoryMax`»; применить на ВМ до Р12 |
 | 4 | Бэкап тома `freellmapi-data` вместе с `.env` в offsite | Р13 |
+| 7 | `auto:smart` через раз уходит в `nvidia` → `451` → `502` | дефект `58f8320b`, «Слоты моделей и фоновые действия (Р27)» |
 
 ## Первый старт
 

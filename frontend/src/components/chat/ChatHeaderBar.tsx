@@ -1037,6 +1037,11 @@ export function RingPillBadge(props: {
   // из константы CTX_PILL_LABEL (минор R-М5): при переименовании метки в rateLimit.ts
   // мобильный guard следует за константой, а не за устаревшим литералом.
   const showCtxLabel = !isMobile;
+  // Структурный признак подписи контекста (минор R-Z3 M1): метка считается ctx, если она
+  // не пустая и не принадлежит подписям окон/провайдера (они — в others). Признак не
+  // зависит от текста метки и начертания: мобильный тест ищет на лице отсутствие
+  // data-pill-label="ctx", а не font-weight.
+  const headLabelIsCtx = head !== null && head.label !== '' && !others.some(o => o.label === head.label);
   const face: ReactNode = wfActive ? (
     <span style={{ color: C.accent }}>
       WF{activeWorkflow!.phasesTotal > 0 ? ` ${activeWorkflow!.phasesDone}/${activeWorkflow!.phasesTotal}` : ''}
@@ -1044,7 +1049,7 @@ export function RingPillBadge(props: {
   ) : isCompacting ? (
     // Идёт сжатие — пользователь ждёт именно контекст, он перебивает худшее окно
     showCtxLabel
-      ? <><span style={labelStyle}>{CTX_PILL_LABEL}</span> <span style={{ color: C.accent }}>…</span></>
+      ? <><span style={labelStyle} data-pill-label="ctx">{CTX_PILL_LABEL}</span> <span style={{ color: C.accent }}>…</span></>
       : <span style={{ color: C.accent }}>…</span>
   ) : !head ? (
     <span style={{ color: C.textMuted }}>—</span>
@@ -1052,7 +1057,7 @@ export function RingPillBadge(props: {
     // lineHeight 1: ✦ берётся из запасного шрифта с более высокой строкой и раздувал
     // пилюлю на 1px — высоту пилюли задаёт строка основного шрифта
     showCtxLabel
-      ? <><span style={labelStyle}>{CTX_PILL_LABEL}</span> <span style={{ color: C.accent, lineHeight: 1 }}>✦</span></>
+      ? <><span style={labelStyle} data-pill-label="ctx">{CTX_PILL_LABEL}</span> <span style={{ color: C.accent, lineHeight: 1 }}>✦</span></>
       : <span style={{ color: C.accent, lineHeight: 1 }}>✦</span>
   ) : head.kind === 'calm' ? (
     <span style={{ color: C.textSecondary }}>в норме</span>
@@ -1060,7 +1065,7 @@ export function RingPillBadge(props: {
     <span style={{ color: C.textMuted }}>—</span>
   ) : (
     <>
-      {head.label && (showCtxLabel || head.label !== CTX_PILL_LABEL) && <><span style={labelStyle}>{head.label}</span>{' '}</>}
+      {head.label && (showCtxLabel || head.label !== CTX_PILL_LABEL) && <><span style={labelStyle} data-pill-label={headLabelIsCtx ? 'ctx' : undefined}>{head.label}</span>{' '}</>}
       <span style={{ color: head.level === 'normal' ? C.textSecondary : RATE_COLORS[head.level].text }}>{head.text}</span>
     </>
   );

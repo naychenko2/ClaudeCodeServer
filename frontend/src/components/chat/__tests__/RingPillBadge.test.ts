@@ -311,17 +311,21 @@ describe('RingPillBadge: подпись «Ctx» на лице пилюли (М-5
   it('десктоп: лицо — «Ctx 42%», подпись на месте', () => {
     const html = renderFace({ isMobile: false });
     expect(html, 'подпись «Ctx» на лице').toContain(`>${CTX_PILL_LABEL}</span>`);
+    expect(html, 'структурный маркер ctx-подписи на месте').toContain('data-pill-label="ctx"');
     expect(html, 'процент на лице').toContain('>42%</span>');
   });
 
   it('мобил: лица «Ctx» нет — процент и кольцо остаются', () => {
     const html = renderFace({ isMobile: true });
     expect(html, 'подпись «Ctx» с лица убрана').not.toContain(`>${CTX_PILL_LABEL}</span>`);
-    // Инвариант «на мобиле лицо без подписи-метки, КАКОЙ БЫ ОНА НИ БЫЛА»: labelStyle — единственные
-    // font-weight:600 на лице пилюли (BadgeShell — 700, попап закрыт). Если метку в rateLimit.ts
-    // переименовать в обход константы, guard перестанет её узнавать и покажет на мобиле —
-    // проверка по литералу это пропустила бы (другая строка), а отсутствие ЛЮБОЙ подписи — нет.
-    expect(html, 'на лице нет НИКАКОЙ подписи-метки (любая — регресс guard\'а)').not.toContain('font-weight:600');
+    // Инвариант «на мобиле лицо без подписи-метки, КАКОЙ БЫ ОНА НИ БЫЛА» — структурным
+    // признаком вместо начертания (минор R-Z3 M1): компонент помечает подпись
+    // контекста атрибутом data-pill-label="ctx" (в ветке head — по признаку «метка не
+    // пустая и не принадлежит подписям окон/провайдера»). Проверка не зависит ни от текста
+    // метки, ни от веса: смена font-weight в labelStyle/BadgeShell тест не трогает, а
+    // рассинхрон метки в rateLimit.ts (значение в обход CTX_PILL_LABEL) заставляет guard
+    // пропустить метку — она выйдет на лицо с маркером, и тест покраснеет.
+    expect(html, 'на лице нет НИКАКОЙ подписи-метки (любая — регресс guard\'а)').not.toContain('data-pill-label="ctx"');
     expect(html, 'процент на месте').toContain('>42%</span>');
     expect(html, 'кольцо (RingIcon) на месте').toContain('<svg');
   });
@@ -335,6 +339,8 @@ describe('RingPillBadge: подпись «Ctx» на лице пилюли (М-5
     expect(html, 'подпись окна на месте').toContain('>5ч</span>');
     expect(html, 'процент окна рядом с подписью').toContain('>61%</span>');
     expect(html, 'подпись контекста по-прежнему не на лице').not.toContain(`>${CTX_PILL_LABEL}</span>`);
+    // Маркер ctx не должен разойтись по чужим подписям: у окна он не проставляется
+    expect(html, 'у подписи окна нет маркера ctx').not.toContain('data-pill-label="ctx"');
   });
 
   it('мобил, сжатие: «Ctx …» → «…»', () => {
@@ -356,7 +362,9 @@ describe('RingPillBadge: подпись «Ctx» на лице пилюли (М-5
 
   it('десктоп, сжатие и свежий контекст: подпись «Ctx» сохраняется (c4)', () => {
     expect(renderFace({ isCompacting: true }), 'сжатие — подпись на месте').toContain(`>${CTX_PILL_LABEL}</span>`);
+    expect(renderFace({ isCompacting: true }), 'сжатие — маркер ctx на месте').toContain('data-pill-label="ctx"');
     const fresh: ContextEstimate = { window: 200000, pct: undefined, fresh: true, level: 'normal' };
     expect(renderFace({ estimate: fresh }), 'свежий — подпись на месте').toContain(`>${CTX_PILL_LABEL}</span>`);
+    expect(renderFace({ estimate: fresh }), 'свежий — маркер ctx на месте').toContain('data-pill-label="ctx"');
   });
 });

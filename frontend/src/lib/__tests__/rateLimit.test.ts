@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { RateLimitInfo, UsageSnapshot } from '../../types';
-import { toRateWindows, worstWindow, fmtReset, windowLabel, latestPerWindow, latestWithUtilization, snapshotFreshnessLabel, overageLabel, withAccountFallback, ratePillSegments, ratePillVisible, shortWindowLabel, ringPillHead, worstRingCandidate, windowCandidates, ringArcLength, RING_WINDOWS, type RingPillCandidate } from '../rateLimit';
+import { toRateWindows, worstWindow, fmtReset, windowLabel, latestPerWindow, latestWithUtilization, snapshotFreshnessLabel, overageLabel, withAccountFallback, ratePillSegments, ratePillVisible, shortWindowLabel, ringPillHead, worstRingCandidate, windowCandidates, ringArcLength, RING_WINDOWS, CTX_PILL_LABEL, type RingPillCandidate } from '../rateLimit';
 
 const win = (limitType: string, over: Partial<RateLimitInfo> = {}): RateLimitInfo =>
   ({ limitType, ...over });
@@ -475,7 +475,7 @@ describe('кольцевая пилюля шапки: текст худшего 
   });
 
   it('полная ничья — по порядку колец: контекст, затем окна', () => {
-    expect(ringPillHead({ pct: 30, level: 'normal' }, [c('5ч', 30), c('Нед', 30)])?.label).toBe('Ctx');
+    expect(ringPillHead({ pct: 30, level: 'normal' }, [c('5ч', 30), c('Нед', 30)])?.label).toBe(CTX_PILL_LABEL);
     expect(worstRingCandidate([c('5ч', 30), c('Нед', 30)])?.label).toBe('5ч');
   });
 
@@ -496,12 +496,12 @@ describe('кольцевая пилюля шапки: текст худшего 
 
   it('контекст danger перебивает окна в норме', () => {
     expect(ringPillHead({ pct: 92, level: 'danger' }, [c('5ч', 81)]))
-      .toEqual({ label: 'Ctx', text: '92%', level: 'danger', kind: 'value' });
+      .toEqual({ label: CTX_PILL_LABEL, text: '92%', level: 'danger', kind: 'value' });
   });
 
   it('свежесжатый контекст: «Ctx ✦», пока окна спокойны', () => {
     expect(ringPillHead({ level: 'normal', fresh: true }, [c('5ч', 41)]))
-      .toEqual({ label: 'Ctx', text: '✦', level: 'normal', kind: 'fresh' });
+      .toEqual({ label: CTX_PILL_LABEL, text: '✦', level: 'normal', kind: 'fresh' });
   });
 
   it('свежесжатый контекст уступает тревожному окну', () => {

@@ -214,9 +214,9 @@ export function ComposerModelPicker({ value, onChange, started, isMobile, compac
       const cls = modelClass(m.value, m.label);
       return {
         value: m.value,
-        // Имя — без провайдера и слова типа; если подпись была только «Роль (Провайдер)» —
-        // описание модели (голый технический id не показываем, ревью S8, major 2)
-        label: modelRowLabel(m.value, m.label, m.description),
+        // Имя — из каталога бэка (Name записи, 08.12.2026); у записей без Name — прежняя
+        // эвристика по подписи/описанию (голый технический id не показываем, ревью S8, major 2)
+        label: modelRowLabel(m.value, m.label, m.description, m.name),
         hint: versionHint(m),
         price: cls ? MODEL_CLASS_TITLE[cls] : undefined,
         // Описание — только у выбранной строки (см. шапку файла)

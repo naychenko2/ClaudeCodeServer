@@ -15,6 +15,10 @@ export interface ModelOption {
   curated?: boolean;       // false — модель из опроса API провайдера (без карточки/описания)
   resolvedVersion?: string; // Claude: какая версия сейчас стоит за семейством («Opus 5.5»)
   supportsImages?: boolean; // зрение модели поверх провайдера; нет — как у провайдера
+  // Короткое собственное имя модели из каталога бэка («Opus», «MiniMax M4») — точка правды
+  // для строки пикера (Андрей, 08.12.2026). Пусто (старые конфиги, модели из опроса API) —
+  // modelRowLabel берёт прежнюю эвристику.
+  name?: string;
   // Ценовой класс модели (free|cheap|expensive) — берётся из capabilities её провайдера
   // при загрузке каталога (правило класса живёт в бэке, SpendCostTiers). Строка модели в
   // пикере называет цену по этому полю; null — класс не посчитан, слова о цене нет.
@@ -141,6 +145,7 @@ export async function loadModels(): Promise<void> {
       curated: m.isCurated ?? true,
       resolvedVersion: m.resolvedVersion ?? undefined,
       supportsImages: m.supportsImages ?? undefined,
+      name: m.name ?? undefined,
       // Цена модели — класс её провайдера (класс считает бэк, SpendCostTiers)
       costTier: providers[m.provider ?? 'claude']?.costTier ?? null,
     }));
@@ -357,38 +362,42 @@ export function modelLabel(value?: string | null): string {
   return _models.find(m => m.value === family)?.label ?? FAMILY_LABELS[family];
 }
 
-// Имя модели для строки пикера (решение Андрея 07.12.2026, доработка по ревью S8):
-// ровно как называет провайдер, но без имени провайдера и без слова типа — тип уезжает
-// серым текстом после имени. Из displayName срезается хвост « (Провайдер)», если он
-// совпадает с ключом или именем провайдера модели либо начинается с имени провайдера
-// с продолжением («(MiniMax M3)» при провайдере MiniMax), и слова типа — где бы они
-// ни стояли («Прежняя сильная (…)», а не только в начале подписи). Если после чистки
-// не осталось ничего (подпись была только «Роль (Провайдер)» или тир-словом):
-// у Claude семейство (Fable/Opus/Sonnet/Haiku), иначе — описание модели: на реальном
-// каталоге 13 из 18 подписей — «Роль (Провайдер)» без остатка, и голый технический id
-// сделал бы список нечитаемым; id — только если описания нет вовсе. modelLabel не
-// трогаем: он общий (чаты, персоны, пресеты) и продолжает показывать displayName как есть.
+// Имя модели для строки пикера (решение Андрея 07.12.2026, доработка 08.12.2026):
+// точка правды — поле Name каталога бэка («Opus», «MiniMax M4», «GLM 5.3»): DisplayName
+// занят ролью и провайдером («Роль (Провайдер)»), а описание — о задачах, не имя.
+// Пусто (старые конфиги, модели из опроса API) — прежняя эвристика: из displayName
+// срезается хвост « (Провайдер)», если он совпадает с ключом или именем провайдера
+// модели либо начинается с имени провайдера с продолжением («(MiniMax M3)» при
+// провайдере MiniMax), и слова типа — где бы они ни стояли («Прежняя сильная (…)»,
+// а не только в начале подписи). Если после чистки не осталось ничего (подпись была
+// только «Роль (Провайдер)» или тир-словом): у Claude семейство (Fable/Opus/Sonnet/Haiku),
+// иначе — описание модели; id — только если описания нет вовсе. modelLabel не трогаем:
+// он общий (чаты, персоны, пресеты) и продолжает показывать displayName как есть.
 // Роль ищется как отдельное слово: «сильная» внутри «посильная» — не роль.
 const ROLE_WORD_RE = /(?:^|[^а-яё])(ультра|сильная|универсальная|лёгкая)(?![а-яё])/gi;
 
-export function modelRowLabel(value: string, label: string, description?: string): string {
-  let name = label.trim();
+export function modelRowLabel(value: string, label: string, description?: string, name?: string): string {
+  // Имя из каталога — сильнее эвристики по подписи
+  const catalogName = (name ?? '').trim();
+  if (catalogName) return catalogName;
+
+  let rowName = label.trim();
   // Хвост « (X)» — имя провайдера, если X совпадает с ключом провайдера или его именем
   // либо начинается с имени провайдера с продолжением («(MiniMax M3)»)
   const provider = modelProvider(value);
-  const suffix = /\s*\(([^)]+)\)\s*$/.exec(name);
+  const suffix = /\s*\(([^)]+)\)\s*$/.exec(rowName);
   if (suffix) {
     const inner = suffix[1].trim().toLowerCase();
     const names = [provider, providerLabel(provider)]
       .filter((p): p is string => !!p)
       .map(p => p.toLowerCase());
     if (names.some(p => inner === p || inner.startsWith(p + ' '))) {
-      name = name.slice(0, suffix.index).trim();
+      rowName = rowName.slice(0, suffix.index).trim();
     }
   }
   // Слова типа вычищаются где бы ни стояли, а не только в начале подписи
-  name = name.replace(ROLE_WORD_RE, '').replace(/\s{2,}/g, ' ').trim();
-  if (!name) {
+  rowName = rowName.replace(ROLE_WORD_RE, '').replace(/\s{2,}/g, ' ').trim();
+  if (!rowName) {
     const family = modelFamily(value);
     if (isClaudeFamily(family)) return FAMILY_LABELS[family];
     // Голый технический id — не имя: описание модели читаемее. Оно чистится от слов
@@ -401,7 +410,7 @@ export function modelRowLabel(value: string, label: string, description?: string
     if (desc) return desc.charAt(0).toUpperCase() + desc.slice(1);
     return value;
   }
-  return name;
+  return rowName;
 }
 
 // Размер контекстного окна модели (токены) для индикатора заполнения.

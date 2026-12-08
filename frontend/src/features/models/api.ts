@@ -17,7 +17,7 @@ export const modelsApi = {
   models: {
     list: () =>
       request<{
-        models: { value: string; displayName: string; description?: string | null; provider?: string | null; contextWindow?: number | null; isCurated?: boolean; resolvedVersion?: string | null; supportsImages?: boolean | null }[];
+        models: { value: string; displayName: string; description?: string | null; provider?: string | null; contextWindow?: number | null; isCurated?: boolean; resolvedVersion?: string | null; supportsImages?: boolean | null; name?: string | null }[];
         providers?: Record<string, ProviderCapabilities>;
         // Резолвнутые модели агентных мест (ключ каталога → модель или null): по ним
         // пикеры подписывают пункт «По умолчанию (<модель>)»

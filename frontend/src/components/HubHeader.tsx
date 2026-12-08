@@ -28,6 +28,7 @@ import { useDevicesMenuVisible } from '../features/desktop/deviceOptions';
 import { openDeployModal } from '../lib/deployState';
 import { PowerModal, type PowerServerLock } from './PowerModal';
 import { RemoteCommandsModal, type RemoteServerLock } from './RemoteCommandsModal';
+import { powerLockFromStatus, remoteLockFromStatus } from './serverLocks';
 import { api } from '../lib/api';
 import { MembersStack } from '../features/projects/members/MembersStack';
 import { isParticipant, ownerNameOf } from '../features/projects/members/participantGate';
@@ -228,9 +229,12 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
 
   // Замок управления питанием машины С ПРИЧИНОЙ. Условия те же, что у выкатки:
   // фича admin-only и выключена в конфиге по умолчанию — на чужой машине пункта
-  // быть не должно. Причина нужна экрану: «рубильник выключен» и «машина не
-  // Windows» (available=false) — разные формулировки отказа (хвост ревью R-Хв).
-  // До ответа статус-эндпоинта и при обрыве считаем фичу закрытой ('disabled').
+  // быть не должно. Причина нужна экрану: «рубильник выключен», «машина не
+  // Windows» (available=false) и «сервер не ответил» — разные формулировки
+  // отказа (хвосты ревью R-Хв, R-Хвм). Разбор статуса — в serverLocks.ts
+  // (тестируется без рендера шапки). До ответа статус-эндпоинта считаем фичу
+  // закрытой ('disabled'); при обрыве запроса — 'unknown': причина отказа
+  // «нет ответа», а не «выключено на сервере» (хвост R-Хвм).
   const [powerLock, setPowerLock] = useState<PowerServerLock>('disabled');
   useEffect(() => {
     if (!isAdmin) return;
@@ -238,17 +242,19 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
     api.power.status()
       .then(s => {
         if (!alive) return;
-        setPowerLock(!s.enabled ? 'disabled' : s.available ? 'on' : 'unavailable');
+        setPowerLock(powerLockFromStatus(s));
       })
-      .catch(() => { /* нет ответа — считаем, что фичи нет */ });
+      .catch(() => { if (alive) setPowerLock('unknown'); });
     return () => { alive = false; };
   }, [isAdmin]);
 
   // Пульт удалённых команд. Замок тот же, что у питания (админ И включённый в конфиге
   // сервера рубильник), плюс третье условие: пустой список действий — та же «фичи нет»,
   // пункт открывал бы окно ни с чем. Причина ('empty') нужна экрану для формулировки
-  // отказа. Статус-эндпоинт отвечает 200 и при выключенном рубильнике — специально,
-  // чтобы монтирование шапки не шумело ошибкой в консоли.
+  // отказа; при обрыве запроса — 'unknown' (хвост R-Хвм): «сервер не ответил», а не
+  // «выключено на сервере». Разбор статуса — в serverLocks.ts. Статус-эндпоинт
+  // отвечает 200 и при выключенном рубильнике — специально, чтобы монтирование шапки
+  // не шумело ошибкой в консоли.
   const [remoteLock, setRemoteLock] = useState<RemoteServerLock>('disabled');
   useEffect(() => {
     if (!isAdmin) return;
@@ -256,9 +262,9 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
     api.remoteCommands.status()
       .then(s => {
         if (!alive) return;
-        setRemoteLock(!s.enabled ? 'disabled' : s.actions.length > 0 ? 'on' : 'empty');
+        setRemoteLock(remoteLockFromStatus(s));
       })
-      .catch(() => { /* нет ответа — считаем, что фичи нет */ });
+      .catch(() => { if (alive) setRemoteLock('unknown'); });
     return () => { alive = false; };
   }, [isAdmin]);
 

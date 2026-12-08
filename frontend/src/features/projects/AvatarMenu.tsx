@@ -30,10 +30,12 @@ if (typeof document !== 'undefined' && !document.getElementById('cc-avatarmenu-s
 }
 
 // Разделитель между смысловыми группами пунктов меню. role="separator" —
-// контейнер объявлен role="menu", а ARIA-структура menu допускает потомками
-// лишь menuitem/group/separator (хвост ревью R-Хв)
-function MenuDivider() {
-  return <div role="separator" style={{ height: 1, background: C.borderLight, margin: '4px 0' }} />;
+// только внутри мобильной шторки: её контейнер объявлен role="menu", а
+// ARIA-структура menu допускает потомками лишь menuitem/group/separator
+// (хвост ревью R-Хв). Десктопный выпадающий меню-контекста не объявляет —
+// роль там бессмысленна, разделитель остаётся декоративным div (хвост R-Хвм).
+function MenuDivider({ inMenu }: { inMenu?: boolean }) {
+  return <div role={inMenu ? 'separator' : undefined} style={{ height: 1, background: C.borderLight, margin: '4px 0' }} />;
 }
 
 // Строка 48 шторки меню профиля (каркас Г, screens-hub.md «menu»): вся строка —
@@ -609,7 +611,7 @@ export function AvatarMenu({ username, displayName, isAdmin, serverUrl, onLogout
                 onClick={() => { setOpen(false); onShowRemoteCommands(); }}
               />
             )}
-            <MenuDivider />
+            <MenuDivider inMenu />
             {onOpenKnowledge && (
               <SheetRow
                 icon={<Book size={ICON_SIZE.md} strokeWidth={2} />}
@@ -687,7 +689,7 @@ export function AvatarMenu({ username, displayName, isAdmin, serverUrl, onLogout
                 }}
               />
             )}
-            <MenuDivider />
+            <MenuDivider inMenu />
             <SheetRow
               icon={<LogOut size={ICON_SIZE.md} strokeWidth={2} />}
               label="Выйти"

@@ -669,6 +669,93 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
         claim2.Should().BeFalse("стадия Wave — не stalledStage, гард не клеймит");
     }
 
+    // C1b2 (Конкурентность): снимок клейма читается ПОД локом сессии и не затирает свежую
+    // запись, а запись клейма не затирается параллельной записью. Сценарий: параллельный
+    // путь штаба (длинная транзакция под тем же локом — например, ответ человека на карточку)
+    // пишет стадию, пока claim ещё не стартовал. С локом claim ждёт транзакцию A и снимает
+    // СВЕЖЕЕ состояние (Planning), а не устаревшее (Interview); без лока claim снял бы
+    // устаревший снимок, а запись A перезатёрла бы резерв AwaitingDecision. Вторая часть:
+    // устаревший снимок не затирает свежее состояние — откат по клейму после ухода стадии
+    // из AwaitingDecision отклоняется CAS (тот же гейт, что у
+    // МолчаливыйТупик_ПубликацияУспешнаХвостУпал, но под настоящей гонкой двух потоков).
+    // Мутация «снять лок снимка» (прямой доступ к состоянию мимо WithTeamState в
+    // TryClaimSilentStall) красит этот тест: claim.Stage становится устаревшим Interview.
+    [Fact]
+    public async Task СнимокИЗапись_НеЗатираютДругДруга()
+    {
+        var (session, _, _) = await MakeTeamStabAsync("ti-claim-race");
+        var run = (ITeamRunState)_sut;
+        run.WithTeamState(session.Id, t =>
+        {
+            t.Stage = TeamImplementStage.Interview;
+            t.WaveNumber = 0;
+            return true;
+        });
+
+        // Запись A: длинная транзакция под локом — параллельный путь штаба (карточка решена,
+        // практика вернулась в работу). Пишет Stage=Planning и удерживает лок до записи.
+        var inTransaction = new ManualResetEventSlim(false);
+        var a = Task.Run(() => run.WithTeamState(session.Id, t =>
+        {
+            inTransaction.Set();
+            Thread.Sleep(200);
+            t.Stage = TeamImplementStage.Planning;
+            return true;
+        }));
+        // A точно внутри лока (таймаут — страховка от зависания, если транзакция не стартовала).
+        inTransaction.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+
+        // Снимок B: claim — под локом обязан дождаться A и снять СВЕЖЕЕ состояние.
+        var claimed = run.TryClaimSilentStall(session.Id, out var claim);
+        var aApplied = await a;
+
+        aApplied.Should().BeTrue();
+        claimed.Should().BeTrue("Planning && WaveNumber==0 — stalledStage, клеймо проходит");
+        claim.Stage.Should().Be(TeamImplementStage.Planning,
+            "снимок снят под локом после записи A — устаревший Interview в клеймо не попал");
+        // Запись клейма (AwaitingDecision) последняя: параллельная запись A её не перезатёрла.
+        _sut.GetById(session.Id)!.TeamImplement!.Stage.Should().Be(TeamImplementStage.AwaitingDecision,
+            "резерв AwaitingDecision поставлен после записи A и не затёрт ею");
+
+        // Устаревший снимок не затирает свежее состояние: стадия ушла дальше (волна роздана) —
+        // откат по клейму отклоняется CAS, состояние не трогается.
+        run.WithTeamState(session.Id, t =>
+        {
+            t.Stage = TeamImplementStage.Wave;
+            t.WaveNumber = 1;
+            return true;
+        });
+        var rolled = run.RollbackSilentStallClaim(session.Id, claim);
+        rolled.Should().BeFalse("стадия ушла из AwaitingDecision — откат устаревшим снимком запрещён");
+        _sut.GetById(session.Id)!.TeamImplement!.Stage.Should().Be(TeamImplementStage.Wave,
+            "свежее состояние не затёрто устаревшим снимком клейма");
+    }
+
+    // C1b2: гейты слоя сессий читают стадию через единый читатель (TeamStageReader, C1a,
+    // ADR-043 §2) — для штаб-фичи это проекция от фазы и фактов, а не сохранённая Stage.
+    // Штаб-фича с Phase=Interview и сохранённой Stage=Idle: ASK-вопрос засчитывается как
+    // раунд интервью по проекции. На прямой Stage-читалке тест красен (Idle — ветка не
+    // Interview, раунд не инкрементится): проверка, что читатель действительно подключён.
+    [Fact]
+    public async Task ВопросASK_ШтабФичи_РаундИнтервьюПоПроекцииФазы()
+    {
+        var (session, _, _) = await MakeTeamStabAsync("ti-ask-phase-projection");
+        // Штаб-фича: FeatureId задан (ветка проекции), Phase=Interview — разговорная фаза,
+        // источник правды проекции; сохранённая Stage=Idle — легаси-поле, читателем не гасится.
+        ((ITeamRunState)_sut).WithTeamState(session.Id, t =>
+        {
+            t.FeatureId = "feat-ask-phase";
+            t.Phase = TeamImplementPhase.Interview;
+            t.Stage = TeamImplementStage.Idle;
+            return true;
+        });
+
+        await _sut.OnAskQuestionStabAsync(session.Id);
+
+        _sut.GetById(session.Id)!.TeamImplement!.InterviewRounds.Should().Be(1,
+            "C1b2: ASK-вопрос штаб-фичи засчитан по проекции (Phase=Interview), а не по сохранённой Stage=Idle");
+    }
+
     // Прод 2026-08-12 (P23): карточка блокера гаснет, когда координатор, разбуженный докладом,
     // продолжает работу маркером team:work — человека просить решения по решённому вопросу
     // не нужно. Стадия уходит из AwaitingDecision в перепланирование вводной.
@@ -1159,8 +1246,9 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
     [Fact]
     public async Task ВводнаяЧеловека_ВОжидании_СбрасываетБюджетИтерацииИСнимаетОстановку()
     {
-        // M6: сброс делает не приём сообщения, а классификация вводной как работы (спека
-        // «Бюджет»). Разговорное сообщение на приёме не трогает ни потолки, ни «Остановить».
+        // C1b2 (решение б, I6): сброс делает приём новой вводной человека — остановленная
+        // практика с сообщением человека есть новая итерация: бюджет обнуляется и «Остановить»
+        // снимается сразу на приёме, не дожидаясь классификации координатора.
         var (session, backend, _) = await MakeIdleStabAsync("ti-reset");
         SetAdditionalPlannerAnswer(backend);
         var team = _sut.GetById(session.Id)!.TeamImplement!;
@@ -1176,10 +1264,11 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
         await _sut.SendMessageAsync(session.Id, "теперь добавь экспорт в XLSX", []);
 
         var mid = _sut.GetById(session.Id)!.TeamImplement!;
-        mid.Budget.TasksUsed.Should().Be(7, "на приёме сообщение ещё не классифицировано");
-        mid.Stopped.Should().BeTrue();
+        mid.Budget.TasksUsed.Should().Be(0,
+            "сброс на приёме новой вводной: «Остановить» относилось к прошлой итерации");
+        mid.Stopped.Should().BeFalse("«Остановить» относилось к прошлой итерации — новая вводная его снимает");
 
-        // Координатор классифицировал вводную как работу — итерация открывается заново
+        // Координатор классифицировал вводную как работу — план пересобирается заново
         SetTeamTurnFromHuman(GetEntry(session.Id), true);
         await _sut.HandleTeamTurnEndAsync(session.Id, "<team:work>добавить экспорт в XLSX</team>", failed: false);
 

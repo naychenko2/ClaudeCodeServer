@@ -19,7 +19,7 @@ Russia Running на ВМ Selectel (Linux). Порядок шагов — Р1–�
 | Метка (комментарий ключа) | `ccs-selectel-rr` |
 | Тип | ed25519, без парольной фразы (нужен `BatchMode` для `deploy-linux.sh`) |
 | Приватный ключ | `~/.ssh/id_ed25519_ccs-selectel-rr` на нашей машине `worker` (пользователь `an`), права 600, каталог `~/.ssh` — 700. В репозиторий и бэкапы `data/` не едет |
-| Публичный ключ | `~/.ssh/id_ed25519_ccs-selectel-rr.pub` (строка ниже) |
+| Публичный ключ | [`deploy/selectel/ssh/ccs-selectel-rr.pub`](ssh/ccs-selectel-rr.pub) в репозитории (копия `~/.ssh/id_ed25519_ccs-selectel-rr.pub`), строка ниже |
 | Отпечаток | `SHA256:higw82/G1tNrIaDeeIrJfPDIouSHhnV1HoUP0N9TKKk` (`ssh-keygen -lf …pub`) |
 | Сгенерирован | 2026-12-08 (Р1) |
 

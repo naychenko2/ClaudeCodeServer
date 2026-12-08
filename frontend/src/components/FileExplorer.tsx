@@ -1872,13 +1872,16 @@ function FileExplorerBody({ project, onOpenFile, activeFilePath, isMobile = fals
         onChange={e => handleUploadFiles(e.target.files)}
       />
 
-      {/* Путь сверху (screens-project.md «files»): «на уровень вверх» (цель 40 —
-          тач-бокс IconButton на мобиле) и путь моноширинным. Глубокого дерева с
-          отступами нет — проход по папкам; на уровень вверх в корне неактивна */}
+      {/* Путь сверху (screens-project.md «files»): «на уровень вверх» и путь
+          моноширинным. Глубокого дерева с отступами нет — проход по папкам;
+          на уровень вверх в корне неактивна. Хвост R-P4 п.4: isMobile передаётся
+          явно — тач-цель 40 (TB.iconHitMobile) не зависит от эвристики ширины окна
+          внутри IconButton (useIsMobile) */}
       {isMobile && searchResults === null && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 2, padding: '0 8px 4px', flexShrink: 0 }}>
           <IconButton
             size="sm"
+            isMobile
             title="На уровень вверх"
             disabled={mobileDir === ''}
             onClick={() => {
@@ -1919,9 +1922,14 @@ function FileExplorerBody({ project, onOpenFile, activeFilePath, isMobile = fals
               style={{ height: isMobile ? 40 : 30, fontSize: FS.sm, paddingLeft: 28 }}
             />
           </div>
-          <IconButton size="sm" title="Закрыть поиск (Esc)" onClick={() => { handleSearch(''); setSearchOpen(false); }}>
-            <X size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
-          </IconButton>
+          {/* Хвост R-P4 п.5: на мобиле поле постоянное (условие выше — isMobile),
+              кнопка закрытия на него не действует — скрыта на мобиле; на десктопе
+              сворачивает поле, открытое кнопкой-лупой */}
+          {!isMobile && (
+            <IconButton size="sm" title="Закрыть поиск (Esc)" onClick={() => { handleSearch(''); setSearchOpen(false); }}>
+              <X size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
+            </IconButton>
+          )}
         </div>
       )}
       {uploadError && (

@@ -1477,7 +1477,13 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
   // base64), и полагаться на эти поля нельзя. Вне проекта URL файла нет
   const isMidiViewing = !loading && !loadError && tab === 'file' && isMidi && !isHostMode && !!fileContent;
   // Мобильный просмотр простого текста (П4): код с номерами строк и поиск по файлу.
-  // Условие то же, что у ветки SyntaxHighlighter ниже, плюс мобильность
+  // Условие то же, что у ветки SyntaxHighlighter ниже, плюс мобильность.
+  // Хвост R-P4 п.6 — принято как факт, урезание осознанное: .md на мобиле рендерится
+  // документом (MarkdownViewer/docCommented — комментарии, ссылки, свойства), панель
+  // «Поиск по файлу» и номера строк к нему не подключаются. Контракт «поиск по файлу»
+  // П4 относится к простому тексту/коду; довести поиск до markdown значит протащить
+  // запрос через все md-рендереры (в т.ч. через подсистему комментариев) — это отдельная
+  // задача, не хвост ревью.
   const mobilePlainCode = isMobile && tab === 'file' && !loading && !loadError && !!fileContent
     && !fileContent.isBinary && !fileContent.isImage && !fileContent.isVideo && !fileContent.isAudio
     && !fileContent.isDocument && !isMarkdown && !isNotesFile && !isDrawio && !isExcalidraw
@@ -2012,7 +2018,12 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
         // Имя файла — единственный гибкий элемент. Основа — flex-item (flex:1 1 auto, minWidth:0,
         // ellipsis — сжимается «…»), расширение — отдельный flex-item (flexShrink:0 — всегда видно,
         // не уходит под многоточие; Глеб m1 = Майя m4). title — полный путь.
-        // Мобила (П4, screens-project.md «fileview»): имя и путь двумя строками в шапке 56
+        // Мобила (П4, screens-project.md «fileview»): имя и путь двумя строками в шапке 56.
+        // Хвост R-P4 п.7 — проверено, принято как факт, правка не нужна: две строки
+        // (имя FS.base 13 + путь 10.5 ≈ 30px) помещаются в minHeight 56 тулбара минус
+        // паддинги 2×SP.sm (Toolbar.tsx:43-44); контейнер имени — единственный flex-item,
+        // поэтому его alignItems:'baseline' (CenterViewShell.tsx:105) строку пути не смещает;
+        // у строки пути собственный ellipsis, путь не уезжает.
         isMobile ? (
           <span style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minWidth: 0 }}>
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{nameBase}{nameExt}</span>
@@ -2285,12 +2296,16 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
       {mobilePlainCode && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 12px', borderBottom: `1px solid ${C.border}`, flexShrink: 0 }}>
           <Search size={14} strokeWidth={ICON_STROKE} style={{ color: C.textMuted, flexShrink: 0 }} />
+          {/* Хвост R-P4 п.1 — принято как факт: цель 44, а не 40. Мобильный TextField
+              держит minHeight 44 (Field.tsx MOBILE_FIELD ← FIELD.heightMobile); прежнее
+              height:40 здесь было мертвым (min-height побеждает height) — убрано, цель
+              макета обеспечивает поле каркаса. */}
           <TextField
             type="search"
             value={fileFind}
             onChange={v => setFileFind(v)}
             placeholder="Поиск по файлу"
-            style={{ flex: 1, minWidth: 0, height: 40, fontSize: FS.sm }}
+            style={{ flex: 1, minWidth: 0, fontSize: FS.sm }}
           />
           {fileFind.trim() && (
             <span style={{ fontFamily: FONT.mono, fontSize: 11, color: findCount ? C.accent : C.textMuted, flexShrink: 0 }}>
@@ -2512,10 +2527,11 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
               <EmptyState
                 icon={<File size={ICON_SIZE.xl} strokeWidth={ICON_STROKE} />}
                 // Контракт П4: на мобильном экране ошибка формулируется как «Файл не
-                // прочитался: он двоичный или слишком большой»; десктоп не трогаем
+                // прочитался» + имя и размер (хвост R-P4 п.3: без имени и размера
+                // отказ терял контекст — непонятно, про какой файл); десктоп не трогаем
                 title={isMobile ? 'Файл не прочитался' : 'Нельзя показать'}
                 subtitle={isMobile
-                  ? 'он двоичный или слишком большой'
+                  ? `${fileName}${fileSizeMb ? ` — ${fileSizeMb} МБ` : ''} — он двоичный или слишком большой`
                   : `${fileName} — бинарный файл${fileSizeMb ? `, ${fileSizeMb} МБ` : ''}`}
                 action={
                   fileContent.base64 ? (
@@ -2998,17 +3014,33 @@ function BlameView({ lines }: { lines: GitBlameLine[] }) {
 // строк в колонке 40, длинные строки переносятся (pre-wrap + break-all) —
 // горизонтальной прокрутки нет. Поиск по файлу подсвечивает совпадения, первое
 // из них прокручивается в вид; пустой файл — empty-state «Файл пустой».
+// Хвост R-P4 п.2: файл рендерится ОКНОМ — первые MOBILE_CODE_WINDOW строк,
+// «показать ещё» добавляет следующее окно. Без окна файл в 5–10 тыс. строк даёт
+// на телефоне десятки тысяч DOM-узлов; виртуализация не заводится (постановка
+// задачи это запрещает явно). Совпадение поиска за окном — окно расширяется до
+// него, иначе «поиск по файлу» молча терял бы совпадения в длинных файлах.
+const MOBILE_CODE_WINDOW = 1000;
+
 function MobileCodeView({ content, query }: { content: string; query: string }) {
   const lines = useMemo(() => content.split('\n'), [content]);
+  const [windowSize, setWindowSize] = useState(MOBILE_CODE_WINDOW);
+  // Смена файла — окно сбрасывается: компонент при смене файла не перемонтируется
+  useEffect(() => { setWindowSize(MOBILE_CODE_WINDOW); }, [content]);
   const q = query.trim().toLowerCase();
   const firstMatchLine = useMemo(() => {
     if (!q) return -1;
     return lines.findIndex(l => l.toLowerCase().includes(q));
   }, [lines, q]);
+  // Совпадение за окном — расширяем окно, чтобы показать его
+  useEffect(() => {
+    if (firstMatchLine >= windowSize) setWindowSize(firstMatchLine + 1);
+  }, [firstMatchLine, windowSize]);
   const firstRef = useRef<HTMLSpanElement | null>(null);
   useEffect(() => {
-    if (firstMatchLine >= 0) firstRef.current?.scrollIntoView({ block: 'center' });
-  }, [firstMatchLine]);
+    // windowSize в зависимостях: после расширения окна строка совпадения появляется
+    // в DOM только на следующем коммите — scrollIntoView должен сработать после него
+    if (firstMatchLine >= 0 && firstMatchLine < windowSize) firstRef.current?.scrollIntoView({ block: 'center' });
+  }, [firstMatchLine, windowSize]);
 
   if (!content) {
     return (
@@ -3041,9 +3073,12 @@ function MobileCodeView({ content, query }: { content: string; query: string }) 
     return out;
   };
 
+  const visibleCount = Math.min(windowSize, lines.length);
+  const hidden = lines.length - visibleCount;
+
   return (
     <div data-selection-scope="doc" data-selection-priority="2" style={{ fontFamily: FONT.mono, fontSize: 12.5, lineHeight: 1.55, overflowX: 'hidden', paddingBottom: 24 }}>
-      {lines.map((text, i) => (
+      {lines.slice(0, visibleCount).map((text, i) => (
         <div key={i} style={{ display: 'flex', alignItems: 'flex-start' }}>
           <span style={{ width: 40, flexShrink: 0, textAlign: 'right', paddingRight: 8, color: C.textMuted, userSelect: 'none' }}>{i + 1}</span>
           <span
@@ -3054,6 +3089,20 @@ function MobileCodeView({ content, query }: { content: string; query: string }) 
           </span>
         </div>
       ))}
+      {hidden > 0 && (
+        <button
+          data-testid="mobile-code-more"
+          onClick={() => setWindowSize(w => w + MOBILE_CODE_WINDOW)}
+          style={{
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            width: '100%', minHeight: 44, marginTop: 8,
+            background: 'transparent', border: `1px solid ${C.border}`, borderRadius: R.lg,
+            fontFamily: FONT.sans, fontSize: FS.sm, color: C.accent, cursor: 'pointer',
+          }}
+        >
+          Показать ещё {hidden} строк
+        </button>
+      )}
     </div>
   );
 }

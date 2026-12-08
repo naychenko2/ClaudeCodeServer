@@ -77,7 +77,9 @@ public sealed class OneShotClaudeRunner(LlmProviderRegistry llmProviders, ILaunc
             $"Не могу запустить изолированный процесс: slice заморожен ({detail})");
 
     // Модель ненастроенного провайдера тихо заменяется дефолтом claude —
-    // генерация не должна падать из-за отсутствующего ключа
+    // генерация не должна падать из-за отсутствующего ключа. Подстановка слота (ResolveModel)
+    // модель не проверяет: слот подставляется как есть, а деградация модели без провайдера —
+    // на границе запуска CLI (см. RunCliAsync, Р39).
     public string? NormalizeModel(string? model) =>
         llmProviders.ResolveByModel(model) is { Enabled: false } ? null : model;
 
@@ -111,6 +113,27 @@ public sealed class OneShotClaudeRunner(LlmProviderRegistry llmProviders, ILaunc
         if (!string.IsNullOrWhiteSpace(expanded)) return expanded;
         logger?.LogWarning(
             "one-shot: маркер {Model} не развернулся в модель — вызов идёт на дефолт CLI", value);
+        return null;
+    }
+
+    // Р39: слот может указывать на модель, которой ни у одного провайдера нет (секцию
+    // LlmProviders заполнили позже слотов — так было на площадке RR 08.12). BuildCliEnv
+    // такую модель не маршрутизирует, и вызов шёл бы native Claude с чужим id: у живой
+    // подписки 404, без подписки «Not logged in» — фоновые one-shot (retitle) стояли
+    // на «Not logged in». Деградация — дефолт CLI, та же, что у выключенного провайдера
+    // в NormalizeModel. Родные модели Claude идут как есть: нативный вызов для них легален.
+    // ResolveByModel (внутри BuildCliEnv) вызывается ПЕРЕД IsNativeClaudeModel — порядок
+    // обязателен. Зовётся после ResolveModel/ResolveWindowAlias: модель выключенного
+    // провайдера уже отсеяна NormalizeModel, поэтому BuildCliEnv здесь не бросает.
+    internal string? RouteModel(string? model, string? label = null)
+    {
+        if (model is null
+            || llmProviders.BuildCliEnv(model) is not null
+            || LlmProviderRegistry.IsNativeClaudeModel(model))
+            return model;
+        logger?.LogWarning(
+            "one-shot {Label}: модель {Model} не относится ни к одному настроенному провайдеру — вызов идёт на дефолт CLI",
+            label, model);
         return null;
     }
 
@@ -214,6 +237,7 @@ public sealed class OneShotClaudeRunner(LlmProviderRegistry llmProviders, ILaunc
         // (Pick) должны сходиться на одной модели (иначе Pick по opus[1m] выбрал бы 1M-аккаунт,
         // а --model ушёл бы срезанным opus, или наоборот).
         model = ResolveWindowAlias(model);
+        model = RouteModel(model, label);
 
         var withFlag = !_persistSessions && !_flagUnsupported;
         // Подмена effort под SupportedEfforts провайдера — ДО BuildArgs, чтобы статический

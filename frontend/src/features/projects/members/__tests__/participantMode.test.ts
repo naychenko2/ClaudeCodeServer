@@ -296,7 +296,16 @@ describe('входы запуска хода вне композера (гейт
     // объектного литерала `sharedProject: isShared,` в Composer больше нет. Признак
     // «проект общий» пикеру «Чем отвечает» (MobileModelChip.answerBy) передаёт ChatPanel
     const panel = readFileSync(new URL('../../../../components/ChatPanel.tsx', import.meta.url), 'utf8');
-    expect(panel).toContain('sharedProject: isSharedProject(project),');
+    // Z-6 (хвост R-ДР1, п.4): инвариант сужен до литерала MobileModelChip.answerBy.
+    // Раньше подстрока искалась по всему файлу — строка, переехавшая в мёртвый код
+    // или другой объект, давала бы зелёный тест. Срез ограничен элементом
+    // <MobileModelChip … />: первый /> после имени — его закрытие (внутри answerBy
+    // JSX-разметки нет).
+    const chipAt = panel.indexOf('<MobileModelChip');
+    expect(chipAt, 'элемент MobileModelChip в ChatPanel').toBeGreaterThan(-1);
+    const chipEnd = panel.indexOf('/>', chipAt);
+    expect(chipEnd, 'закрытие элемента MobileModelChip').toBeGreaterThan(chipAt);
+    expect(panel.slice(chipAt, chipEnd + 2)).toContain('sharedProject: isSharedProject(project),');
   });
 
   it('isSharedProject: общий для всех ролей, включая владельца; личный проект — нет', () => {

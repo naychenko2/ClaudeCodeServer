@@ -1545,9 +1545,11 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
     : 'tight';
   // Узкая ступень десктопа: главное действие — иконкой, ☰ уезжает в «···»
   const iconTier = !isMobile && (tier === 'narrow' || tier === 'tight');
-  // К5 (аудит 87845a16): на мобиле зазор шапки ужат до SP.xs — вместе с кнопкой-меню
-  // вкладок это высвобождает имя файла при 360; на десктопе прежние ступени.
-  const rowGap = isMobile || tier === 'tight' ? SP.xs : TB.gap;
+  // Z-6 (хвост R-ДР1, п.1): зазор шапки на мобиле возвращён к TB.gap — ужатие до SP.xs
+  // было сверх перечня К5 и расходилось с макетом (бейджи и вкладки садились плотнее).
+  // Резерв имени при 360 держит nameMinWidth=72 (К5), зазор на вид имени не влияет.
+  // На десктопе — прежние ступени: tight → SP.xs, иначе TB.gap.
+  const rowGap = !isMobile && tier === 'tight' ? SP.xs : TB.gap;
   // Сколько места держим под имя файла при подсчёте влезающих кнопок
   const nameReserve = isMobile ? 90 : tier === 'tight' ? 40 : tier === 'narrow' ? 90 : 120;
   const iconBox = isMobile ? TB.iconHitMobile : TB.iconHitDesktop;

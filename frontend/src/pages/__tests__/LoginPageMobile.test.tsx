@@ -7,6 +7,8 @@
 //
 // Мутация к «двойной сабмит — один запрос»: снять в handleConnect строку
 // `if (inFlightRef.current || rateLeft > 0) return;` → тест краснеет (два вызова).
+// Та же мутация краснит и «Enter + тап в полёте»: тап там идёт в том же тике,
+// до перерендера, и без гарда доходит до handleConnect вторым вызовом.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { parseHTML } from 'linkedom';
@@ -244,18 +246,16 @@ describe('LoginPageMobile', () => {
     const btn = btnLogin()!;
 
     // Enter в форме — только на тумблере «Запомнить меня» (onEnter у Toggle):
-    // он и есть Enter-сабмит. Запускает вход, запрос держится in-flight
+    // он и есть Enter-сабмит. Тап «Войти» — в ТОМ ЖЕ тике, до перерендера: в DOM
+    // кнопка ещё не заперта, клик доходит до handleConnect, и отбросить второй
+    // запрос обязан single-flight-гард (inFlightRef), а не disabled кнопки.
+    // Тап в отдельном акте ловил бы disabled, а не гард (ревью R-Хв, MAJOR-2):
+    // мутация «снять inFlightRef-гард» краснит этот кейс
     const toggle = doc.querySelector('[role="switch"]') as HTMLElement;
     await act(async () => {
       const e = new win.Event('keydown', { bubbles: true });
       (e as unknown as { key: string }).key = 'Enter';
       toggle.dispatchEvent(e);
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-    });
-    expect(h.calls, 'Enter на тумблере — запрос ушёл').toHaveLength(1);
-
-    // Тап «Войти», пока запрос в полёте, отбрасывается single-flight'ом
-    await act(async () => {
       btn.click();
       for (let i = 0; i < 10; i++) await Promise.resolve();
     });

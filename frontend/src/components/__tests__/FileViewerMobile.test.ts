@@ -423,6 +423,22 @@ describe('FileViewer мобильный (хвосты R-P4)', () => {
     expect(findNodeByAttr(container, 'data-testid', 'file-tree-chip'), 'чип «из дерева» сохранён').not.toBeNull();
   });
 
+  // R-Z6 минор 2: значение зазора шапки на мобиле закреплено тестом. rowGap на мобиле
+  // — TB.gap (8) независимо от ступени; CenterViewShell.test.ts подаёт gap пропсом и
+  // решение FileViewer не проверяет, поэтому решение видно в DOM FileViewer: имя —
+  // прямой ребёнок strip'а (CenterViewShell), у которого gap = rowGap.
+  // Мутация «вернуть isMobile || tier === 'tight' ? SP.xs : TB.gap» → gap 4px → red.
+  it('R-Z6 минор 2: зазор шапки на мобиле — TB.gap (8px), не SP.xs', async () => {
+    contentSpy!.mockResolvedValue({ content: 'hello world', isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 11 });
+    const { container } = mountViewer(true);
+    await flush();
+    const name = findNodeByAttr(container, 'data-testid', 'file-name');
+    expect(name, 'имя файла в шапке').not.toBeNull();
+    const strip = (name as unknown as { parentNode?: { style: Record<string, string> } }).parentNode;
+    expect(strip, 'родитель имени — strip шапки').toBeTruthy();
+    expect(strip!.style.gap, 'мобильный зазор шапки = TB.gap').toBe('8px');
+  });
+
   // К5: при нескольких вкладках на мобиле они — кнопка текущей вкладки с меню, а не
   // растянутый трек PillSwitch: трек отнимал у имени файла десятки пикселей.
   // Мутация «вернуть трек на мобиле» (снять isMobile из условия меню-ветки) краснит кейс.

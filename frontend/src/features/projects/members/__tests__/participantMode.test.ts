@@ -298,14 +298,23 @@ describe('входы запуска хода вне композера (гейт
     const panel = readFileSync(new URL('../../../../components/ChatPanel.tsx', import.meta.url), 'utf8');
     // Z-6 (хвост R-ДР1, п.4): инвариант сужен до литерала MobileModelChip.answerBy.
     // Раньше подстрока искалась по всему файлу — строка, переехавшая в мёртвый код
-    // или другой объект, давала бы зелёный тест. Срез ограничен элементом
-    // <MobileModelChip … />: первый /> после имени — его закрытие (внутри answerBy
-    // JSX-разметки нет).
+    // или другой объект, давала бы зелёный тест. Срез — сам литерал answerBy={{ … }}
+    // со счётчиком скобок (R-Z6 минор 5): поиск первого /> после имени элемента
+    // оборвал бы срез раньше на вложенном JSX в других пропсах (icon={<X />})
+    // и тест покраснел бы ложно.
     const chipAt = panel.indexOf('<MobileModelChip');
     expect(chipAt, 'элемент MobileModelChip в ChatPanel').toBeGreaterThan(-1);
-    const chipEnd = panel.indexOf('/>', chipAt);
-    expect(chipEnd, 'закрытие элемента MobileModelChip').toBeGreaterThan(chipAt);
-    expect(panel.slice(chipAt, chipEnd + 2)).toContain('sharedProject: isSharedProject(project),');
+    const answerByAt = panel.indexOf('answerBy={{', chipAt);
+    expect(answerByAt, 'проп answerBy у MobileModelChip').toBeGreaterThan(chipAt);
+    let depth = 0;
+    let answerByEnd = -1;
+    for (let i = answerByAt + 'answerBy'.length; i < panel.length; i++) {
+      const ch = panel[i];
+      if (ch === '{') depth++;
+      else if (ch === '}' && --depth === 0) { answerByEnd = i; break; }
+    }
+    expect(answerByEnd, 'закрытие литерала answerBy').toBeGreaterThan(answerByAt);
+    expect(panel.slice(answerByAt, answerByEnd + 1)).toContain('sharedProject: isSharedProject(project),');
   });
 
   it('isSharedProject: общий для всех ролей, включая владельца; личный проект — нет', () => {

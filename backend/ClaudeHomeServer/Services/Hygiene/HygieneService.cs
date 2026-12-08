@@ -590,6 +590,28 @@ public class HygieneService(
         catch (Exception ex) { log.LogDebug(ex, "История проходов гигиены не записана"); }
     }
 
+    // Ручная чистка (S14, POST /clean): в журнал data/hygiene/passes.jsonl пишется запись
+    // той же формы HygienePassRecord, что у ночного прохода, но trigger="manual". Счётчики —
+    // из Outcome исполнителя (tmp-уборка ручному clean не свойственна — нули), разбивка по
+    // категориям — из последнего снимка инвентаря. Сбой записи ответ clean не меняет —
+    // так же глотается, как в WritePassRecord.
+    public void AppendManualPass(HygieneExecutor.Outcome outcome, int scanned, string mode)
+    {
+        try
+        {
+            var record = new HygienePassRecord(
+                DateTime.UtcNow, "manual", mode,
+                scanned, outcome.Cleaned, outcome.Removed, outcome.Skipped, outcome.FreedBytes,
+                TmpRemoved: 0, TmpFailed: 0, outcome.Aborted,
+                Errors: null,
+                Categories: _lastSnapshot?.Categories
+                    .Select(c => new HygienePassCategoryCount(c.Id, c.Name, c.Count, c.Bytes)).ToList(),
+                Projects: null);
+            history.Append(record, PassesPath());
+        }
+        catch (Exception ex) { log.LogDebug(ex, "История ручной чистки не записана"); }
+    }
+
     // Перепроверка гейтов перед удалением: с момента планирования дерево могло занять,
     // привязать чат/задачу, погрязнуть, перестать быть влитым или обрасти ignored-файлами.
     // Кончик ветки берётся

@@ -151,6 +151,9 @@ public class HygieneController(
             var outcome = await executor.ExecuteAsync(candidates, options, cursor: null,
                 (c, token) => hygiene.RecheckCandidateAsync(c, token), ct);
             plans.MarkExecuted(plan.PlanId);
+            // S14: ручная чистка попадает в «Историю» — запись trigger="manual" той же формы,
+            // что у ночного прохода; сбой записи внутри сервиса ответ clean не меняет.
+            hygiene.AppendManualPass(outcome, candidates.Count, options.Mode.ToString());
             var removed = outcome.RemovedPaths ?? new List<string>();
             var cleaned = outcome.CleanedPaths ?? new List<string>();
             var skips = outcome.Skips ?? new List<HygieneSkip>();

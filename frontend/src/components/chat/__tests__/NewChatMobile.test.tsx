@@ -164,13 +164,13 @@ describe('В5 · Ряд «С кем поговорим?» — гонка и от
     // Сериализация: второй запрос уходит только после завершения первого.
     // Мутация «параллельные запросы без сериализации» (звать onPickPersona сразу) красит этот кейс
     expect(onPickPersona, 'запросы ушли параллельно без сериализации').toHaveBeenCalledTimes(1);
-    expect(onPickPersona).toHaveBeenNthCalledWith(1, BORIS);
+    expect(onPickPersona).toHaveBeenNthCalledWith(1, BORIS, expect.any(AbortSignal));
 
     // Сервер принял Бориса — чат обновлён (onSessionUpdated)
     await act(async () => { deferred[0].resolve(); });
     act(() => { root.render(el('b')); });
     expect(onPickPersona, 'после ответа первого запроса второй не ушёл').toHaveBeenCalledTimes(2);
-    expect(onPickPersona).toHaveBeenNthCalledWith(2, VERA);
+    expect(onPickPersona).toHaveBeenNthCalledWith(2, VERA, expect.any(AbortSignal));
 
     // Сервер принял Веру — итоговый personaId чата = последний тап
     await act(async () => { deferred[1].resolve(); });
@@ -201,7 +201,7 @@ describe('В5 · Ряд «С кем поговорим?» — гонка и от
     click(faceBy(container, 'c')!);
     await flush();
     expect(onPickPersona, 'после отказа цепочка умерла').toHaveBeenCalledTimes(2);
-    expect(onPickPersona).toHaveBeenNthCalledWith(2, VERA);
+    expect(onPickPersona).toHaveBeenNthCalledWith(2, VERA, expect.any(AbortSignal));
   });
 
   it('зависший запрос не держит очередь дольше таймаута звена: следующий тап уходит', async () => {
@@ -228,7 +228,53 @@ describe('В5 · Ряд «С кем поговорим?» — гонка и от
       await act(async () => { vi.advanceTimersByTime(CHAIN_TIMEOUT_MS + 100); });
       await flush();
       expect(onPickPersona, 'зависший запрос заблокировал следующий тап дольше таймаута').toHaveBeenCalledTimes(2);
-      expect(onPickPersona).toHaveBeenNthCalledWith(2, VERA);
+      expect(onPickPersona).toHaveBeenNthCalledWith(2, VERA, expect.any(AbortSignal));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('таймаут звена ОТМЕНЯЕТ запрос: сигнал abort, отметка не едет даже после «ответа» сервера', async () => {
+    // Проба из вердикта R-В5х (Major 1): onPickPersona резолвится через 10 с при таймауте
+    // звена 5 с — без отмены запроса отметка поехала бы сама (поздний onSessionUpdated →
+    // session.personaId). Харнесс повторяет прод: тап → onPickPersona(p, signal) → «сервер»
+    // → onSessionUpdated → проп selectedPersonaId
+    vi.useFakeTimers();
+    try {
+      const CHAT = { id: 's1', personaId: 'a' } as Session;
+      const onPickPersona = vi.fn((_p: Persona, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+        // «Сервер» отвечает через 10 с — дольше таймаута звена; отмена сигнала его прерывает
+        const t = setTimeout(() => resolve(), 10_000);
+        signal.addEventListener('abort', () => { clearTimeout(t); reject(new Error('aborted')); });
+      }));
+      function Harness() {
+        const [session, setSession] = useState(CHAT);
+        // Как ChatPanel.handleCompanionChange: запрос к «серверу», затем onSessionUpdated
+        const pick = async (p: Persona, signal: AbortSignal) => {
+          await onPickPersona(p, signal);
+          setSession(prev => ({ ...prev, personaId: p.id }));
+        };
+        return (
+          <WhoToTalkRow personas={[ASYA, BORIS, VERA]} selectedPersonaId={session.personaId} onPickPersona={pick} />
+        );
+      }
+      const { container } = mount(<Harness />);
+      await flush();
+
+      click(faceBy(container, 'b')!);
+      await flush();
+      expect(onPickPersona).toHaveBeenCalledTimes(1);
+
+      // Таймаут звена: очередь освобождена и запрос ОТМЕНЁН
+      await act(async () => { vi.advanceTimersByTime(CHAIN_TIMEOUT_MS + 100); });
+      await flush();
+      const signal = onPickPersona.mock.calls[0][1];
+      expect(signal.aborted, 'таймаут не отменил запрос (сигнал не abort)').toBe(true);
+
+      // Полное время «сервера» (10 с) прошло: без отмены отметка поехала бы на Бориса
+      await act(async () => { vi.advanceTimersByTime(10_000); });
+      await flush();
+      expect(markedId(container), 'отметка поехала после таймаута: запрос не был отменён').toBe('a');
     } finally {
       vi.useRealTimers();
     }
@@ -492,19 +538,35 @@ describe('В5 · Связка чата в ChatPanel (guard по исходник
     expect(CHAT_PANEL_SRC, 'ChatPanel не передаёт обработчик выбора в ряд').toContain('onPickPersona={handlePersonaChange}');
   });
 
-  it('turnStarted липкий: запрет не снимается, когда очередь опустела (провал отправки)', () => {
-    // Мутация «вернуть turnStarted={pending.length > 0}» красит этот кейс
+  it('turnStarted липкий внутри сессии и сбрасывается при её смене (пара «сессия+флаг»)', () => {
+    // Мутация «вернуть turnStarted={pending.length > 0}» (флаг не липкий) красит этот кейс
     expect(CHAT_PANEL_SRC, 'нет липкого флага старта хода (turnStartedRef)').toContain('if (pending.length > 0) turnStartedRef.current = true;');
     expect(CHAT_PANEL_SRC, 'ряд получает не липкий флаг').toContain('turnStarted={turnStartedRef.current}');
+    // Сброс флага — ровно один и только при смене сессии (ChatPanel живёт без key:
+    // смена чата — тот же инстанс). Мутация «сброс не по смене сессии» (по опустошению
+    // очереди, безусловный, второй сброс) красит этот кейс: запрет после старта хода
+    // обязан переживать опустошение очереди в той же сессии
+    const resets = CHAT_PANEL_SRC.split('turnStartedRef.current = false;').length - 1;
+    expect(resets, 'сбросов флага старта хода должно быть ровно один').toBe(1);
+    const at = CHAT_PANEL_SRC.indexOf('turnStartedRef.current = false;');
+    expect(CHAT_PANEL_SRC.slice(Math.max(0, at - 120), at),
+      'сброс флага не защищён проверкой смены сессии (turnSessionRef)').toContain('session.id');
   });
 
   it('handleCompanionChange отклоняет промис после тоста: catch цепочки выбора живой', () => {
     const at = CHAT_PANEL_SRC.indexOf('const handleCompanionChange = useCallback(');
     expect(at, 'handleCompanionChange не найден').toBeGreaterThanOrEqual(0);
+    // Окно 1800: функция несёт ветку тоста об отмене (signal?.aborted) — throw e дальше 1400
     // Мутация «убрать throw e» (вернуть глотание) красит этот кейс
     expect(
-      CHAT_PANEL_SRC.slice(at, at + 1400),
+      CHAT_PANEL_SRC.slice(at, at + 1800),
       'handleCompanionChange не отклоняет промис после тоста',
     ).toContain('throw e;');
+    // Мутация «убрать ветку отмены» (таймаут звена глушится молча) красит этот кейс:
+    // при отмене пользователь обязан увидеть причину, а не тишину (Major 1 вердикта R-В5х)
+    expect(
+      CHAT_PANEL_SRC.slice(at, at + 1800),
+      'в handleCompanionChange нет тоста об отмене по таймауту',
+    ).toContain('Сервер не ответил, выбор не применён');
   });
 });

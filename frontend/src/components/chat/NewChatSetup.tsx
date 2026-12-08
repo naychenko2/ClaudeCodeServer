@@ -230,8 +230,10 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
   leaderId?: string | null;
   // Текущий собеседник чата (session.personaId) — источник истины для отметки
   selectedPersonaId?: string;
-  // Назначение собеседника (ChatPanel.handlePersonaChange): промис — ответ сервера
-  onPickPersona: (p: Persona) => void | Promise<void>;
+  // Назначение собеседника (ChatPanel.handlePersonaChange): промис — ответ сервера;
+  // signal — отмена по таймауту звена: звено обязано отменить сам запрос, а не только
+  // отбросить ожидание, иначе HTTP-слой держит его до 30 с и отметка едет сама
+  onPickPersona: (p: Persona, signal: AbortSignal) => void | Promise<void>;
   // Создание группового чата из шторки (ChatPanel.handleCreateGroup)
   onCreateGroup?: (personaIds: string[]) => void;
   // Первый ход стартовал (в ленте есть отправленное сообщение): выбор устаревает
@@ -256,9 +258,12 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
   // Цепочка сериализации запросов выбора: каждый тап встаёт в хвост, следующий запрос
   // уходит только после завершения (успех, отказ или таймаут) предыдущего — порядок
   // тапов сохраняется и на сервере. Звено ограничено таймаутом (CHAIN_TIMEOUT_MS):
-  // зависший запрос не держит очередь дольше нескольких секунд. Catch в звене —
-  // страховка: вызывающий (ChatPanel) гасит отказ тостом и отклоняет промис, цепочка
-  // обязана жить дальше, иначе следующий тап зависнет навсегда
+  // зависший запрос не держит очередь дольше нескольких секунд. Таймаут не только
+  // отбрасывает ожидание, но и ОТМЕНЯЕТ запрос (AbortController → signal → api.request):
+  // иначе на сервер улетают два POST /persona без гарантии порядка, а отметка «едет
+  // сама» после таймаута (поздний onSessionUpdated). Catch в звене — страховка:
+  // вызывающий (ChatPanel) гасит отказ тостом и отклоняет промис, цепочка обязана
+  // жить дальше, иначе следующий тап зависнет навсегда
   const chainRef = useRef<Promise<void>>(Promise.resolve());
 
   // Порядок лиц: руководитель первым, дальше последние по updatedAt; выбранная — всегда в ряду.
@@ -286,18 +291,22 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
     setPickingId(p.id);
     chainRef.current = chainRef.current.then(async () => {
       let timer: ReturnType<typeof setTimeout> | undefined;
+      // Отмена звена: по таймауту abort'им сам запрос (signal уходит в api.request),
+      // а не только отбрасываем ожидание — иначе HTTP-слой держит его до 30 с
+      const ac = new AbortController();
       try {
         // Ход успел стартовать, пока тап стоял в очереди, — выбор устарел, не отправляем
         if (turnRef.current) return;
         await Promise.race([
-          Promise.resolve(onPickPersona(p)),
+          Promise.resolve(onPickPersona(p, ac.signal)),
           new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error('chain-timeout')), CHAIN_TIMEOUT_MS);
+            timer = setTimeout(() => { ac.abort(); reject(new Error('chain-timeout')); }, CHAIN_TIMEOUT_MS);
           }),
         ]);
       } catch {
         // отказ или таймаут — ряд показывает прежнего (отметка идёт от selectedPersonaId);
-        // тост-ошибка на стороне вызывающего
+        // тост-ошибка на стороне вызывающего: при отмене он видит signal.aborted и
+        // называет причину («Сервер не ответил, выбор не применён»)
       } finally {
         if (timer !== undefined) clearTimeout(timer);
         setPickingId(prev => (prev === p.id ? null : prev));

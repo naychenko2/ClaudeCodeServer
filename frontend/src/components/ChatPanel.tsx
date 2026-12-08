@@ -808,7 +808,8 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   // Назначить/сменить/снять собеседника чата: персона либо .md-агент — взаимоисключающе
   // (проектная сессия ↔ чат вне проекта — разные эндпоинты). Разрешено и по ходу
   // разговора — тогда в ленту добавляется локальный разделитель «Теперь отвечает: …».
-  const handleCompanionChange = useCallback(async (sel: { persona?: Persona | null; agent?: AgentInfo | null }) => {
+  // signal — отмена запроса вызывающим (таймаут звена цепочки WhoToTalkRow)
+  const handleCompanionChange = useCallback(async (sel: { persona?: Persona | null; agent?: AgentInfo | null }, signal?: AbortSignal) => {
     // Закрыто по праву — запрос не уходит вовсе (селектор выключен; этот ранний выход
     // держит и остальные входы: пилюли пустого состояния идут через handlePersonaChange → сюда)
     if (companionLocked) return;
@@ -816,8 +817,8 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     const agentName = sel.agent?.fileName ?? null;
     try {
       const updated = project
-        ? await api.personas.assignPersonaToSession(project.id, session.id, personaId, agentName)
-        : await api.personas.assignPersonaToChat(session.id, personaId, agentName);
+        ? await api.personas.assignPersonaToSession(project.id, session.id, personaId, agentName, signal)
+        : await api.personas.assignPersonaToChat(session.id, personaId, agentName, signal);
       onSessionUpdated?.(updated);
       if (items.length > 0) {
         const label = sel.persona ? personaLabel(sel.persona)
@@ -827,7 +828,12 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
         noteCompanionSwitch(label, session.personaId ?? null);
       }
     } catch (e) {
-      showToast('Собеседник', e instanceof Error ? e.message : 'Не удалось сменить собеседника', 'info');
+      // Отмена по таймауту звена (signal abort'нут WhoToTalkRow): сервер не ответил
+      // вовремя — называем причину, а не «не удалось сменить»
+      showToast('Собеседник',
+        signal?.aborted ? 'Сервер не ответил, выбор не применён'
+          : (e instanceof Error ? e.message : 'Не удалось сменить собеседника'),
+        'info');
       // Промис отклоняется ПОСЛЕ тоста: цепочка выбора (WhoToTalkRow) ловит отказ своим
       // catch и живёт дальше; fire-and-forget вызовы (селектор композера) гасят на месте
       throw e;
@@ -836,7 +842,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
 
   // Для ряда «С кем поговорим?» пустого состояния (выбор только персоны)
   const handlePersonaChange = useCallback(
-    (p: Persona | null) => handleCompanionChange({ persona: p, agent: null }),
+    (p: Persona | null, signal?: AbortSignal) => handleCompanionChange({ persona: p, agent: null }, signal),
     [handleCompanionChange]
   );
 
@@ -860,8 +866,16 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
 
   // Старт хода — событие, а не состояние: очередь может опустеть (отмена, провал
   // отправки первого сообщения), но запрет «выбор после старта хода» не снимается —
-  // сервер бы отказал. Запись при рендере идемпотентна (тот же приём, что projectRef выше)
+  // сервер бы отказал. Запись при рендере идемпотентна (тот же приём, что projectRef выше).
+  // Липкость — внутри сессии (пара «сессия+флаг»): ChatPanel живёт без key
+  // (WorkspacePage, DesktopWorkspace), смена чата — тот же инстанс; без сброса по
+  // смене сессии ряд «С кем поговорим?» мёртв в новой сессии навсегда
   const turnStartedRef = useRef(false);
+  const turnSessionRef = useRef(session.id);
+  if (turnSessionRef.current !== session.id) {
+    turnSessionRef.current = session.id;
+    turnStartedRef.current = false;
+  }
   if (pending.length > 0) turnStartedRef.current = true;
 
   // Выбранный .md-агент чата (Session.agentName) — для селектора и индикации в шапке.

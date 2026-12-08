@@ -21,7 +21,7 @@ export function ChatEmptyState({ hasProject, hasCLAUDEmd, onHint, session, proje
   // Доступные персоны — ряд «С кем поговорим?» для пустого чата
   personas?: Persona[];
   selectedPersonaId?: string;
-  onPickPersona?: (p: Persona) => void;
+  onPickPersona?: (p: Persona, signal: AbortSignal) => void | Promise<void>;
   // Создание группового чата из шторки ряда (существующий API ChatPanel)
   onCreateGroup?: (personaIds: string[]) => void;
   // Первый ход стартовал: выбор в ряду устаревает (гонка В5)

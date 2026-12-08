@@ -894,6 +894,224 @@ c4 с живым бэкендом после Р6; сквозное «откры�
 | 2 | Сквозная проверка «открыть документ → правка → сохранение callback'ом» | после Р19 |
 | 3 | Алерт по `/srv/ccs-onlyoffice` и бэкап в offsite | Р14 / Р13 |
 
+## FreeLLMAPI
+
+Сделано 2026-12-08 (Р22) по SSH `root@87.228.24.16`. **Решение владельца (2026-12-08):**
+FreeLLMAPI на этой же ВМ — основной провайдер для тестов. Это роутер бесплатных
+LLM-провайдеров за одним эндпоинтом: OpenAI-совместимый `/v1/chat/completions` и
+Anthropic-совместимый `/v1/messages`, ключи провайдеров зашифрованы в своей SQLite.
+Отдельный compose-проект `ccs-freellmapi`, один контейнер `freellmapi`.
+
+### Состав
+
+[`freellmapi-compose.yml`](freellmapi-compose.yml): образ
+`ghcr.io/tashfeenahmed/freellmapi:v0.16.27@sha256:d8abf575de736efde81482a42143e142a4b40662ebd47a75d740b32bc110d788`
+(коммит `2a7205ae`, собран 2026-11-12).
+
+| Что | Значение | Зачем |
+|---|---|---|
+| Тег | `v0.16.27` + digest, **не `latest`** | `latest` собирается с `main` и уезжает вперёд релизов: 2026-12-08 его digest `3087a05c…` ≠ `v0.16.27` |
+| Реестр | GHCR, пакет **публичный** | анонимный pull с ВМ проходит, GHCR-токен не нужен |
+| Порт | `127.0.0.1:3001` → `3001` | бэкенду на хосте; опубликованные Docker'ом порты идут мимо ufw, поэтому `0.0.0.0` недопустим |
+| `ENCRYPTION_KEY` | из `.env` (`${ENCRYPTION_KEY:?}`), 64 hex | им зашифрованы ключи провайдеров в SQLite; в production без него сервер не стартует |
+| `ALLOWED_HOSTS` | `localhost` | включает проверку заголовка `Host` (защита от DNS-rebinding): проходят loopback-имена и перечисленные; пустой список проверку выключает |
+| Том | `freellmapi-data` → `/app/server/data` | `freeapi.db` (+ `-wal`, `-shm`) |
+| Лимит памяти | 1 ГиБ (`mem_limit` = `memswap_limit`) | в покое ~95 МиБ |
+| healthcheck | из образа: `GET /api/ping` каждые 30 с | |
+
+Обновление каталога моделей сервис тянет сам (`catalog-sync` с `api.freellmapi.co` раз в
+12 ч) — это данные, не код; образ меняется только правкой тега.
+
+### Где что лежит
+
+| Что | На ВМ | В репозитории |
+|---|---|---|
+| Compose | `/opt/ccs-freellmapi/freellmapi-compose.yml`, root 644 | [`freellmapi-compose.yml`](freellmapi-compose.yml) |
+| Секреты | `/opt/ccs-freellmapi/.env`, **root:root 600** | образец [`freellmapi.env.example`](freellmapi.env.example) |
+| Данные | именованный том `freellmapi-data` (`/var/lib/docker/volumes/freellmapi-data/_data`) | — |
+| Учётка дашборда | `/root/rr-freellmapi-admin.json`, root 600 (`email`, `password`) | — (секрет) |
+
+**Том именованный, а не bind на `/srv`, как у Dify и DS** — так в постановке Р22 (то же
+имя, что на Host A, — проще перенос дампа). Имя зафиксировано (`name: freellmapi-data`),
+префикса проекта нет. Бэкап (Р13) берёт его отдельно — команда ниже.
+
+**Два разных секрета в `.env`:**
+- `ENCRYPTION_KEY` — читает сервер. **Ключ и том — пара**: с чужим ключом сервер не
+  расшифрует ни одного ключа провайдера (`isKeyStoreDecryptable` = false, провайдеры
+  отваливаются один за другим).
+- `FREELLM_BEARER_KEY` — сервер его **не читает**. Единый Bearer-ключ клиентов сервер
+  генерирует сам при первом старте и хранит в SQLite (`settings.unified_api_key`, вид
+  `freellmapi-<48 hex>`), в лог не печатает. В `.env` — копия для переноса в
+  `LlmProviders.freellmapi.ApiKey` продукта. Перевыпустили ключ в дашборде — обновить и
+  `.env`, и `appsettings.Local.json`.
+
+### Установка (чистая)
+
+Под root, из каталога с `freellmapi-compose.yml` и `freellmapi.env.example` (`scp` в
+`/root`). Шаги идемпотентны: существующий `.env` не перезаписывается.
+
+```bash
+install -d -m 755 /opt/ccs-freellmapi
+install -m 644 /root/freellmapi-compose.yml /opt/ccs-freellmapi/freellmapi-compose.yml
+if [ ! -f /opt/ccs-freellmapi/.env ]; then (umask 077
+  sed -e "s|{FREELLMAPI_ENCRYPTION_KEY}|$(openssl rand -hex 32)|" \
+      /root/freellmapi.env.example > /opt/ccs-freellmapi/.env); fi
+chown root:root /opt/ccs-freellmapi/.env && chmod 600 /opt/ccs-freellmapi/.env
+cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml up -d
+```
+
+До `healthy` — ~15 с. **Сразу после старта — первичная настройка** (пока дашборд никем не
+занят). Запрос с хоста приходит в контейнер с адреса docker-моста, а не с loopback,
+поэтому нужен одноразовый код из лога (`First-run setup code: …`); после настройки код
+гаснет. Без этого шага первую учётку заберёт любой процесс хоста, дотянувшийся до порта.
+
+```bash
+umask 077; B=http://127.0.0.1:3001; F=/root/rr-freellmapi-admin.json
+[ -f $F ] || jq -n --arg p "$(openssl rand -hex 16)" '{email:"freellmapi-admin@rr.local",password:$p}' > $F
+CODE=$(docker logs freellmapi 2>&1 | sed -n 's/.*First-run setup code: //p' | tail -1)
+TOKEN=$(jq --arg c "$CODE" '. + {setupCode:$c}' $F \
+  | curl -s -H 'Content-Type: application/json' -d @- $B/api/auth/setup | jq -r .token)
+KEY=$(curl -s -H "Authorization: Bearer $TOKEN" $B/api/settings/api-key | jq -r .apiKey)
+sed -i "s|^FREELLM_BEARER_KEY=.*|FREELLM_BEARER_KEY=$KEY|" /opt/ccs-freellmapi/.env
+```
+
+Ключ из `FREELLM_BEARER_KEY` переносится в `LlmProviders.freellmapi.ApiKey`
+`/opt/ccs/app/appsettings.Local.json` при выкладке (Р5-д/Р6), в трекер и чат не пишется.
+Дашборд в браузере — только через туннель: `ssh -L 3001:127.0.0.1:3001 root@87.228.24.16`,
+затем `http://localhost:3001`, вход — из `/root/rr-freellmapi-admin.json`.
+
+### Перенос данных с Host A
+
+**Состояние на 2026-12-08: данных нет.** Дамп `freellmapi-data.tar.gz` и `.env`
+(`ENCRYPTION_KEY`, `FREELLM_BEARER_KEY`) с Host A `192.168.7.65` ждём от владельца; с
+`worker` Host A недоступен (`No route to host`). Поднят чистый экземпляр: ключей
+провайдеров 0, учётка дашборда — наша служебная.
+
+Когда дамп будет (оба файла — `scp` в `/root`, права 600):
+
+```bash
+tar -tzf /root/freellmapi-data.tar.gz | head   # где лежит freeapi.db: в корне архива или в data/
+cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml stop
+docker run --rm --entrypoint sh -v freellmapi-data:/data -v /root:/in:ro \
+  ghcr.io/tashfeenahmed/freellmapi@sha256:d8abf575de736efde81482a42143e142a4b40662ebd47a75d740b32bc110d788 \
+  -c 'rm -rf /data/* && tar -xzf /in/freellmapi-data.tar.gz -C /data && chown -R node:node /data && ls -la /data'
+# .env: ENCRYPTION_KEY и FREELLM_BEARER_KEY — значениями с Host A (ключ — пара к тому)
+docker compose -f freellmapi-compose.yml up -d
+```
+
+После переноса учётка дашборда — та, что была на Host A (`users` едет в дампе), наш
+`/root/rr-freellmapi-admin.json` к ней не подходит — удалить. Если в архиве есть
+верхний каталог (`data/…`), `freeapi.db` должен оказаться прямо в `/data` — поправить
+`-C`/`--strip-components=1`. Проверка — таблица ниже, плюс `GET /api/keys` с числом
+ключей > 0 и `GET /api/health` дашборда: ключи расшифровываются (иначе — не тот
+`ENCRYPTION_KEY`).
+
+Ручная настройка без дампа: в дашборде (Keys) добавить ключи бесплатных тарифов
+провайдеров — достаточно двух-трёх из «доступных с ВМ» ниже, каждый выдаётся на сайте
+провайдера по регистрации.
+
+### Проверка
+
+| Критерий | Команда | Факт 2026-12-08 |
+|---|---|---|
+| c1 контейнер | `docker inspect -f '{{.State.Health.Status}} {{.RestartCount}} {{.State.OOMKilled}}' freellmapi` | `healthy 0 false`, ~95 МиБ из 1 ГиБ |
+| c1 порт изнутри | `ss -lntp \| grep ':3001'` | только `127.0.0.1:3001` (`docker-proxy`) |
+| c1 порт снаружи | с `185.10.130.23` на `87.228.24.16:3001` + `tcpdump -ni eth0 'tcp port 3001'` на ВМ | только повторы SYN, ответа нет. Проверять `tcpdump`'ом: с `worker` исходящие идут через его TUN, `/dev/tcp` там врёт «connect» |
+| c2 ping | `curl -s http://127.0.0.1:3001/api/ping` | `200` `{"status":"ok",…}` |
+| c2 keys | `curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3001/api/keys` (сессия дашборда, см. ниже) | `200`, `[]` — ключей провайдеров 0; без токена — `401` |
+| Единый ключ | `curl -s -H "Authorization: Bearer $FREELLM_BEARER_KEY" http://127.0.0.1:3001/v1/models` | `200`, 323 модели каталога; без ключа — `401` |
+| Ход без ключей | `POST /v1/chat/completions` и `/v1/messages` с единым ключом | `503 no_provider` / `overloaded_error`: «437 models skipped: no key configured for their platform» — маршруты живы, провайдеров нет |
+| c3 секреты | `stat -c '%a %U:%G' /opt/ccs-freellmapi/.env`; `grep -c '^ENCRYPTION_KEY=[0-9a-f]\{64\}$'` | `600 root:root`, `1` |
+
+**`/api/keys` открывается сессией дашборда, а не единым ключом**: единым ключом — `401`
+(он только для `/v1`, `/mcp`). Сессия — вход учёткой дашборда:
+
+```bash
+TOKEN=$(curl -s -H 'Content-Type: application/json' -d @/root/rr-freellmapi-admin.json \
+  http://127.0.0.1:3001/api/auth/login | jq -r .token)
+```
+
+### Провайдеры и egress
+
+Живых провайдеров на 2026-12-08 **нет** — ключей нет (см. «Перенос»). Доступность
+эндпоинтов провайдеров **из контейнера** (`fetch` изнутри `freellmapi`, `sing-box`
+выключен — выход прямой через `eth0`):
+
+| Доступен напрямую (2xx или 401 «нужен ключ») | Закрыт по региону |
+|---|---|
+| Mistral (`401`), Zhipu `open.bigmodel.cn` (`401`), z.ai (`401`), SiliconFlow (`401`), ModelScope (`200`), Hugging Face Router (`200`), Ollama Cloud (`200`), LLM7 (`200`), Pollinations (`200`), GitHub Models (`200`), Cloudflare API (`404` на корне — отвечает) | Groq (`403 Forbidden`), Google Gemini (`403 Permission denied`), OpenRouter (`403 Access denied by security policy`), Cerebras (`403`), Cohere (`403`), NVIDIA NIM (`451`) |
+
+Основу бесплатного пула (Groq, Gemini, OpenRouter, Cerebras) с ВМ напрямую не достать.
+Варианта два:
+- **egress Р20** (`sing-box`, TUN): весь исходящий трафик хоста и контейнеров уходит в
+  прокси, RU — напрямую. Включится после регистрации учётки `rr-selectel` на TUIC-серверах
+  (раздел «Egress»); после — повторить таблицу.
+- **прокси внутри FreeLLMAPI** (дашборд → настройки прокси; в логе старта
+  `[proxy] Not configured — outbound requests go direct`) — если TUN на хосте не нужен.
+
+### Подключение в продукт
+
+`LlmProviders.freellmapi` в `/opt/ccs/app/appsettings.Local.json` (шаблон — раздел
+«Конфиг»): `AnthropicBaseUrl` = `http://127.0.0.1:3001` (CLI сам добавляет
+`/v1/messages`), `ApiBaseUrl` = `http://127.0.0.1:3001/v1` (OpenAI-совместимые фоновые
+вызовы), `ApiKey` = `FREELLM_BEARER_KEY`. Бэкенд на хосте ходит по loopback; песочница
+(`docker0`) до `127.0.0.1` хоста не дотягивается и в FreeLLMAPI напрямую не ходит.
+
+Учесть: loopback-порт достаётся любому процессу хоста, включая local-ходы агентов от
+`ccs`. `/v1` закрыт единым ключом, дашборд — учёткой; первичная настройка закрыта сразу
+после старта (см. «Установка»).
+
+### Обновление и бэкап
+
+1. Новый тег — релиз `vX.Y.Z` с digest'ом (`GET https://ghcr.io/v2/tashfeenahmed/freellmapi/manifests/vX.Y.Z`,
+   заголовок `docker-content-digest`), не `latest`. Сверить в `CHANGELOG` релиза
+   переменные окружения (`ENCRYPTION_KEY`, `ALLOWED_HOSTS`, `FREEAPI_DB_PATH`).
+2. Бэкап тома (SQLite с WAL — только при остановленном контейнере):
+   ```bash
+   cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml stop
+   tar -C /var/lib/docker/volumes/freellmapi-data/_data -czf /srv/ccs-backup/freellmapi-$(date +%F).tar.gz .
+   docker compose -f freellmapi-compose.yml start
+   ```
+   плюс копия `/opt/ccs-freellmapi/.env` в архив секретов — **вместе**: архив тома без
+   `ENCRYPTION_KEY` бесполезен.
+3. Правка тега в репозитории, выкладка `freellmapi-compose.yml` в `/opt/ccs-freellmapi/`,
+   `pull` и `up -d`; миграции БД сервис гонит сам при старте. Проверка — таблица выше.
+   Откат — старый тег и восстановление тома из архива (миграции вниз не откатываются).
+
+`ENCRYPTION_KEY` при обновлении не менять.
+
+### Замена на другой провайдер
+
+FreeLLMAPI — провайдер для тестов, не единственный путь. Переход на другой (например,
+`glm` или ключ заказчика):
+
+1. В `/opt/ccs/app/appsettings.Local.json` вписать ключ в `LlmProviders.<другой>.ApiKey`
+   (`glm` уже есть в шаблоне; у провайдеров из `appsettings.json` адреса берутся оттуда).
+2. `LlmProviders.freellmapi.ApiKey` — пустая строка: пустой ключ = провайдер выключен.
+3. Перезапуск `ccs.service`; назначения слотов и мест — в диалоге «Поставщики моделей».
+4. Контейнер можно оставить (не мешает) или погасить — «Откат» ниже.
+
+### Откат
+
+```bash
+cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # том freellmapi-data остаётся
+```
+
+Плюс `LlmProviders.freellmapi.ApiKey` в продукте — пустая строка (иначе ходы на этот
+провайдер упадут отказом соединения). Полное удаление с данными — `down -v`, затем
+`rm -rf /opt/ccs-freellmapi /root/rr-freellmapi-admin.json`; ключи провайдеров при этом
+теряются безвозвратно, если нет бэкапа тома с его `ENCRYPTION_KEY`. Правил ufw FreeLLMAPI
+не заводит — снимать нечего.
+
+### Открытые пункты FreeLLMAPI
+
+| # | Пункт | Состояние |
+|---|---|---|
+| 1 | Дамп `freellmapi-data.tar.gz` и `.env` с Host A `192.168.7.65` | ждём от владельца; до него ключей провайдеров нет — `/v1` отвечает `no_provider` |
+| 2 | Groq / Gemini / OpenRouter / Cerebras / Cohere / NVIDIA закрыты по региону | после включения egress Р20 — повторить таблицу «Провайдеры и egress» |
+| 3 | `MemoryMax` `ccs-agents.slice` с учётом +1 ГиБ FreeLLMAPI (к Dify 7,69 ГиБ и DS 3 ГиБ) | решение по Р3, вместе с пунктом Dify |
+| 4 | Бэкап тома `freellmapi-data` вместе с `.env` в offsite | Р13 |
+
 ## Решения заказчика
 
 Вопросы из разреза `2f815b01` §6. Для модели, домена, сайзинга, обновлений и git
@@ -954,6 +1172,7 @@ nano /opt/ccs/app/appsettings.Local.json   # замена плейсхолдер
 | `{DIFY_API_KEY}` | dataset-ключ Knowledge API — генерится в консоли Dify (Knowledge → API) **после первого старта** Dify (Р17, п.2); формат `dataset-...`, не путать с flask-секретом `SECRET_KEY` из `.env` compose Dify — с ним Knowledge API вернёт 401 |
 | `{DIFY_NAMESPACE}` | **`rr`** — неймспейс контура RR на Dify (Р17, раздел «Dify» → «Неймспейс»); пустой на общем Dify смешал бы контуры. Ключ для `{DIFY_API_KEY}` лежит на ВМ в `/root/rr-dify-knowledge-key` |
 | `{ONLYOFFICE_JWT_SECRET}` | секрет OnlyOffice DS — совпадает с `JWT_SECRET` контейнера DS (Р18/Р19); при JWT_ENABLED=true пустой или незаменённый плейсхолдер = редактор не откроется |
+| `{FREELLM_BEARER_KEY}` | единый Bearer-ключ FreeLLMAPI (`freellmapi-…`) из `FREELLM_BEARER_KEY` файла `/opt/ccs-freellmapi/.env` (Р22, раздел «FreeLLMAPI»); провайдер тестов `LlmProviders.freellmapi`. Отказ от него — пустая строка, см. «FreeLLMAPI» → «Замена на другой провайдер» |
 
 Оба варианта модели (`ClaudeSubscriptions` — подписки, `LlmProviders` — API-ключ провайдера)
 лежат в шаблоне комментарием `#comment`; выбор — Р1, п.1.

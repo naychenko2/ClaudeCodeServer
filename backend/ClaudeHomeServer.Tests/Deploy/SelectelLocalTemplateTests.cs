@@ -52,6 +52,11 @@ public class SelectelLocalTemplateTests
         "Telemetry:Backends:Production:Enabled", // ObservabilityExtensions.cs:53 (GetSection("Telemetry") целиком)
         "Telemetry:Backends:Dev:Enabled",  // ObservabilityExtensions.cs:53
         "Telemetry:Alerts:Enabled",        // AlertsOptions.cs:45
+        // Провайдер freellmapi (Р22) в appsettings.json не заведён — он машинный: секция
+        // LlmProviders биндится целиком (LlmProviderRegistry.Section), поля — LlmProviderConfig.cs:16/18/19.
+        "LlmProviders:freellmapi:AnthropicBaseUrl",
+        "LlmProviders:freellmapi:ApiBaseUrl",
+        "LlmProviders:freellmapi:ApiKey",
     };
 
     // Сборки-якоря BFS по ссылкам: Main тянет все вертикали ProjectReference'ом; Notes и
@@ -286,5 +291,28 @@ public class SelectelLocalTemplateTests
             "Dify:ApiUrl", "Dify:ApiKey", "Dify:Namespace",
             "OnlyOffice:ServerUrl", "OnlyOffice:BackendUrl", "OnlyOffice:AllowedCallbackHosts", "OnlyOffice:JwtSecret",
         }, "ключи шаблона обязаны существовать в appsettings.json или у известных опций");
+    }
+
+    // Р22: FreeLLMAPI — основной провайдер тестов, контейнер на той же ВМ только на loopback
+    // :3001. Адреса — loopback (публичный адрес означал бы, что порт открыт наружу), ключ —
+    // плейсхолдер. Единый ключ FreeLLMAPI имеет вид freellmapi-<48 hex>: такой строки не
+    // должно быть ни в одном файле каталога площадки (шаблон, .env-образец, README, compose).
+    // Мутация: вписать в ApiKey реальный формат ключа — тест обязан покраснеть.
+    [Fact]
+    public void FreeLlmApi_LoopbackИПлейсхолдерКлюча()
+    {
+        using var doc = LoadTemplate();
+        var p = doc.RootElement.GetProperty("LlmProviders").GetProperty("freellmapi");
+        p.GetProperty("AnthropicBaseUrl").GetString().Should().Be("http://127.0.0.1:3001");
+        p.GetProperty("ApiBaseUrl").GetString().Should().Be("http://127.0.0.1:3001/v1");
+        p.GetProperty("ApiKey").GetString().Should().Be("{FREELLM_BEARER_KEY}",
+            "секрет живёт только в /opt/ccs-freellmapi/.env и appsettings.Local.json на ВМ");
+
+        var dir = Path.GetDirectoryName(TestRepoFiles.RepoFile(TemplateRelPath))!;
+        foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+        {
+            Regex.IsMatch(File.ReadAllText(file), @"freellmapi-[0-9a-f]{16,}")
+                .Should().BeFalse($"в {Path.GetFileName(file)} не должно быть единого ключа FreeLLMAPI");
+        }
     }
 }

@@ -530,4 +530,11 @@ public sealed record LlmSessionContext(
     // сервер ходит в REST без признака чата — на откате координатору notes не объявляется.
     // Свойство ЗАПУСКА (не хода): смена между ходами меняет состав серверов → сигнатура
     // запуска → CLI пересоздаётся штатным механизмом (как --disallowedTools Ф3).
-    bool FeatureCoordinator = false);
+    bool FeatureCoordinator = false,
+    // ADR-043 §3 (инвариант I4): роль оркестратора — ключевой чат фичи ИЛИ штаб с персоной.
+    // Вычисляется РОВНО ОДИН раз в TurnLaunchContextFactory (там же, где FeatureCoordinator)
+    // и переносится в PromptSessionContext.OrchestratorRole: гейт директивы оркестратора
+    // (OrchestratorDirectiveContributor) читает этот флаг и не пересчитывает его. Свойство
+    // ЗАПУСКА (не хода): смена между ходами меняет системный блок → сигнатура запуска →
+    // CLI пересоздаётся штатным механизмом, prefix cache не страдает.
+    bool OrchestratorRole = false);

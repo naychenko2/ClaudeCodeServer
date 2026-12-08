@@ -507,6 +507,10 @@ builder.Services.AddProductiveMcpServers(builder.Configuration);
 // `AddSubsystems` не зовёт `NotesSubsystem.Register`, и контрибьютор не регистрируется вовсе —
 // ни предикат на регистрации, ни пост-хок удаление дескрипторов здесь больше не нужны.
 builder.Services.AddPromptSectionContributors();
+// Директива оркестратора (ADR-043 §3): контрибьютор живёт в Main (Services/Sessions),
+// а PromptSectionContributorsDi — в вертикали Turn, которая ссылается только на Core
+// (Main не видит), поэтому строка регистрации здесь, рядом с «чистыми» контрибьюторами.
+builder.Services.AddPromptSectionContributor<ClaudeHomeServer.Services.Sessions.OrchestratorDirectiveContributor>();
 // SessionManager — в `Composition/CoreRegistration.cs` (ядро сессий, указатель выше).
 // Серверные сторожа чатов: стор + цикл опроса. Запуск poll-команд — через
 // ILauncherFactory (среда владельца); цикл — hosted, в Testing-среде не поднимается

@@ -1,0 +1,69 @@
+using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.Prompts;
+using ClaudeHomeServer.Services.Sessions;
+using ClaudeHomeServer.Services.Turn;
+using FluentAssertions;
+
+namespace ClaudeHomeServer.Tests.Services.Turn;
+
+// Паритет директивы и гейта (ADR-043 §3, инвариант I4): гейт секции orchestrator-directive
+// читает РОВНО перенесённый флаг PromptSessionContext.OrchestratorRole (единственный расчёт
+// — в TurnLaunchContextFactory) и не пересчитывает роль из Session. Мутация «второй расчёт
+// OrchestratorRole в контрибьюторе» (IsEnabled из Session.PersonaId/TeamImplement) обязана
+// покраснить первые два теста: флаг и Session в них разведены намеренно.
+public class OrchestratorDirectiveParityTests
+{
+    private readonly OrchestratorDirectiveContributor _contributor = new();
+
+    private static PromptSessionContext Ctx(Session session, bool orchestratorRole) =>
+        new(session, "owner-1", null, "/root", OrchestratorRole: orchestratorRole);
+
+    [Fact]
+    public void Гейт_ФлагИстина_СекцияЕсть_ДажеЕслиSessionПустой()
+    {
+        // Флаг истинна, а Session — пустой (ни PersonaId, ни TeamImplement): пересчёт из
+        // Session дал бы false. Тест ловит мутацию «второй расчёт в контрибьюторе».
+        var ctx = Ctx(new Session(), orchestratorRole: true);
+
+        _contributor.IsEnabled(ctx).Should().BeTrue(
+            "гейт читает перенесённый флаг OrchestratorRole, а не пересчитывает роль из Session");
+    }
+
+    [Fact]
+    public void Гейт_ФлагЛожь_СекцииНет_ДажеЕслиУSessionЕстьПерсонаИШтаб()
+    {
+        // Флаг ложен, а Session выглядит как штаб с персоной: пересчёт из Session дал бы
+        // true. Зеркальная мутация — гейт включил бы директиву обычному чату.
+        var session = new Session { PersonaId = "p1", TeamImplement = new SessionTeamImplement() };
+        var ctx = Ctx(session, orchestratorRole: false);
+
+        _contributor.IsEnabled(ctx).Should().BeFalse(
+            "гейт читает перенесённый флаг OrchestratorRole, а не пересчитывает роль из Session");
+    }
+
+    [Fact]
+    public async Task Секция_КлючИТекст_ИзОднойТочки()
+    {
+        var ctx = Ctx(new Session { PersonaId = "p1" }, orchestratorRole: true);
+
+        var contribution = (await _contributor.BuildAsync(ctx, "привет"))!;
+
+        var section = contribution.Sections.Single();
+        section.Key.Should().Be("orchestrator-directive");
+        section.Text.Should().Be(OrchestratorDirective.SectionText,
+            "текст директивы — одна точка (OrchestratorDirective.SectionText), без копий");
+        section.InTurnTail.Should().BeFalse(
+            "секция едет в системном блоке, не хвостом хода (ADR-043 §3)");
+    }
+
+    [Fact]
+    public void Текст_СодержитТриПравилаИЧтоВместо()
+    {
+        // Три правила + «что делать вместо» (ADR-043 §3): работа — задачей, проект не меняешь,
+        // субагент/механика — не обход трекера; вместо — задача/консультация/ASK-эскалация.
+        OrchestratorDirective.SectionText.Should().Contain("tasks_create");
+        OrchestratorDirective.SectionText.Should().Contain("не меняешь ни одним путём");
+        OrchestratorDirective.SectionText.Should().Contain("мимо трекера");
+        OrchestratorDirective.SectionText.Should().Contain("Что делать вместо");
+    }
+}

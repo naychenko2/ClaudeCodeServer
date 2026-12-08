@@ -6,6 +6,7 @@ using ClaudeHomeServer.Services.Execution;
 using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Llm.Claude;
 using ClaudeHomeServer.Services.Prompts;
+using ClaudeHomeServer.Services.Sessions;
 using ClaudeHomeServer.Services.Turn;
 using FluentAssertions;
 
@@ -409,6 +410,64 @@ public class TurnPromptGoldenTests : IDisposable
             "dossier-recall — производная от persona-recall, без MemoryMcp его не должно быть");
     }
 
+    // ---------- 7. Директива оркестратора (ADR-043 §3, инвариант I4) ----------
+    // Обычный чат секции НЕ получает (OrchestratorRole=false); чат с персоной и фичей/штабом
+    // — получает, и секция едет в системном блоке (до слоя персоны), не хвостом хода.
+
+    [Fact]
+    public async Task ОбычныйЧат_БезОркестратора_СекцииДирективыНет()
+    {
+        var info = new Session { ProjectId = "proj-1", OwnerId = "owner-1" };
+        var context = BuildBaseContext(
+            info,
+            projectMcpProjectId: "proj-1",
+            withRecallProvider: true,
+            withPersonaRecallProvider: true,
+            withDossierTrailer: true,
+            withPromptSectionsProvider: true,
+            dossierToolsEnabled: false,
+            personaLayerText: $"{M_PERSONA_LAYER} Ты — Тестовая Персона",
+            orchestratorRole: false);
+
+        var prompt = await RunTurnCapturePromptAsync(info, context);
+
+        prompt.Should().NotContain(OrchestratorDirective.SectionText,
+            "OrchestratorRole=false — обычный чат не получает секцию orchestrator-directive");
+    }
+
+    [Fact]
+    public async Task ЧатСПерсонойИФичей_Оркестратор_СекцияДирективыВСистемномБлоке()
+    {
+        var info = new Session { ProjectId = "proj-1", OwnerId = "owner-1", PersonaId = "persona-1" };
+        var context = BuildBaseContext(
+            info,
+            projectMcpProjectId: "proj-1",
+            withRecallProvider: true,
+            withPersonaRecallProvider: true,
+            withDossierTrailer: true,
+            withPromptSectionsProvider: true,
+            dossierToolsEnabled: false,
+            personaLayerText: $"{M_PERSONA_LAYER} Ты — Тестовая Персона",
+            orchestratorRole: true);
+
+        var prompt = await RunTurnCapturePromptAsync(info, context);
+
+        prompt.Should().Contain(OrchestratorDirective.SectionText,
+            "OrchestratorRole=true — секция orchestrator-directive обязана быть в промпте хода");
+
+        // Секция в СИСТЕМНОМ БЛОКЕ, не хвостом хода: идёт до слоя персоны (Combine клеит
+        // persona-layer после всех секций) — позиция в промпте это подтверждает
+        int Pos(string marker)
+        {
+            var p = prompt.IndexOf(marker, StringComparison.Ordinal);
+            p.Should().BeGreaterThanOrEqualTo(0, $"маркер «{marker}» обязан попасть в промпт");
+            return p;
+        }
+
+        Pos(OrchestratorDirective.SectionText).Should().BeLessThan(Pos(M_PERSONA_LAYER),
+            "секция директивы — обычная секция системного блока, клеится ДО слоя персоны");
+    }
+
     // ===== Builders =====
 
     // Конструктор контекста с минимальным набором MCP-контекстов, нужным для golden-тестов:
@@ -433,7 +492,8 @@ public class TurnPromptGoldenTests : IDisposable
         bool withDossierTrailer,
         bool withPromptSectionsProvider,
         bool dossierToolsEnabled,
-        string personaLayerText)
+        string personaLayerText,
+        bool orchestratorRole = false)
     {
         var hasPersonaPrompt = true; // persona-layer всегда строится
 
@@ -497,6 +557,21 @@ public class TurnPromptGoldenTests : IDisposable
             await next();
         }, "Test.CodeGraph");
 
+        // OrchestratorDirectiveContributor (Order=800, ADR-043 §3): НАСТОЯЩИЙ контрибьютор
+        // (Llm.Tests ссылается на Main). Гейт читает перенесённый флаг
+        // PromptSessionContext.OrchestratorRole — второй расчёт из Session запрещён (I4).
+        var orchestratorDirective = new OrchestratorDirectiveContributor();
+        bus.OnFilter<PromptAssembling>(800, async (e, next) =>
+        {
+            if (orchestratorDirective.IsEnabled(e.Session))
+            {
+                var contribution = await orchestratorDirective.BuildAsync(e.Session, e.TurnText);
+                if (contribution is not null)
+                    foreach (var s in contribution.Sections) e.Sections.Add(s);
+            }
+            await next();
+        }, "Test.OrchestratorDirective");
+
         // PersonaLayerContributor (Order=900): всегда строит persona-layer при persona != null.
         bus.OnFilter<PromptAssembling>(900, async (e, next) =>
         {
@@ -538,6 +613,10 @@ public class TurnPromptGoldenTests : IDisposable
             // CapturingLauncher ОБЯЗАН идти отсюда — иначе ClaudeSession стартанёт настоящий claude.exe
             Launcher: new CapturingLauncher(_clis, _argsCaptured),
             SystemPromptViaFile: false,
+            // ADR-043 §3: роль оркестратора — признак запуска; в продакшене его вычисляет
+            // TurnLaunchContextFactory, тест переносит значение напрямую (единственный расчёт
+            // в фабрике проверяет OrchestratorDirectiveParityTests)
+            OrchestratorRole: orchestratorRole,
             Events: bus);
     }
 }

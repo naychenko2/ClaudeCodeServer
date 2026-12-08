@@ -9,6 +9,8 @@ interface OfficeConfig {
   // customization сервер кладёт всегда (uiTheme, anonymous, compactToolbar, …) —
   // мерж ниже сохраняет его поля, добавляя только logo
   editorConfig: { mode: string; lang: string; customization?: { logo?: { visible?: boolean } } };
+  // Подпись конфигурации секретом DS (Р19): бэк кладёт её только при непустом OnlyOffice:JwtSecret
+  token?: string;
 }
 
 interface Props {
@@ -28,6 +30,7 @@ declare global {
           document: OfficeConfig['document'];
           editorConfig: OfficeConfig['editorConfig'] & { customization?: { logo?: { visible?: boolean } } };
           documentType?: string;
+          token?: string;
           height?: string;
           width?: string;
           events?: Record<string, () => void>;
@@ -334,6 +337,7 @@ export function OfficeViewer({ projectId, filePath, mode = 'view', cacheKey, onR
         document: cfg.document,
         editorConfig: { ...cfg.editorConfig, customization: { ...cfg.editorConfig.customization, logo: { visible: false } } },
         documentType: docType,
+        ...(cfg.token ? { token: cfg.token } : {}),
         height: '100%',
         width: '100%',
         events: {

@@ -49,6 +49,8 @@ public class SelectelLocalTemplateTests
         "Forgejo:AdminToken",              // GitServerService.cs:20
         "Forgejo:PublicUrl",               // GitServerService.cs:22
         "LocalMedia:Enabled",              // LocalMediaOptions.cs:73 (GetSection(Section).Bind, Section = "LocalMedia" :9)
+        "LocalModelStats:AdminForeignContent", // LocalModelStatsMediaOptions.cs (ADR-043 §7, площадка — false)
+        "MediaGateway:Enabled",            // MediaGatewayOptions.cs (рубильник стороны-шлюза, ADR-043 §1)
         "PowerControl:Enabled",            // Program.cs:817 (Configure<PowerControlOptions>(GetSection))
         "RemoteCommands:Enabled",          // Program.cs:826 (Configure<RemoteCommandsOptions>(GetSection))
         "Telemetry:Mode",                  // IncidentsOptions.cs:66
@@ -391,6 +393,34 @@ public class SelectelLocalTemplateTests
     }
 
     private const string SiteProviderKey = "opencode";
+
+    // К10 (ADR-043): площадка — клиент медиа-шлюза, а не шлюз. Рубильник стороны-шлюза и свой ComfyUI
+    // выключены, админ площадки не видит чужой контент, а ключа инсталляции нет нигде в каталоге:
+    // он живёт только в data/local-media-provider-secret.json на ВМ. Мутации: включить
+    // MediaGateway:Enabled, вписать в секцию поле Key, вернуть AdminForeignContent=true или
+    // вписать в README заголовок «MediaKey <секрет>» — тест обязан покраснеть.
+    [Fact]
+    public void МедиаШлюз_ПлощадкаКлиентБезКлючаВШаблоне()
+    {
+        using var doc = LoadTemplate();
+        var root = doc.RootElement;
+
+        root.GetProperty("LocalMedia").GetProperty("Enabled").GetBoolean().Should().BeFalse(
+            "ComfyUI на площадке не ставим и наружу :8188 не публикуем");
+        root.GetProperty("MediaGateway").GetProperty("Enabled").GetBoolean().Should().BeFalse(
+            "площадка не поднимает шлюз: рубильник стороны-шлюза живёт на нашем боевом инстансе");
+        root.GetProperty("LocalModelStats").GetProperty("AdminForeignContent").GetBoolean().Should().BeFalse(
+            "ADR-043 §7: админ площадки не видит промпты и файлы чужих генераций");
+
+        foreach (var prop in root.GetProperty("MediaGateway").EnumerateObject())
+            prop.Name.Should().BeOneOf(["#comment", "Enabled"],
+                "в секции MediaGateway шаблона не бывает ни ключа, ни адреса: ключ — в секретном файле на ВМ");
+
+        var dir = Path.GetDirectoryName(TestRepoFiles.RepoFile(TemplateRelPath))!;
+        foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+            Regex.IsMatch(File.ReadAllText(file), @"MediaKey\s+[A-Za-z0-9_-]{20,}")
+                .Should().BeFalse($"в {Path.GetFileName(file)} не должно быть ключа медиа-шлюза");
+    }
 
     // Р27б: OpenCode Go — основной провайдер площадки (заменил FreeLLMAPI Р22). Адреса — https
     // шлюза Go (http или чужой хост увёл бы ключ мимо TLS или не туда), ключ — плейсхолдер.

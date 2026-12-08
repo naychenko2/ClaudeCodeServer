@@ -37,3 +37,31 @@
 - **Записи для `analyst`, `secretary`, `mentor`, `librarian`, `executor` не заведены** — наш слой не несёт по ним настроек, дефолты кода и так работают.
 - **Скиллы (6) из умений дизайнера убраны** — умение типа «Навык» с отсутствующим именем на чистой установке просто молча пропускается при материализации: переносить нечего, поэтому не переносим вовсе и перечисляем выше.
 - **Языковые правила** («комментарии и коммиты по-русски») не переносились: язык задаёт проект (правило обобщения).
+
+## Применение на стенде (Р36)
+
+Сделано 2026-12-08 по SSH `root@87.228.24.16`. Скрипт и набор кладутся в `/root/rr-specialties/`
+(`scp`, сверка `sha256sum` с веткой); токен админа получается из `/root/rr-ccs-admin.txt` и на экран
+не попадает (рецепт входа — README, «Слоты моделей и фоновые действия»).
+
+```bash
+B=http://127.0.0.1:5000
+export CCS_TOKEN=$(jq -n --arg p "$(tr -d '\n' < /root/rr-ccs-admin.txt)" '{username:"admin",password:$p}' \
+  | curl -s -H 'Content-Type: application/json' -d @- $B/api/auth/login | jq -r .token)
+# 1. Снимок прежнего слоя — откат: PUT его .global в /api/specialties/settings/global
+umask 077; curl -sS -f -H "Authorization: Bearer $CCS_TOKEN" $B/api/specialties/settings \
+  > /srv/ccs-backup/specialties-$(date +%F-%H%M).json
+# 2. Сухой прогон, затем запись
+cd /root/rr-specialties && ./apply-specialties.sh --dry-run && ./apply-specialties.sh
+```
+
+| Критерий | Как | Факт |
+|---|---|---|
+| Снимок | `GET /api/specialties/settings` | `/srv/ccs-backup/specialties-2026-12-08-1700.json` (root 600, 8 736 байт): 14 записей, у всех `promptSections`/`defaultBindings` пусты, 11 пресетов |
+| `--dry-run` | дифф скрипта | 9 специальностей набора: `promptSections` — по 2 секции (у `consultant` — 1), было «не заданы»; `defaultBindings` — 2 умения у `designer`, было «не заданы»; `defaultSpecialty` не тронут |
+| PUT | скрипт | `PUT 200`, записей специальностей 14 |
+| Сверка слоя | снимок против `GET` после записи, по всем полям всех 14 записей | вне `promptSections`/`defaultBindings` набора изменений нет: права, `defaultTier`, ячейки `tier*` (`preset:…`), `presets` (11) и `defaultSpecialty` равны снимку. `promptSections` совпадают с набором дословно; умения `designer` — тоже, сервер лишь дописал `skillName: null` |
+| Хранение | `find /srv/ccs/data -newer <снимок>` | `/srv/ccs/data/specialty-settings.json`, запись в момент PUT — перезапуск сервиса слой не теряет |
+| Персона `reviewer` | временная глобальная персона `specialty: reviewer` → `GET /api/personas/{id}/prompt-sections` → чат и вопрос «ревью фрагмента app.py:10-12 с SQL-конкатенацией» | секции `history`, `codeGraph`, `processes` («До сдачи ревью: …»), `roleRules` («Спорь с решением…»); ответ (`minimax-m3.1-flash`, 20 с) разложен по «Блокер / Важно / Желательно», каждая находка — `app.py:11` и т. п. со сценарием поломки, в конце «Что проверено / что не проверено». Персона и чат удалены (`DELETE` → 204, `GET` → 404) |
+
+Повторить сверку слоя после следующей выкатки (Р34): тот же `GET` против набора.

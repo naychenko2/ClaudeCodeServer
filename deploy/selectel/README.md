@@ -1807,6 +1807,8 @@ install -o ccs -g ccs -m 600 /root/new.json $L && rm /root/new.json   # и ре�
 | Слоты и места | глобальные слоты `kimi-k3.1-pro` / `deepseek-v4.1-flash` / `minimax-m3.1-flash`; 64 фоновых места — `tier:medium`. `preview`: `chat-new` → `kimi-k3.1-pro` (`instance-slot`), `persona-ai-team`, `chat-title`, `chat-voice` → `deepseek-v4.1-flash` (`place-assignment`) |
 | Ход `admin` (local) | новый чат, модель `kimi-k3.1-pro`, провайдер `opencode`; вызов `mcp__tasks__tasks_list` прошёл, ответ за 15 с |
 | Ход `rr-qa-container` (container) | то же: `opencode`, `mcp__tasks__tasks_list` прошёл, ответ за 10 с; `cc-sandbox` создан этим ходом |
+| Пикер | скриншот открытого пикера `admin`: справа серое слово роли («Универсальная», «Сильная», у `qwen4-max` — «Ультра» по id), ценового слова нет; в бандле композера `дешёвый` не встречается (только в админском `HubHeader-*.js`) |
+| `Name` моделей | пикер `master` вырезает роль из подписи `Роль (Провайдер)`, а хвост `(opencode-go)` не совпадает с ключом `opencode`: без `Name` строка называлась «(opencode-go)». В живом конфиге трём моделям задан `Name` (`DeepSeek V4.1 Flash`, `Kimi K3.1 Pro`, `MiniMax M3.1 Flash`). **В шаблон ветки `Name` не внесён**: в её `LlmModelConfig` поля нет, и сторож шаблона покраснел бы. Внести в шаблон после мержа ветки в `master` — до этого единственное немашинное расхождение живого конфига |
 | Журнал | `Unhandled exception`/`startup exception`/`crit` — 0 |
 
 ## Агент устройства

@@ -20,6 +20,24 @@ public static class LocalMediaRegistration
             .ConfigureHttpClient(c => c.Timeout = TimeSpan.FromSeconds(60));
 
         services.AddSingleton<ComfyClient>();
+
+        // Клиент медиа-шлюза (ADR-043): в отличие от ComfyClient ходит ЧЕРЕЗ egress-прокси —
+        // шлюз внешний боевой инстанс, а не соседний сервис на loopback. Только https и
+        // короткие таймауты на вызов enforcing'ит сам клиент (MediaGatewayClient)
+        services.AddQuietHttpClient(MediaGatewayClient.HttpClientName, new QuietHttpClientProfile(
+                Category: "ClaudeHomeServer.Images.MediaGateway",
+                Subject: "Медиа-шлюз",
+                Consequence: "Генерация картинок через шлюз на площадке недоступна — локальный ComfyUI работает."))
+            .ConfigureHttpClient(c => c.Timeout = TimeSpan.FromSeconds(120));
+
+        // Режим поставщика площадки (data/local-media-provider.json) и ключ инсталляции
+        // (data/local-media-provider-secret.json): чтение живьём, смена режима без рестарта
+        services.AddSingleton<LocalMediaProviderSettingsStore>();
+        services.AddSingleton<MediaGatewayClient>();
+        // Удалённый адаптер шва ILocalImageMedia: регистрируется КОНКРЕТНЫМ типом —
+        // выбор «локальный или через шлюз» по режиму поставщика делает композиция
+        services.AddSingleton<RemoteImageMediaAdapter>();
+
         services.AddSingleton<LocalMediaJobStore>();
         // Журнал истории медиа-генераций (шаг 2): единственный писатель data/local-media-history/
         services.AddSingleton<ComfyRunHistory>();

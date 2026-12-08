@@ -1,0 +1,345 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using ClaudeHomeServer.Services.Media;
+
+namespace ClaudeHomeServer.Services.Images.LocalMedia;
+
+// Вид отказа шлюза: адаптер шва картинок мапит их в Busy/Failed, админ-ручка проверки
+// связи — в причину по-русски. Различать причины полезно («ключ отозван» ≠ «очередь занята»)
+public enum MediaGatewayFailure
+{
+    // 401/403: ключ инсталляции отозван или неверен
+    Unauthorized,
+
+    // Сеть, таймаут или 5xx: медиа-сервер недоступен
+    Unavailable,
+
+    // 429: очередь шлюза занята (busy или rate_limited)
+    Busy,
+
+    // Задача с таким id чужая или несуществующая (404)
+    NotFound,
+
+    // Прочий 4xx: шлюз отверг запрос (невалидное тело, потолок)
+    Rejected,
+
+    // Шлюз ответил, но ответ не разобрать: не-JSON, мусорные типы, чужая версия протокола
+    InvalidResponse,
+}
+
+// Отказ клиента медиа-шлюза: текст — для человека и модели, Kind — для маппинга вызывающим
+public sealed class MediaGatewayException(string message, MediaGatewayFailure kind, Exception? inner = null)
+    : Exception(message, inner)
+{
+    public MediaGatewayFailure Kind { get; } = kind;
+}
+
+// Тонкий HTTP-клиент медиа-шлюза (ADR-043): health/capabilities/queue/submit/poll/result/cancel.
+// В отличие от ComfyClient ходит ЧЕРЕЗ egress-прокси — шлюз внешний боевой инстанс, а не
+// соседний сервис на loopback. Только https (http допустим лишь для loopback в тестах);
+// короткие таймауты на каждый вызов.
+//
+// Ответы НЕДОВЕРЕННЫЕ: потолки на размер тела и JSON, разбор через TryGetValue (GetValue на
+// мусоре бросает), исключение из разбора наружу не выходит — всё сводится к
+// MediaGatewayException. Отмены вызывающего пробрасываются; повторный poll идемпотентен (GET).
+public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProviderSettingsStore settings)
+{
+    public const string HttpClientName = "local-media-gateway";
+
+    // Схема заголовка авторизации — совпадает с MediaGatewayKeyHandler.TokenPrefix (Main):
+    // Images не может ссылаться на Main, литерал продублирован намеренно; контракт —
+    // MediaGatewayProtocol (Core), схема заголовка его часть
+    public const string AuthTokenPrefix = "MediaKey ";
+
+    // Потолок JSON-ответа: health/capabilities/queue/status — маленькие снимки,
+    // 1 МиБ с большим запасом
+    public const int MaxJsonBodyBytes = 1024 * 1024;
+
+    // Потолок результата: те же 64 МиБ, что и тело запроса (MediaGatewayProtocol.MaxRequestBytes);
+    // JSON-обёртка с base64 раздувает тело на треть — потолок JSON-разбора результата с запасом
+    public const int MaxResultBytes = MediaGatewayProtocol.MaxRequestBytes;
+    public const int MaxResultJsonBytes = (int)(MediaGatewayProtocol.MaxRequestBytes * 1.5);
+
+    // Потолки разбора недоверенного JSON
+    private const int MaxModels = 64;
+    private const int MaxOps = 16;
+    private const int MaxEtaEntries = 256;
+    private const int MaxQueuePositions = 1024;
+    private const int MaxResultFiles = 16;
+
+    // Короткие таймауты на вызов: снимки — секунды, постановка с загрузкой входов — минута,
+    // выкачка результата — две
+    private static readonly TimeSpan SnapshotTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan SubmitTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan ResultTimeout = TimeSpan.FromSeconds(120);
+
+    // GET /v1/health — живость стенда и версия протокола
+    public async Task<MediaGatewayHealthResponse> GetHealthAsync(CancellationToken ct)
+    {
+        var root = await SendJsonAsync(c => c.GetAsync("v1/health", ct), "проверка связи", SnapshotTimeout, ct);
+        var version = RequireVersion(root);
+        return new MediaGatewayHealthResponse(Str(root?["status"]) ?? "ok", version);
+    }
+
+    // GET /v1/capabilities — что шлюз умеет: модели, операции, таблица ETA
+    public async Task<MediaGatewayCapabilitiesResponse> GetCapabilitiesAsync(CancellationToken ct)
+    {
+        var root = await SendJsonAsync(c => c.GetAsync("v1/capabilities", ct), "чтение возможностей", SnapshotTimeout, ct);
+        var version = RequireVersion(root);
+
+        var models = new List<string>();
+        if (root?["models"] is JsonArray modelList)
+            foreach (var item in modelList)
+            {
+                if (models.Count >= MaxModels) break;
+                if (item is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0) models.Add(s);
+            }
+
+        var ops = new List<string>();
+        if (root?["ops"] is JsonArray opList)
+            foreach (var item in opList)
+            {
+                if (ops.Count >= MaxOps) break;
+                if (item is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0) ops.Add(s);
+            }
+
+        var eta = new List<MediaGatewayEtaEntry>();
+        if (root?["eta"] is JsonArray etaList)
+            foreach (var item in etaList)
+            {
+                if (eta.Count >= MaxEtaEntries) break;
+                if (item is not JsonObject o) continue;
+                var model = Str(o["model"]);
+                var op = Str(o["op"]);
+                if (model is null || op is null) continue;
+                eta.Add(new MediaGatewayEtaEntry(model, op,
+                    Int(o["images"]) ?? 0, Int(o["count"]) ?? 0, Int(o["etaSeconds"]) ?? 0));
+            }
+
+        return new MediaGatewayCapabilitiesResponse(version, models, ops, eta);
+    }
+
+    // GET /v1/queue — обезличенный снимок очереди
+    public async Task<MediaGatewayQueueSnapshot> GetQueueAsync(CancellationToken ct)
+    {
+        var root = await SendJsonAsync(c => c.GetAsync("v1/queue", ct), "чтение очереди", SnapshotTimeout, ct);
+        var positions = new List<int>();
+        if (root?["ownPositions"] is JsonArray posList)
+            foreach (var item in posList)
+            {
+                if (positions.Count >= MaxQueuePositions) break;
+                if (item is JsonValue v && v.TryGetValue<int>(out var n)) positions.Add(n);
+            }
+        return new MediaGatewayQueueSnapshot(Int(root?["queueLength"]), Bool(root?["alive"]) ?? false,
+            Date(root?["downSince"]), positions);
+    }
+
+    // POST /v1/jobs — постановка задачи; ответ — id задачи ШЛЮЗА
+    public async Task<MediaGatewayJobSubmitResponse> SubmitAsync(MediaGatewayJobSubmitRequest request,
+        CancellationToken ct)
+    {
+        var json = JsonSerializer.Serialize(request);
+        using var content = new StringContent(json, Encoding.UTF8, "application/json");
+        var root = await SendJsonAsync(
+            c => c.PostAsync("v1/jobs", content, ct), "постановка задачи", SubmitTimeout, ct);
+        var id = Str(root?["id"]);
+        if (string.IsNullOrEmpty(id))
+            throw new MediaGatewayException("Шлюз не вернул id задачи", MediaGatewayFailure.InvalidResponse);
+        return new MediaGatewayJobSubmitResponse(id);
+    }
+
+    // GET /v1/jobs/{id} — опрос задачи; повторный вызов идемпотентен
+    public async Task<MediaGatewayJobStatusResponse> PollAsync(string jobId, CancellationToken ct)
+    {
+        var root = await SendJsonAsync(
+            c => c.GetAsync("v1/jobs/" + Uri.EscapeDataString(jobId), ct), "опрос задачи", SnapshotTimeout, ct);
+        var id = Str(root?["id"]) ?? jobId;
+        var state = Str(root?["state"]);
+        if (state is null)
+            throw new MediaGatewayException("Шлюз не вернул состояние задачи", MediaGatewayFailure.InvalidResponse);
+        return new MediaGatewayJobStatusResponse(id, state, Int(root?["queuePosition"]),
+            Int(root?["etaSeconds"]), Str(root?["error"]));
+    }
+
+    // GET /v1/jobs/{id}/result — результат задачи: байты вариантов
+    public async Task<MediaGatewayJobResultResponse> GetResultAsync(string jobId, CancellationToken ct)
+    {
+        var root = await SendJsonAsync(
+            c => c.GetAsync("v1/jobs/" + Uri.EscapeDataString(jobId) + "/result", ct),
+            "чтение результата", ResultTimeout, ct, MaxResultJsonBytes);
+        var id = Str(root?["id"]) ?? jobId;
+        var files = new List<MediaGatewayResultFile>();
+        if (root?["files"] is JsonArray fileList)
+            foreach (var item in fileList)
+            {
+                if (files.Count >= MaxResultFiles) break;
+                if (item is not JsonObject o) continue;
+                var bytes = B64(o["bytes"]);
+                if (bytes is null) continue;
+                files.Add(new MediaGatewayResultFile(Str(o["contentType"]) ?? "application/octet-stream",
+                    bytes, Dbl(o["similarity"])));
+            }
+        return new MediaGatewayJobResultResponse(id, files);
+    }
+
+    // DELETE /v1/jobs/{id} — снять только СВОЮ задачу из ожидающих
+    public async Task CancelAsync(string jobId, CancellationToken ct) =>
+        await SendJsonAsync(
+            c => c.DeleteAsync("v1/jobs/" + Uri.EscapeDataString(jobId), ct), "снятие задачи", SnapshotTimeout, ct);
+
+    // Версия протокола в ответе: несовпадение — отказ клиента (контракт MediaGatewayProtocol)
+    private static string RequireVersion(JsonNode? root)
+    {
+        var version = Str(root?["version"]);
+        if (version != MediaGatewayProtocol.Version)
+            throw new MediaGatewayException(
+                $"Шлюз работает с несовместимой версией протокола (ожидалась «{MediaGatewayProtocol.Version}», "
+                + $"получена «{version ?? "нет"}»)", MediaGatewayFailure.InvalidResponse);
+        return version!;
+    }
+
+    private HttpClient Client()
+    {
+        var current = settings.Read();
+        var url = current.GatewayUrl;
+        if (url.Length == 0)
+            throw new MediaGatewayException("Адрес шлюза не задан", MediaGatewayFailure.Rejected);
+        if (!LocalMediaProviderSettings.IsAllowedGatewayUrl(url))
+            throw new MediaGatewayException(
+                "Адрес шлюза задан неверно: требуется https (http — только для loopback)",
+                MediaGatewayFailure.Rejected);
+
+        var client = http.CreateClient(HttpClientName);
+        client.BaseAddress = new Uri(url.TrimEnd('/') + "/");
+        // Ключ читается снимком на вызов: отзыв/замена на площадке подхватывается без рестарта
+        if (settings.ReadKey() is { } key)
+            client.DefaultRequestHeaders.TryAddWithoutValidation("Authorization", AuthTokenPrefix + key);
+        return client;
+    }
+
+    private async Task<JsonNode?> SendJsonAsync(Func<HttpClient, Task<HttpResponseMessage>> send, string what,
+        TimeSpan timeout, CancellationToken ct, int? maxBodyBytes = null)
+    {
+        var client = Client();
+        // Таймаут на каждый вызов — отдельным источником, не трогая внешний ct
+        // (он может быть бесконечным); отмена вызывающего пробрасывается наверх
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(timeout);
+
+        HttpResponseMessage response;
+        try
+        {
+            response = await send(client);
+        }
+        catch (HttpRequestException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new MediaGatewayException("Медиа-сервер недоступен", MediaGatewayFailure.Unavailable, ex);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new MediaGatewayException("Медиа-сервер недоступен (таймаут)", MediaGatewayFailure.Unavailable, ex);
+        }
+
+        using (response)
+        {
+            var text = await ReadCappedAsync(response, maxBodyBytes ?? MaxJsonBodyBytes, cts.Token);
+            return MapStatus(response, text, what);
+        }
+    }
+
+    // Разбор статус-кода: 401/403 — ключ, 429 — очередь, 5xx — недоступен, прочий 4xx — отказ
+    private static JsonNode? MapStatus(HttpResponseMessage response, string text, string what)
+    {
+        var status = (int)response.StatusCode;
+        if (response.IsSuccessStatusCode) return Parse(text);
+        return status switch
+        {
+            401 or 403 => throw new MediaGatewayException("Ключ отозван или неверен", MediaGatewayFailure.Unauthorized),
+            429 => throw new MediaGatewayException("Очередь шлюза занята", MediaGatewayFailure.Busy),
+            404 => throw new MediaGatewayException(
+                $"Задача не найдена на шлюзе ({what})", MediaGatewayFailure.NotFound),
+            >= 500 => throw new MediaGatewayException("Медиа-сервер недоступен", MediaGatewayFailure.Unavailable),
+            _ => throw new MediaGatewayException(
+                $"Шлюз отверг {what} (HTTP {status}): {Describe(text)}", MediaGatewayFailure.Rejected),
+        };
+    }
+
+    // Разбор недоверенного JSON: исключение парсинга наружу не выходит — только
+    // MediaGatewayException. Тело уже ограничено потолком ReadCappedAsync
+    private static JsonNode? Parse(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        try
+        {
+            return JsonNode.Parse(text);
+        }
+        catch (JsonException ex)
+        {
+            throw new MediaGatewayException("Шлюз вернул некорректный ответ", MediaGatewayFailure.InvalidResponse, ex);
+        }
+    }
+
+    // Чтение тела с потолком: поток ограничивается на чтении, а не после буферизации —
+    // гигантский ответ не выедает память. Превышение — отказ, без исключения парсинга
+    private static async Task<string> ReadCappedAsync(HttpResponseMessage response, int maxBytes, CancellationToken ct)
+    {
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        using var buffer = new MemoryStream();
+        var chunk = new byte[8192];
+        while (true)
+        {
+            var read = await stream.ReadAsync(chunk, ct);
+            if (read == 0) break;
+            if (buffer.Length + read > maxBytes)
+                throw new MediaGatewayException(
+                    $"Медиа-сервер вернул ответ больше потолка ({maxBytes} байт)", MediaGatewayFailure.Unavailable);
+            buffer.Write(chunk, 0, read);
+        }
+        return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+    }
+
+    // Сообщение об ошибке шлюза (MediaGatewayErrorResponse.Message) — по-русски, усечённо
+    private static string Describe(string text)
+    {
+        try
+        {
+            var message = Str(JsonNode.Parse(text)?["message"]);
+            return Trim(message ?? text, 300);
+        }
+        catch (JsonException)
+        {
+            return Trim(text, 300);
+        }
+    }
+
+    private static string? Str(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+
+    private static int? Int(JsonNode? node) => node is JsonValue v && v.TryGetValue<int>(out var n) ? n : null;
+
+    private static bool? Bool(JsonNode? node) => node is JsonValue v && v.TryGetValue<bool>(out var b) ? b : null;
+
+    private static double? Dbl(JsonNode? node) =>
+        node is JsonValue v && v.TryGetValue<double>(out var d) && double.IsFinite(d) ? d : null;
+
+    private static DateTime? Date(JsonNode? node) =>
+        node is JsonValue v && v.TryGetValue<DateTime>(out var d) ? d : null;
+
+    // base64 из недоверенного JSON: мусор — null (файл пропускается), не исключение
+    private static byte[]? B64(JsonNode? node)
+    {
+        var s = Str(node);
+        if (s is null) return null;
+        try
+        {
+            return Convert.FromBase64String(s);
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
+    }
+
+    private static string Trim(string text, int max) => text.Length <= max ? text : text[..max] + "…";
+}

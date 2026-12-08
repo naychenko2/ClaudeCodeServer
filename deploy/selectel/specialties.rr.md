@@ -41,10 +41,19 @@
 ## Применение на стенде (Р36)
 
 Сделано 2026-12-08 по SSH `root@87.228.24.16`. Скрипт и набор кладутся в `/root/rr-specialties/`
-(`scp`, сверка `sha256sum` с веткой); токен админа получается из `/root/rr-ccs-admin.txt` и на экран
+из `master` и сверяются по `sha256sum`; токен админа получается из `/root/rr-ccs-admin.txt` и на экран
 не попадает (рецепт входа — README, «Слоты моделей и фоновые действия»).
 
 ```bash
+# 0. worker: доставка из master (не из рабочего дерева — в нём бывают чужие правки) и сверка хешей
+mkdir -p /tmp/rr-spec && for f in apply-specialties.sh specialties.rr.json; do
+  git show master:deploy/selectel/$f > /tmp/rr-spec/$f; done && chmod +x /tmp/rr-spec/apply-specialties.sh
+ssh root@87.228.24.16 'mkdir -p /root/rr-specialties && chmod 700 /root/rr-specialties'
+scp /tmp/rr-spec/apply-specialties.sh /tmp/rr-spec/specialties.rr.json root@87.228.24.16:/root/rr-specialties/
+(cd /tmp/rr-spec && sha256sum apply-specialties.sh specialties.rr.json) > /tmp/rr-spec/SHA256SUMS
+scp /tmp/rr-spec/SHA256SUMS root@87.228.24.16:/root/rr-specialties/ \
+  && ssh root@87.228.24.16 'cd /root/rr-specialties && sha256sum -c SHA256SUMS'   # обе строки «OK»
+# ВМ, root:
 B=http://127.0.0.1:5000
 export CCS_TOKEN=$(jq -n --arg p "$(tr -d '\n' < /root/rr-ccs-admin.txt)" '{username:"admin",password:$p}' \
   | curl -s -H 'Content-Type: application/json' -d @- $B/api/auth/login | jq -r .token)
@@ -61,7 +70,35 @@ cd /root/rr-specialties && ./apply-specialties.sh --dry-run && ./apply-specialti
 | `--dry-run` | дифф скрипта | 9 специальностей набора: `promptSections` — по 2 секции (у `consultant` — 1), было «не заданы»; `defaultBindings` — 2 умения у `designer`, было «не заданы»; `defaultSpecialty` не тронут |
 | PUT | скрипт | `PUT 200`, записей специальностей 14 |
 | Сверка слоя | снимок против `GET` после записи, по всем полям всех 14 записей | вне `promptSections`/`defaultBindings` набора изменений нет: права, `defaultTier`, ячейки `tier*` (`preset:…`), `presets` (11) и `defaultSpecialty` равны снимку. `promptSections` совпадают с набором дословно; умения `designer` — тоже, сервер лишь дописал `skillName: null` |
-| Хранение | `find /srv/ccs/data -newer <снимок>` | `/srv/ccs/data/specialty-settings.json`, запись в момент PUT — перезапуск сервиса слой не теряет |
-| Персона `reviewer` | временная глобальная персона `specialty: reviewer` → `GET /api/personas/{id}/prompt-sections` → чат и вопрос «ревью фрагмента app.py:10-12 с SQL-конкатенацией» | секции `history`, `codeGraph`, `processes` («До сдачи ревью: …»), `roleRules` («Спорь с решением…»); ответ (`minimax-m3.1-flash`, 20 с) разложен по «Блокер / Важно / Желательно», каждая находка — `app.py:11` и т. п. со сценарием поломки, в конце «Что проверено / что не проверено». Персона и чат удалены (`DELETE` → 204, `GET` → 404) |
+| Хранение | `stat -c '%n %a %U %y' /srv/ccs/data/specialty-settings.json` (Р34; прежняя проверка `find -newer` отдавала и чужие свежие файлы каталога) | `specialty-settings.json 664 ccs 2026-12-08 17:00:46` — время PUT Р36; после двух перезапусков Р34 (последний старт 17:38:00 UTC) файл не переписан, слой на месте (сверка ниже) |
+| Персона `reviewer` | временная глобальная персона `specialty: reviewer` → `GET /api/personas/{id}/prompt-sections` → чат и вопрос «ревью фрагмента app.py:10-12 с SQL-конкатенацией» | секции `history`, `codeGraph`, `processes` («До сдачи ревью: …»), `roleRules` («Спорь с решением…»); ответ (`minimax-m3.1-flash`, 20 с) разложен по «Блокер / Важно / Желательно», каждая находка — `app.py:11` и т. п. со сценарием поломки, в конце «Что проверено / что не проверено». Персона и чат удалены (`DELETE` → 204, `GET` → 404). Следы в `data` (проверено в Р34, `grep -rl` по handle и id чата): персоны, записи в `sessions.json`, папки `sessions/{id}` и транскрипта CLI нет; остались журналы `logs/server-*.log`, `logs/turn-runs-*.jsonl`, `spend/turns-*.jsonl` (учёт хода, так задумано) и устаревшая запись статуса `pmem_r36-probe-reviewer` в `mcp-status.json` — удаление персоны её не чистит (дефект заведён отдельно; файл в бэкап не едет) |
 
-Повторить сверку слоя после следующей выкатки (Р34): тот же `GET` против набора.
+### Сверка слоя после выкатки
+
+`./apply-specialties.sh --dry-run` печатает только число секций и умений, поэтому дословную
+сверку делает jq (ВМ, root, после входа по рецепту выше). Ожидаемо: `расхождений 0`,
+`вне набора равно снимку: true`. `skillName: null`, который сервер дописывает умениям, при
+сравнении отбрасывается.
+
+```bash
+cd /root/rr-specialties; SNAP=/srv/ccs-backup/specialties-2026-12-08-1700.json
+umask 077; curl -sS -f -H "Authorization: Bearer $CCS_TOKEN" $B/api/specialties/settings > /root/spec-now.json
+# 1. promptSections и defaultBindings набора — дословно
+jq -n --slurpfile now /root/spec-now.json --slurpfile set specialties.rr.json '
+  def norm: if type=="array" then map(if type=="object" then with_entries(select(.value!=null)) else . end) else . end;
+  [$set[0].specialties | to_entries[] | .key as $k | .value as $v
+   | ($now[0].global.specialties[$k] // {}) as $n
+   | select(($v.promptSections|norm) != ($n.promptSections|norm) or (($v.defaultBindings // null)|norm) != (($n.defaultBindings // null)|norm))
+   | $k] | "набор: расхождений \(length) из \($set[0].specialties|length) \(.)"'
+# 2. Вне набора — права, матрицы, пресеты, defaultSpecialty — равны снимку до Р36
+jq -n --slurpfile now /root/spec-now.json --slurpfile snap $SNAP '
+  def strip: .global | .specialties |= with_entries(.value |= del(.promptSections, .defaultBindings));
+  ($now[0]|strip) == ($snap[0]|strip) | "вне набора равно снимку: \(.)"'
+rm -f /root/spec-now.json
+```
+
+**Сверка Р34 (2026-12-08, после выкатки `master` `b740eeedd` и двух перезапусков):**
+`sha256sum` скрипта и набора на ВМ = `master` (`f0638e8f…`, `beef830d…`); `набор: расхождений 0 из 9`,
+`вне набора равно снимку: true`, записей 14, пресетов 11. Мутация (набор с правкой текста секции
+`reviewer` и одним умением `designer` вместо двух) даёт `расхождений 2 ["reviewer","designer"]` —
+сверка расхождение видит.

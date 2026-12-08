@@ -785,7 +785,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   const me = useMe();
   const [ctxPersonas, setCtxPersonas] = useState<Persona[]>([]);
   useEffect(() => {
-    // Ребёнку список персон не нужен вовсе: ряд «Поговорить с…» пустого состояния и
+    // Ребёнку список персон не нужен вовсе: ряд «С кем поговорим?» пустого состояния и
     // селектор собеседника в композере — вне детской поверхности (И11, решение 82),
     // а GET /api/personas без [ChildAllowed] ответил бы 403.
     if (me.isChild) return;
@@ -831,7 +831,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     }
   }, [companionLocked, project, session.id, session.personaId, onSessionUpdated, items.length, noteCompanionSwitch]);
 
-  // Обратная совместимость для пилюль «Поговорить с…» пустого состояния (выбор только персоны)
+  // Для ряда «С кем поговорим?» пустого состояния (выбор только персоны)
   const handlePersonaChange = useCallback(
     (p: Persona | null) => handleCompanionChange({ persona: p, agent: null }),
     [handleCompanionChange]
@@ -3275,7 +3275,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
         )}
 
         {/* Empty state: приветствие персоны (если задано) + сам empty state с рядом
-            персон «Поговорить с…» и пилюлями настройки будущего чата. Собственный
+            «С кем поговорим?» и пилюлями настройки будущего чата. Собственный
             greetingBubble (гейт онбординга) заменяет пустую ленту целиком */}
         {/* Ребёнку (childFeedKinds) взрослый empty state с NewChatSetup не монтируется (Х-W4-79) */}
         {items.length === 0 && !isHistoryLoading && online && !childFeedKinds && (
@@ -3285,6 +3285,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
               <ChatEmptyState hasProject={!!project} hasCLAUDEmd={hasCLAUDEmd} onHint={handleHint}
                 session={session} project={project} onSessionUpdated={onSessionUpdated} isMobile={isMobile}
                 personas={ctxPersonas} selectedPersonaId={session.personaId} onPickPersona={handlePersonaChange}
+                onCreateGroup={handleCreateGroup} turnStarted={pending.length > 0}
                 companionLocked={companionLocked}
                 compact={embedded} greetingAbove={!!personaGreeting} />
             </>

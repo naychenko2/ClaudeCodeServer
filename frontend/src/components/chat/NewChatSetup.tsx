@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
-import { ChevronDown, Lock } from 'lucide-react';
-import type { Session, Project, ProjectTag } from '../../types';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronDown, Lock, Plus } from 'lucide-react';
+import type { Session, Project, ProjectTag, Persona } from '../../types';
 import { api } from '../../lib/api';
 import { chatFieldsErrorText } from '../../features/chat/api';
 import { expiryOptionLabel } from '../../lib/expiry';
@@ -11,6 +11,10 @@ import { Button } from '../ui';
 import { ExpiryPicker } from './ExpiryPicker';
 import { DossierOptOutRow } from './DossierOptOutRow';
 import { TagPickerBody } from '../TagChip';
+import { PersonaPickSheet } from './PersonaPickSheet';
+import { COMPANION_LOCKED_HINT } from '../CompanionSelector';
+import { personaLabel, personaTitleLines } from '../../lib/personas';
+import { PersonaAvatar } from '../../features/personas/PersonaAvatar';
 import { C, R, SP, FS, FONT, SHADOW, GROUP_COLORS } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 
@@ -193,3 +197,186 @@ export function NewChatSetup({ session, project, onSessionUpdated, isMobile }: {
     </div>
   );
 }
+
+// ── Ряд лиц «С кем поговорим?» (В5, screens-chat.md Г5.1) ──────────────────────────
+// Новый примитив: над пустой лентой, вплотную к полю — на телефоне с клавиатурой он
+// остаётся на виду (заставка уходит под неё). Порядок: руководитель (project.defaultPersonaId)
+// первым, дальше последние 4 персоны по updatedAt; выбранная всегда в ряду — не вошла,
+// встанет последним слотом. Не больше ПЯТИ лиц + ячейка «Ещё» → шторка PersonaPickSheet.
+// Ряд живёт до первого сообщения: EmptyState размонтируется, когда лента непуста.
+//
+// Гонка (конкурентность В5):
+// • два быстрых выбора — номер запроса (revRef): ответ применяется, пока номер не сменился,
+//   у чата остаётся последний personaId, ревизия по порядку;
+// • устаревшее: выбор, ответ на который пришёл после старта первого хода (turnStarted),
+//   не меняет собеседника — сервер отказывает, UI показывает фактического;
+// • отказ: ошибка — ряд показывает прежний выбор (тост показывает вызывающий, ChatPanel).
+
+// Не больше пяти лиц в ряду + ячейка «Ещё» (критерий В5 c2)
+const FACE_MAX = 5;
+
+export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPersona, onCreateGroup, turnStarted, locked }: {
+  personas: Persona[];
+  // Руководитель проекта (project.defaultPersonaId) — первое лицо ряда
+  leaderId?: string | null;
+  // Текущий собеседник чата (session.personaId) — источник истины для отметки
+  selectedPersonaId?: string;
+  // Назначение собеседника (ChatPanel.handlePersonaChange): промис — ответ сервера
+  onPickPersona: (p: Persona) => void | Promise<void>;
+  // Создание группового чата из шторки (ChatPanel.handleCreateGroup)
+  onCreateGroup?: (personaIds: string[]) => void;
+  // Первый ход стартовал (в ленте есть отправленное сообщение): выбор устаревает
+  turnStarted?: boolean;
+  // Смена собеседника закрыта по праву (W3-F1i): ряд выключен с видимой причиной
+  locked?: boolean;
+}) {
+  const [sheetOpen, setSheetOpen] = useState(false);
+  // Оптимистичная отметка: синхронизируется с серверным значением (session.personaId);
+  // при отказе сервера проп не меняется — ряд показывает прежний выбор
+  const [appliedId, setAppliedId] = useState<string | undefined>(selectedPersonaId);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- синк оптимистичной отметки с серверным значением
+  useEffect(() => { setAppliedId(selectedPersonaId); }, [selectedPersonaId]);
+
+  // Номер запроса выбора: растёт на каждый тап; ответ живёт, пока номер не сменился
+  const revRef = useRef(0);
+  // Зеркало пропа turnStarted: асинхронные продолжения читают свежее значение
+  const turnRef = useRef(turnStarted === true);
+  useEffect(() => { turnRef.current = turnStarted === true; }, [turnStarted]);
+
+  // Порядок лиц: руководитель первым, дальше последние по updatedAt; выбранная — всегда в ряду
+  const faces = useMemo(() => {
+    const leader = leaderId ? personas.find(p => p.id === leaderId) : undefined;
+    const recent = personas
+      .filter(p => p.id !== leader?.id)
+      .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
+      .slice(0, FACE_MAX - (leader ? 1 : 0));
+    let list = [...(leader ? [leader] : []), ...recent];
+    const selected = selectedPersonaId ? personas.find(p => p.id === selectedPersonaId) : undefined;
+    if (selected && !list.some(p => p.id === selected.id)) {
+      list = [...list.slice(0, FACE_MAX - 1), selected];
+    }
+    return list;
+  }, [personas, leaderId, selectedPersonaId]);
+
+  const pick = (p: Persona) => {
+    const rev = ++revRef.current;
+    void (async () => {
+      try {
+        await onPickPersona(p);
+        // пришёл более свежий выбор — этот ответ устарел номером (ревизия по порядку)
+        if (rev !== revRef.current) return;
+        // первый ход стартовал — выбор устарел: сервер отказывает, UI показывает фактического
+        if (turnRef.current) return;
+        setAppliedId(p.id);
+      } catch {
+        // ошибка — ряд показывает прежний выбор; тост-ошибка на стороне вызывающего
+      }
+    })();
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, marginTop: 6, width: '100%' }}>
+      {locked ? (
+        // Причина выключенного ряда — видимым текстом (на мобиле title не читается);
+        // тот же приём, что у выключенного селектора в композере (CompanionSelector)
+        <div style={{
+          display: 'flex', alignItems: 'center', gap: 5, maxWidth: 320,
+          fontSize: FS.xs, color: C.textMuted, lineHeight: 1.3, textAlign: 'center',
+        }}>
+          <Lock size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} style={{ flexShrink: 0 }} />
+          <span>{COMPANION_LOCKED_HINT}</span>
+        </div>
+      ) : (
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
+          <span style={{ fontSize: FS.xs, fontWeight: 600, color: C.textMuted, textTransform: 'uppercase', letterSpacing: 0.4 }}>
+            С кем поговорим?
+          </span>
+          <span style={{ fontSize: FS.xs, color: C.textMuted }}>можно сразу писать</span>
+        </div>
+      )}
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center', maxWidth: 480 }}>
+        {faces.map(p => {
+          const marked = p.id === appliedId;
+          return (
+            <button
+              key={p.id}
+              type="button"
+              disabled={locked}
+              data-testid="who-face"
+              data-persona-id={p.id}
+              aria-pressed={marked}
+              title={locked ? COMPANION_LOCKED_HINT : `Поговорить с «${personaLabel(p)}»`}
+              onClick={() => pick(p)}
+              style={{
+                display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4,
+                border: 'none', background: 'none', padding: 2, width: 64,
+                cursor: locked ? 'not-allowed' : 'pointer',
+                ...(locked ? { opacity: 0.6 } : {}),
+              }}
+            >
+              {/* Аватар 40 в кольце: выбранное — кольцо C.accent и галочка 16 */}
+              <span style={{
+                position: 'relative', borderRadius: R.full, padding: 2,
+                border: `2px solid ${marked ? C.accent : 'transparent'}`,
+              }}>
+                <PersonaAvatar persona={p} size={40} />
+                {marked && (
+                  <span style={{
+                    position: 'absolute', right: -2, bottom: -2, width: 16, height: 16,
+                    borderRadius: R.full, background: C.accent, border: `2px solid ${C.bgCard}`,
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  }}>
+                    <Check size={10} strokeWidth={3} style={{ color: C.onAccent, display: 'block' }} />
+                  </span>
+                )}
+              </span>
+              <span style={faceNameStyle}>{personaTitleLines(p).primary}</span>
+              {personaTitleLines(p).secondary && (
+                <span style={faceNameStyle}>{personaTitleLines(p).secondary}</span>
+              )}
+            </button>
+          );
+        })}
+        {/* «Ещё» — весь список и групповой чат: шторка в рост */}
+        <button
+          type="button"
+          disabled={locked}
+          data-testid="who-more"
+          title="Все персоны и групповой чат"
+          onClick={() => setSheetOpen(true)}
+          style={{
+            display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4,
+            border: 'none', background: 'none', padding: 2, width: 64,
+            cursor: locked ? 'not-allowed' : 'pointer',
+            ...(locked ? { opacity: 0.6 } : {}),
+          }}
+        >
+          <span style={{
+            width: 44, height: 44, borderRadius: R.full, margin: 2,
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            background: C.bgWhite, border: `1px dashed ${C.border}`, color: C.textMuted,
+          }}>
+            <Plus size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+          </span>
+          <span style={{ fontFamily: FONT.sans, fontSize: FS.xs, color: C.textMuted }}>Ещё</span>
+        </button>
+      </div>
+      {sheetOpen && (
+        <PersonaPickSheet
+          personas={personas}
+          leaderId={leaderId}
+          selectedPersonaId={selectedPersonaId}
+          onClose={() => setSheetOpen(false)}
+          onPick={p => { pick(p); setSheetOpen(false); }}
+          onCreateGroup={onCreateGroup}
+        />
+      )}
+    </div>
+  );
+}
+
+// Подпись лица под аватаром: роль сверху, имя под ней (personaTitleLines)
+const faceNameStyle: React.CSSProperties = {
+  fontFamily: FONT.sans, fontSize: FS.xs, color: C.textSecondary,
+  maxWidth: 64, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+};

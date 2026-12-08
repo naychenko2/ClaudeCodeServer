@@ -112,7 +112,9 @@ export function ProjectActionsMenu({ project: p, color = C.textMuted, onOpen, on
   const pinned = isPinned(p.id);
 
   // «В архив»: автоправило архивации чатов проекта прямо сейчас (существующая ручка
-  // POST /api/projects/{id}/archive-run). Итог — тостом; ошибка не закрывает ничего.
+  // POST /api/projects/{id}/archive-run). Шторка закрывается сразу, до запроса:
+  // итог — успех или ошибка — показывается тостом; повторное «В архив» — через
+  // повторное открытие «⋮».
   const archiveProject = async () => {
     setSheetOpen(false);
     try {

@@ -808,7 +808,9 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   // Назначить/сменить/снять собеседника чата: персона либо .md-агент — взаимоисключающе
   // (проектная сессия ↔ чат вне проекта — разные эндпоинты). Разрешено и по ходу
   // разговора — тогда в ленту добавляется локальный разделитель «Теперь отвечает: …».
-  // signal — отмена запроса вызывающим (таймаут звена цепочки WhoToTalkRow)
+  // signal — отмена запроса вызывающим (таймаут звена цепочки WhoToTalkRow). Здесь необязателен
+  // осознанно: селектор композера зовёт обработчик fire-and-forget без отмены (onCompanionChange
+  // ниже), а ряд «С кем поговорим?» сигнал всегда передаёт — обязательность держит handlePersonaChange
   const handleCompanionChange = useCallback(async (sel: { persona?: Persona | null; agent?: AgentInfo | null }, signal?: AbortSignal) => {
     // Закрыто по праву — запрос не уходит вовсе (селектор выключен; этот ранний выход
     // держит и остальные входы: пилюли пустого состояния идут через handlePersonaChange → сюда)
@@ -831,7 +833,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       // Отмена по таймауту звена (signal abort'нут WhoToTalkRow): сервер не ответил
       // вовремя — называем причину, а не «не удалось сменить»
       showToast('Собеседник',
-        signal?.aborted ? 'Сервер не ответил, выбор не применён'
+        signal?.aborted ? 'Сервер не ответил — проверьте, выбран ли нужный собеседник'
           : (e instanceof Error ? e.message : 'Не удалось сменить собеседника'),
         'info');
       // Промис отклоняется ПОСЛЕ тоста: цепочка выбора (WhoToTalkRow) ловит отказ своим
@@ -840,9 +842,13 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     }
   }, [companionLocked, project, session.id, session.personaId, onSessionUpdated, items.length, noteCompanionSwitch]);
 
-  // Для ряда «С кем поговорим?» пустого состояния (выбор только персоны)
+  // Для ряда «С кем поговорим?» пустого состояния (выбор только персоны).
+  // signal обязателен: единственный потребитель — onPickPersona ряда WhoToTalkRow,
+  // где тип уже требует сигнал (NewChatSetup.tsx: onPickPersona: (p, signal: AbortSignal)).
+  // Необязательный тип здесь допускал бы обработчик без сигнала — он скомпилировался бы
+  // и молча вернул неотменяемый запрос (регресс Major 1 вернётся без падения тестов)
   const handlePersonaChange = useCallback(
-    (p: Persona | null, signal?: AbortSignal) => handleCompanionChange({ persona: p, agent: null }, signal),
+    (p: Persona | null, signal: AbortSignal) => handleCompanionChange({ persona: p, agent: null }, signal),
     [handleCompanionChange]
   );
 

@@ -214,6 +214,25 @@ public class SelectelLocalTemplateTests
             "DataPath — файл projects.json, каталог данных — /srv/ccs/data (его родитель)");
     }
 
+    // Р26: MCP-клиент CLI ходит в бэкенд по McpTasksApiUrl (http://127.0.0.1:5000) с
+    // Host 127.0.0.1. Без него в AllowedHosts Kestrel отвечает 400 и в чатах недоступны
+    // ВСЕ MCP-серверы (персоны, задачи, заметки), хотя сайт через Caddy и health с
+    // Host localhost живы. host.docker.internal — адрес бэкенда из песочницы.
+    [Fact]
+    public void AllowedHosts_СодержитХостыMcpИПесочницы()
+    {
+        using var doc = LoadTemplate();
+        var root = doc.RootElement;
+        var hosts = root.GetProperty("AllowedHosts").GetString()!.Split(';');
+
+        var mcpHost = new Uri(root.GetProperty("McpTasksApiUrl").GetString()!).Host;
+        mcpHost.Should().Be("127.0.0.1");
+        hosts.Should().Contain(mcpHost,
+            "MCP-клиент CLI шлёт Host из McpTasksApiUrl — без него Kestrel ответит 400");
+        hosts.Should().Contain("host.docker.internal",
+            "песочница ходит в бэкенд по Sandbox:McpApiUrl");
+    }
+
     [Fact]
     public void КлючиШаблона_СуществуютВКонфигеИлиИзвестныхОпциях()
     {

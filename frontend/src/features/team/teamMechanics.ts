@@ -190,6 +190,17 @@ export function mechanicsForChat(chat: TeamChatKind): TeamMechanic[] {
   return TEAM_MECHANICS.filter(m => chat === 'normal' || !WORK_MECHANIC_IDS.has(m.id));
 }
 
+// Ключевой чат фичи — по контракту feature.keySessionId (маршрут докладов), а не по
+// виду связи chats: вид key в связях не отдаётся вовсе (ADR-031 §1 — ключевой приходит
+// как curator/orchestrator), а curator есть и у чатов, чей ключевой — другой чат цепочки
+// (ревью R-B3D2). rows — срез featureOf sessionId (lib/featuresIndex)
+export function isFeatureKeyChat(
+  rows: ReadonlyArray<{ feature: { keySessionId: string | null } }>,
+  sessionId: string,
+): boolean {
+  return rows.some(r => r.feature.keySessionId === sessionId);
+}
+
 // Фиксированное начало обвязки дискуссии — по нему же детектится бейдж в ленте
 const DISCUSS_PREFIX = 'Обсуди со мной и командой вопрос';
 
@@ -208,15 +219,18 @@ function quoteTopic(t: string): string {
 }
 
 // Обвязка исхода обсуждения (ADR-043 §1.6): обсуждающая механика обязана кончиться
-// исходом — фича заведена (`<team:outcome feature="id"/>`) или явный отказ
+// исходом — фича заведена (`<team:outcome feature="…"/>`) или явный отказ
 // (`<team:outcome declined>причина</team:outcome>`). Едет ХВОСТОМ хода отдельным
 // абзацем: префикс команды остаётся первым — по нему сервер опознаёт обсуждение
 // (IsDiscussionMechanic), а модели закрывать обсуждение исходом проще последней
 // инструкцией. Маркер сервер ищет вне код-блоков, поэтому просим не цитировать его
-// примером и ставить последней строкой
+// примером и ставить последней строкой. Подставляемого значения-заглушки в тексте нет
+// (ревью R-B3D2): модель копирует примеры дословно, сервер принял бы «id_эпика» за
+// настоящий исход (OutcomeFeatureRegex берёт значение как есть) и карточку не поставил
+// бы; формат описывается словами, id — только реальный, из ответа tasks_start_feature
 export const TEAM_OUTCOME_SUFFIX = [
   'Обсуждение обязано кончиться исходом — без него сервер поставит карточку «завести фичу?».',
-  'Фича заведена и запущена (tasks_start_feature) — поставь в самом конце ответа маркер <team:outcome feature="id_эпика"/>.',
+  'Фича заведена и запущена командой tasks_start_feature — поставь в самом конце ответа маркер: самозакрывающийся тег team:outcome с атрибутом feature в двойных кавычках, где точный id эпика из ответа tasks_start_feature.',
   'Фича не нужна — поставь в конце ответа маркер <team:outcome declined>короткая причина</team:outcome>.',
   'Маркер — последней строкой ответа, вне код-блоков и без цитирования примером.',
 ].join('\n');
@@ -383,10 +397,26 @@ function plural(n: number, one: string, few: string, many: string): string {
   return many;
 }
 
+// JSON-аргументы механики: срез от первой { до ПАРНОЙ закрывающей скобки — с учётом
+// строк и escape внутри значений. Обвязка исхода едет хвостом хода отдельным абзацем,
+// поэтому срез до конца текста ломал JSON.parse и терял args целиком (ревью R-B3D2);
+// разбор аргументов не зависит от хвоста. Незакрытый/битый JSON — пустые args
 function parseJsonArgs(text: string): Record<string, unknown> {
-  const i = text.indexOf('{');
-  if (i === -1) return {};
-  try { return JSON.parse(text.slice(i)) as Record<string, unknown>; } catch { return {}; }
+  const start = text.indexOf('{');
+  if (start === -1) return {};
+  let depth = 0, inString = false, escaped = false, end = -1;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}') { depth--; if (depth === 0) { end = i + 1; break; } }
+  }
+  if (end === -1) return {};
+  try { return JSON.parse(text.slice(start, end)) as Record<string, unknown>; } catch { return {}; }
 }
 
 function quotedTopic(text: string): string {

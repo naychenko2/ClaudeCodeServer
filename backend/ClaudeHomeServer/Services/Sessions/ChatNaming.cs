@@ -102,6 +102,37 @@ public sealed class ChatNaming
     private const string UltraqaSlug = "/oh-my-claudecode:ultraqa";
     private static readonly Regex QuotedTopicRegex = new("\"([^\"]*)\"", RegexOptions.Compiled);
 
+    // Срез JSON-объекта от открывающей фигурной скобки до ПАРНОЙ закрывающей — строки и
+    // escape-последовательности внутри значений учитываются. Обвязка исхода едет хвостом
+    // хода отдельным абзацем (TEAM_OUTCOME_SUFFIX во frontend/teamMechanics.ts), поэтому
+    // срез до конца текста ломал JsonDocument.Parse и тему брал из сырого текста (ревью
+    // R-B3D2); разбор аргументов механики не зависит от хвоста. null — объект не закрылся.
+    private static string? SliceJsonObject(string text, int braceIdx)
+    {
+        var depth = 0;
+        var inString = false;
+        var escaped = false;
+        for (var i = braceIdx; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (inString)
+            {
+                if (escaped) escaped = false;
+                else if (ch == '\\') escaped = true;
+                else if (ch == '"') inString = false;
+                continue;
+            }
+            if (ch == '"') inString = true;
+            else if (ch == '{') depth++;
+            else if (ch == '}')
+            {
+                depth--;
+                if (depth == 0) return text[braceIdx..(i + 1)];
+            }
+        }
+        return null;
+    }
+
     // Тема хода командной механики или null, если текст — не вызов известной механики
     // (обычное сообщение, режим «Командная реализация» без обвязки — тема уходит как есть).
     private static string? ExtractTeamMechanicTopic(string text)
@@ -114,9 +145,11 @@ public sealed class ChatNaming
             if (!trimmed.StartsWith(slug, StringComparison.Ordinal)) continue;
             var braceIdx = trimmed.IndexOf('{');
             if (braceIdx < 0) return null;
+            var json = SliceJsonObject(trimmed, braceIdx);
+            if (json is null) return null;
             try
             {
-                using var doc = JsonDocument.Parse(trimmed[braceIdx..]);
+                using var doc = JsonDocument.Parse(json);
                 foreach (var key in JsonTopicKeys)
                 {
                     if (doc.RootElement.TryGetProperty(key, out var val) && val.ValueKind == JsonValueKind.String)

@@ -1265,6 +1265,54 @@ public partial class SessionManagerHierarchyTests : SessionManagerTestBase
             .Should().Be(new string('а', 48) + "…");
     }
 
+    // Ревью R-B3D2: обвязка исхода (TEAM_OUTCOME_SUFFIX во frontend/teamMechanics.ts)
+    // едет хвостом хода после пустой строки. Прежний срез JSON до конца текста ломал
+    // JsonDocument.Parse — тема уходила в сырой текст. Разбор аргументов механики
+    // не зависит от хвоста хода
+    private const string OutcomeSuffixSample =
+        "\n\nОбсуждение обязано кончиться исходом — без него сервер поставит карточку «завести фичу?».\n" +
+        "Фича заведена и запущена командой tasks_start_feature — поставь в самом конце ответа маркер: самозакрывающийся тег team:outcome с атрибутом feature в двойных кавычках, где точный id эпика из ответа tasks_start_feature.\n" +
+        "Фича не нужна — поставь в конце ответа маркер <team:outcome declined>короткая причина</team:outcome>.\n" +
+        "Маркер — последней строкой ответа, вне код-блоков и без цитирования примером.";
+
+    [Fact]
+    public void MakeChatTitle_PanelOfExperts_СОбвязкойИсхода_ТемаИзTopic()
+    {
+        MakeChatTitle("/panel-of-experts {\"topic\":\"выбрать очередь сообщений\",\"rounds\":2}" + OutcomeSuffixSample)
+            .Should().Be("выбрать очередь сообщений");
+    }
+
+    [Fact]
+    public void MakeChatTitle_RedTeam_СОбвязкойИсхода_ТемаИзTarget()
+    {
+        MakeChatTitle("/red-team {\"target\":\"план миграции БД\",\"angles\":[\"security\"]}" + OutcomeSuffixSample)
+            .Should().Be("план миграции БД");
+    }
+
+    [Fact]
+    public void MakeChatTitle_СОбвязкойИсхода_ЗакрывающаяСкобкаВЗначенииНеРежетJson()
+    {
+        // Строка со скобкой и экранированной кавычкой внутри значения: срез до парной
+        // скобки обязан их пропустить, иначе объект оборвётся посреди значения
+        MakeChatTitle("/team-implement {\"task\":\"чинить } и \\\" внутри\",\"worktree\":false}" + OutcomeSuffixSample)
+            .Should().Be("чинить } и \" внутри");
+    }
+
+    [Fact]
+    public void MakeChatTitle_СтроковаяМеханика_СОбвязкойИсхода_ТемаИзКавычек()
+    {
+        // Обвязка без двойных кавычек: первая пара — по-прежнему тема
+        MakeChatTitle("/oh-my-claudecode:ralplan \"выбрать подход к кэшу\"" + OutcomeSuffixSample)
+            .Should().Be("выбрать подход к кэшу");
+    }
+
+    [Fact]
+    public void MakeChatTitle_НезакрытыйJson_СОбвязкойИсхода_ПадаетНаОбрезку()
+    {
+        MakeChatTitle("/team-implement {\"task\":\"незакрытый" + OutcomeSuffixSample)
+            .Should().StartWith("/team-implement {\"task\"");
+    }
+
     [Fact]
     public async Task RefineChatTitle_НеЛокальныйМаршрут_УточняетЗаголовок()
     {

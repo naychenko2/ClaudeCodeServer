@@ -131,7 +131,13 @@ internal sealed class TeamDecisionService
         // стадии живут в одном непрерывном план-режиме.
         if (team.Stage == TeamImplementStage.Interview)
         {
-            _run.WithTeamState(sessionId, t => { t.Stage = TeamImplementStage.Planning; return true; });
+            _run.WithTeamState(sessionId, t =>
+            {
+                t.Stage = TeamImplementStage.Planning;
+                // Тень (A2, ADR-043 §2): проекция рядом с записью Stage.
+                TeamStageProjection.ShadowCompare(sessionId, t.Stage, _history, _run, _tasks, _log);
+                return true;
+            });
             session.UpdatedAt = DateTime.UtcNow;
             _dir.Persist();
             await _state.BroadcastTeamImplementAsync(sessionId, session);
@@ -149,6 +155,8 @@ internal sealed class TeamDecisionService
                 t.Replanning = true;
                 t.WaveStartedAt = null;
                 t.WaveActivityAt = null;
+                // Тень (A2, ADR-043 §2): проекция рядом с записью Stage.
+                TeamStageProjection.ShadowCompare(sessionId, t.Stage, _history, _run, _tasks, _log);
                 return true;
             });
             await _plan.SupersedeCurrentPlanCardAsync(sessionId, session, nextVersion);
@@ -174,6 +182,8 @@ internal sealed class TeamDecisionService
                 // «Остановить» относилось к прошлой итерации — новая вводная её снимает
                 t.Stopped = false;
                 t.Stage = TeamImplementStage.Planning;
+                // Тень (A2, ADR-043 §2): проекция рядом с записью Stage.
+                TeamStageProjection.ShadowCompare(sessionId, t.Stage, _history, _run, _tasks, _log);
                 t.InterviewRounds = 0;
                 t.Replanning = false;
                 // Новая вводная после Idle (М6) — тоже НОВАЯ вводная в счёте IterationNumber,
@@ -226,6 +236,9 @@ internal sealed class TeamDecisionService
                 t.Stage = TeamImplementStage.Planning;
                 t.InterviewRounds = 0;
             }
+            // Тень (A2, ADR-043 §2): проекция рядом с записью Stage — запись сделана ровно
+            // в одной из двух веток выше.
+            TeamStageProjection.ShadowCompare(sessionId, t.Stage, _history, _run, _tasks, _log);
             return true;
         });
         _state.RestoreUserMode(sessionId);
@@ -322,6 +335,8 @@ internal sealed class TeamDecisionService
                 // Тот же контур, что у clarify (Э8): следующий план — версия vN+1,
                 // подтверждение обязательно даже при включённых авто-волнах.
                 t.Replanning = true;
+                // Тень (A2, ADR-043 §2): проекция рядом с записью Stage.
+                TeamStageProjection.ShadowCompare(sessionId, t.Stage, _history, _run, _tasks, _log);
                 return true;
             });
             await _plan.SupersedeCurrentPlanCardAsync(sessionId, session, nextVersion);
@@ -365,6 +380,8 @@ internal sealed class TeamDecisionService
                 t.Stage = decision == TeamPlanDecision.Run
                     ? TeamImplementStage.Wave
                     : TeamImplementStage.Planning;
+                // Тень (A2, ADR-043 §2): проекция рядом с записью Stage.
+                TeamStageProjection.ShadowCompare(sessionId, t.Stage, _history, _run, _tasks, _log);
                 // Плановое число волн итерации — из самого плана, а не из потолка бюджета:
                 // при плане в 2 волны бейдж обязан показать «волна 1 из 2»
                 if (decision == TeamPlanDecision.Run)
@@ -493,6 +510,9 @@ internal sealed class TeamDecisionService
             if (t.Stage != TeamImplementStage.AwaitingDecision)
                 t.StageBeforeDecision = t.Stage;
             t.Stage = TeamImplementStage.AwaitingDecision;
+            // Тень (A2, ADR-043 §2): проекция рядом с записью Stage — карточка уже добавлена
+            // в историю выше (AppendAsync), правило 1 проекции должно совпасть.
+            TeamStageProjection.ShadowCompare(sessionId, t.Stage, _history, _run, _tasks, _log);
             // Волна больше не считается идущей: сторож зависших волн не должен второй раз
             // эскалировать то, что уже ждёт человека
             t.WaveStartedAt = null;
@@ -638,6 +658,8 @@ internal sealed class TeamDecisionService
                             ? TeamImplementStage.Idle
                             : TeamImplementStage.Wave,
                 };
+                // Тень (A2, ADR-043 §2): проекция рядом с записью Stage.
+                TeamStageProjection.ShadowCompare(sessionId, team.Stage, _history, _run, _tasks, _log);
                 // Решение принято, карточка гаснет — сохранённая стадия отработана
                 team.StageBeforeDecision = null;
                 // Вернулись в волну — заводим страховку таймаута заново: без отсечки сторож
@@ -909,6 +931,9 @@ internal sealed class TeamDecisionService
                 : AllPlannedWavesClosed(t)
                     ? TeamImplementStage.Idle
                     : TeamImplementStage.Wave;
+            // Тень (A2, ADR-043 §2): проекция рядом с записью Stage — решающих открытых
+            // карточек уже нет (stillOpen перечитан выше), правило 1 не срабатывает.
+            TeamStageProjection.ShadowCompare(stabSessionId, t.Stage, _history, _run, _tasks, _log);
             t.StageBeforeDecision = null;
             if (t.Stage == TeamImplementStage.Wave && t.WaveNumber > 0
                 && t.ClosedWave < t.WaveNumber)

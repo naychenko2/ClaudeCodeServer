@@ -355,6 +355,8 @@ internal sealed class TeamTurnCompletionService
             _run.WithTeamState(sessionId, t =>
             {
                 t.Stage = TeamImplementStage.Idle;
+                // Тень (A2, ADR-043 §2): проекция рядом с записью Stage.
+                TeamStageProjection.ShadowCompare(sessionId, t.Stage, _history, _run, _tasks, _log);
                 t.WaveStartedAt = null;
                 t.WaveActivityAt = null;
                 return true;

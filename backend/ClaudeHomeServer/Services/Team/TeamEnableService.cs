@@ -135,6 +135,12 @@ internal sealed class TeamEnableService
                         CoordinatorNoCode = coordinatorNoCode,
                     }
                     : null;
+                // Тень (A2, ADR-043 §2): проекция рядом с записью Stage (интервью при включении
+                // режима). Реестра задач у сервиса нет: до B1 (фича штаба) задач фичи у штаба
+                // всё равно нет. Ветка M4 (правка настроек поверх активного режима) Stage не
+                // пишет — тени у неё нет.
+                if (session.TeamImplement is { } created)
+                    TeamStageProjection.ShadowCompare(sessionId, created.Stage, _history, _run, null, _log);
             }
         }
         if (enabled) _dir.WriteUnlessPrivate(sessionId, ApplyMode);

@@ -267,6 +267,9 @@ public class TeamWaveService
             t.WaveNumber = wave;
             if (t.PlannedWaves < plan.WaveCount) t.PlannedWaves = plan.WaveCount;
             t.Stage = TeamImplementStage.Wave;
+            // Тень (A2, ADR-043 §2): проекция рядом с записью Stage — лог и счётчик
+            // расхождения, поведение не меняется.
+            TeamStageProjection.ShadowCompare(session.Id, t.Stage, _history, _run, _tasks, _log);
             // Отсечки для сторожа зависших волн (Э4): волна идёт, пока поля не обнулены
             t.WaveStartedAt = DateTime.UtcNow;
             t.WaveActivityAt = DateTime.UtcNow;
@@ -640,7 +643,13 @@ public class TeamWaveService
             else if (!hasNext)
             {
                 // Волны кончились — стадия проверки: сборка/тесты и итоговый отчёт
-                _run.WithTeamState(session.Id, t => { t.Stage = TeamImplementStage.Checking; return true; });
+                _run.WithTeamState(session.Id, t =>
+                {
+                    t.Stage = TeamImplementStage.Checking;
+                    // Тень (A2, ADR-043 §2): проекция рядом с записью Stage.
+                    TeamStageProjection.ShadowCompare(session.Id, t.Stage, _history, _run, _tasks, _log);
+                    return true;
+                });
                 await _dir.PersistAndBroadcastAsync(session.Id);
             }
 
@@ -675,6 +684,9 @@ public class TeamWaveService
                 if (t.Stage != TeamImplementStage.AwaitingDecision)
                     t.StageBeforeDecision = t.Stage;
                 t.Stage = TeamImplementStage.AwaitingDecision;
+                // Тень (A2, ADR-043 §2): проекция рядом с записью Stage — карточка гейта
+                // уже открыта (дедуп выше её нашёл), правило 1 проекции должно совпасть.
+                TeamStageProjection.ShadowCompare(session.Id, t.Stage, _history, _run, _tasks, _log);
                 t.WaveStartedAt = null;
                 t.WaveActivityAt = null;
                 return true;

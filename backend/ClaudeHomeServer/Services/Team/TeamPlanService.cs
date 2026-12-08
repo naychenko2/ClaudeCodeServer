@@ -205,6 +205,11 @@ internal sealed class TeamPlanService
                 }
                 else
                     t.Stage = TeamImplementStage.Confirming;
+                // Тень (A2, ADR-043 §2): проекция рядом с записью Stage — запись сделана в
+                // одной из двух веток выше. Реестра задач у сервиса нет: до B1 (фича штаба)
+                // задач фичи у штаба всё равно нет, входы проекции деградируют до карточек
+                // и планирования.
+                TeamStageProjection.ShadowCompare(sessionId, t.Stage, _history, _run, null, _log);
                 return true;
             });
             // B1: добавочный план при авто-волнах согласования не ждёт — работа уже пошла,

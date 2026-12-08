@@ -1707,6 +1707,13 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 | `admin` (admin) | `local` | `/root/rr-ccs-admin.txt` (root 600) — владелец забирает сам по SSH-ключу площадки; в чат и трекер не пишется |
 | `rr-qa-container` (user) | `container` | `/root/rr-qa-container.txt` (root 600) |
 
+**Смена пароля `admin`** (2026-12-08, Р43 — служебный JWT попал в вывод инструмента): под root
+на ВМ новый пароль (`openssl rand`, 24 символа) пишется сначала в `/root/rr-ccs-admin.txt.new`
+(umask 077), затем вход старым → `PUT /api/auth/password` (JSON через stdin), и только при `200`
+файл встаёт на место `/root/rr-ccs-admin.txt` (root 600). Пароли и токены на экран не выводятся.
+Смена отзывает все токены `admin` — открытые вкладки разлогинятся. Проверка: новый — `200`,
+старый — `401`, старый токен — `401`, `GET /api/users` новым токеном — `200`.
+
 Остальные пользователи — только `container` (у `local` Bash агента видит весь `data/`, включая
 `jwt-secret.txt`). Среду задавать при создании: смена при существующих чатах запрещена.
 

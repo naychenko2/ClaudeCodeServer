@@ -14,7 +14,9 @@
 // Стор персон в сеть не ходит: lib/signalr и api.personas.list замоканы.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { act, useState } from 'react';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import type { Persona, Session } from '../../../types';
 import {
   findNodeByAttr, installFakeDom, mount, reactProps, textNodes, uninstallFakeDom,
@@ -56,7 +58,7 @@ const ASYA = mkPersona('a', 'Ася', 'Архитектор', '2026-12-01T00:00:
 const BORIS = mkPersona('b', 'Борис', 'Аналитик', '2026-12-02T00:00:00Z');
 const VERA = mkPersona('c', 'Вера', 'QA', '2026-12-03T00:00:00Z');
 
-const { WhoToTalkRow } = await import('../NewChatSetup');
+const { WhoToTalkRow, CHAIN_TIMEOUT_MS } = await import('../NewChatSetup');
 const { ChatEmptyState } = await import('../EmptyState');
 
 type Node = Parameters<typeof findNodeByAttr>[0];
@@ -177,12 +179,12 @@ describe('В5 · Ряд «С кем поговорим?» — гонка и от
     expect(markedId(container), 'победил не последний тап').toBe('c');
   });
 
-  it('отказ сервера не двигает отметку: вызывающий резолвится при ошибке (как ChatPanel)', async () => {
-    // ChatPanel.handleCompanionChange глотает ошибку API (catch → showToast) и резолвится
-    // успешно: в проде промис onPickPersona при отказе НЕ отклоняется
-    const onPickPersona = vi.fn(async () => { /* тост показан, промис резолвится */ });
+  it('отказ сервера не двигает отметку и не рвёт цепочку: вызывающий отклоняет промис после тоста', async () => {
+    // ChatPanel.handleCompanionChange показывает тост и отклоняет промис (throw e):
+    // catch звена цепочки гасит отказ, следующий тап уходит
+    const onPickPersona = vi.fn(async () => { throw new Error('400 Bad Request'); });
     const { container } = mount(
-      <WhoToTalkRow personas={[ASYA, BORIS]} selectedPersonaId="a" onPickPersona={onPickPersona} />,
+      <WhoToTalkRow personas={[ASYA, BORIS, VERA]} selectedPersonaId="a" onPickPersona={onPickPersona} />,
     );
     await flush();
 
@@ -193,6 +195,136 @@ describe('В5 · Ряд «С кем поговорим?» — гонка и от
     // Мутация «применять по резолву» (локальная копия отметки после await) красит этот кейс
     expect(onPickPersona).toHaveBeenCalledTimes(1);
     expect(markedId(container), 'при отказе отметка уехала на непринятую персону').toBe('a');
+
+    // Цепочка живёт: следующий тап уходит (отказ предыдущего его не держит).
+    // Мутация «catch звена убран» (отказ рвёт chainRef) красит этот кейс
+    click(faceBy(container, 'c')!);
+    await flush();
+    expect(onPickPersona, 'после отказа цепочка умерла').toHaveBeenCalledTimes(2);
+    expect(onPickPersona).toHaveBeenNthCalledWith(2, VERA);
+  });
+
+  it('зависший запрос не держит очередь дольше таймаута звена: следующий тап уходит', async () => {
+    vi.useFakeTimers();
+    try {
+      // onPickPersona не резолвится никогда — так ведёт себя зависший HTTP-запрос
+      const onPickPersona = vi.fn(() => new Promise<void>(() => {}));
+      const { container } = mount(
+        <WhoToTalkRow personas={[ASYA, BORIS, VERA]} selectedPersonaId="a" onPickPersona={onPickPersona} />,
+      );
+      await flush();
+
+      click(faceBy(container, 'b')!);
+      await flush();
+      expect(onPickPersona).toHaveBeenCalledTimes(1);
+
+      // Второй тап встаёт в очередь: он не уходит, пока первое звено не завершится
+      click(faceBy(container, 'c')!);
+      await flush();
+      expect(onPickPersona, 'очередь прорвалась без завершения первого звена').toHaveBeenCalledTimes(1);
+
+      // Таймаут звена: зависший запрос освобождает очередь — второй тап уходит.
+      // Мутация «без таймаута звена» (убрать Promise.race с setTimeout) красит этот кейс
+      await act(async () => { vi.advanceTimersByTime(CHAIN_TIMEOUT_MS + 100); });
+      await flush();
+      expect(onPickPersona, 'зависший запрос заблокировал следующий тап дольше таймаута').toHaveBeenCalledTimes(2);
+      expect(onPickPersona).toHaveBeenNthCalledWith(2, VERA);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('тап, поставленный в очередь до старта хода, после старта не уходит', async () => {
+    const deferred: { resolve: (v?: unknown) => void }[] = [];
+    const onPickPersona = vi.fn(() => new Promise<void>(resolve => { deferred.push({ resolve }); }));
+    const el = (turnStarted: boolean) => (
+      <WhoToTalkRow personas={[ASYA, BORIS, VERA]} selectedPersonaId="a" onPickPersona={onPickPersona} turnStarted={turnStarted} />
+    );
+    const { root, container } = mount(el(false));
+    await flush();
+
+    // Борис в полёте; Вера встаёт в очередь хвостом
+    click(faceBy(container, 'b')!);
+    await flush();
+    click(faceBy(container, 'c')!);
+    await flush();
+    expect(onPickPersona).toHaveBeenCalledTimes(1);
+
+    // Ход стартует, пока Вера в очереди
+    act(() => { root.render(el(true)); });
+
+    // Ответ на Бориса приходит — очередь освобождается, но выбор Веры уже устарел.
+    // Мутация «проверка хода только в момент клика» (убрать turnRef-гейт внутри звена)
+    // красит этот кейс
+    await act(async () => { deferred[0].resolve(); });
+    await flush();
+    expect(onPickPersona, 'тап из очереди ушёл после старта хода').toHaveBeenCalledTimes(1);
+  });
+
+  it('тап без ответа сервера: лицо в ожидании (спиннер), отметка не едет до подтверждения', async () => {
+    const deferred: { resolve: (v?: unknown) => void }[] = [];
+    const onPickPersona = vi.fn(() => new Promise<void>(resolve => { deferred.push({ resolve }); }));
+    const { container } = mount(
+      <WhoToTalkRow personas={[ASYA, BORIS, VERA]} selectedPersonaId="a" onPickPersona={onPickPersona} />,
+    );
+    await flush();
+
+    click(faceBy(container, 'b')!);
+    await flush();
+
+    // Индикация ожидания на тапнутом лице; отметка — всё ещё на Асе (проп не менялся).
+    // Мутация «спиннер убран» красит этот кейс
+    expect(faceBy(container, 'b')!.querySelector('[data-testid="who-face-pending"]'),
+      'на тапнутом лице нет индикации ожидания').toBeTruthy();
+    expect(markedId(container), 'отметка уехала без подтверждения сервера').toBe('a');
+
+    // Ответ пришёл — индикация погасла
+    await act(async () => { deferred[0].resolve(); });
+    await flush();
+    expect(faceBy(container, 'b')!.querySelector('[data-testid="who-face-pending"]'),
+      'индикация ожидания не погасла после ответа').toBeNull();
+  });
+
+  it('два быстрых тапа — у чата personaId последнего тапа (onSessionUpdated → session.personaId → selectedPersonaId)', async () => {
+    // Харнесс повторяет производственную связку: тап → onPickPersona → «сервер»
+    // (deferred-промис) → onSessionUpdated → состояние чата → проп selectedPersonaId.
+    // В отличие от кейса сериализации выше, проп меняется НЕ ручным ре-рендером,
+    // а состоянием — как в проде (ChatPanel: selectedPersonaId={session.personaId})
+    const CHAT = { id: 's1', personaId: 'a' } as Session;
+    const deferred: { resolve: (v?: unknown) => void }[] = [];
+    const onPickPersona = vi.fn(async () => {
+      await new Promise<void>(resolve => { deferred.push({ resolve }); });
+    });
+    function Harness() {
+      const [session, setSession] = useState(CHAT);
+      // Как ChatPanel.handleCompanionChange: запрос к «серверу», затем onSessionUpdated
+      const pick = async (p: Persona) => {
+        await onPickPersona(p);
+        setSession(prev => ({ ...prev, personaId: p.id }));
+      };
+      return (
+        <WhoToTalkRow personas={[ASYA, BORIS, VERA]} selectedPersonaId={session.personaId} onPickPersona={pick} />
+      );
+    }
+    const { container } = mount(<Harness />);
+    await flush();
+
+    click(faceBy(container, 'b')!);
+    click(faceBy(container, 'c')!);
+    await flush();
+    // Сериализация: второй запрос уходит только после завершения первого
+    expect(onPickPersona, 'запросы ушли параллельно').toHaveBeenCalledTimes(1);
+
+    // Сервер принял Бориса — чат обновлён состоянием (не ручным ре-рендером)
+    await act(async () => { deferred[0].resolve(); });
+    await flush();
+    expect(onPickPersona).toHaveBeenCalledTimes(2);
+    expect(markedId(container), 'после первого ответа отметка не на Борисе').toBe('b');
+
+    // Сервер принял Веру — итоговое состояние чата: personaId последнего тапа
+    await act(async () => { deferred[1].resolve(); });
+    await flush();
+    expect(markedId(container), 'у чата personaId не последнего тапа').toBe('c');
   });
 });
 
@@ -206,6 +338,22 @@ describe('В5 · Порядок лиц и хвосты шторки (R-В5)', ()
     await flush();
     expect(faces(container).map(f => f.getAttribute('data-persona-id')))
       .toEqual(['a', 'c', 'b']);
+  });
+
+  it('пантеонные персоны (templateKey) в ряд не входят', async () => {
+    // Пантеон OmO (каталог, templateKey) — как у селектора композера
+    // (CompanionSelector.tsx:169): собеседником его не выбирают. Ом — самый свежий
+    // по updatedAt: без фильтра он встал бы в ряд первым после руководителя.
+    // Мутация «без фильтра templateKey» красит этот кейс
+    const om = { ...mkPersona('om', 'Ом', 'Пантеон', '2026-12-05T00:00:00Z'), templateKey: 'om-key' };
+    const { container } = mount(
+      <WhoToTalkRow personas={[ASYA, BORIS, om]} selectedPersonaId="a" onPickPersona={() => {}} />,
+    );
+    await flush();
+    // Порядок — по updatedAt (Борис 12-02 свежее Аси 12-01); Ома в ряд нет
+    expect(faces(container).map(f => f.getAttribute('data-persona-id')),
+      'пантеонная персона попала в ряд').toEqual(['b', 'a']);
+    expect(faceBy(container, 'om'), 'пантеонная персона в ряду').toBeFalsy();
   });
 
   it('в шторке руководитель подписан «· по умолчанию»', async () => {
@@ -329,5 +477,34 @@ describe('В5 · Шторка «С кем поговорим?»', () => {
     click(create!);
 
     expect(onCreateGroup).toHaveBeenCalledWith(['b', 'c']);
+  });
+});
+
+// ——— Звенья производственной связки в ChatPanel (тот же класс guard'а по исходнику,
+// что ChatPanel.companionGate.test.ts): без этих строк харнесс «два быстрых тапа —
+// у чата personaId последнего тапа» проверял бы зеркало, а не прод — ChatPanel не
+// монтируется в тестах (SignalR/сторы)
+describe('В5 · Связка чата в ChatPanel (guard по исходнику)', () => {
+  const CHAT_PANEL_SRC = readFileSync(fileURLToPath(new URL('../../ChatPanel.tsx', import.meta.url)), 'utf8');
+
+  it('ряд получает состояние чата: selectedPersonaId={session.personaId}, onPickPersona={handlePersonaChange}', () => {
+    expect(CHAT_PANEL_SRC, 'ChatPanel не передаёт personaId чата в ряд').toContain('selectedPersonaId={session.personaId}');
+    expect(CHAT_PANEL_SRC, 'ChatPanel не передаёт обработчик выбора в ряд').toContain('onPickPersona={handlePersonaChange}');
+  });
+
+  it('turnStarted липкий: запрет не снимается, когда очередь опустела (провал отправки)', () => {
+    // Мутация «вернуть turnStarted={pending.length > 0}» красит этот кейс
+    expect(CHAT_PANEL_SRC, 'нет липкого флага старта хода (turnStartedRef)').toContain('if (pending.length > 0) turnStartedRef.current = true;');
+    expect(CHAT_PANEL_SRC, 'ряд получает не липкий флаг').toContain('turnStarted={turnStartedRef.current}');
+  });
+
+  it('handleCompanionChange отклоняет промис после тоста: catch цепочки выбора живой', () => {
+    const at = CHAT_PANEL_SRC.indexOf('const handleCompanionChange = useCallback(');
+    expect(at, 'handleCompanionChange не найден').toBeGreaterThanOrEqual(0);
+    // Мутация «убрать throw e» (вернуть глотание) красит этот кейс
+    expect(
+      CHAT_PANEL_SRC.slice(at, at + 1400),
+      'handleCompanionChange не отклоняет промис после тоста',
+    ).toContain('throw e;');
   });
 });

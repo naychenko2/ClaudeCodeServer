@@ -828,6 +828,9 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       }
     } catch (e) {
       showToast('Собеседник', e instanceof Error ? e.message : 'Не удалось сменить собеседника', 'info');
+      // Промис отклоняется ПОСЛЕ тоста: цепочка выбора (WhoToTalkRow) ловит отказ своим
+      // catch и живёт дальше; fire-and-forget вызовы (селектор композера) гасят на месте
+      throw e;
     }
   }, [companionLocked, project, session.id, session.personaId, onSessionUpdated, items.length, noteCompanionSwitch]);
 
@@ -854,6 +857,12 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       showToast('Групповой чат', e instanceof Error ? e.message : 'Не удалось создать групповой чат', 'info');
     }
   }, []);
+
+  // Старт хода — событие, а не состояние: очередь может опустеть (отмена, провал
+  // отправки первого сообщения), но запрет «выбор после старта хода» не снимается —
+  // сервер бы отказал. Запись при рендере идемпотентна (тот же приём, что projectRef выше)
+  const turnStartedRef = useRef(false);
+  if (pending.length > 0) turnStartedRef.current = true;
 
   // Выбранный .md-агент чата (Session.agentName) — для селектора и индикации в шапке.
   // Если агента нет в списке (файл удалили/вне проекта) — показываем имя как есть.
@@ -3285,7 +3294,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
               <ChatEmptyState hasProject={!!project} hasCLAUDEmd={hasCLAUDEmd} onHint={handleHint}
                 session={session} project={project} onSessionUpdated={onSessionUpdated} isMobile={isMobile}
                 personas={ctxPersonas} selectedPersonaId={session.personaId} onPickPersona={handlePersonaChange}
-                onCreateGroup={handleCreateGroup} turnStarted={pending.length > 0}
+                onCreateGroup={handleCreateGroup} turnStarted={turnStartedRef.current}
                 companionLocked={companionLocked}
                 compact={embedded} greetingAbove={!!personaGreeting} />
             </>
@@ -3600,7 +3609,9 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
             agents={agents ?? []}
             selectedPersona={persona}
             selectedAgentName={session.agentName ?? null}
-            onCompanionChange={handleCompanionChange}
+            // Селектор композера зовёт fire-and-forget (onSelect: (sel) => void):
+            // отказ уже показан тостом внутри handleCompanionChange — гасим здесь
+            onCompanionChange={sel => { handleCompanionChange(sel).catch(() => {}); }}
             canPickCompanion={online}
             companionLocked={companionLocked}
             model={session.model}

@@ -220,6 +220,10 @@ export function NewChatSetup({ session, project, onSessionUpdated, isMobile }: {
 // Не больше пяти лиц в ряду + ячейка «Ещё» (критерий В5 c2)
 const FACE_MAX = 5;
 
+// Таймаут звена цепочки выбора: зависший запрос (HTTP-слой держит до 30 с) не должен
+// блокировать очередь выбора дольше нескольких секунд — следующий тап уходит по таймауту
+export const CHAIN_TIMEOUT_MS = 5000;
+
 export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPersona, onCreateGroup, turnStarted, locked }: {
   personas: Persona[];
   // Руководитель проекта (project.defaultPersonaId) — первое лицо ряда
@@ -245,21 +249,31 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
   const turnRef = useRef(turnStarted === true);
   useEffect(() => { turnRef.current = turnStarted === true; }, [turnStarted]);
 
+  // Тап в ожидании ответа сервера: на лице — спиннер, отметка — только по пропсу
+  // (инвариант «отметка не едет без подтверждения» сохранён, но тап виден отозвавшимся)
+  const [pickingId, setPickingId] = useState<string | null>(null);
+
   // Цепочка сериализации запросов выбора: каждый тап встаёт в хвост, следующий запрос
-  // уходит только после завершения (успех или отказ) предыдущего — порядок тапов
-  // сохраняется и на сервере. Ошибка гасится на месте: тост показывает вызывающий
-  // (ChatPanel), а цепочка обязана жить дальше, иначе следующий тап зависнет навсегда
+  // уходит только после завершения (успех, отказ или таймаут) предыдущего — порядок
+  // тапов сохраняется и на сервере. Звено ограничено таймаутом (CHAIN_TIMEOUT_MS):
+  // зависший запрос не держит очередь дольше нескольких секунд. Catch в звене —
+  // страховка: вызывающий (ChatPanel) гасит отказ тостом и отклоняет промис, цепочка
+  // обязана жить дальше, иначе следующий тап зависнет навсегда
   const chainRef = useRef<Promise<void>>(Promise.resolve());
 
-  // Порядок лиц: руководитель первым, дальше последние по updatedAt; выбранная — всегда в ряду
+  // Порядок лиц: руководитель первым, дальше последние по updatedAt; выбранная — всегда в ряду.
+  // Пантеонные персоны (каталог OmO, templateKey) в ряд не входят — как у селектора
+  // композера (CompanionSelector.tsx:169): собеседником их не выбирают. Полный список
+  // шторки («Ещё») не фильтруется — это новое «+N» прежнего пустого состояния
   const faces = useMemo(() => {
-    const leader = leaderId ? personas.find(p => p.id === leaderId) : undefined;
-    const recent = personas
+    const pickable = personas.filter(p => !p.templateKey);
+    const leader = leaderId ? pickable.find(p => p.id === leaderId) : undefined;
+    const recent = pickable
       .filter(p => p.id !== leader?.id)
       .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
       .slice(0, FACE_MAX - (leader ? 1 : 0));
     let list = [...(leader ? [leader] : []), ...recent];
-    const selected = selectedPersonaId ? personas.find(p => p.id === selectedPersonaId) : undefined;
+    const selected = selectedPersonaId ? pickable.find(p => p.id === selectedPersonaId) : undefined;
     if (selected && !list.some(p => p.id === selected.id)) {
       list = [...list.slice(0, FACE_MAX - 1), selected];
     }
@@ -269,12 +283,24 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
   const pick = (p: Persona) => {
     // Первый ход стартовал — выбор устарел: сервер бы отказал, запрос не уходит
     if (turnRef.current) return;
+    setPickingId(p.id);
     chainRef.current = chainRef.current.then(async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await onPickPersona(p);
+        // Ход успел стартовать, пока тап стоял в очереди, — выбор устарел, не отправляем
+        if (turnRef.current) return;
+        await Promise.race([
+          Promise.resolve(onPickPersona(p)),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('chain-timeout')), CHAIN_TIMEOUT_MS);
+          }),
+        ]);
       } catch {
-        // отказ — ряд показывает прежнего (отметка идёт от selectedPersonaId);
+        // отказ или таймаут — ряд показывает прежнего (отметка идёт от selectedPersonaId);
         // тост-ошибка на стороне вызывающего
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        setPickingId(prev => (prev === p.id ? null : prev));
       }
     });
   };
@@ -310,6 +336,7 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
               data-testid="who-face"
               data-persona-id={p.id}
               aria-pressed={marked}
+              aria-busy={pickingId === p.id || undefined}
               title={locked ? COMPANION_LOCKED_HINT : `Поговорить с «${personaLabel(p)}»`}
               onClick={() => pick(p)}
               style={{
@@ -332,6 +359,21 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                   }}>
                     <Check size={10} strokeWidth={3} style={{ color: C.onAccent, display: 'block' }} />
+                  </span>
+                )}
+                {/* Тап в ожидании ответа: спиннер поверх аватара. Отметка (галочка)
+                    при этом не едет — она только по пропсу selectedPersonaId */}
+                {pickingId === p.id && (
+                  <span
+                    data-testid="who-face-pending"
+                    aria-hidden="true"
+                    style={{
+                      position: 'absolute', inset: 0, borderRadius: R.full,
+                      background: C.bgCard, opacity: 0.8,
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    }}
+                  >
+                    <span className="tool-spinner" style={{ width: 16, height: 16, borderWidth: 2 }} />
                   </span>
                 )}
               </span>

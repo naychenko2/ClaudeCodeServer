@@ -81,7 +81,6 @@ test('С-1 · шторка Контекста чата проекта откры
 test('С-2 · скриншоты ключевых мобильных экранов 360', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 780 });
   await loginViaUi(page, 'admin', '12345');
-  const mkdir = test.info().outputDir;
   await page.goto(`/?qa=${Date.now()}#/chats`);
   await page.waitForTimeout(4500);
   await page.screenshot({ path: `${OUT}/360-chats.png` });

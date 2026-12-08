@@ -16,8 +16,6 @@ import { api, login, type Api } from './helpers';
 // Недостижимость текстов отказа зафиксирована в отчёте задачи как расхождение
 // с формулировкой критерия (экран рисует deniedText, но открыть его не из чего).
 
-const PREFIX = 'qa-mob-power-';
-
 let request: APIRequestContext;
 let token: string;
 let client: Api;

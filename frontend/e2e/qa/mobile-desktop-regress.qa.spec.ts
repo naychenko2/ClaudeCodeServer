@@ -1,5 +1,4 @@
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
-import { api, login, type Api } from './helpers';
 
 // Вера · приёмка мобильной переделки (задача a5988083) · блок «Регрессия десктопа 1280».
 // Живой стенд feat/mobile-unified-ui (:5560).
@@ -10,11 +9,8 @@ import { api, login, type Api } from './helpers';
 //         MobileSheet); экран питания открывается (контроль уже в mobile-power-remote П-5);
 //   Д-3 — на 360 таббар «Разделы» есть, высота 64 (TB.tabbarMobile).
 
-const PREFIX = 'qa-mob-dreg-';
-
+// Десктопная регрессия ходит только через UI: авторизованный API-клиент не нужен
 let request: APIRequestContext;
-let token: string;
-let client: Api;
 
 async function loginViaUi(page: Page, username: string, password: string) {
   await page.goto('/#/home');
@@ -41,8 +37,6 @@ test.describe.configure({ mode: 'serial' });
 
 test.beforeAll(async ({ playwright, baseURL }) => {
   request = await playwright.request.newContext({ baseURL });
-  token = await login(request);
-  client = api(request, token);
 });
 
 test.afterAll(async () => {

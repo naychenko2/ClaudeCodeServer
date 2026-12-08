@@ -19,7 +19,6 @@ import { api, login, type Api } from './helpers';
 // (:18111) и провайдер «qa-mock» из конфига стенда; настоящие модели не трогаем.
 
 const PREFIX = 'qa-mob-chat-';
-const OUT = '.cc-attachments/qa-mobile-new-chat';
 
 let request: APIRequestContext;
 let token: string;
@@ -159,6 +158,8 @@ test('В5-3 · отказ сервера: тост «Сервер не отве�
 
   const target = row.nth(2);
   const targetId = await target.getAttribute('data-persona-id');
+  // сужение string|null → string: ниже targetId уходит в toHaveAttribute
+  if (!targetId) throw new Error('data-persona-id у целевой персоны отсутствует');
   await target.click();
 
   const text = await toastText(page);

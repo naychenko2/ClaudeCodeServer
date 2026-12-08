@@ -265,8 +265,14 @@ public abstract class SessionManagerTestBase : IDisposable
             s.AddSingleton<global::ClaudeHomeServer.Services.Composition.ISessionBroadcaster>(_broadcaster);
             s.AddSingleton<global::ClaudeHomeServer.Services.CodeGraph.ICodeGraphInspector>(_graphInspector);
             s.AddSingleton<global::ClaudeHomeServer.Services.Tasks.TaskManager>(_taskStore);
+            ConfigureTestHost(s);
         }).Manager;
     }
+
+    // Хук конфигурации контейнера для наследников (шаг C2C3): зовётся ПОСЛЕДНИМ внутри Build —
+    // регистрации наследника выигрывают (MS DI last-wins). Пустой по умолчанию: контейнер базы
+    // прежний, поведение остальных тестов не меняется.
+    protected virtual void ConfigureTestHost(IServiceCollection services) { }
 
     public void Dispose()
     {

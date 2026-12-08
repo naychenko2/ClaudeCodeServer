@@ -5,13 +5,13 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace ClaudeHomeServer.Tests.Services;
 
-// ADR-043 I9 / шаг A3: при выключенной подсистеме tasks шов IFeatureEngineWake резолвится
+// ADR-043 I9 / шаги A3+C2C3: при выключенной подсистеме tasks шов IFeatureEngineWake резолвится
 // в no-op и не бросает. НЕ через TestWebApplicationFactory: хост с выключенной tasks не
 // поднимается вовсе (та же грабля, что у TasksPrivateChatDoorTests M3 — TeamWaveService
 // требует TaskManager), здесь — отдельный ServiceCollection и НАСТОЯЩИЙ AddCore (не копия
 // снипета: убери регистрацию NoFeatureEngineWake из CoreRegistration — тест покраснеет).
-// Настоящая реализация (TeamFeatureEngineWake) приедет с C2C3 и регистрируется в
-// TasksSubsystem; в A3 шов ещё не зовётся.
+// С C2C3 боевую реализацию (TeamFeatureEngineWake) регистрирует Program.cs после AddSubsystems
+// (гейт подсистемы); здесь контейнер из одной вертикали — заглушка из TasksSubsystem.
 public class FeatureEngineWakeSeamTests
 {
     private static ServiceProvider Container(bool tasksEnabled)
@@ -50,11 +50,11 @@ public class FeatureEngineWakeSeamTests
     }
 
     // ADR-043 I9 / ревью M4 (дефект 01937d1e): при ВКЛЮЧЁнной Tasks шов резолвится из
-    // TasksSubsystem (пока no-op-заглушка; настоящая реализация TeamFeatureEngineWake
-    // приедет в C2C3). AddSubsystems зовёт Register только при включённой подсистеме
-    // (дефолт true) — прямой вызов Register имитирует включённый режим. Мутация — убрать
-    // регистрацию шва из TasksSubsystem → этот тест и CompositionNamespaceResolutionTests
-    // краснеют (шов при включённой Tasks резолвиться больше нечем).
+    // TasksSubsystem (no-op-заглушка; боевую реализацию поверх неё ставит Program.cs —
+    // MS DI берёт последнюю регистрацию). AddSubsystems зовёт Register только при включённой
+    // подсистеме (дефолт true) — прямой вызов Register имитирует включённый режим. Мутация —
+    // убрать регистрацию шва из TasksSubsystem → этот тест и CompositionNamespaceResolutionTests
+    // краснеют (шов при включённой Tasks резолвиться больше нечем в этом контейнере).
     [Fact]
     public void TasksВключена_ШовРезолвитсяИзTasksSubsystem()
     {

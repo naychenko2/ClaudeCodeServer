@@ -753,6 +753,19 @@ builder.Services.AddSubsystems(builder.Configuration,
     // обязательных зависимостей от неё вне вертикали нет.
     new ClaudeHomeServer.Services.ChatSearch.ChatSearchSubsystem());
 
+// ADR-043 §4 (шаг C2C3): реализация шва пробуждения движка штаб-фичи — ПОСЛЕ AddSubsystems:
+// MS DI резолвит последнюю регистрацию, и только так TeamFeatureEngineWake перезаписывает
+// заглушку NoFeatureEngineWake из TasksSubsystem (TasksSubsystem.cs:80). Гейт подсистемы
+// обязателен: при выключенной tasks регистрирует заглушку CoreRegistration.cs:132, и инвариант
+// I9 («шов резолвится в любой конфигурации») требует оставить заглушку последней. До первого
+// тика сторожа реализация резолвится лениво (FeatureWatchService берёт шов GetService-ом per
+// tick), сбой конструктора не валит старт; сбой WakeAsync ловят обе стороны шва (NotMine).
+if (ClaudeHomeServer.Services.Composition.SubsystemGate.IsEnabled(builder.Configuration, "tasks"))
+{
+    builder.Services.AddSingleton<ClaudeHomeServer.Services.Composition.IFeatureEngineWake,
+        ClaudeHomeServer.Services.Team.TeamFeatureEngineWake>();
+}
+
 // Строки ядра состава (S2b-1): функциональность продукта, которая не `IAppSubsystem` —
 // сессии и чат, проекты, вход, файлы. Они всегда в процессе, гейта не имеют и в панели
 // «Компоненты» показываются отдельной группой без тумблеров (canDisable=false,

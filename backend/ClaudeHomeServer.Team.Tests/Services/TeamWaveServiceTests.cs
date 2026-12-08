@@ -1597,9 +1597,13 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         _tasks.GetById(failed.Id)!.Description.Should().NotContain("Повторная попытка");
     }
 
-    [Fact]
+    [Fact(Skip = WatchdogFeatureSkip)]
     public async Task СторожВолн_ВолнаМолчитДольшеТаймаута_ПоднимаетКарточку()
     {
+        // C2C3: для штаб-фичи (единственной стадии Wave при вычисляемой стадии) таймаут
+        // волны доставляет единый будильник (TeamFeatureEngineWake → AlarmTickAsync,
+        // карточка той же сборкой BuildWaveStalledCard); сторож на штаб-фичах молчит.
+        // Тело сохранено как документация прежнего поведения сторожа легаси-штабов.
         var (session, plan) = await MakeRunningStabAsync("wave-stalled");
         var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
         // Волна не подаёт признаков жизни четыре часа — при дефолтном таймауте это зависание.
@@ -1628,6 +1632,26 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         await _sut.CheckStalledWavesAsync();
 
         StageOf(session.Id).Should().Be(TeamImplementStage.Wave);
+    }
+
+    // ADR-043 I2 (шаг C2C3): штаб-фичу сторож волн не тикает — таймаут волны доставляет
+    // единый будильник (TeamFeatureEngineWake → AlarmTickAsync). Мутация — снять пропуск
+    // в CheckStalledWavesAsync → красный.
+    [Fact]
+    public async Task СторожВолн_ШтабФича_Молчит()
+    {
+        var (session, plan) = await MakeRunningStabAsync("watch-skip-feature", autoWaves: false);
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        var aged = DateTime.UtcNow.AddHours(-4);
+        foreach (var t in first) _tasks.GetById(t.Id)!.UpdatedAt = aged;
+
+        await _sut.CheckStalledWavesAsync();
+
+        var open = await ((ITeamHistoryStore)_sessions).GetOpenTeamEscalationsAsync(session.Id);
+        open.Where(c => c.Kind == TeamEscalationKind.WaveStalled)
+            .Should().BeEmpty("штаб-фича: таймаут волны доставляет единый будильник, не сторож");
+        StageOf(session.Id).Should().Be(TeamImplementStage.Wave,
+            "сторож не поднимает карточку — стадия остаётся «волна»");
     }
 
     // C1b1 c3: сторож берёт активность из снапшота (UpdatedAt задач): задачи свежие —
@@ -1960,6 +1984,13 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     // стадии не срабатывает — дефект 823e0f41.
     private const string DeadZoneUnreachableSkip =
         "C1c (I5): ветка мёртвой зоны сторожа недостижима при вычисляемой стадии — дефект 823e0f41";
+
+    // C2C3 (ADR-043 I2): таймаут волны штаб-фичи доставляет единый будильник (TeamFeatureEngineWake
+    // → AlarmTickAsync, сборка BuildWaveStalledCard), сторож волн на штаб-фичах молчит
+    // (пропуск в CheckStalledWavesAsync) — прежняя карточка от сторожа недостижима; тело
+    // теста сохранено как документация снятого поведения.
+    private const string WatchdogFeatureSkip =
+        "C2C3 (ADR-043 I2): сторож волн штаб-фичи молчит — таймаут волны доставляет единый будильник";
 
     [Fact(Skip = DeadZoneUnreachableSkip)]
     public async Task СторожВолн_МёртваяЗона_ЗакрытаяВолнаБезРаздачи_ПоднимаетКарточкуРовноОдинРаз()
@@ -2389,14 +2420,24 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     [Fact]
     public async Task КарточкаЗависшейВолны_КнопкаСнять_ЗакрываетПодЗадачу()
     {
+        // C2C3: карточку таймаута волны штаб-фичи публикует единый будильник; предмет теста —
+        // путь кнопки «Снять», поэтому карточку поднимает RaiseEscalationAsync той же сборкой,
+        // что и BuildWaveStalledCard будильника (одна молчащая под-задача → TaskId честен).
         var (session, plan) = await MakeRunningStabAsync("qa-stalled-drop");
         var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-        // C1b1: тишина волны считается по задачам ( сторож читает BuildWaveSnapshot),
-        // а не по отсечкам WaveStartedAt/WaveActivityAt.
         var aged = DateTime.UtcNow.AddHours(-5);
         foreach (var t in first) _tasks.GetById(t.Id)!.UpdatedAt = aged;
 
-        await _sut.CheckStalledWavesAsync();
+        await _sut.RaiseEscalationAsync(session, new TeamEscalation
+        {
+            Kind = TeamEscalationKind.WaveStalled,
+            Title = TeamImplementPrompts.EscalationTitle(TeamEscalationKind.WaveStalled,
+                first[0].Title),
+            Details = "Волна 1 молчит дольше таймаута.",
+            TaskId = first[0].Id,
+            Wave = 1,
+            Actions = TeamEscalationActions.For(TeamEscalationKind.WaveStalled),
+        });
 
         var card = (await ((ITeamHistoryStore)_sessions).GetOpenTeamEscalationsAsync(session.Id))
             .Single(c => c.Kind == TeamEscalationKind.WaveStalled);

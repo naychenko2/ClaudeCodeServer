@@ -72,11 +72,12 @@ public sealed class TasksSubsystem : IAppSubsystem
         services.AddSingleton<TaskManager>();
         // Шов «чат привязан к фиче?» для SessionManager (S2d-7b-2): живёт рядом с TaskManager
         services.AddSingleton<ClaudeHomeServer.Services.IFeatureChatLinks, FeatureChatLinks>();
-        // ADR-043 I9 (шаг A3, дефект 01937d1e, ревью M4): шов пробуждения движка фичи. Пока
-        // no-op-заглушка («не моё» на любое пробуждение) — настоящая реализация
-        // TeamFeatureEngineWake приедет в C2C3 и заменит эту регистрацию. При выключенной
-        // Tasks шов регистрирует CoreRegistration (NoFeatureEngineWake): инвариант I9 —
-        // резолвится в любой конфигурации.
+        // ADR-043 I9 (шаг A3, дефект 01937d1e, ревью M4): шов пробуждения движка фичи —
+        // no-op-заглушка («не моё» на любое пробуждение). С C2C3 боевую реализацию
+        // (TeamFeatureEngineWake) регистрирует Program.cs ПОСЛЕ AddSubsystems: MS DI берёт
+        // последнюю регистрацию, так что здесь заглушка остаётся для контейнеров из одной
+        // вертикали (тесты шва). При выключенной Tasks шов регистрирует CoreRegistration
+        // (NoFeatureEngineWake): инвариант I9 — резолвится в любой конфигурации.
         services.AddSingleton<IFeatureEngineWake, NoFeatureEngineWake>();
         // Форвардер, а не вторая регистрация: иначе второй экземпляр `TaskManager`
         // перезаписывает статические резолверы на `Session` и иерархия чатов для новых задач

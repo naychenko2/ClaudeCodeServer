@@ -857,6 +857,196 @@ public class FeatureWatchServiceTests : IDisposable
         store.Load(LocalExecutorFlowKit.Owner).WakesUsed[epic.Id].Should().Be(2);
     }
 
+    // === C2C3: единый будильник — реакция → движок → напоминание ===
+
+    // I1/c2: пауза снялась, доставка карточки снятия потерялась — живые пометки остались.
+    // Будильник забирает их CAS (TakeReportReactionsPending) и называет доклады той же
+    // формулировкой, что карточка снятия паузы, ровно в одной карточке; повторный тик
+    // после кулдауна идёт обычным напоминанием БЕЗ строки про доклады (названы один раз).
+    [Fact]
+    public async Task ПаузаСнята_ДоставкаПотеряна_ОднаКарточкаСДокладами()
+    {
+        var epic = Arrange();
+        var step = _kit.NewStep(epic, "S1", order: 1);
+        step.ReportReactionPendingAt = T0.AddMinutes(-30);
+        step.ReportReactionPendingReason = "feature_paused";
+        var sut = Sut();
+
+        await sut.TickAsync(T0);
+
+        var card = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        card.Text.Should().Contain("Доклады за паузу без реакции: «Шаг S1» (id: " + step.Id + ")");
+        card.Text.Should().Contain("awaitingHuman");
+        var store = new FeatureWatchStateStore(_kit.StateDir);
+        store.Load(LocalExecutorFlowKit.Owner).WakesUsed[epic.Id].Should().Be(1,
+            "реакция — пробуждение фичи: бюджет растёт");
+
+        // Повторный тик после кулдауна: доклады уже названы — дублей называния нет.
+        _kit.Sender.Sent.Clear();
+        await sut.TickAsync(T0.AddMinutes(61));
+        var reminder = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        reminder.Text.Should().NotContain("Доклады за паузу без реакции");
+    }
+
+    // Отказ доставки карточки реакции: пометки возвращаются (Restore), счётчик бюджета
+    // не растёт — следующий тик или повторное снятие паузы назовут доклады снова.
+    [Fact]
+    public async Task ПаузаСнята_ДоставкаСорвалась_ПометкиВозвращены()
+    {
+        var epic = Arrange();
+        var step = _kit.NewStep(epic, "S1", order: 1);
+        step.ReportReactionPendingAt = T0.AddMinutes(-30);
+        step.ReportReactionPendingReason = "feature_paused";
+        _kit.Sender.Succeed = false;
+        var sut = Sut();
+
+        await sut.TickAsync(T0);
+
+        _kit.Sender.Sent.Should().BeEmpty();
+        step.ReportReactionPendingAt.Should().NotBeNull("карточка не ушла — пометки возвращены");
+        new FeatureWatchStateStore(_kit.StateDir).Load(LocalExecutorFlowKit.Owner)
+            .WakesUsed.GetValueOrDefault(epic.Id).Should().Be(0, "доставленных будильников не было");
+    }
+
+    // c3: бюджет исчерпан → карточка FeatureStalled человеку (одна — Escalated глушит повтор),
+    // WakesUsed у потолка не растёт, пробуждений нет.
+    [Fact]
+    public async Task БюджетИсчерпан_FeatureStalledБезРостаСчётчика()
+    {
+        var epic = Arrange();
+        _cfg["Orchestration:FeatureWatch:MaxWakesPerIteration"] = "2";
+        new FeatureWatchStateStore(_kit.StateDir).Save(LocalExecutorFlowKit.Owner,
+            new FeatureWatchOwnerState
+            {
+                WakesUsed = { [epic.Id] = 2 },
+            });
+        var sut = Sut();
+
+        await sut.TickAsync(T0);
+
+        var published = _kit.Channel.Published.Should().ContainSingle().Subject;
+        published.Card.Kind.Should().Be(TeamEscalationKind.FeatureStalled);
+        published.Card.Details.Should().Contain("Бюджет пробуждений исчерпан: 2 из 2");
+        _kit.Sender.Sent.Should().BeEmpty("пробуждений нет — только карточка человеку");
+        var store = new FeatureWatchStateStore(_kit.StateDir);
+        store.Load(LocalExecutorFlowKit.Owner).WakesUsed[epic.Id].Should().Be(2,
+            "у потолка счётчик не растёт");
+
+        // Повторный тик: карточка висит (Escalated) — дублей нет.
+        _kit.Channel.Published.Clear();
+        await sut.TickAsync(T0.AddMinutes(5));
+        _kit.Channel.Published.Should().BeEmpty();
+    }
+
+    // c3: сброс бюджета — только кнопкой «Продолжить» (HandleAsync), автосбросов нет.
+    [Fact]
+    public async Task Продолжить_СбрасываетБюджет()
+    {
+        var epic = Arrange();
+        _cfg["Orchestration:FeatureWatch:MaxWakesPerIteration"] = "2";
+        new FeatureWatchStateStore(_kit.StateDir).Save(LocalExecutorFlowKit.Owner,
+            new FeatureWatchOwnerState { WakesUsed = { [epic.Id] = 2 } });
+        var sut = Sut();
+        await sut.TickAsync(T0);
+        var esc = _kit.Channel.Published.Single().Card;
+
+        await sut.HandleAsync(LocalExecutorFlowKit.Owner, epic.Id, esc.Id, "continue");
+
+        new FeatureWatchStateStore(_kit.StateDir).Load(LocalExecutorFlowKit.Owner)
+            .WakesUsed[epic.Id].Should().Be(0, "сброс только кнопкой «Продолжить»");
+        _kit.Sender.Sent.Should().ContainSingle("пинок оркестратору уходит сразу");
+    }
+
+    // Шаг 2 тика: движок Mine — напоминание молчит, бюджет растёт (MarkWoken).
+    [Fact]
+    public async Task ДвижокMine_НапоминаниеМолчит()
+    {
+        Arrange();
+        var wake = new FakeWake(FeatureWakeVerdict.Mine);
+        var sut = Sut();
+        sut.Wake = wake;
+
+        await sut.TickAsync(T0);
+
+        wake.Calls.Should().Be(1);
+        _kit.Sender.Sent.Should().BeEmpty("будильник этого тика — движок");
+        new FeatureWatchStateStore(_kit.StateDir).Load(LocalExecutorFlowKit.Owner)
+            .WakesUsed.GetValueOrDefault(
+                _kit.Tasks.GetAll().First(t => t.Role == TaskRoles.Feature).Id).Should().Be(1);
+    }
+
+    // NotMine — будильник доходит до общего напоминания (как раньше).
+    [Fact]
+    public async Task ДвижокNotMine_НапоминаниеИдёт()
+    {
+        Arrange();
+        var wake = new FakeWake(FeatureWakeVerdict.NotMine);
+        var sut = Sut();
+        sut.Wake = wake;
+
+        await sut.TickAsync(T0);
+
+        wake.Calls.Should().Be(1);
+        var card = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        card.Text.Should().Contain("простаивает");
+        var epicId = _kit.Tasks.GetAll().First(t => t.Role == TaskRoles.Feature).Id;
+        new FeatureWatchStateStore(_kit.StateDir).Load(LocalExecutorFlowKit.Owner)
+            .WakesUsed.GetValueOrDefault(epicId).Should().Be(1);
+    }
+
+    // Сбой шва движка — напоминание как раньше (сбой шва не валит тик).
+    [Fact]
+    public async Task ДвижокБросает_НапоминаниеИдёт()
+    {
+        Arrange();
+        var wake = new FakeWake(FeatureWakeVerdict.NotMine) { Throw = new IOException("шов упал") };
+        var sut = Sut();
+        sut.Wake = wake;
+
+        await sut.TickAsync(T0);
+
+        _kit.Sender.Sent.Should().ContainSingle("напоминание идёт при сбое шва");
+    }
+
+    // Срок от <waiting> (минимум сроков): чат ждёт по маркеру дольше Loop:WaitingTickSeconds —
+    // будильник будит раньше порога простоя; в карточке названа причина ожидания.
+    [Fact]
+    public async Task ОжиданиеMarkerаПоСроку_Будит()
+    {
+        Arrange(idleMinutes: 0); // простой ещё не дошёл до порога — будит только срок <waiting>
+        _kit.Sessions.GetById(LocalExecutorFlowKit.KeyChat)!.WorkLoop = new SessionWorkLoop
+        {
+            Phase = "waiting",
+            WaitingReason = "ответа с чужой сессии",
+            WaitingSince = T0.AddMinutes(-10),
+        };
+        var sut = Sut();
+
+        await sut.TickAsync(T0);
+
+        var card = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        card.Text.Should().Contain("ждёт по маркеру");
+        card.Text.Should().Contain("ответа с чужой сессии");
+    }
+
+    // Свежий срок (< Loop:WaitingTickSeconds) и свежая активность — будильник молчит.
+    [Fact]
+    public async Task ОжиданиеMarkerаНеПоСроку_Молчит()
+    {
+        Arrange(idleMinutes: 0);
+        _kit.Sessions.GetById(LocalExecutorFlowKit.KeyChat)!.WorkLoop = new SessionWorkLoop
+        {
+            Phase = "waiting",
+            WaitingReason = "ответа с чужой сессии",
+            WaitingSince = T0,
+        };
+        var sut = Sut();
+
+        await sut.TickAsync(T0);
+
+        _kit.Sender.Sent.Should().BeEmpty();
+    }
+
     // ADR-043 §4: потолок бюджета читается из Orchestration:FeatureWatch:MaxWakesPerIteration
     // (применение потолка и сброс — C2C3; здесь проверяется чтение конфига).
     [Fact]
@@ -867,6 +1057,21 @@ public class FeatureWatchServiceTests : IDisposable
         Sut().MaxWakesPerIteration.Should().Be(3);
         _cfg["Orchestration:FeatureWatch:MaxWakesPerIteration"] = "0";
         Sut().MaxWakesPerIteration.Should().Be(1, "Math.Max(1, …) — потолок не меньше единицы");
+    }
+}
+
+// Подставной шов движка (шаг 2 тика): вердикт задаёт тест, Throw имитирует сбой шва.
+internal sealed class FakeWake(FeatureWakeVerdict verdict) : IFeatureEngineWake
+{
+    public int Calls { get; private set; }
+    public Exception? Throw;
+
+    public Task<FeatureWakeVerdict> WakeAsync(string ownerId, string featureId,
+        string keySessionId, DateTime nowUtc)
+    {
+        Calls++;
+        if (Throw is not null) throw Throw;
+        return Task.FromResult(verdict);
     }
 }
 

@@ -1475,6 +1475,10 @@ public class TeamWaveService
         foreach (var session in _sessions.GetTeamImplementSessions())
         {
             if (session.TeamImplement is not { } team) continue;
+            // ADR-043 I2 (шаг C2C3): для штаб-фичи таймаут волны доставляет единый будильник
+            // (AlarmTickAsync через шов IFeatureEngineWake) — иначе карточка таймаута уходила
+            // бы дважды (сторож + будильник). Сторож остаётся легаси-штабам (FeatureId == null).
+            if (team.FeatureId is not null) continue;
             // C1b1: стадия — через единый читатель; номер волны и активность — вычисленные
             // (WaveView / BuildWaveSnapshot); C1c: хранимых отсечек сторожа нет.
             var stage = TeamStageReader.Read(session.Id, team, _history, _run, _tasks, _log);
@@ -1498,27 +1502,90 @@ public class TeamWaveService
             if (DateTime.UtcNow - lastActivity < _waveTimeout) continue;
 
             var stalled = view.Tasks.Where(t => t.Status != TaskItemStatus.Done).ToList();
-            await RaiseEscalationAsync(session, new TeamEscalation
-            {
-                Kind = TeamEscalationKind.WaveStalled,
-                Title = TeamImplementPrompts.EscalationTitle(TeamEscalationKind.WaveStalled,
-                    stalled.FirstOrDefault()?.Title ?? $"волна {view.Wave}"),
-                Details = $"Волна {view.Wave} идёт дольше {_waveTimeout.TotalMinutes:0} минут и не закрывается. " +
-                          (stalled.Count > 0
-                              ? "Молчат задачи: " + string.Join(", ", stalled.Select(t => $"«{t.Title}»")) + "."
-                              : "Незакрытых задач волны не видно — возможно, они удалены."),
-                // D3 (приёмка круга 2): «Снять» работает только с TaskId, а он честен лишь когда
-                // молчит РОВНО ОДНА под-задача — иначе кнопка сняла бы первую попавшую, а не ту,
-                // что выбрал человек. При нескольких (или ни одной) молчащих берём набор без «Снять».
-                TaskId = stalled.Count == 1 ? stalled[0].Id : null,
-                Wave = view.Wave,
-                Actions = stalled.Count == 1
-                    ? TeamEscalationActions.For(TeamEscalationKind.WaveStalled)
-                    : TeamEscalationActions.WithoutDrop(),
-            });
+            await RaiseEscalationAsync(session, BuildWaveStalledCard(view, stalled));
             _log.LogWarning("Волна {Wave} чата-штаба {SessionId} не двигается дольше таймаута",
                 view.Wave, session.Id);
         }
+    }
+
+    // ADR-043 §4 (шаг C2C3): карточка таймаута волны — одна сборка на два звонка: сторож
+    // легаси-штабов (CheckStalledWavesAsync) и единый будильник штаб-фичи (AlarmTickAsync).
+    private TeamEscalation BuildWaveStalledCard((int Wave, int Planned, List<TaskItem> Tasks) view,
+        List<TaskItem> stalled)
+    {
+        return new TeamEscalation
+        {
+            Kind = TeamEscalationKind.WaveStalled,
+            Title = TeamImplementPrompts.EscalationTitle(TeamEscalationKind.WaveStalled,
+                stalled.FirstOrDefault()?.Title ?? $"волна {view.Wave}"),
+            Details = $"Волна {view.Wave} идёт дольше {_waveTimeout.TotalMinutes:0} минут и не закрывается. " +
+                      (stalled.Count > 0
+                          ? "Молчат задачи: " + string.Join(", ", stalled.Select(t => $"«{t.Title}»")) + "."
+                          : "Незакрытых задач волны не видно — возможно, они удалены."),
+            // D3 (приёмка круга 2): «Снять» работает только с TaskId, а он честен лишь когда
+            // молчит РОВНО ОДНА под-задача — иначе кнопка сняла бы первую попавшую, а не ту,
+            // что выбрал человек. При нескольких (или ни одной) молчащих берём набор без «Снять».
+            TaskId = stalled.Count == 1 ? stalled[0].Id : null,
+            Wave = view.Wave,
+            Actions = stalled.Count == 1
+                ? TeamEscalationActions.For(TeamEscalationKind.WaveStalled)
+                : TeamEscalationActions.WithoutDrop(),
+        };
+    }
+
+    // ADR-043 §4 (шаг C2C3): единый будильник штаб-фичи — движок пробуждает конвейер на тике
+    // сторожа фичи (FeatureWatchService), когда общий срок будильника вышел (минимум из порога
+    // простоя и срока ожидания по маркеру <waiting>). Стадия Wave:
+    // (а) мёртвая зона (волна закрыта, следующая раздаваема): одна дверь раздачи
+    //     StartWaveCoreAsync под локом волны, trigger StateCatchUp — бюджет проверяется там же
+    //     (исчерпание → карточка BudgetExhausted), снятые авто-волны → гейт-карточка
+    //     (RaiseWaveGateAsync); held/stopped — молчание, человек сказал «стоп» или отвечает.
+    // (б) таймаут волны: активная волна молчит дольше TeamImplement:WaveTimeoutMinutes от
+    //     последней активности волны (BuildWaveSnapshot.LastActivityAt — задачи + ходы детей +
+    //     живой прогон) — карточка WaveStalled той же сборкой, что у CheckStalledWavesAsync.
+    // true — движок взял пробуждение (Mine), false — движку нечего делать (NotMine → напоминание).
+    internal async Task<bool> AlarmTickAsync(Session session, DateTime now)
+    {
+        var team = session.TeamImplement!;
+        // M2: движок не двигает конвейер поверх стадий, ждущих человека (интервью, подтверждение
+        // плана, «ждёт решения») — тот же гард, что у раздачи внутри StartWaveCoreAsync.
+        var stage = TeamStageReader.Read(session.Id, team, _history, _run, _tasks, _log);
+        if (stage != TeamImplementStage.Wave) return false;
+        var snap = BuildWaveSnapshot(session, _dir.ListChildren(session.Id));
+        if (snap is null) return false;
+
+        // (а) Мёртвая зона: активных задач волны нет — следующий уровень либо роздан, либо нет.
+        if (snap.TasksActive == 0)
+        {
+            if (team.Stopped) return false;
+            if (team.PlanCardId is not { } planId) return false;
+            var plan = await _history.GetTeamPlanAsync(session.Id, planId);
+            if (plan is null) return false;
+            var ownerId = session.OwnerId
+                ?? (session.ProjectId is { } pid ? _projects.GetById(pid)?.OwnerId : null);
+            if (ownerId is null) return false;
+            var afterGraph = BuildAfterGraph(session, team.FeatureId, plan);
+            var routeStageIds = GetRouteStageIds(team);
+            Func<string, bool> isTaskDone = id => _tasks.GetById(id)?.Status == TaskItemStatus.Done;
+            var freeSlots = _roster?.SlotsFor(ownerId, session.ProjectId)?.Free;
+            var (nextWave, subtasks) = SelectWave(plan, isTaskDone, afterGraph, freeSlots, routeStageIds);
+            if (subtasks.Count == 0) return false; // раздаваемой волны нет — движку нечего делать
+            var started = await StartWaveCoreAsync(session, plan, TeamWaveTrigger.StateCatchUp);
+            // Mine: раздача состоялась, ИЛИ раздача подняла карточку (гейт при снятых авто-волнах
+            // / исчерпание бюджета) — обе являются пробуждением. Тишина (held/plan-гарды) — NotMine.
+            // Оба поля не мутируются ветками гейта/бюджета, перечитывание честно.
+            var budgetExceeded = team.Budget.ExceededReasonForWave(subtasks.Count) is not null;
+            return started.Count > 0 || !team.AutoWaves || budgetExceeded;
+        }
+
+        // (б) Таймаут волны: активная волна молчит дольше _waveTimeout от последней активности.
+        if (now - snap.LastActivityAt < _waveTimeout) return false;
+        var stalled = snap.WaveTasks.Where(t => t.Status != TaskItemStatus.Done).ToList();
+        await RaiseEscalationAsync(session, BuildWaveStalledCard(
+            (snap.WaveNumber, snap.PlannedWaves, [.. snap.WaveTasks]), stalled));
+        _log.LogWarning("Волна {Wave} штаб-фичи {SessionId} не двигается дольше таймаута — карточка будильника",
+            snap.WaveNumber, session.Id);
+        return true;
     }
 
     // C1c: при вычисляемой стадии эта ветка фактами недостижима — см. дефект 823e0f41;

@@ -1539,6 +1539,24 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         return links.KeyFeatureIdOf(_store.ResolveOwnerId(chat) ?? callerOwnerId, sessionId) is not null;
     }
 
+    // ADR-043 I2 (шаг C2C3): чат — ключевой чат фичи для ПРАВИЛ (IsFeatureCoordinatorChat —
+    // то же правило, по которому идут доклады, см. FeatureChatLinks). Сбой шва или нет шва —
+    // false: тик ожидания идёт по-старому («потерянное пробуждение хуже лишнего»).
+    private bool IsFeatureCoordinatorChatSafe(Session chat)
+    {
+        try
+        {
+            if (_services?.GetService<IFeatureChatLinks>() is not { } links) return false;
+            var ownerId = ResolveOwnerId(chat);
+            return ownerId is not null && links.IsFeatureCoordinatorChat(ownerId, chat.Id);
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Шов привязок чата к фиче: сбой — тик ожидания идёт по-старому для {SessionId}", chat.Id);
+            return false;
+        }
+    }
+
     /// <summary>Явно перевести чат с окна 1M на базовое (200K): срезать суффикс [1m] у модели.</summary>
     /// Единственный путь, которым суффикс окна снимается по воле человека — кнопка «продолжить в
     /// стандартном окне» под карточкой отказа Window1MUnavailable. Автоматического среза больше
@@ -3213,6 +3231,13 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
             if (entry.Info.WorkLoop is not { } loop) continue;
             if (loop.Phase != "waiting") continue;
             if (loop.WaitingReason is null) continue; // ожидание по задаче — не тикаем
+
+            // ADR-043 I2 (шаг C2C3): ключевой чат фичи тик ожидания не будит — единый будильник
+            // фичи (FeatureWatchService) доставляет пробуждение по сроку от <waiting>
+            // (WaitingSince/Reason, тот же порог Loop:WaitingTickSeconds), иначе фича получала бы
+            // два будильника. Сбой шва → старый тик: потерянное пробуждение хуже лишнего, а
+            // лишнее отсекает гард «чат занят/в очереди» (ADR-043 §4 «Что выключается»).
+            if (IsFeatureCoordinatorChatSafe(entry.Info)) continue;
 
             // Чат занят — пропускаем. Следующий тик через интервал догонит.
             if (entry.LoopTurnInFlight) continue;

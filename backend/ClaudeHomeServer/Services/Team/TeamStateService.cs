@@ -69,6 +69,15 @@ internal sealed class TeamStateService
     public T? WithTeamState<T>(string sessionId, Func<SessionTeamImplement, T> mutate) =>
         _run.WithTeamState(sessionId, mutate);
 
+    // Запись разговорной фазы (C1a, ADR-043 §2). Фаза пишется под ТЕМ ЖЕ локом записи
+    // сессии, что и остальное состояние штаба (SessionStore.WithTeamState, SessionStore.cs:1135):
+    // два одновременных вызова сериализуются, каждый видит состояние, оставленное
+    // предыдущим, и запись не теряется. Возвращает true — запись состоялась, false —
+    // у сессии нет состояния штаба. Контракт C1a: Phase пишется в тех же точках, где
+    // раньше писался Stage (переключение точек — C1b, здесь только путь записи).
+    public bool SetPhase(string sessionId, TeamImplementPhase phase) =>
+        WithTeamState(sessionId, t => { t.Phase = phase; return true; });
+
     // Рассылка TeamImplementMessage по группе чата: стадия, номер волны, состав команды,
     // бюджет и флаги. Тело взято один в один из прежней
     // SessionManager.BroadcastTeamImplementAsync.

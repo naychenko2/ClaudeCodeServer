@@ -20,12 +20,10 @@ import { RowNotice } from './RowNotice';
 import { FormatBody } from '../generation/format/FormatBody';
 import { FormatChip } from '../generation/format/FormatChip';
 import { groupExecutorRows, rowPriceShort, EXECUTOR_GROUP_LABEL, type ExecutorRow } from '../generation/ExecutorList';
-// Ч4: чипы нижнего ряда композера — «Где» (шторка П5) и «Чем» (шторка «Чем отвечает»)
-import { WhereSheet } from '../WhereSheet';
+// ДР-2: чип «Чем» мобильной губы — шторка «Чем отвечает»
 import { AnswerBySheet, type AnswerBySheetProps } from './AnswerBySheet';
 import { ModelIcon, parseModelAlias } from '../ComposerModelPicker';
 import { modelLabel } from '../../lib/models';
-import { useGitState } from '../../lib/git';
 import { COMPOSER_ROW_BTN } from './ComposerActionRow';
 
 export const ROW_H = 30;
@@ -87,6 +85,11 @@ export interface ContextRowViewProps {
   onClear: () => void;
   // Витрина: принудительная ступень вместо лестницы
   pick?: LadderPick;
+  // ДР-2 (К3): мобильная строка «Чем» — чип модели чата и шторка «Чем отвечает».
+  // Данные живут у владельца экрана (ChatPanel: модель, собеседник, усилие), строка
+  // только отдаёт ей место в губе — чип не может стоять в ряду действий: там он
+  // налезал на кнопку режима и терял подпись (замер дизайн-сверки 87845a16)
+  trailing?: ReactNode;
 }
 
 export const rowFacts = (p: Pick<ContextRowViewProps, 'git' | 'primary' | 'refs' | 'exec' | 'isMobile' | 'format'>): LadderFacts => ({
@@ -601,7 +604,9 @@ export function ContextRowView(props: ContextRowViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- deps осознанно сужены (см. лестницу выше)
   }, [sig, drop, isMobile, props.pick]);
   const pick = shift !== 0 && rungs.length ? { ...base, form: rungs[at], index: at } : base;
-  if (!showsRow(props)) {
+  // ДР-2: чип «Чем» держит губу и в личном чате без ветки и объекта — иначе модель
+  // на телефоне не сменить (прежде этот чип жил в нижнем ряду композера)
+  if (!showsRow(props) && !props.trailing) {
     // Ни ветки, ни объекта (проект без git, личный чат): строки нет, но «Вернуть» обязан остаться.
     // Губы нет — нижнего отступа у хоста тоже нет: полоса «Вернуть» стоит вплотную к полю ввода.
     if (!props.offer) return null;
@@ -729,6 +734,11 @@ export function ContextRowView(props: ContextRowViewProps) {
               </div>
             )}
             {refs.length > 0 && <div ref={refsLineRef} data-row-line="refs" style={{ ...mobileLine, overflow: 'hidden' }}>{refsNodes}</div>}
+            {/* ДР-2: «Чем» — третья смысловая строка губы (Где · С чем · Чем), на
+                телефоне всегда целиком: ужимать её нечему, справа только «⋯» */}
+            {props.trailing && (
+              <div data-row-line="model" style={mobileLine}>{props.trailing}</div>
+            )}
             {format && <FormatChip m={format} short={f.f !== 2} bare open={menu?.kind === 'format'} onOpen={e => open('format')(e.currentTarget.getBoundingClientRect())} />}
           </>
         ) : (
@@ -764,77 +774,46 @@ export function ContextRowView(props: ContextRowViewProps) {
   );
 }
 
-// ── Чипы нижнего ряда композера (Ч4) ──
+// ── Чип «Чем» мобильной губы (ДР-2, К3) ──
 
-export interface MobileContextChipsProps {
-  // Проект чата: без него чипа «Где» нет (ветки не у какого проекта)
-  projectId: string | null;
-  // Модель чата (session.model): чип «Чем» показывает значок тира и короткое имя
+export interface MobileModelChipProps {
+  // Модель чата (session.model): чип показывает значок тира и короткое имя
   model: string | null;
   // Всё, что нужно шторке «Чем отвечает», кроме onClose — им владеет сам чип
   answerBy: Omit<AnswerBySheetProps, 'onClose'>;
 }
 
-// Чипы строки контекста в нижнем ряду Ч3 (слот data-composer-row-context):
-// «Где» — хвост ветки, тап открывает шторку П5; «Чем» — значок тира и короткое имя модели,
-// тап открывает шторку «Чем отвечает» (Модель · Собеседник · Медиа). Чип «Чем» не режется
-// никогда: ужимается «Где» (хвост ветки — под многоточием), как в спеке screens-composer.
-export function MobileContextChips({ projectId, model, answerBy }: MobileContextChipsProps) {
-  const [where, setWhere] = useState(false);
+// Третья смысловая строка мобильной губы (Где · С чем · Чем): значок тира и короткое
+// имя модели, тап открывает шторку «Чем отвечает» (Модель · Собеседник · Медиа).
+// Живёт в строке контекста, а не в нижнем ряду композера: в ряду он налезал на кнопку
+// режима прав (замер дизайн-сверки 87845a16: «Где» 22 px, режим 117…229, чип 164…315).
+export function MobileModelChip({ model, answerBy }: MobileModelChipProps) {
   const [answerByOpen, setAnswerByOpen] = useState(false);
-  // Ветка — из того же стора, что у чипа строки контекста; ensureGit зовёт строка чата.
-  // Мок-сторы тестов могут не нести branches — читаем defensively
-  const st = useGitState(projectId ?? '');
-  const branch = (st.branches ?? []).find(b => b.current)?.name ?? st.status?.branch ?? null;
-  // Хвост ветки: после последнего «/» (feat/mobile-ui → mobile-ui)
-  const tail = branch ? (branch.includes('/') ? branch.split('/').pop() ?? branch : branch) : null;
   // Короткое имя модели: у алиасов — провайдер («Сильная (GPT)» → «GPT»), иначе имя;
   // без модели — «Модель» (как плашка десктопа)
   const label = model ? modelLabel(model) : '';
   const alias = model ? parseModelAlias(label) : null;
   const shortName = alias ? alias.provider : (label || 'Модель');
 
-  const chipStyle: CSSProperties = {
-    display: 'inline-flex', alignItems: 'center', gap: 6, height: COMPOSER_ROW_BTN,
-    padding: `0 ${SP.md - 2}px`, borderRadius: R.pill, border: `1px solid ${C.border}`,
-    background: C.bgCard, color: C.textSecondary, cursor: 'pointer',
-    fontSize: FS.sm, fontFamily: FONT.sans, minWidth: 0,
-  };
-
   return (
     <>
-      <span data-context-chips="" style={{
-        marginLeft: 'auto', display: 'flex', alignItems: 'center', justifyContent: 'flex-end',
-        gap: SP.xs, minWidth: 0, flexShrink: 1,
-      }}>
-        {projectId && tail && (
-          <button
-            type="button"
-            data-chip-where=""
-            aria-haspopup="dialog"
-            aria-label={`Где работаем: ветка ${branch}`}
-            title={`Ветка: ${branch}`}
-            onClick={() => setWhere(true)}
-            style={{ ...chipStyle, flexShrink: 1 }}
-          >
-            <GitBranch size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} color={C.textMuted} style={{ flexShrink: 0 }} />
-            <span data-chip-where-label="" style={{ ...ellipsis, fontFamily: FONT.mono, fontSize: FS.sm }}>{tail}</span>
-          </button>
-        )}
-        <button
-          type="button"
-          data-chip-answer=""
-          aria-haspopup="dialog"
-          aria-label={`Чем отвечает: ${shortName}`}
-          title={`Чем отвечает: ${label || 'модель по умолчанию'}`}
-          onClick={() => setAnswerByOpen(true)}
-          style={{ ...chipStyle, flexShrink: 0 }}
-        >
-          <ModelIcon value={model} size={ICON_SIZE.xs} />
-          <span data-chip-answer-label="" style={{ whiteSpace: 'nowrap', fontWeight: 600, color: C.textHeading }}>{shortName}</span>
-        </button>
-      </span>
-      {where && projectId && <WhereSheet projectId={projectId} onClose={() => setWhere(false)} />}
+      <button
+        type="button"
+        data-chip-answer=""
+        aria-haspopup="dialog"
+        aria-label={`Чем отвечает: ${shortName}`}
+        title={`Чем отвечает: ${label || 'модель по умолчанию'}`}
+        onClick={() => setAnswerByOpen(true)}
+        style={{
+          display: 'inline-flex', alignItems: 'center', gap: 6, height: COMPOSER_ROW_BTN,
+          padding: `0 ${SP.md - 2}px`, borderRadius: R.pill, border: `1px solid ${C.border}`,
+          background: C.bgCard, color: C.textSecondary, cursor: 'pointer',
+          fontSize: FS.sm, fontFamily: FONT.sans, minWidth: 0, flexShrink: 0,
+        }}
+      >
+        <ModelIcon value={model} size={ICON_SIZE.xs} />
+        <span data-chip-answer-label="" style={{ whiteSpace: 'nowrap', fontWeight: 600, color: C.textHeading }}>{shortName}</span>
+      </button>
       {answerByOpen && <AnswerBySheet {...answerBy} onClose={() => setAnswerByOpen(false)} />}
     </>
   );

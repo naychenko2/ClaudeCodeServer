@@ -116,7 +116,7 @@ vi.mock('../../../lib/chatContext/api', async (importOriginal) => {
 // Компоненты — после заглушек
 const { AnswerBySheet, ANSWER_BY_TABS } = await import('../AnswerBySheet');
 const { CompanionSelector, COMPANION_SELECTOR_TESTID } = await import('../../CompanionSelector');
-const { MobileContextChips } = await import('../ContextRowView');
+const { MobileModelChip } = await import('../ContextRowView');
 const { getChatContextState, __resetChatContextStore } = await import('../../../lib/chatContext/store');
 
 // — хелперы —
@@ -272,50 +272,33 @@ describe('Ч4: конкурентность записи', () => {
   });
 });
 
-// — чипы нижнего ряда —
+// — чип «Чем» мобильной губы (ДР-2, К3) —
 
-describe('Ч4: чипы нижнего ряда', () => {
-  it('чип «Где» открывает WhereSheet; чип «Чем» — шторку «Чем отвечает»; цели ≥ 40', async () => {
-    await render(createElement(MobileContextChips, {
-      projectId: 'p1',
+describe('ДР-2: чип «Чем» строки контекста', () => {
+  it('чип «Чем» — короткое имя модели, цель ≥ 40; чипа «Где» здесь нет (он в губе)', async () => {
+    await render(createElement(MobileModelChip, {
       model: 'gpt-5',
       answerBy: baseAnswerBy(),
     }));
-    const where = q('[data-chip-where]');
     const answer = q('[data-chip-answer]');
-    expect(where).toBeTruthy();
     expect(answer).toBeTruthy();
-    // хвост ветки в чипе «Где»
-    expect(q('[data-chip-where-label]')?.textContent).toBe('mobile-ui');
-    // короткое имя модели в чипе «Чем»
+    // «Где» — смысловая строка губы (ContextRowView), а не сосед чипа модели
+    expect(q('[data-chip-where]')).toBeNull();
     expect(q('[data-chip-answer-label]')?.textContent).toBe('gpt-5');
-    // цели ряда ≥ 40 (primitives.md): высота чипов — 40px
-    for (const chip of [where!, answer!]) {
-      const h = Number(/(?:^|[^-])height:\s*([\d.]+)px/.exec(chip.getAttribute('style') ?? '')?.[1] ?? 0);
-      expect(h).toBeGreaterThanOrEqual(40);
-    }
-    // чип «Чем» не режется никогда (спека screens-composer): подпись — nowrap, без ограничения ширины
-    const answerLabel = q('[data-chip-answer-label]')!;
-    expect(answerLabel.getAttribute('style')).toContain('white-space:nowrap');
-    // Ч4д (п.3 вердикта): «Где» ужимается контейнером, а не фиксированной шириной —
-    // у подписи нет жёсткого потолка (max-width); сжатие даёт flex чипа (flex-shrink:1)
-    // и многоточие (min-width:0 + overflow:hidden из ellipsis)
-    const whereLabel = q('[data-chip-where-label]')!;
-    expect(whereLabel.getAttribute('style') ?? '', 'у «Где» остался фиксированный потолок ширины').not.toContain('max-width');
-    expect(whereLabel.getAttribute('style') ?? '').toContain('min-width');
-    // тап по «Где» — шторка П5
-    await click(where);
-    expect(q('[data-where-sheet]')).toBeTruthy();
+    // цель ряда ≥ 40 (primitives.md): высота чипа — 40px
+    const h = Number(/(?:^|[^-])height:\s*([\d.]+)px/.exec(answer!.getAttribute('style') ?? '')?.[1] ?? 0);
+    expect(h).toBeGreaterThanOrEqual(40);
+    // чип «Чем» не режется никогда (спека screens-composer): подпись — nowrap
+    expect(q('[data-chip-answer-label]')!.getAttribute('style')).toContain('white-space:nowrap');
   });
 
   it('чип «Чем» открывает шторку «Чем отвечает» с тремя вкладками', async () => {
-    await render(createElement(MobileContextChips, {
-      projectId: null,
+    await render(createElement(MobileModelChip, {
       model: null,
       answerBy: baseAnswerBy(),
     }));
-    // без проекта чипа «Где» нет; «Чем» — есть
-    expect(q('[data-chip-where]')).toBeNull();
+    // без модели подпись — «Модель», а не пустая строка
+    expect(q('[data-chip-answer-label]')?.textContent).toBe('Модель');
     await click(q('[data-chip-answer]'));
     expect(qa('[data-answer-tab]')).toHaveLength(3);
   });

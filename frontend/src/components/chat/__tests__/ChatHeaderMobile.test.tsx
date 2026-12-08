@@ -328,6 +328,47 @@ describe('Ч1: мобильная шапка чата', () => {
     expect(onCompact, 'двойной тап — один вызов').toHaveBeenCalledTimes(1);
     act(() => { root.unmount(); });
   });
+  // ДР-2 (К2, дизайн-сверка 87845a16): справа в мобильной шапке ровно один чип.
+  // Прежде третьим значком стояли отдельные песочные часы срока, а второй плашкой —
+  // бейдж «Аналитики токенов»; вместе они отнимали у имени ~40 px и на 360 чип
+  // обрезался. Срок теперь строкой «⋯» и в шторке чипа, расход — в шторке.
+  it('к6 · телефон: часов срока в ряду нет; срок — строкой «⋯» и в шторке чипа', () => {
+    const soon = new Date(Date.now() + 45 * 60_000).toISOString();
+    const { root, container } = mountHeader({
+      isMobile: true, project, persona: null, pocket: pocketData,
+      // Временный чат: остаток меньше часа — точка-предупреждение на «⋯»
+      session: { ...session, expiresAfterMinutes: 60, expiryAnchor: soon } as Session,
+      ctxEstimate: { window: 200000, pct: 42, fresh: false, level: 'normal' as const },
+    });
+    // Часов срока в ряду нет: у кнопки срока свой title (бессрочный/временный чат)
+    const titles: string[] = [];
+    const walk = (x: any): void => {
+      if (x.nodeType === 1) {
+        const t = x.getAttribute?.('title');
+        if (typeof t === 'string') titles.push(t);
+      }
+      for (const c of x.childNodes) walk(c);
+    };
+    walk(container);
+    expect(titles.some(t => t.includes('бессрочно') || t.includes('Временный чат')),
+      'часы срока ушли из ряда шапки').toBe(false);
+    // Но срок не потерян: первой строкой шторки «⋯» — «Срок чата»
+    const menu = findNodeByAttr(container, 'aria-label', 'Ещё действия');
+    expect(menu, 'кнопка «⋯»').toBeTruthy();
+    clickOn(menu);
+    const row = findByText((globalThis as any).document.body, 'Срок чата');
+    expect(row, 'строка «Срок чата» в шторке «⋯»').toBeTruthy();
+    act(() => { root.unmount(); });
+    // В шторке чипа — та же строка срока (цифры ушли из шапки в шторку)
+    const m2 = mountHeader({
+      isMobile: true, project, persona: null, pocket: pocketData,
+      session: { ...session, expiresAfterMinutes: 60, expiryAnchor: soon } as Session,
+      ctxEstimate: { window: 200000, pct: 42, fresh: false, level: 'normal' as const },
+    });
+    clickOn(findByAriaIncludes(m2.container, 'Контекст 42%'));
+    expect(bodyText(), 'срок в шторке «Контекст и расход»').toContain('Срок чата');
+    act(() => { m2.root.unmount(); });
+  });
   it('к5 · «Удалить чат» из шторки «⋯»: двойной тап «Удалить» в диалоге — один запрос', async () => {
     // onChatDeleted обязателен: без него гейт headerActionAvailable.delete
     // выкидывает действие из шторки ещё до рендера

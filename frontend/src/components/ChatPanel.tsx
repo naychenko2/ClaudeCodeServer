@@ -11,7 +11,7 @@ import { isZoneRefusal } from '../lib/personaZone';
 import { buildBranchAnchors, branchAnchorText as branchAnchorTextOf, BRANCH_BEFORE_PROMPT } from '../lib/branchAnchors';
 import { findConsultedPersona } from './chat/PersonaTaskView';
 import { showToast } from '../lib/toast';
-import { denialTextOf, guardTurnAction, ownerDecisionDeniedReason, ownerSettingsDeniedReason, turnDeniedReason } from '../features/projects/members/participantGate';
+import { denialTextOf, guardTurnAction, isParticipant, isSharedProject, ownerDecisionDeniedReason, ownerSettingsDeniedReason, turnDeniedReason } from '../features/projects/members/participantGate';
 import { canChangeCompanion } from '../features/personas/personaRights';
 import { filterChildFeed, CHILD_TURN_ERROR_TEXT } from '../features/childMode/childFeedFilter';
 import { ChildLessonHeader, type ChildLessonHeaderData } from '../features/childMode/ChildLessonHeader';
@@ -57,9 +57,10 @@ import type { SpeechPhase } from '../hooks/useHandsFree';
 import { updateChatFields } from '../lib/chatUpdate';
 import { type Mode, ModeIcon, MODES, isDangerMode } from '../lib/modes';
 import { getDraft, setDraft } from '../lib/drafts';
-import { useModelCaps, assistantName, planModelChange } from '../lib/models';
+import { useModelCaps, assistantName, planModelChange, USAGE } from '../lib/models';
 import { Composer } from './Composer';
 import { ContextRow } from './chat/ContextRow';
+import { MobileModelChip } from './chat/ContextRowView';
 import { chatContextApi } from '../lib/chatContext/api';
 import { C, R, SHADOW, SP, FS, PANEL_ANIM, CHAT_MAX_W, CHAT_GUTTER_L, CHAT_GUTTER_MOBILE, SCROLL_DOWN_SIZE } from '../lib/design';
 import { VAR_PAD_R, VAR_SHIFT, VAR_W, useChatGutter } from '../lib/chatGutter';
@@ -3182,6 +3183,39 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     </FeatureChatCard>
   );
 
+  // ДР-2 (К3): мобильный чип «Чем» строки контекста. Собирается мемо, а не на каждый
+  // рендер: ContextRow — memo, и новый узел в пропсах ломал бы его защиту от перерисовки
+  // на дельты ленты (строка сама читает стор контекста и git). Данные модели и
+  // собеседника — у экрана; чип только отдаёт им место в губе
+  const mobileModelChip = useMemo(
+    () => (isMobile && !childFeatures ? (
+      <MobileModelChip
+        model={session.model ?? null}
+        answerBy={{
+          sessionId: session.id,
+          projectId: project?.id ?? null,
+          model: session.model ?? null,
+          onModelChange: m => { void handleModelChange(m); },
+          effort: session.effort,
+          onEffortChange: caps.supportsEffort ? handleEffortChange : undefined,
+          personas: ctxPersonas,
+          agents: agents ?? [],
+          selectedPersona: persona,
+          selectedAgentName: session.agentName ?? null,
+          onCompanionChange: sel => { handleCompanionChange(sel).catch(() => {}); },
+          companionLocked,
+          started: !!session.claudeSessionId,
+          participant: isParticipant(project),
+          sharedProject: isSharedProject(project),
+          usage: persona ? USAGE.chatPersona : USAGE.chatNew,
+        }}
+      />
+    ) : undefined),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- sameArgs: обработчики стабильны (useCallback), смена набора — по полям сессии/проекта
+    [isMobile, childFeatures, session.id, session.model, session.agentName, session.claudeSessionId, session.effort,
+      project, persona, ctxPersonas, agents, caps.supportsEffort, companionLocked],
+  );
+
   return (
     <AssistantNameContext.Provider value={asstName}>
     <PersonaContext.Provider value={persona}>
@@ -3599,6 +3633,11 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
           {!embedded && online && (
             <ContextRow session={session} project={project ?? null} turnTree={turnTree} isMobile={isMobile === true}
               onCommitOwn={handleCommitOwn} onCommitAll={handleCommitAll}
+              // ДР-2 (К3): на телефоне «Чем» — третья строка губы (Где · С чем · Чем).
+              // В нижнем ряду композера чип налезал на кнопку режима и на «Где»
+              // (замер дизайн-сверки 87845a16), поэтому живёт здесь — у владельца
+              // данных модели и собеседника. Детскому набору чипа нет: там выбор закрыт
+              mobileTrailing={mobileModelChip}
             />
           )}
           {/* Подъём композера над лентой даёт сама белая карточка (Composer), а не эта

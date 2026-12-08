@@ -40,6 +40,13 @@ interface ChatUsageSheetProps {
   onCompact: () => void;
   online: boolean;
   assistantName?: string;
+  // ДР-2 (К2): в чип шапки втянуты срок жизни чата и расход токенов — их цифры
+  // живут здесь, в шторке: отдельных часов срока и плашки расхода в мобильной шапке нет
+  expiryText?: string | null;
+  // Суммарные токены чата (вход + выход + кэш) — те же цифры, что давал бейдж «Аналитики»
+  tokens?: number;
+  // Переход в «Аналитику токенов» с фильтром по этому чату; нет — строки-ссылки нет
+  onOpenSpend?: () => void;
 }
 
 const fmtUsd = (c: number) => '$' + (c < 0.01 ? c.toFixed(4) : c < 1 ? c.toFixed(3) : c.toFixed(2));
@@ -105,6 +112,7 @@ function UsageRow({ label, value }: { label: string; value: string }) {
 
 export function ChatUsageSheet({
   onClose, estimate, cost, model, isWaiting, isCompacting, canCompact, compactNote, onCompact, online, assistantName = 'Ассистент',
+  expiryText, tokens = 0, onOpenSpend,
 }: ChatUsageSheetProps) {
   const [busy, setBusy] = useState(false);
   // Переход isCompacting true→false — сжатие закончилось, замок снимается.
@@ -168,9 +176,29 @@ export function ChatUsageSheet({
         <div style={{ display: 'flex', flexDirection: 'column', borderTop: `1px solid ${C.borderLight}`, paddingTop: SP.xs }}>
           <UsageRow label="Модель" value={modelValue} />
           <UsageRow label="Кэш" value={cacheValue} />
+          {/* ДР-2 (К2): срок жизни чата и расход токенов — здесь, а не отдельными
+              значками справа в шапке. Строки есть, только когда есть что сказать */}
+          {expiryText && <UsageRow label="Срок чата" value={expiryText} />}
+          {tokens > 0 && <UsageRow label="Токены чата" value={fmtTokens(tokens)} />}
           <UsageRow label="Стоимость чата" value={cost.cost > 0 ? fmtUsd(cost.cost) : '—'} />
           <UsageRow label="Ходов" value={String(cost.turns || cost.results)} />
         </div>
+        {tokens > 0 && onOpenSpend && (
+          <div style={{ padding: `${SP.xxs}px ${SP.lg}px 0` }}>
+            <button
+              type="button"
+              onClick={onOpenSpend}
+              data-usage-spend=""
+              style={{
+                display: 'flex', alignItems: 'center', minHeight: 40, width: '100%',
+                padding: `0 ${SP.sm}px`, border: 'none', background: 'none', cursor: 'pointer',
+                fontFamily: FONT.sans, fontSize: FS.base, fontWeight: 600, color: C.accent, textAlign: 'left',
+              }}
+            >
+              Открыть аналитику токенов →
+            </button>
+          </div>
+        )}
         {compactNote && (
           <div style={{
             margin: `${SP.sm}px ${SP.lg}px 0`, padding: `${SP.sm}px`, borderRadius: R.md,

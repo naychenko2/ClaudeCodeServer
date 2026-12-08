@@ -45,8 +45,6 @@ import type { ComposerChipCtx } from '../lib/subsystems/registry';
 import { modeDraftText, modeSubmitButton, nextModeDraft, nextPrefill, type ModeDraftState, type PrefillState } from '../lib/composerActionMemory';
 import { getGenDraftText, setGenDraftText } from '../lib/genDrafts';
 import { ComposerActionRow, ComposerBottomRow } from './chat/ComposerActionRow';
-// Ч4: чипы строки контекста в слот нижнего ряда («Где» → шторка П5, «Чем» → «Чем отвечает»)
-import { MobileContextChips } from './chat/ContextRowView';
 import { ComposerPlusSheet } from './chat/ComposerPlusSheet';
 import { GenerationSheet, type GenKind } from './generation/GenerationSheet';
 import { PermissionModeSheet } from './chat/PermissionModeSheet';
@@ -2652,7 +2650,8 @@ function AdultComposer({
       aria-pressed={voiceMode}
       style={{
         ...iconBtnGuard,
-        width: isMobile ? 38 : 34, height: isMobile ? 38 : 34, borderRadius: R.pill, border: 'none',
+        // ДР-2 (К3): цель ряда 40 — «Разговор без рук» на телефоне не уже соседей
+        width: isMobile ? 40 : 34, height: isMobile ? 40 : 34, borderRadius: R.pill, border: 'none',
         background: talkActive ? C.accent : voiceMode ? C.accentLight : C.bgSelected,
         color: talkActive ? C.onAccent : voiceMode ? C.accent : C.textMuted,
         cursor: voiceDeniedReason ? 'default' : 'pointer',
@@ -2790,15 +2789,16 @@ function AdultComposer({
   // Слоты ряда: talkActive — «Остановить разговор», запись — null (ряд скрыт), режим
   // действия — null (кнопку запуска рисует mode bar), иначе — микрофон либо отправка
   const mobileIsland = !!isMobile && !childSet;
+  // ДР-2 (К3): отправка в ряду есть ВСЕГДА — при пустом поле выключенная («Отправить»
+  // неактивна без текста, спека composer `idle`); микрофон больше не подменяет её,
+  // а стоит своей целью рядом. Пока идёт разговор — «Остановить разговор».
   const mobileSendRight = talkActive
     ? talkStopButton
     : mobileRecording
       ? null
       : activeMode
         ? null
-        : canSend
-          ? sendButton
-          : (micButton ?? sendButton);
+        : sendButton;
 
   // Единый селектор собеседника (персона или .md-агент). Доступен и в начатом чате:
   // смена по ходу разговора разрешена (персона-слой пересобирается каждый ход).
@@ -3248,34 +3248,12 @@ function AdultComposer({
           team={canDiscuss && isProjectChat && mentionable.length > 0
             ? { active: !!teamMech, onClick: () => setTeamOpen(true) }
             : null}
-          // Ч4: чипы строки контекста в отведённом Ч3 слоте. Тот же гейт, что у правой
-          // группы губы (модель/собеседник): детскому набору и чату без выбора их нет
-          context={!childSet && (onModelChange || companionSelector) ? (
-            <MobileContextChips
-              projectId={project?.id ?? null}
-              model={model ?? null}
-              answerBy={{
-                sessionId,
-                projectId: project?.id ?? null,
-                model: model ?? null,
-                onModelChange: m => { if (onModelChange) onModelChange(m); },
-                effort,
-                onEffortChange,
-                personas,
-                agents,
-                selectedPersona,
-                selectedAgentName,
-                onCompanionChange: sel => { if (onCompanionChange) onCompanionChange(sel); },
-                companionLocked,
-                started: chatStarted,
-                participant: isMember,
-                // П.17 карты: в общем проекте глобальные персоны недоступны ни у кого —
-                // шторка «Чем отвечает» прячет группу «Глобальные», как и дропдаун рядом
-                sharedProject: isShared,
-                usage: selectedPersona ? USAGE.chatPersona : USAGE.chatNew,
-              }}
-            />
-          ) : undefined}
+          // ДР-2 (К3): ряд из шести целей по спеке композера — «Разговор без рук»
+          // (наушники) своей кнопкой и микрофон отдельно от «Отправить». Чипы
+          // «Где»/«Чем» отсюда ушли в строку контекста (губу) — там они не спорят
+          // с подписью режима прав
+          talk={voiceButton}
+          mic={talkActive || mobileRecording || activeMode ? null : micButton}
         />
       )}
       {/* Режим действия: третья строка — метка вида слева, запуск справа */}

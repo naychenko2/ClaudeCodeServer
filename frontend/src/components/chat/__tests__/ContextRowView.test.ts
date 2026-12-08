@@ -301,3 +301,30 @@ describe('ContextRowView: чип ветки (Ш10)', () => {
     expect(h).toContain('aria-label="ветка feat/video-editor · 3 изменения · 1 к публикации"');
   });
 });
+
+// ДР-2 (К3, дизайн-сверка 87845a16): «Чем» — третья смысловая строка мобильной губы.
+// Прежде чип модели стоял в нижнем ряду композера и налезал на кнопку режима прав.
+// Мутация «убрать строку trailing из мобильной ветки» краснит первый кейс.
+describe('ДР-2: строка «Чем» мобильной губы', () => {
+  const trailing = createElement('button', { type: 'button', 'data-chip-answer': '' }, 'gpt-5');
+
+  it('на телефоне чип модели — третьей строкой после «Где» и «С чем»', () => {
+    const h = html(props({ isMobile: true, trailing }));
+    expect(h).toContain('data-row-line="model"');
+    expect(h).toContain('data-chip-answer');
+    // порядок губы: Где → С чем → Чем
+    expect(h.indexOf('data-row-line="where"')).toBeLessThan(h.indexOf('data-row-line="what"'));
+    expect(h.indexOf('data-row-line="what"')).toBeLessThan(h.indexOf('data-row-line="model"'));
+  });
+
+  it('личный чат без ветки и объекта: губа держится ради «Чем» — модель на телефоне не сменить иначе', () => {
+    const h = html(props({ isMobile: true, git: null, primary: null, trailing }));
+    expect(h).toContain('data-row-line="model"');
+    expect(has(h, 'git')).toBe(false);
+    expect(has(h, 'primary')).toBe(false);
+  });
+
+  it('без trailing и без ветки/объекта строки нет', () => {
+    expect(html(props({ isMobile: true, git: null, primary: null }))).toBe('');
+  });
+});

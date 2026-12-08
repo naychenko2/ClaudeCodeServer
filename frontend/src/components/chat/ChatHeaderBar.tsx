@@ -45,6 +45,7 @@ import { Badge, Button, CountBadge, Dot, IconButton, ChatTopicIcon, Modal, Modal
 import { PressableArea } from '../ui/PressableArea';
 import { ChatPocket } from '../ChatPocket';
 import { ChatUsageSheet } from './ChatUsageSheet';
+import { openSpend } from '../../lib/spendContract';
 import type { FeatureIndexFeature } from '../../types/featureIndex';
 import { FeatureBackChip } from './FeatureBackChip';
 import { clearFeatureLinkFocus, useFeatureLinkFocus } from '../../lib/featurePage';
@@ -2273,6 +2274,9 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   const expiryValue = expiryLeft ? expiryLeft.replace(/^через /, 'осталось ') : null;
   const expAt = expiresAt(session);
   const expiryUrgent = !!expAt && expAt.getTime() - Date.now() < ONE_HOUR_MS;
+  // ДР-2 (К2): расход чата для шторки чипа — сумма токенов того же счёта, что был
+  // у плашки «Аналитики токенов» в шапке (она осталась на планшете и десктопе)
+  const tokensSpent = cost.input + cost.output + cost.cacheRead + cost.cacheCreate;
   // project — ради owner-гейта (QA-P1F): срок и досье — настройки владельца, кнопка
   // гасится сама вне своей границы (тот же паттерн, что у PrivateChatToggle ниже)
   const expiryBadge = online ? (
@@ -2329,10 +2333,14 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // контекстом уместнее в полном виде чата (открывается кнопкой из ярлыка колонки)
   const costBadges = compact ? null : isCompact ? (
     // Мобил/планшет: та же кольцевая пилюля, в неё же втянуты workflow и fal/glif — не
-    // распирает шапку. Скрывается целиком глазиком «Пилюли в шапке» в «⋯» (ключ mobile-pills)
+    // распирает шапку. Скрывается целиком глазиком «Пилюли в шапке» в «⋯» (ключ mobile-pills).
+    // ДР-2 (К2, дизайн-сверка 87845a16): на телефоне справа ровно один чип — отдельная
+    // плашка расхода из шапки убрана, её цифры и срок жизни чата живут в шторке
+    // «Контекст и расход» по тапу на чип. Планшет (isCompact без isMobile) плашку
+    // сохраняет: там шапка шире, а шторки «Контекст и расход» на нём нет
     <>
       {mobilePillsVisible && ringPill()}
-      {badgeVisible('spend') && spendBadge}
+      {!isMobile && badgeVisible('spend') && spendBadge}
     </>
   ) : (
     // Десктопная шапка: кольцевая пилюля (ключ cost — контекст в ней же) и отдельные
@@ -2348,7 +2356,7 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // Пустой flex-элемент со своим gap'ом стоит перед действиями — фантомные 8px в «Стене»,
   // где costBadges всегда null (см. ветку выше). Условия — ровно те, что наполняют
   // мобильную ветку costBadges; для десктопа контейнер не рисуется в принципе.
-  const hasCostBadges = isCompact && (mobilePillsVisible || (badgeVisible('spend') && !!spendBadge));
+  const hasCostBadges = isCompact && (mobilePillsVisible || (!isMobile && badgeVisible('spend') && !!spendBadge));
   // Причина недоступности действия ЭТОМУ участнику (QA-P1, доработка QA-P1F): решение
   // живёт в едином гейте (chatActionDeniedReason): rename/archive/tags — право записи
   // чата (отказано только читателю), delete — автор чата и владелец, срок/мьют/досье —
@@ -2403,8 +2411,10 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // Порядок ряда — канонический: набор скрытых фильтрует ряд, сохраняя привычную
   // расстановку оставшихся действий относительно друг друга
   const visibleActions = headerActions.filter(k => headerVis.isVisible(k));
-  // Узкая шапка: «срок» не в ряду, а первым пунктом «⋯» — освобождает ~40 px пилюле Ctx
-  const rowActions = isNarrow ? visibleActions.filter(k => k !== 'expiry') : visibleActions;
+  // Узкая шапка: «срок» не в ряду, а первым пунктом «⋯» — освобождает ~40 px пилюле Ctx.
+  // ДР-2 (К2): то же на телефоне — часы срока были третьим отдельным значком справа;
+  // их значение теперь в шторке чипа и в строке «Срок чата» меню «⋯»
+  const rowActions = isNarrow || isMobile ? visibleActions.filter(k => k !== 'expiry') : visibleActions;
 
   // Исполнение действий шапки. Часть уже живёт готовыми кнопками (у них свои
   // поповеры и состояния) — их узлы в rowNode; остальные исполняются здесь
@@ -2657,13 +2667,15 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
     }
   };
   const availableBadges = compact ? [] : isCompact
-    // Мобил/планшет: в шапке ДВЕ пилюли — кольцевая (контекст+лимиты+медиа)
-    // и отдельный «Расход токенов». Кольцевой — своя строка с превью (по названию не
-    // понять, что внутри составной пилюли), расходу — обычная строка, как на
-    // десктопе. Строка чипа всегда: он условен по данным, но возможность его
-    // спрятать не должна зависеть от того, показался ли он в этом чате; строка
-    // расхода — только когда в чате были ходы (пилюли без данных в меню не бывает)
-    ? ['mobile-pills', ...(badgeAvailable.spend ? ['spend' as const] : [])] as ChatBadgeKey[]
+    // Мобил/планшет: в шапке кольцевая пилюля (контекст+лимиты+медиа), на планшете —
+    // ещё и отдельный «Расход токенов». Кольцевой — своя строка с превью (по названию не
+    // понять, что внутри составной пилюли). Строка чипа всегда: он условен по данным,
+    // но возможность его спрятать не должна зависеть от того, показался ли он в этом чате.
+    // ДР-2 (К2): на телефоне плашки расхода в шапке нет — её цифры в шторке чипа,
+    // поэтому и строки глазика для неё нет (переключать нечего)
+    ? (isMobile
+      ? ['mobile-pills'] as ChatBadgeKey[]
+      : ['mobile-pills', ...(badgeAvailable.spend ? ['spend' as const] : [])] as ChatBadgeKey[])
     : CHAT_BADGE_ORDER.filter(k => badgeAvailable[k]);
   const badgeItems: OverflowItem[] = availableBadges.map((k, i) => {
     const visible = headerVis.isVisible(k);
@@ -2727,7 +2739,7 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
         },
       };
     }
-    if (isNarrow && k === 'expiry' && expiryValue) {
+    if ((isNarrow || isMobile) && k === 'expiry' && expiryValue) {
       it.label = 'Срок чата';
       it.value = <span style={{ color: expiryUrgent ? C.warningText : C.textSecondary }}>{expiryValue}</span>;
     }
@@ -2792,11 +2804,11 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
           if (el) overflowAnchorRef.current = el.getBoundingClientRect();
         }} style={{ position: 'relative', display: 'inline-flex' }}>
           {/* Имя для скринридера явное: svg у lucide aria-hidden, а title — лишь тултип */}
-          <ToolbarIconButton onClick={toggle} ariaLabel={isNarrow && expiryUrgent ? 'Ещё действия, срок чата истекает' : 'Ещё действия'}>
+          <ToolbarIconButton onClick={toggle} ariaLabel={(isNarrow || isMobile) && expiryUrgent ? 'Ещё действия, срок чата истекает' : 'Ещё действия'}>
             <MoreHorizontal size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
           </ToolbarIconButton>
-          {/* Узкая шапка + срок < часа: точка 6 px C.warning — сигнал, что срок ушёл в «⋯» */}
-          {isNarrow && expiryUrgent && (
+          {/* Узкая шапка/телефон + срок < часа: точка 6 px C.warning — сигнал, что срок ушёл в «⋯» */}
+          {(isNarrow || isMobile) && expiryUrgent && (
             <span aria-hidden style={{ position: 'absolute', top: 0, right: 0, width: 6, height: 6, borderRadius: R.full, background: C.warning, border: `1.5px solid ${C.bgPanel}`, pointerEvents: 'none' }} />
           )}
         </span>
@@ -3062,6 +3074,16 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
           onCompact={onCompact}
           online={online}
           assistantName={asstName}
+          // ДР-2 (К2): срок и расход — в шторке чипа (в шапке их отдельных значков нет)
+          expiryText={chatTemporary ? expiryValue ?? 'по сроку' : 'бессрочно'}
+          tokens={tokensSpent}
+          onOpenSpend={tokensSpent > 0 ? () => {
+            setUsageOpen(false);
+            openSpend({
+              screen: 'analysis',
+              filters: [{ dim: 'chat', val: session.id, label: session.name ?? 'этот чат' }],
+            });
+          } : undefined}
         />
       )}
     </>

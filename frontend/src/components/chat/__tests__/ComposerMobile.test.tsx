@@ -262,8 +262,8 @@ describe('Ч3д: замок режима — модалка из нижнего 
   });
 });
 
-describe('Ч3: цели нижнего ряда ≥ 40 и слот Ч4 (c3-подготовка)', () => {
-  it('ряд: «+», режим, «Отправить» — каждая цель не меньше 40×40', async () => {
+describe('Ч3/ДР-2: цели нижнего ряда ≥ 40, ряд без чипов контекста', () => {
+  it('ряд: «+», режим, «Отправить» — каждая цель не меньше 40×40; отправка есть в пустом поле', async () => {
     await renderComposer();
     const row = doc.querySelector('[data-composer-row]')!;
     expect(row).toBeTruthy();
@@ -271,8 +271,33 @@ describe('Ч3: цели нижнего ряда ≥ 40 и слот Ч4 (c3-по�
       expect(btn).toBeTruthy();
       expect(num(styleOf(btn), 'height')).toBeGreaterThanOrEqual(40);
     }
-    // Слот чипов строки контекста зарезервирован под Ч4
-    expect(doc.querySelector('[data-composer-row-context]')).toBeTruthy();
+    // ДР-2 (К3): чипы контекста («Где»/«Чем») ушли в строку контекста — в ряду их
+    // нет; ряд держит только цели, поэтому подпись режима не прячется под чипом
+    expect(doc.querySelector('[data-composer-row-context]')).toBeNull();
+    expect(doc.querySelector('[data-chip-where]')).toBeNull();
+    expect(doc.querySelector('[data-chip-answer]')).toBeNull();
+  });
+
+  it('«Разговор без рук» и микрофон — свои цели ряда (ДР-2, К3)', async () => {
+    // Микрофон рисуется только при поддержке Web Speech (detectSpeechSupport читает
+    // window) — в node-окружении её объявляем сами
+    const w = win as unknown as { SpeechRecognition?: unknown };
+    w.SpeechRecognition = function SpeechRecognition() {};
+    try {
+      await renderComposer({ onToggleVoiceMode: vi.fn() });
+      const talk = doc.querySelector('button[aria-label="Режим разговора"]') as HTMLElement | null;
+      const mic = doc.querySelector('button[aria-label="Голосовой ввод"]') as HTMLElement | null;
+      // «Разговор без рук» больше не теряется: раньше на мобиле его в ряду не было вовсе
+      expect(talk).toBeTruthy();
+      expect(num(styleOf(talk), 'width'), 'цель «Разговор без рук»').toBeGreaterThanOrEqual(40);
+      expect(num(styleOf(talk), 'height'), 'цель «Разговор без рук»').toBeGreaterThanOrEqual(40);
+      // Микрофон — отдельной целью, а не подменой «Отправить» при пустом поле
+      expect(mic).toBeTruthy();
+      expect(num(styleOf(mic), 'height'), 'цель микрофона').toBeGreaterThanOrEqual(40);
+      expect(sendBtn(), 'отправка в пустом поле остаётся на месте').toBeTruthy();
+    } finally {
+      delete w.SpeechRecognition;
+    }
   });
 });
 

@@ -34,7 +34,7 @@ import { RingPillBadge, type CostStats, type FalCostStats, type ProviderBalance 
 import type { GlifGenStats } from '../glifStats';
 import type { ChatItem } from '../../../types';
 import type { ContextEstimate } from '../../../lib/context';
-import type { RateWindow } from '../../../lib/rateLimit';
+import { CTX_PILL_LABEL, type RateWindow } from '../../../lib/rateLimit';
 import type { LocalModelLiveState } from '../../../features/localModel/useLocalModelLive';
 import type { PromptCacheWire } from '../../../lib/promptCache';
 
@@ -293,39 +293,60 @@ describe('ChatHeaderBar: лента кэша без нового литерал�
 // Десктоп/планшет — лицо без изменений (c4). Пиксели здесь не меряются (layout в jsdom
 // нет) — проверяются прямые следы: наличие/отсутствие подписи на лице и сохранность
 // aria-label. Живой замер 360/390 и elementsFromPoint — Вера.
+// Метка берётся из константы CTX_PILL_LABEL (минор R-М5): тест отслеживает метку, а не
+// литерал — при переименовании метки в rateLimit.ts и мобильный guard, и проверка следуют
+// за константой; инвариант «на мобиле лицо без подписи-метки, какой бы она ни была»
+// держится, а рассинхрон guard'а с меткой (зашитый старый литерал) тест краснит.
 describe('RingPillBadge: подпись «Ctx» на лице пилюли (М-5)', () => {
-  const renderFace = (over: { isMobile?: boolean; isCompacting?: boolean; estimate?: ContextEstimate } = {}): string =>
+  const renderFace = (over: { isMobile?: boolean; isCompacting?: boolean; estimate?: ContextEstimate; windows?: RateWindow[] } = {}): string =>
     renderToStaticMarkup(createElement(RingPillBadge, {
       estimate: over.estimate ?? estimate, isWaiting: false, isCompacting: over.isCompacting ?? false,
       canCompact: false, onCompact: () => {},
       online: true, assistantName: 'Тест',
-      isCliProvider: false, providerName: 'Claude', cost, falCost, glifCost, balance, windows,
+      isCliProvider: false, providerName: 'Claude', cost, falCost, glifCost, balance,
+      windows: over.windows ?? windows,
       isMobile: over.isMobile ?? false,
     }));
 
   it('десктоп: лицо — «Ctx 42%», подпись на месте', () => {
     const html = renderFace({ isMobile: false });
-    expect(html, 'подпись «Ctx» на лице').toContain('>Ctx</span>');
+    expect(html, 'подпись «Ctx» на лице').toContain(`>${CTX_PILL_LABEL}</span>`);
     expect(html, 'процент на лице').toContain('>42%</span>');
   });
 
   it('мобил: лица «Ctx» нет — процент и кольцо остаются', () => {
     const html = renderFace({ isMobile: true });
-    expect(html, 'подпись «Ctx» с лица убрана').not.toContain('>Ctx</span>');
+    expect(html, 'подпись «Ctx» с лица убрана').not.toContain(`>${CTX_PILL_LABEL}</span>`);
+    // Инвариант «на мобиле лицо без подписи-метки, КАКОЙ БЫ ОНА НИ БЫЛА»: labelStyle — единственные
+    // font-weight:600 на лице пилюли (BadgeShell — 700, попап закрыт). Если метку в rateLimit.ts
+    // переименовать в обход константы, guard перестанет её узнавать и покажет на мобиле —
+    // проверка по литералу это пропустила бы (другая строка), а отсутствие ЛЮБОЙ подписи — нет.
+    expect(html, 'на лице нет НИКАКОЙ подписи-метки (любая — регресс guard\'а)').not.toContain('font-weight:600');
     expect(html, 'процент на месте').toContain('>42%</span>');
     expect(html, 'кольцо (RingIcon) на месте').toContain('<svg');
   });
 
+  it('мобил, окно в head: подпись окна «5ч» и процент остаются (позитивный аналог М-5)', () => {
+    // Мобильное решение касалось только подписи контекста: подписи окон и провайдера
+    // («5ч», «GLM») не трогаем. Если условие скроют-все-метки-на-мобиле — кейс краснеет.
+    // Окно 61% сильнее контекста 42% (оба normal — решает процент), поэтому head — «5ч 61%».
+    const fiveHour: RateWindow = { limitType: 'five_hour', utilization: 61, pct: 61, hasUtil: true, level: 'normal' };
+    const html = renderFace({ isMobile: true, windows: [fiveHour] });
+    expect(html, 'подпись окна на месте').toContain('>5ч</span>');
+    expect(html, 'процент окна рядом с подписью').toContain('>61%</span>');
+    expect(html, 'подпись контекста по-прежнему не на лице').not.toContain(`>${CTX_PILL_LABEL}</span>`);
+  });
+
   it('мобил, сжатие: «Ctx …» → «…»', () => {
     const html = renderFace({ isMobile: true, isCompacting: true });
-    expect(html, 'подпись «Ctx» с лица убрана').not.toContain('>Ctx</span>');
+    expect(html, 'подпись «Ctx» с лица убрана').not.toContain(`>${CTX_PILL_LABEL}</span>`);
     expect(html, 'многоточие на месте').toContain('>…</span>');
   });
 
   it('мобил, свежий контекст: «Ctx ✦» → «✦»', () => {
     const fresh: ContextEstimate = { window: 200000, pct: undefined, fresh: true, level: 'normal' };
     const html = renderFace({ isMobile: true, estimate: fresh });
-    expect(html, 'подпись «Ctx» с лица убрана').not.toContain('>Ctx</span>');
+    expect(html, 'подпись «Ctx» с лица убрана').not.toContain(`>${CTX_PILL_LABEL}</span>`);
     expect(html, '✦ на месте').toContain('>✦</span>');
   });
 
@@ -334,8 +355,8 @@ describe('RingPillBadge: подпись «Ctx» на лице пилюли (М-5
   });
 
   it('десктоп, сжатие и свежий контекст: подпись «Ctx» сохраняется (c4)', () => {
-    expect(renderFace({ isCompacting: true }), 'сжатие — подпись на месте').toContain('>Ctx</span>');
+    expect(renderFace({ isCompacting: true }), 'сжатие — подпись на месте').toContain(`>${CTX_PILL_LABEL}</span>`);
     const fresh: ContextEstimate = { window: 200000, pct: undefined, fresh: true, level: 'normal' };
-    expect(renderFace({ estimate: fresh }), 'свежий — подпись на месте').toContain('>Ctx</span>');
+    expect(renderFace({ estimate: fresh }), 'свежий — подпись на месте').toContain(`>${CTX_PILL_LABEL}</span>`);
   });
 });

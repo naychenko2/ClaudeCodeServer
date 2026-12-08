@@ -31,7 +31,7 @@ import { localModelTail, localModelQueueText, formatTps } from '../../features/l
 import { revealWorkspacePanel } from '../../lib/subsystems/registryCore';
 import { LOCAL_MODEL_PANEL } from '../../features/localModel/manifest';
 import { AGENT_COLORS, agentDotColor } from '../AgentSelector';
-import { type RateWindow, type RatePillSegment, type RingPillCandidate, RATE_COLORS, RING_WINDOWS, windowLabel, fmtReset, worstWindow, withAccountFallback, ratePillSegments, ratePillVisible, windowCandidates, ringPillHead, ringArcLength } from '../../lib/rateLimit';
+import { type RateWindow, type RatePillSegment, type RingPillCandidate, CTX_PILL_LABEL, RATE_COLORS, RING_WINDOWS, windowLabel, fmtReset, worstWindow, withAccountFallback, ratePillSegments, ratePillVisible, windowCandidates, ringPillHead, ringArcLength } from '../../lib/rateLimit';
 import { useAccountUsage, accountSnapshotsFor } from '../../lib/accountUsage';
 import { type ContextEstimate } from '../../lib/context';
 import { prunedSummaryText } from '../../lib/contextPruned';
@@ -1033,7 +1033,9 @@ export function RingPillBadge(props: {
   // тапа попадал в обрезанную часть и уходил в зону «Соседние чаты» вместо панели
   // «Контекст и расход». Кольцо и процент остаются; полная подпись — в aria-label и
   // поповере. Десктоп/планшет — лицо без изменений (критерий c4). Подписи окон и
-  // провайдера («5ч», «GLM») не трогаем — решение касалось именно «Ctx».
+  // провайдера («5ч», «GLM») не трогаем — решение касалось именно «Ctx». Метка берётся
+  // из константы CTX_PILL_LABEL (минор R-М5): при переименовании метки в rateLimit.ts
+  // мобильный guard следует за константой, а не за устаревшим литералом.
   const showCtxLabel = !isMobile;
   const face: ReactNode = wfActive ? (
     <span style={{ color: C.accent }}>
@@ -1042,7 +1044,7 @@ export function RingPillBadge(props: {
   ) : isCompacting ? (
     // Идёт сжатие — пользователь ждёт именно контекст, он перебивает худшее окно
     showCtxLabel
-      ? <><span style={labelStyle}>Ctx</span> <span style={{ color: C.accent }}>…</span></>
+      ? <><span style={labelStyle}>{CTX_PILL_LABEL}</span> <span style={{ color: C.accent }}>…</span></>
       : <span style={{ color: C.accent }}>…</span>
   ) : !head ? (
     <span style={{ color: C.textMuted }}>—</span>
@@ -1050,7 +1052,7 @@ export function RingPillBadge(props: {
     // lineHeight 1: ✦ берётся из запасного шрифта с более высокой строкой и раздувал
     // пилюлю на 1px — высоту пилюли задаёт строка основного шрифта
     showCtxLabel
-      ? <><span style={labelStyle}>Ctx</span> <span style={{ color: C.accent, lineHeight: 1 }}>✦</span></>
+      ? <><span style={labelStyle}>{CTX_PILL_LABEL}</span> <span style={{ color: C.accent, lineHeight: 1 }}>✦</span></>
       : <span style={{ color: C.accent, lineHeight: 1 }}>✦</span>
   ) : head.kind === 'calm' ? (
     <span style={{ color: C.textSecondary }}>в норме</span>
@@ -1058,7 +1060,7 @@ export function RingPillBadge(props: {
     <span style={{ color: C.textMuted }}>—</span>
   ) : (
     <>
-      {head.label && (showCtxLabel || head.label !== 'Ctx') && <><span style={labelStyle}>{head.label}</span>{' '}</>}
+      {head.label && (showCtxLabel || head.label !== CTX_PILL_LABEL) && <><span style={labelStyle}>{head.label}</span>{' '}</>}
       <span style={{ color: head.level === 'normal' ? C.textSecondary : RATE_COLORS[head.level].text }}>{head.text}</span>
     </>
   );

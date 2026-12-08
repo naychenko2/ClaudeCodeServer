@@ -803,6 +803,71 @@ public class FeatureWatchServiceTests : IDisposable
             await hosted.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
         }
     }
+
+    // === ADR-043 §4 (шаг A3): бюджет пробуждений WakesUsed ===
+
+    // Старый файл состояния без поля wakesUsed (формат до A3) читается пустым: инициализатор
+    // свойства работает. Мутация «убрать инициализацию WakesUsed» → этот тест красный
+    // (поле десериализуется в null).
+    [Fact]
+    public async Task СтароеСостояниеБезWakesUsed_ЧитаетсяПустым()
+    {
+        var epic = Arrange();
+        Directory.CreateDirectory(_kit.StateDir);
+        await File.WriteAllTextAsync(Path.Combine(_kit.StateDir, "u.json"),
+            """{"lastNudged":{},"unproductive":{},"escalated":{},"sentAt":[]}""");
+        var store = new FeatureWatchStateStore(_kit.StateDir);
+
+        store.Load(LocalExecutorFlowKit.Owner).WakesUsed
+            .Should().BeEmpty("старый JSON без поля читается пустым");
+
+        // Тик растит счётчик с пустого: одно доставленное напоминание → WakesUsed = 1.
+        var sut = Sut();
+        await sut.TickAsync(T0);
+        _kit.Sender.Sent.Should().ContainSingle();
+        store.Load(LocalExecutorFlowKit.Owner).WakesUsed[epic.Id].Should().Be(1);
+    }
+
+    // Конкурентность (блок «Конкурентность» карточки): два одновременных вызова — тик сторожа
+    // один на владельца (замок), WakesUsed растёт под ним: одновременные тики считают одно
+    // пробуждение (не дублируют), последовательные после кулдауна — ровно по одному на тик.
+    [Fact]
+    public async Task ДваТикаНеДублируютWakes()
+    {
+        var epic = Arrange();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _kit.Sender.Gate = gate;
+        var sut = Sut();
+
+        var tick1 = sut.TickAsync(T0); // зависнет внутри TrySendAsync на барьере
+        var tick2 = sut.TickAsync(T0);
+        var finished = await Task.WhenAny(tick2, Task.Delay(2000));
+        finished.Should().BeSameAs(tick2, "второй тик не стартует, пока идёт первый");
+        gate.SetResult();
+        await tick1;
+        await tick2;
+
+        var store = new FeatureWatchStateStore(_kit.StateDir);
+        store.Load(LocalExecutorFlowKit.Owner).WakesUsed[epic.Id].Should().Be(1,
+            "два одновременных тика — одно пробуждение, без дублирования");
+
+        // Последовательный тик после кулдауна: счётчик растёт ровно на единицу.
+        _kit.Sender.Gate = null;
+        await sut.TickAsync(T0.AddMinutes(60));
+        store.Load(LocalExecutorFlowKit.Owner).WakesUsed[epic.Id].Should().Be(2);
+    }
+
+    // ADR-043 §4: потолок бюджета читается из Orchestration:FeatureWatch:MaxWakesPerIteration
+    // (применение потолка и сброс — C2C3; здесь проверяется чтение конфига).
+    [Fact]
+    public void БюджетПробуждений_ЧитаетсяИзКонфига()
+    {
+        Sut().MaxWakesPerIteration.Should().Be(10, "потолок по умолчанию");
+        _cfg["Orchestration:FeatureWatch:MaxWakesPerIteration"] = "3";
+        Sut().MaxWakesPerIteration.Should().Be(3);
+        _cfg["Orchestration:FeatureWatch:MaxWakesPerIteration"] = "0";
+        Sut().MaxWakesPerIteration.Should().Be(1, "Math.Max(1, …) — потолок не меньше единицы");
+    }
 }
 
 // Обвязка тестов сторожа фичи: TaskManager на временном каталоге, справочник сессий

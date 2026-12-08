@@ -79,6 +79,11 @@ public sealed class FeatureWatchService(
     private int MaxPerHour => Math.Max(1, config.GetValue("Orchestration:FeatureWatch:MaxPerHour", 4));
     // В2-W2: после скольких безрезультатных напоминаний сторож эскалирует карточкой FeatureStalled.
     private int EscalateAfter => Math.Max(1, config.GetValue("Orchestration:FeatureWatch:EscalateAfter", 3));
+    // ADR-043 §4 (шаг A3): потолок бюджета пробуждений на фичу (общий для напоминаний,
+    // тиков ожидания и волновых таймаутов). Применение потолка и сброс (только человеком) —
+    // C2C3; здесь счётчик WakesUsed только ведётся и хранится, конфиг — читается.
+    internal int MaxWakesPerIteration =>
+        Math.Max(1, config.GetValue("Orchestration:FeatureWatch:MaxWakesPerIteration", 10));
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -249,9 +254,11 @@ public sealed class FeatureWatchService(
         }
         if (!delivered) return false;
 
-        // Состояние: последнее напоминание, окно потолка, счётчик безрезультатных (правило Ф1).
+        // Состояние: последнее напоминание, окно потолка, счётчик безрезультатных (правило Ф1)
+        // и бюджет пробуждений (ADR-043 §4: доставленное напоминание — пробуждение фичи).
         state.LastNudged[epic.Id] = now;
         state.SentAt.Add(now);
+        state.WakesUsed[epic.Id] = state.WakesUsed.GetValueOrDefault(epic.Id) + 1;
         if (prevNudge != default)
         {
             // Между двумя напоминаниями не было изменения задач фичи по правилу Ф1
@@ -298,10 +305,12 @@ public sealed class FeatureWatchService(
         }
         if (!delivered) return false;
 
-        // Успех: признак на диске глушит напоминания и повторную эскалацию.
+        // Успех: признак на диске глушит напоминания и повторную эскалацию. Эскалация —
+        // пробуждение фичи (ADR-043 §4: бюджет общий), счётчик бюджета растёт.
         state.LastNudged[epic.Id] = now;
         state.SentAt.Add(now);
         state.Escalated[epic.Id] = new FeatureEscalatedInfo(card.Id, now);
+        state.WakesUsed[epic.Id] = state.WakesUsed.GetValueOrDefault(epic.Id) + 1;
         return true;
     }
 
@@ -416,11 +425,14 @@ public sealed class FeatureWatchService(
     }
 
     // Снимок сессий владельца — та же форма, что у FeatureChatDoor.Snapshot (формула Busy).
+    // Ожидание по маркеру `<waiting>` (WaitingSince/WaitingReason из Session.WorkLoop) —
+    // ADR-043 §4: будильник читает срок пробуждения отсюда (применение — C2C3).
     private static List<FeatureIndexSession> Snapshot(ISessionDirectory sessions, string ownerId) =>
         sessions.GetAll()
             .Where(s => sessions.ResolveOwnerId(s) == ownerId)
             .Select(s => new FeatureIndexSession(s.Id, s.TaskId, s.ProjectId, s.IsArchived, s.Model, s.PersonaId,
-                s.Status is SessionStatus.Starting or SessionStatus.Working or SessionStatus.Waiting))
+                s.Status is SessionStatus.Starting or SessionStatus.Working or SessionStatus.Waiting,
+                s.WorkLoop?.WaitingSince, s.WorkLoop?.WaitingReason))
             .ToList();
 
     private string BuildCardText(DateTime now, TaskItem epic, List<TaskItem> featureTasks,
@@ -531,6 +543,12 @@ internal sealed class FeatureWatchOwnerState
     // с инициализатором (поле в JSON отсутствует — свойство не трогается).
     public Dictionary<string, FeatureEscalatedInfo> Escalated { get; set; } = new(StringComparer.Ordinal);
     public List<DateTime> SentAt { get; set; } = [];
+    // ADR-043 §4 (шаг A3): бюджет пробуждений по фиче — сколько пробуждений (доставленных
+    // напоминаний и эскалаций) фича израсходовала. Старые файлы состояния без этого поля
+    // десериализуются с инициализатором (поле в JSON отсутствует — свойство не трогается).
+    // Потолок (MaxWakesPerIteration) и сброс (только человеком) — C2C3; здесь счётчик
+    // только ведётся и хранится — тот же приём, что у Unproductive в В2-W1.
+    public Dictionary<string, int> WakesUsed { get; set; } = new(StringComparer.Ordinal);
 }
 
 // Признак «эскалировано, ждём человека» по фиче (В2-W2): id карточки FeatureStalled и момент

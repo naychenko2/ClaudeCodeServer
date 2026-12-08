@@ -240,7 +240,7 @@ install -d -o ccs -g ccs -m 750 /srv/ccs/{data,projects}
 | Файл | Отличие от боевого |
 |---|---|
 | [`ccs.service`](ccs.service) | пользователь `ccs` в `PATH`, нет файла NT-хэшей WebDAV, заготовка `HTTPS_PROXY`/`NO_PROXY` закомментирована до решения по модели (п.1) |
-| [`ccs-agents.slice.d/50-memory-limits.conf`](ccs-agents.slice.d/50-memory-limits.conf) | `MemoryMax=16G` под эту ВМ, расчёт — ниже |
+| [`ccs-agents.slice.d/50-memory-limits.conf`](ccs-agents.slice.d/50-memory-limits.conf) | `MemoryMax=13G` под эту ВМ, расчёт — ниже |
 
 Drop-in потолка куч GC (`55-gc-heaps.conf`) на площадке не ставится: он под машину на
 192 потока, здесь 8 vCPU. Остальные drop-in'ы (`50-oom-preference.conf` у сервиса и
@@ -265,20 +265,45 @@ CCS_GC_HEAPS= \
 ### Расчёт `MemoryMax`
 
 По правилу [deploy/systemd/README.md](../systemd/README.md) «Как считать `MemoryMax`»:
+соседи считаются по **факту** (`docker stats`, `systemd-cgtop`, пики), а не по своим
+`mem_limit`. Пересчитано 2026-12-08 (доработка Р17) с учётом Dify и FreeLLMAPI; первый
+расчёт Р3 (16G) соседей Dify и FreeLLMAPI не знал и при их факте не оставлял резерва.
 
-| Потребитель | Объём |
-|---|---|
-| RAM ВМ (`free -b`: 33 649 414 144 B), swap нет | 31 GiB |
-| `ccs.service` (бэкенд) | −3 GiB |
-| песочница `cc-sandbox` (Docker, вне slice) | −4 GiB |
-| OnlyOffice DS (Docker, вне slice) | −3 GiB |
-| система, journald, Caddy, файловый кэш (~10 %) | −3 GiB |
-| **остаток на `ccs-agents.slice`** | ~18 GiB |
-| `MemoryMax` | **16G** (`17179869184`) |
+| Потребитель | Объём | Основа |
+|---|---|---|
+| RAM ВМ (`free -b`: 33 649 414 144 B), swap нет | 31 GiB | |
+| `ccs.service` (бэкенд) | −3 GiB | бюджет; факт без нагрузки 0,15 GiB |
+| песочница `cc-sandbox` (Docker, вне slice) | −4 GiB | бюджет; ещё не запускалась |
+| OnlyOffice DS (Docker, вне slice) | −3 GiB | бюджет = лимит; факт 0,36 GiB, пик конвертаций не замерен |
+| Dify, 9 контейнеров (Docker, вне slice) | −2,5 GiB | факт 1,95 GiB + запас на индексацию в `worker` |
+| FreeLLMAPI (Docker, вне slice) | −0,5 GiB | факт 0,12 GiB |
+| система, journald, Caddy, файловый кэш (~10 %) | −3 GiB | |
+| **остаток на `ccs-agents.slice`** | ~15 GiB | |
+| `MemoryMax` (запас вниз 2 GiB) | **13G** (`13958643712`) | |
+
+Факт снят 2026-12-08 на ВМ в покое: `docker stats --no-stream` (Dify 1996 МиБ суммой,
+`freellmapi` 117 МиБ, `onlyoffice-ds` 371 МиБ), `systemctl --user -M ccs@ show ccs.service
+-p MemoryPeak` (152 МиБ). Если все соседи разом упрутся в свои `mem_limit` (Dify 7,69 ГиБ,
+DS 3, FreeLLMAPI 1), а slice — в 13G, памяти не хватит: этот риск принят сознательно —
+лимиты соседей держатся как предохранитель от утечки, а не как ожидаемое потребление.
+
+**Правило пересчёта.** Формула та же: `MemoryMax` = RAM − сумма строк таблицы − запас
+2 GiB, вниз до целого G. Пересчитать и обновить таблицу и `50-memory-limits.conf`, когда:
+- сменился размер ВМ или состав соседей (песочница, медиа, новый compose-проект);
+- факт Dify (`docker stats --no-stream $(docker ps -q -f name=ccs-dify)`, сумма `MEM USAGE`)
+  вырос выше 2,5 GiB — базы растут, `worker` под индексацией;
+- включили `high_quality` (Dify «Открытые пункты», п.1): векторы растят `weaviate`
+  (лимит 1,56 ГиБ), его факт переснять после первых баз;
+- у бюджетной строки (бэкенд, песочница, DS) замерен пик выше бюджета.
+
+Проверка после правки — раздел
+«Проверка» ниже. Применение на ВМ: под `ccs` повторить `install-user-units.sh` (блок выше,
+`daemon-reload` он даёт сам). **На ВМ на 2026-12-08 ещё стоит 16G** (`17179869184`): 13G
+применить до ввода площадки в работу (Р12), после мержа этой правки.
 
 `MemoryHigh` не ставится (`infinity`). Подкачки нет, поэтому потолок — единственная
-защита от глобального OOM. Сменился размер ВМ или состав соседей (Dify, медиа) —
-пересчитать. Per-scope лимит `Execution:Isolation` (Р5) — не выше 16G.
+защита от глобального OOM. Per-scope лимит `Execution:Isolation` (Р5) — не выше `MemoryMax`
+slice (13G).
 
 ### Обратный прокси
 
@@ -310,7 +335,7 @@ Kestrel — только `http://127.0.0.1:5000` (Р5).
 ### Проверка
 
 ```bash
-systemctl --user -M ccs@ show ccs-agents.slice -p MemoryMax -p MemoryHigh   # 17179869184 / infinity
+systemctl --user -M ccs@ show ccs-agents.slice -p MemoryMax -p MemoryHigh   # 13958643712 / infinity
 loginctl show-user ccs -p Linger                                            # Linger=yes
 systemctl --user -M ccs@ is-enabled ccs                                     # enabled
 caddy validate --config /etc/caddy/Caddyfile                                # Valid configuration
@@ -620,8 +645,9 @@ Dify **1.20.0**: только то, что нужно базам знаний. �
 | `nginx` | `nginx:1.30.8-alpine` | единая точка входа на `127.0.0.1:8080` | 128 МиБ |
 | | | **итого** | **7872 МиБ = 7,69 ГиБ** |
 
-Версии `plugin_daemon` и `weaviate` — те, что в официальном compose релиза 1.20.0;
-`postgres`/`redis` — последние патчи веток из того же compose (`15-alpine`, `6-alpine`).
+Версии `plugin_daemon` и `weaviate` — те, что в официальном compose релиза 1.20.0.
+`postgres`/`redis` в официальном compose — плавающие теги веток `15-alpine`/`6-alpine`;
+у нас те же ветки, закреплённые конкретными патчами (`15.20-alpine`, `6.2.24-alpine`).
 
 ### Где что лежит
 
@@ -695,6 +721,37 @@ rm -f $J
 Консоль в браузере — только через туннель: `ssh -L 8080:127.0.0.1:8080 root@87.228.24.16`,
 затем `http://localhost:8080`.
 
+### Доступ админа заказчика
+
+**Приглашение из консоли не работает**: SMTP в compose не настроен (`MAIL_TYPE`, `SMTP_*`
+не заданы), а задача отправки приглашения Dify 1.20 при `not mail.is_inited()` молча
+выходит (`mail_invite_member_mail_task.py:20-22`) — участник числится приглашённым, письма
+со ссылкой активации нет. Рабочих пути два, оба под root на ВМ:
+
+1. **Свой аккаунт и воркспейс** — CLI Dify внутри контейнера `api` (`commands/account.py`),
+   без почты:
+   ```bash
+   docker compose -f /opt/ccs-dify/dify-compose.yml exec api \
+     flask create-tenant --email <почта-заказчика> --name <имя-воркспейса>
+   ```
+   Команда печатает сгенерированный пароль (`Account and tenant created … Password: …`)
+   — передать заказчику по защищённому каналу, в трекер и чат не писать. Это **отдельный** воркспейс: базы продукта живут в
+   воркспейсе `dify-admin@rr.local` (его dataset-ключ в `Dify:ApiKey`), и в новом их не
+   видно.
+2. **Передать служебного админа** `dify-admin@rr.local` — сменить ему пароль и отдать
+   заказчику (тогда базы продукта видны в консоли):
+   ```bash
+   docker compose -f /opt/ccs-dify/dify-compose.yml exec api \
+     flask reset-password --email dify-admin@rr.local \
+       --new-password '<новый>' --password-confirm '<новый>'
+   ```
+   Пароль — буквы и цифры, от 8 символов (`valid_password`), открытым текстом: base64
+   нужен только входу через консоль. Новый пароль сохранить в `/root/rr-dify-admin.json`
+   (поле `password`).
+
+Подключить SMTP (`MAIL_TYPE=smtp`, `SMTP_*` в общее окружение compose) — тогда заработает
+и приглашение; до решения заказчика по почте не ставим.
+
 ### Неймспейс
 
 **`Dify:Namespace` = `rr`** — значение для `{DIFY_NAMESPACE}` в `appsettings.Local.json`
@@ -742,13 +799,49 @@ Postgres, Redis, Weaviate, `plugin_daemon` (в официальном compose е
 | `redis` | 4 МиБ / 256 МиБ |
 | **итого** | **~2,0 ГиБ** из 7,69 ГиБ лимита |
 
-Weaviate растёт с числом векторов: при росте баз — снова `docker stats`, при упоре в лимит
-поднимать его за счёт `worker` (тот в покое на половине).
+Повторный замер в тот же день (перед пересчётом `MemoryMax`) — 1996 МиБ суммой, разница с
+таблицей в пределах шума.
 
-**`MemoryMax` `ccs-agents.slice` под Dify не пересчитан.** Расчёт в «ОС и юниты» делался без
-Dify: остаток 18 ГиБ → 16G. С потолком Dify 7,69 ГиБ остаток ~10 ГиБ, то есть при
-одновременном упоре всех соседей в лимиты 16G даёт глобальный OOM (подкачки нет). Пересчёт
-и правка `50-memory-limits.conf` — решение по Р3, вынесено в открытые пункты.
+Weaviate растёт с числом векторов: при росте баз — снова `docker stats`, при упоре в лимит
+поднимать его за счёт `worker` (тот в покое на половине). В режиме `economy` (см.
+«Эмбеддинги») векторов нет и weaviate не растёт.
+
+`MemoryMax` `ccs-agents.slice` посчитан с Dify **по факту** — 2,5 ГиБ (1,95 + запас на
+индексацию), а не по сумме лимитов 7,69 ГиБ: расчёт и правило пересчёта при росте баз —
+«ОС и юниты» → «Расчёт `MemoryMax`».
+
+### Эмбеддинги: временно `economy` (keyword-only)
+
+Решение владельца 2026-12-08: на первом этапе базы знаний создаются в режиме **`economy`**
+— `Dify:IndexingTechnique=economy` в шаблоне
+[`appsettings.Local.rr.example.json`](appsettings.Local.rr.example.json) (базовый
+`appsettings.json` задаёт `high_quality`, шаблон его перекрывает).
+
+Почему не `high_quality`: создание такой базы Dify 1.20 начинает с дефолтной модели
+эмбеддингов воркспейса (`dataset_service.py:335-349`) и без неё падает
+`ProviderTokenNotInitError`, а рабочей модели нет. Проверено 2026-12-08: FreeLLMAPI даёт
+Mistral только для чата — `mistral-embed` отвечает «No enabled providers for embedding
+family», `auto` уходит в `gemini-embedding-001`, на которую нет ключей.
+
+**Что это значит: поиск только по ключевым словам.** В `economy` Dify принудительно
+подменяет `search_method` на `keyword_search` (`hit_testing_service.py:150-153`,
+`dataset_retrieval.py:746-749`). Продукт шлёт `hybrid_search`
+(`KnowledgeService.RetrieveAsync`), но выдача всё равно keyword-only; смыслового поиска
+(синонимы, перефразирование, другой язык запроса) нет. Приёмка знаний на этом этапе —
+только по ключевым словам. Шаблон задаёт лишь значение по умолчанию: база, которую явно
+просят создать как `high_quality` (параметр `indexing_technique` инструмента Dify),
+по-прежнему упадёт.
+
+**Открытый пункт — вернуть `high_quality`.** Когда появится рабочая модель эмбеддингов
+(Mistral embed включён в FreeLLMAPI, ключ OpenAI или Jina, либо локальная модель):
+1. В консоли Dify поставить плагин провайдера и назначить модель эмбеддингов по
+   умолчанию воркспейса.
+2. Убрать `Dify:IndexingTechnique` из `/opt/ccs/app/appsettings.Local.json` (или поставить
+   `high_quality`), перезапустить `ccs`; новые базы пойдут с векторами.
+3. Существующие базы `economy` Dify сам не переводит — переиндексировать (смена режима в
+   настройках базы) или пересоздать.
+4. Приёмка знаний по смыслу (запрос перефразом находит документ) и пересчёт `MemoryMax`
+   после первых баз: weaviate начнёт расти.
 
 ### Обновление
 
@@ -772,9 +865,9 @@ Dify: остаток 18 ГиБ → 16G. С потолком Dify 7,69 ГиБ о�
 
 | # | Пункт | Состояние |
 |---|---|---|
-| 1 | Модель эмбеддингов: в шаблоне продукта `Dify:IndexingTechnique` не задан → дефолт `high_quality`, а провайдера эмбеддингов в воркспейсе нет — создание базы `high_quality` упадёт | ждём Р1, п.1 (модель); до него — либо плагин провайдера в консоли, либо `Dify:IndexingTechnique=economy` в `appsettings.Local.json` (Р5-д) |
-| 2 | `MemoryMax` `ccs-agents.slice` с учётом Dify (сейчас 16G, по правилу выходит ~10G) | решение по Р3 |
-| 3 | Админ консоли `dify-admin@rr.local` — наш служебный; админ заказчика — приглашением из консоли | после передачи площадки |
+| 1 | Смысловой поиск: базы в `economy` (keyword-only) — шаблон перекрывает `high_quality` из базового `backend/ClaudeHomeServer/appsettings.json`, рабочей модели эмбеддингов нет | вернуть `high_quality`, когда появится модель (Mistral embed, ключ OpenAI/Jina или локальная), — порядок и приёмка по смыслу в «Эмбеддинги» |
+| 2 | `MemoryMax` `ccs-agents.slice` пересчитан с Dify по факту: 16G → 13G (`50-memory-limits.conf`) | в репозитории сделано; применить на ВМ до Р12, дальше — по правилу пересчёта («Расчёт `MemoryMax`») |
+| 3 | Админ консоли `dify-admin@rr.local` — наш служебный; приглашение заказчику не дойдёт (нет SMTP) | при передаче площадки — `flask create-tenant` или смена пароля служебного админа («Доступ админа заказчика») |
 | 4 | Алерт по `/srv/ccs-dify` (бюджет 60 ГБ) | Р14 |
 | 5 | Бэкап `/srv/ccs-dify` в offsite | Р13 |
 
@@ -1317,7 +1410,7 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 | 5 | Временный ключ GLM владельца (`custom`, id 5) | убрать, когда появятся постоянные ключи (дамп Host A, ключи заказчика или egress Р20) — «Провайдеры и ключи» |
 | 6 | Container-пользователи не доходят до `127.0.0.1:3001` | дефект продукта: ход песочницы с loopback-провайдером должен идти через шлюз `/gw`; до исправления — только `local`-пользователи |
 | 2 | Groq / Gemini / OpenRouter / Cerebras / Cohere / NVIDIA закрыты по региону | после включения egress Р20 — повторить таблицу «Провайдеры и egress» |
-| 3 | `MemoryMax` `ccs-agents.slice` с учётом +1 ГиБ FreeLLMAPI (к Dify 7,69 ГиБ и DS 3 ГиБ) | решение по Р3, вместе с пунктом Dify |
+| 3 | `MemoryMax` `ccs-agents.slice` с учётом FreeLLMAPI | учтён по факту (0,5 ГиБ на 0,12 ГиБ замера) в пересчёте 16G → 13G, «Расчёт `MemoryMax`»; применить на ВМ до Р12 |
 | 4 | Бэкап тома `freellmapi-data` вместе с `.env` в offsite | Р13 |
 
 ## Первый старт
@@ -1503,7 +1596,9 @@ nano /opt/ccs/app/appsettings.Local.json   # замена плейсхолдер
 `Desktop:AllowSameHostPairing=false` — отладочная дыра в бою не нужна.
 
 **Включены** (Р5-д, плейсхолдеры заменить при установке): Dify (базы знаний —
-`Dify:ApiUrl/ApiKey/Namespace`, `Subsystems:knowledge:Enabled=true` — явно) и OnlyOffice
+`Dify:ApiUrl/ApiKey/Namespace`, `Subsystems:knowledge:Enabled=true` — явно;
+`Dify:IndexingTechnique=economy` — поиск только по ключевым словам, пока нет модели
+эмбеддингов, раздел «Dify» → «Эмбеддинги») и OnlyOffice
 (редактор документов — `ServerUrl` loopback `:8090`, `BackendUrl` — docker-мост
 `host.docker.internal`, как проверяет критерий приёмки Р18; `JwtSecret` — тот же секрет,
 что `JWT_SECRET` контейнера DS).
@@ -1513,4 +1608,7 @@ nano /opt/ccs/app/appsettings.Local.json   # замена плейсхолдер
 Шаблон стережёт тест `SelectelLocalTemplateTests`
 (`backend/ClaudeHomeServer.Tests/Deploy/`): парсинг, каждый ключ жив в
 `appsettings.json`/`appsettings.Production.json` или у известных опций кода,
-индексы `DynamicModules` совпадают с `Key` модулей, машинных значений нет.
+индексы `DynamicModules` совпадают с `Key` модулей, машинных значений нет,
+`Dify:IndexingTechnique=economy`. Compose-файлы площадки (`*-compose.yml`) стережёт
+`SelectelComposeGuardTests` там же: порты только на `127.0.0.1`, образы с тегом версии
+(не `latest`), каждая переменная — обязательная `${VAR:?}`, кроме путей `*_DATA_DIR`.

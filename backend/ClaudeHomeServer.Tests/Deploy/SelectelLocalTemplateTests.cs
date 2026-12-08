@@ -342,6 +342,24 @@ public class SelectelLocalTemplateTests
         }, "ключи шаблона обязаны существовать в appsettings.json или у известных опций");
     }
 
+    // Доработка Р17 (решение владельца 2026-12-08): рабочей модели эмбеддингов нет, а
+    // high_quality без неё падает при создании базы — шаблон перекрывает high_quality из
+    // appsettings.json значением economy. economy = keyword-only (Dify подменяет search_method),
+    // и README обязан говорить это прямо, вместе с открытым пунктом «вернуть high_quality».
+    // Мутация: вернуть в шаблон high_quality или убрать ключ — тест обязан покраснеть.
+    [Fact]
+    public void Dify_EconomyПокаНетМоделиЭмбеддингов()
+    {
+        using var doc = LoadTemplate();
+        doc.RootElement.GetProperty("Dify").TryGetProperty("IndexingTechnique", out var it)
+            .Should().BeTrue("без ключа действует high_quality из appsettings.json — создание базы упадёт");
+        it.GetString().Should().Be("economy");
+
+        var readme = File.ReadAllText(TestRepoFiles.RepoFile("deploy/selectel/README.md"));
+        readme.Should().Contain("### Эмбеддинги: временно `economy` (keyword-only)");
+        readme.Should().Contain("**Открытый пункт — вернуть `high_quality`.**");
+    }
+
     // Р22: FreeLLMAPI — основной провайдер тестов, контейнер на той же ВМ только на loopback
     // :3001. Адреса — loopback (публичный адрес означал бы, что порт открыт наружу), ключ —
     // плейсхолдер. Единый ключ FreeLLMAPI имеет вид freellmapi-<48 hex>: такой строки не

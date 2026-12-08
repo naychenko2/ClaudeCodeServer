@@ -42,6 +42,7 @@
 #     frontend/modules/** → монолит (DynamicModuleFrontendGuardTests);
 #     docs/architecture/features.md → монолит (PlansControllerTests);
 #     deploy/agent-install/** → монолит (AgentDownloadsControllerTests);
+#     deploy/selectel/** → монолит (SelectelLocalTemplateTests, SelectelComposeGuardTests);
 #     deploy/comfyui/audio/workers/worker_acestep.py → Images.Tests (LocalMediaAudioTests);
 #   * контракты ADR, которые читают .NET-тесты (M-правка тоже): docs/adr/ADR-013-turn-event-bus.md
 #     → Turn.Tests (TurnEventsMapContractTests); docs/adr/ADR-022-video-editor.md → VideoEditor.Tests
@@ -263,6 +264,10 @@ classify_file() {  # путь + статус → владельцы или по�
     docs/architecture/features.md)
       add_owner "$MONOLITH" "$f"; return 0 ;;
     deploy/agent-install/*)
+      add_owner "$MONOLITH" "$f"; return 0 ;;
+    deploy/selectel/*)
+      # шаблон, compose-файлы и README площадки читают сторожа SelectelLocalTemplateTests
+      # и SelectelComposeGuardTests монолита
       add_owner "$MONOLITH" "$f"; return 0 ;;
     deploy/comfyui/audio/workers/worker_acestep.py)
       add_owner "$IMAGES_TESTS" "$f"; return 0 ;;

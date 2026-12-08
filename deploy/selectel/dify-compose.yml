@@ -14,6 +14,7 @@
 #   - Секреты — только из .env рядом с этим файлом (права 600, не в git); образец —
 #     dify.env.example. Без обязательной переменной compose откажется стартовать.
 #   - Сумма mem_limit по сервисам — не больше 8 ГБ (расчёт MemoryMax в README).
+#   Порты, теги и обязательность секретов держит сторож SelectelComposeGuardTests.
 #
 # Запуск (на ВМ, root): docker compose -f /opt/ccs-dify/dify-compose.yml up -d
 
@@ -66,7 +67,8 @@ x-api-env: &api-env
   SSRF_PROXY_HTTPS_URL: ""
   # Пароль первичной настройки (/install): без него первым админом станет любой,
   # кто раньше нас дойдёт до loopback-порта (локальные ходы агентов — на этом хосте).
-  INIT_PASSWORD: ${INIT_PASSWORD:-}
+  # Обязателен: пустое значение Dify 1.20 считает «проверка не нужна» и открывает /install.
+  INIT_PASSWORD: ${INIT_PASSWORD:?INIT_PASSWORD не задан в .env}
   CHECK_UPDATE_URL: ""
 
 services:

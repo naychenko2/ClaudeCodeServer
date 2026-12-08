@@ -4,6 +4,7 @@ using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Execution;
 using ClaudeHomeServer.Services.Git;
 using ClaudeHomeServer.Services.Hygiene;
+using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -497,6 +498,88 @@ public class HygieneInventoryTests : IAsyncLifetime
         entries.Single(t => t.Path == wt).LastActivityUtc.Should().Be(commitNewer);
         // Висячая запис (каталога нет) — null, а не MinValue
         entries.Single(t => t.Path == dangling).LastActivityUtc.Should().BeNull();
+    }
+
+    // S9 (c1): продовый резолв имени владельца через UserStore (не шов): непустой
+    // DisplayName, иначе Username; неизвестный id — null.
+    // Мутация «вернуть null вместо имени» → этот тест красен.
+    [Fact]
+    public async Task ИмяВладельцаРезолвитсяЧерезUserStore()
+    {
+        var proj = Path.Combine(_root, "proj-resolve");
+        Directory.CreateDirectory(proj);
+
+        // users.json записан ДО конструирования UserStore: u1 — DisplayName, u2 — пустой
+        var usersDir = Path.Combine(_root, "users-resolve");
+        Directory.CreateDirectory(usersDir);
+        var u1 = new User { Id = "u1", Username = "andrey", DisplayName = "Андрей" };
+        var u2 = new User { Id = "u2", Username = "ivan" };
+        File.WriteAllText(Path.Combine(usersDir, "users.json"),
+            System.Text.Json.JsonSerializer.Serialize(new { version = 1, users = new[] { u1, u2 } }));
+        var usersConfig = new ConfigurationBuilder()
+            .AddInMemoryCollection([new KeyValuePair<string, string?>("DataPath", Path.Combine(usersDir, "projects.json"))])
+            .Build();
+        var users = new UserStore(usersConfig, new FakeHostEnvironment(), NullLogger<UserStore>.Instance);
+
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection([new KeyValuePair<string, string?>("DataPath", Path.Combine(_dataDir, "projects.json"))])
+            .Build();
+        var inv = new HygieneInventory(null!, null!, null, null, null, new LocalOnlyFactory(), _sizes, config,
+            NullLogger<HygieneInventory>.Instance, users);
+        var projects = new[]
+        {
+            new Project { Id = "p1", Name = "Один", RootPath = proj, OwnerId = "u1" },
+            new Project { Id = "p2", Name = "Два", RootPath = proj, OwnerId = "u2" },
+            new Project { Id = "p3", Name = "Три", RootPath = proj, OwnerId = "unknown" },
+        };
+        inv.ProjectsProvider = () => projects;
+        inv.TreesProvider = (p, _) => Task.FromResult<IReadOnlyList<GitWorktreeInfo>>(
+            [new GitWorktreeInfo(p.RootPath, "head", "main", false, false)]);
+        inv.ProcessProbeFactory = () => new FakeProc();
+        inv.DockerProbeFactory = () => new FakeDocker();
+        inv.TmpDirProvider = () => _tmpDir;
+        inv.MutationRootProvider = () => _mutRoot;
+        inv.WorktreesBaseProvider = _ => _wtBase;
+        inv.DataDirProvider = () => _dataDir;
+
+        var snapshot = await inv.ScanAsync(Options(), "test", CancellationToken.None);
+
+        snapshot.Projects.Single(p => p.ProjectId == "p1").OwnerName.Should().Be("Андрей", "непустой DisplayName");
+        snapshot.Projects.Single(p => p.ProjectId == "p2").OwnerName.Should().Be("ivan", "пустой DisplayName — Username");
+        snapshot.Projects.Single(p => p.ProjectId == "p3").OwnerName.Should().BeNull("неизвестный id — null");
+    }
+
+    // c4: старый inventory.json (снимок до S9: без OwnerName и LastActivityUtc) читается
+    // без миграции — новые поля получают null (STJ: нет поля — значение по умолчанию).
+    // Имена свойств — PascalCase: стор пишет своим JsonOptions без camelCase-политики.
+    [Fact]
+    public void СтарыйСнимокБезНовыхПолейЧитаетсяБезМиграции()
+    {
+        var path = Path.Combine(_root, "inventory-old.json");
+        File.WriteAllText(path, """
+        {
+          "ScannedAt": "2026-12-01T00:00:00Z",
+          "ScanState": "done",
+          "Trigger": "night",
+          "Categories": [],
+          "Projects": [
+            {
+              "ProjectId": "p1",
+              "ProjectName": "Старый проект",
+              "Error": null,
+              "Trees": [
+                { "Path": "/t", "Head": "h", "Decision": "Skip", "Reason": "r",
+                  "SizeBytes": 1, "SizePrecision": "точно", "IsPrimary": true, "Nested": false }
+              ]
+            }
+          ]
+        }
+        """);
+
+        var loaded = _store.Load(path);
+        loaded.Should().NotBeNull("старый файл читается без миграции");
+        loaded!.Projects[0].OwnerName.Should().BeNull("поля нет в файле — значение по умолчанию");
+        loaded.Projects[0].Trees[0].LastActivityUtc.Should().BeNull("поля нет в файле — значение по умолчанию");
     }
 
     // === Проверка на реальном git-репозитории, продовый путь (доработка S2-д по ревью R-S2) ===

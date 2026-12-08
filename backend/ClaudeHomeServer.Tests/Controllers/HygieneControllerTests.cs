@@ -501,6 +501,34 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
         disk.GetProperty("belowThreshold").GetBoolean();
     }
 
+    // S9 (c2): GET отдаёт ownerName проекта-фикстуры (владелец — тестовый пользователь
+    // хоста) и прежние поля на месте: mode, enabled, disk.belowThreshold, 14 категорий,
+    // lastPass. Мутация «убрать ownerName из снимка» → краснеет.
+    [Fact]
+    public async Task Get_снимок_отдаёт_ownerName_и_прежние_поля_целы()
+    {
+        var client = _factory.CreateAuthenticatedClient();
+        var scan = await PostJsonAsync(client, "/api/admin/hygiene/scan", new { });
+        scan.EnsureSuccessStatusCode();
+
+        var get = await client.GetAsync("/api/admin/hygiene");
+        get.EnsureSuccessStatusCode();
+        var body = JsonDocument.Parse(await get.Content.ReadAsStringAsync()).RootElement;
+
+        // Прежние поля не изменились
+        body.GetProperty("mode").GetString().Should().NotBeNullOrEmpty();
+        body.GetProperty("enabled").GetBoolean();
+        body.GetProperty("disk").GetProperty("belowThreshold").GetBoolean();
+        body.GetProperty("categories").EnumerateArray().Count().Should().Be(14, "реестр категорий");
+        body.TryGetProperty("lastPass", out _).Should().BeTrue("запись истории на месте (может быть null)");
+
+        // Проект-фикстура: ownerName — имя владельца (логин тестового пользователя)
+        var projects = body.GetProperty("projects").EnumerateArray().ToList();
+        var fixture = projects.Single(p => p.GetProperty("projectName").GetString() == "Hygiene api test");
+        fixture.GetProperty("ownerName").GetString().Should().NotBeNullOrEmpty(
+            "владелец проекта-фикстуры — пользователь тестового хоста");
+    }
+
     // c5: два параллельных clean одного плана — ровно один 200, второй 409 plan_used;
     // удалено не больше числа объектов плана.
     [Fact]

@@ -3632,7 +3632,8 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
 
         public Task<bool> SendOrEnqueueAsync(string sessionId, string text,
             string? senderPersonaId = null, bool silent = false,
-            bool suppressTasksExecute = false, string? staffNote = null, string? senderUserId = null) => Task.FromResult(true);
+            bool suppressTasksExecute = false, string? staffNote = null, string? senderUserId = null,
+            bool discussionTurn = false) => Task.FromResult(true);
 
         public int InterruptCount(string? sessionId = null)
         {

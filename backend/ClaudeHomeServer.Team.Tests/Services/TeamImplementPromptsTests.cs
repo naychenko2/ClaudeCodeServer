@@ -247,6 +247,33 @@ public class TeamImplementPromptsTests
         turn.Should().NotContain("Продолжай с этого места");
     }
 
+    // FINAL-3 (дефект fc57b013): кнопка «Завести фичу» в чате БЕЗ штаба — текст хода без
+    // штабной рамки («[Режим «Командная реализация»]», «карточка остановки», «Продолжай с
+    // этого места»): у чата нет ни режима, ни координатора, текст читает персона самого чата.
+    // Инструмент называется прямо — штабного протокола у персоны чата нет, сама она догадаться
+    // о tasks_start_feature не может.
+    [Fact]
+    public void DiscussionStartFeatureTurn_БезШтабнойРамки_НазываетTasksStartFeature()
+    {
+        var escalation = new TeamEscalation
+        {
+            Kind = TeamEscalationKind.DiscussionOutcome,
+            Title = "Обсуждение кончилось без итога",
+            Actions = TeamEscalationActions.For(TeamEscalationKind.DiscussionOutcome),
+        };
+
+        var turn = TeamImplementPrompts.DiscussionStartFeatureTurn(escalation, "выводы есть");
+
+        turn.Should().Contain("tasks_start_feature",
+            "у персоны чата нет штабного протокола — инструмент называется прямо");
+        turn.Should().Contain("Завести фичу");
+        turn.Should().Contain("Комментарий: выводы есть");
+        turn.Should().NotContain("Командная реализация",
+            "штабной рамки у чата без штаба нет");
+        turn.Should().NotContain("карточку остановки");
+        turn.Should().NotContain("Продолжай с этого места");
+    }
+
     // Волна 2 team-blocker-honest: промпт реакции на блокер (BlockerReactionTurn) обязан
     // перечислить конкретные ходы снятия с их инструментами. Прежняя формулировка «уточнить
     // постановку, перевыдать работу, поправить план» была без имён, и в чате «Выделение

@@ -114,6 +114,25 @@ internal sealed class TeamTurnCompletionService
         _discussionTurns[(sessionId, turnSeq)] = now;
     }
 
+    // Читальная сторона метки (D1, ADR-043 §1.6, дефект fc57b013): ядро сессии спрашивает её
+    // на терминале хода (TurnCompletion, через шов ITeamNotifier) — класть ли план в
+    // LastTeamTurnEnds чату без штаба. Без плана разбор исхода обсуждения нечему: шина
+    // turn/completed текст хода не доставляет, он едет только в записи плана.
+    public bool IsDiscussionTurn(string sessionId, int turnSeq)
+        => turnSeq > 0 && _discussionTurns.ContainsKey((sessionId, turnSeq));
+
+    // Явная метка хода-обсуждения (D1, FINAL-3, дефект fc57b013): ход-решение кнопки
+    // «Завести фичу» в чате без штаба. Без проверки текста (в отличие от OnHumanTurnAccepted):
+    // вертикаль уже знает, что ход — хвост обсуждения. Ставится точкой доставки хода
+    // (TurnIntake.SendDirectAsync, шва ITeamTurnIntake.discussionTurn) — номер хода
+    // известен только там. Потребляется тем же TryRemove на конце хода: фича не запущена —
+    // карточка исхода поднимается снова (критерий c2).
+    public void MarkDiscussionTurn(string sessionId, int turnSeq)
+    {
+        if (turnSeq <= 0) return;
+        _discussionTurns[(sessionId, turnSeq)] = DateTime.UtcNow;
+    }
+
     // Подписчик шины turn/completed (этап 4 / шаг 1в): план вызова HandleTeamTurnEndAsync
     // лежит в LastTeamTurnEnds, ключ TurnSeq. Шина публикует turn/completed строго ОДИН раз
     // на ход, и подписчик забирает план ровно один раз. Дедуп SkipNextTeamTurnEnd в
@@ -155,8 +174,37 @@ internal sealed class TeamTurnCompletionService
 
         // Без живого TeamImplement штаб не работает вововсе — гард нужен на случай терминала
         // хода внешней персоны. Сторож волн у такого чата тоже не заведён.
+        // Исключение — исход обсуждения (D1, ADR-043 §1.6, дефект fc57b013): карточку ждут
+        // в ЛЮБОМ чате. Чат без штаба получает план в LastTeamTurnEnds только для хода-
+        // обсуждения (гейт TurnCompletion через шов ITeamNotifier.IsDiscussionTurn), поэтому
+        // здесь план изымаем и зовём разбор: в HandleTeamTurnEndAsync чат без штаба делает
+        // только этот разбор и выходит — остальное поведение конца хода не-штаба не меняется.
+        // Без плана (ход не был обсуждением, терминала не было) — прежний выход.
         if (session.TeamImplement is null)
+        {
+            if (_run.TryTakeTeamTurnEnd(sessionId, turnSeq, out var discussionText,
+                    out var discussionFailed, out var discussionAsked))
+            {
+                var text = discussionText ?? string.Empty;
+                var failedFlag = discussionFailed;
+                var askedFlag = discussionAsked;
+                // Task.Run — по той же причине, что и в штабной ветке: публикация карточки
+                // синхронно-блокирующая, в read-loop шины им не место.
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await HandleTeamTurnEndAsync(sessionId, text, failedFlag, askedFlag, turnSeq);
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.Error.WriteLine(
+                            $"[TeamTurnCompletionService] Исход обсуждения ({sessionId}): {ex.Message}");
+                    }
+                });
+            }
             return Task.CompletedTask;
+        }
 
         // Изъять план из LastTeamTurnEnds через шов ITeamRunState (волна Ж): отсутствие —
         // WARN, не бросаем: запись могла быть вытеснена потолком (8 записей, шторм), либо
@@ -209,7 +257,16 @@ internal sealed class TeamTurnCompletionService
     {
         var session = _sessions.GetById(sessionId);
         if (session is null) return;
-        if (session.TeamImplement is not { } team) return;
+        if (session.TeamImplement is not { } team)
+        {
+            // Чат без штаба (D1, ADR-043 §1.6, дефект fc57b013): единственное действие конца
+            // хода — разбор исхода обсуждения (метку ставит хук приёма хода, потребляется
+            // здесь же). Всё остальное (сторож волн, авто-резолв блокеров, гард молчаливого
+            // тупика, стадия проверки) — штабное: остальное поведение конца хода не-штаба
+            // не меняем.
+            await TryConsumeDiscussionOutcomeAsync(sessionId, turnText, failed, turnSeq, team: null);
+            return;
+        }
 
         // Вопрос ASK в волне гасил отсечки сторожа (OnAskQuestionStabAsync): ход завершился —
         // ответ получен или ход прерван, волна снова под надзором. Стадию не трогаем: если
@@ -278,24 +335,10 @@ internal sealed class TeamTurnCompletionService
         }
 
         // === Исход обсуждения (D1, ADR-043 §1.6) ===
-        // Ход был обсуждающей механикой (метку поставил хук приёма хода OnHumanTurnAccepted):
-        // обсуждение обязано кончиться исходом. Порядок проверки — по контракту шага: факт
-        // tasks_start_feature в ходе СИЛЬНЕЕ маркера (факт — действие, маркер — слова модели),
-        // но оба гасят карточку; нет ни того, ни другого — карточка DiscussionOutcome
-        // («Завести фичу» / «Не пошло»). Метка потребляется атомарным TryRemove — тот же CAS
-        // «одна карточка на ход»: повторный конец хода того же хода (гонка двух вызовов)
-        // второй карточки не поставит. Упавший ход (failed) исхода не ждёт: итог не подведён,
-        // карточку поднимет гард инфраструктурного обрыва ниже.
-        if (!failed && turnSeq > 0
-            && _discussionTurns.TryRemove((sessionId, turnSeq), out var turnStartedAt))
-        {
-            if (TeamProtocolMarkers.ParseDiscussionOutcome(turnText) is null
-                && !HasFeatureStartFact(sessionId, turnStartedAt))
-                await PublishDiscussionOutcomeCardAsync(sessionId, turnText, team);
-            // Ход-обсуждение отработан (исход найден или карточка поставлена) — до гарда
-            // молчаливого тупика и разбора проверки дело не доходит
+        // Ход-обсуждение отработан (исход найден или карточка поставлена) — до гарда
+        // молчаливого тупика и разбора проверки дело не доходит
+        if (await TryConsumeDiscussionOutcomeAsync(sessionId, turnText, failed, turnSeq, team))
             return;
-        }
 
         // Молчаливый тупик (Э7-фикс, находка Веры Major №3; Э8 расширил на Interview —
         // ревью Глеба): координатор ни разу не довёл дело до волны (WaveNumber == 0) и
@@ -558,6 +601,29 @@ internal sealed class TeamTurnCompletionService
 
     // === Исход обсуждения (D1) — помощники разбора конца хода механики ===
 
+    // Разбор исхода обсуждения (D1, ADR-043 §1.6): ход был обсуждающей механикой (метку
+    // поставил хук приёма хода OnHumanTurnAccepted) — обсуждение обязано кончиться исходом.
+    // Порядок проверки — по контракту шага: факт tasks_start_feature в ходе СИЛЬНЕЕ маркера
+    // (факт — действие, маркер — слова модели), но оба гасят карточку; нет ни того, ни
+    // другого — карточка DiscussionOutcome («Завести фичу» / «Не пошло»). Метка потребляется
+    // атомарным TryRemove — тот же CAS «одна карточка на ход»: повторный конец хода того же
+    // хода (гонка двух вызовов) второй карточки не поставит. Упавший ход (failed) исхода
+    // не ждёт: итог не подведён (у штаба карточку поднимет гард инфраструктурного обрыва,
+    // у чата без штаба карточки просто не будет — итог хода не подведён, и это не тупик).
+    // Возвращает true, если ход-обсуждение отработан (исход найден или карточка поставлена) —
+    // вызывающий выходит, не идя к дальнейшему разбору. team — null для чата без штаба
+    // (дефект fc57b013): карточка исхода ставится в ЛЮБОМ чате, волна у не-штаба — 0.
+    private async Task<bool> TryConsumeDiscussionOutcomeAsync(string sessionId, string turnText,
+        bool failed, int turnSeq, SessionTeamImplement? team)
+    {
+        if (failed || turnSeq <= 0) return false;
+        if (!_discussionTurns.TryRemove((sessionId, turnSeq), out var turnStartedAt)) return false;
+        if (TeamProtocolMarkers.ParseDiscussionOutcome(turnText) is null
+            && !HasFeatureStartFact(sessionId, turnStartedAt))
+            await PublishDiscussionOutcomeCardAsync(sessionId, turnText, team);
+        return true;
+    }
+
     // Факт «tasks_start_feature вызван в этом ходе»: persisted-операция старта фичи
     // (FeatureStartStore, data/feature-starts.json) с CallerSessionId == этот чат и CreatedAt
     // не раньше приёмки сообщения обсуждения (граница хода). Старые записи (фича стартовала
@@ -578,8 +644,10 @@ internal sealed class TeamTurnCompletionService
     // историю (переживает рестарт). Ошибка публикации логируется и НЕ роняет ход (контракт
     // шага: «отказ операции»); метка хода к этому моменту уже потреблена CAS'ом, повтора
     // публикации конец хода не устроит — это осознанная цена редкого сбоя записи.
+    // team — null для чата без штаба (дефект fc57b013): раизер RaiseEscalationAsync к
+    // TeamImplement нейтрален (адресат и заголовок — по сессии), волна у не-штаба — 0.
     private async Task PublishDiscussionOutcomeCardAsync(string sessionId, string turnText,
-        SessionTeamImplement team)
+        SessionTeamImplement? team)
     {
         var summary = turnText.Trim();
         if (summary.Length > 500) summary = string.Concat(summary.AsSpan(0, 500), "…");
@@ -592,7 +660,8 @@ internal sealed class TeamTurnCompletionService
                 : "Обсуждающая механика завершилась без маркера итога.\n\n")
                 + "Завести фичу по итогам обсуждения или признать, что не пошло?",
             // C1c (I5): номер волны — из снимка step-задач (вычисляемое значение).
-            Wave = TeamStageReader.ReadWave(sessionId, team, _tasks).WaveNumber,
+            // Чат без штаба (дефект fc57b013): фичи и волн у него нет — 0.
+            Wave = team is null ? 0 : TeamStageReader.ReadWave(sessionId, team, _tasks).WaveNumber,
             Actions = TeamEscalationActions.For(TeamEscalationKind.DiscussionOutcome),
         };
         try

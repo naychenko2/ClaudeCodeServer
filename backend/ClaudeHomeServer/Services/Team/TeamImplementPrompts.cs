@@ -498,6 +498,26 @@ public static class TeamImplementPrompts
         return sb.ToString();
     }
 
+    // Ход-решение кнопки «Завести фичу» в чате БЕЗ штаба (FINAL-3, дефект fc57b013):
+    // у чата нет ни режима, ни координатора, поэтому штабная рамка EscalationResolvedTurn
+    // («[Режим «Командная реализация»]», «карточка остановки», «Продолжай с этого места»)
+    // здесь лишняя — текст читает персона самого чата и штабного протокола не знает.
+    // Прямое указание: завести фичу через tasks_start_feature по итогам обсуждения.
+    // Ход помечается обсуждающим (discussionTurn в шве приёма ITeamTurnIntake): на своём
+    // конце он пройдёт разбор исхода — фича не запущена, карточка DiscussionOutcome
+    // поднимается снова (критерий c2: обсуждение не кончается тихо).
+    public static string DiscussionStartFeatureTurn(TeamEscalation? escalation, string? comment)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("Человек нажал «Завести фичу» по итогам обсуждения"
+                      + (escalation is not null ? $" «{escalation.Title}»" : "") + ".");
+        if (!string.IsNullOrWhiteSpace(comment)) sb.AppendLine($"Комментарий: {comment.Trim()}");
+        sb.Append("Заведи фичу по итогам обсуждения: вызови инструмент tasks_start_feature, "
+                  + "передав в title и briefText тему и выводы обсуждения. "
+                  + "Если фичу заводить нельзя — не вызывай инструмент и объясни почему.");
+        return sb.ToString();
+    }
+
     // Ход координатору при закрытии волны: сводка и что делать дальше.
     // finalTaskId (C1b1 доработка, R-C1b1 major) — id final-задачи, заведённой автоматически
     // при закрытии последней волны: текст не велит координатору заводить финал сам (стадия

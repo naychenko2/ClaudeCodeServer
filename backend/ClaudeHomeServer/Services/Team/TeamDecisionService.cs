@@ -795,10 +795,22 @@ internal sealed class TeamDecisionService
 
         // Координатор узнаёт решение обычным ходом — как если бы человек написал его текстом.
         // В ленте — плашка механики, а не пузырь «Автоматически» с сырым текстом директивы.
+        // Чат без штаба (FINAL-3, дефект fc57b013): кнопка «Завести фичу» карточки
+        // DiscussionOutcome получает свой текст хода — без штабной рамки («карточка
+        // остановки», «Продолжай с этого места»; у чата нет ни режима, ни координатора,
+        // текст читает персона самого чата) — с прямым указанием вызвать tasks_start_feature
+        // по итогам обсуждения. Ход помечается обсуждающим (discussionTurn): на своём конце
+        // он пройдёт разбор исхода — фича не запущена, карточка поднимется снова (c2).
+        // Штабной текст хода не меняется.
+        var plainStartFeature = session.TeamImplement is null
+            && kind == TeamEscalationKind.DiscussionOutcome && actionId == "startFeature";
         await _intake.SendOrEnqueueAsync(sessionId,
-            TeamImplementPrompts.EscalationResolvedTurn(escalation, actionId, label, comment),
+            plainStartFeature
+                ? TeamImplementPrompts.DiscussionStartFeatureTurn(escalation, comment)
+                : TeamImplementPrompts.EscalationResolvedTurn(escalation, actionId, label, comment),
             senderPersonaId: null, silent: true, suppressTasksExecute: true,
-            staffNote: TeamStaffNotes.EscalationResolved, senderUserId: actorUserId);
+            staffNote: TeamStaffNotes.EscalationResolved, senderUserId: actorUserId,
+            discussionTurn: plainStartFeature);
         return true;
     }
 

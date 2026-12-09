@@ -19,6 +19,48 @@ const RESTART_MARKER = '/tmp/ccs-hygiene-qa3-restart.pending';
 const EXTRA_TREES = ['mx1', 'mx2', 'mx3', 'mx4', 'mx5', 'mx6'];
 const TREE = (name: string) => `${D}/qa-trees/${name}`;
 
+// ── Белый список гейта S17: спека ведёт OnlyProjects конфига стенда сама ────────
+// PUT mode=on требует непустого WorktreeCleanup:OnlyProjects (иначе 409
+// only_projects_required, решение R-S17). Id фикстурных проектов спека узнаёт
+// только из API после их создания, поэтому заранее вписать список в конфиг нельзя —
+// вписываем из кода. Id стабилен в рамках фазы (ensure находит проект по rootPath),
+// но afterAll каждой фазы удаляет проекты, и следующая фаза создаёт их заново с
+// новыми id — поэтому beforeAll каждой фазы актуализирует список. Файл конфига
+// стенда перечитывается сервером на лету (reloadOnChange) — рестарт не нужен.
+const STAND_CONFIG = path.resolve(HERE, '../../../backend/ClaudeHomeServer/appsettings.Local.json');
+
+// Смена OnlyProjects в конфиге стенда; null — снять список (негативная сторона гейта)
+function setWhitelist(ids: string[] | null): void {
+  let cfg: { WorktreeCleanup?: Record<string, unknown> };
+  try {
+    cfg = JSON.parse(fs.readFileSync(STAND_CONFIG, 'utf8'));
+  } catch (e) {
+    throw new Error(`не читается конфиг стенда ${STAND_CONFIG}: ${e}`);
+  }
+  cfg.WorktreeCleanup = { ...cfg.WorktreeCleanup, OnlyProjects: ids };
+  fs.writeFileSync(STAND_CONFIG, JSON.stringify(cfg, null, 2) + '\n');
+}
+
+// Опрос до перечитывания конфига сервером: единственный зонд состояния белого
+// списка в памяти — сам PUT mode=on (DryRun/Off гейт не трогает). Промежуточные
+// 200 безвредны: ставят тот же On, который финальный PUT и так поставит.
+// blocked=true — ждём 409 (список снят), false — ждём 200 (список появился).
+async function waitGate(blocked: boolean): Promise<{ status: number; body: Record<string, unknown> }> {
+  for (let i = 0; i < 25; i++) {
+    const r = await raw!.put('/api/admin/hygiene/settings', {
+      headers: { Authorization: `Bearer ${token}` }, data: { mode: 'on' },
+    });
+    const text = await r.text();
+    let body: Record<string, unknown> = {};
+    try { body = text ? JSON.parse(text) : {}; } catch { /* не JSON — вернём пустое тело */ }
+    const res = { status: r.status(), body };
+    const done = blocked ? res.status === 409 : res.status === 200;
+    if (done) return res;
+    await new Promise(resolve => setTimeout(resolve, 600));
+  }
+  throw new Error(`конфиг стенда не перечитан: белый список ${blocked ? 'не снялся' : 'не появился'} в памяти сервера`);
+}
+
 const uiErrs = (errs: string[]): string[] =>
   errs.filter(e => !e.includes('503')
     && !/net::ERR_(QUIC_|NETWORK_CHANGED|TIMED_OUT|CONNECTION_RESET|INTERNET_DISCONNECTED)/.test(e)
@@ -229,6 +271,8 @@ test.beforeAll(async ({ request, playwright, browser }) => {
   };
   demoId = await ensure('qa-hygiene-demo', `${D}/qa-repo`, false);
   brokenId = await ensure('qa-hygiene-broken', `${D}/qa-broken`, true);
+  // R-S17: спека ведёт белый список сама — актуализирует OnlyProjects текущим id
+  setWhitelist([demoId]);
 
   ctx = await browser.newContext({ viewport: { width: 1280, height: 2200 }, baseURL: BASE });
   shared = await ctx.newPage();
@@ -418,8 +462,27 @@ test('Панель DryRun: «из конфига», «Почистить» не�
 
 // ── 5. До рестарта: ставлю «Вкл» и пишу маркер (рестарт — вне спеки) ────────────
 
-test('Персист: ставлю «Вкл» — GET уже показывает источник «panel» (до перезапуска)', async () => {
-  await client.put('/api/admin/hygiene/settings', { mode: 'on' });
+test('Персист: без списка On — 409, со списком — On «panel» (до перезапуска)', async () => {
+  // (а) Гейт S17, негативная сторона: список снят → PUT mode=on — 409
+  // only_projects_required, режим не меняется. waitGate подтверждает, что сервер
+  // уже перечитал конфиг без списка, — свежая пара проб на достигнутом состоянии.
+  setWhitelist(null);
+  await waitGate(true);
+  await client.del('/api/admin/hygiene/settings');
+  const blocked = await raw!.put('/api/admin/hygiene/settings', {
+    headers: { Authorization: `Bearer ${token}` }, data: { mode: 'on' },
+  });
+  expect(blocked.status(), 'PUT mode=on без белого списка → 409').toBe(409);
+  const blockedBody = await blocked.json() as { error?: string };
+  expect(blockedBody.error, 'код отказа — only_projects_required').toBe('only_projects_required');
+  const after = await getSnapshot();
+  expect(after.mode, 'режим при отказе не изменился').toBe('DryRun');
+  expect(after.modeSource, 'источник режима — по-прежнему конфиг').toBe('config');
+
+  // (б) Позитивная сторона: тот же PUT со списком-фикстурой — 200, On «panel»
+  setWhitelist([demoId]);
+  const allowed = await waitGate(false);
+  expect(allowed.status, 'PUT mode=on с белым списком → 200').toBe(200);
   const s = await getSnapshot();
   expect(s.mode, 'режим On').toBe('On');
   expect(s.modeSource, 'источник — панель').toBe('panel');
@@ -528,6 +591,14 @@ test('Чистка при On: удалено ровно по плану, зан�
   const page = shared;
   const errs = collectConsoleErrors(page);
   await client.put('/api/admin/hygiene/settings', { mode: 'on' });
+
+  // Гейт S17 к моменту включения — «список есть» (beforeAll актуализирует список
+  // текущим id, поэтому PUT проходит). Для чистки список снимаем: охват плана при
+  // пустом белом списке — все проекты, это проверяет подтверждение охвата ниже
+  // (86c4c92fd). Опрос до 409 = сервер перечитал конфиг без списка; On уже стоит,
+  // промежуточные пробы безвредны.
+  setWhitelist(null);
+  await waitGate(true);
 
   // Слежу за POST /clean — забираю итог для сверки с планом и считаю вызовы:
   // клик по недоступной кнопке не должен порождать ни одного запроса

@@ -1078,6 +1078,40 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
         Sent<TeamEscalationMessage>().Should().BeEmpty();
     }
 
+    // Дефект fc57b013 (приёмка Веры d0ae0d07, returned): обычный чат без штаба — обсуждение
+    // («Обсуди со мной и командой…») не должно кончаться тихо: ADR-043 §1.6 обещает
+    // карточку DiscussionOutcome в ЛЮБОМ чате. Полный путь: метка хода-обсуждения → план
+    // на терминале (гейт TurnCompletion через шов ITeamNotifier.IsDiscussionTurn — чат без
+    // штаба получает план только для хода-обсуждения) → шина turn/completed → подписчик
+    // (ветка не-штаба) → разбор исхода → карточка.
+    [Fact]
+    public async Task КонецХодаОбычногоЧата_ХодОбсужденияБезИсхода_КарточкаПриходит()
+    {
+        var session = await MkPlainChatAsync("discussion-outcome-plain");
+        var entry = GetEntry(session.Id);
+        // LastTurnSeq ставит адаптер по SessionStartedMessage; в тесте идём мимо — выставляем
+        // явно, иначе RecordTeamTurnEnd(0) отсечёт план по правилу «turnSeq <= 0».
+        SetLastTurnSeq(entry, 7);
+        _sut.GetById(session.Id)!.Status = SessionStatus.Working;
+        // Метка хода-обсуждения (боевой путь ставит её TurnIntake.SendDirectAsync)
+        _sut.MarkDiscussionTurn(session.Id, 7, "Обсуди со мной и командой вопрос: стоит ли");
+
+        // Текст хода копится в буфере TeamTurnText — план его несёт (шина текст не доставляет)
+        await InvokeOnMessageAsync(session.Id, new TurnAccumulator(new List<StoredMessage>()),
+            new TextDeltaMessage("Итог обсуждения: аргументы спорные"));
+        await InvokeOnMessageAsync(session.Id, new TurnAccumulator(new List<StoredMessage>()),
+            new ResultMessage("success", 10, 1, null, null));
+
+        // Чат без штаба получает план только для хода-обсуждения (гейт TurnCompletion)
+        GetLastTeamTurnEnds(entry).Count.Should().Be(1,
+            "ходу-обсуждению обычного чата план кладётся: исход ждут в любом чате (дефект fc57b013)");
+
+        await PublishTurnCompletedAsync(_sut, session.Id, 7, "success");
+        var cards = await WaitForEscalationCardsAsync(session.Id, minCount: 1);
+        cards.Should().ContainSingle(c => c.Kind == "discussionOutcome",
+            "обсуждение в обычном чате не должно кончаться тихо (дефект fc57b013)");
+    }
+
     [Theory]
     [InlineData("Понял, беру в работу.\n<team:work>добавить экспорт в CSV</team>", "добавить экспорт в CSV")]
     [InlineData("<team:work>  починить сортировку  </team>", "починить сортировку")]

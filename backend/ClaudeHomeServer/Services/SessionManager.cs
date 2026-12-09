@@ -2636,6 +2636,12 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     public void MarkDiscussionTurn(string sessionId, int turnSeq, string text)
         => _teamTurnCompletion.OnHumanTurnAccepted(sessionId, turnSeq, text);
 
+    // Читальная сторона метки хода-обсуждения (D1, дефект fc57b013): TurnCompletion спрашивает
+    // её на терминале хода, чтобы решить, класть ли план в LastTeamTurnEnds чату без штаба —
+    // исход обсуждения ждут в любом чате, а текст хода несёт только план.
+    bool ITeamNotifier.IsDiscussionTurn(string sessionId, int turnSeq)
+        => _teamTurnCompletion.IsDiscussionTurn(sessionId, turnSeq);
+
     Task ITeamNotifier.OnAskQuestionStabAsync(string sessionId)
         => OnAskQuestionStabAsync(sessionId);
 

@@ -45,20 +45,21 @@ public sealed class MediaGatewayKeyHandler : AuthenticationHandler<Authenticatio
 
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
-        var header = Request.Headers.Authorization.ToString();
-        if (!header.StartsWith(TokenPrefix, StringComparison.OrdinalIgnoreCase))
-            return Task.FromResult(AuthenticateResult.NoResult());
-
-        // Рубильник выключен — шлюза нет: ключ не опознаётся (принципал пустой, без install_id),
-        // а ручки контроллера отвечают 404 «как будто их нет» (проверка в начале каждой ручки,
-        // ADR-043 §1). Схема зарегистрирована, но ничего не даёт: 401/403 не светит —
-        // клиент видит 404, как у несуществующего пути.
+        // Рубильник выключен — шлюза нет: ЛЮБОЙ запрос (с ключом и без) аутентифицируется
+        // пустым принципалом, ручки отвечают 404 «как будто их нет» (проверка в начале каждой
+        // ручки, ADR-043 §1). Проверка до разбора заголовка: без ключа раньше возвращался
+        // NoResult → 401 challenge до входа в ручку — «несуществующие» ручки светились 401
+        // (замечание QA вердикта d4f2f1ec)
         if (!_gatewayOptions.CurrentValue.Enabled)
         {
             var empty = new ClaimsPrincipal(new ClaimsIdentity([], SchemeName));
             return Task.FromResult(AuthenticateResult.Success(
                 new AuthenticationTicket(empty, Scheme.Name)));
         }
+
+        var header = Request.Headers.Authorization.ToString();
+        if (!header.StartsWith(TokenPrefix, StringComparison.OrdinalIgnoreCase))
+            return Task.FromResult(AuthenticateResult.NoResult());
 
         var raw = header[TokenPrefix.Length..].Trim();
         var installation = _store.Authenticate(raw);

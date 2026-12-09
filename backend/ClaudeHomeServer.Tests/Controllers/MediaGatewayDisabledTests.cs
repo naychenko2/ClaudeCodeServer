@@ -46,4 +46,21 @@ public class MediaGatewayDisabledTests : IClassFixture<MediaGatewayDisabledTests
                 Encoding.UTF8, "application/json"));
         jobs.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
+
+    // Замечание QA d4f2f1ec: рубильник выключен и БЕЗ ключа — тоже 404 «как будто ручек нет»,
+    // а не 401 challenge от схемы MediaGatewayKey до входа в ручку (проверка рубильника в
+    // handler'е раньше разбора заголовка)
+    [Fact]
+    public async Task RubilnikVyklyuchen_BezKlyucha404()
+    {
+        using var client = _factory.CreateClient();
+
+        var health = await client.GetAsync("/api/media-gw/v1/health");
+        health.StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+        var jobs = await client.PostAsync("/api/media-gw/v1/jobs",
+            new StringContent(JsonSerializer.Serialize(new { op = "generate", prompt = "лес", count = 1 }),
+                Encoding.UTF8, "application/json"));
+        jobs.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
 }

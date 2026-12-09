@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, FilterX, MessageCircle, Plus, Archive, SearchX } from 'lucide-react';
 import type { Session } from '../types';
 import { api } from '../lib/api';
@@ -59,6 +59,10 @@ interface Props {
   status?: 'loading' | 'ready' | 'error';
   // «Повторить» из плитки ошибки (мобильная ветка): перезапуск загрузки владельца
   onRetry?: () => void;
+  // Р-7: первый элемент потока мобильного списка — карточка приглашения
+  // знакомства. Рендерится внутри скролл-контейнера: уезжает вместе со списком
+  // и не занимает постоянный низ экрана. Десктопные ветки не касается.
+  scrollHeader?: ReactNode;
 }
 
 // Ряд чипов мобильной ветки (Х1): порядок — по спеке screens-hub.md:113
@@ -95,7 +99,7 @@ const GROUP_BY_OPTIONS: ChatGroupBy[] = ['days', 'none'];
 // ими точное число пересчётов на каждую смену зависимости.
 export const __builds = { filtered: 0, scoped: 0 };
 
-export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited, onDeleted, onArchive, isMobile = false, workflowRunningFor, bare = false, status = 'ready', onRetry }: Props) {
+export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited, onDeleted, onArchive, isMobile = false, workflowRunningFor, bare = false, status = 'ready', onRetry, scrollHeader }: Props) {
   const online = useOnline();
   // «Сохранить в заметки» — только при включённой подсистеме заметок (см. SessionList)
   const notesOn = useSubsystem('notes');
@@ -603,7 +607,9 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
   // чат» над таббаром — на странице (ChatsPage), не здесь.
   if (isMobile) {
     return (
-      <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bgWhite }}>
+      // Р-8: список стоит на холсте (фон красит PageCanvas), а не в белом
+      // острове: строки чатов прозрачны и идут во всю ширину вьюпорта
+      <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: 'transparent' }}>
         {/* Верхний ряд: инлайн-поиск фильтрует список на месте, «Вид» — шторка */}
         <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, padding: '8px 12px 4px', flexShrink: 0 }}>
           <div style={{ flex: 1, minWidth: 0 }}>
@@ -644,8 +650,11 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
             </Chip>
           ))}
         </div>
-        {/* Область списка */}
-        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '4px 8px 8px' }}>
+        {/* Область списка. Р-8: боковые поля 0 — строки во всю ширину вьюпорта
+            (внутренний текстовый отступ строки 16 живёт в самой ChatCard);
+            Р-7: scrollHeader — первый элемент потока, уезжает вместе со списком */}
+        <div data-testid="chats-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '4px 0 8px' }}>
+          {scrollHeader}
           {status === 'loading' ? (
             <div data-testid="chats-loading" role="status" aria-label="Список чатов загружается">
               {Array.from({ length: 6 }, (_, i) => <ChatRowSkeleton key={i} />)}

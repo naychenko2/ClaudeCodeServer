@@ -1058,8 +1058,10 @@ function ChatCardView({
       // обрезается и слой статусного перелива (.cc-tint::after)
       style={{
         position: 'relative',
-        marginBottom: ROW_GAP,
-        borderRadius: ROW_R,
+        // Р-8: мобильная строка стоит на холсте впритык к соседям — разделитель
+        // рисует нижняя линия внутреннего слоя, зазор между карточками не нужен
+        marginBottom: mobileRow ? 0 : ROW_GAP,
+        borderRadius: mobileRow ? 0 : ROW_R,
         overflow: 'hidden',
         cursor: 'pointer',
       }}
@@ -1175,6 +1177,14 @@ function ChatCardView({
             paddingRight: 16,
             paddingLeft: 16,
             minHeight: 72,
+            // Р-8: строка на холсте — без фона карточки-острова и скругления.
+            // Свайп-кнопок у мобильной строки нет (renderMobileCard не передаёт
+            // onSwipeToggle), поэтому прозрачный фон их не просветит. Активное
+            // состояние остаётся заливкой; разделитель соседям — нижняя линия
+            // (макет .row + .row, hub.html:529)
+            background: isActive ? C.accentMuted : 'transparent',
+            borderRadius: 0,
+            borderBottom: `1px solid ${C.borderLight}`,
           } : null),
         } as CSSProperties}
       >

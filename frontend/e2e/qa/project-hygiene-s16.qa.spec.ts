@@ -2,13 +2,35 @@
 // Живой POST /scan на стенде идёт минуты, поэтому ответ скана удерживается
 // route-моком до сигнала: панель успевает размонтироваться (рельс свёрнут) и
 // смонтироваться заново, пока скан «идёт». Ассерты: строка «Идёт скан, начат
-// в HH:MM · прошло N с» при повторном открытии и «Скан завершён в HH:MM»
-// после ответа. Сценарий написан как код, но НЕ запускается исполнителем шага:
-// e2e гоняет Вера на дев-стенде.
+// в HH:MM · прошло N с» при повторном открытии и завершение после ответа.
+//
+// Два состояния панели (хвост R-S16-м):
+//  1. загруженная панель — живой GET /api/admin/hygiene (стенд с реальным диском);
+//  2. EmptyState — «Пока нет данных» живым GET НЕДОСТИЖИМО: бэк всегда отдаёт
+//     тело (HygieneController.GetStatus — Ok с категориями реестра), поэтому
+//     состояние воспроизводится роут-моком GET → null (образец v2-спека, E4).
+//
+// Завершение скана ждётся по признаку, НЕ зависящему от приоритета строки
+// статуса: статусная строка перестаёт показывать «Идёт скан». Сама строка
+// «Скан завершён» видна только когда над ней нет предупреждений — активная
+// пауза или диск ниже порога важнее (format.ts statusLine, хвост R-S16-м):
+// в тесте 1 она проверяется условно — по состоянию стенда, прочитанному через
+// API до сценария. Сценарии написаны как код, но НЕ запускаются исполнителем
+// шага: e2e гоняет Вера на дев-стенде.
 import { expect, test, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test';
 import { api, collectConsoleErrors, login, type Api } from './helpers';
 
 const BASE = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:5642';
+
+// Сетевой шум стенда, не относящийся к панели (тот же фильтр, что в v2-спеке):
+// 503 от ручек без локальной инфраструктуры, сбои внешних ресурсов (QUIC, смена
+// сети, таймауты) и разрывы SignalR при перезагрузках страницы. Панельные ручки
+// дают 200; сбой панельной ручки панель покажет баннером ошибки, ассерты поймают
+const uiErrs = (errs: string[]): string[] =>
+  errs.filter(e => !e.includes('503')
+    && !/net::ERR_(QUIC_|NETWORK_CHANGED|TIMED_OUT|CONNECTION_RESET|INTERNET_DISCONNECTED)/.test(e)
+    && !e.includes('Failed to complete negotiation with the server')
+    && !e.includes('Failed to start the connection'));
 
 let token = '';
 let raw: APIRequestContext | null = null;
@@ -16,6 +38,15 @@ let client: Api;
 let ctx: BrowserContext;
 let shared: Page;
 let demoId = '';
+
+// Тело ответа POST /scan: скан «завершён», инвентарь пуст (реальный обход дискам
+// не нужен — проверяется переживание перемонтирования, не обход)
+function scanDoneBody(): string {
+  return JSON.stringify({
+    scannedAt: new Date().toISOString(), state: 'done', trigger: 'manual',
+    categories: [], projects: [],
+  });
+}
 
 // Вход через форму — один на прогон (rate-limit на /api/auth/login)
 async function uiLogin(page: Page, user: string, pass: string): Promise<void> {
@@ -71,22 +102,24 @@ test.afterAll(async () => {
   await raw?.dispose();
 });
 
-test('S16: сворачивание рельса во время скана не теряет прогресс; после ответа — «Скан завершён»', async () => {
+test('S16: загруженная панель — прогресс скана переживает сворачивание рельса; после ответа — строка завершения', async () => {
   const page = shared;
   const errs = collectConsoleErrors(page);
+
+  // Состояние стенда читается через API ДО сценария: активная пауза или диск
+  // ниже порога — предупреждение ВАЖНЕЕ строки «Скан завершён» (format.ts
+  // statusLine: пауза > порог диска > завершённый скан). От него зависит,
+  // какая строка ожидается после завершения.
+  const st = await client.get<{ pauseUntil?: string | null; disk?: { belowThreshold?: boolean } | null }>('/api/admin/hygiene');
+  const paused = !!st.pauseUntil && new Date(st.pauseUntil).getTime() > Date.now();
+  const warnAbove = paused || !!st.disk?.belowThreshold;
 
   // Ответ POST /scan удерживается до сигнала: скан «идёт» все нужные секунды
   let releaseScan!: () => void;
   const gate = new Promise<void>(res => { releaseScan = res; });
   await page.route('**/api/admin/hygiene/scan', async route => {
     await gate;
-    await route.fulfill({
-      status: 200, contentType: 'application/json',
-      body: JSON.stringify({
-        scannedAt: new Date().toISOString(), state: 'done', trigger: 'manual',
-        categories: [], projects: [],
-      }),
-    });
+    await route.fulfill({ status: 200, contentType: 'application/json', body: scanDoneBody() });
   });
 
   await page.goto(`/#/project/${demoId}`);
@@ -95,12 +128,14 @@ test('S16: сворачивание рельса во время скана не
   if (!(await page.getByTestId('hygiene-panel').isVisible())) await clickRailHygiene(page);
   await expect(page.getByTestId('hygiene-panel'), 'панель открыта').toBeVisible({ timeout: 15000 });
 
-  // Стенд может быть пуст: панель в EmptyState, где кнопки с testid нет —
-  // ждём либо первый экран (hygiene-nums), либо пустое состояние, и скан
-  // запускаем из того места, где кнопка реально есть (хвост R-S16-4)
+  // Панель загрузилась: видны либо числа (hygiene-nums), либо кнопка EmptyState.
+  // .first() обязателен (хвост R-S16-м): на загруженной панели ОБЕ ветки or
+  // совпадают (числа + кнопка) — без .first() strict mode violation; в
+  // EmptyState совпадает только кнопка по роли (у кнопки EmptyState нет
+  // testid — HygienePanel.tsx:398). Кнопка по роли есть в обоих состояниях.
   const scanBtn = page.getByTestId('hygiene-scan-btn');
   await expect(
-    page.getByTestId('hygiene-nums').or(scanBtn),
+    page.getByTestId('hygiene-nums').or(page.getByRole('button', { name: 'Сканировать' })).first(),
     'панель загрузилась (числа или пустое состояние)',
   ).toBeVisible({ timeout: 15000 });
   if (await scanBtn.count() === 0) {
@@ -123,12 +158,89 @@ test('S16: сворачивание рельса во время скана не
   // Путь относительный: абсолютный каталог чужого worktree на стенде Веры может отсутствовать
   await page.screenshot({ path: 'test-results/qa-hygiene/s16-remount-running.png' });
 
-  // Сервер ответил: стор в done — строка завершения и свежий снимок
+  // Сервер ответил: стор в done. Завершение ждётся по признаку, НЕ зависящему
+  // от приоритета: строка статуса больше не показывает «Идёт скан». Строка
+  // «Скан завершён» сама по себе видна не всегда — при активной паузе или
+  // диске ниже порога предупреждение важнее (хвост R-S16-м), поэтому проверка
+  // условная: по состоянию стенда, прочитанному до сценария.
   releaseScan();
-  await expect(status, 'скан завершён').toContainText(/Скан завершён в \d{2}:\d{2}/, { timeout: 30000 });
+  await expect(status, 'скан больше не идёт').not.toContainText('Идёт скан', { timeout: 30000 });
+  if (warnAbove) {
+    await expect(status, 'предупреждение важнее «Скан завершён»')
+      .toContainText(paused ? /Пауза до/ : /Свободно ниже порога/, { timeout: 10000 });
+  } else {
+    await expect(status, 'скан завершён').toContainText(/Скан завершён в \d{2}:\d{2}/, { timeout: 30000 });
+  }
   await expect(page.getByTestId('hygiene-nums'), 'свежий снимок показан').toBeVisible();
   await page.screenshot({ path: 'test-results/qa-hygiene/s16-done.png' });
 
   await page.unroute('**/api/admin/hygiene/scan');
-  expect(errs.filter(e => !e.includes('409')), 'нет ошибок консоли').toEqual([]);
+  expect(uiErrs(errs).filter(e => !e.includes('409')), 'нет ошибок консоли').toEqual([]);
+});
+
+test('S16: EmptyState — скан из пустого состояния переживает сворачивание рельса', async () => {
+  const page = shared;
+  const errs = collectConsoleErrors(page);
+
+  // EmptyState живым GET недостижим (бэк всегда отдаёт тело) — снимок
+  // подменяется нулём роут-моком (образец v2-спека, E4)
+  await page.unroute('**/api/admin/hygiene');
+  await page.route('**/api/admin/hygiene', route =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: 'null' }));
+
+  // Ответ POST /scan удерживается до сигнала (тот же gate, что в тесте 1)
+  let releaseScan!: () => void;
+  const gate = new Promise<void>(res => { releaseScan = res; });
+  await page.route('**/api/admin/hygiene/scan', async route => {
+    await gate;
+    await route.fulfill({ status: 200, contentType: 'application/json', body: scanDoneBody() });
+  });
+
+  await page.goto(`/#/project/${demoId}`);
+  await page.reload();
+  await page.waitForTimeout(4000);
+  if (!(await page.getByTestId('hygiene-panel').isVisible())) await clickRailHygiene(page);
+  await expect(page.getByTestId('hygiene-panel'), 'панель открыта').toBeVisible({ timeout: 15000 });
+
+  // EmptyState: ни чисел, ни hygiene-scan-btn — «Сканировать» ищется по роли
+  // (у кнопки EmptyState нет testid — HygienePanel.tsx:398)
+  const scanBtnEmpty = page.getByRole('button', { name: 'Сканировать' }).first();
+  await expect(scanBtnEmpty, 'EmptyState: кнопка «Сканировать» видна').toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId('hygiene-nums'), 'в EmptyState чисел нет').toHaveCount(0);
+  await scanBtnEmpty.click();
+  await expect(page.getByTestId('hygiene-status'), 'скан идёт').toContainText(/Идёт скан, начат в \d{2}:\d{2}/, { timeout: 10000 });
+
+  // Рельс свёрнут → панель размонтирована; повторное открытие: стор скана
+  // модульный, прогресс на месте (в EmptyState строка «Идёт скан» видна —
+  // ветка scanning в statusLine старше ветки «нет снимка»)
+  await clickRailHygiene(page);
+  await expect(page.getByTestId('hygiene-panel')).toBeHidden({ timeout: 15000 });
+  await page.waitForTimeout(2000);
+  await clickRailHygiene(page);
+  await expect(page.getByTestId('hygiene-panel'), 'панель снова открыта').toBeVisible({ timeout: 15000 });
+  const status = page.getByTestId('hygiene-status');
+  await expect(status, 'после перемонтирования скан ещё «идёт»').toContainText(/Идёт скан, начат в \d{2}:\d{2} · прошло \d+ (с|мин)/, { timeout: 10000 });
+
+  // GET переключён на живое тело с диском БЕЗ порога и без паузы: после
+  // завершения скана панель перечитывает снимок (fetchSnapshot в сторе), и
+  // строка «Скан завершён» детерминированна — не зависит от порога стенда.
+  // До переключения моком остаётся null: перемонтирование выше шло с ним.
+  await page.unroute('**/api/admin/hygiene');
+  await page.route('**/api/admin/hygiene', async route => {
+    const resp = await route.fetch();
+    const body = await resp.json() as Record<string, unknown>;
+    const disk = body.disk as Record<string, unknown> | null;
+    if (disk) disk.belowThreshold = false;
+    body.pauseUntil = null;
+    await route.fulfill({ response: resp, body: JSON.stringify(body) });
+  });
+
+  releaseScan();
+  await expect(status, 'скан больше не идёт').not.toContainText('Идёт скан', { timeout: 30000 });
+  await expect(status, 'скан завершён').toContainText(/Скан завершён в \d{2}:\d{2}/, { timeout: 30000 });
+  await expect(page.getByTestId('hygiene-nums'), 'свежий снимок показан').toBeVisible();
+
+  await page.unroute('**/api/admin/hygiene');
+  await page.unroute('**/api/admin/hygiene/scan');
+  expect(uiErrs(errs).filter(e => !e.includes('409')), 'нет ошибок консоли').toEqual([]);
 });

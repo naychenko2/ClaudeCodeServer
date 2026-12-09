@@ -985,16 +985,35 @@ builder.Services.AddRateLimiter(options =>
     // §10.2 v1.5: превышение лимита → 429 + Retry-After. FixedWindowRateLimiter кладёт
     // остаток окна в метаданные лизы при отказе, но заголовок сам не проставляет — читаем
     // и выставляем явно, для всех политик разом (тело ответа не трогаем).
-    options.OnRejected = (ctx, _) =>
+    options.OnRejected = async (ctx, _) =>
     {
+        var http = ctx.HttpContext;
         if (ctx.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
-            ctx.HttpContext.Response.Headers.RetryAfter =
+            http.Response.Headers.RetryAfter =
                 ((int)retryAfter.TotalSeconds).ToString(System.Globalization.CultureInfo.InvariantCulture);
         else
             // Ограничитель параллелизма не несёт RetryAfter: 429 обязан оставаться
             // контрактным (клиент делает паузу), поэтому даём минимальную подсказку.
-            ctx.HttpContext.Response.Headers.RetryAfter = "1";
-        return ValueTask.CompletedTask;
+            http.Response.Headers.RetryAfter = "1";
+
+        // Хвост Ф8 (разрез §5): тело отказа фасада /ext/llm — родной формат протокола.
+        // Rate-limiter отбивает ДО фасада — WriteErrorAsync (ExternalLlmEndpoints) не
+        // успевает — поэтому тело пишется здесь. Политика — по метаданным эндпоинта:
+        // единственная политика под /ext/llm — external-llm (три маршрута с маркером
+        // ExternalLlmRouteMarker; остальное периметр закрывает 404 раньше лимитера).
+        var policy = http.GetEndpoint()?.Metadata
+            .GetMetadata<Microsoft.AspNetCore.RateLimiting.EnableRateLimitingAttribute>()?.PolicyName;
+        if (policy == ClaudeHomeServer.Services.Llm.External.ExternalLlmEndpoints.RateLimitPolicy)
+        {
+            const string message = "Слишком много запросов, повторите позже.";
+            if (http.Request.Path.StartsWithSegments(
+                    ClaudeHomeServer.Services.Llm.External.ExternalLlmEndpoints.MessagesPath))
+                await http.Response.WriteAsJsonAsync(
+                    new { type = "error", error = new { type = "rate_limit_error", message } });
+            else
+                await http.Response.WriteAsJsonAsync(
+                    new { error = new { message, type = "rate_limit_error", code = "rate_limit_exceeded" } });
+        }
     };
     options.AddPolicy("auth-login", ctx =>
     {

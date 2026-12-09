@@ -35,7 +35,8 @@ public enum HygieneMode { Off, DryRun, On }
 //                                  // S17: при Mode=On пустой список блокирует ночной, дисковый
 //                                  // и дневной лёгкий проходы (гейт в HygieneService.TickAsync)
 //                                  // и PUT /settings mode=on (409 only_projects_required в
-//                                  // HygieneController, независимо от Enabled)
+//                                  // HygieneController, независимо от Enabled);
+//                                  // S23: и событийные проходы (гейт в RunScopedPassAsync)
 //   "ObservePaths": null           // пути наблюдения (категории 12–13 инвентаря):
 //                                  // [{"Path": "...", "Category": 12}] — только объём, без действий
 // }

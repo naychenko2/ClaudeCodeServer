@@ -13,7 +13,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { parseHTML } from 'linkedom';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { MediaGatewayInstallation } from '../../../types';
+import type { MediaGatewayInstallation } from '../../mediaGateway/types';
 
 const { window: win, document: doc } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
 Object.assign(win, {

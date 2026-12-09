@@ -9,7 +9,7 @@
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { parseHTML } from 'linkedom';
-import type { LocalMediaProviderSettingsView } from '../../../types';
+import type { LocalMediaProviderSettingsView } from '../../localMedia/types';
 
 const { window: win, document: doc } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
 Object.assign(win, {
@@ -155,6 +155,20 @@ describe('настройки поставщика', () => {
     expect(doc.querySelector('input[aria-label="Ключ инсталляции"]')).toBeNull();
     expect(btnById('lmp-check')).toBeNull();
     expect(btnById('lmp-save')).toBeTruthy();
+  });
+
+  // Снимок из сохранённого файла, записанного до полей шлюза: в нём нет gatewayUrl
+  // и keyMasked. Секция обязана пережить такой снимок (падение .trim в черновике —
+  // это и был корень красных тестов ApplyTab), а не ронять вкладку «Применение»
+  it('неполный снимок (без полей шлюза) — секция не падает, адрес пуст, ключ не задан', async () => {
+    m.settings.mockResolvedValue({ mode: 'gateway' } as LocalMediaProviderSettingsView);
+    const host = await renderSection();
+    expect(host.textContent ?? '').toContain('Шлюз медиа');
+    const url = doc.querySelector('input[aria-label="Адрес шлюза"]') as HTMLInputElement;
+    expect(url.value).toBe('');
+    const key = doc.querySelector('input[aria-label="Ключ инсталляции"]') as HTMLInputElement;
+    expect(key.placeholder).toBe('Ввести новый ключ');
+    expect(btnById('lmp-clear-key')).toBeNull();
   });
 
   it('ошибка GET — заглушка «Не удалось получить настройки», не пустота', async () => {

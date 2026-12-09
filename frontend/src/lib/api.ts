@@ -62,8 +62,7 @@ export type * from '../features/reader/types';
 // экспорт и раньше (снаружи сейчас не импортируется), набор экспортов не меняем
 export type * from '../features/plugins/types';
 export { panelEntryPath } from '../features/plugins/api';
-// Контекст worktree-чата для git-запросов: состояние живёт в features/git/api.ts,
-// здесь только переэкспорт — адреса потребителей (ChatPanel, lib/git.ts) не меняются
+// Контекст worktree-чата для git-запросов: состояние в features/git/api.ts, здесь — переэкспорт
 export { setGitSessionContext, getGitSessionContext } from '../features/git/api';
 
 // Перезапись cc_token после смены пароля: старый токен сервер отозвал, а хранилище
@@ -88,7 +87,6 @@ export const api = {
   ...modelsApi,
 
   ...localModelApi,
-
 
   // Питание, пульт команд, бэкапы и файлы хоста — в features/hostControl/api.ts
   ...hostControlApi,
@@ -127,7 +125,6 @@ export const api = {
 
   // Специальности персон и настройки к ним — в features/specialties/api.ts
   ...specialtiesApi,
-
 
   // Мелкие домены «Дома» (сводка, бриф, поиск, онбординг, «стена», быстрые фразы,
   // продуктовая история) — в features/home/api.ts
@@ -172,7 +169,6 @@ export const api = {
 
   // «Навыки» и реестр skills.sh — в features/skills/api.ts
   ...skillsApi,
-
 
   // Карта плана — в features/plan/api.ts
   ...plansApi,

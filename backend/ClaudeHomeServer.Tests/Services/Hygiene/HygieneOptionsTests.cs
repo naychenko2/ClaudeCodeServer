@@ -422,4 +422,23 @@ public class HygieneOptionsTests
         light.MaxLightTreesPerPass.Should().Be(20);
         light.IdleDayHours.Should().Be(2);
     }
+
+    // === S19: потолок параллельного сбора ===
+
+    // Потолок зажат до границ 1..64 при любом конфиге: 0 → 1, 9999 → 64 — не fallback
+    // к дефолту, а clamp до границы (опечатка в конфиге сдвигает скорость, а не молча
+    // возвращает 4). Нижняя граница дополнительно страхуется в рантайме: Math.Max(1, …)
+    // в HygieneFanout.MapAsync.
+    [Fact]
+    public void ИзКонфига_CollectParallelism_ЗажатДиапазонОт1До64()
+    {
+        From(("WorktreeCleanup:CollectParallelism", "0")).CollectParallelism
+            .Should().Be(1, "ниже нижней границы — зажат до границы");
+        From(("WorktreeCleanup:CollectParallelism", "9999")).CollectParallelism
+            .Should().Be(64, "выше верхней границы — зажат до границы");
+        From().CollectParallelism
+            .Should().Be(4, "не задан — дефолт контракта S19");
+        From(("WorktreeCleanup:CollectParallelism", "8")).CollectParallelism
+            .Should().Be(8, "значение в диапазоне проходит как есть");
+    }
 }

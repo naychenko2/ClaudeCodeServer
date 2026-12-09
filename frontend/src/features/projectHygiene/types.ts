@@ -103,10 +103,20 @@ export interface HygienePlanItem {
   reason: string;
 }
 
+// Охват плана (хвост R-S17-д, п.1): что покрывает план. 'all' — весь парк
+// (OnlyProjects пуст) — подтверждение чистки явное; 'whitelist' — белый
+// список конфига; 'selected' — сужение projectIds. Поле опционально: бэк
+// до этой доработки scope не отдавал.
+export interface HygienePlanScope {
+  kind: 'all' | 'whitelist' | 'selected';
+  projects: number;
+}
+
 // План чистки: planId живёт час (старше — 409 plan_stale на clean)
 export interface HygienePlan {
   planId: string;
   createdAt: string;
+  scope?: HygienePlanScope | null;
   items: HygienePlanItem[];
 }
 

@@ -29,7 +29,7 @@ import { AlertTriangle, ChevronDown, ChevronRight, FlaskConical, HardDrive, Refr
 import { C, FONT, FS, MODAL_W, R, SP } from '../../lib/design';
 import { useIsMobile } from '../../lib/breakpoints';
 import type { WorkspacePanelDefCtx } from '../../lib/subsystems/registryCore';
-import { Button, DisclosureSection, EmptyState, Modal, ModalActions, Notice, SegmentedControl } from '../../components/ui';
+import { Button, Checkbox, DisclosureSection, EmptyState, Modal, ModalActions, Notice, SegmentedControl } from '../../components/ui';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { hygieneApi, hygieneConflictCode } from './api';
 import {
@@ -137,6 +137,9 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
   // Диалоги плана и чистки; итог чистки
   const [planDialog, setPlanDialog] = useState<HygienePlan | null>(null);
   const [cleanDialog, setCleanDialog] = useState<HygienePlan | null>(null);
+  // Явное подтверждение охвата «все проекты» (хвост R-S17-д, п.1): сбрасывается
+  // при каждом открытии диалога подтверждения — галка живёт один диалог
+  const [allScopeAck, setAllScopeAck] = useState(false);
   const [cleanResult, setCleanResult] = useState<HygieneCleanResult | null>(null);
   // Ошибки действий и признак занятости кнопок
   const [actionError, setActionError] = useState<string | null>(null);
@@ -196,7 +199,7 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
     setActionError(null);
     try {
       const p = await hygieneApi.plan();
-      if (thenClean) setCleanDialog(p); else setPlanDialog(p);
+      if (thenClean) { setAllScopeAck(false); setCleanDialog(p); } else setPlanDialog(p);
     } catch (e) {
       const err = e as { body?: { detail?: string }; message?: string } | null;
       setActionError(err?.body?.detail || err?.message || 'Не удалось составить план');
@@ -833,6 +836,9 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
             <ModalActions
               confirmLabel="Почистить" confirmVariant="danger" cancelLabel="Отмена"
               loading={busyClean}
+              // Охват «все проекты» — явное подтверждение: кнопка неактивна,
+              // пока не стоит галка (хвост R-S17-д, п.1)
+              confirmDisabled={cleanDialog.scope?.kind === 'all' && !allScopeAck}
               onConfirm={() => { void confirmClean(); }}
               onCancel={() => { if (!busyClean) setCleanDialog(null); }}
             />
@@ -843,6 +849,33 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
           <div style={{ fontSize: FS.sm, color: C.textSecondary }}>
             {cleanDialog.items.length} деревьев
           </div>
+          {/* Охват плана (хвост R-S17-д, п.1): план может идти по всему парку —
+              человек видит это до чистки, а не после */}
+          {cleanDialog.scope && (
+            <div data-testid="hygiene-clean-scope" style={{ fontSize: FS.sm, color: C.textSecondary, marginTop: SP.xs }}>
+              {cleanDialog.scope.kind === 'all'
+                ? `Охват: все проекты (${cleanDialog.scope.projects})`
+                : cleanDialog.scope.kind === 'whitelist'
+                  ? `Охват: белый список (${cleanDialog.scope.projects})`
+                  : `Охват: выбранные проекты (${cleanDialog.scope.projects})`}
+            </div>
+          )}
+          {cleanDialog.scope?.kind === 'all' && (
+            <div data-testid="hygiene-clean-scope-warning" style={{
+              background: C.warningBg, color: C.warningText, borderRadius: R.lg,
+              padding: SP.sm, fontSize: FS.sm, marginTop: SP.sm,
+            }}>
+              План охватывает весь парк проектов — чистка затронет рабочие каталоги всех проектов сервера.
+              <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, marginTop: SP.sm }}>
+                <Checkbox
+                  checked={allScopeAck}
+                  onChange={setAllScopeAck}
+                  ariaLabel="Понимаю: чистка пойдёт по всем проектам"
+                />
+                <span>Понимаю: чистка пойдёт по всем проектам</span>
+              </div>
+            </div>
+          )}
           <div style={{ fontSize: FS.sm, color: C.textMuted, marginTop: SP.xs }}>
             План охватывает все чистимые хвосты (категории «авто» и «по кнопке»). Удалится только то,
             что прошло перепроверку гейтов перед сносом; ветки остаются — удаляются рабочие каталоги.

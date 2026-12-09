@@ -96,6 +96,10 @@ public class HygieneController(
     /// <summary>
     /// Ручной план: те же кандидаты, что собирает ночной проход, ничего не удаляет.
     /// Опциональное сужение projectIds — поверх белого списка OnlyProjects конфига.
+    /// Ответ несёт scope (охват: «все проекты» / «белый список» / «выбранные») —
+    /// панель показывает его в подтверждении чистки; при охвате «все проекты»
+    /// подтверждение явное (хвост R-S17-д, п.1: ручная чистка — осознанное
+    /// действие, гейт автоматических проходов — S17).
     /// </summary>
     [HttpPost("plan")]
     public async Task<IActionResult> Plan([FromBody] PlanRequest? request, CancellationToken ct)
@@ -105,9 +109,11 @@ public class HygieneController(
         var items = candidates.Select(c => new HygienePlanItem(
             c.ProjectId, c.OwnerId, c.RootPath, c.TreePath, c.Head, c.Action, c.Reason)).ToList();
         var plan = plans.Create(items);
+        var scope = hygiene.DescribePlanScope(options, request?.ProjectIds);
         return Ok(new
         {
             planId = plan.PlanId, createdAt = plan.CreatedAtUtc,
+            scope = new { kind = scope.Kind, projects = scope.Projects },
             items = plan.Items.Select(i => new
             {
                 projectId = i.ProjectId, ownerId = i.OwnerId, rootPath = i.RootPath,

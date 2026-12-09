@@ -79,6 +79,10 @@ public class HygieneService(
     internal Func<string, string, string, string, string, string, string?, bool, Task>? AlertSender { get; set; }
     // Шов тестов: каталог /tmp для уборки категории 5 (по умолчанию — системный tmp).
     internal Func<string>? TmpDirProvider { get; set; }
+    // Шов тестов: дорогой git-этап (влито/чисто/ignored) — та же форма, что у
+    // HygieneInventory.ExpandFactsAsync. Позволяет мерить потолок одновременности
+    // без настоящих git-процессов (дефект 627d7933).
+    internal Func<Project, GitWorktreeInfo, string?, HygieneFacts, CancellationToken, Task<HygieneFacts>>? ExpandFactsAsync { get; set; }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -498,56 +502,50 @@ public class HygieneService(
             var branchTip = await ResolveBranchTipAsync(project, ct);
             branchTips[project.Id] = branchTip;
 
-            int projectScanned = 0;
-            foreach (var tree in trees)
+            // Параллельный сбор фактов по деревьям (дефект 627d7933): дорогой git-этап
+            // независим по деревьям, потолок — CollectParallelism. Порядок сохраняется:
+            // кандидаты собираются в порядке списка деревьев, как при последовательном обходе.
+            var treeResults = await HygieneFanout.MapAsync(trees, options.CollectParallelism, ct,
+                async (tree, token) =>
+                {
+                    var isPrimary = PathNormalizer.NormalizePath(tree.Path) == mainPath;
+                    var exists = Directory.Exists(tree.Path);
+                    var facts = new HygieneFacts(
+                        tree.Path, isPrimary, exists, tree.Locked, exists && probe.IsBusy(tree.Path),
+                        exists ? LastActivityUtc(tree.Path) : DateTime.MinValue,
+                        exists && HasArtifacts(tree.Path, options),
+                        Claim: claims.ReasonFor(project.Id, tree.Path));
+
+                    if (HygienePlanner.SkipReason(facts, nowUtc, idle) is not null) return null;
+
+                    // Дорогой этап — только для доживших до него: git-проверки стоят секунды
+                    // на больших репо
+                    if (options.RemoveMergedWorktrees && !tree.Locked)
+                        facts = await (ExpandFactsAsync ?? DefaultExpandAsync)(project, tree, branchTip, facts, token);
+
+                    var decision = HygienePlanner.Decide(facts, nowUtc, idle, options.RemoveMergedWorktrees);
+                    // Docker-монтирования не прочитаны: держателя исключить нельзя — fail-closed,
+                    // разрешена только категория 1 (очистка артефакты).
+                    if (!docker.Complete && decision.Action == HygieneAction.RemoveWorktree)
+                        decision = facts.HasArtifacts
+                            ? new HygieneDecision(HygieneAction.CleanArtifacts, "монтирования docker не прочитаны")
+                            : new HygieneDecision(HygieneAction.Skip, "монтирования docker не прочитаны");
+                    // Объём по триггеру (S3): закрытие шага понижает снос до очистки артефактов —
+                    // дерево фичи общее для шагов, не сносим
+                    decision = HygieneQueue.ClampDecision(decision, maxAction, facts.HasArtifacts);
+                    return decision.Action is HygieneAction.RemoveWorktree or HygieneAction.CleanArtifacts
+                        ? new HygieneCandidate(project.Id, project.OwnerId, project.RootPath,
+                            tree.Path, tree.Head, decision.Action, decision.Reason)
+                        : null;
+                });
+
+            foreach (var candidate in treeResults)
             {
-                ct.ThrowIfCancellationRequested();
-                projectScanned++;
-                var isPrimary = PathNormalizer.NormalizePath(tree.Path) == mainPath;
-                var exists = Directory.Exists(tree.Path);
-                var facts = new HygieneFacts(
-                    tree.Path, isPrimary, exists, tree.Locked, exists && probe.IsBusy(tree.Path),
-                    exists ? LastActivityUtc(tree.Path) : DateTime.MinValue,
-                    exists && HasArtifacts(tree.Path, options),
-                    Claim: claims.ReasonFor(project.Id, tree.Path));
-
-                if (HygienePlanner.SkipReason(facts, nowUtc, idle) is not null) { skipped++; continue; }
-
-                // Дорогой этап — только для доживших до него: git-проверки стоят секунды на больших репо
-                if (options.RemoveMergedWorktrees && !tree.Locked)
-                {
-                    var merged = await IsMergedAsync(project, tree, branchTip, ct);
-                    var clean = merged == true ? await IsCleanAsync(project, tree, ct) : null;
-                    var ignored = await git.IgnoredFilePathsAsync(project.OwnerId, tree.Path, ct);
-                    // null (сбой git) НЕ подменяем []: «ignored-файлов нет» и «проверить не
-                    // смогли» — разные утверждения; Decide на null снос запрещает (fail-closed)
-                    facts = facts with { IsMerged = merged, IsClean = clean, IgnoredFiles = ignored };
-                }
-
-                var decision = HygienePlanner.Decide(facts, nowUtc, idle, options.RemoveMergedWorktrees);
-                // Docker-монтирования не прочитаны: держателя исключить нельзя — fail-closed,
-                // разрешена только категория 1 (очистка артефакты).
-                if (!docker.Complete && decision.Action == HygieneAction.RemoveWorktree)
-                    decision = facts.HasArtifacts
-                        ? new HygieneDecision(HygieneAction.CleanArtifacts, "монтирования docker не прочитаны")
-                        : new HygieneDecision(HygieneAction.Skip, "монтирования docker не прочитаны");
-                // Объём по триггеру (S3): закрытие шага понижает снос до очистки артефактов —
-                // дерево фичи общее для шагов, не сносим
-                decision = HygieneQueue.ClampDecision(decision, maxAction, facts.HasArtifacts);
-                switch (decision.Action)
-                {
-                    case HygieneAction.RemoveWorktree:
-                    case HygieneAction.CleanArtifacts:
-                        candidates.Add(new HygieneCandidate(project.Id, project.OwnerId, project.RootPath,
-                            tree.Path, tree.Head, decision.Action, decision.Reason));
-                        break;
-                    default:
-                        skipped++;
-                        break;
-                }
+                if (candidate is null) skipped++;
+                else candidates.Add(candidate);
             }
 
-            perProject.Add(new HygienePassProjectCount(project.Id, project.Name, projectScanned, null));
+            perProject.Add(new HygienePassProjectCount(project.Id, project.Name, trees.Count, null));
             try { await git.WorktreePruneAsync(project.OwnerId, project.RootPath, ct); }
             catch (Exception ex) { log.LogDebug(ex, "Гигиена: prune не удался"); }
         }
@@ -568,6 +566,25 @@ public class HygieneService(
         return projectIds is { Count: > 0 } idList
             ? candidates.Where(c => idList.Contains(c.ProjectId, StringComparer.Ordinal)).ToList()
             : candidates;
+    }
+
+    // Охват ручного плана (хвост R-S17-д, п.1): что именно покрывает план.
+    // «all» — весь парк (OnlyProjects пуст): панель требует явного подтверждения
+    // перед чисткой; «whitelist» — белый список конфига; «selected» — сужение
+    // вызывающего (projectIds). Число проектов считается по тем же признакам,
+    // что и в CollectCoreAsync (FilesOnServer, RootPath) — охват не врёт про
+    // локальные деревья на устройстве (G10).
+    public sealed record HygienePlanScope(string Kind, int Projects);
+
+    public HygienePlanScope DescribePlanScope(HygieneOptions options, IReadOnlyList<string>? projectIds)
+    {
+        if (projectIds is { Count: > 0 } ids)
+            return new HygienePlanScope("selected", ids.Count);
+        if (options.OnlyProjects is { Count: > 0 } only)
+            return new HygienePlanScope("whitelist", only.Count);
+        var all = (ProjectsProvider?.Invoke() ?? projects.GetAll())
+            .Count(p => ProjectCapabilities.FilesOnServer(p) && !string.IsNullOrEmpty(p.RootPath));
+        return new HygienePlanScope("all", all);
     }
 
     // Структурная запись прохода в data/hygiene/passes.jsonl: счётчики — из PassReport,
@@ -701,6 +718,19 @@ public class HygieneService(
             return st.IsRepo && st.Staged.Count == 0 && st.Unstaged.Count == 0 && st.Untracked.Count == 0;
         }
         catch (Exception) { return null; }
+    }
+
+    // Дорогой git-этап (дефект 627d7933 — вынесен из цикла сбора, поведение прежнее):
+    // влитость к кончику ветки, чистота, ignored. null (сбой git) НЕ подменяем []:
+    // «ignored-файлов нет» и «проверить не смогли» — разные утверждения; Decide на null
+    // снос запрещает (fail-closed)
+    private async Task<HygieneFacts> DefaultExpandAsync(
+        Project project, GitWorktreeInfo tree, string? branchTip, HygieneFacts facts, CancellationToken ct)
+    {
+        var merged = await IsMergedAsync(project, tree, branchTip, ct);
+        var clean = merged == true ? await IsCleanAsync(project, tree, ct) : null;
+        var ignored = await git.IgnoredFilePathsAsync(project.OwnerId, tree.Path, ct);
+        return facts with { IsMerged = merged, IsClean = clean, IgnoredFiles = ignored };
     }
 
     private IWorktreeProcessProbe DefaultProcessProbe() => new ProcWorktreeProcessProbe();

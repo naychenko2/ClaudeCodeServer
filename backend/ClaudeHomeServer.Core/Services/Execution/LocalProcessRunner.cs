@@ -606,6 +606,16 @@ public sealed class LocalProcessRunner : IProcessLauncher
         }
     }
 
+    // Шов тестов: есть ли юнит в списке отложенных гашений. Запись появляется после броска
+    // шва (catch в RunDeferredStop → DeferStop), а событие первого отказа ставится ДО броска:
+    // тестам, которым повтор обязан случиться при следующем запуске, нужно дождаться именно
+    // записи, а не события — иначе повтор успевает сделать снимок пустого списка (гонка
+    // дефекта 627d7933).
+    internal static bool HasDeferredStopForTests(string unit)
+    {
+        lock (_deferredLock) return _deferredStops.ContainsKey(unit);
+    }
+
     // ---- Проба systemd-run: обёртка есть в PATH, но работает ли она в рантайме? ----
     // systemd-run в PATH, user-шина есть, а обёртка в рантайме не сработала (нет прав на
     // slice, битая шина, не тот systemd) — без пробы КАЖДЫЙ запуск агента падал и прод стоял.

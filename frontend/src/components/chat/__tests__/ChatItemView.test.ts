@@ -1079,4 +1079,21 @@ describe('ChatItemView: тап-цели иконок действий под с�
     expect(w, `ширина ветвления ${w}`).toBeGreaterThanOrEqual(40);
     expect(h, `высота ветвления ${h}`).toBeGreaterThanOrEqual(40);
   });
+
+  // Хвост R-QA4: панель действий стоит на bottom:-20 при высоте 20 — её верх совпадает
+  // с низом пузыря; кнопка 40×40 с margin:-10 поднималась на 10 px выше этого края и
+  // покрывала нижнюю полосу пузыря: после тап-раскрытия тап по полосе прилетал
+  // копированию/ветвлению вместо тапа по пузырю. clip-path inset(10px 0 0 0) отрезает
+  // верхнюю полосу — тап по ней проходит к пузырю. Мутация: убрать clipPath из
+  // postIconBtn — кейсы краснеют.
+  it('тап-зона кнопок не перекрывает полосу пузыря: верхние 10 px отрезаны clip-path', () => {
+    const feed = renderFeedItem(userMsg(), { onBranch: () => Promise.resolve() });
+    for (const label of ['Скопировать сообщение', 'Ветвление от этого сообщения']) {
+      const style = styleOfButton(feed, label);
+      const m = /clip-path:\s*inset\(([\d.]+)px/.exec(style);
+      expect(m, `у кнопки «${label}» нет clip-path, режущего верх: ${style}`).toBeTruthy();
+      expect(Number(m![1]), `срез кнопки «${label}» меньше 10 px — полоса пузыря перекрыта`)
+        .toBeGreaterThanOrEqual(10);
+    }
+  });
 });

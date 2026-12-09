@@ -80,6 +80,10 @@ export interface HygieneSnapshot {
   pauseSource?: 'config' | 'panel' | null;
   settingsUpdatedAt?: string | null;
   settingsUpdatedBy?: string | null;
+  // Порог возраста /tmp в часах (бэк S18): чистка /tmp ГЛОБАЛЬНАЯ — белый список
+  // проектов её не ограничивает. Поле опционально: бэк до S18 его не отдавал,
+  // тогда строка охвата в панели не рисуется.
+  tmpMaxAgeHours?: number;
 }
 
 // Ответ POST /api/admin/hygiene/scan: свежий снимок инвентаря (без режима, диска

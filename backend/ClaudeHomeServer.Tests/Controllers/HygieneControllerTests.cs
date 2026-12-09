@@ -583,6 +583,8 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
         body.GetProperty("disk").GetProperty("belowThreshold").GetBoolean();
         body.GetProperty("categories").EnumerateArray().Count().Should().Be(14, "реестр категорий");
         body.TryGetProperty("lastPass", out _).Should().BeTrue("запись истории на месте (может быть null)");
+        // S18: порог возраста /tmp виден панели — охват глобальной чистки не сюрприз
+        body.GetProperty("tmpMaxAgeHours").GetInt32().Should().BeGreaterThan(0);
 
         // Проект-фикстура: ownerName — имя владельца (логин тестового пользователя)
         var projects = body.GetProperty("projects").EnumerateArray().ToList();

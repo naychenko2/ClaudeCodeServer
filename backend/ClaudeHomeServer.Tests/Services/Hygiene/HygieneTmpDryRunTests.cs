@@ -124,4 +124,39 @@ public class HygieneTmpDryRunTests : IAsyncLifetime
         report.Tmp.Failed.Should().Be(0);
         report.FreedBytes.Should().BeGreaterThan(0, "объём снесённого каталога учтён");
     }
+
+    // S18: охват /tmp — ГЛОБАЛЬНЫЙ, белый список OnlyProjects его не ограничивает.
+    // Записи /tmp — маркеры собственных тестов/сборки CCS (префиксы TmpDirCleaner),
+    // привязки к проекту у них нет, поэтому чистка идёт по возрасту по всему /tmp.
+    // Три записи: старый кандидат с префиксом (сносится), свежий с префиксом (остаётся —
+    // младше порога), старый без префикса (остаётся — чужой маркер не трогаем).
+    [Fact]
+    public async Task НочнойПроход_On_ТmpЧиститсяГлобально_МимоБелогоСписка()
+    {
+        var repo = Directory.CreateDirectory(Path.Combine(_root, "repo-global")).FullName;
+        var svc = MakeService(repo);
+
+        var fresh = Directory.CreateDirectory(Path.Combine(_tmpDir, "smgr_fresh"));
+        var unrelated = Directory.CreateDirectory(Path.Combine(_tmpDir, "unrelated_dir"));
+        File.WriteAllText(Path.Combine(unrelated.FullName, "keep.txt"), "x");
+
+        // Белый список — проект, которого нет в парке: /tmp всё равно чистится
+        var options = new HygieneOptions
+        {
+            Mode = HygieneMode.On,
+            IdleHours = 24,
+            TmpMaxAgeHours = 2,
+            NightFromHour = 23,
+            NightToHour = 23,
+            OnlyProjects = ["other-project"],
+        };
+        var report = await svc.RunPassAsync(options, CancellationToken.None);
+
+        Directory.Exists(Candidate).Should().BeFalse(
+            "чистка /tmp глобальная: OnlyProjects=[other-project] её не ограничивает");
+        Directory.Exists(fresh.FullName).Should().BeTrue("младше TmpMaxAgeHours — не кандидат");
+        Directory.Exists(unrelated.FullName).Should().BeTrue(
+            "без префикса из списка TmpDirCleaner — чужую запись не трогаем");
+        report.Tmp.Removed.Should().Be(1, "снесён ровно один старый кандидат с префиксом");
+    }
 }

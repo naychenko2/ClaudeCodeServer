@@ -66,6 +66,10 @@ public class HygieneController(
             lastPass = history.Load(hygiene.PassesPath(), days: 30).LastOrDefault(),
             nextPass = NextNightWindow(options),
             pauseUntil = options.PauseUntil,
+            // S18: /tmp (категория 5) чистится ГЛОБАЛЬНО по возрасту — белый список
+            // OnlyProjects на него не влияет. Панель показывает порог, чтобы охват
+            // не был сюрпризом (инвариант в docs/features/project-hygiene.md).
+            tmpMaxAgeHours = options.TmpMaxAgeHours,
             categories,
             projects = snapshot?.Projects ?? [],
         });

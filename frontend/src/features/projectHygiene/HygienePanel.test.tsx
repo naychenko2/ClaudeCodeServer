@@ -124,6 +124,8 @@ function snap(over: Partial<HygieneSnapshot> = {}): HygieneSnapshot {
       { projectId: 'p2', projectName: 'Русская Strava', ownerName: null, error: 'git: таймаут', trees: [] },
     ],
     scan: null,
+    // S18: порог возраста /tmp — бэк отдаёт его с S18
+    tmpMaxAgeHours: 2,
     ...over,
   };
 }
@@ -777,6 +779,38 @@ describe('HygienePanel: источник режима и сброс к конф�
     const { root, unmount } = await mountPanel();
     try {
       expect(root.textContent).toContain('сохраняются после перезапуска');
+    } finally { unmount(); }
+  });
+});
+
+// ===== S18: охват /tmp виден в панели =====
+// Чистка /tmp глобальная — белый список проектов её не ограничивает. Строка в
+// «Режиме уборки» показывает порог, чтобы охват не был сюрпризом (S18).
+
+describe('HygienePanel: охват /tmp (S18)', () => {
+  it('tmpMaxAgeHours задан, режим не Off: строка «/tmp чистится глобально… старше N ч»', async () => {
+    const { root, unmount } = await mountPanel();
+    try {
+      const line = root.querySelector('[data-testid="hygiene-tmp-scope"]');
+      expect(line).toBeTruthy();
+      expect(line!.textContent).toContain('не ограничен белым списком проектов');
+      expect(line!.textContent).toContain('старше 2 ч');
+    } finally { unmount(); }
+  });
+
+  it('бэк до S18 (поля нет): строка не рисуется — ничего не угадываем', async () => {
+    m.status.mockResolvedValue(snap({ tmpMaxAgeHours: undefined }));
+    const { root, unmount } = await mountPanel();
+    try {
+      expect(root.querySelector('[data-testid="hygiene-tmp-scope"]')).toBeNull();
+    } finally { unmount(); }
+  });
+
+  it('режим Off: строка про глобальную чистку /tmp не рисуется — чистить нечего', async () => {
+    m.status.mockResolvedValue(snap({ mode: 'Off' }));
+    const { root, unmount } = await mountPanel();
+    try {
+      expect(root.querySelector('[data-testid="hygiene-tmp-scope"]')).toBeNull();
     } finally { unmount(); }
   });
 });

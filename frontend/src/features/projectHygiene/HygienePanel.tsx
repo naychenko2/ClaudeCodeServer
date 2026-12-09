@@ -767,6 +767,14 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
               <div style={{ fontSize: FS.xs, color: C.textSecondary, marginTop: SP.sm }}>
                 Следующий проход — {formatWhen(snapshot.nextPass)} · чистятся хвосты режима «авто»
               </div>
+              {/* Охват /tmp (S18): чистка ГЛОБАЛЬНАЯ, белый список проектов её не
+                  ограничивает — строка, чтобы охват не был сюрпризом. Бэк до S18
+                  порога не отдавал — тогда строку не рисуем, ничего не угадываем */}
+              {snapshot.tmpMaxAgeHours != null && snapshot.mode !== 'Off' && (
+                <div data-testid="hygiene-tmp-scope" style={{ fontSize: FS.xs, color: C.textSecondary, marginTop: SP.xs }}>
+                  /tmp чистится глобально — не ограничен белым списком проектов; файлы старше {snapshot.tmpMaxAgeHours} ч
+                </div>
+              )}
               <div style={{ fontSize: FS.xs, color: C.textMuted, marginTop: SP.xs, lineHeight: 1.4 }}>
                 Сухой прогон считает план ночной уборки и ничего не удаляет; ручная чистка
                 в этом режиме недоступна — кнопка «Почистить» работает только при «Вкл». Режим

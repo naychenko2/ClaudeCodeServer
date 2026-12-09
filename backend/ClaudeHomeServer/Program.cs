@@ -496,6 +496,10 @@ builder.Services.AddSingleton<GlifAccountService>();
 // а регистрация — здесь, рядом с админ-сервисами Main: потребитель у стора один контур —
 // контроллер и будущий фильтр фасада.
 builder.Services.AddSingleton<ClaudeHomeServer.Services.Llm.External.ExternalKeyStore>();
+// Леджер квоты внешнего фасада (шаг Ф5, разрез a705a20b §2): резерв и списание токенов
+// по ключу, файлы data/external-llm/usage-YYYY-MM.json. Синглтон: счётчики в памяти —
+// состояние процесса; Dispose контейнера сбрасывает их на диск при остановке хоста.
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Llm.External.ExternalQuotaLedger>();
 // Фасад /ext/llm (фича «Локальная модель как внешний LLM-провайдер», шаг Ф4): опции секции
 // читаются живьём (IOptionsMonitor — тот же приём, что у LlmGatewayOptions); HttpClient к
 // движку без таймаута (SSE живёт столько, сколько генерирует модель), без egress-прокси

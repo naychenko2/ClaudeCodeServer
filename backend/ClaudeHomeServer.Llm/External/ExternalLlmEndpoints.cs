@@ -32,7 +32,8 @@ namespace ClaudeHomeServer.Services.Llm.External;
 //   chat_template удаляются, тело ограничено MaxBodyBytes (разрез §1);
 // - секреты и тела запросов в логи не пишутся: в логе только префикс ключа (разрез §1).
 //
-// Слот движка (LocalEngineBusyTracker) и квоты — шаг Ф5: фасад Ф4 их не заводит.
+// Слот движка (LocalEngineBusyTracker) и квоты — шаг Ф5 (разрез a705a20b §2, §3, §5):
+// резерв до апстрима, слот из ЕДИНСТВЕННОГО счётчика, списание факта после ответа.
 // Прокси и сброс SSE — по образцу LlmGatewayEndpoints.cs:63-73, 215-335.
 public static class ExternalLlmEndpoints
 {
@@ -96,17 +97,20 @@ public static class ExternalLlmEndpoints
     // ─── Обработчики маршрутов ───────────────────────────────────────────────────────
 
     private static Task HandleMessagesAsync(HttpContext ctx, ExternalKeyStore keys,
-        IOptionsMonitor<ExternalLlmOptions> options, IHttpClientFactory httpFactory, ILoggerFactory loggers) =>
-        HandleChatAsync(ctx, keys, options, httpFactory, loggers, Protocol.Anthropic, "/v1/messages");
+        IOptionsMonitor<ExternalLlmOptions> options, IHttpClientFactory httpFactory, ILoggerFactory loggers,
+        ExternalQuotaLedger ledger) =>
+        HandleChatAsync(ctx, keys, options, httpFactory, loggers, ledger, Protocol.Anthropic, "/v1/messages");
 
     private static Task HandleChatCompletionsAsync(HttpContext ctx, ExternalKeyStore keys,
-        IOptionsMonitor<ExternalLlmOptions> options, IHttpClientFactory httpFactory, ILoggerFactory loggers) =>
-        HandleChatAsync(ctx, keys, options, httpFactory, loggers, Protocol.OpenAi, "/v1/chat/completions");
+        IOptionsMonitor<ExternalLlmOptions> options, IHttpClientFactory httpFactory, ILoggerFactory loggers,
+        ExternalQuotaLedger ledger) =>
+        HandleChatAsync(ctx, keys, options, httpFactory, loggers, ledger, Protocol.OpenAi, "/v1/chat/completions");
 
-    // Общий поток двух POST-маршрутов: ключ → тело → модель → нормализация → прокси.
+    // Общий поток двух POST-маршрутов: ключ → тело → модель → нормализация → резерв квоты
+    // → слот движка → прокси → списание факта.
     private static async Task HandleChatAsync(HttpContext ctx, ExternalKeyStore keys,
         IOptionsMonitor<ExternalLlmOptions> options, IHttpClientFactory httpFactory,
-        ILoggerFactory loggers, Protocol protocol, string upstreamPath)
+        ILoggerFactory loggers, ExternalQuotaLedger ledger, Protocol protocol, string upstreamPath)
     {
         var log = loggers.CreateLogger(LogCategory);
         var key = await AuthenticateAsync(ctx, keys, protocol, log);
@@ -146,8 +150,47 @@ public static class ExternalLlmEndpoints
 
         NormalizeBody(obj, engine.MaxOutputTokens);
         var normalized = JsonSerializer.SerializeToUtf8Bytes(obj);
-        await ProxyAsync(ctx, protocol, engine, upstreamPath, normalized,
-            ctx.Request.ContentType, httpFactory, log, key);
+
+        // Квота (разрез §2): резерв оценки входа (байты тела / 4) плюс max_tokens ДО
+        // апстрима — не влезло, 429. Проверка «влезает» и инкремент резерва атомарны
+        // внутри леджера: параллельные запросы не перебегут лимит.
+        var reserveTokens = normalized.Length / 4 + MaxTokensRequested(obj);
+        var check = ledger.TryReserve(key.Id, reserveTokens, key.DailyTokenLimit, key.MonthlyTokenLimit);
+        if (!check.Admitted)
+        {
+            await WriteQuotaRefusalAsync(ctx, protocol, check, key, ledger, log);
+            return;
+        }
+
+        // Слот движка (разрез §1, «Нагрузка извне»): ТОТ ЖЕ счётчик, что и у чатов,
+        // raiseBusy:false — второго семафора нет. Отказано — 503 «Модель занята…» (§5).
+        var slot = LocalEngineBusyTracker.Instance.TryEnter(engine.BusyKey, engine.MaxConcurrent,
+            raiseBusy: false);
+        if (slot is null)
+        {
+            ledger.Cancel(check.Reservation);
+            log.LogWarning("Внешний фасад: движок «{Engine}» занят — внешний запрос отклонён (ключ {Prefix})",
+                engine.Model, key.Prefix);
+            await WriteErrorAsync(ctx, protocol, 503, "Модель занята, повторите через несколько секунд.",
+                retryAfterSeconds: 5, busy: true);
+            return;
+        }
+
+        using (slot)
+        {
+            await ProxyAsync(ctx, protocol, engine, upstreamPath, normalized,
+                ctx.Request.ContentType, httpFactory, log, key, ledger, check);
+        }
+    }
+
+    // max_tokens для резерва (разрез §2): значение после клампа NormalizeBody (оба имени
+    // потолка); поля нет — 0.
+    private static long MaxTokensRequested(JsonObject obj)
+    {
+        foreach (var name in new[] { "max_tokens", "max_completion_tokens" })
+            if (obj[name] is JsonValue v && v.TryGetValue<int>(out var tokens) && tokens > 0)
+                return tokens;
+        return 0;
     }
 
     // Список моделей строится ИЗ КОНФИГА, а не проксируется движку: движок вернул бы все
@@ -293,10 +336,14 @@ public static class ExternalLlmEndpoints
     // Проксирование в движок и сброс ответа (образец — LlmGatewayEndpoints.cs:215-335):
     // статус и тело — байт в байт, SSE — кусками с Flush, отмена клиента рвёт upstream
     // тем же ctx.RequestAborted. Состояние — только локальное на запрос: два параллельных
-    // запроса не делят ни одного изменяемого поля.
+    // запроса не делят ни одного изменяемого поля. Учёт расхода (разрез §3): наблюдатели
+    // получают копию кусков ПОСЛЕ записи клиенту; после потока — списание факта (usage
+    // либо оценка) с возвратом излишка резерва.
+    private const long UsageCopyCapBytes = 16L << 20;
+
     private static async Task ProxyAsync(HttpContext ctx, Protocol protocol, ExternalEngineOptions engine,
         string upstreamPath, byte[] body, string? contentType, IHttpClientFactory httpFactory,
-        ILogger log, ExternalApiKey key)
+        ILogger log, ExternalApiKey key, ExternalQuotaLedger ledger, QuotaCheck check)
     {
         var target = engine.UpstreamBaseUrl.TrimEnd('/') + upstreamPath + ctx.Request.QueryString.Value;
         using var request = new HttpRequestMessage(HttpMethod.Post, target)
@@ -319,12 +366,19 @@ public static class ExternalLlmEndpoints
         catch (HttpRequestException ex)
         {
             log.LogWarning(ex, "Внешний фасад: движок «{Engine}» не ответил", engine.Model);
-            await WriteErrorAsync(ctx, protocol, 503, "Локальная модель сейчас недоступна.");
+            // Апстрим не ответил: запроса не было — резерв возвращается, не списывается.
+            ledger.Cancel(check.Reservation);
+            await WriteErrorAsync(ctx, protocol, 503, "Локальная модель сейчас недоступна.",
+                retryAfterSeconds: 30);
             return;
         }
 
         using (response)
         {
+            // Остатки лимитов (разрез §5) — на каждый успешный ответ: остаток на момент
+            // ВХОДА запроса (снапшот Before, без его собственного резерва). На 429 фасад
+            // пишет остаток After сам (WriteQuotaRefusalAsync).
+            AddQuotaHeaders(ctx, key, check.Before, ledger.ResetTimes());
             ctx.Response.StatusCode = (int)response.StatusCode;
             foreach (var (name, values) in response.Headers.Concat(response.Content.Headers))
                 if (!LlmGatewayEndpoints.DroppedResponseHeaders.Contains(name))
@@ -336,34 +390,192 @@ public static class ExternalLlmEndpoints
             await ctx.Response.StartAsync(ctx.RequestAborted);
             await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
 
+            var sse = response.Content.Headers.ContentType?.MediaType == "text/event-stream";
+            // Наблюдатели учёта (разрез §3): Anthropic — SseUsageObserver (вход из
+            // message_start, выход из message_delta, оценка по дельтам через OnTokenCount);
+            // OpenAI — OpenAiSseUsageObserver (usage финального чанка).
+            SseUsageObserver? anthropic = null;
+            OpenAiSseUsageObserver? openai = null;
+            var estimatedOutput = 0L;
+            if (sse)
+            {
+                if (protocol == Protocol.Anthropic)
+                {
+                    anthropic = new SseUsageObserver(TimeProvider.System);
+                    anthropic.OnTokenCount = count => estimatedOutput = count;
+                }
+                else
+                {
+                    openai = new OpenAiSseUsageObserver();
+                }
+            }
+            // Нестрим: копия ответа для разбора usage. Движок — свой vLLM (доверенный),
+            // но потолок памяти на запрос всё же есть: сверх UsageCopyCapBytes usage не
+            // разбирается, списывается оценка.
+            MemoryStream? copy = sse ? null : new MemoryStream();
+            var streamBytes = 0L;
+            var aborted = false;
+
             var buffer = ArrayPool<byte>.Shared.Rent(16 * 1024);
             try
             {
                 await using var upstreamBody = await response.Content.ReadAsStreamAsync(ctx.RequestAborted);
                 int read;
-                while ((read = await upstreamBody.ReadAsync(buffer, ctx.RequestAborted)) > 0)
+                try
                 {
-                    // Клиенту — ПЕРВЫМИ (разрез §3): копия куска наблюдателю учёта
-                    // (шаг Ф5) передаётся после записи клиенту, не раньше.
-                    await ctx.Response.Body.WriteAsync(buffer.AsMemory(0, read), ctx.RequestAborted);
-                    await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                    while ((read = await upstreamBody.ReadAsync(buffer, ctx.RequestAborted)) > 0)
+                    {
+                        // Клиенту — ПЕРВЫМИ (разрез §3): копия куска наблюдателю учёта
+                        // передаётся после записи клиенту, не раньше.
+                        await ctx.Response.Body.WriteAsync(buffer.AsMemory(0, read), ctx.RequestAborted);
+                        await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                        streamBytes += read;
+                        if (anthropic is not null)
+                        {
+                            try { anthropic.Feed(buffer.AsSpan(0, read)); }
+                            catch (Exception ex) { log.LogDebug(ex, "Наблюдатель Anthropic упал — учёт по оценке"); anthropic = null; }
+                        }
+                        if (openai is not null)
+                        {
+                            try { openai.Feed(buffer.AsSpan(0, read)); }
+                            catch (Exception ex) { log.LogDebug(ex, "Наблюдатель OpenAI упал — учёт по оценке"); openai = null; }
+                        }
+                        if (copy is not null && copy.Length + read <= UsageCopyCapBytes)
+                            copy.Write(buffer, 0, read);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    // Клиент оборвал поток: ответ уже начат, дописывать некому. Обрыв без
+                    // usage — не повод списывать ноль (разрез §3): ниже списывается оценка.
+                    aborted = true;
                 }
             }
             finally
             {
                 ArrayPool<byte>.Shared.Return(buffer);
             }
-            log.LogInformation("Внешний фасад: движок «{Engine}», ключ {Prefix}, статус {Status}",
-                engine.Model, key.Prefix, (int)response.StatusCode);
+
+            var (actual, estimated) = SettleUsage(protocol, anthropic, openai, estimatedOutput,
+                body.Length, streamBytes, copy);
+            ledger.Settle(check.Reservation, actual, estimated);
+            log.LogInformation("Внешний фасад: движок «{Engine}», ключ {Prefix}, статус {Status}, списано {Tokens}{Est}",
+                engine.Model, key.Prefix, (int)response.StatusCode, actual, estimated ? " (оценка)" : "");
+            if (aborted)
+                log.LogDebug("Внешний фасад: клиент оборвал поток движка «{Engine}» (ключ {Prefix})",
+                    engine.Model, key.Prefix);
         }
+    }
+
+    // Итог списания после ответа (разрез §3): usage наблюдателя (SSE) либо JSON нестрима;
+    // usage нет (обрыв, движок не прислал) — оценка: вход = байты тела / 4, выход =
+    // символы дельт / 4 (для Anthropic — OnTokenCount, та же эвристика SseUsageObserver:87-90;
+    // для OpenAI — размер потока / 4: наблюдатель шага Ф3 символы дельт не ведёт, а его
+    // файл сейчас в доработке Д-Ф3, не трогаем). estimated=true; ноль не списывается
+    // никогда — леджер поднимает до 1.
+    private static (long Actual, bool Estimated) SettleUsage(Protocol protocol,
+        SseUsageObserver? anthropic, OpenAiSseUsageObserver? openai, long estimatedOutput,
+        long bodyBytes, long streamBytes, MemoryStream? copy)
+    {
+        long? input = null;
+        long? output = null;
+        if (anthropic is not null)
+        {
+            var usage = anthropic.Complete();
+            input = usage.InputTokens;
+            output = usage.OutputTokens;
+        }
+        else if (openai is not null)
+        {
+            var usage = openai.Complete();
+            input = usage.InputTokens;
+            output = usage.OutputTokens;
+        }
+        else if (copy is not null)
+        {
+            TryReadUsage(copy, protocol, out input, out output);
+        }
+
+        var inputEstimate = bodyBytes / 4;
+        var outputEstimate = anthropic is not null ? estimatedOutput : streamBytes / 4;
+        var actual = (input ?? inputEstimate) + (output ?? outputEstimate);
+        return (actual, input is null || output is null);
+    }
+
+    // usage нестрим-ответа (разрез §3): Anthropic — usage.input_tokens/output_tokens,
+    // OpenAI — usage.prompt_tokens/completion_tokens. Битый JSON или поля нет — null.
+    private static void TryReadUsage(MemoryStream copy, Protocol protocol, out long? input, out long? output)
+    {
+        input = null;
+        output = null;
+        try
+        {
+            copy.Position = 0;
+            using var doc = JsonDocument.Parse(copy);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return;
+            if (!doc.RootElement.TryGetProperty("usage", out var usage)) return;
+            if (protocol == Protocol.Anthropic)
+            {
+                if (usage.TryGetProperty("input_tokens", out var i) && i.TryGetInt64(out var iv)) input = iv;
+                if (usage.TryGetProperty("output_tokens", out var o) && o.TryGetInt64(out var ov)) output = ov;
+            }
+            else
+            {
+                if (usage.TryGetProperty("prompt_tokens", out var i) && i.TryGetInt64(out var iv)) input = iv;
+                if (usage.TryGetProperty("completion_tokens", out var o) && o.TryGetInt64(out var ov)) output = ov;
+            }
+        }
+        catch (JsonException)
+        {
+            // Ответ не JSON или обрезан — списывается оценка.
+        }
+    }
+
+    // Заголовки остатков (разрез §5): x-ratelimit-{limit,remaining,reset}-tokens-day|month.
+    // Сброс — ISO-8601; остаток не уходит в минус.
+    private static void AddQuotaHeaders(HttpContext ctx, ExternalApiKey key, QuotaSnapshot snapshot,
+        (DateTimeOffset DayReset, DateTimeOffset MonthReset) resets)
+    {
+        const string IsoFormat = "yyyy-MM-ddTHH:mm:sszzz";
+        if (key.DailyTokenLimit is { } dayLimit)
+        {
+            ctx.Response.Headers["x-ratelimit-limit-tokens-day"] = dayLimit.ToString();
+            ctx.Response.Headers["x-ratelimit-remaining-tokens-day"] =
+                Math.Max(0, dayLimit - snapshot.DaySpent - snapshot.DayReserved).ToString();
+            ctx.Response.Headers["x-ratelimit-reset-tokens-day"] = resets.DayReset.ToString(IsoFormat);
+        }
+        if (key.MonthlyTokenLimit is { } monthLimit)
+        {
+            ctx.Response.Headers["x-ratelimit-limit-tokens-month"] = monthLimit.ToString();
+            ctx.Response.Headers["x-ratelimit-remaining-tokens-month"] =
+                Math.Max(0, monthLimit - snapshot.MonthSpent - snapshot.MonthReserved).ToString();
+            ctx.Response.Headers["x-ratelimit-reset-tokens-month"] = resets.MonthReset.ToString(IsoFormat);
+        }
+    }
+
+    // 429 квота (разрез §5): текст по периоду, остатки лимитов (After — резерв не влез)
+    // и Retry-After в секундах до сброса.
+    private static async Task WriteQuotaRefusalAsync(HttpContext ctx, Protocol protocol,
+        QuotaCheck check, ExternalApiKey key, ExternalQuotaLedger ledger, ILogger log)
+    {
+        var resets = ledger.ResetTimes();
+        var (message, reset) = check.Reason == QuotaReason.Daily
+            ? ("Исчерпана суточная квота ключа, сброс в 00:00 МСК.", resets.DayReset)
+            : ("Исчерпана месячная квота ключа, сброс 1-го числа.", resets.MonthReset);
+        var retryAfter = (long)Math.Max(1, (reset - DateTimeOffset.UtcNow).TotalSeconds);
+        log.LogWarning("Внешний фасад: у ключа {Prefix} кончилась квота ({Reason})", key.Prefix, check.Reason);
+        AddQuotaHeaders(ctx, key, check.After, resets);
+        await WriteErrorAsync(ctx, protocol, 429, message, retryAfterSeconds: retryAfter);
     }
 
     // ─── Отказы ──────────────────────────────────────────────────────────────────────
 
     // Тело отказа — родной формат протокола (разрез §5): Anthropic
     // {"type":"error","error":{"type","message"}}, OpenAI {"error":{"message","type","code"}}.
-    // Тексты по-русски.
-    private static Task WriteErrorAsync(HttpContext ctx, Protocol protocol, int status, string message)
+    // Тексты по-русски. busy — 503 «движок занят нашими чатами» (overloaded/server_overloaded,
+    // §5): отличается от «движок не отвечает» (api_error/service_unavailable).
+    private static Task WriteErrorAsync(HttpContext ctx, Protocol protocol, int status, string message,
+        long? retryAfterSeconds = null, bool busy = false)
     {
         var (anthropicType, openaiType, openaiCode) = status switch
         {
@@ -372,9 +584,15 @@ public static class ExternalLlmEndpoints
             403 => ("permission_error", "invalid_request_error", "permission_denied"),
             404 => ("not_found_error", "invalid_request_error", "model_not_found"),
             413 => ("request_too_large", "invalid_request_error", "request_too_large"),
-            503 => ("api_error", "server_error", "service_unavailable"),
+            429 => ("rate_limit_error", "rate_limit_error", "insufficient_quota"),
+            503 => busy
+                ? ("overloaded_error", "server_error", "server_overloaded")
+                : ("api_error", "server_error", "service_unavailable"),
             _ => throw new ArgumentOutOfRangeException(nameof(status)),
         };
+        // Retry-After в секундах — на всех 429 и 503 (разрез §5).
+        if (retryAfterSeconds is { } retryAfter)
+            ctx.Response.Headers.RetryAfter = retryAfter.ToString();
         IResult result = protocol == Protocol.Anthropic
             ? Results.Json(new { type = "error", error = new { type = anthropicType, message } },
                 statusCode: status)

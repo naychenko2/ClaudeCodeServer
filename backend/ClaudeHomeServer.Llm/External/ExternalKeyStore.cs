@@ -484,6 +484,10 @@ public sealed class ExternalUsageEntry
 
     /// <summary>Расход по дням, ключ — дата YYYY-MM-DD (граница — полночь Europe/Moscow).</summary>
     public Dictionary<string, long> Days { get; set; } = [];
+
+    /// <summary>Токены месяца, списанные ОЦЕНКОЙ при обрыве потока без usage (разрез §3,
+    /// «≈» в UI). Аддитивное поле: стор его не читает и не пишет, ведёт ExternalQuotaLedger.</summary>
+    public long EstimatedTokens { get; set; }
 }
 
 /// <summary>Строка расхода ключа за текущий месяц — для GET api/admin/external-llm/usage.</summary>

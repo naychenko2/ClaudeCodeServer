@@ -321,13 +321,37 @@ describe('Р-1х (51914af3): высота строк и скелетов — 56 
 
   it('строки списка — minHeight 56, карточка с чипами растёт выше по контенту', async () => {
     const host = await mountList({
-      tasks: [task({ id: 'a', title: 'С чипом срока', dueDate: todayIso() })],
+      tasks: [
+        task({ id: 'a', title: 'С чипом срока', dueDate: todayIso() }),
+        // R-Р1х минор 3: карточка с горой чипов (срок + 4 метки + подзадачи) — строка
+        // чипов переносится (flexWrap), в браузере сумма заведомо выше 56. Пиксельную
+        // сумму linkedom не меряет, поэтому рост подтверждается структурно: min-height
+        // 56 как пол И отсутствие потолка (max-height) с обрезкой (overflow) — контент
+        // может растить карточку.
+        task({
+          id: 'b', title: 'С горой чипов', dueDate: todayIso(),
+          labels: ['дизайн', 'мобила', 'волна-2', 'календарь'],
+          subtasks: [{ id: 's1', title: 'Подзадача', isDone: false }],
+        }),
+      ],
     });
     const groupEl = host.querySelector('[data-testid="hub-group-today"]');
     expect(groupEl, 'группа «Сегодня» на месте').toBeTruthy();
-    const card = (groupEl!.children[1] as HTMLElement).firstElementChild as HTMLElement;
-    expect(card, 'карточка в группе отрисована').toBeTruthy();
-    expect(card.getAttribute('style')).toMatch(/min-height:\s*56px/);
+    const cards = Array.from((groupEl!.children[1] as HTMLElement).children) as HTMLElement[];
+    expect(cards.length, 'в группе две карточки').toBe(2);
+    // Голая карточка: минимум 56
+    expect(cards[0].getAttribute('style')).toMatch(/min-height:\s*56px/);
+    // Карточка с чипами: пол 56 на месте, потолка (max-height) и обрезки (overflow) нет
+    const chipCardStyle = cards[1].getAttribute('style') ?? '';
+    expect(chipCardStyle, 'min-height 56 на месте').toMatch(/min-height:\s*56px/);
+    expect(chipCardStyle, 'нет max-height — контент может растить карточку').not.toMatch(/max-height/);
+    expect(chipCardStyle, 'нет overflow-обрезки — чипы не обрезаются').not.toMatch(/overflow/);
+    // Строка чипов с переносом и самим содержимым (метки + счётчик подзадач)
+    const chipRow = cards[1].querySelector('[style*="flex-wrap"]') as HTMLElement | null;
+    expect(chipRow, 'строка чипов с переносом отрисована').toBeTruthy();
+    expect(chipRow!.textContent).toContain('дизайн');
+    expect(chipRow!.textContent).toContain('календарь');
+    expect(chipRow!.textContent, 'счётчик подзадач 0/1').toContain('0/1');
   });
 });
 

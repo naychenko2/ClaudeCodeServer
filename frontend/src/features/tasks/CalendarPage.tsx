@@ -99,8 +99,19 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
   const effectiveView: CalView = view;
   // Последний НЕ-доска вид — куда вернуться по «назад» из доски
   const lastNonBoardView = useRef<CalView>(view === 'board' ? (isMobile ? 'list' : 'month') : view);
+  // R-Р1х минор 1: платформенный перерезолв (ресайз сессии) — не пользовательский
+  // выбор. Флаг ставит эффект ресайза ниже, когда вид сменился именно перерезолвом;
+  // эффект записи в сторадж по нему пропускает такую запись — иначе полный цикл
+  // платформ (десктоп → мобила → десктоп) затирал бы сохранённый вид (week → month).
+  const reResolvedRef = useRef(false);
+  const prevIsMobileRef = useRef(isMobile);
+
   useEffect(() => {
-    localStorage.setItem(VIEW_KEY, view);
+    if (reResolvedRef.current) {
+      reResolvedRef.current = false;
+    } else {
+      localStorage.setItem(VIEW_KEY, view);
+    }
     if (view !== 'board') lastNonBoardView.current = view;
   }, [view]);
 
@@ -109,9 +120,26 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
   // бы без активного), «Неделя»/«Агенда» — только на десктопе. Перерезолв — по тем
   // же правилам, что и сохранённый вид (resolveSavedView идемпотентен для валидных
   // пар), месяц — общий знаменатель обеих платформ.
+  // R-Р1х минор 1 (принят исход): полный цикл внутри ОДНОЙ сессии (десктопный week →
+  // мобила → десктоп) оседает на month — общем знаменателе. Зеркальное поведение
+  // (мобильный list → десктоп → мобила, месяц остаётся) закреплено тестом Р-1
+  // (tasksHubList.test.tsx, «мобила → десктоп при виде «Список»»), поэтому вариант
+  // «запоминать последний валидный вид каждой платформы» потребовал бы инвертировать
+  // этот асерт — изменение поведения за рамками минора. Сохранённый вид в сторадже
+  // при этом НЕ затирается (reResolvedRef): между сессиями десктоп вернёт исходный
+  // week, а не month.
   useEffect(() => {
-    setView(v => resolveSavedView(v, isMobile));
-  }, [isMobile]);
+    if (prevIsMobileRef.current === isMobile) return; // смена платформы, не вида
+    prevIsMobileRef.current = isMobile;
+    const r = resolveSavedView(view, isMobile);
+    if (r === view) return; // вид валиден на новой платформе — перерезолвлять нечего
+    reResolvedRef.current = true;
+    // Платформенный перерезолв вида при ресайзе сессии: валидность вида зависит от
+    // платформы, setView — единственный способ синхронизировать вид с новой платформой
+    // (тот же паттерн, что синхронизация matchMedia в breakpoints.ts).
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setView(r);
+  }, [isMobile, view]);
 
   // Браузерная навигация: доска — отдельная запись истории (#/calendar/board).
   // Монтирование пропускаем — историю экрана сидирует App (иначе гонка перетрёт URL).

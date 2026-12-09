@@ -55,8 +55,14 @@ public sealed class ExternalLlmThinkingTests : IClassFixture<ExternalLlmThinking
 
     // c2: budget_tokens=512, max_tokens=1024, потолок движка 1000 →
     // до движка доехало max_tokens=1000 и thinking отсутствует.
-    // min(1000, max(1024, 512+1024)) = 1000.
-    // Мутация: не клампить по бюджету → 1024 доедет как есть, тест покраснеет.
+    // min(1000, max(1024, 512+1024)) = 1000. Бюджет здесь — НЕ связывающее
+    // звено: при потолке 1000 бюджет+1024 ≥ 1025 всегда выше, и прежний кламп
+    // в NormalizeBody (ExternalLlmEndpoints.cs, «tokens > maxOutputTokens →
+    // потолок») без бюджетной ветки NormalizeThinking дал бы те же 1000 —
+    // мутация «не клампить по бюджету» этот тест НЕ краснит. Он доказывает
+    // удаление thinking и итог «не выше потолка». Формулу бюджета доказывает
+    // ExternalLlmThinkingBudgetTests с потолком 10000: там 1536 = 512+1024,
+    // и бюджет — единственная причина ожидаемого числа.
     [Fact]
     public async Task ThinkingEnabled_Бюджет512_ПотолокРежетДоДвижка()
     {

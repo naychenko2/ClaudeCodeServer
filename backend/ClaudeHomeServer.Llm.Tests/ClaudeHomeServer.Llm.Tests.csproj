@@ -54,6 +54,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Фикстуры спайка Ф1 (External/Fixtures): тесты резолвят AppContext.BaseDirectory +
+         "External"/"Fixtures"/<name>. EnableDefaultContentItems=false, поэтому явное правило. -->
+    <None Include="External\Fixtures\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Параллель коллекций включена (maxParallelThreads=4, см. xunit.runner.json). Inotify-классы
          сериализованы коллекцией TestCollections.Inotify и помечены Category=Slow: лимит
          inotify общий на пользователя ОС, TurnFileWatcherSubscriptionTests открывает

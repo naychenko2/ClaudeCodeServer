@@ -55,6 +55,10 @@ public sealed class OpenAiSseUsageObserver
     private readonly Decoder _decoder = Encoding.UTF8.GetDecoder();
     private readonly char[] _decodeBuffer = new char[16 * 1024];
 
+    // Для тестов (InternalsVisibleTo): весь декодированный ввод — проверка, что
+    // многобайтовые символы не рвутся на границе кусков (по образцу SseUsageObserver).
+    internal readonly StringBuilder DecodedInput = new();
+
     // Usage финального чанка: instance-поля (экземпляр на запрос, статики нет).
     private long? _inputTokens;
     private long? _outputTokens;
@@ -66,6 +70,7 @@ public sealed class OpenAiSseUsageObserver
     public void Feed(string chunk)
     {
         if (string.IsNullOrEmpty(chunk) || _poisoned) return;
+        DecodedInput.Append(chunk);
         _line.Append(chunk);
 
         // Потолок: одна «строка» (между \n) не должна превышать MaxLineLength.
@@ -92,10 +97,17 @@ public sealed class OpenAiSseUsageObserver
     public void Feed(ReadOnlySpan<byte> bytes)
     {
         if (bytes.IsEmpty || _poisoned) return;
+        // Кусок может быть больше буфера символов (16 КБ): зацикливаем Convert до
+        // полного расхода байтов, иначе хвост куска теряется молча (bytesUsed < длины).
         // flush:false — хвост незавершённого многобайтового символа остаётся в декодере.
-        _decoder.Convert(bytes, _decodeBuffer, flush: false, out _, out var charsUsed, out _);
-        if (charsUsed > 0)
-            Feed(new string(_decodeBuffer, 0, charsUsed));
+        while (!bytes.IsEmpty)
+        {
+            _decoder.Convert(bytes, _decodeBuffer, flush: false, out var bytesUsed, out var charsUsed, out _);
+            if (charsUsed > 0)
+                Feed(new string(_decodeBuffer, 0, charsUsed));
+            if (bytesUsed == 0) break; // Convert не прогрессировал — защита от зацикливания
+            bytes = bytes[bytesUsed..];
+        }
     }
 
     // Завершение запроса: возвращает итог OpenAiSseUsage. При «отравлении» (потолок

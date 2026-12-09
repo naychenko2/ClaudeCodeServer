@@ -14,7 +14,8 @@ public class OpenAiSseUsageObserverTests
 
     // (1) Фикстура Ф1: usage в финальном чанке с choices: [] → prompt_tokens=197,
     //     completion_tokens=29, Estimated=false.
-    //     Мутация: парсить usage из чанка с choices (не финального) → токены null, тест краснеет.
+    //     Мутация: в TryParseChunk искать свойство «usageMUTANT» вместо «usage» →
+    //     токены null, тест краснеет.
     [Fact]
     public void Fixture_FinalChunkUsage_InputAndOutput()
     {
@@ -148,5 +149,71 @@ public class OpenAiSseUsageObserverTests
         r.InputTokens.Should().Be(42, "обрыв не теряет уже разобранное");
         r.OutputTokens.Should().Be(8);
         r.Estimated.Should().BeFalse();
+    }
+
+    // (7) Многобайтовый символ (кириллица) внутри delta.content, поданный кусками по 7
+    //     БАЙТ: граница куска попадает внутрь символа, потоковый декодер держит хвост
+    //     между кусками, символ декодируется ЦЕЛИКОМ (по образцу SseUsageObserverTests).
+    //     Мутация: подмена потокового декодера на покопийный Encoding.UTF8.GetString →
+    //     разорванный символ становится U+FFFD, DecodedInput расходится с целой подачей,
+    //     тест краснеет.
+    [Fact]
+    public void MultibyteCyrillic_SevenByteChunks_DecodedWhole()
+    {
+        // Сплошной ряд кириллицы (16 двухбайтовых символов): при нарезке по 7 байт
+        // граница куска гарантированно попадает внутрь символа.
+        var stream =
+            "data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ПриветЗдравствуйте\"}}]}\n\n" +
+            "data: {\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":5}}\n\n" +
+            "data: [DONE]\n\n";
+
+        var whole = new OpenAiSseUsageObserver();
+        whole.Feed(stream);
+
+        var bytes = Encoding.UTF8.GetBytes(stream);
+        var chunked = new OpenAiSseUsageObserver();
+        for (var i = 0; i < bytes.Length; i += 7)
+            chunked.Feed(bytes.AsSpan(i, Math.Min(7, bytes.Length - i)));
+
+        // Декодированный ввод идентичен целой подаче: символы не рвутся на границе кусков.
+        chunked.DecodedInput.ToString().Should().Be(whole.DecodedInput.ToString(),
+            "потоковое UTF-8 держит хвост символа между кусками");
+        chunked.DecodedInput.ToString().Should().Contain("ПриветЗдравствуйте");
+
+        // JSON события разбирается: usage собран, наблюдатель не отравлен.
+        var r = chunked.Complete();
+        r.InputTokens.Should().Be(11);
+        r.OutputTokens.Should().Be(5);
+    }
+
+    // (8) Кусок больше буфера символов декодера (16 КБ = 16384 симв.): Feed(ReadOnlySpan<byte>)
+    //     зациклен до полного расхода байтов — хвост куска не теряется (замер ревьюера:
+    //     20 004 байта → bytesUsed=16384, хвост пропадал).
+    //     Мутация: снятие цикла в Feed(ReadOnlySpan<byte>) → хвост (20004−16384 байта)
+    //     теряется, JSON финального чанка рвётся, usage теряется, тест краснеет.
+    [Fact]
+    public void Chunk_LargerThanDecodeBuffer_TailNotLost()
+    {
+        // Поток ровно 20 004 байт: usage-чанк с длинным полем-подушкой.
+        const int chunkSize = 20_004;
+        var head = "data: {\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3},\"pad\":\"";
+        var tail = "\"}\n\ndata: [DONE]\n\n";
+        var padLen = chunkSize - Encoding.UTF8.GetByteCount(head + tail);
+        var stream = head + new string('x', padLen) + tail;
+        Encoding.UTF8.GetByteCount(stream).Should().Be(chunkSize, "кусок ровно 20 004 байт");
+
+        var whole = new OpenAiSseUsageObserver();
+        whole.Feed(stream);
+        var rWhole = whole.Complete();
+
+        // Весь поток ОДНИМ куском — больше 16-КБ буфера символов.
+        var chunked = new OpenAiSseUsageObserver();
+        chunked.Feed(Encoding.UTF8.GetBytes(stream));
+        var rChunked = chunked.Complete();
+
+        rChunked.InputTokens.Should().Be(rWhole.InputTokens, "кусок больше буфера не теряет хвост");
+        rChunked.OutputTokens.Should().Be(rWhole.OutputTokens);
+        rChunked.InputTokens.Should().Be(7, "usage финального чанка разобран из куска больше буфера");
+        rChunked.OutputTokens.Should().Be(3);
     }
 }

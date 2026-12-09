@@ -44,8 +44,36 @@ curl -sN https://<хост>/ext/llm/v1/chat/completions \
 ```
 
 До движка едут только протокольные заголовки (`Accept`, `anthropic-version`,
-`anthropic-beta`) — куки и hop-by-hop за фасадом не проходят. Ответ движка проксируется
-байт в байт вместе с SSE-потоком; отмена клиента рвёт upstream тем же токеном отмены.
+`anthropic-beta`) — куки и hop-by-hop за фасадом не проходят. Ответ Anthropic проксируется
+байт в байт вместе с SSE-потоком; ответ OpenAI нормализуется — рядом с `reasoning`
+добавляется `reasoning_content`, остальные поля не меняются (см. «Размышление»). Отмена
+клиента рвёт upstream тем же токеном отмены.
+
+## Размышление (thinking / reasoning)
+
+Движок (vLLM) отдаёт размышление в своих полях, фасад нормализует их под стандартные
+клиенты (AI SDK openai-compatible, OpenCode).
+
+**OpenAI.** Размышление включается самим клиентом — полем `reasoning_effort`; фасад его
+не трогает. Движок отдаёт размышление `delta.reasoning` (SSE) / `message.reasoning`
+(нестрим), фасад дублирует это значение в `reasoning_content` — поле, которое читают
+клиенты: исходное поле не трогается, существующий `reasoning_content` не перетирается.
+События без `reasoning` (мусор, JSON-обрыв, `[DONE]`) проходят байт в байт — фильтр
+fail-open, исключений не бросает.
+
+**Anthropic.** Стандартное поле `thinking:{type:"enabled"|"disabled"}` фасад удаляет из
+тела всегда: движок его не использует, а его валидатор на `budget_tokens<1024` отдаёт
+400 — этот отказ через фасад недостижим. Размышление включается через
+`chat_template_kwargs.enable_thinking`: фасад подставляет его из `thinking.type`,
+только если клиент не задал своё значение. Ответ не нормализуется — размышление
+приходит блоками `thinking` байт в байт.
+
+**Потолок.** `max_tokens` общий на размышление и ответ. При эффективном
+`enable_thinking=true` фасад гарантирует ответу не меньше 1024 токенов за бюджетом
+клиента: `max_tokens = min(MaxOutputTokens, max(max_tokens, budget_tokens + 1024))`
+(бюджет берётся из `thinking.budget_tokens`); отсутствующий `max_tokens` выставляется
+в `MaxOutputTokens`. На потолке движка размышление может съесть ответ — лечится
+увеличением `ExternalLlm:Engines[].MaxOutputTokens` в машинном `appsettings.Local.json`.
 
 ## Конфигурация
 
@@ -149,6 +177,9 @@ overload-ситуацию.
   `--enable-auto-tool-choice --tool-call-parser <парсер модели>`).
 - **`cache_control` игнорируется** — фасад его не транслирует, prompt-cache движка
   работает по своим правилам.
+- **Конфигурация `thinking` Anthropic (`budget_tokens`) не транслируется** —
+  размышление включается/выключается флагом `enable_thinking`, бюджет клиента
+  учитывается только в потолке `max_tokens` (см. «Размышление»).
 - **`strict` и `disable_parallel_tool_use` не гарантированы** — насколько их отдаёт
   tool-parser движка.
 - **`/v1/messages/count_tokens`, Batches и Files — 404**: маршрутов нет, catch-all в фасаде

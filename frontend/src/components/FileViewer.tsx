@@ -1892,17 +1892,25 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
   const fixedLeftRef = useRef<HTMLDivElement>(null);
   const badgesRef = useRef<HTMLDivElement>(null);
   const rightRef = useRef<HTMLDivElement>(null);
-  // Тулбар FileViewer меряет ширины трёх блоков через ResizeObserver: имя файла
+  // Мобильный хвост шапки (лупа + «Скопировать путь» + главное действие) — один
+  // несжимаемый блок. Его ширину бюджет useToolbarOverflow ОБЯЗАН знать: без неё хук
+  // считал влезшими кнопки, а хвост уезжал за правый край (дефект 98c35769: на 360
+  // «···» вставала на 374.7, поиск и «копировать путь» — дальше). Меряем ref'ом и
+  // отдаём как rightWidth — тем же путём, каким на десктопе меряется правая группа.
+  // От числа показанных кнопок ширина хвоста не зависит — пересчёт сходится.
+  const trailingRef = useRef<HTMLDivElement>(null);
+  // Тулбар FileViewer меряет ширины блоков через ResizeObserver: имя файла
   // (fixedLeftRef) и бейджи (badgesRef) зависят от контента, и номиналами их не
   // описать. Этап 1 composer-strip-priority перевёл useToolbarOverflow на номиналы
   // (композер — фиксированные блоки), здесь оставил замер как было: петли тут нет,
   // все блоки flexShrink:0, и замер не «сжимает» ничего с самого себя.
-  const [blockWidths, setBlockWidths] = useState({ left: 0, badges: 0, right: 0 });
+  const [blockWidths, setBlockWidths] = useState({ left: 0, badges: 0, right: 0, trailing: 0 });
   useEffect(() => {
     const read = () => setBlockWidths({
       left: fixedLeftRef.current?.offsetWidth ?? 0,
       badges: badgesRef.current?.offsetWidth ?? 0,
       right: rightRef.current?.offsetWidth ?? 0,
+      trailing: trailingRef.current?.offsetWidth ?? 0,
     });
     read();
     if (typeof ResizeObserver === 'undefined') return;
@@ -1910,13 +1918,15 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
     if (fixedLeftRef.current) ro.observe(fixedLeftRef.current);
     if (badgesRef.current) ro.observe(badgesRef.current);
     if (rightRef.current) ro.observe(rightRef.current);
+    if (trailingRef.current) ro.observe(trailingRef.current);
     return () => ro.disconnect();
   }, []);
   const visibleCount = useToolbarOverflow({
     stripRef,
     leftBlock: blockWidths.left,
     badgesWidth: blockWidths.badges,
-    rightWidth: blockWidths.right,
+    // На мобиле правого якоря нет (rightRef пуст) — его роль играет хвост шапки.
+    rightWidth: isMobile ? blockWidths.trailing : blockWidths.right,
     count: collapsible.length,
     enabled: true,
     itemWidth: iconBox,
@@ -2207,30 +2217,35 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
             поле под шапкой (findOpen). Гейт той же mobilePlainCode, что у прежней постоянной
             строки: поиск живёт только в мобильном просмотре кода. Лупа раньше «скопировать
             путь» — порядок как в макете шапки. */}
-        {isMobile && mobilePlainCode && (
-          <span style={{ display: 'flex', flexShrink: 0 }}>
-            <ToolbarIconButton
-              isMobile
-              active={findOpen}
-              onClick={() => setFindOpen(v => !v)}
-              title="Поиск по файлу"
-            >
-              <Search size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
-            </ToolbarIconButton>
-          </span>
-        )}
-
-        {/* «Скопировать путь» (П4): на мобиле — иконка в шапке рядом с главным действием */}
+        {/* Мобильный хвост шапки: лупа, «Скопировать путь» и главное действие — ОДИН
+            несжимаемый блок с ref. Его ширину читает бюджет useToolbarOverflow через
+            rightWidth (дефект 98c35769: отдельные flex-дети в бюджет не входили, и
+            хвост уезжал за правый край на 360/390). Внутренний gap = gap строки,
+            чтобы шаг кнопок совпадал с полосой вторичных действий. */}
         {isMobile && (
-          <span style={{ display: 'flex', flexShrink: 0 }}>
+          <div ref={trailingRef} style={{ display: 'flex', alignItems: 'center', gap: rowGap, flexShrink: 0 }}>
+            {/* Р-4 (макет «Просмотр файла»): поиск по файлу — иконкой в шапке; тап открывает
+                поле под шапкой (findOpen). Гейт той же mobilePlainCode, что у прежней постоянной
+                строки: поиск живёт только в мобильном просмотре кода. Лупа раньше «скопировать
+                путь» — порядок как в макете шапки. */}
+            {mobilePlainCode && (
+              <ToolbarIconButton
+                isMobile
+                active={findOpen}
+                onClick={() => setFindOpen(v => !v)}
+                title="Поиск по файлу"
+              >
+                <Search size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+              </ToolbarIconButton>
+            )}
+            {/* «Скопировать путь» (П4): на мобиле — иконка в шапке рядом с главным действием */}
             <ToolbarIconButton isMobile onClick={() => void copyPath()} title="Скопировать путь">
               <Copy size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
             </ToolbarIconButton>
-          </span>
+            {/* На мобиле правого якоря нет — главное действие ставим в конце строки */}
+            {actionSlot}
+          </div>
         )}
-
-        {/* На мобиле правого якоря нет — главное действие ставим в конце строки */}
-        {isMobile && actionSlot}
 
         {/* Правый якорь: режим просмотра (прячется при уходе курсора) + «Править» — контрастная
             кнопка, самая правая, видна всегда. Несжимаемая группа последним ребёнком строки. */}

@@ -50,8 +50,10 @@ export function hubTabOfSnapshot(s: NavSnapshot): HubTabValue {
 // стек к основанию [stack[0]] (п.2 вердикта R-Ф3), открываем основание — корень
 // раздела, в котором человек был. Иначе при смене таба стека — вершина стека
 // целевого таба (≠ корень таба): «возврат на таб открывает тот же экран» (п.1).
-// null — стек не участвует: раздел вне стека, стек пуст или вершина — корень таба;
-// вызывающий строит dest по-старому.
+// null — стек не участвует: раздел вне стека, стек пуст, вершина — корень таба
+// либо вершина/основание принадлежат ДРУГОМУ разделу того же таба («Ещё» — группа
+// разных разделов: выбранный раздел сильнее памяти стека); вызывающий строит dest
+// по-старому.
 export function stackDestForTab(
   t: HubTabValue,
   hubTab: HubTabValue,
@@ -63,13 +65,23 @@ export function stackDestForTab(
     resetTabStack(key);
     const base = readTabStack(key)[0];
     const snap = base ? snapshotFromHash(base) : null;
-    return snap ? { dest: snap, tab: hubTabOfSnapshot(snap) } : null;
+    if (!snap) return null;
+    // Основание стека — либо корень самого таба (#/more), либо экран того же
+    // раздела, что и цель. Группа «Ещё» — разные разделы на одном табе: основание
+    // '#/notes' не должно подменять собой «Ещё» (дефект b4033d4a — тап по табу
+    // «Ещё» из «Заметок» reset'ил стек к «Заметкам» и оставлял на них).
+    if (base !== TAB_ROOT_HASH[key] && hubTabOfSnapshot(snap) !== t) return null;
+    return { dest: snap, tab: hubTabOfSnapshot(snap) };
   }
   if (t === hubTab) return null;
   const stack = readTabStack(key);
   const top = stack[stack.length - 1];
   if (!top || top === TAB_ROOT_HASH[key]) return null;
   const snap = snapshotFromHash(top);
+  // Вершину чужого раздела не подставляем: «Заметки» и «Персоны» живут на одном
+  // табе «Ещё», но выбранный раздел сильнее памяти стека (b4033d4a: тап «Персоны»
+  // из «Заметок» открывал «Заметки»). Глубина СВОЕГО раздела восстанавливается.
+  if (snap && hubTabOfSnapshot(snap) !== t) return null;
   return snap ? { dest: snap, tab: hubTabOfSnapshot(snap) } : null;
 }
 

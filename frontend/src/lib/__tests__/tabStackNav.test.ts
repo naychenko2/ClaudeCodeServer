@@ -74,6 +74,28 @@ describe('stackDestForTab — навигация по стеку', () => {
     expect(stackDestForTab('projects', 'chats', true)).toBeNull();
     expect(stackDestForTab('specialties', 'more', true)).toBeNull();
   });
+
+  // Регрессия b4033d4a: «Заметки», «Персоны», «Расход» — РАЗНЫЕ разделы одного таба
+  // «Ещё», и стек не вправе подменять выбранный раздел вершиной чужого. Иначе тап
+  // «Персоны» из «Заметок» открывал «Заметки», а тап по табу «Ещё» — оставлял на них.
+  it('тап «Персоны» из «Заметок» ведёт в «Персоны», а не на вершину стека «Заметок»', () => {
+    writeTabStack('more', ['#/notes']);
+    expect(stackDestForTab('personas', 'subsystem:notes', false)).toBeNull();
+  });
+
+  it('повторный тап по табу «Ещё» из «Заметок» открывает экран «Ещё»', () => {
+    writeTabStack('more', ['#/notes']);
+    // null → switchHubTab строит dest для 'more' сам, стек не подсовывает «Заметки»
+    expect(stackDestForTab('more', 'subsystem:notes', true)).toBeNull();
+    expect(readTabStack('more')).toEqual(['#/notes']);
+  });
+
+  it('вершина стека СВОЕГО раздела по-прежнему восстанавливается', () => {
+    writeTabStack('more', ['#/more', '#/personas', '#/personas/p1']);
+    const r = stackDestForTab('personas', 'more', false);
+    expect(r?.dest).toEqual({ screen: 'personas', persona: 'p1', personaView: undefined });
+    expect(r?.tab).toBe('personas');
+  });
 });
 
 // Ф3д: зеркало по адресу — таб определяется hash, а не текущим разделом. Так адрес

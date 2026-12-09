@@ -533,6 +533,18 @@ test('Чистка при On: удалено ровно по плану, зан�
   });
 
   await openRailPanel(page, demoId);
+  // Число строк истории ДО чистки: панель уже смонтирована, история загружена при
+  // монтировании. Раскрытие «История» открываем — строки в DOM есть и свёрнуты,
+  // но для честного сравнения считаем видимые.
+  const histDisclosure = page.getByTestId('hygiene-disclosure').filter({ hasText: 'История' });
+  const passRows = page.getByTestId('hygiene-pass');
+  if (!(await passRows.first().isVisible().catch(() => false))) {
+    await histDisclosure.locator('button.cc-disclosure-head').click();
+    await page.waitForTimeout(800);
+  }
+  const rowsBefore = await passRows.count();
+  console.log(`[история] строк до чистки: ${rowsBefore}`);
+
   await page.getByTestId('hygiene-clean-btn').click();
   await expect(page.getByText('Почистить хвосты?'), 'диалог подтверждения').toBeVisible({ timeout: 30000 });
   // В диалоге нет занятого дерева
@@ -541,8 +553,10 @@ test('Чистка при On: удалено ровно по плану, зан�
   expect(dialogText, 'занятое дерево не в диалоге').not.toContain('/qa-trees/busy');
   await dialog.getByRole('button', { name: 'Почистить', exact: true }).click();
   await expect(page.getByText('Итог чистки'), 'итог UI-чистки').toBeVisible({ timeout: 180_000 });
-  await expect(page.getByText(/Удалено \d+/)).toBeVisible();
-  await expect(page.getByText(/пропущено \d+/)).toBeVisible();
+  // Локаторы — по модалке итога: в панели под модалкой есть строка истории с тем же
+  // «пропущено N» (строка ручного прохода), а getByText без .last() даёт strict-mode.
+  await expect(page.getByText(/Удалено \d+/).last(), 'в итоге — число удалённых').toBeVisible();
+  await expect(page.getByText(/пропущено \d+/).last(), 'в итоге — число пропущенных').toBeVisible();
   await page.screenshot({ path: `${SHOTS}/qa3-clean-result.png` });
   await page.getByRole('button', { name: 'Закрыть' }).last().click();
   await page.waitForTimeout(1000);
@@ -579,14 +593,64 @@ test('Чистка при On: удалено ровно по плану, зан�
   const busySkip = outcome.skipped.find(s => s.path === TREE('busy'));
   expect(busySkip, 'занятого дерева в skips нет (исключено на планировании)').toBeUndefined();
 
-  // История: ручной clean журнал проходов НЕ пишет — контракт v1
-  // («история пуста (ручной clean не пишет)», project-hygiene.qa.spec.ts); расхождение
-  // с формулировкой задачи («история отражают проход») — в отчёт Софье
+  // История (S14): ручная чистка ПИШЕТ запись прохода — trigger="manual", lastPass указывает
+  // на неё, цифры совпадают с ответом clean. Прежний контракт v1 («ручной clean не пишет
+  // историю») больше не действует — здесь закреплено новое поведение.
   const s = await getSnapshot();
-  const lastPass = s.lastPass as unknown;
-  expect(lastPass, 'lastPass после ручной чистки отсутствует (контракт v1)').toBeNull();
-  const hist = await client.get<{ passes: unknown[] }>('/api/admin/hygiene/history?days=1');
-  expect(hist.passes, 'passes.jsonl не изменён ручной чисткой (контракт v1)').toEqual([]);
+  const lastPass = s.lastPass as {
+    trigger?: string; removed?: number; cleaned?: number; skipped?: number; freedBytes?: number;
+  } | null;
+  expect(lastPass, 'lastPass после ручной чистки есть').toBeTruthy();
+  expect(lastPass!.trigger, 'триггер последнего прохода — manual').toBe('manual');
+  expect(lastPass!.removed, 'removed в lastPass совпадает с ответом clean').toBe(outcome.removed.length);
+  expect(lastPass!.cleaned, 'cleaned в lastPass совпадает с ответом clean').toBe(outcome.cleaned.length);
+  expect(lastPass!.skipped, 'skipped в lastPass совпадает с ответом clean').toBe(outcome.skipped.length);
+  expect(lastPass!.freedBytes, 'freedBytes в lastPass совпадает с ответом clean').toBe(outcome.freedBytes);
+
+  const hist = await client.get<{
+    passes: Array<{ trigger: string; removed: number; cleaned: number; skipped: number; freedBytes: number }>;
+  }>('/api/admin/hygiene/history?days=1');
+  const manualPasses = hist.passes.filter(p => p.trigger === 'manual');
+  expect(manualPasses.length, 'в passes.jsonl есть запись ручной чистки').toBeGreaterThan(0);
+  const manualLast = manualPasses[manualPasses.length - 1];
+  expect(manualLast.removed, 'removed в записи совпадает с ответом clean').toBe(outcome.removed.length);
+  expect(manualLast.cleaned, 'cleaned в записи совпадает с ответом clean').toBe(outcome.cleaned.length);
+  expect(manualLast.skipped, 'skipped в записи совпадает с ответом clean').toBe(outcome.skipped.length);
+  expect(manualLast.freedBytes, 'freedBytes в записи совпадает с ответом clean').toBe(outcome.freedBytes);
+
+  // Пометка «вручную» (S15): и в плитке «Проход», и в строке истории.
+  // Плитка «Проход» обновляется сразу: doClean зовёт refresh() — снимок с lastPass=manual приезжает.
+  await expect(page.getByTestId('hygiene-nums'), 'плитка «Проход» помечена «вручную»')
+    .toContainText('вручную', { timeout: 15000 });
+
+  // ── БЕЗ переоткрытия панели (S14-спк) ───────────────────────────────────────
+  // Регресс 2c4eaefa: панель после чистки перечитывает историю сама (loadHistory
+  // после clean). Проверяем это БЕЗ переоткрытия панели: число строк «hygiene-pass»
+  // должно вырасти ровно на 1 (новая строка ручного прохода), а новая строка —
+  // помечена «вручную» и показывает снятое число. Никаких goto/reload здесь:
+  // панель остаётся смонтированной с момента подсчёта rowsBefore.
+  await expect(passRows, 'без переоткрытия панели число строк истории выросло на 1')
+    .toHaveCount(rowsBefore + 1, { timeout: 20000 });
+  const rowsAfter = await passRows.count();
+  console.log(`[история] строк после чистки: ${rowsAfter} (было ${rowsBefore})`);
+  expect(rowsAfter - rowsBefore, 'прирост числа строк истории = 1').toBe(1);
+  await expect(passRows.first(), 'новая строка истории видна без переоткрытия панели').toBeVisible({ timeout: 15000 });
+  await expect(passRows.first(), 'новая строка истории помечена «вручную»').toContainText('вручную');
+  await expect(passRows.first(), 'новая строка истории показывает снятое число')
+    .toContainText(`снято ${outcome.removed.length}`);
+
+  // ── С переоткрытием панели: та же строка на месте после перемонтирования ─────
+  await openRailPanel(page, demoId);
+  await expect(page.getByTestId('hygiene-nums'), 'плитка «Проход» после переоткрытия помечена «вручную»')
+    .toContainText('вручную', { timeout: 15000 });
+  // Раскрытие «История» по умолчанию свёрнуто: строки есть в DOM, но скрыты.
+  if (!(await passRows.first().isVisible().catch(() => false))) {
+    await histDisclosure.locator('button.cc-disclosure-head').click();
+    await page.waitForTimeout(800);
+  }
+  await expect(passRows.first(), 'строка истории есть').toBeVisible({ timeout: 15000 });
+  await expect(passRows.first(), 'строка истории помечена «вручную»').toContainText('вручную');
+  await expect(passRows.first(), 'строка истории показывает снятое число').toContainText(`снято ${outcome.removed.length}`);
 
   await page.unroute('**/api/admin/hygiene/clean');
   expect(uiErrs(errs).filter(e => !e.includes('409')), 'нет ошибок консоли').toEqual([]);

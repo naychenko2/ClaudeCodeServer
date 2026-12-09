@@ -579,14 +579,45 @@ test('Чистка при On: удалено ровно по плану, зан�
   const busySkip = outcome.skipped.find(s => s.path === TREE('busy'));
   expect(busySkip, 'занятого дерева в skips нет (исключено на планировании)').toBeUndefined();
 
-  // История: ручной clean журнал проходов НЕ пишет — контракт v1
-  // («история пуста (ручной clean не пишет)», project-hygiene.qa.spec.ts); расхождение
-  // с формулировкой задачи («история отражают проход») — в отчёт Софье
+  // История (S14): ручная чистка ПИШЕТ запись прохода — trigger="manual", lastPass указывает
+  // на неё, цифры совпадают с ответом clean. Прежний контракт v1 («ручной clean не пишет
+  // историю») больше не действует — здесь закреплено новое поведение.
   const s = await getSnapshot();
-  const lastPass = s.lastPass as unknown;
-  expect(lastPass, 'lastPass после ручной чистки отсутствует (контракт v1)').toBeNull();
-  const hist = await client.get<{ passes: unknown[] }>('/api/admin/hygiene/history?days=1');
-  expect(hist.passes, 'passes.jsonl не изменён ручной чисткой (контракт v1)').toEqual([]);
+  const lastPass = s.lastPass as {
+    trigger?: string; removed?: number; cleaned?: number; skipped?: number; freedBytes?: number;
+  } | null;
+  expect(lastPass, 'lastPass после ручной чистки есть').toBeTruthy();
+  expect(lastPass!.trigger, 'триггер последнего прохода — manual').toBe('manual');
+  expect(lastPass!.removed, 'removed в lastPass совпадает с ответом clean').toBe(outcome.removed.length);
+  expect(lastPass!.cleaned, 'cleaned в lastPass совпадает с ответом clean').toBe(outcome.cleaned.length);
+  expect(lastPass!.skipped, 'skipped в lastPass совпадает с ответом clean').toBe(outcome.skipped.length);
+  expect(lastPass!.freedBytes, 'freedBytes в lastPass совпадает с ответом clean').toBe(outcome.freedBytes);
+
+  const hist = await client.get<{
+    passes: Array<{ trigger: string; removed: number; cleaned: number; skipped: number; freedBytes: number }>;
+  }>('/api/admin/hygiene/history?days=1');
+  const manualPasses = hist.passes.filter(p => p.trigger === 'manual');
+  expect(manualPasses.length, 'в passes.jsonl есть запись ручной чистки').toBeGreaterThan(0);
+  const manualLast = manualPasses[manualPasses.length - 1];
+  expect(manualLast.removed, 'removed в записи совпадает с ответом clean').toBe(outcome.removed.length);
+  expect(manualLast.cleaned, 'cleaned в записи совпадает с ответом clean').toBe(outcome.cleaned.length);
+  expect(manualLast.skipped, 'skipped в записи совпадает с ответом clean').toBe(outcome.skipped.length);
+  expect(manualLast.freedBytes, 'freedBytes в записи совпадает с ответом clean').toBe(outcome.freedBytes);
+
+  // Пометка «вручную» (S15): и в плитке «Проход», и в строке истории.
+  // Панель после чистки перечитывает снимок (refresh в doClean) — ждём обновления плитки.
+  await expect(page.getByTestId('hygiene-nums'), 'плитка «Проход» помечена «вручную»')
+    .toContainText('вручную', { timeout: 15000 });
+  const histDisclosure = page.getByTestId('hygiene-disclosure').filter({ hasText: 'История' });
+  let passRows = page.getByTestId('hygiene-pass');
+  if (await passRows.count() === 0) {
+    await histDisclosure.locator('button.cc-disclosure-head').click();
+    await page.waitForTimeout(800);
+    passRows = page.getByTestId('hygiene-pass');
+  }
+  await expect(passRows.first(), 'строка истории есть').toBeVisible({ timeout: 15000 });
+  await expect(passRows.first(), 'строка истории помечена «вручную»').toContainText('вручную');
+  await expect(passRows.first(), 'строка истории показывает снятое число').toContainText(`снято ${outcome.removed.length}`);
 
   await page.unroute('**/api/admin/hygiene/clean');
   expect(uiErrs(errs).filter(e => !e.includes('409')), 'нет ошибок консоли').toEqual([]);

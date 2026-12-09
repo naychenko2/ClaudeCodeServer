@@ -552,20 +552,31 @@ describe('Р-6/Р-7 · Обзор проекта: ветка в шапке, ка
     } finally { root.unmount(); }
   });
 
-  // Критерий c1, путь 2: не-git проект — ветки нет, второй строки нет; ошибка
-  // api.git.branches гасится loadGitBranches (lib/git.ts:333), шапка жива
-  it('не-git проект: второй строки нет, шапка жива (Р-6)', async () => {
-    branchesMock.mockRejectedValue(new Error('not a git repository'));
+  // Критерий c1, путь 2: не-git проект — ветки нет, второй строки нет, шапка жива.
+  // Мок = поведение бэкенда: на не-git GET git/branches отвечает 200 пустым списком
+  // (GitService.BranchesAsync: !IsGitRepo → []), а не отказом — флаг загруженности
+  // ставится, кэш-гард работает: РОВНО ОДИН запрос на проект, второй маунт его не
+  // повторяет (хвост R-Р6х, минор 2: перезапросов на каждом маунте нет). Отказ-путь
+  // (сетевой сбой) покрыт кейсом «отказ загрузки веток» ниже.
+  // Мутация «не ставить branchesLoaded при успехе» → второй маунт дёргает branches,
+  // кейс краснеет на числе вызовов.
+  it('не-git проект: второй строки нет, шапка жива, запрос веток один на проект (Р-6)', async () => {
+    branchesMock.mockResolvedValue([]);
     statusMock.mockResolvedValue({ isRepo: false, staged: [], unstaged: [], untracked: [] });
-    const { root, container } = await mountProject(projectGit);
+    const first = await mountProject(projectGit);
+    await flush();
+    const header = findNodeByAttr(first.container, 'data-testid', 'mobile-header');
+    expect(header, 'мобильной шапки проекта нет').not.toBeNull();
+    const text = textNodes(header).join(' ');
+    expect(text, 'имя проекта потеряно — шапка сломана').toContain(projectGit.name);
+    expect(text, 'у не-git проекта появилась строка ветки').not.toContain('feat/wave2');
+    expect(branchesMock, 'api.git.branches вызван не один раз на первом маунте').toHaveBeenCalledTimes(1);
+    first.root.unmount();
+    const second = await mountProject(projectGit);
     try {
       await flush();
-      const header = findNodeByAttr(container, 'data-testid', 'mobile-header');
-      expect(header, 'мобильной шапки проекта нет').not.toBeNull();
-      const text = textNodes(header).join(' ');
-      expect(text, 'имя проекта потеряно — шапка сломана').toContain(projectGit.name);
-      expect(text, 'у не-git проекта появилась строка ветки').not.toContain('feat/wave2');
-    } finally { root.unmount(); }
+      expect(branchesMock, 'не-git проект перезапрашивает ветки на каждом маунте').toHaveBeenCalledTimes(1);
+    } finally { second.root.unmount(); }
   });
 
   // Конкурентность из постановки: два рендера подряд — один вызов api.git.branches.

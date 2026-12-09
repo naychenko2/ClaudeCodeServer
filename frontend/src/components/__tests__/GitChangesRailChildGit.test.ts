@@ -143,6 +143,59 @@ describe('GitChangesRail: ребёнок не спрашивает git по ка
   });
 });
 
+// Хвост R-Р6х (минор 1): меню веток открывается многократно, а состав веток и метка
+// текущей меняются и мимо UI (git checkout из терминала/другого клиента). До кэш-гарда
+// branchesLoaded (29fd29260) меню перечитывало список при каждом открытии; гард его
+// запирает — openBranchMenu теперь зовёт loadGitBranches с force. Капсула при этом
+// рисует status.branch (GitChangesRail.tsx:1448), поэтому имя из свежего ответа
+// (feat/after-checkout) в DOM может появиться только из меню — поиск по всему body
+// однозначен. Мутация «убрать force в openBranchMenu» → второе открытие берёт кэш
+// стора, кейс краснеет на числе вызовов и на тексте меню.
+describe('GitChangesRail: меню веток свежее после внешнего checkout (R-Р6х)', () => {
+  function bodyText(): string {
+    const doc = (globalThis as any).document as { body: any };
+    let text = '';
+    const walk = (n: any) => {
+      if (n.nodeType === 3) text += n.nodeValue ?? '';
+      for (let i = 0; i < n.childNodes.length; i++) walk(n.childNodes[i]);
+    };
+    walk(doc.body);
+    return text;
+  }
+
+  it('два открытия меню — второе показывает свежий список', async () => {
+    vi.mocked(api.git.branches).mockResolvedValue([{ name: 'main', current: true, upstream: null }]);
+    // Капсула взрослому нужна живая: при rejected status панель уходит в «Проект без git»
+    vi.mocked(api.git.status).mockResolvedValue({
+      isRepo: true, branch: 'main', upstream: null, ahead: 0, behind: 0, detached: false,
+      staged: [], unstaged: [], untracked: [], isWorktree: false,
+    });
+    const { root, container } = await mountRail(false, 'p-adult-rail-stale');
+    const arrow = findNodeByAttr(container, 'title', 'Выбрать ветку');
+    expect(arrow, 'контрол «Выбрать ветку» не найден').not.toBeNull();
+    const clickArrow = () => act(() => {
+      (reactProps(arrow as never) as { onClick: (e: unknown) => void })
+        .onClick({ currentTarget: arrow, stopPropagation: () => {} });
+    });
+    // Открытие №1: меню берёт список из первого ответа
+    clickArrow();
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(api.git.branches, 'первое открытие не позвало git.branches').toHaveBeenCalledTimes(1);
+    expect(bodyText(), 'меню не показывает ветку из первого ответа').toContain('main');
+    // Закрытие тем же контролом (toggle)
+    clickArrow();
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    // Внешний checkout: сервер отвечает другим списком
+    vi.mocked(api.git.branches).mockResolvedValue([{ name: 'feat/after-checkout', current: true, upstream: null }]);
+    // Открытие №2: force перечитывает список мимо кэш-гарда
+    clickArrow();
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(api.git.branches, 'второе открытие не перечитало ветки — force не сработал').toHaveBeenCalledTimes(2);
+    expect(bodyText(), 'второе открытие показывает устаревший список — force не сработал').toContain('feat/after-checkout');
+    await act(async () => { root.unmount(); });
+  });
+});
+
 // Ряд «Обмен с remote» (X-W4-64): рисуется в блоке mode==='list' под canRemote — прав
 // проекта, не детства; до него ребёнок доходит (ранний выход «Проект без git» требует
 // statusLoaded). Гейт — в обработчиках кнопок, как у openBranchMenu: контролы остаются

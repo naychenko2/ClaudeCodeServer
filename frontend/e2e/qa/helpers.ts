@@ -71,9 +71,17 @@ export function seed(client: Api) {
 
 // Ошибки консоли и необработанные исключения страницы. Предупреждения не берём:
 // их шум на стенде скрывает настоящие провалы (нужны — смотри notes-module.spec.ts).
-export function collectConsoleErrors(page: Page): string[] {
+// withUrls: к строке ошибки добавляется URL ресурса из location() — у «Failed to
+// load resource … 503» его в тексте нет (Chromium держит отдельно), и без URL
+// фильтры по пути (панельные 503, хвост R-S16-хв-д) слепы. По умолчанию выкл:
+// другие спеки сверяют строки точно (llm-wiki-nightly/llm-wiki-tails).
+export function collectConsoleErrors(page: Page, opts: { withUrls?: boolean } = {}): string[] {
   const sink: string[] = [];
-  page.on('console', m => { if (m.type() === 'error') sink.push(`[error] ${m.text()}`); });
+  page.on('console', m => {
+    if (m.type() !== 'error') return;
+    const url = opts.withUrls ? m.location().url : '';
+    sink.push(`[error] ${m.text()}${url ? ` ${url}` : ''}`);
+  });
   page.on('pageerror', e => sink.push(`[pageerror] ${e}`));
   return sink;
 }

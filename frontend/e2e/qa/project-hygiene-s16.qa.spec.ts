@@ -27,7 +27,10 @@ const BASE = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:5642';
 // 503 от ручек без локальной инфраструктуры, сбои внешних ресурсов (QUIC, смена
 // сети, таймауты) и разрывы SignalR при перезагрузках страницы. 503 панельных
 // ручек (/api/admin/hygiene*) НЕ глушится (хвост R-S16-м-2): сбой панельной
-// ручки — дефект, который должны поймать ассерты, а не фильтр
+// ручки — дефект, который должны поймать ассерты, а не фильтр. Проверка по
+// пути работает только пока строка несёт URL ресурса: collectConsoleErrors
+// с withUrls дописывает location().url — в тексте «Failed to load resource
+// … 503» его нет (хвост R-S16-хв-д)
 const uiErrs = (errs: string[]): string[] =>
   errs.filter(e => !(e.includes('503') && !e.includes('/api/admin/hygiene'))
     && !/net::ERR_(QUIC_|NETWORK_CHANGED|TIMED_OUT|CONNECTION_RESET|INTERNET_DISCONNECTED)/.test(e)
@@ -40,6 +43,8 @@ let client: Api;
 let ctx: BrowserContext;
 let shared: Page;
 let demoId = '';
+// freeBytes из перехваченного GET-ответа снимка — так его видела панель
+let seenFreeBytes: number | null = null;
 
 // Тело ответа POST /scan: скан «завершён», инвентарь пуст (реальный обход дискам
 // не нужен — проверяется переживание перемонтирования, не обход)
@@ -106,7 +111,7 @@ test.afterAll(async () => {
 
 test('S16: загруженная панель — прогресс скана переживает сворачивание рельса; после ответа — строка завершения', async () => {
   const page = shared;
-  const errs = collectConsoleErrors(page);
+  const errs = collectConsoleErrors(page, { withUrls: true });
 
   // Ответ POST /scan удерживается до сигнала: скан «идёт» все нужные секунды
   let releaseScan!: () => void;
@@ -118,7 +123,9 @@ test('S16: загруженная панель — прогресс скана �
 
   await page.goto(`/#/project/${demoId}`);
   await page.reload();
-  await page.waitForTimeout(4000);
+  // Загрузка ждётся по знаку рельса, а не фиксированной паузой: на медленном
+  // стенде 4000 мс может не хватить (хвост R-S16-хв-д)
+  await page.locator('[data-rail-item="hygiene"]').first().waitFor({ state: 'visible', timeout: 20000 });
   if (!(await page.getByTestId('hygiene-panel').isVisible())) await clickRailHygiene(page);
   await expect(page.getByTestId('hygiene-panel'), 'панель открыта').toBeVisible({ timeout: 15000 });
 
@@ -142,7 +149,8 @@ test('S16: загруженная панель — прогресс скана �
   // Рельс свёрнут: панель размонтирована, скан всё ещё «идёт»
   await clickRailHygiene(page);
   await expect(page.getByTestId('hygiene-panel')).toBeHidden({ timeout: 15000 });
-  await page.waitForTimeout(2000);
+  // Размонтирование ждётся по признаку (строка статуса исчезает), а не паузой
+  await expect(page.getByTestId('hygiene-status')).toHaveCount(0, { timeout: 10000 });
 
   // Повторное открытие: прогресс не сброшен — часы и длительность на месте
   await clickRailHygiene(page);
@@ -165,6 +173,9 @@ test('S16: загруженная панель — прогресс скана �
     if (disk) disk.belowThreshold = false;
     body.pauseUntil = null;
     body.mode = 'On';
+    // freeBytes так, как его видела панель (хвост R-S16-хв-д): чтение через
+    // client.get после ожиданий могло пересечь границу Math.round
+    seenFreeBytes = typeof disk?.freeBytes === 'number' ? disk.freeBytes : null;
     await route.fulfill({ response: resp, body: JSON.stringify(body) });
   });
 
@@ -174,21 +185,25 @@ test('S16: загруженная панель — прогресс скана �
   await expect(status, 'скан больше не идёт').not.toContainText('Идёт скан', { timeout: 30000 });
   await expect(status, 'скан завершён').toContainText(/Скан завершён в \d{2}:\d{2}/, { timeout: 30000 });
   await expect(page.getByTestId('hygiene-nums'), 'свежий снимок показан').toBeVisible();
-  // «Свободно» сверено с API (хвост R-S16-м-4): одной видимости hygiene-nums
-  // мало — регрессию «показан старый непустой снимок» она не поймает
-  const fresh = await client.get<{ disk?: { freeBytes?: number } | null }>('/api/admin/hygiene');
-  const freeGb = Math.round((fresh.disk?.freeBytes ?? 0) / 1024 ** 3);
-  await expect(page.getByTestId('hygiene-free-value'), '«Свободно» совпадает с API').toHaveText(`${freeGb} ГБ`);
+  // Ошибки консоли — до сверки «Свободно»: 503 на best-effort-ручке (refresh
+  // после завершения) не ломает ассерты выше, и этот ассерт — единственный
+  // сторож для неё (хвост R-S16-хв-д)
+  expect(uiErrs(errs).filter(e => !e.includes('409')), 'нет ошибок консоли').toEqual([]);
   await page.screenshot({ path: 'test-results/qa-hygiene/s16-done.png' });
+  // «Свободно» сверено с перехваченным GET-ответом, который видела панель
+  // (хвосты R-S16-м-4, R-S16-хв-д): client.get после ожиданий мог пересечь
+  // границу Math.round между запросом панели и проверкой
+  expect(seenFreeBytes, 'панель видела GET-ответ снимка').not.toBeNull();
+  const freeGb = Math.round((seenFreeBytes ?? 0) / 1024 ** 3);
+  await expect(page.getByTestId('hygiene-free-value'), '«Свободно» совпадает с API').toHaveText(`${freeGb} ГБ`);
 
   await page.unroute('**/api/admin/hygiene');
   await page.unroute('**/api/admin/hygiene/scan');
-  expect(uiErrs(errs).filter(e => !e.includes('409')), 'нет ошибок консоли').toEqual([]);
 });
 
 test('S16: EmptyState — скан из пустого состояния переживает сворачивание рельса', async () => {
   const page = shared;
-  const errs = collectConsoleErrors(page);
+  const errs = collectConsoleErrors(page, { withUrls: true });
 
   // EmptyState живым GET недостижим (бэк всегда отдаёт тело) — снимок
   // подменяется нулём роут-моком (образец v2-спека, E4)
@@ -206,7 +221,9 @@ test('S16: EmptyState — скан из пустого состояния пер
 
   await page.goto(`/#/project/${demoId}`);
   await page.reload();
-  await page.waitForTimeout(4000);
+  // Загрузка ждётся по знаку рельса, а не фиксированной паузой: на медленном
+  // стенде 4000 мс может не хватить (хвост R-S16-хв-д)
+  await page.locator('[data-rail-item="hygiene"]').first().waitFor({ state: 'visible', timeout: 20000 });
   if (!(await page.getByTestId('hygiene-panel').isVisible())) await clickRailHygiene(page);
   await expect(page.getByTestId('hygiene-panel'), 'панель открыта').toBeVisible({ timeout: 15000 });
 
@@ -223,7 +240,8 @@ test('S16: EmptyState — скан из пустого состояния пер
   // ветка scanning в statusLine старше ветки «нет снимка»)
   await clickRailHygiene(page);
   await expect(page.getByTestId('hygiene-panel')).toBeHidden({ timeout: 15000 });
-  await page.waitForTimeout(2000);
+  // Размонтирование ждётся по признаку (строка статуса исчезает), а не паузой
+  await expect(page.getByTestId('hygiene-status')).toHaveCount(0, { timeout: 10000 });
   await clickRailHygiene(page);
   await expect(page.getByTestId('hygiene-panel'), 'панель снова открыта').toBeVisible({ timeout: 15000 });
   const status = page.getByTestId('hygiene-status');
@@ -242,6 +260,9 @@ test('S16: EmptyState — скан из пустого состояния пер
     if (disk) disk.belowThreshold = false;
     body.pauseUntil = null;
     body.mode = 'On';
+    // freeBytes так, как его видела панель (хвост R-S16-хв-д): чтение через
+    // client.get после ожиданий могло пересечь границу Math.round
+    seenFreeBytes = typeof disk?.freeBytes === 'number' ? disk.freeBytes : null;
     await route.fulfill({ response: resp, body: JSON.stringify(body) });
   });
 
@@ -249,13 +270,15 @@ test('S16: EmptyState — скан из пустого состояния пер
   await expect(status, 'скан больше не идёт').not.toContainText('Идёт скан', { timeout: 30000 });
   await expect(status, 'скан завершён').toContainText(/Скан завершён в \d{2}:\d{2}/, { timeout: 30000 });
   await expect(page.getByTestId('hygiene-nums'), 'свежий снимок показан').toBeVisible();
-  // «Свободно» сверено с API (хвост R-S16-м-4): видимость hygiene-nums не
-  // ловит показ старого непустого снимка
-  const fresh = await client.get<{ disk?: { freeBytes?: number } | null }>('/api/admin/hygiene');
-  const freeGb = Math.round((fresh.disk?.freeBytes ?? 0) / 1024 ** 3);
+  // Ошибки консоли — до сверки «Свободно» (хвост R-S16-хв-д): 503 на
+  // best-effort-ручке не ломает ассерты выше
+  expect(uiErrs(errs).filter(e => !e.includes('409')), 'нет ошибок консоли').toEqual([]);
+  // «Свободно» сверено с перехваченным GET-ответом, который видела панель
+  // (хвосты R-S16-м-4, R-S16-хв-д)
+  expect(seenFreeBytes, 'панель видела GET-ответ снимка').not.toBeNull();
+  const freeGb = Math.round((seenFreeBytes ?? 0) / 1024 ** 3);
   await expect(page.getByTestId('hygiene-free-value'), '«Свободно» совпадает с API').toHaveText(`${freeGb} ГБ`);
 
   await page.unroute('**/api/admin/hygiene');
   await page.unroute('**/api/admin/hygiene/scan');
-  expect(uiErrs(errs).filter(e => !e.includes('409')), 'нет ошибок консоли').toEqual([]);
 });

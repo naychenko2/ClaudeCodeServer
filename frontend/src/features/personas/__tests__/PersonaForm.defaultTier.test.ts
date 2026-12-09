@@ -9,7 +9,10 @@
 // Мутации, на которых краснеют кейсы:
 // — строка 805 PersonaForm.tsx (modelTier: … → undefined): кейсы «Слабая» и
 //   «Как у специальности» (тело теряет modelTier);
-// — гейт modelFieldsLocked на строке (fieldset без disabled): кейс блокировки.
+// — гейт modelFieldsLocked на строке (fieldset без disabled): кейс блокировки;
+// — fill={true} в строке уровня: «сегменты не растягиваются» и «вмещается»
+//   (трек получает width:'100%');
+// — убрать autoCompact в строке уровня: «вмещается» (пропадает замерный эталон).
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement, createRef } from 'react';
@@ -88,6 +91,25 @@ async function saveBody(ref: ReturnType<typeof createRef<PersonaFormHandle>>) {
   await act(async () => { await ref.current!.save(); });
 }
 
+// Замерный эталон autoCompact внутри трека: скрытый полнотекстовый ряд со всеми
+// подписями сегментов (PillSwitch.tsx, блок «Скрытый эталон») — по нему компонент
+// решает, включать ли компакт. У пилюли (тоже aria-hidden) текста нет — отсеиваем
+// по подписям
+function findMeasureProbe(track: FNode): FNode | null {
+  const labels = ['Как у специальности', 'Сильная', 'Средняя', 'Слабая'];
+  let hit: FNode | null = null;
+  const walk = (x: FNode) => {
+    if (hit) return;
+    if (x.nodeType === 1 && x.getAttribute('aria-hidden') === 'true') {
+      const ts = textNodes(x).join('|');
+      if (labels.every(l => ts.includes(l))) { hit = x; return; }
+    }
+    for (const c of x.childNodes) walk(c);
+  };
+  walk(track);
+  return hit;
+}
+
 beforeEach(() => { vi.restoreAllMocks(); });
 afterAll(uninstallFakeDom);
 
@@ -135,6 +157,40 @@ describe('PersonaForm: строка «Уровень по умолчанию» (
     const flex = (btn as unknown as { style: Record<string, unknown> }).style.flex;
     expect(flex, 'сегмент не в fill-режиме (style.flex не задан или не 1)').not.toBe(1);
     expect(flex).not.toBe('1');
+  });
+
+  it('ряд с подписью «Как у специальности» вмещается: трек не растянут + шов autoCompact', async () => {
+    // Вердикт 26387f2f (major): на 360 ряд шире поля — 385 px в колонке 328 px,
+    // контейнер формы получает горизонтальное переполнение. Правка: fill снят на
+    // мобиле, а autoCompact включает компакт, когда ряд не помещается.
+    const { container } = await mountForm({});
+    const btn = findNodeByAttr(container, 'aria-label', 'Слабая');
+    expect(btn, 'сегмент «Слабая» отрисован').toBeTruthy();
+    const track = (btn as unknown as { parentNode: FNode }).parentNode;
+
+    // Трек не растянут на колонку: мутация fill={true} ставит width:'100%' — кейс краснеет
+    expect((track.style as Record<string, unknown>).width,
+      'трек не растянут (fill на мобиле снят)').not.toBe('100%');
+
+    // Замерный шов: внутри трека есть скрытый полнотекстовый эталон со всеми четырьмя
+    // подписями. Мутация «убрать autoCompact» убирает эталон — кейс краснеет
+    const probe = findMeasureProbe(track);
+    expect(probe, 'замерный эталон autoCompact присутствует').toBeTruthy();
+
+    // Симуляция чисел вердикта (360): эталон 385 px > трек 328 px. Эффект замера
+    // перезапускается на каждый ререндер (options — новый массив), поэтому клик по
+    // сегменту (смена modelTier → ререндер) даёт measure() увидеть переполнение.
+    // В компакте неактивные сегменты теряют подпись, активный сохраняет — ряд сжимается
+    (probe as unknown as { offsetWidth: number }).offsetWidth = 385;
+    (track as unknown as { clientWidth: number }).clientWidth = 328;
+    await clickTier(container, 'Слабая');
+    const weak = findNodeByAttr(container, 'aria-label', 'Слабая');
+    expect(weak, 'сегмент «Слабая» остался в ряду').toBeTruthy();
+    expect(textNodes(weak!).some(t => t.includes('Слабая')),
+      'активный сегмент в компакте сохраняет подпись').toBe(true);
+    const inherit = findNodeByAttr(container, 'aria-label', 'Как у специальности');
+    expect(textNodes(inherit!).some(t => t.includes('Как у специальности')),
+      'неактивный сегмент в компакте без подписи').toBe(false);
   });
 
   it('modelFieldsLocked → строка disabled и изменение не уходит в PUT', async () => {

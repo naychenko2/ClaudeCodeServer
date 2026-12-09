@@ -1411,9 +1411,12 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
   // (специальность → место), поэтому подпись пустой опции зависит от специальности
   const defaultTierSwitch = (
     <PillSwitch<ModelTierKey | ''>
-      // На 360 четыре опции в fill-режиме вылезают за поле формы — на мобиле снимаем
-      // fill, опции занимают естественную ширину (тот же приём, что в SpecialtyEditView)
+      // На 360 четыре опции в fill-режиме вылезают за поле формы (ряд ~385 px в
+      // колонке 328 px): на мобиле снимаем fill, а autoCompact включает компакт,
+      // когда ряд не помещается (тот же приём, что у ChatListToolbar)
       fill={!isMobile}
+      isMobile={isMobile}
+      autoCompact
       value={modelTier}
       onChange={setModelTier}
       options={[

@@ -65,6 +65,9 @@ export function PillSwitch<T extends string>({ value, options, onChange, fill, i
     if (!track || !probe) return;
     const measure = () => setOverflowCompact(probe.offsetWidth > track.clientWidth - 24);
     measure();
+    // В окружении node (vitest) ResizeObserver нет — первичный замер выше уже прошёл,
+    // а перемер по ресайзу недоступен (тот же guard, что у эффекта пилюли ниже)
+    if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(measure);
     ro.observe(track);
     return () => ro.disconnect();
@@ -212,6 +215,10 @@ export function PillSwitch<T extends string>({ value, options, onChange, fill, i
         borderRadius: TB.pillRadius + 1, padding: 3,
         flexShrink: 0, width: fill ? '100%' : undefined, boxSizing: 'border-box',
         touchAction: draggable ? 'none' : undefined,  // не даём странице скроллиться при drag
+        // Замерный эталон autoCompact шире трека (натуральная ширина полнотекстового
+        // ряда): без обрезки он раздувает scrollWidth скролл-контейнера предков —
+        // на 360 форма получала горизонтальное переполнение от невидимого эталона
+        overflow: autoCompact ? 'hidden' : undefined,
       }}
     >
       {/* Скрытый эталон: полнотекстовый ряд без fill — по нему решаем, включать ли компакт */}

@@ -462,13 +462,6 @@ const taskWaiting: Task = {
 // строки «Панели проекта» видны
 const SUBSET = [SUBSYSTEMS.tasks, SUBSYSTEMS.git, SUBSYSTEMS.dossiers, SUBSYSTEMS.projectServices, SUBSYSTEMS.knowledge, SUBSYSTEMS.notes];
 
-// Обход дерева в порядке документа — для проверок порядка DOM (Р-7)
-function preorder(node: Node, out: Node[] = []): Node[] {
-  out.push(node);
-  for (const c of node.childNodes) preorder(c, out);
-  return out;
-}
-
 // Текстовый узел, содержащий подстроку (заголовок карточки «Ждут вас · N»)
 function findText(root: Node, substr: string): Node | null {
   let hit: Node | null = null;
@@ -606,6 +599,39 @@ describe('Р-6/Р-7 · Обзор проекта: ветка в шапке, ка
     } finally { root.unmount(); }
   });
 
+  // Хвост R-Р6 (минор 1): сетевой отказ веток не должен запечатлевать шапку без
+  // ветки до смены проекта. Флаг загруженности в стор пишется ТОЛЬКО при успехе
+  // (как remoteLoaded, lib/git.ts) — второй маунт проекта повторяет запрос.
+  // Мутация «ставить branchesLoaded и в catch» → второй маунт не дёргает branches,
+  // кейс краснеет на числе вызовов.
+  it('отказ загрузки веток: второй маунт проекта повторяет запрос (Р-Р6 хвост 1)', async () => {
+    branchesMock.mockRejectedValue(new Error('network down'));
+    const first = await mountProject(projectGit);
+    await flush();
+    first.root.unmount();
+    const second = await mountProject(projectGit);
+    try {
+      await flush();
+      expect(branchesMock, 'после отказа ветки не перезапрошены на втором маунте').toHaveBeenCalledTimes(2);
+    } finally { second.root.unmount(); }
+  });
+
+  // Хвост R-Р6 (минор 1), вторая проба: после успеха флаг стоит — кэш-гард
+  // (как у remoteLoaded) не даёт перезапрашивать ветки на следующем маунте.
+  // Мутация «убрать кэш-гард loadGitBranches» → второй маунт дёргает branches,
+  // кейс краснеет на числе вызовов.
+  it('ветки уже загружены: второй маунт проекта не перезапрашивает (Р-Р6 хвост 1)', async () => {
+    branchesMock.mockResolvedValue([{ name: 'feat/wave2', current: true }]);
+    const first = await mountProject(projectGit);
+    await flush();
+    first.root.unmount();
+    const second = await mountProject(projectGit);
+    try {
+      await flush();
+      expect(branchesMock, 'кэш-гард веток сломан — повторный запрос на втором маунте').toHaveBeenCalledTimes(1);
+    } finally { second.root.unmount(); }
+  });
+
   // Критерий c2: карточки онбординга — только в секции «Обзор»; в «Чатах»,
   // «Задачах» и «Фичах» их 0. Мутация «оставить карточки в старом месте (братьями
   // под контентной зоной)» → они видны в любой секции, кейс краснеет
@@ -625,10 +651,13 @@ describe('Р-6/Р-7 · Обзор проекта: ветка в шапке, ка
     } finally { root.unmount(); }
   });
 
-  // Критерий c3, часть DOM: карточка — первый блок scroll-контейнера обзора, до
-  // карточки «Ждут вас». Живой замер 360×780/390×844 (нижняя кромка выше таббара,
-  // обзор прокручивается до последней панели) — Вера/ui_probe, вне этого теста
-  it('карточка онбординга — до «Ждут вас» внутри scroll-контейнера обзора (Р-7)', async () => {
+  // Критерий c3, часть DOM: карточка — ПЕРВЫЙ блок содержимого обзора (макет pstart),
+  // а не просто «до „Ждут вас"». Хвост R-Р6: старый ассерт (indexOf(intro) <
+  // indexOf(waiting)) краснел только на переносе {intro} ПОСЛЕ блока, а сдвиг
+  // карточки на вторую-третью позицию между секциями пропускал. Живой замер
+  // 360×780/390×844 (нижняя кромка выше таббара, обзор прокручивается до последней
+  // панели) — Вера/ui_probe, вне этого теста
+  it('карточка онбординга — первый блок содержимого обзора (Р-7)', async () => {
     const { root, container } = await mountProject(projectIntro);
     try {
       await flush();
@@ -638,9 +667,13 @@ describe('Р-6/Р-7 · Обзор проекта: ветка в шапке, ка
       expect(intro, 'карточки онбординга внутри обзора нет').not.toBeNull();
       const waiting = findText(scroll, 'Ждут вас');
       expect(waiting, 'карточки «Ждут вас» в обзоре нет').not.toBeNull();
-      const order = preorder(scroll);
-      expect(order.indexOf(intro), 'карточка онбординга не в начале обзора')
-        .toBeLessThan(order.indexOf(waiting));
+      // Первый элемент-ребёнок scroll-контейнера — первый блок обзора; кнопка
+      // «Настроить подробнее» (intro-primary) обязана лежать внутри него.
+      // Мутация «{intro} второй позицией» (перенос после «Ждут вас») → первый
+      // блок — чужой узел, кейс краснеет.
+      const firstBlock = scroll.children[0];
+      expect(firstBlock, 'scroll-контейнер обзора пуст — первого блока нет').toBeTruthy();
+      expect(firstBlock.contains(intro), 'карточка онбординга — не первый блок обзора (макет pstart)').toBe(true);
     } finally { root.unmount(); }
   });
 });

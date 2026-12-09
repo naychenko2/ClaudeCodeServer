@@ -621,7 +621,9 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         public bool Configured => true;
 
         public int Queue { get; set; }
-        public string NextTicket { get; set; } = "pid-1";
+        // Явно заданный ticket — тестам, которым нужен известный prompt_id; null (по умолчанию) —
+        // каждая постановка получает свой ticket, как настоящий ComfyUI отдаёт уникальный prompt_id
+        public string? NextTicket { get; set; }
         // Реестр прогонов хоста: боевой шов (LocalImageMediaAdapter / RemoteImageMediaAdapter)
         // регистрирует свой ticket при постановке — фейк повторяет это поведение
         public ComfyPromptLedger? Ledger { get; set; }
@@ -643,8 +645,9 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         public void Reset()
         {
             Queue = 0;
-            // Уникальный ticket на тест: запись в общем реестре хоста не склеивается с прошлой
-            NextTicket = "pid-" + Guid.NewGuid().ToString("N");
+            // Авто-ticket на постановку: запись в общем реестре хоста не склеивается ни с прошлой
+            // задачей, ни с предыдущей постановкой этого же теста
+            NextTicket = null;
             SubmitBusy = false;
             SubmitError = null;
             ThrowOnSubmit = false;
@@ -670,11 +673,15 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
             if (ThrowOnSubmit) throw new InvalidOperationException("шов упал при постановке");
             if (SubmitBusy) return Task.FromResult(LocalImageSubmitted.Fail(SubmitError ?? "занято", busy: true));
             if (SubmitError is not null) return Task.FromResult(LocalImageSubmitted.Fail(SubmitError));
-            // Как настоящий адаптер: ticket уходит в реестр прогонов с origin запроса
-            Ledger?.Register(NextTicket, request.Origin, 10, new LocalRunDetails(
+            // Как настоящий адаптер: ticket уходит в реестр прогонов с origin запроса.
+            // Уникальный на постановку: две задачи одного ключа — две записи журнала, а не одна
+            // (идемпотентный ComfyPromptLedger.Register схлопнул бы общий ticket в один прогон,
+            // и статистика ключа посчитала бы totalRuns неверно — дефект c43b412e)
+            var ticket = NextTicket ?? "pid-" + Guid.NewGuid().ToString("N");
+            Ledger?.Register(ticket, request.Origin, 10, new LocalRunDetails(
                 request.Model ?? LocalImageModels.Quality, request.Prompt ?? "",
                 new LocalRunParams(Count: request.Count)));
-            return Task.FromResult(new LocalImageSubmitted(NextTicket, 1, 10, null));
+            return Task.FromResult(new LocalImageSubmitted(ticket, 1, 10, null));
         }
 
         public Task<LocalImagePoll> PollAsync(string ticket, CancellationToken ct)

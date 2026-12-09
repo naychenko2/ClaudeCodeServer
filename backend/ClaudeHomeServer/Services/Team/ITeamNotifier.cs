@@ -64,6 +64,17 @@ internal interface ITeamNotifier
     bool IsDiscussionTurn(string sessionId, int turnSeq);
 
     /// <summary>
+    /// D1 (ADR-043 §1.6, FINAL-3, дефект fc57b013): явная метка хода-обсуждения — ход-решение
+    /// кнопки «Завести фичу» в чате без штаба. В отличие от OnHumanTurnAccepted не проверяет
+    /// текст: вертикаль уже знает, что этот ход — хвост обсуждения, а префиксы
+    /// DiscussionMechanicPrefixes — зеркало пользовательских механик фронта. Ставится точкой
+    /// доставки хода (TurnIntake.SendDirectAsync) по шву ITeamTurnIntake (discussionTurn):
+    /// номер хода известен только там. На своём конце метку потребляет TryConsumeDiscussion-
+    /// OutcomeAsync: фича не запущена — карточка исхода поднимается снова (критерий c2).
+    /// </summary>
+    void MarkDiscussionTurn(string sessionId, int turnSeq);
+
+    /// <summary>
     /// §5(3) №14. «Ход задал вопрос» — ASK-карточка посреди хода. В интервью это раунд,
     /// в волне — гашение отсечек сторожа (ожидание человека не зависание). Не терминал —
     /// шиной не доставляется, поэтому отдельный крючок.

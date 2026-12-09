@@ -121,6 +121,18 @@ internal sealed class TeamTurnCompletionService
     public bool IsDiscussionTurn(string sessionId, int turnSeq)
         => turnSeq > 0 && _discussionTurns.ContainsKey((sessionId, turnSeq));
 
+    // Явная метка хода-обсуждения (D1, FINAL-3, дефект fc57b013): ход-решение кнопки
+    // «Завести фичу» в чате без штаба. Без проверки текста (в отличие от OnHumanTurnAccepted):
+    // вертикаль уже знает, что ход — хвост обсуждения. Ставится точкой доставки хода
+    // (TurnIntake.SendDirectAsync, шва ITeamTurnIntake.discussionTurn) — номер хода
+    // известен только там. Потребляется тем же TryRemove на конце хода: фича не запущена —
+    // карточка исхода поднимается снова (критерий c2).
+    public void MarkDiscussionTurn(string sessionId, int turnSeq)
+    {
+        if (turnSeq <= 0) return;
+        _discussionTurns[(sessionId, turnSeq)] = DateTime.UtcNow;
+    }
+
     // Подписчик шины turn/completed (этап 4 / шаг 1в): план вызова HandleTeamTurnEndAsync
     // лежит в LastTeamTurnEnds, ключ TurnSeq. Шина публикует turn/completed строго ОДИН раз
     // на ход, и подписчик забирает план ровно один раз. Дедуп SkipNextTeamTurnEnd в

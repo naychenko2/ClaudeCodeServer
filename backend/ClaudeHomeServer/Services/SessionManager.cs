@@ -2642,6 +2642,12 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     bool ITeamNotifier.IsDiscussionTurn(string sessionId, int turnSeq)
         => _teamTurnCompletion.IsDiscussionTurn(sessionId, turnSeq);
 
+    // Явная метка хода-обсуждения (D1, FINAL-3, дефект fc57b013): ход-решение кнопки
+    // «Завести фичу» в чате без штаба. Точку доставки метки ставит TurnIntake.SendDirectAsync
+    // (шва ITeamTurnIntake.discussionTurn) — здесь только переадресация вертикали.
+    void ITeamNotifier.MarkDiscussionTurn(string sessionId, int turnSeq)
+        => _teamTurnCompletion.MarkDiscussionTurn(sessionId, turnSeq);
+
     Task ITeamNotifier.OnAskQuestionStabAsync(string sessionId)
         => OnAskQuestionStabAsync(sessionId);
 
@@ -2767,10 +2773,11 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     // Шов штаба (S3-7, аддендум §1): реализует ядро приёма; здесь — однострочная
     // переадресация на него (нужна upcast'у TeamWaveService, код Services/Team не меняется).
     Task<bool> ITeamTurnIntake.SendOrEnqueueAsync(string sessionId, string text,
-        string? senderPersonaId, bool silent, bool suppressTasksExecute, string? staffNote, string? senderUserId)
+        string? senderPersonaId, bool silent, bool suppressTasksExecute, string? staffNote, string? senderUserId,
+        bool discussionTurn)
         => _intake.SendOrEnqueueAsync(sessionId, text, senderPersonaId,
             silent: silent, suppressTasksExecute: suppressTasksExecute, staffNote: staffNote,
-            senderUserId: senderUserId);
+            senderUserId: senderUserId, discussionTurn: discussionTurn);
 
     void ITeamTurnIntake.InterruptTurn(string sessionId) => _intake.InterruptTurn(sessionId);
 

@@ -362,7 +362,12 @@ internal interface ITeamTurnIntake
     /// </summary>
     Task<bool> SendOrEnqueueAsync(string sessionId, string text,
         string? senderPersonaId = null, bool silent = false,
-        bool suppressTasksExecute = false, string? staffNote = null, string? senderUserId = null);
+        bool suppressTasksExecute = false, string? staffNote = null, string? senderUserId = null,
+        // D1 (FINAL-3, дефект fc57b013): ход-решение «Завести фичу» в чате без штаба —
+        // пометить доставленный ход обсуждающим. Метка ставится точкой доставки (номер
+        // хода известен только там) и едет с сообщением через очередь: на своём конце
+        // ход пройдёт разбор исхода обсуждения (фича не запущена — карточка поднимется).
+        bool discussionTurn = false);
 
     /// <summary>
     /// Прервать ход чата: зависший статус реанимируется, живой зависший прогон убивается.

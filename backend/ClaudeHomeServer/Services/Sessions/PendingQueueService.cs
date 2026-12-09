@@ -141,7 +141,10 @@ public sealed class PendingQueueService
         // Ф1 (orchestrator-guard): задача, по которой поднимался ход-реакция на доклад —
         // едет через очередь до старта хода (NoteRunDelegation) и его конца (событие
         // turn/delegator-reaction). null — не ход-реакция.
-        string? reportTaskId = null)
+        string? reportTaskId = null,
+        // D1 (FINAL-3, дефект fc57b013): метка обсуждения ход-решения «Завести фичу» —
+        // едет через очередь до точки доставки хода (QueuedMessage.DiscussionTurn).
+        bool discussionTurn = false)
     {
         _store.ClaimFirstMessage(entry);
         // Тестовый барьер (ревью 2500323f, тест 15f): точка остановки ровно в окне
@@ -177,7 +180,7 @@ public sealed class PendingQueueService
                 senderOrigin, agentDepth, DateTime.UtcNow, silent, suppressTasksExecute, senderChatName,
                 kind, attachedPaths, mode, staffNote, senderUserId, steerId, historyRecorded,
                 livePublished, senderConnectionId, steerModelReplay, intakeTimestampMs,
-                ReportTaskId: reportTaskId));
+                ReportTaskId: reportTaskId, DiscussionTurn: discussionTurn));
             position = entry.Pending.Count;
 
             // Защита от гонки TOCTOU: статус занятости читается БЕЗ лока выше (в SendMessageAsync/

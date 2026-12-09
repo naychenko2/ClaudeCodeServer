@@ -7,6 +7,7 @@ import { describe, expect, it, vi, afterEach } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
+import { setFabObstacle, fabObstacleTestHooks } from './ai/fabObstacle';
 
 const { window: win, document: doc } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
 // Мобильная раскладка: matchMedia отвечает matches=true на любой запрос — и useIsMobile,
@@ -72,6 +73,9 @@ afterEach(() => {
   for (const r of roots.splice(0)) {
     try { r.unmount(); } catch { /* размонтирование не должно ронять кейс */ }
   }
+  // Реестр препятствий модульный и жив между тестами: ложные FAB/таббар кейса про
+  // геометрию не должны протекать в следующие (их замер тоста дал бы чужой inset)
+  fabObstacleTestHooks.reset();
 });
 
 describe('toast: правило «один на мобиле»', () => {
@@ -118,8 +122,37 @@ describe('toast: правило «один на мобиле»', () => {
     const style = toastEls()[0].getAttribute('style') ?? '';
     const z = Number(/z-index:(\d+)/.exec(style)?.[1] ?? NaN);
     expect(z, `z-index тоста ${z}`).toBe(48);
-    expect(z).toBeLessThan(49);      // FAB: Z.dropdown - 1
+    expect(z).toBeLessThan(49);      // круг AI: Z.dropdown - 1
     expect(z).toBeLessThan(1000);    // шторки: Z.modal
+  });
+
+  // Дефект d5b40e33: строка тоста садилась на FAB «+ Новый чат» на хабе (тост y 723…771
+  // поверх кнопки y 717…765) — bottomInset мерялся только по таббару/композеру, FAB в
+  // реестре не публиковался. Теперь FAB уходит в слот 'fab', тост читает getToastObstacles()
+  // (все слоты) и садится над самым высоким препятствием низа. Мутация: вернуть замер в
+  // useBottomObstacleInset на getFabObstacles() (без 'fab') — inset станет от таббара, кейс
+  // покраснеет.
+  it('строка встаёт над FAB «+ Новый чат»: замер учитывает слот «fab»', async () => {
+    Object.assign(win, { innerHeight: 800 });
+    // Ложные препятствия низа: таббар (верх 768) и FAB (верх 700 — выше таббара).
+    // Строка обязана сесть над FAB (inset от вершины 700), а не между FAB и таббаром.
+    const mkNode = (tag: string, top: number, height: number) => {
+      const el = doc.createElement(tag);
+      (el as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect =
+        () => ({ top, bottom: top + height, left: 0, right: 390, width: 390, height, x: 0, y: top });
+      return el as unknown as HTMLElement;
+    };
+    setFabObstacle(mkNode('nav', 768, 56), 'main');
+    setFabObstacle(mkNode('div', 700, 48), 'fab');
+
+    await renderToasts();
+    await act(async () => { showToast('Над FAB', 'строка выше кнопки'); });
+
+    const style = toastEls()[0].getAttribute('style') ?? '';
+    const m = /bottom:calc\(max\(([\d.]+)px/.exec(style);
+    expect(m, `в стиле тоста нет bottom с max(): ${style}`).not.toBeNull();
+    // inset = innerHeight (800) − верх FAB (700) = 100; от таббара было бы 800 − 768 = 32
+    expect(Number(m![1])).toBe(100);
   });
 
   it('закреплённое (sticky) уведомление на мобиле уходит по таймеру, а не висит', async () => {

@@ -42,6 +42,7 @@ import { IntroInviteCard } from '../features/onboarding/IntroInviteCard';
 import { ensureTasksLoaded } from '../lib/tasks';
 import { markChatRead, useUnreadChatCount } from '../lib/chatReadState';
 import { isArchivedChat, matchChatFilter, loadChatFilters } from '../lib/chatFilters';
+import { setFabObstacle } from '../lib/ai/fabObstacle';
 import { useWatchdogPresence } from '../lib/watchdogPresence';
 import { acceptDraftReplyByChat } from '../lib/draftReply';
 import { takeChatBackOrigin } from '../lib/chatBackOrigin';
@@ -66,6 +67,16 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
   const [creating, setCreating] = useState(false);
   const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
   const isMobile = useIsMobile();
+  // FAB «+ Новый чат» — нижнее препятствие для мобильной строки тоста (слот 'fab'
+  // fabObstacle): тост садится над кнопкой, а не перекрывает её (дефект d5b40e33).
+  // ref-колбэк, как у таббара (MobileTabBar): публикация при монтировании, снятие — при
+  // размонтировании (уход списка из 'ready' — загрузка/ошибка — FAB исчезает вместе со
+  // слотом, и тост возвращается к таббару/композеру).
+  const fabReleaseRef = useRef<(() => void) | null>(null);
+  const fabObstacleRef = useCallback((el: HTMLDivElement | null) => {
+    fabReleaseRef.current?.();
+    fabReleaseRef.current = el ? setFabObstacle(el, 'fab') : null;
+  }, []);
   // Сторож configured локальной модели (опрос + подписка страницы), см. хук
   useLocalModelWatcher(auth.role === 'admin');
   // Планшет (601–1199): боковые зоны уходят в компакт-режим drawer'ов поверх ленты,
@@ -572,16 +583,19 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
               <ChatList chats={chats} activeId={activeId} onSelect={selectChat} onNew={newChat} creating={creating} onEdited={handleChatEdited} onDeleted={handleChatDeleted} onArchive={handleArchive} isMobile workflowRunningFor={workflowRunningFor ?? undefined} status={listStatus} onRetry={retryList} />
               {/* Главная «+ Новый чат» 48 над таббаром (Х1, screens-hub.md:113):
                   висит над концом списка; в состояниях загрузки/ошибки скрыта —
-                  создавать из пустого экрана смысла нет */}
+                  создавать из пустого экрана смысла нет. Обёртка с position — она же
+                  публикуется в слот 'fab' реестра препятствий: мобильная строка тоста
+                  меряет её и садится выше кнопки (дефект d5b40e33). */}
               {listStatus === 'ready' && (
-                <Button
-                  variant="primary" size="lg" isMobile glow loading={creating}
-                  onClick={newChat}
-                  leftIcon={<Plus size={ICON_SIZE.sm} strokeWidth={2} />}
-                  style={{ position: 'absolute', right: 16, bottom: 14, zIndex: 2 }}
-                >
-                  Новый чат
-                </Button>
+                <div ref={fabObstacleRef} style={{ position: 'absolute', right: 16, bottom: 14, zIndex: 2 }}>
+                  <Button
+                    variant="primary" size="lg" isMobile glow loading={creating}
+                    onClick={newChat}
+                    leftIcon={<Plus size={ICON_SIZE.sm} strokeWidth={2} />}
+                  >
+                    Новый чат
+                  </Button>
+                </div>
               )}
             </div>
           </>

@@ -26,7 +26,7 @@ import { C, FONT, FS, R, SP, SHADOW, Z } from '../lib/design';
 import { ICON_STROKE } from './ui/icons';
 import { useGenSheetRaised } from '../lib/genSheet';
 import { useIsMobile } from '../lib/breakpoints';
-import { getFabObstacles, subscribeFabObstacle } from '../lib/ai/fabObstacle';
+import { getToastObstacles, subscribeFabObstacle } from '../lib/ai/fabObstacle';
 import { readStoredUserId } from '../lib/offline';
 import { joinUser, onMessage, onReconnected } from '../lib/signalr';
 import { loadUnreadCount, loadUnreadSticky, markRead } from '../lib/notifications';
@@ -184,18 +184,19 @@ export function NotificationToasts({ onNavigate }: { onNavigate: (url: string) =
   );
 }
 
-// Нижняя кромка мобильной строки тоста: расстояние от низа окна до вершины препятствия
-// низа — таббара разделов или композера чата. Реестр fabObstacle уже собирает эти узлы
-// (таббар и композер публикуются в слот 'main'), замер — как у плавающей AI-кнопки:
-// подписка на смену узлов + ResizeObserver (композер растёт от текста). Пусто — 0:
-// строка сядет над safe-area (env() в самом bottom).
+// Нижняя кромка мобильной строки тоста: расстояние от низа окна до вершины самого
+// высокого препятствия низа — таббара разделов, композера чата или FAB «+ Новый чат»
+// (слот 'fab' реестра fabObstacle; тост не имеет права лечь на кнопку — дефект d5b40e33).
+// Замер — как у плавающей AI-кнопки: подписка на смену узлов + ResizeObserver (композер
+// растёт от текста, FAB появляется с готовностью списка). Пусто — 0: строка сядет над
+// safe-area (env() в самом bottom).
 function useBottomObstacleInset(active: boolean): number {
   const [inset, setInset] = useState(0);
   useEffect(() => {
     if (!active) return;
     let ro: ResizeObserver | null = null;
     const measure = () => {
-      const live = getFabObstacles()
+      const live = getToastObstacles()
         .map(n => n.getBoundingClientRect())
         .filter(r => r.width > 0 || r.height > 0);
       if (!live.length) { setInset(0); return; }
@@ -204,7 +205,7 @@ function useBottomObstacleInset(active: boolean): number {
     };
     const attach = () => {
       ro?.disconnect();
-      const obs = getFabObstacles();
+      const obs = getToastObstacles();
       if (obs.length && typeof ResizeObserver === 'function') {
         ro = ro ?? new ResizeObserver(measure);
         for (const n of obs) ro.observe(n);
@@ -253,10 +254,12 @@ function MobileToastRow({ t, bottom, onDismiss, onAction }: {
         background: C.navInk, color: C.onNavInk,
         borderRadius: R.xl, boxShadow: SHADOW.dropdown,
         fontFamily: FONT.sans, fontSize: FS.md,
-        // Слой — строго ниже FAB (Z.dropdown - 1 в AiLauncher) и шторок (Z.modal):
-        // уведомление не встаёт над круглешком AI и не перекрывает открытую шторку меню.
-        // Выше ленты, композера (15) и препятствий низа — строка и так сидит над ними
-        // по геометрии (К6, аудит 87845a16: было Z.modal + 10 = 1010).
+        // Слой — строго ниже круга AI (Z.dropdown - 1 в AiLauncher) и шторок (Z.modal):
+        // уведомление не встаёт над круглешком и не перекрывает открытую шторку меню.
+        // FAB «+ Новый чат» (z 2, ChatsPage) ниже строкой не разводится — он выше по
+        // вертикали: bottomInset меряется по getToastObstacles() (слот 'fab'), и строка
+        // садится над кнопкой, а не на неё (дефект d5b40e33). Выше ленты и композера —
+        // строка и так сидит над ними по геометрии (К6, аудит 87845a16: было 1010).
         zIndex: Z.dropdown - 2, pointerEvents: 'none',
       }}
     >

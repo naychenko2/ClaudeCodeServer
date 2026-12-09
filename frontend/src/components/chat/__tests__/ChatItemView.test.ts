@@ -1043,3 +1043,40 @@ describe('Ш2: подпись автора — ровно одна метка HH
     expect(marks.length, `меток HH:MM не ровно одна: ${marks.length}`).toBe(1);
   });
 });
+
+// Дефект 3e02c624: иконки действий под сообщением человека (CopyButton/BranchButton —
+// postIconBtn) были 20×20. Зона нажатия расширена до 40×40 отрицательным margin (footprint
+// ряда прежний — 20 + gap 7). На тач панель действий скрыта до тапа по посту
+// (pointer-events:none, index.css .cc-actions), поэтому расширенная зона не перехватывает
+// нажатия до раскрытия. Мутация: вернуть postIconBtn width/height 20 — кейсы краснеют.
+describe('ChatItemView: тап-цели иконок действий под сообщением (дефект 3e02c624)', () => {
+  const userMsg = (): ChatItem => ({ kind: 'user_message', text: 'посмотри на фото', ts: 1_700_000_000_000 });
+
+  const styleOfButton = (html: string, ariaLabel: string): string => {
+    const tag = (html.match(/<button\b[^>]*>/g) ?? []).find(t => t.includes(`aria-label="${ariaLabel}"`));
+    expect(tag, `кнопка «${ariaLabel}» не найдена`).toBeTruthy();
+    const m = /style="([^"]*)"/.exec(tag!);
+    expect(m, `у кнопки «${ariaLabel}» нет style`).toBeTruthy();
+    return m![1];
+  };
+
+  const tapTarget = (style: string) => ({
+    w: Number(/(?:^|;)width:([\d.]+)px/.exec(style)?.[1] ?? 0),
+    h: Number(/(?:^|;)height:([\d.]+)px/.exec(style)?.[1] ?? 0),
+  });
+
+  it('копирование под пузырём человека — тап-цель ≥ 40×40, footprint ряда прежний', () => {
+    const style = styleOfButton(renderFeedItem(userMsg()), 'Скопировать сообщение');
+    const { w, h } = tapTarget(style);
+    expect(w, `ширина копирования ${w}`).toBeGreaterThanOrEqual(40);
+    expect(h, `высота копирования ${h}`).toBeGreaterThanOrEqual(40);
+    expect(style).toContain('margin:-10px');
+  });
+
+  it('ветвление под пузырём человека — тап-цель ≥ 40×40', () => {
+    const style = styleOfButton(renderFeedItem(userMsg(), { onBranch: () => Promise.resolve() }), 'Ветвление от этого сообщения');
+    const { w, h } = tapTarget(style);
+    expect(w, `ширина ветвления ${w}`).toBeGreaterThanOrEqual(40);
+    expect(h, `высота ветвления ${h}`).toBeGreaterThanOrEqual(40);
+  });
+});

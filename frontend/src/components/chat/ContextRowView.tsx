@@ -111,12 +111,17 @@ export const showsRow = (p: Pick<ContextRowViewProps, 'git' | 'primary'>) => !!p
 // продолжал работать через тот же экспорт)
 
 const CHIP_H_MOBILE = 28;
+// Тап-цель 40×40 (дефект 3e02c624): визуальный крестик остаётся 16, но зона нажатия
+// расширена до 40 отрицательным margin — footprint в раскладке чипа прежний (16, чип не
+// раздувается), а палец попадает. Крестик в конце чипа: зона заходит в поле чипа и в зазор
+// ряда; на тач-губе строки не режутся (у чипа нет overflow:hidden).
 function XBtn({ title, onClick }: { title: string; onClick: () => void }) {
   return (
     <button type="button" data-chip-x="" title={title} aria-label={title}
       onClick={e => { e.stopPropagation(); onClick(); }}
       style={{
-        display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, width: 16, height: 16,
+        display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+        width: 40, height: 40, margin: -12,
         padding: 0, border: 'none', background: 'transparent', color: C.textMuted, cursor: 'pointer', borderRadius: R.sm,
       }}>
       <X size={ICON_SIZE.xs - 3} strokeWidth={ICON_STROKE} />

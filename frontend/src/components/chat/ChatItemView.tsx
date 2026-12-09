@@ -472,9 +472,14 @@ function PostMeta({ model, ts, promptSnapshotId, turnContextTokens, turnCache }:
 // Кнопка в строке действий поста — общая для ответа ассистента и пузыря человека.
 // Без заливки и рамки: подсветка только цветом иконки, чтобы строка читалась как
 // подпись, а не как ряд кнопок.
+// Тап-цель 40×40 (дефект 3e02c624): визуальная иконка 20, зона нажатия расширена до 40
+// отрицательным margin — footprint в ряду прежний (20 + gap 7), а палец попадает. На тач
+// панель действий скрыта до тапа по посту (pointer-events:none, index.css .cc-actions),
+// так что расширенная зона не перехватывает нажатия до раскрытия; на десктопе панель
+// проявляется по hover, центр иконки по-прежнему приходит своей кнопке.
 const postIconBtn: React.CSSProperties = {
   display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-  width: 20, height: 20, borderRadius: 5, border: 'none', background: 'none',
+  width: 40, height: 40, margin: -10, borderRadius: 5, border: 'none', background: 'none',
   color: C.textMuted, cursor: 'pointer', fontFamily: 'inherit', padding: 0,
 };
 

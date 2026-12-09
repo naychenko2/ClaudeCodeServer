@@ -379,6 +379,30 @@ test('Ш-5б · гигиена проекта: пункт в мобильной 
   await expect(panel, 'панель гигиены открылась тапом по мобильной шторке').toBeVisible({ timeout: 15000 });
 });
 
+// Вторая половина дефекта 18144000: пункт админский — у обычного пользователя его нет.
+test('Ш-5в · не-админ: пункта «Гигиена диска» в мобильной шторке нет', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const u = await client.post<{ id: string }>('/api/users', {
+    username: 'qa7nonadm', password: 'QaUser123!', role: 'user',
+  });
+  try {
+    await loginViaUi(page, 'qa7nonadm', 'QaUser123!');
+    await page.goto(`/?qa=${Date.now()}#/chats`);
+    await page.waitForTimeout(5000);
+
+    const trigger = page.getByRole('button', { name: /Меню пользователя/ }).first();
+    await trigger.click();
+    await page.waitForTimeout(1500);
+    await page.screenshot({ path: `${OUT}/qa6-390-profile-menu-nonadmin.png` });
+    const items = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('[role="menuitem"]')).map(x => (x.textContent || '').trim()));
+    console.log('[QA6-390-nonadmin] пункты мобильной шторки', JSON.stringify(items));
+    expect(items, 'у не-админа пункта «Гигиена диска» нет').not.toContain('Гигиена диска');
+  } finally {
+    await client.del(`/api/users/${u.id}`);
+  }
+});
+
 test('Ш-6 · закрепление чата: togglePinned переключает состояние', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await loginViaUi(page, 'admin', '12345');

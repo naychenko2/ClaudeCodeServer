@@ -65,7 +65,9 @@ const ACTIVE_STATUSES = new Set(['starting', 'working', 'active', 'waiting']);
 // Двухпанельный лейаут включается на широких экранах (планшет/десктоп).
 // Порог единый со всеми разделами (см. MOBILE_MAX): двухпанель с MOBILE_MAX+1,
 // чтобы на раскладных экранах (Galaxy Fold в развёрнутом виде) сайдбар не пропадал.
-function useWide(bp = MOBILE_MAX + 1) {
+// Экспортируется ради теста на класс дефекта «подписка matchMedia дереференсит
+// аргумент события» (pages/__tests__/matchMediaNoArg.test.tsx) — в проде не используется.
+export function useWide(bp = MOBILE_MAX + 1) {
   const [wide, setWide] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia(`(min-width: ${bp}px)`).matches : true);
   useEffect(() => {

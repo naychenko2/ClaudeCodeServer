@@ -164,6 +164,32 @@ public class LocalImageGeneratorTests
         Assert.Equal(0, media.PollCalls);
     }
 
+    // R-Р47 замечание 3: подсказка шлюза «повтори через N с» задаёт паузу следующего опроса.
+    // Если цикл её игнорирует, второй опрос придёт через PollInterval=10 мс и тест это поймает
+    [Fact]
+    public async Task ЛимитЧастотыШлюза_СледующийОпросЖдётRetryAfter()
+    {
+        var media = new FakeLocalMedia
+        {
+            PollAnswer = n => n == 1
+                ? new LocalImagePoll(LocalImageState.Running, null, [], null,
+                    "Лимит частоты шлюза: повторите через 1 с", RetryAfterSeconds: 1)
+                : new LocalImagePoll(LocalImageState.Completed, null,
+                    [new LocalImageFile([1], "image/png")], null),
+        };
+        var gen = Gen(media);
+        gen.PollInterval = TimeSpan.FromMilliseconds(10);
+
+        var sw = Stopwatch.StartNew();
+        var result = await gen.GenerateManyAsync("кот", 1, null);
+        sw.Stop();
+
+        Assert.Single(result.Images);
+        Assert.Equal(2, media.PollCalls);
+        Assert.True(sw.Elapsed >= TimeSpan.FromMilliseconds(900),
+            $"второй опрос не ждал Retry-After: {sw.Elapsed}");
+    }
+
     [Fact]
     public async Task ЗанятаяОчередьBusy_ПустойРезультатБезОпроса()
     {

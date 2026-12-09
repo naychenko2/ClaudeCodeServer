@@ -44,7 +44,16 @@ public class LocalMediaAdminController(LocalMediaProviderSettingsStore settings,
         }
         catch (MediaGatewayException ex)
         {
-            return Ok(new { ok = false, mode = current.Mode, gatewayUrl = current.GatewayUrl, reason = ex.Message });
+            // Лимит частоты — отдельная причина со сроком повтора: связь есть, шлюз жив,
+            // а «очередь занята» тут врала (R-Р47, замечание 3)
+            return Ok(new
+            {
+                ok = false,
+                mode = current.Mode,
+                gatewayUrl = current.GatewayUrl,
+                reason = ex.Message,
+                retryAfterSeconds = ex.RetryAfterSeconds,
+            });
         }
     }
 

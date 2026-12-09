@@ -46,6 +46,12 @@ function CheckResultView({ result }: { result: LocalMediaCheckResult }) {
       color: C.dangerText, background: C.dangerBg, border: `1px solid ${C.dangerBorder}`,
     }}>
       {result.reason || 'Не удалось проверить связь.'}
+      {/* Лимит частоты: шлюз ответил и ключ принят — это не сетевой отказ и не «очередь занята» */}
+      {result.retryAfterSeconds ? (
+        <div data-testid="lmp-check-retry" style={{ color: C.textMuted }}>
+          Шлюз ответил, связь есть — повторите проверку через {result.retryAfterSeconds} с.
+        </div>
+      ) : null}
     </div>
   );
 }

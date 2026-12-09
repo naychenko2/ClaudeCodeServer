@@ -174,9 +174,10 @@ public sealed class RemoteImageMediaAdapter(
         catch (MediaGatewayException ex)
         {
             log?.LogWarning("Шлюз не принял задачу редактора {Op}: {Error}", request.Op, ex.Message);
-            // Занятая очередь и недоступный шлюз — «попробуйте позже», не ошибка запроса
+            // Занятая очередь, лимит частоты и недоступный шлюз — «попробуйте позже», не ошибка запроса
             return LocalImageSubmitted.Fail(ex.Message + " Попробуйте позже или выберите другого поставщика.",
-                busy: ex.Kind is MediaGatewayFailure.Busy or MediaGatewayFailure.Unavailable);
+                busy: ex.Kind is MediaGatewayFailure.Busy or MediaGatewayFailure.RateLimited
+                    or MediaGatewayFailure.Unavailable);
         }
     }
 
@@ -227,6 +228,11 @@ public sealed class RemoteImageMediaAdapter(
                 Finish(ticket, "failed", unauthorized.Error);
                 return unauthorized;
             }
+            // Лимит частоты: задача жива, но опрашивать раньше Retry-After нельзя — цикл опроса
+            // ждёт этот срок (R-Р47: «очередь занята» при живом шлюзе из-за 60/мин)
+            if (ex.Kind == MediaGatewayFailure.RateLimited)
+                return new LocalImagePoll(LocalImageState.Running, null, [], null, ex.Message,
+                    RetryAfterSeconds: ex.RetryAfterSeconds);
             // Временный сбой опроса: задача жива, панель повторит
             return new LocalImagePoll(LocalImageState.Running, null, [], null, ex.Message);
         }

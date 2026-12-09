@@ -112,6 +112,49 @@ public class MediaGatewayClientTests : IDisposable
             .Which.Message.Should().Be("Очередь шлюза занята");
     }
 
+    // R-Р47 замечание 3: 429 rate_limited — отдельная причина и срок повтора из Retry-After,
+    // а не общее «очередь занята» (иначе проверка связи врёт при живой связи)
+    [Fact]
+    public async Task Отказ429RateLimited_ОтдельнаяПричинаИRetryAfter()
+    {
+        var gateway = new StubGateway
+        {
+            Respond = _ =>
+            {
+                var response = Json("""{"code":"rate_limited","message":"лимит"}""", (HttpStatusCode)429);
+                response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(
+                    TimeSpan.FromSeconds(7));
+                return response;
+            },
+        };
+        var client = Build(gateway);
+
+        var act = () => client.GetHealthAsync(CancellationToken.None);
+
+        var thrown = (await act.Should().ThrowAsync<MediaGatewayException>()).Which;
+        thrown.Kind.Should().Be(MediaGatewayFailure.RateLimited);
+        thrown.RetryAfterSeconds.Should().Be(7);
+        thrown.Message.Should().Be("Лимит частоты шлюза: повторите через 7 с");
+    }
+
+    // Без заголовка Retry-After причина всё равно отдельная, срок неизвестен — не выдумываем
+    [Fact]
+    public async Task Отказ429RateLimited_БезЗаголовка_СрокНеизвестен()
+    {
+        var gateway = new StubGateway
+        {
+            Respond = _ => Json("""{"code":"rate_limited"}""", (HttpStatusCode)429),
+        };
+        var client = Build(gateway);
+
+        var act = () => client.GetHealthAsync(CancellationToken.None);
+
+        var thrown = (await act.Should().ThrowAsync<MediaGatewayException>()).Which;
+        thrown.Kind.Should().Be(MediaGatewayFailure.RateLimited);
+        thrown.RetryAfterSeconds.Should().BeNull();
+        thrown.Message.Should().Be("Лимит частоты шлюза превышен — повторите позже");
+    }
+
     [Fact]
     public async Task ТелоБольшеПотолка_ОтказБезИсключенияПарсинга()
     {

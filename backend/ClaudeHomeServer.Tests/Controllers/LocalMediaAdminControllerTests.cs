@@ -41,13 +41,27 @@ public class LocalMediaAdminControllerTests : IClassFixture<LocalMediaAdminContr
         }
     }
 
-    // Фейковый шлюз: health + capabilities; Fail — отказ 500 для проверки причины
+    // Фейковый шлюз: health + capabilities; Fail — отказ 500 для проверки причины;
+    // RateLimitedFor — 429 rate_limited с Retry-After (R-Р47: отдельная причина проверки связи)
     public sealed class StubGateway : HttpMessageHandler
     {
         public bool Fail { get; set; }
 
+        public TimeSpan? RateLimitedFor { get; set; }
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (RateLimitedFor is { } retry)
+            {
+                var denied = new HttpResponseMessage((HttpStatusCode)429)
+                {
+                    Content = new StringContent("""{"code":"rate_limited","message":"лимит"}""",
+                        Encoding.UTF8, "application/json"),
+                };
+                denied.Headers.RetryAfter =
+                    new System.Net.Http.Headers.RetryConditionHeaderValue(retry);
+                return Task.FromResult(denied);
+            }
             if (Fail) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError));
             var path = request.RequestUri!.AbsolutePath;
             var json = path.EndsWith("/capabilities", StringComparison.Ordinal)
@@ -98,6 +112,33 @@ public class LocalMediaAdminControllerTests : IClassFixture<LocalMediaAdminContr
         finally
         {
             _factory.Gateway.Fail = false;
+        }
+    }
+
+    // 429 rate_limited — отдельная причина со сроком повтора: связь есть, шлюз жив,
+    // «очередь занята» тут врала (R-Р47, замечание 3)
+    [Fact]
+    public async Task ПроверкаСвязи_ЛимитЧастоты_ОтдельнаяПричинаИСрок()
+    {
+        _factory.Gateway.RateLimitedFor = TimeSpan.FromSeconds(42);
+        try
+        {
+            var admin = _factory.CreateAuthenticatedClient();
+
+            var response = await admin.PostAsync("/api/admin/local-media/check", null);
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+
+            var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+            body.GetProperty("ok").GetBoolean().Should().BeFalse();
+            var reason = body.GetProperty("reason").GetString()!;
+            reason.Should().Contain("Лимит частоты шлюза");
+            reason.Should().Contain("42");
+            reason.Should().NotContain("Очередь шлюза занята");
+            body.GetProperty("retryAfterSeconds").GetInt32().Should().Be(42);
+        }
+        finally
+        {
+            _factory.Gateway.RateLimitedFor = null;
         }
     }
 

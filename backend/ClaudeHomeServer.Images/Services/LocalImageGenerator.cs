@@ -106,10 +106,16 @@ public sealed class LocalImageGenerator : IImageGenerator
             // Опрос до терминального состояния. Completed с файлами — отдаём;
             // Completed без файлов — пустой результат (инициалы). Queued/Running — ждём дальше;
             // Warning (стенд недоступен) не терминален: задача жива, решит потолок.
+            // Лимит частоты шлюза (RetryAfterSeconds) — ждём названный срок, а не свой интервал:
+            // пакет аватаров иначе выедает окно запросов и получает отказ на всём прогоне
+            var delay = PollInterval;
             while (true)
             {
-                await Task.Delay(PollInterval, token);
+                await Task.Delay(delay, token);
                 var poll = await _media.PollAsync(ticket, token);
+                delay = poll.RetryAfterSeconds is int retryAfter and > 0
+                    ? TimeSpan.FromSeconds(retryAfter)
+                    : PollInterval;
                 if (poll.State == LocalImageState.Failed)
                 {
                     _logger.LogWarning("local: генерация аватара {Ticket} провалилась ({Error})",

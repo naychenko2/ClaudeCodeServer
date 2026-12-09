@@ -38,7 +38,18 @@ public sealed class Installation
 /// <summary>Лимиты инсталляции: enforcement живёт в ручках шлюза (К3), здесь — только хранение.</summary>
 public sealed class InstallationLimits
 {
-    public int MaxRequestsPerMinute { get; set; } = 60;
+    /// <summary>
+    /// Дефолт частоты — 300 запросов/мин на ключ (5 в секунду). Прежние 60/мин упирался
+    /// нормальный поллинг: клиент шлюза опрашивает задачу раз в 2 с, пакет из 4 аватаров
+    /// (до 3 мин на аватар) — это ≈160 запросов одного прогона, а редактор картинок
+    /// добавляет свои. Лимит остаётся защитой от перебора ключа (256-битный секрет и
+    /// 300/мин — 18 тыс. попыток в час, перебор нереален) и от лавины запросов, но не
+    /// тормозом штатной генерации (R-Р47, замечание 3). Потолок задаётся на инсталляцию
+    /// в `PUT api/admin/media-gateway/installations/{id}/limits`.
+    /// </summary>
+    public const int DefaultMaxRequestsPerMinute = 300;
+
+    public int MaxRequestsPerMinute { get; set; } = DefaultMaxRequestsPerMinute;
 
     public int MaxConcurrentRequests { get; set; } = 4;
 }

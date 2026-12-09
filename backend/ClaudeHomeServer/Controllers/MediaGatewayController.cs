@@ -487,7 +487,9 @@ public class MediaGatewayController(
         User.FindFirst(MediaGatewayKeyHandler.InstallationIdClaim)?.Value;
 
     // Rate limiter на ключ: окно «запросов за минуту» на installId живёт в singleton-лимитере
-    // (контроллер per-request — окно в его поле умирало бы с запросом), потолок — из записи стора
+    // (контроллер per-request — окно в его поле умирало бы с запросом), потолок — из записи стора.
+    // Отказ несёт Retry-After: клиент шлюза ждёт по нему, а не долбит повтором раз в 2 с —
+    // иначе лимит превращается в «очередь занята» на всё время генерации (R-Р47, замечание 3)
     private bool TryRateLimit(out IActionResult? error)
     {
         error = null;
@@ -495,12 +497,15 @@ public class MediaGatewayController(
         if (installId is null) return true; // без инсталляции лимитировать нечем — аутентификация отклонит
 
         var limit = store.Snapshot().FirstOrDefault(i => i.Id == installId)
-            ?.Limits.MaxRequestsPerMinute ?? 60;
-        if (rateLimiter.TryAcquire(installId, limit)) return true;
+            ?.Limits.MaxRequestsPerMinute ?? InstallationLimits.DefaultMaxRequestsPerMinute;
+        if (rateLimiter.TryAcquire(installId, limit, out var retryAfter)) return true;
 
+        // Целые секунды, минимум 1: клиенту нужен реальный срок ожидания свободного слота
+        var seconds = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds));
+        Response.Headers["Retry-After"] = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
         error = StatusCode(StatusCodes.Status429TooManyRequests,
             new MediaGatewayErrorResponse(MediaGatewayErrorCodes.RateLimited,
-                $"Частота запросов по ключу превышена: не более {limit} в минуту"));
+                $"Лимит частоты шлюза: не более {limit} запросов в минуту — повторите через {seconds} с"));
         return false;
     }
 

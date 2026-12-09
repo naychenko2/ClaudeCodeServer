@@ -15,17 +15,25 @@ public sealed class MediaGatewayRateLimiter
 
     /// <summary>
     /// Проба и запись попадания: false — лимит превышен, запрос не считается попаданием
-    /// (как и раньше: отказ не ужесточает окно).
+    /// (как и раньше: отказ не ужесточает окно). <paramref name="retryAfter"/> — сколько
+    /// ждать до ближайшего свободного слота (когда самое старое попадание окна выйдет
+    /// из минуты); при отказе едет в заголовок Retry-After ответа шлюза.
     /// </summary>
-    public bool TryAcquire(string installId, int limit)
+    public bool TryAcquire(string installId, int limit, out TimeSpan retryAfter)
     {
+        retryAfter = TimeSpan.Zero;
         var window = _windows.GetOrAdd(installId, _ => new RateWindow());
         lock (window.Gate)
         {
             var now = DateTime.UtcNow;
             while (window.Hits.Count > 0 && now - window.Hits.Peek() >= TimeSpan.FromMinutes(1))
                 window.Hits.Dequeue();
-            if (window.Hits.Count >= limit) return false;
+            if (window.Hits.Count >= limit)
+            {
+                var wait = TimeSpan.FromMinutes(1) - (now - window.Hits.Peek());
+                retryAfter = wait > TimeSpan.Zero ? wait : TimeSpan.Zero;
+                return false;
+            }
             window.Hits.Enqueue(now);
         }
         return true;

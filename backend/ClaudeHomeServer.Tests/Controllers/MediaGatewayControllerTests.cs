@@ -201,6 +201,50 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         second.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
         var error = await second.Content.ReadFromJsonAsync<JsonElement>();
         error.GetProperty("code").GetString().Should().Be(MediaGatewayErrorCodes.RateLimited);
+
+        // R-Р47 замечание 3: отказ лимита несёт Retry-After и отдельный текст —
+        // клиент ждёт по нему, а проверка связи не путает его с «очередью занята»
+        second.Headers.TryGetValues("Retry-After", out var retryValues).Should().BeTrue();
+        int.Parse(retryValues!.Single()).Should().BeInRange(1, 60);
+        error.GetProperty("message").GetString().Should().Contain("Лимит частоты шлюза");
+    }
+
+    // Дефолт лимита новой инсталляции: поллинг пакета аватаров (4 × ~40 опросов ≈ 160
+    // запросов за прогон) не должен упираться в окно; 300/мин — защита от перебора, не тормоз
+    [Fact]
+    public async Task NovayaInstallyaciya_DefoltLimitNeTormozitPolllingAvatarov()
+    {
+        var admin = _factory.CreateAuthenticatedClient();
+        var response = await admin.PostAsJsonAsync("/api/admin/media-gateway/installations",
+            new { Name = "default-" + Guid.NewGuid().ToString("N")[..8] });
+        response.EnsureSuccessStatusCode();
+
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("installation").GetProperty("limits")
+            .GetProperty("maxRequestsPerMinute").GetInt32().Should().Be(300);
+    }
+
+    // Серия на границе лимита: ровно limit запросов проходят, следующий — 429 rate_limited
+    // с Retry-After. Кнопка health — самый дешёвый запрос: очередь инсталляции тут ни при чём
+    [Fact]
+    public async Task SeriyaNaGraniceLimita_SleduyushchiyOtkazSVremenemPovtora()
+    {
+        ResetMedia();
+        var (key, installId) = await IssueKeyAsync(_factory);
+        var admin = _factory.CreateAuthenticatedClient();
+        (await admin.PutAsJsonAsync($"/api/admin/media-gateway/installations/{installId}/limits",
+            new { MaxRequestsPerMinute = 3 })).EnsureSuccessStatusCode();
+        using var client = KeyClient(_factory, key);
+
+        for (var i = 0; i < 3; i++)
+            (await client.GetAsync("/api/media-gw/v1/health")).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var denied = await client.GetAsync("/api/media-gw/v1/health");
+        denied.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        var error = await denied.Content.ReadFromJsonAsync<JsonElement>();
+        error.GetProperty("code").GetString().Should().Be(MediaGatewayErrorCodes.RateLimited);
+        denied.Headers.RetryAfter!.Delta.Should().NotBeNull();
+        denied.Headers.RetryAfter!.Delta!.Value.TotalSeconds.Should().BeInRange(1, 60);
     }
 
     // ── Ключ ↔ JWT-ручки (дублирует К2 на уровне контроллера v1) ───────────────

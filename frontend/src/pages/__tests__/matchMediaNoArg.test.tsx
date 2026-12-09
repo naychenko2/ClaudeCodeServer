@@ -51,20 +51,22 @@ function makeFakeMql(matches: boolean): FakeMql {
 }
 
 // --- Заглушки тяжёлых импортов ProjectListPage (проверяется хук, не страница) ---
-const nullComp = (name: string) => ({ __esModule: true, [name]: () => null });
-vi.mock('../lib/api', () => ({
+// vi.hoisted — фабрика вызывается из хоisting'нутых vi.mock и не может
+// ссылаться на обычные top-level переменные (правило vitest)
+const nullComp = vi.hoisted(() => (name: string) => ({ __esModule: true, [name]: () => null }));
+vi.mock('../../lib/api', () => ({
   api: {
     projects: { list: async () => [] },
     projectGroups: { list: async () => [] },
     sessions: { list: async () => [] },
   },
 }));
-vi.mock('../hooks/useOnline', () => ({ __esModule: true, useOnline: () => true }));
-vi.mock('../lib/offline', () => ({ __esModule: true, OfflineError: class OfflineError extends Error {} }));
-vi.mock('../lib/featureFlags', () => ({ __esModule: true, FLAGS: { spheres: 'spheres' }, useFeature: () => false }));
-vi.mock('../lib/signalr', () => ({ __esModule: true, onProjectAccessRevoked: () => () => {} }));
-vi.mock('../features/projects/useAllProjects', () => ({ __esModule: true, onProjectIconBackfilled: () => () => {} }));
-vi.mock('../components/ui', () => ({
+vi.mock('../../hooks/useOnline', () => ({ __esModule: true, useOnline: () => true }));
+vi.mock('../../lib/offline', () => ({ __esModule: true, OfflineError: class OfflineError extends Error {} }));
+vi.mock('../../lib/featureFlags', () => ({ __esModule: true, FLAGS: { spheres: 'spheres' }, useFeature: () => false }));
+vi.mock('../../lib/signalr', () => ({ __esModule: true, onProjectAccessRevoked: () => () => {} }));
+vi.mock('../../features/projects/useAllProjects', () => ({ __esModule: true, onProjectIconBackfilled: () => () => {} }));
+vi.mock('../../components/ui', () => ({
   __esModule: true,
   Button: () => null,
   Chip: () => null,
@@ -73,25 +75,25 @@ vi.mock('../components/ui', () => ({
   IslandScaffold: () => null,
   Notice: () => null,
 }));
-vi.mock('../components/ui/PageCanvas', () => ({ __esModule: true, PageCanvas: () => null }));
-vi.mock('../components/Toolbar', () => ({ __esModule: true, PillSwitch: () => null, MobileToolbarHeader: () => null }));
-vi.mock('../components/HubHeader', () => ({ __esModule: true, HubHeader: () => null }));
-vi.mock('../features/projects/ProjectCard', () => nullComp('ProjectCard'));
-vi.mock('../features/projects/ProjectRow', () => nullComp('ProjectRow'));
-vi.mock('../features/projects/ProjectSidebar', () => nullComp('ProjectSidebar'));
-vi.mock('../features/projects/dialogs/AddProjectDialog', () => nullComp('AddProjectDialog'));
-vi.mock('../features/projects/dialogs/EditDialog', () => nullComp('EditDialog'));
-vi.mock('../features/projects/dialogs/DeleteDialog', () => nullComp('DeleteDialog'));
-vi.mock('../features/projects/dialogs/MoveToGroupDialog', () => nullComp('MoveToGroupDialog'));
-vi.mock('../features/projects/dialogs/GroupManagerDialog', () => nullComp('GroupManagerDialog'));
-vi.mock('../features/spheres/SphereHeader', () => nullComp('SphereHeader'));
-vi.mock('../features/spheres/SphereDialog', () => nullComp('SphereDialog'));
-vi.mock('../features/spheres/SphereDeleteDialog', () => nullComp('SphereDeleteDialog'));
-vi.mock('../features/spheres/RemoveFromSphereDialog', () => nullComp('RemoveFromSphereDialog'));
-vi.mock('../features/spheres/SpherePage', () => nullComp('SpherePage'));
-vi.mock('../workspace/PanelZone', () => ({ __esModule: true, PanelZone: () => null }));
-vi.mock('../workspace/panelStackState', () => ({ __esModule: true, projectsPanels: {} }));
-vi.mock('../workspace/panelCatalog', () => ({ __esModule: true, PROJECTS_KEYS: [] }));
+vi.mock('../../components/ui/PageCanvas', () => ({ __esModule: true, PageCanvas: () => null }));
+vi.mock('../../components/Toolbar', () => ({ __esModule: true, PillSwitch: () => null, MobileToolbarHeader: () => null }));
+vi.mock('../../components/HubHeader', () => ({ __esModule: true, HubHeader: () => null }));
+vi.mock('../../features/projects/ProjectCard', () => nullComp('ProjectCard'));
+vi.mock('../../features/projects/ProjectRow', () => nullComp('ProjectRow'));
+vi.mock('../../features/projects/ProjectSidebar', () => nullComp('ProjectSidebar'));
+vi.mock('../../features/projects/dialogs/AddProjectDialog', () => nullComp('AddProjectDialog'));
+vi.mock('../../features/projects/dialogs/EditDialog', () => nullComp('EditDialog'));
+vi.mock('../../features/projects/dialogs/DeleteDialog', () => nullComp('DeleteDialog'));
+vi.mock('../../features/projects/dialogs/MoveToGroupDialog', () => nullComp('MoveToGroupDialog'));
+vi.mock('../../features/projects/dialogs/GroupManagerDialog', () => nullComp('GroupManagerDialog'));
+vi.mock('../../features/spheres/SphereHeader', () => nullComp('SphereHeader'));
+vi.mock('../../features/spheres/SphereDialog', () => nullComp('SphereDialog'));
+vi.mock('../../features/spheres/SphereDeleteDialog', () => nullComp('SphereDeleteDialog'));
+vi.mock('../../features/spheres/RemoveFromSphereDialog', () => nullComp('RemoveFromSphereDialog'));
+vi.mock('../../features/spheres/SpherePage', () => nullComp('SpherePage'));
+vi.mock('../../workspace/PanelZone', () => ({ __esModule: true, PanelZone: () => null }));
+vi.mock('../../workspace/panelStackState', () => ({ __esModule: true, projectsPanels: {} }));
+vi.mock('../../workspace/panelCatalog', () => ({ __esModule: true, PROJECTS_KEYS: [] }));
 
 import { useIsMobile, useIsTouch } from '../../lib/breakpoints';
 import { useWide } from '../ProjectListPage';

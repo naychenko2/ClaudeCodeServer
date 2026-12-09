@@ -119,6 +119,62 @@ public sealed class ExternalLlmQuotaTests : IClassFixture<ExternalLlmQuotaTests.
         entry.EstimatedTokens.Should().Be(0);
     }
 
+    // ─── Р49: кэш-токены Anthropic входят в расход ключа ──────────────────────────
+    // Anthropic-usage отдаёт input_tokens БЕЗ кэша: основная часть промпта едет в
+    // cache_creation_input_tokens/cache_read_input_tokens. Леджер обязан списывать сумму
+    // четырёх составляющих, иначе квота ключа площадки занижается на порядки
+    // (в проверке Р49: 1,15K вместо ≈57,7K при промпте ≈57,7K).
+
+    [Fact]
+    public async Task НестримСКэшПолями_РасходРавенСуммеЧетырёхСоставляющих()
+    {
+        _host.Upstream.Reset();
+        var (key, id) = await IssueKeyAsync("usage-кэш-json", dailyTokenLimit: 1000);
+
+        var resp = await _client.SendAsync(FacadeRequest(key,
+            """{"model":"test-model","messages":[],"probe":"usage-cache-marker"}"""));
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var file = ReadUsageFile();
+        var entry = file!.Keys[id];
+        entry.MonthTokens.Should().Be(1112,
+            "input 5 + cache_creation 100 + cache_read 1000 + output 7");
+        entry.EstimatedTokens.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task СтримAnthropic_СКэшПолями_РасходРавенСуммеЧетырёхСоставляющих()
+    {
+        _host.Upstream.Reset();
+        var (key, id) = await IssueKeyAsync("usage-кэш-sse", dailyTokenLimit: 1000);
+        var body = """{"model":"test-model","messages":[],"stream":true,"probe":"sse-anth-cache"}""";
+
+        var resp = await FacadeSendAsync(key, body, "/ext/llm/v1/messages");
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var file = ReadUsageFile();
+        var entry = file!.Keys[id];
+        entry.MonthTokens.Should().Be(1112,
+            "message_delta: input 5 + cache_creation 100 + cache_read 1000 + output 7");
+        entry.EstimatedTokens.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task СтримAnthropic_БезКэшПолей_РасходПрежний()
+    {
+        _host.Upstream.Reset();
+        var (key, id) = await IssueKeyAsync("usage-sse-plain", dailyTokenLimit: 1000);
+        var body = """{"model":"test-model","messages":[],"stream":true,"probe":"sse-anth-plain"}""";
+
+        var resp = await FacadeSendAsync(key, body, "/ext/llm/v1/messages");
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var file = ReadUsageFile();
+        var entry = file!.Keys[id];
+        entry.MonthTokens.Should().Be(12, "без cache-полей: input 5 + output 7 — как раньше");
+        entry.EstimatedTokens.Should().Be(0);
+    }
+
     // ─── c5: обрыв SSE без usage списывает оценку ───────────────────────────────────
 
     [Fact]
@@ -396,6 +452,31 @@ public sealed class ExternalLlmQuotaTests : IClassFixture<ExternalLlmQuotaTests.
                     await context.Response.OutputStream.FlushAsync();
                     return;
                 }
+                if (body.Contains("sse-anth-"))
+                {
+                    // Anthropic-стрим: message_start с input (и кэшем), дельта, message_delta
+                    // с итоговым usage. Режим sse-anth-plain — без cache-полей.
+                    var withCache = body.Contains("sse-anth-cache");
+                    var startUsage = withCache
+                        ? """{"input_tokens":5,"cache_creation_input_tokens":100,"cache_read_input_tokens":1000}"""
+                        : """{"input_tokens":5}""";
+                    var deltaUsage = withCache
+                        ? """{"input_tokens":5,"output_tokens":7,"cache_creation_input_tokens":100,"cache_read_input_tokens":1000}"""
+                        : """{"input_tokens":5,"output_tokens":7}""";
+                    var sse = "event: message_start\n"
+                        + "data: {\"type\":\"message_start\",\"message\":{\"usage\":" + startUsage + "}}\n\n"
+                        + "event: content_block_delta\n"
+                        + "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"привет\"}}\n\n"
+                        + "event: message_delta\n"
+                        + "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":" + deltaUsage + "}\n\n"
+                        + "event: message_stop\n"
+                        + "data: {\"type\":\"message_stop\"}\n\n";
+                    context.Response.StatusCode = 200;
+                    context.Response.ContentType = "text/event-stream";
+                    await context.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(sse));
+                    await context.Response.OutputStream.FlushAsync();
+                    return;
+                }
                 if (body.Contains("sse-usage"))
                 {
                     // OpenAI-стрим с финальным чанком: дельта, служебный чанк с usage
@@ -416,9 +497,11 @@ public sealed class ExternalLlmQuotaTests : IClassFixture<ExternalLlmQuotaTests.
                 context.Response.StatusCode = 200;
                 context.Response.ContentType = "application/json";
                 // usage в Anthropic-формате: тест шлёт на /v1/messages.
-                var payload = body.Contains("usage-marker")
-                    ? """{"ok":1,"usage":{"input_tokens":5,"output_tokens":7}}"""
-                    : PlainResponse;
+                var payload = body.Contains("usage-cache-marker")
+                    ? """{"ok":1,"usage":{"input_tokens":5,"output_tokens":7,"cache_creation_input_tokens":100,"cache_read_input_tokens":1000}}"""
+                    : body.Contains("usage-marker")
+                        ? """{"ok":1,"usage":{"input_tokens":5,"output_tokens":7}}"""
+                        : PlainResponse;
                 await context.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(payload));
             }
             catch (Exception ex) when (ex is IOException or HttpListenerException or OperationCanceledException)

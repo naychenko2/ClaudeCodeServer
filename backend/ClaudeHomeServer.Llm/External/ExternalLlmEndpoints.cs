@@ -602,6 +602,15 @@ public static class ExternalLlmEndpoints
         }
     }
 
+    // Полный вход Anthropic-usage: input_tokens не включает кэш, поэтому составные
+    // части cache_creation_input_tokens и cache_read_input_tokens прибавляются к нему.
+    // Ни одного из трёх полей нет — null (SettleUsage спишет оценку).
+    private static long? SumPromptTokens(long? input, long? cacheCreation, long? cacheRead)
+    {
+        if (input is null && cacheCreation is null && cacheRead is null) return null;
+        return (input ?? 0) + (cacheCreation ?? 0) + (cacheRead ?? 0);
+    }
+
     // Итог списания после ответа (разрез §3): usage наблюдателя (SSE) либо JSON нестрима;
     // usage нет (обрыв, движок не прислал) — оценка: вход = байты тела / 4, выход =
     // символы дельт / 4 (для Anthropic — OnTokenCount, та же эвристика SseUsageObserver:87-90;
@@ -617,7 +626,10 @@ public static class ExternalLlmEndpoints
         if (anthropic is not null)
         {
             var usage = anthropic.Complete();
-            input = usage.InputTokens;
+            // Anthropic-usage: input_tokens идёт БЕЗ кэша — полный prompt это
+            // input + cache_creation + cache_read. Без кэш-составляющих квота ключа
+            // площадки занижается на порядки (инцидент Р49: 1,15K вместо ≈57,7K).
+            input = SumPromptTokens(usage.InputTokens, usage.CacheCreationTokens, usage.CacheReadTokens);
             output = usage.OutputTokens;
         }
         else if (openai is not null)
@@ -637,8 +649,10 @@ public static class ExternalLlmEndpoints
         return (actual, input is null || output is null);
     }
 
-    // usage нестрим-ответа (разрез §3): Anthropic — usage.input_tokens/output_tokens,
-    // OpenAI — usage.prompt_tokens/completion_tokens. Битый JSON или поля нет — null.
+    // usage нестрим-ответа (разрез §3): Anthropic — usage.input_tokens ВМЕСТЕ с
+    // cache_creation_input_tokens/cache_read_input_tokens (input их не включает), плюс
+    // usage.output_tokens; OpenAI — usage.prompt_tokens/completion_tokens.
+    // Битый JSON или поля нет — null.
     private static void TryReadUsage(MemoryStream copy, Protocol protocol, out long? input, out long? output)
     {
         input = null;
@@ -651,7 +665,11 @@ public static class ExternalLlmEndpoints
             if (!doc.RootElement.TryGetProperty("usage", out var usage)) return;
             if (protocol == Protocol.Anthropic)
             {
-                if (usage.TryGetProperty("input_tokens", out var i) && i.TryGetInt64(out var iv)) input = iv;
+                long? inTokens = null, cacheCreation = null, cacheRead = null;
+                if (usage.TryGetProperty("input_tokens", out var i) && i.TryGetInt64(out var iv)) inTokens = iv;
+                if (usage.TryGetProperty("cache_creation_input_tokens", out var cc) && cc.TryGetInt64(out var ccv)) cacheCreation = ccv;
+                if (usage.TryGetProperty("cache_read_input_tokens", out var cr) && cr.TryGetInt64(out var crv)) cacheRead = crv;
+                input = SumPromptTokens(inTokens, cacheCreation, cacheRead);
                 if (usage.TryGetProperty("output_tokens", out var o) && o.TryGetInt64(out var ov)) output = ov;
             }
             else

@@ -245,6 +245,55 @@ describe('В4 · Карточка проекта (сегмент П1)', () => {
   });
 });
 
+// Дефект 394a6914: готовая карточка «Руководитель готов» не закрывалась —
+// «Позже» в готовом состоянии не было, dismissed не участвовал в showReady.
+// Сторож: готовая карточка гаснет «Позже» (мобилка и десктоп) и не возвращается
+// после ремоунта (reload читает тот же ключ localStorage).
+describe('Дефект 394a6914 · «Позже» на готовой карточке', () => {
+  it('«Позже» гасит готовую карточку сразу и после ремоунта (мобилка и десктоп)', async () => {
+    for (const isMobile of [true, false]) {
+      const { container, root } = mount(
+        <LeadCard projectId="p1" projectOwnerId="u1" defaultPersonaId="pa" presetKey="docs" isMobile={isMobile} onOpenChat={() => {}} />,
+      );
+      await flush();
+      expect(textNodes(container).join(' '), `карточка «Руководитель готов» не отрисована (isMobile=${isMobile})`)
+        .toContain('Руководитель готов');
+      // В готовом состоянии есть обе кнопки
+      const later = findByText(container, 'BUTTON', 'Позже');
+      expect(later, `кнопка «Позже» не найдена (isMobile=${isMobile})`).toBeTruthy();
+      click(later as Node);
+      await flush();
+      // Прежний ключ записан — тот же, что у ветки «нет руководителя»
+      expect(store.get('cc_project_intro_dismissed:p1'), `ключ не записан (isMobile=${isMobile})`).toBe('1');
+      // Карточка спрятана сразу
+      expect(textNodes(container).join(' '), `карточка не спряталась после «Позже» (isMobile=${isMobile})`)
+        .not.toContain('Руководитель готов');
+      // Ремоунт (reload) — не возвращается: состояние читается из localStorage при монтировании
+      root.unmount();
+      const remounted = mount(
+        <LeadCard projectId="p1" projectOwnerId="u1" defaultPersonaId="pa" presetKey="docs" isMobile={isMobile} onOpenChat={() => {}} />,
+      );
+      await flush();
+      expect(textNodes(remounted.container).join(' '), `после reload карточка вернулась (isMobile=${isMobile})`)
+        .not.toContain('Руководитель готов');
+      remounted.root.unmount();
+      store.clear();
+    }
+  });
+
+  // Разведение с баннером ProjectIntroCard не сломано: dismissed гасит обе ветки,
+  // а не только «нет руководителя» — при готовом состоянии карточка молчит, слот
+  // остаётся за баннером знакомства.
+  it('dismissed не поднимает готовую карточку в слот баннера (introState=done)', async () => {
+    store.set('cc_project_intro_dismissed:p1', '1');
+    const { container } = mount(
+      <LeadCard projectId="p1" projectOwnerId="u1" defaultPersonaId="pa" presetKey="docs" introState="done" isMobile />,
+    );
+    await flush();
+    expect(textNodes(container).join(' ')).toBe('');
+  });
+});
+
 // В4д (R-В4 major 1): «Открыть чат» руководителя действительно открывает чат.
 // Дефект прошлого круга: WorkspacePage не передавал onOpenChat ни в одно из двух
 // мест карточки — кнопка финала рендерилась с onClick=undefined, т. е. была

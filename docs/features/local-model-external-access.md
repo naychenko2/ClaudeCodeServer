@@ -49,7 +49,9 @@ curl -sN https://<хост>/ext/llm/v1/chat/completions \
 
 ## Конфигурация
 
-Секция `ExternalLlm` (читается живьём, выключение без рестарта):
+Секция `ExternalLlm` (читается живьём, выключение без рестарта). Секция `ExternalLlm`
+в appsettings.json не заведена; включение — через appsettings.Local.json (адрес движка
+машинно-специфичен):
 
 ```json
 {

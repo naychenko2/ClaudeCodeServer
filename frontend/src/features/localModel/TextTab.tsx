@@ -47,33 +47,15 @@ import {
   type StatusTone, type WhoRow,
 } from './format';
 import type { CloudAnswerSpeedState } from './useCloudAnswerSpeed';
+import { Card } from './Card';
 import { DutyBlock } from './DutyBlock';
 import { FarmKpiCard } from './FarmKpiCard';
 import { useAllProjects } from '../projects/useAllProjects';
 import { HwLinkRow } from './HwLinkRow';
 import { ThroughputChart, WindowToggle, type Window } from './ThroughputChart';
 
-// === Оболочка секции ===
-// Карточка: C.bgWhite (тот же фон, что у карточек соседних панелей и контентной
-// зоны), рамка C.borderLight, R.xl, паддинг SP.md. Заголовок —
-// 11 / 700 / uppercase / C.textMuted.
-function Card({ title, right, hint, children }: { title: string; right?: React.ReactNode; hint?: string; children?: React.ReactNode }) {
-  return (
-    <section style={{
-      background: C.bgWhite, border: `1px solid ${C.borderLight}`, borderRadius: R.xl, padding: SP.md,
-    }}>
-      {/* flexWrap — на 320 переключатель окна уходит под заголовок, а не сжимает его (макет §6) */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: SP.sm, marginBottom: SP.sm }}>
-        <h3 title={hint} style={{
-          margin: 0, fontSize: 11, fontWeight: 700, textTransform: 'uppercase',
-          letterSpacing: '0.06em', color: C.textSecondary,
-        }}>{title}</h3>
-        {right}
-      </div>
-      {children}
-    </section>
-  );
-}
+// Карточка-секция — общий features/localModel/Card.tsx (вынесена по спецификации макета
+// «Доступ»: вкладки «LLM» и «Доступ» используют одну форму, стили не копируются).
 
 // «Движок {имя} это не сообщает» / «Движок этого не сообщает» — вместо блока,
 // чьё поле движок не отдал (не рисовать нули: ноль — это значение, а не

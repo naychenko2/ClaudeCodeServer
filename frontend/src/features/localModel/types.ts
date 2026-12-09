@@ -600,3 +600,73 @@ export interface CloudAnswerSpeedResponse {
   minTokensForMedian: number;
   models: CloudAnswerSpeedModel[];
 }
+
+// === Внешний доступ (вкладка «Доступ», фича «Локальная модель как внешний LLM-провайдер») ===
+// DTO бэкенда — ExternalLlmKeysController.cs (шаг Ф2): ни хеша, ни секрета в списках нет —
+// стор хранит только SHA-256-хеш и префикс для узнавания; секрет живёт ровно один раз,
+// в ответе на POST.
+
+// Запись ключа площадки (GET /api/admin/external-llm/keys).
+export interface ExternalKeyRecord {
+  id: string;
+  name: string;
+  // Префикс для узнавания вида «ccsk_7f3a9c2e…» — не секрет
+  prefix: string;
+  createdAt: string;          // ISO UTC
+  createdBy: string;
+  lastUsedAt: string | null;  // null — запросов не было
+  revokedAt: string | null;   // null — активен
+  revokedBy: string | null;
+  allowedModels: string[] | null;
+  monthlyTokenLimit: number | null; // null — без лимита
+  dailyTokenLimit: number | null;   // null — без лимита
+  note: string | null;
+}
+
+// Строка расхода за текущие сутки и месяц (GET /api/admin/external-llm/usage).
+export interface ExternalUsageRow {
+  keyId: string;
+  name: string;
+  monthTokens: number;
+  dailyTokens: number;
+  monthlyTokenLimit: number | null;
+  dailyTokenLimit: number | null;
+  // Оценка движка, а не факт: «≈» перед числом и пунктирная полоса. Бэкенд пока не
+  // отдаёт (наблюдатель Ф3 всегда даёт Estimated=false, ручка usage поле не несёт) —
+  // поле необязательное: UI загорится, когда бэкенд его добавит; до тех пор все
+  // значения точные.
+  estimated?: boolean;
+}
+
+// Статус движка — необязательное поле `engine` в ответе списка ключей (продуктовое
+// умолчание карточки Ф6; разрез a705a20b §7). Бэкенд пока не отдаёт (фасад — шаг Ф4):
+// до тех пор engine === null и баннер «Движок недоступен» не показывается — вранья
+// о состоянии движка фронт не выдумывает.
+export interface ExternalEngineStatus {
+  // Имя модели наружу (то, что клиент пишет в поле model)
+  model: string | null;
+  online: boolean;
+  // Момент, когда движок перестал отвечать (ISO): «не отвечает с 14:02».
+  // Нет момента — баннер без времени.
+  downSince?: string | null;
+}
+
+// Тело POST /api/admin/external-llm/keys: выдача ключа площадки.
+export interface CreateExternalKeyInput {
+  name: string;
+  monthlyTokenLimit?: number | null;
+  dailyTokenLimit?: number | null;
+}
+
+// Ответ POST: секрет (полный ключ ccsk_…) живёт ТОЛЬКО здесь — повторить его нельзя,
+// в сторе только хеш; при утере ключа остаются отзыв и перевыпуск.
+export interface IssuedExternalKey {
+  key: string;
+  record: ExternalKeyRecord;
+}
+
+// Тело PATCH /api/admin/external-llm/keys/{id}: правка квот (null — снять потолок).
+export interface ExternalKeyLimits {
+  monthlyTokenLimit?: number | null;
+  dailyTokenLimit?: number | null;
+}

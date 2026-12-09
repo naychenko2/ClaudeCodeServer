@@ -8,6 +8,12 @@
 import { request } from '../../lib/offline';
 import type {
   CloudAnswerSpeedResponse,
+  CreateExternalKeyInput,
+  ExternalEngineStatus,
+  ExternalKeyLimits,
+  ExternalKeyRecord,
+  ExternalUsageRow,
+  IssuedExternalKey,
   LocalModelEngine,
   LocalModelEngineName,
   LocalModelMedia,
@@ -199,3 +205,66 @@ export type { MediaHistoryRecord, MediaHistoryPage, MediaHistoryQuery };
 export function fetchCloudAnswerSpeed(): Promise<CloudAnswerSpeedResponse> {
   return request<CloudAnswerSpeedResponse>('/spend/answer-speed', { live: true });
 }
+
+// === Внешний доступ (вкладка «Доступ»): админ-REST api/admin/external-llm (шаг Ф2) ===
+// Отдельные функции, а не методы localModelApi: эндпоинты живут в админском разделе
+// (тот же приём, что у fetchCloudAnswerSpeed выше). Все — [Authorize(Roles="admin")];
+// вкладка не-админу не показывается, но и без этого эндпоинты ответили бы 403.
+
+// Нормализованный ответ списка ключей. Текущий бэкенд (Ф2, ExternalLlmKeysController)
+// отдаёт голый массив записей; продуктовое умолчание карточки Ф6 говорит, что статус
+// движка приходит полем `engine` в ответе списка ключей (фасад — шаг Ф4), а публичный
+// базовый URL может переопределяться сервером (открытый вопрос #6 макета). Адаптер
+// читает обе формы: массив → keys, engine/publicBaseUrl null (баннер «Движок
+// недоступен» и переопределение хоста не показываются — бэкенд их ещё не несёт);
+// объект → keys + engine + publicBaseUrl.
+export interface ExternalKeysResult {
+  keys: ExternalKeyRecord[];
+  engine: ExternalEngineStatus | null;
+  publicBaseUrl: string | null;
+}
+
+// Список ключей площадок: без хешей и секретов, новые первыми.
+// live: true — список отвечает за «кто подключён СЕЙЧАС»: из офлайн-кэша подставленный
+// список показал бы отозванный ключ как живой.
+export async function fetchExternalKeys(): Promise<ExternalKeysResult> {
+  const res = await request<ExternalKeyRecord[] | (ExternalKeysResult & { keys?: ExternalKeyRecord[] })>(
+    '/admin/external-llm/keys', { live: true },
+  );
+  if (Array.isArray(res)) return { keys: res, engine: null, publicBaseUrl: null };
+  return {
+    keys: res.keys ?? [],
+    engine: res.engine ?? null,
+    publicBaseUrl: res.publicBaseUrl ?? null,
+  };
+}
+
+// Расход по ключам за текущие сутки и месяц (до первого внешнего запроса — нули).
+export function fetchExternalUsage(): Promise<ExternalUsageRow[]> {
+  return request<ExternalUsageRow[]>('/admin/external-llm/usage', { live: true });
+}
+
+// Выдать ключ площадки. Единственный ответ, где живёт секрет: повторить его нельзя.
+// Ошибка валидации бэкенда — 400 с текстом причины по-русски (err.error → message).
+export function createExternalKey(input: CreateExternalKeyInput): Promise<IssuedExternalKey> {
+  return request<IssuedExternalKey>('/admin/external-llm/keys', {
+    method: 'POST', body: JSON.stringify(input),
+  });
+}
+
+// Правка квот ключа (null — снять потолок). 404 — ключа нет.
+export function updateExternalKeyLimits(id: string, limits: ExternalKeyLimits): Promise<ExternalKeyRecord> {
+  return request<ExternalKeyRecord>(`/admin/external-llm/keys/${encodeURIComponent(id)}`, {
+    method: 'PATCH', body: JSON.stringify(limits),
+  });
+}
+
+// Мягкий отзыв: запись остаётся надгробием ради истории, действует сразу.
+// Повторный отзыв идемпотентен; 404 — ключа нет.
+export function revokeExternalKey(id: string): Promise<{ id: string; revoked: boolean }> {
+  return request<{ id: string; revoked: boolean }>(`/admin/external-llm/keys/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export type { ExternalKeyRecord, ExternalUsageRow, ExternalEngineStatus, CreateExternalKeyInput, IssuedExternalKey, ExternalKeyLimits };

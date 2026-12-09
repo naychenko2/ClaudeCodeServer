@@ -485,3 +485,72 @@ export function cloudSpeedTpsHint(): string {
   return CLOUD_SPEED_DEFINITION_HINT;
 }
 
+// === Внешний доступ (вкладка «Доступ»): токены, даты, порог квоты ===
+// Формат чисел — по спецификации макета local-model-external-access-v1 (§ «Ключи площадок»):
+// < 1 000 — «840»; < 1 000 000 — «12,4 тыс.»; иначе — «1,24 млн» / «38,5 млн».
+// Десятичный разделитель — запятая. Хвостовые нулы снимаются («38,50» → «38,5»,
+// «120,00» → «120»): макет показывает и «38,5 млн», и «120 млн» без хвоста.
+// Это НЕ formatTokens из components/feature/FeatureStatsFormat.ts («1,2М»/«640 тыс.»):
+// там другой формат и другая фича — совпадение имени между модулями случайное.
+export function formatTokens(n: number): string {
+  if (!Number.isFinite(n)) return '—';
+  const abs = Math.abs(n);
+  if (abs < 1_000) return String(Math.round(n));
+  if (abs < 1_000_000) return `${trimNum(n / 1_000, 1)} тыс.`;
+  return `${trimNum(n / 1_000_000, 2)} млн`;
+}
+
+// Десятичное с запятой, не больше max знаков; хвостовые нулы ДРОБНОЙ части снимаются
+// («38,50» → «38,5», «120,00» → «120»). Целые нули не трогаем: toFixed всегда даёт
+// точку, поэтому срез нулей делается только после проверки наличия точки.
+function trimNum(n: number, max: number): string {
+  let s = n.toFixed(max);
+  if (s.includes('.')) s = s.replace(/0+$/, '').replace(/\.$/, '');
+  return s.replace('.', ',');
+}
+
+// Короткие месяцы в родительном падеже — «создан 2 дек», «отозван 5 дек» (макет).
+const MONTH_GEN_SHORT = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+
+// «создан 2 дек» / «отозван 5 дек» — короткий день и месяц; год только если не этот.
+export function formatKeyDate(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const sameYear = d.getFullYear() === now.getFullYear();
+  const dayMonth = `${d.getDate()} ${MONTH_GEN_SHORT[d.getMonth()]}`;
+  return sameYear ? dayMonth : `${dayMonth} ${d.getFullYear()}`;
+}
+
+// «последний запрос сегодня, 14:32» / «вчера, 20:41» / «20 ноя»; запросов не было —
+// «запросов не было» (макет § «Ключи площадок»). Время — локальное (часы браузера):
+// даты приходят в ISO UTC, а «сегодня/вчера» админ читает по своим часам.
+export function formatLastUsed(iso: string | null | undefined): string {
+  if (!iso) return 'запросов не было';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'запросов не было';
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const t = d.getTime();
+  if (t >= startOfToday) return `сегодня, ${hm}`;
+  if (t >= startOfToday - 86_400_000) return `вчера, ${hm}`;
+  return `${d.getDate()} ${MONTH_GEN_SHORT[d.getMonth()]}`;
+}
+
+// === Порог квоты (макет, решение #7): < 80 % — accent, 80–99 % — warning, 100 % — danger ===
+// Цвет — не единственный сигнал: у 100 % у подписи появляется «· исчерпана», число остаётся.
+export type QuotaTone = 'accent' | 'warning' | 'danger';
+
+export function quotaPercent(used: number, limit: number | null | undefined): number | null {
+  if (limit == null || limit <= 0) return null; // без лимита — полосы нет
+  return Math.min(100, Math.max(0, (used / limit) * 100));
+}
+
+export function quotaTone(pct: number): QuotaTone {
+  if (pct >= 100) return 'danger';
+  if (pct >= 80) return 'warning';
+  return 'accent';
+}
+

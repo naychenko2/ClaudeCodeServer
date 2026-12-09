@@ -20,6 +20,7 @@ import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 import { ChatList } from '../ChatList';
 import { IntroInviteCard } from '../../features/onboarding/IntroInviteCard';
+import { C } from '../../lib/design';
 import type { Persona, Session } from '../../types';
 
 // signalr: как в ChatList.memo.test.ts — подписки не открывают соединение
@@ -161,10 +162,10 @@ const persona = (over: Partial<Persona> = {}): Persona => ({
   ...over,
 } as Persona);
 
-async function mountMobile(opts: { chats?: Session[]; activeId?: string | null; scrollHeader?: ReactNode } = {}) {
+async function mountMobile(opts: { chats?: Session[]; activeId?: string | null; scrollHeader?: ReactNode; groupBy?: string } = {}) {
   store.clear();
-  // Плоский список (groupBy 'none') — строки без группировки по дням
-  store.set('cc_chat_filters:global', JSON.stringify({ groupBy: 'none', sortOrder: 'newest' }));
+  // По умолчанию плоский список (groupBy 'none') — строки без группировки по дням
+  store.set('cc_chat_filters:global', JSON.stringify({ groupBy: opts.groupBy ?? 'none', sortOrder: 'newest' }));
   const container = new _FakeNode();
   const root = createRoot(container);
   await act(async () => {
@@ -203,11 +204,70 @@ describe('Р-8: мобильные строки чатов — во всю ши�
   });
 
   it('активная строка сохраняет заливку состояния', async () => {
-    const { container, root } = await mountMobile({ activeId: 'c1' });
+    // Спокойный статус (finished, alpha=0): заливка активного показывается.
+    // Под переливом (hasGlow) её гасит правило R-Р8х 2 — см. ниже
+    const { container, root } = await mountMobile({
+      chats: [sChat('c1', { status: 'finished' }), sChat('c2', { status: 'finished' })],
+      activeId: 'c1',
+    });
     const row = cardInnerLayer(container, 'CL c1');
     expect(row).toBeTruthy();
     // Активное состояние — не фон-остров, а заливка выбора (accentMuted)
     expect(row!.style.background).toContain('accent-muted');
+    root.unmount();
+  });
+});
+
+describe('Р-Р8х: разделитель только между соседями и hasGlow под активным чатом', () => {
+  it('плоский список: линия у соседей есть, у последней строки нет', async () => {
+    const { container, root } = await mountMobile({ chats: [sChat('c1'), sChat('c2')] });
+    const row1 = cardInnerLayer(container, 'CL c1');
+    const row2 = cardInnerLayer(container, 'CL c2');
+    expect(row1, 'первая строка найдена').toBeTruthy();
+    expect(row2, 'последняя строка найдена').toBeTruthy();
+    // Мутация «вернуть линию на каждой строке» краснит: хвостовая строка снова с чертой
+    expect(row1!.style.borderBottom).toBe(`1px solid ${C.borderLight}`);
+    expect(row2!.style.borderBottom).toBe('none');
+    root.unmount();
+  });
+
+  it('группировка по дням: у последней строки каждой группы линии нет, между соседями — есть', async () => {
+    const today = new Date();
+    const yesterday = new Date(today.getTime() - 86_400_000);
+    const iso = (d: Date) => d.toISOString();
+    const { container, root } = await mountMobile({
+      groupBy: 'days',
+      chats: [
+        // Два чата сегодняшнего дня (одна группа) + один вчерашний (вторая группа)
+        sChat('c1', { createdAt: iso(today), updatedAt: iso(today) }),
+        sChat('c2', { createdAt: iso(today), updatedAt: iso(today) }),
+        sChat('c3', { createdAt: iso(yesterday), updatedAt: iso(yesterday) }),
+      ],
+    });
+    const row1 = cardInnerLayer(container, 'CL c1');
+    const row2 = cardInnerLayer(container, 'CL c2');
+    const row3 = cardInnerLayer(container, 'CL c3');
+    expect(row1).toBeTruthy();
+    expect(row2).toBeTruthy();
+    expect(row3).toBeTruthy();
+    // Внутри группы дней линия между соседями
+    expect(row1!.style.borderBottom).toBe(`1px solid ${C.borderLight}`);
+    // У последней строки группы линия НЕ соседствует с подписью следующего дня — её нет
+    expect(row2!.style.borderBottom).toBe('none');
+    expect(row3!.style.borderBottom).toBe('none');
+    root.unmount();
+  });
+
+  it('hasGlow + активная строка: под переливом заливка не показывается (зеркало cardBg)', async () => {
+    // 'working' — статусный перелив (STATUS_GLOW.working.alpha=60, breath)
+    const { container, root } = await mountMobile({
+      chats: [sChat('c1', { status: 'working' }), sChat('c2', { status: 'finished' })],
+      activeId: 'c1',
+    });
+    const row = cardInnerLayer(container, 'CL c1');
+    expect(row).toBeTruthy();
+    // Мутация «вернуть isActive ? accentMuted» краснит: заливка под переливом вернулась
+    expect(row!.style.background).toBe('transparent');
     root.unmount();
   });
 });

@@ -334,12 +334,15 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
   }, [mobileVisible, groupBy, sortOrder]);
 
   // Карточка мобильной строки: без свайп-механики (её заменяет «⋮» 40),
-  // с переключателем превью из шторки «Вид»
-  const renderMobileCard = (chat: Session) => (
+  // с переключателем превью из шторки «Вид».
+  // isLast — последняя строка списка/группы: линия-разделитель снизу не рисуется
+  // (макет .row + .row: линия только между соседями, R-Р8х 1)
+  const renderMobileCard = (chat: Session, isLast = false) => (
     <ChatCard
       key={chat.id}
       session={chat}
       mobileRow
+      isLastRow={isLast}
       showPreview={showPreview}
       isActive={chat.id === activeId}
       isMobile
@@ -752,11 +755,13 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
             mobileGroups.map(g => (
               <div key={g.title} style={{ marginBottom: 6, display: 'flow-root' }}>
                 <ListDateDivider title={g.title} plain />
-                {g.items.map(renderMobileCard)}
+                {/* Линия — только между соседями группы: у последней строки дня
+                    её нет, группу отделяет подпись-капс (R-Р8х 1) */}
+                {g.items.map((chat, i) => renderMobileCard(chat, i === g.items.length - 1))}
               </div>
             ))
           ) : (
-            mobileFlat.map(renderMobileCard)
+            mobileFlat.map((chat, i) => renderMobileCard(chat, i === mobileFlat.length - 1))
           )}
         </div>
         {dialogs}

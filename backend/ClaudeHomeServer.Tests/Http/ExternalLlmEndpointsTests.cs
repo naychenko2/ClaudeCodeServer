@@ -263,6 +263,35 @@ public sealed class ExternalLlmEndpointsTests : IClassFixture<ExternalLlmEndpoin
             "дробное сверх потолка читается как double и клампится");
     }
 
+    // Дельта R-Ф4 (71cdffee): дробное max_tokens в допустимом диапазоне (0, потолок]
+    // доезжает до движка ЦЕЛЫМ к Ceiling — строгий валидатор движка (pydantic strict)
+    // отклонило бы дробное 400. Резерв квоты считает тем же Ceiling
+    // (MaxTokensRequested, ExternalLlmEndpoints.cs:225) — тело и учёт согласованы.
+    // Мутация: убрать ветку else if (Ceiling) → 500.5 доедет дробным, GetInt64
+    // бросит InvalidOperationException — тест покраснеет.
+    [Fact]
+    public async Task Нормализация_MaxTokensДробноеВДиапазоне_ДоДвижкаЦелоеCeiling()
+    {
+        _host.Upstream.Reset();
+        var (key, _, _) = await IssueKeyAsync("кламп-дробное-в-диапазоне");
+
+        var resp = await _client.SendAsync(FacadeRequest("/ext/llm/v1/chat/completions", key, new
+        {
+            model = Model,
+            messages = Array.Empty<object>(),
+            max_tokens = 500.5,
+            max_completion_tokens = 0.4,
+        }));
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var seen = _host.Upstream.Received.Single();
+        var sent = JsonNode.Parse(seen.Body)!.AsObject();
+        sent["max_tokens"]!.GetValue<JsonElement>().GetInt64().Should().Be(501,
+            "дробное в диапазоне округляется к Ceiling — дробное строгий валидатор движка отклонил бы");
+        sent["max_completion_tokens"]!.GetValue<JsonElement>().GetInt64().Should().Be(1,
+            "0.4 → 1: резерв квоты и тело запроса согласованы (тот же Ceiling)");
+    }
+
     [Fact]
     public async Task ТелоСверхЛимита_413_ИБэкендНеВызван()
     {
@@ -427,11 +456,18 @@ public sealed class ExternalLlmEndpointsTests : IClassFixture<ExternalLlmEndpoin
         private readonly CancellationTokenSource _cts = new();
         private readonly Task _loop;
         private ManualResetEventSlim? _gate;
+        private volatile bool _probeDisconnect;
 
         public string BaseUrl { get; }
         public int RequestCount;
         public ConcurrentQueue<(string Path, string Body)> Received { get; } = new();
         public bool GateReleased => _gate?.IsSet ?? false;
+
+        // Сигнал теста отмены: фасад оборвал соединение с движком (запись в поток
+        // упала). Пересоздаётся в Reset — TCS однократен.
+        public TaskCompletionSource<bool> DisconnectObserved { get; private set; } = NewTcs();
+        private static TaskCompletionSource<bool> NewTcs() =>
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public FakeUpstream()
         {
@@ -448,10 +484,20 @@ public sealed class ExternalLlmEndpointsTests : IClassFixture<ExternalLlmEndpoin
             Interlocked.Exchange(ref RequestCount, 0);
             Received.Clear();
             _gate = null;
+            _probeDisconnect = false;
+            DisconnectObserved = NewTcs();
         }
 
         public void ArmGate() => _gate = new ManualResetEventSlim(false);
         public void ReleaseGate() => _gate?.Set();
+
+        // Ворота + зонд разрыва (тест отмены клиента): после открытия ворот движок
+        // пробует писать в поток, пока соединение не оборвётся или не истечёт дедлайн.
+        public void ArmGateWithDisconnectProbe()
+        {
+            _gate = new ManualResetEventSlim(false);
+            _probeDisconnect = true;
+        }
 
         private async Task AcceptLoopAsync()
         {
@@ -499,6 +545,34 @@ public sealed class ExternalLlmEndpointsTests : IClassFixture<ExternalLlmEndpoin
                         {
                             try { gate.Wait(_cts.Token); }
                             catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException) { }
+                        }
+                        if (_probeDisconnect)
+                        {
+                            // Тест отмены: после отмены клиента фасад РВЁТ соединение с
+                            // движком (ctx.RequestAborted прошит в ReadAsync потока).
+                            // Пробуем писать, пока соединение не оборвётся: первая запись
+                            // может «уйти в буфер» до RST — ловим на последующих. Дедлайн
+                            // 5 с: если соединение живо — сигнал не ставится, тест
+                            // покраснеет на Wait(false).
+                            var observed = DisconnectObserved;
+                            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+                            while (DateTime.UtcNow < deadline)
+                            {
+                                try
+                                {
+                                    await context.Response.OutputStream.WriteAsync(
+                                        Encoding.UTF8.GetBytes("""data: {"delta":"проба"}""" + "\n\n"));
+                                    await context.Response.OutputStream.FlushAsync();
+                                }
+                                catch (Exception ex) when (ex is IOException or HttpListenerException or ObjectDisposedException)
+                                {
+                                    observed.TrySetResult(true);
+                                    return;
+                                }
+                                await Task.Delay(20);
+                            }
+                            observed.TrySetResult(false);
+                            return;
                         }
                         await context.Response.OutputStream.WriteAsync(
                             Encoding.UTF8.GetBytes("""data: {"delta":"второе"}""" + "\n\n"));
@@ -598,5 +672,216 @@ public sealed class ExternalLlmDisabledTests : IClassFixture<ExternalLlmDisabled
                 Content = JsonContent.Create(new { model = "test-model", messages = Array.Empty<object>() }),
             });
         resp.StatusCode.Should().Be(HttpStatusCode.NotFound, "ExternalLlm:Enabled=false — 404 раньше ключа: {0}", path);
+    }
+}
+
+// Хвост Ф4 (ревью R-Ф4): 503-ветка HttpRequestException — движок недоступен
+// (соединение отклоняется): ExternalLlmEndpoints.cs:428-435. Свой хост: адрес
+// мёртвого движка (свободный порт, который НЕ слушается) заводится в конфиге
+// до сборки хоста — как у основного TestHost, только UpstreamBaseUrl ведёт в никуда.
+[Trait("Category", "Host")]
+public sealed class ExternalLlmEngineDownTests : IClassFixture<ExternalLlmEngineDownTests.DeadEngineHost>
+{
+    private const string Model = "test-model";
+
+    private readonly DeadEngineHost _host;
+    private readonly HttpClient _client;
+
+    public ExternalLlmEngineDownTests(DeadEngineHost host)
+    {
+        _host = host;
+        _client = host.CreateClient();
+    }
+
+    // Движок не ответил: 503 «Локальная модель сейчас недоступна» + Retry-After: 30,
+    // тело — родной формат протокола (api_error / service_unavailable).
+    [Fact]
+    public async Task ДвижокНедоступен_503_ФорматAnthropic()
+    {
+        var (key, _, _) = await IssueKeyAsync("движок-упал");
+
+        var resp = await _client.SendAsync(
+            FacadeRequest("/ext/llm/v1/messages", key,
+                new { model = Model, messages = Array.Empty<object>() }));
+        resp.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        resp.Headers.TryGetValues("Retry-After", out var retry).Should().BeTrue();
+        retry!.Single().Should().Be("30");
+        var err = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        err.GetProperty("type").GetString().Should().Be("error");
+        err.GetProperty("error").GetProperty("type").GetString().Should().Be("api_error");
+        err.GetProperty("error").GetProperty("message").GetString()
+            .Should().Be("Локальная модель сейчас недоступна.");
+    }
+
+    [Fact]
+    public async Task ДвижокНедоступен_503_ФорматOpenAI()
+    {
+        var (key, _, _) = await IssueKeyAsync("движок-упал-oai");
+
+        var resp = await _client.SendAsync(
+            FacadeRequest("/ext/llm/v1/chat/completions", key,
+                new { model = Model, messages = Array.Empty<object>() }));
+        resp.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        resp.Headers.TryGetValues("Retry-After", out var retry).Should().BeTrue();
+        retry!.Single().Should().Be("30");
+        var err = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        err.GetProperty("error").GetProperty("code").GetString().Should().Be("service_unavailable");
+        err.GetProperty("error").GetProperty("message").GetString()
+            .Should().Be("Локальная модель сейчас недоступна.");
+    }
+
+    // ─── Вспомогательное (образец ExternalLlmEndpointsTests) ────────────────────────
+
+    private HttpRequestMessage FacadeRequest(string path, string key, object body)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(body) };
+        req.Headers.TryAddWithoutValidation("x-api-key", key);
+        return req;
+    }
+
+    private async Task<(string Key, string Id, string Prefix)> IssueKeyAsync(string name)
+    {
+        var admin = _host.CreateAuthenticatedClient();
+        var resp = await admin.PostAsJsonAsync("/api/admin/external-llm/keys", new
+        {
+            name,
+            allowedModels = new[] { Model },
+        });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        return (
+            body.GetProperty("key").GetString()!,
+            body.GetProperty("record").GetProperty("id").GetString()!,
+            body.GetProperty("record").GetProperty("prefix").GetString()!);
+    }
+
+    public sealed class DeadEngineHost : TestWebApplicationFactory
+    {
+        public DeadEngineHost()
+        {
+            // Порт свободен и НЕ слушается: подключение отклоняется — как упавший vLLM.
+            var port = FreePort();
+            ExtraConfig["ExternalLlm:Enabled"] = "true";
+            ExtraConfig["ExternalLlm:Engines:0:Model"] = Model;
+            ExtraConfig["ExternalLlm:Engines:0:UpstreamBaseUrl"] = $"http://127.0.0.1:{port}";
+            ExtraConfig["ExternalLlm:Engines:0:MaxOutputTokens"] = "1000";
+        }
+
+        private static int FreePort()
+        {
+            var probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            return port;
+        }
+    }
+}
+
+// Хвост Ф4 (ревью R-Ф4, блок «Конкурентность»): отмена клиента прекращает запрос
+// к движку и освобождает соединение — ctx.RequestAborted прошит в SendAsync/ReadAsync
+// (ExternalLlmEndpoints.cs:426, :502).
+//
+// Свой хост на НАСТОЯЩЕМ Kestrel (UseKestrel): инвариант — про обрыв РЕАЛЬНОГО
+// TCP-соединения, а Kestrel и есть продакшн-сервер: обрыв клиента отменяет
+// RequestAborted так же, как в проде.
+//
+// Отмена клиента имитируется ДИСПОЗИЦИЕЙ ответа: токен, переданный в SendAsync,
+// привязан к операции отправки, и его отмена после возврата заголовков соединение
+// НЕ закрывает (проверено экспериментом и на TestServer, и на Kestrel — фасад
+// продолжал стримить, отмена до него не доходила). Dispose закрывает сокет —
+// Kestrel видит обрыв и отменяет RequestAborted.
+//
+// Движок — тот же FakeUpstream с воротами и зондом разрыва: после отмены фасад
+// рвёт соединение с движком, зонд ловит обрыв записи.
+// Мутация: заменить ctx.RequestAborted на CancellationToken.None в цикле стрима
+// (ReadAsync :502 и записи клиенту :513-514) → фасад перестаёт реагировать на
+// отмену, зонд доживает до дедлина, сигнал TrySetResult(false) — тест краснеет
+// (проверено в копии). Убрать токен только в ОДНОМ месте мало: ReadAsync и
+// WriteAsync друг друга подстрахуют — тоже проверено экспериментом.
+[Trait("Category", "Host")]
+public sealed class ExternalLlmClientCancelTests : IClassFixture<ExternalLlmClientCancelTests.CancelHost>
+{
+    private const string Model = "test-model";
+
+    private readonly CancelHost _host;
+    private readonly HttpClient _client;
+
+    public ExternalLlmClientCancelTests(CancelHost host)
+    {
+        _host = host;
+        _client = host.CreateClient();
+    }
+
+    [Fact]
+    public async Task ОтменаКлиента_РвётUpstream_СоединениеОсвобождено()
+    {
+        _host.Upstream.Reset();
+        _host.Upstream.ArmGateWithDisconnectProbe();
+        var (key, _, _) = await IssueKeyAsync("отмена-клиента");
+
+        var resp = await _client.SendAsync(
+            FacadeRequest("/ext/llm/v1/chat/completions", key,
+                new { model = Model, messages = Array.Empty<object>(), stream = true }),
+            HttpCompletionOption.ResponseHeadersRead);
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var reader = new StreamReader(await resp.Content.ReadAsStreamAsync());
+        var first = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        first.Should().StartWith("data: ").And.Contain("первое");
+
+        // Отмена клиента = обрыв TCP-соединения. В HttpClient стрим-ответ прерывается
+        // ДИСПОЗИЦИЕЙ ответа: токен, переданный в SendAsync, привязан к операции
+        // отправки, и его отмена после возврата заголовков соединение НЕ закрывает
+        // (проверено экспериментом на TestServer и Kestrel: фасад продолжал стримить,
+        // отмена до него не доходила). Dispose закрывает сокет — сервер видит обрыв.
+        resp.Dispose();
+
+        _host.Upstream.ReleaseGate();
+
+        (await _host.Upstream.DisconnectObserved.Task.WaitAsync(TimeSpan.FromSeconds(10)))
+            .Should().BeTrue("отмена клиента рвёт запрос к движку: фасад закрыл соединение с upstream");
+    }
+
+    // ─── Вспомогательное (образец ExternalLlmEndpointsTests) ────────────────────────
+
+    private HttpRequestMessage FacadeRequest(string path, string key, object body)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(body) };
+        req.Headers.TryAddWithoutValidation("x-api-key", key);
+        return req;
+    }
+
+    private async Task<(string Key, string Id, string Prefix)> IssueKeyAsync(string name)
+    {
+        var admin = _host.CreateAuthenticatedClient();
+        var resp = await admin.PostAsJsonAsync("/api/admin/external-llm/keys", new
+        {
+            name,
+            allowedModels = new[] { Model },
+        });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        return (
+            body.GetProperty("key").GetString()!,
+            body.GetProperty("record").GetProperty("id").GetString()!,
+            body.GetProperty("record").GetProperty("prefix").GetString()!);
+    }
+
+    public sealed class CancelHost : TestWebApplicationFactory
+    {
+        public ExternalLlmEndpointsTests.FakeUpstream Upstream { get; } = new();
+
+        public CancelHost()
+        {
+            // Настоящий Kestrel на динамическом порту loopback: клиент отменяет
+            // запрос → обрыв TCP → Kestrel отменяет RequestAborted фасада.
+            UseKestrel(k => k.Listen(IPAddress.Loopback, 0));
+            ExtraConfig["ExternalLlm:Enabled"] = "true";
+            ExtraConfig["ExternalLlm:Engines:0:Model"] = Model;
+            ExtraConfig["ExternalLlm:Engines:0:UpstreamBaseUrl"] = Upstream.BaseUrl;
+            ExtraConfig["ExternalLlm:Engines:0:MaxOutputTokens"] = "1000";
+            ExtraConfig["ExternalLlm:MaxBodyBytes"] = (1 << 20).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
     }
 }

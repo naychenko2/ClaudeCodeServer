@@ -686,10 +686,11 @@ public sealed class ExternalLlmBrokenEngineTests : IClassFixture<ExternalLlmBrok
     [Fact]
     public async Task РазрывTCPДвижкаПосредиSSE_РезервВозвращёнИ429НеДушит()
     {
-        // Тело 50 байт → резерв 12; суточный лимит 20. До правки каждый разрыв оставлял
-        // резерв в памяти навсегда: второй запрос (0+12+12 > 20) получил бы 429 до
+        // Тело 50 байт → фасад нормализует в 90 (добавил stream_options.include_usage,
+        // 19010d6fd) → резерв 22; суточный лимит 30. До правки каждый разрыв оставлял
+        // резерв в памяти навсегда: второй запрос (22+22 > 30) получил бы 429 до
         // рестарта. После правки резерв возвращается на ЛЮБОЙ исход — все три проходят.
-        var (key, _) = await IssueKeyAsync("разрыв-tcp", dailyTokenLimit: 20);
+        var (key, _) = await IssueKeyAsync("разрыв-tcp", dailyTokenLimit: 30);
 
         for (var i = 1; i <= 3; i++)
         {

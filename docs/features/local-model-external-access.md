@@ -70,9 +70,9 @@ fail-open, исключений не бросает.
 
 **Потолок.** `max_tokens` общий на размышление и ответ. При эффективном
 `enable_thinking=true` фасад гарантирует ответу не меньше 1024 токенов за бюджетом
-клиента: `max_tokens = min(MaxOutputTokens, max(max_tokens, budget_tokens + 1024))`
+клиента: `max_tokens = min(Engines[].MaxOutputTokens, max(max_tokens, budget_tokens + 1024))`
 (бюджет берётся из `thinking.budget_tokens`); отсутствующий `max_tokens` выставляется
-в `MaxOutputTokens`. На потолке движка размышление может съесть ответ — лечится
+в `Engines[].MaxOutputTokens`. На потолке движка размышление может съесть ответ — лечится
 увеличением `ExternalLlm:Engines[].MaxOutputTokens` в машинном `appsettings.Local.json`.
 
 ## Конфигурация

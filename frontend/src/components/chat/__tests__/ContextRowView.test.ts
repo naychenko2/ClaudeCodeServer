@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 // Без DOM: чипы строки читаем по data-атрибутам статической разметки
 
 import type { FormatModel } from '../../../lib/chatContext/formatTypes';
-import { ContextRowView, ExecMenuBody, rowFacts, showsRow, type ContextRowViewProps, type RowExec, type RowGit } from '../ContextRowView';
+import { ContextRowView, ExecMenuBody, MobileModelChip, rowFacts, showsRow, type ContextRowViewProps, type RowExec, type RowGit } from '../ContextRowView';
 import { dimmedKindItem } from '../../../lib/chatContext/disabledKind';
 import type { ChatContextPrimary, ChatContextRef, ContextKindApi } from '../../../lib/chatContext/types';
 
@@ -146,15 +146,35 @@ describe('ContextRowView', () => {
     expect(h).toContain('data-chip="more"');
   });
 
-  it('телефон: смысловые строки «Где», «С чем», «Подключено», ветка целиком, прокрутки нет', () => {
+  it('телефон: главная строка одна («Где · С чем · Чем»), refs отдельной строкой сверху, прокрутки нет', () => {
     const h = html(props({ isMobile: true, width: 342, refs: [ref('a')], exec }));
     expect(h).toContain('data-ladder-scroll="0"');
     expect(h).not.toContain('overflow-x:auto');
     const lines = [...h.matchAll(/data-row-line="(\w+)"/g)].map(m => m[1]);
-    expect(lines).toEqual(['where', 'what', 'refs']);
+    // Р-2: референсы — отдельная строка над главной; всё прочее (ветка, объект, «Чем») — в одной
+    expect(lines).toEqual(['refs', 'main']);
     expect(h).toContain('feat/video-editor');
     // Тач-цель: чипы на телефоне 28px
     expect(h).toContain('height:28px');
+  });
+
+  it('телефон: референсы не клипаются — у строки refs нет overflow:hidden (2555fa12)', () => {
+    const h = html(props({ isMobile: true, width: 342, refs: [ref('a')] }));
+    const tag = (h.match(/<div\b[^>]*data-row-line="refs"[^>]*>/) ?? [])[0];
+    expect(tag, 'строка refs не найдена').toBeTruthy();
+    expect(tag).toContain('overflow:visible');
+    expect(tag).not.toContain('overflow:hidden');
+  });
+
+  // 2555fa12: тап-слой чипа выходит за визуальные 28 на 6 вверх и вниз. Строки разведены
+  // зазором 12 (`SP.md`) — ровно на эти два выхода, поэтому зоны соседей не пересекаются.
+  // Мутация «вернуть gap: SP.xs (4)» краснит кейс: кромка верхней строки попадает в зону нижней.
+  it('телефон: зазор строк губы разводит тап-зоны соседей (2555fa12)', () => {
+    const h = html(props({ isMobile: true, width: 342, refs: [ref('a')] }));
+    const tag = (h.match(/<div\b[^>]*data-context-row=""[^>]*>/) ?? [])[0];
+    expect(tag, 'губа (data-context-row) не найдена').toBeTruthy();
+    const style = /style="([^"]*)"/.exec(tag!)![1];
+    expect(style, `зазор губы: ${style}`).toContain('gap:12px');
   });
 
   it('телефон + формат: чип «Чем» голый — имя модели без бейджа цены', () => {
@@ -167,20 +187,19 @@ describe('ContextRowView', () => {
     expect(html(props({ isMobile: true, width: 342, exec }))).toContain('>бесплатно<');
   });
 
-  it('телефон: строки без содержимого нет — без объекта и референсов только «Где»', () => {
+  it('телефон: без объекта и референсов главная строка держится веткой', () => {
     const h = html(props({ isMobile: true, width: 342, primary: null, exec: null, refs: [] }));
-    expect([...h.matchAll(/data-row-line="(\w+)"/g)].map(m => m[1])).toEqual(['where']);
+    expect([...h.matchAll(/data-row-line="(\w+)"/g)].map(m => m[1])).toEqual(['main']);
   });
 
-  it('телефон, чистое дерево: ветка подписью без меню, справа «нет изменений»; есть изменения — чип с меню', () => {
+  it('телефон, чистое дерево: ветка подписью без меню; надписи «нет изменений» в одной строке нет', () => {
     const clean = html(props({ isMobile: true, width: 342, git: { ...git, changes: 0, publishN: 0 } }));
     expect(clean).toContain('data-git-bare');
-    expect(clean).toContain('data-git-clean');
-    expect(clean).toContain('>нет изменений<');
+    // Р-2: главная строка одна — подпись «нет изменений» в неё не встаёт
+    expect(clean).not.toContain('data-git-clean');
     expect(clean).not.toContain('lucide-chevron-down');
     const dirty = html(props({ isMobile: true, width: 342 }));
     expect(dirty).not.toContain('data-git-bare');
-    expect(dirty).not.toContain('data-git-clean');
   });
 
   it('плашка «Вернуть» после снятия объекта: текст по макету, отсчёт от срока из стора', () => {
@@ -391,29 +410,65 @@ describe('ContextRowView: чип ветки (Ш10)', () => {
   });
 });
 
-// ДР-2 (К3, дизайн-сверка 87845a16): «Чем» — третья смысловая строка мобильной губы.
-// Прежде чип модели стоял в нижнем ряду композера и налезал на кнопку режима прав.
-// Мутация «убрать строку trailing из мобильной ветки» краснит первый кейс.
-describe('ДР-2: строка «Чем» мобильной губы', () => {
+// ДР-2 (К3, дизайн-сверка 87845a16): чип «Чем отвечает» — часть мобильной губы, а не нижнего
+// ряда композера. Р-2: он встаёт в главную строку «Где · С чем · Чем», а не отдельной строкой.
+// Мутация «вынести trailing в отдельную строку data-row-line=model» краснит кейсы ниже.
+describe('Р-2: главная строка мобильной губы', () => {
   const trailing = createElement('button', { type: 'button', 'data-chip-answer': '' }, 'gpt-5');
+  const lines = (h: string) => [...h.matchAll(/data-row-line="(\w+)"/g)].map(m => m[1]);
 
-  it('на телефоне чип модели — третьей строкой после «Где» и «С чем»', () => {
+  it('на телефоне чип модели стоит в главной строке, третьей по смыслу', () => {
     const h = html(props({ isMobile: true, trailing }));
-    expect(h).toContain('data-row-line="model"');
+    expect(lines(h)).toEqual(['main']);
     expect(h).toContain('data-chip-answer');
-    // порядок губы: Где → С чем → Чем
-    expect(h.indexOf('data-row-line="where"')).toBeLessThan(h.indexOf('data-row-line="what"'));
-    expect(h.indexOf('data-row-line="what"')).toBeLessThan(h.indexOf('data-row-line="model"'));
+    // порядок не нарушен: ветка, объект, чип модели — всё в одной строке, между ними нет других строк
+    expect(h.indexOf('data-chip="git"')).toBeLessThan(h.indexOf('data-chip="primary"'));
+    expect(h.indexOf('data-chip="primary"')).toBeLessThan(h.indexOf('data-chip-answer'));
   });
 
   it('личный чат без ветки и объекта: губа держится ради «Чем» — модель на телефоне не сменить иначе', () => {
     const h = html(props({ isMobile: true, git: null, primary: null, trailing }));
-    expect(h).toContain('data-row-line="model"');
+    expect(lines(h)).toEqual(['main']);
     expect(has(h, 'git')).toBe(false);
     expect(has(h, 'primary')).toBe(false);
   });
 
   it('без trailing и без ветки/объекта строки нет', () => {
     expect(html(props({ isMobile: true, git: null, primary: null }))).toBe('');
+  });
+
+  // Пути инварианта «на мобиле одна смысловая строка при любом составе контекста»
+  it('один main при любом составе контекста (пути 1–6)', () => {
+    const refs2 = [ref('a'), ref('b')];
+    const refs5 = [ref('a'), ref('b'), ref('c'), ref('d'), ref('e')];
+    const cases: [string, Partial<ContextRowViewProps>][] = [
+      ['1: личный чат без ветки и объекта', { git: null, primary: null }],
+      ['2: ветка без объекта', { primary: null }],
+      ['3: ветка + объект', { primary: primary() }],
+      ['4: объект без ветки', { git: null, primary: primary() }],
+      ['5: ветка + объект + 2 refs', { refs: refs2 }],
+      ['6: 5+ refs', { refs: refs5 }],
+    ];
+    for (const [name, over] of cases) {
+      const h = html(props({ isMobile: true, width: 390, trailing, exec, ...over }));
+      const ls = lines(h);
+      expect(ls.filter(x => x === 'main'), `${name}: главная строка одна`).toHaveLength(1);
+      // единственная вторая строка — референсы, и только когда они есть
+      expect(ls.filter(x => x === 'refs'), `${name}: refs отдельной строкой`).toHaveLength(over.refs?.length ? 1 : 0);
+    }
+  });
+
+  it('чип модели: визуал 28, тап-цель 40, footprint 28 — строка не раздувается', () => {
+    // Настоящий чип, а не заглушка trailing: проверяем геометрию компонента
+    const chipNode = createElement(MobileModelChip, {
+      model: 'gpt-5',
+      answerBy: {} as Parameters<typeof MobileModelChip>[0]['answerBy'],
+    });
+    const h = html(props({ isMobile: true, trailing: chipNode }));
+    const tag = (h.match(/<button\b[^>]*data-chip-answer[^>]*>/) ?? [])[0];
+    expect(tag, 'чип модели не найден').toBeTruthy();
+    const style = /style="([^"]*)"/.exec(tag!)![1];
+    expect(Number(/height:([\d.]+)px/.exec(style)?.[1])).toBe(40);
+    expect(style).toContain('margin:-6px');
   });
 });

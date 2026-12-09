@@ -184,12 +184,13 @@ public static class ExternalLlmEndpoints
     }
 
     // max_tokens для резерва (разрез §2): значение после клампа NormalizeBody (оба имени
-    // потолка); поля нет — 0.
+    // потолка); поля нет — 0. Читается тем же TryReadNumber: после клампа в теле может
+    // остаться дробное (0 < значение ≤ потолка), TryGetValue<int> его бы потеряло.
     private static long MaxTokensRequested(JsonObject obj)
     {
         foreach (var name in new[] { "max_tokens", "max_completion_tokens" })
-            if (obj[name] is JsonValue v && v.TryGetValue<int>(out var tokens) && tokens > 0)
-                return tokens;
+            if (obj[name] is JsonValue v && TryReadNumber(v, out var tokens) && tokens > 0)
+                return (long)Math.Ceiling(tokens);
         return 0;
     }
 
@@ -317,7 +318,10 @@ public static class ExternalLlmEndpoints
     // - n — только если поле есть (дефолт и так 1; дописывать n в тело Anthropic-запроса
     //   рискованно — роутер движка может не принять незнакомое поле);
     // - max_tokens и max_completion_tokens — два имени одного потолка (OpenAI переименовал):
-    //   клампим оба, иначе потолок обходится переименованием;
+    //   клампим оба, иначе потолок обходится переименованием. Кламп — для ЛЮБОГО числового
+    //   ввода: целые вне int32 (99999999999) читаются как long, дробные (50000.5) — как
+    //   double; значение ≤ 0 — тоже к потолку (vLLM трактует -1 как «без лимита»);
+    //   нечисловое ("50000", объект, массив) — поле удаляется, движок берёт свой дефолт;
     // - best_of и chat_template удаляются целиком: произвольный Jinja-шаблон от чужого
     //   клиента — вектор нагрузки на GPU. chat_template_kwargs оставляем (это переключатели,
     //   не шаблон).
@@ -325,10 +329,28 @@ public static class ExternalLlmEndpoints
     {
         if (obj.ContainsKey("n")) obj["n"] = 1;
         foreach (var name in new[] { "max_tokens", "max_completion_tokens" })
-            if (obj[name] is JsonValue v && v.TryGetValue<int>(out var tokens) && tokens > maxOutputTokens)
+        {
+            if (!obj.ContainsKey(name)) continue;
+            if (obj[name] is not JsonValue v || !TryReadNumber(v, out var tokens))
+            {
+                obj.Remove(name);
+                continue;
+            }
+            if (tokens <= 0 || tokens > maxOutputTokens)
                 obj[name] = maxOutputTokens;
+        }
         obj.Remove("best_of");
         obj.Remove("chat_template");
+    }
+
+    // Чтение ЛЮБОГО числового ввода JSON: целые — как long (99999999999 в int32 не лезет),
+    // дробные — как double. Строка "50000" числом не считается — false.
+    private static bool TryReadNumber(JsonValue v, out double value)
+    {
+        if (v.TryGetValue<long>(out var l)) { value = l; return true; }
+        if (v.TryGetValue<double>(out var d)) { value = d; return true; }
+        value = 0;
+        return false;
     }
 
     // ─── Прокси ──────────────────────────────────────────────────────────────────────

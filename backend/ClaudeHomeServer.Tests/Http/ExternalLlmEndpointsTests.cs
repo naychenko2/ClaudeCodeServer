@@ -202,11 +202,65 @@ public sealed class ExternalLlmEndpointsTests : IClassFixture<ExternalLlmEndpoin
         var seen = _host.Upstream.Received.Single();
         var sent = JsonNode.Parse(seen.Body)!.AsObject();
         sent["n"]!.GetValue<int>().Should().Be(1, "несколько до completions — роскошь, которую GPU снаружи не выдаёт");
-        sent["max_tokens"]!.GetValue<int>().Should().Be(MaxOutputTokens);
-        sent["max_completion_tokens"]!.GetValue<int>().Should().Be(MaxOutputTokens, "второе имя того же потолка");
+        // GetInt64, не GetValue<int>: кламп вернул бы число, не гарантированно влезающее в int32.
+        sent["max_tokens"]!.GetValue<JsonElement>().GetInt64().Should().Be(MaxOutputTokens);
+        sent["max_completion_tokens"]!.GetValue<JsonElement>().GetInt64().Should().Be(MaxOutputTokens, "второе имя того же потолка");
         sent.ContainsKey("best_of").Should().BeFalse();
         sent.ContainsKey("chat_template").Should().BeFalse("произвольный Jinja-шаблон от чужого клиента — опасный параметр");
         sent["chat_template_kwargs"].Should().NotBeNull("переключатели — не шаблон, их оставляем");
+    }
+
+    // Д-Ф4 (ревью R-Ф4, robustness): кламп — для ЛЮБОГО числового ввода. TryGetValue<int>
+    // молча не срабатывает на 99999999999 (вне int32) и на дробном, а -1 проходил бы
+    // дальше как есть — vLLM трактует -1 как «без лимита».
+    // Мутация: вернуть старое условие (TryGetValue<int> && tokens > maxOutputTokens) →
+    // -1 и 99999999999 доедут до движка как есть, тест покраснеет.
+    [Fact]
+    public async Task Нормализация_MaxTokensЛюбоеЧисло_КлампитсяKPotolku()
+    {
+        _host.Upstream.Reset();
+        var (key, _, _) = await IssueKeyAsync("кламп-числа");
+
+        var resp = await _client.SendAsync(FacadeRequest("/ext/llm/v1/chat/completions", key, new
+        {
+            model = Model,
+            messages = Array.Empty<object>(),
+            max_tokens = -1,
+            max_completion_tokens = 99_999_999_999L, // вне int32
+        }));
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var seen = _host.Upstream.Received.Single();
+        var sent = JsonNode.Parse(seen.Body)!.AsObject();
+        sent["max_tokens"]!.GetValue<JsonElement>().GetInt64().Should().Be(MaxOutputTokens,
+            "-1 клампится к потолку: vLLM трактует -1 как «без лимита»");
+        sent["max_completion_tokens"]!.GetValue<JsonElement>().GetInt64().Should().Be(MaxOutputTokens,
+            "число вне int32 читается как long и клампится");
+    }
+
+    // Нечисловое max_tokens ("50000" строкой) — поле удаляется (движок берёт свой дефолт),
+    // дробное сверх потолка — клампится. Мутация: не удалять нечисловое поле → ContainsKey
+    // вернёт true, тест покраснеет.
+    [Fact]
+    public async Task Нормализация_MaxTokensНечисловое_ПолеУдаленоДробноеКлампится()
+    {
+        _host.Upstream.Reset();
+        var (key, _, _) = await IssueKeyAsync("кламп-нечисловое");
+
+        var resp = await _client.SendAsync(FacadeRequest("/ext/llm/v1/chat/completions", key, new
+        {
+            model = Model,
+            messages = Array.Empty<object>(),
+            max_tokens = "50000",
+            max_completion_tokens = 50_000.5,
+        }));
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var seen = _host.Upstream.Received.Single();
+        var sent = JsonNode.Parse(seen.Body)!.AsObject();
+        sent.ContainsKey("max_tokens").Should().BeFalse("строка «50000» — не число, поле удалено");
+        sent["max_completion_tokens"]!.GetValue<JsonElement>().GetInt64().Should().Be(MaxOutputTokens,
+            "дробное сверх потолка читается как double и клампится");
     }
 
     [Fact]

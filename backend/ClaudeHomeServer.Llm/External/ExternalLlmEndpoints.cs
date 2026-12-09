@@ -148,7 +148,7 @@ public static class ExternalLlmEndpoints
             return;
         }
 
-        NormalizeBody(obj, engine.MaxOutputTokens);
+        NormalizeBody(obj, engine.MaxOutputTokens, protocol);
 
         // OpenAI-стрим (разрез §3): фасад сам добавляет stream_options.include_usage=true —
         // иначе движок не отдаёт usage, и расход считается оценкой (байты потока / 4).
@@ -347,6 +347,8 @@ public static class ExternalLlmEndpoints
     }
 
     // Нормализация опасных параметров (разрез §1, «Опасные параметры»):
+    // - thinking (Anthropic-путь) — см. NormalizeThinking: поле удаляется, размышление
+    //   включается chat_template_kwargs.enable_thinking, max_tokens клампится потолком;
     // - n — только если поле есть (дефолт и так 1; дописывать n в тело Anthropic-запроса
     //   рискованно — роутер движка может не принять незнакомое поле);
     // - max_tokens и max_completion_tokens — два имени одного потолка (OpenAI переименовал):
@@ -360,8 +362,12 @@ public static class ExternalLlmEndpoints
     // - best_of и chat_template удаляются целиком: произвольный Jinja-шаблон от чужого
     //   клиента — вектор нагрузки на GPU. chat_template_kwargs оставляем (это переключатели,
     //   не шаблон).
-    private static void NormalizeBody(JsonObject obj, int maxOutputTokens)
+    private static void NormalizeBody(JsonObject obj, int maxOutputTokens, Protocol protocol)
     {
+        // Порядок: thinking → потолок → существующие клампы (они остаются последними).
+        // OpenAI-путь не трогаем: reasoning_effort и потолок там — отдельная документация.
+        if (protocol == Protocol.Anthropic)
+            NormalizeThinking(obj, maxOutputTokens);
         if (obj.ContainsKey("n")) obj["n"] = 1;
         foreach (var name in new[] { "max_tokens", "max_completion_tokens" })
         {
@@ -382,12 +388,74 @@ public static class ExternalLlmEndpoints
         obj.Remove("chat_template");
     }
 
+    // Нормализация размышления Anthropic-запроса (S2). Факты движка (прямые запросы
+    // 09.12.2026): стандартное thinking:{type:"enabled",budget_tokens:N} движок
+    // ИГНОРИРУЕТ (размышления нет, один text-блок), а валидатор бюджета на
+    // budget_tokens<1024 отдаёт 400 — поле удаляется из тела ВСЕГДА. Думать движок
+    // начинает только при chat_template_kwargs.enable_thinking=true.
+    // Потолок: при enable_thinking=true размышление и ответ делят один max_tokens;
+    // ответу гарантируется не меньше 1024 токенов за бюджетом, но не выше
+    // MaxOutputTokens (в бою 8192).
+    private static void NormalizeThinking(JsonObject obj, int maxOutputTokens)
+    {
+        // 1) Поле thinking удаляется всегда (и enabled, и disabled): движок его
+        //    не использует, а валидатор бюджета рождает 400.
+        var thinking = obj["thinking"] as JsonObject;
+        obj.Remove("thinking");
+        var type = thinking?["type"] is JsonValue tv && tv.TryGetValue<string>(out var t) ? t : null;
+
+        // 2) Включаем размышление в chat_template_kwargs. Клиентское значение
+        //    enable_thinking не перетираем НИКОГДА — это его выбор.
+        if (type is "enabled" or "disabled")
+        {
+            if (obj["chat_template_kwargs"] is not JsonObject ctk)
+            {
+                obj.Remove("chat_template_kwargs");
+                obj["chat_template_kwargs"] = ctk = new JsonObject();
+            }
+            if (!ctk.ContainsKey("enable_thinking"))
+                ctk["enable_thinking"] = type == "enabled";
+        }
+
+        // Пустой chat_template_kwargs движку не отправляем.
+        if (obj["chat_template_kwargs"] is JsonObject empty && empty.Count == 0)
+            obj.Remove("chat_template_kwargs");
+
+        // 3) Потолок — только при эффективном enable_thinking == true.
+        if (obj["chat_template_kwargs"] is not JsonObject kwargs
+            || kwargs["enable_thinking"] is not JsonValue ev
+            || !ev.TryGetValue<bool>(out var enabled) || !enabled)
+            return;
+
+        double? current = null;
+        string? currentName = null;
+        foreach (var name in new[] { "max_tokens", "max_completion_tokens" })
+            if (obj[name] is JsonValue v && TryReadNumber(v, out var tokens))
+            { current = tokens; currentName = name; break; }
+
+        if (current is null)
+        {
+            // Потолка нет вовсе — движок взял бы свой дефолт; даём полный потолок.
+            obj["max_tokens"] = maxOutputTokens;
+            return;
+        }
+        if (thinking?["budget_tokens"] is JsonValue bv && TryReadNumber(bv, out var budget))
+            // min(потолок, max(текущий, бюджет + 1024)): ответу гарантированы 1024
+            // токена за бюджетом размышления, но не выше потолка движка.
+            obj[currentName!] = (int)Math.Min(maxOutputTokens, Math.Max(current.Value, budget + 1024));
+        // Бюджета нет — действует только правило «отсутствует → MaxOutputTokens».
+    }
+
     // Чтение ЛЮБОГО числового ввода JSON: целые — как long (99999999999 в int32 не лезет),
     // дробные — как double. Строка "50000" числом не считается — false.
+    // Ветка int — узлы, которые фасад сам дописал в тело (JsonValue<int> от
+    // obj[name] = потолок): TryGetValue<long> на них не срабатывает, и без этой
+    // ветки повторное чтение (кламп после NormalizeThinking) удалило бы поле.
     private static bool TryReadNumber(JsonValue v, out double value)
     {
         if (v.TryGetValue<long>(out var l)) { value = l; return true; }
         if (v.TryGetValue<double>(out var d)) { value = d; return true; }
+        if (v.TryGetValue<int>(out var i)) { value = i; return true; }
         value = 0;
         return false;
     }

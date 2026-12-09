@@ -5,24 +5,28 @@
 
 ## Адрес и версия движка
 
-- Адрес: `http://192.168.7.83:18020` (машина `ai`, доступ с машины ClaudeCodeServer
-  по локальной сети, без SSH; API-ключа нет — `LlmProviders:local-qwen` в машинном
-  конфиге живёт без ключа, `IsLocal` определяется по наличию `AnthropicBaseUrl`).
+- Адрес: боевой vLLM-движок, порт `:18020` (доступ по локальной сети, без SSH;
+  адрес машины и способ доступа — вне репозитория, см. память команды проекта).
+  API-ключа нет — `LlmProviders:local-qwen` в машинном конфиге живёт без ключа,
+  `IsLocal` определяется по наличию `AnthropicBaseUrl`.
 - Движок: **vLLM 0.34.0** (`GET /version`), `system_fingerprint: vllm-0.34.0-tp2-6b3aa384`
   — tensor parallel 2 (две RTX 3090).
 - Served-модели (`GET /v1/models`): `qwen3.8-27b`, `qwen3.8-flash-500k`, `qwen4-35b-a3b`,
   `max_model_len=524288`.
 - Прочие маршруты: `/v1/messages`, `/v1/messages/count_tokens`, `/v1/responses`,
-  `/v1/completions`, `/v1/chat/completions` (+ `/batch`), `/invocations`, `/generative_scoring` —
-  полный список из `GET /openapi.json` от 2026-12-09.
+  `/v1/responses/{response_id}`, `/v1/responses/{response_id}/cancel`,
+  `/v1/completions`, `/v1/chat/completions` (+ `/batch`), `/v1/models`, `/version`,
+  `/invocations`, `/generative_scoring`, `/detokenize`, `/tokenize`, `/health`,
+  `/metrics`, `/ping`, `/v1/decisions`, `/v1/systemone`, `/is_scaling_elastic_ep`,
+  `/kv_event_sources`, `/load`, `/scale_elastic_ep` — полный список из
+  `GET /openapi.json` от 2026-12-09 (23 пути, сверено с живым движком).
 
 ## Флаги движка
 
-Сняты 2026-12-09 с живого контейнера: `ssh ai` → docker-контейнер **`vllm-prod`**,
+Сняты 2026-12-09 с живого контейнера: docker-контейнер **`vllm-prod`**,
 образ **`ab-vllm:0.34.0-q4head-lk`**, порт `0.0.0.0:18020→8000`; командная строка из
-`/proc/1/cmdline` (и `docker inspect .Config.Cmd` — совпадают). SSH: запись `Host ai`
-в `~/.ssh/config` машины CCS (юзер `an`, ключ `/srv/ccs/home/andrey/Chats/h11dsi/worker_ed25519`;
-прямой `ssh an@192.168.7.83` без алиаса ключ не подхватывает — грабля, потрачено время).
+`/proc/1/cmdline` (и `docker inspect .Config.Cmd` — совпадают). Способ доступа
+к машине движка (SSH-алиас, ключ) — вне репозитория, см. память команды проекта.
 
 Ключевое:
 
@@ -33,14 +37,14 @@
   `--default-chat-template-kwargs {"enable_thinking": false}` гасит его у источника.
 - `--chat-template /model/chat_template.agents.jinja` — кастомный шаблон (bind ro).
 - **Anthropic-эндпоинт ПАТЧЕННЫЙ:** bind-mount двух файлов поверх ванильного vLLM —
-  `/home/an/llm/strata-night/vllm-prod/patch/protocol.py` и `patch/serving.py` в
-  `vllm/entrypoints/anthropic/` (ro). Фактура спайка — поведение патченной сборки,
-  не ванильного 0.34.0. Патчи надо читать перед кодом транслятора (Ф2+).
+  `patch/protocol.py` и `patch/serving.py` в `vllm/entrypoints/anthropic/` (ro).
+  Фактура спайка — поведение патченной сборки, не ванильного 0.34.0.
+  Патчи надо читать перед кодом транслятора (Ф2+).
 - `--enable-prompt-tokens-details` — поэтому в OpenAI usage есть `prompt_tokens_details`.
 - Ресурс: `--tensor-parallel-size 2`, `--kv-cache-dtype fp8`, `--kv-offloading-size 64`,
   спекулятивный декод MTP (`num_speculative_tokens 3`), `--max-num-seqs 12`,
   `--gpu-memory-utilization 0.955`.
-- **Модель на диске одна** — `/home/an/llm/qwen4-models/Qwen4-35B-A3B-SM86-Fast-mtp1207`
+- **Модель на диске одна** — папка весов `Qwen4-35B-A3B-SM86-Fast-mtp1207`
   (Qwen4-35B-A3B); три served-имени (`qwen3.8-27b`, `qwen3.8-flash-500k`, `qwen4-35b-a3b`) —
   алиасы одной и той же весовки.
 
@@ -68,13 +72,13 @@
    в первом tool-чанке, аргументы кусками по `index`. **Грабля: `tool_choice` named
    даёт `finish_reason: "stop"` вместо `"tool_calls"`** (и в non-stream, и в стриме) —
    код, который верит только `finish_reason`, потеряет вызов инструмента при named.
-   У Anthropic аналогичного расхождения нет (`stop_reason: tool_use` в обоих режимах).
+   Фикстура: `chat-completions-named-tool-choice.json` (tool_calls есть,
+   finish_reason=stop). У Anthropic аналогичного расхождения нет
+   (`stop_reason: tool_use` в обоих режимах).
 4. **Параллельные tool_calls работают:** запрос с двумя tools и просьбой вызвать оба
    вернул ОДИН ответ с ДВУМЯ блоками `tool_use` (`get_time` + `get_date`),
-   `stop_reason: tool_use`; формат аргументов корректный. Транскрипт запроса и
-   ответа не сохранён в фикстуры (это единственный непотоковый прогон, оставшийся
-   за пределами двух фиксируемых файлов) — факт зафиксирован здесь и повторяется
-   одним запросом из README.
+   `stop_reason: tool_use`; формат аргументов корректный. Фикстура:
+   `messages-parallel-tool-calls.json` (non-stream, снята живьём 2026-12-09).
 5. **Thinking не приходит без effort:** в запросах не слался `output_config`/effort —
    `reasoning: null` у OpenAI, thinking-блока у Anthropic нет, content чистый.
    Причина шире отсутствия effort: серверный дефолт
@@ -83,8 +87,7 @@
 6. **Фактура снята на ПАТЧЕННОЙ сборке:** Anthropic-эндпоинт контейнера — ванильный
    vLLM 0.34.0 плюс локальные `patch/protocol.py`/`patch/serving.py` (bind ro). Код
    транслятора/клиента (Ф2+) строить на этой фактуре можно, но при разборе расхождений
-   с ванильным vLLM первым делом читать патчи на машине `ai`
-   (`/home/an/llm/strata-night/vllm-prod/patch/`).
+   с ванильным vLLM первым делом читать патчи в каталоге `patch/` на движке.
 
 ## llama-server
 
@@ -97,3 +100,14 @@ llama-server: не входит в Engines первой версии.
 - `chat-completions-tools-stream.sse` — сырой SSE `/v1/chat/completions`,
   `stream=true`, `tool_choice auto`, `stream_options.include_usage=true`,
   один tool `get_time` (снят 2026-12-09).
+- `chat-completions-named-tool-choice.json` — сырой non-stream ответ
+  `/v1/chat/completions` при `tool_choice` named (`get_time`): грабля —
+  `finish_reason: "stop"` при наличии `tool_calls` (снят живьём 2026-12-09;
+  запрос: `qwen3.8-27b`, tools=[get_time{tz}], prompt «Какое сейчас время
+  в Europe/Moscow? Вызови инструмент.», `stream=false`).
+- `messages-parallel-tool-calls.json` — сырой non-stream ответ `/v1/messages`
+  с двумя tools (`get_time`, `get_date`) и просьбой вызвать оба: два блока
+  `tool_use`, `stop_reason: tool_use` (снят живьём 2026-12-09; запрос:
+  `qwen3.8-27b`, `max_tokens=1024`, `tool_choice auto`, prompt «Сейчас которое
+  время в Europe/Moscow и какое сегодня число? Вызови оба инструмента: get_time
+  и get_date.»).

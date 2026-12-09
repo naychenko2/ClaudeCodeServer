@@ -7,10 +7,10 @@ import { archiveApi } from '../api/chats';
 import { chatNeighborForArchive } from '../lib/chatUpdate';
 import { joinUser, onMessage, onReconnected } from '../lib/signalr';
 import { startVisiblePoll, throttleRefetch } from '../lib/visiblePoll';
-import { navPush, navReplace, getNav, type NavSnapshot } from '../lib/nav';
+import { navPush, navReplace, getNav, NAV_CHANGE_EVENT, type NavSnapshot } from '../lib/nav';
 import { showToast } from '../lib/toast';
 import { showArchivedToast } from '../lib/archiveToast';
-import { C, FONT, CHAT_COLUMN_W, SPLASH_W } from '../lib/design';
+import { C, FONT, CHAT_COLUMN_W, SPLASH_W, SP } from '../lib/design';
 import { useIsMobile, useWindowWidth, MOBILE_MAX, TABLET_MAX } from '../lib/breakpoints';
 import { Button, Island, IslandScaffold } from '../components/ui';
 import { PageCanvas } from '../components/ui/PageCanvas';
@@ -35,13 +35,17 @@ import { REVEAL_PANEL_EVENT, SLOT_WORKSPACE_PANEL_DEF, useSlot } from '../lib/su
 import type { RevealPanelDetail, WorkspacePanelDefApi, WorkspacePanelDefCtx } from '../lib/subsystems/registryCore';
 import { isGenPanelKey, markGenPanelDismissed } from '../lib/genPanelDismissed';
 import { plural } from '../lib/plural';
-import { ensurePersonasLoaded } from '../lib/personas';
-import { createChatWithContextPersona } from '../lib/defaultPersona';
+import { ensurePersonasLoaded, usePersonas } from '../lib/personas';
+import { createChatWithContextPersona, useMe } from '../lib/defaultPersona';
+import { OPEN_INTRO_EVENT } from '../features/onboarding/OnboardingPage';
+import { IntroInviteCard } from '../features/onboarding/IntroInviteCard';
 import { ensureTasksLoaded } from '../lib/tasks';
 import { markChatRead, useUnreadChatCount } from '../lib/chatReadState';
 import { isArchivedChat, matchChatFilter, loadChatFilters } from '../lib/chatFilters';
+import { setFabObstacle } from '../lib/ai/fabObstacle';
 import { useWatchdogPresence } from '../lib/watchdogPresence';
 import { acceptDraftReplyByChat } from '../lib/draftReply';
+import { takeChatBackOrigin } from '../lib/chatBackOrigin';
 
 const OPEN_CHAT_KEY = 'cc_open_chat';
 
@@ -53,6 +57,9 @@ interface Props {
 
 export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
   const [chats, setChats] = useState<Session[]>([]);
+  // Состояние списка для мобильной ветки (Х1): первичная загрузка — 6 скелетов 72,
+  // отказ — плитка с «Повторить». Поллинг показанный список в ошибку не роняет
+  const [listStatus, setListStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [activeId, setActiveId] = useState<string | null>(() => {
     const nav = getNav();
     return nav?.chatId ?? localStorage.getItem(OPEN_CHAT_KEY);
@@ -60,6 +67,16 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
   const [creating, setCreating] = useState(false);
   const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
   const isMobile = useIsMobile();
+  // FAB «+ Новый чат» — нижнее препятствие для мобильной строки тоста (слот 'fab'
+  // fabObstacle): тост садится над кнопкой, а не перекрывает её (дефект d5b40e33).
+  // ref-колбэк, как у таббара (MobileTabBar): публикация при монтировании, снятие — при
+  // размонтировании (уход списка из 'ready' — загрузка/ошибка — FAB исчезает вместе со
+  // слотом, и тост возвращается к таббару/композеру).
+  const fabReleaseRef = useRef<(() => void) | null>(null);
+  const fabObstacleRef = useCallback((el: HTMLDivElement | null) => {
+    fabReleaseRef.current?.();
+    fabReleaseRef.current = el ? setFabObstacle(el, 'fab') : null;
+  }, []);
   // Сторож configured локальной модели (опрос + подписка страницы), см. хук
   useLocalModelWatcher(auth.role === 'admin');
   // Планшет (601–1199): боковые зоны уходят в компакт-режим drawer'ов поверх ленты,
@@ -77,6 +94,16 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
 
   // Стор персон — чтобы ChatList показал аватар/имя персоны у её чатов
   useEffect(() => { void ensurePersonasLoaded(); }, []);
+  // Карточка-приглашение знакомства (В2, screens-onboarding.md «Первый вход · Чаты»):
+  // у новичка корень «Чатов» на мобиле — до раздела «Персоны» не дойти, приглашение
+  // стоит над списком. Гейт — производная одного состояния (me.needsOnboarding),
+  // никакого localStorage: «Позже»/завершение гасят карточку перечитыванием /me.
+  const me = useMe();
+  const personas = usePersonas();
+  const defaultPersona = me.defaultPersonaId
+    ? personas.find(p => p.id === me.defaultPersonaId)
+    : undefined;
+  const showIntroInvite = me.loaded && me.needsOnboarding && !!defaultPersona;
   // Стор задач — для резолва контекста «в рамках какой задачи» (ChatOriginBadge/артефакты)
   useEffect(() => { void ensureTasksLoaded(); }, []);
 
@@ -114,7 +141,18 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
         performance.measure('cpw2:sessions-fresh', 'cpw2:sessions-request-start', 'cpw2:sessions-fresh-applied');
       }
       setChats(list);
-    }).catch(() => {});
+      setListStatus('ready');
+    }).catch(() => {
+      // Ошибка — только пока списка на экране нет: показанный список поллинг
+      // не роняет в плитку ошибки (данные у человека уже есть)
+      setListStatus(prev => (prev === 'ready' ? prev : 'error'));
+    });
+  };
+
+  // «Повторить» из плитки ошибки мобильной ветки: перечитываем список
+  const retryList = () => {
+    setListStatus('loading');
+    refresh(true);
   };
 
   // Первичная загрузка + поллинг + realtime-обновление статусов через user-группу
@@ -207,6 +245,22 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
+  // Ф3д: та же синхронизация по nav-событию (NAV_CHANGE_EVENT): switchHubTab при
+  // возврате на таб и повторном тапе восстанавливает экран через nav-снимок
+  // (вершина стека таба, см. tabStackNav.ts) — ChatsPage догоняет снимок, когда
+  // перемонтирования нет (тот же раздел остаётся на экране).
+  useEffect(() => {
+    const sync = () => {
+      const s = getNav();
+      if (s?.screen !== 'chats') return;
+      setActiveId(s.chatId ?? null);
+      if (s.chatId) localStorage.setItem(OPEN_CHAT_KEY, s.chatId);
+      else localStorage.removeItem(OPEN_CHAT_KEY);
+    };
+    window.addEventListener(NAV_CHANGE_EVENT, sync);
+    return () => window.removeEventListener(NAV_CHANGE_EVENT, sync);
+  }, []);
+
   // Форк «Сменить персону» из открытого чата: App переключает сюда, а мы открываем
   // новый чат по id (список перечитываем, чтобы плашка нового чата появилась сразу).
   useEffect(() => {
@@ -254,10 +308,15 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
 
   // Возврат из открытого чата к списку (мобилка). Детерминированно, не полагаясь на history.back():
   // снимаем активный чат и откатываем запись истории с chatId к списку.
+  // Исключение (Х7, screens-hub.md persona): чат, открытый «Написать» в профиле
+  // персоны, — «назад» ведёт в профиль: адрес-источник уходит в App диплинком
+  // (тот же канал cc-open-url, что у уведомлений), App смонтирует «Персоны».
   const backToList = () => {
+    const originUrl = takeChatBackOrigin(activeId ?? '');
     setActiveId(null);
     localStorage.removeItem(OPEN_CHAT_KEY);
     if (getNav()?.chatId) navReplace({ screen: 'chats' });
+    if (originUrl) window.dispatchEvent(new CustomEvent('cc-open-url', { detail: { url: originUrl } }));
   };
 
   const newChat = async () => {
@@ -489,13 +548,55 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
               onSessionUpdated={handleChatEdited}
               onWorkflowRunning={handleWorkflowRunning}
               availableChatIds={availableChatIds}
+              // Ч1: карман по тапу на название — роль прежней шторки «Недавние»
+              // (ChatSwitcherSheet). В хабе проекта нет: имя кармана — «Чаты», дерево
+              // — весь список хаба, «Все чаты» уводит на список (вершина стека таба)
+              pocket={{
+                projectName: 'Чаты',
+                projectId: 'chats',
+                sessions: chats,
+                onSelectChat: selectChat,
+                onNewChat: newChat,
+                onAllChats: backToList,
+              }}
             />
           </div>
         ) : (
           <>
             <HubHeader value="chats" onTab={onHubTab} auth={auth} onLogout={onLogout} />
-            <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: '12px 16px 14px' }}>
-              <ChatList chats={chats} activeId={activeId} onSelect={selectChat} onNew={newChat} creating={creating} onEdited={handleChatEdited} onDeleted={handleChatDeleted} onArchive={handleArchive} isMobile workflowRunningFor={workflowRunningFor ?? undefined} />
+            <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: '12px 16px 14px', position: 'relative' }}>
+              {/* Приглашение знакомства (В2): над списком, у новичка — до списка дел.
+                  «Познакомиться» открывает оверлей #/intro (OPEN_INTRO_EVENT слушает App),
+                  «Выбрать другого ассистента» — раздел «Персоны» (пикер не поднимаем:
+                  удалённый шаг-пикер не должен вернуться через заднюю дверь). */}
+              {showIntroInvite && defaultPersona && (
+                <div style={{ flexShrink: 0, marginBottom: SP.md }}>
+                  <IntroInviteCard
+                    persona={defaultPersona}
+                    isMobile={isMobile}
+                    going={!!me.onboardingSessionId}
+                    onStart={() => window.dispatchEvent(new CustomEvent(OPEN_INTRO_EVENT))}
+                    onPickAnother={() => onHubTab('personas')}
+                  />
+                </div>
+              )}
+              <ChatList chats={chats} activeId={activeId} onSelect={selectChat} onNew={newChat} creating={creating} onEdited={handleChatEdited} onDeleted={handleChatDeleted} onArchive={handleArchive} isMobile workflowRunningFor={workflowRunningFor ?? undefined} status={listStatus} onRetry={retryList} />
+              {/* Главная «+ Новый чат» 48 над таббаром (Х1, screens-hub.md:113):
+                  висит над концом списка; в состояниях загрузки/ошибки скрыта —
+                  создавать из пустого экрана смысла нет. Обёртка с position — она же
+                  публикуется в слот 'fab' реестра препятствий: мобильная строка тоста
+                  меряет её и садится выше кнопки (дефект d5b40e33). */}
+              {listStatus === 'ready' && (
+                <div ref={fabObstacleRef} style={{ position: 'absolute', right: 16, bottom: 14, zIndex: 2 }}>
+                  <Button
+                    variant="primary" size="lg" isMobile glow loading={creating}
+                    onClick={newChat}
+                    leftIcon={<Plus size={ICON_SIZE.sm} strokeWidth={2} />}
+                  >
+                    Новый чат
+                  </Button>
+                </div>
+              )}
             </div>
           </>
         )}

@@ -38,6 +38,8 @@ public sealed class WorkflowTemplateStore
     public const string FullCycleKey = "full-cycle";
     public const string FastTrackKey = "fast-track";
     public const string ParallelCycleKey = "parallel-cycle";
+    // Контур штаба (B1, ADR-043 §3): маршрут фичи чата-штаба — план, шаги, финал, мерж.
+    public const string TeamKey = "team";
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -143,10 +145,20 @@ public sealed class WorkflowTemplateStore
             new() { Id = "qa", Role = TaskRoles.Qa, Presence = WorkflowStagePresence.Optional, After = ["review", "qa-plan"], Title = "Проверка" },
             new() { Role = TaskRoles.Final },
             new() { Role = TaskRoles.Merge }),
+        // Контур штаба (B1, ADR-043 §3): фича чата-штаба идёт планом, затем шагами,
+        // финальной проверкой и мержем. Все этапы «on»: штабная фича не бывает без шагов
+        // и финала — «Запустить» заводит step-задачи, а финал закрывает контур.
+        TeamKey => Preset(key, "Контур штаба",
+            "Фича чата-штаба: план, шаги, финальная проверка и мерж.",
+            (TaskRoles.Plan, WorkflowStagePresence.On),
+            (TaskRoles.Step, WorkflowStagePresence.On),
+            (TaskRoles.Final, WorkflowStagePresence.On),
+            (TaskRoles.Merge, WorkflowStagePresence.On)),
         _ => throw new ArgumentException($"неизвестный встроенный пресет «{key}»", nameof(key)),
     };
 
-    public static readonly IReadOnlyList<string> BuiltInKeys = [FullCycleKey, FastTrackKey, ParallelCycleKey];
+    public static readonly IReadOnlyList<string> BuiltInKeys =
+        [FullCycleKey, FastTrackKey, ParallelCycleKey, TeamKey];
 
     private static WorkflowTemplate Preset(string key, string name, string description,
         params (string Role, string Presence)[] stages) => new()
@@ -311,7 +323,8 @@ public sealed class WorkflowTemplateStore
         return file.Projects[projectId] = [];
     }
 
-    // Пресеты кода, которых нет в файле, добавляются в начало (порядок: full-cycle, fast-track).
+    // Пресеты кода, которых нет в файле, добавляются в начало (порядок: full-cycle,
+    // fast-track, parallel-cycle, team).
     private static void EnsureBuiltIns(WorkflowTemplateFile file)
     {
         var at = 0;

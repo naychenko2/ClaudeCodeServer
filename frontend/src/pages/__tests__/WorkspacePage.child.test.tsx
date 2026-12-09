@@ -59,6 +59,7 @@ import type { ChildStatus } from '../../features/childMode/types';
 import type { Me } from '../../features/account/types';
 import { childSubjectCapabilities } from '../../lib/projectCapabilities';
 import { clearMe, setMeFromServer } from '../../lib/defaultPersona';
+import { setAllSubsystems, SUBSYSTEMS } from '../../lib/subsystems';
 import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, reactProps, textNodes } from '../../components/chat/__tests__/fakeDom';
 import { __test as sessionsListTest } from '../../lib/sessionsList';
 // Стор сторожей НЕ мокнут (Х-W4-34): он реальный — именно его первичный снимок проверяется
@@ -1045,21 +1046,21 @@ describe('WorkspacePage: детская поверхность (Ф1f)', () => {
     } finally { root.unmount(); }
   });
 
-  // Та же страница без детского снимка на той же ширине: взрослая мобильная поверхность
-  // не изменилась (иначе правка — просто выключенный экран для всех). «Плагины» здесь
-  // нет: плагинов ни у кого (hasPlugins=false) — это не предмет кейса.
-  it('взрослому на 360 — та же рельса и шторка, что до правки', async () => {
+  // Взрослая мобильная поверхность на 360 после П1: прежние пилюли вкладок и шторка
+  // «Ещё» ушли — сегменты «Обзор · Чаты · Фичи · Задачи» и кнопка «Панели»
+  // (screens-project.md «Обзор»). «Плагины» здесь нет: плагинов ни у кого — не предмет кейса.
+  it('взрослому на 360 — сегменты П1 и кнопка «Панели», пилюль и «Ещё» нет', async () => {
     const { root, container } = await mountChild({ childSurface: undefined, width: 360 });
     try {
-      const pillLabels = attrValues(container as any, 'aria-label');
-      const sheet = openSheetText(container);
-      expect(sheet.length, 'шторки «Ещё» взрослому нет').toBeGreaterThan(0);
-      for (const label of [...CHILD_TAB_LABELS, ...ADULT_TAB_LABELS]) {
-        expect(pillLabels.includes(label) || sheet.includes(label), `вкладки «${label}» нет ни в ряду, ни в шторке`).toBe(true);
+      const labels = attrValues(container as any, 'aria-label');
+      expect(labels.includes('Панели'), 'кнопки «Панели» у взрослого нет').toBe(true);
+      // Шапка с сегментами — в container, шторка (портал) — в body
+      const text = textNodes(container as never).join(' ') + ' ' + textNodes((globalThis as any).document.body as never).join(' ');
+      for (const label of ['Обзор', 'Чаты', 'Фичи', 'Задачи']) {
+        expect(text.includes(label), `сегмента «${label}» нет у взрослого`).toBe(true);
       }
-      for (const label of ADULT_SHEET_LABELS) {
-        expect(sheet.includes(label), `пункта шторки «${label}» нет`).toBe(true);
-      }
+      expect(findNodeByAttr(container as any, 'aria-label', 'Ещё'),
+        'прошлая шторка «Ещё» у взрослого осталась').toBeNull();
     } finally { root.unmount(); }
   });
 
@@ -1079,14 +1080,21 @@ describe('WorkspacePage: детская поверхность (Ф1f)', () => {
     } finally { root.unmount(); }
   });
 
-  it('взрослому на 360 с подключённым модулем «Архитектура» — пункт в шторке есть', async () => {
+  it('взрослому на 360 с подключённым модулем «Архитектура» — панель в каталоге шторки', async () => {
     archSlots.enabled = true;
+    // Каталог шторки гейтится составом подсистем (projectPanelCatalogKeys):
+    // включаем architecture, иначе строка в каталоге не появится
+    setAllSubsystems([SUBSYSTEMS.architecture]);
     const { root, container } = await mountChild({ childSurface: undefined, width: 360 });
     try {
-      const pillLabels = attrValues(container as any, 'aria-label');
-      const sheet = openSheetText(container);
-      expect(pillLabels.includes('Архитектура') || sheet.includes('Архитектура'),
-        'взрослому на 360 «Архитектура» недоступна ни в ряду, ни в шторке').toBe(true);
+      const panels = findNodeByAttr(container as any, 'aria-label', 'Панели');
+      expect(panels, 'кнопки «Панели» у взрослого нет').not.toBeNull();
+      act(() => { (reactProps(panels) as { onClick?: () => void }).onClick!(); });
+      const all = findNodeByAttr((globalThis as any).document.body as never, 'aria-label', 'Все панели');
+      expect(all, 'кнопки рельсы «Все панели» нет').not.toBeNull();
+      act(() => { (reactProps(all) as { onClick?: () => void }).onClick!(); });
+      const text = textNodes((globalThis as any).document.body as never).join(' ');
+      expect(text.includes('Архитектура'), 'взрослому на 360 «Архитектура» недоступна в каталоге шторки').toBe(true);
     } finally { root.unmount(); }
   });
 

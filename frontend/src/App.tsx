@@ -5,6 +5,10 @@ import { ChildSubjectPicker } from './features/childMode/ChildSubjectPicker'
 import { LoginPage } from './pages/LoginPage'
 import { ProjectListPage } from './pages/ProjectListPage'
 import { ChatsPage } from './pages/ChatsPage'
+import { MorePage } from './pages/MorePage'
+import { MobileTabBar } from './components/MobileTabBar'
+import { shouldHideTabbar } from './lib/tabStack'
+import { stackDestForTab, syncTabStackFromHash } from './lib/tabStackNav'
 import { WorkspacePage } from './pages/WorkspacePage'
 import type { ChildSubjectWithViewers } from './features/childMode/api'
 import type { HubTabValue } from './components/HubTabs'
@@ -39,7 +43,7 @@ import { resetTerminalConnection } from './lib/terminalSignalr'
 import { resetAgentHubs } from './lib/agentHub'
 import { dropProjectFromCache, onProjectIconBackfilled } from './features/projects/useAllProjects'
 import { loadWorkspaceState } from './lib/workspaceState'
-import { navPush, navReplace, parseHash, getNav, type NavSnapshot } from './lib/nav'
+import { navPush, navReplace, parseHash, getNav, NAV_CHANGE_EVENT, type NavSnapshot } from './lib/nav'
 import { pendingChatOnPop, encodePendingChat } from './lib/pendingProjectChat'
 import { requestOpenModelsSpend } from './lib/modelProvidersNav'
 import { api } from './lib/api'
@@ -73,6 +77,7 @@ import { SpecialtiesPage } from './features/personas/SpecialtiesPage'
 import { NotificationsPage } from './features/notifications/NotificationsPage'
 import { HomePage } from './pages/HomePage'
 import { WallPage } from './pages/WallPage'
+import { ModulesPage } from './pages/ModulesPage'
 import { TelemetryPage } from './features/telemetry/TelemetryPage'
 import { setPendingIncident, INCIDENT_OPEN_EVENT } from './features/telemetry/incidentLink'
 import { OPEN_SPEND_EVENT } from './lib/spendContract'
@@ -214,12 +219,14 @@ export default function App() {
     if (initialHash?.screen === 'calendar') return 'calendar'
     if (initialHash?.screen === 'chats') return 'chats'
     if (initialHash?.screen === 'wall') return 'wall'
+    if (initialHash?.screen === 'modules') return 'modules'
     if (initialHash?.screen === 'notes') return notesOnInit ? NOTES_TAB : 'chats'
     if (initialHash?.screen === 'personas') return 'personas'
     if (initialHash?.screen === 'specialties') return 'specialties'
     if (initialHash?.screen === 'knowledge') return 'knowledge'
     if (initialHash?.screen === 'spend') return SPEND_TAB
     if (initialHash?.screen === 'telemetry') return 'telemetry'
+    if (initialHash?.screen === 'more') return 'more'
     if (initialHash?.screen === 'notifications') return 'notifications'
     if (initialHash?.screen === 'module' && initialHash.moduleId) return `module:${initialHash.moduleId}` as HubTabValue
     if (initialHash?.screen === 'projects' || initialHash?.screen === 'project') return 'projects'
@@ -438,6 +445,21 @@ export default function App() {
   }, [])
   const isMobileView = useIsMobile()
 
+  // Таббар каркаса Г (Ф3): по маршруту решает tabStack (HIDE_TABBAR). Слушаем nav-событие
+  // (navPush/navReplace его шлют сами) и popstate (назад/вперёд браузера): так таббар
+  // скрывается сразу при открытии чата (navPush из ChatsPage) и возвращается на списке.
+  const [hideTabbar, setHideTabbar] = useState(() => shouldHideTabbar(window.location.hash))
+  useEffect(() => {
+    const sync = () => setHideTabbar(shouldHideTabbar(window.location.hash))
+    window.addEventListener(NAV_CHANGE_EVENT, sync)
+    window.addEventListener('popstate', sync)
+    window.addEventListener('hashchange', sync)
+    return () => {
+      window.removeEventListener(NAV_CHANGE_EVENT, sync)
+      window.removeEventListener('popstate', sync)
+      window.removeEventListener('hashchange', sync)
+    }
+  }, [])
   // Стор дефолт-персоны/онбординга (фича default-personas-onboarding): обязательного
   // гейта первого входа больше нет (знакомство — приглашение из раздела «Персоны»,
   // см. п.5), но стор нужен ниже — оверлей знакомства (п.4.5) ждёт me.loaded.
@@ -642,7 +664,7 @@ export default function App() {
     // погасил бы uiKitMode, и витрина закрылась бы сразу после открытия.
     if (isDevUiKitHash()) return;
     if (isDevTeamPlanSimHash()) return;
-    const seed: NavSnapshot = { screen: effectiveHubTab === 'home' ? 'home' : effectiveHubTab === 'chats' ? 'chats' : effectiveHubTab === 'wall' ? 'wall' : effectiveHubTab === 'calendar' ? 'calendar' : effectiveHubTab === NOTES_TAB ? 'notes' : effectiveHubTab === SPEND_TAB ? 'spend' : effectiveHubTab === 'personas' ? 'personas' : effectiveHubTab === 'specialties' ? 'specialties' : effectiveHubTab === 'knowledge' ? 'knowledge' : effectiveHubTab === 'telemetry' ? 'telemetry' : effectiveHubTab === 'notifications' ? 'notifications' : 'projects' }
+    const seed: NavSnapshot = { screen: effectiveHubTab === 'home' ? 'home' : effectiveHubTab === 'chats' ? 'chats' : effectiveHubTab === 'wall' ? 'wall' : effectiveHubTab === 'modules' ? 'modules' : effectiveHubTab === 'calendar' ? 'calendar' : effectiveHubTab === NOTES_TAB ? 'notes' : effectiveHubTab === SPEND_TAB ? 'spend' : effectiveHubTab === 'personas' ? 'personas' : effectiveHubTab === 'specialties' ? 'specialties' : effectiveHubTab === 'knowledge' ? 'knowledge' : effectiveHubTab === 'telemetry' ? 'telemetry' : effectiveHubTab === 'notifications' ? 'notifications' : effectiveHubTab === 'more' ? 'more' : 'projects' }
     // Диплинк #/notes/{id}: сохраняем заметку в снимок, иначе сид затрёт id в URL
     if (seed.screen === 'notes' && initialHash?.screen === 'notes') seed.note = initialHash.noteId ?? null
     // Диплинк #/personas/{id}: сохраняем персону в снимок, иначе сид затрёт id в URL
@@ -676,9 +698,16 @@ export default function App() {
       // Диплинк #/project/{id}/feature/{fid}: сохраняем страницу фичи в снимке, иначе сид
       // схлопнул бы адрес, и WorkspacePage не открыл бы страницу при первом монтировании.
       const featureFromHash = initialHash?.screen === 'project' && initialHash.featureId ? initialHash.featureId : null
-      navPush({ screen: 'project', project, view: chatFromHash ? undefined : 'sidebar', file: null, chatId: chatFromHash, feature: featureFromHash })
+      // М-3 (диплинк #/project/{id}/file/{path}): файл едет в снимке — иначе сид схлопывает
+      // адрес в #/project/{id}: на экране файла виден мобильный таббар (shouldHideTabbar
+      // гасит его по hash, FILE_HASH_SEGMENT в tabStack.ts), а системный «назад» ведёт себя
+      // иначе, чем при входе из шторки
+      const fileFromHash = initialHash?.screen === 'project' ? initialHash.file ?? null : null
+      navPush({ screen: 'project', project, view: chatFromHash ? undefined : 'sidebar', file: fileFromHash, chatId: chatFromHash, feature: featureFromHash })
       const ws = loadWorkspaceState(project.id)
-      if (ws?.openFile && !chatFromHash) navPush({ screen: 'project', project, view: 'sidebar', file: ws.openFile })
+      // Файл диплинка уже в снимке: восстановленный файл воркспейса перезаписал бы адрес
+      // своим путём (вторая запись истории)
+      if (ws?.openFile && !chatFromHash && !fileFromHash) navPush({ screen: 'project', project, view: 'sidebar', file: ws.openFile })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -726,6 +755,9 @@ export default function App() {
       } else if (s?.screen === 'wall') {
         // «Стена» — проект «спит», как в остальных разделах хаба
         if (hubTab !== 'wall') { localStorage.setItem(HUB_TAB_KEY, 'wall'); setHubTab('wall') }
+      } else if (s?.screen === 'modules') {
+        // Раздел «Модули» — проект «спит», как в остальных разделах хаба
+        if (hubTab !== 'modules') { localStorage.setItem(HUB_TAB_KEY, 'modules'); setHubTab('modules') }
       } else if (s?.screen === 'calendar') {
         // Раздел «Календарь» — проект тоже «спит»
         if (hubTab !== 'calendar') { localStorage.setItem(HUB_TAB_KEY, 'calendar'); setHubTab('calendar') }
@@ -757,6 +789,9 @@ export default function App() {
       } else if (s?.screen === 'notifications') {
         // Раздел «Уведомления» — проект «спит»
         if (hubTab !== 'notifications') { localStorage.setItem(HUB_TAB_KEY, 'notifications'); setHubTab('notifications') }
+      } else if (s?.screen === 'more') {
+        // Раздел «Ещё» — проект «спит»
+        if (hubTab !== 'more') { localStorage.setItem(HUB_TAB_KEY, 'more'); setHubTab('more') }
       } else if (s?.screen === 'module' && s.moduleId) {
         // Раздел внешнего модуля — проект «спит»
         const tab = `module:${s.moduleId}` as HubTabValue
@@ -786,7 +821,9 @@ export default function App() {
           // featureId из хэша кладём в снимок (и view как в сиде): инициализатор openFeatureId
           // WorkspacePage берёт getNav()?.feature, и без него адрес схлопывается в #/project/{pid}
           // ещё до прихода /me — страница не открывается в свежем браузере / из другого проекта.
-          navPush({ screen: 'project', project: p, view: initialHash.chatId ? undefined : 'sidebar', file: null, chatId: initialHash.chatId || undefined, feature: initialHash.featureId ?? null })
+          // М-3: file из хэша — тем же каналом, иначе адрес схлопывается в #/project/{pid}
+          // и таббар не гасится (shouldHideTabbar читает hash).
+          navPush({ screen: 'project', project: p, view: initialHash.chatId ? undefined : 'sidebar', file: initialHash.file ?? null, chatId: initialHash.chatId || undefined, feature: initialHash.featureId ?? null })
         }
       })
       .catch(() => { /* офлайн/нет доступа — остаёмся на восстановленном состоянии */ })
@@ -975,6 +1012,7 @@ export default function App() {
         case 'home': next = 'home'; break
         case 'chats': next = 'chats'; break
         case 'wall': next = 'wall'; break
+        case 'modules': next = 'modules'; break
         case 'calendar': next = 'calendar'; break
         case 'notes': next = notesOn ? NOTES_TAB : 'chats'; break
         case 'personas': next = 'personas'; break
@@ -1064,7 +1102,7 @@ export default function App() {
   }), [])
   // Переключатель раздела «Чаты | Проекты». НЕ сбрасывает открытый проект — он «спит»
   // при уходе в «Чаты» и восстанавливается при возврате в «Проекты» (навигационная память).
-  const switchHubTab = (t: HubTabValue) => {
+  const switchHubTab = (t: HubTabValue, opts?: { toRoot?: boolean }) => {
     // Ушли в другой раздел — сообщение об отзыве доступа гасится (объяснить — его дело,
     // но только сразу после увода, а не постоянной плашкой на списке)
     setAccessNotice(null)
@@ -1158,16 +1196,21 @@ export default function App() {
       navPush({ screen: 'projects' })
       return
     }
+    // Ф3д: при смене таба стека — вершина стека целевого таба; повторный тап (toRoot)
+    // — к корню раздела [stack[0]] (детали — tabStackNav.ts).
+    const stack = stackDestForTab(t, hubTab, !!opts?.toRoot)
+    if (stack) t = stack.tab
     localStorage.setItem(HUB_TAB_KEY, t)
     setHubTab(t)
     const moduleId = moduleIdOf(t)
-    const dest: NavSnapshot = moduleId
+    let dest: NavSnapshot = moduleId
       ? { screen: 'module', moduleId }
-      : ({ screen: t === 'home' ? 'home' : t === 'chats' ? 'chats' : t === 'wall' ? 'wall' : t === 'calendar' ? 'calendar' : t === NOTES_TAB ? 'notes' : t === SPEND_TAB ? 'spend' : t === 'personas' ? 'personas' : t === 'specialties' ? 'specialties' : t === 'knowledge' ? 'knowledge' : t === 'telemetry' ? 'telemetry' : t === 'notifications' ? 'notifications' : 'projects' } as NavSnapshot)
+      : ({ screen: t === 'home' ? 'home' : t === 'chats' ? 'chats' : t === 'wall' ? 'wall' : t === 'modules' ? 'modules' : t === 'calendar' ? 'calendar' : t === NOTES_TAB ? 'notes' : t === SPEND_TAB ? 'spend' : t === 'personas' ? 'personas' : t === 'specialties' ? 'specialties' : t === 'knowledge' ? 'knowledge' : t === 'telemetry' ? 'telemetry' : t === 'notifications' ? 'notifications' : t === 'more' ? 'more' : 'projects' } as NavSnapshot)
     // Если на текущем табе открыто «глубокое» состояние (заметка/файл/задача/персона/база/чат) — уходя,
     // сохраняем его в истории (navPush), чтобы Back вернул именно к нему. Уход С дашборда
     // «Домой» — тоже push: дашборд — хаб-центр, Back с любого раздела возвращает на него.
     // Остальные латеральные переключения табов — replace (без разрастания истории).
+    if (stack) dest = stack.dest
     const cur = getNav()
     if (cur && (cur.note || cur.file || cur.task || cur.persona || cur.knowledge || cur.chatId)) navPush(dest)
     else if (cur?.screen === 'home' && t !== 'home') navPush(dest)
@@ -1178,6 +1221,26 @@ export default function App() {
   useEffect(() => { openProjectFromHomeRef.current = openProjectFromHome })
   useEffect(() => { switchHubTabRef.current = switchHubTab })
   useEffect(() => { goToProjectsRef.current = goToProjects })
+
+  // Ф3д: зеркало стека таба по адресу. navPush/navReplace диспатчат NAV_CHANGE_EVENT,
+  // браузерные «назад/вперёд» — popstate/hashchange; во всех случаях таб определяет
+  // сам hash (syncTabStackFromHash), а не текущий раздел: событие приходит раньше
+  // перерисовки смены таба. Стек текущего таба поддерживается равным пути экранов:
+  // push глубины, reset на корне таба, pop при «навигации вверх» (правила — syncTabStack).
+  // Единая точка для всех страниц: страницы продолжают писать nav-снимки как раньше,
+  // стек ведёт только App. Проекты — без стека: их память (wallReturn/OPEN_PROJECT_KEY)
+  // не пересекается со стеком.
+  useEffect(() => {
+    const sync = () => syncTabStackFromHash(window.location.hash)
+    window.addEventListener(NAV_CHANGE_EVENT, sync)
+    window.addEventListener('popstate', sync)
+    window.addEventListener('hashchange', sync)
+    return () => {
+      window.removeEventListener(NAV_CHANGE_EVENT, sync)
+      window.removeEventListener('popstate', sync)
+      window.removeEventListener('hashchange', sync)
+    }
+  }, [])
 
   // Чип «← к фиче» в разделе «Чаты» (воркспейса нет, cc-open-feature никто не принял):
   // открываем проект фичи сразу со страницей фичи — снимок с feature читает WorkspacePage
@@ -1574,12 +1637,22 @@ export default function App() {
         ? <LoadingScreen hint="Проверяю вход" />
         : !auth
           ? <LoginPage onConnect={a => { setAuthChecking(true); setAuth(a) }} />
+          // Обёртка-колонка каркаса Г (Ф3): страница занимает оставшееся место, таббар —
+          // внизу. Страницы (PageCanvas height:100dvh) сжимаются flex-shrink'ом, контент
+          // под таббар не уезжает; при скрытом таббаре (чат) страница занимает всё.
+          : (
+      <div style={{ height: '100dvh', display: 'flex', flexDirection: 'column' }}>
+      <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+          {effectiveHubTab === 'more'
+            ? <MorePage auth={auth} onLogout={logout} onHubTab={switchHubTab} />
           : effectiveHubTab === 'home'
             ? <HomePage auth={auth} onLogout={logout} onHubTab={switchHubTab} onOpenProject={openProjectFromHome} />
           : effectiveHubTab === 'chats'
             ? <ChatsPage auth={auth} onLogout={logout} onHubTab={switchHubTab} />
           : effectiveHubTab === 'wall'
             ? <WallPage auth={auth} onLogout={logout} onHubTab={switchHubTab} />
+          : effectiveHubTab === 'modules'
+            ? <ModulesPage auth={auth} onLogout={logout} onHubTab={switchHubTab} />
             : effectiveHubTab === 'calendar'
               ? <CalendarPage auth={auth} onLogout={logout} onHubTab={switchHubTab} onOpenTask={openTaskInProject} />
             : activeSubsystemKey
@@ -1613,7 +1686,13 @@ export default function App() {
                 // нового проекта и на экране остаётся чат/файл/вкладка старого
                 ? <WorkspacePage key={project.id} project={project} onProjectUpdated={handleOpenProjectUpdated} onGoToProjects={goToProjects} onSwitchHub={switchHubTab} auth={auth} onLogout={logout} />
                 : <ProjectListPage onOpen={openProject} onLogout={logout} auth={auth} onHubTab={switchHubTab} accessNotice={accessNotice} />
-      }
+          }
+      </div>
+      {!hideTabbar && isMobileView && (
+        <MobileTabBar value={effectiveHubTab} onTab={switchHubTab} />
+      )}
+      </div>
+          )}
       {auth && historyOpen && (
         <ProductHistory
           isMobile={isMobileView}
@@ -1640,7 +1719,12 @@ export default function App() {
       )}
       {/* В разделе «Телеметрия» iframe SigNoz занимает весь экран, и плавающая
           AI-кнопка перекрывала бы его контролы в правом нижнем углу — прячем её там */}
-      {auth && !authChecking && effectiveHubTab !== 'telemetry' && <AiLauncher />}
+      {/* AI-хаб: на десктопе/планшете — плавающая кнопка (на «Телеметрии» спрятана:
+          iframe SigNoz перекрывала бы её контролы), на мобиле — только слушатель
+          'cc-open-ai' для кнопки таббара: сам круг Ф4 внутрь AiLauncher по isMobile
+          не рендерит («AiLauncher 36 → 48, больше не плавает»), в чате AI-кнопки нет
+          вовсе — там таббара нет. Примитив «AI-кнопка и палитра». */}
+      {auth && !authChecking && (isMobileView || effectiveHubTab !== 'telemetry') && <AiLauncher />}
       {auth && aiSearchOpen && <GlobalSearch onClose={() => setAiSearchOpen(false)} />}
       {/* Оверлей UI-инспектора — в общем хвосте, ПОСЛЕ ранних return'ов (#/ui-kit,
           #/boot, #/boom, #/team-plan-sim): на dev-витринах режим осознанно не работает */}

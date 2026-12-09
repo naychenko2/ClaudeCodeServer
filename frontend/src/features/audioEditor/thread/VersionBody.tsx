@@ -4,11 +4,12 @@
 // выделяли на этой версии; кусок обрезается и правится в редакторе звука.
 // Версия «в MIDI» (без основного звука) под флагом midi-editor показывает ноты просмотрщиком кита.
 
-import { Suspense, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { Download, FileText } from 'lucide-react';
 import {
   Button, IconButton, MidiEditor, Modal, C, FONT, FS, R, SP, ICON_SIZE, ICON_STROKE, useIsMobile,
 } from 'aihome_shell/kit';
+import { MIDI_HASH_PREFIX } from '../../../lib/tabStack';
 import { audioApi, type AudioThread, type AudioThreadVersion } from '../api';
 import { AudioPlayer, StemMixer, type AudioSource, type Stem } from '../player';
 import { normalizeJoint } from '../player/peaks';
@@ -56,24 +57,48 @@ const midiLoading = (
 
 function MidiBlock({ scope, sessionId, thread, version }: Props) {
   const [full, setFull] = useState(false);
+  // Ч6: полноэкранный MIDI-редактор — экран без таббара (screens-chat.md «MIDI-редактор»):
+  // hash #/midi/{имя} гасит таббар (shouldHideTabbar, App слушает hashchange), закрытие —
+  // history.back() на прежний адрес (тот же приём, что у #/image/ Ч6 и #/new-project В3).
+  const mobile = useIsMobile();
   const file = midiFileOf(version);
+  const name = file ? (file.path.split('/').pop() ?? file.path) : '';
+  // Ч6д: внешняя смена hash (системный back) закрывает экран — тот же рецепт, что у
+  // ReaderMobileScreen: сверяем с адресом своего экрана. Собственная смена (openFull)
+  // ставит ровно этот адрес, поэтому слушатель её игнорирует.
+  useEffect(() => {
+    if (!full || !mobile) return;
+    const target = MIDI_HASH_PREFIX + encodeURIComponent(name);
+    const onHash = () => {
+      if (window.location.hash !== target) setFull(false);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, [full, mobile, name]);
   if (!file) return null;
-  const name = file.path.split('/').pop() ?? file.path;
   const load = () => fetch(audioApi.versionFileUrl(scope, sessionId, thread.id, version.id, 'midi')).then(r => {
     if (!r.ok) throw new Error('Не удалось загрузить MIDI');
     return r.arrayBuffer();
   });
   const download = () => downloadFile(scope, sessionId, thread, version.id, 'midi');
+  const openFull = () => {
+    setFull(true);
+    if (mobile) window.location.hash = MIDI_HASH_PREFIX + encodeURIComponent(name);
+  };
+  const closeFull = () => {
+    setFull(false);
+    if (mobile && window.location.hash.startsWith(MIDI_HASH_PREFIX)) window.history.back();
+  };
   return (
     <div data-audio-midi="">
       {/* Пока открыта модалка, встроенную ленту не держим: иначе позиция перерисовывает обе */}
       {!full && (
         <Suspense fallback={midiLoading}>
-          <MidiEditor load={load} fileName={name} variant="inline" onExpand={() => setFull(true)} onDownload={download} />
+          <MidiEditor load={load} fileName={name} variant="inline" onExpand={openFull} onDownload={download} />
         </Suspense>
       )}
       {full && (
-        <Modal size="fullscreen" title={name} subtitle={versionLabel(version)} onClose={() => setFull(false)}>
+        <Modal size="fullscreen" title={name} subtitle={versionLabel(version)} onClose={closeFull}>
           <div style={{ height: '100%', padding: SP.sm }}>
             <Suspense fallback={midiLoading}>
               <MidiEditor load={load} fileName={name} variant="full" onDownload={download} />

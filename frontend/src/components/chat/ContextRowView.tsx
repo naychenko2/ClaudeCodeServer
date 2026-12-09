@@ -20,6 +20,11 @@ import { RowNotice } from './RowNotice';
 import { FormatBody } from '../generation/format/FormatBody';
 import { FormatChip } from '../generation/format/FormatChip';
 import { groupExecutorRows, rowPriceShort, EXECUTOR_GROUP_LABEL, type ExecutorRow } from '../generation/ExecutorList';
+// ДР-2: чип «Чем» мобильной губы — шторка «Чем отвечает»
+import { AnswerBySheet, type AnswerBySheetProps } from './AnswerBySheet';
+import { ModelIcon, parseModelAlias } from '../ComposerModelPicker';
+import { modelLabel } from '../../lib/models';
+import { COMPOSER_ROW_BTN } from './ComposerActionRow';
 
 export const ROW_H = 30;
 export const ROW_H_MOBILE = 32;
@@ -80,6 +85,11 @@ export interface ContextRowViewProps {
   onClear: () => void;
   // Витрина: принудительная ступень вместо лестницы
   pick?: LadderPick;
+  // ДР-2 (К3): мобильная строка «Чем» — чип модели чата и шторка «Чем отвечает».
+  // Данные живут у владельца экрана (ChatPanel: модель, собеседник, усилие), строка
+  // только отдаёт ей место в губе — чип не может стоять в ряду действий: там он
+  // налезал на кнопку режима и терял подпись (замер дизайн-сверки 87845a16)
+  trailing?: ReactNode;
 }
 
 export const rowFacts = (p: Pick<ContextRowViewProps, 'git' | 'primary' | 'refs' | 'exec' | 'isMobile' | 'format'>): LadderFacts => ({
@@ -101,12 +111,17 @@ export const showsRow = (p: Pick<ContextRowViewProps, 'git' | 'primary'>) => !!p
 // продолжал работать через тот же экспорт)
 
 const CHIP_H_MOBILE = 28;
+// Тап-цель 40×40 (дефект 3e02c624): визуальный крестик остаётся 16, но зона нажатия
+// расширена до 40 отрицательным margin — footprint в раскладке чипа прежний (16, чип не
+// раздувается), а палец попадает. Крестик в конце чипа: зона заходит в поле чипа и в зазор
+// ряда; на тач-губе строки не режутся (у чипа нет overflow:hidden).
 function XBtn({ title, onClick }: { title: string; onClick: () => void }) {
   return (
     <button type="button" data-chip-x="" title={title} aria-label={title}
       onClick={e => { e.stopPropagation(); onClick(); }}
       style={{
-        display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, width: 16, height: 16,
+        display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+        width: 40, height: 40, margin: -12,
         padding: 0, border: 'none', background: 'transparent', color: C.textMuted, cursor: 'pointer', borderRadius: R.sm,
       }}>
       <X size={ICON_SIZE.xs - 3} strokeWidth={ICON_STROKE} />
@@ -594,7 +609,9 @@ export function ContextRowView(props: ContextRowViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- deps осознанно сужены (см. лестницу выше)
   }, [sig, drop, isMobile, props.pick]);
   const pick = shift !== 0 && rungs.length ? { ...base, form: rungs[at], index: at } : base;
-  if (!showsRow(props)) {
+  // ДР-2: чип «Чем» держит губу и в личном чате без ветки и объекта — иначе модель
+  // на телефоне не сменить (прежде этот чип жил в нижнем ряду композера)
+  if (!showsRow(props) && !props.trailing) {
     // Ни ветки, ни объекта (проект без git, личный чат): строки нет, но «Вернуть» обязан остаться.
     // Губы нет — нижнего отступа у хоста тоже нет: полоса «Вернуть» стоит вплотную к полю ввода.
     if (!props.offer) return null;
@@ -722,6 +739,11 @@ export function ContextRowView(props: ContextRowViewProps) {
               </div>
             )}
             {refs.length > 0 && <div ref={refsLineRef} data-row-line="refs" style={{ ...mobileLine, overflow: 'hidden' }}>{refsNodes}</div>}
+            {/* ДР-2: «Чем» — третья смысловая строка губы (Где · С чем · Чем), на
+                телефоне всегда целиком: ужимать её нечему, справа только «⋯» */}
+            {props.trailing && (
+              <div data-row-line="model" style={mobileLine}>{props.trailing}</div>
+            )}
             {format && <FormatChip m={format} short={f.f !== 2} bare open={menu?.kind === 'format'} onOpen={e => open('format')(e.currentTarget.getBoundingClientRect())} />}
           </>
         ) : (
@@ -756,3 +778,49 @@ export function ContextRowView(props: ContextRowViewProps) {
     </div>
   );
 }
+
+// ── Чип «Чем» мобильной губы (ДР-2, К3) ──
+
+export interface MobileModelChipProps {
+  // Модель чата (session.model): чип показывает значок тира и короткое имя
+  model: string | null;
+  // Всё, что нужно шторке «Чем отвечает», кроме onClose — им владеет сам чип
+  answerBy: Omit<AnswerBySheetProps, 'onClose'>;
+}
+
+// Третья смысловая строка мобильной губы (Где · С чем · Чем): значок тира и короткое
+// имя модели, тап открывает шторку «Чем отвечает» (Модель · Собеседник · Медиа).
+// Живёт в строке контекста, а не в нижнем ряду композера: в ряду он налезал на кнопку
+// режима прав (замер дизайн-сверки 87845a16: «Где» 22 px, режим 117…229, чип 164…315).
+export function MobileModelChip({ model, answerBy }: MobileModelChipProps) {
+  const [answerByOpen, setAnswerByOpen] = useState(false);
+  // Короткое имя модели: у алиасов — провайдер («Сильная (GPT)» → «GPT»), иначе имя;
+  // без модели — «Модель» (как плашка десктопа)
+  const label = model ? modelLabel(model) : '';
+  const alias = model ? parseModelAlias(label) : null;
+  const shortName = alias ? alias.provider : (label || 'Модель');
+
+  return (
+    <>
+      <button
+        type="button"
+        data-chip-answer=""
+        aria-haspopup="dialog"
+        aria-label={`Чем отвечает: ${shortName}`}
+        title={`Чем отвечает: ${label || 'модель по умолчанию'}`}
+        onClick={() => setAnswerByOpen(true)}
+        style={{
+          display: 'inline-flex', alignItems: 'center', gap: 6, height: COMPOSER_ROW_BTN,
+          padding: `0 ${SP.md - 2}px`, borderRadius: R.pill, border: `1px solid ${C.border}`,
+          background: C.bgCard, color: C.textSecondary, cursor: 'pointer',
+          fontSize: FS.sm, fontFamily: FONT.sans, minWidth: 0, flexShrink: 0,
+        }}
+      >
+        <ModelIcon value={model} size={ICON_SIZE.xs} />
+        <span data-chip-answer-label="" style={{ whiteSpace: 'nowrap', fontWeight: 600, color: C.textHeading }}>{shortName}</span>
+      </button>
+      {answerByOpen && <AnswerBySheet {...answerBy} onClose={() => setAnswerByOpen(false)} />}
+    </>
+  );
+}
+

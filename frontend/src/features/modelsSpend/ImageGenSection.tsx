@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties } from 'react';
-import { C, FONT, FS, R, SHADOW, SP } from '../../lib/design';
+import { C, FONT, FS, R, SHADOW, SP, TB } from '../../lib/design';
 import { api } from '../../lib/api';
 import { setImageGenerationSnapshot } from '../../lib/imageGeneration';
 import { useIsMobile } from '../../lib/breakpoints';
@@ -202,7 +202,7 @@ export function ImageGenSection({ isAdmin, titleStyle }: ImageGenSectionProps) {
                     place.key,
                     { models: { [MODEL_PICKER_PROVIDER]: e.target.value || '' } },
                     withPlaceModel(settings, place.key, MODEL_PICKER_PROVIDER, e.target.value))}
-                  style={selectStyle(!isAdmin || busy)}
+                  style={selectStyle(!isAdmin || busy, isMobile)}
                 >
                   <option value="">По умолчанию</option>
                   {falProvider.models.map(m => (
@@ -210,7 +210,7 @@ export function ImageGenSection({ isAdmin, titleStyle }: ImageGenSectionProps) {
                   ))}
                 </select>
               ) : (
-                <select disabled value="" style={selectStyle(true)}>
+                <select disabled value="" style={selectStyle(true, isMobile)}>
                   <option value="">Генератор подберёт модель сам</option>
                 </select>
               )}
@@ -243,11 +243,13 @@ const hintBoxStyle: CSSProperties = {
   color: C.textSecondary, background: C.bgInset, border: `1px solid ${C.border}`,
 };
 
-function selectStyle(disabled: boolean): CSSProperties {
+function selectStyle(disabled: boolean, isMobile: boolean): CSSProperties {
   return {
     font: 'inherit', fontFamily: FONT.sans, fontSize: FS.sm, padding: '5px 9px',
     borderRadius: R.md, border: `1px solid ${C.border}`, background: C.bgWhite,
     color: C.textHeading, maxWidth: '100%', cursor: disabled ? 'default' : 'pointer',
+    // Тач-цель: на мобиле select — цель пальцем (каркас Г: ≥40), хвост ревью 46b2e5b6
+    minHeight: isMobile ? TB.iconHitMobile : undefined,
   };
 }
 

@@ -36,7 +36,8 @@ export function subscribeHygieneSnapshot(fn: () => void): () => void {
 }
 
 // Ответ POST /scan в форму снимка: в нём нет режима, диска и истории — они
-// остаются от прежнего снимка; categories/projects/scan — свежие.
+// остаются от прежнего снимка; categories/projects/scan — свежие. Поля источника
+// (S12/S13) скан не меняет — переносим из прежнего снимка.
 export function mergeScanResult(prev: HygieneSnapshot | null, r: HygieneScanResult): HygieneSnapshot {
   return {
     mode: prev?.mode ?? 'Off',
@@ -47,7 +48,28 @@ export function mergeScanResult(prev: HygieneSnapshot | null, r: HygieneScanResu
     categories: r.categories,
     projects: r.projects,
     scan: { state: r.state, trigger: r.trigger },
+    configMode: prev?.configMode,
+    modeSource: prev?.modeSource,
+    pauseSource: prev?.pauseSource,
+    settingsUpdatedAt: prev?.settingsUpdatedAt,
+    settingsUpdatedBy: prev?.settingsUpdatedBy,
   };
+}
+
+// Номер запроса снимка: каждый GET /status занимает номер при старте. Ответ
+// применяется, только пока не начат более новый запрос — гонка «старый ответ
+// перезаписал новый»: опрос, начатый до сброса настроек (DELETE), может прийти
+// после refresh по сбросу; такой ответ устарел и в стор не ложится.
+let _reqSeq = 0;
+
+// Чтение снимка с номером запроса. Возвращает ответ сервера даже когда он
+// устарел (не применён к стору) — вызывающему важно знать, что связь была.
+export async function fetchSnapshot(): Promise<HygieneSnapshot | null> {
+  const seq = ++_reqSeq;
+  const s = await hygieneApi.status();
+  if (seq < _reqSeq) return s;
+  setHygieneSnapshot(s);
+  return s;
 }
 
 // Текст ошибки для баннера панели: сообщение из тела ошибки бэка, иначе — общее
@@ -71,8 +93,7 @@ export function useHygieneSnapshot(isAdmin: boolean): {
 
   const refresh = useCallback(async (): Promise<HygieneSnapshot | null> => {
     try {
-      const s = await hygieneApi.status();
-      setHygieneSnapshot(s);
+      const s = await fetchSnapshot();
       setError(null);
       setLoading(false);
       return s;
@@ -89,13 +110,13 @@ export function useHygieneSnapshot(isAdmin: boolean): {
     let timer: number | null = null;
     const poll = async (): Promise<void> => {
       try {
-        const s = await hygieneApi.status();
+        const s = await fetchSnapshot();
         if (cancelled) return;
-        setHygieneSnapshot(s);
         setError(null);
         setLoading(false);
-        // Опрос живёт, пока скан в работе; закончился — замираем на свежем снимке
-        if (s.scan?.state === 'running') timer = window.setTimeout(() => { void poll(); }, HYGIENE_POLL_MS);
+        // Опрос живёт, пока скан в работе; закончился — замираем на свежем снимке.
+        // s может быть null (бэк отдал пустой ответ) — опрос тогда не продолжается.
+        if (s?.scan?.state === 'running') timer = window.setTimeout(() => { void poll(); }, HYGIENE_POLL_MS);
       } catch (e) {
         if (cancelled) return;
         setError(errorMessage(e));

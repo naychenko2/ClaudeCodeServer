@@ -23,8 +23,10 @@ import { DRAG_MOUSE_ACTIVATION, DRAG_TOUCH_ACTIVATION } from '../../../lib/dnd';
 import { OfflineError } from '../../../lib/offline';
 import { useWindowWidth, TABLET_MAX } from '../../../lib/breakpoints';
 import { useMe } from '../../../lib/defaultPersona';
+import { EmptyState } from '../../../components/EmptyState';
 import { TaskCard } from '../TaskCard';
 import { useProjectPeople } from '../TaskUserBadge';
+import { BoardIcon } from '../bits';
 import {
   isOwnerProjectView, isSharedProjectView, matchTaskAssignee, memberOptionName,
   type AssigneePersonOption,
@@ -80,7 +82,7 @@ function useServerSearchIds(query: string): Set<string> | null {
 }
 
 export function TaskBoard({
-  tasks, columns, projectsById, onOpenTask,
+  tasks, columns, projectsById, onOpenTask, isMobile,
   quickAddProjectId = null, scope = 'hub', inlineToolbar = true, onEditColumns,
 }: Props) {
   const { groupBy, search, priorities, assignee, assigneeUserId, wip } = useBoardControls();
@@ -300,6 +302,20 @@ export function TaskBoard({
   const minEmptyHeight = grouped ? 76 : 260;
   const activeTask = activeId ? taskById.get(activeId) : null;
 
+  // === Мобильная доска: ОДНА колонка за раз (решение Андрея, screens-hub.md «board») ===
+  // Колонки — чипы со счётчиком в ряд с прокруткой, а не горизонтальная доска (на 360
+  // она не помещается и спорит с жестом «назад»). Перетаскивания нет — перенос через
+  // «Переместить в…» в карточке задачи (Х4). Выбранная колонка живёт в состоянии
+  // экрана по ключу проекта (хаб — 'hub'): смена проекта не тащит колонку прошлого.
+  const boardKey = quickAddProjectId ?? 'hub';
+  const [mobileColSel, setMobileColSel] = useState<{ key: string; colId: string } | null>(null);
+  const mobileColId = useMemo(() => {
+    const saved = mobileColSel?.key === boardKey ? mobileColSel.colId : null;
+    if (saved && columns.some(c => c.id === saved)) return saved;
+    return columns[0]?.id ?? null;
+  }, [mobileColSel, boardKey, columns]);
+  const selectMobileCol = useCallback((colId: string) => setMobileColSel({ key: boardKey, colId }), [boardKey]);
+
   // QA Fold 8 (round 2, F1): ширину колонок считаем от ФАКТИЧЕСКОЙ ширины доски, а не от
   // брейкпоинта окна. На 832 боковая панель воркспейса отъедает ~53–250px, контейнер
   // получает 726 вместо 832, и «3 × 240 + гэпы = 748» уже не влезали — третья колонка
@@ -352,6 +368,23 @@ export function TaskBoard({
     ro.observe(el);
     return () => { el.removeEventListener('scroll', update); ro.disconnect(); };
   }, [columns.length, windowWidth]);
+
+  // Мобильная ветка — после всех хуков: те же фильтры стора, но без DnD, тулбара
+  // и дорожек. Чипы колонок идут в порядке доски (контракт задачи Х3).
+  if (isMobile) {
+    return (
+      <MobileBoardView
+        tasks={filtered}
+        columns={columns}
+        columnTotals={columnTotals}
+        selectedColId={mobileColId}
+        onSelectCol={selectMobileCol}
+        onOpen={handleOpen}
+        projectNameOf={projectNameOf}
+        deviceNameOf={deviceNameOf}
+      />
+    );
+  }
 
   return (
     <DndContext sensors={sensors} collisionDetection={closestCorners} onDragStart={onDragStart} onDragEnd={onDragEnd}>
@@ -464,5 +497,86 @@ export function TaskBoard({
         ) : null}
       </DragOverlay>
     </DndContext>
+  );
+}
+
+// Мобильная доска (Х3, screens-hub.md «board» / screens-project.md «pboard»):
+// чипы колонок со счётчиком — ряд с прокруткой, под ним карточки ТОЛЬКО выбранной
+// колонки. Пустая колонка — компактный EmptyState, пустая доска — полный.
+// data-testid="board-card" — опора тестов Х3 (счётчик карточек одной колонки).
+function MobileBoardView({
+  tasks, columns, columnTotals, selectedColId, onSelectCol, onOpen, projectNameOf, deviceNameOf,
+}: {
+  tasks: Task[];
+  columns: BoardColumnType[];
+  columnTotals: Record<string, number>;
+  selectedColId: string | null;
+  onSelectCol: (colId: string) => void;
+  onOpen: (t: Task) => void;
+  projectNameOf: (t: Task) => string | undefined;
+  deviceNameOf: (t: Task) => string | undefined;
+}) {
+  const cards = useMemo(
+    () => tasks.filter(t => taskColumnKey(t, columns) === selectedColId).sort(boardCardSort),
+    [tasks, columns, selectedColId],
+  );
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minHeight: 0 }}>
+      {/* Чипы колонок: точка цвета колонки, имя, счётчик. aria-pressed — активный. */}
+      <div
+        className="cc-hide-scrollbar"
+        role="group"
+        aria-label="Колонки доски"
+        style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 2, flexShrink: 0 }}
+      >
+        {columns.map(col => {
+          const active = col.id === selectedColId;
+          return (
+            <button
+              key={col.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => onSelectCol(col.id)}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0,
+                minHeight: 40, padding: '8px 14px', cursor: 'pointer',
+                border: `1px solid ${active ? C.accent : C.border}`,
+                borderRadius: R.max,
+                background: active ? C.accentLight : C.bgWhite,
+                fontFamily: FONT.sans, fontSize: 12.5, fontWeight: active ? 700 : 500,
+                color: C.textPrimary, whiteSpace: 'nowrap',
+                transition: 'border-color 0.12s, background 0.12s',
+              }}
+            >
+              <span aria-hidden style={{ width: 8, height: 8, borderRadius: '50%', background: columnColor(col), flexShrink: 0 }} />
+              {col.name}
+              <b style={{ color: C.textMuted, fontWeight: 700 }}>{columnTotals[col.id] ?? 0}</b>
+            </button>
+          );
+        })}
+      </div>
+      {tasks.length === 0 ? (
+        <EmptyState
+          icon={<BoardIcon size={20} />}
+          title="Доска пуста"
+          subtitle="Колонки на месте — появятся, как только будет первая задача."
+        />
+      ) : cards.length === 0 ? (
+        <EmptyState
+          compact
+          icon={<BoardIcon size={20} />}
+          title="В колонке пусто"
+          subtitle="Задачи сюда переносятся через «Переместить в…» в карточке."
+        />
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {cards.map(t => (
+            <div key={t.id} data-testid="board-card">
+              <TaskCard task={t} projectName={projectNameOf(t)} deviceName={deviceNameOf(t)} onClick={() => onOpen(t)} />
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }

@@ -2,26 +2,35 @@ import { forwardRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { Check } from 'lucide-react';
 import { C, PANEL_ANIM, R, SHADOW } from '../../lib/design';
+import { useIsMobile } from '../../lib/breakpoints';
 
 export interface CheckboxProps {
   checked: boolean;
-  onChange: (v: boolean) => void;
+  onChange: (v: boolean) =>  void;
   disabled?: boolean;
   /** Доступное имя: без него скринридер читает безымянный «checkbox». */
   ariaLabel?: string;
+  // Мобильная ветка каркаса Г: визуальный квадрат 20 (спека «флажок 20»), цель
+  // остаётся 40×40. Не задан — флажок решает сам через useIsMobile.
+  isMobile?: boolean;
 }
 
 // === Чекбокс ===
 // Третье появление шаблона «квадрат с галкой» в проекте (DocsScopeDialog рисует руками,
 // PromptSnapshotDialog ставит голый `<input type="checkbox">`) — по гайду это уже паттерн,
-// заводим примитиву. Тач-цель 40×40 при визуальном квадрате 18: на пальце одной высоты
-// текста мало, и без резерва клик промахивался по смежным строкам списка.
+// заводим примитиву. Тач-цель 40×40 при визуальном квадрате 18 (на мобиле 20 — спека
+// каркаса Г): на пальце одной высоты текста мало, и без резерва клик промахивался
+// по смежным строкам списка.
 // Клавиатура: Space и Enter переключают (стандарт HTML), Tab входит/выходит из фокуса.
 export const Checkbox = forwardRef<HTMLButtonElement, CheckboxProps>(function Checkbox(
-  { checked, onChange, disabled, ariaLabel },
+  { checked, onChange, disabled, ariaLabel, isMobile },
   ref,
 ) {
   const [focused, setFocused] = useState(false);
+  const detected = useIsMobile();
+  const mobile = isMobile ?? detected;
+  const box = mobile ? 20 : 18;
+  const tick = mobile ? 15 : 13;
 
   const handleKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (disabled) return;
@@ -57,14 +66,14 @@ export const Checkbox = forwardRef<HTMLButtonElement, CheckboxProps>(function Ch
       <span
         aria-hidden
         style={{
-          width: 18, height: 18, borderRadius: R.sm,
+          width: box, height: box, borderRadius: R.sm,
           border: `1.5px solid ${checked ? C.accent : C.border}`,
           background: checked ? C.accent : C.bgWhite,
           display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
           transition: `background ${PANEL_ANIM}, border-color ${PANEL_ANIM}`,
         }}
       >
-        {checked && <Check size={13} strokeWidth={3} color={C.onAccent} />}
+        {checked && <Check size={tick} strokeWidth={3} color={C.onAccent} />}
       </span>
     </button>
   );

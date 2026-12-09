@@ -17,19 +17,19 @@
 // проект — git-репозиторий. Тумблер opt-out DossierOptOutButton живёт в шапке
 // чата и сюда не ходит.
 
-import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
-  AlertTriangle, Bot, ChevronDown, ChevronRight, ClipboardList, Download, File as FileIcon, GitCompare, History, Info,
-  Lightbulb, MessageCircle, Search, Upload, X,
+  AlertTriangle, ArrowLeft, Bot, ChevronDown, ChevronRight, ClipboardList, Download, File as FileIcon, GitCompare, History, Info,
+  Lightbulb, MessageCircle, MoreVertical, Search, Upload, X,
 } from 'lucide-react';
 import type { DossierEntry, Persona } from '../../types';
 import { displayNameOf, type AuthState } from '../../types';
 import { api } from '../../lib/api';
 import { basename } from '../../lib/paths';
-import { C, FONT, FS, R, SP } from '../../lib/design';
-import { ICON_STROKE } from '../../components/ui/icons';
-import { Button, Dot, EmptyState, IconButton, TextField } from '../../components/ui';
-import { PanelHeaderSlot, useHasPanelHeader } from '../../components/ui';
+import { C, FONT, FS, R, SP, TB } from '../../lib/design';
+import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
+import { Button, Dot, EmptyState, IconButton, PressableArea, SkeletonRow, TextField, PanelHeaderSlot, useHasPanelHeader } from '../../components/ui';
+import { MobileSheet } from '../../components/ui/MobileSheet';
 import { useNow } from '../../lib/useNow';
 import { DossierExportDialog } from './DossierExportDialog';
 import { DossierImportDialog } from './DossierImportDialog';
@@ -809,5 +809,355 @@ export function DossierHistoryPanel({ project, auth, activeFilePath, chatExclude
         />
       )}
     </>
+  );
+}
+
+// === Мобильный экран «История решений» (П6, screens-project.md «dossier») ===
+// Экран, а не панель в шторке: паспорт длинный и читается целиком. Шапка 56 с
+// «назад», инлайн-поиск, паспорта строками 56 (заголовок, хеш, дата), раскрытие
+// на месте (aria-expanded): «Зачем / Решили / Отвергли» под строкой. Экспорт
+// и импорт — в «⋮» (шторка действий, как у ProjectActionsMenu). Четыре состояния:
+// данные / пусто / загрузка (скелеты 56) / ошибка («Повторить» плиткой).
+//
+// Гонка поиска (постановка П6): быстрый набор — показан результат ПОСЛЕДНЕГО
+// запроса; ответ старого отброшен сверкой строки запроса (queryRef). Мутация
+// «без сверки» (убрать проверку queryRef.current !== q в fetchList) краснит
+// тест «поздний ответ старого запроса отброшен» (DossierMobile.test.tsx).
+interface MobileScreenProps {
+  project: { id: string };
+  auth: AuthState;
+  // Файл, из которого экран открыт («История решений по файлу»): список фильтруется
+  // по нему, чип-фильтр не рисуется — у экрана нет места под него, а источник виден
+  // из шапки вызывающего
+  activeFilePath?: string | null;
+  chatExcludedFromDossiers?: boolean;
+  onBack: () => void;
+  onOpenChat: (sessionId: string) => void;
+  onOpenTask: (taskId: string) => void;
+  onOpenCommit: (sha: string, filePath?: string) => void;
+}
+
+export function DossierMobileScreen({ project, auth, activeFilePath, chatExcludedFromDossiers, onBack, onOpenChat, onOpenTask, onOpenCommit }: MobileScreenProps) {
+  const [entries, setEntries] = useState<DossierEntry[] | null>(null);
+  const [coverage, setCoverage] = useState<{ periodDays: number; commits: number; dossiers: number } | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [personas, setPersonas] = useState<Map<string, Persona>>(new Map());
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [actionsOpen, setActionsOpen] = useState(false);
+
+  // Экспорт/импорт — те же гейты, что у панели: видимость по exportStatus
+  const [exportStatus, setExportStatus] = useState<{
+    isGitRepo: boolean; sharedFolder: boolean; hasDossierBranch: boolean;
+    autoExport: keyof typeof T.autoExportHint | null;
+  } | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+
+  // Сверка строки запроса: каждый запрос помнит, при каком query он отправлен;
+  // ответ, приехавший уже после смены query, — устаревший и отбрасывается.
+  // Отдельного счётчика нет НАМЕРЕННО: контракт гонки — именно строка запроса
+  // (постановка П6), и мутация «без сверки» должна быть ловима тестом.
+  const queryRef = useRef('');
+
+  const fileFilter = activeFilePath ?? null;
+
+  const fetchList = useCallback((q: string) => {
+    queryRef.current = q;
+    api.dossiers.list(project.id, fileFilter ? { file: fileFilter } : undefined)
+      .then(res => {
+        // Устаревший ответ (человек напечатал дальше) — отброшен: показан
+        // результат последнего запроса
+        if (queryRef.current !== q) return;
+        const visible = res.entries.filter(e => e.status !== 'archived');
+        setEntries(visible);
+        setCoverage(res.coverage ?? null);
+        setLoadError(false);
+      })
+      .catch(() => {
+        if (queryRef.current !== q) return;
+        setEntries([]);
+        setLoadError(true);
+      });
+  }, [project.id, fileFilter]);
+
+  // Начальная загрузка и перезагрузка после импорта
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- сброс перед новым запросом
+    setEntries(null);
+    setLoadError(false);
+    fetchList(queryRef.current);
+  }, [project.id, fileFilter, reloadTick, fetchList]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.dossiers.exportStatus(project.id)
+      .then(s => { if (!cancelled) setExportStatus(s); })
+      .catch(() => { if (!cancelled) setExportStatus({ isGitRepo: false, sharedFolder: false, hasDossierBranch: false, autoExport: null }); });
+    return () => { cancelled = true; };
+  }, [project.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.personas.list({ scope: 'context', projectId: project.id })
+      .then(list => { if (!cancelled) setPersonas(new Map(list.map(p => [p.id, p]))); })
+      .catch(() => { /* без имён персон — покажем «Персона» */ });
+    return () => { cancelled = true; };
+  }, [project.id]);
+
+  const showExportButton = exportStatus?.isGitRepo === true;
+  const showImportButton = showExportButton && exportStatus?.hasDossierBranch === true;
+
+  const authorName = (entry: DossierEntry): string => {
+    if (entry.personaId) return personas.get(entry.personaId)?.name ?? 'Персона';
+    return displayNameOf(auth);
+  };
+
+  // Фильтрация — по ТЕКУЩЕМУ query (что видно на экране), а не по query запроса:
+  // ответ последний, а печатает человек уже дальше
+  const filtered = useMemo(() => {
+    if (!entries) return null;
+    const q = query.trim().toLowerCase();
+    if (!q) return entries;
+    return entries.filter(e =>
+      e.commitSha.toLowerCase().startsWith(q) ||
+      e.commitSubject.toLowerCase().includes(q) ||
+      e.why.toLowerCase().includes(q));
+  }, [entries, query]);
+
+  // Esc закрывает экран; когда сверху открыта шторка «⋮», её capture-обработчик
+  // (layerStack в MobileSheet) гасит событие первым — экран вместе с ней не закрывается
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onBack(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onBack]);
+
+  const onSearch = (v: string) => {
+    setQuery(v);
+    // Каждый набор — новый запрос; устаревший ответ отбросит сверка строки
+    fetchList(v);
+  };
+
+  let body: ReactNode;
+  if (entries === null) {
+    body = (
+      <div style={{ flex: 1, overflow: 'auto' }} aria-busy="true">
+        <SkeletonRow isMobile /><SkeletonRow isMobile /><SkeletonRow isMobile /><SkeletonRow isMobile /><SkeletonRow isMobile />
+      </div>
+    );
+  } else if (loadError) {
+    body = (
+      <EmptyState
+        compact
+        icon={<AlertTriangle size={20} strokeWidth={ICON_STROKE} />}
+        title="Не удалось загрузить историю решений"
+        subtitle="Проверьте соединение и попробуйте ещё раз."
+        action={<Button variant="secondary" size="sm" onClick={() => setReloadTick(t => t + 1)}>Повторить</Button>}
+      />
+    );
+  } else if (filtered && filtered.length === 0) {
+    body = query.trim() ? (
+      <EmptyState
+        compact
+        icon={<Search size={20} strokeWidth={ICON_STROKE} />}
+        title={`Ничего не найдено по «${query.trim()}»`}
+        subtitle="Проверьте sha коммита или часть текста записи."
+        action={<Button variant="secondary" size="sm" onClick={() => onSearch('')}>Сбросить поиск</Button>}
+      />
+    ) : (
+      <EmptyState
+        compact
+        icon={<Lightbulb size={20} strokeWidth={ICON_STROKE} />}
+        title="Паспортов пока нет"
+        subtitle="Когда код меняют из чата или задачи, AI Home сохранит, зачем это делалось и что при этом решили."
+      />
+    );
+  } else {
+    const list = filtered ?? [];
+    body = (
+      <div style={{ flex: 1, overflow: 'auto', paddingBottom: SP.xl }}>
+        {coverage && coverage.commits > 0 && (
+          <p style={{ margin: 0, padding: `${SP.xs}px ${SP.md}px`, fontSize: FS.xs, color: C.textMuted }}>
+            Охвачено {coverage.dossiers} из {coverage.commits} коммитов за неделю
+          </p>
+        )}
+        {list.map(entry => {
+          const open = openId === entry.id;
+          return (
+            <div key={entry.id} style={{ borderBottom: `1px solid ${C.borderLight}` }}>
+              <PressableArea
+                onPress={() => setOpenId(prev => prev === entry.id ? null : entry.id)}
+                aria-expanded={open}
+                aria-label={entry.summaryFailed ? 'Не удалось собрать описание' : entry.why}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: SP.sm,
+                  minHeight: 56, padding: `${SP.sm}px ${SP.md}px`, boxSizing: 'border-box', width: '100%',
+                }}
+              >
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{
+                    fontSize: FS.base, lineHeight: 1.35, color: C.textHeading,
+                    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                    fontStyle: entry.summaryFailed ? 'italic' : 'normal',
+                    fontWeight: entry.summaryFailed ? 400 : 600,
+                  }}>
+                    {entry.summaryFailed ? 'Не удалось собрать описание' : entry.why}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: SP.xs, fontSize: FS.xs, color: C.textMuted, marginTop: 2 }}>
+                    <span style={{ fontFamily: FONT.mono }}>{entry.commitSha.slice(0, 7)}</span>
+                    <Dot color={C.textMuted} size={3} />
+                    <span>{formatDate(entry.committedAt)}</span>
+                    <Dot color={C.textMuted} size={3} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{authorName(entry)}</span>
+                  </div>
+                </div>
+                <ChevronDown size={14} strokeWidth={ICON_STROKE} style={{
+                  color: C.textMuted, flexShrink: 0,
+                  transform: open ? 'rotate(180deg)' : 'none', transition: 'transform .15s ease-out',
+                }} />
+              </PressableArea>
+              {open && (
+                <div style={{ padding: `0 ${SP.md}px ${SP.md}px` }}>
+                  <MobilePassportBody entry={entry} />
+                  <div style={{ display: 'flex', gap: SP.xs, flexWrap: 'wrap', marginTop: SP.sm }}>
+                    {entry.sessionId && !entry.linksStale && (
+                      <Button variant="secondary" size="xs" leftIcon={<MessageCircle size={12} strokeWidth={ICON_STROKE} />}
+                        onClick={() => onOpenChat(entry.sessionId!)}>Открыть чат</Button>
+                    )}
+                    {entry.taskId && !entry.linksStale && (
+                      <Button variant="secondary" size="xs" leftIcon={<ClipboardList size={12} strokeWidth={ICON_STROKE} />}
+                        onClick={() => onOpenTask(entry.taskId!)}>Открыть задачу</Button>
+                    )}
+                    <Button variant="secondary" size="xs" leftIcon={<GitCompare size={12} strokeWidth={ICON_STROKE} />}
+                      onClick={() => onOpenCommit(entry.commitSha, fileFilter ?? entry.files[0])}>Показать изменения</Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, background: C.bgMain }}>
+      {/* Шапка 56: «назад», заголовок, «⋮» — экспорт и импорт */}
+      <div style={{
+        minHeight: TB.heightMobile, display: 'flex', alignItems: 'center', gap: SP.sm,
+        padding: '0 8px 0 8px', flexShrink: 0, borderBottom: `1px solid ${C.borderLight}`, background: C.bgPanel,
+      }}>
+        <IconButton isMobile size="md" tone="muted" ariaLabel="Назад" onClick={onBack}>
+          <ArrowLeft size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+        </IconButton>
+        <h1 style={{
+          flex: 1, minWidth: 0, margin: 0, fontFamily: FONT.serif, fontWeight: 700,
+          fontSize: FS.xl, color: C.textHeading, lineHeight: 1.2,
+          overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+        }}>
+          История решений
+        </h1>
+        {/* «⋮» — только когда есть что показать: у не-git проекта экспорт/импорт
+            недоступны, инертная кнопка молчала бы */}
+        {(showExportButton || showImportButton) && (
+          <IconButton isMobile size="md" tone="muted" ariaLabel="Действия" aria-haspopup="true"
+            expanded={actionsOpen} active={actionsOpen} onClick={() => setActionsOpen(true)}>
+            <MoreVertical size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+          </IconButton>
+        )}
+      </div>
+
+      {/* Инлайн-поиск: каждый набор — новый запрос, устаревший ответ отбрасывается */}
+      <div style={{ padding: `${SP.sm}px ${SP.md}px`, flexShrink: 0, borderBottom: `1px solid ${C.borderLight}` }}>
+        <TextField
+          value={query}
+          onChange={onSearch}
+          placeholder="sha или текст"
+          isMobile
+          aria-label="Поиск по историям решений"
+        />
+      </div>
+
+      {chatExcludedFromDossiers && (
+        <div style={{
+          margin: `${SP.sm}px ${SP.md}px 0`, padding: SP.sm,
+          background: C.bgCard, border: `1px solid ${C.borderLight}`, borderRadius: R.lg,
+          display: 'flex', gap: SP.sm, alignItems: 'flex-start', flexShrink: 0,
+        }}>
+          <History size={14} strokeWidth={ICON_STROKE} style={{ color: C.accent, marginTop: 1, flexShrink: 0 }} />
+          <span style={{ fontSize: FS.xs, color: C.textSecondary, lineHeight: 1.45 }}>
+            Решения из этого чата не сохраняются. Изменить можно в шапке чата — кнопка с иконкой истории.
+          </span>
+        </div>
+      )}
+
+      {body}
+
+      {/* «⋮» — шторка действий: экспорт и импорт (те же гейты, что у панели) */}
+      {actionsOpen && (showExportButton || showImportButton) && (
+        <MobileSheet onClose={() => setActionsOpen(false)} defaultHeight="half" title="Действия" ariaLabel="Действия истории решений">
+          <div style={{ paddingBottom: 'calc(8px + env(safe-area-inset-bottom))' }}>
+            {showImportButton && (
+              <PressableArea onPress={() => { setActionsOpen(false); setImportOpen(true); }}
+                style={{ display: 'flex', alignItems: 'center', gap: SP.sm, minHeight: 56, padding: `0 ${SP.md}px` }}>
+                <Download size={ICON_SIZE.md} strokeWidth={ICON_STROKE} style={{ color: C.textSecondary }} />
+                <span style={{ fontSize: FS.md, color: C.textHeading }}>Загрузить из репозитория</span>
+              </PressableArea>
+            )}
+            {showExportButton && (
+              <PressableArea onPress={() => { setActionsOpen(false); setExportOpen(true); }}
+                style={{ display: 'flex', alignItems: 'center', gap: SP.sm, minHeight: 56, padding: `0 ${SP.md}px` }}>
+                <Upload size={ICON_SIZE.md} strokeWidth={ICON_STROKE} style={{ color: C.textSecondary }} />
+                <span style={{ fontSize: FS.md, color: C.textHeading }}>Выгрузить в репозиторий</span>
+              </PressableArea>
+            )}
+          </div>
+        </MobileSheet>
+      )}
+
+      {showExportButton && (
+        <DossierExportDialog
+          open={exportOpen}
+          onClose={() => setExportOpen(false)}
+          projectId={project.id}
+          sharedFolder={exportStatus?.sharedFolder === true}
+        />
+      )}
+      {showImportButton && (
+        <DossierImportDialog
+          open={importOpen}
+          onClose={() => setImportOpen(false)}
+          projectId={project.id}
+          onSuccess={() => setReloadTick(t => t + 1)}
+        />
+      )}
+    </div>
+  );
+}
+
+// Раскрытый паспорт на месте: «Зачем / Решили / Отвергли» под строкой (спека П6).
+// Грабли и инварианты в мобильном раскрытии не показываем — строка 56 и три
+// подраздела; полный корпус — на компьютере.
+function MobilePassportBody({ entry }: { entry: DossierEntry }) {
+  const block = (title: string, items: string[]) => items.length === 0 ? null : (
+    <div style={{ marginBottom: SP.sm }}>
+      <p style={{ margin: `0 0 ${SP.xs}px`, fontSize: FS.xs, textTransform: 'uppercase', letterSpacing: '0.03em', fontWeight: 700, color: C.textMuted }}>
+        {title}
+      </p>
+      <ul style={{ margin: 0, paddingLeft: 16 }}>
+        {items.map((it, i) => (
+          <li key={i} style={{ fontSize: FS.base, color: C.textPrimary, lineHeight: 1.5, marginBottom: SP.xs }}>{it}</li>
+        ))}
+      </ul>
+    </div>
+  );
+  return (
+    <div>
+      {block('Зачем', [entry.why])}
+      {block('Решили', entry.decisions)}
+      {block('Отвергли', entry.rejected)}
+    </div>
   );
 }

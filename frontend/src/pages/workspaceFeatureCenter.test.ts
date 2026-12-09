@@ -211,6 +211,22 @@ vi.mock('../components/SessionList', async () => {
   };
 });
 
+// ── ProjectChatsSegment (сегмент «Чаты», П2): заглушка. Проп onSelectChat — тот же
+//     handleSelectSession, что раньше приезжал SessionList'у: в мобильном потоке
+//     SessionList больше не монтируется, handle ловим отсюда (MAJOR-3, M1). ──
+const chatsSegmentMock = vi.hoisted(() => ({
+  onSelectChat: null as ((s: Session, first?: string, autoSelect?: boolean) => void) | null,
+}));
+vi.mock('../components/ProjectChatsSegment', async () => {
+  const { createElement } = await import('react');
+  return {
+    ProjectChatsSegment: ({ onSelectChat }: { onSelectChat?: (s: Session, first?: string, autoSelect?: boolean) => void }) => {
+      chatsSegmentMock.onSelectChat = onSelectChat ?? null;
+      return createElement('div', { 'data-testid': 'chats-segment-stub' });
+    },
+  };
+});
+
 // ── TaskBoard: тяжёлая доска (select/options) не живёт в fake-DOM — заглушка. Для проверки
 //     «доска занимает центр» хватает самого факта режима «Задачи» + включённой доски. ──
 vi.mock('../features/tasks/board/TaskBoard', async () => {
@@ -426,6 +442,7 @@ describe('WorkspacePage: центр — страница фичи соседом
     videoStageMock.center = null;
     sessionListMock.onSessionUpdated = null;
     sessionListMock.onSelect = null;
+    chatsSegmentMock.onSelectChat = null;
     personasPanelMock.onShowTeam = null;
     const idx = { features: [feat()], chats: {} } as FeaturesIndex;
     indexTest.setIndex('p1', idx);
@@ -871,6 +888,38 @@ describe('WorkspacePage: центр — страница фичи соседом
     act(() => { (props!.onClick as () => void)(); });
   }
 
+  // П3 (дефект b93dd585): мобильная страница фичи — другой markup макетов. Вкладка —
+  // чип «Макеты» (ряд feature-mobile-chips), строка — feature-mobile-mockup-row, тап
+  // по строке открывает файл СРАЗУ: промежуточной карточки деталей mockup-open-area
+  // (десктопный FeatureMockups) на мобиле нет, поэтому desktop-пара
+  // «mockup-row → mockup-open-area» здесь не воспроизводится. У строки нет title-атрибута —
+  // путь макета сверяется по текстовому содержимому. Типизация — FNode fakeDom
+  // (через ReturnType у mount), без новых any: в файле и так долг по any.
+  type FNodeT = ReturnType<typeof mount>['container'];
+  function clickMobileMockupRow(container: FNodeT, pathText: string): void {
+    const chips = findNodeByAttr(container, 'data-testid', 'feature-mobile-chips');
+    expect(chips, 'мобильные вкладки (чипы) не смонтированы').not.toBeNull();
+    let chip: FNodeT | null = null;
+    const walkChip = (x: FNodeT): void => {
+      if (chip) return;
+      if (x.nodeType === 1 && x.nodeName === 'BUTTON' && textNodes(x).join(' ').includes('Макеты')) { chip = x; return; }
+      for (const c of x.childNodes) walkChip(c);
+    };
+    walkChip(chips!);
+    expect(chip, 'чип «Макеты» не найден').not.toBeNull();
+    act(() => { (reactProps(chip!)!.onClick as () => void)(); });
+    let row: FNodeT | null = null;
+    const walkRow = (x: FNodeT): void => {
+      if (row) return;
+      if (x.nodeType === 1 && x.getAttribute('data-testid') === 'feature-mobile-mockup-row'
+        && textNodes(x).join(' ').includes(pathText)) { row = x; return; }
+      for (const c of x.childNodes) walkRow(c);
+    };
+    walkRow(container);
+    expect(row, `строка мобильного макета (${pathText}) не найдена`).not.toBeNull();
+    act(() => { (reactProps(row!)!.onClick as () => void)(); });
+  }
+
   // Закрыть файл в центре: крестик FileViewer — это кнопка CenterViewShell (title «Закрыть»,
   // родитель SPAN — обёртка closeTestId). Ищем ВНУТРИ feature-center-center (страница фичи —
   // в feature-center-page). Другая кнопка «Закрыть» в FileViewer (parent DIV) — не та.
@@ -1030,8 +1079,15 @@ describe('WorkspacePage: центр — страница фичи соседом
   // (как на десктопе); повторное «Фича →» возвращает страницу поверх файла.
   it('Ф-ah (мобила): страница → файл после неё → файл виден, страница скрыта; «Фича →» снова — страница поверх', async () => {
     (globalThis as any).window.innerWidth = 360;
+    // П3 (дефект b93dd585): мобильная страница при пустом плане/событиях/брифе —
+    // empty-state «Фича только заведена» (вкладки-чипы есть, содержимое не рисуется).
+    // Фиче с макетами план есть по жизни — фикстура даёт шаг, иначе вкладка «Макеты»
+    // пустая и строку макета не найти.
     mockData.featurePage = {
-      run: { epic: { title: 'Моя фича' } }, events: [], eventsTotal: 0,
+      run: {
+        epic: { title: 'Моя фича' },
+        steps: [{ id: 't1', title: 'Шаг', stepRef: 'Ш1', status: 'inProgress', personaId: null, projectId: 'p1' }],
+      }, events: [], eventsTotal: 0,
       plans: [],
       mockups: [
         { path: 'docs/mockups/foo.html', title: 'Foo', status: 'approved', files: [{ path: 'docs/mockups/foo.html', exists: true }], source: 'header', taskId: null, authorPersonaId: null, modifiedAt: null },
@@ -1045,9 +1101,9 @@ describe('WorkspacePage: центр — страница фичи соседом
     } as any));
     await act(async () => { vi.advanceTimersByTime(100); });
     await openFeature(container);
-    clickNode(container, 'mockup-row', 'docs/mockups/foo.html');
-    await act(async () => { vi.advanceTimersByTime(100); });
-    clickNode(container, 'mockup-open-area');
+    // П3 (дефект b93dd585): мобильный markup — чип «Макеты» + строка, тап по строке
+    // открывает файл сразу (см. clickMobileMockupRow).
+    clickMobileMockupRow(container, 'docs/mockups/foo.html');
     await act(async () => { vi.advanceTimersByTime(100); });
 
     // Файл — последний открытый: контейнер центра скрыт, страница скрыта, файл виден.
@@ -1075,8 +1131,13 @@ describe('WorkspacePage: центр — страница фичи соседом
   // Мутации: backLabel={undefined} в WorkspacePage → «К фиче» нет; убрать {taskId && …} в FileViewer → плашки нет.
   it('FS-F1g (мобила): файл из «Материалов» — плашка «Из ветки … · только просмотр» и «К фиче»', async () => {
     (globalThis as any).window.innerWidth = 360;
+    // П3 (дефект b93dd585): шаг плана — иначе мобильная страница в empty-state
+    // «Фича только заведена» и строку макета не найти (см. Ф-ah).
     mockData.featurePage = {
-      run: { epic: { title: 'Моя фича' } }, events: [], eventsTotal: 0,
+      run: {
+        epic: { title: 'Моя фича' },
+        steps: [{ id: 't1', title: 'Шаг', stepRef: 'Ш1', status: 'inProgress', personaId: null, projectId: 'p1' }],
+      }, events: [], eventsTotal: 0,
       plans: [],
       mockups: [
         { path: 'docs/mockups/foo.html', title: 'Foo', status: 'approved', files: [{ path: 'docs/mockups/foo.html', exists: true, branch: 'feat/x' }], source: 'header', taskId: 'T1', ownerTaskId: 'T1', authorPersonaId: null, modifiedAt: null },
@@ -1090,9 +1151,9 @@ describe('WorkspacePage: центр — страница фичи соседом
     } as any));
     await act(async () => { vi.advanceTimersByTime(100); });
     await openFeature(container);
-    clickNode(container, 'mockup-row', 'docs/mockups/foo.html');
-    await act(async () => { vi.advanceTimersByTime(100); });
-    clickNode(container, 'mockup-open-area');
+    // П3 (дефект b93dd585): мобильный markup — чип «Макеты» + строка, тап по строке
+    // открывает файл сразу (см. clickMobileMockupRow).
+    clickMobileMockupRow(container, 'docs/mockups/foo.html');
     await act(async () => { vi.advanceTimersByTime(100); });
     const text = textNodes(container as never).join('|');
     expect(text, 'плашка с веткой').toContain('Из ветки feat/x · только просмотр');
@@ -2078,14 +2139,20 @@ describe('WorkspacePage: центр — страница фичи соседом
       onGoToProjects: () => {}, onSwitchHub: () => {}, onLogout: () => {},
     } as any));
     await act(async () => { vi.advanceTimersByTime(100); });
+    // П1: список чатов взрослого — сегмент «Чаты» (стартовый раздел — обзор)
+    const chatsSeg = findNodeByAttr(container, 'aria-label', 'Чаты');
+    expect(chatsSeg, 'сегмента «Чаты» у взрослого нет').not.toBeNull();
+    act(() => { (reactProps(chatsSeg) as { onClick?: () => void }).onClick!(); });
+    await act(async () => { vi.advanceTimersByTime(50); });
     await openFeature(container);
     expect(findNodeByAttr(container, 'data-testid', 'feature-page-close'),
       'страница фичи не открыта (MAJOR-3)').not.toBeNull();
 
     // Выбор chatB с autoSelect=true (путь leaveActiveChat после архивации активного чата):
     // handleSelectSession(chatB, undefined, true) → closeFeaturePage вне if (!autoSelect).
-    expect(sessionListMock.onSelect, 'onSelect (handleSelectSession) не зафиксирован в SessionList-моке (MAJOR-3)').toBeTruthy();
-    act(() => { (sessionListMock.onSelect as (s: Session, first?: string, autoSelect?: boolean) => void)(chatB, undefined, true); });
+    // П2: в мобильном потоке handleSelectSession приезжает сегменту «Чаты» (onSelectChat)
+    expect(chatsSegmentMock.onSelectChat, 'onSelectChat (handleSelectSession) не зафиксирован в моке сегмента «Чаты» (MAJOR-3)').toBeTruthy();
+    act(() => { (chatsSegmentMock.onSelectChat as (s: Session, first?: string, autoSelect?: boolean) => void)(chatB, undefined, true); });
     await act(async () => { vi.advanceTimersByTime(100); });
 
     // Страница скрыта, соседний чат (chatB) выбран и виден.
@@ -2119,9 +2186,11 @@ describe('WorkspacePage: центр — страница фичи соседом
     // Страница открыта по диплинку (до автовыбора).
     expect(findNodeByAttr(container, 'data-testid', 'feature-page-close'),
       'страница фичи не открыта по диплинку (M1)').not.toBeNull();
-    // Стартовый автовыбор первого чата (SessionList: onSelect(live[0], undefined, true)).
-    expect(sessionListMock.onSelect, 'onSelect (handleSelectSession) не зафиксирован (M1)').toBeTruthy();
-    act(() => { (sessionListMock.onSelect as (s: Session, first?: string, autoSelect?: boolean) => void)(session, undefined, true); });
+    // Стартовый автовыбор первого чата: на мобиле handleSelectSession приезжает сегменту
+    // «Чаты» (onSelectChat, П2), на десктопе — SessionList'у (onSelect).
+    const handle = mobile ? chatsSegmentMock.onSelectChat : sessionListMock.onSelect;
+    expect(handle, 'onSelect (handleSelectSession) не зафиксирован (M1)').toBeTruthy();
+    act(() => { (handle as (s: Session, first?: string, autoSelect?: boolean) => void)(session, undefined, true); });
     await act(async () => { vi.advanceTimersByTime(100); });
     // КЛЮЧЕВОЕ (M1): страница НЕ закрыта стартовым автовыбором — «Закрыть» на месте.
     expect(findNodeByAttr(container, 'data-testid', 'feature-page-close'),
@@ -2316,11 +2385,13 @@ describe('WorkspacePage: центр — страница фичи соседом
       'доска в режиме «Задачи» не закрыла страницу').toBeNull();
   });
 
-  // (minor-4) Мобильный командный центр: onShowTeam → handleShowTeam → setTeamCenterOpen(true).
-  // Удаление строки красит тест: центр не занят, страница остаётся.
+  // (minor-4) Мобильный командный центр: teamCenterOpen → центр занят → открытая страница
+  // уступает. П7: мобильная панель «Команда» — список персон (ProjectTeamMobileList),
+  // onShowTeam в ней больше нет; триггер — диплинк командного центра
+  // (cc-pending-team-center), тот же флаг, что ставит handleShowTeam.
+  // Удаление teamCenter из centerOccupancy красит тест: страница остаётся.
   it('minor-4: командный центр (мобила) закрывает открытую страницу', async () => {
     recordHistory();
-    wsState.leftTab = 'personas';
     const { container } = mount(createElement(WorkspacePage, {
       project,
       auth: { serverUrl: 'http://x', token: 't', username: 'u', role: 'user' },
@@ -2329,8 +2400,8 @@ describe('WorkspacePage: центр — страница фичи соседом
     await act(async () => { vi.advanceTimersByTime(100); });
     await openFeature(container);
     expect(findNodeByAttr(container, 'data-testid', 'feature-page-close'), 'страница не открыта').not.toBeNull();
-    expect(personasPanelMock.onShowTeam, 'onShowTeam не пойман').toBeTruthy();
-    act(() => { personasPanelMock.onShowTeam!(); });
+    (globalThis as any).sessionStorage.setItem('cc_pending_team_center', project.id);
+    act(() => { (globalThis as any).window.dispatchEvent(new Event('cc-pending-team-center')); });
     await act(async () => { vi.advanceTimersByTime(100); });
     expect(findNodeByAttr(container, 'data-testid', 'feature-page-close'),
       'командный центр не закрыл страницу (minor-4)').toBeNull();
@@ -2590,6 +2661,34 @@ describe('WorkspacePage: центр — страница фичи соседом
     const hash = (globalThis as any).window.location.hash;
     expect(hash, `адрес не содержит задачу после перехода (m2, адрес=${hash})`)
       .toContain('/task/task1');
+  });
+
+  // === M1 (P8д): входы в настройки на мобиле не ведут в тупик ===
+  // В мобильном экране настроек нет секций участников/плагинов (они в десктопном EditDialog).
+  // Поэтому на мобиле: обработчик cc-open-plugins экран не открывает (гейт isMobileRef),
+  // а пункт «Участники» убран из overflow-меню. Само меню projectOverflowItems рендерится
+  // лишь в детской шапке (WorkspacePage.tsx:3256 isChildScreen), поэтому удаление пункта
+  // проверяется на уровне исходника. Мутация «убрать гейт isMobileRef» красит первое
+  // утверждение, «вернуть пункт «Участники»» — второе.
+  it('M1: cc-open-plugins не открывает экран настроек на мобиле; вход «Участники» убран', async () => {
+    (globalThis as any).window.innerWidth = 360;
+    const { container } = mount(createElement(WorkspacePage, {
+      project,
+      auth: { serverUrl: 'http://x', token: 't', username: 'u', role: 'user' },
+      onGoToProjects: () => {}, onSwitchHub: () => {}, onLogout: () => {},
+    } as any));
+    await act(async () => { vi.advanceTimersByTime(100); });
+
+    // 1. cc-open-plugins: событие не открывает экран настроек (нет заголовка «Настройки проекта»)
+    act(() => {
+      (globalThis as any).window.dispatchEvent(new CustomEvent('cc-open-plugins', { detail: { projectId: 'p1' } }));
+    });
+    await act(async () => { vi.advanceTimersByTime(100); });
+    expect(textNodes(container).join(''), 'cc-open-plugins открыл экран настроек на мобиле (M1)').not.toContain('Настройки проекта');
+
+    // 2. Пункт «Участники» убран из overflow-меню (строки item больше нет в projectOverflowItems)
+    const ws = readFileSync(new URL('./WorkspacePage.tsx', import.meta.url), 'utf8');
+    expect(ws, 'вход «Участники» всё ещё в мобильном меню (M1)').not.toContain("label: 'Участники'");
   });
 });
 

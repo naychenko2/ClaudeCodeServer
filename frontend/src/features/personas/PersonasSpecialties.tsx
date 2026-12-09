@@ -30,12 +30,16 @@ import type { Persona, SpecialtyPromptSectionsCatalog, SpecialtySettingsResponse
 import { SpecialtyListView } from './SpecialtyListView';
 import { SpecialtyRoleView } from './SpecialtyRoleView';
 import { SpecialtyEditView } from './SpecialtyEditView';
+import { SpecialtiesMobileList } from './SpecialtiesMobileList';
 import { SPECIALTIES_TITLE, SPECIALTIES_SUBTITLE } from './personaSpecialtyShared';
 import { useSpecialtiesCoverage } from './useSpecialtiesCoverage';
 
 export interface PersonasSpecialtiesProps {
   roleKey?: string | null;
   viewMode?: 'list' | 'role' | 'edit';
+  // Мобильная ветка (Х7, screens-hub.md specs): витрина списка — покрытие строкой
+  // сверху и специальности строками 48 вместо hero-заголовка и сетки карточек
+  isMobile?: boolean;
   onNavigateList?: () => void;
   onNavigateRole?: (key: string) => void;
   onNavigateEdit?: (key: string) => void;
@@ -117,22 +121,26 @@ export function PersonasSpecialties(props: PersonasSpecialtiesProps): React.Reac
   // резиновые: их шапка-тулбар тянется во всю ширину центра, как у персоны
   // (PersonasPage → PersonaStudio), а полотно центрируется уже внутри экрана.
   const detail = effectiveViewMode !== 'list';
+  // Мобильная витрина (Х7): строки 48 во всю ширину — без hero-заголовка и
+  // боковых полей десктопной сетки
+  const mobileList = effectiveViewMode === 'list' && !!props.isMobile;
 
   return (
     // Фон прозрачный: под центром виден дудл-фон страницы (CanvasBackdrop).
     // Скролл — свой, как у PersonasHub (см. PersonasHub.tsx:60): иначе на длинном
     // списке ролей десктоп не прокручивался, а мобила подменю проваливалась за
     // нижнюю кромку. Нижний ориентир ширины — 360 CSS.
-    <div ref={scrollRef} style={{ height: '100%', overflowY: 'auto', padding: detail ? 0 : '0 32px' }}>
+    <div ref={scrollRef} style={{ height: '100%', overflowY: 'auto', padding: detail || mobileList ? 0 : '0 32px' }}>
       <div style={{
-        maxWidth: detail ? undefined : CONTENT_MAX_W, margin: '0 auto',
-        padding: detail ? '0 0 60px' : '28px 0 60px',
+        maxWidth: detail || mobileList ? undefined : CONTENT_MAX_W, margin: '0 auto',
+        padding: detail || mobileList ? '0 0 60px' : '28px 0 60px',
       }}>
-        {/* Hero-заголовок раздела — только на витрине. На визитке и форме заголовком
-            служит тулбар (как у персоны): лишний hero отжимал контент за первый экран
-            и дублировал тулбар. Тот же язык, что у PersonasHub: serif 28/500 +
-            текст 14 C.textMuted + разделительная линия снизу. */}
-        {effectiveViewMode === 'list' && (
+        {/* Hero-заголовок раздела — только на десктопной витрине. На визитке и форме
+            заголовком служит тулбар (как у персоны): лишний hero отжимал контент за
+            первый экран и дублировал тулбар. Тот же язык, что у PersonasHub:
+            serif 28/500 + текст 14 C.textMuted + разделительная линия снизу.
+            Мобильная витрина (Х7) hero не рисует: покрытие — строкой сверху списка. */}
+        {effectiveViewMode === 'list' && !mobileList && (
           <div style={{
             paddingBottom: 26,
             borderBottom: `1px solid ${C.borderLight}`,
@@ -172,13 +180,17 @@ export function PersonasSpecialties(props: PersonasSpecialtiesProps): React.Reac
           }}>{settingsError}</div>
         )}
 
-        {effectiveViewMode === 'list' && (
-          <SpecialtyListView
-            catalog={catalog}
-            layerSettings={layerSettings}
-            personas={personas}
-            onOpenRole={(k) => goRole(k)}
-          />
+        {mobileList ? (
+          <SpecialtiesMobileList onOpenRole={(k) => goRole(k)} />
+        ) : (
+          effectiveViewMode === 'list' && (
+            <SpecialtyListView
+              catalog={catalog}
+              layerSettings={layerSettings}
+              personas={personas}
+              onOpenRole={(k) => goRole(k)}
+            />
+          )
         )}
 
         {effectiveViewMode === 'role' && roleKey && (

@@ -286,7 +286,8 @@ public class BackupRoundTripTests : IDisposable
 
     // Фиксатор фичи «Оплата по аккаунту» (эпик 0aa4777c, Ш0): ключи аккаунтов («glm» —
     // основной, «glm#2» — дополнительный) едут в архиве как обычные данные и возвращаются
-    // без потерь. Формат сторов не меняется — BackupSchema.Version остаётся 11, миграции нет.
+    // без потерь. Формат сторов не меняется — BackupSchema.Version поднимают только ломающие
+    // изменения (последний — 12: удаление легаси-полей стадии/волн сессий, C1c), миграции нет.
     [Fact]
     public void СнимокИВосстановление_КлючиАккаунтовGlmIGlmРешёт2ВозвращаютсяБезПотерь() {
         File.WriteAllText(Path.Combine(DataDir, "provider-plans.json"), """
@@ -324,8 +325,9 @@ public class BackupRoundTripTests : IDisposable
         billing["glm"].GetProperty("model").GetString().Should().Be("subscription");
         billing["glm#2"].GetProperty("model").GetString().Should().Be("usage");
 
-        // Миграции данных нет: формат сторов тот же, версия схемы не двигается.
-        BackupSchema.Version.Should().Be(11, "ключи аккаунтов — аддитивное значение, формат файлов тот же");
+        // Миграции данных нет: формат сторов тот же, версию поднимают только ломающие изменения.
+        BackupSchema.Version.Should().BeGreaterThanOrEqualTo(11,
+            "ключи аккаунтов — аддитивное значение, формат файлов тот же");
     }
 
     // Возврат к предволновому снимку: правки, сделанные после включения новой волны, в

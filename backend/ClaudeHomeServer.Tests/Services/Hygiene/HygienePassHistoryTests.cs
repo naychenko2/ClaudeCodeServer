@@ -92,6 +92,19 @@ public class HygienePassHistoryTests : IAsyncLifetime
             .Should().Be(1, "запись старше 180 дней вытеснена из файла");
     }
 
+    // S14: 50 параллельных Append с швом между чтением и записью — выживают ВСЕ 50 записей:
+    // лок по полному пути файла защищает read-modify-write (ночной проход + ручная чистка
+    // из REST-потока). Мутация «убрать лок» → записи теряются, тест краснеет.
+    [Fact]
+    public void ПараллельныйAppend50_ВыживаютВсеЗаписи()
+    {
+        _history.BeforeWriteHook = () => Thread.Sleep(2);
+        Parallel.For(0, 50, i => _history.Append(Record(DateTime.UtcNow), Path0));
+
+        _history.Load(Path0, 30).Should().HaveCount(50,
+            "лок по пути файла не даёт параллельным Append затерять друг друга");
+    }
+
     private sealed class LocalOnlyFactory : ILauncherFactory
     {
         public IProcessLauncher Local => LocalProcessRunner.Instance;
@@ -135,7 +148,7 @@ public class HygienePassHistoryTests : IAsyncLifetime
         var sizes = new HygieneSizeCache();
         var store = new HygieneInventoryStore();
         var inventory = new HygieneInventory(git, null!, null, null, null, new LocalOnlyFactory(), sizes, config,
-            NullLogger<HygieneInventory>.Instance);
+            NullLogger<HygieneInventory>.Instance, null);
         inventory.ProjectsProvider = () => [project];
         inventory.TreesProvider = (_, _) => Task.FromResult<IReadOnlyList<GitWorktreeInfo>>([tree]);
         inventory.ProcessProbeFactory = () => new FakeProc();

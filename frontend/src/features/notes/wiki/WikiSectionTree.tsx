@@ -15,9 +15,10 @@ import { Badge, type BadgeTone } from '../../../components/ui/Badge';
 import { SidebarSection } from '../../../components/ui/SidebarSection';
 import { ICON_SIZE, ICON_STROKE } from '../../../components/ui/icons';
 
-// Строка дерева: 32 на десктопе, 44 на тач (макет .trow / .app.m .trow)
+// Строка дерева: 32 на десктопе, 48 на тач (макет .trow / .app.m .trow; Х6:
+// разделы вики строками 48 — screens-hub.md «Вики»)
 const ROW_H = 32;
-const ROW_H_TOUCH = 44;
+const ROW_H_TOUCH = 48;
 // Отступ второй уровня (проекты под группой) — макет .trow.l2
 const ROW_INDENT = 26;
 

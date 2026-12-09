@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 
 namespace ClaudeHomeServer.Services.Hygiene;
@@ -45,25 +46,39 @@ public sealed class HygienePassHistory
 
     private static readonly JsonSerializerOptions JsonOptions = new();
 
+    // Локи по ПОЛНОМУ пути файла (S14), не по экземпляру HygienePassHistory: ночной/дневной
+    // проход и ручная чистка (REST-поток) приходят из разных потоков, а Append —
+    // read-modify-write: без лока один проход затирает запись другого.
+    private static readonly ConcurrentDictionary<string, object> PathLocks = new(StringComparer.Ordinal);
+
+    // Шов тестов (S14): вызывается под локом между чтением существующих записей и записью
+    // файла — детерминированный тест гонки параллельных Append.
+    internal Action? BeforeWriteHook { get; set; }
+
     public void Append(HygienePassRecord record, string path)
     {
         var dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
-        var cutoff = DateTime.UtcNow.AddDays(-RetentionDays);
-        var entries = ReadEntries(path).Where(e => e.AtUtc >= cutoff).ToList();
-        entries.Add(record);
+        var gate = PathLocks.GetOrAdd(Path.GetFullPath(path), _ => new object());
+        lock (gate)
+        {
+            var cutoff = DateTime.UtcNow.AddDays(-RetentionDays);
+            var entries = ReadEntries(path).Where(e => e.AtUtc >= cutoff).ToList();
+            BeforeWriteHook?.Invoke();
+            entries.Add(record);
 
-        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllLines(temp, entries.Select(e => JsonSerializer.Serialize(e, JsonOptions)));
-            File.Move(temp, path, overwrite: true);
-        }
-        catch (Exception)
-        {
-            try { File.Delete(temp); } catch (Exception) { /* нечего чистить */ }
-            throw;
+            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllLines(temp, entries.Select(e => JsonSerializer.Serialize(e, JsonOptions)));
+                File.Move(temp, path, overwrite: true);
+            }
+            catch (Exception)
+            {
+                try { File.Delete(temp); } catch (Exception) { /* нечего чистить */ }
+                throw;
+            }
         }
     }
 

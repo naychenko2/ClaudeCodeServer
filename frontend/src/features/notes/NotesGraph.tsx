@@ -22,12 +22,16 @@ export interface GraphStats { shown: number; total: number; edges: number }
 // плавающая панель-шестерёнка; в controlled — её прячет hidePanel.
 export function NotesGraph({
   selectedId, onSelectNode, focusId, maxNodes, settingsKey,
-  settings: settingsProp, onSettingsChange, hidePanel, onStats,
+  settings: settingsProp, onSettingsChange, hidePanel, onStats, viewOnly,
 }: {
   selectedId: string | null;
   onSelectNode: (id: string) => void;
   focusId?: string;      // локальный режим: заметка и её окрестность
   maxNodes?: number;     // ограничение числа узлов (мобильный): топ-N по числу связей
+  // Только просмотр (мобильный хаб, screens-hub.md «graph»): узлы — цели 40
+  // с подписью, без перетаскивания узлов и масштабирования щипком (оно спорит
+  // с прокруткой). Тап по узлу по-прежнему открывает заметку
+  viewOnly?: boolean;
   settingsKey?: string;  // ключ персиста настроек для uncontrolled-режима
   settings?: GraphSettings;                                   // controlled: настройки извне
   onSettingsChange?: (updater: (s: GraphSettings) => GraphSettings) => void;
@@ -122,6 +126,7 @@ export function NotesGraph({
         colors={colors}
         onSelectNode={onSelectNode}
         redrawKey={paintKey}
+        viewOnly={viewOnly}
       />
       {filtered && filtered.nodes.length === 0 && (
         <div style={{ ...box, position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>

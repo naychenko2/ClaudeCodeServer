@@ -535,10 +535,10 @@ public sealed class TurnCompletion : ITurnMessageSink
         // когда план в `LastTeamTurnEnds` не нашёлся (вытеснение потолком 8, чужой
         // `TurnSeq`): шим уходит с WARN и без восстановления, и единственный путь
         // сохранить отсечки сторожа — вызвать здесь, не дожидаясь подписчика.
-        // Двойной вызов с шимом/HandleTeamTurnEnd идемпотентен
-        // (`WaveStartedAt = DateTime.UtcNow` поверх себя), контракт «один исход —
-        // одна публикация» шины не нарушается: бэкстоп жёстко локальный и срабатывает
-        // только после того, как downstream получил `ExitedMessage`.
+        // C1c (I5): отсечки сторожа не хранятся — крючок идемпотентен по построению
+        // (тело no-op, см. SessionManager.RestoreWaveWatchdogIfPaused), контракт
+        // «один исход — одна публикация» шины не нарушается: бэкстоп жёстко локальный
+        // и срабатывает только после того, как downstream получил `ExitedMessage`.
         if (msg is ExitedMessage && entry is not null)
             _teamNotifier.Value.RestoreWaveWatchdogIfPaused(sessionId);
 

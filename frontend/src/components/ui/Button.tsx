@@ -1,5 +1,6 @@
 import type { CSSProperties, ReactNode, MouseEvent } from 'react';
 import { C, R, SHADOW, FONT } from '../../lib/design';
+import { useIsMobile } from '../../lib/breakpoints';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'ghostAccent' | 'ghostFilled' | 'danger' | 'dashed';
 export type ButtonSize = 'xs' | 'sm' | 'md' | 'lg';
@@ -76,9 +77,15 @@ interface ButtonProps {
   // Toggle (aria-pressed): переключатель (напр. чип-фильтр «все/в работе/…»). Не задан —
   // aria-pressed не выставляется.
   ariaPressed?: boolean;
+  // Мобильная ветка каркаса Г: обычные кнопки ≥40 (TB.iconHitMobile), главная (lg) 48.
+  // Не задан — кнопка решает сама через useIsMobile; явный false держит десктоп-вид.
+  isMobile?: boolean;
   style?: CSSProperties;
   // Тестовый идентификатор (data-testid) — для рендер-тестов (findNodeByAttr).
   dataTestId?: string;
+  // Автофокус при открытии (диалог каркаса Г: фокус сразу на «Отмене», чтобы Enter
+  // и Esc не сработали опасным действием). Не задан — атрибута нет.
+  autoFocus?: boolean;
   // Задан — вместо <button> рендерится честная <a> в новой вкладке: работает средний клик
   // и «открыть в новой вкладке». Ссылки на внешние ресурсы — только через этот путь.
   href?: string;
@@ -87,11 +94,22 @@ interface ButtonProps {
 
 export function Button({
   variant = 'primary', size = 'md', fullWidth, loading = false,
-  disabled, ariaDisabled, glow, pill, leftIcon, onClick, type = 'button', title, ariaLabel, ariaExpanded, ariaControls, ariaPressed, style, dataTestId, href, children,
+  disabled, ariaDisabled, glow, pill, leftIcon, onClick, type = 'button', title, ariaLabel, ariaExpanded, ariaControls, ariaPressed, isMobile, style, dataTestId, href, autoFocus, children,
 }: ButtonProps) {
   const isDisabled = disabled || loading;
+  const detected = useIsMobile();
+  const mobile = isMobile ?? detected;
+  // Мобильные высоты каркаса Г (primitives.md «Кнопки»): обычные ≥40, главная 48.
+  // xs/sm поднимаются до цели с сохранением height (рамка варианта не налезает), lg — 48.
+  const sizeStyle: CSSProperties = mobile
+    ? {
+        ...SIZE[size],
+        minHeight: size === 'lg' ? 48 : 40,
+        ...(SIZE[size].height !== undefined ? { height: size === 'lg' ? 48 : 40 } : null),
+      }
+    : SIZE[size];
   const baseStyle: CSSProperties = {
-    ...SIZE[size],
+    ...sizeStyle,
     ...variantStyle(variant, loading),
     ...(pill ? { borderRadius: R.max } : {}),
     width: fullWidth ? '100%' : undefined,
@@ -134,6 +152,7 @@ export function Button({
       aria-controls={ariaControls}
       aria-pressed={ariaPressed}
       data-testid={dataTestId}
+      autoFocus={autoFocus}
       disabled={isDisabled}
       aria-disabled={ariaDisabled || undefined}
       onClick={ariaDisabled ? undefined : onClick}

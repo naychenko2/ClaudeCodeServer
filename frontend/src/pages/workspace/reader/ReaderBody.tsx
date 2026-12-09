@@ -3,6 +3,7 @@
 // provider-limit-reader-header-v1.html §2) плюс однократная плашка приватности при
 // первом открытии (ADR-005 §1). Кнопка «отправить прочитанное в чат» сюда НЕ
 // добавляется — это инвариант ADR (текст в панели недоверенный), а не забытая деталь.
+import type { ReactNode } from 'react';
 import { FileQuestion, Newspaper } from 'lucide-react';
 import { C, FONT, FS, R, SP } from '../../../lib/design';
 import { Button, EmptyState } from '../../../components/ui';
@@ -90,9 +91,14 @@ interface Props {
   // Колонка чтения центрируется — 680 внутри CHAT_MAX_W (ADR/макет §6): в узкой рельсе
   // это просто max-width, в развёрнутом виде реально центрирует текст
   maxWidth?: number;
+  // Размер базового текста статьи (П6, мобильный экран: FS.lg и ступени «размера
+  // текста»). По умолчанию 14 — типографика панели прежняя
+  rootFontSize?: number;
+  // Строка под статьёй (П6: «следующая ссылка» строкой 48 на мобильном экране)
+  footer?: ReactNode;
 }
 
-export function ReaderBody({ state, actions, onClose, maxWidth = 680 }: Props) {
+export function ReaderBody({ state, actions, onClose, maxWidth = 680, rootFontSize, footer }: Props) {
   if (!state.open) {
     return (
       <EmptyState
@@ -151,7 +157,8 @@ export function ReaderBody({ state, actions, onClose, maxWidth = 680 }: Props) {
             }}>
               Текст извлечён со страницы · вёрстка сайта не сохраняется
             </div>
-            <ReaderArticle markdown={state.page.markdown} anchor={anchorOf(state.url)} onFollow={actions.follow} />
+            <ReaderArticle markdown={state.page.markdown} anchor={anchorOf(state.url)} onFollow={actions.follow} rootFontSize={rootFontSize} />
+            {footer}
           </>
         )}
       </div>

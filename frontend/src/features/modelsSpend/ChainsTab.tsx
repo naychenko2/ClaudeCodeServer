@@ -11,6 +11,7 @@ import { isChainStepDimmed, reloadPresetSettings,
 import type { LayerReducer } from '../../lib/presets';
 import { newPresetId, withNewPreset } from '../../lib/specialties';
 import { useAllProjects } from '../projects/useAllProjects';
+import { useIsMobile } from '../../lib/breakpoints';
 import { isParticipant } from '../projects/members/participantGate';
 import type { ModelOption } from '../../lib/models';
 import type { TierKey } from '../../lib/modelProvidersShared';
@@ -272,6 +273,9 @@ export function HeaderBlock({ budget, canEdit, showOwnerLimitHint, onBudgetChang
   onBudgetChange: (v: number) => void;
 }) {
   const [showHint, setShowHint] = useState(false);
+  // Сегмент бюджета — тач-цель на мобиле: без пропа InlineSegmented держал бы
+  // десктопные 32 (хвост ревью 46b2e5b6)
+  const isMobile = useIsMobile();
   const options = [1, 2, 3, 4, 5].map(v => ({ value: String(v), label: String(v) }));
   const body = (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -284,6 +288,7 @@ export function HeaderBlock({ budget, canEdit, showOwnerLimitHint, onBudgetChang
       <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, flexWrap: 'wrap' }}>
         {canEdit ? (
           <InlineSegmented
+            isMobile={isMobile}
             value={String(budget)}
             options={options}
             onChange={(v) => onBudgetChange(Number(v))}

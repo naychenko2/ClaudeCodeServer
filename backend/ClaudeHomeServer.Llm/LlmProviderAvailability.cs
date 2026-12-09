@@ -9,9 +9,9 @@ namespace ClaudeHomeServer.Services.Llm;
 //
 // Правила:
 //   * CLI-провайдер (секция LlmProviders) — ключ задан и провайдер включён
-//     (LlmProviderConfig.Enabled: ApiKey, либо IsLocal, либо живой аккаунт из
-//     Accounts, плюс AnthropicBaseUrl). Локальный провайдер без ключа ход провести
-//     может: BuildCliEnv подставляет ему заглушку LocalNoAuthToken.
+//     (LlmProviderConfig.Enabled: ApiKey, либо признак локального провайдера,
+//     либо живой аккаунт из Accounts, плюс AnthropicBaseUrl). Локальный провайдер
+//     без ключа ход провести может: BuildCliEnv подставляет ему заглушку LocalNoAuthToken.
 //   * claude — есть рабочий OAuth-профиль/подписка: запись пула (ClaudeSubscriptions
 //     с OAuthToken/ApiKey; её профиль CLI живёт в data/claude-profiles/sub-{key})
 //     либо токен основного входа в том же порядке, в котором его берёт сам claude.exe

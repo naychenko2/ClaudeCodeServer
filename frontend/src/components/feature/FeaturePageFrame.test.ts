@@ -22,6 +22,7 @@ import { C } from '../../lib/design';
 import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, textNodes, reactProps } from '../chat/__tests__/fakeDom';
 import type { FeatureIndexFeature, FeaturesIndex, FeaturePage as FeaturePageData } from '../../types/featureIndex';
 import type { FeatureRun, FeatureState, FeatureAttention } from '../../types/featureRun';
+import type { FeatureBrief } from '../../lib/featurePage';
 import type { Session, Task } from '../../types';
 
 // ── Управляемые данные ──────────────────────────────────────────────────────────
@@ -145,6 +146,25 @@ function attention(kind: FeatureAttention['kind'], over: Partial<FeatureAttentio
     personaId: 'p-kira',
     linkedSessionId: 'chat-kira',
     ...over,
+  };
+}
+
+// П3: один шаг плана — мобильная страница рисует карточку сводки только при наличии
+// плана (фича без плана, событий и брифа — empty-state «Фича только заведена»).
+const oneStep = [{ id: 't-1', title: 'Шаг', stepRef: 'Ш1', status: 'inProgress', personaId: null, projectId: 'p1' }] as FeatureRun['steps'];
+
+// П3: страница с брифом и ask — источник плашки «Ждёт вас» на мобильной странице
+// (десктопная тревога по-прежнему читает run.attention; мобильная — brief.ask).
+function askPage(runOver: Partial<FeatureRun>, ask: NonNullable<FeatureBrief['ask']>): FeaturePageData {
+  return {
+    ...pageData(runOver),
+    brief: {
+      kind: 'waiting_you', now: null, reason: null,
+      done: { stepsAccepted: 1, stepsTotal: 3, loops: 0, planState: 'cut' },
+      next: [], elapsedMinutes: null, estimate: null, queue: null, note: null,
+      ask,
+      computedAt: new Date(NOW).toISOString(),
+    } as FeatureBrief,
   };
 }
 
@@ -285,12 +305,15 @@ describe('Тег: run.state → подпись (макет §3)', () => {
     expect(textNodes(tag!).join('')).not.toContain('ждёт вас');
   });
 
-  it('страница: 360 — тег в тулбаре рядом с названием, мета-строки нет', async () => {
-    mockGetFeature.result = pageData({ state: 'waiting' });
+  // П3: на 360 тег состояния живёт в карточке сводки (feature-mobile-status), в
+  // тулбаре его нет; мета-строки по-прежнему нет.
+  it('страница: 360 — тег состояния в карточке сводки, мета-строки нет', async () => {
+    mockGetFeature.result = pageData({ state: 'waiting', steps: oneStep });
     const c = render({ isMobile: true });
     await settle();
     expect(findNodeByAttr(c, 'data-testid', 'feature-page-meta')).toBeNull();
-    const tag = findNodeByAttr(c, 'data-testid', 'feature-page-status');
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-status'), 'в тулбаре тега нет').toBeNull();
+    const tag = findNodeByAttr(c, 'data-testid', 'feature-mobile-status');
     expect(tag).not.toBeNull();
     expect(textNodes(tag!).join('')).toContain('в работе');
     expect(textNodes(tag!).join('')).not.toContain('ждёт вас');
@@ -332,20 +355,24 @@ describe('Вкладки (макет §4)', () => {
     expect(textNodes(tabByLabel(c, 'Разбор')!).join('')).toBe('Разбор');
   });
 
-  it('360: полоса вкладок — горизонтальная прокрутка (tablist overflow-x)', async () => {
+  // П3: на 360 вкладки — чипы в ряду с прокруткой (не сегменты: в 328 px не влезают).
+  it('360: ряд чипов вкладок — горизонтальная прокрутка внутри себя', async () => {
     const c = render({ isMobile: true });
     await settle();
-    const tabs = findNodeByAttr(c, 'data-testid', 'feature-page-tabs');
-    expect(tabs).not.toBeNull();
-    // Таблицей «прокручивается» = tablist (кит) с overflowX auto; fakeDom держит
-    // style-объект на узле.
-    const tablist = (tabs as unknown as { childNodes: AnyNode[] }).childNodes.find(n => {
-      const p = (n as unknown as { __reactProps$?: never }) && (n as AnyNode & { getAttribute?: (a: string) => string | null });
-      return p && (p as AnyNode & { getAttribute: (a: string) => string | null }).getAttribute?.('role') === 'tablist';
-    });
-    expect(tablist).toBeDefined();
-    const style = (tablist as unknown as { style: Record<string, unknown> }).style;
+    const chips = findNodeByAttr(c, 'data-testid', 'feature-mobile-chips');
+    expect(chips, 'ряда чипов нет').not.toBeNull();
+    // Ряд прокручивается сам (overflowX auto); fakeDom держит style-объект на узле.
+    const style = (chips as unknown as { style: Record<string, unknown> }).style;
     expect(style.overflowX).toBe('auto');
+    // Пять вкладок в порядке спеки (screens-project.md:153).
+    const labels = ['Сводка', 'Шаги', 'Решения', 'Макеты', 'События'];
+    const btnTexts: string[] = [];
+    const walk = (x: AnyNode) => {
+      if (x.nodeType === 1 && x.nodeName === 'BUTTON') btnTexts.push(textNodes(x).join(' ').trim());
+      for (const ch of x.childNodes) walk(ch);
+    };
+    walk(chips as unknown as AnyNode);
+    expect(btnTexts).toEqual(labels);
   });
 });
 
@@ -436,15 +463,22 @@ describe('Тревога (макет §2)', () => {
     expect((alarm as unknown as { getAttribute: (a: string) => string | null }).getAttribute('data-tone')).toBe('warn');
   });
 
-  it('360: главное действие — в блоке тревоги (не в шапке)', async () => {
+  // П3: на 360 главное действие — в плашке «Ждёт вас» (brief.ask), блока тревоги
+  // и 1280-слота главного действия на странице нет.
+  it('360: главное действие — в плашке «Ждёт вас» (не в шапке)', async () => {
     personaMap.set('p-kira', 'Кира');
-    mockGetFeature.result = pageData({ state: 'waiting', attention: attention('wait') });
+    mockGetFeature.result = askPage(
+      { state: 'waiting' },
+      { text: 'Согласовать волну', source: 'wait', sessionId: 'chat-kira', personaId: 'p-kira', since: new Date(NOW - 30 * 60000).toISOString() },
+    );
     const c = render({ isMobile: true });
     await settle();
-    const alarm = findNodeByAttr(c, 'data-testid', 'feature-page-alarm');
-    expect(alarm).not.toBeNull();
-    expect(textNodes(alarm!).join('')).toContain('Ответить Кира');
-    // В шапке (1280-слот) главного действия нет: на 360 оно только в блоке.
+    const plate = findNodeByAttr(c, 'data-testid', 'feature-mobile-ask');
+    expect(plate, 'плашки «Ждёт вас» нет').not.toBeNull();
+    expect(textNodes(plate!).join('')).toContain('Ждёт вас');
+    expect(textNodes(plate!).join('')).toContain('Ответить');
+    // Блока тревоги и 1280-слота главного действия на 360 нет.
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-alarm')).toBeNull();
     expect(findNodeByAttr(c, 'data-testid', 'feature-page-main-action')).toBeNull();
   });
 
@@ -670,19 +704,23 @@ describe('Ф6: «Мерж…» на странице фичи', () => {
     expect(buttonByText(bodyNode(), 'Отмена'), '«Отмена» на месте (диалог не закрыт)').toBeNull();
   });
 
-  // ── 360: «Мерж…» в блоке тревоги, диалог — шторка ────────────────────────────────
-  it('360: «Мерж…» в блоке тревоги; диалог — шторка (cc-sheet-card)', async () => {
-    mockGetFeature.result = pageData({ state: 'merge_pending', attention: attention('merge') });
+  // ── 360: «Мерж…» в плашке «Ждёт вас», диалог — шторка ───────────────────────────
+  // П3: на 360 решение мержа — главная кнопка плашки «Ждёт вас» (brief.ask source
+  // 'merge'); клик открывает ту же модалку, на 360 — шторкой.
+  it('360: «Мерж…» в плашке «Ждёт вас»; диалог — шторка (cc-sheet-card)', async () => {
+    mockGetFeature.result = askPage(
+      { state: 'merge_pending' },
+      { text: 'Мерж готов', source: 'merge', sessionId: null, personaId: null, since: new Date(NOW - 30 * 60000).toISOString() },
+    );
     const c = render({ isMobile: true });
     // useIsMobileModal читает window.matchMedia (fakeDom по умолчанию matches:false) —
     // для шторки переопределяем в matches:true (после installFakeDom, до рендера модалки).
     (globalThis as { window: Record<string, unknown> }).window.matchMedia =
       () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} });
     await settle();
-    // На 360 главное действие — в блоке тревоги (не в шапке).
-    const alarm = findNodeByAttr(c, 'data-testid', 'feature-page-alarm')!;
-    const openBtn = firstButton(alarm as never);
-    expect(openBtn, 'нет «Мерж…» в блоке тревоги (360)').not.toBeNull();
+    // На 360 главное действие — в плашке «Ждёт вас» (не в шапке).
+    const openBtn = findNodeByAttr(c, 'data-testid', 'feature-mobile-ask-primary');
+    expect(openBtn, 'нет «Мерж…» в плашке «Ждёт вас» (360)').not.toBeNull();
     expect(textNodes(openBtn!).join('').trim()).toBe('Мерж…');
     // Клик → диалог (шторка).
     await act(async () => { (reactProps(openBtn!)!.onClick as (e: unknown) => void)({}); });
@@ -731,6 +769,7 @@ describe('Единая тревога (Ш4)', () => {
   // «Зависла»: сторож позвал человека (staleAlertedAt), активности 3 часа — «стоит 3 ч».
   const stuckRun = () => pageData({
     state: 'stopped',
+    steps: oneStep,
     lastActivityAt: new Date(NOW - 3 * 3_600_000).toISOString(),
     now: [{
       taskId: 't-1', stage: 'prod', title: 'Шаг', stepRef: 'Ш1',
@@ -828,16 +867,27 @@ describe('Единая тревога (Ш4)', () => {
     expect(textNodes(alarm!).join('')).toContain('Фича ещё не начата');
   });
 
-  it('тега «стоит/тихо» в шапке нет — ни на 1280, ни на 360', async () => {
-    for (const isMobile of [false, true]) {
-      mockGetFeature.result = stuckRun();
-      const c = render({ isMobile });
-      await settle();
-      expect(findNodeByAttr(c, 'data-testid', OLD_TAG), `isMobile=${isMobile}: тег остался`).toBeNull();
-      expect(findNodeByAttr(c, 'data-testid', 'feature-page-alarm')).not.toBeNull();
-      unmountAll();
-      pageTest.reset();
-    }
+  // П3д (Major 1, возврат инварианта, потерянного в П3): сигнал сторожа на 360
+  // НЕ пропал — блок состояния (feature-page-alarm) монтируется на мобиле, как
+  // на десктопе. Старого тега в шапке нет ни на одной ширине; состояние дублирует
+  // тег карточки сводки. Мутация: убрать FeaturePageAlert из мобильной ветки
+  // FeaturePage → «сигнал сторожа пропал» краснеет.
+  it('тега «стоит/тихо» в шапке нет — ни на 1280, ни на 360; на 360 сигнал сторожа — блоком состояния и тегом карточки', async () => {
+    mockGetFeature.result = stuckRun();
+    const c = render({});
+    await settle();
+    expect(findNodeByAttr(c, 'data-testid', OLD_TAG), '1280: тег остался').toBeNull();
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-alarm'), '1280: тревоги нет').not.toBeNull();
+    unmountAll();
+    pageTest.reset();
+    mockGetFeature.result = stuckRun();
+    const m = render({ isMobile: true });
+    await settle();
+    expect(findNodeByAttr(m, 'data-testid', OLD_TAG), '360: тег остался').toBeNull();
+    expect(findNodeByAttr(m, 'data-testid', 'feature-page-alarm'), '360: сигнал сторожа пропал').not.toBeNull();
+    const tag = findNodeByAttr(m, 'data-testid', 'feature-mobile-status');
+    expect(tag, '360: тега состояния в карточке нет').not.toBeNull();
+    expect(textNodes(tag!).join('')).toContain('стоит');
   });
 
   it('без сигнала сторожа и без attention — тревоги нет (moving, merged, draft)', async () => {
@@ -896,17 +946,25 @@ describe('Ш9a: тег статуса на 360', () => {
     expect(shortRunTagLabel('ждёт согласия на мерж')).toBe('ждёт');
   });
 
-  it('тег живёт в шапке тела (над заголовком), а не в тулбаре, на обеих ширинах', async () => {
-    mockGetFeature.result = pageData({ state: 'waiting' });
-    for (const isMobile of [true, false]) {
-      const c = render({ isMobile });
-      await settle();
-      const tag = findNodeByAttr(c, 'data-testid', 'feature-page-status');
-      expect(tag).not.toBeNull();
-      const hero = findNodeByAttr(c, 'data-testid', 'feature-page-hero');
-      expect(hero, 'шапка в теле').not.toBeNull();
-      expect(findNodeByAttr(hero as never, 'data-testid', 'feature-page-status'), `тег внутри шапки в теле (mobile=${isMobile})`).not.toBeNull();
-    }
+  // П3: тег живёт в теле на обеих ширинах — 1280 в шапке героя, 360 в карточке
+  // сводки (героя на мобиле нет); в тулбаре тега нет ни на одной.
+  it('тег живёт в теле: 1280 — в шапке героя, 360 — в карточке сводки; в тулбаре нет', async () => {
+    mockGetFeature.result = pageData({ state: 'waiting', steps: oneStep });
+    const c = render({});
+    await settle();
+    const hero = findNodeByAttr(c, 'data-testid', 'feature-page-hero');
+    expect(hero, 'шапка в теле').not.toBeNull();
+    expect(findNodeByAttr(hero as never, 'data-testid', 'feature-page-status'), 'тег внутри шапки в теле').not.toBeNull();
+    unmountAll();
+    pageTest.reset();
+    mockGetFeature.result = pageData({ state: 'waiting', steps: oneStep });
+    const m = render({ isMobile: true });
+    await settle();
+    expect(findNodeByAttr(m, 'data-testid', 'feature-page-hero'), 'на 360 героя нет').toBeNull();
+    expect(findNodeByAttr(m, 'data-testid', 'feature-page-status'), 'в тулбаре на 360 тега нет').toBeNull();
+    const tag = findNodeByAttr(m, 'data-testid', 'feature-mobile-status');
+    expect(tag, 'тег в карточке сводки').not.toBeNull();
+    expect(textNodes(tag!).join('')).toContain('в работе');
   });
 
   // Ш4а (аудит 2.3 п.1-3, макет 01-feature-header «стало»): одна полоса — по шагам;
@@ -988,5 +1046,58 @@ describe('Ш9a: тег статуса на 360', () => {
     const c = render({});
     await settle();
     expect(findNodeByAttr(c, 'data-testid', 'feature-page-progress'), 'без stepProgress полосы нет').toBeNull();
+  });
+});
+
+// ═══ П3д (Major 1): пауза и запуск на мобиле ═════════════════════════════════════
+// Регрессия мобильной ветки П3: главное действие тулбара только десктоп
+// (FeaturePageHeader.tsx, showPrimary = !isMobile && …), а кнопки «Снять паузу» /
+// «Запустить фичу» жили в мобильной ветке HoldStateBlock — которая рендерилась
+// только из FeaturePageAlert, а мобильная ветка тела FeaturePage его не монтировала.
+// Фичу на паузе или в черновике с телефона было не снять/не запустить.
+// Мутация (в отчёте): убрать `isMobile &&` из блока кнопок HoldStateBlock
+// (FeaturePageHeader.tsx) → кнопки исчезают → тесты краснеют.
+describe('П3д: состояние «пауза»/«черновик» на 360', () => {
+  it('360: фича на паузе — блок состояния смонтирован, «Снять паузу» доступна', async () => {
+    mockGetFeature.result = pageData({
+      state: 'paused',
+      hold: { reason: 'manual', since: new Date(NOW - 30 * 60000).toISOString() },
+      steps: oneStep,
+    });
+    const c = render({ isMobile: true });
+    await settle();
+    const alarm = findNodeByAttr(c, 'data-testid', 'feature-page-alarm');
+    expect(alarm, 'блок состояния не смонтирован').not.toBeNull();
+    expect(textNodes(alarm!).join('')).toContain('Фича на паузе');
+    const btn = findNodeByAttr(c, 'data-testid', 'feature-page-unpause');
+    expect(btn, '«Снять паузу» недоступна').not.toBeNull();
+    expect(textNodes(btn!).join('')).toContain('Снять паузу');
+  });
+
+  it('360: черновик — «Запустить фичу» доступна', async () => {
+    mockGetFeature.result = pageData({ state: 'draft', steps: oneStep });
+    const c = render({ isMobile: true });
+    await settle();
+    const alarm = findNodeByAttr(c, 'data-testid', 'feature-page-alarm');
+    expect(alarm, 'блок состояния не смонтирован').not.toBeNull();
+    expect(textNodes(alarm!).join('')).toContain('Черновик');
+    const btn = findNodeByAttr(c, 'data-testid', 'feature-page-unpause');
+    expect(btn, '«Запустить фичу» недоступна').not.toBeNull();
+    expect(textNodes(btn!).join('')).toContain('Запустить фичу');
+  });
+
+  // Очередь — не «снять паузу» (это запуск вне очереди без предупреждения):
+  // блок состояния есть, кнопки у него нет (макет feature-queue-1).
+  it('360: очередь — блок состояния есть, кнопки «Снять паузу» нет', async () => {
+    mockGetFeature.result = pageData({
+      state: 'paused',
+      hold: { reason: 'queue', since: new Date(NOW - 30 * 60000).toISOString() },
+      queue: { position: 2, length: 5 },
+      steps: oneStep,
+    });
+    const c = render({ isMobile: true });
+    await settle();
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-alarm'), 'блок очереди не смонтирован').not.toBeNull();
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-unpause'), 'кнопки у очереди нет').toBeNull();
   });
 });

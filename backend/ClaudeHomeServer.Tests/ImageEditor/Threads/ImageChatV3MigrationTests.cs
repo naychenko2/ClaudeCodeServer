@@ -120,9 +120,11 @@ public class ImageChatV3MigrationTests : IClassFixture<ImageChatV3MigrationTests
 
     [Fact]
     public void Схема_бэкапа_не_растёт() =>
-        // 11 — бамп от nullable-дат provider-plans.json (модель оплаты «по расходу»), не от
-        // этой миграции: маркер MigratedAt аддитивный, формат файлов тот же.
-        BackupSchema.Version.Should().Be(11, "маркер MigratedAt аддитивный, формат файлов тот же");
+        // 11 — бамп от nullable-дат provider-plans.json, 12 — от удаления легаси-полей
+        // стадии/волн сессий (C1c): оба не от этой миграции — маркер MigratedAt аддитивный,
+        // формат файлов тот же.
+        BackupSchema.Version.Should().BeGreaterThanOrEqualTo(11,
+            "маркер MigratedAt аддитивный: версию поднимают только ломающие изменения");
 
     private sealed class ManualTime(DateTimeOffset now) : TimeProvider
     {

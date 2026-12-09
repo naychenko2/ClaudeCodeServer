@@ -22,6 +22,8 @@ import { useCodeGraph, useCodeGraphActions, GRAPH_RELATIONS } from '../../lib/co
 import { useRequestPanelFill } from '../../pages/workspace/panelFill';
 import { CodeGraphMiniMap } from './CodeGraphMiniMap';
 import { focusNeighbours, graphDegree, isTestSourceFile, nodeLanguage, type NodeLanguage } from './graphFocus';
+// Мобильный экран «Граф кода» (П7): без полотна — поиск типа и хабы строками 56
+import { SkeletonRows, ScreenErrorTile, ListCaption } from '../../pages/workspace/sheetScreenKit';
 import {
   EDGE_COLOR, EDGE_BG, KIND_COLOR, KIND_RING, KIND_GLYPH, RELATION_LABEL,
 } from './graphTokens';
@@ -677,3 +679,114 @@ const kindBadgeStyle: React.CSSProperties = {
   display: 'inline-flex', alignItems: 'center', gap: SP.xs, fontSize: FS.xs, fontWeight: 600,
   textTransform: 'uppercase', letterSpacing: '0.5px', padding: `${SP.xxs}px ${SP.sm}px`, borderRadius: R.sm,
 };
+
+// === Мобильный экран «Граф кода» (П7, screens-project.md `codegraph`) ===
+// Полотно графа на телефоне не рисуем: поиск типа и хабы строками 56 (имя типа
+// моноширинным, файл, число связей). Тап по строке открывает исходник типа —
+// «связи типа» вложенным экраном приходят позже, холст сюда не зовём вовсе.
+export function CodeGraphMobileList({ projectId, onOpenFile, onBuild }: {
+  projectId: string;
+  onOpenFile: (path: string, line?: number) => void;
+  onBuild: () => void;
+}) {
+  const s = useCodeGraph();
+  const a = useCodeGraphActions();
+  const [query, setQuery] = useState('');
+
+  // Загрузка идемпотентна — безопасно на каждом монтировании
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { a.load(projectId); }, [projectId]);
+
+  const degree = useMemo(() => (s.data ? graphDegree(s.data) : undefined), [s.data]);
+
+  if (s.status === 'building') {
+    return (
+      <EmptyState compact
+        icon={<Loader size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
+        title="Граф строится…"
+        subtitle="Сборка займёт около минуты — экран обновится сам."
+        action={<WaitingIndicator />}
+      />
+    );
+  }
+  if (s.status === 'loading' && !s.data) return <SkeletonRows count={5} height={56} />;
+  if (s.status === 'empty') {
+    return (
+      <EmptyState compact
+        icon={<RefreshCw size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
+        title="Граф не построен"
+        subtitle="Граф собирается после первой индексации проекта — это займёт пару минут."
+        action={<Button variant="primary" size="sm" fullWidth onClick={onBuild} leftIcon={<RefreshCw size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>Построить граф</Button>}
+      />
+    );
+  }
+  if (s.status === 'error') {
+    return <ScreenErrorTile message={s.error ?? 'Граф кода не загрузился.'} onRetry={() => a.load(projectId, true)} />;
+  }
+
+  // Поиск: label или FQN содержат запрос (тот же предикат, что у панели, без языковых
+  // фильтров — на телефоне их нет, и «нашёл тип» не должен оборачиваться «тут нет»)
+  const q = query.trim().toLowerCase();
+  const nodes = s.data?.nodes ?? [];
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const rows: CodeGraphNode[] = q
+    ? nodes.filter(n => n.label.toLowerCase().includes(q) || n.fullyQualifiedName.toLowerCase().includes(q))
+    : (s.data?.godNodes ?? []).map(id => byId.get(id)).filter((n): n is CodeGraphNode => !!n);
+
+  return (
+    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      <div style={{ flexShrink: 0, padding: `${SP.sm}px ${SP.md}px` }}>
+        <IconField
+          type="search"
+          icon={<Search size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}
+          value={query}
+          onChange={setQuery}
+          placeholder="Найти тип…"
+          height={40}
+          radius={R.lg}
+          fontSize={FS.sm}
+        />
+      </div>
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `0 ${SP.sm}px ${SP.md}px` }}>
+        {rows.length === 0 ? (
+          <div style={{ fontSize: FS.sm, color: C.textMuted, padding: `${SP.sm}px ${SP.sm}px` }}>
+            {q ? 'Ничего не нашлось.' : 'Граф пуст — связей ещё нет.'}
+          </div>
+        ) : (
+          <>
+            {!q && <ListCaption>Хабы — с чего начать</ListCaption>}
+            {rows.map(n => (
+              <button
+                key={n.id}
+                onClick={() => onOpenFile(n.sourceFile, parseSourceLine(n.sourceLocation))}
+                style={{
+                  width: '100%', minHeight: 56, display: 'flex', alignItems: 'center', gap: SP.sm,
+                  padding: `${SP.xs}px ${SP.sm}px`, borderRadius: R.lg, border: 'none', cursor: 'pointer',
+                  background: 'transparent', textAlign: 'left', fontFamily: FONT.sans,
+                }}
+              >
+                <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <span style={{
+                    fontFamily: FONT.mono, fontSize: FS.md, fontWeight: 600, color: C.textHeading,
+                    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                  }}>
+                    {n.label}
+                  </span>
+                  <span style={{
+                    fontFamily: FONT.mono, fontSize: FS.xs, color: C.textMuted,
+                    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                  }}>
+                    {n.sourceFile}
+                  </span>
+                </span>
+                <span style={{ flexShrink: 0, fontSize: FS.xs, color: C.textMuted, fontFamily: FONT.mono }}>
+                  {degree?.get(n.id) ?? 0} св.
+                </span>
+              </button>
+            ))}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

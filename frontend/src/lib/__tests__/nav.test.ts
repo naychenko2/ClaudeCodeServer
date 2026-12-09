@@ -16,7 +16,7 @@
 // необходимости править сам nav.ts.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { parseHash, navPush, type NavSnapshot } from '../nav';
+import { parseHash, navPush, snapshotFromHash, type NavSnapshot } from '../nav';
 import { __test as flagsTest } from '../featureFlags';
 
 // Минимальный снимок проекта — нужен только для экрана 'project', в этом тесте
@@ -202,5 +202,40 @@ describe('nav: страница фичи (#/project/{id}/feature/{fid})', () => 
     const url = pushStateMock.mock.calls[0][2];
     expect(url).toBe('#/project/p1/feature/id%20with%20space');
     expect(parseHash(url)?.featureId).toBe('id with space');
+  });
+});
+
+// Х8д (вердикт R-Х8 п.2): маршрут #/modules — вход на экран «Модули» (группа
+// «Рабочее место» в «Ещё»). Без него ModulesList оставался мёртвым кодом:
+// строка в «Ещё» вела бы в раздел, которого нет в навигации.
+describe('nav: раздел «Модули» (#/modules)', () => {
+  let pushStateMock: ReturnType<typeof vi.fn>;
+  let originalWindow: unknown;
+
+  beforeEach(() => {
+    pushStateMock = vi.fn();
+    originalWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      history: { pushState: pushStateMock, replaceState: vi.fn() },
+      dispatchEvent: vi.fn(),
+    };
+  });
+
+  afterEach(() => {
+    (globalThis as { window?: unknown }).window = originalWindow;
+    vi.restoreAllMocks();
+  });
+
+  it('parseHash: #/modules → screen=modules', () => {
+    expect(parseHash('#/modules')).toEqual({ screen: 'modules' });
+  });
+
+  it('navPush({ screen: modules }) → URL #/modules', () => {
+    navPush({ screen: 'modules' });
+    expect(pushStateMock.mock.calls[0][2]).toBe('#/modules');
+  });
+
+  it('snapshotFromHash: #/modules → снимок { screen: modules }', () => {
+    expect(snapshotFromHash('#/modules')).toEqual({ screen: 'modules' });
   });
 });

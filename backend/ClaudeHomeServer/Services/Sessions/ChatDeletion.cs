@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
+using ClaudeHomeServer.Services.Tasks;
+using ClaudeHomeServer.Services.Team;
 
 namespace ClaudeHomeServer.Services.Sessions;
 
@@ -35,6 +37,9 @@ public sealed class ChatDeletion
     private readonly ChatWorktree _worktree;
     private readonly PromptSnapshotStore? _promptSnapshots;
     private readonly Lazy<ReviewTreePool?> _reviewTreePool;
+    // C1b2: стор задач — для снимка волны (ReadWave) в логе удаления посреди незакрытой
+    // волны. Optional (GetService): без стора снимок откатывается к сохранённым полям.
+    private readonly TaskManager? _tasks;
     // Не readonly, как поле фасада: ленивая шина ниже создаёт локальный экземпляр, когда
     // роль собрана без подсистемы Turn (юниты без DI).
     private Turn.ITurnEventBus? _turnEvents;
@@ -42,12 +47,13 @@ public sealed class ChatDeletion
 
     public ChatDeletion(SessionStore store, ChatHistoryService history, CliRoute route,
         ChatWorktree worktree, PromptSnapshotStore? promptSnapshots, Lazy<ReviewTreePool?> reviewTreePool,
-        Turn.ITurnEventBus? turnEvents, ILogger<ChatDeletion> log)
+        TaskManager? tasks, Turn.ITurnEventBus? turnEvents, ILogger<ChatDeletion> log)
     {
         _store = store;
         _history = history;
         _route = route;
         _worktree = worktree;
+        _tasks = tasks;
         _promptSnapshots = promptSnapshots;
         _reviewTreePool = reviewTreePool;
         _turnEvents = turnEvents;
@@ -72,10 +78,15 @@ public sealed class ChatDeletion
     internal async Task DeleteAsync(string sessionId, Action<Session>? onDeleted)
     {
         if (!_sessions.TryRemove(sessionId, out var entry)) return;
-        if (entry.Info.TeamImplement is { WaveNumber: > 0 } liveTeam && liveTeam.WaveNumber > liveTeam.ClosedWave)
-            _log.LogWarning("Чат-штаб {SessionId} удалён посреди незакрытой волны {Wave} — " +
-                "живые задачи и дочерние чаты исполнения не отменяются и не переносятся " +
-                "(осознанное решение волны 3, см. комментарий у DeleteAsync)", sessionId, liveTeam.WaveNumber);
+        // C1b2: открытость волны — из снимка step-задач (ReadWave), легаси-поля не читаются.
+        if (entry.Info.TeamImplement is { } liveTeam)
+        {
+            var wave = TeamStageReader.ReadWave(sessionId, liveTeam, _tasks);
+            if (wave.HasOpenWave)
+                _log.LogWarning("Чат-штаб {SessionId} удалён посреди незакрытой волны {Wave} — " +
+                    "живые задачи и дочерние чаты исполнения не отменяются и не переносятся " +
+                    "(осознанное решение волны 3, см. комментарий у DeleteAsync)", sessionId, wave.WaveNumber);
+        }
         // Стоп снапшотам ДО удаления файлов: финализация прогона (drain сабагентов,
         // поздние tool_result) доигрывается после dispose и пересоздала бы history.json.
         // H2: барьер очереди — после await активная запись завершена, ключ null, не начатые

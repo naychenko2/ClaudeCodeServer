@@ -19,8 +19,10 @@ import { getMeSnapshot } from '../../lib/defaultPersona';
 import { hygieneDot, hygieneHint } from './format';
 import { getHygieneSnapshot } from './useHygieneSnapshot';
 
-// Ленивая панель: чанк грузится при первом открытии окна
-const HygieneModal = lazy(() => import('./HygienePanel').then(m => ({ default: m.HygieneModal })));
+// Ленивая панель: чанк грузится при первом открытии. Хост (S10): в колонке
+// рельса — тело без острова (его рисует PanelShell зоны), на ширине 360 —
+// полноэкранная оболочка Modal.
+const HygienePanelHost = lazy(() => import('./HygienePanel').then(m => ({ default: m.HygienePanelHost })));
 
 // Ключ панели в каталоге (panelCatalog)
 export const HYGIENE_PANEL = 'hygiene';
@@ -39,13 +41,13 @@ export const manifest: SubsystemManifest = {
   noPill: true,
   core: true,
   slots: {
-    // Панель правого рельса: окно во весь экран (макет §1). Своей карточки в
-    // раскладке у пункта нет — клик открывает то же большое окно.
+    // Панель правого рельса (S10): тело живёт в колонке зоны; полноэкранная
+    // форма — только там, где рельса нет (хост сам решает по ctx.isMobile).
     'workspace-panel-def': [
       {
         name: HYGIENE_PANEL,
         render: (ctx: WorkspacePanelDefCtx) => (
-          <Suspense fallback={null}><HygieneModal onClose={ctx.onClose} /></Suspense>
+          <Suspense fallback={null}><HygienePanelHost ctx={ctx} /></Suspense>
         ),
         action: {
           title: 'Гигиена',

@@ -11,6 +11,7 @@ import {
 } from './spendModel';
 import type { SpendDim, SpendFilter, SpendTokenMode } from '../../lib/spendContract';
 import { Dot, EmptyBody, GhostBtn, nodeIcon } from './spendUi';
+import { SpendTilesMobile } from './SpendTilesMobile';
 import type { SpendEmptyKind } from './SpendScreen';
 
 export interface OverviewOpenCtx {
@@ -164,6 +165,86 @@ export function SpendOverview({ data, showUsers, isMobile, isTablet = false, emp
       <EmptyBody pic="🪙" title="Трат ещё нет"
         text="Обзор оживёт после первого хода: сводка по проектам, моделям и источникам соберётся сама. Бесплатные модели тоже попадут сюда — зелёной серией."
         action={<GhostBtn onClick={onClose}>Открыть чаты</GhostBtn>} />
+    );
+  }
+
+  // Мобильный «Расход» (хаб Г, screens-hub.md): плитки 2 × 2, простые столбики
+  // по дням без осей и доли моделей строками 48. Десктоп и планшет — прежний
+  // hero с графиком и карточками-топами.
+  if (isMobile) {
+    const mDayMax = Math.max(1, ...data.byDay.map(d => d.total));
+    const models = data.cards.models.slice(0, 5);
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: SP.md, padding: SP.lg }}>
+        <SpendTilesMobile data={data} />
+
+        {/* Столбики по дням: один столбик на день, высота — доля от максимума;
+            без осей и подписей, свёрнутые дни приглушены, пустой — чёрточка 2px */}
+        <div style={{
+          background: C.bgCard, border: `1px solid ${C.borderLight}`, borderRadius: R.xl,
+          boxShadow: SHADOW.card, padding: `${SP.md}px ${SP.lg}px`,
+        }}>
+          <div style={{
+            fontSize: FS.xxs, fontWeight: 700, color: C.textMuted, letterSpacing: '0.08em',
+            textTransform: 'uppercase', fontFamily: FONT.sans, marginBottom: SP.sm,
+          }}>По дням</div>
+          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 3, height: 96 }}>
+            {data.byDay.map(d => (
+              <div
+                key={d.date}
+                title={`${fmtDate(d.date)} · ${fmtTok(d.total)}`}
+                style={{
+                  flex: 1, minWidth: 3, borderRadius: '2px 2px 0 0',
+                  height: d.total === 0 ? 2 : Math.max(4, Math.round((d.total / mDayMax) * 96)),
+                  background: d.total === 0 ? C.track : C.accent,
+                  opacity: d.aggregated ? 0.4 : 1,
+                }}
+              />
+            ))}
+          </div>
+        </div>
+
+        {/* Доли моделей строками 48: имя слева, доля и токены справа */}
+        {models.length > 0 && (
+          <>
+            <div style={{
+              fontSize: FS.xxs, fontWeight: 700, color: C.textMuted, letterSpacing: '0.08em',
+              textTransform: 'uppercase', fontFamily: FONT.sans,
+            }}>По моделям</div>
+            <div style={{
+              background: C.bgCard, border: `1px solid ${C.borderLight}`, borderRadius: R.xl,
+              boxShadow: SHADOW.card, overflow: 'hidden',
+            }}>
+              {models.map(m => {
+                const share = s.total > 0 ? Math.round((m.tokens.total / s.total) * 100) : 0;
+                return (
+                  <button
+                    key={m.key}
+                    type="button"
+                    onClick={() => onOpen({ filter: { dim: 'model', val: m.key, label: nodeName('model', m.key, m.name) } })}
+                    style={{
+                      width: '100%', minHeight: 48, border: 'none', background: 'transparent',
+                      cursor: 'pointer', display: 'flex', alignItems: 'center', gap: SP.md,
+                      padding: `0 ${SP.lg}px`, fontFamily: FONT.sans, textAlign: 'left',
+                    }}
+                  >
+                    <span style={{
+                      flex: 1, minWidth: 0, fontSize: FS.md, fontWeight: 500, color: C.textHeading,
+                      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                    }}>{nodeName('model', m.key, m.name)}</span>
+                    <span style={{ flexShrink: 0, fontSize: FS.sm, color: C.textSecondary, fontFamily: FONT.mono }}>
+                      {share} %
+                    </span>
+                    <span style={{ flexShrink: 0, fontSize: FS.sm, color: C.textMuted, fontFamily: FONT.mono, minWidth: 56, textAlign: 'right' }}>
+                      {fmtTok(m.tokens.total)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </div>
     );
   }
 

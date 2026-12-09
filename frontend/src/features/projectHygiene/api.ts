@@ -3,11 +3,12 @@ import type {
   HygieneCleanResult, HygieneHistory, HygienePlan, HygieneScanResult, HygieneSnapshot,
 } from './types';
 
-// Потолок ожидания долгих операций: скан обходит диск всех серверных проектов,
-// чистка исполняет план в бюджете прохода — обе могут идти минуты. Дефолтный
-// таймаут оборвал бы запрос раньше сервера, и админ увидел бы «нет связи»
-// поверх идущей уборки (тот же аргумент, что у REMOTE_COMMAND_TIMEOUT_MS в
-// features/hostControl/api.ts).
+// Потолок ожидания долгих операций: план перепроверяет каждое дерево, скан обходит
+// диск всех серверных проектов, чистка исполняет план в бюджете прохода — все три
+// могут идти минуты. Дефолтный таймаут (30 с в lib/offline) оборвал бы запрос
+// раньше сервера, и админ увидел бы «нет связи» поверх идущей уборки (тот же
+// аргумент, что у REMOTE_COMMAND_TIMEOUT_MS в features/hostControl/api.ts).
+// Все три ручки ходят С ЭТОЙ константой — магического числа в трёх местах нет.
 const LONG_OP_TIMEOUT_MS = 300_000;
 
 // Шесть ручек админ-REST гигиены (S4, HygieneController): все под
@@ -24,6 +25,7 @@ export const hygieneApi = {
   plan: (projectIds?: string[]) =>
     request<HygienePlan>('/admin/hygiene/plan', {
       method: 'POST', body: JSON.stringify({ projectIds: projectIds ?? null }),
+      timeoutMs: LONG_OP_TIMEOUT_MS,
     }),
   clean: (planId: string) =>
     request<HygieneCleanResult>('/admin/hygiene/clean', {
@@ -33,6 +35,10 @@ export const hygieneApi = {
     request<{ mode: string; pauseUntil: string | null }>('/admin/hygiene/settings', {
       method: 'PUT', body: JSON.stringify(body),
     }),
+  // Сброс к конфигу (S12/S13): удалить файл настроек и оверрайд — снова действует
+  // конфиг. Ответ — тот же, что у PUT settings.
+  resetSettings: () =>
+    request<{ mode: string; pauseUntil: string | null }>('/admin/hygiene/settings', { method: 'DELETE' }),
 };
 
 // Тело 409-конфликта гигиены: { error, detail } — error и есть код

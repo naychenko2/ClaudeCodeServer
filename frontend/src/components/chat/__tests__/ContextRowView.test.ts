@@ -218,6 +218,95 @@ describe('ContextRowView', () => {
   });
 });
 
+// Дефект 3e02c624: крестик снятия объекта в строке контекста был 16×16 — тап-цель меньше
+// порога 40. Зона нажатия расширена до 40×40 отрицательным margin (визуал и footprint в
+// чипе прежние — 16). Мутация: вернуть XBtn width/height 16 без margin — кейс краснеет.
+describe('ContextRowView: тап-цель крестика объекта (дефект 3e02c624)', () => {
+  const styleOfChipX = (h: string): string => {
+    const tag = (h.match(/<button\b[^>]*>/g) ?? []).find(t => t.includes('data-chip-x'));
+    expect(tag, 'крестик (data-chip-x) не найден в разметке').toBeTruthy();
+    const m = /style="([^"]*)"/.exec(tag!);
+    expect(m, 'у крестика нет style').toBeTruthy();
+    return m![1];
+  };
+
+  it('крестик снятия объекта — тап-цель ≥ 40×40 при визуальных 16', () => {
+    const style = styleOfChipX(html(props({ primary: primary() })));
+    const w = Number(/(?:^|;)width:([\d.]+)px/.exec(style)?.[1] ?? 0);
+    const h = Number(/(?:^|;)height:([\d.]+)px/.exec(style)?.[1] ?? 0);
+    expect(w, `ширина крестика ${w}`).toBeGreaterThanOrEqual(40);
+    expect(h, `высота крестика ${h}`).toBeGreaterThanOrEqual(40);
+    // Зона расширена отрицательным margin — footprint в чипе прежний (16), чип не раздувается
+    expect(style).toContain('margin:-12px');
+  });
+
+  it('крестик и у референса (отключить) — тап-цель ≥ 40×40', () => {
+    const style = styleOfChipX(html(props({ primary: primary(), refs: [ref('r1')] })));
+    const w = Number(/(?:^|;)width:([\d.]+)px/.exec(style)?.[1] ?? 0);
+    expect(w).toBeGreaterThanOrEqual(40);
+  });
+});
+
+// Хвост QA-5 (карточка 849bcfe3): чипы строки контекста были 28 px высотой (git-чип 34×28,
+// чип объекта 108×28) — малые цели для пальца (порог ui_probe — 40). Тап-зона расширена
+// внешним слоем RowChip: box наружного span 40×≥40 с отрицательным margin (footprint в ряду
+// прежний — 28), визуальный чип остаётся 28 во внутреннем слое. Неинтерактивные чипы
+// (реф-пилюля без onClick) не расширяются — они не тап-цели.
+// Мутация: вернуть RowChip одиночный span без тап-слоя — кейсы краснеют.
+describe('ContextRowView: тап-цель чипов строки контекста (хвост QA-5)', () => {
+  const chipTag = (h: string, kind: string): string => {
+    const tag = (h.match(/<span\b[^>]*>/g) ?? []).find(t => t.includes(`data-chip="${kind}"`));
+    expect(tag, `чип ${kind} не найден в разметке`).toBeTruthy();
+    return tag!;
+  };
+  const styleOf = (tag: string): string => {
+    const m = /style="([^"]*)"/.exec(tag);
+    expect(m, 'у чипа нет style').toBeTruthy();
+    return m![1];
+  };
+  const num = (style: string, prop: string) =>
+    Number(new RegExp(`(?:^|;)${prop}:(-?[\\d.]+)px`).exec(style)?.[1] ?? 0);
+  // Внутренний слой тап-зоны — первый span после наружного box чипа
+  const innerStyleOf = (h: string, kind: string): string => {
+    const tag = chipTag(h, kind);
+    const inner = /<span\b[^>]*style="([^"]*)"/.exec(h.slice(h.indexOf(tag) + tag.length));
+    expect(inner, `у чипа ${kind} нет внутреннего слоя`).toBeTruthy();
+    return inner![1];
+  };
+
+  it('телефон, git-чип: тап-зона ≥ 40×40 при визуальной высоте 28 и footprint прежнем', () => {
+    const h = html(props({ isMobile: true, width: 342 }));
+    const style = styleOf(chipTag(h, 'git'));
+    expect(num(style, 'height'), `высота тап-зоны git-чипа ${num(style, 'height')}`).toBeGreaterThanOrEqual(40);
+    expect(num(style, 'min-width'), `ширина тап-зоны git-чипа ${num(style, 'min-width')}`).toBeGreaterThanOrEqual(40);
+    // Footprint в ряду прежний: отрицательный margin компенсирует расширение (6 по вертикали, 3 по горизонтали)
+    expect(style).toContain('margin:-6px -3px');
+    // Визуальный чип остался 28 — его несёт внутренний слой
+    expect(num(innerStyleOf(h, 'git'), 'height')).toBe(28);
+  });
+
+  it('телефон, чип объекта: тап-зона ≥ 40×40 при визуальной высоте 28', () => {
+    const h = html(props({ isMobile: true, width: 342, onOpenPrimary: () => {} }));
+    const style = styleOf(chipTag(h, 'primary'));
+    expect(num(style, 'height'), `высота тап-зоны чипа объекта ${num(style, 'height')}`).toBeGreaterThanOrEqual(40);
+    expect(num(style, 'min-width'), `ширина тап-зоны чипа объекта ${num(style, 'min-width')}`).toBeGreaterThanOrEqual(40);
+    expect(style).toContain('margin:-6px -3px');
+    expect(num(innerStyleOf(h, 'primary'), 'height')).toBe(28);
+  });
+
+  it('чип «Чем» на телефоне: тап-зона ≥ 40×40', () => {
+    const style = styleOf(chipTag(html(props({ isMobile: true, width: 342, exec })), 'exec'));
+    expect(num(style, 'height')).toBeGreaterThanOrEqual(40);
+    expect(num(style, 'min-width')).toBeGreaterThanOrEqual(40);
+  });
+
+  it('неинтерактивный чип (референс без onClick) не расширяется: высота прежняя 28', () => {
+    const style = styleOf(chipTag(html(props({ isMobile: true, width: 342, refs: [ref('r1')] })), 'ref'));
+    expect(num(style, 'height')).toBe(28);
+    expect(style).not.toContain('margin:-6px');
+  });
+});
+
 // Проводка «неактивный вид → плашка» (хвост b39c753a, п. 2a): dimmedKindItem (проводка, та же,
 // что зовёт ContextRow) подставляет в объект текст причины вместо label, гасит версию и ставит
 // missing; вью по missing гасит чип (RowChip: opacity) и по label строит и текст, и title.
@@ -299,5 +388,32 @@ describe('ContextRowView: чип ветки (Ш10)', () => {
     // доступное имя — aria-label, а не title: содержимое телефонного чипа — глиф и счётчик,
     // без aria-label экранное чтение дало бы «3 button» (R-Ш10); удаление aria-label краснит этот кейс
     expect(h).toContain('aria-label="ветка feat/video-editor · 3 изменения · 1 к публикации"');
+  });
+});
+
+// ДР-2 (К3, дизайн-сверка 87845a16): «Чем» — третья смысловая строка мобильной губы.
+// Прежде чип модели стоял в нижнем ряду композера и налезал на кнопку режима прав.
+// Мутация «убрать строку trailing из мобильной ветки» краснит первый кейс.
+describe('ДР-2: строка «Чем» мобильной губы', () => {
+  const trailing = createElement('button', { type: 'button', 'data-chip-answer': '' }, 'gpt-5');
+
+  it('на телефоне чип модели — третьей строкой после «Где» и «С чем»', () => {
+    const h = html(props({ isMobile: true, trailing }));
+    expect(h).toContain('data-row-line="model"');
+    expect(h).toContain('data-chip-answer');
+    // порядок губы: Где → С чем → Чем
+    expect(h.indexOf('data-row-line="where"')).toBeLessThan(h.indexOf('data-row-line="what"'));
+    expect(h.indexOf('data-row-line="what"')).toBeLessThan(h.indexOf('data-row-line="model"'));
+  });
+
+  it('личный чат без ветки и объекта: губа держится ради «Чем» — модель на телефоне не сменить иначе', () => {
+    const h = html(props({ isMobile: true, git: null, primary: null, trailing }));
+    expect(h).toContain('data-row-line="model"');
+    expect(has(h, 'git')).toBe(false);
+    expect(has(h, 'primary')).toBe(false);
+  });
+
+  it('без trailing и без ветки/объекта строки нет', () => {
+    expect(html(props({ isMobile: true, git: null, primary: null }))).toBe('');
   });
 });

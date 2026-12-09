@@ -177,8 +177,12 @@ public class TeamBlockerResolveTests : IDisposable
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
         .GetValue(_sessions)!;
 
-    // Штаб с включённым режимом в Planning — для тестов триггера блокера достаточно одного
-    // чата-штаба, без плана и волны
+    // Штаб-фича с включённым режимом — для тестов триггера блокера достаточно одного
+    // чата-штаба, без плана и волны. C1c (I5): стадия вычисляется проекцией, и легаси-штаб
+    // (FeatureId == null) для неё всегда Idle — правила 1–7 по фичевым фактам не считаются.
+    // Поэтому штаб здесь привязан к эпiku-фиче (как в проде: FeatureStartService ставит
+    // FeatureId при включении): карточки и фазы дают стадии, а гарды (ResumeTeamFromDecision,
+    // TryAutoResolveTeamBlocker, TryConsumeTeamImplementRun) читают стадию через читателя.
     private async Task<(Session Session, Persona Backend)> MakeStabAsync(string name)
     {
         var dir = Path.Combine(_dir, name);
@@ -194,8 +198,20 @@ public class TeamBlockerResolveTests : IDisposable
             personaId: coordinator.Id);
         await _sessions.SetTeamImplementAsync(session.Id, enabled: true,
             coordinatorPersonaId: coordinator.Id, userId: UserId);
+        // Привязка к фиче: epic-фича + FeatureId на состоянии (шаг-задач нет — волна не
+        // вычисляется, ReadWave даёт нули; нужны именно карточки и фаза).
+        var epic = _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
+            Title: "Фича штаба", Role: TaskRoles.Feature, SourceSessionId: session.Id,
+            CreatedByHuman: false));
+        ((ITeamRunState)_sessions).WithTeamState(session.Id, t => { t.FeatureId = epic.Id; return true; });
         return (_sessions.GetById(session.Id)!, backend);
     }
+
+    // C1c (I5): стадия не хранится — читается через единый читатель (проекция от фазы,
+    // открытых карточек, планирования и задач фичи). Швы — настоящие (конвенция вертикали).
+    private TeamImplementStage ReadStage(Session stab) =>
+        TeamStageReader.Read(stab.Id, stab.TeamImplement!, (ITeamHistoryStore)_sessions,
+            (ITeamRunState)_sessions, _tasks, NullLogger.Instance);
 
     // Прямой путь публикации карточки — через каст ITeamHistoryStore, как в TeamWaveServiceTests.
     // Без EscalationRaiser: тест не зависит от нотификаций, проверяем только гашение.
@@ -227,7 +243,7 @@ public class TeamBlockerResolveTests : IDisposable
 
         // Публикуем открытую блокер-карточку
         await PublishBlockerAsync(stab, task.Id);
-        stab.TeamImplement!.Stage.Should().Be(TeamImplementStage.AwaitingDecision);
+        ReadStage(stab).Should().Be(TeamImplementStage.AwaitingDecision);
 
         // Сигнал: имитация того, что штаб переписал задачу. Напрямую зовём единую точку
         var ok = await _sessions.TryResolveBlockerByFactAsync(stab.Id, task.Id, "штаб переписал задачу");
@@ -235,7 +251,7 @@ public class TeamBlockerResolveTests : IDisposable
 
         var open = await _sessions.ListOpenEscalationsAsync(stab.Id);
         open.Should().BeEmpty("единственная открытая карточка — блокер — должна быть снята");
-        stab.TeamImplement!.Stage.Should().NotBe(TeamImplementStage.AwaitingDecision);
+        ReadStage(stab).Should().NotBe(TeamImplementStage.AwaitingDecision);
     }
 
     // Ф-2.48: карточка блокера и плашка «ждёт вас» — один факт с двумя читателями. Гашение
@@ -346,13 +362,13 @@ public class TeamBlockerResolveTests : IDisposable
         await _sessions.TryResolveBlockerByFactAsync(stab.Id, task1.Id, "первое");
         var openAfterFirst = await _sessions.ListOpenEscalationsAsync(stab.Id);
         openAfterFirst.Should().HaveCount(1, "вторая карточка блокера по task2 ещё открыта");
-        stab.TeamImplement!.Stage.Should().Be(TeamImplementStage.AwaitingDecision);
+        ReadStage(stab).Should().Be(TeamImplementStage.AwaitingDecision);
 
         // Второе гашение — открытых решающих карточек больше нет, стадия возвращается
         await _sessions.TryResolveBlockerByFactAsync(stab.Id, task2.Id, "второе");
         var openAfterSecond = await _sessions.ListOpenEscalationsAsync(stab.Id);
         openAfterSecond.Should().BeEmpty();
-        stab.TeamImplement!.Stage.Should().NotBe(TeamImplementStage.AwaitingDecision);
+        ReadStage(stab).Should().NotBe(TeamImplementStage.AwaitingDecision);
     }
 
     // Smoke L3: без открытой блокер-карточки TryAutoResolveTeamBlockerInternalAsync
@@ -368,12 +384,19 @@ public class TeamBlockerResolveTests : IDisposable
     public async Task TryAutoResolveTeamBlocker_НетОткрытогоБлокера_ВозвращаетFalse()
     {
         var (stab, _) = await MakeStabAsync("auto-resolve-empty");
-        // Перевод штаба в AwaitingDecision, чтобы пройти первый гард в TryAutoResolve…
-        ((ITeamRunState)_sessions).WithTeamState(stab.Id, t =>
-        {
-            t.Stage = TeamImplementStage.AwaitingDecision;
-            return true;
-        });
+        // C1c (I5): стадия вычисляется — AwaitingDecision даёт открытая РЕШАЮЩАЯ карточка
+        // (правило 1 проекции). Публикуем не-блокерную решающую карточку (ProductDecision):
+        // гард стадии в TryAutoResolve… проходит, а блокера нет — гасить нечего.
+        await ((ITeamHistoryStore)_sessions).PublishTeamEscalationAsync(stab.Id,
+            new TeamEscalation
+            {
+                Kind = TeamEscalationKind.ProductDecision,
+                Title = "Нужно продуктовое решение",
+                Details = "два варианта",
+                Actions = TeamEscalationActions.For(TeamEscalationKind.ProductDecision),
+            });
+        ReadStage(stab).Should().Be(TeamImplementStage.AwaitingDecision,
+            "сценарий именно про гард блокера, а не гард стадии");
 
         // Никаких открытых блокер-карточек нет → метод должен вернуть false.
         var result = await _sessions.TryAutoResolveTeamBlockerAsync(stab.Id,
@@ -395,7 +418,7 @@ public class TeamBlockerResolveTests : IDisposable
         _tasks.Update(task.Id, new UpdateTaskRequest());
 
         await PublishBlockerAsync(stab, task.Id);
-        stab.TeamImplement!.Stage.Should().Be(TeamImplementStage.AwaitingDecision);
+        ReadStage(stab).Should().Be(TeamImplementStage.AwaitingDecision);
 
         // Первый вызов: блокер есть, метод гасит и возвращает true
         var first = await _sessions.TryAutoResolveTeamBlockerAsync(stab.Id,
@@ -412,13 +435,12 @@ public class TeamBlockerResolveTests : IDisposable
     public async Task TryConsumeTeamWakeup_БлокерВПоследнейВолне4из4_БудитКоординатора()
     {
         // Квота пробуждений не должна отбивать блокер из-за исчерпания волн. Проверяем
-        // отдельный счётчик WakeupsUsed — он у нас отдельный от лимита волн
+        // отдельный счётчик WakeupsUsed — он у нас отдельный от лимита волн.
+        // C1c (I5): номера волн не хранятся — факт «волны исчерпаны» выражается только
+        // Budget.WavesUsed (счётчик бюджетной итерации), волновые поля удалены.
         var (stab, _) = await MakeStabAsync("wakeup-last-wave");
         ((ITeamRunState)_sessions).WithTeamState(stab.Id, t =>
         {
-            t.WaveNumber = 4;
-            t.ClosedWave = 4;
-            t.PlannedWaves = 4;
             t.Budget.WavesUsed = t.Budget.MaxWaves; // лимит волн выбран
             return true;
         });
@@ -503,7 +525,7 @@ public class TeamBlockerResolveTests : IDisposable
         _tasks.Update(task.Id, new UpdateTaskRequest());
 
         await PublishBlockerAsync(stab, task.Id);
-        stab.TeamImplement!.Stage.Should().Be(TeamImplementStage.AwaitingDecision);
+        ReadStage(stab).Should().Be(TeamImplementStage.AwaitingDecision);
 
         var (verdict, reason) = _sessions.TryConsumeTeamImplementRun(stab.Id, UserId);
         verdict.Should().Be(SessionManager.TeamRunQuota.Allowed,
@@ -537,7 +559,7 @@ public class TeamBlockerResolveTests : IDisposable
 
         var open = await _sessions.ListOpenEscalationsAsync(stab.Id);
         open.Should().BeEmpty("ответ сообщением гасит открытую карточку блокера");
-        stab.TeamImplement!.Stage.Should().NotBe(TeamImplementStage.AwaitingDecision);
+        ReadStage(stab).Should().NotBe(TeamImplementStage.AwaitingDecision);
     }
 
     // Парсер маркера: вне код-блока маркер активен, внутри — нет (это цитата)
@@ -589,9 +611,16 @@ public class TeamBlockerResolveTests : IDisposable
     public async Task TryConsumeTeamImplementRun_БюджетИсчерпанВAwaitingDecision_Отбивает()
     {
         var (stab, _) = await MakeStabAsync("m1-budget-awaiting");
+        // C1c (I5): стадия вычисляется — AwaitingDecision даёт открытая решающая карточка.
+        // Бюджет исчерпан в стадии «ждёт решения» — тот же сценарий, что и раньше.
+        var task = _tasks.Create(stab.ProjectId, UserId, new CreateTaskRequest(
+            Title: "Тест", Description: "", Assignee: TaskItemAssignee.Claude), null);
+        _tasks.Update(task.Id, new UpdateTaskRequest());
+        await PublishBlockerAsync(stab, task.Id);
+        ReadStage(stab).Should().Be(TeamImplementStage.AwaitingDecision,
+            "сценарий именно про стадию «ждёт решения», а не про любую стадию");
         ((ITeamRunState)_sessions).WithTeamState(stab.Id, t =>
         {
-            t.Stage = TeamImplementStage.AwaitingDecision;
             t.Budget.MaxRuns = 3;
             t.Budget.RunsUsed = 3; // уже на потолке
             return true;
@@ -649,7 +678,7 @@ public class TeamBlockerResolveTests : IDisposable
         // Update нужен, чтобы SourceSessionId инициализировался текущей сессией
         _tasks.Update(task.Id, new UpdateTaskRequest());
         var blocker = await PublishBlockerAsync(stab, task.Id);
-        stab.TeamImplement!.Stage.Should().Be(TeamImplementStage.AwaitingDecision);
+        ReadStage(stab).Should().Be(TeamImplementStage.AwaitingDecision);
 
         // Сигнал: прямая ветка resolvedByStaff (та, что ходят tasks_update/tasks_complete/
         // tasks_run_executor через FireResolveBlockerByTask). Сейчас зовём единую точку.
@@ -691,7 +720,7 @@ public class TeamBlockerResolveTests : IDisposable
             Title: "Блокер-msg", Description: "", Assignee: TaskItemAssignee.Claude), null);
         _tasks.Update(task.Id, new UpdateTaskRequest());
         var blocker = await PublishBlockerAsync(stab, task.Id);
-        stab.TeamImplement!.Stage.Should().Be(TeamImplementStage.AwaitingDecision);
+        ReadStage(stab).Should().Be(TeamImplementStage.AwaitingDecision);
 
         // Приватный метод SessionManager.ResumeTeamFromDecisionOnUserInput через reflection
         var method = typeof(SessionManager).GetMethod("ResumeTeamFromDecisionOnUserInput",
@@ -777,7 +806,7 @@ public class TeamBlockerResolveTests : IDisposable
             Title: "Блокер-m4", Description: "", Assignee: TaskItemAssignee.Claude), null);
         _tasks.Update(task.Id, new UpdateTaskRequest());
         var blocker = await PublishBlockerAsync(stab, task.Id);
-        stab.TeamImplement!.Stage.Should().Be(TeamImplementStage.AwaitingDecision);
+        ReadStage(stab).Should().Be(TeamImplementStage.AwaitingDecision);
 
         var coord = (ClaudeHomeServer.Services.Team.TeamTurnCompletionService)
             typeof(SessionManager).GetField("_teamTurnCompletion",
@@ -806,7 +835,7 @@ public class TeamBlockerResolveTests : IDisposable
             Title: "Блокер-m4w", Description: "", Assignee: TaskItemAssignee.Claude), null);
         _tasks.Update(task.Id, new UpdateTaskRequest());
         var blocker = await PublishBlockerAsync(stab, task.Id);
-        stab.TeamImplement!.Stage.Should().Be(TeamImplementStage.AwaitingDecision);
+        ReadStage(stab).Should().Be(TeamImplementStage.AwaitingDecision);
 
         var coord = (ClaudeHomeServer.Services.Team.TeamTurnCompletionService)
             typeof(SessionManager).GetField("_teamTurnCompletion",

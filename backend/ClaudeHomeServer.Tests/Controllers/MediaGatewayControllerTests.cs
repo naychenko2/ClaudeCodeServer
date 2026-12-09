@@ -5,6 +5,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using ClaudeHomeServer.Services.ImageEditor;
+using ClaudeHomeServer.Services.Images.LocalMedia;
 using ClaudeHomeServer.Services.Media;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
@@ -63,8 +64,14 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
     private static StringContent JsonBody(object value) =>
         new(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json");
 
-    // Фейк шва: общий для класса (хост на класс), поэтому каждый тест сбрасывает его состояние
-    private void ResetMedia() => _factory.Media.Reset();
+    // Фейк шва: общий для класса (хост на класс), поэтому каждый тест сбрасывает его состояние.
+    // Реестр прогонов — боевой синглтон хоста: реальный адаптер шва регистрирует свой ticket при
+    // постановке, фейк делает то же (иначе журнал шлюза пуст)
+    private void ResetMedia()
+    {
+        _factory.Media.Reset();
+        _factory.Media.Ledger = _factory.Services.GetRequiredService<ComfyPromptLedger>();
+    }
 
     // ── Критерий c1: DTO с lora / путём / чужой моделью → 400 ──────────────────
 
@@ -317,40 +324,56 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         request.Origin.SourceJobId.Should().NotBeNullOrWhiteSpace();
     }
 
-    // ── К6 c1: журнал шлюза — ключ = id задачи шлюза, промпта нет ──────────────
+    // ── Дефект e304afb1: один прогон шлюза — ОДНА запись журнала, по ticket шва ──
 
     [Fact]
-    public async Task ZhurnalShlyuzaKluchIdZadachiBezPrompta()
+    public async Task OdinProgonShlyuza_OdnaZapisPoPromptId()
     {
         ResetMedia();
+        // Реальный шов отдаёт свой ticket (prompt_id ComfyUI) и сам регистрирует его в реестре;
+        // уникальный на тест — чтобы строки прошлых тестов класса не подмешивались
+        var ticket = "pid-" + Guid.NewGuid().ToString("N");
+        _factory.Media.NextTicket = ticket;
         var (key, installId) = await IssueKeyAsync(_factory);
         using var client = KeyClient(_factory, key);
+
         var submit = await client.PostAsync("/api/media-gw/v1/jobs",
             JsonBody(new { op = "generate", prompt = "лес", count = 1 }));
         submit.EnsureSuccessStatusCode();
         var jobId = (await submit.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
 
-        // Прямая проверка jsonl: enqueued с ключом = id задачи шлюза, источник media-gateway,
-        // владелец gw:<installId>. Текст промпта «лес» в журнале не появляется (ADR-044 §5)
-        var day = DateTime.UtcNow.ToString("yyyy-MM-dd");
-        var lines = File.ReadAllLines(Path.Combine(_factory.TempDir, "local-media-history", day + ".jsonl"));
-        var enqueued = lines.Single(l => l.Contains($"\"id\":\"{jobId}\"") && l.Contains("\"t\":\"enqueued\""));
-        enqueued.Should().Contain($"\"ownerId\":\"gw:{installId}\"");
-        enqueued.Should().Contain("\"source\":\"media-gateway\"");
-        enqueued.Should().Contain("\"op\":\"generate\"");
-        enqueued.Should().Contain("\"model\":\"qwen-image-2.1\"");
-        enqueued.Should().NotContain("лес", "промпт площадки в наш журнал не пишется");
+        // Прогон завершился: опрос шлюза отдаёт Completed
+        _factory.Media.PollState = LocalImageState.Completed;
+        (await client.GetAsync($"/api/media-gw/v1/jobs/{jobId}")).EnsureSuccessStatusCode();
 
-        // Индекс: запись собрана, статус queued, промпт пуст
+        // Журнал: все строки этого прогона — по ticket шва, id задачи шлюза не появляется вовсе
+        var day = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        var lines = File.ReadAllLines(Path.Combine(_factory.TempDir, "local-media-history", day + ".jsonl"))
+            .Where(l => l.Contains($"\"sourceJobId\":\"{jobId}\""))
+            .ToList();
+        lines.Should().NotBeEmpty("прогон шлюза попал в журнал");
+        var ids = lines.Select(l => JsonDocument.Parse(l).RootElement.GetProperty("id").GetString())
+            .Distinct().ToList();
+        ids.Should().ContainSingle("на один прогон — одна запись").Which.Should().Be(ticket);
+        ids.Should().NotContain(jobId, "id задачи шлюза в журнал не пишется");
+        lines.Count(l => l.Contains("\"t\":\"enqueued\"")).Should().Be(1, "enqueued пишется один раз");
+        lines.Count(l => l.Contains("\"t\":\"finished\"")).Should().Be(1, "finished пишется один раз");
+        lines.Single(l => l.Contains("\"t\":\"finished\"")).Should().Contain("\"outcome\":\"completed\"");
+        lines.Should().OnlyContain(l => !l.Contains("лес"), "промпт площадки в наш журнал не пишется");
+
+        // Индекс: ровно одна запись по ticket — completed, промпт пуст, владелец gw:<installId>
         var admin = _factory.CreateAuthenticatedClient();
         var list = await admin.GetFromJsonAsync<JsonElement>("/api/local-model/history?limit=100");
-        var record = list.GetProperty("records").EnumerateArray()
-            .Single(r => r.GetProperty("id").GetString() == jobId);
+        var records = list.GetProperty("records").EnumerateArray().ToList();
+        records.Count(r => r.GetProperty("id").GetString() == jobId)
+            .Should().Be(0, "записи под id задачи шлюза нет");
+        var record = records.Single(r => r.GetProperty("id").GetString() == ticket);
+        record.GetProperty("status").GetString().Should().Be("completed");
+        record.GetProperty("outcome").GetString().Should().Be("completed");
         record.GetProperty("source").GetString().Should().Be("media-gateway");
         record.GetProperty("prompt").GetString().Should().BeNullOrEmpty();
         record.GetProperty("owner").ValueKind.Should().Be(JsonValueKind.Null,
             "gw-запись без пользователя — логина нет");
-        record.GetProperty("status").GetString().Should().Be("queued");
         record.GetProperty("model").GetString().Should().Be("qwen-image-2.1");
         record.GetProperty("op").GetString().Should().Be("generate");
     }
@@ -361,6 +384,8 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
     public async Task PovtornyyPollZavershennoy_ZapisOdna()
     {
         ResetMedia();
+        var ticket = "pid-" + Guid.NewGuid().ToString("N");
+        _factory.Media.NextTicket = ticket;
         var (key, _) = await IssueKeyAsync(_factory);
         using var client = KeyClient(_factory, key);
         var submit = await client.PostAsync("/api/media-gw/v1/jobs",
@@ -374,20 +399,24 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         await client.GetAsync($"/api/media-gw/v1/jobs/{jobId}");
 
         var day = DateTime.UtcNow.ToString("yyyy-MM-dd");
-        var lines = File.ReadAllLines(Path.Combine(_factory.TempDir, "local-media-history", day + ".jsonl"));
-        lines.Count(l => l.Contains($"\"id\":\"{jobId}\"") && l.Contains("\"t\":\"finished\""))
+        var lines = File.ReadAllLines(Path.Combine(_factory.TempDir, "local-media-history", day + ".jsonl"))
+            .Where(l => l.Contains($"\"sourceJobId\":\"{jobId}\""))
+            .ToList();
+        lines.Should().OnlyContain(l => l.Contains($"\"id\":\"{ticket}\""),
+            "все строки прогона — по ticket шва, не по id задачи");
+        lines.Count(l => l.Contains("\"t\":\"finished\""))
             .Should().Be(1, "дедуп реестра: повторный Complete — no-op");
-        lines.Count(l => l.Contains($"\"id\":\"{jobId}\"") && l.Contains("\"t\":\"enqueued\""))
+        lines.Count(l => l.Contains("\"t\":\"enqueued\""))
             .Should().Be(1, "enqueued пишется один раз при постановке");
 
-        // В индексе — одна запись, исход completed
+        // В индексе — одна запись по ticket, исход completed; записи под id задачи нет
         var admin = _factory.CreateAuthenticatedClient();
         var list = await admin.GetFromJsonAsync<JsonElement>("/api/local-model/history?limit=100");
         list.GetProperty("records").EnumerateArray()
             .Count(r => r.GetProperty("id").GetString() == jobId)
-            .Should().Be(1);
+            .Should().Be(0);
         var record = list.GetProperty("records").EnumerateArray()
-            .Single(r => r.GetProperty("id").GetString() == jobId);
+            .Single(r => r.GetProperty("id").GetString() == ticket);
         record.GetProperty("status").GetString().Should().Be("completed");
     }
 
@@ -431,6 +460,8 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
     public async Task SnyatayaZadachaVZhurnaleIshodCancelled()
     {
         ResetMedia();
+        var ticket = "pid-" + Guid.NewGuid().ToString("N");
+        _factory.Media.NextTicket = ticket;
         var (key, _) = await IssueKeyAsync(_factory);
         using var client = KeyClient(_factory, key);
         var submit = await client.PostAsync("/api/media-gw/v1/jobs",
@@ -443,12 +474,14 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         del.StatusCode.Should().Be(HttpStatusCode.NoContent);
         _factory.Media.Cancelled.Should().ContainSingle("снята именно задача шва");
 
-        // Журнал: одна запись finished с outcome=cancelled по ключу id задачи шлюза
+        // Журнал: одна запись finished с outcome=cancelled по ticket шва (не по id задачи)
         var day = DateTime.UtcNow.ToString("yyyy-MM-dd");
-        var lines = File.ReadAllLines(Path.Combine(_factory.TempDir, "local-media-history", day + ".jsonl"));
-        var finished = lines
-            .Where(l => l.Contains($"\"id\":\"{jobId}\"") && l.Contains("\"t\":\"finished\""))
+        var lines = File.ReadAllLines(Path.Combine(_factory.TempDir, "local-media-history", day + ".jsonl"))
+            .Where(l => l.Contains($"\"sourceJobId\":\"{jobId}\""))
             .ToList();
+        lines.Should().OnlyContain(l => l.Contains($"\"id\":\"{ticket}\""),
+            "все строки прогона — по ticket шва");
+        var finished = lines.Where(l => l.Contains("\"t\":\"finished\"")).ToList();
         finished.Should().HaveCount(1, "снятие пишет ровно одну запись finished");
         finished.Single().Should().Contain("\"outcome\":\"cancelled\"",
             "снятая задача — не failed (MediaGatewayController.DeleteJob)");
@@ -589,6 +622,9 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
 
         public int Queue { get; set; }
         public string NextTicket { get; set; } = "pid-1";
+        // Реестр прогонов хоста: боевой шов (LocalImageMediaAdapter / RemoteImageMediaAdapter)
+        // регистрирует свой ticket при постановке — фейк повторяет это поведение
+        public ComfyPromptLedger? Ledger { get; set; }
         public bool SubmitBusy { get; set; }
         public string? SubmitError { get; set; }
         // Шов упал при постановке (не вернул отказ, а кинул) — проба R-К3 M2
@@ -607,7 +643,8 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         public void Reset()
         {
             Queue = 0;
-            NextTicket = "pid-1";
+            // Уникальный ticket на тест: запись в общем реестре хоста не склеивается с прошлой
+            NextTicket = "pid-" + Guid.NewGuid().ToString("N");
             SubmitBusy = false;
             SubmitError = null;
             ThrowOnSubmit = false;
@@ -633,6 +670,10 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
             if (ThrowOnSubmit) throw new InvalidOperationException("шов упал при постановке");
             if (SubmitBusy) return Task.FromResult(LocalImageSubmitted.Fail(SubmitError ?? "занято", busy: true));
             if (SubmitError is not null) return Task.FromResult(LocalImageSubmitted.Fail(SubmitError));
+            // Как настоящий адаптер: ticket уходит в реестр прогонов с origin запроса
+            Ledger?.Register(NextTicket, request.Origin, 10, new LocalRunDetails(
+                request.Model ?? LocalImageModels.Quality, request.Prompt ?? "",
+                new LocalRunParams(Count: request.Count)));
             return Task.FromResult(new LocalImageSubmitted(NextTicket, 1, 10, null));
         }
 

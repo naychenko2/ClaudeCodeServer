@@ -26,7 +26,7 @@
 // request() мокаем роутером по адресу (образец: applyTabNightExecutors.test.ts).
 // Секция «Картинки» и loadModels вне задачи — заглушены.
 
-import { act, createElement, useState, type ReactElement } from 'react';
+import { act, createElement, StrictMode, useState, type ReactElement } from 'react';
 import type { Root } from 'react-dom/client';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
@@ -138,13 +138,15 @@ function Harness({ isAdmin, initial }: { isAdmin: boolean; initial: OllamaUsageI
 
 const roots: Root[] = [];
 
-function render(opts: { isAdmin?: boolean; initial?: OllamaUsageInfo } = {}): { c: Node; root: Root } {
+function render(opts: { isAdmin?: boolean; initial?: OllamaUsageInfo; strict?: boolean } = {}): { c: Node; root: Root } {
   installFakeDom();
   // Положение панели пикера считается от viewport (RoutePicker, useLayoutEffect) —
   // без этих чисел оно NaN; задаём явно, как в applyTabNightExecutors.test.ts
   const w = (globalThis as { window?: Record<string, unknown> }).window!;
   w.innerWidth = 1280; w.innerHeight = 900;
-  const { root, container } = mount(createElement(Harness, { isAdmin: opts.isAdmin ?? true, initial: opts.initial ?? usage() }));
+  const el = createElement(Harness, { isAdmin: opts.isAdmin ?? true, initial: opts.initial ?? usage() });
+  // strict — как на проде (main.tsx): React прогоняет эффекты mount → cleanup → setup
+  const { root, container } = mount(opts.strict ? createElement(StrictMode, null, el) : el);
   roots.push(root);
   return { c: container, root };
 }
@@ -398,5 +400,16 @@ describe('Ручная проба судьи вики в строке места
     const again = render();
     expect(probeResult(again.c)).toBeNull();
     expect(has(again.c, 'late-model')).toBe(false);
+  });
+
+  it('StrictMode: после remount проба применяет исход — результат в строке, busy снят', async () => {
+    // Класс дефекта Х3/П2 (задача-аудит): mounted-реф с пустым setup после StrictMode-remount
+    // навсегда false — все setState-гейты пробы мертвы. Мутация «вернуть пустой setup» —
+    // здесь красное: результат не показан и busy навсегда занят.
+    const { c } = render({ strict: true });
+    clickProbe(c);
+    await settle();
+    expect(probeResult(c), 'результат пробы после remount не показан').not.toBeNull();
+    expect(isDisabled(probeBtn(c)!), 'busy пробы после remount не снят').toBe(false);
   });
 });

@@ -7,6 +7,7 @@ using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Services.ImageEditor.Chats;
 using ClaudeHomeServer.Services.Images.LocalMedia;
 using ClaudeHomeServer.Services.Notes;
+using ClaudeHomeServer.Services.Prompts;
 using ClaudeHomeServer.Services.Tasks;
 using ClaudeHomeServer.Services.TestRuns;
 using ClaudeHomeServer.Services.Turn;
@@ -72,6 +73,8 @@ public class PromptSectionContributorsChildGuardTests
             Set(o, "_toolGate", new AllowAllToolGate());
         },
         [typeof(ConsumersTailContributor)] = o => Set(o, "_toolGate", new AllowAllToolGate()),
+        // Директива оркестратора (ADR-043 §3): детскому ходу не нужна — гейт fail-closed по IsChild
+        [typeof(OrchestratorDirectiveContributor)] = _ => { },
     };
 
     private sealed class AllowAllToolGate : IPersonaServerToolGate
@@ -130,9 +133,10 @@ public class PromptSectionContributorsChildGuardTests
     }
 
     // Контекст, при котором взрослому включены все закрытые контрибьюторы: MCP заметок и памяти,
-    // персона, исполнение задачи на первом сообщении (ConsumersTail), корень проекта.
+    // персона, исполнение задачи на первом сообщении (ConsumersTail), корень проекта,
+    // роль оркестратора (OrchestratorDirectiveContributor — гейт читает только этот флаг).
     private static PromptSessionContext Ctx(bool isChild) =>
         new(new Session { Id = "chat-1", OwnerId = "owner-1", PersonaId = "p-1", TaskExecution = true, MessageCount = 1 },
             "owner-1", new Persona { Id = "p-1", Name = "Тьютор" }, "/tmp/proj",
-            HasNotesMcp: true, HasMemoryMcp: true, IsChild: isChild);
+            HasNotesMcp: true, HasMemoryMcp: true, IsChild: isChild, OrchestratorRole: true);
 }

@@ -79,7 +79,7 @@ export function FileTypeTile({ name }: { name: string }) {
   useThemeMode();  // перекраска плитки при смене темы
   const m = extMeta(name);
   return (
-    <span style={{
+    <span data-testid="file-type-tile" style={{
       width: SIZE, height: SIZE, borderRadius: RADIUS, flexShrink: 0,
       background: m.bg, color: m.fg,
       fontFamily: FONT.mono, fontSize: LABEL_FS, fontWeight: 700,

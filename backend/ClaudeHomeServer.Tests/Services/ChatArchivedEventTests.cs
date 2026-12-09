@@ -147,19 +147,19 @@ public class ChatArchivedEventTests : IDisposable
     }
 
     // Исключение снято 28.08.2026: штаб, остывший дольше порога, — тоже кандидат,
-    // в какой бы стадии его ни бросили
+    // в какой бы стадии его ни бросили.
+    // C1c (I5): стадия и волна не хранятся — MatchesArchiveRule их и не читал (исключение
+    // «штаб в работе» снято раньше, предикат смотрит только на порог и три исключения).
+    // Единственное хранимое состояние штаба — разговорная фаза (Phase): Theory перебирает
+    // её всё пространство, смысл теста («в любой стадии кандидат») сохранён.
     [Theory]
-    [InlineData(TeamImplementStage.Idle, 2, 2)]
-    [InlineData(TeamImplementStage.Wave, 4, 4)]
-    [InlineData(TeamImplementStage.Planning, 0, 0)]
-    [InlineData(TeamImplementStage.AwaitingDecision, 1, 0)]
-    public void Предикат_СтарыйШтаб_Кандидат(TeamImplementStage stage, int wave, int closed)
+    [InlineData(TeamImplementPhase.None)]
+    [InlineData(TeamImplementPhase.Interview)]
+    [InlineData(TeamImplementPhase.Confirming)]
+    public void Предикат_СтарыйШтаб_Кандидат(TeamImplementPhase phase)
     {
         var s = Old();
-        s.TeamImplement = new SessionTeamImplement
-        {
-            Stage = stage, WaveNumber = wave, ClosedWave = closed,
-        };
+        s.TeamImplement = new SessionTeamImplement { Phase = phase };
         SessionManager.MatchesArchiveRule(s, null, cutoff: s.UpdatedAt.AddMinutes(1)).Should().BeTrue(
             "живой ход и фоновые агенты отсекаются отдельно, в GetArchiveRuleCandidates");
     }

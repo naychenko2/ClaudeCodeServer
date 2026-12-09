@@ -235,6 +235,12 @@ internal sealed class TurnLaunchContextFactory
         var featureCoordinator = session.PersonaId is not null && _persona.IsFeatureCoordinatorChat(session, ownerId);
         // Итог «координатор не пишет код»: штаб (TeamImplement.CoordinatorNoCode) ИЛИ флаг фичи.
         var coordinatorNoCode = session.TeamImplement?.CoordinatorNoCode == true || featureCoordinator;
+        // ADR-043 §3 (инвариант I4): роль оркестратора — ключевой чат фичи ИЛИ штаб с персоной.
+        // Вычисляется РОВНО ОДИН раз здесь (там же, где featureCoordinator): гейт директивы
+        // оркестратора (OrchestratorDirectiveContributor) читает PromptSessionContext.OrchestratorRole
+        // и не пересчитывает его — директива ⇔ гейт, одно значение.
+        var orchestratorRole = featureCoordinator
+            || (session.PersonaId is not null && session.TeamImplement is not null);
         // Материалы контекста и проверка локальности — по проекту, который нашёл вызывающий:
         // тот же GetById по session.ProjectId, что делал фасад (null — когда id нет или проекта нет).
         var launcher = project is { } launchProject
@@ -257,6 +263,9 @@ internal sealed class TurnLaunchContextFactory
             // Ф4-доработка (R-Ф4, П6): чистый признак координатора фичи (без ветки штаба) —
             // для stdio-отката notes: на откате координатору notes не объявляется вовсе
             FeatureCoordinator: featureCoordinator,
+            // ADR-043 §3: роль оркестратора — единственный расчёт выше, сюда переносится
+            // в PromptSessionContext.OrchestratorRole (гейт директивы оркестратора)
+            OrchestratorRole: orchestratorRole,
             PersonasMcp: personasMcp,
             NotificationsMcp: notificationsMcp,
             WorkspaceMcp: workspace,

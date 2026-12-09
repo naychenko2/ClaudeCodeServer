@@ -9,22 +9,27 @@
 // стрима и приветствия персоны.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Info, RotateCcw, Sparkles, UserRound } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { ArrowLeft, ArrowRight, Info, MoreHorizontal, RotateCcw, Sparkles, UserRound } from 'lucide-react';
 import type { AuthState, Persona, Project, Session } from '../../types';
 import { api } from '../../lib/api';
 import { C, CHAT_MAX_W, FONT, FS, ISLAND, R, SP, Z } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
-import { Button, Modal, ModalActions, ConfirmDialog } from '../../components/ui';
+import { Button, IconButton, Modal, ModalActions, ConfirmDialog } from '../../components/ui';
+import { MobileSheet } from '../../components/ui/MobileSheet';
+import { Steps } from '../../components/ui/Steps';
 import { PageCanvas } from '../../components/ui/PageCanvas';
 import { HubHeader } from '../../components/HubHeader';
 import type { HubTabValue } from '../../components/HubTabs';
 import { ChatPanel } from '../../components/ChatPanel';
+import { useSession } from '../../hooks/useSession';
 import { onMessage } from '../../lib/signalr';
 import { showToast } from '../../lib/toast';
 import { useIsMobile } from '../../lib/breakpoints';
-import { refreshMe } from '../../lib/defaultPersona';
-import { bumpPersonas, personaLabel } from '../../lib/personas';
+import { createChatWithContextPersona, refreshMe, useMe } from '../../lib/defaultPersona';
+import { bumpPersonas, ensurePersonasLoaded, personaLabel, usePersonas } from '../../lib/personas';
 import { PersonaAvatar } from '../personas/PersonaAvatar';
+import { AssistantReadyCard } from './AssistantReadyCard';
 
 // Событие открытия оверлея знакомства: без detail — личное, с { projectId } — проектное.
 // Диспетчеры — карточка-приглашение в «Персонах» и строка в настройках проекта (волна 5);
@@ -58,6 +63,35 @@ const PLAQUE_TEXTS = {
     footnote: 'Прервать можно в любой момент — разговор продолжится с этого же места.',
   },
 } as const;
+
+// Шаги личного знакомства (В2, screens-onboarding.md решение 2): «О вас ·
+// Имя и характер · Готово». Бэкенд шагов не ведёт — интервью свободный чат,
+// поэтому полоса для фронта — веха, а не счётчик реплик: до первого ответа
+// человека шаг «О вас» (затравка задала вопрос), после — «Имя и характер»,
+// после завершения — «Готово». Проектные шаги («Тип · Суть · …») — В4.
+const INTRO_STEPS = ['О вас', 'Имя и характер', 'Готово'] as const;
+
+// Строка шторки «⋯» (В2): цель 56 по спеке, опасная — красным.
+function SheetRow({ label, danger, icon, onClick }: {
+  label: string; danger?: boolean; icon: ReactNode; onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      style={{
+        display: 'flex', alignItems: 'center', gap: SP.md,
+        minHeight: 56, padding: `0 ${SP.md}px`,
+        border: 'none', background: 'transparent', cursor: 'pointer',
+        fontFamily: 'inherit', fontSize: FS.md, textAlign: 'left',
+        color: danger ? C.danger : C.textPrimary, borderRadius: R.lg,
+      }}
+    >
+      <span style={{ flexShrink: 0, display: 'inline-flex', color: danger ? C.danger : C.textSecondary }}>{icon}</span>
+      <span style={{ minWidth: 0 }}>{label}</span>
+    </button>
+  );
+}
 
 // Вводная плашка в пустой ленте: объясняет, что сейчас произойдёт, пока первый ход
 // мастера (kickoff-затравка) в пути. Идёт как greetingBubble — чисто визуальная: уходит
@@ -101,13 +135,17 @@ function IntroPlaque({ kind, isMobile }: { kind: 'user' | 'project'; isMobile: b
 // Общий каркас чата знакомства: старт/резюм сессии, чат-стек, завершение, страховки.
 // kind='user' дорабатывает существующую заготовку-ассистента через apply-transcript;
 // kind='project' создаёт персону-руководителя с нуля через quick-create (заготовки нет).
-function IntroChatShell({ kind, title, subtitle, project, start, onDone }: {
+// Экспортируется для теста гонки двойного открытия (OnboardingMobile.test.tsx, c1).
+export function IntroChatShell({ kind, title, subtitle, project, start, onDone, onHubTab }: {
   kind: 'user' | 'project';
   title: string;
   subtitle: string;
   project?: Project;
   start: () => Promise<Session>;
   onDone: () => void;
+  // Таб хаба для финала «Начать первый чат» (В2): чат с ассистентом живёт среди
+  // обычных чатов — ведём на «Чаты» с записью открытого чата (паттерн PersonasPage.talk)
+  onHubTab?: (t: HubTabValue) => void;
 }) {
   const isMobile = useIsMobile();
   const [session, setSession] = useState<Session | null>(null);
@@ -130,6 +168,38 @@ function IntroChatShell({ kind, title, subtitle, project, start, onDone }: {
   // (заготовки-руководителя не существует, применять итоги не к чему) + подтверждение черновика.
   const [draft, setDraft] = useState<Persona | null>(null);
   const [drafting, setDrafting] = useState(false);
+  // В2: шторка «⋯» на мобиле (три кнопки шапки не влезают в ряд с заголовком)
+  const [moreOpen, setMoreOpen] = useState(false);
+  // В2: финал «Ассистент готов» — показываем после конца хода (result), чтобы
+  // приветствие персоны успело прозвучать в ленте; до этого лента обычная
+  const [readyShown, setReadyShown] = useState(false);
+  const [startingFirstChat, setStartingFirstChat] = useState(false);
+  // Дефолт-персона для финальной карточки: стор персон мог не загрузиться —
+  // карточка деградирует до заголовка без портрета (AssistantReadyCard)
+  const me = useMe();
+  const personas = usePersonas();
+  useEffect(() => { void ensurePersonasLoaded(); }, []);
+  const readyPersona = me.defaultPersonaId
+    ? (personas.find(p => p.id === me.defaultPersonaId) ?? null)
+    : null;
+
+  // Лента разговора: по ней полоса шагов считает реплики человека. Событие
+  // user_message здесь не источник: сервер НЕ бордкастит реплику отправителю
+  // (TurnIntake исходит senderConnectionId — отправитель баллон уже нарисовал сам),
+  // а session.messageCount на фронте не растёт по ходу разговора. Лента же содержит
+  // и оптимистичный баллон useSession.send, и историю при резюме прерванного
+  // интервью — шаг верен в обоих случаях.
+  const { items: feedItems } = useSession(session?.id ?? null, project?.id);
+  // Реплики человека: затравка (systemDirective), авто-ходы и служебные плашки штаба
+  // — не ответы интервью.
+  const humanReplies = feedItems.filter(i =>
+    i.kind === 'user_message' && !i.auto && !i.systemDirective && !i.staffNote && !i.viaAgent,
+  ).length;
+
+  // Полоса шагов (В2): веха, не счётчик реплик — см. комментарий к INTRO_STEPS
+  const introStep = (completed || readyShown)
+    ? INTRO_STEPS.length - 1
+    : (humanReplies >= 1 ? 1 : 0);
 
   const load = useCallback(() => {
     setError(null);
@@ -159,10 +229,15 @@ function IntroChatShell({ kind, title, subtitle, project, start, onDone }: {
         void refreshMe();
         bumpPersonas();
       } else if (msg.type === 'result' && completedRef.current) {
-        onDone();
+        // В2: личное знакомство кончается карточкой «Ассистент готов», а не
+        // закрытием оверлея — человек сам решает: первый чат или к чатам.
+        // Гейт при этом снят (персона назначена), закрыть можно из карточки.
+        // Проектное знакомство (В4) пока закрывает как раньше.
+        if (kind === 'user') setReadyShown(true);
+        else onDone();
       }
     });
-  }, [sessionId, onDone]);
+  }, [sessionId, onDone, kind]);
 
   // «Начать заново»: старую сессию удаляем штатным DELETE, бэкенд создаст новую
   const restart = async () => {
@@ -251,6 +326,26 @@ function IntroChatShell({ kind, title, subtitle, project, start, onDone }: {
     setDraft(null);
   };
 
+  // В2: «Начать первый чат» — чат с ассистентом живёт среди обычных чатов
+  // (паттерн PersonasPage.talk): запись открытого чата в localStorage (подхватит
+  // смонтирующийся ChatsPage), событие cc-open-chat (подхватит уже смонтированный)
+  // и переход на таб «Чаты». Оверлей закрываем в обоих случаях — финал наступил.
+  const startFirstChat = async () => {
+    if (startingFirstChat) return;
+    setStartingFirstChat(true);
+    try {
+      const chat = await createChatWithContextPersona();
+      localStorage.setItem('cc_open_chat', chat.id);
+      window.dispatchEvent(new CustomEvent('cc-open-chat', { detail: { chatId: chat.id } }));
+      onDone();
+      onHubTab?.('chats');
+    } catch (e) {
+      showToast('Знакомство', e instanceof Error ? e.message : 'Не удалось создать чат');
+    } finally {
+      setStartingFirstChat(false);
+    }
+  };
+
   return (
     <div style={{
       flex: 1, minHeight: 0,
@@ -278,54 +373,86 @@ function IntroChatShell({ kind, title, subtitle, project, start, onDone }: {
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontFamily: FONT.serif, fontSize: isMobile ? FS.lg : FS.xl, fontWeight: 600, color: C.textHeading, letterSpacing: '-0.01em' }}>
-            {title}
+            {readyShown ? 'Знакомство · готово' : title}
           </div>
           {!isMobile && (
             <div style={{ fontSize: FS.sm, color: C.textSecondary, marginTop: 2 }}>{subtitle}</div>
           )}
         </div>
-        {/* Страховки от «незавершаемого» интервью */}
-        {!completed && session && (
-          <>
-            {kind === 'user' ? (
-              <Button variant="ghost" size="sm" loading={applying}
-                leftIcon={<UserRound size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
-                title="Применить то, что уже рассказано, не дожидаясь конца интервью"
-                onClick={() => setApplyConfirm(true)}>
-                {isMobile ? 'Применить итоги' : 'Применить итоги разговора'}
+        {/* Финал «Ассистент готов» (В2): шапка без «Позже» и «⋯» — действия в карточке */}
+        {!readyShown && (
+          isMobile && !completed ? (
+            /* Мобил: страховки от «незавершаемого» интервью не влезают в ряд с
+               заголовком — уходят в шторку «⋯» (спека, intromenu). «Позже» — словом. */
+            <>
+              <Button variant="ghost" size="sm"
+                title="Выйти — разговор сохранится и продолжится с этого места"
+                onClick={onDone}>
+                Позже
               </Button>
-            ) : (
-              <Button variant="ghost" size="sm" loading={drafting}
-                leftIcon={<UserRound size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
-                title="Создать персону по уже состоявшемуся разговору, не дожидаясь финала интервью"
-                onClick={() => void createFromTalk()}>
-                {isMobile ? 'Из разговора' : 'Создать персону из разговора'}
+              <IconButton size="md" isMobile tone="muted" ariaLabel="Ещё действия знакомства"
+                onClick={() => setMoreOpen(true)}>
+                <MoreHorizontal size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+              </IconButton>
+            </>
+          ) : (
+            <>
+              {/* Страховки от «незавершаемого» интервью */}
+              {!completed && session && (
+                <>
+                  {kind === 'user' ? (
+                    <Button variant="ghost" size="sm" loading={applying}
+                      leftIcon={<UserRound size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
+                      title="Применить то, что уже рассказано, не дожидаясь конца интервью"
+                      onClick={() => setApplyConfirm(true)}>
+                      {isMobile ? 'Применить итоги' : 'Применить итоги разговора'}
+                    </Button>
+                  ) : (
+                    <Button variant="ghost" size="sm" loading={drafting}
+                      leftIcon={<UserRound size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
+                      title="Создать персону по уже состоявшемуся разговору, не дожидаясь финала интервью"
+                      onClick={() => void createFromTalk()}>
+                      {isMobile ? 'Из разговора' : 'Создать персону из разговора'}
+                    </Button>
+                  )}
+                  <Button variant="ghost" size="sm" loading={restarting}
+                    leftIcon={<RotateCcw size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
+                    onClick={() => setRestartConfirm(true)}>
+                    Начать заново
+                  </Button>
+                </>
+              )}
+              {completed && (
+                <Button variant="primary" size="sm" glow
+                  leftIcon={<ArrowRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
+                  onClick={onDone}>
+                  Перейти в систему
+                </Button>
+              )}
+              {/* «Позже» — не зависит от session/completed: выйти можно и пока идёт загрузка,
+                  и при ошибке старта. Разговор сохранён, продолжится с этого же места. */}
+              <span style={{ width: 1, height: 20, background: C.border, flexShrink: 0 }} />
+              <Button variant="ghost" size="sm"
+                leftIcon={<ArrowLeft size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
+                title="Выйти — разговор сохранится и продолжится с этого места"
+                onClick={onDone}>
+                Позже
               </Button>
-            )}
-            <Button variant="ghost" size="sm" loading={restarting}
-              leftIcon={<RotateCcw size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
-              onClick={() => setRestartConfirm(true)}>
-              Начать заново
-            </Button>
-          </>
+            </>
+          )
         )}
-        {completed && (
-          <Button variant="primary" size="sm" glow
-            leftIcon={<ArrowRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
-            onClick={onDone}>
-            Перейти в систему
-          </Button>
-        )}
-        {/* «Позже» — не зависит от session/completed: выйти можно и пока идёт загрузка,
-            и при ошибке старта. Разговор сохранён, продолжится с этого же места. */}
-        <span style={{ width: 1, height: 20, background: C.border, flexShrink: 0 }} />
-        <Button variant="ghost" size="sm"
-          leftIcon={<ArrowLeft size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
-          title="Выйти — разговор сохранится и продолжится с этого места"
-          onClick={onDone}>
-          Позже
-        </Button>
       </div>
+
+      {/* Полоса шагов (В2): под шапкой, только на мобиле и только личное знакомство
+          (проектные шаги — В4). На десктопе прогресса нет (решение 2 спеки).
+          На экране итога (introdone) полоса закрыта ЦЕЛИКОМ (спека, screens-onboarding.md:59). */}
+      {isMobile && kind === 'user' && !readyShown && (
+        <Steps
+          steps={INTRO_STEPS}
+          current={introStep}
+          ariaLabel={`Шаги знакомства: ${introStep + 1} из ${INTRO_STEPS.length}`}
+        />
+      )}
 
       {/* Нижний воздух под композером: в разделе чатов его даёт padding холста
           (IslandScaffold, ISLAND.pad), здесь острова нет — задаём тем же значением */}
@@ -333,7 +460,16 @@ function IntroChatShell({ kind, title, subtitle, project, start, onDone }: {
         flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', position: 'relative', overflowY: 'auto',
         paddingBottom: isMobile ? undefined : ISLAND.pad,
       }}>
-        {session ? (
+        {readyShown ? (
+          /* Финал (В2): карточка «Ассистент готов» вместо ленты — явный следующий шаг */
+          <AssistantReadyCard
+            persona={readyPersona}
+            isMobile={isMobile}
+            onStartFirstChat={() => void startFirstChat()}
+            onLater={onDone}
+            starting={startingFirstChat}
+          />
+        ) : session ? (
           <ChatPanel
             key={session.id}
             session={session}
@@ -363,6 +499,44 @@ function IntroChatShell({ kind, title, subtitle, project, start, onDone }: {
           </div>
         )}
       </div>
+
+      {/* Шторка «⋯» (В2, спека intromenu): страховки и выход — на мобиле вместо
+          трёх кнопок шапки. Половина экрана, ручка; Esc/крестик/затемнение закрывают. */}
+      {moreOpen && (
+        <MobileSheet onClose={() => setMoreOpen(false)} defaultHeight="half"
+          title="Знакомство" ariaLabel="Действия знакомства">
+          <div style={{ display: 'flex', flexDirection: 'column', padding: `0 ${SP.sm}px ${SP.lg}px` }}>
+            {/* Страховки — только при живой сессии (паритет с десктопной веткой:
+                там кнопки шапки тоже под `session &&`); «Выйти» — всегда */}
+            {session && (kind === 'user' ? (
+              <SheetRow
+                label="Применить итоги разговора"
+                icon={<UserRound size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />}
+                onClick={() => { setMoreOpen(false); setApplyConfirm(true); }}
+              />
+            ) : (
+              <SheetRow
+                label="Создать персону из разговора"
+                icon={<UserRound size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />}
+                onClick={() => { setMoreOpen(false); void createFromTalk(); }}
+              />
+            ))}
+            <SheetRow
+              label="Выйти — разговор сохранится"
+              icon={<ArrowLeft size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />}
+              onClick={() => { setMoreOpen(false); onDone(); }}
+            />
+            {session && (
+              <SheetRow
+                label="Начать заново"
+                danger
+                icon={<RotateCcw size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />}
+                onClick={() => { setMoreOpen(false); setRestartConfirm(true); }}
+              />
+            )}
+          </div>
+        </MobileSheet>
+      )}
 
       {restartConfirm && (
         <ConfirmDialog
@@ -438,6 +612,7 @@ export function IntroChatPage({ auth, onLogout, onHubTab, onDone }: IntroPagePro
         subtitle="Несколько вопросов — и ваш ассистент получит имя, характер и ваш контекст. Выйти можно в любой момент."
         start={() => api.onboarding.startUser()}
         onDone={onDone}
+        onHubTab={onHubTab}
       />
     </PageCanvas>
   );

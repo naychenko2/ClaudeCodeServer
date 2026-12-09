@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 
 // Единый порог мобильной раскладки для всего приложения.
-// Ширина ≤ MOBILE_MAX → одноколоночная мобильная раскладка (сайдбар в drawer),
-// выше — двухпанельная (планшет/десктоп).
+// Ширина ≤ MOBILE_MAX → одноколоночная мобильная раскладка (сайдбар в шторке
+// каркаса Г, навигация — таббар внизу), выше — двухпанельная (планшет/десктоп).
 //
 // Значение 600 (а не 768), чтобы раскладные экраны получали полноценную двухпанельную
 // раскладку: Samsung Galaxy Fold 7 в развёрнутом виде отдаёт ~673px CSS — при пороге 699
@@ -65,7 +65,10 @@ export function useIsMobile(): boolean {
   useEffect(() => {
     const mq = mediaQuery(MOBILE_QUERY);
     if (!mq) return;
-    const h = (e: MediaQueryListEvent) => setM(e.matches);
+    // Читаем mq.matches, а не e.matches: обработчик может быть вызван без события
+    // (поддельный matchMedia в тестах будит слушателей без аргумента). При реальном
+    // change-событии mq.matches уже актуально — поведение в проде не меняется.
+    const h = () => setM(mq.matches);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- подписка matchMedia: синхронизация начального значения
     setM(mq.matches);
     mq.addEventListener('change', h);
@@ -84,7 +87,8 @@ export function useIsTouch(): boolean {
   useEffect(() => {
     const mq = mediaQuery(COARSE_QUERY);
     if (!mq) return;
-    const h = (e: MediaQueryListEvent) => setT(e.matches);
+    // См. комментарий в useIsMobile: читаем mq.matches, обработчик может не получить событие.
+    const h = () => setT(mq.matches);
     setT(mq.matches);
     mq.addEventListener('change', h);
     return () => mq.removeEventListener('change', h);

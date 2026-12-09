@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, lazy, Suspense } from 'react';
-import { AlertTriangle, BookMarked, BookOpen, Check, CheckCircle2, Copy, FileText, MessageCircle, Undo2, X } from 'lucide-react';
+import { AlertTriangle, BookMarked, BookOpen, Check, CheckCircle2, Copy, FileText, Link2, MessageCircle, Undo2, X } from 'lucide-react';
 import type { NoteDetail, NoteReply, Persona } from '../../types';
 import {
   api, bumpNotes, useNotesVersion, isFavorite, withFavoriteTag, withoutFavoriteTag,
   C, FONT, ISLAND, R, TB,
-  MarkdownViewer, stripFrontmatter, BackButton, ConfirmDialog, IconButton, Modal, WaitingIndicator,
+  MarkdownViewer, stripFrontmatter, BackButton, ConfirmDialog, IconButton, Modal, MobileSheet, WaitingIndicator,
   useAiJob, runAiJob, patchAiJobResult, resetAiJob, ICON_SIZE, ICON_STROKE,
   tbBtnPrimary, tbBtnGhost, useNotes, useOnline, OfflineError, NoteConflictError, useSphereOf, useAllProjects, useNow,
   getNoteForView, saveNoteOffline, deleteNoteOffline, offlineResolve,
@@ -97,6 +97,9 @@ export function NoteView({ noteId, existingTitles, onWikilink, onAskClaude, onSe
   const can = (door: ContentDoor) => canWriteContent(sourceProject, door);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(false);
+  // Шторка «Связи» (макет hub.html#links, Х6): на мобиле связи заметки живут
+  // не под контентом, а в шторке в половину — тап по связи открывает соседнюю
+  const [linksSheet, setLinksSheet] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
   const [draftBody, setDraftBody] = useState('');
   const [saving, setSaving] = useState(false);
@@ -724,6 +727,13 @@ export function NoteView({ noteId, existingTitles, onWikilink, onAskClaude, onSe
             </>
           ) : (
             <>
+              {/* «Связи» (Х6, макет hub.html#note): на мобиле связи открываются
+                  шторкой в половину — кнопка 40 в тулбаре, а не блок под контентом */}
+              {isMobile && (
+                <IconButton title="Связи заметки" onClick={() => setLinksSheet(true)}>
+                  <Link2 size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+                </IconButton>
+              )}
               {/* AI-действия (связи, теги, конспект дня, «спросить Claude») — только через AI-палитру (⌘/Ctrl+K) */}
               {can('note.edit') && (
                 <IconButton title={isFavorite(note.tags) ? 'Убрать из избранного' : 'В избранное'}
@@ -765,7 +775,8 @@ export function NoteView({ noteId, existingTitles, onWikilink, onAskClaude, onSe
         <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
           <Suspense fallback={<div style={{ padding: 24, color: C.textMuted, fontSize: 13 }}>Загрузка редактора…</div>}>
             <NoteEditor value={draftBody} onChange={setDraftBody} fill
-              placeholder="Текст заметки… связывай через [[Заголовок]]" onWikilink={onWikilink} />
+              placeholder="Текст заметки… связывай через [[Заголовок]]" onWikilink={onWikilink}
+              mobile={isMobile} />
           </Suspense>
         </div>
       ) : (
@@ -1045,12 +1056,16 @@ export function NoteView({ noteId, existingTitles, onWikilink, onAskClaude, onSe
           </div>
         </div>
 
-        {/* Мобильный/планшет: задачи из заметки + связи снизу под контентом (сайдбару нет места) */}
+        {/* Мобильный/планшет: задачи из заметки снизу под контентом. Связи — в
+            шторке «Связи» (кнопка в тулбаре, Х6): на мобиле под контентом их нет,
+            на планшете (connectionsBelow) — прежний блок под контентом */}
         {(isMobile || connectionsBelow) && (
           <div style={{ marginTop: 20, borderTop: `1px solid ${C.border}`, paddingTop: 12 }}>
             <NoteTasksSection noteId={note.id} version={version} project={sourceProject} />
-            <NoteConnections note={note} onOpenNote={id => onSelectNote(id)}
-              onWikilink={onWikilink} onLinkMention={can('note.edit') ? linkMention : undefined} />
+            {connectionsBelow && (
+              <NoteConnections note={note} onOpenNote={id => onSelectNote(id)}
+                onWikilink={onWikilink} onLinkMention={can('note.edit') ? linkMention : undefined} />
+            )}
           </div>
         )}
       </div>
@@ -1104,6 +1119,23 @@ export function NoteView({ noteId, existingTitles, onWikilink, onAskClaude, onSe
           />
         );
       })()}
+
+      {/* Шторка «Связи» (Х6, макет hub.html#links): в половину; тот же список
+          NoteConnections, что в сайдбаре. Тап по связи открывает соседнюю
+          заметку — шторка закрывается сама (правило переходов screens-hub.md) */}
+      {linksSheet && note && (
+        <MobileSheet
+          onClose={() => setLinksSheet(false)}
+          defaultHeight="half"
+          title="Связи"
+          ariaLabel="Связи заметки"
+        >
+          <div style={{ padding: '0 16px 16px' }}>
+            <NoteConnections note={note} onOpenNote={id => { setLinksSheet(false); onSelectNote(id); }}
+              onWikilink={onWikilink} onLinkMention={can('note.edit') ? linkMention : undefined} />
+          </div>
+        </MobileSheet>
+      )}
 
       {deleteConfirm && (
         <ConfirmDialog

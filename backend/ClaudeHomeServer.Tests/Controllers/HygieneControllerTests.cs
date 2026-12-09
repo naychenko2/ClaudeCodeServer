@@ -26,6 +26,33 @@ internal sealed class NoDockerMountProbe : IDockerMountProbe
     public bool IsBusy(string worktreePath) => false;
 }
 
+// Мутабельный источник конфигурации (S17): тест выставляет ключи ПОСЛЕ старта хоста —
+// id проекта-фикстуры становится известен только после ProjectManager.Create, а
+// конфигурация хоста собирается раньше. ConfigurationProvider читает живая коллекцию:
+// правки видны контроллеру сразу (HygieneOptions.From(config) зовётся на каждый запрос).
+public sealed class MutableConfigSource : IConfigurationSource
+{
+    public Dictionary<string, string?> Values { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public IConfigurationProvider Build(IConfigurationBuilder builder) => new Provider(this);
+
+    private sealed class Provider(MutableConfigSource source) : ConfigurationProvider
+    {
+        public override void Load() { }
+        public override bool TryGet(string key, out string? value) =>
+            source.Values.TryGetValue(key, out value);
+        public override IEnumerable<string> GetChildKeys(IEnumerable<string> earlierKeys, string? parentPath)
+        {
+            var prefix = string.IsNullOrEmpty(parentPath) ? "" : parentPath + ":";
+            return source.Values.Keys
+                .Where(k => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                            && k[prefix.Length..].IndexOf(':') < 0)
+                .Select(k => k[prefix.Length..])
+                .Concat(earlierKeys);
+        }
+    }
+}
+
 // Права админки гигиены: 6 ручек — обычный пользователь 403, admin 200. clean по пустому
 // плану даёт 200 без побочных эффектов (нет деревьев-кандидатов — нет удалений).
 [Trait("Category", "Host")]
@@ -37,6 +64,10 @@ public class HygieneControllerAccessTests : IClassFixture<HygieneControllerAcces
     // от состояния машины, один оборвался по таймауту HttpClient под нагрузкой.
     public sealed class AccessFactory : TestWebApplicationFactory
     {
+        public AccessFactory() =>
+            // S17: PUT mode=on разрешён только при непустом белом списке; план в этом
+            // классе пуст (кандидатов нет) — достаточно любого id
+            ExtraConfig["WorktreeCleanup:OnlyProjects:0"] = "p-any";
         public string TmpRoot { get; } = Path.Combine(Path.GetTempPath(), "hygiene_access_tmp_" + Guid.NewGuid().ToString("N"));
         public string MutationRoot { get; } = Path.Combine(Path.GetTempPath(), "hygiene_access_mut_" + Guid.NewGuid().ToString("N"));
         public string ObserveRoot { get; } = Path.Combine(Path.GetTempPath(), "hygiene_access_obs_" + Guid.NewGuid().ToString("N"));
@@ -128,18 +159,28 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
         // обходил настоящий хост — ~/.cache/ccs-mutation гигабайтами, тесты шли минутами)
         public string MutationRoot { get; } = Path.Combine(Path.GetTempPath(), "hygiene_api_mut_" + Guid.NewGuid().ToString("N"));
         public string ObserveRoot { get; } = Path.Combine(Path.GetTempPath(), "hygiene_api_obs_" + Guid.NewGuid().ToString("N"));
+        // S17: белый список хоста — PUT mode=on разрешён только при непустом списке;
+        // id проекта-фикстуры выставляется после Create (см. конструктор класса)
+        public MutableConfigSource Whitelist { get; } = new();
 
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             base.ConfigureWebHost(builder);
-            builder.ConfigureAppConfiguration((_, cfg) => cfg.AddInMemoryCollection(new Dictionary<string, string?>
+            builder.ConfigureAppConfiguration((_, cfg) =>
             {
-                // Порог простоя 1 ч: деревья, постаренные тестом на 3 ч, проходят гейт планировщика
-                ["WorktreeCleanup:IdleHours"] = "1",
-                // Пути наблюдения (категории 12–13 инвентаря) — только каталог фикстуры
-                ["WorktreeCleanup:ObservePaths:0:Path"] = ObserveRoot,
-                ["WorktreeCleanup:ObservePaths:0:Category"] = "12",
-            }));
+                cfg.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    // Порог простоя 1 ч: деревья, постаренные тестом на 3 ч, проходят гейт планировщика
+                    ["WorktreeCleanup:IdleHours"] = "1",
+                    // Порог /tmp задан явно (S18-д, минор 2): тест сверяет tmpMaxAgeHours
+                    // именно с ним, а не с «любое положительное»
+                    ["WorktreeCleanup:TmpMaxAgeHours"] = "3",
+                    // Пути наблюдения (категории 12–13 инвентаря) — только каталог фикстуры
+                    ["WorktreeCleanup:ObservePaths:0:Path"] = ObserveRoot,
+                    ["WorktreeCleanup:ObservePaths:0:Category"] = "12",
+                });
+                cfg.Add(Whitelist);
+            });
         }
     }
 
@@ -171,9 +212,11 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
         // Проект в тестовом хосте: иначе план пуст (сбор кандидатов идёт по проектам хоста)
         var userId = GetUserId();
         var projects = factory.Services.GetRequiredService<ProjectManager>();
-        if (!projects.GetByOwner(userId).Any(p => p.RootPath == factory.RepoRoot))
-            projects.Create("Hygiene api test", factory.RepoRoot, userId, TestWebApplicationFactory.TestUsername,
+        var fixture = projects.GetByOwner(userId).FirstOrDefault(p => p.RootPath == factory.RepoRoot)
+            ?? projects.Create("Hygiene api test", factory.RepoRoot, userId, TestWebApplicationFactory.TestUsername,
                 createDirectory: false);
+        // S17: белый список хоста — id проекта-фикстуры известен только после Create
+        _factory.Whitelist.Values["WorktreeCleanup:OnlyProjects:0"] = fixture.Id;
     }
 
     private sealed class LocalOnlyLauncherFactory : ILauncherFactory
@@ -245,8 +288,8 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
             throw new InvalidOperationException($"git {string.Join(' ', args)}: {err} | stdout: {@out}");
     }
 
-    // Коммит со старой дата (committer+author): гейт «правки моложе порога» меряет простой
-    // по более позднему из mtime активности и времени последнего коммита репозитория.
+    // Коммит со старой дата (committer+author): с S11 время коммита репозитория — не сигнал
+    // простоя дерева, но старая дата держит фикстуру детерминированной.
     // Дата с явным Z: без суффикса git трактует её как локальное время машины, и «3 ч назад»
     // на машине в западном часовом поясе уезжает В БУДУЩЕЕ — деревья отсекает гейт простоя.
     private static void CommitOld(string dir, string message, int hoursAgo)
@@ -283,7 +326,8 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
     }
 
     // Дерево выглядит простаивающим для LastActivityUtc: mtime каталога дерева, .git-файла
-    // и gitdir-файлов (HEAD/index/logs) сдвинуты на 3 ч назад.
+    // и gitdir-файлов (HEAD/index/logs) сдвинуты на 3 ч назад. Reflog старится и по
+    // СОДЕРЖИМОМУ: LastActivityUtc (S11) берёт время из строки записи, а не из mtime файла.
     private static void MakeTreeIdle(string treePath, string repo)
     {
         var stamp = DateTime.UtcNow.AddHours(-3);
@@ -296,6 +340,27 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
         if (string.IsNullOrEmpty(gitDir)) return;
         foreach (var f in new[] { "HEAD", "index", "logs/HEAD" })
             if (File.Exists(Path.Combine(gitDir, f))) File.SetLastWriteTimeUtc(Path.Combine(gitDir, f), stamp);
+        AgeReflogContent(Path.Combine(gitDir, "logs", "HEAD"), stamp);
+    }
+
+    // В строках reflog (<old> <new> <имя> <email> <unix> <tz>\t<сообщение>) заменяем unix-токен
+    private static void AgeReflogContent(string reflogPath, DateTime at)
+    {
+        if (!File.Exists(reflogPath)) return;
+        var unix = new DateTimeOffset(at).ToUnixTimeSeconds()
+            .ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var lines = File.ReadAllLines(reflogPath);
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var tab = lines[i].IndexOf('\t');
+            var meta = tab >= 0 ? lines[i][..tab] : lines[i];
+            var sp = meta.LastIndexOf(' ');
+            if (sp < 0) continue;
+            var sp2 = meta.LastIndexOf(' ', sp - 1);
+            if (sp2 < 0) continue;
+            lines[i] = meta[..(sp2 + 1)] + unix + meta[sp..];
+        }
+        File.WriteAllText(reflogPath, string.Join('\n', lines) + (lines.Length > 0 ? "\n" : ""));
     }
 
     private string GetUserId()
@@ -481,6 +546,58 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
             }
     }
 
+    // S9: GET /api/admin/hygiene отдаёт рядом с freeBytes полный объём диска totalBytes
+    // (тот же DriveInfo, что у тревоги — второй расчёт не заводим). freeBytes и
+    // belowThreshold не меняются. Мутация «убрать totalBytes из ответа» → краснеет.
+    [Fact]
+    public async Task Get_отдаёт_totalBytes_рядом_с_freeBytes()
+    {
+        var client = _factory.CreateAuthenticatedClient();
+        var get = await client.GetAsync("/api/admin/hygiene");
+        get.EnsureSuccessStatusCode();
+        var disk = JsonDocument.Parse(await get.Content.ReadAsStringAsync()).RootElement
+            .GetProperty("disk");
+        disk.GetProperty("freeBytes").GetInt64().Should().BeGreaterThan(0);
+        disk.GetProperty("totalBytes").GetInt64().Should().BeGreaterThan(0,
+            "полный объём диска бэкенда отдаётся панелью v2");
+        disk.GetProperty("totalBytes").GetInt64()
+            .Should().BeGreaterThanOrEqualTo(disk.GetProperty("freeBytes").GetInt64());
+        disk.GetProperty("minFreeGb").GetInt32().Should().BeGreaterThan(0);
+        disk.GetProperty("belowThreshold").GetBoolean();
+    }
+
+    // S9 (c2): GET отдаёт ownerName проекта-фикстуры (владелец — тестовый пользователь
+    // хоста) и прежние поля на месте: mode, enabled, disk.belowThreshold, 14 категорий,
+    // lastPass. Мутация «убрать ownerName из снимка» → краснеет.
+    [Fact]
+    public async Task Get_снимок_отдаёт_ownerName_и_прежние_поля_целы()
+    {
+        var client = _factory.CreateAuthenticatedClient();
+        var scan = await PostJsonAsync(client, "/api/admin/hygiene/scan", new { });
+        scan.EnsureSuccessStatusCode();
+
+        var get = await client.GetAsync("/api/admin/hygiene");
+        get.EnsureSuccessStatusCode();
+        var body = JsonDocument.Parse(await get.Content.ReadAsStringAsync()).RootElement;
+
+        // Прежние поля не изменились
+        body.GetProperty("mode").GetString().Should().NotBeNullOrEmpty();
+        body.GetProperty("enabled").GetBoolean();
+        body.GetProperty("disk").GetProperty("belowThreshold").GetBoolean();
+        body.GetProperty("categories").EnumerateArray().Count().Should().Be(14, "реестр категорий");
+        body.TryGetProperty("lastPass", out _).Should().BeTrue("запись истории на месте (может быть null)");
+        // S18: порог возраста /tmp виден панели — охват глобальной чистки не сюрприз.
+        // S18-д (минор 2): сверяем со значением конфига фикстуры, а не «любое > 0»
+        body.GetProperty("tmpMaxAgeHours").GetInt32().Should().Be(3,
+            "порог задан конфигом фикстуры (WorktreeCleanup:TmpMaxAgeHours=3)");
+
+        // Проект-фикстура: ownerName — имя владельца (логин тестового пользователя)
+        var projects = body.GetProperty("projects").EnumerateArray().ToList();
+        var fixture = projects.Single(p => p.GetProperty("projectName").GetString() == "Hygiene api test");
+        fixture.GetProperty("ownerName").GetString().Should().NotBeNullOrEmpty(
+            "владелец проекта-фикстуры — пользователь тестового хоста");
+    }
+
     // c5: два параллельных clean одного плана — ровно один 200, второй 409 plan_used;
     // удалено не больше числа объектов плана.
     [Fact]
@@ -591,6 +708,60 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
         }
     }
 
+    // S14: ручная чистка пишет историю — в passes.jsonl ложится запись trigger="manual"
+    // той же формы HygienePassRecord, что у ночного прохода, и она становится lastPass
+    // в GET /api/admin/hygiene. Мутация «убрать вызов AppendManualPass» → краснеет.
+    [Fact]
+    public async Task Clean_пишетПроходTriggerManual_ВИсториюИLastPass()
+    {
+        var tree = await AddMergedTreeAsync("manualpass");
+        MakeIdle(tree, _factory.RepoRoot);
+        var client = _factory.CreateAuthenticatedClient();
+        await SetModeAsync(client, "on");
+        try
+        {
+            var (planId, _) = await CreatePlanAsync(client);
+            var before = (await GetPassesAsync(client))
+                .Count(p => p.GetProperty("trigger").GetString() == "manual");
+
+            var clean = await PostJsonAsync(client, "/api/admin/hygiene/clean", new { planId });
+            clean.StatusCode.Should().Be(HttpStatusCode.OK);
+            var cleanBody = JsonDocument.Parse(await clean.Content.ReadAsStringAsync()).RootElement;
+
+            var passes = await GetPassesAsync(client);
+            passes.Count(p => p.GetProperty("trigger").GetString() == "manual")
+                .Should().Be(before + 1, "ручная чистка дописала запись в историю");
+            var last = passes[^1];
+            last.GetProperty("trigger").GetString().Should().Be("manual");
+            last.GetProperty("mode").GetString().Should().Be("On");
+            last.GetProperty("scanned").GetInt32().Should().BeGreaterThan(0,
+                "план содержал деревья-кандидаты");
+            // Счётчики записи совпадают с ответом clean: freedBytes — тот же freed исполнителя,
+            // removed (число) — число путей в removed[] ответа
+            last.GetProperty("freedBytes").GetInt64()
+                .Should().Be(cleanBody.GetProperty("freedBytes").GetInt64());
+            last.GetProperty("removed").GetInt32()
+                .Should().Be(cleanBody.GetProperty("removed").EnumerateArray().Count());
+
+            var status = JsonDocument.Parse(
+                await (await client.GetAsync("/api/admin/hygiene")).Content.ReadAsStringAsync()).RootElement;
+            status.GetProperty("lastPass").GetProperty("trigger").GetString().Should().Be("manual",
+                "ручная запись — последний проход (lastPass = LastOrDefault)");
+        }
+        finally
+        {
+            await SetModeAsync(client, "dryrun");
+        }
+    }
+
+    private static async Task<List<JsonElement>> GetPassesAsync(HttpClient client)
+    {
+        var resp = await client.GetAsync("/api/admin/hygiene/history");
+        resp.EnsureSuccessStatusCode();
+        var body = JsonDocument.Parse(await resp.Content.ReadAsStringAsync()).RootElement;
+        return body.GetProperty("passes").EnumerateArray().ToList();
+    }
+
     // Дерево-кандидат CleanArtifacts: ветка с коммитом НЕ влита в main (без merge), дерево
     // содержит только артефакты из белого списка: backend/Proj/{bin,obj} — так их видит
     // InTreeDirs. Постарено MakeIdle ПОСЛЕ git-операций и создания артефактов.
@@ -612,12 +783,240 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
         MakeIdle(path, _factory.RepoRoot);
         return path;
     }
+
+    // Хвост R-S17-д, п.1: ручной план без белого списка (OnlyProjects пуст) — охват
+    // «все проекты» (панель требует явного подтверждения перед чисткой), сужение
+    // projectIds — охват «selected». Ручная чистка НЕ блокируется (вариант (б):
+    // охват показан, а не отказан). Мутация «подменить kind в ответе» краснит
+    // этот тест (проверено: kind=whitelist → «Expected all but whitelist»).
+    [Fact]
+    public async Task План_без_белого_списка_охватВсеПроекты_чисткаНеЗаблокирована()
+    {
+        var treeA = await AddMergedTreeAsync("scope");
+        MakeIdle(treeA, _factory.RepoRoot);
+        var client = _factory.CreateAuthenticatedClient();
+        // S17: PUT mode=on без белого списка — 409, поэтому On включается при списке,
+        // а затем список убирается из конфига (путь «файл панели + позже убрали
+        // OnlyProjects»): опции перечитываются на каждый запрос, Apply режим не понижает
+        const string whitelistKey = "WorktreeCleanup:OnlyProjects:0";
+        var whitelisted = _factory.Whitelist.Values[whitelistKey];
+        await SetModeAsync(client, "on");
+        _factory.Whitelist.Values.Remove(whitelistKey);
+        try
+        {
+            var plan = await PostJsonAsync(client, "/api/admin/hygiene/plan", new { });
+            plan.StatusCode.Should().Be(HttpStatusCode.OK);
+            var body = JsonDocument.Parse(await plan.Content.ReadAsStringAsync()).RootElement;
+            var scope = body.GetProperty("scope");
+            scope.GetProperty("kind").GetString().Should().Be("all",
+                "OnlyProjects пуст — план покрывает весь парк");
+            scope.GetProperty("projects").GetInt32().Should().BeGreaterThanOrEqualTo(1,
+                "проект-фикстура — серверный проект (FilesOnServer, RootPath)");
+
+            // Сужение projectIds — охват «selected»: число сверяется с фактическим
+            // набором (S23, nit R-S17-пл) — "no-such-id" не совпал с проектом, охват 0
+            var narrowed = await PostJsonAsync(client, "/api/admin/hygiene/plan",
+                new { projectIds = new[] { "no-such-id" } });
+            narrowed.StatusCode.Should().Be(HttpStatusCode.OK);
+            var narrowedScope = JsonDocument.Parse(await narrowed.Content.ReadAsStringAsync()).RootElement
+                .GetProperty("scope");
+            narrowedScope.GetProperty("kind").GetString().Should().Be("selected");
+            narrowedScope.GetProperty("projects").GetInt32().Should().Be(0,
+                "id не совпал с серверным проектом — план ничего не покрывает");
+
+            // Чистка без белого списка не блокируется (вариант (б)): план исполняется
+            var planId = body.GetProperty("planId").GetString()!;
+            var clean = await PostJsonAsync(client, "/api/admin/hygiene/clean", new { planId });
+            clean.StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+        finally
+        {
+            _factory.Whitelist.Values[whitelistKey] = whitelisted;
+            await SetModeAsync(client, "dryrun");
+        }
+    }
+
+    // Хвост R-S17-д, п.1: DescribePlanScope — охват «whitelist». Провязка
+    // контроллера для всех видов одна (единственный вызов), а OnlyProjects
+    // работающего хоста в рантайме не подменить, — белый список проверяется
+    // на уровне сервиса. Пустой список — то же, что null: весь парк.
+    // S23 (nit R-S17-пл): число сверяется с фактическим набором — считаются
+    // реально существующие серверные проекты (FilesOnServer, RootPath); id,
+    // не совпавшие с проектом, не считаются, «selected» — сужение поверх
+    // белого списка. Шов ProjectsProvider подменяется на время теста и
+    // восстанавливается: синглтон хоста не должен протечь в соседние тесты.
+    [Fact]
+    public void DescribePlanScope_белыйСписок_охватПоКонфигу()
+    {
+        var svc = _factory.Services.GetRequiredService<HygieneService>();
+        var fixtureId = _factory.Whitelist.Values["WorktreeCleanup:OnlyProjects:0"]!;
+        var prev = svc.ProjectsProvider;
+        try
+        {
+            svc.ProjectsProvider = () =>
+            [
+                new Project { Id = fixtureId, Name = "Фикстура", RootPath = _factory.RepoRoot },
+                new Project { Id = "device-1", Name = "Устройство", RootPath = "/device", DeviceId = "dev-1" },
+            ];
+            var wl = svc.DescribePlanScope(new HygieneOptions { OnlyProjects = new[] { fixtureId, "no-such" } }, null);
+            wl.Kind.Should().Be("whitelist");
+            wl.Projects.Should().Be(1, "белый список считается по реально существующим серверным проектам: no-such не считается");
+            var selected = svc.DescribePlanScope(
+                new HygieneOptions { OnlyProjects = new[] { fixtureId } }, new[] { fixtureId, "no-such" });
+            selected.Kind.Should().Be("selected");
+            selected.Projects.Should().Be(1, "selected — сужение поверх белого списка: no-such не считается");
+            var outside = svc.DescribePlanScope(
+                new HygieneOptions { OnlyProjects = new[] { "other" } }, new[] { fixtureId });
+            outside.Projects.Should().Be(0, "id вне белого списка планом не покрыт");
+            var all = svc.DescribePlanScope(new HygieneOptions { OnlyProjects = Array.Empty<string>() }, null);
+            all.Kind.Should().Be("all", "пустой список — то же, что null: весь парк");
+            all.Projects.Should().Be(1, "проект-устройство (DeviceId) — не серверный (G10)");
+        }
+        finally
+        {
+            svc.ProjectsProvider = prev;
+        }
+    }
+}
+
+// S12: режим и пауза переживают рестарт — PUT сначала атомарно пишет
+// data/hygiene/settings.json, потом обновляет память; DELETE сбрасывает на конфиг;
+// GET отдаёт источник режима/паузы и автора записи. Свой подкласс фабрики: хост
+// класса пишет в свой TempDir, файл настроек не протекает в соседние классы.
+[Trait("Category", "Host")]
+public class HygieneControllerSettingsTests : IClassFixture<HygieneControllerSettingsTests.SettingsFactory>
+{
+    public sealed class SettingsFactory : TestWebApplicationFactory
+    {
+        public SettingsFactory() =>
+            // S17: PUT mode=on разрешён только при непустом белом списке (план в этом
+            // классе не составляется — достаточно любого id)
+            ExtraConfig["WorktreeCleanup:OnlyProjects:0"] = "p-any";
+    }
+
+    private readonly SettingsFactory _factory;
+
+    public HygieneControllerSettingsTests(SettingsFactory factory) => _factory = factory;
+
+    private string SettingsPath => Path.Combine(_factory.TempDir, "hygiene", "settings.json");
+
+    // c2: PUT on → режим из файла (modeSource=panel, файл записан); DELETE → 200,
+    // режим из конфига, файла нет. Мутация «DELETE не удаляет файл» краснит этот тест.
+    [Fact]
+    public async Task Delete_СбрасываетРежимНаКонфиг_ФайлаНет()
+    {
+        var client = _factory.CreateAuthenticatedClient();
+        var put = await client.PutAsJsonAsync("/api/admin/hygiene/settings", new { mode = "on" });
+        put.EnsureSuccessStatusCode();
+
+        var get1 = await client.GetAsync("/api/admin/hygiene");
+        get1.EnsureSuccessStatusCode();
+        var body1 = JsonDocument.Parse(await get1.Content.ReadAsStringAsync()).RootElement;
+        body1.GetProperty("mode").GetString().Should().Be("On");
+        body1.GetProperty("modeSource").GetString().Should().Be("panel");
+        File.Exists(SettingsPath).Should().BeTrue("PUT записывает файл настроек");
+
+        var del = await client.DeleteAsync("/api/admin/hygiene/settings");
+        del.StatusCode.Should().Be(HttpStatusCode.OK);
+        var delBody = JsonDocument.Parse(await del.Content.ReadAsStringAsync()).RootElement;
+        delBody.GetProperty("mode").GetString().Should().Be("DryRun", "после сброса действует режим конфига");
+
+        var get2 = await client.GetAsync("/api/admin/hygiene");
+        get2.EnsureSuccessStatusCode();
+        var body2 = JsonDocument.Parse(await get2.Content.ReadAsStringAsync()).RootElement;
+        body2.GetProperty("mode").GetString().Should().Be("DryRun");
+        body2.GetProperty("modeSource").GetString().Should().Be("config");
+        File.Exists(SettingsPath).Should().BeFalse("DELETE убирает файл настроек");
+    }
+
+    // GET дополнительно отдаёт configMode, modeSource, pauseSource, settingsUpdatedAt,
+    // settingsUpdatedBy (S12). До PUT — источник конфиг, паузы нет; после PUT с паузой —
+    // источник панель, автор — логин админа.
+    [Fact]
+    public async Task Get_ОтдаётПоляИсточникаРежимаИПаузы()
+    {
+        var client = _factory.CreateAuthenticatedClient();
+        try
+        {
+            var get = await client.GetAsync("/api/admin/hygiene");
+            get.EnsureSuccessStatusCode();
+            var body = JsonDocument.Parse(await get.Content.ReadAsStringAsync()).RootElement;
+            body.GetProperty("configMode").GetString().Should().Be("DryRun");
+            body.GetProperty("modeSource").GetString().Should().Be("config");
+            body.GetProperty("pauseSource").ValueKind.Should().Be(JsonValueKind.Null, "паузы нет");
+            body.GetProperty("settingsUpdatedAt").ValueKind.Should().Be(JsonValueKind.Null, "файла нет");
+            body.GetProperty("settingsUpdatedBy").ValueKind.Should().Be(JsonValueKind.Null);
+
+            var pauseIso = DateTime.UtcNow.AddHours(2).ToString("o");
+            var put = await client.PutAsJsonAsync("/api/admin/hygiene/settings",
+                new { mode = "on", pauseUntil = pauseIso });
+            put.EnsureSuccessStatusCode();
+
+            var get2 = await client.GetAsync("/api/admin/hygiene");
+            get2.EnsureSuccessStatusCode();
+            var body2 = JsonDocument.Parse(await get2.Content.ReadAsStringAsync()).RootElement;
+            body2.GetProperty("modeSource").GetString().Should().Be("panel");
+            body2.GetProperty("pauseSource").GetString().Should().Be("panel");
+            body2.GetProperty("settingsUpdatedAt").ValueKind.Should().NotBe(JsonValueKind.Null);
+            body2.GetProperty("settingsUpdatedBy").GetString().Should().Be(TestWebApplicationFactory.TestUsername,
+                "автор записи — логин админа, выполнившего PUT");
+        }
+        finally
+        {
+            // Не протекать в соседние тесты класса: сброс на конфиг
+            await client.DeleteAsync("/api/admin/hygiene/settings");
+        }
+    }
+}
+
+// S12 c5: сбой записи файла (по пути settings.json — КАТАЛОГ: атомарная запись
+// File.Move об него падает) → PUT 500 settings_not_saved, память не изменилась
+// (GET отдаёт режим конфига). Мутация «игнорировать сбой записи» краснит этот тест.
+[Trait("Category", "Host")]
+public class HygieneControllerSettingsSaveFailureTests : IClassFixture<HygieneControllerSettingsSaveFailureTests.BrokenFactory>
+{
+    public sealed class BrokenFactory : TestWebApplicationFactory
+    {
+        public BrokenFactory() =>
+            // S17: белый список, чтобы PUT mode=on доходил до записи файла (гейт — раньше)
+            ExtraConfig["WorktreeCleanup:OnlyProjects:0"] = "p-any";
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            base.ConfigureWebHost(builder);
+            Directory.CreateDirectory(Path.Combine(TempDir, "hygiene", "settings.json"));
+        }
+    }
+
+    private readonly BrokenFactory _factory;
+
+    public HygieneControllerSettingsSaveFailureTests(BrokenFactory factory) => _factory = factory;
+
+    [Fact]
+    public async Task СбойЗаписи_500_settings_not_saved_ПамятьНеИзменилась()
+    {
+        var client = _factory.CreateAuthenticatedClient();
+        var put = await client.PutAsJsonAsync("/api/admin/hygiene/settings", new { mode = "on" });
+        put.StatusCode.Should().Be(HttpStatusCode.InternalServerError);
+        JsonDocument.Parse(await put.Content.ReadAsStringAsync()).RootElement
+            .GetProperty("error").GetString().Should().Be("settings_not_saved");
+
+        var get = await client.GetAsync("/api/admin/hygiene");
+        get.EnsureSuccessStatusCode();
+        var body = JsonDocument.Parse(await get.Content.ReadAsStringAsync()).RootElement;
+        body.GetProperty("mode").GetString().Should().Be("DryRun", "память не изменилась — действует режим конфига");
+        body.GetProperty("modeSource").GetString().Should().Be("config");
+    }
 }
 
 // S4-д major 1: мастер-выключатель Enabled=false из конфига побеждает runtime-оверрайд:
-// PUT {"mode":"on"} при выключенной уборке не поднимает режим выше Off, GET отдаёт
-// enabled=false и mode=Off, clean отклонён по режиму — удалений 0. Мутация «оверрайд
-// поверх ResolveMode» (убрать гашение Enabled в HygieneRuntimeSettings.Apply) краснит этот тест.
+// GET отдаёт enabled=false и mode=Off, clean отклонён по режиму — удалений 0.
+// S17-d (R-S17 major 1, путь 2): PUT {"mode":"on"} при Enabled=false и пустом белом
+// списке — 409 only_projects_required. Лазейка: раньше гейт смотрел только на Enabled,
+// и PUT писал mode=On в settings.json; файл переживал рестарт, и позднее включение
+// Enabled без списка давало On с пустым белым списком. Мутация «вернуть условие
+// Enabled в гейт PUT» краснит этот тест; мутация «убрать гашение Enabled в Apply» —
+// проверку mode=Off.
 [Trait("Category", "Host")]
 public class HygieneControllerEnabledOffTests : IClassFixture<HygieneControllerEnabledOffTests.EnabledOffFactory>
 {
@@ -642,13 +1041,19 @@ public class HygieneControllerEnabledOffTests : IClassFixture<HygieneControllerE
     {
         var client = _factory.CreateAuthenticatedClient();
         var put = await client.PutAsJsonAsync("/api/admin/hygiene/settings", new { mode = "on" });
-        put.EnsureSuccessStatusCode();
+        put.StatusCode.Should().Be(HttpStatusCode.Conflict,
+            "S17-d: гейт не зависит от Enabled — PUT mode=on при пустом белом списке отклоняется, " +
+            "ловушка mode=On в settings.json не пишется");
+        JsonDocument.Parse(await put.Content.ReadAsStringAsync()).RootElement
+            .GetProperty("error").GetString().Should().Be("only_projects_required");
 
         var get = await client.GetAsync("/api/admin/hygiene");
         get.EnsureSuccessStatusCode();
         var body = JsonDocument.Parse(await get.Content.ReadAsStringAsync()).RootElement;
         body.GetProperty("mode").GetString().Should().Be("Off");
         body.GetProperty("enabled").GetBoolean().Should().BeFalse();
+        body.GetProperty("modeSource").GetString().Should().Be("disabled",
+            "Enabled=false — источник режима «отключено» независимо от файла");
 
         // clean отклонён по режиму ДО занятия плана (planId фиктивный: отказ по режиму
         // план не сжигает) — удалений 0
@@ -656,5 +1061,72 @@ public class HygieneControllerEnabledOffTests : IClassFixture<HygieneControllerE
         clean.StatusCode.Should().Be(HttpStatusCode.Conflict);
         JsonDocument.Parse(await clean.Content.ReadAsStringAsync()).RootElement
             .GetProperty("error").GetString().Should().Be("mode_not_on");
+    }
+}
+
+// S17 (c2/c3, инцидент 09.12.2026): PUT /settings mode=on — панель не включает снос
+// по ВСЕМУ парку. Хост без белого списка: 409 only_projects_required, режим не меняется,
+// файл настроек не пишется. Мутация «убрать гейт» краснит этот тест.
+[Trait("Category", "Host")]
+public class HygieneControllerOnlyProjectsGuardTests : IClassFixture<HygieneControllerOnlyProjectsGuardTests.NoWhitelistFactory>
+{
+    public sealed class NoWhitelistFactory : TestWebApplicationFactory { }
+
+    private readonly NoWhitelistFactory _factory;
+
+    public HygieneControllerOnlyProjectsGuardTests(NoWhitelistFactory factory) => _factory = factory;
+
+    [Fact]
+    public async Task Put_on_БезБелогоСписка_409_only_projects_required_РежимНеИзменён()
+    {
+        var client = _factory.CreateAuthenticatedClient();
+        var put = await client.PutAsJsonAsync("/api/admin/hygiene/settings", new { mode = "on" });
+        put.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        var body = JsonDocument.Parse(await put.Content.ReadAsStringAsync()).RootElement;
+        body.GetProperty("error").GetString().Should().Be("only_projects_required");
+
+        var get = await client.GetAsync("/api/admin/hygiene");
+        get.EnsureSuccessStatusCode();
+        var status = JsonDocument.Parse(await get.Content.ReadAsStringAsync()).RootElement;
+        status.GetProperty("mode").GetString().Should().Be("DryRun",
+            "режим остаётся конфигным: гейт отказал ДО записи файла настроек");
+        status.GetProperty("modeSource").GetString().Should().Be("config");
+    }
+}
+
+// S17 (c3, второй путь): хост С белым списком в конфиге — PUT mode=on проходит (200),
+// режим из панели. Мутация «отказывать всегда, независимо от списка» краснит этот тест.
+[Trait("Category", "Host")]
+public class HygieneControllerOnlyProjectsGuardWithListTests : IClassFixture<HygieneControllerOnlyProjectsGuardWithListTests.WhitelistFactory>
+{
+    public sealed class WhitelistFactory : TestWebApplicationFactory
+    {
+        public WhitelistFactory() => ExtraConfig["WorktreeCleanup:OnlyProjects:0"] = "p-any";
+    }
+
+    private readonly WhitelistFactory _factory;
+
+    public HygieneControllerOnlyProjectsGuardWithListTests(WhitelistFactory factory) => _factory = factory;
+
+    [Fact]
+    public async Task Put_on_СБелымСписком_200_РежимOn()
+    {
+        var client = _factory.CreateAuthenticatedClient();
+        try
+        {
+            var put = await client.PutAsJsonAsync("/api/admin/hygiene/settings", new { mode = "on" });
+            put.EnsureSuccessStatusCode();
+
+            var get = await client.GetAsync("/api/admin/hygiene");
+            get.EnsureSuccessStatusCode();
+            var status = JsonDocument.Parse(await get.Content.ReadAsStringAsync()).RootElement;
+            status.GetProperty("mode").GetString().Should().Be("On");
+            status.GetProperty("modeSource").GetString().Should().Be("panel");
+        }
+        finally
+        {
+            // Не протекать в соседние тесты класса: сброс на конфиг
+            await client.DeleteAsync("/api/admin/hygiene/settings");
+        }
     }
 }

@@ -173,6 +173,8 @@ one-shot действия и разговор с исполнителем «Ло
 [model-presets-and-tiers.md](docs/features/model-presets-and-tiers.md), цепочки фолбэка —
 [ADR-007](docs/adr/ADR-007-model-preset-chains.md) §4.
 
+**Внешний доступ к локальной модели** — фасад `/ext/llm`: `POST /ext/llm/v1/messages` (Anthropic), `POST /ext/llm/v1/chat/completions` (OpenAI) под ключом площадки `ccsk_…` (`x-api-key` / `Authorization: Bearer`); прокси напрямую в vLLM, ключ до чтения тела, квота токенов на ключ (Europe/Moscow), слот из единственного `LocalEngineBusyTracker`; выдача/отзыв только админом (REST `api/admin/external-llm/*`, MCP нет), `ExternalLlm:Enabled` — выключенный отвечает 404; контракт, отказы, расход и ops-чек-лист — [local-model-external-access.md](docs/features/local-model-external-access.md).
+
 ## Генератор картинок (Services/Images)
 
 Слой драйверов `IImageGenerator` (fal.ai, glif) за роутером `ImageGenerationService`; провайдера и
@@ -442,6 +444,7 @@ OpenTelemetry в двух режимах: dev → Aspire Dashboard, prod → Sig
   `run_in_background` харнесса живут внутри процесса CLI и умирают вместе с ним
   ([ADR-013](docs/adr/ADR-013-server-chat-watchdogs.md)).
 
+Командная работа — единый контур фичи: штаб «Командной реализации» привязан к фиче (`SessionTeamImplement.FeatureId`), стадия и волна вычисляются из задач, будильник у фичи один, с бюджетом ([ADR-043](docs/adr/ADR-043-feature-team-unified-loop.md), подробности — [team-implement-mode.md](docs/architecture/team-implement-mode.md)).
 Детали каждой фичи — [docs/architecture/features.md](docs/architecture/features.md).
 
 ## Фич-флаги (feature toggles)

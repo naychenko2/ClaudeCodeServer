@@ -14,9 +14,12 @@ namespace ClaudeHomeServer.Services.Tasks.Projector;
 // Busy — чат занят: ход исполнителя идёт (Starting/Working) или ждёт ответа человека (Waiting) —
 // то же условие, что у сторожа зависания ClassifyStall (TR-B1b). null — у составившего снимок
 // признака нет: reported_open при отсутствии признака не выдаётся (fail-closed).
+// WaitingSince/WaitingReason (ADR-043 §4, шаг A3) — ожидание по маркеру `<waiting>` из
+// Session.WorkLoop: момент входа в фазу и причина. Будильник фичи читает срок пробуждения
+// отсюда (применение — C2C3); null — ожидания по маркеру нет (или снимок его не несёт).
 public sealed record FeatureIndexSession(
     string Id, string? TaskId, string? ProjectId, bool Archived, string? Model = null, string? PersonaId = null,
-    bool? Busy = null);
+    bool? Busy = null, DateTime? WaitingSince = null, string? WaitingReason = null);
 
 // Чат фичи (GET /api/tasks/features/{id}, chats[]; Б4 + W4-CHT-B): один чат из снимка
 // владельца, состоящий в фиче по ЕДИНОМУ правилу FeatureChatMembership. kind: curator |
@@ -255,8 +258,11 @@ public static class FeatureIndexCache
     public static long TimeBucket(DateTime nowUtc) =>
         (nowUtc - DateTime.UnixEpoch).Ticks / (TimeBucketSeconds * TimeSpan.TicksPerSecond);
 
-    // Hash видимого снимка: все поля FeatureIndexSession (Id, TaskId, ProjectId, Archived,
-    // Model, PersonaId, Busy) — смена любого (архив/Busy/Model/PersonaId) меняет hash.
+    // Hash видимого снимка: все поля FeatureIndexSession, ОТ КОТОРЫХ ЗАВИСИТ ТЕЛО ОТВЕТА
+    // (Id, TaskId, ProjectId, Archived, Model, PersonaId, Busy) — смена любого
+    // (архив/Busy/Model/PersonaId) меняет hash. WaitingSince/WaitingReason (ADR-043 §4)
+    // в hash НЕТ: тело ответа индекса от них не зависит (их читает будильник фичи),
+    // смена ожидания не обязана сбрасывать кэш тела.
     // Записи упорядочены по Id: hash не зависит от порядка перечисления словаря сессий —
     // одно и то же содержание даёт один hash (иначе кэш просто не попадал бы). null и пустая
     // строка — разные токены (NUL-разделитель), «a»+«bc» и «ab»+«c» — разные входы.

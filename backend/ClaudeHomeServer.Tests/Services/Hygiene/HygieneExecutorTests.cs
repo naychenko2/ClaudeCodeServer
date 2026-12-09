@@ -65,13 +65,17 @@ public class HygieneExecutorTests : IAsyncLifetime
 
     private HygieneExecutor MakeExecutor() => new(_git, NullLogger<HygieneExecutor>.Instance);
 
-    private static HygieneOptions Options(int maxRemovals = 50, int budgetMinutes = 45) => new()
+    private static HygieneOptions Options(int maxRemovals = 50, int budgetMinutes = 45,
+        IReadOnlyList<string>? onlyProjects = null) => new()
     {
         Mode = HygieneMode.On,
         MaxRemovalsPerPass = maxRemovals,
         PassBudgetMinutes = budgetMinutes,
         NightFromHour = 23,
         NightToHour = 23,
+        // S23: событийный проход прикрыт гейтом белого списка — скоуп-тесты передают
+        // список (в проде OnlyProjects задан); пустой список — отдельный тест-сторож
+        OnlyProjects = onlyProjects,
     };
 
     private static HygieneCandidate Cand(string projectId, string root, string tree, HygieneAction action = HygieneAction.RemoveWorktree) =>
@@ -303,6 +307,8 @@ public class HygieneExecutorTests : IAsyncLifetime
 
     // Старим дерево и файлы gitdir, которые читает LastActivityUtc (HEAD, index, logs/HEAD):
     // иначе дерево выглядит «недавно правленым» и дешёвый этап пропускает его до дорогого.
+    // Reflog старим и по СОДЕРЖИМОМУ: LastActivityUtc (S11) берёт время из строки записи,
+    // а не из mtime файла — иначе свежая запись «worktree add» держала бы гейт простоя.
     private static void AgeTree(string worktreePath, TimeSpan ago)
     {
         var at = DateTime.UtcNow - ago;
@@ -325,6 +331,27 @@ public class HygieneExecutorTests : IAsyncLifetime
                 Directory.SetLastWriteTimeUtc(sub, at);
             Directory.SetLastWriteTimeUtc(dir, at);
         }
+        if (gitDir is not null) AgeReflogContent(Path.Combine(gitDir, "logs", "HEAD"), at);
+    }
+
+    // В строках reflog (<old> <new> <имя> <email> <unix> <tz>\t<сообщение>) заменяем unix-токен
+    private static void AgeReflogContent(string reflogPath, DateTime at)
+    {
+        if (!File.Exists(reflogPath)) return;
+        var unix = new DateTimeOffset(at).ToUnixTimeSeconds()
+            .ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var lines = File.ReadAllLines(reflogPath);
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var tab = lines[i].IndexOf('\t');
+            var meta = tab >= 0 ? lines[i][..tab] : lines[i];
+            var sp = meta.LastIndexOf(' ');
+            if (sp < 0) continue;
+            var sp2 = meta.LastIndexOf(' ', sp - 1);
+            if (sp2 < 0) continue;
+            lines[i] = meta[..(sp2 + 1)] + unix + meta[sp..];
+        }
+        File.WriteAllText(reflogPath, string.Join('\n', lines) + (lines.Length > 0 ? "\n" : ""));
     }
 
     private HygieneService MakeScopedService(GitService git, params (string Id, string Repo)[] projects)
@@ -364,7 +391,7 @@ public class HygieneExecutorTests : IAsyncLifetime
         var svc = MakeScopedService(git, ("p1", repo));
         var report = await svc.RunScopedPassAsync(
             new HygieneRequest("p1", "t1", HygieneTrigger.StepClosed, DateTime.UtcNow),
-            Options(), CancellationToken.None);
+            Options(onlyProjects: ["p1"]), CancellationToken.None);
 
         report.Cleaned.Should().Be(1, "закрытие шага: артефакты очищены (категория 1)");
         report.Removed.Should().Be(0, "дерево фичи общее для шагов — не сносим");
@@ -388,10 +415,109 @@ public class HygieneExecutorTests : IAsyncLifetime
         var svc = MakeScopedService(git, ("p1", repo));
         var report = await svc.RunScopedPassAsync(
             new HygieneRequest("p1", "t1", HygieneTrigger.FeatureClosed, DateTime.UtcNow),
-            Options(), CancellationToken.None);
+            Options(onlyProjects: ["p1"]), CancellationToken.None);
 
         report.Removed.Should().Be(1, "закрытие фичи: снос по общим гейтам (влито, чисто, простаивает)");
         Directory.Exists(wt).Should().BeFalse();
+    }
+
+    // S23: событийный проход прикрыт тем же гейтом белого списка, что автоматические
+    // (ночной, дисковый, дневной лёгкий). Mode=On при пустом OnlyProjects — событие
+    // НЕ сносит: инвариант «автоматический снос не выходит за белый список» без
+    // исключений; при заданном списке событие по-прежнему чистит хвосты своего
+    // проекта (критерий c2). Мутация «снять гейт» (проверка BlockedByEmptyWhitelist
+    // в RunScopedPassAsync) краснит первую половину: Removed == 1, дерево снесено.
+    [Fact]
+    public async Task СкоупПроход_ГейтБелогоСписка_ПустойСписокНеСносит_ЗаданСносит()
+    {
+        var old = DateTime.UtcNow.AddDays(-40).ToString("yyyy-MM-ddTHH:mm:ssZ");
+        var repo = Path.Combine(_root, "repo-gate");
+        Directory.CreateDirectory(repo);
+        var git = new GitService(new LocalOnlyFactory());
+        await git.InitAsync(null, repo);
+        CommitOld(repo, "base.txt", "a", old);
+        var wt = Path.Combine(_root, "wt-gate");
+        await git.WorktreeAddAsync(null, repo, wt, "feat/gate");
+        CommitOld(repo, "later.txt", "b", old); // main шагнула вперёд: ветка — строгий предок
+        AgeTree(wt, TimeSpan.FromDays(40));
+
+        // Пустой белый список: Mode=On — событийный проход заблокирован, дерево живо
+        var svc = MakeScopedService(git, ("p1", repo));
+        var blocked = await svc.RunScopedPassAsync(
+            new HygieneRequest("p1", "t1", HygieneTrigger.FeatureClosed, DateTime.UtcNow),
+            Options(), CancellationToken.None);
+        blocked.Removed.Should().Be(0, "Mode=On при пустом белом списке: событийный проход не сносит (S23)");
+        // Отчёт заблокированного прохода — нули: ничто не просмотрено, не очищено, не освобождено
+        blocked.Scanned.Should().Be(0, "гейт блокирует проход до сбора кандидатов");
+        blocked.Cleaned.Should().Be(0);
+        blocked.FreedBytes.Should().Be(0);
+        blocked.Aborted.Should().NotBeNull("причина блокировки доходит до отчёта, а не только в лог");
+        Directory.Exists(wt).Should().BeTrue("дерево выжило — гейт заблокировал проход");
+
+        // Белый список задан: то же событие сносит дерево своего проекта
+        var allowed = await svc.RunScopedPassAsync(
+            new HygieneRequest("p1", "t1", HygieneTrigger.FeatureClosed, DateTime.UtcNow),
+            Options(onlyProjects: ["p1"]), CancellationToken.None);
+        allowed.Removed.Should().Be(1, "белый список задан — событийный проход чистит хвосты своего проекта");
+        Directory.Exists(wt).Should().BeFalse();
+    }
+
+    // S11 (c3): свежий коммит в основном checkout не держит влитое чистое простаивающее
+    // дерево — скоуп-проход его сносит. Старая формула брала максимум активности дерева
+    // и времени коммита основного checkout: свежий коммит в main держал ВСЕ деревья
+    // репозитория (факт A разреза 17c307d3). Мутация «вернуть max(активность, коммит)» →
+    // гейт «правки моложе порога» → Removed == 0 → тест краснеет.
+    [Fact]
+    public async Task СкоупПроход_СвежийКоммитMaster_ВлитоеЧистоеДеревоСносится()
+    {
+        var old = DateTime.UtcNow.AddDays(-40).ToString("yyyy-MM-ddTHH:mm:ssZ");
+        var repo = Path.Combine(_root, "repo-fresh-master");
+        Directory.CreateDirectory(repo);
+        var git = new GitService(new LocalOnlyFactory());
+        await git.InitAsync(null, repo);
+        CommitOld(repo, "base.txt", "a", old);
+        Git(repo, "branch", "-M", "main");
+        var wt = Path.Combine(_root, "wt-fresh-master");
+        await git.WorktreeAddAsync(null, repo, wt, "feat/merged");
+        CommitOld(repo, "later.txt", "b", old); // main шагнула вперёд: ветка — строгий предок
+        // Свежий коммит в main (текущее время): старая формула держала бы им все деревья
+        CommitOld(repo, "fresh.txt", "c", DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"));
+        AgeTree(wt, TimeSpan.FromDays(40));
+
+        var svc = MakeScopedService(git, ("p1", repo));
+        var report = await svc.RunScopedPassAsync(
+            new HygieneRequest("p1", "t1", HygieneTrigger.FeatureClosed, DateTime.UtcNow),
+            Options(onlyProjects: ["p1"]), CancellationToken.None);
+
+        report.Removed.Should().Be(1, "свежий коммит в main не держит влитое чистое простаивающее дерево (S11)");
+        Directory.Exists(wt).Should().BeFalse();
+    }
+
+    // Инвариант S11: свои git-вызовы гигиены не двигают сигналы дерева. IsCleanAsync
+    // (status через RunReadAsync, GIT_OPTIONAL_LOCKS=0) на дереве с устаревшим stat-cache
+    // не переписывает индекс — иначе гигиена сама «освежала» бы простой дерева.
+    // Мутация «убрать GIT_OPTIONAL_LOCKS в RunReadAsync» → status обновит stat-cache,
+    // mtime индекса изменится → тест краснеет.
+    [Fact]
+    public async Task IsCleanAsync_УстаревшийStatCache_НеДвигаетMtimeIndex()
+    {
+        var wt = await AddTree("wt-statcache");
+        // Устаревший stat-cache: содержимое то же, mtime другой
+        File.SetLastWriteTimeUtc(Path.Combine(wt, "base.txt"), new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        var gitFile = Path.Combine(wt, ".git");
+        var line = File.ReadLines(gitFile).First(l => l.StartsWith("gitdir:", StringComparison.Ordinal));
+        var indexPath = Path.Combine(line["gitdir:".Length..].Trim(), "index");
+        var oldMtime = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(indexPath, oldMtime);
+
+        var svc = MakeScopedService(_git, ("p1", _repo));
+        var project = new Project { Id = "p1", Name = "Тест", RootPath = _repo };
+        var head = await _git.LocalTipAsync(null, wt, "HEAD");
+        var tree = new GitWorktreeInfo(wt, head, "feat/wt-statcache", false, false);
+
+        (await svc.IsCleanAsync(project, tree, CancellationToken.None)).Should().BeTrue();
+        File.GetLastWriteTimeUtc(indexPath).Should().Be(oldMtime,
+            "read-only статус (GIT_OPTIONAL_LOCKS=0) не переписывает индекс");
     }
 
     [Fact]
@@ -400,6 +526,8 @@ public class HygieneExecutorTests : IAsyncLifetime
         // Два проекта с ОДИНАКОВЫМ кандидатом на снос (влито, чисто, простаивает):
         // запрос по p1 — сносится только его дерево. Безопасность скоупа: событийный проход
         // одного проекта не должен задевать деревья чужого проекта.
+        // Белый список содержит ОБА проекта (p1 и p2): p2 отсекается НЕ белым списком,
+        // а фильтром проекта (projectFilter) — единственная защита чужого дерева здесь.
         // Мутация «снять фильтр проекта» (continue по projectFilter) → краснеет этот тест.
         var old = DateTime.UtcNow.AddDays(-40).ToString("yyyy-MM-ddTHH:mm:ssZ");
         var git = new GitService(new LocalOnlyFactory());
@@ -423,7 +551,7 @@ public class HygieneExecutorTests : IAsyncLifetime
         var svc = MakeScopedService(git, ("p1", repoA), ("p2", repoB));
         var report = await svc.RunScopedPassAsync(
             new HygieneRequest("p1", "t1", HygieneTrigger.FeatureClosed, DateTime.UtcNow),
-            Options(), CancellationToken.None);
+            Options(onlyProjects: ["p1", "p2"]), CancellationToken.None);
 
         report.Removed.Should().Be(1, "запрос по p1 — сносится только его дерево");
         Directory.Exists(wtA).Should().BeFalse();
@@ -458,7 +586,7 @@ public class HygieneExecutorTests : IAsyncLifetime
 
         var report = await svc.RunScopedPassAsync(
             new HygieneRequest("p1", "t1", HygieneTrigger.FeatureClosed, DateTime.UtcNow),
-            Options(), CancellationToken.None);
+            Options(onlyProjects: ["p1"]), CancellationToken.None);
 
         report.Removed.Should().Be(1, "скоуп-проход по p1 не отбрасывается чужим ночным курсором");
         Directory.Exists(wt).Should().BeFalse();

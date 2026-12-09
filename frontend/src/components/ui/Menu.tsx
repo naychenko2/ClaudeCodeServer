@@ -4,6 +4,7 @@ import type { CSSProperties, HTMLAttributes, MouseEvent, ReactNode } from 'react
 import { C, R, FONT, FS, SHADOW, Z } from '../../lib/design';
 import { incPopupDepth } from '../../lib/popupEscape';
 import { IconButton } from './IconButton';
+import { MobileSheet } from './MobileSheet';
 
 // Единое выпадающее меню: карточка + подложка для закрытия по клику вне.
 // Два режима позиционирования:
@@ -51,7 +52,7 @@ export function popupMaxWidth(left: number, maxWidth: number, viewportWidth: num
 
 // innerScroll (наш) + boundary (origin): оба пропса живут вместе — внутренний скролл
 // карточки и горизонтальные рамки попапа
-export function Menu({ onClose, align = 'right', top = 30, bottom, minWidth = 200, maxWidth = 380, anchor, boundary, maxHeight = 300, gap = 6, anchorSide, anchorAlign = 'end', preferUp, inertBackdrop, fullWidth, innerScroll, header, children }: {
+export function Menu({ onClose, align = 'right', top = 30, bottom, minWidth = 200, maxWidth = 380, anchor, boundary, maxHeight = 300, gap = 6, anchorSide, anchorAlign = 'end', preferUp, inertBackdrop, fullWidth, innerScroll, header, isMobile, children }: {
   onClose: () => void;
   align?: 'left' | 'right';
   top?: number;
@@ -102,6 +103,10 @@ export function Menu({ onClose, align = 'right', top = 30, bottom, minWidth = 20
   // Только anchor-режим: в обычном карточка высоту не ограничивает и не прокручивается,
   // так что шапка там просто первая строка. Пример — витрина UI-кита, раздел оверлеев
   header?: ReactNode;
+  // Тач-ветка каркаса Г (primitives.md «Селект»): меню открывается шторкой MobileSheet
+  // в половину экрана, а не карточкой-попапом. position-пропы (anchor/align/top/…)
+  // при этом игнорируются. Не задан — прежняя карточка (десктоп).
+  isMobile?: boolean;
   children: ReactNode;
 }) {
   // Проверка на truthy, как в Modal: header={cond && <X/>} при ложном cond даёт false
@@ -110,6 +115,10 @@ export function Menu({ onClose, align = 'right', top = 30, bottom, minWidth = 20
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   useEffect(() => {
+    // На мобиле меню открывается шторкой MobileSheet — слой layerStack снимает Esc сам,
+    // а поднятый счётчик попапов здесь вреден: getPopupDepth() > 0 гас бы Esc-обработчик
+    // шторки. Десктопное меню остаётся попапом (Modal ждёт его первым).
+    if (isMobile) return;
     const release = incPopupDepth();
     const handler = (e: KeyboardEvent) => {
       handleMenuEscape(e, () => onCloseRef.current(), () => {
@@ -119,7 +128,27 @@ export function Menu({ onClose, align = 'right', top = 30, bottom, minWidth = 20
     };
     document.addEventListener('keydown', handler);
     return () => { document.removeEventListener('keydown', handler); release(); };
-  }, []);
+  }, [isMobile]);
+
+  // Тач-ветка: шторка MobileSheet в половину экрана (primitives.md «Селект»: список
+  // строками 48, шторка на 10+ пунктах). Закрываясь, возвращает фокус на триггер —
+  // как десктопное меню (handleMenuEscape).
+  if (isMobile) {
+    return (
+      <MobileSheet
+        defaultHeight="half"
+        onClose={() => {
+          onCloseRef.current();
+          const el = opener.current;
+          if (el instanceof HTMLElement && el.isConnected && el !== document.body) el.focus();
+        }}
+        headerSlot={hasHeader ? <div className="cc-menu-header" style={{ padding: '8px 16px' }}>{header}</div> : undefined}
+        ariaLabel="Меню"
+      >
+        {children}
+      </MobileSheet>
+    );
+  }
 
   let pos: CSSProperties;
   if (anchor && anchorSide) {

@@ -16,15 +16,16 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Columns3, Plus } from 'lucide-react';
 import type { AuthState, Project, Session } from '../types';
-import { C, FONT, FS, ISLAND } from '../lib/design';
+import { C, FONT, FS, ISLAND, R, SP } from '../lib/design';
 import { useWindowWidth, MOBILE_MAX } from '../lib/breakpoints';
 import { setWallActive } from '../lib/wallMode';
 import { api } from '../lib/api';
 import { onMessage } from '../lib/signalr';
 import { markChatRead } from '../lib/chatReadState';
 import { HubHeader } from '../components/HubHeader';
+import { MobileToolbarHeader } from '../components/Toolbar';
 import { PageCanvas } from '../components/ui/PageCanvas';
-import { Button } from '../components/ui';
+import { Button, EmptyState } from '../components/ui';
 import { ICON_SIZE } from '../components/ui/icons';
 import type { HubTabValue } from '../components/HubTabs';
 import type { PanelKey } from './workspace/panelCatalog';
@@ -38,7 +39,7 @@ import type { Zone } from './workspace/panelCatalog';
 import { useSessionPanels } from './workspace/useSessionPanels';
 import { SessionList } from '../components/SessionList';
 import { ProjectRail } from '../features/projects/ProjectRail';
-import { useWallState, getWallState, initWall, slotCount, addChatSafe, focusChat, updateProject } from '../features/wall/wallStore';
+import { useWallState, getWallState, initWall, slotCount, addChatSafe, focusChat, updateProject, chatStatus } from '../features/wall/wallStore';
 import { WallColumn } from '../features/wall/WallColumn';
 import { WallPicker } from '../features/wall/WallPicker';
 import { WallDock } from '../features/wall/WallDock';
@@ -74,8 +75,12 @@ export function WallPage({ auth, onLogout, onHubTab }: Props) {
   // колонку — ровно то, ради чего плавающий режим и заводился
   const active = w > MOBILE_MAX;
 
-  // Снимок и SignalR-группы — только когда стена реально работает
-  useEffect(() => { if (active) initWall(auth.id ?? undefined); }, [auth.id, active]);
+  // Снимок и SignalR-группы — при входе на экран НЕЗАВИСИМО от ширины: мобильная
+  // ветка рендера ниже читает loaded/chats, и без initWall стена на телефоне висела
+  // бы на вечном скелете (Х8д, вердикт R-Х8 п.1). Гвард по active убран: initWall
+  // идемпотентен (ensureWired с _wired, повторный refresh безвреден), а повторные
+  // входы на десктопе зовут его же из WallDock/WallWidget
+  useEffect(() => { initWall(auth.id ?? undefined); }, [auth.id]);
 
   // Пока режим открыт — помним его: возврат во вкладку «Проекты» из других разделов
   // приведёт обратно сюда (снимает флаг только явный выход «К проектам»)
@@ -184,30 +189,6 @@ export function WallPage({ auth, onLogout, onHubTab }: Props) {
     ) : undefined,
   }), [projectPanels, focusedProject, focused]);
 
-  if (!active) {
-    return (
-      <PageCanvas>
-        <HubHeader value="wall" onTab={onHubTab} auth={auth} onLogout={onLogout} />
-        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', maxWidth: 380, gap: 10 }}>
-            <div style={{ width: 56, height: 56, borderRadius: 16, background: C.bgPanel, color: C.accent, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <Columns3 size={ICON_SIZE.xl} strokeWidth={2} />
-            </div>
-            <div style={{ fontFamily: FONT.serif, fontWeight: 500, fontSize: 20, color: C.textHeading }}>
-              Стене нужен экран пошире
-            </div>
-            <div style={{ fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.55 }}>
-              На телефоне колонки чатов не помещаются. Откройте стену на планшете или компьютере — или вернитесь к проектам.
-            </div>
-            <Button variant="secondary" size="md" onClick={() => onHubTab('projects')} style={{ marginTop: 8 }}>
-              К проектам
-            </Button>
-          </div>
-        </div>
-      </PageCanvas>
-    );
-  }
-
   // Zoom: проектный чат — канал cc_pending_session + cc-open-session (приёмник
   // WorkspacePage); внепроектный — раздел «Чаты» с активным чатом (cc_open_chat).
   const zoom = (s: Session) => {
@@ -221,6 +202,52 @@ export function WallPage({ auth, onLogout, onHubTab }: Props) {
       onHubTab('chats');
     }
   };
+
+  // Мобильная стена (хаб Г, screens-hub.md «Стена»): колонки становятся
+  // карточками в одну ленту — горизонтальная стена на 360 не читается.
+  // Состав набора тот же (wallStore), «Открыть» — тот же zoom, что у колонок.
+  if (!active) {
+    return (
+      <PageCanvas>
+        <MobileToolbarHeader title="Стена" onBack={() => onHubTab('more')} backLabel="Назад в «Ещё»" />
+        <div style={{
+          flex: 1, minHeight: 0, overflowY: 'auto', padding: SP.lg,
+          display: 'flex', flexDirection: 'column', gap: SP.md,
+        }}>
+          {!loaded ? (
+            // Скелет карточек: заголовок + три строки
+            [0, 1, 2].map(i => (
+              <div key={i} style={{
+                background: C.bgCard, border: `1px solid ${C.borderLight}`, borderRadius: R.xl,
+                padding: SP.lg, display: 'flex', flexDirection: 'column', gap: SP.sm,
+              }} aria-hidden="true">
+                <div style={{ height: 14, width: '45%', borderRadius: R.sm, background: C.bgSelected }} />
+                <div style={{ height: 11, width: '80%', borderRadius: R.sm, background: C.bgSelected }} />
+                <div style={{ height: 11, width: '60%', borderRadius: R.sm, background: C.bgSelected }} />
+              </div>
+            ))
+          ) : chats.length === 0 ? (
+            <EmptyState
+              icon={<Columns3 size={ICON_SIZE.xl} strokeWidth={2} />}
+              title="Стена пуста"
+              subtitle="Закрепите чат проекта — он появится здесь карточкой."
+              action={
+                <Button variant="primary" size="md" isMobile onClick={() => setPickerOpen(true)}
+                  leftIcon={<Plus size={ICON_SIZE.sm} strokeWidth={2} />}>
+                  Добавить чат
+                </Button>
+              }
+            />
+          ) : (
+            chats.map(s => (
+              <WallCard key={s.id} session={s} project={s.projectId ? projects.get(s.projectId) : undefined} onOpen={() => zoom(s)} />
+            ))
+          )}
+        </div>
+        {pickerOpen && <WallPicker onClose={() => setPickerOpen(false)} />}
+      </PageCanvas>
+    );
+  }
 
   return (
     <PageCanvas>
@@ -392,5 +419,52 @@ export function WallPage({ auth, onLogout, onHubTab }: Props) {
         />
       )}
     </PageCanvas>
+  );
+}
+
+// Мобильная карточка стены: «проект · чат», «Открыть» (текстовая кнопка 40)
+// и до трёх строк: статус, последнее сообщение, время последней активности.
+const CHAT_STATUS_LABEL: Record<string, string> = {
+  starting: 'Запускается', working: 'Работает', active: 'Готов к вводу',
+  waiting: 'Ждёт решения', orphaned: 'Осиротел', finished: 'Завершён', error: 'Ошибка',
+};
+
+function WallCard({ session, project, onOpen }: {
+  session: Session;
+  project: Project | undefined;
+  onOpen: () => void;
+}) {
+  const status = chatStatus(session);
+  const label = CHAT_STATUS_LABEL[status] ?? status;
+  const title = [project?.name, session.name ?? 'Чат'].filter(Boolean).join(' · ');
+  return (
+    <div style={{
+      background: C.bgCard, border: `1px solid ${C.borderLight}`, borderRadius: R.xl,
+      padding: SP.lg,
+    }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm }}>
+        <span style={{
+          flex: 1, minWidth: 0, fontFamily: FONT.sans, fontSize: FS.md, fontWeight: 600,
+          color: C.textHeading, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+        }}>{title}</span>
+        <Button variant="ghost" size="sm" isMobile onClick={onOpen}>Открыть</Button>
+      </div>
+      <div style={{
+        marginTop: SP.sm, display: 'flex', flexDirection: 'column', gap: SP.xs,
+        fontSize: FS.sm, color: C.textSecondary, fontFamily: FONT.sans,
+      }}>
+        <span>{label}{session.messageCount ? ` · ${session.messageCount} сообщ.` : ''}</span>
+        {session.lastMessage && (
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {session.lastMessage}
+          </span>
+        )}
+        <span style={{ color: C.textMuted }}>
+          {new Date(session.updatedAt).toLocaleString('ru-RU', {
+            day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+          })}
+        </span>
+      </div>
+    </div>
   );
 }

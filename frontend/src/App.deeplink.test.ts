@@ -14,6 +14,7 @@ import { act } from 'react';
 import { createElement } from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { getNav, parseHash } from './lib/nav';
+import { shouldHideTabbar } from './lib/tabStack';
 import { __test as flagsTest } from './lib/featureFlags';
 import {
   installFakeDom, uninstallFakeDom, mount, textNodes,
@@ -244,6 +245,7 @@ vi.mock('./pages/ProjectListPage', () => makeStub('ProjectListPage'));
 vi.mock('./pages/ChatsPage', () => makeStub('ChatsPage'));
 vi.mock('./pages/HomePage', () => makeStub('HomePage'));
 vi.mock('./pages/WallPage', () => makeStub('WallPage'));
+vi.mock('./pages/ModulesPage', () => makeStub('ModulesPage'));
 vi.mock('./features/tasks/CalendarPage', () => makeStub('CalendarPage'));
 vi.mock('./features/personas/PersonasPage', () => makeStub('PersonasPage'));
 vi.mock('./features/personas/SpecialtiesPage', () => makeStub('SpecialtiesPage'));
@@ -324,6 +326,72 @@ describe('App: диплинк #/project/{pid}/feature/{fid} — проект н�
     // Проект запомнен (OPEN_PROJECT_KEY) и адрес — #/project/p1/feature/f1
     expect(JSON.parse(store.get('cc_open_project') ?? 'null')?.id).toBe('p1');
     expect((globalThis as any).window.location.hash).toContain('/feature/f1');
+  });
+});
+
+// ═══ М-3 (дефект 13e12295): диплинк #/project/{pid}/file/{path} теряет /file/ в адресе ═══
+// Сид-эффект и эффект диплинка App пушили снимок с file: null — адрес схлопывался в
+// #/project/{pid}: на экране файла ВИДЕН мобильный таббар (shouldHideTabbar гасит его
+// по hash, FILE_HASH_SEGMENT в tabStack.ts), а системный «назад» вёл иначе, чем при
+// входе из шторки. Файл диплинка обязан ехать в снимке (toHash пишет сегмент /file/).
+// initialHash фиксируется при ИМПОРТЕ App, поэтому хэш файла задаётся до повторного
+// импорта модуля (тот же приём, что у mountAtSpend ниже).
+describe('App: диплинк #/project/{pid}/file/{path} — снимок и адрес сохраняют /file/ (М-3)', () => {
+  beforeEach(() => {
+    setupTestWindow();
+    store.clear(); sstore.clear();
+    flagsTest.reset();
+    store.set('cc_token', 't');
+    store.set('cc_server_url', 'http://x');
+    store.set('cc_username', 'u');
+    mockData.fail = false;
+    mockData.projects = [project];
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    uninstallFakeDom();
+    vi.restoreAllMocks();
+  });
+
+  // Повторный импорт App с адресом файлового диплинка (initialHash считается при импорте)
+  async function mountAtFileDeeplink() {
+    (globalThis as any).window.location.hash = '#/project/p1/file/big.txt';
+    const doc = (globalThis as any).document;
+    if (doc && !doc.documentElement) {
+      doc.documentElement = {
+        nodeType: 1, nodeName: 'HTML', dataset: {}, attributes: {}, childNodes: [],
+        style: { setProperty: () => {}, removeProperty: () => {} },
+        addEventListener: () => {}, removeEventListener: () => {}, appendChild: (c: any) => c,
+        setAttribute: () => {}, getAttribute: () => null,
+      };
+    }
+    vi.resetModules();
+    const { default: AppFile } = await import('./App');
+    const { container } = mount(createElement(AppFile));
+    await act(async () => { vi.advanceTimersByTime(100); });
+    return container;
+  }
+
+  it('свежий браузер (проект не запомнен): эффект диплинка несёт файл (мутация: file: null → red)', async () => {
+    // OPEN_PROJECT_KEY пуст — проект открывает эффект диплинка (ветка «другой проект»)
+    await mountAtFileDeeplink();
+    expect(getNav()?.file, 'файл потерян в снимке (М-3: адрес схлопнется в #/project/p1)').toBe('big.txt');
+    const hash = (globalThis as any).window.location.hash as string;
+    expect(hash, 'адрес потерял /file/ (М-3)').toContain('/file/big.txt');
+    // Механика таббара: hash с /file/ гасит таббар (инвариант Ф3)
+    expect(shouldHideTabbar(hash), 'таббар не погасится по hash (М-3)').toBe(true);
+    // Канал WorkspacePage записан: файл там откроется (App пишет его при импорте)
+    expect(sstore.get('cc_pending_file'), 'канал открытия файла не записан').toBe('p1|big.txt');
+  });
+
+  it('проект запомнен: сид-эффект несёт файл (мутация: fileFromHash → null → red)', async () => {
+    // Проект восстановлен из OPEN_PROJECT_KEY — адрес пишет сид-эффект (ветка «тот же проект»)
+    store.set('cc_open_project', JSON.stringify(project));
+    await mountAtFileDeeplink();
+    expect(getNav()?.file, 'файл потерян в снимке (М-3: адрес схлопнется в #/project/p1)').toBe('big.txt');
+    const hash = (globalThis as any).window.location.hash as string;
+    expect(hash, 'адрес потерял /file/ (М-3)').toContain('/file/big.txt');
+    expect(shouldHideTabbar(hash), 'таббар не погасится по hash (М-3)').toBe(true);
   });
 });
 

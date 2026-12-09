@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { MoreHorizontal } from 'lucide-react';
 import { C, R, TB, FONT, FS, SHADOW, Z } from '../lib/design';
 import { ToolbarIconButton } from './Toolbar';
+import { MobileSheet } from './ui/MobileSheet';
 
 // === Единый overflow-примитив тулбаров ===
 // «Что не влезло → в меню». На десктопе — дропдаун под триггером, на мобиле —
@@ -303,17 +304,16 @@ export function ToolbarOverflowMenu({
       )}
 
       {open && isMobile && createPortal(
-        <div style={sheetOverlay} onMouseDown={close}>
-          <div
-            className="cc-sheet-card"
-            style={sheetCard} onMouseDown={e => e.stopPropagation()}
-            role="dialog" aria-modal="true" aria-labelledby={title ? labelId : undefined}
-          >
-            <div style={sheetHandle} />
-            {title && <div id={labelId} style={{ ...sectionTitle, padding: '0 12px 8px' }}>{title}</div>}
-            <div style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}>{content}</div>
+        <MobileSheet
+          onClose={close}
+          defaultHeight="half"
+          ariaLabel={title}
+          headerSlot={title ? <div id={labelId} style={{ ...sectionTitle, padding: '0 16px 8px' }}>{title}</div> : undefined}
+        >
+          <div role="menu" aria-labelledby={title ? labelId : undefined} style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}>
+            {content}
           </div>
-        </div>,
+        </MobileSheet>,
         document.body,
       )}
     </div>
@@ -473,22 +473,12 @@ function fixedDropdownStyle(anchor: DOMRect, drop: { up: boolean; maxH: number }
     zIndex: Z.modal + 1,
   };
 }
-const sheetOverlay: CSSProperties = {
-  position: 'fixed', inset: 0, background: C.overlay, zIndex: Z.modal,
-  display: 'flex', alignItems: 'flex-end', justifyContent: 'center',
-};
-const sheetCard: CSSProperties = {
-  width: '100%', maxWidth: '100%', background: C.bgCard, border: `1px solid ${C.border}`,
-  borderTopLeftRadius: R.sheet, borderTopRightRadius: R.sheet, boxShadow: SHADOW.sheet,
-  padding: 8, maxHeight: '82vh', overflowY: 'auto',
-};
-const sheetHandle: CSSProperties = {
-  width: 38, height: 4, borderRadius: 999, background: C.border, margin: '6px auto 10px',
-};
 const sectionTitle: CSSProperties = {
   fontFamily: FONT.mono, fontSize: 10.5, textTransform: 'uppercase', letterSpacing: 0.6,
   color: C.textMuted, padding: '6px 10px 4px',
 };
+// Мобильная шторка — примитив MobileSheet (ui/MobileSheet.tsx): её стили там.
+
 const switchTrack: CSSProperties = {
   width: 34, height: 18, borderRadius: 999, position: 'relative', flex: 'none', transition: 'background .16s',
 };

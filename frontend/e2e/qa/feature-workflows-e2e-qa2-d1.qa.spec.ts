@@ -51,8 +51,6 @@ async function openStage(context: import('@playwright/test').BrowserContext, epi
     await page.getByText(/Артефакты/).first().click({ timeout: 8000 }).catch(() => undefined);
     await page.waitForTimeout(2000);
   }
-  console.log('DBG stage area открыт:', await page.getByTestId('stage-artifacts').count(),
-    '| тела страницы (фрагмент):', JSON.stringify((await page.locator('body').innerText()).replace(/\n/g, ' | ').slice(0, 300)));
   return { page, errs };
 }
 

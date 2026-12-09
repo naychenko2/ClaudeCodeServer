@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { RateLimitInfo, UsageSnapshot } from '../../types';
-import { toRateWindows, worstWindow, fmtReset, windowLabel, latestPerWindow, latestWithUtilization, snapshotFreshnessLabel, overageLabel, withAccountFallback, ratePillSegments, ratePillVisible, shortWindowLabel, ringPillHead, worstRingCandidate, windowCandidates, ringArcLength, RING_WINDOWS, type RingPillCandidate } from '../rateLimit';
+import { toRateWindows, worstWindow, fmtReset, windowLabel, latestPerWindow, latestWithUtilization, snapshotFreshnessLabel, overageLabel, withAccountFallback, ratePillSegments, ratePillVisible, shortWindowLabel, ringPillHead, worstRingCandidate, windowCandidates, ringArcLength, RING_WINDOWS, CTX_PILL_LABEL, type RingPillCandidate } from '../rateLimit';
 
 const win = (limitType: string, over: Partial<RateLimitInfo> = {}): RateLimitInfo =>
   ({ limitType, ...over });
@@ -467,7 +467,7 @@ describe('кольцевая пилюля шапки: текст худшего 
 
   it('при равном уровне — больший процент', () => {
     expect(ringPillHead({ pct: 40, level: 'normal' }, [c('5ч', 55), c('Нед', 12)]))
-      .toEqual({ label: '5ч', text: '55%', level: 'normal', kind: 'value' });
+      .toEqual({ label: '5ч', text: '55%', level: 'normal', kind: 'value', ctx: false });
   });
 
   it('кандидат без процента проигрывает любому с процентом того же уровня', () => {
@@ -475,7 +475,7 @@ describe('кольцевая пилюля шапки: текст худшего 
   });
 
   it('полная ничья — по порядку колец: контекст, затем окна', () => {
-    expect(ringPillHead({ pct: 30, level: 'normal' }, [c('5ч', 30), c('Нед', 30)])?.label).toBe('Ctx');
+    expect(ringPillHead({ pct: 30, level: 'normal' }, [c('5ч', 30), c('Нед', 30)])?.label).toBe(CTX_PILL_LABEL);
     expect(worstRingCandidate([c('5ч', 30), c('Нед', 30)])?.label).toBe('5ч');
   });
 
@@ -486,7 +486,7 @@ describe('кольцевая пилюля шапки: текст худшего 
       seven_day_opus: win('seven_day_opus', { utilization: 0.95 }),
     });
     expect(ringPillHead({ pct: 62, level: 'normal' }, windowCandidates(windows)))
-      .toEqual({ label: 'Opus', text: '95%', level: 'warn', kind: 'value' });
+      .toEqual({ label: 'Opus', text: '95%', level: 'warn', kind: 'value', ctx: false });
   });
 
   it('перерасход: текст «100%+» окна danger', () => {
@@ -496,17 +496,17 @@ describe('кольцевая пилюля шапки: текст худшего 
 
   it('контекст danger перебивает окна в норме', () => {
     expect(ringPillHead({ pct: 92, level: 'danger' }, [c('5ч', 81)]))
-      .toEqual({ label: 'Ctx', text: '92%', level: 'danger', kind: 'value' });
+      .toEqual({ label: CTX_PILL_LABEL, text: '92%', level: 'danger', kind: 'value', ctx: true });
   });
 
   it('свежесжатый контекст: «Ctx ✦», пока окна спокойны', () => {
     expect(ringPillHead({ level: 'normal', fresh: true }, [c('5ч', 41)]))
-      .toEqual({ label: 'Ctx', text: '✦', level: 'normal', kind: 'fresh' });
+      .toEqual({ label: CTX_PILL_LABEL, text: '✦', level: 'normal', kind: 'fresh', ctx: true });
   });
 
   it('свежесжатый контекст уступает тревожному окну', () => {
     expect(ringPillHead({ level: 'normal', fresh: true }, [c('5ч', 41), c('Нед', 70, 'warn')]))
-      .toEqual({ label: 'Нед', text: '70%', level: 'warn', kind: 'value' });
+      .toEqual({ label: 'Нед', text: '70%', level: 'warn', kind: 'value', ctx: false });
   });
 
   it('только контекст (нет окон)', () => {
@@ -518,8 +518,8 @@ describe('кольцевая пилюля шапки: текст худшего 
   });
 
   it('процентов нет ни у кого → «в норме»; все окна устарели → «—»', () => {
-    expect(ringPillHead(null, [c('5ч', null), c('Нед', null)])).toEqual({ label: '', text: 'в норме', level: 'normal', kind: 'calm' });
-    expect(ringPillHead(null, [c('5ч', null, 'normal', true)])).toEqual({ label: '', text: '—', level: 'normal', kind: 'unknown' });
+    expect(ringPillHead(null, [c('5ч', null), c('Нед', null)])).toEqual({ label: '', text: 'в норме', level: 'normal', kind: 'calm', ctx: false });
+    expect(ringPillHead(null, [c('5ч', null, 'normal', true)])).toEqual({ label: '', text: '—', level: 'normal', kind: 'unknown', ctx: false });
   });
 
   it('нечего показывать → null', () => {
@@ -529,21 +529,43 @@ describe('кольцевая пилюля шапки: текст худшего 
   it('провайдер: квота GLM под своим именем соревнуется с контекстом', () => {
     expect(ringPillHead({ pct: 20, level: 'normal' }, [c('GLM', 34)])?.label).toBe('GLM');
     expect(ringPillHead({ pct: 20, level: 'normal' }, [c('GLM', 97, 'danger')]))
-      .toEqual({ label: 'GLM', text: '97%', level: 'danger', kind: 'value' });
+      .toEqual({ label: 'GLM', text: '97%', level: 'danger', kind: 'value', ctx: false });
   });
 
   it('провайдер: тревожный денежный баланс без процента бьёт контекст в норме', () => {
     const money: RingPillCandidate = { label: '', text: '0.80 USD', pct: null, level: 'warn' };
     expect(ringPillHead({ pct: 62, level: 'normal' }, [money]))
-      .toEqual({ label: '', text: '0.80 USD', level: 'warn', kind: 'value' });
+      .toEqual({ label: '', text: '0.80 USD', level: 'warn', kind: 'value', ctx: false });
   });
 
   it('DeepSeek в начале сессии (5.8b): баланс в норме, оценки контекста нет → баланс, не «—»', () => {
     const money: RingPillCandidate = { label: '', text: '4.20 USD', pct: null, level: 'normal' };
     expect(ringPillHead(null, [], money))
-      .toEqual({ label: '', text: '4.20 USD', level: 'normal', kind: 'value' });
+      .toEqual({ label: '', text: '4.20 USD', level: 'normal', kind: 'value', ctx: false });
     // Есть что сказать и без него — idle не перебивает
     expect(ringPillHead({ pct: 62, level: 'normal' }, [], money)?.text).toBe('62%');
+  });
+
+  // Проба инварианта (минор R-Z3х, пункт 1): признак ctx — свойство кандидата от
+  // ringPillHead, а не вычисление по списку others. Кандидат с непустой УНИКАЛЬНОЙ
+  // подписью в others (новый источник подписей, например расход) маркер не получает.
+  it('признак ctx: только у подписи контекста, чужая уникальная подпись — без него', () => {
+    // Контекст перебивает окно — head принадлежит контексту
+    expect(ringPillHead({ pct: 92, level: 'danger' }, [c('5ч', 81)])?.ctx).toBe(true);
+    // Свежий контекст — всегда контекст
+    expect(ringPillHead({ level: 'normal', fresh: true }, [c('5ч', 41)])?.ctx).toBe(true);
+    // Окно с непустой уникальной подписью перебивает контекст — ctx false
+    expect(ringPillHead({ pct: 20, level: 'normal' }, [c('Расход', 97, 'danger')])?.ctx).toBe(false);
+    // Idle-баланс — не контекст
+    expect(ringPillHead(null, [], { label: 'Баланс', text: '4.20 USD', pct: null, level: 'normal' })?.ctx).toBe(false);
+  });
+
+  // Единственный ассерт на литерал (минор R-Z3х, пункт 3): остальные тесты следуют за
+  // CTX_PILL_LABEL, но случайная смена самого текста подписи в rateLimit.ts проходила
+  // бы молча. Текст «Ctx» — продуктовый якорь: смена должна быть осознанной, и этот
+  // ассерт при ней краснит. Менять текст — менять и здесь.
+  it('текст подписи контекста — продуктовый якорь «Ctx»', () => {
+    expect(CTX_PILL_LABEL).toBe('Ctx');
   });
 });
 
@@ -564,7 +586,7 @@ describe('кольцевая пилюля шапки: много окон', () =
 
   it('на пилюле ровно один худший показатель, без счётчика «+N»', () => {
     const head = ringPillHead({ pct: 62, level: 'normal' }, windowCandidates(windows));
-    expect(head).toEqual({ label: 'Sonnet', text: '97%', level: 'warn', kind: 'value' });
+    expect(head).toEqual({ label: 'Sonnet', text: '97%', level: 'warn', kind: 'value', ctx: false });
     expect(Object.keys(head!)).not.toContain('more');
     expect(head!.text).not.toMatch(/\+\d/);
   });

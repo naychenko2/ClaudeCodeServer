@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { ChevronRight, Folder, X } from 'lucide-react';
 import type { Project, ProjectGroup, DesktopDevice } from '../../../types';
 import { api } from '../../../lib/api';
 import { showToast } from '../../../lib/toast';
-import { C, FS, MODAL_W, SP } from '../../../lib/design';
-import { Modal, ModalActions, TextField, Field, SegmentedControl, Select } from '../../../components/ui';
+import { C, FONT, FS, MODAL_W, R, SP, TB, Z } from '../../../lib/design';
+import { Button, IconButton, Modal, ModalActions, TextField, Field, SegmentedControl, Select } from '../../../components/ui';
+import { useIsMobileModal } from '../../../components/ui/useIsMobileModal';
+import { ICON_SIZE, ICON_STROKE } from '../../../components/ui/icons';
+import { NEW_PROJECT_HASH } from '../../../lib/tabStack';
+import { FolderPickSheet, normPath } from './FolderPickSheet';
 import { GroupSelect } from '../GroupSelect';
 import { SyncToggleRow } from '../components/SyncToggleRow';
 import { GIT_MODES, GitModeCard, GitPushRow, type GitMode } from '../components/GitModeCards';
@@ -11,13 +17,234 @@ import { ProjectIconSection, type DraftGlyph } from '../ProjectIconSection';
 import { invalidateProjectsCache } from '../useAllProjects';
 import { basename } from '../../../lib/paths';
 import { deviceLabel, isLocalProjectDevice, NO_DEVICES_HINT } from '../../desktop/deviceOptions';
-import { useIsMobile } from '../../../lib/breakpoints';
 
 interface Props {
   groups: ProjectGroup[];
   defaultGroupId?: string;
   onSuccess: (project: Project) => void;
   onClose: () => void;
+}
+
+// В3 (фича b1bbcf43, screens-onboarding.md «Новый проект»): мобильный новый проект —
+// экран без таббара (маршрут #/new-project в HIDE_TABBAR), а не модалка: на телефоне
+// поля и клавиатура не помещаются в диалог. Порядок: название (44), папка (строка 56
+// → шторка папок), модель («Авто» без выбора — решение Андрея 07.12), «Создать» 48
+// прибит к низу. Двойной тап «Создать» — один запрос (single-flight по submittingRef);
+// 400 от create (папку заняли между выбором и созданием, EnsureRootFree) — текстом
+// у поля папки; при ошибке экран открыт, поля целы.
+function MobileAddProjectScreen({ defaultGroupId, onSuccess, onClose }: {
+  defaultGroupId?: string;
+  onSuccess: (project: Project) => void;
+  onClose: () => void;
+}) {
+  const [name, setName] = useState('');
+  // Выбранная существующая папка; '' — режим «новая папка»: сервер создаст её по названию
+  const [path, setPath] = useState('');
+  // 400 от create — текст у поля папки (роль поля «ошибка» у Field)
+  const [folderError, setFolderError] = useState('');
+  // Прочие ошибки — плашкой сверху (экран открыт, поля целы)
+  const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  // Блокировка двойного тапа: второй клик до ответа сервера отбрасывается
+  const submittingRef = useRef(false);
+  // Маркер собственного history.back() при размонтировании: hashchange от него
+  // не должен закрывать экран (двойной монтаж StrictMode)
+  const selfNavRef = useRef(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  // rootPath проектов владельца — занятые папки в шторке неактивны заранее
+  const [occupied, setOccupied] = useState<Set<string>>(new Set());
+
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  // Маршрут: пока экран открыт, hash — #/new-project (таббар гасит shouldHideTabbar
+  // в App по hashchange). Закрытие — history.back() на прежний адрес; внешняя смена
+  // hash (кнопка «назад» браузера) закрывает экран.
+  useEffect(() => {
+    if (window.location.hash !== NEW_PROJECT_HASH) window.location.hash = NEW_PROJECT_HASH;
+    const onHash = () => {
+      if (selfNavRef.current) { selfNavRef.current = false; return; }
+      if (window.location.hash !== NEW_PROJECT_HASH) onCloseRef.current();
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => {
+      window.removeEventListener('hashchange', onHash);
+      if (window.location.hash === NEW_PROJECT_HASH) {
+        selfNavRef.current = true;
+        window.history.back();
+      }
+    };
+  }, []);
+
+  // Esc закрывает экран; когда сверху открыта шторка, её capture-обработчик
+  // (layerStack в MobileSheet) гасит событие первым — экран вместе с ней не закрывается
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onCloseRef.current(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+
+  const create = async () => {
+    if (submittingRef.current) return;
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    setError('');
+    setFolderError('');
+    try {
+      const p = await api.projects.create(trimmed, path.trim() || null, false, defaultGroupId ?? null);
+      invalidateProjectsCache(); // полка/палитра проектов видят новый проект сразу
+      onSuccess(p);
+    } catch (e: unknown) {
+      const err = e as Error & { status?: number };
+      // 400 — папка занята проектом (EnsureRootFree): текст у поля папки,
+      // экран остаётся открытым, поля целы
+      if (err.status === 400) {
+        setFolderError(err.message || 'Эта папка уже занята проектом. Одна папка — один проект.');
+      } else {
+        setError(err.message || 'Не удалось добавить проект');
+      }
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  // Занятые папки — rootPath проектов владельца: подтягиваем при открытии шторки,
+  // а не при монтировании экрана (лишний запрос на каждом открытии не нужен)
+  const openSheet = async () => {
+    setSheetOpen(true);
+    try {
+      const list = await api.projects.list();
+      setOccupied(new Set(list.map(p => normPath(p.rootPath))));
+    } catch {
+      setOccupied(new Set());
+    }
+  };
+
+  return createPortal(
+    <div style={{
+      position: 'fixed', inset: 0, zIndex: Z.modal, background: C.bgMain,
+      display: 'flex', flexDirection: 'column',
+    }}>
+      {/* Шапка 56: заголовок + крестик 40 */}
+      <div style={{
+        minHeight: TB.heightMobile, display: 'flex', alignItems: 'center', gap: SP.sm,
+        padding: '0 8px 0 16px', flexShrink: 0, borderBottom: `1px solid ${C.borderLight}`,
+      }}>
+        <h1 style={{
+          flex: 1, minWidth: 0, margin: 0, fontFamily: FONT.serif, fontWeight: 700,
+          fontSize: FS.xl, color: C.textHeading, lineHeight: 1.2,
+        }}>
+          Новый проект
+        </h1>
+        <IconButton isMobile size="md" tone="muted" ariaLabel="Закрыть" onClick={onClose}>
+          <X size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+        </IconButton>
+      </div>
+
+      {/* Тело: название → папка → модель */}
+      <div style={{
+        flex: 1, minHeight: 0, overflowY: 'auto', boxSizing: 'border-box',
+        width: '100%', maxWidth: 640, margin: '0 auto',
+        padding: `${SP.lg}px ${SP.lg}px calc(${SP.lg}px + env(safe-area-inset-bottom))`,
+        display: 'flex', flexDirection: 'column', gap: SP.lg,
+      }}>
+        {error && (
+          <div role="alert" style={{
+            color: C.dangerText, fontSize: FS.base, background: C.dangerBg,
+            border: `1px solid ${C.dangerBorder}`, borderRadius: R.lg,
+            padding: `${SP.sm}px ${SP.md}px`,
+          }}>
+            {error}
+          </div>
+        )}
+
+        <Field label="Название">
+          <TextField value={name} onChange={setName} placeholder="Мой сайт" isMobile disabled={submitting} />
+        </Field>
+
+        <Field
+          label="Папка"
+          hint={path ? 'Папка уже лежит на сервере — проект будет привязан к ней.' : 'Создадим папку по названию проекта.'}
+          error={folderError || undefined}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm }}>
+            <button
+              type="button"
+              onClick={openSheet}
+              aria-label="Выбрать папку"
+              disabled={submitting}
+              style={{
+                flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: SP.md,
+                minHeight: 56, padding: `0 ${SP.md}px`, boxSizing: 'border-box',
+                background: folderError ? C.dangerBg : C.bgWhite,
+                border: `1px solid ${folderError ? C.dangerBorder : C.border}`,
+                borderRadius: R.xl, cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit',
+              }}
+            >
+              <Folder size={ICON_SIZE.md} strokeWidth={ICON_STROKE} style={{ color: C.accent, flexShrink: 0 }} />
+              <span style={{
+                flex: 1, minWidth: 0, fontSize: FS.base,
+                fontFamily: path ? FONT.mono : 'inherit',
+                color: path ? C.textHeading : C.textMuted,
+                whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+              }}>
+                {path || 'Выберите папку на сервере'}
+              </span>
+              <ChevronRight size={ICON_SIZE.sm} strokeWidth={2} style={{ color: C.textMuted, flexShrink: 0 }} />
+            </button>
+            {/* Сброс в режим «новая папка»: без него выбранный путь уже не отменить */}
+            {path && (
+              <IconButton isMobile size="md" tone="muted" ariaLabel="Сбросить папку" disabled={submitting}
+                onClick={() => { setPath(''); setFolderError(''); }}>
+                <X size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+              </IconButton>
+            )}
+          </div>
+        </Field>
+
+        {/* Модель — «Авто» без выбора (решение Андрея 07.12): поле стоит со значением,
+            выбирать не нужно; сменить можно в любом чате — чип «Чем» */}
+        <Field label="Модель по умолчанию" hint="Сменить можно в любом чате — чип «Чем».">
+          <div style={{
+            minHeight: 56, display: 'flex', alignItems: 'center', gap: SP.md,
+            padding: `0 ${SP.md}px`, boxSizing: 'border-box',
+            background: C.bgWhite, border: `1px solid ${C.border}`, borderRadius: R.xl,
+          }}>
+            <span style={{ flex: 1, minWidth: 0, fontSize: FS.base, fontWeight: 600, color: C.textHeading }}>Авто</span>
+            <span style={{ flexShrink: 0, fontSize: FS.xs, color: C.textMuted }}>подберётся под задачу</span>
+          </div>
+        </Field>
+      </div>
+
+      {/* «Создать» 48 прибит к низу */}
+      <div style={{
+        flexShrink: 0, padding: `${SP.md}px ${SP.lg}px`,
+        paddingBottom: `calc(${SP.md}px + env(safe-area-inset-bottom))`,
+        borderTop: `1px solid ${C.borderLight}`, background: C.bgMain,
+      }}>
+        <Button
+          variant="primary" size="lg" fullWidth isMobile
+          disabled={!name.trim() || submitting} loading={submitting}
+          onClick={create}
+        >
+          {submitting ? 'Создаю проект…' : 'Создать'}
+        </Button>
+      </div>
+
+      {sheetOpen && (
+        <FolderPickSheet
+          onClose={() => setSheetOpen(false)}
+          onPick={p => { setPath(p); setFolderError(''); setSheetOpen(false); }}
+          listDir={api.projects.browseFolders}
+          occupiedRoots={occupied}
+        />
+      )}
+    </div>,
+    document.body,
+  );
 }
 
 type Mode = 'new' | 'existing';
@@ -38,6 +265,9 @@ type PresetChoice = 'none' | 'docs' | 'dev' | 'personal';
 // Добавляется второй сегмент «Серверный / Локальный»:
 // локальный проект создаётся с привязкой к устройству (ADR-016 §4).
 export function AddProjectDialog({ groups, defaultGroupId, onSuccess, onClose }: Props) {
+  // В3: на мобиле — экран без таббара (MobileAddProjectScreen), не модалка. Хуки
+  // ниже выполняются в обеих ветках (порядок хутов не зависит от ширины)
+  const isMobile = useIsMobileModal();
   const [mode, setMode] = useState<Mode>('new');
   const [placement, setPlacement] = useState<Placement>('server');
   const [name, setName] = useState('');
@@ -108,7 +338,6 @@ export function AddProjectDialog({ groups, defaultGroupId, onSuccess, onClose }:
   };
 
   const localPlacement = placement === 'device';
-  const isMobile = useIsMobile();
 
   // Финальный шаг «Под ключ» (Ф3): quickIntro → свежий DTO проекта (introState=done,
   // introCompletedVia='quick' — баннер не загорается, строка-итог покажется) → onSuccess.
@@ -212,6 +441,12 @@ export function AddProjectDialog({ groups, defaultGroupId, onSuccess, onClose }:
   // поля «путь к папке» для режима существующего нет: папка либо создаётся устройством,
   // либо должна существовать на нём (агент проверит при первом ходе)
   const showServerPath = !localPlacement && mode === 'existing';
+
+  // В3: мобильная ветка — экран «Новый проект» без таббара (своё состояние живёт
+  // в MobileAddProjectScreen; состояние диалога ниже на мобиле не используется)
+  if (isMobile) {
+    return <MobileAddProjectScreen defaultGroupId={defaultGroupId} onSuccess={onSuccess} onClose={onClose} />;
+  }
 
   return (
     <Modal

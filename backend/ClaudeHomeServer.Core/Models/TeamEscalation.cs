@@ -40,6 +40,12 @@ public enum TeamEscalationKind
     // штаб (TeamImplement не задан): координатора нет, ход-реакция не публикуется — действие
     // кнопки исполняет вертикаль Tasks (сброс счётчика сторожа, пауза, «взять вручную»).
     FeatureStalled,
+    // Исход обсуждения (D1, ADR-043 §1.6): обсуждающая механика кончилась без маркера
+    // `<team:outcome …>` и без факта tasks_start_feature в ходе. Карточку ставит конец хода
+    // механики (TeamTurnCompletionService) — молча обсуждение не кончается. Кнопки: «Завести
+    // фичу» (координатору уходит ход-решение, стартует фичу) и «Не пошло» (карточка гаснет,
+    // ход координатору не уходит — обсуждению здесь конец).
+    DiscussionOutcome,
 }
 
 public static class TeamEscalationKindExtensions
@@ -59,6 +65,7 @@ public static class TeamEscalationKindExtensions
         TeamEscalationKind.WaveAdded => "waveAdded",
         TeamEscalationKind.NeedsClarification => "needsClarification",
         TeamEscalationKind.FeatureStalled => "feature_stalled",
+        TeamEscalationKind.DiscussionOutcome => "discussionOutcome",
         _ => "blocker",
     };
 
@@ -182,15 +189,20 @@ public static class TeamEscalationActions
             new("pause", "Пауза"),
             new("take_manual", "Взять вручную"),
         ],
+        // Исход обсуждения (D1, ADR-043 §1.6): два выхода из обсуждения без исхода.
+        // «Завести фичу» — координатору уходит ход-решение и стартует фичу;
+        // «Не пошло» — карточка гаснет, ход координатору не уходит.
+        TeamEscalationKind.DiscussionOutcome => [
+            new("startFeature", "Завести фичу"),
+            new("decline", "Не пошло"),
+        ],
         _ => [],
     };
 
-    // Карточка WaveStalled БЕЗ «Снять» (D2, ревью 2026-08-17; D3, приёмка круга 2): таковы
-    // карточка мёртвой зоны конвейера (TeamWaveService.CheckDeadZoneStall — TaskId нет, ветка
-    // drop ничего не снимала бы) и карточка таймаута волны с несколькими молчащими под-задачами
-    // (одна кнопка не может снять их все — снимать пришлось бы первую попавшую). Подпись, не
-    // отражающая последствие, хуже отсутствия кнопки; «Перезапустить» и «Завершить» работают
-    // при любом составе.
+    // Карточка WaveStalled БЕЗ «Снять» (D3, приёмка круга 2): такova карточка таймаута
+    // волны с несколькими молчащими под-задачами (одна кнопка не может снять их все —
+    // снимать пришлось бы первую попавшую). Подпись, не отражающая последствие, хуже
+    // отсутствия кнопки; «Перезапустить» и «Завершить» работают при любом составе.
     public static IReadOnlyList<TeamEscalationAction> WithoutDrop() =>
     [
         new("restart", "Перезапустить"),

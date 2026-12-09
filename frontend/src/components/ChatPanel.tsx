@@ -11,7 +11,7 @@ import { isZoneRefusal } from '../lib/personaZone';
 import { buildBranchAnchors, branchAnchorText as branchAnchorTextOf, BRANCH_BEFORE_PROMPT } from '../lib/branchAnchors';
 import { findConsultedPersona } from './chat/PersonaTaskView';
 import { showToast } from '../lib/toast';
-import { denialTextOf, guardTurnAction, ownerDecisionDeniedReason, ownerSettingsDeniedReason, turnDeniedReason } from '../features/projects/members/participantGate';
+import { denialTextOf, guardTurnAction, isParticipant, isSharedProject, ownerDecisionDeniedReason, ownerSettingsDeniedReason, turnDeniedReason } from '../features/projects/members/participantGate';
 import { canChangeCompanion } from '../features/personas/personaRights';
 import { filterChildFeed, CHILD_TURN_ERROR_TEXT } from '../features/childMode/childFeedFilter';
 import { ChildLessonHeader, type ChildLessonHeaderData } from '../features/childMode/ChildLessonHeader';
@@ -28,7 +28,7 @@ import { api, setGitSessionContext } from '../lib/api';
 import { ensureGit, loadUnpushedLog } from '../lib/git';
 import { slugify } from '../lib/slug';
 import { parseWorkflowMeta } from '../lib/workflowMeta';
-import { detectTeamMechanic, buildTeamTurnText, DEFAULT_TEAM_SETTINGS, type TeamMechanicId } from '../features/team/teamMechanics';
+import { detectTeamMechanic, buildTeamTurnText, DEFAULT_TEAM_SETTINGS, isFeatureKeyChat, type TeamMechanicId } from '../features/team/teamMechanics';
 import {
   hasUserTurnAfter, hasLaunchedAfter, hasFailedLaunchAfter, buildMechanicOffers,
   type TeamMechanicOffer,
@@ -57,18 +57,20 @@ import type { SpeechPhase } from '../hooks/useHandsFree';
 import { updateChatFields } from '../lib/chatUpdate';
 import { type Mode, ModeIcon, MODES, isDangerMode } from '../lib/modes';
 import { getDraft, setDraft } from '../lib/drafts';
-import { useModelCaps, assistantName, planModelChange } from '../lib/models';
+import { useModelCaps, assistantName, planModelChange, USAGE } from '../lib/models';
 import { Composer } from './Composer';
 import { ContextRow } from './chat/ContextRow';
+import { MobileModelChip } from './chat/ContextRowView';
 import { chatContextApi } from '../lib/chatContext/api';
 import { C, R, SHADOW, SP, FS, PANEL_ANIM, CHAT_MAX_W, CHAT_GUTTER_L, CHAT_GUTTER_MOBILE, SCROLL_DOWN_SIZE } from '../lib/design';
 import { VAR_PAD_R, VAR_SHIFT, VAR_W, useChatGutter } from '../lib/chatGutter';
 import { navPush, type NavSnapshot } from '../lib/nav';
 import { FeatureChatCard, type FeatureHeaderParts } from './chat/feature/FeatureChatCard';
+import { FeatureChatStrip, featureChatStripShown } from './chat/feature/FeatureChatStrip';
 import { useIsTouch } from '../lib/breakpoints';
 import { setChatContext, AI_RECOMPUTE_EVENT } from '../lib/ai/chatContext';
 import { setFabObstacle } from '../lib/ai/fabObstacle';
-import { ChatHeaderBar, type CostStats, type FalCostStats } from './chat/ChatHeaderBar';
+import { ChatHeaderBar, type CostStats, type FalCostStats, type ChatPocketData } from './chat/ChatHeaderBar';
 import { computeGlifGenStats } from './chat/glifStats';
 import { ChatProjectContext, ToolLivenessContext, ChatTreePathContext, ChatSessionContext, ChatOpenFileContext, ChatOpenReaderContext, ChatOpenTaskContext, FalCostContext, GlifCostContext, AssistantNameContext, MediaVisibilityContext, PersonaContext, SpeakingItemContext, TeamPlanContext, TeamEscalationContext, ChildFeedContext, type TeamPlanChatContext, type TeamEscalationChatContext } from './chat/contexts';
 import { WaitingIndicator } from './ui/WaitingIndicator';
@@ -199,6 +201,18 @@ interface Props {
   // При childFeedKinds вместо взрослой ChatHeaderBar рисуется детская шапка урока:
   // аватар и имя репетитора, метка предмета и постоянная строка «Уроки видит …».
   childHeader?: ChildLessonHeaderData;
+  // Ч1: мобильный карман чатов по тапу на название шапки (ChatPocket). Данные —
+  // уже загруженные списки владельца экрана, своего запроса карман не заводит.
+  // Не задан — названия-кармана в шапке нет: тап по названию ведёт прежнюю шторку
+  // «Недавние» (ChatSwitcherTrigger)
+  pocket?: ChatPocketData | null;
+  // Ч1: «Панели» в мобильной шапке — шторка панелей владельца экрана (П1); не задан —
+  // кнопки в шапке нет. Бейдж — число незафиксированных изменений (тот же счётчик,
+  // что у рельсы «Изменений»)
+  onOpenPanels?: () => void;
+  panelsBadge?: number;
+  // Ч1: «Ветка чата» из шторки «⋯» — владелец экрана знает якорь последней реплики
+  onBranchChat?: () => void;
 }
 
 // Предел одной загрузки — совпадает с RequestSizeLimit эндпоинта загрузки вложений
@@ -326,7 +340,7 @@ function userRequestHistory(items: ChatItem[]): string[] {
     .map((it) => it.text);
 }
 
-export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader, onOpenTaskAside, pendingMessage, onPendingMessageSent, onSessionUpdated, onProjectUpdated, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader }: Props) {
+export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader, onOpenTaskAside, pendingMessage, onPendingMessageSent, onSessionUpdated, onProjectUpdated, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader, pocket, onOpenPanels, panelsBadge, onBranchChat }: Props) {
   const { items, isWaiting, isJoined, isHistoryLoading, isEarlierLoading, earlierRequestable, loadEarlier, rateLimits, isCompacting, compactNote, liveContextTokens, workLoop: liveWorkLoop, teamImplement: liveTeamImplement, teamPlanning: liveTeamPlanning, teamWavePulse, promptSuggestion, pending, composerRestore, consumeRestore, send: rawSend, allowPermission: rawAllowPermission, denyPermission: rawDenyPermission, allowAlways: rawAllowAlways, answerQuestion: rawAnswerQuestion, respondPlan: rawRespondPlan, respondTeamPlan: rawRespondTeamPlan, respondTeamEscalation: rawRespondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, cancelPending, preemptForPending } = useSession(session.id, project?.id, (session.participants?.length ?? 0) > 1);
   // Участник общего проекта не запускает ходы и не отвечает агенту (бэк откажет): все входы
   // вне композера идут через гейт в точке отправки, а не каждый со своей проверкой
@@ -776,7 +790,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   const me = useMe();
   const [ctxPersonas, setCtxPersonas] = useState<Persona[]>([]);
   useEffect(() => {
-    // Ребёнку список персон не нужен вовсе: ряд «Поговорить с…» пустого состояния и
+    // Ребёнку список персон не нужен вовсе: ряд «С кем поговорим?» пустого состояния и
     // селектор собеседника в композере — вне детской поверхности (И11, решение 82),
     // а GET /api/personas без [ChildAllowed] ответил бы 403.
     if (me.isChild) return;
@@ -799,7 +813,10 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   // Назначить/сменить/снять собеседника чата: персона либо .md-агент — взаимоисключающе
   // (проектная сессия ↔ чат вне проекта — разные эндпоинты). Разрешено и по ходу
   // разговора — тогда в ленту добавляется локальный разделитель «Теперь отвечает: …».
-  const handleCompanionChange = useCallback(async (sel: { persona?: Persona | null; agent?: AgentInfo | null }) => {
+  // signal — отмена запроса вызывающим (таймаут звена цепочки WhoToTalkRow). Здесь необязателен
+  // осознанно: селектор композера зовёт обработчик fire-and-forget без отмены (onCompanionChange
+  // ниже), а ряд «С кем поговорим?» сигнал всегда передаёт — обязательность держит handlePersonaChange
+  const handleCompanionChange = useCallback(async (sel: { persona?: Persona | null; agent?: AgentInfo | null }, signal?: AbortSignal) => {
     // Закрыто по праву — запрос не уходит вовсе (селектор выключен; этот ранний выход
     // держит и остальные входы: пилюли пустого состояния идут через handlePersonaChange → сюда)
     if (companionLocked) return;
@@ -807,8 +824,8 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     const agentName = sel.agent?.fileName ?? null;
     try {
       const updated = project
-        ? await api.personas.assignPersonaToSession(project.id, session.id, personaId, agentName)
-        : await api.personas.assignPersonaToChat(session.id, personaId, agentName);
+        ? await api.personas.assignPersonaToSession(project.id, session.id, personaId, agentName, signal)
+        : await api.personas.assignPersonaToChat(session.id, personaId, agentName, signal);
       onSessionUpdated?.(updated);
       if (items.length > 0) {
         const label = sel.persona ? personaLabel(sel.persona)
@@ -818,13 +835,25 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
         noteCompanionSwitch(label, session.personaId ?? null);
       }
     } catch (e) {
-      showToast('Собеседник', e instanceof Error ? e.message : 'Не удалось сменить собеседника', 'info');
+      // Отмена по таймауту звена (signal abort'нут WhoToTalkRow): сервер не ответил
+      // вовремя — называем причину, а не «не удалось сменить»
+      showToast('Собеседник',
+        signal?.aborted ? 'Сервер не ответил — проверьте, выбран ли нужный собеседник'
+          : (e instanceof Error ? e.message : 'Не удалось сменить собеседника'),
+        'info');
+      // Промис отклоняется ПОСЛЕ тоста: цепочка выбора (WhoToTalkRow) ловит отказ своим
+      // catch и живёт дальше; fire-and-forget вызовы (селектор композера) гасят на месте
+      throw e;
     }
   }, [companionLocked, project, session.id, session.personaId, onSessionUpdated, items.length, noteCompanionSwitch]);
 
-  // Обратная совместимость для пилюль «Поговорить с…» пустого состояния (выбор только персоны)
+  // Для ряда «С кем поговорим?» пустого состояния (выбор только персоны).
+  // signal обязателен: единственный потребитель — onPickPersona ряда WhoToTalkRow,
+  // где тип уже требует сигнал (NewChatSetup.tsx: onPickPersona: (p, signal: AbortSignal)).
+  // Необязательный тип здесь допускал бы обработчик без сигнала — он скомпилировался бы
+  // и молча вернул неотменяемый запрос (регресс Major 1 вернётся без падения тестов)
   const handlePersonaChange = useCallback(
-    (p: Persona | null) => handleCompanionChange({ persona: p, agent: null }),
+    (p: Persona | null, signal: AbortSignal) => handleCompanionChange({ persona: p, agent: null }, signal),
     [handleCompanionChange]
   );
 
@@ -845,6 +874,34 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       showToast('Групповой чат', e instanceof Error ? e.message : 'Не удалось создать групповой чат', 'info');
     }
   }, []);
+
+  // Старт хода — событие, а не состояние: очередь может опустеть (отмена, провал
+  // отправки первого сообщения), но запрет «выбор после старта хода» не снимается —
+  // сервер бы отказал. Запись при рендере идемпотентна (тот же приём, что projectRef выше).
+  // Липкость — внутри сессии (пара «сессия+флаг»): ChatPanel живёт без key
+  // (WorkspacePage, DesktopWorkspace), смена чата — тот же инстанс; без сброса по
+  // смене сессии ряд «С кем поговорим?» мёртв в новой сессии навсегда
+  const turnStartedRef = useRef(false);
+  const turnSessionRef = useRef(session.id);
+  if (turnSessionRef.current !== session.id) {
+    turnSessionRef.current = session.id;
+    turnStartedRef.current = false;
+  }
+  if (pending.length > 0) turnStartedRef.current = true;
+
+  // Отмена хода возвращает право выбора (R-В5х, п.4): пока сообщение в очереди,
+  // флаг липкий — ход вот-вот стартует. После успешной отмены, если это было
+  // единственное сообщение очереди, сервер его выбросил и ход не стартовал —
+  // запрет снят. Если в очереди остались ДРУГИЕ сообщения, флаг держит их.
+  // Гонка «отмена vs доставка» узка: доставленное сообщение попадает в ленту,
+  // ряд не рисуется (items.length > 0) — там сброс ни на что не влияет; в
+  // субсекундном окне между отменой и снимком сервера ряд теоретически может
+  // нарисоваться, ревью это «узкое достижение» приняло. При отказе (not_sender)
+  // промис отклоняется выше — сброса нет, сообщение в очереди
+  const handleCancelPending = useCallback(async (messageId: string) => {
+    await cancelPending(messageId);
+    if (pending.length <= 1) turnStartedRef.current = false;
+  }, [cancelPending, pending.length]);
 
   // Выбранный .md-агент чата (Session.agentName) — для селектора и индикации в шапке.
   // Если агента нет в списке (файл удалили/вне проекта) — показываем имя как есть.
@@ -1872,6 +1929,12 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   useFeaturesIndex(session.projectId ?? null);
   const featureBarIds = featureOf(session.id).map(f => f.feature.featureId);
   const hasFeatureRow = featureBarIds.length > 0;
+  // Ключевой чат фичи (ADR-043 П9) — по контракту feature.keySessionId, а не по виду
+  // связи chats (curator бывает и у чатов с другим ключевым; ревью R-B3D2) — вход
+  // скрытия рабочих механик меню. Сам фильтр живёт в механиках (mechanicsForChat),
+  // здесь только факт. Без useMemo: featureOf читает стор индекса, и мемоизация по
+  // session.id сохранила бы устаревший результат после догрузки индекса
+  const featureKeyChat = isFeatureKeyChat(featureOf(session.id), session.id);
 
 
   // Снимок промпта и размер контекста ДЛЯ КАЖДОГО индекса ленты: у постов ассистента
@@ -2067,6 +2130,9 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     // Ветка ключевого чата фичи: режима нет, но открытая карточка сторожа
     // (feature_stalled) должна быть активна — контекст живёт, пока карточка открыта
     if (escalationCtxMode === 'featureGuard') return makeTeamEscalationCtx(false);
+    // Ветка обычного чата с открытым исходом обсуждения (D1, ADR-043 §1.6):
+    // обсуждение шло вне штаба, кнопки «Завести фичу» / «Не пошло» работают
+    if (escalationCtxMode === 'discussion') return makeTeamEscalationCtx(false);
     return null;
   }, [escalationCtxMode, makeTeamEscalationCtx]);
 
@@ -3119,8 +3185,29 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       onAddToWall={onAddToWall}
       onChatDeleted={onChatDeleted}
       feature={feature}
+      // П3д (Major 3): когда под шапкой рисуется строка фичи — тихая ссылка на фичу
+      // в мете — дубль и гасится (то же условие, что у строки: featureChatStripShown).
+      hideFeatureMeta={featureChatStripShown(!!isMobile, !!embedded, childFeedKinds)}
       featureBarFeatureIds={hasFeatureRow ? featureBarIds : undefined}
       contextBar={contextBar}
+      // Ч1: мобильные входы шапки — карман по названию, «Панели» с бейджем изменений
+      // и «Ветка чата» из шторки «⋯». Ветку владелец экрана может отдать своей командой
+      // (onBranchChat); по умолчанию — якорь последней реплики из ленты (та же команда
+      // handleBranch, что у кнопок ветвления под ответами). Нет якоря или фичи ветвления
+      // — обработчик замолкает, и пункта в шторке не будет
+      pocket={pocket}
+      onOpenPanels={onOpenPanels}
+      panelsBadge={panelsBadge}
+      // Ч1д (Major 1): передаётся ФУНКЦИЯ без вызова. Прежний IIFE `?? (() => {...})()`
+      // вычислялся на рендере: открытие чата с ChatBranch и user-репликой само уходило
+      // в api.chats.branch (POST) и навигировало. Без фичи ветвления дефолт не
+      // передаётся вовсе — пункта в шторке нет, как и при отсутствии команды владельца
+      onBranchChat={onBranchChat ?? (branchAvailable ? () => {
+        const anchors = branchAnchors.userIdx;
+        const last = anchors.length > 0 ? anchors[anchors.length - 1] : -1;
+        if (last < 0 || !branchAvailable) return;
+        void handleBranch({ userMessageIndex: last, anchorText: branchAnchorText(last), include: 'turn' });
+      } : undefined)}
     />
   );
   // Детский режим (Ф1h, решение Андрея 19.11, разрез §16): при childFeedKinds шапка
@@ -3150,6 +3237,39 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     </FeatureChatCard>
   );
 
+  // ДР-2 (К3): мобильный чип «Чем» строки контекста. Собирается мемо, а не на каждый
+  // рендер: ContextRow — memo, и новый узел в пропсах ломал бы его защиту от перерисовки
+  // на дельты ленты (строка сама читает стор контекста и git). Данные модели и
+  // собеседника — у экрана; чип только отдаёт им место в губе
+  const mobileModelChip = useMemo(
+    () => (isMobile && !childFeatures ? (
+      <MobileModelChip
+        model={session.model ?? null}
+        answerBy={{
+          sessionId: session.id,
+          projectId: project?.id ?? null,
+          model: session.model ?? null,
+          onModelChange: m => { void handleModelChange(m); },
+          effort: session.effort,
+          onEffortChange: caps.supportsEffort ? handleEffortChange : undefined,
+          personas: ctxPersonas,
+          agents: agents ?? [],
+          selectedPersona: persona,
+          selectedAgentName: session.agentName ?? null,
+          onCompanionChange: sel => { handleCompanionChange(sel).catch(() => {}); },
+          companionLocked,
+          started: !!session.claudeSessionId,
+          participant: isParticipant(project),
+          sharedProject: isSharedProject(project),
+          usage: persona ? USAGE.chatPersona : USAGE.chatNew,
+        }}
+      />
+    ) : undefined),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- sameArgs: обработчики стабильны (useCallback), смена набора — по полям сессии/проекта
+    [isMobile, childFeatures, session.id, session.model, session.agentName, session.claudeSessionId, session.effort,
+      project, persona, ctxPersonas, agents, caps.supportsEffort, companionLocked],
+  );
+
   return (
     <AssistantNameContext.Provider value={asstName}>
     <PersonaContext.Provider value={persona}>
@@ -3168,6 +3288,14 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
           рисует свою тонкую полосу-ярлык (проект + zoom), это не дубль шапки.
           headerDragProps — шапка работает второй ручкой перетаскивания колонки */}
       {headerDragProps ? <div {...headerDragProps}>{headerBar}</div> : headerBar}
+
+      {/* Строка фичи (П3, screens-chat.md §«Чат»): под шапкой — одна цель 48 на всю
+          ширину, тап ведёт на страницу фичи. Только мобила: на десктопе фича живёт
+          в шапке (ссылка-заголовок, крошка, кромка-трекер). В стене (embedded) и
+          детском режиме строки нет — там шапка своя. */}
+      {featureChatStripShown(!!isMobile, !!embedded, childFeedKinds) && (
+        <FeatureChatStrip sessionId={session.id} projectId={session.projectId ?? null} />
+      )}
 
       {/* Плашка «Этот чат в архиве» — для случая, когда архивный чат открыт намеренно
           (из режима «Архивные» или по прямой ссылке). Это НЕ случай увода центра при
@@ -3278,7 +3406,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
         )}
 
         {/* Empty state: приветствие персоны (если задано) + сам empty state с рядом
-            персон «Поговорить с…» и пилюлями настройки будущего чата. Собственный
+            «С кем поговорим?» и пилюлями настройки будущего чата. Собственный
             greetingBubble (гейт онбординга) заменяет пустую ленту целиком */}
         {/* Ребёнку (childFeedKinds) взрослый empty state с NewChatSetup не монтируется (Х-W4-79) */}
         {items.length === 0 && !isHistoryLoading && online && !childFeedKinds && (
@@ -3288,6 +3416,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
               <ChatEmptyState hasProject={!!project} hasCLAUDEmd={hasCLAUDEmd} onHint={handleHint}
                 session={session} project={project} onSessionUpdated={onSessionUpdated} isMobile={isMobile}
                 personas={ctxPersonas} selectedPersonaId={session.personaId} onPickPersona={handlePersonaChange}
+                onCreateGroup={handleCreateGroup} turnStarted={turnStartedRef.current}
                 companionLocked={companionLocked}
                 compact={embedded} greetingAbove={!!personaGreeting} />
             </>
@@ -3413,7 +3542,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
         <PendingMessageList items={pending} isMobile={isMobile}
           sessionId={session.id}
           canCancelItem={p => canCancelPending(project, p.senderUserId, readStoredUserId())}
-          onCancel={online ? cancelPending : undefined}
+          onCancel={online ? handleCancelPending : undefined}
           onPreempt={online && isWaiting ? preemptForPending : undefined} />
 
         {/* Баннер прерванной сессии — в конце ленты, после истории. Возобновление — НА МЕСТЕ:
@@ -3558,6 +3687,11 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
           {!embedded && online && (
             <ContextRow session={session} project={project ?? null} turnTree={turnTree} isMobile={isMobile === true}
               onCommitOwn={handleCommitOwn} onCommitAll={handleCommitAll}
+              // ДР-2 (К3): на телефоне «Чем» — третья строка губы (Где · С чем · Чем).
+              // В нижнем ряду композера чип налезал на кнопку режима и на «Где»
+              // (замер дизайн-сверки 87845a16), поэтому живёт здесь — у владельца
+              // данных модели и собеседника. Детскому набору чипа нет: там выбор закрыт
+              mobileTrailing={mobileModelChip}
             />
           )}
           {/* Подъём композера над лентой даёт сама белая карточка (Composer), а не эта
@@ -3602,7 +3736,9 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
             agents={agents ?? []}
             selectedPersona={persona}
             selectedAgentName={session.agentName ?? null}
-            onCompanionChange={handleCompanionChange}
+            // Селектор композера зовёт fire-and-forget (onSelect: (sel) => void):
+            // отказ уже показан тостом внутри handleCompanionChange — гасим здесь
+            onCompanionChange={sel => { handleCompanionChange(sel).catch(() => {}); }}
             canPickCompanion={online}
             companionLocked={companionLocked}
             model={session.model}
@@ -3621,6 +3757,11 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
             onDisableTeamImplement={teamImplementState ? handleDisableTeamImplement : undefined}
             onStopTeamImplement={teamImplementState ? handleStopTeamImplement : undefined}
             onEnableTeamImplement={handleEnableTeamImplement}
+            // Ключевой чат фичи (curator/key в индексе фич) и фича штаба из REST-снимка:
+            // вход скрытия рабочих механик (П9) и строка «Фича» в поповере бейджа (B1).
+            // featureId — из снимка сессии, не из live-состояния: событие поле не несёт
+            isFeatureKeyChat={featureKeyChat}
+            teamFeatureId={session.teamImplement?.featureId ?? null}
             isProjectChat={!!project}
             // Онбординг-интервью: команды ещё нет — «Обсудить с командой» скрываем
             onboarding={!!session.onboardingKind}

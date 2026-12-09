@@ -25,7 +25,7 @@
 // самого центра. Ширину колонок делит сплиттер между ними (colFlex).
 import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { Pin } from 'lucide-react';
-import { C, ISLAND, SHADOW, PANEL_ANIM, Z } from '../../lib/design';
+import { C, ISLAND, R, SHADOW, PANEL_ANIM, Z } from '../../lib/design';
 import { ICON_STROKE } from '../../components/ui/icons';
 import { PanelShell } from '../../components/ui/PanelShell';
 import { PanelRail, RAIL_W, RAIL_W_LG, RAIL_GAP, type RailItem } from '../../components/ui/PanelRail';
@@ -1447,23 +1447,42 @@ export function PanelZone({
         </>
       );
     }
+    // Режим drawer на ≤600 (primitives.md, «Левый карман»): на мобильной ширине
+    // дровер — карман: во всю высоту, ширина = экран − 48, скругление со стороны
+    // центра. Выше MOBILE_MAX — прежний планшетный дровер: высота по стеку,
+    // ширина min(85vw, 380).
+    const mobileDrawer = windowWidth <= MOBILE_MAX;
     return (
       <>
-        <div onClick={() => setTabletPanels([])} style={{ position: 'absolute', inset: 0, zIndex: 14, background: windowWidth <= MOBILE_MAX ? C.overlay : 'transparent' }} />
+        <div onClick={() => setTabletPanels([])} style={{ position: 'absolute', inset: 0, zIndex: 14, background: mobileDrawer ? C.overlay : 'transparent' }} />
         <div style={{
-          // Drawер по высоте стека: `top: GAP` крепит к верху родителя, `bottom`
-          // НЕ задан — иначе drawер тянется на всю высоту родителя, и его
-          // `boxShadow: SHADOW.modal` (заметная, 24×60) выглядит как «большая
-          // карточка», даже когда внутри сидит короткая панель. `maxHeight`
-          // держит потолок — длинный контент упрётся в него и скроллится внутри.
-          position: 'absolute', top: GAP, maxHeight: `calc(100% - ${GAP * 2}px)`, zIndex: 15,
-          // От реальной кромки рельсы (railW): у детской (lg) она шире — драуэр
-          // обязан встать вплотную к ней, а не под неё (Г11)
-          ...(isLeft ? { left: railW + GAP } : { right: railW + GAP }),
-          width: 'min(85vw, 380px)', display: 'flex', flexDirection: 'column', boxShadow: SHADOW.modal,
+          position: 'absolute', zIndex: 15,
+          ...(mobileDrawer
+            ? {
+                // Карман: top+bottom вместо maxHeight — во всю высоту, как у левого
+                // кармана каркаса Г; тень модалки здесь уместна (это оверлей)
+                top: 0, bottom: 0, width: windowWidth - 48,
+                ...(isLeft
+                  ? { left: 0, borderTopRightRadius: R.sheet, borderBottomRightRadius: R.sheet }
+                  : { right: 0, borderTopLeftRadius: R.sheet, borderBottomLeftRadius: R.sheet }),
+              }
+            : {
+                // Drawер по высоте стека: `top: GAP` крепит к верху родителя, `bottom`
+                // НЕ задан — иначе drawер тянется на всю высоту родителя, и его
+                // `boxShadow: SHADOW.modal` (заметная, 24×60) выглядит как «большая
+                // карточка», даже когда внутри сидит короткая панель. `maxHeight`
+                // держит потолок — длинный контент упрётся в него и скроллится внутри.
+                top: GAP, maxHeight: `calc(100% - ${GAP * 2}px)`,
+                // От реальной кромки рельсы (railW): у детской (lg) она шире — драуэр
+                // обязан встать вплотную к ней, а не под неё (Г11)
+                ...(isLeft ? { left: railW + GAP } : { right: railW + GAP }),
+                width: 'min(85vw, 380px)',
+              }),
+          display: 'flex', flexDirection: 'column', boxShadow: SHADOW.modal,
           // Растянутая панель (делит высоту либо просит её сама) имеет flex-basis 0: у drawer'а
           // с высотой «по контенту» она схлопывалась до PANEL_MIN_H. Нужна определённая высота.
-          ...(multiInCol || tabletKeys.some(k => !!fillWanted[k]) ? { height: `calc(100% - ${GAP * 2}px)` } : {}),
+          // Карману (mobileDrawer) не нужна: top+bottom уже дают ему полную высоту.
+          ...(!mobileDrawer && (multiInCol || tabletKeys.some(k => !!fillWanted[k]) ? { height: `calc(100% - ${GAP * 2}px)` } : {})),
         }}>
           {stack}
         </div>

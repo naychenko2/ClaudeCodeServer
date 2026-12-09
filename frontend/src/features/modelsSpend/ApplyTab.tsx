@@ -341,7 +341,13 @@ function ActionRow({ action: a, first, busy, tierModels, ollamaModel, ollamaProv
   const routeNow = useRef(route);
   // после каждого commit — фактический маршрут строки на момент, когда может прийти ответ
   useEffect(() => { routeNow.current = route; });
-  useEffect(() => () => { probeMounted.current = false; }, []);
+  // StrictMode (main.tsx): mount → cleanup → setup. Флаг обязан восстанавливаться
+  // в setup-фазе: иначе после remount проба теряет и результат, и busy — кнопка
+  // «Проверить» навсегда в загрузке (образец — usePaymentReminder.ts)
+  useEffect(() => {
+    probeMounted.current = true;
+    return () => { probeMounted.current = false; };
+  }, []);
 
   async function runProbe() {
     // Повторный клик, пока запрос этой строки в полёте: второго вызова нет. Гард — по

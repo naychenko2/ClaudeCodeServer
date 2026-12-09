@@ -49,10 +49,10 @@ function pillMarkup(html: string, name: string): string | null {
   return end < 0 ? null : html.slice(start, end);
 }
 
-describe('ChatEmptyState: ряд «Поговорить с…» при назначенной персоне (408a614a)', () => {
-  it('2+ персоны и выбранная дефолтная: ряд виден, выбранная пилюля отмечена', () => {
+describe('ChatEmptyState: ряд «С кем поговорим?» при назначенной персоне (408a614a, В5)', () => {
+  it('2+ персоны и выбранная дефолтная: ряд виден, выбранное лицо отмечено', () => {
     const html = renderEmptyState({ personas: [PERSONA1, PERSONA2], selectedPersonaId: PERSONA1.id });
-    expect(html, 'ряда «Поговорить с…» при выбранной персоне не видно').toContain('Поговорить с…');
+    expect(html, 'ряда «С кем поговорим?» при выбранной персоне не видно').toContain('С кем поговорим?');
     const p1 = pillMarkup(html, 'Светлана');
     const p2 = pillMarkup(html, 'Кира');
     expect(p1, 'пилюли выбранной персоны в разметке нет').not.toBeNull();

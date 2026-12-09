@@ -3,14 +3,15 @@
 // поэтому тест СЧИТАЕТ его в реальном рендере: в штатном композере ровно один, ребёнку
 // (childFeatures) и без права смены — ни одного. Гейты не ослаблены: при companionLocked
 // единственный триггер выключен с видимой причиной и выбор не происходит; в общем проекте
-// (isMember → sharedProject) глобальные персоны из списка убраны.
+// (isSharedProject → sharedProject, п.17 карты — включая владельца) глобальные персоны
+// из списка убраны.
 // Окружение — node + linkedom, как в __tests__/Composer.childFeatures.test.tsx: тот же
 // композер и те же заглушки транспорта/хуков; здесь без замера полосы — ширина не проверяется.
 
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import type { ReactElement } from 'react';
 import { parseHTML } from 'linkedom';
-import type { AgentInfo, Persona } from '../types';
+import type { AgentInfo, Persona, Project } from '../types';
 
 const { window: win, document: doc } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
 Object.assign(win, {
@@ -185,6 +186,8 @@ type ComposerOverrides = {
   canPickCompanion?: boolean;
   onCompanionChange?: (() => void) | undefined;
   companionLocked?: boolean;
+  project?: Project | null;
+  personas?: Persona[];
 };
 
 function renderComposer(props: ComposerOverrides & { sessionId: string }): void {
@@ -222,5 +225,31 @@ describe('Composer: селектор собеседника один, гейты
     expect(countSel(), 'при locked селекторов больше одного').toBe(1);
     expect(selEl().getAttribute('disabled'), 'при locked триггер не выключен').not.toBeNull();
     expect(textOf(), 'при locked нет причины в разметке').toContain(COMPANION_LOCKED_HINT);
+  });
+});
+
+// Хвост Ч4 (п.17 карты): sharedProject — «проект общий», а не «я участник». У ВЛАДЕЛЬЦА
+// общего проекта (myRole='owner') глобальные персоны убраны так же, как у участника.
+// Мутация «вернуть sharedProject={isMember}» в Composer краснит первый кейс: owner не
+// участник, и Артём вернулся бы в список
+const SHARED_OWNER = { id: 'proj-shared', name: 'Общий', myRole: 'owner' } as Project;
+
+describe('Composer: владелец общего проекта — глобальные персоны убраны (п.17 карты)', () => {
+  it('владелец (myRole=owner): группы «Глобальные» нет, пояснение есть, команда проекта на месте', async () => {
+    renderComposer({
+      sessionId: 'owner-1', project: SHARED_OWNER,
+      personas: [PERSONA, GLOBAL_PERSONA],
+    });
+    await click(selEl());
+    expect(textOf(), 'у владельца общего проекта в списке есть глобальная персона').not.toContain('Артём');
+    expect(textOf(), 'нет пояснения, почему группы «Глобальные» нет').toContain('Глобальные персоны в общем проекте недоступны');
+    expect(textOf(), 'своей команды в общем проекте не видно').toContain('Светлана');
+  });
+
+  it('личный проект (myRole нет): глобальная персона на месте', async () => {
+    renderComposer({ sessionId: 'own-1', personas: [PERSONA, GLOBAL_PERSONA] });
+    await click(selEl());
+    expect(textOf(), 'в личном проекте глобальная персона скрыта').toContain('Артём');
+    expect(textOf(), 'в личном проекте пояснение про общий проект не к месту').not.toContain('в общем проекте недоступны');
   });
 });

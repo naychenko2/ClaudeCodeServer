@@ -1,0 +1,16 @@
+data: {"id":"chatcmpl-8c13f2da803047d5","object":"chat.completion.chunk","created":1796807563,"model":"qwen3.8-27b","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}],"prompt_token_ids":null,"prompt_text":null}
+
+data: {"id":"chatcmpl-8c13f2da803047d5","object":"chat.completion.chunk","created":1796807563,"model":"qwen3.8-27b","choices":[{"index":0,"delta":{"tool_calls":[{"id":"chatcmpl-tool-bf8bd8a64562a0a8","type":"function","index":0,"function":{"name":"get_time"}}]},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-8c13f2da803047d5","object":"chat.completion.chunk","created":1796807563,"model":"qwen3.8-27b","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"tz\": \""}}]},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-8c13f2da803047d5","object":"chat.completion.chunk","created":1796807563,"model":"qwen3.8-27b","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"Europe/Mos"}}]},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-8c13f2da803047d5","object":"chat.completion.chunk","created":1796807563,"model":"qwen3.8-27b","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"cow"}}]},"logprobs":null,"finish_reason":null,"token_ids":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-8c13f2da803047d5","object":"chat.completion.chunk","created":1796807563,"model":"qwen3.8-27b","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"}"}}]},"logprobs":null,"finish_reason":"tool_calls","stop_reason":null,"token_ids":null,"weight_versions":null}],"kv_transfer_params":null}
+
+data: {"id":"chatcmpl-8c13f2da803047d5","object":"chat.completion.chunk","created":1796807563,"model":"qwen3.8-27b","choices":[],"usage":{"prompt_tokens":197,"total_tokens":226,"completion_tokens":29,"prompt_tokens_details":{"cached_tokens":0,"created_cache_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}},"system_fingerprint":"vllm-0.34.0-tp2-6b3aa384"}
+
+data: [DONE]
+

@@ -120,8 +120,11 @@ export const TEAM_MECHANICS: TeamMechanic[] = [
     requiredSkill: 'oh-my-claudecode:autopilot',
   },
   {
-    id: 'implementMode', group: 'Сделать', name: 'Командная реализация', shortName: 'КР', icon: Users, cost: 3,
-    desc: 'Штаб фичи: план, задачи, исполнители', placeholder: 'Что реализовать командой?…',
+    // ADR-043 §1.6: меню предлагает ЗАПУСК фичи командой (включение режима = старт фичи
+    // в текущем чате), а не абстрактный «режим»; id не меняется — по нему ходят REST
+    // включения и детект старых карточек
+    id: 'implementMode', group: 'Сделать', name: 'Запустить фичу командой', shortName: 'КР', icon: Users, cost: 3,
+    desc: 'Фича стартует в этом чате: штаб, план, задачи и волны', placeholder: 'Что реализовать командой?…',
     requiredSkill: null,
   },
   {
@@ -160,6 +163,44 @@ export function teamMechanic(id: TeamMechanicId): TeamMechanic {
   return TEAM_MECHANICS.find(m => m.id === id)!;
 }
 
+// === Состав меню по контексту чата (ADR-043 §1.6/П9) ===
+
+// Контекст чата — единственный вход скрытия механик. staff — режим «Командная
+// реализация» включён (чат-штаб); key — ключевой чат фичи (curator/key в индексе
+// фич, без штаба); normal — обычный чат, показывается всё
+export type TeamChatKind = 'staff' | 'key' | 'normal';
+
+// Рабочие механики-одноходовки (П9): в штабе/ключевом чате фичи скрыты. Там любая
+// работа идёт задачей фичи (гейт координатора), и одноходовки упирались бы в отказы
+// инструментов, не сделав ничего. implementMode не в списке: новая вводная в штабе —
+// легальный вход, а в ключевом чате без штаба он и есть способ штабом стать.
+// Обычный чат не фильтруется вовсе («обычный чат не меняем»)
+const WORK_MECHANIC_IDS: ReadonlySet<TeamMechanicId> = new Set(['autopilot', 'implement', 'qa']);
+
+// Обсуждающие механики (§1.6): их ход обязан кончиться исходом обсуждения —
+// фича заведена или явный отказ. Список — зеркало DiscussionMechanicPrefixes на бэке
+// (TeamProtocolMarkers): фронт отвечает за обвязку, бэк — за детект по префиксу хода
+export const DISCUSSION_MECHANIC_IDS: ReadonlySet<TeamMechanicId> = new Set([
+  'discuss', 'panel', 'consensus', 'interview', 'review', 'redteam', 'trace', 'sci',
+]);
+
+// Механики для меню в чате с данным контекстом. Порядок — реестра (по ключу в
+// TEAM_MECHANICS), фильтрация позиций не переупорядочивает
+export function mechanicsForChat(chat: TeamChatKind): TeamMechanic[] {
+  return TEAM_MECHANICS.filter(m => chat === 'normal' || !WORK_MECHANIC_IDS.has(m.id));
+}
+
+// Ключевой чат фичи — по контракту feature.keySessionId (маршрут докладов), а не по
+// виду связи chats: вид key в связях не отдаётся вовсе (ADR-031 §1 — ключевой приходит
+// как curator/orchestrator), а curator есть и у чатов, чей ключевой — другой чат цепочки
+// (ревью R-B3D2). rows — срез featureOf sessionId (lib/featuresIndex)
+export function isFeatureKeyChat(
+  rows: ReadonlyArray<{ feature: { keySessionId: string | null } }>,
+  sessionId: string,
+): boolean {
+  return rows.some(r => r.feature.keySessionId === sessionId);
+}
+
 // Фиксированное начало обвязки дискуссии — по нему же детектится бейдж в ленте
 const DISCUSS_PREFIX = 'Обсуди со мной и командой вопрос';
 
@@ -177,12 +218,25 @@ function quoteTopic(t: string): string {
   return `"${safe}"`;
 }
 
-/**
- * Собирает текст хода для механики. Тема берётся из композера; настройки — из раскрывашки.
- * Для autopilot цикл «до готово» включается ОТДЕЛЬНО (PUT /chats/{id}/loop) —
- * в тексте хода это не отражается.
- */
-export function buildTeamTurnText(
+// Обвязка исхода обсуждения (ADR-043 §1.6): обсуждающая механика обязана кончиться
+// исходом — фича заведена (`<team:outcome feature="…"/>`) или явный отказ
+// (`<team:outcome declined>причина</team:outcome>`). Едет ХВОСТОМ хода отдельным
+// абзацем: префикс команды остаётся первым — по нему сервер опознаёт обсуждение
+// (IsDiscussionMechanic), а модели закрывать обсуждение исходом проще последней
+// инструкцией. Маркер сервер ищет вне код-блоков, поэтому просим не цитировать его
+// примером и ставить последней строкой. Подставляемого значения-заглушки в тексте нет
+// (ревью R-B3D2): модель копирует примеры дословно, сервер принял бы «id_эпика» за
+// настоящий исход (OutcomeFeatureRegex берёт значение как есть) и карточку не поставил
+// бы; формат описывается словами, id — только реальный, из ответа tasks_start_feature
+export const TEAM_OUTCOME_SUFFIX = [
+  'Обсуждение обязано кончиться исходом — без него сервер поставит карточку «завести фичу?».',
+  'Фича заведена и запущена командой tasks_start_feature — поставь в самом конце ответа маркер: самозакрывающийся тег team:outcome с атрибутом feature в двойных кавычках, где точный id эпика из ответа tasks_start_feature.',
+  'Фича не нужна — поставь в конце ответа маркер <team:outcome declined>короткая причина</team:outcome>.',
+  'Маркер — последней строкой ответа, вне код-блоков и без цитирования примером.',
+].join('\n');
+
+// Команда механики без обвязки исхода — единая точка для билдера и тестов
+function buildMechanicCommand(
   id: TeamMechanicId,
   topic: string,
   s: TeamMechanicSettings,
@@ -258,6 +312,23 @@ export function buildTeamTurnText(
   }
 }
 
+/**
+ * Собирает текст хода для механики. Тема берётся из композера; настройки — из раскрывашки.
+ * Для autopilot цикл «до готово» включается ОТДЕЛЬНО (PUT /chats/{id}/loop) —
+ * в тексте хода это не отражается. Обсуждающие механики (discuss, panel, consensus,
+ * interview, review, redteam, trace, sci) дополнительно получают обвязку исхода:
+ * ход обязан кончиться `<team:outcome …/>` или карточкой «завести фичу?» с сервера.
+ */
+export function buildTeamTurnText(
+  id: TeamMechanicId,
+  topic: string,
+  s: TeamMechanicSettings,
+  chatContext?: string,
+): string {
+  const base = buildMechanicCommand(id, topic, s, chatContext);
+  return DISCUSSION_MECHANIC_IDS.has(id) ? `${base}\n\n${TEAM_OUTCOME_SUFFIX}` : base;
+}
+
 // Детект механики по тексту отправленного сообщения — для бейджа в ленте
 // (аналог lib/ultrawork.ts: фронт распознаёт то же правило сам, история хранит исходный текст)
 const DETECT_PREFIXES: ReadonlyArray<[string, TeamMechanicId]> = [
@@ -326,10 +397,26 @@ function plural(n: number, one: string, few: string, many: string): string {
   return many;
 }
 
+// JSON-аргументы механики: срез от первой { до ПАРНОЙ закрывающей скобки — с учётом
+// строк и escape внутри значений. Обвязка исхода едет хвостом хода отдельным абзацем,
+// поэтому срез до конца текста ломал JSON.parse и терял args целиком (ревью R-B3D2);
+// разбор аргументов не зависит от хвоста. Незакрытый/битый JSON — пустые args
 function parseJsonArgs(text: string): Record<string, unknown> {
-  const i = text.indexOf('{');
-  if (i === -1) return {};
-  try { return JSON.parse(text.slice(i)) as Record<string, unknown>; } catch { return {}; }
+  const start = text.indexOf('{');
+  if (start === -1) return {};
+  let depth = 0, inString = false, escaped = false, end = -1;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}') { depth--; if (depth === 0) { end = i + 1; break; } }
+  }
+  if (end === -1) return {};
+  try { return JSON.parse(text.slice(start, end)) as Record<string, unknown>; } catch { return {}; }
 }
 
 function quotedTopic(text: string): string {

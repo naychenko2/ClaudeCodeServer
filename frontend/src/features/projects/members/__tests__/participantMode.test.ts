@@ -97,7 +97,7 @@ vi.mock('../../../../components/ui/Button', async () => {
 import { MembersStack } from '../MembersStack';
 import { OwnerSettingsNotice } from '../OwnerSettingsNotice';
 import {
-  ACCESS_REVOKED_TITLE, accessRevokedOwnerLine, canCreateChats, canWriteTasks, composerExecBlocked, guardTurnAction, ownerDecisionDeniedReason, taskWriteDeniedReason, TASK_WRITE_DENIED, turnDeniedReason, participantComposerGate, participantComposerText,
+  ACCESS_REVOKED_TITLE, accessRevokedOwnerLine, canCreateChats, canWriteTasks, composerExecBlocked, guardTurnAction, isSharedProject, ownerDecisionDeniedReason, taskWriteDeniedReason, TASK_WRITE_DENIED, turnDeniedReason, participantComposerGate, participantComposerText,
 } from '../participantGate';
 
 type FN = InstanceType<typeof FakeNode>;
@@ -288,7 +288,42 @@ describe('входы запуска хода вне композера (гейт
     const src = readFileSync(new URL('../../../../components/Composer.tsx', import.meta.url), 'utf8');
     expect(src).toContain('const isMember = isParticipant(project);');
     expect(src).toContain('participant={isMember}');
-    expect(src).toContain('sharedProject={isMember}');
+    // Хвост Ч4 (п.17 карты): sharedProject — признак «проект общий» (включая владельца),
+    // а не «я участник»: мутация «вернуть isMember» краснит это утверждение
+    expect(src).toContain('const isShared = isSharedProject(project);');
+    expect(src).toContain('sharedProject={isShared}');
+    // Блок чипов (MobileContextChips) переехал из Composer в ChatPanel (ДР-2, cb5575f8f):
+    // объектного литерала `sharedProject: isShared,` в Composer больше нет. Признак
+    // «проект общий» пикеру «Чем отвечает» (MobileModelChip.answerBy) передаёт ChatPanel
+    const panel = readFileSync(new URL('../../../../components/ChatPanel.tsx', import.meta.url), 'utf8');
+    // Z-6 (хвост R-ДР1, п.4): инвариант сужен до литерала MobileModelChip.answerBy.
+    // Раньше подстрока искалась по всему файлу — строка, переехавшая в мёртвый код
+    // или другой объект, давала бы зелёный тест. Срез — сам литерал answerBy={{ … }}
+    // со счётчиком скобок (R-Z6 минор 5): поиск первого /> после имени элемента
+    // оборвал бы срез раньше на вложенном JSX в других пропсах (icon={<X />})
+    // и тест покраснел бы ложно.
+    const chipAt = panel.indexOf('<MobileModelChip');
+    expect(chipAt, 'элемент MobileModelChip в ChatPanel').toBeGreaterThan(-1);
+    const answerByAt = panel.indexOf('answerBy={{', chipAt);
+    expect(answerByAt, 'проп answerBy у MobileModelChip').toBeGreaterThan(chipAt);
+    let depth = 0;
+    let answerByEnd = -1;
+    for (let i = answerByAt + 'answerBy'.length; i < panel.length; i++) {
+      const ch = panel[i];
+      if (ch === '{') depth++;
+      else if (ch === '}' && --depth === 0) { answerByEnd = i; break; }
+    }
+    expect(answerByEnd, 'закрытие литерала answerBy').toBeGreaterThan(answerByAt);
+    expect(panel.slice(answerByAt, answerByEnd + 1)).toContain('sharedProject: isSharedProject(project),');
+  });
+
+  it('isSharedProject: общий для всех ролей, включая владельца; личный проект — нет', () => {
+    // Мутация «вернуть isParticipant» (только editor/reader) краснит строку с own
+    expect(isSharedProject(own)).toBe(true);
+    expect(isSharedProject(editor)).toBe(true);
+    expect(isSharedProject(reader)).toBe(true);
+    expect(isSharedProject(base)).toBe(false);
+    expect(isSharedProject(null)).toBe(false);
   });
 
   it.each(entries)('%s: владелец и обычный проект проходят', (name) => {

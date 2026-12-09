@@ -17,6 +17,8 @@ import { addDaysIso, DEFAULT_BOARD_COLUMNS, ensureTasksLoaded, expandRecurringTa
 import { useIsMobile } from '../../lib/breakpoints';
 import { AgendaIcon, BoardIcon, IconViewSwitcher, MonthIcon, SHARED_TASK_LABEL, WeekIcon } from './bits';
 import { TaskDetailsModal } from './TaskDetailsModal';
+import { TaskDetailsPane } from './TaskDetailsPane';
+import { openChatById } from '../../lib/openChat';
 import { CalendarMonth } from './CalendarMonth';
 import { CalendarWeek } from './CalendarWeek';
 import { CalendarAgenda } from './CalendarAgenda';
@@ -77,6 +79,9 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
     const v = localStorage.getItem(VIEW_KEY);
     return v === 'week' || v === 'agenda' || v === 'board' ? v : 'month';
   });
+  // Х4: CalendarWeek на телефоне не показываем — сохранённый вид «Неделя»
+  // на мобиле рисуется как «Месяц» (десктопу вид остаётся как сохранён)
+  const effectiveView: CalView = isMobile && view === 'week' ? 'month' : view;
   // Последний НЕ-доска вид — куда вернуться по «назад» из доски
   const lastNonBoardView = useRef<CalView>(view === 'board' ? 'month' : view);
   useEffect(() => {
@@ -146,9 +151,9 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
 
   // Задачи для календаря: реальные + вычисленные будущие повторы (virtual) в видимом окне
   const calendarTasks = useMemo(() => {
-    const { from, to } = visibleRange(view, navDate);
+    const { from, to } = visibleRange(effectiveView, navDate);
     return expandRecurringTasks(tasks, from, to);
-  }, [tasks, view, navDate]);
+  }, [tasks, effectiveView, navDate]);
 
   const handleOpenTask = (task: Task) => {
     // Клик по виртуальному повтору открывает единственный реальный экземпляр серии
@@ -184,6 +189,18 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
   const personalTask = personalTaskId
     ? allTasks.find(t => t.id === personalTaskId) ?? null
     : null;
+
+  // Х4: мобила — карточка задачи вложенным экраном; «назад» возвращает в календарь
+  const closePersonalTask = () => { setPersonalTaskId(null); setPersonalEdit(false); };
+  // Чат исполнителя — тот же хелпер, что у TaskDetailsModal: после состоявшегося
+  // перехода экран закрываем, иначе он остался бы под открытым чатом
+  const handleOpenSession = async (sessionId: string) => {
+    const opened = await openChatById(sessionId, {
+      missingTitle: 'Чат задачи',
+      missingBody: 'Чат не найден — возможно, он удалён',
+    });
+    if (opened) closePersonalTask();
+  };
 
   const filterChip = (key: string, label: string, dot?: string, icon?: ReactNode) => {
     const active = groupFilter === key;
@@ -229,11 +246,11 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
     </div>
   );
 
-  const currentView = view === 'board' ? (
+  const currentView = effectiveView === 'board' ? (
     <TaskBoard tasks={tasks} columns={DEFAULT_BOARD_COLUMNS} projectsById={projectsById} onOpenTask={handleOpenTask} isMobile={isMobile} />
-  ) : view === 'month' ? (
+  ) : effectiveView === 'month' ? (
     <CalendarMonth tasks={calendarTasks} projectsById={projectsById} navDate={navDate} onNavigate={setNavDate} onOpenTask={handleOpenTask} onQuickCreate={iso => setCreateDialog({ date: iso })} isMobile={isMobile} />
-  ) : view === 'week' ? (
+  ) : effectiveView === 'week' ? (
     <CalendarWeek tasks={calendarTasks} projectsById={projectsById} navDate={navDate} onNavigate={setNavDate} onOpenTask={handleOpenTask} isMobile={isMobile} />
   ) : (
     <CalendarAgenda tasks={calendarTasks} projectsById={projectsById} onOpenTask={handleOpenTask} isMobile={isMobile} />
@@ -243,31 +260,48 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
     <PageCanvas>
       <HubHeader value="calendar" onTab={onHubTab} auth={auth} onLogout={onLogout} />
 
-      {/* Мобила: переключатель вида и фильтры закреплены над скролл-областью */}
-      {isMobile && (
-        <div style={{ flexShrink: 0, padding: '12px 16px 10px', borderBottom: `1px solid ${C.borderLight}` }}>
-          <div style={{ marginBottom: 12 }}>
-            <IconViewSwitcher<CalView>
-              value={view}
-              options={(['month', 'week', 'agenda', 'board'] as CalView[]).map(v => ({
-                value: v, label: VIEW_LABEL[v], icon: <ViewIcon view={v} />,
-              }))}
-              onChange={setView}
-            />
-          </div>
-          {filters}
-        </div>
-      )}
-
-      {isMobile ? (
-        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
-          {/* Предел здесь — страховка для широкого планшета; на телефоне он не достигается,
-              поэтому боковой padding на том же элементе безвреден */}
-          <div style={{ maxWidth: CONTENT_MAX_W, margin: '0 auto', padding: '0 16px', boxSizing: 'border-box' }}>
-            {currentView}
-          </div>
+      {isMobile && personalTask ? (
+        /* Х4: карточка задачи — вложенный экран, а не модалка: заменяет календарь
+           и имеет свой «назад» (screens-hub.md `task`); TaskDetailsModal — только десктоп */
+        <div style={{ flex: 1, minHeight: 0 }}>
+          <TaskDetailsPane
+            key={personalTask.id}
+            task={personalTask}
+            isMobile
+            startInEdit={personalEdit}
+            onBack={closePersonalTask}
+            onOpenSession={handleOpenSession}
+            onDeleted={closePersonalTask}
+          />
         </div>
       ) : (
+        <>
+          {/* Мобила: переключатель вида и фильтры закреплены над скролл-областью */}
+          {isMobile && (
+            <div style={{ flexShrink: 0, padding: '12px 16px 10px', borderBottom: `1px solid ${C.borderLight}` }}>
+              <div style={{ marginBottom: 12 }}>
+                {/* Х4: на телефоне три вида — «Неделя» не показываем (CalendarWeek — десктоп) */}
+                <IconViewSwitcher<CalView>
+                  value={effectiveView}
+                  options={(['month', 'agenda', 'board'] as CalView[]).map(v => ({
+                    value: v, label: VIEW_LABEL[v], icon: <ViewIcon view={v} />,
+                  }))}
+                  onChange={setView}
+                />
+              </div>
+              {filters}
+            </div>
+          )}
+
+          {isMobile ? (
+            <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+              {/* Предел здесь — страховка для широкого планшета; на телефоне он не достигается,
+                  поэтому боковой padding на том же элементе безвреден */}
+              <div style={{ maxWidth: CONTENT_MAX_W, margin: '0 auto', padding: '0 16px', boxSizing: 'border-box' }}>
+                {currentView}
+              </div>
+            </div>
+          ) : (
         // Десктоп (Islands): шапка раздела — на холсте, текущий вид — остров
         // со своим внутренним скроллом (раньше шапка и вид скроллились вместе)
         // Боковые отступы — на внешнем контейнере, полотно несёт только нижний:
@@ -304,11 +338,14 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
           </Island>
         </div>
         </div>
+          )}
+        </>
       )}
 
       {/* Мобила: FAB «+». ЛЕВЫЙ нижний угол — правый занят глобальным AiLauncher (⌘/Ctrl+K),
-          иначе кнопки наложились бы (как и у PersonaEditFab). */}
-      {isMobile && (
+          иначе кнопки наложились бы (как и у PersonaEditFab). При открытом вложенном
+          экране (карточка задачи) не показываем — он заменяет календарь целиком. */}
+      {isMobile && !personalTask && (
         <button
           onClick={() => setCreateDialog({})}
           title="Новая задача"
@@ -333,12 +370,14 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
         />
       )}
 
-      {personalTask && (
+      {/* Х4: TaskDetailsModal — только десктоп; на мобиле карточка открыта
+          вложенным экраном выше (c3: модалки в DOM нет) */}
+      {!isMobile && personalTask && (
         <TaskDetailsModal
           task={personalTask}
           isMobile={isMobile}
           startInEdit={personalEdit}
-          onClose={() => { setPersonalTaskId(null); setPersonalEdit(false); }}
+          onClose={closePersonalTask}
         />
       )}
     </PageCanvas>

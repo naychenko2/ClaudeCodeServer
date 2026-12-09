@@ -77,7 +77,15 @@ export function DeployModal({ onClose, resume, minimized, onMinimize, onExpand }
   const baseline = useRef<string | null>(null);
   const stopped = useRef(false);
 
-  useEffect(() => () => { stopped.current = true; setDeployInProgress(false); }, []);
+  // StrictMode (main.tsx): mount → cleanup → setup. Флаг обязан восстанавливаться
+  // в setup-фазе: иначе после remount опрос выкатки завершается на первом круге,
+  // и окно никогда не видит ни прогресса, ни итога (образец — usePaymentReminder.ts).
+  // setDeployInProgress(false) в cleanup безопасен: при remount эффект [phase] ниже
+  // восстанавливает флаг по фактической фазе.
+  useEffect(() => {
+    stopped.current = false;
+    return () => { stopped.current = true; setDeployInProgress(false); };
+  }, []);
 
   // Пока идёт выкатка, интерфейс вокруг должен помолчать: продукт остановлен намеренно, и
   // «Офлайн» в индикаторе связи с плашкой «Доступно обновление» — правда, которая сейчас

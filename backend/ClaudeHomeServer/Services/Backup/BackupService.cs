@@ -62,11 +62,7 @@ public class BackupService(
     {
         var options = BackupOptions.From(config);
         if (!options.Enabled) return false;
-
-        var state = LoadState();
-        if (state.LastSuccessAt is null) return true;
-
-        return DateTime.Now - state.LastSuccessAt.Value >= TimeSpan.FromHours(options.IntervalHours);
+        return options.IsDue(LoadState().LastSuccessAt, DateTime.Now, DateTimeOffset.UtcNow);
     }
 
     /// <summary>Снять снапшот. Журнал для виджета пишет само ядро (BackupCore).</summary>

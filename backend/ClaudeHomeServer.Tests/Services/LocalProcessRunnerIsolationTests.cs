@@ -1260,13 +1260,33 @@ public class LocalProcessRunnerIsolationTests
             // Гашение по выходу приходит с задержкой (Exited + Task.Run — то, из-за чего
             // шов фиксируется на запуске): ждём первый отказ ЯВНО, иначе запись могла бы
             // не существовать к моменту следующего запуска и повтор не обязан случиться.
-            (await Task.WhenAny(firstFailed.Task, Task.Delay(TimeSpan.FromSeconds(10))))
-                .Should().Be(firstFailed.Task, "гашение по выходу дошло до шва");
+            // Ждём СОБЫТИЕ из шва; таймер — только предохранитель с щедрым потолком:
+            // под нагрузкой хоста (load1 > 100) фоновый поток запаздывает на минуты,
+            // и дефолтные 10 с давали флак (дефект 45367c26).
+            (await Task.WhenAny(firstFailed.Task, Task.Delay(TimeSpan.FromSeconds(60))))
+                .Should().Be(firstFailed.Task,
+                    "гашение по выходу дошло до шва (предохранитель 60 с: под нагрузкой Exited+Task.Run запаздывает)");
 
-            // Следующий успешный запуск — момент повтора (шина жива, обёртка работала)
+            // Отложенная запись регистрируется ПОСЛЕ броска шва (RunDeferredStop → catch →
+            // DeferStop), а firstFailed ставится ДО броска: одного ожидания события мало —
+            // повтор следующего запуска (Task.Run(RetryDeferredStops)) успевал сделать снимок
+            // ещё пустого списка, и запись ждала своего 5-минутного таймера (гонка находилась
+            // при расследовании дефекта 627d7933: тест краснел 5 раз из 5 при наличии рядом
+            // новых тест-кейсов, сдвигавших потоковое расписание). Ждём саму запись.
+            var entryDeadline = DateTime.UtcNow.AddSeconds(10);
+            while (!LocalProcessRunner.HasDeferredStopForTests(ourUnit) && DateTime.UtcNow < entryDeadline)
+                await Task.Delay(10);
+            LocalProcessRunner.HasDeferredStopForTests(ourUnit).Should().BeTrue(
+                "отложенная запись зарегистрирована до следующего запуска — иначе повтор не обязателен");
+
+            // Следующий успешный запуск — момент повтора (шина жива, обёртка работала).
+            // Повтор идёт через Task.Run(RetryDeferredStops) в ранере (LocalProcessRunner.cs:76) —
+            // фоновый поток, под нагрузкой его запуск запаздывает; ждём событие шва,
+            // таймер лишь предохранитель.
             using var p2 = StartPinned(options, Sh("echo следующий"), bus: true);
-            (await Task.WhenAny(retried.Task, Task.Delay(TimeSpan.FromSeconds(10))))
-                .Should().Be(retried.Task, "следующий успешный запуск повторяет отложенное гашение");
+            (await Task.WhenAny(retried.Task, Task.Delay(TimeSpan.FromSeconds(60))))
+                .Should().Be(retried.Task,
+                    "следующий успешный запуск повторяет отложенное гашение (предохранитель 60 с: Task.Run(RetryDeferredStops) под нагрузкой запаздывает)");
             Volatile.Read(ref ours).Should().Be(2,
                 "отказ кладёт unit один раз: повтор ровно один на запуск");
 

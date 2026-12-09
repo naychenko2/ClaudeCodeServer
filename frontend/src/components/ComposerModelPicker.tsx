@@ -1,4 +1,4 @@
-import { Sparkles, Gem, Brain, Feather, Lock, Zap, Cpu } from 'lucide-react';
+import { Sparkles, Gem, Brain, Feather, Lock, Zap, Cpu, Check } from 'lucide-react';
 import { useModels, modelProvider, providerLabel, providerCapsByKey, providerAvailable, modelLabel, useDefaultModelOption,
   modelFamily, modelRowLabel, versionHint,
   USAGE, type UsageKey } from '../lib/models';
@@ -7,7 +7,11 @@ import { effortLabel } from '../lib/effort';
 import { WindowBadge } from './ModelPicker';
 import { ComposerMenu, type ComposerMenuGroup } from './ComposerMenu';
 import { ComposerEffortPanel, EffortBars } from './ComposerEffortPanel';
-import { C, FONT, FS, SP } from '../lib/design';
+import { C, FONT, FS, R, SP } from '../lib/design';
+// Badge — прямо из файла, не из барреля './ui': баррель тянет IconButton с
+// document.head.appendChild на уровне модуля, а этот файл импортируют и тесты
+// без DOM (sharedProjectModelAndCompanion)
+import { Badge } from './ui/Badge';
 
 // Выбор модели и усилия в полосе контролов композера — одна плашка «модель · усилие»:
 // усилие — настройка модели, отдельной кнопкой оно лишь ело место в полосе. В меню
@@ -138,9 +142,11 @@ function groupLabel(key: string): string {
   return key === LOCAL_GROUP ? 'Локальные' : providerLabel(key);
 }
 
-export function ComposerModelPicker({ value, onChange, started, isMobile, compact,
-  usage = USAGE.chatNew, showFreezeNote, effort, onEffortChange, showEffortLabel = true,
-  maxTriggerWidth, participant }: Props) {
+// Ч4: сборка списка моделей для ДВУХ форм — поповера (ComposerMenu) и встраиваемого вида
+// (ModelPickerList, вкладка «Модель» шторки «Чем отвечает»). Один источник: группы, шапка
+// «По умолчанию», пометки переноса, выключение строк у участника.
+export function useModelGroups(value: string | null | undefined, started: boolean | undefined,
+  participant: boolean | undefined, usage: UsageKey) {
   const models = useModels();
   const defaultOption = useDefaultModelOption(usage);
 
@@ -151,7 +157,9 @@ export function ComposerModelPicker({ value, onChange, started, isMobile, compac
     const provider = m.provider ?? 'claude';
     return !provider.endsWith('-direct') && providerAvailable(provider);
   });
-  if (selectable.length === 0) return null;
+  // Пустой список не обрываем здесь: хук читают два потребителя (ComposerModelPicker
+  // гейтит пустой список своим early return, ModelPickerList в AnswerBySheet рисует
+  // пустые группы). Null из хука ломал бы деструктурирование у обоих.
 
   // «По умолчанию» лежит в каталоге как value '', а в сессии тот же смысл несёт null —
   // без нормализации активная строка не подсвечивалась бы вовсе
@@ -242,6 +250,84 @@ export function ComposerModelPicker({ value, onChange, started, isMobile, compac
     }),
   }));
 
+  return { selectable, groups: [...defaultGroup, ...groups], defaultOption, current, currentProvider };
+}
+
+// Ч4: встраиваемый список моделей без поповера — вкладка «Модель» шторки «Чем отвечает».
+// Строки 48: значок тира/класса, имя, цена, окно; выбранная строка — подложка bgSelected
+// и галка; заголовки групп и пометки переноса — те же, что у поповера (один источник
+// useModelGroups). Участнику строки выключены (participant).
+export function ModelPickerList({ value, onChange, started, participant, usage = USAGE.chatNew }: {
+  value?: string | null;
+  onChange: (model: string) => void;
+  started?: boolean;
+  participant?: boolean;
+  usage?: UsageKey;
+}) {
+  const { groups, current } = useModelGroups(value, started, participant, usage);
+  return (
+    <div data-model-picker-list="" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+      {groups.map(g => (
+        <div key={g.key}>
+          {g.label && (
+            <div style={{
+              padding: `${SP.sm}px 10px 3px`, fontSize: FS.xs, fontWeight: 700, color: g.accent ? C.accent : C.textMuted,
+              textTransform: 'uppercase', letterSpacing: '0.06em', fontFamily: FONT.sans,
+            }}>{g.label}</div>
+          )}
+          {g.note && (
+            <div style={{ padding: `0 10px ${SP.xs}px`, fontSize: FS.xs, color: C.textMuted, fontFamily: FONT.sans, lineHeight: 1.35 }}>
+              {g.note}
+            </div>
+          )}
+          {g.items.map(item => {
+            const active = item.value === current;
+            return (
+              <button
+                key={item.value}
+                type="button"
+                disabled={item.disabled}
+                data-model-row={item.value || '__default'}
+                aria-pressed={active}
+                onClick={() => onChange(item.value)}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: SP.sm, width: '100%', minHeight: 48,
+                  padding: `8px 10px`, border: 'none', borderRadius: R.lg, boxSizing: 'border-box',
+                  background: active ? C.bgSelected : 'transparent',
+                  cursor: item.disabled ? 'default' : 'pointer', opacity: item.disabled ? 0.5 : 1,
+                  textAlign: 'left',
+                }}
+              >
+                {item.icon}
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span style={{
+                    display: 'block', fontSize: FS.md, fontWeight: 600, color: C.textHeading, fontFamily: FONT.sans,
+                    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                  }}>{item.label}</span>
+                  {item.description && (
+                    <span style={{ display: 'block', fontSize: FS.xs, color: C.textMuted, marginTop: 1, lineHeight: 1.35, fontFamily: FONT.sans }}>
+                      {item.description}
+                    </span>
+                  )}
+                </span>
+                {item.price && <Badge size="xs" tone="neutral">{item.price}</Badge>}
+                {item.badge}
+                {active && <Check size={15} strokeWidth={2.5} stroke={C.accent} style={{ flexShrink: 0 }} />}
+              </button>
+            );
+          })}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function ComposerModelPicker({ value, onChange, started, isMobile, compact,
+  usage = USAGE.chatNew, showFreezeNote, effort, onEffortChange, showEffortLabel = true,
+  maxTriggerWidth, participant }: Props) {
+  const { selectable, groups, defaultOption, current } = useModelGroups(value, started, participant, usage);
+  if (selectable.length === 0) return null;
+
   // Уровень усилия в плашке — столбиками, словом он только в тултипе и в меню
   const effortValue = effort ?? '';
   const frozen = !!started && (showFreezeNote ?? true);
@@ -255,7 +341,7 @@ export function ComposerModelPicker({ value, onChange, started, isMobile, compac
   return (
     <ComposerMenu
       value={current}
-      groups={[...defaultGroup, ...groups]}
+      groups={groups}
       onChange={onChange}
       triggerIcon={currentAlias
         ? <AliasIcon role={currentAlias.role} />

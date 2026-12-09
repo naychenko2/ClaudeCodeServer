@@ -46,6 +46,7 @@
 
 **features/** — [spheres.md](features/spheres.md) (сферы: зоны персоны, две полки памяти, граница MVP),
 [local-model-stats.md](features/local-model-stats.md) (статистика локальных моделей: панель «Локальные модели», кольцо Ctx, строка ожидания GPU в карточках, включение на деве),
+[local-model-external-access.md](features/local-model-external-access.md) (внешний доступ к локальной модели: фасад `/ext/llm` — Anthropic и OpenAI под ключом площадки `ccsk_…`, квоты и расход, отказы, ops-чек-лист Caddy),
 [audio-editor.md](features/audio-editor.md) (редактор звука: режимы
 Голос / Музыка / Обработка, поставщики, нити и версии, «Голоса», склейка и монтаж, агент),
 [video-editor.md](features/video-editor.md) (редактор видео: сцены, фильм, сборка, агент `video_*`),
@@ -163,6 +164,7 @@ MF-remote, нейтральные Core-швы `Services.Higgsfield` / `Services.
 [ADR-033](adr/ADR-033-turn-auto-resume.md) (авто-возобновление ходов после рестарта сервера: фоновый `TurnAutoResumeService` с прогревом, снимок кандидатов из `Working` в `LoadSessions`, сторож crash-loop, фронт-ветка `server_restart` в `ChatItemView`; за флагом `turn-auto-resume`),
 [ADR-041](adr/ADR-041-child-mode.md) (детский режим: ребёнок = `user` с профилем `ChildMode`, allow-list с отказом по умолчанию по эндпоинтам, хабу и MCP, лимиты и бюджет на запуске хода, «Уроки» только по API-ключу; таблицы путей И1/И2 и контракт `/api/child/*`),
 [ADR-042](adr/ADR-042-local-model-light-profile-always.md) (на локальной модели облегчённый контекст включается всегда, флаг персоны на ней не действует; потери профиля и их компенсации),
+[ADR-043](adr/ADR-043-feature-team-unified-loop.md) (единый контур фичи и штаба: штаб — исполнительный движок фичи, стадия и волна вычисляются из задач, директива оркестратора на одном предикате с гейтом, один будильник на фичу с бюджетом; таблицы путей I2/I3 и разрез по волнам),
 [model-resolution-and-fallback.md](adr/model-resolution-and-fallback.md) — приложение к ADR-007
 (резолв модели и фолбэк хода по цепочке),
 [specialties-personalization-review.md](adr/specialties-personalization-review.md) — приложение

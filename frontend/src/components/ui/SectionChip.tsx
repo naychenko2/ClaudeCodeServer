@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { Check, ChevronDown, Link2 } from 'lucide-react';
-import { C, FONT, FS, R, SHADOW, SP } from '../../lib/design';
+import { C, FONT, FS, R, SHADOW, SP, TB } from '../../lib/design';
+import { useIsMobile } from '../../lib/breakpoints';
 import { Menu, MenuItem, MenuSep } from './Menu';
 import { ICON_SIZE, ICON_STROKE } from './icons';
 
@@ -60,7 +61,7 @@ if (typeof document !== 'undefined' && !document.getElementById('cc-section-chip
   document.head.appendChild(el);
 }
 
-export function SectionChip({ value, options, allowAll = true, followLabel = SECTION_CHIP_FOLLOW_LABEL, label, onChange, touch }: {
+export function SectionChip({ value, options, allowAll = true, followLabel = SECTION_CHIP_FOLLOW_LABEL, label, onChange, touch, isMobile }: {
   value: SectionChipValue;
   options: readonly SectionChipOption[];
   // «Все разделы» в меню (по умолчанию есть; снимается там, где панель всегда по одному разделу)
@@ -73,7 +74,13 @@ export function SectionChip({ value, options, allowAll = true, followLabel = SEC
   onChange: (v: SectionChipValue) => void;
   // тач-цель: высота 32 (вместо 24) и maxWidth 140 (вместо 150)
   touch?: boolean;
+  // Мобильная ветка каркаса Г: высота 40 (TB.iconHitMobile), цель ≥40×40 с воздухом;
+  // приглушение 0.55 в покое снято (палец, не курсор — «недоступно» на мобиле только opacity 0.7).
+  // Не задан — чип решает сам через useIsMobile; явный false держит десктоп-вид.
+  isMobile?: boolean;
 }) {
+  const detected = useIsMobile();
+  const mobile = isMobile ?? detected;
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const [hover, setHover] = useState(false);
   const btnRef = useRef<HTMLButtonElement | null>(null);
@@ -93,14 +100,17 @@ export function SectionChip({ value, options, allowAll = true, followLabel = SEC
         onClick={() => setAnchor(open ? null : btnRef.current?.getBoundingClientRect() ?? null)}
         style={{
           display: 'inline-flex', alignItems: 'center', gap: SP.xs,
-          height: touch ? SP.xxl : SP.xl, boxSizing: 'border-box', padding: `0 ${SP.sm}px`,
-          maxWidth: touch ? 140 : 150,
-          borderRadius: R.sm, border: 'none',
+          height: mobile ? TB.iconHitMobile : (touch ? SP.xxl : SP.xl), boxSizing: 'border-box',
+          minWidth: mobile ? TB.iconHitMobile : undefined,
+          padding: `0 ${SP.sm}px`,
+          maxWidth: mobile ? undefined : (touch ? 140 : 150),
+          borderRadius: mobile ? R.lg : R.sm,
+          border: 'none',
           background: open ? C.accentMuted : C.bgInset,
           color: open ? C.accent : C.textPrimary,
-          fontSize: FS.xs, fontWeight: 600, fontFamily: FONT.sans,
+          fontSize: mobile ? FS.sm : FS.xs, fontWeight: 600, fontFamily: FONT.sans,
           flexShrink: 0, cursor: 'pointer',
-          opacity: open || hover ? 1 : 0.55,
+          opacity: (mobile || open || hover) ? 1 : 0.55,
           transition: 'opacity 0.12s, background 0.12s, color 0.12s',
         }}
       >

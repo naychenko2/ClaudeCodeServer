@@ -74,3 +74,34 @@ public interface IFeatureStallActionHandler
     // уже погашена CAS'ом, ход-реакции у этого вида нет.
     Task HandleAsync(string ownerId, string featureId, string escalationId, string actionId);
 }
+
+// Вердикт движка на пробуждение фичи (ADR-043 §4, шаг A3): Mine — движок пробуждение забрал
+// (штаб-фича: раздать следующую волну, гейт-карточку «Волна N закрыта» или таймаут волны);
+// NotMine — фича не движковая, вызывающий идёт дальше (общее напоминание).
+public enum FeatureWakeVerdict
+{
+    Mine,
+    NotMine,
+}
+
+// Шов движка фичи (ADR-043 §4, шаг A3): пробуждение (тик FeatureWatchService) спрашивает
+// движок, своя ли это фича. Реализация — в Main (Services/Team/TeamFeatureEngineWake.cs,
+// шаг C2C3); при выключенной Tasks — NoFeatureEngineWake (инвариант I9). В шаге A3 шов
+// ещё НЕ зовётся: без реализации поведение прежнее. Ошибка шва не валит BackgroundService:
+// вызывающая сторона логирует и считает ответ NotMine.
+public interface IFeatureEngineWake
+{
+    // Пробуждение фичи: ownerId — владелец, featureId — эпик, keySessionId — ключевой чат,
+    // nowUtc — момент тика. Движок для штаб-фичи решает сам (волна, гейт-карточка, таймаут
+    // волны), для остального — NotMine.
+    Task<FeatureWakeVerdict> WakeAsync(string ownerId, string featureId, string keySessionId, DateTime nowUtc);
+}
+
+// IFeatureEngineWake при выключенной подсистеме tasks (ADR-043 I9): фич нет — пробуждений
+// нет. Образец — NoFeatureChatLinks (заглушка регистрируется в CoreRegistration при
+// выключенной Tasks); настоящая реализация приедет с C2C3 (TeamFeatureEngineWake).
+public sealed class NoFeatureEngineWake : IFeatureEngineWake
+{
+    public Task<FeatureWakeVerdict> WakeAsync(string ownerId, string featureId, string keySessionId, DateTime nowUtc)
+        => Task.FromResult(FeatureWakeVerdict.NotMine);
+}

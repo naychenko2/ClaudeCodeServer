@@ -7,6 +7,7 @@ import {
 } from 'aihome_shell/kit';
 import { CollapseGroup, SourceDot, IconFolder, IconFolderMove, IconPencil, IconPlus, IconStar, IconTrash } from './shared';
 import { canWriteContent, type ContentDoor } from '../projects/members/contentRights';
+import { EmptyState } from '../../components/ui/EmptyState';
 // Форматирует остаток времени от ISO-строки expiresAt
 const expiryTimeLeft = (expiresAt?: string): { label: string; urgent: boolean } | null => {
   if (!expiresAt) return null;
@@ -81,12 +82,15 @@ function buildTree(notes: NoteSummary[], folderPaths: string[] = []): FolderNode
 
 // Список заметок: источники → дерево папок → заметки. Перенос — drag&drop
 // заметки на папку/заголовок источника (в пределах источника).
-export function NotesList({ notes: notesInput, selectedId, onSelect, onMoved, onCreateInFolder, onDeleted, onIdsRemapped, isMobile, sourceFilter, onOpenFileRef, filtered }: {
+export function NotesList({ notes: notesInput, selectedId, onSelect, onMoved, onCreateInFolder, onDeleted, onIdsRemapped, isMobile, sourceFilter, onOpenFileRef, filtered, flatWhenFiltered }: {
   notes: NoteSummary[];
   selectedId: string | null;
   onSelect: (id: string) => void;
   // Мобайл: инлайн-иконки скрыты, действия — через long-press контекстное меню (как в файлах)
   isMobile?: boolean;
+  // При поиске дерево сменяется плоским списком «заметка · папка» (Х6, макет
+  // hub.html#notes): только на мобиле — десктопному сайдбару дерево удобнее
+  flatWhenFiltered?: boolean;
   // Показать ТОЛЬКО один источник (панель «Заметки» воркспейса: projectId): заметки и
   // папки режутся по нему, шапки групп-источников не рисуются. Комментарии к документам
   // (docGroups) в этом режиме не показываются — они остаются механизмом раздела хаба,
@@ -353,14 +357,16 @@ export function NotesList({ notes: notesInput, selectedId, onSelect, onMoved, on
         } : {})}
         style={{
           display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer',
-          minHeight: 26, boxSizing: 'border-box',
+          // Мобильная строка дерева — 48 (кадр Г, screens-hub.md «Заметки»):
+          // тач-цель и ритм строк хаба
+          minHeight: isMobile ? 48 : 26, boxSizing: 'border-box',
           padding: `0 6px 0 ${24 + depth * 14}px`, borderRadius: R.sm, marginBottom: 1,
           background: active ? C.accentMuted : (hovered && !isMobile ? C.bgSelected : 'transparent'),
           WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none',
         }}
       >
         <span style={{
-          flex: 1, minWidth: 0, fontFamily: FONT.sans, fontSize: 12.5,
+          flex: 1, minWidth: 0, fontFamily: FONT.sans, fontSize: isMobile ? FS.md : 12.5,
           color: active ? C.textHeading : C.textSecondary, fontWeight: active ? 500 : 400,
           whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
         }}>{n.title}</span>
@@ -504,9 +510,10 @@ export function NotesList({ notes: notesInput, selectedId, onSelect, onMoved, on
           {...dropProps(source, node.path)}
           style={{
             cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6,
-            minHeight: 26, boxSizing: 'border-box',
+            // Строка папки — та же мобильная высота 48, что и у заметки
+            minHeight: isMobile ? 48 : 26, boxSizing: 'border-box',
             padding: `0 6px 0 ${10 + depth * 14}px`, borderRadius: R.sm, fontFamily: FONT.sans,
-            fontSize: 12, fontWeight: 500, color: C.textSecondary,
+            fontSize: isMobile ? FS.md : 12, fontWeight: 500, color: C.textSecondary,
             background: isDrop ? C.accentMuted : (hovered && !isMobile ? C.bgSelected : 'transparent'),
             boxShadow: isDrop ? `inset 0 0 0 1.5px ${C.accent}` : 'none',
             WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none',
@@ -575,8 +582,8 @@ export function NotesList({ notes: notesInput, selectedId, onSelect, onMoved, on
           title={ghost ? `${dg.docPath} — документ удалён` : dg.docPath}
           style={{
             cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6,
-            minHeight: 26, boxSizing: 'border-box', padding: '0 6px 0 10px',
-            borderRadius: R.sm, fontFamily: FONT.sans, fontSize: 12, fontWeight: 500,
+            minHeight: isMobile ? 48 : 26, boxSizing: 'border-box', padding: '0 6px 0 10px',
+            borderRadius: R.sm, fontFamily: FONT.sans, fontSize: isMobile ? FS.md : 12, fontWeight: 500,
             color: C.textSecondary, userSelect: 'none',
           }}
         >
@@ -623,8 +630,65 @@ export function NotesList({ notes: notesInput, selectedId, onSelect, onMoved, on
     );
   };
 
-  if (notes.length === 0 && folders.length === 0)
+  // Плоский список при поиске (Х6, макет hub.html#notes): дерево сменяется
+  // плоским списком «заметка · папка» — строка 48, в хвосте папка заметки.
+  // Пустой результат — компактный EmptyState (правило инлайн-поиска хаба)
+  if (flatWhenFiltered && filtered) {
+    const flat = [...notes].sort((a, b) => a.path.localeCompare(b.path, 'ru'));
     return (
+      <div style={{ padding: '4px 8px 20px' }}>
+        {flat.length === 0 ? (
+          <EmptyState
+            compact inline
+            icon={<FileText size={ICON_SIZE.lg} strokeWidth={2} />}
+            title="Ничего не найдено"
+            subtitle="Проверь запрос или сними фильтры — дерево вернётся, когда поиск очищен."
+          />
+        ) : flat.map(n => {
+          const folder = n.path.includes('/') ? n.path.slice(0, n.path.lastIndexOf('/')) : '';
+          const active = n.id === selectedId;
+          return (
+            <button
+              key={n.id}
+              type="button"
+              onClick={() => onSelect(n.id)}
+              title={n.title}
+              style={{
+                display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left',
+                minHeight: 48, boxSizing: 'border-box',
+                padding: '0 10px', borderRadius: R.md, border: 'none', cursor: 'pointer',
+                background: active ? C.accentMuted : 'transparent',
+                fontFamily: FONT.sans, fontSize: FS.md, color: C.textPrimary,
+              }}
+            >
+              <FileText size={ICON_SIZE.sm} strokeWidth={2} style={{ flexShrink: 0, color: C.textMuted }} />
+              <span style={{
+                flex: 1, minWidth: 0, fontWeight: active ? 600 : 500,
+                whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+              }}>{n.title}</span>
+              <span style={{
+                flexShrink: 0, maxWidth: '45%', fontSize: FS.xs, color: C.textMuted, fontFamily: FONT.mono,
+                whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+              }}>{folder || n.sourceLabel}</span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
+  if (notes.length === 0 && folders.length === 0)
+    // Пусто (Х6, screens-hub.md «Заметки»): на мобиле — полный EmptyState с
+    // пояснением про [[ссылки]]; действие («Новая заметка») живёт в шапке раздела.
+    // Десктоп — прежняя текстовая строка сайдбара
+    return isMobile ? (
+      <EmptyState
+        inline
+        icon={<FileText size={ICON_SIZE.lg} strokeWidth={2} />}
+        title="Заметок пока нет"
+        subtitle="Заметка — обычный markdown; [[ссылка]] свяжет её с другими, а граф подхватит связь."
+      />
+    ) : (
       <div style={{ padding: '20px 12px', color: C.textMuted, fontSize: 13, fontFamily: FONT.sans, lineHeight: 1.6 }}>
         Пока нет заметок. Создай первую или попроси ассистента законспектировать что-нибудь.
       </div>
@@ -691,6 +755,12 @@ export function NotesList({ notes: notesInput, selectedId, onSelect, onMoved, on
       {ctxMenu && (
         <div
           onMouseDown={e => e.stopPropagation()}
+          // Симметрично mousedown (R-М2): меню закрывается и на window-touchstart
+          // (:171) — без стопа тап по пункту закрывал меню по touchstart раньше,
+          // чем браузер досылал click, и действие («Переместить в…») не выполнялось
+          // (порядок Pointer Events: pointerdown → touchstart → … → click; слушатель
+          // закрывает меню именно на touchstart, pointerdown его не интересует)
+          onTouchStart={e => e.stopPropagation()}
           onContextMenu={e => e.preventDefault()}
           style={{
             position: 'fixed', top: Math.min(ctxMenu.y, window.innerHeight - 280), left: Math.min(ctxMenu.x, window.innerWidth - 210),

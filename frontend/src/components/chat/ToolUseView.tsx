@@ -390,16 +390,8 @@ export const ToolUseView = memo(function ToolUseView({ item, online = true, onOp
   const failed = item.isError || stageFailed;
   const statusWord = failed ? 'ошибка' : item.bgAborted || aborted ? 'прервано' : hasMedia ? mediaLabel(media) : 'готово';
   const statusClock = showClock ? formatClock(elapsed) : null;
-  // Мобила: итог строкой под шапкой слева — «статус · время», как был
-  const statusText = statusWord + (statusClock ? ` · ${statusClock}` : '');
   const statusColor = failed || item.bgAborted || aborted ? C.dangerText : C.textMuted;
   const totals = totalsText(item.totals);
-  const status = (
-    <>
-      {statusText}
-      {totals && <span style={{ color: C.textMuted }}> · <ProgressCaption text={totals} /></span>}
-    </>
-  );
 
   return (
     // data-tool-id — по нему лента следит, видна ли карточка активного инструмента: видна —
@@ -408,8 +400,9 @@ export const ToolUseView = memo(function ToolUseView({ item, online = true, onOp
       <div
         // Справа — запас под полосу прокрутки ленты: таймер и итог прижаты к правому краю
         // колонки, и полоса-накладка (её ширина в замере 0, рисуется поверх) съедала
-        // последнюю цифру «идёт 1:0». minWidth: 0 — шапка не шире колонки при любом аргументе
-        style={{ padding: `3px ${SP.sm}px 3px 0`, minWidth: 0, display: 'flex', alignItems: 'center', gap: 10, cursor: hasBody ? 'pointer' : 'default' }}
+        // последнюю цифру «идёт 1:0». minWidth: 0 — шапка не шире колонки при любом аргументе.
+        // Ч2: на мобиле строка — тач-цель 48 (раскрывается тапом на месте)
+        style={{ padding: `3px ${SP.sm}px 3px 0`, minWidth: 0, display: 'flex', alignItems: 'center', gap: 10, minHeight: isMobile ? 48 : undefined, cursor: hasBody ? 'pointer' : 'default' }}
         onClick={() => hasBody && setOpen(o => !o)}
       >
         <span style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0, color: meta.color }}>
@@ -460,23 +453,18 @@ export const ToolUseView = memo(function ToolUseView({ item, online = true, onOp
             <ProgressCaption text={headCaption} />
           </span>
         )}
-        {/* Мобила: живое «идёт M:SS» в шапке — как было */}
-        {captionBelow && running && showClock && (
-          <span style={{ fontSize: FS.xs, color: C.textMuted, flexShrink: 0, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
-            идёт {formatClock(elapsed)}
-          </span>
-        )}
-        {/* Десктоп: итог двумя колонками у правого края — [счётчики] [время] [слот статуса].
+        {/* Итог и статус — у правого края строки на обеих ширинах (Ч2: на мобиле — тот же
+            слот, что у десктопа; отдельной строкой под шапкой итог больше не едет).
             Слот фиксированной ширины, слово в нём справа: «готово», «ошибка», «прервано», «идёт»
             кончаются на одной линии, а время, прижатое к слоту, — выровнено по правому краю. Так
             колонка карточек в ленте ровная и при завершении ничего не прыгает. Красное — только
             слово статуса */}
-        {!captionBelow && (settled || aborted) && totals && (
+        {(settled || aborted) && totals && (
           <span style={{ fontSize: FS.xs, color: C.textMuted, flexShrink: 0, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
             <ProgressCaption text={totals} />
           </span>
         )}
-        {!captionBelow && (settled || aborted || (running && showClock)) && (
+        {(settled || aborted || (running && showClock)) && (
           <span data-tool-status="" style={{ display: 'flex', alignItems: 'center', gap: SP.sm, flexShrink: 0, fontSize: FS.xs, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
             {statusClock && <span style={{ color: C.textMuted }}>{statusClock}</span>}
             <span style={{ minWidth: STATUS_SLOT_W, textAlign: 'right', color: running ? C.textMuted : statusColor }}>
@@ -496,11 +484,6 @@ export const ToolUseView = memo(function ToolUseView({ item, online = true, onOp
       {captionBelow && running && !hasStages && (
         <div title={progressText ?? undefined} style={{ margin: `${SP.xxs}px 0 0`, height: CAPTION_LINE_H, lineHeight: `${CAPTION_LINE_H}px`, fontSize: FS.xs, color: C.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
           {progressText && <ProgressCaption text={progressText} />}
-        </div>
-      )}
-      {captionBelow && (settled || aborted) && (
-        <div style={{ margin: `${SP.xxs}px 0 0`, height: CAPTION_LINE_H, lineHeight: `${CAPTION_LINE_H}px`, fontSize: FS.xs, color: statusColor, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
-          {status}
         </div>
       )}
       {/* Строка этапов — и пока идёт, и на закрытой карточке без раскрытия (после F5 — из

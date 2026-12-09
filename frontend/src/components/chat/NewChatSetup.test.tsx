@@ -111,8 +111,8 @@ function renderEmptyState(personas: Persona[], opts?: { selectedPersonaId?: stri
   }));
 }
 
-describe('EmptyState: ряд «Поговорить с…» при настоящем выборе (возврат 408a614a)', () => {
-  const headerCount = (html: string): number => (html.match(/>Поговорить с…</g) ?? []).length;
+describe('EmptyState: ряд «С кем поговорим?» при настоящем выборе (возврат 408a614a, В5)', () => {
+  const headerCount = (html: string): number => (html.match(/>С кем поговорим\?</g) ?? []).length;
 
   it('0 персон: ряда нет', () => {
     expect(headerCount(renderEmptyState([])), 'ряд без персон').toBe(0);
@@ -122,7 +122,7 @@ describe('EmptyState: ряд «Поговорить с…» при настоя�
     for (const selected of [undefined, 'per-1']) {
       const html = renderEmptyState([PERSONA1], { selectedPersonaId: selected });
       expect(headerCount(html), `ряд при одной персоне (selected=${selected})`).toBe(0);
-      expect(textOf(html), 'при одной персоне показаны пилюи').not.toContain('Поговорить с…');
+      expect(textOf(html), 'при одной персоне показан ряд').not.toContain('С кем поговорим?');
     }
   });
 

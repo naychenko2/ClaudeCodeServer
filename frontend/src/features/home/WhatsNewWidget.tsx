@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { History } from 'lucide-react';
 import type { ChangelogDay, DaySummaryStub } from '../../types';
 import { api } from '../../lib/api';
-import { C, FONT } from '../../lib/design';
+import { C, FONT, FS, ISLAND, SHADOW, SP } from '../../lib/design';
 import { PRODUCT_HISTORY_EVENT, productHistorySeenKey } from '../../components/HubHeader';
 import { HERO_SCORE, ScoreBadge, scoreBadge } from '../../components/ProductHistory';
 import { WidgetCard, WidgetAction, WidgetEmpty } from './WidgetCard';
@@ -29,7 +29,13 @@ function dayLabel(date: string): string {
 // Важно: читаем только кеш — day() дергается исключительно для cached-дней
 // (запрос холодного дня запустил бы LLM-генерацию на минуты). Кеш держит
 // теплым фоновый прогрев (ChangelogWarmupService).
-export function WhatsNewWidget({ userId }: { userId?: string | null }) {
+// variant 'card' — карточка дашборда со списком пунктов; 'mobile' — одна плитка
+// 48 с заголовком и первой строкой сводки (макет hub.html .tcard «Что нового»):
+// строки списка дашборда компактнее 40, на телефоне цель держит вся плитка
+export function WhatsNewWidget({ userId, variant = 'card' }: {
+  userId?: string | null;
+  variant?: 'card' | 'mobile';
+}) {
   const [day, setDay] = useState<ChangelogDay | null>(null);
   const [freshest, setFreshest] = useState<DaySummaryStub | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -72,6 +78,49 @@ export function WhatsNewWidget({ userId }: { userId?: string | null }) {
   const top = day
     ? [...day.items].sort((a, b) => b.score - a.score).slice(0, 5)
     : [];
+
+  // Мобильная «Главная» (Х5): одна плитка 48 — целью касания служит весь блок,
+  // тап ведёт в продуктовую историю (то же событие, что «Вся история →»)
+  if (variant === 'mobile') {
+    const lead = top[0] ?? null;
+    return (
+      <button
+        type="button"
+        onClick={openHistory}
+        style={{
+          display: 'flex', flexDirection: 'column', gap: SP.xs, width: '100%',
+          minHeight: 48, textAlign: 'left', border: 'none', cursor: 'pointer',
+          background: C.bgWhite, borderRadius: ISLAND.radius, boxShadow: SHADOW.card,
+          padding: `${SP.md}px ${SP.lg}px`, fontFamily: FONT.sans,
+          minWidth: 0, boxSizing: 'border-box',
+        }}
+      >
+        <span style={{ display: 'flex', alignItems: 'center', gap: SP.sm, minWidth: 0 }}>
+          <span style={{ position: 'relative', display: 'flex', color: C.textSecondary }}>
+            <History size={16} strokeWidth={2} />
+            {hasNew && (
+              <span style={{
+                position: 'absolute', top: -2, right: -3, width: 7, height: 7,
+                borderRadius: '50%', background: C.accent, border: `1.5px solid ${C.bgWhite}`,
+              }} />
+            )}
+          </span>
+          <span style={{
+            fontFamily: FONT.serif, fontSize: 15, fontWeight: 500, color: C.textHeading,
+            flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+          }}>
+            Что нового{day ? ` · ${dayLabel(day.date)}` : ''}
+          </span>
+        </span>
+        <span style={{
+          fontSize: FS.sm, color: C.textSecondary,
+          display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
+        }}>
+          {lead ? `${lead.emoji} ${lead.title}` : 'Пока без изменений.'}
+        </span>
+      </button>
+    );
+  }
 
   return (
     <WidgetCard

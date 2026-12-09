@@ -244,14 +244,24 @@ export interface RingPillHead {
   // value — обычное значение; fresh — «Ctx ✦» после сжатия; calm — «в норме» (процентов
   // нет ни у кого); unknown — «—» (все окна устарели)
   kind: 'value' | 'fresh' | 'calm' | 'unknown';
+  // Подпись принадлежит контексту (минор R-Z3х, пункт 1): «это контекст» — свойство
+  // кандидата, проставляемое ringPillHead, а не вычисление по списку others. Маркер
+  // data-pill-label="ctx" в ChatHeaderBar ставится только по нему: новый источник
+  // подписей в others маркер автоматически не получает.
+  ctx: boolean;
 }
 
 const LEVEL_RANK: Record<RateWindow['level'], number> = { danger: 2, warn: 1, normal: 0 };
 
+// Подпись контекста на кольцевой пилюле. Единый источник для компонента (мобильный guard
+// прячет именно её) и тестов: при переименовании метки мобильная защита следует за константой,
+// а не за устаревшим литералом (минор R-М5, задача 7af08c6e)
+export const CTX_PILL_LABEL = 'Ctx';
+
 // Оценка контекста как кандидат: подпись «Ctx», процент, если он есть
 export function contextCandidate(estimate: { pct?: number; level: RateWindow['level'] }): RingPillCandidate {
   return {
-    label: 'Ctx',
+    label: CTX_PILL_LABEL,
     text: estimate.pct !== undefined ? `${estimate.pct}%` : '—',
     pct: estimate.pct ?? null,
     level: estimate.level,
@@ -281,17 +291,20 @@ export function ringPillHead(
 ): RingPillHead | null {
   // Только что сжатый контекст без оценки — «Ctx ✦», пока ни одно окно не тревожит
   if (ctx && ctx.pct === undefined && ctx.fresh && !others.some(o => o.level !== 'normal'))
-    return { label: 'Ctx', text: '✦', level: 'normal', kind: 'fresh' };
-  const worst = worstRingCandidate([...(ctx ? [contextCandidate(ctx)] : []), ...others]);
-  if (!worst) return idle ? { label: idle.label, text: idle.text, level: idle.level, kind: 'value' } : null;
+    return { label: CTX_PILL_LABEL, text: '✦', level: 'normal', kind: 'fresh', ctx: true };
+  // Кандидат контекста держим по ссылке: признак ctx в head — равенство именно с ним,
+  // а не сравнение подписей со списком others (минор R-Z3х, пункт 1)
+  const ctxCand = ctx ? contextCandidate(ctx) : undefined;
+  const worst = worstRingCandidate([...(ctxCand ? [ctxCand] : []), ...others]);
+  if (!worst) return idle ? { label: idle.label, text: idle.text, level: idle.level, kind: 'value', ctx: false } : null;
   if (worst.pct === null && worst.level === 'normal') {
     // Процентов нет ни у кого: «худшее» выбралось бы наугад, его подпись ничего не значит
     const allStale = others.length > 0 && others.every(o => o.stale);
     return allStale
-      ? { label: '', text: '—', level: 'normal', kind: 'unknown' }
-      : { label: '', text: 'в норме', level: 'normal', kind: 'calm' };
+      ? { label: '', text: '—', level: 'normal', kind: 'unknown', ctx: false }
+      : { label: '', text: 'в норме', level: 'normal', kind: 'calm', ctx: false };
   }
-  return { label: worst.label, text: worst.text, level: worst.level, kind: 'value' };
+  return { label: worst.label, text: worst.text, level: worst.level, kind: 'value', ctx: worst === ctxCand };
 }
 
 // Длина дуги кольца: доля окружности L, но не короче 3px (малая доля на внутреннем

@@ -655,12 +655,18 @@ public sealed partial class WikiNightlyService : BackgroundService
 
     // Тело прохода под замком владельца (WN-5): общее у ночного тика и ручного запуска.
     // Ручной не встречает отметку «за дату уже пройдено» — человек нажал кнопку, проход состоится.
-    // Тик пропускается, если итог той же даты не error и не ручной: ручной проход дату НЕ закрывает,
-    // ночной тик той же даты проходит ночь заново.
+    // Тик пропускается, если итог той же даты не error, не window_closed и не ручной: ручной проход
+    // дату НЕ закрывает, ночной тик той же даты проходит ночь заново.
+    // window_closed дату тоже НЕ закрывает (по аналогии с error): CheckStop отдаёт его и когда
+    // проход начался в окне, а закончился после его конца (Pass.cs) — разбора по существу могло
+    // не быть, и ночь той же даты должна иметь право пройти заново, когда окно реально открылось
+    // (дефект 09.12: после смены пояса окно открылось по новому поясу, тик молча пропустил ночь).
+    // budget/open_limit не трогаются: это итоги состоявшегося прохода, дату они закрывают.
     private async Task RunOwnerPassAsync(string ownerId, string root, DateOnly date, bool initialized, bool manual, CancellationToken ct)
     {
         var last = ReadLast(root);
-        if (!manual && last is not null && last.Date == FormatDate(date) && last.Outcome != OutcomeError && !last.Manual)
+        if (!manual && last is not null && last.Date == FormatDate(date)
+            && last.Outcome != OutcomeError && last.Outcome != OutcomeWindowClosed && !last.Manual)
             return; // эта ночь уже пройдена (в том числе до рестарта)
 
         // Прочитанный до прохода итог этого же дня — error: о неудаче ночи владельцу уже

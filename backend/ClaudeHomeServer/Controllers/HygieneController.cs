@@ -37,25 +37,39 @@ public class HygieneController(
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public IActionResult GetStatus()
     {
-        var options = CurrentOptions();
+        var configOptions = HygieneOptions.From(config);
+        var options = settings.Apply(configOptions);
         var snapshot = inventoryStore.Load(hygiene.InventoryPath());
         var categories = snapshot?.Categories
             ?? HygieneCategories.All.Select(info => new InventoryCategoryEntry(
                 info.Id, info.Name, info.Mode.ToString(), 0, 0, "точно")).ToList();
-        var disk = TryFreeBytes();
+        var disk = TryDiskSpace();
         return Ok(new
         {
             mode = options.Mode.ToString(),
             enabled = options.Enabled,
+            // S12: источник действующих режима и паузы — конфиг или панель (файл
+            // data/hygiene/settings.json); settingsUpdatedAt/By — кто и когда писал.
+            configMode = configOptions.Mode.ToString(),
+            modeSource = !configOptions.Enabled ? "disabled"
+                : settings.FileMode is not null ? "panel" : "config",
+            pauseSource = PauseSource(configOptions.PauseUntil, settings.FilePauseUntil),
+            settingsUpdatedAt = settings.FileUpdatedAt,
+            settingsUpdatedBy = settings.FileUpdatedBy,
             disk = disk is null ? null : new
             {
-                freeBytes = disk,
+                freeBytes = disk.Value.Free,
+                totalBytes = disk.Value.Total,
                 minFreeGb = options.MinFreeGb,
-                belowThreshold = disk / 1024L / 1024 / 1024 < options.MinFreeGb,
+                belowThreshold = disk.Value.Free / 1024L / 1024 / 1024 < options.MinFreeGb,
             },
             lastPass = history.Load(hygiene.PassesPath(), days: 30).LastOrDefault(),
             nextPass = NextNightWindow(options),
             pauseUntil = options.PauseUntil,
+            // S18: /tmp (категория 5) чистится ГЛОБАЛЬНО по возрасту — белый список
+            // OnlyProjects на него не влияет. Панель показывает порог, чтобы охват
+            // не был сюрпризом (инвариант в docs/features/project-hygiene.md).
+            tmpMaxAgeHours = options.TmpMaxAgeHours,
             categories,
             projects = snapshot?.Projects ?? [],
         });
@@ -86,6 +100,10 @@ public class HygieneController(
     /// <summary>
     /// Ручной план: те же кандидаты, что собирает ночной проход, ничего не удаляет.
     /// Опциональное сужение projectIds — поверх белого списка OnlyProjects конфига.
+    /// Ответ несёт scope (охват: «все проекты» / «белый список» / «выбранные») —
+    /// панель показывает его в подтверждении чистки; при охвате «все проекты»
+    /// подтверждение явное (хвост R-S17-д, п.1: ручная чистка — осознанное
+    /// действие, гейт автоматических проходов — S17).
     /// </summary>
     [HttpPost("plan")]
     public async Task<IActionResult> Plan([FromBody] PlanRequest? request, CancellationToken ct)
@@ -95,9 +113,11 @@ public class HygieneController(
         var items = candidates.Select(c => new HygienePlanItem(
             c.ProjectId, c.OwnerId, c.RootPath, c.TreePath, c.Head, c.Action, c.Reason)).ToList();
         var plan = plans.Create(items);
+        var scope = hygiene.DescribePlanScope(options, request?.ProjectIds);
         return Ok(new
         {
             planId = plan.PlanId, createdAt = plan.CreatedAtUtc,
+            scope = new { kind = scope.Kind, projects = scope.Projects },
             items = plan.Items.Select(i => new
             {
                 projectId = i.ProjectId, ownerId = i.OwnerId, rootPath = i.RootPath,
@@ -141,6 +161,9 @@ public class HygieneController(
             var outcome = await executor.ExecuteAsync(candidates, options, cursor: null,
                 (c, token) => hygiene.RecheckCandidateAsync(c, token), ct);
             plans.MarkExecuted(plan.PlanId);
+            // S14: ручная чистка попадает в «Историю» — запись trigger="manual" той же формы,
+            // что у ночного прохода; сбой записи внутри сервиса ответ clean не меняет.
+            hygiene.AppendManualPass(outcome, candidates.Count, options.Mode.ToString());
             var removed = outcome.RemovedPaths ?? new List<string>();
             var cleaned = outcome.CleanedPaths ?? new List<string>();
             var skips = outcome.Skips ?? new List<HygieneSkip>();
@@ -166,17 +189,23 @@ public class HygieneController(
     }
 
     /// <summary>
-    /// Смена режима и паузы на лету (runtime-оверрайд в памяти: перезапуск возвращает конфиг).
+    /// Смена режима и паузы (S12: переживают рестарт — сначала файл, потом память).
     /// mode — off/on/dryrun. pauseUntil различает «поле не прислано» и «явный null»: не
     /// прислано — пауза не трогается (смена режима не снимает паузу из конфига), явный
-    /// null — снята, дата (ISO) — «не удалять до».
+    /// null — снята ФАЙЛОВАЯ пауза (пауза из конфига действует, панель её не отменяет),
+    /// дата (ISO) — «не удалять до». Сбой записи файла — 500 settings_not_saved,
+    /// память не меняется. S17: mode=on при пустом белом списке конфига — 409
+    /// only_projects_required (панель не включает снос по всем проектам; S17-d:
+    /// гейт не зависит от Enabled — файл settings.json переживает рестарт).
     /// </summary>
     [HttpPut("settings")]
     public IActionResult Settings([FromBody] SettingsRequest? request)
     {
+        HygieneMode? mode = null;
+        var modeSpecified = false;
         if (request?.Mode is { } raw)
         {
-            HygieneMode? mode = raw.Trim().ToLowerInvariant() switch
+            mode = raw.Trim().ToLowerInvariant() switch
             {
                 "off" => HygieneMode.Off,
                 "on" => HygieneMode.On,
@@ -185,12 +214,32 @@ public class HygieneController(
             };
             if (mode is null)
                 return BadRequest(new { error = "bad_mode", detail = $"неизвестный режим «{raw}» — допустимы off/on dryrun" });
-            settings.SetMode(mode);
+            modeSpecified = true;
+        }
+        // S17 (инцидент 09.12.2026): панельный On при пустом белом списке превращает любую
+        // тревогу диска в снос по ВСЕМУ парку без ведома человека — OnlyProjects берётся из
+        // конфига, панель его не создаёт. Mode=On из панели разрешён, только когда белый
+        // список в конфиге есть.
+        // S17-d (R-S17 major 1, путь 2): гейт НЕ зависит от Enabled — PUT mode=on пишет
+        // mode=On в settings.json, а файл переживает рестарт: позднее config-apply включает
+        // Enabled=true (или из конфига убирают OnlyProjects) — и эффективный режим становится
+        // On с пустым белым списком. Отказ ДО TryUpdate: файл настроек не пишется, режим
+        // не меняется.
+        if (mode == HygieneMode.On)
+        {
+            var configOptions = HygieneOptions.From(config);
+            if (configOptions.OnlyProjects is not { Count: > 0 })
+                return Conflict(new { error = "only_projects_required",
+                    detail = "Mode=On без белого списка не включается: добавьте id проектов в секцию " +
+                             "WorktreeCleanup:OnlyProjects конфига (appsettings.Local.json). " +
+                             "Без белого списка уборка по всем проектам не запускается" });
         }
         // Пауза ставится/снимается только когда поле прислано: default(JsonElement) —
-        // Undefined — «поле не прислано», конфиг-пауза действует (смена режима не снимает
-        // паузу); Null — снято; ISO-строка — поставлено. (JsonElement? не годится: STJ
-        // null-литерал даёт Nullable без значения — неотличимо от отсутствия поля.)
+        // Undefined — «поле не прислано», пауза не трогается; Null — снята (файловая);
+        // ISO-строка — поставлено. (JsonElement? не годится: STJ null-литерал даёт
+        // Nullable без значения — неотличимо от отсутствия поля.)
+        DateTime? pause = null;
+        var pauseSpecified = false;
         if (request is not null)
         {
             switch (request.PauseUntil.ValueKind)
@@ -198,15 +247,34 @@ public class HygieneController(
                 case JsonValueKind.Undefined:
                     break;
                 case JsonValueKind.Null:
-                    settings.SetPause(null);
+                    pauseSpecified = true;
                     break;
-                case JsonValueKind.String when DateTime.TryParse(request.PauseUntil.GetString(), null, System.Globalization.DateTimeStyles.RoundtripKind, out var pause):
-                    settings.SetPause(pause.ToUniversalTime());
+                case JsonValueKind.String when DateTime.TryParse(request.PauseUntil.GetString(), null, System.Globalization.DateTimeStyles.RoundtripKind, out var parsed):
+                    pause = parsed.ToUniversalTime();
+                    pauseSpecified = true;
                     break;
                 default:
                     return BadRequest(new { error = "bad_pause_until", detail = "pauseUntil — ISO-строка или null" });
             }
         }
+        // Сначала файл атомарно, потом память: сбой записи — 500, память не меняется.
+        // Пустой запрос (ни mode, ни pauseUntil) — нечего записывать, ответ — текущее состояние.
+        if ((modeSpecified || pauseSpecified) &&
+            !settings.TryUpdate(new HygieneSettingsUpdate(modeSpecified, mode, pauseSpecified, pause, User.Identity?.Name)))
+            return StatusCode(500, new { error = "settings_not_saved", detail = "файл настроек не записан — см. логи сервера" });
+        var options = CurrentOptions();
+        return Ok(new { mode = options.Mode.ToString(), pauseUntil = options.PauseUntil });
+    }
+
+    /// <summary>
+    /// Сброс настроек (S12): удалить data/hygiene/settings.json и оверрайд — снова
+    /// действует конфиг. Ответ — тот же, что у PUT.
+    /// </summary>
+    [HttpDelete("settings")]
+    public IActionResult DeleteSettings()
+    {
+        if (!settings.Reset())
+            return StatusCode(500, new { error = "settings_not_saved", detail = "файл настроек не удалён — см. логи сервера" });
         var options = CurrentOptions();
         return Ok(new { mode = options.Mode.ToString(), pauseUntil = options.PauseUntil });
     }
@@ -222,16 +290,26 @@ public class HygieneController(
     // Текущие опции: конфиг + runtime-оверрайды админки (режим/пауза).
     private HygieneOptions CurrentOptions() => settings.Apply(HygieneOptions.From(config));
 
-    // Свободное место на корне диска бэкенда — тем же расчётом, что у тревоги HygieneService.
-    private long? TryFreeBytes()
+    // Источник действующей паузы: файл даёт паузу, только когда она БОЛЬШЕ конфиг-паузы
+    // (панель продлевает, но не отменяет); равная/пустая файловая — источник конфиг.
+    private static string? PauseSource(DateTime? configPause, DateTime? filePause)
+    {
+        if (filePause is not null && (configPause is null || filePause > configPause)) return "panel";
+        return configPause is not null ? "config" : null;
+    }
+
+    // Свободное и полный объём на корне диска бэкенда — тем же расчётом (тот же DriveInfo),
+    // что у тревоги HygieneService: второй расчёт диска не заводим.
+    private (long Free, long Total)? TryDiskSpace()
     {
         try
         {
-            return new DriveInfo(Path.GetPathRoot(Path.GetFullPath(AppContext.BaseDirectory)) ?? "/").AvailableFreeSpace;
+            var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(AppContext.BaseDirectory)) ?? "/");
+            return (drive.AvailableFreeSpace, drive.TotalSize);
         }
         catch (Exception ex)
         {
-            log.LogDebug(ex, "Гигиена: свободное место не прочитано");
+            log.LogDebug(ex, "Гигиена: объём диска не прочитан");
             return null;
         }
     }

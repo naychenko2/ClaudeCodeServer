@@ -28,8 +28,15 @@ public enum HygieneMode { Off, DryRun, On }
 //   "IdleDayHours": 2,             // порог простоя деревьев дневного прохода (часы)
 //   "MaxLightTreesPerPass": 20,    // потолок деревьев дневного прохода (курсор продолжает)
 //   "LightBudgetMinutes": 5,       // бюджет времени дневного прохода
+//   "CollectParallelism": 4,       // потолок одновременных git-проверок при сборе кандидатов
+//                                  // (/plan, /scan, ночной проход); 1 — последовательно
 //   "PauseUntil": null,            // «не удалять до …» (после миграции/восстановления)
-//   "OnlyProjects": null,          // белый список Id проектов; null/пусто — все серверные
+//   "OnlyProjects": null,          // белый список Id проектов; null/пусто — все серверные.
+//                                  // S17: при Mode=On пустой список блокирует ночной, дисковый
+//                                  // и дневной лёгкий проходы (гейт в HygieneService.TickAsync)
+//                                  // и PUT /settings mode=on (409 only_projects_required в
+//                                  // HygieneController, независимо от Enabled);
+//                                  // S23: и событийные проходы (гейт в RunScopedPassAsync)
 //   "ObservePaths": null           // пути наблюдения (категории 12–13 инвентаря):
 //                                  // [{"Path": "...", "Category": 12}] — только объём, без действий
 // }
@@ -60,6 +67,10 @@ public class HygieneOptions
     public int IdleDayHours { get; init; } = 2;
     public int MaxLightTreesPerPass { get; init; } = 20;
     public int LightBudgetMinutes { get; init; } = 5;
+    // Потолок одновременных git-проверок при сборе кандидатов (дефект 627d7933): дорогой
+    // этап (/plan, /scan, ночной проход) независим по деревьям, но N одновременных git —
+    // компромисс между скоростью и нагрузкой на диск/CPU. 1 — прежнее последовательное.
+    public int CollectParallelism { get; init; } = 4;
     public DateTime? PauseUntil { get; init; }
     public IReadOnlyList<string>? OnlyProjects { get; init; }
     public IReadOnlyList<HygieneObservePath>? ObservePaths { get; init; }
@@ -98,6 +109,11 @@ public class HygieneOptions
             IdleDayHours = Clamp(config.GetValue<int?>(s + "IdleDayHours"), 1, 24 * 7, 2),
             MaxLightTreesPerPass = Clamp(config.GetValue<int?>(s + "MaxLightTreesPerPass"), 1, 1000, 20),
             LightBudgetMinutes = Clamp(config.GetValue<int?>(s + "LightBudgetMinutes"), 1, 480, 5),
+            // Потолок параллельного сбора зажат до границ (Clamp, не fallback-дефолт):
+            // 0 → 1, 9999 → 64 — опечатка в конфиге сдвигает скорость, а не молча
+            // возвращает 4. Нижняя граница дополнительно страхуется в рантайме
+            // (Math.Max(1, …) в HygieneFanout.MapAsync)
+            CollectParallelism = Math.Clamp(config.GetValue<int?>(s + "CollectParallelism") ?? 4, 1, 64),
             PauseUntil = pause,
             OnlyProjects = only is { Length: > 0 } ? only : null,
             ObservePaths = observe is { Count: > 0 } ? observe : null,
@@ -159,50 +175,154 @@ public class HygieneOptions
         IdleDayHours = IdleDayHours,
         MaxLightTreesPerPass = MaxLightTreesPerPass,
         LightBudgetMinutes = LightBudgetMinutes,
+        CollectParallelism = CollectParallelism,
         PauseUntil = PauseUntil,
         OnlyProjects = OnlyProjects,
         ObservePaths = ObservePaths,
     };
 }
 
-// Runtime-оверрайды секции WorktreeCleanup, которые меняет REST-админка гигиены (S4): режим
-// и «не удалять до» (PauseUntil). Живут только в памяти — перезапуск сервера возвращает
-// значения конфига (fail-safe: «Mode=On на вечер» не переживает рестарт, уборка снова
-// закрыта режимом конфига). После первого PUT пауза управляется только из админки:
-// пустой PauseUntil в ответе значит «снято», конфиг-значение не возвращается.
+// Оверрайд запроса PUT /settings: различает «поле не прислано» и «явное значение»
+// (в том числе явный null паузы) — как SettingsRequest, но уже разобранный.
+public sealed record HygieneSettingsUpdate(
+    bool ModeSpecified,
+    HygieneMode? Mode,
+    bool PauseSpecified,
+    DateTime? PauseUntil,
+    string? UpdatedBy);
+
+// Runtime-оверрайды секции WorktreeCleanup, которые меняет REST-админка гигиены (S4,
+// персистентность — S12): режим и «не удалять до» (PauseUntil). С S12 переживают
+// рестарт: PUT сначала атомарно пишет data/hygiene/settings.json (JsonFileStore:
+// tmp + File.Move с заменой, под одним lock), и только потом обновляет снимок в памяти;
+// сбой записи — 500 settings_not_saved, память не меняется. Файл читается один раз
+// при создании синглтона: нет файла / битый файл / неизвестный mode / version > 1 —
+// действует конфиг (Warning в лог, файл уходит в .corrupt-*.bak, старт не падает).
+// Пауза: берётся БОЛЬШАЯ (более поздняя) из config.PauseUntil и файловой — панель может
+// продлить, но не отменить паузу из конфига (PUT pauseUntil:null и DELETE убирают
+// только файловую паузу). Enabled=false → Off всегда (правило Apply сохраняется).
 public sealed class HygieneRuntimeSettings
 {
     private readonly object _lock = new();
-    private HygieneMode? _mode;
-    private DateTime? _pauseUntil;
-    private bool _hasPause;
+    private readonly HygieneSettingsStore? _store;
+    private readonly string? _path;
+    private readonly ILogger? _log;
+    private HygieneMode? _fileMode;
+    private DateTime? _filePauseUntil;
+    private DateTime? _fileUpdatedAt;
+    private string? _fileUpdatedBy;
 
-    /// <summary>Оверрайд режима: null — действует значение конфига.</summary>
-    public void SetMode(HygieneMode? mode)
+    // Экземпляр без файла (тесты, сборка вне хоста): оверрайды живут только в памяти.
+    public HygieneRuntimeSettings() { }
+
+    public HygieneRuntimeSettings(HygieneSettingsStore store, string path, ILogger? log)
     {
-        lock (_lock) { _mode = mode; }
+        _store = store;
+        _path = path;
+        _log = log;
+        // Чтение один раз при создании синглтона: файла нет → null (действует конфиг);
+        // битый файл / неизвестный mode / version > 1 → Warning и .corrupt-*.bak,
+        // исключения наружу нет.
+        var file = store.Load(path, log);
+        if (file is not null)
+        {
+            _fileMode = file.Mode is null ? null : HygieneSettingsStore.ParseMode(file.Mode);
+            _filePauseUntil = file.PauseUntil;
+            _fileUpdatedAt = file.UpdatedAt;
+            _fileUpdatedBy = file.UpdatedBy;
+        }
     }
 
-    /// <summary>Оверрайд паузы: null снимает паузу (и конфиг-значение больше не возвращается).</summary>
-    public void SetPause(DateTime? until)
+    /// <summary>Оверрайд режима из файла: null — действует значение конфига.</summary>
+    public HygieneMode? FileMode { get { lock (_lock) return _fileMode; } }
+
+    /// <summary>Пауза из файла: null — в файле паузы нет.</summary>
+    public DateTime? FilePauseUntil { get { lock (_lock) return _filePauseUntil; } }
+
+    public DateTime? FileUpdatedAt { get { lock (_lock) return _fileUpdatedAt; } }
+
+    public string? FileUpdatedBy { get { lock (_lock) return _fileUpdatedBy; } }
+
+    /// <summary>
+    /// PUT: сначала файл атомарно (tmp + File.Move с заменой, под одним lock — второй
+    /// писатель ждёт, а не пишет поверх), потом память. Сбой записи — false, память
+    /// не меняется (контроллер отдаёт 500 settings_not_saved).
+    /// </summary>
+    public bool TryUpdate(HygieneSettingsUpdate update)
     {
-        lock (_lock) { _pauseUntil = until; _hasPause = true; }
+        lock (_lock)
+        {
+            var newMode = update.ModeSpecified ? update.Mode : _fileMode;
+            var newPause = update.PauseSpecified ? update.PauseUntil : _filePauseUntil;
+            if (_store is not null && _path is not null)
+            {
+                var file = new HygieneSettingsFile(
+                    HygieneSettingsStore.CurrentVersion,
+                    newMode?.ToString(),
+                    newPause,
+                    DateTime.UtcNow,
+                    update.UpdatedBy);
+                try
+                {
+                    _store.Save(_path, file);
+                }
+                catch (Exception ex)
+                {
+                    _log?.LogWarning(ex, "Гигиена: файл настроек не записан — память не изменена");
+                    return false;
+                }
+                _fileUpdatedAt = file.UpdatedAt;
+                _fileUpdatedBy = update.UpdatedBy;
+            }
+            _fileMode = newMode;
+            _filePauseUntil = newPause;
+            return true;
+        }
     }
 
-    /// <summary>Убрать оверрайд паузы — снова действует значение конфига.</summary>
-    public void ClearPause()
+    /// <summary>
+    /// DELETE: удалить файл и оверрайд — снова действует конфиг. Сбой удаления —
+    /// false, память не меняется (контроллер отдаёт 500 settings_not_saved).
+    /// </summary>
+    public bool Reset()
     {
-        lock (_lock) { _hasPause = false; }
+        lock (_lock)
+        {
+            if (_store is not null && _path is not null)
+            {
+                try
+                {
+                    _store.Delete(_path);
+                }
+                catch (Exception ex)
+                {
+                    _log?.LogWarning(ex, "Гигиена: файл настроек не удалён — оверрайд сохранён");
+                    return false;
+                }
+            }
+            _fileMode = null;
+            _filePauseUntil = null;
+            _fileUpdatedAt = null;
+            _fileUpdatedBy = null;
+            return true;
+        }
     }
 
     public HygieneMode ModeEffective(HygieneMode fromConfig)
     {
-        lock (_lock) { return _mode ?? fromConfig; }
+        lock (_lock) { return _fileMode ?? fromConfig; }
     }
 
+    // Пауза: БОЛЬШАЯ (более поздняя) из конфиг- и файловой — панель может продлить,
+    // но не отменить паузу из конфига.
     public DateTime? PauseUntilEffective(DateTime? fromConfig)
     {
-        lock (_lock) { return _hasPause ? _pauseUntil : fromConfig; }
+        lock (_lock)
+        {
+            if (_filePauseUntil is null) return fromConfig;
+            if (fromConfig is null) return _filePauseUntil;
+            return _filePauseUntil > fromConfig ? _filePauseUntil : fromConfig;
+        }
     }
 
     // Копия опций с применёнными оверрайдами: проход и clean получают единый снимок опций
@@ -230,6 +350,7 @@ public sealed class HygieneRuntimeSettings
         IdleDayHours = options.IdleDayHours,
         MaxLightTreesPerPass = options.MaxLightTreesPerPass,
         LightBudgetMinutes = options.LightBudgetMinutes,
+        CollectParallelism = options.CollectParallelism,
         PauseUntil = PauseUntilEffective(options.PauseUntil),
         OnlyProjects = options.OnlyProjects,
         ObservePaths = options.ObservePaths,

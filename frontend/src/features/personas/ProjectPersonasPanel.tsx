@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Persona, Project, Session } from '../../types';
 import { api } from '../../lib/api';
-import { usePersonas, ensurePersonasLoaded, bumpPersonas, personaTitleLines } from '../../lib/personas';
+import { usePersonas, ensurePersonasLoaded, bumpPersonas, personaTitleLines, reloadPersonas } from '../../lib/personas';
 import { AGENT_COLORS } from '../../components/AgentSelector';
 import { C, FONT, R } from '../../lib/design';
 import { showToast } from '../../lib/toast';
@@ -21,6 +21,14 @@ import { useIsMobile } from '../../lib/breakpoints';
 import { visibleIn, isGlobalPersona } from '../../lib/personaZone';
 import { useSphereOf } from '../../lib/useSphereOf';
 import { personaRole, canPersona } from './personaRights';
+// Мобильный экран «Команда» из «Все панели» (П7): строки 72 и группа «Не хватает»
+import { Users } from 'lucide-react';
+import { FS, SP } from '../../lib/design';
+import { EmptyState } from '../../components/ui';
+import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
+import { PersonaAvatar } from './PersonaAvatar';
+import { useSpecialtyCatalog, ANY_SPECIALTY } from '../../lib/specialties';
+import { SkeletonRows, ScreenErrorTile, ListCaption } from '../../pages/workspace/sheetScreenKit';
 
 // Проектная вкладка «Команда»: САЙДБАРНЫЙ СПИСОК персон этого проекта.
 // Форма редактирования/создания живёт отдельно — в центральной зоне (ProjectPersonaPane).
@@ -321,4 +329,121 @@ export function ProjectPersonaEmpty({ hasPersonas, onNew }: { hasPersonas: boole
 const btnPrimary: React.CSSProperties = {
   flexShrink: 0, background: C.accent, color: C.onAccent, border: 'none', borderRadius: R.lg,
   padding: '8px 17px', fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: FONT.sans,
+};
+
+// === Мобильный экран «Команда» (П7, screens-project.md `team`) ===
+// Персоны проекта строками 72 (аватар 44, роль, имя, метка «руководитель») и группа
+// «Не хватает» — специальности каталога, которые в проекте ещё не закрыты персоной.
+// Тап по персоне открывает чат с ней; «назад» рисует шторка (SheetScreenHeader).
+export function ProjectTeamMobileList({ project, onOpenChat, onNew }: {
+  project: Project;
+  onOpenChat: (persona: Persona) => void;
+  onNew?: () => void;
+}) {
+  const personas = usePersonas();
+  const sphereOf = useSphereOf();
+  const catalog = useSpecialtyCatalog();
+  // Тот же предикат, что у сайдбарной панели: персоны этого проекта без глобальных
+  const projectPersonas = personas.filter(p => visibleIn(p, project.id, sphereOf) && !isGlobalPersona(p));
+  const mayCreate = canPersona(personaRole({ projectId: project.id }, [project]), 'createPersona', project);
+
+  // Состояния экрана: стор персон ошибки не отдаёт (reloadPersonas их глотает), поэтому
+  // загрузка и ошибка живут здесь — свой первый запрос с тем же reloadPersonas
+  const [state, setState] = useState<'loading' | 'ok' | 'error'>('loading');
+  const [errorMsg, setErrorMsg] = useState('');
+  const load = useCallback(() => {
+    setState('loading');
+    reloadPersonas()
+      .then(() => setState('ok'))
+      .catch(e => { setErrorMsg(e instanceof Error && e.message ? e.message : 'Команда не загрузилась.'); setState('error'); });
+  }, []);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- первичная загрузка списка
+  useEffect(() => { void ensurePersonasLoaded(); load(); }, [load]);
+
+  // Незакрытые специальности: каталог минус specialty персон проекта
+  const covered = new Set(projectPersonas.map(p => p.specialty).filter((s): s is NonNullable<typeof s> => !!s && s !== 'none'));
+  // ANY_SPECIALTY ('any') не входит вunion PersonaSpecialty — сравниваем как строку
+  const missing = (catalog ?? []).filter(e => String(e.key) !== ANY_SPECIALTY && !covered.has(e.key));
+
+  if (state === 'loading') return <SkeletonRows count={5} height={72} />;
+  if (state === 'error') return <ScreenErrorTile message={errorMsg} onRetry={load} />;
+
+  return (
+    <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `${SP.xs}px ${SP.sm}px ${SP.md}px` }}>
+      {projectPersonas.length === 0 ? (
+        <EmptyState
+          icon={<Users size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
+          title="Команды нет"
+          subtitle="Добавьте персон проекта — руководитель раздаст им шаги фич."
+          action={mayCreate && onNew ? (
+            <button onClick={onNew} style={teamAddBtn}>Добавить персону</button>
+          ) : undefined}
+        />
+      ) : (
+        projectPersonas.map(p => {
+          const lines = personaTitleLines(p);
+          const lead = project.defaultPersonaId === p.id;
+          return (
+            <button
+              key={p.id}
+              onClick={() => onOpenChat(p)}
+              style={{
+                width: '100%', minHeight: 72, display: 'flex', alignItems: 'center', gap: SP.sm,
+                padding: `${SP.sm}px ${SP.sm}px`, borderRadius: R.lg, border: 'none', cursor: 'pointer',
+                background: 'transparent', textAlign: 'left', fontFamily: FONT.sans,
+              }}
+            >
+              <PersonaAvatar persona={p} size={44} />
+              <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <span style={{ fontSize: FS.md, fontWeight: 600, color: C.textHeading, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {lines.primary}
+                </span>
+                {lines.secondary && (
+                  <span style={{ fontSize: FS.sm, color: C.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {lines.secondary}
+                  </span>
+                )}
+              </span>
+              {lead && (
+                <span style={{
+                  flexShrink: 0, fontSize: FS.xs, fontWeight: 600, color: C.accent,
+                  background: C.accentLight, borderRadius: R.sm, padding: '2px 8px',
+                }}>
+                  руководитель
+                </span>
+              )}
+            </button>
+          );
+        })
+      )}
+      {missing.length > 0 && (
+        <>
+          <ListCaption>Не хватает</ListCaption>
+          {missing.map(e => (
+            <div
+              key={e.key}
+              style={{
+                minHeight: 48, display: 'flex', alignItems: 'center', gap: SP.sm,
+                padding: `${SP.xs}px ${SP.sm}px`, borderRadius: R.lg,
+              }}
+            >
+              <span style={{ color: C.textSecondary, display: 'inline-flex', flexShrink: 0 }}>
+                <Users size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+              </span>
+              <span style={{ flex: 1, minWidth: 0, fontSize: FS.md, color: C.textHeading, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {e.label}
+              </span>
+              <span style={{ flexShrink: 0, fontSize: FS.xs, color: C.textMuted }}>не закрыта</span>
+            </div>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
+const teamAddBtn: React.CSSProperties = {
+  background: C.accent, color: C.onAccent, border: 'none', borderRadius: R.lg,
+  padding: '10px 18px', fontSize: FS.md, fontWeight: 600, cursor: 'pointer', fontFamily: FONT.sans,
+  minHeight: 48,
 };

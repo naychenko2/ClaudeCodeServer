@@ -10,6 +10,13 @@ export function isParticipant(project: Pick<Project, 'myRole'> | null | undefine
   return project?.myRole === 'editor' || project?.myRole === 'reader';
 }
 
+// Проект общий (п.17 карты shared-projects-v2): myRole авторитетна — задана, значит
+// проект общий, ВКЛЮЧАЯ владельца. Отличается от isParticipant («я участник»): в
+// выборе собеседника глобальные персоны убраны и у участника, и у владельца
+export function isSharedProject(project: Pick<Project, 'myRole'> | null | undefined): boolean {
+  return project?.myRole != null;
+}
+
 export type ParticipantComposerGate =
   | { blocked: false }
   | { blocked: true; role: 'reader'; ownerName: string };

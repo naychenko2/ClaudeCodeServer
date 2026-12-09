@@ -1,6 +1,8 @@
 using ClaudeHomeServer.Services.Images.LocalMedia;
 using ClaudeHomeServer.Services.Media;
 using FluentAssertions;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ClaudeHomeServer.Tests.Services;
 
@@ -50,6 +52,41 @@ public class ComfyPromptLedgerTests
         ledger.Register("", Origin(), 42);
 
         ledger.Active().Should().BeEmpty();
+    }
+
+    // Дефект e304afb1: две точки регистрации одного prompt_id не дают второй строки журнала.
+    // Enqueued пишется только для действительно новой активной записи; повторная постановка
+    // после завершения (запись уже в кольце) — новый прогон, и его enqueued нужен
+    [Fact]
+    public void Register_Повторно_ПишетОдноEnqueued()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ccs-ledger-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var time = new ManualTime();
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DataPath"] = Path.Combine(dir, "projects.json"),
+            }).Build();
+            var history = new ComfyRunHistory(EmptyServices.Instance, time, config,
+                NullLogger<ComfyRunHistory>.Instance);
+            var ledger = new ComfyPromptLedger(time, history);
+
+            ledger.Register(Prompt, Origin(), 42);
+            ledger.Register(Prompt, Origin(), 42);   // повтор уже активной записи — молчит
+            ledger.Complete(Prompt, "completed", 30, error: null);
+            ledger.Register(Prompt, Origin(), 42);   // новый прогон того же prompt_id — enqueued нужен
+
+            var file = Path.Combine(dir, ComfyRunHistory.DirName,
+                time.GetUtcNow().UtcDateTime.ToString("yyyy-MM-dd") + ".jsonl");
+            File.ReadAllLines(file).Count(l => l.Contains("\"t\":\"enqueued\""))
+                .Should().Be(2, "две реальные постановки — две строки enqueued, повтор активной записи молчит");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); }
+            catch (IOException) { }
+        }
     }
 
     // ─── MarkStarted / Complete ──────────────────────────────────────────────
@@ -231,5 +268,12 @@ public class ComfyPromptLedgerTests
         public override DateTimeOffset GetUtcNow() => _now;
 
         public void Advance(TimeSpan by) => _now += by;
+    }
+
+    // Пустой провайдер: журналу не нужен ни монитор (карта), ни индекс (наблюдатель)
+    private sealed class EmptyServices : IServiceProvider
+    {
+        public static readonly EmptyServices Instance = new();
+        public object? GetService(Type serviceType) => null;
     }
 }

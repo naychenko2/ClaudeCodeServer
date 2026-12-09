@@ -59,6 +59,8 @@ public sealed class FeatureWatchService(
     // Тестовый шов: подмена источников, которых в тесте нет в DI
     internal IKeyChatCardSender? Sender;
     internal IFeatureEscalationChannel? Channel;
+    // C2C3: шов движка штаб-фичи (шаг 2 тика). Подмена в тестах (в DI вертикали нет Main-типов).
+    internal IFeatureEngineWake? Wake;
     internal ISessionDirectory? Sessions { get; set; }
     internal FeatureWatchStateStore? States;
     // Тестовый шов: подмена таймера тика (тест ExecuteAsync — крошечный период; IntervalMinutes
@@ -79,6 +81,16 @@ public sealed class FeatureWatchService(
     private int MaxPerHour => Math.Max(1, config.GetValue("Orchestration:FeatureWatch:MaxPerHour", 4));
     // В2-W2: после скольких безрезультатных напоминаний сторож эскалирует карточкой FeatureStalled.
     private int EscalateAfter => Math.Max(1, config.GetValue("Orchestration:FeatureWatch:EscalateAfter", 3));
+    // ADR-043 §4 (шаг A3, применён в C2C3): потолок бюджета пробуждений на фичу — общий для
+    // напоминаний, реакции на потерянные доклады, движка штаб-фичи и срока <waiting>. Применение
+    // — гейт до шагов тика; сброс — только человеком (кнопка «Продолжить», HandleAsync).
+    internal int MaxWakesPerIteration =>
+        Math.Max(1, config.GetValue("Orchestration:FeatureWatch:MaxWakesPerIteration", 10));
+    // ADR-043 §4 (шаг C2C3): срок ожидания по маркеру <waiting> — тот же интервал, что у тика
+    // ожидания (Loop:WaitingTickSeconds; SessionManager.cs:454 читает тот же ключ, дефолт 300 с).
+    // Будильник будит ключевой чат по этому сроку, потому WorkLoop-тик его больше не будит (I2).
+    internal TimeSpan WaitingTickInterval => TimeSpan.FromSeconds(
+        Math.Max(1, config.GetValue("Loop:WaitingTickSeconds", 300)));
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -204,7 +216,11 @@ public sealed class FeatureWatchService(
 
         // Живая работа: InProgress с незавершённым ходом или занятым чатом исполнителя.
         // InProgress с завершённым ходом и свободным чатом — reported_open: сторожа не глушит.
-        if (featureTasks.Any(t => t.Status == TaskItemStatus.InProgress && IsLiveWork(t, sessions))) return false;
+        // Штаб-фича на стадии Wave — гард не применяется (R-C2C3, major 1): тик проходит к шагу 2,
+        // движок сам решает (таймаут волны — его зона) и идемпотентен; условие таймаута здесь
+        // не дублируется. Остальные фичи (не штаб) — гард как был.
+        if (!IsHeadquartersWave(epic, featureTasks, sessions)
+            && featureTasks.Any(t => t.Status == TaskItemStatus.InProgress && IsLiveWork(t, sessions))) return false;
         // Мерж не Done — фича ждёт мерж, а не оркестратора.
         if (featureTasks.Any(t => t.Role == TaskRoles.Merge && t.Status != TaskItemStatus.Done)) return false;
 
@@ -216,9 +232,91 @@ public sealed class FeatureWatchService(
         // В очереди чата есть ожидающее — его доставит сама очередь.
         if (sessions.HasPendingMessage(key)) return false;
 
-        // Простой: последняя активность (максимум журнала и UpdatedAt ключевого чата) старше Idle.
-        var lastActivity = LastActivity(ownerId, epic.Id, journal, keySession);
-        if (lastActivity is null || now - lastActivity < Idle) return false;
+        // Простой и срок ожидания: будильник по минимуму из порога простоя и срока маркера
+        // <waiting> (ADR-043 §4, шаг C2C3): WorkLoop-тик ключевой чат фичи больше не будит,
+        // будильник читает WaitingSince/WaitingReason из снимка ISessionDirectory. Ожидание
+        // по живой задаче (WaitingReason == null) не будим: доклад придёт сам.
+        var lastActivity = LastActivity(ownerId, epic.Id, journal, keySession) ?? keySession.UpdatedAt;
+        var idleDue = now - lastActivity >= Idle;
+        var waitingDue = keySession.WorkLoop is { Phase: "waiting", WaitingReason: { } waitReason } loop
+            && now - (loop.WaitingSince ?? now) >= WaitingTickInterval;
+        if (!idleDue && !waitingDue) return false;
+
+        // === C2C3: единый будильник — реакция → движок → напоминание, строго ===
+
+        // --- Бюджет пробуждений (C2C3): потолок на фичу на итерацию, сброс только человеком ---
+        // Доставленная карточка будильника (реакция/движок/напоминание) — пробуждение фичи:
+        // WakesUsed++. Потолок стоит до шагов: исчерпан — пробуждений нет (WakesUsed не растёт),
+        // карточка FeatureStalled человеку — одна, пока не сбросит кнопкой «Продолжить»
+        // (HandleAsync) или фича не сдвинулась (гашение по факту). Автосброса нет: счётчик стоит
+        // и при движении фичи, поэтому исчерпание повторяется — так задумано (ADR-043 §4).
+        if (state.WakesUsed.GetValueOrDefault(epic.Id) >= MaxWakesPerIteration)
+            return await EscalateEpicAsync(now, epic, featureTasks, key, lastActivity,
+                snapshot, state, channel,
+                "\nБюджет пробуждений исчерпан: " + state.WakesUsed.GetValueOrDefault(epic.Id) +
+                " из " + MaxWakesPerIteration +
+                ". Пробуждений не будет, пока человек не сбросит счётчик кнопкой «Продолжить».",
+                consumesBudget: false);
+
+        // --- Шаг 0. Отложенная реакция (CAS, I1) ---
+        // Живые пометки «реакция на доклад отложена» при снятой паузе: доставка карточки снятия
+        // потерялась (RestoreReportReactionPending вернул пометки). Будильник забирает их тем же
+        // CAS TakeReportReactionsPending и называет доклады той же формулировкой, что карточка
+        // снятия паузы (TaskExecutionService.cs:1712-1719) — свой текст про доклады не пишем
+        // (дублей нет по построению). Пауза отсечена гардом Hold выше; причина пометки одна —
+        // feature_paused (ставится только для неё), берём её из задач, литерал не заводим.
+        var pending = featureTasks.Where(t => t.ReportReactionPendingAt is not null).ToList();
+        if (pending.Count > 0)
+        {
+            var taken = await tasks.TakeReportReactionsPending(epic.Id, ownerId);
+            if (taken.Count > 0)
+            {
+                var restoreReason = taken.Select(t => t.ReportReactionPendingReason)
+                    .FirstOrDefault(r => !string.IsNullOrEmpty(r)) ?? "feature_paused";
+                var text0 = BuildCardText(now, epic, featureTasks, lastActivity, snapshot) +
+                    "\n\nДоклады за паузу без реакции: " +
+                    string.Join(", ", taken.Select(t => $"«{t.Title}» (id: {t.Id})")) + ". " +
+                    "По каждому прими решение по правилам доклада шага фичи: следующий шаг фичи " +
+                    "действием трекера или решение за человеком — awaitingHuman на эпике.";
+                if (!await SendAlarmCardAsync(sender, key, text0))
+                {
+                    // Карточка не ушла — пометки возвращаются (та же семантика отката, что у
+                    // карточки снятия: TaskExecutionService.SendCardAsync); следующий тик или
+                    // повторное снятие паузы назовут доклады снова.
+                    tasks.RestoreReportReactionPending(
+                        taken.Select(t => t.Id).ToList(), restoreReason);
+                    return false;
+                }
+                MarkWoken(state, epic.Id, now);
+                return true;
+            }
+        }
+
+        // --- Шаг 2. Движок (ADR-043 §4, второй шаг тика) ---
+        // Штаб-фича: движок сам решает — раздача следующей волны при авто-волнах, гейт-карточка
+        // при снятых, карточка таймаута волны. Mine — будильник этого тика — движок: напоминание
+        // молчит. Нет шва, сбой шва или NotMine — напоминание как раньше (сбой шва не валит тик).
+        var wake = Wake ?? services.GetService(typeof(IFeatureEngineWake)) as IFeatureEngineWake;
+        if (wake is not null)
+        {
+            bool mine;
+            try
+            {
+                mine = await wake.WakeAsync(ownerId, epic.Id, key, now) == FeatureWakeVerdict.Mine;
+            }
+            catch (Exception ex)
+            {
+                log.LogWarning(ex, "Шов движка фичи {Feature} упал — считаем «не моё»", epic.Id);
+                mine = false;
+            }
+            if (mine)
+            {
+                // Движок взял пробуждение: книжка та же, что у напоминания, кроме счётчика
+                // безрезультатных (Unproductive растёт только на напоминаниях).
+                MarkWoken(state, epic.Id, now);
+                return true;
+            }
+        }
 
         // Кулдаун на фичу.
         state.LastNudged.TryGetValue(epic.Id, out var prevNudge);
@@ -231,10 +329,20 @@ public sealed class FeatureWatchService(
         // В2-W2: счётчик безрезультатных дошёл до порога — эскалация вместо очередного
         // напоминания (те же гарды Idle/кулдаун/потолок, та же точка отправки).
         if (state.Unproductive.GetValueOrDefault(epic.Id) >= EscalateAfter)
-            return await EscalateEpicAsync(now, epic, featureTasks, key, lastActivity.Value,
+            return await EscalateEpicAsync(now, epic, featureTasks, key, lastActivity,
                 snapshot, state, channel);
 
-        var text = BuildCardText(now, epic, featureTasks, lastActivity.Value, snapshot);
+        var text = BuildCardText(now, epic, featureTasks, lastActivity, snapshot);
+        if (waitingDue)
+        {
+            // Срок маркера <waiting> истёк — называем причину ожидания и правило: модель
+            // должна продолжить работу или снять маркер. Пробуждение по сроку тикает бюджет
+            // тем же MarkWoken ниже; дальше — кулдаун.
+            var reason = keySession.WorkLoop!.WaitingReason ?? "ожидание";
+            var waitMin = (int)(now - (keySession.WorkLoop.WaitingSince ?? now)).TotalMinutes;
+            text += "\nКлючевой чат ждёт по маркеру «" + reason + "» " + waitMin +
+                " мин — срок тика ожидания истёк: продолжи работу или сними маркер ожидания.";
+        }
         // Отказ отправки (false или исключение): напоминание не считается отправленным —
         // кулдаун не взводится, счётчик не растёт, исключения наружу нет.
         bool delivered;
@@ -249,9 +357,10 @@ public sealed class FeatureWatchService(
         }
         if (!delivered) return false;
 
-        // Состояние: последнее напоминание, окно потолка, счётчик безрезультатных (правило Ф1).
-        state.LastNudged[epic.Id] = now;
-        state.SentAt.Add(now);
+        // Состояние: последнее напоминание, окно потолка и бюджет пробуждений (ADR-043 §4:
+        // доставленное напоминание — пробуждение фичи) — одна точка учёта MarkWoken; счётчик
+        // безрезультатных (правило Ф1) ведётся только на напоминаниях.
+        MarkWoken(state, epic.Id, now);
         if (prevNudge != default)
         {
             // Между двумя напоминаниями не было изменения задач фичи по правилу Ф1
@@ -271,9 +380,14 @@ public sealed class FeatureWatchService(
     // признак «эскалировано» НЕ ставится — повторная попытка на следующем тике; кулдаун и
     // потолок не взводятся, счётчик не растёт. Успех: признак с id карточки на диске — глушит
     // и напоминания, и повторную эскалацию, пока человек не ответил или фича не сдвинулась.
+    // detailsTail — свой хвост карточки: у эскалации безрезультатных — «напоминаний без ответа»,
+    // у эскалации исчерпанного бюджета (C2C3) — свой текст; null — дефолтный хвост.
+    // consumesBudget=false у бюджетной эскалации: счётчик у потолка не растёт («WakesUsed
+    // не растёт», c3) — иначе он вылезал бы за потолок при каждой карточке исчерпания.
     private async Task<bool> EscalateEpicAsync(DateTime now, TaskItem epic, List<TaskItem> featureTasks,
         string keyId, DateTime lastActivity, List<FeatureIndexSession> snapshot,
-        FeatureWatchOwnerState state, IFeatureEscalationChannel? channel)
+        FeatureWatchOwnerState state, IFeatureEscalationChannel? channel,
+        string? detailsTail = null, bool consumesBudget = true)
     {
         if (channel is null) return false;
         var unproductive = state.Unproductive.GetValueOrDefault(epic.Id);
@@ -282,7 +396,7 @@ public sealed class FeatureWatchService(
         {
             Kind = TeamEscalationKind.FeatureStalled,
             Title = "Фича «" + epic.Title + "» стоит",
-            Details = text + "\nнапоминаний без ответа: " + unproductive,
+            Details = text + (detailsTail ?? "\nнапоминаний без ответа: " + unproductive),
             TaskId = epic.Id,
             Actions = TeamEscalationActions.For(TeamEscalationKind.FeatureStalled),
         };
@@ -298,11 +412,41 @@ public sealed class FeatureWatchService(
         }
         if (!delivered) return false;
 
-        // Успех: признак на диске глушит напоминания и повторную эскалацию.
+        // Успех: признак на диске глушит напоминания и повторную эскалацию. Эскалация —
+        // пробуждение фичи (ADR-043 §4: бюджет общий), счётчик бюджета растёт; у бюджетной
+        // эскалации счётчик у потолка не растёт (consumesBudget=false, «WakesUsed не растёт»).
         state.LastNudged[epic.Id] = now;
         state.SentAt.Add(now);
         state.Escalated[epic.Id] = new FeatureEscalatedInfo(card.Id, now);
+        if (consumesBudget)
+            state.WakesUsed[epic.Id] = state.WakesUsed.GetValueOrDefault(epic.Id) + 1;
         return true;
+    }
+
+
+    // Одна точка учёта пробуждения фичи (C2C3): кулдаун, окно потолка владельца и бюджет.
+    // Счётчик безрезультатных (Unproductive) сюда не входит: он растёт только на напоминаниях
+    // (правило Ф1 считает окна между напоминаниями).
+    private static void MarkWoken(FeatureWatchOwnerState state, string featureId, DateTime now)
+    {
+        state.LastNudged[featureId] = now;
+        state.SentAt.Add(now);
+        state.WakesUsed[featureId] = state.WakesUsed.GetValueOrDefault(featureId) + 1;
+    }
+
+    // Доставка карточки будильника с ловлей исключений доставки: false — не доставлено
+    // (кулдаун/потолок не взводятся — тот же контракт отказа, что у напоминания и эскалации).
+    private async Task<bool> SendAlarmCardAsync(IKeyChatCardSender sender, string sessionId, string text)
+    {
+        try
+        {
+            return await sender.TrySendAsync(sessionId, text);
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "Карточка будильника фичи не доставлена в чат {Session}", sessionId);
+            return false;
+        }
     }
 
     // В2-W2: действие человека по карточке FeatureStalled (IFeatureStallActionHandler; вызывается
@@ -328,6 +472,10 @@ public sealed class FeatureWatchService(
             switch (actionId)
             {
                 case "continue":
+                    // C2C3: кнопка «Продолжить» — сброс бюджета пробуждений (ADR-043 §4:
+                    // сброс только человеком; автоматических сбросов у счётчика нет).
+                    state.WakesUsed[featureId] = 0;
+                    changed = true;
                     changed |= await PingOrchestratorAsync(ownerId, featureId, states, state);
                     break;
                 case "pause":
@@ -405,6 +553,14 @@ public sealed class FeatureWatchService(
         return true;
     }
 
+    // Штаб-фича на стадии Wave (R-C2C3): есть чат-штаб с привязкой к эпику
+    // (TeamImplement.FeatureId) и открытая волна — есть step не Done (правило 5 проекции
+    // стадии). Точную стадию (открытые карточки, интервью, планирование) гард считать не
+    // может — швы стадии живут в Main; её перепроверяет движок (TeamWaveService.AlarmTickAsync).
+    private static bool IsHeadquartersWave(TaskItem epic, List<TaskItem> featureTasks, ISessionDirectory sessions) =>
+        sessions.GetAll().Any(s => s.TeamImplement?.FeatureId == epic.Id)
+        && featureTasks.Any(t => t.Role == TaskRoles.Step && t.Status != TaskItemStatus.Done);
+
     // Активность фичи: максимум из At записей журнала фичи и UpdatedAt ключевого чата.
     private static DateTime? LastActivity(string ownerId, string featureId,
         FeatureJournalStore journal, Session keySession)
@@ -416,11 +572,14 @@ public sealed class FeatureWatchService(
     }
 
     // Снимок сессий владельца — та же форма, что у FeatureChatDoor.Snapshot (формула Busy).
+    // Ожидание по маркеру `<waiting>` (WaitingSince/WaitingReason из Session.WorkLoop) —
+    // ADR-043 §4: будильник читает срок пробуждения отсюда (применение — C2C3).
     private static List<FeatureIndexSession> Snapshot(ISessionDirectory sessions, string ownerId) =>
         sessions.GetAll()
             .Where(s => sessions.ResolveOwnerId(s) == ownerId)
             .Select(s => new FeatureIndexSession(s.Id, s.TaskId, s.ProjectId, s.IsArchived, s.Model, s.PersonaId,
-                s.Status is SessionStatus.Starting or SessionStatus.Working or SessionStatus.Waiting))
+                s.Status is SessionStatus.Starting or SessionStatus.Working or SessionStatus.Waiting,
+                s.WorkLoop?.WaitingSince, s.WorkLoop?.WaitingReason))
             .ToList();
 
     private string BuildCardText(DateTime now, TaskItem epic, List<TaskItem> featureTasks,
@@ -531,6 +690,12 @@ internal sealed class FeatureWatchOwnerState
     // с инициализатором (поле в JSON отсутствует — свойство не трогается).
     public Dictionary<string, FeatureEscalatedInfo> Escalated { get; set; } = new(StringComparer.Ordinal);
     public List<DateTime> SentAt { get; set; } = [];
+    // ADR-043 §4 (шаг A3): бюджет пробуждений по фиче — сколько пробуждений (доставленных
+    // напоминаний, реакций, движка и эскалаций) фича израсходовала. Старые файлы состояния без
+    // этого поля десериализуются с инициализатором (поле в JSON отсутствует — свойство не трогается).
+    // Потолок — MaxWakesPerIteration (гейт до шагов тика); сброс — только человеком («Продолжить»,
+    // HandleAsync); автосброса нет — при движении фичи счётчик стоит (ADR-043 §4).
+    public Dictionary<string, int> WakesUsed { get; set; } = new(StringComparer.Ordinal);
 }
 
 // Признак «эскалировано, ждём человека» по фиче (В2-W2): id карточки FeatureStalled и момент

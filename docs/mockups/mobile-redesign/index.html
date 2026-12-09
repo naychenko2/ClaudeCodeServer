@@ -1,0 +1,1164 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Мобильный UI: единый язык — витрина концепций А/Б/В и гибрида Г</title>
+<!--
+  Фича: b1bbcf43-8838-4da3-8346-21fdb02a158d · шаг Д0 (дизайн), карточка a914d622.
+  Записка — proposal.md рядом. Витрина: 3 концепции + гибрид Г × 4 поверхности × 2 темы × 360/390.
+  Цвета — только переменные theme.css (блок ТОКЕНЫ ниже — дословная копия файла, её сверяет check.mjs),
+  размеры — только шкалы design.ts (FS/SP/R/ISLAND/TB как --fs-*/--sp-*/--r-*).
+  Вне блока токенов сырых цветов нет — это проверяет check.mjs.
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&family=PT+Serif:wght@400;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* ===== ТОКЕНЫ: начало (вставлено из frontend/src/lib/theme.css) ===== */
+/*
+ * Тема приложения через CSS custom properties.
+ * Источник правды по семантике токенов — объект C в lib/design.ts (там ключи
+ * ссылаются на эти переменные). Здесь — конкретные значения для светлой и
+ * тёмной тем.
+ *
+ * Светлая тема (:root) = РОВНО текущие исторические значения C (визуально
+ * ничего не меняется). Тёмная (:root[data-theme="dark"]) — тёплый тёмный
+ * в духе Claude/Anthropic: тёмные тёплые нейтрали, тот же accent, off-white
+ * текст. Значение data-theme проставляет lib/themeMode.ts (и inline-скрипт
+ * в index.html до рендера, чтобы не мигало).
+ */
+
+:root {
+  /* Фоны */
+  --c-bg-main:     #F4F0E8;
+  --c-bg-panel:    #EDE7DC;
+  --c-bg-card:     #FBF8F2;
+  --c-bg-white:    #FFFFFF;
+  --c-bg-selected: #E8E1D4;
+  --c-bg-inset:    #E7E0D2;
+  /* Полупрозрачный утопленный тон: ниша на дудл-холсте, сквозь которую паттерн
+     чуть просвечивает (git-бар над композером) */
+  --c-bg-inset-soft: rgba(231, 224, 210, 0.55);
+
+  /* Текст */
+  --c-text-heading:   #2A251F;
+  --c-text-primary:   #39332B;
+  --c-text-secondary: #756B5E;
+  --c-text-muted:     #9A8F7E;
+  --c-on-accent:      #FBF8F2;
+  /* Текст/иконка поверх подложки, которая НЕ меняется с темой: лайтбокс медиа,
+     надписи поверх фото, инициалы на цветных кружках из палитр. Одинаков в обеих
+     темах — иначе в тёмной теме такой текст ушёл бы в тёмный на тёмном */
+  --c-on-dark:        #FFFFFF;
+
+  /* Акцент */
+  --c-accent:       #D97757;
+  --c-accent-light: #F4ECE1;
+  --c-accent-muted: #EAD3C5;
+  --c-accent-soft:  #E8A990;
+
+  /* Границы */
+  --c-border:       #E0D7C8;
+  --c-border-light: #E8E1D4;
+  --c-divider:      #DDD4C4;
+  --c-dashed:       #D0C6B4;
+  --c-track:        #D8CFBE;
+  --c-progress-track: #D8CFBE;  /* дорожка тонкой полосы и кольцо спиннера карточки инструмента */
+  --c-smoke:        #B4A899;  /* дымок значка ожидания */
+  --c-fab-smoke:    rgba(45, 35, 28, .7);  /* дым из трубы FAB — тёмный на светлом фоне */
+
+  /* Оверлей модалок */
+  --c-overlay: rgba(23, 19, 15, 0.42);
+
+  /* Стекло — подложка под текст поверх картинки (карточки чатов с лицом собеседника) */
+  --c-glass: rgba(255, 255, 255, 0.74);
+  /* Сильное стекло — колонки чатов «Стены»: дудл-фон холста читается сквозь них,
+     иначе ряд плотных карточек превращает экран в сплошную заливку */
+  --c-glass-strong: rgba(255, 255, 255, 0.22);
+
+  /* Плашка поверх ЧУЖОЙ картинки (значок на обложке канала, метка на превью).
+     От темы НЕ зависит намеренно: под ней логотип телеканала любого цвета, и светлая
+     подложка со светлой иконкой на белом логотипе исчезала бы совсем — как и чёрные
+     поля вокруг кадра, это свойство медиа, а не оформления интерфейса. */
+  --c-media-scrim: rgba(0, 0, 0, 0.55);
+  /* Поля вокруг кадра с другим соотношением сторон — тоже свойство медиа, а не темы */
+  --c-media-backdrop: #000000;
+
+  /* Подложка ответа ассистента: полупрозрачный «лист» поверх дудл-фона страницы */
+  --c-msg-bg: rgba(251, 248, 242, 0.42);
+
+  /* Статусы */
+  --c-success:      #5E8B4E;
+  --c-success-bg:   #E9F1E8;
+  --c-success-text: #3F7A4F;
+  --c-warning:      #C9923E;
+  --c-warning-bg:   #FBEFE0;
+  --c-warning-text: #8A6A28;
+  /* Текст/цифры поверх сплошного warning-фона: тёмный в ОБЕИХ темах — жёлтый
+     сам по себе светлый, светлый текст на нём не читается */
+  --c-on-warning:   #201C18;
+  --c-danger:        #B4452F;
+  --c-danger-bg:     #FBF1EC;
+  --c-danger-text:   #B4452F;
+  --c-danger-border: #F5C6BF;
+  --c-info:    #3E7CA6;
+  --c-info-bg: #E7EFF5;
+
+  /* Режим «План» */
+  --c-rose:        #B0527C;  /* серия «glif» в аналитике расхода; вне тройки цены */
+  --c-rose-text:   #8E3D62;  /* моноширинные значения glif на подложке */
+  --c-plan:        #6C5CB0;
+  --c-plan-light:  #EEEBF8;
+  --c-plan-text:   #4E4196;
+  --c-plan-border: #D6CFEF;
+
+  /* Хаб-навигатор (верхний уровень) — своя «чернильная» гамма мимо accent:
+     тёмная плашка активного раздела в светлой теме, кремовый текст на ней */
+  --c-nav-ink:    #2A251F;
+  --c-on-nav-ink: #F4ECE1;
+  /* Активная вкладка таббара хаба. В светлой — та же чернильная плашка; в тёмной
+     своя пара (не инверсия nav-ink: светлая плашка там ярче главной кнопки) */
+  --c-nav-active:    #2A251F;
+  --c-on-nav-active: #F4ECE1;
+  --c-nav-active-edge: #2A251F; /* кромка плашки; в светлой сливается с ней */
+
+  /* Diff */
+  --c-diff-add-bg:   #E8F5E9;
+  --c-diff-add-text: #1B5E20;
+  --c-diff-rem-bg:   #FFEBEE;
+  --c-diff-rem-text: #B71C1C;
+
+  /* Вывод инструментов */
+  --c-term-bg:      #2A251F;
+  --c-term-text:    #D8CFC0;
+  --c-term-error:   #F0B8AC;
+  --c-output-bg:    #FFFFFF;
+  --c-output-border:#DED4C2;
+
+  /* Тени (rgba построены под светлый фон) */
+  /* focus-кольцо — плотное кольцо 2 px с мягким ореолом (решение владельца, доработка
+     85257ab5; по замеру Веры e9f3f875 ореол к фону 1.14–1.15:1 — как свечение не читается,
+     кольцо на глаз плотное). Ядро — затемнённый accent #B0563B: контраст к карточке
+     4.67:1 (#FBF8F2) и 4.95:1 (#FFFFFF) при пороге 3:1; одиночное кольцо accent
+     (2.95:1) норму не брало. Наружный радиус держим 4 px и не даём упираться в
+     обрезающий предок: у полосы вкладок под вкладками — запас 8 px (замер 01a1af3e). */
+  --shadow-focus:    0 0 0 2px #B0563B, 0 0 0 4px rgba(217, 119, 87, 0.14);
+  /* Кольцо на accent-заполненном контроле (включённый Toggle): ядро — светлый фон
+     #FFFFFF, 3.12:1 к accent #D97757 (обычное ядро #B0563B давало 1.59:1 — кайма едва
+     различима; карточный #FBF8F2 — 2.94:1, порога 3:1 не берёт). Ореол — прежний
+     accent: он лежит за пределами элемента, на карточке. */
+  --shadow-focus-on-accent: 0 0 0 2px #FFFFFF, 0 0 0 4px rgba(217, 119, 87, 0.14);
+  /* Мягкое danger-свечение для фокуса ошибочного поля — той же геометрии, что
+     shadow-focus, но цветом C.danger: поле подсвечено, но читается как «ошибка»,
+     а не «активный ввод» (макет docs/mockups/model-route-error-state.html) */
+  --shadow-focus-danger: 0 0 0 3px rgba(180, 69, 47, 0.14);
+  --shadow-card:     0 2px 8px rgba(60, 50, 35, 0.05);
+  --shadow-selected: 0 0 0 3px var(--c-accent-light);
+  /* Панели-острова (Islands): заметнее карточной — контактная тень + мягкий разлёт,
+     чтобы остров читался «приподнятым» над холстом */
+  --shadow-island:   0 1px 2px rgba(60, 50, 35, 0.06), 0 6px 20px rgba(60, 50, 35, 0.10);
+  /* Та же тень острова, но как filter: повторяет КОНТУР фигуры, а не её рамку —
+     для прозрачных картинок и SVG (логотип на форме входа), где box-shadow
+     обвёл бы прямоугольник вокруг рисунка */
+  --drop-island:     drop-shadow(0 1px 2px rgba(60, 50, 35, 0.06)) drop-shadow(0 6px 20px rgba(60, 50, 35, 0.10));
+  /* Та же высота, что у острова, но разлёт ВВЕРХ: для элементов, стоящих на самой
+     кромке холста (композер с губой) — там нижнюю половину обычной тени срезает край */
+  --shadow-lift:     0 -1px 2px rgba(60, 50, 35, 0.06), 0 -6px 20px rgba(60, 50, 35, 0.10);
+  /* Мягкий подъём вверх — верхняя губа композера: над ней узкий зазор и лента */
+  --shadow-lift-soft: 0 -1px 2px rgba(60, 50, 35, 0.06), 0 -3px 10px rgba(60, 50, 35, 0.08);
+  --shadow-dropdown: 0 8px 28px rgba(60, 50, 35, 0.16);
+  --shadow-modal:    0 24px 60px rgba(23, 19, 15, 0.40);
+  /* Попап-превью панели: остров, поднятый НАД раскладкой. Один размытый слой
+     читается как дымка, поэтому тень двойная — плотная контактная у самой кромки
+     плюс широкий разлёт: он и создаёт ощущение высоты над соседними панелями */
+  --shadow-peek:     0 2px 6px rgba(60, 50, 35, 0.14), 0 20px 48px rgba(23, 19, 15, 0.32);
+  --shadow-sheet:    0 -8px 40px rgba(23, 19, 15, 0.22);
+  --shadow-button:   0 4px 14px rgba(217, 119, 87, 0.30);
+  /* Индиго-ореол основной кнопки плана — та же геометрия, что у shadow-button,
+     но цветом C.plan (визуально кнопка «Одобрить и выполнить» принадлежит
+     своему режиму, а не общему accent — гайд дизайн-системы) */
+  --shadow-plan-button: 0 4px 14px rgba(108, 92, 176, 0.30);
+  --shadow-fab:      0 6px 18px rgba(217, 119, 87, 0.42);
+  /* Та же геометрия свечения, но нейтральная — для FAB без accent-заливки
+     (кнопка-логотип AI-хаба): ореол должен быть в цвет самой кнопки, а не accent */
+  --shadow-fab-neutral: 0 6px 18px rgba(60, 50, 35, 0.22);
+  /* Янтарный ореол «нужен ответ» (FAB): статичная подсветка при prefers-reduced-motion,
+     в обычном режиме кадры задаёт анимация cc-fab-alert. Тот же нейтральный контактный
+     слой, что у fab-neutral, плюс цветное кольцо цвета предупреждения. */
+  --shadow-alert:    0 0 0 4px rgba(201, 146, 62, 0.26), 0 6px 18px rgba(60, 50, 35, 0.22);
+  --shadow-thumb:    0 1px 3px rgba(42, 37, 31, 0.12);
+  /* Прожатие карточки под пальцем/курсором: тень уходит ВНУТРЬ — вместо подъёма
+     над фоном элемент проваливается в него. Держим слабой: это отклик на 150мс,
+     а не состояние, и плотная внутренняя тень читалась бы как выключенный контрол */
+  --shadow-press:    inset 0 1px 3px rgba(60, 50, 35, 0.12);
+
+  /* Скроллбар (index.css) */
+  --c-scrollbar-thumb:       #D4CFC4;
+  --c-scrollbar-thumb-hover: #BDB7AC;
+
+  /* === Фон-холст под островами (CanvasBackdrop) ===
+     ink — rgb-триплет «туши» дудл-паттерна (альфу задаёт слой),
+     glow — accent-тепло сверху, прохлада снизу. ВАЖНО: градиент симметричен
+     по горизонтали — иначе стеклянные панели у левого и правого краёв
+     подкрашиваются в разные тона */
+  --canvas-ink: 42, 37, 31;
+  --canvas-glow:
+    radial-gradient(140% 70% at 50% 0%, rgba(217, 119, 87, .13), transparent 55%),
+    radial-gradient(120% 60% at 50% 110%, rgba(110, 140, 120, .10), transparent 60%);
+
+  /* Ручки паттерна (общие для тем; значения подобраны вручную) */
+  --canvas-alpha:  0.05;  /* непрозрачность нейтральной туши дудл-паттерна */
+  --canvas-tile:   220px; /* размер тайла паттерна */
+
+  /* === Aurora-сияние в композере (режим разговора) ===
+     Свет над верхней кромкой карточки: ленты задаются ярко, мягкое затухание
+     наружу даёт filter: blur (index.css, .cc-aurora). Значения — rgba-центры
+     градиентов лент ДО размытия; финальная плотность света = эта альфа ×
+     прозрачность слоя.
+     Фазы: «я говорю» — accent (rgb совпадает с --c-accent, альфу сюда копируем:
+     ссылка на var() не даёт альфу); «AI отвечает» — цвет говорящей персоны, иначе цвет
+     проекта (auroraColorHex, альфу накладывает Composer), а без них — тоже accent. */
+  --c-aurora-user: rgba(217, 119, 87, 1);
+
+  /* Альфа ЦВЕТНОЙ (проектной) туши в themed-режиме (фича project-backgrounds).
+     Отдельна от --canvas-alpha: цвет-на-цвете даёт меньше контраста, чем тёмная
+     тушь на светлом, поэтому цветные дудлы требуют заметно плотнее — 0.07 против
+     0.05. Подобрано по макету docs/mockups/project-background-ink-final.html
+     (полный workspace с реальной геометрией пузырей и длинной перепиской, не мелкие
+     ячейки матрицы). Найденный потолок видимости — 0.14: выше муть, ниже паттерн
+     худших цветов (янтарный #F39C12 на кремовом, кофейный #8A6A28 на тёмном)
+     теряется в зазорах между пузырями. 0.07 — заметно бледнее потолка: паттерн
+     еле читается, худшие цвета почти теряются, но проектный цвет доносится нимбом
+     и dot в хабе; текст под полупрозрачными msgBg читаем. Кофейный на тёмном —
+     предельный случай (тёмная тушь на тёмном): паттерн слаб. Едино для обеих тем —
+     проверено раздельно. Чтобы увести тёмную тему плотнее/слабее, переопределить
+     тут же в :root[data-theme="dark"]. */
+  --canvas-project-alpha: 0.07;
+}
+
+/*
+ * === Тёмная тема ===
+ * Иерархия светлоты сохранена как в светлой, но инвертирована: bgMain — самый
+ * тёмный, панели чуть светлее, карточки ещё светлее (читаются как «поднятые»
+ * поверхности). Всё в тёплых коричнево-серых, не в холодном сине-чёрном.
+ */
+:root[data-theme="dark"] {
+  /* Фоны: тёплые тёмные нейтрали, восходящая светлота от main к card */
+  --c-bg-main:     #201C18;  /* самый тёмный — фон страниц */
+  --c-bg-panel:    #272320;  /* боковые панели, тулбары */
+  --c-bg-card:     #2E2A25;  /* карточки/поднятые поверхности */
+  --c-bg-white:    #2E2A25;  /* «белые» поля ввода → карточный тон */
+  --c-bg-selected: #38332D;  /* выбранная строка/hover */
+  --c-bg-inset:    #1B1815;  /* утопленные зоны/футеры — темнее main */
+  --c-bg-inset-soft: rgba(27, 24, 21, 0.55);  /* см. светлую тему */
+
+  /* Текст: тёплый off-white для основного, приглушённые для остального.
+     Основной #EDE6DB на #201C18 ≈ 12.6:1, secondary #B3A897 ≈ 6.8:1 — AA+ */
+  --c-text-heading:   #F2ECE1;
+  --c-text-primary:   #EDE6DB;
+  --c-text-secondary: #B3A897;
+  --c-text-muted:     #8A8072;
+  --c-on-accent:      #201C18;  /* тёмный текст поверх яркого accent */
+  --c-on-dark:        #FFFFFF;  /* см. светлую тему: подложка от темы не зависит — и цвет тоже */
+
+  /* Акцент: чуть ярче для контраста на тёмном */
+  --c-accent:       #E38A6A;
+  --c-accent-light: #3A2E27;  /* тёмный тёплый фон для accent-подсветок */
+  --c-accent-muted: #4A362C;
+  --c-accent-soft:  #9A5E48;  /* disabled/loading accent-кнопки */
+
+  /* Границы: чуть светлее фона, мягкие */
+  --c-border:       #3D3830;
+  --c-border-light: #34302A;
+  --c-divider:      #454037;
+  --c-dashed:       #4A443B;
+  --c-track:        #453F37;  /* дорожка выключенного тумблера */
+  /* Дорожка тонкой полосы и кольцо спиннера: светлее --c-track — на тёмном фоне 2–3 px
+     полосы и кольцо цвета границы почти не читались (дизайн-заход Веры) */
+  --c-progress-track: #5C544A;
+  --c-smoke:        #7E7566;  /* дымок значка ожидания */
+  --c-fab-smoke:    rgba(240, 235, 228, .78);  /* дым из трубы FAB — светлый на тёмном фоне */
+
+  /* Оверлей — плотнее, чтобы модалка читалась над тёмным фоном */
+  --c-overlay: rgba(0, 0, 0, 0.62);
+
+  /* Стекло — в тон карточного фона тёмной темы */
+  --c-glass: rgba(46, 42, 37, 0.74);
+  --c-glass-strong: rgba(46, 42, 37, 0.28);
+  --c-media-scrim: rgba(0, 0, 0, 0.55);  /* см. светлую тему: от темы не зависит */
+  --c-media-backdrop: #000000;           /* см. светлую тему */
+
+  /* Подложка ответа ассистента — в тон карточного фона */
+  --c-msg-bg: rgba(46, 42, 37, 0.38);
+
+  /* Статусы: приглушённые тёмные фоны, светлые читаемые тексты */
+  --c-success:      #7CB86A;
+  --c-success-bg:   #232E20;
+  --c-success-text: #8FCB79;
+  --c-warning:      #E0AC5A;
+  --c-warning-bg:   #322717;
+  --c-warning-text: #E7B96E;
+  --c-on-warning:   #201C18;
+  --c-danger:        #E8785E;
+  --c-danger-bg:     #331F1B;
+  --c-danger-text:   #EE8A72;
+  --c-danger-border: #5A302A;
+  --c-info:    #5FA0CC;
+  --c-info-bg: #1E2A33;
+
+  /* Режим «План» (индиго) */
+  --c-rose:        #D683A6;
+  --c-rose-text:   #E7A3C0;
+  --c-plan:        #9385D8;
+  --c-plan-light:  #2A2540;
+  --c-plan-text:   #B0A4E6;
+  --c-plan-border: #45406A;
+
+  /* Хаб-навигатор: в тёмной теме инверсия — светлая приподнятая плашка на
+     тёмной шапке, тёмный текст на ней (та же логика «выделен контрастом») */
+  --c-nav-ink:    #EDE6DB;
+  --c-on-nav-ink: #201C18;
+  /* Активная вкладка хаба: приподнятая поверхность на ступень выше bg-selected
+     (hover соседей), а не светлое пятно — навигация не спорит с акцентом */
+  --c-nav-active:    #463F37;
+  --c-on-nav-active: #F2ECE1;
+  /* Волосяная кромка на ступень светлее: край плашки держится на узорном фоне */
+  --c-nav-active-edge: #5A5148;
+
+  /* Diff: тёмные подложки, яркие тексты */
+  --c-diff-add-bg:   #1E2E1E;
+  --c-diff-add-text: #8FCB79;
+  --c-diff-rem-bg:   #33201E;
+  --c-diff-rem-text: #EE8A72;
+
+  /* Вывод инструментов: терминал уже тёмный — оставляем почти как есть.
+     Светлая «панель вывода» → карточный тёмный тон */
+  --c-term-bg:      #17140F;
+  --c-term-text:    #C9C0B0;
+  --c-term-error:   #F0B8AC;
+  --c-output-bg:    #262320;
+  --c-output-border:#3D3830;
+
+  /* Тени: на тёмном усилены (плотнее чёрный, больше blur).
+     Accent-свечения кнопок оставлены выразительными */
+  /* focus-кольцо — плотное кольцо 2 px с мягким ореолом (см. светлую тему):
+     непрозрачный accent-ядер 2 px (5.50:1 к карточке #2E2A25) + ореол 4 px прежней
+     альфы (1.52–1.53:1 — свечения нет, кольцо плотное). */
+  --shadow-focus:    0 0 0 2px #E38A6A, 0 0 0 4px rgba(227, 138, 106, 0.24);
+  /* Кольцо на accent-заполненном контроле (включённый Toggle): ядро — карточный фон
+     #2E2A25, 5.50:1 к accent #E38A6A (обычное ядро #E38A6A совпадало с фоном — 1.00:1,
+     кольца не было видно вовсе). Ореол — прежний accent: за пределами элемента. */
+  --shadow-focus-on-accent: 0 0 0 2px #2E2A25, 0 0 0 4px rgba(227, 138, 106, 0.24);
+  --shadow-focus-danger: 0 0 0 3px rgba(232, 120, 94, 0.26);
+  --shadow-card:     0 2px 10px rgba(0, 0, 0, 0.35);
+  --shadow-selected: 0 0 0 3px var(--c-accent-light);
+  --shadow-island:   0 1px 2px rgba(0, 0, 0, 0.30), 0 8px 24px rgba(0, 0, 0, 0.45);
+  --drop-island:     drop-shadow(0 1px 2px rgba(0, 0, 0, 0.30)) drop-shadow(0 8px 24px rgba(0, 0, 0, 0.45));
+  --shadow-lift:     0 -1px 2px rgba(0, 0, 0, 0.30), 0 -8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-lift-soft: 0 -1px 2px rgba(0, 0, 0, 0.30), 0 -4px 12px rgba(0, 0, 0, 0.35);
+  --shadow-dropdown: 0 10px 32px rgba(0, 0, 0, 0.55);
+  --shadow-modal:    0 28px 70px rgba(0, 0, 0, 0.65);
+  --shadow-peek:     0 2px 8px rgba(0, 0, 0, 0.50), 0 24px 56px rgba(0, 0, 0, 0.68);
+  --shadow-sheet:    0 -10px 46px rgba(0, 0, 0, 0.55);
+  --shadow-button:   0 4px 16px rgba(227, 138, 106, 0.34);
+  /* В тёмной теме C.plan ярче (#9385D8), ореол — от него */
+  --shadow-plan-button: 0 4px 16px rgba(147, 133, 216, 0.34);
+  --shadow-fab:      0 6px 20px rgba(227, 138, 106, 0.46);
+  --shadow-fab-neutral: 0 6px 20px rgba(0, 0, 0, 0.50);
+  --shadow-alert:    0 0 0 4px rgba(224, 172, 90, 0.30), 0 6px 20px rgba(0, 0, 0, 0.50);
+  --shadow-thumb:    0 1px 3px rgba(0, 0, 0, 0.45);
+  /* На тёмном «провал» плотнее: чёрная внутренняя тень на тёмном фоне даёт
+     меньше контраста, чем та же на кремовом */
+  --shadow-press:    inset 0 1px 4px rgba(0, 0, 0, 0.38);
+
+  /* Скроллбар */
+  --c-scrollbar-thumb:       #45403A;
+  --c-scrollbar-thumb-hover: #57514A;
+
+  /* Фон-холст: светлая тушь на тёмном; нимб — те же цвета, чуть глубже.
+     Симметрия по горизонтали — как в светлой (панели у краёв в один тон) */
+  --canvas-ink: 237, 230, 219;
+  --canvas-glow:
+    radial-gradient(140% 70% at 50% 0%, rgba(227, 138, 106, .11), transparent 55%),
+    radial-gradient(120% 60% at 50% 110%, rgba(110, 140, 120, .08), transparent 60%);
+
+  /* Aurora-сияние в композере — accent плотнее для контраста на тёмном
+     (см. светлую тему: rgb — от тёмных --c-accent светлой темы, но ярче
+     под тёмный фон) */
+  --c-aurora-user: rgba(227, 138, 106, 1);
+
+}
+/* ===== ТОКЕНЫ: конец ===== */
+
+/* Шкалы из frontend/src/lib/design.ts (FS, SP, R, ISLAND, TB) */
+:root {
+  --font-sans: 'Hanken Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-serif: 'PT Serif', Georgia, serif;
+  --font-mono: 'JetBrains Mono', 'Courier New', monospace;
+  --fs-xxs: 10px; --fs-xs: 11px; --fs-sm: 12px; --fs-base: 13px; --fs-md: 14px;
+  --fs-lg: 16px; --fs-xl: 18px; --fs-h2: 22px; --fs-h1: 28px;
+  --sp-xxs: 2px; --sp-xs: 4px; --sp-sm: 8px; --sp-md: 12px; --sp-lg: 16px;
+  --sp-xl: 24px; --sp-xxl: 32px; --sp-xxxl: 48px;
+  --r-sm: 6px; --r-md: 8px; --r-lg: 10px; --r-xl: 12px; --r-xxl: 14px;
+  --r-modal: 20px; --r-sheet: 22px; --r-max: 999px;
+  /* TB.heightMobile, TB.iconHitMobile, ISLAND.headerH и предлагаемый мобильный 48 */
+  --tb-h: 56px; --hit: 40px; --island-head: 40px; --island-head-m: 48px;
+  --tabbar-h: 64px; /* предлагается как TB.tabbarMobile (только вариант Б) */
+}
+
+/* ===== Витрина (рама вокруг телефонов) ===== */
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  font-family: var(--font-sans); font-size: var(--fs-base); color: var(--c-text-primary);
+  background: var(--canvas-glow), var(--c-bg-main); min-height: 100vh;
+}
+.show { display: flex; gap: var(--sp-xl); padding: var(--sp-xl); align-items: flex-start; flex-wrap: wrap; }
+.side { width: 340px; max-width: 100%; display: flex; flex-direction: column; gap: var(--sp-md); }
+.side h1 { font-family: var(--font-serif); font-size: var(--fs-h2); color: var(--c-text-heading); margin: 0; font-weight: 700; }
+.side .lead { color: var(--c-text-secondary); font-size: var(--fs-base); line-height: 1.5; margin: 0; }
+.ctl { background: var(--c-bg-card); border-radius: var(--r-xxl); box-shadow: var(--shadow-island); padding: var(--sp-md); display: flex; flex-direction: column; gap: var(--sp-sm); }
+.ctl-label { font-size: var(--fs-xxs); letter-spacing: .06em; text-transform: uppercase; color: var(--c-text-muted); font-weight: 600; }
+.seg { display: flex; flex-wrap: wrap; gap: var(--sp-xxs); background: var(--c-bg-inset); border-radius: var(--r-lg); padding: var(--sp-xxs); }
+.seg button { flex: 1 1 auto; min-height: var(--hit); border: 0; background: transparent; border-radius: var(--r-md); font: inherit; font-size: var(--fs-base); color: var(--c-text-secondary); cursor: pointer; padding: 0 var(--sp-sm); }
+.seg button[aria-pressed="true"] { background: var(--c-bg-white); color: var(--c-text-heading); box-shadow: var(--shadow-thumb); font-weight: 600; }
+.seg button:focus-visible, .t:focus-visible, .row:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+.note { background: var(--c-bg-card); border-radius: var(--r-xxl); box-shadow: var(--shadow-island); padding: var(--sp-lg); font-size: var(--fs-base); line-height: 1.5; }
+.note h2 { font-family: var(--font-serif); font-size: var(--fs-xl); margin: 0 0 var(--sp-xs); color: var(--c-text-heading); }
+.note .tag { color: var(--c-text-secondary); margin: 0 0 var(--sp-sm); }
+.note h3 { font-size: var(--fs-xxs); letter-spacing: .06em; text-transform: uppercase; color: var(--c-text-muted); margin: var(--sp-md) 0 var(--sp-xs); }
+.note ul { margin: 0; padding-left: var(--sp-lg); }
+.note li { margin: var(--sp-xxs) 0; }
+.phones { display: flex; gap: var(--sp-xl); flex-wrap: wrap; align-items: flex-start; }
+.phone-wrap { display: flex; flex-direction: column; gap: var(--sp-sm); align-items: center; }
+.phone-cap { font-size: var(--fs-sm); color: var(--c-text-secondary); font-weight: 600; }
+
+/* ===== Телефон ===== */
+.phone {
+  position: relative; height: 760px; overflow: hidden; border-radius: var(--r-sheet);
+  border: 1px solid var(--c-border); box-shadow: var(--shadow-modal);
+  background: var(--canvas-glow), var(--c-bg-main); color: var(--c-text-primary);
+  font-size: var(--fs-base); display: flex; flex-direction: column;
+}
+.screen { position: absolute; inset: 0; display: flex; flex-direction: column; min-width: 0; }
+.scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.ic { width: 20px; height: 20px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ic.sm { width: 16px; height: 16px; }
+.ic.xs { width: 14px; height: 14px; }
+
+/* Кнопка-цель: всегда не меньше 40 × 40 (TB.iconHitMobile) */
+.t { min-width: var(--hit); min-height: var(--hit); display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-xs);
+  border: 0; background: transparent; color: var(--c-text-secondary); border-radius: var(--r-lg); cursor: pointer;
+  font: inherit; font-size: var(--fs-base); padding: 0 var(--sp-sm); flex: none; }
+.t:active { box-shadow: var(--shadow-press); }
+.t.icon { padding: 0; width: var(--hit); }
+.t.primary { background: var(--c-accent); color: var(--c-on-accent); font-weight: 600; box-shadow: var(--shadow-button); }
+.t.soft { background: var(--c-bg-inset); color: var(--c-text-primary); }
+.t.ink { background: var(--c-nav-active); color: var(--c-on-nav-active); font-weight: 600; }
+.t.ghost-accent { color: var(--c-accent); font-weight: 600; }
+/* Видимая пилюля 28 внутри цели 40: ряд читается плотно, палец попадает */
+.chip { min-height: var(--hit); min-width: var(--hit); justify-content: center; display: inline-flex; align-items: center; border: 0; background: transparent; padding: 0; cursor: pointer; font: inherit; flex: none; max-width: 100%; }
+.chip > span { display: inline-flex; align-items: center; text-align: left; gap: var(--sp-xs); height: 28px; padding: 0 var(--sp-sm); border-radius: var(--r-max);
+  background: var(--c-bg-inset); color: var(--c-text-secondary); font-size: var(--fs-sm); max-width: 100%; min-width: 0; }
+.chip > span b { color: var(--c-text-primary); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.chip.on > span { background: var(--c-nav-active); color: var(--c-on-nav-active); }
+.chip.on > span b { color: var(--c-on-nav-active); }
+
+.ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.muted { color: var(--c-text-muted); }
+.sec { color: var(--c-text-secondary); }
+.upper { font-size: var(--fs-xxs); letter-spacing: .06em; text-transform: uppercase; color: var(--c-text-muted); font-weight: 600; }
+.mono { font-family: var(--font-mono); }
+.grow { flex: 1 1 auto; min-width: 0; }
+.hstack { display: flex; align-items: center; gap: var(--sp-sm); min-width: 0; }
+.vstack { display: flex; flex-direction: column; min-width: 0; }
+
+/* Аватары и метки */
+.av { flex: none; border-radius: var(--r-max); display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: var(--fs-sm); }
+.tone-accent { background: var(--c-accent-light); color: var(--c-accent); }
+.tone-plan { background: var(--c-plan-light); color: var(--c-plan-text); }
+.tone-info { background: var(--c-info-bg); color: var(--c-info); }
+.tone-success { background: var(--c-success-bg); color: var(--c-success-text); }
+.tone-warning { background: var(--c-warning-bg); color: var(--c-warning-text); }
+.tone-idle { background: var(--c-bg-inset); color: var(--c-text-secondary); }
+.ftag { display: inline-flex; align-items: center; height: 20px; padding: 0 var(--sp-sm); border-radius: var(--r-max); font-size: var(--fs-xs); font-weight: 600; flex: none; white-space: nowrap; }
+.dot { width: 8px; height: 8px; border-radius: var(--r-max); flex: none; }
+.dot.info { background: var(--c-info); } .dot.warn { background: var(--c-warning); } .dot.idle { background: var(--c-dashed); } .dot.ok { background: var(--c-success); }
+.badge { min-width: 20px; height: 20px; padding: 0 var(--sp-xs); border-radius: var(--r-max); background: var(--c-accent); color: var(--c-on-accent); font-size: var(--fs-xs); font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+
+/* Остров */
+.island { background: var(--c-bg-card); border-radius: var(--r-xxl); box-shadow: var(--shadow-island); min-width: 0; }
+.ihead { height: var(--island-head-m); display: flex; align-items: center; gap: var(--sp-xs); padding: 0 var(--sp-xs) 0 var(--sp-lg); border-bottom: 1px solid var(--c-border-light); }
+
+/* Строка списка: вся строка — цель */
+.row { display: flex; align-items: center; gap: var(--sp-md); width: 100%; border: 0; background: transparent; text-align: left; font: inherit; color: inherit; cursor: pointer; min-width: 0; }
+.row:active { background: var(--c-bg-selected); }
+.row.sel { background: var(--c-bg-selected); }
+.row .t1 { font-size: var(--fs-md); font-weight: 600; color: var(--c-text-heading); }
+.row .t2 { font-size: var(--fs-sm); color: var(--c-text-secondary); }
+.row .tm { font-size: var(--fs-xs); color: var(--c-text-muted); flex: none; }
+
+/* Поле ввода (инлайн-поиск — санкционирован, шторку под поиск не открываем) */
+.field { display: flex; align-items: center; gap: var(--sp-sm); min-height: var(--hit); padding: 0 var(--sp-md); border-radius: var(--r-lg);
+  background: var(--c-bg-white); border: 1px solid var(--c-border); color: var(--c-text-muted); font-size: var(--fs-md); min-width: 0; }
+
+/* Лента чата */
+.msg-u { align-self: flex-end; max-width: 82%; background: var(--c-accent-light); color: var(--c-text-primary); border-radius: var(--r-xxl); padding: var(--sp-sm) var(--sp-md); line-height: 1.45; }
+.msg-a { background: var(--c-msg-bg); border-radius: var(--r-xxl); padding: var(--sp-sm) var(--sp-md); line-height: 1.5; color: var(--c-text-primary); }
+.plaque { font-size: var(--fs-xs); color: var(--c-text-muted); display: flex; align-items: center; gap: var(--sp-xs); }
+.toolcard { display: flex; align-items: center; gap: var(--sp-sm); background: var(--c-bg-card); border: 1px solid var(--c-border-light); border-radius: var(--r-xl); padding: 0 var(--sp-sm) 0 var(--sp-md); min-height: 48px; }
+.diff-add { color: var(--c-diff-add-text); } .diff-rem { color: var(--c-diff-rem-text); }
+
+/* Композер */
+.composer { background: var(--c-bg-card); border-radius: var(--r-xxl); box-shadow: var(--shadow-lift); }
+.cfield { min-height: 44px; padding: var(--sp-sm) var(--sp-md); font-size: var(--fs-lg); color: var(--c-text-muted); display: flex; align-items: center; }
+
+/* Прогресс */
+.prog { height: 6px; border-radius: var(--r-max); background: var(--c-progress-track); overflow: hidden; }
+.prog > i { display: block; height: 100%; background: var(--c-accent); border-radius: var(--r-max); }
+
+/* Затемнение, шторки, ящики */
+.dim { position: absolute; inset: 0; background: var(--c-overlay); border: 0; padding: 0; cursor: pointer; width: 100%; }
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; background: var(--c-bg-card); border-radius: var(--r-sheet) var(--r-sheet) 0 0; box-shadow: var(--shadow-sheet); display: flex; flex-direction: column; min-height: 0; }
+.grip { align-self: center; width: 100%; min-height: var(--hit); border: 0; background: transparent; cursor: pointer; display: flex; justify-content: center; align-items: center; padding: 0; }
+.grip i { width: 36px; height: 4px; border-radius: var(--r-max); background: var(--c-border); display: block; }
+.drawer { position: absolute; top: 0; bottom: 0; background: var(--c-bg-panel); box-shadow: var(--shadow-modal); display: flex; flex-direction: column; min-height: 0; }
+
+/* Нижний таббар (вариант Б) */
+.tabbar { height: var(--tabbar-h); flex: none; display: flex; align-items: stretch; justify-content: space-around; background: var(--c-bg-card); border-top: 1px solid var(--c-border-light); padding: 0 var(--sp-xs); }
+.tab { flex: 1 1 0; min-width: var(--hit); border: 0; background: transparent; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-xxs); font: inherit; font-size: var(--fs-xs); color: var(--c-text-muted); cursor: pointer; }
+.tab .pill { display: inline-flex; align-items: center; justify-content: center; width: 52px; height: 28px; border-radius: var(--r-max); }
+.tab[aria-current="page"] { color: var(--c-text-heading); font-weight: 600; }
+.tab[aria-current="page"] .pill { background: var(--c-nav-active); color: var(--c-on-nav-active); }
+.tab.ai .pill { width: 48px; height: 48px; background: var(--c-nav-ink); color: var(--c-on-nav-ink); box-shadow: var(--shadow-fab-neutral); }
+
+/* Плавающая AI-кнопка (А) */
+.fab { position: absolute; right: var(--sp-lg); bottom: var(--sp-lg); width: 48px; height: 48px; border-radius: var(--r-max); border: 0;
+  background: var(--c-nav-ink); color: var(--c-on-nav-ink); box-shadow: var(--shadow-fab-neutral); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+
+/* Пустое состояние */
+.empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--sp-sm); padding: var(--sp-xxl) var(--sp-xl); }
+.empty .eic { width: 56px; height: 56px; border-radius: var(--r-xxl); background: var(--c-bg-inset); color: var(--c-text-secondary); display: flex; align-items: center; justify-content: center; }
+.empty h4 { margin: 0; font-family: var(--font-serif); font-size: var(--fs-xl); color: var(--c-text-heading); }
+.empty p { margin: 0; color: var(--c-text-secondary); line-height: 1.5; }
+
+/* Таймлайн шагов (В) */
+.step { display: flex; align-items: center; gap: var(--sp-sm); min-height: 48px; padding: 0 var(--sp-md); border-bottom: 1px solid var(--c-border-light); }
+.step .n { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--c-text-muted); width: 28px; flex: none; }
+
+.fade-r { mask-image: linear-gradient(to right, black calc(100% - 24px), transparent); -webkit-mask-image: linear-gradient(to right, black calc(100% - 24px), transparent); }
+.hscroll { display: flex; gap: var(--sp-xs); overflow-x: auto; scrollbar-width: none; min-width: 0; }
+.hscroll::-webkit-scrollbar { display: none; }
+</style>
+</head>
+<body>
+<div class="show">
+  <div class="side">
+    <h1>Мобильный UI: единый язык</h1>
+    <p class="lead">Гибрид Г по выбору Андрея и три исходные концепции. Тапай внутри телефона: строки ведут в чат, «назад» — обратно, кнопка панели открывает панель. Записка — <span class="mono">proposal.md</span>. Примитивы, из которых собираются экраны Г, — в разделе <a href="kit.html" style="color:var(--c-accent); font-weight:600">«Каркас Г»</a>, экраны хаба на нём — в <a href="hub.html" style="color:var(--c-accent); font-weight:600">«Хабе Г»</a>, экраны проекта — в <a href="project.html" style="color:var(--c-accent); font-weight:600">«Проекте Г»</a>, чат — в <a href="chat.html" style="color:var(--c-accent); font-weight:600">«Чате Г»</a>, композер — в <a href="composer.html" style="color:var(--c-accent); font-weight:600">«Композере Г»</a>, вход и первое знакомство — во <a href="onboarding.html" style="color:var(--c-accent); font-weight:600">«Входе Г»</a>, начало чата с выбором собеседника — в <a href="newchat.html" style="color:var(--c-accent); font-weight:600">«Новом чате Г»</a>.</p>
+    <div class="ctl">
+      <div class="ctl-label">Концепция</div>
+      <div class="seg" id="c-variant"></div>
+      <div class="ctl-label">Поверхность</div>
+      <div class="seg" id="c-surface"></div>
+      <div class="ctl-label">Тема</div>
+      <div class="seg" id="c-theme"></div>
+      <div class="ctl-label">Ширина, CSS px</div>
+      <div class="seg" id="c-width"></div>
+      <div class="ctl-label">Данные</div>
+      <div class="seg" id="c-data"></div>
+    </div>
+    <div class="note" id="note"></div>
+  </div>
+  <div class="phones" id="phones"></div>
+</div>
+
+<script>
+'use strict';
+// ===== Иконки (пути lucide, 24×24, штрих 2 — ICON_STROKE) =====
+const P = {
+  chat: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+  tasks: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m9 12 2 2 4-4"/>',
+  more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  back: '<path d="m15 18-6-6 6-6"/>',
+  down: '<path d="m6 9 6 6 6-6"/>',
+  right: '<path d="m9 18 6-6-6-6"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  filter: '<path d="M22 3H2l8 9.46V19l4 2v-8.54L22 3z"/>',
+  plus: '<path d="M5 12h14M12 5v14"/>',
+  up: '<path d="m5 12 7-7 7 7M12 19V5"/>',
+  mic: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/>',
+  branch: '<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  spark: '<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+  book: '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>',
+  pleft: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>',
+  pright: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/>',
+  diff: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7M11 18H8a2 2 0 0 1-2-2V9"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
+  note: '<path d="M15.5 3H5a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z"/><path d="M15 3v6h6"/>',
+  clip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  max: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
+  sliders: '<path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"/>',
+  layers: '<path d="m12 2 10 5-10 5L2 7Z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/>',
+  wave: '<path d="M2 12h2M6 8v8M10 5v14M14 8v8M18 10v4M22 12h0"/>',
+};
+const ic = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
+const btn = (icon, label, go, cls = '') => `<button class="t icon ${cls}" aria-label="${label}" title="${label}" ${go ? `data-go="${go}"` : ''}>${ic(icon)}</button>`;
+
+// ===== Данные =====
+const CHATS = [
+  { t: 'Шапка чата: вариант D', prev: 'Майя: собрала кадры 390 в обеих темах', time: '12:40', who: 'М', tone: 'accent', unread: 2 },
+  { t: 'Сводка состояния фичи', prev: 'Егор: план на 26 шагов готов', time: '11:05', who: 'Е', tone: 'plan', feat: 'идёт' },
+  { t: 'Ревью волны 6', prev: 'Глеб: два важных замечания и три мелких', time: 'вчера', who: 'Г', tone: 'info', feat: 'ждёт вас' },
+  { t: 'Батарея II — ось E', prev: 'Конвенцию меряем заданием, которого нет', time: 'пн', who: 'К', tone: 'success' },
+  { t: 'Детский режим, волна 1', prev: 'Александр: разрез готов, ждём план', time: 'вс', who: 'А', tone: 'warning', feat: 'на паузе' },
+  { t: 'Список покупок', prev: 'Молоко, хлеб, батарейки AA', time: '2 дек', who: 'Л', tone: 'idle' },
+];
+const FTAG = { 'идёт': 'tone-info', 'ждёт вас': 'tone-warning', 'на паузе': 'tone-idle', 'готово': 'tone-success', 'в очереди': 'tone-idle' };
+const TASKS = [
+  { t: 'Д0 · Концепция мобильного UI', who: 'Майя', st: 'идёт', d: 'info' },
+  { t: 'Д1 · Единая мобильная шапка', who: 'Кира', st: 'в очереди', d: 'idle' },
+  { t: 'Д2 · Шторки и панели', who: 'Кира', st: 'в очереди', d: 'idle' },
+  { t: 'Ш9 · Словарь состояний фичи', who: 'Полина', st: 'готово', d: 'ok' },
+];
+const FILES = [
+  { n: 'docs', dir: true }, { n: 'frontend', dir: true }, { n: 'backend', dir: true },
+  { n: 'CLAUDE.md' }, { n: 'README.md' }, { n: 'docker-compose.claude.yml' }, { n: 'package.json' },
+];
+const ftag = s => `<span class="ftag ${FTAG[s]}">${s}</span>`;
+const av = (c, size) => `<span class="av tone-${c.tone}" style="width:${size}px;height:${size}px">${c.who}</span>`;
+
+// ===== Состояние витрины =====
+const S = { variant: 'D', surface: 'chat', theme: 'light', width: 360, data: 'full', detent: '', drawer: false, panelFrom: 'chat' };
+const VARIANTS = { A: 'А · Острова', B: 'Б · Под палец', C: 'В · Рельса в кармане', D: 'Г · Гибрид' };
+const SURFACES = { list: 'Список чатов и проектов', chat: 'Чат с композером', project: 'Проект и фича', panel: 'Боковая панель' };
+
+// ===== Общие куски =====
+function emptyState(icon, title, text, action) {
+  return `<div class="empty"><div class="eic">${ic(icon)}</div><h4>${title}</h4><p>${text}</p>${action ? `<button class="t primary" style="margin-top:var(--sp-sm)">${ic('plus', 'sm')}${action}</button>` : ''}</div>`;
+}
+function feed(gutter) {
+  if (S.data === 'empty') return `<div class="scroll">${emptyState('chat', 'О чём поговорим?', 'Начните с вопроса или выберите подсказку — Майя ответит в этом чате.', null)}</div>`;
+  return `<div class="scroll" style="padding:var(--sp-md) ${gutter}; display:flex; flex-direction:column; gap:var(--sp-md)">
+    <div class="upper" style="text-align:center">Сегодня</div>
+    <div class="msg-u">Сожми шапку чата на 390 — чипы расхода не влезают и переносятся.</div>
+    <div class="msg-a">Свела бейджи в один чип: контекст и расход в одной пилюле, подробности — по тапу. Заголовок режется многоточием, а не переносом.</div>
+    <div class="toolcard">${ic('file', 'sm')}<span class="grow ell mono" style="font-size:var(--fs-sm)">ChatHeaderBar.tsx</span><span class="mono diff-add" style="font-size:var(--fs-sm)">+12</span><span class="mono diff-rem" style="font-size:var(--fs-sm)">−4</span><button class="t icon" aria-label="Открыть правку" title="Открыть правку">${ic('right', 'sm')}</button></div>
+    <div class="plaque">${ic('check', 'xs')}<span>3 шага · 41 с · план 2/2</span></div>
+    <div class="msg-u">А на 360?</div>
+    <div class="msg-a">На 360 то же самое, только проект уходит из подписи в строку «Где» над полем ввода.</div>
+  </div>`;
+}
+function contextChips() {
+  return `<div class="hstack hscroll fade-r" style="gap:var(--sp-xs)">
+    <button class="chip"><span>Где <b>AI Home · master</b>${ic('down', 'xs')}</span></button>
+    <button class="chip"><span>С чем <b>ChatHeaderBar.tsx</b></span></button>
+    <button class="chip"><span>Чем <b>Opus</b></span></button>
+  </div>`;
+}
+function composerBar() {
+  return `<div class="hstack" style="gap:var(--sp-xxs); padding:0 var(--sp-xs) var(--sp-xs)">
+    ${btn('plus', 'Прикрепить или действие')}
+    <button class="t" aria-label="Режим работы: Авто">Авто ${ic('down', 'xs')}</button>
+    <span class="grow"></span>
+    ${btn('mic', 'Голосовой ввод')}
+    <button class="t icon primary" aria-label="Отправить" title="Отправить">${ic('up')}</button>
+  </div>`;
+}
+function filesList(rowH, pad) {
+  if (S.data === 'empty') return emptyState('folder', 'Файлов пока нет', 'Перетащите файл в чат или создайте первый — он появится здесь.', 'Новый файл');
+  return FILES.map(f => `<button class="row" style="min-height:${rowH}px; padding:0 ${pad}">
+      <span style="color:var(--c-text-secondary); display:inline-flex">${ic(f.dir ? 'folder' : 'file', 'sm')}</span>
+      <span class="grow ell" style="font-size:var(--fs-md); ${f.dir ? 'font-weight:600; color:var(--c-text-heading)' : ''}">${f.n}</span>
+      ${f.dir ? `<span class="muted" style="display:inline-flex">${ic('right', 'sm')}</span>` : ''}
+    </button>`).join('');
+}
+
+// ================= ВАРИАНТ А · Острова =================
+function A_hub(active) {
+  const tab = (k, icon, label) => k === active
+    ? `<button class="t ink" aria-current="page" data-go="${k === 'chats' ? 'list' : 'project'}">${ic(icon, 'sm')}${label}</button>`
+    : btn(icon, label, k === 'chats' ? 'list' : k === 'projects' ? 'project' : '');
+  return `<div class="hstack" style="height:var(--tb-h); padding:0 var(--sp-md); flex:none; border-bottom:1px solid var(--c-border-light)">
+    <div class="hstack" style="gap:var(--sp-xxs); background:var(--c-bg-inset); border-radius:var(--r-xl); padding:var(--sp-xxs)">
+      ${tab('chats', 'chat', 'Чаты')}${tab('projects', 'folder', 'Проекты')}${tab('cal', 'calendar', 'Календарь')}${btn('more', 'Все разделы')}
+    </div>
+    <span class="grow"></span>
+    ${btn('bell', 'Уведомления')}
+    <button class="t icon" aria-label="Профиль"><span class="av tone-accent" style="width:32px;height:32px">АН</span></button>
+  </div>`;
+}
+function A_list() {
+  const rows = S.data === 'empty'
+    ? emptyState('chat', 'Чатов пока нет', 'Новый чат — с ассистентом или персоной. Он появится в этом списке.', 'Новый чат')
+    : CHATS.map((c, i) => `<button class="row ${i === 0 ? 'sel' : ''}" data-go="chat" style="min-height:64px; padding:0 var(--sp-md); border-top:${i ? '1px solid var(--c-border-light)' : '0'}">
+        ${av(c, 40)}
+        <span class="vstack grow" style="gap:var(--sp-xxs)">
+          <span class="hstack"><span class="t1 ell grow">${c.t}</span><span class="tm">${c.time}</span></span>
+          <span class="hstack"><span class="t2 ell grow">${c.prev}</span>${c.feat ? ftag(c.feat) : ''}${c.unread ? `<span class="badge">${c.unread}</span>` : ''}</span>
+        </span>
+      </button>`).join('');
+  return `<div class="screen">${A_hub('chats')}
+    <div class="scroll" style="padding:var(--sp-md) var(--sp-md) 88px; display:flex; flex-direction:column; gap:var(--sp-md)">
+      <div class="island">
+        <div class="ihead"><span class="upper grow">Чаты · AI Home</span>${btn('filter', 'Фильтр')}<button class="t primary" aria-label="Новый чат">${ic('plus', 'sm')}Новый</button></div>
+        <div style="padding:var(--sp-sm) var(--sp-md)"><div class="field">${ic('search', 'sm')}<span class="ell">Поиск по чатам</span></div></div>
+        <div class="hstack hscroll fade-r" style="padding:0 var(--sp-md) var(--sp-xs)">
+          <button class="chip on"><span>Все</span></button><button class="chip"><span>Ждут меня <b>1</b></span></button><button class="chip"><span>С фичами</span></button><button class="chip"><span>Личные</span></button>
+        </div>
+        <div>${rows}</div>
+      </div>
+      <div class="island">
+        <div class="ihead"><span class="upper grow">Проекты</span>${btn('plus', 'Новый проект')}</div>
+        ${['AI Home', 'Исследования'].map((p, i) => `<button class="row" data-go="project" style="min-height:64px; padding:0 var(--sp-md); border-top:${i ? '1px solid var(--c-border-light)' : '0'}">
+          <span class="av ${i ? 'tone-plan' : 'tone-accent'}" style="width:40px;height:40px;border-radius:var(--r-lg)">${i ? 'И' : 'AI'}</span>
+          <span class="vstack grow"><span class="t1 ell">${p}</span><span class="t2 ell">${i ? '4 чата · пн' : '14 чатов · 1 фича идёт'}</span></span>
+          <span class="muted" style="display:inline-flex">${ic('right', 'sm')}</span></button>`).join('')}
+      </div>
+    </div>
+    <button class="fab" aria-label="AI-действия">${ic('spark')}</button>
+  </div>`;
+}
+function A_chatHead() {
+  return `<div class="hstack" style="height:var(--tb-h); padding:0 var(--sp-xs); flex:none; gap:var(--sp-xxs)">
+    ${btn('back', 'К списку чатов', 'list')}
+    <span class="vstack grow"><span class="ell" style="font-size:var(--fs-lg); font-weight:600; color:var(--c-text-heading)">Шапка чата: вариант D</span><span class="ell muted" style="font-size:var(--fs-xs)">AI Home · Майя</span></span>
+    <button class="chip" aria-label="Контекст и расход"><span><b>53%</b> · $1.20</span></button>
+    ${btn('pright', 'Панели', 'panel')}
+    ${btn('more', 'Ещё действия')}
+  </div>`;
+}
+function A_chat() {
+  return `<div class="screen">
+    <div class="island" style="margin:var(--sp-sm) var(--sp-sm) 0; flex:1 1 auto; min-height:0; display:flex; flex-direction:column; border-radius:var(--r-xxl) var(--r-xxl) 0 0">
+      ${A_chatHead()}
+      <div style="height:1px; background:var(--c-border-light)"></div>
+      ${feed('var(--sp-md)')}
+    </div>
+    <div class="composer" style="margin:0 var(--sp-sm) var(--sp-sm); border-radius:0 0 var(--r-xxl) var(--r-xxl); border-top:1px solid var(--c-border-light)">
+      <div style="padding:var(--sp-xxs) var(--sp-sm) 0">${contextChips()}</div>
+      <div class="cfield">Напишите Майе…</div>
+      ${composerBar()}
+    </div>
+  </div>`;
+}
+function A_project() {
+  const tasks = TASKS.map((t, i) => `<button class="row" style="min-height:56px; padding:0 var(--sp-md); border-top:${i ? '1px solid var(--c-border-light)' : '0'}">
+      <span class="dot ${t.d}"></span><span class="vstack grow"><span class="ell" style="font-size:var(--fs-md); color:var(--c-text-heading)">${t.t}</span><span class="t2">${t.who}</span></span>${ftag(t.st)}</button>`).join('');
+  return `<div class="screen">
+    <div class="hstack" style="height:var(--tb-h); padding:0 var(--sp-xs); flex:none">
+      ${btn('back', 'К проектам', 'list')}
+      <span class="av tone-accent" style="width:32px;height:32px;border-radius:var(--r-md)">AI</span>
+      <span class="grow ell" style="font-size:var(--fs-lg); font-weight:600; color:var(--c-text-heading)">AI Home</span>
+      ${btn('more', 'Настройки проекта')}
+    </div>
+    <div class="hstack hscroll fade-r" style="padding:0 var(--sp-md) var(--sp-sm); flex:none">
+      <div class="hstack" style="gap:var(--sp-xxs); background:var(--c-bg-inset); border-radius:var(--r-xl); padding:var(--sp-xxs); flex:none">
+        <button class="t" data-go="list">Чаты</button><button class="t ink" aria-current="page">Фичи</button><button class="t">Задачи</button><button class="t" data-go="panel">Файлы</button><button class="t">Изменения</button>
+      </div>
+    </div>
+    <div class="scroll" style="padding:0 var(--sp-md) 88px; display:flex; flex-direction:column; gap:var(--sp-md)">
+      <div class="island" style="padding:var(--sp-lg); display:flex; flex-direction:column; gap:var(--sp-sm)">
+        <div class="hstack"><span class="upper grow">Фича</span>${ftag('идёт')}</div>
+        <div style="font-family:var(--font-serif); font-size:var(--fs-xl); color:var(--c-text-heading); font-weight:700; line-height:1.3">Мобильный UI: единый язык</div>
+        <div class="prog"><i style="width:25%"></i></div>
+        <div class="hstack sec" style="font-size:var(--fs-sm)"><span class="grow">3 из 12 шагов</span><span>≈ 2 дня</span></div>
+        <div class="sec" style="font-size:var(--fs-sm)">Дальше: <b style="color:var(--c-text-primary)">Д1 · единая мобильная шапка</b></div>
+        <div class="hstack" style="gap:var(--sp-sm); margin-top:var(--sp-xs)"><button class="t primary grow" data-go="chat">Открыть чат фичи</button><button class="t soft">Шаги</button></div>
+      </div>
+      <div class="island">
+        <div class="ihead"><span class="upper grow">Задачи фичи</span><button class="t ghost-accent">${ic('plus', 'sm')}Задача</button></div>
+        ${S.data === 'empty' ? emptyState('tasks', 'Задач пока нет', 'Поставьте первую задачу по фиче — исполнитель возьмёт её сам.', 'Новая задача') : tasks}
+      </div>
+    </div>
+    <button class="fab" aria-label="AI-действия">${ic('spark')}</button>
+  </div>`;
+}
+function A_panel() {
+  return `<div class="screen">${A_chat().replace(/^<div class="screen">|<\/div>$/g, '')}
+    <button class="dim" data-go="chat" aria-label="Закрыть панель"></button>
+    <div class="sheet" style="top:var(--sp-xxl)">
+      <button class="grip" data-go="chat" aria-label="Опустить панель"><i></i></button>
+      <div class="ihead" style="padding-left:var(--sp-lg)">
+        <span style="display:inline-flex; color:var(--c-text-secondary)">${ic('folder', 'sm')}</span>
+        <span class="grow ell" style="font-size:var(--fs-lg); font-weight:600; color:var(--c-text-heading)">Файлы</span>
+        ${btn('search', 'Поиск по файлам')}${btn('plus', 'Новый файл')}${btn('x', 'Закрыть', 'chat')}
+      </div>
+      <div class="hstack hscroll fade-r" style="padding:var(--sp-xs) var(--sp-md); flex:none">
+        <button class="chip on"><span>Файлы</span></button><button class="chip"><span>Задачи</span></button><button class="chip"><span>Изменения <b>3</b></span></button><button class="chip"><span>Документы</span></button>
+      </div>
+      <div class="scroll" style="padding-bottom:var(--sp-lg)">${filesList(48, 'var(--sp-lg)')}</div>
+    </div>
+  </div>`;
+}
+
+// ================= ВАРИАНТ Б · Под палец =================
+function B_tabbar(active) {
+  const tb = (k, icon, label, go) => `<button class="tab" ${k === active ? 'aria-current="page"' : ''} ${go ? `data-go="${go}"` : ''}><span class="pill">${ic(icon)}</span>${label}</button>`;
+  return `<nav class="tabbar">${tb('chats', 'chat', 'Чаты', 'list')}${tb('projects', 'folder', 'Проекты', 'project')}
+    <button class="tab ai" aria-label="AI-действия"><span class="pill">${ic('spark')}</span></button>
+    ${tb('tasks', 'tasks', 'Задачи', '')}${tb('more', 'more', 'Ещё', '')}</nav>`;
+}
+function B_list() {
+  const groups = [['Сегодня', CHATS.slice(0, 2)], ['Раньше', CHATS.slice(2)]];
+  const body = S.data === 'empty'
+    ? emptyState('chat', 'Чатов пока нет', 'Новый чат — с ассистентом или персоной. Кнопка внизу справа.', 'Новый чат')
+    : groups.map(([g, list]) => `<div class="upper" style="padding:var(--sp-lg) var(--sp-lg) var(--sp-xs)">${g}</div>
+      <div style="background:var(--c-bg-card); border-top:1px solid var(--c-border-light); border-bottom:1px solid var(--c-border-light)">
+      ${list.map((c, i) => `<button class="row" data-go="chat" style="min-height:72px; padding:0 var(--sp-lg); ${i ? 'border-top:1px solid var(--c-border-light)' : ''}">
+        ${av(c, 44)}
+        <span class="vstack grow" style="gap:var(--sp-xxs)">
+          <span class="hstack"><span class="t1 ell grow" style="font-size:var(--fs-lg)">${c.t}</span><span class="tm">${c.time}</span></span>
+          <span class="hstack"><span class="t2 ell grow" style="font-size:var(--fs-base)">${c.prev}</span>${c.feat ? ftag(c.feat) : ''}${c.unread ? `<span class="badge">${c.unread}</span>` : ''}</span>
+        </span></button>`).join('')}</div>`).join('');
+  return `<div class="screen">
+    <div class="hstack" style="height:var(--tb-h); padding:0 var(--sp-sm) 0 var(--sp-lg); flex:none">
+      <span class="grow" style="font-family:var(--font-serif); font-size:var(--fs-h1); font-weight:700; color:var(--c-text-heading)">Чаты</span>
+      ${btn('bell', 'Уведомления')}
+      <button class="t icon" aria-label="Профиль"><span class="av tone-accent" style="width:32px;height:32px">АН</span></button>
+    </div>
+    <div style="padding:0 var(--sp-lg) var(--sp-xs); flex:none"><div class="field" style="min-height:44px; border-radius:var(--r-xl)">${ic('search', 'sm')}<span class="ell">Поиск по чатам и проектам</span></div></div>
+    <div class="hstack hscroll fade-r" style="padding:0 var(--sp-lg); flex:none">
+      <button class="chip on"><span>Все</span></button><button class="chip"><span>Ждут меня <b>1</b></span></button><button class="chip"><span>Проекты</span></button><button class="chip"><span>Личные</span></button>
+    </div>
+    <div class="scroll" style="padding-bottom:var(--sp-xl)">${body}</div>
+    <button class="t primary" style="position:absolute; right:var(--sp-lg); bottom:calc(var(--tabbar-h) + var(--sp-lg)); min-height:48px; border-radius:var(--r-max); padding:0 var(--sp-lg)">${ic('plus', 'sm')}Новый чат</button>
+    ${B_tabbar('chats')}
+  </div>`;
+}
+function B_chat() {
+  return `<div class="screen">
+    <div class="hstack" style="height:var(--tb-h); padding:0 var(--sp-xs); flex:none; gap:var(--sp-xxs); background:var(--c-bg-card); border-bottom:1px solid var(--c-border-light)">
+      ${btn('back', 'К списку чатов', 'list')}
+      ${av(CHATS[0], 32)}
+      <span class="vstack grow" style="margin-left:var(--sp-xs)"><span class="ell" style="font-size:var(--fs-md); font-weight:600; color:var(--c-text-heading)">Шапка чата: вариант D</span><span class="ell muted" style="font-size:var(--fs-xs)">Майя · 53% контекста</span></span>
+      ${btn('layers', 'Панели проекта', 'panel')}
+    </div>
+    ${feed('var(--sp-lg)')}
+    <div style="background:var(--c-bg-card); border-radius:var(--r-sheet) var(--r-sheet) 0 0; box-shadow:var(--shadow-lift); padding:var(--sp-xs) var(--sp-sm) var(--sp-sm); flex:none">
+      <button class="chip" style="width:100%"><span style="width:100%"><span class="ell grow">AI Home · master · ChatHeaderBar.tsx</span>${ic('down', 'xs')}</span></button>
+      <div class="hstack" style="gap:var(--sp-xs)">
+        ${btn('plus', 'Прикрепить или действие')}
+        <div class="field grow" style="min-height:44px; border-radius:var(--r-max); font-size:var(--fs-lg)"><span class="ell">Сообщение</span></div>
+        ${btn('mic', 'Голосовой ввод')}
+        <button class="t icon primary" style="border-radius:var(--r-max)" aria-label="Отправить">${ic('up')}</button>
+      </div>
+    </div>
+  </div>`;
+}
+function B_project() {
+  const tasks = TASKS.map((t, i) => `<button class="row" style="min-height:64px; padding:0 var(--sp-lg); ${i ? 'border-top:1px solid var(--c-border-light)' : ''}">
+      <span class="dot ${t.d}"></span><span class="vstack grow"><span class="ell" style="font-size:var(--fs-lg); color:var(--c-text-heading)">${t.t}</span><span class="t2" style="font-size:var(--fs-base)">${t.who}</span></span>${ftag(t.st)}</button>`).join('');
+  return `<div class="screen">
+    <div class="hstack" style="height:var(--tb-h); padding:0 var(--sp-xs); flex:none">${btn('back', 'К проектам', 'list')}<span class="grow"></span>${btn('search', 'Поиск в проекте')}${btn('more', 'Настройки проекта')}</div>
+    <div class="scroll" style="padding-bottom:96px">
+      <div style="padding:0 var(--sp-lg) var(--sp-md)">
+        <div style="font-family:var(--font-serif); font-size:var(--fs-h1); font-weight:700; color:var(--c-text-heading)">AI Home</div>
+        <div class="sec">14 чатов · 1 фича идёт · master</div>
+      </div>
+      <div style="padding:0 var(--sp-lg) var(--sp-md)"><div class="seg" style="flex-wrap:nowrap"><button aria-pressed="true">Обзор</button><button>Задачи</button><button data-go="list">Чаты</button><button data-go="panel">Файлы</button></div></div>
+      <div style="margin:0 var(--sp-lg); background:var(--c-bg-card); border-radius:var(--r-xl); padding:var(--sp-lg); display:flex; flex-direction:column; gap:var(--sp-sm); box-shadow:var(--shadow-card)">
+        <div class="hstack"><span class="grow" style="font-size:var(--fs-xl); font-weight:600; color:var(--c-text-heading)">Мобильный UI: единый язык</span>${ftag('идёт')}</div>
+        <div class="prog"><i style="width:25%"></i></div>
+        <div class="sec">3 из 12 шагов · дальше Д1</div>
+      </div>
+      <div class="upper" style="padding:var(--sp-lg) var(--sp-lg) var(--sp-xs)">Задачи</div>
+      <div style="background:var(--c-bg-card); border-top:1px solid var(--c-border-light); border-bottom:1px solid var(--c-border-light)">${S.data === 'empty' ? emptyState('tasks', 'Задач пока нет', 'Поставьте первую задачу — кнопка внизу.', null) : tasks}</div>
+    </div>
+    <button class="t primary" style="position:absolute; left:var(--sp-lg); right:var(--sp-lg); bottom:calc(var(--tabbar-h) + var(--sp-md)); min-height:48px; border-radius:var(--r-max)">${ic('plus', 'sm')}Новая задача</button>
+    ${B_tabbar('projects')}
+  </div>`;
+}
+function B_panel() {
+  const full = S.detent === 'full';
+  return `<div class="screen">${B_chat().replace(/^<div class="screen">|<\/div>$/g, '')}
+    <button class="dim" data-go="chat" aria-label="Закрыть панель"></button>
+    <div class="sheet" style="top:${full ? 'var(--sp-xl)' : '38%'}">
+      <button class="grip" data-detent="${full ? 'half' : 'full'}" aria-label="${full ? 'Опустить до половины' : 'Развернуть во весь экран'}"><i></i></button>
+      <div class="hstack" style="padding:0 var(--sp-xs) 0 var(--sp-lg); min-height:var(--island-head-m)">
+        <span class="grow ell" style="font-family:var(--font-serif); font-size:var(--fs-xl); font-weight:700; color:var(--c-text-heading)">Файлы</span>
+        ${btn(full ? 'down' : 'max', full ? 'Опустить' : 'Во весь экран', '', '').replace('class="t icon "', `class="t icon" data-detent="${full ? 'half' : 'full'}"`)}
+        ${btn('x', 'Закрыть', 'chat')}
+      </div>
+      <div style="padding:0 var(--sp-lg) var(--sp-sm)"><div class="seg" style="flex-wrap:nowrap"><button aria-pressed="true">Файлы</button><button>Задачи</button><button>Изменения</button></div></div>
+      <div style="padding:0 var(--sp-lg) var(--sp-sm)"><div class="field">${ic('search', 'sm')}<span class="ell">Найти файл</span></div></div>
+      <div class="scroll">${filesList(52, 'var(--sp-lg)')}</div>
+    </div>
+  </div>`;
+}
+
+// ================= ВАРИАНТ В · Рельса в кармане =================
+function C_chat(opts = {}) {
+  return `<div class="screen">
+    <div class="hstack" style="height:var(--tb-h); padding:0 var(--sp-xs); flex:none; gap:var(--sp-xxs)">
+      ${btn('pleft', 'Чаты и проекты', 'list')}
+      <span class="vstack grow"><span class="ell" style="font-size:var(--fs-md); font-weight:600; color:var(--c-text-heading)">Шапка чата: вариант D</span><span class="ell muted" style="font-size:var(--fs-xs)">AI Home · Майя</span></span>
+      <button class="chip" aria-label="Контекст и расход"><span><b>53%</b></span></button>
+      ${btn('pright', 'Панели проекта', 'panel')}
+    </div>
+    ${feed('var(--sp-md)')}
+    <div class="composer" style="margin:0 var(--sp-sm) var(--sp-sm)">
+      <div style="background:var(--c-bg-inset-soft); border-radius:var(--r-xxl) var(--r-xxl) 0 0; padding:0 var(--sp-sm)">${contextChips()}</div>
+      <div class="cfield">Напишите Майе…</div>
+      ${composerBar()}
+    </div>
+  </div>`;
+}
+function C_rail(active) {
+  const r = (k, icon, label, go) => k === active
+    ? `<button class="t icon ink" aria-current="page" aria-label="${label}" title="${label}" ${go ? `data-go="${go}"` : ''}>${ic(icon)}</button>`
+    : btn(icon, label, go);
+  return `<div class="hstack" style="justify-content:space-between; padding:var(--sp-sm) var(--sp-md); border-top:1px solid var(--c-border); flex:none">
+    ${r('chats', 'chat', 'Чаты', 'list')}${r('projects', 'folder', 'Проекты', 'project')}${r('cal', 'calendar', 'Календарь')}${r('notes', 'note', 'Заметки')}${r('people', 'users', 'Персоны')}${r('more', 'more', 'Все разделы')}
+  </div>`;
+}
+function C_list() {
+  const tree = S.data === 'empty'
+    ? emptyState('chat', 'В проекте нет чатов', 'Начните разговор — он появится здесь, а ветки встанут под ним.', 'Новый чат')
+    : `<div class="upper" style="padding:var(--sp-md) var(--sp-lg) var(--sp-xs)">Чаты</div>
+      ${CHATS.slice(0, 5).map((c, i) => `<button class="row ${i === 0 ? 'sel' : ''}" data-go="chat" style="min-height:48px; padding:0 var(--sp-md) 0 ${i === 1 ? 'var(--sp-xxl)' : 'var(--sp-lg)'}">
+        <span class="dot ${c.feat === 'идёт' ? 'info' : c.feat === 'ждёт вас' ? 'warn' : 'idle'}"></span>
+        <span class="grow ell" style="font-size:var(--fs-md); ${i === 0 ? 'font-weight:600; color:var(--c-text-heading)' : ''}">${c.t}</span>
+        ${c.unread ? `<span class="badge">${c.unread}</span>` : `<span class="tm">${c.time}</span>`}</button>`).join('')}
+      <div class="upper" style="padding:var(--sp-md) var(--sp-lg) var(--sp-xs)">Фичи</div>
+      <button class="row" data-go="project" style="min-height:48px; padding:0 var(--sp-md) 0 var(--sp-lg)"><span class="dot info"></span><span class="grow ell" style="font-size:var(--fs-md)">Мобильный UI: единый язык</span>${ftag('идёт')}</button>
+      <button class="row" style="min-height:48px; padding:0 var(--sp-md) 0 var(--sp-lg)"><span class="dot warn"></span><span class="grow ell" style="font-size:var(--fs-md)">Волна 6 · сводка</span>${ftag('ждёт вас')}</button>`;
+  return `<div class="screen">${C_chat().replace(/^<div class="screen">|<\/div>$/g, '')}
+    <button class="dim" data-go="chat" aria-label="Закрыть"></button>
+    <div class="drawer" style="left:0; width:calc(100% - var(--sp-xxxl)); border-radius:0 var(--r-xxl) var(--r-xxl) 0">
+      <div class="hstack" style="height:var(--tb-h); padding:0 var(--sp-xs) 0 var(--sp-md); flex:none">
+        <button class="t" style="padding:0 var(--sp-xs); gap:var(--sp-sm)" aria-label="Сменить проект"><span class="av tone-accent" style="width:28px;height:28px;border-radius:var(--r-md)">AI</span><span style="font-size:var(--fs-lg); font-weight:600; color:var(--c-text-heading)">AI Home</span>${ic('down', 'xs')}</button>
+        <span class="grow"></span>${btn('x', 'Закрыть', 'chat')}
+      </div>
+      <div class="hstack" style="padding:0 var(--sp-md) var(--sp-sm); flex:none; gap:var(--sp-sm)">
+        <div class="field grow">${ic('search', 'sm')}<span class="ell">Поиск</span></div>
+        <button class="t primary" aria-label="Новый чат">${ic('plus', 'sm')}Чат</button>
+      </div>
+      <div class="scroll">${tree}</div>
+      ${C_rail('chats')}
+    </div>
+  </div>`;
+}
+function C_project() {
+  const steps = [['Д0', 'Концепция мобильного UI', 'идёт', 'info'], ['Д1', 'Единая мобильная шапка', 'в очереди', 'idle'], ['Д2', 'Шторки и панели', 'в очереди', 'idle'], ['Д3', 'Списки и карточки', 'в очереди', 'idle'], ['Ш9', 'Словарь состояний', 'готово', 'ok']];
+  return `<div class="screen">
+    <div class="hstack" style="height:var(--tb-h); padding:0 var(--sp-xs); flex:none; gap:var(--sp-xxs)">
+      <button class="t" data-go="chat" aria-label="Назад в чат">${ic('back', 'sm')}Чат</button>
+      <span class="grow ell" style="font-size:var(--fs-md); font-weight:600; color:var(--c-text-heading)">Мобильный UI: единый язык</span>
+      ${ftag('идёт')}${btn('more', 'Действия с фичей')}
+    </div>
+    <div class="hstack hscroll fade-r" style="padding:0 var(--sp-sm); flex:none; border-bottom:1px solid var(--c-border-light); gap:0">
+      ${['Обзор', 'Шаги', 'Решения', 'Макеты', 'События'].map((t, i) => `<button class="t" style="min-height:44px; border-radius:0; ${i === 1 ? 'color:var(--c-text-heading); font-weight:600; box-shadow:inset 0 -2px 0 var(--c-accent)' : ''}">${t}</button>`).join('')}
+    </div>
+    <div class="scroll">
+      <div class="hstack" style="padding:var(--sp-md); gap:var(--sp-sm)">
+        <div class="vstack grow" style="background:var(--c-bg-card); border-radius:var(--r-xl); padding:var(--sp-sm) var(--sp-md)"><span class="upper">Шаги</span><span style="font-size:var(--fs-xl); font-weight:600; color:var(--c-text-heading)">3 / 12</span></div>
+        <div class="vstack grow" style="background:var(--c-bg-card); border-radius:var(--r-xl); padding:var(--sp-sm) var(--sp-md)"><span class="upper">Срок</span><span style="font-size:var(--fs-xl); font-weight:600; color:var(--c-text-heading)">≈ 2 дня</span></div>
+        <div class="vstack grow" style="background:var(--c-bg-card); border-radius:var(--r-xl); padding:var(--sp-sm) var(--sp-md)"><span class="upper">Ждут</span><span style="font-size:var(--fs-xl); font-weight:600; color:var(--c-warning-text)">1</span></div>
+      </div>
+      <div style="margin:0 var(--sp-md); background:var(--c-bg-card); border-radius:var(--r-xl); overflow:hidden">
+        ${S.data === 'empty' ? emptyState('tasks', 'Шагов пока нет', 'План ещё не разобран — шаги появятся после разбора.', 'Разобрать план') : steps.map(s => `<button class="row step" style="border-radius:0"><span class="n">${s[0]}</span><span class="dot ${s[3]}"></span><span class="grow ell" style="font-size:var(--fs-md)">${s[1]}</span>${ftag(s[2])}</button>`).join('')}
+      </div>
+      <div class="upper" style="padding:var(--sp-lg) var(--sp-md) var(--sp-xs)">Дальше</div>
+      <div class="sec" style="padding:0 var(--sp-md) var(--sp-xl); line-height:1.5">Д1 · единая мобильная шапка — исполнитель Кира, после выбора концепции.</div>
+    </div>
+  </div>`;
+}
+function C_panel() {
+  return `<div class="screen">${C_chat().replace(/^<div class="screen">|<\/div>$/g, '')}
+    <button class="dim" data-go="chat" aria-label="Закрыть панель"></button>
+    <div class="drawer" style="right:0; width:calc(100% - var(--sp-xxxl)); border-radius:var(--r-xxl) 0 0 var(--r-xxl)">
+      <div class="hstack" style="padding:var(--sp-sm) var(--sp-xs) var(--sp-sm) var(--sp-sm); border-bottom:1px solid var(--c-border); flex:none; gap:var(--sp-xxs)">
+        <button class="t icon ink" aria-current="page" aria-label="Файлы" title="Файлы">${ic('folder')}</button>
+        ${btn('tasks', 'Задачи')}${btn('diff', 'Изменения')}${btn('book', 'Документы')}${btn('layers', 'Контекст')}
+        <span class="grow"></span>${btn('x', 'Закрыть', 'chat')}
+      </div>
+      <div class="hstack" style="min-height:var(--island-head-m); padding:0 var(--sp-xs) 0 var(--sp-lg); flex:none">
+        <span class="grow ell" style="font-size:var(--fs-lg); font-weight:600; color:var(--c-text-heading)">Файлы</span>
+        ${btn('search', 'Поиск по файлам')}${btn('plus', 'Новый файл')}
+      </div>
+      <div class="scroll">${filesList(44, 'var(--sp-lg)')}</div>
+    </div>
+  </div>`;
+}
+
+// ================= ВАРИАНТ Г · Гибрид (выбор Андрея: основа Б + композер В + карманы В) =================
+// Оформление, списки, крупные заголовки и таббар — из Б. Композер со строкой контекста — из В.
+// Панель — шторка Б, но по высоте почти на весь экран, как в А; вверху шторки — рельса панелей
+// из правого кармана В. Левый карман В — дерево чатов и фич проекта, открывается из шапки чата.
+function D_chat() {
+  return `<div class="screen">
+    <div class="hstack" style="height:var(--tb-h); padding:0 var(--sp-xs); flex:none; gap:var(--sp-xxs); background:var(--c-bg-card); border-bottom:1px solid var(--c-border-light)">
+      ${btn('back', 'К списку чатов', 'list')}
+      <button class="t grow" data-drawer="left" aria-label="Чаты проекта" style="justify-content:flex-start; padding:0 var(--sp-xs); gap:var(--sp-sm)">
+        ${av(CHATS[0], 32)}
+        <span class="vstack grow" style="text-align:left"><span class="ell" style="font-size:var(--fs-md); font-weight:600; color:var(--c-text-heading)">Шапка чата: вариант D</span><span class="hstack muted" style="font-size:var(--fs-xs); gap:var(--sp-xxs)"><span class="ell">AI Home · Майя</span>${ic('down', 'xs')}</span></span>
+      </button>
+      <button class="chip" aria-label="Контекст и расход"><span><b>53%</b></span></button>
+      <span style="position:relative; display:inline-flex">${btn('pright', 'Панели проекта', 'panel')}<span class="badge" style="position:absolute; top:var(--sp-xxs); right:var(--sp-xxs); min-width:16px; height:16px; font-size:var(--fs-xxs); pointer-events:none">3</span></span>
+    </div>
+    ${feed('var(--sp-lg)')}
+    <div class="composer" style="margin:0 var(--sp-sm) var(--sp-sm)">
+      <div style="background:var(--c-bg-inset-soft); border-radius:var(--r-xxl) var(--r-xxl) 0 0; padding:0 var(--sp-sm)">${contextChips()}</div>
+      <div class="cfield">Напишите Майе…</div>
+      ${composerBar()}
+    </div>
+    ${S.drawer ? D_leftPocket() : ''}
+  </div>`;
+}
+// Левый карман: дерево чатов и фич проекта из сайдбара десктопа, оформление — Б
+function D_leftPocket() {
+  const tree = S.data === 'empty'
+    ? emptyState('chat', 'В проекте нет чатов', 'Начните разговор — он появится здесь, а ветки встанут под ним.', 'Новый чат')
+    : `<div class="upper" style="padding:var(--sp-md) var(--sp-lg) var(--sp-xs)">Чаты</div>
+      ${CHATS.slice(0, 5).map((c, i) => `<button class="row ${i === 0 ? 'sel' : ''}" data-drawer="" style="min-height:56px; padding:0 var(--sp-md) 0 ${i === 1 ? 'var(--sp-xxxl)' : 'var(--sp-lg)'}">
+        ${i === 1 ? '' : av(c, 32)}
+        <span class="vstack grow"><span class="ell" style="font-size:var(--fs-md); ${i === 0 ? 'font-weight:600; color:var(--c-text-heading)' : ''}">${c.t}</span>${i === 1 ? '<span class="t2">ветка</span>' : ''}</span>
+        ${c.unread ? `<span class="badge">${c.unread}</span>` : c.feat ? ftag(c.feat) : `<span class="tm">${c.time}</span>`}</button>`).join('')}
+      <div class="upper" style="padding:var(--sp-md) var(--sp-lg) var(--sp-xs)">Фичи</div>
+      <button class="row" data-go="project" style="min-height:56px; padding:0 var(--sp-md) 0 var(--sp-lg)"><span class="dot info"></span><span class="grow ell" style="font-size:var(--fs-md)">Мобильный UI: единый язык</span>${ftag('идёт')}</button>
+      <button class="row" style="min-height:56px; padding:0 var(--sp-md) 0 var(--sp-lg)"><span class="dot warn"></span><span class="grow ell" style="font-size:var(--fs-md)">Волна 6 · сводка</span>${ftag('ждёт вас')}</button>`;
+  return `<button class="dim" data-drawer="" aria-label="Закрыть карман"></button>
+    <div class="drawer" style="left:0; width:calc(100% - var(--sp-xxxl)); border-radius:0 var(--r-sheet) var(--r-sheet) 0; background:var(--c-bg-card)">
+      <div class="hstack" style="height:var(--tb-h); padding:0 var(--sp-xs) 0 var(--sp-lg); flex:none">
+        <span class="grow ell" style="font-family:var(--font-serif); font-size:var(--fs-xl); font-weight:700; color:var(--c-text-heading)">AI Home</span>
+        ${btn('x', 'Закрыть карман')}
+      </div>
+      <div class="hstack" style="padding:0 var(--sp-lg) var(--sp-sm); flex:none; gap:var(--sp-sm)">
+        <div class="field grow" style="border-radius:var(--r-xl)">${ic('search', 'sm')}<span class="ell">Поиск в проекте</span></div>
+        <button class="t primary" style="border-radius:var(--r-max)" aria-label="Новый чат">${ic('plus', 'sm')}Чат</button>
+      </div>
+      <div class="scroll" style="border-top:1px solid var(--c-border-light)">${tree}</div>
+      <button class="row" data-go="list" style="min-height:56px; padding:0 var(--sp-lg); border-top:1px solid var(--c-border-light); flex:none">${ic('back', 'sm')}<span class="grow" style="font-size:var(--fs-md)">Все чаты и проекты</span></button>
+    </div>`;
+}
+// Шторка панели: вид Б, высота почти на весь экран (как в А), рельса панелей из правого кармана В
+function D_sheet() {
+  const half = S.detent === 'half';
+  const rail = [['folder', 'Файлы', 0], ['tasks', 'Задачи', 0], ['diff', 'Изменения', 3], ['book', 'Документы', 0], ['layers', 'Контекст', 0]];
+  return `<button class="dim" data-go="${S.panelFrom || 'chat'}" aria-label="Закрыть панель"></button>
+    <div class="sheet" style="top:${half ? '45%' : 'var(--sp-xxl)'}">
+      <button class="grip" data-detent="${half ? 'full' : 'half'}" aria-label="${half ? 'Развернуть почти на весь экран' : 'Опустить до половины'}"><i></i></button>
+      <div class="hstack" style="padding:0 var(--sp-xs) 0 var(--sp-sm); flex:none; gap:var(--sp-xxs)">
+        ${rail.map(([icn, label, n], i) => `<span style="position:relative; display:inline-flex"><button class="t icon ${i === 0 ? 'ink' : ''}" ${i === 0 ? 'aria-current="page"' : ''} aria-label="${label}" title="${label}">${ic(icn)}</button>${n ? `<span class="badge" style="position:absolute; top:var(--sp-xxs); right:var(--sp-xxs); min-width:16px; height:16px; font-size:var(--fs-xxs); pointer-events:none">${n}</span>` : ''}</span>`).join('')}
+        <span class="grow"></span>${btn('x', 'Закрыть', S.panelFrom || 'chat')}
+      </div>
+      <div class="hstack" style="min-height:var(--island-head-m); padding:0 var(--sp-xs) 0 var(--sp-lg); flex:none">
+        <span class="grow ell" style="font-family:var(--font-serif); font-size:var(--fs-xl); font-weight:700; color:var(--c-text-heading)">Файлы</span>
+        ${btn('plus', 'Новый файл')}
+      </div>
+      <div style="padding:0 var(--sp-lg) var(--sp-sm); flex:none"><div class="field" style="border-radius:var(--r-xl)">${ic('search', 'sm')}<span class="ell">Найти файл</span></div></div>
+      <div class="scroll" style="padding-bottom:var(--sp-lg)">${filesList(52, 'var(--sp-lg)')}</div>
+    </div>`;
+}
+function D_panel() {
+  return `<div class="screen">${D_chat().replace(/^<div class="screen">|<\/div>$/g, '')}${D_sheet()}</div>`;
+}
+function D_list() {
+  return B_list();
+}
+function D_project() {
+  // Страница проекта Б; панели проекта — та же шторка из правого кармана, кнопка в шапке
+  return B_project()
+    .replace(`${btn('search', 'Поиск в проекте')}`, `${btn('search', 'Поиск в проекте')}${btn('pright', 'Панели проекта', 'panel')}`)
+    .replace('<button data-go="panel">Файлы</button>', '<button>Фичи</button>');
+}
+
+const RENDER = {
+  A: { list: A_list, chat: A_chat, project: A_project, panel: A_panel },
+  B: { list: B_list, chat: B_chat, project: B_project, panel: B_panel },
+  C: { list: C_list, chat: C_chat, project: C_project, panel: C_panel },
+  D: { list: D_list, chat: D_chat, project: D_project, panel: D_panel },
+};
+
+// ===== Записки к вариантам =====
+const NOTES = {
+  A: { title: 'А · Острова', tag: 'Десктоп как есть, только уже: навигация пилюлями сверху, экран собран из островов.',
+    take: ['Хаб-пилюлю разделов с «чернильной» активной плашкой', 'Острова с шапкой: у каждой группы свой заголовок ВЕРХНИМ РЕГИСТРОМ и свои действия', 'Плавающую AI-кнопку', 'Строку контекста «Где · С чем · Чем» над полем ввода'],
+    adapt: ['Шапка острова 40 → 48, чтобы в ней помещались цели 40', 'Пилюля режет неактивные разделы до иконок, а лишнее уводит в «⋯»', 'Панель открывается островом-шторкой почти во весь экран, ручка одна и по центру', 'Все чипы — видимые 28, но цель 40'],
+    cost: ['Меньше всего переделки: язык уже есть, его надо привести к одному виду', 'Навигация остаётся вверху — до неё дальше всего тянуться большим пальцем', 'На 360 острова съедают по 12 px с каждого края'] },
+  B: { title: 'Б · Под большой палец', tag: 'Нативная мобильная подача: нижний таббар, крупные заголовки, шторки с точками остановки.',
+    take: ['Словарь разделов и состояний фич (5 слов)', 'Тёплую палитру, шрифтовую тройку, «чернильную» навигацию', 'Инлайн-поиск'],
+    adapt: ['Разделы переезжают в нижний таббар, AI-кнопка — в его центр', 'Крупный заголовок PT Serif 28 вместо шапки хаба', 'Списки без островов, во всю ширину, строка 72', 'Панель — шторка: половина экрана или весь, переключение по ручке', 'Главное действие — внизу, под большим пальцем'],
+    cost: ['Это новый язык: на десктопе и планшете таббара нет, расхождение с ними остаётся', 'Таббар съедает 64 px высоты на всех экранах, кроме чата', 'Больше всего работы: новый каркас и новый примитив таббара'] },
+  C: { title: 'В · Рельса в кармане', tag: 'Продолжение планшета: рельса и сайдбар уходят в ящики по краям, центр всегда отдан чату.',
+    take: ['Левую рельсу и сайдбар-дерево чатов — целиком, как на десктопе', 'Правую рельсу панелей и PanelShell', 'Шапку чата и композер с губой', 'Страницу фичи как вид в центре (CenterViewShell)'],
+    adapt: ['Левый ящик = сайдбар плюс рельса разделов внизу; правый ящик = рельса панелей сверху и панель под ней', 'Ящик занимает ширину экрана минус 48 px, тап по полоске чата его закрывает', 'Строка дерева 48 вместо 32, иконки рельсы 40', 'Открыть ящик: кнопка в шапке или свайп от края'],
+    cost: ['Навигация скрыта: пока ящик закрыт, разделов не видно', 'Плотнее всех: на 360 дерево и шаги близки к пределу читаемости', 'Конфликт жеста «свайп от края» с жестом «назад» Android — нужен выбор (см. вопросы)'] },
+  D: { title: 'Г · Гибрид', tag: 'Выбор Андрея: основа — Б, композер — из В, карманы — из В, панель — шторка Б на высоту А.',
+    take: ['Из Б: нижний таббар, крупные заголовки PT Serif, списки во всю ширину, главное действие внизу', 'Из В: композер — остров со строкой контекста «Где · С чем · Чем» в утопленной полосе', 'Из В: левый карман — дерево чатов и фич проекта прямо из чата, без возврата к списку', 'Из В: рельса панелей — вверху шторки, иконками с бейджами', 'Из А: высота панели — почти на весь экран'],
+    adapt: ['Тап по названию чата открывает левый карман; кнопка справа — шторку панелей', 'Шторка открывается почти на весь экран, ручкой опускается до половины и обратно', 'В чате таббара нет — экран целиком отдан разговору, в списках и проекте он есть', 'Все цели ≥ 40, бейджи на кнопках не перехватывают тап'],
+    cost: ['Новый примитив таббара, как в Б', 'Два способа уйти из чата: «назад» к списку и левый карман к соседнему чату — их надо различать подписью «Все чаты и проекты»', 'На десктопе и планшете таббара нет — расхождение в навигации разделов остаётся, но панели и композер совпадают'] },
+};
+const SURF_NOTE = {
+  list: 'Список чатов и проектов: где живут разделы, поиск, фильтры и строка чата.',
+  chat: 'Чат: шапка, лента, служебная плашка «✓ N шагов», композер со строкой контекста.',
+  project: 'Проект и фича: статус фичи словом из словаря, прогресс, задачи и шаги.',
+  panel: 'Боковая панель на примере «Файлов»: как открывается, как закрывается, где шапка панели.',
+};
+
+// ===== Рендер витрины =====
+function seg(id, opts, key) {
+  document.getElementById(id).innerHTML = Object.entries(opts).map(([k, v]) =>
+    `<button aria-pressed="${String(S[key]) === k}" data-k="${key}" data-v="${k}">${v}</button>`).join('');
+}
+function phone(v) {
+  return `<div class="phone-wrap"><div class="phone-cap">${VARIANTS[v]} · ${S.width}</div>
+    <div class="phone" data-variant="${v}" style="width:${S.width}px">${RENDER[v][S.surface]()}</div></div>`;
+}
+function render() {
+  document.documentElement.dataset.theme = S.theme;
+  seg('c-variant', { D: 'Г · гибрид', A: 'А', B: 'Б', C: 'В', all: 'Рядом' }, 'variant');
+  seg('c-surface', { list: 'Список', chat: 'Чат', project: 'Проект', panel: 'Панель' }, 'surface');
+  seg('c-theme', { light: 'Светлая', dark: 'Тёмная' }, 'theme');
+  seg('c-width', { 360: '360', 390: '390' }, 'width');
+  seg('c-data', { full: 'С данными', empty: 'Пусто' }, 'data');
+  const vs = S.variant === 'all' ? ['B', 'C', 'D'] : [S.variant];
+  document.getElementById('phones').innerHTML = vs.map(phone).join('');
+  const n = NOTES[S.variant === 'all' ? 'D' : S.variant];
+  const li = a => `<ul>${a.map(x => `<li>${x}</li>`).join('')}</ul>`;
+  document.getElementById('note').innerHTML = S.variant === 'all'
+    ? `<h2>Сравнение рядом</h2><p class="tag">${SURF_NOTE[S.surface]}</p><h3>Что рядом</h3>${li(['Б — основа: таббар снизу, крупные заголовки, списки во всю ширину', 'В — откуда взяты композер и карманы', 'Г — гибрид по выбору Андрея'])}<h3>Выбор</h3><p style="margin:0">Г: оформление Б, композер и карманы В, панель — шторка Б на высоту А. Подробности — proposal.md, раздел 7.</p>`
+    : `<h2>${n.title}</h2><p class="tag">${n.tag}</p><p class="sec" style="margin:0">${SURF_NOTE[S.surface]}</p><h3>С десктопа берём</h3>${li(n.take)}<h3>Под палец</h3>${li(n.adapt)}<h3>Цена</h3>${li(n.cost)}`;
+}
+document.addEventListener('click', e => {
+  const k = e.target.closest('[data-k]');
+  if (k) { const key = k.dataset.k; S[key] = key === 'width' ? Number(k.dataset.v) : k.dataset.v; render(); return; }
+  const d = e.target.closest('[data-detent]');
+  if (d) { S.detent = d.dataset.detent; render(); return; }
+  const dr = e.target.closest('[data-drawer]');
+  if (dr) { S.drawer = dr.dataset.drawer === 'left'; render(); return; }
+  const g = e.target.closest('[data-go]');
+  if (g && g.dataset.go) {
+    if (g.dataset.go === 'panel') S.panelFrom = S.surface === 'project' ? 'project' : 'chat';
+    S.surface = g.dataset.go; S.drawer = false;
+    if (S.surface !== 'panel') S.detent = '';
+    render();
+  }
+});
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (S.drawer) { S.drawer = false; render(); } else if (S.surface === 'panel') { S.surface = S.panelFrom || 'chat'; render(); }
+});
+// Состояние из адреса: #A/chat/dark/390 — для прямых ссылок и прогона check.mjs
+(function fromHash() {
+  const [v, s, t, w, d, x] = location.hash.replace('#', '').split('/');
+  if (v && (VARIANTS[v] || v === 'all')) S.variant = v;
+  if (s && SURFACES[s]) S.surface = s;
+  if (t === 'dark' || t === 'light') S.theme = t;
+  if (w === '360' || w === '390') S.width = Number(w);
+  if (d === 'empty') S.data = 'empty';
+  if (x === 'pocket') S.drawer = true;      // Г: открытый левый карман
+  if (x === 'half') S.detent = 'half';      // Г: шторка, опущенная до половины
+})();
+render();
+</script>
+</body>
+</html>

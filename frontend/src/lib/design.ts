@@ -199,6 +199,9 @@ export const ISLAND = {
   shadow:   SHADOW.island,
   headerH:  40,            // высота шапки острова
   headerBg: C.bgInset,     // шапка утоплена относительно тела карточки
+  // Шапка панели в мобильной шторке каркаса Г (primitives.md): PT Serif FS.xl
+  // и действие — цель 40 с воздухом. Собирает Ф2 (MobileSheet).
+  headerHMobile: 48,
 
   // === Фон-холст (CanvasBackdrop) ===
   ink:  'var(--canvas-ink)',   // rgb-триплет «туши» дудл-паттерна
@@ -328,10 +331,6 @@ export const SCROLL_DOWN_SIZE = 44
 export const HOME_MAX_W = 1028
 export const CONTENT_MAX_W = 1180
 
-// FAB_CLEAR_PAD — нижний отступ прокручиваемого списка под круглешок AI: на телефоне
-// кнопка висит над концом списка, и без запаса последний контрол так и оставался бы под
-// ней. Значение переменной ставит AiLauncher (только на телефоне), без неё отступа нет.
-export const FAB_CLEAR_PAD = 'var(--cc-fab-clear, 0px)'
 
 // CHAT_GUTTER_L — боковое поле СЛЕВА от колонки сообщений. Геометрию области
 // прокрутки по нему считает chatGutter.ts (marginRight гасит перекос «поле слева
@@ -395,14 +394,31 @@ export const FIELD = {
   borderRadius: R.xl,
   color:        C.textHeading,
   fontSize:     14,
+  // Мобильное поле каркаса Г (primitives.md): текст FS.lg (иначе iOS при фокусе
+  // увеличивает страницу), цель 40 + рамка → высота 44, радиус R.lg.
+  fontSizeMobile: FS.lg,
+  heightMobile:   44,
+  radiusMobile:   R.lg,
   // focus-состояние применяют контролы через borderFocus/SHADOW.focus
   borderFocus:  C.accent,
+} as const
+
+// === Мобильная шторка каркаса Г (primitives.md, «Новые токены») ===
+// topFull — верх шторки, развёрнутой почти на весь экран (SP.xxl = 32);
+// halfTop — верх шторки, опущенной до половины. Шторку собирает Ф2 (MobileSheet),
+// токены лежат здесь, чтобы экраны и шторка читали одни значения.
+export const SHEET = {
+  topFull: SP.xxl,
+  halfTop: '45%',
 } as const
 
 // === Тулбары — единая система (высота, паддинги, icon-кнопка, pill-переключатель) ===
 export const TB = {
   heightDesktop: 52,
   heightMobile: 56,
+  // Высота таббара каркаса Г (primitives.md): пять слотов, AI-кнопка 48, подпись FS.xs.
+  // safe-area-inset-bottom добавляет вызывающий.
+  tabbarMobile: 64,
   padX: 16,
   // Планшет: край плотнее — таббару нужна ширина.
   padXTablet: 10,

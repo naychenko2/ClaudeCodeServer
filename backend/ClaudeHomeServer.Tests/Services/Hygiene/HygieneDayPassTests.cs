@@ -56,11 +56,13 @@ public class HygieneDayPassTests : IAsyncLifetime
     private string PassesPath => Path.Combine(_root, "data", "hygiene", "passes.jsonl");
 
     // Опции дневного прохода: окно «весь день» (час 0..23 ∈ [0, 24)), пустое ночное окно —
-    // тик-тесты не задевают ночь, диск щедр — тревога не мешает.
+    // тик-тесты не задевают ночь, диск щедр — тревога не мешает. S17-d: при Mode=On
+    // дневной проход требует белый список (гейт в TickAsync) — фикстура со списком.
     private static HygieneOptions DayOptions(HygieneMode mode = HygieneMode.On, int maxLight = 20,
         int dayFrom = 0, int dayTo = 24, int lightBudget = 5, DateTime? pauseUntil = null) => new()
     {
         Mode = mode,
+        OnlyProjects = ["p1"],
         DayPassEnabled = true,
         DayFromHour = dayFrom,
         DayToHour = dayTo,
@@ -90,8 +92,8 @@ public class HygieneDayPassTests : IAsyncLifetime
         return svc;
     }
 
-    // Коммит со старой датой (иначе свежий коммит репозитория опровергает простой дерева —
-    // LastActivityUtc сравнивается с последним коммитом, HygienePlanner.SkipReason)
+    // Коммит со старой датой: с S11 время коммита репозитория — не сигнал простоя дерева,
+    // но старая дата держит фикстуру детерминированной (записи reflog не «свежее» постаренного дерева)
     private void CommitOld(string repo, string file, string content, string date)
     {
         File.WriteAllText(Path.Combine(repo, file), content);
@@ -106,7 +108,9 @@ public class HygieneDayPassTests : IAsyncLifetime
         }
     }
 
-    // Старим дерево и файлы gitdir, которые читает LastActivityUtc (HEAD, index, logs/HEAD)
+    // Старим дерево и файлы gitdir, которые читает LastActivityUtc (HEAD, index, logs/HEAD).
+    // Reflog старим и по СОДЕРЖИМОМУ: LastActivityUtc (S11) берёт время из строки записи,
+    // а не из mtime файла — иначе свежая запись «worktree add» держала бы гейт простоя.
     private static void AgeTree(string worktreePath, TimeSpan ago)
     {
         var at = DateTime.UtcNow - ago;
@@ -127,6 +131,27 @@ public class HygieneDayPassTests : IAsyncLifetime
                 Directory.SetLastWriteTimeUtc(sub, at);
             Directory.SetLastWriteTimeUtc(dir, at);
         }
+        if (gitDir is not null) AgeReflogContent(Path.Combine(gitDir, "logs", "HEAD"), at);
+    }
+
+    // В строках reflog (<old> <new> <имя> <email> <unix> <tz>\t<сообщение>) заменяем unix-токен
+    private static void AgeReflogContent(string reflogPath, DateTime at)
+    {
+        if (!File.Exists(reflogPath)) return;
+        var unix = new DateTimeOffset(at).ToUnixTimeSeconds()
+            .ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var lines = File.ReadAllLines(reflogPath);
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var tab = lines[i].IndexOf('\t');
+            var meta = tab >= 0 ? lines[i][..tab] : lines[i];
+            var sp = meta.LastIndexOf(' ');
+            if (sp < 0) continue;
+            var sp2 = meta.LastIndexOf(' ', sp - 1);
+            if (sp2 < 0) continue;
+            lines[i] = meta[..(sp2 + 1)] + unix + meta[sp..];
+        }
+        File.WriteAllText(reflogPath, string.Join('\n', lines) + (lines.Length > 0 ? "\n" : ""));
     }
 
     private async Task<(string Repo, string Wt)> MakeRepoWithTree(string name, bool withArtifacts,

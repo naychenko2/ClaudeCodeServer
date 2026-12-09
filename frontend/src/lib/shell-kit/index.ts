@@ -12,7 +12,7 @@
 import { lazy } from 'react';
 
 // ─── design ──────────────────────────────────────────────────────────────────
-export { FONT, FS, C, R, SP, SHADOW, ISLAND, Z, GROUP_COLORS, CHAT_MAX_W, TB, CONTENT_MAX_W, MODAL_W, LIST_MAX_H, FAB_CLEAR_PAD } from '../design';
+export { FONT, FS, C, R, SP, SHADOW, ISLAND, Z, GROUP_COLORS, CHAT_MAX_W, TB, CONTENT_MAX_W, MODAL_W, LIST_MAX_H } from '../design';
 
 // ─── api ─────────────────────────────────────────────────────────────────────
 export { api } from '../api';
@@ -196,6 +196,13 @@ export { useOnline } from '../../hooks/useOnline';
 // ─── hooks/useContainerWidth ─────────────────────────────────────────────────
 export { useContainerWidth } from '../../hooks/useContainerWidth';
 
+// ─── hooks/useVoiceInput ─────────────────────────────────────────────────────
+// Диктовка в мобильном редакторе заметок (Х6): хук берётся через кит, а не
+// относительным импортом из src/hooks — тот тянет lib/toast напрямую и lib/api
+// (offline, signalr) транзитивно, и remote собирает вторую копию сторов ядра
+// (транзитивный страж сборки notes, дефект 96bf6e58).
+export { useVoiceInput } from '../../hooks/useVoiceInput';
+
 // ─── components/ui ───────────────────────────────────────────────────────────
 export {
   Button, IconButton, Badge, Modal, ConfirmDialog, BackButton,
@@ -219,7 +226,12 @@ export const MidiEditor = lazy(() => import('../../components/midi/MidiEditor').
 export type { MidiEditorProps } from '../../components/midi/MidiEditor';
 
 // ─── components/Toolbar ──────────────────────────────────────────────────────
-export { PillSwitch, tbBtnPrimary, tbBtnGhost, Toolbar, ToolbarIconButton } from '../../components/Toolbar';
+export { PillSwitch, tbBtnPrimary, tbBtnGhost, Toolbar, ToolbarIconButton, MobileToolbarHeader } from '../../components/Toolbar';
+
+// ─── components/ui/MobileSheet ───────────────────────────────────────────────
+// Шторка каркаса Г — примитив мобильных экранов хаба; в ui/index не входит
+// (портал + слой Esc), экспортируется точечно для remote-модулей
+export { MobileSheet } from '../../components/ui/MobileSheet';
 
 // ─── components/ToolbarOverflowMenu ──────────────────────────────────────────
 export { ToolbarOverflowMenu } from '../../components/ToolbarOverflowMenu';

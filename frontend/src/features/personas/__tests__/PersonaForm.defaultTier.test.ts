@@ -12,7 +12,9 @@
 // — гейт modelFieldsLocked на строке (fieldset без disabled): кейс блокировки;
 // — fill={true} в строке уровня: «сегменты не растягиваются» и «вмещается»
 //   (трек получает width:'100%');
-// — убрать autoCompact в строке уровня: «вмещается» (пропадает замерный эталон).
+// — убрать autoCompact в строке уровня: «вмещается» (пропадает замерный эталон);
+// — убрать icon у опций строки уровня: «видимое содержимое» (неактивные сегменты
+//   в компакте остаются пустыми пилюлями).
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement, createRef } from 'react';
@@ -191,6 +193,38 @@ describe('PersonaForm: строка «Уровень по умолчанию» (
     const inherit = findNodeByAttr(container, 'aria-label', 'Как у специальности');
     expect(textNodes(inherit!).some(t => t.includes('Как у специальности')),
       'неактивный сегмент в компакте без подписи').toBe(false);
+  });
+
+  it('на 360 (компакт) у каждого сегмента есть видимое содержимое: подпись у активного, иконка у неактивных', async () => {
+    // Вердикт 666a17cd (major): компакт в PillSwitch оставляет неактивному сегменту
+    // только иконку, а у опций строки уровня иконок не было — на 360 «Сильная»,
+    // «Средняя» и «Слабая» были пустыми пилюлями, выбрать уровень было нельзя.
+    // Мутация «убрать icon у опций» краснит этот кейс.
+    const { container } = await mountForm({});
+    const btnWeak = findNodeByAttr(container, 'aria-label', 'Слабая');
+    expect(btnWeak, 'сегмент «Слабая» отрисован').toBeTruthy();
+    const track = (btnWeak as unknown as { parentNode: FNode }).parentNode;
+    const probe = findMeasureProbe(track);
+    expect(probe, 'замерный эталон autoCompact присутствует').toBeTruthy();
+    // Симуляция чисел вердикта (360): эталон 385 px > трек 328 px; клик по сегменту
+    // даёт ререндер, measure() включает компакт
+    (probe as unknown as { offsetWidth: number }).offsetWidth = 385;
+    (track as unknown as { clientWidth: number }).clientWidth = 328;
+    await clickTier(container, 'Слабая');
+    // Активный сегмент в компакте сохраняет подпись
+    const weak = findNodeByAttr(container, 'aria-label', 'Слабая');
+    expect(textNodes(weak!).some(t => t.includes('Слабая')),
+      'активный сегмент в компакте сохраняет подпись').toBe(true);
+    // У каждого неактивного сегмента — иконка (видимое содержимое), а не пустая пилюля.
+    // SVG-иконки lucide в фейк-DOM — узлы с nodeName 'SVG' (createElementNS)
+    const hasIcon = (label: string) => {
+      const btn = findNodeByAttr(container, 'aria-label', label);
+      expect(btn, `сегмент «${label}» отрисован`).toBeTruthy();
+      return (btn as FNode).childNodes.some(c => c.nodeType === 1 && c.nodeName === 'SVG');
+    };
+    for (const label of ['Как у специальности', 'Сильная', 'Средняя']) {
+      expect(hasIcon(label), `неактивный сегмент «${label}» не пустой (есть иконка)`).toBe(true);
+    }
   });
 
   it('modelFieldsLocked → строка disabled и изменение не уходит в PUT', async () => {

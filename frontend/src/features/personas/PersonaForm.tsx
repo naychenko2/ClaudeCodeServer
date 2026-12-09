@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { Info, Pencil, Trash2 } from 'lucide-react';
+import { Info, Pencil, Trash2, SignalHigh, SignalMedium, SignalLow, CornerDownRight } from 'lucide-react';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import type { Persona, PersonaAccess, PersonaContract, PersonaGender, PersonaMemoryEntry, PersonaMemoryType, PersonaScope, PersonaSpecialty, PersonaWorkingFocus, Project, UpdatePersonaDto } from '../../types';
 import { api } from '../../lib/api';
@@ -1408,7 +1408,10 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
   );
 
   // Строка «Уровень по умолчанию» (Ф1): пустое значение — унаследованный уровень
-  // (специальность → место), поэтому подпись пустой опции зависит от специальности
+  // (специальность → место), поэтому подпись пустой опции зависит от специальности.
+  // Иконки обязательны: в компакте (360) неактивный сегмент показывает только иконку
+  // (PillSwitch.tsx showIcon/showLabel) — без них сегменты уровней были бы пустыми
+  // пилюлями (вердикт 666a17cd). Иконки декоративные: доступное имя сегмента — aria-label
   const defaultTierSwitch = (
     <PillSwitch<ModelTierKey | ''>
       // На 360 четыре опции в fill-режиме вылезают за поле формы (ряд ~385 px в
@@ -1420,10 +1423,14 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
       value={modelTier}
       onChange={setModelTier}
       options={[
-        { value: '', label: specialty !== 'none' ? 'Как у специальности' : 'Как у места' },
-        { value: 'strong', label: TIER_TITLE.strong },
-        { value: 'medium', label: TIER_TITLE.medium },
-        { value: 'weak', label: TIER_TITLE.weak },
+        { value: '', label: specialty !== 'none' ? 'Как у специальности' : 'Как у места',
+          icon: <CornerDownRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} aria-hidden /> },
+        { value: 'strong', label: TIER_TITLE.strong,
+          icon: <SignalHigh size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} aria-hidden /> },
+        { value: 'medium', label: TIER_TITLE.medium,
+          icon: <SignalMedium size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} aria-hidden /> },
+        { value: 'weak', label: TIER_TITLE.weak,
+          icon: <SignalLow size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} aria-hidden /> },
       ]}
     />
   );

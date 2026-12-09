@@ -147,18 +147,23 @@ async function openModeDisclosure(page: Page): Promise<void> {
   await page.waitForTimeout(400);
 }
 
-async function openMobileHygiene(page: Page, projectId: string): Promise<void> {
+async function openMobileHygiene(page: Page): Promise<void> {
   await page.setViewportSize({ width: 360, height: 780 });
-  await page.goto(`/#/project/${projectId}`);
+  // Мобильный каркас (mobile-unified-ui): у страницы проекта рельсы нет, а в шторке
+  // панелей у «Гигиены» честная заглушка «Панель на компьютере» — прежний путь
+  // (раздел «Ещё» → пункт меню, затем рельс проекта) удалён. Живой мобильный вход
+  // в ту же панель — меню аватара хаба («Гигиена диска» → та же полноэкранная
+  // оболочка HygieneModal и то же тело HygienePanel isMobile).
+  // Раздел «Ещё» (а не «Главная» — там на телефоне вложенная шапка без аватара):
+  // здесь живёт шапка хаба с меню пользователя
+  await page.goto('/#/more');
   await page.reload();
   await page.waitForTimeout(4000);
-  await dismissProjectOnboarding(page);
-  await page.locator('button[title="Ещё"]').first().click();
-  const item = page.getByRole('menuitem', { name: /Гигиена диска/ });
-  await expect(item, 'пункт «Гигиена диска» в «Ещё»').toBeVisible({ timeout: 8000 });
+  await page.locator('[aria-label^="Меню пользователя"]').first().click();
+  const item = page.getByRole('menuitem', { name: 'Гигиена диска' });
+  await expect(item, 'пункт «Гигиена диска» в меню аватара').toBeVisible({ timeout: 8000 });
   await item.click();
-  await expect(page.getByTestId('hygiene-fullscreen'), 'полноэкранная оболочка на 360').toBeVisible({ timeout: 15000 });
-  await expect(page.getByTestId('hygiene-panel'), 'тело панели').toBeVisible();
+  await expect(page.getByTestId('hygiene-panel'), 'тело панели на 360').toBeVisible({ timeout: 15000 });
 }
 
 // Аудит ширины 360 внутри панели: переполнения, обрезка, цели < 40 px
@@ -462,7 +467,7 @@ test('После рестарта: On из панели, подпись с да�
 test('360: аудит панели — цели ≥ 40, «Как в конфиге» ≥ 40, строка паузы не ломается', async () => {
   const page = shared;
   const errs = collectConsoleErrors(page);
-  await openMobileHygiene(page, demoId);
+  await openMobileHygiene(page);
 
   // Раскрываю все четыре раскрытия, включая «Режим уборки» с сегментами и сбросом
   const disclosures = page.getByTestId('hygiene-disclosure');
@@ -524,9 +529,12 @@ test('Чистка при On: удалено ровно по плану, зан�
   const errs = collectConsoleErrors(page);
   await client.put('/api/admin/hygiene/settings', { mode: 'on' });
 
-  // Слежу за POST /clean — забираю итог для сверки с планом
+  // Слежу за POST /clean — забираю итог для сверки с планом и считаю вызовы:
+  // клик по недоступной кнопке не должен порождать ни одного запроса
+  let cleanCalls = 0;
   let cleanOutcome: { removed: string[]; cleaned: string[]; skipped: Array<{ path: string; reason: string }>; freedBytes: number } | null = null;
   await page.route('**/api/admin/hygiene/clean', async route => {
+    cleanCalls++;
     const resp = await route.fetch();
     cleanOutcome = await resp.json() as typeof cleanOutcome;
     await route.fulfill({ response: resp });
@@ -551,7 +559,26 @@ test('Чистка при On: удалено ровно по плану, зан�
   const dialog = page.locator('.cc-modal-card').last();
   const dialogText = await dialog.textContent();
   expect(dialogText, 'занятое дерево не в диалоге').not.toContain('/qa-trees/busy');
-  await dialog.getByRole('button', { name: 'Почистить', exact: true }).click();
+
+  // Охват «все проекты» (6d20a1907): в QA-стенде белого списка нет → scope=all,
+  // подтверждение явное. Проверяем ОБЕ стороны гейта, иначе тест закрепит только
+  // счастливый путь и промолчит, если гейт исчезнет.
+  await expect(dialog.getByTestId('hygiene-clean-scope'), 'охват плана — все проекты')
+    .toHaveText(/Охват: все проекты \(\d+\)/);
+  await expect(dialog.getByTestId('hygiene-clean-scope-warning'), 'предупреждение об охвате').toBeVisible();
+  const ack = dialog.getByRole('checkbox', { name: 'Понимаю: чистка пойдёт по всем проектам' });
+  const confirmBtn = dialog.getByRole('button', { name: 'Почистить', exact: true });
+  // (а) без галки кнопка недоступна и POST /clean не уходит
+  await expect(ack, 'галка подтверждения не отмечена по умолчанию').not.toBeChecked();
+  await expect(confirmBtn, 'без галки «Почистить» недоступна').toBeDisabled();
+  await confirmBtn.click({ force: true }).catch(() => { /* disabled */ });
+  await page.waitForTimeout(800);
+  expect(cleanCalls, 'клик по недоступной «Почистить» не послал /clean').toBe(0);
+  // (б) с галкой кнопка доступна и чистка проходит
+  await ack.click();
+  await expect(ack, 'галка отмечена').toBeChecked();
+  await expect(confirmBtn, 'с галкой «Почистить» доступна').toBeEnabled();
+  await confirmBtn.click();
   await expect(page.getByText('Итог чистки'), 'итог UI-чистки').toBeVisible({ timeout: 180_000 });
   // Локаторы — по модалке итога: в панели под модалкой есть строка истории с тем же
   // «пропущено N» (строка ручного прохода), а getByText без .last() даёт strict-mode.

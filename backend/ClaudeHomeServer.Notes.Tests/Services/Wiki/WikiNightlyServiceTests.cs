@@ -935,6 +935,41 @@ public class WikiNightlyServiceTests : IDisposable
         Last().Outcome.Should().Be(WikiNightlyService.OutcomeWindowClosed);
     }
 
+    [Fact]
+    public async Task ИтогWindowClosedНеЗакрываетДату_ТикВТомЖеОкнеПроходитНочьЗаново()
+    {
+        // Дефект 09.12: итог window_closed за дату D молча блокировал ночь D — после смены пояса
+        // окно открылось заново по новому поясу (19–22 EST = 03:00–06:00 МСК, та же дата), а тик
+        // видел запись той же даты и пропускал ночь: в журнале за окно нет ни одной строки, судья
+        // не звался. window_closed означает, что проход начался в окне, а закончился после его
+        // конца (CheckStop, Pass.cs) — разбора по существу могло не быть, дату он закрывать не
+        // должен (по аналогии с error). budget/open_limit не меняются: это итоги состоявшегося
+        // прохода, дату они закрывают.
+        // Мутация «вернуть window_closed в закрывающие» (убрать член условия
+        // last.Outcome != OutcomeWindowClosed из RunOwnerPassAsync): второй тик молча пропускает
+        // ночь, _analyzed пуст — тест краснеет.
+        Configure(start: 3, end: 6);
+        AddChat("c1", ageMinutes: 0);
+        AddChat("c2", ageMinutes: 1);
+        Task<WikiChatIngestService.ChatResult> Analyze(string o, string c, string? engine, CancellationToken ct)
+        {
+            _analyzed.Add(c);
+            _now = At(6); // окно закрылось посреди прохода → итог window_closed
+            return Task.FromResult(new WikiChatIngestService.ChatResult(WikiChatIngestService.OutcomeNothingNew, null, []));
+        }
+
+        await Tick(Sut(Analyze));
+        Last().Outcome.Should().Be(WikiNightlyService.OutcomeWindowClosed);
+        Last().Date.Should().Be("2026-11-02");
+
+        // Окно той же даты реально открылось снова: тик обязан пройти ночь, а не пропустить молча.
+        _now = At(4);
+        _analyzed.Clear();
+        await Tick(Sut());
+        _analyzed.Should().Contain("c1", "ночь той же даты прошла заново");
+        Last().Outcome.Should().Be(WikiNightlyService.OutcomeCompleted);
+    }
+
     // ─── дата прохода, рестарт, атомарность ────────────────────────────────
 
     [Fact]

@@ -42,6 +42,11 @@ public sealed class ImageGenerationOptions
     // Порядок предпочтения при auto: glif первый — в этом режиме человек делегировал выбор
     // модели, а подбор модели под смысл промпта у glif штатный; у fal модель одна, зашитая
     // настройкой. Нет токена glif — идёт fal.
+    //
+    // Провайдер "local" (LocalImageGenerator, ComfyUI) здесь НАМЕРЕННО отсутствует и в
+    // ProviderOrder не добавляется: в «Автоматически» он не входит ни при каком
+    // Enabled — auto-ветка Resolve отфильтровывает его по AutoEligible = false.
+    // Выбирается только явно (ImageGenerationService.Validate/Resolve — явная ветка).
     public static readonly string[] ProviderOrder = ["glif", "fal"];
 
     // auto | fal | glif. Пусто — auto.

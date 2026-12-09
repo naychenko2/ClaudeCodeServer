@@ -11,6 +11,7 @@ import { Button, Dot, IconButton } from '../../components/ui';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { fmtReset, fmtResetShort } from '../../lib/rateLimit';
 import { COST_TIER_PILL } from '../../lib/costTiers';
+import { providerKeyOf } from '../../lib/models';
 import {
   QuotaWindow, CountSegments, ElapsedTick, ForecastLine, paceForecastText,
   windowBarTone, windowValueTone, type QuotaWindowView,
@@ -31,6 +32,18 @@ export function costTierPill(costTier?: string | null): { label: string; tone: P
   if (costTier === 'cheap') return { label: COST_TIER_PILL.cheap, tone: 'info' };
   if (costTier === 'expensive') return { label: COST_TIER_PILL.expensive, tone: 'expensive' };
   return null;
+}
+
+// Текст карточки «недоступно» (Р38). Бэк причины отсутствия квоты не различает (в каталоге
+// только hasBalance), поэтому текст выбирается по провайдеру. У Alibaba Cloud квоту отдаёт
+// только веб-сессия консоли — это факт про провайдера, текст прежний. У остальных провайдеров
+// эта карточка появляется лишь когда источник квоты не настроен (QuotasTab: hasBalance=false),
+// и говорить человеку про чужую консольную сессию неверно — называем настоящую причину и что
+// с ней делать.
+export function unavailableQuotaText(key: string): string {
+  if (providerKeyOf(key) === 'alibabacloud')
+    return 'Квота недоступна — эндпоинт требует веб-сессию консоли. Расход виден в аналитике.';
+  return 'Источник квоты не настроен. Чтобы квота появилась, задайте Balance и BalanceUrl провайдера в конфиге сервера.';
 }
 
 // Свежесть в углу шапки. Логику (канал данных, pollStatus, возраст) считает QuotasTab —
@@ -460,7 +473,9 @@ export function ProviderCard({ data }: { data: ProviderCardData }) {
     );
   }
 
-  // --- Недоступно: настроен, но квоту не отдаёт (Alibaba Cloud) — без выдуманных нулей ---
+  // --- Недоступно: настроен, но квоту не отдаёт — без выдуманных нулей; текст по
+  // провайдеру (unavailableQuotaText): у Alibaba это веб-сессия консоли, у остальных
+  // ненастроенный источник квоты ---
   if (state === 'unavailable') {
     return (
       <div style={{ ...cardBase, cursor: 'default', opacity: data.dim ? 0.55 : 1 }}>
@@ -470,7 +485,7 @@ export function ProviderCard({ data }: { data: ProviderCardData }) {
           {isFree && <Pill tone="free">бесплатный</Pill>}
         </div>
         <div style={{ marginTop: 6, fontSize: FS.xs, color: C.textMuted }}>
-          Квота недоступна — эндпоинт требует веб-сессию консоли. Расход виден в аналитике.
+          {unavailableQuotaText(data.key)}
         </div>
       </div>
     );

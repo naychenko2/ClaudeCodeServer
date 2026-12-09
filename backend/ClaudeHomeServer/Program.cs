@@ -20,6 +20,7 @@ using ClaudeHomeServer.Services.Images.Editing.Raster;
 using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Llm.Claude;
 using ClaudeHomeServer.Services.Llm.Gateway;
+using ClaudeHomeServer.Services.MediaGateway;
 using ClaudeHomeServer.Services.Team;
 using ClaudeHomeServer.Services.Http;
 using ClaudeHomeServer.Services.Mcp;
@@ -895,6 +896,17 @@ builder.Services.AddSingleton<IHostedService>(sp =>
     sp.GetRequiredService<ClaudeHomeServer.Services.RemoteCommands.RemoteCommandsService>());
 // Авто-возобновление ходов после рестарта (ADR-033): параметры из секции TurnAutoResume.
 builder.Services.Configure<ClaudeHomeServer.Models.TurnAutoResumeOptions>(builder.Configuration.GetSection(ClaudeHomeServer.Models.TurnAutoResumeOptions.Section));
+// Медиа-шлюз (РР Selectel): рубильник MediaGateway:Enabled (по умолчанию выключен) и реестр
+// ключей инсталляции — единственный писатель data/media-gateway.json (хеши, не секреты)
+builder.Services.Configure<MediaGatewayOptions>(builder.Configuration.GetSection(MediaGatewayOptions.Section));
+builder.Services.AddSingleton<InstallationStore>();
+// Реестр задач шлюза (id шлюза → ticket ComfyUI) и живость стенда: in-memory, на диск не пишется
+builder.Services.AddSingleton<MediaGatewayJobRegistry>();
+// Окно rate limiter шлюза: singleton — контроллер per-request, окно в его поле не жило бы
+builder.Services.AddSingleton<MediaGatewayRateLimiter>();
+// Источник истории для прогонов шлюза (ADR-044 §5): результата в истории нет — /file записи
+// media-gateway отвечает 410 no_result, а не «подсистема выключена»
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Media.IMediaHistoryResultSource, MediaGatewayHistorySource>();
 // Фоновый оркестратор: шов-хост (адаптер над SessionManager) + hosted-сервис (в Testing не стартует)
 builder.Services.AddSingleton<ClaudeHomeServer.Services.Composition.ITurnAutoResumeHost, ClaudeHomeServer.Services.SessionManagerTurnResumeHost>();
 builder.Services.AddGatedHostedService<ClaudeHomeServer.Services.TurnAutoResume.TurnAutoResumeService>(builder.Configuration);
@@ -916,7 +928,10 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         OnAuthenticationFailed = ClaudeHomeServer.WebDav.NegotiateFailure.HandleAsync,
     })
     // токен устройства: 256 бит, на сервере только хеш в data/devices.json
-    .AddDeviceAuth();
+    .AddDeviceAuth()
+    // ключ инсталляции медиа-шлюза: 256 бит, на сервере только хеш в data/media-gateway.json;
+    // схема именованная — шлюзные ручки называют её явно, пользовательский JWT не пересекается
+    .AddMediaGatewayKey();
 builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
     .Configure<JwtService>((opts, jwt) =>
     {

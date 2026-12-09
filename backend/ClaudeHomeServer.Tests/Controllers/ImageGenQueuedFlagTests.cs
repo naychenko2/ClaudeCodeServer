@@ -22,7 +22,8 @@ internal sealed class SilentImageGenerator : IImageGenerator
     public IReadOnlyList<ImageModelInfo> Models => [];
 
     public Task<ImageGenerationResult> GenerateManyAsync(
-        string prompt, int count, string? model, CancellationToken ct = default) =>
+        string prompt, int count, string? model, CancellationToken ct = default,
+        string? ownerId = null, string? projectId = null) =>
         Task.FromResult(ImageGenerationResult.Empty);
 }
 

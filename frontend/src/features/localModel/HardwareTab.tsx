@@ -14,7 +14,7 @@
 
 import { useState, type ReactNode } from 'react';
 import { C, FS, R, SP, ICON_SIZE, ICON_STROKE } from 'aihome_shell/kit';
-import { AlertTriangle, WifiOff } from 'lucide-react';
+import { AlertTriangle, CloudOff, WifiOff } from 'lucide-react';
 import { EmptyState } from '../../components/ui/EmptyState';
 import type { HardwareFarm, HardwareFarmNode, HardwareReport } from './hardwareTypes';
 import { farmNodeSilent, hwThrottled } from './hardwareFormat';
@@ -117,6 +117,21 @@ export function HardwareTab({
   const [otherSensorsOpen, setOtherSensorsOpen] = useState(false);
   const [upsDynamicsOpen, setUpsDynamicsOpen] = useState(false);
   const node = farm?.farmNodes.find(n => n.key === selected) ?? null;
+  // gateway (ADR-044 §7): медиа считает стенд поставщика — плитки фермы, ИБП и графики
+  // этого инстанса к генерациям отношения не имеют. Честное пустое состояние без числовых
+  // счётчиков вместо плиток «всё в норме» (на площадке узлов и так нет, флаг делает это
+  // явным и держит вкладку честной, если локальные стенды там появятся).
+  if (farm?.gateway === true) {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: SP.md }}>
+        <EmptyState
+          icon={<CloudOff size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />}
+          title="Стенд на стороне поставщика"
+          subtitle="Картинки считает медиа-стенд поставщика (режим шлюза): его железо и загрузка здесь не показываются. Локальные стенды этого инстанса вернутся сюда, когда режим поставщика сменится."
+        />
+      </div>
+    );
+  }
   // Первое открытие до первого ответа — скелетоны
   if (!farm && !report) return loading || farmLoading ? <HardwareTabSkeleton /> : null;
 

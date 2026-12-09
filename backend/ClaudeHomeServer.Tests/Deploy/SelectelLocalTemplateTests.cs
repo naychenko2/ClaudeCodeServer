@@ -49,6 +49,8 @@ public class SelectelLocalTemplateTests
         "Forgejo:AdminToken",              // GitServerService.cs:20
         "Forgejo:PublicUrl",               // GitServerService.cs:22
         "LocalMedia:Enabled",              // LocalMediaOptions.cs:73 (GetSection(Section).Bind, Section = "LocalMedia" :9)
+        "LocalModelStats:AdminForeignContent", // LocalModelStatsMediaOptions.cs (ADR-044 §7, площадка — false)
+        "MediaGateway:Enabled",            // MediaGatewayOptions.cs (рубильник стороны-шлюза, ADR-044 §1)
         "PowerControl:Enabled",            // Program.cs:817 (Configure<PowerControlOptions>(GetSection))
         "RemoteCommands:Enabled",          // Program.cs:826 (Configure<RemoteCommandsOptions>(GetSection))
         "Telemetry:Mode",                  // IncidentsOptions.cs:66
@@ -392,6 +394,73 @@ public class SelectelLocalTemplateTests
 
     private const string SiteProviderKey = "opencode";
 
+    // К10 (ADR-044): площадка — клиент медиа-шлюза, а не шлюз. Рубильник стороны-шлюза и свой ComfyUI
+    // выключены, админ площадки не видит чужой контент, а ключа инсталляции нет нигде в каталоге:
+    // он живёт только в data/local-media-provider-secret.json на ВМ. Мутации: включить
+    // MediaGateway:Enabled, вписать в секцию поле Key, вернуть AdminForeignContent=true или
+    // вписать в README заголовок «MediaKey <секрет>» — тест обязан покраснеть.
+    [Fact]
+    public void МедиаШлюз_ПлощадкаКлиентБезКлючаВШаблоне()
+    {
+        using var doc = LoadTemplate();
+        var root = doc.RootElement;
+
+        root.GetProperty("LocalMedia").GetProperty("Enabled").GetBoolean().Should().BeFalse(
+            "ComfyUI на площадке не ставим и наружу :8188 не публикуем");
+        root.GetProperty("MediaGateway").GetProperty("Enabled").GetBoolean().Should().BeFalse(
+            "площадка не поднимает шлюз: рубильник стороны-шлюза живёт на нашем боевом инстансе");
+        root.GetProperty("LocalModelStats").GetProperty("AdminForeignContent").GetBoolean().Should().BeFalse(
+            "ADR-044 §7: админ площадки не видит промпты и файлы чужих генераций");
+
+        foreach (var prop in root.GetProperty("MediaGateway").EnumerateObject())
+            prop.Name.Should().BeOneOf(["#comment", "Enabled"],
+                "в секции MediaGateway шаблона не бывает ни ключа, ни адреса: ключ — в секретном файле на ВМ");
+
+        var dir = Path.GetDirectoryName(TestRepoFiles.RepoFile(TemplateRelPath))!;
+        foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+            Regex.IsMatch(File.ReadAllText(file), @"MediaKey\s+[A-Za-z0-9_-]{20,}")
+                .Should().BeFalse($"в {Path.GetFileName(file)} не должно быть ключа медиа-шлюза");
+    }
+
+    // К13: gatewayUrl — база ручек шлюза с префиксом /api/media-gw, а не голый хост: клиент сам
+    // дописывает /v1/*, голый хост даёт 404 на каждом вызове (грабли К10). Проверяются оба
+    // документа: JSON-значения "gatewayUrl":"…", образцы адреса шлюза в бэктиках и curl к ручкам /v1.
+    // Имя хоста-плейсхолдера тест не знает: переименование `<наш-бой>` его не роняет.
+    // Голый хост допустим только как явный антипример («Голый `https://<хост>`»).
+    // Мутации: убрать /api/media-gw из любого gatewayUrl README; вписать голый `https://<хост>`
+    // в абзац про gatewayUrl — тест обязан покраснеть.
+    [Theory]
+    [InlineData("deploy/selectel/README.md")]
+    [InlineData("docs/features/local-media.md")]
+    public void МедиаШлюз_GatewayUrlВДокахСПрефиксомApiMediaGw(string relPath)
+    {
+        var text = File.ReadAllText(TestRepoFiles.RepoFile(relPath));
+        var form = new Regex(@"^https://[^/\s""`]+/api/media-gw/?$");
+
+        // Значения gatewayUrl: JSON-присваивания плюс образцы адреса шлюза в бэктиках (любой хост)
+        var values = Regex.Matches(text, @"""gatewayUrl""\s*:\s*""([^""]*)""")
+            .Select(m => m.Groups[1].Value)
+            .Concat(Regex.Matches(text, @"`(https://[^/\s`""]+/api/media-gw[^`]*)`").Select(m => m.Groups[1].Value))
+            .ToList();
+        values.Should().NotBeEmpty($"в {relPath} должен быть образец gatewayUrl вида https://<хост>/api/media-gw");
+        foreach (var v in values)
+            v.Should().MatchRegex(form.ToString(), $"gatewayUrl в {relPath} — база ручек шлюза https://…/api/media-gw");
+
+        // Голого хоста в роли адреса шлюза нет: ни в JSON, ни в бэктиках абзацев про gatewayUrl
+        // (кроме антипримера). Абзацы без gatewayUrl не смотрим: там живут посторонние адреса
+        // вроде `https://github.com` из таблиц доступности.
+        Regex.IsMatch(text, @"""gatewayUrl""\s*:\s*""https://[^/""]+/?""")
+            .Should().BeFalse($"в {relPath} gatewayUrl не бывает голым хостом");
+        var bareHost = new Regex(@"(?<![Гг]олый\s+)`https://[^/\s`""]+/?`");
+        foreach (var para in Regex.Split(text, @"\r?\n\s*\r?\n").Where(p => p.Contains("gatewayUrl")))
+            bareHost.Match(para).Success.Should().BeFalse(
+                $"в {relPath} голый хост рядом с gatewayUrl допустим только как антипример «Голый `https://<хост>`»: {bareHost.Match(para).Value}");
+
+        // curl к ручкам шлюза — тот же путь, что строит клиент: gatewayUrl + /v1/*
+        foreach (Match m in Regex.Matches(text, @"https://<[^>\s]+>[^\s`""']*/v1/[^\s`""']*"))
+            m.Value.Should().Contain("/api/media-gw/v1/", $"в {relPath} ручки шлюза живут под api/media-gw/v1");
+    }
+
     // Р27б: OpenCode Go — основной провайдер площадки (заменил FreeLLMAPI Р22). Адреса — https
     // шлюза Go (http или чужой хост увёл бы ключ мимо TLS или не туда), ключ — плейсхолдер.
     // Ключ Console имеет вид oc_sk_<12 hex>_<…>, единый ключ FreeLLMAPI — freellmapi-<48 hex>:
@@ -420,16 +489,18 @@ public class SelectelLocalTemplateTests
         foreach (var field in new[] { "TierStrong", "TierMedium", "TierWeak", "MediumModel", "SmallModel" })
             ids.Should().Contain(p.GetProperty(field).GetString(), $"{field} обязан ссылаться на модель из Models");
 
-        // Р34: модели слотов подписаны «Роль (короткое имя модели)» и несут Name. Кнопка пикера
+        // Р34: модели подписаны «Роль (короткое имя модели)» и несут Name. Кнопка пикера
         // показывает текст из скобок подписи — с провайдером там («opencode-go») человек видел
         // провайдера вместо модели (замечание владельца 08.12). Без Name строка списка теряет
         // имя модели, а двусторонняя сверка Р31 останавливает выкатку на трёх путях Name.
         // Мутация: вернуть «Сильная (opencode-go)» или убрать Name у kimi-k3.1-pro — красный.
-        foreach (var field in new[] { "TierStrong", "TierMedium", "TierWeak" })
+        // Р41: то же у КАЖДОЙ модели провайдера, а не только у слотовых — без роли в подписи
+        // пикер гадает её по id и пишет qwen4-max «Ультра» по слову max (замечание владельца
+        // 08.12). Мутация: вернуть qwen4-max подпись «Qwen4 Max» — красный.
+        foreach (var m in p.GetProperty("Models").EnumerateArray())
         {
-            var id = p.GetProperty(field).GetString();
-            var m = p.GetProperty("Models").EnumerateArray().Single(x => x.GetProperty("Id").GetString() == id);
-            m.TryGetProperty("Name", out var name).Should().BeTrue($"у модели слота {field} ({id}) обязан быть Name");
+            var id = m.GetProperty("Id").GetString();
+            m.TryGetProperty("Name", out var name).Should().BeTrue($"у модели {id} обязан быть Name");
             name.GetString().Should().NotBeNullOrWhiteSpace($"Name модели {id}");
             var alias = Regex.Match(m.GetProperty("DisplayName").GetString() ?? "", @"^(Сильная|Универсальная|Лёгкая)\s*\((.+)\)$");
             alias.Success.Should().BeTrue($"подпись {id} — в формате «Роль (модель)»: по ней пикер берёт значок роли");

@@ -1,8 +1,9 @@
 namespace ClaudeHomeServer.Services;
 
-// Единый реестр имён файлов секретов инстанса: jwt-secret.txt, vapid-keys.json,
-// module-keys.json, mcp-secrets.json. Эти файлы никогда не попадают в основной
-// архив `data/`, а уезжают в отдельный локальный архив секретов (BACKUP-restrictions
+// Единый реестр имён файлов секретов инстанса (jwt-secret.txt, vapid-keys.json,
+// module-keys.json, mcp-secrets.json, media-gateway.json, local-media-provider-secret.json
+// и другие из Names). Эти файлы никогда не попадают в основной архив `data/`,
+// а уезжают в отдельный локальный архив секретов (BACKUP-restrictions
 // в `BackupPaths.ShouldInclude`).
 //
 // Вынесен из `Backup.BackupPaths` (задача `57b5e9bc`, шаг 5): примитив — это
@@ -16,5 +17,6 @@ namespace ClaudeHomeServer.Services;
 public static class InstanceSecretFiles
 {
     public static readonly string[] Names =
-        ["jwt-secret.txt", "vapid-keys.json", "module-keys.json", "mcp-secrets.json", "plugin-secrets.json"];
+        ["jwt-secret.txt", "vapid-keys.json", "module-keys.json", "mcp-secrets.json", "plugin-secrets.json",
+         "media-gateway.json", "local-media-provider-secret.json"];
 }

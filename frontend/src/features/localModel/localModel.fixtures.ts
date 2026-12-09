@@ -147,14 +147,15 @@ export function mockInklingStats(): LocalModelStats {
 // idle — карта свободна (нет ни идущего, ни очереди); models — узел сообщает
 // несколько загруженных моделей (loadedModels: 5, длинные — обрезка + «ещё N»);
 // down — не отвечает; nomem — ComfyUI жив, но gpus==null (узел не сообщает карту);
-// off — выключен.
-export type LocalModelMediaMockState = 'run' | 'heavy' | 'idle' | 'models' | 'down' | 'nomem' | 'off';
+// off — выключен; gateway — стенд на стороне поставщика (ADR-044 §7): очередь из шлюза,
+// карта/модели/железо свои не перечисляются.
+export type LocalModelMediaMockState = 'run' | 'heavy' | 'idle' | 'models' | 'down' | 'nomem' | 'off' | 'gateway';
 
-// Переключатель состояний для проверки глазами: ?lmMedia=heavy|idle|models|down|nomem|off.
+// Переключатель состояний для проверки глазами: ?lmMedia=heavy|idle|models|down|nomem|off|gateway.
 export function mediaMockStateFromQuery(): LocalModelMediaMockState {
   try {
     const v = new URLSearchParams(window.location.search).get('lmMedia');
-    if (v === 'heavy' || v === 'idle' || v === 'models' || v === 'down' || v === 'nomem' || v === 'off') return v;
+    if (v === 'heavy' || v === 'idle' || v === 'models' || v === 'down' || v === 'nomem' || v === 'off' || v === 'gateway') return v;
   } catch { /* не-DOM-окружение */ }
   return 'run';
 }
@@ -258,6 +259,23 @@ export function mockLocalModelMedia(state: LocalModelMediaMockState = 'run'): Lo
         running: [],
         queue: [],
         lastHour: [],
+        unsupported: [],
+      };
+    case 'gateway':
+      // Режим поставщика gateway (ADR-044 §7): очередь — из GET /v1/queue шлюза, стенд
+      // живой; карта/модели/железо свои не перечисляются (бэк отдаёт null/нет поля)
+      return {
+        configured: true,
+        gateway: true,
+        comfy: { status: 'working', downSince: null, version: 'v1' },
+        slots: { used: 0, limit: 4 },
+        gpus: null,
+        loadedModels: null,
+        running: [],
+        queue: [],
+        lastHour: [
+          { kind: 'image', op: 'Картинка · по тексту', own: true, outcome: 'completed', runSeconds: 52, etaSeconds: 45, finishedAt: now - 9 * 60_000 },
+        ],
         unsupported: [],
       };
   }

@@ -22,6 +22,8 @@ import { telemetryApi } from '../features/telemetry/api';
 import { skillsApi } from '../features/skills/api';
 import { plansApi } from '../features/plan/api';
 import { imageGenerationApi } from '../features/imageGeneration/api';
+import { mediaGatewayApi } from '../features/mediaGateway/api';
+import { localMediaApi } from '../features/localMedia/api';
 import { mcpApi } from '../features/mcp/api';
 import { readerApi } from '../features/reader/api';
 import { pluginsApi } from '../features/plugins/api';
@@ -98,6 +100,12 @@ export const api = {
 
   // Генератор картинок по местам — в features/imageGeneration/api.ts
   ...imageGenerationApi,
+
+  // Шлюз медиа: ключи инсталляций (выпуск/отзыв/лимиты) — в features/mediaGateway/api.ts
+  ...mediaGatewayApi,
+
+  // Поставщик медиа: режим площадки и проверка связи со шлюзом — в features/localMedia/api.ts
+  ...localMediaApi,
 
   // Модули, MF-remote подсистем и фича-флаги — в features/modules/api.ts
   ...modulesApi,

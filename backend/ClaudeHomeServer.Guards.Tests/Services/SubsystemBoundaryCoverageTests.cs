@@ -300,6 +300,11 @@ public class SubsystemBoundaryCoverageTests
             // TaskManager) и вертикаль Git напрямую — как вся композиция Main; вертикалью не являются
             // (отдельной сборки нет). При выносе в отдельный .csproj — строка в Boundaries с allow-list.
             "ClaudeHomeServer.Services.Hygiene",
+            // Медиа-шлюз РР Selectel (К2): схема MediaGatewayKey, реестр ключей инсталляции
+            // (data/media-gateway.json) и опции живут в Main как склейка (Program.cs +
+            // MediaGatewayAdminController/HealthController); вертикалью не являются — отдельной
+            // сборки нет. При выносе в отдельный .csproj — строка в Boundaries с allow-list.
+            "ClaudeHomeServer.Services.MediaGateway",
         };
 
         // Все namespace, покрытые через SubsystemBoundaryTests.Boundaries (по полю

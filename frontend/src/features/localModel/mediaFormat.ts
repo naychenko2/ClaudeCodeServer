@@ -33,8 +33,9 @@ export function isComfyBusy(slots: { used: number; limit: number }, running: Med
 // === «Модель в памяти» ===
 
 // Тип состояния строки «В памяти»: loaded — модель в памяти (имена с узла или
-// «работает сейчас: …»), empty — ничего, unknown — узел не сообщает (gpus==null).
-export type LoadedModelState = 'loaded' | 'empty' | 'unknown';
+// «работает сейчас: …»), empty — ничего, unknown — узел не сообщает (gpus==null),
+// remote — стенд на стороне поставщика (режим gateway: модели свои не перечисляются).
+export type LoadedModelState = 'loaded' | 'empty' | 'unknown' | 'remote';
 export interface LoadedModelLine {
   state: LoadedModelState;
   label: string;
@@ -64,11 +65,16 @@ export function inMemoryLine(names: string[], maxNames = 3): string {
   return `В памяти: ${shown.join(', ')}${rest > 0 ? `, ещё ${rest}` : ''}`;
 }
 
-// «В памяти»: узел сообщает loadedModels (непустой) — честные имена из его памяти;
+// «В памяти»: gateway — «стенд на стороне поставщика» (модели свои не перечисляются,
+// и «узел не сообщает» было бы враньём — узел вообще не наш);
+// узел сообщает loadedModels (непустой) — честные имена из его памяти;
 // gpus==null — «узел не сообщает» (не выдумываем «загружена»);
 // loadedModels нет, но идёт прогон — запасной: модель из его операции, подписана
 // «работает сейчас» (не «загружена»); иначе — «ничего, модель загрузится на первой задаче».
 export function loadedModelLine(media: LocalModelMedia): LoadedModelLine {
+  if (media.gateway === true) {
+    return { state: 'remote', label: 'стенд на стороне поставщика' };
+  }
   const names = media.loadedModels;
   if (names != null && names.length > 0) {
     return { state: 'loaded', label: inMemoryLine(names) };

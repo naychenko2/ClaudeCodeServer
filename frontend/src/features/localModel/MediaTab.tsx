@@ -11,7 +11,7 @@
 // загрузка — скелетоны; карта gpus==null — деградация «карта не сообщает».
 
 import { type CSSProperties, type ReactNode } from 'react';
-import { AlertTriangle, Check, Image as ImageIcon, Clapperboard, AudioLines, Weight, Plug } from 'lucide-react';
+import { AlertTriangle, Check, Cloud, Image as ImageIcon, Clapperboard, AudioLines, Weight, Plug, Server } from 'lucide-react';
 import { C, FONT, FS, R, SP, ICON_SIZE, ICON_STROKE } from 'aihome_shell/kit';
 import { Button, EmptyState, ProgressBar } from '../../components/ui';
 import { useAllProjects } from '../projects/useAllProjects';
@@ -60,12 +60,15 @@ const COMFY_TONE: Record<ComfyTone, { bg: string; fg: string; dot: string }> = {
 function ComfyStatusRow({ media }: { media: LocalModelMedia }) {
   const info = comfyStatusInfo(media.comfy.status);
   const tone = COMFY_TONE[info.tone];
+  // gateway: стенда ComfyUI на площадке нет вовсе — имя «ComfyUI» здесь враньё
+  // (дефект QA e584b959); нейтральное имя стенда, пилюля статуса прежняя.
+  const name = media.gateway === true ? 'Стенд поставщика' : 'ComfyUI';
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, minWidth: 0 }}>
       <span style={{
         flex: 1, minWidth: 0, fontFamily: FONT.mono, fontSize: FS.base, fontWeight: 700,
         color: C.textHeading, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-      }}>ComfyUI</span>
+      }}>{name}</span>
       <span style={{
         flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 5,
         background: tone.bg, color: tone.fg, borderRadius: R.max,
@@ -125,7 +128,9 @@ function LoadedModelLine({ media }: { media: LocalModelMedia }) {
 // обязателен — строка не может существовать без перехода (хвост Р-Ф2д, «мёртвый контрол»).
 function MediaGpuCard({ media, onOpenHardware }: { media: LocalModelMedia; onOpenHardware: () => void }) {
   const brief = media.hardware;
-  if (!brief || brief.gpus.length === 0) return null;
+  // gateway: сводки «Железо» у площадки нет вовсе (стенд на стороне поставщика) —
+  // строка-ссылка «Стенды» скрыта и по этому guard'у, а не только по пустым данным
+  if (media.gateway || !brief || brief.gpus.length === 0) return null;
   const mediaUuids = new Set((media.gpus ?? []).filter(g => g.roles.includes('media')).map(g => g.uuid));
   const mediaBrief = { ...brief, gpus: brief.gpus.filter(g => mediaUuids.has(g.uuid)) };
   if (mediaBrief.gpus.length === 0) return null;
@@ -270,7 +275,34 @@ function RunningCard({ media, isMobile, onOpen }: { media: LocalModelMedia; isMo
 }
 
 // === «Видеокарта свободна» (нет ни идущего, ни очереди) ===
-function GpuFreeCard() {
+// gateway — карта не наша: «Видеокарта свободна» было бы враньём. Нейтральная строка
+// без поимённого списка: очередь на стенде поставщика (ADR-044 §7). Занятость шлюза
+// бэк несёт в slots.used (длина общей очереди, Running/Queue пустые — ComfyStats К5):
+// пока слоты заняты, карточка показывает занятость (slotsLine), а не «Очередь свободна».
+function GpuFreeCard({ remote, slots }: { remote?: boolean; slots: { used: number; limit: number } }) {
+  if (remote) {
+    const busy = slots.used > 0;
+    return (
+      <Card title="Сейчас считается">
+        <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm }}>
+          <span style={{
+            width: 36, height: 36, flex: '0 0 36px', borderRadius: R.full,
+            background: busy ? C.warningBg : C.bgInset,
+            color: busy ? C.warningText : C.textSecondary,
+            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+          }}>
+            <Cloud size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+          </span>
+          <div style={{ minWidth: 0 }}>
+            <b style={{ display: 'block', fontSize: FS.sm, fontWeight: 700, color: C.textHeading }}>
+              {busy ? slotsLine(slots) : 'Очередь свободна'}
+            </b>
+            <span style={{ fontSize: FS.xs, color: C.textSecondary }}>Генерации считает стенд на стороне поставщика</span>
+          </div>
+        </div>
+      </Card>
+    );
+  }
   return (
     <Card title="Сейчас считается">
       <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm }}>
@@ -436,6 +468,24 @@ function MediaNotConnected() {
   );
 }
 
+// === «Стенд на стороне поставщика» (gateway без настроенного ComfyUI, ADR-044 §7) ===
+// Честный пустой ответ вместо «ComfyUI не подключён»: своё железо к генерациям на площадке
+// отношения не имеет. Рисуется ранним return — ниже ничего нет, очередь и историю не обещаем.
+function MediaGatewayState() {
+  return (
+    <EmptyState
+      icon={<Server size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />}
+      title="Стенд на стороне поставщика"
+      subtitle={
+        <>
+          Картинки считает медиа-стенд поставщика (режим шлюза): его карта, загруженные
+          модели и железо здесь не показываются.
+        </>
+      }
+    />
+  );
+}
+
 // === Загрузка: скелетоны ===
 function MediaTabSkeleton() {
   const reduced = usePrefersReducedMotion();
@@ -465,7 +515,11 @@ export function MediaTab({ data, loading, isMobile, onOpenChat, onRefetch, onOpe
   // Первое открытие до первого ответа — скелетоны
   if (loading && !data) return <MediaTabSkeleton />;
   if (!data) return null;
-  if (!data.configured || data.comfy.status === 'disabled') return <MediaNotConnected />;
+  // gateway: ComfyUI на площадке может быть не настроен вовсе (configured:false) —
+  // но это не «не подключено», а работа через шлюз: показываем поставщика, не Plug.
+  if (!data.configured || data.comfy.status === 'disabled') {
+    return data.gateway ? <MediaGatewayState /> : <MediaNotConnected />;
+  }
 
   const down = data.comfy.status === 'down';
   const stale: CSSProperties = down
@@ -484,7 +538,7 @@ export function MediaTab({ data, loading, isMobile, onOpenChat, onRefetch, onOpe
         <LoadedModelLine media={data} />
         {!self && <MediaGpuCard media={data} onOpenHardware={onOpenHardware} />}
         {data.running.length === 0 && data.queue.length === 0
-          ? <GpuFreeCard />
+          ? <GpuFreeCard remote={data.gateway} slots={data.slots} />
           : <>
               <RunningCard media={data} isMobile={isMobile} onOpen={onOpenChat} />
               <QueueCard media={data} isMobile={isMobile} onOpen={onOpenChat} />

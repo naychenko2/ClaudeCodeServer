@@ -326,6 +326,8 @@ public class BackupPathsTests
     [InlineData("jwt-secret.txt")]
     [InlineData("vapid-keys.json")]
     [InlineData("module-keys.json")]
+    [InlineData("media-gateway.json")] // хеши ключей инсталляции шлюза (К2): в облако не едут
+    [InlineData("local-media-provider-secret.json")] // ключ площадки к шлюзу (К4): в облако не едет
     public void Секреты_ВОсновнойАрхивНеПопадают(string path)
     {
         BackupPaths.ShouldInclude(path).Should().BeFalse();

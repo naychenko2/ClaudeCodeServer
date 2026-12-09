@@ -802,6 +802,72 @@ conditioning. У проваленной задачи апскейла не бу�
 имён для чистки нет), и файлы задач, поставленных до появления чистки: у них нет списков `ComfyInputs` и
 `ComfyOutputs`, поэтому убираются только латенты и копии латентов апскейла.
 
+## Удалённый шлюз (площадка RR)
+
+Решение — [ADR-044](../adr/ADR-044-media-gateway.md): картинки на наших моделях для площадки
+(Selectel) идут не прокси перед ComfyUI, а **шлюзом операций шва `ILocalImageMedia`**. Наш
+боевой инстанс — шлюз, площадка — клиент. Пошаговое подключение —
+[deploy/selectel/README.md](../../deploy/selectel/README.md), «Медиа: подключение к шлюзу».
+
+```mermaid
+flowchart LR
+  subgraph RR["Площадка RR (клиент)"]
+    ED["Редактор / аватары персон"] --> RT["LocalImageMediaRouter"]
+    RT -->|"mode=gateway"| RA["RemoteImageMediaAdapter → MediaGatewayClient"]
+  end
+  RA -->|"https, Authorization: MediaKey"| GW["MediaGatewayController /api/media-gw/v1/*"]
+  subgraph OUR["Наш боевой инстанс (шлюз)"]
+    GW --> SEAM["ILocalImageMedia → ComfyWorkflows"]
+    SEAM --> COMFY["ComfyUI :8188 (loopback, наружу закрыт)"]
+  end
+```
+
+### Шлюз (наш инстанс)
+
+- Ручки `GET health|capabilities|queue`, `POST jobs`, `GET jobs/{id}`, `GET jobs/{id}/result`,
+  `DELETE jobs/{id}` под схемой `MediaGatewayKey` (`Authorization: MediaKey <ключ>`, не Bearer).
+  Ключ открывает **только** их; пользовательский JWT шлюз не открывает, ключ — JWT-ручки.
+- Рубильник `MediaGateway:Enabled` (по умолчанию `false`): выключен — ручки отвечают `404`.
+- Граф собирает сам шлюз и **только из `ComfyWorkflows`**: DTO не несёт графа, путей, имён
+  файлов и `prompt_id`; `Lora` и любые поля вне контракта — `400`. Контракт — единственный
+  файл `Core/Services/Media/MediaGatewayProtocol.cs` (версия протокола — в ответе `health`).
+- Id задачи — собственная нумерация шлюза; чужой id — `404`, не `403`. `DELETE` снимает
+  только свою ожидающую задачу: `interrupt` бьёт по любому прогону, в том числе нашему.
+- Ключи инсталляций — админ-REST `api/admin/media-gateway/installations` (выпуск, отзыв,
+  лимиты); на диске только SHA-256 в `data/media-gateway.json`, сам ключ виден один раз.
+  Отзыв действует сразу. Лимиты: `MaxQueuedPerInstall`, общий потолок очереди ComfyUI (`429
+  busy`), частота запросов на ключ (`429 rate_limited`), тело до 64 МиБ (`413`).
+- Прогоны шлюза пишутся в историю с владельцем `gw:<installId>` и источником `media-gateway`,
+  **без промпта, превью и результата**; `IMediaHistoryResultSource` для них отвечает `410`.
+
+### Клиент (площадка)
+
+- Режим поставщика — `data/local-media-provider.json` (`mode`: `off` | `comfy` | `gateway`,
+  дефолт `comfy`; `gatewayUrl` — только `https`, `http` лишь для loopback). `gatewayUrl` —
+  база ручек шлюза (закрыты ключом инсталляции), а не адрес хоста: `https://<наш-бой>/api/media-gw`, клиент сам
+  дописывает `v1/*` (голый хост — `404` на каждом вызове). Читается живьём на
+  каждый вызов — смена режима без рестарта; незнакомое значение режим не меняет молча.
+- Ключ инсталляции — отдельный секретный файл `data/local-media-provider-secret.json`
+  (`InstanceSecretFiles`: в основной бэкап не едет); в конфиг, git и ответы API он не попадает,
+  админка отдаёт лишь маску.
+- `LocalImageMediaRouter` выбирает реализацию шва по режиму на каждый вызов: `comfy` —
+  локальный ComfyUI, `gateway` — `RemoteImageMediaAdapter`, `off` — «недоступно». Задача
+  доигрывается там, где поставлена, даже если режим сменился. Звук и видео в режиме не
+  `comfy` недоступны, фоновые службы ComfyUI (сборщик, очередь, прогресс) молчат.
+- `MediaGatewayClient` ходит через egress-прокси, недоверенные ответы режет потолками
+  (1 МиБ JSON, 64 МиБ результат) и таймаутами; отказы различает: `401`/`403` — «ключ отозван
+  или неверен», сеть/`5xx` — «медиа-сервер недоступен», `429` — «очередь шлюза занята».
+  Проверка связи кнопкой — `POST api/admin/local-media/check`.
+
+### Приватность и вне v1
+
+- На площадке `LocalModelStats:AdminForeignContent=false`: админ видит строки чужих
+  генераций (кто, когда, что, исход), но без промпта, превью и файла (`/file` → `404`). У нас
+  значение по умолчанию `true` — всё как прежде. Подробности —
+  [ADR-029](../adr/ADR-029-local-model-stats.md), [ADR-030](../adr/ADR-030-local-media-history.md).
+- Вне v1: LoRA, `FacePose`/`DetectFaces`, звук, видео, обучение LoRA, `interrupt`
+  (причины — ADR-044 §4). ComfyUI наружу не публикуется ни на нашей стороне, ни на площадке.
+
 ## Устройство
 
 ```mermaid

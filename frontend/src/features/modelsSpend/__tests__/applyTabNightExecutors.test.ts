@@ -29,6 +29,7 @@ vi.mock('../../../lib/offline', async (importOriginal) => {
   return { ...orig, request };
 });
 vi.mock('../ImageGenSection', () => ({ __esModule: true, ImageGenSection: () => null }));
+vi.mock('../MediaGatewaySection', () => ({ __esModule: true, MediaGatewaySection: () => null }));
 vi.mock('../../../lib/models', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../../lib/models')>();
   return { ...orig, loadModels: vi.fn(async () => []) };

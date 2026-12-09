@@ -8,9 +8,11 @@ using Microsoft.Extensions.Configuration;
 
 namespace ClaudeHomeServer.Tests.Controllers;
 
-// Фабрика с предсказуемой доступностью генераторов: fal настроен, glif — нет.
-// Без этого «выключенный провайдер» зависел бы от переменных окружения машины
-// (FalImageService читает FAL_KEY, GlifImageGenerator — Glif:McpToken).
+// Фабрика с предсказуемой доступностью генераторов: fal настроен, glif — нет,
+// local (LocalImageGenerator, К7) — тоже нет: тумблер LocalMedia:Enabled не задан
+// (LocalMediaOptions.IsEnabled по умолчанию false). Без этого «выключенный провайдер»
+// зависел бы от переменных окружения машины (FalImageService читает FAL_KEY,
+// GlifImageGenerator — Glif:McpToken).
 public class ImageProvidersFactory : TestWebApplicationFactory
 {
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -77,9 +79,11 @@ public class ImageGenerationControllerTests : IClassFixture<ImageProvidersFactor
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         var body = await response.Content.ReadFromJsonAsync<JsonElement>();
 
-        // Каталог провайдеров — в порядке auto-выбора: сначала glif, потом fal
+        // Каталог провайдеров — в порядке auto-выбора: сначала glif, потом fal.
+        // local (К7, аватары персон через ComfyUI) в ProviderOrder нет намеренно
+        // (ImageGenerationOptions.ProviderOrder) — уезжает в конец каталога.
         var providers = body.GetProperty("providers").EnumerateArray().ToList();
-        providers.Select(p => p.GetProperty("key").GetString()).Should().Equal("glif", "fal");
+        providers.Select(p => p.GetProperty("key").GetString()).Should().Equal("glif", "fal", "local");
         providers[0].GetProperty("enabled").GetBoolean().Should().BeFalse();
 
         var fal = providers[1];
@@ -89,6 +93,15 @@ public class ImageGenerationControllerTests : IClassFixture<ImageProvidersFactor
         models.Should().NotBeEmpty();
         models[0].GetProperty("id").GetString().Should().NotBeNullOrWhiteSpace();
         models[0].GetProperty("displayName").GetString().Should().NotBeNullOrWhiteSpace();
+
+        // local — законный провайдер места persona-avatar (ADR-044): в каталоге с
+        // курируемым списком моделей, но выключен — тумблер LocalMedia:Enabled не задан
+        var local = providers[2];
+        local.GetProperty("enabled").GetBoolean().Should().BeFalse();
+        local.GetProperty("displayName").GetString().Should().NotBeNullOrWhiteSpace();
+        var localModels = local.GetProperty("models").EnumerateArray().ToList();
+        localModels.Should().NotBeEmpty();
+        localModels[0].GetProperty("id").GetString().Should().NotBeNullOrWhiteSpace();
 
         // Место — с названием, режимом и вычисленным активным провайдером
         body.GetProperty("places").EnumerateArray()
@@ -102,6 +115,11 @@ public class ImageGenerationControllerTests : IClassFixture<ImageProvidersFactor
             place.GetProperty("activeProvider").GetString().Should().Be("fal");
             place.GetProperty("enabled").GetBoolean().Should().BeTrue();
         }
+
+        // Место persona-avatar знает local в Effective-моделях (пикер по провайдерам
+        // места), а auto-цепь его не трогает: activeProvider у места — fal (см. выше)
+        Place(body, Avatar).GetProperty("models").EnumerateObject()
+            .Select(p => p.Name).Should().Contain("local");
     }
 
     [Fact]

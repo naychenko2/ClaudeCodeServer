@@ -308,6 +308,9 @@ public class UsagePlansControllerTests
             ["LlmProviders:localx:AnthropicBaseUrl"] = "http://127.0.0.1:1",
             ["LlmProviders:freellm-test:ApiKey"] = "test-key",
             ["LlmProviders:freellm-test:AnthropicBaseUrl"] = "http://127.0.0.1:1",
+            // Р37: кандидат claude при пустом пуле выдаётся только при живом входе
+            // (гейт LlmProviderAvailability) — здесь вход через Claude:OAuthToken
+            ["Claude:OAuthToken"] = "test-token",
         });
         var c = Admin(f);
 

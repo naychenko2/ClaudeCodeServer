@@ -57,7 +57,7 @@ public class HygieneDayPassTests : IAsyncLifetime
 
     // Опции дневного прохода: окно «весь день» (час 0..23 ∈ [0, 24)), пустое ночное окно —
     // тик-тесты не задевают ночь, диск щедр — тревога не мешает. S17-d: при Mode=On
-    // дневной проход требует белый список (гейт в TickAsync) — фикстура с списком.
+    // дневной проход требует белый список (гейт в TickAsync) — фикстура со списком.
     private static HygieneOptions DayOptions(HygieneMode mode = HygieneMode.On, int maxLight = 20,
         int dayFrom = 0, int dayTo = 24, int lightBudget = 5, DateTime? pauseUntil = null) => new()
     {

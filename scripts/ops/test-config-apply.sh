@@ -38,7 +38,7 @@ run() {
   CCS_HA_HOOK=$T/shim/hook CCS_HA_SUDO="" CCS_CONFIG_NO_DETACH=1 bash "$S" "$@" >$T/out 2>&1
   echo $?
 }
-calls() { tr '\n' ' ' < $T/hook-calls 2>/dev/null; }
+calls() { cat $T/hook-calls 2>/dev/null | tr '\n' ' '; }
 reset() { echo '{"A":1}' > $T/app/appsettings.Local.json; echo '{"m":1}' > $T/app/.mcp.json; rm -f $T/diverged; echo ok > $T/srv/api/health; }
 sleep 0.5
 
@@ -80,6 +80,8 @@ reset; echo '{"A":5}' > $T/new5.json
 exec 8>$T/work/deploy.lock; flock -x 8
 rc=$(run $T/new5.json)
 check "занятый lock: код 4, файл не тронут" '[ "$rc" = 4 ] && grep -q "\"A\":1" $T/app/appsettings.Local.json'
+# prepare переписывает намерение старта HA: посреди чужой выкатки он срывает её confirm.
+check "занятый lock: HA-хук не зван вовсе (даже prepare)" '[ -z "$(calls)" ]'
 exec 8>&-
 
 [ $fail = 0 ] && echo "ВСЕ ПРОВЕРКИ ЗЕЛЁНЫЕ" || { echo "--- последний вывод:"; cat $T/out; exit 1; }

@@ -447,6 +447,11 @@ public class HygieneExecutorTests : IAsyncLifetime
             new HygieneRequest("p1", "t1", HygieneTrigger.FeatureClosed, DateTime.UtcNow),
             Options(), CancellationToken.None);
         blocked.Removed.Should().Be(0, "Mode=On при пустом белом списке: событийный проход не сносит (S23)");
+        // Отчёт заблокированного прохода — нули: ничто не просмотрено, не очищено, не освобождено
+        blocked.Scanned.Should().Be(0, "гейт блокирует проход до сбора кандидатов");
+        blocked.Cleaned.Should().Be(0);
+        blocked.FreedBytes.Should().Be(0);
+        blocked.Aborted.Should().NotBeNull("причина блокировки доходит до отчёта, а не только в лог");
         Directory.Exists(wt).Should().BeTrue("дерево выжило — гейт заблокировал проход");
 
         // Белый список задан: то же событие сносит дерево своего проекта
@@ -521,6 +526,8 @@ public class HygieneExecutorTests : IAsyncLifetime
         // Два проекта с ОДИНАКОВЫМ кандидатом на снос (влито, чисто, простаивает):
         // запрос по p1 — сносится только его дерево. Безопасность скоупа: событийный проход
         // одного проекта не должен задевать деревья чужого проекта.
+        // Белый список содержит ОБА проекта (p1 и p2): p2 отсекается НЕ белым списком,
+        // а фильтром проекта (projectFilter) — единственная защита чужого дерева здесь.
         // Мутация «снять фильтр проекта» (continue по projectFilter) → краснеет этот тест.
         var old = DateTime.UtcNow.AddDays(-40).ToString("yyyy-MM-ddTHH:mm:ssZ");
         var git = new GitService(new LocalOnlyFactory());
@@ -544,7 +551,7 @@ public class HygieneExecutorTests : IAsyncLifetime
         var svc = MakeScopedService(git, ("p1", repoA), ("p2", repoB));
         var report = await svc.RunScopedPassAsync(
             new HygieneRequest("p1", "t1", HygieneTrigger.FeatureClosed, DateTime.UtcNow),
-            Options(onlyProjects: ["p1"]), CancellationToken.None);
+            Options(onlyProjects: ["p1", "p2"]), CancellationToken.None);
 
         report.Removed.Should().Be(1, "запрос по p1 — сносится только его дерево");
         Directory.Exists(wtA).Should().BeFalse();

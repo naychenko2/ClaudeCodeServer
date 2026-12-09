@@ -22,9 +22,10 @@ namespace ClaudeHomeServer.Services.Llm.External;
 //
 // Диск: запись раз в PersistInterval и при Dispose (остановка хоста), атомарная
 // (JsonFileStore: temp + fsync + File.Move). Сбой записи НЕ теряет счётчик в памяти
-// (месяц остаётся dirty) и повторяется на следующем такте. Устаревший ответ (резерв
-// сделан до сброса суток, списание после) не уменьшает уже потраченное: Settle только
-// прибавляет.
+// (месяц остаётся dirty) и повторяется на следующем такте. Settle в окне записи не
+// теряется: Dirty проверяется повторно после Save — месяц остаётся в _dirty и доедет
+// на следующем такте. Устаревший ответ (резерв сделан до сброса суток, списание
+// после) не уменьшает уже потраченное: Settle только прибавляет.
 //
 // Формат файла — контракт чтения ExternalKeyStore.GetUsage (ExternalKeyStore.cs:476):
 // Keys → { monthTokens, days, estimatedTokens }. estimatedTokens — аддитивное поле
@@ -180,10 +181,11 @@ public sealed class ExternalQuotaLedger : IDisposable
             try
             {
                 var path = PathFor(month);
+                MonthState state;
                 ExternalUsageFile file;
                 lock (_lock)
                 {
-                    var state = StateFor(month);
+                    state = StateFor(month);
                     state.Dirty = false;
                     // Файл месяца: Keys — по ключам площадок (контракт ExternalKeyStore.cs:476),
                     // чужие месяцы в нём не ездят.
@@ -200,7 +202,15 @@ public sealed class ExternalQuotaLedger : IDisposable
                     };
                 }
                 JsonFileStore.Save(path, file, JsonOpts);
-                lock (_lock) _dirty.Remove(month);
+                lock (_lock)
+                {
+                    // Повторная проверка после Save (гонка R-Ф5): Settle, пришедший за
+                    // окно между сериализацией и концом записи, снова сделал месяц
+                    // dirty — не снимаем его из _dirty, свежие данные доедут на
+                    // следующем такте. Без проверки месяц вынут из _dirty со свежими
+                    // данными вне файла.
+                    if (!state.Dirty) _dirty.Remove(month);
+                }
                 PruneOldMonths(month);
             }
             catch (Exception ex)
@@ -354,7 +364,10 @@ public sealed class ExternalQuotaLedger : IDisposable
     }
 
     // Состояние месяца: записи по ключам площадок (Keys — тот же словарь, что в файле)
-    // и флаг несброшенной на диск записи.
+    // и флаг «изменён с момента последней сериализации»: Flush гасит его под замком
+    // при сериализации и повторно проверяет после Save — Settle, пришедший за окно
+    // записи, оставляет месяц в _dirty (иначе свежие данные остались бы вне файла
+    // до следующего Settle этого же месяца).
     private sealed class MonthState
     {
         public bool Dirty;

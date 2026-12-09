@@ -182,6 +182,40 @@ public sealed class ExternalQuotaLedgerTests : IDisposable
     }
 
     [Fact]
+    public async Task СписаниеВОкнеFlush_ДоезжаетДоСледующегоFlush()
+    {
+        // Гонка из ревью R-Ф5: окно между сериализацией месяца под замком и
+        // _dirty.Remove после Save. Settle, пришедший в это окно, обязан оставить
+        // месяц в _dirty — иначе свежие данные вне файла доедут только при
+        // следующем Settle того же месяца. Окно расширяется огромным словарём Days:
+        // запись 100k записей занимает десятки миллисекунд, три щупа с интервалом
+        // 15 мс попадают в него с запасом. С исправлением тест зелёный при любом
+        // раскладе щупов (раньше сериализации — данные в снапшоте; позже — месяц
+        // остаётся dirty); без проверки Dirty после Save он краснеет: щупы,
+        // пришедшие в окно записи, выметаются из _dirty и на диск не доезжают.
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 1, 15, 12, 0, 0, TimeSpan.Zero));
+        using var ledger = new ExternalQuotaLedger(_dir, time: time);
+        for (var i = 0; i < 100_000; i++)
+            ledger.Settle(new QuotaReservation("k1", 1, $"d{i}", "2026-01"), 1, estimated: false);
+
+        var flush = Task.Run(ledger.Flush);
+        for (var i = 0; i < 3; i++)
+        {
+            await Task.Delay(15);
+            ledger.Settle(new QuotaReservation("k1", 1, $"probe{i}", "2026-01"), 1, estimated: false);
+        }
+        await flush;
+        ledger.Flush(); // повторный такт: с гонкой месяц уже не в _dirty — Flush — no-op
+
+        var file = JsonSerializer.Deserialize<ExternalUsageFile>(
+            File.ReadAllText(UsagePath(_dir, "2026-01")), ReadOpts);
+        file!.Keys["k1"].Days.Should().ContainKey("probe0",
+            "списание, пришедшее в окно записи, доезжает до диска не позже следующего Flush");
+        file.Keys["k1"].Days.Should().ContainKey("probe1");
+        file.Keys["k1"].Days.Should().ContainKey("probe2");
+    }
+
+    [Fact]
     public void ХранимТринадцатьМесяцев_СтарыеФайлыУдаляются()
     {
         var old = CurrentMonthShifted(-14);

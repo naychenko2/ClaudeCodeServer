@@ -75,6 +75,16 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
     private static readonly TimeSpan SubmitTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ResultTimeout = TimeSpan.FromSeconds(120);
 
+    // Тело запроса — camelCase: шлюз валидирует имена полей по whitelist'у camelCase-имен
+    // свойств DTO (MediaGatewayController.AllowedFields), PascalCase-умолчание сериализатора
+    // не проходит — «Поле «Op» не входит в контракт шлюза v1» (дефект 923a2aba: режим gateway
+    // не работал вовсе). Разбор ответов ручной (JsonNode) и уже по camelCase-ключам,
+    // совпадающим с сериализацией контроллера
+    private static readonly JsonSerializerOptions RequestJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    };
+
     // GET /v1/health — живость стенда и версия протокола
     public async Task<MediaGatewayHealthResponse> GetHealthAsync(CancellationToken ct)
     {
@@ -140,7 +150,7 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
     public async Task<MediaGatewayJobSubmitResponse> SubmitAsync(MediaGatewayJobSubmitRequest request,
         CancellationToken ct)
     {
-        var json = JsonSerializer.Serialize(request);
+        var json = JsonSerializer.Serialize(request, RequestJsonOptions);
         using var content = new StringContent(json, Encoding.UTF8, "application/json");
         var root = await SendJsonAsync(
             c => c.PostAsync("v1/jobs", content, ct), "постановка задачи", SubmitTimeout, ct);

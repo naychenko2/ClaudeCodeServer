@@ -490,6 +490,12 @@ builder.Services.AddSingleton<GlifAccountService>();
 // ContextCapacityRegistry / IProviderBalanceService / FileChangeAttributor /
 // ILlmSessionAdapterFactory / SubagentRunLog / TurnRunLog / EgressProbe) —
 // DI в подсистеме `LlmSubsystem` (шаг 0 волны 4, см. LlmSubsystem.cs).
+// Стор ключей площадок внешнего фасада /ext/llm (фича «Локальная модель как внешний
+// LLM-провайдер», шаг Ф2): выдача, проверка и отзыв ключей + админ-REST
+// ExternalLlmKeysController. Сам тип живёт в Llm/External (фасад Ф4 берёт его оттуда же),
+// а регистрация — здесь, рядом с админ-сервисами Main: потребитель у стора один контур —
+// контроллер и будущий фильтр фасада.
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Llm.External.ExternalKeyStore>();
 // Продуктовые MCP-серверы поверх HTTP (ADR-012): реестр владельца, его OAuth/статусы/пробы
 // и все тулсеты — в `Composition/McpRegistration.cs` (S6-2). Каждый тулсет — фасад над
 // несколькими вертикалями, поэтому он держится в композиции, а не в чужой подсистеме.

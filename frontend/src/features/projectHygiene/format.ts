@@ -179,8 +179,10 @@ export function formatElapsed(fromMs: number, nowMs: number = Date.now()): strin
 }
 
 // Строка состояния первого экрана: тон (цвет точки/плашки) и текст.
-// Приоритет: скан > завершённый скан > пауза > порог диска > DryRun >
-// выключено > включено. Снимка нет — «Инвентарь ещё не собран» (пустое
+// Приоритет: скан > нет снимка > пауза > порог диска > завершённый скан >
+// DryRun > выключено > включено. Предупреждения (пауза, порог) важнее строки
+// завершённого скана: иначе «Скан завершён» прячет их до следующего скана
+// (хвост ревью R-S16). Снимка нет — «Инвентарь ещё не собран» (пустое
 // состояние, не ошибка).
 // scan (S16) — стор скана этой страницы: когда клиентский скан известен,
 // строка показывает честные часы («начат в HH:MM · прошло N с») и строку
@@ -199,10 +201,6 @@ export function statusLine(
     }
     return { tone: 'info', text: 'Идёт проход…' };
   }
-  // Завершённый в жизни этой страницы скан: понятная строка до следующего скана
-  if (scan?.state === 'done' && scan.finishedAt !== null) {
-    return { tone: 'ok', text: `Скан завершён в ${formatClock(scan.finishedAt)}` };
-  }
   if (!s) return { tone: 'muted', text: 'Инвентарь ещё не собран' };
   if (s.pauseUntil && new Date(s.pauseUntil).getTime() > Date.now()) {
     return { tone: 'warn', text: `Пауза до ${formatWhen(s.pauseUntil)} · проходов не будет` };
@@ -211,6 +209,11 @@ export function statusLine(
   if (d?.belowThreshold) {
     const deficit = Math.max(0, d.minFreeGb * GB - d.freeBytes);
     return { tone: 'bad', text: `Свободно ниже порога на ${formatGb(deficit)}` };
+  }
+  // Завершённый в жизни этой страницы скан: понятная строка до следующего скана,
+  // но только пока нет предупреждений выше — они важнее
+  if (scan?.state === 'done' && scan.finishedAt !== null) {
+    return { tone: 'ok', text: `Скан завершён в ${formatClock(scan.finishedAt)}` };
   }
   if (s.mode === 'DryRun') return { tone: 'info', text: 'Сухой прогон · ночная уборка не удаляет' };
   if (s.mode === 'Off') return { tone: 'muted', text: 'Уборка выключена' };

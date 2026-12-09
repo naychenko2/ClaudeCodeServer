@@ -95,8 +95,19 @@ test('S16: сворачивание рельса во время скана не
   if (!(await page.getByTestId('hygiene-panel').isVisible())) await clickRailHygiene(page);
   await expect(page.getByTestId('hygiene-panel'), 'панель открыта').toBeVisible({ timeout: 15000 });
 
-  // Запуск скана кнопкой панели: стор уходит в running, POST удержан моком
-  await page.getByTestId('hygiene-scan-btn').click();
+  // Стенд может быть пуст: панель в EmptyState, где кнопки с testid нет —
+  // ждём либо первый экран (hygiene-nums), либо пустое состояние, и скан
+  // запускаем из того места, где кнопка реально есть (хвост R-S16-4)
+  const scanBtn = page.getByTestId('hygiene-scan-btn');
+  await expect(
+    page.getByTestId('hygiene-nums').or(scanBtn),
+    'панель загрузилась (числа или пустое состояние)',
+  ).toBeVisible({ timeout: 15000 });
+  if (await scanBtn.count() === 0) {
+    await page.getByRole('button', { name: 'Сканировать' }).first().click();
+  } else {
+    await scanBtn.click();
+  }
   await expect(page.getByTestId('hygiene-status'), 'скан идёт').toContainText(/Идёт скан, начат в \d{2}:\d{2}/, { timeout: 10000 });
 
   // Рельс свёрнут: панель размонтирована, скан всё ещё «идёт»
@@ -109,13 +120,14 @@ test('S16: сворачивание рельса во время скана не
   await expect(page.getByTestId('hygiene-panel'), 'панель снова открыта').toBeVisible({ timeout: 15000 });
   const status = page.getByTestId('hygiene-status');
   await expect(status, 'после перемонтирования скан ещё «идёт»').toContainText(/Идёт скан, начат в \d{2}:\d{2} · прошло \d+ (с|мин)/, { timeout: 10000 });
-  await page.screenshot({ path: '/home/an/Sources/ClaudeCodeServer-project-hygiene/.cc-attachments/qa-hygiene/s16-remount-running.png' });
+  // Путь относительный: абсолютный каталог чужого worktree на стенде Веры может отсутствовать
+  await page.screenshot({ path: 'test-results/qa-hygiene/s16-remount-running.png' });
 
   // Сервер ответил: стор в done — строка завершения и свежий снимок
   releaseScan();
   await expect(status, 'скан завершён').toContainText(/Скан завершён в \d{2}:\d{2}/, { timeout: 30000 });
   await expect(page.getByTestId('hygiene-nums'), 'свежий снимок показан').toBeVisible();
-  await page.screenshot({ path: '/home/an/Sources/ClaudeCodeServer-project-hygiene/.cc-attachments/qa-hygiene/s16-done.png' });
+  await page.screenshot({ path: 'test-results/qa-hygiene/s16-done.png' });
 
   await page.unroute('**/api/admin/hygiene/scan');
   expect(errs.filter(e => !e.includes('409')), 'нет ошибок консоли').toEqual([]);

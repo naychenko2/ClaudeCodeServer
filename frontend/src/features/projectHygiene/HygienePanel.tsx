@@ -171,6 +171,10 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
   const scanError = scan.progress?.state === 'error' ? scan.progress.error : null;
   const displayError = actionError ?? scanError;
 
+  // Старт скана (хвост R-S16-2): устаревшая ошибка действия (план/чистка/режим)
+  // снимается — иначе displayError держит её поверх идущего скана
+  const startScanAction = (): void => { setActionError(null); scan.start(); };
+
   // «Сухой прогон»: план ничего не удаляет — только показывает состав
   const doPlan = async (thenClean: boolean): Promise<void> => {
     setBusyPlan(true);
@@ -391,7 +395,7 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
           title="Пока нет данных"
           subtitle="Запустите скан — соберём инвентарь и покажем, сколько места можно освободить."
           action={
-            <Button variant="primary" size={isMobile ? 'md' : 'sm'} disabled={scan.running} onClick={() => { scan.start(); }}>
+            <Button variant="primary" size={isMobile ? 'md' : 'sm'} disabled={scan.running} onClick={startScanAction}>
               <RefreshCw size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
               Сканировать
             </Button>
@@ -452,7 +456,7 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
               variant="primary" size={isMobile ? 'md' : 'sm'} fullWidth
               loading={scan.running} disabled={busyPlan || busyClean}
               dataTestId="hygiene-scan-btn"
-              onClick={() => { scan.start(); }}
+              onClick={startScanAction}
             >
               <RefreshCw size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
               {scanning ? 'Сканируем…' : 'Сканировать'}
@@ -700,7 +704,10 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
                         }}>
                           <span style={{ fontFamily: FONT.mono, fontSize: FS.xxs }}>{formatWhen(p.atUtc)}</span>
                           <span>{triggerLabel(p.trigger)}</span>
-                          <span style={{ ...mono, fontSize: FS.xxs }}>снято {p.removed} · пропущено {p.skipped}</span>
+                          {/* cleaned — очищенные деревья (артефакты внутри), removed —
+                              снесённые деревья: без «очищено» число снятого молчит
+                              про очищенные (хвост R-S14-спк) */}
+                          <span style={{ ...mono, fontSize: FS.xxs }}>снято {p.removed} · очищено {p.cleaned} · пропущено {p.skipped}</span>
                           <span style={{ ...mono, fontSize: FS.xxs, color: C.successText, marginLeft: isMobile ? 0 : 'auto' }}>
                             {formatBytes(p.freedBytes)}
                           </span>

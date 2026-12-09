@@ -24,6 +24,11 @@
 	# (/metrics, /tokenize, /v1/load_lora_adapter, /sleep) за ним отвечают 404.
 	@streams path /hubs/* /api/devices/exec /api/devices/exec/* /gw/t/* /ext/llm/*
 	handle @streams {
+		# Фасад /ext/llm копирует заголовки ответа движка, и Server выдаёт программу движка
+		# (у vLLM — uvicorn). Снимаем отпечаток стека на периметре; удаление отложено Caddy до
+		# записи ответа, поэтому стрим без буфера и WebSocket это не задевает (замер — README).
+		header -Server
+		header -X-Powered-By
 		reverse_proxy 127.0.0.1:5000 {
 			flush_interval -1
 			stream_close_delay 1h

@@ -396,8 +396,21 @@ host`) с этим Caddyfile; в копии изменены только адр
 | Долгая генерация через Caddy, 320 с (160 дельт раз в 2 с), оба протокола параллельно | `chat/completions`: код 200, 162 строки `data:`, финальный `usage` и `[DONE]`, всего 320,10 с, curl exit 0; `messages`: код 200, `message_stop`, всего 320,10 с, curl exit 0. Ошибок в журнале Caddy и бэкенда нет |
 
 Попутно: ответ фасада несёт заголовок `Server` движка (у эмулятора — `BaseHTTP/0.6
-Python/3.12.3`, у vLLM — `uvicorn`), и Caddy его не снимает. Это вопрос фасада, а не
-Caddyfile.
+Python/3.12.3`, у vLLM — `uvicorn`), и Caddy его не снимает. Закрыто на периметре:
+`header -Server` и `header -X-Powered-By` в handle `@streams` (правка фасада отложена за
+Д-Ф5). Замер 2026-12-09 на `caddy:2-alpine` (2.11.9), копия Caddyfile с адресом
+`http://127.0.0.1:18732` и бэкендом-эмулятором, который сам отдаёт `Server` и `X-Powered-By`:
+
+| Проверка | Результат |
+|---|---|
+| `caddy validate` (боевой файл и копия) | `Valid configuration`; `caddy fmt` — без расхождений |
+| `POST /ext/llm/v1/chat/completions`, SSE, `curl -D -` | `Server` и `X-Powered-By` нет (`Server: Caddy` тоже нет), только `Via: 1.1 Caddy`; 5 дельт раз в секунду пришли по мере генерации (0,02 → 4,01 с), `Content-Encoding` нет |
+| `Upgrade: websocket` на `/hubs/session` | `101 Switching Protocols`, кадры по мере отправки (раз в секунду) |
+| Контроль: общий `handle` (`/api/x`) | `Server` и `X-Powered-By` остались — правка задевает только `@streams` |
+| Мутация: тот же стенд на Caddyfile без двух строк | на `/ext/llm` снова `Server: BaseHTTP/0.6 Python/3.12.3` и `X-Powered-By` |
+
+Эмулятор здесь стоит вместо пары «фасад + движок»: фасад копирует `Server` движка как есть,
+поэтому для Caddy это тот же ответ.
 
 ### Проверка
 

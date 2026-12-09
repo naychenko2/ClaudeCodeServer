@@ -81,14 +81,23 @@ vi.mock('../CalendarAgenda', () => ({ CalendarAgenda: () => null }));
 const { window: win, document: doc } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
 // Ширина вьюпорта задаёт ветку useIsMobile честно: 360 ≤ 600 — телефон, 1280 — десктоп
 let viewportWidth = 360;
+// change-слушатели matchMedia (useIsMobile подписывается на них): ресайз-тесты
+// меняют viewportWidth и будят слушателей — как реальный resize окна
+const changeListeners: (() => void)[] = [];
 Object.assign(win, {
   matchMedia: (query: string) => {
     const mm = /max-width:\s*(\d+)px/.exec(query);
     return {
-      matches: mm ? viewportWidth <= Number(mm[1]) : true,
+      // Геттер, а не значение: resize меняет viewportWidth ПОСЛЕ создания
+      // mq-объекта, а живой matchMedia всегда отдаёт актуальное состояние
+      get matches() { return mm ? viewportWidth <= Number(mm[1]) : true; },
       media: query,
-      addEventListener: () => {}, removeEventListener: () => {},
-      addListener: () => {}, removeListener: () => {},
+      addEventListener: (_: string, h: () => void) => { changeListeners.push(h); },
+      removeEventListener: (_: string, h: () => void) => {
+        const i = changeListeners.indexOf(h); if (i >= 0) changeListeners.splice(i, 1);
+      },
+      addListener: (h: () => void) => { changeListeners.push(h); },
+      removeListener: () => {},
     };
   },
   innerWidth: 360,
@@ -113,6 +122,8 @@ vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => {}, remove
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const { CalendarPage } = await import('../CalendarPage');
+// Прямой рендер списка хаба — для проверок высот (56) без PageCanvas-окружения
+const { TasksHubList } = await import('../TasksHubList');
 // todayIso/addDaysIso — оригинальные (мок lib/tasks их не подменял): фикстура дат
 // относительно «сегодня» испытывает группировку daysFromToday без хрупких констант
 const { todayIso, addDaysIso } = await import('../../../lib/tasks');
@@ -151,7 +162,46 @@ const viewSegments = (host: HTMLElement) =>
   Array.from(host.querySelectorAll('button'))
     .map(b => (b.textContent ?? '').trim())
     .filter(t => VIEW_LABELS.includes(t));
+// Десктопные сегменты — PillSwitch подписывает кнопки aria-label'ом (мобильный
+// IconViewSwitcher — только текстом), поэтому «Календарь» из навигации HubHeader
+// в эту выборку не попадает
+const deskSegments = (host: HTMLElement) =>
+  Array.from(host.querySelectorAll('button[aria-label]'))
+    .map(b => (b.getAttribute('aria-label') ?? '').trim())
+    .filter(t => VIEW_LABELS.includes(t));
 const group = (key: string) => doc.querySelector(`[data-testid="hub-group-${key}"]`);
+
+// Прямой рендер TasksHubList: высоты строк/скелета (56) проверяются на списке без
+// PageCanvas-окружения CalendarPage
+async function mountList(props: {
+  tasks: Task[]; total?: number; loading?: boolean; error?: boolean;
+}) {
+  const host = doc.createElement('div') as unknown as HTMLElement;
+  doc.getElementById('root')!.appendChild(host);
+  const root = createRoot(host);
+  roots.push(root);
+  await act(async () => {
+    root.render(createElement(TasksHubList, {
+      tasks: props.tasks,
+      total: props.total ?? props.tasks.length,
+      loading: props.loading ?? false,
+      error: props.error ?? false,
+      projectsById: new Map(),
+      onOpenTask: () => {}, onCreate: () => {}, onRetry: () => {}, onResetFilter: () => {},
+    }));
+  });
+  return host;
+}
+
+// Ресайз вьюпорта на живом дереве: меняю ширину и будлю подписчиков matchMedia
+// (useIsMobile подписывается на 'change' — как реальный resize окна)
+async function resize(width: number) {
+  await act(async () => {
+    viewportWidth = width;
+    win.innerWidth = width;
+    [...changeListeners].forEach(h => h());
+  });
+}
 
 beforeEach(() => { m.tasks = []; m.calView = null; });
 afterEach(() => {
@@ -258,5 +308,63 @@ describe('Р-1: мобильный хаб «Задачи» — «Список» 
     expect(boardMarker()).toBeNull();
     // Агенда замокана null — факт «не месяц/не доска/не список» достаточно различим;
     // текст вида не проверить, поэтому опираемся на отсутствие прочих маркеров
+  });
+});
+
+describe('Р-1х (51914af3): высота строк и скелетов — 56 (screens-hub.md «tasks»)', () => {
+  it('скелеты загрузки — строки 56', async () => {
+    const host = await mountList({ tasks: [], loading: true });
+    const rows = host.querySelectorAll('[data-testid="hub-list-skeleton"] [aria-label="Загрузка"] > div');
+    expect(rows.length, 'скелетных строк — 5').toBe(5);
+    rows.forEach(r => expect((r as HTMLElement).getAttribute('style')).toMatch(/min-height:\s*56px/));
+  });
+
+  it('строки списка — minHeight 56, карточка с чипами растёт выше по контенту', async () => {
+    const host = await mountList({
+      tasks: [task({ id: 'a', title: 'С чипом срока', dueDate: todayIso() })],
+    });
+    const groupEl = host.querySelector('[data-testid="hub-group-today"]');
+    expect(groupEl, 'группа «Сегодня» на месте').toBeTruthy();
+    const card = (groupEl!.children[1] as HTMLElement).firstElementChild as HTMLElement;
+    expect(card, 'карточка в группе отрисована').toBeTruthy();
+    expect(card.getAttribute('style')).toMatch(/min-height:\s*56px/);
+  });
+});
+
+describe('Р-1х (51914af3): ресайз сессии — вид перерезолвится по платформе', () => {
+  it('мобила → десктоп при виде «Список»: перерезолвится в «Месяц», сегмент без активного не остаётся', async () => {
+    m.tasks = [task({ id: 'a', title: 'Любая', dueDate: todayIso() })];
+    m.calView = 'list';
+    const host = await mount(360);
+    expect(listMarker(), 'до ресайза открыт «Список»').toBeTruthy();
+    expect(viewSegments(host)).toEqual(['Список', 'Доска', 'Календарь']);
+    await resize(1280);
+    expect(listMarker(), '«Список» на десктопе перерезолвился в «Месяц»').toBeNull();
+    expect(monthMarker(), 'вид после ресайза — «Месяц»').toBeTruthy();
+    const deskSegs = deskSegments(host);
+    expect(deskSegs, 'PillSwitch десктопа на месте').toContain('Месяц');
+    expect(deskSegs, 'опции «Список» у десктопного переключателя нет').not.toContain('Список');
+    // Обратный ресайз не сбрасывает в мобильный дефолт: месяц на мобиле валиден — остаётся
+    await resize(360);
+    expect(monthMarker(), 'месяц на мобиле валиден — не сбрасывается в «Список»').toBeTruthy();
+    const mobileSegs = viewSegments(host);
+    expect(mobileSegs, 'мобильные сегменты вернулись').toContain('Список');
+    expect(mobileSegs, 'десктопных «Неделя»/«Агенда» на мобиле нет').not.toContain('Неделя');
+    expect(mobileSegs).not.toContain('Агенда');
+  });
+
+  it('десктоп → мобила при виде «Неделя»: перерезолвится в «Календарь»', async () => {
+    m.tasks = [task({ id: 'a', title: 'Любая' })];
+    m.calView = 'week';
+    const host = await mount(1280);
+    expect(monthMarker(), 'на десктопе «Неделя» — не месяц').toBeNull();
+    expect(deskSegments(host), 'десктопная ветка: «Неделя» и «Агенда» на месте').toContain('Неделя');
+    await resize(360);
+    expect(monthMarker(), '«Неделя» на мобиле перерезолвилась в «Календарь»').toBeTruthy();
+    expect(listMarker()).toBeNull();
+    const mobileSegs = viewSegments(host);
+    expect(mobileSegs, 'мобильные сегменты: «Список» есть, десктопных видов нет').toContain('Список');
+    expect(mobileSegs).not.toContain('Неделя');
+    expect(mobileSegs).not.toContain('Агенда');
   });
 });

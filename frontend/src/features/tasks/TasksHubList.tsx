@@ -14,7 +14,7 @@ import { C, FONT } from '../../lib/design';
 import { ICON_STROKE } from '../../components/ui/icons';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Button } from '../../components/ui/Button';
-import { SkeletonRow } from '../../components/ui/SkeletonRow';
+import { SkeletonRows } from '../../pages/workspace/sheetScreenKit';
 import { daysFromToday } from '../../lib/tasks';
 import { TaskCard } from './TaskCard';
 import { isSharedTask } from './bits';
@@ -75,6 +75,8 @@ export function hubListGroups(tasks: Task[]): HubGroup[] {
 // Строка списка — TaskCard с именем проекта (кросс-проектный контекст хаба) и чипом
 // «Общие» для задач чужих общих проектов (как в остальных видах хаба). Стабильный
 // onClick через ref-хелпер вызывающего + memo TaskCard.
+// Высота строки 56 минимум (screens-hub.md «tasks»: «строки задачи 56»); карточка
+// с чипами выше и растёт по контенту, голая — не ниже 56.
 const HubRow = memo(function HubRow({ task, projectsById, onOpen }: {
   task: Task;
   projectsById: Map<string, Project>;
@@ -85,6 +87,7 @@ const HubRow = memo(function HubRow({ task, projectsById, onOpen }: {
     <TaskCard
       task={task}
       onClick={onClick}
+      minHeight={56}
       projectName={task.projectId ? projectsById.get(task.projectId)?.name : undefined}
       shared={isSharedTask(task, projectsById)}
     />
@@ -110,11 +113,12 @@ export function TasksHubList({ tasks, total, loading, error, projectsById, onOpe
   const [doneKey, setDoneKey] = useState(tasks);
   if (doneKey !== tasks) { setDoneKey(tasks); setDoneLimit(DONE_PAGE_SIZE); }
 
-  // Состояние загрузки — скелеты (строки-заполнители, тот же примитив, что в поиске)
+  // Состояние загрузки — скелеты 56 (screens-hub.md «tasks»: «Загрузка — скелеты 56»);
+  // SkeletonRows — «те же строки, что у списка с данными», как на шторках П7
   if (loading) {
     return (
       <div data-testid="hub-list-skeleton" style={{ padding: '8px 0' }}>
-        {Array.from({ length: 5 }, (_, i) => <SkeletonRow key={i} isMobile />)}
+        <SkeletonRows count={5} height={56} />
       </div>
     );
   }

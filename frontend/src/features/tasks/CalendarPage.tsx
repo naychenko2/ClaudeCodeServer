@@ -104,6 +104,15 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
     if (view !== 'board') lastNonBoardView.current = view;
   }, [view]);
 
+  // Ресайз/поворот сессии: валидность вида зависит от платформы — «Список» есть
+  // только на мобиле (у десктопного PillSwitch опции «Список» нет: сегмент остался
+  // бы без активного), «Неделя»/«Агенда» — только на десктопе. Перерезолв — по тем
+  // же правилам, что и сохранённый вид (resolveSavedView идемпотентен для валидных
+  // пар), месяц — общий знаменатель обеих платформ.
+  useEffect(() => {
+    setView(v => resolveSavedView(v, isMobile));
+  }, [isMobile]);
+
   // Браузерная навигация: доска — отдельная запись истории (#/calendar/board).
   // Монтирование пропускаем — историю экрана сидирует App (иначе гонка перетрёт URL).
   const didMountNav = useRef(false);

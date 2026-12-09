@@ -337,7 +337,7 @@ async function filesPanel(page: Page, vp: { width: number; height: number }, tag
   const chrome = await page.evaluate(() => {
     const nav = document.querySelector('nav[aria-label="Разделы"]') as HTMLElement | null;
     const st = nav ? getComputedStyle(nav) : null;
-    const at = document.elementFromPoint(Math.round(window.innerWidth / 2), Math.round((document.querySelector('nav[aria-label="Разделы"]') as HTMLElement | null)?.getBoundingClientRect().top + 20 ?? 735));
+    const at = document.elementFromPoint(Math.round(window.innerWidth / 2), Math.round(((document.querySelector('nav[aria-label="Разделы"]') as HTMLElement | null)?.getBoundingClientRect().top ?? 715) + 20));
     return {
       nav: nav ? { top: Math.round(nav.getBoundingClientRect().top * 10) / 10, z: st?.zIndex, visibility: st?.visibility, display: st?.display } : null,
       elementAtBottom: at ? { tag: at.tagName, cls: String((at as HTMLElement).className).slice(0, 50), text: (at.textContent ?? '').trim().slice(0, 40) } : null,

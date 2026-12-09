@@ -24,7 +24,7 @@ public sealed record LocalJobOrigin(
     public const string SourceAudioEditor = "audio-editor";
     public const string SourceVideoEditor = "video-editor";
     public const string SourceLora = "lora";
-    // Прогоны, поставленные POST /api/media-gw/v1/jobs (ADR-043): константа в Core, потому что
+    // Прогоны, поставленные POST /api/media-gw/v1/jobs (ADR-044): константа в Core, потому что
     // контракт между Main (контроллер шлюза) и вертикалью Images (гашение промпта площадки
     // в реестре и журнале, §5) — вертикаль не ссылается на Main
     public const string SourceMediaGateway = "media-gateway";

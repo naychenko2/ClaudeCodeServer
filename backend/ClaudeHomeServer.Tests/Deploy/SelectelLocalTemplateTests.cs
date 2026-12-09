@@ -49,8 +49,8 @@ public class SelectelLocalTemplateTests
         "Forgejo:AdminToken",              // GitServerService.cs:20
         "Forgejo:PublicUrl",               // GitServerService.cs:22
         "LocalMedia:Enabled",              // LocalMediaOptions.cs:73 (GetSection(Section).Bind, Section = "LocalMedia" :9)
-        "LocalModelStats:AdminForeignContent", // LocalModelStatsMediaOptions.cs (ADR-043 §7, площадка — false)
-        "MediaGateway:Enabled",            // MediaGatewayOptions.cs (рубильник стороны-шлюза, ADR-043 §1)
+        "LocalModelStats:AdminForeignContent", // LocalModelStatsMediaOptions.cs (ADR-044 §7, площадка — false)
+        "MediaGateway:Enabled",            // MediaGatewayOptions.cs (рубильник стороны-шлюза, ADR-044 §1)
         "PowerControl:Enabled",            // Program.cs:817 (Configure<PowerControlOptions>(GetSection))
         "RemoteCommands:Enabled",          // Program.cs:826 (Configure<RemoteCommandsOptions>(GetSection))
         "Telemetry:Mode",                  // IncidentsOptions.cs:66
@@ -394,7 +394,7 @@ public class SelectelLocalTemplateTests
 
     private const string SiteProviderKey = "opencode";
 
-    // К10 (ADR-043): площадка — клиент медиа-шлюза, а не шлюз. Рубильник стороны-шлюза и свой ComfyUI
+    // К10 (ADR-044): площадка — клиент медиа-шлюза, а не шлюз. Рубильник стороны-шлюза и свой ComfyUI
     // выключены, админ площадки не видит чужой контент, а ключа инсталляции нет нигде в каталоге:
     // он живёт только в data/local-media-provider-secret.json на ВМ. Мутации: включить
     // MediaGateway:Enabled, вписать в секцию поле Key, вернуть AdminForeignContent=true или
@@ -410,7 +410,7 @@ public class SelectelLocalTemplateTests
         root.GetProperty("MediaGateway").GetProperty("Enabled").GetBoolean().Should().BeFalse(
             "площадка не поднимает шлюз: рубильник стороны-шлюза живёт на нашем боевом инстансе");
         root.GetProperty("LocalModelStats").GetProperty("AdminForeignContent").GetBoolean().Should().BeFalse(
-            "ADR-043 §7: админ площадки не видит промпты и файлы чужих генераций");
+            "ADR-044 §7: админ площадки не видит промпты и файлы чужих генераций");
 
         foreach (var prop in root.GetProperty("MediaGateway").EnumerateObject())
             prop.Name.Should().BeOneOf(["#comment", "Enabled"],

@@ -13,7 +13,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace ClaudeHomeServer.Tests.Controllers;
 
 /// <summary>
-/// Медиа-шлюз v1 (К3, ADR-043): валидация DTO (никаких lora/путей/графа), origin выставляет
+/// Медиа-шлюз v1 (К3, ADR-044): валидация DTO (никаких lora/путей/графа), origin выставляет
 /// шлюз, чужой id → 404 (не 403), лимиты (очередь инсталляции, размер тела), рубильник → 404.
 /// Шов ILocalImageMedia — фейк: ticket ComfyUI («pid-1») наружу не утекает, id задачи шлюза
 /// — собственная нумерация.
@@ -274,7 +274,7 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         var jobId = (await submit.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
 
         // Прямая проверка jsonl: enqueued с ключом = id задачи шлюза, источник media-gateway,
-        // владелец gw:<installId>. Текст промпта «лес» в журнале не появляется (ADR-043 §5)
+        // владелец gw:<installId>. Текст промпта «лес» в журнале не появляется (ADR-044 §5)
         var day = DateTime.UtcNow.ToString("yyyy-MM-dd");
         var lines = File.ReadAllLines(Path.Combine(_factory.TempDir, "local-media-history", day + ".jsonl"));
         var enqueued = lines.Single(l => l.Contains($"\"id\":\"{jobId}\"") && l.Contains("\"t\":\"enqueued\""));

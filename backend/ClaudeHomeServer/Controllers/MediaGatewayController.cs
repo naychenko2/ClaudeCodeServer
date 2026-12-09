@@ -11,7 +11,7 @@ using Microsoft.Extensions.Options;
 namespace ClaudeHomeServer.Controllers;
 
 /// <summary>
-/// Медиа-шлюз v1 (ADR-043): единственный наружный интерфейс локальных картинок для площадки.
+/// Медиа-шлюз v1 (ADR-044): единственный наружный интерфейс локальных картинок для площадки.
 /// Ручки под схемой ключа инсталляции MediaGatewayKey: пользовательский JWT их не открывает,
 /// а ключ не открывает ни одной другой ручки (схемы нет ни в одной политике api/*).
 ///
@@ -224,7 +224,7 @@ public class MediaGatewayController(
     }
 
     // DELETE /v1/jobs/{id} — снять только СВОЮ задачу из ОЖИДАЮЩИХ; идущую не прерываем
-    // (interrupt бьёт по любому текущему прогону, в том числе чужому — ADR-043 §3)
+    // (interrupt бьёт по любому текущему прогону, в том числе чужому — ADR-044 §3)
     [HttpDelete("jobs/{id}")]
     public async Task<IActionResult> DeleteJob(string id, CancellationToken ct)
     {
@@ -331,7 +331,7 @@ public class MediaGatewayController(
         if (submitted.Ticket is not { } ticket)
         {
             registry.Remove(job.Id, installId);
-            // Журнал без промпта (ADR-043 §5): инсталляция, операция, модель, исход
+            // Журнал без промпта (ADR-044 §5): инсталляция, операция, модель, исход
             logger.LogInformation("Шлюз: инсталляция {Install}, операция {Op}, модель {Model} — отказ: {Error}",
                 installId, req.Op, req.Model ?? "qwen", submitted.Error);
             return submitted.Busy
@@ -340,7 +340,7 @@ public class MediaGatewayController(
         }
 
         registry.SetTicket(job.Id, ticket);
-        // Журнал истории (К6, ADR-043 §5): enqueued под ключом = id задачи шлюза (не prompt_id
+        // Журнал истории (К6, ADR-044 §5): enqueued под ключом = id задачи шлюза (не prompt_id
         // ComfyUI, которого площадка не знает), источник media-gateway. Промпт не пишем —
         // контент площадки у нас не хранится; модель и параметры — да.
         Ledger?.Register(job.Id, origin, job.EtaSeconds, new LocalRunDetails(
@@ -397,7 +397,7 @@ public class MediaGatewayController(
         return null;
     }
 
-    // ── Журнал истории (К6, ADR-043 §5) ─────────────────────────────────────────
+    // ── Журнал истории (К6, ADR-044 §5) ─────────────────────────────────────────
 
     // Опрос шва → журнал: started при первом Running, finished при первом терминальном.
     // Дедуп даёт реестр: MarkStarted пишет started один раз, Complete переносит запись в
@@ -538,7 +538,7 @@ public class MediaGatewayController(
         "Медиа-стенд недоступен: подсистема локальных моделей не подключена");
 
     // Ошибка шва при постановке: запись снята, слот свободен; клиенту — 503 в контрактной
-    // форме (ADR-043 §5: сеть и 5xx — «медиа-сервер недоступен»)
+    // форме (ADR-044 §5: сеть и 5xx — «медиа-сервер недоступен»)
     private IActionResult SubmitFailed() => StatusCode(StatusCodes.Status503ServiceUnavailable,
         new MediaGatewayErrorResponse(MediaGatewayErrorCodes.ServiceUnavailable,
             "Медиа-стенд недоступен: ошибка при постановке задачи"));

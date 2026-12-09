@@ -3,7 +3,7 @@ using ClaudeHomeServer.Services.ImageEditor;
 
 namespace ClaudeHomeServer.Services.Media;
 
-// Протокол медиа-шлюза v1 (ADR-043): единственный контракт между нашим боевым инстансом
+// Протокол медиа-шлюза v1 (ADR-044): единственный контракт между нашим боевым инстансом
 // (шлюз) и площадкой-клиентом (RR). Обе стороны пишутся от этого файла; DTO-только,
 // поведения нет. Шлюз — не прокси перед ComfyUI: граф, пути и prompt_id через интернет
 // не ходят, наружу отдаются только операции байтового шва ILocalImageMedia.
@@ -74,7 +74,7 @@ public static class MediaGatewayErrorCodes
     /// <summary>Частота запросов по ключу превышена (429).</summary>
     public const string RateLimited = "rate_limited";
 
-    /// <summary>Сбой на стороне шлюза при обработке запроса (503): «медиа-сервер недоступен» (ADR-043 §5).</summary>
+    /// <summary>Сбой на стороне шлюза при обработке запроса (503): «медиа-сервер недоступен» (ADR-044 §5).</summary>
     public const string ServiceUnavailable = "service_unavailable";
 }
 

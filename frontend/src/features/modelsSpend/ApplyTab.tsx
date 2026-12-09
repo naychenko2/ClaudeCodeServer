@@ -185,7 +185,7 @@ export function ApplyTab({ isAdmin, data, models, tierModels, savingScope, onSav
       {/* Картинки — отдельная настройка: генератор и модель для иконок и аватаров */}
       <ImageGenSection isAdmin titleStyle={lvlStyle} />
 
-      {/* Поставщик картинок: режим off/comfy/gateway и проверка связи (ADR-043, К9);
+      {/* Поставщик картинок: режим off/comfy/gateway и проверка связи (ADR-044, К9);
           секция сама гардится по isAdmin */}
       <LocalMediaProviderSection isAdmin={isAdmin} titleStyle={lvlStyle} />
 

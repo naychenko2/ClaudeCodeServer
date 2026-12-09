@@ -3,7 +3,7 @@ using ClaudeHomeServer.Services.ImageEditor;
 
 namespace ClaudeHomeServer.Services.Images.LocalMedia;
 
-// Маршрутизатор шва ILocalImageMedia (ADR-043, К5): реализацию выбирает режим поставщика
+// Маршрутизатор шва ILocalImageMedia (ADR-044, К5): реализацию выбирает режим поставщика
 // (data/local-media-provider.json) НА КАЖДЫЙ вызов — смена режима не требует рестарта.
 // comfy → локальный ComfyUI, gateway → медиа-шлюз, off → недоступно.
 //

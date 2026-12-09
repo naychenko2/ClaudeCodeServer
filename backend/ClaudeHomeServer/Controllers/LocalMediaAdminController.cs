@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace ClaudeHomeServer.Controllers;
 
 /// <summary>
-/// Админ-ручки режима поставщика картинок площадки (ADR-043): проверка связи с медиа-шлюзом
+/// Админ-ручки режима поставщика картинок площадки (ADR-044): проверка связи с медиа-шлюзом
 /// кнопкой, просмотр и ЗАПИСЬ настроек (К11). Только JWT + роль admin — как у
 /// MediaGatewayAdminController.
 ///

@@ -36,7 +36,7 @@ public sealed class MediaGatewayException(string message, MediaGatewayFailure ki
     public MediaGatewayFailure Kind { get; } = kind;
 }
 
-// Тонкий HTTP-клиент медиа-шлюза (ADR-043): health/capabilities/queue/submit/poll/result/cancel.
+// Тонкий HTTP-клиент медиа-шлюза (ADR-044): health/capabilities/queue/submit/poll/result/cancel.
 // В отличие от ComfyClient ходит ЧЕРЕЗ egress-прокси — шлюз внешний боевой инстанс, а не
 // соседний сервис на loopback. Только https (http допустим лишь для loopback в тестах);
 // короткие таймауты на каждый вызов.

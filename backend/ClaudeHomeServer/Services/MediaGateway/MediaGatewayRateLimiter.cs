@@ -3,7 +3,7 @@ using System.Collections.Concurrent;
 namespace ClaudeHomeServer.Services.MediaGateway;
 
 /// <summary>
-/// Rate limiter медиа-шлюза v1 (ADR-043 §6): окно «запросов за минуту» на installId.
+/// Rate limiter медиа-шлюза v1 (ADR-044 §6): окно «запросов за минуту» на installId.
 /// Singleton: MVC создаёт контроллер per-request, окно в его поле жило бы один запрос
 /// и лимит не срабатывал бы никогда (R-К3 M1) — состояние живёт здесь.
 /// </summary>

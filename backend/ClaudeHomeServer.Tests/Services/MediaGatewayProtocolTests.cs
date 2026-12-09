@@ -6,7 +6,7 @@ using FluentAssertions;
 namespace ClaudeHomeServer.Tests.Services;
 
 /// <summary>
-/// Контракт протокола медиа-шлюза v1 (К1, ADR-043): DTO несут ни графа, ни пути, ни
+/// Контракт протокола медиа-шлюза v1 (К1, ADR-044): DTO несут ни графа, ни пути, ни
 /// prompt_id — наружу едет только байтовый шов. Сторож инварианта на уровне сериализации
 /// и имён свойств; поведенческая валидация полей — за контроллером шлюза (К3).
 /// </summary>
@@ -42,7 +42,7 @@ public class MediaGatewayProtocolTests
 
         foreach (var forbidden in ForbiddenInJson)
             json.Contains(forbidden, StringComparison.OrdinalIgnoreCase)
-                .Should().BeFalse(because: $"протокол v1 не передаёт «{forbidden}» наружу (ADR-043 §3)");
+                .Should().BeFalse(because: $"протокол v1 не передаёт «{forbidden}» наружу (ADR-044 §3)");
     }
 
     [Fact]
@@ -52,7 +52,7 @@ public class MediaGatewayProtocolTests
 
         foreach (var forbidden in ForbiddenInJson)
             json.Contains(forbidden, StringComparison.OrdinalIgnoreCase)
-                .Should().BeFalse(because: $"протокол v1 не передаёт «{forbidden}» наружу (ADR-043 §3)");
+                .Should().BeFalse(because: $"протокол v1 не передаёт «{forbidden}» наружу (ADR-044 §3)");
     }
 
     [Fact]

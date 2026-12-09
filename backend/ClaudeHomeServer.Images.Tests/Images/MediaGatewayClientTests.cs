@@ -7,7 +7,7 @@ using FluentAssertions;
 
 namespace ClaudeHomeServer.Tests.Services;
 
-// Клиент медиа-шлюза (К4, ADR-043): отказы различаются по-русски, тело ограничено потолком,
+// Клиент медиа-шлюза (К4, ADR-044): отказы различаются по-русски, тело ограничено потолком,
 // ключ едет в заголовке MediaKey, версия протокола сверяется. Фейковый handler — как у
 // ComfyClientTests: живой шлюз тесты не дёргают
 public class MediaGatewayClientTests : IDisposable

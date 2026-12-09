@@ -10,7 +10,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ClaudeHomeServer.Tests.Services;
 
-// Дефект ca4c414e (ADR-043 §5): промпт площадки не должен попадать ни в реестр прогонов, ни в
+// Дефект ca4c414e (ADR-044 §5): промпт площадки не должен попадать ни в реестр прогонов, ни в
 // журнал истории. Шов регистрирует прогон под prompt_id ComfyUI с Origin шлюза
 // (Source = media-gateway) — раньше details несли текст промпта, и он уезжал в jsonl и в отдачу
 // GET /api/local-model/history (QA: 6 из 16 записей). Правка: у задач шлюза details.Prompt пустой
@@ -75,10 +75,10 @@ public class LocalImageMediaAdapterGatewayPromptTests : IDisposable
         ledger.TryGet(promptId, out var record).Should().BeTrue("шов регистрирует прогон под prompt_id");
         record!.Details.Should().NotBeNull();
         record.Details!.Model.Should().Be("qwen-image-2.1");
-        record.Details.Prompt.Should().BeEmpty("промпт площадки в реестре не живёт (ADR-043 §5)");
+        record.Details.Prompt.Should().BeEmpty("промпт площадки в реестре не живёт (ADR-044 §5)");
 
         // Журнал на диске: enqueued под prompt_id — поле prompt пустое
-        EnqueuedPrompt(promptId, dir).Should().Be("", "промпт площадки в наш журнал не пишется (ADR-043 §5)");
+        EnqueuedPrompt(promptId, dir).Should().Be("", "промпт площадки в наш журнал не пишется (ADR-044 §5)");
 
         var line = File.ReadAllLines(Path.Combine(dir, DateTime.UtcNow.ToString("yyyy-MM-dd") + ".jsonl"))
             .Single(l => l.Contains($"\"id\":\"{promptId}\"") && l.Contains("\"t\":\"enqueued\""));

@@ -21,7 +21,7 @@ public static class LocalMediaRegistration
 
         services.AddSingleton<ComfyClient>();
 
-        // Клиент медиа-шлюза (ADR-043): в отличие от ComfyClient ходит ЧЕРЕЗ egress-прокси —
+        // Клиент медиа-шлюза (ADR-044): в отличие от ComfyClient ходит ЧЕРЕЗ egress-прокси —
         // шлюз внешний боевой инстанс, а не соседний сервис на loopback. Только https и
         // короткие таймауты на вызов enforcing'ит сам клиент (MediaGatewayClient)
         services.AddQuietHttpClient(MediaGatewayClient.HttpClientName, new QuietHttpClientProfile(

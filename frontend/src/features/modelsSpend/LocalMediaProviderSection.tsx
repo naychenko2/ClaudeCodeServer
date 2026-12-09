@@ -4,7 +4,7 @@ import { api } from '../../lib/api';
 import { Button, Field, Select, TextField } from '../../components/ui';
 import type { LocalMediaCheckResult, LocalMediaProviderSettingsView } from '../../types';
 
-// Секция «Поставщик картинок» вкладки «Применение» (ADR-043): откуда инстанс берёт
+// Секция «Поставщик картинок» вкладки «Применение» (ADR-044): откуда инстанс берёт
 // ЛОКАЛЬНЫЕ картинки — со своего ComfyUI (comfy), через шлюз медиа другого инстанса
 // (gateway) или ниоткуда (off). Запись — PUT api/admin/local-media/settings: полный
 // снимок режима и адреса плюс триада ключа «пусто = не менять / непусто = сохранить /

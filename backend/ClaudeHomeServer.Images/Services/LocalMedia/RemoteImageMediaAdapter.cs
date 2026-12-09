@@ -3,7 +3,7 @@ using ClaudeHomeServer.Services.Media;
 
 namespace ClaudeHomeServer.Services.Images.LocalMedia;
 
-// Адаптер шва ILocalImageMedia через медиа-шлюз (ADR-043): площадка-клиент не держит GPU —
+// Адаптер шва ILocalImageMedia через медиа-шлюз (ADR-044): площадка-клиент не держит GPU —
 // картинки рисует наш боевой инстанс. Тот же байтовый шов, что у LocalImageMediaAdapter:
 // входы — байты холста и образцов, выход — байты вариантов; Ticket — id задачи ШЛЮЗА
 // (не prompt_id ComfyUI: соответствие знает только шлюз).

@@ -95,7 +95,7 @@ public class MediaHistoryController(
             To = qTo,
             Cursor = cursor,
             Limit = limit ?? MediaHistoryQuery.PageLimit,
-            // ADR-043 §7: рубильник AdminForeignContent=false — админ видит чужие строки без
+            // ADR-044 §7: рубильник AdminForeignContent=false — админ видит чужие строки без
             // промпта/параметров (маскирование в индексе); при true — как раньше.
             HideForeignContent = isAdmin && !mediaOptions.Value.AdminForeignContent,
             ViewerId = UserId,
@@ -124,7 +124,7 @@ public class MediaHistoryController(
 
         // Не-админ: запись должна принадлежать ему, иначе 404 (не 403 — не подтверждаем
         // существование чужой записи). Админ — любая запись; при AdminForeignContent=false
-        // (ADR-043 §7) чужая запись для админа → 404: файл чужого контента не отдаётся.
+        // (ADR-044 §7) чужая запись для админа → 404: файл чужого контента не отдаётся.
         // Запись без origin — чужая (fail-closed). size=thumb проходит ту же ручку — проверка одна.
         if ((!IsAdmin || !mediaOptions.Value.AdminForeignContent) && record.Origin?.OwnerId != UserId)
             return NotFound();

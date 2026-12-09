@@ -10,7 +10,7 @@ namespace ClaudeHomeServer.Tests.Controllers;
 
 /// <summary>
 /// Рубильник MediaGateway:Enabled выключен (по умолчанию): ручки шлюза отвечают 404, как
-/// будто их нет; схема MediaGatewayKey при этом ничего не аутентифицирует (К3, ADR-043 §1).
+/// будто их нет; схема MediaGatewayKey при этом ничего не аутентифицирует (К3, ADR-044 §1).
 /// Отдельный класс: хосту нужен другой конфиг, чем основному классу тестов шлюза.
 /// </summary>
 [Trait("Category", "Host")]

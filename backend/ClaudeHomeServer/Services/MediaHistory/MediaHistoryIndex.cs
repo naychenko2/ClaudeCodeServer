@@ -119,7 +119,7 @@ public sealed class MediaHistoryIndex : IMediaHistoryEventSink, IDisposable
         return new MediaHistoryPage
         {
             // scope "self" (не-админ) — логин владельца не раскрываем (только свои записи).
-            // AdminForeignContent=false (ADR-043 §7): промпт/параметры чужих строк — null.
+            // AdminForeignContent=false (ADR-044 §7): промпт/параметры чужих строк — null.
             Records = page.Select(r => ToDto(r, q.Scope == "self", q.HideForeignContent, q.ViewerId)).ToList(),
             NextCursor = nextCursor,
             Counters = counters,
@@ -209,7 +209,7 @@ public sealed class MediaHistoryIndex : IMediaHistoryEventSink, IDisposable
         r.Origin?.OwnerId is { } owner ? _users.GetById(owner)?.Username : null;
 
     // hideOwner — не-админ (scope "self"): логин владельца не раскрываем (только свои).
-    // hideForeignContent (AdminForeignContent=false, ADR-043 §7): промпт/параметры чужих
+    // hideForeignContent (AdminForeignContent=false, ADR-044 §7): промпт/параметры чужих
     // записей — null («кто, когда, что, исход» остаётся); чужой — владелец != viewerId,
     // без origin — чужая (fail-closed).
     private MediaHistoryRecordDto ToDto(MediaHistoryRecord r, bool hideOwner, bool hideForeignContent, string? viewerId)

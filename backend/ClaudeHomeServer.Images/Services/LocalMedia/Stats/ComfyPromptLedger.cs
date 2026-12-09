@@ -67,7 +67,7 @@ public sealed class ComfyPromptLedger(TimeProvider? time = null, ComfyRunHistory
         if (string.IsNullOrEmpty(promptId)) return;
         if (origin is null && _recent.TryGetValue(promptId, out var recent) && recent.Origin is { } oldOrigin)
             origin = oldOrigin;
-        // Промпт площадки в реестр и журнал не пишется (ADR-043 §5): у задач шлюза
+        // Промпт площадки в реестр и журнал не пишется (ADR-044 §5): у задач шлюза
         // (Source = media-gateway) контент площадки у нас не хранится. Гасим здесь, одной
         // точкой, — для любого адаптера, пишущего в реестр (comfy-шов, адаптер шлюза, видео, звук);
         // модель и параметры остаются

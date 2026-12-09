@@ -19,7 +19,7 @@ export const MODEL_PICKER_PROVIDER = 'fal';
 
 // Чего не хватает выключенному провайдеру. Бэкенд отдаёт только enabled, поэтому
 // подсказку собираем здесь — как для Ollama на этой же вкладке.
-// local (ADR-043/К7): включается не ключом, а живым локальным медиа-стендом —
+// local (ADR-044/К7): включается не ключом, а живым локальным медиа-стендом —
 // настроенный ComfyUI или шлюз медиа (режим поставщика в data/local-media-provider.json).
 const SETUP_HINT: Record<string, string> = {
   fal: 'Не настроен — впишите Fal:ApiKey в appsettings.Local.json',

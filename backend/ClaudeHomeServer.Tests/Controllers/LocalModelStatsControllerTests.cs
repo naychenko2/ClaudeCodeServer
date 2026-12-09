@@ -1284,7 +1284,7 @@ public class LocalModelStatsControllerTests : IClassFixture<LocalModelStatsContr
         body.GetProperty("scope").GetString().Should().Be("all");
     }
 
-    // Режим поставщика gateway (ADR-043 §7): стенд на стороне поставщика — «Железо» и
+    // Режим поставщика gateway (ADR-044 §7): стенд на стороне поставщика — «Железо» и
     // «Загружено сейчас» в stats/media честно пустые (hardware/gpus/loadedModels пусты), своё
     // железо к локальным картинкам отношения не имеет. Папки-файл нет — comfy: как раньше
     // (gpu и модели узла приходят). Мутация: не гасить блоки в gateway — gpus приходят, тест краснеет.

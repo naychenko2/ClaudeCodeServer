@@ -117,7 +117,7 @@ export function HardwareTab({
   const [otherSensorsOpen, setOtherSensorsOpen] = useState(false);
   const [upsDynamicsOpen, setUpsDynamicsOpen] = useState(false);
   const node = farm?.farmNodes.find(n => n.key === selected) ?? null;
-  // gateway (ADR-043 §7): медиа считает стенд поставщика — плитки фермы, ИБП и графики
+  // gateway (ADR-044 §7): медиа считает стенд поставщика — плитки фермы, ИБП и графики
   // этого инстанса к генерациям отношения не имеют. Честное пустое состояние без числовых
   // счётчиков вместо плиток «всё в норме» (на площадке узлов и так нет, флаг делает это
   // явным и держит вкладку честной, если локальные стенды там появятся).

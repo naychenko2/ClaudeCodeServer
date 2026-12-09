@@ -64,7 +64,7 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
     private readonly IOptions<LocalModelStatsMediaOptions> _mediaOptions = mediaOptions;
 
     // Режим поставщика картинок (data/local-media-provider.json): gateway — медиа-стенд на
-    // стороне поставщика, своё железо к локальным картинкам отношения не имеет (ADR-043 §7):
+    // стороне поставщика, своё железо к локальным картинкам отношения не имеет (ADR-044 §7):
     // «Железо» и «Загружено сейчас» в stats/media честно пустые. Опционально: подсистема
     // images отключаема — без неё режима gateway нет.
     private bool GatewayMode => HttpContext.RequestServices
@@ -509,7 +509,7 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
 
     // GET /api/local-model/hardware/farm — сводка узлов фермы (карточка «Ферма»). ТОЛЬКО admin.
     // hardware нет в контейнере → 200 с пустым farmNodes (не 500). Gateway — флаг режима
-    // поставщика: в gateway вкладка «Стенды» показывает «стенд на стороне поставщика» (ADR-043 §7).
+    // поставщика: в gateway вкладка «Стенды» показывает «стенд на стороне поставщика» (ADR-044 §7).
     [Authorize(Roles = "admin")]
     [HttpGet("hardware/farm")]
     public IActionResult HardwareFarm() =>
@@ -655,7 +655,7 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
             Queue = queue,
             LastHour = lastHour,
             Unsupported = [.. snap.Unsupported],
-            // Только админ (scope "all"); gateway — «Железо» пустая: стенд у поставщика (ADR-043 §7).
+            // Только админ (scope "all"); gateway — «Железо» пустая: стенд у поставщика (ADR-044 §7).
             Hardware = isAdmin && !GatewayMode ? _hardware?.Brief() : null,
         });
     }
@@ -1035,7 +1035,7 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
         // true — подсистема images/ComfyUI настроена; false — стенд выключен (status:disabled).
         public bool Configured { get; init; }
 
-        // Режим поставщика картинок — gateway (ADR-043 §7): медиа считает стенд поставщика,
+        // Режим поставщика картинок — gateway (ADR-044 §7): медиа считает стенд поставщика,
         // gpus/loadedModels/hardware свои не перечисляются. Фронт по нему показывает
         // «стенд на стороне поставщика», а не «нет данных».
         public bool Gateway { get; init; }

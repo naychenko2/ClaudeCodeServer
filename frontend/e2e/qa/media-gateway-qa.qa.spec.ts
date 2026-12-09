@@ -5,7 +5,7 @@ import { execSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Приёмка фичи «Локальные картинки на площадке» (ADR-043, медиа-шлюз v1) целиком:
+// Приёмка фичи «Локальные картинки на площадке» (ADR-044, медиа-шлюз v1) целиком:
 // стыки и отказы глазами пользователя. Стенд — из worktree фичи (appsettings.Local.json
 // рядом), ключи инсталляций живут только в данных стенда и гасятся отзывом.
 //

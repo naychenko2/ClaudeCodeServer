@@ -147,7 +147,7 @@ export function mockInklingStats(): LocalModelStats {
 // idle — карта свободна (нет ни идущего, ни очереди); models — узел сообщает
 // несколько загруженных моделей (loadedModels: 5, длинные — обрезка + «ещё N»);
 // down — не отвечает; nomem — ComfyUI жив, но gpus==null (узел не сообщает карту);
-// off — выключен; gateway — стенд на стороне поставщика (ADR-043 §7): очередь из шлюза,
+// off — выключен; gateway — стенд на стороне поставщика (ADR-044 §7): очередь из шлюза,
 // карта/модели/железо свои не перечисляются.
 export type LocalModelMediaMockState = 'run' | 'heavy' | 'idle' | 'models' | 'down' | 'nomem' | 'off' | 'gateway';
 
@@ -262,7 +262,7 @@ export function mockLocalModelMedia(state: LocalModelMediaMockState = 'run'): Lo
         unsupported: [],
       };
     case 'gateway':
-      // Режим поставщика gateway (ADR-043 §7): очередь — из GET /v1/queue шлюза, стенд
+      // Режим поставщика gateway (ADR-044 §7): очередь — из GET /v1/queue шлюза, стенд
       // живой; карта/модели/железо свои не перечисляются (бэк отдаёт null/нет поля)
       return {
         configured: true,

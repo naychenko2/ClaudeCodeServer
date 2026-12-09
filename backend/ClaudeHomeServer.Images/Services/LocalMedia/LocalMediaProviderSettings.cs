@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace ClaudeHomeServer.Services.Images.LocalMedia;
 
-// Режим поставщика картинок инсталляции-площадки (ADR-043): data/local-media-provider.json.
+// Режим поставщика картинок инсталляции-площадки (ADR-044): data/local-media-provider.json.
 // Mode (off|comfy|gateway, дефолт comfy) и адрес медиа-шлюза. Ключа здесь НЕТ: он живёт
 // в отдельном секретном файле data/local-media-provider-secret.json (только на площадке;
 // имя в InstanceSecretFiles.Names — в основной бэкап не уезжает).

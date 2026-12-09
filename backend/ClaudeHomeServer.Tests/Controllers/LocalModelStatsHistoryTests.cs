@@ -32,7 +32,7 @@ public class LocalModelStatsHistoryTests : IClassFixture<LocalModelStatsHistoryT
         // Часы и старт процесса — управляемые: старт индекса фиксирован 2026-10-15 12:00 UTC
         public HistoryHost Clock { get; } = new(processStart: new DateTimeOffset(2026, 10, 15, 12, 0, 0, TimeSpan.Zero));
         public HistoryHost MediaOff { get; } = new(config: ("LocalModelStats:MediaForUsers", "false"));
-        // ADR-043 §7: рубильник AdminForeignContent=false — админ без чужого контента
+        // ADR-044 §7: рубильник AdminForeignContent=false — админ без чужого контента
         public HistoryHost ForeignOff { get; } = new(config: ("LocalModelStats:AdminForeignContent", "false"));
         // Несуществующий ffmpeg: генерация миниатюры гарантированно не удаётся
         public HistoryHost NoFfmpeg { get; } = new(config: ("AudioDsp:FfmpegPath",
@@ -392,7 +392,7 @@ public class LocalModelStatsHistoryTests : IClassFixture<LocalModelStatsHistoryT
         respOwn.StatusCode.Should().Be(HttpStatusCode.OK, "своя запись — 200");
     }
 
-    // ─── AdminForeignContent=false (ADR-043 §7, К6) ──────────────────────────────
+    // ─── AdminForeignContent=false (ADR-044 §7, К6) ──────────────────────────────
 
     // Админ при выключенном рубильнике видит чужие строки (кто, когда, что, исход), но без
     // промпта; своя — с промптом. При true — поведение прежнее (промпт у обеих).
@@ -456,7 +456,7 @@ public class LocalModelStatsHistoryTests : IClassFixture<LocalModelStatsHistoryT
         respTrue.StatusCode.Should().Be(HttpStatusCode.OK, "при true — как раньше");
     }
 
-    // ─── media-gateway: результата в истории нет — 410 no_result (ADR-043 §5, К6) ──
+    // ─── media-gateway: результата в истории нет — 410 no_result (ADR-044 §5, К6) ──
 
     // Источник подбирается по origin.Source записи: фейк харнесса остаётся test-source,
     // запись — media-gateway, отвечать должен БОЕВОЙ MediaGatewayHistorySource.

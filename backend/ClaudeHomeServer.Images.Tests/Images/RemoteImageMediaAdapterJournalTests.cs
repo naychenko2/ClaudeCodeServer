@@ -12,7 +12,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ClaudeHomeServer.Tests.Services;
 
-// К6 (ADR-043 §7): площадка пишет прогон через шлюз в местный журнал под id задачи ШЛЮЗА
+// К6 (ADR-044 §7): площадка пишет прогон через шлюз в местный журнал под id задачи ШЛЮЗА
 // (не prompt_id ComfyUI — его площадка не знает), владелец — свой пользователь площадки;
 // исход — из опроса шлюза: completed/failed по состоянию, cancelled из снятия задачи
 // и из пропажи задачи (404 на опросе).
@@ -121,7 +121,7 @@ public class RemoteImageMediaAdapterJournalTests : IDisposable
         return prompt.ValueKind == JsonValueKind.String ? prompt.GetString() : null;
     }
 
-    // ─── ADR-043 §5: задача шлюза через адаптер шлюза — промпта нет в реестре и журнале ───
+    // ─── ADR-044 §5: задача шлюза через адаптер шлюза — промпта нет в реестре и журнале ───
 
     [Fact]
     public async Task PostanovkaZadachiShlyuza_PromptaNetVReestreIZhurnale()
@@ -139,10 +139,10 @@ public class RemoteImageMediaAdapterJournalTests : IDisposable
         ledger.TryGet(ticket, out var record).Should().BeTrue();
         record!.Details.Should().NotBeNull();
         record.Details!.Model.Should().Be("qwen-image-2.1");
-        record.Details.Prompt.Should().BeEmpty("контент площадки у нас не хранится (ADR-043 §5)");
+        record.Details.Prompt.Should().BeEmpty("контент площадки у нас не хранится (ADR-044 §5)");
 
         // Журнал на диске: enqueued с source=media-gateway — поле prompt пустое
-        EnqueuedPrompt(ticket, dir).Should().Be("", "контент площадки в наш журнал не пишется (ADR-043 §5)");
+        EnqueuedPrompt(ticket, dir).Should().Be("", "контент площадки в наш журнал не пишется (ADR-044 §5)");
 
         var line = File.ReadAllLines(Path.Combine(dir, DateTime.UtcNow.ToString("yyyy-MM-dd") + ".jsonl"))
             .Single(l => l.Contains($"\"id\":\"{ticket}\"") && l.Contains("\"t\":\"enqueued\""));

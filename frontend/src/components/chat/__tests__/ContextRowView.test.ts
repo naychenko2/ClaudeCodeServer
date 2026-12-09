@@ -476,8 +476,9 @@ describe('Р-2: главная строка мобильной губы', () => 
 // Приоритет сжатия главной строки мобильной губы (вердикт ревью b8f2f5cc): при нехватке ширины
 // имя ветки отдаётся первым (до значка и роли «ветка»), объект при наличии «Чем» держится до 60 %
 // и не ужимается, затем дефицит забирает «Чем», чип модели не сжимается. Flex-движка в vitest нет,
-// поэтому приоритет проверяется по объявленным весам и потолкам в разметке: мутация «вернуть
-// объекту flexShrink: 1» краснит первый кейс на проверке flex-shrink объекта.
+// поэтому приоритет проверяется по объявленным весам, сжимаемости и потолкам в разметке: мутация
+// «вернуть объекту flexShrink: 1» краснит первый кейс на проверке flex-shrink объекта, а мутация
+// «убрать min-width: 0 у чипа ветки» — на проверке его сжимаемости.
 describe('Р-2: приоритет сжатия главной строки (b8f2f5cc)', () => {
   const longBranch: RowGit = { ...git, changes: 0, publishN: 0, label: 'feat/very-long-branch-name-for-the-mobile-row' };
   const shortPrimary = primary({ label: 'Аня', version: null });
@@ -487,6 +488,13 @@ describe('Р-2: приоритет сжатия главной строки (b8f
     const tag = (h.match(new RegExp(`<span\\b[^>]*${marker}[^>]*>`)) ?? [])[0];
     expect(tag, `узел ${marker} не найден`).toBeTruthy();
     return /style="([^"]*)"/.exec(tag!)![1];
+  };
+  // Разметка узла целиком (открывающий тег и содержимое) — до следующего слота главной строки
+  const chunkOf = (h: string, marker: string) => {
+    const at = h.indexOf(marker);
+    expect(at, `узел ${marker} не найден`).toBeGreaterThan(-1);
+    const end = h.indexOf('data-row-slot="primary"');
+    return h.slice(h.lastIndexOf('<', at), end === -1 ? undefined : end);
   };
   const shrinkOf = (style: string) => Number(/flex-shrink:([\d.]+)/.exec(style)?.[1]);
 
@@ -499,12 +507,16 @@ describe('Р-2: приоритет сжатия главной строки (b8f
     expect(styleOf(h, 'data-row-slot="primary"')).toContain('max-width:60%');
     // «Чем» забирает остаток дефицита
     expect(shrinkOf(styleOf(h, 'data-row-slot="exec"'))).toBe(1);
-    // Имя ветки в строке есть, вес её сжатия доминирует, а min-width не 0: пол сжатия —
-    // значок и роль «ветка», ветка не схлопывается в ноль и не налезает на объект
+    // Имя ветки в строке есть. Чипу ветки сжимаемость даёт min-width: 0 (без него flex-минимум
+    // равен min-content — полной ширине имени, и доминирующий вес 1000 ни на что не влияет).
+    // Пол держат значок и слово-роль: у обоих flex-shrink: 0, поэтому ветка отдаёт имя до них
     expect(h).toContain('feat/very-long-branch-name-for-the-mobile-row');
     const branch = styleOf(h, 'data-git-bare');
-    expect(shrinkOf(branch)).toBeGreaterThan(1);
-    expect(branch).not.toContain('min-width:0');
+    expect(shrinkOf(branch)).toBe(1000);
+    expect(branch).toContain('min-width:0');
+    const chip = chunkOf(h, 'data-git-bare');
+    expect(chip, 'значок ветки не сжимается').toMatch(/<svg[^>]*style="[^"]*flex-shrink:0/);
+    expect(chip, 'слово-роль «ветка» не сжимается').toMatch(/<span style="flex-shrink:0[^"]*">ветка<\/span>/);
   });
 
   it('длинный объект ужимается до 60 % строки, дальше дефицит забирает «Чем»', () => {

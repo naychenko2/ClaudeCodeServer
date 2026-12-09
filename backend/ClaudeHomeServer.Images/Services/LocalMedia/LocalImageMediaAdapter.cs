@@ -421,8 +421,13 @@ public sealed class LocalImageMediaAdapter : ILocalImageMedia
             promptId = queued.PromptId;
             var eta = EtaSeconds(request.Op, count, names.Count, model);
             // Реестр прогонов (шаг 7): метка происхождения из запроса (шаг 23); null — неопределённое.
-            // Детали: фактическая модель (с учётом запасного пути Klein → Qwen), промпт, параметры
-            var details = new LocalRunDetails(model ?? LocalImageModels.Quality, request.Prompt ?? "",
+            // Детали: фактическая модель (с учётом запасного пути Klein → Qwen), промпт, параметры.
+            // Промпт площадки в реестр и журнал не пишется (ADR-043 §5, дефект ca4c414e): у задач
+            // шлюза Origin.Source = media-gateway, details несут только модель и параметры
+            var detailsPrompt = request.Origin?.Source == LocalJobOrigin.SourceMediaGateway
+                ? ""
+                : request.Prompt ?? "";
+            var details = new LocalRunDetails(model ?? LocalImageModels.Quality, detailsPrompt,
                 new LocalRunParams(Width: request.Width, Height: request.Height, Count: count, Seed: seed));
             ledger?.Register(queued.PromptId, request.Origin, eta, details);
             return new LocalImageSubmitted(queued.PromptId, queue.Length, eta, null);

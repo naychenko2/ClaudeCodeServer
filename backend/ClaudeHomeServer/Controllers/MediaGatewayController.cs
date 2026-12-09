@@ -303,7 +303,7 @@ public class MediaGatewayController(
             Kind: req.Kind,
             Op: req.Op,
             Heavy: req.Count > 1,
-            Source: "media-gateway",
+            Source: LocalJobOrigin.SourceMediaGateway,
             SourceJobId: job.Id);
 
         var request = new LocalImageRequest(

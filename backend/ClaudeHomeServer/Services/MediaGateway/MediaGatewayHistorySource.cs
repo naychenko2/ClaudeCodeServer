@@ -10,7 +10,7 @@ namespace ClaudeHomeServer.Services.MediaGateway;
 // no_result («результата в истории и не было»), а не source_disabled («подсистема выключена»).
 public sealed class MediaGatewayHistorySource : IMediaHistoryResultSource
 {
-    public string Source => "media-gateway";
+    public string Source => LocalJobOrigin.SourceMediaGateway;
 
     public Task<MediaHistoryResolution?> ResolveAsync(MediaHistoryRef reference, int variant, CancellationToken ct) =>
         Task.FromResult<MediaHistoryResolution?>(new MediaHistoryResolution(

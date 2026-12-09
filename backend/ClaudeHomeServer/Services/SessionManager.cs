@@ -2229,6 +2229,21 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         // восстанавливать нечего. Чтение снимка выше — фиксация условия крючка, не запись.
     }
 
+    // Снимок вычисленной стадии и волны штаб-чата для wire-сериализации
+    // (SessionJsonConverter.WriteTeamStage). Вычисление остаётся в ядре: единый читатель
+    // TeamStageReader (ADR-043 §2) зовётся отсюда под теми же швами (_teamHistory/_teamRunState/
+    // _tasks), что у всех прочих точек чтения стадии. Конвертер — root-тип и в вертикаль
+    // Services.Team напрямую не ходит (сторож границ корня RootSubsystemBoundaryTests); новых
+    // швов штаба не заведено (ADR-043 I7) — вычисление вынесено за метод фасада, который
+    // конвертер и так резолвит. Стадия не хранится (I5): снимок считается из фазы и сырых
+    // фактов в момент сериализации, в полях сессии не кэшируется.
+    internal TeamStageWireSnapshot ReadTeamStageWireSnapshot(string sessionId, SessionTeamImplement team)
+    {
+        var stage = TeamStageReader.Read(sessionId, team, _teamHistory, _teamRunState, _tasks, _log);
+        var wave = TeamStageReader.ReadWave(sessionId, team, _tasks);
+        return new TeamStageWireSnapshot(stage.ToWireToken(), wave.WaveNumber, wave.PlannedWaves);
+    }
+
     // Конец хода штаба (Э4 + Э5): тело переехало в TeamTurnCompletionService (волна Ж) —
     // разбор маркеров координатора, гард молчаливого тупика, обработка проверки — всё это
     // собственное дело штабного цикла, и вертикаль владеет единым тестом, чтобы не плодить

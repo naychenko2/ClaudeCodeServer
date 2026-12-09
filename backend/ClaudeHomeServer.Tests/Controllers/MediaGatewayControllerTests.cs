@@ -1,0 +1,474 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using ClaudeHomeServer.Services.ImageEditor;
+using ClaudeHomeServer.Services.Media;
+using ClaudeHomeServer.Tests.Helpers;
+using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace ClaudeHomeServer.Tests.Controllers;
+
+/// <summary>
+/// Медиа-шлюз v1 (К3, ADR-044): валидация DTO (никаких lora/путей/графа), origin выставляет
+/// шлюз, чужой id → 404 (не 403), лимиты (очередь инсталляции, размер тела), рубильник → 404.
+/// Шов ILocalImageMedia — фейк: ticket ComfyUI («pid-1») наружу не утекает, id задачи шлюза
+/// — собственная нумерация.
+///
+/// Хост с включённым MediaGateway:Enabled (по умолчанию рубильник выключен). Фейк шва
+/// подменяется через ExtraServices — регистрация позже боевой, она побеждает.
+/// </summary>
+[Trait("Category", "Host")]
+public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerTests.Hosts>
+{
+    public class Hosts : TestWebApplicationFactory
+    {
+        public FakeLocalImageMedia Media { get; } = new();
+
+        public Hosts()
+        {
+            ExtraConfig["MediaGateway:Enabled"] = "true";
+            ExtraServices = services => services.AddSingleton<ILocalImageMedia>(Media);
+        }
+    }
+
+    private readonly Hosts _factory;
+
+    public MediaGatewayControllerTests(Hosts factory) => _factory = factory;
+
+    // ── Вспомогательное ─────────────────────────────────────────────────────────
+
+    private static async Task<(string Key, string Id)> IssueKeyAsync(TestWebApplicationFactory factory)
+    {
+        var admin = factory.CreateAuthenticatedClient();
+        var response = await admin.PostAsJsonAsync("/api/admin/media-gateway/installations",
+            new { Name = "k3-" + Guid.NewGuid().ToString("N")[..8] });
+        response.EnsureSuccessStatusCode();
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        return (
+            body.GetProperty("key").GetString()!,
+            body.GetProperty("installation").GetProperty("id").GetString()!);
+    }
+
+    private static HttpClient KeyClient(TestWebApplicationFactory factory, string key)
+    {
+        var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("MediaKey", key);
+        return client;
+    }
+
+    private static StringContent JsonBody(object value) =>
+        new(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json");
+
+    // Фейк шва: общий для класса (хост на класс), поэтому каждый тест сбрасывает его состояние
+    private void ResetMedia() => _factory.Media.Reset();
+
+    // ── Критерий c1: DTO с lora / путём / чужой моделью → 400 ──────────────────
+
+    [Fact]
+    public async Task DtoSLoraIliPutyOModelVneSpiska_400()
+    {
+        ResetMedia();
+        var (key, _) = await IssueKeyAsync(_factory);
+        using var client = KeyClient(_factory, key);
+
+        var withLora = await client.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new { op = "generate", prompt = "лес", count = 1, lora = "ccs/персонаж" }));
+        withLora.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        var withPath = await client.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new { op = "generate", prompt = "лес", count = 1, path = "data/x.png" }));
+        withPath.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        var badModel = await client.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new { op = "generate", prompt = "лес", count = 1, model = "../x" }));
+        badModel.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        // Ни одна из отклонённых заявок до шва не дошла
+        _factory.Media.Submitted.Should().BeEmpty();
+    }
+
+    // ── Критерий c2: чужой id задачи → 404, не 403 ─────────────────────────────
+
+    [Fact]
+    public async Task ChuzhojIdZadachi_404Ne403()
+    {
+        ResetMedia();
+        var (keyA, _) = await IssueKeyAsync(_factory);
+        var (keyB, _) = await IssueKeyAsync(_factory);
+        using var clientA = KeyClient(_factory, keyA);
+        using var clientB = KeyClient(_factory, keyB);
+
+        var submit = await clientA.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new { op = "generate", prompt = "лес", count = 1 }));
+        submit.EnsureSuccessStatusCode();
+        var id = (await submit.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+
+        // Чужая инсталляция: ни подтверждения, ни деталей — 404
+        var foreignGet = await clientB.GetAsync($"/api/media-gw/v1/jobs/{id}");
+        foreignGet.StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+        var foreignDelete = await clientB.DeleteAsync($"/api/media-gw/v1/jobs/{id}");
+        foreignDelete.StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+        // Своя инсталляция видит свою задачу
+        var ownGet = await clientA.GetAsync($"/api/media-gw/v1/jobs/{id}");
+        ownGet.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    // ── Критерий c3: ответ постановки без ticket, id ≠ ticket ──────────────────
+
+    [Fact]
+    public async Task OtvetPostSvoyIdINeTicket()
+    {
+        ResetMedia();
+        _factory.Media.NextTicket = "pid-1";
+        var (key, _) = await IssueKeyAsync(_factory);
+        using var client = KeyClient(_factory, key);
+
+        var submit = await client.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new { op = "generate", prompt = "лес", count = 1 }));
+        submit.EnsureSuccessStatusCode();
+
+        var raw = await submit.Content.ReadAsStringAsync();
+        raw.Should().NotContain("pid-1");
+        var id = JsonSerializer.Deserialize<JsonElement>(raw).GetProperty("id").GetString()!;
+        id.Should().NotBe("pid-1");
+    }
+
+    // ── Критерий c4: третья одновременная задача → 429; тело больше потолка → 413 ─
+
+    [Fact]
+    public async Task TretayaZadachaOdnoyInstallyacii_429()
+    {
+        ResetMedia();
+        var (key, _) = await IssueKeyAsync(_factory);
+        using var client = KeyClient(_factory, key);
+        var body = () => JsonBody(new { op = "generate", prompt = "лес", count = 1 });
+
+        (await client.PostAsync("/api/media-gw/v1/jobs", body())).StatusCode
+            .Should().Be(HttpStatusCode.OK);
+        (await client.PostAsync("/api/media-gw/v1/jobs", body())).StatusCode
+            .Should().Be(HttpStatusCode.OK);
+
+        // MaxQueuedPerInstall = 2: третья одновременная — отказ «попробуйте позже»
+        var third = await client.PostAsync("/api/media-gw/v1/jobs", body());
+        third.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        var error = await third.Content.ReadFromJsonAsync<JsonElement>();
+        error.GetProperty("code").GetString().Should().Be(MediaGatewayErrorCodes.Busy);
+    }
+
+    [Fact]
+    public async Task TelBolshePotolka_413()
+    {
+        ResetMedia();
+        var (key, _) = await IssueKeyAsync(_factory);
+        using var client = KeyClient(_factory, key);
+
+        // На один байт больше MaxRequestBytes (64 МиБ): отказ до разбора тела
+        var oversized = new byte[MediaGatewayProtocol.MaxRequestBytes + 1];
+        using var content = new ByteArrayContent(oversized);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        var response = await client.PostAsync("/api/media-gw/v1/jobs", content);
+
+        response.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+        var error = await response.Content.ReadFromJsonAsync<JsonElement>();
+        error.GetProperty("code").GetString().Should().Be(MediaGatewayErrorCodes.BodyTooLarge);
+    }
+
+    // ── К3 доработка M1: окно лимита переживает запросы — лимитер singleton ────
+
+    [Fact]
+    public async Task VtoroyZaprosPriLimite1_429RateLimited()
+    {
+        ResetMedia();
+        var (key, installId) = await IssueKeyAsync(_factory);
+        var admin = _factory.CreateAuthenticatedClient();
+        (await admin.PutAsJsonAsync($"/api/admin/media-gateway/installations/{installId}/limits",
+            new { MaxRequestsPerMinute = 1 })).EnsureSuccessStatusCode();
+        using var client = KeyClient(_factory, key);
+        var body = () => JsonBody(new { op = "generate", prompt = "лес", count = 1 });
+
+        var first = await client.PostAsync("/api/media-gw/v1/jobs", body());
+        first.EnsureSuccessStatusCode();
+
+        // Второй запрос той же инсталляции в то же окно — 429 rate_limited: окно живёт
+        // в singleton-лимитере, а не в поле per-request-контроллера (R-К3 M1)
+        var second = await client.PostAsync("/api/media-gw/v1/jobs", body());
+        second.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        var error = await second.Content.ReadFromJsonAsync<JsonElement>();
+        error.GetProperty("code").GetString().Should().Be(MediaGatewayErrorCodes.RateLimited);
+    }
+
+    // ── Ключ ↔ JWT-ручки (дублирует К2 на уровне контроллера v1) ───────────────
+
+    [Fact]
+    public async Task KlyuchINeJwtRuchki_VobeStorony()
+    {
+        ResetMedia();
+        var (key, _) = await IssueKeyAsync(_factory);
+
+        // Ключ на JWT-ручке — 401
+        using var keyClient = KeyClient(_factory, key);
+        var projects = await keyClient.GetAsync("/api/projects");
+        projects.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+
+        // Пользовательский JWT на ручке шлюза — 401
+        var admin = _factory.CreateAuthenticatedClient();
+        var queue = await admin.GetAsync("/api/media-gw/v1/queue");
+        queue.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+
+        // А ключ шлюз открывает
+        var health = await keyClient.GetAsync("/api/media-gw/v1/health");
+        health.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    // ── Origin выставляет шлюз, клиенту Origin не доверяем ─────────────────────
+
+    [Fact]
+    public async Task OriginVystavlyaetShlyuzNeKlient()
+    {
+        ResetMedia();
+        var (key, installId) = await IssueKeyAsync(_factory);
+        using var client = KeyClient(_factory, key);
+
+        // Клиент пытается «вписать» чужое происхождение — поля origin в контракте нет вовсе
+        var submit = await client.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new
+            {
+                op = "generate",
+                prompt = "лес",
+                count = 2,
+                kind = "persona-avatar",
+                origin = new { ownerId = "admin", source = "image-editor" },
+            }));
+        // Поле origin вне контракта v1 — отказ валидации
+        submit.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        // Чистая заявка: origin собирает шлюз
+        var clean = await client.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new { op = "generate", prompt = "лес", count = 2, kind = "persona-avatar" }));
+        clean.EnsureSuccessStatusCode();
+
+        var request = _factory.Media.Submitted.Single();
+        request.Origin!.OwnerId.Should().Be("gw:" + installId);
+        request.Origin.Source.Should().Be("media-gateway");
+        request.Origin.Kind.Should().Be(MediaGatewayProtocol.KindPersonaAvatar);
+        request.Origin.SourceJobId.Should().NotBeNullOrWhiteSpace();
+    }
+
+    // ── К6 c1: журнал шлюза — ключ = id задачи шлюза, промпта нет ──────────────
+
+    [Fact]
+    public async Task ZhurnalShlyuzaKluchIdZadachiBezPrompta()
+    {
+        ResetMedia();
+        var (key, installId) = await IssueKeyAsync(_factory);
+        using var client = KeyClient(_factory, key);
+        var submit = await client.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new { op = "generate", prompt = "лес", count = 1 }));
+        submit.EnsureSuccessStatusCode();
+        var jobId = (await submit.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+
+        // Прямая проверка jsonl: enqueued с ключом = id задачи шлюза, источник media-gateway,
+        // владелец gw:<installId>. Текст промпта «лес» в журнале не появляется (ADR-044 §5)
+        var day = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        var lines = File.ReadAllLines(Path.Combine(_factory.TempDir, "local-media-history", day + ".jsonl"));
+        var enqueued = lines.Single(l => l.Contains($"\"id\":\"{jobId}\"") && l.Contains("\"t\":\"enqueued\""));
+        enqueued.Should().Contain($"\"ownerId\":\"gw:{installId}\"");
+        enqueued.Should().Contain("\"source\":\"media-gateway\"");
+        enqueued.Should().Contain("\"op\":\"generate\"");
+        enqueued.Should().Contain("\"model\":\"qwen-image-2.1\"");
+        enqueued.Should().NotContain("лес", "промпт площадки в наш журнал не пишется");
+
+        // Индекс: запись собрана, статус queued, промпт пуст
+        var admin = _factory.CreateAuthenticatedClient();
+        var list = await admin.GetFromJsonAsync<JsonElement>("/api/local-model/history?limit=100");
+        var record = list.GetProperty("records").EnumerateArray()
+            .Single(r => r.GetProperty("id").GetString() == jobId);
+        record.GetProperty("source").GetString().Should().Be("media-gateway");
+        record.GetProperty("prompt").GetString().Should().BeNullOrEmpty();
+        record.GetProperty("owner").ValueKind.Should().Be(JsonValueKind.Null,
+            "gw-запись без пользователя — логина нет");
+        record.GetProperty("status").GetString().Should().Be("queued");
+        record.GetProperty("model").GetString().Should().Be("qwen-image-2.1");
+        record.GetProperty("op").GetString().Should().Be("generate");
+    }
+
+    // ── К6 c3: повторный poll завершённой задачи не создаёт вторую строку ──────
+
+    [Fact]
+    public async Task PovtornyyPollZavershennoy_ZapisOdna()
+    {
+        ResetMedia();
+        var (key, _) = await IssueKeyAsync(_factory);
+        using var client = KeyClient(_factory, key);
+        var submit = await client.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new { op = "generate", prompt = "лес", count = 1 }));
+        submit.EnsureSuccessStatusCode();
+        var jobId = (await submit.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+
+        // Два опроса завершённой задачи: finished пишется один раз (дедуп реестра)
+        _factory.Media.PollState = LocalImageState.Completed;
+        await client.GetAsync($"/api/media-gw/v1/jobs/{jobId}");
+        await client.GetAsync($"/api/media-gw/v1/jobs/{jobId}");
+
+        var day = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        var lines = File.ReadAllLines(Path.Combine(_factory.TempDir, "local-media-history", day + ".jsonl"));
+        lines.Count(l => l.Contains($"\"id\":\"{jobId}\"") && l.Contains("\"t\":\"finished\""))
+            .Should().Be(1, "дедуп реестра: повторный Complete — no-op");
+        lines.Count(l => l.Contains($"\"id\":\"{jobId}\"") && l.Contains("\"t\":\"enqueued\""))
+            .Should().Be(1, "enqueued пишется один раз при постановке");
+
+        // В индексе — одна запись, исход completed
+        var admin = _factory.CreateAuthenticatedClient();
+        var list = await admin.GetFromJsonAsync<JsonElement>("/api/local-model/history?limit=100");
+        list.GetProperty("records").EnumerateArray()
+            .Count(r => r.GetProperty("id").GetString() == jobId)
+            .Should().Be(1);
+        var record = list.GetProperty("records").EnumerateArray()
+            .Single(r => r.GetProperty("id").GetString() == jobId);
+        record.GetProperty("status").GetString().Should().Be("completed");
+    }
+
+    // ── Дефект 2c8ff01a: параллельные poll'ы (Running/Completed) и новый job — без 500 ──
+
+    // Фейк отдаёт состояния по очереди: параллельные poll'ы одной задачи получают Running и
+    // Completed в произвольном порядке — Complete мог унести запись в кольцо между ContainsKey
+    // и AddOrUpdate MarkStarted (раньше — 500). Контракт ручки: оба poll'а и новый job — 200;
+    // детерминированное доказательство гонки — стресс-тест реестра (ComfyPromptLedgerTests)
+    [Fact]
+    public async Task ParallelnyePolliZavershennoy_NovyJobBez500()
+    {
+        ResetMedia();
+        var (key, _) = await IssueKeyAsync(_factory);
+        using var client = KeyClient(_factory, key);
+        var submit = await client.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new { op = "generate", prompt = "лес", count = 1 }));
+        submit.EnsureSuccessStatusCode();
+        var jobId = (await submit.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+
+        // Параллельные poll'ы: Running и Completed в произвольном порядке — оба 200
+        _factory.Media.PollSequence.Enqueue(LocalImageState.Running);
+        _factory.Media.PollSequence.Enqueue(LocalImageState.Completed);
+        var poll1 = client.GetAsync($"/api/media-gw/v1/jobs/{jobId}");
+        var poll2 = client.GetAsync($"/api/media-gw/v1/jobs/{jobId}");
+        await Task.WhenAll(poll1, poll2);
+        (await poll1).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await poll2).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // Повторный poll после гонки (состояния кончились → PollState) и новый job — 200
+        var repoll = await client.GetAsync($"/api/media-gw/v1/jobs/{jobId}");
+        repoll.StatusCode.Should().Be(HttpStatusCode.OK);
+        var next = await client.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new { op = "generate", prompt = "луг", count = 1 }));
+        next.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    // ── К6 доработка: снятие задачи из очереди → исход cancelled в журнале ─────
+
+    [Fact]
+    public async Task SnyatayaZadachaVZhurnaleIshodCancelled()
+    {
+        ResetMedia();
+        var (key, _) = await IssueKeyAsync(_factory);
+        using var client = KeyClient(_factory, key);
+        var submit = await client.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new { op = "generate", prompt = "лес", count = 1 }));
+        submit.EnsureSuccessStatusCode();
+        var jobId = (await submit.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+
+        // Снятие ожидающей задачи: фейк-шов подтверждает отмену (CancelResult = true по умолчанию)
+        var del = await client.DeleteAsync($"/api/media-gw/v1/jobs/{jobId}");
+        del.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        _factory.Media.Cancelled.Should().ContainSingle("снята именно задача шва");
+
+        // Журнал: одна запись finished с outcome=cancelled по ключу id задачи шлюза
+        var day = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        var lines = File.ReadAllLines(Path.Combine(_factory.TempDir, "local-media-history", day + ".jsonl"));
+        var finished = lines
+            .Where(l => l.Contains($"\"id\":\"{jobId}\"") && l.Contains("\"t\":\"finished\""))
+            .ToList();
+        finished.Should().HaveCount(1, "снятие пишет ровно одну запись finished");
+        finished.Single().Should().Contain("\"outcome\":\"cancelled\"",
+            "снятая задача — не failed (MediaGatewayController.DeleteJob)");
+    }
+
+    // ── Фейк шва ───────────────────────────────────────────────────────────────
+
+    public sealed class FakeLocalImageMedia : ILocalImageMedia
+    {
+        public bool Available => true;
+        public bool Configured => true;
+
+        public int Queue { get; set; }
+        public string NextTicket { get; set; } = "pid-1";
+        public bool SubmitBusy { get; set; }
+        public string? SubmitError { get; set; }
+        // Шов упал при постановке (не вернул отказ, а кинул) — проба R-К3 M2
+        public bool ThrowOnSubmit { get; set; }
+        public LocalImageState PollState { get; set; } = LocalImageState.Queued;
+        // Очередь состояний опроса: непустая — PollAsync отдаёт по одному (последнее остаётся);
+        // исчерпана — PollState. Для чередования Running/Completed в гонке poll'ов (2c8ff01a)
+        public ConcurrentQueue<LocalImageState> PollSequence { get; } = new();
+        public int? PollQueuePosition { get; set; }
+        public bool CancelResult { get; set; } = true;
+        public List<LocalImageFile> ResultFiles { get; set; } = [];
+
+        public List<LocalImageRequest> Submitted { get; } = [];
+        public List<string> Cancelled { get; } = [];
+
+        public void Reset()
+        {
+            Queue = 0;
+            NextTicket = "pid-1";
+            SubmitBusy = false;
+            SubmitError = null;
+            ThrowOnSubmit = false;
+            PollState = LocalImageState.Queued;
+            PollSequence.Clear();
+            PollQueuePosition = null;
+            CancelResult = true;
+            ResultFiles = [];
+            Submitted.Clear();
+            Cancelled.Clear();
+        }
+
+        public Task<int?> QueueLengthAsync(CancellationToken ct) => Task.FromResult<int?>(Queue);
+
+        public Task<IReadOnlyList<string>?> ListLorasAsync(CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<string>?>(null);
+
+        public int? EtaSeconds(LocalImageOp op, int count, int images) => 10;
+
+        public Task<LocalImageSubmitted> SubmitAsync(LocalImageRequest request, CancellationToken ct)
+        {
+            Submitted.Add(request);
+            if (ThrowOnSubmit) throw new InvalidOperationException("шов упал при постановке");
+            if (SubmitBusy) return Task.FromResult(LocalImageSubmitted.Fail(SubmitError ?? "занято", busy: true));
+            if (SubmitError is not null) return Task.FromResult(LocalImageSubmitted.Fail(SubmitError));
+            return Task.FromResult(new LocalImageSubmitted(NextTicket, 1, 10, null));
+        }
+
+        public Task<LocalImagePoll> PollAsync(string ticket, CancellationToken ct)
+        {
+            var state = PollSequence.TryDequeue(out var queued)
+                ? queued
+                : PollState;
+            return Task.FromResult(new LocalImagePoll(
+                state,
+                PollQueuePosition,
+                state == LocalImageState.Completed ? ResultFiles : [],
+                null));
+        }
+
+        public Task<bool> CancelAsync(string ticket, CancellationToken ct)
+        {
+            Cancelled.Add(ticket);
+            return Task.FromResult(CancelResult);
+        }
+    }
+}

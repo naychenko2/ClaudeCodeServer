@@ -581,7 +581,8 @@ public class ImageBackfillTests : IDisposable
         public string? LastPrompt { get; private set; }
 
         public async Task<ImageGenerationResult> GenerateManyAsync(
-            string prompt, int count, string? model, CancellationToken ct = default)
+            string prompt, int count, string? model, CancellationToken ct = default,
+            string? ownerId = null, string? projectId = null)
         {
             var call = Interlocked.Increment(ref _calls);
             LastPrompt = prompt;

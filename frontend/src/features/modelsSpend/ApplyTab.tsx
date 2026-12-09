@@ -10,6 +10,8 @@ import type { LayerReducer } from '../../lib/presets';
 import { C, FS, R } from '../../lib/design';
 import { localEngineLabel } from '../../lib/localEngine';
 import { ImageGenSection } from './ImageGenSection';
+import { LocalMediaProviderSection } from './LocalMediaProviderSection';
+import { MediaGatewaySection } from './MediaGatewaySection';
 import { NightExecutorsEditor, type NightExecutorsBody } from './NightExecutorsEditor';
 import { api } from '../../lib/api';
 import { loadModels, type ModelOption } from '../../lib/models';
@@ -182,6 +184,13 @@ export function ApplyTab({ isAdmin, data, models, tierModels, savingScope, onSav
 
       {/* Картинки — отдельная настройка: генератор и модель для иконок и аватаров */}
       <ImageGenSection isAdmin titleStyle={lvlStyle} />
+
+      {/* Поставщик картинок: режим off/comfy/gateway и проверка связи (ADR-044, К9);
+          секция сама гардится по isAdmin */}
+      <LocalMediaProviderSection isAdmin={isAdmin} titleStyle={lvlStyle} />
+
+      {/* Шлюз медиа — выпуск и отзыв ключей инсталляций (К8); секция сама гардится по isAdmin */}
+      <MediaGatewaySection isAdmin={isAdmin} titleStyle={lvlStyle} />
 
       {/* Группы мест */}
       {groups.map(g => (

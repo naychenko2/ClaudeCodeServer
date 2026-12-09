@@ -20,6 +20,24 @@ public static class LocalMediaRegistration
             .ConfigureHttpClient(c => c.Timeout = TimeSpan.FromSeconds(60));
 
         services.AddSingleton<ComfyClient>();
+
+        // Клиент медиа-шлюза (ADR-044): в отличие от ComfyClient ходит ЧЕРЕЗ egress-прокси —
+        // шлюз внешний боевой инстанс, а не соседний сервис на loopback. Только https и
+        // короткие таймауты на вызов enforcing'ит сам клиент (MediaGatewayClient)
+        services.AddQuietHttpClient(MediaGatewayClient.HttpClientName, new QuietHttpClientProfile(
+                Category: "ClaudeHomeServer.Images.MediaGateway",
+                Subject: "Медиа-шлюз",
+                Consequence: "Генерация картинок через шлюз на площадке недоступна — локальный ComfyUI работает."))
+            .ConfigureHttpClient(c => c.Timeout = TimeSpan.FromSeconds(120));
+
+        // Режим поставщика площадки (data/local-media-provider.json) и ключ инсталляции
+        // (data/local-media-provider-secret.json): чтение живьём, смена режима без рестарта
+        services.AddSingleton<LocalMediaProviderSettingsStore>();
+        services.AddSingleton<MediaGatewayClient>();
+        // Удалённый адаптер шва ILocalImageMedia: регистрируется КОНКРЕТНЫМ типом —
+        // выбор «локальный или через шлюз» по режиму поставщика делает композиция
+        services.AddSingleton<RemoteImageMediaAdapter>();
+
         services.AddSingleton<LocalMediaJobStore>();
         // Журнал истории медиа-генераций (шаг 2): единственный писатель data/local-media-history/
         services.AddSingleton<ComfyRunHistory>();
@@ -33,9 +51,13 @@ public static class LocalMediaRegistration
         services.AddSingleton(sp => new ComfyProgressTracker(
             sp.GetRequiredService<LocalMediaJobStore>(), sp.GetRequiredService<ComfyPromptLedger>()));
         services.AddSingleton<LocalMediaService>();
-        // Шов для поставщика «Локальные модели» редактора картинок (модуль ImageEditor)
-        services.AddSingleton<ClaudeHomeServer.Services.ImageEditor.ILocalImageMedia, LocalImageMediaAdapter>();
-        // Шов локальных аудио-моделей для модуля «Звук» (ADR-021)
+        // Локальный адаптер шва — КОНКРЕТНЫМ типом: его берут звук и видео (в режиме не comfy
+        // видят Available=false), а роутер выбирает его же в режиме comfy (К5)
+        services.AddSingleton<LocalImageMediaAdapter>();
+        // Шов для поставщика «Локальные модели» редактора картинок (модуль ImageEditor):
+        // маршрутизатор по режиму поставщика — comfy → ComfyUI, gateway → шлюз, off → недоступно
+        services.AddSingleton<ClaudeHomeServer.Services.ImageEditor.ILocalImageMedia, LocalImageMediaRouter>();
+        // Шов локальных аудио-моделей для модуля «Звук» (ADR-021) — только локальный адаптер
         services.AddSingleton<ClaudeHomeServer.Services.Media.ILocalAudioMedia, LocalAudioMediaAdapter>();
         // Шов локальной съёмки видео для модуля «Видео» (ADR-022)
         services.AddSingleton<LocalVideoMediaAdapter>();

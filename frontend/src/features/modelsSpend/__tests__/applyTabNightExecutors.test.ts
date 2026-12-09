@@ -29,6 +29,7 @@ vi.mock('../../../lib/offline', async (importOriginal) => {
   return { ...orig, request };
 });
 vi.mock('../ImageGenSection', () => ({ __esModule: true, ImageGenSection: () => null }));
+vi.mock('../MediaGatewaySection', () => ({ __esModule: true, MediaGatewaySection: () => null }));
 vi.mock('../../../lib/models', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../../lib/models')>();
   return { ...orig, loadModels: vi.fn(async () => []) };
@@ -96,6 +97,9 @@ function kindOf(url: string): string {
   if (url.startsWith('/admin/local-actions/')) return 'putRoute';
   if (url === '/specialties/settings') return 'settings';
   if (url.startsWith('/models/preview')) return 'preview';
+  // Снимок «Поставщика картинок» для секции внутри ApplyTab (К9) — контракт
+  // LocalMediaProviderSettingsView; без него секция получает {} из 'other'
+  if (url === '/admin/local-media/settings') return 'localMediaSettings';
   return 'other';
 }
 
@@ -110,6 +114,7 @@ beforeEach(() => {
     try {
       if (kind === 'settings') return Promise.resolve(SETTINGS);
       if (kind === 'preview') return Promise.resolve(PREVIEW);
+      if (kind === 'localMediaSettings') return Promise.resolve({ mode: 'off', gatewayUrl: '', keyMasked: null });
       if (kind === 'usage') return Promise.resolve((answers.usage?.[i] ?? (() => usageResponse()))());
       if (kind === 'putExecutors') return Promise.resolve((answers.putExecutors?.[i] ?? (() => ({ key: NIGHTLY, maxTotal: 0, executors: [] })))());
       if (kind === 'putRoute') return Promise.resolve((answers.putRoute?.[i] ?? (() => ({ key: NIGHTLY, route: 'tier:strong', source: 'admin', preset: null, engine: null })))());

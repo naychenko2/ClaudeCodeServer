@@ -107,7 +107,9 @@ public sealed class ImageGenerationService
         {
             var generator = chain[i];
             var model = _settings.ModelFor(place, generator.Key);
-            var generated = await generator.GenerateManyAsync(prompt, count, model, ct);
+            // ownerId/projectId уходят драйверу: локальному (LocalImageGenerator) они нужны
+            // для Origin задачи ComfyUI, облачным — безразличны (контракт IImageGenerator)
+            var generated = await generator.GenerateManyAsync(prompt, count, model, ct, ownerId, projectId);
             var images = generated.Images;
             // Трата — только за того, кто реально отдал картинки: пустой провайдер не стоил ничего
             if (images.Count > 0)
@@ -191,6 +193,11 @@ public sealed class ImageGenerationService
 
     // Цепочка исполнения запроса места: первый элемент — кто пойдёт сейчас, остальные —
     // фолбэк (только в режиме auto). Выключенные провайдеры в цепочку не попадают.
+    //
+    // Единственная точка инварианта «local не входит в Автоматически»: auto-ветка берёт
+    // только AutoEligible-провайдеров, поэтому локальный генератор (LocalImageGenerator,
+    // AutoEligible = false) не попадёт в цепочку, даже когда Enabled = true. Явный выбор
+    // провайдера (ветка ниже) фильтра не имеет: local там допустим.
     private IReadOnlyList<IImageGenerator> Resolve(string place)
     {
         var mode = _settings.ProviderFor(place);
@@ -199,7 +206,7 @@ public sealed class ImageGenerationService
             var chosen = FindGenerator(mode);
             return chosen is { Enabled: true } ? [chosen] : [];
         }
-        return _generators.Where(g => g.Enabled).ToList();
+        return _generators.Where(g => g.Enabled && g.AutoEligible).ToList();
     }
 
     // ── Учёт расхода (дефект 22068e9d, шаг S-SPEND-2) ────────────────────────────────

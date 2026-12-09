@@ -54,6 +54,20 @@ public class JsonFileStoreTests : IDisposable
         Directory.GetFiles(_dir, "*.tmp").Should().BeEmpty();
     }
 
+    // Секретные сторы: права выдаются при СОЗДАНИИ inode tmp — окна с umask-правами нет,
+    // а переименование права сохраняет, поэтому целевой файл тоже в заданном режиме
+    [Fact]
+    public void Save_СUnixCreateMode_ЦелевойФайлВЗаданныхПравах()
+    {
+        var path = Path.Combine(_dir, "secret.json");
+        if (OperatingSystem.IsWindows()) return; // unix-права применимы только на Unix
+
+        JsonFileStore.Save(path, new List<string> { "ключ" }, unixCreateMode: UnixFileMode.UserRead | UnixFileMode.UserWrite);
+
+        File.GetUnixFileMode(path).Should().Be(UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        Directory.GetFiles(_dir, "*.tmp").Should().BeEmpty();
+    }
+
     // 19.09.2026: 22 записи с "TaskExecution": null при non-nullable bool унесли все 866
     // сессий в .corrupt-бэкап. Битая запись обязана стоить только себя.
     [Fact]

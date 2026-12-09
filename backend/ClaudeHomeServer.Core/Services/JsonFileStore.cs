@@ -305,8 +305,14 @@ public static class JsonFileStore
     /// <summary>
     /// Атомарно записывает значение как JSON: во временный файл {path}.{uid}.tmp рядом,
     /// затем File.Move с заменой. Директория создаётся при необходимости.
+    /// <paramref name="unixCreateMode"/> — права при создании inode tmp (только Unix;
+    /// на Windows гардится внутри — сеттер кидает PlatformNotSupportedException даже
+    /// при null, а не «игнорирует» параметр): для секретов, у которых окно существования
+    /// файла с umask-правами недопустимо. Переименование права сохраняет, поэтому и tmp
+    /// при обрыве записи, и целевой файл всегда лежат в заданном режиме.
     /// </summary>
-    public static void Save<T>(string path, T value, JsonSerializerOptions? options = null)
+    public static void Save<T>(string path, T value, JsonSerializerOptions? options = null,
+        UnixFileMode? unixCreateMode = null)
     {
         var dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
@@ -322,7 +328,7 @@ public static class JsonFileStore
             // выключении ФС (ext4 delalloc, NTFS) успевает сохранить rename, но не
             // содержимое — и на месте стора остаётся файл нулевой длины или из нулей.
             // Так дважды терялся sessions.json (17.09 и 19.09.2026).
-            using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var fs = new FileStream(tmpPath, BuildWriteOptions(unixCreateMode)))
             {
                 JsonSerializer.Serialize(fs, value, options);
                 fs.Flush(flushToDisk: true);
@@ -336,6 +342,23 @@ public static class JsonFileStore
             try { File.Delete(tmpPath); } catch { /* мусорный tmp не важнее исходной ошибки */ }
             throw;
         }
+    }
+
+    // Опции записи tmp-файла. Права при создании inode задаются ТОЛЬКО вне Windows:
+    // сеттер UnixCreateMode помечен [UnsupportedOSPlatform("windows")] и кидает
+    // PlatformNotSupportedException даже при null — безусловное присваивание роняло
+    // любую запись стора на Windows и давало CA1416 при -warnaserror в CI.
+    // Образцы того же гарда: WebDav/NtlmUserFile.cs, DeviceAgent/Exec/TurnWorkspace.cs
+    private static FileStreamOptions BuildWriteOptions(UnixFileMode? unixCreateMode)
+    {
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+        };
+        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = unixCreateMode;
+        return options;
     }
 
     // Лок на путь (не на файл): число сторов конечно, словарь не растёт бесконтрольно

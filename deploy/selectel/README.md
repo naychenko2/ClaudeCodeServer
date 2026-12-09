@@ -1659,6 +1659,136 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 | 7 | `auto:smart` через раз уходит в `nvidia` → `451` → `502` | дефект `58f8320b`; с Р27б FreeLLMAPI продуктом не используется |
 | 8 | DeepSeek на OpenCode Go | включить регион Global в Console → Settings → Privacy, затем повторить проверку «Чат по умолчанию» |
 
+## Медиа: подключение к шлюзу
+
+Картинки на наших локальных моделях (аватары персон, редактор картинок) площадка получает
+**не от своего ComfyUI, а через медиа-шлюз нашего боевого инстанса** —
+[ADR-044](../../docs/adr/ADR-044-media-gateway.md), устройство —
+[local-media.md](../../docs/features/local-media.md), раздел «Удалённый шлюз». Наш инстанс —
+шлюз (ручки `api/media-gw/v1/*`, ключи инсталляций), площадка — клиент (режим поставщика
+`gateway`). Звук, видео, LoRA и детектор лиц через шлюз не ходят (v1).
+
+**ComfyUI `:8188` наружу не открывать — нигде.** Ни на нашей машине (доступ к нему только
+с хоста бэкенда: ufw и Caddy не трогаются), ни на ВМ площадки (ComfyUI там не ставится,
+`LocalMedia:Enabled` в шаблоне — `false`). Наружу смотрит только `https`-адрес нашего боевого
+инстанса и только по ключу инсталляции.
+
+| Что | Где | Секрет |
+|---|---|---|
+| Рубильник шлюза `MediaGateway:Enabled` | `appsettings.Local.json` **нашего боя** | нет |
+| Ключи инсталляций (на диске — только SHA-256) | наш бой, `data/media-gateway.json` | нет (хеш) |
+| Режим `off`/`comfy`/`gateway` и адрес шлюза | ВМ площадки, `/srv/ccs/data/local-media-provider.json` | нет |
+| Ключ инсталляции | ВМ площадки, `/srv/ccs/data/local-media-provider-secret.json` (`ccs:ccs 600`) | **да** |
+
+Ключ **не едет** в репозиторий, `appsettings*.json`, шаблон и основной бэкап `data/`
+(имя файла — в `InstanceSecretFiles`). Сторож `SelectelLocalTemplateTests` краснеет, если в
+`deploy/selectel/` встретится заголовок вида `MediaKey <секрет>`.
+
+### На нашей стороне (шлюз)
+
+1. Включить рубильник: в `appsettings.Local.json` боевого инстанса
+   `"MediaGateway": { "Enabled": true }` (по умолчанию выключен; при выключенном ручки
+   отвечают `404`, как будто их нет) и перезапустить. `MaxQueuedPerInstall` (по умолчанию `2`) —
+   потолок задач инсталляции в очереди; общий потолок очереди ComfyUI и лимиты запросов
+   в минуту — на стороне шлюза (ADR-044 §6).
+2. Выпустить ключ — админом нашего инстанса: диалог «Модели и расход» → раздел «Шлюз медиа»
+   (имя инсталляции `rr-selectel`) либо REST:
+
+   ```bash
+   curl -sS -X POST https://<наш-бой>/api/admin/media-gateway/installations \
+     -H "Authorization: Bearer $JWT" -H 'Content-Type: application/json' \
+     -d '{"name":"rr-selectel"}'
+   # → {"installation":{"id":"…","name":"rr-selectel",…},"key":"<ключ>"}
+   ```
+
+   Ключ показывается **один раз** — повторить его нечем, у нас лежит только хеш. Потерян —
+   выпускается новый, старый отзывается. Не вставлять ключ в чат, задачу и историю команд.
+3. При необходимости поднять или опустить лимиты инсталляции:
+   `PUT /api/admin/media-gateway/installations/{id}/limits` с телом
+   `{"maxRequestsPerMinute":60,"maxConcurrentRequests":4}` (значения по умолчанию).
+
+### На площадке (клиент)
+
+Под `ccs` на ВМ (SSH по разделу «Доступы»), каталог данных — `/srv/ccs/data`:
+
+4. Положить ключ без следа в истории оболочки и с правами 600:
+
+   ```bash
+   umask 077
+   read -rs MEDIA_KEY && printf '{"key":"%s"}\n' "$MEDIA_KEY" \
+     > /srv/ccs/data/local-media-provider-secret.json; unset MEDIA_KEY
+   ls -l /srv/ccs/data/local-media-provider-secret.json    # -rw------- ccs ccs
+   ```
+
+5. Включить режим `gateway` (адрес — только `https`; `http` допустим лишь для loopback, он же
+   в тестах):
+
+   ```bash
+   printf '{"mode":"gateway","gatewayUrl":"https://<наш-бой>/api/media-gw"}\n' \
+     > /srv/ccs/data/local-media-provider.json
+   ```
+
+   **`gatewayUrl` — база ручек шлюза (закрыты ключом инсталляции), а не адрес хоста:** клиент сам дописывает к
+   ней `/v1/health`, `/v1/jobs` и т. д., ручки шлюза живут под `api/media-gw/v1`. Голый
+   `https://<наш-бой>` даёт `404` на каждом вызове. Хвостовой `/` допустим — клиент его
+   нормализует.
+
+   Файл читается **живьём на каждый вызов**, рестарт не нужен. Нет файла, мусор в нём или
+   незнакомый режим — площадка остаётся в `comfy` (безопасное значение), а не падает.
+   Режим — состояние инсталляции в `data/`, а не конфиг: в `appsettings.Local.json` его нет и
+   в шаблоне нет.
+
+   **Основной путь — админка площадки**, шаги 4–5 по SSH выше — запасной (админка недоступна,
+   нет админской учётки). Аватар → «Модели и расход» → вкладка «Применение» → секция «Поставщик
+   картинок»: режим, адрес шлюза и ключ инсталляции; сохранение идёт через
+   `PUT /api/admin/local-media/settings` (`{"mode":"gateway","gatewayUrl":"https://<наш-бой>/api/media-gw","key":"<ключ>"}`;
+   пустой `key` — ключ не менять, `"clearKey":true` — сбросить). Сервер проверяет всё ДО
+   записи: незнакомый режим, `http` вне loopback, `gateway` без адреса или без ключа — `400` с
+   текстом по-русски, на диск ничего не ложится. Ключ пишется в тот же секретный файл
+   `local-media-provider-secret.json` с правами 600, в `local-media-provider.json` его нет.
+   Что видно в UI: режим, адрес и **маска** ключа (только хвост) — это же отдают
+   `GET /api/admin/local-media/settings` и ответ `PUT`; сам ключ наружу не выезжает никогда.
+   Рядом — кнопка «Проверить связь» (`POST /api/admin/local-media/check`). Поля формы для
+   правки приезжают с К12; до неё секция только показывает настройки, а запись — тем же
+   `PUT` админским токеном или файлами по SSH.
+6. Для картинок на площадке должны работать подсистема `images` (аватары персон) и модуль
+   `imageeditor` (редактор): в шаблоне они выключены. В `/opt/ccs/app/appsettings.Local.json`
+   поставить `Subsystems:images:Enabled=true` и `DynamicModules:3:Enabled=true`, перезапустить
+   `ccs`. В выборе поставщика картинок админ назначает «Локальные модели» — они пойдут через
+   шлюз.
+
+### Проверка
+
+Все три вызова — с ВМ площадки, ожидаемый результат — в правом столбце. Адрес в `curl` —
+ровно `gatewayUrl` из шага 5 плюс `/v1/health`, то есть тот же путь, что строит клиент.
+
+| Команда | Ожидаем |
+|---|---|
+| `curl -sS -H "Authorization: MediaKey $(jq -r .key /srv/ccs/data/local-media-provider-secret.json)" https://<наш-бой>/api/media-gw/v1/health` | `200`, `{"status":…,"version":"1"}` |
+| то же без заголовка | `401` |
+| `POST /api/admin/local-media/check` (админом площадки) | `ok:true` и список моделей и операций; иначе `ok:false` с причиной по-русски |
+
+Тексты отказов в интерфейсе: `401`/`403` — «ключ отозван или неверен»; сеть, таймаут, `5xx` —
+«медиа-сервер недоступен»; `429` — «очередь шлюза занята». Лежит наш стенд — у площадки нет
+локальных картинок, облачный поставщик (если настроен) работает.
+
+### Отзыв, замена ключа и откат
+
+- **Отзыв** — `POST /api/admin/media-gateway/installations/{id}/revoke` на нашей стороне:
+  действует сразу (хеш проверяется на каждом запросе, кеш — не дольше 30 с), дальше `401`.
+- **Замена ключа**: выпустить новый → записать в секретный файл на площадке (шаг 4) → проверить
+  → отозвать старый.
+- **Откат на площадке**: `{"mode":"off"}` или `{"mode":"comfy"}` в `local-media-provider.json` —
+  без рестарта; `off` — картинки на локальных моделях недоступны, `comfy` без ComfyUI на ВМ
+  то же самое («не настроено»).
+
+### Приватность
+
+На площадке админ не видит промпты, превью и файлы чужих генераций — `LocalModelStats:
+AdminForeignContent=false` уже в шаблоне, возвращать в `true` нельзя (ADR-044 §7). Наша
+сторона контента площадки не хранит: журнал шлюза пишет инсталляцию, операцию, модель, время
+и исход — без промпта и результата.
+
 ## Первый старт
 
 Сделано 2026-12-08 (Р6) по SSH `root@` / `ccs@87.228.24.16`.
@@ -1706,6 +1836,13 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 |---|---|---|
 | `admin` (admin) | `local` | `/root/rr-ccs-admin.txt` (root 600) — владелец забирает сам по SSH-ключу площадки; в чат и трекер не пишется |
 | `rr-qa-container` (user) | `container` | `/root/rr-qa-container.txt` (root 600) |
+
+**Смена пароля `admin`** (2026-12-08, Р43 — служебный JWT попал в вывод инструмента): под root
+на ВМ новый пароль (`openssl rand`, 24 символа) пишется сначала в `/root/rr-ccs-admin.txt.new`
+(umask 077), затем вход старым → `PUT /api/auth/password` (JSON через stdin), и только при `200`
+файл встаёт на место `/root/rr-ccs-admin.txt` (root 600). Пароли и токены на экран не выводятся.
+Смена отзывает все токены `admin` — открытые вкладки разлогинятся. Проверка: новый — `200`,
+старый — `401`, старый токен — `401`, `GET /api/users` новым токеном — `200`.
 
 Остальные пользователи — только `container` (у `local` Bash агента видит весь `data/`, включая
 `jwt-secret.txt`). Среду задавать при создании: смена при существующих чатах запрещена.
@@ -1848,6 +1985,78 @@ else printf '%s\n' "$R"; echo "СТОП: расхождение, живой ко
 | Эмбеддер и Dify | `ccs-embeddings` `active`, `NRestarts=0`, `/v1/embeddings` 200; Dify console 200, контейнеры `ccs-dify-*` `Up (healthy)` |
 | Специальности | после двух перезапусков слой совпадает с набором дословно — команда и факт в [specialties.rr.md](specialties.rr.md), «Сверка слоя после выкатки» |
 
+### Роли всех моделей и дефолт нового чата (Р41)
+
+Сделано 2026-12-08 по замечанию владельца: у четырёх моделей `opencode` справа в пикере не было
+роли, `qwen4-max` по слову `max` в id получал «Ультра», а новый чат стартовал на сильной Kimi.
+
+**Подписи.** Всем семи моделям шаблона заданы `DisplayName` «Роль (короткое имя)» и `Name`;
+роль — по цене Go за 1M токенов вход/выход (models.dev, провайдер `opencode-go`): Flash-класс
+`$0.15/$0.60` — «Универсальная» (`deepseek-v4.1-flash`) и «Лёгкая» (`minimax-m3.1-flash`) по
+слотам; `minimax-m4` `$0.80/$3.10`, `glm-5.4` `$1.40/$4.40`, `qwen4-max` `$1.50/$4.50`,
+`kimi-k3.1-pro` `$2/$10`, `gemini-4-argon` `$4/$20` — «Сильная». `qwen4-max` не топ подписки
+(дешевле Kimi и Gemini) — не «Ультра». Сторож `OpenCode_GoШлюзИПлейсхолдерКлюча` держит формат
+подписи и `Name` у каждой модели, а не только у слотовых. Перенос в живой конфиг — только
+`Models` и комментарий провайдера, остальное (ключ) не трогается:
+
+```bash
+umask 077; C=/opt/ccs/app/appsettings.Local.json; T=/root/appsettings.Local.rr.example.json   # шаблон — scp с worker
+cp -p $C /root/appsettings.Local.pre-r41.json                                                   # откат — вернуть и рестарт
+jq --slurpfile t $T '.LlmProviders.opencode.Models = $t[0].LlmProviders.opencode.Models
+  | .LlmProviders.opencode["#comment"] = $t[0].LlmProviders.opencode["#comment"]' $C > /root/new.json
+install -o ccs -g ccs -m 600 /root/new.json $C && rm /root/new.json
+systemctl --user -M ccs@ restart ccs                                                            # дождаться /api/health = 204
+```
+
+**Дефолт нового чата.** Слоты не меняются (`kimi-k3.1-pro` / `deepseek-v4.1-flash` /
+`minimax-m3.1-flash`): место «Новый чат» переведено со `tier:strong` на `tier:medium`, то есть
+на слот «Универсальная». Запись живёт в `data/local-actions.json` — после потери `data/`
+повторить. Откат — тот же PUT с `tier:strong` (копия файла — `/root/local-actions.pre-r41.json`).
+
+```bash
+curl -s -X PUT -H "$H" -H 'Content-Type: application/json' -d '{"route":"tier:medium"}' $B/api/admin/local-actions/chat-new
+```
+
+В Р41 место «Чат с персоной» осталось на `tier:strong`, и в пикере чата с ассистентом строка
+«По умолчанию» называла Kimi: фронт подписывает её по месту `chat-persona`, хотя сам чат
+создавался на DeepSeek Flash. Закрыто в Р42 — абзац ниже.
+
+**Чаты с персонами (Р42, 2026-12-08).** По решению владельца место «Чат с персоной»
+(`chat-persona`) тоже переведено со `tier:strong` на `tier:medium` — DeepSeek Flash. Действует на
+персоны без своей модели (`model`/`tierStrong`/`tierMedium`/`tierWeak` пустые); закреплённая
+персона идёт своей. Слоты не тронуты. Снимок до правки — с датой в имени, чтобы повтор не затирал
+прежний: `/root/local-actions.pre-r42-<UTC>.json` (сейчас `…pre-r42-20261208T191915Z.json`).
+Правка и откат — одна PUT-команда (окружение `B`, `H` — как выше):
+
+```bash
+S=/root/local-actions.pre-r42-$(date -u +%Y%m%dT%H%M%SZ).json; cp -p /srv/ccs/data/local-actions.json $S
+curl -s -X PUT -H "$H" -H 'Content-Type: application/json' -d '{"route":"tier:medium"}' $B/api/admin/local-actions/chat-persona
+# откат:
+curl -s -X PUT -H "$H" -H 'Content-Type: application/json' -d '{"route":"tier:strong"}' $B/api/admin/local-actions/chat-persona
+```
+
+Править `local-actions.json` руками на живом сервисе нельзя: стор держит места в памяти и при
+первой же записи из API или интерфейса перепишет файл своим снимком.
+
+**Проверка 2026-12-08** (стенд `b740eeed`):
+
+| Что | Факт |
+|---|---|
+| Каталог | `GET /api/models`: у всех 7 моделей `opencode` подпись с ролью и `name`; `qwen4-max` — «Сильная (Qwen4 Max)» |
+| «Сейчас пойдёт» | `chat-new` → `deepseek-v4.1-flash` (`place-assignment`; было `kimi-k3.1-pro`); `chat-persona`, `tasks-executor` → `kimi-k3.1-pro`; слоты не изменились |
+| Пикер | Playwright, `admin`, 1280 px, новый чат: справа роль у всех семи строк («Универсальная», «Сильная» ×5, «Лёгкая»), «Ультра» нет; кнопка — «DeepSeek Flash», тултип «Модель: Универсальная (DeepSeek Flash)»; модель созданного чата в `/api/chats` — `deepseek-v4.1-flash` |
+| Стенд | после рестарта `/api/health` 204, `ccs` `active` |
+
+**Проверка Р42 2026-12-08:**
+
+| Что | Факт |
+|---|---|
+| Место | `PUT …/local-actions/chat-persona` 200; в файле `chat-persona: tier:medium`; `wiki-judge`, `team-implement-plan`, `project-background` — `tier:strong`, как были |
+| «Сейчас пойдёт» | `chat-new`, `chat-persona` → `deepseek-v4.1-flash` (`place-assignment`); слоты `kimi-k3.1-pro` / `deepseek-v4.1-flash` / `minimax-m3.1-flash` |
+| Пикер | Playwright через туннель, `admin`, 1280 px: в чате с ассистентом и в чате с явной персоной «Ассистент» (модель не закреплена) кнопка «DeepSeek Flash», строка «По умолчанию (Универсальная (DeepSeek Flash))» |
+| Ответ | 17+25 → «42», 19+19 → «38»; модель чата после хода `deepseek-v4.1-flash`, провайдер `opencode` |
+| Попутно | в те же секунды из интерфейса админом применён пресет «Tiers» и `tasks-executor` → `tier:medium`, `chat-title` → `tier:weak`; это не правка Р42 — по журналу `ccs` |
+
 ## Агент устройства
 
 Раздача агента локальных проектов (ADR-016) — анонимные ручки `/agent/*` на этом же сервере.
@@ -1934,7 +2143,7 @@ TBD недопустим: пока они открыты, Р1 не закрыт.
 | 6 | Кто инициирует обновления: наш `deploy-linux.sh` по SSH или CI заказчика | TBD | регламент обновлений, доступ CI к ВМ (Р15) |
 | 7 | Git: GitHub или GitLab, облако или self-hosted, HTTPS или SSH-remote, сервисный аккаунт или PAT на пользователя | TBD | путь А (Р8) или Б (Р9–Р10), egress 443/22, связность с self-hosted |
 | 8 | ОС и прокси машин разработчиков, доступ к `downloads.claude.ai` | TBD | агент устройства (macOS не поддерживается), Р7, Р11 |
-| 9 | Опции: медиа, Dify, OnlyOffice, плагины, сферы, телеметрия | TBD (по умолчанию в шаблоне всё выключено) | `Subsystems:*`, `DynamicModules`, `Dify:*`, `Telemetry:*` |
+| 9 | Опции: медиа (шлюз к нашим локальным моделям — [«Медиа: подключение к шлюзу»](#медиа-подключение-к-шлюзу)), Dify, OnlyOffice, плагины, сферы, телеметрия | TBD (по умолчанию в шаблоне всё выключено) | `Subsystems:*`, `DynamicModules`, `Dify:*`, `Telemetry:*` |
 | 10 | Бакет для offsite и кто держит архив секретов | TBD | `Backup:Path`/`SecretsPath`, выгрузка в объектное хранилище (Р13) |
 
 ## Конфиг

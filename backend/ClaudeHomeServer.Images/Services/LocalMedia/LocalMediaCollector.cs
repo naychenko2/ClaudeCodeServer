@@ -5,7 +5,9 @@ namespace ClaudeHomeServer.Services.Images.LocalMedia;
 // живьём: выключенный сервер цикл не трогает ComfyUI вовсе. Здесь же — забывание старых задач
 // и чистка их файлов в ComfyUI (LocalMediaCleanup), плюс вымет контекста съёмок видео (LocalVideoMediaAdapter.Sweep)
 public sealed class LocalMediaCollector(LocalMediaService media, LocalMediaCleanup cleanup,
-    ILogger<LocalMediaCollector> log, LocalVideoMediaAdapter? videos = null) : BackgroundService
+    ILogger<LocalMediaCollector> log, LocalVideoMediaAdapter? videos = null,
+    // Режим поставщика (К5): в gateway/off ComfyUI на площадке нет — цикл молчит вовсе
+    LocalMediaProviderSettingsStore? provider = null) : BackgroundService
 {
     private readonly TaskCompletionSource _firstPass = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -17,9 +19,11 @@ public sealed class LocalMediaCollector(LocalMediaService media, LocalMediaClean
         while (!stoppingToken.IsCancellationRequested)
         {
             var options = media.Options;
+            // Режим gateway/off: ComfyUI нет — не трогаем ни задачи, ни файлы его каталогов
+            var comfyMode = provider is null || provider.Read().Mode == LocalMediaProviderSettings.ModeComfy;
             try
             {
-                if (options.Enabled)
+                if (options.Enabled && comfyMode)
                 {
                     await media.CollectPendingAsync(stoppingToken);
                     await media.SweepLoraTimeoutsAsync(stoppingToken);

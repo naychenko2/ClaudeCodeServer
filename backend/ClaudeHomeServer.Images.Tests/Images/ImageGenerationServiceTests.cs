@@ -16,20 +16,28 @@ public class ImageGenerationServiceTests
     private const string Owner = "u-1";
 
     // Драйвер-заглушка: считает вызовы и запоминает модель, с которой его позвали
-    private sealed class FakeGenerator(string key, bool enabled, bool returnsImages = true) : IImageGenerator
+    private sealed class FakeGenerator(string key, bool enabled, bool returnsImages = true,
+        bool autoEligible = true) : IImageGenerator
     {
         public string Key => key;
         public string DisplayName => key;
         public bool Enabled => enabled;
+        public bool AutoEligible => autoEligible;
         public IReadOnlyList<ImageModelInfo> Models { get; init; } = [];
         public int Calls { get; private set; }
         public string? LastModel { get; private set; }
+        // Атрибуция, которую роутер обязан передать драйверу (контракт IImageGenerator)
+        public string? LastOwnerId { get; private set; }
+        public string? LastProjectId { get; private set; }
 
         public Task<ImageGenerationResult> GenerateManyAsync(
-            string prompt, int count, string? model, CancellationToken ct = default)
+            string prompt, int count, string? model, CancellationToken ct = default,
+            string? ownerId = null, string? projectId = null)
         {
             Calls++;
             LastModel = model;
+            LastOwnerId = ownerId;
+            LastProjectId = projectId;
             IReadOnlyList<GeneratedImage> result = returnsImages
                 ? [new GeneratedImage([1, 2, 3], "image/png")]
                 : [];
@@ -191,6 +199,71 @@ public class ImageGenerationServiceTests
         Assert.NotNull(error);
         Assert.Contains("не настроен", error);
         Assert.Equal("auto", service.ModeFor(Avatar));
+    }
+
+    // Инвариант К7: local не входит в «Автоматически» ни при каком Enabled.
+    // Auto-ветка Resolve берёт только AutoEligible-провайдеров.
+    [Fact]
+    public async Task Auto_LocalВключён_ОблачныеВыключены_LocalНеВыбирается()
+    {
+        var local = new FakeGenerator("local", enabled: true, autoEligible: false);
+        var fal = new FakeGenerator("fal", enabled: false);
+        var glif = new FakeGenerator("glif", enabled: false);
+        var service = new ImageGenerationService([local, fal, glif], Store(NewTempDir()));
+
+        // Поставщик заведён (AnyEnabled), но в auto-режиме генерация недоступна
+        Assert.True(service.AnyEnabled);
+        Assert.False(service.EnabledFor(Avatar));
+        Assert.Null(service.ActiveProviderFor(Avatar));
+        Assert.Empty(await service.GenerateManyAsync(Avatar, "кот", 1, Owner, SpendInitiators.Human));
+        Assert.Equal(0, local.Calls);
+    }
+
+    [Fact]
+    public async Task Auto_LocalВключён_FalВключён_ВыбранFal()
+    {
+        var local = new FakeGenerator("local", enabled: true, autoEligible: false);
+        var fal = new FakeGenerator("fal", enabled: true);
+        var glif = new FakeGenerator("glif", enabled: false);
+        var service = new ImageGenerationService([local, fal, glif], Store(NewTempDir()));
+
+        Assert.Equal("fal", service.ActiveProviderFor(Avatar)?.Key);
+        await service.GenerateManyAsync(Avatar, "кот", 1, Owner, SpendInitiators.Human);
+
+        Assert.Equal(1, fal.Calls);
+        Assert.Equal(0, local.Calls);
+    }
+
+    [Fact]
+    public async Task ЯвныйВыбор_Local_РаботаетНесмотряНаAutoEligible()
+    {
+        // Явный выбор провайдера фильтра AutoEligible не имеет: local допустим
+        var local = new FakeGenerator("local", enabled: true, autoEligible: false);
+        var fal = new FakeGenerator("fal", enabled: true);
+        var service = new ImageGenerationService([local, fal], Store(NewTempDir()));
+        Assert.Null(service.UpdateSettings(Avatar, "local"));
+
+        Assert.Equal("local", service.ActiveProviderFor(Avatar)?.Key);
+        var images = await service.GenerateManyAsync(Avatar, "кот", 1, Owner, SpendInitiators.Human);
+
+        Assert.Single(images);
+        Assert.Equal(1, local.Calls);
+        Assert.Equal(0, fal.Calls);
+    }
+
+    [Fact]
+    public async Task РоутерПередаётДрайверуВладельцаИПроект()
+    {
+        // Атрибуция прогона (контракт IImageGenerator): ownerId/projectId роутер обязан
+        // донести до драйвера — без них Origin локальной задачи останется без владельца
+        var fal = new FakeGenerator("fal", enabled: true);
+        var service = new ImageGenerationService([fal], Store(NewTempDir()));
+
+        await service.GenerateManyAsync(Avatar, "кот", 1, Owner, SpendInitiators.Human,
+            actorUserId: "u-2", projectId: "proj-1");
+
+        Assert.Equal(Owner, fal.LastOwnerId);
+        Assert.Equal("proj-1", fal.LastProjectId);
     }
 
     [Fact]

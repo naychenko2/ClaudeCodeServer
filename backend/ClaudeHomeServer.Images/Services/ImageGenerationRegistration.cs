@@ -16,6 +16,10 @@ public static class ImageGenerationRegistration
         // точки генерации, которые переезжают на роутер отдельной волной.
         services.AddImageDriver<FalImageService>();
         services.AddImageDriver<GlifImageGenerator>();
+        // Локальный генератор (ComfyUI): в auto НЕ входит (AutoEligible = false),
+        // только явный выбор места. Шов ILocalImageMedia регистрирует AddLocalMedia
+        // (LocalMedia/LocalMediaRegistration.cs:37) — та же подсистема images
+        services.AddImageDriver<LocalImageGenerator>();
         services.AddSingleton<ImageGenerationService>();
         // Догоняющая генерация: очередь + прогон + триггеры по времени. Гейт Testing-среды
         // сидит внутри самого hosted-сервиса (здесь окружения не видно).

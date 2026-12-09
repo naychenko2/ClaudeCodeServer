@@ -78,6 +78,7 @@ public class ProviderPlanServiceTests : IDisposable
             balance ?? new ProviderBalanceService(new NoHttpFactory(), providers, config),
             usage ?? new UsageService(config),
             billing: new ProviderBillingResolver(new ProviderBillingStore(config), providers, pool, config),
+            availability: new LlmProviderAvailability(providers, pool, config),
             spendReader: reader);
     }
 
@@ -198,13 +199,45 @@ public class ProviderPlanServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Candidates_ПулПустой_КандидатClaudeЕсть()
+    public async Task Candidates_ПулПустой_ВходЕсть_КандидатClaudeЕсть()
     {
-        var svc = Service([]);
+        // Р37: кандидат claude при пустом пуле живёт только при живом входе — здесь через
+        // Claude:OAuthToken. Профиль CLI подменён пустым temp-каталогом (ClaudeUserProfileDir),
+        // чтобы ветка профиля не прочитала реальный ~/.claude машины исполнителя
+        var svc = Service([], extra: new() {
+            ["Claude:OAuthToken"] = "t",
+            ["ClaudeUserProfileDir"] = Path.Combine(_tempDir, "no-profile"),
+        });
 
         var snapshot = await svc.GetSnapshotAsync(CancellationToken.None);
 
         snapshot.Candidates.Should().Contain(c => c.Kind == "subscription" && c.Key == "claude");
+    }
+
+    [Fact]
+    public async Task Candidates_ПулПустой_ВходаНет_КандидатClaudeНеВыдаётся()
+    {
+        // Р37: без подписки пула, env-токена и входа профиля кандидат «Claude» рисовал бы
+        // в панели квот карточку на стенде без подписки (замечание Андрея 08.12). Гасим
+        // env на время теста (сохранение/восстановление) и подменяем профиль пустым
+        // temp-каталогом: иначе машина с экспортированным токеном или живым ~/.claude
+        // дала бы available=true, и тест был бы недетерминирован
+        var saved = Environment.GetEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN");
+        Environment.SetEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN", null);
+        try
+        {
+            var svc = Service([], extra: new() {
+                ["ClaudeUserProfileDir"] = Path.Combine(_tempDir, "no-profile"),
+            });
+
+            var snapshot = await svc.GetSnapshotAsync(CancellationToken.None);
+
+            snapshot.Candidates.Should().NotContain(c => c.Kind == "subscription" && c.Key == "claude");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN", saved);
+        }
     }
 
     [Fact]
@@ -962,6 +995,7 @@ public class ProviderPlanServiceTests : IDisposable
         // этом ожидании. Окно гонки от этого не меняется.
         var svc = new ProviderPlanService(store, providers, pool,
             new NoBalance(), new UsageService(config), billing: resolver,
+            availability: new LlmProviderAvailability(providers, pool, config),
             spendReader: new SpendThatSwitchesModel(billingStore, "deepseek", ProviderBillingModels.Usage,
                 modelV.AddMinutes(1), modelV, onCall: 1));
 
@@ -1036,6 +1070,7 @@ public class ProviderPlanServiceTests : IDisposable
         var planVersion = store.Find(ProviderPlanKinds.Provider, "deepseek")!.UpdatedAt;
         var svc = new ProviderPlanService(store, providers, pool,
             new BalanceWithCycleRate(), new UsageService(config), billing: resolver,
+            availability: new LlmProviderAvailability(providers, pool, config),
             spendReader: new SpendThatSwitchesModel(billingStore, "deepseek",
                 ProviderBillingModels.Usage, modelV.AddMinutes(1), modelV));
 

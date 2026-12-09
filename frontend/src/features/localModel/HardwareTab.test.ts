@@ -232,6 +232,20 @@ describe('HardwareTab', () => {
     expect(html).toContain('Стенд');
     expect(html).not.toContain('Узлы</h3>');
   });
+  it('gateway-ферма (К9): «Стенд на стороне поставщика» и 0 числовых счётчиков — плитки, ИБП и графики этого инстанса не рисуются', () => {
+    const html = render({ farm: { ...farm([WORKER, AI, VIDEO]), gateway: true } });
+    expect(html).toContain('Стенд на стороне поставщика');
+    // Ни одной числовой панели: ни фермы, ни ИБП, ни стенда, ни температур, ни карт
+    expect(html).not.toContain('Узлы</h3>');
+    expect(html).not.toContain('ИБП');
+    expect(html).not.toContain('Стенд</h3>');
+    expect(html).not.toContain('Температуры');
+    expect(html).not.toContain('Видеокарты');
+    expect(html).not.toContain('Динамика за 15 мин');
+    // Заглушка объясняет, почему пусто, а не «узел не отвечает»
+    expect(html).not.toContain('не отвечает');
+    expect(html).toContain('медиа-стенд поставщика');
+  });
   it('нет ни фермы, ни отчёта и идёт загрузка — скелетон, а не ошибка', () => {
     expect(() => render({ farm: null, selected: null, report: null, loading: true })).not.toThrow();
   });

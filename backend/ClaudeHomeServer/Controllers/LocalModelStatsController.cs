@@ -63,6 +63,14 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
     // чтения секции LocalModelStats (связывание в Program.cs).
     private readonly IOptions<LocalModelStatsMediaOptions> _mediaOptions = mediaOptions;
 
+    // Режим поставщика картинок (data/local-media-provider.json): gateway — медиа-стенд на
+    // стороне поставщика, своё железо к локальным картинкам отношения не имеет (ADR-044 §7):
+    // «Железо» и «Загружено сейчас» в stats/media честно пустые. Опционально: подсистема
+    // images отключаема — без неё режима gateway нет.
+    private bool GatewayMode => HttpContext.RequestServices
+        .GetService<ClaudeHomeServer.Services.Images.LocalMedia.LocalMediaProviderSettingsStore>()
+        ?.Read().IsGateway == true;
+
     private string? UserId => User.FindFirstValue(JwtRegisteredClaimNames.Sub);
 
     // Роль admin: «Текст» — только админ, «Медиа» — любой аутентифицированный.
@@ -500,11 +508,13 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
     }
 
     // GET /api/local-model/hardware/farm — сводка узлов фермы (карточка «Ферма»). ТОЛЬКО admin.
-    // hardware нет в контейнере → 200 с пустым farmNodes (не 500).
+    // hardware нет в контейнере → 200 с пустым farmNodes (не 500). Gateway — флаг режима
+    // поставщика: в gateway вкладка «Стенды» показывает «стенд на стороне поставщика» (ADR-044 §7).
     [Authorize(Roles = "admin")]
     [HttpGet("hardware/farm")]
     public IActionResult HardwareFarm() =>
-        Ok(_hardware?.Farm() ?? new HardwareFarmReport(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), "ok", []));
+        Ok((_hardware?.Farm() ?? new HardwareFarmReport(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), "ok", []))
+            with { Gateway = GatewayMode });
 
     // GET /api/local-model/transcription — снимок состояния конвейера транскрибации (вкладка «Встречи», Б1).
     // ТОЛЬКО admin (как hardware/farm). Состояние читается из файлов конвейера при каждом запросе:
@@ -531,9 +541,11 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
         var comfy = HttpContext.RequestServices.GetService<IComfyStats>();
 
         // Подсистема images выключена (IComfyStats null) или снимок null → {configured:false}, 200.
+        // Gateway при этом отдаётся и здесь: на площадке ComfyUI нет вовсе, а шлюз работает —
+        // вкладка «Медиа» обязана показать «стенд на стороне поставщика», не «не подключено».
         var snap = comfy is null ? null : await comfy.GetMediaAsync(ct);
         if (snap is null)
-            return Ok(new LocalModelMediaResponse { Configured = false, Scope = IsAdmin ? "all" : "self" });
+            return Ok(new LocalModelMediaResponse { Configured = false, Scope = IsAdmin ? "all" : "self", Gateway = GatewayMode });
 
         var myId = UserId;
         var isAdmin = IsAdmin;
@@ -553,6 +565,7 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
             {
                 Configured = snap.Configured,
                 Scope = "self",
+                Gateway = GatewayMode,
                 Comfy = new MediaComfyDto
                 {
                     Status = snap.Status,
@@ -625,6 +638,7 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
         {
             Configured = snap.Configured,
             Scope = isAdmin ? "all" : "self",
+            Gateway = GatewayMode,
             QueueAhead = queueAhead,
             Comfy = new MediaComfyDto
             {
@@ -633,15 +647,16 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
                 Version = snap.Version,
             },
             Slots = new MediaSlotsDto { Used = snap.SlotsUsed, Limit = snap.SlotsLimit },
-            Gpus = gpus,
+            // gateway: стенд на стороне поставщика — gpu/загруженные модели свои не перечисляем
+            Gpus = GatewayMode ? null : gpus,
             // «Загружено сейчас»: имена моделей с узла; null — узел не сообщает (маршрут не установлен)
-            LoadedModels = snap.LoadedModels.Count > 0 ? [.. snap.LoadedModels] : null,
+            LoadedModels = GatewayMode || snap.LoadedModels.Count == 0 ? null : [.. snap.LoadedModels],
             Running = running,
             Queue = queue,
             LastHour = lastHour,
             Unsupported = [.. snap.Unsupported],
-            // Только админ (scope "all"): у не-админа поля нет.
-            Hardware = isAdmin ? _hardware?.Brief() : null,
+            // Только админ (scope "all"); gateway — «Железо» пустая: стенд у поставщика (ADR-044 §7).
+            Hardware = isAdmin && !GatewayMode ? _hardware?.Brief() : null,
         });
     }
 
@@ -1019,6 +1034,11 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
     {
         // true — подсистема images/ComfyUI настроена; false — стенд выключен (status:disabled).
         public bool Configured { get; init; }
+
+        // Режим поставщика картинок — gateway (ADR-044 §7): медиа считает стенд поставщика,
+        // gpus/loadedModels/hardware свои не перечисляются. Фронт по нему показывает
+        // «стенд на стороне поставщика», а не «нет данных».
+        public bool Gateway { get; init; }
 
         // Охват (ADR-030, 2026-10-18): "all" — админ (все строки), "self" — не-админ (только свои).
         public string Scope { get; init; } = "all";

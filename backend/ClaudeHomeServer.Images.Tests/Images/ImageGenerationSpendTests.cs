@@ -98,7 +98,8 @@ public class ImageGenerationSpendTests
         public string? RequestId { get; set; } = requestId;
 
         public Task<ImageGenerationResult> GenerateManyAsync(
-            string prompt, int count, string? model, CancellationToken ct = default)
+            string prompt, int count, string? model, CancellationToken ct = default,
+            string? ownerId = null, string? projectId = null)
         {
             Calls++;
             callOrder?.Add(key);

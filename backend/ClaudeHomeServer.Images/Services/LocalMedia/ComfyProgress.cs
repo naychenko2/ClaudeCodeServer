@@ -130,10 +130,20 @@ public sealed class ComfyProgressListener(
     ILogger<ComfyProgressListener> log,
     // Реестр прогонов (шаг 7): сокет держится и по ним — прогоны редакторов живут не в сторе.
     // Необязательный: старые вызовы/тесты без него не ломаются
-    ComfyPromptLedger? ledger = null) : BackgroundService
+    ComfyPromptLedger? ledger = null,
+    // Режим поставщика (К5): в gateway/off сокета ComfyUI нет — слушатель молчит
+    LocalMediaProviderSettingsStore? provider = null) : BackgroundService
 {
+    // Первый тик простоя слушателя выполнен (К5): хук для тестов, чтобы не угадывать паузу
+    private readonly TaskCompletionSource _firstIdle = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal Task FirstIdle => _firstIdle.Task;
+
     // «Есть активные»: задачи в сторе или прогоны в реестре (редакторы)
     private bool HasActive() => store.HasActive() || (ledger?.HasActive() ?? false);
+
+    // Поставщик — локальный ComfyUI; в gateway и off сокет не открываем вовсе
+    private bool IsComfyMode() =>
+        provider is null || provider.Read().Mode == LocalMediaProviderSettings.ModeComfy;
 
     // Подключение к сокету; тесты подменяют его фейковым сервером
     internal Func<Uri, CancellationToken, Task<WebSocket>> Connect { get; set; } = ConnectAsync;
@@ -160,8 +170,9 @@ public sealed class ComfyProgressListener(
         while (!stoppingToken.IsCancellationRequested)
         {
             var options = LocalMediaOptions.Read(config);
-            if (!options.Enabled || !HasActive())
+            if (!options.Enabled || !IsComfyMode() || !HasActive())
             {
+                _firstIdle.TrySetResult();
                 if (!await DelayAsync(IdleDelay, stoppingToken)) return;
                 continue;
             }
@@ -247,7 +258,7 @@ public sealed class ComfyProgressListener(
     private async Task WatchActiveAsync(CancellationTokenSource session)
     {
         while (await DelayAsync(IdleDelay, session.Token))
-            if (!HasActive() || !LocalMediaOptions.IsEnabled(config))
+            if (!HasActive() || !LocalMediaOptions.IsEnabled(config) || !IsComfyMode())
             {
                 await session.CancelAsync();
                 return;

@@ -143,6 +143,12 @@ describe('пикер модели', () => {
     expect(canPickModel(placeOf(settings(both), ICON)!)).toBe(false);
     expect(canPickModel(placeOf(settings(both, 'glif'), ICON)!)).toBe(false);
   });
+
+  it('у local пикера нет: модель подбирает локальный генератор (К9)', () => {
+    const local = [provider('glif', true), provider('local', true)];
+    expect(canPickModel(placeOf(settings(local, 'local'), ICON)!)).toBe(false);
+    expect(canPickModel(placeOf(settings(local, 'local'), AVATAR)!)).toBe(false);
+  });
 });
 
 describe('подсказка о ненастроенном провайдере', () => {
@@ -153,5 +159,13 @@ describe('подсказка о ненастроенном провайдере'
 
   it('для незнакомого провайдера подсказка общая, а не пустая', () => {
     expect(setupHint('midjourney')).toMatch(/ключ доступа/);
+  });
+
+  it('local объясняет, как включить локальные модели (К9): не ключом, а стендом', () => {
+    const hint = setupHint('local');
+    expect(hint).toMatch(/ComfyUI/);
+    expect(hint).toMatch(/шлюз медиа/);
+    // Ключ доступа тут ни при чём: local включается живым стендом, не секретом
+    expect(hint).not.toMatch(/ключ доступа/);
   });
 });

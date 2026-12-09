@@ -39,6 +39,16 @@ public sealed class ChildModeGateMiddleware(RequestDelegate next)
 {
     public async Task InvokeAsync(HttpContext ctx, IChildModePolicy policy)
     {
+        // Ключ инсталляции медиа-шлюза (К2) — машинный токен, не пользователь: у него нет
+        // sub, и fail-closed ниже отдал бы ему 403 на всех ручках. Детская поверхность
+        // к ключам шлюза отношения не имеет — гейт их не трогает.
+        if (ctx.User.Identities.Any(
+                i => i.AuthenticationType == Services.MediaGateway.MediaGatewayKeyHandler.SchemeName))
+        {
+            await next(ctx);
+            return;
+        }
+
         if (ctx.User.Identity?.IsAuthenticated == true)
         {
             // Пустой владелец (нет sub) — fail-closed: For("") вернул бы null («не ребёнок»)

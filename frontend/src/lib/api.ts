@@ -22,6 +22,8 @@ import { telemetryApi } from '../features/telemetry/api';
 import { skillsApi } from '../features/skills/api';
 import { plansApi } from '../features/plan/api';
 import { imageGenerationApi } from '../features/imageGeneration/api';
+import { mediaGatewayApi } from '../features/mediaGateway/api';
+import { localMediaApi } from '../features/localMedia/api';
 import { mcpApi } from '../features/mcp/api';
 import { readerApi } from '../features/reader/api';
 import { pluginsApi } from '../features/plugins/api';
@@ -60,8 +62,7 @@ export type * from '../features/reader/types';
 // экспорт и раньше (снаружи сейчас не импортируется), набор экспортов не меняем
 export type * from '../features/plugins/types';
 export { panelEntryPath } from '../features/plugins/api';
-// Контекст worktree-чата для git-запросов: состояние живёт в features/git/api.ts,
-// здесь только переэкспорт — адреса потребителей (ChatPanel, lib/git.ts) не меняются
+// Контекст worktree-чата для git-запросов: состояние в features/git/api.ts, здесь — переэкспорт
 export { setGitSessionContext, getGitSessionContext } from '../features/git/api';
 
 // Перезапись cc_token после смены пароля: старый токен сервер отозвал, а хранилище
@@ -87,7 +88,6 @@ export const api = {
 
   ...localModelApi,
 
-
   // Питание, пульт команд, бэкапы и файлы хоста — в features/hostControl/api.ts
   ...hostControlApi,
 
@@ -98,6 +98,12 @@ export const api = {
 
   // Генератор картинок по местам — в features/imageGeneration/api.ts
   ...imageGenerationApi,
+
+  // Шлюз медиа: ключи инсталляций (выпуск/отзыв/лимиты) — в features/mediaGateway/api.ts
+  ...mediaGatewayApi,
+
+  // Поставщик медиа: режим площадки и проверка связи со шлюзом — в features/localMedia/api.ts
+  ...localMediaApi,
 
   // Модули, MF-remote подсистем и фича-флаги — в features/modules/api.ts
   ...modulesApi,
@@ -119,7 +125,6 @@ export const api = {
 
   // Специальности персон и настройки к ним — в features/specialties/api.ts
   ...specialtiesApi,
-
 
   // Мелкие домены «Дома» (сводка, бриф, поиск, онбординг, «стена», быстрые фразы,
   // продуктовая история) — в features/home/api.ts
@@ -164,7 +169,6 @@ export const api = {
 
   // «Навыки» и реестр skills.sh — в features/skills/api.ts
   ...skillsApi,
-
 
   // Карта плана — в features/plan/api.ts
   ...plansApi,

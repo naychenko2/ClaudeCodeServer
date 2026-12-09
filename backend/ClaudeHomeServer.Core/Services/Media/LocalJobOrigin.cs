@@ -18,10 +18,14 @@ public sealed record LocalJobOrigin(
     string Source = "local-media",
     string? SourceJobId = null)
 {
-    // Источники прогона: инструменты local-media, три редактора, обучение LoRA
+    // Источники прогона: инструменты local-media, три редактора, обучение LoRA, приёмный шлюз
     public const string SourceLocalMedia = "local-media";
     public const string SourceImageEditor = "image-editor";
     public const string SourceAudioEditor = "audio-editor";
     public const string SourceVideoEditor = "video-editor";
     public const string SourceLora = "lora";
+    // Прогоны, поставленные POST /api/media-gw/v1/jobs (ADR-044): константа в Core, потому что
+    // контракт между Main (контроллер шлюза) и вертикалью Images (гашение промпта площадки
+    // в реестре и журнале, §5) — вертикаль не ссылается на Main
+    public const string SourceMediaGateway = "media-gateway";
 }

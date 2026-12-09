@@ -346,14 +346,16 @@ describe('Р-1х (51914af3): высота строк и скелетов — 56 
   it('строки списка — minHeight 56, карточка с чипами растёт выше по контенту', async () => {
     const host = await mountList({
       tasks: [
-        task({ id: 'a', title: 'С чипом срока', dueDate: todayIso() }),
+        // Явные order: порядок в группе задаёт byDue (dueDate, затем order —
+        // TasksHubList.tsx:52-56); ассерты ниже не должны от него зависеть
+        task({ id: 'a', title: 'С чипом срока', dueDate: todayIso(), order: 0 }),
         // R-Р1х минор 3: карточка с горой чипов (срок + 4 метки + подзадачи) — строка
         // чипов переносится (flexWrap), в браузере сумма заведомо выше 56. Пиксельную
         // сумму linkedom не меряет, поэтому рост подтверждается структурно: min-height
         // 56 как пол И отсутствие потолка (max-height) с обрезкой (overflow) — контент
         // может растить карточку.
         task({
-          id: 'b', title: 'С горой чипов', dueDate: todayIso(),
+          id: 'b', title: 'С горой чипов', dueDate: todayIso(), order: 1,
           labels: ['дизайн', 'мобила', 'волна-2', 'календарь'],
           subtasks: [{ id: 's1', title: 'Подзадача', isDone: false }],
         }),
@@ -363,16 +365,31 @@ describe('Р-1х (51914af3): высота строк и скелетов — 56 
     expect(groupEl, 'группа «Сегодня» на месте').toBeTruthy();
     const cards = Array.from((groupEl!.children[1] as HTMLElement).children) as HTMLElement[];
     expect(cards.length, 'в группе две карточки').toBe(2);
+    // Карточки ищутся по тексту, а не по индексу: порядок в группе — деталь
+    // сортировки (byDue), индексная привязка упала бы при смене order фикстур
+    const bareCard = cards.find(c => (c.textContent ?? '').includes('С чипом срока'));
+    const chipCard = cards.find(c => (c.textContent ?? '').includes('С горой чипов'));
+    expect(bareCard, 'голая карточка найдена').toBeTruthy();
+    expect(chipCard, 'карточка с горой чипов найдена').toBeTruthy();
     // Голая карточка: минимум 56
-    expect(cards[0].getAttribute('style')).toMatch(/min-height:\s*56px/);
+    expect(bareCard!.getAttribute('style')).toMatch(/min-height:\s*56px/);
     // Карточка с чипами: пол 56 на месте, потолка (max-height) и обрезки (overflow) нет
-    const chipCardStyle = cards[1].getAttribute('style') ?? '';
+    const chipCardStyle = chipCard!.getAttribute('style') ?? '';
     expect(chipCardStyle, 'min-height 56 на месте').toMatch(/min-height:\s*56px/);
     expect(chipCardStyle, 'нет max-height — контент может растить карточку').not.toMatch(/max-height/);
     expect(chipCardStyle, 'нет overflow-обрезки — чипы не обрезаются').not.toMatch(/overflow/);
-    // Строка чипов с переносом и самим содержимым (метки + счётчик подзадач)
-    const chipRow = cards[1].querySelector('[style*="flex-wrap"]') as HTMLElement | null;
-    expect(chipRow, 'строка чипов с переносом отрисована').toBeTruthy();
+    // Строка чипов — в том же узле карточки: самый глубокий элемент с всеми метками
+    // и счётчиком подзадач (querySelectorAll отдаёт в документном порядке, последний
+    // совпавший — самый глубокий). Перенос (flexWrap) проверяется стилем этого же узла
+    const chipRow = Array.from(chipCard!.querySelectorAll('*'))
+      .filter(el => {
+        const t = el.textContent ?? '';
+        return t.includes('дизайн') && t.includes('календарь') && t.includes('0/1');
+      })
+      .pop();
+    expect(chipRow, 'строка чипов отрисована').toBeTruthy();
+    expect(chipRow!.getAttribute('style') ?? '', 'строка чипов переносится (flexWrap)')
+      .toMatch(/flex-wrap/);
     expect(chipRow!.textContent).toContain('дизайн');
     expect(chipRow!.textContent).toContain('календарь');
     expect(chipRow!.textContent, 'счётчик подзадач 0/1').toContain('0/1');

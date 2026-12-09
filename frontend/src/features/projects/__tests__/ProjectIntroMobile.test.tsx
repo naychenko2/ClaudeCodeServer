@@ -10,20 +10,61 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   findNodeByAttr, installFakeDom, mount, reactProps, textNodes, uninstallFakeDom,
 } from '../../../components/chat/__tests__/fakeDom';
-import type { Persona } from '../../../types';
+import type { Persona, Project, Task } from '../../../types';
+import { setAllSubsystems, SUBSYSTEMS } from '../../../lib/subsystems';
+import { resetGitState } from '../../../lib/git';
 
 const makeDefault = vi.hoisted(() => vi.fn());
 const applyPreset = vi.hoisted(() => vi.fn());
+// Р-6/Р-7: счётчики git-ручек и списки для живого рендера WorkspacePage
+const branchesMock = vi.hoisted(() => vi.fn());
+const statusMock = vi.hoisted(() => vi.fn());
+const mockSessions = vi.hoisted(() => [] as unknown[]);
+const mockTasks = vi.hoisted(() => [] as unknown[]);
+// Мок api — Proxy-набор как у WorkspacePage.sheetNav.test: неизвестные ручка/неймспейс
+// возвращают безопасный Promise.resolve(null), переопределённые — тестовые.
+// makeDefault/applyPreset (кейсы В4 выше) сохранены.
 vi.mock('../../../lib/api', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../../lib/api')>();
-  return {
-    ...orig,
-    api: {
-      ...orig.api,
-      personas: { ...orig.api.personas, makeDefault },
-      projects: { ...orig.api.projects, applyPreset },
-    },
+  const deep = (val: any): any => {
+    const fn: any = () => Promise.resolve(val ?? null);
+    return new Proxy(fn, {
+      get: (_t, prop) => {
+        if (prop === 'then' || prop === Symbol.toPrimitive || prop === Symbol.iterator) return undefined;
+        if (prop === 'catch' || prop === 'finally') return () => Promise.resolve(val ?? null);
+        return deep(val);
+      },
+      apply: () => Promise.resolve(val ?? null),
+    });
   };
+  const ns = (overrides: Record<string, () => any>): any => new Proxy({}, {
+    get: (_t, prop) => {
+      if (prop === 'then' || prop === Symbol.toPrimitive || prop === Symbol.iterator) return undefined;
+      const o = overrides[prop as string];
+      return o ?? (() => Promise.resolve(null));
+    },
+  });
+  const api: any = new Proxy({}, {
+    get: (_t, prop) => {
+      if (prop === 'sessions') return ns({ list: () => Promise.resolve(mockSessions) });
+      if (prop === 'tasks') return ns({
+        listAll: () => Promise.resolve(mockTasks),
+        boardColumns: () => Promise.resolve(null),
+        featuresIndex: () => Promise.resolve({ features: [], chats: {} }),
+        getFeature: () => Promise.resolve(null),
+      });
+      if (prop === 'projects') return ns({ list: () => Promise.resolve([]), get: () => Promise.resolve(null), applyPreset, backgroundTileUrl: () => '' });
+      if (prop === 'personas') return ns({ list: () => Promise.resolve([]), get: () => Promise.resolve(null), makeDefault });
+      if (prop === 'knowledge') return ns({ getStatus: () => Promise.resolve({ datasetId: null, documents: [], total: 0 }) });
+      if (prop === 'skills') return ns({ list: () => Promise.resolve(null) });
+      if (prop === 'watchdogs') return ns({ snapshot: () => Promise.resolve({ sessions: [], projects: [] }) });
+      // Р-6: git-стор РЕАЛЬНЫЙ (lib/git не мокнется) — loadGitBranches зовёт
+      // api.git.branches, поэтому счётчик стоит на самой ручке
+      if (prop === 'git') return ns({ branches: branchesMock, status: statusMock, unpushed: () => Promise.resolve([]) });
+      return deep(null);
+    },
+  });
+  return { ...orig, api };
 });
 
 const showToast = vi.hoisted(() => vi.fn());
@@ -49,6 +90,14 @@ vi.stubGlobal('localStorage', {
   setItem: (k: string, v: string) => { store.set(k, String(v)); },
   removeItem: (k: string) => { store.delete(k); },
 });
+// sessionStorage — тот же стаб: WorkspacePage при маунте читает cc_pending_project_chat
+const sstore = new Map<string, string>();
+vi.stubGlobal('sessionStorage', {
+  getItem: (k: string) => sstore.get(k) ?? null,
+  setItem: (k: string, v: string) => { sstore.set(k, String(v)); },
+  removeItem: (k: string) => { sstore.delete(k); },
+  clear: () => sstore.clear(),
+});
 
 // Владелец карточки: ProjectIntroCard показывает её только владельцу (me.userId === projectOwnerId)
 const ME = {
@@ -65,10 +114,102 @@ vi.mock('../../onboarding/OnboardingPage', () => ({ OPEN_INTRO_EVENT: 'cc-open-i
 // Препятствие плавающей AI-кнопке — в тесте no-op
 vi.mock('../../../lib/ai/fabObstacle', () => ({ setFabObstacle: () => () => {} }));
 
+// ── Стабы живого рендера WorkspacePage (Р-6/Р-7): тот же набор, что у
+//    WorkspacePage.sheetNav.test — страница тяжёлая, тела панелей не предмет теста.
+//    lib/git НЕ мокнется: стор веток реальный, loadGitBranches зовёт api.git.branches ──
+vi.mock('../../../lib/signalr', () => {
+  const sub = () => () => {};
+  const act = () => Promise.resolve();
+  return {
+    __esModule: true,
+    onMessage: sub, onReconnected: sub, onFilesChanged: sub, onPreviewMessage: sub,
+    onLocalModelMessage: sub, onGitStatusChanged: sub, onAgentHubMessage: sub,
+    joinProject: act, leaveProject: act, joinSession: act, leaveSession: act,
+    joinUser: act, leaveUser: act, sendMessage: act, respondPermission: act,
+    interruptSession: act, compactSession: act, answerQuestion: act, respondPlan: act,
+    respondTeamPlan: act, respondTeamEscalation: act, setMode: act, resetConnection: act,
+    joinPreviewLog: act, leavePreviewLog: act,
+  };
+});
+vi.mock('../../../lib/terminalSignalr', () => {
+  const p = () => Promise.resolve(null);
+  return {
+    resetTerminalConnection: p, createTerminal: p, connectTerminal: p,
+    listTerminals: () => Promise.resolve([]), stopTerminal: p, renameTerminal: p,
+    sendTerminalInput: p, resizeTerminal: p, onTerminalMessage: () => () => {},
+  };
+});
+vi.mock('../../../hooks/useExternalPreviewLinks', () => ({
+  __esModule: true,
+  useExternalPreviewLinksState: () => ({ enabled: false, links: [] }),
+  ensureExternalPreviewLinks: () => {},
+}));
+vi.mock('../../../hooks/useProjectServices', async () => {
+  const { useState } = await import('react');
+  return {
+    __esModule: true,
+    useProjectServices: () => {
+      const [active, setActive] = useState<string | null>(null);
+      return {
+        services: [] as any[], activePreviewId: active, setActivePreviewId: setActive,
+        activate: (id: string | null) => Promise.resolve().then(() => setActive(id)),
+        refresh: () => Promise.resolve(), start: () => Promise.resolve(null), stop: () => Promise.resolve(),
+        loading: false, error: null,
+      };
+    },
+  };
+});
+// Реестр слотов: без реального модуля (тянет @module-federation — падает в node)
+vi.mock('../../../lib/subsystems/registry', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../../../lib/subsystems/registry')>();
+  return { ...orig, useSlot: () => [], useSlotItem: () => null };
+});
+vi.mock('../../../pages/workspace/DesktopWorkspace', () => ({
+  __esModule: true,
+  DesktopWorkspace: () => null,
+  pageYieldsCenterToFile: () => false,
+}));
+vi.mock('../../../components/FileExplorer', async () => {
+  const React = await import('react');
+  return {
+    __esModule: true,
+    FileExplorer: () => React.createElement('div', { 'data-testid': 'files-stub' }),
+    getExplorerCreateInDir: () => '',
+  };
+});
+vi.mock('../../../pages/workspace/DossierHistoryPanel', () => ({
+  __esModule: true,
+  DossierHistoryPanel: () => null,
+  DossierMobileScreen: () => null,
+}));
+vi.mock('../../../pages/workspace/DocsPanel', () => ({
+  __esModule: true,
+  DocsPanel: () => null,
+  DocsMobileList: () => null,
+  DocMobileScreen: () => null,
+}));
+vi.mock('../../../pages/workspace/panels', () => ({
+  __esModule: true,
+  TerminalPanelContent: () => null,
+  PreviewPanelContent: () => null,
+}));
+vi.mock('../../../components/preview/PreviewView', () => ({
+  __esModule: true,
+  PreviewView: () => null,
+  ServicesMobileList: () => null,
+}));
+vi.mock('../../../components/terminal/TerminalView', () => ({
+  __esModule: true,
+  TerminalView: () => null,
+}));
+
 const { LeadPickSheet } = await import('../LeadPickSheet');
 // Слияние с master (доработка 98b7a34e): карточка В4 переехала из ProjectIntroCard
 // (там теперь баннер знакомства master) в отдельный компонент LeadCard
 const { LeadCard } = await import('../LeadCard');
+// Р-6/Р-7: живой рендер страницы — динамически, чтобы localStorage-стаб (выше)
+// уже стоял: модули страницы читают его при импорте (workspaceState и др.)
+const { WorkspacePage } = await import('../../../pages/WorkspacePage');
 
 type Node = Parameters<typeof findNodeByAttr>[0];
 
@@ -283,5 +424,223 @@ describe('В4д · проводка «Открыть чат» (R-В4 major 1)', 
       const tag = u.slice(0, u.indexOf('/>') + 2);
       expect(tag, `использование LeadCard №${i + 1} не передаёт onOpenChat`).toContain('onOpenChat');
     });
+  });
+});
+
+// ── Р-6/Р-7: живой рендер WorkspacePage (мобильный 360) ──
+// Каркас — как у WorkspacePage.sheetNav.test: страница тяжёлая, тела панелей
+// застаблены моками выше; git-стор РЕАЛЬНЫЙ (loadGitBranches зовёт api.git.branches
+// из мока), поэтому между кейсами resetGitState — стор module-level и переживает
+// кейсы файла.
+const auth = { serverUrl: 'http://x', token: 't', username: 'an', displayName: 'Ан' } as any;
+
+// Git-проект: карточки онбординга молчат (introState='done', руководителя нет) —
+// в кейсах ветки важна только шапка
+const projectGit: Project = {
+  id: 'p1g', name: 'Проект Р-6', rootPath: '/projects/an/p1g',
+  ownerId: 'u1', introState: 'done', presetKey: 'docs', defaultPersonaId: null,
+  createdAt: '', updatedAt: '',
+} as Project;
+
+// Проект с баннером знакомства (owner=u1, знакомство не закрыто, руководителя нет):
+// ProjectIntroCard видна (вариант 'lead', маркер data-testid="intro-primary")
+const projectIntro: Project = {
+  id: 'p1i', name: 'Проект Р-7', rootPath: '/projects/an/p1i',
+  ownerId: 'u1', introState: null, presetKey: 'pending', defaultPersonaId: null,
+  createdAt: '', updatedAt: '',
+} as Project;
+
+// Задача со стопом исполнителя — карточка «Ждут вас» в обзоре
+const taskWaiting: Task = {
+  id: 'taskW', title: 'Ждёт человека', projectId: 'p1i', status: 'todo', priority: 'medium',
+  assignee: 'me', labels: [], subtasks: [], linkedFiles: [], acceptance: [],
+  awaitingHumanSince: '2026-12-01T00:00:00Z',
+  createdAt: '', updatedAt: '',
+} as Task;
+
+// Полный состав активных подсистем (тот же, что у sheetNav.test): «Ждут вас» и
+// строки «Панели проекта» видны
+const SUBSET = [SUBSYSTEMS.tasks, SUBSYSTEMS.git, SUBSYSTEMS.dossiers, SUBSYSTEMS.projectServices, SUBSYSTEMS.knowledge, SUBSYSTEMS.notes];
+
+// Обход дерева в порядке документа — для проверок порядка DOM (Р-7)
+function preorder(node: Node, out: Node[] = []): Node[] {
+  out.push(node);
+  for (const c of node.childNodes) preorder(c, out);
+  return out;
+}
+
+// Текстовый узел, содержащий подстроку (заголовок карточки «Ждут вас · N»)
+function findText(root: Node, substr: string): Node | null {
+  let hit: Node | null = null;
+  const walk = (x: Node) => {
+    if (hit) return;
+    if (x.nodeType === 3 && (x.nodeValue ?? '').includes(substr)) { hit = x; return; }
+    for (const c of x.childNodes) walk(c);
+  };
+  walk(root);
+  return hit;
+}
+
+// Сегмент шапки 56 («Обзор · Чаты · Фичи · Задачи»): кнопка с aria-label заголовка
+function clickSegment(container: Node, label: string) {
+  const btn = allByAttr(container, 'aria-label', label).find(n => n.nodeName === 'BUTTON');
+  expect(btn, `сегмент «${label}» не найден`).toBeTruthy();
+  act(() => { (reactProps(btn!) as { onClick: () => void }).onClick(); });
+}
+
+async function mountProject(project: Project) {
+  const win = globalThis as any;
+  win.window.innerWidth = 360;
+  win.window.innerHeight = 800;
+  const props = {
+    project, onGoToProjects: () => {}, onSwitchHub: () => {}, auth, onLogout: () => {},
+    onOpenSubjectProject: () => {}, childSurface: undefined,
+  } as any;
+  const { root, container } = mount(<WorkspacePage {...props} />);
+  await act(async () => { vi.advanceTimersByTime(300); });
+  return { root, container };
+}
+
+describe('Р-6/Р-7 · Обзор проекта: ветка в шапке, карточки онбординга в потоке', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    const win = globalThis as any;
+    win.window.location = { hash: '', href: 'http://x/', origin: 'http://x', protocol: 'http:', host: 'x', pathname: '/', search: '' };
+    // История пишет адрес, как живая: parseHash при маунте читает hash
+    win.window.history = {
+      state: null, back: () => {}, go: () => {}, forward: () => {}, length: 1,
+      pushState: (st: any, _t: string, h: string) => { win.window.history.state = st; if (h != null) win.window.location.hash = h; },
+      replaceState: (st: any, _t: string, h: string) => { win.window.history.state = st; if (h != null) win.window.location.hash = h; },
+    };
+    win.window.setInterval = (cb: any, ms?: number) => setInterval(cb, ms);
+    win.window.clearInterval = (id: any) => clearInterval(id);
+    win.window.setTimeout = (cb: any, ms?: number) => setTimeout(cb, ms);
+    win.window.clearTimeout = (id: any) => clearTimeout(id);
+    win.window.requestAnimationFrame = (cb: any) => { cb(0); return 1; };
+    win.window.cancelAnimationFrame = () => {};
+    win.requestAnimationFrame = win.window.requestAnimationFrame;
+    win.cancelAnimationFrame = win.window.cancelAnimationFrame;
+    win.window.getSelection = () => null;
+    win.window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+    win.ResizeObserver = win.window.ResizeObserver;
+    win.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
+    win.MutationObserver = class { observe() {} disconnect() {} takeRecords() { return []; } };
+    win.window.getComputedStyle = () => ({ overflowY: 'visible', paddingLeft: '0px', paddingRight: '0px', getPropertyValue: () => '' });
+    win.getComputedStyle = win.window.getComputedStyle;
+    win.Image = class { set src(_v: string) {} onload: any; onerror: any; width = 0; height = 0; };
+    if (!win.document.documentElement) win.document.documentElement = { style: { setProperty: () => {}, removeProperty: () => {} } };
+    store.clear();
+    sstore.clear();
+    branchesMock.mockReset();
+    statusMock.mockReset();
+    statusMock.mockResolvedValue({ isRepo: true, staged: [], unstaged: [], untracked: [] });
+    branchesMock.mockResolvedValue([]);
+    mockSessions.length = 0;
+    mockTasks.length = 0;
+    mockTasks.push(taskWaiting);
+    setAllSubsystems(SUBSET);
+    // Git-стор module-level: записали проекты прошлых кейсов — чистим
+    resetGitState();
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  // Критерий c1, путь 1: git-проект — вторая строка шапки с текущей веткой.
+  // Мутация «убрать loadGitBranches из эффекта Р-6» → ветки не грузятся, второй
+  // строки нет, кейс краснеет
+  it('git-проект: шапка показывает текущую ветку, запрос веток один (Р-6)', async () => {
+    branchesMock.mockResolvedValue([{ name: 'feat/wave2', current: true }]);
+    const { root, container } = await mountProject(projectGit);
+    try {
+      await flush();
+      const header = findNodeByAttr(container, 'data-testid', 'mobile-header');
+      expect(header, 'мобильной шапки проекта нет').not.toBeNull();
+      expect(textNodes(header).join(' '), 'ветка не показана во второй строке шапки').toContain('feat/wave2');
+      expect(branchesMock, 'api.git.branches вызван не один раз').toHaveBeenCalledTimes(1);
+    } finally { root.unmount(); }
+  });
+
+  // Критерий c1, путь 2: не-git проект — ветки нет, второй строки нет; ошибка
+  // api.git.branches гасится loadGitBranches (lib/git.ts:333), шапка жива
+  it('не-git проект: второй строки нет, шапка жива (Р-6)', async () => {
+    branchesMock.mockRejectedValue(new Error('not a git repository'));
+    statusMock.mockResolvedValue({ isRepo: false, staged: [], unstaged: [], untracked: [] });
+    const { root, container } = await mountProject(projectGit);
+    try {
+      await flush();
+      const header = findNodeByAttr(container, 'data-testid', 'mobile-header');
+      expect(header, 'мобильной шапки проекта нет').not.toBeNull();
+      const text = textNodes(header).join(' ');
+      expect(text, 'имя проекта потеряно — шапка сломана').toContain(projectGit.name);
+      expect(text, 'у не-git проекта появилась строка ветки').not.toContain('feat/wave2');
+    } finally { root.unmount(); }
+  });
+
+  // Конкурентность из постановки: два рендера подряд — один вызов api.git.branches.
+  // Ветки держим В ПОЛЁТЕ (не резолвятся): единственный источник повторных рендеров
+  // в кейсе — ответ статуса (patch стора → emit → ререндер → эффект снова проходит).
+  // Мутация «снять guard» (branchesLoadedForRef в эффекте Р-6) → каждый такой
+  // рендер дёргает загрузку заново, кейс краснеет на числе вызовов. (Если бы ветки
+  // резолвились сразу, снятый guard зацикливался бы на собственном ответе —
+  // прогон висел бы вместо красного.)
+  it('два рендера подряд — один вызов api.git.branches (guard Р-6)', async () => {
+    let resolveBranches: ((v: unknown) => void) | null = null;
+    branchesMock.mockImplementation(() => new Promise(res => { resolveBranches = res; }));
+    let resolveStatus: ((v: unknown) => void) | null = null;
+    statusMock.mockImplementation(() => new Promise(res => { resolveStatus = res; }));
+    const { root, container } = await mountProject(projectGit);
+    try {
+      await flush();
+      expect(branchesMock).toHaveBeenCalledTimes(1);
+      // Рендер №2: ответ статуса — patch стора, emit, ререндер, эффект снова проходит
+      await act(async () => {
+        resolveStatus!({ isRepo: true, staged: [], unstaged: [], untracked: [] });
+        await Promise.resolve();
+        vi.advanceTimersByTime(100);
+      });
+      expect(branchesMock, 'guard пропущен — ветки запрошены повторно').toHaveBeenCalledTimes(1);
+      // Завершаем висящие промисы, чтобы размонтирование было чистым
+      await act(async () => {
+        resolveBranches!([{ name: 'main', current: true }]);
+        await Promise.resolve();
+      });
+    } finally { root.unmount(); }
+  });
+
+  // Критерий c2: карточки онбординга — только в секции «Обзор»; в «Чатах»,
+  // «Задачах» и «Фичах» их 0. Мутация «оставить карточки в старом месте (братьями
+  // под контентной зоной)» → они видны в любой секции, кейс краснеет
+  it('карточки онбординга — только в «Обзоре», в других секциях их 0 (Р-7)', async () => {
+    const { root, container } = await mountProject(projectIntro);
+    try {
+      await flush();
+      expect(findNodeByAttr(container, 'data-testid', 'intro-primary'), 'карточки онбординга в обзоре нет').not.toBeNull();
+      for (const section of ['Чаты', 'Задачи', 'Фичи']) {
+        clickSegment(container, section);
+        await flush();
+        expect(findNodeByAttr(container, 'data-testid', 'intro-primary'), `карточка осталась в секции «${section}»`).toBeNull();
+      }
+      clickSegment(container, 'Обзор');
+      await flush();
+      expect(findNodeByAttr(container, 'data-testid', 'intro-primary'), 'карточка не вернулась в «Обзор»').not.toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // Критерий c3, часть DOM: карточка — первый блок scroll-контейнера обзора, до
+  // карточки «Ждут вас». Живой замер 360×780/390×844 (нижняя кромка выше таббара,
+  // обзор прокручивается до последней панели) — Вера/ui_probe, вне этого теста
+  it('карточка онбординга — до «Ждут вас» внутри scroll-контейнера обзора (Р-7)', async () => {
+    const { root, container } = await mountProject(projectIntro);
+    try {
+      await flush();
+      const scroll = findNodeByAttr(container, 'data-testid', 'project-overview-scroll');
+      expect(scroll, 'scroll-контейнер обзора не найден').not.toBeNull();
+      const intro = findNodeByAttr(scroll, 'data-testid', 'intro-primary');
+      expect(intro, 'карточки онбординга внутри обзора нет').not.toBeNull();
+      const waiting = findText(scroll, 'Ждут вас');
+      expect(waiting, 'карточки «Ждут вас» в обзоре нет').not.toBeNull();
+      const order = preorder(scroll);
+      expect(order.indexOf(intro), 'карточка онбординга не в начале обзора')
+        .toBeLessThan(order.indexOf(waiting));
+    } finally { root.unmount(); }
   });
 });

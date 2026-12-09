@@ -185,7 +185,8 @@ public class HygieneController(
     /// null — снята ФАЙЛОВАЯ пауза (пауза из конфига действует, панель её не отменяет),
     /// дата (ISO) — «не удалять до». Сбой записи файла — 500 settings_not_saved,
     /// память не меняется. S17: mode=on при пустом белом списке конфига — 409
-    /// only_projects_required (панель не включает снос по всем проектам).
+    /// only_projects_required (панель не включает снос по всем проектам; S17-d:
+    /// гейт не зависит от Enabled — файл settings.json переживает рестарт).
     /// </summary>
     [HttpPut("settings")]
     public IActionResult Settings([FromBody] SettingsRequest? request)
@@ -208,12 +209,16 @@ public class HygieneController(
         // S17 (инцидент 09.12.2026): панельный On при пустом белом списке превращает любую
         // тревогу диска в снос по ВСЕМУ парку без ведома человека — OnlyProjects берётся из
         // конфига, панель его не создаёт. Mode=On из панели разрешён, только когда белый
-        // список в конфиге есть. Enabled=false — режим и так гасится в Off (Apply), гейт
-        // бессмысленен. Отказ ДО TryUpdate: файл настроек не пишется, режим не меняется.
+        // список в конфиге есть.
+        // S17-d (R-S17 major 1, путь 2): гейт НЕ зависит от Enabled — PUT mode=on пишет
+        // mode=On в settings.json, а файл переживает рестарт: позднее config-apply включает
+        // Enabled=true (или из конфига убирают OnlyProjects) — и эффективный режим становится
+        // On с пустым белым списком. Отказ ДО TryUpdate: файл настроек не пишется, режим
+        // не меняется.
         if (mode == HygieneMode.On)
         {
             var configOptions = HygieneOptions.From(config);
-            if (configOptions.Enabled && configOptions.OnlyProjects is not { Count: > 0 })
+            if (configOptions.OnlyProjects is not { Count: > 0 })
                 return Conflict(new { error = "only_projects_required",
                     detail = "Mode=On без белого списка не включается: добавьте id проектов в секцию " +
                              "WorktreeCleanup:OnlyProjects конфига (appsettings.Local.json). " +

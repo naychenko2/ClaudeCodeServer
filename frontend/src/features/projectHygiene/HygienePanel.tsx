@@ -215,8 +215,11 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
     try {
       await hygieneApi.settings({ mode });
       await refresh();
-    } catch {
-      setActionError('Не удалось сменить режим');
+    } catch (e) {
+      // S17-d: detail сервера виден (409 only_projects_required — инструкция
+      // «добавьте id проектов в OnlyProjects»), а не безликое «не удалось сменить режим»
+      const err = e as { body?: { detail?: string }; message?: string } | null;
+      setActionError(err?.body?.detail || err?.message || 'Не удалось сменить режим');
     }
   };
 

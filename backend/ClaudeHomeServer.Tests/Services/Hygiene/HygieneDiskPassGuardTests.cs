@@ -10,10 +10,12 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace ClaudeHomeServer.Tests.Services.Hygiene;
 
 // S17 (инцидент 09.12.2026): Mode=On при ПУСТОМ белом списке (OnlyProjects=null) —
-// тревога диска НЕ запускает дисковый проход по всему парку (панельный On без списка
-// превращал любую тревогу в снос по всем серверным проектам без ведома человека).
-// С белым списком — проход запускается. Мутация «убрать гейт в TickAsync» краснит
-// первый тест; мутация «гейт без учёта OnlyProjects» (всегда пропуск) — второй.
+// автоматические проходы по всему парку не запускаются. S17-d (R-S17 major 1): гейт
+// стоит на ВСЕХ автоматических триггерах TickAsync — дисковом, ночном и дневном
+// лёгком (раньше был только на дисковом: ночной проход при On без списка сносил
+// worktree по всему парку по расписанию). С белым списком — проходы запускаются.
+// Мутации: «убрать гейт» каждого прохода краснит свой тест; «гейт без учёта
+// OnlyProjects» (всегда пропуск) — тесты «с белым списком».
 public class HygieneDiskPassGuardTests : IAsyncLifetime
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "hygiene_guard_" + Guid.NewGuid().ToString("N"));
@@ -106,8 +108,8 @@ public class HygieneDiskPassGuardTests : IAsyncLifetime
         await svc.TickAsync(Options(onlyProjects: null), CancellationToken.None);
 
         _sent.Should().ContainSingle(t => t.Type == "disk_low", "тревога уходит админу независимо от гейта");
-        _sent[0].Body.Should().Contain("НЕ запущена",
-            "тело тревоги говорит, что уборка не началась и белый список пуст");
+        _sent[0].Body.Should().Contain("не запускаются",
+            "S17-d: тело тревоги перечисляет, какие проходы не запущены (ночной, дисковый, дневной)");
         (File.Exists(PassesPath) ? _history.Load(PassesPath, 30) : [])
             .Should().NotContain(p => p.Trigger == "disk",
                 "Mode=On с пустым белым списком — дисковый проход по всему парку не стартует");
@@ -124,9 +126,87 @@ public class HygieneDiskPassGuardTests : IAsyncLifetime
         await svc.TickAsync(Options(["p1"]), CancellationToken.None);
 
         _sent.Should().ContainSingle(t => t.Type == "disk_low");
-        _sent[0].Body.Should().NotContain("НЕ запущена",
+        _sent[0].Body.Should().NotContain("не запускаются",
             "белый список есть — уборка запускается, предупреждение не нужно");
         _history.Load(PassesPath, 30).Should().ContainSingle(p => p.Trigger == "disk",
             "белый список непустой — дисковый проход стартовал");
+    }
+
+    // S17-d (R-S17 major 1): ночной проход — тот же гейт, что у дискового. Ночное окно
+    // «весь день» (0..24), дневной проход выключен, MinFreeGb=0 (тревога не мешает):
+    // тик занимается только ночным проходом.
+    private static HygieneOptions NightOptions(IReadOnlyList<string>? onlyProjects) => new()
+    {
+        Mode = HygieneMode.On,
+        MinFreeGb = 0,
+        AlertCooldownHours = 12,
+        NightFromHour = 0,
+        NightToHour = 24,
+        DayPassEnabled = false,
+        OnlyProjects = onlyProjects,
+        TmpMaxAgeHours = 2,
+    };
+
+    [Fact]
+    public async Task НочнойПроход_OnБезБелогоСписка_НеЗапускается()
+    {
+        var repo = Path.Combine(_root, "repo-night");
+        Directory.CreateDirectory(repo);
+        await _git.InitAsync(null, repo);
+        var svc = MakeService(repo);
+
+        await svc.TickAsync(NightOptions(onlyProjects: null), CancellationToken.None);
+
+        (File.Exists(PassesPath) ? _history.Load(PassesPath, 30) : [])
+            .Should().NotContain(p => p.Trigger == "night",
+                "Mode=On с пустым белым списком — ночной проход по всему парку не стартует");
+    }
+
+    [Fact]
+    public async Task НочнойПроход_OnСБелымСписком_Запускается()
+    {
+        var repo = Path.Combine(_root, "repo-night-ok");
+        Directory.CreateDirectory(repo);
+        await _git.InitAsync(null, repo);
+        var svc = MakeService(repo);
+
+        await svc.TickAsync(NightOptions(["p1"]), CancellationToken.None);
+
+        _history.Load(PassesPath, 30).Should().ContainSingle(p => p.Trigger == "night",
+            "белый список непустой — ночной проход стартовал");
+    }
+
+    // S17-d: дневной лёгкий проход — тот же гейт. Дневное окно «весь день», ночное
+    // пустое (23..23), MinFreeGb=0: тик занимается только дневным проходом.
+    private static HygieneOptions DayGateOptions(IReadOnlyList<string>? onlyProjects) => new()
+    {
+        Mode = HygieneMode.On,
+        MinFreeGb = 0,
+        AlertCooldownHours = 12,
+        NightFromHour = 23,
+        NightToHour = 23,
+        DayPassEnabled = true,
+        DayFromHour = 0,
+        DayToHour = 24,
+        IdleDayHours = 2,
+        MaxLightTreesPerPass = 20,
+        LightBudgetMinutes = 5,
+        OnlyProjects = onlyProjects,
+        TmpMaxAgeHours = 2,
+    };
+
+    [Fact]
+    public async Task ДневнойПроход_OnБезБелогоСписка_НеЗапускается()
+    {
+        var repo = Path.Combine(_root, "repo-day-gate");
+        Directory.CreateDirectory(repo);
+        await _git.InitAsync(null, repo);
+        var svc = MakeService(repo);
+
+        await svc.TickAsync(DayGateOptions(onlyProjects: null), CancellationToken.None);
+
+        (File.Exists(PassesPath) ? _history.Load(PassesPath, 30) : [])
+            .Should().NotContain(p => p.Trigger == "daypass",
+                "Mode=On с пустым белым списком — дневной лёгкий проход не стартует");
     }
 }

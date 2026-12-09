@@ -605,6 +605,28 @@ describe('HygienePanel: действия', () => {
     } finally { unmount(); }
   });
 
+  // S17-d: 409 only_projects_required — панель показывает detail сервера (инструкцию
+  // «добавьте id проектов в OnlyProjects»), а не безликое «Не удалось сменить режим»
+  it('PUT mode=on → 409 only_projects_required: панель показывает detail сервера', async () => {
+    m.settings.mockRejectedValue(Object.assign(new Error('конфликт'), {
+      status: 409,
+      body: {
+        error: 'only_projects_required',
+        detail: 'Mode=On без белого списка не включается: добавьте id проектов в секцию WorktreeCleanup:OnlyProjects конфига',
+      },
+    }));
+    const { root, unmount } = await mountPanel();
+    try {
+      // Точное совпадение: btnByText (includes) поймал бы заголовок раскрытия
+      // с метой «Включено» вместо сегмента «Вкл»
+      const onBtn = [...root.querySelectorAll('button')].find(b => b.textContent === 'Вкл') as HTMLElement;
+      await act(async () => { onBtn.click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      const text = root.textContent ?? '';
+      expect(text).toContain('добавьте id проектов');
+      expect(text).not.toContain('Не удалось сменить режим');
+    } finally { unmount(); }
+  });
+
   // Дефект f870313f: план без своего таймаута рвался на 30-й секунде, обрыв
   // без явного timeoutMs трактовался офлайном, и человек чинил сеть вместо
   // того, чтобы дать серверу досчитать план.

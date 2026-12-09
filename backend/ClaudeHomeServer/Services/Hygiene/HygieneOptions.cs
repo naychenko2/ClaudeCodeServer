@@ -30,9 +30,10 @@ public enum HygieneMode { Off, DryRun, On }
 //   "LightBudgetMinutes": 5,       // бюджет времени дневного прохода
 //   "PauseUntil": null,            // «не удалять до …» (после миграции/восстановления)
 //   "OnlyProjects": null,          // белый список Id проектов; null/пусто — все серверные.
-//                                  // S17: при Mode=On пустой список блокирует дисковый проход
-//                                  // (гейт в HygieneService.TickAsync) и PUT /settings mode=on
-//                                  // (409 only_projects_required в HygieneController)
+//                                  // S17: при Mode=On пустой список блокирует ночной, дисковый
+//                                  // и дневной лёгкий проходы (гейт в HygieneService.TickAsync)
+//                                  // и PUT /settings mode=on (409 only_projects_required в
+//                                  // HygieneController, независимо от Enabled)
 //   "ObservePaths": null           // пути наблюдения (категории 12–13 инвентаря):
 //                                  // [{"Path": "...", "Category": 12}] — только объём, без действий
 // }

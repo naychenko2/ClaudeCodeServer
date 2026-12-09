@@ -909,9 +909,13 @@ public class HygieneControllerSettingsSaveFailureTests : IClassFixture<HygieneCo
 }
 
 // S4-д major 1: мастер-выключатель Enabled=false из конфига побеждает runtime-оверрайд:
-// PUT {"mode":"on"} при выключенной уборке не поднимает режим выше Off, GET отдаёт
-// enabled=false и mode=Off, clean отклонён по режиму — удалений 0. Мутация «оверрайд
-// поверх ResolveMode» (убрать гашение Enabled в HygieneRuntimeSettings.Apply) краснит этот тест.
+// GET отдаёт enabled=false и mode=Off, clean отклонён по режиму — удалений 0.
+// S17-d (R-S17 major 1, путь 2): PUT {"mode":"on"} при Enabled=false и пустом белом
+// списке — 409 only_projects_required. Лазейка: раньше гейт смотрел только на Enabled,
+// и PUT писал mode=On в settings.json; файл переживал рестарт, и позднее включение
+// Enabled без списка давало On с пустым белым списком. Мутация «вернуть условие
+// Enabled в гейт PUT» краснит этот тест; мутация «убрать гашение Enabled в Apply» —
+// проверку mode=Off.
 [Trait("Category", "Host")]
 public class HygieneControllerEnabledOffTests : IClassFixture<HygieneControllerEnabledOffTests.EnabledOffFactory>
 {
@@ -936,7 +940,11 @@ public class HygieneControllerEnabledOffTests : IClassFixture<HygieneControllerE
     {
         var client = _factory.CreateAuthenticatedClient();
         var put = await client.PutAsJsonAsync("/api/admin/hygiene/settings", new { mode = "on" });
-        put.EnsureSuccessStatusCode();
+        put.StatusCode.Should().Be(HttpStatusCode.Conflict,
+            "S17-d: гейт не зависит от Enabled — PUT mode=on при пустом белом списке отклоняется, " +
+            "ловушка mode=On в settings.json не пишется");
+        JsonDocument.Parse(await put.Content.ReadAsStringAsync()).RootElement
+            .GetProperty("error").GetString().Should().Be("only_projects_required");
 
         var get = await client.GetAsync("/api/admin/hygiene");
         get.EnsureSuccessStatusCode();

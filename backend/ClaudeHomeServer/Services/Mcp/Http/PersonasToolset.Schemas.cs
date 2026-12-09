@@ -307,6 +307,30 @@ public sealed partial class PersonasToolset
             + "пустая строка — сбросить к наследованию от специальности; параметр не передавать — не менять");
         updateProps["tierWeak"] = Str("Своя модель для слабых задач: id модели или preset:{id}; "
             + "пустая строка — сбросить к наследованию от специальности; параметр не передавать — не менять");
+        // Ячейки усилия (фича tier-effort): enum шкалы ModelCellRules.EffortScale. Как у
+        // modelTier: "" в enum не включаем — очистка описана в тексте, проверяет бэкенд
+        // (ModelCellRules.ValidateEffortCell), схема не должна отвергать легитимное.
+        updateProps["effortStrong"] = new JsonObject
+        {
+            ["type"] = "string",
+            ["enum"] = StrEnum("low", "medium", "high", "xhigh", "max"),
+            ["description"] = "Своё усилие рассуждения для сильных задач (low/medium/high/xhigh/max); "
+                + "пустая строка — сбросить к наследованию от специальности; параметр не передавать — не менять",
+        };
+        updateProps["effortMedium"] = new JsonObject
+        {
+            ["type"] = "string",
+            ["enum"] = StrEnum("low", "medium", "high", "xhigh", "max"),
+            ["description"] = "Своё усилие рассуждения для средних задач (low/medium/high/xhigh/max); "
+                + "пустая строка — сбросить к наследованию от специальности; параметр не передавать — не менять",
+        };
+        updateProps["effortWeak"] = new JsonObject
+        {
+            ["type"] = "string",
+            ["enum"] = StrEnum("low", "medium", "high", "xhigh", "max"),
+            ["description"] = "Своё усилие рассуждения для слабых задач (low/medium/high/xhigh/max); "
+                + "пустая строка — сбросить к наследованию от специальности; параметр не передавать — не менять",
+        };
 
         return
         [

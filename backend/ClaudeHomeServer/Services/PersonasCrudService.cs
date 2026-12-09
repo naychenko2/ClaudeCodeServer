@@ -110,6 +110,13 @@ public sealed class PersonasCrudService(
             return BadRequest(new { error = ModelTiers.WireError });
         if (!IsValidTierCell(req.TierStrong) || !IsValidTierCell(req.TierMedium) || !IsValidTierCell(req.TierWeak))
             return BadRequest(new { error = "Модель уровня — это id модели или preset:{id}; tier:* здесь нельзя" });
+        // Ячейки усилия — по шкале ModelCellRules.EffortScale (фича tier-effort): без учёта
+        // регистра, хранение в нижнем регистре; незнакомое значение → 400 (тот же порядок,
+        // что у ячеек моделей: отказ до создания, полусозданной персоны не остаётся)
+        var effortError = ModelCellRules.ValidateEffortCell(req.EffortStrong)
+            ?? ModelCellRules.ValidateEffortCell(req.EffortMedium)
+            ?? ModelCellRules.ValidateEffortCell(req.EffortWeak);
+        if (effortError is not null) return BadRequest(new { error = effortError });
         if (PersonaManager.ExceedsContractLimit(req.Contract, req.SystemPrompt, 0, out var tooBig))
             return BadRequest(new { error = tooBig });
         // Явный голос — до создания: кривой не должен оставлять полусозданную персону
@@ -186,7 +193,9 @@ public sealed class PersonasCrudService(
                 req.MemoryEnabled ?? true, templated.Tools, req.Contract,
                 templated.Access ?? PersonaAccess.Full, templated.DisallowedTools, createSpecialty,
                 req.AllProjectsAccess ?? false, req.Handle, req.ModelTier,
-                req.TierStrong, req.TierMedium, req.TierWeak, req.LightContext, req.Gender,
+                req.TierStrong, req.TierMedium, req.TierWeak,
+                req.EffortStrong, req.EffortMedium, req.EffortWeak,
+                req.LightContext, req.Gender,
                 sphereId: req.SphereId, inheritsAccess: req.InheritsAccess,
                 promptSections: req.PromptSections);
         }
@@ -292,6 +301,13 @@ public sealed class PersonasCrudService(
             return BadRequest(new { error = ModelTiers.WireError });
         if (!IsValidTierCell(req.TierStrong) || !IsValidTierCell(req.TierMedium) || !IsValidTierCell(req.TierWeak))
             return BadRequest(new { error = "Модель уровня — это id модели или preset:{id}; tier:* здесь нельзя" });
+        // Ячейки усилия — по шкале ModelCellRules.EffortScale (фича tier-effort): без учёта
+        // регистра, хранение в нижнем регистре; незнакомое значение → 400 (тот же порядок,
+        // что у ячеек моделей: отказ до мутаций, персона остаётся нетронутой)
+        var effortError = ModelCellRules.ValidateEffortCell(req.EffortStrong)
+            ?? ModelCellRules.ValidateEffortCell(req.EffortMedium)
+            ?? ModelCellRules.ValidateEffortCell(req.EffortWeak);
+        if (effortError is not null) return BadRequest(new { error = effortError });
         // Partial-update: null-поля не меняются, поэтому размер считаем по эффективному контракту.
         // Порог — только на рост: у раздутой персоны остаётся право сохранить сокращение
         if (req.Contract is not null || req.SystemPrompt is not null)
@@ -387,7 +403,9 @@ public sealed class PersonasCrudService(
                 req.Model, req.Effort, req.Scope, req.ProjectId, req.Color, req.Greeting,
                 req.MemoryEnabled, writeTools, req.Contract, writeAccess, writeDisallowed,
                 req.Specialty, req.AllProjectsAccess, req.Handle, req.ModelTier,
-                req.TierStrong, req.TierMedium, req.TierWeak, req.LightContext, req.Gender,
+                req.TierStrong, req.TierMedium, req.TierWeak,
+                req.EffortStrong, req.EffortMedium, req.EffortWeak,
+                req.LightContext, req.Gender,
                 sphereId: req.SphereId, inheritsAccess: req.InheritsAccess,
                 // Слой секций (Г4): как есть — нормализация и отказ по каталогу в менеджере,
                 // этот же catch отдаёт 400, персона остаётся нетронутой (там же порядком,

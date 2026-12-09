@@ -952,7 +952,8 @@ public sealed partial class PersonasToolset(
         string[] fields = ["name", "role", "description", "systemPrompt", "effort", "color", "greeting",
             "memoryEnabled", "scope", "projectId", "handle", "modelTier", "specialty", "gender",
             "character", "tone", "mustDo", "mustNot", "outputFormat", "speechExamples",
-            "tierStrong", "tierMedium", "tierWeak", "promptSections"];
+            "tierStrong", "tierMedium", "tierWeak", "effortStrong", "effortMedium", "effortWeak",
+            "promptSections"];
         if (!fields.Any(arguments.ContainsKey)) return null;
 
         PersonaScope? scope = arguments.ContainsKey("scope")
@@ -983,6 +984,11 @@ public sealed partial class PersonasToolset(
             TierStrong: arguments.ContainsKey("tierStrong") ? StringArg(arguments, "tierStrong") : null,
             TierMedium: arguments.ContainsKey("tierMedium") ? StringArg(arguments, "tierMedium") : null,
             TierWeak: arguments.ContainsKey("tierWeak") ? StringArg(arguments, "tierWeak") : null,
+            // Ячейки усилия (фича tier-effort): тот же ContainsKey + StringArg, что у tier-ячеек —
+            // "" (явный сброс) не должен сливаться в null («не менять»)
+            EffortStrong: arguments.ContainsKey("effortStrong") ? StringArg(arguments, "effortStrong") : null,
+            EffortMedium: arguments.ContainsKey("effortMedium") ? StringArg(arguments, "effortMedium") : null,
+            EffortWeak: arguments.ContainsKey("effortWeak") ? StringArg(arguments, "effortWeak") : null,
             // Тот же ContainsKey, что у tier-ячеек: «не менять» и «явный сброс к «всё как у
             // специальности»» (пустой массив) — разные намерения, OptionalArg слил бы их
             PromptSections: arguments.ContainsKey("promptSections")

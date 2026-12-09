@@ -578,6 +578,7 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
         bool allProjectsAccess = false, string? handle = null,
         string? modelTier = null,
         string? tierStrong = null, string? tierMedium = null, string? tierWeak = null,
+        string? effortStrong = null, string? effortMedium = null, string? effortWeak = null,
         bool? lightContext = null, PersonaGender? gender = null, string? sphereId = null,
         bool? inheritsAccess = null, List<PromptSectionOverride>? promptSections = null)
     {
@@ -598,6 +599,13 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
             TierStrong = NormalizeModel(tierStrong),
             TierMedium = NormalizeModel(tierMedium),
             TierWeak = NormalizeModel(tierWeak),
+            // Свои усилия по уровням (фича tier-effort): значение ячейки — усилие из шкалы
+            // ModelCellRules.EffortScale (low/medium/high/xhigh/max). Пустая ячейка = «спроси
+            // специальность, затем Effort ниже». Нормализация (трим + нижний регистр) — та же,
+            // что у ячеек специальности; проверку шкалы выполняет CRUD-сервис до создания.
+            EffortStrong = ModelCellRules.NormalizeEffortCell(effortStrong),
+            EffortMedium = ModelCellRules.NormalizeEffortCell(effortMedium),
+            EffortWeak = ModelCellRules.NormalizeEffortCell(effortWeak),
             Effort = effort,
             Specialty = specialty,
             Scope = scope,
@@ -1024,6 +1032,7 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
         bool? allProjectsAccess = null, string? handle = null,
         string? modelTier = null,
         string? tierStrong = null, string? tierMedium = null, string? tierWeak = null,
+        string? effortStrong = null, string? effortMedium = null, string? effortWeak = null,
         bool? lightContext = null, PersonaGender? gender = null, string? sphereId = null,
         bool? inheritsAccess = null, List<PromptSectionOverride>? promptSections = null)
     {
@@ -1079,6 +1088,13 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
             if (tierStrong is not null) persona.TierStrong = NormalizeModel(tierStrong);
             if (tierMedium is not null) persona.TierMedium = NormalizeModel(tierMedium);
             if (tierWeak is not null) persona.TierWeak = NormalizeModel(tierWeak);
+            // Свои усилия по уровням (фича tier-effort): null — не менять (устаревший запрос без
+            // новых полей не затирает сохранённое усилие), "" — сбросить (нормализация в null),
+            // иначе значение из шкалы ModelCellRules.EffortScale. Проверку шкалы выполняет
+            // CRUD-сервис до этого вызова (тот же порядок, что у ячеек моделей).
+            if (effortStrong is not null) persona.EffortStrong = ModelCellRules.NormalizeEffortCell(effortStrong);
+            if (effortMedium is not null) persona.EffortMedium = ModelCellRules.NormalizeEffortCell(effortMedium);
+            if (effortWeak is not null) persona.EffortWeak = ModelCellRules.NormalizeEffortCell(effortWeak);
             if (effort is not null) persona.Effort = effort.Length == 0 ? null : effort;
             // Специальность (функциональная роль): null — не менять; None — сбросить явно.
             // «Смена» — только реальная разница значений: тот же признак, что у
@@ -1300,7 +1316,9 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
     }
 
     // Массовый сброс СВОИХ уровней персон владельца («Сбросить исключения», scope=owner):
-    // снимает TierStrong/TierMedium/TierWeak там, где они заданы. Model и ModelTier не трогает —
+    // снимает TierStrong/TierMedium/TierWeak и EffortStrong/EffortMedium/EffortWeak там, где
+    // они заданы — ячейка усилия пара ячейке модели того же уровня, сброс снимает их вместе
+    // (то же правило, что у StripTiers стора специальностей). Model и ModelTier не трогает —
     // это другая ось настройки. UpdatedAt НЕ бампается: по нему сортируется список персон,
     // иначе массовый жест перетасовал бы его человеку. apply = false — предпросмотр.
     // Возвращает изменённые персоны (у предпросмотра — те, что изменятся).
@@ -1313,18 +1331,23 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
             foreach (var p in _personas.Values.Where(x => x.OwnerId == userId).OrderByDescending(x => x.UpdatedAt).ToList())
             {
                 if (string.IsNullOrWhiteSpace(p.TierStrong) && string.IsNullOrWhiteSpace(p.TierMedium)
-                    && string.IsNullOrWhiteSpace(p.TierWeak)) continue;
+                    && string.IsNullOrWhiteSpace(p.TierWeak)
+                    && string.IsNullOrWhiteSpace(p.EffortStrong) && string.IsNullOrWhiteSpace(p.EffortMedium)
+                    && string.IsNullOrWhiteSpace(p.EffortWeak)) continue;
                 changed.Add(p);
                 if (!apply) continue;
                 p.TierStrong = null;
                 p.TierMedium = null;
                 p.TierWeak = null;
+                p.EffortStrong = null;
+                p.EffortMedium = null;
+                p.EffortWeak = null;
             }
         }
         if (!apply || changed.Count == 0) return changed;
         Save();
         foreach (var p in changed) OnPersonaChanged?.Invoke(Hydrate(p));
-        _log?.LogInformation("Сброшены свои уровни моделей у {Count} персон (owner={Owner})",
+        _log?.LogInformation("Сброшены свои уровни моделей и усилия у {Count} персон (owner={Owner})",
             changed.Count, userId);
         return changed;
     }

@@ -91,9 +91,9 @@ vi.mock('../../features/spheres/SphereDialog', () => nullComp('SphereDialog'));
 vi.mock('../../features/spheres/SphereDeleteDialog', () => nullComp('SphereDeleteDialog'));
 vi.mock('../../features/spheres/RemoveFromSphereDialog', () => nullComp('RemoveFromSphereDialog'));
 vi.mock('../../features/spheres/SpherePage', () => nullComp('SpherePage'));
-vi.mock('../../workspace/PanelZone', () => ({ __esModule: true, PanelZone: () => null }));
-vi.mock('../../workspace/panelStackState', () => ({ __esModule: true, projectsPanels: {} }));
-vi.mock('../../workspace/panelCatalog', () => ({ __esModule: true, PROJECTS_KEYS: [] }));
+vi.mock('../workspace/PanelZone', () => ({ __esModule: true, PanelZone: () => null }));
+vi.mock('../workspace/panelStackState', () => ({ __esModule: true, projectsPanels: {} }));
+vi.mock('../workspace/panelCatalog', () => ({ __esModule: true, PROJECTS_KEYS: [] }));
 
 import { useIsMobile, useIsTouch } from '../../lib/breakpoints';
 import { useWide } from '../ProjectListPage';

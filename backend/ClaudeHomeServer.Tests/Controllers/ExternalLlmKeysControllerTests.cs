@@ -218,6 +218,8 @@ public sealed class ExternalLlmKeysControllerTests : IClassFixture<TestWebApplic
         var row = usage.EnumerateArray().Single(u => u.GetProperty("keyId").GetString() == id);
         row.GetProperty("monthTokens").GetInt64().Should().Be(0);
         row.GetProperty("dailyTokens").GetInt64().Should().Be(0);
+        // Ревью R-Ф5, п.2: оценка обрывов видна админу отдельным полем (разрез §6, «≈»).
+        row.GetProperty("estimatedTokens").GetInt64().Should().Be(0);
     }
 
     // Выдать ключ и вернуть его id.

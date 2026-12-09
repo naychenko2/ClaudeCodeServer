@@ -105,6 +105,8 @@ public class ExternalLlmKeysController(ExternalKeyStore store) : ControllerBase
             name = k.Name,
             monthTokens = usage.TryGetValue(k.Id, out var u) ? u.MonthTokens : 0L,
             dailyTokens = usage.TryGetValue(k.Id, out var d) ? d.DailyTokens : 0L,
+            // Токены, списанные ОЦЕНКОЙ при обрыве без usage (разрез §6, «≈» в UI).
+            estimatedTokens = usage.TryGetValue(k.Id, out var e) ? e.EstimatedTokens : 0L,
             monthlyTokenLimit = k.MonthlyTokenLimit,
             dailyTokenLimit = k.DailyTokenLimit,
         }));

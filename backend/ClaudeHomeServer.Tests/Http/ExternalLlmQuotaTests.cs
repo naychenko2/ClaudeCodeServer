@@ -144,6 +144,33 @@ public sealed class ExternalLlmQuotaTests : IClassFixture<ExternalLlmQuotaTests.
         entry.MonthTokens.Should().Be(44);
     }
 
+    // ─── R-Ф5, п.2: оценка обрывов доходит до admin-REST (разрез §6, «≈» в UI) ──────
+
+    [Fact]
+    public async Task ОбрывSSE_UsageREST_ОтдаётEstimatedTokens()
+    {
+        _host.Upstream.Reset();
+        var (key, id) = await IssueKeyAsync("оценка-в-rest", dailyTokenLimit: 1000);
+        var body = """{"model":"test-model","messages":[],"stream":true,"probe":"sse-abort"}""";
+
+        var resp = await FacadeSendAsync(key, body, "/ext/llm/v1/chat/completions");
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // Леджер пишет файл расхода фоновым тактом: до GET — синхронный Flush, иначе
+        // контроллер прочитает ещё не записанный файл (тонкость не продукта, а теста).
+        _host.Services.GetRequiredService<ExternalQuotaLedger>().Flush();
+
+        var admin = _host.CreateAuthenticatedClient();
+        var usageResp = await admin.GetAsync("/api/admin/external-llm/usage");
+        usageResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var usage = await usageResp.Content.ReadFromJsonAsync<JsonElement>();
+        var row = usage.EnumerateArray().Single(u => u.GetProperty("keyId").GetString() == id);
+        // Сценарий c5: тело 70 байт → резерв 17; поток обрыва 21 байт → оценка 17 + 5 = 22.
+        row.GetProperty("estimatedTokens").GetInt64().Should().Be(22,
+            "обрыв SSE без usage списывает оценку — она видна админу отдельным полем");
+        row.GetProperty("monthTokens").GetInt64().Should().Be(22);
+    }
+
     // ─── c4: слот движка — 503 «Модель занята» ──────────────────────────────────────
 
     [Fact]
@@ -377,6 +404,86 @@ public sealed class ExternalLlmQuotaTests : IClassFixture<ExternalLlmQuotaTests.
         }
     }
 
+    // ─── Подменный upstream режима «движок умер посреди потока» (R-Ф5) ──────────────
+    // HttpListener закрывает ответ корректно, и ReadAsync фасада видит конец потока,
+    // а не обрыв (списалась бы оценка — не то, что проверяет проба ревью). Обрыв
+    // моделируется на сыром сокете: chunked-ответ, первый кусок дослан, соединение
+    // закрыто БЕЗ терминального нуле-чунка — ReadAsync фасада падает IOException,
+    // как у живого движка, умершего посреди генерации. Transfer-Encoding фасад
+    // снимает (DroppedResponseHeaders), поэтому клиенту уходит чистый ответ.
+    // (SO_LINGER(0) и Content-Length-ловушка не подошли: первое даёт graceful FIN —
+    // фасад видит обычный конец потока (проверено экспериментом), второе фасад
+    // пробрасывает клиенту и рвёт уже соединение теста.)
+
+    public sealed class BrokenEngineUpstream : IDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly CancellationTokenSource _cts = new();
+        private readonly Task _loop;
+
+        public string BaseUrl { get; }
+
+        public BrokenEngineUpstream()
+        {
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            BaseUrl = $"http://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
+            _loop = Task.Run(AcceptLoopAsync);
+        }
+
+        private async Task AcceptLoopAsync()
+        {
+            while (!_cts.IsCancellationRequested)
+            {
+                TcpClient client;
+                try { client = await _listener.AcceptTcpClientAsync(_cts.Token); }
+                catch { return; }
+                _ = Task.Run(() => HandleAsync(client));
+            }
+        }
+
+        private static async Task HandleAsync(TcpClient client)
+        {
+            try
+            {
+                using (client)
+                {
+                    var stream = client.GetStream();
+                    // Запрос фасада (малое тело) умещается в буфер сокета — читать его
+                    // до конца движку не обязательно: главное — ответить.
+                    // Chunked: размер куска `data: {"delta":"x"}\n\n` — 21 байт = 0x15.
+                    var head = Encoding.UTF8.GetBytes(
+                        "HTTP/1.1 200 OK\r\n" +
+                        "Content-Type: text/event-stream\r\n" +
+                        "Cache-Control: no-cache\r\n" +
+                        "Transfer-Encoding: chunked\r\n" +
+                        "\r\n" +
+                        "15\r\n" +
+                        """data: {"delta":"x"}""" + "\n\n" + "\r\n");
+                    await stream.WriteAsync(head);
+                    await stream.FlushAsync();
+                    // Даём фасаду получить заголовки, записать клиенту первый кусок и
+                    // войти в ожидание продолжения — обрыв пришёлся на ReadAsync.
+                    await Task.Delay(250);
+                    // Закрытие БЕЗ терминального «0\\r\n\r\n»: поток фасада обрывается.
+                    client.Close();
+                }
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException)
+            {
+                // Соединение разорвано — штатный исход режима.
+            }
+        }
+
+        public void Dispose()
+        {
+            _cts.Cancel();
+            try { _listener.Stop(); } catch (Exception ex) when (ex is ObjectDisposedException or SocketException) { }
+            try { _loop.Wait(TimeSpan.FromSeconds(2)); } catch (Exception ex) when (ex is AggregateException or TimeoutException) { }
+            _cts.Dispose();
+        }
+    }
+
     // Фейковое время леджера (c3): GetUtcNow под тестом.
     public sealed class FakeTimeProvider(DateTimeOffset now) : TimeProvider
     {
@@ -429,6 +536,107 @@ public sealed class ExternalLlmQuotaMoscowBoundaryTests : IClassFixture<External
         };
         req.Headers.TryAddWithoutValidation("x-api-key", key);
         return req;
+    }
+
+    private async Task<(string Key, string Id)> IssueKeyAsync(string name, long? dailyTokenLimit)
+    {
+        var admin = _host.CreateAuthenticatedClient();
+        var resp = await admin.PostAsJsonAsync("/api/admin/external-llm/keys", new
+        {
+            name,
+            allowedModels = new[] { "test-model" },
+            dailyTokenLimit,
+        });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        return (body.GetProperty("key").GetString()!,
+            body.GetProperty("record").GetProperty("id").GetString()!);
+    }
+}
+
+// ─── R-Ф5, п.1: движок рвёт TCP посреди SSE — резерв возвращается (ревью 0fb50092) ────
+// Отдельный класс с фикстурой класса: хост со своим upstream (сырой сокет, обрыв
+// посреди chunked-потока) создаётся самим xunit — `new` в теле теста запрещён
+// сторожем HostPerClassRatchet. Upstream (BrokenEngineUpstream) живёт в классе
+// квоты рядом с FakeUpstream.
+[Trait("Category", "Host")]
+public sealed class ExternalLlmBrokenEngineTests : IClassFixture<ExternalLlmBrokenEngineTests.BrokenEngineHost>
+{
+    private readonly BrokenEngineHost _host;
+    private readonly HttpClient _client;
+
+    public ExternalLlmBrokenEngineTests(BrokenEngineHost host)
+    {
+        _host = host;
+        _client = host.CreateClient();
+    }
+
+    [Fact]
+    public async Task РазрывTCPДвижкаПосредиSSE_РезервВозвращёнИ429НеДушит()
+    {
+        // Тело 50 байт → резерв 12; суточный лимит 20. До правки каждый разрыв оставлял
+        // резерв в памяти навсегда: второй запрос (0+12+12 > 20) получил бы 429 до
+        // рестарта. После правки резерв возвращается на ЛЮБОЙ исход — все три проходят.
+        var (key, _) = await IssueKeyAsync("разрыв-tcp", dailyTokenLimit: 20);
+
+        for (var i = 1; i <= 3; i++)
+        {
+            using var resp = await _client.SendAsync(
+                FacadeMessage(key, """{"model":"test-model","messages":[],"stream":true}""",
+                    "/ext/llm/v1/chat/completions"),
+                HttpCompletionOption.ResponseHeadersRead);
+            resp.StatusCode.Should().Be(HttpStatusCode.OK,
+                $"разрыв №{i}: ответ движка уже начат, разрыв посреди потока резерв не списывает");
+            // Тело дочитывается до конца: разрыв движка соединение клиента не рвёт —
+            // фасад завершает ответ сам. Заодно соединение живо до самого разрыва:
+            // раньше dispose рвал RequestAborted, и фасад списывал оценку как при
+            // обрыве КЛИЕНТА, а не при разрыве движка.
+            var bytes = await resp.Content.ReadAsByteArrayAsync();
+            bytes.Should().NotBeEmpty("первый кусок SSE фасад успел записать клиенту");
+        }
+
+        // Usage не изменился: ни одного списания — резерв возвращён, не списан.
+        ReadUsageFile().Should().BeNull("разрыв движка не списывает: резерв возвращается");
+    }
+
+    // Хост: свой BusyKey (не пересекается с другими хостами), upstream — обрыв движка.
+    public sealed class BrokenEngineHost : TestWebApplicationFactory
+    {
+        public ExternalLlmQuotaTests.BrokenEngineUpstream Upstream { get; } = new();
+
+        public BrokenEngineHost()
+        {
+            ExtraConfig["ExternalLlm:Enabled"] = "true";
+            ExtraConfig["ExternalLlm:Engines:0:Model"] = "test-model";
+            ExtraConfig["ExternalLlm:Engines:0:UpstreamBaseUrl"] = Upstream.BaseUrl;
+            ExtraConfig["ExternalLlm:Engines:0:MaxOutputTokens"] = "1000";
+            ExtraConfig["ExternalLlm:Engines:0:BusyKey"] = "quota-broken-busy";
+            ExtraConfig["ExternalLlm:Engines:0:MaxConcurrent"] = "60";
+            ExtraConfig["ExternalLlm:MaxBodyBytes"] = (1 << 20).ToString(CultureInfo.InvariantCulture);
+        }
+    }
+
+    private HttpRequestMessage FacadeMessage(string key, string body, string path)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Post, path)
+        {
+            Content = new StringContent(body, Encoding.UTF8, "application/json"),
+        };
+        req.Headers.TryAddWithoutValidation("x-api-key", key);
+        return req;
+    }
+
+    private ExternalUsageFile? ReadUsageFile()
+    {
+        _host.Services.GetRequiredService<ExternalQuotaLedger>().Flush();
+        var month = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow,
+                TimeZoneInfo.FindSystemTimeZoneById("Europe/Moscow")).ToString("yyyy-MM");
+        var path = Path.Combine(_host.TempDir, ExternalKeyStore.DirName, $"usage-{month}.json");
+        // Файл пишется camelCase (опции леджера) — читаем регистронезависимо, как стор.
+        return File.Exists(path)
+            ? JsonSerializer.Deserialize<ExternalUsageFile>(File.ReadAllText(path),
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+            : null;
     }
 
     private async Task<(string Key, string Id)> IssueKeyAsync(string name, long? dailyTokenLimit)

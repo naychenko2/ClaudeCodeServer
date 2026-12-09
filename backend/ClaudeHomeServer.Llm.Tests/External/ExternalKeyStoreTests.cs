@@ -407,13 +407,15 @@ public sealed class ExternalKeyStoreTests : IDisposable
                 {
                     MonthTokens = 100,
                     Days = { [today] = 40 },
+                    EstimatedTokens = 30,
                 },
             },
         };
         File.WriteAllText(Path.Combine(dir, $"usage-{today[..7]}.json"), JsonSerializer.Serialize(file));
 
         var usage = store.GetUsage();
-        usage.Should().ContainSingle(u => u.KeyId == "abc12345" && u.MonthTokens == 100 && u.DailyTokens == 40);
+        usage.Should().ContainSingle(u => u.KeyId == "abc12345"
+            && u.MonthTokens == 100 && u.DailyTokens == 40 && u.EstimatedTokens == 30);
     }
 
     private static string MoscowDate()

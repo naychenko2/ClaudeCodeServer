@@ -268,7 +268,8 @@ public sealed class ExternalKeyStore
             return [.. file.Keys.Select((kv) => new ExternalKeyUsage(
                 kv.Key,
                 kv.Value?.MonthTokens ?? 0,
-                kv.Value is { Days: { } days } && days.TryGetValue(today, out var day) ? day : 0))];
+                kv.Value is { Days: { } days } && days.TryGetValue(today, out var day) ? day : 0,
+                kv.Value?.EstimatedTokens ?? 0))];
         }
         catch (Exception ex)
         {
@@ -515,5 +516,7 @@ public sealed class ExternalUsageEntry
     public long EstimatedTokens { get; set; }
 }
 
-/// <summary>Строка расхода ключа за текущий месяц — для GET api/admin/external-llm/usage.</summary>
-public sealed record ExternalKeyUsage(string KeyId, long MonthTokens, long DailyTokens);
+/// <summary>Строка расхода ключа за текущий месяц — для GET api/admin/external-llm/usage.
+/// EstimatedTokens — токены месяца, списанные ОЦЕНКОЙ при обрыве без usage (разрез §6,
+/// «≈» в UI): админ-REST отдаёт их отдельным полем estimatedTokens.</summary>
+public sealed record ExternalKeyUsage(string KeyId, long MonthTokens, long DailyTokens, long EstimatedTokens);

@@ -395,97 +395,120 @@ public static class ExternalLlmEndpoints
             return;
         }
 
-        using (response)
+        // Ревью R-Ф5 (0fb50092): «резерв живёт не дольше запроса». ЛЮБОЙ исход после
+        // резерва — обрыв клиента до ответа, разрыв TCP со стороны движка, сбой до
+        // Settle — обязан вернуть резерв: иначе он навсегда висит в _reserved (память),
+        // и повторные обрывы душат ключ 429 до рестарта. Флаг settled не даёт снять
+        // резерв дважды, когда Settle уже прошёл.
+        var settled = false;
+        try
         {
-            // Остатки лимитов (разрез §5) — на каждый успешный ответ: остаток на момент
-            // ВХОДА запроса (снапшот Before, без его собственного резерва). На 429 фасад
-            // пишет остаток After сам (WriteQuotaRefusalAsync).
-            AddQuotaHeaders(ctx, key, check.Before, ledger.ResetTimes());
-            ctx.Response.StatusCode = (int)response.StatusCode;
-            foreach (var (name, values) in response.Headers.Concat(response.Content.Headers))
-                if (!LlmGatewayEndpoints.DroppedResponseHeaders.Contains(name))
-                    ctx.Response.Headers[name] = values.ToArray();
-
-            ctx.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
-            // Заголовки — клиенту сразу, не дожидаясь первого куска тела (тот же приём,
-            // что у шлюза: клиент ждёт их, чтобы начать разбор потока).
-            await ctx.Response.StartAsync(ctx.RequestAborted);
-            await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
-
-            var sse = response.Content.Headers.ContentType?.MediaType == "text/event-stream";
-            // Наблюдатели учёта (разрез §3): Anthropic — SseUsageObserver (вход из
-            // message_start, выход из message_delta, оценка по дельтам через OnTokenCount);
-            // OpenAI — OpenAiSseUsageObserver (usage финального чанка).
-            SseUsageObserver? anthropic = null;
-            OpenAiSseUsageObserver? openai = null;
-            var estimatedOutput = 0L;
-            if (sse)
+            using (response)
             {
-                if (protocol == Protocol.Anthropic)
-                {
-                    anthropic = new SseUsageObserver(TimeProvider.System);
-                    anthropic.OnTokenCount = count => estimatedOutput = count;
-                }
-                else
-                {
-                    openai = new OpenAiSseUsageObserver();
-                }
-            }
-            // Нестрим: копия ответа для разбора usage. Движок — свой vLLM (доверенный),
-            // но потолок памяти на запрос всё же есть: сверх UsageCopyCapBytes usage не
-            // разбирается, списывается оценка.
-            MemoryStream? copy = sse ? null : new MemoryStream();
-            var streamBytes = 0L;
-            var aborted = false;
+                // Остатки лимитов (разрез §5) — на каждый успешный ответ: остаток на момент
+                // ВХОДА запроса (снапшот Before, без его собственного резерва). На 429 фасад
+                // пишет остаток After сам (WriteQuotaRefusalAsync).
+                AddQuotaHeaders(ctx, key, check.Before, ledger.ResetTimes());
+                ctx.Response.StatusCode = (int)response.StatusCode;
+                foreach (var (name, values) in response.Headers.Concat(response.Content.Headers))
+                    if (!LlmGatewayEndpoints.DroppedResponseHeaders.Contains(name))
+                        ctx.Response.Headers[name] = values.ToArray();
 
-            var buffer = ArrayPool<byte>.Shared.Rent(16 * 1024);
-            try
-            {
-                await using var upstreamBody = await response.Content.ReadAsStreamAsync(ctx.RequestAborted);
-                int read;
-                try
+                ctx.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
+                // Заголовки — клиенту сразу, не дожидаясь первого куска тела (тот же приём,
+                // что у шлюза: клиент ждёт их, чтобы начать разбор потока).
+                await ctx.Response.StartAsync(ctx.RequestAborted);
+                await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+
+                var sse = response.Content.Headers.ContentType?.MediaType == "text/event-stream";
+                // Наблюдатели учёта (разрез §3): Anthropic — SseUsageObserver (вход из
+                // message_start, выход из message_delta, оценка по дельтам через OnTokenCount);
+                // OpenAI — OpenAiSseUsageObserver (usage финального чанка).
+                SseUsageObserver? anthropic = null;
+                OpenAiSseUsageObserver? openai = null;
+                var estimatedOutput = 0L;
+                if (sse)
                 {
-                    while ((read = await upstreamBody.ReadAsync(buffer, ctx.RequestAborted)) > 0)
+                    if (protocol == Protocol.Anthropic)
                     {
-                        // Клиенту — ПЕРВЫМИ (разрез §3): копия куска наблюдателю учёта
-                        // передаётся после записи клиенту, не раньше.
-                        await ctx.Response.Body.WriteAsync(buffer.AsMemory(0, read), ctx.RequestAborted);
-                        await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
-                        streamBytes += read;
-                        if (anthropic is not null)
-                        {
-                            try { anthropic.Feed(buffer.AsSpan(0, read)); }
-                            catch (Exception ex) { log.LogDebug(ex, "Наблюдатель Anthropic упал — учёт по оценке"); anthropic = null; }
-                        }
-                        if (openai is not null)
-                        {
-                            try { openai.Feed(buffer.AsSpan(0, read)); }
-                            catch (Exception ex) { log.LogDebug(ex, "Наблюдатель OpenAI упал — учёт по оценке"); openai = null; }
-                        }
-                        if (copy is not null && copy.Length + read <= UsageCopyCapBytes)
-                            copy.Write(buffer, 0, read);
+                        anthropic = new SseUsageObserver(TimeProvider.System);
+                        anthropic.OnTokenCount = count => estimatedOutput = count;
+                    }
+                    else
+                    {
+                        openai = new OpenAiSseUsageObserver();
                     }
                 }
-                catch (OperationCanceledException)
-                {
-                    // Клиент оборвал поток: ответ уже начат, дописывать некому. Обрыв без
-                    // usage — не повод списывать ноль (разрез §3): ниже списывается оценка.
-                    aborted = true;
-                }
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(buffer);
-            }
+                // Нестрим: копия ответа для разбора usage. Движок — свой vLLM (доверенный),
+                // но потолок памяти на запрос всё же есть: сверх UsageCopyCapBytes usage не
+                // разбирается, списывается оценка.
+                MemoryStream? copy = sse ? null : new MemoryStream();
+                var streamBytes = 0L;
+                var aborted = false;
 
-            var (actual, estimated) = SettleUsage(protocol, anthropic, openai, estimatedOutput,
-                body.Length, streamBytes, copy);
-            ledger.Settle(check.Reservation, actual, estimated);
-            log.LogInformation("Внешний фасад: движок «{Engine}», ключ {Prefix}, статус {Status}, списано {Tokens}{Est}",
-                engine.Model, key.Prefix, (int)response.StatusCode, actual, estimated ? " (оценка)" : "");
-            if (aborted)
-                log.LogDebug("Внешний фасад: клиент оборвал поток движка «{Engine}» (ключ {Prefix})",
+                var buffer = ArrayPool<byte>.Shared.Rent(16 * 1024);
+                try
+                {
+                    await using var upstreamBody = await response.Content.ReadAsStreamAsync(ctx.RequestAborted);
+                    int read;
+                    try
+                    {
+                        while ((read = await upstreamBody.ReadAsync(buffer, ctx.RequestAborted)) > 0)
+                        {
+                            // Клиенту — ПЕРВЫМИ (разрез §3): копия куска наблюдателю учёта
+                            // передаётся после записи клиенту, не раньше.
+                            await ctx.Response.Body.WriteAsync(buffer.AsMemory(0, read), ctx.RequestAborted);
+                            await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                            streamBytes += read;
+                            if (anthropic is not null)
+                            {
+                                try { anthropic.Feed(buffer.AsSpan(0, read)); }
+                                catch (Exception ex) { log.LogDebug(ex, "Наблюдатель Anthropic упал — учёт по оценке"); anthropic = null; }
+                            }
+                            if (openai is not null)
+                            {
+                                try { openai.Feed(buffer.AsSpan(0, read)); }
+                                catch (Exception ex) { log.LogDebug(ex, "Наблюдатель OpenAI упал — учёт по оценке"); openai = null; }
+                            }
+                            if (copy is not null && copy.Length + read <= UsageCopyCapBytes)
+                                copy.Write(buffer, 0, read);
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        // Клиент оборвал поток: ответ уже начат, дописывать некому. Обрыв без
+                        // usage — не повод списывать ноль (разрез §3): ниже списывается оценка.
+                        aborted = true;
+                    }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
+                }
+
+                var (actual, estimated) = SettleUsage(protocol, anthropic, openai, estimatedOutput,
+                    body.Length, streamBytes, copy);
+                ledger.Settle(check.Reservation, actual, estimated);
+                settled = true;
+                log.LogInformation("Внешний фасад: движок «{Engine}», ключ {Prefix}, статус {Status}, списано {Tokens}{Est}",
+                    engine.Model, key.Prefix, (int)response.StatusCode, actual, estimated ? " (оценка)" : "");
+                if (aborted)
+                    log.LogDebug("Внешний фасад: клиент оборвал поток движка «{Engine}» (ключ {Prefix})",
+                        engine.Model, key.Prefix);
+            }
+        }
+        catch (Exception ex)
+        {
+            // Исход, не дошедший до Settle: разрыв TCP движка (HttpRequestException/
+            // IOException/HttpIOException на ReadAsync), обрыв клиента до ответа, сбой
+            // заголовков. Резерв возвращается, НЕ списывается (проба ревью: usage не
+            // изменился, следующий запрос ключа не получает 429).
+            if (!settled)
+            {
+                ledger.Cancel(check.Reservation);
+                log.LogWarning(ex, "Внешний фасад: соединение оборвалось после резерва — резерв возвращён (движок «{Engine}», ключ {Prefix})",
                     engine.Model, key.Prefix);
+            }
         }
     }
 

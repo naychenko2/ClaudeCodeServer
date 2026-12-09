@@ -47,10 +47,6 @@ public class ProjectCapabilitiesGuardTests
         ["backend/ClaudeHomeServer.Core/Services/Mcp/Http/LoopbackProxyBypass.cs"] = (1, "LLM-провайдер"),
         ["backend/ClaudeHomeServer.Llm/LocalEndpointProbe.cs"] = (2, "LLM-провайдер"),
         ["backend/ClaudeHomeServer.Llm/LlmSessionContext.cs"] = (1, "LLM-провайдер"),
-        // Р29 (f4db08ed4): комментарий описывает правила готовности CLI-провайдера —
-        // LlmProviderConfig.IsLocal (LlmProviderConfig.cs:69) есть в Enabled провайдера;
-        // локальность LLM-провайдера, не проекта. Проверок локальности в файле нет.
-        ["backend/ClaudeHomeServer.Llm/LlmProviderAvailability.cs"] = (1, "LLM-провайдер"),
         // b11741fb: развилка человеческого текста is_error по провайдеру попытки — IsLocal
         // реестра провайдеров, локальность LLM-провайдера, не проекта.
         ["backend/ClaudeHomeServer.Llm/TurnFailureText.cs"] = (1, "LLM-провайдер"),

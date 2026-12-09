@@ -1888,6 +1888,24 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
   // сворачиваются только вторичные действия (Copy/Revert/Sync/Download/Delete).
   const collapsible = secondary;
 
+  // Видимость хвоста — ДО бюджета useToolbarOverflow: от неё зависит, сколько зазоров
+  // съедают несжимаемые дети (baseGaps). Бейджи и кнопка вкладок появляются ПОСЛЕ
+  // загрузки файла и git-статуса, поэтому их ширина обязана попадать в бюджет, а не
+  // оставаться нулевой (дефект 98c35769: чип «Вкладка: Файл» не учитывался вовсе).
+  const commentsChipVisible = showChips && !!commentCounts && commentCounts.total > 0 && !editing && tab === 'file';
+  const diffChipVisible = showChips && !!diffStats && tab === 'diff';
+  // Метка дерева: файл не из корня (fromRoot=false, branch непуст) — виден всегда, и из
+  // анкера тоже: иначе просмотрщик без кнопок правки остаётся без объяснения. Своё дерево
+  // чата (isAnchor !== false) и чужое (isAnchor=false) различаются только текстом подсказки.
+  // branch в ответе (FS-F1b): у состояния reason (файла нет ни в одном дереве) имени ветки
+  // нет — чип без имени нечего показывать, пустое состояние выше уже объясняет
+  const treeChipVisible = showChips && !loading && !loadError && !fromRoot && fileContent?.branch != null;
+  // Мобила: кнопка вкладок — отдельный СВОРАЧИВАЕМЫЙ ребёнок полосы (при нехватке места
+  // уезжает в «···» вместе со своими пунктами). На десктопе она живёт в блоке бейджей.
+  const mobileTabChip = isMobile && tabControlVisible;
+  const badgesChipsVisible = commentsChipVisible || diffChipVisible || treeChipVisible;
+  const badgesVisible = badgesChipsVisible || (!isMobile && tabControlVisible);
+
   const stripRef = useRef<HTMLDivElement>(null);
   const fixedLeftRef = useRef<HTMLDivElement>(null);
   const badgesRef = useRef<HTMLDivElement>(null);
@@ -1905,6 +1923,10 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
   // (композер — фиксированные блоки), здесь оставил замер как было: петли тут нет,
   // все блоки flexShrink:0, и замер не «сжимает» ничего с самого себя.
   const [blockWidths, setBlockWidths] = useState({ left: 0, badges: 0, right: 0, trailing: 0 });
+  // Зависимость от badgesVisible: блок бейджей/вкладок монтируется ПОЗЖЕ (после загрузки
+  // файла и git-статуса). С пустыми deps эффект один раз отрабатывал на монтировании,
+  // когда ref бейджей ещё null, ResizeObserver к нему не подписывался — и ширина чипа
+  // «Вкладка: Файл» навсегда оставалась 0 (дефект 98c35769 на tracked-файле).
   useEffect(() => {
     const read = () => setBlockWidths({
       left: fixedLeftRef.current?.offsetWidth ?? 0,
@@ -1920,35 +1942,46 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
     if (rightRef.current) ro.observe(rightRef.current);
     if (trailingRef.current) ro.observe(trailingRef.current);
     return () => ro.disconnect();
-  }, []);
+  }, [badgesVisible]);
+  // На мобиле кнопка вкладок — ещё один сворачиваемый ребёнок (индекс 0): хук прячет
+  // его ПОСЛЕДНИМ (с конца списка), но при нуле видимых вкладка уходит в «···» пунктами.
+  const tabExtra = mobileTabChip ? 1 : 0;
   const visibleCount = useToolbarOverflow({
     stripRef,
     leftBlock: blockWidths.left,
     badgesWidth: blockWidths.badges,
     // На мобиле правого якоря нет (rightRef пуст) — его роль играет хвост шапки.
     rightWidth: isMobile ? blockWidths.trailing : blockWidths.right,
-    count: collapsible.length,
+    count: collapsible.length + tabExtra,
     enabled: true,
     itemWidth: iconBox,
     gap: rowGap,
     menuWidth: iconBox,
     reserve: nameReserve,
+    // Зазоры несворачиваемых детей: слева↔имя, блок бейджей (если нарисован), хвост.
+    baseGaps: 1 + (badgesVisible ? 1 : 0) + 1,
   });
-  // «···»: свёрнутый ☰ и всё, что не влезло из вторичных действий.
-  // Пустое меню не рисуем — это дефект, а не состояние.
+  // Сколько вторичных действий видно: вкладка занимает первый индекс из visibleCount.
+  const visibleSecondary = Math.max(0, visibleCount - tabExtra);
+  // Кнопка вкладок видна, пока бюджет оставил хотя бы её; иначе её пункты — в «···».
+  const tabChipVisible = tabExtra > 0 && visibleCount >= 1;
+  // «···»: свёрнутый ☰, вкладки (если кнопка не влезла) и всё, что не влезло из
+  // вторичных действий. Пустое меню не рисуем — это дефект, а не состояние.
   const menuItems: OverflowItem[] = [
     ...(onOpenSidebar && !isMobile && iconTier
       ? [{ key: 'sidebar', icon: <Menu size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />, label: 'Открыть панель', onClick: onOpenSidebar }]
       : []),
-    ...collapsible.slice(visibleCount).map(c => c.item),
+    ...(mobileTabChip && !tabChipVisible
+      ? mobileTabOptions.map(o => ({
+          key: `tab-${o.value}`, icon: o.icon, label: o.label,
+          active: o.value === tabValue, onClick: () => selectTab(o.value),
+        }))
+      : []),
+    ...collapsible.slice(visibleSecondary).map(c => c.item),
   ];
 
   // Вкладка текущего файла в «···»-стиле: на самой узкой ступени трек не помещается
   const [tabMenu, setTabMenu] = useState<DOMRect | null>(null);
-
-  // Блок «бейджи + вкладки + действие» пуст (загрузка, бинарник без вкладок) — не рисуем
-  // его вовсе, иначе строка получает лишний зазор в пустом месте
-  const commentsChipVisible = showChips && !!commentCounts && commentCounts.total > 0 && !editing && tab === 'file';
 
   // Колонка документа: свойства сверху, панель комментариев под ними (приезжает порталом
   // в sideEl). Живёт, пока есть хоть один блок — пустая рамка сбоку документу ни к чему.
@@ -1987,14 +2020,6 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
       {hasComments && <div ref={setSideEl} />}
     </aside>
   ) : null;
-  const diffChipVisible = showChips && !!diffStats && tab === 'diff';
-  // Метка дерева: файл не из корня (fromRoot=false, branch непуст) — виден всегда, и из
-  // анкера тоже: иначе просмотрщик без кнопок правки остаётся без объяснения. Своё дерево
-  // чата (isAnchor !== false) и чужое (isAnchor=false) различаются только текстом подсказки.
-  // branch в ответе (FS-F1b): у состояния reason (файла нет ни в одном дереве) имени ветки
-  // нет — чип без имени нечего показывать, пустое состояние выше уже объясняет
-  const treeChipVisible = showChips && !loading && !loadError && !fromRoot && fileContent?.branch != null;
-  const badgesVisible = commentsChipVisible || diffChipVisible || treeChipVisible || tabControlVisible;
 
   // Заметка vault — полноценный NoteView (теги, ✨-связи, перенос, правка через
   // notes-API с переименованием): тот же функционал, что в разделе «Заметки».
@@ -2162,8 +2187,8 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
             целиком). Р-4 (макет «Просмотр файла»): в мобильном меню базовой вкладки нет («Файл»/
             «Просмотр» — сам просмотр, а не переключение на данные); кнопка появляется, только
             когда есть не-базовые (Diff, История, Кто менял). */}
-        {tabControlVisible && (
-          isMobile || tier === 'tight' ? (
+        {!isMobile && tabControlVisible && (
+          tier === 'tight' ? (
             <>
               <ToolbarIconButton
                 isMobile={isMobile}
@@ -2175,7 +2200,7 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
               </ToolbarIconButton>
               {tabMenu && (
                 <UiMenu anchor={tabMenu} minWidth={210} maxHeight={240} onClose={() => setTabMenu(null)}>
-                  {(isMobile ? mobileTabOptions : tabOptions).map(o => (
+                  {tabOptions.map(o => (
                     <MenuItem
                       key={o.value}
                       icon={o.icon}
@@ -2205,8 +2230,42 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
         </div>
         )}
 
+        {/* Мобила: кнопка вкладок — отдельный сворачиваемый ребёнок полосы. Пока бюджет
+            оставил место — видна кнопкой с меню; не влезла — её пункты легли в «···»
+            (tabChipVisible). Так чип «Вкладка: …» участвует в бюджете, а не съедает
+            место молча (дефект 98c35769). */}
+        {tabChipVisible && (
+          <span style={{ display: 'flex', flexShrink: 0 }}>
+            <ToolbarIconButton
+              isMobile={isMobile}
+              active={!!tabMenu}
+              title={`Вкладка: ${activeTabOption.label}`}
+              onClick={e => setTabMenu(e.currentTarget.getBoundingClientRect())}
+            >
+              {activeTabOption.icon}
+            </ToolbarIconButton>
+            {tabMenu && (
+              <UiMenu anchor={tabMenu} minWidth={210} maxHeight={240} onClose={() => setTabMenu(null)}>
+                {mobileTabOptions.map(o => (
+                  <MenuItem
+                    key={o.value}
+                    icon={o.icon}
+                    onClick={() => { selectTab(o.value); setTabMenu(null); }}
+                    label={
+                      <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flex: 1, gap: SP.sm }}>
+                        {o.label}
+                        {o.value === tabValue && <Check size={ICON_SIZE.xs} strokeWidth={2.4} style={{ color: C.accent, flexShrink: 0 }} />}
+                      </span>
+                    }
+                  />
+                ))}
+              </UiMenu>
+            )}
+          </span>
+        )}
+
         {/* Вторичные действия: полоса одинаковых кнопок; что не влезло — в «···» */}
-        {collapsible.slice(0, visibleCount).map(c => (
+        {collapsible.slice(0, visibleSecondary).map(c => (
           <span key={c.key} style={{ display: 'flex', flexShrink: 0 }}>{c.node}</span>
         ))}
         {menuItems.length > 0 && (

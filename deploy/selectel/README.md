@@ -323,9 +323,9 @@ systemctl daemon-reload && systemctl enable --now caddy && systemctl restart cad
 ```
 
 Смена домена — правка drop-in и `systemctl restart caddy`; сертификат Caddy получит сам.
-Пути `/hubs/*`, `/api/devices/exec`, `/gw/t/*` идут без буферизации (`flush_interval -1`)
-и без сжатия, таймауты до бэкенда — 24 ч, WebSocket при перезагрузке конфига живут до 1 ч.
-Kestrel — только `http://127.0.0.1:5000` (Р5).
+Пути `/hubs/*`, `/api/devices/exec`, `/gw/t/*` и `/ext/llm/*` идут без буферизации
+(`flush_interval -1`) и без сжатия, таймауты до бэкенда — 24 ч, WebSocket при перезагрузке
+конфига живут до 1 ч. Kestrel — только `http://127.0.0.1:5000` (Р5).
 
 Последней строкой Caddyfile импортирует `/etc/caddy/sites.d/*.caddy` — дополнительные сайты
 площадки, которые несут секреты (хеши `basic_auth`) и поэтому живут только на ВМ. Пустой
@@ -335,6 +335,69 @@ Kestrel — только `http://127.0.0.1:5000` (Р5).
 Сертификат Let's Encrypt (`CN = 87.228.24.16.sslip.io`, издатель `YE1`) выпущен
 2026-12-08, до первого старта бэкенда ответ — 502. Сразу после выпуска пошли сканеры
 по CT-логу (`/.git/HEAD`, `/secrets.json`): адрес публичный с первой минуты.
+
+### Внешний доступ к локальной модели (`/ext/llm`)
+
+Фасад «локальная модель как внешний LLM-провайдер» (Ф4) — `/ext/llm/v1/messages`,
+`/ext/llm/v1/chat/completions`, `/ext/llm/v1/models` под ключом площадки (`x-api-key` или
+`Authorization: Bearer ccsk_…`). В Caddyfile путь `/ext/llm/*` стоит в матчере `@streams`
+рядом с `/hubs/*` и `/gw/t/*`: `flush_interval -1`, `stream_close_delay 1h`,
+`read_timeout`/`write_timeout` 24 ч, без `encode`.
+
+- **Наружу — только бэкенд.** Caddy проксирует `/ext/llm/*` в Kestrel `127.0.0.1:5000`, а не
+  в vLLM. Фасад знает лишь три явных маршрута; служебные ручки движка (`/metrics`,
+  `/tokenize`, `/v1/load_lora_adapter`, `/sleep`, `/is_sleeping`) за ним отвечают 404 и до
+  движка не доходят. Порты vLLM на ВМ наружу не публикуются, отдельного `handle` на движок в
+  Caddyfile нет и не заводится.
+- **Почему без `encode`.** Дельты SSE — десятки байт, сжатие ничего не экономит. Поток без
+  буфера под `encode` держится только поведением версии Caddy: на 2.11.9 контрольный прогон
+  того же стрима через общий `handle` с `encode zstd gzip` пришёл с `Content-Encoding: gzip`, но
+  дельты шли по одной в секунду (сжатие сбрасывается на каждом flush). Регресс в этом месте
+  молча превратил бы стрим в ответ одним куском в конце генерации, поэтому путь держится вне
+  `encode` явно, и клиент получает несжатый `text/event-stream`.
+- **Долгие ответы.** Генерация идёт минутами, поэтому дефолтные таймауты прокси не годятся.
+  Таймауты 24 ч — те же, что у хода.
+
+Чек-лист после правки Caddyfile (на ВМ, `$K` — ключ площадки из вкладки «Доступ» панели
+«Ферма», `$M` — модель из `ExternalLlm:Engines[].Model`):
+
+```bash
+caddy validate --config /etc/caddy/Caddyfile                       # Valid configuration
+B=https://87.228.24.16.sslip.io/ext/llm
+# 1. Статусы — те же, что напрямую на :5000 (200 с ключом, 401 без, 404 на чужую модель)
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $K" $B/v1/models
+# 2. Служебные ручки vLLM снаружи — 404
+for p in metrics tokenize v1/load_lora_adapter sleep; do
+  curl -s -o /dev/null -w "$p %{http_code}\n" -H "Authorization: Bearer $K" $B/$p; done
+# 3. Стрим без буфера и без сжатия: строки с метками времени идут по мере генерации,
+#    в заголовках нет Content-Encoding
+curl -sN -D - -H 'Accept-Encoding: gzip' -H "Authorization: Bearer $K" \
+  -H 'Content-Type: application/json' $B/v1/chat/completions \
+  -d "{\"model\":\"$M\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Расскажи длинную историю\"}]}" \
+  | while IFS= read -r l; do [ -n "$l" ] && echo "$(date +%T.%N | cut -c1-12) ${l:0:60}"; done
+```
+
+**Замеры стенда (2026-12-09).** Стенд на worker: Caddy 2.11.9 (`caddy:2-alpine`, `--network
+host`) с этим Caddyfile; в копии изменены только адрес сайта (`CCS_DOMAIN=http://127.0.0.1:18732`,
+без TLS) и порт бэкенда (`5000` → `5647`). Бэкенд — сборка ветки
+`feat/local-model-external-provider` (фасад Ф4), `ExternalLlm:Enabled=true`. Вместо vLLM —
+эмулятор движка: стрим OpenAI и Anthropic с заданным темпом (дельта раз в N секунд) и
+`/metrics`, отвечающий 200. Эмулятор взят ради точного темпа: замер проверяет прокси (Caddy
+и фасад), а не скорость модели. Прогон на настоящем vLLM — пункт чек-листа выше при выкатке.
+
+| Проверка | Результат |
+|---|---|
+| `caddy validate` | `Valid configuration`; `caddy fmt` — без расхождений |
+| Статусы через Caddy и напрямую на бэкенд | совпали у всех 16 запросов: `messages` и `chat/completions` — 200 с ключом, 401 без ключа, 404 на чужую модель; `GET /v1/models` — 200 |
+| Служебные пути | `/ext/llm/metrics`, `/ext/llm/v1/metrics`, `/ext/llm/tokenize`, `/ext/llm/v1/load_lora_adapter`, `/ext/llm/sleep`, `/ext/llm/is_sleeping` (GET и POST) — 404 и через Caddy, и напрямую; в журнал эмулятора не пришло ни одного обращения к ним |
+| SSE без буфера, 30 с генерации (дельта в секунду) | `chat/completions`: первая строка через 0,02 с, последняя через 30,04 с, разница 30,02 с; `messages`: 0,02 с и 30,04 с, разница 30,03 с |
+| Сжатие на стриме (`Accept-Encoding: gzip, deflate, br, zstd`) | `Content-Type: text/event-stream`, `Transfer-Encoding: chunked`, `Content-Encoding` нет |
+| Контроль: тот же путь через общий `handle` с `encode` | `Content-Encoding: gzip`; дельты шли по мере генерации (первая через 0,03 с, последняя через 10,03 с при 10 с генерации) |
+| Долгая генерация через Caddy, 320 с (160 дельт раз в 2 с), оба протокола параллельно | `chat/completions`: код 200, 162 строки `data:`, финальный `usage` и `[DONE]`, всего 320,10 с, curl exit 0; `messages`: код 200, `message_stop`, всего 320,10 с, curl exit 0. Ошибок в журнале Caddy и бэкенда нет |
+
+Попутно: ответ фасада несёт заголовок `Server` движка (у эмулятора — `BaseHTTP/0.6
+Python/3.12.3`, у vLLM — `uvicorn`), и Caddy его не снимает. Это вопрос фасада, а не
+Caddyfile.
 
 ### Проверка
 

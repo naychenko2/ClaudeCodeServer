@@ -4,6 +4,7 @@
 // из последнего снимка S4; живой скан не запускается.
 
 import type { HygieneSnapshot } from './types';
+import type { HygieneScanProgress } from './useHygieneScan';
 
 const GB = 1024 ** 3;
 
@@ -161,14 +162,47 @@ export function passShort(iso: string | null | undefined): string | null {
   return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}`;
 }
 
+// Время «HH:MM» из миллисекунд часов клиента: «начат в 12:34» (S16)
+export function formatClock(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+// Прошедшее время от момента: «56 с», «3 мин», «1 ч 05 мин» (S16)
+export function formatElapsed(fromMs: number, nowMs: number = Date.now()): string {
+  const s = Math.max(0, Math.round((nowMs - fromMs) / 1000));
+  if (s < 60) return `${s} с`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} мин`;
+  return `${Math.floor(m / 60)} ч ${String(m % 60).padStart(2, '0')} мин`;
+}
+
 // Строка состояния первого экрана: тон (цвет точки/плашки) и текст.
-// Приоритет: скан > пауза > порог диска > DryRun > выключено > включено.
-// Снимка нет — «Инвентарь ещё не собран» (пустое состояние, не ошибка).
+// Приоритет: скан > завершённый скан > пауза > порог диска > DryRun >
+// выключено > включено. Снимка нет — «Инвентарь ещё не собран» (пустое
+// состояние, не ошибка).
+// scan (S16) — стор скана этой страницы: когда клиентский скан известен,
+// строка показывает честные часы («начат в HH:MM · прошло N с») и строку
+// завершения; без стора (скан с другой вкладки/ночной) — прежний текст.
 export function statusLine(
   s: HygieneSnapshot | null,
   scanning: boolean,
+  scan?: HygieneScanProgress | null,
 ): { tone: 'ok' | 'info' | 'warn' | 'bad' | 'muted'; text: string } {
-  if (scanning) return { tone: 'info', text: 'Идёт проход…' };
+  if (scanning) {
+    if (scan?.state === 'running') {
+      return {
+        tone: 'info',
+        text: `Идёт скан, начат в ${formatClock(scan.startedAt)} · прошло ${formatElapsed(scan.startedAt)}`,
+      };
+    }
+    return { tone: 'info', text: 'Идёт проход…' };
+  }
+  // Завершённый в жизни этой страницы скан: понятная строка до следующего скана
+  if (scan?.state === 'done' && scan.finishedAt !== null) {
+    return { tone: 'ok', text: `Скан завершён в ${formatClock(scan.finishedAt)}` };
+  }
   if (!s) return { tone: 'muted', text: 'Инвентарь ещё не собран' };
   if (s.pauseUntil && new Date(s.pauseUntil).getTime() > Date.now()) {
     return { tone: 'warn', text: `Пауза до ${formatWhen(s.pauseUntil)} · проходов не будет` };

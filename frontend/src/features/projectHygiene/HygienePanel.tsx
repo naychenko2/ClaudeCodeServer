@@ -36,9 +36,8 @@ import {
   categoryCleanable, categoryModeLabel, cleanableTotals, diskBar, formatBytes, formatGb,
   formatWhen, idleLabel, passShort, statusLine, triggerLabel,
 } from './format';
-import {
-  getHygieneSnapshot, mergeScanResult, setHygieneSnapshot, useHygieneSnapshot,
-} from './useHygieneSnapshot';
+import { useHygieneSnapshot } from './useHygieneSnapshot';
+import { useHygieneScan } from './useHygieneScan';
 import type { HygieneCleanResult, HygienePlan, HygienePassRecord, HygieneSnapshot, HygieneTreeEntry } from './types';
 
 // Моноширинные числа (объёмы, счётчики)
@@ -140,10 +139,10 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
   const [cleanResult, setCleanResult] = useState<HygieneCleanResult | null>(null);
   // Ошибки действий и признак занятости кнопок
   const [actionError, setActionError] = useState<string | null>(null);
-  const [busyScan, setBusyScan] = useState(false);
-  // Защита от двойного клика: state обновляется асинхронно, два клика до
-  // перерисовки читают один и тот же false — блокируем рефом, не состоянием
-  const busyScanRef = useRef(false);
+  // Состояние скана живёт в модульном сторе (S16): сворачивание рельса
+  // размонтирует панель, но POST /scan и «начат в / прошло N с» переживают
+  // перемонтирование — повторное открытие показывает честный прогресс
+  const scan = useHygieneScan();
   const [busyPlan, setBusyPlan] = useState(false);
   const [busyClean, setBusyClean] = useState(false);
   // Раскрытые проекты (внутри раскрытия «Проекты и причины»)
@@ -166,29 +165,11 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
 
   useEffect(() => { void loadHistory(); }, [loadHistory]);
 
-  const scanning = snapshot?.scan?.state === 'running' || busyScan;
+  const scanning = snapshot?.scan?.state === 'running' || scan.running;
   const paused = !!snapshot?.pauseUntil && new Date(snapshot.pauseUntil).getTime() > Date.now();
-
-  // «Сканировать»: POST /scan → свежий снимок в стор → GET-обновление
-  // (режим, диск, история — их в ответе скана нет). Двойной клик не даёт двух
-  // параллельных POST: кнопка блокируется на busyScan/scanning.
-  const doScan = async (): Promise<void> => {
-    if (busyScanRef.current) return;
-    busyScanRef.current = true;
-    setBusyScan(true);
-    setActionError(null);
-    try {
-      const r = await hygieneApi.scan();
-      setHygieneSnapshot(mergeScanResult(getHygieneSnapshot(), r));
-      await refresh();
-    } catch (e) {
-      const err = e as { body?: { detail?: string }; message?: string } | null;
-      setActionError(err?.body?.detail || err?.message || 'Скан не удался — см. логи сервера');
-    } finally {
-      busyScanRef.current = false;
-      setBusyScan(false);
-    }
-  };
+  // Ошибка скана живёт в сторе (S16) и видна, пока не начат новый скан
+  const scanError = scan.progress?.state === 'error' ? scan.progress.error : null;
+  const displayError = actionError ?? scanError;
 
   // «Сухой прогон»: план ничего не удаляет — только показывает состав
   const doPlan = async (thenClean: boolean): Promise<void> => {
@@ -333,7 +314,7 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
   }
 
   const disk = snapshot?.disk ?? null;
-  const st = statusLine(snapshot, scanning);
+  const st = statusLine(snapshot, scanning, scan.progress);
   const totals = cleanableTotals(snapshot);
   const bar = diskBar(snapshot);
   const categories = snapshot?.categories ?? [];
@@ -357,11 +338,11 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
         padding: isMobile ? SP.lg : SP.md,
       }}
     >
-      {/* Ошибка действия (план/чистка/режим) — баннер с лекарством */}
-      {actionError && (
+      {/* Ошибка действия (скан/план/чистка/режим) — баннер с лекарством */}
+      {displayError && (
         <Notice
-          tone="danger" icon={AlertTriangle} title={actionError}
-          action={actionError.includes('заново')
+          tone="danger" icon={AlertTriangle} title={displayError}
+          action={displayError.includes('заново')
             ? <Button variant="secondary" size={isMobile ? 'md' : 'sm'} onClick={() => { void doPlan(true); }}>Составить план заново</Button>
             : undefined}
         />
@@ -410,7 +391,7 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
           title="Пока нет данных"
           subtitle="Запустите скан — соберём инвентарь и покажем, сколько места можно освободить."
           action={
-            <Button variant="primary" size={isMobile ? 'md' : 'sm'} disabled={busyScan} onClick={() => { void doScan(); }}>
+            <Button variant="primary" size={isMobile ? 'md' : 'sm'} disabled={scan.running} onClick={() => { scan.start(); }}>
               <RefreshCw size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
               Сканировать
             </Button>
@@ -469,9 +450,9 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
           <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
             <Button
               variant="primary" size={isMobile ? 'md' : 'sm'} fullWidth
-              loading={busyScan} disabled={busyPlan || busyClean}
+              loading={scan.running} disabled={busyPlan || busyClean}
               dataTestId="hygiene-scan-btn"
-              onClick={() => { void doScan(); }}
+              onClick={() => { scan.start(); }}
             >
               <RefreshCw size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
               {scanning ? 'Сканируем…' : 'Сканировать'}

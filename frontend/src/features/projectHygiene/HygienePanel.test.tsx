@@ -86,7 +86,8 @@ vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => {}, remove
 const { HygienePanel } = await import('./HygienePanel');
 const { manifest, HYGIENE_PANEL } = await import('./manifest');
 const { setHygieneSnapshot, getHygieneSnapshot } = await import('./useHygieneSnapshot');
-const { hygieneDot, hygieneHint, hygieneMenuStatus } = await import('./format');
+const { resetScanProgress, getScanProgress, startScan } = await import('./useHygieneScan');
+const { hygieneDot, hygieneHint, hygieneMenuStatus, formatClock } = await import('./format');
 const { setMeFromServer, clearMe } = await import('../../lib/defaultPersona');
 const { PANEL_KEYS, PANEL_META, PANEL_HOME, WORKSPACE_KEYS } = await import('../../pages/workspace/panelCatalog');
 const { PanelRail } = await import('../../components/ui/PanelRail');
@@ -207,12 +208,14 @@ beforeEach(() => {
   m.settings.mockReset().mockResolvedValue({ mode: 'On', pauseUntil: null });
   m.reset.mockReset().mockResolvedValue({ mode: 'On', pauseUntil: null });
   setHygieneSnapshot(null);
+  resetScanProgress();
   clearMe();
   mobileMatches = false;
 });
 
 afterEach(() => {
   setHygieneSnapshot(null);
+  resetScanProgress();
   clearMe();
 });
 
@@ -773,6 +776,87 @@ describe('fetchSnapshot: номер запроса', () => {
     await oldPromise;
     // Ответ, начатый раньше, устарел: стор не перезаписан
     expect(getHygieneSnapshot()?.modeSource).toBe('config');
+  });
+});
+
+// ===== S16: прогресс скана переживает сворачивание рельса =====
+// Дефект с прода: скан — минуты; рельс при сворачивании размонтирует панель,
+// локальный useState терял индикатор, повторное открытие показывало «просто».
+// Стор скана (useHygieneScan.ts) живёт вне дерева панели: промис POST и
+// «начат в HH:MM · прошло N с» переживают перемонтирование.
+
+describe('HygienePanel: прогресс скана переживает перемонтирование (S16)', () => {
+  it('свернуть во время скана → открыть снова: «Идёт скан, начат в HH:MM · прошло N с»; после ответа: «Скан завершён в HH:MM»', async () => {
+    let resolveScan!: (v: unknown) => void;
+    m.scan.mockImplementationOnce(() => new Promise(res => { resolveScan = res; }));
+    const first = await mountPanel();
+    const btn = first.root.querySelector('[data-testid="hygiene-scan-btn"]') as HTMLElement;
+    await act(async () => { btn.click(); await Promise.resolve(); });
+    // Рельс свёрнут: панель размонтирована, POST /scan всё ещё в полёте
+    first.unmount();
+    // Повторное открытие: стор жив вне панели — прогресс виден сразу
+    const second = await mountPanel();
+    try {
+      const status = second.root.querySelector('[data-testid="hygiene-status"]') as HTMLElement;
+      const startedAt = getScanProgress()?.startedAt;
+      expect(startedAt).toBeTruthy();
+      // Часы — из стора (Date.now при клике), не выдуманная строка
+      expect(status.textContent).toContain(`Идёт скан, начат в ${formatClock(startedAt!)}`);
+      expect(status.textContent).toMatch(/прошло \d+ с/);
+      // Кнопка показывает «Сканируем…»
+      expect(second.root.querySelector('[data-testid="hygiene-scan-btn"]')!.textContent).toContain('Сканируем');
+      // Сервер ответил: стор перешёл в done, панель на месте
+      await act(async () => {
+        resolveScan({ scannedAt: '2026-12-09T12:00:00Z', state: 'done', trigger: 'manual', categories: [], projects: [] });
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+      });
+      const finishedAt = getScanProgress()?.finishedAt;
+      expect(getScanProgress()?.state).toBe('done');
+      expect((second.root.querySelector('[data-testid="hygiene-status"]') as HTMLElement).textContent)
+        .toContain(`Скан завершён в ${formatClock(finishedAt!)}`);
+      // Свежий снимок в сторе (скан смержен + GET-обновление)
+      expect(getHygieneSnapshot()).toBeTruthy();
+    } finally { second.unmount(); }
+  });
+
+  it('второй вызов startScan во время идущего скана — один POST /scan (страж в сторе)', async () => {
+    let resolveScan!: (v: unknown) => void;
+    m.scan.mockImplementationOnce(() => new Promise(res => { resolveScan = res; }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-scan-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); });
+      // Страж стора сильнее кнопки: повторные вызовы игнорируются
+      await act(async () => { startScan(); startScan(); await Promise.resolve(); });
+      expect(m.scan).toHaveBeenCalledTimes(1);
+      resolveScan({ scannedAt: '2026-12-09T12:00:00Z', state: 'done', trigger: 'manual', categories: [], projects: [] });
+      await act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+    } finally { unmount(); }
+  });
+
+  it('скан упал: ошибка из стора видна в баннере, кнопка не залипает', async () => {
+    m.scan.mockRejectedValueOnce(new Error('диск занят'));
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-scan-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(root.textContent).toContain('диск занят');
+      // Прогресс не «завис»: стор в error, кнопка снова активна
+      expect(getScanProgress()?.state).toBe('error');
+      expect((root.querySelector('[data-testid="hygiene-scan-btn"]') as HTMLButtonElement).disabled).toBe(false);
+    } finally { unmount(); }
+  });
+
+  it('возврат после перезагрузки страницы (стор пуст): свежий снимок без «зависшего» прогресса', async () => {
+    // Стор сброшен (как при перезагрузке): панель показывает обычный снимок,
+    // строка «Идёт скан» не появляется из ничего
+    const { root, unmount } = await mountPanel();
+    try {
+      const status = root.querySelector('[data-testid="hygiene-status"]') as HTMLElement;
+      expect(status.textContent).not.toContain('Идёт скан');
+      expect(status.textContent).not.toContain('Скан завершён');
+      expect(getScanProgress()).toBeNull();
+    } finally { unmount(); }
   });
 });
 

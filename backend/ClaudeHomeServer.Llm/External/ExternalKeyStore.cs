@@ -40,9 +40,6 @@ public sealed class ExternalKeyStore
     /// <summary>Длина id ключа в символах base32 (8 символов = 40 бит).</summary>
     public const int KeyIdChars = 8;
 
-    /// <summary>Сколько символов секрета показывает префикс (для узнавания ключа в списке).</summary>
-    public const int PrefixChars = 8;
-
     /// <summary>Как часто lastUsedAt доходит до диска: внешний клиент стучится постоянно.</summary>
     public static readonly TimeSpan LastUsedPersistInterval = TimeSpan.FromMinutes(1);
 
@@ -125,7 +122,9 @@ public sealed class ExternalKeyStore
         {
             Id = id,
             Name = normalized,
-            Prefix = secret[..PrefixChars],
+            // Префикс — метка «ccsk_<id>», а не часть секрета (хвост ревью Ф2, п.1):
+            // 8 символов секрета ≈ 48 бит из 256 уходили в открытый keys.json и DTO списка.
+            Prefix = $"{KeyTag}_{id}",
             Hash = HashSecret(secret),
             CreatedAt = _time.GetUtcNow().UtcDateTime,
             CreatedBy = createdBy,
@@ -189,12 +188,18 @@ public sealed class ExternalKeyStore
         }
     }
 
-    /// <summary>Правка квот ключа (null — снять потолок). false — ключа нет; сбой записи —
-    /// ExternalKeyStoreWriteException с откатом памяти.</summary>
-    public bool UpdateLimits(string id, long? monthlyTokenLimit, long? dailyTokenLimit)
+    /// <summary>
+    /// Правка квот ключа. Поле — ТРИСОСТОЯНИЕ <see cref="QuotaPatch"/> (хвост ревью Ф2,
+    /// п.5): Unspecified — поле не прислано, значение остаётся прежним; Clear — явный null,
+    /// снять потолок; Set — поставить потолок. false — ключа нет; сбой записи —
+    /// ExternalKeyStoreWriteException с откатом памяти.
+    /// </summary>
+    public bool UpdateLimits(string id, QuotaPatch monthlyTokenLimit, QuotaPatch dailyTokenLimit)
     {
-        if (monthlyTokenLimit is < 0) throw new InvalidOperationException("Месячная квота не может быть отрицательной");
-        if (dailyTokenLimit is < 0) throw new InvalidOperationException("Суточная квота не может быть отрицательной");
+        if (monthlyTokenLimit.Specified && monthlyTokenLimit.Value < 0)
+            throw new InvalidOperationException("Месячная квота не может быть отрицательной");
+        if (dailyTokenLimit.Specified && dailyTokenLimit.Value < 0)
+            throw new InvalidOperationException("Суточная квота не может быть отрицательной");
 
         lock (_lock)
         {
@@ -203,8 +208,8 @@ public sealed class ExternalKeyStore
 
             var prevMonthly = record.MonthlyTokenLimit;
             var prevDaily = record.DailyTokenLimit;
-            record.MonthlyTokenLimit = monthlyTokenLimit;
-            record.DailyTokenLimit = dailyTokenLimit;
+            record.MonthlyTokenLimit = monthlyTokenLimit.Specified ? monthlyTokenLimit.Value : prevMonthly;
+            record.DailyTokenLimit = dailyTokenLimit.Specified ? dailyTokenLimit.Value : prevDaily;
             try
             {
                 PersistLocked();
@@ -281,10 +286,13 @@ public sealed class ExternalKeyStore
         var now = _time.GetUtcNow().UtcDateTime;
         if (_lastUsedPersistedAt.TryGetValue(record.Id, out var last)
             && now - last < LastUsedPersistInterval) return;
-        _lastUsedPersistedAt[record.Id] = now;
         try
         {
             PersistLocked();
+            // Метка — ПОСЛЕ успешной записи (хвост ревью Ф2, п.3): сбой раньше ставил метку
+            // и блокировал повтор на целый интервал — один transient-сбой замораживал
+            // отметку lastUsedAt на минуту.
+            _lastUsedPersistedAt[record.Id] = now;
         }
         catch (Exception ex)
         {
@@ -311,17 +319,13 @@ public sealed class ExternalKeyStore
     private void Load()
     {
         if (!File.Exists(_keysPath)) return;
-        try
-        {
-            var loaded = JsonSerializer.Deserialize<List<ExternalApiKey>>(File.ReadAllText(_keysPath), JsonOpts);
-            if (loaded is not null) _keys = loaded;
-        }
-        catch (Exception ex)
-        {
-            // Битый файл — ни одного живого ключа: фасад отвечает 401 на всё. Исключение
-            // наружу не летит: стор читается на старте контейнера.
-            _log?.LogWarning(ex, "Не удалось прочитать {Path}, продолжаю без ключей", _keysPath);
-        }
+        // Чтение через JsonFileStore.Load (как DeviceRegistry, хвост ревью Ф2, п.2): битый
+        // файл не затирается следующим Save безвозвратно — уцелевшие записи поднимаются
+        // поэлементно с копией .partial-*.bak, целиком битый уносится в .corrupt-*.bak
+        // с откатом на бэкап и алертом DataLossSink. Исключение наружу не летит: стор
+        // читается на старте контейнера.
+        var loaded = JsonFileStore.Load<List<ExternalApiKey>>(_keysPath, JsonOpts, _log);
+        if (loaded is not null) _keys = loaded;
     }
 
     // ─── Формат ключа ────────────────────────────────────────────────────────────────
@@ -427,10 +431,30 @@ public sealed class ExternalKeyStore
         catch (TimeZoneNotFoundException)
         {
             // Без tzdata (урезанные образы) граница периода не критична для чтения расхода:
-            // откат на UTC-дату сдвигает только полночь по МСК.
-            return DateTime.UtcNow.ToString("yyyy-MM-dd");
+            // откат на UTC-дату сдвигает только полночь по МСК. Часы — из _time, не из
+            // системного DateTime.UtcNow (хвост ревью Ф2, п.4): при фейковых часах в тестах
+            // файл usage читался бы по другой дате.
+            return _time.GetUtcNow().UtcDateTime.ToString("yyyy-MM-dd");
         }
     }
+}
+
+/// <summary>
+/// Три-состояние поля квоты в PATCH ключа (хвост ревью Ф2, п.5): «поле не прислано»
+/// раньше сливалось с «явный null», и клиент, правивший только месячную квоту, молча
+/// снимал суточную. Unspecified — не прислано, значение не меняется; Clear — явный null,
+/// снять потолок; Set — поставить потолок.
+/// </summary>
+public readonly record struct QuotaPatch(bool Specified, long? Value)
+{
+    /// <summary>Поле не прислано — значение не меняется.</summary>
+    public static readonly QuotaPatch Unspecified = new(false, null);
+
+    /// <summary>Явный null — снять потолок.</summary>
+    public static QuotaPatch Clear() => new(true, null);
+
+    /// <summary>Поставить потолок.</summary>
+    public static QuotaPatch Set(long value) => new(true, value);
 }
 
 /// <summary>Сбой записи стора ключей на диск: память уже откатана вызывающим, контроллер
@@ -445,7 +469,8 @@ public sealed class ExternalApiKey
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
 
-    /// <summary>Первые символы секрета — для узнавания ключа в списке без раскрытия.</summary>
+    /// <summary>Метка ключа «ccsk_&lt;id&gt;» — для узнавания в списке; часть секрета сюда
+    /// не входит (хвост ревью Ф2, п.1).</summary>
     public string Prefix { get; set; } = "";
 
     /// <summary>SHA-256-хеш (hex) секрета.</summary>

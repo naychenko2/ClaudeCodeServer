@@ -179,6 +179,33 @@ public sealed class ExternalLlmKeysControllerTests : IClassFixture<TestWebApplic
     }
 
     [Fact]
+    public async Task Patch_OnlyMonthlyLimit_DailyUntouched()
+    {
+        // Хвост ревью Ф2, п.5: отсутствие поля в теле ≠ явный null. Клиент, приславший
+        // только monthlyTokenLimit, больше не снимает молча суточный лимит.
+        var client = Admin();
+        var id = await IssueAsync(client, "частичная правка");
+
+        var both = await client.PatchAsJsonAsync($"/api/admin/external-llm/keys/{id}",
+            new { monthlyTokenLimit = 500, dailyTokenLimit = 50L });
+        both.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var response = await client.PatchAsJsonAsync($"/api/admin/external-llm/keys/{id}",
+            new { monthlyTokenLimit = 700 });
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var record = await response.Content.ReadFromJsonAsync<JsonElement>();
+        record.GetProperty("monthlyTokenLimit").GetInt64().Should().Be(700);
+        record.GetProperty("dailyTokenLimit").GetInt64().Should().Be(50); // не снят
+
+        // Пустое тело — ни один лимит не меняется.
+        var empty = await client.PatchAsJsonAsync($"/api/admin/external-llm/keys/{id}", new { });
+        empty.StatusCode.Should().Be(HttpStatusCode.OK);
+        var after = await empty.Content.ReadFromJsonAsync<JsonElement>();
+        after.GetProperty("monthlyTokenLimit").GetInt64().Should().Be(700);
+        after.GetProperty("dailyTokenLimit").GetInt64().Should().Be(50);
+    }
+
+    [Fact]
     public async Task Usage_ReturnsZeroesBeforeFirstRequest()
     {
         var client = Admin();

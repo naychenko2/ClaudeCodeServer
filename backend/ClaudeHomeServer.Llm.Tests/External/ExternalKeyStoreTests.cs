@@ -42,18 +42,19 @@ public sealed class ExternalKeyStoreTests : IDisposable
         issued.FullKey.Should().MatchRegex(KeyFormat);
         issued.Key.Id.Should().HaveLength(ExternalKeyStore.KeyIdChars);
         issued.Key.Name.Should().Be("Площадка А");
-        issued.Key.Prefix.Should().HaveLength(ExternalKeyStore.PrefixChars);
+        // Префикс — метка «ccsk_<id>», а не часть секрета (хвост ревью Ф2, п.1).
+        issued.Key.Prefix.Should().Be($"ccsk_{issued.Key.Id}");
         issued.Key.Hash.Should().HaveLength(64); // SHA-256 hex
         issued.Key.MonthlyTokenLimit.Should().Be(1_000_000);
         issued.Key.DailyTokenLimit.Should().Be(50_000);
         issued.Key.AllowedModels.Should().Equal("qwen3.8-27b");
 
-        // Секрет в файле не живёт: ни целиком, ни по частям — только хеш и префикс.
+        // Секрет в файле не живёт: ни целиком, ни по частям — только хеш и метка-префикс
+        // «ccsk_<id>» (часть секрета в префикс больше не входит, хвост ревью Ф2, п.1).
         var json = File.ReadAllText(KeysPath);
         json.Should().Contain(issued.Key.Hash);
         json.Should().NotContain(issued.FullKey);
         json.Should().NotContain(issued.FullKey.Split('_', 3)[2]);
-        json.Should().NotContain("ccsk_");
     }
 
     [Fact]
@@ -74,6 +75,40 @@ public sealed class ExternalKeyStoreTests : IDisposable
         var reopened = CreateStore();
         reopened.List().Should().ContainSingle(k => k.Id == issued.Key.Id);
         reopened.Authenticate(issued.FullKey).Should().NotBeNull();
+    }
+
+    [Fact]
+    public void Load_CorruptKeysJson_MovedAsideNotOverwritten()
+    {
+        // Хвост ревью Ф2, п.2: чтение через JsonFileStore.Load — целиком битый файл
+        // уносится в .corrupt-*.bak, а не затирается следующим Save безвозвратно.
+        Directory.CreateDirectory(Path.Combine(_dir, "external-llm"));
+        File.WriteAllText(KeysPath, "{ это не json");
+
+        var store = CreateStore();
+        store.List().Should().BeEmpty(); // старт без ключей, без исключения наружу
+
+        var dir = Path.Combine(_dir, "external-llm");
+        Directory.GetFiles(dir, "keys.json.corrupt-*.bak").Should().NotBeEmpty();
+        File.Exists(KeysPath).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Load_PartiallyCorruptKeysJson_SurvivorsLoadedWithPartialBackup()
+    {
+        // Битая запись стоит только себя: уцелевшие поднимаются, файл остаётся на месте,
+        // полный исходник копируется рядом (.partial-*.bak) — иначе первый же Save
+        // затёр бы пропущенные записи безвозвратно.
+        Directory.CreateDirectory(Path.Combine(_dir, "external-llm"));
+        File.WriteAllText(KeysPath, """
+            [ { "id": "битый", "createdAt": "не дата" }, { "id": "живой", "createdAt": "2026-01-01T00:00:00Z" } ]
+            """);
+
+        var store = CreateStore();
+        store.List().Should().ContainSingle(k => k.Id == "живой");
+
+        File.Exists(KeysPath).Should().BeTrue();
+        Directory.GetFiles(Path.Combine(_dir, "external-llm"), "keys.json.partial-*.bak").Should().NotBeEmpty();
     }
 
     // ─── Проверка ключа ─────────────────────────────────────────────────────────────
@@ -144,6 +179,29 @@ public sealed class ExternalKeyStoreTests : IDisposable
         (store.DiskWrites - writesAfterIssue).Should().Be(2);
     }
 
+    [Fact]
+    public void LastUsedAt_WriteFailure_DoesNotBlockRetryWithinInterval()
+    {
+        // Хвост ревью Ф2, п.3: метка троттла ставится ПОСЛЕ успешной записи. Раньше
+        // сбой записи lastUsedAt блокировал повтор на целый интервал — один
+        // transient-сбой замораживал отметку на минуту.
+        var time = new MutableTime(new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero));
+        var store = CreateStore(time);
+        var issued = store.Issue("троттл-сбой", null, null, null, null, null);
+        var writesAfterIssue = store.DiskWrites;
+
+        // keys.json — КАТАЛОГ: запись на диск проваливается (File.Move поверх каталога).
+        File.Delete(KeysPath);
+        Directory.CreateDirectory(KeysPath);
+        store.Authenticate(issued.FullKey).Should().NotBeNull(); // проверка ключа от сбоя не зависит
+        (store.DiskWrites - writesAfterIssue).Should().Be(0);
+
+        // Файл восстановлен, ТА ЖЕ минута: повтор пишется — сбой метку не поставил.
+        Directory.Delete(KeysPath);
+        store.Authenticate(issued.FullKey).Should().NotBeNull();
+        (store.DiskWrites - writesAfterIssue).Should().Be(1);
+    }
+
     // ─── Правка лимитов ─────────────────────────────────────────────────────────────
 
     [Fact]
@@ -152,13 +210,34 @@ public sealed class ExternalKeyStoreTests : IDisposable
         var store = CreateStore();
         var issued = store.Issue("лимиты", null, null, 100, 10, null);
 
-        store.UpdateLimits(issued.Key.Id, 200, null).Should().BeTrue();
+        // Clear — явный null, снять потолок; Set(200) — поставить.
+        store.UpdateLimits(issued.Key.Id, QuotaPatch.Set(200), QuotaPatch.Clear()).Should().BeTrue();
         var record = store.List().Single();
         record.MonthlyTokenLimit.Should().Be(200);
-        record.DailyTokenLimit.Should().BeNull(); // null — снять потолок
+        record.DailyTokenLimit.Should().BeNull();
 
-        store.UpdateLimits("нет-такого", 1, 1).Should().BeFalse();
-        var act = () => store.UpdateLimits(issued.Key.Id, -5, null);
+        // Unspecified — поле не прислано (хвост ревью Ф2, п.5): значение НЕ меняется.
+        store.UpdateLimits(issued.Key.Id, QuotaPatch.Unspecified, QuotaPatch.Unspecified).Should().BeTrue();
+        record = store.List().Single();
+        record.MonthlyTokenLimit.Should().Be(200);
+        record.DailyTokenLimit.Should().BeNull();
+
+        // Только месячная квота — суточная (снятый потолок) остаётся снятой, а не «не менялась».
+        store.UpdateLimits(issued.Key.Id, QuotaPatch.Set(300), QuotaPatch.Unspecified).Should().BeTrue();
+        record = store.List().Single();
+        record.MonthlyTokenLimit.Should().Be(300);
+        record.DailyTokenLimit.Should().BeNull();
+
+        // Clear в месячной + Set в суточной.
+        store.UpdateLimits(issued.Key.Id, QuotaPatch.Clear(), QuotaPatch.Set(7)).Should().BeTrue();
+        record = store.List().Single();
+        record.MonthlyTokenLimit.Should().BeNull();
+        record.DailyTokenLimit.Should().Be(7);
+
+        store.UpdateLimits("нет-такого", QuotaPatch.Set(1), QuotaPatch.Set(1)).Should().BeFalse();
+        var act = () => store.UpdateLimits(issued.Key.Id, QuotaPatch.Set(-5), QuotaPatch.Unspecified);
+        act.Should().Throw<InvalidOperationException>();
+        act = () => store.UpdateLimits(issued.Key.Id, QuotaPatch.Unspecified, QuotaPatch.Set(-5));
         act.Should().Throw<InvalidOperationException>();
     }
 

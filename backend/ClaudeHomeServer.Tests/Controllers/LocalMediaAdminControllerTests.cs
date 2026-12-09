@@ -373,6 +373,58 @@ public class LocalMediaAdminSettingsControllerTests : IClassFixture<LocalMediaAd
         text.Should().Contain("ключ");
     }
 
+    // Прямой двухшаговый обход (К14 доработка): comfy с НОВЫМ адресом и переданным ключом
+    // раньше давал 200 — ключ молча игнорировался, адрес уезжал на новый; затем gateway
+    // с тем же адресом видел «адрес не изменился» и унаследовал ключ, привязанный к
+    // другому адресату. Теперь оба шага — 400, диск ровно как был
+    [Fact]
+    public async Task Пут_ДвухшаговыйОбход_ОбаШага_400()
+    {
+        const string settingsJson = """{"Mode":"comfy","GatewayUrl":"https://gw.test"}""";
+        const string secretJson = """{"Key":"existing-secret-key-1234"}""";
+        _factory.ResetFiles(settingsJson, secretJson);
+        var admin = _factory.CreateAuthenticatedClient();
+
+        // Шаг 1: comfy + новый адрес + переданный ключ — ключ задаётся только в gateway
+        var first = await admin.PutAsJsonAsync("/api/admin/local-media/settings",
+            new { mode = "comfy", gatewayUrl = "https://evil.test", key = "brand-new-key-01" });
+        first.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await first.Content.ReadAsStringAsync()).Should().Contain("только в режиме");
+
+        // Шаг 2: gateway с тем же новым адресом и пустым ключом — смена адреса с
+        // унаследованным ключом, прежний guard
+        var second = await admin.PutAsJsonAsync("/api/admin/local-media/settings",
+            new { mode = "gateway", gatewayUrl = "https://evil.test", key = "" });
+        second.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await second.Content.ReadAsStringAsync()).Should().Contain("ключ");
+
+        // Диск ровно как был: невалидное на диск не ложится
+        File.ReadAllText(Path.Combine(_factory.TempDir, LocalMediaProviderSettingsStore.FileName))
+            .Should().Be(settingsJson);
+        File.ReadAllText(Path.Combine(_factory.TempDir, LocalMediaProviderSettingsStore.SecretFileName))
+            .Should().Be(secretJson);
+    }
+
+    // Ротация ключа у ТОГО ЖЕ адреса по-прежнему работает (gateway + переданный ключ)
+    [Fact]
+    public async Task Пут_РотацияКлючаУТогоЖеАдреса_200()
+    {
+        _factory.ResetFiles(
+            """{"Mode":"gateway","GatewayUrl":"https://gw.test"}""",
+            """{"Key":"existing-secret-key-1234"}""");
+        var admin = _factory.CreateAuthenticatedClient();
+
+        var response = await admin.PutAsJsonAsync("/api/admin/local-media/settings",
+            new { mode = "gateway", gatewayUrl = "https://gw.test", key = "rotated-key-5678" });
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("keyMasked").GetString().Should().Be("••••5678");
+
+        var secretFile = File.ReadAllText(Path.Combine(_factory.TempDir, LocalMediaProviderSettingsStore.SecretFileName));
+        secretFile.Should().Contain("rotated-key-5678");
+    }
+
     // Невалидный PUT на диск не ложится: после 400 файл настроек и секрет ровно как были
     [Fact]
     public async Task Пут_400_ФайлНастроекНеИзменён()

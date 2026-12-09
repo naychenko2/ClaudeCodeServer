@@ -408,6 +408,9 @@ public static class SessionCoreRegistration
             sp.GetRequiredService<ChatWorktree>(),
             sp.GetService<PromptSnapshotStore>(),
             sp.GetRequiredService<Lazy<ReviewTreePool?>>(),
+            // C1b2: стор задач для снимка волны в логе удаления; optional — без него
+            // снимок откатывается к сохранённым полям (как и раньше).
+            sp.GetService<ClaudeHomeServer.Services.Tasks.TaskManager>(),
             sp.GetRequiredService<ClaudeHomeServer.Services.Turn.ITurnEventBus>(),
             sp.GetRequiredService<ILogger<ChatDeletion>>()));
         return services;

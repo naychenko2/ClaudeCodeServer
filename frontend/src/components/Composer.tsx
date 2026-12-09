@@ -19,7 +19,7 @@ import { USAGE } from '../lib/models';
 import { TeamDrawer } from '../features/team/TeamDrawer';
 import {
   DEFAULT_TEAM_SETTINGS, buildTeamTurnText, teamMechanic,
-  type TeamMechanicId, type TeamMechanicSettings,
+  type TeamChatKind, type TeamMechanicId, type TeamMechanicSettings,
 } from '../features/team/teamMechanics';
 import { TeamImplementBadge } from '../features/team/TeamImplementBadge';
 import { teamImplementModeLocked, TEAM_IMPLEMENT_MODE_LOCKED_TOOLTIP } from '../lib/teamImplement';
@@ -145,9 +145,16 @@ export interface ComposerProps {
   onDisableTeamImplement?: () => void | Promise<void>;
   // «Остановить» прогон: режим остаётся включённым, новые волны не стартуют
   onStopTeamImplement?: () => void | Promise<void>;
-  // Включение режима из карточки механики «Командная реализация»: состав (пустой =
+  // Включение режима из карточки механики «Запустить фичу командой»: состав (пустой =
   // вся команда проекта) и авто-волны. Без обработчика карточка ничего не делает
   onEnableTeamImplement?: (opts: { autoWaves: boolean; executorPersonaIds: string[] }) => void | Promise<void>;
+  // Чат — ключевой чат фичи (curator/key в индексе фич, режима штаба нет). Рабочие
+  // механики-одноходовки в нём скрыты, как и в штабе (ADR-043 П9); undefined — обычный чат
+  isFeatureKeyChat?: boolean;
+  // Фича, к которой привязан штаб (B1): id эпика из REST-снимка сессии — строка «Фича»
+  // в поповере бейджа. Читается из Session.teamImplement, а не из live-состояния:
+  // live-событие team_implement поле не несёт
+  teamFeatureId?: string | null;
   // Чат внутри проекта: вне проекта у режима нет команды по умолчанию
   isProjectChat?: boolean;
   // Онбординг-интервью (Session.onboardingKind): команды в чате ещё нет, поэтому
@@ -681,6 +688,8 @@ function AdultComposer({
   onDisableTeamImplement,
   onStopTeamImplement,
   onEnableTeamImplement,
+  isFeatureKeyChat = false,
+  teamFeatureId = null,
   isProjectChat = false,
   // ADR-016 §3.4: проект чата — для гейта отправки. Если exec недоступна
   // (например, локальный проект с офлайн-устройством), поле ввода блокируется
@@ -933,6 +942,10 @@ function AdultComposer({
   const [teamSettings, setTeamSettings] = useState<TeamMechanicSettings>(DEFAULT_TEAM_SETTINGS);
   // «Обсудить с командой» — взрослая механика: у детского набора её нет вовсе
   const canDiscuss = !!sessionId && !onboarding && !childSet;
+  // Контекст чата для меню механик (ADR-043 П9): штаб / ключевой чат фичи / обычный —
+  // единственный вход скрытия рабочих одноходовок. teamImplement приходит уже
+  // нормализованным (ChatPanel отдаёт null при выключенном режиме)
+  const teamChatKind: TeamChatKind = teamImplement ? 'staff' : isFeatureKeyChat ? 'key' : 'normal';
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // Флаг «последнее изменение text пришло из голосовой диктовки». В useEffect по text
   // проверяется: если стоит — докручиваем textarea до конца. Флаг, а не ветка в эффекте
@@ -2024,6 +2037,7 @@ function AdultComposer({
       pulse={teamWavePulse}
       sessionId={sessionId}
       personas={personasById}
+      featureId={teamFeatureId}
       onToggleAuto={onToggleTeamImplementAuto}
       onDisable={onDisableTeamImplement}
       onStop={onStopTeamImplement}
@@ -2805,6 +2819,7 @@ function AdultComposer({
         <TeamDrawer
           open={teamOpen}
           mech={teamMech}
+          chat={teamChatKind}
           settings={teamSettings}
           candidates={mentionable}
           availableSkills={skills.map(s => s.name)}

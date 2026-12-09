@@ -74,6 +74,83 @@ public static class TeamProtocolMarkers
         return note.Length == 0 ? null : note;
     }
 
+    // === Исход обсуждения (D1, ADR-043 §1.6) ===
+    // Обсуждающие механики (discuss, panel, consensus, interview, review, redteam, trace, sci)
+    // обязаны кончиться исходом: фича заведена (`<team:outcome feature="{epicId}"/>`) или явный
+    // отказ (`<team:outcome declined>причина</team:outcome>`). Нет исхода — сервер ставит
+    // карточку DiscussionOutcome (TeamTurnCompletionService), молча обсуждение не кончается.
+    // Разбор — как у прочих маркеров: вне код-блоков (модель любит цитировать протокол примером).
+
+    /// <summary>
+    // Исход обсуждения: Declined=false — фича заведена (FeatureId — id эпика из маркера),
+    // Declined=true — явный отказ (Text — причина). Самодостаточная запись результата хода.
+    /// </summary>
+    public sealed record TeamDiscussionOutcome(bool Declined, string? FeatureId, string Text);
+
+    // Маркер исхода «фича заведена»: `<team:outcome feature="epicId"/>` — самодостаточный тег
+    // с атрибутом. Эпик берётся из атрибута как есть (формат id задач — белый список трекера).
+    private static readonly Regex OutcomeFeatureRegex =
+        new(@"<team:outcome\s+feature=""([^""]+)""\s*/>", RegexOptions.Compiled);
+    // Маркер исхода «отказ»: `<team:outcome declined>причина</team:outcome>` — парный.
+    // Закрытие по имени терпится (XML-привычка модели) — как у прочих парных маркеров.
+    private static readonly Regex OutcomeDeclinedOpenTagRegex =
+        new(@"<team:outcome\s+declined>", RegexOptions.Compiled);
+    private static readonly Regex OutcomeDeclinedCloseTagRegex =
+        new(@"</team(?::outcome)?>", RegexOptions.Compiled);
+
+    /// <summary>
+    // Разбор исхода обсуждения из текста хода. null — исхода нет (карточку ставит сервер).
+    // Приоритет — самодостаточный тег (feature): он короче и не требует закрытия; затем парный
+    // (declined). Процитированный в ```-примере маркер исходом не считается.
+    /// </summary>
+    public static TeamDiscussionOutcome? ParseDiscussionOutcome(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var ranges = GetCodeBlockRanges(text);
+        // Самодостаточный тег <team:outcome feature="…"/> — целиком вне код-блоков
+        foreach (Match m in OutcomeFeatureRegex.Matches(text))
+            if (IsRangeOutsideCode(ranges, m.Index, m.Index + m.Length))
+                return new TeamDiscussionOutcome(false, m.Groups[1].Value, "");
+        // Парный тег <team:outcome declined>…</team:outcome> — оба тега вне код-блоков
+        if (FindPairedMarkerOutsideCode(text, OutcomeDeclinedOpenTagRegex, OutcomeDeclinedCloseTagRegex)
+                is { } found)
+        {
+            var (openEnd, closeStart, _, _) = found;
+            return new TeamDiscussionOutcome(true, null, text[openEnd..closeStart].Trim());
+        }
+        return null;
+    }
+
+    // Обсуждающие механики (ADR-043 §1.6): их ход обязан кончиться исходом обсуждения.
+    // Префиксы текста хода — зеркало DETECT_PREFIXES/DISCUSS_PREFIX из frontend/teamMechanics.ts
+    // (buildTeamTurnText). Рабочие механики (autopilot, qa, implement, implementMode) сюда НЕ
+    // входят: они не «обсуждение», а исполнение, и исхода обсуждения от них не ждут.
+    private static readonly string[] DiscussionMechanicPrefixes =
+    [
+        "Обсуди со мной и командой вопрос", // discuss
+        "/panel-of-experts",                // panel
+        "/oh-my-claudecode:ralplan",        // consensus
+        "/oh-my-claudecode:deep-interview", // interview
+        "/review-consilium",                // review
+        "/red-team",                        // redteam
+        "/oh-my-claudecode:trace",          // trace
+        "/oh-my-claudecode:sciomc",         // sci
+    ];
+
+    /// <summary>
+    // Ход запускал обсуждающую механику (текст пользовательского сообщения — обвязка
+    // buildTeamTurnText). По этому признаку конец хода механики отличает исход обсуждения
+    // от произвольного хода штаба.
+    /// </summary>
+    public static bool IsDiscussionMechanic(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var trimmed = text.TrimStart();
+        foreach (var prefix in DiscussionMechanicPrefixes)
+            if (trimmed.StartsWith(prefix, StringComparison.Ordinal)) return true;
+        return false;
+    }
+
     // Маркер разговора (M6): `<team:talk/>` — координатор честно разобрал сообщение человека:
     // работы нет, файлы менять не нужно. Легальный выход из интервью без плана — по голому
     // тексту бэкенд не отличит такой ответ от молчаливого тупика (stall-гард). Разбор — как
@@ -176,6 +253,8 @@ public static class TeamProtocolMarkers
         text = RemovePairedMarkers(text, EscalateOpenTagRegex, EscalateCloseTagRegex);
         text = RemovePairedMarkers(text, WorkOpenTagRegex, WorkCloseTagRegex);
         text = RemovePairedMarkers(text, ResolvedOpenTagRegex, ResolvedCloseTagRegex);
+        // Исход обсуждения «отказ» (D1) — парный, вырезается тем же позиционным поиском пары
+        text = RemovePairedMarkers(text, OutcomeDeclinedOpenTagRegex, OutcomeDeclinedCloseTagRegex);
         // Остальное (самозакрывающиеся маркеры, осиротевшие закрывающие теги) — по-прежнему
         // посегментно: только вне код-блоков, процитированный в примере протокол не трогаем.
         var sb = new StringBuilder(text.Length);
@@ -208,6 +287,9 @@ public static class TeamProtocolMarkers
         if (text.Length == 0 || !text.Contains('<')) return text;
         text = TalkMarkerRegex.Replace(text, "");
         text = NoReplyMarkerRegex.Replace(text, "");
+        // Исход обсуждения «фича заведена» (D1) — самодостаточный тег; StripUnpairedMarkers
+        // вызывается только на сегментах ВНЕ код-блоков, процитированный пример не трогаем
+        text = OutcomeFeatureRegex.Replace(text, "");
         text = StopSignalMarkerRegex.Replace(text, "");
         text = OrphanCloserRegex.Replace(text, "");
         return text;
@@ -268,6 +350,9 @@ public static class TeamProtocolMarkers
     [
         "<escalate:deviation>", "<escalate:check>", "<escalate:decision>", "<escalate:clarify>",
         "<team:work>", "<team:resolved>",
+        // Исход обсуждения (D1): обе формы начинаются с «<team:outcome» (feature="…"/> и
+        // declined>), поэтому в список префиксов входит общая открывающая часть
+        "<team:outcome",
         // Самозакрывающийся маркер молчания целиком: любой его префикс («<n», «<no-repl»,
         // «<no-reply/») ещё может дорасти до маркера — до этого показывать хвост нельзя
         NoReplyMarker,
@@ -284,8 +369,9 @@ public static class TeamProtocolMarkers
                 return true;
         // У `<team:talk/>` и `<no-reply/>` пробелы перед `/>` не фиксированы регэкспом разбора —
         // сюда попадает только незавершённый префикс (полный маркер уже вырезан
-        // StripTeamProtocolMarkers)
-        return Regex.IsMatch(tail, @"^<(?:team:talk|no-reply)\s*/?$");
+        // StripTeamProtocolMarkers). Хвост, равный ЦЕЛИКОМ «<team:outcome», — незавершённый
+        // исход обсуждения (D1): цикл выше его не берёт (длина не строго больше), ловит регэксп
+        return Regex.IsMatch(tail, @"^<(?:team:talk|no-reply|team:outcome)\s*/?$");
     }
 
     // Обрезает с хвоста текста потенциально незавершённый маркер (см. IsAmbiguousMarkerTail).
@@ -310,6 +396,8 @@ public static class TeamProtocolMarkers
     [
         "<escalate:deviation>", "<escalate:check>", "<escalate:decision>", "<escalate:clarify>",
         "<team:work>", "<team:resolved>", "<team:talk", "<no-reply",
+        // Исход обсуждения (D1): открытая открывающая часть прячется до закрытия маркера
+        "<team:outcome",
         ChildSafetyPrompts.StopSignalOpen,
     ];
 

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Clock, Gauge, ListChecks, Pause, Power, RotateCw, Users, Zap } from 'lucide-react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { AlertTriangle, Clock, Gauge, ListChecks, Milestone, Pause, Power, RotateCw, Users, Zap } from 'lucide-react';
 import type { Persona, SessionTeamImplement, TeamWaveLiveness, TeamWavePulse, TeamWaveSnapshot } from '../../types';
 import { C, FS, FONT, R, MODAL_W, SHADOW } from '../../lib/design';
 import { Button, ConfirmDialog, Menu, Modal } from '../../components/ui';
@@ -10,7 +10,7 @@ import {
   teamImplementBadgeAt, teamImplementModeHeld,
   TEAM_IMPLEMENT_DESCRIPTION, TEAM_IMPLEMENT_AUTO_TITLE,
   TEAM_IMPLEMENT_DISABLE_TITLE, TEAM_IMPLEMENT_DISABLE_TEXT,
-  TEAM_IMPLEMENT_NO_CODE_ON, TEAM_IMPLEMENT_NO_CODE_OFF, TEAM_IMPLEMENT_MODE_HELD,
+  TEAM_IMPLEMENT_MODE_HELD,
   TEAM_IMPLEMENT_STOP_TITLE, TEAM_IMPLEMENT_STOP_TEXT, TEAM_IMPLEMENT_STOPPED_HINT,
   teamPulseMeaning, teamPulseStage, teamWaveTaskStatusLabel, teamWaveTaskRunningLabel, teamWaveTasksSorted,
   isTeamWavePulseStale,
@@ -21,6 +21,8 @@ import {
   TEAM_TURN_RESTART_DAMAGED_TITLE, TEAM_TURN_RESTART_DAMAGED_CONFIRM, TEAM_TURN_RESTART_DAMAGED_CANCEL,
 } from '../../lib/teamImplement';
 import { useOnline } from '../../hooks/useOnline';
+import { ensureTasksLoaded, useTasks } from '../../lib/tasks';
+import { ChatOpenTaskContext } from '../../components/chat/contexts';
 import type { Mode } from '../../lib/modes';
 
 // Тик для переоценки свежести pulse (см. isTeamWavePulseStale): при живом pulse периодически
@@ -41,11 +43,10 @@ const PULSE_NOW_TICK_MS = 30_000;
 // (бэк старый) — тон остаётся прежним, обратная совместимость
 // Клик по бейджу — поповер (десктоп) / шторка (мобила) с описанием и выключением режима;
 // выключение — с подтверждением. Чип «Авто» переключается одним кликом без подтверждения.
-export function TeamImplementBadge({ state, chatMode, isMobile, pulse, sessionId, personas, onToggleAuto, onDisable, onStop, showAutoChip = true }: {
+export function TeamImplementBadge({ state, chatMode, isMobile, pulse, sessionId, personas, featureId, onToggleAuto, onDisable, onStop, showAutoChip = true }: {
   state: SessionTeamImplement;
-  // Текущий режим прав чата: под правилом «координатор не пишет код» он удерживается
-  // на «Авто» — иначе гард обходится через терминал. Показываем сноской, чтобы
-  // подтверждения действий не выглядели необъяснимыми
+  // Текущий режим прав чата: штаб держит его на «Авто» — иначе гард обходится через
+  // терминал. Показываем сноской, чтобы подтверждения действий не выглядели необъяснимыми
   chatMode?: Mode;
   isMobile?: boolean;
   // Эфемерный пульс волны (Э2 КР-наблюдаемости). undefined — пульса ещё не было
@@ -60,6 +61,10 @@ export function TeamImplementBadge({ state, chatMode, isMobile, pulse, sessionId
   // Справочник персон (для имён/аватаров исполнителей задач). Уже есть на фронте —
   // usePersonas() родителя
   personas?: Record<string, Persona>;
+  // Фича, к которой привязан штаб (B1, ADR-043 §3): id эпика из REST-снимка сессии.
+  // Источник строки «Фича» в поповере — из штаба видно, к какой фиче он привязан.
+  // null — легаси-штаб до первой вводной либо старый бэк: строки нет
+  featureId?: string | null;
   onToggleAuto: () => void | Promise<void>;
   onDisable: () => void | Promise<void>;
   // «Остановить» прогон (режим при этом остаётся включённым). Без обработчика строки нет
@@ -106,6 +111,17 @@ export function TeamImplementBadge({ state, chatMode, isMobile, pulse, sessionId
     setActionNote(null);
     refetchSnapshot();
   }, [infoOpen, sessionId, state.stage, refetchSnapshot]);
+
+  // Фича штаба (B1, ADR-043 §3): эпик резолвится из стора задач — того же, из которого
+  // карточки ленты берут имена. Стор подгреваем при открытии поповера: к моменту клика
+  // по строке «Фича» объект обычно уже загружен. Клик открывает фичу рядом с лентой
+  // тем же путём, что карточки задач (ChatOpenTaskContext; на мобиле — стек задач)
+  const openAside = useContext(ChatOpenTaskContext);
+  useEffect(() => {
+    if (!infoOpen || !featureId) return;
+    void ensureTasksLoaded();
+  }, [infoOpen, featureId]);
+  const feature = useTasks().find(t => t.id === featureId);
 
   // --- Действия перезапуска (этап 3). Гейт двойного клика — на сервере, здесь лишь
   // блокируем остальные кнопки поповера на время идущего запроса ---
@@ -251,6 +267,32 @@ export function TeamImplementBadge({ state, chatMode, isMobile, pulse, sessionId
       <p style={{ fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.45, margin: 0 }}>
         {TEAM_IMPLEMENT_DESCRIPTION}
       </p>
+      {/* Фича штаба (B1, ADR-043 §3): штаб привязан к фиче — из поповера видно, к какой,
+          и в неё можно перейти. Титул эпика резолвится из стора задач (effect выше);
+          пока стор не загружен или заголовок не найден — подпись «открыть фичу».
+          openAside отсутствует только вне воркспейса (витрина UI-кита): тогда строка
+          превращается в подпись без клика */}
+      {featureId && (
+        <button
+          type="button"
+          disabled={!openAside || !feature}
+          onClick={() => { if (openAside && feature) { closeInfo(); openAside(feature); } }}
+          title={feature?.title ? `Фича «${feature.title}» — открыть рядом с лентой` : 'Открыть фичу'}
+          style={{
+            display: 'flex', alignItems: 'center', gap: 6, width: '100%', textAlign: 'left',
+            marginTop: 8, padding: '5px 8px', borderRadius: R.md,
+            border: 'none', background: 'transparent', cursor: openAside && feature ? 'pointer' : 'default',
+            fontFamily: FONT.sans, fontSize: FS.xs, color: C.textSecondary, lineHeight: 1.4,
+          }}
+          onMouseEnter={e => { if (openAside && feature) (e.currentTarget as HTMLElement).style.background = C.bgSelected; }}
+          onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = 'transparent'; }}
+        >
+          <Milestone size={12} strokeWidth={ICON_STROKE} style={{ flexShrink: 0, marginTop: 1, color: C.accent }} />
+          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {feature?.title ? `Фича: ${feature.title}` : 'Открыть фичу'}
+          </span>
+        </button>
+      )}
       {/* Строка-свитч «Авто-волны» (этап 2): показывается ТОЛЬКО когда чип «Авто» с
           бейджем спрятан (showAutoChip=false). Когда чип виден, эта строка не нужна —
           управление авто-волнами живёт в нём. Текст тоггла — из TEAM_IMPLEMENT_AUTO_TITLE,
@@ -333,23 +375,16 @@ export function TeamImplementBadge({ state, chatMode, isMobile, pulse, sessionId
           />
         </div>
       )}
-      {/* Правило «любая работа — через задачу»: настройка режима, менять её на ходу нельзя —
-          показываем как строку состояния, чтобы поведение штаба не выглядело сюрпризом */}
-      <div style={{
-        display: 'flex', alignItems: 'flex-start', gap: 6, marginTop: 8,
-        fontSize: FS.xs, color: C.textMuted, lineHeight: 1.4,
-      }}>
-        <ListChecks size={12} strokeWidth={ICON_STROKE} style={{ flexShrink: 0, marginTop: 1 }} />
-        {state.coordinatorNoCode ? TEAM_IMPLEMENT_NO_CODE_ON : TEAM_IMPLEMENT_NO_CODE_OFF}
-      </div>
-      {/* Сноска к правилу: режим прав чата держится на «Авто» не сам по себе — его
-          удерживает правило. Без этого подтверждения действий, которых вчера не было,
-          выглядят как поломка. Отступ слева = иконка + gap строки правила */}
-      {state.coordinatorNoCode && chatMode && teamImplementModeHeld(chatMode) && (
+      {/* Сноска к праву «координатор не пишет код»: настройка снята из UI (ADR-043 §3 —
+          гейт координатора действует всегда), но режим прав чата по-прежнему удерживается
+          на «Авто». Без сноски подтверждения действий, которых вчера не было, выглядят
+          как поломка. Отступ слева = иконка + gap строки сноски */}
+      {chatMode && teamImplementModeHeld(chatMode) && (
         <div style={{
-          marginTop: 4, paddingLeft: 18,
+          display: 'flex', alignItems: 'flex-start', gap: 6, marginTop: 8,
           fontSize: FS.xs, color: C.textMuted, lineHeight: 1.4,
         }}>
+          <ListChecks size={12} strokeWidth={ICON_STROKE} style={{ flexShrink: 0, marginTop: 1 }} />
           {TEAM_IMPLEMENT_MODE_HELD}
         </div>
       )}

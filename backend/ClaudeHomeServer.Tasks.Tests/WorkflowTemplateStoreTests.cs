@@ -42,7 +42,7 @@ public class WorkflowTemplateStoreTests : IDisposable
     {
         var all = NewStore().List();
 
-        all.Select(e => e.Template.BuiltInKey).Should().Equal("full-cycle", "fast-track", "parallel-cycle");
+        all.Select(e => e.Template.BuiltInKey).Should().Equal("full-cycle", "fast-track", "parallel-cycle", "team");
         all.Should().OnlyContain(e => e.Scope == WorkflowTemplateScope.Global && e.Template.Version == 1);
         foreach (var e in all) WorkflowRules.Validate(e.Template).Should().BeEmpty();
 
@@ -56,6 +56,28 @@ public class WorkflowTemplateStoreTests : IDisposable
         fast[TaskRoles.Plan].Should().Be("optional");
         fast[TaskRoles.Qa].Should().Be("off");
         fast[TaskRoles.Final].Should().Be("on");
+    }
+
+    // B1 (ADR-043 §3): пресет контура штаба — маршрут фичи чата-штаба plan→step→final→merge
+    [Fact]
+    public void BuiltinTeam_ПресетКонтурштаба_PlanStepFinalMerge()
+    {
+        WorkflowTemplateStore.BuiltInKeys.Should().Contain("team");
+        var preset = WorkflowTemplateStore.BuiltInPreset("team");
+
+        preset.Id.Should().Be("builtin-team");
+        preset.BuiltInKey.Should().Be("team");
+        // Порядок списка — топологический: план, шаги, финал, мерж
+        preset.Stages.Select(s => s.Role).Should().Equal(
+            TaskRoles.Plan, TaskRoles.Step, TaskRoles.Final, TaskRoles.Merge);
+        preset.Stages.Should().OnlyContain(s => s.Presence == WorkflowStagePresence.On);
+        WorkflowRules.Validate(preset).Should().BeEmpty();
+
+        // Стор отдаёт пресет из кода: ключ стабилен между перезапусками
+        var fromStore = NewStore().Get("builtin-team", WorkflowTemplateScope.Global);
+        fromStore.Should().NotBeNull();
+        fromStore!.Stages.Select(s => s.Role).Should().Equal(
+            TaskRoles.Plan, TaskRoles.Step, TaskRoles.Final, TaskRoles.Merge);
     }
 
     [Fact]
@@ -209,7 +231,7 @@ public class WorkflowTemplateStoreTests : IDisposable
     [Fact]
     public void ВсеВстроенныеПресеты_ВалидныИРазрешимы_ПриЛюбомСнятииOptional()
     {
-        WorkflowTemplateStore.BuiltInKeys.Should().Equal("full-cycle", "fast-track", "parallel-cycle");
+        WorkflowTemplateStore.BuiltInKeys.Should().Equal("full-cycle", "fast-track", "parallel-cycle", "team");
 
         foreach (var key in WorkflowTemplateStore.BuiltInKeys)
         {
@@ -364,7 +386,7 @@ public class WorkflowTemplateStoreTests : IDisposable
 
         var store = NewStore();
 
-        store.List().Select(e => e.Template.BuiltInKey).Should().Equal("full-cycle", "fast-track", "parallel-cycle");
+        store.List().Select(e => e.Template.BuiltInKey).Should().Equal("full-cycle", "fast-track", "parallel-cycle", "team");
         Directory.GetFiles(_dir, "*.corrupt-*.bak").Should().HaveCount(1);
     }
 

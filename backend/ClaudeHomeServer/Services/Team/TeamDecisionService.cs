@@ -48,8 +48,8 @@ namespace ClaudeHomeServer.Services.Team;
 // EnterInterviewAsync/BroadcastTeamImplementAsync/SaveSessions). Развилки «Accumulator vs диск»
 // спрятаны внутри ядра — это не пятый шов, а новые методы в существующий контракт публичного API.
 //
-// Собственные помощники (IsStalePlanCard/WaveStartPendingAfterDecision/AllPlannedWavesClosed)
-// живут private static внутри класса: они узкие и другому сервису
+// Собственные помощники (IsStalePlanCard/WaveStartPendingAfterDecision/RestoredPreWaveStage)
+// живут private static (или internal static) внутри класса: они узкие и другому сервису
 // не нужны. Обработчики WaveStarter/EscalationRaiser/SubtaskDropHandler с шага 2г-4 живут
 // в TeamCoordinator и читаются через _sessions.TeamHandlers (прежде — Func-свойства ядра;
 // разбор, почему это был круговой маршрут, а не разрыв цикла, —
@@ -115,23 +115,33 @@ internal sealed class TeamDecisionService
         // Confirming (правка плана текстом, прод 2026-08-04): координатор получил правку и
         // обязан пересобрать план маркером работы (PlanEditProtocol) — до фикса маркер здесь
         // молча проглатывался, и человек оставался со старой карточкой.
-        if ((team.Stopped && team.Stage != TeamImplementStage.Idle)
-            || team.Stage is not (TeamImplementStage.Interview
+        // C1b1: стадия — через единый читатель (штаб-фича — проекция от фазы и фактов,
+        // легаси — сохранённая Stage).
+        var stage = TeamStageReader.Read(sessionId, team, _history, _run, _tasks, _log);
+        if ((team.Stopped && stage != TeamImplementStage.Idle)
+            || stage is not (TeamImplementStage.Interview
                 or TeamImplementStage.Planning or TeamImplementStage.Idle
                 or TeamImplementStage.Confirming))
         {
             _log.LogInformation("Маркер работы в чате-штабе {SessionId} пропущен: стадия {Stage}, остановка {Stopped}",
-                sessionId, team.Stage, team.Stopped);
+                sessionId, stage, team.Stopped);
             return;
         }
 
-        // Интервью закончено — идёт планирование. Стадию двигаем ДО вызова планировщика:
+        // Интервью закончено — идёт планирование. Фазу двигаем ДО вызова планировщика:
         // он работает секунды, и всё это время бейдж обязан показывать «планирование», а не
         // «интервью», в котором человек ждал бы новых вопросов. План-режим остаётся: обе
         // стадии живут в одном непрерывном план-режиме.
-        if (team.Stage == TeamImplementStage.Interview)
+        // C1c (I5): стадия не хранится — «планирование» проекции дают planningInFlight и
+        // InProgress-задача плана (правило 3), которые RunTeamPlanningAsync ставит сам;
+        // в хранилище уходит только фаза.
+        if (stage == TeamImplementStage.Interview)
         {
-            _run.WithTeamState(sessionId, t => { t.Stage = TeamImplementStage.Planning; return true; });
+            _run.WithTeamState(sessionId, t =>
+            {
+                t.Phase = TeamImplementPhase.None;
+                return true;
+            });
             session.UpdatedAt = DateTime.UtcNow;
             _dir.Persist();
             await _state.BroadcastTeamImplementAsync(sessionId, session);
@@ -140,15 +150,15 @@ internal sealed class TeamDecisionService
         // Правка плана на подтверждении: тот же контур, что у clarify (Э8) — старая карточка
         // гаснет как заменённая, новый план публикуется версией vN+1 с обязательным
         // подтверждением. План-режим уже навязан (Confirming живёт в нём со стадии интервью).
-        if (team.Stage == TeamImplementStage.Confirming)
+        if (stage == TeamImplementStage.Confirming)
         {
             var nextVersion = team.PlanVersion + 1;
             _run.WithTeamState(sessionId, t =>
             {
-                t.Stage = TeamImplementStage.Planning;
                 t.Replanning = true;
-                t.WaveStartedAt = null;
-                t.WaveActivityAt = null;
+                // C1c (I5): стадия и отсечки не хранятся — «планирование» даёт проекция
+                // (planningInFlight, правило 3), отсечки сторожа вычисляются из задач.
+                t.Phase = TeamImplementPhase.None;
                 return true;
             });
             await _plan.SupersedeCurrentPlanCardAsync(sessionId, session, nextVersion);
@@ -161,19 +171,16 @@ internal sealed class TeamDecisionService
         // а не приёмом сообщения (спека «Бюджет»: сброс — по вводной, которую координатор
         // классифицировал как работу). Разговорный вопрос в Idle потолки не обнуляет,
         // план-режим не навязывает и ложной эскалации не даёт.
-        if (team.Stage == TeamImplementStage.Idle)
+        if (stage == TeamImplementStage.Idle)
         {
             _run.WithTeamState(sessionId, t =>
             {
                 t.Budget = _state.NewTeamImplementBudget();
-                t.WaveNumber = 0;
-                t.ClosedWave = 0;
-                t.PlannedWaves = 0;
-                t.WaveStartedAt = null;
-                t.WaveActivityAt = null;
+                // C1c (I5): счётчики и отсечки волны не хранятся — вычисляются из
+                // step-задач (TeamStageReader.ReadWave); новая итерация не требует обнуления.
                 // «Остановить» относилось к прошлой итерации — новая вводная её снимает
                 t.Stopped = false;
-                t.Stage = TeamImplementStage.Planning;
+                t.Phase = TeamImplementPhase.None;
                 t.InterviewRounds = 0;
                 t.Replanning = false;
                 // Новая вводная после Idle (М6) — тоже НОВАЯ вводная в счёте IterationNumber,
@@ -204,28 +211,28 @@ internal sealed class TeamDecisionService
     {
         if (_sessions.GetById(sessionId) is not { } session) return;
         if (session.TeamImplement is not { } team) return;
-        if (team.Stage != TeamImplementStage.Interview) return;
+        // C1b1: стадия — через единый читатель.
+        var stage = TeamStageReader.Read(sessionId, team, _history, _run, _tasks, _log);
+        if (stage != TeamImplementStage.Interview) return;
 
+        // C1c (I5): волна — из снимка step-задач (тот же читатель, что везде).
+        var wave = TeamStageReader.ReadWave(sessionId, team, _tasks);
         _run.WithTeamState(sessionId, t =>
         {
-            if (t.WaveNumber > 0)
+            if (wave.WaveNumber > 0)
             {
-                t.Stage = TeamImplementStage.Wave;
-                // Волна продолжается — страховка таймаута заводится заново
-                if (t.ClosedWave < t.WaveNumber)
-                {
-                    t.WaveStartedAt = DateTime.UtcNow;
-                    t.WaveActivityAt = DateTime.UtcNow;
-                }
+                // Волна продолжается — её стадия вычисляется проекцией (открытая step-задача,
+                // правило 5), отсечки сторожа не хранятся.
                 // Интервью закончилось без плана — следующий план снова обычный, а не «новая
                 // версия с обязательным подтверждением» (признак ставил вход в clarify)
                 t.Replanning = false;
             }
             else
             {
-                t.Stage = TeamImplementStage.Planning;
                 t.InterviewRounds = 0;
             }
+            // C1c (I5): в хранилище остаётся только фаза — вне разговорной фазы.
+            t.Phase = TeamImplementPhase.None;
             return true;
         });
         _state.RestoreUserMode(sessionId);
@@ -235,10 +242,9 @@ internal sealed class TeamDecisionService
 
         // Третья дверь в мёртвую зону (Major, ревью 2026-08-17): интервью могло закончиться
         // ПОСЛЕ закрытия волны (clarify посреди волны → CloseWaveIfDoneAsync стоит в
-        // waitsHuman, ставит ClosedWave и конвейер не двигает). Тогда выше стадия вернулась
-        // в Wave, но отсечки не заводятся (ClosedWave == WaveNumber) и раздачу следующей
-        // никто не позвал — тот же стоящий конвейер, который сторож ловил бы только через
-        // таймаут простоя. Тот же предикат и тот же вызов раздачи, что у двух других точек
+        // waitsHuman и конвейер не двигает). Тогда выше стадия осталась бы Wave (все step-
+        // задачи уровня закрыты, раздача следующей не позвана) — тот же стоящий конвейер,
+        // который сторож ловил бы только через таймаут простоя. Тот же предикат и тот же вызов раздачи, что у двух других точек
         // выхода из ожидания; повод StateCatchUp — гейт при снятых авто-волнах решает
         // TeamWaveService, как и везде.
         if (session.TeamImplement is { } teamNow
@@ -246,7 +252,8 @@ internal sealed class TeamDecisionService
             && _sessions.TeamHandlers.WaveStarter is { } starter)
         {
             var plan = await _history.GetTeamPlanAsync(sessionId, planId);
-            if (plan is not null && WaveStartPendingAfterDecision(teamNow, plan))
+            var waveNow = TeamStageReader.ReadWave(sessionId, teamNow, _tasks);
+            if (plan is not null && WaveStartPendingAfterDecision(plan, waveNow))
             {
                 try { await starter(session, plan, TeamWaveTrigger.StateCatchUp); }
                 catch (Exception ex)
@@ -278,7 +285,7 @@ internal sealed class TeamDecisionService
 
         // M8: клик по УСТАРЕВШЕЙ карточке — в ленте висит v1, а опубликован уже v2 (либо
         // текущая карточка вообще другая). Пропускать такое решение нельзя: стадия ушла бы
-        // в Wave при WaveNumber=0 («волна-призрак» — сторож не тикает), ApprovedPlanVersion
+        // в Wave при волне=0 («волна-призрак» — сторож не тикает), ApprovedPlanVersion
         // откатился бы на старую версию, а RestoreUserMode снял бы план-режим посреди
         // перепланирования. Волна всё равно не стартовала (гард версий в TeamWaveService),
         // то есть отказ был молчаливым, а состояние — враньём.
@@ -300,10 +307,12 @@ internal sealed class TeamDecisionService
             // Правка жива только для плана на подтверждении: запущенный план уже раздаёт
             // волны (остаток меняется карточкой «Изменить остаток плана»), а отменённый
             // нечему править. Отклоняем тихо: кнопка в этих стадиях не рендерится.
-            if (team.Stage is not (TeamImplementStage.Confirming or TeamImplementStage.Planning))
+            // C1b1: стадия — через единый читатель.
+            var editStage = TeamStageReader.Read(sessionId, team, _history, _run, _tasks, _log);
+            if (editStage is not (TeamImplementStage.Confirming or TeamImplementStage.Planning))
             {
                 _log.LogInformation("Правка плана {PlanId} в чате {SessionId} пропущена: стадия {Stage}",
-                    planId, sessionId, team.Stage);
+                    planId, sessionId, editStage);
                 return null;
             }
 
@@ -318,10 +327,12 @@ internal sealed class TeamDecisionService
             var nextVersion = team.PlanVersion + 1;
             _run.WithTeamState(sessionId, t =>
             {
-                t.Stage = TeamImplementStage.Planning;
                 // Тот же контур, что у clarify (Э8): следующий план — версия vN+1,
                 // подтверждение обязательно даже при включённых авто-волнах.
                 t.Replanning = true;
+                // C1c (I5): стадия не хранится — «планирование» даёт проекция
+                // (planningInFlight, правило 3); в хранилище остаётся фаза.
+                t.Phase = TeamImplementPhase.None;
                 return true;
             });
             await _plan.SupersedeCurrentPlanCardAsync(sessionId, session, nextVersion);
@@ -362,18 +373,12 @@ internal sealed class TeamDecisionService
         {
             _run.WithTeamState(sessionId, t =>
             {
-                t.Stage = decision == TeamPlanDecision.Run
-                    ? TeamImplementStage.Wave
-                    : TeamImplementStage.Planning;
-                // Плановое число волн итерации — из самого плана, а не из потолка бюджета:
-                // при плане в 2 волны бейдж обязан показать «волна 1 из 2»
+                // C1c (I5): стадия и номер волны не хранятся — «волна» даёт проекция
+                // (розданные step-задачи, правило 5), номер считается из снимка задач
+                // (TeamStageReader.ReadWave). В хранилище остаётся фаза.
+                t.Phase = TeamImplementPhase.None;
                 if (decision == TeamPlanDecision.Run)
                 {
-                    t.PlannedWaves = plan.WaveCount;
-                    // Утверждённый план — новый счёт волн: иначе волна 1 нового плана попадала бы
-                    // под защиту «эта волна уже закрыта» от предыдущего (Э5, повторные итерации)
-                    t.WaveNumber = 0;
-                    t.ClosedWave = 0;
                     // Э8: работа разрешена именно этой версии плана — по ней и только по ней
                     // стартуют волны (гард в TeamWaveService).
                     t.ApprovedPlanVersion = plan.Version;
@@ -413,7 +418,8 @@ internal sealed class TeamDecisionService
                     t.Budget.MaxWaves += deltaWaves;
                     t.Budget.MaxRuns += deltaRuns;
                 }
-                if (decision == TeamPlanDecision.Cancel) { t.PlanCardId = null; t.PlannedWaves = 0; }
+                // C1c (I5): плановое число волн не хранится — считается из снимка задач.
+                if (decision == TeamPlanDecision.Cancel) { t.PlanCardId = null; }
                 return true;
             });
             // Э8: «Запустить» закрывает стадии интервью и планирования — человеку возвращается
@@ -487,16 +493,22 @@ internal sealed class TeamDecisionService
         if (escalation.Kind == TeamEscalationKind.NeedsClarification) return;
         _run.WithTeamState(sessionId, t =>
         {
-            // Запоминаем, откуда практика пришла в ожидание: ответ человека до первой волны
-            // вернёт её в эту стадию, а не в Wave. Повторная карточка поверх ожидания исходную
-            // стадию не затирает — иначе возврат шёл бы в «ждёт решения» самого себя.
-            if (t.Stage != TeamImplementStage.AwaitingDecision)
-                t.StageBeforeDecision = t.Stage;
-            t.Stage = TeamImplementStage.AwaitingDecision;
-            // Волна больше не считается идущей: сторож зависших волн не должен второй раз
-            // эскалировать то, что уже ждёт человека
-            t.WaveStartedAt = null;
-            t.WaveActivityAt = null;
+            // C1c (I5): стадия «ждёт решения» не пишется — её даёт проекция (правило 1:
+            // открытая решающая карточка), карточка уже в истории на этом моменте.
+            // C1b1 (хвост C1a, п.12 + критерий c5 + контракт C1b2, п.1): Phase НО публикация
+            // карточки разговорную фазу не завершает: карточка — вопрос человеку посреди
+            // интервью/подтверждения, фаза живёт до его ответа. Обнуление здесь стирало бы
+            // «откуда ушли в ожидание» — возврат до первой волны обязан вернуть именно её
+            // (Interview/Confirming по Phase), а не планирование по умолчанию. Терминальные
+            // карточки — исключение: после «Остановить», исчерпания бюджета или остановки
+            // фичи разговора, к которому можно вернуться, нет, фаза закрывается вместе с
+            // практикой.
+            if (escalation.Kind is TeamEscalationKind.Stopped
+                or TeamEscalationKind.BudgetExhausted
+                or TeamEscalationKind.FeatureStalled)
+                t.Phase = TeamImplementPhase.None;
+            // C1c (I5): отсечки сторожа не хранятся — его активность вычисляется из задач
+            // и ходов (BuildWaveSnapshot), гасить нечего.
             return true;
         });
         session.UpdatedAt = DateTime.UtcNow;
@@ -573,8 +585,13 @@ internal sealed class TeamDecisionService
 
         if (session.TeamImplement is not null)
         {
-            // Всё состояние решения — одной транзакцией: потолки, «Стоп», стадия и отсечки
-            // сторожа правятся из разных потоков (квота хода, раздача волны, колбэки задач).
+            // C1b1: стадия до транзакции — через единый читатель (карточка уже погашена
+            // ResolveEscalationAsync выше, правило 1 проекции не срабатывает).
+            var stage = TeamStageReader.Read(sessionId, session.TeamImplement, _history, _run, _tasks, _log);
+            // C1c (I5): волна — из снимка step-задач (тот же читатель, что везде).
+            var wave = TeamStageReader.ReadWave(sessionId, session.TeamImplement, _tasks);
+            // Всё состояние решения — одной транзакцией: потолки, «Стоп» и фаза правятся
+            // из разных потоков (квота хода, раздача волны, колбэки задач).
             _run.WithTeamState(sessionId, team =>
             {
                 switch (actionId)
@@ -596,8 +613,6 @@ internal sealed class TeamDecisionService
                     // кнопка режима: запущенные исполнители дорабатывают, новые волны не идут
                     case "stop":
                         team.Stopped = true;
-                        team.WaveStartedAt = null;
-                        team.WaveActivityAt = null;
                         break;
                 }
                 // Практика возвращается в работу: волны идут дальше, стадию вернём в «волна»
@@ -612,42 +627,43 @@ internal sealed class TeamDecisionService
                 // runNext/addBudget/resume): уводить стадию в Wave означало бы, что упавший
                 // следующий ход не даст checkFailed (HandleTeamTurnEndAsync требует
                 // Stage == Checking), а сторож волн в Checking не смотрит — молчаливый тупик.
-                team.Stage = actionId switch
+                // C1c (I5): restored — вычисленная стадия возврата; в хранилище пишется
+                // только фаза, сама стадия вычисляется проекцией от фактов.
+                var restored = actionId switch
                 {
                     "finish" or "finishWithIssues" => TeamImplementStage.Checking,
-                    "stop" => team.Stage,
+                    // «stop»/«editRest» оставляют стадию прежней — читатель вернёт ту же
+                    // проекцию, что и до решения.
+                    "stop" => stage,
                     "keepFixing" => TeamImplementStage.Checking,
                     // Повтор планирования по сохранённой вводной: интервью уже пройдено,
                     // сразу в планирование — даже когда волна уже была (сбой перепланирования)
                     "retryPlan" => TeamImplementStage.Planning,
                     // editRest (Minor, волна 3): «Изменить остаток плана» — не «продолжай как
                     // есть» (Wave), а перепланирование. EnterInterviewAsync ниже переставит
-                    // стадию и корректно обнулит отсечки сторожа сам — здесь стадию не трогаем,
-                    // чтобы не мелькала «волна» без отсечек (сторож её не увидел бы: волна уже
-                    // закрыта, ClosedWave == WaveNumber, ветка обновления отсечек ниже не сработает).
-                    "editRest" => team.Stage,
+                    // фазу сам — здесь стадию не трогаем, чтобы не мелькала «волна».
+                    "editRest" => stage,
                     // До первой волны «вернуть в работу» некуда: волны ещё не стартовали,
-                    // и Wave здесь — «волна-призрак» (WaveNumber=0, PlanCardId=null, сторож
-                    // не тикает, статус врёт про доклады — прод 2026-07-31). Возвращаем
-                    // стадию, из которой пришла карточка (интервью/планирование). Если волна
-                    // реально стартует по этому решению (runNext/addBudget/resume с планом),
-                    // стадию Wave выставит сама раздача (TeamWaveService.StartWaveCore).
-                    _ => team.WaveNumber == 0
-                        ? team.StageBeforeDecision ?? team.Stage
-                        : AllPlannedWavesClosed(team)
+                    // и Wave здесь — «волна-призрак» (волна=0, PlanCardId=null, сторож
+                    // не тикает, статус врёт про доклады — прод 2026-07-31). C1b1:
+                    // «откуда ушли в ожидание» хранит Phase (разговорная фаза, C1a):
+                    // интервью возвращается в интервью, подтверждение — в подтверждение,
+                    // иначе в планирование.
+                    // Если волна реально стартует по этому решению (runNext/addBudget/resume
+                    // с планом), стадию Wave выставит сама раздача (TeamWaveService.StartWaveCore).
+                    _ => wave.WaveNumber == 0
+                        ? RestoredPreWaveStage(team.Phase)
+                        : wave.AllClosed
                             ? TeamImplementStage.Idle
                             : TeamImplementStage.Wave,
                 };
-                // Решение принято, карточка гаснет — сохранённая стадия отработана
-                team.StageBeforeDecision = null;
-                // Вернулись в волну — заводим страховку таймаута заново: без отсечки сторож
-                // молчал бы, и повторное зависание той же волны снова осталось бы незамеченным
-                if (team.Stage == TeamImplementStage.Wave && team.WaveNumber > 0
-                    && team.ClosedWave < team.WaveNumber)
-                {
-                    team.WaveStartedAt = DateTime.UtcNow;
-                    team.WaveActivityAt = DateTime.UtcNow;
-                }
+                // C1c (I5): в хранилище остаётся только фаза возврата; отсечки сторожа
+                // не заводятся — его активность вычисляется из задач и ходов.
+                team.Phase = restored == TeamImplementStage.Interview
+                    ? TeamImplementPhase.Interview
+                    : restored == TeamImplementStage.Confirming
+                        ? TeamImplementPhase.Confirming
+                        : TeamImplementPhase.None;
                 return true;
             });
             session.UpdatedAt = DateTime.UtcNow;
@@ -662,6 +678,14 @@ internal sealed class TeamDecisionService
             escalation.PersonaId,
             ResolutionNote: null, TaskTitle: escalation.TaskTitle));
 
+        // Исход обсуждения (D1, ADR-043 §1.6): «Не пошло» — обсуждению здесь конец, координатору
+        // делать нечего. Ход-решение не отправляем (платное пробуждение без действия) и до
+        // раздачи волны/стандартного хвоста не доходим: карточка уже погашена и разослана,
+        // стадия возвращена транзакцией выше. «Завести фичу» идёт стандартным хвостом —
+        // координатор получает ход-решение и стартует фичу через tasks_start_feature.
+        if (kind == TeamEscalationKind.DiscussionOutcome && actionId == "decline")
+            return true;
+
         // «Остановить» с информационной карточки добавочной волны (Э5) — той же точкой, что
         // кнопка режима (ChatsController): состояние уже поставлено транзакцией выше, а повторный
         // вызов идемпотентен — зато карточку возврата («Продолжить»/«Завершить итерацию»)
@@ -669,11 +693,18 @@ internal sealed class TeamDecisionService
         if (actionId == "stop" && session.TeamImplement is not null)
             await StopTeamImplementAsync(sessionId, userId);
 
+        // C1b3 (доработка по блокеру): любое решение человека по карточке делает висящую
+        // авто-гейт-карточку волны устаревшей («решил по-своему — гейт больше не висит»).
+        // Гасим её штатным путём (ResolveEscalationAsync, как ответ человека) ДО раздачи:
+        // открытая решающая карточка даёт проекции стадию «ждёт решения», и M2-гард раздачи
+        // не пустил бы волну (гард не правим — снимаем причину, а не следствие).
+        await CloseStaleWaveGatesAsync(sessionId, actionId);
+
         // Раздача волны по решению человека — — тем же путём, что автоволна: план лежит в
         // карточке, раздаёт TeamWaveService (хук разрывает цикл DI). Явных кнопок четыре:
         // «Запустить», «Добавить бюджет», «Продолжить» и «Перезапустить» — после них практика
-        // обязана поехать сама. Без раздачи волна не стартовала, WaveStartedAt оставался пустым
-        // и сторож молчал: человек нажал кнопку, а работа встала навсегда без единого сигнала.
+        // обязана поехать сама. Без раздачи волна не стартовала и сторож молчал: человек
+        // нажал кнопку, а работа встала навсегда без единого сигнала.
         // Мёртвая зона (прод 2026-08-17): тот же вызов ещё и по СОСТОЯНИЮ, а не только по
         // кнопке из белого списка — карточка могла висеть ПОСЛЕ закрытия волны (allow/
         // keepPlan/answer…), авто-раздача следующей была уже подавлена, и кроме этого
@@ -687,7 +718,7 @@ internal sealed class TeamDecisionService
         // «Перезапустить» в списке с круга 3 (приёмка круга 2): до него клик по карточке
         // мёртвой зоны при снятых авто-волнах поднимал гейт, и работа ехала со второго
         // клика — подпись обещала больше, чем делала. Для обычной зависшей волны добавление
-        // ничего не меняет: там ClosedWave < WaveNumber, предикат раздачи ложен.
+        // ничего не меняет: там открытая волна не закрыта, предикат раздачи ложен.
         // Раздавать нечего (волна уже идёт) — StartWave вернёт пустой список и не навредит.
         if (session.TeamImplement is { } teamNow
             && teamNow.PlanCardId is { } planId
@@ -697,8 +728,14 @@ internal sealed class TeamDecisionService
             var trigger = actionId is "runNext" or "addBudget" or "resume" or "restart"
                 ? TeamWaveTrigger.UserCommand
                 : TeamWaveTrigger.StateCatchUp;
+            // Действия, которые конвейер НЕ двигают: завершение, остановка, перепланирование.
+            // В вычисляемой модели (C1c) их «финальную» стадию в предикате не различить —
+            // решение принимается по намерению действия, которое здесь и известно.
+            var movesPipeline = actionId is not ("finish" or "finishWithIssues" or "stop"
+                or "retryPlan" or "editRest");
+            var waveNow = TeamStageReader.ReadWave(sessionId, teamNow, _tasks);
             if (plan is not null && (trigger == TeamWaveTrigger.UserCommand
-                    || WaveStartPendingAfterDecision(teamNow, plan)))
+                    || (movesPipeline && WaveStartPendingAfterDecision(plan, waveNow))))
             {
                 try { await starter(session, plan, trigger); }
                 catch (Exception ex)
@@ -732,6 +769,10 @@ internal sealed class TeamDecisionService
         {
             await _sessions.EnterInterviewAsync(sessionId, "человек попросил изменить остаток плана",
                 withTurn: true);
+            // C1b3 (доработка по блокеру): фаза уже Interview — закрытие волны карточку
+            // больше не поднимет (проверка фазы в TeamWaveService), а уже висящую
+            // устаревшую снимаем штатным путём под тем же локом волны.
+            await CloseStaleWaveGatesAsync(sessionId, actionId);
             return true;
         }
 
@@ -761,6 +802,25 @@ internal sealed class TeamDecisionService
         return true;
     }
 
+    // Снятие устаревших авто-гейт-карточек волны человеческим решением по плану (C1b3,
+    // доработка по блокеру): карточку гасит реализация в TeamWaveService — только она
+    // держит лок волны, под которым закрытие волны эту карточку публикует, поэтому
+    // сироты между гашением и публикацией нет. Причина пишется прямо в карточку: человек
+    // видит, почему гейт снят без ответа на него.
+    private async Task CloseStaleWaveGatesAsync(string sessionId, string? actionId)
+    {
+        if (_sessions.TeamHandlers.WaveGateCloser is not { } closer) return;
+        try
+        {
+            await closer(sessionId, "решение принято действием в плане");
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Гейт-карточки волны после решения {Action} (чат {SessionId}) не сняты",
+                actionId, sessionId);
+        }
+    }
+
     // «Остановить» (кнопка человека): текущие исполнители дорабатывают, новые волны не
     // стартуют. Единая точка остановки для кнопки режима (ChatsController) и кнопки
     // «Остановить» информационной карточки волны (RespondTeamEscalationAsync): состояние И
@@ -772,13 +832,14 @@ internal sealed class TeamDecisionService
         if (userId is not null && _sessions.ResolveOwnerId(session) != userId) return null;
         if (session.TeamImplement is null) return session;
 
-        var wave = _run.WithTeamState(sessionId, t =>
+        _run.WithTeamState(sessionId, t =>
         {
+            // C1c (I5): отсечки сторожа не хранятся — гасить нечего.
             t.Stopped = true;
-            t.WaveStartedAt = null;
-            t.WaveActivityAt = null;
-            return t.WaveNumber;
+            return true;
         });
+        // C1c (I5): номер волны для карточки — из снимка step-задач (вычисляемое значение).
+        var wave = TeamStageReader.ReadWave(sessionId, session.TeamImplement!, _tasks).WaveNumber;
         session.UpdatedAt = DateTime.UtcNow;
         _sessions.SaveSessions();
         await _state.BroadcastTeamImplementAsync(sessionId, session);
@@ -810,22 +871,37 @@ internal sealed class TeamDecisionService
         (team.PlanCardId is { } currentId && currentId != planId)
         || (team.PlanVersion > 0 && plan.Version > 0 && plan.Version < team.PlanVersion);
 
-    // Та же логика предиката, что у двух других точек выхода из ожидания (ResumeTeamFromDecision
-    // OnUserInput и ответ по карточке остановки) — она собственная для вертикали Team, и
-    // внешнему коду знать её незачем. Старая логика (SessionManager.WaveStartPendingAfterDecision
-    // до волны Г): волна закрыта (ClosedWave == WaveNumber), ещё в стадии Wave, есть
-    // неразданные под-задачи — тогда пора звать TeamWaveService.
-    private static bool WaveStartPendingAfterDecision(SessionTeamImplement team, TeamImplementPlan plan) =>
-        team.Stage == TeamImplementStage.Wave
-        && team.WaveNumber > 0
-        && team.ClosedWave == team.WaveNumber
+    // Предикат «пора ли звать раздачу» после решения человека — ЕДИНЫЙ источник (п.19 ревью
+    // C1b3: дубликат в ядре сессий сведён сюда). Зовётся из этой вертикали — ответ по карточке
+    // остановки (RespondTeamEscalationAsync:738) и выход из интервью (CloseTeamTalkAsync:256) —
+    // и из ядра SessionManager.ResumeTeamFromDecisionOnUserInput (SessionManager.cs:2520,
+    // текстовый ответ человека — мёртвая зона конвейера, прод 2026-08-17): логика одна, шов
+    // ради чистого предиката без сайд-эффектов не нужен. Волна закрыта (открытого уровня в
+    // снимке нет), есть неразданные под-задачи — тогда пора звать TeamWaveService.
+    // C1c (I5): стадия в предикате не проверяется. Она вычисляется от фактов, и в мёртвой
+    // зоне (все розданные step-задачи Done, final ещё нет) проекция даёт Idle или Checking,
+    // а не хранимую «волну»: условие stage == Wave делало предикат недостижимым, и решение
+    // человека после закрытой волны не разворачивало остаток плана (мёртвая зона инцидента
+    // 2026-08-17). «Двигает ли действие конвейер» решает вызывающий: финальные действия
+    // (finish/finishWithIssues/stop/retryPlan/editRest) раздачу по состоянию не зовут.
+    internal static bool WaveStartPendingAfterDecision(TeamImplementPlan plan,
+        TeamStageReader.WaveRead wave) =>
+        wave.WaveNumber > 0
+        && !wave.HasOpenWave
         && plan.Subtasks.Any(s => s.TaskId is null);
 
-    // Все плановые волны закрыты — единственное условие перевода итерации в Idle
-    // (RespondTeamEscalationAsync, P23 прод 2026-08-12). Узкий предикат, чужому сервису
-    // вертикали знать незачем.
-    private static bool AllPlannedWavesClosed(SessionTeamImplement team) =>
-        team.PlannedWaves > 0 && team.ClosedWave >= team.PlannedWaves;
+    // Стадия возврата до первой волны по сохранённой разговорной фазе (C1b1, критерий c5):
+    // легаси-поле «стадия до решения» удалено, «откуда ушли в ожидание» хранит Phase (C1a).
+    // Интервью возвращается в интервью, подтверждение — в подтверждение; фаза не разговорная
+    // (None: планирование, волна, ожидание вводной) — в планирование. internal: ядро сессий
+    // (ResumeTeamFromDecisionOnUserInput) возвращает практику по тому же правилу — точка
+    // истины одна, иначе кнопка и текстовый ответ расходились бы по стадиям возврата.
+    internal static TeamImplementStage RestoredPreWaveStage(TeamImplementPhase phase) =>
+        phase == TeamImplementPhase.Interview
+            ? TeamImplementStage.Interview
+            : phase == TeamImplementPhase.Confirming
+                ? TeamImplementStage.Confirming
+                : TeamImplementStage.Planning;
 
     // === Волна 1 team-blocker-honest: единая точка снятия блокера по факту ===
     // Доклад-блокер одновременно поднимает карточку человеку и будит координатора; координатор
@@ -837,7 +913,7 @@ internal sealed class TeamDecisionService
     // в ходе координатора. Карточка гасится тем же путём, что кнопка человека
     // (ResolveEscalationAsync → OnTeamEscalationResolved); стадия возвращается по правилам
     // default-ветки RespondTeamEscalationAsync (Wave со свежими отсечками / Idle при
-    // AllPlannedWavesClosed / StageBeforeDecision до первой волны), ТОЛЬКО если решающих
+    // Idle при закрытых волнах / планирование до первой волны), ТОЛЬКО если решающих
     // открытых карточек больше нет. P23 (team:work / все волны закрыты) — частный случай
     // той же логики. reason — короткий текст для ResolutionNote (карточка подпишется
     // «Снят штабом: {reason}»).
@@ -904,18 +980,26 @@ internal sealed class TeamDecisionService
             var hasDecisional = stillOpen.Any(e => !e.Kind.IsInformational());
             if (hasDecisional) return true;
             stageAdvanced = true;
-            t.Stage = t.WaveNumber == 0
-                ? t.StageBeforeDecision ?? TeamImplementStage.Planning
-                : AllPlannedWavesClosed(t)
+            // C1b1: «откуда ушли в ожидание» хранит Phase (C1a) — возврат до первой волны
+            // идёт по ней (RestoredPreWaveStage), как в default-ветке ответа на карточку.
+            // C1c (I5): волна — из снимка step-задач, читается под тем же локом состояния
+            // (снимок свеж относительно решения).
+            var wave = TeamStageReader.ReadWave(stabSessionId, t, _tasks);
+            var restored = wave.WaveNumber == 0
+                ? RestoredPreWaveStage(t.Phase)
+                : wave.AllClosed
                     ? TeamImplementStage.Idle
                     : TeamImplementStage.Wave;
-            t.StageBeforeDecision = null;
-            if (t.Stage == TeamImplementStage.Wave && t.WaveNumber > 0
-                && t.ClosedWave < t.WaveNumber)
-            {
-                t.WaveStartedAt = DateTime.UtcNow;
-                t.WaveActivityAt = DateTime.UtcNow;
-            }
+            // C1c (I5): в хранилище остаётся только фаза возврата (та же карта, что в
+            // default-ветке ответа на карточку): карточка закрыта фактом — фаза
+            // возвращается по восстановленной стадии, интервью остаётся интервью.
+            t.Phase = restored == TeamImplementStage.Interview
+                ? TeamImplementPhase.Interview
+                : restored == TeamImplementStage.Confirming
+                    ? TeamImplementPhase.Confirming
+                    : TeamImplementPhase.None;
+            // C1c (I5): отсечки сторожа не заводятся — его активность вычисляется
+            // из задач и ходов (BuildWaveSnapshot).
             return true;
         });
         if (!stageAdvanced) return true;

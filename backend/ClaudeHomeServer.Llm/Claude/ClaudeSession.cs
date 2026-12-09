@@ -800,6 +800,12 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
     // privateStdioMemoryBlocked в BuildTurnMcpConfig).
     private readonly bool _featureCoordinator;
 
+    // ADR-043 §3 (инвариант I4): роль оркестратора — ключевой чат фичи или штаб с персоной.
+    // Признак ЗАПУСКА из контекста (единственный расчёт в TurnLaunchContextFactory): гейт
+    // директивы оркестратора (OrchestratorDirectiveContributor) читает его через
+    // PromptSessionContext.OrchestratorRole и не пересчитывает — директива ⇔ гейт.
+    private readonly bool _orchestratorRole;
+
     // Эффективный режим прав запуска (Ф3): флаг «координатор не пишет код» поднимает
     // acceptEdits/bypass/dontAsk до Auto (PermissionModeGuard) — в этих режимах CLI не
     // выносит Bash на сервер, и CoordinatorWriteGuard остался бы без вызова (шапка гарда).
@@ -1538,6 +1544,8 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         _coordinatorNoCode = context.CoordinatorNoCode;
         // Ф4-доработка (R-Ф4, П6): чистый признак координатора фичи — для stdio-отката notes
         _featureCoordinator = context.FeatureCoordinator;
+        // ADR-043 §3: роль оркестратора — из контекста запуска, единственный расчёт в фабрике
+        _orchestratorRole = context.OrchestratorRole;
         // Запреты конфига + ограничения возможностей персоны (ExtraDisallowedTools)
         _disallowedTools = context.ExtraDisallowedTools is { Count: > 0 } extra
             ? [.. (disallowedTools ?? []), .. extra]
@@ -3261,7 +3269,10 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
             // отклоняем прямо на permission-канале — тем же приёмом, что CoordinatorWriteGuard
             // (см. DecidePermissionAsync), только для другого инструмента. Само правило —
             // Core-контракт `TeamInterviewLimit`, общий с текстами штаба.
-            if (Info.TeamImplement is { Stage: TeamImplementStage.Interview } team
+            // C1c (I5): стадия не хранится — лимит раундов проверяется по хранимой фазе
+            // интервью (Phase пишется в тех же точках, где писалась Stage; проекция
+            // правила 2 переводит её в стадию Interview).
+            if (Info.TeamImplement is { Phase: TeamImplementPhase.Interview } team
                 && TeamInterviewLimit.Exhausted(team))
             {
                 SendControlResponse(requestId, new
@@ -4600,7 +4611,10 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
                     // KM-B3b), а не снимок идущего хода _turnChildSnapshot: провайдер сам не
                     // кэширует (LlmSessionContext.ChildPolicyProvider). Контрибьюторы
                     // recall-секций проверяют признак в IsEnabled (KM-B6c).
-                    IsChild: _childPolicy?.Invoke() is not null);
+                    IsChild: _childPolicy?.Invoke() is not null,
+                    // ADR-043 §3: роль оркестратора — перенос признака запуска (единственный
+                    // расчёт в TurnLaunchContextFactory); гейт директивы читает только его
+                    OrchestratorRole: _orchestratorRole);
                 var assembling = new Turn.PromptAssembling(
                     turn: CurrentTurnContext(), session: promptContext, turnText: text);
                 try
@@ -5084,6 +5098,17 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
             if (contributorSections.ContainsKey("code-navigation"))
                 Add("code-navigation", "Какой инструмент навигации по коду звать",
                     CodeNavigationPrompts.SectionText, group: "project");
+
+            // Директива оркестратора (ADR-043 §3, инвариант I4): контрибьютор
+            // OrchestratorDirectiveContributor, гейт — PromptSessionContext.OrchestratorRole
+            // (единственный расчёт в TurnLaunchContextFactory). Секция в СИСТЕМНОМ БЛОКЕ,
+            // не хвостом хода: признак меняется только между ходами и уже пересоздаёт
+            // процесс CLI через сигнатуру запуска (--disallowedTools). Текст статичен на
+            // чат — stable по умолчанию.
+            if (contributorSections.TryGetValue("orchestrator-directive", out var orchestratorDirective))
+                Add("orchestrator-directive",
+                    orchestratorDirective.Title ?? "Директива оркестратора",
+                    orchestratorDirective.Text);
 
             // Персональный слой (этап 2): контрибьютор PersonaLayerContributor добавляет секцию
             // Key="persona-layer" в filter.Sections. Combine находит её по ключу и клеит

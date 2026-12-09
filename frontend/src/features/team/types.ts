@@ -65,6 +65,10 @@ export interface SessionTeamImplement {
   // Э8: версия текущего плана итерации (0 — планов ещё не было). Имя совпадает и на REST,
   // и в live-событии — маппится напрямую
   planVersion: number;
+  // Фича, к которой привязан штаб (B1, ADR-043 §3): id эпика в трекере — источник ссылки
+  // «Фича» в поповере бейджа. Поле есть только у REST-снимка (api.chats.get); live-событие
+  // team_implement его не несёт — ChatPanel читает снимок сессии, а не live-объект
+  featureId?: string | null;
 }
 
 // Live-состояние режима (из события team_implement)
@@ -217,7 +221,12 @@ export type TeamEscalationKind =
   | 'needsClarification'
   // Сторож фичи (В2-W2): фича стоит и ждёт решения человека. Публикуется в КЛЮЧЕВОМ
   // чате фичи, где режима штаба нет — ответ на кнопки уходит тем же RespondTeamEscalation
-  | 'feature_stalled';
+  | 'feature_stalled'
+  // Исход обсуждения (D1, ADR-043 §1.6): обсуждающая механика кончилась без маркера
+  // `<team:outcome …>` и без факта tasks_start_feature — карточку ставит конец хода.
+  // Кнопки «Завести фичу» (startFeature) / «Не пошло» (decline) приходят с бэка.
+  // Живёт в любом чате, где шло обсуждение, — не только в штабе
+  | 'discussionOutcome';
 
 // Кнопка карточки остановки: id — wire-токен решения, label — подпись для человека
 export interface TeamEscalationAction {

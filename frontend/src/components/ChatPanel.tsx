@@ -28,7 +28,7 @@ import { api, setGitSessionContext } from '../lib/api';
 import { ensureGit, loadUnpushedLog } from '../lib/git';
 import { slugify } from '../lib/slug';
 import { parseWorkflowMeta } from '../lib/workflowMeta';
-import { detectTeamMechanic, buildTeamTurnText, DEFAULT_TEAM_SETTINGS, type TeamMechanicId } from '../features/team/teamMechanics';
+import { detectTeamMechanic, buildTeamTurnText, DEFAULT_TEAM_SETTINGS, isFeatureKeyChat, type TeamMechanicId } from '../features/team/teamMechanics';
 import {
   hasUserTurnAfter, hasLaunchedAfter, hasFailedLaunchAfter, buildMechanicOffers,
   type TeamMechanicOffer,
@@ -1872,6 +1872,12 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   useFeaturesIndex(session.projectId ?? null);
   const featureBarIds = featureOf(session.id).map(f => f.feature.featureId);
   const hasFeatureRow = featureBarIds.length > 0;
+  // Ключевой чат фичи (ADR-043 П9) — по контракту feature.keySessionId, а не по виду
+  // связи chats (curator бывает и у чатов с другим ключевым; ревью R-B3D2) — вход
+  // скрытия рабочих механик меню. Сам фильтр живёт в механиках (mechanicsForChat),
+  // здесь только факт. Без useMemo: featureOf читает стор индекса, и мемоизация по
+  // session.id сохранила бы устаревший результат после догрузки индекса
+  const featureKeyChat = isFeatureKeyChat(featureOf(session.id), session.id);
 
 
   // Снимок промпта и размер контекста ДЛЯ КАЖДОГО индекса ленты: у постов ассистента
@@ -2067,6 +2073,9 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     // Ветка ключевого чата фичи: режима нет, но открытая карточка сторожа
     // (feature_stalled) должна быть активна — контекст живёт, пока карточка открыта
     if (escalationCtxMode === 'featureGuard') return makeTeamEscalationCtx(false);
+    // Ветка обычного чата с открытым исходом обсуждения (D1, ADR-043 §1.6):
+    // обсуждение шло вне штаба, кнопки «Завести фичу» / «Не пошло» работают
+    if (escalationCtxMode === 'discussion') return makeTeamEscalationCtx(false);
     return null;
   }, [escalationCtxMode, makeTeamEscalationCtx]);
 
@@ -3621,6 +3630,11 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
             onDisableTeamImplement={teamImplementState ? handleDisableTeamImplement : undefined}
             onStopTeamImplement={teamImplementState ? handleStopTeamImplement : undefined}
             onEnableTeamImplement={handleEnableTeamImplement}
+            // Ключевой чат фичи (curator/key в индексе фич) и фича штаба из REST-снимка:
+            // вход скрытия рабочих механик (П9) и строка «Фича» в поповере бейджа (B1).
+            // featureId — из снимка сессии, не из live-состояния: событие поле не несёт
+            isFeatureKeyChat={featureKeyChat}
+            teamFeatureId={session.teamImplement?.featureId ?? null}
             isProjectChat={!!project}
             // Онбординг-интервью: команды ещё нет — «Обсудить с командой» скрываем
             onboarding={!!session.onboardingKind}

@@ -1060,10 +1060,17 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // не «текущий пользователь»). Номер хода — ближайший будущий: SubmitTurn присвоит его
         // этой подаче (контракт события); у локального голосового хода CLI-прогона нет — 0.
         if (humanTurn)
+        {
+            var acceptedTurnSeq = localVoice ? 0 : (int)entry.Process!.SubmittedTurnSeq + 1;
             _ = _process.TurnEvents?.PublishAsync(new Turn.HumanMessageAccepted(
                 new Turn.TurnContext(sessionId, _store.ResolveOwnerId(entry.Info),
-                    localVoice ? 0 : (int)entry.Process!.SubmittedTurnSeq + 1, agentDepth,
-                    entry.Info.ProjectId)));
+                    acceptedTurnSeq, agentDepth, entry.Info.ProjectId)));
+            // D1 (ADR-043 §1.6): исход обсуждения — пометить ход как ход обсуждающей механики.
+            // Текст и номер хода доступны только здесь (на доставке); на конце хода остаётся
+            // один ответ координатора. Хук синхронный и дешёвый (запись в словарь флагов),
+            // зовётся до старта хода — к концу хода метка гарантированно на месте.
+            _teamNotifier.Value.OnHumanTurnAccepted(sessionId, acceptedTurnSeq, text);
+        }
         // Диспетчеризация: локальный голосовой ход идёт мимо CLI (fire-and-forget — как
         // CLI-ветка, где SendMessageAsync лишь ставит ход в процесс; ответ приходит
         // событиями через OnMessageAsync). Реплика уже в аккумуляторе: её записал в начале
@@ -1185,7 +1192,13 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // через задачу» и свою стадию. Без напоминания координатор срезает углы и делает
         // работу сам — гард на инструменты правки его только останавливает, но не направляет.
         if (entry.Info.TeamImplement is { } team)
-            result += "\n\n" + Team.TeamImplementPrompts.CoordinatorTurn(team);
+        {
+            // C1c (I5): стадия/волна — из единого читателя через шов ITeamNotifier
+            // (швы читателя принадлежат ядру сессий; здесь их нет). Шов всегда
+            // сконструирован (Lazy от SessionManager), но на всякий случай — фолбэк.
+            var (stage, wave, plannedWaves) = _teamNotifier.Value.ReadTeamPromptState(entry.Info.Id);
+            result += "\n\n" + Team.TeamImplementPrompts.CoordinatorTurn(team, stage, wave, plannedWaves);
+        }
 
         // Магслова oh-my-claudecode (ultrawork, ralph, autopilot…): хук keyword-detector
         // плагина отключён вместе со всеми хуками (disableAllHooks — иначе окна консоли

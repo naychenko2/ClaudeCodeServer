@@ -3178,7 +3178,9 @@ const windowWidth = useWindowWidth();
               ? (
                 // Детская проводка (Ф1f): те же пропы, что десктопу через DesktopWorkspace, —
                 // мобильная ветка рисует ChatPanel сама (точка названа в отчёте Ф1j)
-                <ChatPanel session={activeSession} project={project} onOpenFile={handleOpenFileFromChat} onOpenReader={handleOpenReader} pendingMessage={pendingMessage} onPendingMessageSent={() => setPendingMessage(undefined)} onSessionUpdated={handleSessionUpdated} onProjectUpdated={handleProjectUpdated} isMobile={isMobile} onBack={backFromChat} onWorkflowRunning={handleWorkflowRunning} skills={composerSkills} agents={skillsData?.agents} attachedFiles={attachedFiles} onAttachedFilesChange={setAttachedFiles} onChatDeleted={handleClearSession} contextBar={contextChipsMobile} availableChatIds={availableSessionIds} childFeatures={childProps?.features} childFeedKinds={childProps?.feedKinds} childHeader={childProps?.header} />
+                // onOpenTaskAside — как у десктопа: строка «Фича» в поповере бейджа штаба
+                // (B3D2) открывает эпик и на мобильной ширине (стек задач, TaskDetailsPane)
+                <ChatPanel session={activeSession} project={project} onOpenFile={handleOpenFileFromChat} onOpenReader={handleOpenReader} onOpenTaskAside={handleOpenTaskAside} pendingMessage={pendingMessage} onPendingMessageSent={() => setPendingMessage(undefined)} onSessionUpdated={handleSessionUpdated} onProjectUpdated={handleProjectUpdated} isMobile={isMobile} onBack={backFromChat} onWorkflowRunning={handleWorkflowRunning} skills={composerSkills} agents={skillsData?.agents} attachedFiles={attachedFiles} onAttachedFilesChange={setAttachedFiles} onChatDeleted={handleClearSession} contextBar={contextChipsMobile} availableChatIds={availableSessionIds} childFeatures={childProps?.features} childFeedKinds={childProps?.feedKinds} childHeader={childProps?.header} />
               )
               : NoSession
             }

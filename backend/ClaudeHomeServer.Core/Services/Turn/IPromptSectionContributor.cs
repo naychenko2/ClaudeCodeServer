@@ -106,7 +106,13 @@ public sealed record PromptSessionContext(
     // политика — нет). Ставится по снимку политики того же хода, что и весь детский слой
     // (ChildPolicyProvider, KM-B3b): отдельного чтения стора контрибьюторы не делают.
     // Контрибьюторы личных данных проверяют признак в IsEnabled — тот же приём, что у Frame.
-    bool IsChild = false);
+    bool IsChild = false,
+    // Роль оркестратора (ADR-043 §3, инвариант I4): ключевой чат фичи или штаб с персоной.
+    // Вычисляется РОВНО ОДИН раз в TurnLaunchContextFactory (там же, где featureCoordinator)
+    // и переносится через LlmSessionContext. Гейт директивы оркестратора
+    // (OrchestratorDirectiveContributor) читает этот флаг и НЕ пересчитывает его из Session:
+    // директива ⇔ гейт, одно значение. false — обычный чат, секции нет.
+    bool OrchestratorRole = false);
 
 public static class TurnAudience
 {

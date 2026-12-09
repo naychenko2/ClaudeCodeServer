@@ -57,10 +57,33 @@ public class TeamWaveRestartApiTests : IClassFixture<TestWebApplicationFactory>
         info.ClaudeSessionId = "apicsid" + Guid.NewGuid().ToString("N")[..12];
         if (busy) info.Status = SessionStatus.Working;
 
-        var task = tasks.Create(project.Id, ownerId, new CreateTaskRequest(
+        // C1b2: волна вычисляется из step-задач с after (WaveView), а не из волновых полей.
+        // Штаб фичи: эпик создан стартом режима. Волна 1 из двух step-задач: A — уровень 1
+        // (без предшественников), B — уровень 2 (after=[A]); в волну 1 входит только A.
+        var featureId = sessions.GetById(session.Id)!.TeamImplement!.FeatureId!;
+        // Гейт маршрута фичи (B3) ортогонален волновому контракту: у эпика от старта режима
+        // стоит маркер маршрута (каталог шаблонов стора непустой), и без подтверждённого
+        // маршрута step-задача не запустится (FeatureRouteLaunchRefusal). Перезапуск волны
+        // проверяет контракт перевыдачи, а не подтверждение маршрута — имитируем фичу без
+        // требования маршрута (легаси-состояние гейта: нет маркера, нет предложения, нет
+        // маршрута — гейтов нет).
+        if (tasks.GetById(featureId) is { } epic)
+        {
+            epic.RouteRequired = null;
+            epic.WorkflowProposal = null;
+        }
+        var taskA = tasks.Create(project.Id, ownerId, new CreateTaskRequest(
             Title: "Эндпоинт экспорта",
-            SourceSessionId: session.Id,
-            Labels: ["Командная реализация", "волна 1"]));
+            Role: TaskRoles.Step,
+            FeatureId: featureId,
+            SourceSessionId: session.Id));
+        var taskB = tasks.Create(project.Id, ownerId, new CreateTaskRequest(
+            Title: "Кнопка «Экспорт»",
+            Role: TaskRoles.Step,
+            FeatureId: featureId,
+            SourceSessionId: session.Id));
+        tasks.GetById(taskB.Id)!.Stage = new StageSnapshot { After = [taskA.Id] };
+        var task = taskA;
         var plan = new TeamImplementPlan
         {
             Request = "Экспорт",
@@ -98,17 +121,17 @@ public class TeamWaveRestartApiTests : IClassFixture<TestWebApplicationFactory>
             .SetValue(entries[session.Id], null);
         ((ITeamRunState)sessions).WithTeamState(session.Id, t =>
         {
-            t.Stage = TeamImplementStage.Wave;
-            t.WaveNumber = 1;
-            t.PlannedWaves = 2;
+            // C1b2: номер и плановое число волн — вычисленные (WaveView из step-задач с after),
+            // отсечки сторожа в расчёте пульса не участвуют. C1c (I5): хранимой стадии нет —
+            // «волна» даёт проекция (правило 5: taskA не Done) при фазе вне разговора (None).
+            t.Phase = TeamImplementPhase.None;
             t.PlanCardId = plan.Id;
             t.PlanVersion = 1;
             t.ApprovedPlanVersion = 1;
-            t.WaveStartedAt = DateTime.UtcNow.AddMinutes(-45);
-            t.WaveActivityAt = DateTime.UtcNow.AddMinutes(-45);
             return true;
         });
         // Волна молчит дольше StalledMinutes — форма зависшей, кнопка перезапуска активна
+        // (якорь активности пульса — UpdatedAt задачи, C1b1)
         tasks.GetById(task.Id)!.UpdatedAt = DateTime.UtcNow.AddMinutes(-45);
         return (session.Id, task.Id);
     }
@@ -235,8 +258,12 @@ public class TeamWaveRestartApiTests : IClassFixture<TestWebApplicationFactory>
             "новый ход с --resume доставил застрявшее сообщение — это и есть «работа не потеряна»");
         sessions.GetById(sessionId)!.Status.Should().BeOneOf(
             SessionStatus.Working, SessionStatus.Active, SessionStatus.Finished);
-        sessions.GetById(sessionId)!.TeamImplement!.Stage.Should().Be(TeamImplementStage.Wave,
-            "режим и стадия пережили перезапуск");
+        // C1c (I5): стадия не хранится — читается проекцией (TeamStageReader) из фактов:
+        // фаза None + незакрытая step-задача taskA → Wave. Режим и стадия пережили перезапуск.
+        var tasks = _factory.Services.GetRequiredService<TaskManager>();
+        TeamStageReader.Read(sessionId, sessions.GetById(sessionId)!.TeamImplement!,
+                (ITeamHistoryStore)sessions, (ITeamRunState)sessions, tasks, null)
+            .Should().Be(TeamImplementStage.Wave, "режим и стадия пережили перезапуск");
     }
 
     [Fact]

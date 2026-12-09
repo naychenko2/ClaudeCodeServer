@@ -122,7 +122,15 @@ public static class CoreRegistration
         // Шов привязок чата к фиче (S2d-7b-2): настоящая реализация регистрируется в TasksSubsystem вместе
         // с TaskManager; при выключенной подсистеме — честное «привязок нет». Неразрешимый шов при включённой — сбой.
         if (!ClaudeHomeServer.Services.Composition.SubsystemGate.IsEnabled(config, "tasks"))
+        {
             services.AddSingleton<ClaudeHomeServer.Services.IFeatureChatLinks, ClaudeHomeServer.Services.NoFeatureChatLinks>();
+            // ADR-043 I9 (шаг A3, дефект 01937d1e, ревью M4): шов пробуждения движка — при
+            // выключенной Tasks честный no-op («не моё» на любое пробуждение). Образец —
+            // IFeatureChatLinks выше: при включённой Tasks шов регистрирует TasksSubsystem
+            // (заглушка до C2C3, где приедет TeamFeatureEngineWake). Инвариант I9: шов
+            // Composition-namespace резолвится в ЛЮБОЙ конфигурации.
+            services.AddSingleton<IFeatureEngineWake, NoFeatureEngineWake>();
+        }
         // Шов для вертикалей (Этап 3, волна 1): вместо прямой зависимости от ProjectManager
         // вертикали берут узкий контракт IProjectRootLookup. Реализация — тонкая обёртка
         // над ProjectManager в `Services/ProjectRootLookup`, живёт здесь же в Main.

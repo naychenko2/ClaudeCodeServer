@@ -509,6 +509,12 @@ builder.Services.AddProductiveMcpServers(builder.Configuration);
 // `AddSubsystems` не зовёт `NotesSubsystem.Register`, и контрибьютор не регистрируется вовсе —
 // ни предикат на регистрации, ни пост-хок удаление дескрипторов здесь больше не нужны.
 builder.Services.AddPromptSectionContributors();
+// Директива оркестратора (ADR-043 §3): контрибьютор живёт в Main (Services/Prompts —
+// НЕ ядро сессий: правило 4 SessionCoreShapeGuardTests допускает ссылки на типы
+// Services.Sessions только от фасада, ядра и allow-list корней композиции), а
+// PromptSectionContributorsDi — в вертикали Turn, которая ссылается только на Core
+// (Main не видит), поэтому строка регистрации здесь, рядом с «чистыми» контрибьюторами.
+builder.Services.AddPromptSectionContributor<ClaudeHomeServer.Services.Prompts.OrchestratorDirectiveContributor>();
 // SessionManager — в `Composition/CoreRegistration.cs` (ядро сессий, указатель выше).
 // Серверные сторожа чатов: стор + цикл опроса. Запуск poll-команд — через
 // ILauncherFactory (среда владельца); цикл — hosted, в Testing-среде не поднимается
@@ -791,6 +797,19 @@ builder.Services.AddSubsystems(builder.Configuration,
 // шаблон Selectel) её Register не вызывается, и активация контроллера давала 500 на каждый
 // пинг здоровья. TryAdd: включённая подсистема уже положила свой экземпляр — он и остаётся.
 builder.Services.TryAddSingleton<BuildIdProvider>();
+
+// ADR-043 §4 (шаг C2C3): реализация шва пробуждения движка штаб-фичи — ПОСЛЕ AddSubsystems:
+// MS DI резолвит последнюю регистрацию, и только так TeamFeatureEngineWake перезаписывает
+// заглушку NoFeatureEngineWake из TasksSubsystem (TasksSubsystem.cs:80). Гейт подсистемы
+// обязателен: при выключенной tasks регистрирует заглушку CoreRegistration.cs:132, и инвариант
+// I9 («шов резолвится в любой конфигурации») требует оставить заглушку последней. До первого
+// тика сторожа реализация резолвится лениво (FeatureWatchService берёт шов GetService-ом per
+// tick), сбой конструктора не валит старт; сбой WakeAsync ловят обе стороны шва (NotMine).
+if (ClaudeHomeServer.Services.Composition.SubsystemGate.IsEnabled(builder.Configuration, "tasks"))
+{
+    builder.Services.AddSingleton<ClaudeHomeServer.Services.Composition.IFeatureEngineWake,
+        ClaudeHomeServer.Services.Team.TeamFeatureEngineWake>();
+}
 
 // Строки ядра состава (S2b-1): функциональность продукта, которая не `IAppSubsystem` —
 // сессии и чат, проекты, вход, файлы. Они всегда в процессе, гейта не имеют и в панели

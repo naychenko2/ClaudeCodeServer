@@ -1768,6 +1768,28 @@ describe('teamImplementSnapshot', () => {
     expect(teamImplementSnapshot(rest({ modeLocked: true, savedMode: null })).modeLocked).toBe(true);
     expect(teamImplementSnapshot(rest({ modeLocked: false, savedMode: 'auto' })).modeLocked).toBe(false);
   });
+
+  // Фикс fc375297: бейдж при открытии чата показывал «ждёт задачу» вместо «интервью» —
+  // REST-снимок не нёс стадию, редьюсер подставлял фолбэк 'idle'. Бэкенд теперь дописывает
+  // вычисленную стадию и волну в узел teamImplement (SessionJsonConverter), снимок берёт их.
+  it('гидратация: стадия и волна берутся из REST-снимка, а не из фолбэка', () => {
+    const snap = teamImplementSnapshot(rest({ stage: 'interview', waveNumber: 0, plannedWaves: 0 }));
+    expect(snap.active).toBe(true);
+    expect(snap.stage).toBe('interview');
+    const wave = teamImplementSnapshot(rest({ stage: 'wave', waveNumber: 2, plannedWaves: 3 }));
+    expect(wave.stage).toBe('wave');
+    expect(wave.waveNumber).toBe(2);
+    expect(wave.plannedWaves).toBe(3);
+  });
+
+  it('фолбэк idle — только при отсутствии данных (старый бэкенд без стадии)', () => {
+    // Форма старого бэка: в узле teamImplement нет stage/waveNumber/plannedWaves
+    const { stage: _stage, waveNumber: _wave, plannedWaves: _planned, ...legacy } = rest();
+    const snap = teamImplementSnapshot(legacy as SessionTeamImplement);
+    expect(snap.stage).toBe('idle');
+    expect(snap.waveNumber).toBe(0);
+    expect(snap.plannedWaves).toBe(0);
+  });
 });
 
 // --- prompt_snapshot ---

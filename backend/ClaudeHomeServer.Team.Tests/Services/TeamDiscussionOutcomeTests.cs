@@ -340,4 +340,47 @@ public class TeamDiscussionOutcomeTests : IDisposable
 
         OpenCards(stab).Where(c => c.Kind == TeamEscalationKind.DiscussionOutcome).Should().BeEmpty();
     }
+
+    // === 5. Чат без штаба (дефект fc57b013, приёмка Веры d0ae0d07) ===
+    // ADR-043 §1.6 обещает карточку в ЛЮБОМ чате, фронт (hasOpenDiscussionOutcomeCard)
+    // работает вне штаба. До фикса HandleTeamTurnEndAsync отсекал чат без TeamImplement
+    // до разбора исхода — обсуждение в обычном чате кончалось тихо.
+
+    // Обычный чат без штаба: режим не включён, персон нет
+    private async Task<Session> MakePlainChatAsync(string name)
+    {
+        var dir = Path.Combine(_dir, name);
+        Directory.CreateDirectory(dir);
+        var project = _projects.Create(name, dir, UserId, Username);
+        var session = await _sessions.CreateAsync(project.Id, ClaudeMode.Auto);
+        return _sessions.GetById(session.Id)!;
+    }
+
+    [Fact]
+    public async Task ОбычныйЧатБезШтаба_КонецХодаБезИсхода_КарточкаЕсть()
+    {
+        var chat = await MakePlainChatAsync("outcome-plain-chat");
+        _sessions.MarkDiscussionTurn(chat.Id, turnSeq: 21, "Обсуди со мной и командой вопрос: стоит ли");
+
+        await _sessions.HandleTeamTurnEndAsync(chat.Id, "Итог обсуждения: аргументы спорные",
+            failed: false, turnSeq: 21);
+
+        var cards = OpenCards(chat).Where(c => c.Kind == TeamEscalationKind.DiscussionOutcome).ToList();
+        cards.Should().HaveCount(1, "обсуждение в обычном чате не должно кончаться тихо (дефект fc57b013)");
+        cards[0].Actions.Select(a => a.Id).Should().Equal("startFeature", "decline");
+    }
+
+    // Остальное поведение конца хода не-штаба не меняется: без метки обсуждения карточка
+    // не ставится (ветка не-штаба в HandleTeamTurnEndAsync делает только разбор исхода).
+    [Fact]
+    public async Task ОбычныйЧатБезШтаба_БезМеткиОбсуждения_КарточкиНет()
+    {
+        var chat = await MakePlainChatAsync("outcome-plain-quiet");
+
+        await _sessions.HandleTeamTurnEndAsync(chat.Id, "Обычный ответ чата", failed: false,
+            turnSeq: 23);
+
+        OpenCards(chat).Where(c => c.Kind == TeamEscalationKind.DiscussionOutcome).Should().BeEmpty(
+            "без метки обсуждения конец хода обычного чата карточку не ставит");
+    }
 }

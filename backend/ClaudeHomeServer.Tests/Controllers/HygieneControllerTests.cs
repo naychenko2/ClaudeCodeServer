@@ -795,7 +795,13 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
         var treeA = await AddMergedTreeAsync("scope");
         MakeIdle(treeA, _factory.RepoRoot);
         var client = _factory.CreateAuthenticatedClient();
+        // S17: PUT mode=on без белого списка — 409, поэтому On включается при списке,
+        // а затем список убирается из конфига (путь «файл панели + позже убрали
+        // OnlyProjects»): опции перечитываются на каждый запрос, Apply режим не понижает
+        const string whitelistKey = "WorktreeCleanup:OnlyProjects:0";
+        var whitelisted = _factory.Whitelist.Values[whitelistKey];
         await SetModeAsync(client, "on");
+        _factory.Whitelist.Values.Remove(whitelistKey);
         try
         {
             var plan = await PostJsonAsync(client, "/api/admin/hygiene/plan", new { });
@@ -823,6 +829,7 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
         }
         finally
         {
+            _factory.Whitelist.Values[whitelistKey] = whitelisted;
             await SetModeAsync(client, "dryrun");
         }
     }

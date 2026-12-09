@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Усилие в ячейке тира · макет v1</title>
+<!--
+  Макет: выбор усилия рядом с моделью в каждой ячейке тира (специальность и персона).
+  featureId: a83873f7 (эпик «Усилие рассуждения в ячейках тиров»)
+  stepRef:   нет — макет до шага фронта Ш3; разрез 18c1d55a
+  Задача:    2c2508ca
+  Основа вида: ветка feat/persona-tier (строка «Уровень по умолчанию» с компактом на 360)
+
+  Правила макета:
+  - цвета — только токены theme.css (var(--c-*)), размеры — шкалы FS/SP/R из design.ts;
+    своих hex вне набора токенов нет;
+  - контролы повторяют components/ui: RoutePicker-триггер, SegmentedControl (Segmented.tsx),
+    PillSwitch (compact на 360), Menu/MenuItem (на 360 в продукте — MobileSheet);
+  - обе темы и обе ширины (1280 / 360) — переключатели в служебной панели сверху.
+-->
+<style>
+/* ===== Токены. Значения — из frontend/src/lib/theme.css, семантика — C.* из design.ts ===== */
+:root {
+  --c-bg-main:#F4F0E8; --c-bg-panel:#EDE7DC; --c-bg-card:#FBF8F2; --c-bg-white:#FFFFFF;
+  --c-bg-selected:#E8E1D4; --c-bg-inset:#E7E0D2;
+  --c-text-heading:#2A251F; --c-text-primary:#39332B; --c-text-secondary:#756B5E; --c-text-muted:#9A8F7E;
+  --c-on-accent:#FBF8F2; --c-on-dark:#FFFFFF;
+  --c-accent:#D97757; --c-accent-light:#F4ECE1; --c-accent-muted:#EAD3C5; --c-accent-soft:#E8A990;
+  --c-border:#E0D7C8; --c-border-light:#E8E1D4; --c-divider:#DDD4C4; --c-dashed:#D0C6B4; --c-track:#D8CFBE;
+  --c-track-strong:#C9BFAD;
+  --c-success:#5E8B4E; --c-success-bg:#E9F1E8; --c-success-text:#3F7A4F;
+  --c-warning:#C9923E; --c-warning-bg:#FBEFE0;
+  --c-danger:#B4452F; --c-danger-bg:#FBF1EC; --c-danger-text:#B4452F;
+  --c-info:#3E7CA6; --c-info-bg:#E7EFF5;
+  --c-plan:#5B5BD6; --c-plan-light:#EDEDFB;
+  --shadow-focus:0 0 0 3px rgba(217,119,87,.14);
+  --shadow-card:0 2px 8px rgba(60,50,35,.05);
+  --shadow-island:0 1px 2px rgba(60,50,35,.06), 0 6px 20px rgba(60,50,35,.10);
+  --shadow-dropdown:0 8px 28px rgba(60,50,35,.16);
+  --shadow-modal:0 24px 60px rgba(23,19,15,.14);
+  --shadow-thumb:0 1px 3px rgba(42,37,31,.12);
+  --font-sans:"Hanken Grotesk","Segoe UI",system-ui,-apple-system,sans-serif;
+  --font-serif:"PT Serif",Georgia,"Times New Roman",serif;
+  --font-mono:"JetBrains Mono","Courier New",monospace;
+  --fs-xxs:10px; --fs-xs:11px; --fs-sm:12px; --fs-base:13px; --fs-md:14px; --fs-lg:16px; --fs-h2:22px;
+  --r-sm:6px; --r-md:8px; --r-lg:10px; --r-xl:12px; --r-pill:9px; --r-card:14px;
+  --sp-xxs:2px; --sp-xs:4px; --sp-sm:8px; --sp-md:12px; --sp-lg:16px; --sp-xl:24px; --sp-xxl:32px;
+}
+[data-theme="dark"] {
+  --c-bg-main:#201C18; --c-bg-panel:#272320; --c-bg-card:#2E2A25; --c-bg-white:#2E2A25;
+  --c-bg-selected:#38332D; --c-bg-inset:#1B1815;
+  --c-text-heading:#F2ECE1; --c-text-primary:#EDE6DB; --c-text-secondary:#B3A897; --c-text-muted:#8A8072;
+  --c-on-accent:#201C18; --c-on-dark:#FFFFFF;
+  --c-accent:#E38A6A; --c-accent-light:#3A2E27; --c-accent-muted:#4A362C; --c-accent-soft:#9A5E48;
+  --c-border:#3D3830; --c-border-light:#34302A; --c-divider:#454037; --c-dashed:#4A443B; --c-track:#453F37;
+  --c-track-strong:#57503F;
+  --c-success:#7CB86A; --c-success-bg:#232E20; --c-success-text:#8FCB79;
+  --c-warning:#E0AC5A; --c-warning-bg:#322717;
+  --c-danger:#E8785E; --c-danger-bg:#331F1B; --c-danger-text:#EE8A72;
+  --c-info:#5FA0CC; --c-info-bg:#1E2A33;
+  --c-plan:#9B9BEE; --c-plan-light:#2A2A44;
+  --shadow-focus:0 0 0 3px rgba(227,138,106,.24);
+  --shadow-card:0 2px 10px rgba(0,0,0,.35);
+  --shadow-island:0 1px 2px rgba(0,0,0,.30), 0 8px 24px rgba(0,0,0,.45);
+  --shadow-dropdown:0 10px 32px rgba(0,0,0,.55);
+  --shadow-modal:0 28px 70px rgba(0,0,0,.55);
+  --shadow-thumb:0 1px 3px rgba(0,0,0,.45);
+}
+* { box-sizing:border-box; }
+body {
+  margin:0; background:var(--c-bg-main); color:var(--c-text-primary);
+  font-family:var(--font-sans); font-size:var(--fs-base); line-height:1.5;
+}
+button { font:inherit; color:inherit; }
+svg.ic { width:15px; height:15px; flex-shrink:0; }
+svg.ic-xs { width:12px; height:12px; flex-shrink:0; }
+
+/* ===== Служебная обвязка макета (не часть продукта) ===== */
+.bar {
+  position:sticky; top:0; z-index:80; display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+  padding:12px 24px; background:var(--c-bg-panel); border-bottom:1px solid var(--c-border);
+}
+.bar h1 { margin:0; font-size:var(--fs-md); font-weight:600; color:var(--c-text-heading); flex:1; min-width:220px; }
+.bar .sub { font-size:var(--fs-xs); color:var(--c-text-muted); }
+.bar .sw { display:inline-flex; padding:2px; gap:2px; border-radius:var(--r-lg); background:var(--c-bg-inset); }
+.bar .sw button {
+  border:0; background:none; min-height:28px; padding:0 12px; border-radius:var(--r-md);
+  font-size:var(--fs-sm); color:var(--c-text-secondary); cursor:pointer; white-space:nowrap;
+}
+.bar .sw button[aria-pressed="true"] { background:var(--c-bg-white); color:var(--c-text-heading); font-weight:600; box-shadow:var(--shadow-thumb); }
+.stage { padding:28px 28px 64px; }
+.content { width:820px; max-width:100%; margin:0 auto; }
+.stage[data-w="mob"] { padding:16px 0 48px; }
+.stage[data-w="mob"] .shell {
+  width:360px; margin:0 auto; padding:0; border-radius:26px; border:1px solid var(--c-border);
+  background:var(--c-bg-main); box-shadow:var(--shadow-modal); overflow:hidden;
+}
+.stage[data-w="mob"] .content { width:328px; padding:12px 0 24px; }
+.stage[data-w="desk"] .shell { background:transparent; }
+.scene-head {
+  display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; margin:34px 4px 10px;
+}
+.scene-head:first-child { margin-top:0; }
+.scene-head .n { font-size:var(--fs-xxs); letter-spacing:.08em; text-transform:uppercase; color:var(--c-accent); font-weight:700; }
+.scene-head .t { font-family:var(--font-serif); font-size:var(--fs-lg); color:var(--c-text-heading); }
+.scene-head .d { font-size:var(--fs-xs); color:var(--c-text-muted); }
+.stage[data-w="mob"] .scene-head { margin:24px 12px 8px; }
+.stage[data-w="mob"] .scene-head:first-child { margin-top:0; }
+
+/* ===== Продукт: карточка формы ===== */
+.card {
+  background:var(--c-bg-card); border:1px solid var(--c-border); border-radius:var(--r-card);
+  padding:var(--sp-xl); box-shadow:var(--shadow-card);
+}
+.stage[data-w="mob"] .card { padding:var(--sp-lg); border-radius:var(--r-xl); }
+.crumb { display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:var(--fs-xs); color:var(--c-text-muted); margin-bottom:10px; }
+.crumb b { color:var(--c-text-heading); font-weight:600; }
+.crumb .sep { opacity:.6; }
+.card h2 { margin:0 0 4px; font-family:var(--font-serif); font-size:var(--fs-h2); font-weight:400; color:var(--c-text-heading); letter-spacing:-.01em; }
+.hint { margin:0 0 14px; font-size:var(--fs-sm); color:var(--c-text-muted); line-height:1.45; max-width:640px; }
+.divider { height:1px; background:var(--c-border-light); margin:22px 0 18px; }
+.subhead { font-size:var(--fs-base); font-weight:600; color:var(--c-text-heading); margin:0 0 4px; }
+.footnote { margin:16px 0 0; font-size:var(--fs-xs); color:var(--c-text-muted); line-height:1.5; }
+
+/* ===== Ячейка тира: модель + усилие ===== */
+.cells { display:flex; flex-direction:column; gap:12px; }
+.cell {
+  display:grid; grid-template-columns:64px minmax(0,1fr) 204px auto;
+  grid-template-areas:"l m e r" ". p p p";
+  align-items:center; column-gap:8px; row-gap:6px;
+}
+.cell-head { display:contents; }
+.cell-label { grid-area:l; font-family:var(--font-sans); font-size:var(--fs-md); color:var(--c-text-secondary); }
+.pick.model { grid-area:m; }
+.eff-wrap { grid-area:e; }
+.reset { grid-area:r; }
+.cell .prev { grid-area:p; justify-self:start; width:fit-content; max-width:100%; }
+.pick {
+  display:flex; align-items:center; gap:6px; min-width:0; width:100%;
+  min-height:32px; padding:0 9px; border-radius:var(--r-md);
+  font-family:var(--font-sans); font-size:var(--fs-xs); text-align:left;
+  background:var(--c-bg-white); border:1px solid var(--c-border); color:var(--c-text-secondary);
+  cursor:pointer; transition:border-color .15s, box-shadow .15s;
+}
+.pick .val { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--c-text-heading); font-weight:600; text-align:left; }
+.pick .cap { flex:none; color:var(--c-text-muted); font-size:var(--fs-xxs); letter-spacing:.04em; text-transform:uppercase; }
+.pick .chev { flex:none; color:var(--c-text-secondary); }
+.pick .lead { flex:none; color:var(--c-text-muted); }
+.pick.dashed { background:transparent; border-style:dashed; border-color:var(--c-dashed); color:var(--c-text-muted); }
+.pick.dashed .val { color:var(--c-text-muted); font-weight:400; }
+.pick.solid:hover { border-color:var(--c-accent-soft); }
+.pick.dashed:hover { border-color:var(--c-accent-soft); }
+.pick:focus-visible { outline:none; border-color:var(--c-accent); box-shadow:var(--shadow-focus); }
+.reset {
+  border:0; background:none; padding:0 2px; min-height:24px;
+  font-family:var(--font-sans); font-size:var(--fs-sm); font-weight:600;
+  color:var(--c-accent); cursor:pointer; white-space:nowrap;
+}
+.reset:hover { text-decoration:underline; }
+.prev {
+  display:inline-block; max-width:100%; padding:4px 9px; border-radius:var(--r-md);
+  background:var(--c-bg-panel); border:1px solid var(--c-border-light);
+  font-family:var(--font-sans); font-size:var(--fs-xs); color:var(--c-text-secondary); line-height:1.45;
+}
+.prev .src { color:var(--c-text-muted); }
+
+/* 360: label своей строкой, модель и усилие — по одному контролу в ряд */
+.stage[data-w="mob"] .cell { display:flex; flex-direction:column; align-items:stretch; gap:8px; }
+.stage[data-w="mob"] .cell-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.stage[data-w="mob"] .cell-label { font-size:var(--fs-base); font-weight:600; color:var(--c-text-primary); }
+.stage[data-w="mob"] .pick { min-height:44px; font-size:var(--fs-lg); border-radius:var(--r-lg); }
+.stage[data-w="mob"] .pick .cap { font-size:var(--fs-sm); }
+.stage[data-w="mob"] .pick .val { font-weight:600; }
+.stage[data-w="mob"] .pick.dashed .val { font-weight:400; }
+.stage[data-w="mob"] .reset { min-height:36px; font-size:var(--fs-base); }
+.stage[data-w="mob"] .cell .prev { align-self:flex-start; font-size:var(--fs-xs); }
+
+/* ===== Группа «Модели» персоны ===== */
+.models-head { display:flex; align-items:center; gap:var(--sp-sm); flex-wrap:wrap; margin-bottom:4px; }
+.models-head .ttl { font-size:var(--fs-md); font-weight:700; color:var(--c-text-primary); }
+.badge {
+  display:inline-flex; align-items:center; height:20px; padding:0 7px; border-radius:999px;
+  font-size:var(--fs-xs); font-weight:600; background:var(--c-plan-light); color:var(--c-plan);
+}
+.sp { flex:1; }
+.seg {
+  display:inline-flex; flex-wrap:wrap; gap:2px; padding:2px; border-radius:var(--r-lg);
+  background:var(--c-bg-inset); min-width:0;
+}
+.seg button {
+  border:0; background:none; min-height:28px; padding:0 var(--sp-md); border-radius:var(--r-md);
+  font-size:var(--fs-sm); color:var(--c-text-secondary); white-space:nowrap; cursor:pointer;
+}
+.seg button[aria-pressed="true"] { background:var(--c-bg-white); color:var(--c-text-heading); font-weight:600; box-shadow:var(--shadow-thumb); }
+.stage[data-w="mob"] .models-head { gap:6px; }
+.stage[data-w="mob"] .models-head .seg { width:100%; }
+.stage[data-w="mob"] .seg button { flex:1 1 auto; min-height:40px; font-size:var(--fs-base); }
+
+/* ===== Усилие по умолчанию ===== */
+.seg-eff { display:flex; flex-wrap:wrap; gap:2px; padding:2px; border-radius:var(--r-lg); background:var(--c-bg-inset); }
+.seg-eff button {
+  flex:1 1 auto; border:0; background:none; min-height:32px; padding:0 var(--sp-sm);
+  border-radius:var(--r-md); font-size:var(--fs-sm); color:var(--c-text-secondary); white-space:nowrap; cursor:pointer;
+}
+.seg-eff button[aria-pressed="true"] { background:var(--c-bg-white); color:var(--c-text-heading); font-weight:600; box-shadow:var(--shadow-thumb); }
+.stage[data-w="mob"] .seg-eff button { min-height:40px; font-size:var(--fs-base); }
+
+/* ===== Уровень по умолчанию: PillSwitch ===== */
+.pill { display:inline-flex; gap:2px; padding:2px; border-radius:var(--r-pill); background:var(--c-bg-inset); max-width:100%; }
+.pill button {
+  display:inline-flex; align-items:center; gap:6px; border:0; background:none;
+  min-height:28px; padding:0 var(--sp-md); border-radius:var(--r-md);
+  font-size:var(--fs-sm); color:var(--c-text-secondary); white-space:nowrap; cursor:pointer;
+}
+.pill button[aria-pressed="true"] { background:var(--c-bg-white); color:var(--c-text-heading); font-weight:600; box-shadow:var(--shadow-thumb); }
+.pill .ic { color:var(--c-text-muted); }
+.pill button[aria-pressed="true"] .ic { color:var(--c-text-heading); }
+.stage[data-w="mob"] .pill { width:100%; justify-content:space-between; }
+.stage[data-w="mob"] .pill button { flex:1 1 auto; justify-content:center; min-height:36px; padding:0 8px; }
+.stage[data-w="mob"] .pill button:not([aria-pressed="true"]) .lbl { display:none; }
+.stage[data-w="mob"] .pill button[aria-pressed="true"] { flex:0 1 auto; }
+
+/* ===== Визитка: пара «модель · усилие» ===== */
+.facts { display:flex; flex-direction:column; gap:0; }
+.fact { display:grid; grid-template-columns:132px minmax(0,1fr); gap:var(--sp-md); padding:10px 0; border-top:1px solid var(--c-border-light); }
+.fact:first-child { border-top:0; }
+.fact-l { font-size:var(--fs-sm); color:var(--c-text-muted); }
+.fact-v { font-size:var(--fs-base); color:var(--c-text-primary); min-width:0; }
+.fact-v b { font-weight:600; color:var(--c-text-heading); }
+.fact-sub { display:block; margin-top:2px; font-size:var(--fs-xs); color:var(--c-text-muted); }
+.stage[data-w="mob"] .fact { grid-template-columns:1fr; gap:2px; padding:10px 0; }
+
+/* ===== Меню усилия (десктоп; на 360 в продукте — MobileSheet) ===== */
+.eff-wrap { position:relative; min-width:0; }
+.menu {
+  display:none; position:absolute; top:calc(100% + 6px); right:0; width:286px;
+  background:var(--c-bg-card); border:1px solid var(--c-border); border-radius:var(--r-xl);
+  box-shadow:var(--shadow-dropdown); padding:6px; z-index:60;
+}
+.eff-wrap.open .menu { display:block; }
+.menu-h { padding:6px 10px 8px; }
+.menu-h .mh-t { font-size:var(--fs-sm); font-weight:600; color:var(--c-text-heading); }
+.menu-h .mh-d { font-size:var(--fs-xs); color:var(--c-text-muted); }
+.mi {
+  display:flex; align-items:flex-start; gap:8px; width:100%; border:0; background:none;
+  padding:7px 10px; border-radius:var(--r-md); text-align:left; cursor:pointer;
+}
+.mi:hover { background:var(--c-bg-selected); }
+.mi.on { background:var(--c-accent-light); }
+.mi .txt { min-width:0; flex:1; }
+.mi .l { display:block; font-size:var(--fs-base); color:var(--c-text-primary); }
+.mi.on .l { font-weight:600; color:var(--c-text-heading); }
+.mi .d { display:block; font-size:var(--fs-xs); color:var(--c-text-muted); line-height:1.35; }
+.mi .check { flex:none; color:var(--c-accent); margin-top:2px; }
+.stage[data-w="mob"] .menu { display:none !important; }
+.ibar-note { margin:8px 4px 0; font-size:var(--fs-xxs); color:var(--c-text-muted); }
+.stage[data-w="mob"] .ibar-note { display:none; }
+
+/* ===== Служебная легенда ===== */
+.legend { margin-top:34px; border:1px dashed var(--c-dashed); border-radius:var(--r-xl); padding:14px 16px; background:var(--c-bg-panel); }
+.legend summary { cursor:pointer; font-size:var(--fs-sm); font-weight:600; color:var(--c-text-heading); }
+.legend table { width:100%; border-collapse:collapse; margin-top:12px; font-size:var(--fs-xs); }
+.legend th, .legend td { text-align:left; vertical-align:top; padding:7px 8px; border-top:1px solid var(--c-border); }
+.legend th { color:var(--c-text-muted); font-weight:600; }
+.legend td { color:var(--c-text-secondary); line-height:1.45; }
+.legend code { font-family:var(--font-mono); font-size:var(--fs-xxs); color:var(--c-text-heading); }
+.stage[data-w="mob"] .legend { display:none; }
+.short-mob { display:none; }
+.stage[data-w="mob"] .short-mob { display:inline; }
+.stage[data-w="mob"] .long-desk { display:none; }
+</style>
+</head>
+<body>
+
+<!-- ===== Служебная панель макета ===== -->
+<div class="bar">
+  <h1>Усилие в ячейке тира · макет v1 <span class="sub">специальность и персона · эпик a83873f7</span></h1>
+  <span class="sw" role="group" aria-label="Тема">
+    <button id="th-light" aria-pressed="true" onclick="setTheme('light')">Светлая</button>
+    <button id="th-dark" aria-pressed="false" onclick="setTheme('dark')">Тёмная</button>
+  </span>
+  <span class="sw" role="group" aria-label="Ширина">
+    <button id="w-desk" aria-pressed="true" onclick="setWidth('desk')">1280</button>
+    <button id="w-mob" aria-pressed="false" onclick="setWidth('mob')">360</button>
+  </span>
+</div>
+
+<div class="stage" id="stage" data-w="desk">
+  <div class="shell">
+    <div class="content">
+
+      <!-- ===================== ЭКРАН 1 · СПЕЦИАЛЬНОСТЬ ===================== -->
+      <div class="scene-head">
+        <span class="n">Экран 1</span><span class="t">Специальность «Код-ревьюер»</span>
+        <span class="d">усилие стоит в ячейке рядом с моделью</span>
+      </div>
+
+      <section class="card">
+        <div class="crumb"><span>Специальности</span><span class="sep">/</span><b>Код-ревьюер</b><span class="sep">/</span><span>Модели по уровням</span></div>
+        <h2>Модели по уровням</h2>
+        <p class="hint">Модель и усилие — одна пара: выбрали тир у персоны — подставились оба. Пустая ячейка наследуется: правило роли → «Модели по умолчанию».</p>
+
+        <div class="cells">
+          <!-- своё -->
+          <div class="cell">
+            <div class="cell-head"><span class="cell-label">Сильная</span></div>
+            <button class="pick solid model" type="button" aria-label="Модель для уровня «Сильная»">
+              <span class="val">Opus 5.5</span>
+              <svg class="ic-xs chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <div class="eff-wrap">
+              <button class="pick solid" type="button" onclick="toggleMenu(event, this)" aria-haspopup="menu" aria-expanded="false" aria-label="Усилие для уровня «Сильная», выбрано: Высокий">
+                <svg class="ic-xs lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+                <span class="cap">Усилие</span>
+                <span class="val">Высокий</span>
+                <svg class="ic-xs chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="menu" role="menu" aria-label="Усилие для уровня «Сильная»">
+                <div class="menu-h"><div class="mh-t">Усилие рассуждения</div><div class="mh-d">Уровень «Сильная» · модель Opus 5.5</div></div>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Как у специальности</span><span class="d">У этой роли усилие уже задано — берётся отсюда</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Низкий</span><span class="d">Быстрее и дешевле, меньше рассуждений</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Средний</span><span class="d">Баланс скорости и глубины</span></span></button>
+                <button class="mi on" role="menuitem" type="button"><span class="txt"><span class="l">Высокий</span><span class="d">Глубже разбор сложных задач</span></span><svg class="ic-xs check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Очень высокий</span><span class="d">Заметно дольше, глубже разбор</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Максимум</span><span class="d">Самый долгий и дорогой ход</span></span></button>
+              </div>
+            </div>
+            <div class="prev">Сейчас пойдёт: Opus 5.5 · усилие «Высокий» <span class="src">— усилие из ячейки роли</span></div>
+          </div>
+
+          <!-- пусто -->
+          <div class="cell">
+            <div class="cell-head"><span class="cell-label">Средняя</span></div>
+            <button class="pick solid model" type="button" aria-label="Модель для уровня «Средняя»">
+              <span class="val">Sonnet 5.5</span>
+              <svg class="ic-xs chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <div class="eff-wrap">
+              <button class="pick dashed" type="button" onclick="toggleMenu(event, this)" aria-haspopup="menu" aria-expanded="false" aria-label="Усилие для уровня «Средняя», не задано">
+                <svg class="ic-xs lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+                <span class="cap">Усилие</span>
+                <span class="val">По умолчанию</span>
+                <svg class="ic-xs chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="menu" role="menu" aria-label="Усилие для уровня «Средняя»">
+                <div class="menu-h"><div class="mh-t">Усилие рассуждения</div><div class="mh-d">Уровень «Средняя» · модель Sonnet 5.5</div></div>
+                <button class="mi on" role="menuitem" type="button"><span class="txt"><span class="l">По умолчанию</span><span class="d">Как решит персона или сам CLI</span></span><svg class="ic-xs check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Низкий</span><span class="d">Быстрее и дешевле, меньше рассуждений</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Средний</span><span class="d">Баланс скорости и глубины</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Высокий</span><span class="d">Глубже разбор сложных задач</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Очень высокий</span><span class="d">Заметно дольше, глубже разбор</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Максимум</span><span class="d">Самый долгий и дорогой ход</span></span></button>
+              </div>
+            </div>
+            <div class="prev">Сейчас пойдёт: Sonnet 5.5 · усилие «По умолчанию» <span class="src">— в ячейке роли не задано</span></div>
+          </div>
+
+          <!-- наследуется -->
+          <div class="cell">
+            <div class="cell-head"><span class="cell-label">Слабая</span></div>
+            <button class="pick dashed model" type="button" aria-label="Модель для уровня «Слабая», наследуется">
+              <span class="val"><span class="long-desk">Как «Модели по умолчанию» · Haiku 5.5</span><span class="short-mob">Не задано</span></span>
+              <svg class="ic-xs chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <div class="eff-wrap">
+              <button class="pick dashed" type="button" onclick="toggleMenu(event, this)" aria-haspopup="menu" aria-expanded="false" aria-label="Усилие для уровня «Слабая», не задано">
+                <svg class="ic-xs lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+                <span class="cap">Усилие</span>
+                <span class="val">По умолчанию</span>
+                <svg class="ic-xs chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="menu" role="menu" aria-label="Усилие для уровня «Слабая»">
+                <div class="menu-h"><div class="mh-t">Усилие рассуждения</div><div class="mh-d">Уровень «Слабая» · модель наследуется</div></div>
+                <button class="mi on" role="menuitem" type="button"><span class="txt"><span class="l">По умолчанию</span><span class="d">Как решит персона или сам CLI</span></span><svg class="ic-xs check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Низкий</span><span class="d">Быстрее и дешевле, меньше рассуждений</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Средний</span><span class="d">Баланс скорости и глубины</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Высокий</span><span class="d">Глубже разбор сложных задач</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Очень высокий</span><span class="d">Заметно дольше, глубже разбор</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Максимум</span><span class="d">Самый долгий и дорогой ход</span></span></button>
+              </div>
+            </div>
+            <div class="prev">Наследуется: Haiku 5.5 · усилие «По умолчанию» <span class="src">— из «Моделей по умолчанию»</span></div>
+          </div>
+        </div>
+        <div class="ibar-note">Клик по «Усилию» открывает меню (в продукте — components/ui/Menu; на 360 — шторка MobileSheet снизу).</div>
+
+        <div class="divider"></div>
+        <div class="subhead">Уровень по умолчанию</div>
+        <p class="hint">Каким уровнем работает персона этой роли, если у персоны не задан свой уровень.</p>
+        <span class="pill" role="group" aria-label="Уровень по умолчанию">
+          <button type="button" aria-pressed="true">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 10l5 5-5 5"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/></svg>
+            <span class="lbl">Как у специальности</span>
+          </button>
+          <button type="button" aria-pressed="false">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/><path d="M17 20V8"/></svg>
+            <span class="lbl">Сильная</span>
+          </button>
+          <button type="button" aria-pressed="false">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/></svg>
+            <span class="lbl">Средняя</span>
+          </button>
+          <button type="button" aria-pressed="false">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 20h.01"/><path d="M7 20v-4"/></svg>
+            <span class="lbl">Слабая</span>
+          </button>
+        </span>
+        <p class="footnote">Поле персоны сильнее правила специальности; специальность без правила наследует «Любая специальность» → «Модели по умолчанию».</p>
+      </section>
+
+      <!-- ===================== ЭКРАН 2 · ПЕРСОНА ===================== -->
+      <div class="scene-head">
+        <span class="n">Экран 2</span><span class="t">Персона «Глеб» · профиль</span>
+        <span class="d">режимы «Как у специальности» / «Своё», усилие в каждой ячейке</span>
+      </div>
+
+      <section class="card">
+        <div class="crumb"><span>Персоны</span><span class="sep">/</span><b>Глеб</b><span class="sep">/</span><span>Профиль · Поведение и контекст</span></div>
+        <div class="models-head">
+          <span class="ttl">Модели</span>
+          <span class="badge">своё · 2 из 3</span>
+          <span class="sp"></span>
+          <span class="seg" role="group" aria-label="Режим моделей">
+            <button type="button" aria-pressed="false">Как у специальности</button>
+            <button type="button" aria-pressed="true">Своё</button>
+          </span>
+        </div>
+        <p class="hint">↳ пустая ячейка по-прежнему берётся у специальности. Усилие пустой ячейки — из «Усилия по умолчанию» персоны.</p>
+
+        <div class="cells">
+          <!-- своё усилие -->
+          <div class="cell">
+            <div class="cell-head"><span class="cell-label">Сильная</span><button class="reset" type="button">Сбросить</button></div>
+            <button class="pick solid model" type="button" aria-label="Модель для уровня «Сильная»">
+              <span class="val">Opus 5.5</span>
+              <svg class="ic-xs chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <div class="eff-wrap">
+              <button class="pick solid" type="button" onclick="toggleMenu(event, this)" aria-haspopup="menu" aria-expanded="false" aria-label="Усилие для уровня «Сильная», выбрано: Высокий">
+                <svg class="ic-xs lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+                <span class="cap">Усилие</span>
+                <span class="val">Высокий</span>
+                <svg class="ic-xs chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="menu" role="menu" aria-label="Усилие для уровня «Сильная»">
+                <div class="menu-h"><div class="mh-t">Усилие рассуждения</div><div class="mh-d">Уровень «Сильная» · модель Opus 5.5</div></div>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Как у специальности</span><span class="d">Возьмётся из ячейки «Код-ревьюер»</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Низкий</span><span class="d">Быстрее и дешевле, меньше рассуждений</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Средний</span><span class="d">Баланс скорости и глубины</span></span></button>
+                <button class="mi on" role="menuitem" type="button"><span class="txt"><span class="l">Высокий</span><span class="d">Глубже разбор сложных задач</span></span><svg class="ic-xs check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Очень высокий</span><span class="d">Заметно дольше, глубже разбор</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Максимум</span><span class="d">Самый долгий и дорогой ход</span></span></button>
+              </div>
+            </div>
+            
+            <div class="prev">Сейчас пойдёт: Opus 5.5 · усилие «Высокий» <span class="src">— усилие из ячейки персоны</span></div>
+          </div>
+
+          <!-- наследуется у специальности -->
+          <div class="cell">
+            <div class="cell-head"><span class="cell-label">Средняя</span><button class="reset" type="button">Сбросить</button></div>
+            <button class="pick solid model" type="button" aria-label="Модель для уровня «Средняя»">
+              <span class="val">Sonnet 5.5</span>
+              <svg class="ic-xs chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <div class="eff-wrap">
+              <button class="pick dashed" type="button" onclick="toggleMenu(event, this)" aria-haspopup="menu" aria-expanded="false" aria-label="Усилие для уровня «Средняя», наследуется от специальности: Средний">
+                <svg class="ic-xs lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+                <span class="cap">Усилие</span>
+                <span class="val">Средний · спец.</span>
+                <svg class="ic-xs chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="menu" role="menu" aria-label="Усилие для уровня «Средняя»">
+                <div class="menu-h"><div class="mh-t">Усилие рассуждения</div><div class="mh-d">Уровень «Средняя» · модель Sonnet 5.5</div></div>
+                <button class="mi on" role="menuitem" type="button"><span class="txt"><span class="l">Как у специальности</span><span class="d">«Код-ревьюер» задаёт «Средний»</span></span><svg class="ic-xs check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Низкий</span><span class="d">Быстрее и дешевле, меньше рассуждений</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Средний</span><span class="d">Баланс скорости и глубины</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Высокий</span><span class="d">Глубже разбор сложных задач</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Очень высокий</span><span class="d">Заметно дольше, глубже разбор</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Максимум</span><span class="d">Самый долгий и дорогой ход</span></span></button>
+              </div>
+            </div>
+            
+            <div class="prev">Сейчас пойдёт: Sonnet 5.5 · усилие «Средний» <span class="src">— усилие из ячейки специальности «Код-ревьюер»</span></div>
+          </div>
+
+          <!-- пусто/пусто -->
+          <div class="cell">
+            <div class="cell-head"><span class="cell-label">Слабая</span></div>
+            <button class="pick dashed model" type="button" aria-label="Модель для уровня «Слабая», наследуется">
+              <span class="val">Как у специальности · Haiku 5.5</span>
+              <svg class="ic-xs chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <div class="eff-wrap">
+              <button class="pick dashed" type="button" onclick="toggleMenu(event, this)" aria-haspopup="menu" aria-expanded="false" aria-label="Усилие для уровня «Слабая», не задано">
+                <svg class="ic-xs lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+                <span class="cap">Усилие</span>
+                <span class="val">По умолчанию</span>
+                <svg class="ic-xs chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="menu" role="menu" aria-label="Усилие для уровня «Слабая»">
+                <div class="menu-h"><div class="mh-t">Усилие рассуждения</div><div class="mh-d">Уровень «Слабая» · модель наследуется</div></div>
+                <button class="mi on" role="menuitem" type="button"><span class="txt"><span class="l">Как у специальности</span><span class="d">У роли усилие не задано — сработает «Усилие по умолчанию»</span></span><svg class="ic-xs check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Низкий</span><span class="d">Быстрее и дешевле, меньше рассуждений</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Средний</span><span class="d">Баланс скорости и глубины</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Высокий</span><span class="d">Глубже разбор сложных задач</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Очень высокий</span><span class="d">Заметно дольше, глубже разбор</span></span></button>
+                <button class="mi" role="menuitem" type="button"><span class="txt"><span class="l">Максимум</span><span class="d">Самый долгий и дорогой ход</span></span></button>
+              </div>
+            </div>
+            <div class="prev">Сейчас пойдёт: Haiku 5.5 · усилие «Средний» <span class="src">— усилие по умолчанию персоны</span></div>
+          </div>
+        </div>
+        <p class="footnote">Когда Глеба зовут сабагентом в чужой чат, он отвечает моделью вызова — эти настройки касаются его собственного чата и задач.</p>
+
+        <div class="divider"></div>
+        <div class="subhead">Усилие по умолчанию</div>
+        <p class="hint">Подставится, когда в ячейке уровня усилия нет: для явной модели персоны и пустых ячеек. В ячейке можно задать своё — оно сильнее.</p>
+        <div class="seg-eff" role="group" aria-label="Усилие по умолчанию">
+          <button type="button" aria-pressed="false">По умолчанию</button>
+          <button type="button" aria-pressed="false">Низкий</button>
+          <button type="button" aria-pressed="true">Средний</button>
+          <button type="button" aria-pressed="false">Высокий</button>
+          <button type="button" aria-pressed="false">Очень высокий</button>
+          <button type="button" aria-pressed="false">Максимум</button>
+        </div>
+
+        <div class="divider"></div>
+        <div class="subhead">Уровень по умолчанию</div>
+        <p class="hint">Каким уровнем работает персона, когда своего уровня не задано — наследует уровень специальности, а без специальности — места.</p>
+        <span class="pill" role="group" aria-label="Уровень по умолчанию">
+          <button type="button" aria-pressed="true">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 10l5 5-5 5"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/></svg>
+            <span class="lbl">Как у специальности</span>
+          </button>
+          <button type="button" aria-pressed="false">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/><path d="M17 20V8"/></svg>
+            <span class="lbl">Сильная</span>
+          </button>
+          <button type="button" aria-pressed="false">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/></svg>
+            <span class="lbl">Средняя</span>
+          </button>
+          <button type="button" aria-pressed="false">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 20h.01"/><path d="M7 20v-4"/></svg>
+            <span class="lbl">Слабая</span>
+          </button>
+        </span>
+      </section>
+
+      <!-- ===================== ЭКРАН 3 · ОБЗОР ===================== -->
+      <div class="scene-head">
+        <span class="n">Экран 3</span><span class="t">Обзор персоны</span>
+        <span class="d">пара «модель · усилие» и откуда пришло усилие</span>
+      </div>
+
+      <section class="card">
+        <div class="crumb"><span>Персоны</span><span class="sep">/</span><b>Глеб</b><span class="sep">/</span><span>Обзор</span></div>
+        <div class="facts">
+          <div class="fact">
+            <span class="fact-l">Модель</span>
+            <span class="fact-v"><b>Opus 5.5 · «Высокий»</b><span class="fact-sub">усилие — из ячейки персоны · уровень — у специальности</span></span>
+          </div>
+          <div class="fact">
+            <span class="fact-l">Облегчённый контекст</span>
+            <span class="fact-v">выкл</span>
+          </div>
+          <div class="fact">
+            <span class="fact-l">Доступ</span>
+            <span class="fact-v">Полный</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== Служебная легенда состояний ===== -->
+      <details class="legend" open>
+        <summary>Служебная легенда состояний (не часть продукта)</summary>
+        <table>
+          <thead><tr><th>Состояние</th><th>Что видно в ячейке</th><th>Откуда усилие</th><th>Строка «Сейчас пойдёт»</th></tr></thead>
+          <tbody>
+            <tr>
+              <td><b>Своё</b></td>
+              <td>сплошная рамка, значение выбрано у персоны/роли</td>
+              <td>ячейка персоны → ячейка специальности → ячейка роли</td>
+              <td>«… · усилие «Высокий» — усилие из ячейки персоны»</td>
+            </tr>
+            <tr>
+              <td><b>Наследуется</b></td>
+              <td>пунктир, «Средний · спец.» — значение специальности</td>
+              <td>ячейка специальности (у персоны пусто)</td>
+              <td>«… · усилие «Средний» — усилие из ячейки специальности «Код-ревьюер»»</td>
+            </tr>
+            <tr>
+              <td><b>Пусто</b></td>
+              <td>пунктир, «По умолчанию» — не задано нигде</td>
+              <td>«Усилие по умолчанию» персоны → дефолт CLI</td>
+              <td>«… · усилие «Средний» — усилие по умолчанию персоны»</td>
+            </tr>
+          </tbody>
+        </table>
+      </details>
+
+    </div>
+  </div>
+</div>
+
+<script>
+  function setTheme(t) {
+    document.documentElement.dataset.theme = t;
+    document.getElementById('th-light').setAttribute('aria-pressed', String(t === 'light'));
+    document.getElementById('th-dark').setAttribute('aria-pressed', String(t === 'dark'));
+  }
+  function setWidth(w) {
+    document.getElementById('stage').dataset.w = w;
+    document.getElementById('w-desk').setAttribute('aria-pressed', String(w === 'desk'));
+    document.getElementById('w-mob').setAttribute('aria-pressed', String(w === 'mob'));
+    closeMenus();
+  }
+  function toggleMenu(e, btn) {
+    e.stopPropagation();
+    var wrap = btn.parentElement;
+    var open = wrap.classList.contains('open');
+    closeMenus();
+    if (!open) {
+      wrap.classList.add('open');
+      btn.setAttribute('aria-expanded', 'true');
+    }
+  }
+  function closeMenus() {
+    document.querySelectorAll('.eff-wrap.open').forEach(function (w) {
+      w.classList.remove('open');
+      var b = w.querySelector('.pick');
+      if (b) b.setAttribute('aria-expanded', 'false');
+    });
+  }
+  document.addEventListener('click', function (e) {
+    if (!e.target.closest('.eff-wrap')) closeMenus();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') closeMenus();
+  });
+</script>
+</body>
+</html>

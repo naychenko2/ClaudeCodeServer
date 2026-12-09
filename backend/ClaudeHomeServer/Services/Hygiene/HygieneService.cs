@@ -167,8 +167,11 @@ public class HygieneService(
     // списке (OnlyProjects=null значит «все серверные проекты»): автоматические проходы
     // по всему парку (ночной, дисковый, дневной лёгкий) не стартуют. Подтверждение
     // человека — белый список в конфиге. DryRun ничего не удаляет по построению —
-    // проходы разрешены и без списка. Событийный проход (скоуп — один проект из
-    // запроса) гейтом не прикрыт: это не проход по всему парку.
+    // проходы разрешены и без списка.
+    // S23: событийный проход прикрыт тем же гейтом — инвариант «автоматический снос
+    // не выходит за белый список» без исключений: событийный проход чистит деревья
+    // задачи, а не только артефакты, и при снятом списке риск ровно тот же, что у
+    // прохода по всему парку (гейт в RunScopedPassAsync).
     private static bool BlockedByEmptyWhitelist(HygieneOptions options) =>
         options.Mode == HygieneMode.On && options.OnlyProjects is not { Count: > 0 };
 
@@ -281,11 +284,23 @@ public class HygieneService(
     // Курсор — СВОЙ файл на проект (S3-д, ревью 10c3e306, major 2): ночной курсор (cursor.json)
     // глобальный, фильтр AfterCursor исполнителя сравнивает ProjectId по Ordinal — общий файл
     // заставлял бы скоуп-проход отбрасывать кандидатов чужим ночным курсором и затирать его.
+    // S23: тот же гейт белого списка, что у автоматических проходов (BlockedByEmptyWhitelist):
+    // Mode=On при пустом OnlyProjects — проход не сносит, только запись в лог (LogWarning).
+    // Инвариант «автоматический снос не выходит за белый список» без исключений.
     internal async Task<PassReport> RunScopedPassAsync(HygieneRequest req, HygieneOptions options,
-        CancellationToken ct) =>
-        await RunPassCoreAsync(options, ct, req.Trigger.ToString(), req.ProjectId,
+        CancellationToken ct)
+    {
+        if (BlockedByEmptyWhitelist(options))
+        {
+            log.LogWarning("Гигиена: событийный проход по проекту {ProjectId} (триггер {Trigger}) пропущен — Mode=On, белый список (OnlyProjects) пуст",
+                req.ProjectId, req.Trigger);
+            return new PassReport(0, 0, 0, 0, 0, new TmpDirCleaner.Result(0, 0, 0),
+                "Mode=On, белый список (OnlyProjects) пуст", null, options.Mode);
+        }
+        return await RunPassCoreAsync(options, ct, req.Trigger.ToString(), req.ProjectId,
             HygieneQueue.MaxActionFor(req.Trigger), cleanTmp: false,
             cursorPath: ScopedCursorPath(req.ProjectId));
+    }
 
     // Дневной лёгкий проход (S7): дешёвый этап по деревьям серверных проектов — чистятся
     // только артефакты (категория 1: bin/obj/dist/node_modules) деревьев, простаивающих
@@ -615,17 +630,35 @@ public class HygieneService(
     // вызывающего (projectIds). Число проектов считается по тем же признакам,
     // что и в CollectCoreAsync (FilesOnServer, RootPath) — охват не врёт про
     // локальные деревья на устройстве (G10).
+    // S23 (nit R-S17-пл): число сверяется с фактическим набором — «whitelist» и
+    // «selected» считают реально существующие серверные проекты: id, не совпавшие
+    // с проектом, не считаются; «selected» — сужение ПОВЕРХ белого списка
+    // (CollectCoreAsync сначала фильтрует по OnlyProjects), id вне списка не
+    // покрыты планом.
     public sealed record HygienePlanScope(string Kind, int Projects);
 
     public HygienePlanScope DescribePlanScope(HygieneOptions options, IReadOnlyList<string>? projectIds)
     {
+        var serverProjects = (ProjectsProvider?.Invoke() ?? projects.GetAll())
+            .Where(p => ProjectCapabilities.FilesOnServer(p) && !string.IsNullOrEmpty(p.RootPath))
+            .ToList();
         if (projectIds is { Count: > 0 } ids)
-            return new HygienePlanScope("selected", ids.Count);
-        if (options.OnlyProjects is { Count: > 0 } only)
-            return new HygienePlanScope("whitelist", only.Count);
-        var all = (ProjectsProvider?.Invoke() ?? projects.GetAll())
-            .Count(p => ProjectCapabilities.FilesOnServer(p) && !string.IsNullOrEmpty(p.RootPath));
-        return new HygienePlanScope("all", all);
+        {
+            var set = ids.ToHashSet(StringComparer.Ordinal);
+            var covered = serverProjects.Where(p => set.Contains(p.Id));
+            if (options.OnlyProjects is { Count: > 0 } only)
+            {
+                var whitelist = only.ToHashSet(StringComparer.Ordinal);
+                covered = covered.Where(p => whitelist.Contains(p.Id));
+            }
+            return new HygienePlanScope("selected", covered.Count());
+        }
+        if (options.OnlyProjects is { Count: > 0 } onlyWhitelist)
+        {
+            var whitelist = onlyWhitelist.ToHashSet(StringComparer.Ordinal);
+            return new HygienePlanScope("whitelist", serverProjects.Count(p => whitelist.Contains(p.Id)));
+        }
+        return new HygienePlanScope("all", serverProjects.Count);
     }
 
     // Структурная запись прохода в data/hygiene/passes.jsonl: счётчики — из PassReport,

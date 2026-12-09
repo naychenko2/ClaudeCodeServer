@@ -428,7 +428,9 @@ public class HygieneTriggersTests : IDisposable
             svc.ProcessProbeFactory = () => new FakeProc();
             svc.DockerProbeFactory = () => new FakeDocker();
 
-            var options = new HygieneOptions { Mode = HygieneMode.On, IdleHours = 24, TmpMaxAgeHours = 2 };
+            // S23: событийный проход прикрыт гейтом белого списка — список задан,
+            // проход чистит хвосты проекта p1 (в проде OnlyProjects всегда задан)
+            var options = new HygieneOptions { Mode = HygieneMode.On, IdleHours = 24, TmpMaxAgeHours = 2, OnlyProjects = ["p1"] };
             var report = await svc.RunScopedPassAsync(ready[0], options, CancellationToken.None);
 
             report.Cleaned.Should().Be(1, "закрытие обычной задачи: артефакты дерева проекта очищены");

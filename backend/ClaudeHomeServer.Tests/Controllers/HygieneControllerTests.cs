@@ -813,14 +813,16 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
             scope.GetProperty("projects").GetInt32().Should().BeGreaterThanOrEqualTo(1,
                 "проект-фикстура — серверный проект (FilesOnServer, RootPath)");
 
-            // Сужение projectIds — охват «selected» (число — запрошенные id)
+            // Сужение projectIds — охват «selected»: число сверяется с фактическим
+            // набором (S23, nit R-S17-пл) — "no-such-id" не совпал с проектом, охват 0
             var narrowed = await PostJsonAsync(client, "/api/admin/hygiene/plan",
                 new { projectIds = new[] { "no-such-id" } });
             narrowed.StatusCode.Should().Be(HttpStatusCode.OK);
             var narrowedScope = JsonDocument.Parse(await narrowed.Content.ReadAsStringAsync()).RootElement
                 .GetProperty("scope");
             narrowedScope.GetProperty("kind").GetString().Should().Be("selected");
-            narrowedScope.GetProperty("projects").GetInt32().Should().Be(1);
+            narrowedScope.GetProperty("projects").GetInt32().Should().Be(0,
+                "id не совпал с серверным проектом — план ничего не покрывает");
 
             // Чистка без белого списка не блокируется (вариант (б)): план исполняется
             var planId = body.GetProperty("planId").GetString()!;
@@ -838,15 +840,42 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
     // контроллера для всех видов одна (единственный вызов), а OnlyProjects
     // работающего хоста в рантайме не подменить, — белый список проверяется
     // на уровне сервиса. Пустой список — то же, что null: весь парк.
+    // S23 (nit R-S17-пл): число сверяется с фактическим набором — считаются
+    // реально существующие серверные проекты (FilesOnServer, RootPath); id,
+    // не совпавшие с проектом, не считаются, «selected» — сужение поверх
+    // белого списка. Шов ProjectsProvider подменяется на время теста и
+    // восстанавливается: синглтон хоста не должен протечь в соседние тесты.
     [Fact]
     public void DescribePlanScope_белыйСписок_охватПоКонфигу()
     {
         var svc = _factory.Services.GetRequiredService<HygieneService>();
-        var wl = svc.DescribePlanScope(new HygieneOptions { OnlyProjects = new[] { "p1", "p2" } }, null);
-        wl.Kind.Should().Be("whitelist");
-        wl.Projects.Should().Be(2);
-        var all = svc.DescribePlanScope(new HygieneOptions { OnlyProjects = Array.Empty<string>() }, null);
-        all.Kind.Should().Be("all", "пустой список — то же, что null: весь парк");
+        var fixtureId = _factory.Whitelist.Values["WorktreeCleanup:OnlyProjects:0"]!;
+        var prev = svc.ProjectsProvider;
+        try
+        {
+            svc.ProjectsProvider = () =>
+            [
+                new Project { Id = fixtureId, Name = "Фикстура", RootPath = _factory.RepoRoot },
+                new Project { Id = "device-1", Name = "Устройство", RootPath = "/device", DeviceId = "dev-1" },
+            ];
+            var wl = svc.DescribePlanScope(new HygieneOptions { OnlyProjects = new[] { fixtureId, "no-such" } }, null);
+            wl.Kind.Should().Be("whitelist");
+            wl.Projects.Should().Be(1, "белый список считается по реально существующим серверным проектам: no-such не считается");
+            var selected = svc.DescribePlanScope(
+                new HygieneOptions { OnlyProjects = new[] { fixtureId } }, new[] { fixtureId, "no-such" });
+            selected.Kind.Should().Be("selected");
+            selected.Projects.Should().Be(1, "selected — сужение поверх белого списка: no-such не считается");
+            var outside = svc.DescribePlanScope(
+                new HygieneOptions { OnlyProjects = new[] { "other" } }, new[] { fixtureId });
+            outside.Projects.Should().Be(0, "id вне белого списка планом не покрыт");
+            var all = svc.DescribePlanScope(new HygieneOptions { OnlyProjects = Array.Empty<string>() }, null);
+            all.Kind.Should().Be("all", "пустой список — то же, что null: весь парк");
+            all.Projects.Should().Be(1, "проект-устройство (DeviceId) — не серверный (G10)");
+        }
+        finally
+        {
+            svc.ProjectsProvider = prev;
+        }
     }
 }
 

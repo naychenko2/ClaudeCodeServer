@@ -1793,6 +1793,19 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
    `PUT /api/admin/media-gateway/installations/{id}/limits` с телом
    `{"maxRequestsPerMinute":60,"maxConcurrentRequests":4}` (значения по умолчанию).
 
+   **У ключа rr-selectel прежний потолок `2` больше не действует.** Ключ выдан до §Д2,
+   вместе с которым глобальная настройка `MediaGateway:MaxQueuedPerInstall` удалена: в живом
+   `appsettings.Local.json` у неё осталось `2`, но биндер его игнорирует и молча работает
+   per-key дефолт `4` — ровно общий `LocalMedia:MaxComfyQueue`, то есть один арендатор сможет
+   занять всю очередь ComfyUI (вытеснение, от которого защищает ADR-044 §6). Вернуть прежний
+   потолок (остальные поля не меняются):
+
+   ```bash
+   curl -sS -X PUT https://<наш-бой>/api/admin/media-gateway/installations/<id>/limits \
+     -H "Authorization: Bearer $JWT" -H 'Content-Type: application/json' \
+     -d '{"maxConcurrentRequests":2}'
+   ```
+
 ### На площадке (клиент)
 
 Под `ccs` на ВМ (SSH по разделу «Доступы»), каталог данных — `/srv/ccs/data`:

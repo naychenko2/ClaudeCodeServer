@@ -120,6 +120,35 @@ public class MediaGatewayInstallationStoreTests : IDisposable
         store.AuthScanCountForTests.Should().Be(1);
     }
 
+    // Ключ старого формата (выдан до §Д2): в записи нет метки, KeyHash — SHA-256 всего
+    // ключа. На бою так выдан ключ rr-selectel; фолбэк вторым сканом обязан его
+    // аутентифицировать, иначе переход на метки молча отключил бы арендатора уже на проде.
+    [Fact]
+    public void СтарыйКлючБезМетки_АутентифицируетсяПоХешуВсегоКлюча()
+    {
+        Directory.CreateDirectory(_dir);
+        const string oldKey = "b2xkLWZvcm1hdC1rZXkfcnItc2VsZWN0ZWw";
+        File.WriteAllText(Path.Combine(_dir, InstallationStore.FileName), $$"""
+            [
+              {
+                "id": "old-key-1",
+                "name": "rr-selectel",
+                "keyHash": "{{InstallationStore.HashKey(oldKey)}}",
+                "createdAt": "2026-01-01T00:00:00+00:00",
+                "limits": { "maxRequestsPerMinute": 300, "maxConcurrentRequests": 2 }
+              }
+            ]
+            """);
+
+        var store = new InstallationStore(_dir);
+
+        var installation = store.Authenticate(oldKey);
+
+        installation.Should().NotBeNull();
+        installation!.Id.Should().Be("old-key-1");
+        installation.Prefix.Should().BeNull();
+    }
+
     // ── Типы моделей на ключ (§Д2) ─────────────────────────────────────────────
 
     [Fact]

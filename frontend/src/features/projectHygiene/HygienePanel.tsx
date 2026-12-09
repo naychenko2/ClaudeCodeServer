@@ -29,16 +29,15 @@ import { AlertTriangle, ChevronDown, ChevronRight, FlaskConical, HardDrive, Refr
 import { C, FONT, FS, MODAL_W, R, SP } from '../../lib/design';
 import { useIsMobile } from '../../lib/breakpoints';
 import type { WorkspacePanelDefCtx } from '../../lib/subsystems/registryCore';
-import { Button, DisclosureSection, EmptyState, Modal, ModalActions, Notice, SegmentedControl } from '../../components/ui';
+import { Button, Checkbox, DisclosureSection, EmptyState, Modal, ModalActions, Notice, SegmentedControl } from '../../components/ui';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { hygieneApi, hygieneConflictCode } from './api';
 import {
   categoryCleanable, categoryModeLabel, cleanableTotals, diskBar, formatBytes, formatGb,
   formatWhen, idleLabel, passShort, statusLine, triggerLabel,
 } from './format';
-import {
-  getHygieneSnapshot, mergeScanResult, setHygieneSnapshot, useHygieneSnapshot,
-} from './useHygieneSnapshot';
+import { useHygieneSnapshot } from './useHygieneSnapshot';
+import { useHygieneScan } from './useHygieneScan';
 import type { HygieneCleanResult, HygienePlan, HygienePassRecord, HygieneSnapshot, HygieneTreeEntry } from './types';
 
 // Моноширинные числа (объёмы, счётчики)
@@ -137,13 +136,16 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
   // Диалоги плана и чистки; итог чистки
   const [planDialog, setPlanDialog] = useState<HygienePlan | null>(null);
   const [cleanDialog, setCleanDialog] = useState<HygienePlan | null>(null);
+  // Явное подтверждение охвата «все проекты» (хвост R-S17-д, п.1): сбрасывается
+  // при каждом открытии диалога подтверждения — галка живёт один диалог
+  const [allScopeAck, setAllScopeAck] = useState(false);
   const [cleanResult, setCleanResult] = useState<HygieneCleanResult | null>(null);
   // Ошибки действий и признак занятости кнопок
   const [actionError, setActionError] = useState<string | null>(null);
-  const [busyScan, setBusyScan] = useState(false);
-  // Защита от двойного клика: state обновляется асинхронно, два клика до
-  // перерисовки читают один и тот же false — блокируем рефом, не состоянием
-  const busyScanRef = useRef(false);
+  // Состояние скана живёт в модульном сторе (S16): сворачивание рельса
+  // размонтирует панель, но POST /scan и «начат в / прошло N с» переживают
+  // перемонтирование — повторное открытие показывает честный прогресс
+  const scan = useHygieneScan();
   const [busyPlan, setBusyPlan] = useState(false);
   const [busyClean, setBusyClean] = useState(false);
   // Раскрытые проекты (внутри раскрытия «Проекты и причины»)
@@ -166,29 +168,15 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
 
   useEffect(() => { void loadHistory(); }, [loadHistory]);
 
-  const scanning = snapshot?.scan?.state === 'running' || busyScan;
+  const scanning = snapshot?.scan?.state === 'running' || scan.running;
   const paused = !!snapshot?.pauseUntil && new Date(snapshot.pauseUntil).getTime() > Date.now();
+  // Ошибка скана живёт в сторе (S16) и видна, пока не начат новый скан
+  const scanError = scan.progress?.state === 'error' ? scan.progress.error : null;
+  const displayError = actionError ?? scanError;
 
-  // «Сканировать»: POST /scan → свежий снимок в стор → GET-обновление
-  // (режим, диск, история — их в ответе скана нет). Двойной клик не даёт двух
-  // параллельных POST: кнопка блокируется на busyScan/scanning.
-  const doScan = async (): Promise<void> => {
-    if (busyScanRef.current) return;
-    busyScanRef.current = true;
-    setBusyScan(true);
-    setActionError(null);
-    try {
-      const r = await hygieneApi.scan();
-      setHygieneSnapshot(mergeScanResult(getHygieneSnapshot(), r));
-      await refresh();
-    } catch (e) {
-      const err = e as { body?: { detail?: string }; message?: string } | null;
-      setActionError(err?.body?.detail || err?.message || 'Скан не удался — см. логи сервера');
-    } finally {
-      busyScanRef.current = false;
-      setBusyScan(false);
-    }
-  };
+  // Старт скана (хвост R-S16-2): устаревшая ошибка действия (план/чистка/режим)
+  // снимается — иначе displayError держит её поверх идущего скана
+  const startScanAction = (): void => { setActionError(null); scan.start(); };
 
   // «Сухой прогон»: план ничего не удаляет — только показывает состав
   const doPlan = async (thenClean: boolean): Promise<void> => {
@@ -196,7 +184,7 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
     setActionError(null);
     try {
       const p = await hygieneApi.plan();
-      if (thenClean) setCleanDialog(p); else setPlanDialog(p);
+      if (thenClean) { setAllScopeAck(false); setCleanDialog(p); } else setPlanDialog(p);
     } catch (e) {
       const err = e as { body?: { detail?: string }; message?: string } | null;
       setActionError(err?.body?.detail || err?.message || 'Не удалось составить план');
@@ -234,8 +222,11 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
     try {
       await hygieneApi.settings({ mode });
       await refresh();
-    } catch {
-      setActionError('Не удалось сменить режим');
+    } catch (e) {
+      // S17-d: detail сервера виден (409 only_projects_required — инструкция
+      // «добавьте id проектов в OnlyProjects»), а не безликое «не удалось сменить режим»
+      const err = e as { body?: { detail?: string }; message?: string } | null;
+      setActionError(err?.body?.detail || err?.message || 'Не удалось сменить режим');
     }
   };
 
@@ -333,7 +324,7 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
   }
 
   const disk = snapshot?.disk ?? null;
-  const st = statusLine(snapshot, scanning);
+  const st = statusLine(snapshot, scanning, scan.progress);
   const totals = cleanableTotals(snapshot);
   const bar = diskBar(snapshot);
   const categories = snapshot?.categories ?? [];
@@ -357,11 +348,11 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
         padding: isMobile ? SP.lg : SP.md,
       }}
     >
-      {/* Ошибка действия (план/чистка/режим) — баннер с лекарством */}
-      {actionError && (
+      {/* Ошибка действия (скан/план/чистка/режим) — баннер с лекарством */}
+      {displayError && (
         <Notice
-          tone="danger" icon={AlertTriangle} title={actionError}
-          action={actionError.includes('заново')
+          tone="danger" icon={AlertTriangle} title={displayError}
+          action={displayError.includes('заново')
             ? <Button variant="secondary" size={isMobile ? 'md' : 'sm'} onClick={() => { void doPlan(true); }}>Составить план заново</Button>
             : undefined}
         />
@@ -410,7 +401,7 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
           title="Пока нет данных"
           subtitle="Запустите скан — соберём инвентарь и покажем, сколько места можно освободить."
           action={
-            <Button variant="primary" size={isMobile ? 'md' : 'sm'} disabled={busyScan} onClick={() => { void doScan(); }}>
+            <Button variant="primary" size={isMobile ? 'md' : 'sm'} disabled={scan.running} onClick={startScanAction}>
               <RefreshCw size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
               Сканировать
             </Button>
@@ -469,9 +460,9 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
           <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
             <Button
               variant="primary" size={isMobile ? 'md' : 'sm'} fullWidth
-              loading={busyScan} disabled={busyPlan || busyClean}
+              loading={scan.running} disabled={busyPlan || busyClean}
               dataTestId="hygiene-scan-btn"
-              onClick={() => { void doScan(); }}
+              onClick={startScanAction}
             >
               <RefreshCw size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
               {scanning ? 'Сканируем…' : 'Сканировать'}
@@ -719,7 +710,10 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
                         }}>
                           <span style={{ fontFamily: FONT.mono, fontSize: FS.xxs }}>{formatWhen(p.atUtc)}</span>
                           <span>{triggerLabel(p.trigger)}</span>
-                          <span style={{ ...mono, fontSize: FS.xxs }}>снято {p.removed} · пропущено {p.skipped}</span>
+                          {/* cleaned — очищенные деревья (артефакты внутри), removed —
+                              снесённые деревья: без «очищено» число снятого молчит
+                              про очищенные (хвост R-S14-спк) */}
+                          <span style={{ ...mono, fontSize: FS.xxs }}>снято {p.removed} · очищено {p.cleaned} · пропущено {p.skipped}</span>
                           <span style={{ ...mono, fontSize: FS.xxs, color: C.successText, marginLeft: isMobile ? 0 : 'auto' }}>
                             {formatBytes(p.freedBytes)}
                           </span>
@@ -783,6 +777,20 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
               <div style={{ fontSize: FS.xs, color: C.textSecondary, marginTop: SP.sm }}>
                 Следующий проход — {formatWhen(snapshot.nextPass)} · чистятся хвосты режима «авто»
               </div>
+              {/* Охват /tmp (S18): чистка ГЛОБАЛЬНАЯ, белый список проектов её не
+                  ограничивает — строка, чтобы охват не был сюрпризом. S18-м (минор):
+                  формулировка по факту — под снос попадают записи с известными
+                  префиксами (тесты, сборки, компоненты продукта) и осиротевшие
+                  .NET-диагностические сокеты (мёртвый pid), а не всё содержимое.
+                  Бэк до S18 порога не отдавал — тогда строку не рисуем, ничего не угадываем */}
+              {snapshot.tmpMaxAgeHours != null && snapshot.mode !== 'Off' && (
+                <div data-testid="hygiene-tmp-scope" style={{ fontSize: FS.xs, color: C.textSecondary, marginTop: SP.xs }}>
+                  /tmp чистится глобально — не ограничен белым списком проектов; старше{' '}
+                  {snapshot.tmpMaxAgeHours} ч удаляются записи с известными префиксами
+                  (тесты, сборки, компоненты продукта) и осиротевшие .NET-диагностические
+                  сокеты (мёртвый pid) — не всё содержимое
+                </div>
+              )}
               <div style={{ fontSize: FS.xs, color: C.textMuted, marginTop: SP.xs, lineHeight: 1.4 }}>
                 Сухой прогон считает план ночной уборки и ничего не удаляет; ручная чистка
                 в этом режиме недоступна — кнопка «Почистить» работает только при «Вкл». Режим
@@ -833,6 +841,9 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
             <ModalActions
               confirmLabel="Почистить" confirmVariant="danger" cancelLabel="Отмена"
               loading={busyClean}
+              // Охват «все проекты» — явное подтверждение: кнопка неактивна,
+              // пока не стоит галка (хвост R-S17-д, п.1)
+              confirmDisabled={cleanDialog.scope?.kind === 'all' && !allScopeAck}
               onConfirm={() => { void confirmClean(); }}
               onCancel={() => { if (!busyClean) setCleanDialog(null); }}
             />
@@ -843,6 +854,33 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
           <div style={{ fontSize: FS.sm, color: C.textSecondary }}>
             {cleanDialog.items.length} деревьев
           </div>
+          {/* Охват плана (хвост R-S17-д, п.1): план может идти по всему парку —
+              человек видит это до чистки, а не после */}
+          {cleanDialog.scope && (
+            <div data-testid="hygiene-clean-scope" style={{ fontSize: FS.sm, color: C.textSecondary, marginTop: SP.xs }}>
+              {cleanDialog.scope.kind === 'all'
+                ? `Охват: все проекты (${cleanDialog.scope.projects})`
+                : cleanDialog.scope.kind === 'whitelist'
+                  ? `Охват: белый список (${cleanDialog.scope.projects})`
+                  : `Охват: выбранные проекты (${cleanDialog.scope.projects})`}
+            </div>
+          )}
+          {cleanDialog.scope?.kind === 'all' && (
+            <div data-testid="hygiene-clean-scope-warning" style={{
+              background: C.warningBg, color: C.warningText, borderRadius: R.lg,
+              padding: SP.sm, fontSize: FS.sm, marginTop: SP.sm,
+            }}>
+              План охватывает весь парк проектов — чистка затронет рабочие каталоги всех проектов сервера.
+              <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, marginTop: SP.sm }}>
+                <Checkbox
+                  checked={allScopeAck}
+                  onChange={setAllScopeAck}
+                  ariaLabel="Понимаю: чистка пойдёт по всем проектам"
+                />
+                <span>Понимаю: чистка пойдёт по всем проектам</span>
+              </div>
+            </div>
+          )}
           <div style={{ fontSize: FS.sm, color: C.textMuted, marginTop: SP.xs }}>
             План охватывает все чистимые хвосты (категории «авто» и «по кнопке»). Удалится только то,
             что прошло перепроверку гейтов перед сносом; ветки остаются — удаляются рабочие каталоги.

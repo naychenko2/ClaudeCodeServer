@@ -61,7 +61,11 @@ public sealed class ComfyPromptLedger(TimeProvider? time = null, ComfyRunHistory
     // Постановка прогона: запись с EnqueuedAt. Повторная регистрация того же prompt_id
     // идемпотентна (существующая запись не затирается); повторная постановка после завершения
     // (запись уже в _recent) не теряет Origin: новый null при старом заданном — держим старый.
-    // details — детали для журнала (модель/промпт/параметры); null — не знаем
+    // details — детали для журнала (модель/промпт/параметры); null — не знаем.
+    // Enqueued пишется только когда запись ДЕЙСТВИТЕЛЬНО новая: две точки регистрации одного
+    // prompt_id не дают дубля строки журнала (дефект e304afb1 — на прогон шлюза приходило две
+    // записи). Завершённая запись в _recent повторной постановкой возвращается в активные — это
+    // новый прогон, его enqueued нужен.
     public void Register(string promptId, LocalJobOrigin? origin, int? etaSeconds, LocalRunDetails? details = null)
     {
         if (string.IsNullOrEmpty(promptId)) return;
@@ -73,9 +77,11 @@ public sealed class ComfyPromptLedger(TimeProvider? time = null, ComfyRunHistory
         // модель и параметры остаются
         if (origin?.Source == LocalJobOrigin.SourceMediaGateway && details is not null)
             details = new LocalRunDetails(details.Model, "", details.Params);
-        _active.AddOrUpdate(promptId,
-            _ => new ComfyPromptRecord(promptId, origin, etaSeconds, details, _time.GetUtcNow()),
-            (_, existing) => existing);
+        // GetOrAdd, а не AddOrUpdate: сравнение ссылок говорит, чья запись легла в словарь.
+        // Проигравшая гонку заявка (ReferenceEquals false) журнал не трогает
+        var created = new ComfyPromptRecord(promptId, origin, etaSeconds, details, _time.GetUtcNow());
+        var record = _active.GetOrAdd(promptId, created);
+        if (!ReferenceEquals(record, created)) return;
         // Новый прогон того же prompt_id — старое завершение не в счёт
         _recent.TryRemove(promptId, out _);
         _history?.Enqueued(promptId, origin, details);

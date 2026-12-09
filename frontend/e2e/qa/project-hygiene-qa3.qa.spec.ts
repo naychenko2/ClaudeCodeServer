@@ -19,6 +19,48 @@ const RESTART_MARKER = '/tmp/ccs-hygiene-qa3-restart.pending';
 const EXTRA_TREES = ['mx1', 'mx2', 'mx3', 'mx4', 'mx5', 'mx6'];
 const TREE = (name: string) => `${D}/qa-trees/${name}`;
 
+// ── Белый список гейта S17: спека ведёт OnlyProjects конфига стенда сама ────────
+// PUT mode=on требует непустого WorktreeCleanup:OnlyProjects (иначе 409
+// only_projects_required, решение R-S17). Id фикстурных проектов спека узнаёт
+// только из API после их создания, поэтому заранее вписать список в конфиг нельзя —
+// вписываем из кода. Id стабилен в рамках фазы (ensure находит проект по rootPath),
+// но afterAll каждой фазы удаляет проекты, и следующая фаза создаёт их заново с
+// новыми id — поэтому beforeAll каждой фазы актуализирует список. Файл конфига
+// стенда перечитывается сервером на лету (reloadOnChange) — рестарт не нужен.
+const STAND_CONFIG = path.resolve(HERE, '../../../backend/ClaudeHomeServer/appsettings.Local.json');
+
+// Смена OnlyProjects в конфиге стенда; null — снять список (негативная сторона гейта)
+function setWhitelist(ids: string[] | null): void {
+  let cfg: { WorktreeCleanup?: Record<string, unknown> };
+  try {
+    cfg = JSON.parse(fs.readFileSync(STAND_CONFIG, 'utf8'));
+  } catch (e) {
+    throw new Error(`не читается конфиг стенда ${STAND_CONFIG}: ${e}`);
+  }
+  cfg.WorktreeCleanup = { ...cfg.WorktreeCleanup, OnlyProjects: ids };
+  fs.writeFileSync(STAND_CONFIG, JSON.stringify(cfg, null, 2) + '\n');
+}
+
+// Опрос до перечитывания конфига сервером: единственный зонд состояния белого
+// списка в памяти — сам PUT mode=on (DryRun/Off гейт не трогает). Промежуточные
+// 200 безвредны: ставят тот же On, который финальный PUT и так поставит.
+// blocked=true — ждём 409 (список снят), false — ждём 200 (список появился).
+async function waitGate(blocked: boolean): Promise<{ status: number; body: Record<string, unknown> }> {
+  for (let i = 0; i < 25; i++) {
+    const r = await raw!.put('/api/admin/hygiene/settings', {
+      headers: { Authorization: `Bearer ${token}` }, data: { mode: 'on' },
+    });
+    const text = await r.text();
+    let body: Record<string, unknown> = {};
+    try { body = text ? JSON.parse(text) : {}; } catch { /* не JSON — вернём пустое тело */ }
+    const res = { status: r.status(), body };
+    const done = blocked ? res.status === 409 : res.status === 200;
+    if (done) return res;
+    await new Promise(resolve => setTimeout(resolve, 600));
+  }
+  throw new Error(`конфиг стенда не перечитан: белый список ${blocked ? 'не снялся' : 'не появился'} в памяти сервера`);
+}
+
 const uiErrs = (errs: string[]): string[] =>
   errs.filter(e => !e.includes('503')
     && !/net::ERR_(QUIC_|NETWORK_CHANGED|TIMED_OUT|CONNECTION_RESET|INTERNET_DISCONNECTED)/.test(e)
@@ -147,18 +189,23 @@ async function openModeDisclosure(page: Page): Promise<void> {
   await page.waitForTimeout(400);
 }
 
-async function openMobileHygiene(page: Page, projectId: string): Promise<void> {
+async function openMobileHygiene(page: Page): Promise<void> {
   await page.setViewportSize({ width: 360, height: 780 });
-  await page.goto(`/#/project/${projectId}`);
+  // Мобильный каркас (mobile-unified-ui): у страницы проекта рельсы нет, а в шторке
+  // панелей у «Гигиены» честная заглушка «Панель на компьютере» — прежний путь
+  // (раздел «Ещё» → пункт меню, затем рельс проекта) удалён. Живой мобильный вход
+  // в ту же панель — меню аватара хаба («Гигиена диска» → та же полноэкранная
+  // оболочка HygieneModal и то же тело HygienePanel isMobile).
+  // Раздел «Ещё» (а не «Главная» — там на телефоне вложенная шапка без аватара):
+  // здесь живёт шапка хаба с меню пользователя
+  await page.goto('/#/more');
   await page.reload();
   await page.waitForTimeout(4000);
-  await dismissProjectOnboarding(page);
-  await page.locator('button[title="Ещё"]').first().click();
-  const item = page.getByRole('menuitem', { name: /Гигиена диска/ });
-  await expect(item, 'пункт «Гигиена диска» в «Ещё»').toBeVisible({ timeout: 8000 });
+  await page.locator('[aria-label^="Меню пользователя"]').first().click();
+  const item = page.getByRole('menuitem', { name: 'Гигиена диска' });
+  await expect(item, 'пункт «Гигиена диска» в меню аватара').toBeVisible({ timeout: 8000 });
   await item.click();
-  await expect(page.getByTestId('hygiene-fullscreen'), 'полноэкранная оболочка на 360').toBeVisible({ timeout: 15000 });
-  await expect(page.getByTestId('hygiene-panel'), 'тело панели').toBeVisible();
+  await expect(page.getByTestId('hygiene-panel'), 'тело панели на 360').toBeVisible({ timeout: 15000 });
 }
 
 // Аудит ширины 360 внутри панели: переполнения, обрезка, цели < 40 px
@@ -224,6 +271,8 @@ test.beforeAll(async ({ request, playwright, browser }) => {
   };
   demoId = await ensure('qa-hygiene-demo', `${D}/qa-repo`, false);
   brokenId = await ensure('qa-hygiene-broken', `${D}/qa-broken`, true);
+  // R-S17: спека ведёт белый список сама — актуализирует OnlyProjects текущим id
+  setWhitelist([demoId]);
 
   ctx = await browser.newContext({ viewport: { width: 1280, height: 2200 }, baseURL: BASE });
   shared = await ctx.newPage();
@@ -413,8 +462,27 @@ test('Панель DryRun: «из конфига», «Почистить» не�
 
 // ── 5. До рестарта: ставлю «Вкл» и пишу маркер (рестарт — вне спеки) ────────────
 
-test('Персист: ставлю «Вкл» — GET уже показывает источник «panel» (до перезапуска)', async () => {
-  await client.put('/api/admin/hygiene/settings', { mode: 'on' });
+test('Персист: без списка On — 409, со списком — On «panel» (до перезапуска)', async () => {
+  // (а) Гейт S17, негативная сторона: список снят → PUT mode=on — 409
+  // only_projects_required, режим не меняется. waitGate подтверждает, что сервер
+  // уже перечитал конфиг без списка, — свежая пара проб на достигнутом состоянии.
+  setWhitelist(null);
+  await waitGate(true);
+  await client.del('/api/admin/hygiene/settings');
+  const blocked = await raw!.put('/api/admin/hygiene/settings', {
+    headers: { Authorization: `Bearer ${token}` }, data: { mode: 'on' },
+  });
+  expect(blocked.status(), 'PUT mode=on без белого списка → 409').toBe(409);
+  const blockedBody = await blocked.json() as { error?: string };
+  expect(blockedBody.error, 'код отказа — only_projects_required').toBe('only_projects_required');
+  const after = await getSnapshot();
+  expect(after.mode, 'режим при отказе не изменился').toBe('DryRun');
+  expect(after.modeSource, 'источник режима — по-прежнему конфиг').toBe('config');
+
+  // (б) Позитивная сторона: тот же PUT со списком-фикстурой — 200, On «panel»
+  setWhitelist([demoId]);
+  const allowed = await waitGate(false);
+  expect(allowed.status, 'PUT mode=on с белым списком → 200').toBe(200);
   const s = await getSnapshot();
   expect(s.mode, 'режим On').toBe('On');
   expect(s.modeSource, 'источник — панель').toBe('panel');
@@ -462,7 +530,7 @@ test('После рестарта: On из панели, подпись с да�
 test('360: аудит панели — цели ≥ 40, «Как в конфиге» ≥ 40, строка паузы не ломается', async () => {
   const page = shared;
   const errs = collectConsoleErrors(page);
-  await openMobileHygiene(page, demoId);
+  await openMobileHygiene(page);
 
   // Раскрываю все четыре раскрытия, включая «Режим уборки» с сегментами и сбросом
   const disclosures = page.getByTestId('hygiene-disclosure');
@@ -524,9 +592,20 @@ test('Чистка при On: удалено ровно по плану, зан�
   const errs = collectConsoleErrors(page);
   await client.put('/api/admin/hygiene/settings', { mode: 'on' });
 
-  // Слежу за POST /clean — забираю итог для сверки с планом
+  // Гейт S17 к моменту включения — «список есть» (beforeAll актуализирует список
+  // текущим id, поэтому PUT проходит). Для чистки список снимаем: охват плана при
+  // пустом белом списке — все проекты, это проверяет подтверждение охвата ниже
+  // (86c4c92fd). Опрос до 409 = сервер перечитал конфиг без списка; On уже стоит,
+  // промежуточные пробы безвредны.
+  setWhitelist(null);
+  await waitGate(true);
+
+  // Слежу за POST /clean — забираю итог для сверки с планом и считаю вызовы:
+  // клик по недоступной кнопке не должен порождать ни одного запроса
+  let cleanCalls = 0;
   let cleanOutcome: { removed: string[]; cleaned: string[]; skipped: Array<{ path: string; reason: string }>; freedBytes: number } | null = null;
   await page.route('**/api/admin/hygiene/clean', async route => {
+    cleanCalls++;
     const resp = await route.fetch();
     cleanOutcome = await resp.json() as typeof cleanOutcome;
     await route.fulfill({ response: resp });
@@ -551,7 +630,26 @@ test('Чистка при On: удалено ровно по плану, зан�
   const dialog = page.locator('.cc-modal-card').last();
   const dialogText = await dialog.textContent();
   expect(dialogText, 'занятое дерево не в диалоге').not.toContain('/qa-trees/busy');
-  await dialog.getByRole('button', { name: 'Почистить', exact: true }).click();
+
+  // Охват «все проекты» (6d20a1907): в QA-стенде белого списка нет → scope=all,
+  // подтверждение явное. Проверяем ОБЕ стороны гейта, иначе тест закрепит только
+  // счастливый путь и промолчит, если гейт исчезнет.
+  await expect(dialog.getByTestId('hygiene-clean-scope'), 'охват плана — все проекты')
+    .toHaveText(/Охват: все проекты \(\d+\)/);
+  await expect(dialog.getByTestId('hygiene-clean-scope-warning'), 'предупреждение об охвате').toBeVisible();
+  const ack = dialog.getByRole('checkbox', { name: 'Понимаю: чистка пойдёт по всем проектам' });
+  const confirmBtn = dialog.getByRole('button', { name: 'Почистить', exact: true });
+  // (а) без галки кнопка недоступна и POST /clean не уходит
+  await expect(ack, 'галка подтверждения не отмечена по умолчанию').not.toBeChecked();
+  await expect(confirmBtn, 'без галки «Почистить» недоступна').toBeDisabled();
+  await confirmBtn.click({ force: true }).catch(() => { /* disabled */ });
+  await page.waitForTimeout(800);
+  expect(cleanCalls, 'клик по недоступной «Почистить» не послал /clean').toBe(0);
+  // (б) с галкой кнопка доступна и чистка проходит
+  await ack.click();
+  await expect(ack, 'галка отмечена').toBeChecked();
+  await expect(confirmBtn, 'с галкой «Почистить» доступна').toBeEnabled();
+  await confirmBtn.click();
   await expect(page.getByText('Итог чистки'), 'итог UI-чистки').toBeVisible({ timeout: 180_000 });
   // Локаторы — по модалке итога: в панели под модалкой есть строка истории с тем же
   // «пропущено N» (строка ручного прохода), а getByText без .last() даёт strict-mode.

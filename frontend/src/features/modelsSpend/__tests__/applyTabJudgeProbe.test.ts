@@ -94,6 +94,9 @@ function kindOf(url: string): string {
   if (url.startsWith('/admin/local-actions/')) return 'putRoute';
   if (url === '/specialties/settings') return 'settings';
   if (url.startsWith('/models/preview')) return 'preview';
+  // Снимок «Поставщика картинок» для секции внутри ApplyTab (К9) — контракт
+  // LocalMediaProviderSettingsView; без него секция получает {} из 'other'
+  if (url === '/admin/local-media/settings') return 'localMediaSettings';
   return 'other';
 }
 
@@ -111,6 +114,7 @@ beforeEach(() => {
     try {
       if (kind === 'settings') return Promise.resolve(SETTINGS);
       if (kind === 'preview') return Promise.resolve(PREVIEW);
+      if (kind === 'localMediaSettings') return Promise.resolve({ mode: 'off', gatewayUrl: '', keyMasked: null });
       if (kind === 'probe') return Promise.resolve((answers.probe?.[i] ?? (() => probeOk('local', 'qwen3.8-27b', 0.0012)))());
       if (kind === 'putRoute') return Promise.resolve((answers.putRoute?.[i] ?? (() => ({ key: JUDGE, route: 'tier:strong', source: 'admin', preset: null, engine: null })))());
     } catch (e) { return Promise.reject(e); }

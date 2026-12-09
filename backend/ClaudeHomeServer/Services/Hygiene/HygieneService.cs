@@ -79,6 +79,10 @@ public class HygieneService(
     internal Func<string, string, string, string, string, string, string?, bool, Task>? AlertSender { get; set; }
     // Шов тестов: каталог /tmp для уборки категории 5 (по умолчанию — системный tmp).
     internal Func<string>? TmpDirProvider { get; set; }
+    // Шов тестов: дорогой git-этап (влито/чисто/ignored) — та же форма, что у
+    // HygieneInventory.ExpandFactsAsync. Позволяет мерить потолок одновременности
+    // без настоящих git-процессов (дефект 627d7933).
+    internal Func<Project, GitWorktreeInfo, string?, HygieneFacts, CancellationToken, Task<HygieneFacts>>? ExpandFactsAsync { get; set; }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -159,6 +163,18 @@ public class HygieneService(
         }
     }
 
+    // S17-d (R-S17 major 1): гейт по эффективному режиму — Mode=On при ПУСТОМ белом
+    // списке (OnlyProjects=null значит «все серверные проекты»): автоматические проходы
+    // по всему парку (ночной, дисковый, дневной лёгкий) не стартуют. Подтверждение
+    // человека — белый список в конфиге. DryRun ничего не удаляет по построению —
+    // проходы разрешены и без списка.
+    // S23: событийный проход прикрыт тем же гейтом — инвариант «автоматический снос
+    // не выходит за белый список» без исключений: событийный проход чистит деревья
+    // задачи, а не только артефакты, и при снятом списке риск ровно тот же, что у
+    // прохода по всему парку (гейт в RunScopedPassAsync).
+    private static bool BlockedByEmptyWhitelist(HygieneOptions options) =>
+        options.Mode == HygieneMode.On && options.OnlyProjects is not { Count: > 0 };
+
     // Тик: тревога о диске — всегда, независимо от Mode; инвентарь — раз в сутки в ночном
     // окне при любом Mode (он ничего не удаляет, а панели данные нужны и при выключенной
     // уборке); проход — только при Mode != Off, без паузы, раз в сутки. Воскресная ночь —
@@ -169,11 +185,20 @@ public class HygieneService(
         // Срочный проход (S3): диск ниже порога — уборочный проход с триггером "disk" (сразу,
         // кулдаун общий с тревогой — AlertCooldownHours). Mode Off — прохода нет (Off значит
         // только тревога); ошибка прохода — в лог, тик от неё не падает.
+        // S17 (инцидент 09.12.2026): Mode=On при ПУСТОМ белом списке — дисковый проход по
+        // всему парку не запускается: тело тревоги уже говорит админу, какие проходы не
+        // запущены. Подтверждение человека — белый список в конфиге или ручная чистка
+        // через панель. DryRun ничего не удаляет по построению — проход разрешён и без списка.
         if (diskAlerted && options.Mode != HygieneMode.Off)
         {
-            try { await RunPassCoreAsync(options, ct, "disk", null, null, cleanTmp: true); }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (Exception ex) { log.LogError(ex, "Гигиена: срочный дисковый проход не выполнен"); }
+            if (BlockedByEmptyWhitelist(options))
+                log.LogWarning("Гигиена: дисковый проход пропущен — Mode=On, белый список (OnlyProjects) пуст");
+            else
+            {
+                try { await RunPassCoreAsync(options, ct, "disk", null, null, cleanTmp: true); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch (Exception ex) { log.LogError(ex, "Гигиена: срочный дисковый проход не выполнен"); }
+            }
         }
         var now = DateTime.Now;
         if (options.IsNight(now) && _lastInventoryLocalDate != now.Date)
@@ -182,23 +207,46 @@ public class HygieneService(
             await RunInventorySafeAsync(options,
                 now.DayOfWeek == DayOfWeek.Sunday ? "week" : "night", ct);
         }
+        // S17-d (R-S17 major 1): ночной проход — тот же гейт, что у дискового: Mode=On при
+        // пустом белом списке не стартует (OnlyProjects=null значит «все серверные
+        // проекты»). Гейт закрывает разом панельный, конфигный и «файл + позже
+        // Enabled=true» пути. Дата помечается: предупреждение логируется раз за ночь.
+        // Дата помечается ДО гейта — осознанно (S18-м): если белый список добавили в
+        // середине ночи, ночной проход не перезапустится до следующей ночи. Повтор по
+        // смене конфига не нужен: ночной проход — страховка (основная защита — вынос
+        // артефактов и снос при закрытии задачи), админ, добавивший белый список, может
+        // почистить через панель, а перезапуск по смене конфига потребовал бы отслеживать
+        // дифф опций — они перечитываются каждый тик, уведомлений о смене нет.
         if (options.Mode != HygieneMode.Off && !options.IsPaused(DateTime.UtcNow)
             && options.IsNight(now) && _lastPassLocalDate != now.Date && TryBeginPass())
         {
             _lastPassLocalDate = now.Date;
-            try { await RunPassAsync(options, ct); }
+            try
+            {
+                if (BlockedByEmptyWhitelist(options))
+                    log.LogWarning("Гигиена: ночной проход пропущен — Mode=On, белый список (OnlyProjects) пуст");
+                else
+                    await RunPassAsync(options, ct);
+            }
             finally { EndPass(); }
         }
         // Дневной лёгкий проход (S7): раз в час в дневном окне, только Mode On (Off/DryRun —
         // без работы), без паузы. Не пересекается с ночным: общий флаг «проход идёт» —
         // второй не стартует; если флаг занят, повтор на следующем тике (интервал не засчитан).
+        // S17-d: тот же гейт, что у ночного — Mode=On при пустом белом списке не стартует.
         var nowUtc = DateTime.UtcNow;
         if (options.DayPassEnabled && options.Mode == HygieneMode.On && !options.IsPaused(nowUtc)
             && options.IsDay(now) && nowUtc - _lastDayPassUtc >= TimeSpan.FromHours(1)
             && TryBeginPass())
         {
             _lastDayPassUtc = nowUtc;
-            try { await RunDayPassAsync(options, ct); }
+            try
+            {
+                if (BlockedByEmptyWhitelist(options))
+                    log.LogWarning("Гигиена: дневной лёгкий проход пропущен — Mode=On, белый список (OnlyProjects) пуст");
+                else
+                    await RunDayPassAsync(options, ct);
+            }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex) { log.LogError(ex, "Гигиена: дневной лёгкий проход не выполнен"); }
             finally { EndPass(); }
@@ -236,11 +284,23 @@ public class HygieneService(
     // Курсор — СВОЙ файл на проект (S3-д, ревью 10c3e306, major 2): ночной курсор (cursor.json)
     // глобальный, фильтр AfterCursor исполнителя сравнивает ProjectId по Ordinal — общий файл
     // заставлял бы скоуп-проход отбрасывать кандидатов чужим ночным курсором и затирать его.
+    // S23: тот же гейт белого списка, что у автоматических проходов (BlockedByEmptyWhitelist):
+    // Mode=On при пустом OnlyProjects — проход не сносит, только запись в лог (LogWarning).
+    // Инвариант «автоматический снос не выходит за белый список» без исключений.
     internal async Task<PassReport> RunScopedPassAsync(HygieneRequest req, HygieneOptions options,
-        CancellationToken ct) =>
-        await RunPassCoreAsync(options, ct, req.Trigger.ToString(), req.ProjectId,
+        CancellationToken ct)
+    {
+        if (BlockedByEmptyWhitelist(options))
+        {
+            log.LogWarning("Гигиена: событийный проход по проекту {ProjectId} (триггер {Trigger}) пропущен — Mode=On, белый список (OnlyProjects) пуст",
+                req.ProjectId, req.Trigger);
+            return new PassReport(0, 0, 0, 0, 0, new TmpDirCleaner.Result(0, 0, 0),
+                "Mode=On, белый список (OnlyProjects) пуст", null, options.Mode);
+        }
+        return await RunPassCoreAsync(options, ct, req.Trigger.ToString(), req.ProjectId,
             HygieneQueue.MaxActionFor(req.Trigger), cleanTmp: false,
             cursorPath: ScopedCursorPath(req.ProjectId));
+    }
 
     // Дневной лёгкий проход (S7): дешёвый этап по деревьям серверных проектов — чистятся
     // только артефакты (категория 1: bin/obj/dist/node_modules) деревьев, простаивающих
@@ -498,56 +558,50 @@ public class HygieneService(
             var branchTip = await ResolveBranchTipAsync(project, ct);
             branchTips[project.Id] = branchTip;
 
-            int projectScanned = 0;
-            foreach (var tree in trees)
+            // Параллельный сбор фактов по деревьям (дефект 627d7933): дорогой git-этап
+            // независим по деревьям, потолок — CollectParallelism. Порядок сохраняется:
+            // кандидаты собираются в порядке списка деревьев, как при последовательном обходе.
+            var treeResults = await HygieneFanout.MapAsync(trees, options.CollectParallelism, ct,
+                async (tree, token) =>
+                {
+                    var isPrimary = PathNormalizer.NormalizePath(tree.Path) == mainPath;
+                    var exists = Directory.Exists(tree.Path);
+                    var facts = new HygieneFacts(
+                        tree.Path, isPrimary, exists, tree.Locked, exists && probe.IsBusy(tree.Path),
+                        exists ? LastActivityUtc(tree.Path) : DateTime.MinValue,
+                        exists && HasArtifacts(tree.Path, options),
+                        Claim: claims.ReasonFor(project.Id, tree.Path));
+
+                    if (HygienePlanner.SkipReason(facts, nowUtc, idle) is not null) return null;
+
+                    // Дорогой этап — только для доживших до него: git-проверки стоят секунды
+                    // на больших репо
+                    if (options.RemoveMergedWorktrees && !tree.Locked)
+                        facts = await (ExpandFactsAsync ?? DefaultExpandAsync)(project, tree, branchTip, facts, token);
+
+                    var decision = HygienePlanner.Decide(facts, nowUtc, idle, options.RemoveMergedWorktrees);
+                    // Docker-монтирования не прочитаны: держателя исключить нельзя — fail-closed,
+                    // разрешена только категория 1 (очистка артефакты).
+                    if (!docker.Complete && decision.Action == HygieneAction.RemoveWorktree)
+                        decision = facts.HasArtifacts
+                            ? new HygieneDecision(HygieneAction.CleanArtifacts, "монтирования docker не прочитаны")
+                            : new HygieneDecision(HygieneAction.Skip, "монтирования docker не прочитаны");
+                    // Объём по триггеру (S3): закрытие шага понижает снос до очистки артефактов —
+                    // дерево фичи общее для шагов, не сносим
+                    decision = HygieneQueue.ClampDecision(decision, maxAction, facts.HasArtifacts);
+                    return decision.Action is HygieneAction.RemoveWorktree or HygieneAction.CleanArtifacts
+                        ? new HygieneCandidate(project.Id, project.OwnerId, project.RootPath,
+                            tree.Path, tree.Head, decision.Action, decision.Reason)
+                        : null;
+                });
+
+            foreach (var candidate in treeResults)
             {
-                ct.ThrowIfCancellationRequested();
-                projectScanned++;
-                var isPrimary = PathNormalizer.NormalizePath(tree.Path) == mainPath;
-                var exists = Directory.Exists(tree.Path);
-                var facts = new HygieneFacts(
-                    tree.Path, isPrimary, exists, tree.Locked, exists && probe.IsBusy(tree.Path),
-                    exists ? LastActivityUtc(tree.Path) : DateTime.MinValue,
-                    exists && HasArtifacts(tree.Path, options),
-                    Claim: claims.ReasonFor(project.Id, tree.Path));
-
-                if (HygienePlanner.SkipReason(facts, nowUtc, idle) is not null) { skipped++; continue; }
-
-                // Дорогой этап — только для доживших до него: git-проверки стоят секунды на больших репо
-                if (options.RemoveMergedWorktrees && !tree.Locked)
-                {
-                    var merged = await IsMergedAsync(project, tree, branchTip, ct);
-                    var clean = merged == true ? await IsCleanAsync(project, tree, ct) : null;
-                    var ignored = await git.IgnoredFilePathsAsync(project.OwnerId, tree.Path, ct);
-                    // null (сбой git) НЕ подменяем []: «ignored-файлов нет» и «проверить не
-                    // смогли» — разные утверждения; Decide на null снос запрещает (fail-closed)
-                    facts = facts with { IsMerged = merged, IsClean = clean, IgnoredFiles = ignored };
-                }
-
-                var decision = HygienePlanner.Decide(facts, nowUtc, idle, options.RemoveMergedWorktrees);
-                // Docker-монтирования не прочитаны: держателя исключить нельзя — fail-closed,
-                // разрешена только категория 1 (очистка артефакты).
-                if (!docker.Complete && decision.Action == HygieneAction.RemoveWorktree)
-                    decision = facts.HasArtifacts
-                        ? new HygieneDecision(HygieneAction.CleanArtifacts, "монтирования docker не прочитаны")
-                        : new HygieneDecision(HygieneAction.Skip, "монтирования docker не прочитаны");
-                // Объём по триггеру (S3): закрытие шага понижает снос до очистки артефактов —
-                // дерево фичи общее для шагов, не сносим
-                decision = HygieneQueue.ClampDecision(decision, maxAction, facts.HasArtifacts);
-                switch (decision.Action)
-                {
-                    case HygieneAction.RemoveWorktree:
-                    case HygieneAction.CleanArtifacts:
-                        candidates.Add(new HygieneCandidate(project.Id, project.OwnerId, project.RootPath,
-                            tree.Path, tree.Head, decision.Action, decision.Reason));
-                        break;
-                    default:
-                        skipped++;
-                        break;
-                }
+                if (candidate is null) skipped++;
+                else candidates.Add(candidate);
             }
 
-            perProject.Add(new HygienePassProjectCount(project.Id, project.Name, projectScanned, null));
+            perProject.Add(new HygienePassProjectCount(project.Id, project.Name, trees.Count, null));
             try { await git.WorktreePruneAsync(project.OwnerId, project.RootPath, ct); }
             catch (Exception ex) { log.LogDebug(ex, "Гигиена: prune не удался"); }
         }
@@ -568,6 +622,43 @@ public class HygieneService(
         return projectIds is { Count: > 0 } idList
             ? candidates.Where(c => idList.Contains(c.ProjectId, StringComparer.Ordinal)).ToList()
             : candidates;
+    }
+
+    // Охват ручного плана (хвост R-S17-д, п.1): что именно покрывает план.
+    // «all» — весь парк (OnlyProjects пуст): панель требует явного подтверждения
+    // перед чисткой; «whitelist» — белый список конфига; «selected» — сужение
+    // вызывающего (projectIds). Число проектов считается по тем же признакам,
+    // что и в CollectCoreAsync (FilesOnServer, RootPath) — охват не врёт про
+    // локальные деревья на устройстве (G10).
+    // S23 (nit R-S17-пл): число сверяется с фактическим набором — «whitelist» и
+    // «selected» считают реально существующие серверные проекты: id, не совпавшие
+    // с проектом, не считаются; «selected» — сужение ПОВЕРХ белого списка
+    // (CollectCoreAsync сначала фильтрует по OnlyProjects), id вне списка не
+    // покрыты планом.
+    public sealed record HygienePlanScope(string Kind, int Projects);
+
+    public HygienePlanScope DescribePlanScope(HygieneOptions options, IReadOnlyList<string>? projectIds)
+    {
+        var serverProjects = (ProjectsProvider?.Invoke() ?? projects.GetAll())
+            .Where(p => ProjectCapabilities.FilesOnServer(p) && !string.IsNullOrEmpty(p.RootPath))
+            .ToList();
+        if (projectIds is { Count: > 0 } ids)
+        {
+            var set = ids.ToHashSet(StringComparer.Ordinal);
+            var covered = serverProjects.Where(p => set.Contains(p.Id));
+            if (options.OnlyProjects is { Count: > 0 } only)
+            {
+                var whitelist = only.ToHashSet(StringComparer.Ordinal);
+                covered = covered.Where(p => whitelist.Contains(p.Id));
+            }
+            return new HygienePlanScope("selected", covered.Count());
+        }
+        if (options.OnlyProjects is { Count: > 0 } onlyWhitelist)
+        {
+            var whitelist = onlyWhitelist.ToHashSet(StringComparer.Ordinal);
+            return new HygienePlanScope("whitelist", serverProjects.Count(p => whitelist.Contains(p.Id)));
+        }
+        return new HygienePlanScope("all", serverProjects.Count);
     }
 
     // Структурная запись прохода в data/hygiene/passes.jsonl: счётчики — из PassReport,
@@ -701,6 +792,19 @@ public class HygieneService(
             return st.IsRepo && st.Staged.Count == 0 && st.Unstaged.Count == 0 && st.Untracked.Count == 0;
         }
         catch (Exception) { return null; }
+    }
+
+    // Дорогой git-этап (дефект 627d7933 — вынесен из цикла сбора, поведение прежнее):
+    // влитость к кончику ветки, чистота, ignored. null (сбой git) НЕ подменяем []:
+    // «ignored-файлов нет» и «проверить не смогли» — разные утверждения; Decide на null
+    // снос запрещает (fail-closed)
+    private async Task<HygieneFacts> DefaultExpandAsync(
+        Project project, GitWorktreeInfo tree, string? branchTip, HygieneFacts facts, CancellationToken ct)
+    {
+        var merged = await IsMergedAsync(project, tree, branchTip, ct);
+        var clean = merged == true ? await IsCleanAsync(project, tree, ct) : null;
+        var ignored = await git.IgnoredFilePathsAsync(project.OwnerId, tree.Path, ct);
+        return facts with { IsMerged = merged, IsClean = clean, IgnoredFiles = ignored };
     }
 
     private IWorktreeProcessProbe DefaultProcessProbe() => new ProcWorktreeProcessProbe();
@@ -844,6 +948,13 @@ public class HygieneService(
                 var body = $"Свободно {freeGb} ГБ при пороге {options.MinFreeGb} ГБ. Обычно это сборки в worktree " +
                            "(bin/obj) и временные каталоги тестов в /tmp: ночная уборка чистит их по расписанию, " +
                            "а сейчас можно убрать вручную или закрыть неактивные worktree.";
+                // S17-d (R-S17 major 2): дописка перечисляет, какие именно проходы не
+                // запускаются (ночной, дисковый, дневной лёгкий) — безобщая «уборка не
+                // запущена» успокаивала админа ровно перед сносом по всему парку
+                if (BlockedByEmptyWhitelist(options))
+                    body += " Ночной, дисковый и дневной лёгкий (только артефакты) проходы не " +
+                            "запускаются: Mode=On при пустом белом списке (WorktreeCleanup:OnlyProjects). " +
+                            "Добавьте id проектов в белый список или почистите вручную через панель (план → clean).";
                 if (AlertSender is not null)
                     await AlertSender(admin.Id, title, body, "alert", "disk_low", "", "Система", true);
                 else

@@ -6,7 +6,7 @@
 // Записи без времени (старые, без origin) — в конец своей группы, не падают.
 
 import { useRef, useState, type CSSProperties } from 'react';
-import { AudioLines, Clapperboard, Eye, Image as ImageIcon, ListFilter, RefreshCw } from 'lucide-react';
+import { ArrowUpRight, AudioLines, Clapperboard, Eye, Image as ImageIcon, ListFilter, RefreshCw } from 'lucide-react';
 import { C, FONT, FS, ICON_SIZE, ICON_STROKE, R, SP } from 'aihome_shell/kit';
 import { Button, Chip, EmptyState, IconButton, IconSegmented, WaitingIndicator } from '../../components/ui';
 import { useMe } from '../../lib/defaultPersona';
@@ -35,6 +35,11 @@ function ownerPart(record: MediaHistoryRecord, meUsername: string | null): { tex
 
 // === Строка записи ===
 
+// Значение source записей, поставленных приёмным шлюзом (бэкенд:
+// LocalJobOrigin.SourceMediaGateway, ADR-044). Результат такого прогона ушёл
+// на площадку: файла на нашем бою нет — не запрашиваем его и не открываем карточку.
+const GATEWAY_SOURCE = 'media-gateway';
+
 function HistoryRow({ record, isMobile, selected, meUsername, hideOwner, onOpen }: {
   record: MediaHistoryRecord;
   isMobile: boolean;
@@ -50,97 +55,130 @@ function HistoryRow({ record, isMobile, selected, meUsername, hideOwner, onOpen 
   const title = historyRowTitle(record.kind, record.op);
   const time = historyRowTime(record);
   const wait = historyWaitLine(record.enqueuedAt, record.startedAt);
-  // миниатюра: только у завершённых картинок (у звука/видео/ошибок — плитка вида)
-  const thumb = record.kind === 'image' && record.status === 'completed'
+  // Запись шлюза: результата на нашем бою нет (файл ушёл площадке)
+  const isGateway = record.source === GATEWAY_SOURCE;
+  // миниатюра: только у завершённых картинок (у звука/видео/ошибок — плитка вида);
+  // у записей шлюза файл не запрашиваем вовсе
+  const thumb = !isGateway && record.kind === 'image' && record.status === 'completed'
     ? historyFileUrl(record.id, 0, 'thumb')
     : null;
 
-  const aria = `${title}, ${badge ? badge.label : 'в процессе'}${hideOwner ? '' : `, ${who.text}, `}${time}. Открыть детали`;
+  const tail = isGateway ? 'Результат ушёл на площадку' : 'Открыть детали';
+  const aria = `${title}, ${badge ? badge.label : 'в процессе'}${hideOwner ? '' : `, ${who.text}, `}${time}. ${tail}`;
 
   // Плеер прямо в ленте: у завершённого звука. preload="none" — иначе лента в 50
   // записей закачает 50 файлов. Плеер — сосед кнопки, не внутри (клик по «play»
-  // не должен открывать карточку).
-  const showAudio = record.kind === 'audio' && record.status === 'completed';
+  // не должен открывать карточку). У записей шлюза полного файла тоже нет.
+  const showAudio = !isGateway && record.kind === 'audio' && record.status === 'completed';
+
+  // Третья строка: у записей шлюза вместо времени очереди — пометка о площадке
+  const thirdLine = isGateway ? 'результат ушёл на площадку' : wait;
+
+  const rowStyle: CSSProperties = {
+    display: 'flex', gap: SP.sm, width: '100%', textAlign: 'left',
+    padding: SP.sm, borderRadius: R.md, border: 'none',
+    cursor: isGateway ? 'default' : 'pointer',
+    minHeight: isMobile ? 64 : 56, alignItems: 'flex-start',
+    background: selected ? C.accentLight : (hover ? C.bgInset : 'transparent'),
+    color: 'inherit', fontFamily: 'inherit',
+  };
+
+  const rowContent = (
+    <>
+      {/* Миниатюра / плитка вида */}
+      <span style={{
+        width: 40, height: 40, flexShrink: 0, borderRadius: R.md, overflow: 'hidden',
+        position: 'relative', background: C.bgInset,
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        color: C.textSecondary,
+      }}>
+        {(() => {
+          const tile = record.kind === 'audio'
+            ? <AudioLines size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+            : record.kind === 'video'
+              ? <Clapperboard size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+              : <ImageIcon size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />;
+          return thumb
+            ? <HistoryThumb src={thumb} fallback={tile} style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+            : tile;
+        })()}
+        {/* Пометка «ушло наружу»: у записей шлюза файла здесь нет */}
+        {isGateway && (
+          <span style={{
+            position: 'absolute', right: 2, bottom: 2, display: 'flex',
+            background: C.bgWhite, borderRadius: R.max, padding: 1,
+            color: C.textSecondary,
+          }}>
+            <ArrowUpRight size={9} strokeWidth={ICON_STROKE} />
+          </span>
+        )}
+      </span>
+
+      {/* Тело: 3 строки */}
+      <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <b style={{
+            fontSize: FS.sm, fontWeight: 600, color: C.textHeading, flex: 1, minWidth: 0,
+            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          }}>
+            {title}
+          </b>
+          {badge && (
+            <span style={{
+              flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 3,
+              borderRadius: R.max, padding: '2px 8px', fontSize: FS.xs, fontWeight: 700, whiteSpace: 'nowrap',
+              background: badge.tone === 'ok' ? C.successBg : badge.tone === 'fail' ? C.dangerBg : badge.tone === 'int' ? C.warningBg : C.bgInset,
+              color: badge.tone === 'ok' ? C.successText : badge.tone === 'fail' ? C.dangerText : badge.tone === 'int' ? C.warningText : C.textSecondary,
+            }}>
+              {badge.label}
+            </span>
+          )}
+        </span>
+        <span style={{
+          fontSize: FS.xs, color: C.textSecondary, fontFamily: FONT.mono,
+          display: 'flex', gap: SP.sm, overflow: 'hidden',
+        }}>
+          <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {record.model ?? '—'}
+          </span>
+          <span style={{ flexShrink: 0, color: C.textMuted }}>{time}</span>
+        </span>
+        <span style={{
+          fontSize: FS.xs, color: C.textMuted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+        }}>
+          {hideOwner
+            ? thirdLine
+            : (
+              <>
+                <span style={who.me ? { color: C.textHeading, fontWeight: 600 } : { color: C.textSecondary }}>
+                  {who.me ? 'вы' : who.text}
+                </span>
+                {' · '}{thirdLine}
+              </>
+            )}
+        </span>
+      </span>
+    </>
+  );
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
-      <button
-        onClick={onOpen}
-        onMouseEnter={() => setHover(true)}
-        onMouseLeave={() => setHover(false)}
-        aria-label={aria}
-        style={{
-          display: 'flex', gap: SP.sm, width: '100%', textAlign: 'left',
-          padding: SP.sm, borderRadius: R.md, border: 'none', cursor: 'pointer',
-          minHeight: isMobile ? 64 : 56, alignItems: 'flex-start',
-          background: selected ? C.accentLight : (hover ? C.bgInset : 'transparent'),
-          color: 'inherit', fontFamily: 'inherit',
-        }}
-      >
-        {/* Миниатюра / плитка вида */}
-        <span style={{
-          width: 40, height: 40, flexShrink: 0, borderRadius: R.md, overflow: 'hidden',
-          position: 'relative', background: C.bgInset,
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-          color: C.textSecondary,
-        }}>
-          {(() => {
-            const tile = record.kind === 'audio'
-              ? <AudioLines size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
-              : record.kind === 'video'
-                ? <Clapperboard size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
-                : <ImageIcon size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />;
-            return thumb
-              ? <HistoryThumb src={thumb} fallback={tile} style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
-              : tile;
-          })()}
-        </span>
-
-        {/* Тело: 3 строки */}
-        <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-            <b style={{
-              fontSize: FS.sm, fontWeight: 600, color: C.textHeading, flex: 1, minWidth: 0,
-              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-            }}>
-              {title}
-            </b>
-            {badge && (
-              <span style={{
-                flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 3,
-                borderRadius: R.max, padding: '2px 8px', fontSize: FS.xs, fontWeight: 700, whiteSpace: 'nowrap',
-                background: badge.tone === 'ok' ? C.successBg : badge.tone === 'fail' ? C.dangerBg : badge.tone === 'int' ? C.warningBg : C.bgInset,
-                color: badge.tone === 'ok' ? C.successText : badge.tone === 'fail' ? C.dangerText : badge.tone === 'int' ? C.warningText : C.textSecondary,
-              }}>
-                {badge.label}
-              </span>
-            )}
-          </span>
-          <span style={{
-            fontSize: FS.xs, color: C.textSecondary, fontFamily: FONT.mono,
-            display: 'flex', gap: SP.sm, overflow: 'hidden',
-          }}>
-            <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {record.model ?? '—'}
-            </span>
-            <span style={{ flexShrink: 0, color: C.textMuted }}>{time}</span>
-          </span>
-          <span style={{
-            fontSize: FS.xs, color: C.textMuted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-          }}>
-            {hideOwner
-              ? wait
-              : (
-                <>
-                  <span style={who.me ? { color: C.textHeading, fontWeight: 600 } : { color: C.textSecondary }}>
-                    {who.me ? 'вы' : who.text}
-                  </span>
-                  {' · '}{wait}
-                </>
-              )}
-          </span>
-        </span>
-      </button>
+      {isGateway ? (
+        // Строка шлюза не кликабельна: не <button>, обработчиков нет
+        <div aria-label={aria} style={rowStyle}>
+          {rowContent}
+        </div>
+      ) : (
+        <button
+          onClick={onOpen}
+          onMouseEnter={() => setHover(true)}
+          onMouseLeave={() => setHover(false)}
+          aria-label={aria}
+          style={rowStyle}
+        >
+          {rowContent}
+        </button>
+      )}
       {showAudio && (
         <audio
           controls

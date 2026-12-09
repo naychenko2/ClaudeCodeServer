@@ -52,6 +52,14 @@ describe('resolveTab — видимость вкладки «Встречи»', 
     expect(resolveTab(false, 'text')).toBe('media');
     expect(resolveTab(false, 'media')).toBe('media');
   });
+  // Ф6: «Доступ» — админская вкладка (эндпоинты /admin/external-llm/* под
+  // [Authorize(Roles="admin")]); не-админу её нет вовсе.
+  it('админ: сохранённая external → external', () => {
+    expect(resolveTab(true, 'external')).toBe('external');
+  });
+  it('не-админ + сохранённая external → media (вкладки «Доступ» нет)', () => {
+    expect(resolveTab(false, 'external')).toBe('media');
+  });
 });
 
 // === 2. Выбор вкладки помнится (тот же TAB_KEY, значение 'transcription') ===
@@ -65,6 +73,11 @@ describe('loadTab — запоминание вкладки «Встречи»',
   it('чужого значения нет → text (прежний дефолт)', () => {
     (globalThis as unknown as { localStorage: unknown }).localStorage = { getItem: () => 'nope', setItem: () => {} };
     expect(loadTab()).toBe('text');
+  });
+  // Ф6: вкладка «Доступ» помнится тем же ключом
+  it('cc_local_model_tab=external → external', () => {
+    (globalThis as unknown as { localStorage: unknown }).localStorage = { getItem: () => 'external', setItem: () => {} };
+    expect(loadTab()).toBe('external');
   });
 });
 
@@ -89,7 +102,7 @@ describe('transcriptionDot — точка по level снимка', () => {
 // === 4. Переключатель: «Встречи» после «Стендов», точка, узкая лента ===
 
 function switcherHtml(over: {
-  value?: 'text' | 'media' | 'hardware' | 'transcription';
+  value?: 'text' | 'media' | 'hardware' | 'transcription' | 'external';
   dotLevel?: 'warn' | 'danger';
   transDotLevel?: TranscriptionLevel;
   narrow?: boolean;
@@ -109,6 +122,14 @@ describe('TabSwitch — вкладка «Встречи»', () => {
     const h = switcherHtml();
     expect(h).toContain('Встречи');
     expect(h.indexOf('Стенды')).toBeLessThan(h.indexOf('Встречи'));
+  });
+  // Ф6: пятый сегмент «Доступ» — после «Встреч»; полное имя «Внешний доступ»
+  // живёт в aria-label/title (решение #1 макета: в сегмент не помещается).
+  it('«Доступ» есть и идёт после «Встречи»; полное имя — в aria-label', () => {
+    const h = switcherHtml({ value: 'external' });
+    expect(h).toContain('Доступ');
+    expect(h.indexOf('Встречи')).toBeLessThan(h.indexOf('Доступ'));
+    expect(h).toContain('Внешний доступ');
   });
   it('danger — красная точка (C.danger); warn — жёлтая (C.warning); без уровня — точки нет', () => {
     expect(switcherHtml({ transDotLevel: 'danger' })).toContain('var(--c-danger)');
@@ -191,6 +212,19 @@ vi.mock('./useLocalModelMedia', () => ({
 }));
 vi.mock('./useLocalModelEngines', () => ({
   useLocalModelEngines: () => ({ engines: [], engine: 'main', setEngine: () => {} }),
+}));
+// Опрос вкладки «Доступ» (Ф6) мокнут: её эндпоинты админские (api/admin/external-llm/*),
+// а тестам панели важна не выборка ключей, а видимость вкладки и переключение.
+// Пустое состояние (data=null, loading=false, error=null) — вкладка рендерится с
+// EmptyState «Ключей пока нет»: этого достаточно, чтобы проверить переключение.
+vi.mock('./useExternalAccess', () => ({
+  useExternalAccess: () => ({
+    data: null, loading: false, error: null,
+    refresh: () => {},
+    createKey: () => Promise.reject(new Error('useExternalAccess: createKey не должен вызываться в тесте панели')),
+    updateLimits: () => Promise.reject(new Error('useExternalAccess: updateLimits не должен вызываться в тесте панели')),
+    revokeKey: () => Promise.reject(new Error('useExternalAccess: revokeKey не должен вызываться в тесте панели')),
+  }),
 }));
 // Снимок фермы для мока: только поля, значимые для точки и выбора узла (уровни и
 // пороги считает бэкенд — здесь только переносим).
@@ -476,6 +510,50 @@ describe('панель: не-админ с сохранённой «Встреч
     expect(m.host.textContent ?? '').not.toContain('Встречи');
     // И админский эндпоинт снимка он не опрашивает.
     expect(st.transCalls).toBe(0);
+  });
+});
+
+// === 6b. Вкладка «Доступ» (Ф6): админу есть и переключается, не-админу нет вовсе ===
+
+describe('панель: вкладка «Доступ» — только админская (Ф6, c2)', () => {
+  let current: { unmount: () => Promise<void> } | null = null;
+  afterEach(async () => {
+    await current?.unmount();
+    current = null;
+    st.admin = true;
+    delete (globalThis as { localStorage?: unknown }).localStorage;
+    vi.useRealTimers();
+  });
+
+  it('админ: вкладка «Доступ» есть в переключателе и переключается', async () => {
+    st.admin = true;
+    const m = await mountPanel(); current = m;
+    const accessBtn = buttonWithText(m.host, 'Доступ');
+    expect(accessBtn, 'вкладки «Доступ» в переключателе нет').not.toBeNull();
+    // Полное имя «Внешний доступ» — в aria-label (решение #1 макета)
+    expect(accessBtn!.getAttribute('aria-label')).toContain('Внешний доступ');
+    await act(async () => { accessBtn!.click(); });
+    await act(async () => { await drainMicrotasks(); });
+    // Тело вкладки отрисовалось (мок хука — пустое состояние «Ключей пока нет»)
+    expect(m.host.textContent ?? '').toContain('Ключей пока нет');
+    // Сегмент стал активным (после ререндера кнопка переспрашивается заново)
+    expect(buttonWithText(m.host, 'Доступ')?.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('не-админ: вкладки «Доступ» нет (переключателя нет вовсе)', async () => {
+    st.admin = false;
+    const m = await mountPanel(); current = m;
+    expect(m.host.textContent ?? '').not.toContain('Доступ');
+    expect(buttonWithText(m.host, 'Доступ')).toBeNull();
+  });
+
+  it('не-админ с сохранённой external получает рабочую «Медиа»', async () => {
+    st.admin = false;
+    storeTab('external');
+    const m = await mountPanel(); current = m;
+    expect(m.host.querySelector('[role="complementary"]')).not.toBeNull();
+    expect(m.host.textContent ?? '').not.toContain('Доступ');
+    expect(m.host.textContent ?? '').not.toContain('Ключей пока нет');
   });
 });
 

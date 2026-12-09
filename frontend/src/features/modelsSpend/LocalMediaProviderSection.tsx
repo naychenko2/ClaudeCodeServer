@@ -2,7 +2,7 @@ import { useEffect, useState, type CSSProperties } from 'react';
 import { C, FS, R, SP } from '../../lib/design';
 import { api } from '../../lib/api';
 import { Button, Field, Select, TextField } from '../../components/ui';
-import type { LocalMediaCheckResult, LocalMediaProviderSettingsView } from '../../types';
+import type { LocalMediaCheckResult, LocalMediaProviderSettingsView } from '../localMedia/types';
 
 // Секция «Поставщик картинок» вкладки «Применение» (ADR-044): откуда инстанс берёт
 // ЛОКАЛЬНЫЕ картинки — со своего ComfyUI (comfy), через шлюз медиа другого инстанса
@@ -74,8 +74,10 @@ export function LocalMediaProviderSection({ isAdmin, titleStyle }: {
   // обнуляется — это ок: он уже применён
   useEffect(() => {
     if (!settings) return;
-    setDraftMode(settings.mode);
-    setDraftUrl(settings.gatewayUrl);
+    // Снимок из сохранённого файла может быть неполным (поля шлюза добавились позже):
+    // недостающие режим/адрес подменяем пустыми, чтобы черновик и .trim() ниже не падали
+    setDraftMode(settings.mode ?? '');
+    setDraftUrl(settings.gatewayUrl ?? '');
     setDraftKey('');
     setClearKey(false);
   }, [settings]);

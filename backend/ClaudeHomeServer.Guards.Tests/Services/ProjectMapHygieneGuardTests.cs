@@ -50,7 +50,11 @@ public class ProjectMapHygieneGuardTests(ProjectMapHygieneGuardTests.RepoScan sc
     //
     // 535 → 536 (2026-12-08, ADR-043): выжимка про единый контур фичи — одна строка со ссылкой на ADR
     // в разделе «Реализовано» (задача 4676c04c, волна E разреза ADR-043).
-    private const int MapLineBudget = 536;
+    //
+    // 536 → 538 (2026-12-09, фича «Локальная модель как внешний LLM-провайдер»): выжимка внешнего
+    // фасада /ext/llm — одна строка со ссылкой на docs/features/local-model-external-access.md
+    // в разделе «LLM-провайдеры» (задача cdb8c03f, шаг Ф8).
+    private const int MapLineBudget = 538;
 
     // Сколько самых длинных секций показать при падении: человеку нужен список кандидатов
     // на вынос, а не весь отчёт сканера

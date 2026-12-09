@@ -1267,6 +1267,18 @@ public class LocalProcessRunnerIsolationTests
                 .Should().Be(firstFailed.Task,
                     "гашение по выходу дошло до шва (предохранитель 60 с: под нагрузкой Exited+Task.Run запаздывает)");
 
+            // Отложенная запись регистрируется ПОСЛЕ броска шва (RunDeferredStop → catch →
+            // DeferStop), а firstFailed ставится ДО броска: одного ожидания события мало —
+            // повтор следующего запуска (Task.Run(RetryDeferredStops)) успевал сделать снимок
+            // ещё пустого списка, и запись ждала своего 5-минутного таймера (гонка находилась
+            // при расследовании дефекта 627d7933: тест краснел 5 раз из 5 при наличии рядом
+            // новых тест-кейсов, сдвигавших потоковое расписание). Ждём саму запись.
+            var entryDeadline = DateTime.UtcNow.AddSeconds(10);
+            while (!LocalProcessRunner.HasDeferredStopForTests(ourUnit) && DateTime.UtcNow < entryDeadline)
+                await Task.Delay(10);
+            LocalProcessRunner.HasDeferredStopForTests(ourUnit).Should().BeTrue(
+                "отложенная запись зарегистрирована до следующего запуска — иначе повтор не обязателен");
+
             // Следующий успешный запуск — момент повтора (шина жива, обёртка работала).
             // Повтор идёт через Task.Run(RetryDeferredStops) в ранере (LocalProcessRunner.cs:76) —
             // фоновый поток, под нагрузкой его запуск запаздывает; ждём событие шва,

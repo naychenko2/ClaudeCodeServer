@@ -124,4 +124,67 @@ public class HygieneTmpDryRunTests : IAsyncLifetime
         report.Tmp.Failed.Should().Be(0);
         report.FreedBytes.Should().BeGreaterThan(0, "объём снесённого каталога учтён");
     }
+
+    // S18: охват /tmp — ГЛОБАЛЬНЫЙ, белый список OnlyProjects его не ограничивает.
+    // Записи /tmp — маркеры собственных тестов/сборки CCS (префиксы TmpDirCleaner),
+    // привязки к проекту у них нет, поэтому чистка идёт по возрасту по всему /tmp.
+    // Три записи: старый кандидат с префиксом (сносится), свежий с префиксом (остаётся —
+    // младше порога), старый без префикса (остаётся — чужой маркер не трогаем).
+    [Fact]
+    public async Task НочнойПроход_On_ТmpЧиститсяГлобально_МимоБелогоСписка()
+    {
+        var repo = Directory.CreateDirectory(Path.Combine(_root, "repo-global")).FullName;
+        var svc = MakeService(repo);
+
+        var fresh = Directory.CreateDirectory(Path.Combine(_tmpDir, "smgr_fresh"));
+        var unrelated = Directory.CreateDirectory(Path.Combine(_tmpDir, "unrelated_dir"));
+        File.WriteAllText(Path.Combine(unrelated.FullName, "keep.txt"), "x");
+        // S18-д (MAJOR 2): каталог состарен — без префикса он остаётся НЕ по возрасту,
+        // а по отсутствию маркера CCS; мутация «убрать Matches» краснит этот тест
+        Directory.SetLastWriteTimeUtc(unrelated.FullName, DateTime.UtcNow - TimeSpan.FromHours(3));
+
+        // Белый список — проект, которого нет в парке: /tmp всё равно чистится
+        var options = new HygieneOptions
+        {
+            Mode = HygieneMode.On,
+            IdleHours = 24,
+            TmpMaxAgeHours = 2,
+            NightFromHour = 23,
+            NightToHour = 23,
+            OnlyProjects = ["other-project"],
+        };
+        var report = await svc.RunPassAsync(options, CancellationToken.None);
+
+        Directory.Exists(Candidate).Should().BeFalse(
+            "чистка /tmp глобальная: OnlyProjects=[other-project] её не ограничивает");
+        Directory.Exists(fresh.FullName).Should().BeTrue("младше TmpMaxAgeHours — не кандидат");
+        Directory.Exists(unrelated.FullName).Should().BeTrue(
+            "без префикса из списка TmpDirCleaner — чужую запись не трогаем");
+        report.Tmp.Removed.Should().Be(1, "снесён ровно один старый кандидат с префиксом");
+    }
+
+    // S18-д (MAJOR 1): MSBuild* — общий артефакт .NET, не маркер CCS. Сокет MSBuild<pid>
+    // живого узла сборки и каталог MSBuildTemp* не сносятся: чужой артефакт и сокет
+    // живого процесса — вне охвата уборки. Мутация «вернуть MSBuild в Prefixes без
+    // pid-проверки» → этот тест краснеет.
+    [Fact]
+    public async Task НочнойПроход_On_MSBuild_ЖивойСокетИТемпКаталог_НеСносятся()
+    {
+        var repo = Directory.CreateDirectory(Path.Combine(_root, "repo-msbuild")).FullName;
+        var svc = MakeService(repo);
+
+        // Сокет «живого» узла: pid текущего процесса гарантированно жив
+        var socket = Path.Combine(_tmpDir, "MSBuild" + Environment.ProcessId);
+        File.WriteAllText(socket, "");
+        var tempDir = Directory.CreateDirectory(Path.Combine(_tmpDir, "MSBuildTemp_fixture"));
+        var at = DateTime.UtcNow - TimeSpan.FromHours(3);
+        File.SetLastWriteTimeUtc(socket, at);
+        Directory.SetLastWriteTimeUtc(tempDir.FullName, at);
+
+        var report = await svc.RunPassAsync(Options(HygieneMode.On), CancellationToken.None);
+
+        File.Exists(socket).Should().BeTrue("сокет MSBuild<живой pid> — чужой артефакт, проход его оставляет");
+        Directory.Exists(tempDir.FullName).Should().BeTrue("MSBuildTemp* — общий артефакт .NET, не маркер CCS");
+        report.Tmp.Removed.Should().Be(1, "снесён только старый кандидат smgr_fixture");
+    }
 }

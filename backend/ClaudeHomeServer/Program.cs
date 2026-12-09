@@ -491,6 +491,26 @@ builder.Services.AddSingleton<GlifAccountService>();
 // ContextCapacityRegistry / IProviderBalanceService / FileChangeAttributor /
 // ILlmSessionAdapterFactory / SubagentRunLog / TurnRunLog / EgressProbe) —
 // DI в подсистеме `LlmSubsystem` (шаг 0 волны 4, см. LlmSubsystem.cs).
+// Стор ключей площадок внешнего фасада /ext/llm (фича «Локальная модель как внешний
+// LLM-провайдер», шаг Ф2): выдача, проверка и отзыв ключей + админ-REST
+// ExternalLlmKeysController. Сам тип живёт в Llm/External (фасад Ф4 берёт его оттуда же),
+// а регистрация — здесь, рядом с админ-сервисами Main: потребитель у стора один контур —
+// контроллер и будущий фильтр фасада.
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Llm.External.ExternalKeyStore>();
+// Леджер квоты внешнего фасада (шаг Ф5, разрез a705a20b §2): резерв и списание токенов
+// по ключу, файлы data/external-llm/usage-YYYY-MM.json. Синглтон: счётчики в памяти —
+// состояние процесса; Dispose контейнера сбрасывает их на диск при остановке хоста.
+builder.Services.AddSingleton<ClaudeHomeServer.Services.Llm.External.ExternalQuotaLedger>();
+// Фасад /ext/llm (фича «Локальная модель как внешний LLM-провайдер», шаг Ф4): опции секции
+// читаются живьём (IOptionsMonitor — тот же приём, что у LlmGatewayOptions); HttpClient к
+// движку без таймаута (SSE живёт столько, сколько генерирует модель), без egress-прокси
+// (адрес движка локальный) и без логгеров (каждый запрос печатался бы строкой Information).
+builder.Services.Configure<ClaudeHomeServer.Services.Llm.External.ExternalLlmOptions>(
+    builder.Configuration.GetSection(ClaudeHomeServer.Services.Llm.External.ExternalLlmOptions.Section));
+builder.Services.AddHttpClient(ClaudeHomeServer.Services.Llm.External.ExternalLlmEndpoints.HttpClientName)
+    .RemoveAllLoggers()
+    .WithoutEgressProxy()
+    .ConfigureHttpClient(c => c.Timeout = Timeout.InfiniteTimeSpan);
 // Продуктовые MCP-серверы поверх HTTP (ADR-012): реестр владельца, его OAuth/статусы/пробы
 // и все тулсеты — в `Composition/McpRegistration.cs` (S6-2). Каждый тулсет — фасад над
 // несколькими вертикалями, поэтому он держится в композиции, а не в чужой подсистеме.
@@ -980,16 +1000,35 @@ builder.Services.AddRateLimiter(options =>
     // §10.2 v1.5: превышение лимита → 429 + Retry-After. FixedWindowRateLimiter кладёт
     // остаток окна в метаданные лизы при отказе, но заголовок сам не проставляет — читаем
     // и выставляем явно, для всех политик разом (тело ответа не трогаем).
-    options.OnRejected = (ctx, _) =>
+    options.OnRejected = async (ctx, _) =>
     {
+        var http = ctx.HttpContext;
         if (ctx.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
-            ctx.HttpContext.Response.Headers.RetryAfter =
+            http.Response.Headers.RetryAfter =
                 ((int)retryAfter.TotalSeconds).ToString(System.Globalization.CultureInfo.InvariantCulture);
         else
             // Ограничитель параллелизма не несёт RetryAfter: 429 обязан оставаться
             // контрактным (клиент делает паузу), поэтому даём минимальную подсказку.
-            ctx.HttpContext.Response.Headers.RetryAfter = "1";
-        return ValueTask.CompletedTask;
+            http.Response.Headers.RetryAfter = "1";
+
+        // Хвост Ф8 (разрез §5): тело отказа фасада /ext/llm — родной формат протокола.
+        // Rate-limiter отбивает ДО фасада — WriteErrorAsync (ExternalLlmEndpoints) не
+        // успевает — поэтому тело пишется здесь. Политика — по метаданным эндпоинта:
+        // единственная политика под /ext/llm — external-llm (три маршрута с маркером
+        // ExternalLlmRouteMarker; остальное периметр закрывает 404 раньше лимитера).
+        var policy = http.GetEndpoint()?.Metadata
+            .GetMetadata<Microsoft.AspNetCore.RateLimiting.EnableRateLimitingAttribute>()?.PolicyName;
+        if (policy == ClaudeHomeServer.Services.Llm.External.ExternalLlmEndpoints.RateLimitPolicy)
+        {
+            const string message = "Слишком много запросов, повторите позже.";
+            if (http.Request.Path.StartsWithSegments(
+                    ClaudeHomeServer.Services.Llm.External.ExternalLlmEndpoints.MessagesPath))
+                await http.Response.WriteAsJsonAsync(
+                    new { type = "error", error = new { type = "rate_limit_error", message } });
+            else
+                await http.Response.WriteAsJsonAsync(
+                    new { error = new { message, type = "rate_limit_error", code = "rate_limit_exceeded" } });
+        }
     };
     options.AddPolicy("auth-login", ctx =>
     {
@@ -1073,6 +1112,28 @@ builder.Services.AddRateLimiter(options =>
         var concurrent = cfg.GetValue("ChatSearch:ConcurrencyLimit", 2);
         return RateLimitPartition.Get(ChatSearchPartitionKey(ctx),
             _ => new ClaudeHomeServer.Services.ChatSearch.ChatSearchRateLimiter(perMinute, concurrent));
+    });
+    // Фасад /ext/llm (фича «Локальная модель как внешний LLM-провайдер», разрез §1):
+    // партиция — id ключа площадки, у каждой свой счётчик, зациклившаяся площадка не бьёт
+    // по соседям. Партиционер выполняется до фильтра ключа: id разбирается из формата
+    // токена БЕЗ проверки (подделка лишь уводит запрос в другую партицию, сам запрос всё
+    // равно упрётся в фильтр ключа). Нераспознанный токен — фолбэк на IP, чтобы не делить
+    // общую корзину.
+    options.AddPolicy(ClaudeHomeServer.Services.Llm.External.ExternalLlmEndpoints.RateLimitPolicy, ctx =>
+    {
+        var limit = ctx.RequestServices.GetRequiredService<IConfiguration>()
+            .GetValue("ExternalLlm:RateLimit", 60);
+        var partitionKey = ClaudeHomeServer.Services.Llm.External.ExternalLlmEndpoints
+                .TryReadPartitionKey(ctx.Request)
+            ?? ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey,
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = limit,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+            });
     });
 });
 
@@ -1271,6 +1332,28 @@ app.UseWhen(
     branch => branch.UseResponseCompression());
 
 app.UseRouting();
+// Замыкание периметра /ext/llm (фича «Локальная модель как внешний LLM-провайдер»,
+// разрез §1: анонимный периметр — только три маршрута фасада): любая ДРУГАЯ ветка
+// /ext/llm (служебные ручки vLLM /metrics, /tokenize, /v1/load_lora_adapter, опечатки)
+// отвечает 404, а не 200+index.html от SPA-фолбэка — тот перехватывает GET (тот же
+// класс дефекта, что починил fallback /api выше: выключенный /api/spend/overview
+// отдавал 200 text/html). Ветка стоит ПОСЛЕ UseRouting и пропускает дальше только
+// эндпоинты с метаданными ExternalLlmRouteMarker. Ветка middleware — сторожу анонимных
+// ручек не видна (он видит только эндпоинты маршрутизации) и незачем: это не новая
+// анонимная ручка, а закрытие периметра.
+app.UseWhen(
+    ctx => ctx.Request.Path.StartsWithSegments("/ext/llm"),
+    branch => branch.Use(async (ctx, next) =>
+    {
+        var endpoint = ctx.GetEndpoint();
+        if (endpoint is null
+            || endpoint.Metadata.GetMetadata<ClaudeHomeServer.Services.Llm.External.ExternalLlmRouteMarker>() is null)
+        {
+            ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+        await next();
+    }));
 app.UseCors();
 // UseRateLimiter — после UseRouting, иначе эндпоинт-политика [EnableRateLimiting] не видна
 app.UseRateLimiterOwnedByHost();
@@ -1709,6 +1792,12 @@ app.MapHub<ClaudeHomeServer.Services.Devices.DeviceHub>("/hubs/devices");
 // ADR-014 §5). Проверка наличия сервисов — страховка на случай нештатной сборки хоста.
 if (app.Services.GetService<ClaudeHomeServer.Services.Llm.Gateway.UpstreamSelector>() is not null)
     ClaudeHomeServer.Services.Llm.Gateway.LlmGatewayEndpoints.MapLlmGateway(app);
+
+// Фасад «локальная модель как внешний LLM-провайдер» (разрез a705a20b §1): явные маршруты
+// /ext/llm/v1/*, вместо JWT — ключ площадки (x-api-key / Authorization: Bearer); гасится
+// тумблером ExternalLlm:Enabled (404, как выключенный шлюз). Не под /api — там стоит
+// fallback 404, а маршруты фасада должны отвечать сами.
+ClaudeHomeServer.Services.Llm.External.ExternalLlmEndpoints.MapExternalLlm(app);
 
 // Шлюз MCP для хода на устройстве (ADR-016): вход по токену хода, а не по JWT.
 // llm — неотключаемая строка ядра (CanDisable=false): конфиг её не выключает (старт падает

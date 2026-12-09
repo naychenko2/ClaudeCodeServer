@@ -4,7 +4,7 @@ import { api } from '../../lib/api';
 import { useIsMobile } from '../../lib/breakpoints';
 import { Badge, Button, ConfirmDialog, Field, Modal, ModalActions, TextField } from '../../components/ui';
 import { formatDateFull } from './paymentReminder';
-import type { MediaGatewayInstallation, MediaGatewayIssueResponse } from '../../types';
+import type { MediaGatewayInstallation, MediaGatewayIssueResponse } from '../mediaGateway/types';
 
 // Секция «Шлюз медиа» вкладки «Применение» (К8, рядом с ImageGenSection): админ выпускает
 // ключи инсталляций шлюза и отзывает их, правит лимиты. Ключ показывается ОДИН раз в

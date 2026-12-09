@@ -7,11 +7,11 @@
 // отдаёт ему шапку и рисует только переключатель «LLM · Медиа» и тело
 // активной вкладки. Фон тела наследуется от контентной зоны контейнера.
 //
-// Переключатель: на десктопе (шапка есть) живёт в шапке через PanelHeaderSlot
-// side="left" — штатное место переключателей вида; там, где PanelShell-шапки
-// нет (узкий планшет/телефон), — фиксированной строкой в теле, над
-// прокручиваемым блоком. Двойной шапки нет: свою шапку и остров панель не
-// рисует.
+// Переключатель вкладок — фиксированной строкой под шапкой панели (макет «Доступ»,
+// решение #2; продуктовое умолчание Ф6): пять подписей с иконками не помещаются
+// в 40-пиксельную шапку даже на 440 px. Строка видна админу на любой ширине и
+// не скроллится вместе с телом. Свою шапку и остров панель не рисует — их даёт
+// контейнер рельса (PanelShell).
 //
 // Видимость: флаг + admin + configured — все три; не выполнено — null, и
 // keyAvailable PanelZone прячет кнопку в рельсе.
@@ -26,10 +26,10 @@
 // из модульного стора.
 
 import { useCallback, useState, type ReactNode } from 'react';
-import { AudioLines, Clapperboard, Cpu, MessageSquareText } from 'lucide-react';
+import { AudioLines, Clapperboard, Cpu, KeyRound, MessageSquareText } from 'lucide-react';
 import { C, FONT, SP, ICON_SIZE, ICON_STROKE, useContainerWidth } from 'aihome_shell/kit';
 import type { WorkspacePanelDefCtx } from '../../lib/subsystems/registryCore';
-import { InlineSegmented, PanelHeaderSlot, useHasPanelHeader } from '../../components/ui';
+import { InlineSegmented } from '../../components/ui';
 import { openChatById } from '../../lib/openChat';
 import { panelMetaResolved } from '../../pages/workspace/panelCatalog';
 import { LOCAL_MODEL_PANEL } from './manifest';
@@ -48,37 +48,38 @@ import type { TranscriptionSnapshot } from './types';
 import { farmPickNode } from './hardwareFormat';
 import { TextTab } from './TextTab';
 import { MediaTab } from './MediaTab';
+import { ExternalAccessTab } from './ExternalAccessTab';
 import { HardwareTab } from './HardwareTab';
 import { TranscriptionTab } from './TranscriptionTab';
 import { DEFAULT_WINDOW, type Window as StatsWindow } from './ThroughputChart';
 import { HW_WINDOW_KEY, STATS_WINDOW_KEY, loadWindow, saveWindow } from './windowStorage';
 
-// Вкладка запоминается на устройство (localStorage): «LLM · Медиа · Стенды · Встречи» —
-// выбор человека, не состояние сессии.
+// Вкладка запоминается на устройство (localStorage): «LLM · Медиа · Стенды · Встречи ·
+// Доступ» — выбор человека, не состояние сессии.
 const TAB_KEY = 'cc_local_model_tab';
-type Tab = 'text' | 'media' | 'hardware' | 'transcription';
+type Tab = 'text' | 'media' | 'hardware' | 'transcription' | 'external';
 export function loadTab(): Tab {
   try {
     const v = localStorage.getItem(TAB_KEY);
-    if (v === 'media' || v === 'hardware' || v === 'text' || v === 'transcription') return v;
+    if (v === 'media' || v === 'hardware' || v === 'text' || v === 'transcription' || v === 'external') return v;
   } catch { /* приватный режим */ }
   return 'text';
 }
 
-// «Узкая лента» (предложение v1): на листе <340 px четыре подписи не помещаются —
-// неактивные вкладки остаются иконкой (aria-label + подсказка), активная — с подписью.
-// Меряем ширину панели: она равна полной ширине шапки, но переключатель в шапке
-// делит её с названием панели (сжимается с ellipsis, Island.tsx:74), иконкой и
-// группой действий — под свои подписи у него меньше, чем измерено.
-const TABS_NARROW_PX = 340;
+// «Узкая лента» (макет «Доступ», решение #3): на листе <380 px пять подписей с иконками
+// не помещаются — неактивные вкладки остаются иконкой (aria-label + подсказка), активная
+// — с подписью. Порог поднят с 340 до 380: пять сегментов с подписями не влезают в 360.
+// Меряем ширину панели: переключатель живёт строкой под шапкой, но делит ширину с
+// отступами тела — под свои подписи у него меньше, чем измерено.
+const TABS_NARROW_PX = 380;
 
 // Чистая логика активной вкладки (тестируема без React):
-//   админ — сохранённая вкладка (text/media/hardware/transcription);
-//   не-админ — всегда «Медиа», при любом сохранённом значении. «LLM», «Стенды» и
-//   «Встречи» — админские: их эндпоинты /stats, /hardware, /transcription под
-//   [Authorize(Roles="admin")], и раньше не-админ с сохранённой админом вкладкой
-//   попадал в 'text' → 403 → «Не удалось получить данные» без выхода из состояния
-//   (дефект №3 приёмки Ф2/Ф6).
+//   админ — сохранённая вкладка (text/media/hardware/transcription/external);
+//   не-админ — всегда «Медиа», при любом сохранённом значении. «LLM», «Стенды»,
+//   «Встречи» и «Доступ» — админские: их эндпоинты /stats, /hardware, /transcription
+//   и /admin/external-llm/* под [Authorize(Roles="admin")], и раньше не-админ с
+//   сохранённой админом вкладкой попадал в 'text' → 403 → «Не удалось получить данные»
+//   без выхода из состояния (дефект №3 приёмки Ф2/Ф6).
 export function resolveTab(isAdmin: boolean, stored: Tab): Tab {
   if (isAdmin) return stored;
   return 'media';
@@ -104,10 +105,12 @@ export function transcriptionDot(snapshot: TranscriptionSnapshot | null): 'warn'
   return level === 'warn' || level === 'danger' ? level : null;
 }
 
-// Переключатель «LLM · Медиа · Стенды · Встречи»: InlineSegmented, активный C.accentLight/C.accent.
-// Точки (tabdot) 6 px на «Стенды» и «Встречи» при warn/danger — видны с любой вкладки; при ok/stale нет.
-// narrow (лист <340 px): неактивные вкладки — только иконка (имя в aria-label/title),
-// активная — с подписью (предложение v1, «Узкая лента»).
+// Переключатель «LLM · Медиа · Стенды · Встречи · Доступ»: InlineSegmented, активный
+// C.accentLight/C.accent. Точки (tabdot) 6 px на «Стенды» и «Встречи» при warn/danger —
+// видны с любой вкладки; при ok/stale нет. Подпись «Доступ» — короткая (макет, решение #1:
+// «Внешний доступ» не помещается в сегмент), полное имя живёт в aria-label/title.
+// narrow (лист <380 px): неактивные вкладки — только иконка (имя в aria-label/title),
+// активная — с подписью (макет «Доступ», решение #3).
 export function TabSwitch({ value, onChange, isMobile, dotLevel, transDotLevel, narrow }: {
   value: Tab; onChange: (t: Tab) => void; isMobile: boolean;
   dotLevel?: 'warn' | 'danger' | null; transDotLevel?: 'warn' | 'danger' | null; narrow?: boolean;
@@ -117,6 +120,7 @@ export function TabSwitch({ value, onChange, isMobile, dotLevel, transDotLevel, 
     { value: 'media', label: 'Медиа', icon: <Clapperboard size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} /> },
     { value: 'hardware', label: 'Стенды', icon: tabIcon(<Cpu size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />, dotLevel) },
     { value: 'transcription', label: 'Встречи', icon: tabIcon(<AudioLines size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />, transDotLevel) },
+    { value: 'external', label: 'Доступ', icon: <KeyRound size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />, title: 'Внешний доступ' },
   ];
   // Узкая лента: у неактивных подписей нет — InlineSegmented красит из них aria-label и title
   // (подсказка при наведении); активная остаётся с подписью.
@@ -235,11 +239,6 @@ export function LocalModelPanel({ ctx }: { ctx: WorkspacePanelDefCtx }) {
   // Не видно — null: keyAvailable прячет кнопку в рельсе
   if (!visible) return null;
 
-  // Есть ли над панелью шапка (PanelShell зоны). На десктопе и планшете — да:
-  // переключатель уезжает в шапку (PanelHeaderSlot side="left"). Там, где
-  // PanelShell-шапки нет (узкий планшет/телефон), — строкой в теле.
-  const inHeader = useHasPanelHeader();
-
   // Тело активной вкладки: поток блоков, скролл держит контентная зона контейнера.
   const body = (
     <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: SP.md, padding: SP.md }}>
@@ -251,13 +250,20 @@ export function LocalModelPanel({ ctx }: { ctx: WorkspacePanelDefCtx }) {
             // Тело вкладки «Встречи»: верх (Ф3) — конвейер, «Сейчас», очередь; нижняя
             // часть (сбои, встречи, сверка, зависимости) — шаг Ф4.
             ? <TranscriptionTab data={transcriptionData} />
-            : <MediaTab data={mediaData} loading={mediaLoading} isMobile={ctx.isMobile} onOpenChat={onOpenChat} onRefetch={mediaRefetch} onOpenHardware={() => changeTab('hardware')} />}
+            : tab === 'external'
+              // Тело вкладки «Доступ» (Ф6): внешний доступ к локальной модели —
+              // подключение, ключи площадок, выдача/отзыв/лимиты. Опрос живёт внутри
+              // вкладки (useExternalAccess): панель монтируется только открытой.
+              ? <ExternalAccessTab isMobile={ctx.isMobile} />
+              : <MediaTab data={mediaData} loading={mediaLoading} isMobile={ctx.isMobile} onOpenChat={onOpenChat} onRefetch={mediaRefetch} onOpenHardware={() => changeTab('hardware')} />}
     </div>
   );
 
-  // Без PanelShell-шапки (мобила) переключатель — фиксированной строкой в теле,
-  // над прокручиваемым блоком: не скроллится вместе с ним.
-  const mobileSwitcher = !inHeader && isAdmin && (
+  // Переключатель вкладок — фиксированной строкой в теле, над прокручиваемым блоком:
+  // не скроллится вместе с ним. Видна админу на любой ширине (макет «Доступ»,
+  // решение #2: пять подписей не помещаются в шапку); не-админу вкладок нет —
+  // и переключателя тоже.
+  const adminSwitcher = isAdmin && (
     <div style={{ flexShrink: 0, padding: `${SP.md}px ${SP.md}px 0` }}>
       <TabSwitch value={tab} onChange={changeTab} isMobile={ctx.isMobile} dotLevel={dotLevel} transDotLevel={transDotLevel} narrow={tabsNarrow} />
     </div>
@@ -267,17 +273,10 @@ export function LocalModelPanel({ ctx }: { ctx: WorkspacePanelDefCtx }) {
   // (тот же резолвер, что у PanelZone.tsx:128): переименование панели не требует
   // правки строки здесь и не разъезжается с рельсой.
   return (
-    <>
-      {inHeader && isAdmin && (
-        <PanelHeaderSlot side="left">
-          <TabSwitch value={tab} onChange={changeTab} isMobile={ctx.isMobile} dotLevel={dotLevel} transDotLevel={transDotLevel} narrow={tabsNarrow} />
-        </PanelHeaderSlot>
-      )}
-      <div ref={panelRef} role="complementary" aria-label={panelMetaResolved(LOCAL_MODEL_PANEL).title}
-        style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', fontFamily: FONT.sans }}>
-        {mobileSwitcher}
-        {body}
-      </div>
-    </>
+    <div ref={panelRef} role="complementary" aria-label={panelMetaResolved(LOCAL_MODEL_PANEL).title}
+      style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', fontFamily: FONT.sans }}>
+      {adminSwitcher}
+      {body}
+    </div>
   );
 }

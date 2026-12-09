@@ -270,6 +270,57 @@ describe('фикстуры состояний второй движок (мак�
   });
 });
 
+// Внешний доступ (вкладка «Доступ», шаг Ф2): адаптер fetchExternalKeys читает ОБЕ
+// формы ответа бэкенда. Мок вкладки (ExternalAccessTab.test.ts) всегда возвращает
+// объект — ветка «голый массив» (текущий бэкенд, ExternalLlmKeysController) покрыта
+// здесь напрямую. Мутации, которые обязаны покрасить: «не проверять Array.isArray» —
+// форма массива ушла бы в объектную ветку и keys стали бы пустыми; «не гасить
+// отсутствующие поля в null» — объект без engine/publicBaseUrl сломал бы вкладку.
+describe('fetchExternalKeys — адаптер двух форм ответа /api/admin/external-llm/keys', () => {
+  const rec = {
+    id: 'k1', name: 'Telegram-бот', prefix: 'ccsk_7f3a9c2e…',
+    createdAt: '2026-12-02T09:14:00Z', createdBy: 'tester',
+    lastUsedAt: null, revokedAt: null, revokedBy: null,
+    allowedModels: null, monthlyTokenLimit: 200_000_000, dailyTokenLimit: 5_000_000,
+    note: null,
+  };
+
+  it('голый массив (текущая форма Ф2): keys из массива, engine/publicBaseUrl — null', async () => {
+    fetchMock.mockResolvedValue(jsonResponse([rec]));
+
+    const { fetchExternalKeys } = await import('./api');
+    const res = await fetchExternalKeys();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/admin/external-llm/keys');
+    expect(res.keys).toEqual([rec]);
+    // баннер «Движок недоступен» и переопределение хоста не показываются — бэкенд их не несёт
+    expect(res.engine).toBeNull();
+    expect(res.publicBaseUrl).toBeNull();
+  });
+
+  it('объект (фасад Ф4): keys, engine и publicBaseUrl проходят как есть', async () => {
+    const engine = { model: 'qwen3.8-27b', online: false, downSince: '2026-12-09T11:02:00Z' };
+    fetchMock.mockResolvedValue(jsonResponse({ keys: [rec], engine, publicBaseUrl: 'https://public.example.com' }));
+
+    const { fetchExternalKeys } = await import('./api');
+    const res = await fetchExternalKeys();
+
+    expect(res.keys).toEqual([rec]);
+    expect(res.engine).toEqual(engine);
+    expect(res.publicBaseUrl).toBe('https://public.example.com');
+  });
+
+  it('объект без полей: keys → [], engine/publicBaseUrl → null', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({}));
+
+    const { fetchExternalKeys } = await import('./api');
+    const res = await fetchExternalKeys();
+
+    expect(res).toEqual({ keys: [], engine: null, publicBaseUrl: null });
+  });
+});
+
 // «Облачные модели: скорость ответа» — контракт GET /api/spend/answer-speed
 // (админский). Отдельная функция, а не метод api.localModel: эндпоинт живёт в
 // разделе расхода, и подмешивание в api.localModel перекрыло бы api.spend.

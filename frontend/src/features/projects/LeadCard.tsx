@@ -82,8 +82,9 @@ export function LeadCard({ projectId, projectOwnerId, defaultPersonaId, presetKe
   // финальная карточка «Руководитель готов» может выйти на его место.
   const introClosed = introState === 'done' || introState === 'declined';
   // Вариант 1 (финал): руководитель есть, баннер его не занимает (каркас не 'pending'
-  // либо знакомство закрыто)
-  const showReady = isOwner && hasLead && (introClosed || presetKey !== 'pending');
+  // либо знакомство закрыто) и «Позже» не жало карточку — тот же ключ localStorage,
+  // что и у варианта 2 (дефект 394a6914: готовая карточка не закрывалась)
+  const showReady = isOwner && hasLead && (introClosed || presetKey !== 'pending') && !dismissed;
   // Вариант 2: руководителя нет и знакомство ОТКЛОНЕНО (баннер скрыт), каркас не
   // отклонён сервером и не отложено «Позже»
   const showNoLead = isOwner && !hasLead && introState === 'declined' && presetKey !== 'none' && !dismissed;
@@ -135,10 +136,15 @@ export function LeadCard({ projectId, projectOwnerId, defaultPersonaId, presetKe
               : 'Расскажите о проекте — по короткому интервью появится его руководитель: персона по умолчанию для чатов этого проекта.'}
           </div>
           {isReady ? (
-            <Button variant="primary" size="lg" fullWidth onClick={onOpenChat}
-              leftIcon={<MessageCircle size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
-              Открыть чат
-            </Button>
+            <>
+              <Button variant="primary" size="lg" fullWidth onClick={onOpenChat}
+                leftIcon={<MessageCircle size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
+                Открыть чат
+              </Button>
+              <Button variant="ghost" size="md" fullWidth onClick={handleLater}>
+                Позже
+              </Button>
+            </>
           ) : (
             <>
               <Button variant="primary" size="lg" fullWidth onClick={() => setSheetOpen(true)}
@@ -166,10 +172,15 @@ export function LeadCard({ projectId, projectOwnerId, defaultPersonaId, presetKe
           </div>
           <div style={{ flexShrink: 0, display: 'flex', gap: SP.sm }}>
             {isReady ? (
-              <Button variant="primary" size="md" onClick={onOpenChat}
-                leftIcon={<MessageCircle size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
-                Открыть чат
-              </Button>
+              <>
+                <Button variant="primary" size="md" onClick={onOpenChat}
+                  leftIcon={<MessageCircle size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
+                  Открыть чат
+                </Button>
+                <Button variant="ghost" size="md" onClick={handleLater}>
+                  Позже
+                </Button>
+              </>
             ) : (
               <>
                 <Button variant="ghost" size="md" onClick={handleLater}>

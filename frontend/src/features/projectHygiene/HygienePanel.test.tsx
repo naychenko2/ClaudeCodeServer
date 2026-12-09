@@ -10,7 +10,9 @@
 //  • «убрать порог точки» (hygieneDot) → три состояния точки (H);
 //  • «хост всегда отрисовывает Modal» → блок C (десктоп без role="dialog");
 //  • «вернуть прежнюю подпись и активную кнопку в DryRun» → блок J (S10-д);
-//  • «убрать мобильную ветку у тач-цели» → блок I (вторая проверка, 66a6ec3d).
+//  • «убрать мобильную ветку у тач-цели» → блок I (вторая проверка, 66a6ec3d);
+//  • «вернуть строку «Скан завершён» выше предупреждений и режимных строк» →
+//    блок S16 (завершённый скан не прячет порог / режимную строку, R-S16-м-1).
 
 import { act, createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -86,7 +88,8 @@ vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => {}, remove
 const { HygienePanel } = await import('./HygienePanel');
 const { manifest, HYGIENE_PANEL } = await import('./manifest');
 const { setHygieneSnapshot, getHygieneSnapshot } = await import('./useHygieneSnapshot');
-const { hygieneDot, hygieneHint, hygieneMenuStatus } = await import('./format');
+const { resetScanProgress, getScanProgress, startScan } = await import('./useHygieneScan');
+const { hygieneDot, hygieneHint, hygieneMenuStatus, formatClock, formatElapsed, statusLine } = await import('./format');
 const { setMeFromServer, clearMe } = await import('../../lib/defaultPersona');
 const { PANEL_KEYS, PANEL_META, PANEL_HOME, WORKSPACE_KEYS } = await import('../../pages/workspace/panelCatalog');
 const { PanelRail } = await import('../../components/ui/PanelRail');
@@ -123,14 +126,18 @@ function snap(over: Partial<HygieneSnapshot> = {}): HygieneSnapshot {
       { projectId: 'p2', projectName: 'Русская Strava', ownerName: null, error: 'git: таймаут', trees: [] },
     ],
     scan: null,
+    // S18: порог возраста /tmp — бэк отдаёт его с S18
+    tmpMaxAgeHours: 2,
     ...over,
   };
 }
 
+// cleaned ≠ removed намеренно (сценарий ревью R-S14-спк): 48 деревьев
+// очищены, из них снесено 47 — строка истории обязана показывать оба числа
 const passes = [
   {
     atUtc: '2026-12-06T03:14:00Z', trigger: 'night', mode: 'On',
-    scanned: 800, cleaned: 47, removed: 47, skipped: 3, freedBytes: 87 * GB,
+    scanned: 800, cleaned: 48, removed: 47, skipped: 3, freedBytes: 87 * GB,
     tmpRemoved: 41, tmpFailed: 0, aborted: null,
     errors: null, categories: null, projects: null,
   },
@@ -207,12 +214,14 @@ beforeEach(() => {
   m.settings.mockReset().mockResolvedValue({ mode: 'On', pauseUntil: null });
   m.reset.mockReset().mockResolvedValue({ mode: 'On', pauseUntil: null });
   setHygieneSnapshot(null);
+  resetScanProgress();
   clearMe();
   mobileMatches = false;
 });
 
 afterEach(() => {
   setHygieneSnapshot(null);
+  resetScanProgress();
   clearMe();
 });
 
@@ -376,7 +385,9 @@ describe('HygienePanel: четыре раскрытия', () => {
       const passRows = root.querySelectorAll('[data-testid="hygiene-pass"]');
       expect(passRows.length).toBe(2);
       const text = root.textContent ?? '';
-      expect(text).toContain('снято 47');
+      // Хвост R-S14-спк: cleaned ≠ removed — строка показывает оба числа,
+      // «снято» не молчит про очищенные деревья
+      expect(text).toContain('снято 47 · очищено 48 · пропущено 3');
       expect(text).toContain('прерван');
     } finally { unmount(); }
   });
@@ -602,6 +613,28 @@ describe('HygienePanel: действия', () => {
     } finally { unmount(); }
   });
 
+  // S17-d: 409 only_projects_required — панель показывает detail сервера (инструкцию
+  // «добавьте id проектов в OnlyProjects»), а не безликое «Не удалось сменить режим»
+  it('PUT mode=on → 409 only_projects_required: панель показывает detail сервера', async () => {
+    m.settings.mockRejectedValue(Object.assign(new Error('конфликт'), {
+      status: 409,
+      body: {
+        error: 'only_projects_required',
+        detail: 'Mode=On без белого списка не включается: добавьте id проектов в секцию WorktreeCleanup:OnlyProjects конфига',
+      },
+    }));
+    const { root, unmount } = await mountPanel();
+    try {
+      // Точное совпадение: btnByText (includes) поймал бы заголовок раскрытия
+      // с метой «Включено» вместо сегмента «Вкл»
+      const onBtn = [...root.querySelectorAll('button')].find(b => b.textContent === 'Вкл') as HTMLElement;
+      await act(async () => { onBtn.click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      const text = root.textContent ?? '';
+      expect(text).toContain('добавьте id проектов');
+      expect(text).not.toContain('Не удалось сменить режим');
+    } finally { unmount(); }
+  });
+
   // Дефект f870313f: план без своего таймаута рвался на 30-й секунде, обрыв
   // без явного timeoutMs трактовался офлайном, и человек чинил сеть вместо
   // того, чтобы дать серверу досчитать план.
@@ -663,6 +696,82 @@ describe('HygienePanel: действия', () => {
       const unpause = btnByText(root.querySelector('[data-testid="hygiene-status"]') as HTMLElement, 'Снять');
       await act(async () => { unpause.click(); await Promise.resolve(); await Promise.resolve(); });
       expect(m.settings).toHaveBeenCalledWith({ pauseUntil: null });
+    } finally { unmount(); }
+  });
+});
+
+// ===== Хвост R-S17-д, п.1: охват плана в подтверждении чистки =====
+// План отдаёт scope: «все проекты» — подтверждение явное (галка), «белый
+// список»/«выбранные» — охват виден, чистка без блокировки. Мутации, на
+// которые тесты краснеют: «убрать scope из диалога», «не гейтить confirm
+// при охвате все проекты».
+
+describe('HygienePanel: охват плана', () => {
+  const planItem = {
+    projectId: 'p1', ownerId: 'u1', rootPath: '/home/an/Sources/ccs',
+    treePath: '/home/an/Sources/ccs-curator', head: 'feat/curator-console',
+    action: 'RemoveWorktree', reason: 'ветка влита, дерево чистое',
+  };
+
+  it('scope «все проекты»: охват виден, подтверждение заблокировано до галки', async () => {
+    m.plan.mockResolvedValue({
+      planId: 'plan-scope', createdAt: '2026-12-07T12:00:00Z',
+      scope: { kind: 'all', projects: 61 },
+      items: [planItem],
+    });
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      // Охват виден до чистки: строка и предупреждение про весь парк
+      expect(doc.body.textContent).toContain('Охват: все проекты (61)');
+      expect(doc.body.textContent).toContain('весь парк проектов');
+      // Подтверждение заблокировано, пока не стоит галка
+      const confirm = dialogButton('Почистить') as HTMLButtonElement;
+      expect(confirm.disabled).toBe(true);
+      await act(async () => { confirm.click(); await Promise.resolve(); });
+      expect(m.clean).not.toHaveBeenCalled();
+      // Галка — подтверждение разблокировано, чистка уходит
+      const ack = doc.body.querySelector(
+        '[role="checkbox"][aria-label="Понимаю: чистка пойдёт по всем проектам"]',
+      ) as HTMLElement;
+      expect(ack).toBeTruthy();
+      await act(async () => { ack.click(); await Promise.resolve(); });
+      expect((dialogButton('Почистить') as HTMLButtonElement).disabled).toBe(false);
+      await act(async () => { dialogButton('Почистить').click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.clean).toHaveBeenCalledWith('plan-scope');
+    } finally { unmount(); }
+  });
+
+  it('scope «белый список»: охват виден, подтверждение не блокируется', async () => {
+    m.plan.mockResolvedValue({
+      planId: 'plan-wl', createdAt: '2026-12-07T12:00:00Z',
+      scope: { kind: 'whitelist', projects: 1 },
+      items: [planItem],
+    });
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(doc.body.textContent).toContain('Охват: белый список (1)');
+      // Предупреждения про весь парк нет, confirm активна сразу
+      expect(doc.body.querySelector('[data-testid="hygiene-clean-scope-warning"]')).toBeNull();
+      expect((dialogButton('Почистить') as HTMLButtonElement).disabled).toBe(false);
+      await act(async () => { dialogButton('Почистить').click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.clean).toHaveBeenCalledWith('plan-wl');
+    } finally { unmount(); }
+  });
+
+  it('план без scope (бэк до доработки): подтверждение работает как прежде', async () => {
+    // Мок по умолчанию (beforeEach) — план без поля scope
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(doc.body.querySelector('[data-testid="hygiene-clean-scope"]')).toBeNull();
+      expect((dialogButton('Почистить') as HTMLButtonElement).disabled).toBe(false);
+      await act(async () => { dialogButton('Почистить').click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.clean).toHaveBeenCalledWith('plan-1');
     } finally { unmount(); }
   });
 });
@@ -756,6 +865,40 @@ describe('HygienePanel: источник режима и сброс к конф�
   });
 });
 
+// ===== S18: охват /tmp виден в панели =====
+// Чистка /tmp глобальная — белый список проектов её не ограничивает. Строка в
+// «Режиме уборки» показывает порог, чтобы охват не был сюрпризом (S18).
+
+describe('HygienePanel: охват /tmp (S18)', () => {
+  it('tmpMaxAgeHours задан, режим не Off: строка «/tmp чистится глобально… старше N ч»', async () => {
+    const { root, unmount } = await mountPanel();
+    try {
+      const line = root.querySelector('[data-testid="hygiene-tmp-scope"]');
+      expect(line).toBeTruthy();
+      expect(line!.textContent).toContain('не ограничен белым списком проектов');
+      // S18-д (минор): текст не должен читаться как «чистит всё в /tmp»
+      expect(line!.textContent).toContain('не всё содержимое');
+      expect(line!.textContent).toContain('старше 2 ч');
+    } finally { unmount(); }
+  });
+
+  it('бэк до S18 (поля нет): строка не рисуется — ничего не угадываем', async () => {
+    m.status.mockResolvedValue(snap({ tmpMaxAgeHours: undefined }));
+    const { root, unmount } = await mountPanel();
+    try {
+      expect(root.querySelector('[data-testid="hygiene-tmp-scope"]')).toBeNull();
+    } finally { unmount(); }
+  });
+
+  it('режим Off: строка про глобальную чистку /tmp не рисуется — чистить нечего', async () => {
+    m.status.mockResolvedValue(snap({ mode: 'Off' }));
+    const { root, unmount } = await mountPanel();
+    try {
+      expect(root.querySelector('[data-testid="hygiene-tmp-scope"]')).toBeNull();
+    } finally { unmount(); }
+  });
+});
+
 // ===== S13: гонка ответов снимка закрывается номером запроса =====
 
 describe('fetchSnapshot: номер запроса', () => {
@@ -773,6 +916,217 @@ describe('fetchSnapshot: номер запроса', () => {
     await oldPromise;
     // Ответ, начатый раньше, устарел: стор не перезаписан
     expect(getHygieneSnapshot()?.modeSource).toBe('config');
+  });
+});
+
+// ===== S16: прогресс скана переживает сворачивание рельса =====
+// Дефект с прода: скан — минуты; рельс при сворачивании размонтирует панель,
+// локальный useState терял индикатор, повторное открытие показывало «просто».
+// Стор скана (useHygieneScan.ts) живёт вне дерева панели: промис POST и
+// «начат в HH:MM · прошло N с» переживают перемонтирование.
+
+describe('HygienePanel: прогресс скана переживает перемонтирование (S16)', () => {
+  it('свернуть во время скана → открыть снова: «Идёт скан, начат в HH:MM · прошло N с»; после ответа: «Скан завершён в HH:MM»', async () => {
+    // Диск без порога: после смены приоритета (хвост R-S16-1) предупреждения
+    // важнее строки завершения — фикстура с belowThreshold спрятала бы её
+    const okDisk = { freeBytes: 300 * GB, totalBytes: 2000 * GB, minFreeGb: 100, belowThreshold: false };
+    m.status.mockResolvedValue(snap({ disk: okDisk }));
+    let resolveScan!: (v: unknown) => void;
+    m.scan.mockImplementationOnce(() => new Promise(res => { resolveScan = res; }));
+    const first = await mountPanel();
+    const btn = first.root.querySelector('[data-testid="hygiene-scan-btn"]') as HTMLElement;
+    await act(async () => { btn.click(); await Promise.resolve(); });
+    // Рельс свёрнут: панель размонтирована, POST /scan всё ещё в полёте
+    first.unmount();
+    // Повторное открытие: стор жив вне панели — прогресс виден сразу
+    const second = await mountPanel();
+    try {
+      const status = second.root.querySelector('[data-testid="hygiene-status"]') as HTMLElement;
+      const startedAt = getScanProgress()?.startedAt;
+      expect(startedAt).toBeTruthy();
+      // Часы — из стора (Date.now при клике), не выдуманная строка
+      expect(status.textContent).toContain(`Идёт скан, начат в ${formatClock(startedAt!)}`);
+      expect(status.textContent).toMatch(/прошло \d+ с/);
+      // Кнопка показывает «Сканируем…»
+      expect(second.root.querySelector('[data-testid="hygiene-scan-btn"]')!.textContent).toContain('Сканируем');
+      // Сервер ответил: стор перешёл в done, панель на месте
+      await act(async () => {
+        resolveScan({ scannedAt: '2026-12-09T12:00:00Z', state: 'done', trigger: 'manual', categories: [], projects: [] });
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+      });
+      const finishedAt = getScanProgress()?.finishedAt;
+      expect(getScanProgress()?.state).toBe('done');
+      expect((second.root.querySelector('[data-testid="hygiene-status"]') as HTMLElement).textContent)
+        .toContain(`Скан завершён в ${formatClock(finishedAt!)}`);
+      // Свежий снимок в сторе (скан смержен + GET-обновление)
+      expect(getHygieneSnapshot()).toBeTruthy();
+    } finally { second.unmount(); }
+  });
+
+  it('второй вызов startScan во время идущего скана — один POST /scan (страж в сторе)', async () => {
+    let resolveScan!: (v: unknown) => void;
+    m.scan.mockImplementationOnce(() => new Promise(res => { resolveScan = res; }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-scan-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); });
+      // Страж стора сильнее кнопки: повторные вызовы игнорируются
+      await act(async () => { startScan(); startScan(); await Promise.resolve(); });
+      expect(m.scan).toHaveBeenCalledTimes(1);
+      resolveScan({ scannedAt: '2026-12-09T12:00:00Z', state: 'done', trigger: 'manual', categories: [], projects: [] });
+      await act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+    } finally { unmount(); }
+  });
+
+  it('скан упал: ошибка из стора видна в баннере, кнопка не залипает', async () => {
+    m.scan.mockRejectedValueOnce(new Error('диск занят'));
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-scan-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(root.textContent).toContain('диск занят');
+      // Прогресс не «завис»: стор в error, кнопка снова активна
+      expect(getScanProgress()?.state).toBe('error');
+      expect((root.querySelector('[data-testid="hygiene-scan-btn"]') as HTMLButtonElement).disabled).toBe(false);
+    } finally { unmount(); }
+  });
+
+  it('возврат после перезагрузки страницы (стор пуст): свежий снимок без «зависшего» прогресса', async () => {
+    // Стор сброшен (как при перезагрузке): панель показывает обычный снимок,
+    // строка «Идёт скан» не появляется из ничего
+    const { root, unmount } = await mountPanel();
+    try {
+      const status = root.querySelector('[data-testid="hygiene-status"]') as HTMLElement;
+      expect(status.textContent).not.toContain('Идёт скан');
+      expect(status.textContent).not.toContain('Скан завершён');
+      expect(getScanProgress()).toBeNull();
+    } finally { unmount(); }
+  });
+
+  // Хвост R-S16-1: «Скан завершён» стоял выше паузы и порога диска и жил до
+  // следующего скана — предупреждения в строке статуса не было видно
+  it('завершённый скан не прячет паузу: строка «Пауза до» видна после ответа скана', async () => {
+    m.status.mockResolvedValue(snap({ pauseUntil: '2026-12-12T00:00:00Z' }));
+    let resolveScan!: (v: unknown) => void;
+    m.scan.mockImplementationOnce(() => new Promise(res => { resolveScan = res; }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-scan-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); });
+      await act(async () => {
+        resolveScan({ scannedAt: '2026-12-09T12:00:00Z', state: 'done', trigger: 'manual', categories: [], projects: [] });
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+      });
+      expect(getScanProgress()?.state).toBe('done');
+      const status = root.querySelector('[data-testid="hygiene-status"]') as HTMLElement;
+      expect(status.textContent).toContain('Пауза до');
+      expect(status.textContent).not.toContain('Скан завершён');
+    } finally { unmount(); }
+  });
+
+  // Хвост R-S16-м-1: «Скан завершён» не прячет порог диска — порог постоянное
+  // предупреждение, строка завершения временная (панельный кейс: юнит-тест
+  // statusLine проверял приоритет без панели)
+  it('завершённый скан не прячет порог диска: строка «Свободно ниже порога» видна после ответа скана', async () => {
+    // Фикстура по умолчанию: диск ниже порога (78 из 100 ГБ)
+    let resolveScan!: (v: unknown) => void;
+    m.scan.mockImplementationOnce(() => new Promise(res => { resolveScan = res; }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-scan-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); });
+      await act(async () => {
+        resolveScan({ scannedAt: '2026-12-09T12:00:00Z', state: 'done', trigger: 'manual', categories: [], projects: [] });
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+      });
+      expect(getScanProgress()?.state).toBe('done');
+      const status = root.querySelector('[data-testid="hygiene-status"]') as HTMLElement;
+      expect(status.textContent).toContain('Свободно ниже порога');
+      expect(status.textContent).not.toContain('Скан завершён');
+    } finally { unmount(); }
+  });
+
+  // Хвост R-S16-м-1: режимная строка — постоянное состояние, завершённый скан
+  // её не прячет до следующего скана
+  it('завершённый скан не прячет режимную строку: «Сухой прогон» виден после ответа скана', async () => {
+    const okDisk = { freeBytes: 300 * GB, totalBytes: 2000 * GB, minFreeGb: 100, belowThreshold: false };
+    m.status.mockResolvedValue(snap({ mode: 'DryRun', disk: okDisk }));
+    let resolveScan!: (v: unknown) => void;
+    m.scan.mockImplementationOnce(() => new Promise(res => { resolveScan = res; }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-scan-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); });
+      await act(async () => {
+        resolveScan({ scannedAt: '2026-12-09T12:00:00Z', state: 'done', trigger: 'manual', categories: [], projects: [] });
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+      });
+      expect(getScanProgress()?.state).toBe('done');
+      const status = root.querySelector('[data-testid="hygiene-status"]') as HTMLElement;
+      expect(status.textContent).toContain('Сухой прогон');
+      expect(status.textContent).not.toContain('Скан завершён');
+    } finally { unmount(); }
+  });
+
+  // Хвост R-S16-2: actionError (план/чистка/режим) не сбрасывалась при старте
+  // нового скана — устаревший баннер висел поверх идущего скана
+  it('новый скан сбрасывает устаревшую ошибку действия: баннер не висит поверх скана', async () => {
+    m.plan.mockRejectedValueOnce(new Error('план не удался'));
+    let resolveScan!: (v: unknown) => void;
+    m.scan.mockImplementationOnce(() => new Promise(res => { resolveScan = res; }));
+    const { root, unmount } = await mountPanel();
+    try {
+      // Ошибка действия: план упал — баннер виден
+      await act(async () => { btnByText(root, 'Показать план уборки').click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(root.textContent).toContain('план не удался');
+      // Старт скана: баннер снят, стор в running
+      const btn = root.querySelector('[data-testid="hygiene-scan-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); });
+      expect(root.textContent).not.toContain('план не удался');
+      expect(getScanProgress()?.state).toBe('running');
+      resolveScan({ scannedAt: '2026-12-09T12:00:00Z', state: 'done', trigger: 'manual', categories: [], projects: [] });
+      await act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+    } finally { unmount(); }
+  });
+});
+
+// ===== Хвост R-S16-3: границы formatElapsed и formatClock =====
+
+describe('format.ts: границы formatElapsed и formatClock', () => {
+  it('formatElapsed: 59/60/3599/3600 с — секунды, минуты, часы', () => {
+    expect(formatElapsed(0, 59_000)).toBe('59 с');
+    expect(formatElapsed(0, 60_000)).toBe('1 мин');
+    expect(formatElapsed(0, 3_599_000)).toBe('59 мин');
+    expect(formatElapsed(0, 3_600_000)).toBe('1 ч 00 мин');
+  });
+
+  it('formatElapsed: ноль и «будущее» — «0 с»', () => {
+    expect(formatElapsed(1000, 1000)).toBe('0 с');
+    expect(formatElapsed(2000, 1000)).toBe('0 с');
+  });
+
+  it('formatClock: HH:MM с ведущим нулём', () => {
+    expect(formatClock(new Date(2026, 0, 5, 9, 5).getTime())).toBe('09:05');
+    expect(formatClock(new Date(2026, 0, 5, 23, 59).getTime())).toBe('23:59');
+  });
+
+  // Хвост R-S16-1 на чистом статусе: приоритет предупреждений над «Скан завершён»
+  it('statusLine: пауза и порог диска важнее строки завершённого скана', () => {
+    const done = { state: 'done' as const, startedAt: 0, finishedAt: Date.now(), error: null };
+    const okDisk = { freeBytes: 300 * GB, totalBytes: 2000 * GB, minFreeGb: 100, belowThreshold: false };
+    // Без предупреждений — строка завершения на месте
+    expect(statusLine(snap({ disk: okDisk }), false, done).text).toContain('Скан завершён');
+    // Пауза — видна, «Скан завершён» спрятан
+    const paused = statusLine(snap({ pauseUntil: '2026-12-12T00:00:00Z' }), false, done);
+    expect(paused.text).toContain('Пауза до');
+    // Порог диска — виден, «Скан завершён» спрятан
+    const below = statusLine(snap(), false, done); // фикстура: belowThreshold
+    expect(below.text).toContain('Свободно ниже порога');
+    // Режимные строки тоже важнее (хвост R-S16-м-1): «Скан завершён» их не прячет
+    const dry = statusLine(snap({ mode: 'DryRun', disk: okDisk }), false, done);
+    expect(dry.text).toContain('Сухой прогон');
+    const off = statusLine(snap({ mode: 'Off', disk: okDisk }), false, done);
+    expect(off.text).toContain('Уборка выключена');
   });
 });
 

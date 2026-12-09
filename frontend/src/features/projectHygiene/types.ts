@@ -80,6 +80,10 @@ export interface HygieneSnapshot {
   pauseSource?: 'config' | 'panel' | null;
   settingsUpdatedAt?: string | null;
   settingsUpdatedBy?: string | null;
+  // Порог возраста /tmp в часах (бэк S18): чистка /tmp ГЛОБАЛЬНАЯ — белый список
+  // проектов её не ограничивает. Поле опционально: бэк до S18 его не отдавал,
+  // тогда строка охвата в панели не рисуется.
+  tmpMaxAgeHours?: number;
 }
 
 // Ответ POST /api/admin/hygiene/scan: свежий снимок инвентаря (без режима, диска
@@ -103,10 +107,20 @@ export interface HygienePlanItem {
   reason: string;
 }
 
+// Охват плана (хвост R-S17-д, п.1): что покрывает план. 'all' — весь парк
+// (OnlyProjects пуст) — подтверждение чистки явное; 'whitelist' — белый
+// список конфига; 'selected' — сужение projectIds. Поле опционально: бэк
+// до этой доработки scope не отдавал.
+export interface HygienePlanScope {
+  kind: 'all' | 'whitelist' | 'selected';
+  projects: number;
+}
+
 // План чистки: planId живёт час (старше — 409 plan_stale на clean)
 export interface HygienePlan {
   planId: string;
   createdAt: string;
+  scope?: HygienePlanScope | null;
   items: HygienePlanItem[];
 }
 

@@ -838,12 +838,6 @@ export type * from '../features/providerAccounts/types';
 
 export type * from '../features/imageGeneration/types';
 
-// Домен «Шлюз медиа»: инсталляции и ключи (features/mediaGateway/types.ts)
-export type * from '../features/mediaGateway/types';
-
-// Домен «Поставщик медиа»: режим площадки и проверка связи (features/localMedia/types.ts)
-export type * from '../features/localMedia/types';
-
 // Live-состояние цикла «до готово» (из события work_loop; флаг work-loop)
 export interface WorkLoopState {
   active: boolean;

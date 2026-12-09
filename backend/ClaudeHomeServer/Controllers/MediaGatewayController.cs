@@ -263,9 +263,9 @@ public class MediaGatewayController(
         }
 
         registry.Remove(job.Id, installId);
-        // Снятие из очереди — исход cancelled в журнале (дедуп даёт ledger: повторный Complete
-        // на записи, уже ушедшей в кольцо, — no-op)
-        Ledger?.Complete(job.Id, "cancelled", RunSecondsOf(Ledger, job.Id), null);
+        // Снятие из очереди — исход cancelled в журнале по ticket шва (одна запись на прогон;
+        // дедуп даёт ledger: повторный Complete на записи, уже ушедшей в кольцо, — no-op)
+        Ledger?.Complete(ticket, "cancelled", RunSecondsOf(Ledger, ticket), null);
         return NoContent();
     }
 
@@ -340,11 +340,11 @@ public class MediaGatewayController(
         }
 
         registry.SetTicket(job.Id, ticket);
-        // Журнал истории (К6, ADR-044 §5): enqueued под ключом = id задачи шлюза (не prompt_id
-        // ComfyUI, которого площадка не знает), источник media-gateway. Промпт не пишем —
-        // контент площадки у нас не хранится; модель и параметры — да.
-        Ledger?.Register(job.Id, origin, job.EtaSeconds, new LocalRunDetails(
-            req.Model ?? LocalImageModels.Quality, prompt: "", @params: new LocalRunParams(Count: req.Count)));
+        // Журнал истории (К6, ADR-044 §5) своей записи на шлюзе не заводит: её уже создал шов
+        // при постановке — адаптер ILocalImageMedia регистрирует в ComfyPromptLedger СВОЙ ticket
+        // с тем же origin (source=media-gateway, sourceJobId=job.Id). Вторая запись под id задачи
+        // шлюза давала на один прогон две строки (дефект e304afb1), а сам id в очереди ComfyUI не
+        // существует — монитор закрывал его ложным interrupted. Промпт гасит Register (ADR-044 §5).
         logger.LogInformation("Шлюз: инсталляция {Install}, операция {Op}, модель {Model} — задача {Job} в очереди",
             installId, req.Op, req.Model ?? "qwen", job.Id);
         return Ok(new MediaGatewayJobSubmitResponse(job.Id));
@@ -400,30 +400,31 @@ public class MediaGatewayController(
     // ── Журнал истории (К6, ADR-044 §5) ─────────────────────────────────────────
 
     // Опрос шва → журнал: started при первом Running, finished при первом терминальном.
-    // Дедуп даёт реестр: MarkStarted пишет started один раз, Complete переносит запись в
-    // кольцо завершённых и повторный Complete на ней — no-op (ComfyPromptLedger.cs:91–102).
-    // Ключ записи — id задачи шлюза; длительность — по часам шлюза: от постановки
-    // (record.EnqueuedAt) до терминального опроса. poll.Error — недоверенный текст шва,
-    // потолок 500 символов срежет ComfyRunHistory.Finished (MaxErrorLength).
+    // Ключ записи — TICKET шва (prompt_id ComfyUI или id задачи удалённого шлюза): его при
+    // постановке регистрирует сам адаптер ILocalImageMedia — одна запись на прогон. Id задачи
+    // шлюза в журнал не попадает: в очереди ComfyUI такого прогона нет, и монитор закрывал бы
+    // его ложным interrupted (дефект e304afb1). Дедуп даёт реестр: MarkStarted пишет started
+    // один раз, Complete переносит запись в кольцо завершённых, повтор на ней — no-op.
+    // poll.Error — недоверенный текст шва, потолок 500 символов срежет ComfyRunHistory.Finished.
     private void TrackState(MediaGatewayJobRegistry.Job job, LocalImagePoll poll)
     {
         registry.SetState(job.Id, poll.State);
         var ledger = Ledger;
-        if (ledger is null) return;
+        if (ledger is null || job.Ticket is not { } ticket) return;
 
         if (poll.State == LocalImageState.Running)
-            ledger.MarkStarted(job.Id);
+            ledger.MarkStarted(ticket);
 
         if (poll.State is LocalImageState.Completed or LocalImageState.Failed)
-            ledger.Complete(job.Id,
+            ledger.Complete(ticket,
                 poll.State == LocalImageState.Completed ? "completed" : "failed",
-                RunSecondsOf(ledger, job.Id), poll.Error);
+                RunSecondsOf(ledger, ticket), poll.Error);
     }
 
-    // Длительность по часам шлюза: от постановки (реестр) до терминального события; реестра
-    // нет — null (журнал переживёт без длительности)
-    private static int? RunSecondsOf(ComfyPromptLedger? ledger, string jobId) =>
-        ledger is not null && ledger.TryGet(jobId, out var record) && record is not null
+    // Длительность по часам шлюза: от постановки (EnqueuedAt записи журнала) до терминального
+    // события; записи нет — null (журнал переживёт без длительности)
+    private static int? RunSecondsOf(ComfyPromptLedger? ledger, string ticket) =>
+        ledger is not null && ledger.TryGet(ticket, out var record) && record is not null
             ? (int)(DateTimeOffset.UtcNow - record.EnqueuedAt).TotalSeconds
             : null;
     // ── Вспомогательное ─────────────────────────────────────────────────────────

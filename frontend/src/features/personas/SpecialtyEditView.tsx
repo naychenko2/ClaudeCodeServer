@@ -464,7 +464,7 @@ export function SpecialtyEditView({
               <SectionLabel style={{ marginBottom: 10 }}>Уровень по умолчанию</SectionLabel>
               <Field
                 label=""
-                hint="Каким уровнем работает персона этой роли, если у неё не задана своя ячейка уровня"
+                hint="Каким уровнем работает персона этой роли, если у персоны не задан свой уровень"
               >
                 <PillSwitch<ModelTierValue | ''>
                   // На 360 CSS 4 опции в fill-режиме вылезают за поле формы (~21 px).

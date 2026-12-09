@@ -225,9 +225,10 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
   // переносит в ячейки уровней миграция стора персон
   const [model] = useState(persona?.model ?? initial?.model ?? '');
   // Уровень модели ('' — не задан): слот, которым персона работает, когда явной модели нет.
-  // В UI выбора уровня больше нет — задача и оркестратор смотрят в ячейки tierStrong/Medium/Weak,
-  // а это поле осталось в формате персоны для совместимости со старыми сессиями и read-API
-  const [modelTier] = useState<ModelTierKey | ''>(parseTier(persona?.modelTier));
+  // Пустое значение — унаследованный уровень: специальность → место. Выбор живёт в строке
+  // «Уровень по умолчанию» секции «Модели» (Ф1); ячейки tierStrong/Medium/Weak — свои
+  // модели персоны по уровням, это отдельная настройка
+  const [modelTier, setModelTier] = useState<ModelTierKey | ''>(parseTier(persona?.modelTier));
   // Свои модели по уровням (ADR-007 §2): модель или пресет в ячейке; пусто — наследуется
   // (специальность → «Модели по умолчанию»). Блок свёрнут, пока ничего не задано
   const [tierStrong, setTierStrong] = useState(persona?.tierStrong ?? '');
@@ -1406,6 +1407,24 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
     </div>
   );
 
+  // Строка «Уровень по умолчанию» (Ф1): пустое значение — унаследованный уровень
+  // (специальность → место), поэтому подпись пустой опции зависит от специальности
+  const defaultTierSwitch = (
+    <PillSwitch<ModelTierKey | ''>
+      // На 360 четыре опции в fill-режиме вылезают за поле формы — на мобиле снимаем
+      // fill, опции занимают естественную ширину (тот же приём, что в SpecialtyEditView)
+      fill={!isMobile}
+      value={modelTier}
+      onChange={setModelTier}
+      options={[
+        { value: '', label: specialty !== 'none' ? 'Как у специальности' : 'Как у места' },
+        { value: 'strong', label: TIER_TITLE.strong },
+        { value: 'medium', label: TIER_TITLE.medium },
+        { value: 'weak', label: TIER_TITLE.weak },
+      ]}
+    />
+  );
+
   // === Секция 3 — Поведение и контекст (сетка 2×2) ===
   const behaviorSection = (
     <div style={section}>
@@ -1478,6 +1497,22 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
               </div>
             )}
           />
+          {/* Уровень по умолчанию (Ф1): слот, которым персона работает, когда своего
+              уровня не задано. Пустое значение — наследование: специальность → место.
+              Право editModelTier: при блокировке строка выключена <fieldset disabled>
+              (паттерн PersonaAutomationPanel), а в DTO поле всё равно не едет (save) */}
+          <div data-testid="default-tier-row" style={{ marginTop: SP.md }}>
+            <Field
+              label="Уровень по умолчанию"
+              hint="Каким уровнем работает персона, когда своего уровня не задано — наследует уровень специальности, а без специальности — места."
+            >
+              {modelFieldsLocked ? (
+                <fieldset disabled style={{ border: 'none', margin: 0, padding: 0, minWidth: 0, pointerEvents: 'none' }}>
+                  {defaultTierSwitch}
+                </fieldset>
+              ) : defaultTierSwitch}
+            </Field>
+          </div>
         </div>
 
         {caps.supportsEffort && (

@@ -205,6 +205,50 @@ describe('проверить связь', () => {
     expect(doc.querySelector('[data-testid="lmp-check-fail"]')!.textContent)
       .toContain('Не удалось вызвать проверку связи.');
   });
+
+  // Проверка читает СОХРАНЁННЫЙ снимок (контроллер + клиент шлюза), поэтому результат
+  // имеет смысл только когда форма == сохранённому. Кнопка гаснет при расхождении
+  it('draft ≠ saved: несохранённая правка адреса гасит кнопку проверки — результат только про сохранённое', async () => {
+    m.settings.mockResolvedValue(gwSettings());
+    m.saveSettings.mockResolvedValue(gwSettings({ gatewayUrl: 'https://new.example.com' }));
+    await renderSection();
+    // Пока форма == сохранённому, кнопка на месте
+    expect(btnById('lmp-check')).toBeTruthy();
+    const url = doc.querySelector('input[aria-label="Адрес шлюза"]') as HTMLInputElement;
+    await typeIn(url, 'https://new.example.com');
+    // Форма разошлась с сохранённым: кнопки нет, подсказка объясняет, что проверяется сохранённое
+    expect(btnById('lmp-check')).toBeNull();
+    expect(hostText()).toContain('Сначала сохраните изменения');
+    // PUT вернул свежий снимок — черновик снова совпал, кнопка вернулась
+    await click(btnById('lmp-save')!);
+    expect(m.saveSettings).toHaveBeenCalledTimes(1);
+    expect(btnById('lmp-check')).toBeTruthy();
+    expect(hostText()).not.toContain('Сначала сохраните изменения');
+  });
+
+  it('comfy → gateway: адрес набран, но не сохранён — кнопки проверки нет (бэк проверял бы пустой адрес)', async () => {
+    m.settings.mockResolvedValue(gwSettings({ mode: 'comfy', gatewayUrl: '', keyMasked: '••••ab12' }));
+    m.saveSettings.mockResolvedValue(gwSettings());
+    await renderSection();
+    await selectMode('gateway');
+    const url = doc.querySelector('input[aria-label="Адрес шлюза"]') as HTMLInputElement;
+    await typeIn(url, 'https://gw.example.com');
+    expect(btnById('lmp-check')).toBeNull();
+    expect(hostText()).toContain('Сначала сохраните изменения');
+    // После сохранения кнопка появляется — форма снова совпадает с сохранённым
+    await click(btnById('lmp-save')!);
+    expect(btnById('lmp-check')).toBeTruthy();
+    expect(hostText()).not.toContain('Сначала сохраните изменения');
+  });
+
+  it('набранный (несохранённый) ключ тоже гасит кнопку проверки — проверка идёт прежним ключом', async () => {
+    m.settings.mockResolvedValue(gwSettings());
+    await renderSection();
+    const key = doc.querySelector('input[aria-label="Ключ инсталляции"]') as HTMLInputElement;
+    await typeIn(key, 'not-saved-yet');
+    expect(btnById('lmp-check')).toBeNull();
+    expect(hostText()).toContain('Сначала сохраните изменения');
+  });
 });
 
 describe('сохранение настроек', () => {
@@ -299,5 +343,54 @@ describe('сохранение настроек', () => {
     await click(btnById('lmp-save')!);
     expect(m.saveSettings).not.toHaveBeenCalled();
     expect(hostText()).toContain('Укажите адрес шлюза');
+  });
+
+  // Минор 1 из вердикта R-К12: смена режима с набранным ключом раньше отправляла key в
+  // non-gateway PUT — бэк такой PUT отклоняет 400 (ключ задаётся только в gateway)
+  it('набранный в gateway ключ не уезжает в non-gateway PUT: смена режима чистит черновик ключа', async () => {
+    m.settings.mockResolvedValue(gwSettings());
+    m.saveSettings.mockResolvedValue(gwSettings({ mode: 'comfy', keyMasked: '••••ab12' }));
+    await renderSection();
+    const key = doc.querySelector('input[aria-label="Ключ инсталляции"]') as HTMLInputElement;
+    await typeIn(key, 'brand-new-key');
+    await selectMode('comfy');
+    // Возврат в gateway: черновик ключа пуст — набранное не воскресло
+    await selectMode('gateway');
+    const keyBack = doc.querySelector('input[aria-label="Ключ инсталляции"]') as HTMLInputElement;
+    expect(keyBack.value).toBe('');
+    await selectMode('comfy');
+    await click(btnById('lmp-save')!);
+    const body = m.saveSettings.mock.calls[0][0];
+    expect(body.mode).toBe('comfy');
+    expect('key' in body).toBe(false);
+    expect('clearKey' in body).toBe(false);
+  });
+
+  // Минор 3: плашка 400 не должна висеть над изменившейся формой
+  it('плашка 400 гаснет при правке формы: правка адреса и смена режима', async () => {
+    m.settings.mockResolvedValue(gwSettings());
+    const backendText = 'Адрес шлюза изменился — передай ключ инсталляции заново или сбрось его';
+    m.saveSettings.mockRejectedValueOnce(new Error(backendText));
+    await renderSection();
+    await click(btnById('lmp-save')!);
+    expect(doc.querySelector('[data-testid="lmp-save-error"]'), 'плашка на месте').toBeTruthy();
+    const url = doc.querySelector('input[aria-label="Адрес шлюза"]') as HTMLInputElement;
+    await typeIn(url, 'https://other.example.com');
+    expect(doc.querySelector('[data-testid="lmp-save-error"]')).toBeNull();
+    // Смена режима тоже гасит
+    m.saveSettings.mockRejectedValueOnce(new Error(backendText));
+    await click(btnById('lmp-save')!);
+    expect(doc.querySelector('[data-testid="lmp-save-error"]')).toBeTruthy();
+    await selectMode('comfy');
+    expect(doc.querySelector('[data-testid="lmp-save-error"]')).toBeNull();
+  });
+
+  // Минор 2: сброс в gateway — заведомо красный PUT, подсказка объясняет легитимный путь
+  it('в gateway с ключом — подсказка про сброс только со сменой режима; в comfy её нет', async () => {
+    m.settings.mockResolvedValue(gwSettings());
+    await renderSection();
+    expect(hostText()).toContain('Сброс ключа возможен только вместе со сменой режима');
+    await selectMode('comfy');
+    expect(hostText()).not.toContain('Сброс ключа возможен только вместе со сменой режима');
   });
 });

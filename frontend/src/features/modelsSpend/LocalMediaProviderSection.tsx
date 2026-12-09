@@ -10,7 +10,11 @@ import type { LocalMediaCheckResult, LocalMediaProviderSettingsView } from '../.
 // снимок режима и адреса плюс триада ключа «пусто = не менять / непусто = сохранить /
 // clearKey = сбросить». Ключ наружу не выезжает: в снимке только маска (хвост), поле
 // ключа write-only — полный ключ есть только в том PUT, которым его задают. «Проверить
-// связь» возвращает ok:true с каталогом шлюза или ok:false с причиной по-русски.
+// связь» возвращает ok:true с каталогом шлюза или ok:false с причиной по-русски. Проверка
+// читает СОХРАНЁННЫЙ снимок (контроллер и клиент шлюза берут настройки из хранилища, а не
+// из формы), поэтому кнопка доступна только когда черновик совпадает с сохранённым —
+// режим, адрес, без несохранённого ключа и пометки сброса; пока расходится, вместо кнопки
+// подсказка «сначала сохраните».
 // Не-админам секция не рисуется: ручки api/admin/local-media/* admin-only, показывать
 // им заглушку 403 бессмысленно (как у MediaGatewaySection).
 
@@ -124,7 +128,8 @@ export function LocalMediaProviderSection({ isAdmin, titleStyle }: {
       const body: { mode: string; gatewayUrl: string; key?: string; clearKey?: boolean } =
         { mode: draftMode, gatewayUrl: draftUrl.trim() };
       if (clearKey) body.clearKey = true;
-      else if (draftKey.trim()) body.key = draftKey.trim();
+      // Набранный ключ уезжает только из gateway: в non-gateway бэк такой PUT отклоняет 400
+      else if (draftMode === 'gateway' && draftKey.trim()) body.key = draftKey.trim();
       const fresh = await api.localMedia.saveSettings(body);
       // Ответ — свежий снимок: setSettings сам запускает ресинк черновика
       setSettings(fresh);
@@ -138,6 +143,14 @@ export function LocalMediaProviderSection({ isAdmin, titleStyle }: {
 
   const modeInfo = MODES[draftMode] ?? { title: draftMode || '—', desc: 'Незнакомый режим — см. логи сервера.' };
   const gatewayMode = draftMode === 'gateway';
+  // Проверка связи идёт по СОХРАНЁННОМУ снимку (POST /check → клиент шлюза читает
+  // хранилище, не форму), а не по черновику: кнопка видна только когда черновик совпадает
+  // с сохранённым — режим, адрес, без несохранённого ключа и пометки сброса. Тогда
+  // результат проверки относится ровно к тому, что админ видит в форме
+  const draftMatchesSaved = !!settings
+    && draftMode === settings.mode
+    && draftUrl.trim() === settings.gatewayUrl
+    && !draftKey.trim() && !clearKey;
   // Кнопка сброса: ключ есть и новый не вводят — введённый важнее пометки сброса
   const canClearKey = !!settings?.keyMasked && !draftKey.trim();
   const keyPlaceholder = clearKey
@@ -173,7 +186,15 @@ export function LocalMediaProviderSection({ isAdmin, titleStyle }: {
               <Select
                 title="Режим поставщика"
                 value={draftMode}
-                onChange={v => { setDraftMode(v); setUrlError(null); setKeyError(null); }}
+                onChange={v => {
+                  setDraftMode(v);
+                  setUrlError(null); setKeyError(null);
+                  // Черновик ключа живёт только в gateway: в non-gateway его PUT бэк
+                  // отклоняет 400, а при возврате в gateway поле не воскрешает набранное
+                  if (v !== 'gateway') setDraftKey('');
+                  // Плашка ошибки сохранения гаснет при правке формы
+                  setSaveError(null);
+                }}
                 options={Object.entries(MODES).map(([value, m]) => ({ value, label: m.title }))}
               />
             </Field>
@@ -185,13 +206,13 @@ export function LocalMediaProviderSection({ isAdmin, titleStyle }: {
               <>
                 <Field label="Адрес шлюза" error={urlError ?? undefined}
                   hint="https (http — только loopback).">
-                  <TextField value={draftUrl} onChange={v => { setDraftUrl(v); setUrlError(null); }}
+                  <TextField value={draftUrl} onChange={v => { setDraftUrl(v); setUrlError(null); setSaveError(null); }}
                     ariaLabel="Адрес шлюза" invalid={!!urlError} />
                 </Field>
                 <Field label="Ключ инсталляции" error={keyError ?? undefined}
                   hint="Полный ключ наружу не отдаётся — видно только хвост.">
                   <TextField type="password" value={draftKey}
-                    onChange={v => { setDraftKey(v); setKeyError(null); }}
+                    onChange={v => { setDraftKey(v); setKeyError(null); setSaveError(null); }}
                     placeholder={keyPlaceholder} disabled={clearKey}
                     ariaLabel="Ключ инсталляции" invalid={!!keyError} />
                 </Field>
@@ -205,17 +226,29 @@ export function LocalMediaProviderSection({ isAdmin, titleStyle }: {
               </Button>
               {canClearKey && (
                 <Button variant="secondary" size="sm" dataTestId="lmp-clear-key"
-                  onClick={() => { setClearKey(v => !v); setKeyError(null); }}>
+                  onClick={() => { setClearKey(v => !v); setKeyError(null); setSaveError(null); }}>
                   {clearKey ? 'Отменить сброс' : 'Сбросить ключ'}
                   </Button>
               )}
-              {gatewayMode && (
+              {gatewayMode && draftMatchesSaved && (
                 <Button variant="secondary" size="sm" dataTestId="lmp-check" loading={checking}
                   onClick={runCheck}>
                   Проверить связь
                 </Button>
               )}
+              {gatewayMode && !draftMatchesSaved && (
+                <div data-testid="lmp-check-hint" style={{
+                  fontSize: FS.sm, color: C.textMuted, lineHeight: 1.45,
+                }}>
+                  Сначала сохраните изменения — проверка связи идёт по сохранённым настройкам.
+                </div>
+              )}
             </div>
+            {gatewayMode && canClearKey && (
+              <div style={{ fontSize: FS.xs, color: C.textMuted, lineHeight: 1.45 }}>
+                Сброс ключа возможен только вместе со сменой режима — переключите режим и сохраните.
+              </div>
+            )}
             {saveError && (
               <div data-testid="lmp-save-error" style={{
                 padding: '7px 10px', borderRadius: R.sm, fontSize: FS.sm, lineHeight: 1.5,

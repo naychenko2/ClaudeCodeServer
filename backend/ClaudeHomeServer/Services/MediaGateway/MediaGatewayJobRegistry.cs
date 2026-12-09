@@ -3,7 +3,7 @@ using ClaudeHomeServer.Services.ImageEditor;
 namespace ClaudeHomeServer.Services.MediaGateway;
 
 /// <summary>
-/// In-memory-состояние медиа-шлюза v1 (ADR-043): реестр задач (id шлюза → ticket ComfyUI)
+/// In-memory-состояние медиа-шлюза v1 (ADR-044): реестр задач (id шлюза → ticket ComfyUI)
 /// и живость стенда. На диск ничего не пишется: задачи v1 живут до рестарта процесса,
 /// после рестарта старый id даёт 404.
 ///
@@ -15,7 +15,13 @@ namespace ClaudeHomeServer.Services.MediaGateway;
 /// </summary>
 public sealed class MediaGatewayJobRegistry
 {
-    /// <summary>Задача шлюза: собственная нумерация, не prompt_id ComfyUI.</summary>
+    /// <summary>
+    /// Задача шлюза: свой id, не prompt_id ComfyUI. GUID, а не счётчик с нуля: счётчик при
+    /// каждом старте процесса заново давал job-1, job-2 — совпадения с записями журнала
+    /// local-media-history прошлого запуска, и читатель истории склеивал свежую задачу
+    /// со старой записью (время enqueued/finished и исход наследовались, дефект К19).
+    /// Для клиента id — непрозрачная строка (контракт v1), формат не фиксирован.
+    /// </summary>
     public sealed class Job
     {
         public required string Id { get; init; }
@@ -34,7 +40,6 @@ public sealed class MediaGatewayJobRegistry
 
     private readonly object _lock = new();
     private readonly List<Job> _jobs = [];
-    private int _nextId;
 
     /// <summary>
     /// Живость стенда: момент, когда он в последний раз замечен лежавшим (null — жив).
@@ -59,7 +64,7 @@ public sealed class MediaGatewayJobRegistry
         {
             var job = new Job
             {
-                Id = "job-" + (++_nextId),
+                Id = "job-" + Guid.NewGuid().ToString("N"),
                 InstallId = installId,
                 Op = op,
                 Model = model,

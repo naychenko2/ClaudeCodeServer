@@ -90,4 +90,33 @@ public class MediaGatewayInstallationStoreTests : IDisposable
         var act = () => store.Issue("   ");
         act.Should().Throw<InvalidOperationException>();
     }
+
+    [Fact]
+    public void ПереборНовыхКлючей_НеРаститКешАутентификации()
+    {
+        var store = new InstallationStore(_dir);
+        store.Issue("стенд");
+
+        // Тысяча разных неизвестных ключей — как перебор по публичной ручке шлюза:
+        // промахи в кеш не кладутся, словарь обязан остаться пустым
+        for (var i = 0; i < 1000; i++)
+            store.Authenticate("перебор-" + i).Should().BeNull();
+
+        store.AuthCacheCountForTests.Should().Be(0);
+    }
+
+    [Fact]
+    public void УспешныйКлюч_КешируетсяИПереиспользуется()
+    {
+        var store = new InstallationStore(_dir);
+        var (_, key) = store.Issue("стенд");
+
+        // Первый вызов кладёт попадание в кеш, повторные идут из кеша: словарь
+        // не растёт, стор больше не сканируется, все проверки проходят
+        for (var i = 0; i < 50; i++)
+            store.Authenticate(key).Should().NotBeNull();
+
+        store.AuthCacheCountForTests.Should().Be(1);
+        store.AuthScanCountForTests.Should().Be(1);
+    }
 }

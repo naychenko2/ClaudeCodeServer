@@ -74,10 +74,27 @@ public sealed class InstallationStore
     private readonly List<Installation> _installations;
     private readonly Lock _lock = new();
 
-    // Кеш «хеш → запись» (включая промахи): SHA-256 короткий, но стор могут долбить
-    // каждый запрос шлюза. Инвалидируется ЛЮБОЙ записью; решение всё равно проверяет
-    // Revoked на живой записи под замком.
+    // Кеш попаданий «хеш → запись»: SHA-256 короткий, но скан инсталляций на каждом
+    // запросе шлюза не нужен. Промахи НЕ кешируются: перебор случайных ключей по
+    // публичной ручке растит словарь без предела (блокер боя Б2), а экономит кеш
+    // промаха только линейный скан короткого списка. Инвалидируется ЛЮБОЙ записью;
+    // решение всё равно проверяет Revoked на живой записи под замком.
     private readonly Dictionary<string, AuthCacheEntry> _authCache = new();
+
+    // Шов для тестов: размер кеша и число сканов — внешне неотличимы от результата
+    // (он один и тот же), а промахи/переиспользование видно только изнутри
+    // (InternalsVisibleTo ClaudeHomeServer.Tests)
+    internal int AuthCacheCountForTests
+    {
+        get { lock (_lock) return _authCache.Count; }
+    }
+
+    internal int AuthScanCountForTests
+    {
+        get { lock (_lock) return _authScans; }
+    }
+
+    private int _authScans;
 
     public InstallationStore(IConfiguration config, ILogger<InstallationStore>? logger = null)
         : this(DataDirOf(config), logger)
@@ -178,9 +195,13 @@ public sealed class InstallationStore
             if (_authCache.TryGetValue(hash, out var cached) && cached.ExpiresAt > DateTime.UtcNow)
                 return cached.Installation is { Revoked: false } inst ? Clone(inst) : null;
 
+            _authScans++;
             var match = _installations.FirstOrDefault(
                 i => !i.Revoked && FixedTimeEquals(i.KeyHash, hash));
-            _authCache[hash] = new AuthCacheEntry(match, DateTime.UtcNow + AuthCacheTtl);
+            // Промах в кеш не идёт: перебор случайных ключей растит словарь без предела,
+            // а экономия — только линейный скан короткого списка инсталляций
+            if (match is not null)
+                _authCache[hash] = new AuthCacheEntry(match, DateTime.UtcNow + AuthCacheTtl);
             return match is null ? null : Clone(match);
         }
     }

@@ -566,10 +566,24 @@ public static class ExternalLlmEndpoints
                 OpenAiUsageChunkFilter? usageChunkFilter = null;
                 if (sse && suppressFinalUsageChunk)
                     usageChunkFilter = new OpenAiUsageChunkFilter();
+                // OpenAI-поток (S4): reasoning-фильтр (delta.reasoning → reasoning_content)
+                // создаётся ВСЕГДА — он не зависит от usage-фильтра: если клиент сам просил
+                // stream_options.include_usage, финальный чанк едет клиенту и usage-фильтр
+                // не включается, а нормализация размышления нужна всё равно. Экземпляр —
+                // на запрос: общих изменяемых полей нет (конкурентность S4).
+                OpenAiReasoningChunkFilter? reasoningFilter = null;
+                if (sse && protocol != Protocol.Anthropic)
+                    reasoningFilter = new OpenAiReasoningChunkFilter();
                 // Нестрим: копия ответа для разбора usage. Движок — свой vLLM (доверенный),
                 // но потолок памяти на запрос всё же есть: сверх UsageCopyCapBytes usage не
                 // разбирается, списывается оценка.
                 MemoryStream? copy = sse ? null : new MemoryStream();
+                // Нестрим OpenAI (S4): тело копится и переписывается через нестрим-хелпер
+                // ПЕРЕД записью клиенту. Anthropic-нестрим не трогаем — байт в байт, как
+                // раньше. copyOverflow — потолок копирования превышен (fail-open):
+                // накопленное отдано как есть, дальше пишем потоково, как до правки.
+                var bufferNonStream = !sse && protocol != Protocol.Anthropic;
+                var copyOverflow = false;
                 var streamBytes = 0L;
                 var aborted = false;
 
@@ -583,15 +597,40 @@ public static class ExternalLlmEndpoints
                         while ((read = await upstreamBody.ReadAsync(buffer, ctx.RequestAborted)) > 0)
                         {
                             // Клиенту — ПЕРВЫМИ (разрез §3): копия куска наблюдателю учёта
-                            // передаётся после записи клиенту, не раньше. При включённом
-                            // фильтре клиенту идёт не весь кусок, а то, что фильтр разрешил
-                            // (финальный чанк с usage отброшен); наблюдателю — исходные байты.
-                            if (usageChunkFilter is not null)
+                            // передаётся после записи клиенту, не раньше. Порядок на каждый
+                            // кусок (S4): reasoning-фильтр → usage-фильтр (если включён) →
+                            // запись клиенту. Наблюдателям учёта — ИСХОДНЫЕ байты куска:
+                            // счёт расхода нормализацией не меняется. Anthropic-поток
+                            // (оба фильтра null) проходит мимо цепочки — байт в байт,
+                            // без аллокаций, как раньше.
+                            if (sse && (reasoningFilter is not null || usageChunkFilter is not null))
                             {
-                                var toClient = usageChunkFilter.Feed(buffer.AsSpan(0, read));
+                                ReadOnlySpan<byte> toClient = buffer.AsSpan(0, read);
+                                if (reasoningFilter is not null)
+                                    toClient = reasoningFilter.Feed(toClient);
+                                if (usageChunkFilter is not null)
+                                    toClient = usageChunkFilter.Feed(toClient);
                                 if (toClient.Length > 0)
                                 {
-                                    await ctx.Response.Body.WriteAsync(toClient, ctx.RequestAborted);
+                                    await ctx.Response.Body.WriteAsync(toClient.ToArray(), ctx.RequestAborted);
+                                    await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                                }
+                            }
+                            else if (bufferNonStream && !copyOverflow)
+                            {
+                                if (copy!.Length + read <= UsageCopyCapBytes)
+                                {
+                                    // Копим: клиенту — после конца потока, переписанным тело.
+                                    copy.Write(buffer, 0, read);
+                                }
+                                else
+                                {
+                                    // Потолок превышен (fail-open, без исключений):
+                                    // накопленное — как есть, дальше потоково, как до правки.
+                                    copyOverflow = true;
+                                    await ctx.Response.Body.WriteAsync(copy.ToArray(), ctx.RequestAborted);
+                                    await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                                    await ctx.Response.Body.WriteAsync(buffer.AsMemory(0, read), ctx.RequestAborted);
                                     await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
                                 }
                             }
@@ -611,7 +650,9 @@ public static class ExternalLlmEndpoints
                                 try { openai.Feed(buffer.AsSpan(0, read)); }
                                 catch (Exception ex) { log.LogDebug(ex, "Наблюдатель OpenAI упал — учёт по оценке"); openai = null; }
                             }
-                            if (copy is not null && copy.Length + read <= UsageCopyCapBytes)
+                            // Копия для разбора usage: нестрим OpenAI копится в своей ветке
+                            // выше (иначе двойная запись), Anthropic-нестрим — здесь.
+                            if (copy is not null && !bufferNonStream && copy.Length + read <= UsageCopyCapBytes)
                                 copy.Write(buffer, 0, read);
                         }
                     }
@@ -624,12 +665,39 @@ public static class ExternalLlmEndpoints
                     // Конец потока: хвост последнего события (если пустая строка не пришла)
                     // — клиенту, если это не отброшенный финальный чанк. При обрыве клиента
                     // не пишем: дописывать некому, исход и так уйдёт в оценку.
-                    if (usageChunkFilter is not null && !aborted)
+                    if (!aborted)
                     {
-                        var tail = usageChunkFilter.Flush();
-                        if (tail.Length > 0)
+                        if (sse)
                         {
-                            await ctx.Response.Body.WriteAsync(tail, ctx.RequestAborted);
+                            // Хвост reasoning-фильтра (S4) → в usage-фильтр (если он есть)
+                            // → клиенту; затем хвост usage-фильтра клиенту (как раньше).
+                            var tail = reasoningFilter?.Flush() ?? [];
+                            if (usageChunkFilter is not null && tail.Length > 0)
+                                tail = usageChunkFilter.Feed(tail);
+                            if (tail.Length > 0)
+                            {
+                                await ctx.Response.Body.WriteAsync(tail, ctx.RequestAborted);
+                                await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                            }
+                            if (usageChunkFilter is not null)
+                            {
+                                var usageTail = usageChunkFilter.Flush();
+                                if (usageTail.Length > 0)
+                                {
+                                    await ctx.Response.Body.WriteAsync(usageTail, ctx.RequestAborted);
+                                    await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                                }
+                            }
+                        }
+                        else if (bufferNonStream && !copyOverflow)
+                        {
+                            // Нестрим OpenAI (S4): накопленное тело переписывается через
+                            // нестрим-хелпер ПЕРЕД записью клиенту. Не JSON или reasoning
+                            // нет — тело уходит как есть (fail-open).
+                            var bytes = copy!.ToArray();
+                            if (OpenAiReasoningChunkFilter.TryRewriteNonStream(bytes, out var rewritten))
+                                bytes = rewritten;
+                            await ctx.Response.Body.WriteAsync(bytes, ctx.RequestAborted);
                             await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
                         }
                     }

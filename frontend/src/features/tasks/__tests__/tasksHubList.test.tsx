@@ -11,7 +11,7 @@
 // мобильную ветку честно (360 ≤ 600), не константой.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, createElement } from 'react';
+import { act, createElement, StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
 import type { Task } from '../../../types';
@@ -141,17 +141,21 @@ const task = (over: Partial<Task> = {}): Task => ({
 
 const roots: { unmount: () => void }[] = [];
 
-async function mount(width: number) {
+// strict — рендер под <StrictMode>: приложение живёт в <StrictMode> (main.tsx:14),
+// effects прогоняются setup→cleanup→setup. Стражи стораджа вида монтируют строго —
+// иначе двойной setup-цикл dev-режима мимо теста (вердикт 0cf3acd6, major 2)
+async function mount(width: number, strict = false) {
   viewportWidth = width;
   win.innerWidth = width;
   const host = doc.createElement('div') as unknown as HTMLElement;
   doc.getElementById('root')!.appendChild(host);
   const root = createRoot(host);
   roots.push(root);
+  const page = createElement(CalendarPage, {
+    auth: {} as never, onLogout: () => {}, onHubTab: () => {}, onOpenTask: () => {},
+  });
   await act(async () => {
-    root.render(createElement(CalendarPage, {
-      auth: {} as never, onLogout: () => {}, onHubTab: () => {}, onOpenTask: () => {},
-    }));
+    root.render(strict ? createElement(StrictMode, null, page) : page);
   });
   return host;
 }
@@ -413,15 +417,18 @@ describe('Р-1х (51914af3): ресайз сессии — вид перерез
   });
 });
 
-// R-Р1хд: сторадж вида — сохранённый вид не затирается НИКАКИМ перерезолвом.
-// Мутация «эффект записи пишет всегда» (CalendarPage.tsx: `if (false && reResolvedRef.current)`)
-// → тест «платформенный цикл» краснеет (ресайз week → month уводит month в сторадж).
-// Мутация «пропускать первую запись» (убрать didMountRef) → краснеет тест «монтирование».
+// R-Р1хд (дельта-ревью 0cf3acd6): сторадж вида пишется ТОЛЬКО по пользовательскому
+// изменению — монтирование (включая цикл setup→cleanup→setup под StrictMode) и
+// платформенный перерезолв в cc_cal_view не пишут. Все монтирования этого describe —
+// под StrictMode: без обёртки двойной setup-цикл dev-режима мимо теста.
+// Мутация «эффект записи пишет всегда» (CalendarPage.tsx: `} else if (true) {` вместо
+// ветки userChangedRef) → краснеет тест «монтирование» (StrictMode-запись month).
+// «Платформенный цикл» на этой мутации остаётся зелёным: его пишет reResolvedRef.
 describe('Р-Р1хд: сторадж cc_cal_view — монтирование и перерезолв не затирают сохранённый вид', () => {
   it('десктопный week → монтирование на 360: setItem не получает month', async () => {
     m.tasks = [task({ id: 'a', title: 'Любая' })];
     m.calView = 'week';
-    await mount(360);
+    await mount(360, true);
     // Сохранённый week на мобиле открылся как «Календарь» (месяц) — но в сторадж
     // при монтировании ничего не уехало: сохранённый week переживёт сессию
     expect(monthMarker(), 'сохранённый week на мобиле — «Календарь»').toBeTruthy();
@@ -431,7 +438,7 @@ describe('Р-Р1хд: сторадж cc_cal_view — монтирование и
   it('тап пользователя по сегменту: запись идёт', async () => {
     m.tasks = [task({ id: 'a', title: 'Любая' })];
     m.calView = null;
-    const host = await mount(360);
+    const host = await mount(360, true);
     m.writes.length = 0;
     clickSegment(host, 'Доска');
     expect(boardMarker(), 'тап открыл «Доску»').toBeTruthy();
@@ -445,7 +452,7 @@ describe('Р-Р1хд: сторадж cc_cal_view — монтирование и
   it('платформенный цикл (десктопный week → мобила → десктоп): в сторадж не пишет', async () => {
     m.tasks = [task({ id: 'a', title: 'Любая' })];
     m.calView = 'week';
-    await mount(1280);
+    await mount(1280, true);
     m.writes.length = 0;
     // Ресайз на мобилу: вид перерезолвится week → month, но это платформенный
     // перерезолв, не выбор — запись пропускается

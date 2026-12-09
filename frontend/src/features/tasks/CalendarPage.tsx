@@ -105,18 +105,29 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
   // платформ (десктоп → мобила → десктоп) затирал бы сохранённый вид (week → month).
   const reResolvedRef = useRef(false);
   const prevIsMobileRef = useRef(isMobile);
-  // R-Р1хд: первая запись эффекта при МОНТИРОВАНИИ пропускается — view в этот момент
-  // ещё результат resolveSavedView от сохранённого значения, а не пользовательский
-  // выбор. Без пропуска монтирование на чужой платформе затирало бы сохранённый вид
-  // (десктопный week → монтирование на 360 → в сторадж уезжал month).
-  const didMountRef = useRef(false);
+  // R-Р1хд (дельта-ревью 0cf3acd6): запись в сторадж вида — только по пользовательскому
+  // изменению view. Флаг ставит ИСТОЧНИК изменения (тап по сегменту, браузерные
+  // «назад/вперёд»), а не номер прогона эффекта: под StrictMode (main.tsx:14) цикл
+  // setup→cleanup→setup прогоняется дважды, и булев флаг «первый прогон» пропустил бы
+  // только первый setup — второй записал бы в cc_cal_view результат монтирования
+  // (десктопный week → монтирование на 360 → в сторадж уезжал month). Платформенный
+  // перерезолв помечен reResolvedRef — он тоже не пишет.
+  const userChangedRef = useRef(false);
+
+  // Выбор вида пользователем (тап по сегменту): помечаем источник — эффект записи
+  // пишет в сторадж только по этому флагу
+  const setViewByUser = (v: CalView) => { userChangedRef.current = true; setView(v); };
 
   useEffect(() => {
-    if (!didMountRef.current) { didMountRef.current = true; return; }
     if (reResolvedRef.current) {
       reResolvedRef.current = false;
-    } else {
+    } else if (userChangedRef.current) {
+      userChangedRef.current = false;
       localStorage.setItem(VIEW_KEY, view);
+    } else {
+      // Монтирование (включая повторный setup под StrictMode): view — результат
+      // resolveSavedView, а не пользовательский выбор, в сторадж не пишем
+      return;
     }
     if (view !== 'board') lastNonBoardView.current = view;
   }, [view]);
@@ -132,9 +143,10 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
   // (tasksHubList.test.tsx, «мобила → десктоп при виде «Список»»), поэтому вариант
   // «запоминать последний валидный вид каждой платформы» потребовал бы инвертировать
   // этот асерт — изменение поведения за рамками минора. Сохранённый вид в сторадже
-  // при этом НЕ затирается НИКАКИМ перерезолвом: ресайз пропускает reResolvedRef,
-  // монтирование — didMountRef (R-Р1хд): между сессиями десктоп вернёт исходный
-  // week, а не month.
+  // при этом не затирается перерезолвом и монтированием: эффект записи пишет в
+  // cc_cal_view только по флагу источника userChangedRef (тап по сегменту, браузерные
+  // «назад/вперёд»), а платформенный перерезолв помечен reResolvedRef (R-Р1хд):
+  // между сессиями десктоп вернёт исходный week, а не month.
   useEffect(() => {
     if (prevIsMobileRef.current === isMobile) return; // смена платформы, не вида
     prevIsMobileRef.current = isMobile;
@@ -161,6 +173,9 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
     const onPop = (e: PopStateEvent) => {
       const s = e.state as NavSnapshot | null;
       if (s?.screen !== 'calendar') return;
+      // Браузерные «назад/вперёд» — пользовательское действие: вид пишется в сторадж
+      // (поведение прежнее R-Р1хд сохранено — флаг ставит источник, а не прогон)
+      userChangedRef.current = true;
       setView(s.board ? 'board' : lastNonBoardView.current);
     };
     window.addEventListener('popstate', onPop);
@@ -376,7 +391,7 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
                   options={(['list', 'board', 'month'] as const).map(v => ({
                     value: v as CalView, label: MOBILE_VIEW_LABEL[v], icon: <ViewIcon view={v as CalView} />,
                   }))}
-                  onChange={setView}
+                  onChange={setViewByUser}
                 />
               </div>
               {filters}
@@ -412,7 +427,7 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
                 { value: 'agenda', label: 'Агенда', icon: <AgendaIcon /> },
                 { value: 'board' as const, label: 'Доска', icon: <BoardIcon /> },
               ]}
-              onChange={setView}
+              onChange={setViewByUser}
             />
             {/* Общий Button — той же высоты, что «Проект» в разделе проектов */}
             <Button variant="primary" size="md" glow onClick={() => setCreateDialog({})}

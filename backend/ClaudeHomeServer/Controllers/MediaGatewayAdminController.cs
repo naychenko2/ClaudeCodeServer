@@ -16,7 +16,9 @@ namespace ClaudeHomeServer.Controllers;
 [Authorize(Roles = "admin")]
 public class MediaGatewayAdminController(InstallationStore store, MediaGatewayUsageService usage) : ControllerBase
 {
-    public sealed record IssueRequest(string? Name);
+    // MaxRequestsPerMinute — лимит частоты задаётся атомарно при выпуске (§Д3, решение 16):
+    // null — дефолт InstallationLimits.DefaultMaxRequestsPerMinute, отдельного PUT не требуется
+    public sealed record IssueRequest(string? Name, int? MaxRequestsPerMinute);
 
     // Частичная правка: null-поле оставляет нынешнее значение. AllowedKinds — набор типов
     // моделей ключа (§Д2); null — не менять, [] — не разрешено ничего
@@ -38,9 +40,14 @@ public class MediaGatewayAdminController(InstallationStore store, MediaGatewayUs
     [HttpPost("installations")]
     public IActionResult Issue([FromBody] IssueRequest? req)
     {
+        // Границы те же, что у PUT лимитов, и проверка ДО записи: отвергнутый лимит не
+        // создаёт инсталляцию вовсе (иначе фронт получил бы ключ с чужим лимитом)
+        if (req?.MaxRequestsPerMinute is { } maxPerMinute && (maxPerMinute < 1 || maxPerMinute > 100_000))
+            return BadRequest(new { error = "Лимит частоты должен быть в пределах 1..100000 запросов/мин" });
+
         try
         {
-            var (installation, key) = store.Issue(req?.Name);
+            var (installation, key) = store.Issue(req?.Name, req?.MaxRequestsPerMinute);
             // Ключ показывается ровно один раз: повторить его нечем — хеш необратим
             return Ok(new { installation = Describe(installation, MediaGatewayUsage.Empty), key });
         }

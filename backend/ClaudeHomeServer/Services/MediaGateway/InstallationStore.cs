@@ -185,9 +185,10 @@ public sealed class InstallationStore
     /// <summary>
     /// Выпускает ключ инсталляции и возвращает его ВМЕСТЕ с записью — единственный момент,
     /// когда секрет существует в открытом виде. На диск ложится только хеш.
+    /// maxRequestsPerMinute задаёт лимит частоты атомарно с выпуском (§Д3); null — дефолт.
     /// Нарушение имени — InvalidOperationException с текстом для 400.
     /// </summary>
-    public (Installation Installation, string Key) Issue(string? name)
+    public (Installation Installation, string Key) Issue(string? name, int? maxRequestsPerMinute = null)
     {
         var normalized = (name ?? "").Trim();
         if (normalized.Length == 0) throw new InvalidOperationException("Имя инсталляции не может быть пустым");
@@ -199,6 +200,10 @@ public sealed class InstallationStore
         {
             // Id известен до ключа: метка — префикс секрета, id — из самой записи
             var installation = new Installation { Name = normalized };
+            // Лимит частоты применяется при выпуске, а не отдельным PUT (§Д3): заданный
+            // приходит уже проверенным контроллером, null оставляет дефолт Limits
+            if (maxRequestsPerMinute is { } limit)
+                installation.Limits.MaxRequestsPerMinute = limit;
             var prefix = KeyPrefixMarker + installation.Id[..KeyIdLength];
             installation.Prefix = prefix;
             installation.KeyHash = HashKey(secret);

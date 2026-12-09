@@ -46,6 +46,7 @@
 
 **features/** — [spheres.md](features/spheres.md) (сферы: зоны персоны, две полки памяти, граница MVP),
 [local-model-stats.md](features/local-model-stats.md) (статистика локальных моделей: панель «Локальные модели», кольцо Ctx, строка ожидания GPU в карточках, включение на деве),
+[local-model-external-access.md](features/local-model-external-access.md) (внешний доступ к локальной модели: фасад `/ext/llm` — Anthropic и OpenAI под ключом площадки `ccsk_…`, квоты и расход, отказы, ops-чек-лист Caddy),
 [audio-editor.md](features/audio-editor.md) (редактор звука: режимы
 Голос / Музыка / Обработка, поставщики, нити и версии, «Голоса», склейка и монтаж, агент),
 [video-editor.md](features/video-editor.md) (редактор видео: сцены, фильм, сборка, агент `video_*`),

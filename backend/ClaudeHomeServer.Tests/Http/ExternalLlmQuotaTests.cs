@@ -5,6 +5,7 @@ using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Llm.External;
 using ClaudeHomeServer.Tests.Helpers;
@@ -124,10 +125,11 @@ public sealed class ExternalLlmQuotaTests : IClassFixture<ExternalLlmQuotaTests.
     public async Task ОбрывSSEБезUsage_ДваСписанияОценкиТретий429()
     {
         _host.Upstream.Reset();
-        // Тело 70 байт → резерв 17; поток обрыва 21 байт → оценка выхода 5; списание 22.
-        // Лимит подобран так, чтобы влезли ровно два списания: 22 + 17 ≤ 41, третье:
-        // 44 + 17 > 41. Квота через обрывы не обходится.
-        var (key, id) = await IssueKeyAsync("обрыв", dailyTokenLimit: 41);
+        // Тело 111 байт (фасад добавил stream_options.include_usage) → резерв 27; поток
+        // обрыва 21 байт → оценка выхода 5; списание 32. Лимит подобран так, чтобы влезли
+        // ровно два списания: 32 + 27 ≤ 64, третье: 64 + 27 > 64. Квота через обрывы
+        // не обходится.
+        var (key, id) = await IssueKeyAsync("обрыв", dailyTokenLimit: 64);
         var body = """{"model":"test-model","messages":[],"stream":true,"probe":"sse-abort"}""";
 
         var first = await FacadeSendAsync(key, body, "/ext/llm/v1/chat/completions");
@@ -140,8 +142,8 @@ public sealed class ExternalLlmQuotaTests : IClassFixture<ExternalLlmQuotaTests.
 
         var file = ReadUsageFile();
         var entry = file!.Keys[id];
-        entry.EstimatedTokens.Should().Be(44, "два списания оценки по 22");
-        entry.MonthTokens.Should().Be(44);
+        entry.EstimatedTokens.Should().Be(64, "два списания оценки по 32");
+        entry.MonthTokens.Should().Be(64);
     }
 
     // ─── R-Ф5, п.2: оценка обрывов доходит до admin-REST (разрез §6, «≈» в UI) ──────
@@ -165,10 +167,62 @@ public sealed class ExternalLlmQuotaTests : IClassFixture<ExternalLlmQuotaTests.
         usageResp.StatusCode.Should().Be(HttpStatusCode.OK);
         var usage = await usageResp.Content.ReadFromJsonAsync<JsonElement>();
         var row = usage.EnumerateArray().Single(u => u.GetProperty("keyId").GetString() == id);
-        // Сценарий c5: тело 70 байт → резерв 17; поток обрыва 21 байт → оценка 17 + 5 = 22.
-        row.GetProperty("estimatedTokens").GetInt64().Should().Be(22,
+        // Сценарий c5: тело 111 байт (фасад добавил stream_options.include_usage) →
+        // резерв 27; поток обрыва 21 байт → оценка 27 + 5 = 32.
+        row.GetProperty("estimatedTokens").GetInt64().Should().Be(32,
             "обрыв SSE без usage списывает оценку — она видна админу отдельным полем");
-        row.GetProperty("monthTokens").GetInt64().Should().Be(22);
+        row.GetProperty("monthTokens").GetInt64().Should().Be(32);
+    }
+
+    // ─── Хвост Ф8: stream_options.include_usage и служебный финальный чанк ──────────
+    // Фасад сам добавляет stream_options.include_usage=true (клиент не просил), движок
+    // отдаёт точный usage в финальном чанке с choices: [] — клиенту чанк не едет, леджер
+    // получает факт, не оценку. Мутация «не добавлять параметр» → фильтр не включается,
+    // чанк доезжает клиенту — тест краснеет.
+    [Fact]
+    public async Task СтримOpenAI_БезСвоегоIncludeUsage_ФинальныйЧанкНеКлиенту_ЛеджерФакт()
+    {
+        _host.Upstream.Reset();
+        var (key, id) = await IssueKeyAsync("стрим-usage", dailyTokenLimit: 1000);
+        var body = """{"model":"test-model","messages":[],"stream":true,"probe":"sse-usage"}""";
+
+        var resp = await FacadeSendAsync(key, body, "/ext/llm/v1/chat/completions");
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var sse = await resp.Content.ReadAsStringAsync();
+
+        sse.Should().Contain("привет", "дельта доходит до клиента");
+        sse.Should().Contain("[DONE]");
+        sse.Should().NotContain("\"choices\":[]", "служебный финальный чанк клиенту не пробрасывается");
+        sse.Should().NotContain("prompt_tokens");
+
+        // Фасад добавил stream_options.include_usage=true в тело запроса движку.
+        var sent = JsonNode.Parse(_host.Upstream.Received.Single())!.AsObject();
+        sent["stream_options"]!["include_usage"]!.GetValue<bool>().Should().BeTrue(
+            "фасад просит у движка точный usage сам");
+
+        // Леджер получает точный usage, не оценку.
+        var file = ReadUsageFile();
+        var entry = file!.Keys[id];
+        entry.MonthTokens.Should().Be(24, "usage финального чанка: prompt_tokens 11 + completion_tokens 13");
+        entry.EstimatedTokens.Should().Be(0);
+    }
+
+    // Свой stream_options.include_usage клиента не трогаем: финальный чанк едет клиенту.
+    [Fact]
+    public async Task СтримOpenAI_СвойIncludeUsage_ФинальныйЧанкДоезжает()
+    {
+        _host.Upstream.Reset();
+        var (key, _) = await IssueKeyAsync("стрим-свой-usage", dailyTokenLimit: 1000);
+        var body = """{"model":"test-model","messages":[],"stream":true,"probe":"sse-usage","stream_options":{"include_usage":true}}""";
+
+        var resp = await FacadeSendAsync(key, body, "/ext/llm/v1/chat/completions");
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var sse = await resp.Content.ReadAsStringAsync();
+        sse.Should().Contain("prompt_tokens", "клиент сам попросил usage — чанк проброшен");
+
+        var sent = JsonNode.Parse(_host.Upstream.Received.Single())!.AsObject();
+        sent["stream_options"]!["include_usage"]!.GetValue<bool>().Should().BeTrue(
+            "свой stream_options клиента не изменён");
     }
 
     // c4 (слот движка — 503) живёт отдельным классом ExternalLlmSlotBusyTests ниже:
@@ -339,6 +393,23 @@ public sealed class ExternalLlmQuotaTests : IClassFixture<ExternalLlmQuotaTests.
                     context.Response.ContentType = "text/event-stream";
                     await context.Response.OutputStream.WriteAsync(
                         Encoding.UTF8.GetBytes("""data: {"delta":"x"}""" + "\n\n"));
+                    await context.Response.OutputStream.FlushAsync();
+                    return;
+                }
+                if (body.Contains("sse-usage"))
+                {
+                    // OpenAI-стрим с финальным чанком: дельта, служебный чанк с usage
+                    // (choices: []), [DONE]. Фасад просит usage сам (stream_options
+                    // добавляет он) — служебный чанк клиенту не пробрасывает.
+                    context.Response.StatusCode = 200;
+                    context.Response.ContentType = "text/event-stream";
+                    await context.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(
+                        """data: {"choices":[{"delta":{"content":"привет"}}]}""" + "\n\n"));
+                    await context.Response.OutputStream.FlushAsync();
+                    await context.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(
+                        """data: {"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":13}}""" + "\n\n"));
+                    await context.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(
+                        "data: [DONE]" + "\n\n"));
                     await context.Response.OutputStream.FlushAsync();
                     return;
                 }

@@ -149,6 +149,14 @@ public static class ExternalLlmEndpoints
         }
 
         NormalizeBody(obj, engine.MaxOutputTokens);
+
+        // OpenAI-стрим (разрез §3): фасад сам добавляет stream_options.include_usage=true —
+        // иначе движок не отдаёт usage, и расход считается оценкой (байты потока / 4).
+        // Свой stream_options.include_usage клиента не трогаем: в этом случае финальный
+        // чанк с usage едет клиенту как есть, фильтр не включается.
+        var suppressFinalUsageChunk = protocol == Protocol.OpenAi
+            && IsStreaming(obj)
+            && TryAddIncludeUsage(obj);
         var normalized = JsonSerializer.SerializeToUtf8Bytes(obj);
 
         // Квота (разрез §2): резерв оценки входа (байты тела / 4) плюс max_tokens ДО
@@ -179,8 +187,31 @@ public static class ExternalLlmEndpoints
         using (slot)
         {
             await ProxyAsync(ctx, protocol, engine, upstreamPath, normalized,
-                ctx.Request.ContentType, httpFactory, log, key, ledger, check);
+                ctx.Request.ContentType, httpFactory, log, key, ledger, check,
+                suppressFinalUsageChunk);
         }
+    }
+
+    // stream=true в теле запроса (строго bool: не булево значение — не стрим).
+    private static bool IsStreaming(JsonObject obj) =>
+        obj["stream"] is JsonValue v && v.TryGetValue<bool>(out var s) && s;
+
+    // Добавляет stream_options.include_usage=true, если клиент не передал свой. Возвращает
+    // true, если параметр добавил фасад — тогда финальный чанк с usage клиенту не
+    // пробрасывается. Свой stream_options клиента не трогаем — это его выбор:
+    // include_usage=true значит, что финальный чанк нужен клиенту; остальное (false,
+    // не-объект) фасадом не интерпретируется.
+    private static bool TryAddIncludeUsage(JsonObject obj)
+    {
+        if (obj["stream_options"] is JsonObject so)
+        {
+            if (so.ContainsKey("include_usage")) return false;
+            so["include_usage"] = true;
+            return true;
+        }
+        if (obj.ContainsKey("stream_options")) return false;
+        obj["stream_options"] = new JsonObject { ["include_usage"] = true };
+        return true;
     }
 
     // max_tokens для резерва (разрез §2): значение после клампа NormalizeBody (оба имени
@@ -365,7 +396,8 @@ public static class ExternalLlmEndpoints
 
     private static async Task ProxyAsync(HttpContext ctx, Protocol protocol, ExternalEngineOptions engine,
         string upstreamPath, byte[] body, string? contentType, IHttpClientFactory httpFactory,
-        ILogger log, ExternalApiKey key, ExternalQuotaLedger ledger, QuotaCheck check)
+        ILogger log, ExternalApiKey key, ExternalQuotaLedger ledger, QuotaCheck check,
+        bool suppressFinalUsageChunk)
     {
         var target = engine.UpstreamBaseUrl.TrimEnd('/') + upstreamPath + ctx.Request.QueryString.Value;
         using var request = new HttpRequestMessage(HttpMethod.Post, target)
@@ -439,6 +471,12 @@ public static class ExternalLlmEndpoints
                         openai = new OpenAiSseUsageObserver();
                     }
                 }
+                // Финальный чанк с usage (choices: []) — служебный: его попросил фасад
+                // (клиент не просил). Клиенту не пробрасываем (разрез §3); наблюдатель
+                // видит весь поток — расход списывается точным usage, не оценкой.
+                OpenAiUsageChunkFilter? usageChunkFilter = null;
+                if (sse && suppressFinalUsageChunk)
+                    usageChunkFilter = new OpenAiUsageChunkFilter();
                 // Нестрим: копия ответа для разбора usage. Движок — свой vLLM (доверенный),
                 // но потолок памяти на запрос всё же есть: сверх UsageCopyCapBytes usage не
                 // разбирается, списывается оценка.
@@ -456,9 +494,23 @@ public static class ExternalLlmEndpoints
                         while ((read = await upstreamBody.ReadAsync(buffer, ctx.RequestAborted)) > 0)
                         {
                             // Клиенту — ПЕРВЫМИ (разрез §3): копия куска наблюдателю учёта
-                            // передаётся после записи клиенту, не раньше.
-                            await ctx.Response.Body.WriteAsync(buffer.AsMemory(0, read), ctx.RequestAborted);
-                            await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                            // передаётся после записи клиенту, не раньше. При включённом
+                            // фильтре клиенту идёт не весь кусок, а то, что фильтр разрешил
+                            // (финальный чанк с usage отброшен); наблюдателю — исходные байты.
+                            if (usageChunkFilter is not null)
+                            {
+                                var toClient = usageChunkFilter.Feed(buffer.AsSpan(0, read));
+                                if (toClient.Length > 0)
+                                {
+                                    await ctx.Response.Body.WriteAsync(toClient, ctx.RequestAborted);
+                                    await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                                }
+                            }
+                            else
+                            {
+                                await ctx.Response.Body.WriteAsync(buffer.AsMemory(0, read), ctx.RequestAborted);
+                                await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                            }
                             streamBytes += read;
                             if (anthropic is not null)
                             {
@@ -479,6 +531,18 @@ public static class ExternalLlmEndpoints
                         // Клиент оборвал поток: ответ уже начат, дописывать некому. Обрыв без
                         // usage — не повод списывать ноль (разрез §3): ниже списывается оценка.
                         aborted = true;
+                    }
+                    // Конец потока: хвост последнего события (если пустая строка не пришла)
+                    // — клиенту, если это не отброшенный финальный чанк. При обрыве клиента
+                    // не пишем: дописывать некому, исход и так уйдёт в оценку.
+                    if (usageChunkFilter is not null && !aborted)
+                    {
+                        var tail = usageChunkFilter.Flush();
+                        if (tail.Length > 0)
+                        {
+                            await ctx.Response.Body.WriteAsync(tail, ctx.RequestAborted);
+                            await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                        }
                     }
                 }
                 finally

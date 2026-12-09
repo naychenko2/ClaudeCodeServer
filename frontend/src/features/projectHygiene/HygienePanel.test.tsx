@@ -602,6 +602,55 @@ describe('HygienePanel: действия', () => {
     } finally { unmount(); }
   });
 
+  // Дефект f870313f: план без своего таймаута рвался на 30-й секунде, обрыв
+  // без явного timeoutMs трактовался офлайном, и человек чинил сеть вместо
+  // того, чтобы дать серверу досчитать план.
+  it('таймаут плана: панель показывает причину, кнопка не залипает', async () => {
+    const { RequestTimeoutError } = await import('../../lib/offline');
+    m.plan.mockRejectedValue(new RequestTimeoutError(300_000));
+    const { root, unmount } = await mountPanel();
+    try {
+      await act(async () => { btnByText(root, 'Показать план уборки').click(); await Promise.resolve(); await Promise.resolve(); });
+      const text = root.textContent ?? '';
+      expect(text).toContain('Сервер не ответил за 300 с');
+      // Не «офлайн»: связь цела, сервер просто думал дольше лимита
+      expect(text).not.toContain('офлайн');
+      // busyPlan снят: кнопка снова активна
+      expect((btnByText(root, 'Показать план уборки') as HTMLButtonElement).disabled).toBe(false);
+    } finally { unmount(); }
+  });
+
+  // Дефект 2c4eaefa: история грузилась один раз при монтировании — строка
+  // свежего прохода появлялась лишь после переоткрытия панели.
+  it('после чистки история перечитана без переоткрытия панели: строка «вручную» на месте', async () => {
+    const manualPass = {
+      atUtc: '2026-12-07T12:00:00Z', trigger: 'manual', mode: 'On',
+      scanned: 800, cleaned: 47, removed: 47, skipped: 0, freedBytes: 2 * GB,
+      tmpRemoved: 0, tmpFailed: 0, aborted: null,
+      errors: null, categories: null, projects: null,
+    };
+    // Первый зов (монтирование) — прежняя история, второй (после clean) — со свежей строкой
+    m.history
+      .mockResolvedValueOnce({ passes })
+      .mockResolvedValueOnce({ passes: [...passes, manualPass] });
+    const { root, unmount } = await mountPanel();
+    try {
+      expect(m.history).toHaveBeenCalledTimes(1);
+      expect(root.querySelectorAll('[data-testid="hygiene-pass"]').length).toBe(2);
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      await act(async () => { dialogButton('Почистить').click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.clean).toHaveBeenCalledWith('plan-1');
+      // История перечитана: свежая строка видна без переоткрытия панели
+      expect(m.history).toHaveBeenCalledTimes(2);
+      const rows = root.querySelectorAll('[data-testid="hygiene-pass"]');
+      expect(rows.length).toBe(3);
+      // Строки идут от новых к старым: первая — свежий ручной проход
+      expect((rows[0] as HTMLElement).textContent).toContain('вручную');
+      expect((rows[0] as HTMLElement).textContent).toContain('2 ГБ');
+    } finally { unmount(); }
+  });
+
   it('смена режима и снятие паузы идут через PUT settings', async () => {
     m.status.mockResolvedValue(snap({ pauseUntil: '2026-12-12T00:00:00Z' }));
     const { root, unmount } = await mountPanel();

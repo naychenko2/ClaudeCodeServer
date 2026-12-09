@@ -57,7 +57,11 @@ public sealed class OpenAiSseUsageObserver
 
     // Для тестов (InternalsVisibleTo): весь декодированный ввод — проверка, что
     // многобайтовые символы не рвутся на границе кусков (по образцу SseUsageObserver).
+    // Потолок MaxDecodedInputLength: накопитель нужен только для тестовой
+    // наблюдаемости, на длинном потоке рост ничем не ограничен (хвост Ф3, дельта R-Ф3):
+    // сверх потолка хвост отбрасывается, разбор потоков от накопителя не зависит.
     internal readonly StringBuilder DecodedInput = new();
+    internal const int MaxDecodedInputLength = 1024 * 1024;
 
     // Usage финального чанка: instance-поля (экземпляр на запрос, статики нет).
     private long? _inputTokens;
@@ -70,7 +74,11 @@ public sealed class OpenAiSseUsageObserver
     public void Feed(string chunk)
     {
         if (string.IsNullOrEmpty(chunk) || _poisoned) return;
-        DecodedInput.Append(chunk);
+        // Накопитель декодированного ввода под потолком: сверх MaxDecodedInputLength
+        // хвост отбрасывается (наблюдаемость, не разбор).
+        var room = MaxDecodedInputLength - DecodedInput.Length;
+        if (room > 0)
+            DecodedInput.Append(chunk, 0, Math.Min(room, chunk.Length));
         _line.Append(chunk);
 
         // Потолок: одна «строка» (между \n) не должна превышать MaxLineLength.
@@ -181,8 +189,10 @@ public sealed class OpenAiSseUsageObserver
     }
 
     // Разбор одного chat.completion.chunk. Мусор/обрыв — без исключений (метрика теряется).
-    // Usage ищем в ЛЮБОМ чанке: по контракту OpenAI он приходит в финальном чанке
-    // (choices: []) при stream_options.include_usage=true, но раньше не встречается.
+    // Usage берём ТОЛЬКО из финального чанка с choices: [] (контракт OpenAI при
+    // stream_options.include_usage=true; хвост Ф3, находка 3 ревью R-Ф3): прокси-дублёр
+    // может прислать usage промежуточным чанком, и «последний увиденный» перезаписал бы
+    // финальные значения.
     private void TryParseChunk(string data)
     {
         if (data == "[DONE]") return;
@@ -197,6 +207,13 @@ public sealed class OpenAiSseUsageObserver
             return; // JSON-обрыв/мусор — событие теряется, наблюдатель жив.
         }
         if (el.ValueKind != JsonValueKind.Object) return;
+
+        // Финальный чанк: choices — пустой массив. Чанк без choices или с непустым —
+        // промежуточный, его usage игнорируется.
+        if (!el.TryGetProperty("choices", out var choices)
+            || choices.ValueKind != JsonValueKind.Array
+            || choices.GetArrayLength() != 0)
+            return;
 
         if (!el.TryGetProperty("usage", out var usage)) return;
         if (usage.ValueKind != JsonValueKind.Object) return;

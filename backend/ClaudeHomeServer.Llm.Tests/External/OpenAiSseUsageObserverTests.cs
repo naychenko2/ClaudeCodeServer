@@ -216,4 +216,54 @@ public class OpenAiSseUsageObserverTests
         rChunked.InputTokens.Should().Be(7, "usage финального чанка разобран из куска больше буфера");
         rChunked.OutputTokens.Should().Be(3);
     }
+
+    // (9) Хвост Ф3 (находка 3 ревью R-Ф3): usage ПРИХОДИТ в финальном чанке (choices: []),
+    //     а потом прокси-дублёр присылает промежуточный чанк с чужим usage — финальные
+    //     значения не перезаписываются.
+    //     Мутация: снять гейт choices: [] (брать usage из любого чанка) → промежуточный
+    //     чанк перезапишет итог (1/1 вместо 197/29), тест краснеет.
+    [Fact]
+    public void IntermediateChunkUsage_DoesNotOverrideFinalChunk()
+    {
+        var obs = new OpenAiSseUsageObserver();
+        obs.Feed(
+            "data: {\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prompt_tokens\":197,\"completion_tokens\":29}}\n\n" +
+            "data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{}}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\n" +
+            "data: [DONE]\n\n");
+        var r = obs.Complete();
+
+        r.InputTokens.Should().Be(197, "usage промежуточного чанка не перезаписывает финальный");
+        r.OutputTokens.Should().Be(29);
+    }
+
+    // (10) Хвост Ф3: накопитель DecodedInput под потолком MaxDecodedInputLength — на
+    //     потоке вдвое больше потолка накопитель не растёт дальше потолка, а разбор
+    //     финального чанка не зависит от накопителя.
+    //     Мутация: снять потолок в Feed(string) → DecodedInput.Length равен длине всего
+    //     потока (> потолка), тест краснеет.
+    [Fact]
+    public void DecodedInput_Capped_LongStreamDoesNotGrowBeyondCap()
+    {
+        // Поток вдвое больше потолка накопителя: 1200 событий по ~985 символов (~1,18 МБ).
+        // Каждое событие — валидный чанк с delta.content, подаётся отдельным Feed:
+        // потолок _line (64 КБ) проверяется по накопленному буферу, один 1,18-МБ кусок
+        // отравил бы наблюдатель раньше разбора — в живом потоке так не бывает.
+        var filler = "data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\""
+            + new string('x', 900) + "\"}}]}\n\n";
+        var total = filler.Length * 1200;
+        total.Should().BeGreaterThan(OpenAiSseUsageObserver.MaxDecodedInputLength,
+            "поток заведомо больше потолка накопителя");
+
+        var obs = new OpenAiSseUsageObserver();
+        for (var i = 0; i < 1200; i++)
+            obs.Feed(filler);
+        obs.Feed("data: {\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\n");
+        obs.Feed("data: [DONE]\n\n");
+
+        obs.DecodedInput.Length.Should().Be(OpenAiSseUsageObserver.MaxDecodedInputLength,
+            "сверх потолка накопитель не растёт");
+        var r = obs.Complete();
+        r.InputTokens.Should().Be(5, "потолок накопителя не мешает разбору финального чанка");
+        r.OutputTokens.Should().Be(2);
+    }
 }

@@ -361,7 +361,7 @@ test('аватар персоны: явный выбор local рисует ка
   await client.put('/api/admin/local-media/settings', { mode: 'comfy', gatewayUrl: '', clearKey: true });
 
   // Место «аватар персоны» — явный local
-  const saved = await client.put('/api/image-generation', { places: { 'persona-avatar': { provider: 'local' } } });
+  const saved = await client.put<any>('/api/image-generation', { places: { 'persona-avatar': { provider: 'local' } } });
   const place = (saved.places as any[]).find(p => p.key === 'persona-avatar');
   expect(place.provider).toBe('local');
 

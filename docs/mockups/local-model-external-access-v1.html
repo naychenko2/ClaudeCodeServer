@@ -1,0 +1,1017 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Внешний доступ к локальной модели · вкладка «Доступ» · макет v1</title>
+<!--
+  Макет: вкладка «Доступ» (внешний доступ к локальной модели) в панели «Ферма».
+  Фича (эпик): 3b5e4370-dd87-477c-837e-6a7dd26c5fd5 · задача-макет: bbe639c6 (role=design).
+  Разрез архитектора: a705a20b, §7 — объём UI и все состояния.
+  Предложение и компонентная спецификация — local-model-external-access-v1-proposal.md.
+
+  Сырые цвета живут ТОЛЬКО в блоке токенов ниже (копия theme.css); в вёрстке — только var(--c-*) = C.*.
+  Светлая и тёмная темы переключаются кнопками в шапке страницы.
+-->
+<style>
+/* ===== Токены: значения из frontend/src/lib/theme.css, семантика — C.* из design.ts ===== */
+:root {
+  --c-bg-main:#F4F0E8; --c-bg-panel:#EDE7DC; --c-bg-card:#FBF8F2; --c-bg-white:#FFFFFF;
+  --c-bg-selected:#E8E1D4; --c-bg-inset:#E7E0D2; --c-bg-inset-soft:rgba(231,224,210,.55);
+  --c-text-heading:#2A251F; --c-text-primary:#39332B; --c-text-secondary:#756B5E; --c-text-muted:#9A8F7E;
+  --c-on-accent:#FBF8F2;
+  --c-accent:#D97757; --c-accent-light:#F4ECE1; --c-accent-muted:#EAD3C5; --c-accent-soft:#E8A990;
+  --c-border:#E0D7C8; --c-border-light:#E8E1D4; --c-divider:#DDD4C4; --c-track:#D8CFBE; --c-progress-track:#D8CFBE;
+  --c-success:#5E8B4E; --c-success-bg:#E9F1E8; --c-success-text:#3F7A4F;
+  --c-warning:#C9923E; --c-warning-bg:#FBEFE0; --c-warning-text:#8A6A28;
+  --c-danger:#B4452F; --c-danger-bg:#FBF1EC; --c-danger-text:#B4452F; --c-danger-border:#F5C6BF;
+  --c-info:#3E7CA6; --c-info-bg:#E7EFF5;
+  --c-overlay:rgba(23,19,15,.42);
+  --shadow-modal:0 24px 60px rgba(23,19,15,.40);
+  --shadow-sheet:0 -8px 40px rgba(23,19,15,.22);
+  --shadow-island:0 1px 2px rgba(60,50,35,.06), 0 6px 20px rgba(60,50,35,.10);
+  --shadow-dropdown:0 8px 28px rgba(60,50,35,.16);
+  --shadow-focus:0 0 0 2px #B0563B, 0 0 0 4px rgba(217,119,87,.14);
+  --shadow-thumb:0 1px 3px rgba(42,37,31,.12);
+  --shadow-card:0 2px 8px rgba(60,50,35,.05);
+}
+[data-theme="dark"] {
+  --c-bg-main:#201C18; --c-bg-panel:#272320; --c-bg-card:#2E2A25; --c-bg-white:#2E2A25;
+  --c-bg-selected:#38332D; --c-bg-inset:#1B1815; --c-bg-inset-soft:rgba(27,24,21,.55);
+  --c-text-heading:#F2ECE1; --c-text-primary:#EDE6DB; --c-text-secondary:#B3A897; --c-text-muted:#8A8072;
+  --c-on-accent:#201C18;
+  --c-accent:#E38A6A; --c-accent-light:#3A2E27; --c-accent-muted:#4A362C; --c-accent-soft:#9A5E48;
+  --c-border:#3D3830; --c-border-light:#34302A; --c-divider:#454037; --c-track:#453F37; --c-progress-track:#5C544A;
+  --c-success:#7CB86A; --c-success-bg:#232E20; --c-success-text:#8FCB79;
+  --c-warning:#E0AC5A; --c-warning-bg:#322717; --c-warning-text:#E7B96E;
+  --c-danger:#E8785E; --c-danger-bg:#331F1B; --c-danger-text:#EE8A72; --c-danger-border:#5A302A;
+  --c-info:#5FA0CC; --c-info-bg:#1E2A33;
+  --c-overlay:rgba(0,0,0,.62);
+  --shadow-modal:0 28px 70px rgba(0,0,0,.65);
+  --shadow-sheet:0 -10px 46px rgba(0,0,0,.55);
+  --shadow-island:0 1px 2px rgba(0,0,0,.30), 0 8px 24px rgba(0,0,0,.45);
+  --shadow-dropdown:0 10px 32px rgba(0,0,0,.55);
+  --shadow-focus:0 0 0 2px #E38A6A, 0 0 0 4px rgba(227,138,106,.24);
+  --shadow-thumb:0 1px 3px rgba(0,0,0,.45);
+  --shadow-card:0 2px 10px rgba(0,0,0,.35);
+}
+* { box-sizing:border-box; }
+body { margin:0; background:var(--c-bg-main); color:var(--c-text-primary);
+  font-family:"Hanken Grotesk","Segoe UI",system-ui,-apple-system,sans-serif; font-size:13px; line-height:1.5; }
+button, input { font-family:inherit; }
+.mono { font-family:"JetBrains Mono","Courier New",monospace; }
+svg.i { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; flex:0 0 auto; }
+svg.i.s12 { width:12px; height:12px; } svg.i.s14 { width:14px; height:14px; } svg.i.s18 { width:18px; height:18px; } svg.i.s24 { width:24px; height:24px; }
+
+/* ===== Обвязка макета (не продукт) ===== */
+.bar { position:sticky; top:0; z-index:600; display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+  padding:12px 24px; background:var(--c-bg-panel); border-bottom:1px solid var(--c-border); }
+.bar h1 { margin:0; font-size:15px; font-weight:600; color:var(--c-text-heading); flex:1; min-width:260px; }
+.tog { display:flex; border:1px solid var(--c-border); border-radius:10px; overflow:hidden; }
+.tog button { font-size:12px; padding:6px 14px; cursor:pointer; background:transparent; border:none; color:var(--c-text-secondary); }
+.tog button.on { background:var(--c-text-heading); color:var(--c-bg-main); }
+.wrap { max-width:1320px; margin:0 auto; padding:24px 24px 96px; }
+h2.sec { margin:40px 0 4px; font-size:20px; font-weight:600; color:var(--c-text-heading); font-family:"PT Serif",Georgia,serif; }
+h2.sec:first-of-type { margin-top:8px; }
+p.note { margin:0 0 14px; color:var(--c-text-secondary); max-width:96ch; }
+p.note code, .ann code { background:var(--c-bg-inset); padding:1px 5px; border-radius:6px; font-size:12px; font-family:"JetBrains Mono",monospace; }
+.row { display:flex; gap:32px; flex-wrap:wrap; align-items:flex-start; }
+.stage { position:relative; padding:24px; background:var(--c-overlay); border-radius:16px; display:flex; gap:24px; flex-wrap:wrap; justify-content:center; align-items:flex-start; }
+.ann { font-size:12px; color:var(--c-text-secondary); max-width:340px; line-height:1.55; }
+.ann b { color:var(--c-text-heading); }
+.ann ol, .ann ul { padding-left:18px; margin:6px 0; }
+.ann li { margin:3px 0; }
+.cap { font-size:11px; text-transform:uppercase; letter-spacing:.05em; color:var(--c-text-muted); margin:0 0 6px; }
+
+/* ===== Панель «Ферма» (остров): ISLAND.bg, рамка borderLight, R.xxl, SHADOW.island ===== */
+.panel { width:440px; flex:0 0 auto; height:1020px; display:flex; flex-direction:column;
+  background:var(--c-bg-panel); border:1px solid var(--c-border-light); border-radius:14px;
+  box-shadow:var(--shadow-island); overflow:hidden; }
+.phead { flex:0 0 40px; display:flex; align-items:center; gap:8px; padding:0 12px;
+  background:var(--c-bg-inset); border-bottom:1px solid var(--c-border); }
+.phead .picon { color:var(--c-text-muted); display:flex; }
+.phead .pt { flex:1; min-width:0; font-size:13px; font-weight:600; color:var(--c-text-heading);
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pbody-wrap { flex:1; min-height:0; display:flex; flex-direction:column; background:var(--c-bg-white); }
+.tabrow { flex:0 0 auto; padding:12px 12px 0; }
+.pbody { flex:1; min-height:0; overflow:auto; padding:12px; display:flex; flex-direction:column; gap:12px; }
+
+/* ===== InlineSegmented (size sm): дорожка C.bgSelected, активный C.accentLight/C.accent ===== */
+.tabs { display:flex; gap:2px; background:var(--c-bg-selected); border-radius:10px; padding:2px; }
+.tabs button { flex:1; min-width:0; display:inline-flex; align-items:center; justify-content:center; gap:4px;
+  border:none; background:transparent; color:var(--c-text-muted); font-size:11px; font-weight:600;
+  height:24px; border-radius:8px; cursor:pointer; padding:0 4px; white-space:nowrap; }
+.tabs button.on { background:var(--c-accent-light); color:var(--c-accent); }
+.tabs svg.i { width:12px; height:12px; }
+.tabs.narrow button:not(.on) span { display:none; }
+.tabs.narrow button.on { flex:0 0 auto; padding:0 10px; }
+
+/* ===== Card: C.bgWhite, рамка C.borderLight, R.xl, SP.md; заголовок 11/700 uppercase ===== */
+.card { background:var(--c-bg-white); border:1px solid var(--c-border-light); border-radius:12px; padding:12px; }
+.card-h { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+.card-h h3 { margin:0; flex:1; min-width:0; font-size:11px; font-weight:700; text-transform:uppercase;
+  letter-spacing:.06em; color:var(--c-text-secondary); }
+.intro { margin:0 0 8px; font-size:12px; color:var(--c-text-secondary); line-height:1.5; }
+
+/* ===== Button: primary / ghost / danger; xs 24, sm 32 ===== */
+.btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; border:1px solid transparent;
+  border-radius:10px; font-weight:600; cursor:pointer; white-space:nowrap; transition:background .15s,border-color .15s,color .15s,opacity .15s; }
+.btn.xs { height:24px; padding:0 9px; font-size:12px; border-radius:8px; }
+.btn.sm { height:32px; padding:7px 13px; font-size:13px; border-radius:10px; }
+.btn.primary { background:var(--c-accent); color:var(--c-on-accent); border:none; }
+.btn.primary:hover { opacity:.92; }
+.btn.ghost { background:transparent; color:var(--c-text-secondary); border:1px solid var(--c-border); }
+.btn.ghost:hover { background:var(--c-bg-selected); }
+.btn.danger { background:var(--c-danger); color:var(--c-on-accent); border:none; }
+.btn.ghost.danger { background:transparent; color:var(--c-danger-text); border:1px solid var(--c-border); }
+.btn.ghost.danger:hover { background:var(--c-danger-bg); }
+.btn:focus-visible { outline:none; box-shadow:var(--shadow-focus); }
+.btn[disabled] { opacity:.7; cursor:not-allowed; }
+.btn svg.i { width:14px; height:14px; }
+
+/* ===== IconButton: md 32 / lg 40 (тач) ===== */
+.ib { width:32px; height:32px; border:none; border-radius:8px; background:transparent; color:var(--c-text-muted);
+  display:inline-flex; align-items:center; justify-content:center; cursor:pointer; flex:0 0 auto; }
+.ib:hover { background:var(--c-bg-selected); color:var(--c-text-heading); }
+.ib.ok { color:var(--c-success-text); }
+.ib svg.i { width:14px; height:14px; }
+.ib:focus-visible { outline:none; box-shadow:var(--shadow-focus); }
+.ib.xs { width:24px; height:24px; }
+.ib.lg { width:40px; height:40px; border-radius:10px; }
+
+/* ===== Badge (size xs): R.max, FS.xs 600, dot 7 ===== */
+.badge { display:inline-flex; align-items:center; gap:5px; padding:1px 8px; border-radius:999px;
+  font-size:11px; font-weight:600; line-height:1.4; white-space:nowrap; }
+.badge .dot { width:7px; height:7px; border-radius:50%; display:block; }
+.badge.success { background:var(--c-success-bg); color:var(--c-success-text); }
+.badge.success .dot { background:var(--c-success); }
+.badge.neutral { background:var(--c-bg-inset); color:var(--c-text-muted); }
+.badge.neutral .dot { background:var(--c-text-muted); }
+.badge.danger { background:var(--c-danger-bg); color:var(--c-danger-text); }
+
+/* ===== Блок подключения: утопленная зона C.bgInset, строки с подписью и mono-значением ===== */
+.addr { background:var(--c-bg-inset); border-radius:10px; padding:2px 10px; }
+.arow { display:flex; align-items:center; gap:8px; padding:8px 0; border-bottom:1px solid var(--c-border-light); }
+.arow:last-child { border-bottom:none; }
+.al { flex:0 0 64px; font-size:10px; font-weight:600; letter-spacing:.05em; text-transform:uppercase; color:var(--c-text-muted); }
+.av { flex:1; min-width:0; font-family:"JetBrains Mono","Courier New",monospace; font-size:11.5px;
+  color:var(--c-text-primary); overflow-wrap:anywhere; line-height:1.45; }
+/* На телефоне подпись уходит на свою строку: адресу достаётся вся ширина, перенос — по <wbr> после «/» */
+.phone .arow { flex-wrap:wrap; row-gap:2px; }
+.phone .al { flex-basis:100%; }
+.hint { margin:8px 0 0; font-size:11px; line-height:1.45; color:var(--c-text-muted); }
+.hint b { color:var(--c-text-secondary); font-weight:600; }
+
+/* ===== Ключ площадки: карточка в списке ===== */
+.key { border:1px solid var(--c-border-light); border-radius:10px; padding:10px 12px; display:flex; flex-direction:column; gap:6px; }
+.key + .key { margin-top:8px; }
+.key.revoked { background:var(--c-bg-inset-soft); }
+.krow { display:flex; align-items:center; gap:8px; min-width:0; }
+.kname { flex:1; min-width:0; font-size:13px; font-weight:600; color:var(--c-text-heading);
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.kpref { font-family:"JetBrains Mono","Courier New",monospace; font-size:11px; color:var(--c-text-muted); }
+.kmeta { font-size:11px; color:var(--c-text-secondary); display:flex; flex-wrap:wrap; gap:2px 6px; }
+.kmeta .sep { color:var(--c-text-muted); }
+.key.revoked .kname, .key.revoked .kmeta { color:var(--c-text-secondary); }
+
+/* ===== Расход и лимит: подпись + значение, полоса 4 px (ProgressBar) ===== */
+.quota { display:flex; flex-direction:column; gap:6px; margin-top:2px; }
+.q { display:flex; flex-direction:column; gap:3px; }
+.ql { display:flex; align-items:baseline; justify-content:space-between; gap:8px; font-size:11px; }
+.ql .lab { color:var(--c-text-secondary); }
+.ql .lab .over { color:var(--c-danger-text); font-weight:600; }
+.ql .val { color:var(--c-text-primary); font-variant-numeric:tabular-nums; text-align:right; }
+.ql .val .est { color:var(--c-text-secondary); }
+.ql .val .lim { color:var(--c-text-muted); }
+.ql.warn .val { color:var(--c-warning-text); }
+.ql.danger .val { color:var(--c-danger-text); }
+.pbar { height:4px; border-radius:999px; background:var(--c-progress-track); overflow:hidden; }
+.pbar i { display:block; height:100%; border-radius:999px; background:var(--c-accent); }
+.pbar.warn i { background:var(--c-warning); }
+.pbar.danger i { background:var(--c-danger); }
+.pbar.muted i { background:var(--c-text-muted); }
+/* оценка — пунктиром полным тоном, как ProgressBar estimate */
+.pbar.est i { background:repeating-linear-gradient(90deg,var(--c-accent) 0 6px,transparent 6px 9px); }
+.pbar.est.warn i { background:repeating-linear-gradient(90deg,var(--c-warning) 0 6px,transparent 6px 9px); }
+.pbar.est.danger i { background:repeating-linear-gradient(90deg,var(--c-danger) 0 6px,transparent 6px 9px); }
+.pbar.est.muted i { background:repeating-linear-gradient(90deg,var(--c-text-muted) 0 6px,transparent 6px 9px); }
+.kacts { display:flex; gap:6px; flex-wrap:wrap; margin-top:2px; padding-top:8px; border-top:1px solid var(--c-border-light); }
+
+/* ===== Notice: warning / danger / info ===== */
+.notice { display:flex; align-items:flex-start; gap:10px; padding:10px 12px; border-radius:10px;
+  border:1px solid var(--c-warning); background:var(--c-warning-bg); flex-wrap:wrap; }
+.notice .nicon { color:var(--c-warning-text); flex:0 0 auto; margin-top:1px; display:flex; }
+.notice .nt { font-size:12px; font-weight:600; color:var(--c-warning-text); line-height:1.35; }
+.notice .nb { font-size:12px; color:var(--c-text-primary); line-height:1.45; margin-top:3px; }
+.notice .na { margin-left:auto; flex:0 0 auto; }
+.notice.danger { border-color:var(--c-danger-border); background:var(--c-danger-bg); }
+.notice.danger .nicon, .notice.danger .nt { color:var(--c-danger-text); }
+.notice.info { border-color:var(--c-info); background:var(--c-info-bg); }
+.notice.info .nicon { color:var(--c-info); }
+.notice.info .nt { color:var(--c-text-primary); }
+.notice .nx { flex:1 1 220px; min-width:0; }
+
+/* ===== EmptyState (compact, inline) ===== */
+.empty { text-align:center; padding:18px 8px 10px; }
+.empty .eicon { width:44px; height:44px; margin:0 auto 8px; border-radius:16px; background:var(--c-bg-selected);
+  color:var(--c-text-muted); display:flex; align-items:center; justify-content:center; }
+.empty .et { font-family:"PT Serif",Georgia,serif; font-size:16px; font-weight:700; letter-spacing:-.01em; color:var(--c-text-heading); }
+.empty .es { font-size:12px; color:var(--c-text-secondary); line-height:1.5; max-width:36ch; margin:4px auto 12px; }
+
+/* ===== Скелетон загрузки: C.bgInset, R.sm, пульсация ===== */
+.sk { display:block; background:var(--c-bg-inset); border-radius:6px; animation:pl 1.4s ease-in-out infinite; }
+/* Скелетон внутри утопленного блока: C.bgInset на C.bgInset не виден — дорожка заметнее */
+.addr .sk { background:var(--c-track); }
+@keyframes pl { 50% { opacity:.45; } }
+
+/* ===== Мобильная панель (полный экран, 360 CSS) ===== */
+.phone { width:360px; height:780px; flex:0 0 auto; border-radius:28px; border:1px solid var(--c-border);
+  background:var(--c-overlay); overflow:hidden; position:relative; }
+.mpanel { position:absolute; inset:0; background:var(--c-bg-white); display:flex; flex-direction:column; }
+.mhead { flex:0 0 48px; display:flex; align-items:center; gap:8px; padding:0 16px;
+  background:var(--c-bg-inset); border-bottom:1px solid var(--c-border); }
+.mhead .pt { flex:1; font-size:13px; font-weight:600; color:var(--c-text-heading); }
+.mtabrow { flex:0 0 auto; padding:12px 12px 0; }
+.mbody { flex:1; min-height:0; overflow:auto; padding:12px; display:flex; flex-direction:column; gap:12px; }
+.mbody .btn.xs, .msheet .btn.sm { min-height:40px; } /* тач-цель */
+.mbody .ib { width:40px; height:40px; border-radius:10px; }
+
+/* ===== Модалки: Modal (C.bgMain, R.modal 20, SHADOW.modal); ConfirmDialog 380, форма 440 ===== */
+.modal { width:440px; max-width:100%; background:var(--c-bg-main); border-radius:20px;
+  box-shadow:var(--shadow-modal); display:flex; flex-direction:column; overflow:hidden; }
+.modal.confirm { width:380px; }
+.mhead2 { display:flex; align-items:flex-start; gap:8px; padding:24px 24px 0; }
+.mhead2 .mt { flex:1; min-width:0; }
+.mhead2 h3 { margin:0; font-family:"PT Serif",Georgia,serif; font-weight:500; font-size:22px;
+  letter-spacing:-.01em; line-height:1.25; color:var(--c-text-heading); }
+.mhead2 p { margin:5px 0 0; font-size:13px; line-height:1.5; color:var(--c-text-secondary); }
+.mhead2 .mx { width:28px; height:28px; border:none; border-radius:8px; background:transparent; color:var(--c-text-muted);
+  display:inline-flex; align-items:center; justify-content:center; cursor:pointer; flex:0 0 auto; margin:-4px -4px 0 0; }
+.mhead2 .mx:hover { background:var(--c-bg-selected); color:var(--c-text-heading); }
+.mbody2 { padding:14px 24px 22px; display:flex; flex-direction:column; gap:14px; }
+.mfoot { padding:14px 24px; border-top:1px solid var(--c-border-light); display:flex; justify-content:flex-end; gap:10px; }
+.modal.confirm .mbody2 { padding:16px 24px 20px; }
+.modal.confirm h3 { font-size:20px; }
+.fact { display:flex; gap:8px; align-items:baseline; background:var(--c-bg-inset); border-radius:10px;
+  padding:8px 10px; font-size:12px; color:var(--c-text-primary); flex-wrap:wrap; }
+.fact .fp { font-family:"JetBrains Mono","Courier New",monospace; color:var(--c-text-muted); }
+
+/* ===== Поля формы: FieldLabel uppercase 12, TextField 40 / R.xl ===== */
+.field { display:flex; flex-direction:column; gap:6px; }
+.field > label { font-size:12px; font-weight:600; color:var(--c-text-secondary); text-transform:uppercase; letter-spacing:.05em; }
+.input { height:40px; width:100%; border:1px solid var(--c-border); border-radius:12px; background:var(--c-bg-white);
+  padding:10px 13px; font-size:14px; color:var(--c-text-heading); outline:none; transition:border-color .15s,box-shadow .15s; }
+.input:focus { border-color:var(--c-accent); box-shadow:var(--shadow-focus); }
+.input.err { border-color:var(--c-danger-border); }
+.input::placeholder { color:var(--c-text-muted); }
+.fhint { font-size:11.5px; line-height:1.4; color:var(--c-text-muted); }
+.ferr { font-size:11.5px; line-height:1.4; color:var(--c-danger-text); }
+.frow { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+
+/* ===== Секрет ключа: показан один раз ===== */
+.secret { display:flex; align-items:center; gap:8px; background:var(--c-bg-inset); border:1px solid var(--c-border-light);
+  border-radius:10px; padding:10px 12px; }
+.secret code { flex:1; min-width:0; font-family:"JetBrains Mono","Courier New",monospace; font-size:12px;
+  line-height:1.55; color:var(--c-text-heading); overflow-wrap:anywhere; }
+.copyline { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.copied { color:var(--c-success-text) !important; border-color:var(--c-success) !important; }
+
+/* ===== Оверлей для интерактивных модалок ===== */
+.ovl { position:fixed; inset:0; background:var(--c-overlay); display:none; align-items:center; justify-content:center;
+  z-index:900; padding:16px; }
+.ovl.open { display:flex; }
+.ovl > .modal { max-height:calc(100vh - 32px); overflow:auto; }
+
+/* ===== Мобильная шторка модалки ===== */
+.msheet { position:absolute; left:0; right:0; bottom:0; max-height:92%; background:var(--c-bg-main);
+  border-radius:22px 22px 0 0; box-shadow:var(--shadow-sheet); display:flex; flex-direction:column; }
+.handle { width:38px; height:4px; border-radius:2px; background:var(--c-track); margin:10px auto 4px; flex:0 0 auto; }
+.msheet .mhead2 { padding:6px 18px 0; }
+.msheet .mhead2 h3 { font-size:21px; }
+.msheet .mbody2 { padding:12px 18px 16px; }
+.msheet .mfoot { padding:12px 18px calc(12px + env(safe-area-inset-bottom)); flex-direction:column; }
+.msheet .mfoot .btn { width:100%; min-height:44px; }
+.msheet .frow { grid-template-columns:1fr; }
+.msheet .mx { display:none; }
+
+/* ===== Раздел спецификации (не продукт) ===== */
+.spec { margin-top:44px; padding:20px 24px; background:var(--c-bg-card); border:1px solid var(--c-border-light); border-radius:14px; }
+.spec h2 { margin:0 0 4px; font-family:"PT Serif",Georgia,serif; font-size:20px; font-weight:600; color:var(--c-text-heading); }
+.spec p { color:var(--c-text-secondary); max-width:96ch; }
+.spec table { width:100%; border-collapse:collapse; margin:12px 0 18px; font-size:12px; }
+.spec th, .spec td { text-align:left; vertical-align:top; padding:8px 10px; border-bottom:1px solid var(--c-border-light); }
+.spec th { font-size:10px; text-transform:uppercase; letter-spacing:.05em; color:var(--c-text-muted); }
+.spec td code { background:var(--c-bg-inset); padding:1px 5px; border-radius:6px; font-family:"JetBrains Mono",monospace; font-size:11px; }
+.spec h3 { margin:18px 0 6px; font-size:14px; font-weight:600; color:var(--c-text-heading); }
+.spec ul { margin:6px 0; padding-left:18px; color:var(--c-text-secondary); }
+.spec li { margin:3px 0; }
+.spec li b { color:var(--c-text-heading); }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-key" viewBox="0 0 24 24"><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+  <symbol id="i-unplug" viewBox="0 0 24 24"><path d="m19 5 3-3"/><path d="m2 22 3-3"/><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"/><path d="M7.5 13.5 10 11"/><path d="M10.5 16.5 13 14"/><path d="m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M13 8H7"/><path d="M17 12H7"/></symbol>
+  <symbol id="i-clap" viewBox="0 0 24 24"><path d="M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3Z"/><path d="m6.2 5.3 3.1 3.9"/><path d="m12.4 3.4 3.1 4"/><path d="M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/></symbol>
+  <symbol id="i-lines" viewBox="0 0 24 24"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></symbol>
+</svg>
+
+<header class="bar">
+  <h1>Внешний доступ к локальной модели · вкладка «Доступ» · макет v1</h1>
+  <div class="tog" role="group" aria-label="Тема макета">
+    <button type="button" class="on" data-theme-btn="light">Светлая</button>
+    <button type="button" data-theme-btn="dark">Тёмная</button>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <h2 class="sec">Десктоп · панель «Ферма», вкладка «Доступ»</h2>
+  <p class="note">Панель правого рельса, ширина 440 px. Вкладка видна только админу. Пять подписей не помещаются в 40-пиксельную шапку, поэтому переключатель — отдельной строкой над прокруткой; на узкой ленте (&lt; 380 px) у неактивных вкладок остаются иконки.</p>
+  <div class="row">
+    <div class="panel" aria-label="Панель Ферма, вкладка Доступ">
+      <div class="phead">
+        <span class="picon"><svg class="i s18"><use href="#i-cpu"/></svg></span>
+        <span class="pt">Ферма</span>
+        <button class="ib xs" title="Закрыть" aria-label="Закрыть"><svg class="i s14"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="pbody-wrap">
+        <div class="tabrow">
+          <div class="tabs" role="tablist" aria-label="Вкладки панели Ферма">
+            <button type="button" role="tab" aria-selected="false"><svg class="i"><use href="#i-chat"/></svg><span>LLM</span></button>
+            <button type="button" role="tab" aria-selected="false"><svg class="i"><use href="#i-clap"/></svg><span>Медиа</span></button>
+            <button type="button" role="tab" aria-selected="false"><svg class="i"><use href="#i-cpu"/></svg><span>Стенды</span></button>
+            <button type="button" role="tab" aria-selected="false"><svg class="i"><use href="#i-lines"/></svg><span>Встречи</span></button>
+            <button type="button" role="tab" class="on" aria-selected="true"><svg class="i"><use href="#i-key"/></svg><span>Доступ</span></button>
+          </div>
+        </div>
+        <div class="pbody">
+
+          <!-- 1. Подключение -->
+          <section class="card">
+            <div class="card-h"><h3>Подключение</h3></div>
+            <p class="intro">Площадка подключается по адресу и ключу — без нашей веб-морды.</p>
+            <div class="addr">
+              <div class="arow">
+                <span class="al">Anthropic</span>
+                <span class="av">https://aihome.example.com/<wbr>ext/<wbr>llm</span>
+                <button class="ib copy" type="button" data-copy="https://aihome.example.com/ext/llm" data-label="Скопировать адрес Anthropic" title="Скопировать адрес" aria-label="Скопировать адрес Anthropic"><svg class="i s14"><use href="#i-copy"/></svg></button>
+              </div>
+              <div class="arow">
+                <span class="al">OpenAI</span>
+                <span class="av">https://aihome.example.com/<wbr>ext/<wbr>llm/<wbr>v1</span>
+                <button class="ib copy" type="button" data-copy="https://aihome.example.com/ext/llm/v1" data-label="Скопировать адрес OpenAI" title="Скопировать адрес" aria-label="Скопировать адрес OpenAI"><svg class="i s14"><use href="#i-copy"/></svg></button>
+              </div>
+              <div class="arow">
+                <span class="al">Модель</span>
+                <span class="av">qwen3.8-27b</span>
+                <button class="ib copy" type="button" data-copy="qwen3.8-27b" data-label="Скопировать имя модели" title="Скопировать имя модели" aria-label="Скопировать имя модели"><svg class="i s14"><use href="#i-copy"/></svg></button>
+              </div>
+            </div>
+            <p class="hint">В настройках площадки укажите адрес как <b>Base URL</b>, а выданный ключ — как <b>API key</b>. Для Anthropic-совместимых клиентов берите первый адрес, для OpenAI-совместимых — второй.</p>
+          </section>
+
+          <!-- 2. Ключи площадок -->
+          <section class="card">
+            <div class="card-h">
+              <h3>Ключи площадок</h3>
+              <button class="btn primary xs" type="button" data-open="create"><svg class="i"><use href="#i-plus"/></svg>Выдать ключ</button>
+            </div>
+
+            <!-- Активный ключ, точный расход -->
+            <div class="key">
+              <div class="krow">
+                <span class="kname">Telegram-бот</span>
+                <span class="badge success"><span class="dot"></span>Активен</span>
+              </div>
+              <div class="kpref">ccsk_7f3a9c2e…</div>
+              <div class="kmeta"><span>создан 2 дек</span><span class="sep">·</span><span>последний запрос сегодня, 14:32</span></div>
+              <div class="quota">
+                <div class="q">
+                  <div class="ql"><span class="lab">Сутки</span><span class="val">1,24 млн <span class="lim">/ 5 млн</span></span></div>
+                  <div class="pbar"><i style="width:24.8%"></i></div>
+                </div>
+                <div class="q">
+                  <div class="ql"><span class="lab">Месяц</span><span class="val">38,5 млн <span class="lim">/ 200 млн</span></span></div>
+                  <div class="pbar"><i style="width:19.3%"></i></div>
+                </div>
+              </div>
+              <div class="kacts">
+                <button class="btn ghost xs" type="button" data-open="limits">Изменить лимиты</button>
+                <button class="btn ghost xs danger" type="button" data-open="revoke">Отозвать</button>
+              </div>
+            </div>
+
+            <!-- Активный ключ: оценка «≈», предупреждение и исчерпанная дневная квота -->
+            <div class="key">
+              <div class="krow">
+                <span class="kname">Стенд заказчика</span>
+                <span class="badge success"><span class="dot"></span>Активен</span>
+              </div>
+              <div class="kpref">ccsk_b41d08f7…</div>
+              <div class="kmeta"><span>создан 28 ноя</span><span class="sep">·</span><span>последний запрос сегодня, 11:05</span></div>
+              <div class="quota">
+                <div class="q">
+                  <div class="ql danger"><span class="lab">Сутки <span class="over">· исчерпана</span></span><span class="val"><span class="est">≈</span> 4,0 млн <span class="lim">/ 4 млн</span></span></div>
+                  <div class="pbar est danger"><i style="width:100%"></i></div>
+                </div>
+                <div class="q">
+                  <div class="ql warn"><span class="lab">Месяц</span><span class="val"><span class="est">≈</span> 96,2 млн <span class="lim">/ 120 млн</span></span></div>
+                  <div class="pbar est warn"><i style="width:80.2%"></i></div>
+                </div>
+              </div>
+              <div class="kacts">
+                <button class="btn ghost xs" type="button" data-open="limits">Изменить лимиты</button>
+                <button class="btn ghost xs danger" type="button" data-open="revoke">Отозвать</button>
+              </div>
+            </div>
+
+            <!-- Отозванный ключ: остаётся в списке с меткой, расход приглушён -->
+            <div class="key revoked">
+              <div class="krow">
+                <span class="kname">Старый ноутбук</span>
+                <span class="badge neutral"><span class="dot"></span>Отозван</span>
+              </div>
+              <div class="kpref">ccsk_1b8d4a60…</div>
+              <div class="kmeta"><span>создан 18 ноя</span><span class="sep">·</span><span>отозван 5 дек</span><span class="sep">·</span><span>последний запрос 20 ноя</span></div>
+              <div class="quota">
+                <div class="q">
+                  <div class="ql"><span class="lab">Сутки</span><span class="val">0 <span class="lim">/ 2 млн</span></span></div>
+                  <div class="pbar muted"><i style="width:0%"></i></div>
+                </div>
+                <div class="q">
+                  <div class="ql"><span class="lab">Месяц</span><span class="val">12,4 млн <span class="lim">/ 50 млн</span></span></div>
+                  <div class="pbar muted"><i style="width:24.8%"></i></div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+        </div>
+      </div>
+    </div>
+
+    <div class="ann">
+      <p class="cap">Что здесь важно</p>
+      <ol>
+        <li><b>Подключение</b> — три строки с копированием: два адреса и имя модели. Значение — mono, переносится по словам; на 360 адрес влезает в две строки, кнопка копирования остаётся справа.</li>
+        <li><b>Ключи</b> — карточки, а не таблица: панель узкая. В шапке карточки — имя и статус; ниже префикс, даты, расход и действия.</li>
+        <li><b>Расход</b> — две полосы. Точное значение — сплошная полоса; оценка движка — пунктир и «≈» перед числом. 80 % и выше — warning, 100 % — danger и пометка «исчерпана».</li>
+        <li><b>Отозванный</b> ключ остаётся с нейтральной меткой, приглушённым расходом и без действий: история сохранена, доступ уже закрыт.</li>
+        <li><b>Действия</b> — ghost-кнопки xs: «Изменить лимиты» и «Отозвать» (danger-текст). Отзыв всегда через ConfirmDialog.</li>
+      </ol>
+    </div>
+  </div>
+
+  <h2 class="sec">Мобильная ширина · 360 CSS</h2>
+  <p class="note">На телефоне панель — полноэкранный лист: шапка 48, переключатель вкладок строкой, тело прокручивается. Неактивные вкладки — иконки (узкая лента), активная «Доступ» — с подписью. Тач-цели кнопок и копирования — не меньше 40 px.</p>
+  <div class="row">
+    <div class="phone">
+      <div class="mpanel">
+        <div class="mhead">
+          <span class="picon" style="color:var(--c-text-muted);display:flex"><svg class="i s18"><use href="#i-cpu"/></svg></span>
+          <span class="pt">Ферма</span>
+          <button class="ib" title="Закрыть" aria-label="Закрыть"><svg class="i s14"><use href="#i-x"/></svg></button>
+        </div>
+        <div class="mtabrow">
+          <div class="tabs narrow" role="tablist" aria-label="Вкладки панели Ферма">
+            <button type="button" role="tab" aria-selected="false" title="LLM" aria-label="LLM"><svg class="i"><use href="#i-chat"/></svg><span>LLM</span></button>
+            <button type="button" role="tab" aria-selected="false" title="Медиа" aria-label="Медиа"><svg class="i"><use href="#i-clap"/></svg><span>Медиа</span></button>
+            <button type="button" role="tab" aria-selected="false" title="Стенды" aria-label="Стенды"><svg class="i"><use href="#i-cpu"/></svg><span>Стенды</span></button>
+            <button type="button" role="tab" aria-selected="false" title="Встречи" aria-label="Встречи"><svg class="i"><use href="#i-lines"/></svg><span>Встречи</span></button>
+            <button type="button" role="tab" class="on" aria-selected="true"><svg class="i"><use href="#i-key"/></svg><span>Доступ</span></button>
+          </div>
+        </div>
+        <div class="mbody">
+          <section class="card">
+            <div class="card-h"><h3>Подключение</h3></div>
+            <p class="intro">Площадка подключается по адресу и ключу — без нашей веб-морды.</p>
+            <div class="addr">
+              <div class="arow">
+                <span class="al">Anthropic</span>
+                <span class="av">https://aihome.example.com/<wbr>ext/<wbr>llm</span>
+                <button class="ib copy" type="button" data-copy="https://aihome.example.com/ext/llm" data-label="Скопировать адрес Anthropic" title="Скопировать адрес" aria-label="Скопировать адрес Anthropic"><svg class="i s14"><use href="#i-copy"/></svg></button>
+              </div>
+              <div class="arow">
+                <span class="al">OpenAI</span>
+                <span class="av">https://aihome.example.com/<wbr>ext/<wbr>llm/<wbr>v1</span>
+                <button class="ib copy" type="button" data-copy="https://aihome.example.com/ext/llm/v1" data-label="Скопировать адрес OpenAI" title="Скопировать адрес" aria-label="Скопировать адрес OpenAI"><svg class="i s14"><use href="#i-copy"/></svg></button>
+              </div>
+              <div class="arow">
+                <span class="al">Модель</span>
+                <span class="av">qwen3.8-27b</span>
+                <button class="ib copy" type="button" data-copy="qwen3.8-27b" data-label="Скопировать имя модели" title="Скопировать имя модели" aria-label="Скопировать имя модели"><svg class="i s14"><use href="#i-copy"/></svg></button>
+              </div>
+            </div>
+            <p class="hint">В настройках площадки укажите адрес как <b>Base URL</b>, а выданный ключ — как <b>API key</b>. Для Anthropic-совместимых клиентов берите первый адрес, для OpenAI-совместимых — второй.</p>
+          </section>
+
+          <section class="card">
+            <div class="card-h">
+              <h3>Ключи площадок</h3>
+              <button class="btn primary xs" type="button" data-open="create"><svg class="i"><use href="#i-plus"/></svg>Выдать ключ</button>
+            </div>
+            <div class="key">
+              <div class="krow">
+                <span class="kname">Telegram-бот</span>
+                <span class="badge success"><span class="dot"></span>Активен</span>
+              </div>
+              <div class="kpref">ccsk_7f3a9c2e…</div>
+              <div class="kmeta"><span>создан 2 дек</span><span class="sep">·</span><span>последний запрос сегодня, 14:32</span></div>
+              <div class="quota">
+                <div class="q">
+                  <div class="ql"><span class="lab">Сутки</span><span class="val">1,24 млн <span class="lim">/ 5 млн</span></span></div>
+                  <div class="pbar"><i style="width:24.8%"></i></div>
+                </div>
+                <div class="q">
+                  <div class="ql"><span class="lab">Месяц</span><span class="val">38,5 млн <span class="lim">/ 200 млн</span></span></div>
+                  <div class="pbar"><i style="width:19.3%"></i></div>
+                </div>
+              </div>
+              <div class="kacts">
+                <button class="btn ghost xs" type="button" data-open="limits">Изменить лимиты</button>
+                <button class="btn ghost xs danger" type="button" data-open="revoke">Отозвать</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <div class="ann">
+      <p class="cap">Мобильные решения</p>
+      <ul>
+        <li>Пять вкладок: у неактивных — только иконки, у активной — иконка и подпись. Названия остаются в <code>aria-label</code> и <code>title</code>.</li>
+        <li>Адреса переносятся по словам, а не обрезаются многоточием: адрес — главное, что здесь копируют.</li>
+        <li>Кнопки действий — 40 px по высоте; копирование — 40×40.</li>
+        <li>Модалки «Выдать ключ», «Ключ создан», «Отозвать» и «Лимиты» на телефоне — нижние шторки с кнопками в столбик.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2 class="sec">Модалки</h2>
+  <p class="note">Кнопки в панели выше открывают эти же модалки кликом — можно проверить поток. «Новый ключ доступа» и «Ключ создан» — два состояния одной модалки: после успешного создания форма сменяется секретом. Ширины: форма — <code>MODAL_W.form</code> (440), подтверждение — <code>MODAL_W.confirm</code> (380). На мобиле <code>Modal</code> сам становится шторкой.</p>
+  <div class="stage">
+    <!-- Выдача ключа -->
+    <div class="modal" data-modal="create">
+      <div class="mhead2">
+        <div class="mt">
+          <h3>Новый ключ доступа</h3>
+          <p>Ключ получит только одна площадка. Лимиты можно изменить позже.</p>
+        </div>
+        <button class="mx" type="button" title="Закрыть" aria-label="Закрыть"><svg class="i s14"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="mbody2">
+        <div class="field">
+          <label for="key-name">Название площадки</label>
+          <input class="input" id="key-name" placeholder="Например, Telegram-бот" autocomplete="off">
+          <span class="fhint">Так вы узнаете ключ в списке.</span>
+        </div>
+        <div class="frow">
+          <div class="field">
+            <label for="lim-month">Лимит за месяц (токенов)</label>
+            <input class="input" id="lim-month" inputmode="numeric" placeholder="Без ограничения" autocomplete="off">
+            <span class="fhint">Пусто — без ограничения. Сброс 1-го числа.</span>
+          </div>
+          <div class="field">
+            <label for="lim-day">Лимит за сутки (токенов)</label>
+            <input class="input" id="lim-day" inputmode="numeric" placeholder="Без ограничения" autocomplete="off">
+            <span class="fhint">Пусто — без ограничения. Сброс в 00:00 МСК.</span>
+          </div>
+        </div>
+        <div class="notice info">
+          <span class="nicon"><svg class="i s14"><use href="#i-info"/></svg></span>
+          <div class="nx">Ключ показывается один раз — сразу сохраните его.</div>
+        </div>
+      </div>
+      <div class="mfoot">
+        <button class="btn ghost sm" type="button">Отмена</button>
+        <button class="btn primary sm" type="button" disabled>Создать ключ</button>
+      </div>
+    </div>
+
+    <!-- Ключ создан -->
+    <div class="modal" data-modal="created">
+      <div class="mhead2">
+        <div class="mt">
+          <h3>Ключ создан</h3>
+          <p>Скопируйте ключ сейчас — второй раз мы его не покажем.</p>
+        </div>
+        <button class="mx" type="button" title="Закрыть" aria-label="Закрыть"><svg class="i s14"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="mbody2">
+        <div class="notice warning">
+          <span class="nicon"><svg class="i s14"><use href="#i-warn"/></svg></span>
+          <div class="nx"><div class="nt">Ключ показывается один раз</div>Если потеряете — отзовите его и выдайте новый.</div>
+        </div>
+        <div class="secret">
+          <code id="secret-key">ccsk_7f3a9c2e_9Xk2mQv7LpR4tN8sW1yB6cD0eF3gH5j</code>
+          <button class="ib copy" type="button" data-copy="ccsk_7f3a9c2e_9Xk2mQv7LpR4tN8sW1yB6cD0eF3gH5j" data-label="Скопировать ключ" title="Скопировать ключ" aria-label="Скопировать ключ"><svg class="i s14"><use href="#i-copy"/></svg></button>
+        </div>
+        <div class="kmeta"><span>Площадка: Telegram-бот</span><span class="sep">·</span><span>модель qwen3.8-27b</span></div>
+        <div class="copyline">
+          <button class="btn primary sm copytext" type="button" data-copy="ccsk_7f3a9c2e_9Xk2mQv7LpR4tN8sW1yB6cD0eF3gH5j"><svg class="i"><use href="#i-copy"/></svg><span>Скопировать ключ</span></button>
+        </div>
+      </div>
+      <div class="mfoot">
+        <button class="btn ghost sm" type="button">Готово</button>
+      </div>
+    </div>
+
+    <!-- Отзыв -->
+    <div class="modal confirm" data-modal="revoke">
+      <div class="mhead2">
+        <div class="mt">
+          <h3>Отозвать ключ?</h3>
+          <p>Площадка «Telegram-бот» сразу потеряет доступ к модели. Ключ останется в списке с меткой «Отозван», история расхода сохранится.</p>
+        </div>
+        <button class="mx" type="button" title="Закрыть" aria-label="Закрыть"><svg class="i s14"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="mbody2">
+        <div class="fact"><span>Telegram-бот</span><span class="fp">ccsk_7f3a9c2e…</span></div>
+      </div>
+      <div class="mfoot">
+        <button class="btn ghost sm" type="button">Отмена</button>
+        <button class="btn danger sm" type="button">Отозвать</button>
+      </div>
+    </div>
+
+    <!-- Лимиты -->
+    <div class="modal" data-modal="limits">
+      <div class="mhead2">
+        <div class="mt">
+          <h3>Лимиты ключа</h3>
+          <p>Telegram-бот · <span class="mono" style="font-size:12px">ccsk_7f3a9c2e…</span></p>
+        </div>
+        <button class="mx" type="button" title="Закрыть" aria-label="Закрыть"><svg class="i s14"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="mbody2">
+        <div class="frow">
+          <div class="field">
+            <label for="edit-month">Лимит за месяц (токенов)</label>
+            <input class="input" id="edit-month" inputmode="numeric" value="200000000" autocomplete="off">
+            <span class="fhint">Сброс 1-го числа.</span>
+          </div>
+          <div class="field">
+            <label for="edit-day">Лимит за сутки (токенов)</label>
+            <input class="input" id="edit-day" inputmode="numeric" value="5000000" autocomplete="off">
+            <span class="fhint">Сброс в 00:00 МСК.</span>
+          </div>
+        </div>
+        <p class="hint" style="margin:0">Запросы остановятся, когда расход достигнет лимита.</p>
+      </div>
+      <div class="mfoot">
+        <button class="btn ghost sm" type="button">Отмена</button>
+        <button class="btn primary sm" type="button">Сохранить</button>
+      </div>
+    </div>
+
+    <!-- Ошибка валидации -->
+    <div class="modal" data-modal="invalid">
+      <div class="mhead2">
+        <div class="mt">
+          <h3>Новый ключ доступа</h3>
+          <p>Ключ получит только одна площадка. Лимиты можно изменить позже.</p>
+        </div>
+        <button class="mx" type="button" title="Закрыть" aria-label="Закрыть"><svg class="i s14"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="mbody2">
+        <div class="field">
+          <label for="key-name-err">Название площадки</label>
+          <input class="input err" id="key-name-err" placeholder="Например, Telegram-бот" autocomplete="off" aria-invalid="true">
+          <span class="ferr">Введите название площадки</span>
+        </div>
+        <div class="frow">
+          <div class="field">
+            <label for="lim-month-err">Лимит за месяц (токенов)</label>
+            <input class="input" id="lim-month-err" inputmode="numeric" value="4000000" autocomplete="off">
+            <span class="fhint">Пусто — без ограничения. Сброс 1-го числа.</span>
+          </div>
+          <div class="field">
+            <label for="lim-day-err">Лимит за сутки (токенов)</label>
+            <input class="input err" id="lim-day-err" inputmode="numeric" value="5000000" autocomplete="off" aria-invalid="true">
+            <span class="ferr">Суточный лимит не может быть больше месячного</span>
+          </div>
+        </div>
+      </div>
+      <div class="mfoot">
+        <button class="btn ghost sm" type="button">Отмена</button>
+        <button class="btn primary sm" type="button">Создать ключ</button>
+      </div>
+    </div>
+  </div>
+
+  <h2 class="sec">Мобильная шторка «Новый ключ доступа»</h2>
+  <p class="note">Та же форма на телефоне: <code>Modal</code> — нижняя шторка, поля в одну колонку, кнопки столбиком высотой 44.</p>
+  <div class="row">
+    <div class="phone">
+      <div class="mpanel" style="opacity:.45">
+        <div class="mhead"><span class="picon" style="color:var(--c-text-muted);display:flex"><svg class="i s18"><use href="#i-cpu"/></svg></span><span class="pt">Ферма</span></div>
+        <div class="mtabrow">
+          <div class="tabs narrow" role="tablist" aria-label="Вкладки панели Ферма">
+            <button type="button" title="LLM" aria-label="LLM"><svg class="i"><use href="#i-chat"/></svg><span>LLM</span></button>
+            <button type="button" title="Медиа" aria-label="Медиа"><svg class="i"><use href="#i-clap"/></svg><span>Медиа</span></button>
+            <button type="button" title="Стенды" aria-label="Стенды"><svg class="i"><use href="#i-cpu"/></svg><span>Стенды</span></button>
+            <button type="button" title="Встречи" aria-label="Встречи"><svg class="i"><use href="#i-lines"/></svg><span>Встречи</span></button>
+            <button type="button" class="on" aria-selected="true"><svg class="i"><use href="#i-key"/></svg><span>Доступ</span></button>
+          </div>
+        </div>
+        <div class="mbody">
+          <section class="card">
+            <div class="card-h"><h3>Подключение</h3></div>
+            <div class="addr">
+              <div class="arow"><span class="al">Anthropic</span><span class="av">https://aihome.example.com/<wbr>ext/<wbr>llm</span></div>
+              <div class="arow"><span class="al">OpenAI</span><span class="av">https://aihome.example.com/<wbr>ext/<wbr>llm/<wbr>v1</span></div>
+            </div>
+          </section>
+          <section class="card"><div class="card-h"><h3>Ключи площадок</h3></div><div class="key"><div class="sk" style="height:14px;width:55%"></div><div class="sk" style="height:10px;width:35%"></div></div></section>
+        </div>
+      </div>
+      <div class="msheet">
+        <div class="handle"></div>
+        <div class="mhead2">
+          <div class="mt">
+            <h3>Новый ключ доступа</h3>
+            <p>Ключ получит только одна площадка. Лимиты можно изменить позже.</p>
+          </div>
+        </div>
+        <div class="mbody2">
+          <div class="field">
+            <label>Название площадки</label>
+            <input class="input" placeholder="Например, Telegram-бот" autocomplete="off">
+            <span class="fhint">Так вы узнаете ключ в списке.</span>
+          </div>
+          <div class="field">
+            <label>Лимит за месяц (токенов)</label>
+            <input class="input" inputmode="numeric" placeholder="Без ограничения" autocomplete="off">
+            <span class="fhint">Пусто — без ограничения. Сброс 1-го числа.</span>
+          </div>
+          <div class="field">
+            <label>Лимит за сутки (токенов)</label>
+            <input class="input" inputmode="numeric" placeholder="Без ограничения" autocomplete="off">
+            <span class="fhint">Пусто — без ограничения. Сброс в 00:00 МСК.</span>
+          </div>
+          <div class="notice info">
+            <span class="nicon"><svg class="i s14"><use href="#i-info"/></svg></span>
+            <div class="nx">Ключ показывается один раз — сразу сохраните его.</div>
+          </div>
+        </div>
+        <div class="mfoot">
+          <button class="btn primary sm" type="button">Создать ключ</button>
+          <button class="btn ghost sm" type="button">Отмена</button>
+        </div>
+      </div>
+    </div>
+    <div class="ann">
+      <p class="cap">Порядок кнопок</p>
+      <p>В шторке главное действие — сверху, «Отмена» — под ним: палец не должен тянуться к нижней кромке экрана за основным действием. На десктопе порядок обратный: «Отмена» слева, главное действие справа.</p>
+    </div>
+  </div>
+
+  <h2 class="sec">Состояния</h2>
+  <p class="note">Четыре состояния тела вкладки: ключей ещё нет; движок недоступен (баннер, ключи и лимиты продолжают работать); первая загрузка; расход у предела. Ошибка загрузки списка — <code>Notice danger</code> с кнопкой «Повторить» (в макете не дублируется).</p>
+  <div class="stage">
+
+    <!-- Пусто -->
+    <div class="panel" style="height:auto;min-height:420px">
+      <div class="phead"><span class="picon"><svg class="i s18"><use href="#i-cpu"/></svg></span><span class="pt">Ферма</span></div>
+      <div class="pbody-wrap">
+        <div class="tabrow"><div class="tabs"><button><svg class="i"><use href="#i-chat"/></svg><span>LLM</span></button><button><svg class="i"><use href="#i-clap"/></svg><span>Медиа</span></button><button><svg class="i"><use href="#i-cpu"/></svg><span>Стенды</span></button><button><svg class="i"><use href="#i-lines"/></svg><span>Встречи</span></button><button class="on"><svg class="i"><use href="#i-key"/></svg><span>Доступ</span></button></div></div>
+        <div class="pbody">
+          <section class="card">
+            <div class="card-h"><h3>Подключение</h3></div>
+            <div class="addr">
+              <div class="arow"><span class="al">Anthropic</span><span class="av">https://aihome.example.com/<wbr>ext/<wbr>llm</span><button class="ib copy" data-copy="https://aihome.example.com/ext/llm"><svg class="i s14"><use href="#i-copy"/></svg></button></div>
+              <div class="arow"><span class="al">OpenAI</span><span class="av">https://aihome.example.com/<wbr>ext/<wbr>llm/<wbr>v1</span><button class="ib copy" data-copy="https://aihome.example.com/ext/llm/v1"><svg class="i s14"><use href="#i-copy"/></svg></button></div>
+              <div class="arow"><span class="al">Модель</span><span class="av">qwen3.8-27b</span><button class="ib copy" data-copy="qwen3.8-27b"><svg class="i s14"><use href="#i-copy"/></svg></button></div>
+            </div>
+          </section>
+          <section class="card">
+            <div class="card-h"><h3>Ключи площадок</h3></div>
+            <div class="empty">
+              <div class="eicon"><svg class="i s24"><use href="#i-key"/></svg></div>
+              <div class="et">Ключей пока нет</div>
+              <div class="es">Выдайте ключ площадке — она сможет обращаться к модели по адресу выше.</div>
+              <button class="btn primary sm" type="button" data-open="create"><svg class="i"><use href="#i-plus"/></svg>Выдать ключ</button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <!-- Движок недоступен -->
+    <div class="panel" style="height:auto;min-height:420px">
+      <div class="phead"><span class="picon"><svg class="i s18"><use href="#i-cpu"/></svg></span><span class="pt">Ферма</span></div>
+      <div class="pbody-wrap">
+        <div class="tabrow"><div class="tabs"><button><svg class="i"><use href="#i-chat"/></svg><span>LLM</span></button><button><svg class="i"><use href="#i-clap"/></svg><span>Медиа</span></button><button><svg class="i"><use href="#i-cpu"/></svg><span>Стенды</span></button><button><svg class="i"><use href="#i-lines"/></svg><span>Встречи</span></button><button class="on"><svg class="i"><use href="#i-key"/></svg><span>Доступ</span></button></div></div>
+        <div class="pbody">
+          <div class="notice warning">
+            <span class="nicon"><svg class="i s14"><use href="#i-unplug"/></svg></span>
+            <div class="nx">
+              <div class="nt">Движок недоступен</div>
+              Модель qwen3.8-27b не отвечает с 14:02. Внешние запросы получают 503, пока движок не вернётся. Ключи и лимиты в порядке.
+            </div>
+            <button class="btn ghost sm na" type="button">Проверить снова</button>
+          </div>
+          <section class="card">
+            <div class="card-h"><h3>Ключи площадок</h3><button class="btn primary xs" data-open="create"><svg class="i"><use href="#i-plus"/></svg>Выдать ключ</button></div>
+            <div class="key">
+              <div class="krow"><span class="kname">Telegram-бот</span><span class="badge success"><span class="dot"></span>Активен</span></div>
+              <div class="kpref">ccsk_7f3a9c2e…</div>
+              <div class="kmeta"><span>создан 2 дек</span><span class="sep">·</span><span>последний запрос сегодня, 14:32</span></div>
+              <div class="quota">
+                <div class="q"><div class="ql"><span class="lab">Сутки</span><span class="val">1,24 млн <span class="lim">/ 5 млн</span></span></div><div class="pbar"><i style="width:24.8%"></i></div></div>
+                <div class="q"><div class="ql"><span class="lab">Месяц</span><span class="val">38,5 млн <span class="lim">/ 200 млн</span></span></div><div class="pbar"><i style="width:19.3%"></i></div></div>
+              </div>
+              <div class="kacts"><button class="btn ghost xs" data-open="limits">Изменить лимиты</button><button class="btn ghost xs danger" data-open="revoke">Отозвать</button></div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <!-- Загрузка -->
+    <div class="panel" style="height:auto;min-height:420px">
+      <div class="phead"><span class="picon"><svg class="i s18"><use href="#i-cpu"/></svg></span><span class="pt">Ферма</span></div>
+      <div class="pbody-wrap">
+        <div class="tabrow"><div class="tabs"><button><svg class="i"><use href="#i-chat"/></svg><span>LLM</span></button><button><svg class="i"><use href="#i-clap"/></svg><span>Медиа</span></button><button><svg class="i"><use href="#i-cpu"/></svg><span>Стенды</span></button><button><svg class="i"><use href="#i-lines"/></svg><span>Встречи</span></button><button class="on"><svg class="i"><use href="#i-key"/></svg><span>Доступ</span></button></div></div>
+        <div class="pbody">
+          <section class="card">
+            <div class="card-h"><h3>Подключение</h3></div>
+            <div class="addr">
+              <div class="arow"><span class="al">Anthropic</span><span class="sk" style="height:12px;flex:1"></span></div>
+              <div class="arow"><span class="al">OpenAI</span><span class="sk" style="height:12px;flex:1"></span></div>
+              <div class="arow"><span class="al">Модель</span><span class="sk" style="height:12px;width:120px"></span></div>
+            </div>
+          </section>
+          <section class="card">
+            <div class="card-h"><h3>Ключи площадок</h3></div>
+            <div class="key"><div class="sk" style="height:14px;width:45%"></div><div class="sk" style="height:10px;width:30%"></div><div class="sk" style="height:4px;width:100%;margin-top:6px"></div><div class="sk" style="height:4px;width:100%"></div></div>
+            <div class="key"><div class="sk" style="height:14px;width:55%"></div><div class="sk" style="height:10px;width:35%"></div><div class="sk" style="height:4px;width:100%;margin-top:6px"></div><div class="sk" style="height:4px;width:100%"></div></div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <!-- У предела -->
+    <div class="panel" style="height:auto;min-height:420px">
+      <div class="phead"><span class="picon"><svg class="i s18"><use href="#i-cpu"/></svg></span><span class="pt">Ферма</span></div>
+      <div class="pbody-wrap">
+        <div class="tabrow"><div class="tabs"><button><svg class="i"><use href="#i-chat"/></svg><span>LLM</span></button><button><svg class="i"><use href="#i-clap"/></svg><span>Медиа</span></button><button><svg class="i"><use href="#i-cpu"/></svg><span>Стенды</span></button><button><svg class="i"><use href="#i-lines"/></svg><span>Встречи</span></button><button class="on"><svg class="i"><use href="#i-key"/></svg><span>Доступ</span></button></div></div>
+        <div class="pbody">
+          <section class="card">
+            <div class="card-h"><h3>Ключи площадок</h3><button class="btn primary xs" data-open="create"><svg class="i"><use href="#i-plus"/></svg>Выдать ключ</button></div>
+            <div class="key">
+              <div class="krow"><span class="kname">Стенд заказчика</span><span class="badge success"><span class="dot"></span>Активен</span></div>
+              <div class="kpref">ccsk_b41d08f7…</div>
+              <div class="kmeta"><span>создан 28 ноя</span><span class="sep">·</span><span>последний запрос сегодня, 11:05</span></div>
+              <div class="quota">
+                <div class="q"><div class="ql danger"><span class="lab">Сутки <span class="over">· исчерпана</span></span><span class="val"><span class="est">≈</span> 4,0 млн <span class="lim">/ 4 млн</span></span></div><div class="pbar est danger"><i style="width:100%"></i></div></div>
+                <div class="q"><div class="ql warn"><span class="lab">Месяц</span><span class="val"><span class="est">≈</span> 96,2 млн <span class="lim">/ 120 млн</span></span></div><div class="pbar est warn"><i style="width:80.2%"></i></div></div>
+              </div>
+              <div class="kacts"><button class="btn ghost xs" data-open="limits">Изменить лимиты</button><button class="btn ghost xs danger" data-open="revoke">Отозвать</button></div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== Спецификация ===================== -->
+  <section class="spec">
+    <h2>Компонентная спецификация</h2>
+    <p>Полная версия с текстами и токенами — в <code>local-model-external-access-v1-proposal.md</code>. Здесь — короткая шпаргалка для сборки.</p>
+
+    <h3>Из чего собрано</h3>
+    <table>
+      <thead><tr><th>Блок</th><th>Контролы</th><th>Ключевое</th></tr></thead>
+      <tbody>
+        <tr><td>Переключатель вкладок</td><td><code>InlineSegmented</code> size sm</td><td>5 вкладок: LLM · Медиа · Стенды · Встречи · Доступ. Узкая лента (&lt;380) — неактивные без подписи. Активная — <code>C.accentLight</code>/<code>C.accent</code>.</td></tr>
+        <tr><td>Подключение</td><td>Card + <code>IconButton</code> + mono-значения</td><td>Три строки: Anthropic, OpenAI, модель. Копирование — <code>navigator.clipboard</code>, на 1,5 с иконка меняется на <code>Check</code> и цвет <code>C.successText</code>.</td></tr>
+        <tr><td>Ключи площадок</td><td>Card, <code>Badge</code>, <code>Button</code>, <code>ProgressBar</code></td><td>Карточка на ключ. Имя + статус, префикс, даты, две полосы расхода, действия. Отозванный — нейтральный бейдж, приглушённый расход, без действий.</td></tr>
+        <tr><td>Выдача ключа</td><td><code>Modal</code> 440, <code>TextField</code>, <code>Field</code>, <code>Notice</code></td><td>Имя обязательно; лимиты — необязательные целые. Суточный ≤ месячного. Ошибки — под полем, <code>C.dangerText</code>.</td></tr>
+        <tr><td>Секрет</td><td><code>Modal</code> 440, <code>Notice warning</code>, mono-блок, <code>Button</code></td><td>Показывается один раз. Копирование — кнопка и иконка в блоке. «Готово» закрывает и обновляет список.</td></tr>
+        <tr><td>Отзыв</td><td><code>ConfirmDialog</code> 380, danger</td><td>Имя и префикс в факте. Кнопка «Отозвать» — <code>C.danger</code>.</td></tr>
+        <tr><td>Лимиты</td><td><code>Modal</code> 440, два <code>TextField</code></td><td>Предзаполнены. Если новый месячный лимит меньше израсходованного — <code>Notice warning</code> «запросы остановятся сразу».</td></tr>
+        <tr><td>Пусто / ошибка</td><td><code>EmptyState</code> compact inline, <code>Notice danger</code></td><td>Пусто: «Ключей пока нет» + «Выдать ключ». Ошибка списка: «Не удалось загрузить ключи» + «Повторить».</td></tr>
+        <tr><td>Движок недоступен</td><td><code>Notice warning</code> + <code>Button ghost</code></td><td>Баннер над списком, ключи и лимиты остаются рабочими. «Проверить снова» дёргает существующий опрос стенда.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Состояния строки ключа</h3>
+    <ul>
+      <li><b>Активен</b> — <code>Badge success</code> с точкой; действия «Изменить лимиты» и «Отозвать».</li>
+      <li><b>Отозван</b> — <code>Badge neutral</code> с точкой, фон <code>C.bgInsetSoft</code>, расход <code>C.textMuted</code>, действий нет.</li>
+      <li><b>Оценка</b> — перед числом «≈», полоса пунктиром (<code>ProgressBar estimate</code>).</li>
+      <li><b>Предел</b> — 80–99 % warning, 100 % danger; у «Суток»/«Месяца» приписка «· исчерпана».</li>
+      <li><b>Без лимита</b> — вместо «/ N» — «· без лимита», полосы нет.</li>
+    </ul>
+
+    <h3>Токены</h3>
+    <p><b>Цвета:</b> <code>C.bgMain</code>, <code>C.bgPanel</code>, <code>C.bgWhite</code>, <code>C.bgInset</code>, <code>C.bgInsetSoft</code>, <code>C.bgSelected</code>, <code>C.textHeading</code>, <code>C.textPrimary</code>, <code>C.textSecondary</code>, <code>C.textMuted</code>, <code>C.accent</code>, <code>C.accentLight</code>, <code>C.onAccent</code>, <code>C.border</code>, <code>C.borderLight</code>, <code>C.track</code>, <code>C.progressTrack</code>, <code>C.success</code>, <code>C.successBg</code>, <code>C.successText</code>, <code>C.warning</code>, <code>C.warningBg</code>, <code>C.warningText</code>, <code>C.danger</code>, <code>C.dangerBg</code>, <code>C.dangerText</code>, <code>C.dangerBorder</code>, <code>C.info</code>, <code>C.infoBg</code>, <code>C.overlay</code>.</p>
+    <p><b>Шкалы:</b> <code>FS.xxs/xs/sm/base/md/lg/h2</code>, <code>SP.xs/sm/md/lg/xl</code>, <code>R.sm/md/lg/xl/xxl/modal/sheet/max/full</code>, <code>SHADOW.island/modal/sheet/focus/thumb</code>, <code>MODAL_W.form/confirm</code>, <code>ICON_SIZE.xs/sm</code>, <code>ICON_STROKE</code>, <code>ISLAND.headerH</code>.</p>
+
+    <h3>Тексты</h3>
+    <p>Все строки — по-русски, с «ё». Ключевые: «Подключение», «Площадка подключается по адресу и ключу — без нашей веб-морды.», «Ключи площадок», «Выдать ключ», «Активен», «Отозван», «Сутки», «Месяц», «исчерпана», «без лимита», «Изменить лимиты», «Отозвать», «Ключей пока нет», «Движок недоступен», «Ключ показывается один раз», «Скопировать ключ», «Готово», «Новый ключ доступа», «Лимит за месяц (токенов)», «Лимит за сутки (токенов)», «Пусто — без ограничения», «Создать ключ», «Отозвать ключ?», «Лимиты ключа», «Сохранить».</p>
+  </section>
+
+</main>
+
+<!-- Оверлей интерактивных модалок -->
+<div class="ovl" role="dialog" aria-modal="true"></div>
+
+<script>
+(function () {
+  // Переключение темы макета
+  document.querySelectorAll('[data-theme-btn]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      document.documentElement.setAttribute('data-theme', btn.dataset.themeBtn);
+      document.querySelectorAll('[data-theme-btn]').forEach(function (b) { b.classList.toggle('on', b === btn); });
+    });
+  });
+
+  // Копирование: иконка меняется на галочку, у текстовой кнопки — подпись «Скопировано»
+  function wireCopy(root) {
+    root.querySelectorAll('.copy').forEach(function (btn) {
+      if (btn.dataset.wired) return;
+      btn.dataset.wired = '1';
+      btn.addEventListener('click', function () {
+        var text = btn.dataset.copy || '';
+        var done = function () {
+          var use = btn.querySelector('use');
+          var prev = use ? use.getAttribute('href') : null;
+          if (use) use.setAttribute('href', '#i-check');
+          btn.classList.add('ok');
+          btn.title = 'Скопировано';
+          setTimeout(function () {
+            if (use && prev) use.setAttribute('href', prev);
+            btn.classList.remove('ok');
+            btn.title = btn.dataset.label || 'Скопировать';
+          }, 1500);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done).catch(done);
+        } else { done(); }
+      });
+    });
+    root.querySelectorAll('.copytext').forEach(function (btn) {
+      if (btn.dataset.wired) return;
+      btn.dataset.wired = '1';
+      btn.addEventListener('click', function () {
+        var text = btn.dataset.copy || '';
+        var label = btn.querySelector('span');
+        var use = btn.querySelector('use');
+        var prev = use ? use.getAttribute('href') : null;
+        var done = function () {
+          if (label) label.textContent = 'Скопировано';
+          if (use) use.setAttribute('href', '#i-check');
+          btn.classList.add('copied');
+          setTimeout(function () {
+            if (label) label.textContent = 'Скопировать ключ';
+            if (use && prev) use.setAttribute('href', prev);
+            btn.classList.remove('copied');
+          }, 1500);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done).catch(done);
+        } else { done(); }
+      });
+    });
+  }
+  wireCopy(document);
+
+  // Интерактивные модалки: клонируем карточку из раздела «Модалки» в оверлей
+  var ovl = document.querySelector('.ovl');
+  function closeModal() { ovl.classList.remove('open'); ovl.innerHTML = ''; }
+  function openModal(name) {
+    var src = document.querySelector('[data-modal="' + name + '"]');
+    if (!src) return;
+    var clone = src.cloneNode(true);
+    ovl.innerHTML = '';
+    ovl.appendChild(clone);
+    ovl.classList.add('open');
+    var x = clone.querySelector('.mx');
+    if (x) x.addEventListener('click', closeModal);
+    wireCopy(clone);
+  }
+  document.addEventListener('click', function (e) {
+    var open = e.target.closest && e.target.closest('[data-open]');
+    if (open) { e.preventDefault(); openModal(open.dataset.open); return; }
+    if (e.target === ovl) closeModal();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && ovl.classList.contains('open')) closeModal();
+  });
+})();
+</script>
+</body>
+</html>

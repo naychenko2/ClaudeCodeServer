@@ -1,0 +1,456 @@
+// Блок «Ключи медиа» вкладки «Доступ» (Д3). Проверяем смысл, а не косметику:
+// рендер строки и состояний (список/пусто/загрузка/ошибка/отозванный), выпуск с показом
+// секрета ОДИН раз и лимитом тем же запросом, сохранение частоты, отзыв с подтверждением,
+// выключенные типы (видео/аудио — тумблеры недоступны), проверка связи с признаком движка.
+//
+// Окружение — node + linkedom, как в соседних .test.tsx (MediaGatewaySection.test.tsx):
+// createPortal — pass-through, содержимое модалок inline. Секреты в тестах — фиктивные.
+
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { parseHTML } from 'linkedom';
+import type { MediaGatewayInstallation } from './types';
+
+const { window: win, document: doc } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+Object.assign(win, {
+  matchMedia: () => ({
+    matches: false, addEventListener: () => {}, removeEventListener: () => {},
+    addListener: () => {}, removeListener: () => {},
+  }),
+});
+// React решает, навешивать ли слушателя «input», по isEventSupported: 'oninput' in document.
+// В linkedom его нет — без этого шима onChange не срабатывает ни на одном поле
+(doc as unknown as { oninput?: unknown }).oninput = null;
+vi.stubGlobal('window', win);
+vi.stubGlobal('document', doc);
+vi.stubGlobal('navigator', { language: 'ru-RU', onLine: true, userAgent: 'node' });
+vi.stubGlobal('HTMLElement', win.HTMLElement);
+vi.stubGlobal('Node', win.Node);
+vi.stubGlobal('Event', win.Event);
+vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+// api мокаем целиком: блок знает только mediaGateway- и localMedia-ручки
+const m = vi.hoisted(() => ({
+  list: vi.fn<() => Promise<MediaGatewayInstallation[]>>(),
+  issue: vi.fn<(name: string, rpm?: number) => Promise<{ installation: MediaGatewayInstallation; key: string }>>(),
+  revoke: vi.fn<(id: string) => Promise<{ ok: boolean }>>(),
+  setLimits: vi.fn<(id: string, patch: Record<string, unknown>) => Promise<MediaGatewayInstallation>>(),
+  check: vi.fn<() => Promise<Record<string, unknown>>>(),
+}));
+vi.mock('../../lib/api', () => ({ api: {
+  mediaGateway: {
+    installations: () => m.list(),
+    issue: (name: string, rpm?: number) => m.issue(name, rpm),
+    revoke: (id: string) => m.revoke(id),
+    setLimits: (id: string, patch: Record<string, unknown>) => m.setLimits(id, patch),
+  },
+  localMedia: { check: () => m.check() },
+} }));
+
+// Модалки — порталы в body: в тесте содержимое становится inline
+vi.mock('react-dom', async orig => ({
+  ...(await orig<typeof import('react-dom')>()),
+  createPortal: (n: unknown) => n,
+}));
+
+// react, react-dom и компонент импортируются после стабов (порядок — как в
+// MediaGatewaySection.test.tsx:59-65): canUseDOM вычисляется на загрузке react-dom
+const { act, createElement } = await import('react');
+const { createRoot } = await import('react-dom/client');
+const { MediaKeysCard } = await import('./MediaKeysCard');
+
+const usage = (over: Record<string, unknown> = {}) => ({
+  totalRuns: 1284, runsLast24Hours: 412,
+  runsByKind: { image: 1284 }, runsLast24HoursByKind: { image: 412 },
+  averageRunSeconds: 18, lastUsedAt: null,
+  ...over,
+});
+
+const inst = (over: Partial<MediaGatewayInstallation> = {}): MediaGatewayInstallation => ({
+  id: 'i1',
+  name: 'Стенд RR · Selectel',
+  prefix: 'mgw_7f3a6c2e',
+  createdAt: '2026-12-08T10:00:00Z',
+  revokedAt: null,
+  revoked: false,
+  limits: { maxRequestsPerMinute: 300, maxConcurrentRequests: 4, allowedKinds: ['image'] },
+  usage: usage(),
+  ...over,
+});
+
+const mounted: { root: ReturnType<typeof createRoot>; host: HTMLElement }[] = [];
+
+async function renderCard() {
+  const host = doc.createElement('div');
+  doc.getElementById('root')!.appendChild(host);
+  const root = createRoot(host);
+  mounted.push({ root, host });
+  await act(async () => {
+    root.render(createElement(MediaKeysCard, { isMobile: false }));
+  });
+  await act(async () => { await Promise.resolve(); });
+  return host;
+}
+
+afterEach(() => {
+  for (const { root, host } of mounted.splice(0, mounted.length)) {
+    act(() => { root.unmount(); });
+    host.remove();
+  }
+  vi.clearAllMocks();
+});
+
+// Кнопка по видимой подписи (trim)
+const btn = (label: string) =>
+  Array.from(doc.querySelectorAll('button')).find(b => (b.textContent ?? '').trim() === label);
+
+const btnById = (id: string) => doc.querySelector(`[data-testid="${id}"]`);
+
+async function click(el: HTMLElement) {
+  await act(async () => { el.click(); });
+  await act(async () => { await Promise.resolve(); });
+}
+
+// Ввод в TextField: сеттер прототипа, а не el.value — React оборачивает аксессор
+// экземпляра своим value-tracker и прямую запись не замечает
+async function typeIn(el: HTMLElement, value: string) {
+  const desc = Object.getOwnPropertyDescriptor(
+    (win as unknown as { HTMLInputElement: { prototype: object } }).HTMLInputElement.prototype, 'value');
+  if (desc?.set) desc.set.call(el, value); else el.value = value;
+  await act(async () => { el.dispatchEvent(new win.Event('input', { bubbles: true })); });
+}
+
+// Кнопка confirm открытого диалога: внутри модальной карточки — строка списка носит
+// ту же подпись, поэтому ищем не по всему документу, а в карточке Modal
+const confirmBtn = (label: string) =>
+  Array.from(doc.querySelectorAll('.cc-modal-card button')).find(b => (b.textContent ?? '').trim() === label);
+
+// Заголовок-кнопка строки аккордеона
+const rowHead = (id: string) =>
+  doc.querySelector(`[data-testid="mgk-row-${id}"] button[aria-expanded]`) as HTMLElement;
+
+describe('рендер блока и состояний', () => {
+  it('строка: имя, статус, дата и генерации за сутки', async () => {
+    m.list.mockResolvedValue([inst()]);
+    const host = await renderCard();
+    const text = host.textContent ?? '';
+    expect(text).toContain('Ключи медиа');
+    expect(text).toContain('Стенд RR · Selectel');
+    expect(text).toContain('Активен');
+    expect(text).toContain('создан 8 дек');
+    expect(text).toContain('412');
+    expect(text).toContain('генераций за сутки');
+    // Адрес шлюза с копированием
+    expect(text).toContain('/api/media-gw');
+  });
+
+  it('пусто: пояснение про картинки и единственный CTA «Выдать ключ»', async () => {
+    m.list.mockResolvedValue([]);
+    const host = await renderCard();
+    const text = host.textContent ?? '';
+    expect(text).toContain('Ключей медиа пока нет');
+    expect(text).toContain('Один ключ — одна инсталляция');
+    // Единственный CTA — внутри EmptyState; в шапке карточки его нет (хвосты R-Д1)
+    const issueButtons = Array.from(doc.querySelectorAll('button'))
+      .filter(b => (b.textContent ?? '').trim() === 'Выдать ключ');
+    expect(issueButtons.length).toBe(1);
+  });
+
+  it('загрузка: скелетоны и неактивная кнопка выпуска', async () => {
+    // Висющий промис: список не пришёл — блок в состоянии загрузки
+    m.list.mockReturnValue(new Promise(() => {}));
+    const host = await renderCard();
+    expect(host.querySelectorAll('.cc-skeleton').length).toBe(2);
+    const headerBtn = Array.from(doc.querySelectorAll('button'))
+      .find(b => (b.textContent ?? '').trim() === 'Выдать ключ');
+    expect(headerBtn, 'кнопка выпуска в шапке').toBeTruthy();
+    expect((headerBtn as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('ошибка: Notice danger с причиной и «Повторить» внутри карточки', async () => {
+    m.list.mockRejectedValue(new Error('Сервер не ответил'));
+    const host = await renderCard();
+    const text = host.textContent ?? '';
+    expect(text).toContain('Не удалось загрузить ключи медиа');
+    expect(text).toContain('Сервер не ответил');
+    expect(btn('Повторить'), 'кнопка «Повторить»').toBeTruthy();
+  });
+
+  it('отозванный: нейтральная строка, раскрытие только чтение', async () => {
+    m.list.mockResolvedValue([inst({
+      revoked: true, revokedAt: '2026-12-05T14:32:00Z',
+    })]);
+    const host = await renderCard();
+    expect(host.textContent ?? '').toContain('Отозван');
+    await click(rowHead('i1'));
+    const row = doc.querySelector('[data-testid="mgk-row-i1"]')!;
+    const text = row.textContent ?? '';
+    // маска и дата отзыва есть
+    expect(text).toContain('mgw_7f3a6c2e…');
+    expect(text).toContain('отозван');
+    // лимитов, типов и действий нет — настраивать нечего
+    expect(row.querySelector('[data-testid="mgk-save-i1"]')).toBeNull();
+    expect(row.querySelector('[data-testid="mgk-check-i1"]')).toBeNull();
+    expect(row.querySelector('[data-testid="mgk-revoke-i1"]')).toBeNull();
+    expect(text).not.toContain('Запросов в минуту');
+    // статистика остаётся — по ней видно вклад инсталляции
+    expect(text).toContain('Статистика');
+  });
+
+  it('старая запись без метки: маска «mgw_…» с пояснением', async () => {
+    m.list.mockResolvedValue([inst({ prefix: null })]);
+    const host = await renderCard();
+    await click(rowHead('i1'));
+    const text = doc.querySelector('[data-testid="mgk-row-i1"]')!.textContent ?? '';
+    expect(text).toContain('mgw_…');
+    expect(text).toContain('ключ выпущен до перехода на префиксы');
+  });
+
+  it('аккордеон: раскрыт один ключ за раз', async () => {
+    m.list.mockResolvedValue([inst(), inst({ id: 'i2', name: 'Домашний узел' })]);
+    await renderCard();
+    await click(rowHead('i1'));
+    expect(doc.querySelector('#mgk-body-i1')).toBeTruthy();
+    await click(rowHead('i2'));
+    expect(doc.querySelector('#mgk-body-i1'), 'первый закрылся').toBeNull();
+    expect(doc.querySelector('#mgk-body-i2')).toBeTruthy();
+  });
+});
+
+describe('раскрытие активного ключа', () => {
+  it('маска, статистика, лимиты, типы и действия на месте', async () => {
+    m.list.mockResolvedValue([inst()]);
+    await renderCard();
+    await click(rowHead('i1'));
+    const row = doc.querySelector('[data-testid="mgk-row-i1"]')!;
+    const text = row.textContent ?? '';
+    // маска — метка, не срез секрета
+    expect(text).toContain('mgw_7f3a6c2e…');
+    expect(text).toContain('полностью не показывается');
+    // статистика: три плитки и строка по типам
+    expect(text).toContain('Всего');
+    expect(text).toContain('За сутки');
+    expect(text).toContain('Среднее время');
+    expect(text).toContain('18 с');
+    expect(text).toContain('изображения');
+    // лимиты: поле частоты и факт одновременности
+    expect(row.querySelector('input[aria-label="Запросов в минуту"]')).toBeTruthy();
+    expect(text).toContain('до 4 задач');
+    // типы моделей
+    expect(text).toContain('Изображения');
+    expect(text).toContain('Появится позже');
+    // действия
+    expect(row.querySelector('[data-testid="mgk-check-i1"]')).toBeTruthy();
+    expect(row.querySelector('[data-testid="mgk-revoke-i1"]')).toBeTruthy();
+  });
+});
+
+describe('выпуск ключа', () => {
+  it('секрет показывается ровно один раз; лимит уходит тем же запросом', async () => {
+    m.list.mockResolvedValue([]);
+    m.issue.mockResolvedValue({ installation: inst(), key: 'mgw_7f3a6c2e_FAKE_secret_1' });
+    const host = await renderCard();
+
+    // Выпуск из пустого состояния (единственный CTA — в EmptyState)
+    await click(btn('Выдать ключ') as HTMLElement);
+    const nameInput = doc.querySelector('input[aria-label="Название инсталляции"]');
+    expect(nameInput, 'форма выпуска открылась').toBeTruthy();
+    await typeIn(nameInput as HTMLElement, 'Стенд RR · Selectel');
+    const rpmInput = doc.querySelector('input[aria-label="Запросов в минуту"]');
+    expect(rpmInput, 'поле частоты в форме выпуска').toBeTruthy();
+    await typeIn(rpmInput as HTMLElement, '120');
+    await click(confirmBtn('Выпустить ключ') as HTMLElement);
+    await act(async () => { await Promise.resolve(); });
+
+    // Имя и лимит — ОДНИМ запросом (решение 16): отдельного PUT не было
+    expect(m.issue).toHaveBeenCalledWith('Стенд RR · Selectel', 120);
+
+    // Ключ виден ровно один раз в DOM
+    const keyNode = doc.querySelector('[data-testid="mgk-secret"]');
+    expect(keyNode, 'модалка показа ключа открылась').toBeTruthy();
+    expect(keyNode!.textContent).toContain('mgw_7f3a6c2e_FAKE_secret_1');
+    expect((doc.body.textContent ?? '').split('mgw_7f3a6c2e_FAKE_secret_1').length - 1).toBe(1);
+
+    // Закрытие «Готово»: ключа в DOM больше нет
+    await click(btn('Готово') as HTMLElement);
+    await act(async () => { await Promise.resolve(); });
+    expect(doc.querySelector('[data-testid="mgk-secret"]')).toBeNull();
+    expect((doc.body.textContent ?? '').includes('mgw_7f3a6c2e_FAKE_secret_1')).toBe(false);
+    // Строка добавлена в список
+    expect(host.textContent ?? '').toContain('Стенд RR · Selectel');
+  });
+
+  it('пустое поле частоты — продуктовое умолчание: issue без rpm', async () => {
+    m.list.mockResolvedValue([]);
+    m.issue.mockResolvedValue({ installation: inst(), key: 'mgw_x_FAKE' });
+    await renderCard();
+    await click(btn('Выдать ключ') as HTMLElement);
+    await typeIn(doc.querySelector('input[aria-label="Название инсталляции"]') as HTMLElement, 'Узел');
+    await click(confirmBtn('Выпустить ключ') as HTMLElement);
+    await act(async () => { await Promise.resolve(); });
+    expect(m.issue).toHaveBeenCalledWith('Узел', undefined);
+  });
+
+  it('пустое имя — выпуск не идёт', async () => {
+    m.list.mockResolvedValue([]);
+    await renderCard();
+    await click(btn('Выдать ключ') as HTMLElement);
+    // Кнопка неактивна, пока имя пустое — confirmDisabled
+    const confirm = confirmBtn('Выпустить ключ') as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    expect(m.issue).not.toHaveBeenCalled();
+  });
+});
+
+describe('сохранение лимита частоты', () => {
+  it('«Сохранить» активна только при изменении; PUT — частичная правка', async () => {
+    m.list.mockResolvedValue([inst()]);
+    m.setLimits.mockResolvedValue(inst({ limits: { maxRequestsPerMinute: 120, maxConcurrentRequests: 4, allowedKinds: ['image'] } }));
+    await renderCard();
+    await click(rowHead('i1'));
+
+    const save = btnById('mgk-save-i1') as HTMLButtonElement;
+    // Без изменения значение не «грязное» — кнопка неактивна
+    expect(save.disabled).toBe(true);
+
+    const rpm = doc.querySelector('input[aria-label="Запросов в минуту"]') as HTMLInputElement;
+    await typeIn(rpm, '120');
+    expect((btnById('mgk-save-i1') as HTMLButtonElement).disabled).toBe(false);
+    await click(btnById('mgk-save-i1') as HTMLElement);
+    await act(async () => { await Promise.resolve(); });
+
+    // Частичная правка: одновременность не уходит в PATCH-теле
+    expect(m.setLimits).toHaveBeenCalledWith('i1', { maxRequestsPerMinute: 120 });
+  });
+
+  it('нечисловой или zero лимит — сохранение не идёт, ошибка под полем', async () => {
+    m.list.mockResolvedValue([inst()]);
+    await renderCard();
+    await click(rowHead('i1'));
+    const rpm = doc.querySelector('input[aria-label="Запросов в минуту"]') as HTMLInputElement;
+    await typeIn(rpm, '0');
+    await click(btnById('mgk-save-i1') as HTMLElement);
+    await act(async () => { await Promise.resolve(); });
+    expect(m.setLimits).not.toHaveBeenCalled();
+    expect((doc.querySelector('[data-testid="mgk-row-i1"]')!.textContent ?? ''))
+      .toContain('Лимит — целое число');
+  });
+});
+
+describe('отзыв ключа', () => {
+  it('подтверждение danger с именем и маской; revoke + перечитка списка', async () => {
+    m.list
+      .mockResolvedValueOnce([inst()])
+      .mockResolvedValueOnce([inst({ revoked: true, revokedAt: '2026-12-09T10:00:00Z' })]);
+    m.revoke.mockResolvedValue({ ok: true });
+    const host = await renderCard();
+    await click(rowHead('i1'));
+    await click(btnById('mgk-revoke-i1') as HTMLElement);
+
+    // Диалог подтверждения: имя и маска в факт-блоке
+    expect((doc.body.textContent ?? '')).toContain('Отозвать ключ?');
+    expect((doc.body.textContent ?? '')).toContain('Стенд RR · Selectel');
+    expect((doc.body.textContent ?? '')).toContain('mgw_7f3a6c2e…');
+
+    await click(confirmBtn('Отозвать') as HTMLElement);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(m.revoke).toHaveBeenCalledWith('i1');
+    // Список перечитан: строка перешла в «Отозван»
+    expect(host.textContent ?? '').toContain('Отозван');
+  });
+
+  it('без подтверждения revoke не вызывается', async () => {
+    m.list.mockResolvedValue([inst()]);
+    await renderCard();
+    await click(rowHead('i1'));
+    await click(btnById('mgk-revoke-i1') as HTMLElement);
+    // Диалог открыт, но confirm не нажат
+    expect(m.revoke).not.toHaveBeenCalled();
+  });
+});
+
+describe('типы моделей', () => {
+  it('видео и аудио выключены и недоступны: клик не меняет набор типов', async () => {
+    m.list.mockResolvedValue([inst()]);
+    await renderCard();
+    await click(rowHead('i1'));
+    const video = doc.querySelector('[aria-label="Типы моделей: видео, пока недоступно"]');
+    const audio = doc.querySelector('[aria-label="Типы моделей: аудио, пока недоступно"]');
+    expect(video, 'тумблер видео на месте').toBeTruthy();
+    expect(audio, 'тумблер аудио на месте').toBeTruthy();
+    expect((video as HTMLElement).getAttribute('aria-checked')).toBe('false');
+    await click(video as HTMLElement);
+    await click(audio as HTMLElement);
+    expect(m.setLimits).not.toHaveBeenCalled();
+    // Пояснение текстом, не только цветом
+    expect((doc.querySelector('[data-testid="mgk-row-i1"]')!.textContent ?? ''))
+      .toContain('Появится позже');
+  });
+
+  it('изображения — тумблер действует сразу: PUT с пустым набором', async () => {
+    m.list.mockResolvedValue([inst()]);
+    m.setLimits.mockResolvedValue(inst({ limits: { maxRequestsPerMinute: 300, maxConcurrentRequests: 4, allowedKinds: [] } }));
+    await renderCard();
+    await click(rowHead('i1'));
+    const images = doc.querySelector('[aria-label="Типы моделей: изображения"]');
+    expect((images as HTMLElement).getAttribute('aria-checked')).toBe('true');
+    await click(images as HTMLElement);
+    await act(async () => { await Promise.resolve(); });
+    expect(m.setLimits).toHaveBeenCalledWith('i1', { allowedKinds: [] });
+  });
+});
+
+describe('проверка связи', () => {
+  it('успех: шлюз отвечает, протокол, движок в работе, задержка', async () => {
+    m.list.mockResolvedValue([inst()]);
+    m.check.mockResolvedValue({
+      ok: true, engineOnline: true, latencyMs: 120, mode: 'gateway',
+      gatewayUrl: 'https://gw.example', version: '1', models: [], ops: [],
+    });
+    await renderCard();
+    await click(rowHead('i1'));
+    await click(btnById('mgk-check-i1') as HTMLElement);
+    await act(async () => { await Promise.resolve(); });
+    expect(m.check).toHaveBeenCalled();
+    const line = doc.querySelector('[data-testid="mgk-check-result"]');
+    expect(line, 'строка результата').toBeTruthy();
+    const text = line!.textContent ?? '';
+    expect(text).toContain('Шлюз отвечает');
+    expect(text).toContain('протокол v1');
+    expect(text).toContain('движок в работе');
+    expect(text).toContain('120 мс');
+  });
+
+  it('движок лёг, шлюз ответил: warning-строка, не ложный успех', async () => {
+    m.list.mockResolvedValue([inst()]);
+    // §Д2: ok равен готовности движка; при лежащем движке version уже пришёл
+    m.check.mockResolvedValue({
+      ok: false, engineOnline: false, latencyMs: 80, mode: 'gateway',
+      gatewayUrl: 'https://gw.example', version: '1',
+      reason: 'Шлюз ответил, но движок медиа недоступен',
+    });
+    await renderCard();
+    await click(rowHead('i1'));
+    await click(btnById('mgk-check-i1') as HTMLElement);
+    await act(async () => { await Promise.resolve(); });
+    const text = doc.querySelector('[data-testid="mgk-check-result"]')!.textContent ?? '';
+    expect(text).toContain('Шлюз на связи');
+    expect(text).toContain('движок не отвечает');
+    expect(text).not.toContain('движок в работе');
+  });
+
+  it('шлюз не ответил: danger-строка с причиной', async () => {
+    m.list.mockResolvedValue([inst()]);
+    m.check.mockResolvedValue({
+      ok: false, engineOnline: false, latencyMs: 5000, mode: 'gateway',
+      gatewayUrl: 'https://gw.example', reason: 'медиа-сервер недоступен',
+    });
+    await renderCard();
+    await click(rowHead('i1'));
+    await click(btnById('mgk-check-i1') as HTMLElement);
+    await act(async () => { await Promise.resolve(); });
+    const text = doc.querySelector('[data-testid="mgk-check-result"]')!.textContent ?? '';
+    expect(text).toContain('медиа-сервер недоступен');
+  });
+});

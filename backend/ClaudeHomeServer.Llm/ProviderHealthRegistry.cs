@@ -41,6 +41,13 @@ public sealed class ProviderHealthRegistry
 
     public ProviderHealthRegistry(TimeProvider? time = null) => _time = time ?? TimeProvider.System;
 
+    // Минимум паузы по известному сроку провайдера (инцидент 2026-12-08): мусорный/нулевой
+    // Retry-After не должен давать нулевую паузу — иначе следующий ход стартовал бы на только
+    // что отвергнувшем нас эндпоинте. 15 с согласованы с боевым порогом AbortRetryDelayMs
+    // (прод-конфиг): известный срок меньше порога обрыва до нас обычно не доходит — CLI
+    // переживает короткую паузу сам.
+    public const int MinRateLimitCooldownSeconds = 15;
+
     // (дедлайн кулдауна, его причина). Причина хранится, чтобы стартовая подмена показала
     // пользователю каноническую формулировку («Исчерпан лимит» вместо «Эндпоинт недоступен»),
     // а не универсальную — исчерпанная квота и мёртвый эндпоинт лечатся по-разному.
@@ -63,14 +70,45 @@ public sealed class ProviderHealthRegistry
     public void MarkAuthDead(string? key)
         => MarkUntil(key, AuthCooldownMinutes, FallbackErrorClass.AuthFailure);
 
+    // Пауза аккаунта по RateLimit с известным сроком провайдера (инцидент 2026-12-08, OpenCode Go:
+    // 429 с Retry-After 6 с клампился к фиксированным 5 минутам, и пять минут ВСЕ ходы инстанса
+    // пропускали живого провайдера). Пауза = срок провайдера, клампнутый [15 с; CooldownMinutes]:
+    // минимум — мусорный Retry-After не даёт нулевой паузы, потолок — окно запросов дольше 5 минут
+    // не живёт, а всё, что просит дольше, — фактически исчерпание (UsageLimit-масштаб), оно и
+    // классифицируется UsageLimit. Без срока — прежние CooldownMinutes.
+    public void MarkRateLimited(string? key, DateTimeOffset? untilUtc = null)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return;
+        var now = _time.GetUtcNow();
+        var until = untilUtc is not { } u
+            ? now.AddMinutes(CooldownMinutes)
+            : ClampRateLimitUntil(now, u);
+        MarkEntry(key, until, FallbackErrorClass.RateLimit);
+    }
+
+    // Кламп дедлайна в границы [now + Min…сек; now + CooldownMinutes].
+    private DateTimeOffset ClampRateLimitUntil(DateTimeOffset now, DateTimeOffset untilUtc)
+    {
+        var min = now.AddSeconds(MinRateLimitCooldownSeconds);
+        var max = now.AddMinutes(CooldownMinutes);
+        if (untilUtc < min) return min;
+        if (untilUtc > max) return max;
+        return untilUtc;
+    }
+
     // Отметку только продлеваем: наблюдения приходят лишь на ошибках, поэтому короткий кулдаун
     // «эндпоинт прилёг» не должен обрезать уже стоящий длинный кулдаун исчерпанной квоты —
     // вместе с дедлайном сохраняем и его причину (более длинное наблюдение важнее).
+    private void MarkEntry(string? key, DateTimeOffset until, FallbackErrorClass reason)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return;
+        _entries.AddOrUpdate(key, (until, reason), (_, prev) => prev.Until > until ? prev : (until, reason));
+    }
+
     private void MarkUntil(string? key, int minutes, FallbackErrorClass reason)
     {
         if (string.IsNullOrWhiteSpace(key)) return;
-        var until = _time.GetUtcNow().AddMinutes(minutes);
-        _entries.AddOrUpdate(key, (until, reason), (_, prev) => prev.Until > until ? prev : (until, reason));
+        MarkEntry(key, _time.GetUtcNow().AddMinutes(minutes), reason);
     }
 
     // Снять кулдаун успешной попыткой на этом провайдере (ADR-007 §4.3). TTL — это верхняя

@@ -25,6 +25,7 @@ namespace ClaudeHomeServer.Tests.Services;
 /// обращений к состоянию хода. Подсказки в системном промпте под запрет не попадают — они
 /// в сигнатуру не входят и меняться от хода к ходу могут.
 /// </summary>
+[Trait("Category", "Invariant")]
 public class McpToolsetStabilityTests
 {
     // ClaudeSession.cs переехал при выносе вертикали Llm (мерж e9bd6f74):

@@ -149,5 +149,9 @@ public sealed class ImageEditorSubsystem : IAppSubsystem
             Inner.GetHistoryAsync(sessionId);
 
         public bool SetWikiMark(string sessionId, string? mark) => Inner.SetWikiMark(sessionId, mark);
+
+        // В2-W1 (Major 1, вердикт R-В2-W1): обёртка делегирует боевому каталогу —
+        // DIM-заглушки в интерфейсе больше нет, ленивый резолв обязан пробросить вопрос.
+        public bool HasPendingMessage(string sessionId) => Inner.HasPendingMessage(sessionId);
     }
 }

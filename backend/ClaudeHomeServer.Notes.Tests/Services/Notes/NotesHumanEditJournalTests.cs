@@ -938,6 +938,7 @@ public class NotesHumanEditJournalTests : IDisposable
         public Task<IReadOnlyList<StoredMessage>> GetHistoryAsync(string sessionId) =>
             Task.FromResult<IReadOnlyList<StoredMessage>>([]);
         public bool SetWikiMark(string sessionId, string? mark) => false;
+        public bool HasPendingMessage(string sessionId) => false;
     }
 
     // Мост задач — заглушка: «задач из заметки» здесь нет (GetBySourceNote пуст),

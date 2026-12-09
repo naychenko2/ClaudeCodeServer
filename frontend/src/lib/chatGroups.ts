@@ -230,6 +230,7 @@ export function groupByFeatures(
   chats: Session[],
   index: FeaturesIndex,
   sortOrder: ChatSortOrder = 'newest',
+  opts?: { excludeIds?: ReadonlySet<string> },
 ): FeatureChatGroup[] {
   const byId = new Map(chats.map(c => [c.id, c]));
   const known = new Set(index.features.map(f => f.featureId));
@@ -266,8 +267,12 @@ export function groupByFeatures(
 
   // 1, 5. Разбивка по группам (ключ — featureId, null = «Без фичи»): мультифичевый
   // чат попадает в каждую свою группу ровно один раз.
+  // F2 (решение Андрея, 07.12): excludeIds (закреплённые, ушедшие в секцию
+  // «Закреплённые») в группы не идут, но resolve и родители (byId, groupsOf выше)
+  // считаются по ПОЛНОМУ входу — дети исключённого не теряют свою группу родителя.
   const byGroup = new Map<string | null, Session[]>();
   for (const c of chats) {
+    if (opts?.excludeIds?.has(c.id)) continue;
     const gs = groupsOf.get(c.id) ?? [];
     if (gs.length === 0) {
       const bucket = byGroup.get(null);
@@ -301,6 +306,19 @@ export function groupByFeatures(
     groups.push({ feature: null, title: 'Без фичи', sessions: withEffectiveParent(rest, null) });
   }
   return groups;
+}
+
+// F2 (решение Андрея, 07.12): закреплённые чаты режима «Фичи» — секция «Закреплённые»
+// над всеми секциями фич. Закреплённые МИНУС ключевые чаты любой фичи индекса
+// (закреплённый ключевой остаётся первым в группе своей фичи и в «Закреплённые»
+// не попадает — п. 3 решения). Сортировка как sortChatsFlat (все закреплённые —
+// фактически по дате из sortKeyOf). Фильтры чата к секции применяются вызывающим
+// (SessionList рисует только matchesFilters). Чистая функция.
+export function featurePinnedChats(
+  chats: Session[], index: FeaturesIndex, sortOrder: ChatSortOrder = 'newest',
+): Session[] {
+  const keyIds = new Set(index.features.map(f => f.keySessionId).filter((id): id is string => !!id));
+  return sortChatsFlat(chats.filter(c => c.isPinned && !keyIds.has(c.id)), sortOrder);
 }
 
 // === Заголовок группы фичи (макет features-overview.html, .fgh) ===
@@ -656,9 +674,13 @@ export function featureGroupTreeRows(
     bgWorkIds?: ReadonlySet<string>;
   },
 ): ChatTreeRowData[] {
+  // F2 (решение Андрея, 07.12, п. 2): ключевой чат виден в своей группе ПЕРВЫМ
+  // при любых фильтрах (статус, происхождение, персона, теги, поиск, «показать
+  // только», архивный срез) — isVisible его не отсекает. Группа целиком скрывается
+  // по-прежнему: это решение вызывающего (группа в секции не рисуется).
   const visible = exposedIds
-    ? (c: Session) => opts.isVisible(c) && exposedIds.has(c.id)
-    : opts.isVisible;
+    ? (c: Session) => (c.id === keyId || opts.isVisible(c)) && exposedIds.has(c.id)
+    : (c: Session) => c.id === keyId || opts.isVisible(c);
   let rows = buildChatTreeRows(sessions, {
     isVisible: visible,
     collapsedIds: opts.collapsedIds,

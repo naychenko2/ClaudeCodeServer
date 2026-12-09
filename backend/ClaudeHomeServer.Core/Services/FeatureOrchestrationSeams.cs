@@ -46,3 +46,62 @@ public interface IKeyChatCardSender
 {
     Task<bool> TrySendAsync(string sessionId, string text);
 }
+
+// Эскалация сторожа фичи (В2-W2, orchestrator-guard): публикация карточки FeatureStalled
+// в ключевой чат фичи и гашение открытой карточки по id. Реализация — в Main поверх ядра
+// штаба (хук EscalationRaiser даёт карточку + уведомление + push; гашение — тем же ядром
+// ResolveEscalationAsync с CAS, что у кнопки человека). false — не удалось.
+public interface IFeatureEscalationChannel
+{
+    // Опубликовать карточку остановки фичи в чат. false — чата нет или публикация не удалась:
+    // признак «эскалировано» сторож в этом случае не ставит и попытается снова на следующем тике.
+    Task<bool> PublishAsync(string sessionId, TeamEscalation card);
+
+    // Погасить открытую карточку по id тем же ядром CAS (ResolveEscalationAsync): у сторожа —
+    // гашение по факту сдвига фичи (правило Ф1), подпись «Снят штабом: <note>». false —
+    // карточки нет или она уже погашена.
+    Task<bool> ResolveByIdAsync(string sessionId, string escalationId, string note);
+}
+
+// Действия человека по карточке FeatureStalled («Продолжить», «Пауза», «Взять вручную»):
+// реализация — в вертикали Tasks (FeatureWatchService — он владеет состоянием сторожа),
+// вызов — из Main (TeamDecisionService) ПОСЛЕ выигранного CAS ядра. Вертикаль Tasks на
+// Main/Team не ссылается.
+public interface IFeatureStallActionHandler
+{
+    // actionId — id кнопки карточки (continue | pause | take_manual); featureId — id эпика
+    // (поле TaskId карточки). Исключения глотает вызывающая сторона с логом — карточка
+    // уже погашена CAS'ом, ход-реакции у этого вида нет.
+    Task HandleAsync(string ownerId, string featureId, string escalationId, string actionId);
+}
+
+// Вердикт движка на пробуждение фичи (ADR-043 §4, шаг A3): Mine — движок пробуждение забрал
+// (штаб-фича: раздать следующую волну, гейт-карточку «Волна N закрыта» или таймаут волны);
+// NotMine — фича не движковая, вызывающий идёт дальше (общее напоминание).
+public enum FeatureWakeVerdict
+{
+    Mine,
+    NotMine,
+}
+
+// Шов движка фичи (ADR-043 §4, шаг A3): пробуждение (тик FeatureWatchService) спрашивает
+// движок, своя ли это фича. Реализация — в Main (Services/Team/TeamFeatureEngineWake.cs,
+// шаг C2C3); при выключенной Tasks — NoFeatureEngineWake (инвариант I9). В шаге A3 шов
+// ещё НЕ зовётся: без реализации поведение прежнее. Ошибка шва не валит BackgroundService:
+// вызывающая сторона логирует и считает ответ NotMine.
+public interface IFeatureEngineWake
+{
+    // Пробуждение фичи: ownerId — владелец, featureId — эпик, keySessionId — ключевой чат,
+    // nowUtc — момент тика. Движок для штаб-фичи решает сам (волна, гейт-карточка, таймаут
+    // волны), для остального — NotMine.
+    Task<FeatureWakeVerdict> WakeAsync(string ownerId, string featureId, string keySessionId, DateTime nowUtc);
+}
+
+// IFeatureEngineWake при выключенной подсистеме tasks (ADR-043 I9): фич нет — пробуждений
+// нет. Образец — NoFeatureChatLinks (заглушка регистрируется в CoreRegistration при
+// выключенной Tasks); настоящая реализация приедет с C2C3 (TeamFeatureEngineWake).
+public sealed class NoFeatureEngineWake : IFeatureEngineWake
+{
+    public Task<FeatureWakeVerdict> WakeAsync(string ownerId, string featureId, string keySessionId, DateTime nowUtc)
+        => Task.FromResult(FeatureWakeVerdict.NotMine);
+}

@@ -727,6 +727,7 @@ public class WikiSettingsControllerTests : IDisposable
         public Task<IReadOnlyList<StoredMessage>> GetHistoryAsync(string sessionId) =>
             Task.FromResult<IReadOnlyList<StoredMessage>>(History.TryGetValue(sessionId, out var h) ? h : []);
         public bool SetWikiMark(string sessionId, string? mark) => true;
+        public bool HasPendingMessage(string sessionId) => false;
     }
 
     // Модель тестов ручного запуска не зовётся вовсе (разбор подменён делегатом службы):

@@ -393,7 +393,9 @@ public class FeatureStartAccessTests : IClassFixture<TestWebApplicationFactory>
         var entry = dict[sessionId]!;
         typeof(SessionStore).GetMethod("NoteRunDelegation",
                 BindingFlags.NonPublic | BindingFlags.Static)!
-            .Invoke(null, [entry, depth, false, true]);
+            // Ф1: у NoteRunDelegation два новых хвостовых параметра (признаки хода-реакции) —
+            // здесь не ход-реакция, хвост по умолчанию.
+            .Invoke(null, [entry, depth, false, true, null, default(DateTime)]);
     }
 
     // Актор хода: entry из private _sessions + NoteTurnActor (по образцу TurnActorInherit).

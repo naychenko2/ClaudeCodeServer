@@ -1,0 +1,185 @@
+using ClaudeHomeServer.Services.Llm;
+using ClaudeHomeServer.Tests.Helpers;
+using FluentAssertions;
+
+namespace ClaudeHomeServer.Tests.Services;
+
+// Р29: единая точка «провайдер может провести ход» (LlmProviderAvailability.IsAvailable).
+// Ветка claude читает env и файл профиля — конструктор теста гасит CLAUDE_CODE_OAUTH_TOKEN
+// (сохранение/восстановление): xUnit внутри класса идёт последовательно, подмена env безопасна.
+public class LlmProviderAvailabilityTests : IDisposable
+{
+    private readonly string _tempDir;
+    private readonly string? _savedEnvToken;
+
+    public LlmProviderAvailabilityTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), "availability_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_tempDir);
+        _savedEnvToken = Environment.GetEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN");
+        Environment.SetEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN", null);
+    }
+
+    public void Dispose()
+    {
+        Environment.SetEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN", _savedEnvToken);
+        if (Directory.Exists(_tempDir)) Directory.Delete(_tempDir, recursive: true);
+    }
+
+    // Свежий сервис: реестр и пул строятся из одного конфига, профиль CLI — пустая
+    // temp-папка (TestConfig.Build подставил бы свою общую, но нам нужен свой каталог
+    // под проверки .credentials.json).
+    private LlmProviderAvailability Create(Dictionary<string, string?>? extra = null, string? profileDir = null)
+    {
+        var settings = new Dictionary<string, string?>
+        {
+            ["DataPath"] = Path.Combine(_tempDir, "projects.json"),
+            ["ClaudeUserProfileDir"] = profileDir ?? Path.Combine(_tempDir, "no-profile"),
+        };
+        foreach (var (k, v) in extra ?? []) settings[k] = v;
+        var config = TestConfig.Build(settings);
+        return new LlmProviderAvailability(
+            new LlmProviderRegistry(config),
+            new ClaudeSubscriptionPool(config),
+            config);
+    }
+
+    // Запись .credentials.json профиля в схеме claudeAiOauth.accessToken
+    // (как у SubscriptionOAuthUsageService.ReadProfileCreds).
+    private string WriteProfileCreds(string json)
+    {
+        var dir = Path.Combine(_tempDir, "profile-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, ".credentials.json"), json);
+        return dir;
+    }
+
+    // --- claude: без подписки недоступен (инцидент стенда RR: «Not logged in») ---
+
+    [Fact]
+    public void Claude_БезПодписки_Недоступен()
+    {
+        // Пустой пул, пустой профиль CLI, нет env-токена и Claude:OAuthToken
+        var svc = Create();
+        svc.IsAvailable("claude").Should().BeFalse();
+        // Регистр ключа не важен — та же ветка
+        svc.IsAvailable("CLAUDE").Should().BeFalse();
+    }
+
+    [Fact]
+    public void Claude_ПрофильБезТокена_Недоступен()
+    {
+        // Файл есть, но записи входа в нём нет (битый/пустой профиль) — fail-closed
+        var dir = WriteProfileCreds("""{"claudeAiOauth":{}}""");
+        Create(profileDir: dir).IsAvailable("claude").Should().BeFalse();
+    }
+
+    [Fact]
+    public void Claude_БитыйФайлПрофиля_Недоступен()
+    {
+        var dir = WriteProfileCreds("не-json");
+        Create(profileDir: dir).IsAvailable("claude").Should().BeFalse();
+    }
+
+    // --- claude: с подпиской/профилем доступен ---
+
+    [Fact]
+    public void Claude_СПодпискойПулаOAuth_Доступен()
+    {
+        var svc = Create(new() { ["ClaudeSubscriptions:second:OAuthToken"] = "tok-setup" });
+        svc.IsAvailable("claude").Should().BeTrue();
+    }
+
+    [Fact]
+    public void Claude_СПодпискойПулаApiKey_Доступен()
+    {
+        var svc = Create(new() { ["ClaudeSubscriptions:second:ApiKey"] = "sk-ant-test" });
+        svc.IsAvailable("claude").Should().BeTrue();
+    }
+
+    [Fact]
+    public void Claude_СЛогомПрофиля_Доступен()
+    {
+        // «claude login» в ClaudeUserProfileDir: .credentials.json с accessToken
+        var dir = WriteProfileCreds("""{"claudeAiOauth":{"accessToken":"at","refreshToken":"rt"}}""");
+        Create(profileDir: dir).IsAvailable("claude").Should().BeTrue();
+    }
+
+    [Fact]
+    public void Claude_ТокенИзEnv_Доступен()
+    {
+        Environment.SetEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN", "tok-env");
+        Create().IsAvailable("claude").Should().BeTrue();
+    }
+
+    [Fact]
+    public void Claude_ТокенИзКонфига_Доступен()
+    {
+        var svc = Create(new() { ["Claude:OAuthToken"] = "tok-cfg" });
+        svc.IsAvailable("claude").Should().BeTrue();
+    }
+
+    // --- CLI-провайдеры: ключ задан и включён ---
+
+    [Fact]
+    public void ПровайдерСКлючом_Доступен()
+    {
+        var svc = Create(new()
+        {
+            ["LlmProviders:freellmapi:DisplayName"] = "FreeLLM API",
+            ["LlmProviders:freellmapi:ApiKey"] = "fl-key",
+            ["LlmProviders:freellmapi:AnthropicBaseUrl"] = "https://api.example.com/anthropic",
+        });
+        svc.IsAvailable("freellmapi").Should().BeTrue();
+    }
+
+    [Fact]
+    public void ПровайдерСПустымКлючом_Недоступен()
+    {
+        // Запись без ApiKey (и не локальный) — Enabled=false: ход упал бы «Not logged in»
+        var svc = Create(new()
+        {
+            ["LlmProviders:glm:DisplayName"] = "GLM",
+            ["LlmProviders:glm:AnthropicBaseUrl"] = "https://api.z.ai/api/anthropic",
+        });
+        svc.IsAvailable("glm").Should().BeFalse();
+    }
+
+    [Fact]
+    public void НезнакомыйКлюч_Недоступен()
+    {
+        Create().IsAvailable("no-such-provider").Should().BeFalse();
+    }
+
+    [Fact]
+    public void ЛокальныйПровайдерБезКлюча_Доступен()
+    {
+        // Локальный движок без ключа ход провести может: BuildCliEnv подставляет
+        // заглушку LocalNoAuthToken (CLI на пустой строке отбивает «Not logged in»)
+        var svc = Create(new()
+        {
+            ["LlmProviders:local-qwen:IsLocal"] = "true",
+            ["LlmProviders:local-qwen:AnthropicBaseUrl"] = "http://127.0.0.1:8123",
+        });
+        svc.IsAvailable("local-qwen").Should().BeTrue();
+    }
+
+    // --- Кэш ветки claude: результат живёт CacheTtl (60 с), как кэш каталога ---
+
+    [Fact]
+    public void КэшВеткиClaude_ЛогинПослеПроверки_НеМеняетОтветДоTtl()
+    {
+        var dir = Path.Combine(_tempDir, "late-profile");
+        Directory.CreateDirectory(dir);
+        var svc = Create(profileDir: dir);
+
+        svc.IsAvailable("claude").Should().BeFalse();
+        // Логин появился ПОСЛЕ первой проверки — в пределах TTL ответ не пересчитывается
+        File.WriteAllText(Path.Combine(dir, ".credentials.json"),
+            """{"claudeAiOauth":{"accessToken":"at"}}""");
+        svc.IsAvailable("claude").Should().BeFalse();
+
+        // Новый экземпляр (рестарт/новый запрос после TTL) видит логин
+        Create(profileDir: dir).IsAvailable("claude").Should().BeTrue();
+    }
+}

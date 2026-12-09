@@ -17,6 +17,11 @@ public static class TestRunSummaryFormatter
     // объект в сообщении assert'а) иначе вытесняла все остальные детали (L-b ревью этапа 2)
     public const int MaxLineChars = 400;
 
+    // Строка сводки полного прогона решения на итерации (В2-G1): прогон не запрещается, но
+    // честно называется отклонением от процесса (docs/operations/testing.md, «Уровни прогона»)
+    internal const string FullRunNote = "Полный прогон решения до L2 — отклонение от процесса "
+        + "(docs/operations/testing.md, «Уровни прогона»).";
+
     // Escape-последовательности терминала: CSI (цвета «ESC[31m», курсор) и OSC (ссылки
     // «ESC]8;;…BEL»). Playwright кладёт цвета прямо в error.message JSON-отчёта, и
     // FORCE_COLOR=0 их не убирает — без вычистки модель и карточка видят «\u001b[2mexpect(»
@@ -48,7 +53,11 @@ public static class TestRunSummaryFormatter
         var trailer = r.ArtifactsPath is { } path ? $"\n\nАртефакты прогона: {path}/ ({ArtifactsNote(r)})." : "";
         var text = new Budget(maxBytes - Bytes(trailer));
         text.Add(Head(r, ceilingSeconds));
+        // Полный прогон решения без filter на итерации — отклонение от процесса (В2-G1):
+        // строка ставит прогон в противоречие с процессом, прогон не запрещается
+        if (r.FullSolutionRun && r.Refusal is null) text.Add("\n" + FullRunNote);
         if (r.Timings is { } timings) text.Add("\n" + TimingsLine(timings, r.Phase));
+        if (r.Timings?.Lanes is { Count: > 0 } lanes) text.Add("\n" + LanesLine(lanes));
 
         if (r.BuildErrors.Count > 0)
         {
@@ -106,6 +115,30 @@ public static class TestRunSummaryFormatter
             + (t.Shards > 1 ? $" (шардов параллельно: {t.Shards}{(t.ShardsReason is { } why ? $" — {why}" : "")})" : "");
     }
 
+    // «Полосы: A — 5 процессов, 84,3 с; H — 1 процесс, 213,4 с; N — 1 процесс, 5,2 с.»
+    // Незаконченные (гашение по потолку/отмене) и сбой запуска полосы — с перечнем и текстом
+    internal static string LanesLine(IReadOnlyList<TestLaneOutcome> lanes)
+    {
+        var line = "Полосы: " + string.Join("; ", lanes.Select(l =>
+            $"{l.Name} — {l.Processes} {ProcessesWord(l.Processes)}, {FormatElapsed(l.Elapsed)}")) + ".";
+        var unfinished = lanes.Where(l => l.Aborted).ToList();
+        if (unfinished.Count > 0)
+            line += $" Не закончены: {string.Join(", ", unfinished.Select(l => l.Name))}.";
+        var broken = lanes.Where(l => l.Error is not null).ToList();
+        if (broken.Count > 0)
+            line += " Сбой запуска полосы " + string.Join(", ", broken.Select(l => $"«{l.Name}»: {l.Error}")) + ".";
+        return line;
+    }
+
+    // 1 процесс, 2–4 процесса, 5+ процессов — для строки полос
+    private static string ProcessesWord(int n)
+    {
+        int m10 = n % 10, m100 = n % 100;
+        if (m10 == 1 && m100 != 11) return "процесс";
+        if (m10 is >= 2 and <= 4 && (m100 < 10 || m100 >= 20)) return "процесса";
+        return "процессов";
+    }
+
     // Что лежит в папке артефактов: упоминаем только то, что там правда есть (на ошибке
     // сборки TRX не появляется)
     private static string ArtifactsNote(TestRunResult r)
@@ -139,6 +172,11 @@ public static class TestRunSummaryFormatter
                 + (r.Kind == TestRunKind.Dotnet
                     ? "процесс погашен. Раздели прогон аргументом filter."
                     : "процесс погашен. Раздели прогон аргументами files/filter.");
+        // Сбой запуска полосы — прогон красный без упавших тестов: называем полосу и текст,
+        // остальные полосы дошли и их счёт в сводке
+        if (r.Timings?.Lanes is { } lanes && lanes.FirstOrDefault(l => l.Error is not null) is { } broken)
+            return $"{tool}: полоса «{broken.Name}» не запустилась ({broken.Error}); остальные полосы дошли, "
+                + "их счёт в сводке.";
         if (r.Phase == TestRunPhase.Build)
             return $"{tool}: сборка не прошла (код выхода {r.ExitCode}) за {elapsed} — тесты не запускались.";
         var failed = r.Reports.Sum(rep => rep.Failed);

@@ -252,6 +252,12 @@ type Mode = 'new' | 'existing';
 // 'device' — локальный, привязан к устройству из реестра ADR-008. Сегмент показывается
 // всегда; по умолчанию выбран 'server' — старые пути создания не меняются.
 type Placement = 'server' | 'device';
+// «Как начать» (Ф3): 'quick' — «Под ключ» (руководитель создаётся сразу через
+// quickIntro, баннер знакомства не загорается), 'interview' — как раньше
+// (проект с pending, открывается знакомство)
+type StartMode = 'quick' | 'interview';
+// Каркас «Папки и правила»: ключи — PresetCatalog на бэке; 'none' — «Не нужны»
+type PresetChoice = 'none' | 'docs' | 'dev' | 'personal';
 
 // Единый диалог добавления проекта: сегмент «Новый / Существующий».
 //  • Новый — создаём новую папку под путём по умолчанию (path = null).
@@ -285,6 +291,18 @@ export function AddProjectDialog({ groups, defaultGroupId, onSuccess, onClose }:
   // Имя, набранное руками: пока его нет, для существующей папки название
   // подставляется из последнего сегмента пути (очистка поля снова включает автоподстановку).
   const [nameTouched, setNameTouched] = useState(false);
+  // Ф3: «Как начать» — по умолчанию «Под ключ»; каркас — по умолчанию «Не нужны»
+  const [start, setStart] = useState<StartMode>('quick');
+  const [presetKey, setPresetKey] = useState<PresetChoice>('none');
+  // Щит двойного клика и признак загрузки: кнопка подтверждения блокируется,
+  // пока идёт create → quickIntro → get
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  // Диалог могут закрыть, пока quick в полёте (Escape и крестик в Modal работают
+  // и в loading): setState после размонтирования запрещён, а onSuccess зовётся —
+  // открытие проекта не теряется
+  const mountedRef = useRef(true);
+  useEffect(() => () => { mountedRef.current = false; }, []);
 
   const handleNameChange = (v: string) => {
     setName(v);
@@ -321,18 +339,51 @@ export function AddProjectDialog({ groups, defaultGroupId, onSuccess, onClose }:
 
   const localPlacement = placement === 'device';
 
+  // Финальный шаг «Под ключ» (Ф3): quickIntro → свежий DTO проекта (introState=done,
+  // introCompletedVia='quick' — баннер не загорается, строка-итог покажется) → onSuccess.
+  // При сбое quick проект всё равно открывается (со старым DTO — баннер загорится),
+  // показываем тост ошибки: создание проекта не откатывается.
+  const finishQuick = async (created: Project) => {
+    try {
+      await api.projects.quickIntro(created.id, { presetKey });
+      let fresh = created;
+      // Свежий DTO с бэка: в ответе quickIntro только leadPersonaId/preset,
+      // а баннер и строка-итог смотрят introState/introCompletedVia/presetKey
+      try { fresh = await api.projects.get(created.id); } catch { /* остаётся created */ }
+      onSuccess(fresh);
+    } catch {
+      showToast(
+        'Не получилось создать руководителя',
+        'Проект создан, но быстрый проход не прошёл — баннер знакомства подскажет, как закончить.',
+        'error',
+      );
+      onSuccess(created);
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
+  };
+
   const handleConfirm = async () => {
+    // Валидация — до щита busy: ранний возврат не должен оставить кнопку заблокированной
+    if (localPlacement) {
+      if (!deviceId) {
+        setError('Выберите устройство');
+        return;
+      }
+      if (!devicePath.trim()) {
+        setError('Укажите абсолютный путь к папке на устройстве');
+        return;
+      }
+    }
+    // Щит двойного клика: оба клика приходят до перерендера с disabled —
+    // busyRef ловит их обоих (тот же приём, что в QuickIntroModal)
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
     setError('');
     try {
       if (localPlacement) {
-        if (!deviceId) {
-          setError('Выберите устройство');
-          return;
-        }
-        if (!devicePath.trim()) {
-          setError('Укажите абсолютный путь к папке на устройстве');
-          return;
-        }
         const p = await api.projects.create(name.trim(), null, false, groupId || null, undefined, color, {
           deviceId,
           rootPath: devicePath.trim(),
@@ -345,7 +396,9 @@ export function AddProjectDialog({ groups, defaultGroupId, onSuccess, onClose }:
           } catch { /* проект создан, иконку можно доставить в настройках */ }
         }
         invalidateProjectsCache();
-        onSuccess(created);
+        // «Под ключ» работает и для локального проекта: сервер сам поставит ему none
+        if (start === 'quick') await finishQuick(created);
+        else onSuccess(created);
         return;
       }
       const rootPath = mode === 'existing' ? (path.trim() || null) : null;
@@ -362,9 +415,14 @@ export function AddProjectDialog({ groups, defaultGroupId, onSuccess, onClose }:
       }
       if (sync) api.sync.add(p.id, '', true).catch(() => {});
       invalidateProjectsCache(); // полка/палитра проектов видят новый проект сразу
-      onSuccess(created);
+      if (start === 'quick') await finishQuick(created);
+      else onSuccess(created);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Не удалось добавить проект');
+      busyRef.current = false;
+      if (mountedRef.current) {
+        setError(e instanceof Error ? e.message : 'Не удалось добавить проект');
+        setBusy(false);
+      }
     }
   };
 
@@ -402,6 +460,12 @@ export function AddProjectDialog({ groups, defaultGroupId, onSuccess, onClose }:
             !name.trim() ||
             (localPlacement ? (!deviceId || !devicePath.trim()) : (mode === 'existing' && !path.trim()))
           }
+          // Пока идёт create → quickIntro → get: кнопка под loading, «Отмена» неактивна
+          // (шторка не рвётся посередине). Крестик/Escape в Modal работают намеренно
+          loading={busy}
+          cancelDisabled={busy}
+          // Мобильная шторка: главная кнопка сверху (proposal.md:212-214)
+          stacked={isMobile}
           onConfirm={handleConfirm}
           onCancel={onClose}
         />
@@ -486,6 +550,43 @@ export function AddProjectDialog({ groups, defaultGroupId, onSuccess, onClose }:
       {groups.length > 0 && (
         <Field label="Группа">
           <GroupSelect groups={groups} value={groupId} onChange={setGroupId} />
+        </Field>
+      )}
+
+      {/* «Как начать» (Ф3): «Под ключ» — по умолчанию, руководитель создаётся сразу
+          через quickIntro; «С интервью» — как раньше. Тексты дословно —
+          docs/mockups/onboarding-quick-pass-proposal.md:112-118 */}
+      <Field
+        label="Как начать"
+        hint={start === 'quick'
+          ? 'Сразу создам руководителя проекта — он будет вести чаты. Настроить подробнее можно потом.'
+          : 'После создания откроется короткий разговор о проекте: по нему соберу руководителя, команду и папки.'}
+      >
+        <SegmentedControl<StartMode>
+          value={start}
+          onChange={setStart}
+          options={[{ value: 'quick', label: 'Под ключ' }, { value: 'interview', label: 'С интервью' }]}
+          touch
+        />
+      </Field>
+
+      {/* Каркас «Папки и правила» — только при «Под ключ». Показываем и для локального
+          проекта: сервер сам поставит ему none (поле не прячем ради одного кейса) */}
+      {start === 'quick' && (
+        <Field
+          label="Папки и правила"
+          hint="Документы, Разработка или Личное дело — разложу папки, правила и колонки доски. Существующие файлы не трогаю."
+        >
+          <Select<PresetChoice>
+            value={presetKey}
+            onChange={v => setPresetKey((v || 'none') as PresetChoice)}
+            options={[
+              { value: 'none', label: 'Не нужны' },
+              { value: 'docs', label: 'Документный проект' },
+              { value: 'dev', label: 'Разработка' },
+              { value: 'personal', label: 'Личное дело' },
+            ]}
+          />
         </Field>
       )}
 

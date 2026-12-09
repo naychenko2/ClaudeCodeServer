@@ -405,11 +405,12 @@ public class OnboardingControllerTests : IClassFixture<TestWebApplicationFactory
             await response.Content.ReadAsStringAsync()).GetProperty("id").GetString()!;
     }
 
-    // Назначение руководителя в первом же ходе НЕ гасит остаток сценария: пока каркас
-    // не применён (presetKey == "pending"), точка входа возвращает ту же сессию, а не
-    // заводит вторую с новым kickoff
+    // D3, П8: финал при PresetKey=pending ВСЕГДА чистит Project.OnboardingSessionId —
+    // каркас после финала выбирается карточкой в той же ленте (POST /preset сессии не
+    // требует) или баннером. Повторный start заводит НОВУЮ сессию (ссылка пуста → ветка
+    // создания), а не резюмит финализированную.
     [Fact]
-    public async Task StartProject_ПослеНазначенияРуководителя_ПриPendingКаркасеВозвращаетТуЖеСессию()
+    public async Task StartProject_ФиналПриPendingКаркасе_ЧиститСсылкуИПовторныйStartСоздаётНовую()
     {
         await EnsureHomeConfiguredAsync();
         var personaId = await CreateGlobalPersonaAsync("Проводница");
@@ -423,20 +424,21 @@ public class OnboardingControllerTests : IClassFixture<TestWebApplicationFactory
         var leaderId = await CreateProjectPersonaFromSessionAsync("Руководитель", projectId, sessionId);
         (await MakeDefaultFromSessionAsync(leaderId, sessionId)).EnsureSuccessStatusCode();
 
-        // Каркас ещё pending → повторный start — резюм той же сессии, а не вторая с kickoff
-        var resumed = await PostJsonAsync($"/api/onboarding/project/{projectId}/start");
-        resumed.GetProperty("id").GetString().Should().Be(sessionId,
-            "пока PresetKey == pending, OnboardingSessionId не чистится — вторая сессия не заводится");
-        _factory.LlmAdapters.Adapters[sessionId].SentMessages.Should().ContainSingle(
-            "повторный start живой сессии не шлёт второй kickoff");
+        // Каркас ещё pending, но ссылка очищена ВСЕГДА (D3, П8)
+        var projects = _factory.Services.GetRequiredService<ProjectManager>();
+        projects.GetById(projectId)!.OnboardingSessionId.Should().BeNull(
+            "финал при pending-каркасе чистит Project.OnboardingSessionId");
+
+        // Повторный start: ссылка пуста → создаётся новая сессия, а не резюм финализированной
+        var second = await PostJsonAsync($"/api/onboarding/project/{projectId}/start");
+        second.GetProperty("id").GetString().Should().NotBe(sessionId,
+            "финализированная сессия не резюмируется — создаётся новая");
     }
 
-    // После решения по каркасу (отказ) повторный start всё равно не заводит вторую сессию —
-    // OnboardingSessionId, не очищенный при pending-финализации, резюмит ту же. Инвариант
-    // п.5 — «точка входа не создаёт вторую сессию с новым kickoff», а не «поле обязано
-    // опустеть»: живой чат знакомства остаётся точкой входа навсегда.
+    // Б2 (c2): ссылка на ФИНАЛИЗИРОВАННУЮ сессию — данные, застрявшие до фикса (pending-
+    // финализация ссылку не чистила). Start не резюмирует: создаётся новая сессия.
     [Fact]
-    public async Task StartProject_ПослеОтказаОтКаркаса_НеЗаводитВторуюСессию()
+    public async Task StartProject_СсылкаНаФинализированнуюСессию_СоздаётНовую()
     {
         await EnsureHomeConfiguredAsync();
         var personaId = await CreateGlobalPersonaAsync("Проводница");
@@ -448,15 +450,13 @@ public class OnboardingControllerTests : IClassFixture<TestWebApplicationFactory
         var leaderId = await CreateProjectPersonaFromSessionAsync("Руководитель", projectId, sessionId);
         (await MakeDefaultFromSessionAsync(leaderId, sessionId)).EnsureSuccessStatusCode();
 
-        // Отказ от каркаса (кнопка «Не нужно» — POST /preset с none)
-        (await _client.PostAsJsonAsync($"/api/projects/{projectId}/preset", new { presetKey = "none" }))
-            .EnsureSuccessStatusCode();
+        // Имитация застрявших данных: ссылка снова указывает на финализированную сессию
+        var projects = _factory.Services.GetRequiredService<ProjectManager>();
+        projects.SetOnboardingSession(projectId, sessionId);
 
-        var resumed = await PostJsonAsync($"/api/onboarding/project/{projectId}/start");
-        resumed.GetProperty("id").GetString().Should().Be(sessionId,
-            "точка входа возвращает живую сессию знакомства, а не создаёт новую с kickoff");
-        _factory.LlmAdapters.Adapters[sessionId].SentMessages.Should().ContainSingle(
-            "второго kickoff после решения по каркасу не уходит");
+        var second = await PostJsonAsync($"/api/onboarding/project/{projectId}/start");
+        second.GetProperty("id").GetString().Should().NotBe(sessionId,
+            "финализированная сессия не резюмируется — создаётся новая");
     }
 
     // Повторный make-default из живой сессии не шлёт второе onboarding_completed

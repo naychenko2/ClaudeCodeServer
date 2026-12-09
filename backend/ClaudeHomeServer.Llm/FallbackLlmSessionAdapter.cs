@@ -722,6 +722,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         // Повторы той же пары на соседнем аккаунте стороннего провайдера (ротация аккаунтов,
         // аналог уровня 1 пула Claude): не больше числа аккаунтов провайдера за ход.
         var accountRetries = 0;
+        // Ожидания короткой паузы RateLimit на последнем живом шаге (ветка next is null):
+        // один на ход — дождаться истечения паузы и повторить; второй отказ той же пары —
+        // честный финал, не бесконечный цикл.
+        var rateLimitWaitRetries = 0;
         FallbackErrorClass? lastClass = null;
 
         // Цепочка хода (ADR-007 §4): конкретные модели пресета, первый = основной, остальные
@@ -1385,9 +1389,11 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                     else if (cls == FallbackErrorClass.AuthFailure)
                         _health?.MarkAuthDead(attemptAccount);
                     // Окно запросов аккаунта: у провайдера с одним ключом не помечаем (окно отпускает
-                    // быстро, решает цепочка), с несколькими — короткая пауза, чтобы ход ушёл на соседа.
+                    // быстро, решает цепочка), с несколькими — пауза по сроку провайдера, чтобы ход
+                    // ушёл на соседа (инцидент 2026-12-08: фиксированные 5 минут при Retry-After 6 с
+                    // пропускали живого провайдера всеми ходами инстанса).
                     else if (cls == FallbackErrorClass.RateLimit && multiAccount)
-                        _health?.MarkUnavailable(attemptAccount, cls);
+                        _health?.MarkRateLimited(attemptAccount, RateLimitResetOf(end));
                 }
 
                 // Ротация аккаунтов стороннего провайдера (уровень 1 для сторонних, как пул у Claude):
@@ -1439,6 +1445,40 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 (var next, chainIndex) = await ResolveNextTargetAsync(cls, end, attempted, currentModel, currentKey, chain, chainIndex, ctx);
                 if (next is null)
                 {
+                    // Последний живой шаг цепочки на короткой паузе RateLimit (инцидент 2026-12-08,
+                    // п. 2): цепочка кандидата не даёт, но провайдер просил подождать единицы–десятки
+                    // секунд (Retry-After обрывка / rejected-окно) — дождаться и повторить, ход не
+                    // обязан падать «Ни одна не ответила», пока пауза истекает в пределах порога.
+                    // ОДИН повтор на ход: второй отказ той же пары после ожидания — честный финал,
+                    // иначе живой 429 по кругу подвесил бы ход навсегда.
+                    // Форма «ожидание в цикле фолбэка», а не «пропуск паузы»: пропуск сделал бы
+                    // MarkRateLimited бессмысленным для последнего шага (помечаем — и тут же игнорируем),
+                    // а ожидание переиспользует паттерн egress-повтора: та же пара, attempted не растёт,
+                    // подмены не тратятся, паузу рвёт и «Стоп», и закрытие сессии.
+                    if (cls == FallbackErrorClass.RateLimit
+                        && rateLimitWaitRetries < MaxRateLimitWaitRetries
+                        && RateLimitResetOf(end) is { } reset
+                        && reset > DateTime.UtcNow
+                        && reset - DateTime.UtcNow <= RateLimitWaitThreshold)
+                    {
+                        rateLimitWaitRetries++;
+                        var pause = reset - DateTime.UtcNow;
+                        LogInfo($"Пауза RateLimit последнего живого шага ({Info.Id}, «{currentModel}» × «{attemptAccount}»): "
+                            + $"провайдер просил подождать {pause.TotalSeconds:0.#} с — дождаться и повторить той же пары "
+                            + $"({rateLimitWaitRetries}/{MaxRateLimitWaitRetries}), шаги цепочки и подмены не тратим");
+                        // SwallowCleanup здесь НЕ выставляем — в отличие от пути подмены (тот же
+                        // аргумент, что у egress-повтора): терминалы попытки копятся в held и будут
+                        // выброшены BeginAttempt следующей попытки, а при прерывании — выпущены наружу
+                        // и закроют ход штатно.
+                        using (var waitCts = CancellationTokenSource.CreateLinkedTokenSource(
+                                   _cts.Token, turn.Interrupted.Token))
+                        {
+                            try { await Task.Delay(pause, waitCts.Token); }
+                            catch (OperationCanceledException) { /* решает проверка наверху цикла */ }
+                        }
+                        continue;
+                    }
+
                     // Всё исчерпано (или запасных вариантов не было) — честная ошибка. P29: финал
                     // обязан быть error, не finished. ContextOverflow всегда идёт в FailExhausted —
                     // у него свой текст про контекст/compact, осмысленный даже на одной попытке.
@@ -1789,6 +1829,25 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
     }
 
     internal static readonly TimeSpan StopRetryWaitTimeout = TimeSpan.FromSeconds(3);
+
+    // Порог «короткой паузы» последнего живого шага: пауза RateLimit, истекающая в пределах
+    // порога, дожидается и повторяется (инцидент 2026-12-08, п. 2) — единицы–десятки секунд.
+    // 20 с, а не 30: Kimi на исчерпанной квоте просит ровно 30 с — семантически это уже
+    // UsageLimit-масштаб, и тест ДолгийRetryAfter_ЦепочкаИсчерпана закрепляет для него честный
+    // финал без ожидания; короткие окна запросов (инцидентные 6 с) живут внутри 20 с.
+    internal static readonly TimeSpan RateLimitWaitThreshold = TimeSpan.FromSeconds(20);
+
+    // Ожидание короткой паузы RateLimit — ОДИН повтор на ход: после него второй отказ той же
+    // пары завершает ход честной ошибкой, иначе живой 429 по кругу подвесил бы ход.
+    private const int MaxRateLimitWaitRetries = 1;
+
+    // Дедлайн паузы RateLimit из попытки (Retry-After оборванного ожидания / rejected-окно):
+    // UTC-момент либо null — срока провайдер не сообщал.
+    private static DateTimeOffset? RateLimitResetOf(AttemptEnd end)
+    {
+        if (end.RateLimitResetsAt is not { } s) return null;
+        return DateTime.TryParse(s, out var dt) ? dt.ToUniversalTime() : null;
+    }
 
     private static bool IsDeliveryFailure(AttemptEnd end) => end.Kind switch
     {

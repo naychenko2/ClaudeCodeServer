@@ -475,5 +475,6 @@ public sealed class FilesControllerEditorDenialsTests : IDisposable
         public Task<IReadOnlyList<StoredMessage>> GetHistoryAsync(string sessionId) =>
             Task.FromResult<IReadOnlyList<StoredMessage>>([]);
         public bool SetWikiMark(string sessionId, string? mark) => false;
+        public bool HasPendingMessage(string sessionId) => false;
     }
 }

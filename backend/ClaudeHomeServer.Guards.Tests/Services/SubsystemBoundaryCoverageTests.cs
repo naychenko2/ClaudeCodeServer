@@ -19,6 +19,7 @@ namespace ClaudeHomeServer.Tests.Services;
 /// в Boundaries отсутствовала — сторож границ по ней не работал, и любая новая
 /// зависимость из Watchdog в другую вертикаль прошла бы мимо.
 /// </summary>
+[Trait("Category", "Invariant")]
 public class SubsystemBoundaryCoverageTests
 {
     // Форс-загрузка всех вертикальных сборок (Main плюс вынесенные .Reader/.Yandex/.Video).
@@ -294,6 +295,11 @@ public class SubsystemBoundaryCoverageTests
             // Форму держит SessionCoreShapeGuardTests: пять правил, в том числе «на типы ядра
             // ссылаются только SessionManager и сами Services.Sessions».
             "ClaudeHomeServer.Services.Sessions",
+            // Уборка worktree и /tmp (S1–S4): HygieneService/HygieneExecutor/триггеры живут в Main
+            // как ядро-фоновый сервис (Program.cs + HygieneController), зовут ядро (SessionManager,
+            // TaskManager) и вертикаль Git напрямую — как вся композиция Main; вертикалью не являются
+            // (отдельной сборки нет). При выносе в отдельный .csproj — строка в Boundaries с allow-list.
+            "ClaudeHomeServer.Services.Hygiene",
         };
 
         // Все namespace, покрытые через SubsystemBoundaryTests.Boundaries (по полю

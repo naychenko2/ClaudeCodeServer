@@ -10,6 +10,7 @@ namespace ClaudeHomeServer.Tests.Services;
 /// свойство, per-project коды (CA1822/CA1805/CS1591/CA2255) дописываются сами,
 /// поэтому дублировать их в CI-флаге не нужно.
 /// </summary>
+[Trait("Category", "Invariant")]
 public class CiNoWarnGuardTests
 {
     [Fact]

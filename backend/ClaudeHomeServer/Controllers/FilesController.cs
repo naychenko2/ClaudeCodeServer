@@ -8,6 +8,7 @@ using ClaudeHomeServer.Services.Docs;
 using ClaudeHomeServer.Services.Notes;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.IdentityModel.Tokens;
 using ClaudeHomeServer.Services.ChildMode;
 using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Services.Files;
@@ -1606,6 +1607,10 @@ public class FilesController(FileService files, ProjectManager projects, IProjec
 
             var serverUrl = config["OnlyOffice:ServerUrl"] ?? "http://localhost:8090";
             var backendUrl = config["OnlyOffice:BackendUrl"] ?? "http://host.docker.internal:5000";
+            // Секрет DS для подписи конфигурации (Р19): на площадке OnlyOffice поднимается с
+            // JWT_ENABLED=true и отвергнет неподписанный конфиг. Пусто — DS без JWT, токен
+            // не выдаётся (прежнее поведение домашнего контура). Секрет в логи не пишется.
+            var dsJwtSecret = config["OnlyOffice:JwtSecret"] ?? "";
             // Токен привязан к владельцу+projectId+path — office-download/callback сверят владельца
             var token = jwt.IssueOfficeToken(UserId!, projectId, path);
 
@@ -1631,37 +1636,70 @@ public class FilesController(FileService files, ProjectManager projects, IProjec
                   $"?path={Uri.EscapeDataString(path)}&token={Uri.EscapeDataString(token)}"
                 : (string?)null;
 
-            return Ok(new
+            var document = new
             {
-                serverUrl,
-                document = new
+                fileType = ext,
+                key = docKey,
+                title = fileName,
+                url = downloadUrl,
+            };
+            var editorConfig = new
+            {
+                mode,
+                lang = "ru",
+                callbackUrl,
+                customization = new
                 {
-                    fileType = ext,
-                    key = docKey,
-                    title = fileName,
-                    url = downloadUrl,
+                    uiTheme = "theme-claude-home",
+                    anonymous = new { request = false },
+                    compactToolbar = true,
+                    help = false,
+                    chat = false,
+                    integrationMode = "embed",
+                    toolbarHideFileName = true,
                 },
-                editorConfig = new
-                {
-                    mode,
-                    lang = "ru",
-                    callbackUrl,
-                    customization = new
-                    {
-                        uiTheme = "theme-claude-home",
-                        anonymous = new { request = false },
-                        compactToolbar = true,
-                        help = false,
-                        chat = false,
-                        integrationMode = "embed",
-                        toolbarHideFileName = true,
-                    },
-                },
-            });
+            };
+
+            // При непустом секрете конфиг подписывается секретом DS (HS256) и токен кладётся
+            // рядом с document/editorConfig — OnlyOffice сверит подписанные значения с полями.
+            object response = dsJwtSecret.Length == 0
+                ? new { serverUrl, document, editorConfig }
+                : new { serverUrl, document, editorConfig, token = SignOfficeConfig(document, editorConfig, DocumentTypeFor(ext), dsJwtSecret) };
+            return Ok(response);
         }
         catch (KeyNotFoundException) { return NotFound(); }
         catch (FileNotFoundException) { return NotFound(); }
         catch (UnauthorizedAccessException) { return StatusCode(403); }
+    }
+
+    // documentType для токена конфигурации — тот же маппинг, что DOC_TYPES на фронте
+    // (OfficeViewer.tsx): DS сверяет подписанные значения токена с полями конфига, и
+    // расхождение = отказ открыть документ. Расширять синхронно в обоих местах.
+    private static string DocumentTypeFor(string ext) => ext switch
+    {
+        "docx" or "doc" => "word",
+        "xlsx" or "xls" => "cell",
+        "pptx" or "ppt" => "slide",
+        "vsdx" or "vsdm" or "vssx" or "vssm" or "vstx" or "vstm" => "diagram",
+        _ => "word",
+    };
+
+    // Подпись конфигурации редактора секретом DS (HS256, Р19): payload — ровно
+    // {document, editorConfig, documentType}, как ждёт OnlyOffice при JWT_ENABLED=true.
+    // Анонимные объекты кладутся JsonElement'ом: сериализатор JwtPayload (IdentityModel 8)
+    // вложенные анонимные типы не сериализует (IDX11025).
+    private static string SignOfficeConfig(object document, object editorConfig, string documentType, string secret)
+    {
+        var creds = new SigningCredentials(
+            new SymmetricSecurityKey(System.Text.Encoding.UTF8.GetBytes(secret)),
+            SecurityAlgorithms.HmacSha256);
+        var payload = new JwtPayload
+        {
+            ["document"] = System.Text.Json.JsonSerializer.SerializeToElement(document),
+            ["editorConfig"] = System.Text.Json.JsonSerializer.SerializeToElement(editorConfig),
+            ["documentType"] = documentType,
+        };
+        return new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(new JwtHeader(creds), payload));
     }
 
     // SSRF-защита callback: скачиваем документ только с хостов OnlyOffice

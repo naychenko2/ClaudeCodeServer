@@ -785,6 +785,36 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
     // через --disallowedTools; список задаётся из конфига (Claude:DisallowedTools).
     private readonly string[] _disallowedTools;
 
+    // Ф3 (гейт координатора фичи): «координатор не пишет код» — признак ЗАПУСКА из контекста
+    // (TeamImplement.CoordinatorNoCode ИЛИ ключевой чат фичи с персоной), считается один раз
+    // при сборке контекста. Хранимый Session.Mode не переписывается: эффективный режим
+    // поднимается здесь по флагу (EffectiveMode), смена признака между ходами пересоздаёт
+    // процесс штатной сигнатурой запуска.
+    private readonly bool _coordinatorNoCode;
+
+    // Ф4-доработка (R-Ф4, П6): «ключевой чат фичи с персоной» — признак ЗАПУСКА из контекста
+    // (тот же расчёт, что у _coordinatorNoCode, но без ветки штаба). Гейт координатора фичи
+    // (NotesToolset.FeatureCoordinatorDenied) живёт только в HTTP-тулсете; замороженный
+    // stdio-сервер notes ходит в REST (NotesController → NotesService) без признака чата —
+    // на откате координатору фичи notes не объявляется вовсе (симметрично
+    // privateStdioMemoryBlocked в BuildTurnMcpConfig).
+    private readonly bool _featureCoordinator;
+
+    // ADR-043 §3 (инвариант I4): роль оркестратора — ключевой чат фичи или штаб с персоной.
+    // Признак ЗАПУСКА из контекста (единственный расчёт в TurnLaunchContextFactory): гейт
+    // директивы оркестратора (OrchestratorDirectiveContributor) читает его через
+    // PromptSessionContext.OrchestratorRole и не пересчитывает — директива ⇔ гейт.
+    private readonly bool _orchestratorRole;
+
+    // Эффективный режим прав запуска (Ф3): флаг «координатор не пишет код» поднимает
+    // acceptEdits/bypass/dontAsk до Auto (PermissionModeGuard) — в этих режимах CLI не
+    // выносит Bash на сервер, и CoordinatorWriteGuard остался бы без вызова (шапка гарда).
+    // Строка флага у acceptEdits и Auto совпадает (ToCliFlag деградирует Auto в acceptEdits —
+    // headless-CLI не исполняет настоящий auto), но серверные проверки авто-режима идут по
+    // ЭФФЕКТИВНОМУ режиму, а bypass/dontAsk меняют строку флага по-настоящему. Остальные
+    // режимы (default/plan/auto) не трогаются: они и так спрашивают разрешение.
+    private ClaudeMode EffectiveMode => PermissionModeGuard.GuardCompatibleMode(Info.Mode, _coordinatorNoCode);
+
     // Встроенные Task-инструменты Claude Code делятся на ДВА набора с разной судьбой.
     // ВНИМАНИЕ: «Task» (без суффикса) — это тул ЗАПУСКА СУБАГЕНТА (делегирование), его
     // НЕ трогаем ни при каких условиях; здесь только трекерные, с суффиксом.
@@ -846,6 +876,16 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
             ["PLAYWRIGHT_MCP_OUTPUT_DIR"] = Path.Combine(rootPath, ".cc-attachments", "playwright"),
         };
     }
+
+    // Пояс чатов (решение Андрея 07.12.2026): CLI хода и всё, что он запускает (Bash, MCP-серверы,
+    // субагенты), живут в поясе из переменной CCS_CHAT_TZ процесса сервера — на хосте и в
+    // песочнице одинаково. Сам сервер остаётся в своём TZ: по нему идут его расписания.
+    // Не задана или не IANA-зона — null, TZ не трогаем (как раньше: хост наследует TZ сервера,
+    // песочница живёт в UTC контейнера).
+    internal const string ChatTimeZoneEnv = "CCS_CHAT_TZ";
+
+    internal static string? ChatTimeZone(string? configured) =>
+        configured?.Trim() is { Length: > 0 } tz && TimeZoneInfo.TryFindSystemTimeZoneById(tz, out _) ? tz : null;
 
     // Инструменты правки файлов — используются для атрибуции file_changed
     // (FileChangeAttributor.Claim), чтобы TurnFileWatcher чужого чата того же rootPath
@@ -1500,6 +1540,12 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         _browserEnabled = context.BrowserEnabled;
         _handsEnabled = context.HandsEnabled;
         _launcher = context.Launcher ?? Execution.LocalProcessRunner.Instance;
+        // Ф3: флаг «координатор не пишет код» — из контекста запуска, один расчёт на сессию
+        _coordinatorNoCode = context.CoordinatorNoCode;
+        // Ф4-доработка (R-Ф4, П6): чистый признак координатора фичи — для stdio-отката notes
+        _featureCoordinator = context.FeatureCoordinator;
+        // ADR-043 §3: роль оркестратора — из контекста запуска, единственный расчёт в фабрике
+        _orchestratorRole = context.OrchestratorRole;
         // Запреты конфига + ограничения возможностей персоны (ExtraDisallowedTools)
         _disallowedTools = context.ExtraDisallowedTools is { Count: > 0 } extra
             ? [.. (disallowedTools ?? []), .. extra]
@@ -1598,7 +1644,17 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         var hasTasks = _tasksMcp is not null && (tasksHttp || tasksServerPath is not null);
         var notesServerPath = _notesMcp is not null && !notesHttp
             ? MapMcpPath(NotesServerLocator.FindNotesServerPath()) : null;
-        var hasNotes = _notesMcp is not null && (notesHttp || notesServerPath is not null);
+        // Ф4-доработка (R-Ф4, П6): гейт координатора фичи (NotesToolset.FeatureCoordinatorDenied)
+        // живёт только в HTTP-тулсете; замороженный stdio-сервер notes ходит в REST
+        // (NotesController → NotesService) без признака чата-координатора — обход П6.
+        // На откате (notesHttp=false) координатору фичи notes НЕ объявляется вовсе —
+        // симметрично privateStdioMemoryBlocked (ниже). Признак — свойство ЗАПУСКА
+        // (TurnLaunchContextFactory.Compose, как у --disallowedTools Ф3): смена между
+        // ходами меняет состав серверов → сигнатура запуска → CLI пересоздаётся штатно.
+        // Личные заметки координатор на откате теряет — принятая цена отката, http-ветка
+        // их сохраняет (гейт на вызове различает источник).
+        var hasNotes = _notesMcp is not null
+            && (notesHttp || (notesServerPath is not null && !_featureCoordinator));
         var hasConsultants = personaAgents is { MemoryServers.Count: > 0 };
         // Память живёт в Kestrel (ADR-012, фаза 2), но путь stdio-сервера всё равно нужен
         // отложившимся на stdio: сам сервер чата без http И любой pmem-консультант без http
@@ -3213,7 +3269,10 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
             // отклоняем прямо на permission-канале — тем же приёмом, что CoordinatorWriteGuard
             // (см. DecidePermissionAsync), только для другого инструмента. Само правило —
             // Core-контракт `TeamInterviewLimit`, общий с текстами штаба.
-            if (Info.TeamImplement is { Stage: TeamImplementStage.Interview } team
+            // C1c (I5): стадия не хранится — лимит раундов проверяется по хранимой фазе
+            // интервью (Phase пишется в тех же точках, где писалась Stage; проекция
+            // правила 2 переводит её в стадию Interview).
+            if (Info.TeamImplement is { Phase: TeamImplementPhase.Interview } team
                 && TeamInterviewLimit.Exhausted(team))
             {
                 SendControlResponse(requestId, new
@@ -3475,11 +3534,13 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         // файловых инструментов не разрешить (fail-closed).
         if (_childPolicy?.Invoke() is not null) return ChildPermissionDecision(toolName);
 
-        // Гард «координатор не пишет код сам» (Э7-фикс): жёстче project-правил и «всегда
+        // Гард «координатор не пишет код сам» (Э7-фикс, Ф3): жёстче project-правил и «всегда
         // разрешать» — иначе достаточно один раз кликнуть «Разрешить всегда» на Bash, и
         // настройка перестаёт что-либо значить. См. CoordinatorWriteGuard про эвристику
-        // и про то, почему это работает не в любом --permission-mode.
-        if (Info.TeamImplement is { CoordinatorNoCode: true }
+        // и про то, почему это работает не в любом --permission-mode. Условие — флаг
+        // контекста запуска: TeamImplement.CoordinatorNoCode даёт тот же true (штаб),
+        // ключевой чат фичи — через признак шва (Ф3); поведение штаба не меняется.
+        if (_coordinatorNoCode
             && CoordinatorWriteGuard.IsShellTool(toolName)
             && inputEl.ValueKind == JsonValueKind.Object
             && inputEl.TryGetProperty("command", out var cmdEl)
@@ -3502,8 +3563,11 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         // Режим «Авто» обещает «действует сам»: shell-команды разрешаем без карточки,
         // необратимые (стоп-список IrreversibleCommandGuard) — как раньше спрашивают.
         // Строго ПОСЛЕ deny-правил проекта: явный запрет сильнее авто-разрешения.
+        // Режим — ЭФФЕКТИВНЫЙ (Ф3): у координатора фичи хранимый AcceptEdits поднят до Auto
+        // в аргументах запуска, и авто-разрешение shell должно следовать за ним, а не за
+        // хранимым режимом.
         if (ruleDecision == null
-            && Info.Mode == ClaudeMode.Auto
+            && EffectiveMode == ClaudeMode.Auto
             && IrreversibleCommandGuard.IsShellTool(toolName)
             && inputEl.ValueKind == JsonValueKind.Object
             && inputEl.TryGetProperty("command", out var autoCmdEl)
@@ -3513,8 +3577,9 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         // Прогон тестов и сборка в «Авто» — как безопасный Bash: без карточки. Только эти два
         // инструмента, другие MCP сюда не расширять. Персону без Bash/ReadOnly режут узел
         // (BuildTestsContext) и сам вызов (TestsToolset, DevToolset) — авто-разрешение их не обходит.
+        // Режим — ЭФФЕКТИВНЫЙ (Ф3), как у shell-авто-разрешения выше.
         if (ruleDecision == null
-            && Info.Mode == ClaudeMode.Auto
+            && EffectiveMode == ClaudeMode.Auto
             && (string.Equals(toolName, RunTestsToolName, StringComparison.Ordinal)
                 || string.Equals(toolName, BuildToolName, StringComparison.Ordinal)
                 || string.Equals(toolName, StartStandToolName, StringComparison.Ordinal)
@@ -4107,8 +4172,11 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         if (handsActive)
         {
             // Ход с руками идёт с явным режимом всегда: без флага CLI взял бы defaultMode из
-            // .claude/settings*.json проекта, а там может стоять bypassPermissions
-            var mode = forceNonPlan && Info.Mode == ClaudeMode.Plan ? ClaudeMode.Default : Info.Mode;
+            // .claude/settings*.json проекта, а там может стоять bypassPermissions.
+            // Режим — ЭФФЕКТИВНЫЙ (Ф3): хранимый dontAsk/bypass координатора не проходит
+            // гард режима (CLI в них не выносит Bash на сервер) — HandsPermissionMode понижает
+            // только Bypass, dontAsk прошёл бы как есть и погасил CoordinatorWriteGuard.
+            var mode = forceNonPlan && Info.Mode == ClaudeMode.Plan ? ClaudeMode.Default : EffectiveMode;
             if (forceNonPlan) _forceNonPlanNextTurn = false;
             args.AddRange(["--permission-mode", HandsPermissionMode(mode).ToCliFlag()]);
             if (mode != ClaudeMode.Bypass) _bypassDowngradeNoticed = false;
@@ -4121,7 +4189,9 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         else if (forceNonPlan)
             _forceNonPlanNextTurn = false;
         else
-            args.AddRange(["--permission-mode", Info.Mode.ToCliFlag()]);
+            // ЭФФЕКТИВНЫЙ режим (Ф3): хранимый Session.Mode не переписывается — смена
+            // признака (фича закрылась) возвращает чат в режим, выбранный человеком.
+            args.AddRange(["--permission-mode", EffectiveMode.ToCliFlag()]);
 
         // --restricted (CLI ≥ 2.1.248): для персон «Только чтение» (консультанты) — убирает
         // встроенные инструменты запуска команд и WebFetch, держит файловые инструменты внутри
@@ -4541,7 +4611,10 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
                     // KM-B3b), а не снимок идущего хода _turnChildSnapshot: провайдер сам не
                     // кэширует (LlmSessionContext.ChildPolicyProvider). Контрибьюторы
                     // recall-секций проверяют признак в IsEnabled (KM-B6c).
-                    IsChild: _childPolicy?.Invoke() is not null);
+                    IsChild: _childPolicy?.Invoke() is not null,
+                    // ADR-043 §3: роль оркестратора — перенос признака запуска (единственный
+                    // расчёт в TurnLaunchContextFactory); гейт директивы читает только его
+                    OrchestratorRole: _orchestratorRole);
                 var assembling = new Turn.PromptAssembling(
                     turn: CurrentTurnContext(), session: promptContext, turnText: text);
                 try
@@ -4677,6 +4750,16 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
                       "список и доступность (полный/только чтение) — tasks_list_projects; в tasks_create/tasks_list " +
                       "передай их projectId явно, чтобы адресовать задачу туда."
                     : "";
+                // Пояс пользователя для сроков задач (задача 30f6a219): CLI хода может идти по
+                // другому поясу (CCS_CHAT_TZ), а срок сервер считает в User.TimeZone. Без этой
+                // подсказки модель ставила «через 2 часа» по своему локальному часу — срок уезжал
+                // на 8 часов. Способ узнать время — команда TZ=date; эхо dueLocal в ответе
+                // tasks_create/tasks_update даёт самопроверку после постановки.
+                var tzHint = _tasksMcp.UserTimeZone is { Length: > 0 } userTz
+                    ? $" Сроки (dueDate/dueTime) — в поясе пользователя {userTz}, не по твоему локальному часу: " +
+                      $"CLI хода может идти по другому поясу (CCS_CHAT_TZ). Текущее время пользователя: TZ={userTz} date. " +
+                      "Фактический момент покажет dueLocal в ответе tasks_create/tasks_update."
+                    : "";
                 var tasksHint =
                     "У пользователя есть встроенная система задач (вкладка «Задачи» в проекте и раздел «Календарь»). " +
                     "Управляй ею через MCP-инструменты mcp__tasks__* (" +
@@ -4691,7 +4774,7 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
                     (ToolOffered("tasks", "tasks_list") ? "Часто мелькнул вопрос про планы — загляни в tasks_list, прежде чем отвечать «ничего не запланировано». " : "") +
                     "Не путай их со встроенными TaskCreate/TaskUpdate: те ведут план ТЕКУЩЕГО хода " +
                     "(шаги работы, видны пользователю чек-листом в ленте) и в систему задач не попадают. " +
-                    "Задача пользователя — только mcp__tasks__*." + columnsHint + executeHint + delegateHint + personaExecHint + resultHint + crossProjectHint;
+                    "Задача пользователя — только mcp__tasks__*." + columnsHint + executeHint + delegateHint + personaExecHint + resultHint + crossProjectHint + tzHint;
                 Add("mcp-tasks", "Как работать с задачами", tasksHint, group: "mcp");
             }
 
@@ -5016,6 +5099,17 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
                 Add("code-navigation", "Какой инструмент навигации по коду звать",
                     CodeNavigationPrompts.SectionText, group: "project");
 
+            // Директива оркестратора (ADR-043 §3, инвариант I4): контрибьютор
+            // OrchestratorDirectiveContributor, гейт — PromptSessionContext.OrchestratorRole
+            // (единственный расчёт в TurnLaunchContextFactory). Секция в СИСТЕМНОМ БЛОКЕ,
+            // не хвостом хода: признак меняется только между ходами и уже пересоздаёт
+            // процесс CLI через сигнатуру запуска (--disallowedTools). Текст статичен на
+            // чат — stable по умолчанию.
+            if (contributorSections.TryGetValue("orchestrator-directive", out var orchestratorDirective))
+                Add("orchestrator-directive",
+                    orchestratorDirective.Title ?? "Директива оркестратора",
+                    orchestratorDirective.Text);
+
             // Персональный слой (этап 2): контрибьютор PersonaLayerContributor добавляет секцию
             // Key="persona-layer" в filter.Sections. Combine находит её по ключу и клеит
             // через PersonaSeparator после тела. Без шины — fallback на skills agent prompt.
@@ -5097,6 +5191,15 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
             // ВСЕ MCP-серверы хода — зависший внешний держит ход до 10 минут, «Стоп» работает.
             [McpToolTimeoutEnv] = McpToolTimeoutMs,
         };
+
+        // Пояс чатов (см. ChatTimeZone): песочница окружение хоста не наследует, поэтому TZ
+        // ставим явно; на хосте он перебивает унаследованный TZ сервера. Значение постоянное —
+        // сигнатура запуска между ходами не мерцает.
+        var chatTzRaw = Environment.GetEnvironmentVariable(ChatTimeZoneEnv);
+        if (ChatTimeZone(chatTzRaw) is { } chatTz)
+            envOverrides["TZ"] = chatTz;
+        else if (!string.IsNullOrWhiteSpace(chatTzRaw))
+            _log?.LogWarning("{Env}={Value}: не IANA-зона, пояс чату не ставлю", ChatTimeZoneEnv, chatTzRaw);
 
         // Обход прокси для локального бэкенда — жёсткое требование HTTP-транспорта MCP
         // (ADR-012): по этому адресу теперь ходит САМ CLI, и без NO_PROXY его запрос уедет

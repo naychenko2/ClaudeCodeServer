@@ -18,7 +18,7 @@ import {
   BookOpen, BookOpenText, ClipboardList, Contact, FolderTree, GitCompare, ListTodo, Bot, User, Users,
   SquareTerminal, AppWindow, MonitorPlay, Network, MessageCircle, NotebookPen, StickyNote, Library, Puzzle,
   TableOfContents, Lightbulb, DraftingCompass, SlidersHorizontal, Mic, Cpu, Plug, FileAudio,
-  ArrowDownToLine, History, Activity, Settings,
+  ArrowDownToLine, History, Activity, Settings, HardDrive,
   type LucideIcon,
 } from 'lucide-react';
 import type { BadgeTone } from '../../components/ui/CountBadge';
@@ -53,6 +53,10 @@ export const PANEL_KEYS = [
   // «Локальные модели»: только админ, значок — при
   // настроенном локальном провайдере (условие — у фичи, см. manifest)
   'localModel',
+  // «Гигиена диска» (S5 фичи «Гигиена проектов»): админ-панель правого рельса
+  // с точкой состояния. Админ-гейт — у фичи (isAvailable манифеста читает роль
+  // из /me): не-админу ключ недоступен, и кнопка рельса не появляется
+  'hygiene',
   // «Голоса» редактора звука: библиотека voices/ проекта отдельной панелью
   'voices',
   // Единая панель «Контекст» чата (ADR-023 §Д1): вместо прежних панелей генерации «Картинки», «Звук» и
@@ -175,6 +179,8 @@ export const PANEL_META: Record<Exclude<PanelKey, 'pluginPanels'>, { title: stri
   characters: { title: 'Персонажи', Icon: Contact },
   // Локальные модели: статистика локального движка, только админ
   localModel: { title: 'Ферма', Icon: Cpu },
+  // Гигиена диска: админ-панель уборки хвостов (S5), только админ
+  hygiene: { title: 'Гигиена', Icon: HardDrive },
   // Голоса редактора звука (модуль audio-editor): библиотека voices/ проекта
   voices: { title: 'Голоса', Icon: Mic },
   // Панели генерации: заголовок и иконку в рельсе отдаёт вклад, здесь — запасные
@@ -232,6 +238,8 @@ export const PANEL_HOME: Record<PanelKey, Zone> = {
   toc: 'right',
   characters: 'right',
   localModel: 'right',
+  // Гигиена диска — серверная панель, дом справа (как «Ферма»)
+  hygiene: 'right',
   voices: 'right',
   chatContext: 'right',
   // «Звук из Личного» (Ф-2): панель живёт в правой рельсе личного чата
@@ -256,7 +264,7 @@ export const PANEL_HOME: Record<PanelKey, Zone> = {
 // на этом держится и то, что фильтр workspaceKeysFor не проверяет плагин-синтаксис.
 export const WORKSPACE_KEYS: readonly StaticPanelKey[] = [
   'chats', 'files', 'changes', 'tasks', 'docs', 'dossiers', 'knowledge', 'notes', 'graph', 'arch', 'team', 'skills', 'terminal', 'preview',
-  'plan', 'agents', 'context', 'toc', 'video', 'characters', 'localModel', 'voices', 'chatContext', 'pluginPanels',
+  'plan', 'agents', 'context', 'toc', 'video', 'characters', 'localModel', 'hygiene', 'voices', 'chatContext', 'pluginPanels',
 ];
 
 // Панель → ключ подсистемы (lib/subsystems.ts, SUBSYSTEMS): рельса воркспейса не

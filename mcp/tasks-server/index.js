@@ -62,6 +62,20 @@ const SELF_PERSONA_ID = process.env.TASKS_SELF_PERSONA_ID || null;
 const EXTRA_PROJECT_IDS = new Set((process.env.TASKS_EXTRA_PROJECT_IDS || '').split(',').map(s => s.trim()).filter(Boolean));
 const EXTRA_PROJECT_IDS_READONLY = new Set((process.env.TASKS_EXTRA_PROJECT_IDS_READONLY || '').split(',').map(s => s.trim()).filter(Boolean));
 
+// Пояс пользователя (задача 30f6a219): срок задачи сервер считает в User.TimeZone, а CLI хода
+// может идти по другому поясу (CCS_CHAT_TZ, например America/New_York) — без подсказки модель
+// ставит срок по своему локальному часу, и срок уезжает на часы. stdio-ветка берёт пояс при
+// старте из GET /api/auth/me (сервисный токен хода — владельца сессии: у ребёнка и
+// container-пользователя User.TimeZone свой, токен свой). Сбоя нет — нет и эха: инструкция
+// без пояса и dueLocal/remindLocal не едут, деградация без поломки.
+const USER_TZ = await fetch(`${API_URL}/api/auth/me`, {
+  signal: AbortSignal.timeout(3000),
+  headers: { Authorization: `Bearer ${API_TOKEN}` },
+})
+  .then(res => (res.ok ? res.json() : null))
+  .then(me => (typeof me?.timeZone === 'string' && me.timeZone.trim() ? me.timeZone.trim() : null))
+  .catch(() => null);
+
 // Все проекты, чьи задачи видны в этом ходу (текущий + кросс-проектные привязки)
 function allowedProjectIds() {
   const set = new Set(EXTRA_PROJECT_IDS);
@@ -236,6 +250,75 @@ function brief(t) {
     labels: t.labels,
     subtasks: `${(t.subtasks ?? []).filter(s => s.isDone).length}/${(t.subtasks ?? []).length}`,
   };
+}
+
+// --- Эхо срока в поясе пользователя (задача 30f6a219) ---
+// CLI хода может идти по другому поясу (CCS_CHAT_TZ), а срок сервер считает в User.TimeZone.
+// В ответе tasks_create/tasks_update показываем фактический момент и остаток времени: модель
+// видит расхождение с намерением («через 2 часа») и сама правит срок. Строки те же, что у
+// http-ветки (TasksToolset → TaskDueCalculator.DueEchoText): dueLocal/remindLocal.
+
+// UTC-момент срока из dueDate/dueTime: та же семантика, что TaskDueCalculator.DueMomentUtc
+// (ParseExact-строгость, дефолт 09:00 пояса пользователя, кривой вход → null)
+function dueMomentUtc(dueDate, dueTime, tz) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate ?? '')) return null;
+  let h = 9, m = 0;
+  if (dueTime != null) {
+    if (!/^\d{2}:\d{2}$/.test(dueTime)) return null;
+    h = Number(dueTime.slice(0, 2)); m = Number(dueTime.slice(3));
+    if (h > 23 || m > 59) return null;
+  }
+  // Офсет пояса уточняется двумя итерациями utc = wall − offset(utc) (пограничные случаи DST):
+  // прикладная точность минут, ошибка первой итерации в пределах часа
+  const wall = Date.UTC(Number(dueDate.slice(0, 4)), Number(dueDate.slice(5, 7)) - 1, Number(dueDate.slice(8, 10)), h, m);
+  let utc = wall;
+  for (let i = 0; i < 2; i++) utc = wall - tzOffsetMs(utc, tz);
+  return utc;
+}
+
+// Смещение пояса (мс) в указанный UTC-момент
+function tzOffsetMs(utcMs, tz) {
+  const p = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date(utcMs)).reduce((acc, x) => (acc[x.type] = x.value, acc), {});
+  return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - utcMs;
+}
+
+// Локальное время пояса "YYYY-MM-DD HH:MM"
+function formatLocal(utcMs, tz) {
+  const p = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date(utcMs)).reduce((acc, x) => (acc[x.type] = x.value, acc), {});
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
+}
+
+// «Через N д M ч / N ч M мин / N мин / через <1 мин» либо «уже в прошлом» — как TimeLeftText C#
+function timeLeftText(ms) {
+  if (ms < 0) return 'уже в прошлом';
+  if (ms < 60_000) return 'через <1 мин';
+  if (ms < 3_600_000) return `через ${Math.floor(ms / 60_000)} мин`;
+  if (ms < 48 * 3_600_000) return `через ${Math.floor(ms / 3_600_000)} ч ${Math.floor(ms / 60_000) % 60} мин`;
+  return `через ${Math.floor(ms / 86_400_000)} д ${Math.floor(ms / 3_600_000) % 24} ч`;
+}
+
+// Обогащает ответ create/update эхо-полями. Без USER_TZ (сбой /api/auth/me) — ответ как есть.
+function withDueEcho(task) {
+  if (!task || typeof task !== 'object' || !USER_TZ) return task;
+  const moment = dueMomentUtc(task.dueDate, task.dueTime, USER_TZ);
+  if (!moment) return task;
+  const now = Date.now();
+  const out = {
+    ...task,
+    dueLocal: `сработает ${formatLocal(moment, USER_TZ)} ${USER_TZ}`
+      + `${task.dueTime ? '' : ' (время дня по умолчанию 09:00)'} — ${timeLeftText(moment - now)}`,
+  };
+  if (task.reminderMinutes != null) {
+    const at = moment - task.reminderMinutes * 60_000;
+    out.remindLocal = `напоминание ${formatLocal(at, USER_TZ)} ${USER_TZ} — ${timeLeftText(at - now)}`;
+  }
+  return out;
 }
 
 // --- Инструменты ---
@@ -827,7 +910,7 @@ async function callTool(name, args) {
       const targetProjectId = args.projectId ? String(args.projectId) : PROJECT_ID;
       if (targetProjectId && targetProjectId !== PROJECT_ID) assertProjectWritable(targetProjectId);
       const path = targetProjectId ? `/api/projects/${targetProjectId}/tasks` : '/api/tasks';
-      return json(await api(path, { method: 'POST', body: JSON.stringify(body) }));
+      return json(withDueEcho(await api(path, { method: 'POST', body: JSON.stringify(body) })));
     }
 
     case 'tasks_update': {
@@ -837,7 +920,7 @@ async function callTool(name, args) {
       if (PROJECT_ID) assertTaskAccessible(await api(`/api/tasks/${id}`));
       // Перенос в другой проект — целевой проект должен быть доступен на запись
       if (rest.projectId) assertProjectWritable(String(rest.projectId));
-      return json(await api(`/api/tasks/${id}`, { method: 'PUT', body: JSON.stringify(rest) }));
+      return json(withDueEcho(await api(`/api/tasks/${id}`, { method: 'PUT', body: JSON.stringify(rest) })));
     }
 
     case 'tasks_complete': {

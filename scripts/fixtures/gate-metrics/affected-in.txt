@@ -1,0 +1,2 @@
+backend/ClaudeHomeServer.Tests/ClaudeHomeServer.Tests.csproj
+backend/ClaudeHomeServer.Notes.Tests/ClaudeHomeServer.Notes.Tests.csproj

@@ -632,7 +632,9 @@ public class PersonaBindingsService : IPersonaServerToolGate
     // а Tool-привязки собираются и пишутся ВСЕГДА — иначе персона, поднятая пользователем до
     // Coordinator+Full вручную ещё внутри онбординга, осталась бы без инструментов: выглядела
     // настроенной, а manage/tasks/notes не получила. Привязки того же ключа не дублируются.
-    public Persona SeedDefaultPersonaProfile(string ownerId, Persona persona)
+    // virtual — шов для теста «сбой в середине финализации» (R-Б12, M1): подмена бросает,
+    // повторный финал обязан довести дело до конца. Поведение от подмены не зависит.
+    public virtual Persona SeedDefaultPersonaProfile(string ownerId, Persona persona)
     {
         var alreadySeeded = persona.Access == PersonaAccess.Full
             && persona.Specialty == PersonaSpecialty.Coordinator;

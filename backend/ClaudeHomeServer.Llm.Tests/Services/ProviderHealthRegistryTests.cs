@@ -200,4 +200,88 @@ public class ProviderHealthRegistryTests
         foreach (var k in cleared)
             sut.IsUnavailable(k).Should().BeFalse("Clear'енный ключ чист");
     }
+
+    // ===== Пауза RateLimit по сроку провайдера (инцидент 2026-12-08) =====
+
+    // Известный срок провайдера — пауза по сроку (клампнутому), а не фиксированные 5 минут:
+    // класс и причина rate_limit, дедлайн точно от провайдерского срока.
+    [Fact]
+    public void MarkRateLimited_ИзвестныйСрок_ПаузаПоСроку()
+    {
+        var clock = new MutableTime();
+        var sut = new ProviderHealthRegistry(clock);
+
+        sut.MarkRateLimited("a", clock.GetUtcNow().AddSeconds(20));
+
+        var until = sut.UnavailableUntil("a");
+        until.Should().NotBeNull();
+        (until!.Value - clock.GetUtcNow()).Should().BeCloseTo(TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(2),
+            "срок провайдера сильнее фиксированного TTL");
+        sut.UnavailableReason("a").Should().Be("rate_limit");
+        sut.IsUnavailable("a").Should().BeTrue();
+    }
+
+    // Клампы: срок меньше минимума (мусорный/нулевой Retry-After) — к минимуму; срок больше
+    // потолка — к CooldownMinutes. Без срока — прежние CooldownMinutes.
+    [Fact]
+    public void MarkRateLimited_Клампы_МинимумПотолокБезСрока()
+    {
+        var clock = new MutableTime();
+        var sut = new ProviderHealthRegistry(clock);
+        var minSec = ProviderHealthRegistry.MinRateLimitCooldownSeconds;
+        var cdMin = ProviderHealthRegistry.CooldownMinutes;
+
+        // ниже минимума → минимум
+        sut.MarkRateLimited("min", clock.GetUtcNow().AddSeconds(3));
+        (sut.UnavailableUntil("min")!.Value - clock.GetUtcNow()).Should().BeCloseTo(
+            TimeSpan.FromSeconds(minSec), TimeSpan.FromSeconds(2));
+
+        // выше потолка → потолок (CooldownMinutes)
+        sut.MarkRateLimited("max", clock.GetUtcNow().AddSeconds(600));
+        (sut.UnavailableUntil("max")!.Value - clock.GetUtcNow()).Should().BeCloseTo(
+            TimeSpan.FromMinutes(cdMin), TimeSpan.FromSeconds(5));
+
+        // в границах — срок как есть
+        sut.MarkRateLimited("mid", clock.GetUtcNow().AddSeconds(60));
+        (sut.UnavailableUntil("mid")!.Value - clock.GetUtcNow()).Should().BeCloseTo(
+            TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(2));
+    }
+
+    // Без срока — прежние CooldownMinutes (5 минут): срок провайдера не сообщался.
+    [Fact]
+    public void MarkRateLimited_БезСрока_ПрежниеПятьМинут()
+    {
+        var sut = new ProviderHealthRegistry();
+        sut.MarkRateLimited("d");
+        sut.UnavailableUntil("d").Should().BeCloseTo(
+            DateTimeOffset.UtcNow.AddMinutes(ProviderHealthRegistry.CooldownMinutes), TimeSpan.FromMinutes(2));
+    }
+
+    // Дедлайн в прошлом (часы реестра ушли вперёд срока) — кламп к минимуму, не нулевая пауза.
+    [Fact]
+    public void MarkRateLimited_СрокВПрошлом_Минимум()
+    {
+        var clock = new MutableTime();
+        var sut = new ProviderHealthRegistry(clock);
+        sut.MarkRateLimited("p", clock.GetUtcNow().AddSeconds(-5));
+        (sut.UnavailableUntil("p")!.Value - clock.GetUtcNow()).Should().BeCloseTo(
+            TimeSpan.FromSeconds(ProviderHealthRegistry.MinRateLimitCooldownSeconds), TimeSpan.FromSeconds(2));
+    }
+
+    // Границы клампа по управляемым часам: ровно минимум и ровно потолок — срок принимается как есть.
+    [Fact]
+    public void MarkRateLimited_ГраницыКлампа_ПринимаютсяКакЕсть()
+    {
+        var clock = new MutableTime();
+        var sut = new ProviderHealthRegistry(clock);
+        var minSec = ProviderHealthRegistry.MinRateLimitCooldownSeconds;
+
+        sut.MarkRateLimited("lo", clock.GetUtcNow().AddSeconds(minSec));
+        (sut.UnavailableUntil("lo")!.Value - clock.GetUtcNow()).Should().BeCloseTo(
+            TimeSpan.FromSeconds(minSec), TimeSpan.FromMilliseconds(500));
+
+        sut.MarkRateLimited("hi", clock.GetUtcNow().AddMinutes(ProviderHealthRegistry.CooldownMinutes));
+        (sut.UnavailableUntil("hi")!.Value - clock.GetUtcNow()).Should().BeCloseTo(
+            TimeSpan.FromMinutes(ProviderHealthRegistry.CooldownMinutes), TimeSpan.FromMilliseconds(500));
+    }
 }

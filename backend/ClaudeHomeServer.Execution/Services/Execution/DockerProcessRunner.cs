@@ -247,7 +247,8 @@ public sealed class DockerProcessRunner : IProcessLauncher
         + "| while read -r X; do kill -KILL \"$X\" 2>/dev/null; done; "
         + "kill -KILL \"-$P\" 2>/dev/null; exit 0";
 
-    // Сборка env хода: копия spec.Env + песочный CLAUDE_CONFIG_DIR + фолбэк токена подписки.
+    // Сборка env хода: копия spec.Env + песочный CLAUDE_CONFIG_DIR + адрес провайдера
+    // на шлюзе + фолбэк токена подписки.
     // Вынесено из Start, чтобы правило сборки можно было проверить тестом без запуска
     // процессов (как LocalProcessRunner.BuildStartInfo) — тесты гоняются и на linux-раннере CI.
     // ClearEnv здесь намеренно не применяется: окружение хода собирается с нуля и уезжает
@@ -259,6 +260,11 @@ public sealed class DockerProcessRunner : IProcessLauncher
             ? new Dictionary<string, string>()
             : new Dictionary<string, string>(specEnv);
         RewriteProfileEnv(env);
+
+        // Р28 (блокер Р12): адрес провайдера на loopback хоста изнутри песочницы недостижим —
+        // переписывается на шлюз в ЕДИНОЙ точке подмены (SandboxGatewayRewriter); внешние
+        // адреса и local-владельцы не затрагиваются.
+        SandboxGatewayRewriter.RewriteProviderEnv(env);
 
         // Единая точка правды для токена подписки в песочнице: раньше он клался только
         // при docker run (SandboxManager.BuildRunArgs), поэтому контейнер, созданный ДО

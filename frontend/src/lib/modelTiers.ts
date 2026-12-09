@@ -16,6 +16,21 @@ export const TIER_TITLE: Record<ModelTierKey, string> = {
   weak: 'Слабая',
 };
 
+// Класс модели для строки пикера (решение Андрея 07.12.2026): «иконка типа → имя
+// модели → тип серым». Это НЕ слоты тиров (TIER_TITLE выше — strong/medium/weak),
+// а классы по id модели — та же классификация, что даёт ModelIcon (см. modelClass
+// в ComposerModelPicker). Порядок — по убыванию мощности.
+export type ModelClassKey = 'ultra' | 'strong' | 'universal' | 'light';
+
+export const MODEL_CLASS_ORDER: ModelClassKey[] = ['ultra', 'strong', 'universal', 'light'];
+
+export const MODEL_CLASS_TITLE: Record<ModelClassKey, string> = {
+  ultra: 'Ультра',
+  strong: 'Сильная',
+  universal: 'Универсальная',
+  light: 'Лёгкая',
+};
+
 // Уровень с провода (задача, персона): бэкенд шлёт camelCase-имя слота, всё прочее — «не задан»
 export function parseTier(value?: string | null): ModelTierKey | '' {
   return value === 'strong' || value === 'medium' || value === 'weak' ? value : '';

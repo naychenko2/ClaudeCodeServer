@@ -5,7 +5,7 @@ import { SegmentedControl } from '../../components/ui';
 import { MobileSheet } from '../../components/ui/MobileSheet';
 import { useIsMobile } from '../../lib/breakpoints';
 import { useThemeMode, setThemeMode, type ThemeMode } from '../../lib/themeMode';
-import { Bell, History, Book, BriefcaseBusiness, Blocks, Gauge, Users, Lock, FlaskConical, LogOut, Mic, Coins, MonitorSmartphone, Palette, Plug, Power, Rocket, SlidersHorizontal, SquareDashedMousePointer, Settings, Cpu, Gift, TerminalSquare } from 'lucide-react';
+import { Bell, History, Book, BriefcaseBusiness, Blocks, Gauge, Users, Lock, FlaskConical, LogOut, Mic, Coins, MonitorSmartphone, Palette, Plug, Power, Rocket, SlidersHorizontal, SquareDashedMousePointer, Settings, Cpu, Gift, TerminalSquare, HardDrive } from 'lucide-react';
 import { ICON_SIZE } from '../../components/ui/icons';
 import { isMicKeyboardFallback, clearMicKeyboardFallback } from '../../lib/voiceInput';
 import { showToast } from '../../lib/toast';
@@ -137,9 +137,12 @@ interface Props {
   // «Настройки» — пункт мобильной шторки (screens-hub.md «menu»): экран настроек
   // (на мобиле это мобильная ветка FeatureFlagsModal). undefined — пункт не показывать
   onShowSettings?: () => void;
+  // «Гигиена диска» (S5) — админ-панель уборки хвостов: только админ (ручки S4
+  // под [Authorize(Roles="admin")]). Пункт рядом с «Пультом управления» и «Питанием»
+  onShowHygiene?: () => void;
 }
 
-export function AvatarMenu({ username, displayName, isAdmin, serverUrl, onLogout, onShowChangePassword, onShowFeatureFlags, onShowUserManagement, hideStatus, onShowHistory, historyBadge = 0, historyNeverSeen = false, historyActive = false, onOpenKnowledge, onOpenSpecialties, onShowModelsSpend, onOpenSpend, onShowMcpServers, onShowDevices, onShowDeploy, onShowSubsystems, onShowPower, onShowRemoteCommands, onShowSettings, onOpenNotifications, notifBadge = 0, notifActive = false }: Props) {
+export function AvatarMenu({ username, displayName, isAdmin, serverUrl, onLogout, onShowChangePassword, onShowFeatureFlags, onShowUserManagement, hideStatus, onShowHistory, historyBadge = 0, historyNeverSeen = false, historyActive = false, onOpenKnowledge, onOpenSpecialties, onShowModelsSpend, onOpenSpend, onShowMcpServers, onShowDevices, onShowDeploy, onShowSubsystems, onShowPower, onShowRemoteCommands, onShowSettings, onShowHygiene, onOpenNotifications, notifBadge = 0, notifActive = false }: Props) {
   // Как обращаемся к пользователю; логин остаётся видимым отдельной строкой,
   // чтобы было понятно, под каким аккаунтом сидишь
   const name = displayName?.trim() || username;
@@ -444,6 +447,15 @@ export function AvatarMenu({ username, displayName, isAdmin, serverUrl, onLogout
             >
               <SlidersHorizontal size={ICON_SIZE.xs} strokeWidth={2} />
               Пульт управления
+            </button>
+          )}
+          {onShowHygiene && (
+            <button
+              onClick={() => { setOpen(false); onShowHygiene(); }}
+              style={dropdownItem}
+            >
+              <HardDrive size={ICON_SIZE.xs} strokeWidth={2} />
+              Гигиена диска
             </button>
           )}
           <MenuDivider />

@@ -31,7 +31,7 @@ const NON_ADMIN = 'qa-plain-user';
 // Неразрывный пробел перед «%» — форматтер печатает «65 %», обычным пробелом не поймать.
 const NBSP = String.fromCharCode(0xA0);
 const IN_WINDOW = new RegExp(`^≈ \\d+${NBSP}% к сбросу — в пределах окна$`);
-const CROSSING = new RegExp(`^Кончится ≈ .+, за .+ до сброса · темп ≈ \\d+${NBSP}% окна$`);
+const CROSSING = new RegExp(`^Кончится ≈ .+ — за .+ до сброса · темп ≈ \\d+${NBSP}% окна$`);
 
 // Известный стендовой шум: внешние сервисы без ключей, прерванный запрос часовой зоны,
 // remoteEntry динамических модулей (в dev-сборке их нет).
@@ -40,6 +40,9 @@ const KNOWN_CONSOLE = [
   /ERR_ABORTED/,
   /Failed to load resource.*(404|500|502|503)/,
   /ERR_NETWORK_CHANGED/,
+  // Aborted dynamic import: страница перезагружается, пока модуль ещё грузится
+  // (чанк hostInit на диске есть) — стендовой шум, не ошибка приложения.
+  /Failed to fetch dynamically imported module/,
 ];
 
 let request: APIRequestContext;
@@ -73,6 +76,9 @@ async function loginAs(page: Page, username: string, password: string, role: str
     localStorage.setItem('cc_user_id', m.userId || '');
     const effectiveRole = role ?? m.role;
     if (effectiveRole) localStorage.setItem('cc_role', effectiveRole);
+    // Тема фиксирована: иначе тон строки и токен темы меряются в разные моменты
+    // (тема применяется асинхронно) и сравнение цветов даёт ложный красный.
+    localStorage.setItem('theme-mode', 'light');
   }, { t, role });
   await page.reload();
   // Приложение монтируется не мгновенно (модульная загрузка) — ждём с запасом.
@@ -101,14 +107,17 @@ const SUB_USAGE = {
   supports1M: true,
   weeklyUtilization: 0.9,
   unavailableModels: [],
+  // Уровень тревоги окна — серверный (WindowPace.LevelOf): фронт пороги не считает,
+  // только печатает тон по level. five_hour — в норме (ok), seven_day — кончится
+  // раньше сброса (risk).
   windowPaces: {
     five_hour: {
       usedPct: 40, elapsedPct: 60, projectedPct: 66.7, pacePct: 320,
-      crossingAt: null, minutesToReset: 120,
+      crossingAt: null, minutesToReset: 120, level: 'ok',
     },
     seven_day: {
       usedPct: 90, elapsedPct: 57, projectedPct: 157, pacePct: 379,
-      crossingAt: isoIn(7), minutesToReset: 4320,
+      crossingAt: isoIn(7), minutesToReset: 4320, level: 'risk',
     },
   },
 };
@@ -201,6 +210,28 @@ test('1. Карточка подписки: строка прогноза под
   await expect(crossing.first()).toBeVisible({ timeout: 20_000 });
   console.log('ПОДПИСКА «В ПРЕДЕЛАХ ОКНА»:', await inWindow.first().innerText());
   console.log('ПОДПИСКА «КОНЧИТСЯ»:', await crossing.first().innerText());
+
+  // Цвет строки прогноза по level: «в пределах окна» — нейтральная, «кончится» — красная.
+  const toneOf = async (text: RegExp) => {
+    const el = modal.getByText(text).first();
+    return await el.evaluate(e => getComputedStyle(e.closest('[style*="color"]') as HTMLElement).color);
+  };
+  // Токен темы читаем В ОБЛАСТИ модалки: у приложения несколько областей темы,
+  // и токен из другой области даёт ложное сравнение.
+  const varOf = async (v: string) => await modal.evaluate((modalEl, name) => {
+    const probe = document.createElement('span');
+    probe.style.color = `var(${name})`;
+    probe.style.position = 'absolute';
+    probe.style.visibility = 'hidden';
+    modalEl.appendChild(probe);
+    const c = getComputedStyle(probe).color;
+    probe.remove();
+    return c;
+  }, v);
+  console.log('ЦВЕТ СТРОКИ «В ПРЕДЕЛАХ ОКНА»:', await toneOf(IN_WINDOW));
+  console.log('ЦВЕТ СТРОКИ «КОНЧИТСЯ»:', await toneOf(CROSSING));
+  expect(await toneOf(IN_WINDOW), 'строка «в пределах окна» — нейтральная').toBe(await varOf('--c-text-muted'));
+  expect(await toneOf(CROSSING), 'строка «кончится раньше сброса» — красная').toBe(await varOf('--c-danger-text'));
 
   // Старый график окна, «Предел» и «средняя загрузка» сняты.
   await expect(modal.getByText(/^Предел ≈/)).toHaveCount(0);

@@ -92,6 +92,15 @@ public class McpServerRetryTests
                 try { ctx = await listener.GetContextAsync(); }
                 catch (Exception) { return; }   // listener закрыт по выходу из теста
 
+                // Стартовый запрос пояса пользователя (GET /api/auth/me, 9902a2c54) — не вызов
+                // инструмента: в счётчик не идёт, 404 даёт штатную деградацию без пояса
+                if (ctx.Request.Url?.AbsolutePath == "/api/auth/me")
+                {
+                    ctx.Response.StatusCode = 404;
+                    ctx.Response.Close();
+                    continue;
+                }
+
                 var (status, body) = respond(Interlocked.Increment(ref requests));
                 var bytes = Encoding.UTF8.GetBytes(body);
                 ctx.Response.StatusCode = status;

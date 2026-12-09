@@ -17,6 +17,8 @@ import {
   teamWaveTasksSorted, TEAM_IMPLEMENT_SHORT_NAME,
   isTeamWavePulseStale, TEAM_WAVE_PULSE_STALE_MS,
   isEscalationAwaitingStage,
+  isFeatureStalledEscalation, hasOpenFeatureStalledCard, teamEscalationCtxMode,
+  isDiscussionOutcomeEscalation, hasOpenDiscussionOutcomeCard,
 } from '../teamImplement';
 import { applyServerMessage, initialChatState, type ChatState } from '../chatReducer';
 
@@ -1027,5 +1029,95 @@ describe('computeJumpHidden (аритметика окна для прыжка �
         expect(hidden).toBeLessThanOrEqual(pos);
       }
     }
+  });
+});
+
+// В2-W2F: карточка сторожа фичи (feature_stalled) — распознаваемый вид. Тон —
+// warning (фича стоит и ждёт решения человека); предикат истинен только для этого
+// вида. Контекст ответа в чате без штаба заводится по факту открытой карточки
+// этого вида в ленте (hasOpenFeatureStalledCard — основание для ChatPanel)
+describe('карточка сторожа фичи feature_stalled (В2-W2F)', () => {
+  const item = (kind: TeamEscalationKind, resolved: boolean): ChatItem => ({
+    kind: 'team_escalation',
+    escalationId: 'e1',
+    escalation: {
+      id: 'e1', kind, title: 'Фича стоит', details: '', actions: [],
+      wave: 0, resolved, chosenActionId: null,
+    },
+  });
+
+  it('isFeatureStalledEscalation истинна только для feature_stalled', () => {
+    expect(isFeatureStalledEscalation('feature_stalled')).toBe(true);
+    for (const k of ['blocker', 'taskFailed', 'waveGate', 'stopped', 'waveAdded', 'needsClarification'] as TeamEscalationKind[])
+      expect(isFeatureStalledEscalation(k)).toBe(false);
+  });
+
+  it('тон — warning: фича стоит и ждёт решения человека, а не плановая пауза', () => {
+    expect(teamEscalationTone('feature_stalled')).toBe('warning');
+  });
+
+  it('hasOpenFeatureStalledCard: только открытая карточка этого вида', () => {
+    expect(hasOpenFeatureStalledCard([])).toBe(false);
+    expect(hasOpenFeatureStalledCard([item('feature_stalled', false)])).toBe(true);
+    // Погашенная карточка контекст не заводит: отвечать уже нечем
+    expect(hasOpenFeatureStalledCard([item('feature_stalled', true)])).toBe(false);
+    // Остальные виды вне штаба контекста не требуют — поведение прежнее
+    expect(hasOpenFeatureStalledCard([item('blocker', false)])).toBe(false);
+  });
+
+  // Единая точка создания контекста (ChatPanel и тесты строят ctx через неё):
+  // откат условия к «только teamImplementState» делает ветку ключевого чата
+  // мёртвой — view-тест «3 активные кнопки вне штаба» краснеет
+  it('teamEscalationCtxMode: staff / featureGuard / null', () => {
+    // Штабный чат: режим включён — ctx создаётся независимо от ленты
+    expect(teamEscalationCtxMode(true, [])).toBe('staff');
+    expect(teamEscalationCtxMode(true, [item('blocker', false)])).toBe('staff');
+    // Ключевой чат фичи: режима нет, но открытая карточка сторожа
+    expect(teamEscalationCtxMode(false, [item('feature_stalled', false)])).toBe('featureGuard');
+    // Ни режима, ни карточки — ctx не нужен, карточки только читаются
+    expect(teamEscalationCtxMode(false, [])).toBe(null);
+    expect(teamEscalationCtxMode(false, [item('blocker', false)])).toBe(null);
+    // Погашенная карточка сторожа ctx не заводит: отвечать уже нечем
+    expect(teamEscalationCtxMode(false, [item('feature_stalled', true)])).toBe(null);
+  });
+});
+
+// Исход обсуждения (D1, ADR-043 §1.6): вид discussionOutcome отвечает вне штаба —
+// обсуждение шло в обычном чате, кнопки «Завести фичу» / «Не пошло» должны работать
+// там же, где шло обсуждение. Тон — muted (не проблема, а решение), предикат и
+// hasOpenDiscussionOutcomeCard — основание для контекста ответа ChatPanel
+describe('карточка исхода обсуждения discussionOutcome (D1)', () => {
+  const item = (kind: TeamEscalationKind, resolved: boolean): ChatItem => ({
+    kind: 'team_escalation',
+    escalationId: 'e2',
+    escalation: {
+      id: 'e2', kind, title: 'Обсуждение кончилось без итога', details: '', actions: [],
+      wave: 0, resolved, chosenActionId: null,
+    },
+  });
+
+  it('isDiscussionOutcomeEscalation истинна только для discussionOutcome', () => {
+    expect(isDiscussionOutcomeEscalation('discussionOutcome')).toBe(true);
+    for (const k of ['blocker', 'taskFailed', 'waveGate', 'stopped', 'waveAdded', 'needsClarification', 'feature_stalled'] as TeamEscalationKind[])
+      expect(isDiscussionOutcomeEscalation(k)).toBe(false);
+  });
+
+  it('тон — muted: обсуждение кончилось без итога, это решение, а не проблема', () => {
+    expect(teamEscalationTone('discussionOutcome')).toBe('muted');
+  });
+
+  it('hasOpenDiscussionOutcomeCard: только открытая карточка этого вида', () => {
+    expect(hasOpenDiscussionOutcomeCard([])).toBe(false);
+    expect(hasOpenDiscussionOutcomeCard([item('discussionOutcome', false)])).toBe(true);
+    expect(hasOpenDiscussionOutcomeCard([item('discussionOutcome', true)])).toBe(false);
+    expect(hasOpenDiscussionOutcomeCard([item('blocker', false)])).toBe(false);
+  });
+
+  it('teamEscalationCtxMode: открытая карточка исхода заводит контекст в обычном чате', () => {
+    expect(teamEscalationCtxMode(false, [item('discussionOutcome', false)])).toBe('discussion');
+    // Погашенная карточка контекст не заводит
+    expect(teamEscalationCtxMode(false, [item('discussionOutcome', true)])).toBe(null);
+    // В штабе все виды отвечаются как раньше — исход не исключение
+    expect(teamEscalationCtxMode(true, [item('discussionOutcome', false)])).toBe('staff');
   });
 });

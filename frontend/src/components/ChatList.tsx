@@ -28,6 +28,7 @@ import { showToast } from '../lib/toast';
 import { useSubsystem } from '../lib/subsystems';
 import { useListAutoFocus } from '../lib/listAutoFocus';
 import { useChatSearch } from '../features/chat/useChatSearch';
+import { togglePinned } from '../features/chat/pinToggle';
 import {
   PERSONAL_SCOPE, SEARCH_DEBOUNCE_MS, SEARCH_FALLBACK_TEXT, SEARCH_LIMIT,
   archivedAxisOf, dedupeByChatId, matchSearchItem, shouldRunRemote,
@@ -265,10 +266,9 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
   };
 
   const togglePin = async (chat: Session) => {
-    try {
-      const updated = await api.chats.update(chat.id, { pinned: !chat.isPinned });
-      onEdited(updated);
-    } catch { /* сеть упала — не блокируем */ }
+    // Единый путь (Ф1): личная отметка user-state; тост и single-flight — внутри
+    const updated = await togglePinned(chat);
+    if (updated) onEdited(updated);
   };
 
   // Переименование из карточки списка: ответ бэкенда отдаём владельцу — у активного

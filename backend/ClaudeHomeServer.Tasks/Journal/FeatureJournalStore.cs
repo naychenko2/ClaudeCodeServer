@@ -16,9 +16,10 @@ namespace ClaudeHomeServer.Services.Tasks.Journal;
 //   кривой id («..», слэш) не доходит до диска — отказ без исключения наружу.
 // - Потолок 20 000 строк: при переполнении записи kind=turn больше не пишутся,
 //   переходы (created/started/stopped/stop_cleared/stop_expired/waiting/waiting_cleared/
-//   device_wait/device_wait_cleared/status/verdict/dropped), записи оценки (estimate_set)
-//   и решение о хвосте (merge_with_tail) пишутся всегда — они редки (по числу мутаций,
-//   записей оценки и мержей с хвостом, не по числу ходов);
+//   device_wait/device_wait_cleared/status/verdict/dropped/held/hold_cleared), записи
+//   оценки (estimate_set), решение о хвосте (merge_with_tail) и следы доклада
+//   (report_suppressed/report_silent) пишутся всегда — они редки (по числу мутаций,
+//   записей оценки, мержей и докладов, не по числу ходов);
 //   чтение возвращает truncated=true (lines >= MaxLines).
 // - Дедуп строк turn по (sessionId, turnSeq) при чтении; у turnSeq<=0 — по startedAt,
 //   а если startedAt==null — по endedAt, затем по outcome (уникальность хода).
@@ -69,6 +70,12 @@ public sealed record FeatureJournalEntry
     /// записей оценки): при переполнении пишется, как переход; таймлайн её не читает.
     /// device_wait/device_wait_cleared — ожидание устройства локального проекта
     /// (DeviceWaitSince; добавлено в v:1, пока формат не застыл — рекомендация Александра).
+    /// report_suppressed — доклад задачи фичи погашен (авто-ход постановщика не поднят):
+    /// поле <see cref="Reason"/> — машинный код причины (DelegatorReportSuppressReasons).
+    /// report_silent — ход-реакция постановщика на доклад задачи фичи закончился без видимого
+    /// текста и без изменений задач фичи: по нему видно, почему оркестратор не проснулся и
+    /// почему фича перешла в «ждёт человека». Редки (по числу докладов, не ходов):
+    /// при переполнении пишутся, как переходы (не turn).
     /// </summary>
     [JsonPropertyName("kind")]
     public string Kind { get; init; } = "";

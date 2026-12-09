@@ -66,7 +66,9 @@ vi.mock('../../onboarding/OnboardingPage', () => ({ OPEN_INTRO_EVENT: 'cc-open-i
 vi.mock('../../../lib/ai/fabObstacle', () => ({ setFabObstacle: () => () => {} }));
 
 const { LeadPickSheet } = await import('../LeadPickSheet');
-const { ProjectIntroCard } = await import('../ProjectIntroCard');
+// Слияние с master (доработка 98b7a34e): карточка В4 переехала из ProjectIntroCard
+// (там теперь баннер знакомства master) в отдельный компонент LeadCard
+const { LeadCard } = await import('../LeadCard');
 
 type Node = Parameters<typeof findNodeByAttr>[0];
 
@@ -200,12 +202,15 @@ describe('В4 · Шторка «Руководитель проекта»', () =
 });
 
 describe('В4 · Карточка проекта (сегмент П1)', () => {
+  // Слияние с master: состояние «нет руководителя» карточка LeadCard занимает только
+  // при introState='declined' (баннер ProjectIntroCard скрыт). При introState=null
+  // баннер показывает вариант А — карточка молчит, чтобы не дублировать его.
   it('«Позже» пишет прежний ключ localStorage и прячет карточку', async () => {
     const { container } = mount(
-      <ProjectIntroCard projectId="p1" projectOwnerId="u1" defaultPersonaId={null} presetKey="pending" isMobile />,
+      <LeadCard projectId="p1" projectOwnerId="u1" defaultPersonaId={null} presetKey="pending" introState="declined" isMobile />,
     );
     await flush();
-    // Карточка видна: владелец, руководителя нет, каркас не отклонён сервером
+    // Карточка видна: владелец, руководителя нет, знакомство отклонено (баннер скрыт)
     expect(textNodes(container).join(' ')).toContain('У проекта пока нет руководителя');
     // Клик «Позже»
     const later = findByText(container, 'BUTTON', 'Позже');
@@ -221,25 +226,39 @@ describe('В4 · Карточка проекта (сегмент П1)', () => {
   it('карточка не показывается, если «Позже» уже стоит в localStorage', async () => {
     store.set('cc_project_intro_dismissed:p1', '1');
     const { container } = mount(
-      <ProjectIntroCard projectId="p1" projectOwnerId="u1" defaultPersonaId={null} presetKey="pending" isMobile />,
+      <LeadCard projectId="p1" projectOwnerId="u1" defaultPersonaId={null} presetKey="pending" introState="declined" isMobile />,
     );
     await flush();
     // Reload не должен показывать карточку обратно (чтение прежнего ключа при монтировании)
     expect(textNodes(container).join(' ')).not.toContain('У проекта пока нет руководителя');
   });
+
+  // Гейт слияния: при introState=null (баннер говорит вариант А) карточка молчит —
+  // иначе две карточки в одном слоте. Мутация «убрать introState==='declined' из
+  // showNoLead» красит этот кейс.
+  it('без руководителя и без declined знакомство — карточка молчит (слот у баннера)', async () => {
+    const { container } = mount(
+      <LeadCard projectId="p1" projectOwnerId="u1" defaultPersonaId={null} presetKey="pending" isMobile />,
+    );
+    await flush();
+    expect(textNodes(container).join(' ')).toBe('');
+  });
 });
 
 // В4д (R-В4 major 1): «Открыть чат» руководителя действительно открывает чат.
 // Дефект прошлого круга: WorkspacePage не передавал onOpenChat ни в одно из двух
-// мест ProjectIntroCard — кнопка финальной карточки рендерилась с onClick=undefined,
-// т. е. была кликабельной, но бездействия («Руководитель готов» → «Открыть чат» → ничего).
+// мест карточки — кнопка финала рендерилась с onClick=undefined, т. е. была
+// кликабельной, но бездействия («Руководитель готов» → «Открыть чат» → ничего).
+// Слияние с master: финальная карточка живёт в LeadCard (ProjectIntroCard — баннер
+// знакомства master); проводка onOpenChat — там же, где и раньше, в WorkspacePage.
 describe('В4д · проводка «Открыть чат» (R-В4 major 1)', () => {
   it('финальная карточка: клик «Открыть чат» зовёт onOpenChat (мобиль и десктоп)', async () => {
-    // Обе раскладки: кнопка финала рендерится в мобильной карточке и в десктопной полосе
+    // Обе раскладки: кнопка финала рендерится в мобильной карточке и в десктопной полосе.
+    // presetKey='docs' — каркас разложен, баннер master этот слот не занимает
     for (const isMobile of [true, false]) {
       const onOpenChat = vi.fn();
       const { root, container } = mount(
-        <ProjectIntroCard projectId="p1" projectOwnerId="u1" defaultPersonaId="pa" presetKey="pending" isMobile={isMobile} onOpenChat={onOpenChat} />,
+        <LeadCard projectId="p1" projectOwnerId="u1" defaultPersonaId="pa" presetKey="docs" isMobile={isMobile} onOpenChat={onOpenChat} />,
       );
       await flush();
       expect(textNodes(container).join(' '), `карточка «Руководитель готов» не отрисована (isMobile=${isMobile})`)
@@ -253,16 +272,16 @@ describe('В4д · проводка «Открыть чат» (R-В4 major 1)', 
   });
 
   // Сторож проводки в воркспейсе — проверка по коду (критерий c1): каждое
-  // использование <ProjectIntroCard в WorkspacePage обязано передавать onOpenChat.
+  // использование <LeadCard в WorkspacePage обязано передавать onOpenChat.
   // Мутация «убрать onOpenChat из WorkspacePage» красит этот кейс
-  it('WorkspacePage передаёт onOpenChat во все места ProjectIntroCard', () => {
+  it('WorkspacePage передаёт onOpenChat во все места LeadCard', () => {
     const src = readFileSync(new URL('../../../pages/WorkspacePage.tsx', import.meta.url), 'utf8');
-    const usages = src.split('<ProjectIntroCard').slice(1);
-    expect(usages.length, 'в WorkspacePage не найдено ни одного <ProjectIntroCard').toBeGreaterThanOrEqual(2);
+    const usages = src.split('<LeadCard').slice(1);
+    expect(usages.length, 'в WorkspacePage не найдено ни одного <LeadCard').toBeGreaterThanOrEqual(2);
     usages.forEach((u, i) => {
       // Тело элемента — от тега до закрывающего '/>' (оба места самозакрывающиеся)
       const tag = u.slice(0, u.indexOf('/>') + 2);
-      expect(tag, `использование ProjectIntroCard №${i + 1} не передаёт onOpenChat`).toContain('onOpenChat');
+      expect(tag, `использование LeadCard №${i + 1} не передаёт onOpenChat`).toContain('onOpenChat');
     });
   });
 });

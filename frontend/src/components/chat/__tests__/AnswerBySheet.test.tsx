@@ -68,8 +68,13 @@ vi.mock('../../../lib/models', () => ({
   modelProvider: (v?: string | null) => (v ? MODELS.find(m => m.value === v)?.provider ?? 'gpt' : 'gpt'),
   providerLabel: (k: string) => k,
   providerCapsByKey: () => ({ isLocal: false }),
+  // Из master (P29): useModelGroups отсеивает модели недоступных провайдеров.
+  // В тесте каталог фиксированный — все провайдеры считаем доступными.
+  providerAvailable: () => true,
   modelLabel: (v: string) => v,
   modelFamily: () => null,
+  // Из master: имя строки модели — из каталога (name), иначе подпись (label)
+  modelRowLabel: (value: string, label: string, _description?: string, name?: string) => (name ?? '').trim() || label,
   versionHint: () => undefined,
 }));
 

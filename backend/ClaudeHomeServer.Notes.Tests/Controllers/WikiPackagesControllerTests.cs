@@ -1767,6 +1767,7 @@ public class WikiPackagesControllerTests : IDisposable
             return [];
         }
         public bool SetWikiMark(string sessionId, string? mark) => Known.ContainsKey(sessionId);
+        public bool HasPendingMessage(string sessionId) => false;
     }
 
     // Модель в этих тестах не зовётся ни разу (ReturnWindow — без модели, тот же отказной

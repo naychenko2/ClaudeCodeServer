@@ -206,3 +206,7 @@ cli/coverage/
 
 # Фикстура приёмки шапки чата V5+ — id живого стенда, в репозиторий не едет
 .qa/chat-header-v5-fixture.json
+
+# Машинный конфиг инсталляции Russia Running (deploy/selectel/README.md) — реальный
+# appsettings.Local.json на ВМ, в репозиторий не едет: в нём секреты
+deploy/selectel/appsettings.Local.json

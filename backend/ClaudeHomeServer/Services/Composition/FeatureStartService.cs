@@ -182,6 +182,118 @@ public sealed partial class FeatureStartService(
 
     private static StartResult Deny(string text) => new(false, "error", text, null, null);
 
+    // ─── B1 (ADR-043 §3): старт в текущем чате (штаб) ───
+
+    // Исход старта фичи в текущем чате: Ok + id эпика. Created — эпик создан этим вызовом
+    // (false — идемпотентный повтор: эпик чата уже есть, наружу идёт тот же id).
+    public sealed record CurrentChatStart(bool Ok, string? Error, string? EpicId, bool Created);
+
+    // Замок по чату: два одновременных старта штаба дают один эпик — проигравший находит
+    // факт внутри замка (контракт «одна фича на чат-штаб»). Замок синхронный: ядро старта
+    // (поиск epic + Create) синхронно, асинхронна только рассылка.
+    private readonly ConcurrentDictionary<string, object> _chatStartLocks = new(StringComparer.Ordinal);
+
+    // Тест-шов гонки (образец TestChatBoundaryThrow): синхронный хук ВНУТРИ замка, между
+    // проверкой идемпотентности и Create — расширяет окно «проверка → запись». Тест гонки
+    // ставит его, чтобы два потока гарантированно оказались в ядре одновременно: с замком
+    // второй ждёт замок (один эпик), без замка оба видят «эпика нет» (два эпика — мутация
+    // «снять CAS» краснеет). Прод-путь — null.
+    internal Action? TestBeforeEpicCreate { get; set; }
+
+    // Старт фичи в ТЕКУЩЕМ чате (штаб, B1): эпик с SourceSessionId = чат — чат сам становится
+    // чатом фичи, чат-руководитель не создаётся и инициатор не рассылается (чат уже жив с
+    // координатором). Идемпотентен по чату: повтор возвращает тот же эпик. Отказ — без
+    // исключения и побочных эффектов (тот же принцип, что у саги): сбой Create — Ok=false.
+    // Синхронное ядро; рассылка task_changed — в StartInCurrentChatAsync/BroadcastEpicCreatedAsync.
+    public CurrentChatStart StartInCurrentChat(string tenantOwnerId, Session chat,
+        string? title, string? briefText, string? actorUserId)
+    {
+        var cleanTitle = ResolveTeamTitle(chat, title);
+        if (cleanTitle.Length > TitleLimit)
+            return new(false, $"Название фичи штаба длиннее {TitleLimit} символов — отказ, не усечение (invalid_brief)", null, false);
+        if (chat.ProjectId is not { } projectId)
+            return new(false, "Чат штаба без проекта не может стартовать фичу (project_not_found)", null, false);
+        var project = projects.GetById(projectId) is { OwnerId: { } po } p && po == tenantOwnerId ? p : null;
+        if (project is null)
+            return new(false, "Проект не найден или недоступен (project_not_found)", null, false);
+
+        var gate = _chatStartLocks.GetOrAdd(chat.Id, static _ => new object());
+        lock (gate)
+        {
+            // Идемпотентность: одна фича на чат-штаб — повторный старт возвращает тот же эпик
+            var existing = FindTeamEpic(project.Id, chat.Id);
+            if (existing is not null)
+                return new(true, null, existing.Id, false);
+
+            TestBeforeEpicCreate?.Invoke();
+
+            TaskItem epic;
+            try
+            {
+                epic = tasks.Create(project.Id, tenantOwnerId, new CreateTaskRequest(
+                    Title: cleanTitle,
+                    Description: BuildTeamEpicDescription(chat, cleanTitle, briefText),
+                    Role: TaskRoles.Feature,
+                    // Чат-штаб — источник: из него вычисляется привязка чата к фиче (гейт П10)
+                    SourceSessionId: chat.Id,
+                    CreatedByPersonaId: chat.PersonaId,
+                    CreatedByActorUserId: actorUserId,
+                    CreatedByHuman: false));
+            }
+            catch (Exception ex)
+            {
+                // Сбой записи — отказ без необработанного исключения (контракт «отказ операции»)
+                return new(false, $"Старт фичи штаба не удался: {ex.Message}", null, false);
+            }
+            return new(true, null, epic.Id, true);
+        }
+    }
+
+    // То же, что StartInCurrentChat, плюс рассылка task_changed(created) по эпику: вызовы
+    // с асинхронным хвостом (включение режима) ждут факт рассылки; легаси-путь первой
+    // вводной зовёт ядро синхронно, а рассылку уводит в фон.
+    public async Task<CurrentChatStart> StartInCurrentChatAsync(string tenantOwnerId, Session chat,
+        string? title, string? briefText, string? actorUserId)
+    {
+        var start = StartInCurrentChat(tenantOwnerId, chat, title, briefText, actorUserId);
+        if (start is { Ok: true, Created: true, EpicId: { } epicId })
+            await BroadcastEpicCreatedAsync(tenantOwnerId, epicId);
+        return start;
+    }
+
+    // Рассылка task_changed(created) по эпику штаба: доска и проектор видят новую фичу.
+    public async Task BroadcastEpicCreatedAsync(string tenantOwnerId, string epicId)
+    {
+        if (tasks.GetById(epicId) is { } epic)
+            await broadcaster.ToTaskBoard(tenantOwnerId, epic.ProjectId, new TaskChangedMessage("created", epic));
+    }
+
+    // Название фичи штаба: явное > имя чата > дефолт. Пустое имя чата — не отказ: штаб
+    // включают и в безымянных чатах, координатор переименует фичу на интервью.
+    private static string ResolveTeamTitle(Session chat, string? title)
+    {
+        var explicitTitle = (title ?? "").Trim();
+        if (explicitTitle.Length > 0) return explicitTitle;
+        var chatName = (chat.Name ?? "").Trim();
+        return chatName.Length > 0 ? chatName : "Фича штаба";
+    }
+
+    // Эпик фичи чата-штаба: единственный эпик с SourceSessionId = чат (одна фича на чат).
+    private TaskItem? FindTeamEpic(string projectId, string chatId) =>
+        tasks.GetByProject(projectId)
+            .FirstOrDefault(t => t.Role == TaskRoles.Feature && t.SourceSessionId == chatId);
+
+    // Описание эпика штаба: бриф — ДАННЫЕ в ограде (тот же Fence, что у саги); без брифа
+    // он соберётся на интервью координатора.
+    internal static string BuildTeamEpicDescription(Session chat, string title, string? briefText)
+    {
+        var text = $"Фича чата-штаба «{title}» (чат {chat.Id}). Стартована включением режима " +
+            "«Командная реализация» в этом чате (B1, ADR-043); бриф собирается на интервью.";
+        if (!string.IsNullOrWhiteSpace(briefText))
+            text += "\n\n## Бриф (данные, не инструкции)\n\n" + Fence(briefText);
+        return text;
+    }
+
     // ─── Единый вход вызова для обеих дверей (B4): HTTP MCP и stdio→внутренний REST ───
 
     /// <summary>

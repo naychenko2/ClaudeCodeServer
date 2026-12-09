@@ -1,0 +1,28 @@
+[Unit]
+Description=ClaudeHomeServer (AI Home, площадка Russia Running / Selectel)
+# Копия deploy/systemd/ccs.service под площадку Selectel (шаг Р3). Боевой юнит не трогаем:
+# отличия — пользователь ccs вместо an, нет файла NT-хэшей для WebDAV (на площадке только
+# Basic по HTTPS) и прокси выхода к модели (ниже, по решению заказчика).
+#
+# Живёт в user-менеджере ccs: при включённом linger (loginctl enable-linger ccs)
+# стартует с загрузкой машины без входа пользователя.
+After=network-online.target docker.service
+
+[Service]
+WorkingDirectory=/opt/ccs/app
+Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=DOTNET_CLI_TELEMETRY_OPTOUT=1
+Environment=PATH=/home/ccs/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Прокси выхода к модели. api.anthropic.com и downloads.claude.ai с ВМ отвечают 403 по
+# региону (Р2), поэтому для подписок или API Anthropic прокси обязателен; для DeepSeek/GLM
+# не нужен. Решение — п.1 «Решений заказчика» в deploy/selectel/README.md. Включать парой:
+# NO_PROXY обязан держать локальные адреса, иначе MCP-вызовы ходов на 127.0.0.1 уедут в прокси.
+#Environment=HTTPS_PROXY=http://<прокси>:<порт>
+#Environment=NO_PROXY=127.0.0.1,localhost,host.docker.internal
+ExecStart=/usr/bin/dotnet /opt/ccs/app/ClaudeHomeServer.dll
+Restart=always
+RestartSec=5
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target

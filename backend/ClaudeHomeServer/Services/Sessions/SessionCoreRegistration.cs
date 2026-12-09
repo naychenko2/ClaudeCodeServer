@@ -255,7 +255,10 @@ public static class SessionCoreRegistration
             sp.GetRequiredService<ProjectManager>(),
             sp.GetService<Spheres.ISphereDirectory>(),
             sp.GetRequiredService<ILogger<PersonaLayerBuilder>>(),
-            sp.GetService<ClaudeHomeServer.Services.ChildMode.IChildModeGate>()));
+            sp.GetService<ClaudeHomeServer.Services.ChildMode.IChildModeGate>(),
+            // Ф3 (гейт координатора фичи): шов ключевых чатов фич — ленивый, без подсистемы
+            // задач признак false (тот же резолв, что у ChatNaming/ChatVisibility).
+            sp.GetService<Lazy<IFeatureChatLinks>>()));
         // Внешние серверы владельца и рабочий пространство. Реестр/секреты/OAuth — GetService:
         // без них реестровых серверов в ход нет (та же опциональность, что у параметров фасада).
         services.AddSingleton(sp => new ExternalMcpContexts(
@@ -405,6 +408,9 @@ public static class SessionCoreRegistration
             sp.GetRequiredService<ChatWorktree>(),
             sp.GetService<PromptSnapshotStore>(),
             sp.GetRequiredService<Lazy<ReviewTreePool?>>(),
+            // C1b2: стор задач для снимка волны в логе удаления; optional — без него
+            // снимок откатывается к сохранённым полям (как и раньше).
+            sp.GetService<ClaudeHomeServer.Services.Tasks.TaskManager>(),
             sp.GetRequiredService<ClaudeHomeServer.Services.Turn.ITurnEventBus>(),
             sp.GetRequiredService<ILogger<ChatDeletion>>()));
         return services;

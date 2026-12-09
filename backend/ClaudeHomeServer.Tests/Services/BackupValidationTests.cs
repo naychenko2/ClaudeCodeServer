@@ -103,6 +103,15 @@ public class BackupValidationTests : IDisposable
         BackupSchema.Version.Should().BeGreaterThanOrEqualTo(9);
     }
 
+    // C1c: бамп 11→12 — из SessionTeamImplement удалены легаси-поля стадии/волн (Stage,
+    // WaveNumber и соседи): архивы, снятые на 12, старый код обязан отвергать с внятной
+    // ошибкой. Отдельный сторож именно этого бампа: привязка Be(12) роняла бы тест при
+    // будущих бампах, а ≥ 12 краснеет ровно на откате к 11.
+    [Fact]
+    public void ВерсияСхемы_НеНиже12_УдаленыЛегасиПоляСтадииВолны() =>
+        BackupSchema.Version.Should().BeGreaterThanOrEqualTo(12,
+            "удаление полей SessionTeamImplement — ломающее изменение формата sessions.json");
+
     [Fact]
     public void СтараяЗаписьРастровойИконки_ПроходитВалидациюАрхива()
     {

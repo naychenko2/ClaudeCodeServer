@@ -23,6 +23,18 @@ public static class TmpDirCleaner
         Prefixes.Any(p => name.StartsWith(p, StringComparison.Ordinal))
         || PidPrefixes.Any(p => name.StartsWith(p, StringComparison.Ordinal));
 
+    // Записи tmpDir, подходящие под префиксы (источник данных инвентаря, категория 5):
+    // только просмотр, ничего не удаляет.
+    public static IReadOnlyList<FileSystemInfo> MatchesIn(string tmpDir)
+    {
+        try
+        {
+            return new DirectoryInfo(tmpDir).EnumerateFileSystemInfos()
+                .Where(e => Matches(e.Name)).ToList();
+        }
+        catch (Exception) { return []; }
+    }
+
     /// <summary>pid из имени сокета («dotnet-diagnostic-1234-…»); null — имя не такого вида.</summary>
     public static int? PidOf(string name)
     {
@@ -37,20 +49,43 @@ public static class TmpDirCleaner
 
     public record Result(int Removed, int Failed, long Bytes);
 
-    public static Result Clean(string tmpDir, DateTime nowUtc, TimeSpan maxAge, Func<int, bool>? pidAlive = null)
+    // Кандидаты на удаление: префиксы из списка, старше порога, pid-сокеты только осиротевшие.
+    // Общий перечень для Clean (снос) и Scan (инвентаризация DryRun) — дефект efc0cf1d:
+    // сухой режим обязан видеть то же, что снесло бы Mode=On.
+    private static List<FileSystemInfo> CandidatesIn(string tmpDir, DateTime nowUtc, TimeSpan maxAge,
+        Func<int, bool> pidAlive)
     {
-        pidAlive ??= pid => Directory.Exists("/proc/" + pid);
-        int removed = 0, failed = 0;
-        long bytes = 0;
-        IEnumerable<FileSystemInfo> entries;
+        List<FileSystemInfo> entries;
         try { entries = new DirectoryInfo(tmpDir).EnumerateFileSystemInfos().ToList(); }
-        catch (Exception) { return new Result(0, 0, 0); }
+        catch (Exception) { return []; }
 
+        var result = new List<FileSystemInfo>();
         foreach (var entry in entries)
         {
             if (!Matches(entry.Name)) continue;
             if (nowUtc - entry.LastWriteTimeUtc < maxAge) continue;
             if (PidOf(entry.Name) is { } pid && pidAlive(pid)) continue;
+            result.Add(entry);
+        }
+        return result;
+    }
+
+    // Инвентаризация без удаления (Mode != On): сколько записей было бы снесено.
+    // Failed всегда 0, Bytes 0 — FreedBytes от /tmp в сухом режиме равен нулю.
+    public static Result Scan(string tmpDir, DateTime nowUtc, TimeSpan maxAge, Func<int, bool>? pidAlive = null)
+    {
+        pidAlive ??= pid => Directory.Exists("/proc/" + pid);
+        return new Result(CandidatesIn(tmpDir, nowUtc, maxAge, pidAlive).Count, 0, 0);
+    }
+
+    public static Result Clean(string tmpDir, DateTime nowUtc, TimeSpan maxAge, Func<int, bool>? pidAlive = null)
+    {
+        pidAlive ??= pid => Directory.Exists("/proc/" + pid);
+        int removed = 0, failed = 0;
+        long bytes = 0;
+
+        foreach (var entry in CandidatesIn(tmpDir, nowUtc, maxAge, pidAlive))
+        {
             try
             {
                 if (entry is DirectoryInfo dir && dir.LinkTarget is null)

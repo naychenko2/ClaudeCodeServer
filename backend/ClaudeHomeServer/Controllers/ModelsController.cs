@@ -22,6 +22,9 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
     AppSettingsService appSettings, LocalActionOverridesStore localActions,
     SessionManager sessions, TaskManager tasks,
     ClaudeHomeServer.Services.Llm.Claude.ClaudeCliUpdateWatcher cliUpdates,
+    // Р29: единая точка «провайдер может провести ход» — providers[].available,
+    // по которому пикер композера скрывает недоступные группы.
+    LlmProviderAvailability availability,
     // W3-B7: допуск персоны превью — одна точка «персона → область» (ResolvePersona);
     // null — fail-closed: чужая/несуществующая персона не резолвится (404)
     IProjectAccess? access = null) : ControllerBase
@@ -34,6 +37,11 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
     // Провайдеры отдаются ВСЕ (включая ненастроенные): у каждого флаг Configured (ключ задан ≠ пустой)
     // — для плитки «Подключённые модели» («Активны: … · N не настроены»). Модели ненастроенного
     // провайдера в каталог не попадают, так что ModelPicker его группу не покажет.
+    // Р29: дополнительно available — «провайдер может провести ход» (единая точка
+    // LlmProviderAvailability.IsAvailable): у CLI-провайдера ключ задан и включён,
+    // у claude — рабочий OAuth-профиль/подписка, а не наличие бинарника. Пикер
+    // (Р30) скрывает группы с available=false; Configured не трогается — им пользуется
+    // плитка поставщиков, и у claude оно всегда true.
     // assignments — УЖЕ РЕЗОЛВНУТЫЕ модели агентных мест (null = решает CLI): по ним пикеры
     // подписывают пункт «По умолчанию (<модель>)», не зная про слоты и оверрайды.
     [HttpGet]
@@ -47,13 +55,23 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
             {
                 CostTier = SpendCostTiers.OfProvider(LlmCapabilitiesCatalog.Claude.Provider, isLocal: false),
                 IsLocal = false,
+                // Р29: доступность claude — не «бинарник на хосте», а рабочий
+                // OAuth-профиль/подписка (единая точка LlmProviderAvailability).
+                Available = availability.IsAvailable(LlmCapabilitiesCatalog.Claude.Provider),
             },
         };
         // Признак локальности берётся из конфига провайдера (CapabilitiesOf → p.IsLocal):
         // фронт по нему узнаёт, что провайдер локальный, даже если его ключ
         // фронту неизвестен.
         foreach (var p in providers.All)
-            caps[p.Key] = LlmProviderRegistry.CapabilitiesOf(p) with { CostTier = catalog.CostTierOf(p) };
+            caps[p.Key] = LlmProviderRegistry.CapabilitiesOf(p) with
+            {
+                CostTier = catalog.CostTierOf(p),
+                // Р29: «провайдер может провести ход» — ключ задан и провайдер
+                // включён (LlmProviderConfig.Enabled); пикер по этому полю скрывает
+                // группу недоступного провайдера.
+                Available = availability.IsAvailable(p.Key),
+            };
 
         var resolved = new Dictionary<string, string?>
         {

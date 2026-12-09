@@ -1,8 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace ClaudeHomeServer.Tests.Controllers;
 
@@ -112,5 +115,55 @@ public class ProjectPresetsControllerTests(TestWebApplicationFactory factory)
             .StatusCode.Should().Be(HttpStatusCode.Conflict);
         (await owner.PostAsJsonAsync($"/api/projects/{projectId}/preset", new { presetKey = "docs" }))
             .StatusCode.Should().Be(HttpStatusCode.Conflict);
+    }
+
+    // D2, конкурентность: проверка-и-запись /preset под ProjectIntroLocks. Двадцать
+    // параллельных отказов (Barrier выпускает их одновременно) — ровно один 200,
+    // остальные 409 по текущему состоянию. Мутация «снять замок» — краснеет здесь.
+    [Fact]
+    public async Task Гонка_20ПараллельныхОтказов_РовноОдин200()
+    {
+        var owner = Owner();
+        var projectId = await CreateProjectAsync(owner);
+
+        // Задачи создаются через Task.Run СНАЧАЛА (массив материализуется до SignalAndWait):
+        // блокирующий барьер внутри ленивой проекции Select заблокировал бы создание
+        // остальных задач — дедлок на первом же элементе
+        using var barrier = new Barrier(20);
+        var tasks = Enumerable.Range(0, 20).Select(_ => Task.Run(async () =>
+        {
+            barrier.SignalAndWait();
+            return await owner.PostAsJsonAsync($"/api/projects/{projectId}/preset", new { presetKey = "none" });
+        })).ToArray();
+        var responses = await Task.WhenAll(tasks);
+
+        responses.Count(r => r.StatusCode == HttpStatusCode.OK).Should().Be(1,
+            "замок выпускает по одному: отказ фиксируется ровно один раз");
+        responses.Count(r => r.StatusCode == HttpStatusCode.Conflict).Should().Be(19);
+    }
+
+    // D2: отказ "none" не ходит на диск — FileBound не проверяется, и у локального проекта
+    // (файлы на устройстве) он работает: 200. Реальный пресет — по-прежнему FileBound: 409.
+    // Локальный проект в pending — легаси-состояние (создан до D2, CreateLocal ставил pending).
+    [Fact]
+    public async Task ЛокальныйПроект_ОтказНон_200_РеальныйПресет_409()
+    {
+        var owner = Owner();
+        var serverId = await CreateProjectAsync(owner);
+        var ownerId = JsonSerializer.Deserialize<JsonElement>(
+            await (await owner.GetAsync($"/api/projects/{serverId}")).Content.ReadAsStringAsync())
+            .GetProperty("ownerId").GetString()!;
+        var manager = factory.Services.GetRequiredService<ProjectManager>();
+        var local = manager.CreateLocal("Локальный каркас", "/srv/preset-local", ownerId, "dev-exec");
+        manager.SetPresetKey(local.Id, ProjectPreset.Pending);
+
+        var none = await owner.PostAsJsonAsync($"/api/projects/{local.Id}/preset", new { presetKey = "none" });
+        none.StatusCode.Should().Be(HttpStatusCode.OK,
+            "отказ не раскладывает папки — FileBound к нему не относится");
+
+        // Состояние сброшено в pending — теперь реальный пресет: файлы на устройстве, отказ
+        manager.SetPresetKey(local.Id, ProjectPreset.Pending);
+        var dev = await owner.PostAsJsonAsync($"/api/projects/{local.Id}/preset", new { presetKey = "dev" });
+        dev.StatusCode.Should().Be(HttpStatusCode.Conflict);
     }
 }

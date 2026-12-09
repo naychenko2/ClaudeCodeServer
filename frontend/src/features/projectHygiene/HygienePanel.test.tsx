@@ -1,0 +1,995 @@
+// Панель «Гигиена диска» (S10, макет project-hygiene-panel-v2) и точка рельса.
+// Окружение node + linkedom (паттерн tasksPanelRender.test.ts): реальный
+// HygienePanel монтируется через react-dom/client, моки — только сетевые ручки S4
+// (их эндпоинты админские).
+//
+// Мутации, на которые тесты краснеют:
+//  • «вернуть кнопку „Почистить" в строку категории» → блок B (0 кнопок в строках);
+//  • «снять админ-гейт в manifest.tsx» → блок G (гейт);
+//  • «задать фиксированную ширину 480» → обход DOM на 360 (I);
+//  • «убрать порог точки» (hygieneDot) → три состояния точки (H);
+//  • «хост всегда отрисовывает Modal» → блок C (десктоп без role="dialog");
+//  • «вернуть прежнюю подпись и активную кнопку в DryRun» → блок J (S10-д);
+//  • «убрать мобильную ветку у тач-цели» → блок I (вторая проверка, 66a6ec3d).
+
+import { act, createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createRoot } from 'react-dom/client';
+// Исходник реестра — через ?raw (типы даёт vite/client): .test.tsx попадает в
+// tsconfig приложения, а node:fs там недоступен (тесты с ним исключены из сборки)
+import registrySrc from '../../lib/subsystems/registry?raw';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseHTML } from 'linkedom';
+import { HardDrive } from 'lucide-react';
+import { C } from '../../lib/design';
+import type { WorkspacePanelDefCtx, WorkspacePanelDefApi } from '../../lib/subsystems/registryCore';
+import type { RailItem } from '../../components/ui/PanelRail';
+import type { HygieneSnapshot } from './types';
+
+const GB = 1024 ** 3;
+const MB = 1024 ** 2;
+
+// Сетевые ручки S4 — только моки; сама панель, хук и стор — настоящие
+const m = vi.hoisted(() => ({
+  status: vi.fn<() => Promise<unknown>>(),
+  history: vi.fn<(days?: number) => Promise<unknown>>(),
+  scan: vi.fn<() => Promise<unknown>>(),
+  plan: vi.fn<(ids?: string[]) => Promise<unknown>>(),
+  clean: vi.fn<(planId: string) => Promise<unknown>>(),
+  settings: vi.fn<(body: unknown) => Promise<unknown>>(),
+  reset: vi.fn<() => Promise<unknown>>(),
+}));
+vi.mock('./api', () => ({
+  hygieneApi: {
+    status: () => m.status(),
+    history: (days?: number) => m.history(days),
+    scan: () => m.scan(),
+    plan: (ids?: string[]) => m.plan(ids),
+    clean: (planId: string) => m.clean(planId),
+    settings: (body: unknown) => m.settings(body),
+    resetSettings: () => m.reset(),
+  },
+  hygieneConflictCode: (e: unknown): string | null => {
+    const err = e as { status?: number; body?: { error?: string } } | null;
+    return err?.status === 409 && typeof err.body?.error === 'string' ? err.body.error : null;
+  },
+}));
+// Сторож signalr: setMeFromServer вешает подписку — в тесте она не нужна
+vi.mock('../../lib/signalr', () => ({
+  onMessage: () => () => {},
+  onReconnected: () => () => {},
+}));
+
+// DOM для react-dom: linkedom + недостающие браузерные API
+const { window: win, document: doc } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+let mobileMatches = false;
+Object.assign(win, {
+  matchMedia: (q: string) => ({
+    matches: mobileMatches && q.includes('600'),
+    addEventListener: () => {}, removeEventListener: () => {},
+  }),
+  requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),
+  cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+});
+vi.stubGlobal('window', win);
+vi.stubGlobal('document', doc);
+vi.stubGlobal('navigator', { language: 'ru-RU', onLine: true, userAgent: 'node' });
+vi.stubGlobal('HTMLElement', win.HTMLElement);
+vi.stubGlobal('Node', win.Node);
+vi.stubGlobal('Event', win.Event);
+vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+// Динамический импорт ПОСЛЕ стабов: модули читают window/document при загрузке
+const { HygienePanel } = await import('./HygienePanel');
+const { manifest, HYGIENE_PANEL } = await import('./manifest');
+const { setHygieneSnapshot, getHygieneSnapshot } = await import('./useHygieneSnapshot');
+const { hygieneDot, hygieneHint, hygieneMenuStatus } = await import('./format');
+const { setMeFromServer, clearMe } = await import('../../lib/defaultPersona');
+const { PANEL_KEYS, PANEL_META, PANEL_HOME, WORKSPACE_KEYS } = await import('../../pages/workspace/panelCatalog');
+const { PanelRail } = await import('../../components/ui/PanelRail');
+const { CountBadge } = await import('../../components/ui/CountBadge');
+
+// ===== Фикстуры снимка =====
+
+function snap(over: Partial<HygieneSnapshot> = {}): HygieneSnapshot {
+  return {
+    mode: 'On',
+    disk: { freeBytes: 78 * GB, totalBytes: 2000 * GB, minFreeGb: 100, belowThreshold: true },
+    lastPass: {
+      atUtc: '2026-12-06T03:14:00Z', trigger: 'night', mode: 'On',
+      scanned: 800, cleaned: 47, removed: 47, skipped: 3, freedBytes: 87 * GB,
+      tmpRemoved: 41, tmpFailed: 0, aborted: null,
+      errors: null, categories: null, projects: null,
+    },
+    nextPass: '2026-12-08T03:00:00',
+    pauseUntil: null,
+    categories: [
+      { id: 2, name: 'Влитое чистое дерево', mode: 'Auto', count: 47, bytes: Math.round(2.3 * GB), sizePrecision: 'точно' },
+      { id: 9, name: 'Заброшенное невлитое дерево', mode: 'ByButton', count: 31, bytes: 26 * GB, sizePrecision: 'точно' },
+      { id: 12, name: 'Кэши Gradle и SDK', mode: 'Observe', count: 6, bytes: 33 * GB, sizePrecision: 'оценка' },
+      { id: 14, name: 'Данные продукта', mode: 'NotOurs', count: 1, bytes: 49 * GB, sizePrecision: 'точно' },
+    ],
+    projects: [
+      {
+        projectId: 'p1', projectName: 'AI Home', ownerName: 'andrey', error: null,
+        trees: [
+          { path: '/home/an/Sources/ccs-b11741fb', head: 'fix/fallback-local-probe', decision: 'Skip', reason: 'держит задача b3d57fd5', sizeBytes: 420 * MB, sizePrecision: 'точно', isPrimary: false, nested: false, lastActivityUtc: '2026-12-06T03:14:00Z' },
+          { path: '/home/an/Sources/ccs-curator', head: 'feat/curator-console', decision: 'RemoveWorktree', reason: 'ветка влита, дерево чистое', sizeBytes: Math.round(1.2 * GB), sizePrecision: 'точно', isPrimary: false, nested: false, lastActivityUtc: '2026-12-04T03:14:00Z' },
+        ],
+      },
+      { projectId: 'p2', projectName: 'Русская Strava', ownerName: null, error: 'git: таймаут', trees: [] },
+    ],
+    scan: null,
+    ...over,
+  };
+}
+
+const passes = [
+  {
+    atUtc: '2026-12-06T03:14:00Z', trigger: 'night', mode: 'On',
+    scanned: 800, cleaned: 47, removed: 47, skipped: 3, freedBytes: 87 * GB,
+    tmpRemoved: 41, tmpFailed: 0, aborted: null,
+    errors: null, categories: null, projects: null,
+  },
+  {
+    atUtc: '2026-12-05T03:10:00Z', trigger: 'manual', mode: 'DryRun',
+    scanned: 12, cleaned: 0, removed: 0, skipped: 12, freedBytes: 0,
+    tmpRemoved: 0, tmpFailed: 0, aborted: 'бюджет исчерпан',
+    errors: null, categories: null, projects: null,
+  },
+];
+
+function setRole(role: string): void {
+  setMeFromServer({ userId: 'u1', username: 'test', role } as never);
+}
+
+// Action вклада слота (гейт и точка) — общий хелпер секций G и H
+const action = () => manifest.slots?.['workspace-panel-def']?.[0]?.action as unknown as WorkspacePanelDefApi;
+
+// Кнопка диалога в теле портала: портал рендерится ПОСЛЕ контейнера root в
+// document.body, поэтому последняя подходящая кнопка — из диалога, а не из панели
+function dialogButton(label: string): HTMLElement {
+  const btns = [...doc.body.querySelectorAll('button')].filter(b => b.textContent === label);
+  const last = btns[btns.length - 1];
+  if (!last) throw new Error(`кнопка «${label}» не найдена`);
+  return last as HTMLElement;
+}
+
+// Кнопка по подписи внутри контейнера (включая смонтированные, но скрытые
+// display:none тела раскрытий — они в DOM)
+function btnByText(root: HTMLElement, label: string): HTMLElement {
+  const btn = [...root.querySelectorAll('button')].find(b => b.textContent?.includes(label));
+  if (!btn) throw new Error(`кнопка «${label}» не найдена`);
+  return btn as HTMLElement;
+}
+
+// Монтирование тела панели поверх linkedom; возвращает контейнер и размонтирование
+async function mountPanel(): Promise<{ root: HTMLElement; unmount: () => void }> {
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => { root.render(createElement(HygienePanel, { isMobile: mobileMatches })); });
+  await act(async () => { await Promise.resolve(); });
+  return { root: host, unmount: () => { root.unmount(); host.remove(); } };
+}
+
+// Рендер СЛОТА манифеста (ленивый хост) — так хост тестируется без прямого
+// импорта HygienePanelHost (критерий c5: манифест — единственный потребитель)
+async function renderSlot(isMobile: boolean): Promise<{ host: HTMLElement; cleanup: () => void }> {
+  const entry = manifest.slots?.['workspace-panel-def']?.[0];
+  expect(entry?.render).toBeTruthy();
+  // render в типе слота — (ctx: never): конкретный контекст знает вызывающий
+  const render = entry!.render as (c: WorkspacePanelDefCtx) => ReactNode;
+  const ctx: WorkspacePanelDefCtx = { projectId: 'p1', sessionId: null, isMobile, onClose: () => {} };
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => { root.render(render(ctx)); });
+  // Ленивый чанк: два оборота микрозадач — чанк загружен, панель отрисована
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  return { host, cleanup: () => { root.unmount(); host.remove(); } };
+}
+
+beforeEach(() => {
+  m.status.mockReset().mockResolvedValue(snap());
+  m.history.mockReset().mockResolvedValue({ passes });
+  m.scan.mockReset().mockResolvedValue({ scannedAt: '2026-12-07T12:00:00Z', state: 'done', trigger: 'manual', categories: [], projects: [] });
+  m.plan.mockReset().mockResolvedValue({
+    planId: 'plan-1', createdAt: '2026-12-07T12:00:00Z',
+    items: [
+      { projectId: 'p1', ownerId: 'u1', rootPath: '/home/an/Sources/ccs', treePath: '/home/an/Sources/ccs-curator', head: 'feat/curator-console', action: 'RemoveWorktree', reason: 'ветка влита, дерево чистое' },
+    ],
+  });
+  m.clean.mockReset().mockResolvedValue({ removed: ['/home/an/Sources/ccs-curator'], skipped: [], aborted: null, freedBytes: Math.round(1.2 * GB), planId: 'plan-1' });
+  m.settings.mockReset().mockResolvedValue({ mode: 'On', pauseUntil: null });
+  m.reset.mockReset().mockResolvedValue({ mode: 'On', pauseUntil: null });
+  setHygieneSnapshot(null);
+  clearMe();
+  mobileMatches = false;
+});
+
+afterEach(() => {
+  setHygieneSnapshot(null);
+  clearMe();
+});
+
+// ===== A. Первый экран v2: строка состояния, три числа, полоса, действия =====
+
+describe('HygienePanel: первый экран v2', () => {
+  it('строка состояния: ниже порога — тон bad и дефицит', async () => {
+    const { root, unmount } = await mountPanel();
+    try {
+      const status = root.querySelector('[data-testid="hygiene-status"]');
+      expect(status).toBeTruthy();
+      // Дефицит: порог 100 ГБ − свободные 78 ГБ = 22 ГБ
+      expect(status!.textContent).toContain('Свободно ниже порога на 22 ГБ');
+    } finally { unmount(); }
+  });
+
+  it('три числа: Свободно, Освободить (авто+по кнопке), Проход', async () => {
+    const { root, unmount } = await mountPanel();
+    try {
+      expect(root.querySelector('[data-testid="hygiene-nums"]')).toBeTruthy();
+      // Свободно — из диска
+      expect(root.querySelector('[data-testid="hygiene-free-value"]')!.textContent).toBe('78 ГБ');
+      const text = root.textContent ?? '';
+      // Освободить — сумма чистимых категорий: 2,3 + 26 = 28,3 ГБ, 47+31=78 объектов
+      expect(text).toContain('28,3 ГБ');
+      expect(text).toContain('78 объектов · 2 кат.');
+      // Проход — короткий день последнего прохода и простой
+      expect(text).toContain('06.12');
+      expect(text).toContain('назад');
+    } finally { unmount(); }
+  });
+
+  it('плитка «Проход»: ручной проход помечен «вручную», ночной — без пометки (S15)', async () => {
+    // Ручной последний проход: в плитке появляется подпись «вручную»
+    const manualSnap = snap();
+    m.status.mockResolvedValue(snap({ lastPass: { ...manualSnap.lastPass!, trigger: 'manual' } }));
+    const first = await mountPanel();
+    try {
+      const nums = first.root.querySelector('[data-testid="hygiene-nums"]');
+      expect(nums).toBeTruthy();
+      expect(nums!.textContent).toContain('вручную');
+      // Строка истории с trigger="manual" помечена через triggerLabel
+      const manualRow = [...first.root.querySelectorAll('[data-testid="hygiene-pass"]')]
+        .find(r => r.textContent?.includes('вручную'));
+      expect(manualRow).toBeTruthy();
+    } finally { first.unmount(); }
+    // Ночной проход (фикстура по умолчанию): в плитке пометки нет
+    m.status.mockResolvedValue(snap());
+    const second = await mountPanel();
+    try {
+      const nums = second.root.querySelector('[data-testid="hygiene-nums"]');
+      expect(nums).toBeTruthy();
+      expect(nums!.textContent).not.toContain('вручную');
+    } finally { second.unmount(); }
+  });
+
+  it('полоса: aria-label «Свободно X из Y ГБ, порог Z ГБ»', async () => {
+    const { root, unmount } = await mountPanel();
+    try {
+      const bar = root.querySelector('[data-testid="hygiene-bar"]');
+      expect(bar).toBeTruthy();
+      expect(bar!.getAttribute('aria-label')).toBe('Свободно 78 ГБ из 2000 ГБ, порог 100 ГБ');
+      expect(root.querySelector('[data-testid="hygiene-bar-fill"]')).toBeTruthy();
+      expect(root.querySelector('[data-testid="hygiene-bar-mark"]')).toBeTruthy();
+    } finally { unmount(); }
+  });
+
+  it('действия: «Сканировать» primary, план ссылкой, «Почистить» в красном блоке', async () => {
+    const { root, unmount } = await mountPanel();
+    try {
+      expect(root.querySelector('[data-testid="hygiene-scan-btn"]')!.textContent).toContain('Сканировать');
+      expect(btnByText(root, 'Показать план уборки')).toBeTruthy();
+      const clean = root.querySelector('[data-testid="hygiene-clean-btn"]');
+      expect(clean).toBeTruthy();
+      expect(clean!.textContent).toBe('Почистить');
+      const text = root.textContent ?? '';
+      // Опасное действие — отдельным блоком; подпись в режиме On честная:
+      // обещания удаления в сухом прогоне больше нет (дефект 0eaac732)
+      expect(text).toContain('Опасное действие');
+      expect(text).toContain('Ручная чистка удалит только то, что прошло перепроверку');
+      expect(text).not.toContain('удаляет и в сухом прогоне');
+    } finally { unmount(); }
+  });
+});
+
+// ===== B. Четыре раскрытия, кнопок «Почистить» в строках нет (критерий c2) =====
+
+describe('HygienePanel: четыре раскрытия', () => {
+  it('в DOM ровно 4 раскрытия, все свёрнуты при открытии', async () => {
+    const { root, unmount } = await mountPanel();
+    try {
+      const disclosures = root.querySelectorAll('[data-testid="hygiene-disclosure"]');
+      expect(disclosures.length).toBe(4);
+      // Заголовки раскрытий по макету
+      const text = root.textContent ?? '';
+      for (const title of ['Категории хвостов', 'Проекты и причины', 'История', 'Режим уборки']) {
+        expect(text).toContain(title);
+      }
+      // Все свёрнуты: заголовки aria-expanded=false, тела скрыты display:none
+      const heads = [...root.querySelectorAll('button[aria-expanded]')]
+        .filter(b => b.className === 'cc-disclosure-head');
+      expect(heads.length).toBe(4);
+      for (const h of heads) expect(h.getAttribute('aria-expanded')).toBe('false');
+      const bodies = [...root.querySelectorAll('[role="region"]')];
+      expect(bodies.length).toBe(4);
+      for (const b of bodies) expect((b as HTMLElement).style.display).toBe('none');
+    } finally { unmount(); }
+  });
+
+  it('в строках категорий 0 кнопок «Почистить» — они только читают', async () => {
+    const { root, unmount } = await mountPanel();
+    try {
+      // Строки категорий смонтированы (пусть и в скрытом теле) — кнопок в них нет
+      const rows = root.querySelectorAll('[data-testid^="hygiene-category-"]');
+      expect(rows.length).toBe(4);
+      for (const row of rows) {
+        const btns = [...row.querySelectorAll('button')].filter(b => b.textContent === 'Почистить');
+        expect(btns.length, `кнопка «Почистить» вернулась в строку «${row.textContent}»`).toBe(0);
+      }
+      // Единственная кнопка «Почистить» на экране — в красном блоке действий
+      const cleanBtns = [...root.querySelectorAll('button')].filter(b => b.textContent === 'Почистить');
+      expect(cleanBtns.length).toBe(1);
+      // Фильтры кандидатов/защищённых/ошибок убраны
+      const chips = [...root.querySelectorAll('button')].filter(
+        b => b.textContent === 'кандидаты' || b.textContent === 'защищено' || b.textContent === 'ошибка',
+      );
+      expect(chips.length).toBe(0);
+    } finally { unmount(); }
+  });
+
+  it('раскрытие «Проекты и причины»: владелец, простой, причина решения', async () => {
+    const { root, unmount } = await mountPanel();
+    try {
+      // Открыть проект p1 (строка проекта — внутри раскрытия, но в DOM)
+      const row = root.querySelector('[data-testid="hygiene-project-p1"] button');
+      expect(row).toBeTruthy();
+      await act(async () => { (row as HTMLElement).click(); });
+      const text = root.textContent ?? '';
+      expect(text).toContain('владелец: andrey');
+      // Причина решения: кандидат — зелёный, оставить — жёлтый (разные testid-носы)
+      const reasons = root.querySelectorAll('[data-testid="hygiene-tree-reason"]');
+      expect(reasons.length).toBe(2);
+      expect(text).toContain('Оставить: держит задача b3d57fd5');
+      expect(text).toContain('Кандидат: ветка влита, дерево чистое');
+      // Простой из lastActivityUtc
+      expect(text).toContain('простой');
+      // Ошибка проекта — плашкой, остальные проекты видны
+      expect(text).toContain('Список деревьев проекта получить не удалось');
+      expect(text).toContain('git: таймаут');
+      expect(root.querySelector('[data-testid="hygiene-project-p2"]')).toBeTruthy();
+    } finally { unmount(); }
+  });
+
+  it('раскрытие «История»: спарклайн 30 дней и строки проходов', async () => {
+    const { root, unmount } = await mountPanel();
+    try {
+      expect(root.querySelector('[data-testid="hygiene-spark"]')).toBeTruthy();
+      // Спарклайн — 30 полосок по дням
+      const spark = root.querySelector('[data-testid="hygiene-spark"]')!;
+      expect(spark.children.length).toBe(30);
+      const passRows = root.querySelectorAll('[data-testid="hygiene-pass"]');
+      expect(passRows.length).toBe(2);
+      const text = root.textContent ?? '';
+      expect(text).toContain('снято 47');
+      expect(text).toContain('прерван');
+    } finally { unmount(); }
+  });
+});
+
+// ===== C. Хост слота: мобила — fullscreen-модалка, десктоп — тело без Modal (c3) =====
+
+describe('HygienePanelHost (слот манифеста)', () => {
+  it('isMobile=true: полноэкранная модалка с data-testid="hygiene-fullscreen"', async () => {
+    const { host, cleanup } = await renderSlot(true);
+    try {
+      const fs = doc.body.querySelector('[data-testid="hygiene-fullscreen"]');
+      expect(fs).toBeTruthy();
+      // Тело панели — внутри модалки
+      expect(fs!.querySelector('[data-testid="hygiene-panel"]')).toBeTruthy();
+      expect(host.querySelector('[data-testid="hygiene-panel"]')).toBeNull();
+      // Заголовок «Гигиена диска» — ровно один (шапка модалки), второго в теле нет
+      const titles = [...doc.body.querySelectorAll('h2')].filter(h => h.textContent === 'Гигиена диска');
+      expect(titles.length).toBe(1);
+    } finally { cleanup(); }
+  });
+
+  it('isMobile=false: тело панели без Modal — ни role="dialog", ни заголовка', async () => {
+    const { host, cleanup } = await renderSlot(false);
+    try {
+      expect(host.querySelector('[data-testid="hygiene-panel"]')).toBeTruthy();
+      // Никакой модалки: ни диалога, ни полноэкранной оболочки
+      expect(doc.body.querySelector('[role="dialog"]')).toBeNull();
+      expect(doc.body.querySelector('[data-testid="hygiene-fullscreen"]')).toBeNull();
+      // Второго заголовка «Гигиена диска» в теле нет — шапку рисует PanelShell зоны
+      expect(host.textContent).not.toContain('Гигиена диска');
+    } finally { cleanup(); }
+  });
+});
+
+// ===== D. Числа и полоса на границе порога (критерий c4) =====
+
+describe('HygienePanel: порог и полоса (22 из 100 ГБ)', () => {
+  it('«свободно» красное, заливка 22%, отметка порога на 100%, aria — «из 100 ГБ»', async () => {
+    m.status.mockResolvedValue(snap({
+      disk: { freeBytes: 22 * GB, totalBytes: 100 * GB, minFreeGb: 100, belowThreshold: true },
+    }));
+    const { root, unmount } = await mountPanel();
+    try {
+      // Свободное место ниже порога — число красным токеном dangerText
+      const free = root.querySelector('[data-testid="hygiene-free-value"]') as HTMLElement;
+      expect(free.textContent).toBe('22 ГБ');
+      expect(free.style.color).toBe(C.dangerText);
+      // Заливка: 22/100 = 22% (допуск ±1 — округление форматтера не нужно, точное)
+      const fill = root.querySelector('[data-testid="hygiene-bar-fill"]') as HTMLElement;
+      const fillPct = Number(fill.style.width.replace('%', ''));
+      expect(Math.abs(fillPct - 22)).toBeLessThanOrEqual(1);
+      // Отметка порога: 100/100 = 100%
+      const mark = root.querySelector('[data-testid="hygiene-bar-mark"]') as HTMLElement;
+      expect(mark.style.left).toBe('100%');
+      // Подпись для screen reader
+      const bar = root.querySelector('[data-testid="hygiene-bar"]')!;
+      expect(bar.getAttribute('aria-label')).toContain('из 100 ГБ');
+      expect(bar.getAttribute('aria-label')).toContain('порог 100 ГБ');
+    } finally { unmount(); }
+  });
+});
+
+// ===== E. Состояния: пусто, ошибка, пауза, DryRun, выключено, скан =====
+
+describe('HygienePanel: состояния', () => {
+  it('нет снимка: «Пока нет данных» и «Сканировать», без опасного блока', async () => {
+    m.status.mockResolvedValue(null);
+    const { root, unmount } = await mountPanel();
+    try {
+      const text = root.textContent ?? '';
+      expect(text).toContain('Пока нет данных');
+      expect(text).toContain('Сканировать');
+      // Опасное действие и числа — не выдумываем
+      expect(text).not.toContain('Опасное действие');
+      expect(root.querySelector('[data-testid="hygiene-nums"]')).toBeNull();
+    } finally { unmount(); }
+  });
+
+  it('ошибка чтения: плашка с причиной и «Повторить»', async () => {
+    m.status.mockRejectedValue(new Error('диск недоступен'));
+    const { root, unmount } = await mountPanel();
+    try {
+      const text = root.textContent ?? '';
+      expect(text).toContain('Не удалось прочитать данные гигиены');
+      expect(text).toContain('диск недоступен');
+      expect(btnByText(root, 'Повторить')).toBeTruthy();
+      // Цифры не выдумываем
+      expect(root.querySelector('[data-testid="hygiene-nums"]')).toBeNull();
+    } finally { unmount(); }
+  });
+
+  it('пауза: строка состояния и ссылка «Снять»', async () => {
+    m.status.mockResolvedValue(snap({ pauseUntil: '2026-12-12T00:00:00Z' }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const status = root.querySelector('[data-testid="hygiene-status"]')!;
+      expect(status.textContent).toContain('Пауза до');
+      expect(btnByText(status as HTMLElement, 'Снять')).toBeTruthy();
+    } finally { unmount(); }
+  });
+
+  it('DryRun и Off: свой текст строки состояния', async () => {
+    const okDisk = { freeBytes: 300 * GB, totalBytes: 2000 * GB, minFreeGb: 100, belowThreshold: false };
+    m.status.mockResolvedValue(snap({ mode: 'DryRun', disk: okDisk }));
+    let mounted = await mountPanel();
+    try {
+      expect(mounted.root.querySelector('[data-testid="hygiene-status"]')!.textContent)
+        .toContain('Сухой прогон');
+    } finally { mounted.unmount(); }
+    m.status.mockResolvedValue(snap({ mode: 'Off', disk: okDisk }));
+    mounted = await mountPanel();
+    try {
+      expect(mounted.root.querySelector('[data-testid="hygiene-status"]')!.textContent)
+        .toContain('Уборка выключена');
+    } finally { mounted.unmount(); }
+  });
+
+  it('снимок без ownerName/lastActivityUtc/totalBytes не ломает первый экран', async () => {
+    // Контракт S9: до первого нового скана ownerName null; у несуществующего
+    // дерева lastActivityUtc null; на нестандартной ФС totalBytes могут не отдать
+    const s = snap({ disk: { freeBytes: 78 * GB, totalBytes: 0, minFreeGb: 100, belowThreshold: true } });
+    s.projects[0].ownerName = null;
+    for (const t of s.projects[0].trees) t.lastActivityUtc = null;
+    m.status.mockResolvedValue(s);
+    const { root, unmount } = await mountPanel();
+    try {
+      // Три числа на месте, ошибки нет
+      expect(root.querySelector('[data-testid="hygiene-nums"]')).toBeTruthy();
+      expect(root.textContent).not.toContain('Не удалось прочитать');
+      // Полосы нет: объёма не отдали — шкалу не выдумываем
+      expect(root.querySelector('[data-testid="hygiene-bar"]')).toBeNull();
+      // Строки владельца нет (ownerName null — не пустое место)
+      expect(root.textContent).not.toContain('владелец:');
+      // В раскрытом проекте «простой» не рисуется
+      const row = root.querySelector('[data-testid="hygiene-project-p1"] button');
+      expect(row).toBeTruthy();
+      await act(async () => { (row as HTMLElement).click(); });
+      expect(root.textContent).not.toContain('простой');
+      // Причина решения при этом видна
+      expect(root.textContent).toContain('Кандидат: ветка влита, дерево чистое');
+    } finally { unmount(); }
+  });
+
+  it('идёт скан: строка «Идёт проход…» и кнопка «Сканируем…»', async () => {
+    m.status.mockResolvedValue(snap({ scan: { state: 'running', trigger: 'manual' } }));
+    const { root, unmount } = await mountPanel();
+    try {
+      expect(root.querySelector('[data-testid="hygiene-status"]')!.textContent).toContain('Идёт проход');
+      expect(root.querySelector('[data-testid="hygiene-scan-btn"]')!.textContent).toContain('Сканируем');
+    } finally { unmount(); }
+  });
+});
+
+// ===== Действия: скан, план, чистка, plan_stale, режим, пауза =====
+
+describe('HygienePanel: действия', () => {
+  it('двойной клик по «Сканировать» — один POST /scan', async () => {
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-scan-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.scan).toHaveBeenCalledTimes(1);
+      // После скана стор обновлён (refresh через GET)
+      expect(getHygieneSnapshot()).toBeTruthy();
+    } finally { unmount(); }
+  });
+
+  it('«Показать план уборки» строит план и показывает его — ничего не удаляет', async () => {
+    const { root, unmount } = await mountPanel();
+    try {
+      await act(async () => { btnByText(root, 'Показать план уборки').click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.plan).toHaveBeenCalledTimes(1);
+      expect(m.clean).not.toHaveBeenCalled();
+      // Диалог плана — портал в body
+      expect(doc.body.textContent).toContain('План уборки');
+      expect(doc.body.textContent).toContain('Ничего не удалится');
+    } finally { unmount(); }
+  });
+
+  it('«Почистить» → план → подтверждение → clean по planId', async () => {
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.plan).toHaveBeenCalledTimes(1);
+      // Диалог подтверждения — что именно исчезнет
+      expect(doc.body.textContent).toContain('Почистить хвосты?');
+      expect(doc.body.textContent).toContain('/home/an/Sources/ccs-curator');
+      // Подтверждение — кнопка диалога (последняя в DOM)
+      await act(async () => { dialogButton('Почистить').click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.clean).toHaveBeenCalledWith('plan-1');
+      expect(doc.body.textContent).toContain('Итог чистки');
+    } finally { unmount(); }
+  });
+
+  it('в подтверждении .cc-attachments — жёлтая плашка про картинки', async () => {
+    m.plan.mockResolvedValue({
+      planId: 'plan-2', createdAt: '2026-12-07T12:00:00Z',
+      items: [
+        { projectId: 'p1', ownerId: 'u1', rootPath: '/home/an/Sources/ccs', treePath: '/home/an/.cc-attachments/abc', head: null, action: 'CleanArtifacts', reason: 'старые вложения' },
+      ],
+    });
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(doc.body.textContent).toContain('.cc-attachments');
+      expect(doc.body.textContent).toContain('восстановить их будет нельзя');
+    } finally { unmount(); }
+  });
+
+  it('clean с 409 plan_stale — сообщение и предложение составить план заново', async () => {
+    m.clean.mockRejectedValue(Object.assign(new Error('конфликт'), { status: 409, body: { error: 'plan_stale', detail: 'план старше 1 ч' } }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      await act(async () => { dialogButton('Почистить').click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      const text = root.textContent ?? '';
+      expect(text).toContain('План старше 1 ч');
+      expect(btnByText(root, 'Составить план заново')).toBeTruthy();
+    } finally { unmount(); }
+  });
+
+  // Дефект f870313f: план без своего таймаута рвался на 30-й секунде, обрыв
+  // без явного timeoutMs трактовался офлайном, и человек чинил сеть вместо
+  // того, чтобы дать серверу досчитать план.
+  it('таймаут плана: панель показывает причину, кнопка не залипает', async () => {
+    const { RequestTimeoutError } = await import('../../lib/offline');
+    m.plan.mockRejectedValue(new RequestTimeoutError(300_000));
+    const { root, unmount } = await mountPanel();
+    try {
+      await act(async () => { btnByText(root, 'Показать план уборки').click(); await Promise.resolve(); await Promise.resolve(); });
+      const text = root.textContent ?? '';
+      expect(text).toContain('Сервер не ответил за 300 с');
+      // Не «офлайн»: связь цела, сервер просто думал дольше лимита
+      expect(text).not.toContain('офлайн');
+      // busyPlan снят: кнопка снова активна
+      expect((btnByText(root, 'Показать план уборки') as HTMLButtonElement).disabled).toBe(false);
+    } finally { unmount(); }
+  });
+
+  // Дефект 2c4eaefa: история грузилась один раз при монтировании — строка
+  // свежего прохода появлялась лишь после переоткрытия панели.
+  it('после чистки история перечитана без переоткрытия панели: строка «вручную» на месте', async () => {
+    const manualPass = {
+      atUtc: '2026-12-07T12:00:00Z', trigger: 'manual', mode: 'On',
+      scanned: 800, cleaned: 47, removed: 47, skipped: 0, freedBytes: 2 * GB,
+      tmpRemoved: 0, tmpFailed: 0, aborted: null,
+      errors: null, categories: null, projects: null,
+    };
+    // Первый зов (монтирование) — прежняя история, второй (после clean) — со свежей строкой
+    m.history
+      .mockResolvedValueOnce({ passes })
+      .mockResolvedValueOnce({ passes: [...passes, manualPass] });
+    const { root, unmount } = await mountPanel();
+    try {
+      expect(m.history).toHaveBeenCalledTimes(1);
+      expect(root.querySelectorAll('[data-testid="hygiene-pass"]').length).toBe(2);
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      await act(async () => { dialogButton('Почистить').click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.clean).toHaveBeenCalledWith('plan-1');
+      // История перечитана: свежая строка видна без переоткрытия панели
+      expect(m.history).toHaveBeenCalledTimes(2);
+      const rows = root.querySelectorAll('[data-testid="hygiene-pass"]');
+      expect(rows.length).toBe(3);
+      // Строки идут от новых к старым: первая — свежий ручной проход
+      expect((rows[0] as HTMLElement).textContent).toContain('вручную');
+      expect((rows[0] as HTMLElement).textContent).toContain('2 ГБ');
+    } finally { unmount(); }
+  });
+
+  it('смена режима и снятие паузы идут через PUT settings', async () => {
+    m.status.mockResolvedValue(snap({ pauseUntil: '2026-12-12T00:00:00Z' }));
+    const { root, unmount } = await mountPanel();
+    try {
+      // Сегмент «Выкл» — в скрытом теле раскрытия, но в DOM и кликабелен
+      const off = btnByText(root, 'Выкл');
+      await act(async () => { off.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.settings).toHaveBeenCalledWith({ mode: 'Off' });
+      // Снять паузу — ссылка строки состояния
+      const unpause = btnByText(root.querySelector('[data-testid="hygiene-status"]') as HTMLElement, 'Снять');
+      await act(async () => { unpause.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.settings).toHaveBeenCalledWith({ pauseUntil: null });
+    } finally { unmount(); }
+  });
+});
+
+// ===== S13: источник режима, сброс к конфигу, пауза из конфига =====
+
+describe('HygienePanel: источник режима и сброс к конфигу (S13)', () => {
+  it('modeSource=config: подпись «из конфига», кнопки сброса нет', async () => {
+    m.status.mockResolvedValue(snap({ modeSource: 'config', configMode: 'On' }));
+    const { root, unmount } = await mountPanel();
+    try {
+      expect(root.querySelector('[data-testid="hygiene-mode-source"]')!.textContent).toBe('из конфига');
+      expect(root.querySelector('[data-testid="hygiene-reset-btn"]')).toBeNull();
+    } finally { unmount(); }
+  });
+
+  it('modeSource=panel: подпись с датой и автором; «Как в конфиге» шлёт DELETE и перечитывает снимок', async () => {
+    m.status.mockResolvedValue(snap({
+      modeSource: 'panel', configMode: 'On',
+      settingsUpdatedAt: '2026-12-07T10:00:00Z', settingsUpdatedBy: 'andrey',
+    }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const label = root.querySelector('[data-testid="hygiene-mode-source"]')!.textContent ?? '';
+      expect(label).toContain('выбран в панели');
+      expect(label).toContain('andrey');
+      const btn = root.querySelector('[data-testid="hygiene-reset-btn"]') as HTMLButtonElement;
+      expect(btn).toBeTruthy();
+      const before = m.status.mock.calls.length;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.reset).toHaveBeenCalledTimes(1);
+      // После сброса снимок перечитан (ещё один GET /status)
+      expect(m.status.mock.calls.length).toBeGreaterThan(before);
+    } finally { unmount(); }
+  });
+
+  it('двойной клик по «Как в конфиге» — один DELETE', async () => {
+    m.status.mockResolvedValue(snap({
+      modeSource: 'panel', settingsUpdatedAt: '2026-12-07T10:00:00Z', settingsUpdatedBy: 'andrey',
+    }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-reset-btn"]') as HTMLButtonElement;
+      await act(async () => { btn.click(); btn.click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.reset).toHaveBeenCalledTimes(1);
+    } finally { unmount(); }
+  });
+
+  it('modeSource=disabled: подпись про конфиг, сегменты режима неактивны, PUT не уходит', async () => {
+    m.status.mockResolvedValue(snap({ mode: 'Off', modeSource: 'disabled', configMode: 'On' }));
+    const { root, unmount } = await mountPanel();
+    try {
+      expect(root.querySelector('[data-testid="hygiene-mode-source"]')!.textContent)
+        .toBe('выключено в конфиге (Enabled=false)');
+      for (const seg of ['Выкл', 'Сухой прогон', 'Вкл']) {
+        const b = btnByText(root, seg) as HTMLButtonElement;
+        expect(b.disabled, `сегмент «${seg}» активен при Enabled=false`).toBe(true);
+      }
+      await act(async () => { btnByText(root, 'Вкл').click(); await Promise.resolve(); });
+      expect(m.settings).not.toHaveBeenCalled();
+    } finally { unmount(); }
+  });
+
+  it('pauseSource=config: пауза без кнопки «Снять», подсказка «снимается правкой конфига»', async () => {
+    m.status.mockResolvedValue(snap({ pauseUntil: '2026-12-12T00:00:00Z', pauseSource: 'config' }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const status = root.querySelector('[data-testid="hygiene-status"]') as HTMLElement;
+      expect(status.textContent).toContain('Пауза до');
+      const unpause = [...status.querySelectorAll('button')].filter(b => b.textContent === 'Снять');
+      expect(unpause.length, 'пауза из конфига не снимается кнопкой').toBe(0);
+      expect(status.textContent).toContain('снимается правкой конфига');
+    } finally { unmount(); }
+  });
+
+  it('pauseSource=panel: «Снять» на месте, «Как в конфиге» видна', async () => {
+    m.status.mockResolvedValue(snap({ pauseUntil: '2026-12-12T00:00:00Z', pauseSource: 'panel' }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const status = root.querySelector('[data-testid="hygiene-status"]') as HTMLElement;
+      expect(btnByText(status, 'Снять')).toBeTruthy();
+      expect(root.querySelector('[data-testid="hygiene-reset-btn"]')).toBeTruthy();
+    } finally { unmount(); }
+  });
+
+  it('подсказка раскрытия: настройки сохраняются после перезапуска', async () => {
+    const { root, unmount } = await mountPanel();
+    try {
+      expect(root.textContent).toContain('сохраняются после перезапуска');
+    } finally { unmount(); }
+  });
+});
+
+// ===== S13: гонка ответов снимка закрывается номером запроса =====
+
+describe('fetchSnapshot: номер запроса', () => {
+  it('ответ, начатый до более нового запроса, в стор не ложится', async () => {
+    const { fetchSnapshot } = await import('./useHygieneSnapshot');
+    let resolveOld!: (v: unknown) => void;
+    m.status
+      .mockImplementationOnce(() => new Promise(res => { resolveOld = res; }))
+      .mockResolvedValue(snap({ modeSource: 'config' }));
+    const oldPromise = fetchSnapshot();
+    const newPromise = fetchSnapshot();
+    await newPromise;
+    expect(getHygieneSnapshot()?.modeSource).toBe('config');
+    resolveOld(snap({ modeSource: 'panel' }));
+    await oldPromise;
+    // Ответ, начатый раньше, устарел: стор не перезаписан
+    expect(getHygieneSnapshot()?.modeSource).toBe('config');
+  });
+});
+
+// ===== G. Доступ только у админа =====
+
+describe('манифест и каталог: админ-гейт', () => {
+  it('isAvailable: true при role=admin, false при другой роли', () => {
+    setRole('admin');
+    expect(action().isAvailable?.(null)).toBe(true);
+    setRole('user');
+    expect(action().isAvailable?.(null)).toBe(false);
+    setRole('');
+    expect(action().isAvailable?.(null)).toBe(false);
+  });
+
+  it('ключ панели в каталоге: PANEL_KEYS, PANEL_META, PANEL_HOME, WORKSPACE_KEYS', () => {
+    expect((PANEL_KEYS as readonly string[]).includes(HYGIENE_PANEL)).toBe(true);
+    expect(PANEL_META[HYGIENE_PANEL]?.title).toBe('Гигиена');
+    expect(PANEL_HOME[HYGIENE_PANEL]).toBe('right');
+    expect((WORKSPACE_KEYS as readonly string[]).includes(HYGIENE_PANEL)).toBe(true);
+  });
+
+  it('регистрация в реестре подсистем', () => {
+    expect(registrySrc).toContain("features/projectHygiene/registry");
+  });
+});
+
+// ===== H. Точка рельса: три состояния, подсказка =====
+
+describe('точка рельса (indicator)', () => {
+  it('красная — свободное место ниже порога', () => {
+    expect(hygieneDot(snap({ disk: { freeBytes: 78 * GB, totalBytes: 2000 * GB, minFreeGb: 100, belowThreshold: true } }))).toBe('danger');
+  });
+
+  it('янтарная — кандидатов ≥ 50 ГБ при достаточном диске', () => {
+    const s = snap({ disk: { freeBytes: 300 * GB, totalBytes: 2000 * GB, minFreeGb: 100, belowThreshold: false } });
+    // Кандидаты фикстуры ~1.6 ГБ — добавим проект с 60 ГБ кандидатов
+    s.projects.push({
+      projectId: 'p3', projectName: 'Big', ownerName: null, error: null,
+      trees: [{ path: '/big', head: null, decision: 'RemoveWorktree', reason: 'влито', sizeBytes: 60 * GB, sizePrecision: 'точно', isPrimary: false, nested: false, lastActivityUtc: null }],
+    });
+    expect(hygieneDot(s)).toBe('warning');
+  });
+
+  it('красная важнее янтарной: ниже порога И ≥ 50 ГБ кандидатов', () => {
+    const s = snap({ disk: { freeBytes: 78 * GB, totalBytes: 2000 * GB, minFreeGb: 100, belowThreshold: true } });
+    s.projects.push({
+      projectId: 'p3', projectName: 'Big', ownerName: null, error: null,
+      trees: [{ path: '/big', head: null, decision: 'RemoveWorktree', reason: 'влито', sizeBytes: 60 * GB, sizePrecision: 'точно', isPrimary: false, nested: false, lastActivityUtc: null }],
+    });
+    expect(hygieneDot(s)).toBe('danger');
+  });
+
+  it('иначе точки нет; снимка нет — тоже', () => {
+    expect(hygieneDot(snap({ disk: { freeBytes: 300 * GB, totalBytes: 2000 * GB, minFreeGb: 100, belowThreshold: false } }))).toBeNull();
+    expect(hygieneDot(null)).toBeNull();
+  });
+
+  it('подсказка: «Свободно X ГБ · можно освободить ≈Y ГБ»', () => {
+    const s = snap({ disk: { freeBytes: 78 * GB, totalBytes: 2000 * GB, minFreeGb: 100, belowThreshold: true } });
+    expect(hygieneHint(s)).toMatch(/^Свободно 78 ГБ · можно освободить ≈\d+ ГБ$/);
+    expect(hygieneHint(null)).toBeNull();
+  });
+
+  it('статус мобильного меню: тон и текст той же точки', () => {
+    expect(hygieneMenuStatus(snap())).toEqual({ text: 'мало места', tone: 'danger' });
+    expect(hygieneMenuStatus(snap({ disk: { freeBytes: 300 * GB, totalBytes: 2000 * GB, minFreeGb: 100, belowThreshold: false } }))).toBeNull();
+  });
+
+  it('геттер манифеста: админ со снимком — точка и подсказка; не-админ — нет', () => {
+    const ind = action().indicator;
+    expect(ind).toBeTruthy();
+    setRole('user');
+    setHygieneSnapshot(snap());
+    expect(ind!()).toBeNull();
+    setRole('admin');
+    const r = ind!();
+    expect(r).toEqual({ dot: 'danger', hint: expect.stringContaining('Свободно 78 ГБ') });
+    setHygieneSnapshot(null);
+    expect(ind!()).toBeNull();
+  });
+});
+
+// ===== I. Мобила 360: контейнеры не шире 360, тач-цель ≥ 40 =====
+
+describe('HygienePanel на 360', () => {
+  it('ни один контейнер не шире 360, «Почистить» — тач-цель ≥ 40', async () => {
+    mobileMatches = true;
+    const { root, unmount } = await mountPanel();
+    try {
+      // Обход DOM: инлайновые width/minWidth/maxWidth в px — не выше 360
+      const offenders: string[] = [];
+      for (const el of root.querySelectorAll('*')) {
+        const style = (el as HTMLElement).style;
+        for (const prop of ['width', 'minWidth', 'maxWidth'] as const) {
+          const raw = style[prop];
+          const match = /^(\d+(?:\.\d+)?)px$/.exec(raw ?? '');
+          if (match && Number(match[1]) > 360) offenders.push(`${el.tagName}[${prop}=${raw}]`);
+        }
+      }
+      expect(offenders, `шиже 360: ${offenders.join(', ')}`).toEqual([]);
+      // Мобильная раскладка: кнопка «Почистить» ≥ 40px
+      const cleanBtn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLElement;
+      expect(cleanBtn).toBeTruthy();
+      const minH = Number(cleanBtn.style.minHeight.replace('px', ''));
+      expect(minH).toBeGreaterThanOrEqual(40);
+      // Таблиц нигде нет: строки категорий — карточки
+      expect(root.querySelector('table')).toBeNull();
+    } finally { unmount(); mobileMatches = false; }
+  });
+
+  it('каждая кнопка панели на 360 — тач-цель ≥ 40 px по высоте', async () => {
+    mobileMatches = true;
+    // minHeight не выставлен — тоже нарушение: цель без ограничения высоты
+    // на мобиле может быть меньше 40 (дефект 66a6ec3d)
+    const under40 = (root: HTMLElement) => [...root.querySelectorAll('button')]
+      .map(b => ({
+        text: (b as HTMLElement).textContent?.slice(0, 30) ?? '?',
+        h: parseFloat((b as HTMLElement).style.minHeight || '0'),
+      }))
+      .filter(x => x.h < 40);
+    const { root, unmount } = await mountPanel();
+    try {
+      const small = under40(root);
+      expect(small, `тач-цели < 40 px: ${JSON.stringify(small)}`).toEqual([]);
+    } finally { unmount(); }
+    // В DryRun та же раскладка: недоступная «Почистить» и новая ссылка на план — тоже ≥ 40
+    m.status.mockResolvedValue(snap({ mode: 'DryRun' }));
+    const dry = await mountPanel();
+    try {
+      const smallDry = under40(dry.root);
+      expect(smallDry, `тач-цели < 40 px в DryRun: ${JSON.stringify(smallDry)}`).toEqual([]);
+    } finally { dry.unmount(); mobileMatches = false; }
+  });
+});
+
+// ===== J. Честная подпись DryRun (доработка S10-д, дефект 0eaac732) =====
+// Контракт бэка: POST /clean отвечает 409 mode_not_on при Mode != On
+// (HygieneController.cs). Подпись и доступность кнопки подчиняются контракту:
+// в DryRun и Off кнопка недоступна, в DryRun подпись ведёт к плану.
+
+describe('HygienePanel: ручная чистка только при Mode=On', () => {
+  it('DryRun: кнопка «Почистить» недоступна, подпись про план, запросов plan/clean нет', async () => {
+    m.status.mockResolvedValue(snap({ mode: 'DryRun' }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const clean = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLButtonElement;
+      expect(clean.disabled).toBe(true);
+      // Клик по неактивной кнопке не шлёт ни план, ни чистку
+      await act(async () => { clean.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.plan).not.toHaveBeenCalled();
+      expect(m.clean).not.toHaveBeenCalled();
+      // Честная подпись: удаления в сухом прогоне нет, обещаний больше нет
+      const text = root.textContent ?? '';
+      expect(text).toContain('В сухом прогоне удаления нет — посмотрите план уборки');
+      expect(text).not.toContain('удаляет и в сухом прогоне');
+      // Рядом — ссылка на план; она строит план и ничего не удаляет
+      const link = btnByText(root, 'Посмотреть план уборки');
+      expect(link).toBeTruthy();
+      await act(async () => { link.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.plan).toHaveBeenCalledTimes(1);
+      expect(m.clean).not.toHaveBeenCalled();
+    } finally { unmount(); }
+  });
+
+  it('On: кнопка «Почистить» активна, подпись без обещания DryRun, поведение не меняется', async () => {
+    const { root, unmount } = await mountPanel();
+    try {
+      const clean = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLButtonElement;
+      expect(clean.disabled).toBe(false);
+      const text = root.textContent ?? '';
+      expect(text).toContain('Ручная чистка удалит только то, что прошло перепроверку');
+      expect(text).not.toContain('В сухом прогоне удаления нет');
+      // Клик строит план и открывает подтверждение — как прежде
+      await act(async () => { clean.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.plan).toHaveBeenCalledTimes(1);
+      expect(doc.body.textContent).toContain('Почистить хвосты?');
+    } finally { unmount(); }
+  });
+
+  it('Off: кнопка недоступна — бэк отвечает 409 mode_not_on и в этом режиме', async () => {
+    m.status.mockResolvedValue(snap({ mode: 'Off' }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const clean = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLButtonElement;
+      expect(clean.disabled).toBe(true);
+      await act(async () => { clean.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.plan).not.toHaveBeenCalled();
+      expect(m.clean).not.toHaveBeenCalled();
+      expect(root.textContent).toContain('Уборка выключена — ручная чистка недоступна');
+    } finally { unmount(); }
+  });
+});
+
+// ===== Сторож вида прочих пунктов рельса (критерий доработки PanelRail) =====
+
+describe('тон точки рельса: danger добавлен, прочие не изменились', () => {
+  const item = (dot?: RailItem['dot']): RailItem => ({
+    key: `k-${dot ?? 'none'}`, title: 'Тест', Icon: HardDrive, active: false,
+    dot, onClick: () => {},
+  });
+
+  it('PanelRail: danger — C.danger, warning/muted/accent — прежние', () => {
+    const html = renderToStaticMarkup(createElement(PanelRail, {
+      side: 'right',
+      groups: [[item('danger'), item('warning'), item('muted'), item('accent'), item()]],
+    }));
+    expect(html).toContain('var(--c-danger)');
+    expect(html).toContain('var(--c-warning)');
+    expect(html).toContain('var(--c-text-muted)');
+    expect(html).toContain('var(--c-accent)');
+  });
+
+  it('CountBadge: danger — C.danger, warning — прежний C.warning', () => {
+    const danger = renderToStaticMarkup(createElement(CountBadge, { value: 3, tone: 'danger' }));
+    const warning = renderToStaticMarkup(createElement(CountBadge, { value: 3, tone: 'warning' }));
+    expect(danger).toContain('var(--c-danger)');
+    expect(warning).toContain('var(--c-warning)');
+  });
+});

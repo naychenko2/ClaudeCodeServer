@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Тревожный прогноз окна квоты — макет</title>
+<!--
+  Задача 5ec51a56 («Макет · Тревожное состояние прогноза окна: цвет и отметка на бегунке»).
+  Ветка feat/spend-quota-reset-billing; уровень тревоги — с сервера (разрез Александра e69c9a33).
+  Спецификация — spend-window-forecast-alarm-2026-12.md. Не противоречит spend-provider-card-2026-12
+  (вариант «Г · Гибрид», риска темпа 2×14 C.textHeading).
+  Цвета — только токены theme.css (C.* в design.ts), размеры — шкалы SP/FS/R.
+-->
+<style id="theme">
+/* Токены из frontend/src/lib/theme.css; встроены для просмотра без сервера. */
+:root {
+  --c-accent: #D97757; --c-bg-card: #FBF8F2; --c-bg-inset: #E7E0D2; --c-bg-main: #F4F0E8;
+  --c-bg-white: #FFFFFF; --c-border: #E0D7C8; --c-border-light: #E8E1D4;
+  --c-danger: #B4452F; --c-danger-bg: #FBF1EC; --c-danger-border: #F5C6BF; --c-danger-text: #B4452F;
+  --c-success: #5E8B4E; --c-text-heading: #2A251F; --c-text-primary: #39332B;
+  --c-text-secondary: #756B5E; --c-text-muted: #9A8F7E; --c-track: #D8CFBE;
+  --c-warning: #C9923E; --c-warning-bg: #FBEFE0; --c-warning-text: #8A6A28;
+  --shadow-modal: 0 24px 60px rgba(23, 19, 15, 0.40);
+}
+:root[data-theme="dark"] {
+  --c-accent: #E38A6A; --c-bg-card: #2E2A25; --c-bg-inset: #1B1815; --c-bg-main: #201C18;
+  --c-bg-white: #2E2A25; --c-border: #3D3830; --c-border-light: #34302A;
+  --c-danger: #E8785E; --c-danger-bg: #331F1B; --c-danger-border: #5A302A; --c-danger-text: #EE8A72;
+  --c-success: #7CB86A; --c-text-heading: #F2ECE1; --c-text-primary: #EDE6DB;
+  --c-text-secondary: #B3A897; --c-text-muted: #8A8072; --c-track: #453F37;
+  --c-warning: #E0AC5A; --c-warning-bg: #322717; --c-warning-text: #E7B96E;
+  --shadow-modal: 0 28px 70px rgba(0, 0, 0, 0.65);
+}
+</style>
+<style>
+/* Шкалы SP / FS / R из design.ts */
+:root {
+  --xxs:2px; --xs:4px; --sm:8px; --md:12px; --lg:16px; --xl:24px; --xxl:32px;
+  --fs-xs:11px; --label:12px; --base:13px; --section:16px; --title:22px;
+  --r-sm:6px; --r-xl:12px; --r-modal:20px; --r-full:999px;
+  --sans:'Hanken Grotesk',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+  --serif:'PT Serif',Georgia,serif;
+  --mono:'JetBrains Mono','Courier New',monospace;
+  color-scheme:light;
+}
+:root[data-theme="dark"] { color-scheme:dark }
+* { box-sizing:border-box }
+body { margin:0; background:var(--c-bg-inset); color:var(--c-text-primary); font:var(--base)/1.45 var(--sans) }
+h2 { font:500 var(--title)/1.25 var(--serif); color:var(--c-text-heading); margin:0 0 var(--sm) }
+h3 { font:700 var(--section)/1.25 var(--serif); color:var(--c-text-heading); margin:var(--xl) 0 var(--sm) }
+.muted { font-size:var(--fs-xs); color:var(--c-text-muted) }
+:focus-visible { outline:2px solid var(--c-accent); outline-offset:2px }
+
+/* Пульт */
+.panel { max-width:720px; margin:auto; padding:var(--lg); display:flex; flex-wrap:wrap; gap:var(--md); align-items:end }
+.panel label { display:grid; gap:var(--xs); font-size:var(--label); font-weight:600; color:var(--c-text-secondary) }
+.panel select { font:inherit; padding:var(--xs) var(--sm); border-radius:var(--r-sm); border:1px solid var(--c-border); background:var(--c-bg-white); color:var(--c-text-primary); min-height:32px }
+
+/* Окно «Модели и расход»: 1280 → модалка 720, две колонки; 360 → шторка, одна колонка */
+.view { background:var(--c-bg-main); box-shadow:var(--shadow-modal); border-radius:var(--r-modal); width:min(720px, 100% - var(--xxl)); margin:var(--sm) auto var(--xl); padding:var(--xl) 28px 28px }
+.view[data-w="360"] { width:360px; padding:var(--lg) 18px 18px }
+.grid { display:grid; grid-template-columns:1fr 1fr; gap:var(--md) }
+.view[data-w="360"] .grid { grid-template-columns:1fr }
+.legend { display:flex; align-items:center; gap:var(--sm); font-size:var(--fs-xs); color:var(--c-text-secondary); margin:0 0 var(--sm) }
+
+/* Карточка (свёрнутая, вариант «Г · Гибрид») */
+.card { min-width:0; background:var(--c-bg-white); border:1px solid var(--c-border); border-radius:var(--r-xl); padding:var(--md) var(--lg) }
+.head { display:flex; align-items:center; gap:7px; min-height:40px }
+.dot { width:7px; height:7px; border-radius:50%; background:var(--c-success); flex-shrink:0 }
+.name { font-weight:600; color:var(--c-text-heading); flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.fresh { font-size:var(--fs-xs); color:var(--c-text-muted); white-space:nowrap }
+.chev { margin-left:auto; color:var(--c-text-muted) }
+.note { font-size:var(--fs-xs); color:var(--c-text-secondary); margin-top:var(--sm); padding-top:var(--sm); border-top:1px dashed var(--c-border) }
+
+/* Ряды полосок: подпись · шкала · значение; прогноз — СВОЕЙ строкой под шкалой (колонки 2–3) */
+.bars { display:grid; grid-template-columns:auto minmax(24px,1fr) auto; gap:var(--xs) var(--sm); align-items:center; margin-top:var(--xs) }
+.lbl { font-size:var(--fs-xs); color:var(--c-text-secondary); white-space:nowrap; max-width:120px; overflow:hidden; text-overflow:ellipsis }
+.track { position:relative; min-width:24px }
+.track > .rail { display:block; height:8px; border-radius:4px; background:var(--c-track); overflow:hidden }
+.track > .rail > i { display:block; height:100% }
+.mark { position:absolute; top:-3px; height:14px; width:2px; border-radius:1px; background:var(--c-text-heading); box-shadow:0 0 0 1px var(--c-bg-white) }
+.val { font:700 var(--fs-xs) var(--mono); text-align:right; white-space:nowrap }
+.fc { grid-column:2 / 4; display:flex; gap:var(--xs); align-items:flex-start; font-size:var(--fs-xs); line-height:1.35; margin:calc(-1 * var(--xxs)) 0 var(--xs) }
+.fc svg { flex-shrink:0; margin-top:1px }
+.fc b { font-weight:600 }
+
+/* Тоны уровня тревоги (с сервера): ok / warn / risk / over / none */
+[data-tone="ok"]   .rail > i { background:var(--c-success) }
+[data-tone="warn"] .rail > i { background:var(--c-warning) }
+[data-tone="risk"] .rail > i, [data-tone="over"] .rail > i { background:var(--c-danger) }
+.val[data-tone="ok"], .val[data-tone="none"] { color:var(--c-text-heading) }
+.val[data-tone="warn"] { color:var(--c-warning-text) }
+.val[data-tone="risk"], .val[data-tone="over"] { color:var(--c-danger-text) }
+.fc[data-tone="ok"], .fc[data-tone="none"] { color:var(--c-text-muted) }
+.fc[data-tone="warn"] { color:var(--c-warning-text) }
+.fc[data-tone="risk"], .fc[data-tone="over"] { color:var(--c-danger-text) }
+.card[data-edge="risk"] { border-color:var(--c-danger-border); box-shadow:inset 3px 0 0 0 var(--c-danger) }
+.card[data-edge="risk"] .dot { background:var(--c-danger) }
+.card[data-edge="warn"] { border-color:var(--c-warning); box-shadow:inset 3px 0 0 0 var(--c-warning) }
+.card[data-edge="warn"] .dot { background:var(--c-warning) }
+
+/* Развёрнутое окно (QuotaWindow): подпись 92 · шкала 6 px · значение · ↻ сброс; прогноз под шкалой */
+.wins { display:grid; gap:var(--sm); margin-top:var(--sm) }
+.win { display:grid; grid-template-columns:92px minmax(24px,1fr) auto 56px; gap:var(--xxs) var(--sm); align-items:center }
+.win .track > .rail { height:6px; border-radius:3px }
+.win .mark { top:-3px; height:12px }
+.win .reset { font:var(--fs-xs) var(--mono); color:var(--c-text-muted); text-align:right; white-space:nowrap }
+.win .fc { grid-column:2 / 5; margin:0 }
+.view[data-w="360"] .win { grid-template-columns:76px minmax(24px,1fr) auto 48px }
+
+/* Было — для сравнения (как сейчас на проде, скриншот Веры explore-1280-light-compact) */
+.before .bars .val { display:flex; flex-direction:column; align-items:flex-end; white-space:nowrap }
+.before .bars .val span { font:400 var(--fs-xs) var(--sans); color:var(--c-text-muted); white-space:normal; max-width:260px }
+</style>
+</head>
+<body>
+<div class="panel">
+  <label>Тема
+    <select id="theme"><option value="light">Светлая</option><option value="dark">Тёмная</option></select>
+  </label>
+  <label>Ширина
+    <select id="width"><option value="1280">1280 — модалка, две колонки</option><option value="360">360 — шторка, одна колонка</option></select>
+  </label>
+  <label>Сравнение
+    <select id="before"><option value="no">Только предложение</option><option value="yes">Показать «как сейчас»</option></select>
+  </label>
+</div>
+
+<div class="view" id="view" data-w="1280">
+  <h2>Квоты подписок · израсходовано</h2>
+  <div class="legend" aria-hidden="true">
+    <span class="track" style="width:44px"><span class="rail"><i style="width:30%;background:var(--c-success)"></i></span><span class="mark" style="left:calc(50% - 1px)"></span></span>
+    <span>черта — сколько прошло окна; заливка правее черты — тратите быстрее времени</span>
+  </div>
+  <div class="grid" id="compact"></div>
+
+  <div id="beforeBox" hidden>
+    <h3>Как сейчас (для сравнения)</h3>
+    <div class="grid before" id="beforeGrid"></div>
+  </div>
+
+  <h3>Развёрнутая карточка · окна тем же языком</h3>
+  <div class="card" id="expanded"></div>
+</div>
+
+<script>
+// Данные кейсов. level приходит с сервера (разрез e69c9a33) — фронт его НЕ вычисляет.
+// elapsedPct, crossingAt, resetsAt — тоже серверные поля WindowPaceInfo/окна.
+const NB = ' ';
+const W = {
+  ok:   { label:'5 часов', used:40, elapsed:62, level:'ok',
+          short:`≈ 64${NB}% к сбросу — в пределах окна`,
+          full: `≈ 64${NB}% к сбросу — в пределах окна`, reset:'1ч 54м' },
+  warn: { label:'Неделя', used:55, elapsed:60, level:'warn',
+          short:`≈ 92${NB}% к сбросу — впритык`,
+          full: `≈ 92${NB}% к сбросу — впритык, запаса почти нет`, reset:'2д 19ч' },
+  risk: { label:'Месяц', used:64, elapsed:37, level:'risk',
+          short:`<b>Кончится ≈ 13 дек.</b> — на 13${NB}д раньше сброса`,
+          full: `<b>Кончится ≈ 13 дек., 10:32</b> — за 12${NB}д 23${NB}ч до сброса · темп ≈ 176${NB}% окна`, reset:'19д' },
+  over: { label:'5 часов', used:100, elapsed:58, level:'over',
+          short:`<b>Окно исчерпано</b> — сброс через 1${NB}ч 59${NB}мин`,
+          full: `<b>Окно исчерпано</b> — сброс через 1${NB}ч 59${NB}мин, 26 дек. 14:00`, reset:'1ч 59м' },
+  none: { label:'Неделя', used:3, elapsed:null, level:'none',
+          short:null,
+          full: 'Прогноза пока нет — окно только началось', reset:'6д 22ч' },
+};
+// Иконки lucide (stroke 1.75, как ICON_STROKE): цвет не единственный носитель смысла
+const ICON = {
+  warn: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>',
+  risk: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>',
+  over: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>',
+};
+const ARIA = {
+  ok:'в пределах окна', warn:'впритык', risk:'кончится раньше сброса', over:'окно исчерпано', none:'прогноза нет',
+};
+function track(w) {
+  const fillTone = w.level === 'none' ? (w.used >= 90 ? 'risk' : w.used >= 70 ? 'warn' : 'ok') : w.level;
+  const mark = w.elapsed == null ? '' : `<span class="mark" style="left:calc(${w.elapsed}% - 1px)"></span>`;
+  const aria = `${w.label}: израсходовано ${w.used}${NB}%` + (w.elapsed == null ? '' : `, прошло ${w.elapsed}${NB}% окна`) + `; ${ARIA[w.level]}`;
+  return `<span class="track" data-tone="${fillTone}"><span class="rail" role="progressbar" aria-label="${aria}" aria-valuenow="${w.used}" aria-valuemin="0" aria-valuemax="100"><i style="width:${Math.max(2, w.used)}%"></i></span>${mark}</span>`;
+}
+function fc(w, text) {
+  if (!text) return '';
+  return `<span class="fc" data-tone="${w.level}">${ICON[w.level] ?? ''}<span>${text}</span></span>`;
+}
+function bars(list) {
+  return `<div class="bars">${list.map(w => `
+    <span class="lbl" title="${w.label}">${w.label}</span>
+    ${track(w)}
+    <span class="val" data-tone="${w.level}">${w.used}%</span>
+    ${fc(w, w.short)}`).join('')}</div>`;
+}
+function card(name, fresh, list, edge, note) {
+  return `<div class="card" ${edge ? `data-edge="${edge}"` : ''}>
+    <div class="head"><span class="dot"></span><span class="name">${name}</span><span class="fresh">${fresh}</span><span class="chev">›</span></div>
+    ${bars(list)}
+    ${note ? `<div class="note">${note}</div>` : ''}
+  </div>`;
+}
+document.getElementById('compact').innerHTML = [
+  card('QA GLM в норме', 'только что', [W.ok], null, 'Состояние 1 · в пределах окна: текст приглушён, черта правее заливки'),
+  card('Claude · основной', 'на 17:32', [W.risk, W.ok], 'risk', 'Состояние 2 · кончится раньше сброса: красная заливка при 64%, заливка далеко правее черты'),
+  card('QA GLM исчерпано', 'только что', [W.over], 'risk', 'Состояние 3 · окно превышено: вместо прогноза — когда сброс'),
+  card('Kimi', 'только что', [W.none], null, 'Состояние 4 · прогноза нет: ни черты, ни строки, тон шкалы — по расходу'),
+  card('MiniMax', 'только что', [W.warn], 'warn', 'Ступень между · впритык: жёлтый, без «кончится»'),
+].join('');
+
+// «Как сейчас»: прогноз в колонке значения сжимает шкалу, цвет только по израсходованному
+document.getElementById('beforeGrid').innerHTML = `
+  <div class="card"><div class="head"><span class="dot"></span><span class="name">Claude · основной</span><span class="fresh">на 17:32</span><span class="chev">›</span></div>
+  <div class="bars">
+    <span class="lbl">Месяц</span>
+    <span class="track"><span class="rail"><i style="width:64%;background:var(--c-success)"></i></span></span>
+    <span class="val" style="color:var(--c-text-heading)">64%<span>Кончится ≈ 13 дек., 10:32, за 12${NB}д 23${NB}ч 5${NB}мин до сброса · темп ≈ 176${NB}% окна</span></span>
+    <span class="lbl">5 часов</span>
+    <span class="track"><span class="rail"><i style="width:40%;background:var(--c-success)"></i></span></span>
+    <span class="val" style="color:var(--c-text-heading)">40%<span>≈ 64${NB}% к сбросу — в пределах окна</span></span>
+  </div></div>`;
+
+document.getElementById('expanded').innerHTML = `
+  <div class="head"><span class="dot"></span><span class="name">Claude · основной</span><span class="fresh">на 17:32</span><span class="chev">⌄</span></div>
+  <div class="wins">${[W.risk, W.warn, W.ok, W.over, W.none].map(w => `
+    <div class="win">
+      <span class="lbl" title="${w.label}">${w.label}</span>
+      ${track(w)}
+      <span class="val" data-tone="${w.level}">${w.used}%</span>
+      <span class="reset" title="Сброс">↻ ${w.reset}</span>
+      ${fc(w, w.full)}
+    </div>`).join('')}</div>
+  <div class="note">В развёрнутом виде строка полная: точное время, разрыв до сброса двумя единицами и темп. Пять окон здесь — все состояния подряд, в жизни у одного аккаунта столько не бывает.</div>`;
+
+const root = document.documentElement, view = document.getElementById('view');
+document.getElementById('theme').onchange = e => root.dataset.theme = e.target.value;
+document.getElementById('width').onchange = e => view.dataset.w = e.target.value;
+document.getElementById('before').onchange = e => document.getElementById('beforeBox').hidden = e.target.value !== 'yes';
+const q = new URLSearchParams(location.search);
+if (q.get('theme')) { root.dataset.theme = q.get('theme'); document.getElementById('theme').value = q.get('theme'); }
+if (q.get('w')) { view.dataset.w = q.get('w'); document.getElementById('width').value = q.get('w'); }
+if (q.get('before') === 'yes') { document.getElementById('beforeBox').hidden = false; document.getElementById('before').value = 'yes'; }
+</script>
+</body>
+</html>

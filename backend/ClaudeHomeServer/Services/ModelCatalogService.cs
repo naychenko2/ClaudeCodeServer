@@ -36,7 +36,7 @@ public class ModelCatalogService(LlmProviderRegistry providers, IHttpClientFacto
     // (null — как у провайдера); фронт накладывает его на возможности провайдера.
     public record ModelInfo(string Value, string DisplayName, string? Description,
         string Provider = "claude", int? ContextWindow = null, bool IsCurated = true,
-        string? ResolvedVersion = null, bool? SupportsImages = null);
+        string? ResolvedVersion = null, bool? SupportsImages = null, string? Name = null);
 
     private static readonly TimeSpan CacheTtl = TimeSpan.FromHours(6);
     private static readonly TimeSpan RetryTtl = TimeSpan.FromMinutes(5);
@@ -146,7 +146,7 @@ public class ModelCatalogService(LlmProviderRegistry providers, IHttpClientFacto
                 var cfg = m.Get<LlmModelConfig>();
                 if (cfg is null || string.IsNullOrWhiteSpace(cfg.Id)) continue;
                 result.Add(new ModelInfo(Llm.CloudCheapClient.RoutePrefix + cfg.Id, cfg.DisplayName,
-                    cfg.Description, $"{sourceKey}-direct", cfg.ContextWindow));
+                    cfg.Description, $"{sourceKey}-direct", cfg.ContextWindow, Name: cfg.Name));
             }
         }
     }
@@ -163,7 +163,7 @@ public class ModelCatalogService(LlmProviderRegistry providers, IHttpClientFacto
             var m = child.Get<LlmModelConfig>();
             if (m is null || string.IsNullOrWhiteSpace(m.Id)) continue;
             result.Add(new ModelInfo(Llm.CloudCheapClient.RoutePrefix + m.Id, m.DisplayName,
-                m.Description, Llm.CloudCheapClient.DirectProviderKey, m.ContextWindow));
+                m.Description, Llm.CloudCheapClient.DirectProviderKey, m.ContextWindow, Name: m.Name));
         }
     }
 
@@ -173,7 +173,7 @@ public class ModelCatalogService(LlmProviderRegistry providers, IHttpClientFacto
     {
         result.AddRange(p.Models.Select(m =>
             new ModelInfo(m.Id, m.DisplayName, m.Description, p.Key, m.ContextWindow,
-                SupportsImages: m.SupportsImages)));
+                SupportsImages: m.SupportsImages, Name: m.Name)));
 
         if (!p.QueryModelsApi || string.IsNullOrWhiteSpace(p.ApiBaseUrl) || !_queryProviderApis) return;
 

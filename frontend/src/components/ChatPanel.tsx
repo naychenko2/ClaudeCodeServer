@@ -28,7 +28,7 @@ import { api, setGitSessionContext } from '../lib/api';
 import { ensureGit, loadUnpushedLog } from '../lib/git';
 import { slugify } from '../lib/slug';
 import { parseWorkflowMeta } from '../lib/workflowMeta';
-import { detectTeamMechanic, buildTeamTurnText, DEFAULT_TEAM_SETTINGS, type TeamMechanicId } from '../features/team/teamMechanics';
+import { detectTeamMechanic, buildTeamTurnText, DEFAULT_TEAM_SETTINGS, isFeatureKeyChat, type TeamMechanicId } from '../features/team/teamMechanics';
 import {
   hasUserTurnAfter, hasLaunchedAfter, hasFailedLaunchAfter, buildMechanicOffers,
   type TeamMechanicOffer,
@@ -36,7 +36,7 @@ import {
 import {
   buildProjectPresetOffer, resolvePresetCardState, type PresetCardState,
 } from '../features/onboarding/ProjectPresetOffer';
-import { teamPlanningIndicatorVisible, resolvePlannerPersonaId, itemIdxToNodePos, computeJumpHidden } from '../lib/teamImplement';
+import { teamPlanningIndicatorVisible, resolvePlannerPersonaId, itemIdxToNodePos, computeJumpHidden, teamEscalationCtxMode } from '../lib/teamImplement';
 import { WINDOW_FIRST, WINDOW_STEP, effectiveHidden, localExpandHidden, serverPrependHidden, earlierControlVisible, compensateScrollTop, targetTopFor, removedAboveBoundary, documentTop, pickAnchorIndex, sentinelFireGate } from '../lib/chatFeedWindow';
 import { EscalationStickyBanner, findOpenEscalations } from './chat/EscalationStickyBanner';
 import { setLastMechanic } from '../lib/lastMechanic';
@@ -135,6 +135,10 @@ interface Props {
   pendingMessage?: string;
   onPendingMessageSent?: () => void;
   onSessionUpdated?: (session: Session) => void;
+  // Освежение DTO проекта после действий карточки каркаса (D2): GET проекта и свежий
+  // DTO наверх — баннер знакомства гаснет без перезагрузки. Не передан — не освежаем
+  // (чаты вне воркспейса: баннера там нет).
+  onProjectUpdated?: (project: Project) => void;
   isMobile?: boolean;
   onBack?: () => void;
   onWorkflowRunning?: (active: boolean, sessionId: string) => void;
@@ -336,7 +340,7 @@ function userRequestHistory(items: ChatItem[]): string[] {
     .map((it) => it.text);
 }
 
-export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader, onOpenTaskAside, pendingMessage, onPendingMessageSent, onSessionUpdated, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader, pocket, onOpenPanels, panelsBadge, onBranchChat }: Props) {
+export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader, onOpenTaskAside, pendingMessage, onPendingMessageSent, onSessionUpdated, onProjectUpdated, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader, pocket, onOpenPanels, panelsBadge, onBranchChat }: Props) {
   const { items, isWaiting, isJoined, isHistoryLoading, isEarlierLoading, earlierRequestable, loadEarlier, rateLimits, isCompacting, compactNote, liveContextTokens, workLoop: liveWorkLoop, teamImplement: liveTeamImplement, teamPlanning: liveTeamPlanning, teamWavePulse, promptSuggestion, pending, composerRestore, consumeRestore, send: rawSend, allowPermission: rawAllowPermission, denyPermission: rawDenyPermission, allowAlways: rawAllowAlways, answerQuestion: rawAnswerQuestion, respondPlan: rawRespondPlan, respondTeamPlan: rawRespondTeamPlan, respondTeamEscalation: rawRespondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, cancelPending, preemptForPending } = useSession(session.id, project?.id, (session.participants?.length ?? 0) > 1);
   // Участник общего проекта не запускает ходы и не отвечает агенту (бэк откажет): все входы
   // вне композера идут через гейт в точке отправки, а не каждый со своей проверкой
@@ -1925,6 +1929,12 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   useFeaturesIndex(session.projectId ?? null);
   const featureBarIds = featureOf(session.id).map(f => f.feature.featureId);
   const hasFeatureRow = featureBarIds.length > 0;
+  // Ключевой чат фичи (ADR-043 П9) — по контракту feature.keySessionId, а не по виду
+  // связи chats (curator бывает и у чатов с другим ключевым; ревью R-B3D2) — вход
+  // скрытия рабочих механик меню. Сам фильтр живёт в механиках (mechanicsForChat),
+  // здесь только факт. Без useMemo: featureOf читает стор индекса, и мемоизация по
+  // session.id сохранила бы устаревший результат после догрузки индекса
+  const featureKeyChat = isFeatureKeyChat(featureOf(session.id), session.id);
 
 
   // Снимок промпта и размер контекста ДЛЯ КАЖДОГО индекса ленты: у постов ассистента
@@ -2073,13 +2083,24 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   // jumpToEscalation объявлен ниже — после renderedItems, от которого зависит
   // (порядок определения в JS важен — иначе ReferenceError)
 
+  // Режим контекста ответа на карточки — единая точка (teamEscalationCtxMode):
+  // 'staff' — режим включён; 'featureGuard' — режима нет, но в ленте есть открытая
+  // карточка сторожа фичи (ключевой чат, В2-W2); null — карточки только читаются
+  const escalationCtxMode = useMemo(
+    () => teamEscalationCtxMode(!!teamImplementState, items),
+    [teamImplementState, items],
+  );
+
   // Обвязка карточек остановки (Э4): решение уходит в хаб, карточка гаснет.
   // Стоит ЗДЕСЬ, потому что teamEscalationCtx зависит от openEscalations (флаг
   // coordinatorTurnActive) — перенеси выше и будет цикл: ctx использует openEscalations,
-  // topEscalation зависит от openEscalations. Контекст живёт, пока включён режим —
-  // в выключенном чате карточки только читаются
+  // topEscalation зависит от openEscalations. Контекст живёт, пока включён режим
+  // ИЛИ в ленте есть открытая карточка сторожа фичи — в остальных чатах карточки
+  // только читаются
   const handleRespondTeamEscalation = useCallback((escalationId: string, actionId?: string, comment?: string) => {
-    respondTeamEscalation(escalationId, actionId, comment)?.catch((err: unknown) => {
+    // Промис возвращается наружу: карточка блокирует кнопки на время отправки
+    // (двойной клик не отправит второй вызов). Текст ошибки — как у штаба, тост отсюда
+    return respondTeamEscalation(escalationId, actionId, comment)?.catch((err: unknown) => {
       showToast('Командная реализация', err instanceof Error ? err.message : 'Не удалось отправить решение');
     });
   }, [respondTeamEscalation]);
@@ -2093,9 +2114,27 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   // с блокером, которого нет
   const coordinatorTurnActive = isWaiting
     && openEscalations.some(e => e.item.escalation.kind === 'blocker');
-  const teamEscalationCtx = useMemo<TeamEscalationChatContext | null>(() => teamImplementState
-    ? { onRespond: handleRespondTeamEscalation, coordinatorTurnActive }
-    : null, [teamImplementState, handleRespondTeamEscalation, coordinatorTurnActive]);
+  // Единая точка создания контекста ответа — зовётся ИЗ ОБЕИХ ВЕТОК (штабный чат
+  // и ключевой чат фичи с карточкой сторожа), объект контекста не копируется.
+  // sessionId параметром не берём: handleRespondTeamEscalation привязан к этому же
+  // чату через useSession(session.id), контекст создаётся внутри ChatPanel —
+  // передавать нечего, мёртвый параметр только врал бы о том, откуда берутся данные
+  const makeTeamEscalationCtx = useCallback((staff: boolean): TeamEscalationChatContext => ({
+    onRespond: handleRespondTeamEscalation,
+    coordinatorTurnActive,
+    staff,
+  }), [handleRespondTeamEscalation, coordinatorTurnActive]);
+  const teamEscalationCtx = useMemo<TeamEscalationChatContext | null>(() => {
+    // Ветка штаба: режим включён — карточки отвечаются как раньше
+    if (escalationCtxMode === 'staff') return makeTeamEscalationCtx(true);
+    // Ветка ключевого чата фичи: режима нет, но открытая карточка сторожа
+    // (feature_stalled) должна быть активна — контекст живёт, пока карточка открыта
+    if (escalationCtxMode === 'featureGuard') return makeTeamEscalationCtx(false);
+    // Ветка обычного чата с открытым исходом обсуждения (D1, ADR-043 §1.6):
+    // обсуждение шло вне штаба, кнопки «Завести фичу» / «Не пошло» работают
+    if (escalationCtxMode === 'discussion') return makeTeamEscalationCtx(false);
+    return null;
+  }, [escalationCtxMode, makeTeamEscalationCtx]);
 
   const runTeamMechanic = useCallback(async (offer: TeamMechanicOffer, offerIndex: number) => {
     setClickedOfferIndices(prev => new Set(prev).add(offerIndex));
@@ -2135,6 +2174,17 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   // и попадут в ветку активной кнопки (старый проект → 409 на клике). Хелпер
   // resolvePresetCardState ниже трактует и null, и undefined одинаково — `hidden`.
   const effectivePresetKey = presetOverride ?? project?.presetKey;
+  // После успешного действия карточки каркаса: свежий DTO с сервера (D2) — баннер
+  // знакомства в воркспейсе гаснет без перезагрузки. Устаревший ответ (fresh.id ≠
+  // текущему проекту) — не применяем.
+  const refreshProject = useCallback(async () => {
+    if (!project) return;
+    try {
+      const fresh = await api.projects.get(project.id);
+      if (fresh.id !== project.id) return;
+      onProjectUpdated?.(fresh);
+    } catch { /* офлайн — DTO освежится при следующем заходе */ }
+  }, [project, onProjectUpdated]);
   const applyPreset = useCallback(async (key: string) => {
     if (!project) return;
     if (presetBusy) return;
@@ -2145,6 +2195,8 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       // Сразу отражаем успех на DTO — пользователь увидит «Каркас создан» ещё до того,
       // как WorkspacePage обновит объект проекта после рефреша
       setPresetOverride(key);
+      // Свежий DTO проекта наверх: баннер знакомства гаснет без перезагрузки (D2)
+      void refreshProject();
       // Краткий итог для подписи в карточке, если бэк что-то пропустил (например, файл занят)
       const skipped = report.skipped?.length ?? 0;
       const created = report.created?.length ?? 0;
@@ -2170,7 +2222,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     } finally {
       setPresetBusy(false);
     }
-  }, [project, presetBusy, send, atBottomRef, effectivePresetKey]);
+  }, [project, presetBusy, send, atBottomRef, effectivePresetKey, refreshProject]);
   const declinePreset = useCallback(async () => {
     if (!project) return;
     if (presetBusy) return;
@@ -2179,6 +2231,8 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     try {
       await api.projects.applyPreset(project.id, 'none');
       setPresetOverride('none');
+      // Свежий DTO проекта наверх: баннер знакомства гаснет без перезагрузки (D2)
+      void refreshProject();
       // Доклад в ленту тем же путём, что и applyPreset: обычный ход с текстом,
       // а не systemDirective — тот рвёт цикл. Без этого хода модель не узнаёт, что
       // человек отказался, и сценарий знакомства повиснет на ожидании команды.
@@ -2189,7 +2243,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     } finally {
       setPresetBusy(false);
     }
-  }, [project, presetBusy, send, atBottomRef]);
+  }, [project, presetBusy, send, atBottomRef, refreshProject]);
 
   // Состояние карточки — функция от серверного `presetKey`. Логика вынесена в
   // `resolvePresetCardState` (чистая функция, покрыта тестом): «pending» с
@@ -3703,6 +3757,11 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
             onDisableTeamImplement={teamImplementState ? handleDisableTeamImplement : undefined}
             onStopTeamImplement={teamImplementState ? handleStopTeamImplement : undefined}
             onEnableTeamImplement={handleEnableTeamImplement}
+            // Ключевой чат фичи (curator/key в индексе фич) и фича штаба из REST-снимка:
+            // вход скрытия рабочих механик (П9) и строка «Фича» в поповере бейджа (B1).
+            // featureId — из снимка сессии, не из live-состояния: событие поле не несёт
+            isFeatureKeyChat={featureKeyChat}
+            teamFeatureId={session.teamImplement?.featureId ?? null}
             isProjectChat={!!project}
             // Онбординг-интервью: команды ещё нет — «Обсудить с командой» скрываем
             onboarding={!!session.onboardingKind}

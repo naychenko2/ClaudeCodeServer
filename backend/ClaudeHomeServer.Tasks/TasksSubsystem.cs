@@ -72,6 +72,13 @@ public sealed class TasksSubsystem : IAppSubsystem
         services.AddSingleton<TaskManager>();
         // Шов «чат привязан к фиче?» для SessionManager (S2d-7b-2): живёт рядом с TaskManager
         services.AddSingleton<ClaudeHomeServer.Services.IFeatureChatLinks, FeatureChatLinks>();
+        // ADR-043 I9 (шаг A3, дефект 01937d1e, ревью M4): шов пробуждения движка фичи —
+        // no-op-заглушка («не моё» на любое пробуждение). С C2C3 боевую реализацию
+        // (TeamFeatureEngineWake) регистрирует Program.cs ПОСЛЕ AddSubsystems: MS DI берёт
+        // последнюю регистрацию, так что здесь заглушка остаётся для контейнеров из одной
+        // вертикали (тесты шва). При выключенной Tasks шов регистрирует CoreRegistration
+        // (NoFeatureEngineWake): инвариант I9 — резолвится в любой конфигурации.
+        services.AddSingleton<IFeatureEngineWake, NoFeatureEngineWake>();
         // Форвардер, а не вторая регистрация: иначе второй экземпляр `TaskManager`
         // перезаписывает статические резолверы на `Session` и иерархия чатов для новых задач
         // отмирает (см. DuplicateSingletonRegistrationTests).
@@ -88,6 +95,18 @@ public sealed class TasksSubsystem : IAppSubsystem
         // при их простое. Шовы ILocalExecutorRoster / IKeyChatCardSender (Core) реализует Main.
         services.AddPromptSectionContributor<LocalExecutorsContributor>();
         services.AddGatedHostedService<LocalIdleNudgeService>(config, "tasks");
+        // В2-W1 (orchestrator-guard): сторож фичи — напоминание в ключевой чат простаивающей
+        // фичи (кулдаун, потолок, счётчик безрезультатных; состояние на диске data/feature-watch/).
+        // Швы IKeyChatCardSender / ISessionDirectory (Core) — те же, что у пинка простоя.
+        // Singleton + hosted через AddGatedHostedFrom (как у shared-сервисов Llm): фоновый цикл
+        // стоит под гейтом Testing/подсистемы, а сам singleton зарегистрирован всегда — иначе
+        // DI-шов IFeatureStallActionHandler ниже оставался бы с фабрикой, кидающей «No service
+        // for FeatureWatchService» в тестовых хостах (гейт подсистемы отключаемость не обходит).
+        services.AddSingleton<FeatureWatchService>();
+        services.AddGatedHostedFrom(config, sp => sp.GetRequiredService<FeatureWatchService>(), "tasks");
+        // В2-W2: действия кнопок карточки FeatureStalled — тот же singleton-инстанс сторожа
+        // (состояние сторожа и замок тика общие).
+        services.AddSingleton<IFeatureStallActionHandler>(sp => sp.GetRequiredService<FeatureWatchService>());
         // Журнал событий фичи (волна 3, Б8a): append-only JSONL, источник точной статистики.
         // Зависимость только на IConfiguration (DataPath) — новых швов нет.
         services.AddSingleton<FeatureJournalStore>();
@@ -106,6 +125,11 @@ public sealed class TasksSubsystem : IAppSubsystem
         // IHostedService (Tasks, не Main — граница подсистем держится), явная регистрация
         // по образцу строки выше.
         services.AddGatedHostedService<AwaitingHumanAnswerSubscriber>(config, "tasks");
+        // Ф1 (orchestrator-guard): след молчания хода-реакции на доклад задачи фичи — подписчик
+        // turn/delegator-reaction пишет report_silent в журнал фичи и ставит «ждёт человека»
+        // на эпике. IHostedService (Tasks, не Main — граница подсистем держится), явная
+        // регистрация по образцу подписчиков выше.
+        services.AddGatedHostedService<DelegatorReactionSubscriber>(config, "tasks");
         // Стор шаблонов процесса фичи (data/workflow-templates.json): singleton — лок на файл один.
         services.AddSingleton<WorkflowTemplateStore>();
         // Стор стартов фич (data/feature-starts.json, B1 разреза «Персоны заводят фичи сами»):

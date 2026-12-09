@@ -2,7 +2,7 @@ namespace ClaudeHomeServer.Services.Files;
 
 // Сборочные артефакты git worktree: что это за каталоги и как их убрать.
 // Один корень правды для трёх потребителей: GitService (после git worktree remove),
-// ночной уборщик (WorktreeCleanupService) и Directory.Build.props (вынос bin/obj).
+// ночной уборщик (Services/Hygiene/HygieneExecutor) и Directory.Build.props (вынос bin/obj).
 //
 // Удаляются только заведомо воспроизводимые каталоги: backend/<проект>/{bin,obj},
 // frontend/dist, frontend/node_modules (если он СВОЙ — симлинк на основное дерево,

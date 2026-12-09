@@ -1,0 +1,6 @@
+# Вырезка матрицы .github/workflows/ci.yml (формат строк include)
+        include:
+          - { name: "monolith 1/6", key: m1, kind: monolith, shard: "1/6" }
+          - { name: "monolith 5/6", key: m5, kind: monolith, shard: "5/6" }
+          - { name: "rest 1/3", key: r1, kind: rest, shard: "1/3" }
+          - { name: "rest 2/3", key: r2, kind: rest, shard: "2/3" }

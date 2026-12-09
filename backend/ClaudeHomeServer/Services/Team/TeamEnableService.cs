@@ -1,5 +1,6 @@
 ﻿using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
+using ClaudeHomeServer.Services.Tasks;
 
 namespace ClaudeHomeServer.Services.Team;
 
@@ -43,16 +44,23 @@ namespace ClaudeHomeServer.Services.Team;
 // SessionManager будут сняты.
 internal sealed class TeamEnableService
 {
+    // B1 (ADR-043 §3): старт фичи штаба не удался при включении режима. Контракт «отказ
+    // операции»: режим не включается, ошибка уходит вызывающему без необработанного
+    // исключения — тот же путь, что у гардов B2/B4 приёмки.
+    public const string FeatureStartFailedCode = "team_implement_feature_start_failed";
+
     private readonly SessionManager _sessions;
     private readonly ITeamSessionDirectory _dir;
     private readonly ITeamHistoryStore _history;
     private readonly ITeamRunState _run;
     private readonly ILogger<TeamEnableService> _log;
     private readonly TeamStateService _state;
+    // C1c (I5): стор задач — для вычисленного снимка волны (TeamStageReader.ReadWave).
+    private readonly TaskManager? _tasks;
 
     internal TeamEnableService(SessionManager sessions, ITeamSessionDirectory dir,
         ITeamHistoryStore history, ITeamRunState run, TeamStateService state,
-        ILogger<TeamEnableService> log)
+        ILogger<TeamEnableService> log, TaskManager? tasks = null)
     {
         _sessions = sessions;
         _dir = dir;
@@ -60,6 +68,7 @@ internal sealed class TeamEnableService
         _run = run;
         _state = state;
         _log = log;
+        _tasks = tasks;
     }
 
     // Режим «Командная реализация»: вкл/выкл режима чата-штаба. При включении задаётся
@@ -90,8 +99,11 @@ internal sealed class TeamEnableService
         // Minor (волна 3): выключение режима посреди незакрытой волны раньше не оставляло
         // следа — задачи волны сиротели молча (доисполняются, но никто не подводит итог).
         // Снимок ДО обнуления TeamImplement ниже.
-        var interruptedWave = !enabled && session.TeamImplement is { WaveNumber: > 0 } wi
-            && wi.WaveNumber > wi.ClosedWave ? wi.WaveNumber : (int?)null;
+        // C1c (I5): открытость волны — вычисленный снимок step-задач (есть активная задача —
+        // волна не закрыта), хранимых номера и закрытой волны больше нет.
+        var interruptedWave = !enabled && session.TeamImplement is { } wi
+            && TeamStageReader.ReadWave(sessionId, wi, _tasks) is { HasOpenWave: true } iw
+            ? iw.WaveNumber : (int?)null;
         var interruptedWaveAuthor = interruptedWave is not null
             ? session.TeamImplement!.CoordinatorPersonaId ?? session.PersonaId : null;
 
@@ -99,6 +111,24 @@ internal sealed class TeamEnableService
         // режим прав, пока состояние с SavedMode ещё живо — иначе чат навсегда остался бы
         // в план-режиме, который ему навязал штаб (Э8).
         if (!enabled) _state.RestoreUserMode(sessionId);
+
+        // B1 (ADR-043 §3): штаб привязан к фиче — включение стартует фичу в ТЕКУЩЕМ чате
+        // (чат-руководитель не создаётся: чат сам становится чатом фичи). Старт — ДО записи
+        // режима: старт не удался, режим не включается и ошибка уходит вызывающему.
+        // Повторное включение поверх активного режима (M4) и выключенная подсистема задач
+        // (шов null) не стартуют: FeatureId остаётся null — легаси-штаб получает фичу на
+        // первой вводной. Гонка двух включений держится замком по чату внутри старта:
+        // проигравший находит уже созданный эпик и возвращает тот же id.
+        string? featureId = null;
+        if (enabled && session.TeamImplement is null && _sessions.FeatureStarts is { } starts)
+        {
+            var start = await starts.StartInCurrentChatAsync(
+                _sessions.ResolveOwnerId(session) ?? "", session, null, null, userId);
+            if (!start.Ok)
+                throw new TeamImplementSetupException(FeatureStartFailedCode,
+                    start.Error ?? "Старт фичи штаба не удался");
+            featureId = start.EpicId;
+        }
 
         // S2d-7b-3: включение режима — проверка приватности и запись TeamImplement под замком
         // видимости (через шов ядра); выключение разрешено всегда.
@@ -126,13 +156,19 @@ internal sealed class TeamEnableService
                         // режима и первой вводной мог показать «планирование» — тексту спеки
                         // соответствует только по совпадению (первая вводная тут же переводит
                         // стадию через ResetTeamIterationOnUserInput).
-                        Stage = TeamImplementStage.Interview,
+                        // C1c (I5): включение режима открывает разговорную фазу Interview —
+                        // единственное хранимое поле фазы; читатель стадии (правило 2) берёт
+                        // фазу отсюда, стадия вычисляется.
+                        Phase = TeamImplementPhase.Interview,
                         AutoWaves = autoWaves,
                         CoordinatorPersonaId = coordinatorPersonaId,
                         PlannerPersonaId = plannerPersonaId,
                         ExecutorPersonaIds = executorPersonaIds?.ToList() ?? [],
                         Budget = _state.NewTeamImplementBudget(),
                         CoordinatorNoCode = coordinatorNoCode,
+                        // B1 (ADR-043 §3): штаб привязан к фиче — эпик, стартованный в этом чате
+                        // (null — подсистема задач выключена или старт не требовался: легаси).
+                        FeatureId = featureId,
                     }
                     : null;
             }

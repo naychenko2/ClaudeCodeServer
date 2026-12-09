@@ -37,7 +37,7 @@ cd frontend; npm run build     # production-сборка (tsc -b + vite)
 
 Хостовый дев-стенд поднимаем **только через `dotnet run`** (или с явным `ASPNETCORE_ENVIRONMENT=Development`): порождённые процессы наследуют `Production`, а там `Kestrel:Endpoints` уводит стенд на занятый боевым инстансом :80, и `ASPNETCORE_URLS` это не чинит. Стенд :5000 раздаёт `frontend/dist` ПОСЛЕДНЕЙ сборки (`wwwroot` в репозитории не живёт). Разбор и фоновый запуск — [docs/operations/dev-stand-host.md](docs/operations/dev-stand-host.md).
 
-Свежий worktree подготавливается скриптом `scripts/worktree-setup.sh` (symlink `frontend/node_modules` → primary checkout; без него `CodeGraph.Tests` падает). Чек-лист — [worktree.md](docs/operations/worktree.md).
+Свежий worktree подготавливается скриптом `scripts/worktree-setup.sh` (symlink `frontend/node_modules` → primary checkout; без него `CodeGraph.Tests` падает). Чек-лист — [worktree.md](docs/operations/worktree.md). Ночная уборка и тревога о диске — `HygieneService` (`WorktreeCleanup`, режимы Off/DryRun/On, `Enabled=false` побеждает `Mode`): удаляет только `HygieneExecutor`, снос только `force:false`, ignored-файлы и сбой их проверки снос блокируют (fail-closed); устройство, REST `api/admin/hygiene` и файлы `data/hygiene/*` — [project-hygiene.md](docs/features/project-hygiene.md).
 
 ## Среда исполнения пользователей (local / container)
 
@@ -442,6 +442,7 @@ OpenTelemetry в двух режимах: dev → Aspire Dashboard, prod → Sig
   `run_in_background` харнесса живут внутри процесса CLI и умирают вместе с ним
   ([ADR-013](docs/adr/ADR-013-server-chat-watchdogs.md)).
 
+Командная работа — единый контур фичи: штаб «Командной реализации» привязан к фиче (`SessionTeamImplement.FeatureId`), стадия и волна вычисляются из задач, будильник у фичи один, с бюджетом ([ADR-043](docs/adr/ADR-043-feature-team-unified-loop.md), подробности — [team-implement-mode.md](docs/architecture/team-implement-mode.md)).
 Детали каждой фичи — [docs/architecture/features.md](docs/architecture/features.md).
 
 ## Фич-флаги (feature toggles)

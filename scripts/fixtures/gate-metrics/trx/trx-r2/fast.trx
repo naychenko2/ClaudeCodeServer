@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="00000000-0000-0000-0000-0000000000c1" name="r2-fast" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Results>
+    <UnitTestResult executionId="e1" testId="t1" testName="Personas.DeltaTests.Once" duration="00:00:00.3000000" outcome="Failed" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Once" id="t1"><TestMethod codeBase="/w/backend/ClaudeHomeServer.Personas.Tests/bin/Release/net10.0/ClaudeHomeServer.Personas.Tests.dll" className="Personas.DeltaTests" name="Once" /></UnitTest>
+  </TestDefinitions>
+</TestRun>

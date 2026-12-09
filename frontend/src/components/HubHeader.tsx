@@ -29,6 +29,7 @@ import { openDeployModal } from '../lib/deployState';
 import { PowerModal, type PowerServerLock } from './PowerModal';
 import { RemoteCommandsModal, type RemoteServerLock } from './RemoteCommandsModal';
 import { powerLockFromStatus, remoteLockFromStatus } from './serverLocks';
+import { HygieneModal } from '../features/projectHygiene/HygienePanel';
 import { api } from '../lib/api';
 import { MembersStack } from '../features/projects/members/MembersStack';
 import { isParticipant, ownerNameOf } from '../features/projects/members/participantGate';
@@ -94,6 +95,8 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
   const [showDevices, setShowDevices] = useState(false);
   const [showPower, setShowPower] = useState(false);
   const [showRemoteCommands, setShowRemoteCommands] = useState(false);
+  // «Гигиена диска» (S5): админ-панель уборки хвостов — окно во весь экран
+  const [showHygiene, setShowHygiene] = useState(false);
   // «Даже компактный ряд табов не влезает в центр таббара» — на планшете
   // переключаем набор с полного (5 разделов) на сокращённый (3 primary + «⋯ Разделы»).
   // Замер делаем сами, по ПОСТОЯННОМУ скрытому эталону полного набора 5 табов —
@@ -425,6 +428,8 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
                 // Питание и пульт гейтятся gateAdminMenu ниже (админ И замок сервера)
                 onShowPower: () => setShowPower(true),
                 onShowRemoteCommands: () => setShowRemoteCommands(true),
+                // Гигиена диска (S5, из master): только админ
+                onShowHygiene: isAdmin ? () => setShowHygiene(true) : undefined,
                 onShowHistory: openHistory,
                 historyBadge,
                 historyNeverSeen: neverSeen,
@@ -669,6 +674,8 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
           // Питание и пульт: замок (админ И рубильник сервера) — в gateAdminMenu ниже
           onShowPower: () => setShowPower(true),
           onShowRemoteCommands: () => setShowRemoteCommands(true),
+          // Гигиена диска (S5): только админ — ручки S4 под [Authorize(Roles="admin")]
+          onShowHygiene: isAdmin ? () => setShowHygiene(true) : undefined,
           onShowHistory: openHistory,
           historyBadge,
           historyNeverSeen: neverSeen,
@@ -701,6 +708,7 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
         экран отбивается на месте (canOpenAdminScreen), не дожидаясь серверного 403 */}
     {showPower && <PowerModal isAdmin={isAdmin} serverLock={powerLock} onClose={() => setShowPower(false)} />}
     {showRemoteCommands && <RemoteCommandsModal isAdmin={isAdmin} serverLock={remoteLock} onClose={() => setShowRemoteCommands(false)} />}
+    {showHygiene && <HygieneModal onClose={() => setShowHygiene(false)} />}
     </div>
   );
 }

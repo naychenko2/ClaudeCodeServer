@@ -21,6 +21,35 @@ public static class TeamImplementPrompts
     // deny-правиле роняет запуск claude).
     public static readonly string[] CoordinatorDisallowed = ["Edit", "Write", "NotebookEdit"];
 
+    // Ф4 (гейт координатора фичи): обходы П4–П8 инварианта I3 «координатор фичи не меняет
+    // файлы проекта ни одним путём» — поверх CoordinatorDisallowed (П1–П3 закрыты в Ф3).
+    // П4 субагенты: Task — запуск сабагента (запрет Task выключает и передачу персон-агентов
+    // --agents, ClaudeSession.BuildArgs); Agent/Workflow — те же имена в каталоге инструментов
+    // CLI 2.1.x (сверено живым прогоном: claude -p --disallowedTools с полным списком не
+    // роняет запуск и не даёт предупреждений «matches no known tool» — неизвестное имя в
+    // deny-правиле роняет запуск, см. историю MultiEdit в PersonaAccessPolicy).
+    // П5 wsp: запись файлов и git. П7 video-editor: сохранение в проект, правка, сборка.
+    // П8 architecture: запись docs/architecture/model.viaduct.json.
+    // Имена MCP-инструментов сверены с PersonaAccessPolicy.ReadOnlyDisallowed (там они
+    // сверены с каталогами серверов). Заметки проекта (notes_create/update/move/delete)
+    // запрещены НЕ здесь: --disallowedTools не различает источник заметки, а личные заметки
+    // координатору нужны (брифы, конспекты) — отказ на сервере, в NotesToolset (Ф4, п.3).
+    public static readonly string[] FeatureCoordinatorExtraDisallowed =
+    [
+        // П4: субагенты (Task — запуск сабагента; Agent/Workflow — имена каталога CLI 2.1.x)
+        "Task", "Agent", "Workflow",
+        // П5: wsp — запись файлов и git
+        "mcp__wsp__files_write", "mcp__wsp__files_mkdir", "mcp__wsp__files_rename",
+        "mcp__wsp__files_delete", "mcp__wsp__files_to_markdown",
+        "mcp__wsp__git_stage", "mcp__wsp__git_commit",
+        // П7: video-editor — сохранение в проект, правка и сборка фильма
+        "mcp__video-editor__video_save_scene", "mcp__video-editor__video_film_edit",
+        "mcp__video-editor__video_film_build",
+        // П8: architecture — запись элементов и связей модели
+        "mcp__architecture__arch_create_element", "mcp__architecture__arch_update_element",
+        "mcp__architecture__arch_delete_element", "mcp__architecture__arch_set_connection",
+    ];
+
     // Запрет ExitPlanMode координатору (Э8). На стадиях интервью и планирования штаб сидит в
     // настоящем план-режиме, а в нём CLI сам предлагает завершить планирование карточкой
     // `plan_review` — и человек получал бы ДВА согласования подряд: штатное и наше командное.
@@ -34,22 +63,32 @@ public static class TeamImplementPrompts
     // Обвязка хода штаба: правило «любая работа — через задачу» + текущая стадия + бюджет
     // и протокол эскалации (Э4). Дописывается к тексту для CLI, в историю и UI не попадает
     // (как протокол work-loop).
-    public static string CoordinatorTurn(SessionTeamImplement team)
+    // C1c (I5): стадия и волна — обязательные параметры из единого читателя
+    // (TeamStageReader.Read/ReadWave через ITeamNotifier.ReadTeamPromptState): в Session
+    // больше нет ни Stage, ни WaveNumber/PlannedWaves, читать их в промпте негде.
+    public static string CoordinatorTurn(SessionTeamImplement team, TeamImplementStage stage,
+        int wave = 0, int plannedWaves = 0)
     {
+        var st = stage;
         var sb = new StringBuilder();
         sb.AppendLine("[Режим «Командная реализация»] Этот чат — штаб фичи.");
-        sb.AppendLine("Ни одна работа не выполняется без задачи: всё, что делает команда, " +
-                      "оформляется задачей с исполнителем и критерием готовности.");
+        // ADR-043 §3: правило «любая работа — через задачу» здесь НЕ пересказывается —
+        // единственный текст правила живёт в директиве оркестратора
+        // (OrchestratorDirective.SectionText, секция orchestrator-directive системного
+        // блока), координатор видит её там же, где гейт П1–П8. Вторая копия правила
+        // раньше расходилась с директивой по формулировкам.
+        sb.AppendLine("Правило «любая работа — через задачу» — в директиве оркестратора " +
+                      "(системный блок промпта, секция orchestrator-directive).");
         if (team.CoordinatorNoCode)
             sb.AppendLine("Сам файлы не правишь — инструменты правки отключены намеренно. " +
                           "Нужна правка — это под-задача исполнителю.");
-        sb.AppendLine(team.Stage switch
+        sb.AppendLine(st switch
         {
             TeamImplementStage.Interview => "Стадия: интервью — сначала спроси человека, потом планируй.",
             TeamImplementStage.Planning => "Стадия: планирование — разбери вводную и подготовь план.",
             TeamImplementStage.Confirming => "Стадия: план опубликован и ждёт подтверждения человека.",
-            TeamImplementStage.Wave => $"Стадия: идёт волна {team.WaveNumber}" +
-                                       (team.PlannedWaves > 0 ? $" из {team.PlannedWaves}" : "") +
+            TeamImplementStage.Wave => $"Стадия: идёт волна {wave}" +
+                                       (plannedWaves > 0 ? $" из {plannedWaves}" : "") +
                                        " — задачи розданы исполнителям, дождись их докладов.",
             TeamImplementStage.AwaitingDecision => "Стадия: практика ждёт решения человека.",
             TeamImplementStage.Checking => "Стадия: проверка результата волн (сборка/тесты).",
@@ -59,11 +98,11 @@ public static class TeamImplementPrompts
         // подталкивает завершить планирование через ExitPlanMode. Инструмент отключён —
         // говорим об этом прямо, иначе координатор будет биться в запрещённый вызов вместо
         // того, чтобы отдать постановку маркером.
-        if (team.Stage.IsPlanPhase())
+        if (st.IsPlanPhase())
             sb.AppendLine(PlanPhaseNote);
         // Э8: в интервью классифицировать нечего — вводная уже признана работой, идёт разговор
         // по ней. Вместо этого протокол вопросов: ASK-карточками, максимум 2 раунда.
-        if (team.Stage == TeamImplementStage.Interview)
+        if (st == TeamImplementStage.Interview)
         {
             sb.AppendLine(InterviewProtocol(team));
             // M6: легальный выход без работы. Без него честный разговорный ответ (файлы
@@ -74,12 +113,12 @@ public static class TeamImplementPrompts
         // Э5: разбор вводной нужен там, где итерация ещё не идёт — на входе в неё
         // (планирование) и в ожидании следующей. В работающей итерации сообщение человека
         // разбирать нечего: волна уже роздана, а вторую по ходу дела мы не разворачиваем.
-        else if (team.Stage is TeamImplementStage.Planning or TeamImplementStage.Idle)
+        else if (st is TeamImplementStage.Planning or TeamImplementStage.Idle)
             sb.AppendLine(WorkClassificationProtocol);
         // Правка плана на подтверждении: кнопкой «Изменить план» правку обрабатывает сервер
         // (ход координатору не приходит вовсе), а правка ТЕКСТОМ в чате обязана стать
         // перепланированием через маркер работы — без маркера новая версия плана не появится.
-        else if (team.Stage == TeamImplementStage.Confirming)
+        else if (st == TeamImplementStage.Confirming)
             sb.AppendLine(PlanEditProtocol);
         sb.AppendLine(BudgetLine(team.Budget));
         sb.Append(EscalationProtocol);
@@ -460,14 +499,21 @@ public static class TeamImplementPrompts
     }
 
     // Ход координатору при закрытии волны: сводка и что делать дальше.
-    public static string WaveClosedTurn(int wave, int doneCount, int totalCount, bool nextStarted, int? nextWave)
+    // finalTaskId (C1b1 доработка, R-C1b1 major) — id final-задачи, заведённой автоматически
+    // при закрытии последней волны: текст не велит координатору заводить финал сам (стадия
+    // не должна зависеть от его памяти), а называет уже существующую задачу. null — финала
+    // нет (легаси-штаб без фичи): прежний текст.
+    public static string WaveClosedTurn(int wave, int doneCount, int totalCount, bool nextStarted,
+        int? nextWave, string? finalTaskId = null)
     {
         var sb = new StringBuilder();
         sb.AppendLine($"[Режим «Командная реализация»] Волна {wave} закрыта: {doneCount} из {totalCount}.");
         sb.Append(nextStarted
             ? $"Волна {nextWave} уже роздана исполнителям — опубликуй короткую сводку закрытой волны и жди докладов."
             : nextWave is null
-                ? "Волн больше нет: проверь результат (сборка/тесты) и подведи итог итерации."
+                ? finalTaskId is not null
+                    ? $"Волн больше нет: final-задача заведена автоматически (id: {finalTaskId}) — проверь результат (сборка/тесты) и подведи итог итерации."
+                    : "Волн больше нет: проверь результат (сборка/тесты) и подведи итог итерации."
                 : $"Волна {nextWave} ждёт решения человека — опубликуй сводку закрытой волны.");
         return sb.ToString();
     }

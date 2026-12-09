@@ -6,6 +6,7 @@ git-объекты не нужны, прогон зелёный и в shallow-ч
 сверяются отдельно локальной командой (docs/operations/testing.md).
 """
 import glob
+import json
 import os
 import re
 import subprocess
@@ -21,11 +22,17 @@ PERSONAS = "backend/ClaudeHomeServer.Personas.Tests/ClaudeHomeServer.Personas.Te
 GUARDS = "backend/ClaudeHomeServer.Guards.Tests/ClaudeHomeServer.Guards.Tests.csproj"
 IMAGES = "backend/ClaudeHomeServer.Images.Tests/ClaudeHomeServer.Images.Tests.csproj"
 TEAM = "backend/ClaudeHomeServer.Team.Tests/ClaudeHomeServer.Team.Tests.csproj"
+TASKS = "backend/ClaudeHomeServer.Tasks.Tests/ClaudeHomeServer.Tasks.Tests.csproj"
 CODEGRAPH = "backend/ClaudeHomeServer.CodeGraph.Tests/ClaudeHomeServer.CodeGraph.Tests.csproj"
 TURN = "backend/ClaudeHomeServer.Turn.Tests/ClaudeHomeServer.Turn.Tests.csproj"
 VIDEOEDITOR = "backend/ClaudeHomeServer.VideoEditor.Tests/ClaudeHomeServer.VideoEditor.Tests.csproj"
 CHATCONTEXT = "backend/ClaudeHomeServer.ChatContext.Tests/ClaudeHomeServer.ChatContext.Tests.csproj"
 CORE = "backend/ClaudeHomeServer.Core/ClaudeHomeServer.Core.csproj"
+MAIN = "backend/ClaudeHomeServer/ClaudeHomeServer.csproj"
+
+# Фиксированный словарь кодов правил — шапка tests-affected.sh
+RULE_CODES = {"own", "graph", "soft", "external-map", "adr-contract",
+              "claude-md", "docs-add-delete", "fallback-all"}
 
 
 def run(lines, args=("-",)):
@@ -50,6 +57,24 @@ def all_test_projects():
             continue
         if rel.endswith(".Tests.csproj"):
             found.append(rel)
+    return sorted(found)
+
+
+def explain(lines, args=("--explain", "-")):
+    """Запуск селектора в режиме --explain: stdout — один JSON-объект."""
+    proc = run(lines, args=args)
+    assert proc.returncode == 0, f"exit={proc.returncode}: {proc.stderr}"
+    return json.loads(proc.stdout)
+
+
+def all_csproj():
+    """Полный набор всех .csproj текущего дерева — для фолбэка режима --projects."""
+    found = []
+    for path in glob.glob(os.path.join(ROOT, "backend", "**", "*.csproj"), recursive=True):
+        rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
+        if "/bin/" in rel or "/obj/" in rel or "/node_modules/" in rel:
+            continue
+        found.append(rel)
     return sorted(found)
 
 
@@ -101,8 +126,28 @@ class СелекторЗатронутыхТестов(unittest.TestCase):
 
     def test_мягкое_ребро_входит_в_набор_но_не_замыкается(self):
         # __stub: на него ссылается только Main с ReferenceOutputAssembly=false →
-        # тест-проектов не тянем, пустой вывод здесь правильный
-        self.assertEqual([], out(["M\tbackend/modules/__stub/StubModule.cs"]))
+        # замыкания графа нет. Но repo-wide сторожи (SourceLinkGuardTests,
+        # SsrfSafeHandlerTests, DirectProjectAccessGuardTests) перечисляют
+        # backend/**/*.cs с исключением *.Tests — modules/ попадает, поэтому
+        # карта даёт монолит и Guards.Tests
+        self.assertEqual(sorted([MONOLITH, GUARDS]),
+                        out(["M\tbackend/modules/__stub/StubModule.cs"]))
+
+    def test_feature_page_header_читаётся_и_tasks_tests(self):
+        # FeatureQueuePolicyTests читает этот файл точечно (список QUEUE_DENIED)
+        self.assertEqual(sorted([MONOLITH, PERSONAS, TASKS, CODEGRAPH]),
+                        out(["M\tfrontend/src/components/feature/FeaturePageHeader.tsx"]))
+
+    def test_исходники_чужих_тест_проектов_тянут_codegraph(self):
+        # ConsumersTailContributorTests читает *.cs из Guards.Tests и
+        # ClaudeHomeServer.Tests по ContractGuardMap — правка любого файла
+        # этих проектов выбирает CodeGraph.Tests
+        got = out(["M\tbackend/ClaudeHomeServer.Guards.Tests/Services/DirectProjectAccessGuardTests.cs"])
+        self.assertIn(GUARDS, got)
+        self.assertIn(CODEGRAPH, got)
+        got = out(["M\tbackend/ClaudeHomeServer.Tests/Subsystems/SourceLinkGuardTests.cs"])
+        self.assertIn(MONOLITH, got)
+        self.assertIn(CODEGRAPH, got)
 
     def test_общий_конфиг_backend_даёт_полный_набор(self):
         self.assertEqual(all_test_projects(), out(["M\tbackend/Directory.Build.props"]))
@@ -124,6 +169,10 @@ class СелекторЗатронутыхТестов(unittest.TestCase):
 
     def test_agent_install_даёт_монолит(self):
         self.assertEqual([MONOLITH], out(["M\tdeploy/agent-install/install.sh"]))
+
+    def test_площадка_selectel_даёт_монолит(self):
+        # шаблон и compose-файлы площадки читают SelectelLocalTemplateTests/SelectelComposeGuardTests
+        self.assertEqual([MONOLITH], out(["M\tdeploy/selectel/dify-compose.yml"]))
 
     def test_воркер_audio_даёт_images(self):
         self.assertEqual([IMAGES], out(["M\tdeploy/comfyui/audio/workers/worker_acestep.py"]))
@@ -237,6 +286,129 @@ class СелекторЗатронутыхТестов(unittest.TestCase):
         proc = run([], args=("definitely-not-a-revision",))
         self.assertNotEqual(0, proc.returncode)
         self.assertEqual("", proc.stdout)
+
+    # --- режим --explain: JSON с причинами отбора ---
+
+    def test_explain_фронт_источник_карта_внешних_чтений(self):
+        d = explain(["M\tfrontend/src/lib/models.ts"])
+        self.assertIsNone(d["base"], "у входа из stdin базы нет")
+        self.assertIsNone(d["fallback"])
+        self.assertEqual(sorted([MONOLITH, PERSONAS, CODEGRAPH]),
+                         sorted(p["path"] for p in d["projects"]))
+        for p in d["projects"]:
+            self.assertIn({"file": "frontend/src/lib/models.ts", "rule": "external-map"},
+                          p["reasons"], p["path"])
+            self.assertTrue(all(r["rule"] in RULE_CODES for r in p["reasons"]), p)
+
+    def test_explain_бэкенд_файл_прямой_владелец_и_граф(self):
+        d = explain(["M\tbackend/ClaudeHomeServer.Core/Models/Session.cs"])
+        self.assertIsNone(d["fallback"])
+        self.assertEqual(closure([CORE]), [p["path"] for p in d["projects"]])
+        mono = next(p for p in d["projects"] if p["path"] == MONOLITH)
+        self.assertIn({"file": "backend/ClaudeHomeServer.Core/Models/Session.cs",
+                       "rule": "graph"}, mono["reasons"])
+        for p in d["projects"]:
+            self.assertTrue(all(r["rule"] in RULE_CODES for r in p["reasons"]), p)
+
+    def test_explain_фолбэк_причина_и_все_проекты(self):
+        d = explain(["M\ttools/whatever.txt"])
+        self.assertIsNotNone(d["fallback"])
+        self.assertEqual(all_test_projects(), [p["path"] for p in d["projects"]])
+        for p in d["projects"]:
+            self.assertIn({"file": "tools/whatever.txt", "rule": "fallback-all"},
+                          p["reasons"], p["path"])
+
+    def test_explain_коды_правил_не_выходят_за_словарь(self):
+        # разные классы файлов: карта, CLAUDE.md, ADR, мягкое ребро, docs A/D
+        for line in ("M\tCLAUDE.md", "A\tdocs/adr/ADR-013-turn-event-bus.md",
+                     "A\tdocs/adr/ADR-999-new-test.md",
+                     "M\tbackend/modules/__stub/StubModule.cs",
+                     "M\tfrontend/modules/notes/subsystem.tsx",
+                     "M\tdeploy/comfyui/audio/workers/worker_acestep.py",
+                     "M\tbackend/ClaudeHomeServer.Core/Models/Session.cs"):
+            d = explain([line])
+            for p in d["projects"]:
+                self.assertTrue(all(r["rule"] in RULE_CODES for r in p["reasons"]),
+                                (line, p))
+
+    def test_explain_claude_md_adr_i_docs_получают_свои_коды(self):
+        d = explain(["M\tCLAUDE.md"])
+        guards = next(p for p in d["projects"] if p["path"] == GUARDS)
+        self.assertIn({"file": "CLAUDE.md", "rule": "claude-md"}, guards["reasons"])
+        d = explain(["M\tdocs/adr/ADR-013-turn-event-bus.md"])
+        turn = next(p for p in d["projects"] if p["path"] == TURN)
+        self.assertIn({"file": "docs/adr/ADR-013-turn-event-bus.md",
+                       "rule": "adr-contract"}, turn["reasons"])
+        d = explain(["A\tdocs/adr/ADR-999-new-test.md"])
+        for proj in (GUARDS, MONOLITH):
+            p = next(x for x in d["projects"] if x["path"] == proj)
+            self.assertIn({"file": "docs/adr/ADR-999-new-test.md",
+                           "rule": "docs-add-delete"}, p["reasons"], proj)
+
+    def test_explain_прямой_владелец_получает_код_own(self):
+        # в режиме тестов сам Core-проект в вывод не попадает (не *.Tests),
+        # код own виден только в --projects
+        d = explain(["M\tbackend/ClaudeHomeServer.Core/Models/Session.cs"],
+                    args=("--explain", "--projects", "-"))
+        core = next(p for p in d["projects"] if p["path"] == CORE)
+        self.assertIn({"file": "backend/ClaudeHomeServer.Core/Models/Session.cs",
+                       "rule": "own"}, core["reasons"])
+
+    def test_explain_набор_совпадает_с_обычным_выводом(self):
+        # 5 зафиксированных входов из существующих кейсов: список без флага
+        # равен списку projects[].path из --explain
+        for line in ("M\tfrontend/src/lib/models.ts",
+                     "M\tbackend/ClaudeHomeServer.Core/Models/Session.cs",
+                     "M\tCLAUDE.md",
+                     "M\tdocs/adr/ADR-013-turn-event-bus.md",
+                     "M\ttools/whatever.txt"):
+            plain = out([line])
+            d = explain([line])
+            self.assertEqual(plain, [p["path"] for p in d["projects"]], line)
+
+    def test_explain_мягкое_ребро_видно_в_режиме_проектов(self):
+        # __stub тянет Main только ради порядка сборки: у Main причина — soft
+        d = explain(["M\tbackend/modules/__stub/StubModule.cs"],
+                    args=("--explain", "--projects", "-"))
+        main = next(p for p in d["projects"] if p["path"] == MAIN)
+        self.assertIn({"file": "backend/modules/__stub/StubModule.cs", "rule": "soft"},
+                      main["reasons"])
+
+    def test_explain_base_sha_из_аргумента(self):
+        expected = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT,
+                                  capture_output=True, text=True,
+                                  check=True).stdout.strip()
+        d = explain([], args=("--explain", "HEAD"))
+        self.assertEqual(expected, d["base"])
+
+    # --- режим --projects: все затронутые .csproj ---
+
+    def test_projects_печатает_все_затронутые_csproj(self):
+        line = ["M\tbackend/ClaudeHomeServer.Core/Models/Session.cs"]
+        got = out(line, args=("--projects", "-"))
+        self.assertTrue(all(p.endswith(".csproj") for p in got), got)
+        tests_mode = out(line)
+        self.assertTrue(set(tests_mode) <= set(got),
+                        "режим проектов должен покрывать набор тест-проектов")
+        self.assertIn(CORE, got, "изменённый проект не попал в набор")
+        self.assertIn(MAIN, got, "проекты без тест-зависимых не попали в набор")
+
+    def test_projects_фолбэк_все_csproj(self):
+        # неизвестный путь и общий конфиг backend/ — фолбэк «все» в режиме проектов
+        self.assertEqual(all_csproj(),
+                         out(["M\ttools/x.txt"], args=("--projects", "-")))
+        self.assertEqual(all_csproj(),
+                         out(["M\tbackend/Directory.Build.props"],
+                             args=("--projects", "-")))
+
+    def test_explain_и_projects_комбинируются(self):
+        line = ["M\tbackend/ClaudeHomeServer.Core/Models/Session.cs"]
+        d = explain(line, args=("--explain", "--projects", "-"))
+        self.assertEqual(sorted(out(line, args=("--projects", "-"))),
+                         sorted(p["path"] for p in d["projects"]))
+        self.assertTrue(any(not p["path"].endswith(".Tests.csproj")
+                            for p in d["projects"]),
+                        "в комбинированном режиме не-тестовые проекты пропали")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,340 @@
+# Dify (базы знаний) рядом с AI Home на ВМ Selectel — Р17 плана «Развёртывание AI Home
+# для Russia Running». Устройство, установка и обновление — README.md, раздел «Dify».
+#
+# Состав урезан от официального docker/docker-compose.yaml Dify 1.20.0 до нужного базам
+# знаний: api, worker, worker_beat, web, plugin_daemon (модели эмбеддингов — плагины),
+# postgres, redis, weaviate и nginx как единая точка входа. Песочница кода, агент,
+# ssrf_proxy и certbot не нужны и не поднимаются.
+#
+# Инварианты:
+#   - Наружу не публикуется НИЧЕГО: единственный порт — nginx на 127.0.0.1:8080
+#     (бэкенд на хосте ходит по loopback, консоль — через SSH-туннель). Опубликованные
+#     Docker'ом порты идут мимо ufw, поэтому 0.0.0.0 здесь недопустим.
+#   - Образы — только по тегам версий, не latest.
+#   - Секреты — только из .env рядом с этим файлом (права 600, не в git); образец —
+#     dify.env.example. Без обязательной переменной compose откажется стартовать.
+#   - Сумма mem_limit по сервисам — не больше 8 ГБ (расчёт MemoryMax в README).
+#   Порты, теги и обязательность секретов держит сторож SelectelComposeGuardTests.
+#
+# Запуск (на ВМ, root): docker compose -f /opt/ccs-dify/dify-compose.yml up -d
+
+name: ccs-dify
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+# Общее окружение api / worker / worker_beat.
+x-api-env: &api-env
+  SECRET_KEY: ${SECRET_KEY:?SECRET_KEY не задан в .env}
+  # Пустые URL — консоль и API на одном origin за nginx.
+  CONSOLE_API_URL: ""
+  CONSOLE_WEB_URL: ""
+  SERVICE_API_URL: ""
+  APP_API_URL: ""
+  APP_WEB_URL: ""
+  FILES_URL: ""
+  MIGRATION_ENABLED: "true"
+  DEPLOY_ENV: PRODUCTION
+  LOG_LEVEL: INFO
+  DB_TYPE: postgresql
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_USERNAME: postgres
+  DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD не задан в .env}
+  DB_DATABASE: dify
+  SQLALCHEMY_POOL_SIZE: "20"
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD не задан в .env}
+  REDIS_DB: "0"
+  CELERY_BROKER_URL: redis://:${REDIS_PASSWORD}@redis:6379/1
+  STORAGE_TYPE: opendal
+  OPENDAL_SCHEME: fs
+  OPENDAL_FS_ROOT: storage
+  VECTOR_STORE: weaviate
+  WEAVIATE_ENDPOINT: http://weaviate:8080
+  WEAVIATE_GRPC_ENDPOINT: grpc://weaviate:50051
+  WEAVIATE_API_KEY: ${WEAVIATE_API_KEY:?WEAVIATE_API_KEY не задан в .env}
+  PLUGIN_DAEMON_URL: http://plugin_daemon:5002
+  PLUGIN_DAEMON_KEY: ${PLUGIN_DAEMON_KEY:?PLUGIN_DAEMON_KEY не задан в .env}
+  INNER_API_KEY_FOR_PLUGIN: ${PLUGIN_DIFY_INNER_API_KEY:?PLUGIN_DIFY_INNER_API_KEY не задан в .env}
+  PLUGIN_MAX_PACKAGE_SIZE: "52428800"
+  # ssrf_proxy не поднимается: пустые значения перекрывают адрес по умолчанию из образа.
+  SSRF_PROXY_HTTP_URL: ""
+  SSRF_PROXY_HTTPS_URL: ""
+  # Пароль первичной настройки (/install): без него первым админом станет любой,
+  # кто раньше нас дойдёт до loopback-порта (локальные ходы агентов — на этом хосте).
+  # Обязателен: пустое значение Dify 1.20 считает «проверка не нужна» и открывает /install.
+  INIT_PASSWORD: ${INIT_PASSWORD:?INIT_PASSWORD не задан в .env}
+  CHECK_UPDATE_URL: ""
+
+services:
+  api:
+    image: langgenius/dify-api:1.20.0
+    restart: always
+    environment:
+      <<: *api-env
+      MODE: api
+      SERVER_WORKER_AMOUNT: "1"
+      SERVER_WORKER_CLASS: gevent
+      GUNICORN_TIMEOUT: "360"
+    volumes:
+      - ${DIFY_DATA_DIR:-/srv/ccs-dify}/app-storage:/app/api/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      weaviate:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:5001/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+    mem_limit: 1280m
+    memswap_limit: 1280m
+    logging: *logging
+
+  # Celery: индексация документов баз знаний идёт здесь — без него документы
+  # навсегда остаются в статусе waiting.
+  worker:
+    image: langgenius/dify-api:1.20.0
+    restart: always
+    environment:
+      <<: *api-env
+      MODE: worker
+      MIGRATION_ENABLED: "false"
+      CELERY_WORKER_AMOUNT: "2"
+    volumes:
+      - ${DIFY_DATA_DIR:-/srv/ccs-dify}/app-storage:/app/api/storage
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A celery_healthcheck.celery inspect ping"]
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 60s
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    logging: *logging
+
+  # Периодические задачи (чистка, ретраи индексации).
+  worker_beat:
+    image: langgenius/dify-api:1.20.0
+    restart: always
+    environment:
+      <<: *api-env
+      MODE: beat
+      MIGRATION_ENABLED: "false"
+    depends_on:
+      api:
+        condition: service_healthy
+    # Грузит всё приложение Flask: на 320m убит OOM при старте, на 512m в покое
+    # anon 492 МиБ — впритык. Замер 2026-12-08 — README, «Dify» → «Память».
+    mem_limit: 768m
+    memswap_limit: 768m
+    logging: *logging
+
+  web:
+    image: langgenius/dify-web:1.20.0
+    restart: always
+    environment:
+      CONSOLE_API_URL: ""
+      APP_API_URL: ""
+      SERVER_CONSOLE_API_URL: http://api:5001
+      NEXT_TELEMETRY_DISABLED: "1"
+      MARKETPLACE_API_URL: https://marketplace.dify.ai
+      MARKETPLACE_URL: https://marketplace.dify.ai
+      ALLOW_EMBED: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    mem_limit: 512m
+    memswap_limit: 512m
+    logging: *logging
+
+  # Плагины моделей (эмбеддинги для high_quality). Порт отладки плагинов (5003) не
+  # публикуется: в официальном compose он висит на 0.0.0.0.
+  plugin_daemon:
+    image: langgenius/dify-plugin-daemon:0.6.15-local
+    restart: always
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USERNAME: postgres
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_DATABASE: dify_plugin
+      DB_SSL_MODE: disable
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      SERVER_PORT: "5002"
+      SERVER_KEY: ${PLUGIN_DAEMON_KEY}
+      DIFY_INNER_API_URL: http://api:5001
+      DIFY_INNER_API_KEY: ${PLUGIN_DIFY_INNER_API_KEY}
+      MAX_PLUGIN_PACKAGE_SIZE: "52428800"
+      PPROF_ENABLED: "false"
+      FORCE_VERIFYING_SIGNATURE: "true"
+      PYTHON_ENV_INIT_TIMEOUT: "120"
+      PLUGIN_MAX_EXECUTION_TIMEOUT: "600"
+      PLUGIN_REMOTE_INSTALLING_HOST: 0.0.0.0
+      PLUGIN_REMOTE_INSTALLING_PORT: "5003"
+      PLUGIN_STORAGE_TYPE: local
+      PLUGIN_STORAGE_LOCAL_ROOT: /app/storage
+      PLUGIN_WORKING_PATH: /app/storage/cwd
+      PLUGIN_INSTALLED_PATH: plugin
+      PLUGIN_PACKAGE_CACHE_PATH: plugin_packages
+      PLUGIN_MEDIA_CACHE_PATH: assets
+    volumes:
+      - ${DIFY_DATA_DIR:-/srv/ccs-dify}/plugin-daemon:/app/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    mem_limit: 768m
+    memswap_limit: 768m
+    logging: *logging
+
+  postgres:
+    image: postgres:15.20-alpine
+    restart: always
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: dify
+      PGDATA: /var/lib/postgresql/data/pgdata
+    command: >-
+      postgres
+      -c max_connections=200
+      -c shared_buffers=256MB
+      -c work_mem=4MB
+      -c maintenance_work_mem=64MB
+      -c effective_cache_size=768MB
+    volumes:
+      - ${DIFY_DATA_DIR:-/srv/ccs-dify}/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -U postgres -d dify"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    mem_limit: 1024m
+    memswap_limit: 1024m
+    logging: *logging
+
+  redis:
+    image: redis:6.2.24-alpine
+    restart: always
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    command: ["sh", "-c", 'exec redis-server --requirepass "$$REDIS_PASSWORD" --maxmemory 192mb --maxmemory-policy noeviction']
+    volumes:
+      - ${DIFY_DATA_DIR:-/srv/ccs-dify}/redis:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    mem_limit: 256m
+    memswap_limit: 256m
+    logging: *logging
+
+  weaviate:
+    image: cr.weaviate.io/semitechnologies/weaviate:1.39.13
+    restart: always
+    environment:
+      PERSISTENCE_DATA_PATH: /var/lib/weaviate
+      QUERY_DEFAULTS_LIMIT: "25"
+      DEFAULT_VECTORIZER_MODULE: none
+      CLUSTER_HOSTNAME: node1
+      AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: "false"
+      AUTHENTICATION_APIKEY_ENABLED: "true"
+      AUTHENTICATION_APIKEY_ALLOWED_KEYS: ${WEAVIATE_API_KEY}
+      AUTHENTICATION_APIKEY_USERS: dify
+      AUTHORIZATION_ADMINLIST_ENABLED: "true"
+      AUTHORIZATION_ADMINLIST_USERS: dify
+      DISABLE_TELEMETRY: "true"
+      # Мягкий потолок кучи Go ниже mem_limit: GC начинает поджимать до OOM-kill.
+      GOMEMLIMIT: 1250MiB
+      LIMIT_RESOURCES: "true"
+    volumes:
+      - ${DIFY_DATA_DIR:-/srv/ccs-dify}/weaviate:/var/lib/weaviate
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/v1/.well-known/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    mem_limit: 1600m
+    memswap_limit: 1600m
+    logging: *logging
+
+  # Единая точка входа: /console/api, /api, /v1, /files → api; остальное → web.
+  nginx:
+    image: nginx:1.30.8-alpine
+    restart: always
+    configs:
+      - source: nginx_conf
+        target: /etc/nginx/conf.d/default.conf
+    ports:
+      - "127.0.0.1:8080:80"
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/nginx-health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    mem_limit: 128m
+    memswap_limit: 128m
+    logging: *logging
+
+configs:
+  nginx_conf:
+    content: |
+      server {
+        listen 80;
+        server_name _;
+        client_max_body_size 100m;
+        resolver 127.0.0.11 valid=30s ipv6=off;
+
+        proxy_set_header Host $$http_host;
+        proxy_set_header X-Forwarded-For $$remote_addr;
+        proxy_set_header X-Forwarded-Proto $$scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+
+        location = /nginx-health { access_log off; return 200 "ok\n"; }
+
+        location ~ ^/(console/api|api|v1|files|openapi|mcp|triggers)(/|$$) {
+          set $$api_upstream api:5001;
+          proxy_pass http://$$api_upstream;
+        }
+
+        location /e/ {
+          set $$plugin_upstream plugin_daemon:5002;
+          proxy_pass http://$$plugin_upstream;
+        }
+
+        location / {
+          set $$web_upstream web:3000;
+          proxy_pass http://$$web_upstream;
+        }
+      }

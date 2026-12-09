@@ -415,6 +415,10 @@ public sealed class LlmSubsystem : IAppSubsystem
         services.AddSingleton(sp => new ClaudeSubscriptionPool(
             sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<UsageService>()));
 
+        // Единая точка «провайдер может провести ход» (Р29): providers[].available
+        // в /api/models, по которому пикер композера скрывает недоступные группы.
+        services.AddSingleton<LlmProviderAvailability>();
+
         // Время последней фактической активности аккаунта пула (живой ход / идл-пинг) —
         // делит SessionManager (RateLimitMessage живого хода) и SubscriptionUsageWarmupService.
         services.AddSingleton<SubscriptionActivityTracker>();

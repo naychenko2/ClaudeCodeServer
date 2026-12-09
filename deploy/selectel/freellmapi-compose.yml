@@ -1,0 +1,50 @@
+# FreeLLMAPI (роутер бесплатных LLM-провайдеров за одним OpenAI/Anthropic-совместимым
+# эндпоинтом) рядом с AI Home на ВМ Selectel — Р22 плана «Развёртывание AI Home для
+# Russia Running»: основной провайдер для тестов (решение владельца 2026-12-08).
+# Устройство, установка и проверка — README.md, раздел «FreeLLMAPI».
+#
+# Инварианты:
+#   - Наружу не публикуется НИЧЕГО: единственный порт — 127.0.0.1:3001 (бэкенд на хосте
+#     ходит по loopback, LlmProviders.freellmapi). Опубликованные Docker'ом порты идут
+#     мимо ufw, поэтому 0.0.0.0 здесь недопустим.
+#   - Образ — только по тегу релиза С digest'ом, не latest: latest собирается с main и
+#     уезжает вперёд релизов (2026-12-08 latest != v0.16.27).
+#   - ENCRYPTION_KEY — только из .env рядом с этим файлом (права 600, не в git). Им
+#     зашифрованы ключи провайдеров в SQLite: другой ключ = данные тома нечитаемы, поэтому
+#     ключ и том переносятся только парой. Пустой — сервер в production не стартует,
+#     compose откажет раньше (${ENCRYPTION_KEY:?}).
+#   - Данные — именованный том freellmapi-data (имя зафиксировано, без префикса проекта):
+#     SQLite freeapi.db с ключами провайдеров, единым Bearer-ключом и учёткой дашборда.
+#
+# Запуск (на ВМ, root): docker compose -f /opt/ccs-freellmapi/freellmapi-compose.yml up -d
+
+name: ccs-freellmapi
+
+services:
+  freellmapi:
+    image: ghcr.io/tashfeenahmed/freellmapi:v0.16.27@sha256:d8abf575de736efde81482a42143e142a4b40662ebd47a75d740b32bc110d788
+    container_name: freellmapi
+    restart: always
+    environment:
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY не задан в .env}
+      # Защита от DNS-rebinding: пустой список выключает проверку Host. Со списком
+      # проходят loopback-имена (localhost, 127.0.0.1, ::1) и перечисленные — бэкенду
+      # на хосте этого достаточно. Поддомен веб-морды (Р24, freellm-web.caddy): Caddy
+      # передаёт Host клиента как есть — без него дашборд снаружи получит 403.
+      ALLOWED_HOSTS: localhost,freellm.87.228.24.16.sslip.io
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - freellmapi-data:/app/server/data
+    mem_limit: 1g
+    memswap_limit: 1g
+    # healthcheck — из образа: GET http://127.0.0.1:3001/api/ping = 2xx.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  freellmapi-data:
+    name: freellmapi-data

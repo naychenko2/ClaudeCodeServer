@@ -111,6 +111,21 @@ public class LocalProcessRunnerEnvTests
         registry.EnvKeysToClear.Should().NotContain("CLAUDE_CODE_OAUTH_TOKEN");
     }
 
+    // Р28: подмена адреса провайдера на шлюз песочницы (SandboxGatewayRewriter) — работа
+    // песочницы (DockerProcessRunner.BuildTurnEnv). local-владелец ходит на loopback хоста
+    // напрямую: его адрес раннер не переписывает.
+    [Fact]
+    public void LocalХод_АдресПровайдераНаLoopbackНеПереписывается()
+    {
+        var psi = LocalProcessRunner.BuildStartInfoOnly(Spec(env: new Dictionary<string, string>
+        {
+            ["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:3001",
+        }));
+
+        psi.Environment["ANTHROPIC_BASE_URL"].Should().Be("http://127.0.0.1:3001",
+            "шов подмены действует только для container-владельцев");
+    }
+
     private static LlmProviderRegistry Registry(bool inheritSystemEnv)
     {
         var config = TestConfig.Build(new Dictionary<string, string?>

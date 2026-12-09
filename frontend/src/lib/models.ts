@@ -15,6 +15,10 @@ export interface ModelOption {
   curated?: boolean;       // false — модель из опроса API провайдера (без карточки/описания)
   resolvedVersion?: string; // Claude: какая версия сейчас стоит за семейством («Opus 5.5»)
   supportsImages?: boolean; // зрение модели поверх провайдера; нет — как у провайдера
+  // Короткое собственное имя модели из каталога бэка («Opus», «MiniMax M4») — точка правды
+  // для строки пикера (Андрей, 08.12.2026). Пусто (старые конфиги, модели из опроса API) —
+  // modelRowLabel берёт прежнюю эвристику.
+  name?: string;
   // Ценовой класс модели (free|cheap|expensive) — берётся из capabilities её провайдера
   // при загрузке каталога (правило класса живёт в бэке, SpendCostTiers). Строка модели в
   // пикере называет цену по этому полю; null — класс не посчитан, слова о цене нет.
@@ -47,6 +51,10 @@ export interface ProviderCapabilities {
   // LlmCapabilities.IsLocal). Машин-специфичные локальные ключи фронту неизвестны,
   // поэтому признак локальности берём с бэка, а не угадываем по ключу.
   isLocal?: boolean;
+  // Провайдер может провести ход (available=false — ход упадёт: у CLI-провайдера нет
+  // ключа/включённости, у claude нет подписки). Р29 отдаёт его в /api/models; поле
+  // отсутствует (старый бэк, fallback-каталог) — считаем провайдера доступным.
+  available?: boolean;
   // Аккаунты провайдера (несколько подписок одного провайдера) — только когда их больше
   // одного. Ключ аккаунта «opencode-go#2», у основного — ключ провайдера. У каждого свои
   // лимиты: «Расход» рисует по карточке на аккаунт (/api/providers/{ключ аккаунта}/usage).
@@ -141,6 +149,7 @@ export async function loadModels(): Promise<void> {
       curated: m.isCurated ?? true,
       resolvedVersion: m.resolvedVersion ?? undefined,
       supportsImages: m.supportsImages ?? undefined,
+      name: m.name ?? undefined,
       // Цена модели — класс её провайдера (класс считает бэк, SpendCostTiers)
       costTier: providers[m.provider ?? 'claude']?.costTier ?? null,
     }));
@@ -286,6 +295,14 @@ export function providerCapsByKey(key: string): ProviderCapabilities {
   return _providers[key] ?? CLAUDE_CAPS;
 }
 
+// Провайдер может провести ход? available=false с бэка (Р29: ключ не задан или
+// выключен, у claude нет подписки) — нет. Флаг отсутствует (старый бэк,
+// fallback-каталог, ключ вне каталога) — считаем доступным: фронт не должен
+// скрывать то, о чём не знает.
+export function providerAvailable(key: string): boolean {
+  return providerCapsByKey(key).available !== false;
+}
+
 // Ключи CLI-провайдеров (без claude) — для generic-обвязки (вкладки «Использования»).
 // ВСЕ из каталога, включая ненастроенные: у тех caps.configured === false, отсеивать их
 // (или показывать подсказку про ключ) — дело потребителя
@@ -355,6 +372,57 @@ export function modelLabel(value?: string | null): string {
   const family = modelFamily(value);
   if (!isClaudeFamily(family)) return value;
   return _models.find(m => m.value === family)?.label ?? FAMILY_LABELS[family];
+}
+
+// Имя модели для строки пикера (решение Андрея 07.12.2026, доработка 08.12.2026):
+// точка правды — поле Name каталога бэка («Opus», «MiniMax M4», «GLM 5.3»): DisplayName
+// занят ролью и провайдером («Роль (Провайдер)»), а описание — о задачах, не имя.
+// Пусто (старые конфиги, модели из опроса API) — прежняя эвристика: из displayName
+// срезается хвост « (Провайдер)», если он совпадает с ключом или именем провайдера
+// модели либо начинается с имени провайдера с продолжением («(MiniMax M3)» при
+// провайдере MiniMax), и слова типа — где бы они ни стояли («Прежняя сильная (…)»,
+// а не только в начале подписи). Если после чистки не осталось ничего (подпись была
+// только «Роль (Провайдер)» или тир-словом): у Claude семейство (Fable/Opus/Sonnet/Haiku),
+// иначе — описание модели; id — только если описания нет вовсе. modelLabel не трогаем:
+// он общий (чаты, персоны, пресеты) и продолжает показывать displayName как есть.
+// Роль ищется как отдельное слово: «сильная» внутри «посильная» — не роль.
+const ROLE_WORD_RE = /(?:^|[^а-яё])(ультра|сильная|универсальная|лёгкая)(?![а-яё])/gi;
+
+export function modelRowLabel(value: string, label: string, description?: string, name?: string): string {
+  // Имя из каталога — сильнее эвристики по подписи
+  const catalogName = (name ?? '').trim();
+  if (catalogName) return catalogName;
+
+  let rowName = label.trim();
+  // Хвост « (X)» — имя провайдера, если X совпадает с ключом провайдера или его именем
+  // либо начинается с имени провайдера с продолжением («(MiniMax M3)»)
+  const provider = modelProvider(value);
+  const suffix = /\s*\(([^)]+)\)\s*$/.exec(rowName);
+  if (suffix) {
+    const inner = suffix[1].trim().toLowerCase();
+    const names = [provider, providerLabel(provider)]
+      .filter((p): p is string => !!p)
+      .map(p => p.toLowerCase());
+    if (names.some(p => inner === p || inner.startsWith(p + ' '))) {
+      rowName = rowName.slice(0, suffix.index).trim();
+    }
+  }
+  // Слова типа вычищаются где бы ни стояли, а не только в начале подписи
+  rowName = rowName.replace(ROLE_WORD_RE, '').replace(/\s{2,}/g, ' ').trim();
+  if (!rowName) {
+    const family = modelFamily(value);
+    if (isClaudeFamily(family)) return FAMILY_LABELS[family];
+    // Голый технический id — не имя: описание модели читаемее. Оно чистится от слов
+    // типа так же («Лёгкая и быстрая · …» → «быстрая · …»), иначе тип вернётся в имя,
+    // и с заглавной — имя строки, а не обрывок фразы.
+    const desc = (description ?? '')
+      .replace(ROLE_WORD_RE, '')
+      .replace(/^\s*(и|а|но|или)\s+/i, '')
+      .trim();
+    if (desc) return desc.charAt(0).toUpperCase() + desc.slice(1);
+    return value;
+  }
+  return rowName;
 }
 
 // Размер контекстного окна модели (токены) для индикатора заполнения.

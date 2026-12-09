@@ -452,6 +452,20 @@ public class UsagePlansControllerTests
 
         var snap = await Snapshot(c);
 
+        // «Сейчас» сервиса позже «сейчас» теста на всю длительность старта фабрики и запросов,
+        // а окно — 7 дней, из которых прошло 4: проекция чувствительна к секундам.
+        // elapsedPct = 100·t/7д, projectedPct = 70·7д/t (t — время от начала окна):
+        // d(elapsedPct)/dt = 100/(7д) ≈ 0.000165 п.п./с,
+        // d(projectedPct)/dt = 70·7д/(4д)² ≈ 0.000355 п.п./с. Под нагрузкой (старт
+        // фабрики 4–6 с) фиксированный допуск 1e-3 не держит — флак 26dcaac5.
+        // Допуск выводим из фактической длительности, как minutesToReset в d3e326ac7,
+        // с запасом ×2 от производной.
+        var driftSec = Math.Max(0, (DateTime.UtcNow - now).TotalSeconds);
+        const double windowSec = 7 * 86400;
+        const double elapsedSecAtSeed = 4 * 86400;
+        var elapsedPerSec = 100.0 / windowSec;
+        var projectedPerSec = 70.0 * windowSec / (elapsedSecAtSeed * elapsedSecAtSeed);
+
         // provider: прогноза окна нет по построению.
         var providerPlan = FindPlan(snap, "deepseek");
         providerPlan.GetProperty("windowPace").ValueKind.Should().Be(JsonValueKind.Null);
@@ -466,10 +480,12 @@ public class UsagePlansControllerTests
         var plan = FindPlan(snap, "claude");
         var pace = plan.GetProperty("windowPace");
         pace.ValueKind.Should().Be(JsonValueKind.Object);
-        // Допуск 1e-3: «сейчас» теста и UtcNow сервиса расходятся на миллисекунды запроса.
+        // usedPct — из последнего снимка данных, от «сейчас» не зависит: строгий допуск.
         pace.GetProperty("usedPct").GetDouble().Should().BeApproximately(70.0, 1e-6);
-        pace.GetProperty("elapsedPct").GetDouble().Should().BeApproximately(4.0 / 7.0 * 100.0, 1e-3);
-        pace.GetProperty("projectedPct").GetDouble().Should().BeApproximately(70.0 / (4.0 / 7.0), 1e-3);
+        pace.GetProperty("elapsedPct").GetDouble().Should()
+            .BeApproximately(4.0 / 7.0 * 100.0, 1e-6 + 2 * elapsedPerSec * driftSec);
+        pace.GetProperty("projectedPct").GetDouble().Should()
+            .BeApproximately(70.0 / (4.0 / 7.0), 1e-6 + 2 * projectedPerSec * driftSec);
         pace.GetProperty("pacePct").GetDouble().Should().BeGreaterThan(0, "темп — процентные пункты за сутки");
         pace.GetProperty("minutesToReset").GetInt32().Should().BeGreaterThan(0);
         var crossingAt = pace.GetProperty("crossingAt").GetString();

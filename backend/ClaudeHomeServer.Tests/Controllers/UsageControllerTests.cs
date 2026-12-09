@@ -17,13 +17,23 @@ namespace ClaudeHomeServer.Tests.Controllers;
 // юнит-тестами SubscriptionOAuthUsageServiceTests.LoginCommandFor_*; здесь проверяем,
 // что контроллер реально прокидывает поле в JSON-ответ для аккаунта пула.
 [Trait("Category", "Host")]
-public class UsageControllerTests : IClassFixture<TestWebApplicationFactory>
+public class UsageControllerTests : IClassFixture<TestWebApplicationFactory>, IClassFixture<UsageControllerTests.LevelHost>
 {
     private readonly TestWebApplicationFactory _factory;
+    private readonly LevelHost _levelHost;
 
-    public UsageControllerTests(TestWebApplicationFactory factory)
+    // Отдельный хост теста уровня тревоги: запись снимка в общий стор протекла бы в тесты
+    // подсчёта снимков. Хост на класс через фикстуру (сторож HostPerClassRatchetGuardTests),
+    // а не new в теле теста; пишет в него только GetUsage_LevelOkna_*.
+    public sealed class LevelHost : TestWebApplicationFactory
+    {
+        public LevelHost() => ExtraConfig[$"{ClaudeSubscriptionPool.Section}:claude:OAuthToken"] = "token-one";
+    }
+
+    public UsageControllerTests(TestWebApplicationFactory factory, LevelHost levelHost)
     {
         _factory = factory;
+        _levelHost = levelHost;
     }
 
     // Приёмка-2 (задача 977c3ee5): «вторая подписка не отображается». Пул из двух
@@ -330,11 +340,34 @@ public class UsageControllerTests : IClassFixture<TestWebApplicationFactory>
         var fullPaces = full.GetProperty("subscriptions").GetProperty("claude").GetProperty("windowPaces");
         fullPaces.ValueKind.Should().Be(JsonValueKind.Object);
         fullPaces.EnumerateObject().Select(p => p.Name).Should().Contain("five_hour");
+        // Уровень тревоги едет в прогнозе полем level (WindowPace.LevelOf): 30 % за 60 %
+        // окна → проекция 50 % — спокойное окно.
+        fullPaces.GetProperty("five_hour").GetProperty("level").GetString().Should().Be("ok");
 
         // Лёгкий ответ: прогноза нет вовсе — null, не пустой словарь.
         var limits = await client.GetFromJsonAsync<JsonElement>("/api/usage?scope=limits");
         limits.GetProperty("subscriptions").GetProperty("claude").GetProperty("windowPaces")
             .ValueKind.Should().Be(JsonValueKind.Null, "шапке чата окно не нужно (инвариант scope=limits)");
+    }
+
+    // Уровень тревоги окна приходит с сервером полем level прогноза (WindowPace.LevelOf —
+    // единственное место расчёта порогов): 95 % израсходовано — risk по факту утилизации
+    // (≥ 90), фронту не нужно гадать по проекции. Фронт пороги не сравнивает, он печатает.
+    // Своя фабрика (LevelHost): запись снимка в общий стор класса протекла бы в тесты подсчёта
+    // снимков (UsageService — синглтон хоста, снимок виден всем тестам класса).
+    [Fact]
+    public async Task GetUsage_LevelOkna_VysokayaUtilizaciya_Risk()
+    {
+        var own = _levelHost;
+        var usage = own.Services.GetRequiredService<UsageService>();
+        var future = DateTime.UtcNow.AddHours(2).ToString("o");
+        usage.Record("five_hour", 0.95, "allowed", isUsingOverage: false, resetsAt: future, subscriptionKey: "claude");
+
+        var client = own.CreateAuthenticatedClient();
+        var full = await client.GetFromJsonAsync<JsonElement>("/api/usage");
+
+        full.GetProperty("subscriptions").GetProperty("claude").GetProperty("windowPaces")
+            .GetProperty("five_hour").GetProperty("level").GetString().Should().Be("risk");
     }
 
     // WithWebHostBuilder возвращает базовый WebApplicationFactory<Program> — расширение

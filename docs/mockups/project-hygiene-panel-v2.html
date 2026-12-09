@@ -1,0 +1,1179 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Гигиена диска в рельсе — лёгкая панель v2 · макет</title>
+<!--
+  Макет «Гигиена диска в рельсе» — лёгкая панель v2 вместо окна во весь экран.
+  Эпик: 9a1396f1-312c-476c-aef7-b2855356a366 («Гигиена проектов»).
+  Шаг: design (lane front), задача 9ba50d2f-c7e5-410b-a2a6-7dbc54884214.
+  stepRef шага фронта: не задан — шаг заводится после принятия макета.
+  Живой эталон дизайн-системы: frontend/src/lib/design.ts, frontend/src/lib/theme.css.
+  Все токены обеих тем вложены (без <link> и внешних файлов).
+-->
+<style>
+/* ===== Токены тем: значения из frontend/src/lib/theme.css (используемый набор).
+   В продукте цвет берётся из C.*, здесь — те же CSS-переменные, чтобы макет
+   открывался сам по себе и переключал обе темы. ===== */
+:root {
+  /* Фоны */
+  --c-bg-main:     #F4F0E8;
+  --c-bg-panel:    #EDE7DC;
+  --c-bg-card:     #FBF8F2;
+  --c-bg-white:    #FFFFFF;
+  --c-bg-selected: #E8E1D4;
+  --c-bg-inset:    #E7E0D2;
+
+  /* Текст */
+  --c-text-heading:   #2A251F;
+  --c-text-primary:   #39332B;
+  --c-text-secondary: #756B5E;
+  --c-text-muted:     #9A8F7E;
+  --c-on-accent:      #FBF8F2;
+
+  /* Акцент */
+  --c-accent:       #D97757;
+  --c-accent-light: #F4ECE1;
+  --c-accent-muted: #EAD3C5;
+  --c-accent-soft:  #E8A990;
+
+  /* Границы */
+  --c-border:       #E0D7C8;
+  --c-border-light: #E8E1D4;
+  --c-divider:      #DDD4C4;
+  --c-dashed:       #D0C6B4;
+  --c-track:        #D8CFBE;
+  --c-smoke:        #B4A899;
+
+  /* Оверлей */
+  --c-overlay: rgba(23, 19, 15, 0.42);
+
+  /* Статусы */
+  --c-success:      #5E8B4E;
+  --c-success-bg:   #E9F1E8;
+  --c-success-text: #3F7A4F;
+  --c-warning:      #C9923E;
+  --c-warning-bg:   #FBEFE0;
+  --c-warning-text: #8A6A28;
+  --c-on-warning:   #201C18;
+  --c-danger:        #B4452F;
+  --c-danger-bg:     #FBF1EC;
+  --c-danger-text:   #B4452F;
+  --c-danger-border: #F5C6BF;
+  --c-info:    #3E7CA6;
+  --c-info-bg: #E7EFF5;
+
+  /* Чернильная гамма шапок */
+  --c-nav-ink:    #2A251F;
+  --c-on-nav-ink: #F4ECE1;
+
+  /* Тени */
+  --shadow-focus:    0 0 0 2px #B0563B, 0 0 0 4px rgba(217, 119, 87, 0.14);
+  --shadow-focus-danger: 0 0 0 3px rgba(180, 69, 47, 0.14);
+  --shadow-card:     0 2px 8px rgba(60, 50, 35, 0.05);
+  --shadow-island:   0 1px 2px rgba(60, 50, 35, 0.06), 0 6px 20px rgba(60, 50, 35, 0.10);
+  --shadow-dropdown: 0 8px 28px rgba(60, 50, 35, 0.16);
+  --shadow-modal:    0 24px 60px rgba(23, 19, 15, 0.40);
+  --shadow-button:   0 4px 14px rgba(217, 119, 87, 0.30);
+  --shadow-thumb:    0 1px 3px rgba(42, 37, 31, 0.12);
+}
+
+:root[data-theme="dark"] {
+  --c-bg-main:     #201C18;
+  --c-bg-panel:    #272320;
+  --c-bg-card:     #2E2A25;
+  --c-bg-white:    #2E2A25;
+  --c-bg-selected: #38332D;
+  --c-bg-inset:    #1B1815;
+
+  --c-text-heading:   #F2ECE1;
+  --c-text-primary:   #EDE6DB;
+  --c-text-secondary: #B3A897;
+  --c-text-muted:     #8A8072;
+  --c-on-accent:      #201C18;
+
+  --c-accent:       #E38A6A;
+  --c-accent-light: #3A2E27;
+  --c-accent-muted: #4A362C;
+  --c-accent-soft:  #9A5E48;
+
+  --c-border:       #3D3830;
+  --c-border-light: #34302A;
+  --c-divider:      #454037;
+  --c-dashed:       #4A443B;
+  --c-track:        #453F37;
+  --c-smoke:        #7E7566;
+
+  --c-overlay: rgba(0, 0, 0, 0.62);
+
+  --c-success:      #7CB86A;
+  --c-success-bg:   #232E20;
+  --c-success-text: #8FCB79;
+  --c-warning:      #E0AC5A;
+  --c-warning-bg:   #322717;
+  --c-warning-text: #E7B96E;
+  --c-on-warning:   #201C18;
+  --c-danger:        #E8785E;
+  --c-danger-bg:     #331F1B;
+  --c-danger-text:   #EE8A72;
+  --c-danger-border: #5A302A;
+  --c-info:    #5FA0CC;
+  --c-info-bg: #1E2A33;
+
+  --c-nav-ink:    #EDE6DB;
+  --c-on-nav-ink: #201C18;
+
+  --shadow-focus:    0 0 0 2px #E38A6A, 0 0 0 4px rgba(227, 138, 106, 0.24);
+  --shadow-focus-danger: 0 0 0 3px rgba(232, 120, 94, 0.26);
+  --shadow-card:     0 2px 10px rgba(0, 0, 0, 0.35);
+  --shadow-island:   0 1px 2px rgba(0, 0, 0, 0.30), 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-dropdown: 0 10px 32px rgba(0, 0, 0, 0.55);
+  --shadow-modal:    0 28px 70px rgba(0, 0, 0, 0.65);
+  --shadow-button:   0 4px 16px rgba(227, 138, 106, 0.34);
+  --shadow-thumb:    0 1px 3px rgba(0, 0, 0, 0.45);
+}
+</style>
+<style>
+/* ===== Обвязка макета (не продукт) ===== */
+* { box-sizing: border-box; }
+html, body { min-height: 100%; }
+body {
+  margin: 0; background: var(--c-bg-main); color: var(--c-text-primary);
+  font-family: "Hanken Grotesk", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-size: 13px; line-height: 1.5;
+}
+button { font-family: inherit; }
+.mono { font-family: "JetBrains Mono", "Courier New", monospace; }
+
+.topbar {
+  position: sticky; top: 0; z-index: 500; padding: 10px 20px;
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  background: var(--c-bg-panel); border-bottom: 1px solid var(--c-border);
+}
+.topbar h1 {
+  margin: 0; flex: 1 1 320px; min-width: 260px; font-size: 14px; font-weight: 700;
+  color: var(--c-text-heading);
+}
+.topbar h1 small {
+  display: block; margin-top: 1px; font-size: 10px; font-weight: 400;
+  color: var(--c-text-muted); letter-spacing: .01em;
+}
+.grp { display: flex; align-items: center; gap: 6px; }
+.grp > .lbl {
+  font-size: 10px; text-transform: uppercase; letter-spacing: .07em;
+  color: var(--c-text-muted); font-weight: 700;
+}
+.tog { display: flex; border: 1px solid var(--c-border); border-radius: 10px; overflow: hidden; }
+.tog button {
+  border: none; background: transparent; color: var(--c-text-secondary);
+  font-size: 11px; font-weight: 600; padding: 6px 11px; cursor: pointer;
+}
+.tog button + button { border-left: 1px solid var(--c-border); }
+.tog button.on { background: var(--c-text-heading); color: var(--c-on-nav-ink); }
+.tog button:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+
+.statebar {
+  display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
+  padding: 9px 20px; background: var(--c-bg-main); border-bottom: 1px solid var(--c-border-light);
+}
+.statebar .lbl {
+  font-size: 10px; text-transform: uppercase; letter-spacing: .07em;
+  color: var(--c-text-muted); font-weight: 700; margin-right: 2px;
+}
+.sbtn {
+  border: 1px solid var(--c-border); background: var(--c-bg-card);
+  color: var(--c-text-secondary); border-radius: 999px; padding: 5px 11px;
+  font-size: 11px; font-weight: 600; cursor: pointer; min-height: 30px;
+}
+.sbtn:hover { background: var(--c-bg-selected); color: var(--c-text-primary); }
+.sbtn.on { background: var(--c-bg-selected); border-color: var(--c-text-muted); color: var(--c-text-heading); }
+.sbtn:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+
+.wrap { max-width: 1080px; margin: 0 auto; padding: 26px 20px 90px; }
+.stage {
+  display: flex; justify-content: center; align-items: flex-start; gap: 22px;
+  min-height: 720px;
+}
+.caption {
+  margin: 0 0 8px; font-size: 10px; text-transform: uppercase;
+  letter-spacing: .06em; color: var(--c-text-muted); font-weight: 700;
+}
+.stagenote {
+  margin: 14px auto 0; max-width: 720px; text-align: center; font-size: 12px;
+  color: var(--c-text-secondary); line-height: 1.5;
+}
+.stagenote b { color: var(--c-text-heading); }
+
+/* Фальшивое рабочее окно с рельсой */
+.stagebox {
+  position: relative; width: 860px; max-width: 100%; height: 700px;
+  border-radius: 16px; border: 1px solid var(--c-border-light);
+  background: var(--c-bg-panel); box-shadow: var(--shadow-island); overflow: hidden;
+}
+.stagebox::before {
+  content: ""; position: absolute; inset: 0;
+  background: radial-gradient(circle at 1px 1px, var(--c-border) 1px, transparent 0) 0 0 / 18px 18px;
+  opacity: .45; pointer-events: none;
+}
+.stagebox .ws {
+  position: absolute; left: 16px; top: 16px; right: 96px; bottom: 16px;
+  border-radius: 14px; border: 1px solid var(--c-border-light);
+  background: var(--c-bg-card); box-shadow: var(--shadow-card);
+  padding: 18px 20px; overflow: hidden;
+}
+.ws .sk { height: 10px; border-radius: 6px; background: var(--c-bg-selected); margin-bottom: 11px; }
+.ws .sk.t { height: 14px; width: 42%; margin-bottom: 18px; }
+.ws .sk.half { width: 64%; }
+.ws .sk.small { width: 36%; }
+
+/* Рельса: капсула 40 px у правого края (RAIL_W), зеркальная к краю окна */
+.rail {
+  position: absolute; right: 0; top: 16px; width: 40px;
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding: 6px 0; border: 1px solid var(--c-border-light); border-right: none;
+  border-radius: 10px 0 0 10px; background: var(--c-bg-panel);
+  box-shadow: var(--shadow-card);
+}
+.rbtn {
+  position: relative; width: 32px; height: 32px; border: none; border-radius: 8px;
+  background: transparent; color: var(--c-text-muted); cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+}
+.rbtn:hover { background: var(--c-bg-selected); color: var(--c-text-primary); }
+.rbtn.act { background: var(--c-bg-selected); color: var(--c-text-heading); }
+.rbtn svg { width: 18px; height: 18px; }
+.rsep { width: 22px; height: 1px; background: var(--c-border); margin: 2px 0; }
+.rdot {
+  position: absolute; right: 2px; top: 2px; width: 8px; height: 8px;
+  border-radius: 50%; border: 2px solid var(--c-bg-panel);
+}
+.rdot.warning { background: var(--c-warning); }
+.rdot.danger { background: var(--c-danger); }
+.rdot.info { background: var(--c-info); }
+.rdot.success { background: var(--c-success); }
+.rdot.muted { background: var(--c-text-muted); }
+
+/* ===== Панель в рельсе (PanelShell) ===== */
+.panelwrap {
+  position: absolute; right: 48px; top: 16px; width: 280px;
+  max-height: calc(100% - 32px); display: flex;
+}
+.stagebox[data-w="340"] .panelwrap { width: 340px; }
+.panel {
+  width: 100%; display: flex; flex-direction: column; overflow: hidden;
+  border: 1px solid var(--c-border-light); border-radius: 14px;
+  background: var(--c-bg-white); box-shadow: var(--shadow-island);
+}
+.phead {
+  flex: 0 0 40px; height: 40px; display: flex; align-items: center; gap: 8px;
+  padding: 0 8px 0 12px; background: var(--c-bg-inset);
+  border-bottom: 1px solid var(--c-border-light);
+}
+.phead .pic { display: flex; width: 16px; height: 16px; color: var(--c-text-muted); }
+.phead .pt { flex: 1; min-width: 0; font-size: 13px; font-weight: 700; color: var(--c-text-heading); }
+.phead .pbadge {
+  font-size: 9px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+  color: var(--c-text-muted); border: 1px solid var(--c-border); border-radius: 999px;
+  padding: 1px 6px; margin-right: 2px;
+}
+.iconbtn {
+  width: 24px; height: 24px; border: none; border-radius: 6px; background: transparent;
+  color: var(--c-text-muted); cursor: pointer; display: flex; align-items: center;
+  justify-content: center; flex: 0 0 24px;
+}
+.iconbtn:hover { background: var(--c-bg-selected); color: var(--c-text-heading); }
+.iconbtn svg { width: 14px; height: 14px; }
+.pbody {
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding: 12px; display: flex; flex-direction: column; gap: 8px;
+  background: var(--c-bg-white);
+}
+
+/* Строка состояния: одна линия на первом экране */
+.status {
+  display: flex; align-items: center; gap: 7px; min-height: 26px;
+  font-size: 11px; color: var(--c-text-secondary); line-height: 1.35;
+}
+.status .st { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status .dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 6px; background: var(--c-text-muted); }
+.status.ok .dot { background: var(--c-success); }
+.status.warn .dot { background: var(--c-warning); }
+.status.bad .dot { background: var(--c-danger); }
+.status.info .dot { background: var(--c-info); }
+.status.bad { background: var(--c-danger-bg); border: 1px solid var(--c-danger-border); color: var(--c-danger-text); border-radius: 8px; padding: 8px; }
+.status.warn.box { background: var(--c-warning-bg); color: var(--c-warning-text); border-radius: 8px; padding: 8px; }
+.status .linkbtn {
+  border: none; background: none; padding: 0; min-height: 24px; cursor: pointer;
+  font-size: 11px; font-weight: 700; color: inherit; text-decoration: underline; flex: 0 0 auto;
+}
+.status .linkbtn:focus-visible { outline: none; box-shadow: var(--shadow-focus); border-radius: 4px; }
+.spinner {
+  width: 12px; height: 12px; border-radius: 50%; flex: 0 0 12px;
+  border: 2px solid var(--c-track); border-top-color: var(--c-accent);
+  animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.runbar { height: 3px; background: var(--c-track); border-radius: 999px; overflow: hidden; margin: -4px 0 0; }
+.runbar i { display: block; height: 100%; background: var(--c-accent); border-radius: 999px; }
+
+/* Три числа — главный блок первого экрана */
+.nums { background: var(--c-bg-inset); border-radius: 12px; padding: 8px 12px; }
+.numgrid { display: grid; grid-template-columns: 1fr 1.18fr .92fr; gap: 4px; }
+.num { min-width: 0; }
+.num + .num { border-left: 1px solid var(--c-border); padding-left: 4px; }
+.nl {
+  display: block; font-size: 10px; font-weight: 700; letter-spacing: 0;
+  text-transform: uppercase; color: var(--c-text-secondary);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.nv {
+  display: block; font-family: "JetBrains Mono", "Courier New", monospace;
+  font-size: 16px; font-weight: 700; line-height: 1.35; color: var(--c-text-heading);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.nv.bad { color: var(--c-danger-text); }
+.nv.warn { color: var(--c-warning-text); }
+.nv.dim { color: var(--c-text-muted); }
+.ns {
+  display: block; font-size: 10px; color: var(--c-text-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dbar { position: relative; height: 4px; border-radius: 999px; background: var(--c-track); margin-top: 8px; }
+.dbar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 999px; background: var(--c-accent); }
+.dbar i.warn { background: var(--c-warning); }
+.dbar i.bad { background: var(--c-danger); }
+.dbar .mark {
+  position: absolute; top: -2px; bottom: -2px; width: 2px; border-radius: 1px;
+  background: var(--c-text-primary);
+}
+
+/* Кнопки: Button */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 34px; padding: 0 12px; border-radius: 12px; border: none;
+  font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;
+}
+.btn.w { width: 100%; }
+.btn svg { width: 14px; height: 14px; flex: 0 0 14px; }
+.btn.p { background: var(--c-accent); color: var(--c-on-accent); box-shadow: var(--shadow-button); }
+.btn.p:hover { filter: brightness(1.04); }
+.btn.p:disabled { background: var(--c-accent-soft); cursor: default; box-shadow: none; }
+.btn.s { background: var(--c-bg-card); color: var(--c-text-primary); border: 1px solid var(--c-border); }
+.btn.s:hover { background: var(--c-bg-selected); }
+.btn.d { background: var(--c-danger); color: var(--c-on-accent); }
+.btn.d:hover { filter: brightness(1.04); }
+.btn.d:disabled { opacity: .5; cursor: default; }
+.btn:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+.btn.d:focus-visible { box-shadow: var(--shadow-focus-danger); }
+
+/* Опасное действие — отдельный блок, а не соседняя кнопка */
+.danger {
+  border: 1px solid var(--c-danger-border); background: var(--c-danger-bg);
+  border-radius: 12px; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px;
+  margin-top: 4px;
+}
+.actionsHost { display: flex; flex-direction: column; gap: 8px; }
+.dlabel {
+  font-size: 10px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase;
+  color: var(--c-danger-text);
+}
+.dhint { font-size: 11px; line-height: 1.4; color: var(--c-text-secondary); }
+.linkbtn {
+  display: inline-flex; align-items: center; gap: 4px; align-self: flex-start;
+  border: none; background: none; padding: 0; min-height: 24px; cursor: pointer;
+  font-size: 11px; color: var(--c-text-secondary);
+}
+.linkbtn:hover { color: var(--c-text-primary); }
+.linkbtn svg { width: 12px; height: 12px; }
+.linkbtn:focus-visible { outline: none; box-shadow: var(--shadow-focus); border-radius: 4px; }
+
+/* Раскрытия (DisclosureSection) */
+.disc { border-top: 1px solid var(--c-border-light); }
+.disc:first-of-type { border-top: none; }
+.dhead {
+  width: 100%; min-height: 40px; display: flex; align-items: center; gap: 8px;
+  padding: 8px 0; border: none; background: none; cursor: pointer;
+  text-align: left; color: var(--c-text-heading);
+}
+.dhead .dt { flex: 1; min-width: 0; font-size: 12px; font-weight: 700; }
+.dhead .dsum {
+  font-family: "JetBrains Mono", "Courier New", monospace; font-size: 10px;
+  color: var(--c-text-muted); white-space: nowrap;
+}
+.dhead .chev { width: 14px; height: 14px; flex: 0 0 14px; color: var(--c-text-muted); transition: transform .15s ease; transform: rotate(-90deg); }
+.disc.open .dhead .chev { transform: rotate(0deg); }
+.dhead:focus-visible { outline: none; box-shadow: var(--shadow-focus); border-radius: 6px; }
+.dbody { display: none; padding: 0 0 8px; }
+.disc.open .dbody { display: block; }
+
+/* Категории */
+.catrow { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; border-top: 1px dashed var(--c-border-light); }
+.catrow:first-child { border-top: none; padding-top: 2px; }
+.catmain { flex: 1; min-width: 0; }
+.cname { font-size: 12px; line-height: 1.35; color: var(--c-text-primary); word-break: break-word; }
+.cmeta {
+  display: block; margin-top: 1px; font-family: "JetBrains Mono", "Courier New", monospace;
+  font-size: 10px; color: var(--c-text-muted);
+}
+.pill {
+  flex: 0 0 auto; margin-top: 1px; padding: 1px 6px; border-radius: 999px;
+  font-size: 10px; font-weight: 600; white-space: nowrap;
+}
+.pill.auto { background: var(--c-success-bg); color: var(--c-success-text); }
+.pill.by { background: var(--c-info-bg); color: var(--c-info); }
+.pill.obs { background: var(--c-bg-selected); color: var(--c-text-muted); }
+.catnote { font-size: 11px; color: var(--c-text-muted); margin: 6px 0 0; line-height: 1.4; }
+
+/* Проекты */
+.proj { border-top: 1px dashed var(--c-border-light); }
+.proj:first-child { border-top: none; }
+.prow {
+  width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 0;
+  border: none; background: none; cursor: pointer; text-align: left; color: inherit;
+}
+.prow .pchev { width: 12px; height: 12px; flex: 0 0 12px; color: var(--c-text-muted); transition: transform .15s ease; transform: rotate(-90deg); }
+.proj.open .prow .pchev { transform: rotate(0deg); }
+.prow:focus-visible { outline: none; box-shadow: var(--shadow-focus); border-radius: 6px; }
+.pname { flex: 1; min-width: 0; font-size: 12px; font-weight: 700; color: var(--c-text-heading); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.powner { display: block; font-size: 10px; color: var(--c-text-muted); font-weight: 400; }
+.pstat {
+  font-family: "JetBrains Mono", "Courier New", monospace; font-size: 10px;
+  color: var(--c-text-secondary); white-space: nowrap;
+}
+.ptrees { display: none; padding: 0 0 6px 11px; margin-left: 2px; border-left: 1px solid var(--c-border-light); }
+.proj.open .ptrees { display: block; }
+.tree { padding: 4px 0; border-top: 1px solid var(--c-border-light); }
+.tree:first-child { border-top: none; padding-top: 1px; }
+.tpath {
+  font-family: "JetBrains Mono", "Courier New", monospace; font-size: 10px;
+  color: var(--c-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tmeta { font-size: 10px; color: var(--c-text-muted); margin-top: 1px; }
+.treason { font-size: 11px; line-height: 1.4; margin-top: 1px; }
+.treason.cand { color: var(--c-success-text); }
+.treason.keep { color: var(--c-warning-text); }
+.porerr {
+  margin-top: 4px; padding: 6px 8px; border-radius: 8px; font-size: 10px; line-height: 1.4;
+  background: var(--c-danger-bg); color: var(--c-danger-text); border: 1px solid var(--c-danger-border);
+}
+
+/* История */
+.spark { display: flex; align-items: flex-end; gap: 1px; height: 44px; padding-top: 4px; border-bottom: 1px solid var(--c-border-light); }
+.spark i { flex: 1; min-height: 2px; background: var(--c-accent); border-radius: 1px 1px 0 0; }
+.spark i.zero { height: 2px; background: var(--c-track); }
+.sparkLegend { display: flex; justify-content: space-between; font-size: 10px; color: var(--c-text-muted); margin-top: 3px; font-family: "JetBrains Mono", "Courier New", monospace; }
+.pass { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-top: 1px solid var(--c-border-light); font-size: 10px; }
+.pass:first-of-type { border-top: none; }
+.pass .when { font-family: "JetBrains Mono", "Courier New", monospace; font-size: 10px; color: var(--c-text-secondary); white-space: nowrap; }
+.pass .trig { font-size: 10px; color: var(--c-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pass .freed { margin-left: auto; font-family: "JetBrains Mono", "Courier New", monospace; font-size: 10px; font-weight: 700; color: var(--c-success-text); white-space: nowrap; }
+.pass .abort { font-size: 10px; padding: 0 5px; border-radius: 999px; background: var(--c-warning-bg); color: var(--c-warning-text); white-space: nowrap; }
+
+/* Режим */
+.seg { display: flex; gap: 8px; }
+.seg button {
+  flex: 1; padding: 7px 3px; border: none; border-radius: 10px; cursor: pointer;
+  font-size: 11px; font-weight: 600; background: var(--c-bg-panel); color: var(--c-text-secondary);
+}
+.seg button.on { background: var(--c-accent); color: var(--c-on-accent); }
+.seg button:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+.modenote { margin: 8px 0 0; font-size: 11px; line-height: 1.4; color: var(--c-text-muted); }
+.modenext { margin: 4px 0 0; font-size: 11px; color: var(--c-text-secondary); }
+.modenext b { font-family: "JetBrains Mono", "Courier New", monospace; font-weight: 700; color: var(--c-text-heading); }
+
+/* Пустое состояние и ошибка */
+.emptyc {
+  text-align: center; padding: 16px 12px; border: 1px dashed var(--c-dashed);
+  border-radius: 12px; background: var(--c-bg-card);
+}
+.emptyc .eic { width: 30px; height: 30px; margin: 0 auto 7px; color: var(--c-text-muted); }
+.emptyc .eic svg { width: 30px; height: 30px; }
+.emptyc h4 { margin: 0 0 4px; font-family: "PT Serif", Georgia, serif; font-size: 15px; font-weight: 600; color: var(--c-text-heading); }
+.emptyc p { margin: 0 0 12px; font-size: 11px; line-height: 1.45; color: var(--c-text-secondary); }
+.err { border: 1px solid var(--c-danger-border); background: var(--c-danger-bg); border-radius: 12px; padding: 12px; }
+.err .et { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--c-danger-text); }
+.err .et svg { width: 14px; height: 14px; flex: 0 0 14px; }
+.err p { margin: 4px 0 8px; font-size: 11px; line-height: 1.45; color: var(--c-text-secondary); }
+
+/* Мобильный кадр 360 */
+.phoneShell {
+  width: 376px; padding: 8px; border-radius: 34px;
+  background: var(--c-text-heading); box-shadow: var(--shadow-modal);
+}
+.phone {
+  width: 360px; height: 720px; border-radius: 26px; overflow: hidden;
+  background: var(--c-bg-main); display: flex; flex-direction: column;
+}
+.phone .panel { width: 100%; height: 100%; border: none; border-radius: 0; box-shadow: none; }
+.phone .phead { flex-basis: 56px; height: 56px; padding: 0 10px 0 16px; }
+.phone .phead .pt { font-size: 16px; }
+.phone .phead .pic { width: 20px; height: 20px; }
+.phone .phead .pic svg { width: 20px; height: 20px; }
+.phone .phead .pbadge { display: none; }
+.phone .iconbtn { width: 40px; height: 40px; flex-basis: 40px; border-radius: 10px; }
+.phone .linkbtn { min-height: 40px; }
+.phone .iconbtn svg { width: 18px; height: 18px; }
+.phone .pbody { padding: 16px; gap: 14px; }
+.phone .status { font-size: 12px; min-height: 32px; }
+.phone .status.bad, .phone .status.warn.box { padding: 9px 10px; }
+.phone .status .linkbtn { min-height: 40px; font-size: 12px; }
+.phone .numgrid { gap: 8px; }
+.phone .nl, .phone .ns { font-size: 10px; }
+.phone .nv { font-size: 18px; }
+.phone .nums { padding: 12px 12px 10px; }
+.phone .btn { height: 48px; font-size: 14px; border-radius: 14px; }
+.phone .btn.d { height: 44px; }
+.phone .dhead { min-height: 48px; }
+.phone .dhead .dt { font-size: 14px; }
+.phone .dhead .dsum { font-size: 11px; }
+.phone .dbody { padding-bottom: 12px; }
+.phone .cname, .phone .pname { font-size: 13px; }
+.phone .cmeta, .phone .tpath { font-size: 11px; }
+.phone .treason { font-size: 11px; }
+.phone .pstat { font-size: 11px; }
+.phone .prow { padding: 10px 0; min-height: 44px; }
+.phone .seg button { min-height: 40px; font-size: 12px; }
+.phone .emptyc { padding: 24px 14px; }
+.phone .emptyc p { font-size: 12px; }
+.mobBadge {
+  display: inline-flex; align-items: center; gap: 6px; margin-bottom: 8px;
+  font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase;
+  color: var(--c-text-muted);
+}
+.mobBadge .chip {
+  font-size: 10px; padding: 2px 7px; border-radius: 999px;
+  background: var(--c-success-bg); color: var(--c-success-text); letter-spacing: 0;
+  text-transform: none;
+}
+
+/* ===== Модалка подтверждения (ui/Modal) ===== */
+.overlay {
+  position: fixed; inset: 0; z-index: 1000; background: var(--c-overlay);
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+}
+.modal {
+  width: 440px; max-width: 100%; max-height: calc(100vh - 40px); display: flex; flex-direction: column;
+  background: var(--c-bg-panel); border-radius: 20px; box-shadow: var(--shadow-modal); overflow: hidden;
+}
+.mhead { padding: 16px 16px 6px; }
+.mhead h3 { margin: 0; font-family: "PT Serif", Georgia, serif; font-size: 17px; font-weight: 600; color: var(--c-text-heading); }
+.mhead p { margin: 3px 0 0; font-size: 11px; color: var(--c-text-secondary); }
+.mbody { padding: 8px 16px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 9px; font-size: 12px; color: var(--c-text-primary); }
+.mfoot { padding: 12px 16px; border-top: 1px solid var(--c-border-light); display: flex; justify-content: flex-end; gap: 8px; background: var(--c-bg-inset); }
+.mpaths { display: flex; flex-direction: column; gap: 4px; max-height: 180px; overflow-y: auto; }
+.mpaths span { font-family: "JetBrains Mono", "Courier New", monospace; font-size: 11px; color: var(--c-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.warnbox { background: var(--c-warning-bg); color: var(--c-warning-text); border-radius: 10px; padding: 8px 10px; font-size: 11px; line-height: 1.45; }
+.planrows { display: flex; flex-direction: column; gap: 6px; }
+.planrow { border-top: 1px solid var(--c-border-light); padding-top: 6px; }
+.planrow:first-child { border-top: none; padding-top: 0; }
+.planrow .pth { font-family: "JetBrains Mono", "Courier New", monospace; font-size: 11px; color: var(--c-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.planrow .pwhy { font-size: 11px; margin-top: 1px; line-height: 1.4; }
+.planrow .pwhy.cand { color: var(--c-success-text); }
+.planrow .pwhy.keep { color: var(--c-warning-text); }
+
+/* ===== Спецификация под макетом ===== */
+.spec { margin-top: 34px; }
+.spec h2 { margin: 0 0 4px; font-family: "PT Serif", Georgia, serif; font-size: 22px; font-weight: 600; color: var(--c-text-heading); }
+.spec p.lead { margin: 0 0 14px; max-width: 92ch; font-size: 12px; color: var(--c-text-secondary); }
+.spec table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.spec th, .spec td { text-align: left; vertical-align: top; padding: 8px 10px; border-top: 1px solid var(--c-border-light); }
+.spec th { color: var(--c-text-muted); font-size: 10px; text-transform: uppercase; letter-spacing: .06em; }
+.spec td:first-child { width: 150px; font-weight: 700; color: var(--c-text-heading); }
+.spec code { background: var(--c-bg-inset); padding: 1px 4px; border-radius: 5px; font-family: "JetBrains Mono", monospace; font-size: 11px; }
+.spec .two { display: flex; gap: 22px; flex-wrap: wrap; margin-top: 18px; }
+.spec .two > div { flex: 1 1 300px; }
+.spec h3 { margin: 12px 0 5px; font-size: 12px; color: var(--c-text-heading); }
+.spec ul { margin: 0; padding-left: 18px; color: var(--c-text-secondary); font-size: 12px; line-height: 1.55; }
+
+@media (max-width: 920px) {
+  .stage { min-height: 0; }
+  .stagebox { height: 620px; }
+}
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <h1>Гигиена диска в рельсе · лёгкая панель v2
+    <small>эпик 9a1396f1 · шаг design · lane front · только админ</small>
+  </h1>
+  <div class="grp">
+    <span class="lbl">Тема</span>
+    <div class="tog" id="themeTog">
+      <button type="button" data-theme-set="light" class="on">Светлая</button>
+      <button type="button" data-theme-set="dark">Тёмная</button>
+    </div>
+  </div>
+  <div class="grp">
+    <span class="lbl">Ширина</span>
+    <div class="tog" id="widthTog">
+      <button type="button" data-width-set="280" class="on">280</button>
+      <button type="button" data-width-set="340">340</button>
+      <button type="button" data-width-set="360">360 · мобайл</button>
+    </div>
+  </div>
+</div>
+
+<div class="statebar" id="stateBar">
+  <span class="lbl">Состояние</span>
+  <button type="button" class="sbtn on" data-state="norm">Норма</button>
+  <button type="button" class="sbtn" data-state="off">Выключено</button>
+  <button type="button" class="sbtn" data-state="alarm">Тревога о диске</button>
+  <button type="button" class="sbtn" data-state="running">Идёт проход</button>
+  <button type="button" class="sbtn" data-state="dry">DryRun</button>
+  <button type="button" class="sbtn" data-state="paused">Пауза</button>
+  <button type="button" class="sbtn" data-state="empty">Пусто</button>
+  <button type="button" class="sbtn" data-state="error">Ошибка</button>
+</div>
+
+<div class="wrap">
+  <div class="stage" id="stage"></div>
+  <p class="stagenote" id="stageNote"></p>
+
+  <section class="spec">
+    <h2>Что это и как устроено</h2>
+    <p class="lead">Панель живёт в рельсе: колонка шириной 280 px — это предел плашки
+      <code>RailFlyout</code> и нижняя граница колонки рельса (<code>COL_MIN</code>). На 340 панель
+      просто шире, раскладка та же; на 360 она разворачивается в полноэкранную. Первый экран отвечает
+      на три вопроса и не выталкивается деталями — те свёрнуты в четыре строки-раскрытия.</p>
+
+    <table>
+      <thead><tr><th>Блок</th><th>Компоненты и токены</th><th>Поведение и состояния</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>Оболочка</td>
+          <td><code>PanelShell</code> (шапка 40, <code>onClose</code>), <code>island</code>; на 360 — <code>Modal size="fullscreen"</code> / мобильный стек.</td>
+          <td>Ширина 280 → 340; шапка <code>C.bgInset</code>, <code>FS.base</code> 700; закрытие крестиком, на телефоне 40 px.</td>
+        </tr>
+        <tr>
+          <td>Строка состояния</td>
+          <td>Точка 6 px, <code>FS.xs</code>, <code>C.success / warning / danger / info / textMuted</code>; спиннер — <code>C.accent</code> на <code>C.track</code>.</td>
+          <td>Одна строка на первом экране: включено, выключено, ниже порога, идёт проход, DryRun, пауза, нет данных, ошибка. Пауза добавляет единственную ссылку «Снять».</td>
+        </tr>
+        <tr>
+          <td>Три числа</td>
+          <td>Карточка <code>C.bgInset</code>, <code>R.xl</code>; подписи <code>FS.xxs</code> капсом <code>C.textMuted</code>; значения <code>FONT.mono</code> <code>FS.xl</code> <code>C.textHeading</code>; полоса 4 px <code>C.track</code> + <code>C.accent/warning/danger</code>, отметка порога <code>C.textPrimary</code>.</td>
+          <td>Свободно (красное ниже порога), можно освободить, когда был последний проход. Полоса — только для «свободно»: полного объёма диска снимок не отдаёт, врать шкалой нельзя.</td>
+        </tr>
+        <tr>
+          <td>Действия</td>
+          <td><code>Button variant="primary"</code> — «Сканировать»; <code>Button variant="danger"</code> — «Почистить»; блок <code>C.dangerBg</code> + <code>C.dangerBorder</code>; подписи <code>FS.xxs</code>/<code>FS.xs</code>. Подтверждение — <code>Modal</code> + <code>ModalActions</code>.</td>
+          <td>Видимых кнопок две, и они разнесены: безопасное действие сверху, опасное — в отдельном красном блоке через воздух. Пока идёт скан/проход — обе выключены, на скане спиннер в кнопке.</td>
+        </tr>
+        <tr>
+          <td>Раскрытия</td>
+          <td><code>DisclosureSection</code>; строка 40 px (48 на тач), шеврон 14 px <code>C.textMuted</code>, сводка справа <code>FONT.mono</code> <code>FS.xxs</code>; разделители <code>C.borderLight</code>.</td>
+          <td>4 строки: категории, проекты и причины, история, режим уборки. Всё свёрнуто при открытии — первый экран не растёт.</td>
+        </tr>
+        <tr>
+          <td>Категории</td>
+          <td><code>FS.sm</code>; счётчик и объём <code>FONT.mono</code> <code>FS.xxs</code>; пилюли режима: авто <code>C.successBg/successText</code>, по кнопке <code>C.infoBg/info</code>, наблюдаем <code>C.bgSelected/textMuted</code>.</td>
+          <td>Только чтение: кнопок «Почистить» в строках нет — раньше каждая вызывала один и тот же общий план. Наблюдаемые и «не наша» приглушены.</td>
+        </tr>
+        <tr>
+          <td>Проекты и причины</td>
+          <td>Строка проекта 40 px; путь <code>FONT.mono</code> <code>FS.xxs</code>; причина — <code>FS.xs</code>: кандидат <code>C.successText</code>, оставить <code>C.warningText</code>; ошибка проекта — плашка <code>C.dangerBg</code>.</td>
+          <td>Проект раскрывается списком деревьев; причина решения — обязательная строка. Владелец подписан, содержимое чатов не раскрывается.</td>
+        </tr>
+        <tr>
+          <td>История</td>
+          <td>Спарклайн 30 дней из полосок 1 px: <code>C.accent</code> / пустой день <code>C.track</code>; строки проходов <code>FONT.mono</code> <code>FS.xxs</code>, освобождено <code>C.successText</code>.</td>
+          <td>Свёрнуто в строку «История · за 30 дней». Прерванный проход — пилюля <code>C.warningBg/warningText</code>.</td>
+        </tr>
+        <tr>
+          <td>Режим</td>
+          <td><code>SegmentedControl</code> (Выкл / Сухой прогон / Вкл), активный сегмент <code>C.accent</code> + <code>C.onAccent</code>; на тач — 40 px.</td>
+          <td>Свёрнут в строку со сводкой текущего режима. Следующий проход — строкой под сегментами. Пауза только снимается (v1), расписание не редактируется.</td>
+        </tr>
+        <tr>
+          <td>Точка рельса</td>
+          <td><code>RailIconButton</code> + <code>Dot</code>, <code>BadgeTone</code>: <code>danger</code> — ниже порога, <code>warning</code> — кандидатов ≥ 50 ГБ, иначе точки нет. Подсказка — <code>RailFlyout</code>.</td>
+          <td>Красная важнее янтарной. Подсказка одной строкой: «Свободно 214 ГБ · можно освободить ≈386 ГБ». На таче — долгое нажатие, пункт дублируется в «⋯ Ещё».</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="two">
+      <div>
+        <h3>Что уходит из видимого состояния</h3>
+        <ul>
+          <li>14 кнопок «Почистить» по категориям: все вызывали один и тот же общий план — одна опасная кнопка вместо них.</li>
+          <li>Таблица категорий: на 280 она не живёт, заменена компактными строками внутри раскрытия.</li>
+          <li>Сегмент режима и пилюля режима из шапки — в раскрытие «Режим уборки».</li>
+          <li>Следующий проход и «что будет чистить» — одной строкой под сегментами.</li>
+          <li>Полный график 30 дней — мини-спарклайн; те же данные, меньше места.</li>
+          <li>Фильтры кандидатов/защищённых — из первого экрана; причина решения видна в строке дерева.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Мобильная ширина 360</h3>
+        <ul>
+          <li>Полноэкранная панель, шапка 56, тело 16.</li>
+          <li>Кнопки 48 (опасная 44), строки-раскрытия 48, сегменты 40 — тач-цели не меньше 40.</li>
+          <li>Три числа остаются в один ряд; подписи 10 px, значения 18 px.</li>
+          <li>Опасный блок идёт после безопасного через воздух; подпись «удалит только прошедшее перепроверку» остаётся.</li>
+          <li>Подтверждение — шторка снизу (Modal уже умеет), список путей скроллится внутри.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+/* ===== Иконки (lucide) ===== */
+const I = {
+  drive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><path d="M6 16h.01M10 16h.01"/></svg>',
+  refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>',
+  chevron: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>',
+  close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+  alert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>',
+  flask: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v7.31"/><path d="M14 9.3V1.99"/><path d="M8.5 2h7"/><path d="M14 9.3a6.5 6.5 0 1 1-4 0"/><path d="M5.52 16h12.96"/></svg>',
+  files: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1h-7.5L10 4H4a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1Z"/></svg>',
+  git: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M18 10.5c0 4-6 3-11 5.5"/></svg>',
+  cpu: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg>',
+  more: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>'
+};
+
+/* ===== Демо-данные (правдоподобный снимок от 08.12.2026) ===== */
+const DATA = {
+  freeGb: 214,
+  thresholdGb: 100,
+  totalGb: 589,
+  canFree: '≈386 ГБ',
+  lastPass: { short: '06.12', ago: '2 дн назад', when: '06.12, 02:59', trigger: 'ночное окно', freed: '87,6 ГБ' },
+  nextPass: 'сегодня, 03:00',
+  cats: [
+    { name: 'Влитое чистое дерево', n: '2 104 объекта', size: '214 ГБ', mode: 'auto' },
+    { name: 'Заброшенное невлитое дерево', n: '812 объектов', size: '148 ГБ', mode: 'by' },
+    { name: 'Дерево внутри основного каталога', n: '54 объекта', size: '18 ГБ', mode: 'auto' },
+    { name: 'Старые артефакты сборки', n: '120 объектов', size: '3,9 ГБ', mode: 'auto' },
+    { name: '.cc-attachments старше 30 дней', n: '1 объект', size: '1,4 ГБ', mode: 'by' },
+    { name: 'Кэши Gradle / SDK', n: '3 объекта', size: '18 ГБ', mode: 'obs' }
+  ],
+  projects: [
+    {
+      id: 'p1', name: 'AI Home', owner: 'andrey', trees: 38, cand: 22, prot: 16, vol: '31 ГБ',
+      list: [
+        { path: 'ClaudeCodeServer-curator-console', branch: 'feat/curator-console', idle: '12 дн', size: '1,2 ГБ', decision: 'cand', reason: 'ветка влита, дерево чистое' },
+        { path: 'ClaudeCodeServer-cli-wave4', branch: 'feat/cli-wave4', idle: '12 дн', size: '860 МБ', decision: 'keep', reason: 'есть локальные файлы вне git' },
+        { path: 'ClaudeCodeServer-spend-forecast', branch: 'design/spend-plans', idle: '31 дн', size: '2,4 ГБ', decision: 'keep', reason: 'ветка не влита' }
+      ]
+    },
+    {
+      id: 'p2', name: 'Русская Strava', owner: 'andrey', trees: 1372, cand: 1146, prot: 226, vol: '126 ГБ',
+      list: [
+        { path: 'rs-wt-0417', branch: 'feat/calendar-v2', idle: '4 дн', size: '310 МБ', decision: 'cand', reason: 'ветка влита, дерево чистое' },
+        { path: 'rs-wt-0390', branch: 'fix/sync-queue', idle: '2 мес', size: '1,1 ГБ', decision: 'keep', reason: 'ветка не влита' }
+      ]
+    },
+    { id: 'p3', name: 'Platformix', owner: 'andrey', trees: 48, cand: 30, prot: 18, vol: '10 ГБ', list: [] },
+    { id: 'p4', name: 'Кассетный архив', owner: 'maria', trees: 6, cand: 2, prot: 4, vol: '340 МБ', list: [] }
+  ],
+  passes: [
+    { when: '06.12, 02:59', trig: 'ночное окно', freed: '87,6 ГБ', aborted: false },
+    { when: '05.12, 02:31', trig: 'ночное окно', freed: '50,2 ГБ', aborted: false },
+    { when: '04.12, 03:04', trig: 'после мержа', freed: '12,1 ГБ', aborted: false },
+    { when: '03.12, 02:26', trig: 'порог диска', freed: '3,4 ГБ', aborted: true }
+  ]
+};
+
+/* 30 дней освобождённого, ГБ (спарклайн) */
+const SPARK = [0,0,0,12.4,0,0,4.1,0,0,0,31.2,0,0,0,0,87.6,0,0,2.8,0,0,0,0,18.3,0,0,5.2,0,0,0];
+
+/* ===== Состояния ===== */
+const STATES = {
+  norm:    { title: 'Норма',            mode: 'On',     status: 'ok',     dot: 'warning' },
+  off:     { title: 'Выключено',        mode: 'Off',    status: 'muted',  dot: 'muted' },
+  alarm:   { title: 'Тревога о диске',  mode: 'On',     status: 'bad',    dot: 'danger', freeGb: 78 },
+  running: { title: 'Идёт проход',      mode: 'On',     status: 'running',dot: 'success' },
+  dry:     { title: 'DryRun',           mode: 'DryRun', status: 'info',   dot: 'info' },
+  paused:  { title: 'Пауза',            mode: 'Off',    status: 'pause',  dot: 'warning' },
+  empty:   { title: 'Пусто',            mode: 'Off',    status: 'muted',  dot: 'muted', empty: true },
+  error:   { title: 'Ошибка',           mode: 'Off',    status: 'error',  dot: 'muted', error: true }
+};
+
+const NOTES = {
+  norm: '<b>Норма.</b> Три числа и одно безопасное действие; «Почистить» вынесено в отдельный красный блок. Точка рельса янтарная: кандидатов ≥ 50 ГБ.',
+  off: '<b>Уборка выключена.</b> Первая строка говорит об этом сразу, режим меняется в раскрытии «Режим уборки» — на первом экране нет лишнего сегмента.',
+  alarm: '<b>Тревога о диске.</b> «Свободно» красное, строка состояния красная, точка рельса красная — важнее янтарной точки «есть что убрать».',
+  running: '<b>Идёт проход.</b> Спиннер, счётчик и прогресс — одной строкой; обе кнопки выключены, данные прежнего снимка остаются на экране.',
+  dry: '<b>DryRun.</b> Строка состояния объясняет: план считается, удаления не будет. Сегмент «Сухой прогон» это подтверждает.',
+  paused: '<b>Пауза.</b> Жёлтая строка с единственным действием «Снять». Пауза в v1 не ставится из панели — только снимается.',
+  empty: '<b>Пусто.</b> Вместо чисел — приглашение запустить скан; опасного действия и сегмента режима нет, пока данных нет.',
+  error: '<b>Ошибка чтения.</b> Плашка с причиной и «Повторить»; цифры не выдумываем, опасное действие недоступно.'
+};
+
+const S = { key: 'norm', width: 280, modeOverride: null, open: new Set(), openProj: new Set(['p1']) };
+
+const fmtFree = (st) => `${st.freeGb ?? DATA.freeGb} ГБ`;
+const currentMode = (st) => S.modeOverride ?? st.mode;
+const modeLabel = (m) => m === 'On' ? 'Включено' : m === 'DryRun' ? 'Сухой прогон' : 'Уборка выключена';
+
+function statusHtml(st) {
+  const mode = currentMode(st);
+  if (st.status === 'error') {
+    return `<div class="status bad">${'<span class="dot"></span>'}<span class="st">Данные не прочитаны</span></div>`;
+  }
+  if (st.status === 'running') {
+    return `<div class="status info"><span class="spinner"></span><span class="st">Идёт проход · 12 из 50 деревьев · 18,6 ГБ</span></div>
+      <div class="runbar" aria-hidden="true"><i style="width:24%"></i></div>`;
+  }
+  if (st.status === 'bad') {
+    return `<div class="status bad"><span class="dot"></span><span class="st">Свободно ниже порога на 22 ГБ</span></div>`;
+  }
+  if (st.status === 'pause') {
+    return `<div class="status warn box"><span class="dot"></span><span class="st">Пауза до 10.12 · проходов не будет</span><button type="button" class="linkbtn" data-act="unpause">Снять</button></div>`;
+  }
+  if (st.empty) {
+    return `<div class="status"><span class="dot"></span><span class="st">Инвентарь ещё не собран</span></div>`;
+  }
+  if (st.status === 'info' || mode === 'DryRun') {
+    return `<div class="status info"><span class="dot"></span><span class="st">Сухой прогон · ночная уборка не удаляет</span></div>`;
+  }
+  if (mode === 'Off') {
+    return `<div class="status"><span class="dot"></span><span class="st">Уборка выключена с 25.11</span></div>`;
+  }
+  return `<div class="status ok"><span class="dot"></span><span class="st">Включено · следующий проход в 03:00</span></div>`;
+}
+
+function numsHtml(st) {
+  const free = st.freeGb ?? DATA.freeGb;
+  const below = st.status === 'bad';
+  const pctFree = Math.round(100 / DATA.totalGb * free);
+  const markPct = Math.round(100 / DATA.totalGb * DATA.thresholdGb);
+  const barCls = below ? (free < DATA.thresholdGb / 3 ? 'bad' : 'warn') : '';
+  const freeCls = below ? ' bad' : '';
+  const passShort = st.empty ? '—' : DATA.lastPass.short;
+  const passSub = st.empty ? 'проходов не было' : DATA.lastPass.ago;
+  return `<div class="nums">
+    <div class="numgrid">
+      <div class="num">
+        <span class="nl">Свободно</span>
+        <span class="nv${freeCls}">${st.empty ? '—' : fmtFree(st)}</span>
+        <span class="ns">${st.empty ? 'порог 100 ГБ' : 'порог 100 ГБ'}</span>
+      </div>
+      <div class="num">
+        <span class="nl">Освободить</span>
+        <span class="nv">${st.empty ? '—' : DATA.canFree}</span>
+        <span class="ns">${st.empty ? 'нужен скан' : '5 категорий'}</span>
+      </div>
+      <div class="num">
+        <span class="nl">Проход</span>
+        <span class="nv${st.empty ? ' dim' : ''}">${passShort}</span>
+        <span class="ns">${passSub}</span>
+      </div>
+    </div>
+    <div class="dbar" role="img" aria-label="Свободно ${free} из ${DATA.totalGb} ГБ, порог ${DATA.thresholdGb} ГБ">
+      <i class="${barCls}" style="width:${Math.max(2, Math.min(100, pctFree))}%"></i>
+      <span class="mark" style="left:${markPct}%"></span>
+    </div>
+  </div>`;
+}
+
+function actionsHtml(st) {
+  if (st.empty || st.error) return '';
+  const busy = st.status === 'running';
+  return `<div class="actionsHost">
+    <button type="button" class="btn p w" data-act="scan" ${busy ? 'disabled' : ''}>
+      ${busy ? '<span class="spinner" style="border-top-color:var(--c-on-accent)"></span>Сканируем…' : I.refresh + 'Сканировать'}
+    </button>
+    <button type="button" class="linkbtn" data-act="plan">${I.flask}Показать план уборки</button>
+    <div class="danger">
+      <span class="dlabel">Опасное действие</span>
+      <button type="button" class="btn d w" data-act="clean" ${busy ? 'disabled' : ''}>Почистить ${DATA.canFree}</button>
+      <span class="dhint">Ручная чистка удаляет и в сухом прогоне. Ветки останутся; удалится только то, что прошло перепроверку.</span>
+    </div>
+  </div>`;
+}
+
+function catsHtml() {
+  const rows = DATA.cats.map(c => {
+    const cls = c.mode === 'auto' ? 'auto' : c.mode === 'by' ? 'by' : 'obs';
+    const label = c.mode === 'auto' ? 'авто' : c.mode === 'by' ? 'по кнопке' : 'наблюдаем';
+    return `<div class="catrow">
+      <div class="catmain"><div class="cname">${c.name}</div><div class="cmeta">${c.n} · ${c.size}</div></div>
+      <span class="pill ${cls}">${label}</span>
+    </div>`;
+  }).join('');
+  return `<p class="catnote">Строки только читают. Один план «Почистить» охватывает все чистимые категории — прежние кнопки в каждой строке запускали тот же план.</p>${rows}`;
+}
+
+function projectsHtml() {
+  return DATA.projects.map(p => {
+    const open = S.openProj.has(p.id) ? ' open' : '';
+    const trees = p.list.length ? p.list.map(t => `
+      <div class="tree">
+        <div class="tpath" title="${t.path}">${t.path}</div>
+        <div class="tmeta">${t.branch} · простой ${t.idle} · ${t.size}</div>
+        <div class="treason ${t.decision}">${t.decision === 'cand' ? 'Кандидат' : 'Оставить'}: ${t.reason}</div>
+      </div>`).join('') : '<div class="tree"><div class="tmeta">Деревьев нет — у проекта чисто.</div></div>';
+    return `<div class="proj${open}">
+      <button type="button" class="prow" data-proj="${p.id}" aria-expanded="${!!open}">
+        <span class="pchev">${I.chevron}</span>
+        <span class="pname">${p.name}<span class="powner">владелец ${p.owner}</span></span>
+        <span class="pstat">${p.cand} из ${p.trees} · ${p.vol}</span>
+      </button>
+      <div class="ptrees">${trees}</div>
+    </div>`;
+  }).join('');
+}
+
+function historyHtml() {
+  const max = Math.max(...SPARK, 1);
+  const bars = SPARK.map(v => v ? `<i style="height:${Math.max(3, Math.round((v / max) * 40))}px" title="${v} ГБ"></i>` : '<i class="zero"></i>').join('');
+  const total = Math.round(SPARK.reduce((a, b) => a + b, 0));
+  const passes = DATA.passes.map(p => `<div class="pass">
+    <span class="when">${p.when}</span>
+    <span class="trig">${p.trig}</span>
+    ${p.aborted ? '<span class="abort">прерван</span>' : ''}
+    <span class="freed">${p.freed}</span>
+  </div>`).join('');
+  return `<div class="spark" role="img" aria-label="Освобождено по дням за 30 дней, всего ${total} ГБ">${bars}</div>
+    <div class="sparkLegend"><span>30 дней назад</span><span>всего ${total} ГБ</span><span>сегодня</span></div>
+    ${passes}`;
+}
+
+function modeHtml(st) {
+  const m = currentMode(st);
+  const next = m === 'Off' ? 'Ночные проходы не идут — только ручное «Сканировать».'
+    : m === 'DryRun' ? 'Следующий проход — сегодня, <b>03:00</b>: план без удаления.'
+    : `Следующий проход — сегодня, <b>03:00</b>.`;
+  return `<div class="seg" role="group" aria-label="Режим уборки">
+      <button type="button" data-mode="Off" class="${m === 'Off' ? 'on' : ''}">Выкл</button>
+      <button type="button" data-mode="DryRun" class="${m === 'DryRun' ? 'on' : ''}">Сухой прогон</button>
+      <button type="button" data-mode="On" class="${m === 'On' ? 'on' : ''}">Вкл</button>
+    </div>
+    <p class="modenext">${next}</p>
+    <p class="modenote">Сухой прогон считает план ночной уборки и ничего не удаляет. Ручная кнопка «Почистить» удаляет и в этом режиме — поэтому она в красном блоке. Пауза снимается в строке состояния; ставится она вне панели.</p>`;
+}
+
+function disclosure(id, label, summary, body) {
+  const open = S.open.has(id);
+  return `<div class="disc${open ? ' open' : ''}" data-disc="${id}">
+    <button type="button" class="dhead" aria-expanded="${!!open}">
+      <span class="dt">${label}</span>
+      <span class="dsum">${summary}</span>
+      <span class="chev">${I.chevron}</span>
+    </button>
+    <div class="dbody">${body}</div>
+  </div>`;
+}
+
+function bodyHtml(st) {
+  if (st.error) {
+    return `<div class="err">
+      <div class="et">${I.alert}Данные гигиены не прочитаны</div>
+      <p>Сервер не ответил на <span class="mono">/api/admin/hygiene</span>. Инвентарь мог быть собран — повторный запрос не удаляет ничего.</p>
+      <button type="button" class="btn s w" data-act="retry">Повторить</button>
+    </div>`;
+  }
+  if (st.empty) {
+    return `${statusHtml(st)}
+      <div class="emptyc">
+        <div class="eic">${I.drive}</div>
+        <h4>Пока нет данных</h4>
+        <p>Запустите скан — соберём инвентарь и покажем, сколько места можно освободить.</p>
+        <button type="button" class="btn p w" data-act="scan">${I.refresh}Сканировать</button>
+      </div>`;
+  }
+  return `${statusHtml(st)}
+    ${numsHtml(st)}
+    ${actionsHtml(st)}
+    ${disclosure('cats', 'Категории хвостов', '5 · ' + DATA.canFree, catsHtml())}
+    ${disclosure('proj', 'Проекты и причины', '1 464 дерева', projectsHtml())}
+    ${disclosure('hist', 'История', 'за 30 дней', historyHtml())}
+    ${disclosure('mode', 'Режим уборки', modeLabel(currentMode(st)), modeHtml(st))}`;
+}
+
+function panelHtml() {
+  const st = STATES[S.key];
+  const dot = st.dot ? `<span class="rdot ${st.dot}" aria-hidden="true"></span>` : '';
+  return `<div class="panel" role="dialog" aria-label="Гигиена диска">
+    <div class="phead">
+      <span class="pic">${I.drive}</span>
+      <span class="pt">Гигиена диска</span>
+      <span class="pbadge">админ</span>
+      <button type="button" class="iconbtn" aria-label="Закрыть панель">${I.close}</button>
+    </div>
+    <div class="pbody">${bodyHtml(st)}</div>
+  </div>`;
+}
+
+function desktopHtml() {
+  const st = STATES[S.key];
+  const dot = st.dot ? `<span class="rdot ${st.dot}" aria-hidden="true"></span>` : '';
+  return `<div class="stagebox" data-w="${S.width}" id="stagebox">
+    <div class="ws" aria-hidden="true">
+      <div class="sk t"></div>
+      <div class="sk"></div><div class="sk"></div><div class="sk half"></div>
+      <div class="sk"></div><div class="sk"></div><div class="sk small"></div>
+    </div>
+    <div class="rail" aria-label="Рельса панелей">
+      <button type="button" class="rbtn" aria-label="Файлы">${I.files}</button>
+      <button type="button" class="rbtn" aria-label="Git">${I.git}</button>
+      <div class="rsep" aria-hidden="true"></div>
+      <button type="button" class="rbtn" aria-label="Ферма">${I.cpu}</button>
+      <button type="button" class="rbtn act" aria-label="Гигиена диска — панель открыта">${I.drive}${dot}</button>
+      <button type="button" class="rbtn" aria-label="Ещё">${I.more}</button>
+    </div>
+    <div class="panelwrap">${panelHtml()}</div>
+  </div>`;
+}
+
+function mobileHtml() {
+  return `<div>
+    <div class="mobBadge">360 · полноэкранная панель <span class="chip">тач-цели 48</span></div>
+    <div class="phoneShell"><div class="phone">${panelHtml()}</div></div>
+  </div>`;
+}
+
+function render() {
+  const st = STATES[S.key];
+  document.getElementById('stage').innerHTML = S.width === 360 ? mobileHtml() : desktopHtml();
+  document.getElementById('stageNote').innerHTML = NOTES[S.key] + (S.width === 360 ? ' <b>Мобила:</b> та же панель на всю ширину 360, прокрутка — только у тела.' : '');
+  document.querySelectorAll('#stateBar [data-state]').forEach(b => {
+    b.classList.toggle('on', b.dataset.state === S.key);
+  });
+  document.querySelectorAll('#widthTog [data-width-set]').forEach(b => {
+    b.classList.toggle('on', String(S.width) === b.dataset.widthSet);
+  });
+}
+
+/* ===== Действия в макете ===== */
+function openModal(html) {
+  const host = document.createElement('div');
+  host.className = 'overlay';
+  host.id = 'overlay';
+  host.innerHTML = html;
+  document.body.appendChild(host);
+  host.addEventListener('click', e => {
+    if (e.target === host || e.target.closest('[data-modal-close]')) { host.remove(); }
+  });
+}
+
+function cleanModal() {
+  return `<div class="modal" role="dialog" aria-modal="true" aria-label="Почистить хвосты">
+    <div class="mhead">
+      <h3>Почистить хвосты?</h3>
+      <p>Сначала бэк составит план и перепроверит гейты — удалится только прошедшее.</p>
+    </div>
+    <div class="mbody">
+      <div>В плане <b>3 091 объект</b>: рабочие каталоги и старые артефакты. Ветки остаются.</div>
+      <div class="warnbox">В плане есть <span class="mono">.cc-attachments</span> — картинки пропадут из истории чатов, восстановить их будет нельзя.</div>
+      <div class="mpaths">
+        <span>/home/an/Sources/ClaudeCodeServer-curator-console</span>
+        <span>/home/an/Projects/rs-wt/rs-wt-0417</span>
+        <span>/home/an/Sources/ClaudeCodeServer/.cc-attachments/2026-10</span>
+        <span>и ещё 3 087 объектов</span>
+      </div>
+      <div style="font-size:10.5px;color:var(--c-text-secondary)">Дерево, занятое задачей или процессом, будет пропущено — панель покажет причину. План живёт один час; старше — панель попросит составить его заново.</div>
+    </div>
+    <div class="mfoot">
+      <button type="button" class="btn s" data-modal-close>Отмена</button>
+      <button type="button" class="btn d" data-modal-close>Почистить</button>
+    </div>
+  </div>`;
+}
+
+function planModal() {
+  const rows = [
+    ['ClaudeCodeServer-curator-console', 'cand', 'Удалить дерево: ветка влита, дерево чистое'],
+    ['ClaudeCodeServer-cli-wave4', 'keep', 'Оставить: есть локальные файлы вне git'],
+    ['ClaudeCodeServer-spend-forecast', 'keep', 'Оставить: ветка не влита'],
+    ['rs-wt-0417', 'cand', 'Удалить дерево: ветка влита, дерево чистое']
+  ].map(([p, tone, why]) => `<div class="planrow">
+      <div class="pth">${p}</div>
+      <div class="pwhy ${tone}">${why}</div>
+    </div>`).join('');
+  return `<div class="modal" role="dialog" aria-modal="true" aria-label="План уборки">
+    <div class="mhead">
+      <h3>План уборки</h3>
+      <p>Ничего не удаляется — показан состав и причина по каждому дереву.</p>
+    </div>
+    <div class="mbody">
+      <div>План охватывает все чистимые хвосты: 3 091 объект, <b>≈386 ГБ</b>.</div>
+      <div class="planrows">${rows}</div>
+      <div style="font-size:10.5px;color:var(--c-text-muted)">Потолок прохода — 50 деревьев; остальное чистится следующей ночью.</div>
+    </div>
+    <div class="mfoot"><button type="button" class="btn s" data-modal-close>Закрыть</button></div>
+  </div>`;
+}
+
+document.addEventListener('click', e => {
+  const t = e.target.closest('button, [data-state], [data-theme-set], [data-width-set]');
+  if (!t) return;
+  if (t.dataset.state) {
+    S.key = t.dataset.state;
+    S.modeOverride = null;
+    S.open = new Set();
+    S.openProj = new Set(['p1']);
+    render();
+    return;
+  }
+  if (t.dataset.themeSet) {
+    document.documentElement.dataset.theme = t.dataset.themeSet;
+    document.querySelectorAll('#themeTog [data-theme-set]').forEach(b => b.classList.toggle('on', b.dataset.themeSet === t.dataset.themeSet));
+    return;
+  }
+  if (t.dataset.widthSet) {
+    S.width = Number(t.dataset.widthSet);
+    render();
+    return;
+  }
+  if (t.classList.contains('dhead')) {
+    const disc = t.closest('.disc');
+    const id = disc.dataset.disc;
+    if (S.open.has(id)) S.open.delete(id); else S.open.add(id);
+    disc.classList.toggle('open');
+    t.setAttribute('aria-expanded', disc.classList.contains('open'));
+    return;
+  }
+  if (t.dataset.proj) {
+    const proj = t.closest('.proj');
+    const id = t.dataset.proj;
+    if (S.openProj.has(id)) S.openProj.delete(id); else S.openProj.add(id);
+    proj.classList.toggle('open');
+    t.setAttribute('aria-expanded', proj.classList.contains('open'));
+    return;
+  }
+  if (t.dataset.mode) {
+    const m = t.dataset.mode;
+    // В базовых состояниях режим — это и есть состояние: держим точку рельса
+    // и строку статуса согласованными с выбранным сегментом.
+    if (S.key === 'norm' || S.key === 'off' || S.key === 'dry') {
+      S.key = m === 'On' ? 'norm' : m === 'DryRun' ? 'dry' : 'off';
+      S.modeOverride = null;
+    } else {
+      S.modeOverride = m;
+    }
+    render();
+    return;
+  }
+  if (t.dataset.act === 'clean') { openModal(cleanModal()); return; }
+  if (t.dataset.act === 'plan') { openModal(planModal()); return; }
+  if (t.dataset.act === 'unpause') {
+    S.key = 'norm';
+    S.modeOverride = 'On';
+    render();
+    return;
+  }
+  if (t.dataset.act === 'scan' || t.dataset.act === 'retry') {
+    t.disabled = true;
+    t.innerHTML = '<span class="spinner" style="border-top-color:var(--c-on-accent)"></span>Сканируем…';
+    setTimeout(() => { S.key = 'norm'; S.modeOverride = null; render(); }, 1100);
+    return;
+  }
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    const ov = document.getElementById('overlay');
+    if (ov) ov.remove();
+  }
+});
+
+render();
+</script>
+</body>
+</html>

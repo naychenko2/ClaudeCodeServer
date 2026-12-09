@@ -17,6 +17,19 @@
 |---|---|---|
 | **Fast** | `Category!=Host&Category!=Slow&Category!=Integration&Category!=Node&Category!=Bench` | всё, что не помечено исключаемой категорией |
 | Остальное | `(Category=Host\|Category=Slow\|Category=Integration\|Category=Bench)&Category!=Node` | вторым проходом на шарде CI; вместе два прохода дают весь шард |
+| **Invariant** | `Category=Invariant` | проверка предгейта «инварианты» (Order 40–41, `WhenChanged` пусто — всегда): `Guards.Tests` и `Personas.Tests` с этим фильтром |
+
+**Категория Invariant (В2-E).** Дешёвые общие сторожа — границы подсистем, состав `tools/list`,
+SafePath, изоляция владельцев. Им нужна своя категория, которая идёт всегда: сужение «быстрых
+тестов» до затронутых проектов (В2-C) сняло бы их с каждой правки. Проверка предгейта
+«инварианты» гоняет `Guards.Tests` и `Personas.Tests` фильтром `Category=Invariant`,
+`WhenChanged` пусто; монолит в проверку не входит — классов категории в нём нет
+(`ProjectCapabilitiesGuardTests` помечен Slow и остаётся в монолите). **Правило отбора:**
+в категорию идёт класс, у которого время по TRX прогона ≤ 5 с, без хоста (`Category=Host`)
+и без `Slow`; набор целиком ≤ 60 с. **Invariant не исключается из Fast:** фильтр Fast его
+не содержит, классы категории идут и в быстром прогоне, и в проверке предгейта. Состав
+категории и совместимость меток стережёт `InvariantCategoryGuardTests` (Guards.Tests, Slow —
+скан метаданных сборок решения).
 
 Fast — **исключение категорий**, а не перечень меток: новый тест без меток попадает в Fast сам.
 Отсюда две обязанности автора:
@@ -62,7 +75,7 @@ Fast — **исключение категорий**, а не перечень �
 
 | Задача | Команда |
 |---|---|
-| Какие тестовые проекты задела правка | `scripts/tests-affected.sh` (по `git diff` и графу `ProjectReference`, включая внешних владельцев файлов; только читает git) |
+| Какие тестовые проекты задела правка | `scripts/tests-affected.sh` (по `git diff` и графу `ProjectReference`, включая внешних владельцев файлов; только читает git; `--explain` — JSON с причинами отбора, `--projects` — все затронутые `.csproj`) |
 | Один набор тестов | `dotnet test backend/ClaudeHomeServer.Tests --filter "FullyQualifiedName~Services.SessionManager"` |
 | Fast по решению | `dotnet test backend/ClaudeHomeServer.slnx --no-build --filter "Category!=Host&Category!=Slow&Category!=Integration&Category!=Node&Category!=Bench"` |
 | Монолит шардами локально | `python3 -I scripts/test-shards.py --run backend/ClaudeHomeServer.Tests --results .cc-attachments/test-shards` (`-n auto` по умолчанию, явное `-n 3` — фиксированно) |
@@ -112,11 +125,109 @@ Fast — **исключение категорий**, а не перечень �
   testhost (`/proc/<pid>/task/*/comm`) и inotify-дескрипторов по ходу прогона не растёт, а
   держится около числа живых хостов.
 
+## Уровни прогона L0/L1/L2
+
+Ветка фичи проходит три уровня прогона; каждый следующий шире предыдущего и дороже.
+
+| Уровень | Что это | Кто запускает | Цель |
+|---|---|---|---|
+| **L0** | предгейт шага: сборка затронутого (`affected.slnx`) и Fast затронутых тест-проектов плюс категория `Invariant` (всегда) | `pregate` перед `tasks_complete` | < 3 мин |
+| **L1** | `run_tests` по **каждому** затронутому проекту (`scripts/tests-affected.sh`), отдельным вызовом с `target=<csproj>` | исполнитель на итерации | — |
+| **L2** | полный штатный CI на точном SHA кандидата | гейт мержа | политика без изменений — раздел «Финальный прогон» ниже |
+
+**Что пишется в карточку.** Предгейт добавляет к сводке блок «Уровень: L0», число затронутых
+тест-проектов, причину фолбэка «все тесты» (если был) и до 10 строк «проект ← файл (правило)» —
+объяснение отбора из `tests-affected.sh --explain` (В2-G1). Исполнитель в итоге задачи называет
+уровень, до которого дошёл (L0/L1), и проекты L1.
+
+**Полный прогон до L2 — отклонение от процесса.** `run_tests` по `backend/ClaudeHomeServer.slnx`
+без `filter` не запрещён, но на итерации он отклонение: сводка прогона говорит об этом строкой, а
+сам вызов пишется в `data/test-runs/full-runs.jsonl` (формат и устройство — «Учёт полных прогонов
+(В2-G1)» ниже). Цель фичи — не больше 1,2 полного прогона на ветку.
+
+**Известное ограничение.** Прогоны Bash-ом мимо `run_tests` (`dotnet test` по решению,
+`scripts/test-shards.py --run`) учёт не проходят: метрика видит только путь
+`TestsToolset → TestRunService`. Закрывается процессом (Bash-прогоны на итерации запрещены), а не кодом.
+
+**Метрики ветки — `scripts/gate-metrics.py`** (только читает git, `gh` и файлы, пишет в stdout):
+
+```bash
+python3 -I scripts/gate-metrics.py                       # текущая ветка
+python3 -I scripts/gate-metrics.py --branch feat/x       # другая ветка (head — git rev-parse feat/x)
+python3 -I scripts/gate-metrics.py --pr 123              # по PR: head и base из PR
+python3 -I scripts/gate-metrics.py --run-id <id> --base <sha>   # явный прогон CI и база отбора
+# журнал боевого инстанса: --full-runs <DataPath>/test-runs/full-runs.jsonl или CCS_DATA_DIR=<DataPath>
+```
+
+Вывод — JSON и последней строкой сводка `gate-metrics: <ветка> @ <sha> — affected-miss …;
+полных прогонов до L2: …; стена L2: …`. Три числа:
+
+- **affected-miss** — сколько тест-проектов упало в CI-прогоне head ветки (TRX артефактов
+  `trx-*` и `test-hang-artifacts-*`), хотя `tests-affected.sh` на диффе `merge-base..head` их не
+  выбрал. Флаки не считаются: тест, прошедший в другом TRX прогона, или тест, чей шард в последней
+  попытке прогона зелёный (прошёл перезапуском). Тест без проекта в TRX — промах (консервативно).
+  Нет CI на head или шарды падали, а TRX истекли (живут 7 дней) — «н/д», а не ноль.
+- **полных прогонов до L2** — строки журнала по ветке (или по коммитам ветки при detached HEAD),
+  кроме `refused`; неполная последняя строка, которую сервер ещё дописывает, пропускается.
+- **стена L2** — `scripts/ci-phase-timing.py` по тому же прогону рядом с p50 базовой линии В2-A
+  (830 с, [gate-speed-baseline-2026-12.md](../research/gate-speed-baseline-2026-12.md)).
+
+Журнал по веткам — [gate-metrics-2026-12.md](../research/gate-metrics-2026-12.md), строка на ветку
+после её L2. Самотест — `python3 -I scripts/test_gate_metrics.py` (шаг «Test scripts» CI).
+Метрика наблюдательная: мерж она не блокирует.
+
+**affected-miss > 0 — порядок действий до мержа:** найти, какой файл диффа задел упавший проект
+(чтение файлов репозитория тестом, новый `ProjectReference`); дописать строку в карту
+`scripts/tests-affected.sh` (раздел «Обязанность автора нового теста» ниже) и кейс в
+`scripts/test_tests_affected.py`; перепроверить `gate-metrics.py` — промах ушёл; строку журнала
+дописать с пометкой о починке карты.
+
 ## Финальный прогон: затронутый набор и CI на том же SHA
 
 `scripts/tests-affected.sh` — выбор только для итераций и pre-CI. Его вывод — даже пустой —
 не вердикт: пустой означает лишь «`ProjectReference` и карта внешних владельцев ничего не
 нашли» и ничего не отменяет. Финал гоняется правилом ниже.
+
+**Машиночитаемые причины отбора (В2-D).** `--explain` печатает в stdout один JSON-объект:
+`{"base": "<sha>"|null, "fallback": null|"<причина>", "projects": [{"path": "<csproj>",
+"reasons": [{"file": "<путь>", "rule": "<код>"}]}]}`. Коды правил — фиксированный словарь
+в шапке скрипта: `own` (файл внутри проекта), `graph` (по ProjectReference), `soft`
+(мягкое ребро ReferenceOutputAssembly=false), `external-map` (точечная карта внешних
+чтений), `adr-contract` (контракты ADR-013/022/023/025), `claude-md`, `docs-add-delete`
+(A/D/R/C-правка docs/** или цели ссылки из карты), `fallback-all` (фолбэк «все тесты»).
+`base` — null при входе из stdin. `--projects` печатает ВСЕ затронутые `.csproj`
+(изменённые проекты плюс обратное замыкание графа по тем же правилам), а не только
+`*.Tests` — это вход для сборки затронутого (В2-C). Фолбэк «все тесты» виден в обоих
+режимах: поле `fallback` с причиной, у каждого проекта — причина `fallback-all`; инвариант
+«неизвестное → все тесты» (неизвестный путь, `scripts/**`, `.github/**`, общие
+toolchain-конфиги, сбой git/разбора входа) сохранён. Обычный вывод без флагов — байт-в-байт
+прежний. Кейсы обоих режимов — в `scripts/test_tests_affected.py`.
+
+**Аудит карты внешних чтений (В2-D, 2026-12-07; доработка по ревью R-В2-D).** Первичная
+версия аудита заключала «пробелов не найдено» — вывод был неверен: ревью нашло три
+внешних чтения, не покрытых картой. Все три закрыты строками карты
+`scripts/tests-affected.sh` и кейсами `scripts/test_tests_affected.py`:
+
+| Пробел (найден ревью) | Кто читает | Строка карты | Кейс |
+|---|---|---|---|
+| `frontend/src/components/feature/FeaturePageHeader.tsx` | `FeatureQueuePolicyTests` (Tasks.Tests): сверяет список `QUEUE_DENIED` с фронтом | точечная строка tsx → Tasks.Tests (плюс общие владельцы `frontend/src/**`) | правка tsx → Tasks.Tests в наборе |
+| `backend/modules/**` | repo-wide сторожи перечисляют `backend/**/*.cs` с исключением `*.Tests`: `SourceLinkGuardTests`, `SsrfSafeHandlerTests` (монолит), `DirectProjectAccessGuardTests` (Guards.Tests) | `backend/modules/**` → монолит + Guards.Tests | правка `StubModule.cs` → оба проекта в наборе |
+| исходники `Guards.Tests` и `ClaudeHomeServer.Tests` | `ConsumersTailContributorTests` (CodeGraph.Tests) читает `*.cs` обоих проектов по `ContractGuardMap` | каталоги обоих тест-проектов → CodeGraph.Tests | правка файла каждого проекта → CodeGraph.Tests в наборе |
+
+Четыре класса первичного аудита — перепроверены, вердикты не изменились:
+
+| Класс | Что проверено | Вердикт |
+|---|---|---|
+| Миграции схем хранилищ | `ImageChatV3MigrationTests`, `UserStoreNtHashMigrationTests`, `ChildSubjectsMigrationTests`, `ChatTopicMigrationTests`, `PersonaModelMigrationTests` | Пробела нет: читают только временные каталоги (`_tempDir`, `SessionsFile` в temp), файлов репозитория не открывают |
+| Схема бэкапа (`BackupSchema`, `BackupPaths`) | `BackupRoundTripTests`, `BackupSnapshotTests`, `BackupValidationTests` | Пробела нет: временные `DataDir`/`SecretsDir`, репозиторий не читают |
+| Снапшот состава `tools/list` | `McpToolsetStabilityTests` (Guards.Tests): эталон не файл, а исходники `backend/ClaudeHomeServer.Llm/Claude/ClaudeSession.cs` и `backend/ClaudeHomeServer/Services/Sessions/TurnLaunchContextFactory.cs` (по обоим путям — до и после выноса Llm, `FindSource`/`FindSourceIn`) | Пробела нет: правка любого из них выбирает Guards.Tests правилами `own`+`graph` — строка карты не нужна |
+| Docs-only правки | какие документы репозитория читают тесты | Пробела нет: из репозитория читаются только покрытые картой цели (`docs/architecture/features.md`, ADR-013/022/023/025, `CLAUDE.md`); `DocsControllerTests` и `DocsIndexTests` работают на временных корнях |
+
+Прочие внешние чтения тоже покрыты: `.github/workflows/ci.yml` (`CiNoWarnGuardTests`) —
+фолбэком `.github/**` → все тесты; `frontend/node_modules/lucide-react`
+(`LucideGlyphWhitelistGuardTests`) — не под версионным контролем, правками не меняется;
+фикстуры `backend/ClaudeHomeServer.Tests/Fixtures/*` (`PromptBenchTests`,
+`ClaudeCliChangelogTests`) — внутри своего проекта (`own`).
 
 **Один полный зелёный штатный CI на точном кандидате заменяет локальный полный прогон.**
 Свидетельство привязывается не к ветке и не к номеру PR, а к содержимому: полные `headRefOid`
@@ -217,7 +328,11 @@ backend нет. `git diff --name-status <base> <head> | scripts/tests-affected.s
   («rest», 3 шарда) — по проектам (`--slnx … --exclude … --shard i/N` печатает slnx шарда).
   Каждый шард гоняет два прохода (Fast, затем остальное) и (в CI) сторож длительности. Профиль прошлого
   прогона лежит в кэше (job `backend-profile`), его веса и раскладывают следующий прогон.
-  Число шардов меняется только в матрице.
+  Число шардов меняется только в матрице. **Цель «сборка + шард ≤ 6 мин» раскладкой не берётся**
+  (В2-F, 2026-12-07): сборка 273 с оставляет шарду 87 с, из них ~40 с — подготовка, а самый долгий
+  шард `rest 2/3` держит проход Fast 154 с, в нём один `Notes.Tests` — 125 с, а «rest» режется
+  только по проектам; рычаг — сборка и `Notes.Tests` (в шарды по классам), а не число шардов (разбор — «после В2-F» в
+  [gate-speed-baseline-2026-12.md](../research/gate-speed-baseline-2026-12.md)).
 - **Порог сторожа в CI — 30 с** (`DURATION_GUARD_THRESHOLD` в `ci.yml` — единственное место CI-порога; ручной порог 5 с — `CHECK_THRESHOLD` в `scripts/test-profile.py`): на 4 vCPU
   раннера стена теста вырастает в разы, там ловятся только грубые регрессии. **В предгейт сторож
   НЕ входит** (решение FINAL-2, 30.10): предгейт идёт на общей машине при load1 45–70, и замер
@@ -258,7 +373,7 @@ backend нет. `git diff --name-status <base> <head> | scripts/tests-affected.s
 Монолит без `filter` инструмент гоняет **несколькими процессами `dotnet test` параллельно**
 ([TestShards.cs](../../backend/ClaudeHomeServer.TestRuns/TestShards.cs)):
 
-- Настройка `TestRuns:MonolithShards` — **потолок** (по умолчанию 4, допустимо 1–6; 1 — прежний
+- Настройка `TestRuns:MonolithShards` — **потолок** (в `appsettings.json` 5, без настройки 4, допустимо 1–6; 1 — прежний
   один процесс) и `TestRuns:MonolithTarget` (`backend/ClaudeHomeServer.Tests`) в `appsettings.json`.
 - **N по нагрузке машины** (`TestRuns:AdaptiveShards`, по умолчанию `true`; правило —
   `AdaptiveShards` в TestShards.cs и `choose_shards` в test-shards.py, одни константы и одна
@@ -281,9 +396,12 @@ backend нет. `git diff --name-status <base> <head> | scripts/tests-affected.s
   `MemoryMax` и slice над ним). Нет cgroup, везде `max` или мусор — только `MemAvailable`. Почему
   так: хост бывает свободен при почти полном slice (02.11 — 28 ГиБ на хосте при 16,9 из 24 в
   slice), а OOM убивает по лимиту slice. 3,5 ГиБ на шард — замер 2026-10-29 (N=3 — пик 9,5 ГиБ) с
-  запасом. **Потолок 4, а не 6: пик RSS при N=6 не замерен** — 02.11 slice был занят на 22 из
-  24 ГиБ при load1 71, замер не влезал; поднимать `MonolithShards` (и потолок в Env предгейта)
-  только после замера `--run -n 6`. Зачем правило:
+  запасом. **Потолок в `appsettings.json` — 5 по замеру 2026-12-07** (В2-F, по 2 прогона
+  `--run -n 4/5/6`, окно не тихое — load1 93–186 на 192 ядрах): стена 266,6 → 172,2 → 187,7 с,
+  пик RSS суммарно 26–28 ГиБ при любом N, худший шард до 11,8 ГиБ; по памяти проходит и 6 (MemoryMax
+  slice 96 ГиБ), отсекла стена — N=6 выигрыша ≥10 % не даёт (круг 1 — быстрее на 8,8 %, круг 2 — медленнее на 23,6 %). Цифры — раздел «после В2-F»
+  [gate-speed-baseline-2026-12.md](../research/gate-speed-baseline-2026-12.md); умолчание без конфига
+  и потолок предгейта (`AdaptiveShards.DefaultMax`, `ADAPTIVE_MAX`) остались 4. Зачем правило:
   днём (load 30–50 на 24 потоках) статическая параллель упирается в CPU — тот же монолит тремя
   шардами 123–132 с при load 5–11 и 176–218 с при load 30–50, — а в тихие окна три шарда
   недогружают машину. Выбор и причина — в строке цены итога («шардов параллельно: 6 — load1 7,2
@@ -317,6 +435,77 @@ backend/X.slnx»); сборка проекта решение не покрыв�
 или прерванная сборка его не пишет; только память процесса — после рестарта первая сборка
 обязательна.
 
+### Одна сборка
+
+Параллельность сборки — узлы MSBuild внутри ОДНОГО процесса: `dotnet build <slnx> -m:6` строит
+независимые проекты параллельно под одним слотом `BuildConcurrencyGate` (потолок 6 — то же
+значение, что `TestRunService.MaxCpuCountArg`: голый `-maxcpucount` перебивает
+`Directory.Build.rsp`). Несколько процессов `dotnet build` заняли бы несколько слотов — так
+делать нельзя; проверка `build` предгейта (Order 30) идёт одним `Heavy`-процессом через
+`PhasePipeline.AcquireAsync`, второго семафора нет.
+
+Отпечаток пишут три пути: `run_tests` (`TestRunService`), инструмент `build`
+(`DotnetBuildService`) и проверка `build` предгейта (`PregateService`). Предгейт: скрипт
+[scripts/pregate-affected.py](../../scripts/pregate-affected.py) печатает машинно-читаемую
+строку `CCS_BUILT_SLNX=<путь>` с именем собранного slnx (урезанный `affected.slnx` или, при
+фолбэке, исходный), `PregateService` снимает отпечаток до старта процесса и при успешном коде
+выхода регистрирует его в том же `PhasePipeline.Fingerprints`. Имя берётся из вывода скрипта, а
+не из конфига: скрипт сам знает, собрал ли он урезанный slnx или исходный. Читает отпечаток
+`run_tests` (`Covers`): сборка slnx покрывает проект, только если он есть в этом slnx —
+урезанный `affected.slnx` не покрывает проекты вне затронутого. Итог: после предгейта
+`run_tests` по затронутым проектам пропускает фазу сборки («дерево не менялось после сборки
+.cc-attachments/pregate/affected.slnx»).
+
+## Параллельный прогон: полосы и замки по семействам
+
+Прогон по РЕШЕНИЮ (`.slnx` **без** `filter`, полный `backend/ClaudeHomeServer.slnx` или `affected.slnx`
+из предгейта) идёт **тремя полосами параллельно** под тем же ОДНИМ слотом `BuildConcurrencyGate`
+(второго семафора нет) и под общим потолком прогона 540 с:
+
+| Полоса | Фильтр | Процессов | Что важно |
+|---|---|---|---|
+| **A** | `Category!=Host&Category!=Integration&Category!=Node` | шарды по классам всего решения (тот же `TestShards`), N — по правилу `AdaptiveShards` **с поправкой на соседние полосы**: та же формула, но из ядер и памяти вычтен бюджет H и N (по одному шарду — `CoresPerShard` ядер и `ShardMem` памяти на каждую; разбор R-В2-P2 2026-12-07: без поправки N полосы A выбирался до старта H и N и считал их ядра и память свободными) | Host/Node-классы могут попасть в шард — их отсеет фильтр полосы (класс целиком одной категории по конвенции `[Trait]` на классе) |
+| **H** | `Category=Host\|Category=Integration` | **строго один процесс с `-m:1`** — по одному testhost (замер 2026-12-07: без ключа vstest внутри него гонял до 6 сборок параллельно — лог эталонной H в `.cc-attachments/test-runs/20261207-163359-8afbd7`), **до аудита изоляции хостов** | до аудита Host/Integration — последовательно: у testhost'ов общие стенд-порты, redis |
+| **N** | `Category=Node&Category!=Host&Category!=Integration` | один процесс, другой рантайм | ограда полосы N закрывает границу с H: тест с `[Host]+[Node]` уйдёт только в H, двойного прогона нет |
+
+Фильтры полос — разбиение без пересечений и без дыр: тест на границе полос не потеряется и не
+задвоится. Общее число из подсчёта — по всему решению; счётчики полос суммируются в одной сводке
+(«Итого» по TRX и «Полосы: A — …; H — …; N — …» в итогах), упавшие едут с префиксом полосы
+(`[A]`, `[H]`, `[N]` — из TRX-префикса: у полосы A и её шардов — `results-laneA*`, у H и N —
+свои `results-laneH`/`results-laneN`; шарды монолита (`results-shardN`) — без полосы).
+Падение полосы (красный прогон, OOM-kill, сбой запуска) — красная полоса с текстом, остальные
+доходят, исключения наружу нет; гашение по потолку/отмене гасит все полосы, сводка называет
+**незаконченные полосы** («Не закончены: H»). Итог полос: оборван любой — оборван прогон; код —
+первый ненулевой, все нули — 0, сбой запуска полосы — красная сводка без упавших («полоса «H» не
+запустилась»). Откат без пересборки — `TestRuns:SolutionLanes=false`.
+
+**Замок дерева по семействам** (`PhasePipeline.TryLockTree(tree, family)`): `dotnet` (dotnet
+build/test, бэковая полоса предгейта) и `node` (npm build, vitest, Playwright, фронтовая полоса
+предгейта). Одно дерево + одно семейство — отказ; разные семейства одного дерева — оба идут
+(vitest и dotnet не дерутся за общие артефакты: obj/bin против node_modules/dist). Предгейт
+ведёт обе полосы рантайма и занимает ОБА семейства: неблокирующий `TryLock` по порядку
+dotnet → node; не вышло со вторым — освободить первый и отказ (без взаимной блокировки), и
+dotnet-замок после отказа свободен. Маркер «дерево занято» один на дерево: ставит первый
+захвативший, снимает последний освободивший. `run_tests kind=vitest` и `run_tests kind=dotnet`
+в одном дереве идут одновременно; два dotnet-прогона в одном дереве — по-прежнему отказ.
+
+**Прогон по affected.slnx — НЕ полный прогон**: для учёта полных прогонов (В2-G1) полным
+считается только `backend/ClaudeHomeServer.slnx`.
+
+**Учёт полных прогонов (В2-G1).** Полный прогон решения из чата (`run_tests` по
+`backend/ClaudeHomeServer.slnx` без `filter`) не запрещается, но считается отклонением от
+процесса на итерации (цель фичи — «≤ 1,2 полных прогона на ветку»): строка «Полный прогон
+решения до L2 — отклонение от процесса (docs/operations/testing.md, «Уровни прогона»)» в
+сводке прогона и запись в `data/test-runs/full-runs.jsonl` — строка JSONL
+`{at, sessionId, tree, branch, headSha, target, outcome}` на каждый такой вызов (любой исход,
+включая ранний отказ — `refused`; ветка и SHA — `git rev-parse` в дереве, сбой → `null`).
+По файлу видно, сколько полных прогонов было на ветке. **Известное ограничение метрики**:
+прогон, запущенный Bash-ом мимо `run_tests` (`dotnet test backend/ClaudeHomeServer.slnx`,
+`scripts/test-shards.py --run`), учёт не проходит — метрика считает только путь
+`TestsToolset → TestRunService`, а не любой запуск dotnet на машине. Отклонение закрывается
+процессом, а не кодом: Bash-прогоны запрещены правилами итерации (см. «Как гонять»),
+полный CI на точном SHA (L2) — за пределами итерации и не считается.
+
 ## Сторожа
 
 | Сторож | Что стережёт | Где |
@@ -338,6 +527,20 @@ backend/X.slnx»); сборка проекта решение не покрыв�
 (проект=потолок): старый скрипт переменную не видит и идёт прежними 3 шардами, новый выбирает N по
 правилу под этим потолком; число из `--split` для него — значение без переменной. `Env` у
 `PregateCheckOptions` — поверх него служебные `DOTNET_CLI_UI_LANGUAGE=en`, `DOTNET_NOLOGO=1`.
+
+С шага В2-C проверки `build` (Order 30) и «быстрые тесты» (Order 35) идут через
+[scripts/pregate-affected.py](../../scripts/pregate-affected.py): он сужает решение до затронутых
+проектов (`scripts/tests-affected.sh --projects` — обратный граф ProjectReference) и пишет
+`.cc-attachments/pregate/affected.slnx` (атомарно, через `os.replace`); `build` собирает его,
+`fast` передаёт в `test-shards.py --run-fast` с тем же `--split`, отфильтрованным по затронутым
+(проект вне набора не собирался — его запись из `--split` отбрасывается). Фолбэк «весь исходный
+slnx» — fail-closed, побайтовая копия источника: маппер упал или вернул пусто при правках
+`backend/`, в изменениях есть `*.slnx`, `backend/Directory.Build.*`, `Directory.Packages.props`,
+`global.json`, `nuget.config` или любой файл `backend/ClaudeHomeServer.Core/` (контракты),
+список изменений пуст; причина печатается одной строкой в stdout. На деревьях без
+`scripts/pregate-affected.py` проверки получают `NotRun` («нет файла … в этом дереве») — вердикт
+не зелёный (`Unmeasured`), шаг не закрывается. Финальный полный прогон остаётся за CI — сужение
+ускоряет только итерацию (замер — [docs/research/gate-speed-baseline-2026-12.md](../research/gate-speed-baseline-2026-12.md)).
 
 Rest-процесс идёт с `-m:6` (`REST_MAX_CPUS` в скрипте): `dotnet test` на решении передаёт MSBuild
 голый `-maxcpucount` (все ядра), и без ограничения rest поднимал свои 37 тестовых проектов разом —

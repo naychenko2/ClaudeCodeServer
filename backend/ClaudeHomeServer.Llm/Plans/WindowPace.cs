@@ -16,6 +16,11 @@ public static class WindowPace
     // (первые часы окна любой темп «разгоняют» до паники).
     public const double MinElapsedShare = 0.10;
 
+    // Пороги уровня тревоги окна (LevelOf) — ЕДИНСТВЕННАЯ шкала: её же читают сигналы
+    // карточки (PlanSignal window_80/window_90), числа у вызывающих не дублируются.
+    public const double WarnPct = 80.0;
+    public const double HighPct = 90.0;
+
     // Типы окон подписки и их длины — ЕДИНСТВЕННЫЙ источник (хвост ревью П1): TryGetWindowLength
     // и перебор прогноза в контроллере использования читают отсюда, списка у вызывающих нет.
     private static readonly Dictionary<string, TimeSpan> WindowLengths =
@@ -54,19 +59,34 @@ public static class WindowPace
         DateTime? crossingAt = null;
         if (projectedPct > 100.0) {
             // Время до 100 % при текущем темпе: (100 − used) / (used / elapsed).
-            // При projectedPct > 100 пересечение линейного темпа всегда строго раньше
-            // сброса — проверка оставлена как явное условие контракта.
+            // CrossingAt — строго в будущем и строго раньше сброса: при used ≥ 100 %
+            // пересечение приходится на «сейчас» (или раньше) — это не прогноз, а
+            // исчерпание, такое CrossingAt не получает (уровень over решает LevelOf).
             var ticksToFull = (100.0 - used) / (used / elapsed.Ticks);
             var crossing = now.AddTicks((long)ticksToFull);
-            if (crossing < resetsAt) crossingAt = crossing;
+            if (now < crossing && crossing < resetsAt) crossingAt = crossing;
         }
-        return new WindowPaceInfo(
+        var info = new WindowPaceInfo(
             UsedPct: used,
             ElapsedPct: elapsedShare * 100.0,
             ProjectedPct: projectedPct,
             PacePct: used / elapsed.TotalDays, // средний расход в процентных пунктах за сутки
             CrossingAt: crossingAt,
             MinutesToReset: (int)Math.Ceiling((resetsAt - now).TotalMinutes));
+        return info with { Level = LevelOf(used, info) };
+    }
+
+    // Уровень тревоги окна — ЕДИНСТВЕННЫЙ расчёт (пороги WarnPct/HighPct здесь же):
+    // его носят WindowPaceInfo.Level (карточка использования и прогноз провайдера)
+    // и сигналы карточки плана (PlanSignal: risk/over → window_90, warn → window_80).
+    // Факт (usedPct) читается и без прогноза — окно только началось, а утилизация
+    // уже высокая. Порядок проверок — от сильного тона к слабому.
+    public static string LevelOf(double? usedPct, WindowPaceInfo? pace)
+    {
+        if (usedPct >= 100.0) return "over";
+        if (pace?.CrossingAt != null || usedPct >= HighPct) return "risk";
+        if (pace?.ProjectedPct >= WarnPct || usedPct >= WarnPct) return "warn";
+        return "ok";
     }
 
     // Последний снимок ЖИВОГО окна данного типа (с утилизацией и разборчивым сбросом,

@@ -251,6 +251,7 @@ public class WikiChatBranchTests : IDisposable
             Task.FromResult<IReadOnlyList<StoredMessage>>(
                 History.TryGetValue(sessionId, out var h) ? h : new List<StoredMessage>());
         public bool SetWikiMark(string sessionId, string? mark) => true;
+        public bool HasPendingMessage(string sessionId) => false;
     }
 
     private sealed class WikiFlagOn : ClaudeHomeServer.Services.Composition.IFeatureFlagGate

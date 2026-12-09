@@ -689,6 +689,7 @@ public class WikiChatScorerTests : IDisposable
             return Task.FromResult<IReadOnlyList<StoredMessage>>(History.TryGetValue(sessionId, out var h) ? h : []);
         }
         public bool SetWikiMark(string sessionId, string? mark) => Known.ContainsKey(sessionId);
+        public bool HasPendingMessage(string sessionId) => false;
     }
 
     // Recording-логгер службы (по образцу RecordingLog в WikiNightlyNotifyTests): журнал

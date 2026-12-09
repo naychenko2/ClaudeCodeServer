@@ -29,12 +29,25 @@ public class WindowPaceTests
     public void Crossing_PaceAboveHundred_BeforeReset()
     {
         // 60 % за 3.5 дня → проекция 120 %: пересечение на Now + 40/(60/3.5) ≈ Now + 2.33 дня —
-        // строго раньше сброса (Now + 3.5 дня).
+        // строго в будущем и строго раньше сброса (Now + 3.5 дня).
         var pace = WindowPace.Compute(60.0, Now.AddDays(3.5), Week, Now);
 
         pace!.CrossingAt.Should().NotBeNull();
         pace.CrossingAt!.Value.Should().BeAfter(Now);
         pace.CrossingAt.Value.Should().BeBefore(Now.AddDays(3.5));
+    }
+
+    [Theory]
+    [InlineData(100.0)]
+    [InlineData(130.0)]
+    public void Crossing_ExhaustedWindow_None(double usedPct)
+    {
+        // 100 % и выше: пересечение темпа приходится на «сейчас» или в прошлое —
+        // CrossingAt не выдаётся (условие строгое: now < crossing), уровень решает over.
+        var pace = WindowPace.Compute(usedPct, Now.AddDays(3.5), Week, Now);
+
+        pace!.CrossingAt.Should().BeNull();
+        pace.Level.Should().Be("over");
     }
 
     [Fact]
@@ -135,6 +148,73 @@ public class WindowPaceTests
 
         pace.Should().BeNull();
         usedPct.Should().BeNull();
+    }
+
+    // === Уровень тревоги (LevelOf — единственное место расчёта порогов 80/90) ===
+
+    [Theory]
+    [InlineData(100.0, "over")]  // граница включительная
+    [InlineData(101.0, "over")]
+    [InlineData(90.0, "risk")]   // 89.9 — ещё warn, 90.0 — risk
+    [InlineData(89.9, "warn")]
+    [InlineData(80.0, "warn")]
+    [InlineData(79.9, "ok")]
+    public void LevelOf_FactBoundaries(double usedPct, string expected) =>
+        WindowPace.LevelOf(usedPct, null).Should().Be(expected);
+
+    [Fact]
+    public void LevelOf_NoData_Ok() =>
+        WindowPace.LevelOf(null, null).Should().Be("ok");
+
+    [Fact]
+    public void LevelOf_Crossing_Risk_EvenWithLowFact()
+    {
+        // 60 % за половину окна → проекция 120 %: пересечение есть — risk, хотя факт
+        // ниже всех порогов. Сигнал читается по прогнозу, а не только по утилизации.
+        var pace = WindowPace.Compute(60.0, Now.AddDays(3.5), Week, Now);
+
+        pace!.CrossingAt.Should().NotBeNull();
+        WindowPace.LevelOf(60.0, pace).Should().Be("risk");
+    }
+
+    [Fact]
+    public void LevelOf_ProjectedAtWarnThreshold_Warn()
+    {
+        // 40 % за половину окна → проекция ровно 80 %: граница включительная.
+        var pace = WindowPace.Compute(40.0, Now.AddDays(3.5), Week, Now);
+
+        pace!.ProjectedPct.Should().BeApproximately(80.0, 1e-6);
+        WindowPace.LevelOf(40.0, pace).Should().Be("warn");
+    }
+
+    [Fact]
+    public void LevelOf_CalmWindow_Ok()
+    {
+        // 20 % за половину окна → проекция 40 %: спокойное окно.
+        var pace = WindowPace.Compute(20.0, Now.AddDays(3.5), Week, Now);
+
+        WindowPace.LevelOf(20.0, pace).Should().Be("ok");
+    }
+
+    [Fact]
+    public void LevelOf_ProjectedJustBelowWarn_Ok()
+    {
+        // 39.95 % за половину окна → проекция 79.9 %: на йоту ниже порога — ещё ok
+        // (граница warn включительная к сильному тону: ровно 80 — уже warn).
+        var pace = WindowPace.Compute(39.95, Now.AddDays(3.5), Week, Now);
+
+        pace!.ProjectedPct.Should().BeApproximately(79.9, 1e-6);
+        WindowPace.LevelOf(39.95, pace).Should().Be("ok");
+    }
+
+    [Fact]
+    public void Compute_SetsLevel()
+    {
+        // Compute кладёт уровень в прогноз — карточка и сигналы читают одно число.
+        WindowPace.Compute(20.0, Now.AddDays(3.5), Week, Now)!.Level.Should().Be("ok");
+        WindowPace.Compute(40.0, Now.AddDays(3.5), Week, Now)!.Level.Should().Be("warn");
+        WindowPace.Compute(60.0, Now.AddDays(3.5), Week, Now)!.Level.Should().Be("risk");
+        WindowPace.Compute(100.0, Now.AddDays(3.5), Week, Now)!.Level.Should().Be("over");
     }
 
     private static UsageSnapshot Snap(string limitType, DateTime ts, double util, DateTime reset) =>

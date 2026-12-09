@@ -35,6 +35,9 @@ interface MobileSheetProps {
   footer?: ReactNode;
   cardStyle?: CSSProperties;
   ariaLabel?: string;
+  // data-testid карточки: протащен из Modal (тесты хоста, S10) — на мобиле
+  // карточку рисует шторка, поэтому тест-ид живёт здесь
+  dataTestId?: string;
   // Тело шторки — в скролл-контейнере; паддинги задаёт вызывающий.
   children?: ReactNode;
 }
@@ -44,7 +47,7 @@ interface MobileSheetProps {
 // крестик 40 и Esc закрывают. Слои Esc снимаются по одному сверху (layerStack).
 export function MobileSheet({
   onClose, layerId, closeOnBackdrop = true, hideCloseButton = false,
-  defaultHeight = 'full', onHeightChange, rail, title, subtitle, headerSlot, footer, cardStyle, ariaLabel, children,
+  defaultHeight = 'full', onHeightChange, rail, title, subtitle, headerSlot, footer, cardStyle, ariaLabel, dataTestId, children,
 }: MobileSheetProps) {
   const generatedId = useId();
   const resolvedLayerId = layerId ?? generatedId;
@@ -115,6 +118,7 @@ export function MobileSheet({
     >
       <div
         className="cc-sheet-card"
+        data-testid={dataTestId}
         role="dialog"
         aria-label={ariaLabel ?? (typeof title === 'string' ? title : undefined)}
         style={{

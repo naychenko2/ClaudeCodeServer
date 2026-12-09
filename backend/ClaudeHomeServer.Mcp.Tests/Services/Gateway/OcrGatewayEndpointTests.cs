@@ -59,6 +59,7 @@ public sealed class OcrGatewayEndpointTests : IAsyncLifetime
             Session.WikiMark = mark;
             return true;
         }
+        public bool HasPendingMessage(string sessionId) => false;
     }
 
     private sealed class MutableProjectManager : IProjectManager

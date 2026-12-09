@@ -226,6 +226,21 @@ internal sealed class TurnLaunchContextFactory
         var architectureMcp = Gate("architecture", _builtin.BuildArchitectureContext(ownerId, session.ProjectId, persona.Persona));
         var difyMcp = Gate("dify", _builtin.BuildDifyContext(ownerId));
         var hands = _builtin.HandsFor(session.ProjectId);
+        // Ф3 (гейт координатора фичи): признак «ключевой чат фичи» — свойство ЗАПУСКА,
+        // считается один раз на сборку контекста, внутри хода не пересчитывается. Гейт
+        // действует только при персоне чата: ключевой чат без персоны фичу ведёт человек.
+        // Сбой шва внутри PersonaLayerBuilder → false (ход не падает). Смена признака между
+        // ходами (фича закрылась/открылась) меняет --disallowedTools и --permission-mode →
+        // сигнатура запуска → процесс CLI пересоздаётся штатным механизмом.
+        var featureCoordinator = session.PersonaId is not null && _persona.IsFeatureCoordinatorChat(session, ownerId);
+        // Итог «координатор не пишет код»: штаб (TeamImplement.CoordinatorNoCode) ИЛИ флаг фичи.
+        var coordinatorNoCode = session.TeamImplement?.CoordinatorNoCode == true || featureCoordinator;
+        // ADR-043 §3 (инвариант I4): роль оркестратора — ключевой чат фичи ИЛИ штаб с персоной.
+        // Вычисляется РОВНО ОДИН раз здесь (там же, где featureCoordinator): гейт директивы
+        // оркестратора (OrchestratorDirectiveContributor) читает PromptSessionContext.OrchestratorRole
+        // и не пересчитывает его — директива ⇔ гейт, одно значение.
+        var orchestratorRole = featureCoordinator
+            || (session.PersonaId is not null && session.TeamImplement is not null);
         // Материалы контекста и проверка локальности — по проекту, который нашёл вызывающий:
         // тот же GetById по session.ProjectId, что делал фасад (null — когда id нет или проекта нет).
         var launcher = project is { } launchProject
@@ -242,7 +257,15 @@ internal sealed class TurnLaunchContextFactory
             NotesMcp: notesMcp,
             PersonaProvider: _persona.BuildPersonaProvider(session, ownerId),
             MemoryMcp: memoryMcp,
-            ExtraDisallowedTools: _persona.BuildExtraDisallowed(ownerId, persona.Persona, session),
+            ExtraDisallowedTools: _persona.BuildExtraDisallowed(ownerId, persona.Persona, session, featureCoordinator),
+            // Ф3: итоговый флаг «координатор не пишет код» — один расчёт на сборку контекста
+            CoordinatorNoCode: coordinatorNoCode,
+            // Ф4-доработка (R-Ф4, П6): чистый признак координатора фичи (без ветки штаба) —
+            // для stdio-отката notes: на откате координатору notes не объявляется вовсе
+            FeatureCoordinator: featureCoordinator,
+            // ADR-043 §3: роль оркестратора — единственный расчёт выше, сюда переносится
+            // в PromptSessionContext.OrchestratorRole (гейт директивы оркестратора)
+            OrchestratorRole: orchestratorRole,
             PersonasMcp: personasMcp,
             NotificationsMcp: notificationsMcp,
             WorkspaceMcp: workspace,

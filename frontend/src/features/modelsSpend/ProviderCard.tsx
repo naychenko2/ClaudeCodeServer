@@ -11,7 +11,10 @@ import { Button, Dot, IconButton } from '../../components/ui';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { fmtReset, fmtResetShort } from '../../lib/rateLimit';
 import { COST_TIER_PILL } from '../../lib/costTiers';
-import { QuotaWindow, CountSegments, barTextTone, barTone, paceForecastText, type QuotaWindowView } from './QuotaWindow';
+import {
+  QuotaWindow, CountSegments, ElapsedTick, ForecastLine, paceForecastText,
+  windowBarTone, windowValueTone, type QuotaWindowView,
+} from './QuotaWindow';
 import { ProviderPaymentSection, type PaymentSectionSpec } from './ProviderPaymentSection';
 import { formatAmount, walletRoleText } from './plans';
 import { pickCompactBars, pickCompactNumbers, signalGuiltyKey, signalText, signalTone } from './compactCard';
@@ -300,37 +303,39 @@ function CompactCard({ data }: { data: ProviderCardData }) {
       {bars.length > 0 && (
         <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(24px, 1fr) auto', gap: `${SP.xs}px ${SP.sm}px`, alignItems: 'center', marginTop: SP.xs }}>
           {bars.map((b, i) => {
-            // Сброс исчерпанного окна — второй строкой ячейки значения (как в развёрнутом
-            // виде, QuotaWindow.tsx): коротко «↻ 2д», полная дата в подсказке. Только у
-            // оконных полосок: у лимита плана сброса нет
-            const resetShort = b.kind === 'window' && b.exhausted ? fmtResetShort(b.resetsAt) : '';
-            // Строка прогноза (П4) — отдельной строкой ПОД полоской во всю ширину шкалы:
-            // в ячейке значения длинный текст распирал колонку и сжимал шкалу до минимума.
-            // Текст из серверного forecast через единый форматтер, своей арифметики нет
+            // Сброс исчерпанного окна — второй строкой ячейки значения, когда прогноза
+            // нет: при прогнозе over сброс уже назван в строке (макет
+            // spend-window-forecast-alarm-2026-12 §«Раскладка»). Только у оконных
+            // полосок: у лимита плана сброса нет
+            const resetShort = b.kind === 'window' && b.exhausted && !b.forecast ? fmtResetShort(b.resetsAt) : '';
+            // Строка прогноза (П4) — КОРОТКАЯ (на любой ширине, ответ Андрея 07.12),
+            // отдельной строкой ПОД полоской во всю ширину шкалы: в ячейке значения
+            // длинный текст распирал колонку и сжимал шкалу до минимума. Текст из
+            // серверного forecast через единый форматтер, своей арифметики нет.
+            // Полная строка — в title (ответ Андрея 07.12, п.4)
             const forecastText = b.kind === 'window' && b.forecast
+              ? paceForecastText(b.forecast, b.resetsAt ?? null, true)
+              : null;
+            const forecastTitle = forecastText && b.forecast
               ? paceForecastText(b.forecast, b.resetsAt ?? null)
               : null;
+            // Черта «сейчас»: у окна — доля прошедшего окна (elapsedPct), у лимита —
+            // доля прошедшего периода (periodElapsedPct). Разметка одна — ElapsedTick
+            const tickPct = b.kind === 'window' ? b.elapsedPct : b.periodElapsedPct;
             return (
             <Fragment key={i}>
               <span style={{ fontSize: FS.xs, color: C.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 120 }} title={b.label}>{b.label}</span>
-              {/* Шкала 8 px; риска темпа — только у лимита с периодом: вертикальная черта
-                  2×14 px в точке periodElapsedPct (сервер, Б1). Заливка правее риски —
-                  расход опережает время */}
+              {/* Шкала 8 px; риска — вертикальная черта 2×14 px (ElapsedTick). Заливка
+                  правее черты — расход опережает время */}
               <span style={{ position: 'relative', minWidth: 24 }}>
                 <span role="progressbar" aria-label={b.ariaLabel} aria-valuenow={b.pct} aria-valuemin={0} aria-valuemax={100}
                   style={{ display: 'block', height: 8, borderRadius: 4, background: C.track, overflow: 'hidden' }}>
-                  <span style={{ display: 'block', width: `${Math.min(100, Math.max(2, b.pct))}%`, height: '100%', background: barTone(b.pct) }} />
+                  <span style={{ display: 'block', width: `${Math.min(100, Math.max(2, b.pct))}%`, height: '100%', background: windowBarTone(b.pct, b.level) }} />
                 </span>
-                {b.periodElapsedPct != null && (
-                  <span aria-hidden style={{
-                    position: 'absolute', top: -3, height: 14, width: 2, borderRadius: 1,
-                    left: `calc(${Math.min(100, Math.max(0, b.periodElapsedPct))}% - 1px)`,
-                    background: C.textHeading,
-                  }} />
-                )}
+                {tickPct != null && <ElapsedTick pct={tickPct} tickHeight={14} barHeight={8} />}
               </span>
               <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', whiteSpace: 'nowrap', textAlign: 'right' }}>
-                <span style={{ fontFamily: FONT.mono, fontSize: FS.xs, fontWeight: 700, color: barTextTone(b.pct) }}>{b.valueText}</span>
+                <span style={{ fontFamily: FONT.mono, fontSize: FS.xs, fontWeight: 700, color: windowValueTone(b.pct, b.level) }}>{b.valueText}</span>
                 {resetShort && (
                   <span style={{ fontFamily: FONT.mono, fontSize: FS.xs, color: C.textMuted }} title={`Сброс ${fmtReset(b.resetsAt ?? undefined)}`}>
                     ↻ {resetShort}
@@ -340,7 +345,7 @@ function CompactCard({ data }: { data: ProviderCardData }) {
               {/* Прогноз — своей строкой сетки под шкалой (колонки шкалы и значения),
                   переносится по словам и не участвует в подборе ширины колонок */}
               {forecastText && (
-                <span style={{ gridColumn: '2 / -1', fontSize: FS.xs, color: C.textMuted, whiteSpace: 'normal' }}>{forecastText}</span>
+                <ForecastLine text={forecastText} level={b.level ?? null} title={forecastTitle ?? undefined} style={{ gridColumn: '2 / -1' }} />
               )}
             </Fragment>
             );

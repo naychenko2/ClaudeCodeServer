@@ -414,6 +414,37 @@ describe('SessionList: FS-FL2b режим фич секциями', () => {
     expect(countTitle(container, 'FICH_C'), 'closed видна в свёрнутой секции').toBe(0);
   });
 
+  // Сериализация fake-DOM с data-testid (для проверок порядка секций): текст react
+  // кладёт ТО ВТЕКСТОВОМ УЗЛЕ, ТО в собственный textContent элемента (fake-DOM:
+  // это разные поля) — учитываем оба места; testid-атрибут — для порядка секций.
+  function serializeTextAndTestIds(n: _FakeNode): string {
+    if (n.nodeType !== 1) return n.textContent ?? '';
+    const tid = n._attrs['data-testid'];
+    let out = tid ? `<${n.nodeName} data-testid="${tid}">` : `<${n.nodeName}>`;
+    if (n.textContent) out += n.textContent;
+    for (const c of n.childNodes) out += serializeTextAndTestIds(c);
+    return out + `</${n.nodeName}>`;
+  }
+
+  // F2 (решение Андрея, 07.12, п. 1): секция «Закреплённые» — ПЕРВОЙ, над всеми
+  // секциями фич; закреплённый неключевой исключён из групп (excludeIds) — карточка
+  // рисуется ровно один раз. Мутация: переставить секцию после секций фич →
+  // assert на порядок (indexOf) краснеет.
+  it('г) «Закреплённые» первой, закреплённый чат рисуется ровно один раз', async () => {
+    const pinnedSession: Session = { ...s('sp'), name: 'PINNED_ONE', isPinned: true };
+    const { container } = await renderFeatures({}, {
+      sessions: [s('s1'), s('s2'), s('s3'), s('s4'), s('s5'), pinnedSession],
+    });
+    const html = serializeTextAndTestIds(container);
+    const iPin = html.indexOf('Закреплённые');
+    const iSec = html.indexOf('data-testid="feature-section-title"');
+    expect(iPin, 'секции «Закреплённые» нет').toBeGreaterThanOrEqual(0);
+    expect(iSec, 'секций фич нет').toBeGreaterThanOrEqual(0);
+    expect(iPin, '«Закреплённые» должна стоять раньше секций фич').toBeLessThan(iSec);
+    // Закреплённый чат — ровно один раз (из групп исключён через excludeIds)
+    expect(html.split('PINNED_ONE').length - 1, 'закреплённый чат задублирован').toBe(1);
+  });
+
   // Инвариант: после раскрытия каждая из 5 фич — ровно один раз; повторный клик сворачивает.
   // Мутация 1: в closed-ветке не рисовать sec.groups при closedExpanded → тест красный.
   // Мутация 2 (FS-T12, минор ревью R-AC3a): вернуть merged в секцию «Закрытые»

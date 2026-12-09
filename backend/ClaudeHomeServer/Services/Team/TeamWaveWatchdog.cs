@@ -1,10 +1,11 @@
 ﻿namespace ClaudeHomeServer.Services.Team;
 
-// Сторож режима «Командная реализация» (Э4): раз в минуту проверяет, не идёт ли волна
-// дольше таймаута, и повторяет уведомление по открытым карточкам, на которых человек
-// не отвечает. Без первого молчаливо умерший исполнитель оставлял бы штаб в стадии
-// «волна N» навсегда; без второго одноразовый оклик о карточке остановки терялся — и
-// практика простаивала часами (прод 15→16.08).
+// Сторож режима «Командная реализация» (Э4): раз в минуту повторяет уведомление по
+// открытым карточкам, на которых человек не отвечает, и рассылает пульс волн.
+// Без напоминания одноразовый оклик о карточке остановки терялся — и практика
+// простаивала часами (прод 15→16.08). Таймаут волны сторожу не принадлежит: его
+// доставляет единый будильник фичи (TeamWaveService.AlarmTickAsync через
+// IFeatureEngineWake); проверка зависших волн сторожу удалена.
 // Тик и стиль — как у ChatExpiryService.
 public class TeamWaveWatchdog(TeamWaveService waves, ILogger<TeamWaveWatchdog> log) : BackgroundService
 {
@@ -16,12 +17,6 @@ public class TeamWaveWatchdog(TeamWaveService waves, ILogger<TeamWaveWatchdog> l
         {
             try { await Task.Delay(Tick, stoppingToken); }
             catch (OperationCanceledException) { return; }
-
-            try { await waves.CheckStalledWavesAsync(); }
-            catch (Exception ex)
-            {
-                log.LogError(ex, "Проверка зависших волн «Командной реализации» не удалась");
-            }
 
             try { await waves.CheckAwaitingEscalationsAsync(); }
             catch (Exception ex)

@@ -65,4 +65,26 @@ public class TeamMechanicsCatalogTests
             new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "panel-of-experts" });
         withPanel.Should().Contain("- panel —");
     }
+
+    [Fact]
+    public void КаталогМеханик_Имена_СовпадаютСФронтом()
+    {
+        // ADR-043 §1.6: «implementMode» в меню зовётся «Запустить фичу командой» —
+        // переименование обязано доехать до серверного каталога синхронно с фронтом,
+        // иначе модель видит одно имя, человек в меню другое. Реестр фронта читается
+        // напрямую (по образцу теста выше): id/group/name механики лежат на одной строке
+        var path = FindTeamMechanicsTs();
+        Skip.If(path is null, "teamMechanics.ts не найден (сборка вне дерева репозитория)");
+
+        var source = File.ReadAllText(path!);
+        var frontNames = Regex.Matches(source, @"id: '([A-Za-z]+)', group: '[^']*', name: '([^']+)'")
+            .GroupBy(m => m.Groups[1].Value, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Last().Groups[2].Value, StringComparer.Ordinal);
+        frontNames.Should().NotBeEmpty("реестр обязан перечислять механики с именами");
+
+        foreach (var mechanic in TeamMechanicsPromptCatalog.All)
+            frontNames.Should().ContainKey(mechanic.Id)
+                .WhoseValue.Should().Be(mechanic.Name,
+                    $"имя механики «{mechanic.Id}» на сервере обязано совпадать с реестром фронта");
+    }
 }

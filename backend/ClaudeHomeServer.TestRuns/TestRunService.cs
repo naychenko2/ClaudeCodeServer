@@ -77,6 +77,8 @@ public sealed partial class TestRunService
     private readonly Func<Uri, CancellationToken, Task<bool>> _standProbe;
     // Снимок машины для числа шардов (AdaptiveShards); тесты подменяют чтение /proc
     private readonly Func<MachineSnapshot?> _machine;
+    // Журнал полных прогонов до L2 (В2-G1); тесты подставляют свой
+    private readonly FullRunLedger _fullRuns;
 
     public TestRunService(ILauncherFactory launchers, TestRunsOptions options)
         : this(launchers, options, new PhasePipeline()) { }
@@ -89,13 +91,14 @@ public sealed partial class TestRunService
     // свой шаг прогресса (по умолчанию — не чаще раза в секунду) и своя проверка стенда
     internal TestRunService(ILauncherFactory launchers, TestRunsOptions options,
         BuildConcurrencyGate? gate, TimeSpan exitGrace, TimeSpan? progressInterval = null,
-        Func<Uri, CancellationToken, Task<bool>>? standProbe = null, Func<MachineSnapshot?>? machine = null)
-        : this(launchers, options, new PhasePipeline(gate, exitGrace), progressInterval, standProbe, machine) { }
+        Func<Uri, CancellationToken, Task<bool>>? standProbe = null, Func<MachineSnapshot?>? machine = null,
+        FullRunLedger? fullRuns = null)
+        : this(launchers, options, new PhasePipeline(gate, exitGrace), progressInterval, standProbe, machine, fullRuns) { }
 
     // Для тестов: общий конвейер с движком сборки (отпечатки сборок — его) и свой снимок машины
     internal TestRunService(ILauncherFactory launchers, TestRunsOptions options, PhasePipeline pipeline,
         TimeSpan? progressInterval, Func<Uri, CancellationToken, Task<bool>>? standProbe,
-        Func<MachineSnapshot?>? machine = null)
+        Func<MachineSnapshot?>? machine = null, FullRunLedger? fullRuns = null)
     {
         _launchers = launchers;
         _options = options;
@@ -105,6 +108,8 @@ public sealed partial class TestRunService
         // Шарды идут в scope под Execution:Isolation:Slice — его запас памяти и меряем, а не только хост
         _machine = machine ?? (() => AdaptiveShards.Read(slice: IsolationOptions.Instance.Enabled
             ? IsolationOptions.Instance.Slice : null));
+        // Журнал полных прогонов: свой на экземпляр (локи у ledger статические — на путь файла)
+        _fullRuns = fullRuns ?? new FullRunLedger(launchers);
     }
 
     // Число шардов монолита: по нагрузке машины под потолком MonolithShards или само MonolithShards
@@ -114,6 +119,37 @@ public sealed partial class TestRunService
         var (n, reason) = AdaptiveShards.Choose(_machine(), _options.MonolithShards,
             ShardPeakMemory.Load(_options.MemoryDirectory));
         return (n, reason);
+    }
+
+    // Потолок шардов полосы A — свой (TestRuns:SolutionLaneShards, 8): решение полосы (23,5k
+    // быстрых тестов) втрое больше монолита, потолок монолита 5 оставлял шарду ~550 с работы
+    // (разбор В2-P2 2026-12-07). Формула AdaptiveShards та же, но снимок машины с ПОПРАВКОЙ:
+    // рядом идут полосы H и N — по одному процессу, каждый держит бюджет одного шарда
+    // (CoresPerShard ядер и ShardMem памяти), и формула не должна считать их ядра и память
+    // свободными (разбор R-В2-P2 2026-12-07: без поправки суммарно N×12 потоков + host-сборки + N)
+    internal (int Shards, string? Reason) ShardCountForLanes()
+    {
+        if (!_options.AdaptiveShards) return (_options.SolutionLaneShards, null);
+        var peak = ShardPeakMemory.Load(_options.MemoryDirectory);
+        var (n, reason) = AdaptiveShards.Choose(MachineForLanes(peak), _options.SolutionLaneShards, peak);
+        return (n, reason);
+    }
+
+    // Снимок машины для полос: из доступных ядер и памяти вычтен бюджет соседних полос H и N.
+    // Валюта бюджета — шард: H (один testhost, 12 потоков xunit) и N (один node vitest) по
+    // фактуре сопоставимы с шардом полосы A, измерений по ним нет — берём те же CoresPerShard
+    // и ShardMem. После -m:1 в H это честно: там ровно один testhost, его память в бюджете
+    private MachineSnapshot? MachineForLanes(long? peakPerShard)
+    {
+        if (_machine() is not { } s) return null;
+        var cores = 2 * AdaptiveShards.CoresPerShard; // H + N
+        var mem = 2 * AdaptiveShards.ShardMem(peakPerShard); // H + N
+        return s with
+        {
+            Cpus = Math.Max(1, s.Cpus - cores),
+            MemAvailableBytes = Math.Max(0, s.MemAvailableBytes - mem),
+            CgroupFreeBytes = s.CgroupFreeBytes is { } cg ? Math.Max(0, cg - mem) : null,
+        };
     }
 
     public TestRunsOptions Options => _options;
@@ -156,11 +192,12 @@ public sealed partial class TestRunService
     // склейки строки нет. Папка результатов — ОТНОСИТЕЛЬНО каталога процесса: путь одинаково
     // верен на хосте и в песочнице (без маппинга путей)
     internal static ProcessSpec BuildSpec(TestRunPhase phase, TestRunRequest request, string turnId,
-        string resultsDirectory, bool heavy = true, string trxPrefix = "results") => request.Kind switch
+        string resultsDirectory, bool heavy = true, string trxPrefix = "results",
+        string? maxCpuCount = null) => request.Kind switch
     {
         TestRunKind.Vitest => VitestSpec(phase, request, turnId, resultsDirectory, heavy),
         TestRunKind.Playwright => PlaywrightSpec(request, turnId, resultsDirectory),
-        _ => DotnetSpec(phase, request, turnId, resultsDirectory, trxPrefix),
+        _ => DotnetSpec(phase, request, turnId, resultsDirectory, trxPrefix, maxCpuCount),
     };
 
     // Потолок параллельных проектов MSBuild — а значит, и одновременных testhost при прогоне
@@ -170,12 +207,18 @@ public sealed partial class TestRunService
     // и ~5,8 GB пика, с ключом — 6 и ~3,6 GB). Число держим равным значению в .rsp.
     internal const string MaxCpuCountArg = "-m:6";
 
+    // Строго одна xunit-сборка за раз в полосе H: Host/Integration поднимают стенд на общих
+    // портах и redis — параллельные host-сборки дают ровно тот класс флаков, от которого
+    // защищает «по одному testhost» (замер 2026-12-07: -m:6 давал 6 одновременных vstest из 40
+    // сборок, лог .cc-attachments/test-runs/20261207-163359-8afbd7)
+    internal const string LaneMaxCpuCountArg = "-m:1";
+
     private static ProcessSpec DotnetSpec(TestRunPhase phase, TestRunRequest request, string turnId,
-        string resultsDirectory, string trxPrefix)
+        string resultsDirectory, string trxPrefix, string? maxCpuCount = null)
     {
         var args = new List<string> { phase == TestRunPhase.Build ? "build" : "test" };
         if (!string.IsNullOrWhiteSpace(request.Target)) args.Add(request.Target);
-        args.Add(MaxCpuCountArg);
+        args.Add(maxCpuCount ?? MaxCpuCountArg);
         if (phase != TestRunPhase.Build)
         {
             args.Add("--no-build");
@@ -282,18 +325,33 @@ public sealed partial class TestRunService
     public Task<TestRunResult> RunPlaywrightAsync(TestRunRequest request, Action<TestRunProgress>? progress,
         CancellationToken ct) => RunAsync(request with { Kind = TestRunKind.Playwright }, progress, ct);
 
+    // Точка входа: полный прогон решения (В2-G1) — строка в data/test-runs/full-runs.jsonl
+    // и флаг «отклонение от процесса» на результате. Учтён любой исход, включая ранний
+    // отказ (refused): попытка полного прогона — тоже данные для метрики. Сбой записи
+    // прогон не роняет (глотается в ledger), флаг ставится независимо от неё
+    public async Task<TestRunResult> RunAsync(TestRunRequest request, Action<TestRunProgress>? progress,
+        CancellationToken ct)
+    {
+        var result = await RunCoreAsync(request, progress, ct);
+        if (!FullSolutionRun.IsFull(request)) return result;
+        _fullRuns.Append(_options.FullRunsDirectory, request.SessionId, request.WorkingDirectory,
+            request.Target!, result);
+        return result with { FullSolutionRun = true };
+    }
+
     // Прогон конвейером. progress — живые фазы для карточки инструмента
     // (queued / build / list / running); исключения из колбэка не глотаются молча —
     // вызывающий обязан сделать его безопасным (тулсет шлёт fire-and-forget).
-    public async Task<TestRunResult> RunAsync(TestRunRequest request, Action<TestRunProgress>? progress,
+    private async Task<TestRunResult> RunCoreAsync(TestRunRequest request, Action<TestRunProgress>? progress,
         CancellationToken ct)
     {
         if (Validate(request) is { } refusal) return Refused(request, refusal);
 
-        using var treeLock = _pipeline.TryLockTree(request.WorkingDirectory);
+        using var treeLock = _pipeline.TryLockTree(request.WorkingDirectory, Family(request.Kind));
         if (treeLock is null)
-            return Refused(request, "В этом дереве уже идёт прогон тестов или сборка — дождись его конца: "
-                + "два процесса подерутся за obj/bin." + PhasePipeline.BusyWaitHint);
+            return Refused(request, "В этом дереве уже идёт прогон тестов или сборка того же рантайма — "
+                + "дождись его конца: два процесса подерутся за общие артефакты (obj/bin у dotnet, "
+                + "node_modules и dist у node)." + PhasePipeline.BusyWaitHint);
 
         var launcher = _launchers.ForProject(request.Project);
         // Стенд из webServer конфига Playwright поднимает сам — проверять заранее нечего
@@ -318,6 +376,14 @@ public sealed partial class TestRunService
 
     private static TestRunResult Refused(TestRunRequest request, string reason) =>
         TestRunResult.Refused(reason) with { Kind = request.Kind };
+
+    // Семейство замка дерева по виду прогона: dotnet и vitest/Playwright не дерутся за общие
+    // артефакты (obj/bin против node_modules и dist) и в одном дереве идут одновременно
+    internal static string Family(TestRunKind kind) => kind switch
+    {
+        TestRunKind.Dotnet => PhasePipeline.DotnetFamily,
+        _ => PhasePipeline.NodeFamily,
+    };
 
     // Второй рубеж к проверкам тулсета: ни одного аргумента-опции и response-файла в процесс
     internal static string? Validate(TestRunRequest request)
@@ -632,11 +698,18 @@ public sealed partial class TestRunService
         // Подсчёт нужен ради процента всего прогона; при filter тестов единицы — лишний запуск хоста
         var skipList = !string.IsNullOrWhiteSpace(request.Filter);
         if (skipList) timings.ListSkipped = "задан filter";
+        // Полосы прогона решения (.slnx без filter, TestRuns:SolutionLanes): A — быстрые тесты
+        // шардами по классам всего решения (тот же TestShards), H — Host/Integration одним
+        // процессом (по одному testhost — до аудита изоляции хостов), N — Node другим рантаймом.
+        // Полосы и шарды монолита взаимоисключающи: цель-решение монолитом не бывает
+        var lanes = !skipList && _options.SolutionLanes && TestShards.IsSolution(request.Target);
         // Монолит без filter идёт шардами: их классы берутся из этого же подсчёта, второго нет
-        var shardable = !skipList && _options.MonolithShards > 1
+        var shardable = !skipList && _options.MonolithShards > 1 && !lanes
             && TestShards.IsMonolith(request.Target, _options.MonolithTarget);
-        if (shardable) run.CollectListedNames();
+        if (shardable || lanes) run.CollectListedNames();
         IReadOnlyList<string>? shardFilters = null;
+        // Шарды полосы A — те же TestShards по классам всего решения; планируются после подсчёта
+        IReadOnlyList<string>? laneShards = null;
 
         var firstPhase = skipBuild ? (skipList ? TestRunPhase.Test : TestRunPhase.List) : TestRunPhase.Build;
         var (slot, queued) = await AcquireAsync(BuildSpec(firstPhase, request, "", run.Results), firstPhase, run,
@@ -667,9 +740,19 @@ public sealed partial class TestRunService
                     shardFilters = TestShards.Plan(run.ListedNames(), n);
                     timings.ShardsReason = why;
                 }
+                // Шарды полосы A: те же TestShards по классам всего решения — фильтр полосы A
+                // отсеет Host/Node-классы из шарда (класс целиком одной категории — [Trait] на классе);
+                // список пуст или не сошлась самопроверка — полоса A одним процессом с одним фильтром
+                if (lanes && list.ExitCode == 0)
+                {
+                    var (n, why) = ShardCountForLanes();
+                    laneShards = TestShards.Plan(run.ListedNames(), n);
+                    timings.Shards = laneShards?.Count ?? 1;
+                    timings.ShardsReason = why;
+                }
             }
 
-            var test = await TestAsync();
+            var (test, lanesInfo) = await TestAsync();
             // Сборку пропустили по отпечатку, а раннер её не нашёл или не загрузил — отпечаток соврал
             // (файл вне перечня расширений, сборка удалена): один повтор со сборкой
             if (!test.Aborted && test.ExitCode != 0 && skippedByFingerprint && run.TakeStaleBuildSignal())
@@ -680,8 +763,10 @@ public sealed partial class TestRunService
                 skippedByFingerprint = false;
                 var failed = await BuildAsync();
                 if (failed is not null) return failed;
-                test = await TestAsync();
+                (test, lanesInfo) = await TestAsync();
             }
+            // Полосы и при обрыве: сводка обязана назвать незаконченные
+            timings.Lanes = lanesInfo;
             if (test.Aborted) return Done(Aborted(run, test, TestRunPhase.Test, ct));
             var (reports, oversized) = ReadTrxReports(request.WorkingDirectory, artifacts);
             return Done(run.Result(test.ExitCode, TestRunPhase.Test) with { Reports = reports, OversizedReports = oversized });
@@ -705,12 +790,15 @@ public sealed partial class TestRunService
             return null;
         }
 
-        async Task<PhaseOutcome> TestAsync()
+        async Task<(PhaseOutcome Outcome, List<TestLaneOutcome>? Lanes)> TestAsync()
         {
             run.StartTesting();
             var testWatch = Stopwatch.StartNew();
             PhaseOutcome outcome;
-            if (shardFilters is null)
+            List<TestLaneOutcome>? lanesInfo = null;
+            if (lanes)
+                (outcome, lanesInfo) = await RunLanesAsync(launcher, request, run, limit.Token, laneShards);
+            else if (shardFilters is null)
                 outcome = await RunPhaseAsync(launcher, TestRunPhase.Test, request, run, limit.Token);
             else
             {
@@ -730,7 +818,7 @@ public sealed partial class TestRunService
                 if (!outcome.Aborted) ShardPeakMemory.Save(_options.MemoryDirectory, peak, shardFilters.Count);
             }
             timings.Test += testWatch.Elapsed;
-            return outcome;
+            return (outcome, lanesInfo);
         }
     }
 
@@ -788,6 +876,121 @@ public sealed partial class TestRunService
         return new PhaseOutcome(exit, aborted);
     }
 
+    // --- Полосы прогона решения (.slnx без filter) ---
+
+    // Фильтры полос — разбиение набора тестов решения БЕЗ пересечений и БЕЗ дыр: тест, упавший
+    // на границе полос, не потеряется и не задвоится в сводке. Класс целиком одной категории
+    // по конвенции ([Trait] на классе), поэтому шард полосы A с Host-классом просто не найдёт
+    // под combined-фильтр ни одного теста. [Host]+[Node] на границе H/N закрывает ограда полосы N.
+    internal const string LaneFilterA = "Category!=Host&Category!=Integration&Category!=Node";
+    internal const string LaneFilterH = "Category=Host|Category=Integration";
+    internal const string LaneFilterN = "Category=Node&Category!=Host&Category!=Integration";
+
+    // Фильтр шарда полосы A: категория И классы шарда. Скобки нужны: & связывает теснее |
+    internal static string CombinedLaneFilter(string shardFilter) => $"({LaneFilterA})&({shardFilter})";
+
+    // Полосы одной фазы Test: A — шарды по классам всего решения (TestShards по списку из
+    // подсчёта), H — Host/Integration одним процессом с -m:1 (строго по одному testhost:
+    // Host/Integration поднимают стенд на общих портах и redis — параллельные host-сборки
+    // дают тот класс флаков, от которого инвариант и защищает), N — Node другим рантаймом.
+    // Всё под ОДНИМ слотом гейта (второго семафора нет) и
+    // под общим потолком прогона: полоса, не уложившаяся в потолок, гасится вместе с остальными,
+    // а сводка называет незаконченные полосы. Падение полосы (OOM-kill, упавший testhost,
+    // сбой запуска) — красная полоса с текстом, остальные доходят, исключения наружу нет.
+    private async Task<(PhaseOutcome Outcome, List<TestLaneOutcome> Lanes)> RunLanesAsync(
+        IProcessLauncher launcher, TestRunRequest request, RunState run, CancellationToken limit,
+        IReadOnlyList<string>? laneShards)
+    {
+        var laneA = new LaneRun("A");
+        var laneH = new LaneRun("H");
+        var laneN = new LaneRun("N");
+
+        // Пик RSS деревьев шардов полосы A — для оценки памяти на шард следующего выбора N
+        // (AdaptiveShards). H и N — по одному процессу, их деревья в пик не пишутся
+        var pids = new System.Collections.Concurrent.ConcurrentBag<int>();
+        using var sampling = new CancellationTokenSource();
+        var sampler = launcher.IsSandboxed ? Task.FromResult(0L) : SamplePeakAsync(pids, sampling.Token);
+
+        async Task RunLaneAsync(LaneRun lane, Func<Task<PhaseOutcome>> body)
+        {
+            var watch = Stopwatch.StartNew();
+            try
+            {
+                var outcome = await body();
+                lane.ExitCode = outcome.ExitCode;
+                lane.Aborted = outcome.Aborted;
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                // Сбой полосы (нет dotnet, отказ среды запуска) — красная полоса, а не крушение
+                // прогона: остальные полосы обязаны дойти до своего результата
+                lane.Error = e.Message;
+            }
+            lane.Elapsed = watch.Elapsed;
+        }
+
+        // Полоса A: шарды по классам всего решения под combined-фильтром; не сошлась раскладка
+        // или шард один — одним процессом с одним фильтром полосы
+        var laneATask = RunLaneAsync(laneA, async () =>
+        {
+            if (laneShards is null)
+            {
+                laneA.Processes = 1;
+                return await RunPhaseAsync(launcher, TestRunPhase.Test, request with { Filter = LaneFilterA },
+                    run, limit, trxPrefix: "results-laneA", lane: laneA.Name, started: p => pids.Add(p.Id));
+            }
+            laneA.Processes = laneShards.Count;
+            var outcomes = await Task.WhenAll(laneShards.Select((filter, i) =>
+                RunPhaseAsync(launcher, TestRunPhase.Test, request with { Filter = CombinedLaneFilter(filter) },
+                    run, limit, trxPrefix: $"results-laneA-shard{i + 1}", lane: laneA.Name,
+                    started: p => pids.Add(p.Id))));
+            return CombineShards(outcomes);
+        });
+
+        // Полоса H — один процесс со СТРОГО одной xunit-сборкой за раз (-m:1): Host/Integration
+        // поднимают стенд на общих портах и redis. Полоса N — один процесс другим рантаймом
+        var laneHTask = RunLaneAsync(laneH, () => RunPhaseAsync(launcher, TestRunPhase.Test,
+            request with { Filter = LaneFilterH }, run, limit, trxPrefix: "results-laneH", lane: laneH.Name,
+            maxCpuCount: LaneMaxCpuCountArg));
+        var laneNTask = RunLaneAsync(laneN, () => RunPhaseAsync(launcher, TestRunPhase.Test,
+            request with { Filter = LaneFilterN }, run, limit, trxPrefix: "results-laneN", lane: laneN.Name));
+
+        await Task.WhenAll(laneATask, laneHTask, laneNTask);
+        await sampling.CancelAsync();
+        var peak = await sampler;
+        if (laneShards is not null && !laneA.Aborted && laneA.Error is null)
+            ShardPeakMemory.Save(_options.MemoryDirectory, peak, laneShards.Count);
+
+        var lanes = new List<TestLaneOutcome>
+        {
+            laneA.ToOutcome(), laneH.ToOutcome(), laneN.ToOutcome(),
+        };
+        return (CombineLanes(lanes), lanes);
+    }
+
+    // Итог полос: оборвана любая — оборван прогон; код — первый ненулевой, все нули — 0,
+    // неизвестный (сбой запуска полосы) — null
+    internal static PhaseOutcome CombineLanes(IReadOnlyList<TestLaneOutcome> lanes)
+    {
+        var aborted = lanes.Any(l => l.Aborted);
+        int? exit = lanes.Any(l => l.ExitCode is null) ? null
+            : lanes.Select(l => l.ExitCode!.Value).FirstOrDefault(c => c != 0);
+        return new PhaseOutcome(exit, aborted);
+    }
+
+    // Изменяемое состояние полосы во время прогона; итог — TestLaneOutcome
+    private sealed class LaneRun(string name)
+    {
+        public string Name { get; } = name;
+        public int Processes { get; set; } = 1;
+        public int? ExitCode { get; set; }
+        public bool Aborted { get; set; }
+        public string? Error { get; set; }
+        public TimeSpan Elapsed { get; set; }
+
+        public TestLaneOutcome ToOutcome() => new(Name, Processes, ExitCode, Aborted, Error, Elapsed);
+    }
+
     private static TestRunResult Aborted(RunState run, PhaseOutcome phase, TestRunPhase where, CancellationToken callerCt)
     {
         var cancelled = callerCt.IsCancellationRequested;
@@ -796,15 +999,15 @@ public sealed partial class TestRunService
 
     // Один процесс фазы со своим TurnId (из единственного генератора ProcessTurnIds); старт,
     // вычитка и гашение — в конвейере. Сбой Start уходит наверх: слот освободит using,
-    // блокировку дерева — using в RunAsync
+    // блокировку дерева — using в RunAsync. lane — имя полосы для префиксов упавших (null вне полос)
     private Task<PhaseOutcome> RunPhaseAsync(IProcessLauncher launcher, TestRunPhase phase,
         TestRunRequest request, RunState run, CancellationToken limit, bool heavy = true, string trxPrefix = "results",
-        Action<Process>? started = null)
+        Action<Process>? started = null, string? lane = null, string? maxCpuCount = null)
     {
         var turnId = ProcessTurnIds.New();
-        var spec = BuildSpec(phase, request, turnId, run.Results, heavy, trxPrefix);
+        var spec = BuildSpec(phase, request, turnId, run.Results, heavy, trxPrefix, maxCpuCount);
         run.BeginPhase(phase, spec, turnId);
-        return _pipeline.RunProcessAsync(launcher, spec, run.OnLine, limit, started);
+        return _pipeline.RunProcessAsync(launcher, spec, line => run.OnLine(line, lane), limit, started);
     }
 
     // Пик суммы RSS деревьев шардов раз в полсекунды до отмены; тесты подменяют чтение /proc
@@ -827,7 +1030,8 @@ public sealed partial class TestRunService
 
     // Сводки всех TRX прогона; битый файл пропускается — остальные сборки важнее, огромный —
     // не читается в память вовсе. Отчёты пишет процесс агента: читаем по дескриптору под
-    // потолком (TreeFiles), папку за ссылкой — не читаем вовсе
+    // потолком (TreeFiles), папку за ссылкой — не читаем вовсе. Полоса (A/H/N) для упавших —
+    // по префиксу имени TRX: у каждой полосы свой LogFilePrefix
     private static (IReadOnlyList<TestReport>, IReadOnlyList<string>) ReadTrxReports(string workingDirectory,
         PhaseArtifacts artifacts)
     {
@@ -842,10 +1046,32 @@ public sealed partial class TestRunService
                 continue;
             }
             if (TreeFiles.ReadTextInTree(workingDirectory, file, (int)MaxReportBytes) is not { } text) continue;
-            try { reports.Add(TrxSummaryReader.Read(text)); }
+            try
+            {
+                var report = TrxSummaryReader.Read(text);
+                if (TrxLane(file) is { } lane)
+                    report = report with
+                    {
+                        Failures = [.. report.Failures.Select(f => f with { Name = $"[{lane}] {f.Name}" })],
+                    };
+                reports.Add(report);
+            }
             catch (Exception e) when (e is IOException or System.Xml.XmlException or FormatException) { }
         }
         return (reports, oversized);
+    }
+
+    // Полоса по префиксу имени TRX-файла: у каждой полосы свой LogFilePrefix (шарды полосы A —
+    // results-laneA-shardN, целиком полоса A — results-laneA, H и N — results-laneH/laneN).
+    // Шарды монолита (results-shardN) — БЕЗ полосы: ложный [A] у не-полосного прогона
+    // (минор из R-В2-P2 2026-12-07)
+    internal static string? TrxLane(string fileName)
+    {
+        var name = Path.GetFileName(fileName);
+        return name.StartsWith("results-laneA", StringComparison.Ordinal) ? "A"
+            : name.StartsWith("results-laneH", StringComparison.Ordinal) ? "H"
+            : name.StartsWith("results-laneN", StringComparison.Ordinal) ? "N"
+            : null;
     }
 
     // JSON-отчёт vitest/Playwright; нет файла (обрыв, падение до отчёта) или он битый — пусто
@@ -1068,8 +1294,9 @@ public sealed partial class TestRunService
         };
 
         // Разбор строки (регулярки) — до замка: строку печатает код агента, и медленный разбор не
-        // должен держать замок, в который упрётся Result после «Стоп»; под замком — только счётчики
-        public void OnLine(string line)
+        // должен держать замок, в который упрётся Result после «Стоп»; под замком — только счётчики.
+        // lane — имя полосы (A/H/N) прогона решения: упавшие уходят в корзину своей полосы
+        public void OnLine(string line, string? lane = null)
         {
             var parsed = Parse(line);
             TestRunProgress? toSend = null;
@@ -1102,7 +1329,7 @@ public sealed partial class TestRunService
                         {
                             TestRunKind.Vitest => OnVitestLine(parsed.VitestFile),
                             TestRunKind.Playwright => OnPlaywrightLine(parsed.PlaywrightTotal, parsed.PlaywrightOutcome),
-                            _ => OnDotnetLine(parsed.DotnetOutcome),
+                            _ => OnDotnetLine(parsed.DotnetOutcome, lane),
                         };
                         break;
                 }
@@ -1121,12 +1348,20 @@ public sealed partial class TestRunService
             if (toSend is not null) Report(toSend);
         }
 
-        private (bool Counted, bool Force) OnDotnetLine(TestOutcomeLine? parsed)
+        // Упавшие по полосам: ключ — имя полосы ("" — вне полос), значения — имена тестов.
+        // Потолок MaxConsoleFailures на полосу: сводка под байтовым бюджетом, а упавшие из TRX
+        // и так приезжают в AddFailures
+        private readonly Dictionary<string, List<string>> _laneFailures = new(StringComparer.Ordinal);
+
+        private (bool Counted, bool Force) OnDotnetLine(TestOutcomeLine? parsed, string? lane)
         {
             if (parsed is not { } outcome) return (false, false);
             _counts = Add(_counts, outcome.Outcome, +1);
-            if (outcome.Outcome == TestLineOutcome.Failed && _failedNames.Count < MaxConsoleFailures)
-                _failedNames.Add(outcome.Name);
+            if (outcome.Outcome == TestLineOutcome.Failed)
+            {
+                var bucket = _laneFailures.TryGetValue(lane ?? "", out var names) ? names : _laneFailures[lane ?? ""] = [];
+                if (bucket.Count < MaxConsoleFailures) bucket.Add(outcome.Name);
+            }
             return (true, false);
         }
 
@@ -1177,6 +1412,17 @@ public sealed partial class TestRunService
             return new TestRunProgress("running", label, percent, percent is null ? null : true);
         }
 
+        // Упавшие с полосами: префикс [A]/[H]/[N]; без полос — как раньше, без префиксов.
+        // Ключи сортируются Ordinal: "" вне полос идёт первым, затем A, H, N
+        private List<string> FlattenLaneFailures()
+        {
+            if (_laneFailures.Count == 0) return [];
+            if (_laneFailures.Count == 1 && _laneFailures.ContainsKey("")) return [.. _laneFailures[""]];
+            return [.. _laneFailures
+                .OrderBy(p => p.Key, StringComparer.Ordinal)
+                .SelectMany(p => p.Value.Select(name => p.Key.Length == 0 ? name : $"[{p.Key}] {name}"))];
+        }
+
         // Признаки «сборки нет / тест не найден / не загрузился» в выводе фазы Test; читается один раз
         public bool TakeStaleBuildSignal()
         {
@@ -1200,7 +1446,7 @@ public sealed partial class TestRunService
                 _log.Flush();
                 List<string> failedNames = _kind == TestRunKind.Playwright
                     ? [.. _byTitle.Where(p => p.Value == TestLineOutcome.Failed).Select(p => p.Key).Take(MaxConsoleFailures)]
-                    : [.. _failedNames];
+                    : FlattenLaneFailures();
                 return new TestRunResult(null, exitCode, false, false, _watch.Elapsed, [.. _tail], _turnId)
                 {
                     Kind = _kind,

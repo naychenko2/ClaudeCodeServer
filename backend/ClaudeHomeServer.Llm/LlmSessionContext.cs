@@ -21,7 +21,11 @@ namespace ClaudeHomeServer.Services.Llm;
 // может реализовать те же tasks_* инструменты нативно.
 public record TasksMcpContext(string ApiUrl, Func<string> TokenFactory, string? ProjectId,
     IReadOnlyList<string>? ExtraProjectIds = null, IReadOnlyList<string>? ExtraProjectIdsReadOnly = null,
-    bool UseHttp = false);
+    bool UseHttp = false,
+    // Пояс пользователя (IANA, User.TimeZone; задача 30f6a219): подсказка в секцию промпта
+    // хода (ClaudeSession tasksHint) — модель хода может идти по другому поясу (CCS_CHAT_TZ),
+    // а срок задачи сервер считает в User.TimeZone. Свойство владельца: свежее на каждый ход.
+    string? UserTimeZone = null);
 
 // Контекст MCP-сервера заметок: адрес API, фабрика сервисного токена владельца и проект
 // (задаёт источник по умолчанию для создания заметок; null — личный vault).
@@ -511,4 +515,26 @@ public sealed record LlmSessionContext(
     // сервер тоже держит сам (адаптер его не передаёт). Аргументы — (text, steerId).
     // true — поставлено либо уже было (дедуп по steerId); false — отказ постановки (QueueFull).
     // null — шов не подан (тесты/старый контракт): адаптер восстановление не предлагает.
-    Func<string, string, Task<bool>>? RestoreSteer = null);
+    Func<string, string, Task<bool>>? RestoreSteer = null,
+    // Ф3 (гейт координатора фичи): «координатор не пишет код» — Edit/Write/NotebookEdit
+    // запрещены запуску, shell-запись гардится (CoordinatorWriteGuard), режим прав
+    // поднимается до Auto (PermissionModeGuard). Считается ОДИН раз при сборке контекста
+    // запуска (TurnLaunchContextFactory.Compose): TeamImplement.CoordinatorNoCode ИЛИ
+    // ключевой чат фичи с персоной (признак шва IFeatureChatLinks). Хранимый Session.Mode
+    // не переписывается: смена признака возвращает чат в режим, выбранный человеком.
+    // false — гейт не действует.
+    bool CoordinatorNoCode = false,
+    // Ф4-доработка (R-Ф4, П6): «ключевой чат фичи с персоной» — тот же расчёт, что у
+    // CoordinatorNoCode, но БЕЗ ветки штаба (штаб не координатор фичи). Нужен для stdio-
+    // отката notes: гейт координатора живёт только в HTTP-тулсете, замороженный node-
+    // сервер ходит в REST без признака чата — на откате координатору notes не объявляется.
+    // Свойство ЗАПУСКА (не хода): смена между ходами меняет состав серверов → сигнатура
+    // запуска → CLI пересоздаётся штатным механизмом (как --disallowedTools Ф3).
+    bool FeatureCoordinator = false,
+    // ADR-043 §3 (инвариант I4): роль оркестратора — ключевой чат фичи ИЛИ штаб с персоной.
+    // Вычисляется РОВНО ОДИН раз в TurnLaunchContextFactory (там же, где FeatureCoordinator)
+    // и переносится в PromptSessionContext.OrchestratorRole: гейт директивы оркестратора
+    // (OrchestratorDirectiveContributor) читает этот флаг и не пересчитывает его. Свойство
+    // ЗАПУСКА (не хода): смена между ходами меняет системный блок → сигнатура запуска →
+    // CLI пересоздаётся штатным механизмом, prefix cache не страдает.
+    bool OrchestratorRole = false);

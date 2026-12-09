@@ -155,12 +155,12 @@ public class DotnetBuildServiceTests : IDisposable
         var tests = provider.GetRequiredService<TestRunService>();
         var build = provider.GetRequiredService<DotnetBuildService>();
 
-        using (tests.Pipeline.TryLockTree(_root))
+        using (tests.Pipeline.TryLockTree(_root, PhasePipeline.DotnetFamily))
         {
             var refused = await build.RunAsync(Request(), null, CancellationToken.None).WaitAsync(Wait);
             refused.Refusal.Should().Contain("уже идёт сборка или прогон тестов");
         }
-        using (build.Pipeline.TryLockTree(_root))
+        using (build.Pipeline.TryLockTree(_root, PhasePipeline.DotnetFamily))
         {
             var refused = await tests.RunDotnetAsync(new TestRunRequest(NewProject(), _root, "sess-1"), null,
                 CancellationToken.None).WaitAsync(Wait);
@@ -179,11 +179,12 @@ public class DotnetBuildServiceTests : IDisposable
         File.WriteAllText(Path.Combine(other, "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
         var service = Service(new FakeLauncher(_processes, "dotnet-build-noop.txt"), new BuildConcurrencyGate(1));
 
-        using (service.Pipeline.TryLockTree(_root))
+        using (service.Pipeline.TryLockTree(_root, PhasePipeline.DotnetFamily))
         {
-            using (var second = service.Pipeline.TryLockTree(other))
+            using (var second = service.Pipeline.TryLockTree(other, PhasePipeline.DotnetFamily))
                 second.Should().NotBeNull("другой worktree — другой ключ блокировки");
-            service.Pipeline.TryLockTree(_root + Path.DirectorySeparatorChar).Should().BeNull("то же дерево");
+            service.Pipeline.TryLockTree(_root + Path.DirectorySeparatorChar, PhasePipeline.DotnetFamily)
+                .Should().BeNull("то же дерево");
 
             var result = await service.RunAsync(new DotnetBuildRequest(NewProject(), other, "sess-2", "App.csproj"),
                 null, CancellationToken.None).WaitAsync(Wait);
@@ -202,7 +203,7 @@ public class DotnetBuildServiceTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
         await File.WriteAllTextAsync(marker, "stale");
 
-        using (service.Pipeline.TryLockTree(_root))
+        using (service.Pipeline.TryLockTree(_root, PhasePipeline.DotnetFamily))
         {
             File.Exists(marker).Should().BeTrue();
             var refused = await service.RunAsync(Request(), null, CancellationToken.None).WaitAsync(Wait);
@@ -350,7 +351,7 @@ public class DotnetBuildServiceTests : IDisposable
 
         result.ExitCode.Should().Be(0);
         result.ProgressLabel.Should().Be("3 проекта", "оценка не уложилась в потолок — без «из M»");
-        using var again = service.Pipeline.TryLockTree(_root);
+        using var again = service.Pipeline.TryLockTree(_root, PhasePipeline.DotnetFamily);
         again.Should().NotBeNull("блокировка дерева отпущена");
         never.Set();
     }

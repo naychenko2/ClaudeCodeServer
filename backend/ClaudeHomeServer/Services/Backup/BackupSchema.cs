@@ -42,5 +42,11 @@ public static class BackupSchema
     //     по себе не ломающее — старый код его не читает; ломающее — именно null в несъёмном
     //     поле. Конвертера в прежнюю форму нет: при возврате к старому коду восстанавливают
     //     предволновой снимок, а новые настройки и правки планов не переносятся.
-    public const int Version = 11;
+    // 12 — из SessionTeamImplement удалены легаси-поля стадии/волн (Stage, StageBeforeDecision,
+    //     WaveNumber, ClosedWave, PlannedWaves, WaveStartedAt, WaveActivityAt; C1c, ADR-043):
+    //     стадия вычисляется TeamStageReader из фазы и сырых фактов, хранимая отсечка одна —
+    //     Phase. Старые записи sessions.json с этими полями читаются штатно (System.Text.Json
+    //     лишние поля игнорирует), но удаление поля — ломающее изменение (см. шапку): архивы,
+    //     снятые на 12, старый код обязан отвергать.
+    public const int Version = 12;
 }

@@ -109,6 +109,30 @@ public sealed class TasksToolset(
                 arguments.Select(kv => kv.Key).Concat(alsoSent))
             : null;
 
+    // Пояс пользователя для эха срока (задача 30f6a219): по владельцу из токена хода, с
+    // фолбэком ResolveTimeZone на UTC, как у планировщика (TaskSchedulerService).
+    private TimeZoneInfo UserTimeZone(string? ownerId) =>
+        TaskDueCalculator.ResolveTimeZone(users.GetById(ownerId ?? "")?.TimeZone);
+
+    // dueLocal/remindLocal — эхо срока в поясе пользователя (задача 30f6a219). CLI хода может
+    // идти по другому поясу (CCS_CHAT_TZ), а срок сервер считает в User.TimeZone; без эха модель
+    // видела бы в ответе только dueDate/dueTime — те самые, что сама прислала, — и не замечала
+    // сдвига. Строки строятся ПОСЛЕ компакт-фильтра (TaskDueCalculator.DueEchoText) и едут в
+    // обоих режимах ответа: компактном и полном (MutationCard → null).
+    // Отдельный метод, а не параметры MutationJson: позиционная строка его вызова (как
+    // "subtasks" у add_subtask) обязана остаться alsoSent, а не молча стать эхом.
+    private McpToolCallResult MutationJsonWithDueEcho(TaskItem view, JsonObject arguments, string ownerId)
+    {
+        var tz = UserTimeZone(ownerId);
+        var dueEcho = TaskDueCalculator.DueEchoText(view, tz, DateTimeOffset.UtcNow);
+        var remindEcho = TaskDueCalculator.ReminderEchoText(view, tz, DateTimeOffset.UtcNow);
+        var card = MutationCard(view, arguments)
+            ?? JsonSerializer.SerializeToNode(view, JsonOpts)!.AsObject();
+        if (dueEcho is not null) card["dueLocal"] = dueEcho;
+        if (remindEcho is { } echo) card["remindLocal"] = echo;
+        return new(card.ToJsonString(JsonOpts));
+    }
+
     private McpToolCallResult MutationJson(TaskItem view, JsonObject arguments, params string[] alsoSent) =>
         MutationCard(view, arguments, alsoSent) is { } card ? new(card.ToJsonString(JsonOpts)) : Json(view);
 
@@ -379,7 +403,9 @@ public sealed class TasksToolset(
                 // B4c: агентски созданный эпик получает предложение маршрута так же, как созданный
                 // через REST; ключ владельца — арендатор записи (внутри Start), сбой не роняет ответ
                 EpicWorkflowRecommend.Start(workflowRecommender, tasks, broadcaster, sessions, projects, log, created);
-                return MutationJson(ForCaller(created, session, context.OwnerId), arguments);
+                // Эхо срока (задача 30f6a219): пояс пользователя — по владельцу из токена хода, у
+                // ребёнка/container-пользователя он свой. Формирует TaskDueCalculator (общий с stdio).
+                return MutationJsonWithDueEcho(ForCaller(created, session, context.OwnerId), arguments, context.OwnerId);
             }
 
             case "tasks_update":
@@ -735,7 +761,9 @@ public sealed class TasksToolset(
                 // которого не было.
                 FireResolveBlockerByTask(updated, session.Id,
                     "штаб переписал задачу — блокер снят");
-                return MutationJson(ForCaller(updated, session, context.OwnerId), arguments);
+                // Эхо срока (задача 30f6a219): как в create — модель видит фактический момент
+                // срока в поясе пользователя и остаток времени, расхождение с намерением видно сразу.
+                return MutationJsonWithDueEcho(ForCaller(updated, session, context.OwnerId), arguments, context.OwnerId);
             }
 
             case "tasks_complete":

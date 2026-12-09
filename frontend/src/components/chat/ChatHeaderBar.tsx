@@ -4,6 +4,7 @@ import { OPEN_AI_EVENT } from '../../lib/ai/openAiEvent';
 import type { Project, Session, Persona, ProjectTag, ChatItem } from '../../types';
 import { api } from '../../lib/api';
 import { chatFieldsErrorText } from '../../features/chat/api';
+import { togglePinned } from '../../features/chat/pinToggle';
 import { isArchivedChat } from '../../lib/chatFilters';
 import { TagAssignMenu } from '../TagChip';
 import { modelLabel, modelProvider, assistantName, useProviders } from '../../lib/models';
@@ -2389,8 +2390,8 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // По умолчанию скрытых нет — ряд выглядит как раньше, плюс постоянная кнопка меню
   const notifyOn = useChatNotifyOn(session);
   // Набор действий — общий каталог чата (тот же, что у карточки в списке).
-  // Доступность решает контекст: закрепление живёт только у чатов вне проекта
-  // (у проектных сессий его нет в API), досье — только у проектных, стена и
+  // Доступность решает контекст: закрепление — личная отметка (user-state),
+  // есть у любого онлайн-чата, досье — только у проектных, стена и
   // удаление — только там, где владелец экрана дал колбэк
   // Гейта по compact здесь больше нет: в узкой колонке «Стены» действия раньше
   // просто отключались, потому что ряд не вмещал их все. Теперь состав ряда
@@ -2399,7 +2400,7 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   const wikiAvailable = useWikiChatAvailable(project?.id, !!actionDenied('wiki')) && online;
   const headerActionAvailable: Record<ChatActionKey, boolean> = {
     rename: online,
-    pin: online && !session.projectId,
+    pin: online,
     tags: canTag,
     // Тема чата в v1 меняется только из списка проекта (спека «Темы», §4)
     subject: false,
@@ -2522,9 +2523,8 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
       // expectedTitle команды сверяется с ним же. Новый диалог — чистый (Ф3-д).
       case 'rename': openRenameDialog(titleFeature ? titleFeature.name : (session.name ?? '')); break;
       case 'pin':
-        void api.chats.update(session.id, { pinned: !session.isPinned })
-          .then(s => onSessionUpdated?.(s))
-          .catch(() => showToast('Чат', 'Не удалось изменить закрепление', 'info'));
+        // Единый путь: личная отметка user-state; тост и single-flight — внутри
+        void togglePinned(session).then(u => u && onSessionUpdated?.(u));
         break;
       case 'tags': if (anchor) setTagMenu(anchor); break;
       case 'wiki': requestWikiOpen(anchor ?? null); break;

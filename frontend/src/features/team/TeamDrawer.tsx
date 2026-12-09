@@ -13,15 +13,19 @@ import type { Mode } from '../../lib/modes';
 import type { Persona } from '../../types';
 import { PersonaAvatar } from '../personas/PersonaAvatar';
 import {
-  TEAM_MECHANICS, teamMechanic, costEstimate, REVIEW_LENSES, ATTACK_ANGLES,
-  type TeamMechanic, type TeamMechanicId, type TeamMechanicSettings, type TeamPersonaRef,
-  type ReviewLens, type AttackAngle,
+  TEAM_MECHANICS, teamMechanic, costEstimate, mechanicsForChat, REVIEW_LENSES, ATTACK_ANGLES,
+  type TeamChatKind, type TeamMechanic, type TeamMechanicId, type TeamMechanicSettings,
+  type TeamPersonaRef, type ReviewLens, type AttackAngle,
 } from './teamMechanics';
 
 export interface TeamDrawerProps {
   open: boolean;
   mech: TeamMechanicId | null;
   settings: TeamMechanicSettings;
+  // Контекст чата (штаб / ключевой чат фичи / обычный) — единственный вход скрытия
+  // рабочих механик-одноходовок (ADR-043 П9): в штабе и ключевом чате спринт, автопилот
+  // и QA-цикл скрыты, там работа идёт задачей фичи. Обычный чат показывает всё
+  chat: TeamChatKind;
   // Персоны-кандидаты в участники (Persona структурно расширяет TeamPersonaRef —
   // в настройки уходит минимальный ref, аватары рисуются по полной персоне)
   candidates: Persona[];
@@ -31,8 +35,8 @@ export interface TeamDrawerProps {
   // Чат внутри проекта: у режима «Командная реализация» состав исполнителей опционален
   // (по умолчанию вся команда проекта), а вне проекта команды нет — выбор обязателен
   isProjectChat?: boolean;
-  // Текущий режим прав чата: «Командная реализация» с правилом «координатор не пишет код»
-  // переключает его на «Авто» — предупреждаем, пока переключать есть что
+  // Текущий режим прав чата: включение штаба переключает его на «Авто» (иначе
+  // координатор обойдёт правило через терминал) — предупреждаем, пока переключать есть что
   chatMode?: Mode;
   // Режим «Командная реализация» уже включён в этом чате: повторный выбор механики
   // не применяет состав/авто-волны (handleSend шлёт сообщение как новую вводную) —
@@ -143,7 +147,7 @@ function SLabel({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function TeamDrawer({ open, mech, settings, candidates, availableSkills, isProjectChat, chatMode, implementActive, isMobile, onPick, onSettings, onClose, onResetModes }: TeamDrawerProps) {
+export function TeamDrawer({ open, mech, chat, settings, candidates, availableSkills, isProjectChat, chatMode, implementActive, isMobile, onPick, onSettings, onClose, onResetModes }: TeamDrawerProps) {
   // Кандидаты — только реальные персоны; виртуальные роли пантеона из селекторов
   // убраны (подключение — через раздел «Персоны»)
   const allCandidates = candidates;
@@ -466,9 +470,11 @@ export function TeamDrawer({ open, mech, settings, candidates, availableSkills, 
     );
   };
 
-  // Группы в порядке первого появления в реестре
+  // Механики и группы этого чата: фильтр по контексту (штаб/ключевой чат скрывает
+  // рабочие одноходовки), порядок — реестра, по ключу, не по позиции фильтра
+  const visibleMechanics = mechanicsForChat(chat);
   const groups: string[] = [];
-  for (const mc of TEAM_MECHANICS) if (!groups.includes(mc.group)) groups.push(mc.group);
+  for (const mc of visibleMechanics) if (!groups.includes(mc.group)) groups.push(mc.group);
 
   return (
     <div style={{
@@ -563,7 +569,7 @@ export function TeamDrawer({ open, mech, settings, candidates, availableSkills, 
                 color: C.textMuted, paddingLeft: 2, fontFamily: FONT.sans,
               }}>{g}</span>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {TEAM_MECHANICS.filter(mc => mc.group === g).map(card)}
+                {visibleMechanics.filter(mc => mc.group === g).map(card)}
               </div>
             </div>
           ))}

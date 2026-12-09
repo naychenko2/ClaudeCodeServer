@@ -28,6 +28,8 @@ import { KnowledgePanel } from '../components/KnowledgePanel';
 import { ModelsSpendModal } from '../features/modelsSpend/ModelsSpendModal';
 import { PaymentReminderBar } from '../features/modelsSpend/PaymentReminderBar';
 import { ProjectIntroCard } from '../features/projects/ProjectIntroCard';
+import { LeadCard } from '../features/projects/LeadCard';
+import { IntroDoneStrip } from '../features/projects/IntroDoneStrip';
 import { hasPendingOpen, subscribeModelProvidersNav } from '../lib/modelProvidersNav';
 import { joinProject, leaveProject, onMessage, onReconnected } from '../lib/signalr';
 import { readStoredUserId } from '../lib/offline';
@@ -52,6 +54,10 @@ import type { HubTabValue } from '../components/HubTabs';
 import { HubHeader } from '../components/HubHeader';
 import { getLocalModelEngineStats, useLocalModelWatcher } from '../features/localModel/useLocalModelWatcher';
 import { menuStatus, triggerDot, triggerTitleFor } from '../features/localModel/format';
+// «Гигиена диска» (S5): хук-сторож кормит стор снимка (точка рельса горит и при
+// закрытой панели), форматтеры — тон и текст точки/статуса меню
+import { useHygieneSnapshot, getHygieneSnapshot } from '../features/projectHygiene/useHygieneSnapshot';
+import { hygieneDot, hygieneMenuStatus } from '../features/projectHygiene/format';
 import { PluginFrame, PluginPanelsSwitcher, useHasInstalledPlugins, useInstalledPlugins, panelDisplayName, pluginIconFor } from '../features/plugins';
 import { BackButton, Button, IconButton, Modal } from '../components/ui';
 import { PressableArea } from '../components/ui/PressableArea';
@@ -702,6 +708,10 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
 
   // Сторож configured локальной модели (опрос + подписка страницы), см. хук
   useLocalModelWatcher(auth.role === 'admin');
+  // Сторож «Гигиены диска» (S5): тот же приём — лёгкий хук на странице кормит
+  // стор снимка и подписывает страницу на его смену, чтобы геттер indicator
+  // манифеста перечитывался и точка рельса не залипала. Не-админ не опрашивает.
+  useHygieneSnapshot(auth.role === 'admin');
   // Гейт подсистемы «Заметки»: при выключенной notes панель «notes» (notes/ репы)
   // не должна появляться в рельсе панелей и принимать клики. Рельсу собирает
   // PanelZone из `allowedKeys` и `panels`: если ключ есть в wsAllowedKeys, но
@@ -809,6 +819,30 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
   // ревью): на мобиле панель — только в этом меню, состояние читалось бы одним
   // цветом 8-px точки. В норме и без снимка — прежнее «Ещё».
   const localModelTriggerTitle = localModelVisible ? triggerTitleFor(getLocalModelEngineStats()) : 'Ещё';
+
+  // «Гигиена диска» (S5): панель-окно подсистемы, только админ (гейт — isAvailable
+  // манифеста). Точка рельса — из геттера фичи (последний снимок S4 в сторе;
+  // кормит его хук-сторож выше). Подсказка — строкой с тоном точки: тон кружка
+  // в тултипе повторяет цвет точки на иконке (макет §4).
+  const [hygieneOpen, setHygieneOpen] = useState(false);
+  const hygieneDef = panelDefs.find(d => d.name === 'hygiene');
+  const hygieneAction = hygieneDef?.action;
+  const hygieneRender = hygieneDef?.render;
+  const hygieneVisible = !!hygieneAction?.isAvailable?.(project.id);
+  const hygieneIndicator = hygieneVisible ? hygieneAction?.indicator?.() ?? null : null;
+  const hygieneBadge = hygieneIndicator
+    ? { dot: hygieneIndicator.dot, hint: hygieneIndicator.hint ? [{ text: hygieneIndicator.hint, tone: hygieneIndicator.dot }] : undefined }
+    : null;
+  // Короткий статус пункта мобильного меню «⋯ Ещё» и точка на самой кнопке:
+  // тот же снимок и тот же тон, что у точки рельса — индикаторы не разойдутся
+  const hygieneMenu = hygieneVisible ? hygieneMenuStatus(getHygieneSnapshot()) : null;
+  const hygieneTriggerDot = hygieneVisible ? hygieneDot(getHygieneSnapshot()) : null;
+  // Тон точки на кнопке «⋯»: красный (гигиена — мало места) важнее жёлтого
+  // (ферма — состояние дежурства) и серого; серьёзный сигнал побеждает
+  const overflowTriggerTone: 'danger' | 'warning' | 'muted' | null =
+    hygieneTriggerDot === 'danger' ? 'danger'
+      : hygieneTriggerDot === 'warning' || localModelTriggerDot === 'warning' ? 'warning'
+        : localModelTriggerDot === 'muted' ? 'muted' : null;
 
   // Восстанавливаем состояние окна для этого проекта (компонент перемонтируется при входе в проект)
   const [leftTab, setLeftTab] = useState<LeftTab>(() => {
@@ -2068,6 +2102,24 @@ const windowWidth = useWindowWidth();
         </span>
       ) : undefined,
       onClick: () => setLocalModelOpen(true),
+    }] : []),
+    // «Гигиена диска» (S5) — панель подсистемы: пункт только админу (гейт —
+    // isAvailable манифеста), клик открывает окно во весь экран. Справа — короткий
+    // статус и точка того же тона, что у точки рельса (макет §4, колонка
+    // «меню «⋯»»). В норме — ни текста, ни точки.
+    ...(hygieneVisible && hygieneAction ? [{
+      key: 'hygiene', label: 'Гигиена диска',
+      icon: hygieneAction.icon,
+      value: hygieneMenu ? (
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: C.textMuted }}>
+          {hygieneMenu.text}
+          <span style={{
+            width: 6, height: 6, borderRadius: '50%', flexShrink: 0,
+            background: hygieneMenu.tone === 'danger' ? C.danger : C.warning,
+          }} />
+        </span>
+      ) : undefined,
+      onClick: () => setHygieneOpen(true),
     }] : []),
     ...overflowTabItems.slice(splitAt),
     ...(!childTabKeys ? [
@@ -3358,10 +3410,11 @@ const windowWidth = useWindowWidth();
                 <ToolbarOverflowMenu
                   isMobile title="Ещё" items={projectOverflowItems}
                   triggerTitle={localModelTriggerTitle}
-                  indicator={localModelTriggerDot ? (
+                  indicator={overflowTriggerTone ? (
                     <span style={{
                       position: 'absolute', top: 0, right: 0, width: 8, height: 8, borderRadius: '50%',
-                      background: localModelTriggerDot === 'warning' ? C.warning : C.textMuted,
+                      background: overflowTriggerTone === 'danger' ? C.danger
+                        : overflowTriggerTone === 'warning' ? C.warning : C.textMuted,
                       border: `2px solid ${C.bgPanel}`, pointerEvents: 'none',
                     }} />
                   ) : undefined}
@@ -3468,14 +3521,35 @@ const windowWidth = useWindowWidth();
           <OwnerSettingsNotice project={projectForEdit} revoked={accessRevoked} onGoHome={() => onSwitchHub('home')} />
         )}
         {!isChildScreen && !openFile && mobileView === 'sidebar' && (
-          <ProjectIntroCard
-            projectId={project.id}
-            projectOwnerId={project.ownerId}
-            defaultPersonaId={projectDefaultId}
-            presetKey={project.presetKey}
-            isMobile={isMobile}
-            onOpenChat={handleIntroOpenChat}
-          />
+          <>
+            <ProjectIntroCard
+              projectId={project.id}
+              projectName={project.name}
+              projectOwnerId={project.ownerId}
+              defaultPersonaId={projectDefaultId}
+              presetKey={project.presetKey}
+              introState={project.introState}
+              isMobile={isMobile}
+              onProjectUpdated={handleProjectUpdated}
+            />
+            {/* В4 (слияние с master): карточка назначения руководителя — закрывает
+                состояния, которых у баннера нет (руководитель есть и баннер скрыт,
+                либо знакомство отклонено сервером). Гейт — внутри LeadCard. */}
+            <LeadCard
+              projectId={project.id}
+              projectOwnerId={project.ownerId}
+              defaultPersonaId={projectDefaultId}
+              presetKey={project.presetKey}
+              introState={project.introState}
+              isMobile={isMobile}
+              onOpenChat={handleIntroOpenChat}
+            />
+          </>
+        )}
+        {/* Строка-итог «Проект готов к работе» (Ф2) — рядом с баннером знакомства,
+            тот же гейт (взрослый флоу, sidebar-режим). На мобиле — без «Открыть команду» */}
+        {!isChildScreen && !openFile && mobileView === 'sidebar' && (
+          <IntroDoneStrip project={project} isMobile onOpenTeam={handleShowTeam} />
         )}
         {/* Чат (или карточка задачи в режиме «Задачи») — ВСЕГДА в DOM; ридер,
             как и файл, вытесняет его из контентной зоны */}
@@ -3515,7 +3589,9 @@ const windowWidth = useWindowWidth();
               ? (
                 // Детская проводка (Ф1f): те же пропы, что десктопу через DesktopWorkspace, —
                 // мобильная ветка рисует ChatPanel сама (точка названа в отчёте Ф1j)
-                <ChatPanel session={activeSession} project={project} onOpenFile={handleOpenFileFromChat} onOpenReader={handleOpenReader} pendingMessage={pendingMessage} onPendingMessageSent={() => setPendingMessage(undefined)} onSessionUpdated={handleSessionUpdated} isMobile={isMobile} onBack={backFromChat} onWorkflowRunning={handleWorkflowRunning} skills={composerSkills} agents={skillsData?.agents} attachedFiles={attachedFiles} onAttachedFilesChange={setAttachedFiles} onChatDeleted={handleClearSession} contextBar={contextChipsMobile} availableChatIds={availableSessionIds} childFeatures={childProps?.features} childFeedKinds={childProps?.feedKinds} childHeader={childProps?.header}
+                // onOpenTaskAside — как у десктопа: строка «Фича» в поповере бейджа штаба
+                // (B3D2) открывает эпик и на мобильной ширине (стек задач, TaskDetailsPane)
+                <ChatPanel session={activeSession} project={project} onOpenFile={handleOpenFileFromChat} onOpenReader={handleOpenReader} onOpenTaskAside={handleOpenTaskAside} pendingMessage={pendingMessage} onPendingMessageSent={() => setPendingMessage(undefined)} onSessionUpdated={handleSessionUpdated} onProjectUpdated={handleProjectUpdated} isMobile={isMobile} onBack={backFromChat} onWorkflowRunning={handleWorkflowRunning} skills={composerSkills} agents={skillsData?.agents} attachedFiles={attachedFiles} onAttachedFilesChange={setAttachedFiles} onChatDeleted={handleClearSession} contextBar={contextChipsMobile} availableChatIds={availableSessionIds} childFeatures={childProps?.features} childFeedKinds={childProps?.feedKinds} childHeader={childProps?.header}
                   // Ч1: карман проекта по тапу на название, «Панели» с бейджем изменений —
                   // та же шторка П1 (openPanelSheet), счётчик тот же, что у рельсы
                   pocket={{ projectName: project.name, projectId: project.id, sessions, features: featureIndex.features, onSelectChat: handleSelectSession }}
@@ -3630,6 +3706,12 @@ const windowWidth = useWindowWidth();
           <Modal title="Ферма" onClose={() => setLocalModelOpen(false)}>
             {localModelRender({ projectId: project.id, sessionId: activeSessionId ?? null, isMobile: true, onClose: () => setLocalModelOpen(false) })}
           </Modal>
+        )}
+        {/* «Гигиена диска» (S5) — окно во весь экран из меню «Ещё»: на мобиле
+            рельсы нет, этот пункт — единственный вход. Тело окна само рисует
+            шапку (fullscreen-модалка), внешней обёртки Modal здесь нет */}
+        {hygieneOpen && hygieneVisible && hygieneRender && (
+          hygieneRender({ projectId: project.id, sessionId: activeSessionId ?? null, isMobile: true, onClose: () => setHygieneOpen(false) })
         )}
         {/* П8: на телефоне настройки — экран со своим «назад» (screens-project.md `psettings`).
             Десктопная модалка EditDialog рендерится в десктопной ветке ниже; ветка !isMobile
@@ -3755,12 +3837,28 @@ const windowWidth = useWindowWidth();
           <OwnerSettingsNotice project={projectForEdit} revoked={accessRevoked} onGoHome={() => onSwitchHub('home')} />
           <ProjectIntroCard
             projectId={project.id}
+            projectName={project.name}
             projectOwnerId={project.ownerId}
             defaultPersonaId={projectDefaultId}
             presetKey={project.presetKey}
+            introState={project.introState}
+            isMobile={isMobile}
+            onProjectUpdated={handleProjectUpdated}
+          />
+          {/* В4 (слияние с master): карточка назначения руководителя — закрывает
+              состояния, которых у баннера нет (руководитель есть и баннер скрыт,
+              либо знакомство отклонено сервером). Гейт — внутри LeadCard. */}
+          <LeadCard
+            projectId={project.id}
+            projectOwnerId={project.ownerId}
+            defaultPersonaId={projectDefaultId}
+            presetKey={project.presetKey}
+            introState={project.introState}
             isMobile={isMobile}
             onOpenChat={handleIntroOpenChat}
           />
+          {/* Строка-итог «Проект готов к работе» (Ф2) — рядом с баннером знакомства */}
+          <IntroDoneStrip project={project} isMobile={isMobile} onOpenTeam={handleShowTeam} />
         </>
       )}
 
@@ -3774,6 +3872,7 @@ const windowWidth = useWindowWidth();
       {/* Тело десктопа и планшета: рельсы панелей по краям, центр между ними */}
         <DesktopWorkspace
           isTablet={isTablet}
+          onProjectUpdated={handleProjectUpdated}
           // Показ страницы гейтится по флагу: при выключенном передаём null (open=false),
           // чтобы DesktopWorkspace/FeatureCenter не рисовали страницу (dark launch).
           openFeatureId={featurePageOpen ? openFeatureId : null}
@@ -3785,7 +3884,15 @@ const windowWidth = useWindowWidth();
           project={project}
           projectForEdit={projectForEdit}
           onOpenWall={() => onSwitchHub('wall')}
-          railBadges={localModelBadge ? { ...railBadges, localModel: localModelBadge } : railBadges}
+          railBadges={(() => {
+            // Точки подсистем подмешиваются в месте передачи (не в useMemo
+            // railBadges): базовые счётчики не должны пересобираться на каждый
+            // тик опроса. «Гигиена» (S5) — с тоном точки в строке подсказки
+            let rb = railBadges;
+            if (hygieneBadge) rb = { ...rb, hygiene: hygieneBadge };
+            if (localModelBadge) rb = { ...rb, localModel: localModelBadge };
+            return rb;
+          })()}
           allowedKeys={allowedKeys}
           // Детская проводка (Ф1j): один проп-объект — его части доходят до композера,
           // ленты, шапки и дока. Без него (взрослый экран) — undefined, поведение как раньше.

@@ -55,6 +55,9 @@ public static class PersonasRegistration
         // Провижн авто-ассистента (фича default-personas-onboarding): заготовка «Ассистент»
         // как дефолт при первом включении флага. Singleton — статический реестр семафоров.
         services.AddSingleton<DefaultAssistantProvisioner>();
+        // Быстрый проход знакомства проекта «под ключ» (Б3): руководитель + каркас одним кликом,
+        // без модели. Замок берёт вызывающий контроллер (ProjectIntroLocks), сам сервис stateless.
+        services.AddSingleton<ProjectQuickIntroService>();
         // Применение шаблонов прав специальности (тонкая прослойка над SpecialtySettingsStore,
         // который переехал в Services.Llm — DI там же, см. LlmSubsystem.cs)
         services.AddSingleton<SpecialtyTemplatesService>();

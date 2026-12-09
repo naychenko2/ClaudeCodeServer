@@ -9,7 +9,7 @@
 // (vi.resetModules + динамический импорт), иначе «взрослая ручка позвана» зависела бы от того,
 // load'ил ли стор предыдущий кейс, а не от поведения панели.
 
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
@@ -94,26 +94,53 @@ async function freshModules() {
   return { TasksPanel, setMeFromServer };
 }
 
+// Смонтированный корень: после каждого кейса гарантированно размонтируется, чтобы кейс,
+// упёршийся в таймаут, не оставил висящий act() с обновлениями, которые валят соседние кейсы
+let mountedRoot: ReturnType<typeof createRoot> | null = null;
+
+async function unmountPanel() {
+  const root = mountedRoot;
+  mountedRoot = null;
+  if (root) await act(async () => { root.unmount(); });
+}
+
+afterEach(async () => {
+  // страховка на случай таймаута: finally кейса мог не выполниться
+  await unmountPanel().catch(() => {});
+});
+
 // Мобильная раскладка: список и контролы в теле панели — то, что читает ребёнок
 async function mountPanel(TasksPanel: typeof import('../TasksPanel').TasksPanel) {
   const host = doc.createElement('div');
   doc.getElementById('root')!.appendChild(host);
   const root = createRoot(host as unknown as HTMLElement);
+  mountedRoot = root;
   await act(async () => {
     root.render(createElement(TasksPanel, { project, selectedTaskId: null, onSelect: () => {}, isMobile: true }));
   });
   await act(async () => { await Promise.resolve(); });
-  return { host, root };
+  return { host };
 }
 
-describe('панель «Задачи»: ребёнок — разрешённая детская ручка, взрослый — своя', () => {
+// Явный таймаут (принятый приём — как в App.deeplink.test.ts): холодный импорт графа TasksPanel
+// под нагрузкой не укладывается в дефолтные 5 с. 20 с (5310724c1) тоже не хватило: на MERGE-2
+// 501077b3 прогрев в beforeAll упёрся в 20 с и вся сюита ушла в skipped (4/4 за 20 045 мс).
+// 60 с — с запасом на параллельную нагрузку воркеров; сами кейсы после прогрева быстрые
+describe('панель «Задачи»: ребёнок — разрешённая детская ручка, взрослый — своя', { timeout: 60_000 }, () => {
+  // Прогрев графа импорта до кейсов: первая трансформация TasksPanel дорогая, но кэш
+  // трансформации Vite переживает vi.resetModules — после прогрева freshModules дёшев.
+  // Таймаут явный: хуки НЕ наследуют таймаут сюиты, у них свой hookTimeout (дефолт 10 с) —
+  // без явного 60 с прогрев падал с «Hook timed out in 10000ms» и вся сюита уходила в skipped
+  beforeAll(async () => {
+    await import('../TasksPanel');
+  }, 60_000);
   it('ребёнок: доска из обёртки { tasks, viewers } детской ручки, взрослая ручка не зовётся', async () => {
     const { TasksPanel, setMeFromServer } = await freshModules();
     setMeFromServer({ userId: 'u-child', isChild: true } as Me);
     m.listChild.mockResolvedValue({ tasks: [task(1), task(2)], viewers: ['Папа'] });
     m.listAll.mockClear(); m.listChild.mockClear();
 
-    const { host, root } = await mountPanel(TasksPanel);
+    const { host } = await mountPanel(TasksPanel);
     try {
       expect(m.listChild, 'детская ручка не позвана').toHaveBeenCalledWith('p1');
       expect(m.listAll, 'взрослая GET /api/tasks у ребёнка не должна зваться').not.toHaveBeenCalled();
@@ -123,7 +150,7 @@ describe('панель «Задачи»: ребёнок — разрешённа
       // обёртка не несётся в панель целиком: viewers — строка детской шапки, не панели
       expect(host.textContent).not.toContain('Папа');
     } finally {
-      await act(async () => { root.unmount(); });
+      await unmountPanel();
     }
   });
 
@@ -133,13 +160,13 @@ describe('панель «Задачи»: ребёнок — разрешённа
     m.listAll.mockResolvedValue([task(1)]);
     m.listAll.mockClear(); m.listChild.mockClear();
 
-    const { host, root } = await mountPanel(TasksPanel);
+    const { host } = await mountPanel(TasksPanel);
     try {
       expect(m.listAll, 'взрослая ручка не позвана').toHaveBeenCalled();
       expect(m.listChild, 'детская ручка у взрослого не должна зваться').not.toHaveBeenCalled();
       expect(host.textContent).toContain('Задача 1');
     } finally {
-      await act(async () => { root.unmount(); });
+      await unmountPanel();
     }
   });
 
@@ -149,7 +176,7 @@ describe('панель «Задачи»: ребёнок — разрешённа
     m.listChild.mockResolvedValue({ tasks: [task(1)], viewers: [] });
     m.created = task(2);
 
-    const { host, root } = await mountPanel(TasksPanel);
+    const { host } = await mountPanel(TasksPanel);
     try {
       expect(host.textContent).not.toContain('Задача 2');
       // Вход создания на мобиле (Х3) — FAB с иконкой: имя в aria-label
@@ -162,7 +189,7 @@ describe('панель «Задачи»: ребёнок — разрешённа
       expect(host.textContent, 'созданная задача не попала на доску').toContain('Задача 2');
       expect(host.textContent).toContain('Задача 1');
     } finally {
-      await act(async () => { root.unmount(); });
+      await unmountPanel();
     }
   });
 
@@ -171,12 +198,12 @@ describe('панель «Задачи»: ребёнок — разрешённа
     setMeFromServer({ userId: 'u-child', isChild: true } as Me);
     m.listChild.mockRejectedValue(new Error('403'));
 
-    const { host, root } = await mountPanel(TasksPanel);
+    const { host } = await mountPanel(TasksPanel);
     try {
       expect(host.textContent, 'ошибка не показана').toContain('Не удалось загрузить задачи');
       expect(host.textContent).not.toContain('Задач пока нет');
     } finally {
-      await act(async () => { root.unmount(); });
+      await unmountPanel();
     }
   });
 });

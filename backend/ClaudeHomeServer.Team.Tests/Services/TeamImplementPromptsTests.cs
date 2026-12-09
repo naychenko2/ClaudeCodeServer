@@ -120,10 +120,10 @@ public class TeamImplementPromptsTests
     [Fact]
     public void CoordinatorTurn_ВСтадииПодтверждения_СодержитПротоколПравки()
     {
-        var turn = TeamImplementPrompts.CoordinatorTurn(new SessionTeamImplement
-        {
-            Stage = TeamImplementStage.Confirming,
-        });
+        // C1c (I5): стадия больше не хранится в состоянии — передаётся параметром
+        // из единого читателя (TeamStageReader.Read / ITeamNotifier.ReadTeamPromptState).
+        var turn = TeamImplementPrompts.CoordinatorTurn(
+            new SessionTeamImplement(), TeamImplementStage.Confirming);
 
         turn.Should().Contain("ждёт подтверждения");
         turn.Should().Contain("<team:work>",

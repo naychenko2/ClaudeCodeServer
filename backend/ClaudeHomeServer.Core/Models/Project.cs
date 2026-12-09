@@ -168,6 +168,14 @@ public class Project
     // первый же рестарт погасил бы предложение у нового проекта. Nullable-поле в списке
     // projects.json формат стора не ломает, BackupSchema.Version не поднимаем.
     public string? PresetKey { get; set; }
+    // Выход из баннера знакомства (D2, разрез онбординга): null — обычный проект,
+    // "declined" — человек снял баннер (POST /intro/decline), обратно — /intro/restore.
+    // При declined надстройка проектного знакомства не живёт (OnboardingPrompts.ProjectOverlayActive).
+    // Аддитивное поле: старые записи projects.json читаются штатно, BackupSchema.Version не двигаем.
+    public string? IntroState { get; set; }
+    // Чем знакомство завершено: null — не завершено, "quick" — быстрый проход (Б3),
+    // "interview" — интервью. Пишет финализация; DTO отдаёт как есть (introCompletedVia).
+    public string? IntroCompletedVia { get; set; }
     // Ключи серверов личного реестра MCP, включённых В ЭТОМ проекте — allow-модель доступа:
     // сервер доезжает в проект только при явном включении. null/пустой список = «не включён
     // никто». Ось каскада реестр → проект → персона (см. SessionManager.BuildExternalMcpProvider).
@@ -218,4 +226,15 @@ public class Project
         get => _formerMembers;
         set => _formerMembers = value is { Count: 0 } ? null : value;
     }
+}
+
+/// <summary>Значения <see cref="Project.IntroState"/> (D2, выход из баннера знакомства).</summary>
+public static class ProjectIntroState
+{
+    // Человек снял баннер знакомства — надстройка проектного знакомства не живёт
+    public const string Declined = "declined";
+    // Знакомство завершено быстрым проходом (Б3): руководитель и каркас решены одним кликом.
+    // Отличается от производного "done" в DTO (есть руководитель И каркас не в pending):
+    // это ЯРЛЫК стора, что быстрый проход уже прошёл — повтор отвечает 409.
+    public const string Done = "done";
 }

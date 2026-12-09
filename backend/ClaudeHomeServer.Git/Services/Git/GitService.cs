@@ -1675,6 +1675,35 @@ public sealed class GitService(ILauncherFactory launchers, ILogger<GitService>? 
         }
     }
 
+    // Игнорируемые файлы рабочего дерева (git ls-files --others --ignored --exclude-standard),
+    // пути относительно корня репозитория. Нужно гигиене: git status игнорируемые не видит,
+    // а git worktree remove уносит их молча — перед сносом дерево должно быть проверено на
+    // уникальные ignored-данные. null — сбой git (вызывающий решает, что это значит);
+    // [] — проверено, игнорируемых нет. Образец защитной проверки — TryIgnoredPathsAsync.
+    public async Task<IReadOnlyList<string>?> IgnoredFilePathsAsync(
+        string? ownerId, string root, CancellationToken ct = default)
+    {
+        if (!IsGitRepo(root)) return [];
+        try
+        {
+            var r = await RunReadAsync(ownerId, root,
+                ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], ct: ct);
+            if (!r.Ok)
+            {
+                logger?.LogWarning("git ls-files --ignored для {Root} завершился с ошибкой: {Error}",
+                    root, FirstLine(r.Stderr) ?? "текста в stderr нет");
+                return null;
+            }
+            return r.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+                .Select(p => p.Trim()).Where(p => p.Length > 0).ToList();
+        }
+        catch (GitCommandException ex)
+        {
+            logger?.LogWarning(ex, "git ls-files --ignored для {Root} не состоялся: {Error}", root, ex.Message);
+            return null;
+        }
+    }
+
     // Подключить/обновить origin (идемпотентно)
     public async Task SetRemoteAsync(string? ownerId, string root, string url, CancellationToken ct = default)
     {

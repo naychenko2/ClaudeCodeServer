@@ -1,0 +1,144 @@
+{
+  "log": {
+    "level": "warn",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "https",
+        "tag": "dns-remote",
+        "server": "1.1.1.1",
+        "detour": "proxy"
+      },
+      {
+        "type": "udp",
+        "tag": "dns-local",
+        "server": "188.93.16.19"
+      }
+    ],
+    "rules": [
+      {
+        "query_type": ["HTTPS", "SVCB"],
+        "action": "reject"
+      },
+      {
+        "rule_set": ["geosite-ru"],
+        "server": "dns-local"
+      }
+    ],
+    "final": "dns-remote",
+    "strategy": "ipv4_only"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "tun0",
+      "address": ["172.19.0.1/30"],
+      "mtu": 9000,
+      "auto_route": true,
+      "strict_route": true,
+      "route_exclude_address": [
+        "192.168.0.0/16",
+        "127.0.0.0/8",
+        "172.17.0.0/16",
+        "172.18.0.0/16",
+        "172.20.0.0/14",
+        "172.24.0.0/13"
+      ],
+      "stack": "system"
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "selector",
+      "tag": "proxy",
+      "outbounds": ["auto", "DE-fra", "FIN-hel"],
+      "default": "auto",
+      "interrupt_exist_connections": false
+    },
+    {
+      "type": "urltest",
+      "tag": "auto",
+      "outbounds": ["DE-fra", "FIN-hel"],
+      "url": "http://cp.cloudflare.com/generate_204",
+      "interval": "2m",
+      "tolerance": 150,
+      "idle_timeout": "30m",
+      "interrupt_exist_connections": false
+    },
+    {
+      "type": "tuic",
+      "tag": "DE-fra",
+      "server": "79.174.2.67",
+      "server_port": 8444,
+      "uuid": "{TUIC_UUID}",
+      "password": "{TUIC_PASSWORD}",
+      "congestion_control": "bbr",
+      "tls": {
+        "enabled": true,
+        "server_name": "www.microsoft.com",
+        "insecure": true,
+        "alpn": ["h3"]
+      }
+    },
+    {
+      "type": "tuic",
+      "tag": "FIN-hel",
+      "server": "5.61.89.40",
+      "server_port": 8444,
+      "uuid": "{TUIC_UUID}",
+      "password": "{TUIC_PASSWORD}",
+      "congestion_control": "bbr",
+      "tls": {
+        "enabled": true,
+        "server_name": "www.microsoft.com",
+        "insecure": true,
+        "alpn": ["h3"]
+      }
+    },
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "default_domain_resolver": {
+      "server": "dns-local",
+      "strategy": "ipv4_only"
+    },
+    "rules": [
+      { "action": "sniff" },
+      { "protocol": "dns", "action": "hijack-dns" },
+      { "ip_is_private": true, "outbound": "direct" },
+      { "network": "udp", "port": 443, "action": "reject" },
+      { "rule_set": ["geosite-ru", "geoip-ru"], "outbound": "direct" }
+    ],
+    "rule_set": [
+      {
+        "type": "local",
+        "tag": "geosite-ru",
+        "format": "binary",
+        "path": "/var/lib/sing-box/geosite-ru.srs"
+      },
+      {
+        "type": "local",
+        "tag": "geoip-ru",
+        "format": "binary",
+        "path": "/var/lib/sing-box/geoip-ru.srs"
+      }
+    ],
+    "final": "proxy",
+    "auto_detect_interface": true
+  },
+  "experimental": {
+    "cache_file": {
+      "enabled": true,
+      "path": "/var/lib/sing-box/cache.db"
+    },
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090"
+    }
+  }
+}

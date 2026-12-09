@@ -75,15 +75,24 @@ internal sealed class SessionEntry
     public volatile int LastTurnSeq;
     // Планировщик прямо сейчас строит план по вводной (StartTeamWorkAsync обернул
     // CreateTeamPlanAsync). Гард молчаливого тупика по концу хода смотрит сюда: пока
-    // планирование живо, «Planning && WaveNumber == 0» — это работающий планировщик,
+    // планирование живо, «Planning && волна == 0» — это работающий планировщик,
     // а не тупик координатора, и карточка «Координатор не понял вводную» была бы ложной
     // тревогой (прод 2026-08-04: тревога поднялась на живом планировании, а через 28 с
     // пришёл готовый план). Память, а не стор: рестарт сервера убивает сам планировщик,
     // и «планирование живо» после него неправда по определению.
     public volatile bool TeamPlanningInFlight;
+    // Резерв публикации карточки молчаливого тупика (C1c, I5): атомарный pre-claim двух
+    // путей публикации (хук BgAgentDoneMessage и конец хода) — под локом WithTeamState
+    // (SessionStore.TryClaimSilentStall). Стадия с C1c вычисляется, резервировать её
+    // нечем, поэтому резерв — рантайм-метка здесь: ставится claim'ом, снимается
+    // RollbackSilentStallClaim (ОБОИХ исходов публикации: упал — гард снова открыт,
+    // опубликовалась — гард закрыт фактом открытой карточки). Память, а не стор:
+    // рестарт убивает и сам незавершённый claim (карточка не опубликована — гард
+    // поднимет её заново по следующему концу хода).
+    public bool SilentStallClaimed;
     // Момент, когда гард молчаливого тупика (TeamTurnCompletionService) ВПЕРВЫЕ увидел
     // подавление из-за живого async-субагента для текущего захода в stalledStage
-    // (Interview или Planning && WaveNumber == 0). Задача b63fd8ea: без потолка длительности
+    // (Interview или Planning && волна == 0). Задача b63fd8ea: без потолка длительности
     // подавление висело бессрочно — фоновый агент с heartbeat'ами мог не доводить
     // координатора до маркера часами. Метка сбрасывается, как только async-агент уходит
     // (HasPendingBg == false): следующий всплеск фоновой активности считается с нуля,
@@ -255,6 +264,14 @@ internal sealed class SessionEntry
     // Под PendingLock: читают его потоки MCP-вызовов.
     public TurnDelegationState RunDelegation;
     public TurnDelegationState SubmitDelegation;
+    // Ф1 (orchestrator-guard): признаки хода-реакции на доклад задачи фичи. TaskId — задача,
+    // по которой ход поднимался (едет через очередь: QueuedMessage.ReportTaskId); WindowStart —
+    // момент постановки хода в очередь (QueuedMessage.EnqueuedAt), нижняя граница окна для
+    // проверки «изменения задач фичи за время хода» по журналу фичи. Записывает NoteRunDelegation
+    // при старте хода, читает и гасит TurnCompletion на терминале хода (публикация события
+    // turn/delegator-reaction); на обычных ходах — null. Не персистится.
+    public string? ReportReactionTaskId;
+    public DateTime? ReportReactionWindowStart;
     // Актор хода (S2a-1): 1:1 с делегированием, те же замок и правила жизни. SubmitActor — актор
     // идущей подачи, RunActor — «липкий» актор прогона, пока живы его фоновые агенты. null —
     // не записан; UnknownActor — подача без инициатора (fail-closed). Под PendingLock.
@@ -444,7 +461,13 @@ public record QueuedMessage(
     // продуктовую историю при приёме. Дописывающая доставка (RepairSteerAsync) не вправе
     // снимать новую: при записанной истории дописанный баллон разъехался бы с ней на F5.
     // 0 — метка приёма неизвестна (записи прежнего формата): дописка берёт своё время.
-    long IntakeTimestampMs = 0);
+    long IntakeTimestampMs = 0,
+    // Ф1 (orchestrator-guard): задача, по которой поднимался ход-реакция на доклад. Ставит
+    // TaskExecutionService.ReportToDelegatorAsync, доставляет DeliverPendingAsync — признак
+    // доезжает до старта хода (NoteRunDelegation) и до его конца (публикация события
+    // turn/delegator-reaction). null — не ход-реакция. null у старых pending.json читается
+    // как раньше: поле дописано в конец формата, совместимо.
+    string? ReportTaskId = null);
 
 // Вид ожидающего сообщения. Report отделён от Agent: при активном цикле «до готово» Report
 // будит ждущий цикл (как User), а обычные Agent-сообщения посторонних агентов продолжают

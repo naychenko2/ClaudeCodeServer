@@ -134,7 +134,8 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
     public async Task TurnWire_OutcomeSuccess_ШтабРазбираетХодРовноОдинРаз()
     {
         var (session, _, _) = await MakeInterviewStabAsync("wire-success");
-        _sut.GetById(session.Id)!.TeamImplement!.Stage.Should().Be(TeamImplementStage.Interview);
+        // C1c (I5): стадия вычисляется — штаб-фича с Phase=Interview → проекция Interview.
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Interview);
 
         await DriveOneTeamTurnAsync(_sut, session.Id, 7, "success",
             "Без маркера и без волн это молчаливый тупик интервью.", failed: false);
@@ -374,109 +375,13 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
             "чужой ключ события не тронул план по своему ключу — изоляция по TurnSeq");
     }
 
-    [Fact]
-    public async Task RestoreWaveWatchdog_OutcomeInterrupted_ВосстанавливаетОтсечкиСторожа()
-    {
-        // interrupted — ExitedMessage доезжает downstream (SettleAsync; fallback на 648
-        // для гонки), и шим обязан вернуть отсечки сторожа. Старая ветка в OnMessageAsync
-        // на 9441 делала это синхронно — теперь на шине.
-        var (session, _, _) = await MakeStabInWaveWithPausedWatchdogAsync("rww-interrupted");
-        var before = _sut.GetById(session.Id)!.TeamImplement!.WaveStartedAt;
-        before.Should().BeNull("предусловие: сторож погашен");
-
-        await PublishTurnCompletedForWaveAsync(_sut, session.Id, 7, "interrupted");
-
-        var after = await GetWaveStartedAtAsync(_sut, session.Id);
-        after.Should().NotBeNull(
-            "interrupted — ExitedMessage доезжает, шим должен восстановить отсечки сторожа");
-    }
-
-    [Fact]
-    public async Task RestoreWaveWatchdog_OutcomeCrashed_ВосстанавливаетОтсечкиСторожа()
-    {
-        // crashed — путь двоится (SettleAsync vs FailClosedAsync), на шине различить нельзя,
-        // но RestoreWaveWatchdogIfPaused сам гейтится no-op по стадии/волне. Сторож должен
-        // восстановиться, потому что чаще всего crashed идёт через SettleAsync с задержанным
-        // ExitedMessage — а FailClosedAsync на этом стенде не воспроизвести без провальной
-        // попытки доставки. Этот тест проверяет, что шим НЕ молчит на crashed глобально:
-        // если восстановление не происходит — путь сломан.
-        var (session, _, _) = await MakeStabInWaveWithPausedWatchdogAsync("rww-crashed");
-
-        await PublishTurnCompletedForWaveAsync(_sut, session.Id, 7, "crashed");
-
-        var after = await GetWaveStartedAtAsync(_sut, session.Id);
-        after.Should().NotBeNull(
-            "crashed — ExitedMessage доезжает в SettleAsync-варианте, шим восстанавливает сторож; "
-            + "для FailClosedAsync-варианта сам RestoreWaveWatchdogIfPaused гейтится no-op");
-    }
-
-    [Fact]
-    public async Task RestoreWaveWatchdog_OutcomeCancelled_СторожНеТрогает()
-    {
-        // cancelled — return до SettleAsync, downstream ничего не получает. Старая ветка на
-        // ExitedMessage здесь не срабатывала (ExitedMessage не приходил) — и новая не должна.
-        var (session, _, _) = await MakeStabInWaveWithPausedWatchdogAsync("rww-cancelled");
-
-        await PublishTurnCompletedForWaveAsync(_sut, session.Id, 7, "cancelled");
-
-        // Достаточно одной проверки после паузы — на cancelled шим молча возвращается.
-        await Task.Delay(500);
-        var after = _sut.GetById(session.Id)!.TeamImplement!.WaveStartedAt;
-        after.Should().BeNull(
-            "cancelled — downstream ничего не получает, отсечки сторожа восстанавливать нечем");
-    }
-
-    [Fact]
-    public async Task RestoreWaveWatchdog_OutcomeSuccess_ВосстанавливаетОтсечкиСторожа()
-    {
-        // success — путь через HandleTeamTurnEndAsync, который и до этой правки звал
-        // RestoreWaveWatchdogIfPaused на 7593. Тест проверяет, что штатный путь жив.
-        var (session, _, _) = await MakeStabInWaveWithPausedWatchdogAsync("rww-success");
-
-        await DriveOneTeamTurnAsync(_sut, session.Id, 7, "success",
-            "Координатор ответил без маркера, волна не закрыта.", failed: false);
-
-        var after = await GetWaveStartedAtAsync(_sut, session.Id);
-        after.Should().NotBeNull(
-            "success — HandleTeamTurnEndAsync зовёт RestoreWaveWatchdogIfPaused на 7593; "
-            + "это поведение не должно было сломаться переездом");
-    }
-
-    [Fact]
-    public async Task RestoreWaveWatchdog_OutcomeFailed_ВосстанавливаетОтсечкиСторожа()
-    {
-        var (session, _, _) = await MakeStabInWaveWithPausedWatchdogAsync("rww-failed");
-
-        await DriveOneTeamTurnAsync(_sut, session.Id, 7, "failed",
-            "Ход упал, координатор не смог ответить.", failed: true);
-
-        var after = await GetWaveStartedAtAsync(_sut, session.Id);
-        after.Should().NotBeNull("failed — путь через HandleTeamTurnEndAsync восстанавливает сторож");
-    }
-
-    [Fact]
-    public async Task RestoreWaveWatchdog_OutcomeEgressDown_ВосстанавливаетОтсечкиСторожа()
-    {
-        var (session, _, _) = await MakeStabInWaveWithPausedWatchdogAsync("rww-egress");
-
-        await DriveOneTeamTurnAsync(_sut, session.Id, 7, "egress_down",
-            "Канал наружу недоступен.", failed: true);
-
-        var after = await GetWaveStartedAtAsync(_sut, session.Id);
-        after.Should().NotBeNull("egress_down — путь через HandleTeamTurnEndAsync восстанавливает сторож");
-    }
-
-    [Fact]
-    public async Task RestoreWaveWatchdog_OutcomeLocalDown_ВосстанавливаетОтсечкиСторожа()
-    {
-        var (session, _, _) = await MakeStabInWaveWithPausedWatchdogAsync("rww-local");
-
-        await DriveOneTeamTurnAsync(_sut, session.Id, 7, "local_down",
-            "Локальный движок не поднялся.", failed: true);
-
-        var after = await GetWaveStartedAtAsync(_sut, session.Id);
-        after.Should().NotBeNull("local_down — путь через HandleTeamTurnEndAsync восстанавливает сторож");
-    }
+    // C1c (I5): тесты сторожа волн по отсечкам
+    // (RestoreWaveWatchdog_Outcome{Interrupted,Crashed,Cancelled,Success,Failed,EgressDown,LocalDown})
+    // УДАЛЕНЫ — сторож по отсечкам удалён по построению: WaveStartedAt/WaveActivityAt больше
+    // не хранятся, активность вычисляется из UpdatedAt задач и ходов (TeamStageReader.ReadWave
+    // .LastActivityAt, BuildWaveSnapshot). RestoreWaveWatchdogIfPaused — no-op с гардом
+    // (SessionManager.cs:2200): восстанавливать отсечки нечего, наблюдаемого «сторож
+    // восстановился» больше нет. Гард «нет TeamImplement — шим молчит» сохранён (тест ниже).
 
     [Fact]
     public async Task RestoreWaveWatchdog_НетTeamImplement_InterruptedМолчит()
@@ -496,28 +401,11 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         await Task.Delay(200);
     }
 
-    [Fact]
-    public async Task RestoreWaveWatchdog_ЗакрытаяВолна_InterruptedНеТрогает()
-    {
-        // Гард самого RestoreWaveWatchdogIfPaused: если волна уже закрыта
-        // (ClosedWave >= WaveNumber), отсечки возвращать нечего. interrupted приходит,
-        // шим зовёт метод, метод сам гейтится no-op.
-        var (session, _, _) = await MakeStabInWaveWithPausedWatchdogAsync("rww-closed");
-        ((ITeamRunState)_sut).WithTeamState(session.Id, t =>
-        {
-            t.WaveNumber = 2;
-            t.ClosedWave = 2; // волна уже закрыта
-            t.WaveStartedAt = null; // но отсечки всё ещё погашены
-            return true;
-        });
-
-        await PublishTurnCompletedForWaveAsync(_sut, session.Id, 7, "interrupted");
-
-        await Task.Delay(500);
-        var after = _sut.GetById(session.Id)!.TeamImplement!.WaveStartedAt;
-        after.Should().BeNull(
-            "ClosedWave >= WaveNumber — гард RestoreWaveWatchdogIfPaused не возвращает отсечки");
-    }
+    // C1c (I5): RestoreWaveWatchdog_ЗакрытаяВолна_InterruptedНеТрогает УДАЛЁН — гард
+    // «закрытая волна (ClosedWave >= WaveNumber) — отсечки не возвращаем» провернял
+    // хранимыми волновыми полями, которых больше нет; RestoreWaveWatchdogIfPaused — no-op
+    // (открытость волны теперь читается из снимка step-задач, ReadWave.HasOpenWave, но
+    // восстанавливать нечего — наблюдаемого эффекта у гарда нет).
 
     [Fact]
     public async Task SetTeamImplement_Включение_СоздаётСостояниеСДефолтамиИШлётWs()
@@ -526,12 +414,22 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
 
         var updated = await _sut.SetTeamImplementAsync(session.Id, enabled: true, userId: TestUserId);
 
+        // C1c (I5): в тестовом хосте эпик не стартует (шов FeatureStarts null) — FeatureId=null,
+        // легаси-штаб, и проекция стадии возвращает Idle. Прод-путь при включении стартует фичу.
+        // Заводим штаб-фичу ВРУЧНУЮ (тот же приём, что в MakeTeamStabAsync) и включаем режим
+        // повторно (M4: правка настроек поверх активного режима, Phase не сбрасывается) —
+        // стадия бейджа вычисляется из фактов: Phase=Interview → Interview (правило 2 проекции).
+        var epic = CreateEpic(session.ProjectId!, session.Id);
+        ((ITeamRunState)_sut).WithTeamState(session.Id, t => { t.FeatureId = epic.Id; return true; });
+        updated = await _sut.SetTeamImplementAsync(session.Id, enabled: true, userId: TestUserId);
+
         var ti = updated!.TeamImplement;
         ti.Should().NotBeNull();
-        ti!.Stage.Should().Be(TeamImplementStage.Interview,
+        // C1c (I5): стадия не хранится — факт разговорная фаза; включение открывает Interview.
+        ti!.Phase.Should().Be(TeamImplementPhase.Interview,
             "волна 3: по спеке Э8 первая стадия итерации — интервью, а не планирование");
         ti.AutoWaves.Should().BeTrue("авто-волны включены по умолчанию");
-        ti.WaveNumber.Should().Be(0);
+        ReadWaveSnapshot(session.Id).WaveNumber.Should().Be(0, "волна не стартовала — step-задач нет");
         ti.ExecutorPersonaIds.Should().BeEmpty("пустой список = вся команда проекта");
         // Потолки бюджета из плана
         ti.Budget.MaxTasks.Should().Be(12);
@@ -541,8 +439,8 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         ti.Budget.MaxWakeups.Should().Be(10, "дефолт потолка срочных пробуждений координатора агентом");
         // Поля «израсходовано» стартуют с нуля
         ti.Budget.TasksUsed.Should().Be(0);
-        // Рассылка WS-события режима
-        var msg = Sent<TeamImplementMessage>().Single();
+        // Рассылка WS-события режима (последняя — после заведения штаб-фичи)
+        var msg = Sent<TeamImplementMessage>().Last();
         msg.Type.Should().Be("team_implement");
         msg.Active.Should().BeTrue();
         msg.Stage.Should().Be("interview");
@@ -622,12 +520,15 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
     {
         var session = await MakeStabForModeAsync("ti-auto");
         await _sut.SetTeamImplementAsync(session.Id, enabled: true, autoWaves: true, userId: TestUserId);
+        // C1c (I5): штаб-фича — стадия вычисляется проекцией (Phase=Interview → правило 2).
+        var epic = CreateEpic(session.ProjectId!, session.Id);
+        ((ITeamRunState)_sut).WithTeamState(session.Id, t => { t.FeatureId = epic.Id; return true; });
 
         var updated = await _sut.SetTeamImplementAutoAsync(session.Id, autoWaves: false, userId: TestUserId);
 
         var ti = updated!.TeamImplement!;
         ti.AutoWaves.Should().BeFalse("флаг переключён на ходу");
-        ti.Stage.Should().Be(TeamImplementStage.Interview, "сама стадия не тронута");
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Interview, "сама стадия не тронута");
         _sut.GetById(session.Id)!.TeamImplement.Should().NotBeNull("режим остался активен");
     }
 
@@ -637,12 +538,10 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
     public async Task SetTeamImplement_ВыключениеПосредиВолны_ОставляетСледВЛенте()
     {
         var (session, _, _) = await MakeTeamStabAsync("ti-off-midwave");
-        ((ITeamRunState)_sut).WithTeamState(session.Id, t =>
-        {
-            t.WaveNumber = 1;
-            t.ClosedWave = 0; // волна ещё не закрыта
-            return true;
-        });
+        // C1c (I5): открытая волна — ФАКТ, а не хранимое поле: незакрытая step-задача
+        // (ReadWave.HasOpenWave), номер волны — из снимка задач (уровень 1 → «волны 1»).
+        var featureId = _sut.GetById(session.Id)!.TeamImplement!.FeatureId!;
+        CreateStep(session.ProjectId!, featureId, session.Id, "шаг волны");
 
         await _sut.SetTeamImplementAsync(session.Id, enabled: false, userId: TestUserId);
 
@@ -655,7 +554,7 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
     public async Task SetTeamImplement_ВыключениеБезЖивойВолны_НичегоНеПишетВЛенту()
     {
         var (session, _, _) = await MakeTeamStabAsync("ti-off-idle");
-        // Дефолт: WaveNumber == 0 — волна ещё не стартовала
+        // C1c (I5): дефолт — step-задач нет, ReadWave.HasOpenWave == false: волна не стартовала.
 
         await _sut.SetTeamImplementAsync(session.Id, enabled: false, userId: TestUserId);
 
@@ -698,8 +597,9 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         {
             TeamImplement = new SessionTeamImplement
             {
-                Stage = TeamImplementStage.Wave,
-                WaveNumber = 2,
+                // C1c (I5): стадия и волна не хранятся — единственное хранимое поле фазы Phase
+                // (контракт старых полей в SessionSerializationTests).
+                Phase = TeamImplementPhase.Confirming,
                 AutoWaves = false,
                 ExecutorPersonaIds = ["a", "b"],
                 Budget = new TeamImplementBudget { TasksUsed = 3, WavesUsed = 1 },
@@ -715,8 +615,7 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         json.Should().Contain("AutoWaves", "флаг авто персистентен");
         var ti = restored.TeamImplement!;
         ti.Should().NotBeNull();
-        ti.Stage.Should().Be(TeamImplementStage.Wave);
-        ti.WaveNumber.Should().Be(2);
+        ti.Phase.Should().Be(TeamImplementPhase.Confirming);
         ti.AutoWaves.Should().BeFalse();
         ti.ExecutorPersonaIds.Should().Equal("a", "b");
         ti.Budget.TasksUsed.Should().Be(3);
@@ -736,7 +635,8 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
             Mode = ClaudeMode.Plan,
             TeamImplement = new SessionTeamImplement
             {
-                Stage = TeamImplementStage.Interview,
+                // C1c (I5): хранимая фаза интервью — Phase (стадия вычисляется из неё).
+                Phase = TeamImplementPhase.Interview,
                 SavedMode = ClaudeMode.Auto,
                 PlanVersion = 1,
                 ApprovedPlanVersion = 0,
@@ -753,7 +653,7 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
 
         var ti = restored.TeamImplement!;
         restored.Mode.Should().Be(ClaudeMode.Plan);
-        ti.Stage.Should().Be(TeamImplementStage.Interview);
+        ti.Phase.Should().Be(TeamImplementPhase.Interview);
         ti.SavedMode.Should().Be(ClaudeMode.Auto, "иначе селектор режима после рестарта разблокировался бы посреди интервью");
         ti.PlanVersion.Should().Be(1);
         ti.InterviewRounds.Should().Be(1, "иначе лимит раундов обнулился бы и координатор мог бы спрашивать заново");
@@ -788,9 +688,9 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         card.Plan.Subtasks.Should().HaveCount(2);
 
         // Режим перешёл в стадию подтверждения и запомнил карточку
-        var ti = _sut.GetById(session.Id)!.TeamImplement!;
-        ti.Stage.Should().Be(TeamImplementStage.Confirming);
-        ti.PlanCardId.Should().Be(plan.Id);
+        // C1c (I5): стадия вычисляется — CreateTeamPlanAsync ставит Phase=Confirming (правило 4).
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Confirming);
+        _sut.GetById(session.Id)!.TeamImplement!.PlanCardId.Should().Be(plan.Id);
     }
 
     // --- «Замысел в карточке и полный план файлом» (решение владельца 2026-08-02) ---
@@ -888,12 +788,14 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         plan1.Plan.PlanFilePath.Should().NotBeNull().And.EndWith("iter1/plan-v1.md");
         await _sut.RespondTeamPlanAsync(session.Id, plan1.PlanId, TeamPlanDecision.Run, userId: TestUserId);
 
-        // Волна отработала, проверка подведена — режим ждёт следующую вводную (как MakeIdleStabAsync)
+        // C1c (I5): после «Запустить» режим уже в ожидании — WaveStarter-хук не навешан,
+        // step-задач нет, Phase=None → проекция Idle (тот же факт, что у MakeIdleStabAsync).
+        // Хранимой стадии больше нет: «Итерация завершена» подводит итог из Checking
+        // (final/review-задача не Done), а сюда приходить нечему — ходы ниже no-op.
         await _sut.HandleTeamTurnEndAsync(session.Id, "итог: всё готово", failed: false);
-        _sut.GetById(session.Id)!.TeamImplement!.Stage = TeamImplementStage.Checking;
         await _sut.HandleTeamTurnEndAsync(session.Id,
             "Итерация завершена: 2 задачи, проверка пройдена", failed: false);
-        _sut.GetById(session.Id)!.TeamImplement!.Stage.Should().Be(TeamImplementStage.Idle);
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Idle);
 
         // Вторая вводная — новый запрос в том же чате, то же имя чата (слаг папки не меняется)
         SetAdditionalPlannerAnswer(backend);
@@ -1052,7 +954,8 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         updated.Approved.Should().BeNull("карточка ещё не решена");
         var last = Sent<TeamPlanMessage>().Last();
         last.Resolved.Should().BeFalse();
-        _sut.GetById(session.Id)!.TeamImplement!.Stage.Should().Be(TeamImplementStage.Confirming);
+        // C1c (I5): стадия вычисляется — Reassign не трогает фазу (Confirming, правило 4).
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Confirming);
     }
 
     [Fact]
@@ -1075,6 +978,17 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         var (session, backend, frontend) = await MakeTeamStabAsync("ti-run");
         SetPlannerAnswer(backend, frontend);
         var (plan, _) = await _sut.CreateTeamPlanAsync(session.Id, "Экспорт", TestUserId);
+        // C1c (I5): волна вычисляется — настоящая раздача (WaveStarter, в бою его вешает
+        // TeamWaveService) создаёт step-задачи, и стадия Wave считается проекцией (правило 5).
+        // План на 2 волны: хук заводит две step-задачи (вторая — после первой), снимок даёт
+        // PlannedWaves=2 (два уровня графа after), а не потолок бюджета.
+        _sut.TeamHandlers.WaveStarter = (s, p, _) =>
+        {
+            var fid = s.TeamImplement!.FeatureId!;
+            var step1 = CreateStep(s.ProjectId!, fid, s.Id, "шаг волны 1");
+            CreateStep(s.ProjectId!, fid, s.Id, "шаг волны 2", after: step1.Id);
+            return Task.CompletedTask;
+        };
 
         var updated = await _sut.RespondTeamPlanAsync(session.Id, plan!.Id, TeamPlanDecision.Run,
             userId: TestUserId);
@@ -1083,11 +997,12 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         var last = Sent<TeamPlanMessage>().Last();
         last.Resolved.Should().BeTrue();
         last.Approved.Should().BeTrue();
-        var ti = _sut.GetById(session.Id)!.TeamImplement!;
-        ti.Stage.Should().Be(TeamImplementStage.Wave);
-        // Плановое число волн — из плана, а не из потолка бюджета: бейдж покажет «из 2», а не «из 4»
-        ti.PlannedWaves.Should().Be(2);
-        ti.Budget.MaxWaves.Should().Be(4, "потолок бюджета к плановому числу волн отношения не имеет");
+        // Плановое число волн — из графа step-задач, а не из потолка бюджета: бейдж покажет
+        // «из 2», а не «из 4».
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Wave);
+        ReadWaveSnapshot(session.Id).PlannedWaves.Should().Be(2);
+        _sut.GetById(session.Id)!.TeamImplement!.Budget.MaxWaves
+            .Should().Be(4, "потолок бюджета к плановому числу волн отношения не имеет");
     }
 
     [Fact]
@@ -1117,7 +1032,9 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         await _sut.RespondTeamPlanAsync(session.Id, plan!.Id, TeamPlanDecision.Cancel, userId: TestUserId);
 
         called.Should().BeFalse();
-        _sut.GetById(session.Id)!.TeamImplement!.PlannedWaves.Should().Be(0);
+        // C1c (I5): плановое число волн вычисляется из снимка step-задач — отмена волн
+        // не раздавала, step-задач нет → PlannedWaves=0.
+        ReadWaveSnapshot(session.Id).PlannedWaves.Should().Be(0);
     }
 
     [Fact]
@@ -1131,9 +1048,13 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
             userId: TestUserId);
 
         updated!.Approved.Should().BeFalse();
-        var ti = _sut.GetById(session.Id)!.TeamImplement!;
-        ti.Stage.Should().Be(TeamImplementStage.Planning);
-        ti.PlanCardId.Should().BeNull("отменённая карточка не остаётся текущей");
+        // C1c (I5): стадия вычисляется. После отмены: карточка погашена (PlanCardId=null),
+        // Phase=None, фактов планирования нет (planningInFlight=false, задач нет) → проекция
+        // возвращает Idle — режим ждёт новую вводную, а перепланирование запускается новой
+        // вводной (маркером работы), а не хранимой стадией «Planning». План-режим (SavedMode)
+        // при отмене сохраняется — штаб может перепланироваться.
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Idle);
+        _sut.GetById(session.Id)!.TeamImplement!.PlanCardId.Should().BeNull("отменённая карточка не остаётся текущей");
     }
 
     [Fact]
@@ -1147,15 +1068,29 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
             userId: "another-user");
 
         updated.Should().BeNull();
-        _sut.GetById(session.Id)!.TeamImplement!.Stage.Should().Be(TeamImplementStage.Confirming);
+        // C1c (I5): чужой владелец не ответил на карточку — фаза не тронута (Confirming).
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Confirming);
     }
 
     [Fact]
     public async Task RespondTeamPlan_ПослеРестарта_ПланПоднимаетсяСДискаИВолнаРаздаётся()
     {
         var (session, plan) = await MakeRestartedStabWithPlanAsync("ti-plan-restart");
+        // C1c (I5): хелпер не стартует эпик (шов FeatureStarts null) — FeatureId=null,
+        // легаси-штаб, стадия у него всегда Idle. Заводим штаб-фичу ВРУЧНУЮ (тот же приём,
+        // что в MakeTeamStabAsync): стадия — вычисленная проекция от фазы и фактов.
+        var epic = CreateEpic(session.ProjectId!, session.Id);
+        ((ITeamRunState)_sut).WithTeamState(session.Id, t => { t.FeatureId = epic.Id; return true; });
         TeamImplementPlan? handed = null;
-        _sut.TeamHandlers.WaveStarter = (_, p, _) => { handed = p; return Task.CompletedTask; };
+        _sut.TeamHandlers.WaveStarter = (s, p, _) =>
+        {
+            handed = p;
+            // C1c (I5): волна вычисляется — раздача создаёт step-задачу, стадия Wave
+            // считается проекцией (правило 5), а не записанной стадией.
+            var fid = s.TeamImplement!.FeatureId!;
+            CreateStep(s.ProjectId!, fid, s.Id, "шаг волны");
+            return Task.CompletedTask;
+        };
 
         var updated = await _sut.RespondTeamPlanAsync(session.Id, plan.Id, TeamPlanDecision.Run,
             userId: TestUserId);
@@ -1164,7 +1099,7 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         updated!.Approved.Should().BeTrue();
         handed.Should().NotBeNull();
         handed!.Id.Should().Be(plan.Id, "волна раздаётся по плану, поднятому с диска");
-        _sut.GetById(session.Id)!.TeamImplement!.Stage.Should().Be(TeamImplementStage.Wave);
+        ReadStage(session.Id).Should().Be(TeamImplementStage.Wave);
 
         // Решение записано в историю: карточка погашена и повторный клик волну не удвоит
         var history = await _sut.GetHistoryAsync(session.Id);

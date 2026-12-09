@@ -99,7 +99,11 @@ public sealed class BuiltinMcpContexts
         var apiUrl = _endpoint.ResolveTasksApiUrl(ownerId);
         return new TasksMcpContext(apiUrl, () => _endpoint.GetServiceToken(ownerId), projectId,
             extraIds.Count > 0 ? extraIds : null, extraReadOnly.Count > 0 ? extraReadOnly : null,
-            UseHttp: _endpoint.HttpEndpointUsable(apiUrl));
+            UseHttp: _endpoint.HttpEndpointUsable(apiUrl),
+            // Задача 30f6a219: пояс пользователя для подсказки промпта хода (ClaudeSession tasksHint).
+            // Ленивый резолв UserStore — прямой замкнул бы граф синглтонов (как McpToolsetRegistry);
+            // у ребёнка/container-пользователя User.TimeZone свой — берём по владельцу сессии.
+            UserTimeZone: _services?.GetService<ClaudeHomeServer.Services.UserStore>()?.GetById(ownerId)?.TimeZone);
     }
 
     // Решение «даём ли персоне сервер заметок» — близнец TasksMcpEnabled, только без

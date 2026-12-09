@@ -354,6 +354,11 @@ public class LlmModelConfig
     // Значение в каталоге моделей (хранится в Session.Model)
     public string Id { get; set; } = "";
     public string DisplayName { get; set; } = "";
+    // Короткое собственное имя модели для строки пикера (Андрей, 08.12.2026): «Opus»,
+    // «MiniMax M4», «GLM 5.3» — без роли и имени провайдера. DisplayName остаётся
+    // «Роль (Провайдер)» — из него класс/тип серым; пусто — фронт берёт прежнюю
+    // эвристику (имя из подписи либо описание).
+    public string? Name { get; set; }
     // Короткое задаче-ориентированное описание для UI (для каких задач модель).
     // У Claude приходит из CLI; у сторонних API его нет — задаём здесь.
     public string? Description { get; set; }

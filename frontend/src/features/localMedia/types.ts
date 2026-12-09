@@ -1,7 +1,6 @@
 // Домен «Поставщик медиа» (ADR-043): режим поставщика картинок площадки.
-// Ручки — GET/POST api/admin/local-media/* контроллера LocalMediaAdminController (К4),
-// только JWT + роль admin. Редактирования в v1 нет (ADR-043 §2: режим и ключ правятся
-// в файлах на сервере площадки) — секция показывает значения и проверяет связь.
+// Ручки — GET/PUT api/admin/local-media/settings и POST .../check контроллера
+// LocalMediaAdminController (К4, запись — К11), только JWT + роль admin.
 
 // Текущие настройки поставщика. keyMasked — ТОЛЬКО маска (хвост ключа): сам ключ
 // наружу не выезжает ни здесь, ни в логах тихого клиента (К4).
@@ -11,6 +10,16 @@ export interface LocalMediaProviderSettingsView {
   gatewayUrl: string;
   // «••••» + до 4 последних символов; null — ключ не задан
   keyMasked: string | null;
+}
+
+// Тело PUT /settings: полный снимок режима и адреса; ключ — триада «пусто = не менять /
+// непусто = сохранить / clearKey = сбросить» (фронт текущий ключ не знает). key и clearKey
+// вместе не отправляются — бэк отвечает 400 на противоречие
+export interface LocalMediaProviderSettingsUpdate {
+  mode: string;
+  gatewayUrl: string;
+  key?: string;
+  clearKey?: boolean;
 }
 
 // POST api/admin/local-media/check: health + capabilities шлюза. HTTP всегда 200 —

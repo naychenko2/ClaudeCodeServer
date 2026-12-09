@@ -1,19 +1,18 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { C, FS, R, SP } from '../../lib/design';
 import { api } from '../../lib/api';
-import { Button, Field, TextField } from '../../components/ui';
+import { Button, Field, Select, TextField } from '../../components/ui';
 import type { LocalMediaCheckResult, LocalMediaProviderSettingsView } from '../../types';
 
-// Секция «Поставщик картинок» вкладки «Применение» (ADR-043, рядом с ImageGenSection):
-// откуда инстанс берёт ЛОКАЛЬНЫЕ картинки — со своего ComfyUI (comfy), через шлюз медиа
-// другого инстанса (gateway) или ниоткуда (off). Только просмотр + «Проверить связь»:
-// запись (PUT api/admin/local-media/settings) — отдельный бэкенд-шаг К11, до него режим
-// и адрес задаются в data/local-media-provider.json, ключ — в секретном
-// data/local-media-provider-secret.json, поэтому поля только для чтения. Ключ наружу
-// не выезжает: GET отдаёт только маску (хвост), «Проверить связь» возвращает ok:true
-// с каталогом шлюза или ok:false с причиной по-русски. Не-админам секция не рисуется:
-// ручки api/admin/local-media/* admin-only, показывать им заглушку 403 бессмысленно
-// (как у MediaGatewaySection).
+// Секция «Поставщик картинок» вкладки «Применение» (ADR-043): откуда инстанс берёт
+// ЛОКАЛЬНЫЕ картинки — со своего ComfyUI (comfy), через шлюз медиа другого инстанса
+// (gateway) или ниоткуда (off). Запись — PUT api/admin/local-media/settings: полный
+// снимок режима и адреса плюс триада ключа «пусто = не менять / непусто = сохранить /
+// clearKey = сбросить». Ключ наружу не выезжает: в снимке только маска (хвост), поле
+// ключа write-only — полный ключ есть только в том PUT, которым его задают. «Проверить
+// связь» возвращает ok:true с каталогом шлюза или ok:false с причиной по-русски.
+// Не-админам секция не рисуется: ручки api/admin/local-media/* admin-only, показывать
+// им заглушку 403 бессмысленно (как у MediaGatewaySection).
 
 // Человекочитаемая подпись и описание режима — константы LocalMediaProviderSettings на бэке.
 const MODES: Record<string, { title: string; desc: string }> = {
@@ -52,15 +51,40 @@ export function LocalMediaProviderSection({ isAdmin, titleStyle }: {
   titleStyle: CSSProperties;
 }) {
   const [settings, setSettings] = useState<LocalMediaProviderSettingsView | null | undefined>(undefined);
+  // Черновик формы: режим, адрес, новый ключ (write-only) и пометка сброса. Ресинкится
+  // из снимка в useEffect ниже — и при загрузке, и после успешного PUT
+  const [draftMode, setDraftMode] = useState('');
+  const [draftUrl, setDraftUrl] = useState('');
+  const [draftKey, setDraftKey] = useState('');
+  const [clearKey, setClearKey] = useState(false);
+  const [saving, setSaving] = useState(false);
+  // Ошибка 400 от бэка — дословно; локальные — по полям
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [urlError, setUrlError] = useState<string | null>(null);
+  const [keyError, setKeyError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [check, setCheck] = useState<LocalMediaCheckResult | null>(null);
+
+  // Ресинк черновика из свежего снимка: и при первой загрузке, и после успешного PUT
+  // (ответ PUT — сам снимок, отдельный GET не нужен). Набранный черновик при этом
+  // обнуляется — это ок: он уже применён
+  useEffect(() => {
+    if (!settings) return;
+    setDraftMode(settings.mode);
+    setDraftUrl(settings.gatewayUrl);
+    setDraftKey('');
+    setClearKey(false);
+  }, [settings]);
 
   useEffect(() => {
     if (!isAdmin) return;
     let alive = true;
     api.localMedia.settings()
       .then(s => { if (alive) setSettings(s); })
-      .catch(() => { if (alive) setSettings(null); });
+      .catch(() => {
+        // Снимок не приехал — заглушка «не удалось получить»
+        if (alive) setSettings(null);
+      });
     return () => { alive = false; };
   }, [isAdmin]);
 
@@ -80,9 +104,47 @@ export function LocalMediaProviderSection({ isAdmin, titleStyle }: {
     }
   }
 
-  const mode = settings?.mode ?? '';
-  const modeInfo = MODES[mode] ?? { title: mode || '—', desc: 'Незнакомый режим — см. логи сервера.' };
-  const gatewayMode = mode === 'gateway';
+  async function save() {
+    // Локальная валидация ловит только очевидную пустоту (gateway без адреса и без
+    // ключа вообще); всё остальное — за бэком: его 400 показываем дословно. Сценарий
+    // gateway+clearKey сюда не попадает: бэк такой PUT всегда отклоняет (инвариант
+    // «gateway ⇒ ключ есть»), и дословный текст подскажет админу сменить режим
+    if (draftMode === 'gateway' && !draftUrl.trim()) {
+      setUrlError('Укажите адрес шлюза');
+      return;
+    }
+    if (draftMode === 'gateway' && !clearKey && !draftKey.trim() && !settings?.keyMasked) {
+      setKeyError('Для режима «Шлюз медиа» нужен ключ инсталляции');
+      return;
+    }
+    setSaving(true);
+    setSaveError(null);
+    try {
+      // Ровно одно из key/clearKey или ни одного: противоречие бэк отклоняет 400
+      const body: { mode: string; gatewayUrl: string; key?: string; clearKey?: boolean } =
+        { mode: draftMode, gatewayUrl: draftUrl.trim() };
+      if (clearKey) body.clearKey = true;
+      else if (draftKey.trim()) body.key = draftKey.trim();
+      const fresh = await api.localMedia.saveSettings(body);
+      // Ответ — свежий снимок: setSettings сам запускает ресинк черновика
+      setSettings(fresh);
+    } catch (e) {
+      // request кладёт err.error дословно в message: тексты 400 бэка — по-русски
+      setSaveError(e instanceof Error ? e.message : 'Не удалось сохранить настройки.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const modeInfo = MODES[draftMode] ?? { title: draftMode || '—', desc: 'Незнакомый режим — см. логи сервера.' };
+  const gatewayMode = draftMode === 'gateway';
+  // Кнопка сброса: ключ есть и новый не вводят — введённый важнее пометки сброса
+  const canClearKey = !!settings?.keyMasked && !draftKey.trim();
+  const keyPlaceholder = clearKey
+    ? 'ключ будет сброшен при сохранении'
+    : settings?.keyMasked
+      ? `Оставить прежний (${settings.keyMasked})`
+      : 'Ввести новый ключ';
 
   return (
     <div>
@@ -93,9 +155,9 @@ export function LocalMediaProviderSection({ isAdmin, titleStyle }: {
       }}>
         <div style={{ fontSize: FS.xs, color: C.textMuted, lineHeight: 1.45 }}>
           Откуда сервер берёт локальные картинки (аватары персон и правка картинок на локальных
-          моделях). Поля ниже — только для просмотра: режим, адрес и ключ настраиваются
-          в админке сервера (сейчас — файлами на ВМ: data/local-media-provider.json,
-          ключ — в data/local-media-provider-secret.json).
+          моделях). Режим и адрес сохраняются кнопкой «Сохранить». Ключ наружу не выезжает —
+          видно только хвост: пустое поле не меняет ключ, ввод заменяет его, «Сбросить ключ»
+          удаляет при сохранении.
         </div>
 
         {settings === undefined && (
@@ -107,36 +169,63 @@ export function LocalMediaProviderSection({ isAdmin, titleStyle }: {
 
         {settings && (
           <>
-            <div>
-              <div style={{ fontSize: FS.base, fontWeight: 700, color: C.textHeading }}>
-                Режим: {modeInfo.title}
-              </div>
-              <div style={{ fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.45, marginTop: 2 }}>
-                {modeInfo.desc}
-              </div>
+            <Field label="Режим">
+              <Select
+                title="Режим поставщика"
+                value={draftMode}
+                onChange={v => { setDraftMode(v); setUrlError(null); setKeyError(null); }}
+                options={Object.entries(MODES).map(([value, m]) => ({ value, label: m.title }))}
+              />
+            </Field>
+            <div style={{ fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.45, marginTop: -8 }}>
+              {modeInfo.desc}
             </div>
 
             {gatewayMode && (
               <>
-                {/* Адрес и ключ — поля только для чтения (запись приедет с К11): */}
-                {/* значение ключа — маска из GET, полный ключ наружу не выезжает */}
-                <Field label="Адрес шлюза">
-                  <TextField value={settings.gatewayUrl} onChange={() => {}} disabled
-                    ariaLabel="Адрес шлюза" />
+                <Field label="Адрес шлюза" error={urlError ?? undefined}
+                  hint="https (http — только loopback).">
+                  <TextField value={draftUrl} onChange={v => { setDraftUrl(v); setUrlError(null); }}
+                    ariaLabel="Адрес шлюза" invalid={!!urlError} />
                 </Field>
-                <Field label="Ключ инсталляции" hint="Только хвост: ключ наружу не отдаётся. Потерянный ключ замените в секретном файле.">
-                  <TextField value={settings.keyMasked ?? 'не задан'} onChange={() => {}} disabled
-                    ariaLabel="Ключ инсталляции" />
+                <Field label="Ключ инсталляции" error={keyError ?? undefined}
+                  hint="Полный ключ наружу не отдаётся — видно только хвост.">
+                  <TextField type="password" value={draftKey}
+                    onChange={v => { setDraftKey(v); setKeyError(null); }}
+                    placeholder={keyPlaceholder} disabled={clearKey}
+                    ariaLabel="Ключ инсталляции" invalid={!!keyError} />
                 </Field>
-                <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, flexWrap: 'wrap' }}>
-                  <Button variant="secondary" size="sm" dataTestId="lmp-check" loading={checking}
-                    onClick={runCheck}>
-                    Проверить связь
-                  </Button>
-                </div>
-                {check && <CheckResultView result={check} />}
               </>
             )}
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, flexWrap: 'wrap' }}>
+              <Button variant="primary" size="sm" dataTestId="lmp-save" loading={saving}
+                onClick={save}>
+                Сохранить
+              </Button>
+              {canClearKey && (
+                <Button variant="secondary" size="sm" dataTestId="lmp-clear-key"
+                  onClick={() => { setClearKey(v => !v); setKeyError(null); }}>
+                  {clearKey ? 'Отменить сброс' : 'Сбросить ключ'}
+                  </Button>
+              )}
+              {gatewayMode && (
+                <Button variant="secondary" size="sm" dataTestId="lmp-check" loading={checking}
+                  onClick={runCheck}>
+                  Проверить связь
+                </Button>
+              )}
+            </div>
+            {saveError && (
+              <div data-testid="lmp-save-error" style={{
+                padding: '7px 10px', borderRadius: R.sm, fontSize: FS.sm, lineHeight: 1.5,
+                color: C.dangerText, background: C.dangerBg, border: `1px solid ${C.dangerBorder}`,
+              }}>
+                {saveError}
+              </div>
+            )}
+
+            {check && <CheckResultView result={check} />}
           </>
         )}
       </div>

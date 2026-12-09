@@ -198,40 +198,103 @@ public sealed class ExternalKeyStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task Revoke_and_Issue_Parallel_16_16_FileValid_RevokedDead_IssuedAlive()
+    public async Task Revoke_and_Issue_Parallel_NeverLoseRecordsOrRevocations()
     {
-        var store = CreateStore();
-        var firstWave = Enumerable.Range(0, 16)
-            .Select(i => store.Issue($"первая-{i}", null, null, null, null, null)).ToList();
-
-        // 16 отзывов и 16 выдач одновременно (критерий c3).
-        var revoked = new bool[16];
-        var secondWave = new ExternalKeyStore.IssueResult[16];
-        var tasks = new Task[32];
-        for (var i = 0; i < 16; i++)
+        // Инвариант (критерий c3): параллельный отзыв и выдача под ОДНИМ замком стора
+        // не теряют ни одну запись и ни один отзыв. Без лока в Revoke/Authenticate их
+        // PersistLocked может захватить устаревший снимок _keys и дописать его на диск
+        // ПОСЛЕ более свежей записи — тогда из файла пропадает запись или отзыв.
+        //
+        // Гонка ловится так:
+        // 1) предсев 200 записей прямо в keys.json — стор подхватывает его при старте;
+        //    крупный файл растягивает одну запись на диск (сериализация + fsync), то есть
+        //    окно гонки становится шире;
+        // 2) в волне РОВНО ОДНА выдача: выдача сериализована замком стора и всегда
+        //    дописывает самый свежий снимок, поэтому устаревшему писателю (захватившему
+        //    _keys до присвоения выдачи) достаточно завершить запись позже этой единственной
+        //    выдачи, чтобы запись исчезла из файла. Если бы выдач было много, хвост
+        //    сериализованных записей всегда затирал бы устаревшие дописью последним —
+        //    гонка была не видна — проба ревьюера дала 12 из 12 зелёных без lock;
+        // 3) 15 раундов: файл с каждым раундом растёт, окно записи шире, а проверка после
+        //    каждого раунда строгая — состав записей, хеши, кто отозван, кто жив.
+        const int SeedCount = 200;
+        var seed = Enumerable.Range(0, SeedCount).Select(i => new ExternalApiKey
         {
-            // idx — снимок i для лямбд: переменная цикла for ОБЩА между итерациями,
-            // и отложенная лямбда увидела бы уже 16 (IndexOutOfRange).
-            var idx = i;
-            var key = firstWave[idx];
-            tasks[idx] = Task.Run(() => { revoked[idx] = store.Revoke(key.Key.Id, "admin"); });
-            tasks[16 + idx] = Task.Run(() => { secondWave[idx] = store.Issue($"вторая-{idx}", null, null, null, null, null); });
-        }
-        await Task.WhenAll(tasks);
-        revoked.Should().OnlyContain(r => r);
-        secondWave.Should().OnlyContain(k => k != null);
+            Id = $"seed{i:04}",
+            Name = $"предсев-{i}",
+            Prefix = "seedseed",
+            Hash = ExternalKeyStore.HashSecret($"seed-secret-{i}"),
+            CreatedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMinutes(i),
+        }).ToList();
+        Directory.CreateDirectory(Path.Combine(_dir, "external-llm"));
+        File.WriteAllText(KeysPath, JsonSerializer.Serialize(seed));
 
-        // Файл валиден: 32 записи, 16 отозваны, 16 живы.
-        var file = JsonSerializer.Deserialize<List<ExternalApiKey>>(File.ReadAllText(KeysPath), ReadOpts);
-        file!.Count.Should().Be(32);
-        file.Count(k => k.Revoked).Should().Be(16);
+        var store = CreateStore();
 
-        // Отозванные проверяются как revoked, выданные второй волны — как валидные
-        // (секреты второй волны берём из ответов Issue — других источников у них нет).
-        foreach (var k in firstWave)
-            store.Authenticate(k.FullKey).Should().BeNull();
-        foreach (var issued in secondWave)
+        for (var round = 0; round < 15; round++)
+        {
+            var firstWave = Enumerable.Range(0, 16)
+                .Select(i => store.Issue($"первая-{round}-{i}", null, null, null, null, null)).ToList();
+
+            // 16 отзывов + 16 проверок + 1 выдача одновременно (критерий c3).
+            var revoked = new bool[16];
+            var authResults = new ExternalApiKey?[16];
+            ExternalKeyStore.IssueResult? secondWave = null;
+            var tasks = new Task[33];
+            for (var i = 0; i < 16; i++)
+            {
+                // idx — снимок i для лямбд: переменная цикла for ОБЩА между итерациями,
+                // и отложенная лямбда увидела бы уже 16 (IndexOutOfRange).
+                var idx = i;
+                var key = firstWave[idx];
+                tasks[idx] = Task.Run(() => { revoked[idx] = store.Revoke(key.Key.Id, "admin"); });
+                // Проверка ключа — дополнительный писатель: первая проверка ключа двигает
+                // lastUsedAt и пишет файл (троттл раз в минуту), без лока она гонится
+                // с выдачей/отзывом наравне с ними.
+                tasks[16 + idx] = Task.Run(() => { authResults[idx] = store.Authenticate(key.FullKey); });
+            }
+            tasks[32] = Task.Run(() => { secondWave = store.Issue($"вторая-{round}", null, null, null, null, null); });
+            await Task.WhenAll(tasks);
+
+            // Результат каждой операции: все отзывы применены, выдача вернула ключ,
+            // все проверки завершились; вернувшаяся проверка запись — ровно та, что искали
+            // (null допустим: к моменту проверки ключ уже мог быть отозван — это легально).
+            revoked.Should().OnlyContain(r => r);
+            secondWave.Should().NotBeNull();
+            var issued = secondWave!; // WhenAll гарантирует присвоение в задаче, но flow analysis его не видит
+            for (var i = 0; i < 16; i++)
+            {
+                var auth = authResults[i];
+                if (auth is not null)
+                {
+                    auth.Id.Should().Be(firstWave[i].Key.Id);
+                    auth.Hash.Should().Be(firstWave[i].Key.Hash);
+                }
+            }
+
+            // Файл после раунда: ни одна запись не потеряна устаревшей дописью, отозвана
+            // ровно первая волна, хеши сходятся с выданными.
+            var file = JsonSerializer.Deserialize<List<ExternalApiKey>>(File.ReadAllText(KeysPath), ReadOpts);
+            var expected = SeedCount + 17 * (round + 1);
+            file!.Count.Should().Be(expected, $"раунд {round}: устаревшая допись затёрла файл");
+            file.Select(k => k.Id).Distinct().Should().HaveCount(expected);
+            file.Count(k => k.Revoked).Should().Be(16 * (round + 1), $"раунд {round}: число отзывов в файле не сходится");
+            foreach (var k in firstWave)
+            {
+                var rec = file.Single(f => f.Id == k.Key.Id);
+                rec.Hash.Should().Be(k.Key.Hash);
+                rec.RevokedBy.Should().Be("admin");
+            }
+            var recSecond = file.Single(f => f.Id == issued.Key.Id);
+            recSecond.Hash.Should().Be(issued.Key.Hash);
+            recSecond.Revoked.Should().BeFalse();
+
+            // Итог раунда: ключи первой волны мертвы, ключ второй волны жив
+            // (секрет второй волны берём из ответа Issue — других источников у него нет).
+            foreach (var k in firstWave)
+                store.Authenticate(k.FullKey).Should().BeNull();
             store.Authenticate(issued.FullKey).Should().NotBeNull();
+        }
     }
 
     // ─── Расход по ключам ───────────────────────────────────────────────────────────

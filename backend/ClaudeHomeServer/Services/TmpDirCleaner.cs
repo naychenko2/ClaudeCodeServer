@@ -12,8 +12,13 @@ public static class TmpDirCleaner
         "sess_status_tests_", "tool_call_leak_tests_", "task_device_wait_", "team_blocker_resolve_",
         "hub_leave_tests_", "smgr_", "voice_tests_", "task_report_tests_",
         "ccs-pluginpkg-", "ccs-plugins-", "ccs-ocr-", "ccs-manifest-",
-        "gw_", "gw-device-", "hands-", "cgpp_", "brancher_dst_", "MSBuild",
+        "gw_", "gw-device-", "hands-", "cgpp_", "brancher_dst_",
     ];
+
+    // S18-д: MSBuild* намеренно НЕ в списке — это общий артефакт .NET, не маркер CCS:
+    // сокеты MSBuild<pid> привязаны к живым узлам сборки (снос рвёт сборку), MSBuildTemp*
+    // — временные каталоги dotnet. Инвариант: чужой артефакт и сокет живого процесса
+    // не сносятся.
 
     // Сокеты отладчика и диагностики привязаны к pid: у живого процесса они нужны сколько
     // бы ни жили, чистим только осиротевшие (pid мёртв).

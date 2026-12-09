@@ -794,6 +794,8 @@ describe('HygienePanel: охват /tmp (S18)', () => {
       const line = root.querySelector('[data-testid="hygiene-tmp-scope"]');
       expect(line).toBeTruthy();
       expect(line!.textContent).toContain('не ограничен белым списком проектов');
+      // S18-д (минор): текст не должен читаться как «чистит всё в /tmp»
+      expect(line!.textContent).toContain('не всё содержимое');
       expect(line!.textContent).toContain('старше 2 ч');
     } finally { unmount(); }
   });

@@ -768,11 +768,14 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
                 Следующий проход — {formatWhen(snapshot.nextPass)} · чистятся хвосты режима «авто»
               </div>
               {/* Охват /tmp (S18): чистка ГЛОБАЛЬНАЯ, белый список проектов её не
-                  ограничивает — строка, чтобы охват не был сюрпризом. Бэк до S18
-                  порога не отдавал — тогда строку не рисуем, ничего не угадываем */}
+                  ограничивает — строка, чтобы охват не был сюрпризом. S18-д (минор):
+                  уточнено, что под снос попадают только маркеры CCS, а не всё содержимое.
+                  Бэк до S18 порога не отдавал — тогда строку не рисуем, ничего не угадываем */}
               {snapshot.tmpMaxAgeHours != null && snapshot.mode !== 'Off' && (
                 <div data-testid="hygiene-tmp-scope" style={{ fontSize: FS.xs, color: C.textSecondary, marginTop: SP.xs }}>
-                  /tmp чистится глобально — не ограничен белым списком проектов; файлы старше {snapshot.tmpMaxAgeHours} ч
+                  /tmp чистится глобально — не ограничен белым списком проектов; но под снос
+                  попадают только записи-маркеры CCS (префиксы тестов и сборок), не всё
+                  содержимое; старше {snapshot.tmpMaxAgeHours} ч
                 </div>
               )}
               <div style={{ fontSize: FS.xs, color: C.textMuted, marginTop: SP.xs, lineHeight: 1.4 }}>

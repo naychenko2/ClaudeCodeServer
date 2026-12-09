@@ -172,6 +172,9 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
                 {
                     // Порог простоя 1 ч: деревья, постаренные тестом на 3 ч, проходят гейт планировщика
                     ["WorktreeCleanup:IdleHours"] = "1",
+                    // Порог /tmp задан явно (S18-д, минор 2): тест сверяет tmpMaxAgeHours
+                    // именно с ним, а не с «любое положительное»
+                    ["WorktreeCleanup:TmpMaxAgeHours"] = "3",
                     // Пути наблюдения (категории 12–13 инвентаря) — только каталог фикстуры
                     ["WorktreeCleanup:ObservePaths:0:Path"] = ObserveRoot,
                     ["WorktreeCleanup:ObservePaths:0:Category"] = "12",
@@ -583,8 +586,10 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
         body.GetProperty("disk").GetProperty("belowThreshold").GetBoolean();
         body.GetProperty("categories").EnumerateArray().Count().Should().Be(14, "реестр категорий");
         body.TryGetProperty("lastPass", out _).Should().BeTrue("запись истории на месте (может быть null)");
-        // S18: порог возраста /tmp виден панели — охват глобальной чистки не сюрприз
-        body.GetProperty("tmpMaxAgeHours").GetInt32().Should().BeGreaterThan(0);
+        // S18: порог возраста /tmp виден панели — охват глобальной чистки не сюрприз.
+        // S18-д (минор 2): сверяем со значением конфига фикстуры, а не «любое > 0»
+        body.GetProperty("tmpMaxAgeHours").GetInt32().Should().Be(3,
+            "порог задан конфигом фикстуры (WorktreeCleanup:TmpMaxAgeHours=3)");
 
         // Проект-фикстура: ownerName — имя владельца (логин тестового пользователя)
         var projects = body.GetProperty("projects").EnumerateArray().ToList();

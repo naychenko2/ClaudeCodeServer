@@ -9,7 +9,7 @@
 import { useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, Clapperboard, Download, Film, Info, Maximize2, Save, Target, TriangleAlert, Zap } from 'lucide-react';
 import {
-  Badge, Button, ByClaude, C, FS, IconButton, Notice, ProgressBar, R, SHADOW, SP, ICON_SIZE, TextField, isCardPick, useChatContext,
+  Badge, Button, ByClaude, C, FS, IconButton, Notice, ProgressBar, R, SHADOW, SP, ICON_SIZE, TextField, isCardPick, useChatContext, useIsMobile,
 } from 'aihome_shell/kit';
 import type { ChatItemToolCtx } from '../../../lib/subsystems/registryCore';
 import { videoApi, type VideoCatalog, type VideoClipVersion, type VideoEnhanceQuote, type VideoLaunch, type VideoScene } from '../api';
@@ -225,6 +225,8 @@ export interface SceneCardActions {
 function EnhancePicker({ a, busy }: { a: SceneCardActions; busy: boolean }) {
   const [quote, setQuote] = useState<VideoEnhanceQuote | null | 'loading'>(null);
   const [open, setOpen] = useState(false);
+  // Ч6: действия — цели 40 на мобиле
+  const mobile = useIsMobile();
   const toggle = () => {
     if (open) { setOpen(false); return; }
     setOpen(true);
@@ -233,12 +235,12 @@ function EnhancePicker({ a, busy }: { a: SceneCardActions; busy: boolean }) {
   };
   return (
     <span data-video-enhance="" style={{ display: 'inline-flex', alignItems: 'center', gap: SP.xs, flexWrap: 'wrap' }}>
-      <Button size="sm" variant="ghost" leftIcon={ic(Maximize2)} loading={busy} onClick={toggle}
+      <Button size="sm" variant="ghost" isMobile={mobile} leftIcon={ic(Maximize2)} loading={busy} onClick={toggle}
         title="Локально на видеокарте: ролик станет в 2 или 4 раза больше по каждой стороне, звук сохранится">Увеличить</Button>
       {open && quote === 'loading' && <span style={{ fontSize: FS.xs, color: C.textMuted }}>Считаем время…</span>}
       {open && quote === null && <span style={{ fontSize: FS.xs, color: C.warningText }}>Не удалось получить варианты</span>}
       {open && quote && quote !== 'loading' && quote.options.map(o => (
-        <Button key={o.scale} size="xs" variant="secondary" disabled={!o.available} data-video-enhance-scale={o.scale}
+        <Button key={o.scale} size="xs" variant="secondary" isMobile={mobile} disabled={!o.available} data-video-enhance-scale={o.scale}
           title={o.available ? (o.width && o.height ? `Результат ${o.width}×${o.height}` : undefined) : o.reason}
           onClick={() => { setOpen(false); a.onEnhance?.(o.scale); }}>
           ×{o.scale} · {o.available ? (etaText(o.etaSeconds) ?? 'время не замерено') : 'недоступно'}
@@ -250,6 +252,8 @@ function EnhancePicker({ a, busy }: { a: SceneCardActions; busy: boolean }) {
 
 // Стадии «Макс» local H3: «Снимаем · 1344×768…» и «Увеличиваем до 1440p…», на второй своя отмена
 function Stages({ rows, a }: { rows: CardStage[]; a: SceneCardActions }) {
+  // Ч6: отмена стадии — цель 40 на мобиле
+  const mobile = useIsMobile();
   return (
     <div data-video-stages="" style={{ display: 'flex', flexDirection: 'column', gap: SP.xs }}>
       {rows.map(r => (
@@ -263,7 +267,7 @@ function Stages({ rows, a }: { rows: CardStage[]; a: SceneCardActions }) {
           {r.badge && <Badge size="xs" tone={r.state === 'done' ? 'success' : r.state === 'now' ? 'accent' : 'neutral'}>{r.badge}</Badge>}
           {r.cancel && (
             <span data-video-stage-cancel={r.cancel} style={{ display: 'inline-flex' }}>
-              <Button size="xs" variant="secondary" onClick={r.cancel === 'upscale' ? a.onCancelUpscale : a.onCancelJob}>{r.cancel === 'upscale' ? 'Отменить увеличение' : 'Отменить'}</Button>
+              <Button size="xs" variant="secondary" isMobile={mobile} onClick={r.cancel === 'upscale' ? a.onCancelUpscale : a.onCancelJob}>{r.cancel === 'upscale' ? 'Отменить увеличение' : 'Отменить'}</Button>
             </span>
           )}
         </div>
@@ -273,6 +277,9 @@ function Stages({ rows, a }: { rows: CardStage[]; a: SceneCardActions }) {
 }
 
 export function SceneCardView({ v, src, busy, a, chooser, gpuBlock }: { v: SceneCardView; src: string | null; busy: boolean; a: SceneCardActions; chooser?: ReactNode; gpuBlock?: ReactNode }) {
+  // Ч6: на мобиле действия карточки — целями 40 (Button isMobile даёт minHeight 40,
+  // IconButton size md — бокс 40): screens-chat.md gen «кнопки снизу с переносом»
+  const mobile = useIsMobile();
   return (
     <div data-video-card={v.kind} data-scene={v.sceneId} data-current={v.focused ? 'true' : 'false'}
       onClick={e => { if (isCardPick(e.target, e.currentTarget)) a.onPick(); }}
@@ -307,41 +314,41 @@ export function SceneCardView({ v, src, busy, a, chooser, gpuBlock }: { v: Scene
       {v.enhancedCaption && <div data-video-enhanced="" style={{ fontSize: FS.xs, color: C.textMuted }}>{v.enhancedCaption}</div>}
       {v.enhanceRun && a.onCancelUpscale && (
         <div data-video-enhance-cancel="" style={{ display: 'inline-flex' }}>
-          <Button size="xs" variant="secondary" onClick={a.onCancelUpscale}>Отменить увеличение</Button>
+          <Button size="xs" variant="secondary" isMobile={mobile} onClick={a.onCancelUpscale}>Отменить увеличение</Button>
         </div>
       )}
       {v.upscaledCaption && <div data-video-upscaled="" style={{ fontSize: FS.xs, color: C.textMuted }}>{v.upscaledCaption}</div>}
       {v.upscaleFail && (
         <Notice tone={v.upscaleFail.tone} icon={v.upscaleFail.tone === 'warning' ? TriangleAlert : Info} data-video-upscale-fail=""
-          action={a.onRetryUpscale && v.upscaleFail.actionLabel && <span data-video-upscale-retry="" style={{ display: 'inline-flex' }}><Button size="xs" variant="primary" onClick={a.onRetryUpscale}>{v.upscaleFail.actionLabel}</Button></span>}>
+          action={a.onRetryUpscale && v.upscaleFail.actionLabel && <span data-video-upscale-retry="" style={{ display: 'inline-flex' }}><Button size="xs" variant="primary" isMobile={mobile} onClick={a.onRetryUpscale}>{v.upscaleFail.actionLabel}</Button></span>}>
           {v.upscaleFail.text}
         </Notice>
       )}
       {v.versions.length > 1 && (
         <div style={{ display: 'flex', alignItems: 'center', gap: SP.xs }}>
-          <IconButton size="xs" title="Прошлый вариант" ariaLabel="Прошлый вариант" disabled={v.index <= 0} onClick={a.onPrev}>{ic(ChevronLeft)}</IconButton>
+          <IconButton size={mobile ? 'md' : 'xs'} title="Прошлый вариант" ariaLabel="Прошлый вариант" disabled={v.index <= 0} onClick={a.onPrev}>{ic(ChevronLeft)}</IconButton>
           <span style={{ fontSize: FS.xs, color: C.textMuted }}>{v.index + 1} из {v.versions.length}</span>
-          <IconButton size="xs" title="Следующий вариант" ariaLabel="Следующий вариант" disabled={v.index >= v.versions.length - 1} onClick={a.onNext}>{ic(ChevronRight)}</IconButton>
-          {!v.isCurrent && <Button size="xs" variant="ghost" onClick={a.onTake}>Оставить этот</Button>}
+          <IconButton size={mobile ? 'md' : 'xs'} title="Следующий вариант" ariaLabel="Следующий вариант" disabled={v.index >= v.versions.length - 1} onClick={a.onNext}>{ic(ChevronRight)}</IconButton>
+          {!v.isCurrent && <Button size="xs" variant="ghost" isMobile={mobile} onClick={a.onTake}>Оставить этот</Button>}
         </div>
       )}
       {v.emptyText && <Line>{v.emptyText}</Line>}
       {v.stale.map(t => <div key={t} style={{ fontSize: FS.sm, color: C.warningText }}>{t}</div>)}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: SP.xs, alignItems: 'center' }}>
         {v.canDownload && (
-          <Button size="sm" variant="secondary" leftIcon={ic(Download)} onClick={a.onDownload}
+          <Button size="sm" variant="secondary" isMobile={mobile} leftIcon={ic(Download)} onClick={a.onDownload}
             title="Скачать клип файлом">Скачать</Button>
         )}
         {v.savedPath && <Badge tone="success">{v.personal ? 'В «Личном»' : 'В проекте'}: {v.savedPath.split('/').pop()}</Badge>}
-        {v.canSave && <Button size="sm" variant="secondary" leftIcon={ic(Save)} loading={busy} onClick={a.onSave}>Сохранить сцену</Button>}
-        {v.canAddToFilm && <Button size="sm" variant="ghost" loading={busy} onClick={a.onAddToFilm}>В фильм →</Button>}
+        {v.canSave && <Button size="sm" variant="secondary" isMobile={mobile} leftIcon={ic(Save)} loading={busy} onClick={a.onSave}>Сохранить сцену</Button>}
+        {v.canAddToFilm && <Button size="sm" variant="ghost" isMobile={mobile} loading={busy} onClick={a.onAddToFilm}>В фильм →</Button>}
         {!v.focused && (
-          <Button size="sm" variant="secondary" leftIcon={ic(Target)} onClick={a.onWork}
+          <Button size="sm" variant="secondary" isMobile={mobile} leftIcon={ic(Target)} onClick={a.onWork}
             title="Сцена станет основной в контексте хода: чипы действий и панель «Контекст»">Работать с этой</Button>
         )}
-        {v.version && <Button size="sm" variant="ghost" onClick={a.onReshoot}>Переснять</Button>}
+        {v.version && <Button size="sm" variant="ghost" isMobile={mobile} onClick={a.onReshoot}>Переснять</Button>}
         {v.canEnhance && a.onEnhance && a.onEnhanceQuote && <EnhancePicker a={a} busy={busy} />}
-        {v.version && a.onVoice && <Button size="sm" variant="ghost" onClick={a.onVoice} title="Сгенерировать звук по видео этой версии: новая версия сцены со звуком">Озвучить сцену</Button>}
+        {v.version && a.onVoice && <Button size="sm" variant="ghost" isMobile={mobile} onClick={a.onVoice} title="Сгенерировать звук по видео этой версии: новая версия сцены со звуком">Озвучить сцену</Button>}
       </div>
       {chooser}
       {v.film && (

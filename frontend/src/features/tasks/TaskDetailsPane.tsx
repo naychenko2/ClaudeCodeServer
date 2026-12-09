@@ -7,7 +7,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, ChevronRight, Check, MessageCircle, Repeat, SquarePen, SquareStack, Trash2, Unplug, X } from 'lucide-react';
 import type { Project, Session, Task, TaskStatus, TaskPriority, UpdateTaskDto } from '../../types';
 import { C, FONT, FS, R, SHADOW, SP } from '../../lib/design';
-import { Button, IconButton, Modal, BackButton, Notice } from '../../components/ui';
+import { Button, IconButton, Modal, Notice } from '../../components/ui';
+import { MobileToolbarHeader } from '../../components/Toolbar';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { useNarrowContainer } from '../../hooks/useContainerWidth';
 import { Toolbar } from '../../components/Toolbar';
@@ -19,7 +20,7 @@ import { beginAiBusy, endAiBusy } from '../../lib/ai/busy';
 import {
   NO_PROJECT_COLOR, NO_PROJECT_LABEL, PRIORITY_LABEL, STATUS_DOT, STATUS_LABEL,
   deleteTask, deviceWaitDuration, dueLabel, executorStopVisual, isDeviceWaiting, isTerminalStop, projectColor, projectInitial,
-  recurrenceLabel, reminderLabel, updateTask, useEnsureFullTask, useTasks,
+  recurrenceLabel, reminderLabel, resolveColumns, taskColumnKey, updateTask, useEnsureFullTask, useTasks,
 } from '../../lib/tasks';
 import {
   ClaudeBadge, DueChip, ExtBadge, LabelChip, MeBadge,
@@ -30,6 +31,7 @@ import { FeatureBackChip } from '../../components/chat/FeatureBackChip';
 import { getBackNav, clearBackNav } from '../../lib/featureBackNav';
 import { TaskEditForm } from './TaskEditForm';
 import { AcceptanceBlock } from './AcceptanceBlock';
+import { MoveToColumnSheet } from './MoveToColumnSheet';
 import { PregateLine } from './PregateLine';
 import { TaskPersonaBadge } from './TaskPersonaBadge';
 import { CreatedByLine, FormerAssigneeLine, TaskUserBadge } from './TaskUserBadge';
@@ -115,6 +117,80 @@ function HeaderChip({ children, urgent }: { children: React.ReactNode; urgent?: 
   );
 }
 
+// Строка «ключ — значение» 48 (Х4, макет project.html#ptask): только чтение либо
+// нажимаемая — цель вся строка. Мобильная карточка задачи собирается из таких строк
+// вместо ряда чипов (screens-project.md `ptask`).
+function FieldRow({ label, value, onClick, title }: {
+  label: string;
+  value: React.ReactNode;
+  onClick?: () => void;
+  title?: string;
+}) {
+  const rowStyle: React.CSSProperties = {
+    display: 'flex', alignItems: 'center', gap: 10,
+    width: '100%', minHeight: 48, boxSizing: 'border-box',
+    padding: '6px 4px', textAlign: 'left',
+    background: 'transparent', border: 'none',
+    borderBottom: `1px solid ${C.borderLight}`,
+  };
+  const inner = (
+    <>
+      <span style={{
+        fontFamily: FONT.sans, fontSize: FS.sm, color: C.textMuted,
+        flexShrink: 0, width: 92,
+      }}>{label}</span>
+      <span style={{
+        flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 7,
+        fontFamily: FONT.sans, fontSize: FS.md, color: C.textPrimary,
+        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+      }}>{value}</span>
+      {onClick && (
+        <ChevronRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} color={C.textMuted} style={{ flexShrink: 0 }} />
+      )}
+    </>
+  );
+  return onClick
+    ? <button type="button" onClick={onClick} title={title} style={{ ...rowStyle, cursor: 'pointer' }}>{inner}</button>
+    : <div style={rowStyle}>{inner}</div>;
+}
+
+// Критерии приёмки флажками 56 (Х4): флажок — наличие свидетельства (в макете
+// «2 из 3»), цель — вся строка, а не флажок 16. Десктопу остаётся AcceptanceBlock
+// с текстами «как проверено / результат».
+function AcceptanceRows({ task }: { task: Task }) {
+  const criteria = task.acceptance ?? [];
+  const evidence = task.evidence ?? [];
+  if (criteria.length === 0) return null;
+  return (
+    <div
+      data-testid="acceptance-rows"
+      style={{ background: C.bgWhite, border: `1px solid ${C.borderLight}`, borderRadius: R.xl, overflow: 'hidden' }}
+    >
+      {criteria.map((c, i) => {
+        const hasEvidence = evidence.some(e => e.criterionId === c.id);
+        return (
+          <div
+            key={c.id}
+            data-testid="acceptance-criterion-row"
+            style={{
+              display: 'flex', alignItems: 'center', gap: 11,
+              minHeight: 56, boxSizing: 'border-box', padding: '8px 14px',
+              borderTop: i === 0 ? 'none' : `1px solid ${C.borderLight}`,
+            }}
+          >
+            <SubtaskCheck done={hasEvidence} size={20} />
+            <span style={{
+              flex: 1, minWidth: 0,
+              fontFamily: FONT.sans, fontSize: FS.base, color: C.textPrimary,
+              lineHeight: 1.4, overflowWrap: 'anywhere',
+            }}>{c.text}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 // Панель всегда работает с ЖИВОЙ задачей из стора (родители WallPage/TaskDetailsModal держат
 // снимок) и с ПОЛНЫМ текстом: список приходит облегчённым (без Description/ResultMarkdown),
 // поэтому пока задача listItem, догружаем карточку по id и показываем заглушку.
@@ -174,6 +250,17 @@ function TaskDetailsPaneInner({ task, project, isMobile, startInEdit, onBack, on
   const [pendingAi, setPendingAi] = useState<'task.description' | 'task.subtasks' | null>(null);
   // Где рисовать статус на десктопе — решает ширина самой панели, а не окна
   const [paneRef, narrowPane] = useNarrowContainer<HTMLDivElement>(STATUS_RAIL_MIN_WIDTH);
+  // Х4: мобила — карточка вложенным экраном; строка «Колонка» открывает шторку
+  // «Переместить в…» (замена перетаскиванию на телефоне)
+  const [moveOpen, setMoveOpen] = useState(false);
+  const boardColumns = useMemo(() => resolveColumns(project?.boardColumns), [project?.boardColumns]);
+  const currentColumnKey = taskColumnKey(task, boardColumns);
+  const currentColumnName = boardColumns.find(c => c.id === currentColumnKey)?.name ?? currentColumnKey;
+  // Строка «Фича»: название эпика из стора задач (эпик — задача с role=feature);
+  // эпика в сторе нет — «—»
+  const allTasks = useTasks();
+  const featureTitle = task.featureId ? allTasks.find(t => t.id === task.featureId)?.title ?? null : null;
+  const persona = task.personaId ? getPersonaById(task.personaId) : undefined;
 
   // Связанная сессия (чат Claude-исполнителя): для проектных — из списка сессий проекта,
   // для личных задач — прямая загрузка по ID
@@ -529,49 +616,91 @@ function TaskDetailsPaneInner({ task, project, isMobile, startInEdit, onBack, on
         </Notice>
       )}
 
-      {/* Ряд чипов */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 22 }}>
-        <HeaderChip>
-          <span style={{ width: 8, height: 8, borderRadius: '50%', background: STATUS_DOT[task.status], flexShrink: 0 }} />
-          {STATUS_LABEL[task.status]}
-        </HeaderChip>
-        <HeaderChip>
-          <PriorityFlag priority={task.priority} size={12} />
-          {PRIORITY_LABEL[task.priority]}
-        </HeaderChip>
-        {task.dueDate && <DueChip task={task} withTime fontSize={12.5} />}
-        {task.dueDate && task.reminderMinutes != null && (
-          <HeaderChip>
-            <Bell size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} color={C.warning} style={{ flexShrink: 0 }} />
-            {reminderLabel(task.reminderMinutes)}
-          </HeaderChip>
-        )}
-        {task.recurrence && (
-          <HeaderChip>
-            <Repeat size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} color={C.info} style={{ flexShrink: 0 }} />
-            {recurrenceLabel(task.recurrence)}
-          </HeaderChip>
-        )}
-        {task.assigneeUserId && (
-          <>
-            <HeaderChip><TaskUserBadge projectId={task.projectId} assigneeUserId={task.assigneeUserId} size={18} /></HeaderChip>
-            {/* Читателю (ro) onAssign не отдаём: «Назначить» не рендерится, форма правки не откроется */}
+      {/* Х4: на мобиле вместо ряда чипов — строки «ключ — значение» 48
+          (колонка, исполнитель, приоритет, срок, фича); «Колонка» нажимаемая —
+          открывает шторку «Переместить в…». Десктопу — ряд чипов, как прежде */}
+      {isMobile ? (
+        <div style={{ marginBottom: 18 }}>
+          {project && (
+            <FieldRow
+              label="Колонка"
+              value={currentColumnName}
+              onClick={ro ? undefined : () => setMoveOpen(true)}
+              title={ro ? (deniedTitle ?? undefined) : 'Переместить в…'}
+            />
+          )}
+          <FieldRow
+            label="Исполнитель"
+            value={task.assigneeUserId
+              ? <TaskUserBadge projectId={task.projectId} assigneeUserId={task.assigneeUserId} size={18} />
+              : task.assignee === 'claude'
+                ? <><ClaudeBadge size={17} />AI</>
+                : task.assignee === 'me'
+                  ? <><MeBadge size={17} />Я</>
+                  : task.personaId
+                    ? <><TaskPersonaBadge personaId={task.personaId} size={17} />{persona ? personaLabel(persona) : ''}</>
+                    : 'Не назначен'}
+          />
+          <FieldRow
+            label="Приоритет"
+            value={<><PriorityFlag priority={task.priority} size={12} />{PRIORITY_LABEL[task.priority]}</>}
+          />
+          <FieldRow
+            label="Срок"
+            value={task.dueDate
+              ? <>{dueLabel(task.dueDate)}{task.dueTime ? ` ${task.dueTime}` : ''}{task.reminderMinutes != null ? ` · ${reminderLabel(task.reminderMinutes)}` : ''}{task.recurrence ? ` · ${recurrenceLabel(task.recurrence)}` : ''}</>
+              : 'Без срока'}
+          />
+          {task.featureId && <FieldRow label="Фича" value={featureTitle ?? '—'} />}
+          {/* Читателю (ro) onAssign не отдаём: «Назначить» не рендерится, форма правки не откроется */}
+          {task.assigneeUserId && (
             <FormerAssigneeLine projectId={task.projectId} assigneeUserId={task.assigneeUserId} onAssign={ro ? undefined : () => setEditing(true)} />
-          </>
-        )}
-        {task.assignee && !task.assigneeUserId && (
+          )}
+        </div>
+      ) : (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 22 }}>
           <HeaderChip>
-            {task.assignee === 'claude' ? <ClaudeBadge size={17} /> : <MeBadge size={17} />}
-            {task.assignee === 'claude' ? 'AI' : 'Я'}
+            <span style={{ width: 8, height: 8, borderRadius: '50%', background: STATUS_DOT[task.status], flexShrink: 0 }} />
+            {STATUS_LABEL[task.status]}
           </HeaderChip>
-        )}
-        {/* Персона-исполнитель: от чьего лица работает Claude */}
-        {task.personaId && (
           <HeaderChip>
-            <TaskPersonaBadge personaId={task.personaId} size={17} />
+            <PriorityFlag priority={task.priority} size={12} />
+            {PRIORITY_LABEL[task.priority]}
           </HeaderChip>
-        )}
-      </div>
+          {task.dueDate && <DueChip task={task} withTime fontSize={12.5} />}
+          {task.dueDate && task.reminderMinutes != null && (
+            <HeaderChip>
+              <Bell size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} color={C.warning} style={{ flexShrink: 0 }} />
+              {reminderLabel(task.reminderMinutes)}
+            </HeaderChip>
+          )}
+          {task.recurrence && (
+            <HeaderChip>
+              <Repeat size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} color={C.info} style={{ flexShrink: 0 }} />
+              {recurrenceLabel(task.recurrence)}
+            </HeaderChip>
+          )}
+          {task.assigneeUserId && (
+            <>
+              <HeaderChip><TaskUserBadge projectId={task.projectId} assigneeUserId={task.assigneeUserId} size={18} /></HeaderChip>
+              {/* Читателю (ro) onAssign не отдаём: «Назначить» не рендерится, форма правки не откроется */}
+              <FormerAssigneeLine projectId={task.projectId} assigneeUserId={task.assigneeUserId} onAssign={ro ? undefined : () => setEditing(true)} />
+            </>
+          )}
+          {task.assignee && !task.assigneeUserId && (
+            <HeaderChip>
+              {task.assignee === 'claude' ? <ClaudeBadge size={17} /> : <MeBadge size={17} />}
+              {task.assignee === 'claude' ? 'AI' : 'Я'}
+            </HeaderChip>
+          )}
+          {/* Персона-исполнитель: от чьего лица работает Claude */}
+          {task.personaId && (
+            <HeaderChip>
+              <TaskPersonaBadge personaId={task.personaId} size={17} />
+            </HeaderChip>
+          )}
+        </div>
+      )}
       <CreatedByLine projectId={task.projectId} createdByUserId={task.createdByUserId} createdAt={task.createdAt} />
 
       {/* Описание */}
@@ -702,11 +831,12 @@ function TaskDetailsPaneInner({ task, project, isMobile, startInEdit, onBack, on
       {/* Строка «Предгейт»: только у шага/доработки (роль проверяет сам компонент) */}
       <PregateLine task={task} />
 
-      {/* Критерии приёмки: без acceptance секции нет */}
+      {/* Критерии приёмки: без acceptance секции нет. Мобила — флажками 56 (Х4),
+          десктоп — AcceptanceBlock с текстами свидетельств */}
       {(task.acceptance?.length ?? 0) > 0 && (
         <div style={{ marginBottom: 26 }}>
           <SectionLabel style={{ marginBottom: 10 }}>Критерии приёмки</SectionLabel>
-          <AcceptanceBlock task={task} />
+          {isMobile ? <AcceptanceRows task={task} /> : <AcceptanceBlock task={task} />}
         </div>
       )}
 
@@ -725,6 +855,21 @@ function TaskDetailsPaneInner({ task, project, isMobile, startInEdit, onBack, on
           без кнопки перехода и без id (тот же блок, что и карточка видимого чата, но
           неактивный: bgPanel вместо bgWhite, без шеврона и курсора). */}
       {task.linkedSessionId ? (
+        isMobile ? (
+          /* Х4: мобила — главное действие экрана, кнопка 48 во всю ширину
+             (screens-project.md `ptask`: «Открыть чат исполнителя») */
+          <div style={{ marginBottom: 22 }}>
+            <Button
+              variant="ghostFilled"
+              size="lg"
+              fullWidth
+              onClick={() => onOpenSession?.(task.linkedSessionId!)}
+              leftIcon={<MessageCircle size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
+            >
+              Открыть чат исполнителя
+            </Button>
+          </div>
+        ) : (
         <div style={{ marginBottom: 26 }}>
           <SectionLabel style={{ marginBottom: 10 }}>Связанная сессия</SectionLabel>
           <button
@@ -752,6 +897,7 @@ function TaskDetailsPaneInner({ task, project, isMobile, startInEdit, onBack, on
             <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} color={C.textMuted} style={{ flexShrink: 0 }} />
           </button>
         </div>
+        )
       ) : task.linkedChat ? (
         <div style={{ marginBottom: 26 }}>
           <SectionLabel style={{ marginBottom: 10 }}>Связанная сессия</SectionLabel>
@@ -807,17 +953,27 @@ function TaskDetailsPaneInner({ task, project, isMobile, startInEdit, onBack, on
   if (isMobile) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', background: C.bgMain }}>
-        {/* Шапка — как тулбар чата: назад + название/мета + изменить */}
-        <Toolbar isMobile>
-          <BackButton onClick={onBack ?? (() => {})} style={{ flex: 1, minWidth: 0 }} title="Назад к списку">
-            {headerTitleBlock}
-          </BackButton>
-          {/* Дефект 4c4645e2: пришли с страницы фичи — тот же чип возврата, что в шапке чата. */}
-          <FeatureBackChip taskId={task.id} projectId={project?.id ?? null} isCompact />
-          {chatContextButton}
-          {executeButton}
-          {editButton}
-        </Toolbar>
+        {/* Шапка каркаса Г «вложенный»: назад 40×40 + название FS.md + подзаголовок FS.xs + цели */}
+        <MobileToolbarHeader
+          onBack={onBack ?? (() => {})}
+          backLabel="Назад к списку"
+          title={
+            <span style={{ textDecoration: task.status === 'done' ? 'line-through' : 'none' }}>{task.title}</span>
+          }
+          // Х4: шапка вложенного экрана — «назад», название, колонка (строки полей — под шапкой)
+          subtitle={project
+            ? `Колонка: ${currentColumnName} · ${STATUS_LABEL[task.status]}`
+            : STATUS_LABEL[task.status]}
+          actions={(
+            <>
+              {/* Дефект 4c4645e2: пришли с страницы фичи — тот же чип возврата, что в шапке чата. */}
+              <FeatureBackChip taskId={task.id} projectId={project?.id ?? null} isCompact />
+              {chatContextButton}
+              {executeButton}
+              {editButton}
+            </>
+          )}
+        />
 
         <div style={{ flex: 1, overflowY: 'auto' }}>{content}</div>
 
@@ -832,6 +988,11 @@ function TaskDetailsPaneInner({ task, project, isMobile, startInEdit, onBack, on
         </div>
 
         {deleteConfirmModal}
+
+        {/* Х4: шторка «Переместить в…» в половину; выбор закрывает её и даёт тост */}
+        {moveOpen && project && (
+          <MoveToColumnSheet task={task} columns={boardColumns} onClose={() => setMoveOpen(false)} />
+        )}
       </div>
     );
   }

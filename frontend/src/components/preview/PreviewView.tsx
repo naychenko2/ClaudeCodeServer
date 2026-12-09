@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
-import { RotateCcw, Square, Monitor, ExternalLink, ScrollText, X, Globe } from 'lucide-react'
-import { C, FONT } from '../../lib/design'
-import { IconButton, Button, PillSwitch } from '../ui'
+import { RotateCcw, Square, Monitor, ExternalLink, ScrollText, X, Globe, Play, Server } from 'lucide-react'
+import { C, FONT, FS, SP, R } from '../../lib/design'
+import { IconButton, Button, PillSwitch, EmptyState } from '../ui'
 import { PreviewLogView, type LogSource } from './PreviewLogView'
 import type { ProjectService } from '../../types'
 import { readStoredToken } from '../../lib/offline'
 import { getExternalUrl } from '../../lib/externalPreviewUrls'
 import { agentPreviewUrl, projectRouteOf } from '../../lib/deviceAgent'
+import { ICON_SIZE, ICON_STROKE } from '../ui/icons'
+import { showToast } from '../../lib/toast'
+// Мобильный экран «Сервисы» (П7): строки 56 и отдельная цель 40 «Запустить/Остановить»
+import { SkeletonRows, ScreenErrorTile } from '../../pages/workspace/sheetScreenKit'
 
 interface Props {
   service: ProjectService
@@ -246,4 +250,122 @@ export function statusColor(status: string): string {
     case 'external': return C.info
     default: return C.textMuted
   }
+}
+
+// === Мобильный экран «Сервисы» (П7, screens-project.md `services`) ===
+// Дев-серверы строками 56: имя, команда и порт, метка «работает / остановлен» и
+// отдельная цель 40 «Запустить / Остановить» справа. Двойной тап по «Запустить» или
+// «Остановить» — один вызов (замок по id сервиса, хвост R-П7); метка состояния берётся
+// из списка (последний ответ стора), при отказе запуска он не повторяется и ошибка
+// показывается тостом.
+export function ServicesMobileList({ services, loading, error, onStart, onStop, onRefresh, onOpen }: {
+  services: ProjectService[]
+  loading: boolean
+  error: string | null
+  onStart: (svc: ProjectService) => void | Promise<unknown>
+  onStop: (id: string) => void | Promise<unknown>
+  onRefresh: () => void
+  onOpen: (id: string) => void
+}) {
+  // Замок идущих запусков и остановок: повторный тап по тому же сервису, пока запрос
+  // жив, — no-op
+  const inflight = useRef<Set<string>>(new Set())
+
+  const start = (svc: ProjectService) => {
+    if (inflight.current.has(svc.id)) return
+    inflight.current.add(svc.id)
+    Promise.resolve(onStart(svc))
+      .catch(e => showToast('Сервисы', e instanceof Error && e.message ? e.message : 'Не удалось запустить сервис'))
+      .finally(() => inflight.current.delete(svc.id))
+  }
+
+  // Остановка под тем же замком (хвост R-П7): двойной тап «Остановить» не шлёт два
+  // stop-вызова. Отказ остановки не тостится — хук useProjectServices отражает его
+  // статусом сервиса; catch здесь лишь бы отклонённый промис не стал unhandled.
+  const stop = (id: string) => {
+    if (inflight.current.has(id)) return
+    inflight.current.add(id)
+    Promise.resolve(onStop(id))
+      .catch(() => {})
+      .finally(() => inflight.current.delete(id))
+  }
+
+  if (loading) return <SkeletonRows count={3} height={56} />
+  if (error) return <ScreenErrorTile message={error} onRetry={onRefresh} />
+  if (services.length === 0) {
+    return (
+      <EmptyState compact
+        icon={<Server size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
+        title="Сервисов нет"
+        subtitle="Дев-серверы берутся из package.json и .csproj проекта — здесь их не нашлось."
+      />
+    )
+  }
+
+  return (
+    <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `${SP.xs}px ${SP.sm}px ${SP.md}px` }}>
+      {services.map(svc => {
+        const running = svc.status === 'started' || svc.status === 'starting' || svc.status === 'partial'
+        const external = svc.status === 'external'
+        const port = svc.runningPort ?? svc.suggestedPort
+        const cmd = svc.command ? `${svc.command} ${svc.args.join(' ')}`.trim() : svc.name
+        const label = svc.status === 'started' ? 'работает'
+          : svc.status === 'starting' ? 'запускается'
+          : svc.status === 'error' ? 'ошибка'
+          : external ? 'снаружи'
+          : svc.status === 'partial' ? 'часть запущена'
+          : 'остановлен'
+        const labelColor = svc.status === 'error' ? C.danger
+          : svc.status === 'started' ? C.success
+          : external ? C.info
+          : svc.status === 'stopped' ? C.textMuted
+          : C.warning
+        return (
+          <div key={svc.id} style={{ display: 'flex', alignItems: 'center', gap: SP.xs }}>
+            <div
+              role={running || external ? 'button' : undefined}
+              onClick={running || external ? () => onOpen(svc.id) : undefined}
+              style={{
+                flex: 1, minWidth: 0, minHeight: 56, display: 'flex', alignItems: 'center', gap: SP.sm,
+                padding: `${SP.xs}px ${SP.sm}px`, borderRadius: R.lg,
+                cursor: running || external ? 'pointer' : 'default',
+                background: 'transparent', textAlign: 'left', fontFamily: FONT.sans,
+              }}
+            >
+              <span style={{ width: 8, height: 8, borderRadius: '50%', background: statusColor(svc.status), flexShrink: 0 }} />
+              <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: SP.xs, minWidth: 0 }}>
+                  <span style={{
+                    fontSize: FS.md, fontWeight: 600, color: C.textHeading,
+                    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                  }}>
+                    {svc.name}
+                  </span>
+                  <span style={{ flexShrink: 0, fontSize: FS.xs, fontWeight: 600, color: labelColor }}>{label}</span>
+                </span>
+                <span style={{
+                  fontFamily: FONT.mono, fontSize: FS.xs, color: C.textMuted,
+                  overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                }}>
+                  {cmd}{port != null ? ` :${port}` : ''}
+                </span>
+              </span>
+            </div>
+            <IconButton
+              isMobile
+              size="md"
+              tone="muted"
+              ariaLabel={`${running && !external ? 'Остановить' : 'Запустить'}: ${svc.name}`}
+              title={running && !external ? 'Остановить' : 'Запустить'}
+              onClick={() => { if (running && !external) stop(svc.id); else start(svc) }}
+            >
+              {running && !external
+                ? <Square size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+                : <Play size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
+            </IconButton>
+          </div>
+        )
+      })}
+    </div>
+  )
 }

@@ -5,7 +5,7 @@ import type { Project } from '../types';
 // отражается в hash-части URL (#/calendar, #/project/{id}/task/{taskId}…) —
 // адрес можно копировать/обновлять, серверного роутинга под пути не нужно.
 export interface NavSnapshot {
-  screen: 'home' | 'projects' | 'project' | 'chats' | 'wall' | 'calendar' | 'notes' | 'personas' | 'specialties' | 'knowledge' | 'notifications' | 'spend' | 'telemetry' | 'module';
+  screen: 'home' | 'projects' | 'project' | 'chats' | 'wall' | 'modules' | 'calendar' | 'notes' | 'personas' | 'specialties' | 'knowledge' | 'notifications' | 'spend' | 'telemetry' | 'module' | 'more';
   moduleId?: string;              // когда screen === 'module' (внешний модуль платформы)
   project?: Project;              // когда screen === 'project'
   chatId?: string;                // активный чат: screen === 'chats' — глобальный, screen === 'project' — проектный
@@ -34,6 +34,7 @@ function toHash(s: NavSnapshot): string {
     case 'home': return '#/home';
     case 'chats': return s.chatId ? `#/chats/${encodeURIComponent(s.chatId)}` : '#/chats';
     case 'wall': return '#/wall';
+    case 'modules': return '#/modules';
     case 'calendar': return s.board ? '#/calendar/board' : '#/calendar';
     case 'notes': return s.note ? `#/notes/${encodeURIComponent(s.note)}` : '#/notes';
     case 'personas': {
@@ -53,6 +54,7 @@ function toHash(s: NavSnapshot): string {
     case 'module': return s.moduleId ? `#/module/${encodeURIComponent(s.moduleId)}` : '#/home';
     case 'notifications': return '#/notifications';
     case 'projects': return '#/projects';
+    case 'more': return '#/more';
     case 'project': {
       if (!s.project) return '#/projects';
       let h = `#/project/${s.project.id}`;
@@ -70,7 +72,7 @@ function toHash(s: NavSnapshot): string {
 
 // Разбор hash при загрузке страницы (диплинк/обновление)
 export interface HashTarget {
-  screen: 'home' | 'projects' | 'chats' | 'wall' | 'calendar' | 'project' | 'notes' | 'personas' | 'specialties' | 'knowledge' | 'notifications' | 'spend' | 'telemetry' | 'module';
+  screen: 'home' | 'projects' | 'chats' | 'wall' | 'modules' | 'calendar' | 'project' | 'notes' | 'personas' | 'specialties' | 'knowledge' | 'notifications' | 'spend' | 'telemetry' | 'module' | 'more';
   projectId?: string;
   moduleId?: string;             // #/module/{id}
   taskId?: string;
@@ -148,6 +150,8 @@ export function parseHash(hash: string = window.location.hash): HashTarget | nul
     case 'notifications': return { screen: 'notifications' };
     // «Стена» — экран без параметров; гейт ширины стоит в самом WallPage
     case 'wall': return { screen: 'wall' };
+    // «Модули» — экран без параметров (вход из «Ещё», группа «Рабочее место»)
+    case 'modules': return { screen: 'modules' };
     case 'spend': return { screen: 'spend' };
     case 'telemetry': {
       const target: HashTarget = { screen: 'telemetry' };
@@ -162,6 +166,7 @@ export function parseHash(hash: string = window.location.hash): HashTarget | nul
       return { screen: 'module', moduleId: decodeURIComponent(parts[1]) };
     }
     case 'projects': return { screen: 'projects' };
+    case 'more': return { screen: 'more' };
     case 'project': {
       if (!parts[1]) return { screen: 'projects' };
       const target: HashTarget = { screen: 'project', projectId: parts[1] };
@@ -208,4 +213,32 @@ export function navReplace(s: NavSnapshot) {
 
 export function getNav(): NavSnapshot | null {
   return (window.history.state as NavSnapshot | null) ?? null;
+}
+
+// Nav-снимок из hash (Ф3д): восстановление экрана по вершине стека таба — обратная
+// операция к parseHash + маппинг полей HashTarget → NavSnapshot. Экраны, чьи поля
+// hash не отражает (project: снимок несёт полный объект Project — по id не собрать
+// синхронно), не восстанавливаются — null: слушатель стека такие маршруты не пушит,
+// а восстановление по такой вершине ведёт к корню таба.
+export function snapshotFromHash(hash: string): NavSnapshot | null {
+  const t = parseHash(hash);
+  if (!t) return null;
+  switch (t.screen) {
+    case 'home': return { screen: 'home' };
+    case 'chats': return { screen: 'chats', chatId: t.chatId };
+    case 'wall': return { screen: 'wall' };
+    case 'modules': return { screen: 'modules' };
+    case 'calendar': return { screen: 'calendar', board: t.board };
+    case 'notes': return { screen: 'notes', note: t.noteId };
+    case 'personas': return { screen: 'personas', persona: t.personaId, personaView: t.personaView };
+    case 'specialties': return { screen: 'specialties', specialty: t.specialtyKey, specialtyEdit: t.specialtyEdit };
+    case 'knowledge': return { screen: 'knowledge', knowledge: t.knowledgeId };
+    case 'spend': return { screen: 'spend' };
+    case 'telemetry': return { screen: 'telemetry' };
+    case 'notifications': return { screen: 'notifications' };
+    case 'projects': return { screen: 'projects' };
+    case 'more': return { screen: 'more' };
+    case 'module': return t.moduleId ? { screen: 'module', moduleId: t.moduleId } : null;
+    case 'project': return null;
+  }
 }

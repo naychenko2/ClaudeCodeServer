@@ -1,7 +1,7 @@
-import { useState } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useDraggable, useDroppable } from '@dnd-kit/core';
-import { C, R, FONT, FS } from '../lib/design';
+import { C, R, FONT, FS, SP, TB } from '../lib/design';
 import { collapsedBranchHint, collapsedSignal, formatGroupCount, type ChatTreeRowData, type CollapsedSignal } from '../lib/chatTree';
 import type { Session } from '../types';
 import { useChatDrag } from './useChatDrag';
@@ -37,6 +37,16 @@ const CONTROL_MOBILE = 20;
 const CONTROL_INSET = 8;
 const CONTROL_INSET_COLLAPSED = 14;
 
+// === Геометрия режима кармана (primitives.md, «Левый карман») ===
+// В кармане строка — не карточка с линиями связей, а плоский переход: корень 56
+// (TB.heightMobile), ветка 48 с отступом 48 (SP.xxxl) на уровень глубины, а
+// раскрытие — ОТДЕЛЬНАЯ цель 40 (TB.iconHitMobile) справа от строки, а не контрол
+// 20 в шве слева, как у бокового дерева.
+const POCKET_ROW_H = TB.heightMobile;
+const POCKET_BRANCH_H = 48;
+const POCKET_INDENT = SP.xxxl;
+const POCKET_TOGGLE = TB.iconHitMobile;
+
 // Цвет пилюли свёрнутой ветки по её главному сигналу. «Ждёт ответа» — медовый, как
 // визуал waiting у карточки, и потому не путается с accent «работает». Ошибка — сплошная
 // заливка: бледный dangerBg с текстом dangerText на маленькой пилюле не отличался от
@@ -64,10 +74,13 @@ interface Props {
   isMobile: boolean;
   // collapsedNow — что ветка показывает сейчас (свёрнутость бывает и по умолчанию)
   onToggleCollapse: (id: string, collapsedNow: boolean) => void;
+  // Режим левого кармана (primitives.md, «Левый карман»): плоские строки без линий
+  // связей и перетаскивания, раскрытие — цель 40 справа (см. POCKET_*).
+  pocket?: boolean;
   children: React.ReactNode;
 }
 
-export function ChatTreeRow({ row, isMobile, onToggleCollapse, children }: Props) {
+export function ChatTreeRow({ row, isMobile, onToggleCollapse, pocket, children }: Props) {
   const [chevronHover, setChevronHover] = useState(false);
 
   const { draggingId, isValidTarget } = useChatDrag();
@@ -81,6 +94,9 @@ export function ChatTreeRow({ row, isMobile, onToggleCollapse, children }: Props
     disabled: draggingId !== null && !isValidTarget(chatId),
   });
   const setRefs = (node: HTMLElement | null) => { setDragRef(node); setDropRef(node); };
+  // В кармане DnD не применяется (см. ветку pocket ниже) — там обычный domRef,
+  // без связи с дроп-зоной dnd-kit
+  const pocketRef = useRef<HTMLDivElement>(null);
   // Наведение на самого себя означает «вынести из группы» — рамкой «вложить сюда» не мигаем
   const highlight = isOver && !isDragging;
 
@@ -95,6 +111,50 @@ export function ChatTreeRow({ row, isMobile, onToggleCollapse, children }: Props
   const signal = collapsedSignal(row);
   const collapsedHint = collapsedBranchHint(row);
   const lineColor = (accent: boolean) => (accent ? C.accent : C.divider);
+
+  // Режим кармана: без вертикалей, elbow и DnD — строка и отдельная цель раскрытия
+  // 40 справа. Хуки dnd-kit выше вызваны безусловно (вне провайдера нейтральны),
+  // но в кармане ни listeners, ни подсветки дропа не применяется.
+  if (pocket) {
+    return (
+      <div
+        ref={pocketRef}
+        style={{
+          position: 'relative',
+          display: 'flex',
+          flexDirection: 'column',
+          height: depth === 0 ? POCKET_ROW_H : POCKET_BRANCH_H,
+          paddingLeft: depth === 0 ? 0 : depth * POCKET_INDENT,
+        }}
+      >
+        {children}
+        {hasChildren && (
+          <button
+            type="button"
+            data-testid="pocket-branch-toggle"
+            onClick={e => { e.stopPropagation(); onToggleCollapse(row.chat.id, collapsed); }}
+            // Раскрытие — не переход в чат: нажатие гасим до сенсоров, как в боковом дереве
+            onMouseDown={e => e.stopPropagation()}
+            onTouchStart={e => e.stopPropagation()}
+            title={collapsed ? 'Показать ветки' : 'Свернуть ветки'}
+            aria-label={collapsed ? 'Показать ветки' : 'Свернуть ветки'}
+            aria-expanded={!collapsed}
+            style={{
+              position: 'absolute', right: 0, top: '50%', transform: 'translateY(-50%)',
+              width: POCKET_TOGGLE, height: POCKET_TOGGLE,
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              border: 'none', background: 'transparent', cursor: 'pointer',
+              color: C.textMuted, zIndex: 2, padding: 0,
+            }}
+          >
+            {collapsed
+              ? <ChevronRight size={14} strokeWidth={2.2} />
+              : <ChevronDown size={14} strokeWidth={2.2} />}
+          </button>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div
@@ -270,18 +330,20 @@ interface BranchProps {
   isMobile: boolean;
   onToggleCollapse: (id: string, collapsedNow: boolean) => void;
   renderCard: (chat: Session, leadingInset: number) => React.ReactNode;
+  // Режим кармана — прокидывается в каждую строку дерева (см. ChatTreeRow.pocket)
+  pocket?: boolean;
 }
 
 /**
  * Ветка дерева: строка + (если есть дети) схлопывающийся контейнер с дочерними
  * ветками. Общий для ChatList и SessionList — отличается только renderCard.
  */
-export function ChatTreeBranch({ node, isMobile, onToggleCollapse, renderCard }: BranchProps) {
+export function ChatTreeBranch({ node, isMobile, onToggleCollapse, renderCard, pocket }: BranchProps) {
   const { row, children } = node;
   const collapsed = row.collapsed;
   return (
     <>
-      <ChatTreeRow row={row} isMobile={isMobile} onToggleCollapse={onToggleCollapse}>
+      <ChatTreeRow row={row} isMobile={isMobile} onToggleCollapse={onToggleCollapse} pocket={pocket}>
         {renderCard(row.chat, treeLeadingInset(row))}
       </ChatTreeRow>
       {children.length > 0 && (
@@ -309,6 +371,7 @@ export function ChatTreeBranch({ node, isMobile, onToggleCollapse, renderCard }:
                 isMobile={isMobile}
                 onToggleCollapse={onToggleCollapse}
                 renderCard={renderCard}
+                pocket={pocket}
               />
             ))}
           </div>

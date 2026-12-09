@@ -145,7 +145,10 @@ function ProjectDivider({ name, count }: { name: string; count: number }) {
 // === Поле поиска (вариант Б): та же строка, что в «Файлах» — лупа внутри поля слева,
 // отдельный IconButton sm с крестиком справа. Крестик есть и при пустом поле: он
 // закрывает поиск, а не только чистит его. Внутри поля второго крестика нет. ===
-export function ChatSearchField({ q, onQ, onClose, isMobile, autoFocus }: {
+// inline — инлайн-поиск мобильной ветки хаба Г (screens-hub.md, «Чаты»): поле стоит
+// В ПОТОКЕ над списком (ряд с кнопкой «Вид»), без своей полосы-подложки и границы;
+// крестик не закрывает зону (её нет), а очищает запрос.
+export function ChatSearchField({ q, onQ, onClose, isMobile, autoFocus, inline, placeholder, ariaLabel }: {
   q: string;
   onQ: (q: string) => void;
   onClose: () => void;
@@ -153,11 +156,19 @@ export function ChatSearchField({ q, onQ, onClose, isMobile, autoFocus }: {
   // Гейт A1: на десктопе поле получает фокус сразу, на touch — только явным тапом
   // (решает вызывающий по useListAutoFocus, не ширина).
   autoFocus: boolean;
+  // Инлайн-вариант (мобильный хаб): без паддинга полосы и нижней границы, подпись
+  // крестика — «Очистить поиск»
+  inline?: boolean;
+  // Подпись и имя поля переопределяются потребителем: в левом кармане проектном
+  // (primitives.md «Левый карман») это «Поиск в проекте», а не «Поиск по чатам»
+  placeholder?: string;
+  ariaLabel?: string;
 }) {
   return (
     <div style={{
       flexShrink: 0, display: 'flex', alignItems: 'center', gap: SP.xs,
-      padding: `${SP.xs}px ${SP.md}px ${SP.sm}px`, borderBottom: `1px solid ${C.border}`,
+      padding: inline ? 0 : `${SP.xs}px ${SP.md}px ${SP.sm}px`,
+      borderBottom: inline ? 'none' : `1px solid ${C.border}`,
     }}>
       <div style={{ position: 'relative', flex: 1, minWidth: 0 }}>
         <Search size={ICON_SIZE.xs} strokeWidth={ICON_STROKE}
@@ -167,14 +178,17 @@ export function ChatSearchField({ q, onQ, onClose, isMobile, autoFocus }: {
           type="search"
           value={q}
           onChange={onQ}
-          placeholder="Название или фраза"
-          ariaLabel="Поиск по названиям чатов и сообщениям"
+          placeholder={placeholder ?? (inline ? 'Поиск по чатам' : 'Название или фраза')}
+          ariaLabel={ariaLabel ?? (inline ? 'Поиск по чатам' : 'Поиск по названиям чатов и сообщениям')}
           inputMode="search"
           autoFocus={autoFocus}
           style={{ height: isMobile ? 40 : 30, fontSize: isMobile ? FS.md : FS.sm, paddingLeft: 28 }}
         />
       </div>
-      <IconButton size={isMobile ? 'lg' : 'sm'} title="Закрыть поиск (Esc)" onClick={onClose}>
+      <IconButton size={isMobile ? 'lg' : 'sm'}
+        title={inline ? 'Очистить поиск' : 'Закрыть поиск (Esc)'}
+        ariaLabel={inline ? 'Очистить поиск' : undefined}
+        onClick={onClose}>
         <X size={isMobile ? ICON_SIZE.sm : ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
       </IconButton>
     </div>

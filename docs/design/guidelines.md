@@ -77,6 +77,7 @@
 | Переключатель видов иконками | `IconSegmented` (дорожка + едущая плашка) | `ui/IconSegmented` |
 | Поле ввода | `TextField` / `TextArea` / `IconField` + `FieldLabel` | `ui/Field` |
 | Модалка | `Modal` + `ModalActions`; ширина из `MODAL_W` | `ui/Modal` |
+| Шторка снизу (мобила) | `MobileSheet` — лист с ручкой-детентом, стопкой Esc (`layerStack`) и safe-area; на мобиле `Modal` рендерится через неё | `ui/MobileSheet` |
 | Подтверждение удаления | `ConfirmDialog` | `ui/ConfirmDialog` |
 | Выпадающее меню | `Menu` / `MenuItem` | `ui/Menu` |
 | Переключатель-сегменты | `SegmentedControl` | `ui/Segmented` |
@@ -94,8 +95,10 @@
 | Полоса прогресса | `ProgressBar` (тоны accent / success / warning / danger, `estimate`) | `ui/ProgressBar` |
 | Рабочее окно во весь экран | `Modal size="fullscreen"` | `ui/Modal` |
 
-Над полем ввода — одна строка контекста («Где · С чем · Чем · Плюс»), под ним — чипы
-действий, подробности — в панели «Контекст» ([ADR-023](../adr/ADR-023-turn-context.md),
+Над полем ввода — строка контекста («Где · С чем · Чем · Плюс»): на десктопе одна, в один
+ряд (лестница сжатия); на мобиле — губа из смысловых строк «Где» / «С чем» (объект и «Чем»)
+/ «Подключено» ([ContextRowView.tsx](../../frontend/src/components/chat/ContextRowView.tsx)).
+Под ней — чипы действий, подробности — в панели «Контекст» ([ADR-023](../adr/ADR-023-turn-context.md),
 макеты `docs/mockups/composer-context-row-v1*` и `composer-actions-v1*`). Своих полос и
 режимов поля подсистема не заводит. Устройство строки, вклад `composer-chip` и правила
 трёх примитивов выше — [composer-context-row.md](composer-context-row.md).
@@ -238,7 +241,11 @@ NotesPage, PersonasPage. Скелет desktop-ветки:
 
 - **Сайдбар**: режим pinned/collapsed в localStorage (`cc_<раздел>_sidebar_mode`),
   ширина через `useSidebarDrag` (общий ключ `cc_sidebar_width`).
-- **Мобила**: два вида `list | item`, переключение выбором элемента и `BackButton`.
+- **Мобила**: таббар (`MobileTabBar`) — четыре таба («Чаты», «Проекты», «Задачи», «Ещё»)
+  с AI-кнопкой в центре (состояния FAB: «ждёт ответа» / «работает» / точка знакомства);
+  у каждого таба — свой стек экранов (hash-стек `lib/tabStack`, повторный тап — к корню
+  раздела), «Ещё» — экран-сводка разделов. Внутренняя навигация раздела — два вида
+  `list | item`, переключение выбором элемента и `BackButton`.
 - **Диплинки**: hash-навигация через `lib/nav` (`parseHash`/`navPush`/`navReplace`),
   обработка popstate.
 - **Пустые состояния**: раздел без данных и «ничего не найдено» — через `EmptyState`,

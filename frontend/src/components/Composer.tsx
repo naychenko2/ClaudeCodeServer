@@ -16,7 +16,7 @@ import {
 import { useActionVisibility } from '../hooks/useActionVisibility';
 import { ComposerModelPicker } from './ComposerModelPicker';
 import { USAGE } from '../lib/models';
-import { TeamDrawer } from '../features/team/TeamDrawer';
+import { TeamDrawer, TeamSheetMobile } from '../features/team/TeamDrawer';
 import {
   DEFAULT_TEAM_SETTINGS, buildTeamTurnText, teamMechanic,
   type TeamChatKind, type TeamMechanicId, type TeamMechanicSettings,
@@ -29,19 +29,26 @@ import { type Mode, MODE_META, MODES, ModeIcon, isDangerMode } from '../lib/mode
 import { DangerModeConfirm } from './DangerModeConfirm';
 import { QuickPhrasesDialog, QuickPhrasesIcon, QuickPhrasesMenu } from './QuickPhrases';
 import { useAssistantName } from './chat/contexts';
-import { Waveform, fmtRecTime } from './chat/VoiceRecordingRow';
+import { Waveform, fmtRecTime, VoiceRecordingRow } from './chat/VoiceRecordingRow';
+import { VoiceSheet } from './chat/VoiceSheet';
+import { HandsFreePage } from '../pages/HandsFreePage';
+import { HANDS_FREE_HASH } from '../lib/tabStack';
 import { getDraft, setDraft } from '../lib/drafts';
 import { middleEllipsis } from '../lib/paths';
 import { dativeName } from '../lib/russianName';
 import { showToast } from '../lib/toast';
-import { composerExecBlocked, isParticipant, ownerSettingsDeniedReason, participantComposerGate, participantComposerText, participantSendTitle } from '../features/projects/members/participantGate';
+import { composerExecBlocked, isParticipant, isSharedProject, ownerSettingsDeniedReason, participantComposerGate, participantComposerText, participantSendTitle } from '../features/projects/members/participantGate';
 import { Button, Chip, FileTypeTile, IconButton, Menu, MenuItem, MenuSep, Modal, Notice } from './ui';
 import { plusButtonTitle, shortcutOverflowItems, useCreateShortcuts } from './chat/composerShortcuts';
 import { SLOT_COMPOSER_CHIP, useSlot } from '../lib/subsystems/registry';
 import type { ComposerChipCtx } from '../lib/subsystems/registry';
 import { modeDraftText, modeSubmitButton, nextModeDraft, nextPrefill, type ModeDraftState, type PrefillState } from '../lib/composerActionMemory';
 import { getGenDraftText, setGenDraftText } from '../lib/genDrafts';
-import { ComposerActionRow } from './chat/ComposerActionRow';
+import { ComposerActionRow, ComposerBottomRow } from './chat/ComposerActionRow';
+import { ComposerPlusSheet } from './chat/ComposerPlusSheet';
+import { GenerationSheet, type GenKind } from './generation/GenerationSheet';
+import { PermissionModeSheet } from './chat/PermissionModeSheet';
+import { AttachPicker } from './chat/AttachPicker';
 import { ACTION_MODE_ID, actionComposerMode, type ActionModeCtx } from '../lib/chatContext/actionMode';
 import { rememberAction, takePreset, useActionMemoryVersion } from '../lib/chatContext/actionMemory';
 import { getKindApi } from '../lib/chatContext/registry';
@@ -581,6 +588,30 @@ function RateStripe({ w, isMobile }: { w: RateWindow; isMobile?: boolean }) {
   );
 }
 
+// Мобильный остров (Ч3): плашка лимита подписки НАД ПОЛЕМ с остатком и временем сброса.
+// warn — строка в карточке над полем (неинтерактивная: все данные в тексте, шторка «Лимит
+// подписки» — поверхность Г-спеки, в Ч3 её нет); danger на мобиле рисует RateLimitNotice
+// над карточкой — обе не блокируют отправку, как на десктопе
+function MobileRateRow({ w }: { w: RateWindow }) {
+  const c = RATE_COLORS[w.level];
+  const reset = fmtReset(w.resetsAt);
+  return (
+    <div data-rate-row="" style={{
+      display: 'flex', alignItems: 'center', gap: 6, minWidth: 0,
+      margin: `0 2px ${SP.xs}px`, padding: '7px 9px', borderRadius: R.md,
+      background: c.bg, border: `1px solid ${c.border}`,
+    }}>
+      <AlertTriangle size={16} strokeWidth={ICON_STROKE} style={{ flexShrink: 0, color: c.text }} />
+      <span style={{
+        fontSize: FS.sm, color: c.text, fontWeight: 600, minWidth: 0,
+        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+      }}>
+        {`${windowLabel(w.limitType)}: ${w.hasUtil ? `${w.pct}%` : 'почти исчерпан'}${reset ? ` · сброс ${reset}` : ''}`}
+      </span>
+    </div>
+  );
+}
+
 // Строка состояния озвучки НАД полем ввода — общая для обоих стилей. Поле остаётся
 // полем: в голосовом режиме без петли человек продолжает печатать, и подменять его
 // плашкой нельзя. Действий у строки нет намеренно: продолжение разговора висело здесь
@@ -778,6 +809,36 @@ function AdultComposer({
   // Ярлыки «Картинка», «Звук», «Видео» (create видов контекста) превращают «＋» в меню; без них «＋» прикрепляет сразу
   const stripShortcuts = useCreateShortcuts(project?.id ?? null, sessionId);
   const [plusMenu, setPlusMenu] = useState<DOMRect | null>(null);
+  // Мобильный остров (Ч3): шторка «+» и шторка «Режим прав» — обе открываются
+  // из нижнего ряда; шторка режимов ещё и из раздела «Ход» шторки «+». Живут ВНУТРИ
+  // Composer, а Composer перемонтируется по key=sessionId при смене чата — поэтому
+  // открытая шторка чужого чата исчезает вместе с ним и не применяет режим к чужой сессии
+  const [mobilePlusOpen, setMobilePlusOpen] = useState(false);
+  const [mobileModeSheet, setMobileModeSheet] = useState(false);
+  const [mobileAttachPicker, setMobileAttachPicker] = useState(false);
+  // Ч6: шторка «Генерация» — открывается пунктом «Генерация» из раздела «Ход» шторки «+»
+  const [mobileGenOpen, setMobileGenOpen] = useState(false);
+  // Ч7: шторка «Голос» (пункт «Голос» в разделе «Ход» шторки «+») и экран «Разговор
+  // без рук» — полноэкранный оверлей поверх чата. Петля при этом остаётся в Composer:
+  // экран её view, источник правды — useHandsFree выше по коду
+  const [mobileVoiceSheet, setMobileVoiceSheet] = useState(false);
+  const [mobileHandsFree, setMobileHandsFree] = useState(false);
+  // Ч6: «Сгенерировать» в шторке «Генерация» — заводим черновик выбранного вида тем же
+  // create-API, что и ярлыки «Картинка/Звук/Видео» (черновик становится основным объектом);
+  // промпт ложится в поле — человек продолжит в панели «Контекст» или отправит репликой.
+  // Прямой запуск с промптом (идущая карточка в ленте) — quote→startJob-цепочка
+  // контекстного механизма; шторка её не дублирует (см. отчёт Ч6).
+  const handleGenerate = (kind: GenKind, text: string) => {
+    const api = getKindApi(kind);
+    if (!api?.create) {
+      const label = kind === 'image' ? 'картинку' : kind === 'audio' ? 'звук' : 'видео';
+      showToast('Генерация', `Пока нельзя создать: ${label}`, 'error');
+      return;
+    }
+    api.create.run({ projectId: project?.id ?? null, sessionId, isMobile: true });
+    setText(text);
+    showToast(api.create.title, 'Черновик создан — продолжите в панели «Контекст»');
+  };
   // Меню с якорем само Esc не ловит
   useEffect(() => {
     if (!plusMenu) return;
@@ -824,17 +885,35 @@ function AdultComposer({
   // sessionId в deps: в воркспейсе смена чата НЕ ремоунтит композер (ChatPanel без key
   // по сессии), а затравка нового чата (startChatInProject при открытом чате того же
   // проекта) кладётся в sessionStorage до переключения — без повторного consume она бы
-  // молча терялась. Функциональный апдейтер обязателен: он применяется в очереди ПОСЛЕ
-  // плоского setText(getDraft(...)) из эффекта черновика выше и заполняет только пустое
-  // поле; проверка text из замыкания дала бы stale-значение.
+  // молча терялась. Реплика ложится ПОСЛЕ набранного, а не вместо: замена стирала
+  // бы набранное (ревью R-Хв, MAJOR-1), а «prev ? prev : pending» теряло реплику
+  // (ревью R-Ч2) — сложение держит оба. То же правило задокументировано у
+  // prefillComposer в startChat.ts.
+  // По событию поле получает фокус — спека плана (screens-chat.md) требует
+  // «фокус в композере»; при mount текст кладётся без фокуса, чтобы клавиатура
+  // не поднималась сама собой.
+  // Повторная одна и та же затравка не дублируется: второй клик «Поправь план»
+  // (тот же текст) не кладёт в поле вторую копию и не плодит разделители
+  // (ревью R-Хв-2). Дедуп — по СОДЕРЖИМОМУ поля, а не по ref с прошлой затравкой
+  // (ревью R-Хв-4): пользователь стёр поле — та же затравка снова ложится;
+  // затравка в поле уже есть — не дублируется. Фокус по событию вызывается
+  // всегда, включая подавленный дубль. Смена чата (key=session.id, ChatPanel)
+  // перемонтирует композер: поле нового чата — отдельный черновик, условия
+  // дедупа сбрасываются сами.
   useEffect(() => {
-    const consume = () => {
+    const consume = (focus: boolean) => {
       const pending = sessionStorage.getItem('cc_pending_chat_prompt');
-      if (pending) { sessionStorage.removeItem('cc_pending_chat_prompt'); setText(prev => prev ? prev : pending); }
+      if (!pending) return;
+      sessionStorage.removeItem('cc_pending_chat_prompt');
+      // Черновик из одних пробелов пуст — то же правило, что у гейта restore ниже:
+      // висячего разделителя перед репликой не возникает (ревью R-Хв-2)
+      setText(prev => (prev.includes(pending) ? prev : prev.trim() ? `${prev}\n${pending}` : pending));
+      if (focus) textareaRef.current?.focus();
     };
-    consume();
-    window.addEventListener('cc-compose-prefill', consume);
-    return () => window.removeEventListener('cc-compose-prefill', consume);
+    consume(false);
+    const onPrefill = () => consume(true);
+    window.addEventListener('cc-compose-prefill', onPrefill);
+    return () => window.removeEventListener('cc-compose-prefill', onPrefill);
   }, [sessionId]);
   // Возврат прерванного сообщения по «Стоп» (фича «честная очередь», событие composer_restore).
   // Только в ПУСТОЕ поле: набранный черновик пользователя важнее серверного restore.
@@ -888,6 +967,9 @@ function AdultComposer({
   // выключена у любого участника — читателю по роли, редактору до включения его ходов
   const participantGate = useMemo(() => participantComposerGate(project), [project?.myRole, project?.ownerDisplayName, project?.ownerUsername]);
   const isMember = isParticipant(project);
+  // Проект общий (п.17 карты): глобальные персоны в выборе собеседника убраны у ВСЕХ,
+  // включая владельца — не «я участник», а «проект общий»
+  const isShared = isSharedProject(project);
   const execBlocked = composerExecBlocked(project, execGate.available, participantGate);
   const execDeviceOffline = project?.device?.online === false;
   // «Голос» — настройка чата, только владелец проекта (QA-P1F, зеркало бэкового
@@ -1260,11 +1342,28 @@ function AdultComposer({
     }
   };
 
+  // Замок двойной отправки (Ч3, конкурентность): пока предыдущий handleSend не дошёл
+  // до конца (включая await внутри — onEnableTeamImplement, onToggleWorkLoop), повторный
+  // тап по «Отправить» второй ход не шлёт. Десктоп получает тот же замок — двойной
+  // клик по кнопке или Enter+клик шлёт одно сообщение
+  const sendLockRef = useRef(false);
   // overrideText — отправка мимо поля ввода (режим разговора шлёт свой буфер): текст
   // берётся из аргумента, а resetInput() НЕ зовётся, иначе петля затирала бы недописанный
   // черновик пользователя вместе с высотой поля.
+  // mechOverride — механика хода от вызывающего (мобильная шторка Ч5д передаёт выбранную
+  // в ней): иначе берётся teamMech из состояния.
   // Возвращает, ушёл ли ход: петля разговора по false возвращается слушать
-  const handleSend = async (overrideText?: string): Promise<boolean> => {
+  const handleSend = async (overrideText?: string, mechOverride?: TeamMechanicId | null): Promise<boolean> => {
+    // Двойной тап по «Отправить» — одно сообщение: второй вызов в полёте отклоняется
+    if (sendLockRef.current) return false;
+    sendLockRef.current = true;
+    try {
+      return await handleSendUnlocked(overrideText, mechOverride);
+    } finally {
+      sendLockRef.current = false;
+    }
+  };
+  const handleSendUnlocked = async (overrideText?: string, mechOverride?: TeamMechanicId | null): Promise<boolean> => {
     // ADR-016 §3.4: локальный проект с недоступной exec (устройство офлайн/нет
     // харнеса). Причину уже показал баннер над полем, здесь только гасим Enter
     if (execBlocked) return false;
@@ -1286,9 +1385,13 @@ function AdultComposer({
     // и вернуть его в поле при прерывании — правильное поведение
     if (overrideText === undefined) loopSentRef.current = false;
 
+    // Механика хода: выбранная в состоянии (раскрывашка/пилюля) либо override вызывающего
+    // (мобильная шторка Ч5д передаёт выбранную в ней)
+    const mech = mechOverride ?? teamMech;
+
     // Режим «Командная реализация»: обвязки нет — включаем режим на сессии и отправляем
     // тему обычным сообщением, дальше чат работает штабом (планирование → волны → проверка)
-    if (teamMech === 'implementMode') {
+    if (mech === 'implementMode') {
       if (!t) { setTeamOpen(true); return false; }
       // Вне проекта команды нет — состав обязателен (подсказка в зоне настроек)
       if (!isProjectChat && teamSettings.participants.length === 0) { setTeamOpen(true); return false; }
@@ -1307,7 +1410,14 @@ function AdultComposer({
         }
       }
       setLastMechanic(sessionId, 'implementMode');
-      onSend(t, attachments);
+      // Отказ отправки (onSend бросил) — шторка/раскрывашка остаются открытыми,
+      // текст цел в поле: человек может повторить или разобраться с причиной
+      try {
+        await onSend(t, attachments);
+      } catch {
+        showToast('Командная реализация', 'Не удалось отправить — текст сохранён в поле', 'error');
+        return false;
+      }
       setTeamMech(null);
       setTeamOpen(false);
       setTeamSettings(DEFAULT_TEAM_SETTINGS);
@@ -1316,26 +1426,33 @@ function AdultComposer({
     }
 
     // Командный ход: текст поля — тема, обвязка собирается buildTeamTurnText
-    if (teamMech) {
+    if (mech) {
       // Валидация: тема обязательна везде, кроме QA-цикла и ревью/красной команды
       // (они работают по текущему диффу/контексту); дискуссии и командной реализации
       // нужен хотя бы один участник (подсказка — в зоне настроек)
-      const topicOptional = teamMech === 'qa' || teamMech === 'review' || teamMech === 'redteam';
+      const topicOptional = mech === 'qa' || mech === 'review' || mech === 'redteam';
       if (!t && !topicOptional) { setTeamOpen(true); return false; }
-      if ((teamMech === 'discuss' || teamMech === 'implement') && teamSettings.participants.length === 0) { setTeamOpen(true); return false; }
+      if ((mech === 'discuss' || mech === 'implement') && teamSettings.participants.length === 0) { setTeamOpen(true); return false; }
       // Автопилот работает только через цикл «до готово»: включаем work-loop ДО отправки
       // (PUT /chats/{id}/loop), только если он ещё не активен. Включение может не удаться
       // (чат занят, 4xx/5xx, обрыв) — тогда ход НЕ отправляем (как с «Командной реализацией»
       // выше): иначе человек думает, что автопилот работает, а ушёл один обычный ход
-      if (teamMech === 'autopilot' && !workLoop?.active && onToggleWorkLoop) {
+      if (mech === 'autopilot' && !workLoop?.active && onToggleWorkLoop) {
         try {
           await onToggleWorkLoop();
         } catch {
           return false;
         }
       }
-      setLastMechanic(sessionId, teamMech);
-      onSend(buildTeamTurnText(teamMech, t, teamSettings, chatContext), [], { auto: true });
+      setLastMechanic(sessionId, mech);
+      // Отказ отправки (onSend бросил) — шторка/раскрывашка остаются открытыми,
+      // текст цел в поле, тост-ошибка: контракт Ч5д, повтор возможен
+      try {
+        await onSend(buildTeamTurnText(mech, t, teamSettings, chatContext), [], { auto: true });
+      } catch {
+        showToast('Командный ход', 'Не удалось отправить — текст сохранён в поле', 'error');
+        return false;
+      }
       setTeamMech(null);
       setTeamOpen(false);
       setTeamSettings(DEFAULT_TEAM_SETTINGS);
@@ -1347,6 +1464,16 @@ function AdultComposer({
     onSend(t, attachments);
     if (overrideText === undefined) resetInput();
     return true;
+  };
+
+  // Ч5д: мобильный ход штаба идёт через ТЕ ЖЕ гейты, что и десктопный — handleSend
+  // (sendLockRef: замок двойного тапа) → handleSendUnlocked (execBlocked, ветка
+  // activeMode, валидация темы/участников). Механика уже выбрана в шторке (состояние
+  // teamMech); null — дискуссия по умолчанию. При успехе ветка mech сама закрывает
+  // шторку и чистит поле; при отказе возвращается false — шторка открыта, текст цел,
+  // тост-ошибку вешает сама ветка
+  const startTeamDiscussion = async (): Promise<boolean> => {
+    return await handleSend(undefined, teamMech ?? 'discuss');
   };
 
   // Хвост выхода из разговора. ДВЕ разновидности — прерывание хода в них НЕ одно и то же:
@@ -1568,6 +1695,61 @@ function AdultComposer({
         });
     }
   };
+
+  // === Ч7 (screens-chat.md «Разговор без рук»): экран — view петли выше ===
+  // Петля живёт в Composer (useHandsFree), экран её не дублирует и не обходит: только
+  // показывает фазу и зовёт те же start/stop. Маршрут #/hands-free puts hash в историю —
+  // таббар гасит shouldHideTabbar (HIDE_TABBAR), App-навигацию hash не трогает.
+  const closeHandsFreeHash = () => {
+    if (window.location.hash === HANDS_FREE_HASH) window.history.back();
+  };
+  // Вход из шторки «Голос»: если петля выключена — запускаем тем же жестом, что и кнопка
+  // режима (прайминг аудио, микрофон, PUT голосового режима), затем открываем экран
+  const openHandsFree = () => {
+    setMobileVoiceSheet(false);
+    if (!talkActive) handleVoiceButton();
+    setMobileHandsFree(true);
+    window.location.hash = HANDS_FREE_HASH;
+  };
+  // Пауза: петля выключена, голосовой режим остаётся — ответы по-прежнему озвучиваются
+  const pauseHandsFree = () => {
+    if (talkActive) {
+      onStopSpeech?.();
+      handsFree.stop();
+    }
+  };
+  // Продолжить: петля запускается заново (тот же жест, что у кнопки режима)
+  const resumeHandsFree = () => {
+    if (!talkActive) handleVoiceButton();
+  };
+  // Завершить: петля выключена и голосовой режим погашен (exitTalk — прерывание хода,
+  // если идёт), экран закрыт, hash возвращён. Устаревший ответ после этого не озвучится:
+  // ChatPanel гейтит озвучку handsFreeActive, а экран — finishedRef (HandsFreePage)
+  const finishHandsFree = () => {
+    if (talkActive) {
+      onStopSpeech?.();
+      handsFree.stop();
+    }
+    exitTalk();
+    setMobileHandsFree(false);
+    closeHandsFreeHash();
+  };
+  // Крестик шапки: свернуть экран, разговор продолжается в фоне (петля жива, композер
+  // под экраном показывает talk-состояние). Вернуться — из шторки «Голос»
+  const collapseHandsFree = () => {
+    setMobileHandsFree(false);
+    closeHandsFreeHash();
+  };
+  // Внешняя навигация при открытом экране (browser back, переход из хаба): hash ушёл —
+  // экран закрываем, чтобы оверлей не висел поверх чужого раздела
+  useEffect(() => {
+    if (!mobileHandsFree) return;
+    const onHash = () => {
+      if (window.location.hash !== HANDS_FREE_HASH) setMobileHandsFree(false);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, [mobileHandsFree]);
 
   // Вставка файла из буфера (скриншот, документ) → отдаём File-объекты родителю на загрузку.
   // Копирование обычного текста тоже кладёт записи в items, поэтому берём только kind==='file'
@@ -1804,8 +1986,9 @@ function AdultComposer({
   const columnRight = tallInput && !talkActive && !isListening;
 
   // Полоска лимита закрывает верх белого поля — содержимое сдвигаем вниз на половину её
-  // толщины, чтобы оно стояло по центру видимой части. Высота карточки при этом та же
-  const stripeShift = rateWindow?.level === 'warn' ? RATE_STRIPE_H / 2 : 0;
+  // толщины, чтобы оно стояло по центру видимой части. Высота карточки при этом та же.
+  // На мобиле полоски нет (Ч3): warn рисует MobileRateRow над полем, сдвиг не нужен
+  const stripeShift = rateWindow?.level === 'warn' && !isMobile ? RATE_STRIPE_H / 2 : 0;
   // Стили контейнера — поле всегда активно (доступно для ввода и во время генерации)
   const containerStyle: React.CSSProperties = {
     position: 'relative',
@@ -2121,14 +2304,28 @@ function AdultComposer({
     </div>
   );
 
+  // Ч7 (screens-composer.md «Голосовой ввод»): мобильный композер целиком становится
+  // строкой записи — во всю ширину, с таймером и парой «Отмена»/«Готово» по 48. Десктоп
+  // оставляет компактный ряд «точка+таймер+волна» в поле, а ✕/✓ — в правой группе
+  const mobileRecording = !!isMobile && !childSet && isListening && !talkActive;
   // Поле текста — key "text": без него в детском наборе поля нет вовсе (default-deny);
   // взрослый (childSet === null) — всегда. Зоны разговора/записи у ребёнка не достигаются
   const inputArea = (!childSet || childHas('text')) ? (talkActive ? loopArea : isListening ? (
+    mobileRecording ? (
+      <VoiceRecordingRow
+        seconds={recSeconds}
+        onCancel={() => stopMic(false)}
+        onDone={() => stopMic(true)}
+        isMobile
+        style={{ width: '100%' }}
+      />
+    ) : (
     <div style={{ ...dotsStyle, gap: 10 }}>
       <span style={{ width: 9, height: 9, borderRadius: '50%', background: C.danger, animation: 'pulsedot 1s ease-in-out infinite', flexShrink: 0 }} />
       <span style={{ fontSize: 13, color: C.dangerText, fontWeight: 600, fontFamily: FONT.mono, flexShrink: 0, minWidth: 34 }}>{fmtRecTime(recSeconds)}</span>
       <Waveform />
     </div>
+    )
   ) : (
     <div style={{ flex: 1, minWidth: 0, width: isMobile ? '100%' : undefined, display: 'flex', alignItems: 'center' }}>
     {/* Обёртка нужна ghost-слою подсказки: он позиционируется поверх ПУСТОГО textarea
@@ -2165,8 +2362,12 @@ function AdultComposer({
           color: C.textPrimary,
           background: 'transparent',
           // Режим действия — 118 px поля целиком (макет): строка чипов, одна-две строки текста и кнопка запуска
-          minHeight: actionMode ? 40 : activeMode ? 78 : 34,
-          maxHeight: 200,
+          // Мобильный остров (Ч3): цель поля на телефоне — 40 (primitives: любая
+          // интерактивная цель меньше 40 — находка замера)
+          minHeight: actionMode ? 40 : activeMode ? 78 : isMobile ? 40 : 34,
+          // Мобильный остров (Ч3): потолок поля — 6 строк (6 × 24 + 12 px паддинга),
+          // дальше прокрутка внутри поля
+          maxHeight: isMobile ? 156 : 200,
           lineHeight: '1.5',
           padding: isMobile ? '6px 8px' : '6px 4px',
           fontFamily: 'inherit',
@@ -2365,15 +2566,6 @@ function AdultComposer({
           )}
         </div>
       )}
-      {/* Пояснение лока (Э8), мобила — нижняя шторка: hover недоступен на тач, поэтому
-          тап открывает Modal вместо статичного каллаута десктопа */}
-      {lockInfoOpen && isMobile && (
-        <Modal title="Штаб планирует" onClose={() => setLockInfoOpen(false)} width={MODAL_W.confirm}>
-          <p style={{ fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.5, margin: 0 }}>
-            {TEAM_IMPLEMENT_MODE_LOCKED_TOOLTIP}
-          </p>
-        </Modal>
-      )}
     </div>
   );
 
@@ -2422,16 +2614,19 @@ function AdultComposer({
     </button>
   );
 
-  // Голосовой ввод (диктовка) — key "voiceInput": без него в детском наборе кнопки нет
+  // Голосовой ввод (диктовка) — key "voiceInput": без него в детском наборе кнопки нет.
+  // Ч7: в мобильном нижнем ряду микрофон встаёт на месте «Отправить» — цель 40 (минимум
+  // хит-зоны каркаса Г), десктопная правая группа оставляет 32
   const micButton = hasSpeech && (!childSet || childHas('voiceInput')) ? (
     <button
       type="button"
       onClick={startMic}
       onContextMenu={(e) => e.preventDefault()}
       title="Голосовой ввод"
+      aria-label="Голосовой ввод"
       style={{
         ...iconBtnGuard,
-        width: isMobile ? 36 : 32, height: isMobile ? 36 : 32, borderRadius: R.pill, border: 'none',
+        width: isMobile ? 40 : 32, height: isMobile ? 40 : 32, borderRadius: R.pill, border: 'none',
         background: 'none', cursor: 'pointer', color: C.textMuted,
         display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
         transition: 'color 0.15s, background 0.15s',
@@ -2469,7 +2664,8 @@ function AdultComposer({
       aria-pressed={voiceMode}
       style={{
         ...iconBtnGuard,
-        width: isMobile ? 38 : 34, height: isMobile ? 38 : 34, borderRadius: R.pill, border: 'none',
+        // ДР-2 (К3): цель ряда 40 — «Разговор без рук» на телефоне не уже соседей
+        width: isMobile ? 40 : 34, height: isMobile ? 40 : 34, borderRadius: R.pill, border: 'none',
         background: talkActive ? C.accent : voiceMode ? C.accentLight : C.bgSelected,
         color: talkActive ? C.onAccent : voiceMode ? C.accent : C.textMuted,
         cursor: voiceDeniedReason ? 'default' : 'pointer',
@@ -2535,11 +2731,13 @@ function AdultComposer({
       type="button"
       onClick={onStop}
       onContextMenu={(e) => e.preventDefault()}
+      aria-label="Остановить"
+      data-state="stop"
       title="Остановить"
       style={{
         ...iconBtnGuard,
-        width: isMobile ? 38 : 34,
-        height: isMobile ? 38 : 34,
+        width: isMobile ? 40 : 34,
+        height: isMobile ? 40 : 34,
         borderRadius: R.pill,
         border: 'none',
         // Пара активной вкладки хаба: в светлой — чернильный круг, в тёмной — приподнятый, а не белое пятно
@@ -2558,7 +2756,8 @@ function AdultComposer({
   );
 
   // «Стоп» показываем, только когда чат активен и в поле ничего не введено.
-  // Как только появился текст — кнопка становится «Отправить» (даже во время генерации).
+  // Как только появился текст — кнопка становится «Отправить» (даже во время генерации):
+  // реплика встаёт в очередь следом за идущим ходом («Отправить следом»)
   const sendButton = isGenerating && !canSend ? stopButton : (
     <button
       type="button"
@@ -2566,13 +2765,19 @@ function AdultComposer({
       onContextMenu={(e) => e.preventDefault()}
       disabled={!canSend || execBlocked}
       data-composer-send
+      data-state={isGenerating ? 'follow' : 'send'}
+      aria-label={isMobile
+        ? (isGenerating ? 'Отправить следом' : 'Отправить')
+        : undefined}
       title={execBlocked
         ? (participantGate.blocked ? participantSendTitle(participantGate) : `Не отправится: ${execGate.reason ?? 'ход сейчас недоступен'}`)
-        : isMobile ? 'Отправить' : 'Отправить (Enter) · Shift+Enter — новая строка'}
+        : isMobile
+          ? (isGenerating ? 'Отправить следом' : 'Отправить')
+          : 'Отправить (Enter) · Shift+Enter — новая строка'}
       style={{
         ...iconBtnGuard,
-        width: isMobile ? 38 : 34,
-        height: isMobile ? 38 : 34,
+        width: isMobile ? 40 : 34,
+        height: isMobile ? 40 : 34,
         borderRadius: R.pill,
         border: 'none',
         background: canSend && !execBlocked ? C.accent : C.bgSelected,
@@ -2589,6 +2794,26 @@ function AdultComposer({
     </button>
   );
 
+  // Мобильный остров (Ч3, каркас В): нижний ряд [+ · режим · слот Ч7 · Отправить] вместо
+  // губы с кнопками. Правая группа поля (фразы, микрофон, разговор) в ряд не входит:
+  // голос переезжает в шторку «Голос» (Ч7). Ч7: микрофон 40 встаёт в ряд на месте
+  // «Отправить», пока поле пустое — диктовка ближе большого пальца, чем отправка,
+  // которой при пустом поле всё равно нечего нажимать. Запись (mobileRecording) —
+  // композер целиком строка записи, нижний ряд в этом состоянии скрыт.
+  // Слоты ряда: talkActive — «Остановить разговор», запись — null (ряд скрыт), режим
+  // действия — null (кнопку запуска рисует mode bar), иначе — микрофон либо отправка
+  const mobileIsland = !!isMobile && !childSet;
+  // ДР-2 (К3): отправка в ряду есть ВСЕГДА — при пустом поле выключенная («Отправить»
+  // неактивна без текста, спека composer `idle`); микрофон больше не подменяет её,
+  // а стоит своей целью рядом. Пока идёт разговор — «Остановить разговор».
+  const mobileSendRight = talkActive
+    ? talkStopButton
+    : mobileRecording
+      ? null
+      : activeMode
+        ? null
+        : sendButton;
+
   // Единый селектор собеседника (персона или .md-агент). Доступен и в начатом чате:
   // смена по ходу разговора разрешена (персона-слой пересобирается каждый ход).
   const companionSelector = !childSet && canPickCompanion && (personas.length > 0 || agents.length > 0) && onCompanionChange ? (
@@ -2601,7 +2826,7 @@ function AdultComposer({
       // W3-F1i: правовой блок смены (чужой чат общего проекта) — триггер выключен
       // с видимой подсказкой; выбор через этот селектор невозможен вовсе
       locked={companionLocked}
-      sharedProject={isMember}
+      sharedProject={isShared}
       isMobile={isMobile}
       wide={widePickers}
       compact={compactStrip}
@@ -2814,8 +3039,9 @@ function AdultComposer({
         </Notice>
       )}
       {rateWindow?.level === 'danger' && <RateLimitNotice w={rateWindow} />}
-      {/* Раскрывашка «Обсудить с командой» — над полем композера */}
-      {canDiscuss && (
+      {/* Раскрывашка «Обсудить с командой» — над полем композера. На мобиле (Ч5)
+          её заменяет шторка TeamSheetMobile: два оверлея на один teamOpen не рисуем */}
+      {canDiscuss && !mobileIsland && (
         <TeamDrawer
           open={teamOpen}
           mech={teamMech}
@@ -2839,6 +3065,28 @@ function AdultComposer({
                 setTeamOpen(false);
               }
             : undefined}
+        />
+      )}
+      {/* Ч5/Ч5д: мобильная шторка «Обсудить с командой» — вход из кнопки «Команда»
+          нижнего ряда, из пилюли механики и из пункта «⋯» (та же шторка с выбором
+          механики); запуск — startTeamDiscussion через гейты handleSend */}
+      {mobileIsland && (
+        <TeamSheetMobile
+          open={teamOpen}
+          candidates={mentionable}
+          selectedIds={teamSettings.participants.map(p => p.id)}
+          mech={teamMech}
+          availableSkills={skills.map(s => s.name)}
+          onPickMech={id => setTeamMech(id)}
+          onToggle={p => setTeamSettings(s => ({
+            ...s,
+            participants: s.participants.some(x => x.id === p.id)
+              ? s.participants.filter(x => x.id !== p.id)
+              : [...s.participants, { id: p.id, handle: p.handle, name: p.name, role: p.role }],
+          }))}
+          text={text}
+          onStart={startTeamDiscussion}
+          onClose={() => setTeamOpen(false)}
         />
       )}
     {/* Обёртка карточки ввода: держит её вместе с aurora-нимбом. Нимб — сиблинг
@@ -2877,8 +3125,9 @@ function AdultComposer({
           Отпустите — прикрепим к сообщению
         </div>
       )}
-      {/* Полоска-прогресс лимита подписки по кромке карточки (warn; danger — плашкой выше) */}
-      {rateWindow?.level === 'warn' && <RateStripe w={rateWindow} isMobile={isMobile} />}
+      {/* Полоска-прогресс лимита подписки по кромке карточки (warn; danger — плашкой выше).
+          На мобиле (Ч3) её заменяет MobileRateRow над полем */}
+      {rateWindow?.level === 'warn' && !mobileIsland && <RateStripe w={rateWindow} isMobile={isMobile} />}
       {/* Dropdown скиллов (показывается над полем ввода при /query) */}
       {showSkillsDropdown && skills.length > 0 && (
         <SkillsDropdown
@@ -2978,8 +3227,11 @@ function AdultComposer({
       {activeMode?.hint && !talkActive && (
         <div data-composer-mode-hint="" style={{ padding: `${SP.xxs}px ${SP.sm}px 0` }}>{activeMode.hint(modeCtx)}</div>
       )}
+      {/* Мобильный остров (Ч3): лимит-плашка над полем */}
+      {mobileIsland && rateWindow?.level === 'warn' && <MobileRateRow w={rateWindow} />}
       <div style={{ display: 'flex', alignItems: columnRight ? 'flex-end' : 'center', gap: 6 }}>
         {inputArea}
+        {mobileIsland ? null : (
         <div style={{ display: 'flex', flexDirection: columnRight ? 'column' : 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           {/* Три ветки правой группы. В петле — ВСЕГДА одна кнопка «остановить», в любой
               фазе (решение владельца): один жест глушит чтение, прерывает ход и выходит
@@ -2994,7 +3246,31 @@ function AdultComposer({
                 ? null
                 : <>{phrasesButton}{micButton}{!canSend && !isGenerating && voiceButton ? voiceButton : sendButton}</>}
         </div>
+        )}
       </div>
+      {/* Мобильный остров (Ч3): нижний ряд — «+», режим прав, слот Ч7, отправка.
+          Режим зафиксирован штабом — тап открывает пояснение (Modal), не шторку.
+          Ч7: во время записи композер целиком строка записи — нижний ряд скрыт */}
+      {mobileIsland && !mobileRecording && (
+        <ComposerBottomRow
+          onPlus={() => setMobilePlusOpen(true)}
+          plusDot={loopActive}
+          mode={displayMode}
+          modeLocked={modeLocked}
+          onMode={() => { if (modeLocked) { setLockInfoOpen(true); return; } setMobileModeSheet(true); }}
+          right={mobileSendRight}
+          // Ч5: «Команда» — только в проектном чате с командой; механика выбрана — заливка
+          team={canDiscuss && isProjectChat && mentionable.length > 0
+            ? { active: !!teamMech, onClick: () => setTeamOpen(true) }
+            : null}
+          // ДР-2 (К3): ряд из шести целей по спеке композера — «Разговор без рук»
+          // (наушники) своей кнопкой и микрофон отдельно от «Отправить». Чипы
+          // «Где»/«Чем» отсюда ушли в строку контекста (губу) — там они не спорят
+          // с подписью режима прав
+          talk={voiceButton}
+          mic={talkActive || mobileRecording || activeMode ? null : micButton}
+        />
+      )}
       {/* Режим действия: третья строка — метка вида слева, запуск справа */}
       {activeMode && !talkActive && !isListening && (
         <div data-composer-mode-bar="" style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, padding: `0 ${SP.xxs}px ${SP.xxs}px` }}>
@@ -3026,6 +3302,9 @@ function AdultComposer({
         zIndex тут ЗАПРЕЩЁН: стокинг-контекст запер бы попапы губы (Z.dropdown)
         под карточкой — «композер над попапами». Губа и так ниже карточки: она
         стоит в DOM раньше и обе позиционированы в одном контексте обёртки */}
+    {/* Мобильный остров (Ч3): губы с кнопками и пикерами на телефоне у взрослого нет —
+        её место занял нижний ряд [+ · режим · слот Ч4 · Отправить] в карточке */}
+    {!mobileIsland && (
     <div ref={stripRef} className={isMobile ? undefined : 'cc-ghost-zone'} onContextMenu={isMobile ? undefined : e => {
       // Правый клик по губе (desktop) — полное меню всех кнопок ряда у курсора
       e.preventDefault();
@@ -3111,8 +3390,10 @@ function AdultComposer({
         </div>
       )}
     </div>
+    )}
 
-    {/* Десктоп-только: на мобиле пояснение лока уходит в шторку (Modal внутри modeButton) */}
+    {/* Десктоп-только: на мобиле пояснение лока — нижняя шторка (Modal отдельным
+        узлом рядом со шторкой режима) */}
     {!isMobile && lockInfoCallout}
 
     {/* Быстрые фразы: попап списка (клик по фразе = обычная отправка мимо поля ввода,
@@ -3130,13 +3411,120 @@ function AdultComposer({
 
     {plusMenuNode}
 
+    {/* Мобильный остров (Ч3): шторка «+» «Добавить и ход» — вложения, фото, файл
+        проекта, раздел «Ход»: цикл и строки режимов (общий блок с шторкой режимов) */}
+    {mobilePlusOpen && (
+      <ComposerPlusSheet
+        projectId={onReplaceAttachments ? project?.id ?? null : null}
+        loopActive={loopActive}
+        onToggleLoop={toggleWorkLoopSafe}
+        onAttach={() => { setMobilePlusOpen(false); onAttach(); }}
+        onPickPhoto={files => { setMobilePlusOpen(false); onAttachFiles?.(files); }}
+        onPickProjectFile={() => { setMobilePlusOpen(false); setMobileAttachPicker(true); }}
+        mode={mode}
+        modeLocked={modeLocked}
+        planAvailable={planAvailable}
+        onModePick={m => {
+          if (isDangerMode(m) && m !== mode) { setPendingMode(m); return; }
+          setMobilePlusOpen(false);
+          onModeChange(m);
+        }}
+        // Ч6: «Генерация» — шторка «+» уступает место шторке «Генерация»
+        onOpenGeneration={() => { setMobilePlusOpen(false); setMobileGenOpen(true); }}
+        // Ч7: «Голос» — шторка «+» уступает место шторке «Голос»
+        onOpenVoice={() => { setMobilePlusOpen(false); setMobileVoiceSheet(true); }}
+        onClose={() => setMobilePlusOpen(false)}
+      />
+    )}
+    {/* Ч6: шторка «Генерация» — вид сегментами, промпт, «Сгенерировать» 48 */}
+    {mobileGenOpen && (
+      <GenerationSheet
+        onClose={() => setMobileGenOpen(false)}
+        onGenerate={handleGenerate}
+      />
+    )}
+    {/* Ч7: шторка «Голос» — голосовой режим ответа (поле сессии), голос озвучки
+        (стиль выводится из устройства, не настраивается) и вход в «Разговор без рук» */}
+    {mobileVoiceSheet && (
+      <VoiceSheet
+        voiceMode={voiceMode}
+        onToggleVoiceMode={next => { void Promise.resolve(onToggleVoiceMode?.(next)).catch(() => {}); }}
+        voiceDeniedReason={voiceDeniedReason}
+        voiceStyleLabel={digestVoice ? 'Полный ответ, вслух — пересказ' : 'Короткий ответ, читается вслух'}
+        onOpenHandsFree={openHandsFree}
+        onClose={() => setMobileVoiceSheet(false)}
+      />
+    )}
+    {/* Ч7: «Разговор без рук» — полноэкранный оверлей поверх чата. Петля остаётся в
+        Composer (useHandsFree): экран — её view, источник правды не обходится. Маршрут
+        #/hands-free в HIDE_TABBAR: таббар гасит shouldHideTabbar */}
+    {mobileHandsFree && (
+      <HandsFreePage
+        phase={handsFree.phase}
+        buffer={handsFree.buffer}
+        voiceMode={voiceMode}
+        micDenied={!hasSpeech || isMicKeyboardFallback()}
+        onRetryMic={() => { startMic(); }}
+        onPause={pauseHandsFree}
+        onResume={resumeHandsFree}
+        onFinish={finishHandsFree}
+        onClose={collapseHandsFree}
+        speechPhase={speechPhase}
+      />
+    )}
+    {/* Э8: пояснение замка режима на мобиле — нижняя шторка (Modal): hover недоступен
+        на тач, поэтому тап открывает Modal вместо статичного каллаута десктопа.
+        Вне modeButton намеренно: на телефоне губа с modeButton не рендерится
+        (mobileIsland), а нижний ряд зовёт эту шторку тапом по «Заблокирован» —
+        рендер пояснения не должен зависеть от modeButton (доработка Ч3д) */}
+    {lockInfoOpen && isMobile && (
+      <Modal title="Штаб планирует" onClose={() => setLockInfoOpen(false)} width={MODAL_W.confirm}>
+        <p style={{ fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.5, margin: 0 }}>
+          {TEAM_IMPLEMENT_MODE_LOCKED_TOOLTIP}
+        </p>
+      </Modal>
+    )}
+    {/* Шторка «Режим прав»: вход из нижнего ряда. Опасный режим — через подтверждение:
+        шторка остаётся открытой поверх диалога, «Включить режим» включает и закрывает всё */}
+    {mobileModeSheet && (
+      <PermissionModeSheet
+        value={mode}
+        onPick={m => {
+          if (isDangerMode(m) && m !== mode) { setPendingMode(m); return; }
+          setMobileModeSheet(false);
+          onModeChange(m);
+        }}
+        locked={modeLocked}
+        lockedReason={TEAM_IMPLEMENT_MODE_LOCKED_TOOLTIP}
+        planAvailable={planAvailable}
+        autoAllow={autoAllow}
+        onRevoke={tool => { void onRevokeAutoAllow?.(tool); }}
+        onClose={() => setMobileModeSheet(false)}
+      />
+    )}
+    {/* «Файл проекта»: пикер файлов проекта поверх шторки «+» — выбор добавляет путь
+        к вложениям через onReplaceAttachments (список владеет ChatPanel) */}
+    {mobileAttachPicker && project && (
+      <AttachPicker
+        projectId={project.id}
+        selected={attachments}
+        onToggle={path => {
+          const next = attachments.includes(path)
+            ? attachments.filter(p => p !== path)
+            : [...attachments, path];
+          onReplaceAttachments?.(next);
+        }}
+        onClose={() => setMobileAttachPicker(false)}
+      />
+    )}
+
     {pendingMode && (
       <DangerModeConfirm
         mode={pendingMode}
         assistantName={asstName}
-        onConfirm={() => { onModeChange(pendingMode); setPendingMode(null); }}
+        onConfirm={() => { onModeChange(pendingMode); setPendingMode(null); setMobileModeSheet(false); setMobilePlusOpen(false); }}
         onCancel={() => setPendingMode(null)}
-      />
+        />
     )}
     </div>
   );

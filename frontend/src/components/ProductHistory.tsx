@@ -3,11 +3,12 @@ import { createPortal } from 'react-dom';
 import { AlertTriangle, ChevronRight, History, RefreshCw, Settings, Trash2 } from 'lucide-react';
 import type { AuthState, ChangelogDay, ChangelogGeneration, ChangelogItem, DaySummaryStub, ChangelogStatus } from '../types';
 import { api } from '../lib/api';
-import { C, FONT, FS, R, MODAL_W, SHADOW, CHAT_MAX_W } from '../lib/design';
+import { C, FONT, FS, R, MODAL_W, SHADOW, CHAT_MAX_W, TB } from '../lib/design';
 import { modelFamily } from '../lib/models';
 import { useIsMobile } from '../lib/breakpoints';
 import { EmptyState } from './EmptyState';
 import { HubHeader } from './HubHeader';
+import { MobileToolbarHeader } from './Toolbar';
 import { PageCanvas } from './ui/PageCanvas';
 import type { HubTabValue } from './HubTabs';
 import { Modal, ModalActions } from './ui';
@@ -427,9 +428,12 @@ export function ProductHistory({ isMobile, onClose, auth, onLogout, onHubTab }: 
     // Страница-оверлей поверх раздела: отсюда position:'fixed' вместо потока
     // (уровень наложения — прежний, на одной ступени с модалками)
     <PageCanvas style={{ position: 'fixed', inset: 0, zIndex: 1000 }}>
-      {/* Шапка — та же, что у остальных разделов (логотип, разделы, аватар):
-          уход в любой раздел закрывает страницу */}
-      <HubHeader value="home" onTab={onHubTab} auth={auth} onLogout={onLogout} historyActive />
+      {/* Мобильная ветка (screens-hub.md «whatsnew»): экран со своим «назад» —
+          туда, откуда открыли меню профиля. Десктоп: шапка разделов, уход в любой
+          раздел закрывает страницу */}
+      {isMobile
+        ? <MobileToolbarHeader title="Что нового" onBack={onClose} backLabel="Назад" />
+        : <HubHeader value="home" onTab={onHubTab} auth={auth} onLogout={onLogout} historyActive />}
       {feed}
       {/* Единый попап-подтверждение (обновление дня / очистка истории) в стиле приложения */}
       {confirm && (
@@ -889,6 +893,8 @@ function ArrowBtn({ dir, onClick }: { dir: 'left' | 'right'; onClick: () => void
 
 // Чип фильтра по исполнителю: активный — accent-обводка/фон, иначе приглушённый
 function FilterChip({ label, emoji, count, active, onClick }: { label: string; emoji?: string; count?: number; active: boolean; onClick: () => void }) {
+  // Чип — тач-цель на мобиле (каркас Г: ≥40), хвост ревью 46b2e5b6
+  const isMobile = useIsMobile();
   return (
     <button
       onClick={onClick}
@@ -896,6 +902,7 @@ function FilterChip({ label, emoji, count, active, onClick }: { label: string; e
         display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer',
         fontSize: 12.5, fontWeight: 600, fontFamily: 'inherit',
         padding: '4px 11px', borderRadius: 14,
+        minHeight: isMobile ? TB.iconHitMobile : undefined,
         background: active ? C.accentLight : C.bgCard,
         color: active ? C.accent : C.textSecondary,
         border: `1px solid ${active ? C.accent : C.border}`,

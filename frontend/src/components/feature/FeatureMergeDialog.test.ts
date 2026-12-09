@@ -14,6 +14,7 @@ import { createElement } from 'react';
 import { describe, it, expect, afterEach } from 'vitest';
 import { FeatureMergeDialog, type FeatureMergeDialogProps } from './FeatureMergeDialog';
 import type { FeatureMergeRisk } from '../../types/featureRun';
+import { C, TB } from '../../lib/design';
 import { mount, installFakeDom, uninstallFakeDom, textNodes, findNodeByAttr, reactProps } from '../chat/__tests__/fakeDom';
 
 // Диалог рендерится порталом в document.body — собираем весь его текст.
@@ -264,7 +265,7 @@ describe('FeatureMergeDialog', () => {
     expect(findTestId('feature-merge-error'), 'красной ошибки нет').toBeNull();
   });
 
-  it('360: варианты решения в столбик, тач-цель ≥ 40 (состав хвоста не меняет)', () => {
+  it('360: варианты на мобильной дорожке сегментов (подложка C.bgInset), тач-цель ≥ 40 (состав хвоста не меняет)', () => {
     installFakeDom();
     (globalThis as { window: Record<string, unknown> }).window.matchMedia =
       () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} });
@@ -274,11 +275,18 @@ describe('FeatureMergeDialog', () => {
       onTailChoice: () => {}, onCancel: () => {}, onConfirm: () => {},
     }));
     const w = buttonByText('Снять хвост и мержить');
+    const keep = buttonByText('Мержить, хвост оставить');
     expect(w, 'вариант «withdraw» на 360').not.toBeNull();
-    // columns=1 → ширина 100 % (столбик); touch → minHeight 40.
-    const st = w!.style ?? {};
-    expect(String(st.flex), 'на 360 варианты не в столбик').toContain('100.0000%');
-    expect(parseFloat(String(st.minHeight)), 'тач-цель < 40 на 360').toBeGreaterThanOrEqual(40);
+    expect(keep, 'вариант «keep» на 360').not.toBeNull();
+    // Мобильная дорожка SegmentedControl (Segmented.tsx:41–68): оба варианта лежат
+    // на подложке C.bgInset — этим дорожка и отличается от старой раскладки по
+    // колонкам (там у контейнера подложки нет).
+    const track = w!.parentNode as unknown as { style?: Record<string, unknown> };
+    expect(String(track.style?.background), 'нет подложки мобильной дорожки (C.bgInset)').toBe(C.bgInset);
+    // Тач-цель в дорожке — TB.iconHitMobile (40), проверяем у обоих вариантов.
+    for (const btn of [w!, keep!]) {
+      expect(parseFloat(String(btn.style?.minHeight)), 'тач-цель < 40 на 360').toBeGreaterThanOrEqual(TB.iconHitMobile);
+    }
   });
 
   it('360 → шторка снизу (cc-sheet-card), не центрированная карточка', () => {

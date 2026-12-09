@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { Modal } from '../../components/ui';
-import { C, FONT, FS, MODAL_W } from '../../lib/design';
+import { MobileToolbarHeader } from '../../components/Toolbar';
+import { useIsMobile } from '../../lib/breakpoints';
+import { C, FONT, FS, MODAL_W, SP, Z } from '../../lib/design';
 import { api } from '../../lib/api';
 import { useModels } from '../../lib/models';
 import { useProviderData, type TierKey } from '../../lib/modelProvidersShared';
@@ -30,12 +32,25 @@ export type ModelsSpendTab = 'quotas' | 'slots' | 'apply' | 'chains';
 type TabKey = ModelsSpendTab;
 type Scope = 'global' | 'owner' | 'user';
 
+// Подпись группы мобильной секции (каркас Г, .cap): капсом, приглушённо
+function Cap({ children }: { children: ReactNode }) {
+  return (
+    <div style={{
+      fontSize: FS.xxs, fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase',
+      color: C.textMuted, padding: `${SP.lg}px 0 ${SP.xs}px`,
+    }}>
+      {children}
+    </div>
+  );
+}
+
 export function ModelsSpendModal({ balances, initialTab = 'quotas', onClose }: {
   balances?: BalanceChipData[];
   // «Применение» — из редактора картинок, где рисование не настроено
   initialTab?: ModelsSpendTab;
   onClose: () => void;
 }) {
+  const isMobile = useIsMobile();
   // Стартовая вкладка — «Расход»: с ним приходят чаще, чем с настройкой моделей.
   // Диплинки (эффект ниже) перекрывают этот дефолт после маунта.
   const [tab, setTab] = useState<TabKey>(initialTab);
@@ -143,6 +158,62 @@ export function ModelsSpendModal({ balances, initialTab = 'quotas', onClose }: {
     border: 'none', borderBottom: `2px solid ${active ? C.accent : 'transparent'}`,
     padding: '10px 12px', cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0,
   });
+
+  // Мобильная ветка (screens-hub.md «providers»): вкладки модалки становятся
+  // группами одного экрана — подпись группы плюс содержимое прежней вкладки.
+  // Выбор модели остаётся внутри SlotsTab (селект Ф1).
+  if (isMobile) {
+    return (
+      <div style={{
+        position: 'fixed', inset: 0, zIndex: Z.modal, background: C.bgMain,
+        display: 'flex', flexDirection: 'column',
+      }}>
+        <MobileToolbarHeader title="Поставщики моделей" onBack={onClose} backLabel="Назад" />
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `0 ${SP.lg}px ${SP.xxl}px` }}>
+          <Cap>Расход</Cap>
+          <QuotasTab balances={balances ?? selfBalances} onClose={onClose} />
+          <Cap>Модели</Cap>
+          <SlotsTab
+            isAdmin={isAdmin}
+            meUserId={me?.userId ?? null}
+            data={data}
+            contextUserId={contextUserId}
+            onContextUserId={setContextUserId}
+            models={models}
+            tierModels={tierModels}
+            ollamaModel={ollamaModel}
+            ollamaProvider={ollamaProvider}
+            savingScope={savingScope}
+            savingUserId={savingUserId}
+            onSaveLayer={onSaveLayer}
+            pendingDraft={pendingDraft}
+            onPendingDraftConsumed={() => setPendingDraft(false)}
+          />
+          <Cap>Применение</Cap>
+          <ApplyTab
+            isAdmin={isAdmin}
+            data={data}
+            models={models}
+            tierModels={tierModels}
+            savingScope={savingScope}
+            onSaveLayer={onSaveLayer}
+          />
+          <Cap>Цепочки</Cap>
+          <ChainsTab
+            isAdmin={isAdmin}
+            contextUserId={contextUserId}
+            savingScope={savingScope}
+            onSaveLayer={onSaveLayer}
+            onReloadSettings={onReloadSettings}
+            models={models}
+            tierModels={tierModels}
+            ollamaModel={ollamaModel}
+            ollamaProvider={ollamaProvider}
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <Modal title="Модели и расход" width={MODAL_W.wide} onClose={onClose}>

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { AVATAR_MENU_SUBSYSTEM, gateAvatarMenu } from '../avatarMenuGates';
+import { AVATAR_MENU_SUBSYSTEM, gateAdminMenu, gateAvatarMenu, canOpenAdminScreen } from '../avatarMenuGates';
 
 // Форма пропсов — фрагмент Props AvatarMenu: только поля, которых касается гейт.
 interface MenuProps {
@@ -57,5 +57,57 @@ describe('gateAvatarMenu: карта и поведение', () => {
     const gated = gateAvatarMenu(fullProps(), () => false);
     expect(gated.onShowMcpServers).toBe(cb);
     expect(gated.username).toBe('an');
+  });
+});
+
+// Форма пропсов админских пунктов: ровно те колбэки, что гасит gateAdminMenu
+interface AdminMenuProps {
+  onShowPower?: () => void;
+  onShowRemoteCommands?: () => void;
+}
+
+const adminProps = (): AdminMenuProps => ({ onShowPower: cb, onShowRemoteCommands: cb });
+
+describe('gateAdminMenu: роль и серверный замок', () => {
+  it('админ при включённых замках → оба колбэка на месте', () => {
+    const gated = gateAdminMenu(adminProps(), { isAdmin: true, powerEnabled: true, remoteEnabled: true });
+    expect(gated.onShowPower).toBe(cb);
+    expect(gated.onShowRemoteCommands).toBe(cb);
+  });
+
+  it('не-админ → оба колбэка undefined', () => {
+    const gated = gateAdminMenu(adminProps(), { isAdmin: false, powerEnabled: true, remoteEnabled: true });
+    expect(gated.onShowPower).toBeUndefined();
+    expect(gated.onShowRemoteCommands).toBeUndefined();
+  });
+
+  // Инвариант «пункт виден ТОЛЬКО админ ПРИ ВКЛЮЧЁННОМ замке»: каждый замок
+  // гасит свой пункт независимо — проверка замка не подменяется проверкой роли
+  it('админ, но замок питания выключен → «Питание» скрыт, «Пульт» на месте', () => {
+    const gated = gateAdminMenu(adminProps(), { isAdmin: true, powerEnabled: false, remoteEnabled: true });
+    expect(gated.onShowPower).toBeUndefined();
+    expect(gated.onShowRemoteCommands).toBe(cb);
+  });
+
+  it('админ, но замок пульта выключен → «Пульт» скрыт, «Питание» на месте', () => {
+    const gated = gateAdminMenu(adminProps(), { isAdmin: true, powerEnabled: true, remoteEnabled: false });
+    expect(gated.onShowPower).toBe(cb);
+    expect(gated.onShowRemoteCommands).toBeUndefined();
+  });
+});
+
+describe('canOpenAdminScreen: прямой маршрут экрана', () => {
+  it('админ при включённом замке → пуск', () => {
+    expect(canOpenAdminScreen(true, true)).toBe(true);
+  });
+
+  it('не-админ → отказ', () => {
+    expect(canOpenAdminScreen(false, true)).toBe(false);
+  });
+
+  // Тот же инвариант, что у пункта меню: выключенный рубильник закрывает экран
+  // даже админу — прямой маршрут мимо меню не получает окно в никуда
+  it('админ, но замок выключен → отказ', () => {
+    expect(canOpenAdminScreen(true, false)).toBe(false);
   });
 });

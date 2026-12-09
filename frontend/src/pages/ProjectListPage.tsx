@@ -1,23 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDownAZ, Clock, List, Orbit, Plus, Search, UserX } from 'lucide-react';
+import type { CSSProperties } from 'react';
+import { ArrowDownAZ, ChevronRight, Clock, List, Orbit, Plus, Search, UserX } from 'lucide-react';
 import type { Project, ProjectGroup, Session, AuthState } from '../types';
 import { api } from '../lib/api';
 import { useOnline } from '../hooks/useOnline';
 import { OfflineError } from '../lib/offline';
-import { C, R, FONT, CHAT_MAX_W } from '../lib/design';
+import { C, R, FONT, FS, SP, CHAT_MAX_W } from '../lib/design';
 import { MOBILE_MAX } from '../lib/breakpoints';
 import { PanelZone } from './workspace/PanelZone';
 import { projectsPanels } from './workspace/panelStackState';
 import { PROJECTS_KEYS } from './workspace/panelCatalog';
-import { Button, EmptyState, IslandScaffold, Notice } from '../components/ui';
+import { Button, Chip, EmptyState, IslandScaffold, Notice } from '../components/ui';
 import { PageCanvas } from '../components/ui/PageCanvas';
 import { ICON_SIZE } from '../components/ui/icons';
-import { PillSwitch } from '../components/Toolbar';
+import { MobileToolbarHeader, PillSwitch } from '../components/Toolbar';
+import { IconButton } from '../components/ui';
 import type { HubTabValue } from '../components/HubTabs';
 import { HubHeader } from '../components/HubHeader';
 import { ProjectCard } from '../features/projects/ProjectCard';
 import { ProjectRow } from '../features/projects/ProjectRow';
-import { GroupHeader } from '../features/projects/GroupHeader';
 import { ProjectSidebar } from '../features/projects/ProjectSidebar';
 import type { ProjectView } from '../features/projects/ProjectSidebar';
 import { AddProjectDialog } from '../features/projects/dialogs/AddProjectDialog';
@@ -30,6 +31,7 @@ import { onProjectAccessRevoked } from '../lib/signalr';
 import { ACCESS_REVOKED_TITLE, accessRevokedOwnerLine } from '../features/projects/members/participantGate';
 import { FLAGS, useFeature } from '../lib/featureFlags';
 import { SphereHeader } from '../features/spheres/SphereHeader';
+import { SphereTile } from '../features/spheres/SphereTile';
 import { SphereDialog } from '../features/spheres/SphereDialog';
 import { SphereDeleteDialog } from '../features/spheres/SphereDeleteDialog';
 import { RemoveFromSphereDialog } from '../features/spheres/RemoveFromSphereDialog';
@@ -111,6 +113,9 @@ export function ProjectListPage({ onOpen, onLogout, auth, onHubTab, accessNotice
   const [retryKey, setRetryKey] = useState(0);
   // Флаг spheres: открытая страница сферы (id группы) вместо списка
   const [sphereId, setSphereId] = useState<string | null>(null);
+  // Мобильные чипы сфер (каркас Г, screens-hub.md «projects»): null — «Все».
+  // Выбранная сфера — карточка сферы над списком и только её проекты
+  const [sphereChip, setSphereChip] = useState<string | null>(null);
 
   // Раздел живёт на рельсе панелей: ширина, сворачивание и раскладка — в состоянии
   // зон (прежние sidebarMode и общая на все разделы ширина больше не нужны)
@@ -189,6 +194,8 @@ export function ProjectListPage({ onOpen, onLogout, auth, onHubTab, accessNotice
   // Участник покинул проект: row/card сами подтверждают и зовут api.projects.members.leave,
   // здесь — только убрать проект из списка (карта п.7)
   const leftProject = (p: Project) => setProjects(prev => prev.filter(x => x.id !== p.id));
+  // Проект удалён через мобильную шторку действий: строка уходит из списка
+  const removedProject = (p: Project) => setProjects(prev => prev.filter(x => x.id !== p.id));
   const idx = (p: Project) => colorIndex.get(p.id) ?? 0;
   // Сфера удалена: её проекты уходят в «Без сферы» (бэкенд сбросил groupId), вид возвращается к списку
   const removeSphere = (id: string) => {
@@ -196,6 +203,7 @@ export function ProjectListPage({ onOpen, onLogout, auth, onHubTab, accessNotice
     setProjects(prev => prev.map(p => p.groupId === id ? { ...p, groupId: undefined } : p));
     if (view === id) setView('all');
     if (sphereId === id) setSphereId(null);
+    if (sphereChip === id) setSphereChip(null);
     closeDialog();
   };
   const openSpherePage = spheresOn ? (id: string) => setSphereId(id) : undefined;
@@ -206,6 +214,9 @@ export function ProjectListPage({ onOpen, onLogout, auth, onHubTab, accessNotice
       }
     : undefined;
   const sphereOpen = spheresOn ? groups.find(g => g.id === sphereId) : undefined;
+  // Мобильный чип сферы: выбран — карточка сферы над списком и только её проекты
+  const chipSphere = sphereChip ? groups.find(g => g.id === sphereChip) ?? null : null;
+  const visibleGroups = chipSphere ? byGroup.filter(x => x.group.id === chipSphere.id) : byGroup;
   const openProjectById = (id: string) => { const pr = projects.find(x => x.id === id); if (pr) onOpen(pr); };
   const hasAny = filtered.length > 0 || (spheresOn && groups.length > 0);
 
@@ -480,16 +491,54 @@ export function ProjectListPage({ onOpen, onLogout, auth, onHubTab, accessNotice
     );
   }
 
-  // ===== Мобильный: одна колонка =====
-  const renderCard = (p: Project) => (
-    <ProjectCard key={p.id} project={p} index={idx(p)} online={online} hasActiveSession={activeSessions.has(p.id)}
-      activityAt={activityOf(p)}
-      onOpen={onOpen}
-      onMove={pr => setActiveDialog({ type: 'move', project: pr })}
-      onEdit={(pr, e) => { e.stopPropagation(); setActiveDialog({ type: 'edit', project: pr }); }}
-      onDelete={pr => setActiveDialog({ type: 'delete', project: pr })}
-      onRemoveFromSphere={removeFromSphere}
-      onLeft={leftProject} />
+  // ===== Мобильный: одна колонка (каркас Г, screens-hub.md «projects») =====
+  // Контейнер-список: строки 72 в одной карточке, разделены тонкой чертой (как .list
+  // в макете); сама строка прозрачна — фон и радиус здесь
+  const listCard: CSSProperties = {
+    background: C.bgWhite, border: `1px solid ${C.borderLight}`, borderRadius: R.xl, overflow: 'hidden',
+  };
+  // Подпись группы: капс с числом, без сворачивания (спека: «группы — подпись с числом»)
+  const groupCaption = (name: string, count: number) => (
+    <div style={{
+      fontSize: FS.xxs, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em',
+      color: C.textMuted, padding: `${SP.sm}px 2px ${SP.xs}px`,
+    }}>
+      {name} · {count}
+    </div>
+  );
+  const renderList = (items: Project[]) => (
+    <div style={listCard}>
+      {items.map((p, i) => (
+        <div key={p.id} style={i > 0 ? { borderTop: `1px solid ${C.borderLight}` } : undefined}>
+          <ProjectCard project={p} index={idx(p)} online={online} hasActiveSession={activeSessions.has(p.id)}
+            activityAt={activityOf(p)}
+            onOpen={onOpen}
+            onMove={pr => setActiveDialog({ type: 'move', project: pr })}
+            onEdit={(pr, e) => { e.stopPropagation(); setActiveDialog({ type: 'edit', project: pr }); }}
+            onDelete={pr => setActiveDialog({ type: 'delete', project: pr })}
+            onRemoveFromSphere={removeFromSphere}
+            onLeft={leftProject}
+            onDeleted={removedProject} />
+        </div>
+      ))}
+    </div>
+  );
+  // Загрузка: скелеты строк 72 с квадратной плиткой (спека: «загрузка — скелеты 72»)
+  const loadingSkeleton = (
+    <div style={listCard} aria-busy="true" aria-label="Загрузка проектов">
+      {[0, 1, 2, 3, 4].map(i => (
+        <div key={i} className="cc-skeleton" style={{
+          display: 'flex', alignItems: 'center', gap: SP.md, minHeight: 72, padding: `0 ${SP.md}px`,
+          ...(i > 0 ? { borderTop: `1px solid ${C.borderLight}` } : {}),
+        }}>
+          <span style={{ width: 44, height: 44, borderRadius: R.xl, background: C.bgSelected, flexShrink: 0 }} />
+          <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: SP.xs }}>
+            <span style={{ height: 12, width: '58%', borderRadius: R.sm, background: C.bgSelected }} />
+            <span style={{ height: 10, width: '38%', borderRadius: R.sm, background: C.bgSelected }} />
+          </span>
+        </div>
+      ))}
+    </div>
   );
 
   if (sphereOpen) {
@@ -516,7 +565,23 @@ export function ProjectListPage({ onOpen, onLogout, auth, onHubTab, accessNotice
     // Дудл-фон и на мобиле — под списком проектов
     <PageCanvas>
       <HubHeader value="projects" onTab={onHubTab} auth={auth!} onLogout={onLogout} />
-      <div style={{ maxWidth: 640, width: '100%', margin: '0 auto', display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, padding: '0 22px' }}>
+      {/* Мобильный заголовок раздела (каркас Г, шапка 56 «раздел»): до таббара Ф3
+          навигация хаба живёт в HubHeader, заголовок и главное действие — здесь */}
+      {!wide && (
+        <MobileToolbarHeader
+          title="Проекты"
+          actions={online ? (
+            <IconButton
+              isMobile size="lg" ariaLabel="Добавить проект" title="Добавить проект"
+              onClick={() => setActiveDialog({ type: 'add' })}
+            >
+              <Plus size={ICON_SIZE.md} strokeWidth={2} />
+            </IconButton>
+          ) : undefined}
+        />
+      )}
+      {/* Поле экрана — SP.lg (16), как на макете хаба */}
+      <div style={{ maxWidth: 640, width: '100%', margin: '0 auto', display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, padding: `0 ${SP.lg}px` }}>
         {revokedBanner && <div style={{ flexShrink: 0, paddingTop: 12 }}>{revokedBanner}</div>}
 
         {/* Поиск + управление группами */}
@@ -528,13 +593,16 @@ export function ProjectListPage({ onOpen, onLogout, auth, onHubTab, accessNotice
             <span style={{ color: C.textMuted, marginRight: 8, display: 'flex', alignItems: 'center' }}>
               <Search size={ICON_SIZE.sm} strokeWidth={2} />
             </span>
+            {/* М-4 (QA a5988083): тач-цель ≥ 40 px и доступное имя — ui_probe на 360/390
+                мерил сам input (224×21, без имени): высота 40 внутри контрола 44 px */}
             <input
               type="search"
               autoComplete="off"
               placeholder="Поиск проектов…"
+              aria-label="Поиск проектов"
               value={search}
               onChange={e => setSearch(e.target.value)}
-              style={{ border: 'none', background: 'none', flex: 1, minWidth: 0, fontSize: 14.5, color: C.textHeading, fontFamily: 'inherit', outline: 'none' }}
+              style={{ border: 'none', background: 'none', flex: 1, minWidth: 0, height: 40, fontSize: 14.5, color: C.textHeading, fontFamily: 'inherit', outline: 'none' }}
             />
           </div>
           {online && (
@@ -549,7 +617,8 @@ export function ProjectListPage({ onOpen, onLogout, auth, onHubTab, accessNotice
               <List size={ICON_SIZE.md} strokeWidth={2} />
             </button>
           )}
-          {online && (
+          {/* На мобиле «Добавить проект» живёт в мобильной шапке (каркас Г); десктоп — здесь */}
+          {online && wide && (
             <button
               onClick={() => setActiveDialog({ type: 'add' })}
               title="Добавить проект"
@@ -563,11 +632,49 @@ export function ProjectListPage({ onOpen, onLogout, auth, onHubTab, accessNotice
           )}
         </div>
 
+        {/* Чипы сфер (каркас Г): «Все» + имя каждой сферы; выбранный чип — карточка
+            сферы над списком и только её проекты. Сфер может быть больше, чем
+            влезает в 360, — ряд прокручивается по горизонтали */}
+        {spheresOn && groups.length > 0 && (
+          <div style={{ flexShrink: 0, display: 'flex', gap: SP.xs, overflowX: 'auto', paddingBottom: SP.sm }}>
+            <Chip isMobile keyboard selected={sphereChip === null} onClick={() => setSphereChip(null)}>Все</Chip>
+            {orderedGroups.map(g => (
+              <Chip key={g.id} isMobile keyboard selected={sphereChip === g.id} onClick={() => setSphereChip(g.id)}>
+                {g.name}
+              </Chip>
+            ))}
+          </div>
+        )}
+
         {/* Прокручиваемая область (minHeight: 0 — по той же причине, что и на десктопе:
             без него скроллер растёт вместе с содержимым вместо прокрутки) */}
-        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingBottom: 14, paddingRight: 6 }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
-            {!spheresOn && ungrouped.map(renderCard)}
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingBottom: 14 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: SP.md }}>
+            {/* Карточка сферы при выбранном чипе: тап — страница сферы */}
+            {chipSphere && (
+              <button
+                type="button"
+                onClick={() => openSpherePage?.(chipSphere.id)}
+                style={{
+                  display: 'flex', flexDirection: 'column', gap: SP.xs, width: '100%', textAlign: 'left',
+                  background: C.bgWhite, border: `1px solid ${C.borderLight}`, borderRadius: R.xl,
+                  padding: `${SP.md}px ${SP.lg}px`, cursor: 'pointer', fontFamily: 'inherit',
+                }}
+              >
+                <span style={{ display: 'flex', alignItems: 'center', gap: SP.sm, minWidth: 0 }}>
+                  <SphereTile sphere={chipSphere} size={24} />
+                  <span style={{ flex: 1, minWidth: 0, fontSize: FS.md, fontWeight: 600, color: C.textHeading, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    Сфера «{chipSphere.name}»
+                  </span>
+                  <ChevronRight size={ICON_SIZE.sm} strokeWidth={2} style={{ color: C.textMuted, flexShrink: 0 }} />
+                </span>
+                {chipSphere.charter && (
+                  <span style={{ fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.4 }}>{chipSphere.charter}</span>
+                )}
+              </button>
+            )}
+
+            {loadState === 'loading' && loadingSkeleton}
 
             {spheresOn && loadState === 'ok' && !search && groups.length === 0 && (
               <EmptyState inline icon={<Orbit size={ICON_SIZE.lg} strokeWidth={2} />} title="Сфер пока нет"
@@ -575,30 +682,27 @@ export function ProjectListPage({ onOpen, onLogout, auth, onHubTab, accessNotice
                 action={online ? <Button variant="primary" size="md" onClick={() => setActiveDialog({ type: 'sphereNew' })}>Создать сферу</Button> : undefined} />
             )}
 
-            {byGroup.map(({ group, items }) => {
+            {loadState === 'ok' && visibleGroups.map(({ group, items }) => {
               if (items.length === 0 && search !== '') return null;
               return (
-                <div key={group.id} style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
-                  {spheresOn
-                    ? <SphereHeader sphere={group} count={items.length} onOpenPage={openSpherePage} compact />
-                    : <GroupHeader group={group} count={items.length} />}
-                  {items.map(renderCard)}
-                  {items.length === 0 && (
-                    <div style={{ fontSize: 12.5, color: C.textMuted, padding: '0 2px 2px' }}>
+                <div key={group.id}>
+                  {groupCaption(group.name, items.length)}
+                  {items.length > 0 ? renderList(items) : (
+                    <div style={{ fontSize: 12.5, color: C.textMuted, padding: '2px 2px' }}>
                       {spheresOn
                         ? 'В сфере пока нет проектов. Перенесите проект через его меню или создайте новый.'
-                        : 'Пусто — переместите сюда проект через меню «⋯»'}
+                        : 'Пусто — переместите сюда проект через меню «⋮»'}
                     </div>
                   )}
                 </div>
               );
             })}
 
-            {/* «Без сферы» стоит последней секцией */}
-            {spheresOn && ungrouped.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
-                <SphereHeader sphere={null} count={ungrouped.length} compact />
-                {ungrouped.map(renderCard)}
+            {/* «Без сферы»/«Без группы» стоит последней секцией */}
+            {loadState === 'ok' && !chipSphere && ungrouped.length > 0 && (
+              <div>
+                {groupCaption(ungroupedName, ungrouped.length)}
+                {renderList(ungrouped)}
               </div>
             )}
           </div>

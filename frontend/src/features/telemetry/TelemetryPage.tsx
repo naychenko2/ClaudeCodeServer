@@ -17,8 +17,10 @@ import { readStoredToken } from '../../lib/offline';
 import type { HubTabValue } from '../../components/HubTabs';
 import { TAB_LABELS } from '../../components/HubTabs';
 import { HubHeader } from '../../components/HubHeader';
+import { MobileToolbarHeader } from '../../components/Toolbar';
 import { PageCanvas } from '../../components/ui/PageCanvas';
 import { EmptyState } from '../../components/ui/EmptyState';
+import { SegmentedControl } from '../../components/ui';
 import { MiniSegment } from '../home/WidgetCard';
 import { C, FONT, FS, ISLAND, SHADOW, SP } from '../../lib/design';
 import { useIsMobile } from '../../lib/breakpoints';
@@ -100,21 +102,47 @@ export function TelemetryPage({ auth, onLogout, onHubTab, onOpenChat }: Props) {
   // Cookie и тема — до того, как iframe (и его сабресурсы) уйдут на проброс
   if (ready && tab === 'signoz') { ensureTelemetryCookie(); ensureSignozLightDefault(); }
 
-  const header = (
+  // Мобильная шапка (хаб Г, screens-hub.md «Телеметрия»): шапка 56 с «назад»,
+  // сегменты «Инциденты | SigNoz» — рядом под ней. Десктоп — прежний заголовок
+  // с сегментом в одной строке.
+  const header = isMobile ? (
+    <>
+      <MobileToolbarHeader
+        title={TAB_LABELS.telemetry}
+        onBack={() => onHubTab('more')}
+        backLabel="Назад в «Ещё»"
+      />
+      <div style={{
+        display: 'flex', alignItems: 'center', gap: SP.md,
+        padding: `${SP.sm}px ${SP.lg}px`,
+        background: C.bgInset, borderBottom: `1px solid ${C.borderLight}`,
+      }}>
+        {/* Мобильные сегменты — SegmentedControl каркаса Г (цель 40); компактный
+            MiniSegment (~22px) на таче не годится */}
+        <SegmentedControl
+          value={tab}
+          options={[
+            { value: 'incidents' as const, label: 'Инциденты' },
+            { value: 'signoz' as const, label: 'SigNoz' },
+          ]}
+          onChange={setTab}
+          isMobile
+        />
+      </div>
+    </>
+  ) : (
     <div style={{
       display: 'flex', alignItems: 'center', gap: SP.md, minHeight: 48,
-      padding: `${SP.sm}px ${isMobile ? SP.lg : SP.lg}px`,
+      padding: `${SP.sm}px ${SP.lg}px`,
       background: C.bgInset, borderBottom: `1px solid ${C.borderLight}`, flexWrap: 'wrap',
-      borderRadius: isMobile ? 0 : `${ISLAND.radius}px ${ISLAND.radius}px 0 0`,
+      borderRadius: `${ISLAND.radius}px ${ISLAND.radius}px 0 0`,
     }}>
       <span style={{
-        fontFamily: FONT.serif, fontSize: isMobile ? FS.lg : 17, fontWeight: 700,
+        fontFamily: FONT.serif, fontSize: 17, fontWeight: 700,
         color: C.textHeading, whiteSpace: 'nowrap',
       }}>
         {TAB_LABELS.telemetry}
       </span>
-      {/* MiniSegment (белая плашка), а не оранжевый сегмент: рядом в карточке живёт
-          primary «Объяснить», и второй акцент на экране спорил бы с ним */}
       <MiniSegment
         value={tab}
         options={[
@@ -176,11 +204,15 @@ export function TelemetryPage({ auth, onLogout, onHubTab, onOpenChat }: Props) {
 
   return (
     <PageCanvas>
-      <HubHeader
-        value="telemetry" onTab={onHubTab} auth={auth} onLogout={onLogout}
-        // Иконка «Открыть в новом окне» в шапке — только когда SigNoz доступен
-        onOpenExternal={ready ? () => window.open(proxyPath, '_blank', 'noopener') : undefined}
-      />
+      {/* Мобильная шапка 56 с «назад» живёт в header раздела; шапка хаба — только
+          на десктопе и планшете (у неё там же и «Открыть в новом окне») */}
+      {!isMobile && (
+        <HubHeader
+          value="telemetry" onTab={onHubTab} auth={auth} onLogout={onLogout}
+          // Иконка «Открыть в новом окне» в шапке — только когда SigNoz доступен
+          onOpenExternal={ready ? () => window.open(proxyPath, '_blank', 'noopener') : undefined}
+        />
+      )}
       <div style={{
         flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden',
         // Остров — только вкладке «Инциденты»: iframe рисует свою страницу целиком,

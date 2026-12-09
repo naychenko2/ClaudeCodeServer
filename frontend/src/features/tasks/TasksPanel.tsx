@@ -5,19 +5,21 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { ChevronRight, ListTodo, Plus, SearchX } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { Project, Task, TaskStatus } from '../../types';
-import { C, FONT, R } from '../../lib/design';
+import { C, FONT, R, SHADOW, TB } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { api } from '../../lib/api';
 import { EmptyState } from '../../components/EmptyState';
 import { Button } from '../../components/ui/Button';
-import { IconSegmented, PanelHeaderSlot, useHasPanelHeader } from '../../components/ui';
+import { Chip, IconSegmented, PanelHeaderSlot, useHasPanelHeader } from '../../components/ui';
 import {
-  STATUS_DOT, STATUS_LABEL, daysFromToday, ensureTasksLoaded, useTasks,
+  STATUS_DOT, STATUS_LABEL, boardCardSort, columnColor, daysFromToday, ensureTasksLoaded,
+  resolveColumns, taskColumnKey, useTasks,
 } from '../../lib/tasks';
 import type { BoardGroupBy } from '../../lib/tasks';
 import { useMe } from '../../lib/defaultPersona';
 import { TaskCard } from './TaskCard';
 import { NewTaskDialog } from './NewTaskDialog';
+import { TaskBoard } from './board/TaskBoard';
 import { BoardToolbar } from './board/BoardToolbar';
 import { BoardIcon, ByDateIcon, ListIcon, PillViewSwitcher } from './bits';
 import { useProjectPeople } from './TaskUserBadge';
@@ -54,7 +56,52 @@ interface Props {
 type GroupTab = 'status' | 'date';
 type PanelTab = GroupTab | 'board';
 
-interface Group { key: string; label: string; dot?: string; tasks: Task[] }
+interface Group { key: string; label: string; dot?: string; category?: string; tasks: Task[] }
+
+// Чипы фильтра мобильного списка (Х3, screens-project.md «ptasks»): «Все» — без
+// фильтра, «Мои» — исполнитель «я», «Ждут вас» — мои незавершённые. В модели задач
+// статуса «ждёт вас» нет (это конвейер фич/чатов), ближайшее честное отображение —
+// задачи на мне вне «Готово». Чип активен, когда фильтры совпадают с пресетом.
+const MOBILE_FILTER_CHIPS: { key: string; label: string; filters: TaskListFilters }[] = [
+  { key: 'all', label: 'Все', filters: EMPTY_TASK_FILTERS },
+  { key: 'me', label: 'Мои', filters: { ...EMPTY_TASK_FILTERS, assignee: 'me' } },
+  { key: 'wait', label: 'Ждут вас', filters: { ...EMPTY_TASK_FILTERS, assignee: 'me', status: ['todo', 'inProgress'] } },
+];
+
+// Строка задачи 56 (каркас Г, screens-project.md «ptasks»): точка статуса, название
+// и слово-метка состояния. Вся строка — одна цель; состояние — словом, не только цветом.
+const TaskMobileRow = memo(function TaskMobileRow({ task, selected, onSelect }: {
+  task: Task;
+  selected: boolean;
+  onSelect: (task: Task) => void;
+}) {
+  const onClick = useCallback(() => onSelect(task), [onSelect, task]);
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      style={{
+        display: 'flex', alignItems: 'center', gap: 10, width: '100%', minHeight: 56,
+        padding: '8px 12px', boxSizing: 'border-box', textAlign: 'left', cursor: 'pointer',
+        background: selected ? C.accentLight : C.bgWhite,
+        border: `1px solid ${selected ? C.accent : C.borderLight}`,
+        borderRadius: R.lg,
+        transition: 'border-color 0.12s, background 0.12s',
+      }}
+    >
+      <span aria-hidden style={{ width: 8, height: 8, borderRadius: '50%', background: STATUS_DOT[task.status], flexShrink: 0 }} />
+      <span style={{
+        flex: 1, minWidth: 0, fontFamily: FONT.sans, fontSize: 13.5, fontWeight: 600,
+        color: C.textHeading, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+      }}>
+        {task.title}
+      </span>
+      <span style={{ fontFamily: FONT.sans, fontSize: 11.5, fontWeight: 600, color: C.textSecondary, flexShrink: 0 }}>
+        {STATUS_LABEL[task.status]}
+      </span>
+    </button>
+  );
+});
 
 // Окно группы «Готово»: завершённых в проекте тысячи, рисуем порциями
 export const DONE_PAGE_SIZE = 50;
@@ -158,6 +205,20 @@ export function TasksPanel({ project, selectedTaskId, onSelect, isMobile, boardM
   // без шапки (мобила) остаётся полноразмерная строка действий в теле панели.
   const inHeader = useHasPanelHeader();
 
+  // === Мобильная раскладка (Х3, screens-project.md «ptasks»/«pboard») ===
+  // Сегменты «Список · Доска» меняют вид НА МЕСТЕ: доска живёт внутри панели,
+  // стек таба не растёт (родительский boardMode не дёргается — иначе воркспейс
+  // уводил бы мобильную сессию в отдельный экран ProjectBoardArea).
+  const mobileLayout = !!isMobile && !inHeader;
+  const [localSeg, setLocalSeg] = useState<'status' | 'board'>('status');
+  const mobileSeg: 'status' | 'board' = boardMode ? 'board' : localSeg;
+  const onMobileSeg = (v: 'status' | 'board') => {
+    if (v === 'board') { setLocalSeg('board'); return; }
+    setLocalSeg('status');
+    // Выход из родительской доски (диплинк #/project/…/board): вид — списку
+    if (boardMode) onBoardMode?.(false);
+  };
+
   // Значение переключателя: доска или одна из группировок списка
   const panelTab: PanelTab = boardMode ? 'board' : groupTab;
   const onPanelTab = (v: PanelTab) => {
@@ -199,6 +260,24 @@ export function TasksPanel({ project, selectedTaskId, onSelect, isMobile, boardM
     [tasks, filters, boardMode, filterCtx],
   );
 
+  // Мобильный список: группы по колонкам доски (контракт Х3: «группы — по колонкам
+  // доски»). Колонки — из проекта (tasks_board_columns), без них — дефолтные 3.
+  const mobileColumns = useMemo(() => resolveColumns(project.boardColumns), [project.boardColumns]);
+  const mobileProjectsById = useMemo(() => new Map([[project.id, project]]), [project]);
+  const columnGroups = useMemo<Group[]>(
+    () => mobileColumns
+      .map(col => ({
+        key: col.id, label: col.name, dot: columnColor(col), category: col.category,
+        tasks: filteredTasks.filter(t => taskColumnKey(t, mobileColumns) === col.id).sort(boardCardSort),
+      }))
+      .filter(g => g.tasks.length > 0),
+    [filteredTasks, mobileColumns],
+  );
+  // Активный чип: фильтры списка совпадают с пресетом чипа
+  const activeChipKey = MOBILE_FILTER_CHIPS.find(
+    p => JSON.stringify(p.filters) === JSON.stringify(filters),
+  )?.key ?? null;
+
   const groups = useMemo(
     () => groupTab === 'status' ? groupByStatus(filteredTasks) : groupByDate(filteredTasks),
     [groupTab, filteredTasks],
@@ -219,6 +298,78 @@ export function TasksPanel({ project, selectedTaskId, onSelect, isMobile, boardM
   const onSelectRef = useRef(onSelect);
   useLayoutEffect(() => { onSelectRef.current = onSelect; });
   const handleSelect = useCallback((t: Task) => onSelectRef.current(t), []);
+
+  // Тело списка — общие состояния (загрузка, детская ошибка, пусто, фильтр без
+  // результата, группы) для мобильной и десктопной веток. Мобила — строки 56,
+  // сгруппированные по колонкам доски; десктоп — карточки по статусу/дате.
+  const isDoneGroup = (g: Group) => mobileLayout
+    ? g.category === 'done'
+    : g.key === 'done' && groupTab === 'status';
+  const listBody = isLoading ? (
+    <div style={{ padding: 24, textAlign: 'center', color: C.textMuted, fontFamily: FONT.sans, fontSize: 13 }}>
+      Загрузка…
+    </div>
+  ) : me.isChild && childError ? (
+    // Детская ручка отказала: не молчаливая пустая доска, а понятная ошибка с повтором
+    <EmptyState
+      compact
+      icon={<SearchX size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
+      title="Не удалось загрузить задачи"
+      subtitle="Проверьте соединение и попробуйте ещё раз."
+      action={<Button variant="secondary" size="sm" onClick={() => { setChildTasks(null); setChildReload(n => n + 1); }}>Повторить</Button>}
+    />
+  ) : tasks.length === 0 ? (
+    // Задач в проекте нет вовсе — тот же примитив пустого состояния, что у
+    // остальных панелей (чаты, документы). Кнопки создания тут нет — «Новая
+    // задача» живёт в шапке панели (на мобиле — FAB 48), дублировать её в empty
+    // незачем. Читателю (canCreate=false) вместо подсказки «поставьте» — та же
+    // строка, что в панели деталей: он задачу не поставит (F2-Q3)
+    <EmptyState
+      compact
+      icon={<ListTodo size={20} strokeWidth={ICON_STROKE} />}
+      title="Задач пока нет"
+      subtitle={canCreate ? 'Поставьте первую задачу по проекту.' : TASK_WRITE_DENIED}
+    />
+  ) : filteredTasks.length === 0 ? (
+    // Фильтры отсеяли всё — предлагаем сбросить (стандартный EmptyState)
+    <EmptyState
+      icon={<SearchX size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
+      title="По фильтрам ничего не найдено"
+      action={<Button variant="secondary" size="sm" onClick={() => onFilters(EMPTY_TASK_FILTERS)}>Сбросить фильтры</Button>}
+    />
+  ) : (
+    <>
+      {(mobileLayout ? columnGroups : groups).map(group => (
+        <div key={group.key} style={{ marginBottom: 10 }}>
+          {/* Заголовок группы: точка + название + счётчик */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 4px 7px' }}>
+            {group.dot && <span style={{ width: 7, height: 7, borderRadius: '50%', background: group.dot, flexShrink: 0 }} />}
+            <span style={{
+              fontFamily: FONT.sans, fontSize: 11, fontWeight: 700, color: C.textSecondary,
+              textTransform: 'uppercase', letterSpacing: '0.06em',
+            }}>
+              {group.label}
+            </span>
+            <span style={{ fontFamily: FONT.sans, fontSize: 11, color: C.textMuted }}>{group.tasks.length}</span>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {(isDoneGroup(group) ? group.tasks.slice(0, doneLimit) : group.tasks).map(task => (
+              mobileLayout ? (
+                <TaskMobileRow key={task.id} task={task} selected={task.id === selectedTaskId} onSelect={handleSelect} />
+              ) : (
+                <TaskRow key={task.id} task={task} selected={task.id === selectedTaskId} onSelect={handleSelect} compact={!isMobile} />
+              )
+            ))}
+            {isDoneGroup(group) && group.tasks.length > doneLimit && (
+              <Button variant="secondary" size="sm" fullWidth onClick={() => setDoneLimit(n => n + DONE_PAGE_SIZE)}>
+                Показать ещё {Math.min(DONE_PAGE_SIZE, group.tasks.length - doneLimit)}
+              </Button>
+            )}
+          </div>
+        </div>
+      ))}
+    </>
+  );
 
   return (
     // flex:1 + minHeight:0 — шапка (переключатель и кнопка) закреплена, скроллится только список:
@@ -267,9 +418,45 @@ export function TasksPanel({ project, selectedTaskId, onSelect, isMobile, boardM
         </>
       )}
 
-      {/* Без шапки (мобила): та же тройка контролов, но полноразмерная — кнопка
-          «Новая задача» на всю ширину, под ней переключатель видов пилюлей. */}
-      {!inHeader && (
+      {/* Мобила (Х3, screens-project.md «ptasks»/«pboard»): сегменты «Список ·
+          Доска» + чипы фильтра. Вид меняется на месте, стек таба не растёт. */}
+      {mobileLayout && (
+        <>
+          <div style={{ padding: '10px 14px 6px', flexShrink: 0 }}>
+            <PillViewSwitcher<'status' | 'board'>
+              value={mobileSeg}
+              options={[
+                { value: 'status', label: 'Список', icon: <ListIcon size={16} /> },
+                { value: 'board', label: 'Доска', icon: <BoardIcon size={16} /> },
+              ]}
+              onChange={onMobileSeg}
+            />
+          </div>
+          {mobileSeg === 'status' && (
+            <div className="cc-hide-scrollbar" style={{
+              display: 'flex', gap: 8, overflowX: 'auto',
+              padding: '2px 14px 8px', flexShrink: 0,
+            }}>
+              {MOBILE_FILTER_CHIPS.map(chip => (
+                <span key={chip.key} style={{ flexShrink: 0, display: 'inline-flex' }}>
+                  <Chip
+                    touch
+                    isMobile
+                    selected={activeChipKey === chip.key}
+                    onClick={() => onFilters(chip.filters)}
+                  >
+                    {chip.label}
+                  </Chip>
+                </span>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Десктоп без шапки панели: та же тройка контролов, но полноразмерная —
+          кнопка «Новая задача» на всю ширину, под ней переключатель видов пилюлей. */}
+      {!inHeader && !isMobile && (
         <>
           {/* Строка действий: «Новая задача» (flex:1) + «Фильтр» (Funnel) — НАД
               переключателем видов (правка пользователя к макету А). Funnel скрыт
@@ -321,9 +508,21 @@ export function TasksPanel({ project, selectedTaskId, onSelect, isMobile, boardM
         </>
       )}
 
-      {/* Список (в режиме доски скрыт — доска рендерится в основной области) */}
+      {/* Список (в режиме доски скрыт — доска рендерится в основной области;
+          мобильная доска, Х3, живёт ВНУТРИ панели — стек таба не растёт) */}
       <div style={{ flex: 1, overflowY: 'auto', padding: isMobile ? '4px 14px 16px' : '4px 12px 16px' }}>
-        {boardMode ? (
+        {mobileLayout && mobileSeg === 'board' ? (
+          <TaskBoard
+            tasks={tasks}
+            columns={mobileColumns}
+            projectsById={mobileProjectsById}
+            onOpenTask={handleSelect}
+            isMobile
+            quickAddProjectId={project.id}
+            scope="project"
+            inlineToolbar={false}
+          />
+        ) : boardMode ? (
           isMobile ? (
             <div style={{ padding: '28px 8px 8px', textAlign: 'center', fontFamily: FONT.sans, fontSize: 13, color: C.textMuted, lineHeight: 1.5 }}>
               Доска задач открыта.<br />Перетаскивайте карточки между колонками.
@@ -345,74 +544,32 @@ export function TasksPanel({ project, selectedTaskId, onSelect, isMobile, boardM
               <BoardToolbar layout="sidebar" groupOptions={PROJECT_GROUP_OPTIONS} onEditColumns={onEditColumns} people={people} />
             </div>
           )
-        ) : isLoading ? (
-          <div style={{ padding: 24, textAlign: 'center', color: C.textMuted, fontFamily: FONT.sans, fontSize: 13 }}>
-            Загрузка…
-          </div>
-        ) : me.isChild && childError ? (
-          // Детская ручка отказала: не молчаливая пустая доска, а понятная ошибка с повтором
-          <EmptyState
-            compact
-            icon={<SearchX size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
-            title="Не удалось загрузить задачи"
-            subtitle="Проверьте соединение и попробуйте ещё раз."
-            action={<Button variant="secondary" size="sm" onClick={() => { setChildTasks(null); setChildReload(n => n + 1); }}>Повторить</Button>}
-          />
-        ) : tasks.length === 0 ? (
-          // Задач в проекте нет вовсе — тот же примитив пустого состояния, что у
-          // остальных панелей (чаты, документы). Кнопки создания тут нет — «Новая
-          // задача» живёт в шапке панели, дублировать её в empty незачем. Читателю
-          // (canCreate=false) вместо подсказки «поставьте» — та же строка, что в
-          // панели деталей: он задачу не поставит (F2-Q3)
-          <EmptyState
-            compact
-            icon={<ListTodo size={20} strokeWidth={ICON_STROKE} />}
-            title="Задач пока нет"
-            subtitle={canCreate ? 'Поставьте первую задачу по проекту.' : TASK_WRITE_DENIED}
-          />
-        ) : filteredTasks.length === 0 ? (
-          // Фильтры отсеяли всё — предлагаем сбросить (стандартный EmptyState)
-          <EmptyState
-            icon={<SearchX size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
-            title="По фильтрам ничего не найдено"
-            action={<Button variant="secondary" size="sm" onClick={() => onFilters(EMPTY_TASK_FILTERS)}>Сбросить фильтры</Button>}
-          />
         ) : (
-          <>
-            {groups.map(group => (
-              <div key={group.key} style={{ marginBottom: 10 }}>
-                {/* Заголовок группы: точка + название + счётчик */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 4px 7px' }}>
-                  {group.dot && <span style={{ width: 7, height: 7, borderRadius: '50%', background: group.dot, flexShrink: 0 }} />}
-                  <span style={{
-                    fontFamily: FONT.sans, fontSize: 11, fontWeight: 700, color: C.textSecondary,
-                    textTransform: 'uppercase', letterSpacing: '0.06em',
-                  }}>
-                    {group.label}
-                  </span>
-                  <span style={{ fontFamily: FONT.sans, fontSize: 11, color: C.textMuted }}>{group.tasks.length}</span>
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {(group.key === 'done' && groupTab === 'status' ? group.tasks.slice(0, doneLimit) : group.tasks).map(task => (
-                    <TaskRow
-                      key={task.id}
-                      task={task}
-                      selected={task.id === selectedTaskId}
-                      onSelect={handleSelect}
-                      compact={!isMobile}
-                    />
-                  ))}
-                  {group.key === 'done' && groupTab === 'status' && group.tasks.length > doneLimit && (
-                    <Button variant="secondary" size="sm" fullWidth onClick={() => setDoneLimit(n => n + DONE_PAGE_SIZE)}>
-                      Показать ещё {Math.min(DONE_PAGE_SIZE, group.tasks.length - doneLimit)}
-                    </Button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </>
+          listBody
         )}
       </div>
+
+      {/* «+ Задача» 48 над таббаром (Х3): открывает шторку «Новая задача». FAB —
+          тот же приём, что в хабе (CalendarPage): левый нижний угол над таббаром.
+          Читателю общего проекта (canCreate=false, F2-Q3) — скрыт. */}
+      {mobileLayout && canCreate && (
+        <button
+          type="button"
+          onClick={() => setShowCreate(true)}
+          title="Новая задача"
+          aria-label="Новая задача"
+          style={{
+            position: 'fixed', left: 18,
+            bottom: `calc(${TB.tabbarMobile}px + 12px + env(safe-area-inset-bottom))`,
+            width: 48, height: 48, borderRadius: R.xl,
+            background: C.accent, border: 'none', cursor: 'pointer',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            boxShadow: SHADOW.fab, zIndex: 20,
+          }}
+        >
+          <Plus size={20} strokeWidth={ICON_STROKE} color={C.onAccent} />
+        </button>
+      )}
 
       {showCreate && (
         <NewTaskDialog

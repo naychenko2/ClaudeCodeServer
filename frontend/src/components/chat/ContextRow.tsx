@@ -36,6 +36,9 @@ interface Props {
   onCommitAll: () => void;
   // Открыть объект в правой панели «Контекст»; по умолчанию — revealContextPanel
   onOpenPrimary?: () => void;
+  // ДР-2 (К3): мобильная строка «Чем» — чип модели чата. Строит владелец экрана
+  // (ChatPanel: у него модель, собеседник и усилие), строка даёт ей место в губе
+  mobileTrailing?: ReactNode;
 }
 
 const iconOf = (kind: string): ReactNode =>
@@ -100,7 +103,7 @@ function WithGit(props: Props & { project: Project }) {
   );
 }
 
-function RowCore({ session, project, isMobile, onOpenPrimary: onOpenPrimaryProp, git }: Props & { git: RowGit | null }) {
+function RowCore({ session, project, isMobile, onOpenPrimary: onOpenPrimaryProp, mobileTrailing, git }: Props & { git: RowGit | null }) {
   const sessionId = session.id;
   // Клик по чипу объекта открывает панель «Контекст», а открытую мигает карточкой «С чем»
   const onOpenPrimary = onOpenPrimaryProp ?? (() => { revealContextPanel(sessionId); });
@@ -152,6 +155,7 @@ function RowCore({ session, project, isMobile, onOpenPrimary: onOpenPrimaryProp,
         onOpenPrimary={onOpenPrimary}
         onDetach={id => { void detachRef(sessionId, id); }}
         onClear={() => { void clearContext(sessionId); }}
+        trailing={isMobile ? mobileTrailing : undefined}
       />
     </div>
   );

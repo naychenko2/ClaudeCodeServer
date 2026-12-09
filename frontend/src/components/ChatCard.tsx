@@ -26,6 +26,8 @@ import { getPersonaById, usePersonasVersion } from '../lib/personas';
 import { useTasks } from '../lib/tasks';
 import { agentDotColor } from './AgentSelector';
 import { PersonaBackdrop } from '../features/personas/PersonaFace';
+import { PersonaAvatar } from '../features/personas/PersonaAvatar';
+import { relTime } from '../lib/gitFormat';
 import { TeamMechanicBadge } from '../features/team/TeamMechanicBadge';
 import { ChatPreviewLine } from './ChatPreviewLine';
 import { getLastMechanic, useLastMechanicVersion } from '../lib/lastMechanic';
@@ -188,6 +190,12 @@ interface Props {
   session: Session;
   isActive: boolean;
   isMobile: boolean;
+  // Мобильная строка хаба Г (Х1, screens-hub.md «Чаты»): строка 72 с аватаром 44
+  // слева и «⋮» отдельной целью 40 справа. Раскладка десктопной карточки
+  // (портрет-подложка 84 справа, hover-кластер, свайп-кнопки) в ней не рисуется.
+  mobileRow?: boolean;
+  // «Превью последней реплики» — переключатель шторки «Вид» (Х1). Не задан — рисуется.
+  showPreview?: boolean;
   // Имя-заглушка, если чат не назван («Новый чат» / «Чат #3»)
   fallbackName: string;
   // Действия доступны только онлайн (мутации)
@@ -333,7 +341,7 @@ function sameCardProps(a: Props, b: Props): boolean {
 const ChatCardMemo = memo(ChatCardView, sameCardProps);
 
 function ChatCardView({
-  session: s, isActive, isMobile, fallbackName, online, hovered, workflowRunning,
+  session: s, isActive, isMobile, mobileRow = false, showPreview, fallbackName, online, hovered, workflowRunning,
   agentsRunning: agentsRunningProp, bgCommandRunning: bgCommandRunningProp, uncommitted,
   onSelect, onHover, onDelete, onTogglePin, tags, onAssignTags, onPickSubject, subjectHint, subjectTitle,
   onRename, onAddToWall, onArchive, renameDeniedReason, archiveDeniedReason, deleteDeniedReason, tagsDeniedReason, notifyDeniedReason, dossierDeniedReason, expiryDeniedReason, onSaveAsNote, onEdited, leadingInset = 0, swipeOpen, onSwipeToggle, featureRole, inFeatureGroup,
@@ -922,6 +930,89 @@ function ChatCardView({
     onSelect();
   };
 
+  // === Мобильная строка (Х1, screens-hub.md «Чаты»): строка 72, аватар 44,
+  // «⋮» отдельной целью 40 ===
+  // Узлы собираются до return: внутренний слой карточки переключается в
+  // горизонтальную раскладку, десктопные дети (портрет-подложка, hover-кластер)
+  // в ней не рисуются. Аватар — лицо персоны (у группы — ведущее), без персоны —
+  // плитка с значком темы.
+  const mobileAvatar = mobileRow ? (
+    <div data-testid="chat-row-avatar" style={{
+      width: 44, height: 44, flexShrink: 0, position: 'relative', zIndex: 1,
+    }}>
+      {backdropPersona ? (
+        <PersonaAvatar persona={backdropPersona} size={44} />
+      ) : (
+        <div style={{
+          width: 44, height: 44, borderRadius: R.full, background: C.bgInset,
+          color: C.textSecondary, display: 'flex', alignItems: 'center', justifyContent: 'center',
+        }}>
+          <ChatTopicIcon topic={s.topic} size={22} />
+        </div>
+      )}
+    </div>
+  ) : null;
+  const mobileText = mobileRow ? (
+    <div style={{
+      flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2,
+      position: 'relative', zIndex: 1,
+    }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+        <span title={displayName} style={{
+          fontSize: FS.base, fontWeight: isActive ? 700 : 600,
+          color: isActive ? accent : C.textHeading,
+          flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+        }}>
+          {displayName}
+        </span>
+        {s.isPinned && (
+          <Pin size={11} strokeWidth={2} fill="currentColor" style={{ color: C.textMuted, flexShrink: 0 }} />
+        )}
+        <span style={{ flex: 1 }} />
+        <span style={{ flexShrink: 0, fontFamily: FONT.mono, fontSize: FS.xxs, color: C.textMuted }}>
+          {relTime(s.updatedAt)}
+        </span>
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+        {/* «Превью последней реплики» — переключатель шторки «Вид» (Х1) */}
+        {(showPreview ?? true) && s.lastMessage && (
+          <span style={{
+            flex: '0 1 auto', minWidth: 0, fontSize: FS.sm, color: C.textMuted,
+            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          }}>
+            <ChatPreviewLine text={s.lastMessage} />
+          </span>
+        )}
+        {feature && !inFeatureGroup && <FeatureLabel feature={feature} />}
+        {isArchivedChat(s) && (
+          <span style={{
+            flexShrink: 0, fontSize: FS.xxs, fontFamily: FONT.mono, color: C.textMuted,
+            background: C.bgSelected, borderRadius: R.sm, padding: '1px 5px',
+          }}>
+            в архиве
+          </span>
+        )}
+        {unread && (
+          <span title="Непрочитано" aria-label="Непрочитано" style={{
+            width: 8, height: 8, borderRadius: R.full, background: C.accent, flexShrink: 0,
+          }} />
+        )}
+      </div>
+    </div>
+  ) : null;
+  // «⋮» — отдельная цель 40 (тач-раскладка каркаса Г): всегда видимая, не по наведению
+  const mobileMenuButton = mobileRow ? (
+    <IconButton isMobile size="lg" title="Действия с чатом" ariaLabel="Действия с чатом"
+      onClick={e => {
+        e.stopPropagation();
+        const r = e.currentTarget.getBoundingClientRect();
+        setMenu(prev => (prev ? null : r));
+      }}
+      style={{ position: 'relative', zIndex: 1 }}>
+      <MoreVertical size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+    </IconButton>
+  ) : null;
+
   return (
     <div
       onClick={openChat}
@@ -1071,11 +1162,26 @@ function ChatCardView({
           // единая высота карточек в списке: короткий чат не выше длинного
           minHeight,
           boxSizing: 'border-box',
+          // Мобильная строка (Х1): горизонтальная раскладка — аватар 44, текст,
+          // «⋮» 40. Высота строки 72, боковые поля 16 — по макету .r72
+          // (screens-hub.md, строки `chats`; hub.html:531).
+          ...(mobileRow ? {
+            flexDirection: 'row' as const,
+            alignItems: 'center',
+            justifyContent: 'flex-start',
+            gap: 12,
+            paddingTop: 0,
+            paddingBottom: 0,
+            paddingRight: 16,
+            paddingLeft: 16,
+            minHeight: 72,
+          } : null),
         } as CSSProperties}
       >
       {/* Собеседник — в правом углу; в группе лицо даёт ведущая.
-          Рисуется до акцентной полосы, иначе накрыла бы её собой */}
-      {backdropPersona && (
+          Рисуется до акцентной полосы, иначе накрыла бы её собой.
+          В мобильной строке (Х1) не рисуется: её лицо — аватар 44 слева */}
+      {!mobileRow && backdropPersona && (
         <PersonaBackdrop
           persona={backdropPersona}
           width={COMPANION_W}
@@ -1092,7 +1198,7 @@ function ChatCardView({
           собеседника нет (правый угол свободен). У чата с персоной значка темы тут
           не нужно: идентификатор правого угла — лицо. Низ уходит за срез карточки и
           обрезается её overflow:hidden — метафора «значок вырастает из нижней панели» */}
-      {!backdropPersona && (
+      {!mobileRow && !backdropPersona && (
         <ChatTopicBackdrop topic={s.topic} align="right" />
       )}
 
@@ -1107,10 +1213,15 @@ function ChatCardView({
         }} />
       )}
 
+      {/* Мобильная строка (Х1): аватар 44 — первым в горизонтальном ряду */}
+      {mobileAvatar}
+
       {/* Текст карточки. Когда есть собеседник, справа под него отведена полоса
           (лицо + кнопки поверх) — заголовок и превью обрываются на её границе.
           Без персоны резерв не держим: текст идёт во всю ширину, а кнопки действий
-          (при наведении, с непрозрачной подложкой cardBg) перекрывают его хвост */}
+          (при наведении, с непрозрачной подложкой cardBg) перекрывают его хвост.
+          В мобильной строке (Х1) — своя колонка: название + время, превью + метки */}
+      {mobileRow ? mobileText : (
       <div style={{
         // zIndex: 1 — над слоями непрочитанного (index.css .cc-unread::before/::after,
         // оба z-index 0): положительный z-index кладёт текст в группу 7, псевдоэлементы
@@ -1329,6 +1440,10 @@ function ChatCardView({
           </>
         )}
       </div>
+      )}
+
+      {/* Мобильная строка (Х1): «⋮» — отдельная цель 40 справа, видна всегда */}
+      {mobileMenuButton}
 
       {/* Действия по наведению (desktop): кластер быстрых кнопок ПОВЕРХ контента
           у правого края — места в layout не занимают, до «⋮» можно не тянуться.
@@ -1364,7 +1479,7 @@ function ChatCardView({
           на стену, мьют, срок + тумблеры «что показывать в кластере»). На мобиле
           рисуется как раньше (у активного чата), на desktop — при наведении.
           Отступ вправо считаем по ФАКТУ видимых кнопок кластера */}
-      {showActions && (
+      {!mobileRow && showActions && (
         <div style={{
           position: 'absolute', top: '50%', transform: 'translateY(-50%)',
           right: quickCluster ? ACTIONS_RIGHT + quickButtons.length * ACTION_BOX : ACTIONS_RIGHT,

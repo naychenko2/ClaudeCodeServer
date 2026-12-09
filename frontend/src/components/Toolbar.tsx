@@ -1,5 +1,6 @@
-import type { CSSProperties, ReactNode, MouseEvent, RefCallback } from 'react';
-import { C, TB, SP } from '../lib/design';
+import type { CSSProperties, ReactNode, MouseEvent, KeyboardEvent, RefCallback } from 'react';
+import { C, FONT, FS, TB, SP } from '../lib/design';
+import { BackButton } from './ui/BackButton';
 import { IconButton } from './ui/IconButton';
 
 // PillSwitch переехал в ui/PillSwitch.tsx (вошёл в design-kit для внешних модулей);
@@ -75,5 +76,62 @@ export function ToolbarIconButton({ onClick, title, ariaLabel, isMobile, color, 
     >
       {children}
     </IconButton>
+  );
+}
+
+// === Мобильная шапка 56 каркаса Г (primitives.md «Шапка 56») ===
+// onBack — вид «вложенный»: BackButton 40×40, заголовок FS.md 600, подзаголовок FS.xs;
+// без onBack — вид «раздел»: заголовок PT Serif FS.h1, поле слева SP.lg (kit.html .hdr.large
+// — прозрачный фон без линии), цели справа (≤3 — держит вызывающий, экраны).
+// Действие мобильной шапки — «назад» ведёт туда, откуда пришли (стек приложения).
+// Чат-вид (аватар, чип расхода, панели с бейджем) — отдельно на экране чата, не здесь.
+export function MobileToolbarHeader({ title, subtitle, onBack, backLabel, actions }: {
+  title: ReactNode;
+  // Подзаголовок вложенного вида (FS.xs, под заголовком)
+  subtitle?: ReactNode;
+  // Задан — вид «вложенный» (BackButton слева)
+  onBack?: (e: MouseEvent | KeyboardEvent) => void;
+  // Полное имя «назад» для скринридера (видимая — только стрелка)
+  backLabel?: string;
+  // Цели справа (IconButton isMobile ≥40 или текстовые кнопки ≥40), до трёх
+  actions?: ReactNode;
+}) {
+  const nested = !!onBack;
+  return (
+    <div
+      // Точка замера ui_probe (приёмка Ф1): селектор [data-mobile-toolbar] —
+      // обе мобильные шапки (раздел и вложенный) несут атрибут на корне
+      data-mobile-toolbar="true"
+      style={{
+        height: TB.heightMobile, flexShrink: 0,
+        display: 'flex', alignItems: 'center', gap: SP.xxs,
+        padding: nested ? `0 ${SP.xs}px` : `0 ${SP.xs}px 0 ${SP.lg}px`,
+        background: nested ? C.bgCard : 'transparent',
+        borderBottom: nested ? TB.borderBottom : 'none',
+        boxSizing: 'border-box', minWidth: 0,
+      }}
+    >
+      {nested && <BackButton isMobile onClick={onBack} ariaLabel={backLabel} />}
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{
+          fontFamily: nested ? undefined : FONT.serif,
+          fontSize: nested ? FS.md : FS.h1,
+          fontWeight: nested ? 600 : 700,
+          color: C.textHeading,
+          whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+        }}>{title}</div>
+        {nested && subtitle && (
+          <div style={{
+            fontSize: FS.xs, color: C.textMuted,
+            whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+          }}>{subtitle}</div>
+        )}
+      </div>
+      {actions && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: SP.xxs, flexShrink: 0 }}>
+          {actions}
+        </div>
+      )}
+    </div>
   );
 }

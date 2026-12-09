@@ -1,6 +1,6 @@
-import { memo, useState, useCallback, useContext, useEffect, type ReactNode } from 'react';
+import { memo, useState, useCallback, useContext, useEffect, useRef, type ReactNode } from 'react';
 import { TurnStartStatus } from '../ui/TurnStartStatus';
-import { SquareCheck, SquarePen, Check, Copy, AlertCircle, RotateCcw, AlertTriangle, X, Brain, Clock, ScrollText, RefreshCw, ChevronDown, Ban, GitFork, GitBranch, Camera, MonitorSmartphone, Hourglass } from 'lucide-react';
+import { SquareCheck, SquarePen, Check, Copy, AlertCircle, RotateCcw, AlertTriangle, X, Brain, Clock, ScrollText, RefreshCw, ChevronDown, Ban, GitFork, GitBranch, Camera, MonitorSmartphone, Hourglass, MoreHorizontal, Volume2 } from 'lucide-react';
 import type { ChatItem, Persona, ProviderFallbackOption } from '../../types';
 import {
   splitFallbackOptions, formatSubscriptionMeta, providerSwitchReasonLabel, modelSwitchHeadline,
@@ -34,7 +34,8 @@ import { stripTeamMechanicMarkers, TeamMechanicOfferCard, type TeamMechanicOffer
 import {
   stripProjectPresetMarkers, ProjectPresetOfferCard, type PresetCardState,
 } from '../../features/onboarding/ProjectPresetOffer';
-import { stripVoiceMarker } from '../../lib/tts';
+import { stripVoiceMarker, speak, stopSpeaking } from '../../lib/tts';
+import { AnswerMoreSheet } from './AnswerMoreSheet';
 import { VoiceDigestNote, parseVoiceDigest } from './VoiceDigestNote';
 import { useContextPersona } from '../../lib/contextPersona';
 import { useSlotItem } from '../../lib/subsystems/registry';
@@ -187,22 +188,41 @@ function TodoPlanView({ todos, isMobile, isCurrentPlan, ts }: {
   );
 }
 
-// Карточка запроса разрешения. Пока решения нет — акцентная карточка с кнопками;
-// после решения сворачивается в компактную строку с вердиктом, содержимое
-// (команда/путь) раскрывается по клику.
-function PermissionRequestView({ item, online, onAllow, onDeny, onAllowAlways }: {
+// Карточка запроса разрешения. Пока решения нет — акцентная карточка с кнопками
+// (Ч2: на мобиле «Запретить» и «Разрешить» по 48, «Разрешать всегда» отдельной
+// строкой); после решения сворачивается в компактную строку с вердиктом, содержимое
+// (команда/путь) раскрывается по клику. Карточка, на которую уже ответили (в том
+// числе с другого устройства — resolved пришёл событием хаба), кнопок не показывает.
+// export — для теста гонки двойного тапа (FeedActionsMobile.test.tsx).
+export function PermissionRequestView({ item, online, onAllow, onDeny, onAllowAlways }: {
   item: Extract<ChatItem, { kind: 'permission_request' }>;
   online: boolean;
-  onAllow: (requestId: string) => void;
-  onDeny: (requestId: string) => void;
+  // Обработчики могут возвращать промис (useSession.allowPermission асинхронен):
+  // карточка ждёт его, чтобы держать кнопки заблокированными до ответа сервера
+  onAllow: (requestId: string) => void | Promise<unknown>;
+  onDeny: (requestId: string) => void | Promise<unknown>;
   // Имя инструмента идёт вторым аргументом: скоуп разрешения — инструмент целиком,
   // и владелец списка постоянных разрешений узнаёт его только отсюда
-  onAllowAlways: (requestId: string, toolName: string) => void;
+  onAllowAlways: (requestId: string, toolName: string) => void | Promise<unknown>;
 }) {
   const [open, setOpen] = useState(false);
   const project = useContext(ChatProjectContext);
   const treePath = useContext(ChatTreePathContext);
   const asstName = useAssistantName();
+  const isMobile = useIsMobile();
+  // Гонка двойного тапа (Ч2): гейт — ref, не state: два тапа приходят до перерендера,
+  // state не успевает заблокировать второй. Блокировка снимается в finally — при
+  // отказе кнопки снова активны (тост-ошибку показывает вызывающий, ChatPanel)
+  const busyRef = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const respond = async (act: () => void | Promise<unknown>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    // Отказ не гасим молча для человека — тост показывает вызывающий (ChatPanel/useSession);
+    // здесь важно только снять блокировку, чтобы кнопки снова стали активны
+    try { await act(); } catch { /* отказ обработан выше по стеку */ } finally { busyRef.current = false; setBusy(false); }
+  };
 
   // Что именно собирается выполнить Claude — команда/путь/аргументы
   const detail = (() => {
@@ -271,40 +291,45 @@ function PermissionRequestView({ item, online, onAllow, onDeny, onAllowAlways }:
       <div style={{ marginBottom: 12 }}>{detailBlock}</div>
       {online ? (
         <>
+          {/* Ч2: порядок действий — по спеке (screens-chat.md `ask`): сначала «Запретить»,
+              затем «Разрешить»; на мобиле обе по 48 (Button lg), «Разрешать всегда» —
+              отдельной строкой, чтобы не нажать его случайно рядом с главными */}
           <div style={{ display: 'flex', gap: 8 }}>
-            <button
-              onClick={() => onAllow(item.requestId)}
-              style={{
-                flex: 1, background: C.accent, color: C.onAccent,
-                borderRadius: 9, padding: 9, border: 'none',
-                cursor: 'pointer', fontSize: 13, fontWeight: 600,
-              }}
+            <Button
+              variant="secondary"
+              size={isMobile ? 'lg' : 'md'}
+              disabled={busy}
+              dataTestId="perm-deny"
+              style={{ flex: 1 }}
+              onClick={() => void respond(() => onDeny(item.requestId))}
+            >
+              Запретить
+            </Button>
+            <Button
+              variant="primary"
+              size={isMobile ? 'lg' : 'md'}
+              disabled={busy}
+              dataTestId="perm-allow"
+              style={{ flex: 1 }}
+              onClick={() => void respond(() => onAllow(item.requestId))}
             >
               Разрешить
-            </button>
-            <button
-              onClick={() => onDeny(item.requestId)}
-              style={{
-                flex: 1, background: C.bgWhite, border: `1px solid ${C.border}`,
-                color: C.textSecondary, borderRadius: 9, padding: 9,
-                cursor: 'pointer', fontSize: 13,
-              }}
-            >
-              Отклонить
-            </button>
+            </Button>
           </div>
-          <button
-            onClick={() => onAllowAlways(item.requestId, item.toolName)}
+          <Button
+            variant="ghost"
+            size={isMobile ? 'md' : 'xs'}
+            fullWidth
+            disabled={busy}
+            dataTestId="perm-allow-always"
             // Разрешение постоянное (переживает перезапуск) — где его снять, говорим сразу,
             // чтобы «навсегда» не оказалось дорогой в один конец
             title={`«${item.toolName}» будет выполняться в этом чате без вопроса. Снять — в меню режима прав над полем ввода`}
-            style={{
-              marginTop: 8, width: '100%', background: 'none', border: 'none',
-              cursor: 'pointer', fontSize: 12, color: C.accent, padding: '4px 0',
-            }}
+            style={{ marginTop: 8, color: C.accent }}
+            onClick={() => void respond(() => onAllowAlways(item.requestId, item.toolName))}
           >
             Всегда разрешать «{item.toolName}» в этом чате
-          </button>
+          </Button>
         </>
       ) : (
         <div style={{ fontSize: 12, color: C.textMuted }}>Недоступно офлайн</div>
@@ -447,10 +472,22 @@ function PostMeta({ model, ts, promptSnapshotId, turnContextTokens, turnCache }:
 // Кнопка в строке действий поста — общая для ответа ассистента и пузыря человека.
 // Без заливки и рамки: подсветка только цветом иконки, чтобы строка читалась как
 // подпись, а не как ряд кнопок.
+// Тап-цель 40×40 (дефект 3e02c624): визуальные иконки 13–14 px (Copy 13, Check 14,
+// GitBranch 13), 20 был footprint'ом прежней кнопки в ряду; зона нажатия расширена
+// до 40 отрицательным margin — footprint в ряду прежний (20 + gap 7), а палец попадает.
+// Верхние 10 px зоны отрезаны clip-path (хвост R-QA4): панель действий стоит на
+// bottom:-20 при высоте 20 — её верх совпадает с низом пузыря, а кнопка с margin:-10
+// на 10 px заходила бы на пузырь, и тап по этой полосе после тап-раскрытия вызывал
+// копирование вместо тапа по пузырю. Срез невидим: иконки 13–14 px по центру 40-px
+// кнопки начинаются ниже 10-px полосы. На тач панель действий скрыта до тапа по
+// посту (pointer-events:none, index.css .cc-actions), так что расширенная зона не
+// перехватывает нажатия до раскрытия; на десктопе панель проявляется по hover,
+// центр иконки по-прежнему приходит своей кнопке.
 const postIconBtn: React.CSSProperties = {
   display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-  width: 20, height: 20, borderRadius: 5, border: 'none', background: 'none',
+  width: 40, height: 40, margin: -10, borderRadius: 5, border: 'none', background: 'none',
   color: C.textMuted, cursor: 'pointer', fontFamily: 'inherit', padding: 0,
+  clipPath: 'inset(10px 0 0 0)',
 };
 
 // Наведение подсвечивает саму иконку (заливки нет)
@@ -551,8 +588,34 @@ function UserMessageBubble({ text, ts, onBranch, children }: {
   );
 }
 
-// Ответ ассистента. Панель «мета + Копировать/В заметку/Повторить» — оверлеем у нижней
-// кромки: десктоп — fade-in по hover на сообщении, мобайл (тач) — по тапу.
+// Кнопка мобильного ряда действий под ответом (Ч2): цель 40×40, иконка по центру.
+// Бокс задан явно (width/height 40) — тесты читают его из style (c2: каждое ≥ 40×40)
+function MobileActionBtn({ label, onClick, active, children }: {
+  label: string; onClick: () => void; active?: boolean; children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      style={{
+        width: 40, height: 40, flexShrink: 0, padding: 0,
+        display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+        border: 'none', borderRadius: R.md, background: 'none',
+        color: active ? C.accent : C.textMuted, cursor: 'pointer',
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
+// Ответ ассистента. Десктоп: панель «мета + Копировать/В заметку/Повторить» — оверлеем
+// у нижней кромки, fade-in по hover. Мобайл (Ч2, screens-chat.md `feed`): статический
+// ряд под ответом — четыре цели по 40 (копировать, ветка, озвучить, «⋯»), мета
+// «модель · время» справа и режется первой; редкое (markdown, снимок промпта,
+// стоимость) — в шторке «Ответ» (AnswerMoreSheet).
 function TextMessageView({ text, online, onRetry, onBranch, streaming, model, ts, promptSnapshotId, turnContextTokens, turnCache, lead, footer }: {
   text: string; online: boolean; onRetry: () => void; onBranch?: () => Promise<unknown>;
   streaming?: boolean;
@@ -572,11 +635,29 @@ function TextMessageView({ text, online, onRetry, onBranch, streaming, model, ts
   const project = useContext(ChatProjectContext);
   const iconBtn = postIconBtn;
   const { tapped, handleTap } = usePostTap();
+  // Мобильный ряд (Ч2): состояние шторки «Ответ», озвучка и отметка копирования
+  const isMobile = useIsMobile();
+  const sessionId = useContext(ChatSessionContext);
+  const persona = useContext(PersonaContext);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [copiedMobile, setCopiedMobile] = useState(false);
+  const toggleSpeak = useCallback(() => {
+    if (speaking) { stopSpeaking(); setSpeaking(false); return; }
+    setSpeaking(true);
+    void speak(text, persona?.id, sessionId ?? undefined).finally(() => setSpeaking(false));
+  }, [speaking, text, persona?.id, sessionId]);
+  const copyMobile = useCallback(() => {
+    navigator.clipboard?.writeText(text)
+      .then(() => { setCopiedMobile(true); setTimeout(() => setCopiedMobile(false), 1500); })
+      .catch(() => {});
+  }, [text]);
   return (
     // Обёртка нужна, чтобы строка действий висела ПОД пузырём: у самого пузыря
-    // overflow:hidden (обрезает контент), и вылезающую наружу строку он бы срезал
+    // overflow:hidden (обрезает контент), и вылезающую наружу строку он бы срезал.
+    // Мобайл-ряд стоит в потоке — запас под оверлей ему не нужен
     <div className={`cc-msg${tapped ? ' cc-msg--tapped' : ''}`} onClick={handleTap}
-      style={{ position: 'relative', maxWidth: '100%', marginBottom: streaming ? 0 : POST_BAR_GAP }}>
+      style={{ position: 'relative', maxWidth: '100%', marginBottom: streaming || isMobile ? 0 : POST_BAR_GAP }}>
       <div style={{
         display: 'flex', flexDirection: 'column', gap: 6, maxWidth: '100%', overflow: 'hidden',
         // Полупрозрачный «лист» под ответом: лента лежит на фоне с дудл-паттерном,
@@ -594,8 +675,54 @@ function TextMessageView({ text, online, onRetry, onBranch, streaming, model, ts
         </div>
         {footer}
       </div>
-      {/* Строка под постом: действия, затем модель и время. Оверлей, места не занимает */}
-      {!streaming && (
+      {/* Мобайл (Ч2): статический ряд под ответом — четыре цели по 40 (копировать,
+          ветка, озвучить, «⋯»); мета «модель · время» справа и режется первой;
+          редкое (markdown, снимок промпта, стоимость) — в шторке «Ответ» */}
+      {isMobile && !streaming && (
+        <div data-testid="post-actions-mobile" style={{ display: 'flex', alignItems: 'center', gap: 2, marginTop: 2, maxWidth: '100%' }}>
+          <MobileActionBtn label={copiedMobile ? 'Скопировано' : 'Скопировать ответ'} onClick={copyMobile}>
+            {copiedMobile
+              ? <Check size={16} color={C.success} strokeWidth={3} />
+              : <Copy size={16} strokeWidth={2} />}
+          </MobileActionBtn>
+          {onBranch && (
+            <MobileActionBtn label="Ветвление от этого ответа" onClick={() => { void onBranch(); }}>
+              <GitBranch size={16} strokeWidth={2} />
+            </MobileActionBtn>
+          )}
+          <MobileActionBtn label={speaking ? 'Остановить озвучку' : 'Озвучить ответ'} onClick={toggleSpeak} active={speaking}>
+            <Volume2 size={16} strokeWidth={2} />
+          </MobileActionBtn>
+          <MobileActionBtn label="Ещё" onClick={() => setMoreOpen(true)}>
+            <MoreHorizontal size={16} strokeWidth={2} />
+          </MobileActionBtn>
+          {/* Мета — в правой части ряда; снимок промпта на мобиле не здесь, а в шторке */}
+          <span style={{ flex: 1, minWidth: 0, display: 'flex', justifyContent: 'flex-end', overflow: 'hidden' }}>
+            <PostMeta model={model} ts={ts}
+              turnContextTokens={turnContextTokens} turnCache={turnCache} />
+          </span>
+          {moreOpen && (
+            <AnswerMoreSheet
+              onClose={() => setMoreOpen(false)}
+              text={text}
+              model={model}
+              ts={ts}
+              promptSnapshotId={promptSnapshotId}
+              turnContextTokens={turnContextTokens}
+              turnCache={turnCache}
+              sessionId={sessionId}
+              projectId={project?.id ?? null}
+              onBranch={onBranch}
+              onSpeak={toggleSpeak}
+              speaking={speaking}
+              saveNote={saveNoteC?.render?.({ text, projectId: project?.id, online })}
+              onRetry={online ? onRetry : undefined}
+            />
+          )}
+        </div>
+      )}
+      {/* Десктоп: строка под постом — действия, затем модель и время. Оверлей, места не занимает */}
+      {!streaming && !isMobile && (
         <PostActionBar>
           <CopyButton text={text} label="Скопировать ответ" />
           {saveNoteC?.render?.({ text, projectId: project?.id, online })}
@@ -713,11 +840,13 @@ interface ItemProps {
   // уже сообщает об обрыве и говорит, что ход продолжается. Соседство решает ChatPanel.
   hideAbortBanner?: boolean;
   onToggleThinking: (i: number) => void;
-  onAllowPermission: (id: string) => void;
-  onDenyPermission: (id: string) => void;
-  onAllowAlways: (id: string, toolName: string) => void;
-  onAnswerQuestion: (toolUseId: string, answerText: string) => void;
-  onRespondPlan: (requestId: string, approve: boolean, feedback?: string) => void;
+  // Обработчики решения/вопроса могут возвращать промис (useSession асинхронен):
+  // карточки держат кнопки заблокированными до ответа сервера (гонка двойного тапа, Ч2)
+  onAllowPermission: (id: string) => void | Promise<unknown>;
+  onDenyPermission: (id: string) => void | Promise<unknown>;
+  onAllowAlways: (id: string, toolName: string) => void | Promise<unknown>;
+  onAnswerQuestion: (toolUseId: string, answerText: string) => void | Promise<unknown>;
+  onRespondPlan: (requestId: string, approve: boolean, feedback?: string) => void | Promise<unknown>;
   planVersion?: number;
   planShowBadge?: boolean;
   planShowSwitch?: boolean;

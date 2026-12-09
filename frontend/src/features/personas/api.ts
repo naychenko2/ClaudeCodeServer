@@ -91,16 +91,20 @@ export const personasApi = {
 
     // Назначить/снять собеседника чату вне проекта: персона (personaId) либо .md-агент
     // (agentName) — взаимоисключающе, оба null = снять. 400, если чат уже начат.
-    assignPersonaToChat: (chatId: string, personaId: string | null, agentName: string | null = null) =>
+    // signal — отмена запроса вызывающим (таймаут звена цепочки выбора в WhoToTalkRow):
+    // request отдаёт AbortError как есть, без офлайн-фолбэка (lib/offline.ts)
+    assignPersonaToChat: (chatId: string, personaId: string | null, agentName: string | null = null, signal?: AbortSignal) =>
       request<Session>(`/chats/${encodeURIComponent(chatId)}/persona`, {
         method: 'POST',
         body: JSON.stringify({ personaId, agentName }),
+        signal,
       }),
     // То же для проектной сессии
-    assignPersonaToSession: (projectId: string, sessionId: string, personaId: string | null, agentName: string | null = null) =>
+    assignPersonaToSession: (projectId: string, sessionId: string, personaId: string | null, agentName: string | null = null, signal?: AbortSignal) =>
       request<Session>(`/projects/${projectId}/sessions/${sessionId}/persona`, {
         method: 'POST',
         body: JSON.stringify({ personaId, agentName }),
+        signal,
       }),
 
     // Долгая память персоны (этап 3): список / поиск / ручное добавление / забывание.

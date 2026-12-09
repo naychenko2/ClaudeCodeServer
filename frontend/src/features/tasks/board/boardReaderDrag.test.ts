@@ -93,7 +93,8 @@ async function mountBoard(p: Project, onOpenTask = () => {}) {
     root.render(createElement(TaskBoard, {
       tasks: [tOne], columns: DEFAULT_BOARD_COLUMNS,
       projectsById: new Map([[p.id, p]]),
-      onOpenTask, isMobile: true,
+      // DnD-логика — десктопная: на мобиле (Х3) перетаскиваний нет, доска — чипы колонок
+      onOpenTask, isMobile: false,
       quickAddProjectId: p.id, scope: 'project', inlineToolbar: false,
     }));
     await Promise.resolve(); // список участников (useProjectPeople) приходит асинхронно

@@ -4,8 +4,9 @@
 //
 // Окружение node (без jsdom): fakeDom + mount + reactProps. Мобильный режим (useIsMobile=true):
 // чи́пы живут в сайдбаре (inline, без порталов/IslandScaffold). Проверка «по тексту и роли»:
-// ищем чип по подписи, сверяем, что это <button>, кликаем и смотрим, что selected переключился
-// (background transparent → var(--c-accent) — заливка C.accent по плану).
+// ищем чип по подписи, сверяем, что это <button>, кликаем и смотрим, что selected переключился.
+// Мобильная ветка ui/Chip (Chip.tsx:87-100): кнопка — прозрачная цель 40×40, а заливка
+// selected живёт на внутренней пилюле (C.bgInset → C.navActive), поэтому читаем background пилюли.
 
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -39,6 +40,15 @@ function findButtonByText(container: AnyNode, text: string): AnyNode | null {
   };
   walk(container);
   return hit;
+}
+// Пилюля чипа — единственный element-ребёнок кнопки мобильной ветки ui/Chip.
+// Хелпер требует РОВНО ОДНОГО element-ребёнка, а не берёт первого: если в Chip
+// появится ведущая иконка/бейдж вне пилюли, кейсы покраснеют с внятной ошибкой,
+// а не тихо проверят не тот узел.
+function pillOf(btn: AnyNode): AnyNode {
+  const els = btn.childNodes.filter(c => c.nodeType === 1);
+  if (els.length !== 1) throw new Error(`у чипа ${els.length} element-детей, ожидалась одна пилюля`);
+  return els[0];
 }
 
 // === Мок leaf-зависимостей (kit реэкспортирует из тех же модулей) ===
@@ -177,14 +187,15 @@ describe('NotesPage: клик по ui/Chip переключает фильтр',
     uninstallFakeDom();
   });
 
-  it('«Избранное»: чип button; клик → selected (background var(--c-accent))', () => {
+  it('«Избранное»: чип button; клик → selected (заливка пилюли var(--c-nav-active))', () => {
     const { root, container } = mountNotes();
     const btn = findButtonByText(container, 'Избранное');
     expect(btn, 'чип «Избранное» найден').not.toBeNull();
     expect(btn!.nodeName, 'роль — button').toBe('BUTTON');
-    expect(btn!.style.background, 'до клика — не выбран').toBe('transparent');
+    expect(btn!.style.background, 'кнопка — прозрачная цель 40×40').toBe('transparent');
+    expect(pillOf(btn!).style.background, 'до клика — не выбран (C.bgInset)').toBe('var(--c-bg-inset)');
     act(() => (reactProps(btn!)!.onClick as () => void)());
-    expect(btn!.style.background, 'после клика — selected, заливка C.accent').toBe('var(--c-accent)');
+    expect(pillOf(btn!).style.background, 'после клика — selected, заливка C.navActive').toBe('var(--c-nav-active)');
     root.unmount();
   });
 
@@ -205,9 +216,9 @@ describe('NotesPage: клик по ui/Chip переключает фильтр',
     const btn = findButtonByText(container, 'идея');
     expect(btn, 'чип тега «#идея» найден').not.toBeNull();
     expect(btn!.nodeName).toBe('BUTTON');
-    expect(btn!.style.background).toBe('transparent');
+    expect(pillOf(btn!).style.background).toBe('var(--c-bg-inset)');
     act(() => (reactProps(btn!)!.onClick as () => void)());
-    expect(btn!.style.background).toBe('var(--c-accent)');
+    expect(pillOf(btn!).style.background).toBe('var(--c-nav-active)');
     root.unmount();
   });
 
@@ -218,20 +229,20 @@ describe('NotesPage: клик по ui/Chip переключает фильтр',
     const btn = findButtonByText(container, 'Открытые');
     expect(btn, 'чип «Открытые» найден').not.toBeNull();
     expect(btn!.nodeName).toBe('BUTTON');
-    expect(btn!.style.background).toBe('transparent');
+    expect(pillOf(btn!).style.background).toBe('var(--c-bg-inset)');
     act(() => (reactProps(btn!)!.onClick as () => void)());
-    expect(btn!.style.background).toBe('var(--c-accent)');
+    expect(pillOf(btn!).style.background).toBe('var(--c-nav-active)');
     root.unmount();
   });
 
-  it('повторный клик снимает фильтр (selected → transparent)', () => {
+  it('повторный клик снимает фильтр (selected → bgInset)', () => {
     const { root, container } = mountNotes();
     expandFilters(container);
     const btn = findButtonByText(container, 'идея');
     act(() => (reactProps(btn!)!.onClick as () => void)());
-    expect(btn!.style.background).toBe('var(--c-accent)');
+    expect(pillOf(btn!).style.background).toBe('var(--c-nav-active)');
     act(() => (reactProps(btn!)!.onClick as () => void)());
-    expect(btn!.style.background, 'повторный клик — снято').toBe('transparent');
+    expect(pillOf(btn!).style.background, 'повторный клик — снято').toBe('var(--c-bg-inset)');
     root.unmount();
   });
 
@@ -327,7 +338,9 @@ describe('NotesPage: вкладка «Вики» за флагом llmWiki (S5d)
     const { root, container } = mountNotes();
     expect(findButtonByText(container, 'Вики'), 'сегмента «Вики» в переключателе нет').toBeNull();
     // остальная страница — ровно как была
-    expect(findButtonByText(container, 'Заметки'), 'сегмент «Заметки»').not.toBeNull();
+    // Х6: мобильный сегмент дерева переименован «Заметки» → «Дерево»
+    // (макет hub.html, segNotes: «Дерево · Граф · Вики»)
+    expect(findButtonByText(container, 'Дерево'), 'сегмент «Дерево»').not.toBeNull();
     expect(findButtonByText(container, 'Граф'), 'сегмент «Граф»').not.toBeNull();
     root.unmount();
   });

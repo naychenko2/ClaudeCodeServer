@@ -236,7 +236,7 @@ export async function mockApi(page: Page) {
       if (em && method === 'POST') {
         const body = r.request().postDataJSON();
         world.audioEdits.push(body);
-        const t = world.audio.find(x => x.id === decodeURIComponent(em[1])) as { versions: { id: string; number: number }[]; currentVersionId: string };
+        const t = world.audio.find(x => x.id === decodeURIComponent(em[1])) as { id: string; versions: { id: string; number: number }[]; currentVersionId: string };
         const n = t.versions.length;
         const id = `v${n}`;
         t.versions.push({ id, number: n, jobId: `e${n}`, variant: null, baseVersionId: t.currentVersionId, license: null, createdAt: now, files: [{ role: 'main', path: `${id}/main.mp3` }] } as never);

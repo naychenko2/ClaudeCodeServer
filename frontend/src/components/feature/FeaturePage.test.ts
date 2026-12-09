@@ -441,17 +441,18 @@ describe('FeaturePage: пять состояний + шапка-«файл» + �
     expect(findNodeByAttr(c, 'data-testid', 'feature-page-body')).not.toBeNull();
   });
 
-  // п.1 (доработка Ш4а): имени фичи в мобильной шапке тоже нет — название произнесено
-  // ровно один раз, только H1 в теле (как на десктопе). Мутация (в отчёте): вернуть
-  // isMobile-исключение в name → feature-page-title появится и «Моя фича» прозвучит
-  // дважды → тест краснеет.
-  it('п.1: имени в мобильной шапке нет — название только H1 в теле', async () => {
+  // п.1 (доработка Ш4а → П3): мобильная спека (screens-project.md §«Фича · сводка»)
+  // перенесла имя фичи в шапку 56 («назад», имя, «Чат фичи»): название по-прежнему
+  // произнесено ровно один раз — теперь в шапке, отдельного H1 в теле у мобилы нет.
+  // Мутация (в отчёте): вернуть name={null} на мобиле → feature-page-title исчезнет
+  // и имя не прозвучит в шапке → тест краснеет.
+  it('п.1 (П3): имя фичи в мобильной шапке 56 — H1 в теле нет, название произнесено один раз', async () => {
     const c = render({ isMobile: true });
     await settle();
-    expect(findNodeByAttr(c, 'data-testid', 'feature-page-title'), 'имени в мобильной шапке нет').toBeNull();
-    const h1 = findNodeByAttr(c, 'data-testid', 'feature-page-hero-title');
-    expect(h1, 'H1 с названием в теле нет').not.toBeNull();
-    expect(textNodes(h1!).join('')).toBe('Моя фича');
+    const name = findNodeByAttr(c, 'data-testid', 'feature-page-title');
+    expect(name, 'имя фичи в мобильной шапке').not.toBeNull();
+    expect(textNodes(name!).join('')).toBe('Моя фича');
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-hero-title'), 'H1 в теле нет (спека П3)').toBeNull();
     const said = textNodes(c).filter(t => t.includes('Моя фича'));
     expect(said.length, 'название на странице произнесено один раз').toBe(1);
   });
@@ -939,14 +940,21 @@ describe('Ш5: ветка и ведущий в сводке', () => {
   const note = (byPersonaId: string | null): FeatureBrief['note'] =>
     ({ text: 'Идём по плану.', at: '2026-10-19T11:30:00Z', byPersonaId, byUser: false, stageAtWrite: 'prod', stale: false });
 
-  it('мета-строки страницы нет ни на 1280, ни на 360; тег статуса — в тулбаре на обеих ширинах', async () => {
+  // П3: тег статуса — в тулбаре на 1280 и в карточке сводки на 360 (в тулбаре
+  // мобильной страницы тега нет); мета-строки и чип «ведёт» нет ни на одной ширине.
+  it('мета-строки страницы нет ни на 1280, ни на 360; тег статуса — в тулбаре на 1280, в карточке на 360', async () => {
     for (const isMobile of [false, true]) {
       mockGetFeature.result = pageData({ brief: brief() });
       const c = render({ isMobile });
       await settle();
       expect(findNodeByAttr(c, 'data-testid', 'feature-page-meta'), `мета-строка (mobile=${isMobile})`).toBeNull();
       expect(findNodeByAttr(c, 'data-testid', 'feature-page-lead'), `чип «ведёт» (mobile=${isMobile})`).toBeNull();
-      expect(findNodeByAttr(c, 'data-testid', 'feature-page-status'), `тег в тулбаре (mobile=${isMobile})`).not.toBeNull();
+      if (isMobile) {
+        expect(findNodeByAttr(c, 'data-testid', 'feature-page-status'), 'тег в тулбаре (mobile=true)').toBeNull();
+        expect(findNodeByAttr(c, 'data-testid', 'feature-mobile-status'), 'тег в карточке (mobile=true)').not.toBeNull();
+      } else {
+        expect(findNodeByAttr(c, 'data-testid', 'feature-page-status'), 'тег в тулбаре (mobile=false)').not.toBeNull();
+      }
     }
   });
 
@@ -1519,13 +1527,14 @@ describe('F2: «Закрыть фичу» — пункт ⋯ (Ш4: кнопки 
     const cancel = findNodeByAttr((globalThis as any).document.body, 'data-testid', 'feature-page-close-cancel')!;
     await act(async () => { (reactProps(cancel)!.onClick as () => void)(); });
     expect(stillOpen(), '«Отмена» в полёте не закрывает').not.toBeNull();
-    // Esc: обработчик модалки висит на document (fakeDom — настоящая подписка).
-    // Фиктивному событию даём preventDefault: обработчик Modal зовёт его (ui/Modal.tsx:58),
-    // без метода на фиктиве он бросил бы TypeError.
+    // Esc: обработчики модалки висят на document (fakeDom — настоящая подписка):
+    // bubble-обработчик Modal (preventDefault) и capture-обработчик шторки MobileSheet
+    // (stopPropagation при снятии верхнего слоя, MobileSheet.tsx:65). Фиктив даёт оба
+    // метода — без них прод-код бросил бы TypeError.
     const pressEsc = () => {
       act(() => {
         for (const f of ((globalThis as any).document.listeners?.keydown ?? new Set<Function>())) {
-          f({ key: 'Escape', defaultPrevented: false, preventDefault: () => {} });
+          f({ key: 'Escape', defaultPrevented: false, preventDefault: () => {}, stopPropagation: () => {} });
         }
       });
     };
@@ -3282,16 +3291,33 @@ describe('Ш4а: структура шапки', () => {
     return d;
   };
 
-  // c1 (доработка Ш4а): во всех четырёх состояниях и на обеих ширинах ровно один H1 с
-  // названием, и в DOM название звучит один раз — тулбар не повторяет его ни на десктопе,
-  // ни на мобиле. Мутация «вернуть isMobile-исключение в тулбар» (e6b5fdc47) краснеет на
-  // мобильном прогоне: feature-page-title появится и «Моя фича» прозвучит дважды.
+  // c1 (доработка Ш4а, П3): на десктопе — ровно один H1 с названием в теле; на
+  // мобиле имя живёт в шапке 56 (feature-page-title), H1 в теле нет. На обеих
+  // ширинах название звучит в DOM один раз. Мутация «вернуть isMobile-исключение
+  // в тулбар» (e6b5fdc47) краснеет на мобильном прогоне: «Моя фича» прозвучит дважды.
   for (const state of ['running', 'paused', 'merged', 'closed'] as const) {
     for (const isMobile of [false, true] as const) {
-      it(`${state}: название — один H1 в теле, в тулбаре его нет (${isMobile ? 'мобильная' : 'десктопная'} ширина)`, async () => {
+      it(isMobile
+        ? `${state}: имя — в шапке 56, H1 в теле нет (мобильная ширина)`
+        : `${state}: название — один H1 в теле, в тулбаре его нет (десктопная ширина)`, async () => {
         mockGetFeature.result = withRun({ state });
         const c = render({ isMobile });
         await settle();
+        if (isMobile) {
+          // П3: шапка 56 — «назад», имя, «чат фичи»; H1 в теле нет (герой — карточка).
+          const name = findNodeByAttr(c, 'data-testid', 'feature-page-title');
+          expect(name, 'имя в шапке нет').not.toBeNull();
+          expect(textNodes(name!).join('')).toBe('Моя фича');
+          expect(findNodeByAttr(c, 'data-testid', 'feature-page-hero-title'), 'H1 в теле нет').toBeNull();
+          expect(countH1(c), 'H1 на странице нет').toBe(0);
+          expect(countByTestId(c, 'feature-page-title'), 'дубля имени нет').toBe(1);
+          const said = textNodes(c).filter(t => t.includes('Моя фича'));
+          expect(said.length, 'название на странице произнесено один раз').toBe(1);
+          // Глиф шапки остаётся (тег состояния — в карточке сводки, его покрывают
+          // Ш5/Ш9a; здесь фикстура без плана, тело — empty-state).
+          expect(has(c, 'feature-page-glyph')).toBe(true);
+          return;
+        }
         const h1 = findNodeByAttr(c, 'data-testid', 'feature-page-hero-title');
         expect(h1, 'H1 с названием нет').not.toBeNull();
         expect((h1 as unknown as { nodeName: string }).nodeName).toBe('H1');

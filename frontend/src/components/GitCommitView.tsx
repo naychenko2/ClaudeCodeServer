@@ -1,13 +1,23 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, GitCommit, MoreHorizontal, Search, Undo2, X } from 'lucide-react';
-import type { Project, GitCommitDetail, GitFileChange } from '../types';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { ChevronDown, ChevronRight, GitBranch, GitCommit, MoreHorizontal, Search, Sparkles, Undo2, X } from 'lucide-react';
+import type { Project, GitCommitDetail, GitFileChange, GitStatus } from '../types';
 import { api } from '../lib/api';
-import { gitRevertCommit, gitRestoreFile, useGitState, loadGitRemote } from '../lib/git';
-import { C, FONT, MODAL_W, R } from '../lib/design';
+import {
+  gitRevertCommit, gitRestoreFile, useGitState, loadGitRemote,
+  ensureGit, loadGitStatus, gitStage, gitUnstage,
+} from '../lib/git';
+import { C, FONT, FS, MODAL_W, R, SP, Z } from '../lib/design';
+import { COMMIT_HASH } from '../lib/tabStack';
+import { showToast } from '../lib/toast';
+import { plural } from '../lib/plural';
 import { DiffView } from './DiffView';
-import { IconButton, Menu, MenuItem, Modal, ModalActions } from './ui';
+import { WhereSheet } from './WhereSheet';
+import { MobileToolbarHeader } from './Toolbar';
+import { Button, Checkbox, EmptyState, IconButton, Menu, MenuItem, Modal, ModalActions, SkeletonRow, TextArea, Toggle } from './ui';
 import { ICON_SIZE, ICON_STROKE } from './ui/icons';
 import { NO_AUTOFILL } from '../lib/noAutofill';
+import { useMe } from '../lib/defaultPersona';
 
 // Цвета статус-бейджей — как в панели «Изменения» и дереве файлов
 const BADGE: Record<string, { color: string; bg: string; label: string }> = {
@@ -410,5 +420,446 @@ export function GitCommitView({ project, sha, initialPath, onClose, isMobile = f
         {hideList ? diffPane : isMobile ? (mobileShowDiff ? diffPane : fileList) : (<>{fileList}{diffPane}</>)}
       </div>
     </div>
+  );
+}
+
+// === Мобильная панель «Изменения» и экран коммита (П5, screens-project.md `changes`/`commit`) ===
+// Панель: строка ветки 56 (ведёт в шторку «Где»), файлы строками 56 (буква статуса, имя,
+// папка, +/−), внизу «Коммит · N файла» 48. Пусто — «Изменений нет»; после коммита —
+// компактное «Всё закоммичено». Экран коммита: поле сообщения, «Сгенерировать сообщение»
+// кнопкой над списком, файлы флажками 56, переключатель push, «Закоммитить» 48 внизу;
+// кнопка неактивна без сообщения или файлов. Таббара нет: маршрут #/commit в HIDE_TABBAR.
+
+// Буква git status → слово для подписи строки
+const STATUS_WORD: Record<string, string> = {
+  M: 'изменён', A: 'новый', D: 'удалён', R: 'перемещён', C: 'копия', '?': 'новый',
+};
+
+interface ChangeRow {
+  path: string;
+  status: string;
+  staged: boolean;
+  added: number | null;
+  deleted: number | null;
+}
+
+// Объединить staged+unstaged+untracked по пути (файл может быть в двух группах) —
+// как в десктоп-панели (GitChangesRail.mergeWorking), но без дерева: на телефоне плоский список
+function mergeChanges(status: GitStatus | null): ChangeRow[] {
+  if (!status) return [];
+  const map = new Map<string, ChangeRow>();
+  const put = (f: GitFileChange, staged: boolean) => {
+    const prev = map.get(f.path);
+    if (prev) {
+      prev.status = f.status;
+      prev.staged = prev.staged || staged;
+      prev.added ??= f.added ?? null;
+      prev.deleted ??= f.deleted ?? null;
+    } else {
+      map.set(f.path, { path: f.path, status: f.status, staged, added: f.added ?? null, deleted: f.deleted ?? null });
+    }
+  };
+  for (const f of status.staged) put(f, true);
+  for (const f of status.unstaged) put(f, false);
+  for (const f of status.untracked) put(f, false);
+  return [...map.values()].sort((a, b) => a.path.localeCompare(b.path));
+}
+
+// Последний коммит по проекту (для компактного «Всё закоммичено» после коммита): панель
+// перемонтируется, когда экран коммита закрыт (шторка открывается заново), поэтому sha
+// живёт вне компонента. Гасится, когда дерево снова загрязнело.
+const lastCommitSha = new Map<string, string>();
+
+export function ChangesPanelMobile({ project, onOpenDiff, onOpenCommit }: {
+  project: Project;
+  onOpenDiff: (path: string, staged: boolean, statusLabel: string) => void;
+  onOpenCommit: () => void;
+}) {
+  const st = useGitState(project.id);
+  const [whereOpen, setWhereOpen] = useState(false);
+  // Ребёнок git не опрашивает: GitController без [ChildAllowed] (решение 77) — тот же
+  // гейт по Me.isChild, что у GitChangesRail (X-W4-60; ревю R-П5д, minor-3).
+  const me = useMe();
+  // Стор git мог ещё не загрузиться (панель открыта первой) — ensureGit идемпотентен
+  useEffect(() => {
+    if (me.isChild) return;
+    ensureGit(project.id);
+  }, [project.id, me.isChild]);
+  // Remote (origin) на свежей мобильной сессии не загружен: ensureGit тянет только статус,
+  // а loadGitRemote до П5 звали десктоп-панель, FileViewer и действия git-init/connect.
+  // Без него hasOrigin на экране коммита всегда false — тумблер push недостижим
+  // (ревю R-П5, MAJOR). Грузим на маунте панели — как mount-эффект десктоп-просмотра
+  // коммита выше в файле. Кэш-guard внутри loadGitRemote: повторный маунт шторки
+  // не перезапрашивает уже загруженный remote (ревю R-П5д, minor-4).
+  useEffect(() => {
+    if (me.isChild) return;
+    void loadGitRemote(project.id);
+  }, [project.id, me.isChild]);
+
+  const rows = useMemo(() => mergeChanges(st.status), [st.status]);
+  const branch = st.status?.branch ?? null;
+  const unpushed = st.unpushed.length;
+
+  // Дерево снова загрязнело — метка «последний коммит» больше не нужна
+  useEffect(() => {
+    if (rows.length > 0) lastCommitSha.delete(project.id);
+  }, [rows.length, project.id]);
+  const recentSha = lastCommitSha.get(project.id);
+
+  return (
+    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bgMain }}>
+      {/* Строка ветки 56 — ведёт в шторку «Где» (один компонент на два входа с чипом Ч4) */}
+      <button
+        type="button"
+        onClick={() => setWhereOpen(true)}
+        aria-label={branch ? `Ветка ${branch}: сменить` : 'Сменить ветку'}
+        style={{
+          display: 'flex', alignItems: 'center', gap: SP.sm, width: '100%', minHeight: 56,
+          padding: `8px ${SP.md}px`, border: 'none', borderBottom: `1px solid ${C.borderLight}`,
+          borderRadius: 0, boxSizing: 'border-box', background: 'transparent',
+          cursor: 'pointer', textAlign: 'left', flexShrink: 0,
+        }}
+      >
+        <GitBranch size={ICON_SIZE.md} strokeWidth={ICON_STROKE} style={{ color: C.accent, flexShrink: 0 }} />
+        <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <span style={{
+            fontFamily: FONT.mono, fontSize: FS.md, fontWeight: 600, color: C.textHeading,
+            whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+          }}>{branch ?? '—'}</span>
+          <span style={{ fontSize: FS.xs, color: C.textMuted, fontFamily: FONT.sans }}>
+            {unpushed > 0
+              ? `${unpushed} ${plural(unpushed, 'коммит', 'коммита', 'коммитов')} не отправлено`
+              : 'ветка · всё отправлено'}
+          </span>
+        </span>
+        <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} style={{ color: C.textMuted, flexShrink: 0 }} />
+      </button>
+
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
+        {!st.statusLoaded ? (
+          <div aria-label="Загрузка изменений">{[0, 1, 2, 3, 4].map(i => <SkeletonRow key={i} isMobile />)}</div>
+        ) : !st.status ? (
+          <EmptyState
+            icon={<GitBranch size={ICON_SIZE.xl} strokeWidth={ICON_STROKE} />}
+            title="Состояние git не прочиталось"
+            subtitle="Проверьте связь и повторите."
+            error
+            onRetry={() => ensureGit(project.id, true)}
+            isMobile
+          />
+        ) : rows.length === 0 ? (
+          recentSha ? (
+            <EmptyState
+              icon={<GitCommit size={ICON_SIZE.xl} strokeWidth={ICON_STROKE} />}
+              title="Всё закоммичено"
+              subtitle={`Новых правок нет. Последний коммит — ${recentSha.slice(0, 7)}.`}
+              compact
+              isMobile
+            />
+          ) : (
+            <EmptyState
+              icon={<GitCommit size={ICON_SIZE.xl} strokeWidth={ICON_STROKE} />}
+              title="Изменений нет"
+              subtitle="Рабочее дерево чистое. Правки агента появятся здесь сразу."
+              compact
+              isMobile
+            />
+          )
+        ) : (
+          <>
+            <div style={{
+              fontSize: FS.xxs, fontWeight: 700, letterSpacing: 0.6, textTransform: 'uppercase',
+              color: C.textMuted, fontFamily: FONT.sans, padding: `${SP.sm}px ${SP.md}px 2px`,
+            }}>Не закоммичено · {rows.length}</div>
+            {rows.map(f => {
+              const name = f.path.split('/').pop() ?? f.path;
+              const dir = f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : '';
+              return (
+                <button
+                  key={f.path}
+                  type="button"
+                  onClick={() => onOpenDiff(f.path, f.staged, STATUS_WORD[f.status] ?? 'изменён')}
+                  aria-label={`Дифф файла ${f.path}`}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: SP.sm, width: '100%', minHeight: 56,
+                    padding: `8px ${SP.md}px`, border: 'none', borderRadius: 0, boxSizing: 'border-box',
+                    background: 'transparent', cursor: 'pointer', textAlign: 'left',
+                  }}
+                >
+                  {badgeEl(f.status, 20)}
+                  <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <span style={{
+                      fontFamily: FONT.mono, fontSize: FS.md, color: C.textHeading,
+                      whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                    }}>{name}</span>
+                    {dir && (
+                      <span style={{
+                        fontFamily: FONT.mono, fontSize: FS.xs, color: C.textMuted,
+                        whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                      }}>{dir}</span>
+                    )}
+                  </span>
+                  <span style={{
+                    flexShrink: 0, fontFamily: FONT.mono, fontSize: FS.xs,
+                    color: C.textMuted, whiteSpace: 'nowrap',
+                  }}>+{f.added ?? 0} −{f.deleted ?? 0}</span>
+                </button>
+              );
+            })}
+          </>
+        )}
+      </div>
+
+      {/* Подвал: «Коммит · N файла» 48 во всю ширину — под пальцем; виден только с данными */}
+      {st.statusLoaded && st.status && rows.length > 0 && (
+        <div style={{
+          flexShrink: 0, borderTop: `1px solid ${C.borderLight}`, background: C.bgMain,
+          padding: `${SP.sm}px ${SP.md}px`, paddingBottom: `calc(${SP.sm}px + env(safe-area-inset-bottom))`,
+        }}>
+          <Button variant="primary" size="lg" isMobile fullWidth onClick={onOpenCommit}>
+            Коммит · {rows.length} {plural(rows.length, 'файл', 'файла', 'файлов')}
+          </Button>
+        </div>
+      )}
+
+      {whereOpen && <WhereSheet projectId={project.id} onClose={() => setWhereOpen(false)} />}
+    </div>
+  );
+}
+
+export function MobileCommitScreen({ project, onClose, onCommitted }: {
+  project: Project;
+  onClose: () => void;
+  onCommitted?: (sha: string) => void;
+}) {
+  const st = useGitState(project.id);
+  const rows = useMemo(() => mergeChanges(st.status), [st.status]);
+  const branch = st.status?.branch ?? null;
+  const hasOrigin = !!st.remote?.originUrl;
+
+  // Черновик сообщения по projectId: «назад» без коммита сообщение не теряет
+  const draftKey = `cc_commit_draft_${project.id}`;
+  const [message, setMessage] = useState(() => {
+    try { return localStorage.getItem(draftKey) ?? ''; } catch { return ''; }
+  });
+  // Снятые флажки (по умолчанию выбраны все файлы — как в десктоп-панели)
+  const [unchecked, setUnchecked] = useState<Set<string>>(new Set());
+  const [push, setPush] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  // Блокировка двойного тапа: ref, не state — два тапа приходят до перерендера
+  const submittingRef = useRef(false);
+  const messageRef = useRef(message);
+  messageRef.current = message;
+  // Счётчик генерации: ответ старого запроса отбрасывается, если начат новый
+  const genRef = useRef(0);
+
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  // Черновик: пишем при изменении, гасим при пустом
+  useEffect(() => {
+    try {
+      if (message) localStorage.setItem(draftKey, message);
+      else localStorage.removeItem(draftKey);
+    } catch { /* хранилище недоступно — черновик не переживёт перезагрузку */ }
+  }, [message, draftKey]);
+
+  // Маршрут: пока экран открыт, hash — #/commit (таббар гасит shouldHideTabbar в App).
+  // Закрытие — history.back(); внешняя смена hash закрывает экран (приём В3).
+  const selfNavRef = useRef(false);
+  useEffect(() => {
+    if (window.location.hash !== COMMIT_HASH) window.location.hash = COMMIT_HASH;
+    const onHash = () => {
+      if (selfNavRef.current) { selfNavRef.current = false; return; }
+      if (window.location.hash !== COMMIT_HASH) onCloseRef.current();
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => {
+      window.removeEventListener('hashchange', onHash);
+      if (window.location.hash === COMMIT_HASH) {
+        selfNavRef.current = true;
+        window.history.back();
+      }
+    };
+  }, []);
+
+  const checkedCount = rows.filter(f => !unchecked.has(f.path)).length;
+  const canCommit = !!message.trim() && checkedCount > 0 && !submitting;
+
+  const toggleFile = (path: string) =>
+    setUnchecked(prev => { const n = new Set(prev); if (n.has(path)) n.delete(path); else n.add(path); return n; });
+
+  // ✨ AI-описание по staged-диффу. Гонка: ответ НЕ затирает текст, введённый после
+  // запроса (сверка со снимком), и отбрасывается, если начата новая генерация.
+  const generate = async () => {
+    if (aiBusy) return;
+    const gen = ++genRef.current;
+    const snapshot = messageRef.current;
+    setAiBusy(true);
+    try {
+      const { summary } = await api.git.aiCommitMessage(project.id);
+      if (gen !== genRef.current) return;            // устаревший ответ — отброшен
+      if (messageRef.current !== snapshot) return;   // человек дописал — его текст цел
+      setMessage(summary.slice(0, 72));
+    } catch {
+      showToast('Не удалось сгенерировать сообщение', 'Сообщение не изменилось — повторите позже.', 'error');
+    } finally {
+      if (gen === genRef.current) setAiBusy(false);
+    }
+  };
+
+  // Закоммитить: индекс приводится к выбору (выбранные → stage, снятые → unstage),
+  // затем commit; хеш — в тост, стор перечитан (бейдж «Панелей» гаснет по событию git).
+  const commit = async () => {
+    if (submittingRef.current) return;
+    const msg = message.trim();
+    if (!msg || checkedCount === 0) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      for (const f of rows) {
+        if (!unchecked.has(f.path)) { if (!f.staged) await gitStage(project.id, f.path); }
+        else if (f.staged) await gitUnstage(project.id, f.path);
+      }
+      const { sha } = await api.git.commit(project.id, msg, false);
+      lastCommitSha.set(project.id, sha);
+      try { localStorage.removeItem(draftKey); } catch { /* хранилище недоступно */ }
+      setMessage('');
+      await loadGitStatus(project.id);
+      if (push) {
+        try { await api.git.push(project.id); } catch { /* push не отменил коммит — тост об ошибке даст стор */ }
+      }
+      showToast('Коммит создан', sha.slice(0, 7), 'success');
+      onCommitted?.(sha);
+      onCloseRef.current();
+    } catch (e) {
+      // Ошибка — тост-ошибка, сообщение цело, экран открыт
+      showToast('Не удалось создать коммит', e instanceof Error ? e.message : 'Повторите позже', 'error');
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  return createPortal(
+    <div style={{
+      position: 'fixed', inset: 0, zIndex: Z.modal, background: C.bgMain,
+      display: 'flex', flexDirection: 'column',
+    }}>
+      <MobileToolbarHeader
+        title="Коммит"
+        subtitle={branch ? `в ${branch}` : undefined}
+        onBack={onClose}
+        backLabel="Назад к изменениям"
+      />
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch', display: 'flex', flexDirection: 'column' }}>
+        {rows.length === 0 ? (
+          <EmptyState
+            icon={<GitCommit size={ICON_SIZE.xl} strokeWidth={ICON_STROKE} />}
+            title="Нечего коммитить"
+            subtitle="Рабочее дерево чистое: все правки уже в коммитах."
+            isMobile
+          />
+        ) : (
+          <>
+            {/* Поле сообщения 120 + «Сгенерировать сообщение» кнопкой над списком */}
+            <div style={{ padding: `${SP.md}px ${SP.md}px 0`, display: 'flex', flexDirection: 'column', gap: SP.sm }}>
+              <TextArea
+                value={message}
+                onChange={setMessage}
+                placeholder="feat(scope): что и зачем — по-русски"
+                minHeight={120}
+                isMobile
+                ariaLabel="Сообщение коммита"
+                disabled={submitting}
+              />
+              <button
+                type="button"
+                onClick={() => void generate()}
+                disabled={aiBusy || submitting}
+                style={{
+                  alignSelf: 'flex-start', display: 'flex', alignItems: 'center', gap: SP.xs,
+                  minHeight: 40, padding: `0 ${SP.md}px`, borderRadius: R.lg, cursor: aiBusy ? 'default' : 'pointer',
+                  border: `1px solid ${C.border}`, background: C.bgWhite, color: C.accent,
+                  fontSize: FS.base, fontFamily: FONT.sans, fontWeight: 600,
+                  opacity: aiBusy ? 0.6 : 1,
+                }}
+              >
+                <Sparkles size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+                {aiBusy ? 'Генерирую…' : 'Сгенерировать сообщение'}
+              </button>
+            </div>
+
+            {/* Файлы флажками 56 (имя, новый/изменён, +/−) */}
+            <div style={{
+              fontSize: FS.xxs, fontWeight: 700, letterSpacing: 0.6, textTransform: 'uppercase',
+              color: C.textMuted, fontFamily: FONT.sans, padding: `${SP.md}px ${SP.md}px 2px`,
+            }}>Файлы · {checkedCount} из {rows.length}</div>
+            {rows.map(f => {
+              const name = f.path.split('/').pop() ?? f.path;
+              const word = STATUS_WORD[f.status] ?? 'изменён';
+              return (
+                <div
+                  key={f.path}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: SP.xs, minHeight: 56,
+                    padding: `4px ${SP.sm}px 4px 0`,
+                  }}
+                >
+                  <Checkbox
+                    checked={!unchecked.has(f.path)}
+                    onChange={() => toggleFile(f.path)}
+                    disabled={submitting}
+                    isMobile
+                    ariaLabel={`Включить ${name} в коммит`}
+                  />
+                  <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <span style={{
+                      fontFamily: FONT.mono, fontSize: FS.md, color: C.textHeading,
+                      whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                    }}>{name}</span>
+                    <span style={{ fontSize: FS.xs, color: C.textMuted, fontFamily: FONT.sans }}>
+                      {word} · +{f.added ?? 0} −{f.deleted ?? 0}
+                    </span>
+                  </span>
+                </div>
+              );
+            })}
+
+            {/* Переключатель push — только при подключённом origin */}
+            {hasOrigin && (
+              <div style={{
+                display: 'flex', alignItems: 'center', gap: SP.sm, minHeight: 56,
+                margin: `${SP.sm}px ${SP.md}px 0`, padding: `4px 0`,
+              }}>
+                <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <span style={{ fontSize: FS.md, color: C.textHeading, fontFamily: FONT.sans, fontWeight: 600 }}>
+                    Сразу отправить (push)
+                  </span>
+                  <span style={{ fontSize: FS.xs, color: C.textMuted, fontFamily: FONT.mono }}>
+                    в origin/{branch}
+                  </span>
+                </span>
+                <Toggle checked={push} onChange={setPush} disabled={submitting} isMobile ariaLabel="Сразу отправить (push)" />
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* «Закоммитить» 48 во всю ширину внизу; подвал виден только с данными */}
+      {rows.length > 0 && (
+        <div style={{
+          flexShrink: 0, borderTop: `1px solid ${C.borderLight}`, background: C.bgMain,
+          padding: `${SP.sm}px ${SP.md}px`, paddingBottom: `calc(${SP.sm}px + env(safe-area-inset-bottom))`,
+        }}>
+          <Button variant="primary" size="lg" isMobile fullWidth disabled={!canCommit} loading={submitting} onClick={() => void commit()}>
+            Закоммитить
+          </Button>
+        </div>
+      )}
+    </div>,
+    document.body,
   );
 }

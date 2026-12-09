@@ -1,0 +1,1693 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Композер Г — композер чата целиком на телефоне</title>
+<!--
+  Фича: b1bbcf43-8838-4da3-8346-21fdb02a158d · шаг Г4.1 «Доработка композера», карточка 5bbef6c6.
+  Раздел витрины мобильного UI: index.html — концепции, kit.html — примитивы Г1, hub.html — хаб, project.html — проект,
+  chat.html — чат, эта страница — композер: модель, тир, усилие, собеседник, исполнитель медиа, режимы прав,
+  «+» и раздел «Ход» (бывшее «⋯» десктопа), механики команды, быстрые фразы, лимиты. Инвентаризация десктопного
+  композера и спецификация — screens-composer.md рядом. Цвета — только переменные theme.css (блок ТОКЕНЫ — дословная
+  копия, её сверяет check.mjs), размеры — только шкалы design.ts. Адрес: composer.html#<экран или слой>/<тема>/<ширина>/<состояние>,
+  например composer.html#exec/dark/390/limit.
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&family=PT+Serif:wght@400;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* ===== ТОКЕНЫ: начало (вставлено из frontend/src/lib/theme.css) ===== */
+/*
+ * Тема приложения через CSS custom properties.
+ * Источник правды по семантике токенов — объект C в lib/design.ts (там ключи
+ * ссылаются на эти переменные). Здесь — конкретные значения для светлой и
+ * тёмной тем.
+ *
+ * Светлая тема (:root) = РОВНО текущие исторические значения C (визуально
+ * ничего не меняется). Тёмная (:root[data-theme="dark"]) — тёплый тёмный
+ * в духе Claude/Anthropic: тёмные тёплые нейтрали, тот же accent, off-white
+ * текст. Значение data-theme проставляет lib/themeMode.ts (и inline-скрипт
+ * в index.html до рендера, чтобы не мигало).
+ */
+
+:root {
+  /* Фоны */
+  --c-bg-main:     #F4F0E8;
+  --c-bg-panel:    #EDE7DC;
+  --c-bg-card:     #FBF8F2;
+  --c-bg-white:    #FFFFFF;
+  --c-bg-selected: #E8E1D4;
+  --c-bg-inset:    #E7E0D2;
+  /* Полупрозрачный утопленный тон: ниша на дудл-холсте, сквозь которую паттерн
+     чуть просвечивает (git-бар над композером) */
+  --c-bg-inset-soft: rgba(231, 224, 210, 0.55);
+
+  /* Текст */
+  --c-text-heading:   #2A251F;
+  --c-text-primary:   #39332B;
+  --c-text-secondary: #756B5E;
+  --c-text-muted:     #9A8F7E;
+  --c-on-accent:      #FBF8F2;
+  /* Текст/иконка поверх подложки, которая НЕ меняется с темой: лайтбокс медиа,
+     надписи поверх фото, инициалы на цветных кружках из палитр. Одинаков в обеих
+     темах — иначе в тёмной теме такой текст ушёл бы в тёмный на тёмном */
+  --c-on-dark:        #FFFFFF;
+
+  /* Акцент */
+  --c-accent:       #D97757;
+  --c-accent-light: #F4ECE1;
+  --c-accent-muted: #EAD3C5;
+  --c-accent-soft:  #E8A990;
+
+  /* Границы */
+  --c-border:       #E0D7C8;
+  --c-border-light: #E8E1D4;
+  --c-divider:      #DDD4C4;
+  --c-dashed:       #D0C6B4;
+  --c-track:        #D8CFBE;
+  --c-progress-track: #D8CFBE;  /* дорожка тонкой полосы и кольцо спиннера карточки инструмента */
+  --c-smoke:        #B4A899;  /* дымок значка ожидания */
+  --c-fab-smoke:    rgba(45, 35, 28, .7);  /* дым из трубы FAB — тёмный на светлом фоне */
+
+  /* Оверлей модалок */
+  --c-overlay: rgba(23, 19, 15, 0.42);
+
+  /* Стекло — подложка под текст поверх картинки (карточки чатов с лицом собеседника) */
+  --c-glass: rgba(255, 255, 255, 0.74);
+  /* Сильное стекло — колонки чатов «Стены»: дудл-фон холста читается сквозь них,
+     иначе ряд плотных карточек превращает экран в сплошную заливку */
+  --c-glass-strong: rgba(255, 255, 255, 0.22);
+
+  /* Плашка поверх ЧУЖОЙ картинки (значок на обложке канала, метка на превью).
+     От темы НЕ зависит намеренно: под ней логотип телеканала любого цвета, и светлая
+     подложка со светлой иконкой на белом логотипе исчезала бы совсем — как и чёрные
+     поля вокруг кадра, это свойство медиа, а не оформления интерфейса. */
+  --c-media-scrim: rgba(0, 0, 0, 0.55);
+  /* Поля вокруг кадра с другим соотношением сторон — тоже свойство медиа, а не темы */
+  --c-media-backdrop: #000000;
+
+  /* Подложка ответа ассистента: полупрозрачный «лист» поверх дудл-фона страницы */
+  --c-msg-bg: rgba(251, 248, 242, 0.42);
+
+  /* Статусы */
+  --c-success:      #5E8B4E;
+  --c-success-bg:   #E9F1E8;
+  --c-success-text: #3F7A4F;
+  --c-warning:      #C9923E;
+  --c-warning-bg:   #FBEFE0;
+  --c-warning-text: #8A6A28;
+  /* Текст/цифры поверх сплошного warning-фона: тёмный в ОБЕИХ темах — жёлтый
+     сам по себе светлый, светлый текст на нём не читается */
+  --c-on-warning:   #201C18;
+  --c-danger:        #B4452F;
+  --c-danger-bg:     #FBF1EC;
+  --c-danger-text:   #B4452F;
+  --c-danger-border: #F5C6BF;
+  --c-info:    #3E7CA6;
+  --c-info-bg: #E7EFF5;
+
+  /* Режим «План» */
+  --c-rose:        #B0527C;  /* серия «glif» в аналитике расхода; вне тройки цены */
+  --c-rose-text:   #8E3D62;  /* моноширинные значения glif на подложке */
+  --c-plan:        #6C5CB0;
+  --c-plan-light:  #EEEBF8;
+  --c-plan-text:   #4E4196;
+  --c-plan-border: #D6CFEF;
+
+  /* Хаб-навигатор (верхний уровень) — своя «чернильная» гамма мимо accent:
+     тёмная плашка активного раздела в светлой теме, кремовый текст на ней */
+  --c-nav-ink:    #2A251F;
+  --c-on-nav-ink: #F4ECE1;
+  /* Активная вкладка таббара хаба. В светлой — та же чернильная плашка; в тёмной
+     своя пара (не инверсия nav-ink: светлая плашка там ярче главной кнопки) */
+  --c-nav-active:    #2A251F;
+  --c-on-nav-active: #F4ECE1;
+  --c-nav-active-edge: #2A251F; /* кромка плашки; в светлой сливается с ней */
+
+  /* Diff */
+  --c-diff-add-bg:   #E8F5E9;
+  --c-diff-add-text: #1B5E20;
+  --c-diff-rem-bg:   #FFEBEE;
+  --c-diff-rem-text: #B71C1C;
+
+  /* Вывод инструментов */
+  --c-term-bg:      #2A251F;
+  --c-term-text:    #D8CFC0;
+  --c-term-error:   #F0B8AC;
+  --c-output-bg:    #FFFFFF;
+  --c-output-border:#DED4C2;
+
+  /* Тени (rgba построены под светлый фон) */
+  /* focus-кольцо — плотное кольцо 2 px с мягким ореолом (решение владельца, доработка
+     85257ab5; по замеру Веры e9f3f875 ореол к фону 1.14–1.15:1 — как свечение не читается,
+     кольцо на глаз плотное). Ядро — затемнённый accent #B0563B: контраст к карточке
+     4.67:1 (#FBF8F2) и 4.95:1 (#FFFFFF) при пороге 3:1; одиночное кольцо accent
+     (2.95:1) норму не брало. Наружный радиус держим 4 px и не даём упираться в
+     обрезающий предок: у полосы вкладок под вкладками — запас 8 px (замер 01a1af3e). */
+  --shadow-focus:    0 0 0 2px #B0563B, 0 0 0 4px rgba(217, 119, 87, 0.14);
+  /* Кольцо на accent-заполненном контроле (включённый Toggle): ядро — светлый фон
+     #FFFFFF, 3.12:1 к accent #D97757 (обычное ядро #B0563B давало 1.59:1 — кайма едва
+     различима; карточный #FBF8F2 — 2.94:1, порога 3:1 не берёт). Ореол — прежний
+     accent: он лежит за пределами элемента, на карточке. */
+  --shadow-focus-on-accent: 0 0 0 2px #FFFFFF, 0 0 0 4px rgba(217, 119, 87, 0.14);
+  /* Мягкое danger-свечение для фокуса ошибочного поля — той же геометрии, что
+     shadow-focus, но цветом C.danger: поле подсвечено, но читается как «ошибка»,
+     а не «активный ввод» (макет docs/mockups/model-route-error-state.html) */
+  --shadow-focus-danger: 0 0 0 3px rgba(180, 69, 47, 0.14);
+  --shadow-card:     0 2px 8px rgba(60, 50, 35, 0.05);
+  --shadow-selected: 0 0 0 3px var(--c-accent-light);
+  /* Панели-острова (Islands): заметнее карточной — контактная тень + мягкий разлёт,
+     чтобы остров читался «приподнятым» над холстом */
+  --shadow-island:   0 1px 2px rgba(60, 50, 35, 0.06), 0 6px 20px rgba(60, 50, 35, 0.10);
+  /* Та же тень острова, но как filter: повторяет КОНТУР фигуры, а не её рамку —
+     для прозрачных картинок и SVG (логотип на форме входа), где box-shadow
+     обвёл бы прямоугольник вокруг рисунка */
+  --drop-island:     drop-shadow(0 1px 2px rgba(60, 50, 35, 0.06)) drop-shadow(0 6px 20px rgba(60, 50, 35, 0.10));
+  /* Та же высота, что у острова, но разлёт ВВЕРХ: для элементов, стоящих на самой
+     кромке холста (композер с губой) — там нижнюю половину обычной тени срезает край */
+  --shadow-lift:     0 -1px 2px rgba(60, 50, 35, 0.06), 0 -6px 20px rgba(60, 50, 35, 0.10);
+  /* Мягкий подъём вверх — верхняя губа композера: над ней узкий зазор и лента */
+  --shadow-lift-soft: 0 -1px 2px rgba(60, 50, 35, 0.06), 0 -3px 10px rgba(60, 50, 35, 0.08);
+  --shadow-dropdown: 0 8px 28px rgba(60, 50, 35, 0.16);
+  --shadow-modal:    0 24px 60px rgba(23, 19, 15, 0.40);
+  /* Попап-превью панели: остров, поднятый НАД раскладкой. Один размытый слой
+     читается как дымка, поэтому тень двойная — плотная контактная у самой кромки
+     плюс широкий разлёт: он и создаёт ощущение высоты над соседними панелями */
+  --shadow-peek:     0 2px 6px rgba(60, 50, 35, 0.14), 0 20px 48px rgba(23, 19, 15, 0.32);
+  --shadow-sheet:    0 -8px 40px rgba(23, 19, 15, 0.22);
+  --shadow-button:   0 4px 14px rgba(217, 119, 87, 0.30);
+  /* Индиго-ореол основной кнопки плана — та же геометрия, что у shadow-button,
+     но цветом C.plan (визуально кнопка «Одобрить и выполнить» принадлежит
+     своему режиму, а не общему accent — гайд дизайн-системы) */
+  --shadow-plan-button: 0 4px 14px rgba(108, 92, 176, 0.30);
+  --shadow-fab:      0 6px 18px rgba(217, 119, 87, 0.42);
+  /* Та же геометрия свечения, но нейтральная — для FAB без accent-заливки
+     (кнопка-логотип AI-хаба): ореол должен быть в цвет самой кнопки, а не accent */
+  --shadow-fab-neutral: 0 6px 18px rgba(60, 50, 35, 0.22);
+  /* Янтарный ореол «нужен ответ» (FAB): статичная подсветка при prefers-reduced-motion,
+     в обычном режиме кадры задаёт анимация cc-fab-alert. Тот же нейтральный контактный
+     слой, что у fab-neutral, плюс цветное кольцо цвета предупреждения. */
+  --shadow-alert:    0 0 0 4px rgba(201, 146, 62, 0.26), 0 6px 18px rgba(60, 50, 35, 0.22);
+  --shadow-thumb:    0 1px 3px rgba(42, 37, 31, 0.12);
+  /* Прожатие карточки под пальцем/курсором: тень уходит ВНУТРЬ — вместо подъёма
+     над фоном элемент проваливается в него. Держим слабой: это отклик на 150мс,
+     а не состояние, и плотная внутренняя тень читалась бы как выключенный контрол */
+  --shadow-press:    inset 0 1px 3px rgba(60, 50, 35, 0.12);
+
+  /* Скроллбар (index.css) */
+  --c-scrollbar-thumb:       #D4CFC4;
+  --c-scrollbar-thumb-hover: #BDB7AC;
+
+  /* === Фон-холст под островами (CanvasBackdrop) ===
+     ink — rgb-триплет «туши» дудл-паттерна (альфу задаёт слой),
+     glow — accent-тепло сверху, прохлада снизу. ВАЖНО: градиент симметричен
+     по горизонтали — иначе стеклянные панели у левого и правого краёв
+     подкрашиваются в разные тона */
+  --canvas-ink: 42, 37, 31;
+  --canvas-glow:
+    radial-gradient(140% 70% at 50% 0%, rgba(217, 119, 87, .13), transparent 55%),
+    radial-gradient(120% 60% at 50% 110%, rgba(110, 140, 120, .10), transparent 60%);
+
+  /* Ручки паттерна (общие для тем; значения подобраны вручную) */
+  --canvas-alpha:  0.05;  /* непрозрачность нейтральной туши дудл-паттерна */
+  --canvas-tile:   220px; /* размер тайла паттерна */
+
+  /* === Aurora-сияние в композере (режим разговора) ===
+     Свет над верхней кромкой карточки: ленты задаются ярко, мягкое затухание
+     наружу даёт filter: blur (index.css, .cc-aurora). Значения — rgba-центры
+     градиентов лент ДО размытия; финальная плотность света = эта альфа ×
+     прозрачность слоя.
+     Фазы: «я говорю» — accent (rgb совпадает с --c-accent, альфу сюда копируем:
+     ссылка на var() не даёт альфу); «AI отвечает» — цвет говорящей персоны, иначе цвет
+     проекта (auroraColorHex, альфу накладывает Composer), а без них — тоже accent. */
+  --c-aurora-user: rgba(217, 119, 87, 1);
+
+  /* Альфа ЦВЕТНОЙ (проектной) туши в themed-режиме (фича project-backgrounds).
+     Отдельна от --canvas-alpha: цвет-на-цвете даёт меньше контраста, чем тёмная
+     тушь на светлом, поэтому цветные дудлы требуют заметно плотнее — 0.07 против
+     0.05. Подобрано по макету docs/mockups/project-background-ink-final.html
+     (полный workspace с реальной геометрией пузырей и длинной перепиской, не мелкие
+     ячейки матрицы). Найденный потолок видимости — 0.14: выше муть, ниже паттерн
+     худших цветов (янтарный #F39C12 на кремовом, кофейный #8A6A28 на тёмном)
+     теряется в зазорах между пузырями. 0.07 — заметно бледнее потолка: паттерн
+     еле читается, худшие цвета почти теряются, но проектный цвет доносится нимбом
+     и dot в хабе; текст под полупрозрачными msgBg читаем. Кофейный на тёмном —
+     предельный случай (тёмная тушь на тёмном): паттерн слаб. Едино для обеих тем —
+     проверено раздельно. Чтобы увести тёмную тему плотнее/слабее, переопределить
+     тут же в :root[data-theme="dark"]. */
+  --canvas-project-alpha: 0.07;
+}
+
+/*
+ * === Тёмная тема ===
+ * Иерархия светлоты сохранена как в светлой, но инвертирована: bgMain — самый
+ * тёмный, панели чуть светлее, карточки ещё светлее (читаются как «поднятые»
+ * поверхности). Всё в тёплых коричнево-серых, не в холодном сине-чёрном.
+ */
+:root[data-theme="dark"] {
+  /* Фоны: тёплые тёмные нейтрали, восходящая светлота от main к card */
+  --c-bg-main:     #201C18;  /* самый тёмный — фон страниц */
+  --c-bg-panel:    #272320;  /* боковые панели, тулбары */
+  --c-bg-card:     #2E2A25;  /* карточки/поднятые поверхности */
+  --c-bg-white:    #2E2A25;  /* «белые» поля ввода → карточный тон */
+  --c-bg-selected: #38332D;  /* выбранная строка/hover */
+  --c-bg-inset:    #1B1815;  /* утопленные зоны/футеры — темнее main */
+  --c-bg-inset-soft: rgba(27, 24, 21, 0.55);  /* см. светлую тему */
+
+  /* Текст: тёплый off-white для основного, приглушённые для остального.
+     Основной #EDE6DB на #201C18 ≈ 12.6:1, secondary #B3A897 ≈ 6.8:1 — AA+ */
+  --c-text-heading:   #F2ECE1;
+  --c-text-primary:   #EDE6DB;
+  --c-text-secondary: #B3A897;
+  --c-text-muted:     #8A8072;
+  --c-on-accent:      #201C18;  /* тёмный текст поверх яркого accent */
+  --c-on-dark:        #FFFFFF;  /* см. светлую тему: подложка от темы не зависит — и цвет тоже */
+
+  /* Акцент: чуть ярче для контраста на тёмном */
+  --c-accent:       #E38A6A;
+  --c-accent-light: #3A2E27;  /* тёмный тёплый фон для accent-подсветок */
+  --c-accent-muted: #4A362C;
+  --c-accent-soft:  #9A5E48;  /* disabled/loading accent-кнопки */
+
+  /* Границы: чуть светлее фона, мягкие */
+  --c-border:       #3D3830;
+  --c-border-light: #34302A;
+  --c-divider:      #454037;
+  --c-dashed:       #4A443B;
+  --c-track:        #453F37;  /* дорожка выключенного тумблера */
+  /* Дорожка тонкой полосы и кольцо спиннера: светлее --c-track — на тёмном фоне 2–3 px
+     полосы и кольцо цвета границы почти не читались (дизайн-заход Веры) */
+  --c-progress-track: #5C544A;
+  --c-smoke:        #7E7566;  /* дымок значка ожидания */
+  --c-fab-smoke:    rgba(240, 235, 228, .78);  /* дым из трубы FAB — светлый на тёмном фоне */
+
+  /* Оверлей — плотнее, чтобы модалка читалась над тёмным фоном */
+  --c-overlay: rgba(0, 0, 0, 0.62);
+
+  /* Стекло — в тон карточного фона тёмной темы */
+  --c-glass: rgba(46, 42, 37, 0.74);
+  --c-glass-strong: rgba(46, 42, 37, 0.28);
+  --c-media-scrim: rgba(0, 0, 0, 0.55);  /* см. светлую тему: от темы не зависит */
+  --c-media-backdrop: #000000;           /* см. светлую тему */
+
+  /* Подложка ответа ассистента — в тон карточного фона */
+  --c-msg-bg: rgba(46, 42, 37, 0.38);
+
+  /* Статусы: приглушённые тёмные фоны, светлые читаемые тексты */
+  --c-success:      #7CB86A;
+  --c-success-bg:   #232E20;
+  --c-success-text: #8FCB79;
+  --c-warning:      #E0AC5A;
+  --c-warning-bg:   #322717;
+  --c-warning-text: #E7B96E;
+  --c-on-warning:   #201C18;
+  --c-danger:        #E8785E;
+  --c-danger-bg:     #331F1B;
+  --c-danger-text:   #EE8A72;
+  --c-danger-border: #5A302A;
+  --c-info:    #5FA0CC;
+  --c-info-bg: #1E2A33;
+
+  /* Режим «План» (индиго) */
+  --c-rose:        #D683A6;
+  --c-rose-text:   #E7A3C0;
+  --c-plan:        #9385D8;
+  --c-plan-light:  #2A2540;
+  --c-plan-text:   #B0A4E6;
+  --c-plan-border: #45406A;
+
+  /* Хаб-навигатор: в тёмной теме инверсия — светлая приподнятая плашка на
+     тёмной шапке, тёмный текст на ней (та же логика «выделен контрастом») */
+  --c-nav-ink:    #EDE6DB;
+  --c-on-nav-ink: #201C18;
+  /* Активная вкладка хаба: приподнятая поверхность на ступень выше bg-selected
+     (hover соседей), а не светлое пятно — навигация не спорит с акцентом */
+  --c-nav-active:    #463F37;
+  --c-on-nav-active: #F2ECE1;
+  /* Волосяная кромка на ступень светлее: край плашки держится на узорном фоне */
+  --c-nav-active-edge: #5A5148;
+
+  /* Diff: тёмные подложки, яркие тексты */
+  --c-diff-add-bg:   #1E2E1E;
+  --c-diff-add-text: #8FCB79;
+  --c-diff-rem-bg:   #33201E;
+  --c-diff-rem-text: #EE8A72;
+
+  /* Вывод инструментов: терминал уже тёмный — оставляем почти как есть.
+     Светлая «панель вывода» → карточный тёмный тон */
+  --c-term-bg:      #17140F;
+  --c-term-text:    #C9C0B0;
+  --c-term-error:   #F0B8AC;
+  --c-output-bg:    #262320;
+  --c-output-border:#3D3830;
+
+  /* Тени: на тёмном усилены (плотнее чёрный, больше blur).
+     Accent-свечения кнопок оставлены выразительными */
+  /* focus-кольцо — плотное кольцо 2 px с мягким ореолом (см. светлую тему):
+     непрозрачный accent-ядер 2 px (5.50:1 к карточке #2E2A25) + ореол 4 px прежней
+     альфы (1.52–1.53:1 — свечения нет, кольцо плотное). */
+  --shadow-focus:    0 0 0 2px #E38A6A, 0 0 0 4px rgba(227, 138, 106, 0.24);
+  /* Кольцо на accent-заполненном контроле (включённый Toggle): ядро — карточный фон
+     #2E2A25, 5.50:1 к accent #E38A6A (обычное ядро #E38A6A совпадало с фоном — 1.00:1,
+     кольца не было видно вовсе). Ореол — прежний accent: за пределами элемента. */
+  --shadow-focus-on-accent: 0 0 0 2px #2E2A25, 0 0 0 4px rgba(227, 138, 106, 0.24);
+  --shadow-focus-danger: 0 0 0 3px rgba(232, 120, 94, 0.26);
+  --shadow-card:     0 2px 10px rgba(0, 0, 0, 0.35);
+  --shadow-selected: 0 0 0 3px var(--c-accent-light);
+  --shadow-island:   0 1px 2px rgba(0, 0, 0, 0.30), 0 8px 24px rgba(0, 0, 0, 0.45);
+  --drop-island:     drop-shadow(0 1px 2px rgba(0, 0, 0, 0.30)) drop-shadow(0 8px 24px rgba(0, 0, 0, 0.45));
+  --shadow-lift:     0 -1px 2px rgba(0, 0, 0, 0.30), 0 -8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-lift-soft: 0 -1px 2px rgba(0, 0, 0, 0.30), 0 -4px 12px rgba(0, 0, 0, 0.35);
+  --shadow-dropdown: 0 10px 32px rgba(0, 0, 0, 0.55);
+  --shadow-modal:    0 28px 70px rgba(0, 0, 0, 0.65);
+  --shadow-peek:     0 2px 8px rgba(0, 0, 0, 0.50), 0 24px 56px rgba(0, 0, 0, 0.68);
+  --shadow-sheet:    0 -10px 46px rgba(0, 0, 0, 0.55);
+  --shadow-button:   0 4px 16px rgba(227, 138, 106, 0.34);
+  /* В тёмной теме C.plan ярче (#9385D8), ореол — от него */
+  --shadow-plan-button: 0 4px 16px rgba(147, 133, 216, 0.34);
+  --shadow-fab:      0 6px 20px rgba(227, 138, 106, 0.46);
+  --shadow-fab-neutral: 0 6px 20px rgba(0, 0, 0, 0.50);
+  --shadow-alert:    0 0 0 4px rgba(224, 172, 90, 0.30), 0 6px 20px rgba(0, 0, 0, 0.50);
+  --shadow-thumb:    0 1px 3px rgba(0, 0, 0, 0.45);
+  /* На тёмном «провал» плотнее: чёрная внутренняя тень на тёмном фоне даёт
+     меньше контраста, чем та же на кремовом */
+  --shadow-press:    inset 0 1px 4px rgba(0, 0, 0, 0.38);
+
+  /* Скроллбар */
+  --c-scrollbar-thumb:       #45403A;
+  --c-scrollbar-thumb-hover: #57514A;
+
+  /* Фон-холст: светлая тушь на тёмном; нимб — те же цвета, чуть глубже.
+     Симметрия по горизонтали — как в светлой (панели у краёв в один тон) */
+  --canvas-ink: 237, 230, 219;
+  --canvas-glow:
+    radial-gradient(140% 70% at 50% 0%, rgba(227, 138, 106, .11), transparent 55%),
+    radial-gradient(120% 60% at 50% 110%, rgba(110, 140, 120, .08), transparent 60%);
+
+  /* Aurora-сияние в композере — accent плотнее для контраста на тёмном
+     (см. светлую тему: rgb — от тёмных --c-accent светлой темы, но ярче
+     под тёмный фон) */
+  --c-aurora-user: rgba(227, 138, 106, 1);
+
+}
+/* ===== ТОКЕНЫ: конец ===== */
+
+/* Шкалы из frontend/src/lib/design.ts (FS, SP, R, ISLAND, TB) */
+:root {
+  --font-sans: 'Hanken Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-serif: 'PT Serif', Georgia, serif;
+  --font-mono: 'JetBrains Mono', 'Courier New', monospace;
+  --fs-xxs: 10px; --fs-xs: 11px; --fs-sm: 12px; --fs-base: 13px; --fs-md: 14px;
+  --fs-lg: 16px; --fs-xl: 18px; --fs-h2: 22px; --fs-h1: 28px;
+  --sp-xxs: 2px; --sp-xs: 4px; --sp-sm: 8px; --sp-md: 12px; --sp-lg: 16px;
+  --sp-xl: 24px; --sp-xxl: 32px; --sp-xxxl: 48px;
+  --r-sm: 6px; --r-md: 8px; --r-lg: 10px; --r-xl: 12px; --r-xxl: 14px;
+  --r-modal: 20px; --r-sheet: 22px; --r-max: 999px;
+  /* TB.heightMobile, TB.iconHitMobile; новые: ISLAND.headerHMobile, TB.tabbarMobile */
+  --tb-h: 56px; --hit: 40px; --island-head-m: 48px; --tabbar-h: 64px;
+  --field-h: 44px;  /* поле ввода на мобиле: цель 40 + рамка, текст FS.lg, чтобы iOS не зумил */
+  --sheet-half: 45%; /* SHEET.halfTop (новый): верх шторки, опущенной до половины */
+}
+
+/* ===== Рама витрины ===== */
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { font-family: var(--font-sans); font-size: var(--fs-base); color: var(--c-text-primary); background: var(--canvas-glow), var(--c-bg-main); min-height: 100vh; }
+.show { display: flex; gap: var(--sp-xl); padding: var(--sp-xl); align-items: flex-start; flex-wrap: wrap; }
+.side { width: 300px; max-width: 100%; display: flex; flex-direction: column; gap: var(--sp-md); position: sticky; top: var(--sp-xl); }
+.side h1 { font-family: var(--font-serif); font-size: var(--fs-h2); color: var(--c-text-heading); margin: 0; }
+.side .lead { color: var(--c-text-secondary); line-height: 1.5; margin: 0; }
+.ctl { background: var(--c-bg-card); border-radius: var(--r-xxl); box-shadow: var(--shadow-island); padding: var(--sp-md); display: flex; flex-direction: column; gap: var(--sp-sm); }
+.ctl-label { font-size: var(--fs-xxs); letter-spacing: .06em; text-transform: uppercase; color: var(--c-text-muted); font-weight: 600; }
+.seg { display: flex; flex-wrap: wrap; gap: var(--sp-xxs); background: var(--c-bg-inset); border-radius: var(--r-lg); padding: var(--sp-xxs); min-width: 0; }
+.seg button { flex: 1 1 auto; min-height: var(--hit); border: 0; background: transparent; border-radius: var(--r-md); font: inherit; font-size: var(--fs-base); color: var(--c-text-secondary); cursor: pointer; padding: 0 var(--sp-sm); }
+.seg button[aria-pressed="true"] { background: var(--c-bg-white); color: var(--c-text-heading); box-shadow: var(--shadow-thumb); font-weight: 600; }
+.seg button:disabled { opacity: .7; cursor: not-allowed; }
+.nav { display: flex; flex-direction: column; }
+.nav button { min-height: var(--hit); border: 0; background: transparent; text-align: left; font: inherit; color: var(--c-text-secondary); cursor: pointer; border-radius: var(--r-md); padding: 0 var(--sp-sm); }
+.nav button:active { background: var(--c-bg-selected); }
+.side a { color: var(--c-accent); }
+.main { flex: 1 1 640px; display: flex; flex-direction: column; gap: var(--sp-xxl); min-width: 0; }
+.prim h2 { font-family: var(--font-serif); font-size: var(--fs-h2); color: var(--c-text-heading); margin: 0 0 var(--sp-xxs); }
+.prim .plead { color: var(--c-text-secondary); margin: 0 0 var(--sp-md); }
+.prim-body { display: flex; gap: var(--sp-xl); flex-wrap: wrap; align-items: flex-start; }
+.prim-col { display: flex; flex-direction: column; gap: var(--sp-sm); align-items: flex-start; }
+.note { background: var(--c-bg-card); border-radius: var(--r-xxl); box-shadow: var(--shadow-island); padding: var(--sp-lg); line-height: 1.5; }
+.spec { flex: 1 1 320px; max-width: 520px; }
+.spec dl { margin: 0; }
+.spec dt { font-size: var(--fs-xxs); letter-spacing: .06em; text-transform: uppercase; color: var(--c-text-muted); font-weight: 600; margin-top: var(--sp-md); }
+.spec dt:first-child { margin-top: 0; }
+.spec dd { margin: var(--sp-xxs) 0 0; }
+.spec code, .note code { font-family: var(--font-mono); font-size: var(--fs-sm); background: var(--c-bg-inset); border-radius: var(--r-sm); padding: 0 var(--sp-xs); }
+.ask { margin-top: var(--sp-md); background: var(--c-warning-bg); color: var(--c-warning-text); border-radius: var(--r-xl); padding: var(--sp-md); }
+.ask b { color: var(--c-text-heading); }
+
+/* ===== Телефон ===== */
+.phone { position: relative; overflow: hidden; border-radius: var(--r-sheet); border: 1px solid var(--c-border); box-shadow: var(--shadow-modal);
+  background: var(--canvas-glow), var(--c-bg-main); color: var(--c-text-primary); font-size: var(--fs-base); display: flex; flex-direction: column; flex: none; }
+.screen { position: absolute; inset: 0; display: flex; flex-direction: column; min-width: 0; }
+.phone.auto .screen { position: relative; inset: auto; }
+.scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.ic { width: 20px; height: 20px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ic.sm { width: 16px; height: 16px; }
+.ic.xs { width: 14px; height: 14px; }
+.cap { font-size: var(--fs-xxs); letter-spacing: .06em; text-transform: uppercase; color: var(--c-text-muted); font-weight: 600; padding: var(--sp-md) var(--sp-lg) var(--sp-xs); }
+.pad { padding: 0 var(--sp-lg); }
+.ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.muted { color: var(--c-text-muted); }
+.sec { color: var(--c-text-secondary); }
+.upper { font-size: var(--fs-xxs); letter-spacing: .06em; text-transform: uppercase; color: var(--c-text-muted); font-weight: 600; }
+.mono { font-family: var(--font-mono); }
+.grow { flex: 1 1 auto; min-width: 0; }
+.hstack { display: flex; align-items: center; gap: var(--sp-sm); min-width: 0; }
+.vstack { display: flex; flex-direction: column; min-width: 0; }
+
+/* Цель: всегда ≥ 40 × 40 (TB.iconHitMobile) */
+.t { min-width: var(--hit); min-height: var(--hit); display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-xs);
+  border: 0; background: transparent; color: var(--c-text-secondary); border-radius: var(--r-lg); cursor: pointer;
+  font: inherit; font-size: var(--fs-base); padding: 0 var(--sp-sm); flex: none; }
+.t:active, .is-press { background: var(--c-bg-selected); box-shadow: var(--shadow-press); }
+.t.icon { padding: 0; width: var(--hit); }
+.t.primary { background: var(--c-accent); color: var(--c-on-accent); font-weight: 600; box-shadow: var(--shadow-button); }
+.t.primary.is-press, .t.primary:active { background: var(--c-accent-muted); box-shadow: var(--shadow-press); }
+.t.soft { background: var(--c-bg-inset); color: var(--c-text-primary); }
+.t.ink { background: var(--c-nav-active); color: var(--c-on-nav-active); font-weight: 600; }
+.t.stop { background: var(--c-nav-ink); color: var(--c-on-nav-ink); }
+.t.ghost-accent { color: var(--c-accent); font-weight: 600; }
+.t.danger { background: var(--c-danger-bg); color: var(--c-danger-text); font-weight: 600; }
+.t.danger-solid { background: var(--c-danger); color: var(--c-on-accent); font-weight: 600; }
+.t.lg { min-height: 48px; border-radius: var(--r-max); padding: 0 var(--sp-lg); font-size: var(--fs-md); }
+.t.block { width: 100%; }
+.t:disabled, .row:disabled, .chip:disabled, .tab:disabled { opacity: .7; cursor: not-allowed; box-shadow: none; }
+.t.primary:disabled, .t.danger-solid:disabled { background: var(--c-bg-inset); color: var(--c-text-muted); }
+.t:focus-visible, .row:focus-visible, .chip:focus-visible, .tab:focus-visible, .grip:focus-visible, .seg button:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+
+/* Чип: пилюля 28 внутри цели 40 */
+.chip { min-height: var(--hit); min-width: var(--hit); display: inline-flex; align-items: center; justify-content: center; border: 0; background: transparent; padding: 0; cursor: pointer; font: inherit; flex: none; max-width: 100%; }
+.chip > span { display: inline-flex; align-items: center; gap: var(--sp-xs); height: 28px; padding: 0 var(--sp-sm); border-radius: var(--r-max);
+  background: var(--c-bg-inset); color: var(--c-text-secondary); font-size: var(--fs-sm); max-width: 100%; min-width: 0; }
+.chip > span b { color: var(--c-text-primary); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.chip[aria-pressed="true"] > span { background: var(--c-nav-active); color: var(--c-on-nav-active); }
+.chip[aria-pressed="true"] > span b { color: var(--c-on-nav-active); }
+.chip.is-press { box-shadow: none; background: transparent; }
+.chip.is-press > span, .chip:active > span { box-shadow: var(--shadow-press); background: var(--c-bg-selected); }
+.hscroll { display: flex; gap: var(--sp-xs); overflow-x: auto; scrollbar-width: none; min-width: 0; }
+.hscroll::-webkit-scrollbar { display: none; }
+.fade-r { mask-image: linear-gradient(to right, black calc(100% - 24px), transparent); -webkit-mask-image: linear-gradient(to right, black calc(100% - 24px), transparent); }
+
+/* Аватары, метки, бейджи */
+.av { flex: none; border-radius: var(--r-max); display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: var(--fs-sm); }
+.tone-accent { background: var(--c-accent-light); color: var(--c-accent); }
+.tone-plan { background: var(--c-plan-light); color: var(--c-plan-text); }
+.tone-info { background: var(--c-info-bg); color: var(--c-info); }
+.tone-success { background: var(--c-success-bg); color: var(--c-success-text); }
+.tone-warning { background: var(--c-warning-bg); color: var(--c-warning-text); }
+.tone-idle { background: var(--c-bg-inset); color: var(--c-text-secondary); }
+.tone-danger { background: var(--c-danger-bg); color: var(--c-danger-text); }
+.ftag { display: inline-flex; align-items: center; height: 20px; padding: 0 var(--sp-sm); border-radius: var(--r-max); font-size: var(--fs-xs); font-weight: 600; flex: none; white-space: nowrap; }
+.dot { width: 8px; height: 8px; border-radius: var(--r-max); flex: none; }
+.dot.info { background: var(--c-info); } .dot.warn { background: var(--c-warning); } .dot.idle { background: var(--c-dashed); } .dot.ok { background: var(--c-success); }
+.badge { min-width: 20px; height: 20px; padding: 0 var(--sp-xs); border-radius: var(--r-max); background: var(--c-accent); color: var(--c-on-accent); font-size: var(--fs-xs); font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.bwrap { position: relative; display: inline-flex; flex: none; }
+.bwrap .badge, .tab .pill .badge { position: absolute; top: var(--sp-xxs); right: var(--sp-xxs); min-width: 16px; height: 16px; font-size: var(--fs-xxs); pointer-events: none; }
+
+/* Скелет и спиннер (загрузка) */
+.sk { display: block; background: var(--c-bg-inset); border-radius: var(--r-sm); animation: pulse 1.4s ease-in-out infinite; flex: none; }
+@keyframes pulse { 50% { opacity: .5; } }
+.skrow { display: flex; align-items: center; gap: var(--sp-md); padding: 0 var(--sp-lg); }
+.spin { width: 16px; height: 16px; border-radius: var(--r-max); border: 2px solid currentColor; border-right-color: transparent; animation: rot .8s linear infinite; flex: none; }
+@keyframes rot { to { transform: rotate(360deg); } }
+
+/* Шапка 56 */
+.hdr { height: var(--tb-h); display: flex; align-items: center; gap: var(--sp-xxs); padding: 0 var(--sp-xs); flex: none; background: var(--c-bg-card); border-bottom: 1px solid var(--c-border-light); min-width: 0; }
+.hdr.large { padding: 0 var(--sp-xs) 0 var(--sp-lg); background: transparent; border-bottom: 0; }
+.htitle-l { font-family: var(--font-serif); font-size: var(--fs-h1); font-weight: 700; color: var(--c-text-heading); }
+.htitle { font-size: var(--fs-md); font-weight: 600; color: var(--c-text-heading); }
+.hsub { font-size: var(--fs-xs); color: var(--c-text-muted); }
+
+/* Строки списка: вся строка — цель */
+.row { display: flex; align-items: center; gap: var(--sp-md); width: 100%; border: 0; background: transparent; text-align: left; font: inherit; color: inherit; cursor: pointer; min-width: 0; }
+.row:active { background: var(--c-bg-selected); }
+.row.sel { background: var(--c-bg-selected); }
+.row + .row { border-top: 1px solid var(--c-border-light); }
+.r72 { min-height: 72px; padding: 0 var(--sp-lg); }
+.r72 .t1 { font-size: var(--fs-lg); font-weight: 600; color: var(--c-text-heading); }
+.r72 .t2 { font-size: var(--fs-base); color: var(--c-text-secondary); }
+.r56 { min-height: 56px; padding: 0 var(--sp-md) 0 var(--sp-lg); }
+.r48 { min-height: 48px; padding: 0 var(--sp-lg); }
+.t2 { font-size: var(--fs-sm); color: var(--c-text-secondary); }
+.tm { font-size: var(--fs-xs); color: var(--c-text-muted); flex: none; }
+.lead-ic { color: var(--c-text-secondary); display: inline-flex; flex: none; }
+.list { background: var(--c-bg-card); border-top: 1px solid var(--c-border-light); border-bottom: 1px solid var(--c-border-light); }
+.trow { display: flex; align-items: center; min-width: 0; }
+.trow + .trow, .row + .trow, .trow + .row { border-top: 1px solid var(--c-border-light); }
+.trow .row { flex: 1 1 auto; }
+
+/* Карточки */
+.card { background: var(--c-bg-card); border-radius: var(--r-xl); box-shadow: var(--shadow-card); padding: var(--sp-lg); display: flex; flex-direction: column; gap: var(--sp-sm); min-width: 0; }
+.prog { height: 6px; border-radius: var(--r-max); background: var(--c-progress-track); overflow: hidden; }
+.prog > i { display: block; height: 100%; background: var(--c-accent); border-radius: var(--r-max); }
+
+/* Поля форм */
+.flabel { font-size: var(--fs-sm); font-weight: 600; color: var(--c-text-secondary); }
+.fhint { font-size: var(--fs-xs); color: var(--c-text-muted); }
+.ferr { font-size: var(--fs-xs); color: var(--c-danger-text); display: flex; align-items: center; gap: var(--sp-xs); }
+.fgroup { display: flex; flex-direction: column; gap: var(--sp-xs); min-width: 0; }
+.field { display: flex; align-items: center; gap: var(--sp-sm); min-height: var(--field-h); padding: 0 var(--sp-xxs) 0 var(--sp-md); border-radius: var(--r-lg);
+  background: var(--c-bg-white); border: 1px solid var(--c-border); color: var(--c-text-muted); font-size: var(--fs-lg); min-width: 0; }
+.field:focus-within { border-color: var(--c-accent); box-shadow: var(--shadow-focus); }
+.field.invalid { border-color: var(--c-danger-border); }
+.field.off { background: var(--c-bg-inset); }
+.field input { flex: 1 1 auto; min-width: 0; height: 42px; border: 0; background: transparent; font: inherit; font-size: var(--fs-lg); color: var(--c-text-primary); outline: none; padding: 0; }
+.field input::placeholder { color: var(--c-text-muted); }
+.field input:disabled { cursor: not-allowed; color: var(--c-text-muted); }
+.selbtn { width: 100%; justify-content: space-between; text-align: left; cursor: pointer; font: inherit; font-size: var(--fs-lg); color: var(--c-text-primary); padding-right: var(--sp-md); }
+.selbtn:disabled { cursor: not-allowed; background: var(--c-bg-inset); color: var(--c-text-muted); }
+.listbox { background: var(--c-bg-card); border: 1px solid var(--c-border); border-radius: var(--r-xl); box-shadow: var(--shadow-dropdown); overflow: hidden; }
+.cbox { width: 20px; height: 20px; border-radius: var(--r-sm); border: 2px solid var(--c-border); display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--c-on-accent); }
+[aria-checked="true"] .cbox { background: var(--c-accent); border-color: var(--c-accent); }
+.swt { width: 40px; height: 24px; border-radius: var(--r-max); background: var(--c-track); position: relative; flex: none; }
+.swt i { position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: var(--r-max); background: var(--c-bg-white); box-shadow: var(--shadow-thumb); transition: left .15s; }
+[aria-checked="true"] .swt { background: var(--c-accent); }
+[aria-checked="true"] .swt i { left: 18px; }
+
+/* Лента и композер */
+.msg-u { align-self: flex-end; max-width: 82%; background: var(--c-accent-light); border-radius: var(--r-xxl); padding: var(--sp-sm) var(--sp-md); line-height: 1.45; }
+.msg-a { background: var(--c-msg-bg); border-radius: var(--r-xxl); padding: var(--sp-sm) var(--sp-md); line-height: 1.5; }
+.plaque { font-size: var(--fs-xs); color: var(--c-text-muted); display: flex; align-items: center; gap: var(--sp-xs); }
+.composer { background: var(--c-bg-card); border-radius: var(--r-xxl); box-shadow: var(--shadow-lift); margin: 0 var(--sp-sm) var(--sp-sm); flex: none; }
+.ctxrow { background: var(--c-bg-inset-soft); border-radius: var(--r-xxl) var(--r-xxl) 0 0; padding: 0 var(--sp-sm); }
+.cfield { min-height: 44px; padding: var(--sp-sm) var(--sp-md); font-size: var(--fs-lg); color: var(--c-text-primary); display: flex; align-items: center; }
+.cfield.ph { color: var(--c-text-muted); }
+.cbar { gap: var(--sp-xxs); padding: 0 var(--sp-xs) var(--sp-xs); }
+
+/* Затемнение, шторка, карман, диалог, тост */
+.dim { position: absolute; inset: 0; background: var(--c-overlay); border: 0; padding: 0; cursor: pointer; width: 100%; }
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; background: var(--c-bg-card); border-radius: var(--r-sheet) var(--r-sheet) 0 0; box-shadow: var(--shadow-sheet); display: flex; flex-direction: column; min-height: 0; transition: top .2s; }
+.grip { align-self: center; width: 100%; min-height: var(--hit); border: 0; background: transparent; cursor: pointer; display: flex; justify-content: center; align-items: center; padding: 0; flex: none; }
+.grip i { width: 36px; height: 4px; border-radius: var(--r-max); background: var(--c-border); display: block; }
+.grip.is-press { box-shadow: none; }
+.grip.is-press i { background: var(--c-text-muted); }
+.sh-title { font-family: var(--font-serif); font-size: var(--fs-xl); font-weight: 700; color: var(--c-text-heading); }
+.drawer { position: absolute; top: 0; bottom: 0; left: 0; width: calc(100% - var(--sp-xxxl)); background: var(--c-bg-card); box-shadow: var(--shadow-modal); border-radius: 0 var(--r-sheet) var(--r-sheet) 0; display: flex; flex-direction: column; min-height: 0; }
+.dialog { position: absolute; left: var(--sp-xl); right: var(--sp-xl); top: 50%; transform: translateY(-50%); background: var(--c-bg-card); border-radius: var(--r-modal); box-shadow: var(--shadow-modal);
+  padding: var(--sp-xl) var(--sp-lg) var(--sp-lg); display: flex; flex-direction: column; gap: var(--sp-sm); }
+.dialog h4 { margin: 0; font-family: var(--font-serif); font-size: var(--fs-xl); color: var(--c-text-heading); }
+.dialog p { margin: 0 0 var(--sp-sm); color: var(--c-text-secondary); font-size: var(--fs-md); line-height: 1.5; }
+.toast { position: absolute; left: var(--sp-sm); right: var(--sp-sm); bottom: calc(100% + var(--sp-sm)); min-height: 48px; display: flex; align-items: center; gap: var(--sp-sm);
+  padding: 0 var(--sp-xxs) 0 var(--sp-md); border-radius: var(--r-xl); background: var(--c-nav-ink); color: var(--c-on-nav-ink); box-shadow: var(--shadow-dropdown); font-size: var(--fs-md); }
+.toast .t { color: var(--c-on-nav-ink); }
+.toast .t.act { font-weight: 600; }
+.toast .ti-ok { color: var(--c-success); } .toast .ti-err { color: var(--c-danger); } .toast .ti-info { color: var(--c-info); }
+
+/* Таббар 64 */
+.tabbar { height: var(--tabbar-h); flex: none; display: flex; align-items: stretch; justify-content: space-around; background: var(--c-bg-card); border-top: 1px solid var(--c-border-light); padding: 0 var(--sp-xs); }
+.tab { flex: 1 1 0; min-width: var(--hit); border: 0; background: transparent; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-xxs); font: inherit; font-size: var(--fs-xs); color: var(--c-text-muted); cursor: pointer; border-radius: var(--r-lg); }
+.tab .pill { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 52px; height: 28px; border-radius: var(--r-max); }
+.tab[aria-current="page"] { color: var(--c-text-heading); font-weight: 600; }
+.tab[aria-current="page"] .pill { background: var(--c-nav-active); color: var(--c-on-nav-active); }
+.tab.is-press { background: transparent; box-shadow: none; }
+.tab.is-press .pill, .tab:active .pill { box-shadow: var(--shadow-press); }
+.tab.ai .pill { width: 48px; height: 48px; background: var(--c-nav-ink); color: var(--c-on-nav-ink); box-shadow: var(--shadow-fab-neutral); }
+
+/* Пустое состояние (EmptyState) */
+.empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--sp-sm); padding: var(--sp-xxl) var(--sp-xl); }
+.empty .eic { width: 56px; height: 56px; border-radius: var(--r-xxl); background: var(--c-bg-inset); color: var(--c-text-secondary); display: flex; align-items: center; justify-content: center; }
+.empty .eic.err { background: var(--c-danger-bg); color: var(--c-danger-text); }
+.empty h4 { margin: 0; font-family: var(--font-serif); font-size: var(--fs-xl); color: var(--c-text-heading); }
+.empty p { margin: 0; color: var(--c-text-secondary); line-height: 1.5; }
+.empty.compact { flex-direction: row; text-align: left; padding: var(--sp-md) var(--sp-lg); gap: var(--sp-md); }
+.empty.compact .eic { width: 40px; height: 40px; border-radius: var(--r-xl); }
+.empty.compact h4 { font-family: var(--font-sans); font-size: var(--fs-md); }
+.empty.compact p { font-size: var(--fs-sm); }
+/* ===== Хаб Г: дополнения к примитивам каркаса (только шкалы и переменные тем) ===== */
+.side { width: 320px; }
+.nav .grp { font-size: var(--fs-xxs); letter-spacing: .06em; text-transform: uppercase; color: var(--c-text-muted); font-weight: 600; padding: var(--sp-sm) var(--sp-sm) var(--sp-xxs); }
+.nav button[aria-current="true"] { background: var(--c-bg-selected); color: var(--c-text-heading); font-weight: 600; }
+.nav button.layer { padding-left: var(--sp-xl); }
+.stage { display: flex; gap: var(--sp-xl); flex-wrap: wrap; align-items: flex-start; }
+.spec { max-width: 560px; }
+.toprow { display: flex; align-items: center; gap: var(--sp-sm); padding: 0 var(--sp-lg) var(--sp-sm); flex: none; min-width: 0; }
+.chiprow { padding: 0 var(--sp-md) var(--sp-xs); flex: none; }
+.segw { padding: 0 var(--sp-lg) var(--sp-sm); flex: none; }
+.phone .seg { flex-wrap: nowrap; }
+.phone .seg button { min-width: 0; }
+.field .t.icon { color: var(--c-text-muted); }
+.scroll.hasfab { padding-bottom: calc(48px + var(--sp-xl)); }
+.fab { position: absolute; right: var(--sp-lg); bottom: calc(var(--tabbar-h) + var(--sp-lg)); box-shadow: var(--shadow-fab-neutral); }
+.tile { width: 44px; height: 44px; border-radius: var(--r-xl); display: inline-flex; align-items: center; justify-content: center; flex: none; font-weight: 700; font-size: var(--fs-md); }
+.cards { display: flex; flex-direction: column; gap: var(--sp-md); padding: var(--sp-sm) var(--sp-lg) var(--sp-lg); }
+.card.flush { padding: 0; gap: 0; overflow: hidden; }
+.chead { display: flex; align-items: center; gap: var(--sp-sm); padding: var(--sp-xs) var(--sp-xs) 0 var(--sp-lg); min-height: var(--hit); }
+.qa { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-sm); }
+.qa .t { min-height: 48px; justify-content: flex-start; padding: 0 var(--sp-md); border-radius: var(--r-xl); }
+.tcard { display: flex; flex-direction: column; gap: var(--sp-xs); width: 100%; text-align: left; border: 0; font: inherit; color: inherit; cursor: pointer; background: var(--c-bg-card);
+  border-radius: var(--r-xl); box-shadow: var(--shadow-card); padding: var(--sp-md) var(--sp-lg); min-width: 0; min-height: 48px; }
+.tcard:active { background: var(--c-bg-selected); }
+.tcard .tt { font-size: var(--fs-md); font-weight: 600; color: var(--c-text-heading); }
+.wrap2 { white-space: normal; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-sm); }
+.stat { background: var(--c-bg-card); border-radius: var(--r-xl); box-shadow: var(--shadow-card); padding: var(--sp-md); display: flex; flex-direction: column; gap: var(--sp-xxs); min-width: 0; }
+.stat b { font-family: var(--font-serif); font-size: var(--fs-h2); color: var(--c-text-heading); }
+.bars { display: flex; align-items: flex-end; gap: var(--sp-xs); height: 96px; }
+.bars i { flex: 1 1 0; background: var(--c-accent); border-radius: var(--r-sm) var(--r-sm) 0 0; min-height: 4px; display: block; }
+.bars i.low { background: var(--c-accent-light); }
+.barlab { display: flex; gap: var(--sp-xs); }
+.barlab span { flex: 1 1 0; text-align: center; font-size: var(--fs-xxs); color: var(--c-text-muted); }
+.cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--sp-xxs); padding: 0 var(--sp-lg); }
+.cal .wd { text-align: center; font-size: var(--fs-xxs); color: var(--c-text-muted); font-weight: 600; text-transform: uppercase; padding: var(--sp-xs) 0; }
+.cal .day { min-width: 0; width: 100%; flex-direction: column; gap: var(--sp-xxs); padding: 0; font-size: var(--fs-md); color: var(--c-text-primary); }
+.cal .day.out { color: var(--c-text-muted); }
+.cal .day.today { box-shadow: inset 0 0 0 1px var(--c-accent); }
+.cal .day[aria-pressed="true"] { background: var(--c-nav-active); color: var(--c-on-nav-active); font-weight: 600; }
+.cal .dots { display: flex; gap: var(--sp-xxs); height: 4px; }
+.cal .dots i { width: 4px; height: 4px; border-radius: var(--r-max); background: var(--c-accent); display: block; }
+.cal .day[aria-pressed="true"] .dots i { background: var(--c-on-nav-active); }
+.monthbar { display: flex; align-items: center; padding: 0 var(--sp-xs) var(--sp-xs); flex: none; }
+.graphbox { position: relative; height: 360px; margin: var(--sp-sm) var(--sp-lg); background: var(--c-bg-card); border-radius: var(--r-xl); box-shadow: var(--shadow-card); overflow: hidden; }
+.graphbox svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.graphbox line { stroke: var(--c-border); stroke-width: 1.5; }
+.gnode { position: absolute; transform: translate(-50%, -20px); display: flex; flex-direction: column; align-items: center; gap: var(--sp-xxs); border: 0; background: transparent; cursor: pointer; padding: 0; font: inherit; min-width: var(--hit); min-height: var(--hit); max-width: 96px; }
+.gnode i { width: 16px; height: 16px; border-radius: var(--r-max); background: var(--c-bg-card); border: 2px solid var(--c-accent); display: block; margin-top: var(--sp-sm); }
+.gnode.hub i { width: 22px; height: 22px; background: var(--c-accent); margin-top: var(--sp-xs); }
+.gnode span { font-size: var(--fs-xs); color: var(--c-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 96px; }
+.gnode:active i { box-shadow: var(--shadow-press); }
+.editor { display: flex; flex-direction: column; gap: var(--sp-sm); padding: var(--sp-md) var(--sp-lg); min-height: 100%; }
+.editor .ttl { font-family: var(--font-serif); font-size: var(--fs-h2); font-weight: 700; color: var(--c-text-heading); border: 0; background: transparent; outline: none; padding: 0; min-height: var(--hit); width: 100%; }
+.editor textarea { flex: 1 1 auto; min-height: 240px; border: 0; background: transparent; resize: none; font: inherit; font-size: var(--fs-lg); line-height: 1.6; color: var(--c-text-primary); outline: none; padding: 0; width: 100%; }
+.editor .ttl::placeholder, .editor textarea::placeholder { color: var(--c-text-muted); }
+.kbar { display: flex; gap: var(--sp-xxs); padding: var(--sp-xs); background: var(--c-bg-card); border-top: 1px solid var(--c-border-light); flex: none; }
+.kbar .t.txt { font-weight: 700; font-size: var(--fs-md); }
+.danger-row { color: var(--c-danger-text); }
+.danger-row .lead-ic { color: var(--c-danger-text); }
+.profile { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--sp-xs); padding: var(--sp-xl) var(--sp-lg) var(--sp-md); }
+.profile h3 { margin: var(--sp-xs) 0 0; font-family: var(--font-serif); font-size: var(--fs-h2); color: var(--c-text-heading); }
+.para { padding: 0 var(--sp-lg); color: var(--c-text-secondary); line-height: 1.5; font-size: var(--fs-md); margin: 0; }
+.sk-msg { display: flex; flex-direction: column; gap: var(--sp-md); padding: var(--sp-md) var(--sp-lg); }
+/* ===== Проект Г: дополнения к примитивам каркаса и хаба (только шкалы и переменные тем) ===== */
+.fstrip { display: flex; align-items: center; gap: var(--sp-sm); min-height: 48px; width: 100%; padding: 0 var(--sp-md) 0 var(--sp-lg); border: 0; border-bottom: 1px solid var(--c-border-light);
+  background: var(--c-bg-card); font: inherit; color: inherit; text-align: left; cursor: pointer; flex: none; min-width: 0; }
+.fstrip:active { background: var(--c-bg-selected); }
+.fstrip:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+.row.br { padding-left: calc(var(--sp-lg) + 32px + var(--sp-md)); }
+.row.lv1 { padding-left: calc(var(--sp-lg) + var(--sp-xl)); }
+.row.lv2 { padding-left: calc(var(--sp-lg) + var(--sp-xxxl)); }
+.stl { width: 24px; height: 24px; border-radius: var(--r-sm); display: inline-flex; align-items: center; justify-content: center; font-family: var(--font-mono); font-size: var(--fs-xs); font-weight: 700; flex: none; }
+.code { font-family: var(--font-mono); font-size: var(--fs-sm); line-height: 1.6; padding: var(--sp-sm) 0; }
+.code .ln { display: flex; gap: var(--sp-md); padding-right: var(--sp-lg); min-width: 0; }
+.code .ln b { flex: none; width: 40px; text-align: right; color: var(--c-text-muted); font-weight: 400; user-select: none; }
+.code .ln span { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--c-text-primary); }
+.code .ln.add { background: var(--c-success-bg); }
+.code .ln.del { background: var(--c-danger-bg); }
+.code .ln.add span { color: var(--c-success-text); }
+.code .ln.del span { color: var(--c-danger-text); }
+.code .ln.hunk span { color: var(--c-info); }
+.crumb { display: flex; align-items: center; gap: var(--sp-xxs); padding: 0 var(--sp-xs) var(--sp-xs) var(--sp-sm); flex: none; min-width: 0; }
+.sheetfoot { padding: var(--sp-sm) var(--sp-lg) var(--sp-lg); border-top: 1px solid var(--c-border-light); flex: none; background: var(--c-bg-card); }
+.kv { display: flex; align-items: center; gap: var(--sp-md); min-height: 48px; padding: 0 var(--sp-md) 0 var(--sp-lg); min-width: 0; }
+.kv .k { width: 96px; flex: none; font-size: var(--fs-sm); color: var(--c-text-muted); }
+.md { padding: var(--sp-md) var(--sp-lg) var(--sp-xl); line-height: 1.6; font-size: var(--fs-lg); }
+.md h2 { font-family: var(--font-serif); font-size: var(--fs-h2); color: var(--c-text-heading); margin: 0 0 var(--sp-sm); line-height: 1.25; }
+.md h3 { font-size: var(--fs-lg); color: var(--c-text-heading); margin: var(--sp-lg) 0 var(--sp-xs); }
+.md p, .md ul { margin: 0 0 var(--sp-md); }
+.md ul { padding-left: var(--sp-xl); }
+.md code { font-family: var(--font-mono); font-size: var(--fs-sm); background: var(--c-bg-inset); border-radius: var(--r-sm); padding: 0 var(--sp-xs); overflow-wrap: anywhere; }
+.md .meta { font-size: var(--fs-sm); color: var(--c-text-muted); margin-bottom: var(--sp-lg); }
+.md .lnk { color: var(--c-accent); text-decoration: underline; }
+.area { display: block; width: 100%; min-height: 120px; border: 1px solid var(--c-border); border-radius: var(--r-lg); background: var(--c-bg-white); font: inherit; font-size: var(--fs-lg);
+  color: var(--c-text-primary); padding: var(--sp-sm) var(--sp-md); resize: none; outline: none; line-height: 1.5; }
+.area:focus { border-color: var(--c-accent); box-shadow: var(--shadow-focus); }
+.area::placeholder { color: var(--c-text-muted); }
+.form { display: flex; flex-direction: column; gap: var(--sp-md); padding: var(--sp-sm) var(--sp-lg) var(--sp-lg); }
+.dos { padding: 0 var(--sp-lg) var(--sp-md) calc(var(--sp-lg) + 20px + var(--sp-md)); display: flex; flex-direction: column; gap: var(--sp-xs); font-size: var(--fs-sm); line-height: 1.5; color: var(--c-text-secondary); }
+.dos b { color: var(--c-text-heading); }
+.tl .row { align-items: flex-start; padding-top: var(--sp-sm); padding-bottom: var(--sp-sm); }
+.tl .tm { width: 48px; padding-top: var(--sp-xxs); }
+.ask2 { background: var(--c-warning-bg); border-radius: var(--r-xl); padding: var(--sp-md); display: flex; flex-direction: column; gap: var(--sp-sm); }
+.ask2 b { color: var(--c-text-heading); }
+.ask2 .hstack .t { flex: 1 1 0; }
+/* ===== Чат Г: дополнения к примитивам каркаса, хаба и проекта (только шкалы и переменные тем) ===== */
+.feed { display: flex; flex-direction: column; gap: var(--sp-md); padding: var(--sp-md) var(--sp-md) var(--sp-lg); min-width: 0; }
+.msg-u, .msg-a { font-size: var(--fs-md); overflow-wrap: anywhere; min-width: 0; }
+.msg-a ul { margin: var(--sp-xs) 0 0; padding-left: var(--sp-xl); }
+.amsg { display: flex; flex-direction: column; gap: var(--sp-xxs); min-width: 0; }
+.who { display: flex; align-items: center; gap: var(--sp-sm); font-size: var(--fs-sm); font-weight: 600; color: var(--c-text-secondary); padding-left: var(--sp-xxs); }
+.pact { display: flex; align-items: center; gap: var(--sp-xxs); min-width: 0; }
+.pact .t.icon { color: var(--c-text-secondary); }
+.pact .t.icon[aria-pressed="true"] { color: var(--c-accent); background: var(--c-accent-light); }
+.pact .meta { margin-left: auto; padding-right: var(--sp-xs); font-size: var(--fs-xs); color: var(--c-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.svc { align-self: center; display: inline-flex; align-items: center; gap: var(--sp-xs); max-width: 100%; min-height: 28px; padding: var(--sp-xs) var(--sp-md); border-radius: var(--r-max);
+  background: var(--c-bg-inset); color: var(--c-text-secondary); font-size: var(--fs-sm); text-align: center; line-height: 1.35; }
+.svc.plan { background: var(--c-plan-light); color: var(--c-plan-text); }
+.caret { display: inline-block; width: 2px; height: 1em; vertical-align: -2px; background: var(--c-accent); margin-left: var(--sp-xxs); }
+.toolc { background: var(--c-bg-card); border: 1px solid var(--c-border-light); border-radius: var(--r-xl); overflow: hidden; min-width: 0; flex: none; }
+.toolc > .row { min-height: 48px; padding: 0 var(--sp-sm) 0 var(--sp-md); gap: var(--sp-sm); }
+.toolc .tn { font-family: var(--font-mono); font-size: var(--fs-sm); font-weight: 500; color: var(--c-text-heading); flex: none; }
+.toolc .code { border-top: 1px solid var(--c-border-light); background: var(--c-bg-white); }
+.okic { display: inline-flex; color: var(--c-success); flex: none; }
+.spin { width: 16px; height: 16px; border-radius: var(--r-max); border: 2px solid var(--c-progress-track); border-top-color: var(--c-accent); flex: none; animation: spin 1s linear infinite; display: inline-block; }
+.spin.sm { width: 12px; height: 12px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.plancard { box-shadow: var(--shadow-card), inset 3px 0 0 var(--c-plan); }
+.steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--sp-xs); }
+.steps li { display: flex; gap: var(--sp-sm); align-items: flex-start; font-size: var(--fs-md); line-height: 1.4; }
+.steps li .n { flex: none; width: 20px; height: 20px; border-radius: var(--r-max); background: var(--c-plan-light); color: var(--c-plan-text); font-size: var(--fs-xs); font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+.steps li.done { color: var(--c-text-muted); }
+.steps li.done .n { background: var(--c-success-bg); color: var(--c-success-text); }
+.steps li.cur .n { background: var(--c-info-bg); color: var(--c-info); }
+.btn2 { display: flex; gap: var(--sp-sm); }
+.btn2 .t { flex: 1 1 0; min-width: 0; }
+.cmd { font-family: var(--font-mono); font-size: var(--fs-sm); background: var(--c-bg-inset); border-radius: var(--r-md); padding: var(--sp-sm) var(--sp-md); overflow-wrap: anywhere; color: var(--c-text-primary); }
+/* Композер В: утопленная строка контекста, чипы действий, поле, панель кнопок */
+.composer textarea.cin { display: block; width: 100%; min-height: 44px; max-height: 120px; border: 0; background: transparent; resize: none; font: inherit; font-size: var(--fs-lg); line-height: 1.4;
+  color: var(--c-text-primary); padding: var(--sp-sm) var(--sp-md); outline: none; }
+.composer textarea.cin::placeholder { color: var(--c-text-muted); }
+.composer:focus-within { box-shadow: var(--shadow-lift), var(--shadow-focus); }
+.acts { padding: var(--sp-xxs) var(--sp-sm) 0; }
+.atts { display: flex; gap: var(--sp-sm); padding: var(--sp-sm) var(--sp-sm) 0; min-width: 0; }
+.attc { display: flex; align-items: center; gap: var(--sp-sm); min-width: 0; max-width: 100%; background: var(--c-bg-inset); border-radius: var(--r-lg); padding-left: var(--sp-xs); font-size: var(--fs-sm); }
+.attc .t.icon { color: var(--c-text-secondary); }
+.recrow { display: flex; align-items: center; gap: var(--sp-sm); padding: var(--sp-sm) var(--sp-xs) 0; min-height: 56px; min-width: 0; }
+.recnote { font-size: var(--fs-xs); color: var(--c-text-muted); padding: var(--sp-xxs) var(--sp-md) var(--sp-sm); line-height: 1.4; }
+.recdot { width: 8px; height: 8px; border-radius: var(--r-max); background: var(--c-danger); flex: none; }
+.wave { flex: 1 1 auto; display: flex; align-items: center; gap: var(--sp-xxs); height: 32px; min-width: 0; overflow: hidden; }
+.wave i { flex: 1 1 0; min-width: 2px; background: var(--c-accent); border-radius: var(--r-max); display: block; }
+.wave.idle i { background: var(--c-track); }
+.wave i.past { background: var(--c-accent); }
+/* Медиакарточки ленты: картинка, звук, видео, MIDI */
+.media { background: var(--c-bg-card); border-radius: var(--r-xl); box-shadow: var(--shadow-card); overflow: hidden; display: flex; flex-direction: column; min-width: 0; flex: none; }
+.mhead { display: flex; align-items: center; gap: var(--sp-sm); padding: var(--sp-xs) var(--sp-xs) var(--sp-xs) var(--sp-md); min-height: 44px; min-width: 0; }
+.mhead .lead-ic { color: var(--c-accent); }
+.pic { display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; padding: 0; cursor: pointer; position: relative; min-height: 40px;
+  background: linear-gradient(135deg, var(--c-accent-soft), var(--c-plan-light) 55%, var(--c-info-bg)); }
+.pic.v1 { background: linear-gradient(160deg, var(--c-plan-light), var(--c-accent-light) 50%, var(--c-accent-soft)); }
+.pic.v2 { background: linear-gradient(110deg, var(--c-success-bg), var(--c-accent-light) 45%, var(--c-warning-bg)); }
+.pic.mini { width: 32px; height: 32px; min-height: 0; aspect-ratio: auto; border-radius: var(--r-md); flex: none; cursor: default; }
+.pic.big { aspect-ratio: 4 / 3; border-radius: var(--r-xl); cursor: default; }
+.pic .vtag { position: absolute; left: var(--sp-xs); bottom: var(--sp-xs); background: var(--c-media-scrim); color: var(--c-on-dark); font-size: var(--fs-xxs); font-weight: 600; border-radius: var(--r-sm); padding: 0 var(--sp-xs); }
+.pic[aria-pressed="true"] { box-shadow: inset 0 0 0 3px var(--c-accent); }
+.pics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-xxs); }
+.pics .pic { aspect-ratio: 1; }
+.mbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-xs); padding: var(--sp-xs) var(--sp-xs) var(--sp-xs) var(--sp-sm); min-width: 0; }
+.mbar .t:not(.icon) { padding: 0 var(--sp-md); border-radius: var(--r-max); }
+.aplay { display: flex; align-items: center; gap: var(--sp-sm); padding: 0 var(--sp-md) var(--sp-sm) var(--sp-xs); min-width: 0; }
+.frames { display: flex; align-items: center; gap: var(--sp-xs); padding: 0 var(--sp-md) var(--sp-sm); min-width: 0; }
+.frames .pic { flex: 1 1 0; border-radius: var(--r-md); cursor: default; }
+.frames .lead-ic { color: var(--c-text-muted); }
+.mprog { display: flex; flex-direction: column; gap: var(--sp-xs); padding: 0 var(--sp-md) var(--sp-sm); }
+.viewer { background: var(--c-media-backdrop); padding: var(--sp-lg) var(--sp-md); }
+.vers { display: flex; gap: var(--sp-sm); padding: var(--sp-md) var(--sp-lg) var(--sp-sm); }
+.vers .pic { width: 64px; height: 48px; aspect-ratio: auto; border-radius: var(--r-md); flex: none; }
+.roll { position: relative; height: 168px; margin: var(--sp-sm) var(--sp-lg); border-radius: var(--r-xl); box-shadow: var(--shadow-card); overflow: hidden;
+  background-color: var(--c-bg-card); background-image: repeating-linear-gradient(to bottom, var(--c-border-light) 0 1px, transparent 1px 21px); }
+.roll i { position: absolute; height: 12px; border-radius: var(--r-sm); background: var(--c-accent); display: block; }
+.roll i.b { background: var(--c-info); }
+.roll i.c { background: var(--c-plan); }
+.roll i.off { opacity: .25; }
+.roll .ph { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--c-text-heading); }
+.transport { display: flex; align-items: center; gap: var(--sp-sm); padding: var(--sp-md) var(--sp-lg) 0; }
+/* Расход контекста: кольцо в чипе шапки и в шторке */
+.mring { width: 16px; height: 16px; border-radius: var(--r-max); background: conic-gradient(var(--c-accent) calc(var(--p) * 1%), var(--c-track) 0); flex: none; display: inline-block; }
+.ring { width: 96px; height: 96px; border-radius: var(--r-max); background: conic-gradient(var(--c-accent) calc(var(--p) * 1%), var(--c-track) 0); display: flex; align-items: center; justify-content: center; flex: none; }
+.ring > b { width: 72px; height: 72px; border-radius: var(--r-max); background: var(--c-bg-card); display: flex; align-items: center; justify-content: center; font-family: var(--font-serif); font-size: var(--fs-xl); color: var(--c-text-heading); }
+.ctxchip > span { gap: var(--sp-xs); }
+/* Разговор без рук */
+.hf { display: flex; flex-direction: column; align-items: center; gap: var(--sp-md); padding: var(--sp-xxl) var(--sp-lg) var(--sp-lg); text-align: center; }
+.orb { width: 168px; height: 168px; border-radius: var(--r-max); border: 0; cursor: pointer; display: flex; align-items: center; justify-content: center; color: var(--c-on-accent);
+  background: radial-gradient(circle, var(--c-accent) 0 40%, var(--c-accent-soft) 41% 62%, var(--c-accent-light) 63%); }
+.orb[data-phase="think"] { background: radial-gradient(circle, var(--c-plan) 0 40%, var(--c-plan-border) 41% 62%, var(--c-plan-light) 63%); }
+.orb[data-phase="speak"] { background: radial-gradient(circle, var(--c-success) 0 40%, var(--c-success-bg) 41%); }
+.orb[data-paused="true"] { background: radial-gradient(circle, var(--c-text-muted) 0 40%, var(--c-bg-inset) 41%); }
+.orb .ic { width: 40px; height: 40px; }
+.orb:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+.hf h4 { margin: 0; font-family: var(--font-serif); font-size: var(--fs-h2); color: var(--c-text-heading); }
+.hf p { margin: 0; color: var(--c-text-secondary); line-height: 1.5; font-size: var(--fs-md); }
+.hffoot { display: flex; gap: var(--sp-sm); padding: var(--sp-sm) var(--sp-lg) var(--sp-lg); flex: none; }
+.hffoot .t { flex: 1 1 0; min-width: 0; }
+.starters { display: flex; flex-direction: column; gap: var(--sp-sm); padding: 0 var(--sp-lg) var(--sp-lg); }
+.starters .t { justify-content: flex-start; border-radius: var(--r-xl); }
+/* ===== Композер Г: дополнения к каркасу (только токены и шкалы) ===== */
+.composer { position: relative; }
+.ctxrow .chip b { max-width: 72px; }
+.ctxrow .hscroll { gap: 0; }
+.chip .av { font-size: var(--fs-xxs); }
+.chip .ic.tier { color: var(--c-text-secondary); }
+.pills { padding: var(--sp-xxs) var(--sp-sm) 0; }
+.modebtn { padding: 0 var(--sp-sm); font-size: var(--fs-base); color: var(--c-text-primary); border-radius: var(--r-max); background: var(--c-bg-inset); }
+.modebtn.danger { background: var(--c-danger-bg); color: var(--c-danger-text); font-weight: 600; }
+/* Нижний ряд на 360: «+», команда, режим, разговор, микрофон, отправка. Уступает только подпись режима —
+   многоточием, а рядом с «Запустить · цена» режим сворачивается до значка */
+.cbar .modebtn { flex: 0 1 auto; min-width: var(--hit); }
+.cbar .modebtn.compact [data-mode-label] { display: none; }
+.teambtn[aria-pressed="true"] { background: var(--c-accent-light); color: var(--c-accent); }
+.mpill { display: inline-flex; align-items: center; flex: none; }
+.mpill .mx { color: var(--c-text-muted); }
+.pcount { font-size: var(--fs-xxs); font-weight: 700; letter-spacing: .04em; opacity: .8; }
+.mrow .sub { white-space: normal; }
+.tpwrap { display: flex; flex-wrap: wrap; gap: 0 var(--sp-xxs); }
+.tpwrap .chip .av { width: 20px; height: 20px; }
+.sh-sub { font-size: var(--fs-md); font-weight: 600; color: var(--c-text-heading); }
+.gnote.warn { color: var(--c-warning-text); }
+.t.run { padding: 0 var(--sp-md); border-radius: var(--r-max); }
+.bwrap .dotb { position: absolute; top: var(--sp-xs); right: var(--sp-xs); width: 8px; height: 8px; border-radius: var(--r-max); background: var(--c-accent); pointer-events: none; }
+.notice { display: flex; gap: var(--sp-sm); align-items: center; margin: 0 var(--sp-sm) var(--sp-xs); padding: var(--sp-xxs) var(--sp-xxs) var(--sp-xxs) var(--sp-md); border-radius: var(--r-xl); font-size: var(--fs-sm); line-height: 1.4; flex: none; min-width: 0; }
+.notice.danger { background: var(--c-danger-bg); color: var(--c-danger-text); }
+.notice.warn { background: var(--c-warning-bg); color: var(--c-warning-text); }
+.notice.info { background: var(--c-info-bg); color: var(--c-info); }
+.notice .t { color: inherit; font-weight: 600; }
+.notice.inset { margin: 0 var(--sp-lg) var(--sp-sm); }
+.limrow { width: 100%; min-height: var(--hit); display: flex; flex-direction: column; justify-content: center; gap: var(--sp-xxs); border: 0; background: transparent; cursor: pointer; padding: var(--sp-xxs) var(--sp-md) 0; font: inherit; text-align: left; color: var(--c-warning-text); font-size: var(--fs-xs); }
+.limrow .bar { height: 3px; border-radius: var(--r-max); background: var(--c-warning-bg); overflow: hidden; display: block; width: 100%; }
+.limrow .bar i { display: block; height: 100%; background: var(--c-warning); border-radius: var(--r-max); }
+.ebars { display: inline-flex; align-items: flex-end; gap: 2px; height: 14px; }
+.ebars i { width: 3px; border-radius: var(--r-max); background: var(--c-border); display: block; }
+.ebars i.on { background: currentColor; }
+.wb { font-family: var(--font-mono); font-size: var(--fs-xxs); color: var(--c-text-muted); flex: none; }
+.gnote { display: flex; align-items: center; gap: var(--sp-xs); padding: 0 var(--sp-lg) var(--sp-xs); font-size: var(--fs-xs); color: var(--c-text-muted); }
+.gnote.acc { color: var(--c-accent); }
+.cap.acc { color: var(--c-accent); }
+.row[aria-disabled="true"] { opacity: .7; cursor: not-allowed; }
+.row .sub { font-size: var(--fs-xs); color: var(--c-text-muted); }
+.row .desc { font-size: var(--fs-xs); color: var(--c-text-secondary); white-space: normal; line-height: 1.4; }
+.cbox { width: 20px; height: 20px; border-radius: var(--r-sm); border: 2px solid var(--c-border); flex: none; display: inline-flex; align-items: center; justify-content: center; color: var(--c-on-accent); }
+.cbox.on { background: var(--c-accent); border-color: var(--c-accent); }
+.allow { display: flex; flex-wrap: wrap; gap: var(--sp-xs); padding: 0 var(--sp-lg) var(--sp-sm); }
+.allow .attc { padding-left: var(--sp-sm); font-family: var(--font-mono); font-size: var(--fs-xs); }
+.tabs3 { padding: 0 var(--sp-lg) var(--sp-sm); flex: none; }
+.sumrow { display: flex; align-items: center; gap: var(--sp-md); padding: 0 var(--sp-lg) var(--sp-sm); flex: none; min-width: 0; }
+.effcap { padding: 0 var(--sp-lg) var(--sp-xs); font-size: var(--fs-xs); color: var(--c-text-secondary); }
+.efft .seg button { display: inline-flex; align-items: center; justify-content: center; }
+.phr { display: flex; flex-direction: column; gap: var(--sp-sm); padding: 0 var(--sp-lg) var(--sp-sm); }
+.phr .t { justify-content: flex-start; border-radius: var(--r-xl); text-align: left; }
+.pinv { display: inline-flex; color: var(--c-accent); }
+</style>
+</head>
+<body>
+<div class="show">
+  <div class="side">
+    <h1>Композер Г</h1>
+    <p class="lead">Шаг Г4.1: композер чата целиком на телефоне. Чем отвечает чат — модель, её тир, усилие, собеседник и исполнитель медиа — живёт в одной шторке за чипом «Чем», который на 360 виден целиком. Режим прав — кнопкой в нижнем ряду, все шесть режимов. «+» собирает вложения, «/», «@», создание объектов и раздел «Ход» — бывшее «⋯» десктопа: цикл, отдельное дерево, команда, быстрые фразы. Каркас — <a href="kit.html">«Каркас Г»</a>, чат — <a href="chat.html">«Чат Г»</a>, хаб — <a href="hub.html">«Хаб Г»</a>, проект — <a href="project.html">«Проект Г»</a>, концепции — <a href="index.html">витрина</a>, инвентаризация и спецификация — <span class="mono">screens-composer.md</span>.</p>
+    <div class="ctl">
+      <div class="ctl-label">Тема</div><div class="seg" id="c-theme"></div>
+      <div class="ctl-label">Ширина, CSS px</div><div class="seg" id="c-width"></div>
+      <div class="ctl-label">Состояние</div><div class="seg" id="c-state"></div>
+    </div>
+    <div class="ctl"><div class="ctl-label">Состояния композера и шторки</div><div class="nav" id="nav"></div></div>
+  </div>
+  <div class="main" id="main"></div>
+</div>
+
+<script>
+'use strict';
+// ===== Иконки (пути lucide, 24×24, штрих 2 — ICON_STROKE): набор «Каркаса Г» плюс иконки хаба =====
+const P = {
+  chat: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  tasks: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m9 12 2 2 4-4"/>',
+  more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  back: '<path d="m15 18-6-6 6-6"/>',
+  down: '<path d="m6 9 6 6 6-6"/>',
+  right: '<path d="m9 18 6-6-6-6"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  plus: '<path d="M5 12h14M12 5v14"/>',
+  up: '<path d="m5 12 7-7 7 7M12 19V5"/>',
+  mic: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/>',
+  branch: '<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  spark: '<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+  book: '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>',
+  pright: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/>',
+  diff: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7M11 18H8a2 2 0 0 1-2-2V9"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  layers: '<path d="m12 2 10 5-10 5L2 7Z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  trash: '<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
+  okc: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-2.73 1.16V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-2.73-1.16l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 3 15.4a1.65 1.65 0 0 0-1.51-1H1.4a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 3 9.4a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 8.6 3V2.9a2 2 0 0 1 4 0V3a1.65 1.65 0 0 0 2.73 1.16l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 21 8.6h.09a2 2 0 0 1 0 4H21a1.65 1.65 0 0 0-1.6 2.4Z"/>',
+};
+Object.assign(P, {
+  home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1Z"/>',
+  cal: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+  note: '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M2 6h4M2 10h4M2 14h4M2 18h4M16 2v20"/>',
+  graph: '<circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><path d="M7 6h10M6 8l5 8.5M18 8l-5 8.5"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
+  power: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
+  term: '<path d="m4 17 6-6-6-6M12 19h8"/>',
+  gift: '<rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7M7.5 8a2.5 2.5 0 0 1 0-5C11 3 12 8 12 8s1-5 4.5-5a2.5 2.5 0 0 1 0 5"/>',
+  db: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"/>',
+  chart: '<path d="M3 3v18h18"/><path d="M18 17V9M13 17V5M8 17v-3"/>',
+  pulse: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+  wall: '<rect x="3" y="3" width="7" height="18" rx="1"/><rect x="14" y="3" width="7" height="10" rx="1"/><rect x="14" y="17" width="7" height="4" rx="1"/>',
+  box: '<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/>',
+  sliders: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  cpu: '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+  wiki: '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>',
+  flask: '<path d="M10 2v7.5L4.5 19A2 2 0 0 0 6.2 22h11.6a2 2 0 0 0 1.7-3L14 9.5V2M8.5 2h7M7 16h10"/>',
+  play: '<path d="m6 3 14 9-14 9Z"/>',
+  kanban: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 7v7M12 7v4M16 7v9"/>',
+});
+Object.assign(P, {
+  refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  code: '<path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/>',
+  flag: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>',
+  wrench: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  server: '<rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01M6 18h.01"/>',
+  type: '<path d="M4 7V4h16v3M9 20h6M12 4v16"/>',
+  copy: '<rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+});
+Object.assign(P, {
+  chevup: '<path d="m18 15-6-6-6 6"/>',
+  headset: '<path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/>',
+  volume: '<path d="M11 5 6 9H2v6h4l5 4Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>',
+  pause: '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>',
+  music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+  film: '<rect x="2" y="2" width="20" height="20" rx="2"/><path d="M7 2v20M17 2v20M2 12h20M2 7h5M2 17h5M17 17h5M17 7h5"/>',
+  archive: '<rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"/>',
+  lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  camera: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>',
+  clip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+  help: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01"/>',
+  shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
+  arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  bellplus: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+});
+
+Object.assign(P, {
+  brain: '<path d="M12 5a3 3 0 1 0-6 .1 4 4 0 0 0-2.5 5.8 4 4 0 0 0 .6 6.6A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 6 .1 4 4 0 0 1 2.5 5.8 4 4 0 0 1-.6 6.6A4 4 0 1 1 12 18Z"/><path d="M12 5v13"/>',
+  feather: '<path d="M12.7 19a2 2 0 0 0 1.4-.6l6.2-6.2a6 6 0 0 0-8.5-8.5L5.6 9.9A2 2 0 0 0 5 11.3V18a1 1 0 0 0 1 1z"/><path d="M16 8 2 22M17.5 15H9"/>',
+  zap: '<path d="M4 14a1 1 0 0 1-.8-1.6l9.9-10.2a.5.5 0 0 1 .9.5l-1.9 6A1 1 0 0 0 13 10h7a1 1 0 0 1 .8 1.6l-9.9 10.2a.5.5 0 0 1-.9-.5l1.9-6A1 1 0 0 0 11 14z"/>',
+  at: '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.9 7.9"/>',
+  eye: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+  lines: '<path d="M17 6H3M21 12H3M15 18H3"/>',
+  undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-4"/>',
+  wifioff: '<path d="M12 20h.01M8.5 16.4a5 5 0 0 1 7 0M2 8.8a15 15 0 0 1 4.2-2.7M22 8.8a15 15 0 0 0-11.3-3.8M5 12.9a10 10 0 0 1 5.2-2.8M19 12.9a10 10 0 0 0-2.2-1.5M2 2l20 20"/>',
+});
+
+// ===== Данные: чат «Шапка чата: вариант D» в проекте AI Home, начат на GPT =====
+const TIER = { strong: ['brain', 'Сильная'], medium: ['cpu', 'Универсальная'], light: ['feather', 'Лёгкая'] };
+const PRICE = { expensive: ['дорогой', 'tone-warning'], cheap: ['дешёвый', 'tone-info'], free: ['бесплатный', 'tone-success'] };
+const PROV = { gpt: 'GPT', claude: 'Claude', local: 'Локальные' };
+// Модели в порядке групп: «По умолчанию» шапкой, затем GPT (основной провайдер владельца), Claude, локальные
+const MODELS = [
+  { v: '', name: 'По умолчанию', prov: 'gpt', tier: 'strong', price: 'expensive', win: '400K', desc: 'Сейчас — Сильная (GPT): назначение чатов с персоной' },
+  { v: 'gpt-strong', name: 'Сильная (GPT)', short: 'GPT', prov: 'gpt', tier: 'strong', price: 'expensive', win: '400K', desc: 'План, ревью, сложный код' },
+  { v: 'gpt-medium', name: 'Универсальная (GPT)', short: 'GPT', prov: 'gpt', tier: 'medium', price: 'cheap', win: '400K', desc: 'Шаги и правки по готовому плану' },
+  { v: 'gpt-light', name: 'Лёгкая (GPT)', short: 'GPT', prov: 'gpt', tier: 'light', price: 'cheap', win: '128K', desc: 'Короткие ответы и черновики' },
+  { v: 'opus', name: 'Opus 5.5', short: 'Opus 5.5', prov: 'claude', tier: 'strong', price: 'expensive', win: '1M', desc: 'Тяжёлые рассуждения и архитектура' },
+  { v: 'sonnet', name: 'Sonnet 5.5', short: 'Sonnet 5.5', prov: 'claude', tier: 'medium', price: 'cheap', win: '1M', desc: 'Повседневная работа с кодом' },
+  { v: 'haiku', name: 'Haiku 5.5', short: 'Haiku 5.5', prov: 'claude', tier: 'light', price: 'cheap', win: '200K', desc: 'Быстрые ответы' },
+  { v: 'qwen', name: 'Qwen3.8-27B', short: 'Qwen3.8', prov: 'local', tier: 'medium', price: 'free', win: '128K', desc: 'Своя видеокарта · очередь GPU', noEffort: true },
+];
+const MBY = Object.fromEntries(MODELS.map(m => [m.v, m]));
+const EFFORTS = [['low', 'Низкий', 'Меньше рассуждений — быстрее и дешевле'], ['medium', 'Средний', 'Баланс скорости и глубины'], ['high', 'Высокий', 'Больше рассуждений на сложных задачах'],
+  ['xhigh', 'Очень высокий', 'Глубже разбор, ответ заметно дольше'], ['max', 'Максимум', 'Предельные рассуждения — самый долгий и дорогой ход']];
+const EFFNAME = Object.fromEntries([['', 'По умолчанию'], ...EFFORTS.map(e => [e[0], e[1]])]);
+// Собеседники: команда проекта → глобальные → агенты AI (.md), как в CompanionSelector
+const PERSONAS = [
+  { v: 'maya', who: 'М', tone: 'accent', name: 'Майя', role: 'UI/UX-дизайнер', grp: 'Команда проекта' },
+  { v: 'egor', who: 'Е', tone: 'plan', name: 'Егор', role: 'Планировщик', grp: 'Команда проекта' },
+  { v: 'sofya', who: 'С', tone: 'info', name: 'Софья', role: 'Оркестратор', grp: 'Команда проекта' },
+  { v: 'gleb', who: 'Г', tone: 'success', name: 'Глеб', role: 'Код-ревьюер', grp: 'Команда проекта' },
+  { v: 'kira', who: 'К', tone: 'warning', name: 'Кира', role: 'Frontend на локальной', grp: 'Команда проекта' },
+  { v: 'alisa', who: 'А', tone: 'idle', name: 'Алиса', role: 'Личный помощник', grp: 'Глобальные' },
+  { v: 'artem', who: 'А', tone: 'danger', name: 'Артём', role: 'IT и DevOps', grp: 'Глобальные' },
+  { v: 'scout', who: 's', tone: 'idle', name: 'scout', role: 'Разведка по коду', grp: 'Агенты AI', agent: true },
+  { v: 'designer', who: 'd', tone: 'idle', name: 'designer', role: 'Ревью UI по конвенции', grp: 'Агенты AI', agent: true },
+];
+const PBY = Object.fromEntries(PERSONAS.map(p => [p.v, p]));
+const NOBODY = { who: '✦', tone: 'idle', name: 'Без собеседника' };
+// Шесть режимов прав — MODE_META (lib/modes.tsx): подпись, пояснение, иконка; у ряда — короткая подпись
+const MODES = [
+  ['default', 'Спросить', 'Спрашивает разрешение на каждое действие', 'help'],
+  ['acceptEdits', 'Авто-правки', 'Сам применяет правки файлов и базовые команды, спрашивает на рискованном', 'edit'],
+  ['plan', 'План', 'Сначала показывает план, ждёт подтверждения', 'list'],
+  ['auto', 'Авто', 'Действует сам: команды выполняет без запроса, спрашивает только на необратимом', 'zap'],
+  ['dontAsk', 'Только разрешённое', 'Не спрашивает: выполняет лишь заранее одобренные инструменты', 'shield'],
+  ['bypass', 'Без ограничений', 'Полный обход проверок прав. Опасно — выполняется любое действие без запроса', 'alert'],
+];
+const MBYK = Object.fromEntries(MODES.map(m => [m[0], m]));
+// Исполнитель медиа для основного объекта (раздел «Медиа» шторки «Чем»): поставщик · модель · цена
+const MEDIA = [['auto', 'Автоматически', 'сейчас — fal · Nano Banana', '≈ 3 ₽'], ['fal', 'fal · Nano Banana', 'правка по тексту, 1–4 варианта', '≈ 3 ₽'],
+  ['hf', 'Higgsfield · Soul', 'фотореализм, лица', '≈ 5 ₽'], ['local', 'Локальная · Qwen-Image', 'своя видеокарта · в очереди 2', 'бесплатно']];
+// Механики команды (teamMechanics.ts) группами: id, имя, короткое имя (shortName — для пилюли),
+// значок, описание, цена 1–3, подсказка поля (placeholder механики)
+const MECHS = [['Обсудить', [['discuss', 'Дискуссия', 'Дискуссия', 'chat', 'Быстро спросить мнения персон', 1, 'Вопрос для дискуссии…'],
+    ['panel', 'Панель экспертов', 'Панель', 'users', 'Дебаты: идеи → критика → синтез', 2, 'Тема для панели экспертов…']]],
+  ['Спланировать', [['consensus', 'Консенсус-план', 'Консенсус', 'list', 'План через спор до одобрения критика', 2, 'Задача для планирования…'],
+    ['interview', 'Интервью', 'Интервью', 'help', 'Вопросы до кристальной постановки', 1, 'Идея, которую нужно прояснить…']]],
+  ['Сделать', [['autopilot', 'Автопилот', 'Автопилот', 'zap', 'Делает задачу до конца, не переспрашивая', 3, 'Что построить?…'],
+    ['implementMode', 'Командная реализация', 'КР', 'kanban', 'Штаб фичи: план, задачи, исполнители', 3, 'Что реализовать командой?…']]],
+  ['Проверить', [['qa', 'QA-цикл', 'QA-цикл', 'check', 'Чинит до зелёной проверки', 2, 'Комментарий к прогону (необязательно)…'],
+    ['review', 'Ревью-консилиум', 'Консилиум', 'eye', 'Ревью с N линз + проверка находок', 2, 'Что ревьюим (пусто — текущий дифф)…'],
+    ['redteam', 'Красная команда', 'Ред-тим', 'shield', 'Атака решения с разных углов', 2, 'Что проверить на прочность?…']]]];
+const MBYID = Object.fromEntries(MECHS.flatMap(g => g[1].map(([id, name, short, icon, desc, cost, ph]) => [id, { id, name, short, icon, desc, cost, ph }])));
+const MECHNAME = Object.fromEntries(Object.values(MBYID).map(m => [m.id, m.name]));
+// Участники механики (TeamDrawer.maxParticipants): КР — 8, консилиум — 5, панель и ред-тим — 4, дискуссия — 2
+const MAXP = { discuss: 2, panel: 4, review: 5, redteam: 4, implementMode: 8 };
+// Без темы уходят QA, консилиум и ред-тим; без участника не уходит дискуссия (handleSend)
+const NOTOPIC = ['qa', 'review', 'redteam'];
+const TEAMP = PERSONAS.filter(p => p.grp === 'Команда проекта');
+const costOf = id => ({ discuss: `≈${K.tp.length + 1} вызова`, panel: `до ${K.rounds * 4 + 1} субагентов`, consensus: 'консенсус до 5 итераций', interview: '5–9 вопросов',
+  autopilot: 'цикл «до готово»', implementMode: 'волны идут сами, пока хватает бюджета', qa: 'до 5 циклов починки', review: '3 оси + проверка находок', redteam: '3 угла атаки + синтез' }[id]);
+const PHRASES = [['Ревью', ['Проверь свой дифф и прогони затронутые тесты', 'Ок, коммить']], ['Дизайн', ['Сними кадры 360 и 390 в обеих темах', 'Покажи мобильную версию']]];
+const SKILLS = [['code-review', 'Ревью диффа на баги'], ['frontend-design', 'Визуальное решение экрана'], ['simplify', 'Упростить изменённый код']];
+const ACTS = [['var', 'Ещё вариант', '3 ₽'], ['bg', 'Убрать фон', '2 ₽'], ['up', 'Увеличить ×2', '1 ₽']];
+const FTAG = { 'идёт': 'tone-info', 'готово': 'tone-success' };
+
+const ic = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
+const btn = (icon, label, act = '', cls = '', extra = '') =>
+  `<button class="t icon ${cls}" aria-label="${label}" title="${label}" ${act ? `data-act="${act}"` : ''} ${extra}>${ic(icon)}</button>`;
+const av = (c, size) => `<span class="av tone-${c.tone}" style="width:${size}px;height:${size}px">${c.who}</span>`;
+const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+const ftag = s => `<span class="ftag ${FTAG[s]}">${s}</span>`;
+const ptag = p => `<span class="ftag ${PRICE[p][1]}">${PRICE[p][0]}</span>`;
+const ebars = (v, n = 5) => { const i = EFFORTS.findIndex(e => e[0] === v); return `<span class="ebars" aria-hidden="true">${Array.from({ length: n }, (_, k) => `<i class="${k <= i ? 'on' : ''}" style="height:${30 + k * 17}%"></i>`).join('')}</span>`; };
+
+// ===== Состояние витрины =====
+const STATES = { full: 'С данными', empty: 'Пусто', loading: 'Загрузка', error: 'Ошибка', locked: 'Недоступно', limit: 'Лимит' };
+const DEFAULTS = {
+  theme: 'light', width: 360, state: 'full', ov: '', ovH: 'half', tab: 'model', dlg: '', toast: '',
+  draft: '', atts: [], sent: [], running: false, stopped: false, rec: false, obj: false, act: '', warn: false,
+  model: 'gpt-strong', effort: 'high', persona: 'maya', tierF: 'all', q: '', pq: '', gsel: null, media: 'auto',
+  mode: 'auto', allow: ['Bash(npm run *)', 'Edit'], loop: false, tree: false, mech: '', tp: [], rounds: 3, tneed: false, voicePaused: false, branch: 'feat/mobile-unified-ui',
+};
+const K = structuredClone(DEFAULTS);
+const persona = () => K.persona ? PBY[K.persona] : NOBODY;
+const model = () => MBY[K.model];
+// Уровень недоступности по сценарию: «Недоступно» — участник общего проекта, чужой чат и офлайн устройства
+const locked = () => K.state === 'locked';
+const limited = () => K.state === 'limit';
+
+// ===== Общие куски =====
+function emptyState(icon, title, text, action, o = {}) {
+  const a = action ? `<button class="t ${o.err ? 'soft' : 'primary'}" ${o.act ? `data-act="${o.act}"` : ''} style="margin-top:var(--sp-sm)">${o.err ? ic('refresh', 'sm') : ic(o.icon || 'plus', 'sm')}${action}</button>` : '';
+  return `<div class="empty ${o.compact ? 'compact' : ''}"><div class="eic ${o.err ? 'err' : ''}">${ic(icon)}</div>
+    <div class="vstack" style="gap:var(--sp-xxs); align-items:center"><h4>${title}</h4><p>${text}</p></div>${a}</div>`;
+}
+const skRows = n => `<div aria-busy="true" aria-label="Загрузка">${Array.from({ length: n }, () => `<div class="skrow" style="min-height:56px">
+    <span class="sk" style="width:20px; height:20px; border-radius:var(--r-max)"></span><span class="vstack grow" style="gap:var(--sp-xs)"><span class="sk" style="height:12px; width:70%"></span><span class="sk" style="height:10px; width:45%"></span></span></div>`).join('')}</div>`;
+const errBody = what => emptyState('alert', 'Не удалось загрузить', `${what} Проверьте связь и повторите.`, 'Повторить', { err: true, act: 'retry' });
+const lockNote = t => `<div class="gnote" data-lock style="padding-top:var(--sp-xs)">${ic('lock', 'xs')}<span>${t}</span></div>`;
+const row48 = (icon, text, tail, attrs = '', cls = '') => `<button class="row r48 ${cls}" ${attrs}><span class="lead-ic">${ic(icon, 'sm')}</span><span class="grow ell" style="font-size:var(--fs-md)">${text}</span>${tail ?? `<span class="muted" style="display:inline-flex">${ic('right', 'sm')}</span>`}</button>`;
+const swRow = (act, on, icon, label, sub, dis) => `<button class="row r56" role="switch" aria-checked="${!!on}" data-act="${act}" ${dis ? 'aria-disabled="true" disabled' : ''}><span class="lead-ic">${ic(icon, 'sm')}</span>
+    <span class="vstack grow" style="gap:var(--sp-xxs); min-width:0"><span class="ell" style="font-size:var(--fs-md)">${label}</span><span class="sub ell">${sub}</span></span><span class="swt"><i></i></span></button>`;
+const radioMark = on => `<span class="pinv">${on ? ic('check', 'sm') : ''}</span>`;
+const segs = (act, opts, cur, label) => `<div class="seg" role="group" aria-label="${label}">${opts.map(([k, l, a]) => `<button aria-pressed="${cur === k}" data-act="${act}" data-v="${k}" ${a ? `aria-label="${a}"` : ''}>${l}</button>`).join('')}</div>`;
+
+// ===== Шапка чата (как в «Чате Г»): аватар — текущий собеседник =====
+function hdr() {
+  const sub = K.running ? `<span class="hstack hsub" style="gap:var(--sp-xs)"><span class="spin sm" aria-hidden="true"></span><span class="ell">думает · 0:42</span></span>`
+    : `<span class="hstack hsub" style="gap:var(--sp-xxs)"><span class="ell">AI Home · ${persona().name}</span>${ic('down', 'xs')}</span>`;
+  return `<div class="hdr">${btn('back', 'Назад', 'toast', '', 'data-v="«Назад» — в «Чаты», как в «Чате Г»"')}
+    <button class="t grow" data-act="toast" data-v="Карман с чатами проекта — как в «Чате Г»" aria-label="Чаты проекта — открыть карман" style="justify-content:flex-start; padding:0 var(--sp-xs); gap:var(--sp-sm); min-width:0; flex:1 1 auto">
+      <span data-hav>${av(persona(), 32)}</span><span class="vstack grow" style="text-align:left; gap:var(--sp-xxs); min-width:0"><span class="htitle ell">Шапка чата: вариант D</span>${sub}</span></button>
+    <button class="chip ctxchip" data-act="toast" data-v="«Контекст и расход» — шторка «Чата Г»" aria-label="Контекст занят на 53 %: расход и модель"><span><i class="mring" style="--p:53"></i><b>53%</b></span></button>
+    ${btn('more', 'Меню чата', 'toast', '', 'data-v="Меню чата — как в «Чате Г»"')}${btn('pright', 'Панели чата', 'toast', '', 'data-v="Панели — Файлы · Задачи · Изменения · Контекст"')}</div>`;
+}
+
+// ===== Лента под композером: короткий разговор; пусто — настройки нового чата и подсказки =====
+function feed() {
+  const st = K.state;
+  if (st === 'loading') return `<div class="scroll" data-feed="loading"><div class="sk-msg" aria-busy="true" aria-label="Загрузка"><span class="sk" style="height:36px; width:60%; align-self:flex-end; border-radius:var(--r-xxl)"></span><span class="sk" style="height:72px; width:88%; border-radius:var(--r-xxl)"></span></div></div>`;
+  if (st === 'error') return `<div class="scroll" data-feed="error">${errBody('Лента не загрузилась.')}</div>`;
+  if (st === 'empty') return `<div class="scroll" data-feed="empty">${emptyState('chat', 'О чём поговорим?', `${persona().name} видит проект AI Home. Настройки нового чата — ниже, модель и собеседник — в чипе «Чем».`, null)}
+    <div class="cap">Новый чат</div><div class="list" data-newchat>${row48('clock', 'Срок жизни', '<span class="tm">без срока</span>', 'data-act="toast" data-v="Срок — список: час, сутки, неделя"')}${row48('book', 'Не писать в историю решений', '<span class="tm">выкл</span>', 'data-act="toast" data-v="Досье — тумблер, как на десктопе"')}${row48('flag', 'Теги', '<span class="tm">нет</span>', 'data-act="toast" data-v="Теги — шторка выбора"')}</div>
+    <div class="starters" style="padding-top:var(--sp-md)">${['Собери экран по макету', 'Разбери, почему упала сборка'].map(s => `<button class="t lg soft" data-act="starter" data-v="${s}">${ic('spark', 'sm')}${s}</button>`).join('')}</div></div>`;
+  const tail = K.sent.map(t => `<div class="msg-u">${t}</div>`).join('') + (K.running ? `<div class="plaque"><span class="spin sm" aria-hidden="true"></span><span>${persona().name} думает…</span></div>` : '')
+    + (K.stopped ? `<div class="svc">${ic('stop', 'xs')}<span>Ход остановлен</span></div>` : '');
+  return `<div class="scroll" data-feed="full"><div class="feed"><div class="msg-u">Собери шапку чата на 360</div>
+    <div class="amsg"><div class="who">${av(persona(), 24)}<span>${persona().name}</span></div><div class="msg-a">Готово: три варианта шапки, чип расхода ушёл в меню. Кадры 360 и 390 — в обеих темах.</div></div>${tail}</div></div>`;
+}
+
+// ===== Композер =====
+function ctxRow() {
+  const p = persona(), m = model(), shortM = m.v ? m.short : MBY['gpt-strong'].short, tier = m.v ? m.tier : 'strong';
+  const obj = K.obj ? 'шапка-v2.png' : '';
+  return `<div class="ctxrow"><div class="hstack hscroll" role="group" aria-label="Строка контекста">
+      <button class="chip" data-act="ov" data-v="where" aria-label="Где: AI Home, ветка ${K.branch}"><span>Где <b data-where style="max-width:56px">${K.tree ? 'worktree' : K.branch.split('/').pop()}</b></span></button>
+      <button class="chip" data-act="toast" data-v="«С чем» — панель «Контекст» чата" aria-label="С чем: ${obj || 'ничего не выбрано'}"><span>С чем ${obj ? '<span class="pic mini" data-with style="width:20px; height:20px; border-radius:var(--r-sm)"></span>' : '<b data-with>—</b>'}</span></button>
+      <button class="chip" data-act="exec" data-v="model" data-exec aria-label="Чем отвечает: ${p.name}, ${m.name}${K.effort && !m.noEffort ? `, усилие ${EFFNAME[K.effort]}` : ''}"><span>Чем <span data-cav>${av(p, 20)}</span>${ic(TIER[tier][0], 'xs tier')}<b data-model>${shortM}</b>${ic('down', 'xs')}</span></button></div></div>`;
+}
+function pills() {
+  const ps = [];
+  // Пилюля механики (ModePill десктопа): тело открывает настройки, крестик 40 снимает механику
+  const tm = K.mech && MBYID[K.mech];
+  if (tm) ps.push(`<span class="mpill" data-mpill><button class="chip" aria-pressed="true" data-act="ovfull" data-v="team" aria-label="Механика «${tm.name}»${K.tp.length ? `, участников: ${K.tp.length}` : ''}: настройки"><span>${ic(tm.icon, 'xs')}${tm.short}${K.tp.length ? `<span class="pcount">${K.tp.map(v => PBY[v].who).join('')}</span>` : ''}</span></button>${btn('x', `Снять механику «${tm.name}»`, 'setmech', 'mx', `data-v="" ${locked() ? 'disabled' : ''}`)}</span>`);
+  if (K.loop) ps.push(`<button class="chip" aria-pressed="true" data-act="ovfull" data-v="plus" aria-label="Цикл «до готово», итерация 1 из 5: настроить"><span>${ic('refresh', 'xs')}Цикл 1/5</span></button>`);
+  if (K.tree) ps.push(`<button class="chip" aria-pressed="true" data-act="ovfull" data-v="plus" aria-label="Отдельное дерево включено: настроить"><span>${ic('branch', 'xs')}Дерево</span></button>`);
+  if (K.voicePaused) ps.push(`<button class="chip" aria-pressed="true" data-act="toast" data-v="Голосовой режим: ответы озвучиваются" aria-label="Голосовой режим включён"><span>${ic('volume', 'xs')}Голос</span></button>`);
+  return ps.length ? `<div class="pills hstack hscroll" role="group" aria-label="Включённые механики" data-pills>${ps.join('')}</div>` : '';
+}
+function composer() {
+  const lk = locked();
+  const notice = lk ? `<div class="notice warn" data-lock>${ic('wifioff', 'sm')}<span class="grow">Устройство «Домашний ПК» не в сети — отправка недоступна</span>${btn('refresh', 'Проверить снова', 'toast', '', 'data-v="Устройство всё ещё не в сети"')}</div>`
+    : limited() ? `<div class="notice danger" data-limit>${ic('alert', 'sm')}<span class="grow">5 ч: лимит исчерпан, идёт перерасход. Сброс в 14:00.</span><button class="t" data-act="tolocal">Сменить</button></div>` : '';
+  if (K.rec) return `${notice}<div class="composer" data-composer="rec"><div class="recrow">${btn('x', 'Отменить запись', 'recstop', '', 'data-v="cancel"')}<span class="recdot" aria-hidden="true"></span>
+      <span style="font-size:var(--fs-sm); color:var(--c-text-primary)">0:07</span><span class="wave" aria-hidden="true">${[30, 55, 80, 45, 65, 90, 40, 70, 50, 85, 35, 60, 95, 45, 70, 30].map(h => `<i style="height:${h}%"></i>`).join('')}</span>
+      <button class="t icon primary" data-act="recstop" data-v="done" aria-label="Готово: распознать" title="Готово: распознать">${ic('check')}</button></div>
+    <div class="recnote">Говорите — текст ляжет в поле, отправите сами. Крестик — без следа.</div></div>`;
+  const warn = K.warn && !lk && !limited() ? `<button class="limrow" data-act="ov" data-v="limitinfo" aria-label="Лимит подписки: 5 часов, занято 81 %, подробнее"><span class="bar"><i style="width:81%"></i></span><span>5 ч: 81 % · сброс в 14:00</span></button>` : '';
+  const slash = K.draft.startsWith('/') && !K.draft.includes(' ') ? `<div class="list" role="listbox" aria-label="Скиллы" data-slash style="border-radius:var(--r-xxl) var(--r-xxl) 0 0; border-top:0">${SKILLS.filter(s => s[0].includes(K.draft.slice(1))).map(([k, d]) =>
+      `<button class="row r48" role="option" data-act="skill" data-v="${k}"><span class="lead-ic" style="font-family:var(--font-mono); font-weight:700">/</span><span class="grow ell" style="font-size:var(--fs-md)">${k} <span class="tm">· ${d}</span></span></button>`).join('') || `<div class="gnote" style="padding:var(--sp-md) var(--sp-lg)">Скилла «${esc(K.draft.slice(1))}» нет</div>`}</div>` : '';
+  const acts = K.obj ? `<div class="acts hstack hscroll" role="group" aria-label="Действия с картинкой">${ACTS.map(([k, l]) => `<button class="chip" data-act="cact" data-v="${k}" aria-pressed="${K.act === k}"><span>${l}</span></button>`).join('')}</div>` : '';
+  const atts = K.atts.length ? `<div class="atts">${K.atts.map((a, i) => `<span class="attc">${a.img ? '<span class="pic mini" aria-hidden="true"></span>' : `<span class="lead-ic">${ic('file', 'sm')}</span>`}<span class="ell">${a.n}</span>${btn('x', `Убрать вложение ${a.n}`, 'unatt', '', `data-v="${i}"`)}</span>`).join('')}</div>` : '';
+  const ph = K.act ? 'Что поменять? Можно отправить пустым' : K.mech ? MBYID[K.mech].ph : K.mode === 'plan' ? 'Опишите задачу — сначала придёт план' : `Напишите ${persona() === NOBODY ? 'сообщение' : persona().name === 'Майя' ? 'Майе' : persona().name}…`;
+  const can = !lk && (!!K.draft.trim() || K.atts.length > 0 || NOTOPIC.includes(K.mech) || !!K.act);
+  const act = ACTS.find(a => a[0] === K.act);
+  const send = K.running && !K.draft.trim() ? `<button class="t icon stop" data-act="stop" aria-label="Остановить ход" title="Остановить ход">${ic('stop')}</button>`
+    : act ? `<button class="t primary run" data-act="send" aria-label="Запустить «${act[1]}» за ${act[2]}" ${can ? '' : 'disabled'}>Запустить · ${act[2]}</button>`
+    : `<button class="t icon primary" data-act="send" aria-label="${K.running ? 'Отправить следом' : 'Отправить'}" title="${K.running ? 'Отправить следом' : 'Отправить'}" ${can ? '' : 'disabled'}>${ic('up')}</button>`;
+  const md = MBYK[K.mode], dot = K.loop || K.tree;
+  // «Обсудить с командой» — постоянная кнопка 40 сразу за «+»: видна без «+», шторка в один тап.
+  // Выбрана механика — кнопка залита accentLight и несёт значок механики (пара к пилюле над полем)
+  const tm = K.mech && MBYID[K.mech];
+  const team = `<button class="t icon teambtn" data-team data-act="ovfull" data-v="team" aria-haspopup="dialog" aria-pressed="${!!tm}" aria-label="${tm ? `Обсудить с командой: выбрана «${tm.name}»` : 'Обсудить с командой'}" title="Обсудить с командой">${ic(tm ? tm.icon : 'users')}</button>`;
+  return `${notice}<div class="composer" data-composer="${K.running ? 'run' : 'idle'}">${slash}${ctxRow()}${warn}${pills()}${acts}${atts}
+    <textarea class="cin" rows="1" data-input="draft" placeholder="${ph}" aria-label="Сообщение" ${lk ? 'disabled' : ''}>${esc(K.draft)}</textarea>
+    <div class="hstack cbar"><span class="bwrap">${btn('plus', dot ? 'Добавить и ход · есть включённые' : 'Добавить и ход', 'ov', '', 'data-v="plus"')}${dot ? '<span class="dotb" aria-hidden="true"></span>' : ''}</span>${team}
+      <button class="t modebtn ${K.mode === 'bypass' ? 'danger' : ''} ${act ? 'compact' : ''}" data-act="ov" data-v="mode" data-mode aria-label="Режим прав: ${md[1]}${K.allow.length ? `, без вопроса: ${K.allow.length}` : ''}">${ic(md[3], 'sm')}<span class="ell" data-mode-label>${md[1]}</span>${ic('down', 'xs')}</button>
+      <span class="grow"></span>${btn('headset', 'Разговор без рук', 'toast', '', 'data-v="Разговор без рук — отдельный экран «Чата Г»"')}${btn('mic', 'Голосовой ввод', 'recstart', '', lk ? 'disabled' : '')}${send}</div></div>`;
+}
+
+// ===== Шторки =====
+// «Чем отвечает»: вкладки Модель · Собеседник (· Медиа, если есть основной объект)
+function execTabs() {
+  const t = [['model', 'Модель'], ['persona', 'Собеседник']];
+  if (K.obj) t.push(['media', 'Медиа']);
+  return `<div class="tabs3" role="tablist" aria-label="Чем отвечает"><div class="seg">${t.map(([k, l]) => `<button role="tab" aria-selected="${K.tab === k}" aria-pressed="${K.tab === k}" data-act="tab" data-v="${k}">${l}</button>`).join('')}</div></div>`;
+}
+function execTop() {
+  const p = persona(), m = model(), real = m.v ? m : MBY['gpt-strong'];
+  return `<div class="sumrow" data-summary>${av(p, 40)}<span class="vstack grow" style="gap:var(--sp-xxs); min-width:0"><span class="ell" style="font-size:var(--fs-md); font-weight:600; color:var(--c-text-heading)">${p.name}</span>
+    <span class="hstack tm" style="gap:var(--sp-xs); min-width:0">${ic(TIER[real.tier][0], 'xs')}<span class="ell">${m.v ? m.name : `По умолчанию · ${real.name}`}${m.noEffort ? '' : ` · усилие ${EFFNAME[K.effort].toLowerCase()}`}</span></span></span></div>${execTabs()}`;
+}
+function searchField(key, ph) {
+  return `<div style="padding:0 var(--sp-lg) var(--sp-sm); flex:none"><label class="field">${ic('search', 'sm')}<input type="search" data-input="${key}" value="${esc(K[key])}" placeholder="${ph}" aria-label="${ph}">${K[key] ? btn('x', 'Очистить поиск', 'qclear', '', `data-v="${key}"`) : ''}</label></div>`;
+}
+function modelBody() {
+  const st = K.state, lk = locked(), lim = limited();
+  if (st === 'loading') return skRows(5);
+  if (st === 'error') return errBody('Список моделей не загрузился.');
+  const q = K.q.trim().toLowerCase();
+  const fit = m => (K.tierF === 'all' || m.tier === K.tierF) && (!q || (m.name + ' ' + PROV[m.prov] + ' ' + m.desc).toLowerCase().includes(q));
+  const tiers = `<div class="hstack hscroll" role="group" aria-label="Тир" style="padding:0 var(--sp-lg) var(--sp-xs)">${[['all', 'Все'], ['strong', 'Сильные'], ['medium', 'Универсальные'], ['light', 'Лёгкие']].map(([k, l]) =>
+    `<button class="chip" data-act="tier" data-v="${k}" aria-pressed="${K.tierF === k}"><span>${k === 'all' ? '' : ic(TIER[k][0], 'xs')}${l}</span></button>`).join('')}</div>`;
+  const row = m => {
+    const on = K.model === m.v, dis = lk;
+    const lim2 = lim && m.prov === 'gpt';
+    return `<button class="row r56" role="radio" aria-checked="${on}" data-act="setmodel" data-v="${m.v}" data-tier="${m.tier}" data-prov="${m.prov}" ${dis ? 'aria-disabled="true" disabled' : ''} style="${on ? 'background:var(--c-bg-selected)' : ''}">
+      <span class="lead-ic">${ic(m.v ? TIER[m.tier][0] : 'spark', 'sm')}</span>
+      <span class="vstack grow" style="gap:var(--sp-xxs); min-width:0"><span class="hstack" style="gap:var(--sp-xs); min-width:0"><span class="ell" style="font-size:var(--fs-md); ${on ? 'font-weight:600; color:var(--c-text-heading)' : ''}">${m.name}</span><span class="wb">${m.win}</span></span>
+        <span class="${on ? 'desc' : 'sub ell'}">${m.v ? `${TIER[m.tier][1]}${on ? ` · ${m.desc}` : ''}` : m.desc}</span></span>
+      ${lim2 ? '<span class="ftag tone-danger" data-limit>лимит</span>' : ptag(m.price)}${radioMark(on)}</button>`;
+  };
+  const shown = MODELS.filter(fit);
+  let out = '';
+  if (lk) out += lockNote('Модель выбирает владелец проекта — список только для чтения');
+  else out += `<div class="gnote" data-freeze>${ic('lock', 'xs')}<span>Правки цепочек — только для новых чатов</span></div>`;
+  if (lim) out += `<div class="notice danger inset" data-limit>${ic('alert', 'sm')}<span class="grow">Подписка GPT: лимит 5 ч исчерпан до 14:00. Локальная — бесплатно.</span></div>`;
+  out += searchField('q', 'Модель, провайдер или тир') + tiers;
+  if (!shown.length) return out + `<div data-empty>${emptyState('search', 'Ничего не нашлось', K.q ? `Нет моделей по «${esc(K.q)}»${K.tierF !== 'all' ? ' в этом тире' : ''}.` : 'В этом тире моделей нет.', 'Сбросить поиск', { act: 'qreset', icon: 'refresh' })}</div>`;
+  for (const pk of ['default', 'gpt', 'claude', 'local']) {
+    const ms = shown.filter(m => pk === 'default' ? !m.v : m.v && m.prov === pk);
+    if (!ms.length) continue;
+    if (pk !== 'default') out += `<div class="cap ${pk === 'gpt' ? 'acc' : ''}">${PROV[pk]}</div>${pk !== 'gpt' ? `<div class="gnote" data-move>${ic('arrow', 'xs')}<span>Перенесёт чат к ${pk === 'local' ? 'другой модели' : PROV[pk]} — контекст сохранится</span></div>` : ''}`;
+    out += `<div class="list" role="radiogroup" aria-label="${pk === 'default' ? 'По умолчанию' : PROV[pk]}" ${pk === 'default' ? 'style="margin-top:var(--sp-xs)"' : ''}>${ms.map(row).join('')}</div>`;
+  }
+  // Усилие — подвал модели: только у провайдеров с усилием
+  const real = model().v ? model() : MBY['gpt-strong'];
+  out += `<div class="cap">Усилие</div>` + (real.noEffort
+    ? `<div class="gnote" data-noeffort>${ic('info', 'xs')}<span>У ${real.name} усилия нет — уровень выбирает модель</span></div>`
+    : `<div class="efft" style="padding:0 var(--sp-lg) var(--sp-xs)">${segs('effort', EFFORTS.map(([k, l]) => [k, ebars(k), `Усилие: ${l}`]), K.effort, 'Усилие: быстрее ↔ умнее')}</div>
+      <div class="hstack effcap"><span class="grow" data-effort-label><b>${EFFNAME[K.effort]}</b>${K.effort ? ` — ${EFFORTS.find(e => e[0] === K.effort)[2]}` : ' — уровень выбирает CLI'}</span>
+        <button class="t" data-act="effort" data-v="" ${lk || !K.effort ? 'disabled' : ''}>Сбросить</button></div>`);
+  return out;
+}
+function personaBody() {
+  const st = K.state, lk = locked();
+  if (st === 'loading') return skRows(5);
+  if (st === 'error') return errBody('Список собеседников не загрузился.');
+  if (st === 'empty') return `<div data-empty>${emptyState('users', 'Персон пока нет', 'Чат идёт без собеседника. Персону можно завести в «Персонах» — она появится здесь.', 'Создать персону', { act: 'toast' })}</div>`;
+  const g = K.gsel, q = K.pq.trim().toLowerCase();
+  const fit = p => !q || (p.name + ' ' + p.role).toLowerCase().includes(q);
+  const row = p => {
+    if (g) { const on = g.includes(p.v); return `<button class="row r56" role="checkbox" aria-checked="${on}" data-act="gpick" data-v="${p.v}">${av(p, 32)}<span class="vstack grow" style="gap:var(--sp-xxs); min-width:0"><span class="ell" style="font-size:var(--fs-md)">${p.name}</span><span class="sub ell">${p.role}</span></span><span class="cbox ${on ? 'on' : ''}">${on ? ic('check', 'xs') : ''}</span></button>`; }
+    const on = K.persona === p.v;
+    return `<button class="row r56" role="radio" aria-checked="${on}" data-act="setpersona" data-v="${p.v}" ${lk ? 'aria-disabled="true" disabled' : ''} style="${on ? 'background:var(--c-bg-selected)' : ''}">${av(p, 32)}<span class="vstack grow" style="gap:var(--sp-xxs); min-width:0"><span class="ell" style="font-size:var(--fs-md); ${on ? 'font-weight:600; color:var(--c-text-heading)' : ''}">${p.name}</span><span class="sub ell">${p.role}</span></span>${radioMark(on)}</button>`;
+  };
+  let out = lk ? lockNote('Собеседника меняет автор чата или владелец проекта') : '';
+  if (g) out += `<div class="gnote acc" data-group>${ic('users', 'xs')}<span>Групповой чат: отметьте двух и больше</span></div>`;
+  out += searchField('pq', 'Имя или роль');
+  if (!g && !q) out += `<div class="list" role="radiogroup" aria-label="Без собеседника" style="margin-top:var(--sp-xs)"><button class="row r56" role="radio" aria-checked="${!K.persona}" data-act="setpersona" data-v="" ${lk ? 'aria-disabled="true" disabled' : ''}>${av(NOBODY, 32)}<span class="vstack grow" style="gap:var(--sp-xxs)"><span style="font-size:var(--fs-md)">Без собеседника</span><span class="sub">обычный ассистент проекта</span></span>${radioMark(!K.persona)}</button></div>`;
+  const shown = PERSONAS.filter(p => fit(p) && !(g && p.agent));
+  if (!shown.length) return out + `<div data-empty>${emptyState('search', 'Никого не нашлось', `Нет собеседника по «${esc(K.pq)}».`, 'Сбросить поиск', { act: 'pqreset', icon: 'refresh' })}</div>`;
+  for (const grp of ['Команда проекта', 'Глобальные', 'Агенты AI']) {
+    const ps = shown.filter(p => p.grp === grp);
+    if (ps.length) out += `<div class="cap">${grp}</div><div class="list" role="${g ? 'group' : 'radiogroup'}" aria-label="${grp}">${ps.map(row).join('')}</div>`;
+  }
+  return out;
+}
+function personaFoot() {
+  if (!['full', 'limit'].includes(K.state)) return '';
+  const g = K.gsel;
+  return g ? `<div class="sheetfoot hstack" style="gap:var(--sp-sm)"><button class="t lg soft" data-act="gcancel">Отмена</button><button class="t lg primary grow" data-act="gcreate" ${g.length < 2 ? 'disabled' : ''}>Создать групповой чат${g.length ? ` (${g.length})` : ''}</button></div>`
+    : `<div class="sheetfoot"><button class="t lg soft block" data-act="gstart">${ic('users', 'sm')}Групповой чат…</button></div>`;
+}
+function mediaBody() {
+  const st = K.state, lk = locked();
+  if (st === 'loading') return skRows(4);
+  if (st === 'error') return errBody('Список поставщиков не загрузился.');
+  if (st === 'empty') return `<div data-empty>${emptyState('image', 'Нечем выполнить', 'У картинки нет подключённых поставщиков. Локальная модель появится, когда админ её включит.', null)}</div>`;
+  let out = lk ? lockNote('Поставщика медиа выбирает владелец проекта') : '';
+  if (limited()) out += `<div class="notice info inset" data-limit>${ic('info', 'sm')}<span class="grow">Лимит подписки чата на медиа не влияет: поставщики платятся отдельно.</span></div>`;
+  out += `<div class="cap">Чем выполнить «шапка-v2.png»</div><div class="list" role="radiogroup" aria-label="Поставщик медиа">${MEDIA.map(([k, l, s, pr]) => { const on = K.media === k; return `<button class="row r56" role="radio" aria-checked="${on}" data-act="setmedia" data-v="${k}" ${lk ? 'aria-disabled="true" disabled' : ''}>
+    <span class="lead-ic">${ic(k === 'local' ? 'cpu' : k === 'auto' ? 'spark' : 'image', 'sm')}</span><span class="vstack grow" style="gap:var(--sp-xxs); min-width:0"><span class="ell" style="font-size:var(--fs-md); ${on ? 'font-weight:600' : ''}">${l}</span><span class="sub ell">${s}</span></span><span class="tm">${pr}</span>${radioMark(on)}</button>`; }).join('')}</div>
+    <div class="cap">Формат</div><div class="list">${row48('image', 'Пропорции и качество', '<span class="tm">16:9 · высокое</span>', 'data-act="toast" data-v="Формат — шторка «Формат» (ADR-025)"')}</div>`;
+  return out;
+}
+function modeBody() {
+  const st = K.state, lk = locked();
+  if (st === 'loading') return skRows(6);
+  if (st === 'error') return errBody('Режимы не загрузились.');
+  let out = lk ? lockNote('Режим зафиксирован: штаб планирует. Снимется, когда план примут') : '';
+  out += `<div class="list" role="radiogroup" aria-label="Режим прав" style="margin-top:var(--sp-xs)">${MODES.map(([k, l, d, i]) => { const on = K.mode === k, dz = k === 'bypass';
+    return `<button class="row r56 ${dz ? 'danger-row' : ''}" role="radio" aria-checked="${on}" data-act="setmode" data-v="${k}" ${lk ? 'aria-disabled="true" disabled' : ''} style="padding-top:var(--sp-sm); padding-bottom:var(--sp-sm); ${on ? 'background:var(--c-bg-selected)' : ''}">
+      <span class="lead-ic">${ic(i, 'sm')}</span><span class="vstack grow" style="gap:var(--sp-xxs); min-width:0"><span style="font-size:var(--fs-md); ${on ? 'font-weight:600' : ''}">${l}</span><span class="desc">${d}</span></span>${radioMark(on)}</button>`; }).join('')}</div>`;
+  out += `<div class="cap">Без вопроса</div>` + (K.allow.length && st !== 'empty'
+    ? `<div class="allow" data-allow>${K.allow.map((t, n) => `<span class="attc">${ic('shield', 'xs')}<span class="ell">${t}</span>${btn('x', `Снять разрешение для «${t}»`, 'unallow', '', `data-v="${n}" ${lk ? 'disabled' : ''}`)}</span>`).join('')}</div>`
+    : `<div class="gnote" data-empty style="padding-bottom:var(--sp-md)">${ic('info', 'xs')}<span>Разрешений без вопроса нет — появятся из «Разрешить всегда»</span></div>`);
+  return out;
+}
+function plusBody() {
+  const st = K.state, lk = locked();
+  if (st === 'loading') return skRows(6);
+  if (st === 'error') return errBody('Действия не загрузились.');
+  let out = `<div class="cap">В сообщение</div><div class="list">${row48('clip', 'Файл с телефона', '', 'data-act="attach" data-v="file"')}${row48('camera', 'Фото или камера', '', 'data-act="attach" data-v="img"')}
+    ${row48('term', 'Скилл', '<span class="tm mono">/</span>', 'data-act="slash"')}${row48('at', 'Упомянуть персону', '<span class="tm mono">@</span>', 'data-act="toast" data-v="Наберите @ — список персон над полем"')}</div>`;
+  out += `<div class="cap">Создать</div>` + (st === 'empty'
+    ? `<div class="gnote" data-empty style="padding-bottom:var(--sp-sm)">${ic('info', 'xs')}<span>В этом проекте нечего создавать — редакторы медиа выключены</span></div>`
+    : `<div class="list">${row48('image', 'Картинка', '', 'data-act="toast" data-v="Черновик «Новая картинка» — основной объект"')}${row48('music', 'Звук', '', 'data-act="toast" data-v="Черновик «Новый звук»"')}${row48('film', 'Видео', '', 'data-act="toast" data-v="Сцена «Сцена 1»"')}</div>`);
+  out += `<div class="cap" data-sec="run">Ход</div><div class="list">${swRow('loop', K.loop, 'refresh', 'Цикл «до готово»', K.loop ? 'Итерация 1 из 5 · затем проверка' : 'Повторять итерациями, пока не готово', lk)}
+    ${swRow('tree', K.tree, 'branch', 'Отдельное дерево', lk ? 'Пока идёт ход, недоступно' : K.tree ? 'Включено · feat/chat-451d' : 'Чат в изолированном git worktree', lk)}
+    ${row48('lines', 'Быстрые фразы', null, 'data-act="ov" data-v="phrases"')}</div>
+    <div class="gnote" data-team-moved style="padding-top:var(--sp-xs)">${ic('users', 'xs')}<span>«Обсудить с командой» — своя кнопка рядом с «+»</span></div>
+    <div class="list" style="margin-top:var(--sp-sm)">${row48('eye', 'Что показывать в ряду', '<span class="tm">«+», команда, режим</span>', 'data-act="toast" data-v="На телефоне ряд постоянный: «+», команда, режим, разговор, микрофон, отправка"')}</div>`;
+  return out;
+}
+// Шторка «Обсудить с командой» (TeamDrawer): механики группами — значок, имя, описание, точки цены.
+// Выбор не закрывает шторку: внизу встают настройки механики, цена хода, «Снять механику» и «Готово»
+function teamBody() {
+  const st = K.state, lk = locked();
+  if (st === 'loading') return skRows(6);
+  if (st === 'error') return errBody('Механики не загрузились.');
+  let out = lk ? lockNote('Механику выбирает автор чата — в чужом чате только смотреть') : '';
+  if (limited()) out += `<div class="notice danger inset" data-limit>${ic('alert', 'sm')}<span class="grow">Лимит 5 ч исчерпан: механика пойдёт перерасходом, а ●●● жгут больше всех</span></div>`;
+  out += `<div class="gnote" style="padding-top:var(--sp-xs)">${ic('info', 'xs')}<span>Тему пишите в поле сообщения. Точки — относительная цена хода</span></div>`;
+  for (const [g, ms] of MECHS) out += `<div class="cap">${g}</div><div class="list" role="radiogroup" aria-label="${g}">${ms.map(([k]) => { const m = MBYID[k], on = K.mech === k;
+    return `<button class="row r56 mrow" role="radio" aria-checked="${on}" data-act="setmech" data-v="${k}" ${lk ? 'aria-disabled="true" disabled' : ''} style="${on ? 'background:var(--c-bg-selected)' : ''}"><span class="lead-ic" style="${on ? 'color:var(--c-accent)' : ''}">${ic(m.icon, 'sm')}</span>
+      <span class="vstack grow" style="gap:var(--sp-xxs); min-width:0"><span class="ell" style="font-size:var(--fs-md); ${on ? 'font-weight:600' : ''}">${m.name}</span><span class="sub">${m.desc}</span></span>
+      <span class="tm" aria-label="цена ${m.cost} из 3">${'●'.repeat(m.cost)}${'○'.repeat(3 - m.cost)}</span>${radioMark(on)}</button>`; }).join('')}</div>`;
+  return out;
+}
+function teamFoot() {
+  const st = K.state, lk = locked();
+  if (!K.mech || st === 'loading' || st === 'error') return '';
+  const m = MBYID[K.mech], max = MAXP[K.mech];
+  let set = '';
+  if (K.mech === 'panel') set += segs('rounds', [['1', '1 раунд'], ['2', '2 раунда'], ['3', '3 раунда']], String(K.rounds), 'Раунды панели');
+  if (K.mech === 'interview') set += segs('noop', [['quick', 'Быстро'], ['standard', 'Обычно'], ['deep', 'Глубоко']], 'standard', 'Глубина интервью');
+  if (K.mech === 'qa') set += segs('noop', [['tests', 'Тесты'], ['build', 'Сборка'], ['lint', 'Линт']], 'tests', 'Что чинить');
+  if (K.mech === 'autopilot') set += `<div class="gnote" style="padding:0">${ic('refresh', 'xs')}<span>Перед отправкой включит цикл «до готово»</span></div>`;
+  if (K.mech === 'consensus') set += `<div class="gnote" style="padding:0">${ic('info', 'xs')}<span>Интервью перед планом и тщательный режим — выключены</span></div>`;
+  if (max) {
+    const full = K.tp.length >= max;
+    set += st === 'empty'
+      ? `<div class="gnote" data-empty style="padding:0">${ic('users', 'xs')}<span>Персон в проекте пока нет — позвать некого</span></div>`
+      : `<div class="tpwrap" role="group" aria-label="Участники, до ${max}">${TEAMP.map(p => { const on = K.tp.includes(p.v), dis = lk || (!on && full);
+        return `<button class="chip" data-act="tp" data-v="${p.v}" aria-pressed="${on}" ${dis ? 'disabled' : ''} aria-label="${p.name}, ${p.role}${!on && full ? ': не больше ' + max : ''}"><span>${av(p, 20)}${p.name}</span></button>`; }).join('')}</div>`;
+    if (st !== 'empty' && full) set += `<div class="gnote" data-tplimit style="padding:0">${ic('info', 'xs')}<span>Не больше ${max} участников — снимите одного, чтобы позвать другого</span></div>`;
+    if (st !== 'empty' && !K.tp.length && K.mech === 'discuss') set += `<div class="gnote ${K.tneed ? 'warn' : ''}" data-tpneed style="padding:0">${ic('alert', 'xs')}<span>Позовите хотя бы одного — без участника дискуссия не отправится</span></div>`;
+  }
+  return `<div class="sheetfoot vstack" data-team-set style="gap:var(--sp-sm)">
+    <div class="hstack" style="gap:var(--sp-sm)"><span class="lead-ic" style="color:var(--c-accent)">${ic(m.icon, 'sm')}</span><span class="grow ell sh-sub">${m.name}</span><span class="tm" data-cost>${costOf(m.id)}</span></div>
+    ${set}
+    <div class="hstack" style="gap:var(--sp-sm)"><button class="t lg soft" data-act="setmech" data-v="" ${lk ? 'disabled' : ''}>${ic('x', 'sm')}Снять механику</button><button class="t lg primary" data-act="ov-close" style="flex:1 1 auto">Готово</button></div></div>`;
+}
+function phrasesBody() {
+  const st = K.state;
+  if (st === 'loading') return skRows(4);
+  if (st === 'error') return errBody('Фразы не загрузились.');
+  if (st === 'empty') return `<div data-empty>${emptyState('lines', 'Фраз пока нет', 'Готовое сообщение уходит одним нажатием, черновик в поле не трогается.', 'Добавить фразу', { act: 'toast' })}</div>`;
+  return PHRASES.map(([s, xs]) => `<div class="cap">${s}</div><div class="phr">${xs.map(x => `<button class="t lg soft" data-act="phrase" data-v="${x}" ${locked() ? 'disabled' : ''}>${ic('up', 'sm')}${x}</button>`).join('')}</div>`).join('');
+}
+function limitBody() {
+  if (K.state === 'loading') return skRows(3);
+  if (K.state === 'error') return errBody('Расход не загрузился.');
+  return `<div class="hstack" style="gap:var(--sp-lg); padding:var(--sp-sm) var(--sp-lg) var(--sp-md)"><span class="ring" style="--p:81"><b>81%</b></span>
+      <span class="vstack" style="gap:var(--sp-xxs)"><span style="font-size:var(--fs-md); color:var(--c-text-heading); font-weight:600">Окно 5 часов</span><span class="tm">сброс в 14:00 · неделя: 34 %</span></span></div>
+    <div class="gnote">${ic('info', 'xs')}<span>Лимит не останавливает отправку: дальше идёт перерасход</span></div>
+    <div class="list" style="margin-top:var(--sp-sm)">${row48('cpu', 'Перейти на локальную модель', ptag('free'), 'data-act="tolocal"')}${row48('chart', 'Расход по чатам', null, 'data-act="toast" data-v="Аналитика расхода — в «Ещё»"')}</div>`;
+}
+function whereBody() {
+  if (K.state === 'loading') return skRows(3);
+  if (K.state === 'error') return errBody('Ветки не загрузились.');
+  return `<div class="cap">Проект</div><div class="list">${row48('folder', 'AI Home', '<span class="tm">сменить</span>', 'data-act="toast" data-v="Смена проекта — список проектов"')}</div>
+    <div class="cap">Ветка</div><div class="list" role="radiogroup" aria-label="Ветка">${['master', 'feat/mobile-unified-ui'].map(b => `<button class="row r48" role="radio" aria-checked="${K.branch === b}" data-act="branch" data-v="${b}" ${locked() ? 'aria-disabled="true" disabled' : ''}><span class="lead-ic">${ic('branch', 'sm')}</span><span class="grow ell" style="font-size:var(--fs-md)">${b}</span>${radioMark(K.branch === b)}</button>`).join('')}</div>
+    <div class="list" style="margin-top:var(--sp-sm)">${swRow('tree', K.tree, 'branch', 'Отдельное дерево', 'тот же тумблер, что в «+» → «Ход»', locked())}</div>`;
+}
+const OV = {
+  exec: { title: 'Чем отвечает', h: 'full', top: execTop, body: () => K.tab === 'persona' ? personaBody() : K.tab === 'media' && K.obj ? mediaBody() : modelBody(), foot: () => K.tab === 'persona' ? personaFoot() : '' },
+  mode: { title: 'Режим прав', h: 'full', body: modeBody },
+  plus: { title: 'Добавить и ход', h: 'half', body: plusBody },
+  team: { title: 'Обсудить с командой', h: 'full', body: teamBody, foot: teamFoot },
+  phrases: { title: 'Быстрые фразы', h: 'half', body: phrasesBody, act: () => btn('edit', 'Править набор фраз', 'toast', '', 'data-v="Правка набора — экран «Быстрые фразы»"') },
+  limitinfo: { title: 'Лимит подписки', h: 'half', body: limitBody },
+  where: { title: 'Где работаем', h: 'half', body: whereBody },
+};
+const DLG = { bypass: { q: 'Включить «Без ограничений»?', p: 'Агент выполнит любое действие без запроса: удаление файлов, git push, сеть. Режим держится до смены вручную.', ok: 'Включить', done: 'Режим «Без ограничений» включён' } };
+
+// ===== Экраны и слои витрины =====
+// Поля: group, title, preset (состояние композера), ov/tab/ovH (открытая шторка), dlg, spec[6]
+const SPECK = ['Было на десктопе', 'Где живёт на телефоне', 'Как открывается', 'Что меняется', 'Компонент', 'Пусто · недоступно · лимит'];
+const E = {
+  idle: { group: 'Композер', title: 'Пустой', preset: {},
+    spec: ['Карточка ввода с губой: слева режим прав и сворачиваемые кнопки, справа «модель · усилие» и собеседник, «⋯» — свёрнутое (Composer.tsx:3014–3094).',
+      'Одна карточка над лентой: строка контекста «Где · С чем · Чем», поле, нижний ряд: «+», «Обсудить с командой», режим прав, разговор без рук, микрофон, отправка.',
+      'Всегда на экране чата; поле — тапом, клавиатура поднимает карточку целиком.',
+      'Пустое поле — «Отправить» неактивна; подсказка поля называет собеседника («Напишите Майе…»).',
+      'Composer (переиспользуем), ContextRowView — чипы строки контекста; новое — чип «Чем» с аватаром собеседника и значком тира.',
+      'Пусто: лента «О чём поговорим?» с настройками нового чата (NewChatSetup) и подсказками. Недоступно: плашка офлайна, поле и отправка выключены. Лимит: красная плашка над карточкой, отправка не блокируется.'] },
+  typed: { group: 'Композер', title: 'С текстом', preset: { draft: 'Собери шапку на 390 и сними кадры в обеих темах' },
+    spec: ['Поле растёт до потолка, Enter — отправить, Shift+Enter — строка, ↑/↓ — история своих реплик (Composer.tsx:1613, 1742).',
+      'То же поле; растёт до пяти строк, дальше прокрутка внутри.',
+      'Набор текста; Enter на телефоне — перевод строки, отправка только кнопкой.',
+      '«Отправить» становится акцентной; «/» в начале открывает список скиллов над карточкой.',
+      'Composer, textarea.cin; новое — нет.',
+      'Пусто: кнопка серая. Недоступно: поле выключено. Лимит: текст можно отправить, плашка лишь предупреждает.'] },
+  attach: { group: 'Композер', title: 'С вложением', preset: { draft: 'Вот эскиз и замечания', atts: [{ n: 'эскиз-шапки.png', img: true }, { n: 'замечания-андрея.md' }] },
+    spec: ['Чипы вложений над полем, тип файла плиткой, середина имени — многоточием; перетаскивание файла на карточку (Composer.tsx:2911–2935, 2854).',
+      'Ряд чипов вложений над полем внутри карточки; у каждого крестик 40.',
+      '«+» → «Файл с телефона» или «Фото или камера»; перетаскивания на телефоне нет.',
+      'С вложением отправка активна даже без текста.',
+      'Chip с onRemove (переиспользуем), FileTypeTile; новое — нет.',
+      'Пусто: ряда нет. Недоступно: вложения видны, отправка выключена. Лимит: как обычно.'] },
+  running: { group: 'Композер', title: 'Идёт ход: «Стоп»', preset: { running: true, sent: ['Собери шапку на 390'] },
+    spec: ['Во время хода «Отправить» превращается в «Остановить», а с текстом в поле остаётся «Отправить» — реплика встаёт следом (Composer.tsx:2519, 2548).',
+      'Та же кнопка справа в нижнем ряду; статус хода — в шапке «думает · 0:42».',
+      'Само: после отправки.',
+      'Пустое поле — «Стоп»; появился текст — снова «Отправить следом»; стоп кладёт плашку «Ход остановлен».',
+      'stopButton/sendButton Composer (переиспользуем); новое — нет.',
+      'Пусто: «Стоп». Недоступно: «Стоп» работает и офлайн — останавливает хост. Лимит: как обычно.'] },
+  warn: { group: 'Композер', title: 'Лимит близко', preset: { warn: true },
+    spec: ['Полоска лимита по кромке карточки при 80 %+, подробности — наведением; исчерпан — красная плашка над карточкой (Composer.tsx:2866, 2802).',
+      'Строка-кнопка 40 под строкой контекста: тонкая полоса и «5 ч: 81 % · сброс в 14:00».',
+      'Тап по строке — шторка «Лимит подписки».',
+      'Ничего не блокирует; из шторки — переход на локальную модель.',
+      'RateStripe → новая строка-кнопка limrow; RateLimitNotice (переиспользуем).',
+      'Исчерпан — состояние «Лимит»: красная плашка с «Сменить». Недоступно: плашка офлайна важнее, полоски нет.'] },
+  object: { group: 'Композер', title: 'С основным объектом', preset: { obj: true, act: 'var' },
+    spec: ['Чипы действий вида над полем, метка режима действия и кнопка запуска с ценой (ComposerActionRow, Composer.tsx:2953, 2985).',
+      'Ряд чипов действий над полем; «С чем» называет объект; в шторке «Чем» появляется вкладка «Медиа».',
+      'Объект выбирают в ленте («Работать с этим») или в панели «Контекст».',
+      'Выбранное действие меняет подсказку поля и кнопку: «Запустить · 3 ₽».',
+      'ComposerActionRow, useActionRun (переиспользуем); новое — нет.',
+      'Пусто: объекта нет — ряда нет. Недоступно: чипы видны, запуск выключен. Лимит подписки на медиа не влияет.'] },
+  pills: { group: 'Композер', title: 'Включены механики', preset: { loop: true, tree: true, mech: 'review', voicePaused: true },
+    spec: ['Пилюли механики, КР и цикла в губе; голосовой режим на паузе — строкой над полем (Composer.tsx:1923, 1994, 2019, 2901).',
+      'Ряд пилюль над полем: механика, цикл, дерево, голос. На «+» — точка, если что-то включено.',
+      'Тап по пилюле — шторка, где её выключают («Ход» или «Обсудить с командой»); у пилюли механики свой крестик 40.',
+      'С «Ревью-консилиумом» отправка активна и с пустым полем.',
+      'TeamImplementBadge, ModePill (переиспользуем); новое — ряд pills.',
+      'Пусто: ряда нет. Недоступно: пилюли видны, «+» открывается только на чтение. Лимит: как обычно.'] },
+  slash: { group: 'Композер', title: 'Скиллы через «/»', preset: { draft: '/' },
+    spec: ['Набор «/» открывает выпадашку скиллов, «@» — упоминаний персон (SkillsDropdown, MentionsDropdown, Composer.tsx:2869, 2880).',
+      'Список над карточкой композера, прижат к её верху.',
+      'Набрать «/» или «@», либо «+» → «Скилл» / «Упомянуть персону».',
+      'Выбор подставляет «/имя » в поле; не нашлось — строка «Скилла нет».',
+      'SkillsDropdown, MentionsDropdown (переиспользуем, isMobile уже есть).',
+      'Пусто: «Скилла … нет». Недоступно: поле выключено — списка нет. Лимит: как обычно.'] },
+  rec: { group: 'Композер', title: 'Голосовой ввод', preset: { rec: true },
+    spec: ['Микрофон → строка записи с волной, крестик и «Готово» (VoiceRecordingRow, Composer.tsx:2412, 2495).',
+      'Композер целиком становится строкой записи.',
+      'Микрофон в нижнем ряду.',
+      '«Готово» кладёт распознанный текст в поле, отправка — вручную.',
+      'VoiceRecordingRow (переиспользуем).',
+      'Пусто: как обычно. Недоступно: микрофон выключен. Лимит: распознавание локальное, лимит не трогает.'] },
+  exec: { group: 'Чем отвечает', title: 'Шторка «Чем» · Модель', ov: 'exec', tab: 'model',
+    spec: ['Плашка «модель · усилие» справа в губе: меню группами по провайдеру, «По умолчанию» шапкой, цена и окно у строки, перенос чата, заморозка цепочек, ползунок усилия подвалом (ComposerModelPicker.tsx:108–228, ComposerEffortPanel).',
+      'Шторка «Чем отвечает» на весь экран, вкладка «Модель»: сводка (собеседник, модель, усилие), поиск, фильтр тира, группы GPT · Claude · Локальные, усилие подвалом.',
+      'Тап по чипу «Чем» строки контекста.',
+      'Выбор модели закрывает шторку и пишет её в чип; другой провайдер у начатого чата — тост о переносе; фильтр «Сильные/Универсальные/Лёгкие» оставляет свой тир.',
+      'ComposerModelPicker → содержимое в Sheet; ModelIcon, COST_TIER_PILL, WindowBadge, EFFORTS (переиспользуем); новое — фильтр тира и поиск.',
+      'Пусто: «Ничего не нашлось» и «Сбросить поиск». Недоступно: участнику — строка «Модель выбирает владелец проекта», строки только для чтения. Лимит: плашка и метка «лимит» у моделей GPT, бесплатная локальная рядом.'] },
+  persona: { group: 'Чем отвечает', title: 'Шторка «Чем» · Собеседник', ov: 'exec', tab: 'persona',
+    spec: ['Селектор собеседника справа в губе: «Без собеседника», группы «Команда проекта» · «Глобальные» · «Агенты AI», мультивыбор группового чата, замок в чужом чате (CompanionSelector.tsx:70–560).',
+      'Та же шторка «Чем отвечает», вкладка «Собеседник»: поиск, группы, внизу «Групповой чат…».',
+      'Чип «Чем» → вкладка «Собеседник».',
+      'Выбор меняет аватар в чипе «Чем», в шапке и в ленте; слой персоны пересоберётся со следующего хода.',
+      'CompanionSelector → содержимое в Sheet, PersonaAvatar (переиспользуем); новое — поиск.',
+      'Пусто: «Персон пока нет» и «Создать персону». Недоступно: «Собеседника меняет автор чата или владелец проекта», строки выключены. Лимит: не влияет.'] },
+  media: { group: 'Чем отвечает', title: 'Шторка «Чем» · Медиа', ov: 'exec', tab: 'media', preset: { obj: true },
+    spec: ['Чип «Чем» строки контекста — исполнитель действий вида: поставщик и модель с ценой, плюс чип «Формат» (ContextRowView.tsx, ADR-023, ADR-025).',
+      'Третья вкладка шторки «Чем отвечает», появляется только с основным объектом.',
+      'Чип «Чем» → вкладка «Медиа».',
+      'Выбор поставщика меняет цену на кнопке «Запустить»; «Пропорции и качество» — шторка формата.',
+      'ContextRowView меню «Чем выполнить» (переиспользуем модель), MediaFormatResolver на бэке; новое — нет.',
+      'Пусто: «Нечем выполнить». Недоступно: выбирает владелец, строки выключены. Лимит подписки медиа не трогает — об этом строка-пояснение.'] },
+  mode: { group: 'Режим прав', title: 'Шторка «Режим прав»', ov: 'mode',
+    spec: ['Кнопка режима слева в губе: шесть режимов MODE_META, «Без ограничений» с подтверждением, список «без вопроса» с крестиками, замок «штаб планирует» (Composer.tsx:2218–2360, lib/modes.tsx:12).',
+      'Кнопка режима в нижнем ряду (значок и подпись) → шторка на весь экран: шесть режимов с пояснениями и раздел «Без вопроса».',
+      'Тап по кнопке режима.',
+      'Выбор пишет режим в кнопку; «Без ограничений» — только после диалога, кнопка становится красной; крестик снимает разрешение.',
+      'modeButton, ModeIcon, DangerModeConfirm (переиспользуем); новое — нет.',
+      'Пусто: «Разрешений без вопроса нет». Недоступно: «Режим зафиксирован: штаб планирует», строки выключены. Лимит: не влияет.'] },
+  bypass: { group: 'Режим прав', title: 'Диалог «Без ограничений»', ov: 'mode', dlg: 'bypass',
+    spec: ['DangerModeConfirm перед «Без ограничений» (Composer.tsx:3119).', 'Диалог поверх шторки режимов.', 'Выбор «Без ограничений» в шторке режимов.',
+      '«Включить» — режим включён, шторка закрыта; «Отмена» или Esc — режим прежний.', 'DangerModeConfirm → Dialog Г1 (переиспользуем).', 'Состояния не зависят от данных: диалог одинаков всегда; в «Недоступно» до него не дойти.'] },
+  plus: { group: '«+» и ход', title: 'Шторка «+»', ov: 'plus',
+    spec: ['«+» — меню прикрепления и ярлыков создания (Composer.tsx:1853–1872, composerShortcuts.ts); на телефоне уже Modal «Добавить».',
+      'Шторка в половину: «В сообщение» (файл, фото, скилл, упомянуть), «Создать» (картинка, звук, видео), «Ход». Механик команды здесь нет — у них своя кнопка в ряду.',
+      'Тап по «+» в нижнем ряду.',
+      'Файл и фото ложатся чипами; «Скилл» ставит «/» в поле; «Создать» заводит основной объект.',
+      'plusItems → ListRow в Sheet (переиспользуем); новое — раздел «Ход» в той же шторке.',
+      'Пусто: без «Создать», пояснение строкой. Недоступно: тумблеры «Хода» выключены с причиной. Лимит: не влияет.'] },
+  more: { group: '«+» и ход', title: 'Раздел «Ход» — бывшее «⋯»', ov: 'plus', ovH: 'full',
+    spec: ['«⋯ Ещё» в губе: свёрнутые справа налево кнопки — скилл, цикл «до готово», отдельное дерево, обсудить с командой, глазик видимости; правый клик — все действия (Composer.tsx:2611–2618, 3040–3062).',
+      'Нижняя половина шторки «+», раздел «Ход»: тумблеры цикла и дерева, «Быстрые фразы ›», строка-указатель «Обсудить с командой — своя кнопка рядом с «+»», «Что показывать в ряду».',
+      '«+» и прокрутка вниз, или тап по пилюле цикла или дерева над полем.',
+      'Тумблер цикла и дерева кладёт пилюлю над полем и точку на «+».',
+      'ToolbarOverflowMenu → строки Sheet (переиспользуем пункты collapsible); новое — нет.',
+      'Пусто: как обычно. Недоступно: «Пока идёт ход, недоступно» у дерева, тумблеры выключены. Лимит: не влияет.'] },
+  teamon: { group: 'Обсудить с командой', title: 'Механика выбрана', preset: { mech: 'discuss', tp: ['gleb', 'egor'] },
+    spec: ['Кнопка «Обсудить с командой» уходит из губы, вместо неё — пилюля механики: значок открывает раскрывашку, ✕ снимает (Composer.tsx:1892, 1923–1967).',
+      'Кнопка «Команда» 40 остаётся на месте за «+», залита accentLight и несёт значок механики; над полем — пилюля «Дискуссия ГЕ» с крестиком 40.',
+      'Тап по кнопке или по пилюле — шторка «Обсудить с командой» сразу во всю высоту, с настройками выбранной механики внизу.',
+      'Подсказка поля — из механики («Вопрос для дискуссии…»); после отправки механика снимается сама: пилюля и заливка гаснут.',
+      'ModePill, discussButton (переиспользуем); новое — постоянное место кнопки в ряду вместо подмены пилюлей.',
+      'Пусто: как обычно. Недоступно: пилюля видна, крестик выключен, поле на чтение. Лимит: плашка над карточкой, механику можно отправить — пойдёт перерасходом.'] },
+  teamrun: { group: 'Обсудить с командой', title: 'Механика во время хода', preset: { mech: 'review', running: true, sent: ['Собери шапку на 390'] },
+    spec: ['Механику можно выбрать и во время хода: ход механики уйдёт следом, как обычная реплика (Composer.tsx:1306–1330, 2548).',
+      'Кнопка «Команда» и пилюля «Консилиум» на месте; справа — «Стоп», пока поле пустое.',
+      'Само: ход идёт; кнопка «Команда» — шторка в один тап, как в покое.',
+      'Пустое поле — «Стоп» (у ревью пустой ход следом не уходит, сначала стоп или текст); с текстом — «Отправить следом».',
+      'stopButton/sendButton, ModePill (переиспользуем); новое — нет.',
+      'Пусто: «Стоп». Недоступно: механику не сменить, «Стоп» работает. Лимит: как обычно.'] },
+  team: { group: 'Обсудить с командой', title: 'Шторка «Обсудить с командой»', ov: 'team',
+    spec: ['Кнопка «Обсудить с командой» → раскрывашка TeamDrawer над полем: механики группами-колонками, ¢ цены, настройки и оценка хода снизу, «Сбросить режим» (Composer.tsx:1892, 2805; TeamDrawer.tsx:410–577; teamMechanics.ts:98).',
+      'Шторка во всю высоту: группы «Обсудить · Спланировать · Сделать · Проверить» строками 56 — значок, имя, описание, точки цены.',
+      'Кнопка «Команда» в нижнем ряду, сразу за «+», — один тап; без механики кнопка серая.',
+      'Выбор механики шторку не закрывает: внизу встают настройки, цена хода, «Снять механику» и «Готово».',
+      'TeamDrawer → Sheet Г1, TEAM_MECHANICS и costEstimate (переиспользуем); новое — строки вместо карточек-колонок.',
+      'Пусто: участников позвать некого — строка-пояснение. Недоступно: «Механику выбирает автор чата», строки выключены. Лимит: плашка «пойдёт перерасходом».'] },
+  teamset: { group: 'Обсудить с командой', title: 'Шторка: настройки и участники', ov: 'team', preset: { mech: 'discuss', tp: ['gleb', 'egor'] },
+    spec: ['Зона настроек под карточками: участники-чипы с потолком (дискуссия 2, панель и ред-тим 4, консилиум 5, КР 8), раунды, глубина, цель QA, оценка «≈3 вызова» справа (TeamDrawer.tsx:149–404).',
+      'Подвал шторки: значок и имя механики, цена хода, участники чипами 40 с аватаром, ниже «Снять механику» и «Готово».',
+      'Выбор механики в шторке или тап по пилюле механики над полем.',
+      'Чип зовёт или снимает участника, цена пересчитывается; на потолке остальные чипы выключены и строка «Не больше 2 участников».',
+      'TeamDrawer.personaChips, costEstimate (переиспользуем); новое — подвал Sheet.',
+      'Пусто: «Персон в проекте пока нет». Недоступно: чипы и «Снять механику» выключены. Лимит: плашка над списком.'] },
+  teamneed: { group: 'Обсудить с командой', title: 'Дискуссия без участника', ov: 'team', preset: { mech: 'discuss', tneed: true, draft: 'Куда положить кнопку команды на 360?' },
+    spec: ['«Отправить» с дискуссией без участника не уходит: раскрывашка открывается снова (Composer.tsx:1312).',
+      'Та же шторка во всю высоту, в подвале — строка «Позовите хотя бы одного» цветом предупреждения.',
+      'Само: «Отправить» с дискуссией и пустым списком участников.',
+      'Первый же позванный участник убирает предупреждение; «Готово» — и отправка проходит.',
+      'TeamDrawer (переиспользуем); новое — строка-предупреждение.',
+      'Пусто: позвать некого — строка-пояснение вместо чипов. Недоступно: до отправки не дойти. Лимит: как обычно.'] },
+  phrases: { group: '«+» и ход', title: 'Шторка «Быстрые фразы»', ov: 'phrases',
+    spec: ['Кнопка быстрых фраз справа в губе: фраза уходит одним нажатием мимо поля, правка набора — модалкой (Composer.tsx:2392, QuickPhrases.tsx).',
+      'Шторка в половину из «+» → «Ход»: разделы фраз кнопками во всю ширину, карандаш — правка набора.',
+      '«+» → «Быстрые фразы».',
+      'Тап по фразе отправляет её сразу; черновик в поле остаётся.',
+      'QuickPhrasesMenu → Sheet, QuickPhrasesDialog (на телефоне уже экраном).',
+      'Пусто: «Фраз пока нет» и «Добавить фразу». Недоступно: фразы выключены. Лимит: отправка не блокируется.'] },
+  limitinfo: { group: 'Лимиты', title: 'Шторка «Лимит подписки»', ov: 'limitinfo', preset: { warn: true },
+    spec: ['Поповер полоски лимита по наведению или тапу (RateStripe, Composer.tsx:512).', 'Шторка в половину: кольцо окна, сброс, неделя, переход на локальную, расход.', 'Тап по строке лимита в композере.',
+      '«Перейти на локальную модель» меняет модель в чипе «Чем».', 'RateStripe → Sheet, кольцо как в «Контекст и расход»; новое — нет.', 'Пусто: как обычно. Недоступно: не открывается. Лимит: то же с исчерпанным окном.'] },
+  where: { group: 'Лимиты', title: 'Шторка «Где»', ov: 'where',
+    spec: ['Чип «Где» строки контекста и кнопка отдельного дерева в губе (ContextRowView.tsx, Composer.tsx:2052).', 'Шторка в половину: проект, ветка, тумблер отдельного дерева.', 'Тап по чипу «Где» в строке контекста.',
+      'Ветка пишется в чип; дерево — тот же тумблер, что в «Ходе».', 'ContextRowView «Где» (переиспользуем).', 'Пусто: как обычно. Недоступно: ветку не сменить. Лимит: не влияет.'] },
+};
+const ORDER = ['Композер', 'Обсудить с командой', 'Чем отвечает', 'Режим прав', '«+» и ход', 'Лимиты'];
+
+// ===== Сборка =====
+function toast() {
+  return K.toast ? `<div class="toast" role="status" style="bottom:calc(var(--sp-xxxl) * 3 + var(--sp-lg))"><span class="ti-info" style="display:inline-flex">${ic('info', 'sm')}</span><span class="grow ell">${K.toast}</span>${btn('x', 'Скрыть уведомление', 'toast-close')}</div>` : '';
+}
+function overlay() {
+  if (!K.ov) return '';
+  const o = OV[K.ov], half = K.ovH === 'half';
+  return `<button class="dim" data-act="ov-close" aria-label="Закрыть слой"></button>
+    <div class="sheet" role="dialog" aria-label="${o.title}" data-ov="${K.ov}" data-detent="${K.ovH}" style="top:${half ? 'var(--sheet-half)' : 'var(--sp-xxl)'}">
+      <button class="grip" data-act="grip" aria-label="${half ? 'Развернуть почти на весь экран' : 'Опустить до половины'}"><i></i></button>
+      <div class="hstack" style="min-height:var(--island-head-m); padding:0 var(--sp-xs) 0 var(--sp-lg); flex:none"><span class="grow ell sh-title" data-sheet-title>${o.title}</span>${o.act ? o.act() : ''}${btn('x', 'Закрыть', 'ov-close')}</div>
+      ${o.top ? o.top() : ''}<div class="scroll" data-sheet-body style="padding-bottom:var(--sp-lg)">${o.body()}</div>${o.foot ? o.foot() : ''}</div>`;
+}
+function dialog() {
+  if (!K.dlg) return '';
+  const d = DLG[K.dlg];
+  return `<button class="dim" data-act="dlg-close" aria-label="Отмена"></button>
+    <div class="dialog" role="alertdialog" aria-label="${d.q}"><h4>${d.q}</h4><p>${d.p}</p>
+      <button class="t lg block danger-solid" data-act="dlg-ok">${d.ok}</button><button class="t lg block soft" data-act="dlg-close">Отмена</button></div>`;
+}
+const phone = () => `<div class="screen" data-screen="${entry}" data-state="${K.state}">${hdr()}${feed()}${composer()}${toast()}${overlay()}${dialog()}</div>`;
+
+let entry = 'idle';
+const ENTRIES = () => Object.entries(E).map(([id, e]) => [id, e.group, e.title, e.ov ? 1 : 0]).sort((a, b) => ORDER.indexOf(a[1]) - ORDER.indexOf(b[1]));
+function specOf(id) { return `<div class="note spec" id="spec"><dl>${SPECK.map((k, i) => `<dt>${k}</dt><dd>${E[id].spec[i]}</dd>`).join('')}</dl></div>`; }
+function seg(id, opts, key) {
+  document.getElementById(id).innerHTML = Object.entries(opts).map(([k, v]) => `<button aria-pressed="${String(K[key]) === k}" data-k="${key}" data-v="${k}">${v}</button>`).join('');
+}
+function render() {
+  document.documentElement.dataset.theme = K.theme;
+  seg('c-theme', { light: 'Светлая', dark: 'Тёмная' }, 'theme');
+  seg('c-width', { 360: '360', 390: '390' }, 'width');
+  seg('c-state', STATES, 'state');
+  let g = '';
+  document.getElementById('nav').innerHTML = ENTRIES().map(([id, grp, t, kind]) => `${grp !== g ? `<div class="grp">${(g = grp)}</div>` : ''}<button class="${kind ? 'layer' : ''}" data-entry="${id}" aria-current="${entry === id}">${kind ? '◦ ' : ''}${t}</button>`).join('');
+  document.getElementById('main').innerHTML = `<div class="stage"><div class="phone" data-variant="composer" style="width:${K.width}px; height:${K.width === 360 ? 720 : 780}px">${phone()}</div>${specOf(entry)}</div>`;
+}
+// Переход к пункту витрины: черновик и тумблеры — из пресета, тема, ширина и состояние остаются
+function jump(id) {
+  const keep = { theme: K.theme, width: K.width, state: K.state };
+  Object.assign(K, structuredClone(DEFAULTS), keep, structuredClone(E[id].preset || {}));
+  K.ov = E[id].ov || ''; K.tab = E[id].tab || 'model';
+  K.ovH = E[id].ovH || (K.ov ? OV[K.ov].h : 'half'); K.dlg = E[id].dlg || '';
+  entry = id;
+}
+const closeOv = () => { K.ov = ''; K.gsel = null; if (E[entry].ov) entry = Object.keys(E).find(k => !E[k].ov && JSON.stringify(E[k].preset || {}) === JSON.stringify(E[entry].preset || {})) || 'idle'; };
+
+document.addEventListener('click', e => {
+  const k = e.target.closest('[data-k]');
+  if (k) { K[k.dataset.k] = k.dataset.k === 'width' ? Number(k.dataset.v) : k.dataset.v; render(); return; }
+  const j = e.target.closest('[data-entry]');
+  if (j) { jump(j.dataset.entry); render(); return; }
+  const a = e.target.closest('[data-act]');
+  if (!a || a.disabled) return;
+  const v = a.dataset.v;
+  // Тост живёт до следующего действия — иначе он лёг бы поверх выросшей карточки композера
+  K.toast = '';
+  switch (a.dataset.act) {
+    case 'ov': K.ov = v; K.ovH = OV[v].h; break;
+    case 'ovfull': K.ov = v; K.ovH = 'full'; break;
+    case 'exec': K.ov = 'exec'; K.ovH = 'full'; K.tab = v; break;
+    case 'tab': K.tab = v; K.gsel = null; break;
+    case 'ov-close': closeOv(); break;
+    case 'grip': K.ovH = K.ovH === 'half' ? 'full' : 'half'; break;
+    case 'dlg-close': K.dlg = ''; break;
+    case 'dlg-ok': K.mode = 'bypass'; K.dlg = ''; K.ov = ''; K.toast = DLG.bypass.done; break;
+    case 'retry': K.state = 'full'; break;
+    case 'toast': K.toast = v || 'Откроется на своём экране'; break;
+    case 'toast-close': K.toast = ''; break;
+    case 'starter': K.draft = v; break;
+    // Дискуссия без участника не уходит — как handleSend: открывается шторка с подсказкой.
+    // Механика одноразовая: после отправки она снимается, пилюля и заливка кнопки гаснут
+    case 'send': if (K.mech === 'discuss' && !K.tp.length) { K.ov = 'team'; K.ovH = 'full'; K.tneed = true; break; }
+      K.sent.push(esc((K.mech ? `${MECHNAME[K.mech]}: ` : '') + (K.draft.trim() || (K.act ? ACTS.find(x => x[0] === K.act)[1] : K.mech ? 'по текущему диффу' : 'Вложение'))));
+      if (K.mech) { K.toast = `Ушло «${MECHNAME[K.mech]}» — механика снята`; K.mech = ''; K.tp = []; }
+      K.draft = ''; K.atts = []; K.act = ''; K.running = true; K.stopped = false; break;
+    case 'stop': K.running = false; K.stopped = true; break;
+    case 'attach': K.atts.push(v === 'img' ? { n: 'фото-экрана.jpg', img: true } : { n: 'замечания.md' }); K.ov = ''; break;
+    case 'unatt': K.atts.splice(Number(v), 1); break;
+    case 'recstart': K.rec = true; K.ov = ''; break;
+    case 'recstop': K.rec = false; if (v === 'done') K.draft = 'Сделай шапку ниже и убери чип расхода в меню'; else K.toast = 'Запись отменена'; break;
+    case 'cact': K.act = K.act === v ? '' : v; break;
+    case 'slash': K.ov = ''; K.draft = '/'; setTimeout(() => document.querySelector('[data-input="draft"]')?.focus()); break;
+    case 'skill': K.draft = `/${v} `; break;
+    case 'setmodel': { const was = model().prov, m = MBY[v]; K.model = v; K.ov = ''; K.toast = m.prov !== was ? `Чат перенесён к ${PROV[m.prov] === 'Локальные' ? m.name : PROV[m.prov]} — контекст сохранился` : `Модель: ${m.name}`; break; }
+    case 'tier': K.tierF = v; break;
+    case 'qclear': K[v] = ''; break;
+    case 'qreset': K.q = ''; K.tierF = 'all'; break;
+    case 'pqreset': K.pq = ''; break;
+    case 'effort': K.effort = v; break;
+    case 'setpersona': K.persona = v; K.ov = ''; K.toast = v ? `Собеседник: ${PBY[v].name} — со следующего хода` : 'Чат без собеседника'; break;
+    case 'gstart': K.gsel = []; break;
+    case 'gpick': K.gsel = K.gsel.includes(v) ? K.gsel.filter(x => x !== v) : [...K.gsel, v]; break;
+    case 'gcancel': K.gsel = null; break;
+    case 'gcreate': K.toast = `Групповой чат: ${K.gsel.map(x => PBY[x].name).join(', ')}`; K.gsel = null; K.ov = ''; break;
+    case 'setmedia': K.media = v; break;
+    case 'setmode': if (v === 'bypass' && K.mode !== 'bypass') { K.dlg = 'bypass'; break; } K.mode = v; K.ov = ''; break;
+    case 'unallow': K.allow.splice(Number(v), 1); break;
+    case 'loop': K.loop = !K.loop; break;
+    case 'tree': K.tree = !K.tree; K.toast = K.tree ? 'Чат переедет в отдельное дерево со следующего хода' : 'Отдельное дерево выключено'; break;
+    // Выбор механики держит шторку открытой (внизу — её настройки); снятие закрывает её и чистит участников
+    case 'setmech': K.mech = v; K.tneed = false;
+      if (!v) { K.ov = ''; K.tp = []; K.toast = 'Механика снята — «Отправить» снова обычная'; }
+      else { K.tp = K.tp.slice(0, MAXP[v] || 0); K.ov = 'team'; K.ovH = 'full'; }
+      break;
+    case 'tp': K.tp = K.tp.includes(v) ? K.tp.filter(x => x !== v) : [...K.tp, v]; K.tneed = false; break;
+    case 'rounds': K.rounds = Number(v); break;
+    case 'phrase': K.sent.push(esc(v)); K.ov = ''; K.running = true; K.stopped = false; break;
+    case 'branch': K.branch = v; K.ov = ''; break;
+    case 'tolocal': K.ov = 'exec'; K.ovH = 'full'; K.tab = 'model'; K.tierF = 'all'; K.q = 'локальн'; break;
+    default: return;
+  }
+  render();
+});
+// Поля ввода: после перерисовки возвращаем фокус и курсор в то же поле
+document.addEventListener('input', e => {
+  const f = e.target.closest('[data-input]');
+  if (!f) return;
+  const key = f.dataset.input, pos = f.selectionStart;
+  K[key] = f.value; K.toast = ''; render();
+  const n = document.querySelector(`[data-input="${key}"]`);
+  if (n) { n.focus(); n.setSelectionRange(pos, pos); }
+});
+// Esc снимает по одному слою сверху: диалог → шторка
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (K.dlg) K.dlg = '';
+  else if (K.ov) closeOv();
+  else return;
+  render();
+});
+// Адрес: composer.html#<экран или слой>/<тема>/<ширина>/<состояние>
+function fromHash(h) {
+  const [id, t, w, s] = h.replace('#', '').split('/');
+  Object.assign(K, structuredClone(DEFAULTS));
+  if (t === 'dark' || t === 'light') K.theme = t;
+  if (w === '360' || w === '390') K.width = Number(w);
+  if (s && STATES[s]) K.state = s;
+  jump(E[id] ? id : 'idle');
+}
+window.compSet = h => { fromHash(h); render(); };
+window.compEntries = () => ENTRIES().map(x => ({ id: x[0], group: x[1], title: x[2], layer: !!x[3], ov: E[x[0]].ov || '', tab: E[x[0]].tab || '', dlg: E[x[0]].dlg || '' }));
+// Выбранная механика пункта — сторож кнопки «Команда» и пилюли в check.mjs
+window.compMech = () => Object.fromEntries(Object.entries(E).map(([k, e]) => [k, (e.preset || {}).mech || '']));
+window.compSpec = () => ENTRIES().map(x => ({ id: x[0], group: x[1], title: x[2], spec: E[x[0]].spec }));
+fromHash(location.hash);
+render();
+</script>
+</body>
+</html>

@@ -4,12 +4,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Project, Task } from '../../types';
-import { C, FONT, R, SHADOW, Z } from '../../lib/design';
+import { C, FONT, FS, R, SHADOW, Z } from '../../lib/design';
 import { useIsMobile } from '../../lib/breakpoints';
 import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { ICON_SIZE } from '../../components/ui/icons';
 import { NO_PROJECT_LABEL, projectColor, todayIso, toIsoDate } from '../../lib/tasks';
-import { TaskCard } from './TaskCard';
 import { RepeatIcon, SharedTaskChip, isSharedTask } from './bits';
 import { useTaskHover } from './useTaskHover';
 import { useUserScrollGate } from '../../lib/userScrollGate';
@@ -244,9 +243,20 @@ export function CalendarMonth({ tasks, projectsById, navDate, onNavigate, onOpen
 
   const monthTitle = `${MONTHS[month]} ${year}`;
 
-  // === Мобила: компактная сетка с точками + список задач выбранного дня ===
+  // === Мобила: компактная сетка с точками + повестка выбранного дня ===
   if (isMobile) {
     const dayTasks = byDay.get(selectedDay) ?? [];
+    // Х4: сетка 7×N — N недель, покрывающих месяц (макет project/hub — 7×5 для
+    // декабря 2026; месяц из шести недель не режем, иначе последние дни пропали бы)
+    const firstOfMonth = new Date(year, month, 1);
+    const offset = (firstOfMonth.getDay() + 6) % 7;   // Пн = 0
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const cellCount = Math.ceil((offset + daysInMonth) / 7) * 7;
+    const startOfMonth = new Date(year, month, 1 - offset);
+    const mobileCells = Array.from({ length: cellCount }, (_, i) => {
+      const d = new Date(startOfMonth.getFullYear(), startOfMonth.getMonth(), startOfMonth.getDate() + i);
+      return { iso: toIsoDate(d), inMonth: d.getMonth() === month };
+    });
     return (
       <div>
         {/* Заголовок месяца + навигация */}
@@ -267,11 +277,13 @@ export function CalendarMonth({ tasks, projectsById, navDate, onNavigate, onOpen
           ))}
         </div>
 
-        {/* Сетка: число + точки задач */}
+        {/* Сетка: число + точки задач. Х4: сегодня обведён C.accent, выбранный день —
+            C.navActive (текст и точки на нём — C.onNavActive); день — цель 46 ≥ 40 */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', rowGap: 4 }}>
-          {cells.map(({ iso, inMonth }) => {
+          {mobileCells.map(({ iso, inMonth }) => {
             const dayTasksHere = byDay.get(iso) ?? [];
             const selected = iso === selectedDay;
+            const isToday = iso === today;
             const day = Number(iso.split('-')[2]);
             return (
               <button
@@ -287,8 +299,11 @@ export function CalendarMonth({ tasks, projectsById, navDate, onNavigate, onOpen
                 onPointerCancel={cancelLongPress}
                 onContextMenu={e => e.preventDefault()}
                 style={{
-                  height: 46, padding: 0, border: 'none', cursor: 'pointer',
-                  background: selected ? C.textHeading : 'transparent',
+                  height: 46, padding: 0, cursor: 'pointer', boxSizing: 'border-box',
+                  // Рамка есть у всех дней (у остальных — прозрачная), чтобы обводка
+                  // «сегодня» не сдвигала сетку
+                  border: isToday ? `1.5px solid ${C.accent}` : '1.5px solid transparent',
+                  background: selected ? C.navActive : 'transparent',
                   borderRadius: 12,
                   display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3,
                   WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none',
@@ -296,18 +311,18 @@ export function CalendarMonth({ tasks, projectsById, navDate, onNavigate, onOpen
                 }}
               >
                 <span style={{
-                  fontFamily: FONT.sans, fontSize: 14, fontWeight: selected || iso === today ? 700 : 400,
-                  color: selected ? C.bgCard : !inMonth ? C.dashed : iso === today ? C.accent : C.textPrimary,
+                  fontFamily: FONT.sans, fontSize: 14, fontWeight: selected || isToday ? 700 : 400,
+                  color: selected ? C.onNavActive : !inMonth ? C.dashed : C.textPrimary,
                 }}>
                   {day}
                 </span>
-                {/* Точки задач (до 3), у выбранного дня — белые */}
+                {/* Точки задач (до 3), у выбранного дня — на фоне navActive */}
                 {dayTasksHere.length > 0 && (
                   <span style={{ display: 'flex', gap: 3, height: 4 }}>
                     {dayTasksHere.slice(0, 3).map((t, i) => (
                       <span key={i} style={{
                         width: 4, height: 4, borderRadius: '50%',
-                        background: selected ? C.bgCard : projectColor(t.projectId).main,
+                        background: selected ? C.onNavActive : projectColor(t.projectId).main,
                       }} />
                     ))}
                   </span>
@@ -332,15 +347,45 @@ export function CalendarMonth({ tasks, projectsById, navDate, onNavigate, onOpen
               Нет задач на этот день
             </div>
           ) : (
+            /* Х4: повестка дня — строки 56 (точка проекта, название, мета),
+               а не карточки TaskCard: экран месяца и повестка — один список строк */
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingBottom: 20 }}>
               {dayTasks.map(t => (
-                <TaskCard
+                <button
                   key={t.id}
-                  task={t}
                   onClick={() => onOpenTask(t)}
-                  projectName={t.projectId ? projectsById.get(t.projectId)?.name : NO_PROJECT_LABEL}
-                  shared={isSharedTask(t, projectsById)}
-                />
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: 10,
+                    width: '100%', minHeight: 56, boxSizing: 'border-box',
+                    padding: '8px 12px', cursor: 'pointer', textAlign: 'left',
+                    background: C.bgWhite, border: `1px solid ${C.borderLight}`, borderRadius: 12,
+                  }}
+                >
+                  <span style={{
+                    width: 3, alignSelf: 'stretch', borderRadius: 2,
+                    background: projectColor(t.projectId).main, flexShrink: 0,
+                  }} />
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span style={{
+                      display: 'block', fontFamily: FONT.sans, fontSize: FS.md, fontWeight: 600,
+                      color: C.textPrimary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                      textDecoration: t.status === 'done' ? 'line-through' : 'none',
+                      opacity: t.status === 'done' ? 0.6 : t.virtual ? 0.7 : 1,
+                    }}>{t.title}</span>
+                    <span style={{
+                      display: 'block', fontFamily: FONT.sans, fontSize: FS.xs, color: C.textMuted, marginTop: 2,
+                      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                    }}>
+                      {t.projectId ? projectsById.get(t.projectId)?.name ?? NO_PROJECT_LABEL : NO_PROJECT_LABEL}
+                      {t.dueTime ? ` · ${t.dueTime}` : ''}
+                    </span>
+                  </span>
+                  {t.virtual && (
+                    <span title="Повтор" style={{ color: projectColor(t.projectId).main, opacity: 0.75, display: 'flex', flexShrink: 0 }}>
+                      <RepeatIcon size={10} />
+                    </span>
+                  )}
+                </button>
               ))}
             </div>
           )}

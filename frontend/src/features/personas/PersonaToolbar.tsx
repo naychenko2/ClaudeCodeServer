@@ -74,6 +74,11 @@ interface EditProps extends CommonProps {
   // назначения; onMakeDefault не задан — пункт меню не рисуется
   isDefault?: boolean;
   onMakeDefault?: () => void;
+  // Мобильный профиль каркаса Г (Х7, screens-hub.md строка persona): «Изменить»
+  // живёт в шапке, а вкладки студии заменены строками 48 со счётчиком внутри
+  // профиля (PersonaPreview) — PillSwitch на мобиле не рисуется. Не задан —
+  // обычная мобильная ветка (вкладки + плавающая «Редактировать» снаружи).
+  mobileEditInHeader?: boolean;
 }
 
 interface CreateProps extends CommonProps {
@@ -148,6 +153,8 @@ export function PersonaToolbar(props: EditProps | CreateProps) {
   }
 
   const { persona, zoneLabel, view, onView, editing, onEdit, onCancelEdit, onDelete, isDefault, onMakeDefault } = props;
+  // mobileEditInHeader есть только в режиме правки (CreateProps его не знает)
+  const mobileEditInHeader = props.mode === 'edit' ? props.mobileEditInHeader : undefined;
   const lines = personaTitleLines(persona);
 
   return (
@@ -196,6 +203,19 @@ export function PersonaToolbar(props: EditProps | CreateProps) {
         <>
           <button onClick={onCancelEdit} style={tbBtnGhost}>Отмена</button>
           {saveArea}
+        </>
+      ) : isMobile && mobileEditInHeader ? (
+        // Мобильный профиль каркаса Г (Х7): «назад» слева, идентичность по центру,
+        // «Изменить» справа. Вкладки заменены строками 48 со счётчиком внутри
+        // профиля (PersonaPreview), ⋯-меню и плавающая кнопка здесь не нужны.
+        <>
+          {/* Карандаш — только на профиле: в разделах (умения, память, задачи)
+              правка профиля не нужна, «назад» там ведёт в профиль */}
+          {view === 'preview' && onEdit && (
+            <IconButton onClick={onEdit} title="Изменить" size="lg" isMobile>
+              <Pencil size={ICON_SIZE.md} strokeWidth={ICON_STROKE} style={{ flexShrink: 0 }} />
+            </IconButton>
+          )}
         </>
       ) : (
         <>

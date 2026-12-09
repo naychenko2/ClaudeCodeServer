@@ -155,6 +155,9 @@ export function IncidentsPanel({ status, statusLoading, initialFingerprint, onOp
         <EmptyPlaceholder status={status} listStatus={listStatus} isMobile={isMobile} />
       ) : (
         <>
+          {/* Мобильные плитки 2×2 (хаб Г): открыт / закрыт / всего / новые за 24 ч.
+              Данные — тот же список инцидентов, новых ручек нет */}
+          {isMobile && <TelemetryTilesMobile items={items} />}
           {firing.length > 0 && (
             <SidebarSection title="Горит" count={firing.length} storageKey="cc_incidents_firing">
               {firing.map(i => (
@@ -268,12 +271,48 @@ function EmptyPlaceholder({ status, listStatus, isMobile }: {
   );
 }
 
+// Мобильные плитки телеметрии 2×2 (хаб Г, screens-hub.md «Телеметрия»):
+// «Ошибки за сутки / p95 / Аптайм» — метрики SigNoz, у оболочки их нет, поэтому
+// плитки собраны из того, что отдаёт бэк: список инцидентов (существующая ручка).
+function TelemetryTilesMobile({ items }: { items: IncidentSummary[] }) {
+  const open = items.filter(i => i.isFiring).length;
+  const closed = items.length - open;
+  const dayAgo = Date.now() - 24 * 3600 * 1000;
+  const fresh = items.filter(i => i.startedAt && Date.parse(i.startedAt) >= dayAgo).length;
+  const tiles: { label: string; value: string; color?: string }[] = [
+    { label: 'Открыт', value: String(open), color: open > 0 ? C.danger : undefined },
+    { label: 'Закрыт', value: String(closed) },
+    { label: 'Всего', value: String(items.length) },
+    { label: 'Новых за 24 ч', value: String(fresh) },
+  ];
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: SP.sm, marginBottom: SP.md }}>
+      {tiles.map(t => (
+        <div key={t.label} style={{
+          background: C.bgCard, border: `1px solid ${C.borderLight}`, borderRadius: R.lg,
+          padding: `${SP.sm}px ${SP.md}px`, minWidth: 0,
+        }}>
+          <div style={{
+            fontSize: FS.xxs, fontWeight: 700, color: C.textMuted, letterSpacing: '0.08em',
+            textTransform: 'uppercase', fontFamily: FONT.sans,
+          }}>{t.label}</div>
+          <div style={{
+            fontFamily: FONT.mono, fontSize: FS.lg, fontWeight: 600,
+            color: t.color ?? C.textHeading, marginTop: 2,
+          }}>{t.value}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function IncidentRow({ incident, active, onClick }: {
   incident: IncidentSummary;
   active: boolean;
   onClick: () => void;
 }) {
   const [hover, setHover] = useState(false);
+  const isMobile = useIsMobile();
   return (
     <div
       role="button"
@@ -285,6 +324,8 @@ function IncidentRow({ incident, active, onClick }: {
       onMouseLeave={() => setHover(false)}
       style={{
         display: 'flex', alignItems: 'flex-start', gap: SP.sm, minWidth: 0,
+        // Мобильная строка 48 (хаб Г): метка «открыт / закрыт» + время
+        minHeight: isMobile ? 48 : undefined,
         padding: `${SP.sm}px ${SP.sm}px`, borderRadius: R.lg, cursor: 'pointer',
         background: active ? C.bgSelected : hover ? C.bgInset : 'transparent',
         transition: 'background 0.15s',
@@ -305,6 +346,11 @@ function IncidentRow({ incident, active, onClick }: {
           {incident.title}
         </div>
         <div style={{ fontSize: FS.xs, color: C.textMuted, marginTop: 2 }}>
+          {/* Слово-метка состояния (хаб Г): не только цвет — словом */}
+          <span style={{ fontWeight: 600, color: incident.isFiring ? C.danger : C.textMuted }}>
+            {incident.isFiring ? 'открыт' : 'закрыт'}
+          </span>
+          {' · '}
           {formatTime(incident.isFiring ? incident.startedAt : incident.resolvedAt)}
           {incident.environment ? ` · ${incident.environment}` : ''}
           {incident.isMuted ? ' · заглушён' : ''}

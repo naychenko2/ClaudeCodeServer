@@ -116,7 +116,8 @@ async function mountBoard(tasks: Task[] = [tMine, tMary, tAi], scope: 'hub' | 'p
     root.render(createElement(TaskBoard, {
       tasks, columns: DEFAULT_BOARD_COLUMNS,
       projectsById: new Map([[P_SHARED.id, P_SHARED]]),
-      onOpenTask: () => {}, isMobile: true,
+      // DnD-логика — десктопная: на мобиле (Х3) перетаскиваний нет, доска — чипы колонок
+      onOpenTask: () => {}, isMobile: false,
       quickAddProjectId: scope === 'project' ? 'p1' : undefined,
       scope, inlineToolbar: false,
     }));

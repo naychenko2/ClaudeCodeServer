@@ -91,9 +91,9 @@ vi.mock('../../lib/projectActivity', () => ({
 }));
 
 import { installFakeDom, findNodeByAttr, mount, reactProps, textNodes, uninstallFakeDom } from './__tests__/fakeDom';
-import { ChatHeaderBar, META_COMPACT_W, META_COMPACT_W_PERSONA, textW, TURN_DOT_W, TURN_TEXT_GAP, type CostStats, type FalCostStats } from './ChatHeaderBar';
+import { ChatHeaderBar, type CostStats, type FalCostStats } from './ChatHeaderBar';
 import { CHAT_SWITCHER_MIN_W } from '../../features/home/ChatSwitcherSheet';
-import { FS, SP, TB } from '../../lib/design';
+import { SP, TB } from '../../lib/design';
 import type { GlifGenStats } from './glifStats';
 import type { ChatItem, Persona, Project, Session } from '../../types';
 
@@ -156,12 +156,15 @@ beforeEach(() => {
   setSpy = vi.spyOn(globalThis, 'setInterval');
   clearSpy = vi.spyOn(globalThis, 'clearInterval');
   // act() предупреждает о state вне act — собственные предупреждения наших interval-
-  // колбэков глушим; настоящие ошибки stderr остаются и проверяются последним тестом
+  // колбэков глушим; настоящие ошибки stderr остаются и проверяются последним тестом.
+  // React 19 убрал префикс «Warning: » (текст «An update to X inside a test was not
+  // wrapped in act(...)») — глушим по подстроке обоих форматов, иначе любой act-шум,
+  // прилетающий в afterEach под нагрузкой, краснит «случайный» тест (флак к5.2/к7.1/к7.3).
   realError = console.error;
   consoleErrors = [];
   console.error = (...a: unknown[]) => {
     const msg = String(a[0] ?? '');
-    if (!msg.startsWith('Warning: An update to')) consoleErrors.push(msg);
+    if (!msg.includes('was not wrapped in act')) consoleErrors.push(msg);
   };
 });
 
@@ -501,63 +504,46 @@ describe('Мета-строка: бюджет тач-зоны только на 
     walk(container);
     return hit;
   }
-  // Элемент с title, в котором читается состав строки (что уступило место)
-  function findByTitlePart(container: any, part: string): any {
-    let hit: any = null;
-    const walk = (x: any): void => {
-      if (hit) return;
-      const t = x.attributes?.['title'];
-      if (typeof t === 'string' && t.includes(part)) { hit = x; return; }
-      for (const c of x.childNodes) walk(c);
-    };
-    walk(container);
-    return hit;
-  }
 
-  it('к6.1 · 360, проект + теги + длинное имя + идущий ход: статус в шапке, мета уступает и читается в title', () => {
+  it('к6.1 · 360, идущий ход (Ч1): подзаголовок — статус «думает · 0:00», мета уступает целиком', () => {
     (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
     const taggedSession = { ...namedSession, tags: ['Поиск'] } as Session;
     const h = header({ isMobile: true, session: taggedSession, project, persona: globalPersona, ctxEstimate: ctxVisible, isWaiting: true, items: [userMsg, toolUse('t1')] });
     // Ctx не вытесняется из шапки никогда — уступает только второстепенный текст
     expect(hasCtxPill(h.container), 'пилюля Ctx остаётся в шапке').toBe(true);
-    // Индикатор хода остаётся единственным смысловым слотом мета-строки
-    expect(h.turn().length, 'индикатор хода не вытесняется из шапки').toBe(1);
-    const text = textNodes(h.turn()[0]).join('');
-    expect(text).toContain('идёт');
-    // На 360 строка — 39 px (с слотом персоны): полная форма в неё не входит,
-    // секунды и действия — в title индикатора (к6.6 меряет это числом)
-    expect(text, 'полная форма не выходит за пределы строки').not.toContain('1 действие');
-    expect(h.turn()[0].getAttribute('title'), 'детали статуса читаются в title').toContain('1 действие');
-    // Второстепенное (проект и теги) уступает всё: в строке их нет…
-    expect(textNodes(h.container).join(''), 'мета не съедает место индикатора').not.toContain('Проект-Тест');
+    // Подзаголовок — статус: ровно один, формат «думает · м:сс» (Ч1: спиннер и часы)
+    const subs = findAll(h.container, 'chat-mobile-turn');
+    expect(subs.length, 'статус хода в подзаголовке').toBe(1);
+    expect(textNodes(subs[0]).join(''), 'формат статуса — «думает · м:сс»').toContain('думает · 0:00');
+    // Старый индикатор на мобиле больше не рисуется вовсе
+    expect(h.turn().length, 'старый индикатор на мобиле отсутствует').toBe(0);
+    // Мета уступает целиком — не в title, а отсутствует из DOM (спека: «вместо
+    // «проект · персона» — спиннер и «думает · 0:42»»)
+    expect(textNodes(h.container).join(''), 'мета не съедает место статуса').not.toContain('Проект-Тест');
     expect(findAll(h.container, 'chat-tag').length, 'тегов при ходе нет').toBe(0);
-    // …и не теряется: состав строки читается целиком в её title
-    const row = findByTitlePart(h.container, 'Проект-Тест');
-    expect(row, 'состав мета-строки остаётся в title').toBeTruthy();
-    expect(row.getAttribute('title')).toContain('Поиск');
     act(() => { h.root.unmount(); });
   });
 
-  it('к6.2 · индикатор несжимаемый: flexShrink 0, а не «0 1 auto» (иначе его сжимают соседи)', () => {
-    const h = header({ isMobile: true, isWaiting: true, items: [userMsg, toolUse('t1')] });
+  it('к6.2 · индикатор несжимаем на десктопе: flexShrink 0, а не «0 1 auto» (на мобиле индикатора больше нет — Ч1)', () => {
+    const h = header({ isWaiting: true, items: [userMsg, toolUse('t1')] });
     const el = h.turn()[0];
     expect(el.style.flexShrink, 'места в строке индикатор не уступает').toBe('0');
     expect(el.style.flex, 'сжимаемого базиса у него нет').not.toBe('0 1 auto');
     act(() => { h.root.unmount(); });
   });
 
-  it('к6.3 · финал на 360: строка хода снимается целиком, второстепенное возвращается', () => {
+  it('к6.3 · финал на 360 (Ч1): статус уходит из подзаголовка, мета возвращается', () => {
     (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
     const h = header({ isMobile: true, session: namedSession, project, persona: globalPersona, isWaiting: true, items: [userMsg, toolUse('t1')] });
-    expect(h.turn().length).toBe(1);
+    expect(findAll(h.container, 'chat-mobile-turn').length).toBe(1);
     act(() => {
       h.root.render(createElement(ChatHeaderBar, {
         ...base, session: namedSession, project, persona: globalPersona, isMobile: true,
         isWaiting: false, items: [userMsg, toolUse('t1'), resultItem],
       } as never));
     });
-    expect(h.turn().length, 'после финала строки хода нет').toBe(0);
-    // без индикатора его резерв свободен: проект снова в строке
+    expect(findAll(h.container, 'chat-mobile-turn').length, 'после финала статуса в подзаголовке нет').toBe(0);
+    // без статуса его место свободно: проект снова в мета-строке
     expect(textNodes(h.container).join(''), 'без хода мета не вытесняется').toContain('Проект-Тест');
     act(() => { h.root.unmount(); });
   });
@@ -608,37 +594,20 @@ describe('Мета-строка: бюджет тач-зоны только на 
     act(() => { a.root.unmount(); });
   });
 
-  // Предмет возврата QA-3 (ae83d97f): резерв «на худший случай» (160 px) оказался
-  // больше физической строки (39 px), и несжимаемый полный текст индикатора
-  // (120.8 px по замеру) лёг поверх пилюль Ctx и «Расход». Форма собирается по
-  // фактической ширине строки — это правило меряется здесь числом: видимое обязано
-  // быть короче строки, а не «резервироваться про запас».
-  // Возврат R-Ф1 (Major 1): тот же порядок чисел держит и нижнюю границу — самая
-  // короткая несжимаемая форма индикатора обязана умещаться в минимальном бюджете
-  // строки. Прежний резерв по тач-цели идентичности (49) оставлял 27 px при форме
-  // 37 px — индикатор физически не мог уместиться (тот же дефект 7921835b).
-  it('к6.6 · 360: форма статуса — по ширине строки: видимое умещается в строке, детали — в title', () => {
+  // Ч1: на мобиле во время хода мета-строки нет вовсе — подзаголовок целиком отдаётся
+  // статусу «думает · 0:42» (спиннер и часы). Бюджетная механика старого индикатора
+  // (форма по ширине строки, детали в title) осталась только планшету и десктопу:
+  // там строка имеет фактическую ширину, и полная форма («идёт · N с · M действий»)
+  // живёт в ней самой, без уступаний.
+  it('к6.6 · 360 (Ч1): во время хода в шапке один статус-подзаголовок, старого индикатора и меты нет', () => {
     (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
     const h = header({ isMobile: true, session: namedSession, project, persona: globalPersona, ctxEstimate: ctxVisible, isWaiting: true, items: [userMsg, toolUse('t1')] });
-    const el = h.turn()[0];
-    // Физическая ширина мета-строки на мобиле — остаток тач-зоны имени (те же
-    // константы, из которых её считает раскладка): со слотом персоны — визуальный
-    // аватар 28 + зазор (тач-цель 40 — вне ширины ряда, возврат R-Ф1) — 39 px
-    const lineW = META_COMPACT_W - META_COMPACT_W_PERSONA;
-    expect(lineW, 'бюджет строки на 360 — 39 px').toBe(39);
-    // Страж нижней границы (возврат R-Ф1): несжимаемая короткая форма — точка +
-    // зазор + «идёт» — умещается в минимальный бюджет. «Вернуть резерв по тач-цели»
-    // (49) краснит здесь
-    expect(textW('идёт', FS.xs) + TURN_DOT_W + TURN_TEXT_GAP, 'короткая форма умещается в строку').toBeLessThanOrEqual(lineW);
-    // Видимый текст — короткая форма: самая короткая из существующих; короче
-    // индикатор не делает и полную форму не выбрал
-    const text = textNodes(el).join('');
-    expect(text, 'видимый статус на мобиле').toBe('идёт');
-    // Полная форма — в строку не входит (поэтому она и не видимая), но читается
-    // в title: без этого статуса в шапке не было бы вовсе
-    const full = el.getAttribute('title');
-    expect(full, 'полная форма — в title индикатора').toContain('1 действие');
-    expect(textW(full, FS.xs) + TURN_DOT_W + TURN_TEXT_GAP, 'полная форма шире строки — вот почему видимая короткая').toBeGreaterThan(lineW);
+    // Ровно один статус-подзаголовок, без старого индикатора и без меты
+    expect(findAll(h.container, 'chat-mobile-turn').length, 'статус в подзаголовке').toBe(1);
+    expect(h.turn().length, 'старого индикатора на мобиле нет').toBe(0);
+    const text = textNodes(h.container).join('');
+    expect(text).toContain('думает · 0:00');
+    expect(text, 'проекта в шапке при ходе нет').not.toContain('Проект-Тест');
     act(() => { h.root.unmount(); });
   });
 });
@@ -716,14 +685,14 @@ describe('Мобильная шапка: одна строка при видим
     act(() => { tablet.root.unmount(); });
   });
 
-  it('к5.2 · обычный чат, 360, Ctx видима: второй строки нет; индикатор хода сохранён', () => {
+  it('к5.2 · обычный чат, 360, Ctx видима: второй строки нет; статус хода в подзаголовке (Ч1)', () => {
     (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
     const h = header({ isMobile: true, ctxEstimate: ctxWithPct, isWaiting: true, items: [userMsg, toolUse('t1')] });
     const root = toolbarRoot(h.container);
     expect(root.style.flexWrap, 'обычный мобильный чат не получает второй ряд').toBe('nowrap');
     expect(hasCtxPill(h.container), 'пилюля Ctx остаётся в шапке').toBe(true);
-    // индикатор обычного хода на месте (его не вытеснить из шапки)
-    expect(h.turn().length).toBe(1);
+    // статус хода на месте (Ч1: подзаголовок — «думает · 0:00», старого индикатора нет)
+    expect(findAll(h.container, 'chat-mobile-turn').length).toBe(1);
     act(() => { h.root.unmount(); });
   });
 
@@ -821,9 +790,9 @@ describe('«Шторка»: подробности хода — в сущест�
     (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
     stubHistoryLocation();
     const h = header({ isMobile: true, onBack: () => {}, isWaiting: true, items: [userMsg, toolUse('t1')] });
-    // видимое в шапке не меняется: короткая форма + полная в title (к6.6)
-    expect(textNodes(h.turn()[0]).join('')).toBe('идёт');
-    expect(h.turn()[0].getAttribute('title')).toContain('1 действие');
+    // Ч1: в шапке статус-подзаголовок «думает · 0:00», старого индикатора нет
+    expect(findAll(h.container, 'chat-mobile-turn').length).toBe(1);
+    expect(findAll(h.container, 'chat-mobile-turn')[0].getAttribute('title')).toBeFalsy();
     openSheet(h.container);
     const notes = turnNotes();
     expect(notes.length, 'строка подробностей в шторке ровно одна').toBe(1);
@@ -873,14 +842,12 @@ describe('«Шторка»: подробности хода — в сущест�
     // живой → живой с СОВПАДАЮЩИМ индексом реплики: идентичность по одному индексу здесь
     // та же (0), поэтому без привязки к чату прежний отсчёт пережил бы переход
     render({ session: { ...session, id: 's-live' } as Session, isWaiting: true, items: [userMsg, toolUse('t2')] });
-    expect(h.turn().length, 'живой ход нового чата показан').toBe(1);
-    expect(textNodes(h.turn()[0]).join(''), 'видимая форма на 360 — короткая').toBe('идёт');
-    const title = h.turn()[0].getAttribute('title');
-    expect(title, 'секунд прежнего хода нет').not.toContain('5 с');
-    expect(title, 'отсчёт нового хода — со своего нуля').toContain('0 с');
-    expect(title, 'действия — своего хода').toContain('1 действие');
+    // Ч1: идентичность держит статус-подзаголовок — прежних 5 с в нём нет
+    expect(findAll(h.container, 'chat-mobile-turn').length, 'живой ход нового чата показан').toBe(1);
+    const sub = textNodes(findAll(h.container, 'chat-mobile-turn')[0]).join('');
+    expect(sub, 'видимая форма — «думает · 0:00»').toBe('думает · 0:00');
     act(() => { vi.advanceTimersByTime(1_000); });
-    expect(h.turn()[0].getAttribute('title'), 'тик идёт от нуля нового хода, а не от 5 с').toContain('1 с');
+    expect(textNodes(findAll(h.container, 'chat-mobile-turn')[0]).join(''), 'тик идёт от нуля нового хода, а не от 5 с').toBe('думает · 0:01');
     // шторка нового чата — со своими деталями (та же открытая шторка, что была у прежнего)
     expect(textNodes(turnNotes()[0]).join('')).toBe('идёт · 1 с · 1 действие');
     act(() => { h.root.unmount(); });
@@ -901,5 +868,38 @@ describe('«Шторка»: подробности хода — в сущест�
     openSheet(c.container);
     expect(turnNotes().length).toBe(0);
     act(() => { c.root.unmount(); });
+  });
+
+  // Дельта R-Ч6д, ловившая «флак» к5.2/к7.1/к7.3, гоняла файл в окно, когда ассерты
+  // тройки были ещё в прежней формулировке (ожидание chat-turn-status на мобиле), а
+  // компонент уже нёс Ч1 (на мобиле вместо него рисуется chat-mobile-turn): старая
+  // пара падает на новом компоненте каждый прогон — проверено в копии дерева, 2/2.
+  // Разбор показал и настоящую дыру покрытия: к7.3 проходит смену чата через ПУСТОЙ
+  // (промежуточный) чат — его ветка !isWaiting гасит затравку useMobileTurn, поэтому
+  // ПРЯМОЙ переход живой → живой (isWaiting=true на обоих) тест не ловил, и сброс
+  // затравки по id чата (правка Ч1д Major 2) жил без собственной проверки. Здесь он
+  // проверен: ассерты не ослаблены — усилены.
+  it('к7.5 · прямой переход живой → живой, без промежуточного пустого: отсчёт нового чата с нуля', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    stubHistoryLocation();
+    const h = header({ isMobile: true, onBack: () => {}, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    act(() => { vi.advanceTimersByTime(5_000); });
+    openSheet(h.container);
+    expect(textNodes(turnNotes()[0]).join(''), 'ход идёт — детали прежнего чата в открытой шторке').toContain('5 с');
+    // Прямой переход — тем же root'ом, без remount'а и без промежуточного чата
+    const render = (over: Record<string, unknown>) => act(() => {
+      h.root.render(createElement(ChatHeaderBar, { ...base, isMobile: true, onBack: () => {}, ...over } as never));
+    });
+    render({ session: { ...session, id: 's-live' } as Session, isWaiting: true, items: [userMsg, toolUse('t2')] });
+    // Затравка прошлого хода не переезжает: подзаголовок нового чата — со своего нуля
+    expect(findAll(h.container, 'chat-mobile-turn').length, 'живой ход нового чата показан').toBe(1);
+    expect(textNodes(findAll(h.container, 'chat-mobile-turn')[0]).join(''), 'видимая форма — «думает · 0:00»').toBe('думает · 0:00');
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(textNodes(findAll(h.container, 'chat-mobile-turn')[0]).join(''), 'тик нового хода от нуля, а не от 5 с').toBe('думает · 0:01');
+    // Индикатор шторки тикает от нуля нового хода: тик уже прошёл — 1 с; при переезде
+    // затравки прежнего чата было бы 6 с (5 до перехода + 1 тик)
+    expect(textNodes(turnNotes()[0]).join(''), 'детали шторки — нового хода с нуля').toBe('идёт · 1 с · 1 действие');
+    act(() => { h.root.unmount(); });
+    expect(turnNotes().length, 'со снятой шапкой снята и её шторка').toBe(0);
   });
 });

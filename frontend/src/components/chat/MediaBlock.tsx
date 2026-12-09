@@ -1,8 +1,12 @@
-import { useState, useRef, useContext } from 'react';
+import { useState, useRef, useContext, useEffect } from 'react';
 import { getExplorerCreateInDir } from '../FileExplorer';
 import { api } from '../../lib/api';
-import { C, FONT, SHADOW } from '../../lib/design';
+import { C, FONT, R, SHADOW, SP } from '../../lib/design';
 import { getEffectiveTheme } from '../../lib/themeMode';
+import { useIsMobile } from '../../lib/breakpoints';
+import { IMAGE_HASH_PREFIX } from '../../lib/tabStack';
+import { Download, Eye, Save } from 'lucide-react';
+import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { ImageLightbox, Modal, ModalActions } from '../ui';
 import { proxyUrl } from './MarkdownContent';
 import { ChatProjectContext, ChatSessionContext } from './contexts';
@@ -429,6 +433,9 @@ export function MediaBlock({
   const [saveDialog, setSaveDialog] = useState<{ baseName: string; ext: string } | null>(null);
   const [dlHov, setDlHov] = useState(false);
   const [saveHov, setSaveHov] = useState(false);
+  // Ч6: мобильная раскладка — превью на ширину, действия целями 40, тап по картинке —
+  // экраном без таббара (screens-chat.md «Картинка экраном»)
+  const mobile = useIsMobile();
 
   // Определяем тач-устройство один раз при монтировании
   const isTouch = useRef(
@@ -436,10 +443,36 @@ export function MediaBlock({
     ('ontouchstart' in window || window.matchMedia('(pointer: coarse)').matches)
   );
 
+  // Ч6: тап по картинке — экран без таббара. Hash #/image/{адрес} гасит таббар
+  // (shouldHideTabbar, App слушает hashchange); закрытие — history.back() на прежний
+  // адрес (тот же приём, что у #/new-project В3). На десктопе hash не ставим: там
+  // таббара нет, а история навигации не нужна.
+  const openImageScreen = () => {
+    setLightbox(true);
+    if (mobile) window.location.hash = IMAGE_HASH_PREFIX + encodeURIComponent(m.url);
+  };
+  const closeImageScreen = () => {
+    setLightbox(false);
+    if (mobile && window.location.hash.startsWith(IMAGE_HASH_PREFIX)) window.history.back();
+  };
+
+  // Ч6д: внешняя смена hash (системный back) закрывает экран — тот же рецепт, что у
+  // ReaderMobileScreen: сверяем с адресом своего экрана. Собственная смена
+  // (openImageScreen) ставит ровно этот адрес, поэтому слушатель её игнорирует.
+  useEffect(() => {
+    if (!lightbox || !mobile) return;
+    const target = IMAGE_HASH_PREFIX + encodeURIComponent(m.url);
+    const onHash = () => {
+      if (window.location.hash !== target) setLightbox(false);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, [lightbox, mobile, m.url]);
+
   const handleImageClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
-    if (isTouch.current) {
+    if (mobile || isTouch.current) {
       e.preventDefault();
-      setLightbox(true);
+      openImageScreen();
     }
   };
 
@@ -513,6 +546,53 @@ export function MediaBlock({
     : saveState === 'error' ? '✗ Ошибка'
     : project ? 'Добавить в проект' : 'Сохранить в Личное';
 
+  // Ч6: мобильный ряд действий — цели 40 (screens-chat.md gen: «кнопки снизу с переносом —
+  // на 360 ничего не уезжает за край»). Иконка 18 в цели 40×40. «Открыть» — только у
+  // картинки: открывает экран редактора (лайтбокс + hash #/image/).
+  const mobileActionStyle = (dark: boolean): React.CSSProperties => ({
+    display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+    minHeight: 40, minWidth: 40, padding: 0,
+    borderRadius: R.lg,
+    border: `1px solid ${dark ? 'rgba(255,255,255,0.25)' : C.border}`,
+    background: dark ? 'rgba(255,255,255,0.15)' : C.bgPanel,
+    color: dark ? C.onDark : C.textSecondary,
+    cursor: 'pointer', textDecoration: 'none',
+    opacity: online ? 1 : 0.4,
+  });
+
+  const renderMobileActions = (dark = false) => (
+    <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, flexShrink: 0 }}>
+      {m.kind === 'image' && (
+        <button type="button" aria-label="Открыть" title="Открыть" onClick={openImageScreen} style={mobileActionStyle(dark)}>
+          <Eye size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+        </button>
+      )}
+      <a
+        href={online ? mediaSrc(m.url) : undefined}
+        download={online ? filename : undefined}
+        aria-label="Скачать"
+        title="Скачать"
+        onClick={e => { if (!online) { e.preventDefault(); return; } e.stopPropagation(); }}
+        style={mobileActionStyle(dark)}
+      >
+        <Download size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+      </a>
+      {/* Локальное медиа уже лежит в проекте — копировать его через save-from-url некуда */}
+      {canSaveFromUrl && !isLocalStreamUrl(m.url) && (
+        <button
+          type="button"
+          aria-label={saveBtnLabel}
+          title={saveBtnLabel}
+          onClick={openSaveDialog}
+          disabled={!online || saveState === 'saving'}
+          style={{ ...mobileActionStyle(dark), cursor: online && saveState !== 'saving' ? 'pointer' : 'not-allowed' }}
+        >
+          <Save size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+        </button>
+      )}
+    </div>
+  );
+
   const renderButtons = (dark = false) => (
     <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
       <a
@@ -576,12 +656,13 @@ export function MediaBlock({
             <span style={{ flex: 1, fontSize: 10, color: C.textMuted, fontFamily: FONT.mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {metaParts.join(' · ')}
             </span>
-            {renderButtons(getEffectiveTheme() === 'dark')}
+            {mobile ? renderMobileActions(getEffectiveTheme() === 'dark') : renderButtons(getEffectiveTheme() === 'dark')}
           </div>
         </div>
       ) : (
         <>
-          <div style={{ display: 'inline-block', maxWidth: '100%' }}>
+          {/* Ч6: на мобиле превью на ширину (screens-chat.md gen: «тело во всю ширину») */}
+          <div style={mobile ? { display: 'block', width: '100%' } : { display: 'inline-block', maxWidth: '100%' }}>
             {m.kind === 'image' ? (
               <a href={mediaSrc(m.url)} target="_blank" rel="noopener noreferrer"
                  style={{ display: 'block' }} onClick={handleImageClick}>
@@ -602,15 +683,16 @@ export function MediaBlock({
             <span style={{ flex: 1, fontSize: 10, color: C.textMuted, fontFamily: FONT.mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {metaParts.join(' · ')}
             </span>
-            {renderButtons(getEffectiveTheme() === 'dark')}
+            {mobile ? renderMobileActions(getEffectiveTheme() === 'dark') : renderButtons(getEffectiveTheme() === 'dark')}
           </div>
         </>
       )}
 
-      {/* Лайтбокс — только тач/мобайл, pop-up с кнопкой закрытия */}
+      {/* Лайтбокс — только тач/мобайл, pop-up с кнопкой закрытия. Ч6: на мобиле это
+          экран без таббара (hash #/image/), закрытие — history.back() */}
       {lightbox && (
-        <ImageLightbox src={mediaSrc(m.url)} onClose={() => setLightbox(false)}>
-          {renderButtons(true)}
+        <ImageLightbox src={mediaSrc(m.url)} onClose={closeImageScreen}>
+          {mobile ? renderMobileActions(true) : renderButtons(true)}
         </ImageLightbox>
       )}
 

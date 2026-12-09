@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Book, CheckSquare, ChevronRight, Layers, MessageSquare, PowerOff, Volume2, Zap } from 'lucide-react';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
-import { IconButton } from '../../components/ui';
+import { Button, IconButton } from '../../components/ui';
 import type { Persona, PersonaBinding, PersonaMemoryEntry, Session, TtsVoiceInfo } from '../../types';
 import { api } from '../../lib/api';
 import { previewVoice, isSpeaking, VoicePreviewError } from '../../lib/tts';
@@ -63,10 +63,11 @@ export function PersonaPreview({ persona, accent, zoneLabel, onOpenSession, onTa
   zoneLabel?: string;
   // Открыть существующий чат персоны (навигация — у родителя: хаб или проект)
   onOpenSession: (s: Session) => void;
-  // Начать новый разговор (та же кнопка, что «Поговорить» в тулбаре).
-  // onTalk не задан — кновок начала чата нет вовсе (гейт по роли, W3-F1c: читателю
+  // Начать новый разговор (та же кнопка, что «Поговорить» в тулбаре). Возврат —
+  // промис создания чата: по его концу снимается блокировка от двойного тапа.
+  // onTalk не задан — кнопок начала чата нет вовсе (гейт по роли, W3-F1c: читателю
   // чат с персоной откажет бэк, фронт не обещает).
-  onTalk?: () => void;
+  onTalk?: () => void | Promise<void>;
   talking?: boolean;
   // Перейти в вид «Профиль» (подсказка при пустом характере)
   onEditProfile?: () => void;
@@ -82,6 +83,25 @@ export function PersonaPreview({ persona, accent, zoneLabel, onOpenSession, onTa
   onOpenSpecialties?: () => void;
   isMobile?: boolean;
 }) {
+  // Двойной тап «Написать» — один чат (Х7, конкурентность): блокировка по ref, а не
+  // по пропсу talking — второй тап приходит раньше первого рендера с talking=true,
+  // и состояние его бы не поймало. Снимаем по концу промиса старта чата.
+  const talkInFlight = useRef(false);
+  const handleTalk = () => {
+    if (talkInFlight.current) return;
+    talkInFlight.current = true;
+    const release = () => { talkInFlight.current = false; };
+    try {
+      const r = onTalk?.();
+      if (r && typeof (r as Promise<void>).then === 'function') {
+        (r as Promise<void>).then(release, release);
+      } else {
+        release();
+      }
+    } catch {
+      release();
+    }
+  };
   const modelName = useModelLabel(persona.model);
   // Явно заданные модели персоны на локальном провайдере: там флаг «Облегчённый контекст»
   // не действует (ADR-042) — профиль применяется всегда
@@ -208,39 +228,60 @@ export function PersonaPreview({ persona, accent, zoneLabel, onOpenSession, onTa
   const moreChats = (chats?.length ?? 0) - shownChats.length;
 
   // === Hero: идентичность ===
+  // Мобильный профиль (screens-hub.md, строка persona): аватар 72, имя PT Serif,
+  // роль под ним — без большого портрета и без акцентной роли главной строкой.
+  // Десктоп не меняется: роль — serif-заголовок цвета персоны, имя под ней.
   const hero = (
-    <div style={{ display: 'flex', gap: 18, alignItems: 'flex-start', flexDirection: isMobile ? 'column' : 'row' }}>
+    <div style={{ display: 'flex', gap: 18, alignItems: isMobile ? 'center' : 'flex-start', flexDirection: isMobile ? 'column' : 'row' }}>
       <div style={{ flexShrink: 0, alignSelf: isMobile ? 'center' : 'flex-start' }}>
-        <PersonaAvatar persona={persona} size={80} />
+        <PersonaAvatar persona={persona} size={isMobile ? 72 : 80} />
       </div>
-      <div style={{
-        flex: 1, minWidth: 0, width: isMobile ? '100%' : undefined,
-        display: 'flex', flexDirection: 'column', gap: 6,
-        textAlign: isMobile ? 'center' : 'left',
-      }}>
+      {isMobile ? (
         <div style={{
-          fontFamily: FONT.serif, fontSize: isMobile ? 22 : 26, fontWeight: 600,
-          color: accent, lineHeight: 1.25, letterSpacing: '-0.01em', overflowWrap: 'break-word',
+          flex: 1, minWidth: 0, width: '100%',
+          display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'center', textAlign: 'center',
         }}>
-          {persona.role?.trim() || persona.name}
-        </div>
-        <div style={{
-          display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap', minWidth: 0,
-          justifyContent: isMobile ? 'center' : 'flex-start',
-        }}>
-          {persona.role?.trim() && (
-            <span style={{ fontSize: 15, fontWeight: 600, color: C.textHeading, fontFamily: FONT.sans }}>
-              {persona.name}
-            </span>
-          )}
-          <span style={{ fontSize: 12.5, color: C.textMuted, fontFamily: FONT.sans }}>@{persona.handle}</span>
-        </div>
-        {persona.description?.trim() && (
-          <div style={{ fontSize: 13.5, color: C.textSecondary, fontFamily: FONT.sans, lineHeight: 1.5 }}>
-            {persona.description}
+          <div style={{
+            fontFamily: FONT.serif, fontSize: 20, fontWeight: 600,
+            color: C.textHeading, lineHeight: 1.25, letterSpacing: '-0.01em', overflowWrap: 'break-word',
+          }}>
+            {persona.name}
           </div>
-        )}
-      </div>
+          {(persona.role?.trim() || persona.description?.trim()) && (
+            <div style={{ fontSize: FS.sm, color: C.textSecondary, fontFamily: FONT.sans, lineHeight: 1.5 }}>
+              {[persona.role?.trim(), persona.description?.trim()].filter(Boolean).join(' · ')}
+            </div>
+          )}
+          <div style={{ fontSize: FS.xs, color: C.textMuted, fontFamily: FONT.sans }}>@{persona.handle}</div>
+        </div>
+      ) : (
+        <div style={{
+          flex: 1, minWidth: 0,
+          display: 'flex', flexDirection: 'column', gap: 6,
+        }}>
+          <div style={{
+            fontFamily: FONT.serif, fontSize: 26, fontWeight: 600,
+            color: accent, lineHeight: 1.25, letterSpacing: '-0.01em', overflowWrap: 'break-word',
+          }}>
+            {persona.role?.trim() || persona.name}
+          </div>
+          <div style={{
+            display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap', minWidth: 0,
+          }}>
+            {persona.role?.trim() && (
+              <span style={{ fontSize: 15, fontWeight: 600, color: C.textHeading, fontFamily: FONT.sans }}>
+                {persona.name}
+              </span>
+            )}
+            <span style={{ fontSize: 12.5, color: C.textMuted, fontFamily: FONT.sans }}>@{persona.handle}</span>
+          </div>
+          {persona.description?.trim() && (
+            <div style={{ fontSize: 13.5, color: C.textSecondary, fontFamily: FONT.sans, lineHeight: 1.5 }}>
+              {persona.description}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 
@@ -524,7 +565,44 @@ const specialtyBridge = (persona.specialty && persona.specialty !== 'none' && on
       onOpen: onOpenTasks,
     },
   ];
-  const sectionsNav = (
+  // Мобильный профиль (Х7): вкладки студии заменены строками 48 со счётчиком —
+  // разделы ведёт сюда же карточка, тулбар вкладок на мобиле не рисует.
+  // Десктоп оставляет сетку карточек-навигатора.
+  const sectionsNav = isMobile ? (
+    <div style={section}>
+      <SectionLabel style={{ marginBottom: 12 }}>Разделы персоны</SectionLabel>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
+        {sections.map(s => (
+          <button
+            key={s.key}
+            type="button"
+            onClick={s.onOpen}
+            title={`${s.label}: ${s.counter}`}
+            style={{
+              width: '100%', minHeight: 48, boxSizing: 'border-box',
+              display: 'flex', alignItems: 'center', gap: SP.md,
+              padding: `${SP.xs}px ${SP.md}px`,
+              background: C.bgWhite, border: `1px solid ${C.border}`, borderRadius: R.xl,
+              cursor: s.onOpen ? 'pointer' : 'default', fontFamily: FONT.sans,
+              textAlign: 'left',
+            }}
+          >
+            <span style={navCardIcon}>{s.icon}</span>
+            <span style={{ flex: 1, minWidth: 0, fontSize: FS.base, fontWeight: 600, color: C.textHeading }}>
+              {s.label}
+            </span>
+            <span style={{
+              flexShrink: 0, maxWidth: '45%', fontSize: FS.xs, color: C.textMuted, fontFamily: FONT.mono,
+              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            }}>
+              {s.counter}
+            </span>
+            <ChevronRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} style={{ flexShrink: 0, color: C.textMuted }} />
+          </button>
+        ))}
+      </div>
+    </div>
+  ) : (
     <div style={section}>
       <SectionLabel style={{ marginBottom: 12 }}>Разделы персоны</SectionLabel>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 10 }}>
@@ -580,7 +658,7 @@ const specialtyBridge = (persona.specialty && persona.specialty !== 'none' && on
             Разговоров ещё не было
           </span>
           {onTalk && (
-            <button type="button" onClick={onTalk} disabled={talking} style={{
+            <button type="button" onClick={handleTalk} disabled={talking} style={{
               background: accent, color: C.onAccent, border: 'none', borderRadius: R.lg,
               padding: '8px 16px', fontSize: 13, fontWeight: 600, fontFamily: FONT.sans,
               cursor: talking ? 'default' : 'pointer', opacity: talking ? 0.6 : 1,
@@ -646,10 +724,23 @@ const specialtyBridge = (persona.specialty && persona.specialty !== 'none' && on
     <div style={{ flex: '1 1 380px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 24 }}>
       <div>
         {hero}
-        {/* Поговорить — после описания, до фактов и настроек. Нет onTalk (роль закрыла
-            чат с персоной) — кнопки нет вовсе, пустого ряда в колонке не остаётся */}
-        {onTalk && (
-          <button type="button" onClick={onTalk} disabled={talking} style={{
+        {/* Начало чата — после описания, до фактов и настроек. Нет onTalk (роль закрыла
+            чат с персоной) — кнопки нет вовсе, пустого ряда в колонке не остаётся.
+            Мобильный профиль (Х7): «Написать» — единственная главная кнопка 48
+            (Button size lg на мобиле); десктоп сохраняет «Поговорить» */}
+        {onTalk && (isMobile ? (
+          <div style={{ marginTop: 18 }}>
+            <Button
+              variant="primary" size="lg" fullWidth
+              leftIcon={<MessageSquare size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
+              disabled={talking}
+              onClick={handleTalk}
+            >
+              {talking ? 'Создаём…' : 'Написать'}
+            </Button>
+          </div>
+        ) : (
+          <button type="button" onClick={handleTalk} disabled={talking} style={{
             width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
             background: accent, color: C.onAccent, border: 'none', borderRadius: R.xl,
             padding: '11px 16px', fontSize: 14, fontWeight: 600, fontFamily: FONT.sans,
@@ -659,7 +750,7 @@ const specialtyBridge = (persona.specialty && persona.specialty !== 'none' && on
             <MessageSquare size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} style={{ flexShrink: 0 }} />
             {talking ? 'Создаём…' : 'Поговорить'}
           </button>
-        )}
+        ))}
         {greeting}
       </div>
       {factsRow}

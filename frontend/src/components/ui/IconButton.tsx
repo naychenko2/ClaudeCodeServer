@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { CSSProperties, MouseEvent, ReactNode } from 'react';
 import { C, R, TB, SHADOW } from '../../lib/design';
+import { useIsMobile } from '../../lib/breakpoints';
 
 // Единая квадратная icon-кнопка (действие-иконка) для всех тулбаров, сайдбаров и шапок.
 // Заменяет ~десяток инлайновых реализаций с размерами 22..44 и радиусами 6..12.
@@ -21,6 +22,10 @@ const SIZE: Record<IconButtonSize, { box: number; radius: number }> = {
   md: { box: 32, radius: R.md },
   lg: { box: 40, radius: R.lg },
 };
+
+// Мобильная цель каркаса Г: у ВСЕХ icon-кнопок на телефоне цель ≥40 (TB.iconHitMobile),
+// визуальная иконка прежняя — бокс растёт полями, радиус R.lg (kit.html, кнопка .t.icon).
+const MOBILE_BOX = TB.iconHitMobile;
 
 const TONE: Record<IconButtonTone, { idle: string; hoverBg: string; hoverColor: string }> = {
   muted:  { idle: TB.iconColor, hoverBg: TB.iconHoverBg, hoverColor: TB.iconColorHover },
@@ -56,6 +61,11 @@ interface Props {
   variant?: IconButtonVariant;   // см. IconButtonVariant
   color?: string;                // переопределить цвет иконки в покое
   style?: CSSProperties;
+  // Мобильная цель каркаса Г (≥40): бокс растёт до TB.iconHitMobile, радиус R.lg.
+  // Не задан — кнопка решает сама через useIsMobile (matchMedia ширины окна);
+  // явный false держит десктоп-вид (витринные примерs где мобильная раскладка
+  // ещё не мигрирована). Без него тесты и немигрированные вызовы держат прежний вид.
+  isMobile?: boolean;
   // Дополнительный класс корневой кнопки (склеивается с фокус-классом): нужен
   // для состояний, которыми управляет родительская зона (cc-ghost-live в
   // ghost-ряду шапки — «эту кнопку не гасить в покое»)
@@ -64,11 +74,16 @@ interface Props {
 }
 
 export function IconButton({
-  onClick, title, ariaLabel, disabled, active, expanded, size = 'md', tone = 'muted', variant = 'ghost', color, style, className, children,
+  onClick, title, ariaLabel, disabled, active, expanded, size = 'md', tone = 'muted', variant = 'ghost', color, isMobile, style, className, children,
 }: Props) {
   const [hover, setHover] = useState(false);
+  const detected = useIsMobile();
+  const mobile = isMobile ?? detected;
   const s = SIZE[size];
   const t = TONE[tone];
+  // Мобильная цель: бокс max(размер, 40), радиус R.lg (kit.html .t.icon)
+  const box = mobile ? Math.max(s.box, MOBILE_BOX) : s.box;
+  const radius = mobile ? R.lg : s.radius;
   const media = variant === 'media';
   const base = variant === 'soft' ? C.bgPanel : 'transparent';
   // У media-кнопки картинка закрывает бокс целиком — заливка под ней невидима,
@@ -95,9 +110,9 @@ export function IconButton({
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
       style={{
-        width: s.box, height: s.box, flexShrink: 0, padding: 0,
+        width: box, height: box, flexShrink: 0, padding: 0,
         display: 'flex', alignItems: 'center', justifyContent: 'center',
-        border: 'none', borderRadius: s.radius, cursor: disabled ? 'default' : 'pointer',
+        border: 'none', borderRadius: radius, cursor: disabled ? 'default' : 'pointer',
         background: bg, color: fg, transform: mediaLift, boxShadow: mediaRing,
         transition: 'background 0.12s, color 0.12s, box-shadow 0.12s, transform 0.12s',
         ...style,

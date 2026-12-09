@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { C, R, FIELD, SHADOW, FONT } from '../../lib/design';
+import { useIsMobile } from '../../lib/breakpoints';
 import { ICON_SIZE } from './icons';
 
 // Группа пунктов → <optgroup>. disabled гасит всю группу: так «С выбранным звуком»
@@ -28,12 +29,17 @@ interface Props<T extends string> {
   placeholder?: string;
   disabled?: boolean;
   title?: string;
+  // Мобильная ветка каркаса Г: текст FS.lg, высота от 44 (FIELD.heightMobile),
+  // радиус R.lg. Не задан — селект решает сам через useIsMobile.
+  isMobile?: boolean;
 }
 
 // Выпадающий список в стиле полей ввода (FIELD.*, фокус-тень, своя стрелка).
 // Нативный <select> — корректно работает и на мобиле (системный пикер).
-export function Select<T extends string = string>({ value, onChange, options, placeholder, disabled, title }: Props<T>) {
+export function Select<T extends string = string>({ value, onChange, options, placeholder, disabled, title, isMobile }: Props<T>) {
   const [focused, setFocused] = useState(false);
+  const detected = useIsMobile();
+  const mobile = isMobile ?? detected;
   return (
     <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
       <select
@@ -48,8 +54,11 @@ export function Select<T extends string = string>({ value, onChange, options, pl
           width: '100%', boxSizing: 'border-box',
           background: FIELD.background,
           border: `1px solid ${focused ? FIELD.borderFocus : C.border}`,
-          borderRadius: R.xl, padding: '10px 34px 10px 13px',
-          fontSize: FIELD.fontSize, color: FIELD.color, fontFamily: FONT.sans,
+          borderRadius: mobile ? FIELD.radiusMobile : R.xl,
+          padding: '10px 34px 10px 13px',
+          minHeight: mobile ? FIELD.heightMobile : undefined,
+          fontSize: mobile ? FIELD.fontSizeMobile : FIELD.fontSize,
+          color: FIELD.color, fontFamily: FONT.sans,
           outline: 'none', cursor: disabled ? 'default' : 'pointer',
           opacity: disabled ? 0.6 : 1,
           boxShadow: focused ? SHADOW.focus : 'none',

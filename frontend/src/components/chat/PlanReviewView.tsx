@@ -4,7 +4,8 @@ import type { ChatItem, PlanMap } from '../../types';
 import { type Mode, MODE_META, ModeIcon } from '../../lib/modes';
 import { C, FONT, R, SHADOW, SP, FS } from '../../lib/design';
 import { stripRoot } from '../../lib/paths';
-import { ChatProjectContext, useAssistantName } from './contexts';
+import { ChatProjectContext, ChatSessionContext, useAssistantName } from './contexts';
+import { useIsMobile } from '../../lib/breakpoints';
 import { MarkdownContent } from './MarkdownContent';
 import { useSlotItem } from '../../lib/subsystems/registry';
 import type { PlanButtonCtx } from '../../lib/subsystems/registryCore';
@@ -58,7 +59,9 @@ function CollapsedPlanBody({ plan }: { plan: string }) {
 export function PlanReviewView({ item, online, onRespond, version, showBadge, showSwitch, onSwitchMode }: {
   item: Extract<ChatItem, { kind: 'plan_review' }>;
   online: boolean;
-  onRespond: (requestId: string, approve: boolean, feedback?: string) => void;
+  // Обработчик может возвращать промис (useSession.respondPlan асинхронен):
+  // карточка держит кнопки заблокированными до ответа сервера (гонка двойного тапа, Ч2)
+  onRespond: (requestId: string, approve: boolean, feedback?: string) => void | Promise<unknown>;
   version?: number;
   showBadge?: boolean;
   showSwitch?: boolean;
@@ -73,6 +76,29 @@ export function PlanReviewView({ item, online, onRespond, version, showBadge, sh
   const [remarksCount, setRemarksCount] = useState(0);
   const asstName = useAssistantName();
   const project = useContext(ChatProjectContext);
+  const sessionId = useContext(ChatSessionContext);
+  const isMobile = useIsMobile();
+  // Гонка двойного тапа «Принять» (Ч2): гейт — ref, не state: два тапа приходят до
+  // перерендера. Блокировка снимается в finally — при отказе кнопки снова активны
+  // (тост-ошибку показывает вызывающий, ChatPanel)
+  const busyRef = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const respond = async (act: () => void | Promise<unknown>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    // Отказ не гасим молча для человека — тост показывает вызывающий (ChatPanel/useSession);
+    // здесь важно только снять блокировку, чтобы кнопки снова стали активны
+    try { await act(); } catch { /* отказ обработан выше по стеку */ } finally { busyRef.current = false; setBusy(false); }
+  };
+  // «Поправить» (Ч2, screens-chat.md `plan`): готовая реплика «Поправь план: » ложится
+  // в поле ввода этого чата — тем же событием cc-draft-reply, что и карточка черновика
+  // (слушатели: WorkspacePage, ChatsPage; принимают, только если chatId = активный чат)
+  const fixPlan = () => {
+    window.dispatchEvent(new CustomEvent('cc-draft-reply', {
+      detail: { chatId: sessionId, reply: 'Поправь план: ' },
+    }));
+  };
   // Фича «Визуальный разворот плана»: контекстные замечания к разделам.
   // Под флагом — кнопка "Отклонить" заменяется на раздел замечаний: счётчик,
   // список заметок, отправка через тот же onRespond(requestId, false, feedback)
@@ -367,6 +393,32 @@ export function PlanReviewView({ item, online, onRespond, version, showBadge, sh
 
       {!online ? (
         <div style={{ fontSize: FS.sm, color: C.textMuted }}>Недоступно офлайн</div>
+      ) : isMobile ? (
+        // Ч2 (screens-chat.md `plan`): решение плана — две кнопки 48 пальцем внизу
+        // карточки, а не мелкие ссылки. После «Принять» карточка сворачивается в
+        // плашку «План одобрен — выполняется» и карточку выполнения (resolved-ветка выше)
+        <div style={{ display: 'flex', gap: SP.sm }}>
+          <Button
+            variant="secondary"
+            size="lg"
+            // busy здесь не стоит: fixPlan — синхронный dispatch события, respond не зовётся
+            dataTestId="plan-fix"
+            style={{ flex: 1 }}
+            onClick={fixPlan}
+          >
+            Поправить
+          </Button>
+          <Button
+            variant="primary"
+            size="lg"
+            disabled={busy}
+            dataTestId="plan-approve"
+            style={{ flex: 1 }}
+            onClick={() => void respond(() => onRespond(item.requestId, true))}
+          >
+            Принять
+          </Button>
+        </div>
       ) : (
         // Кнопка одобрения + слой замечаний (PlanRemarks)
         // с кнопкой «Отправить на доработку (N)». Когда замечаний нет, одобрение —
@@ -385,7 +437,8 @@ export function PlanReviewView({ item, online, onRespond, version, showBadge, sh
               fullWidth
               variant="ghostFilled"
               size="md"
-              onClick={() => onRespond(item.requestId, true)}
+              disabled={busy}
+              onClick={() => void respond(() => onRespond(item.requestId, true))}
               style={{ color: C.planText, borderColor: C.planBorder }}
               leftIcon={<Check size={16} color={C.planText} strokeWidth={2.4} />}
             >
@@ -406,7 +459,8 @@ export function PlanReviewView({ item, online, onRespond, version, showBadge, sh
             variant="primary"
             size="md"
             glow
-            onClick={() => onRespond(item.requestId, true)}
+            disabled={busy}
+            onClick={() => void respond(() => onRespond(item.requestId, true))}
             leftIcon={<Check size={16} color={C.onAccent} strokeWidth={2.6} />}
           >
             Одобрить и выполнить
@@ -421,7 +475,7 @@ export function PlanReviewView({ item, online, onRespond, version, showBadge, sh
         planText={plan}
         containerToken={schemeView}
         status="pending"
-        onSubmit={feedback => onRespond(item.requestId, false, feedback || undefined)}
+        onSubmit={feedback => void respond(() => onRespond(item.requestId, false, feedback || undefined))}
         onCountChange={setRemarksCount}
         externalRequest={remarkRequest}
       />

@@ -1,0 +1,1457 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Вход Г — вход и первое знакомство на каркасе Г</title>
+<!--
+  Фича: b1bbcf43-8838-4da3-8346-21fdb02a158d · волна Г5 «Вход и первое знакомство», карточка dd1dd14b (stepRef Г5).
+  Раздел витрины мобильного UI: index.html — концепции, kit.html — примитивы Г1, hub.html, project.html, chat.html,
+  composer.html — экраны; эта страница — первый запуск: вход, знакомство с ассистентом, первый проект и его руководитель.
+  Спецификация — screens-onboarding.md рядом. Цвета — только переменные theme.css (блок ТОКЕНЫ — дословная
+  копия, её сверяет check.mjs), размеры — только шкалы design.ts (FS/SP/R/ISLAND/TB как --fs-*/--sp-*/--r-*).
+  Адрес: onboarding.html#<экран или слой>/<тема>/<ширина>/<состояние>[/<сценарий>], например onboarding.html#login/dark/390/rate.
+  Сценарий: first — первый запуск (по умолчанию), back — проект уже есть.
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&family=PT+Serif:wght@400;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* ===== ТОКЕНЫ: начало (вставлено из frontend/src/lib/theme.css) ===== */
+/*
+ * Тема приложения через CSS custom properties.
+ * Источник правды по семантике токенов — объект C в lib/design.ts (там ключи
+ * ссылаются на эти переменные). Здесь — конкретные значения для светлой и
+ * тёмной тем.
+ *
+ * Светлая тема (:root) = РОВНО текущие исторические значения C (визуально
+ * ничего не меняется). Тёмная (:root[data-theme="dark"]) — тёплый тёмный
+ * в духе Claude/Anthropic: тёмные тёплые нейтрали, тот же accent, off-white
+ * текст. Значение data-theme проставляет lib/themeMode.ts (и inline-скрипт
+ * в index.html до рендера, чтобы не мигало).
+ */
+
+:root {
+  /* Фоны */
+  --c-bg-main:     #F4F0E8;
+  --c-bg-panel:    #EDE7DC;
+  --c-bg-card:     #FBF8F2;
+  --c-bg-white:    #FFFFFF;
+  --c-bg-selected: #E8E1D4;
+  --c-bg-inset:    #E7E0D2;
+  /* Полупрозрачный утопленный тон: ниша на дудл-холсте, сквозь которую паттерн
+     чуть просвечивает (git-бар над композером) */
+  --c-bg-inset-soft: rgba(231, 224, 210, 0.55);
+
+  /* Текст */
+  --c-text-heading:   #2A251F;
+  --c-text-primary:   #39332B;
+  --c-text-secondary: #756B5E;
+  --c-text-muted:     #9A8F7E;
+  --c-on-accent:      #FBF8F2;
+  /* Текст/иконка поверх подложки, которая НЕ меняется с темой: лайтбокс медиа,
+     надписи поверх фото, инициалы на цветных кружках из палитр. Одинаков в обеих
+     темах — иначе в тёмной теме такой текст ушёл бы в тёмный на тёмном */
+  --c-on-dark:        #FFFFFF;
+
+  /* Акцент */
+  --c-accent:       #D97757;
+  --c-accent-light: #F4ECE1;
+  --c-accent-muted: #EAD3C5;
+  --c-accent-soft:  #E8A990;
+
+  /* Границы */
+  --c-border:       #E0D7C8;
+  --c-border-light: #E8E1D4;
+  --c-divider:      #DDD4C4;
+  --c-dashed:       #D0C6B4;
+  --c-track:        #D8CFBE;
+  --c-progress-track: #D8CFBE;  /* дорожка тонкой полосы и кольцо спиннера карточки инструмента */
+  --c-smoke:        #B4A899;  /* дымок значка ожидания */
+  --c-fab-smoke:    rgba(45, 35, 28, .7);  /* дым из трубы FAB — тёмный на светлом фоне */
+
+  /* Оверлей модалок */
+  --c-overlay: rgba(23, 19, 15, 0.42);
+
+  /* Стекло — подложка под текст поверх картинки (карточки чатов с лицом собеседника) */
+  --c-glass: rgba(255, 255, 255, 0.74);
+  /* Сильное стекло — колонки чатов «Стены»: дудл-фон холста читается сквозь них,
+     иначе ряд плотных карточек превращает экран в сплошную заливку */
+  --c-glass-strong: rgba(255, 255, 255, 0.22);
+
+  /* Плашка поверх ЧУЖОЙ картинки (значок на обложке канала, метка на превью).
+     От темы НЕ зависит намеренно: под ней логотип телеканала любого цвета, и светлая
+     подложка со светлой иконкой на белом логотипе исчезала бы совсем — как и чёрные
+     поля вокруг кадра, это свойство медиа, а не оформления интерфейса. */
+  --c-media-scrim: rgba(0, 0, 0, 0.55);
+  /* Поля вокруг кадра с другим соотношением сторон — тоже свойство медиа, а не темы */
+  --c-media-backdrop: #000000;
+
+  /* Подложка ответа ассистента: полупрозрачный «лист» поверх дудл-фона страницы */
+  --c-msg-bg: rgba(251, 248, 242, 0.42);
+
+  /* Статусы */
+  --c-success:      #5E8B4E;
+  --c-success-bg:   #E9F1E8;
+  --c-success-text: #3F7A4F;
+  --c-warning:      #C9923E;
+  --c-warning-bg:   #FBEFE0;
+  --c-warning-text: #8A6A28;
+  /* Текст/цифры поверх сплошного warning-фона: тёмный в ОБЕИХ темах — жёлтый
+     сам по себе светлый, светлый текст на нём не читается */
+  --c-on-warning:   #201C18;
+  --c-danger:        #B4452F;
+  --c-danger-bg:     #FBF1EC;
+  --c-danger-text:   #B4452F;
+  --c-danger-border: #F5C6BF;
+  --c-info:    #3E7CA6;
+  --c-info-bg: #E7EFF5;
+
+  /* Режим «План» */
+  --c-rose:        #B0527C;  /* серия «glif» в аналитике расхода; вне тройки цены */
+  --c-rose-text:   #8E3D62;  /* моноширинные значения glif на подложке */
+  --c-plan:        #6C5CB0;
+  --c-plan-light:  #EEEBF8;
+  --c-plan-text:   #4E4196;
+  --c-plan-border: #D6CFEF;
+
+  /* Хаб-навигатор (верхний уровень) — своя «чернильная» гамма мимо accent:
+     тёмная плашка активного раздела в светлой теме, кремовый текст на ней */
+  --c-nav-ink:    #2A251F;
+  --c-on-nav-ink: #F4ECE1;
+  /* Активная вкладка таббара хаба. В светлой — та же чернильная плашка; в тёмной
+     своя пара (не инверсия nav-ink: светлая плашка там ярче главной кнопки) */
+  --c-nav-active:    #2A251F;
+  --c-on-nav-active: #F4ECE1;
+  --c-nav-active-edge: #2A251F; /* кромка плашки; в светлой сливается с ней */
+
+  /* Diff */
+  --c-diff-add-bg:   #E8F5E9;
+  --c-diff-add-text: #1B5E20;
+  --c-diff-rem-bg:   #FFEBEE;
+  --c-diff-rem-text: #B71C1C;
+
+  /* Вывод инструментов */
+  --c-term-bg:      #2A251F;
+  --c-term-text:    #D8CFC0;
+  --c-term-error:   #F0B8AC;
+  --c-output-bg:    #FFFFFF;
+  --c-output-border:#DED4C2;
+
+  /* Тени (rgba построены под светлый фон) */
+  /* focus-кольцо — плотное кольцо 2 px с мягким ореолом (решение владельца, доработка
+     85257ab5; по замеру Веры e9f3f875 ореол к фону 1.14–1.15:1 — как свечение не читается,
+     кольцо на глаз плотное). Ядро — затемнённый accent #B0563B: контраст к карточке
+     4.67:1 (#FBF8F2) и 4.95:1 (#FFFFFF) при пороге 3:1; одиночное кольцо accent
+     (2.95:1) норму не брало. Наружный радиус держим 4 px и не даём упираться в
+     обрезающий предок: у полосы вкладок под вкладками — запас 8 px (замер 01a1af3e). */
+  --shadow-focus:    0 0 0 2px #B0563B, 0 0 0 4px rgba(217, 119, 87, 0.14);
+  /* Кольцо на accent-заполненном контроле (включённый Toggle): ядро — светлый фон
+     #FFFFFF, 3.12:1 к accent #D97757 (обычное ядро #B0563B давало 1.59:1 — кайма едва
+     различима; карточный #FBF8F2 — 2.94:1, порога 3:1 не берёт). Ореол — прежний
+     accent: он лежит за пределами элемента, на карточке. */
+  --shadow-focus-on-accent: 0 0 0 2px #FFFFFF, 0 0 0 4px rgba(217, 119, 87, 0.14);
+  /* Мягкое danger-свечение для фокуса ошибочного поля — той же геометрии, что
+     shadow-focus, но цветом C.danger: поле подсвечено, но читается как «ошибка»,
+     а не «активный ввод» (макет docs/mockups/model-route-error-state.html) */
+  --shadow-focus-danger: 0 0 0 3px rgba(180, 69, 47, 0.14);
+  --shadow-card:     0 2px 8px rgba(60, 50, 35, 0.05);
+  --shadow-selected: 0 0 0 3px var(--c-accent-light);
+  /* Панели-острова (Islands): заметнее карточной — контактная тень + мягкий разлёт,
+     чтобы остров читался «приподнятым» над холстом */
+  --shadow-island:   0 1px 2px rgba(60, 50, 35, 0.06), 0 6px 20px rgba(60, 50, 35, 0.10);
+  /* Та же тень острова, но как filter: повторяет КОНТУР фигуры, а не её рамку —
+     для прозрачных картинок и SVG (логотип на форме входа), где box-shadow
+     обвёл бы прямоугольник вокруг рисунка */
+  --drop-island:     drop-shadow(0 1px 2px rgba(60, 50, 35, 0.06)) drop-shadow(0 6px 20px rgba(60, 50, 35, 0.10));
+  /* Та же высота, что у острова, но разлёт ВВЕРХ: для элементов, стоящих на самой
+     кромке холста (композер с губой) — там нижнюю половину обычной тени срезает край */
+  --shadow-lift:     0 -1px 2px rgba(60, 50, 35, 0.06), 0 -6px 20px rgba(60, 50, 35, 0.10);
+  /* Мягкий подъём вверх — верхняя губа композера: над ней узкий зазор и лента */
+  --shadow-lift-soft: 0 -1px 2px rgba(60, 50, 35, 0.06), 0 -3px 10px rgba(60, 50, 35, 0.08);
+  --shadow-dropdown: 0 8px 28px rgba(60, 50, 35, 0.16);
+  --shadow-modal:    0 24px 60px rgba(23, 19, 15, 0.40);
+  /* Попап-превью панели: остров, поднятый НАД раскладкой. Один размытый слой
+     читается как дымка, поэтому тень двойная — плотная контактная у самой кромки
+     плюс широкий разлёт: он и создаёт ощущение высоты над соседними панелями */
+  --shadow-peek:     0 2px 6px rgba(60, 50, 35, 0.14), 0 20px 48px rgba(23, 19, 15, 0.32);
+  --shadow-sheet:    0 -8px 40px rgba(23, 19, 15, 0.22);
+  --shadow-button:   0 4px 14px rgba(217, 119, 87, 0.30);
+  /* Индиго-ореол основной кнопки плана — та же геометрия, что у shadow-button,
+     но цветом C.plan (визуально кнопка «Одобрить и выполнить» принадлежит
+     своему режиму, а не общему accent — гайд дизайн-системы) */
+  --shadow-plan-button: 0 4px 14px rgba(108, 92, 176, 0.30);
+  --shadow-fab:      0 6px 18px rgba(217, 119, 87, 0.42);
+  /* Та же геометрия свечения, но нейтральная — для FAB без accent-заливки
+     (кнопка-логотип AI-хаба): ореол должен быть в цвет самой кнопки, а не accent */
+  --shadow-fab-neutral: 0 6px 18px rgba(60, 50, 35, 0.22);
+  /* Янтарный ореол «нужен ответ» (FAB): статичная подсветка при prefers-reduced-motion,
+     в обычном режиме кадры задаёт анимация cc-fab-alert. Тот же нейтральный контактный
+     слой, что у fab-neutral, плюс цветное кольцо цвета предупреждения. */
+  --shadow-alert:    0 0 0 4px rgba(201, 146, 62, 0.26), 0 6px 18px rgba(60, 50, 35, 0.22);
+  --shadow-thumb:    0 1px 3px rgba(42, 37, 31, 0.12);
+  /* Прожатие карточки под пальцем/курсором: тень уходит ВНУТРЬ — вместо подъёма
+     над фоном элемент проваливается в него. Держим слабой: это отклик на 150мс,
+     а не состояние, и плотная внутренняя тень читалась бы как выключенный контрол */
+  --shadow-press:    inset 0 1px 3px rgba(60, 50, 35, 0.12);
+
+  /* Скроллбар (index.css) */
+  --c-scrollbar-thumb:       #D4CFC4;
+  --c-scrollbar-thumb-hover: #BDB7AC;
+
+  /* === Фон-холст под островами (CanvasBackdrop) ===
+     ink — rgb-триплет «туши» дудл-паттерна (альфу задаёт слой),
+     glow — accent-тепло сверху, прохлада снизу. ВАЖНО: градиент симметричен
+     по горизонтали — иначе стеклянные панели у левого и правого краёв
+     подкрашиваются в разные тона */
+  --canvas-ink: 42, 37, 31;
+  --canvas-glow:
+    radial-gradient(140% 70% at 50% 0%, rgba(217, 119, 87, .13), transparent 55%),
+    radial-gradient(120% 60% at 50% 110%, rgba(110, 140, 120, .10), transparent 60%);
+
+  /* Ручки паттерна (общие для тем; значения подобраны вручную) */
+  --canvas-alpha:  0.05;  /* непрозрачность нейтральной туши дудл-паттерна */
+  --canvas-tile:   220px; /* размер тайла паттерна */
+
+  /* === Aurora-сияние в композере (режим разговора) ===
+     Свет над верхней кромкой карточки: ленты задаются ярко, мягкое затухание
+     наружу даёт filter: blur (index.css, .cc-aurora). Значения — rgba-центры
+     градиентов лент ДО размытия; финальная плотность света = эта альфа ×
+     прозрачность слоя.
+     Фазы: «я говорю» — accent (rgb совпадает с --c-accent, альфу сюда копируем:
+     ссылка на var() не даёт альфу); «AI отвечает» — цвет говорящей персоны, иначе цвет
+     проекта (auroraColorHex, альфу накладывает Composer), а без них — тоже accent. */
+  --c-aurora-user: rgba(217, 119, 87, 1);
+
+  /* Альфа ЦВЕТНОЙ (проектной) туши в themed-режиме (фича project-backgrounds).
+     Отдельна от --canvas-alpha: цвет-на-цвете даёт меньше контраста, чем тёмная
+     тушь на светлом, поэтому цветные дудлы требуют заметно плотнее — 0.07 против
+     0.05. Подобрано по макету docs/mockups/project-background-ink-final.html
+     (полный workspace с реальной геометрией пузырей и длинной перепиской, не мелкие
+     ячейки матрицы). Найденный потолок видимости — 0.14: выше муть, ниже паттерн
+     худших цветов (янтарный #F39C12 на кремовом, кофейный #8A6A28 на тёмном)
+     теряется в зазорах между пузырями. 0.07 — заметно бледнее потолка: паттерн
+     еле читается, худшие цвета почти теряются, но проектный цвет доносится нимбом
+     и dot в хабе; текст под полупрозрачными msgBg читаем. Кофейный на тёмном —
+     предельный случай (тёмная тушь на тёмном): паттерн слаб. Едино для обеих тем —
+     проверено раздельно. Чтобы увести тёмную тему плотнее/слабее, переопределить
+     тут же в :root[data-theme="dark"]. */
+  --canvas-project-alpha: 0.07;
+}
+
+/*
+ * === Тёмная тема ===
+ * Иерархия светлоты сохранена как в светлой, но инвертирована: bgMain — самый
+ * тёмный, панели чуть светлее, карточки ещё светлее (читаются как «поднятые»
+ * поверхности). Всё в тёплых коричнево-серых, не в холодном сине-чёрном.
+ */
+:root[data-theme="dark"] {
+  /* Фоны: тёплые тёмные нейтрали, восходящая светлота от main к card */
+  --c-bg-main:     #201C18;  /* самый тёмный — фон страниц */
+  --c-bg-panel:    #272320;  /* боковые панели, тулбары */
+  --c-bg-card:     #2E2A25;  /* карточки/поднятые поверхности */
+  --c-bg-white:    #2E2A25;  /* «белые» поля ввода → карточный тон */
+  --c-bg-selected: #38332D;  /* выбранная строка/hover */
+  --c-bg-inset:    #1B1815;  /* утопленные зоны/футеры — темнее main */
+  --c-bg-inset-soft: rgba(27, 24, 21, 0.55);  /* см. светлую тему */
+
+  /* Текст: тёплый off-white для основного, приглушённые для остального.
+     Основной #EDE6DB на #201C18 ≈ 12.6:1, secondary #B3A897 ≈ 6.8:1 — AA+ */
+  --c-text-heading:   #F2ECE1;
+  --c-text-primary:   #EDE6DB;
+  --c-text-secondary: #B3A897;
+  --c-text-muted:     #8A8072;
+  --c-on-accent:      #201C18;  /* тёмный текст поверх яркого accent */
+  --c-on-dark:        #FFFFFF;  /* см. светлую тему: подложка от темы не зависит — и цвет тоже */
+
+  /* Акцент: чуть ярче для контраста на тёмном */
+  --c-accent:       #E38A6A;
+  --c-accent-light: #3A2E27;  /* тёмный тёплый фон для accent-подсветок */
+  --c-accent-muted: #4A362C;
+  --c-accent-soft:  #9A5E48;  /* disabled/loading accent-кнопки */
+
+  /* Границы: чуть светлее фона, мягкие */
+  --c-border:       #3D3830;
+  --c-border-light: #34302A;
+  --c-divider:      #454037;
+  --c-dashed:       #4A443B;
+  --c-track:        #453F37;  /* дорожка выключенного тумблера */
+  /* Дорожка тонкой полосы и кольцо спиннера: светлее --c-track — на тёмном фоне 2–3 px
+     полосы и кольцо цвета границы почти не читались (дизайн-заход Веры) */
+  --c-progress-track: #5C544A;
+  --c-smoke:        #7E7566;  /* дымок значка ожидания */
+  --c-fab-smoke:    rgba(240, 235, 228, .78);  /* дым из трубы FAB — светлый на тёмном фоне */
+
+  /* Оверлей — плотнее, чтобы модалка читалась над тёмным фоном */
+  --c-overlay: rgba(0, 0, 0, 0.62);
+
+  /* Стекло — в тон карточного фона тёмной темы */
+  --c-glass: rgba(46, 42, 37, 0.74);
+  --c-glass-strong: rgba(46, 42, 37, 0.28);
+  --c-media-scrim: rgba(0, 0, 0, 0.55);  /* см. светлую тему: от темы не зависит */
+  --c-media-backdrop: #000000;           /* см. светлую тему */
+
+  /* Подложка ответа ассистента — в тон карточного фона */
+  --c-msg-bg: rgba(46, 42, 37, 0.38);
+
+  /* Статусы: приглушённые тёмные фоны, светлые читаемые тексты */
+  --c-success:      #7CB86A;
+  --c-success-bg:   #232E20;
+  --c-success-text: #8FCB79;
+  --c-warning:      #E0AC5A;
+  --c-warning-bg:   #322717;
+  --c-warning-text: #E7B96E;
+  --c-on-warning:   #201C18;
+  --c-danger:        #E8785E;
+  --c-danger-bg:     #331F1B;
+  --c-danger-text:   #EE8A72;
+  --c-danger-border: #5A302A;
+  --c-info:    #5FA0CC;
+  --c-info-bg: #1E2A33;
+
+  /* Режим «План» (индиго) */
+  --c-rose:        #D683A6;
+  --c-rose-text:   #E7A3C0;
+  --c-plan:        #9385D8;
+  --c-plan-light:  #2A2540;
+  --c-plan-text:   #B0A4E6;
+  --c-plan-border: #45406A;
+
+  /* Хаб-навигатор: в тёмной теме инверсия — светлая приподнятая плашка на
+     тёмной шапке, тёмный текст на ней (та же логика «выделен контрастом») */
+  --c-nav-ink:    #EDE6DB;
+  --c-on-nav-ink: #201C18;
+  /* Активная вкладка хаба: приподнятая поверхность на ступень выше bg-selected
+     (hover соседей), а не светлое пятно — навигация не спорит с акцентом */
+  --c-nav-active:    #463F37;
+  --c-on-nav-active: #F2ECE1;
+  /* Волосяная кромка на ступень светлее: край плашки держится на узорном фоне */
+  --c-nav-active-edge: #5A5148;
+
+  /* Diff: тёмные подложки, яркие тексты */
+  --c-diff-add-bg:   #1E2E1E;
+  --c-diff-add-text: #8FCB79;
+  --c-diff-rem-bg:   #33201E;
+  --c-diff-rem-text: #EE8A72;
+
+  /* Вывод инструментов: терминал уже тёмный — оставляем почти как есть.
+     Светлая «панель вывода» → карточный тёмный тон */
+  --c-term-bg:      #17140F;
+  --c-term-text:    #C9C0B0;
+  --c-term-error:   #F0B8AC;
+  --c-output-bg:    #262320;
+  --c-output-border:#3D3830;
+
+  /* Тени: на тёмном усилены (плотнее чёрный, больше blur).
+     Accent-свечения кнопок оставлены выразительными */
+  /* focus-кольцо — плотное кольцо 2 px с мягким ореолом (см. светлую тему):
+     непрозрачный accent-ядер 2 px (5.50:1 к карточке #2E2A25) + ореол 4 px прежней
+     альфы (1.52–1.53:1 — свечения нет, кольцо плотное). */
+  --shadow-focus:    0 0 0 2px #E38A6A, 0 0 0 4px rgba(227, 138, 106, 0.24);
+  /* Кольцо на accent-заполненном контроле (включённый Toggle): ядро — карточный фон
+     #2E2A25, 5.50:1 к accent #E38A6A (обычное ядро #E38A6A совпадало с фоном — 1.00:1,
+     кольца не было видно вовсе). Ореол — прежний accent: за пределами элемента. */
+  --shadow-focus-on-accent: 0 0 0 2px #2E2A25, 0 0 0 4px rgba(227, 138, 106, 0.24);
+  --shadow-focus-danger: 0 0 0 3px rgba(232, 120, 94, 0.26);
+  --shadow-card:     0 2px 10px rgba(0, 0, 0, 0.35);
+  --shadow-selected: 0 0 0 3px var(--c-accent-light);
+  --shadow-island:   0 1px 2px rgba(0, 0, 0, 0.30), 0 8px 24px rgba(0, 0, 0, 0.45);
+  --drop-island:     drop-shadow(0 1px 2px rgba(0, 0, 0, 0.30)) drop-shadow(0 8px 24px rgba(0, 0, 0, 0.45));
+  --shadow-lift:     0 -1px 2px rgba(0, 0, 0, 0.30), 0 -8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-lift-soft: 0 -1px 2px rgba(0, 0, 0, 0.30), 0 -4px 12px rgba(0, 0, 0, 0.35);
+  --shadow-dropdown: 0 10px 32px rgba(0, 0, 0, 0.55);
+  --shadow-modal:    0 28px 70px rgba(0, 0, 0, 0.65);
+  --shadow-peek:     0 2px 8px rgba(0, 0, 0, 0.50), 0 24px 56px rgba(0, 0, 0, 0.68);
+  --shadow-sheet:    0 -10px 46px rgba(0, 0, 0, 0.55);
+  --shadow-button:   0 4px 16px rgba(227, 138, 106, 0.34);
+  /* В тёмной теме C.plan ярче (#9385D8), ореол — от него */
+  --shadow-plan-button: 0 4px 16px rgba(147, 133, 216, 0.34);
+  --shadow-fab:      0 6px 20px rgba(227, 138, 106, 0.46);
+  --shadow-fab-neutral: 0 6px 20px rgba(0, 0, 0, 0.50);
+  --shadow-alert:    0 0 0 4px rgba(224, 172, 90, 0.30), 0 6px 20px rgba(0, 0, 0, 0.50);
+  --shadow-thumb:    0 1px 3px rgba(0, 0, 0, 0.45);
+  /* На тёмном «провал» плотнее: чёрная внутренняя тень на тёмном фоне даёт
+     меньше контраста, чем та же на кремовом */
+  --shadow-press:    inset 0 1px 4px rgba(0, 0, 0, 0.38);
+
+  /* Скроллбар */
+  --c-scrollbar-thumb:       #45403A;
+  --c-scrollbar-thumb-hover: #57514A;
+
+  /* Фон-холст: светлая тушь на тёмном; нимб — те же цвета, чуть глубже.
+     Симметрия по горизонтали — как в светлой (панели у краёв в один тон) */
+  --canvas-ink: 237, 230, 219;
+  --canvas-glow:
+    radial-gradient(140% 70% at 50% 0%, rgba(227, 138, 106, .11), transparent 55%),
+    radial-gradient(120% 60% at 50% 110%, rgba(110, 140, 120, .08), transparent 60%);
+
+  /* Aurora-сияние в композере — accent плотнее для контраста на тёмном
+     (см. светлую тему: rgb — от тёмных --c-accent светлой темы, но ярче
+     под тёмный фон) */
+  --c-aurora-user: rgba(227, 138, 106, 1);
+
+}
+/* ===== ТОКЕНЫ: конец ===== */
+
+/* Шкалы из frontend/src/lib/design.ts (FS, SP, R, ISLAND, TB) */
+:root {
+  --font-sans: 'Hanken Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-serif: 'PT Serif', Georgia, serif;
+  --font-mono: 'JetBrains Mono', 'Courier New', monospace;
+  --fs-xxs: 10px; --fs-xs: 11px; --fs-sm: 12px; --fs-base: 13px; --fs-md: 14px;
+  --fs-lg: 16px; --fs-xl: 18px; --fs-h2: 22px; --fs-h1: 28px;
+  --sp-xxs: 2px; --sp-xs: 4px; --sp-sm: 8px; --sp-md: 12px; --sp-lg: 16px;
+  --sp-xl: 24px; --sp-xxl: 32px; --sp-xxxl: 48px;
+  --r-sm: 6px; --r-md: 8px; --r-lg: 10px; --r-xl: 12px; --r-xxl: 14px;
+  --r-modal: 20px; --r-sheet: 22px; --r-max: 999px;
+  /* TB.heightMobile, TB.iconHitMobile; новые: ISLAND.headerHMobile, TB.tabbarMobile */
+  --tb-h: 56px; --hit: 40px; --island-head-m: 48px; --tabbar-h: 64px;
+  --field-h: 44px;  /* поле ввода на мобиле: цель 40 + рамка, текст FS.lg, чтобы iOS не зумил */
+  --sheet-half: 45%; /* SHEET.halfTop (новый): верх шторки, опущенной до половины */
+}
+
+/* ===== Рама витрины ===== */
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { font-family: var(--font-sans); font-size: var(--fs-base); color: var(--c-text-primary); background: var(--canvas-glow), var(--c-bg-main); min-height: 100vh; }
+.show { display: flex; gap: var(--sp-xl); padding: var(--sp-xl); align-items: flex-start; flex-wrap: wrap; }
+.side { width: 300px; max-width: 100%; display: flex; flex-direction: column; gap: var(--sp-md); position: sticky; top: var(--sp-xl); }
+.side h1 { font-family: var(--font-serif); font-size: var(--fs-h2); color: var(--c-text-heading); margin: 0; }
+.side .lead { color: var(--c-text-secondary); line-height: 1.5; margin: 0; }
+.ctl { background: var(--c-bg-card); border-radius: var(--r-xxl); box-shadow: var(--shadow-island); padding: var(--sp-md); display: flex; flex-direction: column; gap: var(--sp-sm); }
+.ctl-label { font-size: var(--fs-xxs); letter-spacing: .06em; text-transform: uppercase; color: var(--c-text-muted); font-weight: 600; }
+.seg { display: flex; flex-wrap: wrap; gap: var(--sp-xxs); background: var(--c-bg-inset); border-radius: var(--r-lg); padding: var(--sp-xxs); min-width: 0; }
+.seg button { flex: 1 1 auto; min-height: var(--hit); border: 0; background: transparent; border-radius: var(--r-md); font: inherit; font-size: var(--fs-base); color: var(--c-text-secondary); cursor: pointer; padding: 0 var(--sp-sm); }
+.seg button[aria-pressed="true"] { background: var(--c-bg-white); color: var(--c-text-heading); box-shadow: var(--shadow-thumb); font-weight: 600; }
+.seg button:disabled { opacity: .7; cursor: not-allowed; }
+.nav { display: flex; flex-direction: column; }
+.nav button { min-height: var(--hit); border: 0; background: transparent; text-align: left; font: inherit; color: var(--c-text-secondary); cursor: pointer; border-radius: var(--r-md); padding: 0 var(--sp-sm); }
+.nav button:active { background: var(--c-bg-selected); }
+.side a { color: var(--c-accent); }
+.main { flex: 1 1 640px; display: flex; flex-direction: column; gap: var(--sp-xxl); min-width: 0; }
+.prim h2 { font-family: var(--font-serif); font-size: var(--fs-h2); color: var(--c-text-heading); margin: 0 0 var(--sp-xxs); }
+.prim .plead { color: var(--c-text-secondary); margin: 0 0 var(--sp-md); }
+.prim-body { display: flex; gap: var(--sp-xl); flex-wrap: wrap; align-items: flex-start; }
+.prim-col { display: flex; flex-direction: column; gap: var(--sp-sm); align-items: flex-start; }
+.note { background: var(--c-bg-card); border-radius: var(--r-xxl); box-shadow: var(--shadow-island); padding: var(--sp-lg); line-height: 1.5; }
+.spec { flex: 1 1 320px; max-width: 520px; }
+.spec dl { margin: 0; }
+.spec dt { font-size: var(--fs-xxs); letter-spacing: .06em; text-transform: uppercase; color: var(--c-text-muted); font-weight: 600; margin-top: var(--sp-md); }
+.spec dt:first-child { margin-top: 0; }
+.spec dd { margin: var(--sp-xxs) 0 0; }
+.spec code, .note code { font-family: var(--font-mono); font-size: var(--fs-sm); background: var(--c-bg-inset); border-radius: var(--r-sm); padding: 0 var(--sp-xs); }
+.ask { margin-top: var(--sp-md); background: var(--c-warning-bg); color: var(--c-warning-text); border-radius: var(--r-xl); padding: var(--sp-md); }
+.ask b { color: var(--c-text-heading); }
+
+/* ===== Телефон ===== */
+.phone { position: relative; overflow: hidden; border-radius: var(--r-sheet); border: 1px solid var(--c-border); box-shadow: var(--shadow-modal);
+  background: var(--canvas-glow), var(--c-bg-main); color: var(--c-text-primary); font-size: var(--fs-base); display: flex; flex-direction: column; flex: none; }
+.screen { position: absolute; inset: 0; display: flex; flex-direction: column; min-width: 0; }
+.phone.auto .screen { position: relative; inset: auto; }
+.scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.ic { width: 20px; height: 20px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ic.sm { width: 16px; height: 16px; }
+.ic.xs { width: 14px; height: 14px; }
+.cap { font-size: var(--fs-xxs); letter-spacing: .06em; text-transform: uppercase; color: var(--c-text-muted); font-weight: 600; padding: var(--sp-md) var(--sp-lg) var(--sp-xs); }
+.pad { padding: 0 var(--sp-lg); }
+.ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.muted { color: var(--c-text-muted); }
+.sec { color: var(--c-text-secondary); }
+.upper { font-size: var(--fs-xxs); letter-spacing: .06em; text-transform: uppercase; color: var(--c-text-muted); font-weight: 600; }
+.mono { font-family: var(--font-mono); }
+.grow { flex: 1 1 auto; min-width: 0; }
+.hstack { display: flex; align-items: center; gap: var(--sp-sm); min-width: 0; }
+.vstack { display: flex; flex-direction: column; min-width: 0; }
+
+/* Цель: всегда ≥ 40 × 40 (TB.iconHitMobile) */
+.t { min-width: var(--hit); min-height: var(--hit); display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-xs);
+  border: 0; background: transparent; color: var(--c-text-secondary); border-radius: var(--r-lg); cursor: pointer;
+  font: inherit; font-size: var(--fs-base); padding: 0 var(--sp-sm); flex: none; }
+.t:active, .is-press { background: var(--c-bg-selected); box-shadow: var(--shadow-press); }
+.t.icon { padding: 0; width: var(--hit); }
+.t.primary { background: var(--c-accent); color: var(--c-on-accent); font-weight: 600; box-shadow: var(--shadow-button); }
+.t.primary.is-press, .t.primary:active { background: var(--c-accent-muted); box-shadow: var(--shadow-press); }
+.t.soft { background: var(--c-bg-inset); color: var(--c-text-primary); }
+.t.ink { background: var(--c-nav-active); color: var(--c-on-nav-active); font-weight: 600; }
+.t.stop { background: var(--c-nav-ink); color: var(--c-on-nav-ink); }
+.t.ghost-accent { color: var(--c-accent); font-weight: 600; }
+.t.danger { background: var(--c-danger-bg); color: var(--c-danger-text); font-weight: 600; }
+.t.danger-solid { background: var(--c-danger); color: var(--c-on-accent); font-weight: 600; }
+.t.lg { min-height: 48px; border-radius: var(--r-max); padding: 0 var(--sp-lg); font-size: var(--fs-md); }
+.t.block { width: 100%; }
+.t:disabled, .row:disabled, .chip:disabled, .tab:disabled { opacity: .7; cursor: not-allowed; box-shadow: none; }
+.t.primary:disabled, .t.danger-solid:disabled { background: var(--c-bg-inset); color: var(--c-text-muted); }
+.t:focus-visible, .row:focus-visible, .chip:focus-visible, .tab:focus-visible, .grip:focus-visible, .seg button:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+
+/* Чип: пилюля 28 внутри цели 40 */
+.chip { min-height: var(--hit); min-width: var(--hit); display: inline-flex; align-items: center; justify-content: center; border: 0; background: transparent; padding: 0; cursor: pointer; font: inherit; flex: none; max-width: 100%; }
+.chip > span { display: inline-flex; align-items: center; gap: var(--sp-xs); height: 28px; padding: 0 var(--sp-sm); border-radius: var(--r-max);
+  background: var(--c-bg-inset); color: var(--c-text-secondary); font-size: var(--fs-sm); max-width: 100%; min-width: 0; }
+.chip > span b { color: var(--c-text-primary); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.chip[aria-pressed="true"] > span { background: var(--c-nav-active); color: var(--c-on-nav-active); }
+.chip[aria-pressed="true"] > span b { color: var(--c-on-nav-active); }
+.chip.is-press { box-shadow: none; background: transparent; }
+.chip.is-press > span, .chip:active > span { box-shadow: var(--shadow-press); background: var(--c-bg-selected); }
+.hscroll { display: flex; gap: var(--sp-xs); overflow-x: auto; scrollbar-width: none; min-width: 0; }
+.hscroll::-webkit-scrollbar { display: none; }
+.fade-r { mask-image: linear-gradient(to right, black calc(100% - 24px), transparent); -webkit-mask-image: linear-gradient(to right, black calc(100% - 24px), transparent); }
+
+/* Аватары, метки, бейджи */
+.av { flex: none; border-radius: var(--r-max); display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: var(--fs-sm); }
+.tone-accent { background: var(--c-accent-light); color: var(--c-accent); }
+.tone-plan { background: var(--c-plan-light); color: var(--c-plan-text); }
+.tone-info { background: var(--c-info-bg); color: var(--c-info); }
+.tone-success { background: var(--c-success-bg); color: var(--c-success-text); }
+.tone-warning { background: var(--c-warning-bg); color: var(--c-warning-text); }
+.tone-idle { background: var(--c-bg-inset); color: var(--c-text-secondary); }
+.tone-danger { background: var(--c-danger-bg); color: var(--c-danger-text); }
+.ftag { display: inline-flex; align-items: center; height: 20px; padding: 0 var(--sp-sm); border-radius: var(--r-max); font-size: var(--fs-xs); font-weight: 600; flex: none; white-space: nowrap; }
+.dot { width: 8px; height: 8px; border-radius: var(--r-max); flex: none; }
+.dot.info { background: var(--c-info); } .dot.warn { background: var(--c-warning); } .dot.idle { background: var(--c-dashed); } .dot.ok { background: var(--c-success); }
+.badge { min-width: 20px; height: 20px; padding: 0 var(--sp-xs); border-radius: var(--r-max); background: var(--c-accent); color: var(--c-on-accent); font-size: var(--fs-xs); font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.bwrap { position: relative; display: inline-flex; flex: none; }
+.bwrap .badge, .tab .pill .badge { position: absolute; top: var(--sp-xxs); right: var(--sp-xxs); min-width: 16px; height: 16px; font-size: var(--fs-xxs); pointer-events: none; }
+
+/* Скелет и спиннер (загрузка) */
+.sk { display: block; background: var(--c-bg-inset); border-radius: var(--r-sm); animation: pulse 1.4s ease-in-out infinite; flex: none; }
+@keyframes pulse { 50% { opacity: .5; } }
+.skrow { display: flex; align-items: center; gap: var(--sp-md); padding: 0 var(--sp-lg); }
+.spin { width: 16px; height: 16px; border-radius: var(--r-max); border: 2px solid currentColor; border-right-color: transparent; animation: rot .8s linear infinite; flex: none; }
+@keyframes rot { to { transform: rotate(360deg); } }
+
+/* Шапка 56 */
+.hdr { height: var(--tb-h); display: flex; align-items: center; gap: var(--sp-xxs); padding: 0 var(--sp-xs); flex: none; background: var(--c-bg-card); border-bottom: 1px solid var(--c-border-light); min-width: 0; }
+.hdr.large { padding: 0 var(--sp-xs) 0 var(--sp-lg); background: transparent; border-bottom: 0; }
+.htitle-l { font-family: var(--font-serif); font-size: var(--fs-h1); font-weight: 700; color: var(--c-text-heading); }
+.htitle { font-size: var(--fs-md); font-weight: 600; color: var(--c-text-heading); }
+.hsub { font-size: var(--fs-xs); color: var(--c-text-muted); }
+
+/* Строки списка: вся строка — цель */
+.row { display: flex; align-items: center; gap: var(--sp-md); width: 100%; border: 0; background: transparent; text-align: left; font: inherit; color: inherit; cursor: pointer; min-width: 0; }
+.row:active { background: var(--c-bg-selected); }
+.row.sel { background: var(--c-bg-selected); }
+.row + .row { border-top: 1px solid var(--c-border-light); }
+.r72 { min-height: 72px; padding: 0 var(--sp-lg); }
+.r72 .t1 { font-size: var(--fs-lg); font-weight: 600; color: var(--c-text-heading); }
+.r72 .t2 { font-size: var(--fs-base); color: var(--c-text-secondary); }
+.r56 { min-height: 56px; padding: 0 var(--sp-md) 0 var(--sp-lg); }
+.r48 { min-height: 48px; padding: 0 var(--sp-lg); }
+.t2 { font-size: var(--fs-sm); color: var(--c-text-secondary); }
+.tm { font-size: var(--fs-xs); color: var(--c-text-muted); flex: none; }
+.lead-ic { color: var(--c-text-secondary); display: inline-flex; flex: none; }
+.list { background: var(--c-bg-card); border-top: 1px solid var(--c-border-light); border-bottom: 1px solid var(--c-border-light); }
+.trow { display: flex; align-items: center; min-width: 0; }
+.trow + .trow, .row + .trow, .trow + .row { border-top: 1px solid var(--c-border-light); }
+.trow .row { flex: 1 1 auto; }
+
+/* Карточки */
+.card { background: var(--c-bg-card); border-radius: var(--r-xl); box-shadow: var(--shadow-card); padding: var(--sp-lg); display: flex; flex-direction: column; gap: var(--sp-sm); min-width: 0; }
+.prog { height: 6px; border-radius: var(--r-max); background: var(--c-progress-track); overflow: hidden; }
+.prog > i { display: block; height: 100%; background: var(--c-accent); border-radius: var(--r-max); }
+
+/* Поля форм */
+.flabel { font-size: var(--fs-sm); font-weight: 600; color: var(--c-text-secondary); }
+.fhint { font-size: var(--fs-xs); color: var(--c-text-muted); }
+.ferr { font-size: var(--fs-xs); color: var(--c-danger-text); display: flex; align-items: center; gap: var(--sp-xs); }
+.fgroup { display: flex; flex-direction: column; gap: var(--sp-xs); min-width: 0; }
+.field { display: flex; align-items: center; gap: var(--sp-sm); min-height: var(--field-h); padding: 0 var(--sp-xxs) 0 var(--sp-md); border-radius: var(--r-lg);
+  background: var(--c-bg-white); border: 1px solid var(--c-border); color: var(--c-text-muted); font-size: var(--fs-lg); min-width: 0; }
+.field:focus-within { border-color: var(--c-accent); box-shadow: var(--shadow-focus); }
+.field.invalid { border-color: var(--c-danger-border); }
+.field.off { background: var(--c-bg-inset); }
+.field input { flex: 1 1 auto; min-width: 0; height: 42px; border: 0; background: transparent; font: inherit; font-size: var(--fs-lg); color: var(--c-text-primary); outline: none; padding: 0; }
+.field input::placeholder { color: var(--c-text-muted); }
+.field input:disabled { cursor: not-allowed; color: var(--c-text-muted); }
+.selbtn { width: 100%; justify-content: space-between; text-align: left; cursor: pointer; font: inherit; font-size: var(--fs-lg); color: var(--c-text-primary); padding-right: var(--sp-md); }
+.selbtn:disabled { cursor: not-allowed; background: var(--c-bg-inset); color: var(--c-text-muted); }
+.listbox { background: var(--c-bg-card); border: 1px solid var(--c-border); border-radius: var(--r-xl); box-shadow: var(--shadow-dropdown); overflow: hidden; }
+.cbox { width: 20px; height: 20px; border-radius: var(--r-sm); border: 2px solid var(--c-border); display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--c-on-accent); }
+[aria-checked="true"] .cbox { background: var(--c-accent); border-color: var(--c-accent); }
+.swt { width: 40px; height: 24px; border-radius: var(--r-max); background: var(--c-track); position: relative; flex: none; }
+.swt i { position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: var(--r-max); background: var(--c-bg-white); box-shadow: var(--shadow-thumb); transition: left .15s; }
+[aria-checked="true"] .swt { background: var(--c-accent); }
+[aria-checked="true"] .swt i { left: 18px; }
+
+/* Лента и композер */
+.msg-u { align-self: flex-end; max-width: 82%; background: var(--c-accent-light); border-radius: var(--r-xxl); padding: var(--sp-sm) var(--sp-md); line-height: 1.45; }
+.msg-a { background: var(--c-msg-bg); border-radius: var(--r-xxl); padding: var(--sp-sm) var(--sp-md); line-height: 1.5; }
+.plaque { font-size: var(--fs-xs); color: var(--c-text-muted); display: flex; align-items: center; gap: var(--sp-xs); }
+.composer { background: var(--c-bg-card); border-radius: var(--r-xxl); box-shadow: var(--shadow-lift); margin: 0 var(--sp-sm) var(--sp-sm); flex: none; }
+.ctxrow { background: var(--c-bg-inset-soft); border-radius: var(--r-xxl) var(--r-xxl) 0 0; padding: 0 var(--sp-sm); }
+.cfield { min-height: 44px; padding: var(--sp-sm) var(--sp-md); font-size: var(--fs-lg); color: var(--c-text-primary); display: flex; align-items: center; }
+.cfield.ph { color: var(--c-text-muted); }
+.cbar { gap: var(--sp-xxs); padding: 0 var(--sp-xs) var(--sp-xs); }
+
+/* Затемнение, шторка, карман, диалог, тост */
+.dim { position: absolute; inset: 0; background: var(--c-overlay); border: 0; padding: 0; cursor: pointer; width: 100%; }
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; background: var(--c-bg-card); border-radius: var(--r-sheet) var(--r-sheet) 0 0; box-shadow: var(--shadow-sheet); display: flex; flex-direction: column; min-height: 0; transition: top .2s; }
+.grip { align-self: center; width: 100%; min-height: var(--hit); border: 0; background: transparent; cursor: pointer; display: flex; justify-content: center; align-items: center; padding: 0; flex: none; }
+.grip i { width: 36px; height: 4px; border-radius: var(--r-max); background: var(--c-border); display: block; }
+.grip.is-press { box-shadow: none; }
+.grip.is-press i { background: var(--c-text-muted); }
+.sh-title { font-family: var(--font-serif); font-size: var(--fs-xl); font-weight: 700; color: var(--c-text-heading); }
+.drawer { position: absolute; top: 0; bottom: 0; left: 0; width: calc(100% - var(--sp-xxxl)); background: var(--c-bg-card); box-shadow: var(--shadow-modal); border-radius: 0 var(--r-sheet) var(--r-sheet) 0; display: flex; flex-direction: column; min-height: 0; }
+.dialog { position: absolute; left: var(--sp-xl); right: var(--sp-xl); top: 50%; transform: translateY(-50%); background: var(--c-bg-card); border-radius: var(--r-modal); box-shadow: var(--shadow-modal);
+  padding: var(--sp-xl) var(--sp-lg) var(--sp-lg); display: flex; flex-direction: column; gap: var(--sp-sm); }
+.dialog h4 { margin: 0; font-family: var(--font-serif); font-size: var(--fs-xl); color: var(--c-text-heading); }
+.dialog p { margin: 0 0 var(--sp-sm); color: var(--c-text-secondary); font-size: var(--fs-md); line-height: 1.5; }
+.toast { position: absolute; left: var(--sp-sm); right: var(--sp-sm); bottom: calc(100% + var(--sp-sm)); min-height: 48px; display: flex; align-items: center; gap: var(--sp-sm);
+  padding: 0 var(--sp-xxs) 0 var(--sp-md); border-radius: var(--r-xl); background: var(--c-nav-ink); color: var(--c-on-nav-ink); box-shadow: var(--shadow-dropdown); font-size: var(--fs-md); }
+.toast .t { color: var(--c-on-nav-ink); }
+.toast .t.act { font-weight: 600; }
+.toast .ti-ok { color: var(--c-success); } .toast .ti-err { color: var(--c-danger); } .toast .ti-info { color: var(--c-info); }
+
+/* Таббар 64 */
+.tabbar { height: var(--tabbar-h); flex: none; display: flex; align-items: stretch; justify-content: space-around; background: var(--c-bg-card); border-top: 1px solid var(--c-border-light); padding: 0 var(--sp-xs); }
+.tab { flex: 1 1 0; min-width: var(--hit); border: 0; background: transparent; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-xxs); font: inherit; font-size: var(--fs-xs); color: var(--c-text-muted); cursor: pointer; border-radius: var(--r-lg); }
+.tab .pill { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 52px; height: 28px; border-radius: var(--r-max); }
+.tab[aria-current="page"] { color: var(--c-text-heading); font-weight: 600; }
+.tab[aria-current="page"] .pill { background: var(--c-nav-active); color: var(--c-on-nav-active); }
+.tab.is-press { background: transparent; box-shadow: none; }
+.tab.is-press .pill, .tab:active .pill { box-shadow: var(--shadow-press); }
+.tab.ai .pill { width: 48px; height: 48px; background: var(--c-nav-ink); color: var(--c-on-nav-ink); box-shadow: var(--shadow-fab-neutral); }
+
+/* Пустое состояние (EmptyState) */
+.empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--sp-sm); padding: var(--sp-xxl) var(--sp-xl); }
+.empty .eic { width: 56px; height: 56px; border-radius: var(--r-xxl); background: var(--c-bg-inset); color: var(--c-text-secondary); display: flex; align-items: center; justify-content: center; }
+.empty .eic.err { background: var(--c-danger-bg); color: var(--c-danger-text); }
+.empty h4 { margin: 0; font-family: var(--font-serif); font-size: var(--fs-xl); color: var(--c-text-heading); }
+.empty p { margin: 0; color: var(--c-text-secondary); line-height: 1.5; }
+.empty.compact { flex-direction: row; text-align: left; padding: var(--sp-md) var(--sp-lg); gap: var(--sp-md); }
+.empty.compact .eic { width: 40px; height: 40px; border-radius: var(--r-xl); }
+.empty.compact h4 { font-family: var(--font-sans); font-size: var(--fs-md); }
+.empty.compact p { font-size: var(--fs-sm); }
+/* ===== Хаб Г: дополнения к примитивам каркаса (только шкалы и переменные тем) ===== */
+.side { width: 320px; }
+.nav .grp { font-size: var(--fs-xxs); letter-spacing: .06em; text-transform: uppercase; color: var(--c-text-muted); font-weight: 600; padding: var(--sp-sm) var(--sp-sm) var(--sp-xxs); }
+.nav button[aria-current="true"] { background: var(--c-bg-selected); color: var(--c-text-heading); font-weight: 600; }
+.nav button.layer { padding-left: var(--sp-xl); }
+.stage { display: flex; gap: var(--sp-xl); flex-wrap: wrap; align-items: flex-start; }
+.spec { max-width: 560px; }
+.toprow { display: flex; align-items: center; gap: var(--sp-sm); padding: 0 var(--sp-lg) var(--sp-sm); flex: none; min-width: 0; }
+.chiprow { padding: 0 var(--sp-md) var(--sp-xs); flex: none; }
+.segw { padding: 0 var(--sp-lg) var(--sp-sm); flex: none; }
+.phone .seg { flex-wrap: nowrap; }
+.phone .seg button { min-width: 0; }
+.field .t.icon { color: var(--c-text-muted); }
+.scroll.hasfab { padding-bottom: calc(48px + var(--sp-xl)); }
+.fab { position: absolute; right: var(--sp-lg); bottom: calc(var(--tabbar-h) + var(--sp-lg)); box-shadow: var(--shadow-fab-neutral); }
+.tile { width: 44px; height: 44px; border-radius: var(--r-xl); display: inline-flex; align-items: center; justify-content: center; flex: none; font-weight: 700; font-size: var(--fs-md); }
+.cards { display: flex; flex-direction: column; gap: var(--sp-md); padding: var(--sp-sm) var(--sp-lg) var(--sp-lg); }
+.card.flush { padding: 0; gap: 0; overflow: hidden; }
+.chead { display: flex; align-items: center; gap: var(--sp-sm); padding: var(--sp-xs) var(--sp-xs) 0 var(--sp-lg); min-height: var(--hit); }
+.qa { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-sm); }
+.qa .t { min-height: 48px; justify-content: flex-start; padding: 0 var(--sp-md); border-radius: var(--r-xl); }
+.tcard { display: flex; flex-direction: column; gap: var(--sp-xs); width: 100%; text-align: left; border: 0; font: inherit; color: inherit; cursor: pointer; background: var(--c-bg-card);
+  border-radius: var(--r-xl); box-shadow: var(--shadow-card); padding: var(--sp-md) var(--sp-lg); min-width: 0; min-height: 48px; }
+.tcard:active { background: var(--c-bg-selected); }
+.tcard .tt { font-size: var(--fs-md); font-weight: 600; color: var(--c-text-heading); }
+.wrap2 { white-space: normal; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-sm); }
+.stat { background: var(--c-bg-card); border-radius: var(--r-xl); box-shadow: var(--shadow-card); padding: var(--sp-md); display: flex; flex-direction: column; gap: var(--sp-xxs); min-width: 0; }
+.stat b { font-family: var(--font-serif); font-size: var(--fs-h2); color: var(--c-text-heading); }
+.bars { display: flex; align-items: flex-end; gap: var(--sp-xs); height: 96px; }
+.bars i { flex: 1 1 0; background: var(--c-accent); border-radius: var(--r-sm) var(--r-sm) 0 0; min-height: 4px; display: block; }
+.bars i.low { background: var(--c-accent-light); }
+.barlab { display: flex; gap: var(--sp-xs); }
+.barlab span { flex: 1 1 0; text-align: center; font-size: var(--fs-xxs); color: var(--c-text-muted); }
+.cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--sp-xxs); padding: 0 var(--sp-lg); }
+.cal .wd { text-align: center; font-size: var(--fs-xxs); color: var(--c-text-muted); font-weight: 600; text-transform: uppercase; padding: var(--sp-xs) 0; }
+.cal .day { min-width: 0; width: 100%; flex-direction: column; gap: var(--sp-xxs); padding: 0; font-size: var(--fs-md); color: var(--c-text-primary); }
+.cal .day.out { color: var(--c-text-muted); }
+.cal .day.today { box-shadow: inset 0 0 0 1px var(--c-accent); }
+.cal .day[aria-pressed="true"] { background: var(--c-nav-active); color: var(--c-on-nav-active); font-weight: 600; }
+.cal .dots { display: flex; gap: var(--sp-xxs); height: 4px; }
+.cal .dots i { width: 4px; height: 4px; border-radius: var(--r-max); background: var(--c-accent); display: block; }
+.cal .day[aria-pressed="true"] .dots i { background: var(--c-on-nav-active); }
+.monthbar { display: flex; align-items: center; padding: 0 var(--sp-xs) var(--sp-xs); flex: none; }
+.graphbox { position: relative; height: 360px; margin: var(--sp-sm) var(--sp-lg); background: var(--c-bg-card); border-radius: var(--r-xl); box-shadow: var(--shadow-card); overflow: hidden; }
+.graphbox svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.graphbox line { stroke: var(--c-border); stroke-width: 1.5; }
+.gnode { position: absolute; transform: translate(-50%, -20px); display: flex; flex-direction: column; align-items: center; gap: var(--sp-xxs); border: 0; background: transparent; cursor: pointer; padding: 0; font: inherit; min-width: var(--hit); min-height: var(--hit); max-width: 96px; }
+.gnode i { width: 16px; height: 16px; border-radius: var(--r-max); background: var(--c-bg-card); border: 2px solid var(--c-accent); display: block; margin-top: var(--sp-sm); }
+.gnode.hub i { width: 22px; height: 22px; background: var(--c-accent); margin-top: var(--sp-xs); }
+.gnode span { font-size: var(--fs-xs); color: var(--c-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 96px; }
+.gnode:active i { box-shadow: var(--shadow-press); }
+.editor { display: flex; flex-direction: column; gap: var(--sp-sm); padding: var(--sp-md) var(--sp-lg); min-height: 100%; }
+.editor .ttl { font-family: var(--font-serif); font-size: var(--fs-h2); font-weight: 700; color: var(--c-text-heading); border: 0; background: transparent; outline: none; padding: 0; min-height: var(--hit); width: 100%; }
+.editor textarea { flex: 1 1 auto; min-height: 240px; border: 0; background: transparent; resize: none; font: inherit; font-size: var(--fs-lg); line-height: 1.6; color: var(--c-text-primary); outline: none; padding: 0; width: 100%; }
+.editor .ttl::placeholder, .editor textarea::placeholder { color: var(--c-text-muted); }
+.kbar { display: flex; gap: var(--sp-xxs); padding: var(--sp-xs); background: var(--c-bg-card); border-top: 1px solid var(--c-border-light); flex: none; }
+.kbar .t.txt { font-weight: 700; font-size: var(--fs-md); }
+.danger-row { color: var(--c-danger-text); }
+.danger-row .lead-ic { color: var(--c-danger-text); }
+.profile { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--sp-xs); padding: var(--sp-xl) var(--sp-lg) var(--sp-md); }
+.profile h3 { margin: var(--sp-xs) 0 0; font-family: var(--font-serif); font-size: var(--fs-h2); color: var(--c-text-heading); }
+.para { padding: 0 var(--sp-lg); color: var(--c-text-secondary); line-height: 1.5; font-size: var(--fs-md); margin: 0; }
+.sk-msg { display: flex; flex-direction: column; gap: var(--sp-md); padding: var(--sp-md) var(--sp-lg); }
+</style>
+<style>
+/* ===== Вход Г: дополнения к примитивам каркаса (только шкалы и переменные тем) ===== */
+.auth { display: flex; flex-direction: column; gap: var(--sp-lg); padding: var(--sp-xxl) var(--sp-xl) var(--sp-lg); min-height: 100%; }
+.auth .row { padding: 0; }
+.auth .row + .row { border-top: 0; }
+.logo { width: 56px; height: 56px; border-radius: var(--r-xxl); background: var(--c-nav-ink); color: var(--c-on-nav-ink); display: flex; align-items: center; justify-content: center; box-shadow: var(--shadow-fab-neutral); flex: none; }
+.auth h1 { margin: 0; font-family: var(--font-serif); font-size: var(--fs-h1); color: var(--c-text-heading); }
+.alead { margin: 0; color: var(--c-text-secondary); font-size: var(--fs-md); line-height: 1.5; }
+.banner { display: flex; gap: var(--sp-sm); align-items: flex-start; padding: var(--sp-md); border-radius: var(--r-xl); font-size: var(--fs-md); line-height: 1.45; min-width: 0; }
+.banner.err { background: var(--c-danger-bg); color: var(--c-danger-text); }
+.banner.warn { background: var(--c-warning-bg); color: var(--c-warning-text); }
+.banner .t { color: inherit; font-weight: 600; }
+.serverline { margin-top: auto; text-align: center; font-size: var(--fs-xs); color: var(--c-text-muted); }
+.steps { display: flex; gap: var(--sp-xs); margin: 0; padding: var(--sp-sm) var(--sp-lg); flex: none; background: var(--c-bg-card); border-bottom: 1px solid var(--c-border-light); min-width: 0; }
+.steps li { flex: 1 1 0; list-style: none; display: flex; flex-direction: column; gap: var(--sp-xs); min-width: 0; font-size: var(--fs-xxs); color: var(--c-text-muted); }
+.steps li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.steps li i { height: 4px; border-radius: var(--r-max); background: var(--c-progress-track); display: block; }
+.steps li.done i, .steps li[aria-current="step"] i { background: var(--c-accent); }
+.steps li[aria-current="step"] { color: var(--c-text-heading); font-weight: 600; }
+.feed { display: flex; flex-direction: column; gap: var(--sp-md); padding: var(--sp-md) var(--sp-lg) var(--sp-lg); }
+.who { display: flex; gap: var(--sp-sm); align-items: flex-start; min-width: 0; }
+.who .msg-a { flex: 1 1 auto; min-width: 0; }
+.intro-plaque { background: var(--c-bg-inset-soft); border-radius: var(--r-xl); padding: var(--sp-md); display: flex; flex-direction: column; gap: var(--sp-xs); line-height: 1.5; }
+.intro-plaque h4 { margin: 0; font-family: var(--font-serif); font-size: var(--fs-xl); color: var(--c-text-heading); }
+.intro-plaque p { margin: 0; color: var(--c-text-secondary); font-size: var(--fs-md); }
+.intro-plaque em { color: var(--c-text-muted); font-size: var(--fs-sm); }
+.opt { background: var(--c-bg-card); border-radius: var(--r-xl); box-shadow: var(--shadow-card); padding: var(--sp-md) var(--sp-lg); display: flex; flex-direction: column; gap: var(--sp-sm); min-width: 0; }
+.opt h4 { margin: 0; font-size: var(--fs-lg); color: var(--c-text-heading); }
+.opt p { margin: 0; color: var(--c-text-secondary); line-height: 1.45; font-size: var(--fs-md); }
+.opt.inset { background: var(--c-bg-inset-soft); box-shadow: none; }
+.formc { display: flex; flex-direction: column; gap: var(--sp-lg); padding: var(--sp-lg); }
+.footbar { flex: none; padding: var(--sp-sm) var(--sp-lg) var(--sp-md); background: var(--c-bg-card); border-top: 1px solid var(--c-border-light); }
+.pathv { font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--c-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.hero { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--sp-xs); padding: var(--sp-xl) var(--sp-lg) var(--sp-sm); }
+.hero h3 { margin: var(--sp-xs) 0 0; font-family: var(--font-serif); font-size: var(--fs-h2); color: var(--c-text-heading); }
+.facts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-sm); }
+.facts li { display: flex; gap: var(--sp-sm); align-items: flex-start; font-size: var(--fs-md); line-height: 1.4; min-width: 0; }
+.facts li .ic { color: var(--c-success); margin-top: 1px; }
+.sugg { display: flex; flex-direction: column; gap: var(--sp-xs); width: 100%; }
+.sugg .t { justify-content: flex-start; border-radius: var(--r-xl); min-height: 48px; padding: 0 var(--sp-md); text-align: left; }
+.cfield input { flex: 1 1 auto; min-width: 0; min-height: var(--hit); border: 0; background: transparent; font: inherit; font-size: var(--fs-lg); color: var(--c-text-primary); outline: none; padding: 0; }
+.cfield input::placeholder { color: var(--c-text-muted); }
+.cfield { padding: var(--sp-xxs) var(--sp-md); }
+.crumbs { display: flex; align-items: center; gap: var(--sp-xs); padding: 0 var(--sp-xs) 0 var(--sp-xs); min-height: var(--hit); flex: none; border-bottom: 1px solid var(--c-border-light); }
+.chiprow.wrap { flex-wrap: wrap; padding: 0; }
+.side .ctl .seg button { white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="show">
+  <div class="side">
+    <h1>Вход Г</h1>
+    <p class="lead">Волна 5: первый запуск на каркасе Г — вход, знакомство с ассистентом, первый проект и его руководитель, первый чат. Телефон живой: от «Войти» до чата можно пройти пальцем. Слева — любой экран, состояние и сценарий «первый запуск / проект уже есть». Примитивы — в <a href="kit.html">«Каркасе Г»</a>, хаб — в <a href="hub.html">«Хабе Г»</a>, проект — в <a href="project.html">«Проекте Г»</a>, чат — в <a href="chat.html">«Чате Г»</a>, концепции — в <a href="index.html">витрине</a>, спецификация — <span class="mono">screens-onboarding.md</span>.</p>
+    <div class="ctl">
+      <div class="ctl-label">Тема</div><div class="seg" id="c-theme"></div>
+      <div class="ctl-label">Ширина, CSS px</div><div class="seg" id="c-width"></div>
+      <div class="ctl-label">Состояние</div><div class="seg" id="c-state"></div>
+      <div class="ctl-label">Сценарий после входа</div><div class="seg" id="c-flow"></div>
+    </div>
+    <div class="ctl"><div class="ctl-label">Экраны и слои</div><div class="nav" id="nav"></div></div>
+  </div>
+  <div class="main" id="main"></div>
+</div>
+
+<script>
+'use strict';
+// ===== Иконки (пути lucide, 24×24, штрих 2 — ICON_STROKE): набор «Каркаса Г» плюс иконки хаба =====
+const P = {
+  chat: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  tasks: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m9 12 2 2 4-4"/>',
+  more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  back: '<path d="m15 18-6-6 6-6"/>',
+  down: '<path d="m6 9 6 6 6-6"/>',
+  right: '<path d="m9 18 6-6-6-6"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  plus: '<path d="M5 12h14M12 5v14"/>',
+  up: '<path d="m5 12 7-7 7 7M12 19V5"/>',
+  mic: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/>',
+  branch: '<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  spark: '<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+  book: '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>',
+  pright: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/>',
+  diff: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7M11 18H8a2 2 0 0 1-2-2V9"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  layers: '<path d="m12 2 10 5-10 5L2 7Z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  trash: '<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
+  okc: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-2.73 1.16V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-2.73-1.16l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 3 15.4a1.65 1.65 0 0 0-1.51-1H1.4a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 3 9.4a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 8.6 3V2.9a2 2 0 0 1 4 0V3a1.65 1.65 0 0 0 2.73 1.16l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 21 8.6h.09a2 2 0 0 1 0 4H21a1.65 1.65 0 0 0-1.6 2.4Z"/>',
+};
+Object.assign(P, {
+  home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1Z"/>',
+  cal: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+  note: '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M2 6h4M2 10h4M2 14h4M2 18h4M16 2v20"/>',
+  graph: '<circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><path d="M7 6h10M6 8l5 8.5M18 8l-5 8.5"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
+  power: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
+  term: '<path d="m4 17 6-6-6-6M12 19h8"/>',
+  gift: '<rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7M7.5 8a2.5 2.5 0 0 1 0-5C11 3 12 8 12 8s1-5 4.5-5a2.5 2.5 0 0 1 0 5"/>',
+  db: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"/>',
+  chart: '<path d="M3 3v18h18"/><path d="M18 17V9M13 17V5M8 17v-3"/>',
+  pulse: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+  wall: '<rect x="3" y="3" width="7" height="18" rx="1"/><rect x="14" y="3" width="7" height="10" rx="1"/><rect x="14" y="17" width="7" height="4" rx="1"/>',
+  box: '<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/>',
+  sliders: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  cpu: '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+  wiki: '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>',
+  flask: '<path d="M10 2v7.5L4.5 19A2 2 0 0 0 6.2 22h11.6a2 2 0 0 0 1.7-3L14 9.5V2M8.5 2h7M7 16h10"/>',
+  play: '<path d="m6 3 14 9-14 9Z"/>',
+  kanban: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 7v7M12 7v4M16 7v9"/>',
+});
+Object.assign(P, {
+  refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  eyeoff: '<path d="m2 2 20 20"/><path d="M6.7 6.7C3.9 8.4 2 12 2 12s3.5 7 10 7c2 0 3.8-.6 5.3-1.5M10.6 5.1C11 5 11.5 5 12 5c6.5 0 10 7 10 7s-.8 1.6-2.3 3.3"/>',
+  wifioff: '<path d="m2 2 20 20M8.5 16.5a5 5 0 0 1 7 0M2 8.8a15 15 0 0 1 4.2-2.7M10.7 5.1A15 15 0 0 1 22 8.8M5 12.9a10 10 0 0 1 5.2-2.8M19 12.9a10 10 0 0 0-1.9-1.4M12 20h.01"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  server: '<rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01M6 18h.01"/>',
+  lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  crown: '<path d="m2 4 3 12h14l3-12-6 7-4-7-4 7-4-7Z"/><path d="M5 20h14"/>',
+  up2: '<path d="M17 11 12 6l-5 5M12 18V6"/>',
+});
+
+// ===== Данные первого запуска =====
+const ASSIST = { who: 'А', tone: 'idle', name: 'Ассистент', role: 'Личный помощник · стандартный' };
+const NIKA = { who: 'Н', tone: 'plan', name: 'Ника', role: 'Личный помощник' };
+const LEAD = { who: 'Л', tone: 'accent', name: 'Лев', role: 'Руководитель проекта' };
+const CHATS = [
+  { t: 'Шапка чата: вариант D', who: 'М', tone: 'plan', prev: 'Майя: собрала три варианта шапки', time: '14:02', unread: 2 },
+  { t: 'Деплой на прод', who: 'М', tone: 'info', prev: 'Марк: выкатка прошла, смотрю логи', time: '12:40', unread: 0 },
+  { t: 'Покупки на неделю', who: 'Н', tone: 'success', prev: 'Ника: список готов, 14 пунктов', time: 'вчера', unread: 0 },
+  { t: 'План волны Г5', who: 'Е', tone: 'warning', prev: 'Егор: разбил на четыре шага', time: 'пн', unread: 0 },
+];
+const FOLDERS = [['AI Home', 'уже проект'], ['moj-sajt', ''], ['notes', ''], ['photos-2026', ''], ['sandbox', '']];
+const MODELS = [['auto', 'Авто', 'Подбирает модель под задачу — рекомендуем'], ['opus', 'Opus 5.5', 'Сильнее всех, дороже'], ['sonnet', 'Sonnet 5.5', 'Быстрая и толковая'],
+  ['haiku', 'Haiku 5.5', 'Самая быстрая и дешёвая'], ['local', 'Локальная', 'На своей видеокарте, бесплатно, с очередью']];
+const PRESETS = [['docs', 'Документы'], ['dev', 'Разработка'], ['personal', 'Личное дело']];
+const INTRO_STEPS = ['О вас', 'Имя и характер', 'Готово'];
+const PROJ_STEPS = ['Тип', 'Суть', 'Каркас', 'Команда', 'Руководитель'];
+const INTRO_Q = ['Здравствуйте! Я ваш ассистент — пока без имени. Как к вам обращаться и чем вы чаще всего занимаетесь?',
+  'Приятно познакомиться! Как мне звучать — коротко и по делу или подробнее? И как меня назвать?'];
+const INTRO_A = ['Андрей. Делаю AI Home, а дома двое детей.', 'Коротко. Назови себя Ника.'];
+const PROJ_Q = ['Начнём с главного: этот проект про код, про документы или это личное дело?', 'Что в нём будет и с чем вы хотите, чтобы я помогал?'];
+const PROJ_A = ['Код: сайт-портфолио на Astro.', 'Страницы работ и блог. Помощь с вёрсткой и текстами.'];
+const TRANSLIT = { а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i', й: 'j', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'c', ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya' };
+const slug = s => s.toLowerCase().split('').map(ch => TRANSLIT[ch] ?? ch).join('').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'proekt';
+
+const ic = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
+const btn = (icon, label, act = '', cls = '', extra = '') =>
+  `<button class="t icon ${cls}" aria-label="${label}" title="${label}" ${act ? `data-act="${act}"` : ''} ${extra}>${ic(icon)}</button>`;
+const withBadge = (html, n) => `<span class="bwrap">${html}${n ? `<span class="badge">${n}</span>` : ''}</span>`;
+const av = (c, size) => `<span class="av tone-${c.tone}" style="width:${size}px;height:${size}px">${c.who}</span>`;
+const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+const segs = (act, opts, cur, label, dis = false) => `<div class="seg" role="group" aria-label="${label}">${opts.map(([k, l]) => `<button aria-pressed="${cur === k}" data-act="${act}" data-v="${k}" ${dis ? 'disabled' : ''}>${l}</button>`).join('')}</div>`;
+
+// ===== Состояние витрины =====
+const STATES = { full: 'Обычное', empty: 'Пусто', loading: 'Загрузка', error: 'Ошибка' };
+const LOGIN_STATES = { ...STATES, rate: 'Лимит попыток', offline: 'Нет сети' };
+const statesOf = id => id === 'login' ? LOGIN_STATES : STATES;
+const DEFAULTS = {
+  theme: 'light', width: 360, state: 'full', flow: 'first',
+  stack: ['login'], ov: '', ovH: 'half', dlg: '', toast: '',
+  user: 'andrey', pass: 'parol-dlya-demo', remember: true, showPass: false,
+  intro: 'none', introStep: 0, introAns: [], draft: '', chatMsgs: [],
+  pName: 'Мой сайт', where: 'server', fmode: 'new', folder: '', model: 'auto', git: true,
+  lead: 'none', preset: '', pStep: 0, projAns: [], chatCtx: 'personal',
+};
+const K = structuredClone(DEFAULTS);
+const stack = () => K.stack;
+const curId = () => K.stack[K.stack.length - 1];
+const modelName = () => MODELS.find(m => m[0] === K.model)[1];
+const pathOf = () => K.fmode === 'new' ? `/home/an/Projects/${slug(K.pName || 'Новый проект')}` : K.folder;
+const assistant = () => K.intro === 'done' ? NIKA : ASSIST;
+const hasLead = () => K.lead === 'done' || K.lead === 'quick';
+const chatPersona = () => K.chatCtx === 'proj' ? (hasLead() ? LEAD : assistant()) : K.chatCtx === 'list' ? CHATS[0] : assistant();
+
+// ===== Общие куски =====
+function emptyState(icon, title, text, action, o = {}) {
+  const a = action ? `<button class="t ${o.err ? 'soft' : 'primary'}" ${o.act ? `data-act="${o.act}"` : ''} ${o.v ? `data-v="${o.v}"` : ''} style="${o.compact ? '' : 'margin-top:var(--sp-sm)'}">${o.err ? ic('refresh', 'sm') : ic(o.icon || 'plus', 'sm')}${action}</button>` : '';
+  return `<div class="empty ${o.compact ? 'compact' : ''}"><div class="eic ${o.err ? 'err' : ''}">${ic(icon)}</div>
+    <div class="vstack" style="gap:var(--sp-xxs); align-items:${o.compact ? 'flex-start' : 'center'}"><h4>${title}</h4><p>${text}</p></div>${a}</div>`;
+}
+const errBox = (title, text) => emptyState('alert', title, text, 'Повторить', { err: true, act: 'retry' });
+function skRows(n, h) {
+  const big = h >= 64;
+  return `<div aria-busy="true" aria-label="Загрузка">${Array.from({ length: n }, () => `<div class="skrow" style="min-height:${h}px">
+    <span class="sk" style="width:${big ? 44 : 20}px; height:${big ? 44 : 20}px; border-radius:${big ? 'var(--r-xl)' : 'var(--r-max)'}"></span>
+    <span class="vstack grow" style="gap:var(--sp-xs)"><span class="sk" style="height:12px; width:70%"></span>${big ? '<span class="sk" style="height:10px; width:45%"></span>' : ''}</span></div>`).join('')}</div>`;
+}
+const skMsgs = label => `<div class="feed" aria-busy="true" aria-label="${label}"><span class="sk" style="height:56px; width:85%; border-radius:var(--r-xxl)"></span>
+  <span class="sk" style="height:40px; width:60%; align-self:flex-end; border-radius:var(--r-xxl)"></span><span class="sk" style="height:72px; width:90%; border-radius:var(--r-xxl)"></span>
+  <span class="plaque"><span class="spin"></span>${label}</span></div>`;
+const skCard = label => `<div class="feed" aria-busy="true" aria-label="${label}"><div class="opt" style="align-items:center"><span class="sk" style="width:64px; height:64px; border-radius:var(--r-max)"></span>
+  <span class="sk" style="height:16px; width:50%"></span><span class="sk" style="height:10px; width:70%"></span><span class="sk" style="height:10px; width:60%"></span></div><span class="plaque"><span class="spin"></span>${label}</span></div>`;
+const aMsg = (p, text, extra = '') => `<div class="who">${av(p, 32)}<div class="msg-a">${text}${extra}</div></div>`;
+const uMsg = text => `<div class="msg-u">${esc(text)}</div>`;
+
+// Шапка 56 — примитив «Шапка» Г1
+function hdrRoot(title) {
+  return `<div class="hdr large"><span class="grow ell htitle-l">${title}</span>
+    ${withBadge(btn('bell', 'Уведомления', 'toast', '', 'data-v="Уведомления — в «Хабе Г»"'), 0)}
+    <button class="t icon" data-act="toast" data-v="Меню профиля — в «Хабе Г»" aria-label="Меню профиля" title="Меню профиля"><span class="av tone-accent" style="width:32px; height:32px">АН</span></button></div>`;
+}
+function hdrSub(title, sub, right = '', back = 'back', backLabel = 'Назад') {
+  return `<div class="hdr">${back ? btn('back', backLabel, back) : '<span style="width:var(--sp-sm); flex:none"></span>'}
+    <span class="vstack grow" style="gap:var(--sp-xxs); padding-left:${back ? 0 : 'var(--sp-sm)'}"><span class="htitle ell" data-title>${title}</span>${sub ? `<span class="hsub ell">${sub}</span>` : ''}</span>${right}</div>`;
+}
+function hdrChat() {
+  const p = chatPersona();
+  const title = K.chatCtx === 'list' ? CHATS[0].t : 'Первый чат';
+  const where = K.chatCtx === 'proj' ? `${esc(K.pName || 'Мой сайт')} · ${p.name}` : K.chatCtx === 'list' ? 'AI Home · Майя' : `Личное · ${p.name}`;
+  return `<div class="hdr">${btn('back', 'Назад', 'back')}
+    <button class="t grow" data-act="toast" data-v="Карман с чатами проекта — в «Чате Г»" aria-label="Чаты проекта" style="justify-content:flex-start; padding:0 var(--sp-xs); gap:var(--sp-sm)">
+      ${av(p, 32)}<span class="vstack grow" style="text-align:left; gap:var(--sp-xxs)"><span class="htitle ell" data-title>${title}</span>
+      <span class="hstack hsub" style="gap:var(--sp-xxs)"><span class="ell">${where}</span>${ic('down', 'xs')}</span></span></button>
+    <button class="chip ctxchip" aria-label="Контекст и расход" data-act="toast" data-v="Контекст занят на 2 %"><span><b>2%</b></span></button>
+    ${btn('pright', 'Панели чата', 'toast', '', 'data-v="Шторка панелей — в «Чате Г»"')}</div>`;
+}
+function tabbar(cur) {
+  const tb = (k, icon, label) => `<button class="tab" data-act="${k === cur ? 'tab-root' : 'toast'}" data-v="${k === cur ? k : `«${label}» — в «Хабе Г»`}" ${k === cur ? 'aria-current="page"' : ''}>
+      <span class="pill">${ic(icon)}</span>${label}</button>`;
+  return `<nav class="tabbar" aria-label="Разделы">${tb('chats', 'chat', 'Чаты')}${tb('projects', 'folder', 'Проекты')}
+    <button class="tab ai" data-act="toast" data-v="AI-действия — в «Хабе Г»" aria-label="AI-действия"><span class="pill">${ic('spark')}</span></button>
+    ${tb('tasks', 'tasks', 'Задачи')}${tb('more', 'more', 'Ещё')}</nav>`;
+}
+// Композер В: строка «Где · С чем · Чем», поле, «+», режим, голос, отправка 40
+function composer(where, ph, on = true) {
+  const can = on && K.draft.trim();
+  return `<div class="composer"><div class="ctxrow"><div class="hstack hscroll fade-r">
+      <button class="chip" data-act="toast" data-v="«Где» — в «Композере Г»"><span>Где <b>${where}</b>${ic('down', 'xs')}</span></button><button class="chip" data-act="toast" data-v="«С чем» — в «Композере Г»"><span>С чем <b>—</b></span></button><button class="chip" data-act="toast" data-v="«Чем» — в «Композере Г»"><span>Чем <b>${modelName()}</b></span></button></div></div>
+    <label class="cfield"><input data-input="draft" value="${esc(K.draft)}" placeholder="${ph}" aria-label="${ph}" ${on ? '' : 'disabled'}></label>
+    <div class="hstack cbar">${btn('plus', 'Прикрепить или действие', 'toast', '', 'data-v="«+» — в «Композере Г»"')}<button class="t" aria-label="Режим работы: Авто" data-act="toast" data-v="Режимы — в «Композере Г»">Авто ${ic('down', 'xs')}</button>
+      <span class="grow"></span>${btn('mic', 'Голосовой ввод', 'toast', '', 'data-v="Голос — в «Чате Г»"')}<button class="t icon primary" aria-label="Отправить" title="Отправить" data-act="send" ${can ? '' : 'disabled'}>${ic('up')}</button></div></div>`;
+}
+// Прогресс знакомства: отрезок на шаг, текущий — aria-current="step"
+function steps(list, cur) {
+  return `<ol class="steps" aria-label="Шаги знакомства: ${Math.min(cur + 1, list.length)} из ${list.length}">${list.map((s, i) =>
+    `<li class="${i < cur ? 'done' : ''}" ${i === cur ? 'aria-current="step"' : ''}><i></i><span>${s}</span></li>`).join('')}</ol>`;
+}
+const hdrIntro = (title, sub, done) => hdrSub(title, sub, `${done ? '' : `<button class="t ghost-accent" data-act="intro-later" aria-label="Позже — разговор сохранится">Позже</button>${btn('more', 'Ещё действия знакомства', 'ov', '', 'data-v="intromenu"')}`}`, done ? 'back' : '', 'Назад');
+
+// ===== Экраны =====
+// Поля: group, title (пункт слева), path (стек при прыжке), tab (таббар), comp (композер), steps, head(), top(),
+// full(), empty(), loading(), error(), foot(), seed (поля K при прыжке), spec[6]
+const S = {};
+
+S.login = { group: 'Вход', title: 'Вход', path: ['login'],
+  custom: st => {
+    const busy = st === 'loading', rate = st === 'rate', blank = !K.user || !K.pass;
+    const banner = st === 'offline' ? `<div class="banner err" role="alert">${ic('wifioff', 'sm')}<span class="grow ferr" style="font-size:var(--fs-md); display:block">Нет соединения с сервером. Проверьте подключение к интернету.</span></div>
+        <button class="t lg block soft" data-act="retry">${ic('refresh', 'sm')}Повторить</button>`
+      : rate ? `<div class="banner warn" role="alert">${ic('clock', 'sm')}<span class="grow ferr" style="color:inherit; font-size:var(--fs-md); display:block">Слишком много попыток входа. Повторите через 0:58 — так мы защищаем учётную запись от подбора пароля.</span></div>` : '';
+    const wrong = st === 'error';
+    return `<div class="scroll" data-state="${st}"><form class="auth" onsubmit="return false" ${busy ? 'aria-busy="true"' : ''} ${blank ? 'data-empty' : ''}>
+      <div class="logo">${ic('spark')}</div>
+      <div class="vstack" style="gap:var(--sp-xs)"><h1>Вход</h1><p class="alead">AI Home — ваши чаты, проекты и команда персон. Войдите, чтобы продолжить.</p></div>
+      ${banner}
+      <div class="fgroup"><label class="flabel" for="f-user">Имя пользователя</label>
+        <label class="field ${wrong ? 'invalid' : ''}">${ic('user', 'sm')}<input id="f-user" data-input="user" autocomplete="username" autocapitalize="none" value="${esc(K.user)}" placeholder="Например, andrey" ${busy ? 'disabled' : ''}></label></div>
+      <div class="fgroup"><label class="flabel" for="f-pass">Пароль</label>
+        <label class="field ${wrong ? 'invalid' : ''}">${ic('lock', 'sm')}<input id="f-pass" data-input="pass" type="${K.showPass ? 'text' : 'password'}" autocomplete="current-password" value="${esc(K.pass)}" placeholder="Пароль" ${busy ? 'disabled' : ''}>
+          ${btn(K.showPass ? 'eyeoff' : 'eye', K.showPass ? 'Скрыть пароль' : 'Показать пароль', 'show-pass', '', busy ? 'disabled' : '')}</label>
+        ${wrong ? `<span class="ferr" role="alert">${ic('alert', 'xs')}Неверное имя пользователя или пароль.</span><button class="t ghost-accent" data-act="retry" style="align-self:flex-start; padding:0">Ввести пароль заново</button>` : ''}</div>
+      <button type="button" class="row r48" role="checkbox" aria-checked="${K.remember}" data-act="remember" ${busy ? 'disabled' : ''}><span class="cbox">${K.remember ? ic('check', 'xs') : ''}</span><span class="grow" style="font-size:var(--fs-md)">Запомнить меня на этом устройстве</span></button>
+      <button type="button" class="t lg block primary" data-act="login" ${blank || busy || rate ? 'disabled' : ''}>${busy ? '<span class="spin"></span>Вхожу…' : rate ? `${ic('clock', 'sm')}Войти через 0:58` : 'Войти'}</button>
+      ${blank && !busy ? '<span class="fhint" style="text-align:center">Введите имя и пароль — кнопка станет активной.</span>' : ''}
+      <span class="serverline">${ic('server', 'xs')} Сервер <span class="mono">home.example</span></span>
+    </form></div>`;
+  },
+  spec: ['Знак продукта, заголовок PT Serif «Вход» и одна строка о продукте; поля «Имя пользователя» и «Пароль» с «Показать пароль»; «Запомнить меня на этом устройстве»; «Войти» во всю ширину; адрес сервера мелко внизу. Шапки и таббара нет: экран до входа.',
+    'Поле 44 с иконкой (Формы Г1), кнопка lg 48 primary/soft, строка-флажок 48, плашка-баннер ошибки, спиннер в кнопке, текст ошибки под полем <code>ferr</code>.',
+    '<code>LoginPage</code> целиком: <code>finishLogin</code>, <code>loginErrorMessage</code>, тексты «Вхожу…», «Нет соединения с сервером…», «Повторить»; <code>ui/Input</code>, <code>ui/Button</code>, <code>ui/Checkbox</code>.',
+    'Подача на телефоне: колонка сверху, а не карточка по центру — клавиатура не закрывает «Войти». Новые тексты: «Неверное имя пользователя или пароль.», лимит попыток с обратным отсчётом (ответ 429 сейчас показывается сырым текстом), кнопка «Показать пароль».',
+    'Обычное — заполнено, «Войти» активна. Пусто — поля пустые, «Войти» неактивна и подсказка. Загрузка — «Вхожу…», поля заперты. Ошибка — неверная пара: рамки полей красные, текст под паролем, «Ввести пароль заново». Лимит — жёлтая плашка и «Войти через 0:58». Нет сети — красная плашка и «Повторить».',
+    '«Войти» → «Вхожу…» → первый запуск: «Чаты» с приглашением к знакомству; проект уже есть: «Чаты» со списком. «Повторить» и «Ввести пароль заново» возвращают форму. Сценарий выбирается слева.'] };
+
+S.start = { group: 'Знакомство', title: 'Первый вход · «Чаты»', path: ['start'], tab: 'chats',
+  head: () => hdrRoot('Чаты'),
+  full: () => {
+    const a = assistant(), going = K.intro === 'going';
+    const card = K.intro === 'done'
+      ? `<div class="opt"><div class="hstack">${av(NIKA, 40)}<span class="vstack grow"><span class="htitle ell">Ника готова</span><span class="tm">Помнит, чем вы занимаетесь, и знает ваш стиль</span></span><span class="ftag tone-success">готово</span></div></div>`
+      : `<div class="opt" data-card="intro"><div class="hstack">${av(a, 40)}<span class="vstack grow" style="gap:var(--sp-xxs)"><h4>${going ? 'Знакомство на середине' : 'Ваш ассистент пока стандартный'}</h4>${going ? `<span class="tm">Шаг ${K.introStep + 1} из 3 · ${INTRO_STEPS[K.introStep]}</span>` : ''}</span></div>
+          ${going ? `<div class="prog" aria-hidden="true"><i style="width:${Math.round((K.introStep + 1) / 3 * 100)}%"></i></div>` : ''}
+          <p>${going ? 'Разговор сохранён — продолжите с того же места.' : 'Познакомьтесь — он получит имя, характер и будет помнить, чем вы занимаетесь. Пара минут разговора.'}</p>
+          <div class="hstack" style="flex-wrap:wrap"><button class="t primary" data-act="intro-open">${going ? 'Продолжить знакомство' : 'Познакомиться'}</button><button class="t ghost-accent" data-act="toast" data-v="Список персон — в «Хабе Г», раздел «Персоны»">Выбрать другого ассистента</button></div></div>`;
+    return `<div class="cards">${card}
+      <section class="opt inset"><h4>С чего начнём?</h4><p>Ассистент уже работает: можно сразу спросить его о чём угодно или завести первый проект — папку, где будут файлы, чаты и команда.</p>
+        <div class="sugg"><button class="t soft" data-act="chat-personal">${ic('chat', 'sm')}Новый чат с ассистентом</button><button class="t soft" data-act="go" data-v="newproj">${ic('folder', 'sm')}Создать первый проект</button></div></section></div>`;
+  },
+  empty: () => emptyState('chat', 'Чатов пока нет', 'Знакомство пройдено, а разговоров ещё не было. Начните первый — с ассистентом или в новом проекте.', 'Новый чат', { act: 'chat-personal' }),
+  loading: () => skRows(4, 72), error: () => errBox('Не удалось загрузить', 'Список чатов не пришёл. Проверьте связь и повторите.'),
+  spec: ['Корень «Чатов» у нового человека: карточка-приглашение «Ваш ассистент пока стандартный» с «Познакомиться» и «Выбрать другого ассистента», под ней «С чего начнём?» — «Новый чат с ассистентом» и «Создать первый проект». Таббар на месте.',
+    'Крупная шапка раздела, карточка, кнопки primary/soft 48, прогресс-полоса, метка, таббар 64, EmptyState, SkeletonRow.',
+    'Тексты карточки — из <code>PersonasHub</code>/<code>PersonasPage</code> (метка-приглашение), точка <code>ui/IntroDot</code>, <code>components/chat/EmptyState</code> («С чего начнём?», «Новый проект»).',
+    'Приглашение переезжает на первый экран после входа — на телефоне до «Персон» не дойти. Гейта нет: карточку можно не трогать. Состояние «на середине» с шагом и прогрессом, «Продолжить знакомство».',
+    'Обычное — первый вход: карточка и «С чего начнём?». Пусто — знакомство пройдено, чатов нет: EmptyState и «Новый чат». Загрузка — скелет строк 72. Ошибка — плитка и «Повторить».',
+    '«Познакомиться» → знакомство с шагом 1; «Позже» оттуда возвращает сюда с «Продолжить знакомство»; «Создать первый проект» → «Новый проект»; «Новый чат с ассистентом» → первый чат; таб «Чаты» — к корню.'] };
+
+S.intro = { group: 'Знакомство', title: 'Знакомство с ассистентом', path: ['start', 'intro'], comp: 'Личное', steps: () => steps(INTRO_STEPS, K.introStep),
+  head: () => hdrIntro('Знакомство', 'с ассистентом · личное'),
+  plaque: () => `<div class="intro-plaque"><h4>Давайте познакомимся</h4><p>Ваш ассистент уже работает — просто пока без имени. Сейчас несколько вопросов о вас и ваших делах: по ответам он получит имя, характер и аватар и будет помнить контекст.</p>
+    <em>Новое имя появится и в чатах, которые вы уже с ним начали. Прервать можно в любой момент — разговор продолжится с этого же места.</em></div>`,
+  full: () => {
+    let out = '';
+    for (let i = 0; i <= Math.min(K.introStep, 1); i++) {
+      out += aMsg(ASSIST, INTRO_Q[i]);
+      if (i < K.introStep) out += uMsg(K.introAns[i] || INTRO_A[i]);
+    }
+    return `<div class="feed">${S.intro.plaque()}${out}</div>`;
+  },
+  empty: () => `<div class="feed">${S.intro.plaque()}${emptyState('play', 'Начнём, когда будете готовы', 'Первый вопрос появится сразу. Отвечайте как удобно — словами или голосом.', 'Начать знакомство', { act: 'intro-begin', icon: 'play' })}</div>`,
+  loading: () => skMsgs('Ассистент готовит первый вопрос…'),
+  error: () => errBox('Не удалось запустить знакомство', 'Разговор не потерян: сервер не ответил на старт. Повторите — продолжим с того же места.'),
+  spec: ['Шапка «Знакомство · с ассистентом» с «Позже» и «⋯»; прогресс из трёх шагов «О вас · Имя и характер · Готово»; вводная плашка «Давайте познакомимся»; лента интервью; композер со строкой «Где · С чем · Чем».',
+    'Шапка вложенного экрана, полоса шагов (новая, на прогресс-треке), плашка, реплики ленты, композер В, шторка «⋯», диалог подтверждения, EmptyState, скелет ленты.',
+    '<code>OnboardingPage</code> (маршрут знакомства, сессия <code>OnboardingKind=user</code>, затравка первого хода, «Применить итоги разговора», «Начать заново»); лента и композер — из «Чата Г».',
+    'Полоса шагов: на десктопе прогресса нет, на телефоне без него непонятно, сколько осталось. Шаги — по смыслу директивы интервью, а не по числу реплик. «Позже» словом, а не стрелкой: стрелка не говорит, что разговор сохранится.',
+    'Обычное — шаг 1 или 2 с репликами. Пусто — затравка ещё не ушла: плашка и «Начать знакомство». Загрузка — «Ассистент готовит первый вопрос…». Ошибка — «Не удалось запустить знакомство» и «Повторить».',
+    'Ответ в композере → следующий шаг; ответ на последнем → «Ассистент готов». «Позже» → «Чаты» с «Продолжить знакомство». «⋯» → «Применить итоги разговора» (диалог) или «Начать заново» (диалог, опасное).'] };
+
+S.introdone = { group: 'Знакомство', title: 'Ассистент готов', path: ['start', 'introdone'], steps: () => steps(INTRO_STEPS, 3),
+  head: () => hdrIntro('Знакомство', 'готово', true),
+  full: () => `<div class="hero">${av(NIKA, 64)}<h3>Знакомьтесь: Ника</h3><span class="tm">${NIKA.role} · персона по умолчанию</span></div>
+    <div class="cards"><div class="opt"><ul class="facts"><li>${ic('check', 'sm')}<span>Обращается к вам «Андрей», отвечает коротко и по делу.</span></li>
+      <li>${ic('check', 'sm')}<span>Помнит: вы делаете AI Home, дома двое детей.</span></li><li>${ic('check', 'sm')}<span>Новое имя уже стоит и в начатых чатах.</span></li></ul></div>
+      <button class="t lg block primary" data-act="go" data-v="newproj">${ic('folder', 'sm')}Создать первый проект</button>
+      <button class="t lg block soft" data-act="chat-personal">${ic('chat', 'sm')}Начать чат с Никой</button>
+      <button class="t ghost-accent" data-act="toast" data-v="Профиль Ники — в «Хабе Г», раздел «Персоны»">Поправить имя или характер</button></div>`,
+  empty: () => emptyState('user', 'Нечего применять', 'Разговор ещё не начат или ассистент уже настроен. Вернитесь к знакомству — итоги соберутся по ответам.', 'Вернуться к разговору', { act: 'intro-open', icon: 'chat' }),
+  loading: () => skCard('Собираю ассистента по разговору…'),
+  error: () => errBox('Ассистент не собрался', 'Сервер не успел собрать ассистента по разговору. Попробуйте ещё раз или продолжите интервью — знакомство не потеряно.'),
+  spec: ['Шапка «Знакомство · готово» без «Позже»; полоса шагов закрыта целиком; портрет 64 с новым именем и ролью; три факта «что ассистент теперь знает»; «Создать первый проект», «Начать чат с Никой», «Поправить имя или характер».',
+    'Шапка вложенного экрана, полоса шагов, аватар 64, карточка со списком, кнопки lg primary/soft и ghost-accent, EmptyState, скелет карточки.',
+    'Финал <code>personas_set_default</code> и страховка <code>POST /api/onboarding/user/apply-transcript</code>; тексты ошибок — из <code>OnboardingPage</code> («Нечего применять…», «Сервер не успел собрать…»).',
+    'Экран итога: сейчас знакомство молча кончается репликой в ленте, и человек не понимает, что дальше. Здесь — явный следующий шаг: первый проект.',
+    'Обычное — Ника готова. Пусто — «Нечего применять» и «Вернуться к разговору». Загрузка — «Собираю ассистента по разговору…». Ошибка — текст страховки и «Повторить».',
+    '«Создать первый проект» → «Новый проект»; «Начать чат с Никой» → первый чат; «назад» → «Чаты», карточка там уже «Ника готова».'] };
+
+S.newproj = { group: 'Онбординг проекта', title: 'Новый проект', path: ['start', 'newproj'],
+  head: () => hdrSub('Новый проект', 'первый проект — папка, чаты и команда'),
+  form: st => {
+    const busy = st === 'loading', err = st === 'error', dis = busy ? 'disabled' : '';
+    const folder = K.fmode === 'new'
+      ? `<div class="field off">${ic('folder', 'sm')}<span class="pathv grow" data-path>${esc(pathOf())}</span></div><span class="fhint">Создадим папку по названию проекта.</span>`
+      : `<button class="field selbtn ${err ? 'invalid' : ''}" data-act="ov" data-v="folder" aria-label="Выбрать папку" ${dis}>${ic('folder', 'sm')}<span class="pathv grow" data-path>${K.folder ? esc(K.folder) : 'Выберите папку на сервере'}</span>${ic('right', 'sm')}</button>
+        ${err ? `<span class="ferr" role="alert">${ic('alert', 'xs')}Эта папка уже занята проектом «AI Home». Одна папка — один проект.</span>` : '<span class="fhint">Папка с кодом или документами, которая уже лежит на сервере.</span>'}`;
+    return `<div class="formc" ${busy ? 'aria-busy="true"' : ''} ${!K.pName ? 'data-empty' : ''}>
+      ${err ? `<div class="banner err" role="alert">${ic('alert', 'sm')}<span class="grow">Не удалось добавить проект.</span><button class="t" data-act="retry">Повторить</button></div>` : ''}
+      <div class="fgroup"><label class="flabel" for="f-name">Название</label><label class="field">${ic('edit', 'sm')}<input id="f-name" data-input="pName" value="${esc(K.pName)}" placeholder="Например, Мой сайт" ${dis}></label></div>
+      <div class="fgroup"><span class="flabel">Где живут файлы</span>${segs('where', [['server', 'На сервере'], ['local', 'На моём компьютере']], K.where, 'Где живут файлы', busy)}
+        <span class="fhint">${K.where === 'server' ? 'Файлы и агент — на сервере AI Home.' : 'Файлы остаются на вашей машине; агент устройства должен быть в сети.'}</span></div>
+      <div class="fgroup"><span class="flabel">Папка</span>${segs('fmode', [['new', 'Новая'], ['existing', 'Существующая']], K.fmode, 'Новая или существующая папка', busy)}${folder}</div>
+      <div class="fgroup"><span class="flabel">Модель по умолчанию</span><button class="field selbtn" data-act="ov" data-v="model" aria-label="Модель по умолчанию: ${modelName()}" ${dis}>${ic('cpu', 'sm')}<span class="grow ell" data-model>${modelName()}</span>${ic('down', 'sm')}</button>
+        <span class="fhint">Сменить можно в любом чате — чип «Чем».</span></div>
+      <div class="list" style="border-radius:var(--r-xl); border:1px solid var(--c-border-light)"><button class="row r56" role="switch" aria-checked="${K.git}" data-act="git" ${dis}><span class="vstack grow" style="gap:var(--sp-xxs)"><span class="ell" style="font-size:var(--fs-md)">История файлов (Git)</span><span class="tm ell">Чтобы видеть изменения и откатывать их</span></span><span class="swt"><i></i></span></button></div>
+    </div>`;
+  },
+  full: () => S.newproj.form('full'), empty: () => S.newproj.form('empty'), loading: () => S.newproj.form('loading'), error: () => S.newproj.form('error'),
+  foot: st => {
+    const ok = K.pName.trim() && (K.fmode === 'new' || K.folder) && st !== 'loading';
+    return `<div class="footbar"><button class="t lg block primary" data-act="create" ${ok ? '' : 'disabled'}>${st === 'loading' ? '<span class="spin"></span>Создаю проект…' : 'Создать проект'}</button></div>`;
+  },
+  spec: ['Шапка «Новый проект»; поля «Название», «Где живут файлы» (на сервере / на моём компьютере), «Папка» (новая — путь по названию; существующая — выбор в шторке), «Модель по умолчанию», «История файлов (Git)»; «Создать проект» прибит к низу.',
+    'Шапка вложенного экрана, поля 44 и select-кнопка (Формы Г1), сегменты, переключатель в строке 56, нижняя полоса с кнопкой lg, баннер ошибки, шторка выбора.',
+    '<code>AddProjectDialog</code>: «Где живут файлы» Серверный/Локальный, «Новый/Существующий», «Путь к папке», «История файлов (Git)», текст «Не удалось добавить проект»; правило <code>EnsureRootFree</code> (400 на занятую папку).',
+    'Вместо модалки — экран: на телефоне поля и клавиатура не помещаются в диалог. Новое: превью пути новой папки, выбор существующей в шторке вместо ручного ввода абсолютного пути, «Модель по умолчанию» прямо при создании (сейчас только в настройках проекта).',
+    'Обычное — заполнено, «Создать проект» активна. Пусто — название пустое, кнопка неактивна. Загрузка — «Создаю проект…», поля заперты. Ошибка — папка занята: рамка, текст под полем, баннер с «Повторить».',
+    '«Создать проект» → «Создаю проект…» → экран проекта с карточкой «руководителя нет». Тап по папке → шторка «Папка проекта», по модели → «Модель по умолчанию»; «назад» → откуда пришли.'] };
+
+S.pstart = { group: 'Онбординг проекта', title: 'Первый проект · обзор', path: ['start', 'pstart'],
+  head: () => hdrSub(esc(K.pName || 'Мой сайт'), hasLead() ? `Проект · ведёт ${LEAD.name}` : 'Проект · руководитель не назначен', btn('pright', 'Панели проекта', 'toast', '', 'data-v="Шторка панелей — в «Проекте Г»"')),
+  top: () => `<div class="segw">${segs('toast', [['Обзор', 'Обзор'], ['Задачи — в «Проекте Г»', 'Задачи'], ['Чаты — в «Проекте Г»', 'Чаты'], ['Фичи — в «Проекте Г»', 'Фичи']], 'Обзор', 'Разделы проекта')}</div>`,
+  full: () => {
+    const card = hasLead()
+      ? `<div class="opt"><div class="hstack">${av(LEAD, 40)}<span class="vstack grow" style="gap:var(--sp-xxs)"><span class="htitle ell">${LEAD.name} ведёт проект</span><span class="tm ell">${K.lead === 'quick' ? `Каркас «${PRESETS.find(p => p[0] === K.preset)?.[1] || 'Разработка'}» из шаблона` : 'Собран по знакомству'} · персона по умолчанию</span></span></div>
+          ${K.lead === 'quick' ? '<button class="t ghost-accent" data-act="pintro-open" style="align-self:flex-start">Дообучить Льва в разговоре</button>' : ''}</div>`
+      : K.lead === 'skip' ? `<div class="opt inset"><p>Чаты проекта ведёт ваш ассистент — без командных механик. Руководителя можно завести в настройках проекта.</p></div>`
+      : `<div class="opt" data-card="lead"><div class="hstack"><span class="tile tone-accent">${ic('crown', 'sm')}</span><span class="vstack grow" style="gap:var(--sp-xxs)"><h4>${K.lead === 'going' ? 'Знакомство с проектом идёт' : 'У проекта пока нет руководителя'}</h4>${K.lead === 'going' ? `<span class="tm">Шаг ${K.pStep + 1} из 5 · ${PROJ_STEPS[K.pStep]}</span>` : ''}</span></div>
+          <p>Расскажите о проекте — по короткому интервью появится его руководитель: персона по умолчанию для чатов этого проекта.</p>
+          <div class="hstack" style="flex-wrap:wrap">${K.lead === 'going' ? '<button class="t primary" data-act="pintro-open">Продолжить знакомство</button>' : '<button class="t primary" data-act="ov" data-v="lead">Выбрать, как начать</button>'}<button class="t ghost-accent" data-act="lead-later">Позже</button></div></div>`;
+    return `<div class="cards">${card}
+      <section class="card flush"><div class="chead"><span class="grow upper">Чаты проекта</span></div>${emptyState('chat', 'О чём поговорим?', `Первый чат начнёт ${hasLead() ? LEAD.name : 'ваш ассистент'}.`, 'Новый чат', { compact: true, act: 'chat-proj' })}</section>
+      <section class="card flush"><div class="chead"><span class="grow upper">Папка</span></div><div class="hstack" style="padding:0 var(--sp-lg) var(--sp-md)">${ic('folder', 'sm')}<span class="pathv grow">${esc(pathOf() || '/home/an/Projects/moj-sajt')}</span></div></section></div>`;
+  },
+  empty: () => emptyState('folder', 'В проекте пока пусто', 'Ни чатов, ни задач, ни файлов. Начните с разговора — руководителя можно завести позже в настройках.', 'Новый чат', { act: 'chat-proj' }),
+  loading: () => `<div class="cards" aria-busy="true" aria-label="Загрузка">${[1, 2].map(() => '<div class="card"><span class="sk" style="height:14px; width:60%"></span><span class="sk" style="height:10px; width:85%"></span><span class="sk" style="height:10px; width:40%"></span></div>').join('')}</div>`,
+  error: () => errBox('Проект не открылся', 'Сервер не отдал проект. Проверьте связь и повторите.'),
+  spec: ['Шапка с названием проекта и строкой «руководитель не назначен»; сегменты «Обзор · Задачи · Чаты · Фичи»; карточка «У проекта пока нет руководителя» с «Выбрать, как начать» и «Позже»; блок «Чаты проекта» с «Новый чат»; путь папки.',
+    'Шапка вложенного экрана, сегменты, карточка с плиткой, компактный EmptyState, кнопки primary и ghost-accent, шторка «Руководитель проекта», скелет карточек.',
+    '<code>ProjectIntroCard</code> (тексты «У проекта пока нет руководителя», «Расскажите о проекте…», «Продолжить знакомство», «Позже»); обзор проекта из «Проекта Г»; <code>WorkspacePage</code> монтирует карточку.',
+    'Кнопка карточки ведёт не сразу в интервью, а в шторку выбора пути: интервью, под ключ по типу, из команды, без руководителя. «Позже» — серверный отказ, а не localStorage (разбор Александра, путь П5).',
+    'Обычное — карточка «нет руководителя» (или «идёт», или «Лев ведёт проект»). Пусто — проект без чатов, карточка отложена. Загрузка — скелет карточек. Ошибка — «Проект не открылся» и «Повторить».',
+    '«Выбрать, как начать» → шторка «Руководитель проекта»; «Продолжить знакомство» → интервью проекта; «Новый чат» → первый чат проекта; «назад» → «Чаты».'] };
+
+S.pintro = { group: 'Онбординг проекта', title: 'Знакомство с проектом', path: ['start', 'pstart', 'pintro'], comp: 'Мой сайт', steps: () => steps(PROJ_STEPS, K.pStep),
+  head: () => hdrIntro('Знакомство с проектом', esc(K.pName || 'Мой сайт')),
+  plaque: () => `<div class="intro-plaque"><h4>Расскажите о проекте</h4><p>Пока у проекта нет руководителя, чаты ведёт ваш личный ассистент — без командных механик. Несколько вопросов о проекте, и у него появится руководитель: персона, которая знает контекст и ведёт команду.</p>
+    <em>Прервать можно в любой момент — разговор продолжится с этого же места.</em></div>`,
+  full: () => {
+    const a = assistant();
+    let out = '';
+    for (let i = 0; i <= Math.min(K.pStep, 1); i++) {
+      out += aMsg(a, PROJ_Q[i]);
+      if (i < K.pStep) out += uMsg(K.projAns[i] || PROJ_A[i]);
+    }
+    if (K.pStep >= 2) {
+      const decided = K.pStep >= 3;
+      out += aMsg(a, 'Предлагаю разложить проект под разработку.', `<div class="opt" style="margin-top:var(--sp-sm)" data-card="preset"><h4>Разложить проект по полочкам?</h4>
+        <ul class="facts"><li>${ic('folder', 'sm')}<span class="mono">src/ · docs/ · CLAUDE.md</span></li><li>${ic('kanban', 'sm')}<span>Доска: Сделать · В работе · Готово</span></li></ul>
+        ${decided ? `<span class="ftag ${K.preset === 'none' ? 'tone-idle' : 'tone-success'}">${K.preset === 'none' ? 'без каркаса' : 'каркас создан'}</span>` : '<div class="hstack"><button class="t primary" data-act="preset-yes">Создать</button><button class="t soft" data-act="preset-no">Не нужно</button></div>'}</div>`);
+    }
+    if (K.pStep >= 3) {
+      out += `<span class="plaque">${ic('check', 'xs')}${K.preset === 'none' ? 'Каркас пропущен' : 'Каркас создан: 2 папки, 1 файл, доска из трёх колонок'}</span>`;
+      out += aMsg(a, 'Соберу команду: фронтенд-разработчик и редактор текстов. Вести проект предлагаю Льву.', `<div class="opt" style="margin-top:var(--sp-sm)" data-card="persona"><div class="hstack">${av(LEAD, 40)}<span class="vstack grow" style="gap:var(--sp-xxs)"><h4>Персона готова</h4><span class="tm">${LEAD.name} · ${LEAD.role}</span></span></div>
+        <p>Проверьте, кто получился по разговору — она станет руководителем проекта.</p>
+        <div class="hstack" style="flex-wrap:wrap"><button class="t primary" data-act="lead-make">Сделать персоной по умолчанию</button><button class="t soft" data-act="toast" data-v="Скажите в композере, что поправить, — Лев пересоберётся">Не подходит</button></div></div>`);
+    }
+    return `<div class="feed">${S.pintro.plaque()}${out}</div>`;
+  },
+  empty: () => `<div class="feed">${S.pintro.plaque()}${emptyState('play', 'Начнём, когда будете готовы', 'Первый вопрос — о типе проекта: от него зависят папки, доска и команда.', 'Начать знакомство', { act: 'intro-begin', icon: 'play' })}</div>`,
+  loading: () => skMsgs('Ассистент готовит первый вопрос о проекте…'),
+  error: () => errBox('Не удалось запустить знакомство', 'Сервер не ответил на старт знакомства с проектом. Повторите — разговор продолжится с того же места.'),
+  spec: ['Шапка «Знакомство с проектом» с названием, «Позже» и «⋯»; полоса из пяти шагов «Тип · Суть · Каркас · Команда · Руководитель»; плашка «Расскажите о проекте»; лента: вопросы, карточка каркаса «Создать / Не нужно», карточка «Персона готова»; композер.',
+    'Шапка вложенного экрана, полоса шагов, плашка, реплики, карточки в ленте с кнопками primary/soft, служебная плашка, композер В, шторка «⋯», EmptyState, скелет ленты.',
+    'Сессия <code>OnboardingKind=project</code>, оверлей наставника, <code>ProjectPresetOffer</code> (маркер каркаса, «Создать» / «Не нужно», <code>POST /api/projects/{id}/preset</code>), карточка «Персона готова» из <code>OnboardingPage</code>.',
+    'Полоса шагов по сценарию v2 — человек видит, что после каркаса будут команда и руководитель. Тип проекта спрашивается прямо, без угадывания по папке.',
+    'Обычное — шаг «Каркас» с карточкой (дальше «Команда» с персоной). Пусто — плашка и «Начать знакомство». Загрузка — «Ассистент готовит первый вопрос о проекте…». Ошибка — «Не удалось запустить знакомство» и «Повторить».',
+    'Ответы → шаги «Тип» и «Суть»; «Создать» или «Не нужно» → «Команда»; «Сделать персоной по умолчанию» → «Руководитель готов»; «Позже» → обзор проекта с «Продолжить знакомство».'] };
+
+S.pdone = { group: 'Онбординг проекта', title: 'Руководитель готов', path: ['start', 'pstart', 'pdone'], steps: () => steps(PROJ_STEPS, 5),
+  head: () => hdrIntro('Знакомство с проектом', 'готово', true),
+  full: () => `<div class="hero">${av(LEAD, 64)}<h3>${LEAD.name} ведёт «${esc(K.pName || 'Мой сайт')}»</h3><span class="tm">${LEAD.role} · персона по умолчанию для чатов проекта</span></div>
+    <div class="cards"><div class="opt"><ul class="facts"><li>${ic('check', 'sm')}<span>${K.preset === 'none' ? 'Каркас: пропущен — папки остались как были' : 'Каркас: src/, docs/, CLAUDE.md и доска из трёх колонок'}</span></li>
+      <li>${ic('check', 'sm')}<span>Команда: фронтенд-разработчик, редактор текстов</span></li><li>${ic('check', 'sm')}<span>Новые чаты проекта начинает ${LEAD.name} — с командными механиками</span></li></ul></div>
+      <button class="t lg block primary" data-act="chat-proj">${ic('chat', 'sm')}Открыть первый чат</button>
+      <button class="t lg block soft" data-act="to-project">К проекту</button></div>`,
+  empty: () => emptyState('crown', 'Руководителя ещё нет', 'Разговор не дошёл до финала. Вернитесь к знакомству или создайте персону из того, что уже рассказано.', 'Создать персону из разговора', { act: 'lead-make', icon: 'user' }),
+  loading: () => skCard('Назначаю руководителя…'),
+  error: () => errBox('Не удалось назначить персону по умолчанию', 'Лев создан, но руководителем не стал. Повторите — разговор сохранён.'),
+  spec: ['Шапка «Знакомство с проектом · готово» без «Позже»; полоса из пяти шагов закрыта; портрет 64 руководителя и подпись «персона по умолчанию для чатов проекта»; итоги — каркас, команда, кто начинает чаты; «Открыть первый чат», «К проекту».',
+    'Шапка вложенного экрана, полоса шагов, аватар 64, карточка со списком, кнопки lg primary/soft, EmptyState, скелет карточки.',
+    'Финал <code>personas_set_default</code> / <code>FinalizeOnboardingAsync</code>; страховка «Создать персону из разговора»; текст «Не удалось назначить персону по умолчанию» — из <code>OnboardingPage</code>.',
+    'Экран итога проекта: явная граница «знакомство кончилось» и одна главная кнопка — в первый чат с руководителем. Механики появляются в новых чатах, это проговорено.',
+    'Обычное — Лев ведёт проект. Пусто — разговор не дошёл до финала: «Создать персону из разговора». Загрузка — «Назначаю руководителя…». Ошибка — текст и «Повторить».',
+    '«Открыть первый чат» → чат проекта с Львом; «К проекту» → обзор с карточкой «Лев ведёт проект»; «назад» → обзор проекта.'] };
+
+S.chat = { group: 'Переходы и чат', title: 'Первый чат', path: ['start', 'pstart', 'chat'], comp: 'chat',
+  head: () => hdrChat(),
+  full: () => {
+    const p = chatPersona();
+    if (K.chatCtx === 'list') return `<div class="feed">${uMsg('Покажи варианты шапки чата для телефона')}${aMsg(p, 'Собрала три варианта: A — как сейчас, B — с объединённым чипом, D — с двумя входами. Мой выбор — D.')}${K.chatMsgs.map(uMsg).join('')}</div>`;
+    const tips = K.chatCtx === 'proj' ? ['Разбери структуру сайта', 'Составь план на неделю', 'Кто есть в команде?'] : ['Что ты умеешь?', 'Помоги спланировать неделю', 'Напомни купить подарок в пятницу'];
+    return `<div class="feed">${K.chatMsgs.length ? K.chatMsgs.map(uMsg).join('') + aMsg(p, 'Принято, начинаю.') : `<div class="hero">${av(p, 56)}<h3>О чём поговорим?</h3><span class="tm">${p.name} · ${p.role}</span></div>
+      <div class="sugg">${tips.map(t => `<button class="t soft" data-act="tip" data-v="${t}">${ic('spark', 'sm')}${t}</button>`).join('')}</div>`}</div>`;
+  },
+  empty: () => emptyState('chat', 'Начните разговор', 'Напишите или скажите голосом, что нужно. Подсказки появятся, когда будет из чего их собрать.', null),
+  loading: () => skMsgs('Открываю чат…'),
+  error: () => errBox('Не удалось открыть чат', 'История чата не пришла. Проверьте связь и повторите.'),
+  spec: ['Шапка чата Г (назад, аватар 32, название, чип расхода, панели); пустой первый чат: портрет 56 собеседника, «О чём поговорим?», три подсказки, которые кладутся в поле; композер со строкой «Где · С чем · Чем». Таббара нет.',
+    'Шапка чата, аватар 56, кнопки soft 48 подсказок, реплики, композер В, EmptyState, скелет ленты.',
+    '<code>ChatPanel</code>, <code>ChatHeaderBar</code>, <code>Composer</code>, заставка «О чём поговорим?» (<code>components/chat/EmptyState</code>) — без изменений из «Чата Г».',
+    'Подсказки зависят от того, откуда пришли: личные у ассистента, проектные у руководителя. Собеседник по умолчанию — руководитель проекта, если он есть, иначе ассистент.',
+    'Обычное — заставка с подсказками (или переписка, если чат из списка). Пусто — «Начните разговор» без подсказок. Загрузка — скелет ленты. Ошибка — «Не удалось открыть чат» и «Повторить».',
+    'Подсказка → текст в поле; «Отправить» → реплика в ленте; «назад» → туда, откуда пришли (обзор проекта, «Чаты» или итог знакомства).'] };
+
+S.chats = { group: 'Переходы и чат', title: 'Проект уже есть · «Чаты»', path: ['chats'], tab: 'chats', seed: { flow: 'back', intro: 'done', lead: 'done' },
+  head: () => hdrRoot('Чаты'),
+  full: () => `<div>${CHATS.map((c, i) => `<button class="row r72" data-act="chat-list">${av(c, 44)}<span class="vstack grow" style="gap:var(--sp-xxs)">
+      <span class="hstack"><span class="t1 ell grow">${c.t}</span><span class="tm">${c.time}</span></span>
+      <span class="hstack"><span class="t2 ell grow">${c.prev}</span>${c.unread ? `<span class="badge">${c.unread}</span>` : ''}</span></span></button>`).join('')}</div>`,
+  empty: () => emptyState('chat', 'Чатов пока нет', 'Проекты на месте, а разговоров ещё не было. Начните первый.', 'Новый чат', { act: 'chat-personal' }),
+  loading: () => skRows(5, 72), error: () => errBox('Не удалось загрузить', 'Список чатов не пришёл. Проверьте связь и повторите.'),
+  spec: ['Корень «Чатов» у человека, который уже работал: крупная шапка, список строк 72 с непрочитанными, таббар. Ни приглашений, ни «С чего начнём?» — знакомство пройдено, проекты есть.',
+    'Крупная шапка раздела, строки 72 с аватаром 44, бейдж, таббар 64, EmptyState, SkeletonRow.',
+    '<code>ChatsPage</code>, <code>ChatList</code>, <code>ChatCard</code> — те же, что в «Хабе Г»; после входа восстанавливается открытый проект из кэша <code>cc_open_project</code>.',
+    'Ничего нового: волна фиксирует развилку после входа — первый запуск ведёт к приглашению, повторный вход сразу к работе. Если знакомство не пройдено, карточка-приглашение стоит над списком, как у первого входа.',
+    'Обычное — список чатов. Пусто — «Чатов пока нет» и «Новый чат». Загрузка — скелет строк 72. Ошибка — плитка и «Повторить».',
+    'Вход со сценарием «проект уже есть» → сюда; строка → чат с перепиской; «назад» из чата → сюда.'] };
+
+// ===== Слои: шторки поверх экрана =====
+// Поля: group, title, under (экран под слоем), path, h (half | full), seed, full(), empty(), loading(), error(), act, spec[6]
+const L = {};
+L.intromenu = { group: 'Знакомство', title: 'Знакомство · «⋯»', path: ['start', 'intro'], h: 'half', seed: { intro: 'going', introStep: 1 },
+  full: () => `<button class="row r56" data-act="dlg" data-v="apply">${ic('check', 'sm')}<span class="vstack grow" style="gap:var(--sp-xxs)"><span style="font-size:var(--fs-md)">Применить итоги разговора</span><span class="tm wrap2">Ассистент получит имя, характер и аватар по уже сказанному</span></span></button>
+    <button class="row r56" data-act="intro-later">${ic('logout', 'sm')}<span class="grow" style="font-size:var(--fs-md)">Выйти — разговор сохранится</span></button>
+    <button class="row r56 danger-row" data-act="dlg" data-v="restart"><span class="lead-ic">${ic('refresh', 'sm')}</span><span class="grow" style="font-size:var(--fs-md)">Начать заново</span></button>`,
+  empty: () => `${emptyState('info', 'Нечего применять', 'Разговор ещё не начат: итоги появятся после первых ответов.', null, { compact: true })}
+    <button class="row r56" disabled>${ic('check', 'sm')}<span class="grow" style="font-size:var(--fs-md)">Применить итоги разговора</span></button>
+    <button class="row r56" data-act="intro-later">${ic('logout', 'sm')}<span class="grow" style="font-size:var(--fs-md)">Выйти — разговор сохранится</span></button>`,
+  loading: () => skRows(3, 56), error: () => errBox('Действия не загрузились', 'Не удалось узнать состояние знакомства. Повторите.'),
+  spec: ['Шторка в половину экрана с заголовком «Знакомство»: «Применить итоги разговора» с пояснением, «Выйти — разговор сохранится», «Начать заново» красной строкой.',
+    'Шторка Г1 (половина, ручка), строки 56, опасная строка, диалог подтверждения, компактный EmptyState, скелет строк.',
+    'Кнопки шапки <code>OnboardingPage</code>: «Применить итоги разговора» (<code>apply-transcript</code>), «Начать заново», «Выйти — разговор сохранится»; диалоги «Применить итоги разговора?» и «Начать интервью заново?».',
+    'На телефоне три кнопки шапки не помещаются — уходят в «⋯». У проектного знакомства первая строка — «Создать персону из разговора».',
+    'Обычное — три строки. Пусто — разговор не начат: «Применить итоги» неактивна и пояснение. Загрузка — скелет строк. Ошибка — плитка и «Повторить».',
+    '«Применить итоги» → диалог → «Применить» → «Ассистент готов». «Начать заново» → диалог → шаг 1 с чистой лентой. «Выйти» → «Чаты». Ручка, крестик, затемнение и Esc закрывают шторку.'] };
+
+L.folder = { group: 'Онбординг проекта', title: 'Новый проект · папка', path: ['start', 'newproj'], h: 'full', seed: { fmode: 'existing', folder: '' },
+  full: () => `<div class="crumbs">${btn('up2', 'На уровень выше', 'toast', '', 'data-v="Уровнем выше — /home/an"')}<span class="pathv grow">/home/an/Projects</span>${btn('plus', 'Новая папка здесь', 'toast', '', 'data-v="Новая папка — поле имени в этой же шторке"')}</div>
+    ${FOLDERS.map(([f, tag]) => `<button class="row r56" data-act="pick-folder" data-v="/home/an/Projects/${f}" ${tag ? 'disabled' : ''}>${ic('folder', 'sm')}<span class="grow ell mono" style="font-size:var(--fs-sm)">${f}</span>${tag ? `<span class="ftag tone-idle">${tag}</span>` : ic('right', 'sm')}</button>`).join('')}`,
+  empty: () => `<div class="crumbs">${btn('up2', 'На уровень выше', 'toast', '', 'data-v="Уровнем выше — /home/an"')}<span class="pathv grow">/home/an/Projects</span></div>${emptyState('folder', 'Папка пуста', 'Здесь нет вложенных папок. Выберите эту или создайте новую.', 'Новая папка', { act: 'toast', v: 'Новая папка — поле имени в этой же шторке' })}`,
+  loading: () => skRows(5, 56), error: () => errBox('Не удалось прочитать папку', 'Сервер не отдал содержимое /home/an/Projects. Повторите.'),
+  spec: ['Шторка почти на весь экран «Папка проекта»: строка пути с «на уровень выше» и «новая папка», список вложенных папок строками 56; папка, где уже живёт проект, неактивна с меткой «уже проект».',
+    'Шторка Г1 (почти весь экран, ручка), строки 56, метка, кнопки-иконки 40, EmptyState, скелет строк.',
+    'Правило <code>ProjectManager.EnsureRootFree</code> (одна папка — один проект на владельца); чтение каталогов — серверный файловый API.',
+    'Новое: выбор папки обзором вместо ручного ввода абсолютного пути — на телефоне путь не набрать. Занятую папку видно до отправки формы.',
+    'Обычное — список папок. Пусто — «Папка пуста» и «Новая папка». Загрузка — скелет строк. Ошибка — «Не удалось прочитать папку» и «Повторить».',
+    'Тап по папке → путь в поле «Папка», шторка закрывается. Ручка опускает до половины; крестик, затемнение и Esc закрывают.'] };
+
+L.model = { group: 'Онбординг проекта', title: 'Новый проект · модель', path: ['start', 'newproj'], h: 'half',
+  full: () => MODELS.map(([k, n, d]) => `<button class="row r56" role="radio" aria-checked="${K.model === k}" data-act="pick-model" data-v="${k}"><span class="vstack grow" style="gap:var(--sp-xxs)"><span class="ell" style="font-size:var(--fs-md); font-weight:${K.model === k ? 600 : 400}">${n}</span><span class="tm ell">${d}</span></span>${K.model === k ? `<span style="color:var(--c-accent); display:inline-flex">${ic('check', 'sm')}</span>` : ''}</button>`).join(''),
+  empty: () => emptyState('cpu', 'Нет доступных моделей', 'Поставщики моделей не подключены. Попросите администратора включить их в «Поставщиках моделей».', null),
+  loading: () => skRows(5, 56), error: () => errBox('Список моделей не пришёл', 'Не удалось узнать доступные модели. Повторите.'),
+  spec: ['Шторка в половину «Модель по умолчанию»: пять строк-радио «Авто · Opus 5.5 · Sonnet 5.5 · Haiku 5.5 · Локальная» с одной строкой пояснения; выбранная — жирным и галочкой.',
+    'Шторка Г1 (половина, ручка), строки-радио 56, EmptyState, скелет строк.',
+    'Тот же список, что в шторке «Чем» из «Композера Г»; модели и слоты — <code>UserModelTierResolver</code>, настройки «Модели» проекта.',
+    'Новое: модель выбирается при создании проекта. По умолчанию «Авто» — новичку не нужно знать названия моделей.',
+    'Обычное — пять моделей. Пусто — поставщики не подключены. Загрузка — скелет строк. Ошибка — «Список моделей не пришёл» и «Повторить».',
+    'Тап по строке → модель в поле формы, шторка закрывается. Ручка, крестик, затемнение и Esc закрывают.'] };
+
+L.lead = { group: 'Онбординг проекта', title: 'Шторка «Руководитель проекта»', path: ['start', 'pstart'], h: 'full',
+  opts: (noIntro) => `<p class="para" style="padding:0">Руководитель — персона по умолчанию для чатов проекта: знает его контекст и ведёт команду. Пока его нет, чаты ведёт ваш личный ассистент — без командных механик.</p>
+    <div class="opt"><h4>Познакомиться с проектом</h4><p>Короткое интервью: тип, суть, каркас папок, команда и руководитель. Около пяти минут.</p><button class="t primary" data-act="pintro-open" style="align-self:flex-start" ${noIntro ? 'disabled' : ''}>Познакомиться</button></div>
+    <div class="opt"><h4>Под ключ по типу</h4><p>Каркас и руководитель из шаблона — сразу, без интервью. Дообучить его можно потом в разговоре.</p>
+      <div class="chiprow wrap hstack">${PRESETS.map(([k, l]) => `<button class="chip" data-act="quick" data-v="${k}" aria-pressed="false"><span>${l}</span></button>`).join('')}</div></div>
+    <div class="list" style="border-radius:var(--r-xl); border:1px solid var(--c-border-light)">
+      <button class="row r56" disabled>${ic('users', 'sm')}<span class="vstack grow" style="gap:var(--sp-xxs)"><span style="font-size:var(--fs-md)">Выбрать из команды</span><span class="tm">В команде проекта пока никого</span></span></button>
+      <button class="row r56" data-act="lead-none">${ic('chat', 'sm')}<span class="vstack grow" style="gap:var(--sp-xxs)"><span style="font-size:var(--fs-md)">Не нужно — пусть ведёт ассистент</span><span class="tm">Можно передумать в настройках проекта</span></span></button></div>`,
+  full: () => `<div class="vstack" style="gap:var(--sp-md); padding:0 var(--sp-lg)">${L.lead.opts(false)}</div>`,
+  empty: () => `<div class="vstack" style="gap:var(--sp-md); padding:0 var(--sp-lg)">${`<div class="opt inset empty" style="align-items:flex-start; text-align:left; padding:var(--sp-md) var(--sp-lg)"><h4 style="font-size:var(--fs-lg)">Сначала — знакомство с ассистентом</h4><p>Знакомство с проектом ведёт ваш личный ассистент, а его ещё нет. Пройдите личное знакомство или соберите проект под ключ.</p><button class="t primary" data-act="intro-open">${ic('chat', 'sm')}Познакомиться</button></div>`}${L.lead.opts(true)}</div>`,
+  loading: () => `<div class="feed" aria-busy="true" aria-label="Собираю каркас и руководителя"><span class="sk" style="height:96px; border-radius:var(--r-xl)"></span><span class="sk" style="height:96px; border-radius:var(--r-xl)"></span><span class="plaque"><span class="spin"></span>Собираю каркас и руководителя…</span></div>`,
+  error: () => errBox('Не удалось собрать руководителя', 'Каркас на месте, а руководитель не создался. Повторите — второй раз папки не трогаем.'),
+  spec: ['Шторка почти на весь экран «Руководитель проекта»: абзац «кто такой руководитель», карточка «Познакомиться с проектом», карточка «Под ключ по типу» с чипами «Документы · Разработка · Личное дело», строки «Выбрать из команды» и «Не нужно — пусть ведёт ассистент».',
+    'Шторка Г1 (почти весь экран, ручка), карточки-варианты, чипы 40, строки 56, кнопка primary, компактный EmptyState, скелет.',
+    'Тексты <code>ProjectIntroCard</code> и строки настроек проекта (<code>EditDialog</code>): «У проекта нет руководителя…», «Познакомиться с проектом», «Назначить руководителя»; старт <code>POST /api/onboarding/project/{id}/start</code>.',
+    'Новое: «Под ключ по типу» — вариант В2 разбора Александра (каркас и руководитель из шаблона без модели); чипы без предвыбора — тип выбирает человек. «Не нужно» — серверный отказ вместо localStorage.',
+    'Обычное — четыре пути. Пусто — личного ассистента нет (сервер ответит 400): «Познакомиться» неактивна, сверху пояснение. Загрузка — «Собираю каркас и руководителя…». Ошибка — «Не удалось собрать руководителя» и «Повторить».',
+    '«Познакомиться» → интервью проекта; чип типа → обзор с «Лев ведёт проект» и тост; «Не нужно» → обзор с пометкой «ведёт ассистент». Ручка, крестик, затемнение и Esc закрывают.'] };
+
+const DLG = {
+  apply: { q: 'Применить итоги разговора?', p: 'Ассистент получит имя, характер и аватар по уже сказанному, не дожидаясь конца интервью.', ok: 'Применить', cls: 'primary' },
+  restart: { q: 'Начать интервью заново?', p: 'Текущий разговор будет удалён, интервью начнётся с чистого листа.', ok: 'Начать заново', cls: 'danger-solid' },
+};
+
+// ===== Сборка экрана =====
+function bodyOf(s, st) {
+  if (s.custom) return s.custom(st);
+  const scls = 'scroll';
+  if (st === 'loading') return `<div class="${scls}" data-state="loading">${s.loading ? s.loading() : skRows(5, 56)}</div>`;
+  if (st === 'empty') return `<div class="${scls}" data-state="empty">${s.empty()}</div>`;
+  if (st === 'error') return `<div class="${scls}" data-state="error">${s.error()}</div>`;
+  return `<div class="${scls}" data-state="full">${s.full()}</div>`;
+}
+function overlay() {
+  if (!K.ov) return '';
+  const o = L[K.ov], half = K.ovH === 'half', st = K.state === 'rate' || K.state === 'offline' ? 'error' : K.state;
+  const titles = { intromenu: 'Знакомство', folder: 'Папка проекта', model: 'Модель по умолчанию', lead: 'Руководитель проекта' };
+  return `<button class="dim" data-act="ov-close" aria-label="Закрыть слой"></button>
+    <div class="sheet" role="dialog" aria-label="${titles[K.ov]}" data-ov="${K.ov}" data-detent="${K.ovH}" style="top:${half ? 'var(--sheet-half)' : 'var(--sp-xxl)'}">
+      <button class="grip" data-act="grip" aria-label="${half ? 'Развернуть почти на весь экран' : 'Опустить до половины'}"><i></i></button>
+      <div class="hstack" style="min-height:var(--island-head-m); padding:0 var(--sp-xs) 0 var(--sp-lg); flex:none"><span class="grow ell sh-title" data-sheet-title>${titles[K.ov]}</span>${btn('x', 'Закрыть', 'ov-close')}</div>
+      <div class="scroll" style="padding-bottom:var(--sp-lg)" data-state="${st}">${o[st]()}</div></div>`;
+}
+function dialog() {
+  if (!K.dlg) return '';
+  const d = DLG[K.dlg];
+  return `<button class="dim" data-act="dlg-close" aria-label="Отмена"></button>
+    <div class="dialog" role="alertdialog" aria-label="${d.q}"><h4>${d.q}</h4><p>${d.p}</p>
+      <button class="t lg block ${d.cls}" data-act="dlg-ok">${d.ok}</button><button class="t lg block soft" data-act="dlg-close">Отмена</button></div>`;
+}
+function toast() {
+  if (!K.toast) return '';
+  const s = S[curId()];
+  const bottom = s.tab ? 'calc(var(--tabbar-h) + var(--sp-sm))' : s.comp || s.foot ? 'calc(var(--sp-xxxl) + var(--sp-xxxl) + var(--sp-xxxl))' : 'var(--sp-lg)';
+  return `<div class="toast" role="status" style="bottom:${bottom}"><span class="ti-ok" style="display:inline-flex">${ic('okc', 'sm')}</span><span class="grow wrap2">${K.toast}</span>${btn('x', 'Скрыть уведомление', 'toast-close')}</div>`;
+}
+function phone() {
+  const id = curId(), s = S[id];
+  // Под открытой шторкой экран в обычном состоянии: состояние показывает сама шторка
+  const st = K.ov ? 'full' : id !== 'login' && (K.state === 'rate' || K.state === 'offline') ? 'error' : K.state;
+  const comp = s.comp ? composer(s.comp === 'chat' ? (K.chatCtx === 'proj' ? esc(K.pName || 'Мой сайт') : K.chatCtx === 'list' ? 'AI Home' : 'Личное') : esc(s.comp === 'Мой сайт' ? K.pName || 'Мой сайт' : s.comp),
+    s.comp === 'chat' ? `Напишите ${chatPersona().name === 'Ассистент' ? 'ассистенту' : chatPersona().name === 'Лев' ? 'Льву' : chatPersona().name === 'Ника' ? 'Нике' : 'Майе'}…` : 'Ваш ответ…', st === 'full') : '';
+  return `<div class="screen" data-screen="${id}">${s.head ? s.head() : ''}${s.steps ? s.steps() : ''}${s.top ? s.top() : ''}${bodyOf(s, st)}${s.foot ? s.foot(st) : ''}${comp}${s.tab ? tabbar(s.tab) : ''}${toast()}${overlay()}${dialog()}</div>`;
+}
+
+// ===== Витрина =====
+let entry = 'login';
+const ORDER = ['Вход', 'Знакомство', 'Онбординг проекта', 'Переходы и чат'];
+const ENTRIES = () => {
+  const out = [];
+  for (const [id, s] of Object.entries(S)) out.push([id, s.group, s.title, 0]);
+  for (const [id, l] of Object.entries(L)) out.push([id, l.group, l.title, 1]);
+  return out.sort((a, b) => ORDER.indexOf(a[1]) - ORDER.indexOf(b[1]));
+};
+function specOf(id) {
+  const sp = (S[id] || L[id]).spec;
+  return `<div class="note spec" id="spec"><dl>${['Состав', 'Примитивы Г1', 'Переиспользуем', 'Новое', 'Состояния', 'Переходы'].map((k, i) => `<dt>${k}</dt><dd>${sp[i]}</dd>`).join('')}</dl></div>`;
+}
+function seg(id, opts, key) {
+  document.getElementById(id).innerHTML = Object.entries(opts).map(([k, v]) => `<button aria-pressed="${String(K[key]) === k}" data-k="${key}" data-v="${k}">${v}</button>`).join('');
+}
+function render() {
+  document.documentElement.dataset.theme = K.theme;
+  seg('c-theme', { light: 'Светлая', dark: 'Тёмная' }, 'theme');
+  seg('c-width', { 360: '360', 390: '390' }, 'width');
+  seg('c-state', statesOf(curId()), 'state');
+  seg('c-flow', { first: 'Первый запуск', back: 'Проект уже есть' }, 'flow');
+  let g = '';
+  document.getElementById('nav').innerHTML = ENTRIES().map(([id, grp, t, layer]) => `${grp !== g ? `<div class="grp">${(g = grp)}</div>` : ''}<button class="${layer ? 'layer' : ''}" data-entry="${id}" aria-current="${entry === id}">${layer ? '◦ ' : ''}${t}</button>`).join('');
+  const shown = K.ov && L[entry] && entry === K.ov ? entry : curId();
+  document.getElementById('main').innerHTML = `<div class="stage"><div class="phone" data-variant="onboarding" style="width:${K.width}px; height:${K.width === 360 ? 720 : 780}px">${phone()}</div>${specOf(shown)}</div>`;
+  // Лента знакомства и чата — к последней реплике, как в настоящем чате
+  const sc = document.querySelector('.phone .screen > .scroll');
+  if (S[curId()].comp && sc && !K.ov) sc.scrollTop = sc.scrollHeight;
+}
+// Прыжок на пункт: стек по пути экрана, слой — поверх, поля K — по засеву пункта
+function jump(id) {
+  const e = S[id] || L[id];
+  K.stack = [...e.path]; K.ov = L[id] ? id : ''; K.ovH = L[id] ? L[id].h : 'half'; K.dlg = ''; K.toast = '';
+  const seeds = { intro: { intro: 'going', introStep: 1 }, introdone: { intro: 'done' }, pintro: { intro: 'done', lead: 'going', pStep: 2 },
+    pdone: { intro: 'done', lead: 'done', pStep: 5, preset: 'dev' }, chat: { intro: 'done', lead: 'done', chatCtx: 'proj' }, pstart: { intro: 'done' }, newproj: { intro: 'done' }, lead: { intro: 'done' }, folder: { intro: 'done' }, model: { intro: 'done' } };
+  Object.assign(K, seeds[id] || {}, e.seed || {});
+  entry = id;
+}
+const push = id => { if (curId() !== id) K.stack.push(id); K.ov = ''; K.state = 'full'; K.draft = ''; entry = id; };
+const replaceTop = id => { K.stack[K.stack.length - 1] = id; K.ov = ''; K.state = 'full'; K.draft = ''; entry = id; };
+const toStart = () => { K.stack = [K.flow === 'back' ? 'chats' : 'start']; K.ov = ''; K.state = 'full'; entry = curId(); };
+
+function act(a, v) {
+  K.toast = '';   // тост живёт до следующего действия: иначе он перекрывает кнопки нового экрана
+  switch (a) {
+    case 'go': push(v); break;
+    case 'back': if (K.stack.length > 1) K.stack.pop(); K.ov = ''; K.state = 'full'; K.draft = ''; entry = curId(); break;
+    case 'tab-root': toStart(); break;
+    // Вход: «Войти» → «Вхожу…» → развилка по сценарию
+    case 'login':
+      K.state = 'loading'; render();
+      setTimeout(() => { K.toast = ''; if (K.flow === 'back') { K.intro = 'done'; K.lead = 'done'; } toStart(); render(); }, 500);
+      return;
+    case 'show-pass': K.showPass = !K.showPass; break;
+    case 'remember': K.remember = !K.remember; break;
+    case 'retry': if (curId() === 'login' && K.state === 'error') K.pass = ''; K.state = 'full'; break;
+    // Знакомство с ассистентом
+    case 'intro-open': if (K.intro === 'none') { K.intro = 'going'; K.introStep = 0; K.introAns = []; } if (K.intro === 'done') K.intro = 'going'; K.stack = ['start', 'intro']; K.ov = ''; K.state = 'full'; K.draft = ''; entry = 'intro'; break;
+    case 'intro-begin': K.state = 'full'; break;
+    case 'intro-later': {
+      const proj = curId() === 'pintro';
+      K.ov = ''; K.dlg = '';
+      if (proj) { K.stack = ['start', 'pstart']; K.toast = 'Знакомство с проектом сохранено — продолжите с карточки проекта'; }
+      else { K.stack = ['start']; K.toast = 'Знакомство сохранено — продолжите с карточки в «Чатах»'; }
+      K.state = 'full'; K.draft = ''; entry = curId(); break;
+    }
+    case 'send': {
+      const text = K.draft.trim();
+      if (!text) return;
+      K.draft = '';
+      if (curId() === 'intro') {
+        K.introAns[K.introStep] = text; K.introStep++;
+        if (K.introStep >= 2) { K.intro = 'done'; replaceTop('introdone'); K.toast = 'Знакомство пройдено: ассистента теперь зовут Ника'; }
+      } else if (curId() === 'pintro') {
+        if (K.pStep < 2) { K.projAns[K.pStep] = text; K.pStep++; } else K.toast = 'Ответ принят — выберите в карточке выше';
+      } else K.chatMsgs.push(text);
+      break;
+    }
+    case 'tip': K.draft = v; break;
+    // Новый проект
+    case 'where': K.where = v; break;
+    case 'fmode': K.fmode = v; break;
+    case 'git': K.git = !K.git; break;
+    case 'pick-folder': K.folder = v; K.ov = ''; break;
+    case 'pick-model': K.model = v; K.ov = ''; break;
+    case 'create':
+      K.state = 'loading'; render();
+      setTimeout(() => { K.lead = 'none'; K.pStep = 0; K.projAns = []; K.preset = ''; replaceTop('pstart'); K.toast = `Проект «${K.pName}» создан`; render(); }, 500);
+      return;
+    // Руководитель проекта
+    case 'pintro-open': if (K.lead !== 'going' && K.lead !== 'quick') { K.pStep = 0; K.projAns = []; } if (K.lead !== 'quick') K.lead = 'going'; K.stack = ['start', 'pstart', 'pintro']; K.ov = ''; K.state = 'full'; K.draft = ''; entry = 'pintro'; break;
+    case 'quick': K.lead = 'quick'; K.preset = v; K.ov = ''; entry = curId(); K.toast = `Каркас «${PRESETS.find(p => p[0] === v)[1]}» и руководитель Лев готовы`; break;
+    case 'lead-none': K.lead = 'skip'; K.ov = ''; entry = curId(); K.toast = 'Чаты проекта ведёт ассистент'; break;
+    case 'lead-later': K.lead = 'skip'; K.toast = 'Отложено — вернуться можно в настройках проекта'; break;
+    case 'preset-yes': K.preset = 'dev'; K.pStep = 3; break;
+    case 'preset-no': K.preset = 'none'; K.pStep = 3; break;
+    case 'lead-make': K.lead = 'done'; K.pStep = 5; K.stack = ['start', 'pstart', 'pdone']; K.state = 'full'; K.ov = ''; entry = 'pdone'; break;
+    case 'to-project': K.stack = ['start', 'pstart']; K.state = 'full'; entry = 'pstart'; break;
+    // Чаты
+    case 'chat-personal': K.chatCtx = 'personal'; K.chatMsgs = []; push('chat'); break;
+    case 'chat-proj': K.chatCtx = 'proj'; K.chatMsgs = []; push('chat'); break;
+    case 'chat-list': K.chatCtx = 'list'; K.chatMsgs = []; push('chat'); break;
+    // Слои
+    case 'ov': K.ov = v; K.ovH = L[v].h; K.state = 'full'; entry = v; break;
+    case 'ov-close': K.ov = ''; entry = curId(); break;
+    case 'grip': K.ovH = K.ovH === 'half' ? 'full' : 'half'; break;
+    case 'dlg': K.dlg = v; break;
+    case 'dlg-close': K.dlg = ''; break;
+    case 'dlg-ok':
+      if (K.dlg === 'apply') { K.dlg = ''; K.intro = 'done'; K.ov = ''; replaceTop('introdone'); K.toast = 'Итоги применены: ассистента теперь зовут Ника'; }
+      else { K.dlg = ''; K.ov = ''; K.introStep = 0; K.introAns = []; entry = curId(); K.toast = 'Интервью начато заново'; }
+      break;
+    case 'toast': K.toast = v; break;
+    case 'toast-close': K.toast = ''; break;
+    default: return;
+  }
+  render();
+}
+
+document.addEventListener('click', e => {
+  const k = e.target.closest('[data-k]');
+  if (k) { K[k.dataset.k] = k.dataset.k === 'width' ? Number(k.dataset.v) : k.dataset.v; render(); return; }
+  const j = e.target.closest('[data-entry]');
+  if (j) { jump(j.dataset.entry); if (!statesOf(curId())[K.state]) K.state = 'error'; render(); return; }
+  const a = e.target.closest('[data-act]');
+  if (!a || a.disabled) return;
+  act(a.dataset.act, a.dataset.v);
+});
+// Поля: ввод правит состояние на месте; после перерисовки возвращаем фокус и курсор в то же поле
+document.addEventListener('input', e => {
+  const f = e.target.closest('[data-input]');
+  if (!f) return;
+  const key = f.dataset.input, pos = f.selectionStart;
+  K[key] = f.value; render();
+  const n = document.querySelector(`[data-input="${key}"]`);
+  if (n) { n.focus(); n.setSelectionRange(pos, pos); }
+});
+// Enter в поле: на входе — «Войти», в композере — «Отправить»
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.matches?.('[data-input]')) {
+    const id = e.target.dataset.input;
+    if (id === 'draft') { act('send'); return; }
+    if ((id === 'user' || id === 'pass') && K.user && K.pass && K.state !== 'rate' && K.state !== 'loading') { act('login'); return; }
+  }
+  if (e.key !== 'Escape') return;
+  if (K.dlg) K.dlg = '';
+  else if (K.ov) { K.ov = ''; entry = curId(); }
+  else return;
+  render();
+});
+// Адрес: onboarding.html#<экран или слой>/<тема>/<ширина>/<состояние>[/<сценарий>]
+function fromHash(h) {
+  const [id, t, w, s, f] = h.replace('#', '').split('/');
+  Object.assign(K, structuredClone(DEFAULTS));
+  if (t === 'dark' || t === 'light') K.theme = t;
+  if (w === '360' || w === '390') K.width = Number(w);
+  if (f === 'back' || f === 'first') K.flow = f;
+  jump(S[id] || L[id] ? id : 'login');
+  if (s && statesOf(curId())[s]) K.state = s; else if (s === 'rate' || s === 'offline') K.state = 'error';
+  // «Пусто» у форм — пустые поля
+  if (K.state === 'empty') { K.user = ''; K.pass = ''; K.pName = ''; }
+  // Ошибка формы проекта — занятая папка: видна рамка и текст под полем
+  if (curId() === 'newproj' && !K.ov && K.state === 'error') { K.fmode = 'existing'; K.folder = '/home/an/Projects/AI Home'; }
+}
+window.onbSet = h => { fromHash(h); render(); };   // для check.mjs: тот же разбор адреса без перезагрузки
+window.onbEntries = () => ENTRIES().map(x => ({ id: x[0], layer: !!x[3], title: x[2], tab: !!S[x[0]]?.tab, comp: !!S[x[0]]?.comp,
+  steps: !!(S[x[0]] || S[L[x[0]]?.path.at(-1)])?.steps, states: Object.keys(statesOf(x[0])) }));
+fromHash(location.hash);
+render();
+</script>
+</body>
+</html>

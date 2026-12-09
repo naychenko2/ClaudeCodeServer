@@ -2,15 +2,18 @@
 // и зона настроек выбранной механики (по макету team-discuss-panel). Контролируемый
 // компонент: выбранная механика и настройки живут у родителя (Composer), сюда приходят
 // пропсами. Тему пользователь пишет в самом поле композера.
-import { ShieldAlert } from 'lucide-react';
-import { C, FONT, FS, R, SHADOW, Z } from '../../lib/design';
+import { useEffect, useRef } from 'react';
+import { Check, ShieldAlert } from 'lucide-react';
+import { C, FONT, FS, R, SHADOW, SP, Z } from '../../lib/design';
 import { ICON_STROKE } from '../../components/ui/icons';
+import { Button } from '../../components/ui/Button';
+import { MobileSheet } from '../../components/ui/MobileSheet';
 import { teamImplementModeWarning, teamImplementSwitchesMode } from '../../lib/teamImplement';
 import type { Mode } from '../../lib/modes';
 import type { Persona } from '../../types';
 import { PersonaAvatar } from '../personas/PersonaAvatar';
 import {
-  teamMechanic, costEstimate, mechanicsForChat, REVIEW_LENSES, ATTACK_ANGLES,
+  TEAM_MECHANICS, teamMechanic, costEstimate, mechanicsForChat, REVIEW_LENSES, ATTACK_ANGLES,
   type TeamChatKind, type TeamMechanic, type TeamMechanicId, type TeamMechanicSettings,
   type TeamPersonaRef, type ReviewLens, type AttackAngle,
 } from './teamMechanics';
@@ -582,5 +585,213 @@ export function TeamDrawer({ open, mech, chat, settings, candidates, availableSk
         {renderSettings()}
       </div>
     </div>
+  );
+}
+
+// === Мобильная шторка «Обсудить с командой» (Ч5, карточка 0a796313) ===
+
+// Строка участника — 56 (карточка Ч5 «участники строками 56», screens-composer.md teamset)
+const TEAM_ROW_H = 56;
+
+export interface TeamSheetMobileProps {
+  open: boolean;
+  // Члены команды (персоны) — кандидатов в механику зовут; пусто — строка-пояснение
+  candidates: Persona[];
+  // Выбранные участники (id)
+  selectedIds: string[];
+  // Ч5д: выбранная механика — выбор живёт в шторке (спека screens-composer.md
+  // «Механика команды»: TeamDrawer → Sheet), потолок участников выводятся из неё
+  // (2 · 4 · 5 · 8). null — дискуссия по умолчанию
+  mech?: TeamMechanicId | null;
+  // Имена установленных скиллов: механики с requiredSkill вне списка показаны задизейбленными
+  availableSkills?: string[];
+  onPickMech?: (id: TeamMechanicId) => void;
+  onToggle: (p: Persona) => void;
+  // Текст поля композера: ход начнётся с него; пусто — кнопка неактивна с подсказкой
+  // (кроме QA/ревью/красной команды, где тема необязательна)
+  text: string;
+  // Запуск: возвращает, ушёл ли ход. false или rejection — отказ: шторка остаётся
+  // открытой, текст цел, повтор возможен (замок снят). Успех — замок не снимается:
+  // шторка закроется, второй тап невозможен
+  onStart: () => void | boolean | Promise<void | boolean>;
+  onClose: () => void;
+}
+
+// Шторка в половину (карточка Ч5, доработка Ч5д): выбор механики чипами, участники
+// строками 56 с выбором, подвал — запуск 48 с текстом из поля. Контролируемая:
+// механика, выбор и текст живут у вызывающего, отправка — его гейты (handleSend)
+export function TeamSheetMobile({
+  open, candidates, selectedIds, mech = null, availableSkills = [], onPickMech, onToggle, text, onStart, onClose,
+}: TeamSheetMobileProps) {
+  // Замок двойного тапа: ref — синхронная защита. Замок держится ДО ПОДТВЕРЖДЕНИЯ
+  // отправки: успех (true/void) его не снимает — шторка после успеха закрывается;
+  // отказ (false или rejection) замок снимает — шторка открыта, текст цел, повтор возможен.
+  // Кнопка при этом НЕ блокируется disabled: иначе disabled гасил бы второй тап раньше
+  // замка, и сам замок не проверялся бы тестом (мутация «снять блокировку» не краснела бы).
+  // При закрытии замок сбрасывается: иначе следующее открытие унаследовало бы залипший замок
+  const busyRef = useRef(false);
+  useEffect(() => {
+    if (!open) busyRef.current = false;
+  }, [open]);
+  if (!open) return null;
+
+  const start = () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    Promise.resolve(onStart()).then(
+      res => { if (res === false) busyRef.current = false; },
+      () => { busyRef.current = false; },
+    );
+  };
+
+  // Потолок участников — то же отображение, что у TeamDrawer (спека screens-composer.md
+  // «Участники механики»: чипы с потолком 2 · 4 · 5 · 8)
+  const effMech: TeamMechanicId = mech ?? 'discuss';
+  const maxParticipants =
+    effMech === 'implementMode' ? 8
+    : effMech === 'review' ? 5
+    : (effMech === 'panel' || effMech === 'redteam' || effMech === 'implement') ? 4
+    : 2;
+  // Валидация — та же, что в ветке mech handleSendUnlocked: тема необязательна у
+  // QA/ревью/красной команды, участники обязательны у дискуссии и спринта
+  const topicOptional = effMech === 'qa' || effMech === 'review' || effMech === 'redteam';
+  const needPeople = effMech === 'discuss' || effMech === 'implement';
+
+  const emptyText = text.trim() === '';
+  const noOne = selectedIds.length === 0;
+  const full = selectedIds.length >= maxParticipants;
+  const blocked = (emptyText && !topicOptional) || (needPeople && noOne);
+
+  // Выбор механики (Ч5д): чипы из реестра; задизейблены «скоро» и механики с
+  // отсутствующим скиллом — то же правило, что у карточек раскрывашки
+  const mechChips = (
+    <div style={{ padding: `${SP.sm}px ${SP.lg}px 0` }}>
+      <div style={{
+        fontSize: FS.xs, fontWeight: 600, color: C.textSecondary,
+        fontFamily: FONT.sans, marginBottom: SP.xs,
+      }}>
+        Механика
+      </div>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        {TEAM_MECHANICS.map(mc => {
+          const missingSkill = mc.requiredSkill !== null && !availableSkills.includes(mc.requiredSkill);
+          const disabled = !!mc.soon || missingSkill;
+          const on = effMech === mc.id;
+          return (
+            <button
+              key={mc.id}
+              type="button"
+              data-team-mech={mc.id}
+              disabled={disabled}
+              aria-pressed={on}
+              title={mc.soon ? 'В следующей итерации'
+                : missingSkill ? `Скилл «${mc.requiredSkill}» не установлен в этом окружении`
+                : mc.name}
+              onClick={() => onPickMech?.(mc.id)}
+              style={{
+                border: `1px solid ${on ? C.accent : C.border}`,
+                background: on ? C.accentLight : C.bgCard,
+                borderRadius: R.max, padding: '5px 12px',
+                cursor: disabled ? 'not-allowed' : 'pointer',
+                fontSize: FS.sm, fontWeight: 600,
+                color: on ? C.textHeading : C.textSecondary,
+                fontFamily: FONT.sans, opacity: disabled ? 0.45 : 1,
+              }}
+            >
+              {mc.shortName}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+
+  return (
+    <MobileSheet
+      onClose={onClose}
+      defaultHeight="half"
+      title="Обсудить с командой"
+      ariaLabel="Обсудить с командой"
+      footer={
+        <div style={{ padding: `0 ${SP.lg}px ${SP.lg}px`, display: 'flex', flexDirection: 'column', gap: SP.xs }}>
+          {blocked && (
+            <span style={{
+              fontSize: FS.sm, fontFamily: FONT.sans,
+              color: noOne && !emptyText ? C.warningText : C.textMuted,
+            }}>
+              {emptyText && !topicOptional
+                ? 'Напишите сообщение в поле — ход начнётся с него.'
+                : 'Позовите хотя бы одного участника.'}
+            </span>
+          )}
+          <Button
+            isMobile size="lg" variant="primary" fullWidth
+            dataTestId="team-start"
+            disabled={blocked}
+            onClick={start}
+          >
+            {effMech === 'discuss' ? 'Начать обсуждение' : 'Запустить'}
+          </Button>
+        </div>
+      }
+    >
+      {mechChips}
+      {candidates.length === 0 ? (
+        <div style={{ padding: `${SP.md}px ${SP.lg}px`, fontSize: FS.sm, color: C.textMuted, fontFamily: FONT.sans }}>
+          Никого некого позвать — добавьте персону в проект.
+        </div>
+      ) : candidates.map(p => {
+        const on = selectedIds.includes(p.id);
+        const off = !on && full;
+        return (
+          <button
+            key={p.id}
+            type="button"
+            data-team-row={p.id}
+            disabled={off}
+            aria-pressed={on}
+            onClick={() => onToggle(p)}
+            style={{
+              display: 'flex', alignItems: 'center', gap: SP.md, width: '100%',
+              minHeight: TEAM_ROW_H, padding: `0 ${SP.lg}px`,
+              border: 'none', background: on ? C.accentLight : 'none',
+              cursor: off ? 'not-allowed' : 'pointer', opacity: off ? 0.5 : 1,
+              textAlign: 'left', fontFamily: FONT.sans,
+            }}
+          >
+            <PersonaAvatar persona={p} size={32} />
+            <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <span style={{
+                fontSize: FS.base, fontWeight: 600, color: C.textHeading,
+                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+              }}>
+                {p.name}
+              </span>
+              {p.role && (
+                <span style={{
+                  fontSize: FS.sm, color: C.textSecondary,
+                  overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                }}>
+                  {p.role}
+                </span>
+              )}
+            </span>
+            <span aria-hidden style={{
+              width: 20, height: 20, borderRadius: '50%', flexShrink: 0,
+              border: `1.5px solid ${on ? C.accent : C.border}`,
+              background: on ? C.accent : 'transparent',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+            }}>
+              {on && <Check size={12} strokeWidth={3} style={{ color: C.onAccent }} />}
+            </span>
+          </button>
+        );
+      })}
+      {full && (
+        <div style={{ padding: `${SP.xs}px ${SP.lg}px ${SP.md}px`, fontSize: FS.sm, color: C.textMuted, fontFamily: FONT.sans }}>
+          Не больше {maxParticipants} участников
+        </div>
+      )}
+    </MobileSheet>
   );
 }

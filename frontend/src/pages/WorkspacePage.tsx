@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo, useLayoutEffect, useReducer, type ReactNode } from 'react';
 import { anchorFor, nextFileTaskAnchor, type FileTaskAnchor } from '../lib/featureOpenFile';
-import { Plus, MessageCircle, Network, Puzzle, GitCompare, BookOpen, DraftingCompass, ListChecks, Plug, Users, Settings, Lightbulb, TriangleAlert, WifiOff, type LucideIcon } from 'lucide-react';
-import type { Project, Session, SkillsData, AuthState, Task, ProjectService, SessionContextEntry, ChildSurface } from '../types';
+import { Plus, MessageCircle, Network, Puzzle, GitCompare, BookOpen, DraftingCompass, ListChecks, Plug, Settings, Lightbulb, TriangleAlert, WifiOff, Search, LayoutGrid, Wrench, type LucideIcon } from 'lucide-react';
+import type { Project, Session, SkillsData, SkillInfo, AuthState, Task, ProjectService, SessionContextEntry, ChildSurface, Persona } from '../types';
 import { displayNameOf } from '../types';
 import { DeviceAgentGate } from '../components/DeviceAgentGate';
 import { ProjectFeature } from '../types';
@@ -10,15 +10,25 @@ import { SessionList } from '../components/SessionList';
 import { FileExplorer } from '../components/FileExplorer';
 import { ChatPanel } from '../components/ChatPanel';
 import { FileViewer } from '../components/FileViewer';
-import { GitCommitView } from '../components/GitCommitView';
+import { GitCommitView, ChangesPanelMobile, MobileCommitScreen } from '../components/GitCommitView';
+import { MobileDiffScreen } from '../components/DiffView';
 import { GitChangesRail } from '../components/GitChangesRail';
 import { VideoPanel } from '../features/video/VideoPanel';
 import { useVideoPlaying, useVideoCenter } from '../lib/videoStage';
-import { keyAllowed, pluginPanelKey, workspaceKeysFor, childWorkspaceKeys, type PanelKey, type RailBadgeInfo } from './workspace/panelCatalog';
+import { keyAllowed, pluginPanelKey, workspaceKeysFor, childWorkspaceKeys, PROJECT_RAIL_KEYS, projectPanelCatalogKeys, PROJECT_SHEET_ALL, PROJECT_SHEET_TOOLS, panelMetaResolved, RAIL_GROUPS, type PanelKey, type RailBadgeInfo } from './workspace/panelCatalog';
+import { getPanelSheet, setPanelSheet, type PanelSheetHeight } from '../lib/panelSheetState';
+import { MobileSheet } from '../components/ui/MobileSheet';
+import { CountBadge } from '../components/ui/CountBadge';
+import { InlineSegmented } from '../components/ui/InlineSegmented';
+import { ProjectIcon } from '../features/projects/ProjectIcon';
+import { useFeaturesIndex } from '../lib/featuresIndex';
+import type { FeatureIndexFeature } from '../types/featureIndex';
+import { ProgressBar } from '../components/ui/ProgressBar';
 import { KnowledgePanel } from '../components/KnowledgePanel';
 import { ModelsSpendModal } from '../features/modelsSpend/ModelsSpendModal';
 import { PaymentReminderBar } from '../features/modelsSpend/PaymentReminderBar';
 import { ProjectIntroCard } from '../features/projects/ProjectIntroCard';
+import { LeadCard } from '../features/projects/LeadCard';
 import { IntroDoneStrip } from '../features/projects/IntroDoneStrip';
 import { hasPendingOpen, subscribeModelProvidersNav } from '../lib/modelProvidersNav';
 import { joinProject, leaveProject, onMessage, onReconnected } from '../lib/signalr';
@@ -26,7 +36,7 @@ import { readStoredUserId } from '../lib/offline';
 import { loadWorkspaceState, saveWorkspaceState, loadFileFullscreenPref, saveFileFullscreenPref, isLeftTab, LEFT_TABS, type LeftTab } from '../lib/workspaceState';
 import { api, type PluginInfo, type PluginPanelView } from '../lib/api';
 import { chatNeighborForArchive } from '../lib/chatUpdate';
-import { SUBSYSTEMS, useActiveSubsystemKeys, useSubsystem } from '../lib/subsystems';
+import { SUBSYSTEMS, useActiveSubsystemKeys, useSubsystem, isSubsystemEnabled } from '../lib/subsystems';
 import { REVEAL_PANEL_EVENT, SLOT_WORKSPACE_PANEL_DEF, useSlot, useSlotItem, type RevealPanelDetail } from '../lib/subsystems/registry';
 import { markGenPanelDismissed } from '../lib/genPanelDismissed';
 import { ContextPanelHost } from '../components/generation/ContextPanelHost';
@@ -36,7 +46,7 @@ import { markChatRead } from '../lib/chatReadState';
 import { refreshProjectActivity } from '../lib/projectActivity';
 import { useWatchdogPresence } from '../lib/watchdogPresence';
 import { acceptDraftReplyInWorkspace } from '../lib/draftReply';
-import { C, FONT, SHADOW, SP } from '../lib/design';
+import { C, FONT, FS, R, SHADOW, SP } from '../lib/design';
 import { MOBILE_MAX, MOBILE_QUERY, TABLET_MAX } from '../lib/breakpoints';
 import { PillSwitch } from '../components/Toolbar';
 import { ToolbarOverflowMenu, type OverflowItem } from '../components/ToolbarOverflowMenu';
@@ -50,6 +60,7 @@ import { useHygieneSnapshot, getHygieneSnapshot } from '../features/projectHygie
 import { hygieneDot, hygieneMenuStatus } from '../features/projectHygiene/format';
 import { PluginFrame, PluginPanelsSwitcher, useHasInstalledPlugins, useInstalledPlugins, panelDisplayName, pluginIconFor } from '../features/plugins';
 import { BackButton, Button, IconButton, Modal } from '../components/ui';
+import { PressableArea } from '../components/ui/PressableArea';
 import { Menu, MenuItem } from '../components/ui/Menu';
 import { LogOut, User } from 'lucide-react';
 import { PageCanvas } from '../components/ui/PageCanvas';
@@ -57,7 +68,8 @@ import { ICON_SIZE, ICON_STROKE } from '../components/ui/icons';
 import { showToast } from '../lib/toast';
 import { showArchivedToast } from '../lib/archiveToast';
 import { navPush, navReplace, parseHash, getNav, type NavSnapshot } from '../lib/nav';
-import { FeatureCenter } from '../components/feature/FeatureCenter';
+import { FeatureCenter, ProjectFeaturesSegment } from '../components/feature/FeatureCenter';
+import { ProjectChatsSegment } from '../components/ProjectChatsSegment';
 import type { FeaturePageBackTarget } from '../components/feature/FeaturePage';
 import { recordBackNav, clearBackNav, getBackNav } from '../lib/featureBackNav';
 import { focusFeatureStage, setFeaturePageTab, requestFeatureTitleFocus } from '../lib/featurePage';
@@ -65,6 +77,7 @@ import { centerFingerprint as computeCenterFingerprint } from '../lib/centerOccu
 import type { CenterOccupancy } from '../lib/centerOccupancy';
 import { useFeature, FLAGS } from '../lib/featureFlags';
 import { EditDialog } from '../features/projects/dialogs/EditDialog';
+import { ProjectSettingsScreen } from '../features/projects/ProjectSettingsScreen';
 import { OwnerSettingsNotice } from '../features/projects/members/OwnerSettingsNotice';
 import { isParticipant } from '../features/projects/members/participantGate';
 import { TasksPanel } from '../features/tasks/TasksPanel';
@@ -83,7 +96,7 @@ import { ensurePersonasLoaded, setPersonasChildMode } from '../lib/personas';
 import { createChatWithContextPersona, type ProjectChatContext } from '../lib/defaultPersona';
 import { chatToRestore, createLatestGuard, encodePendingChat, parsePendingChat } from '../lib/pendingProjectChat';
 import { afterChatSwitcherClosed } from '../features/home/chatSwitcherHistory';
-import { ProjectPersonasPanel, ProjectPersonaPane } from '../features/personas/ProjectPersonasPanel';
+import { ProjectPersonasPanel, ProjectPersonaPane, ProjectTeamMobileList } from '../features/personas/ProjectPersonasPanel';
 import type { PersonaView } from '../features/personas/PersonaToolbar';
 import { TeamCommandCenter } from '../features/personas/TeamCommandCenter';
 import { ToolsSidebar } from '../components/tools/ToolsSidebar';
@@ -94,17 +107,24 @@ import { DesktopWorkspace, pageYieldsCenterToFile } from './workspace/DesktopWor
 import { useProjectTerminals } from '../hooks/useProjectTerminals';
 import { useProjectServices } from '../hooks/useProjectServices';
 import { TerminalPanelContent, PreviewPanelContent } from './workspace/panels';
-import { DocsPanel } from './workspace/DocsPanel';
-import { DossierHistoryPanel } from './workspace/DossierHistoryPanel';
+import { DocsPanel, DocsMobileList, DocMobileScreen } from './workspace/DocsPanel';
+import { DossierHistoryPanel, DossierMobileScreen } from './workspace/DossierHistoryPanel';
 import { wsPanels } from './workspace/panelStackState';
 import { computeTabsFit } from './workspace/mobileTabsFit';
 import { CodeGraphPanel } from '../features/codegraph/CodeGraphPanel';
-import { SkillsPanel } from '../components/SkillsPanel';
+import { SkillsPanel, SkillsMobileList } from '../components/SkillsPanel';
+// П7: мобильные экраны из «Все панели» — граф списком, архитектура деревом,
+// инструменты (MCP) и сервисы строками
+import { CodeGraphMobileList } from '../features/codegraph/CodeGraphPanel';
+import { ArchitectureMobileTree } from '../features/architecture/ArchitecturePanel';
+import { ToolsMobilePanel } from '../components/tools/ToolsSidebar';
+import { ServicesMobileList } from '../components/preview/PreviewView';
+import { SheetScreen } from './workspace/sheetScreenKit';
+import { useSkillMuted } from '../lib/skillsMute';
 import { CodeGraphDocument } from '../features/codegraph/CodeGraphDocument';
 import { buildCodeGraph } from '../lib/codeGraph';
 import { useReaderPanel } from './workspace/reader/useReaderPanel';
-import { ReaderHeaderBar } from './workspace/reader/ReaderHeaderBar';
-import { ReaderBody } from './workspace/reader/ReaderBody';
+import { ReaderMobileScreen } from './workspace/reader/ReaderMobileScreen';
 import { ChatContextBar } from '../features/chatContext/ChatContextBar';
 import { useHasChatContext } from '../lib/chatContext';
 import { listProjectSessions } from '../lib/sessionsList';
@@ -130,6 +150,10 @@ import { EmptyState } from '../components/ui/EmptyState';
 // его свежим, а лишний запрос на каждый переход не нужен. Устаревший список без нужного чата не годится
 // (mustContain) — идём на сервер.
 const FRESH_LIST_MS = 10_000;
+
+// Секции проекта под шапкой 56 (П1 волны мобильного редизайна): смена на месте,
+// стек не растёт. leftTab синхронизируется: «Чаты» → 'sessions', «Задачи» → 'tasks'.
+type ProjectSection = 'overview' | 'chats' | 'features' | 'tasks';
 
 interface Props {
   project: Project;
@@ -372,6 +396,17 @@ export function projectChatContextFor(
     ownerId: project.ownerId ?? null,
     myRole: project.myRole,
   };
+}
+
+// Скиллы для «/»-команд композера (П7, хвост R-П7): глобальные + workflow-скрипты +
+// плагины (вызываются той же командой /имя) минус выключенные в мобильном списке
+// «Навыки». Пометка у переключателя должна быть настоящей: выключенный навык не
+// подсказывается в «/»-командах чатов проекта, иначе она врала бы про поведение ходов.
+// Чистая функция вынесена ради теста (фильтр по mutedSkills иначе не проверяется —
+// паттерн projectChatContextFor).
+export function composerSkillsFor(skillsData: SkillsData | null, muted: Set<string>): SkillInfo[] {
+  return [...(skillsData?.skills ?? []), ...(skillsData?.workflows ?? []), ...(skillsData?.plugins ?? [])]
+    .filter(s => !muted.has(s.name));
 }
 
 // Единственное пространство детского режима (ADR-041): опрос времени и heartbeat — под ним.
@@ -1030,8 +1065,10 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
   const [projectForEdit, setProjectForEdit] = useState(project);
   // «Открыть в «Плагинах»» (карточка черновика в ленте/настройках): существующий способ —
   // раскрыть диалог настроек проекта, где секция плагинов (тот же приём, что onOpenPlugins у PluginFrame).
+  // На мобиле секции плагинов в экране настроек нет — не открываем тупик (M1). Условие
+  // читается в момент события через ref (isMobileRef объявлен ниже, но колбэк зовётся позже).
   useEffect(() => {
-    const open = () => setEditProjectOpen(true);
+    const open = () => { if (isMobileRef.current) return; setEditProjectOpen(true); };
     window.addEventListener('cc-open-plugins', open);
     return () => window.removeEventListener('cc-open-plugins', open);
   }, []);
@@ -1059,6 +1096,7 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
   const {
     services: previewServices, activePreviewId, setActivePreviewId, activate: activatePreview,
     refresh: refreshServices, start: startService, stop: stopService,
+    loading: servicesLoading, error: servicesError,
   } = useProjectServices(project.id, { onStarted: onServiceStarted });
 
   // Зеркало активной сессии для колбэков эффектов (реконнект SignalR читает свежее значение)
@@ -1162,10 +1200,11 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
     if (isChildScreen) return;
     api.skills.list(project.id).then(setSkillsData).catch(() => {});
   }, [project.id, isChildScreen]);
-  // Скиллы для «/» композера: глобальные + workflow-скрипты + плагины (вызываются той же командой /имя)
+  // Скиллы для «/» композера: сборка и mute-фильтр — в composerSkillsFor (см. выше)
+  const mutedSkills = useSkillMuted(project.id);
   const composerSkills = useMemo(
-    () => [...(skillsData?.skills ?? []), ...(skillsData?.workflows ?? []), ...(skillsData?.plugins ?? [])],
-    [skillsData]);
+    () => composerSkillsFor(skillsData, mutedSkills),
+    [skillsData, mutedSkills]);
   // мобайл: показываем либо sidebar, либо chat. Диплинк/перезагрузка на страницу фичи
   // (#/project/{pid}/feature/{fid}): на мобиле страница живёт в виде chat (сосед центра),
   // поэтому при feature-сегменте В АДРЕСЕ стартуем в chat — иначе адрес обещает страницу,
@@ -1175,6 +1214,94 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
     return parseHash(window.location.hash)?.featureId != null ? 'chat' : 'sidebar';
   });
 
+  // ===== П1 волны мобильного редизайна: секции проекта и шторка панелей =====
+  // Секции под шапкой («Обзор · Чаты · Фичи · Задачи», screens-project.md): смена на
+  // месте, стек не растёт. leftTab остаётся источником для ребёнка и для кода,
+  // завязанного на него (tasksMode, центральные режимы): взрослые секции синхронизируют
+  // его, чтобы центр/задачи/чат продолжали работать (сегмент «Задачи» → leftTab='tasks').
+  const [projectSection, setProjectSection] = useState<ProjectSection>(() => {
+    // Чат в адресе (диплинк на страницу фичи) — стартуем с «Чатов»: возврат из чата
+    // ведёт туда, откуда пришли, а чат открывается из «Чатов» и «Обзора»
+    return parseHash(window.location.hash)?.featureId != null ? 'chats' : 'overview';
+  });
+  // Шторка панелей открыта. Содержимое (панель/высота/папка) живёт в panelSheetState
+  // по projectId: «назад» с экрана содержимого возвращает шторку туда же (спека,
+  // «Правила переходов», п. 1). mode 'all' — каталог «Все панели», в состояние стора
+  // не пишется: закрыв шторку, вернёмся на панель, с которой уходили в каталог.
+  const [panelSheetOpen, setPanelSheetOpen] = useState(false);
+  const [sheetMode, setSheetMode] = useState<'panel' | 'all'>('panel');
+  // Ч4: шторка открыта из чата — рельса чата (Контекст вместо Команды), см. openPanelSheet
+  const [sheetFromChat, setSheetFromChat] = useState(false);
+  // Зеркало панели стора в стейте (стор модульный, рендер не подписывает): меняется
+  // тапом по рельсе/каталогу, при открытии шторки перечитывается из panelSheetState
+  const [sheetPanel, setSheetPanel] = useState(() => getPanelSheet(project.id).panel);
+  // Возврат из экрана содержимого (файл/коммит) — шторка открывается заново на своём
+  // состоянии (панель/высота/папка из panelSheetState)
+  const [panelSheetReturn, setPanelSheetReturn] = useState(false);
+  // М-1 (screens-project.md «Правила переходов» п.1): зеркало для popstate-обработчика
+  // (подписка на весь жизненный цикл, deps []): системный «назад» с экрана содержимого
+  // возвращает шторку туда же. Шторка — не запись истории, без зеркала обработчик
+  // не видит флаг возврата (кнопки «назад» экранов видят состояние напрямую)
+  const panelSheetReturnRef = useRef(false);
+  useEffect(() => { panelSheetReturnRef.current = panelSheetReturn; }, [panelSheetReturn]);
+  // П5: мобильные экраны «Изменений» — дифф файла и форма коммита. Открываются из
+  // панели «Изменения» в шторке (шторка закрывается, возврат ставится); закрытие —
+  // возвращает шторку на ту же панель (приём closeCommitView/backFromFile)
+  const [mobileDiff, setMobileDiff] = useState<{ path: string; staged: boolean; statusLabel: string } | null>(null);
+  const [mobileCommit, setMobileCommit] = useState(false);
+  // Ч4: fromChat — шторка открыта из чата («Панели» в шапке чата): рельса чата
+  // (Файлы · Задачи · Изменения · Контекст · «Все панели») вместо проектной.
+  // Сохранённая панель «Команда» на рельсе чата не светится — переносим на «Файлы»
+  const openPanelSheet = useCallback((opts?: { all?: boolean; fromChat?: boolean }) => {
+    setSheetMode(opts?.all ? 'all' : 'panel');
+    setSheetFromChat(!!opts?.fromChat);
+    const saved = getPanelSheet(project.id).panel;
+    const panel = opts?.fromChat && saved === 'team' ? 'files' : saved;
+    if (panel !== saved) setPanelSheet(project.id, { panel });
+    setSheetPanel(panel);
+    setPanelSheetOpen(true);
+  }, [project.id]);
+  const closePanelSheet = useCallback(() => {
+    setPanelSheetOpen(false);
+    setSheetFromChat(false);
+    setPanelSheetReturn(false);
+  }, []);
+
+  // П6: мобильные экраны «Документ» и «История решений» — оверлеи контентной зоны
+  // (тот же приём, что у графа/архитектуры ниже). Ключ документа — существующий путь.
+  const [mobileDoc, setMobileDoc] = useState<string | null>(null);
+  const [dossierScreen, setDossierScreen] = useState<{ file: string | null } | null>(null);
+
+  // П6: «История решений» и документ — ЭКРАНЫ, а не панели в шторке (спека П6):
+  // шторку закрываем и ставим возврат — «назад» вернёт её на ту же панель/высоту
+  const openDossierScreen = (file: string | null) => {
+    setPanelSheetOpen(false);
+    setPanelSheetReturn(true);
+    setDossierScreen({ file });
+  };
+  // «Назад» с экрана паспортов: из документа — в документ (он под оверлеем,
+  // mobileDoc уже этот путь), из шторки/обзора — шторка на своё состояние
+  const closeDossierScreen = () => {
+    const file = dossierScreen?.file ?? null;
+    setDossierScreen(null);
+    if (file) { setMobileDoc(file); return; }
+    if (panelSheetReturn) {
+      setPanelSheetReturn(false);
+      setPanelSheetOpen(true);
+    }
+  };
+  const openDocScreen = (path: string) => {
+    setPanelSheetOpen(false);
+    setPanelSheetReturn(true);
+    setMobileDoc(path);
+  };
+  const closeDocScreen = () => {
+    setMobileDoc(null);
+    if (panelSheetReturn) {
+      setPanelSheetReturn(false);
+      setPanelSheetOpen(true);
+    }
+  };
 const windowWidth = useWindowWidth();
   const viewportH = useViewportHeight();
   const isMobile = windowWidth <= MOBILE_MAX;
@@ -1225,6 +1352,206 @@ const windowWidth = useWindowWidth();
   // Все источники — уже подписанные сторы/стейт; git тянем тем же глобальным стором
   // (ensureGit — идемпотентная первичная загрузка, чтобы кружок был виден до открытия панели).
   const gitState = useGitState(project.id);
+
+  // ===== П1: данные шапки 56 и «Обзора» =====
+  // Текущая ветка git для шапки 56 (имя и ветка): первая current из списка веток.
+  const sheetBranch = useMemo(
+    () => (gitState.branches ?? []).find(b => b.current)?.name ?? null,
+    [gitState.branches]);
+  // Кнопка «Панели» с бейджем изменений (счётчик незафиксированных файлов git —
+  // тот же источник, что у рельсы десктопа)
+  const sheetChangesCount = useMemo(() => {
+    if (!gitState.status) return 0;
+    return new Set([...gitState.status.staged, ...gitState.status.unstaged, ...gitState.status.untracked].map(f => f.path)).size;
+  }, [gitState.status]);
+
+  // «Идущая фича» и список фич для сегмента «Фичи»: срез индекса проекта.
+  const featureIndex = useFeaturesIndex(project.id);
+  // Недавние чаты для «Обзора»: список проекта, топ-2 по updatedAt.
+  const [overviewSessions, setOverviewSessions] = useState<Session[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    listProjectSessions(project.id).then(list => {
+      if (!cancelled) setOverviewSessions(list.slice(0, 2));
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [project.id]);
+  // «Ждут вас»: задачи проекта со стопом исполнителя, явным ожиданием человека или
+  // ожиданием устройства — тот же предикат, что «исполнитель ждёт человека» в карточках.
+  const overviewWaitingTasks = useMemo(() => allTasks
+    .filter(t => t.projectId === project.id
+      && t.status !== 'done'
+      && (t.awaitingHumanSince != null || t.executorStoppedAt != null || t.deviceWaitSince != null))
+    .slice(0, 2), [allTasks, project.id]);
+
+  // Переключение секции взрослого: сегмент меняет содержимое на месте (стек не растёт).
+  // leftTab синхронизируется: «Чаты» → 'sessions', «Задачи» → 'tasks' — центр
+  // (tasksMode = leftTab === 'tasks') и чат продолжают работать.
+  const handleSectionSwitch = useCallback((s: ProjectSection) => {
+    setProjectSection(s);
+    if (s === 'chats') setLeftTab('sessions');
+    if (s === 'tasks') setLeftTab('tasks');
+  }, []);
+  // Поиск в шапке 56: сегмент «Чаты» — там инлайн-поиск чатов SessionList'а.
+  const handleHeaderSearch = useCallback(() => handleSectionSwitch('chats'), [handleSectionSwitch]);
+
+  // Содержимое секций взрослого на телефоне: обзор / чаты / фичи / задачи.
+  // «Чаты» и «Задачи» — те же панели, что у ребёнка (leftTab синхронизируется).
+  const renderSectionContent = () => {
+    switch (projectSection) {
+      case 'overview': return (
+        <ProjectOverviewMobile
+          waitingTasks={overviewWaitingTasks}
+          features={featureIndex.features}
+          sessions={overviewSessions}
+          changesCount={sheetChangesCount}
+          onOpenTask={t => { setLeftTab('tasks'); handleSelectTask(t); }}
+          // На страницу фичи без роста стека: setOpenFeatureId + navReplace — адрес с featureId
+          onOpenFeature={fid => { setOpenFeatureId(fid); navReplace({ screen: 'project', project, view: isMobile ? 'chat' : 'sidebar', file: null, task: null, feature: fid }); }}
+          onOpenChat={s => handleSelectSession(s)}
+          onSection={handleSectionSwitch}
+          onPanel={k => {
+            // П6: «История решений» — экран, а не панель шторки
+            if (k === 'dossiers') { openDossierScreen(null); return; }
+            setSheetPanel(k); setPanelSheet(project.id, { panel: k }); setSheetMode('panel'); setPanelSheetOpen(true);
+          }}
+          onAllPanels={() => openPanelSheet({ all: true })}
+        />
+      );
+      case 'chats': return <ProjectChatsSegment projectId={project.id} features={featureIndex.features} currentSessionId={activeSession?.id ?? null} createChat={() => createChatWithContextPersona(projectChatContextFor(project, projectDefaultIdRef.current))} onSelectChat={handleSelectSession} onSessionsListChanged={handleSessionsListChanged} />;
+      case 'features': return <ProjectFeaturesSegment projectId={project.id} features={featureIndex.features} onOpenFeature={fid => { setOpenFeatureId(fid); navReplace({ screen: 'project', project, view: 'sidebar', file: null, task: null, feature: fid }); }} />;
+      case 'tasks': return <TasksPanel project={project} selectedTaskId={selectedTaskId} onSelect={handleSelectTask} isMobile={isMobile} boardMode={projectBoard} onBoardMode={handleProjectBoard} onEditColumns={openColumnsEditor} groupTab={projectGroupTab} onGroupTab={setProjectGroupTab} filters={taskListFilters} onFilters={setTaskListFilters} />;
+      default: return null;
+    }
+  };
+
+  // П1: тело панели в мобильной шторке — те же ветки, что у прежних вкладок телефона
+  // (один источник тел; для ребёнка тот же набор остаётся вкладками). Открытие
+  // содержимого (файл/дифф/коммит/задача) закрывает шторку и ставит возврат:
+  // «назад» вернёт шторку на ту же панель/высоту/папку.
+  const renderSheetPanelBody = (key: string): ReactNode => {
+    switch (key) {
+      case 'files': return (
+        <div style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+          <FileExplorer project={project} activeFilePath={openFile} isMobile alwaysShowIcons={isTablet} onOpenFile={p => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenFileFromTree(p); }} onAddToKnowledge={handleAddToKnowledge} onAddFolderToKnowledge={handleAddFolderToKnowledge} onRemoveFromKnowledge={handleRemoveFromKnowledge} indexedFileNames={indexedFileNames} indexingFiles={indexingFiles} indexingFolders={indexingFolders} onAttachToChat={activeSession && !fileFullscreen ? handleAttachToChat : undefined} />
+        </div>
+      );
+      case 'tasks': return (
+        <TasksPanel project={project} selectedTaskId={selectedTaskId} onSelect={t => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleSelectTask(t); }} isMobile boardMode={projectBoard} onBoardMode={handleProjectBoard} onEditColumns={openColumnsEditor} groupTab={projectGroupTab} onGroupTab={setProjectGroupTab} filters={taskListFilters} onFilters={setTaskListFilters} />
+      );
+      // П5 (screens-project.md «Панель «Изменения»»): на телефоне — упрощённая панель
+      // (строка ветки → шторка «Где», файлы строками 56 → дифф, «Коммит · N файла» →
+      // экран коммита). Десктоп-рельса (GitChangesRail) ниже не тронута: скоупы, стэши
+      // и история живут на широком экране.
+      case 'changes': return (
+        <ChangesPanelMobile
+          project={project}
+          onOpenDiff={(path, staged, statusLabel) => { setPanelSheetOpen(false); setPanelSheetReturn(true); setMobileDiff({ path, staged, statusLabel }); }}
+          onOpenCommit={() => { setPanelSheetOpen(false); setPanelSheetReturn(true); setMobileCommit(true); }}
+        />
+      );
+      // П7: шесть экранов из «Все панели» (screens-project.md: team, skills, codegraph,
+      // arch, tools, services) — строки 56/72, четыре состояния, «назад» ведёт в каталог
+      case 'team': return (
+        <SheetScreen title="Команда" onBack={() => setSheetMode('all')}>
+          <ProjectTeamMobileList project={project} onOpenChat={handleTeamOpenChat} onNew={handlePersonaNew} />
+        </SheetScreen>
+      );
+      case 'skills': return (
+        <SheetScreen title="Навыки" onBack={() => setSheetMode('all')}>
+          <SkillsMobileList projectId={project.id} project={project} onChanged={setSkillsData} />
+        </SheetScreen>
+      );
+      case 'graph': return (
+        <SheetScreen title="Граф кода" onBack={() => setSheetMode('all')}>
+          <CodeGraphMobileList
+            projectId={project.id}
+            onOpenFile={(p, line) => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenFileFromTree(p, line); }}
+            onBuild={() => { void buildCodeGraph(project.id); }}
+          />
+        </SheetScreen>
+      );
+      case 'arch': return (
+        <SheetScreen title="Архитектура" onBack={() => setSheetMode('all')}>
+          <ArchitectureMobileTree projectId={project.id} />
+        </SheetScreen>
+      );
+      case 'knowledge': return <KnowledgePanel project={project} isMobile alwaysShowIcons={isTablet} />;
+      // П6: панель «Документы» на телефоне — список: первой строкой «История
+      // решений», документы по разделам строками 56; документ — экран без таббара
+      case 'docs': return (
+        <DocsMobileList
+          project={project}
+          onOpenDossiers={() => openDossierScreen(null)}
+          onOpenDoc={p => openDocScreen(p)}
+        />
+      );
+      // П1д (R-П1 major 1): чат/задача из «Истории решений» уходят в чат-вью — шторку
+      // закрываем и ставим возврат, как у файла/коммита/задачи выше, иначе чат
+      // открывается ПОД шторкой (Z.modal) и тап выглядит неотвеченным
+      // П6: «История решений» — экран; в шторку ветка попадает лишь из сохранённой
+      // раскладки прежних шагов — там экран рисуется телом шторки (onBack закрывает её)
+      case 'dossiers': return (
+        <DossierMobileScreen
+          project={project} auth={auth}
+          activeFilePath={openFile ?? openCommitFile}
+          chatExcludedFromDossiers={!!activeSession?.excludeFromDossiers}
+          onBack={() => setPanelSheetOpen(false)}
+          onOpenChat={s => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenTaskSession(s); }}
+          onOpenTask={id => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenDossierTask(id); }}
+          onOpenCommit={(sha, path) => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenCommit(sha, path); }}
+        />
+      );
+      // Ч4 (screens-chat.md «Панель «Контекст»»): основной объект, референсы, исполнитель
+      // и формат. Панель открывает только человек — кнопка рельса чата и чип «С чем»
+      case 'chatContext': return activeSession
+        // Ч4д (п.3 вердикта): тело панели — тот же ContextPanelHost, что и в слоте
+        // десктопа ниже; обёртка-дубль (ContextRailPanel) убрана, тело одно на все раскладки
+        ? <ContextPanelHost session={activeSession} project={project} isMobile layout="column" />
+        : (
+          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.textMuted, fontSize: 14 }}>
+            Контекст пуст
+          </div>
+        );
+      case 'plugins': return <PluginPanelsSwitcher project={project} plugins={installedPlugins} onOpenPlugins={() => setEditProjectOpen(true)} onClose={closePanelSheet} />;
+      // П1д2 (R-П1д major): уход из шторки в инструмент обязан показать этот инструмент —
+      // вызываем существующий обработчик выбора (активация терминала) и переводим
+      // leftTab в 'tools', иначе центр остаётся чатом и «выбор» выглядит неотвеченным.
+      // Шторку закрываем со ставкой возврата, как у остальных уходов из шторки.
+      case 'terminal': return (
+        <DeviceAgentGate project={project}><TerminalPanelContent terminals={terminals} activeTerminalId={activeTerminalId} onSelect={id => { if (id) { setLeftTab('tools'); handleSelectTerminal(id); setPanelSheetOpen(false); setPanelSheetReturn(true); } }} onCreate={handleCreateTerminal} onStop={handleStopTerminal} onActivity={setTerminalBusy} /></DeviceAgentGate>
+      );
+      // Ключ панели «Сервисы» остаётся preview (контракт П7): тело — мобильный список
+      case 'preview': return (
+        <SheetScreen title="Сервисы" onBack={() => setSheetMode('all')}>
+          <DeviceAgentGate project={project}>
+            <ServicesMobileList
+              services={previewServices} loading={servicesLoading} error={servicesError}
+              onStart={startService} onStop={stopService} onRefresh={refreshServices}
+              // П1д2 (R-П1д major): то же, что у терминала — активация через существующий
+              // handleSelectPreview (setToolsTab('preview') + activatePreview + mobileView)
+              // и leftTab в 'tools', чтобы центр показал инструмент
+              onOpen={id => { setLeftTab('tools'); setPanelSheetOpen(false); setPanelSheetReturn(true); void handleSelectPreview(id); }}
+            />
+          </DeviceAgentGate>
+        </SheetScreen>
+      );
+      // Псевдоключ «Инструменты» (PROJECT_SHEET_TOOLS): у панели нет своей записи в
+      // реестре — это экран из каталога, а не панель рельса
+      case PROJECT_SHEET_TOOLS: return (
+        <SheetScreen title="Инструменты" onBack={() => setSheetMode('all')}>
+          <ToolsMobilePanel project={project} />
+        </SheetScreen>
+      );
+      default: return (
+        // Панели без мобильного тела (notes/video/characters/voices/localModel):
+        // честное пустое состояние — вид панели на телефоне приходит в следующих шагах
+        <div style={{ padding: SP.md }}>
+          <EmptyState icon={<LayoutGrid size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />} title="Панель на компьютере" subtitle="Этот раздел пока открывается в полной версии на компьютере." />
+        </div>
+      );
+    }
+  };
   // Открытые наружу дев-серверы — второй кружок «Сервисов». Список сквозной по проектам
   // владельца (тот же, что в блоке «Открыто наружу» внутри панели): забытая витрина
   // соседнего проекта — ровно то, ради чего индикатор и нужен, и прятать её за
@@ -1796,14 +2123,10 @@ const windowWidth = useWindowWidth();
     }] : []),
     ...overflowTabItems.slice(splitAt),
     ...(!childTabKeys ? [
-      // Общий проект: на телефоне стопки аватаров нет (карта v2 п.10) — вход в «Участники» здесь
-      ...((projectForEdit.members?.count ?? 0) > 0 || isParticipant(projectForEdit) ? [{
-        key: 'members', label: 'Участники',
-        icon: <Users size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />,
-        onClick: openMembersSettings,
-      }] : []),
       // Шестерёнка из крошки HubHeader на телефоне не рисуется (шапки там нет) — вход в
-      // настройки проекта живёт здесь, тем же колбэком, что и на десктопе
+      // настройки проекта живёт здесь, тем же колбэком, что и на десктопе.
+      // Пункт «Участники» с мобилы убран: секции участников в экране настроек нет, и вход
+      // вёл в тупик (M1) — вернём вместе с секциями отдельной волной.
       {
         key: 'project-settings', label: 'Настройки проекта',
         icon: <Settings size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />,
@@ -2267,6 +2590,33 @@ const windowWidth = useWindowWidth();
     handleSelectSession(session);
   };
 
+  // П7: тап по персоне на мобильном экране «Команда» — чат с ней создаётся в этом
+  // проекте (тот же вызов, что у ProjectPersonaPane) и открывается на месте
+  const handleTeamOpenChat = async (persona: Persona) => {
+    try {
+      const session = await api.personas.createChat(persona.id, { projectId: project.id });
+      handleOpenPersonaChat(session);
+    } catch (e) {
+      showToast('Чат', e instanceof Error ? e.message : 'Не удалось создать чат');
+    }
+  };
+
+  // В4д (R-В4 major 1): «Открыть чат» финальной карточки ProjectIntroCard — чат с
+  // руководителем (дефолт-персоной проекта) создаётся в этом проекте и открывается
+  // на месте. Тот же вызов, что у ProjectTeamMobileList, но id руководителя берём
+  // из live-значения (projectDefaultIdRef): карточка знает только id, а объект
+  // персоны под рукой не нужен — createChat принимает id
+  const handleIntroOpenChat = async () => {
+    const leadId = projectDefaultIdRef.current;
+    if (!leadId) return;
+    try {
+      const session = await api.personas.createChat(leadId, { projectId: project.id });
+      handleOpenPersonaChat(session);
+    } catch (e) {
+      showToast('Чат', e instanceof Error ? e.message : 'Не удалось создать чат');
+    }
+  };
+
   // Пока чат открыт, приходящие в него сообщения не копят непрочитанность —
   // следим за updatedAt, а не только за смену чата (приём из ChatsPage)
   const activeSessionId = activeSession?.id;
@@ -2495,6 +2845,15 @@ const windowWidth = useWindowWidth();
       setOpenFile(f);
       if (f === null) setFileFullscreen(false);
       if (f && s.revealInTree) revealPanelKey('files');
+      // М-1 (screens-project.md «Правила переходов» п.1): системный «назад» с экрана
+      // содержимого (файл/задача/коммит, открытые из шторки панелей) возвращает шторку
+      // туда же — та же панель, та же папка (panelSheetState по projectId). Кнопки
+      // «назад» экранов (backFromFile/backFromTask/closeCommitView) делают это сами;
+      // шторка — не запись истории, popstate без флага возврата её не вернул бы
+      if (f === null && panelSheetReturnRef.current) {
+        setPanelSheetReturn(false);
+        setPanelSheetOpen(true);
+      }
       setSelectedTaskId(s.task ?? null);
       setProjectBoard(!!s.board);   // режим доски проекта из снимка истории
       // Страница фичи из снимка: «назад/вперёд» открывает/закрывает её (чат под ней
@@ -2765,6 +3124,11 @@ const windowWidth = useWindowWidth();
   const closeCommitView = () => {
     setOpenCommitSha(null);
     if (isMobile) setMobileView('sidebar');
+    // П1: коммит был открыт из панели шторки — «назад» возвращает шторку туда же
+    if (isMobile && panelSheetReturn) {
+      setPanelSheetReturn(false);
+      setPanelSheetOpen(true);
+    }
   };
 
   // Смена git-скоупа/коммита в панели «Изменения» — центральную область сбрасываем
@@ -2793,6 +3157,12 @@ const windowWidth = useWindowWidth();
     setGitStagePath(null);
     setFileFullscreen(false);
     if (isMobile) setMobileView('sidebar');
+    // П1: файл был открыт из панели шторки — «назад» возвращает шторку туда же:
+    // та же панель, та же высота, та же папка (panelSheetState по projectId)
+    if (isMobile && panelSheetReturn) {
+      setPanelSheetReturn(false);
+      setPanelSheetOpen(true);
+    }
     // feature: openFeatureId — файл, открытый СО СТРАНИЦЫ ФИЧИ, при закрытии возвращает
     // адрес к сегменту фичи (иначе navReplace схлопнул бы его и «назад» вёл мимо).
     // Вне страницы фичи openFeatureId=null — поведение не меняется.
@@ -2801,10 +3171,22 @@ const windowWidth = useWindowWidth();
   const backFromTask = () => {
     setSelectedTaskId(null);
     if (isMobile) setMobileView('sidebar');
+    // П1д (R-П1 major 1): задача была открыта из панели шторки — «назад» возвращает
+    // шторку туда же (тот же приём, что у файла и коммита)
+    if (isMobile && panelSheetReturn) {
+      setPanelSheetReturn(false);
+      setPanelSheetOpen(true);
+    }
     navReplace({ screen: 'project', project, view: 'sidebar', file: null, task: null });
   };
   const backFromChat = () => {
     if (isMobile) setMobileView('sidebar');
+    // П1д (R-П1 major 1): чат был открыт из панели шторки — «назад» возвращает
+    // шторку туда же (тот же приём, что у файла и коммита)
+    if (isMobile && panelSheetReturn) {
+      setPanelSheetReturn(false);
+      setPanelSheetOpen(true);
+    }
     navReplace({ screen: 'project', project, view: 'sidebar', file: null, task: null });
   };
   // «Закрыть» у ридера на мобиле — назад к чату: ридер открыт из контекста чата,
@@ -2987,7 +3369,9 @@ const windowWidth = useWindowWidth();
         {/* Верхняя шапка — только в режиме списка (sidebar). В режиме чата своя
             самодостаточная шапка ChatHeaderBar с кнопкой «назад»; у файла — шапка FileViewer */}
         {!openFile && mobileView === 'sidebar' && (
-          <div ref={projectTabsHeaderRef} data-testid="mobile-header" style={{ position: 'relative', padding: '10px 14px', borderBottom: `1px solid ${C.border}`, background: C.bgPanel, display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+          <div ref={projectTabsHeaderRef} data-testid="mobile-header" style={{ position: 'relative', padding: 0, borderBottom: `1px solid ${C.border}`, background: C.bgPanel, display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
+            {isChildScreen ? (
+            <div style={{ position: 'relative', padding: '10px 14px', display: 'flex', alignItems: 'center', gap: 10 }}>
             {/* Скрытый эталон: compact-пилюли всех вкладок — по ним меряем, сколько влезает */}
             <div ref={projectTabsProbeRef} aria-hidden style={{ position: 'absolute', visibility: 'hidden', pointerEvents: 'none', top: 0, left: 0, display: 'flex', gap: 3, whiteSpace: 'nowrap' }}>
               {leftTabOptions.map((opt, i) => (
@@ -3053,6 +3437,19 @@ const windowWidth = useWindowWidth();
                 )}
               </div>
             )}
+            </div>
+            ) : (
+              <ProjectMobileHeader
+                project={project}
+                branch={sheetBranch}
+                section={projectSection}
+                onSection={handleSectionSwitch}
+                onBack={onGoToProjects}
+                onSearch={handleHeaderSearch}
+                onPanels={() => openPanelSheet()}
+                changesCount={sheetChangesCount}
+              />
+            )}
           </div>
         )}
         {/* Полоса-напоминание об оплате (макет spend-payment-reminder.md §2): на телефоне
@@ -3071,7 +3468,7 @@ const windowWidth = useWindowWidth();
             Ридер, как и файл, занимает контентную зону целиком — сайдбар уступает */}
         <div style={{ flex: 1, display: !openFile && !readerOpenMobile && mobileView === 'sidebar' ? 'flex' : 'none', flexDirection: 'column', overflow: 'hidden' }}>
           <div style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-            {leftTab === 'sessions'
+            {isChildScreen ? (leftTab === 'sessions'
               // Ребёнку — детская панель уроков (Х-W4-78, дефект fab7e418): в штатном
               // SessionList ребёнку нечем действовать (тулбар фильтров и действия карточек
               // закрыты И11), а «Новый урок» — та же детская точка создания, что в доке
@@ -3112,7 +3509,7 @@ const windowWidth = useWindowWidth();
                   <FileExplorer project={project} activeFilePath={openFile} isMobile={isMobile} alwaysShowIcons={isTablet} onOpenFile={handleOpenFileFromTree} onAddToKnowledge={handleAddToKnowledge} onAddFolderToKnowledge={handleAddFolderToKnowledge} onRemoveFromKnowledge={handleRemoveFromKnowledge} indexedFileNames={indexedFileNames} indexingFiles={indexingFiles} indexingFolders={indexingFolders} onAttachToChat={activeSession && !fileFullscreen ? handleAttachToChat : undefined} />
                 </div>
               )
-            }
+            ) : renderSectionContent()}
           </div>
         </div>
         {/* Мягкое приглашение к знакомству с проектом (фича default-personas-onboarding).
@@ -3124,16 +3521,30 @@ const windowWidth = useWindowWidth();
           <OwnerSettingsNotice project={projectForEdit} revoked={accessRevoked} onGoHome={() => onSwitchHub('home')} />
         )}
         {!isChildScreen && !openFile && mobileView === 'sidebar' && (
-          <ProjectIntroCard
-            projectId={project.id}
-            projectName={project.name}
-            projectOwnerId={project.ownerId}
-            defaultPersonaId={projectDefaultId}
-            presetKey={project.presetKey}
-            introState={project.introState}
-            isMobile={isMobile}
-            onProjectUpdated={handleProjectUpdated}
-          />
+          <>
+            <ProjectIntroCard
+              projectId={project.id}
+              projectName={project.name}
+              projectOwnerId={project.ownerId}
+              defaultPersonaId={projectDefaultId}
+              presetKey={project.presetKey}
+              introState={project.introState}
+              isMobile={isMobile}
+              onProjectUpdated={handleProjectUpdated}
+            />
+            {/* В4 (слияние с master): карточка назначения руководителя — закрывает
+                состояния, которых у баннера нет (руководитель есть и баннер скрыт,
+                либо знакомство отклонено сервером). Гейт — внутри LeadCard. */}
+            <LeadCard
+              projectId={project.id}
+              projectOwnerId={project.ownerId}
+              defaultPersonaId={projectDefaultId}
+              presetKey={project.presetKey}
+              introState={project.introState}
+              isMobile={isMobile}
+              onOpenChat={handleIntroOpenChat}
+            />
+          </>
         )}
         {/* Строка-итог «Проект готов к работе» (Ф2) — рядом с баннером знакомства,
             тот же гейт (взрослый флоу, sidebar-режим). На мобиле — без «Открыть команду» */}
@@ -3180,7 +3591,14 @@ const windowWidth = useWindowWidth();
                 // мобильная ветка рисует ChatPanel сама (точка названа в отчёте Ф1j)
                 // onOpenTaskAside — как у десктопа: строка «Фича» в поповере бейджа штаба
                 // (B3D2) открывает эпик и на мобильной ширине (стек задач, TaskDetailsPane)
-                <ChatPanel session={activeSession} project={project} onOpenFile={handleOpenFileFromChat} onOpenReader={handleOpenReader} onOpenTaskAside={handleOpenTaskAside} pendingMessage={pendingMessage} onPendingMessageSent={() => setPendingMessage(undefined)} onSessionUpdated={handleSessionUpdated} onProjectUpdated={handleProjectUpdated} isMobile={isMobile} onBack={backFromChat} onWorkflowRunning={handleWorkflowRunning} skills={composerSkills} agents={skillsData?.agents} attachedFiles={attachedFiles} onAttachedFilesChange={setAttachedFiles} onChatDeleted={handleClearSession} contextBar={contextChipsMobile} availableChatIds={availableSessionIds} childFeatures={childProps?.features} childFeedKinds={childProps?.feedKinds} childHeader={childProps?.header} />
+                <ChatPanel session={activeSession} project={project} onOpenFile={handleOpenFileFromChat} onOpenReader={handleOpenReader} onOpenTaskAside={handleOpenTaskAside} pendingMessage={pendingMessage} onPendingMessageSent={() => setPendingMessage(undefined)} onSessionUpdated={handleSessionUpdated} onProjectUpdated={handleProjectUpdated} isMobile={isMobile} onBack={backFromChat} onWorkflowRunning={handleWorkflowRunning} skills={composerSkills} agents={skillsData?.agents} attachedFiles={attachedFiles} onAttachedFilesChange={setAttachedFiles} onChatDeleted={handleClearSession} contextBar={contextChipsMobile} availableChatIds={availableSessionIds} childFeatures={childProps?.features} childFeedKinds={childProps?.feedKinds} childHeader={childProps?.header}
+                  // Ч1: карман проекта по тапу на название, «Панели» с бейджем изменений —
+                  // та же шторка П1 (openPanelSheet), счётчик тот же, что у рельсы
+                  pocket={{ projectName: project.name, projectId: project.id, sessions, features: featureIndex.features, onSelectChat: handleSelectSession }}
+                  // Ч4: из чата — рельса чата (Контекст вместо Команды)
+                  onOpenPanels={() => openPanelSheet({ fromChat: true })}
+                  panelsBadge={sheetChangesCount}
+                />
               )
               : NoSession
             }
@@ -3219,12 +3637,12 @@ const windowWidth = useWindowWidth();
             <FileViewer project={project} filePath={openFile} isMobile onClose={backFromFile} initialTab={openFileDiffMode ? 'diff' : undefined} gitStagePath={gitStagePath ?? undefined} scrollToLine={scrollToLine} onOpenFile={handleOpenDocLink} scrollToAnchor={scrollToAnchor} onFileBack={handleFileBack} onFileForward={handleFileForward} canFileBack={canFileBack} canFileForward={canFileForward} changedBy={gitState.changedBy.get(openFile ?? '')} onOpenChat={handleOpenTaskSession} sessionId={openFileSessionId} taskId={openFileTaskId} branch={openFileBranch} backLabel={pageYieldsToFile ? 'К фиче' : undefined} />
           </div>
         )}
-        {/* Ридер ссылок из контекста чата — та же контентная зона, что у файла.
-            isTablet=true убирает тумблер «Сплит|Полный»: разворачивать некуда */}
+        {/* Ридер ссылок из контекста чата (П6) — экран во весь телефон: шапка 56
+            с доменом и временем чтения, «размер текста», следующая ссылка строкой 48.
+            Таббара нет: маршрут #/reader/{url} в HIDE_TABBAR (инвариант Ф3) */}
         {readerOpenMobile && (
           <div style={{ flex: 1, overflow: 'hidden', display: featurePageOpen ? 'none' : 'flex', flexDirection: 'column' }}>
-            <ReaderHeaderBar state={reader.state} actions={reader.actions} onClose={closeReaderMobile} isTablet />
-            <ReaderBody state={reader.state} actions={reader.actions} onClose={closeReaderMobile} />
+            <ReaderMobileScreen state={reader.state} actions={reader.actions} onClose={closeReaderMobile} />
           </div>
         )}
         {/* Конец контентной зоны: экраны состояния ребёнка — её дети (Г27-д2) */}
@@ -3247,6 +3665,39 @@ const windowWidth = useWindowWidth();
             {archDoc?.render?.({ projectId: project.id, projectName: project.name, isMobile: true, onClose: handleGraphClose, onShowFile: handleOpenFileFromTree })}
           </div>
         )}
+        {/* П6: документ и «История решений» — экраны-оверлеи контентной зоны (как граф).
+            Таббара у документа нет по маршруту #/doc/{path} в HIDE_TABBAR (инвариант Ф3);
+            у паспортов таббар остаётся (спека П6: «dossier» — с таббаром) */}
+        {mobileDoc && (
+          <div style={{ position: 'absolute', inset: 0, zIndex: 800, display: 'flex', background: C.bgMain }}>
+            <DocMobileScreen
+              project={project}
+              path={mobileDoc}
+              onBack={closeDocScreen}
+              onOpenDossiers={p => openDossierScreen(p)}
+              onOpenFile={p => { setMobileDoc(null); handleOpenFileFromTree(p); }}
+              onNavigate={p => setMobileDoc(p)}
+            />
+          </div>
+        )}
+        {dossierScreen && (
+          <div style={{ position: 'absolute', inset: 0, zIndex: 800, display: 'flex', background: C.bgMain }}>
+            <DossierMobileScreen
+              project={project} auth={auth}
+              activeFilePath={dossierScreen.file}
+              chatExcludedFromDossiers={!!activeSession?.excludeFromDossiers}
+              onBack={closeDossierScreen}
+              // Уход из досье снимает и документ под оверлеем: досье могло открыться
+              // ПОВЕРХ документа (кнопка шапки «История решений по файлу»), и без
+              // setMobileDoc(null) непрозрачный doc-оверлей (zIndex 800) остаётся
+              // поверх чата/задачи/коммита (R-П6 major 2). «Назад» (closeDossierScreen)
+              // возвращает в документ — там это намеренно
+              onOpenChat={s => { setDossierScreen(null); setMobileDoc(null); handleOpenTaskSession(s); }}
+              onOpenTask={id => { setDossierScreen(null); setMobileDoc(null); handleOpenDossierTask(id); }}
+              onOpenCommit={(sha, path) => { setDossierScreen(null); setMobileDoc(null); handleOpenCommit(sha, path); }}
+            />
+          </div>
+        )}
         {columnsDialogEl}
         {showModelsSpend && <ModelsSpendModal onClose={() => setShowModelsSpend(false)} />}
         {/* «Локальные модели» — шторка (Modal = bottom-sheet на мобиле): открывается
@@ -3262,14 +3713,61 @@ const windowWidth = useWindowWidth();
         {hygieneOpen && hygieneVisible && hygieneRender && (
           hygieneRender({ projectId: project.id, sessionId: activeSessionId ?? null, isMobile: true, onClose: () => setHygieneOpen(false) })
         )}
-        {editProjectOpen && (
-          <EditDialog
+        {/* П8: на телефоне настройки — экран со своим «назад» (screens-project.md `psettings`).
+            Десктопная модалка EditDialog рендерится в десктопной ветке ниже; ветка !isMobile
+            здесь была мёртвой (дубль) — убрана (хвост M1). */}
+        {editProjectOpen && isMobile && (
+          <ProjectSettingsScreen
             project={projectForEdit}
-            onSuccess={updated => { setProjectForEdit(updated); closeProjectSettings(); }}
-            onIconUpdated={setProjectForEdit}
-            onProjectUpdated={handleProjectUpdated}
-            openMembers={editMembersOpen}
             onClose={closeProjectSettings}
+            onProjectUpdated={handleProjectUpdated}
+            onDeleted={() => { closeProjectSettings(); onGoToProjects(); }}
+          />
+        )}
+        {/* П1: шторка панелей проекта — MobileSheet с рельсой из пяти и каталогом
+            «Все панели». Панель/высота/папка помнятся по projectId (panelSheetState) */}
+        {panelSheetOpen && (
+          <ProjectPanelSheet
+            project={project}
+            mode={sheetMode}
+            onMode={setSheetMode}
+            // Ч4: из чата — рельса чата: Файлы · Задачи · Изменения · Контекст · «Все панели»
+            railKeys={sheetFromChat && activeSession ? CHAT_SHEET_RAIL_KEYS : undefined}
+            panel={sheetPanel}
+            onPanel={k => {
+              // П6: «История решений» из каталога «Все панели» — экран, а не панель
+              if (k === 'dossiers') { openDossierScreen(null); return; }
+              setPanelSheet(project.id, { panel: k }); setSheetPanel(k);
+            }}
+            onClose={closePanelSheet}
+            badges={railBadges}
+            defaultHeight={getPanelSheet(project.id).height}
+            onHeightChange={h => setPanelSheet(project.id, { height: h })}
+            renderBody={renderSheetPanelBody}
+          />
+        )}
+        {/* П5: мобильные экраны «Изменений» — дифф файла и форма коммита (без таббара:
+            маршруты #/diff и #/commit в HIDE_TABBAR). Закрытие возвращает шторку на ту же
+            панель (механика panelSheetReturn, как у closeCommitView/backFromFile) */}
+        {mobileDiff && (
+          <MobileDiffScreen
+            projectId={project.id}
+            path={mobileDiff.path}
+            staged={mobileDiff.staged}
+            statusLabel={mobileDiff.statusLabel}
+            onClose={() => {
+              setMobileDiff(null);
+              if (panelSheetReturn) { setPanelSheetReturn(false); setPanelSheetOpen(true); }
+            }}
+          />
+        )}
+        {mobileCommit && (
+          <MobileCommitScreen
+            project={project}
+            onClose={() => {
+              setMobileCommit(false);
+              if (panelSheetReturn) { setPanelSheetReturn(false); setPanelSheetOpen(true); }
+            }}
           />
         )}
         {/* Детские слоты мобильной ветки: опрос времени (мостик без графики), панель
@@ -3346,6 +3844,18 @@ const windowWidth = useWindowWidth();
             introState={project.introState}
             isMobile={isMobile}
             onProjectUpdated={handleProjectUpdated}
+          />
+          {/* В4 (слияние с master): карточка назначения руководителя — закрывает
+              состояния, которых у баннера нет (руководитель есть и баннер скрыт,
+              либо знакомство отклонено сервером). Гейт — внутри LeadCard. */}
+          <LeadCard
+            projectId={project.id}
+            projectOwnerId={project.ownerId}
+            defaultPersonaId={projectDefaultId}
+            presetKey={project.presetKey}
+            introState={project.introState}
+            isMobile={isMobile}
+            onOpenChat={handleIntroOpenChat}
           />
           {/* Строка-итог «Проект готов к работе» (Ф2) — рядом с баннером знакомства */}
           <IntroDoneStrip project={project} isMobile={isMobile} onOpenTeam={handleShowTeam} />
@@ -3579,5 +4089,310 @@ const windowWidth = useWindowWidth();
         />
       )}
     </PageCanvas>
+  );
+}
+
+// ===== П1 волны мобильного редизайна: внутренние компоненты проекта =====
+
+// Шапка 56 (screens-project.md, экран «Обзор»): назад, значок, имя и ветка, поиск,
+// «Панели» с бейджем изменений. Пилюли вкладок ушли — имя получает всю ширину:
+// «qa3…» короткого имени больше не режется (ellipsis остаётся для физически
+// не влезающего длинного имени).
+function ProjectMobileHeader({ project, branch, section, onSection, onBack, onSearch, onPanels, changesCount }: {
+  project: Project;
+  branch: string | null;
+  section: ProjectSection;
+  onSection: (s: ProjectSection) => void;
+  onBack: () => void;
+  onSearch: () => void;
+  onPanels: () => void;
+  changesCount: number;
+}) {
+  return (
+    <>
+      <div style={{ height: 56, display: 'flex', alignItems: 'center', gap: 6, padding: '0 10px 0 4px' }}>
+        <BackButton isMobile onClick={onBack} title={project.name} ariaLabel="К проектам" />
+        <ProjectIcon project={project} size={32} />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontWeight: 700, fontSize: FS.md, color: C.textHeading, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', lineHeight: 1.2 }}>{project.name}</div>
+          {branch && <div style={{ fontSize: FS.xs, color: C.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', lineHeight: 1.3 }}>{branch}</div>}
+        </div>
+        <IconButton isMobile size="md" tone="muted" ariaLabel="Поиск" onClick={onSearch}>
+          <Search size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+        </IconButton>
+        <span style={{ position: 'relative', flexShrink: 0 }}>
+          <IconButton isMobile size="md" tone="muted" ariaLabel="Панели" onClick={onPanels}>
+            <LayoutGrid size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+          </IconButton>
+          {changesCount > 0 && <CountBadge value={changesCount} tone="muted" />}
+        </span>
+      </div>
+      {/* Сегменты «Обзор · Чаты · Фичи · Задачи»: смена на месте, стек не растёт */}
+      <div style={{ padding: '2px 12px 10px', borderTop: `1px solid ${C.borderLight}` }}>
+        <InlineSegmented<ProjectSection> full isMobile value={section} onChange={onSection} options={[
+          { value: 'overview', label: 'Обзор', title: 'Обзор' },
+          { value: 'chats', label: 'Чаты', title: 'Чаты' },
+          { value: 'features', label: 'Фичи', title: 'Фичи' },
+          { value: 'tasks', label: 'Задачи', title: 'Задачи' },
+        ]} />
+      </div>
+    </>
+  );
+}
+
+// Строка 56 «Обзора» (макет .row.r56): точка-статус, название, подпись справа/снизу.
+function ProjectOverviewRow({ dot, title, subtitle, badge, onClick }: {
+  dot?: string;
+  title: string;
+  subtitle?: string | null;
+  badge?: string;
+  onClick: () => void;
+}) {
+  return (
+    <PressableArea onPress={onClick} style={{
+      display: 'flex', alignItems: 'center', gap: SP.sm, minHeight: 56, padding: '8px 10px',
+      borderRadius: R.lg, width: '100%',
+    }}>
+      {dot && <span style={{ width: 8, height: 8, borderRadius: '50%', background: dot, flexShrink: 0 }} />}
+      <span style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: 1, minWidth: 0 }}>
+        <span style={{ fontSize: FS.md, color: C.textHeading, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left' }}>{title}</span>
+        {subtitle && <span style={{ fontSize: FS.xs, color: C.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left' }}>{subtitle}</span>}
+      </span>
+      {badge && <span style={{ fontSize: FS.xs, fontWeight: 600, color: C.warning, flexShrink: 0 }}>{badge}</span>}
+    </PressableArea>
+  );
+}
+
+// Карточка-секция «Обзора» (макет .card): заголовок-капс + строки.
+function ProjectOverviewCard({ title, more, children }: {
+  title: string;
+  more?: { label: string; onClick: () => void };
+  children: ReactNode;
+}) {
+  return (
+    <div style={{
+      background: C.bgCard, border: `1px solid ${C.borderLight}`, borderRadius: R.xl,
+      padding: SP.sm, display: 'flex', flexDirection: 'column', gap: 2,
+    }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, padding: '2px 10px 6px' }}>
+        <span style={{ fontSize: FS.xs, fontWeight: 700, letterSpacing: 0.5, textTransform: 'uppercase', color: C.textSecondary, flex: 1, textAlign: 'left' }}>{title}</span>
+        {more && (
+          // Цель 40 и по ширине: короткое «Все» само по себе уже 40 (ui_probe 360/390)
+          <Button size="xs" variant="ghost" onClick={more.onClick} style={{ minWidth: 40 }}>{more.label}</Button>
+        )}
+      </div>
+      {children}
+    </div>
+    );
+}
+
+// Обзор проекта (screens-project.md, экран «project»): «Ждут вас», идущая фича,
+// недавние чаты, вход в панели. Четыре блока, каждый — карточка-секция.
+function ProjectOverviewMobile({ waitingTasks, features, sessions, changesCount, onOpenTask, onOpenFeature, onOpenChat, onSection, onPanel, onAllPanels }: {
+  waitingTasks: Task[];
+  features: FeatureIndexFeature[];
+  sessions: Session[];
+  changesCount: number;
+  onOpenTask: (t: Task) => void;
+  onOpenFeature: (featureId: string) => void;
+  onOpenChat: (s: Session) => void;
+  onSection: (s: ProjectSection) => void;
+  onPanel: (k: string) => void;
+  onAllPanels: () => void;
+}) {
+  // Идущие фичи — bucket 'running'; идущая фича — первая из них
+  const running = features.filter(f => f.bucket === 'running');
+  const runningProgress = (f: FeatureIndexFeature): { done: number; total: number } => {
+    const rail = f.rail ?? [];
+    const done = rail.filter(s => s.state === 'done').length;
+    return { done, total: rail.length || 8 };
+  };
+  return (
+    <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch', display: 'flex', flexDirection: 'column', gap: SP.sm, padding: `${SP.sm}px ${SP.md}px ${SP.xl}px` }}>
+      {/* «Ждут вас»: задачи со стопом/ожиданием; пусто — карточки нет (не шумим) */}
+      {waitingTasks.length > 0 && (
+        <ProjectOverviewCard title={`Ждут вас · ${waitingTasks.length}`}>
+          {waitingTasks.map(t => (
+            <ProjectOverviewRow
+              key={t.id}
+              dot={C.warning}
+              title={t.title}
+              subtitle={t.awaitingHumanReason ?? t.executorStopReason ?? t.deviceWaitReason ?? null}
+              badge="ждёт вас"
+              onClick={() => onOpenTask(t)}
+            />
+          ))}
+        </ProjectOverviewCard>
+      )}
+      {/* Идущие фичи: карточка-кнопка с прогрессом; «Все» — сегмент «Фичи» */}
+      {running.length > 0 && (
+        <ProjectOverviewCard title={`Фичи · ${running.length} ид${running.length === 1 ? 'ёт' : 'ут'}`} more={{ label: 'Все', onClick: () => onSection('features') }}>
+          {running.slice(0, 2).map(f => {
+            const { done, total } = runningProgress(f);
+            return (
+              <PressableArea key={f.featureId} onPress={() => onOpenFeature(f.featureId)} style={{
+                display: 'flex', flexDirection: 'column', gap: 6, minHeight: 56, padding: '10px 12px',
+                borderRadius: R.lg, width: '100%', alignItems: 'stretch',
+              }}>
+                <span style={{ fontSize: FS.md, color: C.textHeading, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left' }}>{f.title}</span>
+                <ProgressBar value={total ? done / total : 0} style={{ height: 4 }} />
+                <span style={{ fontSize: FS.xs, color: C.textMuted, textAlign: 'left' }}>{done} из {total} {plural(total, 'стадия', 'стадии', 'стадий')}</span>
+              </PressableArea>
+            );
+          })}
+        </ProjectOverviewCard>
+      )}
+      {/* Недавние чаты: строки 56 (аватар/иконка, имя, время), «Все» → сегмент «Чаты» */}
+      {sessions.length > 0 && (
+        <ProjectOverviewCard title="Недавние чаты" more={{ label: 'Все', onClick: () => onSection('chats') }}>
+          {sessions.map(s => (
+            <ProjectOverviewRow
+              key={s.id}
+              title={s.name ?? 'Без названия'}
+              subtitle={s.lastMessage ?? null}
+              onClick={() => onOpenChat(s)}
+            />
+          ))}
+        </ProjectOverviewCard>
+      )}
+      {/* Панели проекта: строки 48 — Изменения (N), Файлы, Документы, История решений.
+          П1д (R-П1 minor): выключенная подсистема из карточки пропадает — тот же предикат
+          состава, что у каталога шторки (workspaceKeysFor) */}
+      <ProjectOverviewCard title="Панели проекта" more={{ label: 'Все', onClick: onAllPanels }}>
+        {[
+          { k: 'changes', label: 'Изменения', sub: changesCount > 0 ? `${changesCount} ${plural(changesCount, 'файл', 'файла', 'файлов')}` : null, dot: changesCount > 0 ? C.warning : undefined },
+          { k: 'files', label: 'Файлы' },
+          { k: 'docs', label: 'Документы' },
+          { k: 'dossiers', label: 'История решений' },
+        ].filter(({ k }) => workspaceKeysFor(isSubsystemEnabled).includes(k as PanelKey)).map(({ k, label, sub, dot }) => (
+          <ProjectOverviewRow key={k} dot={dot} title={label} subtitle={sub} onClick={() => onPanel(k)} />
+        ))}
+      </ProjectOverviewCard>
+    </div>
+  );
+}
+
+// Кнопка рельсы 40×40: иконка панели + бейдж (счётчики railBadges).
+function ProjectRailButton({ k, active, badge, onClick }: {
+  k: string;
+  active: boolean;
+  badge?: RailBadgeInfo;
+  onClick: () => void;
+}) {
+  // «Все панели» — псевдоключ режима каталога, меты в реестре у него нет
+  const meta = k === PROJECT_SHEET_ALL
+    ? { title: 'Все панели', Icon: LayoutGrid }
+    : panelMetaResolved(k as PanelKey);
+  const Icon = meta.Icon;
+  return (
+    <span style={{ position: 'relative', flexShrink: 0 }}>
+      <IconButton isMobile size="md" tone="muted" ariaLabel={meta.title} title={meta.title} active={active} onClick={onClick}>
+        <Icon size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+      </IconButton>
+      {badge?.primary != null && badge.primary > 0 && (
+        <CountBadge value={badge.primary} tone={badge.primaryTone ?? 'accent'} />
+      )}
+    </span>
+  );
+}
+
+// Ч4 (screens-chat.md «Рельса в чате»): рельса чата — «Контекст» на месте «Команды»
+// (решение Андрея: Команда, Документы, История решений, Заметки и медиа — в каталоге)
+const CHAT_SHEET_RAIL_KEYS: readonly PanelKey[] = ['files', 'tasks', 'changes', 'chatContext'];
+
+// Рельса шторки (решение Андрея): Файлы · Задачи · Изменения · Команда + пятой
+// «Все панели» — каталог группами. Рельса меняет панель в той же шторке, высота
+// сохраняется (panelCatalog: PROJECT_RAIL_KEYS). keys — рельса чата (Ч4), по умолчанию
+// проектная.
+function ProjectRail({ active, allActive, badges, onPanel, onAll, keys }: {
+  active: string | null;
+  allActive: boolean;
+  badges: Partial<Record<PanelKey, RailBadgeInfo>>;
+  onPanel: (k: string) => void;
+  onAll: () => void;
+  keys?: readonly PanelKey[];
+}) {
+  const railKeys = keys ?? PROJECT_RAIL_KEYS;
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '4px 10px 2px' }}>
+      {railKeys.map(k => (
+        <ProjectRailButton key={k} k={k} active={allActive === false && active === k} badge={badges[k]} onClick={() => onPanel(k)} />
+      ))}
+      {/* Пятая кнопка — «Все панели»: каталог остальных, панелью не является */}
+      <span style={{ flex: 1 }} />
+      <ProjectRailButton k="__all__" active={allActive} badge={undefined} onClick={onAll} />
+    </div>
+  );
+}
+
+// Шторка панелей проекта (П1, screens-project.md «Панели» и «Все панели»): MobileSheet
+// с рельсой из пяти; панель рисуется в теле шторки; каталог — панель PROJECT_SHEET_ALL
+// группами строк 48 с пометкой «на рельсе». Высота и панель помнятся по projectId
+// (panelSheetState), рельса меняет панель, высоту не трогает.
+function ProjectPanelSheet({ project, mode, onMode, panel, onPanel, onClose, badges, defaultHeight, onHeightChange, renderBody, railKeys }: {
+  project: Project;
+  mode: 'panel' | 'all';
+  onMode: (m: 'panel' | 'all') => void;
+  panel: string;
+  onPanel: (k: string) => void;
+  onClose: () => void;
+  badges: Partial<Record<PanelKey, RailBadgeInfo>>;
+  defaultHeight: PanelSheetHeight;
+  onHeightChange: (h: PanelSheetHeight) => void;
+  renderBody: (k: string) => ReactNode;
+  // Ч4: рельса чата (Контекст вместо Команды); не задана — проектная
+  railKeys?: readonly PanelKey[];
+}) {
+  // Каталог: панели воркспейса проекта минус чатные/сессионные, выключенная
+  // подсистема пропадает (workspaceKeysFor с предикатом состава)
+  const catalog = useMemo(() => projectPanelCatalogKeys(k => isSubsystemEnabled(k)), [project.id]);
+  // Группы каталогa: сначала содержимое проекта (RAIL_GROUPS[0]), потом инструменты
+  // (RAIL_GROUPS[1]); порядок внутри группы — порядок реестра
+  const groups = useMemo(() => {
+    const [projectKeys, toolsKeys] = RAIL_GROUPS;
+    // П7: «Инструменты» (MCP-серверы) — экран из каталога, а не панель реестра:
+    // псевдоключ PROJECT_SHEET_TOOLS добавляем в группу вручную
+    return [
+      { title: 'Проект', keys: catalog.filter(k => projectKeys.includes(k)) },
+      { title: 'Инструменты', keys: [...catalog.filter(k => toolsKeys.includes(k)), PROJECT_SHEET_TOOLS] },
+    ].filter(g => g.keys.length > 0);
+  }, [catalog]);
+  return (
+    <MobileSheet
+      onClose={onClose}
+      defaultHeight={defaultHeight}
+      onHeightChange={onHeightChange}
+      rail={<ProjectRail active={panel} allActive={mode === 'all'} badges={badges} keys={railKeys} onPanel={k => { onMode('panel'); onPanel(k); }} onAll={() => onMode('all')} />}
+      ariaLabel="Панели проекта"
+    >
+      {mode === 'all' ? (
+        /* Каталог «Все панели» группами строк 48: иконка, заголовок, пометка «на рельсе» */
+        <div style={{ display: 'flex', flexDirection: 'column', padding: `${SP.xs}px ${SP.md}px ${SP.xl}px`, gap: 2 }}>
+          {groups.map(g => (
+            <div key={g.title}>
+              <div style={{ padding: `${SP.sm}px 12px ${SP.xxs}px`, fontSize: FS.xs, fontWeight: 700, letterSpacing: 0.5, textTransform: 'uppercase', color: C.textSecondary }}>{g.title}</div>
+              {g.keys.map(k => {
+                // У псевдоключа «Инструменты» нет записи в реестре — мета вручную
+                const m = k === PROJECT_SHEET_TOOLS ? { title: 'Инструменты', Icon: Wrench } : panelMetaResolved(k as PanelKey);
+                const onRail = (railKeys ?? PROJECT_RAIL_KEYS).includes(k as PanelKey);
+                return (
+                  <PressableArea key={k} onPress={() => { onMode('panel'); onPanel(k); }} style={{
+                    display: 'flex', alignItems: 'center', gap: SP.sm, minHeight: 48, padding: '6px 12px', borderRadius: R.lg, width: '100%',
+                  }}>
+                    <span style={{ color: C.textSecondary, display: 'inline-flex' }}><m.Icon size={ICON_SIZE.md} strokeWidth={ICON_STROKE} /></span>
+                    <span style={{ flex: 1, minWidth: 0, textAlign: 'left', fontSize: FS.md, color: C.textHeading }}>{m.title}</span>
+                    {onRail && <span style={{ fontSize: FS.xs, color: C.textMuted, flexShrink: 0 }}>на рельсе</span>}
+                  </PressableArea>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+          {renderBody(panel)}
+        </div>
+      )}
+    </MobileSheet>
   );
 }

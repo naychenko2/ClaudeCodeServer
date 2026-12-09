@@ -528,3 +528,8 @@ export function NotificationsPage({ auth, onLogout, onHubTab }: {
     </PageCanvas>
   );
 }
+
+// Тело шторки «Уведомления» (SheetRow, NotificationsSheetList) живёт в
+// features/notifications/NotificationsSheetList.tsx — отдельный файл, чтобы
+// components/NotificationsSheet не тянул NotificationsPage → HubHeader
+// (цикл импортов, R-Х5, хвост ревью).

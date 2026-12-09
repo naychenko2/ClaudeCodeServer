@@ -38,3 +38,30 @@ export function gateAvatarMenu<T extends object>(props: T, isEnabled: (key: stri
   }
   return gated as unknown as T;
 }
+
+// Гейт админских пунктов меню аватара («Питание компьютера», «Пульт управления»):
+// инвариант — пункт виден ТОЛЬКО админу при включённом на сервере замке
+// (PowerControl:Enabled / RemoteCommands). Замок приходит из статуса эндпоинта
+// (HubHeader), поэтому в карте подсистем его нет — здесь отдельная функция.
+// Пункт шторки и прямой маршрут экрана гейтятся ЭТИМ ЖЕ решением: HubHeader
+// передаёт колбэк undefined (пункт прячется), а экран перепроверяет роль И замок
+// через canOpenAdminScreen — прямой маршрут мимо меню тоже получает отказ.
+export function gateAdminMenu<T extends object>(
+  props: T,
+  ctx: { isAdmin: boolean; powerEnabled: boolean; remoteEnabled: boolean },
+): T {
+  const gated = { ...props } as unknown as Record<string, unknown>;
+  if (!ctx.isAdmin || !ctx.powerEnabled) gated.onShowPower = undefined;
+  if (!ctx.isAdmin || !ctx.remoteEnabled) gated.onShowRemoteCommands = undefined;
+  return gated as unknown as T;
+}
+
+// Прямой маршрут в админский экран (питание, пульт): экран сам отказывает
+// не-админу И админу при выключенном серверном рубильнике (PowerControl:Enabled
+// / RemoteCommands), даже если оверлей открыли в обход меню аватара. Флаги
+// держит HubHeader (из статуса эндпоинта) и передаёт экрану пропами — тот же
+// источник, что и у gateAdminMenu, поэтому меню и экран не разойдутся.
+// Серверный 403 остаётся последним рубежом и здесь не участвует.
+export function canOpenAdminScreen(isAdmin: boolean, serverEnabled: boolean): boolean {
+  return isAdmin && serverEnabled;
+}

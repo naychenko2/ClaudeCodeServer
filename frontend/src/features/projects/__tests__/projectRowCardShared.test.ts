@@ -49,6 +49,9 @@ const { _doc, FakeNode, reg } = vi.hoisted(() => {
     createComment: (t: string) => { const n = new _FakeNode(); n.nodeType = 8; n.textContent = t; return n; },
     body: new _FakeNode(),
     documentElement: new _FakeNode(),
+    // head нужен модульной инжекции стилей ui-компонентов (IconButton и др. пишут
+    // focus-ring в document.head при загрузке): без него загрузка падает на appendChild
+    head: new _FakeNode(),
     getElementById: () => null,
     addEventListener: () => {},
     removeEventListener: () => {},

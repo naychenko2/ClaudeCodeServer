@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
+import { Plus } from 'lucide-react';
 import type { AuthState, KnowledgeBaseSummary } from '../../types';
 import type { HubTabValue } from '../../components/HubTabs';
 import { HubHeader } from '../../components/HubHeader';
-import { C, FONT, ISLAND, R, FAB_CLEAR_PAD } from '../../lib/design';
+import { MobileToolbarHeader } from '../../components/Toolbar';
+import { C, FONT, FS, ISLAND, R, SHADOW, SP } from '../../lib/design';
 import { useKnowledge, useKnowledgeConfigured, ensureKnowledgeLoaded, bumpKnowledge } from '../../lib/knowledge';
 import { api } from '../../lib/api';
 import { parseHash, navPush, navReplace, getNav, type NavSnapshot } from '../../lib/nav';
-import { IslandScaffold, ConfirmDialog } from '../../components/ui';
+import { IslandScaffold, ConfirmDialog, EmptyState, IconField } from '../../components/ui';
 import { PageCanvas } from '../../components/ui/PageCanvas';
 import { useIsMobile } from '../../lib/breakpoints';
 import { PanelZone } from '../../pages/workspace/PanelZone';
@@ -36,7 +38,10 @@ export function KnowledgePage({ auth, onLogout, onHubTab }: {
   // Раздел живёт на рельсе панелей: ширина, сворачивание и раскладка — в состоянии
   // зон (прежние sidebarMode и общая на все разделы ширина больше не нужны)
 
-  useEffect(() => { void ensureKnowledgeLoaded(); }, []);
+  // Загрузка списка для мобильного скелета: стор знаний не различает «ещё не
+  // загружено» и «пусто», а скелет 72 нужен именно до первого ответа
+  const [loading, setLoading] = useState(true);
+  useEffect(() => { void ensureKnowledgeLoaded().finally(() => setLoading(false)); }, []);
 
   // Диплинк #/knowledge/{id}
   useEffect(() => {
@@ -127,7 +132,7 @@ export function KnowledgePage({ auth, onLogout, onHubTab }: {
   const sidebar = (
     <>
       {sidebarControls}
-      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingBottom: FAB_CLEAR_PAD }}>
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
         <KnowledgeList
           items={filtered}
           selectedId={selectedId}
@@ -153,21 +158,74 @@ export function KnowledgePage({ auth, onLogout, onHubTab }: {
   const centerPane = selected
     ? <KnowledgeView key={selected.id} kb={selected} isMobile={isMobile}
         onBack={clearKb} onAddDocument={onAddDocument} onDelete={setDeleteKb} />
-    : <KnowledgeEmptyState configured={configured} onNew={() => setNewDialog(true)} />;
+    : <KnowledgeEmptyState configured={configured} isMobile={isMobile} onNew={() => setNewDialog(true)} />;
 
   // --- Dify не настроен — весь раздел недоступен ---
   if (!configured) {
     return (
       <PageCanvas>
-        <HubHeader value="knowledge" onTab={onHubTab} auth={auth} onLogout={onLogout} />
-        <div style={{ flex: 1, minHeight: 0 }}><KnowledgeEmptyState configured={false} onNew={() => setNewDialog(true)} /></div>
+        {/* Мобильная шапка 56 с «назад» вместо шапки хаба (хаб Г: у вложенных
+            экранов второго эшелона шапка с «назад», а не шапка раздела) */}
+        {isMobile
+          ? <MobileToolbarHeader title="Знания" onBack={() => onHubTab('more')} backLabel="Назад в «Ещё»" />
+          : <HubHeader value="knowledge" onTab={onHubTab} auth={auth} onLogout={onLogout} />}
+        <div style={{ flex: 1, minHeight: 0 }}><KnowledgeEmptyState configured={false} isMobile={isMobile} onNew={() => setNewDialog(true)} /></div>
       </PageCanvas>
     );
   }
 
+  // Мобильный список (хаб Г, screens-hub.md «Знания»): шапка 56 с «назад»,
+  // инлайн-поиск 44, базы строками 72, главная кнопка «+ База» 48. Метка
+  // «ошибка синка» не рисуется: у KnowledgeBaseSummary нет полей синка,
+  // а новых ручек постановка не разрешает (см. отчёт к задаче).
+  const mobileList = (
+    <div style={{ position: 'relative', height: '100%', display: 'flex', flexDirection: 'column', background: C.bgPanel }}>
+      <MobileToolbarHeader title="Знания" onBack={() => onHubTab('more')} backLabel="Назад в «Ещё»" />
+      <div style={{ padding: `${SP.sm}px ${SP.lg}px`, flexShrink: 0 }}>
+        <IconField
+          icon={<IconSearch size={16} />}
+          value={filter}
+          onChange={setFilter}
+          placeholder="Поиск по базам…"
+          isMobile
+        />
+      </div>
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingBottom: 88 }}>
+        {loading ? (
+          <MobileKbSkeleton />
+        ) : items.length === 0 ? (
+          <KnowledgeEmptyState configured isMobile onNew={() => setNewDialog(true)} />
+        ) : filtered.length === 0 ? (
+          <div style={{ padding: SP.lg }}>
+            <EmptyState
+              compact
+              icon={<IconSearch size={18} />}
+              title="Ничего не найдено"
+              subtitle={`По запросу «${filter.trim()}» баз нет.`}
+            />
+          </div>
+        ) : (
+          <KnowledgeList
+            items={filtered}
+            selectedId={selectedId}
+            isMobile
+            onSelect={selectKb}
+            onAddDocument={onAddDocument}
+            onDelete={setDeleteKb}
+          />
+        )}
+      </div>
+      {/* Главная кнопка 48 над таббаром (таббар монтирует App соседним блоком —
+          низ страницы совпадает с его верхом) */}
+      <button type="button" onClick={() => setNewDialog(true)} style={kbFabStyle}>
+        <Plus size={18} strokeWidth={2} />База
+      </button>
+    </div>
+  );
+
   const body = isMobile ? (
     (mobileView === 'list' || !selected)
-      ? <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: C.bgPanel }}>{sidebar}</div>
+      ? mobileList
       : <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>{centerPane}</div>
   ) : (
     // Десктоп: рельса панелей по краям | центр на холсте (как в «Заметках»:
@@ -185,7 +243,8 @@ export function KnowledgePage({ auth, onLogout, onHubTab }: {
 
   return (
     <PageCanvas>
-      <HubHeader value="knowledge" onTab={onHubTab} auth={auth} onLogout={onLogout} />
+      {/* Мобильная шапка живёт внутри mobileList (у вида базы — своя, у KnowledgeView) */}
+      {!isMobile && <HubHeader value="knowledge" onTab={onHubTab} auth={auth} onLogout={onLogout} />}
       <div style={{ flex: 1, minHeight: 0 }}>
         {body}
       </div>
@@ -222,3 +281,34 @@ const newBtn: React.CSSProperties = {
   border: 'none', borderRadius: R.md, padding: '7px 12px', fontSize: 13, fontWeight: 500,
   cursor: 'pointer', fontFamily: FONT.sans, flex: 'none',
 };
+
+// Главная кнопка «+ База» 48 (макет hub.html#knowledge: fab над таббаром).
+// Низ страницы совпадает с верхом таббара (таббар монтирует App соседним
+// блоком), поэтому достаточно отступа SP.md от низа.
+const kbFabStyle: React.CSSProperties = {
+  position: 'absolute', right: SP.lg, bottom: SP.md,
+  display: 'flex', alignItems: 'center', gap: SP.sm, height: 48, padding: `0 ${SP.lg}px`,
+  borderRadius: R.xxl, border: 'none', background: C.accent, color: C.onAccent,
+  fontFamily: FONT.sans, fontSize: FS.md, fontWeight: 600, cursor: 'pointer',
+  boxShadow: SHADOW.fab,
+};
+
+// Скелет мобильного списка: три строки 72 (плитка 44 + две строки текста)
+function MobileKbSkeleton() {
+  return (
+    <div style={{ padding: '8px 8px 20px' }} aria-busy="true" aria-label="Загрузка баз">
+      {[0, 1, 2].map(i => (
+        <div key={i} style={{
+          display: 'flex', alignItems: 'center', gap: SP.md, minHeight: 72,
+          padding: `${SP.sm}px 10px`, marginBottom: 2,
+        }}>
+          <div style={{ width: 44, height: 44, borderRadius: R.md, background: C.bgSelected, flexShrink: 0 }} />
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ height: 13, width: '55%', borderRadius: R.sm, background: C.bgSelected }} />
+            <div style={{ height: 11, width: '35%', borderRadius: R.sm, background: C.bgSelected }} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}

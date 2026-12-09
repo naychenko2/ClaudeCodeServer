@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { defaultHubTabs, subsystemTabValue } from '../../components/hubTabsModel';
+import { defaultHubTabs, subsystemTabValue, activeTabFor, GROUPS } from '../../components/hubTabsModel';
 import type { SubsystemManifest } from '../subsystems/registryCore';
 import { isSubsystemEnabled, setAllSubsystems, __resetSubsystems } from '../subsystems';
 
@@ -57,5 +57,43 @@ describe('defaultHubTabs: набор вкладок таббара из реес
     setAllSubsystems(['notes']);
     const on = defaultHubTabs(subs.filter(m => isSubsystemEnabled(m.key)));
     expect(on).toContain(subsystemTabValue('notes'));
+  });
+});
+
+// Ф3д, п.3 вердикта R-Ф3: подсветка таба «Ещё» берётся из списка строк GROUPS,
+// а не дефолтом — раздел, которого нет в «Ещё», не подсвечивает таб.
+describe('activeTabFor — подсветка таба из списка «Ещё»', () => {
+  it('прямые табы мапятся сами, «Задачи» — calendar', () => {
+    expect(activeTabFor('chats')).toBe('chats');
+    expect(activeTabFor('projects')).toBe('projects');
+    expect(activeTabFor('wall')).toBe('projects');
+    expect(activeTabFor('calendar')).toBe('tasks');
+    expect(activeTabFor('more')).toBe('more');
+  });
+
+  it('разделы «Ещё»-группы (GROUPS) подсвечивают таб «Ещё»', () => {
+    expect(activeTabFor('home')).toBe('more');
+    expect(activeTabFor('subsystem:notes')).toBe('more');
+    expect(activeTabFor('subsystem:spend')).toBe('more');
+    expect(activeTabFor('personas')).toBe('more');
+    expect(activeTabFor('knowledge')).toBe('more');
+    expect(activeTabFor('telemetry')).toBe('more');
+    expect(activeTabFor('module:x')).toBe('more');
+  });
+
+  it('раздел вне «Ещё» (specialties, notifications) — активного таба нет', () => {
+    expect(activeTabFor('specialties')).toBeNull();
+    expect(activeTabFor('notifications')).toBeNull();
+  });
+});
+
+// Х8д (вердикт R-Х8 п.2): строка «Модули» в группе «Рабочее место» — вход на экран
+// #/modules из «Ещё». Без неё ModulesList (тумблеры per-user) недостижим.
+describe('GROUPS: «Рабочее место» содержит «Модули»', () => {
+  it('строка есть, таб «Ещё» подсвечивается', () => {
+    const g = GROUPS.find(x => x.title === 'Рабочее место');
+    expect(g?.rows.map(r => r.key)).toEqual(['wall', 'modules']);
+    expect(g?.rows.find(r => r.key === 'modules')?.label).toBe('Модули');
+    expect(activeTabFor('modules')).toBe('more');
   });
 });

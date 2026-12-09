@@ -29,8 +29,15 @@
 import { CHAT_GUTTER_MOBILE, SCROLL_DOWN_SIZE } from '../design';
 
 type Listener = () => void;
-export type FabObstacleSlot = 'main' | 'scroll-down' | 'intro-card' | 'notice';
+// 'fab' — плавающий контрол низа (FAB «+ Новый чат» хаба, ChatsPage). Он не препятствие
+// для размещения круга AI (тот не избегает сам себя и не уступает FAB), но тост не имеет
+// права его перекрывать (дефект d5b40e33): тост читает getToastObstacles(), куда слот
+// входит, а размещение круга — getFabObstacles(), куда он не входит.
+export type FabObstacleSlot = 'main' | 'scroll-down' | 'intro-card' | 'notice' | 'fab';
 export interface FabObstacleOptions { noRaise?: boolean }
+
+// Слоты-препятствия для размещения круга AI: всё, кроме 'fab' (см. комментарий выше).
+const FAB_PLACEMENT_SLOTS: readonly FabObstacleSlot[] = ['main', 'scroll-down', 'intro-card', 'notice'];
 
 const nodes = new Map<FabObstacleSlot, HTMLElement[]>();
 const subs = new Set<Listener>();
@@ -60,7 +67,17 @@ export function setFabObstacle(el: HTMLElement, slot: FabObstacleSlot = 'main', 
   };
 }
 
+// Препятствия размещения круга AI: вершины слотов-препятствий (без 'fab' — FAB не
+// препятствие для самого круга, иначе он избегал бы сам себя и уезжал с угла).
 export function getFabObstacles(): HTMLElement[] {
+  return FAB_PLACEMENT_SLOTS.map(top).filter((n): n is HTMLElement => n !== null);
+}
+
+// Нижние препятствия для мобильной строки тоста: все слоты, включая 'fab'. Тост садится
+// над самым высоким из них — FAB выше таббара, поэтому строка встаёт над кнопкой, а не
+// на ней (дефект d5b40e33). Подписчики (subscribeFabObstacle) получают уведомление и при
+// публикации 'fab' — тост перемеряет и уходит над FAB.
+export function getToastObstacles(): HTMLElement[] {
   return [...nodes.keys()].map(top).filter((n): n is HTMLElement => n !== null);
 }
 

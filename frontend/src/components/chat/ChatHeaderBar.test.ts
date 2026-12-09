@@ -144,6 +144,17 @@ describe('ChatHeaderBar: фича как часть шапки', () => {
     expect(html.indexOf('data-testid="chat-feature-edge"')).toBeGreaterThan(html.indexOf('data-testid="feature-alarm"'));
   });
 
+  // П3д (Major 3, c4): на мобиле под шапкой рисуется строка фичи (FeatureChatStrip) —
+  // тихая ссылка в мете становится дублем и гасится пропом hideFeatureMeta
+  // (ChatPanel передаёт его по тому же условию, что строку: featureChatStripShown).
+  // Мутация: убрать `&& !hideFeatureMeta` из кандидатов мета-строки → контроль краснеет.
+  it('hideFeatureMeta: тихой ссылки в мете нет (строка фичи под шапкой); без пропа — на месте', () => {
+    const html = render({ feature: parts(), hideFeatureMeta: true });
+    expect(html, 'metaLink нарисован при строке фичи').not.toContain('data-testid="feature-meta"');
+    // Контроль: то же состояние без пропа — ссылка в мете есть.
+    expect(render({ feature: parts() })).toContain('data-testid="feature-meta"');
+  });
+
   it('кромки нет (edge=null): обычная линия шапки при прокрутке остаётся', () => {
     const html = render({ scrolled: true, feature: parts({ edge: null, alarm: null }) });
     expect(html).toContain('data-testid="feature-meta"');

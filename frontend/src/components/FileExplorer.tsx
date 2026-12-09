@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, memo, type ReactNode } from 'react';
-import { X, Folder, FolderPlus, ChevronRight, SquarePen, Trash2, ArrowRight, Paperclip, BookOpen, Search, Plus, Check, Copy, Upload, Monitor, Server, GitBranch, ArrowDownWideNarrow, FoldVertical, UnfoldVertical, Lightbulb, StickyNote, AlertTriangle, CloudOff, RefreshCw, Workflow, SquareStack, Pencil, Sparkles, Download } from 'lucide-react';
+import { X, Folder, FolderPlus, ChevronRight, SquarePen, Trash2, ArrowRight, ArrowUp, Paperclip, BookOpen, Search, Plus, Check, Copy, Upload, Monitor, Server, GitBranch, ArrowDownWideNarrow, FoldVertical, UnfoldVertical, Lightbulb, StickyNote, AlertTriangle, CloudOff, RefreshCw, Workflow, SquareStack, Pencil, Sparkles, Download } from 'lucide-react';
 import type { Project, FileEntry } from '../types';
 import { ProjectFeature } from '../types';
 import { api } from '../lib/api';
@@ -51,7 +51,7 @@ import { EmptyState } from './EmptyState';
 import { DeviceAgentGate } from './DeviceAgentGate';
 import { CapabilityUnavailable } from './CapabilityGate';
 import { C, R, FS, SP, FONT, MODAL_W } from '../lib/design';
-import { Modal, ModalActions, TextField, IconButton, Button, Menu, MenuItem, PanelHeaderSlot, FileTypeTile, FileStatusBadge, SegmentedControl, useHasPanelHeader, usePanelHeaderHold } from './ui';
+import { Modal, ModalActions, TextField, IconButton, Button, Menu, MenuItem, PanelHeaderSlot, FileTypeTile, FileStatusBadge, SegmentedControl, SkeletonRow, useHasPanelHeader, usePanelHeaderHold } from './ui';
 import { ICON_SIZE, ICON_STROKE } from './ui/icons';
 import { NO_AUTOFILL } from '../lib/noAutofill';
 
@@ -483,7 +483,17 @@ interface ContextMenuState {
 // На тач-раскладке строка выше: 22px пальцем не попасть.
 const ROW_H = 22;
 const ROW_H_TOUCH = 40;
+// Мобильная строка прохода по папкам (screens-project.md «files»): 56 — имя и
+// вторая строка (размер файла), как в макете
+const ROW_MOBILE = 56;
 const INDENT = 12;   // отступ на уровень вложенности
+
+// Размер второй строкой мобильной строки 56: «24 КБ», «1.5 МБ»
+const formatSize = (bytes: number): string => {
+  if (bytes < 1024) return `${bytes} Б`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} КБ`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+};
 
 // Строка дерева — отдельный компонент ради СОБСТВЕННОГО состояния наведения.
 // Пока hover жил в панели, каждое движение мыши перерисовывало весь список: в
@@ -597,6 +607,7 @@ const FileRow = memo(function FileRow(p: FileRowProps) {
 
   return (
     <div
+      data-testid={`file-row-${entry.path}`}
       draggable={!touch && !p.renaming && !notesRoot && p.canRename}
       onClick={() => { if (!p.renaming) p.onOpen(entry); }}
       onDoubleClick={!isMobile && !entry.isDirectory && p.canRename ? e => { e.stopPropagation(); p.onRename(entry); } : undefined}
@@ -613,16 +624,19 @@ const FileRow = memo(function FileRow(p: FileRowProps) {
       onTouchMove={touch ? p.onTouchCancel : undefined}
       onTouchCancel={touch ? p.onTouchCancel : undefined}
       style={{
-        display: 'flex', alignItems: isMobile ? 'flex-start' : 'center', gap: 5,
+        display: 'flex', alignItems: p.mobileNav || !isMobile ? 'center' : 'flex-start', gap: 5,
         paddingLeft: 8 + depth * INDENT, paddingRight: stickyIcons ? 0 : 8,
-        paddingTop: touch ? 9 : 1,
-        paddingBottom: touch ? 9 : 1,
+        paddingTop: touch && !p.mobileNav ? 9 : 1,
+        paddingBottom: touch && !p.mobileNav ? 9 : 1,
         // Высота ЖЁСТКАЯ, а не минимальная: кнопки наведения (24) выше строки (22),
         // и на minHeight строка раздвигалась под курсором — список дёргался целиком.
         // Теперь кнопка выступает за кромку на пиксель, а строка стоит на месте.
         // Исключение — результаты поиска: там под именем идёт вторая строка с путём,
         // и в 22px они наезжали друг на друга.
-        ...(touch || p.showPath ? { minHeight: p.showPath && !touch ? 34 : ROW_H_TOUCH } : { height: ROW_H }),
+        // Мобильный проход по папкам — строка 56 (макет «files»): имя и размер
+        ...(p.mobileNav ? { height: ROW_MOBILE }
+          : touch || p.showPath ? { minHeight: p.showPath && !touch ? 34 : ROW_H_TOUCH }
+          : { height: ROW_H }),
         borderRadius: R.md, cursor: p.dragging ? 'grabbing' : 'pointer',
         width: '100%', boxSizing: 'border-box',
         opacity: p.dragging ? 0.4 : p.pressing ? 0.6 : 1,
@@ -652,7 +666,7 @@ const FileRow = memo(function FileRow(p: FileRowProps) {
       ) : (
         <FileTypeTile name={entry.name} />
       )}
-      <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1, paddingTop: isMobile ? 3 : 0 }}>
+      <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1, paddingTop: isMobile && !p.mobileNav ? 3 : 0 }}>
         {/* Inline-редактирование только на десктопе; мобила/планшет → Modal */}
         {inlineRename ? (
           <input
@@ -697,6 +711,13 @@ const FileRow = memo(function FileRow(p: FileRowProps) {
               ? { whiteSpace: 'normal', wordBreak: 'break-all' }
               : { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }),
           }}>{notesRoot ? 'Заметки' : entry.name}</span>
+        )}
+        {/* Вторая строка мобильной строки 56: размер файла (макет «files»).
+            У папок счётчика вложений в листинге нет — строка остаётся одиночной */}
+        {p.mobileNav && !entry.isDirectory && entry.size != null && (
+          <span style={{ fontFamily: FONT.mono, fontSize: 10.5, lineHeight: 1.2, color: C.textMuted }}>
+            {formatSize(entry.size)}
+          </span>
         )}
         {parentDir && (
           <span title={normPath(entry.path)} style={{
@@ -831,6 +852,18 @@ function FileExplorerBody({ project, onOpenFile, activeFilePath, isMobile = fals
   const [dirCache, setDirCache] = useState<Map<string, FileEntry[]>>(() => initial?.dirCache ?? new Map());
   const [expanded, setExpanded] = useState<Set<string>>(() => initial?.expanded ?? new Set());
   const [mobileDir, setMobileDir] = useState<string>(() => initial?.mobileDir ?? '');
+  // Мобильный список текущей папки (П4): отдельное состояние, а не чтение dirCache —
+  // гонка «быстрый проход по двум папкам». Показ доверяет mobileList как есть:
+  // сверка пути живёт в loadDir — устаревший ответ уже ушедшей папки там отбрасывается
+  // и до этого состояния не доезжает. Фолбэк на кэш — первый кадр до эффекта восстановления.
+  const [mobileList, setMobileList] = useState<{ path: string; entries: FileEntry[] } | null>(() => {
+    const st = _explorerStore.get(project.id);
+    const d = st?.mobileDir ?? '';
+    const entries = st?.dirCache.get(d);
+    return entries ? { path: d, entries } : null;
+  });
+  const mobileDirRef = useRef(mobileDir);
+  mobileDirRef.current = mobileDir;
   const [loadingDirs, setLoadingDirs] = useState<Set<string>>(new Set());
   // Ошибка загрузки по пути: 'offline' (OfflineError) или 'error' (прочее).
   // Без неё loadDir, проглотивший throw через .catch(), выглядел как «пусто» —
@@ -993,13 +1026,18 @@ function FileExplorerBody({ project, onOpenFile, activeFilePath, isMobile = fals
     }
   };
 
-  const loadDir = useCallback(async (path: string) => {
+  const loadDir = useCallback(async (path: string): Promise<FileEntry[] | undefined> => {
     if (inFlight.current.has(path)) return;
     inFlight.current.add(path);
     setLoadingDirs(prev => new Set(prev).add(path));
     try {
       const entries = await api.files.list(project.id, path);
       setDirCache(prev => new Map(prev).set(path, entries));
+      // Сверка пути (П4, гонка): ответ ушедшей папки не затирает мобильный экран —
+      // показ доверяет mobileList как есть, поэтому устаревший ответ отбрасывается
+      // здесь, в единственном месте, куда он приезжает. Кэш при этом пополняется
+      // для любого пути: он ключеван по пути, поздний ответ его не перетирает.
+      if (mobileDirRef.current === path) setMobileList({ path, entries });
       // Успех — чистим прошлую ошибку для пути, если была
       setDirErrors(prev => {
         if (!prev.has(path)) return prev;
@@ -1007,6 +1045,7 @@ function FileExplorerBody({ project, onOpenFile, activeFilePath, isMobile = fals
         n.delete(path);
         return n;
       });
+      return entries;
     } catch (e) {
       // OfflineError (связь) отдельно от прочих сбоев сервера — тексты в UI разные
       setDirErrors(prev => new Map(prev).set(path, e instanceof OfflineError ? 'offline' : 'error'));
@@ -1057,6 +1096,8 @@ function FileExplorerBody({ project, onOpenFile, activeFilePath, isMobile = fals
       setDirErrors(new Map());
       setExpanded(st.expanded);
       setMobileDir(st.mobileDir);
+      const restored = st.dirCache.get(st.mobileDir);
+      setMobileList(restored ? { path: st.mobileDir, entries: restored } : null);
       setCreateInDir(st.createInDir);
       setSearch(st.search);
       setSearchResults(st.searchResults);
@@ -1073,6 +1114,7 @@ function FileExplorerBody({ project, onOpenFile, activeFilePath, isMobile = fals
       setDirErrors(new Map());
       setExpanded(new Set());
       setMobileDir('');
+      setMobileList(null);
       setCreateInDir('');
       setSearch('');
       setSearchResults(null);
@@ -1154,7 +1196,16 @@ function FileExplorerBody({ project, onOpenFile, activeFilePath, isMobile = fals
   const enterMobileDir = async (path: string) => {
     setMobileDir(path);
     setCreateInDir(path);
-    if (!dirCacheRef.current.has(path)) await loadDir(path);
+    const cached = dirCacheRef.current.get(path);
+    if (cached) {
+      // Папка уже в кэше — список показывается сразу, запрос не идёт
+      setMobileList({ path, entries: cached });
+      return;
+    }
+    // Папка не в кэше: список снимается с экрана (скелет загрузки), ответ приедет
+    // через loadDir — там сверка пути отбросит устаревший
+    setMobileList(null);
+    await loadDir(path);
   };
 
   const handleSearch = async (q: string) => {
@@ -1520,26 +1571,12 @@ function FileExplorerBody({ project, onOpenFile, activeFilePath, isMobile = fals
   const rootLoading = !dirCache.has('') && loadingDirs.has('');
 
   const mobileEntries = useMemo((): FileEntry[] => {
-    const entries = dirCache.get(mobileDir);
-    if (!entries) return [];
+    // Показ доверяет mobileList как есть (сверка пути — в loadDir): без этого
+    // доверия мутация «без сверки пути» не краснела бы тестом гонки (П4)
+    const entries = mobileList ? mobileList.entries : dirCache.get(mobileDir) ?? [];
     const sorted = sortEntries(entries, sortMode);
     return onlyChanged && isRepo ? sorted.filter(passesChangedFilter) : sorted;
-  }, [dirCache, mobileDir, sortMode, onlyChanged, isRepo, passesChangedFilter]);
-
-  const breadcrumbs = useMemo(() => {
-    const crumbs: { label: string; path: string }[] = [{ label: 'Файлы', path: '' }];
-    if (mobileDir) {
-      const parts = mobileDir.split('/').filter(Boolean);
-      let acc = '';
-      for (const part of parts) {
-        acc = acc ? `${acc}/${part}` : part;
-        // Корень vault заметок в UI называется «Заметки», а не «notes»
-        const label = normPath(acc) === 'notes' ? 'Заметки' : part;
-        crumbs.push({ label, path: acc });
-      }
-    }
-    return crumbs;
-  }, [mobileDir]);
+  }, [mobileList, dirCache, mobileDir, sortMode, onlyChanged, isRepo, passesChangedFilter]);
 
   const mobileDirLoading = !dirCache.has(mobileDir) && loadingDirs.has(mobileDir);
 
@@ -1835,10 +1872,40 @@ function FileExplorerBody({ project, onOpenFile, activeFilePath, isMobile = fals
         onChange={e => handleUploadFiles(e.target.files)}
       />
 
-      {/* Строка поиска — разворачивается кнопкой-лупой из шапки. Поле, отступы и
-          кнопка закрытия — те же, что в «Документации»: одинаковый жест должен и
-          выглядеть одинаково */}
-      {searchOpen && (
+      {/* Путь сверху (screens-project.md «files»): «на уровень вверх» и путь
+          моноширинным. Глубокого дерева с отступами нет — проход по папкам;
+          на уровень вверх в корне неактивна. Хвост R-P4 п.4: isMobile передаётся
+          явно — тач-цель 40 (TB.iconHitMobile) не зависит от эвристики ширины окна
+          внутри IconButton (useIsMobile) */}
+      {isMobile && searchResults === null && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 2, padding: '0 8px 4px', flexShrink: 0 }}>
+          <IconButton
+            size="sm"
+            isMobile
+            title="На уровень вверх"
+            disabled={mobileDir === ''}
+            onClick={() => {
+              const i = mobileDir.lastIndexOf('/');
+              void enterMobileDir(i < 0 ? '' : mobileDir.slice(0, i));
+            }}
+          >
+            <ArrowUp size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+          </IconButton>
+          <span
+            title={mobileDir ? mobileDir.split('/').join(' / ') : 'Файлы'}
+            style={{
+              flex: 1, minWidth: 0, fontFamily: FONT.mono, fontSize: 12.5,
+              color: C.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            }}
+          >
+            {mobileDir ? mobileDir.split('/').filter(Boolean).join(' / ') : 'Файлы'}
+          </span>
+        </div>
+      )}
+
+      {/* Поиск файла: на мобиле поле постоянное (макет «files» — top панели),
+          на десктопе разворачивается кнопкой-лупой в шапке */}
+      {(searchOpen || isMobile) && (
         <div style={{
           flexShrink: 0, display: 'flex', alignItems: 'center', gap: SP.xs,
           padding: `${SP.xs}px ${SP.md}px ${SP.sm}px`, borderBottom: `1px solid ${C.border}`,
@@ -1852,50 +1919,21 @@ function FileExplorerBody({ project, onOpenFile, activeFilePath, isMobile = fals
               onChange={handleSearch}
               placeholder="Поиск по файлам"
               autoFocus
-              style={{ height: 30, fontSize: FS.sm, paddingLeft: 28 }}
+              style={{ height: isMobile ? 40 : 30, fontSize: FS.sm, paddingLeft: 28 }}
             />
           </div>
-          <IconButton size="sm" title="Закрыть поиск (Esc)" onClick={() => { handleSearch(''); setSearchOpen(false); }}>
-            <X size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
-          </IconButton>
+          {/* Хвост R-P4 п.5: на мобиле поле постоянное (условие выше — isMobile),
+              кнопка закрытия на него не действует — скрыта на мобиле; на десктопе
+              сворачивает поле, открытое кнопкой-лупой */}
+          {!isMobile && (
+            <IconButton size="sm" title="Закрыть поиск (Esc)" onClick={() => { handleSearch(''); setSearchOpen(false); }}>
+              <X size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
+            </IconButton>
+          )}
         </div>
       )}
       {uploadError && (
         <div style={{ padding: '0 12px 6px', fontSize: 12, color: C.dangerText, fontFamily: FONT.sans, flexShrink: 0 }}>{uploadError}</div>
-      )}
-
-      {/* Хлебные крошки — только мобила, когда поиск неактивен */}
-      {isMobile && searchResults === null && (
-        <div style={{
-          display: 'flex', alignItems: 'center', gap: 2,
-          padding: '0 10px 8px',
-          overflowX: 'auto', whiteSpace: 'nowrap',
-          scrollbarWidth: 'none',
-        }}>
-          {breadcrumbs.map((crumb, i) => {
-            const isLast = i === breadcrumbs.length - 1;
-            return (
-              <span key={crumb.path} style={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
-                {i > 0 && (
-                  <span style={{ color: C.textMuted, fontSize: 13, padding: '0 2px', userSelect: 'none' }}>›</span>
-                )}
-                <span
-                  onClick={isLast ? undefined : () => enterMobileDir(crumb.path)}
-                  style={{
-                    fontFamily: i === 0 ? FONT.sans : FONT.mono,
-                    fontSize: 12.5,
-                    fontWeight: isLast ? 700 : 600,
-                    color: isLast ? C.accent : C.textSecondary,
-                    background: 'none', border: 'none',
-                    padding: '6px 6px', borderRadius: R.md,
-                    cursor: isLast ? 'default' : 'pointer',
-                    minHeight: 32, display: 'flex', alignItems: 'center',
-                  }}
-                >{crumb.label}</span>
-              </span>
-            );
-          })}
-        </div>
       )}
 
       {/* Tree / список папки / результаты поиска */}
@@ -1915,7 +1953,14 @@ function FileExplorerBody({ project, onOpenFile, activeFilePath, isMobile = fals
           )
         ) : isMobile ? (
           mobileDirLoading ? (
-            <div style={{ padding: '24px 12px', color: C.textMuted, fontSize: 13, textAlign: 'center', fontFamily: FONT.mono }}>Загрузка…</div>
+            // Скелеты 56 (макет «files», состояние загрузки) — шесть строк ритма списка
+            <div aria-label="Загрузка" style={{ padding: '4px 8px' }}>
+              {Array.from({ length: 6 }, (_, i) => (
+                <div key={i} style={{ height: ROW_MOBILE, display: 'flex', alignItems: 'center' }}>
+                  <SkeletonRow lines={2} isMobile />
+                </div>
+              ))}
+            </div>
           ) : dirErrors.has(mobileDir) && !dirCache.has(mobileDir) ? (
             // Мобильная папка не загрузилась — error вместо «Папка пуста».
             // Не сносим уже отрисованные данные, если они в кэше (фоновый фейл reload через SignalR)

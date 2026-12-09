@@ -16,7 +16,8 @@ import type { LayerReducer } from '../../lib/presets';
 import { api, type ModelTiers } from '../../lib/api';
 import { cloneLayer, newPresetId } from '../../lib/specialties';
 import { loadModels, modelLabel, providerLabel, modelProvider, type ModelOption } from '../../lib/models';
-import { C, FS, R, SP } from '../../lib/design';
+import { C, FS, R, SP, TB } from '../../lib/design';
+import { useIsMobile } from '../../lib/breakpoints';
 import { showToast } from '../../lib/toast';
 import type { AppSettings } from '../../types';
 import { EffectiveLine } from '../../components/EffectiveLine';
@@ -344,10 +345,13 @@ function CtxMenu({ users, contextUserId, onPick, onClose }: {
 }
 
 function MenuBtn({ active, label, onClick }: { active: boolean; label: string; onClick: () => void }) {
+  // Пункт меню — тач-цель на мобиле (каркас Г: ≥40), хвост ревью 46b2e5b6
+  const isMobile = useIsMobile();
   return (
     <button type="button" onClick={onClick} style={{
       display: 'block', width: '100%', textAlign: 'left', font: 'inherit', fontSize: FS.sm,
       padding: '7px 10px', borderRadius: R.md, cursor: 'pointer',
+      minHeight: isMobile ? TB.iconHitMobile : undefined,
       background: active ? C.bgSelected : 'transparent',
       color: active ? C.textHeading : C.textPrimary, border: 'none',
     }}>{label}</button>

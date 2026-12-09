@@ -33,9 +33,11 @@ import { EmptyState } from '../../../components/ui/EmptyState';
 import { Notice } from '../../../components/ui/Notice';
 import { PillSwitch } from '../../../components/ui/PillSwitch';
 import { ICON_SIZE, ICON_STROKE } from '../../../components/ui/icons';
+import { plural } from '../../../lib/plural';
 import { WikiEmpty } from './WikiEmpty';
 import { WikiPageView } from './WikiPageView';
 import { WikiSectionTree } from './WikiSectionTree';
+import { useWikiRailCounts } from './useWikiRailCounts';
 import { panelTabs, PanelHead, ReplacementDot, WikiDrawer, WikiPanelBody } from './WikiUnifiedChrome';
 import { WIKI_SUBTABS, wikiSubTabIcon, WikiSubTabStub, type WikiSubTabId } from './wikiTabs';
 import { PAGE_STATUS, PAGE_TYPE, sectionPrefix, wikiErrorText } from './wikiLabels';
@@ -228,6 +230,9 @@ export function WikiTab({ unified = false, treeHost = null, drawerTree, onSectio
 } = {}) {
   const enabled = useFeature(FLAGS.llmWiki);
   const isMobile = useIsMobile();
+  // Число входящих для карточки на мобиле (Х6): хук запрашивает числа только
+  // когда включён (мобильный экран + флаг) — на десктопе рельса живёт в NotesPage
+  const inboxCount = useWikiRailCounts(null, enabled && isMobile).inbox;
   const tree = useWikiTree();
   // Запрос «Открыть хронику» из шапки чата (OPEN-1) — в сторе вики до нашего монтирования
   const openReq = useWikiOpenRequest();
@@ -546,6 +551,35 @@ export function WikiTab({ unified = false, treeHost = null, drawerTree, onSectio
             </span>
           </div>
           {errorBanner}
+          {/* Карточка входящих (Х6, макет hub.html#wiki): «пакеты ждут приёмки»
+              карточкой наверху, а не отдельной вкладкой — на телефоне главное
+              действие одно: «Разобрать» открывает панель «Решения» */}
+          {inboxCount != null && inboxCount > 0 && (
+            <div
+              data-testid="wiki-inbox-card"
+              style={{
+                margin: `0 ${SP.sm}px`, padding: SP.md, flexShrink: 0,
+                background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: R.lg,
+                display: 'flex', flexDirection: 'column', gap: SP.sm,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm }}>
+                <b style={{
+                  flex: 1, minWidth: 0, fontFamily: FONT.sans, fontSize: FS.base,
+                  fontWeight: 600, color: C.textHeading,
+                }}>
+                  {inboxCount} {plural(inboxCount, 'пакет', 'пакета', 'пакетов')} ждут приёмки
+                </b>
+                <Button variant="primary" size="md" style={{ minHeight: 40, flexShrink: 0 }}
+                  onClick={() => { setPanelTab('inbox'); setDrawer('panel'); }}>
+                  Разобрать
+                </Button>
+              </div>
+              <div style={{ fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.45 }}>
+                Хранитель предлагает правки страниц — разберите пакет на приёмке.
+              </div>
+            </div>
+          )}
           {centerPane}
           {drawer === 'tree' && (
             <WikiDrawer side="left" label="Дерево разделов" id={DRAWER_TREE_ID} onClose={() => setDrawer(null)}>

@@ -102,7 +102,8 @@ describe('список задач: перерисовки и окно «Гото
     const project = { id: 'p1', name: 'P' } as never;
     await act(async () => {
       root.render(createElement(TasksPanel, {
-        project, selectedTaskId: null, onSelect: () => {}, isMobile: true,
+        // Слой TaskCard/окна — десктопная раскладка: мобильный список (Х3) — TaskMobileRow
+        project, selectedTaskId: null, onSelect: () => {}, isMobile: false,
       }));
     });
     await act(async () => { await Promise.resolve(); });
@@ -167,7 +168,8 @@ describe('список задач: перерисовки и окно «Гото
     const projectsById = new Map();   // стабильная ссылка, как у useMemo вызывающего
     const render = (onOpenTask: (t: Task) => void) => act(async () => {
       root.render(createElement(TaskBoard, {
-        tasks, columns: DEFAULT_BOARD_COLUMNS, projectsById, onOpenTask, isMobile: true,
+        // Мемоизация BoardCard — десктопная доска: мобильная (Х3) без DnD, одна колонка
+        tasks, columns: DEFAULT_BOARD_COLUMNS, projectsById, onOpenTask, isMobile: false,
       }));
     });
     await render(() => {});

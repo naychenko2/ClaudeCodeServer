@@ -23,7 +23,8 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { MediaBlock, personalSaveDir, type MediaItem } from '../MediaBlock';
 import { ChatProjectContext, ChatSessionContext } from '../contexts';
 import type { ProjectRoleView } from '../../../types';
-import { installFakeDom, uninstallFakeDom, mount, textNodes, reactProps } from './fakeDom';
+import { installFakeDom, uninstallFakeDom, mount, textNodes, reactProps, findNodeByAttr } from './fakeDom';
+import { IMAGE_HASH_PREFIX } from '../../../lib/tabStack';
 // Конец цепочки личной записи (Ф-8): request() мокнут, цепка api → personalFilesBase настоящая
 // (тот же образец, что features/files/__tests__/personalFiles.test.ts); цепочка проходит
 // через компонент (MediaBlock → api), не через прямой вызов filesApi
@@ -182,6 +183,56 @@ describe('MediaBlock: «Сохранить в Личное» в личном ч�
     const bodyJson = JSON.parse(init.body) as { url: string; path: string };
     expect(bodyJson.url).toBe('https://fal.media/img.png');
     expect(bodyJson.path.startsWith('images/'), 'path в теле запроса начинается с медиальной папки').toBe(true);
+    await act(async () => { root.unmount(); });
+  });
+});
+
+// Ч6д: системный back закрывает экран картинки. Экран открывается hash #/image/…, но оверлей
+// держался только на React-state — системный back откатывал hash, а лайтбокс оставался
+// открытым (второй back уводил из чата). Слушатель сверяет адрес со своим экраном (рецепт
+// ReaderMobileScreen): собственная смена (openImageScreen) ставит ровно этот адрес и
+// игнорируется. Мутация «убрать слушатель» (эффект hashchange в MediaBlock) красит кейс.
+describe('MediaBlock: системный back закрывает экран картинки (Ч6д)', () => {
+  afterEach(uninstallFakeDom);
+
+  // У window из fakeDom нет location/history, а matchMedia всегда false: подставляем
+  // управляемый адрес и мобильную раскладку (совпадает только max-width)
+  const stubMobileNav = () => {
+    const win = globalThis.window as unknown as {
+      location: { hash: string };
+      history: { back: () => void };
+      matchMedia: (q: string) => { matches: boolean; addEventListener: () => void; removeEventListener: () => void };
+    };
+    win.location = { hash: '' };
+    win.history = { back: () => {} };
+    win.matchMedia = (q: string) => ({
+      matches: q.includes('max-width'),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+  };
+
+  it('внешняя смена hash (системный back) — лайтбокс закрыт, state синхронен', async () => {
+    installFakeDom();
+    stubMobileNav();
+    const win = globalThis.window as unknown as {
+      location: { hash: string };
+      dispatchEvent: (e: { type: string }) => void;
+    };
+    const { root, container } = mount(
+      createElement(MediaBlock, { m: REMOTE, filename: 'img.png' }),
+    );
+    // Открыли экран: кнопка «Открыть» мобильного ряда действий (на мобиле она есть)
+    const openBtn = findNodeByAttr(container, 'aria-label', 'Открыть');
+    expect(openBtn, 'кнопка «Открыть» на мобиле на месте').toBeTruthy();
+    act(() => { (reactProps(openBtn)!.onClick as () => void)(); });
+    expect(win.location.hash, 'hash экрана картинки поставлен').toBe(IMAGE_HASH_PREFIX + encodeURIComponent(REMOTE.url));
+    // Лайтбокс открыт: портал в body с кнопкой закрытия
+    expect(findNodeByAttr(body(), 'aria-label', 'Закрыть'), 'лайтбокс открыт').toBeTruthy();
+    // Системный back: hash откатился на прежний адрес, пришёл hashchange
+    win.location.hash = '';
+    act(() => { win.dispatchEvent({ type: 'hashchange' }); });
+    expect(findNodeByAttr(body(), 'aria-label', 'Закрыть'), 'лайтбокс закрыт внешним hashchange').toBeNull();
     await act(async () => { root.unmount(); });
   });
 });

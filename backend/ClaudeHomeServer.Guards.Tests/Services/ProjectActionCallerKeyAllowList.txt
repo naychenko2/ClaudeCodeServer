@@ -262,7 +262,11 @@ backend/ClaudeHomeServer/Controllers/ProjectMembersController.cs|6
 # зовётся с TenantId: событие «датасет удалён» (ProjectDeletionService.cs:126, группа
 # user_{notifyOwnerId}) идёт владельцу датасета, а не вызывающему-редактору; строка с id
 # вызывающего из кода ушла — потому 16, а не 17.
-backend/ClaudeHomeServer/Controllers/ProjectsController.cs|16
+# В3 (шторка папки нового проекта): 16→18 — ручка GET folders — личное пространство владельца,
+# не проектное действие (аналог HostFilesController: UserId из sub JWT, ни [ProjectScope], ни ключей
+# хранилищ по нему нет): users.GetById(UserId) — профиль владельца и его среда исполнения,
+# projects.GetByOwner(UserId) — свои корни проектов как разрешённые корни листинга.
+backend/ClaudeHomeServer/Controllers/ProjectsController.cs|18
 # S2d-3e: SessionsController 10→14 — четыре новых входа по id вызывающего в решении о чате:
 # GetAccessible (чтение истории и состава контекста) и GetOwnedVisible (смена собеседника,
 # PUT контекста). id вызывающего входит только в IProjectAccess.ResolveSession /

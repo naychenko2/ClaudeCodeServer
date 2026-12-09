@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { MouseEvent } from 'react';
 import type { Project } from '../../types';
 import { api } from '../../lib/api';
-import { C, FONT, SHADOW } from '../../lib/design';
+import { C, FONT, FS, R, SP } from '../../lib/design';
 import { pluralChats } from './projectUtil';
 import { ProjectIcon } from './ProjectIcon';
 import { ProjectActionsMenu } from './ProjectActionsMenu';
@@ -27,10 +27,14 @@ interface Props {
   onRemoveFromSphere?: (p: Project) => void;
   // Участник покинул проект (карта п.7): вызывающий убирает карточку из списка
   onLeft?: (p: Project) => void;
+  // Проект удалён через шторку действий (мобильная ветка): вызывающий убирает строку
+  onDeleted?: (p: Project) => void;
 }
 
-// Мобильная карточка проекта: плитка + имя (+ меню) + путь + подпись «N чатов · дата».
-export function ProjectCard({ project: p, online, hasActiveSession, activityAt, onOpen, onMove, onEdit, onDelete, onRemoveFromSphere, onLeft }: Props) {
+// Мобильная строка проекта (каркас Г, строка 72 — screens-hub.md «projects»):
+// значок 44, имя с меткой, подпись «N чатов · дата», «⋮» как отдельная цель 40.
+// Фон и разделители рисует контейнер-список в ProjectListPage — строка прозрачна.
+export function ProjectCard({ project: p, online, hasActiveSession, activityAt, onOpen, onMove, onEdit, onDelete, onRemoveFromSphere, onLeft, onDeleted }: Props) {
   const me = useMe();
   const [leaving, setLeaving] = useState(false);
   const [leaveError, setLeaveError] = useState('');
@@ -39,7 +43,6 @@ export function ProjectCard({ project: p, online, hasActiveSession, activityAt, 
   const count = p.sessionCount ?? 0;
   const date = new Date(activityAt ?? p.updatedAt).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
   const openLabel = `${count} ${pluralChats(count)} · ${date}`;
-  const path = p.relativePath || p.rootPath;
 
   // Имя владельца — из данных проекта, как в секции «Участники» (MembersSection:130);
   // нет имени — датив «владельца»
@@ -61,9 +64,8 @@ export function ProjectCard({ project: p, online, hasActiveSession, activityAt, 
     <div
       onClick={() => onOpen(p)}
       style={{
-        display: 'flex', alignItems: 'center', gap: 14, background: C.bgWhite,
-        border: `1px solid ${C.borderLight}`, borderRadius: 16, padding: 14,
-        cursor: 'pointer', boxShadow: SHADOW.card,
+        display: 'flex', alignItems: 'center', gap: SP.md, minHeight: 72,
+        padding: `0 ${SP.md}px`, cursor: 'pointer',
       }}
     >
       <div style={{ position: 'relative', flexShrink: 0 }}>
@@ -73,34 +75,34 @@ export function ProjectCard({ project: p, online, hasActiveSession, activityAt, 
             <span className="pc-pulse" style={{ position: 'absolute', top: 1, right: 1, width: 9, height: 9, borderRadius: '50%', background: C.accent, border: `2px solid ${C.bgMain}`, zIndex: 1 }} />
           </>
         )}
-        <ProjectIcon project={p} size={50} radius={16} />
+        <ProjectIcon project={p} size={44} radius={R.xl} />
       </div>
 
       <div style={{ flex: 1, minWidth: 0 }}>
-        {/* Имя + метка + меню действий */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {/* Метка общего проекта (карта п.6): сразу после имени. Имя и метка в одном
-              flex-обёрнутом span: не влезает — имя сокращается (minWidth: 0), метка
-              остаётся (Badge несёт flexShrink:0). Паттерн — ProjectsWidget/ProjectPalette */}
+        {/* Имя + метка (карта п.6). Имя и метка в одном flex-обёрнутом span: не
+            влезает — имя сокращается (minWidth: 0), метка остаётся (Badge несёт
+            flexShrink:0). Паттерн — ProjectsWidget/ProjectPalette */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <span style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ minWidth: 0, fontSize: 16, fontWeight: 600, color: C.textHeading, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            <span style={{ minWidth: 0, fontSize: FS.lg, fontWeight: 600, color: C.textHeading, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {p.name}
             </span>
             <SharedBadge project={p} currentUserId={me.userId} />
           </span>
           {pinned && <Pin size={13} strokeWidth={2} color={C.accent} style={{ flexShrink: 0 }} aria-label="Закреплён" />}
-          {online && <ProjectActionsMenu project={p} onMove={onMove} onEdit={onEdit} onDelete={onDelete} onRemoveFromSphere={onRemoveFromSphere}
-            onLeave={() => setLeaving(true)} />}
-        </div>
-        {/* Путь */}
-        <div style={{ fontFamily: FONT.mono, fontSize: 11.5, color: C.textMuted, margin: '3px 0 6px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={p.rootPath}>
-          {path}
         </div>
         {/* Подпись: чаты · дата */}
-        <div style={{ fontSize: 12, color: C.textSecondary, fontFamily: FONT.sans }}>
+        <div style={{ fontSize: FS.base, color: C.textSecondary, fontFamily: FONT.sans, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
           {openLabel}
         </div>
       </div>
+
+      {/* «⋮» — отдельная цель 40 справа (мобильная ветка открывает шторку действий) */}
+      {online && (
+        <ProjectActionsMenu project={p} onOpen={onOpen} onMove={onMove} onEdit={onEdit} onDelete={onDelete}
+          onRemoveFromSphere={onRemoveFromSphere} onDeleted={onDeleted}
+          onLeave={() => setLeaving(true)} />
+      )}
     </div>
     {/* Подтверждение выхода (карта п.42): диалог — СИБЛИНГ карточки, не её потомок:
         клик модалки всплывает по React-дереву до onClick карточки и открыл бы проект */}

@@ -1,11 +1,11 @@
-import React, { useState, useRef } from 'react';
-import { AlertTriangle } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import { Eye, EyeOff } from 'lucide-react';
 import type { AuthState } from '../types';
 import { api } from '../lib/api';
 import { OfflineError, invalidateTokenCache } from '../lib/offline';
 import { C, R, FONT, SHADOW } from '../lib/design';
 import { IconField, Toggle, Button, PageCanvas } from '../components/ui';
-import { ICON_SIZE, ICON_STROKE } from '../components/ui/icons';
+import { ICON_STROKE } from '../components/ui/icons';
 
 interface LoginPageProps {
   onConnect: (auth: AuthState) => void;
@@ -81,49 +81,106 @@ export function loginErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : 'Не удалось подключиться к серверу';
 }
 
+// Три вида ошибки входа различаются по строке под кнопкой (В1, screens-onboarding.md):
+// неверная пара, обрыв сети, лимит попыток (429 — с обратным отсчётом).
+type ErrorKind = 'wrong' | 'offline' | 'rate' | 'other';
+
+// Обратный отсчёт в формате м:сс: 27 → «0:27», 65 → «1:05»
+function formatMmSs(total: number): string {
+  const s = Math.max(0, total);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
 export const LoginPage: React.FC<LoginPageProps> = ({ onConnect }) => {
   const serverUrl = window.location.origin;
   const [username, setUsername] = useState(() => localStorage.getItem('cc_username') || '');
   const [password, setPassword] = useState('');
   const [remember, setRemember] = useState(() => !!localStorage.getItem('cc_token'));
+  const [showPass, setShowPass] = useState(false);
   const [pageState, setPageState] = useState<PageState>('idle');
+  const [errorKind, setErrorKind] = useState<ErrorKind | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
+  // 429: сколько секунд осталось до следующей попытки (время из Retry-After, без него — 30)
+  const [rateLeft, setRateLeft] = useState(0);
 
   // Refs для навигации с клавиатуры: логин → пароль → тумблер → вход
   const passwordRef = useRef<HTMLInputElement>(null);
   const toggleRef = useRef<HTMLDivElement>(null);
 
+  // Гонка двух вызовов (двойной тап «Войти» или Enter + тап): single-flight —
+  // пока запрос в полёте, повторный тап отбрасывается, запрос уходит один.
+  // Отдельная страховка от устаревшего ответа не нужна: при inFlight вторая
+  // попытка не стартует вовсе, так что «первый» ответ всегда и есть последний.
+  const inFlightRef = useRef(false);
+
+  // Обратный отсчёт 429: один interval с функциональным апдейтером — каждое
+  // тикание уменьшает остаток независимо от того, когда React отрендерит
+  // обновление; interval живёт от начала отсчёта до нуля
+  const rateActive = rateLeft > 0;
+  useEffect(() => {
+    if (!rateActive) return;
+    const id = setInterval(() => setRateLeft(p => (p <= 1 ? 0 : p - 1)), 1000);
+    return () => clearInterval(id);
+  }, [rateActive]);
+
+  // Отсчёт дошёл до нуля: кнопка разблокирована, строка лимита гаснет
+  useEffect(() => {
+    if (rateLeft === 0 && errorKind === 'rate') {
+      setPageState('idle');
+      setErrorKind(null);
+      setErrorMessage('');
+    }
+  }, [rateLeft, errorKind]);
+
   const handleConnect = async () => {
+    // Лимит попыток: пока отсчёт не дошёл до нуля, отправка запрещена
+    if (inFlightRef.current || rateLeft > 0) return;
+    inFlightRef.current = true;
     setPageState('loading');
+    setErrorKind(null);
     setErrorMessage('');
     try {
       const result = await api.auth.login(username, password);
-      onConnect(await finishLogin(result, remember, serverUrl));
+      const auth = await finishLogin(result, remember, serverUrl);
+      onConnect(auth);
     } catch (err: unknown) {
-      setErrorMessage(loginErrorMessage(err));
+      const status = (err as { status?: number } | null)?.status;
+      if (status === 429) {
+        // Время лифта — из заголовка Retry-After; нет или не разобрано — 30 с
+        const header = (err as { responseHeaders?: Headers | null } | null)?.responseHeaders;
+        const raw = header?.get?.('Retry-After') ?? '';
+        setRateLeft(Math.max(1, parseInt(raw, 10) || 30));
+        setErrorKind('rate');
+      } else if (err instanceof OfflineError) {
+        // Обрыв сети: текст ошибки, поля остаются целыми
+        setErrorKind('offline');
+        setErrorMessage(loginErrorMessage(err));
+      } else if (status === 401) {
+        setErrorKind('wrong');
+        setErrorMessage('Неверное имя пользователя или пароль.');
+      } else {
+        setErrorKind('other');
+        setErrorMessage(loginErrorMessage(err));
+      }
       setPageState('error');
+    } finally {
+      inFlightRef.current = false;
     }
   };
 
-  const handleRetry = () => {
-    setPageState('idle');
-    setErrorMessage('');
-    handleConnect();
-  };
-
   const isLoading = pageState === 'loading';
-  const isError = pageState === 'error';
-  const isDisabled = isLoading || !username.trim() || !password.trim();
+  const isDisabled = isLoading || rateLeft > 0 || !username.trim() || !password.trim();
 
   return (
     // Тот же дудл-холст, что и у разделов: продукт узнаётся с первого экрана.
-    // Высота — по контенту с минимумом в экран, скролл разрешён: на мобиле
-    // поднятая клавиатура ужимает вьюпорт, и форму нельзя обрезать.
+    // Колонка от ВЕРХА, не карточка по центру (В1): поднятая клавиатура ужимает
+    // вьюпорт, и центрированная форма прячет «Войти» под клавиатурой. Высота —
+    // по контенту с минимумом в экран, скролл разрешён.
     <PageCanvas
       style={{
         height: 'auto', minHeight: '100dvh', overflow: 'auto',
-        alignItems: 'center', justifyContent: 'center',
-        padding: '24px 20px', boxSizing: 'border-box',
+        alignItems: 'center', justifyContent: 'flex-start',
+        padding: '48px 20px 24px', boxSizing: 'border-box',
       }}
     >
       <div style={{ width: '100%', maxWidth: 440 }}>
@@ -147,7 +204,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onConnect }) => {
         </p>
 
         {/* Поля в островной тени. Тень на обёртке, а не на самом поле: у поля
-            box-shadow занят focus-ring'ом, и своя тень его бы затёрла */}
+            box-shadow занят focus-ring'ом, и своя тень его бы затёрла. Высота
+            не задаётся: мобильная ветка IconField и так держит 44, десктопный — 50 */}
         <div style={{ marginBottom: 12, borderRadius: R.xxl, boxShadow: SHADOW.island }}>
           <IconField
             type="text"
@@ -166,10 +224,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onConnect }) => {
           />
         </div>
 
-        {/* Поле: пароль */}
-        <div style={{ marginBottom: 18, borderRadius: R.xxl, boxShadow: SHADOW.island }}>
+        {/* Поле: пароль + кнопка «Показать пароль» целью 40 (поле 44) */}
+        <div style={{ position: 'relative', marginBottom: 18, borderRadius: R.xxl, boxShadow: SHADOW.island }}>
           <IconField
-            type="password"
+            type={showPass ? 'text' : 'password'}
             autoComplete="current-password"
             value={password}
             onChange={setPassword}
@@ -177,6 +235,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onConnect }) => {
             disabled={isLoading}
             mono
             inputRef={passwordRef}
+            // Под кнопку-глаз справа запас: иначе текст пароля заезжает под неё
+            style={{ paddingRight: 50 }}
             onEnter={() => toggleRef.current?.focus()}
             icon={
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
@@ -185,6 +245,20 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onConnect }) => {
               </svg>
             }
           />
+          <button
+            type="button"
+            aria-label={showPass ? 'Скрыть пароль' : 'Показать пароль'}
+            onClick={() => setShowPass(v => !v)}
+            disabled={isLoading}
+            style={{
+              position: 'absolute', right: 3, top: '50%', transform: 'translateY(-50%)',
+              width: 40, height: 40, display: 'flex', alignItems: 'center', justifyContent: 'center',
+              background: 'none', border: 'none', padding: 0, borderRadius: R.lg,
+              cursor: isLoading ? 'default' : 'pointer', color: C.textMuted,
+            }}
+          >
+            {showPass ? <EyeOff size={18} strokeWidth={ICON_STROKE} /> : <Eye size={18} strokeWidth={ICON_STROKE} />}
+          </button>
         </div>
 
         {/* Toggle «Запомнить меня» */}
@@ -209,52 +283,40 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onConnect }) => {
           </span>
         </div>
 
-        {/* Кнопка «Войти» */}
-        {!isError && (
-          <Button
-            variant="primary" size="lg" fullWidth
-            // Островная тень вместо accent-свечения: на форме теперь один
-            // язык подъёма — свечение спорило бы с ним двойным ореолом
-            style={{ boxShadow: SHADOW.island }}
-            loading={isLoading} disabled={isDisabled} onClick={handleConnect}
-            leftIcon={
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M5 12h14M13 6l6 6-6 6" />
-              </svg>
-            }
+        {/* Кнопка «Войти» 48 (мобильная ветка size=lg): видна всегда — ошибки
+            живут строкой под ней, форму не подменяют */}
+        <Button
+          variant="primary" size="lg" fullWidth
+          // Островная тень вместо accent-свечения: на форме теперь один
+          // язык подъёма — свечение спорило бы с ним двойным ореолом
+          style={{ boxShadow: SHADOW.island }}
+          loading={isLoading} disabled={isDisabled} onClick={handleConnect}
+          leftIcon={
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M5 12h14M13 6l6 6-6 6" />
+            </svg>
+          }
+        >
+          {isLoading ? 'Вхожу…' : 'Войти'}
+        </Button>
+
+        {/* Три ошибки строкой под кнопкой: неверная пара, нет связи, лимит
+            попыток. У лимита — обратный отсчёт до нуля, кнопка заперта */}
+        {errorKind && (
+          <div
+            role="alert"
+            style={{
+              marginTop: 12, textAlign: 'center', fontSize: 13, lineHeight: 1.45,
+              color: errorKind === 'rate' ? C.warningText : C.dangerText,
+            }}
           >
-            {isLoading ? 'Вхожу…' : 'Войти'}
-          </Button>
-        )}
-
-        {/* Состояние ошибки */}
-        {isError && (
-          <>
-            <div style={{
-              background: C.dangerBg, border: `1px solid ${C.dangerBorder}`, borderRadius: R.xl,
-              padding: '12px 14px', display: 'flex', alignItems: 'flex-start', gap: 10, marginBottom: 16,
-              boxShadow: SHADOW.island,
-            }}>
-              <span style={{ flexShrink: 0, marginTop: 1, color: C.danger, display: 'flex' }}><AlertTriangle size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} /></span>
-              <span style={{ fontSize: 13.5, color: C.danger, lineHeight: 1.45 }}>
-                {errorMessage}
-              </span>
-            </div>
-            <div style={{ display: 'flex', gap: 10 }}>
-              <Button variant="ghostAccent" fullWidth style={{ boxShadow: SHADOW.island }}
-                onClick={() => { setPageState('idle'); setErrorMessage(''); }}>
-                Изменить данные
-              </Button>
-              <Button variant="primary" fullWidth style={{ boxShadow: SHADOW.island }} onClick={handleRetry}>Повторить</Button>
-            </div>
-          </>
-        )}
-
-        {!isError && (
-          <div style={{ textAlign: 'center', fontSize: 12.5, color: C.textMuted, marginTop: 14 }}>
-            Соединение шифруется end-to-end
+            {errorKind === 'rate' ? `Повторить через ${formatMmSs(rateLeft)}` : errorMessage}
           </div>
         )}
+
+        <div style={{ textAlign: 'center', fontSize: 12.5, color: C.textMuted, marginTop: 14 }}>
+          Соединение шифруется end-to-end
+        </div>
       </div>
     </PageCanvas>
   );

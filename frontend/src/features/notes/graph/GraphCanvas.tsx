@@ -18,7 +18,7 @@ interface View { k: number; tx: number; ty: number }
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-export function GraphCanvas({ api, display, selectedId, focusId, colors, onSelectNode, redrawKey }: {
+export function GraphCanvas({ api, display, selectedId, focusId, colors, onSelectNode, redrawKey, viewOnly }: {
   api: SimApi;
   display: GraphSettings['display'];
   selectedId: string | null;
@@ -26,6 +26,9 @@ export function GraphCanvas({ api, display, selectedId, focusId, colors, onSelec
   colors: ThemeColors;
   onSelectNode: (id: string) => void;
   redrawKey: unknown;   // смена значения = перерисовать (цвета/радиусы узлов пересчитаны снаружи)
+  // Только просмотр (мобильный хаб): без перетаскивания узлов и щипка;
+  // тап по узлу (цель 40) открывает заметку
+  viewOnly?: boolean;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -37,8 +40,8 @@ export function GraphCanvas({ api, display, selectedId, focusId, colors, onSelec
   const fitRef = useRef<() => void>(() => {});
 
   // Пропсы в ref: draw loop живёт в mount-эффекте и читает всегда свежие значения
-  const propsRef = useRef({ display, selectedId, focusId, onSelectNode });
-  useEffect(() => { propsRef.current = { display, selectedId, focusId, onSelectNode }; });
+  const propsRef = useRef({ display, selectedId, focusId, onSelectNode, viewOnly });
+  useEffect(() => { propsRef.current = { display, selectedId, focusId, onSelectNode, viewOnly }; });
 
   // Резолвленные цвета темы для canvas (var(--…) он не понимает)
   const themeRef = useRef({ border: '#ccc', accent: '#D97757', text: '#666', muted: '#999', ghostFill: '#eee' });
@@ -258,7 +261,7 @@ export function GraphCanvas({ api, display, selectedId, focusId, colors, onSelec
 
     type Drag =
       | { kind: 'node'; node: SimNode; startX: number; startY: number; moved: boolean }
-      | { kind: 'pan'; startX: number; startY: number; tx0: number; ty0: number };
+      | { kind: 'pan'; startX: number; startY: number; tx0: number; ty0: number; moved: boolean };
     let drag: Drag | null = null;
     let pinch: { d0: number; k0: number; mx0: number; my0: number; tx0: number; ty0: number } | null = null;
     const pointers = new Map<number, { x: number; y: number }>();
@@ -267,6 +270,8 @@ export function GraphCanvas({ api, display, selectedId, focusId, colors, onSelec
       canvas.setPointerCapture(e.pointerId);
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (pointers.size === 2) {
+        // viewOnly: второй палец игнорируется — щипка нет (она спорит с прокруткой)
+        if (propsRef.current.viewOnly) { drag = null; return; }
         // Второй палец: гасим pan/drag, входим в pinch
         if (drag?.kind === 'node' && drag.moved) api.dragEnd(drag.node);
         drag = null;
@@ -279,10 +284,18 @@ export function GraphCanvas({ api, display, selectedId, focusId, colors, onSelec
       }
       const { sx, sy } = pos(e.clientX, e.clientY);
       const { wx, wy } = toWorld(sx, sy);
-      const n = pick(wx, wy, (e.pointerType === 'touch' ? 10 : 3) / view.k);
+      // viewOnly: тач-цель узла 40 — допуск выбора вдвое шире обычного (20 в мировых)
+      const slop = (propsRef.current.viewOnly && e.pointerType === 'touch' ? 20 : e.pointerType === 'touch' ? 10 : 3) / view.k;
+      const n = pick(wx, wy, slop);
+      if (propsRef.current.viewOnly) {
+        // viewOnly: узлы не перетаскиваются — один палец панорамирует полотно,
+        // короткий тап выбирает узел под пальцем (на pointerup)
+        drag = { kind: 'pan', startX: e.clientX, startY: e.clientY, tx0: view.tx, ty0: view.ty, moved: false };
+        return;
+      }
       drag = n
         ? { kind: 'node', node: n, startX: e.clientX, startY: e.clientY, moved: false }
-        : { kind: 'pan', startX: e.clientX, startY: e.clientY, tx0: view.tx, ty0: view.ty };
+        : { kind: 'pan', startX: e.clientX, startY: e.clientY, tx0: view.tx, ty0: view.ty, moved: false };
     };
 
     const onPointerMove = (e: PointerEvent) => {
@@ -309,6 +322,9 @@ export function GraphCanvas({ api, display, selectedId, focusId, colors, onSelec
         return;
       }
       if (drag.kind === 'pan') {
+        // Сдвиг более 4px — это панорамирование, а не тап (viewOnly по нему
+        // решает, выбирать ли узел на pointerup)
+        if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 4) drag.moved = true;
         view.tx = drag.tx0 + (e.clientX - drag.startX);
         view.ty = drag.ty0 + (e.clientY - drag.startY);
         canvas.style.cursor = 'grabbing';
@@ -340,6 +356,12 @@ export function GraphCanvas({ api, display, selectedId, focusId, colors, onSelec
       if (drag?.kind === 'node') {
         if (drag.moved) api.dragEnd(drag.node);
         else if (!drag.node.ghost) propsRef.current.onSelectNode(drag.node.id);
+      } else if (drag?.kind === 'pan' && propsRef.current.viewOnly && !drag.moved) {
+        // Короткий тап в режиме просмотра: выбрать узел под пальцем (цель 40)
+        const { sx, sy } = pos(e.clientX, e.clientY);
+        const { wx, wy } = toWorld(sx, sy);
+        const n = pick(wx, wy, 20 / view.k);
+        if (n && !n.ghost) propsRef.current.onSelectNode(n.id);
       }
       drag = null;
       canvas.style.cursor = hoverRef.current ? 'pointer' : 'grab';

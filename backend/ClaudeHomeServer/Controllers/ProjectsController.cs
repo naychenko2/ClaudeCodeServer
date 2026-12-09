@@ -144,6 +144,118 @@ public class ProjectsController(ProjectManager projects, SessionManager sessions
         return Ok(new { parts });
     }
 
+    // ── листинг каталогов хоста для шторки выбора папки нового проекта (шаг В3 мобильного «Нового проекта») ──
+    // Граница: каноническая форма пути обязана лежать в доме владельца (UserHomeResolver) или в корне
+    // одного из его серверных проектов. Гейт — по канонической форме (SafePath.Canonical: сегментный
+    // обход с разыменованием ссылок, «..» к разыменованному каталогу): симлинк наружу канонизируется
+    // в путь наружу → 403; ссылка внутри корней легальна. Лексической нормализации (GetFullPath)
+    // недостаточно: «link/../x» она сносит до разыменования ссылки. Ошибки — с текстом, не 500:
+    // неоднозначный/относительный путь 400, за границей 403, нет папки 404, недоступна 403.
+    [HttpGet("folders")]
+    public IActionResult BrowseFolders([FromQuery] string? path)
+    {
+        var user = users.GetById(UserId);
+        if (user is null) return Unauthorized();
+
+        // Постановка В3: ручка только для владельцев с локальным окружением. У изолированного
+        // папки находятся внутри песочницы (Sandbox:ProjectsRoot), навигация по хосту ему не нужна;
+        // монтирования песочницы видит только его агент (тот же принцип, что у HostFilesController).
+        if (user.ExecutionEnvironment == ExecutionEnvironments.Container)
+            return StatusCode(403, new { error = "Листинг папок хоста доступен только локальным пользователям" });
+
+        var home = homes.Resolve(user);
+        if (home is null)
+            return BadRequest(new { error = UserHomeResolver.NotConfiguredMessage(user.ExecutionEnvironment) });
+
+        // Разрешённые корни: дом владельца + корни его серверных проектов — корни могут лежать вне
+        // дома (override домашней папки или ручной выбор при создании). Тот же набор, из которого
+        // создание проекта выбирает папку (Create/SetDevice → ResolveServerRoot), поэтому папка,
+        // которую создание проекта примет, листингом уже достижима.
+        // Корень, который канонизовать не удалось (цикл ссылок на пути корня), пропускается с
+        // предупреждением: он недостижим из листинга в любом случае (гейт такой путь отколет
+        // 403), а отказ всей ручки из-за одного битого корня превращал бы один битый проект
+        // в отказ листинга у владельца с десятком живых проектов. Если не канонизуется ВСЁ
+        // (включая дом) — гейт ниже отдаёт 403: листать нечего, fail-closed сохранён.
+        var canonicalRoots = new[] { home }.Concat(projects.GetByOwner(UserId)
+                .Where(p => ProjectCapabilities.FilesOnServer(p))
+                .Select(p => p.RootPath))
+            .Select(r => (Raw: r, Canon: SafePath.Canonical(r)))
+            .ToList();
+        foreach (var (raw, canon) in canonicalRoots.Where(r => r.Canon is null))
+            logger.LogWarning("Корень {Root} не канонизуется (цикл ссылок?): листинг ограничен остальными корнями", raw);
+        var roots = canonicalRoots.Where(r => r.Canon is not null).Select(r => r.Canon!).ToList();
+
+        string full;
+        if (string.IsNullOrWhiteSpace(path)) full = home;
+        else
+        {
+            // NUL в пути: ни один syscall его не примет, а .NET на GetFullPath/Canonical
+            // с NUL на Unix бросает — отказ раньше с текстом, не 500.
+            if (path.Contains('\0'))
+                return BadRequest(new { error = "Путь содержит недопустимые символы" });
+            // IsPathFullyQualified, а не IsPathRooted: «C:x» (drive-relative) GetFullPath склеит
+            // с cwd процесса — неоднозначная форма; границу держит гейт, но отказ раньше чище.
+            if (!Path.IsPathFullyQualified(path))
+                return BadRequest(new { error = "Путь должен быть абсолютным" });
+            full = Path.GetFullPath(path);
+        }
+
+        // Гейт: каноническая форма запрошенного пути внутри одного из корней (или равна ему).
+        // Сравнение по правилам ФС хоста (SafePath.ComparisonFor): на Linux «/tmp/A/proj» и
+        // «/tmp/a/proj» — разные каталоги, ignore-case пропустил бы соседа по регистру (S8, SafePath.cs);
+        // на Windows игнор регистра соответствует ФС.
+        var canonicalPath = SafePath.Canonical(full);
+        if (canonicalPath is null)
+            return StatusCode(403, new { error = "Путь не удалось безопасно разобрать (возможен цикл ссылок)" });
+        if (!roots.Any(r => WithinRoot(canonicalPath, r)))
+            return StatusCode(403, new { error = "Доступен только дом владельца и корни его проектов" });
+
+        if (!Directory.Exists(full)) return NotFound(new { error = "Папка не найдена" });
+
+        // Только директории верхнего уровня. ReparsePoint-записи (символьные ссылки, монтирования)
+        // в выдачу не раскрываем: их содержимое за границей листинг не показывает, а вход в них
+        // решает канонический гейт отдельно. IgnoreInaccessible=false: недоступный сам каталог —
+        // честный 403 из постановки, а не [] , который легко принять за «папка пуста»;
+        // перечисление верхнего уровня прав на записи-детей не требует. DirectoryNotFoundException —
+        // папку снесли между Exists и листингом (гонка): тот же отказ, что у не найденной заранее.
+        List<object> entries;
+        try
+        {
+            entries = Directory.EnumerateDirectories(full, "*", new EnumerationOptions
+                {
+                    AttributesToSkip = FileAttributes.ReparsePoint,
+                    IgnoreInaccessible = false,
+                })
+                .Select(d => (Name: Path.GetFileName(d), Path: Path.GetFullPath(d)))
+                .OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(e => (object)new { name = e.Name, path = e.Path })
+                .ToList();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return StatusCode(403, new { error = "Каталог недоступен" });
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return NotFound(new { error = "Папка не найдена" });
+        }
+
+        return Ok(entries);
+    }
+
+    // «Внутри корня или равен ему» по канонической форме (SafePath.Canonical: «/», NFC, регистр сохранён).
+    // Не UserHomeResolver.IsInside: он всегда ignore-case — на Linux пропустил бы соседа по регистру;
+    // не SafePath.Join: тот для абсолютных путей неприменим (документированная ловушка второго аргумента).
+    private static bool WithinRoot(string canonicalPath, string canonicalRoot)
+    {
+        var comparison = SafePath.ComparisonFor(OperatingSystem.IsWindows());
+        var root = canonicalRoot.TrimEnd('/'); // каноническая форма дисков «c:/» — без трейлинга «c:»
+        var path = canonicalPath.TrimEnd('/');
+        if (root.Length == 0) return false; // корень «/» домом владельца не бывает — fail-closed
+        return path.Equals(root, comparison)
+            || canonicalPath.StartsWith(root + "/", comparison);
+    }
+
     // ── детская граница чтения проектов (Б21, ADR-041 ред. 8, решение 84) ──────────
     // Ребёнку открыты ровно список и карточка: «док проектов» ребёнка — штатный док с фильтром
     // «свои проекты-предметы» (решение 84), поэтому DTO тот же взрослый, новых полей нет.

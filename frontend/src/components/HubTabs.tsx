@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Activity, Book, BriefcaseBusiness, Calendar, Columns3, Folder, House, MessageCircle, Puzzle, Users } from 'lucide-react';
+import { Activity, Book, BriefcaseBusiness, Calendar, Columns3, Ellipsis, Folder, House, MessageCircle, Puzzle, Users } from 'lucide-react';
 import { PillSwitch } from './Toolbar';
 import { useModules } from '../lib/modules';
 import { isSubsystemEnabled } from '../lib/subsystems';
@@ -13,10 +13,10 @@ export * from './hubTabsModel';
 
 // Подписи разделов (единый источник для таббара и overflow-меню «Разделы»)
 export const TAB_LABELS: Record<HubTab, string> = {
-  home: 'Домой', chats: 'Чаты', wall: 'Стена', projects: 'Проекты', calendar: 'Календарь',
+  home: 'Домой', chats: 'Чаты', wall: 'Стена', modules: 'Модули', projects: 'Проекты', calendar: 'Календарь',
   personas: 'Персоны', specialties: 'Специальности', knowledge: 'Знания',
   notifications: 'Уведомления',
-  telemetry: 'Телеметрия',
+  telemetry: 'Телеметрия', more: 'Ещё',
 };
 
 // Иконки фиксированных разделов (lucide-react, Feather-стиль). Подсистемные вкладки
@@ -25,6 +25,7 @@ export const TAB_ICONS: Record<HubTab, ReactNode> = {
   home: <House size={18} strokeWidth={2} />,
   chats: <MessageCircle size={18} strokeWidth={2} />,
   wall: <Columns3 size={18} strokeWidth={2} />,
+  modules: <Puzzle size={18} strokeWidth={2} />,
   projects: <Folder size={18} strokeWidth={2} />,
   calendar: <Calendar size={18} strokeWidth={2} />,
   personas: <Users size={18} strokeWidth={2} />,
@@ -32,13 +33,15 @@ export const TAB_ICONS: Record<HubTab, ReactNode> = {
   knowledge: <Book size={18} strokeWidth={2} />,
   notifications: <MessageCircle size={18} strokeWidth={2} />,
   telemetry: <Activity size={18} strokeWidth={2} />,
+  more: <Ellipsis size={18} strokeWidth={2} />,
 };
 
 // Разделы, которые НЕ получают вкладку даже когда активны: вход к ним живёт
 // не в таббаре, а в шапке — логотип «Домой», колокольчик «Уведомления», меню
-// аватара «Знания», «Специальности» и «Аналитика токенов». Всплывающая только внутри раздела
+// аватара «Знания», «Специальности» и «Аналитика токенов»; «Модули» — в группе
+// «Рабочее место» экрана «Ещё». Всплывающая только внутри раздела
 // вкладка-призрак сбивает с толку: набор таббара скачет от того, где ты находишься.
-const TABLESS: HubTab[] = ['home', 'notifications', 'knowledge', 'specialties', 'telemetry'];
+const TABLESS: HubTab[] = ['home', 'notifications', 'knowledge', 'specialties', 'telemetry', 'more', 'modules'];
 
 // Подпись/иконка вкладки любого вида (подсистемная — из манифеста). Нужны и
 // таббару, и скрытому эталону замера в HubHeader.

@@ -3,11 +3,11 @@
 // Клик по элементу обзора открывает анализ с применённым контекстом. Все суммы —
 // в токенах, $ не показывается нигде; fal.ai — счётчик генераций.
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Users, X } from 'lucide-react';
+import { MoreHorizontal, Users, X } from 'lucide-react';
 import type { SpendCardRow, SpendOverviewResponse } from './types';
 // Стор режима токенов — из кита, не относительным импортом: относительный импорт
 // собрал бы вторую копию модульного состояния в remote-чанке spend (дефект D1).
-import { api, C, FONT, ISLAND, R, SHADOW, SP, Z, CONTENT_MAX_W, MOBILE_MAX, TABLET_MAX, useIsMobile, useWindowWidth, IconButton, MiniSegment, Notice, PillSwitch, saveSpendTokenMode, useSpendTokenMode } from 'aihome_shell/kit';
+import { api, C, FONT, FS, ISLAND, R, SHADOW, SP, Z, CONTENT_MAX_W, MOBILE_MAX, TABLET_MAX, useIsMobile, useWindowWidth, IconButton, MiniSegment, MobileSheet, MobileToolbarHeader, Notice, PillSwitch, SegmentedControl, saveSpendTokenMode, useSpendTokenMode, ICON_SIZE } from 'aihome_shell/kit';
 import { SPEND_PERIODS, periodRange, fmtDate, type SpendLevel } from './spendModel';
 import { spendQuery, type SpendFilter, type SpendOpenContext, type SpendTokenMode } from '../../lib/spendContract';
 import { SkelBlock, LoadError, WindowBadge, Chip } from './spendUi';
@@ -82,6 +82,9 @@ export function SpendScreen({ ctx, isAdmin, sharedOwner = false, sharedMember = 
   // прежнее значение — здесь только объясняем отказ тостом. На время PUT переключатель
   // приглушён и не нажимается (макет §3): повторный клик во время записи невозможен.
   const [modeSaving, setModeSaving] = useState(false);
+  // Мобильная шторка «⋯»: вид раздела, скоуп и режим токенов — всё, что не влезло
+  // в шапку 56 каркаса Г (screens-hub.md «Расход»: «Полные / Эффективные» — в «⋯»)
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const onModeChange = useCallback((v: SpendTokenMode) => {
     setModeSaving(true);
     saveSpendTokenMode(v)
@@ -207,36 +210,32 @@ export function SpendScreen({ ctx, isAdmin, sharedOwner = false, sharedMember = 
       Аналитика токенов
     </span>
   );
-  const screenSeg = (
-    <MiniSegment
-      value={st.screen}
-      options={[
-        { value: 'overview' as const, label: 'Обзор' },
-        { value: 'analysis' as const, label: st.filters.length ? `Анализ · ${st.filters.length}` : 'Анализ' },
-      ]}
-      onChange={v => patch({ screen: v })}
-    />
-  );
-  const scopeSeg = isAdmin && (
-    <MiniSegment
-      value={st.scope}
-      options={[{ value: 'mine' as const, label: 'Мои' }, { value: 'all' as const, label: 'Все' }]}
-      onChange={v => {
-        // Уход из «Все»: уровень и фильтр «пользователь» вне admin-скоупа невалидны
-        setSt(prev => ({
-          ...prev, scope: v, levels: null, selKey: null,
-          filters: v === 'all' ? prev.filters : prev.filters.filter(f => f.dim !== 'user'),
-        }));
-      }}
-    />
-  );
-  const periodSeg = (
-    <MiniSegment
-      value={st.day ? '' : st.period}
-      options={SPEND_PERIODS.map(p => ({ value: p.key, label: (isMobile || isTablet) && p.key === 'q' ? '90 д' : p.label }))}
-      onChange={v => patch({ period: v, day: null, selKey: null })}
-    />
-  );
+  // Мобильные сегменты — SegmentedControl каркаса Г (цель 40, mobileTargets §7):
+  // компактный MiniSegment (~22px) на таче не годится. Десктоп и планшет — прежний.
+  const seg = <T extends string,>(
+    value: T,
+    options: { value: T; label: string }[],
+    onChange: (v: T) => void,
+  ) => isMobile
+    ? <SegmentedControl value={value} options={options} onChange={onChange} isMobile />
+    : <MiniSegment value={value} options={options} onChange={onChange} />;
+  const screenSeg = seg(st.screen, [
+    { value: 'overview' as const, label: 'Обзор' },
+    { value: 'analysis' as const, label: st.filters.length ? `Анализ · ${st.filters.length}` : 'Анализ' },
+  ], v => patch({ screen: v }));
+  const scopeSeg = isAdmin && seg(st.scope, [
+    { value: 'mine' as const, label: 'Мои' },
+    { value: 'all' as const, label: 'Все' },
+  ], v => {
+    // Уход из «Все»: уровень и фильтр «пользователь» вне admin-скоупа невалидны
+    setSt(prev => ({
+      ...prev, scope: v, levels: null, selKey: null,
+      filters: v === 'all' ? prev.filters : prev.filters.filter(f => f.dim !== 'user'),
+    }));
+  });
+  const periodSeg = seg(st.day ? '' : st.period,
+    SPEND_PERIODS.map(p => ({ value: p.key, label: (isMobile || isTablet) && p.key === 'q' ? '90 д' : p.label })),
+    v => patch({ period: v, day: null, selKey: null }));
   // Срез одного дня — чип-напоминание с крестиком прямо в шапке
   const dayChip = st.day && (
     <Chip filter maxW={isTablet ? '100%' : undefined} onClick={() => patch({ day: null, selKey: null })} title="Срез одного дня — нажмите, чтобы вернуть период">
@@ -276,27 +275,29 @@ export function SpendScreen({ ctx, isAdmin, sharedOwner = false, sharedMember = 
 
   // Планшет: шапка в один ряд не помещается — два ряда, «где я и куда уйти» сверху,
   // настройки среза снизу. Крестик — тач-кнопка 40×40 вместо 26px хит-бокса.
-  // Мобиль: три ряда — заголовок с вкладками, настройки среза, режим во всю ширину.
+  // Мобиль (хаб Г): шапка 56 с «назад» и «⋯» — вид, скоуп и режим токенов в шторке;
+  // под шапкой — сегменты периода и чип дня (период меняется на месте, не в шторке).
   const header = isMobile ? (
-    <div style={{
-      display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: SP.sm, padding: '8px 12px',
-      background: C.bgInset, borderBottom: `1px solid ${C.borderLight}`,
-    }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 40 }}>
-        {titleEl}
-        {screenSeg}
-        <span style={{ flex: 1 }} />
-        <IconButton size="lg" onClick={onClose} title="Закрыть (Esc)">
-          <X size={18} strokeWidth={2} />
-        </IconButton>
-      </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+    <>
+      <MobileToolbarHeader
+        title="Расход"
+        onBack={onClose}
+        backLabel="Назад в «Ещё»"
+        actions={
+          <IconButton isMobile size="lg" ariaLabel="Настройки раздела" onClick={() => setSettingsOpen(true)}>
+            <MoreHorizontal size={ICON_SIZE.md} strokeWidth={2} />
+          </IconButton>
+        }
+      />
+      <div style={{
+        display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
+        padding: `${SP.sm}px ${SP.lg}px`, background: C.bgInset, borderBottom: `1px solid ${C.borderLight}`,
+      }}>
         {scopeSeg}
         {periodSeg}
         {dayChip}
       </div>
-      <div style={{ display: 'flex' }}>{modeSwitch(true)}</div>
-    </div>
+    </>
   ) : isTablet ? (
     <div style={{
       display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: SP.sm, padding: '8px 12px',
@@ -405,6 +406,30 @@ export function SpendScreen({ ctx, isAdmin, sharedOwner = false, sharedMember = 
           {body}
         </div>
       </div>
+
+      {/* Шторка «⋯» мобильной шапки: вид раздела, скоуп и режим токенов.
+          Портал — рендер внутри острова на позиционирование не влияет */}
+      {settingsOpen && (
+        <MobileSheet onClose={() => setSettingsOpen(false)} defaultHeight="half" title="Настройки">
+          <div style={{ padding: SP.lg, display: 'flex', flexDirection: 'column', gap: SP.lg }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
+              <div style={{ fontSize: FS.xxs, fontWeight: 700, color: C.textMuted, letterSpacing: '0.08em', textTransform: 'uppercase', fontFamily: FONT.sans }}>Раздел</div>
+              {screenSeg}
+            </div>
+            {scopeSeg && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
+                <div style={{ fontSize: FS.xxs, fontWeight: 700, color: C.textMuted, letterSpacing: '0.08em', textTransform: 'uppercase', fontFamily: FONT.sans }}>Чей расход</div>
+                {scopeSeg}
+              </div>
+            )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
+              <div style={{ fontSize: FS.xxs, fontWeight: 700, color: C.textMuted, letterSpacing: '0.08em', textTransform: 'uppercase', fontFamily: FONT.sans }}>Режим подсчёта токенов</div>
+              {modeSwitch(true)}
+              {overview && <WindowBadge days={overview.detailDays} compact />}
+            </div>
+          </div>
+        </MobileSheet>
+      )}
     </div>
   );
 }

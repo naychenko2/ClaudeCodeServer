@@ -24,10 +24,16 @@ import type { CreateExternalKeyInput, ExternalKeyLimits, ExternalKeyRecord, Issu
 // Копирование в буфер (макет, решение #5): navigator.clipboard.writeText; на 1,5 с
 // иконка меняется на Check, цвет — C.successText, title — «Скопировано». Если буфер
 // недоступен, значение остаётся на экране и выделяется вручную — без всплеска ошибки.
-async function copyToClipboard(text: string): Promise<void> {
+// Возвращает факт успеха: галочка ставится только когда writeText прошёл (прецедент:
+// ProviderCard.tsx CopyCommandLink — .then по факту, .catch — без галочки).
+async function copyToClipboard(text: string): Promise<boolean> {
   try {
-    await navigator.clipboard?.writeText(text);
-  } catch { /* буфер недоступен — значение остаётся на экране */ }
+    if (!navigator.clipboard) return false; // буфер недоступен — значение остаётся на экране
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Иконка-копирование в строке адреса и в блоке секрета.
@@ -36,7 +42,8 @@ function CopyIconButton({ text, label, isMobile }: { text: string; label: string
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); }, []);
   const onCopy = async () => {
-    await copyToClipboard(text);
+    // Галочка — по факту успеха: буфер недоступен, «Скопировано» не показываем
+    if (!await copyToClipboard(text)) return;
     setCopied(true);
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => setCopied(false), 1500);
@@ -403,7 +410,8 @@ function CopyKeyButton({ secret }: { secret: string }) {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); }, []);
   const onCopy = async () => {
-    await copyToClipboard(secret);
+    // Галочка — по факту успеха: буфер недоступен, «Скопировано» не показываем
+    if (!await copyToClipboard(secret)) return;
     setCopied(true);
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => setCopied(false), 1500);
@@ -709,7 +717,7 @@ export function ExternalAccessTab({ isMobile }: { isMobile: boolean }) {
   );
 }
 
-// «с 14:02» — время падения движка из ISO-моента (локальные часы браузера).
+// «с 14:02» — время падения движка из ISO-момента (локальные часы браузера).
 function formatSinceTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';

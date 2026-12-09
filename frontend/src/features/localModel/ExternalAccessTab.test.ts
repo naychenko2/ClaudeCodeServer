@@ -489,6 +489,44 @@ describe('вкладка «Доступ»: отзыв и лимиты (c5)', () 
   });
 });
 
+// === 4b. Копирование: галочка ставится по факту успеха (хвост R-Ф6, п.2) ===
+// Прецедент — ProviderCard.tsx CopyCommandLink: .then по факту, .catch — без галочки.
+// В стабе navigator (см. выше) clipboard нет — это и есть «буфер недоступен».
+
+describe('вкладка «Доступ»: копирование адреса', () => {
+  const copyBtn = (host: HTMLElement) =>
+    Array.from(host.querySelectorAll('button'))
+      .find(b => b.getAttribute('aria-label') === 'Скопировать адрес Anthropic') ?? null;
+
+  it('буфер недоступен: клик не показывает «Скопировано» — title остаётся «Скопировать»', async () => {
+    st.keys = [keyRec()];
+    const m = await mountTab(); current = m;
+    const btn = copyBtn(m.host);
+    expect(btn, 'кнопка копирования адреса не найдена').not.toBeNull();
+    await act(async () => { btn!.click(); });
+    await act(async () => { await drainMicrotasks(); });
+    expect(btn!.getAttribute('title')).toBe('Скопировать');
+    expect(bodyText()).not.toContain('Скопировано');
+  });
+
+  it('буфер доступен и writeText прошёл: title «Скопировано», writeText вызван с адресом', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    (globalThis.navigator as unknown as { clipboard?: unknown }).clipboard = { writeText };
+    try {
+      st.keys = [keyRec()];
+      const m = await mountTab(); current = m;
+      const btn = copyBtn(m.host);
+      await act(async () => { btn!.click(); });
+      await act(async () => { await drainMicrotasks(); });
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText.mock.calls[0][0]).toContain('/ext/llm');
+      expect(btn!.getAttribute('title')).toBe('Скопировано');
+    } finally {
+      delete (globalThis.navigator as unknown as { clipboard?: unknown }).clipboard;
+    }
+  });
+});
+
 // === 5. Чистые функции: поллер, сборка снимка, формат ===
 
 describe('createExternalAccessPoller — 30-с опрос вкладки', () => {

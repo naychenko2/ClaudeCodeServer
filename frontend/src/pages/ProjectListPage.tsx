@@ -70,7 +70,9 @@ function useWide(bp = MOBILE_MAX + 1) {
     typeof window !== 'undefined' ? window.matchMedia(`(min-width: ${bp}px)`).matches : true);
   useEffect(() => {
     const mq = window.matchMedia(`(min-width: ${bp}px)`);
-    const h = (e: MediaQueryListEvent) => setWide(e.matches);
+    // Читаем mq.matches, а не e.matches: обработчик может быть вызван без события
+    // (поддельный matchMedia в тестах будит слушателей без аргумента). См. useIsMobile в breakpoints.ts.
+    const h = () => setWide(mq.matches);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- подписка matchMedia: синхронизация при смене порога
     setWide(mq.matches);
     if (mq.addEventListener) mq.addEventListener('change', h); else mq.addListener(h);

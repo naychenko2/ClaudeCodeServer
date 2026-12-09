@@ -1125,6 +1125,14 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
         var entry = GetEntry(session.Id);
         // Ход-решение доставляется мок-адаптеру: SubmittedTurnSeq=0 → номер хода 1
         var adapter = StubAdapter(entry);
+        // Текст доставленного хода ловим на адаптере (R-QA-fc57b013, дельта 2): сквозной
+        // тест утверждает не только метку обсуждения, но и что ход ушёл СВОИМ текстом
+        string? deliveredTurnText = null;
+        adapter.Setup(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+                It.IsAny<int>(), It.IsAny<bool>()))
+            .Callback<string, IReadOnlyList<string>, int, bool, string?>(
+                (text, _, _, _, _) => deliveredTurnText = text)
+            .Returns(Task.CompletedTask);
         SetProcess(entry, adapter.Object);
         SetLastTurnSeq(entry, 1);
         _sut.GetById(session.Id)!.Status = SessionStatus.Working;
@@ -1145,6 +1153,18 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
         var ok = await _sut.RespondTeamEscalationAsync(session.Id, card.EscalationId, "startFeature",
             userId: TestUserId);
         ok.Should().BeTrue();
+        // Текст доставленного хода — СВОЙ, без штабной рамки (R-QA-fc57b013, дельта 2):
+        // прямое указание tasks_start_feature; фразы штабного EscalationResolvedTurn
+        // персона чата без штаба не знает — регресс штабного текста ловится здесь
+        deliveredTurnText.Should().NotBeNull("ход-решение доставлен адаптеру чата");
+        deliveredTurnText.Should().Contain("tasks_start_feature",
+            "ход-решение велит вызвать tasks_start_feature по итогам обсуждения");
+        deliveredTurnText.Should().NotContain("Командная реализация",
+            "штабная рамка чату без штаба не нужна (дефект fc57b013)");
+        deliveredTurnText.Should().NotContain("карточка остановки",
+            "у чата нет ни карточки остановки, ни режима (дефект fc57b013)");
+        deliveredTurnText.Should().NotContain("Продолжай с этого места",
+            "штабная директива «Продолжай» персона без штаба не знает (дефект fc57b013)");
         ((ITeamNotifier)_sut).IsDiscussionTurn(session.Id, 1)
             .Should().BeTrue("ход-решение помечен обсуждающим: исход разбирают на его конце (c2)");
 

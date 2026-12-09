@@ -465,6 +465,134 @@ public class ModelsControllerTests : IClassFixture<TestWebApplicationFactory>
             .Should().Be(HttpStatusCode.NotFound, "чужая сессия не раскрывается");
     }
 
+    // --- Усилие в превью «Сейчас пойдёт» (фича tier-effort, Ш4) ---
+    // Wire-имена: effort (сырое значение из ячейки/Persona.Effort), effortSource
+    // (persona-cell | specialty-cell | persona-effort | null), effortApplied
+    // (единственная подгонка EffortFor — ровно то, что уедет в --effort хода).
+
+    [Fact]
+    public async Task Preview_EffortApplied_EffortForPodnimaetZnachenieYacheiki()
+    {
+        // Провайдер с SupportedEfforts [low, medium, xhigh]: усилие ячейки «max»
+        // подгоняется ближайшим снизу — «xhigh». effort — сырое значение ячейки,
+        // effortApplied — результат той же единственной точки EffortFor.
+        using var factory = new TestWebApplicationFactory
+        {
+            ExtraConfig =
+            {
+                ["LlmProviders:local-test:Models:0:Id"] = "test-effort-model",
+                ["LlmProviders:local-test:SupportedEfforts:0"] = "low",
+                ["LlmProviders:local-test:SupportedEfforts:1"] = "medium",
+                ["LlmProviders:local-test:SupportedEfforts:2"] = "xhigh",
+            },
+        };
+        var admin = factory.CreateAuthenticatedClient();
+        var create = await admin.PostAsJsonAsync("/api/personas", new
+        {
+            name = "Превью усилия",
+            tierStrong = "test-effort-model",
+            effortStrong = "max",
+        });
+        var persona = D(create);
+        var personaId = persona.GetProperty("id").GetString()!;
+
+        var d = D(await admin.GetAsync($"/api/models/preview?place=chat-persona&personaId={personaId}"));
+        d.GetProperty("model").GetString().Should().Be("test-effort-model");
+        d.GetProperty("effort").GetString().Should().Be("max", "сырое значение ячейки персоны");
+        d.GetProperty("effortSource").GetString().Should().Be("persona-cell");
+        d.GetProperty("effortApplied").GetString().Should().Be("xhigh",
+            "EffortFor: ближайший снизу по шкале для SupportedEfforts [low, medium, xhigh]");
+    }
+
+    [Fact]
+    public async Task Preview_EffortYacheikiPersonySileysheEffortPoUmolchaniyu()
+    {
+        // У персоны заданы и ячейка усилия «сильная» («high»), и усилие по умолчанию
+        // («medium»). Превью обязано показывать значение выигравшей ячейки (persona-cell),
+        // а не фолбэк Persona.Effort — иначе мутация «вернуть persona.Effort» прошла бы.
+        var admin = _factory.CreateAuthenticatedClient();
+        var create = await admin.PostAsJsonAsync("/api/personas", new
+        {
+            name = "Ячейка усилия",
+            tierStrong = "persona-opus",
+            effortStrong = "high",
+            effort = "medium",
+        });
+        var persona = D(create);
+        var personaId = persona.GetProperty("id").GetString()!;
+
+        var d = D(await admin.GetAsync($"/api/models/preview?place=chat-persona&personaId={personaId}"));
+        d.GetProperty("model").GetString().Should().Be("persona-opus");
+        d.GetProperty("effort").GetString().Should().Be("high",
+            "усилие выигравшей ячейки, а не усилие по умолчанию персоны");
+        d.GetProperty("effortSource").GetString().Should().Be("persona-cell");
+        d.GetProperty("effortApplied").GetString().Should().Be("high",
+            "модель не известна провайдеру — EffortFor отдаёт значение как есть");
+    }
+
+    [Fact]
+    public async Task Preview_EffortParitetSSessieejSozdannoyPersonoy()
+    {
+        // Паритет (разрез §3 «сверка швов»): превью effort для персоны побайтно равно
+        // Session.Effort, записанному CreatePersonaChatAsync (POST /api/personas/{id}/chats)
+        // в той же конфигурации. Персона с явной моделью и усилием по умолчанию:
+        // резолв отдаёт Persona.Effort (persona-effort) — та же ветка, что у фабрики чатов.
+        var admin = _factory.CreateAuthenticatedClient();
+        var create = await admin.PostAsJsonAsync("/api/personas", new
+        {
+            name = "Паритет усилия",
+            model = "glm-5.2",
+            effort = "high",
+        });
+        var persona = D(create);
+        var personaId = persona.GetProperty("id").GetString()!;
+
+        var chatResp = await admin.PostAsJsonAsync($"/api/personas/{personaId}/chats", new { });
+        var chat = D(chatResp);
+        var sessionEffort = chat.GetProperty("effort").GetString();
+        sessionEffort.Should().Be("high", "фабрика чатов записывает усилие персоны в сессию");
+
+        var d = D(await admin.GetAsync($"/api/models/preview?place=chat-persona&personaId={personaId}"));
+        d.GetProperty("effortSource").GetString().Should().Be("persona-effort");
+        d.GetProperty("effort").GetString().Should().Be(sessionEffort,
+            "превью effort побайтно равно Session.Effort, записанному CreatePersonaChatAsync");
+    }
+
+    [Fact]
+    public async Task Preview_ZamorozhennyChatPokazyvaetZapisannyEffortPosleSmenyNastroek()
+    {
+        // Замороженный чат показывает фактическое записанное Session.Effort, а не
+        // пересчёт из настроек: даже если усилие персоны и её ячейка с тех пор изменились.
+        var admin = _factory.CreateAuthenticatedClient();
+        var create = await admin.PostAsJsonAsync("/api/personas", new
+        {
+            name = "Заморозка усилия",
+            model = "glm-5.2",
+            effort = "high",
+        });
+        var persona = D(create);
+        var personaId = persona.GetProperty("id").GetString()!;
+
+        var chatResp = await admin.PostAsJsonAsync($"/api/personas/{personaId}/chats", new { });
+        var chat = D(chatResp);
+        var chatId = chat.GetProperty("id").GetString()!;
+        chat.GetProperty("effort").GetString().Should().Be("high");
+
+        // Настройки персоны меняются ПОСЛЕ создания чата: усилие по умолчанию и ячейка
+        (await admin.PutAsJsonAsync($"/api/personas/{personaId}", new
+        {
+            effort = "medium",
+            effortStrong = "xhigh",
+        })).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var d = D(await admin.GetAsync($"/api/models/preview?sessionId={chatId}"));
+        d.GetProperty("frozen").GetBoolean().Should().BeTrue("модель чата записана при создании");
+        d.GetProperty("effort").GetString().Should().Be("high",
+            "записанное усилие чата, а не изменившиеся настройки персоны");
+        d.GetProperty("effortSource").GetString().Should().BeNull(
+            "значение — факт сессии, источник текущего резолва не подставляется");
+    }
+
     // --- Переименование и удаление пресетов (спец. блок 6) ---
 
     [Fact]

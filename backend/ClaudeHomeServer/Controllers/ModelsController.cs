@@ -215,6 +215,11 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
                 ? new ModelAssignmentResolver.ModelSourceDetail(session.Model!.Trim(),
                     ModelAssignmentResolver.ModelSource.ExplicitModel,
                     assignments.TierOfModel(session.Model, tenantId, sessionPersona), null, null, chain)
+                    // Усилие (фича tier-effort): фактическое записанное значение чата
+                    // (Session.Effort), без пересчёта из настроек — усилие чата заморожено
+                    // вместе с моделью (ADR-007 §9.1). Источник null: значение — факт сессии,
+                    // а не результат текущего резолва ячеек.
+                    .WithEffort(session.Effort, null)
                 : assignments.Preview(usageKey, null, PersonaSpecialty.None, tenantId, null) with { Chain = chain };
             return Ok(PreviewResponse(cd, frozen, chip: null));
         }
@@ -262,6 +267,13 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
             TierStrong = persona.TierStrong,
             TierMedium = persona.TierMedium,
             TierWeak = persona.TierWeak,
+            // Ячейки усилия (фича tier-effort) — копируются вместе с ячейками моделей:
+            // ExecutorRoute читает матрицы персоны-исполнителя, и без Effort* превью задачи
+            // показывало бы фолбэк Persona.Effort вместо выигравшей ячейки — превью
+            // разошлось бы с реальным запуском.
+            EffortStrong = persona.EffortStrong,
+            EffortMedium = persona.EffortMedium,
+            EffortWeak = persona.EffortWeak,
         };
         return assignments.Preview(LocalActionCatalog.TasksExecutor, effective, effective.Specialty,
             ownerId, task.ModelTier);
@@ -276,7 +288,11 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
 
     // Тело ответа превью: одна точка сериализации для всех контекстов. chip — только
     // для пары (personaId, sessionId); frozen — только для контекста чата.
-    private static object PreviewResponse(ModelAssignmentResolver.ModelSourceDetail d,
+    // effort/effortSource — сырое усилие и его источник из ModelSourceDetail: резолвер
+    // отдаёт их из единственного обхода матриц (правило Р1), второй точки здесь нет.
+    // effortApplied — та же единственная подгонка EffortFor (LlmProviderRegistry):
+    // ровно то значение, которое уедет в --effort хода (ClaudeSession.cs:4218).
+    private object PreviewResponse(ModelAssignmentResolver.ModelSourceDetail d,
         bool? frozen, ModelAssignmentResolver.SubagentModelChip? chip) => new
     {
         model = d.Model,
@@ -291,6 +307,9 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
             broken = d.Preset.Broken,
         },
         chain = d.Chain,
+        effort = d.Effort,
+        effortSource = d.EffortSource,
+        effortApplied = providers.EffortFor(d.Model, d.Effort),
         frozen,
         subagentChip = chip is null ? null : new { kind = chip.Kind, label = chip.Label, hint = chip.Hint },
     };

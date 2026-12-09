@@ -163,6 +163,15 @@ public class HygieneService(
         }
     }
 
+    // S17-d (R-S17 major 1): гейт по эффективному режиму — Mode=On при ПУСТОМ белом
+    // списке (OnlyProjects=null значит «все серверные проекты»): автоматические проходы
+    // по всему парку (ночной, дисковый, дневной лёгкий) не стартуют. Подтверждение
+    // человека — белый список в конфиге. DryRun ничего не удаляет по построению —
+    // проходы разрешены и без списка. Событийный проход (скоуп — один проект из
+    // запроса) гейтом не прикрыт: это не проход по всему парку.
+    private static bool BlockedByEmptyWhitelist(HygieneOptions options) =>
+        options.Mode == HygieneMode.On && options.OnlyProjects is not { Count: > 0 };
+
     // Тик: тревога о диске — всегда, независимо от Mode; инвентарь — раз в сутки в ночном
     // окне при любом Mode (он ничего не удаляет, а панели данные нужны и при выключенной
     // уборке); проход — только при Mode != Off, без паузы, раз в сутки. Воскресная ночь —
@@ -173,11 +182,20 @@ public class HygieneService(
         // Срочный проход (S3): диск ниже порога — уборочный проход с триггером "disk" (сразу,
         // кулдаун общий с тревогой — AlertCooldownHours). Mode Off — прохода нет (Off значит
         // только тревога); ошибка прохода — в лог, тик от неё не падает.
+        // S17 (инцидент 09.12.2026): Mode=On при ПУСТОМ белом списке — дисковый проход по
+        // всему парку не запускается: тело тревоги уже говорит админу, какие проходы не
+        // запущены. Подтверждение человека — белый список в конфиге или ручная чистка
+        // через панель. DryRun ничего не удаляет по построению — проход разрешён и без списка.
         if (diskAlerted && options.Mode != HygieneMode.Off)
         {
-            try { await RunPassCoreAsync(options, ct, "disk", null, null, cleanTmp: true); }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (Exception ex) { log.LogError(ex, "Гигиена: срочный дисковый проход не выполнен"); }
+            if (BlockedByEmptyWhitelist(options))
+                log.LogWarning("Гигиена: дисковый проход пропущен — Mode=On, белый список (OnlyProjects) пуст");
+            else
+            {
+                try { await RunPassCoreAsync(options, ct, "disk", null, null, cleanTmp: true); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch (Exception ex) { log.LogError(ex, "Гигиена: срочный дисковый проход не выполнен"); }
+            }
         }
         var now = DateTime.Now;
         if (options.IsNight(now) && _lastInventoryLocalDate != now.Date)
@@ -186,23 +204,46 @@ public class HygieneService(
             await RunInventorySafeAsync(options,
                 now.DayOfWeek == DayOfWeek.Sunday ? "week" : "night", ct);
         }
+        // S17-d (R-S17 major 1): ночной проход — тот же гейт, что у дискового: Mode=On при
+        // пустом белом списке не стартует (OnlyProjects=null значит «все серверные
+        // проекты»). Гейт закрывает разом панельный, конфигный и «файл + позже
+        // Enabled=true» пути. Дата помечается: предупреждение логируется раз за ночь.
+        // Дата помечается ДО гейта — осознанно (S18-м): если белый список добавили в
+        // середине ночи, ночной проход не перезапустится до следующей ночи. Повтор по
+        // смене конфига не нужен: ночной проход — страховка (основная защита — вынос
+        // артефактов и снос при закрытии задачи), админ, добавивший белый список, может
+        // почистить через панель, а перезапуск по смене конфига потребовал бы отслеживать
+        // дифф опций — они перечитываются каждый тик, уведомлений о смене нет.
         if (options.Mode != HygieneMode.Off && !options.IsPaused(DateTime.UtcNow)
             && options.IsNight(now) && _lastPassLocalDate != now.Date && TryBeginPass())
         {
             _lastPassLocalDate = now.Date;
-            try { await RunPassAsync(options, ct); }
+            try
+            {
+                if (BlockedByEmptyWhitelist(options))
+                    log.LogWarning("Гигиена: ночной проход пропущен — Mode=On, белый список (OnlyProjects) пуст");
+                else
+                    await RunPassAsync(options, ct);
+            }
             finally { EndPass(); }
         }
         // Дневной лёгкий проход (S7): раз в час в дневном окне, только Mode On (Off/DryRun —
         // без работы), без паузы. Не пересекается с ночным: общий флаг «проход идёт» —
         // второй не стартует; если флаг занят, повтор на следующем тике (интервал не засчитан).
+        // S17-d: тот же гейт, что у ночного — Mode=On при пустом белом списке не стартует.
         var nowUtc = DateTime.UtcNow;
         if (options.DayPassEnabled && options.Mode == HygieneMode.On && !options.IsPaused(nowUtc)
             && options.IsDay(now) && nowUtc - _lastDayPassUtc >= TimeSpan.FromHours(1)
             && TryBeginPass())
         {
             _lastDayPassUtc = nowUtc;
-            try { await RunDayPassAsync(options, ct); }
+            try
+            {
+                if (BlockedByEmptyWhitelist(options))
+                    log.LogWarning("Гигиена: дневной лёгкий проход пропущен — Mode=On, белый список (OnlyProjects) пуст");
+                else
+                    await RunDayPassAsync(options, ct);
+            }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex) { log.LogError(ex, "Гигиена: дневной лёгкий проход не выполнен"); }
             finally { EndPass(); }
@@ -874,6 +915,13 @@ public class HygieneService(
                 var body = $"Свободно {freeGb} ГБ при пороге {options.MinFreeGb} ГБ. Обычно это сборки в worktree " +
                            "(bin/obj) и временные каталоги тестов в /tmp: ночная уборка чистит их по расписанию, " +
                            "а сейчас можно убрать вручную или закрыть неактивные worktree.";
+                // S17-d (R-S17 major 2): дописка перечисляет, какие именно проходы не
+                // запускаются (ночной, дисковый, дневной лёгкий) — безобщая «уборка не
+                // запущена» успокаивала админа ровно перед сносом по всему парку
+                if (BlockedByEmptyWhitelist(options))
+                    body += " Ночной, дисковый и дневной лёгкий (только артефакты) проходы не " +
+                            "запускаются: Mode=On при пустом белом списке (WorktreeCleanup:OnlyProjects). " +
+                            "Добавьте id проектов в белый список или почистите вручную через панель (план → clean).";
                 if (AlertSender is not null)
                     await AlertSender(admin.Id, title, body, "alert", "disk_low", "", "Система", true);
                 else

@@ -426,7 +426,10 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
               <Num
                 label="Проход"
                 value={passShort(snapshot.lastPass?.atUtc) ?? '—'}
-                sub={snapshot.lastPass && lastIdle ? `${lastIdle} назад` : 'проходов не было'}
+                // Ручной проход помечаем «вручную» (S15); простой добавляем, если он есть
+                sub={snapshot.lastPass?.trigger === 'manual'
+                  ? `вручную${lastIdle ? ` · ${lastIdle} назад` : ''}`
+                  : (snapshot.lastPass && lastIdle ? `${lastIdle} назад` : 'проходов не было')}
                 valueColor={snapshot.lastPass ? C.textHeading : C.textMuted}
               />
             </div>

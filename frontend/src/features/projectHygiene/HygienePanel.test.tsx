@@ -245,6 +245,30 @@ describe('HygienePanel: первый экран v2', () => {
     } finally { unmount(); }
   });
 
+  it('плитка «Проход»: ручной проход помечен «вручную», ночной — без пометки (S15)', async () => {
+    // Ручной последний проход: в плитке появляется подпись «вручную»
+    const manualSnap = snap();
+    m.status.mockResolvedValue(snap({ lastPass: { ...manualSnap.lastPass!, trigger: 'manual' } }));
+    const first = await mountPanel();
+    try {
+      const nums = first.root.querySelector('[data-testid="hygiene-nums"]');
+      expect(nums).toBeTruthy();
+      expect(nums!.textContent).toContain('вручную');
+      // Строка истории с trigger="manual" помечена через triggerLabel
+      const manualRow = [...first.root.querySelectorAll('[data-testid="hygiene-pass"]')]
+        .find(r => r.textContent?.includes('вручную'));
+      expect(manualRow).toBeTruthy();
+    } finally { first.unmount(); }
+    // Ночной проход (фикстура по умолчанию): в плитке пометки нет
+    m.status.mockResolvedValue(snap());
+    const second = await mountPanel();
+    try {
+      const nums = second.root.querySelector('[data-testid="hygiene-nums"]');
+      expect(nums).toBeTruthy();
+      expect(nums!.textContent).not.toContain('вручную');
+    } finally { second.unmount(); }
+  });
+
   it('полоса: aria-label «Свободно X из Y ГБ, порог Z ГБ»', async () => {
     const { root, unmount } = await mountPanel();
     try {

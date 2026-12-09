@@ -661,6 +661,60 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
         }
     }
 
+    // S14: ручная чистка пишет историю — в passes.jsonl ложится запись trigger="manual"
+    // той же формы HygienePassRecord, что у ночного прохода, и она становится lastPass
+    // в GET /api/admin/hygiene. Мутация «убрать вызов AppendManualPass» → краснеет.
+    [Fact]
+    public async Task Clean_пишетПроходTriggerManual_ВИсториюИLastPass()
+    {
+        var tree = await AddMergedTreeAsync("manualpass");
+        MakeIdle(tree, _factory.RepoRoot);
+        var client = _factory.CreateAuthenticatedClient();
+        await SetModeAsync(client, "on");
+        try
+        {
+            var (planId, _) = await CreatePlanAsync(client);
+            var before = (await GetPassesAsync(client))
+                .Count(p => p.GetProperty("trigger").GetString() == "manual");
+
+            var clean = await PostJsonAsync(client, "/api/admin/hygiene/clean", new { planId });
+            clean.StatusCode.Should().Be(HttpStatusCode.OK);
+            var cleanBody = JsonDocument.Parse(await clean.Content.ReadAsStringAsync()).RootElement;
+
+            var passes = await GetPassesAsync(client);
+            passes.Count(p => p.GetProperty("trigger").GetString() == "manual")
+                .Should().Be(before + 1, "ручная чистка дописала запись в историю");
+            var last = passes[^1];
+            last.GetProperty("trigger").GetString().Should().Be("manual");
+            last.GetProperty("mode").GetString().Should().Be("On");
+            last.GetProperty("scanned").GetInt32().Should().BeGreaterThan(0,
+                "план содержал деревья-кандидаты");
+            // Счётчики записи совпадают с ответом clean: freedBytes — тот же freed исполнителя,
+            // removed (число) — число путей в removed[] ответа
+            last.GetProperty("freedBytes").GetInt64()
+                .Should().Be(cleanBody.GetProperty("freedBytes").GetInt64());
+            last.GetProperty("removed").GetInt32()
+                .Should().Be(cleanBody.GetProperty("removed").EnumerateArray().Count());
+
+            var status = JsonDocument.Parse(
+                await (await client.GetAsync("/api/admin/hygiene")).Content.ReadAsStringAsync()).RootElement;
+            status.GetProperty("lastPass").GetProperty("trigger").GetString().Should().Be("manual",
+                "ручная запись — последний проход (lastPass = LastOrDefault)");
+        }
+        finally
+        {
+            await SetModeAsync(client, "dryrun");
+        }
+    }
+
+    private static async Task<List<JsonElement>> GetPassesAsync(HttpClient client)
+    {
+        var resp = await client.GetAsync("/api/admin/hygiene/history");
+        resp.EnsureSuccessStatusCode();
+        var body = JsonDocument.Parse(await resp.Content.ReadAsStringAsync()).RootElement;
+        return body.GetProperty("passes").EnumerateArray().ToList();
+    }
+
     // Дерево-кандидат CleanArtifacts: ветка с коммитом НЕ влита в main (без merge), дерево
     // содержит только артефакты из белого списка: backend/Proj/{bin,obj} — так их видит
     // InTreeDirs. Постарено MakeIdle ПОСЛЕ git-операций и создания артефактов.

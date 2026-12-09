@@ -60,12 +60,15 @@ const COMFY_TONE: Record<ComfyTone, { bg: string; fg: string; dot: string }> = {
 function ComfyStatusRow({ media }: { media: LocalModelMedia }) {
   const info = comfyStatusInfo(media.comfy.status);
   const tone = COMFY_TONE[info.tone];
+  // gateway: стенда ComfyUI на площадке нет вовсе — имя «ComfyUI» здесь враньё
+  // (дефект QA e584b959); нейтральное имя стенда, пилюля статуса прежняя.
+  const name = media.gateway === true ? 'Стенд поставщика' : 'ComfyUI';
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, minWidth: 0 }}>
       <span style={{
         flex: 1, minWidth: 0, fontFamily: FONT.mono, fontSize: FS.base, fontWeight: 700,
         color: C.textHeading, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-      }}>ComfyUI</span>
+      }}>{name}</span>
       <span style={{
         flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 5,
         background: tone.bg, color: tone.fg, borderRadius: R.max,

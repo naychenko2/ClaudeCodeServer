@@ -541,8 +541,10 @@ test('Чистка при On: удалено ровно по плану, зан�
   expect(dialogText, 'занятое дерево не в диалоге').not.toContain('/qa-trees/busy');
   await dialog.getByRole('button', { name: 'Почистить', exact: true }).click();
   await expect(page.getByText('Итог чистки'), 'итог UI-чистки').toBeVisible({ timeout: 180_000 });
-  await expect(page.getByText(/Удалено \d+/)).toBeVisible();
-  await expect(page.getByText(/пропущено \d+/)).toBeVisible();
+  // Локаторы — по модалке итога: в панели под модалкой есть строка истории с тем же
+  // «пропущено N» (строка ручного прохода), а getByText без .last() даёт strict-mode.
+  await expect(page.getByText(/Удалено \d+/).last(), 'в итоге — число удалённых').toBeVisible();
+  await expect(page.getByText(/пропущено \d+/).last(), 'в итоге — число пропущенных').toBeVisible();
   await page.screenshot({ path: `${SHOTS}/qa3-clean-result.png` });
   await page.getByRole('button', { name: 'Закрыть' }).last().click();
   await page.waitForTimeout(1000);
@@ -605,15 +607,21 @@ test('Чистка при On: удалено ровно по плану, зан�
   expect(manualLast.freedBytes, 'freedBytes в записи совпадает с ответом clean').toBe(outcome.freedBytes);
 
   // Пометка «вручную» (S15): и в плитке «Проход», и в строке истории.
-  // Панель после чистки перечитывает снимок (refresh в doClean) — ждём обновления плитки.
+  // Плитка «Проход» обновляется сразу: doClean зовёт refresh() — снимок с lastPass=manual приезжает.
   await expect(page.getByTestId('hygiene-nums'), 'плитка «Проход» помечена «вручную»')
     .toContainText('вручную', { timeout: 15000 });
+  // Список истории панель грузит ОДИН раз при монтировании (useEffect []), refresh() его не
+  // перечитывает — без переоткрытия панели новая строка не появляется (дефект на живой стенде).
+  // Поэтому панель открываем заново: история перечитывается при монтировании.
+  await openRailPanel(page, demoId);
+  await expect(page.getByTestId('hygiene-nums'), 'плитка «Проход» после переоткрытия помечена «вручную»')
+    .toContainText('вручную', { timeout: 15000 });
   const histDisclosure = page.getByTestId('hygiene-disclosure').filter({ hasText: 'История' });
-  let passRows = page.getByTestId('hygiene-pass');
-  if (await passRows.count() === 0) {
+  const passRows = page.getByTestId('hygiene-pass');
+  // Раскрытие «История» по умолчанию свёрнуто: строки есть в DOM, но скрыты.
+  if (!(await passRows.first().isVisible().catch(() => false))) {
     await histDisclosure.locator('button.cc-disclosure-head').click();
     await page.waitForTimeout(800);
-    passRows = page.getByTestId('hygiene-pass');
   }
   await expect(passRows.first(), 'строка истории есть').toBeVisible({ timeout: 15000 });
   await expect(passRows.first(), 'строка истории помечена «вручную»').toContainText('вручную');

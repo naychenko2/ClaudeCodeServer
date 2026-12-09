@@ -20,6 +20,8 @@ const m = vi.hoisted(() => ({
   tasks: [] as unknown[],
   // Сохранённый вид cc_cal_view — тесты переключают на месте
   calView: null as string | null,
+  // R-Р1хд: фиксирующий сторадж — все записи setItem наблюдаются здесь
+  writes: [] as [string, string][],
 }));
 vi.mock('../../../lib/api', () => ({
   api: {
@@ -116,7 +118,9 @@ vi.stubGlobal('KeyboardEvent', win.KeyboardEvent);
 vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 vi.stubGlobal('localStorage', {
   getItem: (k: string) => (k === 'cc_cal_view' ? m.calView : null),
-  setItem: () => {}, removeItem: () => {},
+  // R-Р1хд: запись фиксируется — тесты стораджа проверяют, ЧТО уехало в хранилище
+  setItem: (k: string, v: string) => { m.writes.push([k, String(v)]); },
+  removeItem: () => {},
 });
 vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -171,6 +175,22 @@ const deskSegments = (host: HTMLElement) =>
     .filter(t => VIEW_LABELS.includes(t));
 const group = (key: string) => doc.querySelector(`[data-testid="hub-group-${key}"]`);
 
+// R-Р1хд: клик по сегменту вида — пользовательский выбор (React слушает на контейнере,
+// событие должно всплывать; linkedom диспатчит с bubble как в браузере)
+function clickSegment(host: HTMLElement, label: string) {
+  const btn = Array.from(host.querySelectorAll('button'))
+    .find(b => (b.textContent ?? '').trim() === label);
+  expect(btn, `сегмент «${label}» найден`).toBeTruthy();
+  act(() => {
+    // linkedom не выставляет MouseEvent на window — React'у для onClick достаточно
+    // события типа 'click' с всплытием
+    btn!.dispatchEvent(new win.Event('click', { bubbles: true, cancelable: true }));
+  });
+}
+
+// Записи вида в сторадж (sessionStorage-записи в выборку не попадают — другой ключ)
+const viewWrites = () => m.writes.filter(([k]) => k === 'cc_cal_view');
+
 // Прямой рендер TasksHubList: высоты строк/скелета (56) проверяются на списке без
 // PageCanvas-окружения CalendarPage
 async function mountList(props: {
@@ -203,7 +223,7 @@ async function resize(width: number) {
   });
 }
 
-beforeEach(() => { m.tasks = []; m.calView = null; });
+beforeEach(() => { m.tasks = []; m.calView = null; m.writes.length = 0; });
 afterEach(() => {
   roots.splice(0).forEach(r => act(() => { r.unmount(); }));
   doc.getElementById('root')!.innerHTML = '';
@@ -390,5 +410,50 @@ describe('Р-1х (51914af3): ресайз сессии — вид перерез
     expect(mobileSegs, 'мобильные сегменты: «Список» есть, десктопных видов нет').toContain('Список');
     expect(mobileSegs).not.toContain('Неделя');
     expect(mobileSegs).not.toContain('Агенда');
+  });
+});
+
+// R-Р1хд: сторадж вида — сохранённый вид не затирается НИКАКИМ перерезолвом.
+// Мутация «эффект записи пишет всегда» (CalendarPage.tsx: `if (false && reResolvedRef.current)`)
+// → тест «платформенный цикл» краснеет (ресайз week → month уводит month в сторадж).
+// Мутация «пропускать первую запись» (убрать didMountRef) → краснеет тест «монтирование».
+describe('Р-Р1хд: сторадж cc_cal_view — монтирование и перерезолв не затирают сохранённый вид', () => {
+  it('десктопный week → монтирование на 360: setItem не получает month', async () => {
+    m.tasks = [task({ id: 'a', title: 'Любая' })];
+    m.calView = 'week';
+    await mount(360);
+    // Сохранённый week на мобиле открылся как «Календарь» (месяц) — но в сторадж
+    // при монтировании ничего не уехало: сохранённый week переживёт сессию
+    expect(monthMarker(), 'сохранённый week на мобиле — «Календарь»').toBeTruthy();
+    expect(viewWrites(), 'монтирование не пишет cc_cal_view').toEqual([]);
+  });
+
+  it('тап пользователя по сегменту: запись идёт', async () => {
+    m.tasks = [task({ id: 'a', title: 'Любая' })];
+    m.calView = null;
+    const host = await mount(360);
+    m.writes.length = 0;
+    clickSegment(host, 'Доска');
+    expect(boardMarker(), 'тап открыл «Доску»').toBeTruthy();
+    expect(viewWrites(), 'пользовательский выбор записан').toEqual([['cc_cal_view', 'board']]);
+    m.writes.length = 0;
+    clickSegment(host, 'Список');
+    expect(listMarker(), 'тап вернул «Список»').toBeTruthy();
+    expect(viewWrites(), 'возврат к «Списку» тоже записан').toEqual([['cc_cal_view', 'list']]);
+  });
+
+  it('платформенный цикл (десктопный week → мобила → десктоп): в сторадж не пишет', async () => {
+    m.tasks = [task({ id: 'a', title: 'Любая' })];
+    m.calView = 'week';
+    await mount(1280);
+    m.writes.length = 0;
+    // Ресайз на мобилу: вид перерезолвится week → month, но это платформенный
+    // перерезолв, не выбор — запись пропускается
+    await resize(360);
+    expect(monthMarker(), 'на мобиле week перерезолвился в «Календарь»').toBeTruthy();
+    // Обратный ресайз: month валиден и на десктопе — вид не меняется
+    await resize(1280);
+    expect(monthMarker(), 'месяц валиден на десктопе — остаётся').toBeTruthy();
+    expect(viewWrites(), 'перерезолв в сторадж не пишет').toEqual([]);
   });
 });

@@ -105,8 +105,14 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
   // платформ (десктоп → мобила → десктоп) затирал бы сохранённый вид (week → month).
   const reResolvedRef = useRef(false);
   const prevIsMobileRef = useRef(isMobile);
+  // R-Р1хд: первая запись эффекта при МОНТИРОВАНИИ пропускается — view в этот момент
+  // ещё результат resolveSavedView от сохранённого значения, а не пользовательский
+  // выбор. Без пропуска монтирование на чужой платформе затирало бы сохранённый вид
+  // (десктопный week → монтирование на 360 → в сторадж уезжал month).
+  const didMountRef = useRef(false);
 
   useEffect(() => {
+    if (!didMountRef.current) { didMountRef.current = true; return; }
     if (reResolvedRef.current) {
       reResolvedRef.current = false;
     } else {
@@ -126,7 +132,8 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
   // (tasksHubList.test.tsx, «мобила → десктоп при виде «Список»»), поэтому вариант
   // «запоминать последний валидный вид каждой платформы» потребовал бы инвертировать
   // этот асерт — изменение поведения за рамками минора. Сохранённый вид в сторадже
-  // при этом НЕ затирается (reResolvedRef): между сессиями десктоп вернёт исходный
+  // при этом НЕ затирается НИКАКИМ перерезолвом: ресайз пропускает reResolvedRef,
+  // монтирование — didMountRef (R-Р1хд): между сессиями десктоп вернёт исходный
   // week, а не month.
   useEffect(() => {
     if (prevIsMobileRef.current === isMobile) return; // смена платформы, не вида

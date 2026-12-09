@@ -102,7 +102,15 @@ public sealed class ExternalLlmReasoningTests : IClassFixture<ExternalLlmReasoni
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
 
         var fixture = JsonNode.Parse(FixtureText("chat-completions-reasoning.json"))!.AsObject();
-        var body = JsonNode.Parse(await resp.Content.ReadAsStringAsync())!.AsObject();
+        var bodyBytes = await resp.Content.ReadAsByteArrayAsync();
+        var body = JsonNode.Parse(Encoding.UTF8.GetString(bodyBytes))!.AsObject();
+
+        // Доработка S4: апстрим объявил ContentLength64 (длину фикстуры), тело переписано
+        // и стало длиннее — Content-Length фасада обязан совпадать с фактической длиной
+        // тела (длину апстрима не пробрасываем, иначе контракт заголовок/тело нарушен:
+        // проба ревью — заголовок 1253 против 1694 байт тела).
+        resp.Content.Headers.ContentLength.Should().Be((long)bodyBytes.Length,
+            "Content-Length совпадает с фактической длиной тела");
 
         var fMessage = fixture["choices"]![0]!["message"]!.AsObject();
         var message = body["choices"]![0]!["message"]!.AsObject();
@@ -181,6 +189,10 @@ public sealed class ExternalLlmReasoningTests : IClassFixture<ExternalLlmReasoni
         resp.Content.Headers.ContentType!.MediaType.Should().Be("text/plain");
         (await resp.Content.ReadAsStringAsync()).Should().Be(PlainTextBody,
             "неразбираемое тело уходит как есть — отказ операции без исключения наружу");
+        // Доработка S4 (инвариант, не-JSON путь): Content-Length совпадает с фактической
+        // длиной тела — заголовок выставляется по собранному телу, а не пробрасывается.
+        resp.Content.Headers.ContentLength.Should().Be((long)Encoding.UTF8.GetByteCount(PlainTextBody),
+            "Content-Length совпадает с фактической длиной тела");
     }
 
     // ─── Вспомогательное ─────────────────────────────────────────────────────────────
@@ -363,10 +375,15 @@ public sealed class ExternalLlmReasoningTests : IClassFixture<ExternalLlmReasoni
                         await WriteSseAsync(context, body);
                         return;
                     }
-                    // Нестрим (c2): фикстура S3 с message.reasoning.
+                    // Нестрим (c2): фикстура S3 с message.reasoning. ContentLength64 — как у
+                    // живого vLLM: движок честно объявляет длину фикстуры. Фасад переписывает
+                    // тело (reasoning_content) и обязан выставить свой Content-Length — c2
+                    // сверяет заголовок с фактической длиной тела.
+                    var fixture = FixtureBytes("chat-completions-reasoning.json");
                     context.Response.StatusCode = 200;
                     context.Response.ContentType = "application/json";
-                    await context.Response.OutputStream.WriteAsync(FixtureBytes("chat-completions-reasoning.json"));
+                    context.Response.ContentLength64 = fixture.Length;
+                    await context.Response.OutputStream.WriteAsync(fixture);
                     return;
                 }
                 context.Response.StatusCode = 404;

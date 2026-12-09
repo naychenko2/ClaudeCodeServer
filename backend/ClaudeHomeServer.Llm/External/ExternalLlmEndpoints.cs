@@ -532,17 +532,28 @@ public static class ExternalLlmEndpoints
                 // пишет остаток After сам (WriteQuotaRefusalAsync).
                 AddQuotaHeaders(ctx, key, check.Before, ledger.ResetTimes());
                 ctx.Response.StatusCode = (int)response.StatusCode;
+                var sse = response.Content.Headers.ContentType?.MediaType == "text/event-stream";
+                // Нестрим OpenAI (S4, доработка Content-Length): тело копится и переписывается
+                // через нестрим-хелпер ПЕРЕД записью клиенту, поэтому заголовки откладываются
+                // до сборки тела, а Content-Length выставляется по фактической длине тела
+                // (образец — LlmGatewayEndpoints.cs:206-209). Апстримский Content-Length не
+                // пробрасывается: переписанное тело длиннее исходного (проба ревью: 1253 → 1694),
+                // контракт заголовок/тело нарушался бы. Anthropic-нестрим не трогаем — байт в байт.
+                var bufferNonStream = !sse && protocol != Protocol.Anthropic;
                 foreach (var (name, values) in response.Headers.Concat(response.Content.Headers))
-                    if (!LlmGatewayEndpoints.DroppedResponseHeaders.Contains(name))
+                    if (!LlmGatewayEndpoints.DroppedResponseHeaders.Contains(name)
+                        && !(bufferNonStream && string.Equals(name, "Content-Length", StringComparison.OrdinalIgnoreCase)))
                         ctx.Response.Headers[name] = values.ToArray();
 
                 ctx.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
                 // Заголовки — клиенту сразу, не дожидаясь первого куска тела (тот же приём,
-                // что у шлюза: клиент ждёт их, чтобы начать разбор потока).
-                await ctx.Response.StartAsync(ctx.RequestAborted);
-                await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
-
-                var sse = response.Content.Headers.ContentType?.MediaType == "text/event-stream";
+                // что у шлюза: клиент ждёт их, чтобы начать разбор потока). Исключение — нестрим
+                // OpenAI: заголовки отложены до сборки тела (Content-Length выставляется ниже).
+                if (!bufferNonStream)
+                {
+                    await ctx.Response.StartAsync(ctx.RequestAborted);
+                    await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                }
                 // Наблюдатели учёта (разрез §3): Anthropic — SseUsageObserver (вход из
                 // message_start, выход из message_delta, оценка по дельтам через OnTokenCount);
                 // OpenAI — OpenAiSseUsageObserver (usage финального чанка).
@@ -579,11 +590,8 @@ public static class ExternalLlmEndpoints
                 // но потолок памяти на запрос всё же есть: сверх UsageCopyCapBytes usage не
                 // разбирается, списывается оценка.
                 MemoryStream? copy = sse ? null : new MemoryStream();
-                // Нестрим OpenAI (S4): тело копится и переписывается через нестрим-хелпер
-                // ПЕРЕД записью клиенту. Anthropic-нестрим не трогаем — байт в байт, как
-                // раньше. copyOverflow — потолок копирования превышен (fail-open):
+                // copyOverflow — потолок копирования превышен (fail-open):
                 // накопленное отдано как есть, дальше пишем потоково, как до правки.
-                var bufferNonStream = !sse && protocol != Protocol.Anthropic;
                 var copyOverflow = false;
                 var streamBytes = 0L;
                 var aborted = false;
@@ -629,6 +637,11 @@ public static class ExternalLlmEndpoints
                                     // Потолок превышен (fail-open, без исключений):
                                     // накопленное — как есть, дальше потоково, как до правки.
                                     copyOverflow = true;
+                                    // Заголовки нестрима OpenAI отложены до сборки тела, но тело
+                                    // не собирается (потолок): стартуем ответ перед первой записью.
+                                    // Content-Length не выставляется — уходит chunked.
+                                    if (!ctx.Response.HasStarted)
+                                        await ctx.Response.StartAsync(ctx.RequestAborted);
                                     await ctx.Response.Body.WriteAsync(copy.ToArray(), ctx.RequestAborted);
                                     await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
                                     await ctx.Response.Body.WriteAsync(buffer.AsMemory(0, read), ctx.RequestAborted);
@@ -698,6 +711,11 @@ public static class ExternalLlmEndpoints
                             var bytes = copy!.ToArray();
                             if (OpenAiReasoningChunkFilter.TryRewriteNonStream(bytes, out var rewritten))
                                 bytes = rewritten;
+                            // Content-Length — по фактической длине тела: заголовки нестрима
+                            // OpenAI отложены до сборки тела (см. выше), ответ ещё не начат —
+                            // заголовок выставляется. Переписанное тело может отличаться от
+                            // апстримского, пробрасывать его длину нельзя (доработка S4).
+                            ctx.Response.ContentLength = bytes.Length;
                             await ctx.Response.Body.WriteAsync(bytes, ctx.RequestAborted);
                             await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
                         }

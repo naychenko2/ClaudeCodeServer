@@ -292,6 +292,26 @@ describe('вкладка «Доступ»: список ключей и подк
     expect(html).toContain('var(--c-warning-text)');
   });
 
+  // Сигнал оценки — estimatedTokens > 0 (разрез §6, ExternalLlmKeysController):
+  // «≈» у оценённых значений; 0 или отсутствие поля — метки нет, вранья нет.
+  it('estimatedTokens > 0: расход с «≈»; 0 или нет поля — без метки', async () => {
+    st.keys = [keyRec()];
+    st.usage = [usageRow({ estimatedTokens: 22 })];
+    const m = await mountTab(); current = m;
+    expect(bodyText()).toContain('≈');
+    await m.unmount(); current = null;
+
+    st.usage = [usageRow({ estimatedTokens: 0 })];
+    const m2 = await mountTab(); current = m2;
+    expect(bodyText()).not.toContain('≈');
+    await m2.unmount(); current = null;
+
+    // Поле отсутствует (бэкенд без estimatedTokens) — значения точные
+    st.usage = [usageRow()];
+    const m3 = await mountTab(); current = m3;
+    expect(bodyText()).not.toContain('≈');
+  });
+
   it('без лимита: «· без лимита», полосы нет', async () => {
     st.keys = [keyRec({ dailyTokenLimit: null, monthlyTokenLimit: null })];
     st.usage = [usageRow({ dailyTokens: 840, monthTokens: 1_240_000, dailyTokenLimit: null, monthlyTokenLimit: null })];

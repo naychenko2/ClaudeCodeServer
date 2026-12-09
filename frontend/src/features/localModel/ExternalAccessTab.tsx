@@ -646,7 +646,9 @@ export function ExternalAccessTab({ isMobile }: { isMobile: boolean }) {
               key={rec.id}
               rec={rec}
               used={{ daily: usage?.dailyTokens ?? 0, monthly: usage?.monthTokens ?? 0 }}
-              estimated={usage?.estimated}
+              // Сигнал оценки — estimatedTokens > 0 (разрез §6): «≈» и пунктирная
+              // полоса у оценённых значений; 0 или нет поля — значения точные.
+              estimated={usage?.estimatedTokens != null && usage.estimatedTokens > 0}
               isMobile={isMobile}
               onLimits={() => setLimitsRec(rec)}
               onRevoke={() => setRevokeRec(rec)}

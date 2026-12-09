@@ -153,7 +153,7 @@ test.afterAll(async () => {
   await request?.dispose();
 });
 
-test('вкладка «Доступ»: выдача, секрет один раз, лимит 0, «≈», отзыв — всё без перезагрузки', async ({ page, context }) => {
+test('вкладка «Доступ»: выдача, секрет один раз, лимит 0, «≈», отзыв — всё без перезагрузки', async ({ page }) => {
   const errors = collectConsoleErrors(page);
   await presets(page, token, 'admin');
   await blockExternal(page);

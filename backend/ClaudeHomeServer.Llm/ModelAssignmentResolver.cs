@@ -39,9 +39,19 @@ public sealed class ModelAssignmentResolver(
     /// разворачивается всё в той же точке — UserModelTierResolver.ModelFor.
     /// </summary>
     public string? PersonaModel(Persona? persona, string? ownerId = null, ModelTier? placeDefaultTier = null)
+        => PersonaRoute(persona, ownerId, placeDefaultTier).Model;
+
+    /// <summary>
+    /// Маршрут персоны как пара (Model, Effort) (фича tier-effort). Effort — правило Р1:
+    /// ищется по матрицам от самой узкой до матрицы, давшей модель, ВКЛЮЧИТЕЛЬНО; если
+    /// модель дал слот владельца/инстанса — по всем матрицам. Фолбэк — Persona.Effort
+    /// (источник persona-effort).
+    /// </summary>
+    public (string? Model, string? Effort) PersonaRoute(Persona? persona, string? ownerId = null, ModelTier? placeDefaultTier = null)
     {
-        if (persona is null) return null;
-        return PersonaModelDetailed(persona, persona.Specialty, ownerId, placeDefaultTier, null).Model;
+        if (persona is null) return (null, null);
+        var d = PersonaModelDetailed(persona, persona.Specialty, ownerId, placeDefaultTier, null);
+        return (d.Model, d.Effort);
     }
 
     /// <summary>
@@ -51,6 +61,14 @@ public sealed class ModelAssignmentResolver(
     /// null — ни один шаг не сработал: сессия возьмёт модель по назначению места.
     /// </summary>
     public string? ExecutorModel(TaskItem task, Persona? persona, string? ownerId)
+        => ExecutorRoute(task, persona, ownerId).Model;
+
+    /// <summary>
+    /// Маршрут исполнителя как пара (Model, Effort) (фича tier-effort). Уровень задачи
+    /// разворачивается через ModelForWithSource — индекс выигравшей матрицы нужен для
+    /// усилия (Р1). Матрица этапа усилия не несёт: выиграл этап — усилие из Persona.Effort.
+    /// </summary>
+    public (string? Model, string? Effort) ExecutorRoute(TaskItem task, Persona? persona, string? ownerId)
     {
         // Слепок этапа (И4): читается только task.Stage, шаблон не читается никогда. Матрица этапа —
         // самая узкая: идёт перед персоной и специальностью. Явная Persona.Model сильнее этапа.
@@ -60,9 +78,19 @@ public sealed class ModelAssignmentResolver(
         {
             var matrices = new List<TierMatrix>();
             if (stageMatrix is not null) matrices.Add(stageMatrix);
-            if (persona is not null) matrices.AddRange(PersonaMatrices(persona, ownerId));
-            var value = userTiers?.ModelFor(taskTier, ownerId, matrices) ?? appSettings.TierModel(taskTier);
-            return PrimaryOf(value, ownerId);
+            var personaCount = 0;
+            if (persona is not null)
+            {
+                var (pm, pc) = PersonaMatricesFor(persona.Specialty, persona, ownerId);
+                matrices.AddRange(pm);
+                personaCount = pc;
+            }
+            var cell = userTiers?.ModelForWithSource(taskTier, ownerId, matrices)
+                ?? new TierCellResult(appSettings.TierModel(taskTier), TierCellOrigin.InstanceSlot, -1);
+            var (effort, _) = EffortAcrossMatrices(matrices, cell, taskTier, personaCount,
+                stageMatrix is not null ? 1 : 0);
+            if (effort is null && persona is not null) effort = persona.Effort;
+            return (PrimaryOf(cell.Value, ownerId), effort);
         }
         // Без уровня задачи — модель персоны; дефолт места «исполнитель задач» (Strong)
         // подхватывает ячейку персоны без явного уровня. Уровень этапа встаёт на место уровня
@@ -70,13 +98,40 @@ public sealed class ModelAssignmentResolver(
         // модели.
         var placeTier = LocalActionCatalog.DefaultTierOf(LocalActionCatalog.TasksExecutor);
         if (persona is not null)
-            return PersonaModelDetailed(persona, persona.Specialty, ownerId, placeTier, stageTier,
-                stageMatrix, overrideOrigin: "stage").Model;
-        if (stageMatrix is null && stageTier is null) return null;
+        {
+            var d = PersonaModelDetailed(persona, persona.Specialty, ownerId, placeTier, stageTier,
+                stageMatrix, overrideOrigin: "stage");
+            return (d.Model, d.Effort);
+        }
+        if (stageMatrix is null && stageTier is null) return (null, null);
         var level = stageTier ?? placeTier ?? ModelTier.Strong;
         IReadOnlyList<TierMatrix> onlyStage = stageMatrix is null ? [] : [stageMatrix];
-        var cell = userTiers?.ModelFor(level, ownerId, onlyStage) ?? appSettings.TierModel(level);
-        return PrimaryOf(cell, ownerId);
+        var stageCell = userTiers?.ModelFor(level, ownerId, onlyStage) ?? appSettings.TierModel(level);
+        // Матрица этапа усилия не несёт, персоны нет — усилие null.
+        return (PrimaryOf(stageCell, ownerId), null);
+    }
+
+    // Правило Р1 (фича tier-effort): усилие ищется по матрицам от самой узкой до матрицы,
+    // давшей модель, ВКЛЮЧИТЕЛЬНО; если модель дал слот владельца/инстанса — по всем
+    // матрицам. Матрица этапа (stageCount матриц в начале списка) усилия не несёт
+    // (Efforts=null) — отсеивается сама. Источник: persona-cell (индексы
+    // [stageCount, stageCount+personaMatrixCount)) либо specialty-cell.
+    private static (string? Effort, string? Source) EffortAcrossMatrices(
+        IReadOnlyList<TierMatrix> matrices, TierCellResult cell, ModelTier level,
+        int personaMatrixCount, int stageCount = 0)
+    {
+        var through = cell.Origin == TierCellOrigin.NarrowMatrix
+            ? cell.MatrixIndex
+            : matrices.Count - 1;
+        for (var i = 0; i <= through && i < matrices.Count; i++)
+        {
+            var value = matrices[i].Efforts?.For(level);
+            if (!string.IsNullOrWhiteSpace(value))
+                return (value.Trim(),
+                    i >= stageCount && i < stageCount + personaMatrixCount
+                        ? ModelSource.PersonaCell : ModelSource.SpecialtyCell);
+        }
+        return (null, null);
     }
 
     // Матрица этапа из слепка; пустая ячейка не участвует (как у персоны).
@@ -266,18 +321,19 @@ public sealed class ModelAssignmentResolver(
     }
 
     // Узкие матрицы для разворота уровня персоны (ADR-007 §2): матрица персоны, затем
-    // матрицы специальности (запись → DefaultSpecialty). Пустую матрицу персоны не кладём —
-    // разворачиватель (UserModelTierResolver) и так пропускает пустые ячейки, но так список
-    // короче и понятнее в отладке.
+    // матрицы специальности (запись → DefaultSpecialty). Единый построитель —
+    // PersonaMatricesFor: индекс модели и индекс усилия не могут разойтись. Полностью
+    // пустую матрицу персоны (модели И усилия) не кладём; персона, у которой заданы
+    // ТОЛЬКО усилия, остаётся в списке (иначе индексы разъедутся).
     private List<TierMatrix> PersonaMatrices(Persona persona, string? ownerId)
-    {
-        var matrices = new List<TierMatrix>();
-        var pm = new TierMatrix(persona.TierStrong, persona.TierMedium, persona.TierWeak);
-        if (!pm.IsEmpty) matrices.Add(pm);
-        if (persona.Specialty != PersonaSpecialty.None && specialty is not null)
-            matrices.AddRange(specialty.SpecialtyMatrices(ownerId ?? "", persona.Specialty));
-        return matrices;
-    }
+        => PersonaMatricesFor(persona.Specialty, persona, ownerId).Matrices;
+
+    // Матрица усилий персоны: null — все ячейки пусты (скажем об усилии ничего).
+    private static TierEfforts? EffortsOfPersona(Persona persona) =>
+        string.IsNullOrWhiteSpace(persona.EffortStrong) && string.IsNullOrWhiteSpace(persona.EffortMedium)
+        && string.IsNullOrWhiteSpace(persona.EffortWeak)
+            ? null
+            : new TierEfforts(persona.EffortStrong, persona.EffortMedium, persona.EffortWeak);
 
     // Значение ячейки/модели → конкретная модель хода. preset:{id} → первый пригодный
     // шаг цепочки (агентное место: local/direct пропускаются); модель — как есть; пусто — null.
@@ -363,6 +419,7 @@ public sealed class ModelAssignmentResolver(
         public const string InstanceSlot = "instance-slot";        // глобальный слот инстанса
         public const string PlaceAssignment = "place-assignment";  // назначение админа («Кто что выполняет»)
         public const string ExplicitModel = "explicit";            // явная модель из параметров
+        public const string PersonaEffort = "persona-effort";      // Effort персоны (усилие по умолчанию)
     }
 
     // Раскрытие пресета для показа: имя и шаги цепочки, broken=true если ссылка битая
@@ -382,8 +439,18 @@ public sealed class ModelAssignmentResolver(
         ModelPresetPreview? Preset,
         IReadOnlyList<string> Chain)
     {
+        // Усилие хода и его источник (фича tier-effort): persona-cell / specialty-cell —
+        // ячейка матрицы выигравшего уровня (правило Р1), persona-effort — фолбэк
+        // Persona.Effort. null — усилие не задано.
+        public string? Effort { get; init; }
+        public string? EffortSource { get; init; }
+
         public static readonly ModelSourceDetail Empty = new(null, null, null, null, null, []);
         public bool PresetBroken => Preset?.Broken ?? false;
+
+        // Приложить усилие к результату: источник хранится, только когда значение не пусто.
+        public ModelSourceDetail WithEffort(string? effort, string? source) =>
+            this with { Effort = effort, EffortSource = effort is null ? null : source };
     }
 
     /// <summary>
@@ -425,9 +492,11 @@ public sealed class ModelAssignmentResolver(
         string? ownerId, ModelTier? placeDefaultTier, ModelTier? overrideTier,
         TierMatrix? stageMatrix = null, string overrideOrigin = "task")
     {
-        // 1. Явная модель персоны (в т.ч. preset) — сильнее всего
+        // 1. Явная модель персоны (в т.ч. preset) — сильнее всего. Усилие — Persona.Effort
+        // (источник persona-effort): матрицы в этой ветке не участвуют.
         if (!string.IsNullOrWhiteSpace(persona.Model))
-            return PrimaryDetailed(persona.Model.Trim(), ownerId, ModelSource.PersonaModel, null, null);
+            return PrimaryDetailed(persona.Model.Trim(), ownerId, ModelSource.PersonaModel, null, null)
+                .WithEffort(persona.Effort, ModelSource.PersonaEffort);
 
         // 2. Уровень: задача/этап → персона → специальность → дефолт места. Уровень
         // персоны — Persona.ModelTier (решение 09.12.2026: поле вернулось в цепочку,
@@ -441,7 +510,9 @@ public sealed class ModelAssignmentResolver(
             && specialty.SpecialtyDefaultTier(ownerId ?? "", personaSpecialty) is { } sdt)
         { level = sdt; origin = "specialty"; }
         else if (placeDefaultTier is { } pdt) { level = pdt; origin = "place"; }
-        else return ModelSourceDetail.Empty;
+        // Пустой резолв: ни уровень, ни матрицы ничего не сказали — модель null,
+        // усилие всё равно Persona.Effort (источник persona-effort).
+        else return ModelSourceDetail.Empty.WithEffort(persona.Effort, ModelSource.PersonaEffort);
 
         var (matrices, personaMatrixCount) = PersonaMatricesFor(personaSpecialty, persona, ownerId);
         // Матрица этапа — первая (самая узкая); индексы персоны и специальности сдвигаются на неё
@@ -458,19 +529,30 @@ public sealed class ModelAssignmentResolver(
             TierCellOrigin.InstanceSlot => ModelSource.InstanceSlot,
             _ => null,
         };
-        return PrimaryDetailed(cell.Value, ownerId, source, level, origin);
+        // Усилие (Р1): от самой узкой матрицы до выигравшей ВКЛЮЧИТЕЛЬНО; модель дал слот —
+        // по всем матрицам. Матрица этапа усилия не несёт. Фолбэк — Persona.Effort
+        // (источник persona-effort).
+        var (effort, effortSource) = EffortAcrossMatrices(matrices, cell, level, personaMatrixCount, stageCount);
+        if (effort is null) { effort = persona.Effort; effortSource = ModelSource.PersonaEffort; }
+        return PrimaryDetailed(cell.Value, ownerId, source, level, origin)
+            .WithEffort(effort, effortSource);
     }
 
     // Узкие матрицы для разворота уровня с подсчётом, сколько матриц в начале относятся к персоне
     // (0 или 1) — чтобы источник выигравшей ячейки назвать «ячейка персоны» vs «ячейка специальности».
-    // То же содержимое, что у PersonaMatrices, но по переданной specialty (а не persona.Specialty).
+    // ЕДИНСТВЕННЫЙ построитель списка (PersonaMatrices делегирует сюда): индекс модели и
+    // индекс усилия не могут разойтись. Матрица персоны несёт и модели, и усилия
+    // (EffortsOfPersona); в список она не попадает, только если пуста ЦЕЛИКОМ (IsBlank) —
+    // персона, у которой заданы лишь усилия, остаётся, иначе индексы разъедутся.
+    // По переданной specialty (а не persona.Specialty) — для превью карточки специальности.
     private (List<TierMatrix> Matrices, int PersonaMatrixCount) PersonaMatricesFor(
         PersonaSpecialty personaSpecialty, Persona persona, string? ownerId)
     {
         var matrices = new List<TierMatrix>();
-        var pm = new TierMatrix(persona.TierStrong, persona.TierMedium, persona.TierWeak);
+        var pm = new TierMatrix(persona.TierStrong, persona.TierMedium, persona.TierWeak,
+            EffortsOfPersona(persona));
         var personaCount = 0;
-        if (!pm.IsEmpty) { matrices.Add(pm); personaCount = 1; }
+        if (!pm.IsBlank) { matrices.Add(pm); personaCount = 1; }
         if (personaSpecialty != PersonaSpecialty.None && specialty is not null)
             matrices.AddRange(specialty.SpecialtyMatrices(ownerId ?? "", personaSpecialty));
         return (matrices, personaCount);
@@ -538,14 +620,22 @@ public sealed class ModelAssignmentResolver(
     // Считается здесь же — второй точки истины нет.
 
     /// <summary>
-    /// Модель пина сабагента персоны (frontmatter .md-агента): модель персоны/уровня →
-    /// назначение места «сабагенты-консультанты». Без ?? persona.Model — его добавляет
-    /// вызывающий, когда резолв места молчит. Общая точка с PersonaAgentFileSync.Generate.
+    /// Пин сабагента персоны как пара (Model, Effort) (frontmatter .md-агента): модель
+    /// персоны/уровня → назначение места «сабагенты-консультанты». Без ?? persona.Model —
+    /// его добавляет вызывающий, когда резолв места молчит. Общая точка с
+    /// PersonaAgentFileSync.Generate. Effort — из резолва персоны (Р1 / persona-effort):
+    /// место «сабагенты-консультанты» усилия не несёт.
     /// </summary>
+    public (string? Model, string? Effort) PersonaSubagentPin(Persona persona, string? ownerId)
+    {
+        var pinTier = LocalActionCatalog.DefaultTierOf(LocalActionCatalog.SubagentConsultant);
+        var d = PersonaModelDetailed(persona, persona.Specialty, ownerId, pinTier, null);
+        var model = Resolve(LocalActionCatalog.SubagentConsultant, d.Model, ownerId);
+        return (model, d.Effort);
+    }
+
     public string? PersonaSubagentPinModel(Persona persona, string? ownerId) =>
-        Resolve(LocalActionCatalog.SubagentConsultant,
-            PersonaModel(persona, ownerId, LocalActionCatalog.DefaultTierOf(LocalActionCatalog.SubagentConsultant)),
-            ownerId);
+        PersonaSubagentPin(persona, ownerId).Model;
 
     // Машинные kind чипа (wire-имена, фронт рисует по ним стиль, не пересобирая логику):
     //   tier            — Claude-чат, у персоны есть пин (label — сам алиас opus/sonnet/haiku);

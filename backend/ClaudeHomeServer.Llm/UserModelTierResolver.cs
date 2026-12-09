@@ -17,7 +17,26 @@ public sealed record TierCellResult(string? Value, TierCellOrigin Origin, int Ma
 // матрицу». immutable-значение: вызывающие (ModelAssignmentResolver, TaskExecutionService,
 // SessionManager) собирают список узких матриц из данных, которые у них под рукой (персона,
 // специальность), и передают сюда — сервисные зависимости в резолвер не затягиваются.
-public sealed record TierMatrix(string? Strong, string? Medium, string? Weak)
+// Матрица усилий по уровням (фича tier-effort): та же форма, что TierMatrix, но несёт
+// усилия рассуждений (шкала ModelCellRules.EffortScale). UserModelTierResolver это поле
+// НЕ читает — точка «уровень → модель» остаётся единственной; усилие резолвит
+// ModelAssignmentResolver по тому же списку матриц (правило Р1).
+public sealed record TierEfforts(string? Strong, string? Medium, string? Weak)
+{
+    public string? For(ModelTier tier) => tier switch
+    {
+        ModelTier.Strong => Strong,
+        ModelTier.Weak => Weak,
+        _ => Medium,
+    };
+
+    public bool IsEmpty =>
+        string.IsNullOrWhiteSpace(Strong)
+        && string.IsNullOrWhiteSpace(Medium)
+        && string.IsNullOrWhiteSpace(Weak);
+}
+
+public sealed record TierMatrix(string? Strong, string? Medium, string? Weak, TierEfforts? Efforts = null)
 {
     public string? For(ModelTier tier) => tier switch
     {
@@ -31,6 +50,11 @@ public sealed record TierMatrix(string? Strong, string? Medium, string? Weak)
         string.IsNullOrWhiteSpace(Strong)
         && string.IsNullOrWhiteSpace(Medium)
         && string.IsNullOrWhiteSpace(Weak);
+
+    // И модели, и усилия пусты. Персона, у которой заданы ТОЛЬКО усилия (моделей нет),
+    // не blank: она остаётся в списке матриц, чтобы индексы модели и усилия не разъезжались
+    // (ModelAssignmentResolver.PersonaMatricesFor).
+    public bool IsBlank => IsEmpty && (Efforts is null || Efforts.IsEmpty);
 }
 
 // Резолвер per-user слотов тиров моделей. Приоритет: личный слот пользователя → глобальный

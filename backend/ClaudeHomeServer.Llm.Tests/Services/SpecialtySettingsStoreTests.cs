@@ -536,6 +536,46 @@ public class SpecialtySettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public void MigrationV5_ШаблонВладельцаНеТеряетУсилия_ДвеСпециальности()
+    {
+        // Фича tier-effort: MergeRecord собирает итог из глобальной и владельческой записей.
+        // Effort* копируются ВМЕСТЕ с Tier* — иначе сохранение другой специальности
+        // молча потеряет усилие этой.
+        WriteV4File(
+            global: new
+            {
+                specialties = new Dictionary<string, object>
+                {
+                    ["planner"] = new { tierStrong = "global-opus" },
+                },
+                presets = Array.Empty<object>(),
+            },
+            owners: new Dictionary<string, object>
+            {
+                [Owner] = new
+                {
+                    specialties = new Dictionary<string, object>
+                    {
+                        ["backendExecutor"] = new { tierStrong = "owner-opus", effortStrong = "high" },
+                        ["analyst"] = new { effortMedium = "low" },
+                    },
+                    presets = Array.Empty<object>(),
+                },
+            });
+
+        var store = NewStore(TestSpecialtyStore.UsersFile(Config(), (Owner, "admin")));
+
+        var global = store.Snapshot.Global;
+        global.Specialties["backendExecutor"].EffortStrong.Should().Be("high",
+            "запись владельца берётся целиком — усилие доезжает вместе с уровнем");
+        global.Specialties["backendExecutor"].TierStrong.Should().Be("owner-opus");
+        global.Specialties["analyst"].EffortMedium.Should().Be("low",
+            "вторая специальность владельца тоже не теряет усилие");
+        global.Specialties["planner"].TierStrong.Should().Be("global-opus",
+            "глобальная запись, которой у владельца не было, цела");
+    }
+
+    [Fact]
     public void MigrationV5_СловариСлоёвПусты_ВерсияПять_ФайлПереписан()
     {
         WriteV4File(
@@ -964,6 +1004,31 @@ public class SpecialtySettingsStoreTests : IDisposable
         var after = store.Snapshot.Global.Specialties["analyst"];
         after.TierStrong.Should().BeNull();
         after.PromptSections!.Single().Text.Should().Be("тоже ценное");
+    }
+
+    [Fact]
+    public void ResetModelSettings_ЗаписьТолькоSUсилием_СбрасываетсяПраваНеТронуты()
+    {
+        // Фича tier-effort: ячейка усилия — пара ячейке модели. Запись, несущая ТОЛЬКО
+        // усилие, тоже сбрасывается (CarriesTier видит усилия), права сохраняются.
+        var store = NewStore();
+        store.SetGlobal(Layer(new()
+        {
+            ["analyst"] = new SpecialtyTemplateSettings
+            {
+                Access = PersonaAccess.Custom,
+                DisallowedTools = ["web"],
+                EffortStrong = "high",
+            },
+        }));
+
+        var result = store.ResetModelSettings("analyst", apply: true);
+
+        result.Changed.Should().Be(1, "усилие — своё значение записи, сброс его снимает");
+        var after = store.Snapshot.Global.Specialties["analyst"];
+        after.EffortStrong.Should().BeNull("ячейка усилия очищается вместе с уровнями");
+        after.Access.Should().Be(PersonaAccess.Custom, "права сохраняются — запись остаётся в Shadowed");
+        result.Shadowed.Should().Contain("analyst");
     }
 
     // --- Бенчмарк резолва (план «Секции промптов» этап 3, риск «цена резолва per-turn») ---

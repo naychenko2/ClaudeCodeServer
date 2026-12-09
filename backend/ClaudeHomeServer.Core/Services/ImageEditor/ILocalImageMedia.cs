@@ -227,14 +227,16 @@ public sealed record LocalImageSubmitted(string? Ticket, int? QueuePosition, int
 public enum LocalImageState { Queued, Running, Completed, Failed }
 
 // Warning — временный сбой опроса (ComfyUI не ответил), задача при этом жива; Gpu — снимок очереди
-// GPU (шаг 26; пока null)
+// GPU (шаг 26; пока null); RetryAfterSeconds — через сколько секунд повторять опрос (лимит частоты
+// медиа-шлюза: цикл опроса ждёт по этому сроку, а не долбит раз в свой интервал), null — обычный ритм
 public sealed record LocalImagePoll(
     LocalImageState State,
     int? QueuePosition,
     IReadOnlyList<LocalImageFile> Files,
     string? Error,
     string? Warning = null,
-    LocalGpuQueueInfo? Gpu = null);
+    LocalGpuQueueInfo? Gpu = null,
+    int? RetryAfterSeconds = null);
 
 // Similarity — сходство лица с эталоном (0..1); null — не считалось или лицо не найдено
 // Vgl — JSON-описание сцены, по которому Fibo 2.0 нарисовала картинку (Ш8); null — граф без расширителя VGL

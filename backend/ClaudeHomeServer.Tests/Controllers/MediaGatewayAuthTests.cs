@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using ClaudeHomeServer.Services.MediaGateway;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
 
@@ -74,20 +75,30 @@ public class MediaGatewayAuthTests : IClassFixture<MediaGatewayAuthTests.Hosts>
     }
 
     [Fact]
-    public async Task ВыданныйКлюч_НаДискеТолькоХешем()
+    public async Task ВыданныйКлюч_НаДискеТолькоХешемИМеткой()
     {
         var admin = _factory.CreateAuthenticatedClient();
         var (key, _) = await IssueKeyAsync(admin);
+
+        // Формат ключа (§Д2): mgw_<id8>_<секрет>; разделитель — первый «_» после id8
+        key.Should().StartWith(InstallationStore.KeyPrefixMarker);
+        var separator = key.IndexOf('_', InstallationStore.KeyPrefixMarker.Length);
+        separator.Should().Be(InstallationStore.KeyPrefixMarker.Length + 8, "id-часть метки — 8 символов");
+        var prefix = key[..separator];
+        var secret = key[(separator + 1)..];
+        secret.Should().NotBeNullOrEmpty();
 
         var filePath = Path.Combine(_factory.TempDir, "media-gateway.json");
         File.Exists(filePath).Should().BeTrue();
         var content = await File.ReadAllTextAsync(filePath);
 
-        // Секрета на диске нет
+        // Секрета и ключа целиком на диске нет — только метка
         content.Should().NotContain(key);
+        content.Should().NotContain(secret);
+        content.Should().Contain(prefix);
 
-        // Есть SHA-256 ключа (64 hex-символа, нижний регистр)
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))).ToLowerInvariant();
+        // Есть SHA-256 секрета (64 hex-символа, нижний регистр)
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(secret))).ToLowerInvariant();
         hash.Length.Should().Be(64);
         content.Should().Contain(hash);
     }

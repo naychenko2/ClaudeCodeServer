@@ -1773,9 +1773,10 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 
 1. Включить рубильник: в `appsettings.Local.json` боевого инстанса
    `"MediaGateway": { "Enabled": true }` (по умолчанию выключен; при выключенном ручки
-   отвечают `404`, как будто их нет) и перезапустить. `MaxQueuedPerInstall` (по умолчанию `2`) —
-   потолок задач инсталляции в очереди; общий потолок очереди ComfyUI и лимиты запросов
-   в минуту — на стороне шлюза (ADR-044 §6).
+   отвечают `404`, как будто их нет) и перезапустить. Потолок активных задач инсталляции —
+   per-key `MaxConcurrentRequests` (по умолчанию `4`, меняется через `PUT …/limits` без
+   рестарта); общий потолок очереди ComfyUI и лимиты запросов в минуту — на стороне шлюза
+   (ADR-044 §6).
 2. Выпустить ключ — админом нашего инстанса: диалог «Модели и расход» → раздел «Шлюз медиа»
    (имя инсталляции `rr-selectel`) либо REST:
 
@@ -1791,6 +1792,19 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 3. При необходимости поднять или опустить лимиты инсталляции:
    `PUT /api/admin/media-gateway/installations/{id}/limits` с телом
    `{"maxRequestsPerMinute":60,"maxConcurrentRequests":4}` (значения по умолчанию).
+
+   **У ключа rr-selectel прежний потолок `2` больше не действует.** Ключ выдан до §Д2,
+   вместе с которым глобальная настройка `MediaGateway:MaxQueuedPerInstall` удалена: в живом
+   `appsettings.Local.json` у неё осталось `2`, но биндер его игнорирует и молча работает
+   per-key дефолт `4` — ровно общий `LocalMedia:MaxComfyQueue`, то есть один арендатор сможет
+   занять всю очередь ComfyUI (вытеснение, от которого защищает ADR-044 §6). Вернуть прежний
+   потолок (остальные поля не меняются):
+
+   ```bash
+   curl -sS -X PUT https://<наш-бой>/api/admin/media-gateway/installations/<id>/limits \
+     -H "Authorization: Bearer $JWT" -H 'Content-Type: application/json' \
+     -d '{"maxConcurrentRequests":2}'
+   ```
 
 ### На площадке (клиент)
 

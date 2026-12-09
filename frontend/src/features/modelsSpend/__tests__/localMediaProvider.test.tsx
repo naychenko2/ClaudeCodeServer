@@ -34,7 +34,7 @@ vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeIt
 // api мокаем целиком: секция знает только localMedia-ручки
 const m = vi.hoisted(() => ({
   settings: vi.fn<() => Promise<LocalMediaProviderSettingsView>>(),
-  check: vi.fn<() => Promise<{ ok: boolean; mode: string; gatewayUrl: string; version?: string; models?: string[]; ops?: string[]; reason?: string }>>(),
+  check: vi.fn<() => Promise<{ ok: boolean; mode: string; gatewayUrl: string; version?: string; models?: string[]; ops?: string[]; reason?: string; retryAfterSeconds?: number }>>(),
   saveSettings: vi.fn<(u: { mode: string; gatewayUrl: string; key?: string; clearKey?: boolean }) => Promise<LocalMediaProviderSettingsView>>(),
 }));
 vi.mock('../../../lib/api', () => ({ api: { localMedia: {
@@ -197,6 +197,25 @@ describe('проверить связь', () => {
     expect(fail, 'блок отказа показан').toBeTruthy();
     expect(fail!.textContent).toContain('Медиа-сервер недоступен: шлюз не отвечает.');
     expect(doc.querySelector('[data-testid="lmp-check-ok"]')).toBeNull();
+  });
+
+  // R-Р47: 429 rate_limited — не сетевой отказ и не «очередь занята»: показываем текст
+  // лимита и срок повтора, чтобы админ не решил, что шлюз сломан
+  it('лимит частоты шлюза: причина и срок повтора отдельным текстом', async () => {
+    m.settings.mockResolvedValue(gwSettings());
+    m.check.mockResolvedValue({
+      ok: false, mode: 'gateway', gatewayUrl: 'https://gw.example.com',
+      reason: 'Лимит частоты шлюза: не более 300 запросов в минуту — повторите через 42 с',
+      retryAfterSeconds: 42,
+    });
+    await renderSection();
+    await click(btnById('lmp-check')!);
+    const fail = doc.querySelector('[data-testid="lmp-check-fail"]');
+    expect(fail!.textContent).toContain('Лимит частоты шлюза');
+    expect(fail!.textContent).not.toContain('Очередь шлюза занята');
+    const retry = doc.querySelector('[data-testid="lmp-check-retry"]');
+    expect(retry, 'подсказка о повторе показана').toBeTruthy();
+    expect(retry!.textContent).toContain('через 42 с');
   });
 
   it('успех: зелёный блок с версией протокола и размером каталога', async () => {

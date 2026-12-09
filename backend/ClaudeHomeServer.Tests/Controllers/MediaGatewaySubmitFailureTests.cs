@@ -14,9 +14,8 @@ namespace ClaudeHomeServer.Tests.Controllers;
 /// <summary>
 /// К3 доработка M2 (R-К3 1261b483): исключение шва в SubmitAsync снимает запись реестра —
 /// мёртвая Queued-запись без ticket не съедает слот инсталляции. Клиенту — 503 по
-/// контрактной форме ошибки. Отдельный класс: хосту нужен MaxQueuedPerInstall=3, чтобы
-/// после бросившего POST три постановки подряд прошли без 429 (при мёртвой записи
-/// третья упёрлась бы в потолок).
+/// контрактной форме ошибки. Потолок активных задач новой инсталляции — 4 (per-key лимит
+/// из InstallationLimits): после бросившего POST три постановки проходят без 429.
 /// </summary>
 [Trait("Category", "Host")]
 public class MediaGatewaySubmitFailureTests : IClassFixture<MediaGatewaySubmitFailureTests.Hosts>
@@ -28,7 +27,6 @@ public class MediaGatewaySubmitFailureTests : IClassFixture<MediaGatewaySubmitFa
         public Hosts()
         {
             ExtraConfig["MediaGateway:Enabled"] = "true";
-            ExtraConfig["MediaGateway:MaxQueuedPerInstall"] = "3";
             ExtraServices = services => services.AddSingleton<ILocalImageMedia>(Media);
         }
     }
@@ -60,7 +58,7 @@ public class MediaGatewaySubmitFailureTests : IClassFixture<MediaGatewaySubmitFa
         var error = await failed.Content.ReadFromJsonAsync<JsonElement>();
         error.GetProperty("code").GetString().Should().Be(MediaGatewayErrorCodes.ServiceUnavailable);
 
-        // Запись снята — слоты свободны: три постановки подряд без 429 (потолок очереди 3)
+        // Запись снята — слоты свободны: три постановки подряд без 429 (per-key потолок 4)
         _factory.Media.ThrowOnSubmit = false;
         foreach (var i in Enumerable.Range(1, 3))
         {

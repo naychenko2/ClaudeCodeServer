@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using ClaudeHomeServer.Services.Images.LocalMedia;
+using ClaudeHomeServer.Services.Media;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -20,31 +22,54 @@ public class LocalMediaAdminController(LocalMediaProviderSettingsStore settings,
     : ControllerBase
 {
     /// <summary>
-    /// Проверка связи: health + capabilities шлюза. Успех — ok:true со списком моделей
-    /// и операций; любой отказ — ok:false и причина по-русски (HTTP 200: это не ошибка
-    /// запроса админа, а результат проверки).
+    /// Проверка связи: health + capabilities шлюза. HTTP-ответ получен — связь есть, время
+    /// круга — latencyMs. Готовность движка — отдельный факт (health.Status): шлюз может
+    /// ответить при лежащем ComfyUI, и тогда ok:false, engineOnline:false с причиной, а не
+    /// ложное «всё хорошо» (§Д2, замечание ревью макетов). Любой отказ связи — ok:false и
+    /// причина по-русски (HTTP 200: это результат проверки, а не ошибка запроса админа).
     /// </summary>
     [HttpPost("check")]
     public async Task<IActionResult> Check(CancellationToken ct)
     {
         var current = settings.Read();
+        var stopwatch = Stopwatch.StartNew();
         try
         {
             var health = await gateway.GetHealthAsync(ct);
             var capabilities = await gateway.GetCapabilitiesAsync(ct);
+            stopwatch.Stop();
+
+            var engineOnline = health.Status == MediaGatewayProtocol.HealthOk;
             return Ok(new
             {
-                ok = true,
+                // ok — общий исход проверки: движок готов. Связь видна по version/models,
+                // а engineOnline называет факт явно
+                ok = engineOnline,
+                engineOnline,
+                latencyMs = stopwatch.ElapsedMilliseconds,
                 mode = current.Mode,
                 gatewayUrl = current.GatewayUrl,
                 version = health.Version,
                 models = capabilities.Models,
                 ops = capabilities.Ops,
+                reason = engineOnline ? null : "Шлюз ответил, но движок медиа недоступен",
             });
         }
         catch (MediaGatewayException ex)
         {
-            return Ok(new { ok = false, mode = current.Mode, gatewayUrl = current.GatewayUrl, reason = ex.Message });
+            stopwatch.Stop();
+            // Лимит частоты — отдельная причина со сроком повтора: связь есть, шлюз жив,
+            // а «очередь занята» тут врала (R-Р47, замечание 3)
+            return Ok(new
+            {
+                ok = false,
+                engineOnline = false,
+                latencyMs = stopwatch.ElapsedMilliseconds,
+                mode = current.Mode,
+                gatewayUrl = current.GatewayUrl,
+                reason = ex.Message,
+                retryAfterSeconds = ex.RetryAfterSeconds,
+            });
         }
     }
 

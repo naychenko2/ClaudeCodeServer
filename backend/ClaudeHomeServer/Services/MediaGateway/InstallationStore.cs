@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using ClaudeHomeServer.Services.Media;
 
 namespace ClaudeHomeServer.Services.MediaGateway;
 
@@ -23,7 +24,16 @@ public sealed class Installation
     /// <summary>Человеческое имя инсталляции («стенд РР», «домашний узл»).</summary>
     public string Name { get; set; } = "";
 
-    /// <summary>SHA-256 (hex, нижний регистр) от ключа инсталляции; после отзыва пуст.</summary>
+    /// <summary>
+    /// Метка ключа "mgw_&lt;id8&gt;" (без секрета) — единственное, что видно в списке и на диске
+    /// рядом с хешем. null — ключ старого формата (выдан до §Д2, метки не было).
+    /// </summary>
+    public string? Prefix { get; set; }
+
+    /// <summary>
+    /// SHA-256 (hex, нижний регистр) секрета ключа нового формата, а у ключа старого формата —
+    /// всего ключа. После отзыва пуст.
+    /// </summary>
     public string KeyHash { get; set; } = "";
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
@@ -38,9 +48,48 @@ public sealed class Installation
 /// <summary>Лимиты инсталляции: enforcement живёт в ручках шлюза (К3), здесь — только хранение.</summary>
 public sealed class InstallationLimits
 {
-    public int MaxRequestsPerMinute { get; set; } = 60;
+    // Разрешённые типы моделей на ключ (§Д2): v1 исполняет только изображения, видео и звук
+    // зарезервированы — поле есть, шлюз их отвергает. Значения — wire-типы протокола.
+    public const string KindImage = MediaGatewayProtocol.MediaTypeImage;
+    public const string KindVideo = MediaGatewayProtocol.MediaTypeVideo;
+    public const string KindAudio = MediaGatewayProtocol.MediaTypeAudio;
 
-    public int MaxConcurrentRequests { get; set; } = 4;
+    /// <summary>Все известные типы: остальное в AllowedKinds не принимается (400).</summary>
+    public static readonly IReadOnlyList<string> KnownKinds = [KindImage, KindVideo, KindAudio];
+
+    /// <summary>
+    /// Дефолт частоты — 300 запросов/мин на ключ (5 в секунду). Прежние 60/мин упирался
+    /// нормальный поллинг: клиент шлюза опрашивает задачу раз в 2 с, пакет из 4 аватаров
+    /// (до 3 мин на аватар) — это ≈160 запросов одного прогона, а редактор картинок
+    /// добавляет свои. Лимит остаётся защитой от перебора ключа (256-битный секрет и
+    /// 300/мин — 18 тыс. попыток в час, перебор нереален) и от лавины запросов, но не
+    /// тормозом штатной генерации (R-Р47, замечание 3). Потолок задаётся на инсталляцию
+    /// в `PUT api/admin/media-gateway/installations/{id}/limits`.
+    /// </summary>
+    public const int DefaultMaxRequestsPerMinute = 300;
+
+    public int MaxRequestsPerMinute { get; set; } = DefaultMaxRequestsPerMinute;
+
+    /// <summary>
+    /// Потолок активных задач ключа (ожидающих + идущих): per-key потолок очереди (§Д2).
+    /// Enforcement — в постановке задачи шлюза; площадка делит GPU с нашими пользователями,
+    /// вытеснить их очередями RR не должно. Общий потолок очереди ComfyUI (MaxComfyQueue)
+    /// живёт в LocalMediaOptions и контролируется швом при постановке.
+    /// </summary>
+    public const int DefaultMaxConcurrentRequests = 4;
+
+    public int MaxConcurrentRequests { get; set; } = DefaultMaxConcurrentRequests;
+
+    /// <summary>
+    /// Типы моделей, доступные ключу (§Д2). Дефолт — только изображения: старые записи
+    /// media-gateway.json без поля читаются именно так (инициализатор переживает
+    /// десериализацию отсутствующего свойства). Пустой набор — ключ не может ничего:
+    /// обратимое «закрыть все типы» без отзыва.
+    /// </summary>
+    public List<string> AllowedKinds { get; set; } = [KindImage];
+
+    // null в файле (явный null вместо отсутствующего поля) — fail-closed: тип не разрешён
+    public bool Allows(string kind) => AllowedKinds?.Contains(kind) == true;
 }
 
 /// <summary>
@@ -58,6 +107,16 @@ public sealed class InstallationStore
 
     /// <summary>Длина секрета ключа — 256 бит (как у device-токена).</summary>
     public const int KeySecretBytes = 32;
+
+    /// <summary>
+    /// Формат нового ключа (§Д2): mgw_&lt;id8&gt;_&lt;секрет&gt;. Метка mgw_&lt;id8&gt; видна
+    /// в списке и на диске, секрет — только в ответе на выпуск; 48 бит секрета в список
+    /// не утекают. Ключи старого формата — чистый base64url, у них метки нет.
+    /// </summary>
+    public const string KeyPrefixMarker = "mgw_";
+
+    /// <summary>Длина id-части метки — 8 hex-символов id инсталляции.</summary>
+    private const int KeyIdLength = 8;
 
     /// <summary>Потолок кеша аутентификации: отзыв обязан действовать сразу, кеш — не дольше 30 с.</summary>
     private static readonly TimeSpan AuthCacheTtl = TimeSpan.FromSeconds(30);
@@ -126,24 +185,33 @@ public sealed class InstallationStore
     /// <summary>
     /// Выпускает ключ инсталляции и возвращает его ВМЕСТЕ с записью — единственный момент,
     /// когда секрет существует в открытом виде. На диск ложится только хеш.
+    /// maxRequestsPerMinute задаёт лимит частоты атомарно с выпуском (§Д3); null — дефолт.
     /// Нарушение имени — InvalidOperationException с текстом для 400.
     /// </summary>
-    public (Installation Installation, string Key) Issue(string? name)
+    public (Installation Installation, string Key) Issue(string? name, int? maxRequestsPerMinute = null)
     {
         var normalized = (name ?? "").Trim();
         if (normalized.Length == 0) throw new InvalidOperationException("Имя инсталляции не может быть пустым");
         if (normalized.Length > 64) throw new InvalidOperationException("Имя инсталляции длиннее 64 символов");
 
         var secret = Base64UrlEncode(RandomNumberGenerator.GetBytes(KeySecretBytes));
-        var hash = HashKey(secret);
 
         lock (_lock)
         {
-            var installation = new Installation { Name = normalized, KeyHash = hash };
+            // Id известен до ключа: метка — префикс секрета, id — из самой записи
+            var installation = new Installation { Name = normalized };
+            // Лимит частоты применяется при выпуске, а не отдельным PUT (§Д3): заданный
+            // приходит уже проверенным контроллером, null оставляет дефолт Limits
+            if (maxRequestsPerMinute is { } limit)
+                installation.Limits.MaxRequestsPerMinute = limit;
+            var prefix = KeyPrefixMarker + installation.Id[..KeyIdLength];
+            installation.Prefix = prefix;
+            installation.KeyHash = HashKey(secret);
             _installations.Add(installation);
             _authCache.Clear();
             Save();
-            return (installation, secret);
+            // Ключ целиком — только здесь; на диске хеш секрета и метка
+            return (installation, prefix + "_" + secret);
         }
     }
 
@@ -164,6 +232,16 @@ public sealed class InstallationStore
             _authCache.Clear();
             Save();
             return true;
+        }
+    }
+
+    /// <summary>Запись по id (включая отозванные надгробия) или null; копия, как у снимка.</summary>
+    public Installation? Find(string id)
+    {
+        lock (_lock)
+        {
+            var installation = _installations.FirstOrDefault(i => i.Id == id);
+            return installation is null ? null : Clone(installation);
         }
     }
 
@@ -188,22 +266,51 @@ public sealed class InstallationStore
     public Installation? Authenticate(string? rawKey)
     {
         if (string.IsNullOrWhiteSpace(rawKey)) return null;
-        var hash = HashKey(rawKey.Trim());
+        var raw = rawKey.Trim();
+        // Кеш — по хешу СЫРОГО ключа: формат (новый/старый) на ключ кеша не влияет
+        var cacheKey = HashKey(raw);
 
         lock (_lock)
         {
-            if (_authCache.TryGetValue(hash, out var cached) && cached.ExpiresAt > DateTime.UtcNow)
+            if (_authCache.TryGetValue(cacheKey, out var cached) && cached.ExpiresAt > DateTime.UtcNow)
                 return cached.Installation is { Revoked: false } inst ? Clone(inst) : null;
 
             _authScans++;
-            var match = _installations.FirstOrDefault(
-                i => !i.Revoked && FixedTimeEquals(i.KeyHash, hash));
+            Installation? match = null;
+            // Новый формат: ищем по метке и хешу секрета; старая запись без метки не совпадёт
+            if (TrySplitPrefixedKey(raw, out var prefix, out var secret))
+            {
+                var secretHash = HashKey(secret);
+                match = _installations.FirstOrDefault(
+                    i => !i.Revoked && i.Prefix == prefix && FixedTimeEquals(i.KeyHash, secretHash));
+            }
+            // Старый формат (или «новый-looking» ключ, который на деле старый): хеш всего ключа,
+            // только записи без метки. Второй скан — лишь на промахе/старом ключе
+            match ??= _installations.FirstOrDefault(
+                i => !i.Revoked && i.Prefix is null && FixedTimeEquals(i.KeyHash, cacheKey));
+
             // Промах в кеш не идёт: перебор случайных ключей растит словарь без предела,
             // а экономия — только линейный скан короткого списка инсталляций
             if (match is not null)
-                _authCache[hash] = new AuthCacheEntry(match, DateTime.UtcNow + AuthCacheTtl);
+                _authCache[cacheKey] = new AuthCacheEntry(match, DateTime.UtcNow + AuthCacheTtl);
             return match is null ? null : Clone(match);
         }
+    }
+
+    // Разбор mgw_<8 hex>_<секрет>: строгая структура; не подошло — ключ старого формата
+    private static bool TrySplitPrefixedKey(string raw, out string prefix, out string secret)
+    {
+        prefix = "";
+        secret = "";
+        const int bodyLength = 4 + KeyIdLength; // "mgw_" + id8
+        if (raw.Length <= bodyLength + 1) return false;
+        if (!raw.StartsWith(KeyPrefixMarker, StringComparison.Ordinal)) return false;
+        if (raw[bodyLength] != '_') return false;
+        for (var i = KeyPrefixMarker.Length; i < bodyLength; i++)
+            if (!char.IsAsciiHexDigit(raw[i])) return false;
+        prefix = raw[..bodyLength];
+        secret = raw[(bodyLength + 1)..];
+        return true;
     }
 
     private readonly record struct AuthCacheEntry(Installation? Installation, DateTime ExpiresAt);
@@ -213,6 +320,7 @@ public sealed class InstallationStore
     {
         Id = i.Id,
         Name = i.Name,
+        Prefix = i.Prefix,
         KeyHash = i.KeyHash,
         CreatedAt = i.CreatedAt,
         RevokedAt = i.RevokedAt,
@@ -220,6 +328,8 @@ public sealed class InstallationStore
         {
             MaxRequestsPerMinute = i.Limits.MaxRequestsPerMinute,
             MaxConcurrentRequests = i.Limits.MaxConcurrentRequests,
+            // Копия списка: живой список стора наружу не утекает (мутация снимка не меняет запись)
+            AllowedKinds = i.Limits.AllowedKinds is { } allowed ? [.. allowed] : [],
         },
     };
 

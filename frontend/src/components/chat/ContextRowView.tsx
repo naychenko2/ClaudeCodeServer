@@ -161,17 +161,20 @@ function gitTitle(g: RowGit) {
   return `ветка ${g.label} · ${g.changes ? changesWord(g.changes) : 'нет изменений'}${g.publishN ? ` · ${g.publishN} к публикации` : ''}`;
 }
 
-function GitChip({ g, form, onOpen, bare }: { g: RowGit; form: 0 | 1 | 2 | 3; onOpen: (r: DOMRect) => void; bare?: boolean }) {
+function GitChip({ g, form, onOpen, bare, shrinkWeight = 1 }: { g: RowGit; form: 0 | 1 | 2 | 3; onOpen: (r: DOMRect) => void; bare?: boolean; shrinkWeight?: number }) {
   const icon = <GitBranch size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} style={{ flexShrink: 0 }} />;
   // bare — справа в губе стоят пилюля и кнопки Git: чип — только ветка, без счётчиков и без
   // меню (всё, что в нём было, теперь кнопками)
   // Геометрия — как у кнопки режима в нижней губе (и прежнего «Git ▾»): высота 28, поле 10,
   // иконка 14, зазор 6 — иконки двух губ встают в одну вертикаль. Имя ветки — моно 12.5
+  // shrinkWeight — вес сжатия в главной строке мобильной губы (Р-2): ветка отдаёт место
+  // первой. min-width: auto (не 0) держит пол сжатия на значке и слове-роли: имя режется
+  // многоточием до нуля, а глиф и роль не дают ветке схлопнуться в ноль и налезть на соседа
   if (bare) {
     return (
       <span data-chip="git" data-git-bare="" title={gitTitle(g)} style={{
-        display: 'flex', alignItems: 'center', gap: GIT_ICON_GAP, minWidth: 0,
-        height: GIT_BTN_H, padding: `0 ${LIP_BTN_PAD_X}px`, flexShrink: 1,
+        display: 'flex', alignItems: 'center', gap: GIT_ICON_GAP,
+        height: GIT_BTN_H, padding: `0 ${LIP_BTN_PAD_X}px`, flexShrink: shrinkWeight,
       }}>
         <GitBranch size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} color={C.textSecondary} style={{ flexShrink: 0 }} />
         <span style={GIT_ROLE}>ветка</span>
@@ -699,6 +702,17 @@ export function ContextRowView(props: ContextRowViewProps) {
   // по визуалу чипа (28): тап-слои (40) с отрицательным margin выходят за строку лишь
   // визуально и не раздувают хост губы — сам хост остаётся в 48 px (Р-2)
   const mobileLine: CSSProperties = { display: 'flex', alignItems: 'center', gap: SP.sm - 2, height: CHIP_H_MOBILE, minWidth: 0 };
+  // Приоритет сжатия главной строки мобильной губы (вердикт ревью b8f2f5cc). Когда содержимое
+  // не влезает, дефицит ширины отдаётся строго по очереди, а не делится пропорционально базовым
+  // ширинам (так объект терял место, пока имя ветки оставалось целым):
+  // 1) имя ветки — первым: у чипа ветки огромный вес сжатия, поэтому свободное место уходит ему
+  //    раньше объекта и «Чем». Имя режется многоточием до нуля, глиф и слово-роль «ветка» не
+  //    ужимаются (flexShrink: 0), а min-width: auto держит пол — ветка отдаёт имя до значка/роли;
+  // 2) объект при наличии «Чем» не ужимается вовсе (flexShrink: 0) и держится до 60 % строки
+  //    (maxWidth): длинное имя режется на этом потолке;
+  // 3) «Чем» забирает весь остаточный дефицит (flexShrink: 1);
+  // 4) чип модели (trailing) не сжимается никогда (flexShrink: 0).
+  const BRANCH_SHRINK = 1000;
   // Р-2: строка референсов — отдельная, над главной. Вертикального клипа нет: тап-слои
   // чипов (40 при визуале 28) выступают за строку на 6 и не режутся (2555fa12); переполнение
   // по горизонтали гасит замер drop — не влезшие референсы уходят в «+N ›»
@@ -737,18 +751,19 @@ export function ContextRowView(props: ContextRowViewProps) {
             {/* Р-2: референсы — отдельной строкой над главной (макет «Пустой», кадр 2) */}
             {refs.length > 0 && <div ref={refsLineRef} data-row-line="refs" style={refsLine}>{refsNodes}</div>}
             {/* Р-2: главная смысловая строка губы — Где · С чем · Чем · чип модели одной линией.
-                Ветка ужимается первой, объект — до 60 % (при выбранном действии), «Чем» — следом;
-                чип модели не сжимается никогда */}
+                Дефицит ширины отдаётся по весам сжатия (см. BRANCH_SHRINK): сначала имя ветки —
+                до значка и роли, затем «Чем»; объект при наличии «Чем» держится до 60 % и не
+                ужимается, чип модели не сжимается вовсе */}
             <div data-row-line="main" style={mobileLine}>
               {git && (
                 <ShrinkChips.Provider value>
-                  <GitChip g={git} form={f.g} onOpen={open('git')} bare={gitClean} />
+                  <GitChip g={git} form={f.g} onOpen={open('git')} bare={gitClean} shrinkWeight={BRANCH_SHRINK} />
                 </ShrinkChips.Provider>
               )}
               {primary && (
                 <ShrinkChips.Provider value>
-                  <span style={{ display: 'flex', minWidth: 0, flexShrink: 1, maxWidth: exec ? '60%' : '100%' }}>{primaryNode}</span>
-                  {exec && <span style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}>{execNode}</span>}
+                  <span data-row-slot="primary" style={{ display: 'flex', minWidth: 0, flexShrink: exec ? 0 : 1, maxWidth: exec ? '60%' : '100%' }}>{primaryNode}</span>
+                  {exec && <span data-row-slot="exec" style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}>{execNode}</span>}
                 </ShrinkChips.Provider>
               )}
               {props.trailing && <span style={{ display: 'inline-flex', flexShrink: 0, minWidth: 0 }}>{props.trailing}</span>}

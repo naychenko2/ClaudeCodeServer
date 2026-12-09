@@ -472,3 +472,46 @@ describe('Р-2: главная строка мобильной губы', () => 
     expect(style).toContain('margin:-6px');
   });
 });
+
+// Приоритет сжатия главной строки мобильной губы (вердикт ревью b8f2f5cc): при нехватке ширины
+// имя ветки отдаётся первым (до значка и роли «ветка»), объект при наличии «Чем» держится до 60 %
+// и не ужимается, затем дефицит забирает «Чем», чип модели не сжимается. Flex-движка в vitest нет,
+// поэтому приоритет проверяется по объявленным весам и потолкам в разметке: мутация «вернуть
+// объекту flexShrink: 1» краснит первый кейс на проверке flex-shrink объекта.
+describe('Р-2: приоритет сжатия главной строки (b8f2f5cc)', () => {
+  const longBranch: RowGit = { ...git, changes: 0, publishN: 0, label: 'feat/very-long-branch-name-for-the-mobile-row' };
+  const shortPrimary = primary({ label: 'Аня', version: null });
+  const longPrimary = primary({ label: 'Очень длинное имя объекта, которое не влезает в строку', version: null });
+
+  const styleOf = (h: string, marker: string) => {
+    const tag = (h.match(new RegExp(`<span\\b[^>]*${marker}[^>]*>`)) ?? [])[0];
+    expect(tag, `узел ${marker} не найден`).toBeTruthy();
+    return /style="([^"]*)"/.exec(tag!)![1];
+  };
+  const shrinkOf = (style: string) => Number(/flex-shrink:([\d.]+)/.exec(style)?.[1]);
+
+  it('360, чистое дерево: короткий объект полон, пока у ветки есть имя; ветка ужимается первой', () => {
+    const h = html(props({ isMobile: true, width: 360, git: longBranch, primary: shortPrimary, exec }));
+    // Подпись объекта целиком в разметке, wrapper не ужимается и держит потолок 60 %
+    expect(h).toContain('data-chip-label');
+    expect(h).toContain('>Аня<');
+    expect(shrinkOf(styleOf(h, 'data-row-slot="primary"'))).toBe(0);
+    expect(styleOf(h, 'data-row-slot="primary"')).toContain('max-width:60%');
+    // «Чем» забирает остаток дефицита
+    expect(shrinkOf(styleOf(h, 'data-row-slot="exec"'))).toBe(1);
+    // Имя ветки в строке есть, вес её сжатия доминирует, а min-width не 0: пол сжатия —
+    // значок и роль «ветка», ветка не схлопывается в ноль и не налезает на объект
+    expect(h).toContain('feat/very-long-branch-name-for-the-mobile-row');
+    const branch = styleOf(h, 'data-git-bare');
+    expect(shrinkOf(branch)).toBeGreaterThan(1);
+    expect(branch).not.toContain('min-width:0');
+  });
+
+  it('длинный объект ужимается до 60 % строки, дальше дефицит забирает «Чем»', () => {
+    const h = html(props({ isMobile: true, width: 360, git: longBranch, primary: longPrimary, exec }));
+    const obj = styleOf(h, 'data-row-slot="primary"');
+    expect(obj).toContain('flex-shrink:0');
+    expect(obj).toContain('max-width:60%');
+    expect(shrinkOf(styleOf(h, 'data-row-slot="exec"'))).toBe(1);
+  });
+});

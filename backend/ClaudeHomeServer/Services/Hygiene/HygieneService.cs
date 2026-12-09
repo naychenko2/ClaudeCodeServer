@@ -169,11 +169,21 @@ public class HygieneService(
         // Срочный проход (S3): диск ниже порога — уборочный проход с триггером "disk" (сразу,
         // кулдаун общий с тревогой — AlertCooldownHours). Mode Off — прохода нет (Off значит
         // только тревога); ошибка прохода — в лог, тик от неё не падает.
+        // S17 (инцидент 09.12.2026): Mode=On при ПУСТОМ белом списке — дисковый проход по
+        // всему парку не запускается (OnlyProjects=null значит «все серверные проекты»):
+        // тело тревоги уже говорит админу, что уборка не запущена. Подтверждение человека —
+        // белый список в конфиге или ручная чистка через панель. DryRun ничего не удаляет
+        // по построению — проход разрешён и без списка.
         if (diskAlerted && options.Mode != HygieneMode.Off)
         {
-            try { await RunPassCoreAsync(options, ct, "disk", null, null, cleanTmp: true); }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (Exception ex) { log.LogError(ex, "Гигиена: срочный дисковый проход не выполнен"); }
+            if (options.Mode == HygieneMode.On && options.OnlyProjects is not { Count: > 0 })
+                log.LogWarning("Гигиена: дисковый проход пропущен — Mode=On, белый список (OnlyProjects) пуст");
+            else
+            {
+                try { await RunPassCoreAsync(options, ct, "disk", null, null, cleanTmp: true); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch (Exception ex) { log.LogError(ex, "Гигиена: срочный дисковый проход не выполнен"); }
+            }
         }
         var now = DateTime.Now;
         if (options.IsNight(now) && _lastInventoryLocalDate != now.Date)
@@ -844,6 +854,11 @@ public class HygieneService(
                 var body = $"Свободно {freeGb} ГБ при пороге {options.MinFreeGb} ГБ. Обычно это сборки в worktree " +
                            "(bin/obj) и временные каталоги тестов в /tmp: ночная уборка чистит их по расписанию, " +
                            "а сейчас можно убрать вручную или закрыть неактивные worktree.";
+                // S17: On без белого списка — дисковый проход не запущен (гейт в TickAsync);
+                // тревога говорит, что делать, чтобы человек не гадвал, почему диск не чистится
+                if (options.Mode == HygieneMode.On && options.OnlyProjects is not { Count: > 0 })
+                    body += " Автоматическая уборка НЕ запущена: белый список (WorktreeCleanup:OnlyProjects) пуст. " +
+                            "Добавьте id проектов в белый список или почистите вручную через панель (план → clean).";
                 if (AlertSender is not null)
                     await AlertSender(admin.Id, title, body, "alert", "disk_low", "", "Система", true);
                 else

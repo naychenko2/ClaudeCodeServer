@@ -193,7 +193,12 @@ describe('Р-8: мобильные строки чатов — во всю ши�
   });
 
   it('строка в покое: без фона карточки и без скругления', async () => {
-    const { container, root } = await mountMobile();
+    // Покой — спокойный статус (finished, alpha=0): без перелива строка
+    // прозрачна и стоит на холсте. 'waiting' светится (STATUS_GLOW.alpha=55) —
+    // под переливом фон зеркалит cardBg десктопа и непрозрачен (см. ниже)
+    const { container, root } = await mountMobile({
+      chats: [sChat('c1', { status: 'finished' }), sChat('c2', { status: 'finished' })],
+    });
     const row = cardInnerLayer(container, 'CL c1');
     expect(row, 'внутренний слой строки найден').toBeTruthy();
     // Мутация «вернуть cardBg/ROW_R» краснит: строка снова остров.
@@ -225,9 +230,12 @@ describe('Р-Р8х: разделитель только между соседя�
     const row2 = cardInnerLayer(container, 'CL c2');
     expect(row1, 'первая строка найдена').toBeTruthy();
     expect(row2, 'последняя строка найдена').toBeTruthy();
-    // Мутация «вернуть линию на каждой строке» краснит: хвостовая строка снова с чертой
+    // Мутация «вернуть 'none' у последней строки» краснит: базовая рамка
+    // карточки задаёт и низ, 'none' снимала бы сторону, и высота строки
+    // отличалась бы от соседних на 1 px (хвосты R-Р8х 1). Мутация «вернуть
+    // видимую черту на каждой строке» тоже краснит: хвостовая строка с чертой
     expect(row1!.style.borderBottom).toBe(`1px solid ${C.borderLight}`);
-    expect(row2!.style.borderBottom).toBe('none');
+    expect(row2!.style.borderBottom).toBe('1px solid transparent');
     root.unmount();
   });
 
@@ -252,13 +260,14 @@ describe('Р-Р8х: разделитель только между соседя�
     expect(row3).toBeTruthy();
     // Внутри группы дней линия между соседями
     expect(row1!.style.borderBottom).toBe(`1px solid ${C.borderLight}`);
-    // У последней строки группы линия НЕ соседствует с подписью следующего дня — её нет
-    expect(row2!.style.borderBottom).toBe('none');
-    expect(row3!.style.borderBottom).toBe('none');
+    // У последней строки группы видимой черты нет (прозрачная линия — габарит,
+    // см. тест плоского списка): она не соседствует с подписью следующего дня
+    expect(row2!.style.borderBottom).toBe('1px solid transparent');
+    expect(row3!.style.borderBottom).toBe('1px solid transparent');
     root.unmount();
   });
 
-  it('hasGlow + активная строка: под переливом заливка не показывается (зеркало cardBg)', async () => {
+  it('hasGlow + активная строка: под переливом заливка не показывается, фон — bgWhite (зеркало cardBg)', async () => {
     // 'working' — статусный перелив (STATUS_GLOW.working.alpha=60, breath)
     const { container, root } = await mountMobile({
       chats: [sChat('c1', { status: 'working' }), sChat('c2', { status: 'finished' })],
@@ -266,8 +275,10 @@ describe('Р-Р8х: разделитель только между соседя�
     });
     const row = cardInnerLayer(container, 'CL c1');
     expect(row).toBeTruthy();
-    // Мутация «вернуть isActive ? accentMuted» краснит: заливка под переливом вернулась
-    expect(row!.style.background).toBe('transparent');
+    // Мутация «вернуть isActive ? accentMuted» краснит: заливка под переливом вернулась.
+    // Мутация «вернуть 'transparent'» тоже краснит: слой перелива подмешался бы
+    // к фону холста, и оттенок тинта отличался бы от десктопного (хвосты R-Р8х 2)
+    expect(row!.style.background).toBe(C.bgWhite);
     root.unmount();
   });
 });

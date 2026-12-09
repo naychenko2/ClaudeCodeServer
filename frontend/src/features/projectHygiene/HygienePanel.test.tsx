@@ -667,6 +667,82 @@ describe('HygienePanel: действия', () => {
   });
 });
 
+// ===== Хвост R-S17-д, п.1: охват плана в подтверждении чистки =====
+// План отдаёт scope: «все проекты» — подтверждение явное (галка), «белый
+// список»/«выбранные» — охват виден, чистка без блокировки. Мутации, на
+// которые тесты краснеют: «убрать scope из диалога», «не гейтить confirm
+// при охвате все проекты».
+
+describe('HygienePanel: охват плана', () => {
+  const planItem = {
+    projectId: 'p1', ownerId: 'u1', rootPath: '/home/an/Sources/ccs',
+    treePath: '/home/an/Sources/ccs-curator', head: 'feat/curator-console',
+    action: 'RemoveWorktree', reason: 'ветка влита, дерево чистое',
+  };
+
+  it('scope «все проекты»: охват виден, подтверждение заблокировано до галки', async () => {
+    m.plan.mockResolvedValue({
+      planId: 'plan-scope', createdAt: '2026-12-07T12:00:00Z',
+      scope: { kind: 'all', projects: 61 },
+      items: [planItem],
+    });
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      // Охват виден до чистки: строка и предупреждение про весь парк
+      expect(doc.body.textContent).toContain('Охват: все проекты (61)');
+      expect(doc.body.textContent).toContain('весь парк проектов');
+      // Подтверждение заблокировано, пока не стоит галка
+      const confirm = dialogButton('Почистить') as HTMLButtonElement;
+      expect(confirm.disabled).toBe(true);
+      await act(async () => { confirm.click(); await Promise.resolve(); });
+      expect(m.clean).not.toHaveBeenCalled();
+      // Галка — подтверждение разблокировано, чистка уходит
+      const ack = doc.body.querySelector(
+        '[role="checkbox"][aria-label="Понимаю: чистка пойдёт по всем проектам"]',
+      ) as HTMLElement;
+      expect(ack).toBeTruthy();
+      await act(async () => { ack.click(); await Promise.resolve(); });
+      expect((dialogButton('Почистить') as HTMLButtonElement).disabled).toBe(false);
+      await act(async () => { dialogButton('Почистить').click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.clean).toHaveBeenCalledWith('plan-scope');
+    } finally { unmount(); }
+  });
+
+  it('scope «белый список»: охват виден, подтверждение не блокируется', async () => {
+    m.plan.mockResolvedValue({
+      planId: 'plan-wl', createdAt: '2026-12-07T12:00:00Z',
+      scope: { kind: 'whitelist', projects: 1 },
+      items: [planItem],
+    });
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(doc.body.textContent).toContain('Охват: белый список (1)');
+      // Предупреждения про весь парк нет, confirm активна сразу
+      expect(doc.body.querySelector('[data-testid="hygiene-clean-scope-warning"]')).toBeNull();
+      expect((dialogButton('Почистить') as HTMLButtonElement).disabled).toBe(false);
+      await act(async () => { dialogButton('Почистить').click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.clean).toHaveBeenCalledWith('plan-wl');
+    } finally { unmount(); }
+  });
+
+  it('план без scope (бэк до доработки): подтверждение работает как прежде', async () => {
+    // Мок по умолчанию (beforeEach) — план без поля scope
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(doc.body.querySelector('[data-testid="hygiene-clean-scope"]')).toBeNull();
+      expect((dialogButton('Почистить') as HTMLButtonElement).disabled).toBe(false);
+      await act(async () => { dialogButton('Почистить').click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.clean).toHaveBeenCalledWith('plan-1');
+    } finally { unmount(); }
+  });
+});
+
 // ===== S13: источник режима, сброс к конфигу, пауза из конфига =====
 
 describe('HygienePanel: источник режима и сброс к конфигу (S13)', () => {

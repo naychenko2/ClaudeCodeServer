@@ -568,6 +568,25 @@ public class HygieneService(
             : candidates;
     }
 
+    // Охват ручного плана (хвост R-S17-д, п.1): что именно покрывает план.
+    // «all» — весь парк (OnlyProjects пуст): панель требует явного подтверждения
+    // перед чисткой; «whitelist» — белый список конфига; «selected» — сужение
+    // вызывающего (projectIds). Число проектов считается по тем же признакам,
+    // что и в CollectCoreAsync (FilesOnServer, RootPath) — охват не врёт про
+    // локальные деревья на устройстве (G10).
+    public sealed record HygienePlanScope(string Kind, int Projects);
+
+    public HygienePlanScope DescribePlanScope(HygieneOptions options, IReadOnlyList<string>? projectIds)
+    {
+        if (projectIds is { Count: > 0 } ids)
+            return new HygienePlanScope("selected", ids.Count);
+        if (options.OnlyProjects is { Count: > 0 } only)
+            return new HygienePlanScope("whitelist", only.Count);
+        var all = (ProjectsProvider?.Invoke() ?? projects.GetAll())
+            .Count(p => ProjectCapabilities.FilesOnServer(p) && !string.IsNullOrEmpty(p.RootPath));
+        return new HygienePlanScope("all", all);
+    }
+
     // Структурная запись прохода в data/hygiene/passes.jsonl: счётчики — из PassReport,
     // разбивка по категориям — из последнего снимка инвентаря (если он был собран).
     // Сбой записи не роняет проход: журнал и отчёт уже готовы.

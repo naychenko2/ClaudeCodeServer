@@ -736,6 +736,64 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
         MakeIdle(path, _factory.RepoRoot);
         return path;
     }
+
+    // Хвост R-S17-д, п.1: ручной план без белого списка (OnlyProjects пуст) — охват
+    // «все проекты» (панель требует явного подтверждения перед чисткой), сужение
+    // projectIds — охват «selected». Ручная чистка НЕ блокируется (вариант (б):
+    // охват показан, а не отказан). Мутация «подменить kind в ответе» краснит
+    // этот тест (проверено: kind=whitelist → «Expected all but whitelist»).
+    [Fact]
+    public async Task План_без_белого_списка_охватВсеПроекты_чисткаНеЗаблокирована()
+    {
+        var treeA = await AddMergedTreeAsync("scope");
+        MakeIdle(treeA, _factory.RepoRoot);
+        var client = _factory.CreateAuthenticatedClient();
+        await SetModeAsync(client, "on");
+        try
+        {
+            var plan = await PostJsonAsync(client, "/api/admin/hygiene/plan", new { });
+            plan.StatusCode.Should().Be(HttpStatusCode.OK);
+            var body = JsonDocument.Parse(await plan.Content.ReadAsStringAsync()).RootElement;
+            var scope = body.GetProperty("scope");
+            scope.GetProperty("kind").GetString().Should().Be("all",
+                "OnlyProjects пуст — план покрывает весь парк");
+            scope.GetProperty("projects").GetInt32().Should().BeGreaterThanOrEqualTo(1,
+                "проект-фикстура — серверный проект (FilesOnServer, RootPath)");
+
+            // Сужение projectIds — охват «selected» (число — запрошенные id)
+            var narrowed = await PostJsonAsync(client, "/api/admin/hygiene/plan",
+                new { projectIds = new[] { "no-such-id" } });
+            narrowed.StatusCode.Should().Be(HttpStatusCode.OK);
+            var narrowedScope = JsonDocument.Parse(await narrowed.Content.ReadAsStringAsync()).RootElement
+                .GetProperty("scope");
+            narrowedScope.GetProperty("kind").GetString().Should().Be("selected");
+            narrowedScope.GetProperty("projects").GetInt32().Should().Be(1);
+
+            // Чистка без белого списка не блокируется (вариант (б)): план исполняется
+            var planId = body.GetProperty("planId").GetString()!;
+            var clean = await PostJsonAsync(client, "/api/admin/hygiene/clean", new { planId });
+            clean.StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+        finally
+        {
+            await SetModeAsync(client, "dryrun");
+        }
+    }
+
+    // Хвост R-S17-д, п.1: DescribePlanScope — охват «whitelist». Провязка
+    // контроллера для всех видов одна (единственный вызов), а OnlyProjects
+    // работающего хоста в рантайме не подменить, — белый список проверяется
+    // на уровне сервиса. Пустой список — то же, что null: весь парк.
+    [Fact]
+    public void DescribePlanScope_белыйСписок_охватПоКонфигу()
+    {
+        var svc = _factory.Services.GetRequiredService<HygieneService>();
+        var wl = svc.DescribePlanScope(new HygieneOptions { OnlyProjects = new[] { "p1", "p2" } }, null);
+        wl.Kind.Should().Be("whitelist");
+        wl.Projects.Should().Be(2);
+        var all = svc.DescribePlanScope(new HygieneOptions { OnlyProjects = Array.Empty<string>() }, null);
+        all.Kind.Should().Be("all", "пустой список — то же, что null: весь парк");
+    }
 }
 
 // S12: режим и пауза переживают рестарт — PUT сначала атомарно пишет

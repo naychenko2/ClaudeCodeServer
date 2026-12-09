@@ -104,7 +104,11 @@ public class HygieneOptions
             IdleDayHours = Clamp(config.GetValue<int?>(s + "IdleDayHours"), 1, 24 * 7, 2),
             MaxLightTreesPerPass = Clamp(config.GetValue<int?>(s + "MaxLightTreesPerPass"), 1, 1000, 20),
             LightBudgetMinutes = Clamp(config.GetValue<int?>(s + "LightBudgetMinutes"), 1, 480, 5),
-            CollectParallelism = Clamp(config.GetValue<int?>(s + "CollectParallelism"), 1, 64, 4),
+            // Потолок параллельного сбора зажат до границ (Clamp, не fallback-дефолт):
+            // 0 → 1, 9999 → 64 — опечатка в конфиге сдвигает скорость, а не молча
+            // возвращает 4. Нижняя граница дополнительно страхуется в рантайме
+            // (Math.Max(1, …) в HygieneFanout.MapAsync)
+            CollectParallelism = Math.Clamp(config.GetValue<int?>(s + "CollectParallelism") ?? 4, 1, 64),
             PauseUntil = pause,
             OnlyProjects = only is { Length: > 0 } ? only : null,
             ObservePaths = observe is { Count: > 0 } ? observe : null,

@@ -28,6 +28,8 @@ public enum HygieneMode { Off, DryRun, On }
 //   "IdleDayHours": 2,             // порог простоя деревьев дневного прохода (часы)
 //   "MaxLightTreesPerPass": 20,    // потолок деревьев дневного прохода (курсор продолжает)
 //   "LightBudgetMinutes": 5,       // бюджет времени дневного прохода
+//   "CollectParallelism": 4,       // потолок одновременных git-проверок при сборе кандидатов
+//                                  // (/plan, /scan, ночной проход); 1 — последовательно
 //   "PauseUntil": null,            // «не удалять до …» (после миграции/восстановления)
 //   "OnlyProjects": null,          // белый список Id проектов; null/пусто — все серверные
 //   "ObservePaths": null           // пути наблюдения (категории 12–13 инвентаря):
@@ -60,6 +62,10 @@ public class HygieneOptions
     public int IdleDayHours { get; init; } = 2;
     public int MaxLightTreesPerPass { get; init; } = 20;
     public int LightBudgetMinutes { get; init; } = 5;
+    // Потолок одновременных git-проверок при сборе кандидатов (дефект 627d7933): дорогой
+    // этап (/plan, /scan, ночной проход) независим по деревьям, но N одновременных git —
+    // компромисс между скоростью и нагрузкой на диск/CPU. 1 — прежнее последовательное.
+    public int CollectParallelism { get; init; } = 4;
     public DateTime? PauseUntil { get; init; }
     public IReadOnlyList<string>? OnlyProjects { get; init; }
     public IReadOnlyList<HygieneObservePath>? ObservePaths { get; init; }
@@ -98,6 +104,7 @@ public class HygieneOptions
             IdleDayHours = Clamp(config.GetValue<int?>(s + "IdleDayHours"), 1, 24 * 7, 2),
             MaxLightTreesPerPass = Clamp(config.GetValue<int?>(s + "MaxLightTreesPerPass"), 1, 1000, 20),
             LightBudgetMinutes = Clamp(config.GetValue<int?>(s + "LightBudgetMinutes"), 1, 480, 5),
+            CollectParallelism = Clamp(config.GetValue<int?>(s + "CollectParallelism"), 1, 64, 4),
             PauseUntil = pause,
             OnlyProjects = only is { Length: > 0 } ? only : null,
             ObservePaths = observe is { Count: > 0 } ? observe : null,
@@ -159,6 +166,7 @@ public class HygieneOptions
         IdleDayHours = IdleDayHours,
         MaxLightTreesPerPass = MaxLightTreesPerPass,
         LightBudgetMinutes = LightBudgetMinutes,
+        CollectParallelism = CollectParallelism,
         PauseUntil = PauseUntil,
         OnlyProjects = OnlyProjects,
         ObservePaths = ObservePaths,
@@ -333,6 +341,7 @@ public sealed class HygieneRuntimeSettings
         IdleDayHours = options.IdleDayHours,
         MaxLightTreesPerPass = options.MaxLightTreesPerPass,
         LightBudgetMinutes = options.LightBudgetMinutes,
+        CollectParallelism = options.CollectParallelism,
         PauseUntil = PauseUntilEffective(options.PauseUntil),
         OnlyProjects = options.OnlyProjects,
         ObservePaths = options.ObservePaths,

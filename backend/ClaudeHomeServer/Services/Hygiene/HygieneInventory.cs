@@ -228,68 +228,79 @@ public sealed class HygieneInventory(
             branchTip = await HygieneService.ResolveBranchTipAsync(git, project, ct);
         }
         catch (Exception ex) { log.LogDebug(ex, "Гигиена: инвентарь — git-факты проекта не получены"); }
+        // Параллельный сбор фактов и размеров по деревьям (дефект 627d7933): дорогой
+        // git-этап независим по деревьям, потолок — CollectParallelism. Аккумулятор
+        // категорий заполняется последовательно из результатов: порядок записей
+        // снимка и суммарные значения те же, что при последовательном обходе.
+        var treeResults = await HygieneFanout.MapAsync(trees, options.CollectParallelism, ct,
+            async (tree, token) =>
+            {
+                var isPrimary = PathNormalizer.NormalizePath(tree.Path) == mainPath;
+                var nested = !isPrimary
+                             && WorktreeBuildArtifacts.IsStrictlyInside(mainPath, PathNormalizer.NormalizePath(tree.Path));
+                var exists = Directory.Exists(tree.Path);
+                var facts = new HygieneFacts(
+                    tree.Path, isPrimary, exists, tree.Locked,
+                    exists && probe.IsBusy(tree.Path),
+                    exists ? HygieneService.LastActivityUtc(tree.Path) : DateTime.MinValue,
+                    exists && HasArtifacts(tree.Path, options),
+                    Claim: claims.ReasonFor(project.Id, tree.Path));
+
+                var skip = HygienePlanner.SkipReason(facts, nowUtc, idle);
+                HygieneDecision decision;
+                if (skip is not null)
+                {
+                    decision = new HygieneDecision(HygieneAction.Skip, skip);
+                }
+                else
+                {
+                    // Дорогой этап — только для доживших до него
+                    if (options.RemoveMergedWorktrees && !tree.Locked)
+                        facts = await (ExpandFactsAsync ?? DefaultExpandAsync)(project, tree, branchTip, facts, token);
+                    decision = HygienePlanner.Decide(facts, nowUtc, idle, options.RemoveMergedWorktrees);
+                    // Docker-монтирования не прочитаны: держателя исключить нельзя — fail-closed
+                    if (!docker.Complete && decision.Action == HygieneAction.RemoveWorktree)
+                        decision = facts.HasArtifacts
+                            ? new HygieneDecision(HygieneAction.CleanArtifacts, "монтирования docker не прочитаны")
+                            : new HygieneDecision(HygieneAction.Skip, "монтирования docker не прочитаны");
+                }
+
+                // Размер: у основного — без вложенных деревьев; у висячей записи нет каталога
+                long size = 0;
+                var exact = true;
+                if (exists)
+                    (size, exact) = sizes.SizeOf(tree.Path, isPrimary ? nestedPaths : null);
+                // Простой дерева — та же активность, по которой гейт SkipReason меряет простой
+                var entry = new InventoryTreeEntry(
+                    tree.Path, tree.Head, decision.Action.ToString(), decision.Reason,
+                    size, exact ? "точно" : "оценка", isPrimary, nested,
+                    exists ? facts.LastActivityUtc : null);
+
+                // Категории по дереву
+                var cats = new List<(HygieneCategory Category, long Bytes, bool Exact)>();
+                if (!exists) cats.Add((HygieneCategory.DanglingEntries, 0, true));
+                if (!isPrimary && facts.HasArtifacts)
+                {
+                    var (ab, ae) = ArtifactSize(tree.Path, options);
+                    cats.Add((HygieneCategory.TreeArtifacts, ab, ae));
+                }
+                if (decision.Action == HygieneAction.RemoveWorktree) cats.Add((HygieneCategory.MergedCleanTree, size, exact));
+                if (nested) cats.Add((HygieneCategory.TreesInsideProject, size, exact));
+                // Категория 9: гейты пройдены (дешёвый этап), дерево чистое, ветка НЕ влита,
+                // простой > 30 дн. — по кнопке, ветка остаётся
+                if (!isPrimary && exists && skip is null
+                    && facts.IsMerged == false && facts.IsClean == true)
+                {
+                    if (nowUtc - facts.LastActivityUtc > AbandonedIdle) cats.Add((HygieneCategory.AbandonedUnmerged, size, exact));
+                }
+                return (entry, cats);
+            });
+
         var treeEntries = new List<InventoryTreeEntry>();
-
-        foreach (var tree in trees)
+        foreach (var (entry, cats) in treeResults)
         {
-            ct.ThrowIfCancellationRequested();
-            var isPrimary = PathNormalizer.NormalizePath(tree.Path) == mainPath;
-            var nested = !isPrimary
-                         && WorktreeBuildArtifacts.IsStrictlyInside(mainPath, PathNormalizer.NormalizePath(tree.Path));
-            var exists = Directory.Exists(tree.Path);
-            var facts = new HygieneFacts(
-                tree.Path, isPrimary, exists, tree.Locked,
-                exists && probe.IsBusy(tree.Path),
-                exists ? HygieneService.LastActivityUtc(tree.Path) : DateTime.MinValue,
-                exists && HasArtifacts(tree.Path, options),
-                Claim: claims.ReasonFor(project.Id, tree.Path));
-
-            var skip = HygienePlanner.SkipReason(facts, nowUtc, idle);
-            HygieneDecision decision;
-            if (skip is not null)
-            {
-                decision = new HygieneDecision(HygieneAction.Skip, skip);
-            }
-            else
-            {
-                // Дорогой этап — только для доживших до него
-                if (options.RemoveMergedWorktrees && !tree.Locked)
-                    facts = await (ExpandFactsAsync ?? DefaultExpandAsync)(project, tree, branchTip, facts, ct);
-                decision = HygienePlanner.Decide(facts, nowUtc, idle, options.RemoveMergedWorktrees);
-                // Docker-монтирования не прочитаны: держателя исключить нельзя — fail-closed
-                if (!docker.Complete && decision.Action == HygieneAction.RemoveWorktree)
-                    decision = facts.HasArtifacts
-                        ? new HygieneDecision(HygieneAction.CleanArtifacts, "монтирования docker не прочитаны")
-                        : new HygieneDecision(HygieneAction.Skip, "монтирования docker не прочитаны");
-            }
-
-            // Размер: у основного — без вложенных деревьев; у висячей записи нет каталога
-            long size = 0;
-            var exact = true;
-            if (exists)
-                (size, exact) = sizes.SizeOf(tree.Path, isPrimary ? nestedPaths : null);
-            // Простой дерева — та же активность, по которой гейт SkipReason меряет простой
-            treeEntries.Add(new InventoryTreeEntry(
-                tree.Path, tree.Head, decision.Action.ToString(), decision.Reason,
-                size, exact ? "точно" : "оценка", isPrimary, nested,
-                exists ? facts.LastActivityUtc : null));
-
-            // Категории по дереву
-            if (!exists) AddAcc(acc, HygieneCategory.DanglingEntries, 0, true);
-            if (!isPrimary && facts.HasArtifacts)
-            {
-                var (ab, ae) = ArtifactSize(tree.Path, options);
-                AddAcc(acc, HygieneCategory.TreeArtifacts, ab, ae);
-            }
-            if (decision.Action == HygieneAction.RemoveWorktree) AddAcc(acc, HygieneCategory.MergedCleanTree, size, exact);
-            if (nested) AddAcc(acc, HygieneCategory.TreesInsideProject, size, exact);
-            // Категория 9: гейты пройдены (дешёвый этап), дерево чистое, ветка НЕ влита,
-            // простой > 30 дн. — по кнопке, ветка остаётся
-            if (!isPrimary && exists && skip is null
-                && facts.IsMerged == false && facts.IsClean == true)
-            {
-                if (nowUtc - facts.LastActivityUtc > AbandonedIdle) AddAcc(acc, HygieneCategory.AbandonedUnmerged, size, exact);
-            }
+            treeEntries.Add(entry);
+            foreach (var (category, bytes, exact) in cats) AddAcc(acc, category, bytes, exact);
         }
 
         // Категории 6, 7, 10: каталоги в базе деревьев проекта (WorktreesBase),

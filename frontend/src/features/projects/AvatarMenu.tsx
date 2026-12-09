@@ -648,20 +648,10 @@ export function AvatarMenu({ username, displayName, isAdmin, serverUrl, onLogout
                 onClick={() => { setOpen(false); onOpenKnowledge(); }}
               />
             )}
-            {onOpenSpecialties && (
-              <SheetRow
-                icon={<BriefcaseBusiness size={ICON_SIZE.md} strokeWidth={2} />}
-                label="Специальности"
-                onClick={() => { setOpen(false); onOpenSpecialties(); }}
-              />
-            )}
-            {onOpenSpend && (
-              <SheetRow
-                icon={<Coins size={ICON_SIZE.md} strokeWidth={2} />}
-                label="Аналитика токенов"
-                onClick={() => { setOpen(false); onOpenSpend(); }}
-              />
-            )}
+            {/* Р-9: «Специальности» и «Аналитика токенов» из шторки убраны —
+                по screens-hub.md «Меню профиля» они живут в «Ещё»: «Расход»
+                строкой и «Специальности» сегментом экрана «Персоны».
+                Десктопное меню не тронуто. */}
             {isAdmin && onShowUserManagement && (
               <SheetRow
                 icon={<Users size={ICON_SIZE.md} strokeWidth={2} />}

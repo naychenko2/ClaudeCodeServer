@@ -316,6 +316,40 @@ describe('AvatarMenuMobile: пункт «Гигиена диска» в штор
   });
 });
 
+// Р-9: «Специальности» и «Аналитика токенов» убраны из мобильной шторки —
+// по screens-hub.md «Меню профиля» они живут в «Ещё» («Расход» строкой,
+// «Специальности» сегментом экрана «Персоны»). Десктопное меню не меняется.
+describe('AvatarMenuMobile: «Специальности» и «Аналитика токенов» вне шторки (Р-9)', () => {
+  it('шторка не показывает пункты, даже когда колбэки переданы', async () => {
+    // Колбэки передаём намеренно: раньше пункт рендерился по факту колбэка,
+    // так что отсутствие строк доказывается только при живых колбэках
+    const labels = await openAvatarSheet({
+      ...menuProps(true),
+      onOpenKnowledge: vi.fn(),
+      onOpenSpecialties: vi.fn(),
+      onOpenSpend: vi.fn(),
+    });
+    expect(labels).not.toContain('Специальности');
+    expect(labels).not.toContain('Аналитика токенов');
+    // Соседний пункт «Знания» (тот же блок, что был до удалённых строк) на месте
+    expect(labels).toContain('Знания');
+    expect(labels[labels.length - 1]).toBe('Выйти');
+  });
+
+  it('десктопное меню оба пункта сохранило', async () => {
+    mobileFlag.value = false;
+    await render(createElement(AvatarMenu, {
+      ...menuProps(true),
+      onOpenSpecialties: vi.fn(),
+      onOpenSpend: vi.fn(),
+    }));
+    const trigger = doc.querySelector('[role="button"][aria-label^="Меню пользователя"]') as HTMLElement;
+    await act(async () => { trigger.click(); });
+    expect(doc.body.textContent, 'десктоп: «Специальности» на месте').toContain('Специальности');
+    expect(doc.body.textContent, 'десктоп: «Аналитика токенов» на месте').toContain('Аналитика токенов');
+  });
+});
+
 describe('AvatarMenuMobile: десктопный click-outside не пострадал (М-2, c4)', () => {
   // Фикс М-2 отключил document-mousedown только на мобильной ветке. Десктопный
   // дропдаун живёт внутри ref.current, и клик вне его обязан закрывать меню —

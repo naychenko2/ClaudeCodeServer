@@ -125,6 +125,18 @@ describe('PersonaForm: строка «Уровень по умолчанию» (
     expect((update.mock.calls[0][1] as Record<string, unknown>).modelTier).toBe('');
   });
 
+  it('на мобиле сегменты строки уровня не растягиваются (PillSwitch без fill)', async () => {
+    // useIsMobile=true (мок в шапке файла) → fill={!isMobile}=false: у кнопки сегмента
+    // нет flex:1, опции занимают естественную ширину и помещаются на 360.
+    // Мутация fill={true} в строке уровня ставит flex:1 — тест краснеет
+    const { container } = await mountForm({});
+    const btn = findNodeByAttr(container, 'aria-label', 'Слабая');
+    expect(btn, 'сегмент «Слабая» отрисован').toBeTruthy();
+    const flex = (btn as unknown as { style: Record<string, unknown> }).style.flex;
+    expect(flex, 'сегмент не в fill-режиме (style.flex не задан или не 1)').not.toBe(1);
+    expect(flex).not.toBe('1');
+  });
+
   it('modelFieldsLocked → строка disabled и изменение не уходит в PUT', async () => {
     // Редактор в обычном проекте: editModelTier закрыт (personaRights.ts:44,64-66)
     const { ref, container, update } = await mountForm(

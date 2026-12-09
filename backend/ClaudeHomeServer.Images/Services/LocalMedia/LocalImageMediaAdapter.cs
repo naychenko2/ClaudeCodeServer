@@ -2,7 +2,6 @@ using System.Globalization;
 using ClaudeHomeServer.Services.ImageEditor;
 using ClaudeHomeServer.Services.ImageEditor.Versioning;
 using ClaudeHomeServer.Services.Images.Editing.Raster;
-using ClaudeHomeServer.Services.Media;
 
 namespace ClaudeHomeServer.Services.Images.LocalMedia;
 
@@ -422,12 +421,9 @@ public sealed class LocalImageMediaAdapter : ILocalImageMedia
             var eta = EtaSeconds(request.Op, count, names.Count, model);
             // Реестр прогонов (шаг 7): метка происхождения из запроса (шаг 23); null — неопределённое.
             // Детали: фактическая модель (с учётом запасного пути Klein → Qwen), промпт, параметры.
-            // Промпт площадки в реестр и журнал не пишется (ADR-043 §5, дефект ca4c414e): у задач
-            // шлюза Origin.Source = media-gateway, details несут только модель и параметры
-            var detailsPrompt = request.Origin?.Source == LocalJobOrigin.SourceMediaGateway
-                ? ""
-                : request.Prompt ?? "";
-            var details = new LocalRunDetails(model ?? LocalImageModels.Quality, detailsPrompt,
+            // Промпт площадки гасится в самой точке записи — ComfyPromptLedger.Register (ADR-043 §5):
+            // у задач шлюза (Source = media-gateway) details несут только модель и параметры
+            var details = new LocalRunDetails(model ?? LocalImageModels.Quality, request.Prompt ?? "",
                 new LocalRunParams(Width: request.Width, Height: request.Height, Count: count, Seed: seed));
             ledger?.Register(queued.PromptId, request.Origin, eta, details);
             return new LocalImageSubmitted(queued.PromptId, queue.Length, eta, null);

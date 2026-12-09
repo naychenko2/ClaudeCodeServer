@@ -125,29 +125,29 @@ TeamStageProjection.Of(phase, openDecisionCards, planningInFlight, featureTasks)
    `TaskManager.TakeReportReactionsPending` (CAS) и доставляет той же карточкой, что снятие
    паузы. Свой текст про эти доклады не пишет — дублей нет по построению.
 2. **Движок.** Шов `IFeatureEngineWake` (Core, `FeatureOrchestrationSeams.cs`): реализация
-   в Main (`Services/Team/TeamFeatureEngineWake.cs`). Для штаб-фичи движок сам решает: раздать
-   следующую волну (авто-волны, бюджет), поднять «Волна N закрыта. Запустить следующую?»
-   (авто снято) или «Волна не двигается» (step InProgress молчит дольше
-   `TeamImplement:WaveTimeoutMinutes`). Ответ `NotMine` — шаг 3.
+   в Main (`Services/Team/TeamFeatureEngineWake.cs`). Для штаб-фичи движок проверяет только
+   таймаут активной волны: «Волна не двигается» (волна молчит дольше
+   `TeamImplement:WaveTimeoutMinutes` от последней активности,
+   `TeamWaveService.AlarmTickAsync`); раздачу волны движок не делает. Ответ `NotMine` — шаг 3.
 3. **Общее напоминание** координатору (как сейчас).
 
-**Срок пробуждения** — минимум из порога простоя (`IdleMinutes`; для штаб-фичи при закрытой волне
-и нерозданной следующей — порог мёртвой зоны `DeadZoneTimeoutMinutes`) и запрошенного моделью:
+**Срок пробуждения** — минимум из порога простоя (`IdleMinutes`) и запрошенного моделью:
 маркер `<waiting>` в ключевом чате фичи больше не заводит свой тик, а пишет
 `WaitingSince/WaitingReason`, которые будильник читает через снимок `ISessionDirectory`.
 
 **Бюджет — на фичу:** `FeatureWatchOwnerState` получает `WakesUsed[featureId]` и потолок
-`Orchestration:FeatureWatch:MaxWakesPerIteration` (общий для напоминаний, тиков ожидания и
-волновых таймаутов). Сброс — только человеком: вводная в штаб/ключевой чат, кнопка «Продолжить»
-на `FeatureStalled`. Исчерпание или `EscalateAfter` безрезультатных — карточка `FeatureStalled`
+`Orchestration:FeatureWatch:MaxWakesPerIteration` (параметр, дефолт 10; общий для напоминаний,
+тиков ожидания и волновых таймаутов). Сброс — только человеком: кнопка «Продолжить»
+на `FeatureStalled` (вводная счётчик не сбрасывает). Исчерпание или `EscalateAfter` безрезультатных — карточка `FeatureStalled`
 (как сейчас). Квота пробуждений штаба агентом (`TryConsumeTeamWakeup`: доклад-блокер,
 `chats_send`) — это не будильник, а защита от обхода бюджета движка; остаётся как есть.
 
 **Что выключается:** `SessionManager.TickWaitingLoopsAsync` пропускает чаты, для которых
 `IFeatureChatLinks.IsFeatureCoordinatorChat` = true (сбой шва — старый тик: потерянное
 пробуждение хуже лишнего, а лишнее отсекает гард «чат занят/в очереди»);
-`TeamWaveWatchdog.CheckStalledWavesAsync` для штабов с `FeatureId` не зовётся (остаётся
-`CheckAwaitingEscalationsAsync` — это напоминание человеку о карточке, не пробуждение агента).
+`TeamWaveWatchdog` больше не зовёт проверку зависших волн — метод удалён: таймаут волны
+доставляет единый будильник, а мёртвая зона покрывается общим напоминанием и `FeatureStalled`
+(остаётся `CheckAwaitingEscalationsAsync` — это напоминание человеку о карточке, не пробуждение агента).
 
 ## Отвергнутые варианты
 
@@ -205,7 +205,7 @@ TeamStageProjection.Of(phase, openDecisionCards, planningInFlight, featureTasks)
 | напоминание о простое | `FeatureWatchService.TickEpicAsync` | **единый будильник** | — |
 | эскалация `FeatureStalled` | `FeatureWatchService.EscalateEpicAsync` | в будильнике, бюджет на фичу | C2 |
 | тик ожидания `<waiting>` | `SessionManager.TickWaitingLoopsAsync` | для ключевого чата — запрос срока будильнику | C2 |
-| таймаут волны, мёртвая зона | `TeamWaveWatchdog` → `TeamWaveService.CheckStalledWavesAsync` | для штаб-фичи — через `IFeatureEngineWake` | C2 |
+| таймаут волны | `TeamWaveService.AlarmTickAsync` (через `IFeatureEngineWake`) | единый будильник; сторож зависших волн удалён — мёртвую зону покрывают общее напоминание и `FeatureStalled` | C2 |
 | напоминание о карточке человеку | `TeamWaveService.CheckAwaitingEscalationsAsync` | остаётся (человек, не агент) | — |
 | тихий стоп асинхронного агента | `TeamAsyncAgentStallGuard` | остаётся (реакция на событие хода, не таймер) | — |
 | продолжение цикла на конце хода | `SessionManager.ContinueWorkLoopAsync` | остаётся (событие, не будильник) | — |
@@ -268,7 +268,8 @@ TeamStageProjection.Of(phase, openDecisionCards, planningInFlight, featureTasks)
 - **C2+C3 · Единый будильник** (backend, одним шагом — один файл). `Services/Team/
   TeamFeatureEngineWake.cs`; порядок «отложенная реакция → движок → напоминание» в
   `FeatureWatchService`; срок от `<waiting>`; пропуск в `SessionManager.TickWaitingLoopsAsync`;
-  `TeamWaveWatchdog` не зовёт `CheckStalledWavesAsync` для штабов с `FeatureId`.
+  `TeamWaveWatchdog` проверку зависших волн не зовёт — метод удалён (таймаут волны доставляет
+  будильник, мёртвую зону покрывают общее напоминание и `FeatureStalled`).
 - **B3+D2 · Фронт** (Полина, параллельно с C). Бейдж и маркер штаба — стадия с сервера (токены
   те же), ссылка на фичу из штаба; снять тумблер «Координатор не пишет код»; `buildTeamTurnText`:
   обвязка исхода для обсуждающих механик, `implementMode` → «Запустить фичу командой», рабочие

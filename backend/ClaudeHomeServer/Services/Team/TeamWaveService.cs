@@ -54,20 +54,18 @@ public class TeamWaveService
     // исполнителей нет: волна по слотам не режется (SlotsFor возвращает null).
     private readonly ILocalExecutorRoster? _roster;
     private readonly ILogger<TeamWaveService> _log;
-    // Таймаут волны (Э4): волна молчит дольше — сторож поднимает эскалацию.
+    // Таймаут волны (Э4): волна молчит дольше — эскалацию поднимает единый будильник
+    // фичи (AlarmTickAsync через шов IFeatureEngineWake).
     private readonly TimeSpan _waveTimeout;
-    // Страховка мёртвой зоны конвейера (прод 2026-08-17): волна закрыта, следующая не
-    // роздана и раздачу никто не позвал. Работа не идёт вовсе, поэтому порог короче
-    // общего таймаута волны — висеть так долго конвейер не должен ни при каком раскладе.
-    private readonly TimeSpan _deadZoneTimeout;
     // Пороги liveness пульса волны (КР-наблюдаемость, этап 1): quiet — тишина дольше
     // QuietMinutes (работа вроде жива, но давно не двигалась), stalled — дольше
-    // StalledMinutes (похоже на зависание до срабатывания сторожа). stalled заведомо
+    // StalledMinutes (похоже на зависание до карточки таймаута волны). stalled заведомо
     // тише таймаута волны: пульс должен предупредить РАНЬШЕ карточки, а не дублировать её.
     private readonly TimeSpan _quietThreshold;
     private readonly TimeSpan _stalledThreshold;
-    // Переходы волны идут из двух независимых потоков (колбэк завершения задачи и сторож),
-    // поэтому «кто закрывает волну» решается под этим локом, а не проверкой состояния на глаз.
+    // Переходы волны идут из двух независимых потоков (колбэк завершения задачи и единый
+    // будильник фичи), поэтому «кто закрывает волну» решается под этим локом, а не
+    // проверкой состояния на глаз.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> _waveLocks = new();
 
     // Тестовое прерывание: подменить intake на фейк и проверить факт вызова
@@ -122,8 +120,6 @@ public class TeamWaveService
         // (сборка + тесты у исполнителя легко занимают полчаса).
         _waveTimeout = TimeSpan.FromMinutes(
             int.TryParse(config?["TeamImplement:WaveTimeoutMinutes"], out var m) && m > 0 ? m : 90);
-        _deadZoneTimeout = TimeSpan.FromMinutes(
-            int.TryParse(config?["TeamImplement:DeadZoneTimeoutMinutes"], out var dz) && dz > 0 ? dz : 15);
         _quietThreshold = TimeSpan.FromMinutes(
             int.TryParse(config?["TeamImplement:QuietMinutes"], out var q) && q > 0 ? q : 15);
         _stalledThreshold = TimeSpan.FromMinutes(
@@ -1468,48 +1464,8 @@ public class TeamWaveService
         finally { EndRestart("wave:" + session.Id); }
     }
 
-    // Сторож зависших волн (TeamWaveWatchdog, тик раз в минуту): волна молчит дольше
-    // таймаута — человек получает карточку, а не бесконечное «идёт волна 2».
-    public async Task CheckStalledWavesAsync()
-    {
-        foreach (var session in _sessions.GetTeamImplementSessions())
-        {
-            if (session.TeamImplement is not { } team) continue;
-            // ADR-043 I2 (шаг C2C3): для штаб-фичи таймаут волны доставляет единый будильник
-            // (AlarmTickAsync через шов IFeatureEngineWake) — иначе карточка таймаута уходила
-            // бы дважды (сторож + будильник). Сторож остаётся легаси-штабам (FeatureId == null).
-            if (team.FeatureId is not null) continue;
-            // C1b1: стадия — через единый читатель; номер волны и активность — вычисленные
-            // (WaveView / BuildWaveSnapshot); C1c: хранимых отсечек сторожа нет.
-            var stage = TeamStageReader.Read(session.Id, team, _history, _run, _tasks, _log);
-            if (stage != TeamImplementStage.Wave) continue;
-            var view = WaveView(session, team);
-            var snap = BuildWaveSnapshot(session, _dir.ListChildren(session.Id));
-            // Мёртвая зона конвейера (прод 2026-08-17): волна закрыта (активных задач её
-            // нет) и следующая не роздана — прежний гард пропускал такое молча, и конвейер
-            // стоял часами, пока человек не трогал его руками. C1c: при вычисляемой стадии
-            // ветка фактами недостижима — см. дефект 823e0f41; решение о её судьбе за архитектором.
-            if (snap is { TasksActive: 0 })
-            {
-                await CheckDeadZoneStallAsync(session, team, view);
-                continue;
-            }
-            // Отсчёт — от последней активности волны (UpdatedAt её задач и ходы дочерних
-            // чатов-исполнителей), а не от её старта: волна из пяти долгих задач живая,
-            // пока задачи закрываются одна за другой, и эскалировать её только за
-            // длительность — ложная тревога.
-            var lastActivity = snap?.LastActivityAt ?? session.UpdatedAt;
-            if (DateTime.UtcNow - lastActivity < _waveTimeout) continue;
-
-            var stalled = view.Tasks.Where(t => t.Status != TaskItemStatus.Done).ToList();
-            await RaiseEscalationAsync(session, BuildWaveStalledCard(view, stalled));
-            _log.LogWarning("Волна {Wave} чата-штаба {SessionId} не двигается дольше таймаута",
-                view.Wave, session.Id);
-        }
-    }
-
-    // ADR-043 §4 (шаг C2C3): карточка таймаута волны — одна сборка на два звонка: сторож
-    // легаси-штабов (CheckStalledWavesAsync) и единый будильник штаб-фичи (AlarmTickAsync).
+    // ADR-043 §4 (шаг C2C3): карточку таймаута волны собирает единый будильник штаб-фичи
+    // (AlarmTickAsync); прежний сторож зависших волн удалён (решение архитектора, дефект 823e0f41).
     private TeamEscalation BuildWaveStalledCard((int Wave, int Planned, List<TaskItem> Tasks) view,
         List<TaskItem> stalled)
     {
@@ -1538,11 +1494,12 @@ public class TeamWaveService
     // (минимум из порога простоя и срока ожидания по маркеру <waiting>). Стадия Wave: таймаут
     // волны — активная волна молчит дольше TeamImplement:WaveTimeoutMinutes от последней
     // активности волны (BuildWaveSnapshot.LastActivityAt — задачи + ходы детей + живой прогон)
-    // — карточка WaveStalled той же сборкой, что у CheckStalledWavesAsync; выпуск карточки и
-    // перевод практики в «ждёт решения» — под локом волны (одна карточка при параллельных
-    // тиках). Ветка «мёртвая зона» (волна закрыта, следующая раздаваема) удалена по R-C2C3:
-    // при вычисляемой стадии она недостижима (дефект 823e0f41), раздача следующей волны —
-    // зона StartWaveAsync и закрытия волны.
+    // — карточка WaveStalled; выпуск карточки и перевод практики в «ждёт решения» — под локом
+    // волны (одна карточка при параллельных тиках). Ветки «мёртвая зона» (волна закрыта,
+    // следующая раздаваема) и сторожа зависших волн больше нет:
+    // при вычисляемой стадии мёртвая зона недостижима (дефект 823e0f41, решение — удалить),
+    // раздача следующей волны — зона StartWaveAsync и закрытия волны, а стоящий без работы
+    // конвейер покрывает общее напоминание будильника и карточка FeatureStalled.
     // true — движок взял пробуждение (Mine), false — движку нечего делать (NotMine → напоминание).
     internal async Task<bool> AlarmTickAsync(Session session, DateTime now)
     {
@@ -1573,62 +1530,6 @@ public class TeamWaveService
             _log.LogWarning("Волна {Wave} штаб-фичи {SessionId} не двигается дольше таймаута — карточка будильника",
                 snap.WaveNumber, session.Id);
             return true;
-        }
-        finally { gate.Release(); }
-    }
-
-    // C1c: при вычисляемой стадии эта ветка фактами недостижима — см. дефект 823e0f41;
-    // решение о её судьбе (удаление/переписывание) за архитектором.
-    // Страховка мёртвой зоны конвейера: волна закрыта (активных задач её нет — C1b1:
-    // TasksActive снапшота; C1c: хранимой закрытой волны нет), в плане есть нерозданные
-    // под-задачи, а раздача следующей не стартовала — раздачу никто не позвал (любой
-    // БУДУЩИЙ путь в такое состояние, не только прод-инцидент 17.08). Отсчёт — от
-    // UpdatedAt чата: в мёртвой зоне это последний факт в нём (решение по карточке, конец
-    // хода координатора). Карточка WaveStalled переводит практику в «ждёт решения», поэтому
-    // повторных карточек не будет — ровно одна. Остановлена человеком практика — не мёртвая
-    // зона, стойкость там выбрана осознанно.
-    // Состояние перечитывается под локом волны непосредственно перед публикацией (Minor,
-    // ревью 2026-08-17): между дешёвой проверкой выше и карточкой параллельная раздача
-    // успевает стартовать следующую волну и исполнителей — публикация
-    // перетёрла бы это на «ждёт решения», и волна шла бы, чего бэкенд уже не знает.
-    private async Task CheckDeadZoneStallAsync(Session session, SessionTeamImplement team,
-        (int Wave, int Planned, List<TaskItem> Tasks) view)
-    {
-        if (view.Wave == 0 || team.Stopped) return;
-        if (team.PlanCardId is not { } planId) return;
-        if (DateTime.UtcNow - session.UpdatedAt < _deadZoneTimeout) return;
-
-        var gate = _waveLocks.GetOrAdd(session.Id, _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync();
-        try
-        {
-            // Состояние перечитывается под локом волны непосредственно перед публикацией
-            // (Minor, ревью 2026-08-17): между дешёвой проверкой выше и карточкой
-            // параллельная раздача успевает стартовать следующую волну — публикация
-            // перетёрла бы это на «ждёт решения», и волна шла бы, чего бэкенд уже не знает.
-            var fresh = WaveView(session, team);
-            var freshSnap = BuildWaveSnapshot(session, _dir.ListChildren(session.Id));
-            if (fresh.Wave != view.Wave || freshSnap is not { TasksActive: 0 } || team.Stopped)
-                return;
-            var plan = await _history.GetTeamPlanAsync(session.Id, planId);
-            if (plan is null || !plan.Subtasks.Any(s => s.TaskId is null)) return;
-
-            await RaiseEscalationAsync(session, new TeamEscalation
-            {
-                Kind = TeamEscalationKind.WaveStalled,
-                Title = TeamImplementPrompts.EscalationTitle(TeamEscalationKind.WaveStalled,
-                    $"волна {view.Wave} закрыта, следующая не роздана"),
-                Details = $"Волна {view.Wave} закрыта, но следующая не была роздана дольше " +
-                          $"{_deadZoneTimeout.TotalMinutes:0} минут — конвейер стоит без работы. " +
-                          "Проверьте состояние практики: возможно, раздача не стартовала.",
-                Wave = view.Wave,
-                // D2 (ревью 2026-08-17): у карточки мёртвой зоны свой набор кнопок, БЕЗ «Снять»:
-                // TaskId у неё нет, а блок раздачи по состоянию ниже ветки drop в SessionManager
-                // запускал бы следующую волну — подпись кнопки врала о последствии.
-                Actions = TeamEscalationActions.WithoutDrop(),
-            });
-            _log.LogWarning("Мёртвая зона конвейера чата-штаба {SessionId}: волна {Wave} закрыта, " +
-                "следующая не роздана дольше таймаута", session.Id, view.Wave);
         }
         finally { gate.Release(); }
     }

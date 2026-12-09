@@ -1442,55 +1442,6 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
             "последняя волна закрыта — идёт итоговая проверка (final заведена)");
     }
 
-    // Сторож мёртвой зоны не должен путать «конвейер встал» со стадиями, где работы и не
-    // должно быть: интервью, планирование, проверка, ожидание новой вводной.
-    [Theory]
-    [InlineData(TeamImplementStage.Interview)]
-    [InlineData(TeamImplementStage.Planning)]
-    [InlineData(TeamImplementStage.Checking)]
-    [InlineData(TeamImplementStage.Idle)]
-    public async Task СторожВолн_МёртваяЗонаВнеСтадииВолны_Молчит(TeamImplementStage stage)
-    {
-        var (session, plan) = await MakeRunningStabAsync("wave-deadzone-stage-" + stage, autoWaves: false);
-        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-        // Форма мёртвой зоны: волна закрыта, остаток плана не роздан. Колбэк закрытия НЕ
-        // зовём — он поднял бы гейт-карточку, и проекция дала бы AwaitingDecision (правило 1).
-        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
-        // C1c (I5): стадию нельзя записать — приводим к ней фактами
-        await ArrangeStageAsync(session, stage);
-        _sessions.GetById(session.Id)!.UpdatedAt = DateTime.UtcNow.AddHours(-1);
-
-        await _sut.CheckStalledWavesAsync();
-
-        (await ((ITeamHistoryStore)_sessions).GetOpenTeamEscalationsAsync(session.Id))
-            .Where(c => c.Kind == TeamEscalationKind.WaveStalled).Should().BeEmpty(
-                $"в стадии «{stage}» работы и не должно быть — тревожить человека не за что");
-    }
-
-    // Практика остановлена человеком: стоящий конвейер здесь — его собственное решение,
-    // карточка о «мёртвой зоне» была бы ложной тревогой.
-    [Fact]
-    public async Task СторожВолн_МёртваяЗонаПриОстановкеЧеловеком_Молчит()
-    {
-        var (session, plan) = await MakeRunningStabAsync("wave-deadzone-stopped", autoWaves: false);
-        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
-        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
-        // C1c (I5): стадия не пишется — остаётся только флаг остановки человеком
-        ((ITeamRunState)_sessions).WithTeamState(session.Id, t =>
-        {
-            t.Stopped = true;
-            return true;
-        });
-        _sessions.GetById(session.Id)!.UpdatedAt = DateTime.UtcNow.AddHours(-1);
-
-        await _sut.CheckStalledWavesAsync();
-
-        (await ((ITeamHistoryStore)_sessions).GetOpenTeamEscalationsAsync(session.Id))
-            .Where(c => c.Kind == TeamEscalationKind.WaveStalled).Should().BeEmpty(
-                "остановлено человеком — стоящий конвейер тут ожидаем");
-    }
-
     // --- M2: волна не идёт поверх стадий, которые ждут человека ---
 
     [Theory]
@@ -1597,68 +1548,10 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         _tasks.GetById(failed.Id)!.Description.Should().NotContain("Повторная попытка");
     }
 
-    [Fact(Skip = WatchdogFeatureSkip)]
-    public async Task СторожВолн_ВолнаМолчитДольшеТаймаута_ПоднимаетКарточку()
-    {
-        // C2C3: для штаб-фичи (единственной стадии Wave при вычисляемой стадии) таймаут
-        // волны доставляет единый будильник (TeamFeatureEngineWake → AlarmTickAsync,
-        // карточка той же сборкой BuildWaveStalledCard); сторож на штаб-фичах молчит.
-        // Тело сохранено как документация прежнего поведения сторожа легаси-штабов.
-        var (session, plan) = await MakeRunningStabAsync("wave-stalled");
-        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-        // Волна не подаёт признаков жизни четыре часа — при дефолтном таймауте это зависание.
-        // C1b1: сторож берёт активность из задач (BuildWaveSnapshot), а не из отсечек
-        // WaveStartedAt/WaveActivityAt — стареем самими задачами волны.
-        var aged = DateTime.UtcNow.AddHours(-4);
-        foreach (var t in first) _tasks.GetById(t.Id)!.UpdatedAt = aged;
-
-        await _sut.CheckStalledWavesAsync();
-
-        StageOf(session.Id).Should().Be(TeamImplementStage.AwaitingDecision);
-        // C1c (I5): отсечек сторожа нет — «повторно не эскалирует» проверяем поведением:
-        // второй тик по той же волне вторую карточку не поднимает
-        await _sut.CheckStalledWavesAsync();
-        (await ((ITeamHistoryStore)_sessions).GetOpenTeamEscalationsAsync(session.Id))
-            .Where(c => c.Kind == TeamEscalationKind.WaveStalled)
-            .Should().ContainSingle("повторно ту же волну сторож не эскалирует");
-    }
-
-    [Fact]
-    public async Task СторожВолн_ВолнаВПределахТаймаута_Молчит()
-    {
-        var (session, plan) = await MakeRunningStabAsync("wave-fresh");
-        await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-
-        await _sut.CheckStalledWavesAsync();
-
-        StageOf(session.Id).Should().Be(TeamImplementStage.Wave);
-    }
-
-    // ADR-043 I2 (шаг C2C3): штаб-фичу сторож волн не тикает — таймаут волны доставляет
-    // единый будильник (TeamFeatureEngineWake → AlarmTickAsync). Мутация — снять пропуск
-    // в CheckStalledWavesAsync → красный.
-    [Fact]
-    public async Task СторожВолн_ШтабФича_Молчит()
-    {
-        var (session, plan) = await MakeRunningStabAsync("watch-skip-feature", autoWaves: false);
-        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-        var aged = DateTime.UtcNow.AddHours(-4);
-        foreach (var t in first) _tasks.GetById(t.Id)!.UpdatedAt = aged;
-
-        await _sut.CheckStalledWavesAsync();
-
-        var open = await ((ITeamHistoryStore)_sessions).GetOpenTeamEscalationsAsync(session.Id);
-        open.Where(c => c.Kind == TeamEscalationKind.WaveStalled)
-            .Should().BeEmpty("штаб-фича: таймаут волны доставляет единый будильник, не сторож");
-        StageOf(session.Id).Should().Be(TeamImplementStage.Wave,
-            "сторож не поднимает карточку — стадия остаётся «волна»");
-    }
-
     // ADR-043 §4 (шаг C2C3, R-C2C3): таймаут волны штаб-фичи доставляет единый будильник
-    // (AlarmTickAsync) — сторож на штаб-фичах молчит (I2). Два тика будильника подряд: первый
-    // поднимает ОДНУ карточку WaveStalled и переводит практику в «ждёт решения» (правило 1
-    // проекции); второй видит открытую карточку (стадия уже не Wave) и молчит. Замена skip-тесту
-    // СторожВолн_ВолнаМолчитДольшеТаймаута_ПоднимаетКарточку.
+    // (AlarmTickAsync). Два тика будильника подряд: первый поднимает ОДНУ карточку
+    // WaveStalled и переводит практику в «ждёт решения» (правило 1 проекции); второй видит
+    // открытую карточку (стадия уже не Wave) и молчит.
     [Fact]
     public async Task AlarmTick_ВолнаМолчитДольшеТаймаута_ОднаКарточкаИЖдётРешения()
     {
@@ -1706,22 +1599,6 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         var open = await ((ITeamHistoryStore)_sessions).GetOpenTeamEscalationsAsync(session.Id);
         open.Where(c => c.Kind == TeamEscalationKind.WaveStalled).Should().ContainSingle(
             "параллельные тики не плодят дублей карточки");
-    }
-
-    // C1b1 c3: сторож берёт активность из снапшота (UpdatedAt задач): задачи свежие —
-    // карточки нет. C1c (I5): сохранённых отсечек больше нет вовсе — протухать нечему,
-    // тест держит вторую половину контракта (свежие задачи = жива).
-    [Fact]
-    public async Task Сторож_АктивностьИзЗадач()
-    {
-        var (session, plan) = await MakeRunningStabAsync("watch-activity-from-tasks");
-        await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-
-        await _sut.CheckStalledWavesAsync();
-
-        (await ((ITeamHistoryStore)_sessions).GetOpenTeamEscalationsAsync(session.Id))
-            .Where(c => c.Kind == TeamEscalationKind.WaveStalled).Should().BeEmpty(
-                "активность волны берётся из задач, а не из сохранённых отсечек WaveActivityAt");
     }
 
     // Штаб-фича для проб автозавода final-задачи (C1b1 доработка): эпик с маршрутом
@@ -2008,122 +1885,6 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         _tasks.GetByProject(session.ProjectId!)
             .Where(t => t.Labels.Contains("волна 2"))
             .Should().ContainSingle("параллельные закрытие и StartWave — раздача волны 2 ровно одна");
-    }
-
-    [Fact]
-    public async Task СторожВолн_ДолгаяНоЖиваяВолна_НеЭскалируется()
-    {
-        // Таймаут считается от последней активности: волна из долгих задач идёт часами,
-        // но пока в ней что-то закрывается — она живая, а не зависшая
-        var (session, plan) = await MakeRunningStabAsync("wave-long-alive");
-        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-        // C1b1: активность — из задач: старт шесть часов назад, последняя активность
-        // задачи пять минут назад — волна живая (отсечки сторожа в расчёте не участвуют).
-        foreach (var t in first) _tasks.GetById(t.Id)!.UpdatedAt = DateTime.UtcNow.AddMinutes(-5);
-
-        await _sut.CheckStalledWavesAsync();
-
-        StageOf(session.Id).Should().Be(TeamImplementStage.Wave,
-            "ложная тревога на длинной работе — худший вид карточки: человек перестаёт им верить");
-    }
-
-    // --- Мёртвая зона конвейера: страховка сторожа (прод 2026-08-17) ---
-
-    // C1c (I5): мёртвая зона сторожа (CheckStalledWavesAsync → CheckDeadZoneStallAsync) —
-    // ветка «стадия Wave И активных задач волны нет». Стадия теперь вычисляется, а правило 5
-    // проекции даёт Wave только при незакрытой step-задаче фичи; WaveView берёт текущую
-    // волну как минимальный уровень среди незакрытых — значит при стадии Wave TasksActive > 0,
-    // и ветка фактами недостижима. Раньше тесты попадали в неё записью Stage = Wave поверх
-    // закрытой волны, а этого поля больше нет. Страховка инцидента 17.08 при вычисляемой
-    // стадии не срабатывает — дефект 823e0f41.
-    private const string DeadZoneUnreachableSkip =
-        "C1c (I5): ветка мёртвой зоны сторожа недостижима при вычисляемой стадии — дефект 823e0f41";
-
-    // C2C3 (ADR-043 I2): таймаут волны штаб-фичи доставляет единый будильник (TeamFeatureEngineWake
-    // → AlarmTickAsync, сборка BuildWaveStalledCard), сторож волн на штаб-фичах молчит
-    // (пропуск в CheckStalledWavesAsync) — прежняя карточка от сторожа недостижима; тело
-    // теста сохранено как документация снятого поведения.
-    private const string WatchdogFeatureSkip =
-        "C2C3 (ADR-043 I2): сторож волн штаб-фичи молчит — таймаут волны доставляет единый будильник";
-
-    [Fact(Skip = DeadZoneUnreachableSkip)]
-    public async Task СторожВолн_МёртваяЗона_ЗакрытаяВолнаБезРаздачи_ПоднимаетКарточкуРовноОдинРаз()
-    {
-        // Волна закрыта, следующая не роздана (WaveStartedAt пуст) — прежний сторож такое
-        // состояние не видел вовсе: бейдж «волна N из M», работы нет, тишина. Карточка
-        // WaveStalled уводит практику в «ждёт решения», поэтому второй тик не дублирует её.
-        var (session, plan) = await MakeRunningStabAsync("wave-deadzone", autoWaves: false);
-        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
-        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
-        // Решение человека вернуло практику в Wave, но раздача не случилась — мёртвая зона
-        // (C1c: стадию не записать — см. DeadZoneUnreachableSkip)
-        _sessions.GetById(session.Id)!.UpdatedAt = DateTime.UtcNow.AddHours(-1);
-
-        await _sut.CheckStalledWavesAsync();
-        await _sut.CheckStalledWavesAsync();
-
-        var open = await ((ITeamHistoryStore)_sessions).GetOpenTeamEscalationsAsync(session.Id);
-        open.Where(c => c.Kind == TeamEscalationKind.WaveStalled).Should().ContainSingle(
-            "карточка о стоящем конвейере нужна ровно одна");
-        StageOf(session.Id).Should().Be(TeamImplementStage.AwaitingDecision,
-            "карточка перевела практику в ожидание человека — повторных эскалаций нет");
-    }
-
-    [Fact(Skip = DeadZoneUnreachableSkip)]
-    public async Task СторожВолн_МёртваяЗонаВПределахТаймаута_Молчит()
-    {
-        // Отсчёт мёртвой зоны — от UpdatedAt чата: сразу после решения человека паниковать рано
-        var (session, plan) = await MakeRunningStabAsync("wave-deadzone-fresh", autoWaves: false);
-        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
-        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
-        // C1c: стадию не записать — см. DeadZoneUnreachableSkip
-        _sessions.GetById(session.Id)!.UpdatedAt = DateTime.UtcNow.AddMinutes(-1);
-
-        await _sut.CheckStalledWavesAsync();
-
-        var open = await ((ITeamHistoryStore)_sessions).GetOpenTeamEscalationsAsync(session.Id);
-        open.Where(c => c.Kind == TeamEscalationKind.WaveStalled).Should().BeEmpty(
-            "порог мёртвой зоны ещё не вышел");
-    }
-
-    // D2 (ревью 2026-08-17): у карточки мёртвой зоны свой набор кнопок — «Снять» убрана.
-    // TaskId у карточки нет, ветка drop в SessionManager пуста, а блок раздачи по состоянию
-    // под ней запускал бы следующую волну: подпись кнопки врала о последствии. «Перезапустить»
-    // запускает её честной подписью (докрут по состоянию, повод StateCatchUp).
-    [Fact(Skip = DeadZoneUnreachableSkip)]
-    public async Task КарточкаМёртвойЗоны_БезКнопкиСнять_ПерезапускРаздаётВолну()
-    {
-        var (session, plan) = await MakeRunningStabAsync("wave-deadzone-buttons");
-        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-        // Мёртвая зона при включённых авто: волна закрылась, пока висела карточка (waitsHuman
-        // не двигает конвейер), и раздачу после ответа никто не позвал — форма инцидента 17.08
-        var escalation = new TeamEscalation
-        {
-            Kind = TeamEscalationKind.PlanDeviation,
-            Title = "Работа выходит за план",
-            Wave = 1,
-            Actions = TeamEscalationActions.For(TeamEscalationKind.PlanDeviation),
-        };
-        await ((ITeamHistoryStore)_sessions).PublishTeamEscalationAsync(session.Id, escalation);
-        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
-        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
-        // C1c: стадию не записать — см. DeadZoneUnreachableSkip
-        _sessions.GetById(session.Id)!.UpdatedAt = DateTime.UtcNow.AddHours(-1);
-
-        await _sut.CheckStalledWavesAsync();
-
-        var card =(await ((ITeamHistoryStore)_sessions).GetOpenTeamEscalationsAsync(session.Id))
-            .Single(c => c.Kind == TeamEscalationKind.WaveStalled);
-        card.Actions.Select(a => a.Id).Should().NotContain("drop", "снимать с карточки мёртвой зоны нечего");
-        card.Actions.Select(a => a.Id).Should().Equal("restart", "finish");
-
-        var ok = await _sessions.RespondTeamEscalationAsync(session.Id, card.Id, "restart", userId: UserId);
-
-        ok.Should().BeTrue();
-        _tasks.GetByProject(session.ProjectId!).Where(t => t.Labels.Contains("волна 2"))
-            .Should().ContainSingle("«Перезапустить» запускает следующую волну — уже честной подписью");
     }
 
     // --- Пульс волны (КР-наблюдаемость, этап 1) ---
@@ -2502,39 +2263,6 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
             "«Снять» обязана закрыть под-задачу зависшей волны");
     }
 
-    // D2 + круг 3 (приёмка круга 2): «Перезапустить» стал явной командой человека — при
-    // снятых авто-волнах клик по карточке мёртвой зоны раздаёт волну СРАЗУ, а не поднимает
-    // гейт для второго клика. Гейт нужен докруту по состоянию, а не кнопке с подписью
-    // «Перезапустить»: подпись снова обещает ровно то, что делает.
-    [Fact(Skip = DeadZoneUnreachableSkip)]
-    public async Task КарточкаМёртвойЗоны_ПерезапускПриСнятыхАвтоволнах_РаздаётВолнуСПервогоКлика()
-    {
-        var (session, plan) = await MakeRunningStabAsync("qa-deadzone-manual", autoWaves: false);
-        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-        var escalation = new TeamEscalation
-        {
-            Kind = TeamEscalationKind.PlanDeviation,
-            Title = "Работа выходит за план",
-            Wave = 1,
-            Actions = TeamEscalationActions.For(TeamEscalationKind.PlanDeviation),
-        };
-        await ((ITeamHistoryStore)_sessions).PublishTeamEscalationAsync(session.Id, escalation);
-        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
-        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
-        // C1c (I5): «Stage = Wave поверх закрытой волны» больше не записать — см. DeadZoneUnreachableSkip
-        _sessions.GetById(session.Id)!.UpdatedAt = DateTime.UtcNow.AddHours(-1);
-        await _sut.CheckStalledWavesAsync();
-        var card = (await ((ITeamHistoryStore)_sessions).GetOpenTeamEscalationsAsync(session.Id))
-            .Single(c => c.Kind == TeamEscalationKind.WaveStalled);
-
-        var ok = await _sessions.RespondTeamEscalationAsync(session.Id, card.Id, "restart", userId: UserId);
-
-        ok.Should().BeTrue();
-        _tasks.GetByProject(session.ProjectId!).Where(t => t.Labels.Contains("волна 2"))
-            .Should().ContainSingle("«Перезапустить» — явная кнопка человека: раздача с первого клика");
-        StageOf(session.Id).Should().Be(TeamImplementStage.Wave);
-    }
-
     // D4 (приёмка круга 2, починен кругом 3): человек пишет в чат, пока висит гейт-карточка.
     // Каждое сообщение снимает стадию «ждёт решения» → докрут по состоянию → при снятых
     // авто-волнах поднимался ЕЩЁ ОДИН такой же гейт (с уведомлением, push и своим счётчиком
@@ -2837,21 +2565,6 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         var created = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
 
         created.Should().HaveCount(1);
-    }
-
-    [Fact]
-    public async Task CheckStalledWaves_ВСтадииИнтервью_НеЭскалирует()
-    {
-        // Ожидание ответа человека — не зависание: в интервью таймаут волны не тикает
-        var (session, backend, frontend) = await MakeStabAsync("wave-interview-timeout");
-        await _sut.StartWaveAsync(session, MakePlan(backend, frontend), TeamWaveTrigger.UserCommand);
-        // C1c (I5): интервью — фаза; «волна молчит сутки» — задачи волны состарены
-        SetPhase(session.Id, TeamImplementPhase.Interview);
-        foreach (var t in _tasks.GetByProject(session.ProjectId!)) t.UpdatedAt = DateTime.UtcNow.AddDays(-1);
-
-        await _sut.CheckStalledWavesAsync();
-
-        StageOf(session.Id).Should().Be(TeamImplementStage.Interview, "карточки зависания в интервью нет");
     }
 
     [Theory]

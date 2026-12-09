@@ -280,6 +280,42 @@ describe('AvatarMenuMobile: поток тапа по строке шторки (
   });
 });
 
+// Дефект 18144000: пункт «Гигиена диска» был потерян из мобильной шторки при
+// мобильном редизайне (проп onShowHygiene шёл только в десктопную ветку).
+// Гейт админки — на стороне HubHeader (колбэк передаётся только админу), поэтому
+// шторка обязана рендерить пункт по факту наличия колбэка.
+describe('AvatarMenuMobile: пункт «Гигиена диска» в шторке (дефект 18144000)', () => {
+  it('у админа пункт виден после «Пульта управления», тап зовёт onShowHygiene', async () => {
+    const onShowHygiene = vi.fn();
+    await render(createElement(AvatarMenu, { ...menuProps(true), onShowHygiene }));
+    const trigger = doc.querySelector('[role="button"][aria-label^="Меню пользователя"]') as HTMLElement;
+    await act(async () => { trigger.click(); });
+    const rows = Array.from(doc.querySelectorAll('[role="menuitem"]'));
+    const labels = rows.map(r => r.textContent?.trim() ?? '');
+    expect(labels, 'строка «Гигиена диска» не найдена').toContain('Гигиена диска');
+    // Место — как на десктопе: сразу после «Пульта управления»
+    expect(labels.indexOf('Гигиена диска')).toBe(labels.indexOf('Пульт управления') + 1);
+    // Тап — последовательность браузера (как в кейсах М-2): шторка не должна
+    // размонтироваться на mousedown, click обязан дойти до onClick
+    const row = rows.find(r => r.textContent?.includes('Гигиена диска')) as HTMLElement;
+    await act(async () => { row.dispatchEvent(new Event('mousedown', { bubbles: true })); });
+    expect(doc.body.contains(row), 'шторка размонтирована на mousedown').toBeTruthy();
+    await act(async () => {
+      row.dispatchEvent(new Event('mouseup', { bubbles: true }));
+      row.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    expect(onShowHygiene, 'onShowHygiene не вызван тапом по строке').toHaveBeenCalledTimes(1);
+  });
+
+  it('без колбэка (не-админ, как у HubHeader) пункта в шторке нет', async () => {
+    // menuProps не содержит onShowHygiene — ровно так HubHeader передаёт пропы
+    // не-админу: колбэк undefined, пункт прячется
+    const labels = await openAvatarSheet(menuProps(false));
+    expect(labels).not.toContain('Гигиена диска');
+    expect(labels[labels.length - 1]).toBe('Выйти');
+  });
+});
+
 describe('AvatarMenuMobile: десктопный click-outside не пострадал (М-2, c4)', () => {
   // Фикс М-2 отключил document-mousedown только на мобильной ветке. Десктопный
   // дропдаун живёт внутри ref.current, и клик вне его обязан закрывать меню —

@@ -567,8 +567,8 @@ export function AvatarMenu({ username, displayName, isAdmin, serverUrl, onLogout
 
       {/* Мобильная ветка (screens-hub.md «menu»): аватар открывает шторку в половину,
           каждый пункт-экран закрывает её сам. Порядок — по спецификации: настройки,
-          поставщики, что нового, питание, пульт; далее пункты без своего таба;
-          «Выйти» — последним, красным. */}
+          поставщики, что нового, питание, пульт, гигиена; далее пункты без своего
+          таба; «Выйти» — последним, красным. */}
       {open && isMobile && (
         <MobileSheet
           layerId="avatar-menu"
@@ -628,6 +628,16 @@ export function AvatarMenu({ username, displayName, isAdmin, serverUrl, onLogout
                 icon={<TerminalSquare size={ICON_SIZE.md} strokeWidth={2} />}
                 label="Пульт управления"
                 onClick={() => { setOpen(false); onShowRemoteCommands(); }}
+              />
+            )}
+            {/* Гигиена диска (S5): тот же гейт, что на десктопе — HubHeader передаёт
+                колбэк только админу, поэтому в шторке пункт виден только админу
+                (дефект 18144000: пункт был потерян при мобильном редизайне) */}
+            {onShowHygiene && (
+              <SheetRow
+                icon={<HardDrive size={ICON_SIZE.md} strokeWidth={2} />}
+                label="Гигиена диска"
+                onClick={() => { setOpen(false); onShowHygiene(); }}
               />
             )}
             <MenuDivider inMenu />

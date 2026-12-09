@@ -352,12 +352,10 @@ test('Ш-5 · гигиена проекта: десктопное меню (пу
   console.log('[QA6] гигиена', await panel.getAttribute('data-testid'));
 });
 
-// Известный дефект 18144000: пункт «Гигиена диска» не перенесён в мобильную шторку
-// меню профиля (AvatarMenu.tsx, мобильная ветка) — на телефоне панель гигиены
-// недоступна. Тест помечен test.fail: он зелёный, пока дефект жив, и красный,
-// когда пункт вернут.
+// Дефект 18144000 (починен): пункт «Гигиена диска» был потерян из мобильной
+// шторки меню профиля при мобильном редизайне. Тест проверяет и наличие пункта,
+// и работоспособность: тап по нему закрывает шторку и открывает панель гигиены.
 test('Ш-5б · гигиена проекта: пункт в мобильной шторке меню профиля (дефект 18144000)', async ({ page }) => {
-  test.fail(true, 'дефект 18144000: пункт «Гигиена диска» потерян в мобильной шторке');
   await page.setViewportSize({ width: 390, height: 844 });
   await loginViaUi(page, 'admin', '12345');
   await page.goto(`/?qa=${Date.now()}#/chats`);
@@ -371,6 +369,14 @@ test('Ш-5б · гигиена проекта: пункт в мобильной 
     Array.from(document.querySelectorAll('[role="menuitem"]')).map(x => (x.textContent || '').trim()));
   console.log('[QA6-390] пункты мобильной шторки', JSON.stringify(items));
   expect(items, 'в мобильной шторке есть пункт «Гигиена диска»').toContain('Гигиена диска');
+
+  // Работоспособность: тап по пункту закрывает шторку и открывает панель гигиены
+  const hygiene = page.getByRole('menuitem', { name: /Гигиена диска/ }).first();
+  await hygiene.click();
+  await page.waitForTimeout(3000);
+  await page.screenshot({ path: `${OUT}/qa6-390-hygiene.png` });
+  const panel = page.locator('[data-testid="hygiene-panel"]').first();
+  await expect(panel, 'панель гигиены открылась тапом по мобильной шторке').toBeVisible({ timeout: 15000 });
 });
 
 test('Ш-6 · закрепление чата: togglePinned переключает состояние', async ({ page }) => {

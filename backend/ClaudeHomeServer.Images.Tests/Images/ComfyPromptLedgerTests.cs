@@ -129,6 +129,64 @@ public class ComfyPromptLedgerTests
         ledger.HasActive().Should().BeFalse("завершённый переехал в кольцо, активных нет");
     }
 
+    // ─── Дефект 2c8ff01a: гонка MarkStarted/Complete без 500 ─────────────────
+
+    // Параллельные poll'ы шлюза (Running и Completed на одну задачу): Complete успевает
+    // перенести запись в кольцо — MarkStarted по исчезнувшей записи раньше бросал
+    // InvalidOperationException из add-фабрики AddOrUpdate → 500 на POST /jobs.
+    // Детерминированная часть: Complete → MarkStarted — no-op, не бросок
+    [Fact]
+    public void MarkStarted_ПослеПолногоComplete_NoOpНеБросок()
+    {
+        var time = new ManualTime();
+        var ledger = new ComfyPromptLedger(time);
+        ledger.Register(Prompt, Origin(), 42);
+        ledger.Complete(Prompt, "completed", 30, error: null);
+
+        var act = () => ledger.MarkStarted(Prompt);
+        act.Should().NotThrow("исчезнувшая запись — нормальная гонка poll'ов, не сбой");
+        ledger.TryGet(Prompt, out var record).Should().BeTrue();
+        record!.StartedAt.Should().BeNull("старт завершённой записи задним числом не ставится");
+    }
+
+    // Стресс: Register/Complete в одном потоке непрерывно, пока второй крутит MarkStarted —
+    // любой порядок перемежения безопасен (бросок жил в микрогонке Complete между ContainsKey
+    // и AddOrUpdate и последовательно не воспроизводился)
+    [Fact]
+    public async Task MarkStarted_ПараллельноСRegisterComplete_НиОдногоБроска()
+    {
+        var ledger = new ComfyPromptLedger(new ManualTime());
+        const int iterations = 5000;
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Запись жива до барьера: иначе оба потока могли стартовать на пустом реестре и
+        // разойтись, не войдя в гонку
+        ledger.Register(Prompt, Origin(), 42);
+        var markLoop = Task.Run(() =>
+        {
+            start.Task.Wait();
+            for (var i = 0; i < iterations; i++)
+            {
+                ledger.MarkStarted(Prompt);
+            }
+        });
+        // Постановщик живёт, пока идёт гонка: иначе запись «умирает» раньше, чем
+        // MarkStarted успевает войти в окно
+        var registerLoop = Task.Run(() =>
+        {
+            start.Task.Wait();
+            while (!markLoop.IsCompleted)
+            {
+                ledger.Register(Prompt, Origin(), 42);
+                ledger.Complete(Prompt, "completed", 1, error: null);
+            }
+        });
+
+        // Старт барьера: оба потока уже запущены в Task.Run, отпускаем их одновременно
+        start.SetResult();
+        await Task.WhenAll(registerLoop, markLoop);
+        ledger.TryGet(Prompt, out _).Should().BeTrue("запись осталась в реестре после гонки");
+    }
+
     // ─── Кольцо завершённых: чистка старше часа ───────────────────────────────
 
     [Fact]

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -333,6 +334,40 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         record.GetProperty("status").GetString().Should().Be("completed");
     }
 
+    // ── Дефект 2c8ff01a: параллельные poll'ы (Running/Completed) и новый job — без 500 ──
+
+    // Фейк отдаёт состояния по очереди: параллельные poll'ы одной задачи получают Running и
+    // Completed в произвольном порядке — Complete мог унести запись в кольцо между ContainsKey
+    // и AddOrUpdate MarkStarted (раньше — 500). Контракт ручки: оба poll'а и новый job — 200;
+    // детерминированное доказательство гонки — стресс-тест реестра (ComfyPromptLedgerTests)
+    [Fact]
+    public async Task ParallelnyePolliZavershennoy_NovyJobBez500()
+    {
+        ResetMedia();
+        var (key, _) = await IssueKeyAsync(_factory);
+        using var client = KeyClient(_factory, key);
+        var submit = await client.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new { op = "generate", prompt = "лес", count = 1 }));
+        submit.EnsureSuccessStatusCode();
+        var jobId = (await submit.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+
+        // Параллельные poll'ы: Running и Completed в произвольном порядке — оба 200
+        _factory.Media.PollSequence.Enqueue(LocalImageState.Running);
+        _factory.Media.PollSequence.Enqueue(LocalImageState.Completed);
+        var poll1 = client.GetAsync($"/api/media-gw/v1/jobs/{jobId}");
+        var poll2 = client.GetAsync($"/api/media-gw/v1/jobs/{jobId}");
+        await Task.WhenAll(poll1, poll2);
+        (await poll1).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await poll2).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // Повторный poll после гонки (состояния кончились → PollState) и новый job — 200
+        var repoll = await client.GetAsync($"/api/media-gw/v1/jobs/{jobId}");
+        repoll.StatusCode.Should().Be(HttpStatusCode.OK);
+        var next = await client.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new { op = "generate", prompt = "луг", count = 1 }));
+        next.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
     // ── К6 доработка: снятие задачи из очереди → исход cancelled в журнале ─────
 
     [Fact]
@@ -376,6 +411,9 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         // Шов упал при постановке (не вернул отказ, а кинул) — проба R-К3 M2
         public bool ThrowOnSubmit { get; set; }
         public LocalImageState PollState { get; set; } = LocalImageState.Queued;
+        // Очередь состояний опроса: непустая — PollAsync отдаёт по одному (последнее остаётся);
+        // исчерпана — PollState. Для чередования Running/Completed в гонке poll'ов (2c8ff01a)
+        public ConcurrentQueue<LocalImageState> PollSequence { get; } = new();
         public int? PollQueuePosition { get; set; }
         public bool CancelResult { get; set; } = true;
         public List<LocalImageFile> ResultFiles { get; set; } = [];
@@ -391,6 +429,7 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
             SubmitError = null;
             ThrowOnSubmit = false;
             PollState = LocalImageState.Queued;
+            PollSequence.Clear();
             PollQueuePosition = null;
             CancelResult = true;
             ResultFiles = [];
@@ -414,12 +453,17 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
             return Task.FromResult(new LocalImageSubmitted(NextTicket, 1, 10, null));
         }
 
-        public Task<LocalImagePoll> PollAsync(string ticket, CancellationToken ct) =>
-            Task.FromResult(new LocalImagePoll(
-                PollState,
+        public Task<LocalImagePoll> PollAsync(string ticket, CancellationToken ct)
+        {
+            var state = PollSequence.TryDequeue(out var queued)
+                ? queued
+                : PollState;
+            return Task.FromResult(new LocalImagePoll(
+                state,
                 PollQueuePosition,
-                PollState == LocalImageState.Completed ? ResultFiles : [],
+                state == LocalImageState.Completed ? ResultFiles : [],
                 null));
+        }
 
         public Task<bool> CancelAsync(string ticket, CancellationToken ct)
         {

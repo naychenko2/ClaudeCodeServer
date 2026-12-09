@@ -21,6 +21,16 @@ public sealed class ComfyPromptRecord
     public int? RunSeconds { get; internal set; }
     public DateTimeOffset? CompletedAt { get; internal set; }
 
+    private int _startedMarked;
+    // Пометка старта одним наблюдателем: Interlocked-метка — параллельные MarkStarted на одну
+    // запись ставят StartedAt ровно один раз и пишут один Started в журнал
+    internal bool TryMarkStarted(DateTimeOffset now)
+    {
+        if (Interlocked.Exchange(ref _startedMarked, 1) == 1) return false;
+        StartedAt = now;
+        return true;
+    }
+
     internal ComfyPromptRecord(string promptId, LocalJobOrigin? origin, int? etaSeconds, LocalRunDetails? details,
         DateTimeOffset enqueuedAt)
     {
@@ -65,24 +75,19 @@ public sealed class ComfyPromptLedger(TimeProvider? time = null, ComfyRunHistory
         _history?.Enqueued(promptId, origin, details);
     }
 
-    // Прогон начался (первое наблюдение running). AddOrUpdate: запись времени начала идёт через
-    // фабрику словара (атомарна), а не «TryGetValue и запись» (гонка двух наблюдателей);
-    // повторный вызов не двигает время начала (StartedAt уже задан). Неизвестный id — no-op, как раньше.
-    // Журнал: started пишется один раз (при первом старте) — карта из снимка /ccs/stats монитора
+    // Прогон начался (первое наблюдение running). Атомарность «проверил-записал» для StartedAt
+    // даёт Interlocked-метка записи, а не фабрика словаря: AddOrUpdate со throw из add-фабрики
+    // падал на гонке с Complete (дефект 2c8ff01a) — параллельные poll'ы шлюза (Running и
+    // Completed на одну задачу), Complete успел перенести запись в кольцо между ContainsKey
+    // и AddOrUpdate → InvalidOperationException → 500 на POST /api/media-gw/v1/jobs.
+    // Запись исчезла — старт уже учтён журналом
+    // (Complete пишет finished): no-op, а не сбой. Неизвестный id — no-op, как раньше.
+    // Повторный вызов время не двигает, Started в журнал пишется один раз (метка)
     public void MarkStarted(string promptId)
     {
-        if (!_active.ContainsKey(promptId)) return;
-        _active.AddOrUpdate(promptId,
-            _ => throw new InvalidOperationException("MarkStarted: запись исчезла между проверкой и записью"),
-            (_, record) =>
-            {
-                if (record.StartedAt is null)
-                {
-                    record.StartedAt = _time.GetUtcNow();
-                    _history?.Started(promptId, record.Origin);
-                }
-                return record;
-            });
+        if (!_active.TryGetValue(promptId, out var record)) return;
+        if (record.TryMarkStarted(_time.GetUtcNow()))
+            _history?.Started(promptId, record.Origin);
     }
 
     // Перенос в кольцо завершённых; кольцо хранит записи не старше RecentWindow.

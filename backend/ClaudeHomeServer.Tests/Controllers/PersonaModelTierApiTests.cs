@@ -13,14 +13,22 @@ namespace ClaudeHomeServer.Tests.Controllers;
 // 15.08.2026 «вывести из цепочки» отменено). PUT /api/personas и MCP personas_update:
 // значение сохраняется в стор, без поля — не меняется, "" — сброс в null, мусор — 400.
 [Trait("Category", "Host")]
-public class PersonaModelTierApiTests : IDisposable
+public class PersonaModelTierApiTests : IClassFixture<PersonaModelTierApiTests.Hosts>
 {
-    private readonly TestWebApplicationFactory _factory = new();
+    // Хост на класс: конфигурация одна (храповик HostPerClassRatchet), каждый тест
+    // заводит свою персону и проект сам — пересечений между тестами нет
+    public sealed class Hosts : TestWebApplicationFactory
+    {
+    }
+
+    private readonly Hosts _factory;
     private readonly HttpClient _client;
 
-    public PersonaModelTierApiTests() => _client = _factory.CreateAuthenticatedClient();
-
-    public void Dispose() => _factory.Dispose();
+    public PersonaModelTierApiTests(Hosts hosts)
+    {
+        _factory = hosts;
+        _client = _factory.CreateAuthenticatedClient();
+    }
 
     private string OwnerId => _factory.Services.GetRequiredService<UserStore>()
         .FindByUsername(TestWebApplicationFactory.TestUsername)!.Id;

@@ -533,6 +533,18 @@ test('Чистка при On: удалено ровно по плану, зан�
   });
 
   await openRailPanel(page, demoId);
+  // Число строк истории ДО чистки: панель уже смонтирована, история загружена при
+  // монтировании. Раскрытие «История» открываем — строки в DOM есть и свёрнуты,
+  // но для честного сравнения считаем видимые.
+  const histDisclosure = page.getByTestId('hygiene-disclosure').filter({ hasText: 'История' });
+  const passRows = page.getByTestId('hygiene-pass');
+  if (!(await passRows.first().isVisible().catch(() => false))) {
+    await histDisclosure.locator('button.cc-disclosure-head').click();
+    await page.waitForTimeout(800);
+  }
+  const rowsBefore = await passRows.count();
+  console.log(`[история] строк до чистки: ${rowsBefore}`);
+
   await page.getByTestId('hygiene-clean-btn').click();
   await expect(page.getByText('Почистить хвосты?'), 'диалог подтверждения').toBeVisible({ timeout: 30000 });
   // В диалоге нет занятого дерева
@@ -610,14 +622,27 @@ test('Чистка при On: удалено ровно по плану, зан�
   // Плитка «Проход» обновляется сразу: doClean зовёт refresh() — снимок с lastPass=manual приезжает.
   await expect(page.getByTestId('hygiene-nums'), 'плитка «Проход» помечена «вручную»')
     .toContainText('вручную', { timeout: 15000 });
-  // Список истории панель грузит ОДИН раз при монтировании (useEffect []), refresh() его не
-  // перечитывает — без переоткрытия панели новая строка не появляется (дефект на живой стенде).
-  // Поэтому панель открываем заново: история перечитывается при монтировании.
+
+  // ── БЕЗ переоткрытия панели (S14-спк) ───────────────────────────────────────
+  // Регресс 2c4eaefa: панель после чистки перечитывает историю сама (loadHistory
+  // после clean). Проверяем это БЕЗ переоткрытия панели: число строк «hygiene-pass»
+  // должно вырасти ровно на 1 (новая строка ручного прохода), а новая строка —
+  // помечена «вручную» и показывает снятое число. Никаких goto/reload здесь:
+  // панель остаётся смонтированной с момента подсчёта rowsBefore.
+  await expect(passRows, 'без переоткрытия панели число строк истории выросло на 1')
+    .toHaveCount(rowsBefore + 1, { timeout: 20000 });
+  const rowsAfter = await passRows.count();
+  console.log(`[история] строк после чистки: ${rowsAfter} (было ${rowsBefore})`);
+  expect(rowsAfter - rowsBefore, 'прирост числа строк истории = 1').toBe(1);
+  await expect(passRows.first(), 'новая строка истории видна без переоткрытия панели').toBeVisible({ timeout: 15000 });
+  await expect(passRows.first(), 'новая строка истории помечена «вручную»').toContainText('вручную');
+  await expect(passRows.first(), 'новая строка истории показывает снятое число')
+    .toContainText(`снято ${outcome.removed.length}`);
+
+  // ── С переоткрытием панели: та же строка на месте после перемонтирования ─────
   await openRailPanel(page, demoId);
   await expect(page.getByTestId('hygiene-nums'), 'плитка «Проход» после переоткрытия помечена «вручную»')
     .toContainText('вручную', { timeout: 15000 });
-  const histDisclosure = page.getByTestId('hygiene-disclosure').filter({ hasText: 'История' });
-  const passRows = page.getByTestId('hygiene-pass');
   // Раскрытие «История» по умолчанию свёрнуто: строки есть в DOM, но скрыты.
   if (!(await passRows.first().isVisible().catch(() => false))) {
     await histDisclosure.locator('button.cc-disclosure-head').click();

@@ -51,6 +51,26 @@ public sealed class ExternalQuotaLedgerTests : IDisposable
         second.Before.DaySpent.Should().Be(3);
     }
 
+    // Дельта R-Ф5, п.2: снятие резерва одноразово. Повторный Cancel после Settle
+    // (например, catch фасада, сработавший после сбоя Settle) не должен снимать
+    // резерв параллельного запроса: _reserved общий по ключу, не по резерву.
+    [Fact]
+    public void ПовторноеСнятиеРезерва_НеЗадеваетРезервПараллельногоЗапроса()
+    {
+        var a = _ledger.TryReserve("k1", 10, dailyLimit: 100, monthlyLimit: null);
+        var b = _ledger.TryReserve("k1", 10, dailyLimit: 100, monthlyLimit: null);
+        a.Admitted.Should().BeTrue();
+        b.Admitted.Should().BeTrue();
+
+        _ledger.Settle(a.Reservation, 5, estimated: false);
+        _ledger.Cancel(a.Reservation); // повторное снятие того же резерва — no-op
+
+        // На месте: факт A (5) и резерв B (10). Резерв 95 не влезает: 5 + 10 + 95 > 100.
+        // Без одноразовости Cancel(A) снял бы резерв B: 5 + 0 + 95 ≤ 100 — влез бы.
+        var probe = _ledger.TryReserve("k1", 95, dailyLimit: 100, monthlyLimit: null);
+        probe.Admitted.Should().BeFalse("резерв B не снят повторным Cancel(A)");
+    }
+
     [Fact]
     public void НеВлезаетВСуточныйЛимит_ПричинаDaily()
     {

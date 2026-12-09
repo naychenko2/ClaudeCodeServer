@@ -434,6 +434,19 @@ public static class ExternalLlmEndpoints
                 retryAfterSeconds: 30);
             return;
         }
+        catch (OperationCanceledException)
+        {
+            // Отмена клиента ДО заголовков движка: SendAsync идёт с ctx.RequestAborted,
+            // отмена бросает TaskCanceledException (OperationCanceledException) — catch
+            // выше её не покрывает. Отвечать некому, но резерв обязан вернуться: иначе
+            // он навсегда останется в _reserved и будет душить ключ 429 до рестарта
+            // (проба ревью R-Ф5: фаза SendAsync вне try с инвариантом «резерв живёт
+            // не дольше запроса»).
+            ledger.Cancel(check.Reservation);
+            log.LogDebug("Внешний фасад: клиент отменил запрос до ответа движка «{Engine}» (ключ {Prefix})",
+                engine.Model, key.Prefix);
+            return;
+        }
 
         // Ревью R-Ф5 (0fb50092): «резерв живёт не дольше запроса». ЛЮБОЙ исход после
         // резерва — обрыв клиента до ответа, разрыв TCP со стороны движка, сбой до
@@ -581,6 +594,11 @@ public static class ExternalLlmEndpoints
                 log.LogWarning(ex, "Внешний фасад: соединение оборвалось после резерва — резерв возвращён (движок «{Engine}», ключ {Prefix})",
                     engine.Model, key.Prefix);
             }
+            // Сбой ДО начала ответа (заголовки, копирование, StartAsync): заглушать
+            // нельзя — ASP.NET считает запрос штатно завершённым, и клиент получит
+            // 200 с пустым телом вместо ошибки. Ответ не начат — пробрасываем хосту
+            // (дельта R-Ф5, п.1). Начат — глушим: клиенту уже уходит поток.
+            if (!ctx.Response.HasStarted) throw;
         }
     }
 

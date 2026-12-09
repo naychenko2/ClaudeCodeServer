@@ -530,6 +530,86 @@ public sealed class ExternalLlmQuotaTests : IClassFixture<ExternalLlmQuotaTests.
         }
     }
 
+    // ─── Подменный upstream режима «движок держит заголовки» (дельта R-Ф5) ──────────
+    // Первое подключение принимается и БОЛЬШЕ НЕ ОТВЕЧАЕТ: фасад оказывается в фазе
+    // SendAsync (резерв квоты уже сделан), клиент отменяет запрос — отмена бросает
+    // TaskCanceledException до заголовков ответа движка. Последующие подключения
+    // получают обычный JSON-ответ: следующий запрос ключа проверяется на 429 от
+    // утечки резерва.
+
+    public sealed class HoldingUpstream : IDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly CancellationTokenSource _cts = new();
+        private readonly Task _loop;
+        private readonly TaskCompletionSource _firstReached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _seen;
+
+        public string BaseUrl { get; }
+
+        /// <summary>Фасад уже в фазе SendAsync: первое соединение принято и держится.</summary>
+        public Task FirstRequestReached => _firstReached.Task;
+
+        public HoldingUpstream()
+        {
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            BaseUrl = $"http://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
+            _loop = Task.Run(AcceptLoopAsync);
+        }
+
+        private async Task AcceptLoopAsync()
+        {
+            while (!_cts.IsCancellationRequested)
+            {
+                TcpClient client;
+                try { client = await _listener.AcceptTcpClientAsync(_cts.Token); }
+                catch { return; }
+                _ = Task.Run(() => HandleAsync(client));
+            }
+        }
+
+        private async Task HandleAsync(TcpClient client)
+        {
+            try
+            {
+                using (client)
+                {
+                    var stream = client.GetStream();
+                    if (Interlocked.Increment(ref _seen) == 1)
+                    {
+                        // Сигнал тесту: фасад в фазе SendAsync. Дальше — тишина:
+                        // заголовки не придут, отмена клиента бросит исключение
+                        // в SendAsync фасада. Держим соединение до Dispose хоста.
+                        _firstReached.TrySetResult();
+                        await Task.Delay(Timeout.Infinite, _cts.Token);
+                        return;
+                    }
+                    var payload = Encoding.UTF8.GetBytes("""{"ok":"движок"}""");
+                    var head = Encoding.UTF8.GetBytes(
+                        "HTTP/1.1 200 OK\r\n" +
+                        "Content-Type: application/json\r\n" +
+                        "Content-Length: " + payload.Length + "\r\n" +
+                        "Connection: close\r\n\r\n");
+                    await stream.WriteAsync(head);
+                    await stream.WriteAsync(payload);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException)
+            {
+                // Соединение разорвано (отмена клиента / остановка хоста) — штатный исход.
+            }
+        }
+
+        public void Dispose()
+        {
+            _cts.Cancel();
+            try { _listener.Stop(); } catch (Exception ex) when (ex is ObjectDisposedException or SocketException) { }
+            try { _loop.Wait(TimeSpan.FromSeconds(2)); } catch (Exception ex) when (ex is AggregateException or TimeoutException) { }
+            _cts.Dispose();
+        }
+    }
+
     // Фейковое время леджера (c3): GetUtcNow под тестом.
     public sealed class FakeTimeProvider(DateTimeOffset now) : TimeProvider
     {
@@ -750,6 +830,102 @@ public sealed class ExternalLlmBrokenEngineTests : IClassFixture<ExternalLlmBrok
             ? JsonSerializer.Deserialize<ExternalUsageFile>(File.ReadAllText(path),
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
             : null;
+    }
+
+    private async Task<(string Key, string Id)> IssueKeyAsync(string name, long? dailyTokenLimit)
+    {
+        var admin = _host.CreateAuthenticatedClient();
+        var resp = await admin.PostAsJsonAsync("/api/admin/external-llm/keys", new
+        {
+            name,
+            allowedModels = new[] { "test-model" },
+            dailyTokenLimit,
+        });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        return (body.GetProperty("key").GetString()!,
+            body.GetProperty("record").GetProperty("id").GetString()!);
+    }
+}
+
+// ─── Дельта R-Ф5: отмена клиента ДО заголовков движка — резерв возвращается ─────────
+// Отмена на фазе SendAsync (до заголовков ответа движка) бросает
+// TaskCanceledException, которая не покрывалась catch фасада: резерв квоты
+// оставался в леджере навсегда, и повторные отмены душили ключ 429 до рестарта.
+// Хост — настоящий Kestrel: обрыв TCP клиента отменяет RequestAborted фасада,
+// как в проде (образец CancelHost в ExternalLlmEndpointsTests).
+[Trait("Category", "Host")]
+public sealed class ExternalLlmClientAbortTests : IClassFixture<ExternalLlmClientAbortTests.AbortHost>
+{
+    private readonly AbortHost _host;
+    private readonly HttpClient _client;
+
+    public ExternalLlmClientAbortTests(AbortHost host)
+    {
+        _host = host;
+        _client = host.CreateClient();
+    }
+
+    [Fact]
+    public async Task ОтменаКлиентаДоЗаголовковДвижка_РезервВозвращён_СледующийЗапросНе429()
+    {
+        // Тело 37 байт → резерв 9; суточный лимит 10: влезает ровно один резерв.
+        // При утечке резерва следующий запрос (9 + 9 > 10) получил бы 429.
+        var (key, _) = await IssueKeyAsync("отмена-до-заголовков", dailyTokenLimit: 10);
+
+        using var cts = new CancellationTokenSource();
+        var first = _client.SendAsync(
+            FacadeMessage(key, ExternalLlmQuotaTests.PlainBody),
+            HttpCompletionOption.ResponseHeadersRead, cts.Token);
+
+        // Фасад уже в фазе SendAsync: движок принял соединение и держит заголовки.
+        await _host.Upstream.FirstRequestReached.WaitAsync(TimeSpan.FromSeconds(10));
+        cts.Cancel();
+        await first.Awaiting(t => t).Should().ThrowAsync<OperationCanceledException>();
+
+        // Обработка отмены на стороне фасада асинхронна: ждём снятия резерва до
+        // дедлина. При утечке резерва все попытки получат 429 — тест покраснеет.
+        HttpResponseMessage? second = null;
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            second = await _client.SendAsync(FacadeMessage(key, ExternalLlmQuotaTests.PlainBody));
+            if (second.StatusCode != HttpStatusCode.TooManyRequests) break;
+            second.Dispose();
+            await Task.Delay(50);
+        }
+        second!.StatusCode.Should().Be(HttpStatusCode.OK,
+            "резерв отменённого запроса возвращён: следующий запрос ключа не задут 429");
+    }
+
+    // Хост: свой BusyKey (не пересекается с другими хостами), upstream держит заголовки.
+    public sealed class AbortHost : TestWebApplicationFactory
+    {
+        public ExternalLlmQuotaTests.HoldingUpstream Upstream { get; } = new();
+
+        public AbortHost()
+        {
+            // Настоящий Kestrel на динамическом порту loopback: клиент отменяет
+            // запрос → обрыв TCP → Kestrel отменяет RequestAborted фасада.
+            UseKestrel(k => k.Listen(IPAddress.Loopback, 0));
+            ExtraConfig["ExternalLlm:Enabled"] = "true";
+            ExtraConfig["ExternalLlm:Engines:0:Model"] = "test-model";
+            ExtraConfig["ExternalLlm:Engines:0:UpstreamBaseUrl"] = Upstream.BaseUrl;
+            ExtraConfig["ExternalLlm:Engines:0:MaxOutputTokens"] = "1000";
+            ExtraConfig["ExternalLlm:Engines:0:BusyKey"] = "quota-abort-busy";
+            ExtraConfig["ExternalLlm:Engines:0:MaxConcurrent"] = "60";
+            ExtraConfig["ExternalLlm:MaxBodyBytes"] = (1 << 20).ToString(CultureInfo.InvariantCulture);
+        }
+    }
+
+    private HttpRequestMessage FacadeMessage(string key, string body)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Post, "/ext/llm/v1/messages")
+        {
+            Content = new StringContent(body, Encoding.UTF8, "application/json"),
+        };
+        req.Headers.TryAddWithoutValidation("x-api-key", key);
+        return req;
     }
 
     private async Task<(string Key, string Id)> IssueKeyAsync(string name, long? dailyTokenLimit)

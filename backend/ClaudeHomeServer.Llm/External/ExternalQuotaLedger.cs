@@ -123,10 +123,12 @@ public sealed class ExternalQuotaLedger : IDisposable
     /// устаревший ответ (резерв до сброса суток, списание после) не уменьшает уже
     /// потраченное. Ноль не списывается никогда (разрез §3): оценка при обрыве обязана
     /// быть больше нуля, иначе квота обходится бесплатными обрывами.
+    /// Снятие резерва одноразовое (TryRelease): повторный Settle/Cancel того же резерва —
+    /// no-op, чужой резерв параллельного запроса не задевает.
     /// </summary>
     public void Settle(QuotaReservation? reservation, long actualTokens, bool estimated)
     {
-        if (reservation is null) return;
+        if (reservation is null || !reservation.TryRelease()) return;
         var amount = Math.Max(actualTokens, 1);
         lock (_lock)
         {
@@ -140,10 +142,16 @@ public sealed class ExternalQuotaLedger : IDisposable
         }
     }
 
-    /// <summary>Снятие резерва без списания (апстрим не ответил): резерв возвращается.</summary>
+    /// <summary>
+    /// Снятие резерва без списания (апстрим не ответил, клиент отменил запрос): резерв
+    /// возвращается. Одноразово (TryRelease): повторный вызов для того же резерва —
+    /// no-op. _reserved общий по ключу, не по резерву: без одноразовости повторное
+    /// снятие (например, Cancel в catch фасада после сбоя Settle) заденет резерв
+    /// параллельного запроса того же ключа (дельта R-Ф5, п.2).
+    /// </summary>
     public void Cancel(QuotaReservation? reservation)
     {
-        if (reservation is null) return;
+        if (reservation is null || !reservation.TryRelease()) return;
         lock (_lock)
         {
             var reserved = _reserved.GetValueOrDefault(reservation.KeyId);
@@ -401,4 +409,13 @@ public sealed record QuotaCheck(
 
 // Резерв до апстрима: ключ, размер, период (сутки/месяц) на момент резерва. Списание
 // после ответа кладёт факт в период резерва — устаревший ответ не трогает новые сутки.
-public sealed record QuotaReservation(string KeyId, long Tokens, string Day, string Month);
+// Снятие (Settle/Cancel) одноразово: TryRelease — единственный «пропуск» на резерв,
+// повторное снятие не может задеть резерв параллельного запроса того же ключа.
+public sealed record QuotaReservation(string KeyId, long Tokens, string Day, string Month)
+{
+    private int _released;
+
+    // Атомарный «пропуск»: true ровно у первого снявшего (Settle или Cancel).
+    internal bool TryRelease() =>
+        System.Threading.Interlocked.CompareExchange(ref _released, 1, 0) == 0;
+};

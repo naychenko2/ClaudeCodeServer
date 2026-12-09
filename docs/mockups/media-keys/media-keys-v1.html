@@ -209,11 +209,14 @@ p.note code, .ann code { background:var(--c-bg-inset); padding:1px 5px; border-r
 /* Лимиты */
 .lrow { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
 .field { display:flex; flex-direction:column; gap:5px; min-width:0; }
-.field > label { font-size:10px; font-weight:600; color:var(--c-text-secondary); text-transform:uppercase; letter-spacing:.05em; }
+.field > label, .field > .flabel { font-size:10px; font-weight:600; color:var(--c-text-secondary); text-transform:uppercase; letter-spacing:.05em; }
 .input { height:36px; width:100%; border:1px solid var(--c-border); border-radius:10px; background:var(--c-bg-white);
   padding:7px 11px; font-size:13px; color:var(--c-text-heading); outline:none; font-variant-numeric:tabular-nums;
   transition:border-color .15s,box-shadow .15s; }
 .input:focus { border-color:var(--c-accent); box-shadow:var(--shadow-focus); }
+/* Нередактируемый факт рядом с полем: потолок сервера, а не лимит ключа */
+.ro { display:flex; align-items:center; height:36px; border:1px solid var(--c-border-light); border-radius:10px;
+  background:var(--c-bg-inset); padding:7px 11px; font-size:13px; color:var(--c-text-secondary); }
 .lhint { margin:7px 0 0; font-size:11px; line-height:1.4; color:var(--c-text-muted); }
 
 /* Типы моделей */
@@ -237,6 +240,8 @@ p.note code, .ann code { background:var(--c-bg-inset); padding:1px 5px; border-r
 .checkres .cdot { width:7px; height:7px; border-radius:50%; background:var(--c-success); flex:0 0 auto; }
 .checkres.fail { color:var(--c-danger-text); }
 .checkres.fail .cdot { background:var(--c-danger); }
+.checkres.warn { color:var(--c-warning-text); }
+.checkres.warn .cdot { background:var(--c-warning); }
 
 /* ===== Notice ===== */
 .notice { display:flex; align-items:flex-start; gap:10px; padding:10px 12px; border-radius:10px;
@@ -279,7 +284,7 @@ p.note code, .ann code { background:var(--c-bg-inset); padding:1px 5px; border-r
 .mbody .ib { width:40px; height:40px; border-radius:10px; }
 .mbody .gw .ib { width:40px; height:40px; }
 .mbody .lrow { grid-template-columns:1fr; }
-.mbody .input { height:40px; }
+.mbody .input, .mbody .ro, .msheet .ro { height:40px; }
 .mbody .sw { width:40px; height:24px; }
 .mbody .sw i { width:18px; height:18px; }
 .mbody .sw.on i { margin-left:16px; }
@@ -450,7 +455,7 @@ p.note code, .ann code { background:var(--c-bg-inset); padding:1px 5px; border-r
               <div class="mkb" id="mk-one">
                 <div class="maskrow">
                   <svg class="i"><use href="#i-lock"/></svg>
-                  <span class="mono">mgw_7f3a…</span>
+                  <span class="mono">mgw_7f3a6c2e…</span>
                   <span>· полностью не показывается</span>
                 </div>
 
@@ -479,11 +484,11 @@ p.note code, .ann code { background:var(--c-bg-inset); padding:1px 5px; border-r
                       <input class="input" id="l-rpm" type="text" inputmode="numeric" value="60">
                     </div>
                     <div class="field">
-                      <label for="l-conc">Одновременно</label>
-                      <input class="input" id="l-conc" type="text" inputmode="numeric" value="4">
+                      <span class="flabel">Одновременно</span>
+                      <div class="ro">до 2 задач в очереди</div>
                     </div>
                   </div>
-                  <p class="lhint">Действуют на стороне шлюза: сверх лимита — отказ 429. «Сохранить» активна, когда значение изменилось.</p>
+                  <p class="lhint">Сверх лимита — отказ 429. «Сохранить» активна, когда значение изменилось. Потолок одновременных задач сейчас общий для всех ключей и задаётся на сервере; настраиваемый лимит на ключ появится позже.</p>
                 </div>
 
                 <div>
@@ -507,7 +512,7 @@ p.note code, .ann code { background:var(--c-bg-inset); padding:1px 5px; border-r
                     <button class="btn ghost xs" type="button"><svg class="i"><use href="#i-activity"/></svg>Проверить связь</button>
                     <button class="btn ghost xs danger" type="button">Отозвать ключ</button>
                   </div>
-                  <div class="checkres"><span class="cdot"></span>Связь со шлюзом есть · протокол v1 · 96 мс</div>
+                  <div class="checkres"><span class="cdot"></span>Шлюз отвечает · протокол v1 · движок в работе</div>
                 </div>
               </div>
             </div>
@@ -521,11 +526,11 @@ p.note code, .ann code { background:var(--c-bg-inset); padding:1px 5px; border-r
       <ol>
         <li><b>Свёрнутая строка</b> — одна кнопка на всю ширину (≥ 44 px): имя инсталляции, статус, дата выпуска и <b>одно число</b> — генерации за сутки. Больше ничего: панель узкая, а ключей может быть много.</li>
         <li><b>Раскрытие</b> — аккордеон: статистика, лимиты, типы моделей и действия. Одновременно раскрыт один ключ (состояние панели, не глобальное): так список не уезжает на экран вниз.</li>
-        <li><b>Ключ — секрет.</b> В раскрытии только маска <code>mgw_7f3a…</code>; полный ключ показывается один раз в модалке выпуска. Маску отдаёт сервер: при выпуске он запоминает первые символы ключа, как префикс LLM-ключа.</li>
+        <li><b>Ключ — секрет.</b> В раскрытии только маска <code>mgw_7f3a6c2e…</code>; полный ключ показывается один раз в модалке выпуска. Формат ключа — <code>mgw_&lt;id8&gt;_&lt;секрет&gt;</code>, маска — синтетическая метка <code>mgw_&lt;id8&gt;</code> (как <code>ccsk_&lt;id&gt;</code> у ключей площадок), а не срез секрета. На сервере остаются хеш секрета и метка.</li>
         <li><b>Статистика</b> — три числа (всего / за сутки / среднее время) и разбивка по типам. «Видео» и «аудио» стоят серыми: типы выключены, счётчики нулевые.</li>
-        <li><b>Лимиты</b> — два числовых поля прямо в раскрытии: запросов в минуту и одновременных задач. Сохраняются кнопкой; значения действуют на стороне шлюза.</li>
+        <li><b>Лимиты</b> — редактируется запросов в минуту, сохраняется кнопкой. «Одновременно» показано фактом сервера («до 2 задач в очереди»): общий потолок задаётся опцией, а не ключом; лимит на ключ появится позже.</li>
         <li><b>Типы моделей</b> — переключатели по ключу. Изображения включены; видео и аудио выключены и недоступны с пояснением «Появится позже» — план виден, но обмануть им нельзя.</li>
-        <li><b>Проверить связь</b> — проверяет шлюз и движок изнутри, а не ключ: секрета на сервере нет, повторно им не аутентифицироваться. Результат — строкой под кнопками.</li>
+        <li><b>Проверить связь</b> — существующая ручка <code>POST api/admin/local-media/check</code>: шлюз и движок изнутри, ключ не проверяется (секрета на сервере нет). Результат — строкой под кнопками; если движок лёг, строка жёлтая, а не зелёная.</li>
         <li><b>Отзыв</b> — всегда с подтверждением: инсталляция сразу теряет доступ, шлюз отвечает 401 на каждый запрос.</li>
       </ol>
     </div>
@@ -659,8 +664,8 @@ p.note code, .ann code { background:var(--c-bg-inset); padding:1px 5px; border-r
               <div class="mkb">
                 <div class="maskrow">
                   <svg class="i"><use href="#i-lock"/></svg>
-                  <span class="mono">mgw_1b8d…</span>
-                  <span>· полностью не показывается</span>
+                  <span class="mono">mgw_…</span>
+                  <span>· ключ выпущен до перехода на префиксы, маска недоступна</span>
                 </div>
                 <p class="revline" style="margin:0">Отозван <b>5 дек в 14:32</b>. Шлюз отклоняет запросы этим ключом — сразу, без перезапуска.</p>
 
@@ -719,7 +724,6 @@ p.note code, .ann code { background:var(--c-bg-inset); padding:1px 5px; border-r
           <section class="card">
             <div class="card-h">
               <h3>Ключи медиа</h3>
-              <button class="btn primary xs" type="button"><svg class="i"><use href="#i-plus"/></svg>Выдать ключ</button>
             </div>
             <p class="intro">Ключ открывает площадке наши картинки — генерацию и правку через медиа-шлюз.</p>
             <div class="gw">
@@ -744,6 +748,7 @@ p.note code, .ann code { background:var(--c-bg-inset); padding:1px 5px; border-r
       <p class="cap">Пусто — не ошибка</p>
       <ul>
         <li><b>Подключение остаётся:</b> адрес шлюза и пояснение видны и без ключей — площадке всё равно нужен адрес.</li>
+        <li><b>Один CTA:</b> в пустом состоянии кнопка выпуска одна — внутри <code>EmptyState</code>; в шапке карточки её нет, чтобы два одинаковых primary не спорили.</li>
         <li><b>Различие с LLM</b> — в подписи: ключ медиа про картинки и медиа-шлюз, а не про текстовую модель выше.</li>
         <li><b>Один ключ — одна инсталляция:</b> вторая площадка получает второй ключ, и её статистика считается отдельно.</li>
         <li><b>Секрет один раз:</b> обещание сказано до выпуска, чтобы человек не искал ключ потом в интерфейсе.</li>
@@ -924,7 +929,7 @@ p.note code, .ann code { background:var(--c-bg-inset); padding:1px 5px; border-r
                 <div class="mkb">
                   <div class="maskrow">
                     <svg class="i"><use href="#i-lock"/></svg>
-                    <span class="mono">mgw_7f3a…</span>
+                    <span class="mono">mgw_7f3a6c2e…</span>
                     <span>· полностью не показывается</span>
                   </div>
 
@@ -953,11 +958,11 @@ p.note code, .ann code { background:var(--c-bg-inset); padding:1px 5px; border-r
                         <input class="input" id="ml-rpm" type="text" inputmode="numeric" value="60">
                       </div>
                       <div class="field">
-                        <label for="ml-conc">Одновременно</label>
-                        <input class="input" id="ml-conc" type="text" inputmode="numeric" value="4">
+                        <span class="flabel">Одновременно</span>
+                        <div class="ro">до 2 задач в очереди</div>
                       </div>
                     </div>
-                    <p class="lhint">Сверх лимита шлюз отвечает 429.</p>
+                    <p class="lhint">Сверх лимита — 429. Потолок одновременных задач общий для всех ключей; лимит на ключ появится позже.</p>
                   </div>
 
                   <div>
@@ -981,7 +986,6 @@ p.note code, .ann code { background:var(--c-bg-inset); padding:1px 5px; border-r
                       <button class="btn ghost xs" type="button"><svg class="i"><use href="#i-activity"/></svg>Проверить связь</button>
                       <button class="btn ghost xs danger" type="button">Отозвать</button>
                     </div>
-                    <div class="checkres"><span class="cdot"></span>Связь есть · v1 · 96 мс</div>
                   </div>
                 </div>
               </div>
@@ -1043,14 +1047,14 @@ p.note code, .ann code { background:var(--c-bg-inset); padding:1px 5px; border-r
                     <input class="input lg" id="mn-rpm" type="text" inputmode="numeric" value="60">
                   </div>
                   <div class="field">
-                    <label for="mn-conc">Одновременно</label>
-                    <input class="input lg" id="mn-conc" type="text" inputmode="numeric" value="4">
+                    <span class="flabel">Одновременно</span>
+                    <div class="ro">до 2 задач в очереди</div>
                   </div>
                 </div>
-                <p class="lhint" style="margin:0">По умолчанию 60 запросов в минуту и 4 одновременных. Сверх лимита — отказ 429.</p>
+                <p class="lhint" style="margin:0">По умолчанию 60 запросов в минуту. Потолок одновременных задач общий для всех ключей и задаётся на сервере; сверх него — отказ 429 Busy.</p>
                 <div class="notice info">
                   <span class="nicon"><svg class="i s16"><use href="#i-info"/></svg></span>
-                  <div class="nx"><div class="nt">Ключ показывается один раз</div><div class="nb">Сразу сохраните его — на сервере остаётся только хеш.</div></div>
+                  <div class="nx"><div class="nt">Ключ показывается один раз</div><div class="nb">Сразу сохраните его — на сервере остаются только хеш секрета и метка.</div></div>
                 </div>
               </div>
               <div class="mfoot">
@@ -1077,7 +1081,7 @@ p.note code, .ann code { background:var(--c-bg-inset); padding:1px 5px; border-r
 
   <!-- ============================================================ -->
   <h2 class="sec">Модалки · выпуск, секрет, отзыв</h2>
-  <p class="note">Выпуск — одна модалка: имя и два лимита с продуктовыми умолчаниями. После успеха она же показывает секрет — один раз, без второго окна. Отзыв — всегда подтверждение danger: инсталляция сразу теряет доступ.</p>
+  <p class="note">Выпуск — одна модалка: имя и лимит запросов в минуту с продуктовым умолчанием; лимит уходит тем же запросом выпуска. После успеха она же показывает секрет — один раз, без второго окна. Отзыв — всегда подтверждение danger: инсталляция сразу теряет доступ.</p>
   <div class="stage">
     <div>
       <p class="cap">1 · Выпуск</p>
@@ -1101,14 +1105,14 @@ p.note code, .ann code { background:var(--c-bg-inset); padding:1px 5px; border-r
               <input class="input lg" id="d-rpm" type="text" inputmode="numeric" value="60">
             </div>
             <div class="field">
-              <label for="d-conc">Одновременно</label>
-              <input class="input lg" id="d-conc" type="text" inputmode="numeric" value="4">
+              <span class="flabel">Одновременно</span>
+              <div class="ro">до 2 задач в очереди</div>
             </div>
           </div>
-          <p class="lhint" style="margin:0">По умолчанию 60 запросов в минуту и 4 одновременных. Сверх лимита шлюз отвечает 429.</p>
+          <p class="lhint" style="margin:0">По умолчанию 60 запросов в минуту. Потолок одновременных задач общий для всех ключей и задаётся на сервере; сверх него — отказ 429 Busy.</p>
           <div class="notice info">
             <span class="nicon"><svg class="i s16"><use href="#i-info"/></svg></span>
-            <div class="nx"><div class="nt">Ключ показывается один раз</div><div class="nb">Сразу сохраните его — на сервере остаётся только хеш.</div></div>
+            <div class="nx"><div class="nt">Ключ показывается один раз</div><div class="nb">Сразу сохраните его — на сервере остаются только хеш секрета и метка.</div></div>
           </div>
         </div>
         <div class="mfoot">
@@ -1134,14 +1138,14 @@ p.note code, .ann code { background:var(--c-bg-inset); padding:1px 5px; border-r
             <div class="nx"><div class="nt">Ключ показывается один раз</div><div class="nb">Если потеряете — отзовите его и выпустите новый.</div></div>
           </div>
           <div class="secret">
-            <code>mgw_live_9f3a7c2e41b8d05a6e7c9b3d2f8a1c4e6b0d7f92a53c8e1d</code>
-            <button class="ib copy" type="button" data-copy="mgw_live_9f3a7c2e41b8d05a6e7c9b3d2f8a1c4e6b0d7f92a53c8e1d" title="Скопировать ключ" aria-label="Скопировать ключ">
+            <code>mgw_7f3a6c2e_k3Jd8Qz1xVbN4mR7pT2wY6uH0aF5cL9sE1gI3oX8Ab2</code>
+            <button class="ib copy" type="button" data-copy="mgw_7f3a6c2e_k3Jd8Qz1xVbN4mR7pT2wY6uH0aF5cL9sE1gI3oX8Ab2" title="Скопировать ключ" aria-label="Скопировать ключ">
               <svg class="i s14 ic-copy"><use href="#i-copy"/></svg><svg class="i s14 ic-check"><use href="#i-check"/></svg>
             </button>
           </div>
           <div class="meta2">
             <span>Инсталляция: <b style="color:var(--c-text-primary)">Стенд RR · Selectel</b></span><span class="sep">·</span>
-            <span class="mono">mgw_7f3a…</span>
+            <span class="mono">mgw_7f3a6c2e…</span>
           </div>
           <button class="btn primary sm" type="button"><svg class="i"><use href="#i-copy"/></svg>Скопировать ключ</button>
         </div>
@@ -1164,7 +1168,7 @@ p.note code, .ann code { background:var(--c-bg-inset); padding:1px 5px; border-r
         <div class="mbody2">
           <div class="fact">
             <span>Стенд RR · Selectel</span>
-            <span class="fp">mgw_7f3a…</span>
+            <span class="fp">mgw_7f3a6c2e…</span>
           </div>
         </div>
         <div class="mfoot">
@@ -1177,10 +1181,10 @@ p.note code, .ann code { background:var(--c-bg-inset); padding:1px 5px; border-r
     <div class="ann">
       <p class="cap">Правила модалок</p>
       <ul>
-        <li><b>Выпуск:</b> имя обязательно (1–60 символов, trim), нецифры в лимиты не вводятся, пустое = продуктовое умолчание. Пока имя пустое, «Выпустить ключ» неактивна.</li>
+        <li><b>Выпуск:</b> имя обязательно (1–64 символа, trim), нецифры в лимит не вводятся, пустое = продуктовое умолчание. Пока имя пустое, «Выпустить ключ» неактивна.</li>
         <li><b>Секрет:</b> та же модалка после успеха — человек не теряет контекст. Копирование ставит галочку только по факту записи в буфер.</li>
         <li><b>Отзыв:</b> подтверждение danger с именем и маской; необратимость названа прямо. Случайный клик по «Отозвать» в строке не должен резать площадку.</li>
-        <li><b>Лимиты в выпуске</b> — с умолчаниями 60/4, чтобы ключ работал сразу, без захода в раскрытие.</li>
+        <li><b>Лимит в выпуске</b> — 60 запросов в минуту по умолчанию, чтобы ключ работал сразу, без захода в раскрытие; отдельного шага сохранения нет.</li>
       </ul>
     </div>
   </div>

@@ -92,8 +92,9 @@ public sealed partial class PersonasToolset
         {
             ["type"] = "string",
             ["enum"] = StrEnum("strong", "medium", "weak"),
-            ["description"] = "strong — архитектура, ревью, запутанный баг; medium — работа по плану; "
-                + "weak — рутина. Сомневаешься — не указывай",
+            ["description"] = "уровень персоны по умолчанию (strong — архитектура, ревью, запутанный баг; "
+                + "medium — работа по плану; weak — рутина); не задан — как у специальности; "
+                + "пустая строка — сбросить",
         },
         ["effort"] = Str("Усилие рассуждения модели"),
         ["color"] = new JsonObject { ["type"] = "string", ["enum"] = StrEnum(Colors) },

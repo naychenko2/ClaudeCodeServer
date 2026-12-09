@@ -33,8 +33,9 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
     private readonly Lock _connectLock = new();
     private readonly ILogger<PersonaManager>? _log;
     private readonly ProjectEventLogService? _events;
-    // Разворот уровня → значение ячейки для миграции MigratePersonaModelTiers; в DI всегда
-    // передаются (Program), опциональность — ради юнит-тестов, создающих стор без них.
+    // Разворот уровня → значение ячейки; в DI всегда передаются (Program), опциональность —
+    // ради юнит-тестов, создающих стор без них. В менеджере не читается с снятием миграции
+    // уровней персоны (решение 09.12.2026): уровень живёт в цепочке ModelAssignmentResolver
     private readonly UserModelTierResolver? _userTiers;
     private readonly SpecialtySettingsStore? _specialty;
     // Сведение родного Claude к семейству на записи; без реестра (юнит-тесты) — по форме id
@@ -71,11 +72,9 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
         RefreshPantheonInstructions();
         // Разовый перенос зашитых Claude-пинов пантеона на уровни (B3 приёмки «Командной реализации»)
         MigratePantheonModelPins();
-        // Разовая миграция уровней персон в среднюю ячейку — после перевода пинов, чтобы
-        // свежепоставленный уровень пантеона тоже был развёрнут, а не завис мёртвым полем
-        MigratePersonaModelTiers();
-        // Разовый перенос явной модели персоны в ячейку её рабочего уровня — строго ПОСЛЕ
-        // миграции уровней: та перезаписывает TierMedium безусловно и затёрла бы перенос
+        // Разовый перенос явной модели персоны в ячейку её рабочего уровня. Уровень персоны
+        // (Persona.ModelTier) живёт в цепочке резолва и тут не мигрирует (решение 09.12.2026):
+        // миграция «уровень → TierMedium» (15.08.2026) снята, поле читает ModelAssignmentResolver
         MigratePersonaModelToTierCell();
         // Разовая миграция прав к наследованию от специальности — ПОСЛЕ модельных миграций:
         // её отчёт по ячейкам моделей читает уже приведённые к ячейкам значения
@@ -788,48 +787,13 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
         }
     }
 
-    // Разовая миграция «уровень персоны → средняя ячейка» (упрощение модели, ADR-007 §2,
-    // 15.08.2026): поле «Уровень модели» убрано из формы персоны, ModelAssignmentResolver
-    // ModelTier больше не читает. Чтобы заданный уровень не остался невидимой настройкой,
-    // его текущий разворот по действующей цепочке (матрица персоны → специальность → слоты
-    // владельца/инстанса) фиксируется в СРЕДНЕЙ ячейке: после миграции персона работает
-    // уровнем дефолта места (у чата персоны — средним), и записанное значение сохраняет
-    // прежнее поведение. Значение переносится КАК ЕСТЬ (id модели или "preset:{id}").
-    // Пустой разворот (ни матриц, ни слотов) — ячейку не пишем, уровень просто снимается.
-    // Осознанная плата: значение фиксируется — если оно пришло из слота владельца, персона
-    // перестаёт следовать за сменой слота (решение владельца 14.08.2026).
-    // Идемпотентно: после миграции ModelTier пуст, повторный запуск ничего не находит.
-    // TierMedium перезаписывается безусловно (уровень персоны и так перекрывал её);
-    // UpdatedAt НЕ бампаем — иначе миграция перетасовала бы список персон (как ResetTierMatrices).
-    private void MigratePersonaModelTiers()
-    {
-        // Без зависимостей разворота (юнит-тесты без них) миграцию не выполняем
-        if (_userTiers is null || _specialty is null) return;
-        var migrated = 0;
-        foreach (var persona in _personas.Values)
-        {
-            if (persona.ModelTier is not { } tier) continue;
-            persona.TierMedium = _userTiers.ModelFor(tier, persona.OwnerId, TierMatricesOf(persona));
-            persona.ModelTier = null;
-            migrated++;
-            _log?.LogInformation(
-                "Миграция уровня персоны: «{Name}» (owner={Owner}) {Tier} → TierMedium={Value}",
-                persona.Name, persona.OwnerId, tier, persona.TierMedium ?? "«пусто»");
-        }
-        if (migrated > 0)
-        {
-            Save();
-            Console.WriteLine($"[PersonaManager] Миграция: уровень модели перенесён в среднюю ячейку у {migrated} персон(ы)");
-        }
-    }
-
     // Разовая миграция «явная модель персоны → ячейка её рабочего уровня» (15.08.2026):
     // поле «Модель» убрано из формы персоны, настройка модели осталась только в трёх ячейках
     // Сильная/Средняя/Слабая. Persona.Model по приоритету резолва (ModelAssignmentResolver
     // .PersonaModelDetailed, шаг 1) сильнее любых уровней, так что оставленное значение стало бы
     // невидимой из интерфейса настройкой: персона молча ходила бы старой моделью.
     // Уровень-получатель — тот, которым персона фактически работает в своём чате: её ModelTier
-    // (если ещё жив — после MigratePersonaModelTiers он пуст), иначе уровень специальности,
+    // (живое поле с 09.12.2026 — уровень персоны в цепочке резолва), иначе уровень специальности,
     // иначе дефолт места «Чат с персоной» (chat-persona → Strong). Значение переносится КАК
     // ЕСТЬ (id модели или "preset:{id}") — разворачивать нечего, шаг 1 резолва брал его дословно.
     // Пишем ТОЛЬКО в пустую ячейку: заданная руками ячейка — осознанный выбор человека, её не
@@ -970,7 +934,7 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
         _specialty!.EffectiveDefaultBindings(ownerId, specialty);
 
     // Ячейки моделей специальности — только для отчёта (A1b их не чистит): тот же слой настроек,
-    // что читает TierMatricesOf
+    // что читает боевой резолв (ModelAssignmentResolver.PersonaMatrices)
     private PersonaSpecialtyMigration.SpecialtyCells? CellsOfSpecialty(
         string ownerId, PersonaSpecialty specialty) =>
         _specialty?.TemplateSettings(ownerId, specialty) is { } settings
@@ -1047,20 +1011,6 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
             _log?.LogWarning(ex, "Перематериализация прав специальности {Specialty} не выполнена — стор остаётся на прежнем снимке",
                 specialty);
         }
-    }
-
-    // Узкие матрицы для разворота уровня персоны — та же сборка, что у боевого резолва
-    // (ModelAssignmentResolver.PersonaMatrices): матрица персоны, затем матрицы её
-    // специальности. Дублируется сознательно: резолвер собирает их у себя из своих данных,
-    // вторая точка — только у разовой миграции.
-    private List<TierMatrix> TierMatricesOf(Persona persona)
-    {
-        var matrices = new List<TierMatrix>();
-        var pm = new TierMatrix(persona.TierStrong, persona.TierMedium, persona.TierWeak);
-        if (!pm.IsEmpty) matrices.Add(pm);
-        if (persona.Specialty != PersonaSpecialty.None)
-            matrices.AddRange(_specialty!.SpecialtyMatrices(persona.OwnerId, persona.Specialty));
-        return matrices;
     }
 
     internal static string HashInstructions(string? instructions) =>

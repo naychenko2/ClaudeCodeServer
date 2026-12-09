@@ -1354,12 +1354,12 @@ public class LocalActionRoutingTests
     }
 
     [Fact]
-    public void Resolver_УстаревшийModelTierПерсоны_БольшеНеВлияет()
+    public void Resolver_ModelTierПерсоны_ЗадаётУровеньВЦепочке()
     {
-        // Сторож (упрощение модели 15.08.2026): Persona.ModelTier выведен из цепочки
-        // приоритета — резолв его не читает. Уровень задаётся задачей, специальностью
-        // или дефолтом места; заданный ранее уровень мигрирует в TierMedium (см. тесты
-        // PersonaModelTierMigrationTests).
+        // Сторож (решение 09.12.2026: решение 15.08.2026 «вывести из цепочки» отменено):
+        // Persona.ModelTier — звено цепочки резолва (задача/этап → персона → специальность
+        // → место). Уровень разворачивается по матрицам персоны, затем слотам владельца
+        // и инстанса; явная модель персоны сильнее уровня.
         var config = ConfigWithTempData(new() { ["Ollama:Model"] = "" });
         var appSettings = new AppSettingsService(config);
         appSettings.Save(new AppSettings { ModelTierStrong = "opus", ModelTierMedium = "sonnet" });
@@ -1369,13 +1369,15 @@ public class LocalActionRoutingTests
         var resolver = new ModelAssignmentResolver(appSettings, Store(config),
             new UserModelTierResolver(users, appSettings));
 
-        // Явная модель персоны работает и при заданном (устаревшем) ModelTier
+        // Явная модель персоны сильнее уровня
         Assert.Equal("glm-5.2", resolver.PersonaModel(
             new Persona { Model = "glm-5.2", ModelTier = ModelTier.Weak }, user.Id));
-        // Без модели/ячеек уровень персоны НЕ разворачивается — место решает само
-        Assert.Null(resolver.PersonaModel(new Persona { ModelTier = ModelTier.Weak }, user.Id));
-        Assert.Null(resolver.PersonaModel(new Persona { ModelTier = ModelTier.Strong }, user.Id));
-        // Ячейка на уровне места — то, чем после миграции заменён уровень персоны
+        // Уровень Weak → личный слабый слот владельца; Strong → сильный слот инстанса
+        Assert.Equal("user-haiku", resolver.PersonaModel(
+            new Persona { ModelTier = ModelTier.Weak }, user.Id));
+        Assert.Equal("opus", resolver.PersonaModel(
+            new Persona { ModelTier = ModelTier.Strong }, user.Id));
+        // Ячейка на уровне места — уровень задал дефолт места (ModelTier не задан)
         Assert.Equal("user-haiku", resolver.PersonaModel(
             new Persona { TierMedium = "user-haiku" }, user.Id, ModelTier.Medium));
         Assert.Null(resolver.PersonaModel(new Persona(), user.Id));
@@ -1530,8 +1532,8 @@ public class LocalActionRoutingTests
     // --- Дефолтный уровень места в резолве персоны (de-факто bugfix 2-й итерации): когда
     //     ни Specialty.DefaultTier, ни уровень задачи не заданы, уровень даёт дефолт места
     //     (Strong для чата персоны) — им матрица персоны и разворачивается. Иначе ячейка
-    //     персоны молча не срабатывала. Порядок (после вывода Persona.ModelTier 15.08.2026):
-    //     уровень задачи → Specialty.DefaultTier → место.
+    //     персоны молча не срабатывала. Порядок (с 09.12.2026 Persona.ModelTier снова в
+    //     цепочке): уровень задачи/этапа → Persona.ModelTier → Specialty.DefaultTier → место.
 
     [Fact]
     public void Resolver_ЯчейкаПерсоныБезУровня_ДефолтМестаСильная()
@@ -1568,15 +1570,15 @@ public class LocalActionRoutingTests
     }
 
     [Fact]
-    public void Resolver_УстаревшийУровеньПерсоны_ДефолтМестаПобеждает()
+    public void Resolver_УровеньПерсоны_СильнееДефолтаМеста()
     {
-        // Сторож (упрощение 15.08.2026): ModelTier=Weak больше не перекрывает дефолт места —
-        // уровень Strong берёт СИЛЬНУЮ ячейку, а не слабую. До упрощения ожидание было
-        // обратным («persona-haiku»).
+        // Сторож (решение 09.12.2026: решение 15.08.2026 отменено): ModelTier=Weak — звено
+        // «персона» в цепочке уровней, сильнее дефолта места: уровень Weak берёт СЛАБУЮ
+        // ячейку, а не сильную (в период 15.08–09.12 ожидание было обратным).
         var (resolver, _, users, _, _, _) = BuildResolverWithSpecialty();
         users.Add("u1", "p", "user");
 
-        Assert.Equal("persona-opus", resolver.PersonaModel(
+        Assert.Equal("persona-haiku", resolver.PersonaModel(
             new Persona { TierStrong = "persona-opus", TierWeak = "persona-haiku", ModelTier = ModelTier.Weak },
             "u1", ModelTier.Strong));
     }

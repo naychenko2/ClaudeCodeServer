@@ -23,13 +23,14 @@ public sealed class ModelAssignmentResolver(
 {
     /// <summary>
     /// Модель персоны как «явная» для места (ADR-007 §2): своя модель сильнее уровня,
-    /// уровень (задача → специальность → дефолт места) разворачивается по самым узким
-    /// матрицам (персона → специальность → слоты владельца). Своего уровня у персоны
-    /// больше нет: Persona.ModelTier выведен из цепочки (15.08.2026, упрощение модели —
-    /// вместо него ячейки Tier*, заданные значения мигрированы в TierMedium). Ячейка
-    /// матрицы или явная модель может быть preset:{id} — разворачивается в первый
-    /// пригодный шаг. null — ни один шаг не сработал: решает место. Разворачивается при
-    /// создании чата (SessionManager) и замораживается в Session.Model (§5.2).
+    /// уровень (задача/этап → персона → специальность → дефолт места) разворачивается
+    /// по самым узким матрицам (персона → специальность → слоты владельца). Уровень
+    /// персоны — Persona.ModelTier (решение 09.12.2026: поле вернулось в цепочку,
+    /// миграция 15.08.2026 в TierMedium снята): null — наследование уровня выше по
+    /// цепочке. Ячейка матрицы или явная модель может быть preset:{id} — разворачивается
+    /// в первый пригодный шаг. null — ни один шаг не сработал: решает место.
+    /// Разворачивается при создании чата (SessionManager) и замораживается в
+    /// Session.Model (§5.2).
     ///
     /// placeDefaultTier — дефолтный уровень места (LocalActionCatalog.DefaultTierOf), последний
     /// резерв уровня, когда ни Specialty.DefaultTier, ни уровень задачи не заданы. Без него
@@ -65,7 +66,8 @@ public sealed class ModelAssignmentResolver(
         }
         // Без уровня задачи — модель персоны; дефолт места «исполнитель задач» (Strong)
         // подхватывает ячейку персоны без явного уровня. Уровень этапа встаёт на место уровня
-        // задачи (сильнее специальности и места), если у персоны нет явной модели.
+        // задачи (сильнее уровня персоны, специальности и места), если у персоны нет явной
+        // модели.
         var placeTier = LocalActionCatalog.DefaultTierOf(LocalActionCatalog.TasksExecutor);
         if (persona is not null)
             return PersonaModelDetailed(persona, persona.Specialty, ownerId, placeTier, stageTier,
@@ -427,12 +429,14 @@ public sealed class ModelAssignmentResolver(
         if (!string.IsNullOrWhiteSpace(persona.Model))
             return PrimaryDetailed(persona.Model.Trim(), ownerId, ModelSource.PersonaModel, null, null);
 
-        // 2. Уровень: задача → специальность → дефолт места. Persona.ModelTier выведен
-        // из цепочки (15.08.2026, упрощение модели): уровень персоны заменён ячейками
-        // Tier*, заданные при выкате значения мигрированы в TierMedium (PersonaManager).
+        // 2. Уровень: задача/этап → персона → специальность → дефолт места. Уровень
+        // персоны — Persona.ModelTier (решение 09.12.2026: поле вернулось в цепочку,
+        // миграция 15.08.2026 в TierMedium снята); null — уровень наследуется от
+        // специальности или дефолта места.
         ModelTier level;
         string origin;
         if (overrideTier is { } ot) { level = ot; origin = overrideOrigin; }
+        else if (persona.ModelTier is { } pmt) { level = pmt; origin = "persona"; }
         else if (personaSpecialty != PersonaSpecialty.None && specialty is not null
             && specialty.SpecialtyDefaultTier(ownerId ?? "", personaSpecialty) is { } sdt)
         { level = sdt; origin = "specialty"; }

@@ -64,13 +64,23 @@ const { act, createElement } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { MediaGatewaySection } = await import('../MediaGatewaySection');
 
+// Поля §Д2 (prefix, usage, allowedKinds) обязательны в типе — фикстура их добирает;
+// секция «Шлюз медиа» их не читает, но тип должен собираться
+const usage0 = {
+  totalRuns: 0, runsLast24Hours: 0,
+  runsByKind: {}, runsLast24HoursByKind: {},
+  averageRunSeconds: null, lastUsedAt: null,
+};
+
 const inst = (over: Partial<MediaGatewayInstallation> = {}): MediaGatewayInstallation => ({
   id: 'i1',
   name: 'Ноутбук Андрея',
+  prefix: 'mgw_i1abcde',
   createdAt: '2026-12-01T10:00:00Z',
   revokedAt: null,
   revoked: false,
-  limits: { maxRequestsPerMinute: 60, maxConcurrentRequests: 5 },
+  limits: { maxRequestsPerMinute: 60, maxConcurrentRequests: 5, allowedKinds: ['image'] },
+  usage: usage0,
   ...over,
 });
 

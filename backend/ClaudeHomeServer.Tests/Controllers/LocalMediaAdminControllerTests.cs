@@ -41,18 +41,35 @@ public class LocalMediaAdminControllerTests : IClassFixture<LocalMediaAdminContr
         }
     }
 
-    // Фейковый шлюз: health + capabilities; Fail — отказ 500 для проверки причины
+    // Фейковый шлюз: health + capabilities; Fail — отказ 500 для проверки причины;
+    // RateLimitedFor — 429 rate_limited с Retry-After (R-Р47: отдельная причина проверки связи)
     public sealed class StubGateway : HttpMessageHandler
     {
         public bool Fail { get; set; }
 
+        // Готовность движка: false — шлюз отвечает, но health.Status = "unavailable"
+        public bool EngineOnline { get; set; } = true;
+
+        public TimeSpan? RateLimitedFor { get; set; }
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (RateLimitedFor is { } retry)
+            {
+                var denied = new HttpResponseMessage((HttpStatusCode)429)
+                {
+                    Content = new StringContent("""{"code":"rate_limited","message":"лимит"}""",
+                        Encoding.UTF8, "application/json"),
+                };
+                denied.Headers.RetryAfter =
+                    new System.Net.Http.Headers.RetryConditionHeaderValue(retry);
+                return Task.FromResult(denied);
+            }
             if (Fail) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError));
             var path = request.RequestUri!.AbsolutePath;
             var json = path.EndsWith("/capabilities", StringComparison.Ordinal)
                 ? """{"version":"1","models":["qwen-image-2.1","flux3-klein"],"ops":["generate","edit"],"eta":[]}"""
-                : """{"status":"ok","version":"1"}""";
+                : $$"""{"status":"{{(EngineOnline ? "ok" : "unavailable")}}","version":"1"}""";
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 { Content = new StringContent(json, Encoding.UTF8, "application/json") });
         }
@@ -73,11 +90,41 @@ public class LocalMediaAdminControllerTests : IClassFixture<LocalMediaAdminContr
 
         var body = await response.Content.ReadFromJsonAsync<JsonElement>();
         body.GetProperty("ok").GetBoolean().Should().BeTrue();
+        body.GetProperty("engineOnline").GetBoolean().Should().BeTrue();
+        body.GetProperty("latencyMs").GetInt64().Should().BeGreaterThanOrEqualTo(0);
         body.GetProperty("mode").GetString().Should().Be("gateway");
         body.GetProperty("models").EnumerateArray().Select(m => m.GetString())
             .Should().Contain(["qwen-image-2.1", "flux3-klein"]);
         body.GetProperty("ops").EnumerateArray().Select(o => o.GetString())
             .Should().Contain(["generate", "edit"]);
+    }
+
+    // Шлюз ответил (связь есть, модели пришли), но движок медиа лежит: ok:false и
+    // engineOnline:false с причиной — раньше «всё хорошо» ставилось по одному факту
+    // HTTP-ответа (§Д2, замечание ревью макетов)
+    [Fact]
+    public async Task ПроверкаСвязи_ДвижокНедоступен_okFalseEngineOnlineFalse()
+    {
+        _factory.Gateway.EngineOnline = false;
+        try
+        {
+            var admin = _factory.CreateAuthenticatedClient();
+
+            var response = await admin.PostAsync("/api/admin/local-media/check", null);
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+
+            var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+            body.GetProperty("ok").GetBoolean().Should().BeFalse();
+            body.GetProperty("engineOnline").GetBoolean().Should().BeFalse();
+            body.GetProperty("reason").GetString().Should().Contain("движок медиа недоступен");
+            // Связь при этом есть: шлюз отдал версию и список моделей
+            body.GetProperty("version").GetString().Should().Be("1");
+            body.GetProperty("models").GetArrayLength().Should().BeGreaterThan(0);
+        }
+        finally
+        {
+            _factory.Gateway.EngineOnline = true;
+        }
     }
 
     [Fact]
@@ -98,6 +145,33 @@ public class LocalMediaAdminControllerTests : IClassFixture<LocalMediaAdminContr
         finally
         {
             _factory.Gateway.Fail = false;
+        }
+    }
+
+    // 429 rate_limited — отдельная причина со сроком повтора: связь есть, шлюз жив,
+    // «очередь занята» тут врала (R-Р47, замечание 3)
+    [Fact]
+    public async Task ПроверкаСвязи_ЛимитЧастоты_ОтдельнаяПричинаИСрок()
+    {
+        _factory.Gateway.RateLimitedFor = TimeSpan.FromSeconds(42);
+        try
+        {
+            var admin = _factory.CreateAuthenticatedClient();
+
+            var response = await admin.PostAsync("/api/admin/local-media/check", null);
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+
+            var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+            body.GetProperty("ok").GetBoolean().Should().BeFalse();
+            var reason = body.GetProperty("reason").GetString()!;
+            reason.Should().Contain("Лимит частоты шлюза");
+            reason.Should().Contain("42");
+            reason.Should().NotContain("Очередь шлюза занята");
+            body.GetProperty("retryAfterSeconds").GetInt32().Should().Be(42);
+        }
+        finally
+        {
+            _factory.Gateway.RateLimitedFor = null;
         }
     }
 

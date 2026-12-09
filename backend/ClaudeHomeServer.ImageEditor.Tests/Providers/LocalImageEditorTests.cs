@@ -45,6 +45,10 @@ public class LocalImageEditorTests : IDisposable
         public string? Vgl { get; set; }
         // Снимок очереди GPU, который адаптер возвращает в каждом опросе (шаг 28)
         public ClaudeHomeServer.Services.Media.LocalGpuQueueInfo? Gpu { get; set; }
+        // Ответ опроса по его номеру (с 1): лимит частоты шва и пауза Retry-After
+        public Func<int, LocalImagePoll>? PollAnswer { get; set; }
+        private int _pollCalls;
+        public int PollCalls => Volatile.Read(ref _pollCalls);
         private readonly ConcurrentDictionary<string, bool> _seen = new();
 
         public IReadOnlyList<string>? Loras { get; set; } = [];
@@ -78,6 +82,8 @@ public class LocalImageEditorTests : IDisposable
 
         public Task<LocalImagePoll> PollAsync(string ticket, CancellationToken ct)
         {
+            var call = Interlocked.Increment(ref _pollCalls);
+            if (PollAnswer is { } answer) return Task.FromResult(answer(call));
             if (RunningFirst && _seen.TryAdd(ticket, true))
                 return Task.FromResult(new LocalImagePoll(LocalImageState.Running, null, [], null, Gpu: Gpu));
             if (QueuedFrom is { } from && int.Parse(ticket[1..]) >= from)
@@ -1401,5 +1407,32 @@ public class LocalImageEditorTests : IDisposable
         while (media.EtaModels.TryDequeue(out _)) { }
         await service.QuoteAsync("user-a", Project, KreaQuote(references: 2), default);
         media.EtaModels.Should().Contain(LocalImageEditor.QwenImage, "два образца — Qwen");
+    }
+
+    // R-Р52 minor 1: лимит частоты шва (RetryAfterSeconds) задаёт паузу следующего опроса, а не
+    // собственный PollInterval. Если ветку игнорировать, второй опрос придёт через 10 мс — красный
+    [Fact]
+    public async Task ЛимитЧастотыШва_СледующийОпросЖдётRetryAfter()
+    {
+        var media = new FakeMedia
+        {
+            PollAnswer = n => n == 1
+                ? new LocalImagePoll(LocalImageState.Running, null, [], null,
+                    "Лимит частоты шлюза: повторите через 1 с", RetryAfterSeconds: 1)
+                : new LocalImagePoll(LocalImageState.Completed, null,
+                    [new LocalImageFile(TestImages.Png(8, 8), "image/png")], null),
+        };
+        var editor = new LocalImageEditor(media) { PollInterval = TimeSpan.FromMilliseconds(10) };
+        var request = new ImageEditRequest(ImageEditOp.Generate, "кот", null, null, [], 1,
+            null, null, LocalImageEditor.FluxKlein, null);
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var result = await editor.RunAsync(request, new Progress<EditProgress>(), default);
+        sw.Stop();
+
+        result.Outcome.Should().Be(EditOutcome.Ok, result.Error);
+        media.PollCalls.Should().Be(2, "первый опрос — лимит частоты, второй — готовый результат");
+        sw.Elapsed.Should().BeGreaterThanOrEqualTo(TimeSpan.FromMilliseconds(900),
+            $"второй опрос не ждал Retry-After: {sw.Elapsed}");
     }
 }

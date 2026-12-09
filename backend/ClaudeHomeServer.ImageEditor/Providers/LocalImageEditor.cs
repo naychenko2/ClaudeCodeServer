@@ -470,10 +470,15 @@ public sealed class LocalImageEditor(ILocalImageMedia? media, IMediaGpuYieldGate
         int? position = null;
         // Снимок очереди GPU (шаг 28): живой, меняется каждый опрос — обновляем и вешаем на отчёт
         LocalGpuQueueInfo? gpu = null;
+        var delay = PollInterval;
         while (true)
         {
             var poll = await media!.PollAsync(ticket, ct);
             if (poll.State is LocalImageState.Completed or LocalImageState.Failed) return poll;
+            // Лимит частоты шлюза: следующий опрос — не раньше Retry-After, а не через свой интервал
+            delay = poll.RetryAfterSeconds is int retryAfter and > 0
+                ? TimeSpan.FromSeconds(retryAfter)
+                : PollInterval;
             var next = poll.State == LocalImageState.Running ? EditStage.Running : EditStage.Queued;
             gpu = poll.Gpu;
             if (poll.Warning is null && (next != stage || poll.QueuePosition != position))
@@ -482,7 +487,7 @@ public sealed class LocalImageEditor(ILocalImageMedia? media, IMediaGpuYieldGate
                 position = poll.QueuePosition;
                 progress.Report(at with { Stage = stage, QueuePosition = stage == EditStage.Queued ? position : null, Gpu = gpu });
             }
-            await Task.Delay(PollInterval, ct);
+            await Task.Delay(delay, ct);
         }
     }
 

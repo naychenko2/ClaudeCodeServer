@@ -83,6 +83,26 @@ public class MediaGatewayProtocolTests
         MediaGatewayProtocol.KindPersonaAvatar.Should().Be("persona-avatar");
     }
 
+    // Тип модели заявки (§Д2): null/пусто — изображение (умолчание v1), известные три типа
+    // принимаются, чужой — отказ валидации
+    [Fact]
+    public void РазборТипаМодели_УмолчаниеИзображение_ЧужоеОтвергается()
+    {
+        MediaGatewayProtocol.TryParseMediaType(null, out var def).Should().BeTrue();
+        def.Should().Be(MediaGatewayProtocol.MediaTypeImage);
+        MediaGatewayProtocol.TryParseMediaType("  ", out var blank).Should().BeTrue();
+        blank.Should().Be(MediaGatewayProtocol.MediaTypeImage);
+
+        MediaGatewayProtocol.TryParseMediaType("IMAGE", out var image).Should().BeTrue();
+        image.Should().Be(MediaGatewayProtocol.MediaTypeImage);
+        MediaGatewayProtocol.TryParseMediaType("video", out var video).Should().BeTrue();
+        video.Should().Be(MediaGatewayProtocol.MediaTypeVideo);
+        MediaGatewayProtocol.TryParseMediaType("audio", out var audio).Should().BeTrue();
+        audio.Should().Be(MediaGatewayProtocol.MediaTypeAudio);
+
+        MediaGatewayProtocol.TryParseMediaType("3d", out _).Should().BeFalse();
+    }
+
     [Fact]
     public void РазборОперацииЗнаетТриИмяИЧужоеОтвергает()
     {

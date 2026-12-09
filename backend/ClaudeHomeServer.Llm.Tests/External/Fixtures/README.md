@@ -111,3 +111,40 @@ llama-server: не входит в Engines первой версии.
   `qwen3.8-27b`, `max_tokens=1024`, `tool_choice auto`, prompt «Сейчас которое
   время в Europe/Moscow и какое сегодня число? Вызови оба инструмента: get_time
   и get_date.»).
+
+## Фикстуры reasoning (шаг S3, 09.12.2026)
+
+Сняты живьём с того же боевого движка (адрес и способ доступа — выше и в памяти
+команды проекта; API-ключа нет). Запрос в обоих случаях: `qwen3.8-27b`,
+`reasoning_effort: "medium"`, `max_tokens=1024`, prompt «Сколько будет 17 * 23?
+Ответь кратко, но подумай beforehand.». Движок отдаёт размышление полем
+`reasoning` (OpenAI-путь): в стриме — `delta.reasoning` по чанкам, в нестриме —
+`message.reasoning` целиком; `completion_tokens_details.reasoning_tokens` > 0.
+
+- `chat-completions-reasoning-stream.sse` — сырой SSE `/v1/chat/completions`,
+  `stream=true`, `reasoning_effort=medium`, `stream_options.include_usage=true`
+  (снят 09.12.2026). Формат чанков: `{"choices":[{"index":0,"delta":{"reasoning":"…"},
+  "finish_reason":null,"token_ids":null}]}` — размышление кусками в `delta.reasoning`,
+  затем контент в `delta.content`, финальный чанк `choices: []` с usage, затем
+  `data: [DONE]`.
+- `chat-completions-reasoning.json` — сырой non-stream ответ `/v1/chat/completions`,
+  `stream=false`, `reasoning_effort=medium` (снят 09.12.2026).
+  `choices[0].message.reasoning` — строка размышления, `message.content` — чистый
+  ответ, `usage.completion_tokens_details.reasoning_tokens` > 0.
+
+Способ снятия (curl, 09.12.2026):
+
+```bash
+# нестрим
+curl -s http://<хост>:18020/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3.8-27b","stream":false,"reasoning_effort":"medium","max_tokens":1024,
+       "messages":[{"role":"user","content":"Сколько будет 17 * 23? Ответь кратко, но подумай beforehand."}]}' \
+  -o chat-completions-reasoning.json
+
+# стрим
+curl -s -N http://<хост>:18020/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3.8-27b","stream":true,"reasoning_effort":"medium",
+       "stream_options":{"include_usage":true},"max_tokens":1024,
+       "messages":[{"role":"user","content":"Сколько будет 17 * 23? Ответь кратко, но подумай beforehand."}]}' \
+  -o chat-completions-reasoning-stream.sse
+```

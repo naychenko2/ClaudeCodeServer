@@ -9,9 +9,16 @@ import type { MediaGatewayInstallation, MediaGatewayIssueResponse, MediaGatewayL
 export const mediaGatewayApi = {
   mediaGateway: {
     installations: () => request<MediaGatewayInstallation[]>('/admin/media-gateway/installations'),
-    // Ключ приходит ровно один раз — в этом ответе; повторить его нечем
-    issue: (name: string) =>
-      request<MediaGatewayIssueResponse>('/admin/media-gateway/installations', { method: 'POST', body: JSON.stringify({ name }) }),
+    // Ключ приходит ровно один раз — в этом ответе; повторить его нечем.
+    // Лимит частоты уходит ТЕМ ЖЕ запросом (решение 16 спецификации ключей медиа):
+    // отдельный PUT после выпуска оставлял бы окно, где ключ работает без значений,
+    // и терял бы их молча при сбое второго шага. undefined — продуктовое умолчание
+    // сервера (300 запросов/мин, InstallationStore.DefaultMaxRequestsPerMinute)
+    issue: (name: string, maxRequestsPerMinute?: number) =>
+      request<MediaGatewayIssueResponse>('/admin/media-gateway/installations', {
+        method: 'POST',
+        body: JSON.stringify({ name, maxRequestsPerMinute: maxRequestsPerMinute ?? null }),
+      }),
     revoke: (id: string) =>
       request<{ ok: boolean }>(`/admin/media-gateway/installations/${id}/revoke`, { method: 'POST' }),
     // PUT, а не PATCH: так заделал К2 (SetLimits контроллера)

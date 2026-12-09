@@ -16,8 +16,11 @@ public enum MediaGatewayFailure
     // Сеть, таймаут или 5xx: медиа-сервер недоступен
     Unavailable,
 
-    // 429: очередь шлюза занята (busy или rate_limited)
+    // 429 busy: очередь шлюза занята — «попробуй позже»
     Busy,
+
+    // 429 rate_limited: исчерпан лимит частоты по ключу; RetryAfterSeconds — когда повторять
+    RateLimited,
 
     // Задача с таким id чужая или несуществующая (404)
     NotFound,
@@ -29,11 +32,14 @@ public enum MediaGatewayFailure
     InvalidResponse,
 }
 
-// Отказ клиента медиа-шлюза: текст — для человека и модели, Kind — для маппинга вызывающим
+// Отказ клиента медиа-шлюза: текст — для человека и модели, Kind — для маппинга вызывающим,
+// RetryAfterSeconds — срок ожидания из заголовка Retry-After (только у RateLimited)
 public sealed class MediaGatewayException(string message, MediaGatewayFailure kind, Exception? inner = null)
     : Exception(message, inner)
 {
     public MediaGatewayFailure Kind { get; } = kind;
+
+    public int? RetryAfterSeconds { get; init; }
 }
 
 // Тонкий HTTP-клиент медиа-шлюза (ADR-044): health/capabilities/queue/submit/poll/result/cancel.
@@ -259,7 +265,8 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
         }
     }
 
-    // Разбор статус-кода: 401/403 — ключ, 429 — очередь, 5xx — недоступен, прочий 4xx — отказ
+    // Разбор статус-кода: 401/403 — ключ, 429 — лимит частоты или очередь, 5xx — недоступен,
+    // прочий 4xx — отказ
     private static JsonNode? MapStatus(HttpResponseMessage response, string text, string what)
     {
         var status = (int)response.StatusCode;
@@ -267,13 +274,58 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
         return status switch
         {
             401 or 403 => throw new MediaGatewayException("Ключ отозван или неверен", MediaGatewayFailure.Unauthorized),
-            429 => throw new MediaGatewayException("Очередь шлюза занята", MediaGatewayFailure.Busy),
+            429 => throw Error429(response, text),
             404 => throw new MediaGatewayException(
                 $"Задача не найдена на шлюзе ({what})", MediaGatewayFailure.NotFound),
             >= 500 => throw new MediaGatewayException("Медиа-сервер недоступен", MediaGatewayFailure.Unavailable),
             _ => throw new MediaGatewayException(
                 $"Шлюз отверг {what} (HTTP {status}): {Describe(text)}", MediaGatewayFailure.Rejected),
         };
+    }
+
+    // 429 различается по коду тела: rate_limited — лимит частоты по ключу (с Retry-After:
+    // «повторите через N с»), всё остальное — занятая очередь. Раньше оба сводились к
+    // «очередь занята», и проверка связи врала при живой связи (R-Р47, замечание 3)
+    private static MediaGatewayException Error429(HttpResponseMessage response, string text)
+    {
+        if (!string.Equals(CodeOf(text), MediaGatewayErrorCodes.RateLimited, StringComparison.Ordinal))
+            return new MediaGatewayException("Очередь шлюза занята", MediaGatewayFailure.Busy);
+
+        var retryAfter = RetryAfterSeconds(response);
+        var message = retryAfter is int s
+            ? $"Лимит частоты шлюза: повторите через {s} с"
+            : "Лимит частоты шлюза превышен — повторите позже";
+        return new MediaGatewayException(message, MediaGatewayFailure.RateLimited)
+        {
+            RetryAfterSeconds = retryAfter,
+        };
+    }
+
+    // Код ошибки шлюза из тела (MediaGatewayErrorResponse.Code); не-JSON или мусор — null
+    private static string? CodeOf(string text)
+    {
+        try
+        {
+            return Str(JsonNode.Parse(text)?["code"]);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    // Retry-After в секундах: шлюз присылает delta-секунды; дата — запасной вариант протокола
+    private static int? RetryAfterSeconds(HttpResponseMessage response)
+    {
+        var retry = response.Headers.RetryAfter;
+        if (retry?.Delta is { } delta)
+            return Math.Max(1, (int)Math.Ceiling(delta.TotalSeconds));
+        if (retry?.Date is { } date)
+        {
+            var seconds = (date - DateTimeOffset.UtcNow).TotalSeconds;
+            return seconds > 0 ? (int)Math.Ceiling(seconds) : 1;
+        }
+        return null;
     }
 
     // Разбор недоверенного JSON: исключение парсинга наружу не выходит — только

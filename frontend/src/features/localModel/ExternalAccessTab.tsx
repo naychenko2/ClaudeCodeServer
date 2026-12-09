@@ -20,6 +20,9 @@ import { Card } from './Card';
 import { formatKeyDate, formatLastUsed, formatTokens, quotaPercent, quotaTone } from './format';
 import { useExternalAccess } from './useExternalAccess';
 import type { CreateExternalKeyInput, ExternalKeyLimits, ExternalKeyRecord, IssuedExternalKey } from './types';
+// Блок «Ключи медиа» (Д3) — домен медиа-шлюза, живёт в features/mediaGateway;
+// вкладка «Доступ» лишь ставит его под «Ключами площадок»
+import { MediaKeysCard } from '../mediaGateway/MediaKeysCard';
 
 // Копирование в буфер (макет, решение #5): navigator.clipboard.writeText; на 1,5 с
 // иконка меняется на Check, цвет — C.successText, title — «Скопировано». Если буфер
@@ -689,6 +692,10 @@ export function ExternalAccessTab({ isMobile }: { isMobile: boolean }) {
       >
         {listBody}
       </Card>
+
+      {/* Блок «Ключи медиа» (Д3): отдельный запрос и свои состояния — сбой медиа не гасит
+          список ключей площадок выше и наоборот (решение 1 спецификации макета) */}
+      <MediaKeysCard isMobile={isMobile} />
 
       {createOpen && (
         <CreateKeyModal

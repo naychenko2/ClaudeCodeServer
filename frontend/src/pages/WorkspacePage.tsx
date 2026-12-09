@@ -1483,7 +1483,11 @@ const windowWidth = useWindowWidth();
   const renderSheetPanelBody = (key: string): ReactNode => {
     switch (key) {
       case 'files': return (
-        <div style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+        // display:flex обязателен: без него обёртка — block-контейнер, flex:1 у корня
+        // FileExplorer игнорируется, высота растёт по контенту, внутренний скролл-див
+        // (FileExplorer.tsx, overflowY:auto) не сжимается и не прокручивается — список
+        // обрезается обёрткой (дефект fd450de2)
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
           <FileExplorer project={project} activeFilePath={openFile} isMobile alwaysShowIcons={isTablet} onOpenFile={p => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenFileFromTree(p); }} onAddToKnowledge={handleAddToKnowledge} onAddFolderToKnowledge={handleAddFolderToKnowledge} onRemoveFromKnowledge={handleRemoveFromKnowledge} indexedFileNames={indexedFileNames} indexingFiles={indexingFiles} indexingFolders={indexingFolders} onAttachToChat={activeSession && !fileFullscreen ? handleAttachToChat : undefined} />
         </div>
       );

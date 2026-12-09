@@ -72,6 +72,12 @@ public class AnonymousEndpointsGuardTests
         "minimal: ANY /gw/t/{turnId}/mcp/{name}/{**tail}",
         // OCR рук локального проекта — тот же TurnTokenEndpointFilter, что у остальных ручек шлюза
         "minimal: POST /gw/t/{turnId}/ocr",
+        // Фасад «локальная модель как внешний LLM-провайдер» (/ext/llm): вместо JWT — ключ
+        // площадки (x-api-key / Authorization: Bearer), выдаётся админом и проверяется
+        // фильтром фасада ДО чтения тела; явные маршруты, без catch-all
+        "minimal: GET /ext/llm/v1/models",
+        "minimal: POST /ext/llm/v1/chat/completions",
+        "minimal: POST /ext/llm/v1/messages",
         "minimal: GET /.well-known/aihome-modules/jwks.json",
         // Раздача фронта (SPA)
         "minimal: GET,HEAD {*path:nonfile}",

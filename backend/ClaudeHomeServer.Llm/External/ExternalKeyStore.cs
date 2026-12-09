@@ -344,7 +344,10 @@ public sealed class ExternalKeyStore
         return (new string(id), secret);
     }
 
-    private static bool TryParseKey(string? raw, out string id, out string secret)
+    // internal (не private): фасад /ext/llm (ExternalLlmEndpoints) по формату токена
+    // различает «отозван» (403) и «неизвестен/неверен» (401) и по id строит партицию
+    // rate-limit — та же сборка ClaudeHomeServer.Llm.
+    internal static bool TryParseKey(string? raw, out string id, out string secret)
     {
         id = "";
         secret = "";

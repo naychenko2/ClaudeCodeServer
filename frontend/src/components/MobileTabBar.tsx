@@ -1,9 +1,16 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Calendar, Ellipsis, Folder, MessageCircle, Sparkles } from 'lucide-react';
-import { C, FONT, TB, FS, R, SHADOW } from '../lib/design';
+import { C, FONT, TB, FS, R, SHADOW, SP } from '../lib/design';
 import type { TabKey } from '../lib/tabStack';
 import { setFabObstacle } from '../lib/ai/fabObstacle';
 import { OPEN_AI_EVENT } from '../lib/ai/openAiEvent';
+import { useAiBusy } from '../lib/ai/busy';
+import { useAiAwaiting } from '../lib/ai/awaiting';
+import { openWaitingChat } from '../lib/ai/openWaitingChat';
+import { useMe } from '../lib/defaultPersona';
+import { useContextPersona } from '../lib/contextPersona';
+import { IntroDot } from './ui/IntroDot';
+import { MobileSheet } from './ui/MobileSheet';
 import { activeTabFor, type HubTabValue } from './hubTabsModel';
 
 // Таббар каркаса Г (primitives.md «Таббар»): полоса 64 (TB.tabbarMobile) плюс
@@ -106,27 +113,143 @@ function TabButton({ tab, active, onTab }: {
 }
 
 // AI-вход (Ф4, primitives.md «AI-кнопка и палитра»): кнопка 48 navInk/onNavInk +
-// fabNeutral в центре таббара. Тап — событие 'cc-open-ai': палитру открывает AiLauncher
-// (он же решает, чат это или раздел, и рисует шторку). В чате таббара нет — и кнопки нет.
+// fabNeutral в центре таббара. В чате таббара нет — и кнопки нет.
+//
+// Состояния — те же, что у плавающей FAB на десктопе (доработка 98b7a34e, пункт 2:
+// Ф4 увела AI в таббар и потеряла состояния; возвращены по отчёту финала):
+//   • «Claude ждёт ответа» — янтарная оправа + маячок (.cc-fab[data-state=awaiting]);
+//   • «работает» — бегущая дуга + кольца «Эхо» (.cc-fab[data-state=busy]);
+//   • точка знакомства (IntroDot) — пока знакомство с ассистентом не пройдено.
+// Оправа/дуга/маячок — CSS-класс .cc-fab по data-state (тот же, что у FAB):
+// геометрия кнопки остаётся inline, механика состояний — в CSS.
+//
+// Тап — та же развилка, что onFabClick FAB (AiLauncher):
+//   • ждёт один чат → ведёт в него (openWaitingChat — общий модуль навигации);
+//   • ждут несколько → шторка со списком ждущих (у FAB это балун у угла; у кнопки
+//     таббара якоря нет, список вынесен в MobileSheet);
+//   • иначе → событие 'cc-open-ai': палитру открывает AiLauncher.
 function AiButton() {
+  const aiBusy = useAiBusy();
+  // Какие чаты ждут ответа человека — глобальный стор (питает AiLauncher в App)
+  const awaitingList = useAiAwaiting();
+  const aiAwaiting = awaitingList.length > 0;
+  // Точка-приглашение «знакомство»: та же формула, что у FAB (AiLauncher) — лицо
+  // кнопки equals дефолт-персоне владельца и знакомство не пройдено
+  const me = useMe();
+  const facePersona = useContextPersona({ personaId: null });
+  const showIntroDot = me.loaded && me.needsOnboarding && facePersona?.id === me.defaultPersonaId;
+  // prefers-reduced-motion: кольца «Эхо» при reduced не рендерим (как у FAB)
+  const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  // Список ждущих при нескольких чатах (шторка вместо десктопного балуна)
+  const [awaitingOpen, setAwaitingOpen] = useState(false);
+
+  // Состояние кнопки — приоритет при совпадении: ответ → работа → покой
+  // («идея» FAB-уровня в таббар не переносим: проактивных подсказок здесь нет)
+  const fabState: 'idle' | 'busy' | 'awaiting' = aiAwaiting ? 'awaiting' : aiBusy ? 'busy' : 'idle';
+  // aria-label говорит правду о состоянии (та же формула, что fabAriaLabel FAB)
+  const ariaLabel = aiAwaiting
+    ? (awaitingList.length === 1
+        ? `Claude ждёт ответа — открыть чат${awaitingList[0].name ? ` «${awaitingList[0].name}»` : ''}`
+        : `Claude ждёт ответа в ${awaitingList.length} чатах — выбрать`)
+    : `AI-действия${showIntroDot ? ' · знакомство с ассистентом не пройдено' : ''}`;
+
+  const tap = () => {
+    // Развилка onFabClick FAB — см. шапку компонента
+    if (aiAwaiting) {
+      if (awaitingList.length === 1) openWaitingChat(awaitingList[0]);
+      else setAwaitingOpen(true);
+      return;
+    }
+    window.dispatchEvent(new Event(OPEN_AI_EVENT));
+  };
+
   return (
-    <button
-      type="button"
-      aria-label="AI-действия"
-      onClick={() => window.dispatchEvent(new Event(OPEN_AI_EVENT))}
-      style={{
-        border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
-        background: 'transparent', minWidth: 40,
-      }}
-    >
-      <span style={{
-        display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-        width: 48, height: 48, borderRadius: R.full,
-        background: C.navInk, color: C.onNavInk, boxShadow: SHADOW.fabNeutral,
-      }}>
-        <Sparkles size={22} strokeWidth={2} />
-      </span>
-    </button>
+    <>
+      <button
+        type="button"
+        aria-label={ariaLabel}
+        onClick={tap}
+        style={{
+          border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
+          background: 'transparent', minWidth: 40,
+        }}
+      >
+        <span
+          className="cc-fab"
+          data-state={fabState}
+          style={{
+            position: 'relative',
+            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+            width: 48, height: 48, borderRadius: R.full,
+            background: C.navInk, color: C.onNavInk, boxShadow: SHADOW.fabNeutral,
+          }}
+        >
+          {/* Кольца «Эхо» — только «работа» (тот же приём, что у FAB) */}
+          {aiBusy && !reduced && (
+            <span
+              aria-hidden
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              style={{ position: 'absolute', inset: 0, ['--cc-echo-color' as any]: C.smoke }}
+            >
+              <span className="cc-echo-ring" />
+              <span className="cc-echo-ring cc-echo-ring--2" />
+            </span>
+          )}
+          <Sparkles size={22} strokeWidth={2} />
+          {/* Оправа-носитель статуса и бегущая дуга — CSS по data-state (как у FAB) */}
+          <span className="cc-fab-ring" aria-hidden />
+          <span className="cc-fab-arc" aria-hidden />
+          {/* Точка-приглашение «знакомство» (п.5.2): сиблинг лица, не проп */}
+          {showIntroDot && (
+            <IntroDot size={8} style={{ transform: 'translate(25%, 25%)', zIndex: 5 }} />
+          )}
+        </span>
+      </button>
+      {/* Шторка ждущих чатов: тап по строке ведёт в чат и закрывает шторку */}
+      {awaitingOpen && (
+        <MobileSheet
+          onClose={() => setAwaitingOpen(false)}
+          defaultHeight="half"
+          title="Ждут вашего ответа"
+          ariaLabel="Чаты, ожидающие ответа"
+        >
+          <div style={{ padding: SP.sm, display: 'flex', flexDirection: 'column', gap: 2 }}>
+            {awaitingList.map(rec => (
+              <button
+                key={rec.chatId}
+                type="button"
+                onClick={() => { setAwaitingOpen(false); openWaitingChat(rec); }}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: SP.md, width: '100%',
+                  minHeight: 48, padding: `0 ${SP.md}px`, border: 'none', borderRadius: R.lg,
+                  background: 'transparent', cursor: 'pointer', textAlign: 'left',
+                  fontFamily: FONT.sans,
+                }}
+              >
+                <span style={{
+                  display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                  width: 32, height: 32, borderRadius: R.md, flexShrink: 0,
+                  background: C.warningBg, color: C.warning,
+                }}>
+                  <MessageCircle size={16} strokeWidth={2} />
+                </span>
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span style={{
+                    display: 'block', fontSize: FS.md, fontWeight: 600, color: C.textHeading,
+                    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                  }}>
+                    {rec.name || 'Чат'}
+                  </span>
+                  <span style={{ display: 'block', fontSize: FS.sm, color: C.textSecondary }}>
+                    Claude ждёт ответа
+                  </span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </MobileSheet>
+      )}
+    </>
   );
 }
 

@@ -84,17 +84,45 @@ describe('stackDestForTab — навигация по стеку', () => {
   });
 
   it('повторный тап по табу «Ещё» из «Заметок» открывает экран «Ещё»', () => {
-    writeTabStack('more', ['#/notes']);
-    // null → switchHubTab строит dest для 'more' сам, стек не подсовывает «Заметки»
-    expect(stackDestForTab('more', 'subsystem:notes', true)).toBeNull();
-    expect(readTabStack('more')).toEqual(['#/notes']);
+    writeTabStack('more', ['#/more', '#/notes']);
+    // toRoot: стек к основанию, основание — корень группы: dest «Ещё», а не «Заметки»
+    expect(stackDestForTab('more', 'subsystem:notes', true))
+      .toEqual({ dest: { screen: 'more' }, tab: 'more' });
+    expect(readTabStack('more')).toEqual(['#/more']);
+    // Конец полного перехода: caller открыл «Ещё», зеркало глубину не возвращает.
+    syncTabStackFromHash('#/more');
+    expect(readTabStack('more')).toEqual(['#/more']);
   });
 
-  it('вершина стека СВОЕГО раздела по-прежнему восстанавливается', () => {
+  it('возврат на таб «Ещё» с другого таба открывает вершину стека группы', () => {
     writeTabStack('more', ['#/more', '#/personas', '#/personas/p1']);
-    const r = stackDestForTab('personas', 'more', false);
+    const r = stackDestForTab('more', 'chats', false);
     expect(r?.dest).toEqual({ screen: 'personas', persona: 'p1', personaView: undefined });
     expect(r?.tab).toBe('personas');
+  });
+
+  // Регресс вердикта 13f684b8 (side-effect): тап по табу «Ещё» с ЧУЖОГО таба — это
+  // возврат на таб группы, а не вход в раздел; вершина группы обязана приниматься.
+  it('регресс: «Заметки» → «Чаты» → таб «Ещё» возвращает на «Заметки»', () => {
+    // человек в «Заметках»: зеркало записало глубину группы
+    writeTabStack('more', ['#/more']);
+    syncTabStackFromHash('#/notes');
+    expect(readTabStack('more')).toEqual(['#/more', '#/notes']);
+    // ушёл в «Чаты» — стек «Ещё» сохранён (адрес чужого таба его не трогает)
+    syncTabStackFromHash('#/chats');
+    expect(readTabStack('more')).toEqual(['#/more', '#/notes']);
+    // тап по табу «Ещё»: hubTab уже «Чаты», стек группы открывает прежний экран
+    const r = stackDestForTab('more', 'chats', false);
+    expect(r?.dest).toEqual({ screen: 'notes', note: undefined });
+    expect(r?.tab).toBe('subsystem:notes');
+    // переход по stack.dest глубину группы не теряет
+    syncTabStackFromHash('#/notes');
+    expect(readTabStack('more')).toEqual(['#/more', '#/notes']);
+  });
+
+  it('тап по табу «Ещё» изнутри группы вершину не подставляет', () => {
+    writeTabStack('more', ['#/more', '#/notes']);
+    expect(stackDestForTab('more', 'subsystem:notes', false)).toBeNull();
   });
 });
 

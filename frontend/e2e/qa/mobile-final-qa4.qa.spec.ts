@@ -16,7 +16,6 @@ import { api, login, type Api } from './helpers';
 //          закрывается по ✕;
 //   хвосты — подпись «Ctx» только у контекста, имя файла на 360 не исчезает.
 
-const PREFIX = 'qa-mob-final-';
 const OUT = '.cc-attachments/qa-mobile-final';
 
 // Фикстура стенда (готовится на стенде, не в спеке): проект с git-репозиторием
@@ -295,7 +294,7 @@ test('ДР-1 · sticky-уведомление показывается и зак
     body: 'временное уведомление для проверки тоста', sticky: true,
   });
   const toast = page.locator('[data-testid="toast"]').first();
-  await expect(toast, 'уведомление показано').toBeVisible({ timeout: 4000, polling: 100 });
+  await expect(toast, 'уведомление показано').toBeVisible({ timeout: 4000 });
   await page.screenshot({ path: `${OUT}/390-sticky-toast.png` });
 
   const close = toast.getByRole('button', { name: 'Скрыть уведомление' });
@@ -377,7 +376,7 @@ test('сверка · кадры остальных экранов 390 (хаб, 
   await page.screenshot({ path: `${OUT}/390-files-sheet.png` });
   const sheet = await page.evaluate(() => {
     const d = document.querySelector('div[role="dialog"]');
-    return d ? (d.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 200) : null;
+    return d ? (d.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200) : null;
   });
   console.log('[QA4] шторка панелей', JSON.stringify(sheet));
 });
@@ -393,7 +392,7 @@ test('ДР-1 · sticky-тост не перекрывает FAB «+ Новый �
     body: 'временное уведомление для проверки тоста', sticky: true,
   });
   const toast = page.locator('[data-testid="toast"]').first();
-  await expect(toast, 'тост показан').toBeVisible({ timeout: 4000, polling: 100 });
+  await expect(toast, 'тост показан').toBeVisible({ timeout: 4000 });
 
   const geo = await page.evaluate(() => {
     const t = document.querySelector('[data-testid="toast"]');
@@ -443,7 +442,7 @@ test('дефект · тост перекрывает FAB «+ Новый чат�
     body: 'временное уведомление для проверки тоста', sticky: true,
   });
   const toast = page.locator('[data-testid="toast"]').first();
-  await expect(toast, 'тост показан').toBeVisible({ timeout: 4000, polling: 100 });
+  await expect(toast, 'тост показан').toBeVisible({ timeout: 4000 });
 
   // Кнопка «+ Новый чат» — по тексту
   const fab = page.getByRole('button', { name: /Новый чат/ }).first();

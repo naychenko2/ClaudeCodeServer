@@ -1,4 +1,5 @@
 using ClaudeHomeServer.Services;
+using ClaudeHomeServer.Services.ImageEditor;
 using ClaudeHomeServer.Services.Images.LocalMedia;
 using ClaudeHomeServer.Services.Media;
 using ClaudeHomeServer.Services.MediaGateway;
@@ -10,12 +11,13 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace ClaudeHomeServer.Tests.Services;
 
 /// <summary>
-/// Реестр задач медиа-шлюза (К19): устойчивая уникальность id между запусками. Счётчик с нуля
-/// при каждом старте процесса давал job-1, job-2 — совпадения с записями журнала
-/// data/local-media-history прошлого запуска: читатель истории склеивает события по id,
-/// и свежая задача наследовала время (enqueued/finished) и исход старой записи
-/// (дефект 6548a427). Фикс — GUID вместо счётчика; для клиента id остаётся непрозрачной
-/// строкой (контракт v1, ADR-044): клиент округляет его через submit → poll/cancel.
+/// Реестр задач медиа-шлюза (К19): устойчивая уникальность id между запусками и уборка
+/// завершённых записей по возрасту. Счётчик с нуля при каждом старте процесса давал
+/// job-1, job-2 — совпадения с записями журнала data/local-media-history прошлого запуска:
+/// читатель истории склеивает события по id, и свежая задача наследовала время
+/// (enqueued/finished) и исход старой записи (дефект 6548a427). Фикс — GUID вместо счётчика;
+/// для клиента id остаётся непрозрачной строкой (контракт v1, ADR-044). Второй слой —
+/// TTL: завершённые и забранные записи убираются по возрасту, а не живут до рестарта.
 /// </summary>
 public class MediaGatewayJobRegistryTests : IDisposable
 {
@@ -112,6 +114,63 @@ public class MediaGatewayJobRegistryTests : IDisposable
         old.FinishedAt.Should().NotBeNull();
         old.Outcome.Should().Be("failed");
         old.Error.Should().Be("OOM");
+    }
+
+    // ─── TTL: завершённые/забранные записи убираются по возрасту ──────────────────
+
+    [Fact]
+    public void УборкаПоВозрасту_ЗавершённуюСтаршеTtl_Убирает_СвежуюОставляет()
+    {
+        var registry = new MediaGatewayJobRegistry(_time);
+
+        var old = registry.Add("install-1", "generate", null, "image", etaSeconds: 30);
+        registry.SetTicket(old.Id, "ticket-old");
+        registry.SetState(old.Id, LocalImageState.Completed);
+
+        // Ровно на границе срока: возраст достиг TTL — уборка уже срабатывает
+        _time.Advance(MediaGatewayJobRegistry.FinishedTtl);
+
+        // Свежая задача завершается в тот же момент (age = 0) — её уборка не трогает
+        var fresh = registry.Add("install-1", "generate", null, "image", etaSeconds: 30);
+        registry.SetTicket(fresh.Id, "ticket-fresh");
+        registry.SetState(fresh.Id, LocalImageState.Completed);
+
+        registry.Find(old.Id, "install-1").Should().BeNull(
+            "завершённая запись старше TTL убрана по возрасту, хотя DELETE не звали");
+        registry.Find(fresh.Id, "install-1").Should().NotBeNull(
+            "свежая завершённая запись остаётся в реестре");
+    }
+
+    [Fact]
+    public void УборкаПоВозрасту_ИдущуюЗадачу_НеТрогает()
+    {
+        var registry = new MediaGatewayJobRegistry(_time);
+
+        var running = registry.Add("install-1", "generate", null, "image", etaSeconds: 30);
+        registry.SetTicket(running.Id, "ticket-running");
+        registry.SetState(running.Id, LocalImageState.Running);
+
+        _time.Advance(MediaGatewayJobRegistry.FinishedTtl + TimeSpan.FromHours(1));
+
+        registry.Find(running.Id, "install-1").Should().NotBeNull(
+            "идущая (Running) задача TTL не трогает — она живёт до терминального состояния");
+    }
+
+    // ─── После рестарта старый id не находится (контроллер ответит 404) ───────────
+
+    [Fact]
+    public void ПослеРестарта_СтарыйId_НеНаходится()
+    {
+        var before = new MediaGatewayJobRegistry(_time);
+        var job = before.Add("install-1", "generate", null, "image", etaSeconds: 30);
+        before.SetTicket(job.Id, "ticket-1");
+        before.SetState(job.Id, LocalImageState.Completed);
+
+        // «Рестарт»: свежий экземпляр реестра — памяти о старых id нет (на диск не пишется)
+        var restarted = new MediaGatewayJobRegistry(_time);
+
+        restarted.Find(job.Id, "install-1").Should().BeNull(
+            "после рестарта старый id не находится — контроллер ответит 404, а не отдаст чужой результат");
     }
 
     // ─── Вспомогательное ─────────────────────────────────────────────────────────

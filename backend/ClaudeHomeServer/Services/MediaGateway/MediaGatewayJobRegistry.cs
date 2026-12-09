@@ -4,8 +4,10 @@ namespace ClaudeHomeServer.Services.MediaGateway;
 
 /// <summary>
 /// In-memory-состояние медиа-шлюза v1 (ADR-044): реестр задач (id шлюза → ticket ComfyUI)
-/// и живость стенда. На диск ничего не пишется: задачи v1 живут до рестарта процесса,
-/// после рестарта старый id даёт 404.
+/// и живость стенда. На диск ничего не пишется: после рестарта процесса реестр пуст,
+/// старый id даёт 404. Завершённые и забранные записи живут не до рестарта, а до
+/// истечения TTL (<see cref="FinishedTtl"/>) и убираются по возрасту; идущие задачи
+/// уборка не трогает — они ждут терминального состояния.
 ///
 /// Промпты и результаты не хранятся: результат читается из шва (ILocalImageMedia.PollAsync),
 /// реестр помнит только соответствие «id задачи шлюза → ticket», инсталляцию-владелицу
@@ -30,7 +32,14 @@ public sealed class MediaGatewayJobRegistry
         public required string? Model { get; init; }
         public required string Kind { get; init; }
         public int? EtaSeconds { get; init; }
-        public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
+        public DateTime CreatedAt { get; init; }
+
+        /// <summary>
+        /// Момент первого терминального состояния (Completed/Failed); null — задача ещё идёт.
+        /// От него отсчитывается TTL уборки: срок жизни завершённой записи, а не всей задачи
+        /// (долгая очередь не должна съедать окно, в которое клиент забирает результат).
+        /// </summary>
+        public DateTime? FinishedAt { get; set; }
 
         /// <summary>ticket ComfyUI; выставляется после успешной постановки в очередь шва.</summary>
         public string? Ticket { get; set; }
@@ -38,8 +47,24 @@ public sealed class MediaGatewayJobRegistry
         public LocalImageState State { get; set; } = LocalImageState.Queued;
     }
 
+    /// <summary>
+    /// Сколько живёт завершённая (Completed/Failed) запись реестра с момента терминального
+    /// состояния, прежде чем её уберёт уборка по возрасту. Двое суток: клиенту площадки по
+    /// контракту v1 (submit → poll → result с ретраями) этого хватает, чтобы забрать результат,
+    /// а память процесса не растёт бесконечно от задач, которые никто не снял явным DELETE.
+    /// Идущие (queued/running) задачи уборка не трогает: у них нет терминального момента.
+    /// Отдельной настройки не заводим намеренно — срок продиктован контрактом, а не машиной стенда.
+    /// </summary>
+    public static readonly TimeSpan FinishedTtl = TimeSpan.FromDays(2);
+
     private readonly object _lock = new();
     private readonly List<Job> _jobs = [];
+
+    // Часы уборки и меток: в тестах подменяются, в бою — системные (паттерн проекта,
+    // как MediaHistoryIndex; параметр опционален, чтобы DI и `new` без аргументов работали)
+    private readonly TimeProvider _time;
+
+    public MediaGatewayJobRegistry(TimeProvider? time = null) => _time = time ?? TimeProvider.System;
 
     /// <summary>
     /// Живость стенда: момент, когда он в последний раз замечен лежавшим (null — жив).
@@ -62,6 +87,7 @@ public sealed class MediaGatewayJobRegistry
     {
         lock (_lock)
         {
+            PruneLocked();
             var job = new Job
             {
                 Id = "job-" + Guid.NewGuid().ToString("N"),
@@ -70,6 +96,7 @@ public sealed class MediaGatewayJobRegistry
                 Model = model,
                 Kind = kind,
                 EtaSeconds = etaSeconds,
+                CreatedAt = _time.GetUtcNow().UtcDateTime,
             };
             _jobs.Add(job);
             return job;
@@ -80,6 +107,7 @@ public sealed class MediaGatewayJobRegistry
     {
         lock (_lock)
         {
+            PruneLocked();
             var job = FindInternal(id);
             if (job is not null) job.Ticket = ticket;
         }
@@ -89,8 +117,13 @@ public sealed class MediaGatewayJobRegistry
     {
         lock (_lock)
         {
+            PruneLocked();
             var job = FindInternal(id);
-            if (job is not null) job.State = state;
+            if (job is null) return;
+            job.State = state;
+            // Терминальный момент фиксируется один раз: от него идёт TTL уборки
+            if (state is LocalImageState.Completed or LocalImageState.Failed)
+                job.FinishedAt ??= _time.GetUtcNow().UtcDateTime;
         }
     }
 
@@ -99,6 +132,7 @@ public sealed class MediaGatewayJobRegistry
     {
         lock (_lock)
         {
+            PruneLocked();
             var job = FindInternal(id);
             return job is not null && job.InstallId == installId ? job : null;
         }
@@ -108,6 +142,7 @@ public sealed class MediaGatewayJobRegistry
     {
         lock (_lock)
         {
+            PruneLocked();
             var index = _jobs.FindIndex(j => j.Id == id && j.InstallId == installId);
             if (index < 0) return false;
             _jobs.RemoveAt(index);
@@ -120,6 +155,7 @@ public sealed class MediaGatewayJobRegistry
     {
         lock (_lock)
         {
+            PruneLocked();
             return _jobs
                 .Where(j => j.InstallId == installId
                             && j.State is LocalImageState.Queued or LocalImageState.Running)
@@ -128,6 +164,22 @@ public sealed class MediaGatewayJobRegistry
     }
 
     public int ActiveCount(string installId) => OwnActive(installId).Count;
+
+    /// <summary>
+    /// Уборка по возрасту (под замком): убирает завершённые и забранные записи, чей возраст
+    /// от терминального момента достиг <see cref="FinishedTtl"/>. Возраст ровно на границе
+    /// срока — уже убираем (интервал [завершение, завершение + TTL)). Идущие записи
+    /// (FinishedAt == null) не трогаются никогда. Зовётся из каждого метода, который трогает
+    /// задачи, — отдельного таймера нет: реестр in-memory, уборка ленивая и бесплатная.
+    /// </summary>
+    private void PruneLocked()
+    {
+        var now = _time.GetUtcNow().UtcDateTime;
+        _jobs.RemoveAll(j =>
+            (j.State is LocalImageState.Completed or LocalImageState.Failed)
+            && j.FinishedAt is { } finished
+            && now - finished >= FinishedTtl);
+    }
 
     private Job? FindInternal(string id) => _jobs.FirstOrDefault(j => j.Id == id);
 }

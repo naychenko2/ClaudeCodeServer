@@ -544,7 +544,11 @@ export function formatLastUsed(iso: string | null | undefined): string {
 export type QuotaTone = 'accent' | 'warning' | 'danger';
 
 export function quotaPercent(used: number, limit: number | null | undefined): number | null {
-  if (limit == null || limit <= 0) return null; // без лимита — полосы нет
+  // null/undefined — без лимита: полосы нет. 0 — НЕ «без лимита»: бэк
+  // (ExternalKeyStore) принимает 0 как валидный лимит, каждый запрос упрётся в квоту,
+  // поэтому 0 = 100 % — полоса danger и подпись «· исчерпана» (честный UI, Д-Ф6).
+  if (limit == null) return null;
+  if (limit <= 0) return 100;
   return Math.min(100, Math.max(0, (used / limit) * 100));
 }
 

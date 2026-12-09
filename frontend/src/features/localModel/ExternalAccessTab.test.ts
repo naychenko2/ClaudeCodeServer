@@ -573,11 +573,18 @@ describe('формат вкладки «Доступ»', () => {
     expect(quotaPercent(4_000_000, 4_000_000)).toBe(100);
     expect(quotaPercent(4_000_000, 5_000_000)).toBe(80);
     expect(quotaPercent(840, null)).toBeNull();
-    expect(quotaPercent(840, 0)).toBeNull();
     expect(quotaTone(79.9)).toBe('accent');
     expect(quotaTone(80)).toBe('warning');
     expect(quotaTone(99.9)).toBe('warning');
     expect(quotaTone(100)).toBe('danger');
+  });
+
+  // Д-Ф6: 0 — валидный лимит на бэке (ExternalKeyStore принимает 0), каждый запрос
+  // упрётся в квоту. UI не должен врать «без лимита»: 0 → 100 % → «· исчерпана».
+  it('quotaPercent: лимит 0 — это 100 % (исчерпана), а не «без лимита»', () => {
+    expect(quotaPercent(0, 0)).toBe(100);
+    expect(quotaPercent(840, 0)).toBe(100);
+    expect(quotaPercent(840, undefined)).toBeNull(); // undefined — по-прежнему без лимита
   });
 
   it('formatKeyDate/formatLastUsed: короткие даты и «сегодня/вчера/запросов не было»', () => {

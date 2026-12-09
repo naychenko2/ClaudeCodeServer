@@ -1041,20 +1041,33 @@ describe('adoptServerHistory: карточка маршрута пережива
     // доехал. «Конец хода» не делает карточку зомби: бэкенд пишет её в историю до рассылки,
     // поэтому следующая загрузка её принесёт — до того момента карточка живая
     const server: ChatItem[] = [u('делай'), t('готово'), res()];
-    const out = adoptServerHistory(server, [u('делай'), card('f1')]);
+    const out = adoptServerHistory(server, [u('делай'), card('f1')], true);
     expect(out.slice(0, 3)).toEqual(server);
     expect(out.at(-1)).toMatchObject({ kind: 'feature_workflow_confirmed', featureId: 'f1' });
   });
 
+  // W3 A2: serverItems — окно последних записей, а не вся история. Отсутствие СТАРОЙ
+  // карточки в окне — норма (она в ранней части, догрузится «Показать ранее»): перенос
+  // её в конец ленты плодил бы фантомную копию при каждой подмене — дефект «карточка
+  // маршрута появляется снова после каждого доклада исполнителя»
+  it('оконная выборка (не вся история) не переносит карточку в конец ленты', () => {
+    const server: ChatItem[] = [u('делай'), t('готово'), res()];
+    const prev: ChatItem[] = [u('делай'), card('f1'), t('готово'), res()];
+    expect(adoptServerHistory(server, prev, false)).toBe(server);
+    // Та же пара с пометкой «вся история» — перенос работает (гонка снимка до записи)
+    expect(adoptServerHistory(server, prev, true).at(-1))
+      .toMatchObject({ kind: 'feature_workflow_confirmed', featureId: 'f1' });
+  });
+
   it('в истории уже есть та же карточка — второй не плодим (той же ссылкой)', () => {
     const server: ChatItem[] = [u('делай'), card('f1'), res()];
-    expect(adoptServerHistory(server, [u('делай'), card('f1')])).toBe(server);
+    expect(adoptServerHistory(server, [u('делай'), card('f1')], true)).toBe(server);
   });
 
   it('идущий ход: карточка переносится вместе с нерешённым permission_request, порядок prev сохранён', () => {
     const server: ChatItem[] = [u('делай'), t('работаю…')];
     const prev: ChatItem[] = [u('делай'), card('f1'), perm('r1')];
-    const out = adoptServerHistory(server, prev);
+    const out = adoptServerHistory(server, prev, true);
     expect(out.slice(2).map(i => i.kind)).toEqual(['feature_workflow_confirmed', 'permission_request']);
   });
 

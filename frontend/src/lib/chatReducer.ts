@@ -422,23 +422,35 @@ export function historyTurnFinished(items: ChatItem[]): boolean {
 // ленте, пары в истории нет — «решённая» карточка без ответа показала бы ложное «отвечено».
 // Остаточный риск прежний: середина хода, ответ пришёл с другого устройства,
 // interaction_resolved прошёл мимо — карточка висит до конца хода.
-export function adoptServerHistory(serverItems: ChatItem[], prevItems: ChatItem[]): ChatItem[] {
+export function adoptServerHistory(
+  serverItems: ChatItem[], prevItems: ChatItem[],
+  // serverItems — вся история чата, а не окно последних записей (W3 A2: начальный кадр и
+  // хвостовая склейка держат сырое окно, его проекция и приходит сюда). Только по полной
+  // истории отсутствие карточки в serverItems означает устаревший снимок; в оконной
+  // выборке отсутствие СТАРОЙ карточки — норма (она в ранней части, догрузится «Показать
+  // ранее»), и перенос её в конец ленты плодил бы фантомную копию при каждой подмене —
+  // дефект «карточка маршрута появляется снова после каждого доклада исполнителя».
+  serverHistoryComplete = false,
+): ChatItem[] {
   // Карточка авто-выбора маршрута (B2): бэкенд пишет её в историю ДО рассылки live-события
   // (AppendStoredOnceAsync), поэтому live-карточка в ленте означает, что запись там уже есть.
   // Снимок, снятый до записи, устаревший — без переноса подмена снесла бы карточку до
   // следующей загрузки. Это не интерактивная карточка: «конец хода» не делает её зомби,
   // поэтому её перенос не зависит от turnAlreadyEnded (в отличие от permission_request).
-  const wfKnown = new Set<string>();
-  for (const it of serverItems) if (it.kind === 'feature_workflow_confirmed') wfKnown.add(it.featureId);
-  const wfCarry = prevItems.filter(it =>
-    it.kind === 'feature_workflow_confirmed' && !wfKnown.has(it.featureId));
+  const wfCarry: ChatItem[] = [];
+  if (serverHistoryComplete) {
+    const wfKnown = new Set<string>();
+    for (const it of serverItems) if (it.kind === 'feature_workflow_confirmed') wfKnown.add(it.featureId);
+    for (const it of prevItems)
+      if (it.kind === 'feature_workflow_confirmed' && !wfKnown.has(it.featureId)) wfCarry.push(it);
+  }
   if (turnAlreadyEnded(serverItems))
     return wfCarry.length ? [...serverItems, ...wfCarry] : serverItems;
   const known = new Set<string>();
   for (const it of serverItems) if (it.kind === 'permission_request') known.add(it.requestId);
   const carry = prevItems.filter(it =>
     (it.kind === 'permission_request' && !it.resolved && !known.has(it.requestId))
-    || (it.kind === 'feature_workflow_confirmed' && !wfKnown.has(it.featureId)));
+    || wfCarry.includes(it));
   return carry.length ? [...serverItems, ...carry] : serverItems;
 }
 

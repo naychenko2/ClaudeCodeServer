@@ -24,7 +24,7 @@
 // оболочка остаётся там, где рельса нет — хаб (HygieneModal) и ширина 360
 // (HygienePanelHost при ctx.isMobile). Диалоги плана, чистки и итога — Modal.
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { AlertTriangle, ChevronDown, ChevronRight, FlaskConical, HardDrive, RefreshCw } from 'lucide-react';
 import { C, FONT, FS, MODAL_W, R, SP } from '../../lib/design';
 import { useIsMobile } from '../../lib/breakpoints';
@@ -151,13 +151,20 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
   // Четыре раскрытия первого экрана: все свёрнуты при открытии панели
   const [open, setOpen] = useState<Set<string>>(new Set());
 
-  useEffect(() => {
-    let cancelled = false;
-    hygieneApi.history(30)
-      .then(h => { if (!cancelled) setHistory(h.passes); })
-      .catch(() => { if (!cancelled) setHistory([]); });
-    return () => { cancelled = true; };
+  // История проходов — отдельный запрос (GET /history), живёт в панели.
+  // Перечитывается и после успешной чистки: свежий проход появляется в истории
+  // сразу, без переоткрытия панели (дефект 2c4eaefa). Тот же эндпоинт —
+  // второго источника правды нет; лишних запросов нет: только монтирование и clean.
+  const loadHistory = useCallback(async (): Promise<void> => {
+    try {
+      const h = await hygieneApi.history(30);
+      setHistory(h.passes);
+    } catch {
+      setHistory([]);
+    }
   }, []);
+
+  useEffect(() => { void loadHistory(); }, [loadHistory]);
 
   const scanning = snapshot?.scan?.state === 'running' || busyScan;
   const paused = !!snapshot?.pauseUntil && new Date(snapshot.pauseUntil).getTime() > Date.now();
@@ -207,6 +214,8 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
       const r = await hygieneApi.clean(cleanDialog.planId);
       setCleanDialog(null);
       setCleanResult(r);
+      // История перечитывается: строка свежего прохода видна без переоткрытия панели
+      void loadHistory();
       await refresh();
     } catch (e) {
       setCleanDialog(null);

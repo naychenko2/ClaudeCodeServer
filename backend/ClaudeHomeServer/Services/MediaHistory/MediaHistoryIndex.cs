@@ -73,6 +73,14 @@ public sealed class MediaHistoryIndex : IMediaHistoryEventSink, IDisposable
             return _records.TryGetValue(promptId, out var r) ? Clone(r) : null;
     }
 
+    // Полный срез записей (копии, как у Get): агрегаты по всему окну журнала — статистика
+    // ключа медиа-шлюза (§Д2) считает по нему, а страница Query на 50 записей ей не годится
+    public IReadOnlyList<MediaHistoryRecord> All()
+    {
+        lock (_lock)
+            return _records.Values.Select(Clone).ToList();
+    }
+
     // Страница: фильтры → счётчики → сортировка (время desc, promptId) → курсор → лимит
     public MediaHistoryPage Query(MediaHistoryQuery q)
     {

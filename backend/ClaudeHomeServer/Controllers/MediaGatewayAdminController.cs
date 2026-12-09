@@ -14,15 +14,26 @@ namespace ClaudeHomeServer.Controllers;
 [ApiController]
 [Route("api/admin/media-gateway")]
 [Authorize(Roles = "admin")]
-public class MediaGatewayAdminController(InstallationStore store) : ControllerBase
+public class MediaGatewayAdminController(InstallationStore store, MediaGatewayUsageService usage) : ControllerBase
 {
     public sealed record IssueRequest(string? Name);
 
-    // Частичная правка: null-поле оставляет нынешнее значение
-    public sealed record LimitsRequest(int? MaxRequestsPerMinute, int? MaxConcurrentRequests);
+    // Частичная правка: null-поле оставляет нынешнее значение. AllowedKinds — набор типов
+    // моделей ключа (§Д2); null — не менять, [] — не разрешено ничего
+    public sealed record LimitsRequest(
+        int? MaxRequestsPerMinute, int? MaxConcurrentRequests, IReadOnlyList<string>? AllowedKinds);
 
+    // Список с статистикой по каждому ключу (§Д2): счётчики из журнала истории медиа.
+    // Один проход по журналу на всю выдачу; секретов в ответе нет (только хеш на диске)
     [HttpGet("installations")]
-    public IActionResult List() => Ok(store.Snapshot().Select(Describe).ToList());
+    public IActionResult List()
+    {
+        var installations = store.Snapshot();
+        var usageById = usage.DescribeAll(installations.Select(i => i.Id));
+        return Ok(installations
+            .Select(i => Describe(i, usageById.GetValueOrDefault(i.Id) ?? MediaGatewayUsage.Empty))
+            .ToList());
+    }
 
     [HttpPost("installations")]
     public IActionResult Issue([FromBody] IssueRequest? req)
@@ -31,7 +42,7 @@ public class MediaGatewayAdminController(InstallationStore store) : ControllerBa
         {
             var (installation, key) = store.Issue(req?.Name);
             // Ключ показывается ровно один раз: повторить его нечем — хеш необратим
-            return Ok(new { installation = Describe(installation), key });
+            return Ok(new { installation = Describe(installation, MediaGatewayUsage.Empty), key });
         }
         catch (InvalidOperationException ex)
         {
@@ -61,18 +72,42 @@ public class MediaGatewayAdminController(InstallationStore store) : ControllerBa
         if (maxPerMinute > 100_000 || maxConcurrent > 1_000)
             return BadRequest(new { error = "Лимиты слишком велики: не более 100000 запросов/мин и 1000 одновременных" });
 
+        // Типы моделей: null — оставить нынешний набор; неизвестное значение — 400, дубли
+        // схлопываются, пустой список допустим (ключ не может ни одного типа)
+        List<string> allowedKinds;
+        if (req?.AllowedKinds is null)
+        {
+            allowedKinds = [.. current.Limits.AllowedKinds ?? []];
+        }
+        else
+        {
+            allowedKinds = [];
+            foreach (var raw in req.AllowedKinds)
+            {
+                var kind = (raw ?? "").Trim().ToLowerInvariant();
+                if (!InstallationLimits.KnownKinds.Contains(kind))
+                    return BadRequest(new { error = $"Неизвестный тип модели «{raw}»: допустимы image, video, audio" });
+                if (!allowedKinds.Contains(kind)) allowedKinds.Add(kind);
+            }
+        }
+
         var updated = store.UpdateLimits(id, new InstallationLimits
         {
             MaxRequestsPerMinute = maxPerMinute,
             MaxConcurrentRequests = maxConcurrent,
+            AllowedKinds = allowedKinds,
         });
-        return Ok(Describe(updated!));
+        var usageById = usage.DescribeAll([id]);
+        return Ok(Describe(updated!, usageById.GetValueOrDefault(id) ?? MediaGatewayUsage.Empty));
     }
 
-    private static object Describe(Installation i) => new
+    private static object Describe(Installation i, MediaGatewayUsage usage) => new
     {
         id = i.Id,
         name = i.Name,
+        // Метка ключа «mgw_<id8>» — то, чем ключ показывается в списке; секрета в ней нет.
+        // null — ключ выдан до §Д2, метки у него не было
+        prefix = i.Prefix,
         createdAt = i.CreatedAt,
         revokedAt = i.RevokedAt,
         revoked = i.Revoked,
@@ -80,6 +115,18 @@ public class MediaGatewayAdminController(InstallationStore store) : ControllerBa
         {
             maxRequestsPerMinute = i.Limits.MaxRequestsPerMinute,
             maxConcurrentRequests = i.Limits.MaxConcurrentRequests,
+            allowedKinds = i.Limits.AllowedKinds ?? [],
+        },
+        // Статистика ключа (§Д2): «всего» и «за сутки» по типам, среднее время, последнее
+        // использование. Источник — журнал истории медиа, окно журнала — 7 дней
+        usage = new
+        {
+            totalRuns = usage.TotalRuns,
+            runsLast24Hours = usage.RunsLast24Hours,
+            runsByKind = usage.RunsByKind,
+            runsLast24HoursByKind = usage.RunsLast24HoursByKind,
+            averageRunSeconds = usage.AverageRunSeconds,
+            lastUsedAt = usage.LastUsedAt,
         },
     };
 }

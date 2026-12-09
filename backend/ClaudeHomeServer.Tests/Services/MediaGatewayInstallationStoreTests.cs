@@ -119,4 +119,72 @@ public class MediaGatewayInstallationStoreTests : IDisposable
         store.AuthCacheCountForTests.Should().Be(1);
         store.AuthScanCountForTests.Should().Be(1);
     }
+
+    // ── Типы моделей на ключ (§Д2) ─────────────────────────────────────────────
+
+    [Fact]
+    public void НоваяИнсталляция_РазрешаетТолькоИзображения()
+    {
+        var store = new InstallationStore(_dir);
+        var (installation, _) = store.Issue("стенд");
+
+        store.Find(installation.Id)!.Limits.AllowedKinds.Should().Equal(InstallationLimits.KindImage);
+        installation.Limits.Allows(InstallationLimits.KindVideo).Should().BeFalse();
+    }
+
+    // Совместимость: запись media-gateway.json, снятая до §Д2, поля allowedKinds не несёт —
+    // читается с умолчанием «только изображения», а не пустым набором (иначе старый ключ
+    // молча перестал бы рисовать)
+    [Fact]
+    public void СтараяЗаписьБезТипов_ЧитаетсяСИзображениемПоУмолчанию()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(Path.Combine(_dir, InstallationStore.FileName), """
+            [
+              {
+                "id": "old-1",
+                "name": "старый стенд",
+                "keyHash": "abc",
+                "createdAt": "2026-01-01T00:00:00+00:00",
+                "limits": { "maxRequestsPerMinute": 100, "maxConcurrentRequests": 2 }
+              }
+            ]
+            """);
+
+        var old = new InstallationStore(_dir).Snapshot().Single();
+
+        old.Limits.AllowedKinds.Should().Equal(InstallationLimits.KindImage);
+        old.Limits.Allows(InstallationLimits.KindImage).Should().BeTrue();
+        old.Limits.Allows(InstallationLimits.KindVideo).Should().BeFalse();
+        old.Limits.Allows(InstallationLimits.KindAudio).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Снимок_КопируетНаборТипов()
+    {
+        var store = new InstallationStore(_dir);
+        store.Issue("стенд");
+
+        // Мутация снимка не протекает в запись стора: список копируется
+        store.Snapshot()[0].Limits.AllowedKinds.Add(InstallationLimits.KindVideo);
+        store.Snapshot()[0].Limits.AllowedKinds.Should().Equal(InstallationLimits.KindImage);
+    }
+
+    [Fact]
+    public void ПравкаТипов_ПереживаетПеречитываниеСтора()
+    {
+        var store = new InstallationStore(_dir);
+        var (installation, _) = store.Issue("стенд");
+
+        store.UpdateLimits(installation.Id, new InstallationLimits
+        {
+            MaxRequestsPerMinute = 42,
+            MaxConcurrentRequests = 2,
+            AllowedKinds = [InstallationLimits.KindImage, InstallationLimits.KindVideo],
+        });
+
+        var reloaded = new InstallationStore(_dir).Snapshot().Single();
+        reloaded.Limits.MaxRequestsPerMinute.Should().Be(42);
+        reloaded.Limits.AllowedKinds.Should().Equal(InstallationLimits.KindImage, InstallationLimits.KindVideo);
+    }
 }

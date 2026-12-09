@@ -879,6 +879,8 @@ builder.Services.AddSingleton<InstallationStore>();
 builder.Services.AddSingleton<MediaGatewayJobRegistry>();
 // Окно rate limiter шлюза: singleton — контроллер per-request, окно в его поле не жило бы
 builder.Services.AddSingleton<MediaGatewayRateLimiter>();
+// Статистика ключа (§Д2): счётчики прогонов по инсталляции из журнала истории медиа
+builder.Services.AddSingleton<MediaGatewayUsageService>();
 // Источник истории для прогонов шлюза (ADR-044 §5): результата в истории нет — /file записи
 // media-gateway отвечает 410 no_result, а не «подсистема выключена»
 builder.Services.AddSingleton<ClaudeHomeServer.Services.Media.IMediaHistoryResultSource, MediaGatewayHistorySource>();

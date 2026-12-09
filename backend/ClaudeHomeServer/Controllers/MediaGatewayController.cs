@@ -71,7 +71,9 @@ public class MediaGatewayController(
         if (!Enabled) return NotFound();
         if (!TryRateLimit(out var limited)) return limited!;
 
-        var status = Media is { Available: true } ? "ok" : "unavailable";
+        var status = Media is { Available: true }
+            ? MediaGatewayProtocol.HealthOk
+            : MediaGatewayProtocol.HealthUnavailable;
         return Ok(new MediaGatewayHealthResponse(status, MediaGatewayProtocol.Version));
     }
 
@@ -169,6 +171,11 @@ public class MediaGatewayController(
 
             var validation = Validate(req, out var op);
             if (validation is not null) return InvalidRequest(validation);
+
+            // Тип модели по ключу (§Д2): разрешённые типы — в лимитах инсталляции. Проверка
+            // до очереди и шва: отказ ключа не занимает слот и не доходит до ComfyUI
+            var typeError = CheckMediaType(installId, req.MediaType);
+            if (typeError is not null) return typeError;
 
             return await SubmitValidatedAsync(installId, req, op, ct);
         }
@@ -286,10 +293,14 @@ public class MediaGatewayController(
             TrackState(own, poll);
         }
 
-        var maxQueued = options.CurrentValue.MaxQueuedPerInstall;
-        if (registry.ActiveCount(installId) >= maxQueued)
+        // Per-key потолок очереди (§Д2): предел активных задач ключа — в его лимитах,
+        // применяется сразу после PUT (запись читается на каждой постановке)
+        var installation = store.Find(installId);
+        if (installation is null) return UnauthorizedKey();
+        var maxActive = installation.Limits.MaxConcurrentRequests;
+        if (registry.ActiveCount(installId) >= maxActive)
         {
-            return Busy($"Очередь этой инсталляции занята: не более {maxQueued} задач. Попробуйте позже");
+            return Busy($"Очередь этой инсталляции занята: не более {maxActive} задач. Попробуйте позже");
         }
 
         var job = registry.Add(installId, req.Op, req.Model, req.Kind,
@@ -348,6 +359,27 @@ public class MediaGatewayController(
         logger.LogInformation("Шлюз: инсталляция {Install}, операция {Op}, модель {Model} — задача {Job} в очереди",
             installId, req.Op, req.Model ?? "qwen", job.Id);
         return Ok(new MediaGatewayJobSubmitResponse(job.Id));
+    }
+
+    // Тип модели заявки по ключу (§Д2). null — можно ставить: неизвестный тип, тип, не
+    // разрешённый ключу, и зарезервированный (video/audio) — явный 400 invalid_request.
+    // Проверка зарезервированного идёт ПОСЛЕ разрешения ключа: выключенный тип отвечает
+    // «не разрешён для ключа», включённый — «зарезервирован» (шлюз v1 — только изображения)
+    private IActionResult? CheckMediaType(string installId, string? requested)
+    {
+        if (!MediaGatewayProtocol.TryParseMediaType(requested, out var type))
+            return InvalidRequest($"Неизвестный тип модели «{requested}»");
+
+        var installation = store.Find(installId);
+        if (installation is null) return UnauthorizedKey();
+
+        if (!installation.Limits.Allows(type))
+            return InvalidRequest($"Тип «{type}» не разрешён для ключа инсталляции");
+
+        if (type != MediaGatewayProtocol.MediaTypeImage)
+            return InvalidRequest($"Тип «{type}» зарезервирован: шлюз v1 исполняет только изображения");
+
+        return null;
     }
 
     // Валидация DTO: незнакомые операция и модель — отказ, а не умолчание; потолки — из шва
@@ -496,8 +528,8 @@ public class MediaGatewayController(
         var installId = InstallId();
         if (installId is null) return true; // без инсталляции лимитировать нечем — аутентификация отклонит
 
-        var limit = store.Snapshot().FirstOrDefault(i => i.Id == installId)
-            ?.Limits.MaxRequestsPerMinute ?? InstallationLimits.DefaultMaxRequestsPerMinute;
+        var limit = store.Find(installId)?.Limits.MaxRequestsPerMinute
+            ?? InstallationLimits.DefaultMaxRequestsPerMinute;
         if (rateLimiter.TryAcquire(installId, limit, out var retryAfter)) return true;
 
         // Целые секунды, минимум 1: клиенту нужен реальный срок ожидания свободного слота

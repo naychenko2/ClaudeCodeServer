@@ -47,6 +47,9 @@ public class LocalMediaAdminControllerTests : IClassFixture<LocalMediaAdminContr
     {
         public bool Fail { get; set; }
 
+        // Готовность движка: false — шлюз отвечает, но health.Status = "unavailable"
+        public bool EngineOnline { get; set; } = true;
+
         public TimeSpan? RateLimitedFor { get; set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -66,7 +69,7 @@ public class LocalMediaAdminControllerTests : IClassFixture<LocalMediaAdminContr
             var path = request.RequestUri!.AbsolutePath;
             var json = path.EndsWith("/capabilities", StringComparison.Ordinal)
                 ? """{"version":"1","models":["qwen-image-2.1","flux3-klein"],"ops":["generate","edit"],"eta":[]}"""
-                : """{"status":"ok","version":"1"}""";
+                : $$"""{"status":"{{(EngineOnline ? "ok" : "unavailable")}}","version":"1"}""";
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 { Content = new StringContent(json, Encoding.UTF8, "application/json") });
         }
@@ -87,11 +90,41 @@ public class LocalMediaAdminControllerTests : IClassFixture<LocalMediaAdminContr
 
         var body = await response.Content.ReadFromJsonAsync<JsonElement>();
         body.GetProperty("ok").GetBoolean().Should().BeTrue();
+        body.GetProperty("engineOnline").GetBoolean().Should().BeTrue();
+        body.GetProperty("latencyMs").GetInt64().Should().BeGreaterThanOrEqualTo(0);
         body.GetProperty("mode").GetString().Should().Be("gateway");
         body.GetProperty("models").EnumerateArray().Select(m => m.GetString())
             .Should().Contain(["qwen-image-2.1", "flux3-klein"]);
         body.GetProperty("ops").EnumerateArray().Select(o => o.GetString())
             .Should().Contain(["generate", "edit"]);
+    }
+
+    // Шлюз ответил (связь есть, модели пришли), но движок медиа лежит: ok:false и
+    // engineOnline:false с причиной — раньше «всё хорошо» ставилось по одному факту
+    // HTTP-ответа (§Д2, замечание ревью макетов)
+    [Fact]
+    public async Task ПроверкаСвязи_ДвижокНедоступен_okFalseEngineOnlineFalse()
+    {
+        _factory.Gateway.EngineOnline = false;
+        try
+        {
+            var admin = _factory.CreateAuthenticatedClient();
+
+            var response = await admin.PostAsync("/api/admin/local-media/check", null);
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+
+            var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+            body.GetProperty("ok").GetBoolean().Should().BeFalse();
+            body.GetProperty("engineOnline").GetBoolean().Should().BeFalse();
+            body.GetProperty("reason").GetString().Should().Contain("движок медиа недоступен");
+            // Связь при этом есть: шлюз отдал версию и список моделей
+            body.GetProperty("version").GetString().Should().Be("1");
+            body.GetProperty("models").GetArrayLength().Should().BeGreaterThan(0);
+        }
+        finally
+        {
+            _factory.Gateway.EngineOnline = true;
+        }
     }
 
     [Fact]

@@ -142,10 +142,15 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
     // ── Критерий c4: третья одновременная задача → 429; тело больше потолка → 413 ─
 
     [Fact]
-    public async Task TretayaZadachaOdnoyInstallyacii_429()
+    public async Task TretayaZadachaOdnoyInstallyacii_429_ILimitMenyaetsyaSrazu()
     {
         ResetMedia();
-        var (key, _) = await IssueKeyAsync(_factory);
+        var (key, installId) = await IssueKeyAsync(_factory);
+        var admin = _factory.CreateAuthenticatedClient();
+        // Per-key потолок активных задач (§Д2): 2 — в лимитах самой инсталляции
+        (await admin.PutAsJsonAsync($"/api/admin/media-gateway/installations/{installId}/limits",
+            new { MaxConcurrentRequests = 2 })).EnsureSuccessStatusCode();
+
         using var client = KeyClient(_factory, key);
         var body = () => JsonBody(new { op = "generate", prompt = "лес", count = 1 });
 
@@ -154,11 +159,17 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         (await client.PostAsync("/api/media-gw/v1/jobs", body())).StatusCode
             .Should().Be(HttpStatusCode.OK);
 
-        // MaxQueuedPerInstall = 2: третья одновременная — отказ «попробуйте позже»
+        // Третья одновременная — отказ «попробуйте позже»
         var third = await client.PostAsync("/api/media-gw/v1/jobs", body());
         third.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
         var error = await third.Content.ReadFromJsonAsync<JsonElement>();
         error.GetProperty("code").GetString().Should().Be(MediaGatewayErrorCodes.Busy);
+
+        // Поднимаем потолок без рестарта — тот же ключ ставит третью задачу
+        (await admin.PutAsJsonAsync($"/api/admin/media-gateway/installations/{installId}/limits",
+            new { MaxConcurrentRequests = 3 })).EnsureSuccessStatusCode();
+        (await client.PostAsync("/api/media-gw/v1/jobs", body())).StatusCode
+            .Should().Be(HttpStatusCode.OK, "новый потолок применяется на следующей постановке");
     }
 
     [Fact]
@@ -220,8 +231,10 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         response.EnsureSuccessStatusCode();
 
         var body = await response.Content.ReadFromJsonAsync<JsonElement>();
-        body.GetProperty("installation").GetProperty("limits")
-            .GetProperty("maxRequestsPerMinute").GetInt32().Should().Be(300);
+        var limits = body.GetProperty("installation").GetProperty("limits");
+        limits.GetProperty("maxRequestsPerMinute").GetInt32().Should().Be(300);
+        // Per-key потолок активных задач: дефолт 4, применяется в постановке (§Д2)
+        limits.GetProperty("maxConcurrentRequests").GetInt32().Should().Be(4);
     }
 
     // Серия на границе лимита: ровно limit запросов проходят, следующий — 429 rate_limited
@@ -439,6 +452,132 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         finished.Should().HaveCount(1, "снятие пишет ровно одну запись finished");
         finished.Single().Should().Contain("\"outcome\":\"cancelled\"",
             "снятая задача — не failed (MediaGatewayController.DeleteJob)");
+    }
+
+    // ── Типы моделей на ключ (§Д2): разрешённые типы живут в лимитах инсталляции ──
+
+    [Fact]
+    public async Task TipVideoNeRazreshenKlyuchu_400()
+    {
+        ResetMedia();
+        var (key, _) = await IssueKeyAsync(_factory);
+        using var client = KeyClient(_factory, key);
+
+        // Новая инсталляция разрешает только изображения: video — отказ ключа, до шва не доходит
+        var response = await client.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new { op = "generate", prompt = "лес", count = 1, mediaType = "video" }));
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var error = await response.Content.ReadFromJsonAsync<JsonElement>();
+        error.GetProperty("code").GetString().Should().Be(MediaGatewayErrorCodes.InvalidRequest);
+        error.GetProperty("message").GetString().Should().Contain("не разрешён для ключа");
+        _factory.Media.Submitted.Should().BeEmpty("отказ по типу не занимает очередь и не доходит до шва");
+    }
+
+    [Fact]
+    public async Task RazreshennyjKlyuchuVideo_OtklonyaetsyaKakZarezervirovannyj()
+    {
+        ResetMedia();
+        var (key, installId) = await IssueKeyAsync(_factory);
+        var admin = _factory.CreateAuthenticatedClient();
+        var put = await admin.PutAsJsonAsync($"/api/admin/media-gateway/installations/{installId}/limits",
+            new { AllowedKinds = new[] { "image", "video" } });
+        put.EnsureSuccessStatusCode();
+        var updated = await put.Content.ReadFromJsonAsync<JsonElement>();
+        updated.GetProperty("limits").GetProperty("allowedKinds").EnumerateArray()
+            .Select(k => k.GetString()).Should().Equal("image", "video");
+
+        using var client = KeyClient(_factory, key);
+        var response = await client.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new { op = "generate", prompt = "лес", count = 1, mediaType = "video" }));
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var error = await response.Content.ReadFromJsonAsync<JsonElement>();
+        error.GetProperty("message").GetString().Should().Contain("зарезервирован",
+            "тип разрешён ключу, но шлюз v1 исполняет только изображения");
+    }
+
+    [Fact]
+    public async Task KlyuchBezIzobrazhenijOtkazyvaetKartinki_IzmenenieDejstvuetSrazu()
+    {
+        ResetMedia();
+        var (key, installId) = await IssueKeyAsync(_factory);
+        var admin = _factory.CreateAuthenticatedClient();
+        using var client = KeyClient(_factory, key);
+        var body = () => JsonBody(new { op = "generate", prompt = "лес", count = 1 });
+
+        // Выключаем изображения у ключа — PUT применяется без рестарта: следующий же запрос 400
+        var off = await admin.PutAsJsonAsync($"/api/admin/media-gateway/installations/{installId}/limits",
+            new { AllowedKinds = new[] { "video" } });
+        off.EnsureSuccessStatusCode();
+        var denied = await client.PostAsync("/api/media-gw/v1/jobs", body());
+        denied.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await denied.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString()
+            .Should().Contain("не разрешён для ключа");
+
+        // Возвращаем — тот же ключ снова ставит задачу (без рестарта, тот же экземпляр сервера)
+        var on = await admin.PutAsJsonAsync($"/api/admin/media-gateway/installations/{installId}/limits",
+            new { AllowedKinds = new[] { "image" } });
+        on.EnsureSuccessStatusCode();
+        (await client.PostAsync("/api/media-gw/v1/jobs", body())).StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task NeizvestnyjTipModeli_400INaborNeMenyaetsya()
+    {
+        ResetMedia();
+        var (_, installId) = await IssueKeyAsync(_factory);
+        var admin = _factory.CreateAuthenticatedClient();
+
+        var bad = await admin.PutAsJsonAsync($"/api/admin/media-gateway/installations/{installId}/limits",
+            new { AllowedKinds = new[] { "image", "geo" } });
+        bad.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        // Набор остался прежним: неизвестный тип не сохранился частично
+        var list = await admin.GetFromJsonAsync<JsonElement>("/api/admin/media-gateway/installations");
+        list.EnumerateArray().Single(i => i.GetProperty("id").GetString() == installId)
+            .GetProperty("limits").GetProperty("allowedKinds").EnumerateArray()
+            .Select(k => k.GetString()).Should().Equal("image");
+    }
+
+    // ── Статистика ключа в списке админки (§Д2) ─────────────────────────────────
+
+    [Fact]
+    public async Task AdminSpisok_OtdaetStatistikuPoKlyuchu()
+    {
+        ResetMedia();
+        var admin = _factory.CreateAuthenticatedClient();
+        var (keyA, idA) = await IssueKeyAsync(_factory);
+        var (keyB, idB) = await IssueKeyAsync(_factory);
+        using var clientA = KeyClient(_factory, keyA);
+        using var clientB = KeyClient(_factory, keyB);
+        var body = () => JsonBody(new { op = "generate", prompt = "лес", count = 1 });
+
+        // A: две задачи, первую доводим до completed (finished попадает в журнал истории)
+        var first = await clientA.PostAsync("/api/media-gw/v1/jobs", body());
+        first.EnsureSuccessStatusCode();
+        var firstId = (await first.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+        _factory.Media.PollState = LocalImageState.Completed;
+        (await clientA.GetAsync($"/api/media-gw/v1/jobs/{firstId}")).EnsureSuccessStatusCode();
+        (await clientA.PostAsync("/api/media-gw/v1/jobs", body())).EnsureSuccessStatusCode();
+
+        // B: одна задача в очереди — её счётчики не смешиваются со счётчиками A
+        (await clientB.PostAsync("/api/media-gw/v1/jobs", body())).EnsureSuccessStatusCode();
+
+        var list = await admin.GetFromJsonAsync<JsonElement>("/api/admin/media-gateway/installations");
+        var itemA = list.EnumerateArray().Single(i => i.GetProperty("id").GetString() == idA);
+        var usageA = itemA.GetProperty("usage");
+        usageA.GetProperty("totalRuns").GetInt32().Should().Be(2);
+        usageA.GetProperty("runsLast24Hours").GetInt32().Should().Be(2);
+        usageA.GetProperty("runsByKind").GetProperty("image").GetInt32().Should().Be(2);
+        usageA.GetProperty("runsLast24HoursByKind").GetProperty("image").GetInt32().Should().Be(2);
+        usageA.GetProperty("averageRunSeconds").ValueKind.Should().NotBe(JsonValueKind.Null,
+            "у завершённой задачи длительность известна");
+        usageA.GetProperty("lastUsedAt").ValueKind.Should().NotBe(JsonValueKind.Null);
+
+        var itemB = list.EnumerateArray().Single(i => i.GetProperty("id").GetString() == idB);
+        itemB.GetProperty("usage").GetProperty("totalRuns").GetInt32().Should().Be(1,
+            "статистика считается по инсталляции, а не по всем ключам сразу");
+        itemB.GetProperty("limits").GetProperty("allowedKinds").EnumerateArray()
+            .Select(k => k.GetString()).Should().Equal("image");
     }
 
     // ── Фейк шва ───────────────────────────────────────────────────────────────

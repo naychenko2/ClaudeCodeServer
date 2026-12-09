@@ -2,7 +2,10 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.Tasks;
+using ClaudeHomeServer.Services.Team;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace ClaudeHomeServer.Services;
@@ -59,8 +62,36 @@ internal sealed class SessionJsonConverter(IServiceProvider services) : JsonConv
             json["isPinned"] = own.IsPinned;
             json["notificationsMuted"] = own.NotificationsMuted;
         }
+        // Стадия и волна штаб-чата (фикс fc375297, ADR-043 I5): REST-снимок несёт
+        // ВЫЧИСЛЕННЫЕ значения — тот же путь, что у live-события team_implement
+        // (TeamStateService.BroadcastTeamImplementAsync зовёт те же TeamStageReader.Read/
+        // ReadWave). Хранимого поля Stage нет (I5), поэтому снимок считается из фазы и
+        // сырых фактов. Без SessionManager поля пропускаются: фронт откатится на фолбэк
+        // 'idle', как до правки.
+        if (value.TeamImplement is { } team && json["teamImplement"] is JsonObject teamNode)
+            WriteTeamStage(value.Id, team, teamNode);
         foreach (var field in ServerOnlyFields) json.Remove(field);
         json.WriteTo(writer);
+    }
+
+    // Дописывает в узел teamImplement вычисленную стадию (wire-токен проекции) и номер
+    // волны с плановым числом. Швы штаба (ITeamHistoryStore/ITeamRunState) реализует
+    // SessionManager — те же присваивания полей-шовов, что у TeamStateService
+    // (TeamStateService.cs:61-62: _run = sessions; _history = sessions).
+    private void WriteTeamStage(string sessionId, SessionTeamImplement team, JsonObject teamNode)
+    {
+        // Лениво, как ITaskLookup: конвертер создаётся раньше сборки контейнера.
+        var staff = services.GetService(typeof(SessionManager)) as SessionManager;
+        if (staff is null) return;
+        var tasks = services.GetService(typeof(TaskManager)) as TaskManager;
+        var log = services.GetService(typeof(ILogger<SessionJsonConverter>))
+            as ILogger<SessionJsonConverter>;
+        var stage = TeamStageReader.Read(sessionId, team,
+            (ITeamHistoryStore)staff, (ITeamRunState)staff, tasks, log).ToWireToken();
+        var wave = TeamStageReader.ReadWave(sessionId, team, tasks);
+        teamNode["stage"] = stage;
+        teamNode["waveNumber"] = wave.WaveNumber;
+        teamNode["plannedWaves"] = wave.PlannedWaves;
     }
 
     // Серверная кухня: в sessions.json живёт, на фронт не едет. Фронтовый тип Session этих

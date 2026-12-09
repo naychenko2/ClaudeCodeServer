@@ -178,6 +178,30 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         error.GetProperty("code").GetString().Should().Be(MediaGatewayErrorCodes.BodyTooLarge);
     }
 
+    // ── К3 доработка M1: окно лимита переживает запросы — лимитер singleton ────
+
+    [Fact]
+    public async Task VtoroyZaprosPriLimite1_429RateLimited()
+    {
+        ResetMedia();
+        var (key, installId) = await IssueKeyAsync(_factory);
+        var admin = _factory.CreateAuthenticatedClient();
+        (await admin.PutAsJsonAsync($"/api/admin/media-gateway/installations/{installId}/limits",
+            new { MaxRequestsPerMinute = 1 })).EnsureSuccessStatusCode();
+        using var client = KeyClient(_factory, key);
+        var body = () => JsonBody(new { op = "generate", prompt = "лес", count = 1 });
+
+        var first = await client.PostAsync("/api/media-gw/v1/jobs", body());
+        first.EnsureSuccessStatusCode();
+
+        // Второй запрос той же инсталляции в то же окно — 429 rate_limited: окно живёт
+        // в singleton-лимитере, а не в поле per-request-контроллера (R-К3 M1)
+        var second = await client.PostAsync("/api/media-gw/v1/jobs", body());
+        second.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        var error = await second.Content.ReadFromJsonAsync<JsonElement>();
+        error.GetProperty("code").GetString().Should().Be(MediaGatewayErrorCodes.RateLimited);
+    }
+
     // ── Ключ ↔ JWT-ручки (дублирует К2 на уровне контроллера v1) ───────────────
 
     [Fact]
@@ -349,6 +373,8 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         public string NextTicket { get; set; } = "pid-1";
         public bool SubmitBusy { get; set; }
         public string? SubmitError { get; set; }
+        // Шов упал при постановке (не вернул отказ, а кинул) — проба R-К3 M2
+        public bool ThrowOnSubmit { get; set; }
         public LocalImageState PollState { get; set; } = LocalImageState.Queued;
         public int? PollQueuePosition { get; set; }
         public bool CancelResult { get; set; } = true;
@@ -363,6 +389,7 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
             NextTicket = "pid-1";
             SubmitBusy = false;
             SubmitError = null;
+            ThrowOnSubmit = false;
             PollState = LocalImageState.Queued;
             PollQueuePosition = null;
             CancelResult = true;
@@ -381,6 +408,7 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         public Task<LocalImageSubmitted> SubmitAsync(LocalImageRequest request, CancellationToken ct)
         {
             Submitted.Add(request);
+            if (ThrowOnSubmit) throw new InvalidOperationException("шов упал при постановке");
             if (SubmitBusy) return Task.FromResult(LocalImageSubmitted.Fail(SubmitError ?? "занято", busy: true));
             if (SubmitError is not null) return Task.FromResult(LocalImageSubmitted.Fail(SubmitError));
             return Task.FromResult(new LocalImageSubmitted(NextTicket, 1, 10, null));

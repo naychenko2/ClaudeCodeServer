@@ -877,6 +877,8 @@ builder.Services.Configure<MediaGatewayOptions>(builder.Configuration.GetSection
 builder.Services.AddSingleton<InstallationStore>();
 // Реестр задач шлюза (id шлюза → ticket ComfyUI) и живость стенда: in-memory, на диск не пишется
 builder.Services.AddSingleton<MediaGatewayJobRegistry>();
+// Окно rate limiter шлюза: singleton — контроллер per-request, окно в его поле не жило бы
+builder.Services.AddSingleton<MediaGatewayRateLimiter>();
 // Источник истории для прогонов шлюза (ADR-043 §5): результата в истории нет — /file записи
 // media-gateway отвечает 410 no_result, а не «подсистема выключена»
 builder.Services.AddSingleton<ClaudeHomeServer.Services.Media.IMediaHistoryResultSource, MediaGatewayHistorySource>();

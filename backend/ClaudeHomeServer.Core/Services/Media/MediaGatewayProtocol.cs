@@ -73,6 +73,9 @@ public static class MediaGatewayErrorCodes
 
     /// <summary>Частота запросов по ключу превышена (429).</summary>
     public const string RateLimited = "rate_limited";
+
+    /// <summary>Сбой на стороне шлюза при обработке запроса (503): «медиа-сервер недоступен» (ADR-043 §5).</summary>
+    public const string ServiceUnavailable = "service_unavailable";
 }
 
 // Ошибочный ответ шлюза: код из MediaGatewayErrorCodes и сообщение по-русски для человека

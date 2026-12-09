@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using ClaudeHomeServer.Services.ImageEditor;
@@ -34,6 +33,7 @@ public class MediaGatewayController(
     IOptionsMonitor<MediaGatewayOptions> options,
     InstallationStore store,
     MediaGatewayJobRegistry registry,
+    MediaGatewayRateLimiter rateLimiter,
     IServiceProvider services,
     ILogger<MediaGatewayController> logger) : ControllerBase
 {
@@ -63,9 +63,6 @@ public class MediaGatewayController(
     {
         PropertyNameCaseInsensitive = true,
     };
-
-    // Rate limiter на ключ: installId → окно запросов за минуту (InstallationLimits.MaxRequestsPerMinute)
-    private readonly ConcurrentDictionary<string, RateWindow> _rateWindows = new();
 
     // GET /v1/health — живость стенда и версия протокола; ключ проверяется
     [HttpGet("health")]
@@ -315,7 +312,22 @@ public class MediaGatewayController(
             Width: req.Width, Height: req.Height, FaceReferences: req.FaceReferences,
             Model: req.Model, Origin: origin);
 
-        var submitted = await media.SubmitAsync(request, ct);
+        LocalImageSubmitted submitted;
+        try
+        {
+            submitted = await media.SubmitAsync(request, ct);
+        }
+        catch (Exception ex)
+        {
+            // Слот занят только задачей с ticket: постановка упала — запись снимаем, иначе
+            // Queued-запись без ticket не обновляется опросом (OwnActive её отдаёт, но цикл
+            // выше пропускает задачи без ticket) и съедает слот инсталляции навсегда (R-К3 M2)
+            registry.Remove(job.Id, installId);
+            if (ex is OperationCanceledException && ct.IsCancellationRequested) throw; // обрыв клиента: ответа не будет — отмена не проглатываем
+            logger.LogWarning(ex, "Шлюз: инсталляция {Install}, операция {Op}, модель {Model} — ошибка постановки задачи {Job}",
+                installId, req.Op, req.Model ?? "qwen", job.Id);
+            return SubmitFailed();
+        }
         if (submitted.Ticket is not { } ticket)
         {
             registry.Remove(job.Id, installId);
@@ -474,7 +486,8 @@ public class MediaGatewayController(
     private string? InstallId() =>
         User.FindFirst(MediaGatewayKeyHandler.InstallationIdClaim)?.Value;
 
-    // Rate limiter на ключ: окно «запросов за минуту» на installId, потолок — из записи стора
+    // Rate limiter на ключ: окно «запросов за минуту» на installId живёт в singleton-лимитере
+    // (контроллер per-request — окно в его поле умирало бы с запросом), потолок — из записи стора
     private bool TryRateLimit(out IActionResult? error)
     {
         error = null;
@@ -483,22 +496,12 @@ public class MediaGatewayController(
 
         var limit = store.Snapshot().FirstOrDefault(i => i.Id == installId)
             ?.Limits.MaxRequestsPerMinute ?? 60;
-        var window = _rateWindows.GetOrAdd(installId, _ => new RateWindow());
-        lock (window.Gate)
-        {
-            var now = DateTime.UtcNow;
-            while (window.Hits.Count > 0 && now - window.Hits.Peek() >= TimeSpan.FromMinutes(1))
-                window.Hits.Dequeue();
-            if (window.Hits.Count >= limit)
-            {
-                error = StatusCode(StatusCodes.Status429TooManyRequests,
-                    new MediaGatewayErrorResponse(MediaGatewayErrorCodes.RateLimited,
-                        $"Частота запросов по ключу превышена: не более {limit} в минуту"));
-                return false;
-            }
-            window.Hits.Enqueue(now);
-        }
-        return true;
+        if (rateLimiter.TryAcquire(installId, limit)) return true;
+
+        error = StatusCode(StatusCodes.Status429TooManyRequests,
+            new MediaGatewayErrorResponse(MediaGatewayErrorCodes.RateLimited,
+                $"Частота запросов по ключу превышена: не более {limit} в минуту"));
+        return false;
     }
 
     // Тело с потолком: null — больше MaxRequestBytes (в том числе chunked без заголовка)
@@ -534,6 +537,12 @@ public class MediaGatewayController(
     private IActionResult MediaUnavailable() => StatusCode(StatusCodes.Status503ServiceUnavailable,
         "Медиа-стенд недоступен: подсистема локальных моделей не подключена");
 
+    // Ошибка шва при постановке: запись снята, слот свободен; клиенту — 503 в контрактной
+    // форме (ADR-043 §5: сеть и 5xx — «медиа-сервер недоступен»)
+    private IActionResult SubmitFailed() => StatusCode(StatusCodes.Status503ServiceUnavailable,
+        new MediaGatewayErrorResponse(MediaGatewayErrorCodes.ServiceUnavailable,
+            "Медиа-стенд недоступен: ошибка при постановке задачи"));
+
     private static string StateString(LocalImageState state) => state switch
     {
         LocalImageState.Queued => MediaGatewayProtocol.StateQueued,
@@ -541,10 +550,4 @@ public class MediaGatewayController(
         LocalImageState.Completed => MediaGatewayProtocol.StateCompleted,
         _ => MediaGatewayProtocol.StateFailed,
     };
-
-    private sealed class RateWindow
-    {
-        public object Gate { get; } = new();
-        public Queue<DateTime> Hits { get; } = new();
-    }
 }

@@ -171,34 +171,9 @@ public sealed class ExternalLlmQuotaTests : IClassFixture<ExternalLlmQuotaTests.
         row.GetProperty("monthTokens").GetInt64().Should().Be(22);
     }
 
-    // ─── c4: слот движка — 503 «Модель занята» ──────────────────────────────────────
-
-    [Fact]
-    public async Task СлотЗанят_503ИActiveНеРастёт()
-    {
-        using var slotHost = new SlotHost();
-        using var client = slotHost.CreateClient();
-        slotHost.Upstream.Reset();
-        var (key, _) = await IssueKeyAsync("слот", host: slotHost);
-
-        var activeBefore = LocalEngineBusyTracker.Instance.Active;
-        // Слот движка занят «нашим» ходом: внешний запрос слота не получает.
-        using var occupied = LocalEngineBusyTracker.Instance
-            .TryEnter("quota-slot-busy", 1, raiseBusy: false);
-        occupied.Should().NotBeNull();
-
-        var resp = await client.SendAsync(FacadeRequest(key, PlainBody));
-        resp.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
-        resp.Headers.GetValues("Retry-After").Single().Should().Be("5");
-        var err = await resp.Content.ReadFromJsonAsync<JsonElement>();
-        err.GetProperty("error").GetProperty("type").GetString().Should().Be("overloaded_error");
-        err.GetProperty("error").GetProperty("message").GetString()
-            .Should().Be("Модель занята, повторите через несколько секунд.");
-
-        LocalEngineBusyTracker.Instance.Active.Should().Be(activeBefore,
-            "raiseBusy:false не взводит признак «идёт ход»");
-        LocalEngineBusyTracker.Instance.ActiveFor("quota-slot-busy").Should().Be(1);
-    }
+    // c4 (слот движка — 503) живёт отдельным классом ExternalLlmSlotBusyTests ниже:
+    // его хост SlotHost создаётся xunit через IClassFixture, `new` в теле теста
+    // запрещён сторожем HostPerClassRatchet.
 
     // ─── Вспомогательное ─────────────────────────────────────────────────────────────
 
@@ -236,9 +211,9 @@ public sealed class ExternalLlmQuotaTests : IClassFixture<ExternalLlmQuotaTests.
     }
 
     private async Task<(string Key, string Id)> IssueKeyAsync(string name, long? dailyTokenLimit = null,
-        long? monthlyTokenLimit = null, TestWebApplicationFactory? host = null)
+        long? monthlyTokenLimit = null)
     {
-        var admin = (host ?? _host).CreateAuthenticatedClient();
+        var admin = _host.CreateAuthenticatedClient();
         var resp = await admin.PostAsJsonAsync("/api/admin/external-llm/keys", new
         {
             name,
@@ -489,6 +464,72 @@ public sealed class ExternalLlmQuotaTests : IClassFixture<ExternalLlmQuotaTests.
     {
         public DateTimeOffset Now { get; set; } = now;
         public override DateTimeOffset GetUtcNow() => Now;
+    }
+}
+
+// c4 живёт отдельным классом: хост SlotHost (один слот движка, свой BusyKey)
+// создаётся xunit через IClassFixture — `new` в теле теста запрещён сторожем
+// HostPerClassRatchet. Хост живёт в классе квоты рядом с QuotaHost.
+[Trait("Category", "Host")]
+public sealed class ExternalLlmSlotBusyTests : IClassFixture<ExternalLlmQuotaTests.SlotHost>
+{
+    private readonly ExternalLlmQuotaTests.SlotHost _host;
+    private readonly HttpClient _client;
+
+    public ExternalLlmSlotBusyTests(ExternalLlmQuotaTests.SlotHost host)
+    {
+        _host = host;
+        _client = host.CreateClient();
+    }
+
+    [Fact]
+    public async Task СлотЗанят_503ИActiveНеРастёт()
+    {
+        _host.Upstream.Reset();
+        var (key, _) = await IssueKeyAsync("слот");
+
+        var activeBefore = LocalEngineBusyTracker.Instance.Active;
+        // Слот движка занят «нашим» ходом: внешний запрос слота не получает.
+        using var occupied = LocalEngineBusyTracker.Instance
+            .TryEnter("quota-slot-busy", 1, raiseBusy: false);
+        occupied.Should().NotBeNull();
+
+        var resp = await _client.SendAsync(Request(key, ExternalLlmQuotaTests.PlainBody));
+        resp.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        resp.Headers.GetValues("Retry-After").Single().Should().Be("5");
+        var err = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        err.GetProperty("error").GetProperty("type").GetString().Should().Be("overloaded_error");
+        err.GetProperty("error").GetProperty("message").GetString()
+            .Should().Be("Модель занята, повторите через несколько секунд.");
+
+        LocalEngineBusyTracker.Instance.Active.Should().Be(activeBefore,
+            "raiseBusy:false не взводит признак «идёт ход»");
+        LocalEngineBusyTracker.Instance.ActiveFor("quota-slot-busy").Should().Be(1);
+    }
+
+    private static HttpRequestMessage Request(string key, string body)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Post, "/ext/llm/v1/messages")
+        {
+            Content = new StringContent(body, Encoding.UTF8, "application/json"),
+        };
+        req.Headers.TryAddWithoutValidation("x-api-key", key);
+        return req;
+    }
+
+    private async Task<(string Key, string Id)> IssueKeyAsync(string name, long? dailyTokenLimit = null)
+    {
+        var admin = _host.CreateAuthenticatedClient();
+        var resp = await admin.PostAsJsonAsync("/api/admin/external-llm/keys", new
+        {
+            name,
+            allowedModels = new[] { "test-model" },
+            dailyTokenLimit,
+        });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        return (body.GetProperty("key").GetString()!,
+            body.GetProperty("record").GetProperty("id").GetString()!);
     }
 }
 

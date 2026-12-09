@@ -4328,7 +4328,8 @@ function ProjectRail({ active, allActive, badges, onPanel, onAll, keys }: {
 // Шторка панелей проекта (П1, screens-project.md «Панели» и «Все панели»): MobileSheet
 // с рельсой из пяти; панель рисуется в теле шторки; каталог — панель PROJECT_SHEET_ALL
 // группами строк 48 с пометкой «на рельсе». Высота и панель помнятся по projectId
-// (panelSheetState), рельса меняет панель, высоту не трогает.
+// (panelSheetState), рельса меняет панель, высоту не трогает. Р-2а: лист в режиме
+// заполнения (fillHeight) — почти весь экран независимо от контента панели.
 function ProjectPanelSheet({ project, mode, onMode, panel, onPanel, onClose, badges, defaultHeight, onHeightChange, renderBody, railKeys }: {
   project: Project;
   mode: 'panel' | 'all';
@@ -4361,6 +4362,7 @@ function ProjectPanelSheet({ project, mode, onMode, panel, onPanel, onClose, bad
     <MobileSheet
       onClose={onClose}
       defaultHeight={defaultHeight}
+      fillHeight
       onHeightChange={onHeightChange}
       rail={<ProjectRail active={panel} allActive={mode === 'all'} badges={badges} keys={railKeys} onPanel={k => { onMode('panel'); onPanel(k); }} onAll={() => onMode('all')} />}
       ariaLabel="Панели проекта"

@@ -82,7 +82,14 @@ const _cursors = new Map<string, HistoryCursor>();
 // источник истины, а сверкой по длине окно проигрывает длинной живой ленте) и локальная
 // перенормировка при смене deriveSpeakers (старая проекция заведомо неверна и длиной
 // не ловится). Тёплый хвост — как раньше: подмена только если серверная лента новее.
-interface LoadResult { items: ChatItem[]; authoritative: boolean }
+interface LoadResult { items: ChatItem[]; authoritative: boolean; complete: boolean }
+
+// Покрывает ли выдача ВСЮ историю чата (а не окно последних записей, W3 A2): start=0 и
+// до начала не осталось (hasMore=false), либо выдача плоская — курсора нет вовсе (старый
+// сервер, офлайн-кэш): она и так вся история. Потребитель — adoptServerHistory: перенос
+// карточки маршрута в конец ленты имеет смысл только когда её отсутствие в выдаче
+// означает устаревший снимок; в оконной выборке отсутствие старой карточки — норма.
+const coversStart = (c: HistoryCursor | undefined): boolean => !c || (c.start === 0 && !c.hasMore);
 
 // История чата: у проектной сессии — через /projects/{id}/sessions, у чата вне проекта — через /chats.
 // Возвращает НОРМАЛИЗОВАННУЮ ПРОЕКЦИЮ окна (для корректного ответа — равную полной
@@ -105,7 +112,7 @@ async function loadHistory(sid: string, projectId?: string): Promise<LoadResult>
   if (prev && prev.deriveSpeakers !== derive) {
     const r = applyRenormalize(prev, derive);
     _cursors.set(sid, r.cursor);
-    return { items: r.items, authoritative: true };
+    return { items: r.items, authoritative: true, complete: coversStart(r.cursor) };
   }
   const q = cursorQuery(prev);
   // Вес ответа мерит api по телу ответа (та же мера, что у офлайн-кэша, F3-S1a) —
@@ -128,7 +135,7 @@ async function loadHistory(sid: string, projectId?: string): Promise<LoadResult>
   const now = _cursors.get(sid);
   if (now && now !== prev) {
     const cur = _store.get(sid);
-    return { items: cur?.items ?? [], authoritative: false };
+    return { items: cur?.items ?? [], authoritative: false, complete: coversStart(now) };
   }
   const applied = applyHistoryReply(prev, q, reply, replyBytes, derive);
   if (applied.cursor) _cursors.set(sid, applied.cursor);
@@ -148,7 +155,7 @@ async function loadHistory(sid: string, projectId?: string): Promise<LoadResult>
   // источник истины, и сверка по длине сравнивала бы окно с живой лентой (окно короче).
   // Тёплый хвост — как раньше: подмена только при serverHistoryNewer
   const authoritative = !Array.isArray(reply) && (reply.reset || q.after < 0);
-  return { items: applied.items, authoritative };
+  return { items: applied.items, authoritative, complete: coversStart(applied.cursor) };
 }
 
 // Общий in-flight promise истории на sid: параллельные запросы одного чата
@@ -178,7 +185,7 @@ function loadHistoryOnce(sid: string, projectId?: string, fresh = false): Promis
 // прошло мимо клиента, пока он был вне SignalR-группы.
 async function reloadHistory(sid: string, projectId?: string, fresh = false) {
   try {
-    const { items, authoritative } = await loadHistoryOnce(sid, projectId, fresh);
+    const { items, authoritative, complete } = await loadHistoryOnce(sid, projectId, fresh);
     setState(sid, prev => {
       // Приход истории — конец и «возврата из оболочки»: здесь гасится isHistoryLoading,
       // поставленный при её снятии (F3-S3d, дефект dd0c5df3), и дописывается маркер
@@ -190,7 +197,7 @@ async function reloadHistory(sid: string, projectId?: string, fresh = false) {
       // нормализована по неверному правилу, сверка по длине её не ловит — правим без сверки
       if (authoritative || serverHistoryNewer(items, prev.items))
         // Карточки разрешения, реплеянные хабом, в истории нет — переносим (adoptServerHistory)
-        return settled({ ...prev, items: adoptServerHistory(items, prev.items), isWaiting: historyTurnFinished(items) ? false : prev.isWaiting });
+        return settled({ ...prev, items: adoptServerHistory(items, prev.items, complete), isWaiting: historyTurnFinished(items) ? false : prev.isWaiting });
       // Ленту сервер не обгоняет, но в его истории может быть карточка, погашенная
       // ответом с другого устройства: событие interaction_resolved могло пройти мимо
       // (разрыв WS в момент ответа), а сверка длин такой ответ не видит — он элемента
@@ -241,7 +248,7 @@ async function loadEarlierInner(sid: string, projectId?: string): Promise<void> 
     // склейка требует того же флага; ранняя страница запросится следующим вызовом
     const r = applyRenormalize(cur!, derive);
     _cursors.set(sid, r.cursor);
-    setState(sid, prev => ({ ...prev, items: adoptServerHistory(r.items, prev.items) }));
+    setState(sid, prev => ({ ...prev, items: adoptServerHistory(r.items, prev.items, coversStart(r.cursor)) }));
     return;
   }
   setState(sid, s => s.isEarlierLoading ? s : { ...s, isEarlierLoading: true });
@@ -274,7 +281,7 @@ async function loadEarlierInner(sid: string, projectId?: string): Promise<void> 
     // здесь и не нужна: старая проекция — строгий префикс новой; и не безопасна: живая
     // лента может быть длиннее окна). Нерешённые live-only карточки переносятся
     // adoptServerHistory, как при начальном кадре
-    setState(sid, s => ({ ...s, items: adoptServerHistory(applied.items, s.items), isEarlierLoading: false }));
+    setState(sid, s => ({ ...s, items: adoptServerHistory(applied.items, s.items, coversStart(applied.cursor)), isEarlierLoading: false }));
   } catch {
     // Запрос не удался: флаг гасится, окно не тронуто — следующий вызов спросит заново
     clearEarlier();
@@ -558,7 +565,7 @@ function ensureHandler() {
           // Снимок FRESH: resync начался после разрыва, но запрос, летящий с до-разрывных
           // времён, мог быть снят раньше дыры — её закрывает только новый снимок.
           // Склейка loadHistoryOnce сохранена: летящий ждём, параллельного fetch не плодим.
-          const { items, authoritative } = await loadHistoryOnce(sid, s.projectId, true);
+          const { items, authoritative, complete } = await loadHistoryOnce(sid, s.projectId, true);
           if (items.length > 0) {
             setState(sid, prev => ({
               ...prev,
@@ -566,7 +573,7 @@ function ensureHandler() {
               // историей не обгоняет (ответ элемента не добавляет), поэтому гасим точечно
               items: (authoritative || serverHistoryNewer(items, prev.items))
                 // Карточки разрешения, реплеянные при повторном join, в истории нет — переносим
-                ? adoptServerHistory(items, prev.items)
+                ? adoptServerHistory(items, prev.items, complete)
                 : (resolveCardsFromHistory(items, prev.items) ?? prev.items),
             }));
           }
@@ -705,7 +712,7 @@ async function joinAndLoadHistory(sid: string, projectId?: string) {
     // Начальный снимок — FRESH (CP-P0): запрос, начатый ДО открытия (hover-warm), мог быть
     // снят до входа в группу — его снимок не покрывает дыру между ним и живой подпиской.
     // fresh ждёт летящий и берёт следующий; если летящего нет — это обычный одиночный запрос.
-    const { items, authoritative } = await loadHistoryOnce(sid, projectId, true);
+    const { items, authoritative, complete } = await loadHistoryOnce(sid, projectId, true);
     setState(sid, prev => {
       // Сервер — источник истины: используем его данные, если история новее
       // (сверка без live-only элементов — см. serverHistoryNewer). Иначе оставляем
@@ -720,7 +727,7 @@ async function joinAndLoadHistory(sid: string, projectId?: string) {
       return settled({
         // Реплей permission_request из JoinSession пришёл ДО истории — без переноса
         // подмена унесла бы карточку (дефект «карточка разрешения пропадает после F5»)
-        ...prev, items: adoptServerHistory(items, prev.items),
+        ...prev, items: adoptServerHistory(items, prev.items, complete),
         isWaiting: historyTurnFinished(items) ? false : prev.isWaiting,
       });
     });
@@ -762,11 +769,11 @@ export function warmSession(sid: string, projectId?: string, isGroup?: boolean) 
   if (isGroup !== undefined && getState(sid).isGroup !== isGroup)
     setState(sid, prev => ({ ...prev, isGroup }));
   loadHistoryOnce(sid, projectId)
-    .then(({ items }) => {
+    .then(({ items, complete }) => {
       // Прогрев греет холодный чат: подмена без сверки «новее?» (W3 A2). У открытого
       // чата здесь бываёт только локальная перенормировка при смене deriveSpeakers
       // (loadHistory не спрашивает сервер) — она тоже правится без сверки
-      setState(sid, prev => ({ ...prev, items: adoptServerHistory(items, prev.items), isHistoryLoading: false }));
+      setState(sid, prev => ({ ...prev, items: adoptServerHistory(items, prev.items, complete), isHistoryLoading: false }));
       _warmed.add(sid);
       // Прогрев кладёт сессию в стор: если холодных стало больше потолка, выселяем
       // старейшие (иначе наведение по списку копит кучу без ограничения)

@@ -59,8 +59,34 @@ internal sealed class SessionJsonConverter(IServiceProvider services) : JsonConv
             json["isPinned"] = own.IsPinned;
             json["notificationsMuted"] = own.NotificationsMuted;
         }
+        // Стадия и волна штаб-чата (фикс fc375297, ADR-043 I5): REST-снимок несёт
+        // ВЫЧИСЛЕННЫЕ значения — тот же читатель TeamStageReader.Read/ReadWave, что у
+        // live-события team_implement (TeamStateService.BroadcastTeamImplementAsync), но
+        // зовётся через SessionManager.ReadTeamStageWireSnapshot: конвертер — root-тип и в
+        // вертикаль Services.Team напрямую не ходит (сторож границ корня). Хранимого поля
+        // Stage нет (I5), поэтому снимок считается из фазы и сырых фактов. Без SessionManager
+        // поля пропускаются: фронт откатится на фолбэк 'idle', как до правки.
+        if (value.TeamImplement is { } team && json["teamImplement"] is JsonObject teamNode)
+            WriteTeamStage(value.Id, team, teamNode);
         foreach (var field in ServerOnlyFields) json.Remove(field);
         json.WriteTo(writer);
+    }
+
+    // Дописывает в узел teamImplement вычисленную стадию (wire-токен проекции) и номер
+    // волны с плановым числом. Вычисление — за SessionManager.ReadTeamStageWireSnapshot:
+    // root-тип не ходит в вертикаль Services.Team напрямую (сторож границ корня), а швы
+    // штаба (ITeamHistoryStore/ITeamRunState) видны вертикали, не конвертеру; новых швов
+    // не заведено (ADR-043 I7). Внутри SessionManager зовётся тот же TeamStageReader, что
+    // у всех прочих точек чтения стадии.
+    private void WriteTeamStage(string sessionId, SessionTeamImplement team, JsonObject teamNode)
+    {
+        // Лениво, как ITaskLookup: конвертер создаётся раньше сборки контейнера.
+        var staff = services.GetService(typeof(SessionManager)) as SessionManager;
+        if (staff is null) return;
+        var snapshot = staff.ReadTeamStageWireSnapshot(sessionId, team);
+        teamNode["stage"] = snapshot.Stage;
+        teamNode["waveNumber"] = snapshot.WaveNumber;
+        teamNode["plannedWaves"] = snapshot.PlannedWaves;
     }
 
     // Серверная кухня: в sessions.json живёт, на фронт не едет. Фронтовый тип Session этих
@@ -100,3 +126,9 @@ internal sealed class SessionJsonOptionsSetup(IServiceProvider services) : IConf
     public void Configure(JsonOptions options) =>
         options.JsonSerializerOptions.Converters.Add(new SessionJsonConverter(services));
 }
+
+// Снимок вычисленной стадии и волны штаб-чата для узла teamImplement на wire. Возвращается
+// SessionManager.ReadTeamStageWireSnapshot: вычисление (TeamStageReader) живёт в вертикали
+// Services.Team, а конвертер — root-тип и в вертикаль не ходит (сторож границ корня).
+// Стадия уже приведена к wire-токену (ToWireToken) — конвертер пишет её как есть.
+internal sealed record TeamStageWireSnapshot(string Stage, int WaveNumber, int PlannedWaves);

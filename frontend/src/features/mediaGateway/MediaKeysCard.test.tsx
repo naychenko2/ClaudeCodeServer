@@ -80,13 +80,13 @@ const inst = (over: Partial<MediaGatewayInstallation> = {}): MediaGatewayInstall
 
 const mounted: { root: ReturnType<typeof createRoot>; host: HTMLElement }[] = [];
 
-async function renderCard() {
+async function renderCard(isMobile = false) {
   const host = doc.createElement('div');
   doc.getElementById('root')!.appendChild(host);
   const root = createRoot(host);
   mounted.push({ root, host });
   await act(async () => {
-    root.render(createElement(MediaKeysCard, { isMobile: false }));
+    root.render(createElement(MediaKeysCard, { isMobile }));
   });
   await act(async () => { await Promise.resolve(); });
   return host;
@@ -116,7 +116,7 @@ async function click(el: HTMLElement) {
 async function typeIn(el: HTMLElement, value: string) {
   const desc = Object.getOwnPropertyDescriptor(
     (win as unknown as { HTMLInputElement: { prototype: object } }).HTMLInputElement.prototype, 'value');
-  if (desc?.set) desc.set.call(el, value); else el.value = value;
+  if (desc?.set) desc.set.call(el, value); else (el as HTMLInputElement).value = value;
   await act(async () => { el.dispatchEvent(new win.Event('input', { bubbles: true })); });
 }
 
@@ -199,7 +199,7 @@ describe('рендер блока и состояний', () => {
 
   it('старая запись без метки: маска «mgw_…» с пояснением', async () => {
     m.list.mockResolvedValue([inst({ prefix: null })]);
-    const host = await renderCard();
+    await renderCard();
     await click(rowHead('i1'));
     const text = doc.querySelector('[data-testid="mgk-row-i1"]')!.textContent ?? '';
     expect(text).toContain('mgw_…');
@@ -214,6 +214,21 @@ describe('рендер блока и состояний', () => {
     await click(rowHead('i2'));
     expect(doc.querySelector('#mgk-body-i1'), 'первый закрылся').toBeNull();
     expect(doc.querySelector('#mgk-body-i2')).toBeTruthy();
+  });
+
+  it('мобилка 390: рендер не падает, ключевые элементы видны', async () => {
+    m.list.mockResolvedValue([inst()]);
+    const host = await renderCard(true);
+    const text = host.textContent ?? '';
+    expect(text).toContain('Ключи медиа');
+    expect(text).toContain('Стенд RR · Selectel');
+    expect(text).toContain('412');
+    // Раскрытие на мобилке: лимиты и действия на месте
+    await click(rowHead('i1'));
+    const row = doc.querySelector('[data-testid="mgk-row-i1"]')!;
+    expect(row.textContent ?? '').toContain('Лимиты');
+    expect(row.querySelector('[data-testid="mgk-check-i1"]')).toBeTruthy();
+    expect(row.querySelector('[data-testid="mgk-revoke-i1"]')).toBeTruthy();
   });
 });
 
@@ -452,5 +467,21 @@ describe('проверка связи', () => {
     await act(async () => { await Promise.resolve(); });
     const text = doc.querySelector('[data-testid="mgk-check-result"]')!.textContent ?? '';
     expect(text).toContain('медиа-сервер недоступен');
+  });
+
+  it('лимит частоты (429): связь есть, повторите через N с', async () => {
+    m.list.mockResolvedValue([inst()]);
+    m.check.mockResolvedValue({
+      ok: false, mode: 'gateway', gatewayUrl: 'https://gw.example',
+      reason: 'лимит частоты шлюза', retryAfterSeconds: 42,
+    });
+    await renderCard();
+    await click(rowHead('i1'));
+    await click(btnById('mgk-check-i1') as HTMLElement);
+    await act(async () => { await Promise.resolve(); });
+    const text = doc.querySelector('[data-testid="mgk-check-result"]')!.textContent ?? '';
+    expect(text).toContain('Связь есть');
+    expect(text).toContain('лимит частоты');
+    expect(text).toContain('повторите через 42 с');
   });
 });

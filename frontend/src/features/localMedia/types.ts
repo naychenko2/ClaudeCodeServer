@@ -28,7 +28,9 @@ export interface LocalMediaCheckResult {
   ok: boolean;
   mode: string;
   gatewayUrl: string;
-  // Только при ok:true: версия протокола шлюза и каталог
+  // Версия протокола шлюза и каталог: при ok:true — штатно; §Д2 — шлюз может ответить
+  // и при лежащем движке (ok:false, reason «Шлюз ответил, но движок медиа недоступен»),
+  // тогда version/models уже есть: связь видна, движок нет
   version?: string;
   models?: string[];
   ops?: string[];
@@ -39,10 +41,6 @@ export interface LocalMediaCheckResult {
   // Только при ok:false и лимите частоты (429 rate_limited): через сколько секунд повторять.
   // Шлюз при этом ответил — связь есть, дело в окне запросов, а не в сети
   retryAfterSeconds?: number;
-  // §Д2: готовность движка — отдельный факт. Шлюз может ответить при лежащем движке:
-  // тогда ok:false, engineOnline:false, reason «Шлюз ответил, но движок медиа недоступен»,
-  // а version/models уже есть — связь видна. У «лёгкого» шлюза (исключение) version нет
-  engineOnline?: boolean;
   // Время круга проверки в миллисекундах — есть у любого исхода, включая отказ
   latencyMs?: number;
 }

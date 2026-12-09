@@ -130,21 +130,27 @@ function StatTile({ value, label }: { value: string; label: string }) {
   );
 }
 
-// Строка результата «Проверить связь»: точка + текст. Три исхода (§Д2):
-// движок готов — успех; шлюз ответил, движок лёг (version есть) — warning;
-// шлюз не ответил — danger с причиной. Задержка показывается, когда ручка её отдала
+// Строка результата «Проверить связь»: точка + текст. Исходы (§Д2): движок готов — успех;
+// шлюз ответил, движок лёг (version есть) — warning; лимит частоты (429) — warning
+// «связь есть, повторите через N с»; шлюз не ответил — danger с причиной.
+// Задержка показывается, когда ручка её отдала
 function CheckResultLine({ result }: { result: LocalMediaCheckResult }) {
   const latency = result.latencyMs != null ? ` · ${result.latencyMs} мс` : '';
   const ok = result.ok;
+  // 429 rate_limited: шлюз ответил — связь есть, дело в окне запросов, а не в сети
+  const rateLimited = !ok && result.retryAfterSeconds != null;
   // Шлюз ответил, но движок лёг: version/models уже пришли — связь видна, движок нет
-  const warn = !ok && result.version != null;
-  const color = ok ? C.successText : warn ? C.warningText : C.dangerText;
-  const dot = ok ? C.success : warn ? C.warning : C.danger;
+  const warn = !rateLimited && !ok && result.version != null;
+  const soft = warn || rateLimited;
+  const color = ok ? C.successText : soft ? C.warningText : C.dangerText;
+  const dot = ok ? C.success : soft ? C.warning : C.danger;
   const text = ok
     ? `Шлюз отвечает${result.version ? ` · протокол v${result.version}` : ''} · движок в работе${latency}`
-    : warn
-      ? `Шлюз на связи · движок не отвечает${latency}`
-      : `${result.reason ?? 'Медиа-сервер недоступен'}${latency}`;
+    : rateLimited
+      ? `Связь есть · лимит частоты — повторите через ${result.retryAfterSeconds} с${latency}`
+      : warn
+        ? `Шлюз на связи · движок не отвечает${latency}`
+        : `${result.reason ?? 'Медиа-сервер недоступен'}${latency}`;
   return (
     <div data-testid="mgk-check-result" style={{
       display: 'flex', alignItems: 'center', gap: 6, marginTop: SP.sm,
@@ -253,7 +259,7 @@ function MediaKeyRow({ inst, open, isMobile, onToggle, onRevoke, onUpdated }: {
         style={{
           position: 'relative', display: 'block', width: '100%', textAlign: 'left',
           border: 'none', background: 'transparent', color: 'inherit', font: 'inherit',
-          padding: isMobile ? '10px 34px 10px 12px' : '10px 34px 10px 12px',
+          padding: '10px 34px 10px 12px',
           minHeight: 44, cursor: 'pointer', boxSizing: 'border-box',
         }}
       >

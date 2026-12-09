@@ -247,6 +247,66 @@ describe('ContextRowView: тап-цель крестика объекта (де�
   });
 });
 
+// Хвост QA-5 (карточка 849bcfe3): чипы строки контекста были 28 px высотой (git-чип 34×28,
+// чип объекта 108×28) — малые цели для пальца (порог ui_probe — 40). Тап-зона расширена
+// внешним слоем RowChip: box наружного span 40×≥40 с отрицательным margin (footprint в ряду
+// прежний — 28), визуальный чип остаётся 28 во внутреннем слое. Неинтерактивные чипы
+// (реф-пилюля без onClick) не расширяются — они не тап-цели.
+// Мутация: вернуть RowChip одиночный span без тап-слоя — кейсы краснеют.
+describe('ContextRowView: тап-цель чипов строки контекста (хвост QA-5)', () => {
+  const chipTag = (h: string, kind: string): string => {
+    const tag = (h.match(/<span\b[^>]*>/g) ?? []).find(t => t.includes(`data-chip="${kind}"`));
+    expect(tag, `чип ${kind} не найден в разметке`).toBeTruthy();
+    return tag!;
+  };
+  const styleOf = (tag: string): string => {
+    const m = /style="([^"]*)"/.exec(tag);
+    expect(m, 'у чипа нет style').toBeTruthy();
+    return m![1];
+  };
+  const num = (style: string, prop: string) =>
+    Number(new RegExp(`(?:^|;)${prop}:(-?[\\d.]+)px`).exec(style)?.[1] ?? 0);
+  // Внутренний слой тап-зоны — первый span после наружного box чипа
+  const innerStyleOf = (h: string, kind: string): string => {
+    const tag = chipTag(h, kind);
+    const inner = /<span\b[^>]*style="([^"]*)"/.exec(h.slice(h.indexOf(tag) + tag.length));
+    expect(inner, `у чипа ${kind} нет внутреннего слоя`).toBeTruthy();
+    return inner![1];
+  };
+
+  it('телефон, git-чип: тап-зона ≥ 40×40 при визуальной высоте 28 и footprint прежнем', () => {
+    const h = html(props({ isMobile: true, width: 342 }));
+    const style = styleOf(chipTag(h, 'git'));
+    expect(num(style, 'height'), `высота тап-зоны git-чипа ${num(style, 'height')}`).toBeGreaterThanOrEqual(40);
+    expect(num(style, 'min-width'), `ширина тап-зоны git-чипа ${num(style, 'min-width')}`).toBeGreaterThanOrEqual(40);
+    // Footprint в ряду прежний: отрицательный margin компенсирует расширение (6 по вертикали, 3 по горизонтали)
+    expect(style).toContain('margin:-6px -3px');
+    // Визуальный чип остался 28 — его несёт внутренний слой
+    expect(num(innerStyleOf(h, 'git'), 'height')).toBe(28);
+  });
+
+  it('телефон, чип объекта: тап-зона ≥ 40×40 при визуальной высоте 28', () => {
+    const h = html(props({ isMobile: true, width: 342, onOpenPrimary: () => {} }));
+    const style = styleOf(chipTag(h, 'primary'));
+    expect(num(style, 'height'), `высота тап-зоны чипа объекта ${num(style, 'height')}`).toBeGreaterThanOrEqual(40);
+    expect(num(style, 'min-width'), `ширина тап-зоны чипа объекта ${num(style, 'min-width')}`).toBeGreaterThanOrEqual(40);
+    expect(style).toContain('margin:-6px -3px');
+    expect(num(innerStyleOf(h, 'primary'), 'height')).toBe(28);
+  });
+
+  it('чип «Чем» на телефоне: тап-зона ≥ 40×40', () => {
+    const style = styleOf(chipTag(html(props({ isMobile: true, width: 342, exec })), 'exec'));
+    expect(num(style, 'height')).toBeGreaterThanOrEqual(40);
+    expect(num(style, 'min-width')).toBeGreaterThanOrEqual(40);
+  });
+
+  it('неинтерактивный чип (референс без onClick) не расширяется: высота прежняя 28', () => {
+    const style = styleOf(chipTag(html(props({ isMobile: true, width: 342, refs: [ref('r1')] })), 'ref'));
+    expect(num(style, 'height')).toBe(28);
+    expect(style).not.toContain('margin:-6px');
+  });
+});
+
 // Проводка «неактивный вид → плашка» (хвост b39c753a, п. 2a): dimmedKindItem (проводка, та же,
 // что зовёт ContextRow) подставляет в объект текст причины вместо label, гасит версию и ставит
 // missing; вью по missing гасит чип (RowChip: opacity) и по label строит и текст, и title.

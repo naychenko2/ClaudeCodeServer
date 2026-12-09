@@ -48,6 +48,11 @@ public class OpenAiReasoningChunkFilterTests
         return result;
     }
 
+    // Текст узла для сравнения полей события: JSON null в System.Text.Json.Nodes —
+    // это C# null-ссылка, поэтому сравнение null-безопасное (null == отсутствующее
+    // свойство == null-значение — для данной фикстуры это одно и то же состояние).
+    private static string? JsonText(JsonNode? node) => node?.ToJsonString();
+
     // Есть ли в событии delta со строковым reasoning.
     private static bool EventHasDeltaReasoning(string eventText)
     {
@@ -74,6 +79,11 @@ public class OpenAiReasoningChunkFilterTests
     //     Мутация: в AddReasoningContent не проверять ContainsKey("reasoning_content")
     //     не краснит этот тест; краснит тест (3). Мутация: не добавлять поле, а
     //     перезаписывать reasoning → тест краснеет на слиянии значений.
+    //     Ключевые поля события (id, model, finish_reason, logprobs, token_ids)
+    //     сверяются с входными: пересборка добавляет только reasoning_content.
+    //     Мутация: в AddReasoningContent подменять choice["token_ids"] (JsonValue.Create(42))
+    //     → проверка token_ids краснеет. УДАЛЕНИЕ поля не краснит: token_ids в фикстуре —
+    //     JSON null (C# null-ссылка), удалённое свойство неотличимо от null-значения.
     [Fact]
     public void Fixture_Stream_DeltaReasoning_DuplicatedIntoReasoningContent()
     {
@@ -94,10 +104,21 @@ public class OpenAiReasoningChunkFilterTests
                 continue;
             }
             rewritten++;
-            foreach (var payload in DataPayloads(outEvents[i]))
+            var outPayloads = DataPayloads(outEvents[i]);
+            var inPayloads = DataPayloads(inEvents[i]);
+            outPayloads.Count.Should().Be(inPayloads.Count,
+                "пересборка не добавляет и не убирает data-строк");
+            for (var p = 0; p < outPayloads.Count; p++)
             {
-                var obj = JsonNode.Parse(payload)!.AsObject();
-                foreach (var choice in obj["choices"]!.AsArray().OfType<JsonObject>())
+                var obj = JsonNode.Parse(outPayloads[p])!.AsObject();
+                var input = JsonNode.Parse(inPayloads[p])!.AsObject();
+                obj["id"]!.ToJsonString().Should().Be(input["id"]!.ToJsonString(),
+                    "id сохранён после пересборки");
+                obj["model"]!.ToJsonString().Should().Be(input["model"]!.ToJsonString(),
+                    "model сохранён после пересборки");
+                var outChoices = obj["choices"]!.AsArray().OfType<JsonObject>().ToList();
+                var inChoices = input["choices"]!.AsArray().OfType<JsonObject>().ToList();
+                foreach (var choice in outChoices)
                 {
                     var delta = choice["delta"]!.AsObject();
                     var reasoning = delta["reasoning"]!.GetValue<string>();
@@ -106,6 +127,10 @@ public class OpenAiReasoningChunkFilterTests
                     delta["reasoning_content"]!.GetValue<string>().Should().Be(reasoning,
                         "reasoning_content дублирует reasoning");
                 }
+                for (var c = 0; c < outChoices.Count; c++)
+                    foreach (var field in new[] { "finish_reason", "logprobs", "token_ids" })
+                        JsonText(outChoices[c][field]).Should().Be(JsonText(inChoices[c][field]),
+                            $"{field} сохранён после пересборки");
             }
         }
         rewritten.Should().BeGreaterThan(0, "в фикстуре живого движка есть события с delta.reasoning");

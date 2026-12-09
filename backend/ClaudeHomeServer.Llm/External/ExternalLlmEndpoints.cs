@@ -399,10 +399,12 @@ public static class ExternalLlmEndpoints
     private static void NormalizeThinking(JsonObject obj, int maxOutputTokens)
     {
         // 1) Поле thinking удаляется всегда (и enabled, и disabled): движок его
-        //    не использует, а валидатор бюджета рождает 400.
+        //    не использует, а валидатор бюджета рождает 400. type/budget_tokens
+        //    читаются ДО удаления — пока узел ещё привязан к телу.
         var thinking = obj["thinking"] as JsonObject;
-        obj.Remove("thinking");
         var type = thinking?["type"] is JsonValue tv && tv.TryGetValue<string>(out var t) ? t : null;
+        var budget = thinking?["budget_tokens"] is JsonValue bv && TryReadNumber(bv, out var b) ? b : (double?)null;
+        obj.Remove("thinking");
 
         // 2) Включаем размышление в chat_template_kwargs. Клиентское значение
         //    enable_thinking не перетираем НИКОГДА — это его выбор.
@@ -417,9 +419,8 @@ public static class ExternalLlmEndpoints
                 ctk["enable_thinking"] = type == "enabled";
         }
 
-        // Пустой chat_template_kwargs движку не отправляем.
-        if (obj["chat_template_kwargs"] is JsonObject empty && empty.Count == 0)
-            obj.Remove("chat_template_kwargs");
+        // Наши правки не оставляют chat_template_kwargs пустым: создав его, мы всегда
+        // дописываем enable_thinking. Клиентский {} не трогаем — это его тело, не наше.
 
         // 3) Потолок — только при эффективном enable_thinking == true.
         if (obj["chat_template_kwargs"] is not JsonObject kwargs
@@ -439,10 +440,10 @@ public static class ExternalLlmEndpoints
             obj["max_tokens"] = maxOutputTokens;
             return;
         }
-        if (thinking?["budget_tokens"] is JsonValue bv && TryReadNumber(bv, out var budget))
+        if (budget is double budgetValue)
             // min(потолок, max(текущий, бюджет + 1024)): ответу гарантированы 1024
             // токена за бюджетом размышления, но не выше потолка движка.
-            obj[currentName!] = (int)Math.Min(maxOutputTokens, Math.Max(current.Value, budget + 1024));
+            obj[currentName!] = (int)Math.Min(maxOutputTokens, Math.Max(current.Value, budgetValue + 1024));
         // Бюджета нет — действует только правило «отсутствует → MaxOutputTokens».
     }
 

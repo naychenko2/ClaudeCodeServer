@@ -182,6 +182,32 @@ public sealed class ExternalLlmThinkingTests : IClassFixture<ExternalLlmThinking
             "эффективный enable_thinking=true — потолок применяется даже без поля thinking");
     }
 
+    // Клиентский пустой chat_template_kwargs={} без поля thinking не трогается
+    // (минор R-S2): фасад создаёт kwargs только под свои правки и, создав, всегда
+    // дописывает enable_thinking — опустевших после него не остаётся, а чужой {}
+    // не наше дело.
+    // Мутация: вернуть безусловное удаление пустого chat_template_kwargs → покраснеет.
+    [Fact]
+    public async Task ПустойKwargs_БезThinking_НеТрогается()
+    {
+        _host.Upstream.Reset();
+        var (key, _, _) = await IssueKeyAsync("пустые-kwargs");
+
+        var resp = await _client.SendAsync(FacadeRequest("/ext/llm/v1/messages", key, new
+        {
+            model = Model,
+            messages = Array.Empty<object>(),
+            chat_template_kwargs = new { },
+        }));
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var sent = SentBody();
+        sent.ContainsKey("chat_template_kwargs").Should().BeTrue(
+            "клиентский пустой chat_template_kwargs фасадом не удаляется");
+        sent["chat_template_kwargs"]!.AsObject().Count.Should().Be(0,
+            "пустой объект доезжает до движка как есть");
+    }
+
     // ─── Вспомогательное ─────────────────────────────────────────────────────────────
 
     private JsonObject SentBody()

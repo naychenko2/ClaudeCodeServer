@@ -12,11 +12,12 @@
 //
 // Завершение скана ждётся по признаку, НЕ зависящему от приоритета строки
 // статуса: статусная строка перестаёт показывать «Идёт скан». Сама строка
-// «Скан завершён» видна только когда над ней нет предупреждений — активная
-// пауза или диск ниже порога важнее (format.ts statusLine, хвост R-S16-м):
-// в тесте 1 она проверяется условно — по состоянию стенда, прочитанному через
-// API до сценария. Сценарии написаны как код, но НЕ запускаются исполнителем
-// шага: e2e гоняет Вера на дев-стенде.
+// «Скан завершён» видна только когда над ней нет предупреждений и режимных
+// строк (format.ts statusLine, хвосты R-S16-м): в обоих тестах снимок
+// нормализуется роут-моком GET перед ответом скана (без паузы, без порога,
+// режим On), поэтому ожидание завершения безусловное и не зависит от состояния
+// стенда в момент сценария. Спек запускается исполнителем шага и ревьюером
+// на дев-стенде; в приёмке прогоняет Вера.
 import { expect, test, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test';
 import { api, collectConsoleErrors, login, type Api } from './helpers';
 
@@ -24,10 +25,11 @@ const BASE = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:5642';
 
 // Сетевой шум стенда, не относящийся к панели (тот же фильтр, что в v2-спеке):
 // 503 от ручек без локальной инфраструктуры, сбои внешних ресурсов (QUIC, смена
-// сети, таймауты) и разрывы SignalR при перезагрузках страницы. Панельные ручки
-// дают 200; сбой панельной ручки панель покажет баннером ошибки, ассерты поймают
+// сети, таймауты) и разрывы SignalR при перезагрузках страницы. 503 панельных
+// ручек (/api/admin/hygiene*) НЕ глушится (хвост R-S16-м-2): сбой панельной
+// ручки — дефект, который должны поймать ассерты, а не фильтр
 const uiErrs = (errs: string[]): string[] =>
-  errs.filter(e => !e.includes('503')
+  errs.filter(e => !(e.includes('503') && !e.includes('/api/admin/hygiene'))
     && !/net::ERR_(QUIC_|NETWORK_CHANGED|TIMED_OUT|CONNECTION_RESET|INTERNET_DISCONNECTED)/.test(e)
     && !e.includes('Failed to complete negotiation with the server')
     && !e.includes('Failed to start the connection'));
@@ -106,14 +108,6 @@ test('S16: загруженная панель — прогресс скана �
   const page = shared;
   const errs = collectConsoleErrors(page);
 
-  // Состояние стенда читается через API ДО сценария: активная пауза или диск
-  // ниже порога — предупреждение ВАЖНЕЕ строки «Скан завершён» (format.ts
-  // statusLine: пауза > порог диска > завершённый скан). От него зависит,
-  // какая строка ожидается после завершения.
-  const st = await client.get<{ pauseUntil?: string | null; disk?: { belowThreshold?: boolean } | null }>('/api/admin/hygiene');
-  const paused = !!st.pauseUntil && new Date(st.pauseUntil).getTime() > Date.now();
-  const warnAbove = paused || !!st.disk?.belowThreshold;
-
   // Ответ POST /scan удерживается до сигнала: скан «идёт» все нужные секунды
   let releaseScan!: () => void;
   const gate = new Promise<void>(res => { releaseScan = res; });
@@ -158,22 +152,36 @@ test('S16: загруженная панель — прогресс скана �
   // Путь относительный: абсолютный каталог чужого worktree на стенде Веры может отсутствовать
   await page.screenshot({ path: 'test-results/qa-hygiene/s16-remount-running.png' });
 
+  // До ответа скана GET переключён на нормализованное живое тело: без паузы,
+  // без порога, режим On (хвост R-S16-м-1: предупреждения и режимные строки
+  // важнее «Скан завершён»). Панель после завершения перечитывает снимок
+  // (fetchSnapshot в сторе), поэтому ожидание безусловное: чтение состояния
+  // стенда до сценария флак — пауза могла истечь или диск пересечь порог
+  // между чтением и завершением (хвост R-S16-м-3)
+  await page.route('**/api/admin/hygiene', async route => {
+    const resp = await route.fetch();
+    const body = await resp.json() as Record<string, unknown>;
+    const disk = body.disk as Record<string, unknown> | null;
+    if (disk) disk.belowThreshold = false;
+    body.pauseUntil = null;
+    body.mode = 'On';
+    await route.fulfill({ response: resp, body: JSON.stringify(body) });
+  });
+
   // Сервер ответил: стор в done. Завершение ждётся по признаку, НЕ зависящему
-  // от приоритета: строка статуса больше не показывает «Идёт скан». Строка
-  // «Скан завершён» сама по себе видна не всегда — при активной паузе или
-  // диске ниже порога предупреждение важнее (хвост R-S16-м), поэтому проверка
-  // условная: по состоянию стенда, прочитанному до сценария.
+  // от приоритета: строка статуса больше не показывает «Идёт скан»
   releaseScan();
   await expect(status, 'скан больше не идёт').not.toContainText('Идёт скан', { timeout: 30000 });
-  if (warnAbove) {
-    await expect(status, 'предупреждение важнее «Скан завершён»')
-      .toContainText(paused ? /Пауза до/ : /Свободно ниже порога/, { timeout: 10000 });
-  } else {
-    await expect(status, 'скан завершён').toContainText(/Скан завершён в \d{2}:\d{2}/, { timeout: 30000 });
-  }
+  await expect(status, 'скан завершён').toContainText(/Скан завершён в \d{2}:\d{2}/, { timeout: 30000 });
   await expect(page.getByTestId('hygiene-nums'), 'свежий снимок показан').toBeVisible();
+  // «Свободно» сверено с API (хвост R-S16-м-4): одной видимости hygiene-nums
+  // мало — регрессию «показан старый непустой снимок» она не поймает
+  const fresh = await client.get<{ disk?: { freeBytes?: number } | null }>('/api/admin/hygiene');
+  const freeGb = Math.round((fresh.disk?.freeBytes ?? 0) / 1024 ** 3);
+  await expect(page.getByTestId('hygiene-free-value'), '«Свободно» совпадает с API').toHaveText(`${freeGb} ГБ`);
   await page.screenshot({ path: 'test-results/qa-hygiene/s16-done.png' });
 
+  await page.unroute('**/api/admin/hygiene');
   await page.unroute('**/api/admin/hygiene/scan');
   expect(uiErrs(errs).filter(e => !e.includes('409')), 'нет ошибок консоли').toEqual([]);
 });
@@ -221,9 +229,10 @@ test('S16: EmptyState — скан из пустого состояния пер
   const status = page.getByTestId('hygiene-status');
   await expect(status, 'после перемонтирования скан ещё «идёт»').toContainText(/Идёт скан, начат в \d{2}:\d{2} · прошло \d+ (с|мин)/, { timeout: 10000 });
 
-  // GET переключён на живое тело с диском БЕЗ порога и без паузы: после
-  // завершения скана панель перечитывает снимок (fetchSnapshot в сторе), и
-  // строка «Скан завершён» детерминированна — не зависит от порога стенда.
+  // GET переключён на нормализованное живое тело: без порога, без паузы,
+  // режим On (хвост R-S16-м-1: предупреждения и режимные строки важнее
+  // «Скан завершён»). После завершения скана панель перечитывает снимок
+  // (fetchSnapshot в сторе), и строка «Скан завершён» детерминированна.
   // До переключения моком остаётся null: перемонтирование выше шло с ним.
   await page.unroute('**/api/admin/hygiene');
   await page.route('**/api/admin/hygiene', async route => {
@@ -232,6 +241,7 @@ test('S16: EmptyState — скан из пустого состояния пер
     const disk = body.disk as Record<string, unknown> | null;
     if (disk) disk.belowThreshold = false;
     body.pauseUntil = null;
+    body.mode = 'On';
     await route.fulfill({ response: resp, body: JSON.stringify(body) });
   });
 
@@ -239,6 +249,11 @@ test('S16: EmptyState — скан из пустого состояния пер
   await expect(status, 'скан больше не идёт').not.toContainText('Идёт скан', { timeout: 30000 });
   await expect(status, 'скан завершён').toContainText(/Скан завершён в \d{2}:\d{2}/, { timeout: 30000 });
   await expect(page.getByTestId('hygiene-nums'), 'свежий снимок показан').toBeVisible();
+  // «Свободно» сверено с API (хвост R-S16-м-4): видимость hygiene-nums не
+  // ловит показ старого непустого снимка
+  const fresh = await client.get<{ disk?: { freeBytes?: number } | null }>('/api/admin/hygiene');
+  const freeGb = Math.round((fresh.disk?.freeBytes ?? 0) / 1024 ** 3);
+  await expect(page.getByTestId('hygiene-free-value'), '«Свободно» совпадает с API').toHaveText(`${freeGb} ГБ`);
 
   await page.unroute('**/api/admin/hygiene');
   await page.unroute('**/api/admin/hygiene/scan');

@@ -83,9 +83,13 @@ vi.mock('../ui', () => ({
   ModalActions: () => null,
   TextField: (p: { value: string; placeholder?: string }) =>
     createElement('input', { value: p.value, placeholder: p.placeholder, onChange: () => {}, 'data-testid': 'search-field' }),
-  IconButton: (p: { title?: string; disabled?: boolean; onClick?: () => void; children?: React.ReactNode }) =>
+  // isMobile прокидывается в data-атрибут: реальный IconButton по нему берёт
+  // бокс max(размер, TB.iconHitMobile=40) (ui/IconButton.tsx:85) — так тест
+  // проверяет, что вызывающая сторона просит тач-цель 40
+  IconButton: (p: { title?: string; disabled?: boolean; isMobile?: boolean; onClick?: () => void; children?: React.ReactNode }) =>
     createElement('button', {
       title: p.title, disabled: p.disabled, onClick: p.onClick,
+      'data-is-mobile': p.isMobile ? 'true' : undefined,
       'data-testid': p.title === 'На уровень вверх' ? 'up-btn' : undefined,
     }, p.children),
   Button: (p: { onClick?: () => void; children?: React.ReactNode }) => createElement('button', { onClick: p.onClick }, p.children),
@@ -157,5 +161,52 @@ describe('мобильный проход по папкам (П4)', () => {
     expect(upBtn()!.disabled).toBe(true);
     // Поиск файла — постоянное поле на мобиле
     expect(doc.querySelector('[data-testid="search-field"]')).toBeTruthy();
+  });
+});
+
+// Р-5 (фича b1bbcf43, stepRef Р-5): заголовок и крошка в теле шторки, строка
+// 56 одной строкой. Мутация «вернуть перенос имени» (whiteSpace: normal +
+// wordBreak: break-all в имени строки) краснит кейс про длинное имя.
+describe('Р-5: заголовок, крошка, строка 56', () => {
+  it('в корне заголовок «Файлы» и крошка «Файлы»; в папке docs крошка «Файлы / docs»; «вверх» — тач-цель 40', async () => {
+    mount();
+    await act(async () => { deferreds[deferreds.length - 1].resolve([dir('docs'), file('readme.md', 100)]); });
+    // Заголовок — PT Serif, FS.xl (18)
+    const title = doc.querySelector('[data-testid="files-sheet-title"]') as HTMLElement | null;
+    expect(title).toBeTruthy();
+    expect(title!.textContent).toBe('Файлы');
+    const titleStyle = title!.getAttribute('style') ?? '';
+    expect(titleStyle).toContain('PT Serif');
+    expect(titleStyle).toContain('font-size:18px');
+    // Крошка в корне — «Файлы»
+    expect(doc.querySelector('[data-testid="files-crumb"]')!.textContent).toBe('Файлы');
+    // Кнопка «вверх» вызвана с isMobile → реальный IconButton берёт бокс 40
+    expect(upBtn()!.getAttribute('data-is-mobile')).toBe('true');
+    // Вход в docs: крошка показывает путь от корня
+    await act(async () => { row('docs')!.click(); });
+    await act(async () => { deferreds[deferreds.length - 1].resolve([file('deep.md', 10)]); });
+    expect(doc.querySelector('[data-testid="files-crumb"]')!.textContent).toBe('Файлы / docs');
+    // Заголовок на месте и внутри папки
+    expect(doc.querySelector('[data-testid="files-sheet-title"]')!.textContent).toBe('Файлы');
+  });
+
+  it('длинное имя — одна строка с ellipsis, высота строки 56, полное имя в title', async () => {
+    mount();
+    const longName = 'очень-длинное-имя-файла-которое-не-должно-переноситься-на-мобильном-проходе.zip';
+    await act(async () => { deferreds[deferreds.length - 1].resolve([file(longName, 2048)]); });
+    const r = row(longName);
+    expect(r).toBeTruthy();
+    // Высота строки прохода — ровно 56, не минимальная
+    expect(r!.getAttribute('style')).toContain('height:56px');
+    // Имя — первый span с title в строке: nowrap + ellipsis, без переноса
+    const nameSpan = r!.querySelector('span[title]') as HTMLElement | null;
+    expect(nameSpan).toBeTruthy();
+    const st = nameSpan!.getAttribute('style') ?? '';
+    expect(st).toContain('white-space:nowrap');
+    expect(st).toContain('text-overflow:ellipsis');
+    expect(st).not.toContain('break-all');
+    expect(st).not.toContain('white-space:normal');
+    // Полное имя — в title
+    expect(nameSpan!.getAttribute('title')).toBe(longName);
   });
 });

@@ -50,6 +50,18 @@ vi.mock('../../lib/signalr', () => ({
   joinUser: async () => {},
 }));
 
+// Захват аргументов useToolbarOverflow (R-Р3х): согласованность «резерв ≥ пола имени»
+// держится на значении reserve, переданном в бюджет полосы. В fakeDom у полосы нет
+// clientWidth — реальный хук выходит рано и видимое число кнопок остаётся count; мок
+// сохраняет это поведение, чтобы не менять результаты соседних кейсов, и копит вызовы.
+const overflowMocks = vi.hoisted(() => ({ calls: [] as { count: number; reserve: number }[] }));
+vi.mock('../../hooks/useToolbarOverflow', () => ({
+  useToolbarOverflow: (opts: { count: number; reserve: number }) => {
+    overflowMocks.calls.push(opts);
+    return opts.count;
+  },
+}));
+
 const project: Project = {
   id: 'p1', name: 'Проект', rootPath: '/home/an/proj',
   createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-02T00:00:00Z',
@@ -87,6 +99,7 @@ let contentSpy: { mockResolvedValue: (v: unknown) => void; mock: { calls: unknow
 function setupMocks() {
   vi.useFakeTimers();
   sigMocks.filesChanged.length = 0;
+  overflowMocks.calls.length = 0;
   const store: Record<string, string> = {};
   (globalThis as any).localStorage = {
     getItem: (k: string) => (k in store ? store[k] : null),
@@ -434,6 +447,23 @@ describe('FileViewer мобильный (хвосты R-P4)', () => {
     expect((name as unknown as { style: { minWidth?: string } }).style.minWidth, 'резерв имени на мобиле').toBe('96px');
     expect(findNodeByAttr(container, 'data-testid', 'file-type-tile'), 'плитка типа на мобиле не нужна').toBeNull();
     expect(findNodeByAttr(container, 'data-testid', 'file-tree-chip'), 'чип «из дерева» сохранён').not.toBeNull();
+  });
+
+  // R-Р3х: резерв useToolbarOverflow на мобиле следует за полом имени. Раньше резерв 90
+  // был МЕНЬШЕ пола 96 — бюджет полосы недозарезервирован на 6 px, и в граничной
+  // конфигурации на 360 то, что хук считал влезшим, вылезало за край. Теперь обе
+  // величины выводятся из одной константы MOBILE_NAME_MIN_WIDTH.
+  // Мутация «вернуть резерв 90» (отдельная константа) → reserve 90 < minWidth 96 → red.
+  it('R-Р3х: резерв шапки useToolbarOverflow не меньше пола имени', async () => {
+    contentSpy!.mockResolvedValue({ content: 'hello world', isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 11 });
+    const { container } = mountViewer(true);
+    await flush();
+    const name = findNodeByAttr(container, 'data-testid', 'file-name');
+    expect(name, 'имя файла в шапке').not.toBeNull();
+    const minWidth = parseFloat((name as unknown as { style: { minWidth: string } }).style.minWidth);
+    const call = overflowMocks.calls.at(-1);
+    expect(call, 'useToolbarOverflow вызван с резервом').toBeTruthy();
+    expect(call!.reserve, 'резерв ≥ полу имени').toBeGreaterThanOrEqual(minWidth);
   });
 
   // R-Z6 минор 2: значение зазора шапки на мобиле закреплено тестом. rowGap на мобиле

@@ -78,6 +78,12 @@ import { ICON_SIZE, ICON_STROKE } from './ui/icons';
 import { MidiEditor } from '../lib/shell-kit';
 import { CenterViewShell } from './CenterViewShell';
 
+// Пол имени файла в шапке на мобиле (К5, макет «Просмотр файла»: имя 90–110 px). Из него
+// же выводится резерв useToolbarOverflow (R-Р3х): резерв меньше пола недозарезервирует
+// бюджет полосы — в граничной конфигурации на 360 то, что хук считал влезшим, вылезает
+// за край. Одна константа — обе величины меняются вместе.
+const MOBILE_NAME_MIN_WIDTH = 96;
+
 const CodeEditor = lazy(() =>
   import('./CodeEditor').then(m => ({ default: m.CodeEditor }))
 );
@@ -1554,12 +1560,15 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
   // Решение принято по макету, без замера 360/390 (замер — за Верой): TB.gap(8) вместо
   // SP.xs(4) даёт минус ≈4 px на каждый зазор шапки (gap CenterViewShell + gap бейджей),
   // т.е. доступная ширина имени уменьшается и многоточие на 360 наступает раньше.
-  // Гарантию держит только nameMinWidth=72 (К5): имя не схлопывается в ноль, но видимая
-  // часть может быть короче, чем при SP.xs.
+  // Гарантию держит пол имени MOBILE_NAME_MIN_WIDTH (96, К5) — он же резерв useToolbarOverflow:
+  // имя не схлопывается в ноль, но видимая часть может быть короче, чем при SP.xs.
   // На десктопе — прежние ступени: tight → SP.xs, иначе TB.gap.
   const rowGap = !isMobile && tier === 'tight' ? SP.xs : TB.gap;
-  // Сколько места держим под имя файла при подсчёте влезающих кнопок
-  const nameReserve = isMobile ? 90 : tier === 'tight' ? 40 : tier === 'narrow' ? 90 : 120;
+  // Сколько места держим под имя файла при подсчёте влезающих кнопок. На мобиле резерв
+  // выводится из пола имени (R-Р3х): отдельная константа 90 была МЕНЬШЕ пола 96 — бюджет
+  // полосы недозарезервирован на 6 px, и то, что хук считал влезшим, вылезало за край.
+  // На десктопе nameMinWidth не задаётся (пол 0), ступени резерва — прежние.
+  const nameReserve = isMobile ? MOBILE_NAME_MIN_WIDTH : tier === 'tight' ? 40 : tier === 'narrow' ? 90 : 120;
   const iconBox = isMobile ? TB.iconHitMobile : TB.iconHitDesktop;
   // Бейджи-чипы (комментарии, diff) на самой узкой ступени не рисуем
   const showChips = isMobile || tier !== 'tight';
@@ -2065,7 +2074,7 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
       // (чипы, вкладки, контролы) несжимаем. Резерв 96 держит имя видимым с многоточием
       // при 360 (аудит 87845a16: ширина имени была 0); прежние 72 резали длинное имя
       // до «очень-дл…». Диапазон макета «Просмотр файла» — 90–110 px.
-      nameMinWidth={isMobile ? 96 : undefined}
+      nameMinWidth={isMobile ? MOBILE_NAME_MIN_WIDTH : undefined}
       leftExtra={
         // ☰ + back/forward (в fixedLeftRef, после close): useToolbarOverflow учитывает их.
         <>

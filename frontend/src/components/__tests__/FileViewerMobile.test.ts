@@ -110,8 +110,18 @@ function teardown() {
   contentSpy = null;
 }
 
-// Ввод в поле «Поиск по файлу»: React держит onChange в reactProps input'а
-function typeInFind(container: unknown, value: string) {
+// Ввод в поле «Поиск по файлу»: React держит onChange в reactProps input'а.
+// Р-4: постоянной строки на мобиле нет — поле открывается тапом по лупе в шапке.
+async function openFind(container: unknown) {
+  if (findNodeByAttr(container as never, 'placeholder', 'Поиск по файлу')) return;
+  const btn = findNodeByAttr(container as never, 'title', 'Поиск по файлу');
+  expect(btn, 'лупа «Поиск по файлу» в шапке').not.toBeNull();
+  const onClick = (reactProps(btn as never) ?? {}) as { onClick?: () => void };
+  await act(async () => { onClick.onClick!(); });
+}
+
+async function typeInFind(container: unknown, value: string) {
+  await openFind(container);
   const input = findNodeByAttr(container as never, 'placeholder', 'Поиск по файлу');
   expect(input, 'поле «Поиск по файлу» на мобиле').not.toBeNull();
   const onChange = (reactProps(input as never) ?? {}) as { onChange?: (e: { target: { value: string } }) => void };
@@ -376,6 +386,8 @@ describe('FileViewer мобильный (хвосты R-P4)', () => {
     contentSpy!.mockResolvedValue({ content: 'hello', isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 5 });
     const { container } = mountViewer(true);
     await flush();
+    // Р-4: поле живёт под тапом по лупе, постоянной строки нет
+    await openFind(container);
     const input = findNodeByAttr(container, 'placeholder', 'Поиск по файлу');
     expect(input, 'поле на месте').not.toBeNull();
     expect((input as { style: Record<string, string> }).style.minHeight, 'мобильное поле: minHeight 44').toBe('44px');
@@ -404,12 +416,13 @@ describe('FileViewer мобильный (хвосты R-P4)', () => {
     expect(text, 'формулировка П4').toContain('он двоичный или слишком большой');
   });
 
-  // К5 (ДР-1, аудит 87845a16): на мобиле [data-testid="file-name"] был шириной 0 px —
-  // трейлинг (чипы и трек вкладок) съедал всё место. Теперь имя держит резерв 72,
-  // плитка типа на мобиле не рисуется, вкладки — кнопкой-меню, чипы на месте.
-  // Мутации: снять nameMinWidth (min-width:0), вернуть FileTypeTile на мобиле,
+  // К5 (ДР-1, аудит 87845a16) + Р-3: на мобиле [data-testid="file-name"] был шириной 0 px —
+  // трейлинг (чипы и трек вкладок) съедал всё место. Резерв поднят до 96 (макет «Просмотр
+  // файла»: имя 90–110 px; прежние 72 резали длинное имя до «очень-дл…»). Плитка типа на
+  // мобиле не рисуется, вкладки — кнопкой-меню, чипы на месте.
+  // Мутации: снять nameMinWidth (min-width:0), вернуть 72, вернуть FileTypeTile на мобиле,
   // вернуть трек вкладок вместо кнопки-меню — каждый кейс краснеет.
-  it('К5: у имени файла на мобиле есть резерв ширины, плитки типа нет, чип дерева на месте', async () => {
+  it('К5/Р-3: у имени файла на мобиле резерв 96 px, плитки типа нет, чип дерева на месте', async () => {
     contentSpy!.mockResolvedValue({
       content: 'hello world', isBinary: false, isImage: false,
       mimeType: 'application/json', fileSize: 11, branch: 'feat/mobile-unified-ui',
@@ -418,7 +431,7 @@ describe('FileViewer мобильный (хвосты R-P4)', () => {
     await flush();
     const name = findNodeByAttr(container, 'data-testid', 'file-name');
     expect(name, 'имя файла в шапке').not.toBeNull();
-    expect((name as unknown as { style: { minWidth?: string } }).style.minWidth, 'резерв имени на мобиле').toBe('72px');
+    expect((name as unknown as { style: { minWidth?: string } }).style.minWidth, 'резерв имени на мобиле').toBe('96px');
     expect(findNodeByAttr(container, 'data-testid', 'file-type-tile'), 'плитка типа на мобиле не нужна').toBeNull();
     expect(findNodeByAttr(container, 'data-testid', 'file-tree-chip'), 'чип «из дерева» сохранён').not.toBeNull();
   });
@@ -453,14 +466,75 @@ describe('FileViewer мобильный (хвосты R-P4)', () => {
   });
 
   // п.6: урезание зафиксировано — у .md на мобиле нет панели «Поиск по файлу»
-  // (осознанно, см. комментарий у mobilePlainCode). Мутация «снять !isMarkdown из
-  // mobilePlainCode» → панель появляется → red.
-  it('п.6: .md на мобиле — панель «Поиск по файлу» не показана (урезание зафиксировано)', async () => {
+  // (осознанно, см. комментарий у mobilePlainCode). Р-4: панель открывается тапом, поэтому
+  // доказывает урезание отсутствие самой лупы в шапке (без неё поле не открыть).
+  // Мутация «снять !isMarkdown из mobilePlainCode» → лупа появляется → red.
+  it('п.6: .md на мобиле — поиска по файлу нет (ни панели, ни лупы)', async () => {
     vi.spyOn(api.docs, 'scope').mockResolvedValue({ docTypes: [] } as never);
     const { container } = mountViewer(true, 'docs/readme.md');
     await flush();
-    // Санити: файл открыт (шапка на месте), но панели поиска нет
+    // Санити: файл открыт (шапка на месте), но поиска по файлу нет
     expect(findNodeByAttr(container, 'data-testid', 'file-name'), 'файл .md открыт').not.toBeNull();
     expect(findNodeByAttr(container, 'placeholder', 'Поиск по файлу'), 'панель поиска для markdown не показана').toBeNull();
+    expect(findNodeByAttr(container, 'title', 'Поиск по файлу'), 'лупы поиска по файлу для markdown нет').toBeNull();
+  });
+
+  // Р-4 (макет «Просмотр файла»): постоянной строки «Поиск по файлу» под шапкой нет —
+  // поле открывается тапом по лупе в шапке и работает как прежде (находит совпадения).
+  // Мутации: вернуть постоянную строку (снять findOpen из условия) → «до тапа поля нет»
+  // краснеет; убрать кнопку-лупу → openFind не находит её → red.
+  it('Р-4: поиск по файлу — лупа в шапке, поле только по тапу', async () => {
+    contentSpy!.mockResolvedValue({ content: 'aaa needle bbb\nneedle needle\n', isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 1 });
+    const { container } = mountViewer(true);
+    await flush();
+    expect(findNodeByAttr(container, 'placeholder', 'Поиск по файлу'), 'до тапа поля нет').toBeNull();
+    await openFind(container);
+    expect(findNodeByAttr(container, 'placeholder', 'Поиск по файлу'), 'по тапу поле появилось').not.toBeNull();
+    await typeInFind(container, 'needle');
+    expect(textNodes(container as never).includes('3'), 'поиск находит 3 совпадения').toBe(true);
+  });
+
+  // Р-4: базовую вкладку «Файл» мобильное меню не рисует, и кнопка вкладок при одной
+  // базовой вкладке не показывается вовсе (раньше это была постоянная кнопка «Вкладка: Файл»).
+  // Мутация «вернуть базовую вкладку в мобильные tabOptions» (снять фильтр) → кнопка есть → red.
+  it('Р-4: одна базовая вкладка — кнопки вкладок на мобиле нет', async () => {
+    contentSpy!.mockResolvedValue({ content: 'hello world', isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 11 });
+    const { container } = mountViewer(true);
+    await flush();
+    expect(findNodeByAttr(container, 'title', 'Вкладка: Файл'), 'кнопки вкладок при одной вкладке нет').toBeNull();
+  });
+
+  // Р-4: есть не-базовая вкладка (Diff) — кнопка вкладок на месте, но в её меню базового
+  // пункта «Файл» нет, а Diff доступен. Мутация «снять фильтр базовых из меню» → 'Файл'
+  // появляется в меню → red.
+  it('Р-4: меню вкладок на мобиле без пункта «Файл», Diff доступен', async () => {
+    (api.files.getDiff as unknown as { mockResolvedValue: (v: unknown) => void })
+      .mockResolvedValue({ diff: 'diff --git a/readme.txt b/readme.txt' });
+    const { container } = mountViewer(true);
+    await flush();
+    const btn = findNodeByAttr(container, 'title', 'Вкладка: Файл');
+    expect(btn, 'кнопка вкладок при наличии Diff').not.toBeNull();
+    const onClick = (reactProps(btn as never) ?? {}) as { onClick?: (e: { currentTarget: { getBoundingClientRect: () => DOMRect } }) => void };
+    await act(async () => {
+      onClick.onClick!({ currentTarget: { getBoundingClientRect: () => ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0 } as DOMRect) } });
+    });
+    // Меню в anchor-режиме уходит порталом в body
+    const body = (globalThis as unknown as { document: { body: unknown } }).document.body;
+    const menuText = textNodes(body as never).join(' ');
+    expect(menuText, 'в меню есть Diff').toContain('Diff');
+    expect(menuText, 'базового пункта «Файл» в меню нет').not.toContain('Файл');
+  });
+
+  // Р-10 (макет «Просмотр файла»): колонка номеров строк 40 с подложкой bgInset.
+  // Мутации: убрать background → red; сменить ширину → red.
+  it('Р-10: номер строки в MobileCodeView — колонка 40 с подложкой', async () => {
+    contentSpy!.mockResolvedValue({ content: 'one\ntwo\nthree', isBinary: false, isImage: false, mimeType: 'text/plain', fileSize: 13 });
+    const { container } = mountViewer(true);
+    await flush();
+    const ln = findNodeByAttr(container, 'data-testid', 'mobile-code-lineno');
+    expect(ln, 'колонка номеров в DOM').not.toBeNull();
+    const style = (ln as unknown as { style: Record<string, string> }).style;
+    expect(style.width, 'ширина колонки номеров').toBe('40px');
+    expect(style.background, 'подложка колонки номеров').toBe('var(--c-bg-inset)');
   });
 });

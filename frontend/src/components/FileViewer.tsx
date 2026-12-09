@@ -702,8 +702,11 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
   const hasUnsavedChanges = editing && editContent !== content;
 
   // Поиск по файлу (П4, screens-project.md «fileview»): запрос и число совпадений
-  // для мобильного просмотра кода; сбрасывается со сменой файла в эффекте загрузки
+  // для мобильного просмотра кода; сбрасывается со сменой файла в эффекте загрузки.
+  // Р-4 (макет «Просмотр файла»): постоянной строки под шапкой нет — поле открывается
+  // по тапу на лупу в шапке (findOpen), гейт той же mobilePlainCode.
   const [fileFind, setFileFind] = useState('');
+  const [findOpen, setFindOpen] = useState(false);
   const findCount = useMemo(() => {
     const q = fileFind.trim().toLowerCase();
     if (!q || !content) return 0;
@@ -816,6 +819,7 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
     versionEtag.current = null;
     setSaveConflict(null);
     setFileFind('');
+    setFindOpen(false);
     const key = `${project.id}\n${filePath}\n${sessionId ?? ''}\n${taskId ?? ''}`;
     contentKey.current = key;
     // sessionId (F2b) / taskId (FS-F1b): якорь чтения — дерево чата или дерево задачи;
@@ -1580,6 +1584,15 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
     ] : []),
   ];
   const showTabs = !loading && !loadError && !isOfficeFile && tabOptions.length > 1;
+  // Р-4 (макет «Просмотр файла»): базовые вкладки («Файл», для HTML и «Код») — это сам
+  // просмотр содержимого, а не переключение на данные; в мобильном меню вкладок их нет,
+  // остаются только не-базовые (Diff, История, Кто менял). Кнопка вкладок на мобиле
+  // появляется, только когда не-базовые есть.
+  const baseTabValues: TabKey[] = htmlSplit ? ['file', 'code'] : ['file'];
+  const mobileTabOptions = tabOptions.filter(o => !baseTabValues.includes(o.value));
+  // Видимость контроля вкладок: на десктопе — прежняя showTabs (трек или tight-меню со
+  // всеми вкладками), на мобиле кнопка есть только при наличии не-базовых вкладок
+  const tabControlVisible = showTabs && (!isMobile || mobileTabOptions.length > 0);
   const activeTabOption = tabOptions.find(o => o.value === tabValue) ?? tabOptions[0];
   const selectTab = (v: TabKey) => {
     if (v === 'code') { setTab('file'); setHtmlTab('code'); return; }
@@ -1962,7 +1975,7 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
   // branch в ответе (FS-F1b): у состояния reason (файла нет ни в одном дереве) имени ветки
   // нет — чип без имени нечего показывать, пустое состояние выше уже объясняет
   const treeChipVisible = showChips && !loading && !loadError && !fromRoot && fileContent?.branch != null;
-  const badgesVisible = commentsChipVisible || diffChipVisible || treeChipVisible || showTabs;
+  const badgesVisible = commentsChipVisible || diffChipVisible || treeChipVisible || tabControlVisible;
 
   // Заметка vault — полноценный NoteView (теги, ✨-связи, перенос, правка через
   // notes-API с переименованием): тот же функционал, что в разделе «Заметки».
@@ -2048,10 +2061,11 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
       }
       nameTitle={filePath}
       nameTestId="file-name"
-      // Мобила (К5): имя и путь — обязательная часть шапки (экран чтения), а трейлинг
-      // (чипы, вкладки, контролы) несжимаем. Резерв 72 держит имя видимым с многоточием
-      // при 360 вместо 0 px (аудит 87845a16: ширина имени была 0).
-      nameMinWidth={isMobile ? 72 : undefined}
+      // Мобила (К5/Р-3): имя и путь — обязательная часть шапки (экран чтения), а трейлинг
+      // (чипы, вкладки, контролы) несжимаем. Резерв 96 держит имя видимым с многоточием
+      // при 360 (аудит 87845a16: ширина имени была 0); прежние 72 резали длинное имя
+      // до «очень-дл…». Диапазон макета «Просмотр файла» — 90–110 px.
+      nameMinWidth={isMobile ? 96 : undefined}
       leftExtra={
         // ☰ + back/forward (в fixedLeftRef, после close): useToolbarOverflow учитывает их.
         <>
@@ -2123,11 +2137,13 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
           </span>
         )}
 
-        {/* Вкладки: Просмотр · Код (HTML) · Diff · История · Кто менял — один трек.
-            Скрыты для Office-файлов и на время загрузки. comfort — с подписями,
-            cozy/narrow — только иконки, tight и мобила — кнопка текущей вкладки + меню
-            (К5: на 360 трек вкладок вместе с чипами съедал имя файла целиком). */}
-        {showTabs && (
+        {/* Вкладки: Просмотр · Код (HTML) · Diff · История · Кто менял. Скрыты для Office-файлов
+            и на время загрузки. comfort — с подписями, cozy/narrow — только иконки, tight и мобила —
+            кнопка текущей вкладки + меню (К5: на 360 трек вкладок вместе с чипами съедал имя файла
+            целиком). Р-4 (макет «Просмотр файла»): в мобильном меню базовой вкладки нет («Файл»/
+            «Просмотр» — сам просмотр, а не переключение на данные); кнопка появляется, только
+            когда есть не-базовые (Diff, История, Кто менял). */}
+        {tabControlVisible && (
           isMobile || tier === 'tight' ? (
             <>
               <ToolbarIconButton
@@ -2140,7 +2156,7 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
               </ToolbarIconButton>
               {tabMenu && (
                 <UiMenu anchor={tabMenu} minWidth={210} maxHeight={240} onClose={() => setTabMenu(null)}>
-                  {tabOptions.map(o => (
+                  {(isMobile ? mobileTabOptions : tabOptions).map(o => (
                     <MenuItem
                       key={o.value}
                       icon={o.icon}
@@ -2176,6 +2192,23 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
         ))}
         {menuItems.length > 0 && (
           <ToolbarOverflowMenu isMobile={isMobile} items={menuItems} title="Ещё" />
+        )}
+
+        {/* Р-4 (макет «Просмотр файла»): поиск по файлу — иконкой в шапке; тап открывает
+            поле под шапкой (findOpen). Гейт той же mobilePlainCode, что у прежней постоянной
+            строки: поиск живёт только в мобильном просмотре кода. Лупа раньше «скопировать
+            путь» — порядок как в макете шапки. */}
+        {isMobile && mobilePlainCode && (
+          <span style={{ display: 'flex', flexShrink: 0 }}>
+            <ToolbarIconButton
+              isMobile
+              active={findOpen}
+              onClick={() => setFindOpen(v => !v)}
+              title="Поиск по файлу"
+            >
+              <Search size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+            </ToolbarIconButton>
+          </span>
         )}
 
         {/* «Скопировать путь» (П4): на мобиле — иконка в шапке рядом с главным действием */}
@@ -2310,7 +2343,7 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
           <ChevronRight size={14} strokeWidth={ICON_STROKE} style={{ color: C.textMuted, flexShrink: 0 }} />
         </button>
       )}
-      {mobilePlainCode && (
+      {mobilePlainCode && findOpen && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 12px', borderBottom: `1px solid ${C.border}`, flexShrink: 0 }}>
           <Search size={14} strokeWidth={ICON_STROKE} style={{ color: C.textMuted, flexShrink: 0 }} />
           {/* Хвост R-P4 п.1 — принято как факт: цель 44, а не 40. Мобильный TextField
@@ -3150,7 +3183,12 @@ function MobileCodeView({ content, query }: { content: string; query: string }) 
         const lineNo = windowStart + i;
         return (
           <div key={lineNo} style={{ display: 'flex', alignItems: 'flex-start' }}>
-            <span style={{ width: 40, flexShrink: 0, textAlign: 'right', paddingRight: 8, color: C.textMuted, userSelect: 'none' }}>{lineNo + 1}</span>
+            {/* Р-10 (макет «Просмотр файла»): колонка номеров 40 с подложкой bgInset —
+                без неё номера сливались с кодом. data-testid — для замера ширины/фона. */}
+            <span
+              data-testid="mobile-code-lineno"
+              style={{ width: 40, flexShrink: 0, textAlign: 'right', paddingRight: 8, color: C.textMuted, background: C.bgInset, userSelect: 'none' }}
+            >{lineNo + 1}</span>
             <span
               ref={lineNo === firstMatchLine ? firstRef : undefined}
               style={{ flex: 1, minWidth: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-all', color: C.textHeading, paddingRight: 10 }}

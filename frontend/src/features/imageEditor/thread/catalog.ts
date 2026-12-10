@@ -1,7 +1,18 @@
 // Каталог поставщиков проекта: один запрос на вкладку, общий для карточек, полосы и режима.
 
 import { useEffect, useState } from 'react';
-import { imageEditorApi, type ImageEditCatalog } from '../api';
+import { AUTO_MODEL, imageEditorApi, type ImageEditCatalog } from '../api';
+
+// Ответ сервера не всегда полный (старый сервер, частичный ответ, мок): вертикаль обязана это
+// переживать и деградировать чипом, а не ронять экран. Недостающие поля контракта — умолчания
+// «никого не рисуем»: без умолчания администратора, без поставщиков и лимитов.
+const normalize = (c: ImageEditCatalog): ImageEditCatalog => ({
+  ...c,
+  providers: c.providers ?? [],
+  default: c.default ?? { provider: null, model: AUTO_MODEL },
+  limits: c.limits ?? { maxFileMb: 20, maxReferences: 6, maxCount: 4 },
+  reason: c.reason ?? null,
+});
 
 const catalogs = new Map<string, Promise<ImageEditCatalog | null>>();
 // Уже пришедшие каталоги — для строк вне React-рендера (меню переключателя полос)
@@ -13,7 +24,7 @@ export function loadCatalog(projectId: string): Promise<ImageEditCatalog | null>
   let p = catalogs.get(projectId);
   if (!p) {
     p = imageEditorApi().catalog(projectId)
-      .then(c => { resolved.set(projectId, c); return c; })
+      .then(c => { const full = normalize(c); resolved.set(projectId, full); return full; })
       .catch(() => { catalogs.delete(projectId); return null; });
     catalogs.set(projectId, p);
   }

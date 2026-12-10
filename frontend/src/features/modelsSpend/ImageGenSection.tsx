@@ -2,7 +2,7 @@ import { useEffect, useState, type CSSProperties } from 'react';
 import { C, FONT, FS, R, SHADOW, SP, TB } from '../../lib/design';
 import { api } from '../../lib/api';
 import { setImageGenerationSnapshot } from '../../lib/imageGeneration';
-import { useIsMobile } from '../../lib/breakpoints';
+import { MOBILE_MAX, TABLET_MAX, useIsMobile, useWindowWidth } from '../../lib/breakpoints';
 import type { ImageGenerationSettings, ImageGeneratorInfo, ImagePlaceSettings } from '../../types';
 
 // Секция «Картинки» вкладки «Применение»: чем рисуется каждое МЕСТО — иконка проекта и
@@ -45,6 +45,17 @@ export function modelOf(place: ImagePlaceSettings, providerKey: string): string 
 // Пикер модели активен только при явно выбранном fal — иначе модель за генератором
 export function canPickModel(place: ImagePlaceSettings): boolean {
   return place.provider.toLowerCase() === MODEL_PICKER_PROVIDER;
+}
+
+// Сетка карточек сервисов. Колонок не «сколько сервисов», а сколько влезает:
+// при repeat(servers+1, 1fr) минимальные ширины карточек складывались и последняя
+// вылезала за правый край контейнера — так обрезалась «Локальные модели (ComfyUI)»
+// (дефект 7cf380c2). Телефон — одна колонка, планшет — две, десктоп — auto-fit
+// с переносом: карточки не выходят за контейнер, а лишняя уходит на новую строку.
+export function genGridColumns(winW: number): string {
+  if (winW <= MOBILE_MAX) return '1fr';
+  if (winW <= TABLET_MAX) return 'repeat(2, minmax(0, 1fr))';
+  return 'repeat(auto-fit, minmax(150px, 1fr))';
 }
 
 // Оптимистичный снимок «после сохранения режима места»: activeProvider пересчитываем так
@@ -99,6 +110,7 @@ export function ImageGenSection({ isAdmin, titleStyle }: ImageGenSectionProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isMobile = useIsMobile();
+  const winW = useWindowWidth();
 
   useEffect(() => {
     let alive = true;
@@ -166,9 +178,9 @@ export function ImageGenSection({ isAdmin, titleStyle }: ImageGenSectionProps) {
           }}>
             <div style={{ fontSize: FS.base, fontWeight: 700, color: C.textHeading }}>{place.title}</div>
 
-            <div style={{
+            <div data-testid="image-place-grid" style={{
               display: 'grid', gap: SP.sm,
-              gridTemplateColumns: isMobile ? '1fr' : `repeat(${settings.providers.length + 1}, 1fr)`,
+              gridTemplateColumns: genGridColumns(winW),
             }}>
               <GenCard
                 active={(place.provider || AUTO) === AUTO}
@@ -274,20 +286,24 @@ function GenCard({ active, disabled, title, desc, onClick }: {
     <button type="button" onClick={onClick} disabled={disabled}
       style={{
         textAlign: 'left', font: 'inherit', cursor: disabled ? 'default' : 'pointer',
+        minWidth: 0,
         background: C.bgWhite, border: `1px solid ${active ? C.accent : C.border}`, borderRadius: R.xl,
         padding: '10px 11px', opacity: disabled && !active ? 0.55 : 1,
         boxShadow: active ? SHADOW.focus : 'none',
       }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm }}>
+      <div style={{ display: 'flex', alignItems: 'flex-start', gap: SP.sm }}>
         <span style={{
-          width: 14, height: 14, borderRadius: R.full, border: `2px solid ${active ? C.accent : C.dashed}`,
+          width: 14, height: 14, marginTop: 2, borderRadius: R.full, border: `2px solid ${active ? C.accent : C.dashed}`,
           flexShrink: 0, background: active ? C.accent : 'transparent',
           boxShadow: active ? `inset 0 0 0 2px ${C.bgWhite}` : 'none',
         }} />
+        {/* Заголовок переносится, а не обрезается многоточием: в узкой карточке
+            «Локальные модели (ComfyUI)» должна прочитаться целиком */}
         <span style={{ fontSize: FS.base, fontWeight: 700, color: C.textHeading,
-          overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
+          minWidth: 0, lineHeight: 1.3 }}>{title}</span>
       </div>
-      <div style={{ fontSize: FS.xs, color: C.textMuted, lineHeight: 1.45, marginTop: SP.xs }}>{desc}</div>
+      <div style={{ fontSize: FS.xs, color: C.textMuted, lineHeight: 1.45, marginTop: SP.xs,
+        overflowWrap: 'break-word' }}>{desc}</div>
     </button>
   );
 }

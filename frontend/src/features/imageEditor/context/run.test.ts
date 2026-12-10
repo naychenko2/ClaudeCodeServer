@@ -31,6 +31,7 @@ const { loadCatalog } = await import('../thread/catalog');
 const { __resetExecutorCache } = await import('./executors');
 const { imageKindApi } = await import('./kind');
 import type { ChatContextDto } from '../../../lib/chatContext/types';
+import type { ImageEditCatalog } from '../api';
 import type { ImageThread, ImageThreadsState } from '../thread/threadsApi';
 
 const P = 'p1';
@@ -255,5 +256,32 @@ describe('«Чем» в «Чате»: «Править» и «Создать»',
     const [edit2, create2] = imageKindApi.chatExecutors!(CTX);
     expect(edit2.value).toBe(pick.id);
     expect(create2.value).toBe('auto');
+  });
+});
+
+// Смоук e2e волны (context-row.spec, imageRemote): мок отдаёт нить с settings: null и каталог
+// без `default` ({ providers: [] }). До нормализации effectiveProvider читал catalog.default.provider
+// и TypeError ронял весь экран чата через ErrorBoundary. Вертикаль обязана деградировать чипом.
+describe('неполный каталог и нить без settings: деградация, а не падение', () => {
+  const P2 = 'p2';
+  const S2 = 's2';
+  const CTX2 = { projectId: P2, sessionId: S2, isMobile: false };
+  // Нить как в моке e2e: версия v2 без шагов (картинки нет — состояние черновика), settings: null
+  const hero = (): ImageThread => thread({
+    versions: [{ id: 'v2', number: 2, jobId: 'j1', variant: 1, baseVersionId: 'origin', baseStepId: null, steps: [], currentStepId: null, createdAt: '2026-10-03T10:00:00Z' }],
+    currentVersionId: 'v2',
+  });
+
+  it('каталог без default: format — null, «Чем» — пустые строки, исключений нет', async () => {
+    vi.spyOn(imageEditorApi(), 'catalog').mockResolvedValue({ providers: [] } as unknown as ImageEditCatalog);
+    __applyThreads(S2, P2, { focus: 't1', revision: 1, threads: [hero()] });
+    __applyChatContext(S2, context(1));
+    await loadCatalog(P2);
+    // Хост зовёт format с действием черновика («Нарисовать») на каждый рендер строки
+    expect(() => imageKindApi.format!(CTX2, 'draw')).not.toThrow();
+    expect(imageKindApi.format!(CTX2, 'draw')).toBeNull();
+    const m = imageKindApi.executors!(CTX2, 'draw');
+    expect(m?.rows).toEqual([]);
+    expect(imageKindApi.chatExecutors!(CTX2).every(s => s.rows.length === 0)).toBe(true);
   });
 });

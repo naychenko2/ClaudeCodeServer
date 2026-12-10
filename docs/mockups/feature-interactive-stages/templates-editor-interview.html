@@ -188,6 +188,7 @@ a.lnk{color:var(--c-accent);text-decoration:none} a.lnk:hover{text-decoration:un
 .togglerow .tx{min-width:0;flex:1 1 auto}
 .togglerow b{color:var(--c-text-heading)}
 .togglerow .h{display:block;font-size:var(--fs-xs);color:var(--c-text-muted);margin-top:2px}
+.togglerow .locknote{display:block;font-size:var(--fs-xs);color:var(--c-warning-text);margin-top:var(--sp-xxs)}
 .kv{display:flex;gap:var(--sp-sm);align-items:center;padding:var(--sp-sm) var(--sp-md);border:1px solid var(--c-border-light);border-radius:var(--r-lg);background:var(--c-bg-white)}
 .av{width:22px;height:22px;border-radius:var(--r-max);background:var(--c-accent-light);color:var(--c-accent);font:700 var(--fs-xxs)/22px var(--font-sans);text-align:center;flex:none}
 .av.p{background:var(--c-plan-light);color:var(--c-plan-text)} .av.i{background:var(--c-info-bg);color:var(--c-info)}
@@ -205,6 +206,20 @@ a.lnk{color:var(--c-accent);text-decoration:none} a.lnk:hover{text-decoration:un
       const ok=el.dataset.show.trim().split(/\s+/).every(c=>{const [k,v]=c.split(':');const neg=k.startsWith('!');const kk=neg?k.slice(1):k;const hit=v.split('|').includes(H.dataset[kk]);return neg?!hit:hit;});
       el.hidden=!ok;
     });
+    syncLocks();
+  }
+  // «Требовать согласования» требует показа: включённый согласующий тумблер запирает «Показать» включённым.
+  function syncLocks(){
+    document.querySelectorAll('[data-approve-pair]').forEach(pair=>{
+      const show=pair.querySelector('[data-role="show"]');
+      const approve=pair.querySelector('[data-role="approve"]');
+      if(!show||!approve) return;
+      const on=approve.getAttribute('aria-checked')==='true';
+      if(on) show.setAttribute('aria-checked','true');
+      show.disabled=on;
+      const note=pair.querySelector('[data-role="lock-note"]');
+      if(note) note.hidden=!on;
+    });
   }
   function set(k,v){H.dataset[k]=v;sync();}
   document.addEventListener('click',e=>{
@@ -213,7 +228,7 @@ a.lnk{color:var(--c-accent);text-decoration:none} a.lnk:hover{text-decoration:un
     const g=e.target.closest('[data-go]');
     if(g){e.preventDefault();g.dataset.go.split(/\s+/).forEach(p=>{const [k,v]=p.split(':');set(k,v);});return;}
     const t=e.target.closest('.tgl:not(:disabled)');
-    if(t){t.setAttribute('aria-checked',t.getAttribute('aria-checked')==='true'?'false':'true');return;}
+    if(t){t.setAttribute('aria-checked',t.getAttribute('aria-checked')==='true'?'false':'true');syncLocks();return;}
     const s=e.target.closest('.seg button:not(:disabled)');
     if(s){s.closest('.seg').querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',String(x===s)));}
   });
@@ -334,7 +349,7 @@ a.lnk{color:var(--c-accent);text-decoration:none} a.lnk:hover{text-decoration:un
               <button aria-pressed="true" data-show="st:iv-off" data-go="st:iv-off">Выключено</button>
               <button aria-pressed="false" data-show="st:iv-opt|iv-on" data-go="st:iv-off">Выключено</button>
             </span>
-            <span class="seg" data-show="st:ro"><button aria-pressed="false">Обязательно</button><button aria-pressed="true">По ситуации</button><button aria-pressed="false">Выключено</button></span>
+            <span class="seg" data-show="st:ro"><button aria-pressed="false" disabled>Обязательно</button><button aria-pressed="true" disabled>По ситуации</button><button aria-pressed="false" disabled>Выключено</button></span>
             <div class="fhint" data-show="st:iv-opt|ro">Этап в маршруте, но модель может предложить пропуск с причиной; человек решает при подтверждении маршрута. Пропуск — только с причиной: она попадёт в бриф и в карточку.</div>
             <div class="fhint" data-show="st:iv-on">Этап всегда в маршруте. Пропуск отклоняется: без брифа следующие этапы не стартуют. Модель может лишь напомнить, что запрос однозначен, — решает человек при подтверждении.</div>
             <div class="fhint" data-show="st:iv-off">Этапа нет в маршруте у новых фич. Уже подтверждённые маршруты не меняются: их состав заморожен.</div>
@@ -370,13 +385,15 @@ a.lnk{color:var(--c-accent);text-decoration:none} a.lnk:hover{text-decoration:un
             <div class="kv" style="margin-top:var(--sp-md)"><span class="av p">Е</span><div class="grow"><b>Исполнитель плана — Егор</b><div class="inh">Уровень модели и права берутся из настройки этапа, как раньше.</div></div></div>
 
             <div class="sect">Результат этапа</div>
-            <div class="togglerow">
-              <button class="tgl" role="switch" aria-checked="true" aria-label="Показать план в чате"></button>
-              <div class="tx"><b>Показать в чате</b><span class="h">Карточка плана в ключевом чате — знакомая карточка штаба. Версия и решение видны и на странице фичи.</span></div>
-            </div>
-            <div class="togglerow">
-              <button class="tgl" role="switch" aria-checked="true" aria-label="Требовать согласования"></button>
-              <div class="tx"><b>Требовать согласования</b><span class="h">«Запустить» на карточке = согласовать; «Изменить план» = вернуть с комментарием. Следующие шаги не стартуют до решения.</span></div>
+            <div data-approve-pair>
+              <div class="togglerow">
+                <button class="tgl" role="switch" aria-checked="true" aria-label="Показать план в чате" data-role="show" disabled></button>
+                <div class="tx"><b>Показать в чате</b><span class="h">Карточка плана в ключевом чате — знакомая карточка штаба. Версия и решение видны и на странице фичи.</span><span class="locknote" data-role="lock-note">Согласование требует показа</span></div>
+              </div>
+              <div class="togglerow">
+                <button class="tgl" role="switch" aria-checked="true" aria-label="Требовать согласования" data-role="approve"></button>
+                <div class="tx"><b>Требовать согласования</b><span class="h">«Запустить» на карточке = согласовать; «Изменить план» = вернуть с комментарием. Следующие шаги не стартуют до решения.</span></div>
+              </div>
             </div>
             <p class="fhint">У нового маршрута с включённым согласованием даже добавочный план при автоволнах ждёт явного решения. Старый маршрут без этих полей работает как раньше.</p>
           </div>

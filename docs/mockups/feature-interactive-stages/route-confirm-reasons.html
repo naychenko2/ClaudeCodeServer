@@ -146,6 +146,7 @@ a.lnk{color:var(--c-accent);text-decoration:none}
 [data-w="mob"] .tgl[aria-checked="true"]::before{background:var(--c-accent)}
 [data-w="mob"] .tgl[aria-checked="true"]::after{left:21px}
 .tglrow{display:inline-flex;align-items:center;gap:var(--sp-xs);font-size:var(--fs-xs);color:var(--c-text-secondary)}
+.locknote{flex-basis:100%;font-size:var(--fs-xs);color:var(--c-warning-text)}
 .lockedchip{display:inline-flex;align-items:center;gap:var(--sp-xxs);font-size:var(--fs-xs);color:var(--c-text-muted)}
 .acts{display:flex;gap:var(--sp-sm);align-items:center;flex-wrap:wrap;margin-top:var(--sp-md);padding-top:var(--sp-md);border-top:1px solid var(--c-border-light)}
 .acts .hint{font-size:var(--fs-xs);color:var(--c-text-muted)}
@@ -181,6 +182,20 @@ a.lnk{color:var(--c-accent);text-decoration:none}
       const ok=el.dataset.show.trim().split(/\s+/).every(c=>{const [k,v]=c.split(':');const neg=k.startsWith('!');const kk=neg?k.slice(1):k;const hit=v.split('|').includes(H.dataset[kk]);return neg?!hit:hit;});
       el.hidden=!ok;
     });
+    syncLocks();
+  }
+  // «Требовать согласования» требует показа: включённый согласующий тумблер запирает «Показать» включённым.
+  function syncLocks(){
+    document.querySelectorAll('[data-approve-pair]').forEach(pair=>{
+      const show=pair.querySelector('[data-role="show"]');
+      const approve=pair.querySelector('[data-role="approve"]');
+      if(!show||!approve) return;
+      const on=approve.getAttribute('aria-checked')==='true';
+      if(on) show.setAttribute('aria-checked','true');
+      show.disabled=on;
+      const note=pair.querySelector('[data-role="lock-note"]');
+      if(note) note.hidden=!on;
+    });
   }
   function set(k,v){H.dataset[k]=v;sync();}
   document.addEventListener('click',e=>{
@@ -189,7 +204,7 @@ a.lnk{color:var(--c-accent);text-decoration:none}
     const g=e.target.closest('[data-go]');
     if(g){e.preventDefault();g.dataset.go.split(/\s+/).forEach(p=>{const [k,v]=p.split(':');set(k,v);});return;}
     const t=e.target.closest('.tgl:not(:disabled)');
-    if(t){t.setAttribute('aria-checked',t.getAttribute('aria-checked')==='true'?'false':'true');return;}
+    if(t){t.setAttribute('aria-checked',t.getAttribute('aria-checked')==='true'?'false':'true');syncLocks();return;}
   });
   document.addEventListener('DOMContentLoaded',sync);
 })();
@@ -301,11 +316,12 @@ a.lnk{color:var(--c-accent);text-decoration:none}
                   <span class="tglrow"><button class="tgl" role="switch" aria-checked="false"></button>Требовать согласования</span>
                 </span>
               </div>
-              <div class="resrow">
+              <div class="resrow" data-approve-pair>
                 <span class="nm">План</span>
                 <span class="ctl2">
-                  <span class="tglrow"><button class="tgl" role="switch" aria-checked="true"></button>Показать</span>
-                  <span class="tglrow"><button class="tgl" role="switch" aria-checked="true"></button>Требовать согласования</span>
+                  <span class="tglrow"><button class="tgl" role="switch" aria-checked="true" data-role="show" disabled></button>Показать</span>
+                  <span class="tglrow"><button class="tgl" role="switch" aria-checked="true" data-role="approve"></button>Требовать согласования</span>
+                  <span class="locknote" data-role="lock-note">Согласование требует показа</span>
                 </span>
               </div>
               <div class="resrow">
@@ -391,7 +407,7 @@ a.lnk{color:var(--c-accent);text-decoration:none}
               <div class="sect">Результаты</div>
               <div class="reslist">
                 <div class="resrow" data-show="st:human"><span class="nm">Интервью</span><span class="ctl2"><span class="tglrow"><button class="tgl" role="switch" aria-checked="true"></button>Показать</span></span></div>
-                <div class="resrow"><span class="nm">План</span><span class="ctl2"><span class="tglrow"><button class="tgl" role="switch" aria-checked="true"></button>Показать</span><span class="tglrow"><button class="tgl" role="switch" aria-checked="true"></button>Согласование</span></span></div>
+                <div class="resrow" data-approve-pair><span class="nm">План</span><span class="ctl2"><span class="tglrow"><button class="tgl" role="switch" aria-checked="true" data-role="show" disabled></button>Показать</span><span class="tglrow"><button class="tgl" role="switch" aria-checked="true" data-role="approve"></button>Согласование</span><span class="locknote" data-role="lock-note">Согласование требует показа</span></span></div>
                 <div class="resrow"><span class="nm">Дизайн</span><span class="ctl2"><span class="tglrow"><button class="tgl" role="switch" aria-checked="true"></button>Показать</span></span></div>
               </div>
               <p class="inh">Согласование требует показа карточки. Это подтверждение состава; согласование итогов — на карточках результатов.</p>

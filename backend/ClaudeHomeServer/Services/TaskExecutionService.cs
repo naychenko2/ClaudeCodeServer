@@ -118,9 +118,11 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _leakAttempts = new();
     // Шов продолжения старта фичи (B3): null — продолжение не будется (тесты без шва).
     private readonly Composition.FeatureStartContinuationService? _featureContinuation;
-    // Стор записей старта фичи (S-IV, I6): вводная старта — фолбэк брифа интервью в постановке
-    // cut/design/plan. null — стора нет (тесты без него): при skipped/отсутствии брифа блок не едет.
-    private readonly FeatureStartStore? _featureStarts;
+    // Шов чтения брифа интервью (S-IV, I6; доработка после ревью 5a46e812, M2): вводная
+    // старта — фолбэк брифа в постановке cut/design/plan. Реализация в Tasks
+    // (FeatureBriefReader поверх FeatureInterviewBrief.Read); root-конструктор больше
+    // не держит FeatureStartStore. null — шва нет (тесты без него): блок не едет.
+    private readonly IFeatureBriefReader? _briefs;
     // Сколько чат-исполнитель должен молчать, чтобы страховка сочла задачу брошенной
     // (Tasks:ExecutorStaleMinutes, дефолт 15). Тем же порогом меряется и второй шаг —
     // молчание ПОСЛЕ напоминания.
@@ -159,12 +161,12 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         // Продолжение старта фичи (B3): при снятии паузы будится тот же диспетчер продолжения,
         // что и по событию маршрута. null — шва нет (тесты без неё): поведение прежнее.
         Composition.FeatureStartContinuationService? featureContinuation = null,
-        // Стор записей старта фичи (S-IV, I6): фолбэк брифа интервью на вводную старта
-        // (FeatureInterviewBrief.Read). null — стора нет (тесты без него): при skipped
+        // Чтение брифа интервью (S-IV, I6): Core-шов IFeatureBriefReader (реализация в
+        // Tasks — FeatureBriefReader). null — шва нет (тесты без него): при skipped
         // брифа не будет, постановка без блока.
-        FeatureStartStore? featureStarts = null)
+        IFeatureBriefReader? briefs = null)
     {
-        _featureStarts = featureStarts;
+        _briefs = briefs;
         _featureContinuation = featureContinuation;
         _deviceGate = deviceGate;
         _reviewTrees = reviewTrees;
@@ -497,7 +499,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         // со слепком этапа; для прочих ролей и легаси-фич без брифа блок не едет.
         var prompt = BuildPrompt(updated, persona, ResolveTierAliases(task.OwnerId),
             ResolveCategoryProfilesPath(task), ResolveRulesTemplate(session.Id, task.OwnerId),
-            BuildInterviewBriefText(updated, _tasks, _featureStarts));
+            _briefs?.ReadBriefText(updated));
         if (reviewLease is not null)
             prompt += BuildReviewTreeSection(reviewLease);
         if (detachedTree is not null)
@@ -949,10 +951,10 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
     }
 
     // Секция «Бриф интервью» (S-IV, I6, разрез d605d245 §1.4): рядом со слепком этапа. Текст
-    // готовит вызывающий (BuildInterviewBriefText → FeatureInterviewBrief.Read); null/пусто —
-    // блок не добавляется (брифа нет: легаси-фича, нет вводной старта, роль вне списка).
-    // Блок только ДОБАВЛЯЕТСЯ к постановке: ПРАВИЛА/ЭТАП не тронуты ни байтом (тот же принцип,
-    // что у секции ЭТАП).
+    // готовит вызывающий (Core-шов IFeatureBriefReader.ReadBriefText → Tasks.FeatureBriefReader
+    // → FeatureInterviewBrief.Read); null/пусто — блок не добавляется (брифа нет: легаси-фича,
+    // нет вводной старта, роль вне списка). Блок только ДОБАВЛЯЕТСЯ к постановке: ПРАВИЛА/ЭТАП
+    // не тронуты ни байтом (тот же принцип, что у секции ЭТАП).
     private static void AppendInterviewBriefSection(StringBuilder sb, string? interviewBrief)
     {
         if (string.IsNullOrWhiteSpace(interviewBrief)) return;
@@ -960,18 +962,6 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         sb.AppendLine("## Бриф интервью");
         sb.AppendLine();
         sb.AppendLine(interviewBrief.Trim());
-    }
-
-    // Текст брифа интервью для постановки исполнителя cut/design/plan (S-IV, I6): читается по
-    // ссылке на эпик (FeatureInterviewBrief.Read — последний Done-артефакт interview, при
-    // skipped/отсутствии — вводная старта с пометкой), в задачу НЕ копируется (второй точки
-    // правды нет). null — брифа нет или роль вне списка: блок в постановку не едет.
-    internal static string? BuildInterviewBriefText(TaskItem task, TaskManager tasks, FeatureStartStore? starts)
-    {
-        if (task.Role is not (TaskRoles.Cut or TaskRoles.Design or TaskRoles.Plan)) return null;
-        if (task.FeatureId is not { } featureId) return null;
-        if (tasks.GetById(featureId) is not { } epic) return null;
-        return FeatureInterviewBrief.Read(epic, tasks, starts)?.Text;
     }
 
     // Подстановка плейсхолдеров шаблона. Пустое значение убирает СТРОКУ целиком: иначе

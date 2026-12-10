@@ -160,11 +160,13 @@ public class InterviewSIVTests : IClassFixture<TeamWaveServiceTests.Fixture>
         var plan = MkTask(owner, epic, TaskRoles.Plan);
         var step = MkTask(owner, epic, TaskRoles.Step);
 
-        TaskExecutionService.BuildInterviewBriefText(cut, _fx.Tasks, null).Should().Be("БРИФ-ТЕКСТ");
-        TaskExecutionService.BuildInterviewBriefText(design, _fx.Tasks, null).Should().Be("БРИФ-ТЕКСТ");
-        TaskExecutionService.BuildInterviewBriefText(plan, _fx.Tasks, null).Should().Be("БРИФ-ТЕКСТ");
+        // Чтение брифа — через Tasks-реализацию Core-шва IFeatureBriefReader (S-IV
+        // доработка, M2): root-шов не держит FeatureStartStore, логика та же.
+        new FeatureBriefReader(_fx.Tasks).ReadBriefText(cut).Should().Be("БРИФ-ТЕКСТ");
+        new FeatureBriefReader(_fx.Tasks).ReadBriefText(design).Should().Be("БРИФ-ТЕКСТ");
+        new FeatureBriefReader(_fx.Tasks).ReadBriefText(plan).Should().Be("БРИФ-ТЕКСТ");
         step.Role.Should().NotBe(TaskRoles.Cut);
-        TaskExecutionService.BuildInterviewBriefText(step, _fx.Tasks, null).Should().BeNull(
+        new FeatureBriefReader(_fx.Tasks).ReadBriefText(step).Should().BeNull(
             "step — вне списка ролей с брифом");
 
         // Блок «Бриф интервью» едет в постановку — и без персоны, и с персоной.
@@ -187,7 +189,7 @@ public class InterviewSIVTests : IClassFixture<TeamWaveServiceTests.Fixture>
         var starts = MkStartStore(epic, "ВВОДНАЯ-СТАРТА");
         var cut = MkTask(owner, epic, TaskRoles.Cut);
 
-        var text = TaskExecutionService.BuildInterviewBriefText(cut, _fx.Tasks, starts);
+        var text = new FeatureBriefReader(_fx.Tasks, starts).ReadBriefText(cut);
 
         text.Should().NotBeNull();
         text.Should().Contain("Интервью пропущено");
@@ -207,7 +209,9 @@ public class InterviewSIVTests : IClassFixture<TeamWaveServiceTests.Fixture>
         var epic = MkEpic(owner);
         // Интервью-задача не доведена до Done и привязана к ключевому чату (KeyChat).
         _fx.Tasks.RecordInterviewStart(epic.Id, "interview");
-        var contributor = new OrchestratorDirectiveContributor(_fx.Tasks);
+        // Директива спрашивает этап интервью через Core-шов IFeatureInterviewStage
+        // (S-IV доработка, M1): граница Prompts→Tasks закрыта, предикат тот же.
+        var contributor = new OrchestratorDirectiveContributor(new FeatureInterviewStage(_fx.Tasks));
 
         // Нештабный чат (TeamImplement=null), этап интервью текущий — строка добавляется.
         var nonStaff = new Session { Id = KeyChat, PersonaId = "p-siv" };

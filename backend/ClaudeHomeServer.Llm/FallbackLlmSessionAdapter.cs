@@ -1739,6 +1739,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                         // конфига хода; null — фаза/состав не наблюдались (не 0)
                         SpawnToFirstByteMs = startTimings?.SpawnToFirstByteMs,
                         McpServerCount = startTimings?.McpServerCount,
+                        // B2: сырое запрошенное усилие и фактически применённое (EffortFor →
+                        // --effort). null — не запрашивалось / флага не было / не замерено.
+                        EffortRequested = startTimings?.EffortRequested,
+                        EffortApplied = startTimings?.EffortApplied,
                         // Журнал добавок идущего хода (W3-JOURNAL): уникальные id по состояниям.
                         // Все нули — ход без уточнений (обычный путь ничем не обременён).
                         SteersAccepted = steerCounts.Accepted,

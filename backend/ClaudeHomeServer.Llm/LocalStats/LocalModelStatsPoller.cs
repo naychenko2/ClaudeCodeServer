@@ -1,4 +1,5 @@
 using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.Llm.External;
 using Microsoft.Extensions.Options;
 
 namespace ClaudeHomeServer.Services.Llm;
@@ -52,6 +53,11 @@ public sealed class LocalModelStatsPoller : BackgroundService, ILocalModelStatsR
     private readonly ILogger<LocalModelStatsPoller> _log;
     private readonly EngineStatsTrack _main;
 
+    // Счётчик внешних запросов фасада /ext/llm (фича «Ферма → LLM», S3-track): передаётся
+    // каждой дорожке статистики. null — дорожки живут без счётчика (поведение прежнее).
+    // Цикла DI нет: шов счётчика к каталогу дорожек ленивый (Lazy<>, ExternalLoadMeter).
+    private readonly ExternalLoadMeter? _external;
+
     // Дорожки в порядке регистрации; main — первая. Список иммутабельный: AddTrack под
     // _tracksGate заменяет ссылку новым массивом, старт циклов и читатели берут снимок под тем
     // же замком — конкурентной мутации списка нет (H3 ревью Б1).
@@ -74,7 +80,8 @@ public sealed class LocalModelStatsPoller : BackgroundService, ILocalModelStatsR
         IEngineArbiterStateReader arbiter,
         IHttpClientFactory httpFactory,
         TimeProvider time,
-        ILogger<LocalModelStatsPoller> log)
+        ILogger<LocalModelStatsPoller> log,
+        ExternalLoadMeter? external = null)
     {
         _options = options;
         _providers = providers;
@@ -82,9 +89,10 @@ public sealed class LocalModelStatsPoller : BackgroundService, ILocalModelStatsR
         _httpFactory = httpFactory;
         _time = time;
         _log = log;
+        _external = external;
         // main — без клиента арбитра: основная модель не стоит ни под чьим управлением,
         // её молчание — обычный down (Б3b).
-        _main = new EngineStatsTrack(MainTrackName, options, ResolveSource, time, log);
+        _main = new EngineStatsTrack(MainTrackName, options, ResolveSource, time, log, external: external);
         _tracks = [_main];
         // Дорожка на каждый именованный движок с MetricsUrl (Б2b); без MetricsUrl — дорожки нет.
         // Добавляем здесь, до старта циклов: ExecuteAsync к этому моменту ещё не запущен.
@@ -126,7 +134,7 @@ public sealed class LocalModelStatsPoller : BackgroundService, ILocalModelStatsR
             isVllm
                 ? (IEngineMetricsSource)new VllmMetricsSource(_httpFactory.CreateClient(EngineMetricsHttpClientName), metricsUrl)
                 : new LlamaServerMetricsSource(_httpFactory.CreateClient(EngineMetricsHttpClientName), metricsUrl),
-            engineKind, model, null, true), _time, _log, arbiter);
+            engineKind, model, null, true), _time, _log, arbiter, external: _external);
     }
 
     public LocalModelStatsCurrent Current => _main.Current;

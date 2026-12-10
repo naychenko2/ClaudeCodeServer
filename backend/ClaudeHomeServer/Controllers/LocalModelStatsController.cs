@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Llm;
+using ClaudeHomeServer.Services.Llm.External;
 using ClaudeHomeServer.Services.Media;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -59,6 +60,10 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
     // /v1/models, не сравнивая с каталогом. `?` — тот же остаток эпохи отключаемой llm: на текущем
     // графе DI зарегистрирована безусловно (LlmSubsystem).
     private readonly ILocalEngineIdentityProbe? _identity = services.GetService<ILocalEngineIdentityProbe>();
+    // Счётчик внешних запросов фасада /ext/llm (фича «Ферма → LLM», разрез 29752e2a §2, §4):
+    // живые строки площадок в ответе и вычитание внешних из «Прочих». `?` — тот же стиль
+    // опциональных швов: без счётчика блок External в ответе нет, «Прочие» — как раньше.
+    private readonly ExternalLoadMeter? _external = services.GetService<ExternalLoadMeter>();
     // Рубильник «медиа для обычных пользователей» (ADR-030, 2026-10-18): единственная точка
     // чтения секции LocalModelStats (связывание в Program.cs).
     private readonly IOptions<LocalModelStatsMediaOptions> _mediaOptions = mediaOptions;
@@ -132,9 +137,14 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
         var active = _meter?.ActiveChats(LocalModelStatsPoller.MainTrackName) ?? [];
         var chats = AnonymizeChats(active);
 
+        // Внешний доступ (разрез 29752e2a §2, §4): живые строки площадок дорожки main и
+        // вычитание их запросов из «Прочих» (счётчик хода видит только ходы через шлюз).
+        var external = MapExternal(LocalModelStatsPoller.MainTrackName);
+        var externalRequests = external?.Keys.Sum(k => k.Requests) ?? 0;
+
         // othersCount — прогоны на стенде, которые счётчик не видит как чаты (он видит
-        // только ходы, прошедшие через шлюз): max(0, running + waiting − живых чатов).
-        var othersCount = Math.Max(0, (current.Running ?? 0) + (current.Waiting ?? 0) - active.Count);
+        // только ходы, прошедшие через шлюз): max(0, running + waiting − живых чатов − внешних).
+        var othersCount = Math.Max(0, (current.Running ?? 0) + (current.Waiting ?? 0) - active.Count - externalRequests);
 
         var provider = MainLocalProvider();
         var labels = provider?.Stats;
@@ -185,6 +195,7 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
             Gpus = gpus,
             History = history,
             Chats = chats,
+            External = external,
             Unsupported = current.Unsupported,
             // Строка-ссылка «Видеокарты»: ручка уже admin-only, отдельного опроса нет.
             Hardware = _hardware?.Brief(),
@@ -339,6 +350,11 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
         var duty = await BuildDutyAsync(name, comfy, ct);
         var spec = _namedEngines?.Get(name)?.Spec;
 
+        // Внешний доступ (разрез 29752e2a §2, §4): живые строки площадок ЭТОЙ дорожки и
+        // вычитание их запросов из «Прочих» — наравне с чатами и вызовами мест.
+        var external = MapExternal(name);
+        var externalRequests = external?.Keys.Sum(k => k.Requests) ?? 0;
+
         // Живая идентичность (S2) для дорожки именованного движка: база — BaseUrlOf (у spec нет поля
         // BaseUrl — его не выдумываем). Каталог — id/окно из конфига движка.
         var (namedIdentity, namedDrift) = await ProbeIdentityAsync(
@@ -363,8 +379,9 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
             DownSince = current.DownSince?.ToUnixTimeMilliseconds(),
             Running = current.Running,
             Waiting = current.Waiting,
-            // «Прочие» — то, что движок сообщает сверх своих чатов и вызовов мест (duty.callsNow).
-            OthersCount = Math.Max(0, (current.Running ?? 0) + (current.Waiting ?? 0) - active.Count - (duty.CallsNow?.Length ?? 0)),
+            // «Прочие» — то, что движок сообщает сверх своих чатов, вызовов мест (duty.callsNow)
+            // и внешних запросов фасада (разрез 29752e2a §2).
+            OthersCount = Math.Max(0, (current.Running ?? 0) + (current.Waiting ?? 0) - active.Count - (duty.CallsNow?.Length ?? 0) - externalRequests),
             CleanStepMs = current.CleanStepMs,
             Speed = new SpeedDto
             {
@@ -385,10 +402,29 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
             Gpus = gpus,
             History = history,
             Chats = AnonymizeChats(active),
+            External = external,
             Unsupported = current.Unsupported,
             Hardware = null,
             Duty = duty,
         });
+    }
+
+    // Блок внешнего доступа (фича «Ферма → LLM», разрез 29752e2a §2, §4): живые строки
+    // площадок дорожки из счётчика фасада. null — счётчика нет в DI или дорожка не привязана
+    // к внешнему движку (IsAttributed: фасад выключен / нет StatsEngine / дорожки нет в
+    // каталоге) — поля в ответе нет (WhenWritingNull). Пустой Keys — привязано, сейчас никого.
+    // Наружу идут только имя площадки и число запросов: ни id, ни префикса, ни хеша (§5).
+    private ExternalLoadDto? MapExternal(string track)
+    {
+        if (_external is null || !_external.IsAttributed(track)) return null;
+        return new ExternalLoadDto
+        {
+            Keys = [.. _external.Active(track).Select(k => new ExternalKeyLoadDto
+            {
+                Name = k.Name,
+                Requests = k.Requests,
+            })],
+        };
     }
 
     // Блок «Дежурство» (разрез v2 §5): клиент арбитра (состояние, причины, аренды) + журнал
@@ -690,6 +726,7 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
         PrefillSeconds = p.PrefillSeconds,
         QueueSeconds = p.QueueSeconds,
         PromptTokens = p.PromptTokens,
+        ExternalActive = p.ExternalActive,
     };
 
     private static MediaRunningDto MapRunning(ComfyJobRow r, string? myId)
@@ -884,6 +921,13 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
         // Живые чаты дорожки стенда (main — ходы основного провайдера; именованная — ходы провайдеров с её StatsEngine).
         public ChatDto[] Chats { get; init; } = [];
 
+        // Внешний доступ (фича «Ферма → LLM», разрез 29752e2a §4): живые строки площадок
+        // дорожки. null — к дорожке не привязан внешний движок, фасад выключен или счётчика
+        // нет в DI — поля в ответе нет вовсе (WhenWritingNull: ответ побайтно прежний).
+        // Пустой массив Keys — привязано, сейчас никого.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ExternalLoadDto? External { get; init; }
+
         // Метрики, которых движок не сообщил (отсутствуют в /metrics). Единый словарь сокрытия
         // блоков — ИМЕНА ПОЛЕЙ снимка EngineSnapshot (KvUsagePerc, RamTierPerc, Preemptions,
         // QueueTimeSum, …): по ним фронт прячет блоки «Кэш», «Вытеснения», «Куда уходит время
@@ -1010,6 +1054,27 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
         public double? PrefillSeconds { get; init; }
         public double? QueueSeconds { get; init; }
         public long? PromptTokens { get; init; }
+        // Пик одновременных внешних запросов с прошлой точки (разрез 29752e2a §3):
+        // 0 — наблюдали, запросов не было; null — нет данных (нет привязки, фасад выключен
+        // или счётчик в дорожку не передавался) — поля в ответе нет (WhenWritingNull:
+        // старый бэкенд и «нет данных» для фронта неразличимы, и это осознанно).
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? ExternalActive { get; init; }
+    }
+
+    // Блок внешнего доступа (разрез 29752e2a §4): живые строки площадок дорожки.
+    // Пустой Keys — дорожка привязана к внешнему движку, но сейчас никого на ней нет.
+    public sealed record ExternalLoadDto
+    {
+        public ExternalKeyLoadDto[] Keys { get; init; } = [];
+    }
+
+    // Строка площадки: только имя, которое админ сам дал ключу, и число его запросов.
+    // Ни id, ни префикса, ни хеша, ни модели запроса, ни тел (разрез 29752e2a §5).
+    public sealed record ExternalKeyLoadDto
+    {
+        public string Name { get; init; } = "";
+        public int Requests { get; init; }
     }
 
     // Чат на стенде: живой ход на локальном движке. Own — чат текущего пользователя

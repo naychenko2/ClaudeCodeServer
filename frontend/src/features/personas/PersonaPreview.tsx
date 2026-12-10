@@ -6,8 +6,9 @@ import type { Persona, PersonaBinding, PersonaMemoryEntry, Session, TtsVoiceInfo
 import { api } from '../../lib/api';
 import { previewVoice, isSpeaking, VoicePreviewError } from '../../lib/tts';
 import { C, FONT, FS, R, SP, TB } from '../../lib/design';
-import { modelProvider, useModelLabel } from '../../lib/models';
+import { modelLabel, modelProvider, useModelLabel } from '../../lib/models';
 import { effortLabel } from '../../lib/effort';
+import { effortSourceLabel, tierOriginText, usePreview } from '../../lib/presets';
 import { ensureTasksLoaded, useTasks } from '../../lib/tasks';
 import { useContainerWidth } from '../../hooks/useContainerWidth';
 import { specialtyLabel, useSpecialtyCatalog } from '../../lib/specialties';
@@ -107,6 +108,15 @@ export function PersonaPreview({ persona, accent, zoneLabel, onOpenSession, onTa
   // не действует (ADR-042) — профиль применяется всегда
   const personaLocalModel = [persona.model, persona.tierStrong, persona.tierMedium, persona.tierWeak]
     .some(m => !!m && modelProvider(m).startsWith('local'));
+
+  // Каталог специальностей — имя роли для подстроки источника усилия (мостик ниже
+  // пользуется тем же каталогом)
+  const specialtyCatalog = useSpecialtyCatalog();
+
+  // Пара «модель · усилие» и источник усилия (Ш6, макет tier-effort-cell-v1): из
+  // серверного резолва места chat-persona — клиент ячейки персоны не пересчитывает.
+  // Пока превью грузится (или запрос не удался), показывается модель персоны.
+  const personaPreview = usePreview({ kind: 'persona', personaId: persona.id });
 
   // Лента «Активность» — та же, что в хабе персон, но для одной этой персоны;
   // справа на десктопе (см. PersonasHub). На мобиле не грузим (пустой массив —
@@ -308,8 +318,22 @@ export function PersonaPreview({ persona, accent, zoneLabel, onOpenSession, onTa
       : 'Полный';
 
   // === Настройки: факты, у которых нет своей вкладки (остальное — в навигаторе) ===
-  const facts: { label: string; value: string; title?: string }[] = [
-    { label: 'Модель', value: persona.effort ? `${modelName} · ${effortLabel(persona.effort)}` : modelName },
+  // Факт «Модель» (Ш6): пара «модель · усилие» из ответа превью и приглушённая
+  // подстрока «усилие — из … · уровень — у …». Усилие показывается как есть
+  // (effortApplied — готовое значение хода), на клиенте ничего не пересчитывается.
+  const personaSpecialtyName = persona.specialty && persona.specialty !== 'none'
+    ? specialtyLabel(specialtyCatalog, persona.specialty) : undefined;
+  const modelFactValue = personaPreview
+    ? `${modelLabel(personaPreview.model)} · «${effortLabel(personaPreview.effortApplied)}»`
+    : persona.effort ? `${modelName} · ${effortLabel(persona.effort)}` : modelName;
+  const modelFactSub = personaPreview
+    ? [
+        `усилие — ${effortSourceLabel(personaPreview.effortSource, personaSpecialtyName)}`,
+        personaPreview.tierOrigin ? `уровень — ${tierOriginText(personaPreview.tierOrigin)}` : null,
+      ].filter(Boolean).join(' · ')
+    : undefined;
+  const facts: { label: string; value: string; sub?: string; title?: string }[] = [
+    { label: 'Модель', value: modelFactValue, sub: modelFactSub },
     // На локальной модели облегчённый контекст включается всегда, флаг не действует (ADR-042) —
     // подпись говорит об этом, чтобы «выкл» не читалось как «полный контекст»
     { label: 'Облегчённый контекст', value: personaLocalModel ? 'вкл (на локальной модели)' : persona.lightContext ? 'вкл' : 'выкл', title: personaLocalModel ? 'На локальной модели включается всегда, независимо от переключателя' : undefined },
@@ -335,9 +359,13 @@ export function PersonaPreview({ persona, accent, zoneLabel, onOpenSession, onTa
       <SectionLabel style={{ marginBottom: 12 }}>Настройки</SectionLabel>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 10 }}>
         {facts.map(f => (
-          <div key={f.label} title={f.title ?? f.value} style={factChip}>
+          <div key={f.label} title={f.title ?? [f.value, f.sub].filter(Boolean).join(' · ')} style={factChip}>
             <span style={factLabel}>{f.label}</span>
             <span style={factValue}>{f.value}</span>
+            {/* Приглушённая подстрока (источник усилия / уровень) — чип «Модель»
+                становится выше соседей, но грид фактов и так выравнивает ряд
+                по самому высокому (см. комментарий чипа «Голос» ниже) */}
+            {f.sub && <span style={factSub}>{f.sub}</span>}
           </div>
         ))}
         {/* Голос — ещё один факт, но с ушами: послушать можно прямо из карточки, не
@@ -451,7 +479,6 @@ export function PersonaPreview({ persona, accent, zoneLabel, onOpenSession, onTa
 // Показывается рядом с «Правилами» как единая точка входа: человек увидел роль персоны и
 // сразу прыгнул на вкладку с её правилами. Без специальности / с 'none' мостика нет —
 // «Любой специальности» отвечает сама карточка на вкладке.
-const specialtyCatalog = useSpecialtyCatalog();
 const specialtyBridge = (persona.specialty && persona.specialty !== 'none' && onOpenSpecialties)
   ? (() => {
     const label = specialtyLabel(specialtyCatalog, persona.specialty);
@@ -824,6 +851,13 @@ const factLabel: React.CSSProperties = {
 };
 const factValue: React.CSSProperties = {
   fontSize: FS.base, fontWeight: 600, color: C.textHeading,
+  overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+};
+
+// Приглушённая подстрока чипа (источник усилия / уровень): тот же приём, что у
+// значения — в узком чипе текст ужимается многоточием, полный состав несёт title
+const factSub: React.CSSProperties = {
+  fontSize: FS.xs, color: C.textMuted, fontFamily: FONT.sans, lineHeight: 1.4,
   overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
 };
 

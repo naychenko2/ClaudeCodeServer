@@ -1555,7 +1555,13 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
                 isMobile={isMobile}
               />
             )}
-            renderPreview={t => <PersonaTierPreview personaId={persona?.id ?? null} tier={t} />}
+            renderPreview={t => (
+              <PersonaTierPreview
+                personaId={persona?.id ?? null}
+                tier={t}
+                specialtyName={specialty !== 'none' ? specialtyLabel(specialtyCatalog, specialty) : undefined}
+              />
+            )}
             onReset={t => { setTierCell(t, ''); setEffortCell(t, ''); }}
             isMobile={isMobile}
             footer={(
@@ -2066,13 +2072,21 @@ const selectStyle: React.CSSProperties = {
 // «Сейчас пойдёт» под одной ячейкой уровня персоны: резолв места chat-persona с уровнем.
 // Без personaId (форма создания) резолв нечего делать — резолверу нужна матрица персоны,
 // показываем только текстовый плейсхолдер, без обращения к API
-function PersonaTierPreview({ personaId, tier }: { personaId: string | null; tier: ModelTierKey }) {
+function PersonaTierPreview({ personaId, tier, specialtyName }: {
+  personaId: string | null;
+  tier: ModelTierKey;
+  // Имя специальности персоны для хвоста «Сейчас пойдёт» («усилие из ячейки
+  // специальности «{роль}»», когда усилие пришло от специальности)
+  specialtyName?: string;
+}) {
   const preview = useTaskPreview({
     place: USAGE.chatPersona,
     personaId: personaId || undefined,
     tier,
   });
-  const text = preview ? formatEffectiveLine(preview, { tierText: `уровень «${TIER_TITLE[tier]}` }) : null;
+  const text = preview
+    ? formatEffectiveLine(preview, { tierText: `уровень «${TIER_TITLE[tier]}`, specialtyName })
+    : null;
   if (!personaId) {
     return (
       <div style={{ fontFamily: FONT.sans, fontSize: 11.5, color: C.textMuted, lineHeight: 1.45 }}>

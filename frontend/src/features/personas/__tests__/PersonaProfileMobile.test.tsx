@@ -65,6 +65,9 @@ vi.mock('../../../lib/api', () => ({
     },
     tts: { voices: () => Promise.resolve({ voices: [], configured: true }) },
     projects: { backgroundTileUrl: () => null },
+    // Превью «Сейчас пойдёт» (обзор персоны, Ш6): пустой промис — резолв не
+    // доезжает, карточка показывает модель персоны (фолбэк без сети)
+    models: { preview: () => new Promise(() => {}) },
   },
 }));
 // Сторы студии: пустые и без сети
@@ -75,6 +78,8 @@ vi.mock('../../../lib/tasks', () => ({
 vi.mock('../../../lib/models', () => ({
   modelProvider: (m?: string) => (m && m.startsWith('local') ? 'local-x' : 'cloud-x'),
   useModelLabel: () => 'Тест-модель',
+  // Ключи мест — читает toQuery стора превью (lib/presets.ts)
+  USAGE: { chatNew: 'chat-new', chatPersona: 'chat-persona', tasksExecutor: 'tasks-executor' },
 }));
 vi.mock('../../../lib/specialties', () => ({
   useSpecialtyCatalog: () => null,

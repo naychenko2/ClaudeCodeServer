@@ -457,6 +457,7 @@ export function SpecialtyEditView({
             <Section>
               <TierModelsSection
                 roleKey={roleKey}
+                specialtyName={role?.label}
                 strong={recDraft.tierStrong ?? ''}
                 medium={recDraft.tierMedium ?? ''}
                 weak={recDraft.tierWeak ?? ''}
@@ -706,8 +707,10 @@ function ToolsRow({ value, onChange }: {
 // Ячейка тира — пара «модель + усилие» (макет tier-effort-cell-v1): на десктопе
 // строка [label 64px] [RoutePicker flex] [EffortPicker 192px], на 360 — колонка
 // (модель и усилие во всю ширину, 44 px), «Сбросить» справа под парой.
-function TierModelsSection({ roleKey, strong, medium, weak, effortStrong, effortMedium, effortWeak, onStrong, onMedium, onWeak, onEffortStrong, onEffortMedium, onEffortWeak }: {
+function TierModelsSection({ roleKey, specialtyName, strong, medium, weak, effortStrong, effortMedium, effortWeak, onStrong, onMedium, onWeak, onEffortStrong, onEffortMedium, onEffortWeak }: {
   roleKey: string;
+  // Имя роли для хвоста «Сейчас пойдёт» («усилие из ячейки специальности «{роль}»»)
+  specialtyName?: string;
   strong: string;
   medium: string;
   weak: string;
@@ -804,6 +807,7 @@ function TierModelsSection({ roleKey, strong, medium, weak, effortStrong, effort
                 tier={c.tier}
                 preview={previews[c.tier]}
                 hasValue={hasValue}
+                specialtyName={specialtyName}
               />
             </div>
           );
@@ -817,15 +821,17 @@ function TierModelsSection({ roleKey, strong, medium, weak, effortStrong, effort
 // Без значения ячейки показываем превью (что реально пойдёт сейчас), чтобы
 // админ видел, что унаследуется. Префикс передаём в formatEffectiveLine,
 // иначе строка начинается с «Сейчас пойдёт: » и при конкатенации получался дубль.
-function TierPreviewRow({ tier, preview, hasValue }: {
+function TierPreviewRow({ tier, preview, hasValue, specialtyName }: {
   tier: ModelTierKey;
   preview: ReturnType<typeof usePreview>;
   hasValue: boolean;
+  specialtyName?: string;
 }): React.ReactElement {
   const text = preview
     ? formatEffectiveLine(preview, {
         tierText: `уровень «${TIER_TITLE[tier]}»`,
         prefix: hasValue ? 'Сейчас пойдёт: ' : 'Наследуется: ',
+        specialtyName,
       })
     : null;
   if (!text) {

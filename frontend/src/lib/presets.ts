@@ -10,6 +10,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { api } from './api';
 import { modelLabel, USAGE } from './models';
+import { effortLabel } from './effort';
 import { TIER_TITLE } from './modelTiers';
 import type { TierKey } from './modelProvidersShared';
 import { TIERS, routeTier, routeLabel } from './modelProvidersShared';
@@ -609,8 +610,33 @@ function queryKey(q: PreviewQuery): string {
   return [q.place ?? '', q.personaId ?? '', q.specialty ?? '', q.tier ?? '', q.sessionId ?? ''].join('|');
 }
 
+// Источник усилия (effortSource ответа превью, Ш4 фичи tier-effort): единый словарь
+// формулировок макета tier-effort-cell-v1 — им пользуются и хвост «Сейчас пойдёт»,
+// и приглушённая подстрока факта «Модель» в обзоре персоны. Пустой источник —
+// усилие нигде не задано (или это факт замороженной сессии) — дефолт CLI.
+export function effortSourceLabel(source: string | null | undefined, specialtyName?: string): string {
+  switch (source) {
+    case 'persona-cell': return 'из ячейки персоны';
+    case 'specialty-cell': return `из ячейки специальности${specialtyName ? ` «${specialtyName}»` : ''}`;
+    case 'persona-effort': return 'по умолчанию персоны';
+    default: return 'по умолчанию CLI';
+  }
+}
+
+// Источник уровня (tierOrigin ответа превью) — те же формулировки, что в хвосте
+// «Сейчас пойдёт»; null — источник неизвестен, часть не показываем.
+export function tierOriginText(origin: string | null | undefined): string | null {
+  const map: Record<string, string> = {
+    task: 'задан задачей', persona: 'у персоны', specialty: 'у специальности', place: 'у места',
+  };
+  return origin && map[origin] ? map[origin] : null;
+}
+
 // Форматирование строки-итога (спека, блок 8):
-//   «Сейчас пойдёт: Sonnet 5 · уровень «средняя» у персоны, модель — от специальности»
+//   «Сейчас пойдёт: Sonnet 5 · уровень «средняя» у персоны, модель — от специальности
+//     · усилие «Высокий» — усилие из ячейки персоны»
+// Хвост пары «модель · усилие» (макет tier-effort-cell-v1, Ш6): усилие и источник
+// берутся из ответа превью (effort/effortSource) — на клиенте ячейки не пересчитываются.
 // Битая ссылка пресета: «Сейчас пойдёт: модель по умолчанию — пресет «…» удалён».
 // null — строку показывать нечего (пустой резолв).
 // opts.tierText — готовая подпись уровня вместо разбора tierOrigin: в ячейке
@@ -619,7 +645,10 @@ function queryKey(q: PreviewQuery): string {
 // opts.prefix — префикс перед строкой. По умолчанию «Сейчас пойдёт: ». Для случаев,
 // когда префикс должен отличаться (например, «Наследуется: » при пустой ячейке),
 // передают явно. Битый пресет всегда идёт под «Сейчас пойдёт: », это его семантика.
-export function formatEffectiveLine(d: ModelPreviewResponse, opts?: { tierText?: string; prefix?: string }): string | null {
+// opts.specialtyName — имя роли для источника «из ячейки специальности «{роль}»»;
+// без него имя не показывается (общий хук useEffectiveLine имени не знает).
+export function formatEffectiveLine(d: ModelPreviewResponse,
+  opts?: { tierText?: string; prefix?: string; specialtyName?: string }): string | null {
   const prefix = opts?.prefix ?? 'Сейчас пойдёт: ';
   if (d.preset?.broken) {
     return `Сейчас пойдёт: модель по умолчанию — цепочка${d.preset.name ? ` «${d.preset.name}»` : ''} удалена`;
@@ -629,10 +658,7 @@ export function formatEffectiveLine(d: ModelPreviewResponse, opts?: { tierText?:
   if (opts?.tierText) {
     parts.push(opts.tierText);
   } else if (d.tier && d.tierOrigin) {
-    const origin: Record<string, string> = {
-      task: 'задан задачей', persona: 'у персоны', specialty: 'у специальности', place: 'у места',
-    };
-    parts.push(`уровень «${TIER_TITLE[d.tier]}»${origin[d.tierOrigin] ? ` ${origin[d.tierOrigin]}` : ''}`);
+    parts.push(`уровень «${TIER_TITLE[d.tier]}» ${tierOriginText(d.tierOrigin)}`);
   }
   const source: Record<string, string> = {
     'persona-model': 'модель — из персоны',
@@ -645,7 +671,8 @@ export function formatEffectiveLine(d: ModelPreviewResponse, opts?: { tierText?:
   };
   if (d.source && source[d.source]) parts.push(source[d.source]);
   const suffix = parts.length > 0 ? ` · ${parts.join(', ')}` : '';
-  return `${prefix}${modelLabel(d.model)}${suffix}`;
+  const effortTail = ` · усилие «${effortLabel(d.effort)}» — усилие ${effortSourceLabel(d.effortSource, opts?.specialtyName)}`;
+  return `${prefix}${modelLabel(d.model)}${suffix}${effortTail}`;
 }
 
 // Кэш сырых ответов превью: значение null — запрос завершился ошибкой

@@ -27,7 +27,7 @@ import { Book, ChevronLeft, Info } from 'lucide-react';
 import { C, FONT, FS, R, SP } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import {
-  ConfirmDialog, Field, PillSwitch, TextField,
+  Button, ConfirmDialog, EffortPicker, Field, PillSwitch, TextField,
 } from '../../components/ui';
 import { Toolbar, ToolbarIconButton, tbBtnGhost, tbBtnPrimary } from '../../components/Toolbar';
 import { useIsMobile } from '../../lib/breakpoints';
@@ -99,7 +99,8 @@ function parseDisallowed(s: string): string[] {
 // Сигнатура совпадает с приватным isRecordEmpty из lib/specialties.ts (повторяем
 // логику здесь, чтобы не тянуть приватные функции из чужого модуля).
 function isRecordEmpty(rec: SpecialtyTemplateSettings): boolean {
-  const noTiers = !rec.tierStrong && !rec.tierMedium && !rec.tierWeak && !rec.defaultTier;
+  const noTiers = !rec.tierStrong && !rec.tierMedium && !rec.tierWeak && !rec.defaultTier
+    && !rec.effortStrong && !rec.effortMedium && !rec.effortWeak;
   const noSections = !rec.promptSections || rec.promptSections.length === 0;
   const noBindings = !rec.defaultBindings || rec.defaultBindings.length === 0;
   return noTiers && noSections && noBindings;
@@ -221,6 +222,9 @@ export function SpecialtyEditView({
     tierStrong: rec.tierStrong ?? null,
     tierMedium: rec.tierMedium ?? null,
     tierWeak: rec.tierWeak ?? null,
+    effortStrong: rec.effortStrong ?? null,
+    effortMedium: rec.effortMedium ?? null,
+    effortWeak: rec.effortWeak ?? null,
     defaultTier: rec.defaultTier ?? null,
     promptSections: (rec.promptSections ?? []).map(s => ({ id: s.id, enabled: s.enabled, text: s.text ?? null })),
     defaultBindings: (rec.defaultBindings ?? []).map(b => ({
@@ -285,6 +289,9 @@ export function SpecialtyEditView({
       tierStrong: draft.tierStrong ?? null,
       tierMedium: draft.tierMedium ?? null,
       tierWeak: draft.tierWeak ?? null,
+      effortStrong: draft.effortStrong ?? null,
+      effortMedium: draft.effortMedium ?? null,
+      effortWeak: draft.effortWeak ?? null,
       defaultTier: draft.defaultTier ?? null,
       promptSections,
       defaultBindings,
@@ -446,16 +453,23 @@ export function SpecialtyEditView({
               />
             </Section>
 
-            {/* Модели по уровням — три RoutePicker */}
+            {/* Модели по уровням — три пары «RoutePicker + EffortPicker» */}
             <Section>
               <TierModelsSection
                 roleKey={roleKey}
+                specialtyName={role?.label}
                 strong={recDraft.tierStrong ?? ''}
                 medium={recDraft.tierMedium ?? ''}
                 weak={recDraft.tierWeak ?? ''}
+                effortStrong={recDraft.effortStrong ?? ''}
+                effortMedium={recDraft.effortMedium ?? ''}
+                effortWeak={recDraft.effortWeak ?? ''}
                 onStrong={(v) => patch({ tierStrong: v.trim() || null })}
                 onMedium={(v) => patch({ tierMedium: v.trim() || null })}
                 onWeak={(v) => patch({ tierWeak: v.trim() || null })}
+                onEffortStrong={(v) => patch({ effortStrong: v.trim() || null })}
+                onEffortMedium={(v) => patch({ effortMedium: v.trim() || null })}
+                onEffortWeak={(v) => patch({ effortWeak: v.trim() || null })}
               />
             </Section>
 
@@ -689,15 +703,26 @@ function ToolsRow({ value, onChange }: {
   );
 }
 
-// === Модели по уровням — три RoutePicker ===
-function TierModelsSection({ roleKey, strong, medium, weak, onStrong, onMedium, onWeak }: {
+// === Модели по уровням — три пары «RoutePicker + EffortPicker» ===
+// Ячейка тира — пара «модель + усилие» (макет tier-effort-cell-v1): на десктопе
+// строка [label 64px] [RoutePicker flex] [EffortPicker 192px], на 360 — колонка
+// (модель и усилие во всю ширину, 44 px), «Сбросить» справа под парой.
+function TierModelsSection({ roleKey, specialtyName, strong, medium, weak, effortStrong, effortMedium, effortWeak, onStrong, onMedium, onWeak, onEffortStrong, onEffortMedium, onEffortWeak }: {
   roleKey: string;
+  // Имя роли для хвоста «Сейчас пойдёт» («усилие из ячейки специальности «{роль}»»)
+  specialtyName?: string;
   strong: string;
   medium: string;
   weak: string;
+  effortStrong: string;
+  effortMedium: string;
+  effortWeak: string;
   onStrong: (v: string) => void;
   onMedium: (v: string) => void;
   onWeak: (v: string) => void;
+  onEffortStrong: (v: string) => void;
+  onEffortMedium: (v: string) => void;
+  onEffortWeak: (v: string) => void;
 }): React.ReactElement {
   const isMobile = useIsMobile();
   const models = useModels();
@@ -710,45 +735,83 @@ function TierModelsSection({ roleKey, strong, medium, weak, onStrong, onMedium, 
   };
   const chainCtx = { tierModels: {} as Record<ModelTierKey, string>, ollamaModel: undefined };
 
-  const cells: Array<{ tier: ModelTierKey; label: string; value: string; onChange: (v: string) => void }> = [
-    { tier: 'strong', label: TIER_TITLE.strong, value: strong, onChange: onStrong },
-    { tier: 'medium', label: TIER_TITLE.medium, value: medium, onChange: onMedium },
-    { tier: 'weak', label: TIER_TITLE.weak, value: weak, onChange: onWeak },
+  const cells: Array<{
+    tier: ModelTierKey; label: string; value: string; effort: string;
+    onChange: (v: string) => void; onEffort: (v: string) => void;
+  }> = [
+    { tier: 'strong', label: TIER_TITLE.strong, value: strong, effort: effortStrong, onChange: onStrong, onEffort: onEffortStrong },
+    { tier: 'medium', label: TIER_TITLE.medium, value: medium, effort: effortMedium, onChange: onMedium, onEffort: onEffortMedium },
+    { tier: 'weak', label: TIER_TITLE.weak, value: weak, effort: effortWeak, onChange: onWeak, onEffort: onEffortWeak },
   ];
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <SectionLabel>Модели по уровням</SectionLabel>
-      <Hint>Пустая ячейка наследуется: правило роли → «Модели по умолчанию».</Hint>
+      <Hint>Модель и усилие — одна пара: выбрали тир у персоны — подставились оба. Пустая ячейка наследуется: правило роли → «Модели по умолчанию».</Hint>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        {cells.map((c) => (
-          <div key={c.tier} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span style={{
-                width: 64, flexShrink: 0, fontSize: 12.5, color: C.textSecondary,
-              }}>{c.label}</span>
-              <div style={{ flex: 1, minWidth: 0, display: 'flex' }}>
-                <RoutePicker
-                  route={c.value}
-                  label={c.value ? routeDisplayLabel(c.value, presets, chainCtx) : ''}
-                  models={models}
-                  tierModels={chainCtx.tierModels}
-                  placeholder={isMobile ? 'не задано' : 'Как «Модели по умолчанию»'}
-                  showTiers={false}
-                  showPresets
-                  onChange={c.onChange}
-                  fullWidth
-                  dashed={!c.value}
-                />
-              </div>
-            </div>
-            <TierPreviewRow
-              tier={c.tier}
-              preview={previews[c.tier]}
-              hasValue={!!c.value}
+        {cells.map((c) => {
+          // Ячейка своя, если задана модель ИЛИ усилие — пара «модель + усилие» одна
+          const hasValue = !!c.value || !!c.effort;
+          const resetBtn = hasValue && (
+            <Button variant="ghostAccent" size="xs" onClick={() => { c.onChange(''); c.onEffort(''); }}>Сбросить</Button>
+          );
+          const pickerRow = (
+            <RoutePicker
+              route={c.value}
+              label={c.value ? routeDisplayLabel(c.value, presets, chainCtx) : ''}
+              models={models}
+              tierModels={chainCtx.tierModels}
+              placeholder={isMobile ? 'не задано' : 'Как «Модели по умолчанию»'}
+              showTiers={false}
+              showPresets
+              onChange={c.onChange}
+              fullWidth
+              dashed={!c.value}
             />
-          </div>
-        ))}
+          );
+          const effortPicker = (
+            <EffortPicker
+              value={c.effort}
+              onChange={c.onEffort}
+              inheritedLabel="По умолчанию"
+              inheritLabel="По умолчанию"
+              inheritHint="Как решит персона или сам CLI"
+              ariaLabel={`Усилие для уровня «${c.label}»`}
+              isMobile={isMobile}
+            />
+          );
+          return (
+            <div key={c.tier} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {isMobile ? (
+                // 360: ячейка колонкой — название тира своей строкой, модель и усилие
+                // во всю ширину (44 px), «Сбросить» справа под парой
+                <>
+                  <span style={{ fontSize: FS.base, fontWeight: 600, color: C.textPrimary, fontFamily: FONT.sans }}>{c.label}</span>
+                  {pickerRow}
+                  {effortPicker}
+                  {resetBtn && <div style={{ display: 'flex', justifyContent: 'flex-end' }}>{resetBtn}</div>}
+                </>
+              ) : (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span style={{
+                    width: 64, flexShrink: 0, fontSize: 12.5, color: C.textSecondary,
+                  }}>{c.label}</span>
+                  <div style={{ flex: 1, minWidth: 0, display: 'flex' }}>{pickerRow}</div>
+                  <div style={{ width: 192, flexShrink: 0 }}>{effortPicker}</div>
+                </div>
+              )}
+              {!isMobile && resetBtn && (
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>{resetBtn}</div>
+              )}
+              <TierPreviewRow
+                tier={c.tier}
+                preview={previews[c.tier]}
+                hasValue={hasValue}
+                specialtyName={specialtyName}
+              />
+            </div>
+          );
+        })}
       </div>
     </div>
   );
@@ -758,15 +821,17 @@ function TierModelsSection({ roleKey, strong, medium, weak, onStrong, onMedium, 
 // Без значения ячейки показываем превью (что реально пойдёт сейчас), чтобы
 // админ видел, что унаследуется. Префикс передаём в formatEffectiveLine,
 // иначе строка начинается с «Сейчас пойдёт: » и при конкатенации получался дубль.
-function TierPreviewRow({ tier, preview, hasValue }: {
+function TierPreviewRow({ tier, preview, hasValue, specialtyName }: {
   tier: ModelTierKey;
   preview: ReturnType<typeof usePreview>;
   hasValue: boolean;
+  specialtyName?: string;
 }): React.ReactElement {
   const text = preview
     ? formatEffectiveLine(preview, {
         tierText: `уровень «${TIER_TITLE[tier]}»`,
         prefix: hasValue ? 'Сейчас пойдёт: ' : 'Наследуется: ',
+        specialtyName,
       })
     : null;
   if (!text) {

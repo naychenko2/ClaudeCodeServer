@@ -8,9 +8,13 @@ namespace ClaudeHomeServer.Services;
 // tasks/notes/web (EffectiveToolEnabled: Tool-привязка приоритетнее Persona.Tools),
 // граф кода (ToolBindingActive — только явная активная привязка, не дефолт чатов)
 // + статический индекс привязок (BuildSubagentIndex) + алиас-тир модели для пина
-// (ModelAliasFor). Собирает PersonaAgentFileSync — генератор остаётся чистой функцией.
+// (ModelAliasFor) + усилие ячейки персоны (Effort — сырое значение шкалы из
+// PersonaSubagentPin, фича tier-effort; подгонка под провайдера — EffortFor при
+// сборке JSON --agents в ClaudeSession). Собирает PersonaAgentFileSync — генератор
+// остаётся чистой функцией.
 public sealed record PersonaAgentFileContext(bool WebAllowed, bool TasksAllowed,
-    bool NotesAllowed, bool CodeGraphAllowed, string? BindingsBlock, string? ModelAlias = null);
+    bool NotesAllowed, bool CodeGraphAllowed, string? BindingsBlock, string? ModelAlias = null,
+    string? Effort = null);
 
 // Контент персоны-сабагента: единственный источник для обоих каналов доставки —
 // .md-файла (legacy, .claude/agents/) и per-run JSON-файла --agents (CLI ≥ 2.1.281).
@@ -141,7 +145,9 @@ public sealed class PersonaAgentFileGenerator(PersonaPromptBuilder promptBuilder
             Model: context.ModelAlias?.Trim(),
             McpServers: servers.Count > 0 ? servers : null,
             MaxTurns: PersonaConsultantToolset.IsExecutor(persona) ? ExecutorMaxTurns : MaxTurns,
-            Effort: persona.Effort?.Trim());
+            // Усилие — из контекста (пин PersonaSubagentPin: ячейка персоны, фолбэк — persona.Effort),
+            // а не напрямую из персоны: путь запуска берёт усилие выигравшей ячейки (фича tier-effort)
+            Effort: context.Effort?.Trim());
     }
 
     public string Generate(Persona persona, PersonaAgentFileContext context)

@@ -16,14 +16,21 @@ export interface PersonaModelsGroupProps {
   // Модель — деньги арендатора: участнику всё выключено
   readOnly?: boolean;
   readOnlyHint?: string;
-  // Сколько ячеек заданы персоной
+  // Сколько ячеек заданы персоной (модель ИЛИ усилие)
   ownCount: number;
   cells: Record<ModelTierKey, string>;
+  // Усилие ячеек (пара «модель + усилие»): ячейка своя, если задана модель ИЛИ усилие
+  effortCells?: Record<ModelTierKey, string>;
   // Короткая подпись унаследованного значения: «Opus 5.5 · спец.»
   inheritedLabel: (t: ModelTierKey) => string;
   renderPicker: (t: ModelTierKey) => ReactNode;
+  // Пикер усилия ячейки — между RoutePicker и «Сбросить» (макет tier-effort-cell-v1)
+  renderEffortPicker?: (t: ModelTierKey) => ReactNode;
   renderPreview: (t: ModelTierKey) => ReactNode;
   onReset: (t: ModelTierKey) => void;
+  // Мобильная раскладка: ячейка колонкой (модель и усилие во всю ширину,
+  // «Сбросить» справа под парой)
+  isMobile?: boolean;
   footer?: ReactNode;
 }
 
@@ -58,36 +65,61 @@ export function PersonaModelsGroup(p: PersonaModelsGroupProps) {
       )}
       {p.own && (
         <div data-testid="models-own-hint" style={{ fontFamily: FONT.sans, fontSize: FS.sm, color: C.textMuted, marginTop: SP.sm }}>
-          ↳ пустая ячейка по-прежнему берётся у специальности
+          ↳ пустая ячейка по-прежнему берётся у специальности. Усилие пустой ячейки — из «Усилия по умолчанию» персоны.
         </div>
       )}
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm, marginTop: SP.md }}>
-        {TIER_ORDER.map(t => (
-          <div key={t} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm }}>
-              <span style={rowLabel}>{TIER_TITLE[t]}</span>
-              {p.own ? (
+        {TIER_ORDER.map(t => {
+          // Ячейка своя, если задана модель ИЛИ усилие — пара «модель + усилие» одна
+          const hasOwn = !!(p.cells[t] || p.effortCells?.[t]);
+          const mobile = !!p.isMobile;
+          const inheritedRow = (
+            <div data-testid={`models-inherited-${t}`} aria-disabled="true" style={{
+              flex: 1, minWidth: 0, display: 'flex', alignItems: 'center',
+              padding: `${SP.sm}px ${SP.md}px`, borderRadius: R.md,
+              background: C.bgInset, border: `1px dashed ${C.border}`,
+              fontFamily: FONT.sans, fontSize: FS.base, color: C.textMuted,
+            }}>
+              {p.inheritedLabel(t)}
+            </div>
+          );
+          const resetBtn = hasOwn && (
+            <Button variant="ghostAccent" size="xs" disabled={locked} onClick={() => p.onReset(t)}>Сбросить</Button>
+          );
+          return (
+            <div key={t} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {mobile ? (
+                // 360: ячейка колонкой — название тира своей строкой, модель и усилие
+                // во всю ширину, «Сбросить» справа под парой, затем превью
                 <>
-                  <div style={{ flex: 1, minWidth: 0, display: 'flex' }}>{p.renderPicker(t)}</div>
-                  {p.cells[t] && (
-                    <Button variant="ghostAccent" size="xs" disabled={locked} onClick={() => p.onReset(t)}>Сбросить</Button>
-                  )}
+                  <span style={{ fontSize: FS.base, fontWeight: 600, color: C.textPrimary, fontFamily: FONT.sans }}>{TIER_TITLE[t]}</span>
+                  {p.own ? (
+                    <>
+                      <div style={{ width: '100%', minWidth: 0, display: 'flex' }}>{p.renderPicker(t)}</div>
+                      {p.renderEffortPicker && <div style={{ width: '100%' }}>{p.renderEffortPicker(t)}</div>}
+                      {resetBtn && <div style={{ display: 'flex', justifyContent: 'flex-end' }}>{resetBtn}</div>}
+                    </>
+                  ) : inheritedRow}
                 </>
               ) : (
-                <div data-testid={`models-inherited-${t}`} aria-disabled="true" style={{
-                  flex: 1, minWidth: 0, display: 'flex', alignItems: 'center',
-                  padding: `${SP.sm}px ${SP.md}px`, borderRadius: R.md,
-                  background: C.bgInset, border: `1px dashed ${C.border}`,
-                  fontFamily: FONT.sans, fontSize: FS.base, color: C.textMuted,
-                }}>
-                  {p.inheritedLabel(t)}
+                <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm }}>
+                  <span style={rowLabel}>{TIER_TITLE[t]}</span>
+                  {p.own ? (
+                    <>
+                      <div style={{ flex: 1, minWidth: 0, display: 'flex' }}>{p.renderPicker(t)}</div>
+                      {p.renderEffortPicker && (
+                        <div style={{ width: 192, flexShrink: 0 }}>{p.renderEffortPicker(t)}</div>
+                      )}
+                      {resetBtn}
+                    </>
+                  ) : inheritedRow}
                 </div>
               )}
+              <div style={{ paddingLeft: mobile ? 0 : 72 }}>{p.renderPreview(t)}</div>
             </div>
-            <div style={{ paddingLeft: 72 }}>{p.renderPreview(t)}</div>
-          </div>
-        ))}
+          );
+        })}
         {p.footer}
       </div>
     </div>

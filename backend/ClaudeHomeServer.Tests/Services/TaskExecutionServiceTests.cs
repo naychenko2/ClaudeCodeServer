@@ -2,12 +2,19 @@ using ClaudeHomeServer.Filters;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
+using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Services.Execution;
+using ClaudeHomeServer.Services.Knowledge;
 using ClaudeHomeServer.Services.Llm;
+using ClaudeHomeServer.Services.Notes;
+using ClaudeHomeServer.Services.Skills;
+using ClaudeHomeServer.Services.Tasks;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 
 namespace ClaudeHomeServer.Tests.Services;
 
@@ -1108,4 +1115,81 @@ public class TaskExecutionServiceTests
         var delegator = new Persona { Name = "Артём" };
         TaskExecutionService.ShouldSendDelegatorReaction(delegator).Should().BeTrue();
     }
+
+    // ─── tier-effort: усилие ячейки персоны-исполнителя доезжает до Session.Effort ───
+    // R2-Ш3 (обязательное до мержа, п.2): ExecutorRoute → CreateAsync(effort) → Session.Effort
+    // (TaskExecutionService.cs:405→411). Фикстура — как у TaskExecutionServiceJoinTests:
+    // настоящий SessionManager; ход CLI в тестовом окружении не поднимается, но сессия
+    // исполнителя создаётся ДО старта хода, и Effort в ней — факт записи.
+
+    [Fact]
+    public async Task ExecuteAsync_ЯчейкаУсилияИсполнителя_ПишетсяВСессиюЗадачи()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "task_exec_effort_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        TaskManager? tasks = null;
+        try
+        {
+            var config = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["DataPath"] = Path.Combine(dir, "projects.json"),
+                    ["DefaultProjectsPath"] = Path.Combine(dir, "homes"),
+                })
+                .Build();
+
+            var userStore = new UserStore(config, new FakeHostEnvironment(), NullLogger<UserStore>.Instance);
+            var appSettings = new AppSettingsService(config);
+            var projectManager = new ProjectManager(config, userStore, appSettings);
+            var personas = new PersonaManager(config);
+            tasks = new TaskManager(config, personas: personas);
+            var broadcaster = new TestSessionBroadcaster();
+
+            var pushStore = new PushSubscriptionStore(config);
+            var jwt = new JwtService(config, userStore, NullLogger<JwtService>.Instance);
+            var push = new PushService(config, pushStore, jwt, NullLogger<PushService>.Instance);
+            var notifStore = new NotificationStore(config, NullLogger<NotificationStore>.Instance);
+            var notif = new NotificationService(notifStore, broadcaster, push, personas, projectManager,
+                NullLogger<NotificationService>.Instance);
+
+            var wkStore = new WorkspaceKnowledgeStore(config);
+            var knowledge = new KnowledgeService(new Mock<IHttpClientFactory>().Object,
+                Microsoft.Extensions.Options.Options.Create(new DifyOptions()), wkStore);
+            var notesSvc = new NotesService(projectManager, config, NullLogger<NotesService>.Instance);
+            var notesKb = new NotesKnowledgeService(knowledge, notesSvc, userStore, config,
+                NullLogger<NotesKnowledgeService>.Instance);
+
+            var sessions = TaskExecutionSessionManagerFactory.Create(config, projectManager, userStore,
+                appSettings, personas, knowledge, notesKb, broadcaster);
+            // Резолвер как в DI: ячейки исполнителя читаются из матрицы персоны
+            var assignments = new ModelAssignmentResolver(appSettings,
+                userTiers: new UserModelTierResolver(userStore, appSettings));
+            var sut = new TaskExecutionService(tasks, sessions, personas, broadcaster, push, notif,
+                NullLogger<TaskExecutionService>.Instance, config, assignments: assignments);
+
+            var user = userStore.Add("effort-owner", "password123", "user");
+            var projectDir = Directory.CreateDirectory(Path.Combine(dir, "proj")).FullName;
+            var project = projectManager.Create("EFF", projectDir, user.Id, user.Username);
+            var persona = personas.Create(user.Id, "Исполнитель", null, null, null,
+                model: null, effort: null, scope: PersonaScope.Project, projectId: project.Id,
+                color: null, greeting: null, memoryEnabled: false,
+                tierStrong: "glm-5.2", effortStrong: "high");
+            var task = tasks.Create(project.Id, user.Id,
+                new CreateTaskRequest("Усилие исполнителя", PersonaId: persona.Id));
+
+            await sut.ExecuteAsync(task, auto: false);
+
+            var session = sessions.GetById(tasks.GetById(task.Id)!.LinkedSessionId!)!;
+            session.Effort.Should().Be("high",
+                "усилие выигравшей ячейки персоны-исполнителя — сырое значение шкалы в Session.Effort");
+            session.Model.Should().Be("glm-5.2");
+        }
+        finally
+        {
+            // Реестр гасится ДО удаления каталога (образец — SessionManagerTestBase.Dispose)
+            tasks?.Dispose();
+            Helpers.TestFs.DeleteDirectoryResilient(dir);
+        }
+    }
+
 }

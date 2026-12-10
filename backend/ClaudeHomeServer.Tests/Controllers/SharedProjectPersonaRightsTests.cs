@@ -818,6 +818,9 @@ public class SharedProjectPersonaRightsTests : IClassFixture<TestWebApplicationF
         new("сменить зону", (r, _) => new { scope = "global", name = "Имя-" + r }, Ok2xx, 403, 403, 404, NoRight),
         new("сменить уровень модели", (r, _) => new { modelTier = "strong", name = "Имя-" + r }, Ok2xx, 403, 403, 404, NoRight),
         new("сменить ячейку матрицы", (r, _) => new { tierStrong = "sonnet", name = "Имя-" + r }, Ok2xx, 403, 403, 404, NoRight),
+        // Ячейка усилия (фича tier-effort) — та же зона «модель и уровни» (КП-Б1): без сверки
+        // в ChangesModelSettings участник смог бы менять усилия владельца
+        new("сменить ячейку усилия", (r, _) => new { effortStrong = "high", name = "Имя-" + r }, Ok2xx, 403, 403, 404, NoRight),
         // Обход (A): Access не меняется (тот же Custom), меняется только список запретов —
         // прямой сверки поля DTO раньше было недостаточно (PersonasCrudService.cs:232 → PersonaManager.cs:775)
         new("очистить запреты при неизменённом доступе",
@@ -961,6 +964,14 @@ public class SharedProjectPersonaRightsTests : IClassFixture<TestWebApplicationF
                 break;
             case ("сменить ячейку матрицы", _):
                 persona.TierStrong.Should().BeNull($"{role}: отказанная ячейка матрицы не записана");
+                persona.Name.Should().Be(beforeName, $"{role}: имя из того же DTO не записано");
+                break;
+            case ("сменить ячейку усилия", Owner):
+                persona.EffortStrong.Should().NotBeNull("владелец заполняет ячейку усилия");
+                persona.Name.Should().Be("Имя-" + runId);
+                break;
+            case ("сменить ячейку усилия", _):
+                persona.EffortStrong.Should().BeNull($"{role}: отказанная ячейка усилия не записана");
                 persona.Name.Should().Be(beforeName, $"{role}: имя из того же DTO не записано");
                 break;
             case ("очистить запреты при неизменённом доступе", Owner):

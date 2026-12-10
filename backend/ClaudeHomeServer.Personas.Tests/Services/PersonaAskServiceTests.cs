@@ -74,6 +74,35 @@ public class PersonaAskServiceTests
         fake.Effort.Should().Be("high");
     }
 
+    // Усилие выигравшей ячейки персоны (фича tier-effort) уходит в раннер СЫРЫМ значением:
+    // подгонка под провайдера — EffortFor внутри раннера (OneShotClaudeRunner), не здесь
+    [Fact]
+    public async Task УсилиеЯчейкиПерсоны_УходитВРаннер()
+    {
+        var fake = new CapturingOneShot();
+        using var factory = new TestWebApplicationFactory
+        {
+            ExtraServices = s =>
+            {
+                s.RemoveAll<IOneShotRunner>();
+                s.AddSingleton<IOneShotRunner>(fake);
+            }
+        };
+        var svc = factory.Services.GetRequiredService<PersonaAskService>();
+        var persona = new Persona
+        {
+            OwnerId = "owner-42", Name = "Тест", Handle = "effort-cell-test",
+            TierStrong = "glm-4.7", // ячейка модели «сильная» — уровень места Strong её выигрывает
+            EffortStrong = "high",  // ячейка усилия того же уровня
+            MemoryEnabled = false,
+        };
+
+        await svc.AskAsync("owner-42", persona, "Как дела?", context: null,
+            ct: default, callerIsPrivate: false);
+
+        fake.Effort.Should().Be("high", "усилие выигравшей ячейки — сырое значение шкалы в раннере");
+    }
+
     // Дисциплинарная обвязка промпта (PersonaPromptBuilder.DisciplineFor) берётся по
     // провайдеру модели — обязана идти с той же модели, что уйдёт в раннер. У бойовых персон
     // Model пуст (модель задаётся ячейками/пресетами), и раньше обвязка всегда выходила

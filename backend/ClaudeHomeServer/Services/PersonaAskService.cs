@@ -30,9 +30,13 @@ public sealed class PersonaAskService(
         // Персона без своей модели отвечает своим уровнем, без уровня — моделью места
         // «чат с персоной» (слоты тиров), как и её обычный чат; прежде такой one-shot
         // уходил на дефолт CLI мимо настроек. При null от резолвера остаётся fallback на persona.Model.
-        var askModel = assignments?.Resolve(LocalActionCatalog.ChatPersona,
-            assignments.PersonaModel(persona, ownerId,
-                LocalActionCatalog.DefaultTierOf(LocalActionCatalog.ChatPersona)), ownerId)
+        // Маршрут (Model, Effort) — единая точка резолвера (фича tier-effort): усилие ячейки
+        // уходит в раннер СЫРЫМ значением шкалы, подгонка под провайдера — EffortFor внутри раннера.
+        var (routeModel, routeEffort) = assignments is not null
+            ? assignments.PersonaRoute(persona, ownerId,
+                LocalActionCatalog.DefaultTierOf(LocalActionCatalog.ChatPersona))
+            : (persona.Model, persona.Effort);
+        var askModel = assignments?.Resolve(LocalActionCatalog.ChatPersona, routeModel, ownerId)
             ?? persona.Model;
         var runModel = oneShot.NormalizeModel(askModel);
 
@@ -74,7 +78,7 @@ public sealed class PersonaAskService(
         // Только именованные: ownerId и effort — соседние string?, и позиционный effort
         // молча вставал на место владельца — ход уходил в локальную среду мимо песочницы
         var answer = await oneShot.RunAsync(sb.ToString(), runModel,
-            timeout: timeout, ct: ct, ownerId: ownerId, effort: persona.Effort);
+            timeout: timeout, ct: ct, ownerId: ownerId, effort: routeEffort);
         if (string.IsNullOrWhiteSpace(answer))
             throw new InvalidOperationException("Персона не ответила (пустой ответ модели)");
 

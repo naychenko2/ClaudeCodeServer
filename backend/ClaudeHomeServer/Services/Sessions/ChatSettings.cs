@@ -956,13 +956,17 @@ public class ChatSettings
             entry.Info.AgentName = newAgentName;
             if (persona is not null)
             {
-                // Модель персоны: своя сильнее её уровня (уровень уже развёрнут в модель по
-                // слотам владельца) — дальше по тексту работаем только с этим значением.
+                // Маршрут персоны (Model, Effort) — единая точка резолвера (фича tier-effort).
+                // Резолв и чтение Info.Effort — в одной операции под замком: снимок, прочитанный
+                // раньше, затёр бы более новое явное усилие чата (развилка Р2: назначение —
+                // тоже явное действие, его усилие сильнее выбранного в чате; пустая ячейка —
+                // ?? сохраняет усилие чата).
                 // Владелец — ТОЛЬКО через ResolveOwnerId: у проектной сессии Session.OwnerId
                 // равен null (он живёт у проекта), и личные слоты тиров молча подменялись бы
                 // глобальными — см. комментарий у GetActiveTurnDelegation
-                var personaModel = _assignments.PersonaModel(persona, _store.ResolveOwnerId(entry.Info),
+                var personaRoute = _assignments.PersonaRoute(persona, _store.ResolveOwnerId(entry.Info),
                     Llm.LocalActionCatalog.DefaultTierOf(Llm.LocalActionCatalog.ChatPersona));
+                var personaModel = personaRoute.Model;
                 if (!started)
                 {
                     // ?? — а не присваивание в лоб: у персоны без своей модели чат остаётся на той,
@@ -970,7 +974,7 @@ public class ChatSettings
                     // Раньше здесь её затирало в null, и назначение персоны в свежий чат молча
                     // возвращало ход к дефолту CLI (заметнее всего в MCP chats_create + personaId)
                     entry.Info.Model = personaModel ?? entry.Info.Model;
-                    entry.Info.Effort = persona.Effort ?? entry.Info.Effort;
+                    entry.Info.Effort = personaRoute.Effort ?? entry.Info.Effort;
                 }
                 else if (_llmProviders.ProviderKey(personaModel) == _llmProviders.ProviderKey(entry.Info.Model)
                     && _subscriptionPool.SupportsModel(entry.Info.Provider ?? ClaudeSubscriptionPool.PrimaryKey, personaModel))
@@ -979,7 +983,7 @@ public class ChatSettings
                     // модель применяется со следующего хода; иначе оставляем модель сессии
                     // (характер всё равно её): пин Opus на аккаунте без Opus валил бы ход
                     entry.Info.Model = personaModel ?? entry.Info.Model;
-                    entry.Info.Effort = persona.Effort ?? entry.Info.Effort;
+                    entry.Info.Effort = personaRoute.Effort ?? entry.Info.Effort;
                 }
             }
             if (switching) entry.Info.PersonaSwitched = true;

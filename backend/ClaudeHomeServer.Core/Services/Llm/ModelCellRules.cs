@@ -38,4 +38,25 @@ public static class ModelCellRules
             return $"{name}: в ячейке уровня не может быть tier:* — уровень уже выбран строкой";
         return null;
     }
+
+    // Шкала усилий рассуждений (от самого лёгкого к самому тяжёлому) — ЕДИНСТВЕННАЯ шкала
+    // продукта (фича tier-effort): подмена EffortFor (LlmProviderRegistry), валидация и
+    // нормализация ячеек усилия (специальность, персона). Другой список не заводить.
+    public static readonly string[] EffortScale = ["low", "medium", "high", "xhigh", "max"];
+
+    // Проверка ячейки усилия: trim, нижний регистр, сверка со шкалой. Пусто (null/пробелы)
+    // → null — ячейка не задана (валидна). Незнакомое значение → отказ: текст ошибки
+    // (контроллер отдаёт его как 400). Образец — ValidateModelCell.
+    public static string? ValidateEffortCell(string? cell)
+    {
+        if (string.IsNullOrWhiteSpace(cell)) return null;
+        var v = cell.Trim().ToLowerInvariant();
+        return EffortScale.Contains(v, StringComparer.Ordinal)
+            ? null
+            : $"неизвестное усилие: {v} (шкала: {string.Join("/", EffortScale)})";
+    }
+
+    // Нормализация ячейки усилия для хранения: trim + нижний регистр; пусто → null.
+    public static string? NormalizeEffortCell(string? cell) =>
+        string.IsNullOrWhiteSpace(cell) ? null : cell.Trim().ToLowerInvariant();
 }

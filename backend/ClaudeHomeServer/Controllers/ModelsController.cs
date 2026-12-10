@@ -209,13 +209,21 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
             // настройки (ADR-007 §9.1, смена подложится только новым чатом); с пустой —
             // живёт по назначению места каждым ходом.
             var frozen = !string.IsNullOrWhiteSpace(session.Model);
-            var cd = frozen
+            // Усилие (фича tier-effort): фактическое записанное значение чата (Session.Effort),
+            // без пересчёта из настроек — усилие чата ходом никогда не перерезолвится (ADR-007
+            // §9.1): ход берёт Info.Effort (ClaudeSession.cs:4218). Поэтому значение приложено
+            // К ОБЕИМ веткам (сверка швов (в) п.3): и к замороженной (усилие заморожено вместе
+            // с моделью), и к незамороженной — иначе превью чата без персоны показывало бы
+            // effort=null при реальном усилии чата. Источник null: значение — факт сессии,
+            // а не результат текущего резолва ячеек.
+            var cd = (frozen
                 // Замороженная модель — явная для места: источник explicit, уровень — той же
                 // точкой, что достройка хвоста в бою (TierOfModel с матрицами персоны)
                 ? new ModelAssignmentResolver.ModelSourceDetail(session.Model!.Trim(),
                     ModelAssignmentResolver.ModelSource.ExplicitModel,
                     assignments.TierOfModel(session.Model, tenantId, sessionPersona), null, null, chain)
-                : assignments.Preview(usageKey, null, PersonaSpecialty.None, tenantId, null) with { Chain = chain };
+                : assignments.Preview(usageKey, null, PersonaSpecialty.None, tenantId, null) with { Chain = chain })
+                .WithEffort(session.Effort, null);
             return Ok(PreviewResponse(cd, frozen, chip: null));
         }
 
@@ -258,10 +266,23 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
         {
             Model = task.ModelTier is null ? persona.Model : null,
             ModelTier = persona.ModelTier,
+            // Усилие по умолчанию (фича tier-effort, R2-Ш4 major 1): ExecutorRoute при пустых
+            // ячейках Effort* падает на фолбэк persona.Effort (ModelAssignmentResolver.cs:92,544)
+            // и пишет его в Session.Effort исполнителя — без этой строки превью задачи
+            // показывало бы effort=null там, где ход уйдёт с --effort (паритет «что уедет
+            // в ход, то и показано»).
+            Effort = persona.Effort,
             Specialty = persona.Specialty,
             TierStrong = persona.TierStrong,
             TierMedium = persona.TierMedium,
             TierWeak = persona.TierWeak,
+            // Ячейки усилия (фича tier-effort) — копируются вместе с ячейками моделей:
+            // ExecutorRoute читает матрицы персоны-исполнителя, и без Effort* превью задачи
+            // показывало бы фолбэк Persona.Effort вместо выигравшей ячейки — превью
+            // разошлось бы с реальным запуском.
+            EffortStrong = persona.EffortStrong,
+            EffortMedium = persona.EffortMedium,
+            EffortWeak = persona.EffortWeak,
         };
         return assignments.Preview(LocalActionCatalog.TasksExecutor, effective, effective.Specialty,
             ownerId, task.ModelTier);
@@ -276,7 +297,11 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
 
     // Тело ответа превью: одна точка сериализации для всех контекстов. chip — только
     // для пары (personaId, sessionId); frozen — только для контекста чата.
-    private static object PreviewResponse(ModelAssignmentResolver.ModelSourceDetail d,
+    // effort/effortSource — сырое усилие и его источник из ModelSourceDetail: резолвер
+    // отдаёт их из единственного обхода матриц (правило Р1), второй точки здесь нет.
+    // effortApplied — та же единственная подгонка EffortFor (LlmProviderRegistry):
+    // ровно то значение, которое уедет в --effort хода (ClaudeSession.cs:4218).
+    private object PreviewResponse(ModelAssignmentResolver.ModelSourceDetail d,
         bool? frozen, ModelAssignmentResolver.SubagentModelChip? chip) => new
     {
         model = d.Model,
@@ -291,6 +316,9 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
             broken = d.Preset.Broken,
         },
         chain = d.Chain,
+        effort = d.Effort,
+        effortSource = d.EffortSource,
+        effortApplied = providers.EffortFor(d.Model, d.Effort),
         frozen,
         subagentChip = chip is null ? null : new { kind = chip.Kind, label = chip.Label, hint = chip.Hint },
     };

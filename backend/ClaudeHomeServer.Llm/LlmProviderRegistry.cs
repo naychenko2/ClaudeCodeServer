@@ -515,11 +515,12 @@ public class LlmProviderRegistry
     // окажется больше.
     public const int WindowSafetyMargin = 512;
 
-    // Шкала усилий рассуждений (от самого лёгкого к самому тяжёлому). Используется в EffortFor
-    // для подмены неподдерживаемого провайдером значения на ближайшее СНИЗУ: так «max» у
-    // провайдера, который знает только [low, medium, xhigh], становится «xhigh», а не «low»
-    // (подмена «сверху» была бы агрессивнее заявленного пользователем уровня).
-    private static readonly string[] EffortScale = ["low", "medium", "high", "xhigh", "max"];
+    // Шкала усилий рассуждений — в Core (ModelCellRules.EffortScale, фича tier-effort):
+    // она одна на продукт и используется валидацией ячеек усилия. Здесь — только подмена
+    // в EffortFor на ближайшее СНИЗУ: так «max» у провайдера, который знает только
+    // [low, medium, xhigh], становится «xhigh», а не «low» (подмена «сверху» была бы
+    // агрессивнее заявленного пользователем уровня).
+    private static string[] EffortScale => ModelCellRules.EffortScale;
 
     // Подобрать effort, который CLI передаст в --effort, с учётом SupportedEfforts провайдера
     // модели. Точка подмены ОДНА — оба места (ClaudeSession, OneShotClaudeRunner) обязаны

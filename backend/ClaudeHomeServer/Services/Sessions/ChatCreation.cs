@@ -511,10 +511,12 @@ public sealed class ChatCreation
 
         // Персона без своей модели идёт своим уровнем, без уровня — назначением места «чат с персоной».
         // Дефолт места (Strong) передаётся в резолв, чтобы ячейка персоны без явного уровня сработала.
+        // Маршрут (Model, Effort) — единая точка резолвера (фича tier-effort): усилие выигравшей
+        // ячейки пишется в Session.Effort СЫРЫМ значением шкалы, подгонка под провайдера — EffortFor при запуске.
+        var personaRoute = _assignments.PersonaRoute(persona, ownerId,
+            Llm.LocalActionCatalog.DefaultTierOf(Llm.LocalActionCatalog.ChatPersona));
         var personaModel = _route.ResolveDefaultModel(Llm.LocalActionCatalog.ChatPersona,
-            _assignments.PersonaModel(persona, ownerId,
-                Llm.LocalActionCatalog.DefaultTierOf(Llm.LocalActionCatalog.ChatPersona)),
-            resumeSessionId, ownerId);
+            personaRoute.Model, resumeSessionId, ownerId);
 
         if (!string.IsNullOrEmpty(targetProjectId)
             && _projects.GetById(targetProjectId) is { } project && project.OwnerId == ownerId)
@@ -530,7 +532,7 @@ public sealed class ChatCreation
                 Name = name,
                 Model = personaModel,
                 Provider = _route.ResolveSubscriptionProvider(personaModel),
-                Effort = persona.Effort,
+                Effort = personaRoute.Effort,
                 AutomationRuleId = automationRuleId,
                 // Преемник приватного чата (S2d-7b-1): автор и приватность — до регистрации сессии.
                 // Чат вне проекта (ветка ниже) приватным не бывает: он и так виден только владельцу
@@ -558,7 +560,7 @@ public sealed class ChatCreation
             Name = name,
             Model = personaModel,
             Provider = _route.ResolveSubscriptionProvider(personaModel),
-            Effort = persona.Effort,
+            Effort = personaRoute.Effort,
             AutomationRuleId = automationRuleId,
         };
         await _process.StartNewSessionAsync(session, rootPath, rawSystemPrompt: null, permissionRules: null);
@@ -584,10 +586,12 @@ public sealed class ChatCreation
         var participantIds = participants.Select(p => p.Id).ToList();
         // Ведущая без своей модели идёт своим уровнем, без уровня — назначением места «чат с персоной»
         // (дефолт места передаётся в резолв, чтобы ячейка ведущей без уровня сработала).
+        // Маршрут (Model, Effort) — единая точка резолвера (фича tier-effort): усилие ячейки
+        // ведущей — сырое значение шкалы, подгонка под провайдера — EffortFor при запуске.
+        var leaderRoute = _assignments.PersonaRoute(leader, ownerId,
+            Llm.LocalActionCatalog.DefaultTierOf(Llm.LocalActionCatalog.ChatPersona));
         var leaderModel = _route.ResolveDefaultModel(Llm.LocalActionCatalog.ChatPersona,
-            _assignments.PersonaModel(leader, ownerId,
-                Llm.LocalActionCatalog.DefaultTierOf(Llm.LocalActionCatalog.ChatPersona)),
-            resumeSessionId: null, ownerId);
+            leaderRoute.Model, resumeSessionId: null, ownerId);
 
         if (PersonaZone.OwnProjectId(leader) is { } leaderProjectId
             && _projects.GetById(leaderProjectId) is { } project && project.OwnerId == ownerId)
@@ -606,7 +610,7 @@ public sealed class ChatCreation
                 Name = name,
                 Model = leaderModel,
                 Provider = _route.ResolveSubscriptionProvider(leaderModel),
-                Effort = leader.Effort,
+                Effort = leaderRoute.Effort,
                 // W3-B4c (И-2): ключ записи — арендатор, автор — вызывающий (участник или владелец),
                 // тот же приём, что у одиночного чата (CreatePersonaChatAsync). Чат вне проекта автора не несёт.
                 CreatedByUserId = string.IsNullOrWhiteSpace(createdByUserId) ? null : createdByUserId.Trim(),
@@ -627,7 +631,7 @@ public sealed class ChatCreation
             Mode = mode,
             Name = name,
             Model = leaderModel,
-            Effort = leader.Effort,
+            Effort = leaderRoute.Effort,
             Provider = _route.ResolveSubscriptionProvider(leaderModel),
         };
         await _process.StartNewSessionAsync(session, rootPath, rawSystemPrompt: null, permissionRules: null);

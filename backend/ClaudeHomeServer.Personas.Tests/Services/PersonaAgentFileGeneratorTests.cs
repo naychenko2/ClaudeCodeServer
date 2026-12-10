@@ -17,10 +17,12 @@ public class PersonaAgentFileGeneratorTests
     }
 
     // Контекст генерации: дефолт — web/codegraph выключены, tasks/notes включены,
-    // без привязок и пина
+    // без привязок и пина. Effort — усилие из пина PersonaSubagentPin (фича tier-effort):
+    // в прод-коде его кладёт PersonaAgentFileSync, здесь тест задаёт его явно
     private static PersonaAgentFileContext Ctx(bool web = false, bool tasks = true,
-        bool notes = true, bool codegraph = false, string? bindings = null, string? alias = null) =>
-        new(web, tasks, notes, codegraph, bindings, alias);
+        bool notes = true, bool codegraph = false, string? bindings = null, string? alias = null,
+        string? effort = null) =>
+        new(web, tasks, notes, codegraph, bindings, alias, effort);
 
     private static Persona MakePersona(string? model = null, bool memory = true,
         string? color = "purple", string? effort = null) => new()
@@ -89,10 +91,15 @@ public class PersonaAgentFileGeneratorTests
     [Fact]
     public void Effort_ТолькоПриЯвном()
     {
+        // Усилие берётся из контекста (пин персоны), а не из persona.Effort напрямую:
+        // путь запуска передаёт усилие выигравшей ячейки (фича tier-effort)
         MakeGenerator().Generate(MakePersona(), Ctx())
             .Should().NotContain("\neffort:");
-        MakeGenerator().Generate(MakePersona(effort: "high"), Ctx())
+        MakeGenerator().Generate(MakePersona(), Ctx(effort: "high"))
             .Should().Contain("effort: high");
+        // persona.Effort без ячейки в контексте сам по себе в файл не попадает
+        MakeGenerator().Generate(MakePersona(effort: "high"), Ctx())
+            .Should().NotContain("\neffort:");
     }
 
     [Fact]

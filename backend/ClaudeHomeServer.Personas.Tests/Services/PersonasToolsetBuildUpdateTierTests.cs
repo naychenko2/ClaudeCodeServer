@@ -125,4 +125,26 @@ public class PersonasToolsetBuildUpdateTierTests
         req.Should().NotBeNull();
         req!.Gender.Should().BeNull("gender не передан — не менять");
     }
+
+    [Fact]
+    public void СхемаEffortЯчеек_БезEnum_ПустаяСтрокаПроходитСтрогийКлиент()
+    {
+        // «Пустая строка — сбросить» обязана проходить строгого клиента: enum шкалы отверг
+        // бы "" (сброс стал бы недоступен). Шкалу в описании берём из ModelCellRules.EffortScale
+        // (единственный источник, не хардкод) — хвост R1 п.2. Схема не должна отвергать
+        // легитимное: проверку значений несёт бэкенд (ModelCellRules.ValidateEffortCell).
+        var update = ClaudeHomeServer.Services.Mcp.Http.PersonasToolset
+            .ManageHeadTools(true).Single(t => t.Name == "personas_update");
+        var props = update.InputSchema["properties"]!.AsObject();
+        foreach (var key in new[] { "effortStrong", "effortMedium", "effortWeak" })
+        {
+            var cell = props[key]!.AsObject();
+            cell.TryGetPropertyValue("enum", out _).Should().BeFalse(
+                $"{key}: enum несовместим с «пустая строка — сбросить» у строгого клиента");
+            cell["type"]!.GetValue<string>().Should().Be("string");
+            cell["description"]!.GetValue<string>()
+                .Should().Contain(string.Join("/", ClaudeHomeServer.Services.Llm.ModelCellRules.EffortScale),
+                    "шкала в описании берётся из единственного источника, не хардкод");
+        }
+    }
 }

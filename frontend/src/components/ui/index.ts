@@ -22,6 +22,8 @@ export { CountBadge } from './CountBadge';
 export type { RailItem } from './PanelRail';
 export { PanelDropGuide } from './PanelDropGuide';
 export { Menu, MenuItem, MenuSep } from './Menu';
+export { EffortPicker } from './EffortPicker';
+export type { EffortPickerProps } from './EffortPicker';
 export { TocRow } from './TocRow';
 export { ChatTopicIcon, ChatTopicBackdrop } from './ChatTopicIcon';
 export { Modal } from './Modal';

@@ -1143,6 +1143,24 @@ public class SessionManagerCrudTests : SessionManagerTestBase
     }
 
     [Fact]
+    public async Task ГрупповойЧат_ЯчейкаУсилияВедущей_ПишетсяВСессию()
+    {
+        // Усилие выигравшей ячейки ведущей (фича tier-effort) — сырое значение шкалы в Session.Effort
+        var dir = MkProjectDir("group-effort");
+        var project = _projectManager.Create("GE", dir, TestUserId, TestUsername);
+        var leader = _personaManager.Create(TestUserId, "Ведущая", null, null, null,
+            model: null, effort: null, scope: PersonaScope.Project, projectId: project.Id,
+            color: null, greeting: null, memoryEnabled: false,
+            tierStrong: "glm-5.2", effortStrong: "xhigh");
+        var second = MkPersona("Вторая", null, project.Id);
+
+        var session = await _sut.CreateGroupChatAsync(TestUserId, [leader.Id, second.Id], ClaudeMode.Auto);
+
+        session.Effort.Should().Be("xhigh", "усилие ячейки ведущей — сырое значение шкалы");
+        session.Model.Should().Be("glm-5.2");
+    }
+
+    [Fact]
     public async Task SetPersona_ПерсонаБезМодели_НеЗатираетМодельСлота()
     {
         // Раньше назначение персоны в неначатый чат безусловно писало persona.Model = null,
@@ -1199,6 +1217,118 @@ public class SessionManagerCrudTests : SessionManagerTestBase
         var updated = _sut.SetPersona(session.Id, user.Id, persona.Id);
 
         updated!.Model.Should().Be("personal-opus");
+    }
+
+    // --- Усилие ячейки тира на путях запуска (фича tier-effort, Ш3) ---
+
+    [Fact]
+    public async Task CreatePersonaChatAsync_ЯчейкаУсилия_ПишетсяВСессию()
+    {
+        // Персона с ячейкой усилия «сильная» = high: чат от её лица получает СЫРОЕ значение
+        // шкалы (подгонка под провайдера — EffortFor при запуске, не здесь: Session.Effort
+        // хранит сырое, повторная подгонка при фолбэке иначе сдвоилась бы)
+        var dir = MkProjectDir("persona-effort-cell");
+        var project = _projectManager.Create("PEC", dir, TestUserId, TestUsername);
+        var persona = _personaManager.Create(TestUserId, "С ячейкой усилия", null, null, null,
+            model: null, effort: null, scope: PersonaScope.Project, projectId: project.Id,
+            color: null, greeting: null, memoryEnabled: false,
+            tierStrong: "glm-5.2", effortStrong: "high");
+
+        var session = await _sut.CreatePersonaChatAsync(TestUserId, persona.Id, ClaudeMode.Auto);
+
+        session.Effort.Should().Be("high", "усилие выигравшей ячейки — сырое значение шкалы в Session.Effort");
+        session.Model.Should().Be("glm-5.2");
+    }
+
+    [Fact]
+    public async Task CreatePersonaChatAsync_ЗатемЯвноеУсилиеЧата_ПеребиваетЯчейку()
+    {
+        // Цепочка приоритета: явное усилие чата (настройки) сильнее усилия ячейки персоны.
+        // Создание пишет ячейку, UpdateAsync — явное значение; Session.Effort равен явному
+        _appSettings.Save(new AppSettings { ModelTierStrong = "glm-5.2" });
+        var dir = MkProjectDir("persona-effort-explicit");
+        var project = _projectManager.Create("PEE", dir, TestUserId, TestUsername);
+        var persona = _personaManager.Create(TestUserId, "С ячейкой", null, null, null,
+            model: null, effort: null, scope: PersonaScope.Project, projectId: project.Id,
+            color: null, greeting: null, memoryEnabled: false,
+            tierStrong: "glm-5.2", effortStrong: "high");
+        var session = await _sut.CreatePersonaChatAsync(TestUserId, persona.Id, ClaudeMode.Auto);
+        session.Effort.Should().Be("high");
+
+        var updated = await _sut.UpdateAsync(session.Id, TestUserId, name: null, model: null, effort: "low");
+
+        updated!.Effort.Should().Be("low", "явное усилие чата сильнее усилия ячейки персоны");
+    }
+
+    [Fact]
+    public async Task SetPersona_НеЗатираетБолееНовоеЯвноеУсилиеЧата()
+    {
+        // Назначение персоны читает Info.Effort в той же операции, где пишет (под замком спикера):
+        // снимок, прочитанный РАНЬШЕ замка, затёр бы более новое явное усилие чата. Тест держит
+        // замок: поток назначения блокируется до чтения — корректный код прочитает Info.Effort
+        // внутри замка (после установки теста), мутация «читать Info до замка» — со старым null.
+        // Мутация обязана здесь краснеть.
+        var dir = MkProjectDir("switch-effort-race");
+        var project = _projectManager.Create("SER", dir, TestUserId, TestUsername);
+        // Персона без ячеек усилия: route.Effort = null — назначение обязано сохранить
+        // явное усилие чата (правило route.Effort ?? Info.Effort)
+        var persona = MkPersona("Без ячеек", null, project.Id);
+        var session = await _sut.CreateAsync(project.Id, ClaudeMode.Auto);
+        var entry = (ClaudeHomeServer.Services.Sessions.SessionEntry)GetEntry(session.Id);
+
+        entry.SpeakerLock.Enter();
+        Thread? assignThread = null;
+        try
+        {
+            assignThread = new Thread(() => _sut.SetPersona(session.Id, TestUserId, persona.Id));
+            assignThread.Start();
+            // Ждём, пока поток встанет на замок спикера. Пролог SetPersona безлоковый
+            // (SessionStore.Sessions и PersonaManager._personas — ConcurrentDictionary,
+            // ResolveOwnerId/EnsurePersonaVisible/EnsurePersonasVisibleInFrame — чистые чтения),
+            // поэтому WaitSleepJoin может означать только SpeakerLock.Enter(): корректный код
+            // ещё не читал Info.Effort (читает под замком), мутация (чтение до замка) уже
+            // прочла старое значение. Стабилизационный Sleep больше не нужен — ожидание
+            // детерминировано; если поток не встал на замок, падаем сразу, а не плывём дальше.
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (assignThread.ThreadState != ThreadState.WaitSleepJoin && DateTime.UtcNow < deadline)
+                Thread.SpinWait(1000);
+            assignThread.ThreadState.Should().Be(ThreadState.WaitSleepJoin,
+                "поток назначения обязан встать на замок спикера, занятый тестом");
+            // Более новое явное усилие — ставится, пока назначение блокировано
+            entry.Info.Effort = "low";
+        }
+        finally
+        {
+            entry.SpeakerLock.Exit();
+        }
+        assignThread!.Join(TimeSpan.FromSeconds(10));
+
+        entry.Info.Effort.Should().Be("low",
+            "назначение с пустой ячейкой не затирает более новое явное усилие чата");
+    }
+
+    [Fact]
+    public async Task SetPersona_ЯчейкаУсилияПерсоны_ПишетсяВЧат()
+    {
+        // R2-Ш3 (обязательное до мержа, п.3): назначение персоны пишет усилие выигравшей
+        // ячейки (ChatSettings.cs:977,986: route.Effort ?? Info.Effort). У персоны заданы
+        // И ячейка («high»), И усилие по умолчанию («medium») — route.Effort и persona.Effort
+        // различимы: чат обязан получить значение ячейки, а не фолбэк.
+        // Мутация «personaRoute.Effort → persona.Effort» — этот тест краснеет.
+        var dir = MkProjectDir("assign-effort-cell");
+        var project = _projectManager.Create("AEC", dir, TestUserId, TestUsername);
+        var persona = _personaManager.Create(TestUserId, "С ячейкой усилия", null, null, null,
+            model: null, effort: "medium", scope: PersonaScope.Project, projectId: project.Id,
+            color: null, greeting: null, memoryEnabled: false,
+            tierStrong: "glm-5.2", effortStrong: "high");
+        var session = await _sut.CreateAsync(project.Id, ClaudeMode.Auto);
+
+        _sut.SetPersona(session.Id, TestUserId, persona.Id);
+
+        var updated = _sut.GetById(session.Id);
+        updated!.Effort.Should().Be("high",
+            "усилие выигравшей ячейки (route.Effort), а не усилие по умолчанию персоны");
+        updated.Model.Should().Be("glm-5.2", "модель персоны применяется при назначении");
     }
 
     [Fact]

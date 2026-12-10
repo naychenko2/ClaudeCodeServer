@@ -48,6 +48,14 @@ public class SpecialtyTemplateSettings
     public string? TierStrong { get; set; }
     public string? TierMedium { get; set; }
     public string? TierWeak { get; set; }
+    // Матрица усилий по уровням (фича tier-effort): значение ячейки — усилие из шкалы
+    // ModelCellRules.EffortScale (low/medium/high/xhigh/max). Пустая ячейка = «спроси
+    // следующую (широкую) матрицу». Ячейка — пара ячейке модели того же уровня: сброс
+    // уровней снимает их вместе (StripTiers). Аддитивные nullable-поля: файл v5 читается
+    // без миграции, FormatVersion не растёт.
+    public string? EffortStrong { get; set; }
+    public string? EffortMedium { get; set; }
+    public string? EffortWeak { get; set; }
     // Источник УРОВНЯ специальности (замена прежней роли «специальность даёт tier:*-маршрут»):
     // каким уровнем работают персоны этой специальности, если у них/задачи нет своего.
     // null — не задан (уровень берётся у персоны или дефолта места).
@@ -227,7 +235,14 @@ public sealed class SpecialtySettingsStore
     }
 
     private static TierMatrix ToMatrix(SpecialtyTemplateSettings s) =>
-        new(s.TierStrong, s.TierMedium, s.TierWeak);
+        new(s.TierStrong, s.TierMedium, s.TierWeak, EffortsOf(s));
+
+    // Матрица усилий записи: null — все ячейки пусты (скажем об усилии ничего).
+    private static TierEfforts? EffortsOf(SpecialtyTemplateSettings s) =>
+        string.IsNullOrWhiteSpace(s.EffortStrong) && string.IsNullOrWhiteSpace(s.EffortMedium)
+        && string.IsNullOrWhiteSpace(s.EffortWeak)
+            ? null
+            : new TierEfforts(s.EffortStrong, s.EffortMedium, s.EffortWeak);
 
     // Источник УРОВНЯ специальности (ADR-007 §2): каким уровнем работают персоны этой
     // специальности, если у задачи/персоны нет своего. Запись специальности, затем
@@ -501,24 +516,31 @@ public sealed class SpecialtySettingsStore
     public static bool IsAnyKey(string key) =>
         string.Equals(key, SpecialtyCatalog.AnySpecialtyKey, StringComparison.OrdinalIgnoreCase);
 
-    // Запись адресует модель: непустая ячейка уровня или заданный DefaultTier
+    // Запись адресует модель или усилие: непустая ячейка уровня/усилия или заданный
+    // DefaultTier. Ячейка усилия — пара ячейке модели: сброс снимает их вместе.
     private static bool CarriesTier(SpecialtyTemplateSettings s) =>
         !string.IsNullOrWhiteSpace(s.TierStrong) || !string.IsNullOrWhiteSpace(s.TierMedium)
-        || !string.IsNullOrWhiteSpace(s.TierWeak) || s.DefaultTier is not null;
+        || !string.IsNullOrWhiteSpace(s.TierWeak) || s.DefaultTier is not null
+        || !string.IsNullOrWhiteSpace(s.EffortStrong) || !string.IsNullOrWhiteSpace(s.EffortMedium)
+        || !string.IsNullOrWhiteSpace(s.EffortWeak);
 
     // Запись несёт секции промптов или профиль типовых умений (своё, что не «наследование
     // моделей»): удаление такой записи сбросом моделей уничтожило бы их настройки
     private static bool CarriesPromptSettings(SpecialtyTemplateSettings s) =>
         s.PromptSections is { Count: > 0 } || s.DefaultBindings is { Count: > 0 };
 
-    // Снять уровни и DefaultTier (у DefaultTier интерфейса нет — оставленный, он остался бы
-    // невидимым остатком, который продолжает гонять персон прежним уровнем)
+    // Снять уровни, усилия и DefaultTier (у DefaultTier интерфейса нет — оставленный, он
+    // остался бы невидимым остатком, который продолжает гонять персон прежним уровнем).
+    // Ячейка усилия — пара ячейке модели: очищаются вместе.
     private static bool StripTiers(SpecialtyTemplateSettings s)
     {
         if (!CarriesTier(s)) return false;
         s.TierStrong = null;
         s.TierMedium = null;
         s.TierWeak = null;
+        s.EffortStrong = null;
+        s.EffortMedium = null;
+        s.EffortWeak = null;
         s.DefaultTier = null;
         return true;
     }
@@ -601,6 +623,11 @@ public sealed class SpecialtySettingsStore
         foreach (var cell in new[] { settings.TierStrong, settings.TierMedium, settings.TierWeak })
             if (ValidateModelCell(cell, $"Специальность «{name}»") is { } cellError) return cellError;
 
+        // Ячейки усилия — по шкале ModelCellRules.EffortScale (фича tier-effort)
+        foreach (var cell in new[] { settings.EffortStrong, settings.EffortMedium, settings.EffortWeak })
+            if (ModelCellRules.ValidateEffortCell(cell) is { } effortError)
+                return $"Специальность «{name}»: {effortError}";
+
         // Секции промптов: id из каталога, без дублей, текст в лимите (общий с UI счётчиком)
         var seenSections = new HashSet<string>(StringComparer.Ordinal);
         foreach (var section in settings.PromptSections ?? [])
@@ -666,6 +693,9 @@ public sealed class SpecialtySettingsStore
         TierStrong = CleanCell(s.TierStrong),
         TierMedium = CleanCell(s.TierMedium),
         TierWeak = CleanCell(s.TierWeak),
+        EffortStrong = ModelCellRules.NormalizeEffortCell(s.EffortStrong),
+        EffortMedium = ModelCellRules.NormalizeEffortCell(s.EffortMedium),
+        EffortWeak = ModelCellRules.NormalizeEffortCell(s.EffortWeak),
         DefaultTier = s.DefaultTier,
         PromptSections = NormalizeSections(s.PromptSections),
         DefaultBindings = NormalizeDefaultBindings(s.DefaultBindings),
@@ -902,6 +932,11 @@ public sealed class SpecialtySettingsStore
             TierStrong = owner.TierStrong,
             TierMedium = owner.TierMedium,
             TierWeak = owner.TierWeak,
+            // Усилия — вместе с уровнями: запись владельца берётся ЦЕЛИКОМ, иначе
+            // сохранение другой специальности молча потеряет усилие этой.
+            EffortStrong = owner.EffortStrong,
+            EffortMedium = owner.EffortMedium,
+            EffortWeak = owner.EffortWeak,
             DefaultTier = owner.DefaultTier,
             DefaultBindings = owner.DefaultBindings is { Count: > 0 }
                 ? owner.DefaultBindings

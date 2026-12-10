@@ -233,7 +233,7 @@ export function MenuSep() {
 export interface MenuItemAction { icon: ReactNode; title: string; onClick: () => void; disabled?: boolean }
 
 // Единый пункт выпадающего меню.
-export function MenuItem({ icon, iconSize = 15, iconTile, label, hint, hintWrap, onClick, danger, disabled, wrapper, action, actions, isMobile }: {
+export function MenuItem({ icon, iconSize = 15, iconTile, label, hint, hintWrap, onClick, danger, disabled, selected, wrapper, action, actions, isMobile }: {
   icon?: ReactNode;
   // Габарит слота иконки: миниатюре картинки в меню выбора («Что править?») 15 px мало
   iconSize?: number;
@@ -268,18 +268,23 @@ export function MenuItem({ icon, iconSize = 15, iconTile, label, hint, hintWrap,
   // long-press'ом, строка там 44 высотой, и 24-пиксельная цель вплотную к
   // «Удалить» ловилась пальцем мимо (чек-лист гайда: тач-цель не меньше 40)
   isMobile?: boolean;
+  // Выбранная опция (селекты): фон C.accentLight и подпись C.textHeading 600 —
+  // состояние «текущее значение» меню выбора усилия (макет tier-effort-cell-v1)
+  selected?: boolean;
 }) {
   const [hover, setHover] = useState(false);
   const acts: readonly MenuItemAction[] = [...(action ? [action] : []), ...(actions ?? [])];
   const hasAction = acts.length > 0;
-  const color = disabled ? C.textMuted : (danger ? C.danger : C.textPrimary);
+  const color = disabled ? C.textMuted : (danger ? C.danger : (selected ? C.textHeading : C.textPrimary));
   const hovered = hover && !disabled;
   const style: CSSProperties = {
     display: 'flex', alignItems: 'center', gap: 10, width: '100%', textAlign: 'left',
     // При действии-спутнике фон рисует обёртка: иначе подсветка обрывалась бы
     // ровно перед кнопкой справа
-    background: hovered && !hasAction ? C.bgSelected : 'none', border: 'none', borderRadius: R.md,
+    background: hovered && !hasAction ? C.bgSelected : (!hasAction && selected ? C.accentLight : 'none'),
+    border: 'none', borderRadius: R.md,
     padding: '9px 10px', cursor: disabled ? 'default' : 'pointer', color, fontSize: 13.5, fontFamily: FONT.sans,
+    ...(selected && !disabled ? { fontWeight: 600 } : null),
     ...(hasAction ? { flex: 1, minWidth: 0, paddingRight: 4 } : null),
   };
   const item = (

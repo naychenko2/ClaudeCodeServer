@@ -205,6 +205,11 @@ public sealed class PersonaAgentFileSync
     private PersonaAgentFileContext BuildContext(Persona persona)
     {
         var ownerId = persona.OwnerId ?? "";
+        // Пин сабагента (Model, Effort) — единая точка резолвера (фича tier-effort):
+        // усилие выигравшей ячейки персоны (фолбэк без резолвера — persona.Effort, как и модель).
+        var (pinModel, pinEffort) = _assignments is not null
+            ? _assignments.PersonaSubagentPin(persona, ownerId)
+            : (persona.Model, persona.Effort);
         return new PersonaAgentFileContext(
             _bindings.EffectiveToolEnabled(ownerId, persona, "web"),
             _bindings.EffectiveToolEnabled(ownerId, persona, "tasks"),
@@ -218,8 +223,8 @@ public sealed class PersonaAgentFileSync
             // «сабагенты-консультанты»; резолвер может вернуть и модель стороннего
             // провайдера — ModelTierAlias отсеет её в null (пин только Claude-тиров).
             // Формула пина — общая точка с чипом модели карточки (ModelAssignmentResolver).
-            ModelAliasFor(_providers,
-                _assignments?.PersonaSubagentPinModel(persona, ownerId) ?? persona.Model));
+            ModelAliasFor(_providers, pinModel),
+            Effort: pinEffort);
     }
 
     // Разовая миграция на JSON-канал: убирает сгенерированные .md-агентов (по маркеру
@@ -464,6 +469,10 @@ public sealed class PersonaAgentFileSync
     private string Generate(Persona persona)
     {
         var ownerId = persona.OwnerId ?? "";
+        // Пин сабагента (Model, Effort) — та же точка, что у BuildContext (фича tier-effort)
+        var (pinModel, pinEffort) = _assignments is not null
+            ? _assignments.PersonaSubagentPin(persona, ownerId)
+            : (persona.Model, persona.Effort);
         return _generator.Generate(persona, new PersonaAgentFileContext(
             _bindings.EffectiveToolEnabled(ownerId, persona, "web"),
             _bindings.EffectiveToolEnabled(ownerId, persona, "tasks"),
@@ -477,8 +486,8 @@ public sealed class PersonaAgentFileSync
             // «сабагенты-консультанты»; резолвер может вернуть и модель стороннего
             // провайдера — ModelTierAlias отсеет её в null (пин только Claude-тиров).
             // Формула пина — общая точка с чипом модели карточки (ModelAssignmentResolver).
-            ModelAliasFor(_providers,
-                _assignments?.PersonaSubagentPinModel(persona, ownerId) ?? persona.Model)));
+            ModelAliasFor(_providers, pinModel),
+            Effort: pinEffort));
     }
 
     // Алиас-тир модели персоны для пина в frontmatter сабагента. Делегат единой точки —

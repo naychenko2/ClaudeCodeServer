@@ -395,20 +395,22 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         RestoreFrozenChatOfTask(task);
 
         var name = "Задача: " + (task.Title.Length > 60 ? task.Title[..60] + "…" : task.Title);
-        // Модель исполнителя (ADR-007 §5.3): единая точка резолвера — уровень задачи →
-        // модель персоны → уровень с матрицами (персона → специальность → слоты). Разворачивается
-        // здесь и замораживается в Session.Model (§5.2). _assignments null (тесты без резолвера) —
-        // фолбэк на статический маркерный ResolveExecutorModel.
-        var model = _assignments is not null
-            ? _assignments.ExecutorModel(task, persona, task.OwnerId)
-            : ResolveExecutorModel(task, persona);
+        // Маршрут исполнителя (Model, Effort) (ADR-007 §5.3): единая точка резолвера — уровень
+        // задачи → модель персоны → уровень с матрицами (персона → специальность → слоты).
+        // Разворачивается здесь и замораживается в Session.Model/Session.Effort (§5.2): усилие —
+        // сырое значение шкалы ячейки, подгонка под провайдера — EffortFor при запуске.
+        // _assignments null (тесты без резолвера) — фолбэк на статический маркерный
+        // ResolveExecutorModel; усилие у фолбэка — persona.Effort (матриц у него нет).
+        (string? model, string? effort) = _assignments is not null
+            ? _assignments.ExecutorRoute(task, persona, task.OwnerId)
+            : (ResolveExecutorModel(task, persona), persona?.Effort);
         // taskExecution: true — форсирует tasks-MCP даже у персоны с ограничением Persona.Tools
         // (без «tasks»): исполнитель обязан управлять задачей через mcp__tasks__*.
         var session = task.ProjectId is not null
             ? await _sessions.CreateAsync(task.ProjectId, ClaudeMode.AcceptEdits, name: name, model: model,
-                effort: persona?.Effort, personaId: persona?.Id, taskExecution: true, taskId: task.Id)
+                effort: effort, personaId: persona?.Id, taskExecution: true, taskId: task.Id)
             : await _sessions.CreateChatAsync(task.OwnerId, ClaudeMode.AcceptEdits, name: name, model: model,
-                effort: persona?.Effort, personaId: persona?.Id, taskExecution: true, taskId: task.Id);
+                effort: effort, personaId: persona?.Id, taskExecution: true, taskId: task.Id);
         if (task.ExecutionExpiresAfterMinutes is { } ttl) _sessions.SetExpiry(session.Id, ttl);
         // Сужение прав слепком этапа (И5): фиксируется при создании сессии, до первого хода;
         // читается только task.Stage — шаблон не читается никогда (И4)

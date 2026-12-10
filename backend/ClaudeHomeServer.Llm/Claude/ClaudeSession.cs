@@ -4452,6 +4452,15 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
             var defs = _lastBareModeApplied
                 ? personaAgents.Agents.Select(a => a with { OmitClaudeMd = true }).ToList()
                 : personaAgents.Agents.ToList();
+            // Усилие сабагента подгоняется по модели ЭТОГО чата: EffortFor — единственная точка
+            // подмены (фича tier-effort), в контекст сабагента приходит сырое значение ячейки/персоны.
+            // Без подмены сабагент на стороннем провайдере получил бы неподдерживаемый уровень
+            // (напр. «high» у провайдера с SupportedEfforts=["low"] — тот вернул бы 400).
+            // Пустое усилие не трогаем: дефолт провайдера/модели применит сам CLI сабагента.
+            if (_providers is not null)
+                defs = defs
+                    .Select(a => a.Effort is null ? a : a with { Effort = _providers.EffortFor(EffectiveModel, a.Effort) })
+                    .ToList();
             try
             {
                 var json = ClaudeAgentsJson.Serialize(defs);

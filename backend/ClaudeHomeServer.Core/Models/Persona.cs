@@ -123,6 +123,14 @@ public class Persona
     public string? TierStrong { get; set; }
     public string? TierMedium { get; set; }
     public string? TierWeak { get; set; }
+    // Свои усилия по уровням (фича tier-effort): значение ячейки — усилие из шкалы
+    // ModelCellRules.EffortScale (low/medium/high/xhigh/max). Пустая ячейка = «спроси
+    // специальность, затем Effort ниже». Аддитивные nullable-поля: старый personas.json
+    // читается без миграции.
+    public string? EffortStrong { get; set; }
+    public string? EffortMedium { get; set; }
+    public string? EffortWeak { get; set; }
+    // Усилие по умолчанию персоны (фолбэк, когда ни одна матрица усилия не дала ответа)
     public string? Effort { get; set; }
     // Специальность (функциональная роль) для оркестрации — брифинг, статус команды,
     // память команды. None — не задана. См. PersonaSpecialty.

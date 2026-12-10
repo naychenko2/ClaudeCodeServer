@@ -124,6 +124,29 @@ GET                 /api/knowledge/{id}/search?q=&topK=&method=semantic|fulltext
 чтобы фронт получал их тем же запросом, что и при старте. Подробнее — раздел «Фич-флаги»
 в [CLAUDE.md](../../CLAUDE.md).
 
+## Модели и усилие в DTO
+
+`GET /api/models/preview?place=&personaId=&specialty=&tier=&sessionId=&taskId=` →
+`{ model, source, tier, tierOrigin, preset, chain, effort, effortSource, effortApplied, frozen, subagentChip }`
+(`ModelsController.Preview`):
+
+- `effort` — сырое усилие из шкалы `low/medium/high/xhigh/max`: выигравшая ячейка по правилу
+  Р1 либо `Persona.Effort` (ADR-007 §2);
+- `effortSource` — откуда оно: `persona-cell` | `specialty-cell` | `persona-effort` | `null`
+  (усилие не задано);
+- `effortApplied` — что реально уедет в `--effort`: та же подгонка
+  `LlmProviderRegistry.EffortFor` для `model` (в превью чата для замороженного
+  `Session.Effort` источник `null`, значение — факт сессии).
+
+Поля усилия в DTO персон и специальностей (те же три имени, значения по шкале выше):
+
+- персона (`POST`/`PUT /api/personas`): `effortStrong` | `effortMedium` | `effortWeak` —
+  в обновлении `null` — не менять, `""` — очистить (устаревший запрос без полей усилие
+  не затирает); значение без учёта регистра, нормализуется в нижний;
+- специальность (`GET`/`PUT /api/specialties/settings`, `PUT .../settings/global`): те же
+  `effortStrong` | `effortMedium` | `effortWeak` в записи `SpecialtyTemplateSettings`; слой
+  пишется целиком, поэтому `null`/`""` в ячейке — «ячейка не задана» (наследование вниз).
+
 ## Редактор картинок (модуль `imageeditor`)
 
 Ручки модуля [ClaudeHomeServer.ImageEditor](../../backend/ClaudeHomeServer.ImageEditor/CLAUDE.md),

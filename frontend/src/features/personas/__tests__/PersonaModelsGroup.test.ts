@@ -50,6 +50,10 @@ describe('ownTierCount', () => {
     expect(ownTierCount({ tierStrong: 'a', tierMedium: '', tierWeak: null })).toBe(1);
     expect(ownTierCount({ tierStrong: 'a', tierMedium: 'b', tierWeak: 'c' })).toBe(3);
   });
+  it('ячейка своя, если задана модель ИЛИ усилие', () => {
+    expect(ownTierCount({ effortMedium: 'medium' })).toBe(1);
+    expect(ownTierCount({ tierMedium: 'b', effortMedium: 'medium' })).toBe(1);
+  });
 });
 
 describe('PersonaModelsGroup (F28)', () => {
@@ -93,6 +97,20 @@ describe('PersonaForm: группа «Модели» (F28)', () => {
     expect(html).toContain('своё · 2 из 3');
     expect(html).not.toContain('models-inherited-');
   });
+
+  it('задано только усилие (моделей нет) — «Своё», счёт «своё · 1 из 3», три пикера усилия (qa-1)', () => {
+    const html = renderForm({ effortStrong: 'high' });
+    // Ячейка своя по усилию: группа открывается в режиме «Своё» (раньше режим
+    // определялся только полями модели — персона с одним усилием попадала
+    // в «Как у специальности», QA Веры f1980a7b)
+    expect(html).toContain('своё · 1 из 3');
+    expect(html).not.toContain('models-inherited-');
+    // Три пикера усилия: у «Сильной» значение, у остальных — наследуется
+    expect(html.split('Усилие для уровня').length - 1).toBe(3);
+    expect(html).toContain('Усилие для уровня «Сильная», выбрано: Высокий');
+    expect(html).toContain('Усилие для уровня «Средняя», наследуется: По умолчанию');
+    expect(html).toContain('Усилие для уровня «Слабая», наследуется: По умолчанию');
+  });
 });
 
 describe('логика переключения группы «Модели» (F28)', () => {
@@ -113,8 +131,11 @@ describe('логика переключения группы «Модели» (F
     expect(tiersModeAction('own', true, 1, false)).toBe('ignore');
   });
 
-  it('«Сбросить» очищает ячейку — данные для PUT и формы пустые', () => {
-    expect(clearedTiers()).toEqual({ tierStrong: '', tierMedium: '', tierWeak: '' });
+  it('«Сбросить» очищает ячейку — данные для PUT и формы пустые, вместе с усилием', () => {
+    expect(clearedTiers()).toEqual({
+      tierStrong: '', tierMedium: '', tierWeak: '',
+      effortStrong: '', effortMedium: '', effortWeak: '',
+    });
     expect(ownTierCount(clearedTiers())).toBe(0);
   });
 });

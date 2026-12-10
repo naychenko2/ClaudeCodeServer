@@ -70,6 +70,11 @@ export interface SpecialtyTemplateSettings {
   tierStrong?: string | null;
   tierMedium?: string | null;
   tierWeak?: string | null;
+  // Усилие по уровням (пара «модель + усилие» в ячейке тира); пустая ячейка —
+  // не задано, персоны-наследники получают «Усилие по умолчанию» персоны
+  effortStrong?: string | null;
+  effortMedium?: string | null;
+  effortWeak?: string | null;
   defaultTier?: ModelTierValue | null;
   // Секции промптов специальности (плана «Секции промптов»): null/[] — слой секций
   // не задаёт, наследование вниз (owner → user → global → дефолт кода).
@@ -201,6 +206,14 @@ export interface ModelPreviewResponse {
   tierOrigin: 'task' | 'persona' | 'specialty' | 'place' | null;
   preset: { id: string; name: string | null; steps: string[]; broken: boolean } | null;
   chain: string[];
+  // Усилие (фича tier-effort, Ш4): сырое значение из ячейки/Persona.Effort,
+  // источник (persona-cell | specialty-cell | persona-effort | null — факт сессии
+  // или усилие нигде не задано) и effortApplied — итоговое значение усилия хода
+  // (сервер уже привёл его к провайдеру), ровно то, что уедет в --effort.
+  // Фронт не пересчитывает ячейки — только показывает ответ.
+  effort?: string | null;
+  effortSource?: string | null;
+  effortApplied?: string | null;
   // Чип модели сабагента — присутствует только при запросе с sessionId + personaId
   subagentChip?: SubagentModelChip | null;
 }

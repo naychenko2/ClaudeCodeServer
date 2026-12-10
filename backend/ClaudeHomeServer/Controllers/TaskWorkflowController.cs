@@ -190,6 +190,9 @@ public class TaskWorkflowController(
                     state = "proposed", templateId = p.TemplateId, scope = p.Scope, skipped = p.Skipped,
                     rationale = p.Rationale, proposedAt = p.ProposedAt, model = p.Model,
                     needsHuman = p.NeedsHuman, doubtReason = p.DoubtReason,
+                    // S-RC (разрез d605d245 §1.3): причины рекомендателя по optional-этапам
+                    // (id этапа → текст ≤120). Нет причин — null: фронт строк не рисует.
+                    stageReasons = p.StageReasons,
                 },
                 confirmed = (object?)null, templateUpdate = (object?)null, updateAvailable = false,
             };
@@ -218,6 +221,9 @@ public class TaskWorkflowController(
             dismissedUpdateVersion = wf.DismissedUpdateVersion,
             proposedTemplateId = p?.TemplateId, rationale = p?.Rationale, needsHuman = p?.NeedsHuman,
             doubtReason = p?.DoubtReason, proposedAt = p?.ProposedAt,
+            // S-RC: причины предложения доезжают и к подтверждённому маршруту (только чтение,
+            // как rationale): экран показывает их и после подтверждения.
+            stageReasons = p?.StageReasons,
         };
     }
 

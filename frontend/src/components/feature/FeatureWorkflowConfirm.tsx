@@ -46,7 +46,7 @@ import {
   applyConfirmed, applyRecommend, confirmBodyOf, confirmedLineText, confirmedRationaleOf,
   confirmationSourceOf, defaultExplainText, doubtReasonText, isAutoSelection,
   initialRemovedIds, newStageIds, pickInitialTemplate, rationaleByText, routeBlockState, shownConfirmed,
-  templateUpdateText, updateExplainText,
+  stageReasonLines, templateUpdateText, updateExplainText,
   type ConfirmedRoute, type RecommendAnswer, type RequestRef,
 } from './FeatureWorkflowConfirmModel';
 import type { WorkflowProposal, WorkflowTemplateEntry, WorkflowTemplateScope } from '../../features/workflowTemplates/types';
@@ -196,6 +196,19 @@ export function FeatureWorkflowConfirm({
   const toggleRemoved = (id: string) => {
     setRemovedTouched(removedSet.has(id) ? removedIds.filter(x => x !== id) : [...removedIds, id]);
   };
+
+  // Причины рекомендателя по optional-этапам (S-RC): источник — stageReasons предложения
+  // (в состоянии предложения) или подтверждённого маршрута (сервер несёт их из предложения);
+  // «что предлагала модель» — skipped того же источника. Оверрайд человека (снял/вернул
+  // этап относительно предложения) приоритетнее причины модели — строка показывает и то и другое.
+  // Нет stageReasons (null или поля нет) — строк нет вовсе.
+  const reasonSource = confirmed
+    ? { reasons: confirmed.stageReasons ?? null, skipped: confirmed.skipped ?? [] }
+    : { reasons: shownProposal?.stageReasons ?? null, skipped: shownProposal?.skipped ?? [] };
+  const reasonLines = stageReasonLines(
+    selectedEntry?.template ?? null, reasonSource.reasons, removedIds, reasonSource.skipped,
+    role => STAGE_ROLE_LABEL[role] ?? role,
+  );
 
   const pickTemplate = (key: string) => {
     // Ключ Select — «scope:id» (один id может жить в двух областях). Смена шаблона —
@@ -473,6 +486,28 @@ export function FeatureWorkflowConfirm({
     </Button>
   );
 
+  // Строки причин по optional-этапам (S-RC): имя этапа, решение модели и — когда человек
+  // снял/вернул этап — свой выбор приоритетом над причиной модели. Пусто (нет причин) — блока нет.
+  const reasonBlock = reasonLines.length > 0 ? (
+    <div data-testid="feature-workflow-confirm-reasons" style={{ display: 'flex', flexDirection: 'column', gap: SP.xs }}>
+      <span style={{
+        fontSize: FS.xs, fontWeight: 600, color: C.textMuted,
+        textTransform: 'uppercase', letterSpacing: '0.05em',
+      }}>
+        Причины по этапам «по ситуации»
+      </span>
+      {reasonLines.map(l => (
+        <div key={l.stageId} data-testid="feature-workflow-confirm-reason" style={{ fontSize: FS.sm, color: C.textSecondary }}>
+          <b style={{ color: C.textHeading }}>{l.name}</b>
+          {/* Вся строка одним выражением: фрагменты JSX рождают лишние пробелы между узлами. */}
+          {l.human
+            ? ` — вы: ${l.human === 'removed' ? 'снять' : 'оставить'} · модель: ${l.modelSkipped ? 'снять' : 'оставить'} — «${l.modelReason}»`
+            : ` — модель: ${l.modelSkipped ? 'снять' : 'оставить'} — «${l.modelReason}»`}
+        </div>
+      ))}
+    </div>
+  ) : null;
+
   if (sheetMode) {
     // Шаблон и снятые этапы строки: предложение/выбор — из редактора, «изменился»/подтверждено — из маршрута.
     const rowTemplate = updateCardOn || isConfirmed ? confirmedTemplate : selectedEntry?.template ?? null;
@@ -611,6 +646,7 @@ export function FeatureWorkflowConfirm({
                 isMobile
               />
             )}
+            {!searching && reasonBlock}
             {rationaleText && !updateCardOn && !isConfirmed && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs }}>
                 <Button variant="ghost" size="sm" style={{ minHeight: TB.iconHitMobile, alignSelf: 'flex-start' }}
@@ -744,6 +780,8 @@ export function FeatureWorkflowConfirm({
             onToggle={toggleRemoved}
             isMobile={isMobile}
           />
+
+          {reasonBlock}
         </>
       )}
 

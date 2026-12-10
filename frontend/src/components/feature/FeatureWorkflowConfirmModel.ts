@@ -44,6 +44,10 @@ export interface ConfirmedRoute {
   proposedTemplateId?: string | null;
   needsHuman?: boolean | null;
   doubtReason?: string | null;
+  // Причины рекомендателя по optional-этапам (S-RC, разрез d605d245 §1.3): сервер несёт их
+  // из предложения (TaskWorkflowController.ConfirmedDto), экран показывает и после
+  // подтверждения. Нет поля или null — причин нет, строк нет.
+  stageReasons?: Record<string, string> | null;
 }
 
 // Съёмный ли этап: presence='optional' и роль съёмная. Несъёмные (step/merge/final) — без
@@ -334,6 +338,56 @@ export function confirmedRationaleOf(route: ConfirmedRoute, proposal: WorkflowPr
 // причина выбора. Рационал предложения в нём не участвует.
 export function defaultExplainText(): string {
   return 'Модель не дала пригодного предложения — по умолчанию выбран кодовый «Полный цикл»: все его этапы, без снятий.';
+}
+
+// ─── Причины по optional-этапам (S-RC, разрез d605d245 §1.3) ───
+
+export interface StageReasonLine {
+  stageId: string;
+  // Отображаемое имя этапа: Title, если задан; иначе подпись роли (roleLabel), иначе id.
+  name: string;
+  // Причина модели — текст из stageReasons (после trim). Строка есть только когда причина есть.
+  modelReason: string;
+  // Модель сняла этот этап в предложении/подтверждении.
+  modelSkipped: boolean;
+  // Явный выбор человека, противоположный модели: 'removed' — человек снял этап, 'kept' —
+  // вернул; null — выбор человека совпадает с моделью или его нет. Оверрайд человека
+  // приоритетнее причины модели: строка показывает и решение, и причину модели.
+  human: 'removed' | 'kept' | null;
+}
+
+// Строки причин по съёмным (optional) этапам шаблона: только те, по которым модель
+// прислала причину (нет причины — строки нет, даже если человек этап трогал). Порядок —
+// как в маршруте. modelSkippedIds — skipped предложения (в состоянии предложения) или
+// подтверждённого маршрута (в состоянии подтверждено): из него видно, что предлагала модель.
+export function stageReasonLines(
+  template: WorkflowTemplate | null | undefined,
+  stageReasons: Record<string, string> | null | undefined,
+  removedIds: readonly string[],
+  modelSkippedIds: readonly string[] | null | undefined,
+  roleLabel: (role: string) => string,
+): StageReasonLine[] {
+  const reasons = stageReasons ?? {};
+  const removed = new Set(removedIds);
+  const modelSkipped = new Set(modelSkippedIds ?? []);
+  const lines: StageReasonLine[] = [];
+  for (const s of normalizeStages(template?.stages ?? [])) {
+    if (!isRemovableStage(s)) continue;
+    const id = s.id ?? '';
+    const modelReason = (reasons[id] ?? '').trim();
+    if (!modelReason) continue;
+    const humanRemoved = removed.has(id);
+    lines.push({
+      stageId: id,
+      name: (s.title ?? '').trim() || roleLabel(s.role) || id,
+      modelReason,
+      modelSkipped: modelSkipped.has(id),
+      human: humanRemoved !== modelSkipped.has(id)
+        ? (humanRemoved ? 'removed' as const : 'kept' as const)
+        : null,
+    });
+  }
+  return lines;
 }
 
 // Постоянная строка о подтверждённом маршруте (M4): сводка и кто подтвердил одной строкой.

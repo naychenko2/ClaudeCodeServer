@@ -447,6 +447,48 @@ public class TaskWorkflowControllerTests : IClassFixture<TaskWorkflowControllerT
         Tasks.GetById(epic.Id)!.WorkflowProposal.Should().NotBeNull();
     }
 
+    // S-RC (разрез d605d245 §1.3, F-A): причины рекомендателя по optional-этапам доезжают
+    // во всех трёх дверях — recommend (proposal.stageReasons), confirm (confirmed.stageReasons)
+    // и GET (confirmed.stageReasons). Мутация «убрать stageReasons из WorkflowState/ConfirmedDto»
+    // краснит этот тест. Без причин (модель их не прислала) поле — null: фронт строк не рисует.
+    [Fact]
+    public async Task Rest_StageReasons_ПредложениеИПодтверждение()
+    {
+        var epic = Epic();
+        _host.Runner.Reset();
+        _host.Runner.Text = """
+            {"templateId":"builtin-full-cycle","skipped":["qa"],"rationale":"полный цикл","stageReasons":{"qa":"поведение покрывают тесты и ревью"}}
+            """;
+
+        var rec = await PostJsonAsync($"/api/tasks/{epic.Id}/workflow/recommend");
+        var p = rec.GetProperty("proposal");
+        p.GetProperty("state").GetString().Should().Be("proposed");
+        p.GetProperty("stageReasons").GetProperty("qa").GetString()
+            .Should().Be("поведение покрывают тесты и ревью");
+
+        var confirm = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm",
+            new { templateId = FullCycle, skipped = new[] { "qa" } });
+        confirm.StatusCode.Should().Be(HttpStatusCode.OK);
+        JsonSerializer.Deserialize<JsonElement>(await confirm.Content.ReadAsStringAsync())
+            .GetProperty("confirmed").GetProperty("stageReasons").GetProperty("qa").GetString()
+            .Should().Be("поведение покрывают тесты и ревью");
+
+        var get = JsonSerializer.Deserialize<JsonElement>(
+            await (await _owner.GetAsync($"/api/tasks/{epic.Id}/workflow")).Content.ReadAsStringAsync());
+        get.GetProperty("confirmed").GetProperty("stageReasons").GetProperty("qa").GetString()
+            .Should().Be("поведение покрывают тесты и ревью");
+
+        // Прежнее поведение: модель причин не прислала — stageReasons null (не отказ, не пустой объект).
+        var epic2 = Epic();
+        _host.Runner.Reset();
+        _host.Runner.Text = """
+            {"templateId":"builtin-full-cycle","skipped":["qa"],"rationale":"полный цикл"}
+            """;
+        var rec2 = await PostJsonAsync($"/api/tasks/{epic2.Id}/workflow/recommend");
+        rec2.GetProperty("proposal").GetProperty("stageReasons").ValueKind
+            .Should().Be(JsonValueKind.Null);
+    }
+
     /// Клон встроенного fast-track под уникальным id: поднимать версию встроенного нельзя —
     /// хост общий для всех тестов класса.
     private string OwnTemplate()

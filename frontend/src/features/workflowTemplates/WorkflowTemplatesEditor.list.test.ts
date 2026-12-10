@@ -105,23 +105,23 @@ describe('F22: черновик и пустой проект', () => {
     expect(text).toContain('не сохранён');
   });
 
-  it('мета-строка черновика: «не сохранён» + «8 этапов» («+ Новый» — заготовка blankTemplate из 8 ролей)', async () => {
+  it('мета-строка черновика: «не сохранён» + «9 этапов» («+ Новый» — заготовка blankTemplate из 9 ролей)', async () => {
     vi.mocked(workflowTemplatesApi.listTemplates).mockResolvedValue([globalFull, projectOwn]);
     const { container } = mountEditor({ projectId: 'p1', projectName: 'AI Home' });
     await flush();
     const btn = findNodeByAttr(container, 'data-testid', 'new-template');
     expect(btn).not.toBeNull();
     act(() => { (reactProps(btn!)?.onClick as (e: unknown) => void)({}); });
-    // Скоуп — строка черновика: «8 этапов» есть и в мета-строке глобального элемента,
-    // проверка по всему тексту не отличила бы одно от другого. При открытом черновике
-    // активного элемента списка нет (active требует !sel.isNew) — строка черновика
-    // единственный узел с aria-current.
+    // Скоуп — строка черновика: проверка по всему тексту не отличила бы одно от другого.
+    // При открытом черновике активного элемента списка нет (active требует !sel.isNew) —
+    // строка черновика единственный узел с aria-current. 9 ролей — с interview
+    // (разрез d605d245 §1.1: заготовка blankTemplate несёт весь STAGE_ROLES).
     const row = findNodeByAttr(container, 'aria-current', 'true');
     expect(row).not.toBeNull();
     const rowText = textNodes(row!).join('');
     expect(rowText).toContain('Новый шаблон');
     expect(rowText).toContain('не сохранён');
-    expect(rowText).toContain('8 этапов');
+    expect(rowText).toContain('9 этапов');
   });
 
   it('мобильная раскладка: высота элемента списка ≥56 (T10)', async () => {

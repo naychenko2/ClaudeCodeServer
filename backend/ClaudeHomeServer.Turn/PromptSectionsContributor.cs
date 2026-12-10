@@ -25,9 +25,15 @@ namespace ClaudeHomeServer.Services.Turn;
 public sealed class PromptSectionsContributor : IPromptSectionContributor
 {
     private readonly IPromptSectionProvider? _sections;
-    public PromptSectionsContributor(IPromptSectionProvider? sections)
+    // Реестр специальностей-данных (B1a2): ключ тоже даёт секции, его поведение — Base
+    // записи. null (юнит-тесты/ранние пути) — только встроенный каталог.
+    private readonly ISpecialtyRegistry? _specialtyRegistry;
+
+    public PromptSectionsContributor(IPromptSectionProvider? sections,
+        ISpecialtyRegistry? specialtyRegistry = null)
     {
         _sections = sections;
+        _specialtyRegistry = specialtyRegistry;
     }
 
     public string Key => "prompt-sections";
@@ -41,8 +47,22 @@ public sealed class PromptSectionsContributor : IPromptSectionContributor
         _sections is not null
         && sessionContext.OwnerId is not null
         && sessionContext.Persona is not null
-        && sessionContext.Persona.Specialty != PersonaSpecialty.None
+        && Resolve(sessionContext.Persona).Behaviour != PersonaSpecialty.None
         && (sessionContext.Session.Participants is null || sessionContext.Session.Participants.Count <= 1);
+
+    // Специальность персоны через реестр: ключ реестра даёт Base записи, встроенная —
+    // себя, неизвестный ключ — None (fail-closed). Без реестра — встроенный путь.
+    private ResolvedSpecialty Resolve(Persona persona) =>
+        _specialtyRegistry?.Resolve(persona) ?? Fallback(persona);
+
+    private static ResolvedSpecialty Fallback(Persona persona)
+    {
+        var key = string.IsNullOrWhiteSpace(persona.SpecialtyKey)
+            ? SpecialtyCatalog.KeyOf(persona.Specialty)
+            : persona.SpecialtyKey.Trim();
+        var label = SpecialtyCatalog.TryGetByKey(key, out var entry) ? entry.Label : key;
+        return new ResolvedSpecialty(key, label, false, persona.Specialty);
+    }
 
     // Единственная точка чтения эффективных секций для персоны (Г6): базовое состояние
     // специальности через IPromptSectionProvider + наложение слоя персоны через
@@ -58,7 +78,9 @@ public sealed class PromptSectionsContributor : IPromptSectionContributor
     public IReadOnlyList<EffectivePromptSection> EffectiveSectionsFor(string ownerId, Persona persona)
     {
         if (_sections is null) return [];
-        var baseStates = _sections.EffectivePromptSectionStates(ownerId, persona.Specialty);
+        // Состояния — по ключу специальности: ключ реестра тоже даёт секции (его запись
+        // задаёт promptSections, иначе — дефолты базы).
+        var baseStates = _sections.EffectivePromptSectionStates(ownerId, Resolve(persona).Key);
         return PromptSectionOverlay.Apply(baseStates, persona.PromptSections, SectionSource.Persona);
     }
 

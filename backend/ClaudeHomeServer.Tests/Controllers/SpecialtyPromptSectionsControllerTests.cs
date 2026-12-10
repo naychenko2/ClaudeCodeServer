@@ -51,8 +51,8 @@ public class SpecialtyPromptSectionsControllerTests : IClassFixture<TestWebAppli
             .Should().Equal("history", "codeGraph", "processes", "roleRules");
 
         var specialties = catalog.GetProperty("specialties");
-        specialties.EnumerateObject().Select(p => p.Name).Should().HaveCount(16,
-            "все специальности, кроме none (включая двух локальных ревьюеров)");
+        specialties.EnumerateObject().Select(p => p.Name).Should().HaveCount(14,
+            "все встроенные специальности, кроме none");
         specialties.EnumerateObject().Should().NotContain(p => p.Name == "none");
 
         // Дефолты аналитика: история вкл с текстом, граф кода — выкл, но текст есть

@@ -1,6 +1,8 @@
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services;
+using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Prompts;
+using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
 
 namespace ClaudeHomeServer.Tests.Services;
@@ -322,52 +324,102 @@ public class PersonaPromptBuilderTests
         prompt.Should().EndWith(VoicePrompts.PersonaOverride);
     }
 
-    // --- Наследование контракта от специальности (PersonaContractInheritance,
-    // единственная точка подмешивания — BuildCore; пресеты — SpecialtyContractPresets) ---
+    // --- Наследование контракта от специальности (PersonaContractInheritance, B1a2) ---
+    // Контракт-пресет живёт в записи реестра специальностей-данных (ISpecialtyRegistry),
+    // в коде текстов нет. Персона со SpecialtyKey резолвится через реестр, запись даёт
+    // Contract в BuildCore; Persona.Contract не гидрируется.
 
-    private static Persona MakeSpecialtyPersona(PersonaSpecialty specialty, PersonaContract? contract,
-        string? systemPrompt = null) => new()
-        {
-            Name = "Пилот",
-            Role = "Ревьюер",
-            Specialty = specialty,
-            Contract = contract,
-            SystemPrompt = systemPrompt,
-        };
-
-    // Форма пресета из разреза: характер 263/310 симв., mustDo 21/24 пункта, mustNot 3,
-    // примеров 3; у остальных специальностей пресета нет
-    [Fact]
-    public void ПресетКонтракта_ФормаИзРазреза()
+    private sealed class RegistryStub(params SpecialtyDefinition[] entries) : ISpecialtyRegistry
     {
-        var ilya = SpecialtyContractPresets.For(PersonaSpecialty.LocalCorrectnessReviewer);
-        var nina = SpecialtyContractPresets.For(PersonaSpecialty.LocalContractsReviewer);
+        private readonly Dictionary<string, SpecialtyDefinition> _byKey =
+            entries.ToDictionary(e => e.Key, StringComparer.OrdinalIgnoreCase);
 
-        ilya!.Character!.Length.Should().Be(263);
-        nina!.Character!.Length.Should().Be(310);
-        ilya.MustDo.Should().HaveCount(21);
-        nina.MustDo.Should().HaveCount(24);
-        ilya.MustNot.Should().HaveCount(3);
-        nina.MustNot.Should().HaveCount(3);
-        ilya.SpeechExamples.Should().HaveCount(3);
-        nina.SpeechExamples.Should().HaveCount(3);
-        ilya.OutputFormat.Should().NotBeNullOrWhiteSpace();
-        nina.OutputFormat.Should().NotBeNullOrWhiteSpace();
-        ilya.Instructions.Should().BeNull();
-        nina.Instructions.Should().BeNull();
+        public IReadOnlyList<SpecialtyDefinition> All() => _byKey.Values.ToList();
 
-        // У остальных специальностей пресета нет — вывод промпта не меняется
-        foreach (var specialty in Enum.GetValues<PersonaSpecialty>()
-                     .Where(s => s is not (PersonaSpecialty.LocalCorrectnessReviewer
-                                          or PersonaSpecialty.LocalContractsReviewer)))
-            SpecialtyContractPresets.For(specialty).Should().BeNull($"{specialty}: пресета нет");
+        public bool TryGetByKey(string? key, out SpecialtyDefinition definition)
+        {
+            definition = null!;
+            return !string.IsNullOrWhiteSpace(key) && _byKey.TryGetValue(key.Trim(), out definition!);
+        }
+
+        public ResolvedSpecialty Resolve(Persona persona)
+        {
+            var key = string.IsNullOrWhiteSpace(persona.SpecialtyKey)
+                ? SpecialtyCatalog.KeyOf(persona.Specialty)
+                : persona.SpecialtyKey.Trim();
+            if (TryGetByKey(key, out var definition))
+                return new ResolvedSpecialty(definition.Key, definition.Label, true,
+                    definition.Base, definition.Contract, definition);
+            if (SpecialtyCatalog.TryGetByKey(key, out var entry))
+                return new ResolvedSpecialty(entry.Key, entry.Label, false, entry.Specialty);
+            return new ResolvedSpecialty(key, key, false, PersonaSpecialty.None);
+        }
+    }
+
+    private const string Key = "localCorrectnessReviewer";
+
+    private static Persona MakeKeyPersona(PersonaContract? contract, string? systemPrompt = null) => new()
+    {
+        Name = "Пилот",
+        Role = "Ревьюер",
+        Specialty = PersonaSpecialty.None,
+        SpecialtyKey = Key,
+        Contract = contract,
+        SystemPrompt = systemPrompt,
+    };
+
+    private static PersonaContract PresetContract() => new()
+    {
+        Character = "Ты — пилотный ревьюер корректности.",
+        Tone = "Кратко и предметно; отделяешь факт от гипотезы.",
+        MustDo = ["Зафиксируй scope и base/head SHA.", "Проверь потребителей через codegraph."],
+        MustNot = ["Не редактируй код."],
+        OutputFormat = "По каждому случаю — вердикт и список находок.",
+        SpeechExamples = ["Major: строка меняет порядок записи и обработки."],
+    };
+
+    private static SpecialtyDefinition Entry(PersonaContract contract) => new()
+    {
+        Key = Key,
+        Label = "Локальный ревьюер корректности",
+        Base = PersonaSpecialty.Reviewer,
+        Icon = "shield",
+        Color = "red",
+        Contract = contract,
+    };
+
+    // Сборка через реестр — как в бою: Build резолвит запись и передаёт Contract в BuildCore.
+    private static string BuildWithRegistry(Persona persona, ISpecialtyRegistry registry) =>
+        new PersonaPromptBuilder(new LlmProviderRegistry(TestConfig.Build()), registry)
+            .Build(persona, model: null);
+
+    private static string BuildKey(Persona persona, PersonaContract? preset = null) =>
+        BuildWithRegistry(persona, new RegistryStub(Entry(preset ?? PresetContract())));
+
+    // Контракт из записи: пустой контракт персоны → все слоты берутся из записи реестра
+    [Fact]
+    public void Контракт_ИзЗаписиРеестра_ПустойКонтрактПерсоны()
+    {
+        var prompt = BuildKey(MakeKeyPersona(contract: null));
+
+        prompt.Should().Contain("## Характер\nТы — пилотный ревьюер корректности.");
+        prompt.Should().Contain("## Тон\nКратко и предметно; отделяешь факт от гипотезы.");
+        prompt.Should().Contain("## Всегда\n- Зафиксируй scope и base/head SHA.");
+        prompt.Should().Contain("## Никогда\n- Не редактируй код.");
+        prompt.Should().Contain("## Формат ответов\nПо каждому случаю — вердикт и список находок.");
+        prompt.Should().Contain("> Major: строка меняет порядок записи и обработки.");
+        // Встроенная специальность контракта не даёт
+        var reviewer = BuildWithRegistry(
+            new Persona { Name = "Глеб", Role = "Ревьюер", Specialty = PersonaSpecialty.Reviewer },
+            new RegistryStub(Entry(PresetContract())));
+        reviewer.Should().NotContain("пилотный ревьюер корректности");
     }
 
     [Fact]
     public void Наследование_НепустойСлотПерсоныПобеждаетЦеликом()
     {
         // Все слоты заполнены у персоны — пресет ни к чему не примыкает, списки не склеиваются
-        var persona = MakeSpecialtyPersona(PersonaSpecialty.LocalCorrectnessReviewer, new PersonaContract
+        var persona = MakeKeyPersona(new PersonaContract
         {
             Character = "Свой характер персоны.",
             Tone = "свой тон",
@@ -377,7 +429,7 @@ public class PersonaPromptBuilderTests
             SpeechExamples = ["свой пример"],
         });
 
-        var prompt = Build(persona);
+        var prompt = BuildKey(persona);
 
         prompt.Should().Contain("## Характер\nСвой характер персоны.");
         prompt.Should().Contain("## Тон\nсвой тон");
@@ -385,7 +437,7 @@ public class PersonaPromptBuilderTests
         prompt.Should().Contain("## Никогда\n- Свой запрет");
         prompt.Should().Contain("## Формат ответов\nсвой формат");
         prompt.Should().Contain("> свой пример");
-        // Тексты пресета никуда не просачиваются
+        // Тексты записи никуда не просачиваются
         prompt.Should().NotContain("пилотный ревьюер корректности");
         prompt.Should().NotContain("Кратко и предметно");
         prompt.Should().NotContain("Зафиксируй scope");
@@ -395,17 +447,17 @@ public class PersonaPromptBuilderTests
     }
 
     [Fact]
-    public void Наследование_ПустойСлотБерётсяОтСпециальности()
+    public void Наследование_ПустойСлотБерётсяОтЗаписи()
     {
-        // Пустой контракт персоны при новой специальности — весь контракт от пресета
-        var persona = MakeSpecialtyPersona(PersonaSpecialty.LocalCorrectnessReviewer, contract: null);
+        // Пустой контракт персоны при специальности-ключе — весь контракт от записи реестра
+        var persona = MakeKeyPersona(contract: null);
 
-        var prompt = Build(persona);
+        var prompt = BuildKey(persona);
 
         prompt.Should().Contain("## Характер\nТы — пилотный ревьюер корректности.");
         prompt.Should().Contain("## Тон\nКратко и предметно; отделяешь факт от гипотезы.");
         prompt.Should().Contain("Зафиксируй scope и base/head SHA");
-        prompt.Should().Contain("Не редактируй код, не запускай внешние действия");
+        prompt.Should().Contain("Не редактируй код");
         prompt.Should().Contain("## Формат ответов\nПо каждому случаю — вердикт и список находок.");
         prompt.Should().Contain("> Major: строка меняет порядок записи и обработки");
     }
@@ -413,15 +465,15 @@ public class PersonaPromptBuilderTests
     [Fact]
     public void Наследование_ОчисткаСлотаВозвращаетНаследование()
     {
-        // Слот, очищенный на персоне (пустая строка), снова берётся от пресета;
+        // Слот, очищенный на персоне (пустая строка), снова берётся от записи;
         // непустой слот персоны при этом остаётся своим
-        var persona = MakeSpecialtyPersona(PersonaSpecialty.LocalCorrectnessReviewer, new PersonaContract
+        var persona = MakeKeyPersona(new PersonaContract
         {
             Character = "",
             Tone = "свой тон",
         });
 
-        var prompt = Build(persona);
+        var prompt = BuildKey(persona);
 
         prompt.Should().Contain("## Характер\nТы — пилотный ревьюер корректности.",
             "пустая строка — не слот персоны, а «наследовать»");
@@ -430,18 +482,33 @@ public class PersonaPromptBuilderTests
     }
 
     [Fact]
+    public void Наследование_СписокИзПустыхСтрок_ЭтоНаследовать()
+    {
+        // Список персоны, состоящий только из пустых строк, считается пустым слотом:
+        // список записи подставляется целиком (хвост ревью R-R1B1, пункт 2)
+        var persona = MakeKeyPersona(new PersonaContract
+        {
+            MustDo = [""],
+            MustNot = [" ", ""],
+        });
+
+        var prompt = BuildKey(persona);
+
+        prompt.Should().Contain("## Всегда\n- Зафиксируй scope и base/head SHA.");
+        prompt.Should().Contain("## Никогда\n- Не редактируй код.");
+    }
+
+    [Fact]
     public void Наследование_LegacyПерсонаНеНаследует()
     {
         // Legacy-персона (контракт пуст, SystemPrompt непуст) не наследует ничего:
         // её характер живёт единым блоком SystemPrompt
-        var persona = MakeSpecialtyPersona(PersonaSpecialty.LocalContractsReviewer,
-            contract: null, systemPrompt: "Старый характер.");
+        var persona = MakeKeyPersona(contract: null, systemPrompt: "Старый характер.");
 
-        var prompt = Build(persona);
+        var prompt = BuildKey(persona);
 
         prompt.Should().Contain("Старый характер.");
-        prompt.Should().NotContain("пилотный ревьюер контрактов и тестов");
-        prompt.Should().NotContain("Слепой проход");
+        prompt.Should().NotContain("пилотный ревьюер корректности");
     }
 
     [Fact]
@@ -453,13 +520,17 @@ public class PersonaPromptBuilderTests
         PersonaContractInheritance.Effective(contract, null, null)
             .Should().BeSameAs(contract, "без пресета контракт не подменяется");
 
-        // Одна и та же персона (тот же personaId в выводе): смена специальности
-        // без пресета не меняет вывод
-        var persona = MakeSpecialtyPersona(PersonaSpecialty.Reviewer, contract);
-        var reviewer = Build(persona);
+        // Одна и та же персона (тот же personaId в выводе): смена встроенной специальности
+        // без контракта в реестре не меняет вывод
+        var persona = new Persona
+        {
+            Name = "Пилот", Role = "Ревьюер", Specialty = PersonaSpecialty.Reviewer, Contract = contract,
+        };
+        var registry = new RegistryStub();
+        var reviewer = BuildWithRegistry(persona, registry);
         persona.Specialty = PersonaSpecialty.Analyst;
-        var analyst = Build(persona);
-        reviewer.Should().Be(analyst, "у специальностей без пресета вывод совпадает");
+        var analyst = BuildWithRegistry(persona, registry);
+        reviewer.Should().Be(analyst, "у специальностей без записи вывод совпадает");
         reviewer.Should().Contain("## Характер\nТы дотошный.");
         reviewer.Should().NotContain("пилотный ревьюер");
     }
@@ -469,16 +540,29 @@ public class PersonaPromptBuilderTests
     {
         // На выдаче (и после Build) Persona.Contract остаётся прежним: форма не должна
         // сохранить унаследованное как своё — иначе дубль вернётся при правке
-        var persona = MakeSpecialtyPersona(PersonaSpecialty.LocalCorrectnessReviewer, contract: null);
+        var persona = MakeKeyPersona(contract: null);
 
-        Build(persona);
+        BuildKey(persona);
 
         persona.Contract.Should().BeNull("унаследованное не гидрируется в Persona.Contract");
 
-        var filled = MakeSpecialtyPersona(PersonaSpecialty.LocalCorrectnessReviewer,
-            new PersonaContract { Character = "Свой." });
-        Build(filled);
-        filled.Contract!.MustDo.Should().BeNull("слоты пресета не дописываются в контракт персоны");
+        var filled = MakeKeyPersona(new PersonaContract { Character = "Свой." });
+        BuildKey(filled);
+        filled.Contract!.MustDo.Should().BeNull("слоты записи не дописываются в контракт персоны");
         filled.Contract.Character.Should().Be("Свой.");
+    }
+
+    [Fact]
+    public void Наследование_СпискиЗаписиНеОтдаютсяСсылкой()
+    {
+        // Effective копирует списки пресета: мутация результата не меняет запись реестра
+        // (хвост ревью R-R1B1, пункт 3)
+        var preset = PresetContract();
+        var merged = PersonaContractInheritance.Effective(null, null, preset)!;
+
+        merged.MustDo.Should().Equal(preset.MustDo);
+        merged.MustDo.Should().NotBeSameAs(preset.MustDo);
+        merged.MustDo!.Add("Чужое правило");
+        preset.MustDo.Should().NotContain("Чужое правило");
     }
 }

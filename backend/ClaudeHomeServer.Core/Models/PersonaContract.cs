@@ -21,12 +21,7 @@ public enum PersonaSpecialty
 {
     None, Analyst, Planner, Reviewer, Executor, Secretary,
     Coordinator, Mentor, Designer, Consultant, Librarian, Tester,
-    BackendExecutor, FrontendExecutor, DevopsExecutor,
-    // Локальные пилоты-ревьюеры (Илья, Ника): база промпта и инструментов — Reviewer
-    // (SpecialtyCatalog.Entry.Base), но в автоназначение штатного ревью НЕ попадают
-    // (в OmcPersonaRouting для них нет строки). Значения добавлены в конец — без
-    // перестановок существующих (wire-стабильность personas.json, см. BackupSchema 13).
-    LocalCorrectnessReviewer, LocalContractsReviewer
+    BackendExecutor, FrontendExecutor, DevopsExecutor
 }
 
 // Структурированный контракт персоны (P1): характер разложен по слотам, каждый слот

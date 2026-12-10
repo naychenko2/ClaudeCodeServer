@@ -107,11 +107,23 @@ public static class PersonaConsultantToolset
     // Персона-исполнитель: write-набор в сабагенте разрешён семейству исполнителя
     // (универсальный/бэкенд/фронтенд — SpecialtyCatalog.IsExecutorKind) и «тестировщику»
     // при полном профиле доступа (не-Full профиль не даёт write независимо от специальности)
-    public static bool IsExecutor(Persona persona) =>
-        persona.Access == PersonaAccess.Full &&
-        (SpecialtyCatalog.IsExecutorKind(persona.Specialty)
-         || persona.Specialty == PersonaSpecialty.Tester
-         || persona.Specialty == PersonaSpecialty.Designer);
+    public static bool IsExecutor(Persona persona, ISpecialtyRegistry? registry = null)
+    {
+        var behaviour = BehaviourOf(persona, registry);
+        return persona.Access == PersonaAccess.Full &&
+               (SpecialtyCatalog.IsExecutorKind(behaviour)
+                || behaviour == PersonaSpecialty.Tester
+                || behaviour == PersonaSpecialty.Designer);
+    }
+
+    // Поведение персоны (база специальности): у ключа реестра — Base записи, иначе —
+    // встроенная специальность. Без реестра ключ даёт None (fail-closed): write-набор
+    // не может оказаться шире базы.
+    private static PersonaSpecialty BehaviourOf(Persona persona, ISpecialtyRegistry? registry) =>
+        !string.IsNullOrWhiteSpace(persona.SpecialtyKey)
+        && registry?.TryGetByKey(persona.SpecialtyKey, out var definition) == true
+            ? definition.Base
+            : persona.Specialty;
 
     // Полный allow-list консультанта. Custom.DisallowedTools персоны только СУЖАЕТ набор
     // (точное совпадение имени); Access расширить его не может — безопасность сабагента
@@ -122,21 +134,22 @@ public static class PersonaConsultantToolset
     public static IReadOnlyList<string> Build(Persona persona, bool webAllowed,
         bool tasksAllowed = true, bool notesAllowed = true,
         bool notesWriteAllowed = false, bool tasksWriteAllowed = false,
-        bool codeGraphAllowed = false)
+        bool codeGraphAllowed = false, ISpecialtyRegistry? registry = null)
     {
+        var behaviour = BehaviourOf(persona, registry);
         var tools = new List<string>(BuiltIn);
-        if (IsExecutor(persona)) tools.AddRange(Executor);
+        if (IsExecutor(persona, registry)) tools.AddRange(Executor);
         if (webAllowed) tools.AddRange(Web);
         if (tasksAllowed) tools.AddRange(TasksRead);
         if (notesAllowed) tools.AddRange(NotesRead);
-        // write-MCP: двойной гейт — Access != ReadOnly (Custom тоже проходит) + Specialty
+        // write-MCP: двойной гейт — Access != ReadOnly (Custom тоже проходит) + база специальности
         if (notesWriteAllowed
             && persona.Access != PersonaAccess.ReadOnly
-            && SpecialtyCatalog.CanWriteNotes(persona.Specialty))
+            && SpecialtyCatalog.CanWriteNotes(behaviour))
             tools.AddRange(NotesWrite);
         if (tasksWriteAllowed
             && persona.Access != PersonaAccess.ReadOnly
-            && SpecialtyCatalog.CanWriteTasks(persona.Specialty))
+            && SpecialtyCatalog.CanWriteTasks(behaviour))
             tools.AddRange(TasksWrite);
         if (codeGraphAllowed) tools.AddRange(CodeGraphRead);
         tools.AddRange(PersonasRead);

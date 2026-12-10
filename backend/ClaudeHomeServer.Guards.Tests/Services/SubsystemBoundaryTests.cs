@@ -1992,8 +1992,6 @@ public class SubsystemBoundaryTests
         // stateless-примитив спины, его зовёт PersonaPromptBuilder (Main) и тесты персон,
         // отдельной вертикали у него нет.
         "ClaudeHomeServer.Services.PersonaContractInheritance",
-        // Пресеты контрактов ролей — данные-заготовки того же наследования, тоже чистая спина.
-        "ClaudeHomeServer.Services.SpecialtyContractPresets",
         // Шов реестра специальностей-данных (B1a): контракт, который реализует Llm и
         // спрашивают резолв модели/настройки/планировщик команды; без него связь
         // Llm → Main была бы прямой.

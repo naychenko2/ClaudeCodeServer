@@ -58,7 +58,7 @@ public class SpecialtyCatalogTests
             LucideGlyphs.Contains(entry.Icon).Should().BeTrue(
                 $"имя значка «{entry.Icon}» роли «{entry.Label}» обязано существовать в установленном lucide-react");
         }
-        roles.Should().HaveCount(16);
+        roles.Should().HaveCount(14);
     }
 
     [Fact]
@@ -160,8 +160,6 @@ public class SpecialtyCatalogTests
     [InlineData(PersonaSpecialty.BackendExecutor)]
     [InlineData(PersonaSpecialty.FrontendExecutor)]
     [InlineData(PersonaSpecialty.DevopsExecutor)]
-    [InlineData(PersonaSpecialty.LocalCorrectnessReviewer)]
-    [InlineData(PersonaSpecialty.LocalContractsReviewer)]
     public void CanWriteNotes_FalseДляОстальных(PersonaSpecialty specialty)
         => SpecialtyCatalog.CanWriteNotes(specialty).Should().BeFalse();
 
@@ -185,57 +183,14 @@ public class SpecialtyCatalogTests
     [InlineData(PersonaSpecialty.BackendExecutor)]
     [InlineData(PersonaSpecialty.FrontendExecutor)]
     [InlineData(PersonaSpecialty.DevopsExecutor)]
-    [InlineData(PersonaSpecialty.LocalCorrectnessReviewer)]
-    [InlineData(PersonaSpecialty.LocalContractsReviewer)]
     public void CanWriteTasks_FalseДляОстальных(PersonaSpecialty specialty)
         => SpecialtyCatalog.CanWriteTasks(specialty).Should().BeFalse();
 
-    // --- Локальные пилоты-ревьюеры (Илья, Ника): wire-ключи, подписи, база, права ---
-
+    // B1a2: B1-хардкод снят, формат SpecialtyKey аддитивен — старого кода он не ломает.
     [Fact]
-    public void Keys_ЛокальныеРевьюеры_CamelCase()
+    public void BackupSchema_Версия12_СпециальностьКлючАддитивна()
     {
-        SpecialtyCatalog.KeyOf(PersonaSpecialty.LocalCorrectnessReviewer).Should().Be("localCorrectnessReviewer");
-        SpecialtyCatalog.KeyOf(PersonaSpecialty.LocalContractsReviewer).Should().Be("localContractsReviewer");
-    }
-
-    [Fact]
-    public void Labels_ЛокальныеРевьюеры_ИзРазреза()
-    {
-        SpecialtyCatalog.Label(PersonaSpecialty.LocalCorrectnessReviewer).Should().Be("Локальный ревьюер корректности");
-        SpecialtyCatalog.Label(PersonaSpecialty.LocalContractsReviewer).Should().Be("Локальный ревьюер контрактов и тестов");
-    }
-
-    [Fact]
-    public void PromptBaseOf_ЛокальныеРевьюеры_БазаРевьюер()
-    {
-        // База сохраняется для промпта и инструментов (секции, git-секция, типовые умения),
-        // но в роутинг не едет: OmcPersonaRouting для новых ключей строк не имеет
-        SpecialtyCatalog.PromptBaseOf(PersonaSpecialty.LocalCorrectnessReviewer)
-            .Should().Be(PersonaSpecialty.Reviewer);
-        SpecialtyCatalog.PromptBaseOf(PersonaSpecialty.LocalContractsReviewer)
-            .Should().Be(PersonaSpecialty.Reviewer);
-        // Остальные специальности — своя база (регрессий у прежних значений нет)
-        foreach (var specialty in Enum.GetValues<PersonaSpecialty>()
-                     .Where(s => s is not (PersonaSpecialty.LocalCorrectnessReviewer
-                                          or PersonaSpecialty.LocalContractsReviewer)))
-            SpecialtyCatalog.PromptBaseOf(specialty).Should().Be(specialty);
-    }
-
-    [Fact]
-    public void DefaultTemplate_ЛокальныеРевьюеры_БезШаблона()
-    {
-        // Как у Reviewer: права у наследников не появляются (DefaultTemplate=null — passthrough)
-        SpecialtyCatalog.Get(PersonaSpecialty.LocalCorrectnessReviewer).DefaultTemplate.Should().BeNull();
-        SpecialtyCatalog.Get(PersonaSpecialty.LocalContractsReviewer).DefaultTemplate.Should().BeNull();
-    }
-
-    [Fact]
-    public void BackupSchema_Версия13_НовыеЗначенияEnum()
-    {
-        // Новые значения PersonaSpecialty — ломающее изменение для старого кода
-        // (десериализация personas.json): инкремент обязателен, те же кейсы 4, 7 и 10
-        BackupSchema.Version.Should().Be(13);
+        BackupSchema.Version.Should().Be(12);
     }
 
     // --- Реестр специальностей-данных: «ключ известен» = каталог ∪ реестр ---

@@ -190,22 +190,74 @@ public class PersonaConsultantToolsetTests
         PersonaConsultantToolset.IsExecutor(designerReadOnly).Should().BeFalse();
     }
 
-    // И1: локальные пилоты-ревьюеры не исполнители даже с Full-доступом —
-    // как Reviewer: write-набор сабагента им не выдаётся
+    // И1/И3: специальность-ключ реестра работает от Behaviour (Base записи).
+    // База Reviewer — не исполнитель и write-набор равен ревьюерскому, не шире.
     [Fact]
-    public void IsExecutor_ЛокальныеРевьюеры_Full_ВозвращаетFalse()
+    public void КлючРеестра_БазаReviewer_НаборРавенReviewer()
     {
-        var ilya = Make(access: PersonaAccess.Full);
-        ilya.Specialty = PersonaSpecialty.LocalCorrectnessReviewer;
-        PersonaConsultantToolset.IsExecutor(ilya).Should().BeFalse();
-        PersonaConsultantToolset.Build(ilya, webAllowed: false)
-            .Should().NotContain(["Write", "Edit", "Bash"]);
+        var registry = new RegistryStub("localCorrectnessReviewer", PersonaSpecialty.Reviewer);
 
-        var nina = Make(access: PersonaAccess.Full);
-        nina.Specialty = PersonaSpecialty.LocalContractsReviewer;
-        PersonaConsultantToolset.IsExecutor(nina).Should().BeFalse();
-        PersonaConsultantToolset.Build(nina, webAllowed: false)
+        var reviewer = Make(access: PersonaAccess.Full);
+        reviewer.Specialty = PersonaSpecialty.Reviewer;
+
+        var key = Make(access: PersonaAccess.Full);
+        key.Specialty = PersonaSpecialty.None;
+        key.SpecialtyKey = "localCorrectnessReviewer";
+
+        PersonaConsultantToolset.IsExecutor(key, registry).Should().BeFalse(
+            "база Reviewer не исполнитель");
+        PersonaConsultantToolset.Build(key, webAllowed: false, registry: registry)
+            .Should().BeEquivalentTo(PersonaConsultantToolset.Build(reviewer, webAllowed: false));
+        // Write-MCP-ветки тоже сравниваем: у базы Reviewer их нет
+        PersonaConsultantToolset.Build(key, webAllowed: false,
+                notesWriteAllowed: true, tasksWriteAllowed: true, registry: registry)
+            .Should().BeEquivalentTo(PersonaConsultantToolset.Build(reviewer, webAllowed: false,
+                notesWriteAllowed: true, tasksWriteAllowed: true));
+        PersonaConsultantToolset.Build(key, webAllowed: false, registry: registry)
             .Should().NotContain(["Write", "Edit", "Bash"]);
+    }
+
+    // И3: ключ с базой-исполнителем получает ровно исполнительский набор — не шире базы
+    [Fact]
+    public void КлючРеестра_БазаExecutor_НаборРавенExecutor()
+    {
+        var registry = new RegistryStub("teamExecutor", PersonaSpecialty.Executor);
+
+        var executor = Make(access: PersonaAccess.Full);
+        executor.Specialty = PersonaSpecialty.Executor;
+
+        var key = Make(access: PersonaAccess.Full);
+        key.Specialty = PersonaSpecialty.None;
+        key.SpecialtyKey = "teamExecutor";
+
+        PersonaConsultantToolset.IsExecutor(key, registry).Should().BeTrue();
+        PersonaConsultantToolset.Build(key, webAllowed: false, registry: registry)
+            .Should().BeEquivalentTo(PersonaConsultantToolset.Build(executor, webAllowed: false))
+            .And.Contain(["Write", "Edit", "Bash"]);
+    }
+
+    private sealed class RegistryStub : ISpecialtyRegistry
+    {
+        private readonly SpecialtyDefinition _entry;
+
+        public RegistryStub(string key, PersonaSpecialty baseSpecialty) => _entry = new SpecialtyDefinition
+        {
+            Key = key,
+            Label = "Ключ",
+            Base = baseSpecialty,
+            Icon = "shield",
+            Color = "red",
+        };
+
+        public IReadOnlyList<SpecialtyDefinition> All() => [_entry];
+
+        public bool TryGetByKey(string? key, out SpecialtyDefinition definition)
+        {
+            definition = _entry;
+            return string.Equals(key?.Trim(), _entry.Key, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public ResolvedSpecialty Resolve(Persona persona) => throw new NotSupportedException();
     }
 
     [Fact]

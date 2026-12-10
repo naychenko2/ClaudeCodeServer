@@ -133,6 +133,10 @@ public class PersonaBindingsService : IPersonaServerToolGate
     // не передаётся): без стора унаследованных умений нет, эффективный список = свои привязки.
     private readonly Llm.SpecialtySettingsStore? _specialtySettings;
 
+    // Реестр специальностей-данных (B1a2): для ключа поведение (секции-надстройки, права)
+    // берётся у Base записи. null (тесты без реестра) — только встроенная специальность.
+    private readonly ISpecialtyRegistry? _specialtyRegistry;
+
     // Кэш имён Dify-датасетов (id → отображаемое имя без префикса владельца).
     private readonly ISphereDirectory? _spheres;
 
@@ -159,7 +163,9 @@ public class PersonaBindingsService : IPersonaServerToolGate
         IPluginSkillResolver? pluginSkillResolver = null,
         // A2: настройки специальностей (Services.Llm, DI регистрирует её всегда) — источник
         // Skill-умений для наследования. null (юнит-тесты без стора) — унаследованных нет.
-        Llm.SpecialtySettingsStore? specialtySettings = null)
+        Llm.SpecialtySettingsStore? specialtySettings = null,
+        // B1a2: реестр специальностей-данных — поведение ключа берётся у Base записи.
+        ISpecialtyRegistry? specialtyRegistry = null)
     {
         _spheres = spheres;
         _personas = personas;
@@ -175,7 +181,16 @@ public class PersonaBindingsService : IPersonaServerToolGate
         _log = log;
         _pluginSkillResolver = pluginSkillResolver;
         _specialtySettings = specialtySettings;
+        _specialtyRegistry = specialtyRegistry;
     }
+
+    // Поведение персоны (база специальности): у ключа реестра — Base записи, иначе —
+    // встроенная специальность. Неизвестный ключ остаётся None (fail-closed).
+    private PersonaSpecialty BehaviourOf(Persona persona) =>
+        !string.IsNullOrWhiteSpace(persona.SpecialtyKey)
+        && _specialtyRegistry?.TryGetByKey(persona.SpecialtyKey, out var definition) == true
+            ? definition.Base
+            : persona.Specialty;
 
     // --- Tool-рубильники ---
 
@@ -262,7 +277,7 @@ public class PersonaBindingsService : IPersonaServerToolGate
         if (persona.Tools is { } tools && tools.Any(t => PresetKeys.Contains(t)))
             return tools.Contains(key, StringComparer.OrdinalIgnoreCase)
                 ? SectionSource.Explicit : SectionSource.Off;
-        return SpecialtySections(persona.Specialty).Contains(key)
+        return SpecialtySections(BehaviourOf(persona)).Contains(key)
             ? SectionSource.Preset : SectionSource.Off;
     }
 
@@ -331,11 +346,11 @@ public class PersonaBindingsService : IPersonaServerToolGate
         return (true, null);
     }
 
-    private static (bool Enabled, string? Origin) PresetDefaultState(Persona persona, string key)
+    private (bool Enabled, string? Origin) PresetDefaultState(Persona persona, string key)
     {
         if (persona.Tools is { } tools && tools.Any(t => PresetKeys.Contains(t)))
             return (tools.Contains(key, StringComparer.OrdinalIgnoreCase), "settings");
-        return SpecialtySections(persona.Specialty).Contains(key)
+        return SpecialtySections(BehaviourOf(persona)).Contains(key)
             ? (true, "role")
             : (false, null);
     }
@@ -369,13 +384,14 @@ public class PersonaBindingsService : IPersonaServerToolGate
     // остальным 24 browser_*-инструмента лишь занимают место в контексте.
     // Секции chats тут намеренно нет: в ней живёт chats_report_up — канал отчёта исполнителя
     // вверх по делегированию, выключать его по умолчанию у исполнителей нельзя.
-    public static IReadOnlySet<string> SpecialtySections(PersonaSpecialty specialty)
+    // behaviour — БАЗА специальности (для ключа реестра вызывающий резолвит Base записи),
+    // а не persona.Specialty: иначе ключ остался бы без ревьюерской git-секции.
+    public static IReadOnlySet<string> SpecialtySections(PersonaSpecialty behaviour)
     {
         // Семейство исполнителя (универсальный/бэкенд/фронтенд) работает с кодом — git-секция,
         // как у универсального исполнителя и ревьюера
-        if (SpecialtyCatalog.IsExecutorKind(specialty)) return GitSections;
-        // По базе специальности: наследники ревьюера получают ту же git-секцию, что и Reviewer
-        return SpecialtyCatalog.PromptBaseOf(specialty) switch
+        if (SpecialtyCatalog.IsExecutorKind(behaviour)) return GitSections;
+        return behaviour switch
         {
             PersonaSpecialty.Tester => TesterSections,
             PersonaSpecialty.Reviewer => GitSections,

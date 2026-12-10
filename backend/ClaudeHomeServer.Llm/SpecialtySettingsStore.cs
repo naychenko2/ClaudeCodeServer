@@ -305,8 +305,9 @@ public sealed class SpecialtySettingsStore
         string ownerId, PersonaSpecialty specialty)
         => EffectivePromptSectionStates(ownerId, SpecialtyCatalog.KeyOf(specialty));
 
-    // То же по ключу-строке: код-дефолты секций берутся у поведения ключа (Base записи
-    // реестра либо встроенная специальность), слой настроек — по самому ключу.
+    // То же по ключу-строке: код-дефолты секций берутся из записи реестра (promptSections,
+    // B1a2), а незаданное — у поведения ключа (Base записи либо встроенная специальность);
+    // слой настроек — по самому ключу.
     public IReadOnlyList<EffectivePromptSection> EffectivePromptSectionStates(
         string ownerId, string specialtyKey)
     {
@@ -314,20 +315,34 @@ public sealed class SpecialtySettingsStore
         var behaviour = BehaviourOf(specialtyKey);
         if (behaviour == PersonaSpecialty.None) return [];
         var record = _file.Global.Specialties.GetValueOrDefault(key);
+        var entry = RegistryEntry(specialtyKey);
 
         var codeStates = new List<EffectivePromptSection>(SpecialtyPromptPresets.Sections.Count);
         foreach (var meta in SpecialtyPromptPresets.Sections)
+        {
+            // Секция записи задана — её включённость/текст и есть дефолт; не задана или
+            // текст пуст — значение базового поведения (наследование от базы).
+            var own = entry?.PromptSections?.FirstOrDefault(
+                p => string.Equals(p.Id, meta.Id, StringComparison.OrdinalIgnoreCase));
+            var text = string.IsNullOrWhiteSpace(own?.Text)
+                ? SpecialtyPromptPresets.DefaultText(meta.Id, behaviour)
+                : own.Text;
             codeStates.Add(new EffectivePromptSection(
                 meta.Id,
-                SpecialtyPromptPresets.DefaultEnabled(meta.Id, behaviour),
-                SpecialtyPromptPresets.DefaultText(meta.Id, behaviour),
+                own?.Enabled ?? SpecialtyPromptPresets.DefaultEnabled(meta.Id, behaviour),
+                text,
                 SectionSource.Code, SectionSource.Code));
+        }
 
         var overrides = record?.PromptSections?
             .Select(p => new PromptSectionOverride(p.Id, p.Enabled, p.Text))
             .ToList();
         return PromptSectionOverlay.Apply(codeStates, overrides, SectionSource.Global);
     }
+
+    // Запись реестра специальностей-данных по ключу; null — встроенная/неизвестная.
+    private SpecialtyDefinition? RegistryEntry(string specialtyKey) =>
+        _registry?.TryGetByKey(specialtyKey?.Trim(), out var definition) == true ? definition : null;
 
     // Эффективные секции промпта специальности (контракт вклейки в системный промпт):
     // только включённые, в порядке каталога, с уже развёрнутым текстом.

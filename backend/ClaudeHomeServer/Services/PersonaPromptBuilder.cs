@@ -7,7 +7,8 @@ namespace ClaudeHomeServer.Services;
 // Сборщик системного промпта персоны: идентичность + секции контракта (P1) +
 // дисциплинарная обвязка под провайдера модели (P2). Единая точка сборки:
 // SessionManager (слой пересобирается каждый ход) и PersonasController.Ask (persona_ask).
-public sealed class PersonaPromptBuilder(LlmProviderRegistry providers)
+public sealed class PersonaPromptBuilder(LlmProviderRegistry providers,
+    ISpecialtyRegistry? specialtyRegistry = null)
 {
     // model — модель сессии/персоны: по ней резолвится провайдер и его дисциплинарный слой.
     // switched — собеседника меняли по ходу разговора; greeted — чат начат с приветствия персоны.
@@ -25,19 +26,25 @@ public sealed class PersonaPromptBuilder(LlmProviderRegistry providers)
         string? teamMechanicsBlock = null, bool voiceMode = false, string? voiceStyle = null,
         bool childSafety = false) =>
         BuildCore(persona, providers.ProviderKey(model), switched, greeted, teamMechanicsBlock,
-            voiceMode, voiceStyle, childSafety);
+            voiceMode, voiceStyle, childSafety, SpecialtyContractOf(persona));
 
     // Промпт файлового сабагента: модель исполнения неизвестна на этапе генерации
     // (.md общий для чатов всех провайдеров, сабагент бежит на модели сессии) —
     // вместо провайдерного слоя универсальный набор дисциплины.
     public string BuildForSubagent(Persona persona) =>
-        BuildCore(persona, SubagentProviderKey, switched: false, greeted: false);
+        BuildCore(persona, SubagentProviderKey, switched: false, greeted: false,
+            specialtyContract: SpecialtyContractOf(persona));
+
+    // Контракт специальности персоны из реестра (B1a2): ключ реестра даёт свой контракт,
+    // встроенные — null (наследования нет). Persona.Contract здесь не гидрируется.
+    private PersonaContract? SpecialtyContractOf(Persona persona) =>
+        specialtyRegistry?.Resolve(persona).Contract;
 
     internal const string SubagentProviderKey = "subagent";
 
     internal static string BuildCore(Persona persona, string providerKey, bool switched, bool greeted,
         string? teamMechanicsBlock = null, bool voiceMode = false, string? voiceStyle = null,
-        bool childSafety = false)
+        bool childSafety = false, PersonaContract? specialtyContract = null)
     {
         var sb = new StringBuilder();
 
@@ -71,7 +78,7 @@ public sealed class PersonaPromptBuilder(LlmProviderRegistry providers)
         // вывод байт в байт прежний. В Persona.Contract на выдаче контракт НЕ гидрируется —
         // форма не должна сохранить унаследованное как своё (дубль вернётся при правке).
         var contract = PersonaContractInheritance.Effective(persona.Contract, persona.SystemPrompt,
-            SpecialtyContractPresets.For(persona.Specialty));
+            specialtyContract);
         if (contract is null || contract.IsEmpty)
         {
             // Legacy-режим: весь характер — единым блоком из SystemPrompt

@@ -52,8 +52,7 @@ public static class SpecialtyPromptPresets
     }
 
     // --- Дефолты включённости (таблица плана, согласована с пользователем 2026-08-23) ---
-    // история — 9 ролей; граф кода — 8 (6 + два локальных ревьюера); процессы (DoD) — 9;
-    // правила роли — все, КРОМЕ двух локальных ревьюеров (у пилотов в профиле они выключены).
+    // история — 9 ролей; граф кода — 6; процессы (DoD) — 9; правила роли — все 14.
 
     private static readonly HashSet<PersonaSpecialty> HistoryDefaultOn =
     [
@@ -78,20 +77,10 @@ public static class SpecialtyPromptPresets
         PersonaSpecialty.Secretary, PersonaSpecialty.Librarian,
     ];
 
-    // «Правила роли» включены у всех специальностей, КРОМЕ двух локальных ревьюеров
-    // (у пилотов в исходных профилях roleRules/processes/history выключены — дефолты
-    // новых специальностей повторяют это эффективное состояние, см. ниже)
-
-    // Локальные пилоты-ревьюеры: по эффективному состоянию их профилей включена
-    // только навигация по коду. Явно, не через PromptBaseOf: база (Reviewer) дала бы
-    // им history/processes/roleRules, которых у пилотов нет.
-    private static bool IsLocalReviewer(PersonaSpecialty specialty) =>
-        specialty is PersonaSpecialty.LocalCorrectnessReviewer or PersonaSpecialty.LocalContractsReviewer;
-
+    // «Правила роли» включены у всех специальностей (кроме None — у него секций нет вовсе)
     public static bool DefaultEnabled(string sectionId, PersonaSpecialty specialty)
     {
         if (specialty == PersonaSpecialty.None) return false;
-        if (IsLocalReviewer(specialty)) return sectionId == "codeGraph";
         return sectionId switch
         {
             "history" => HistoryDefaultOn.Contains(specialty),
@@ -107,8 +96,6 @@ public static class SpecialtyPromptPresets
     public static string DefaultText(string sectionId, PersonaSpecialty specialty)
     {
         if (specialty == PersonaSpecialty.None) return "";
-        // Наследники ревьюера берут ревьюерские тексты секций (Entry.Base), не дублируя их
-        specialty = SpecialtyCatalog.PromptBaseOf(specialty);
         return sectionId switch
         {
             "history" => HistoryTexts.GetValueOrDefault(specialty, HistoryFallback),
@@ -422,8 +409,7 @@ public static class SpecialtyPromptPresets
     };
 
     public static IReadOnlyList<SpecialtyDefaultBinding> DefaultBindingsProfile(PersonaSpecialty specialty) =>
-        // Наследники ревьюера получают типовой профиль умений ревьюера (Entry.Base)
-        SpecialtyCatalog.PromptBaseOf(specialty) switch
+        specialty switch
         {
             PersonaSpecialty.Librarian =>
             [

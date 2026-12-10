@@ -26,7 +26,6 @@ public sealed partial class PersonasToolset
         "none", "analyst", "planner", "reviewer", "executor", "secretary",
         "coordinator", "mentor", "designer", "consultant", "librarian", "tester",
         "backendExecutor", "frontendExecutor", "devopsExecutor",
-        "localCorrectnessReviewer", "localContractsReviewer",
     ];
 
     private static JsonArray StrEnum(params string[] values)

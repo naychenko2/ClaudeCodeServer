@@ -27,15 +27,20 @@ internal sealed class LocalVoiceTurn
     private readonly PersonaManager _personas;
     private readonly SessionStore _store;
     private readonly TurnCompletion _completion;
+    // Реестр специальностей-данных (B1a2): контракт специальности-ключа живёт в записи
+    // реестра. null — только встроенный каталог (юнит-тесты без реестра).
+    private readonly ISpecialtyRegistry? _specialtyRegistry;
 
     internal LocalVoiceTurn(LocalActionRouter? router, ILocalLlmClient? ollama,
-        PersonaManager personas, SessionStore store, TurnCompletion completion)
+        PersonaManager personas, SessionStore store, TurnCompletion completion,
+        ISpecialtyRegistry? specialtyRegistry = null)
     {
         _router = router;
         _ollama = ollama;
         _personas = personas;
         _store = store;
         _completion = completion;
+        _specialtyRegistry = specialtyRegistry;
     }
 
     // Модель места chat-voice по явному выбору админа (слот → UserModelTierResolver.ModelFor,
@@ -98,19 +103,12 @@ internal sealed class LocalVoiceTurn
             && _personas.GetByIdInternal(pid) is { } persona)
         {
             // Character/Tone через тот же Effective, что и рабочий промпт (BuildCore):
-            // персона наследует слоты контракта специальности (локальные ревьюеры),
+            // персона наследует слоты контракта специальности (ключи реестра),
             // голос не расходится с текстовым путём
-            var contract = PersonaContractInheritance.Effective(persona.Contract, persona.SystemPrompt,
-                SpecialtyContractPresets.For(persona.Specialty));
-            if (contract is not null)
-            {
-                var character = new List<string>(2);
-                if (!string.IsNullOrWhiteSpace(contract.Character)) character.Add(contract.Character);
-                if (!string.IsNullOrWhiteSpace(contract.Tone)) character.Add($"Тон: {contract.Tone}.");
-                if (character.Count > 0)
-                    system += "\n\nТы говоришь от лица персонажа: " + string.Join(" ", character) +
-                              "\nЭто сокращённый характер — полный образ и память недоступны в этом режиме.";
-            }
+            var character = PersonaVoiceCharacter(
+                persona, _specialtyRegistry?.Resolve(persona).Contract);
+            if (character is not null)
+                system += "\n\n" + character;
         }
 
         var history = acc.GetAll()
@@ -130,6 +128,22 @@ internal sealed class LocalVoiceTurn
         var result = new List<ChatMsg>(history.Count + 1) { new("system", system) };
         result.AddRange(history);
         return result;
+    }
+
+    // Сокращённый характер персоны для разговора: те же Effective-слоты, что у рабочего
+    // промпта (PersonaPromptBuilder.BuildCore), — персона наследует контракт специальности.
+    // null — добавлять нечего (нет контракта, слоты пусты).
+    internal static string? PersonaVoiceCharacter(Persona persona, PersonaContract? specialtyContract)
+    {
+        var contract = PersonaContractInheritance.Effective(persona.Contract, persona.SystemPrompt,
+            specialtyContract);
+        if (contract is null) return null;
+        var character = new List<string>(2);
+        if (!string.IsNullOrWhiteSpace(contract.Character)) character.Add(contract.Character);
+        if (!string.IsNullOrWhiteSpace(contract.Tone)) character.Add($"Тон: {contract.Tone}.");
+        if (character.Count == 0) return null;
+        return "Ты говоришь от лица персонажа: " + string.Join(" ", character) +
+               "\nЭто сокращённый характер — полный образ и память недоступны в этом режиме.";
     }
 
     // Лимиты разговорного контекста: хвост истории и усечение одной реплики. Разговор

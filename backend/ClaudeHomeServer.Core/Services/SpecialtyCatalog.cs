@@ -29,12 +29,6 @@ public static class SpecialtyCatalog
         string Description,
         bool ExecutorFamily,
         SpecialtyTemplate? DefaultTemplate,
-        // База промпта и инструментов: специальность-родитель, тексты секций и типовые
-        // умения которой берутся (PromptBaseOf). null — своя база. Наследники ревьюера
-        // (LocalCorrectnessReviewer, LocalContractsReviewer) — Reviewer: секции, git-секция
-        // и типовые умения ревьюерские, но в автоназначение штатного ревью НЕ попадают
-        // (в OmcPersonaRouting.SpecialtyToAgents для них нет строки).
-        PersonaSpecialty? Base = null,
         string Icon = "",
         string Color = "");
 
@@ -91,17 +85,6 @@ public static class SpecialtyCatalog
         new(PersonaSpecialty.DevopsExecutor, KeyOf(PersonaSpecialty.DevopsExecutor), "Исполнитель (DevOps)",
             "Исполнитель сборки и окружений: воспроизводимость, откатываемость, секреты вне git", true, ExecutorDefaultTemplate,
             Icon: "package", Color: "red"),
-        // Локальные пилоты-ревьюеры: база — Reviewer (секции, git-секция, типовые умения),
-        // но DefaultTemplate=null (как у Reviewer): права у наследников не появляются,
-        // и в автоназначение штатного ревью они не берутся (OmcPersonaRouting их не знает).
-        new(PersonaSpecialty.LocalCorrectnessReviewer, KeyOf(PersonaSpecialty.LocalCorrectnessReviewer),
-            "Локальный ревьюер корректности",
-            "Локальный пилот: первичный поиск регрессий. Не штатный гейт.", false, null,
-            Base: PersonaSpecialty.Reviewer, Icon: "scan-search", Color: "blue"),
-        new(PersonaSpecialty.LocalContractsReviewer, KeyOf(PersonaSpecialty.LocalContractsReviewer),
-            "Локальный ревьюер контрактов и тестов",
-            "Локальный пилот: независимый проход по контрактам и тестам, затем проверка спорных находок. Не штатный гейт.", false, null,
-            Base: PersonaSpecialty.Reviewer, Icon: "search-check", Color: "purple"),
     ];
 
     private static readonly Dictionary<PersonaSpecialty, Entry> BySpecialty =
@@ -135,12 +118,6 @@ public static class SpecialtyCatalog
     public static Entry Get(PersonaSpecialty specialty) => BySpecialty[specialty];
 
     public static string Label(PersonaSpecialty specialty) => Get(specialty).Label;
-
-    // База промпта и инструментов специальности: Entry.Base ?? специальность сама себе.
-    // Единая точка для текстов секций (SpecialtyPromptPresets.DefaultText), типовых
-    // умений (DefaultBindingsProfile) и git-секции (PersonaBindingsService.SpecialtySections):
-    // наследник ревьюера получает ревьюерские тексты, не заводя свои дублями.
-    public static PersonaSpecialty PromptBaseOf(PersonaSpecialty specialty) => Get(specialty).Base ?? specialty;
 
     public static bool TryGetByKey(string? key, out Entry entry)
     {

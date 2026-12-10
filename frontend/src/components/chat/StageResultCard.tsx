@@ -32,12 +32,13 @@ import { useTasks } from '../../lib/tasks';
 import { Button } from '../ui/Button';
 import { Badge, type BadgeTone } from '../ui/Badge';
 import { MarkdownContent, FileLink } from './MarkdownContent';
-import { ChatOpenFileContext } from './contexts';
+import { ChatOpenFileContext, ChatProjectContext } from './contexts';
 import {
   STAGE_PENDING, STAGE_APPROVED, STAGE_RETURNED, STAGE_SUPERSEDED,
   stageDecisionSnapshotOf, resolveCardState,
 } from '../../lib/stageDecision';
 import { submitStageDecision, fetchStageTask } from '../../lib/stageDecisionApi';
+import { isParticipant } from '../../features/projects/members/participantGate';
 
 type StageResultItem = Extract<ChatItem, { kind: 'stage_result' }>;
 
@@ -71,6 +72,7 @@ export function StageResultCard({ item, online = true }: {
 }) {
   const isMobile = useIsMobile();
   const onOpenFile = useContext(ChatOpenFileContext);
+  const projectCtx = useContext(ChatProjectContext);
 
   // Сверка с задачей (task_changed → стор задач): источник правды решения. Стор может
   // не быть загружен (чат без стора задач) — тогда карточка живёт снимком ленты.
@@ -99,9 +101,14 @@ export function StageResultCard({ item, online = true }: {
   const badge = STATE_BADGE[view.state];
   const accent = STATE_ACCENT[view.state] ?? C.border;
 
-  // Кнопки решения активны, только пока карточка ждёт решения, чат онлайн и владелец
-  // не отказал (403). Устаревшие кнопки не действуют (решение — по текущей версии).
-  const canDecide = view.state === STAGE_PENDING && online && !ownerOnly && !busy;
+  // Кнопки решения активны, только пока карточка ждёт решения, чат онлайн и право есть.
+  // Устаревшие кнопки не действуют (решение — по текущей версии).
+  // Право считается ДО первого клика (образец ownerSettingsDeniedReason): участник общего
+  // проекта (editor/reader по myRole контекста) не решает — кнопки disabled с подписью
+  // «решает владелец»; серверный 403 feature_owner_only остаётся страховкой. Обычный
+  // проект (myRole нет) и чат вне проекта — как раньше: myRole авторитетна только когда есть.
+  const decideDenied = ownerOnly || isParticipant(projectCtx);
+  const canDecide = view.state === STAGE_PENDING && online && !decideDenied && !busy;
   const commentLen = comment.trim().length;
   const commentValid = commentLen >= COMMENT_MIN && commentLen <= COMMENT_MAX;
 
@@ -311,7 +318,7 @@ export function StageResultCard({ item, online = true }: {
                 На доработку
               </Button>
             </div>
-            {ownerOnly && (
+            {decideDenied && (
               <div data-testid="stage-result-owner-only" style={{ fontSize: FS.xs, color: C.textMuted }}>
                 Решает владелец проекта. Вы видите результат и комментарии.
               </div>

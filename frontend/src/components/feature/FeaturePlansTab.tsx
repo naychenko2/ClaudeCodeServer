@@ -35,6 +35,7 @@ import { buildNavMarks, type NavMarks } from '../../lib/featureNavMarks';
 import { MockupCard, MockupListSection, MockupDeviceNotice } from './FeatureMockups';
 import { STAGE_PENDING, STAGE_APPROVED, STAGE_RETURNED } from '../../lib/stageDecision';
 import { submitStageDecision, fetchStageTask } from '../../lib/stageDecisionApi';
+import { useMe } from '../../lib/defaultPersona';
 import type { FeaturePage } from '../../types/featureIndex';
 import type { FeaturePlan, FeatureMockup, FeatureMaterial } from '../../types/featurePlans';
 
@@ -59,6 +60,9 @@ export interface FeaturePlansTabProps {
   // проект — область запроса. Без них ссылки между документами не оживают.
   featureId?: string | null;
   projectId?: string | null;
+  // Владелец проекта (F-B): право решения плашек — только у владельца (образец canClose
+  // в FeaturePage). null/не задан — владелец неизвестен, fail-closed: кнопки disabled.
+  projectOwnerId?: string | null;
 }
 
 // Колонки сетки: 3 на десктопе, 1 на 360 (вариант 5В: «на 360 карточки в одну колонку»).
@@ -259,9 +263,11 @@ function OtherDocCard({ path, taskRef, onOpen }: { path: string; taskRef?: strin
 // Конкурентность — тот же гард, что у карточки (lib/stageDecision): 409 stale_version →
 // GET задачи и перерисовка по её состоянию; запоздалый ответ не откатывает решение,
 // принятое другой поверхностью (оно придёт штатным task_changed → перезапрос страницы).
-function StageDecisionPlate({ plan, isMobile, onDecided }: {
+function StageDecisionPlate({ plan, isMobile, projectOwnerId, onDecided }: {
   plan: FeaturePlan;
   isMobile: boolean;
+  // Владелец проекта (F-B): для гейта права ниже
+  projectOwnerId?: string | null;
   // Состояние после решения (applied/unchanged/сверка после 409): плашка гаснет,
   // пока страница не перезапросится с настоящим decisionState
   onDecided: (state: string) => void;
@@ -275,7 +281,12 @@ function StageDecisionPlate({ plan, isMobile, onDecided }: {
   const version = plan.version ?? 0;
   const commentLen = comment.trim().length;
   const commentValid = commentLen >= 1 && commentLen <= 4000;
-  const canDecide = !busy && !ownerOnly;
+  // Право решения считается ДО первого клика (образец canClose в FeaturePage): решает
+  // только владелец проекта. Владелец неизвестен (projectOwnerId null, /me не загружен) —
+  // fail-closed: кнопки disabled с подписью «решает владелец»; 403 остаётся страховкой.
+  const me = useMe();
+  const isOwner = !!me.userId && projectOwnerId === me.userId;
+  const canDecide = !busy && !ownerOnly && isOwner;
 
   const decide = async (decision: 'approved' | 'returned') => {
     if (!canDecide) return;
@@ -375,7 +386,7 @@ function StageDecisionPlate({ plan, isMobile, onDecided }: {
         </div>
       )}
 
-      {ownerOnly && (
+      {(!isOwner || ownerOnly) && (
         <div data-testid="plate-owner-only" style={{ fontSize: FS.xs, color: C.warningText }}>
           Решает владелец проекта. Вам доступен просмотр результата и комментариев.
         </div>
@@ -391,21 +402,23 @@ function StageDecisionPlate({ plan, isMobile, onDecided }: {
 
 // Плашки по всем планам, ждущим решения (pending + версия). Локальный override после
 // решения — мгновенная обратная связь; настоящий state придёт task_changed-перезапросом.
-function StageDecisionPlates({ plans, isMobile }: { plans: FeaturePlan[]; isMobile: boolean }) {
+function StageDecisionPlates({ plans, isMobile, projectOwnerId }: {
+  plans: FeaturePlan[]; isMobile: boolean; projectOwnerId?: string | null;
+}) {
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const pending = plans.filter(p => (overrides[p.taskId] ?? p.decisionState) === STAGE_PENDING && p.version != null);
   if (pending.length === 0) return null;
   return (
     <div data-testid="stage-decision-plates" style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
       {pending.map(p => (
-        <StageDecisionPlate key={p.taskId} plan={p} isMobile={isMobile}
+        <StageDecisionPlate key={p.taskId} plan={p} isMobile={isMobile} projectOwnerId={projectOwnerId}
           onDecided={state => setOverrides(o => ({ ...o, [p.taskId]: state }))} />
       ))}
     </div>
   );
 }
 
-export function FeaturePlansTab({ page, isMobile = false, materials, onOpenFile, onOpenTask, onOpenKeyChat, marks: marksProp, featureId = null, projectId = null }: FeaturePlansTabProps) {
+export function FeaturePlansTab({ page, isMobile = false, materials, onOpenFile, onOpenTask, onOpenKeyChat, marks: marksProp, featureId = null, projectId = null, projectOwnerId = null }: FeaturePlansTabProps) {
   const marks = useMemo(() => marksProp ?? buildNavMarks(page.run, page.chats), [marksProp, page]);
   // Проект эпика — область перехода в задачу; нет эпика — проект страницы.
   const taskProjectId = page.run.epic?.projectId ?? projectId;
@@ -486,7 +499,7 @@ export function FeaturePlansTab({ page, isMobile = false, materials, onOpenFile,
       ) : (
         <>
           {/* Плашки «ждёт согласования vN» — над документами: решение этапа важнее списка */}
-          <StageDecisionPlates plans={page.plans ?? []} isMobile={isMobile} />
+          <StageDecisionPlates plans={page.plans ?? []} isMobile={isMobile} projectOwnerId={projectOwnerId} />
           <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
             <GroupHeader label="Документы" count={plans.length} isMobile={isMobile} />
             {plans.length === 0

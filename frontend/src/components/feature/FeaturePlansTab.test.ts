@@ -56,6 +56,16 @@ vi.mock('../../lib/api', () => ({
   },
 }));
 
+// Текущий пользователь (useMe): управляемый userId — гейт права плашек (F-B):
+// решает только владелец (projectOwnerId === me.userId, образец canClose в FeaturePage).
+const mockMe = vi.hoisted(() => ({ userId: null as string | null }));
+vi.mock('../../lib/defaultPersona', () => ({
+  useMe: () => ({
+    loaded: true, userId: mockMe.userId, username: null, defaultPersonaId: null, role: '',
+    needsOnboarding: false, onboardingSessionId: null, executionEnvironment: null, isChild: false,
+  }),
+}));
+
 // openTaskInSection (lib/tasks) — запись вызовов: переход в задачу обязан нести проект эпика.
 const mockOpenTask = vi.hoisted(() => ({ calls: [] as { id: string; projectId?: string }[] }));
 vi.mock('../../lib/tasks', () => ({ openTaskInSection: (t: { id: string; projectId?: string }) => { mockOpenTask.calls.push(t); } }));
@@ -844,6 +854,8 @@ describe('FeaturePlansTab — плашки «ждёт согласования v
     mockStageDecision.result = null;
     mockStageDecision.error = null;
     mockStageDecision.calls = [];
+    // По умолчанию текущий пользователь — владелец (в маунтах projectOwnerId: 'u-me')
+    mockMe.userId = 'u-me';
   });
   afterEach(() => {
     uninstallFakeDom();
@@ -894,7 +906,7 @@ describe('FeaturePlansTab — плашки «ждёт согласования v
     const page = pageData({
       plans: [plan({ taskId: 'd1', role: 'design', title: 'Дизайн', version: 2, decisionState: 'pending' })],
     });
-    const { container } = mount(createElement(FeaturePlansTab, { page, isMobile: false }));
+    const { container } = mount(createElement(FeaturePlansTab, { page, isMobile: false, projectOwnerId: 'u-me' }));
     click(container as FNode, 'plate-approve');
     await flush();
     expect(mockStageDecision.calls).toEqual([{ taskId: 'd1', body: { version: 2, decision: 'approved' } }]);
@@ -910,7 +922,7 @@ describe('FeaturePlansTab — плашки «ждёт согласования v
     const page = pageData({
       plans: [plan({ taskId: 'd1', role: 'design', title: 'Дизайн', version: 2, decisionState: 'pending' })],
     });
-    const { container } = mount(createElement(FeaturePlansTab, { page, isMobile: false }));
+    const { container } = mount(createElement(FeaturePlansTab, { page, isMobile: false, projectOwnerId: 'u-me' }));
     click(container as FNode, 'plate-rework');
     const ta = findNodeByAttr(container as FNode, 'data-testid', 'plate-comment');
     expect(ta).not.toBeNull();
@@ -930,11 +942,42 @@ describe('FeaturePlansTab — плашки «ждёт согласования v
     const page = pageData({
       plans: [plan({ taskId: 'd1', role: 'design', title: 'Дизайн', version: 2, decisionState: 'pending' })],
     });
-    const { container } = mount(createElement(FeaturePlansTab, { page, isMobile: false }));
+    const { container } = mount(createElement(FeaturePlansTab, { page, isMobile: false, projectOwnerId: 'u-me' }));
     click(container as FNode, 'plate-approve');
     await flush();
     const node = findNodeByAttr(container as FNode, 'data-testid', 'plate-approve');
     expect(reactProps(node!)!.disabled).toBe(true);
     expect(collectText(container as FNode, 'plate-owner-only').join(' ').toLowerCase()).toContain('решает владелец');
+  });
+
+  // === Право решения до первого клика (F-B, M1): не-владелец не отправляет POST вовсе ===
+  it('Участник (projectOwnerId ≠ me.userId): кнопки disabled при первом рендере, подсказка «решает владелец», без POST и без 403', () => {
+    mockMe.userId = 'u-other';
+    const page = pageData({
+      plans: [plan({ taskId: 'd1', role: 'design', title: 'Дизайн', version: 2, decisionState: 'pending' })],
+    });
+    const { container } = mount(createElement(FeaturePlansTab, { page, isMobile: false, projectOwnerId: 'u-own' }));
+    expect(reactProps(findNodeByAttr(container as FNode, 'data-testid', 'plate-approve')!)!.disabled).toBe(true);
+    expect(reactProps(findNodeByAttr(container as FNode, 'data-testid', 'plate-rework')!)!.disabled).toBe(true);
+    expect(collectText(container as FNode, 'plate-owner-only').join(' ').toLowerCase()).toContain('решает владелец');
+    // POST не уходил: право отсечено до клика, серверный 403 не понадобился
+    expect(mockStageDecision.calls).toEqual([]);
+  });
+
+  it('Владелец (projectOwnerId === me.userId): кнопки активны, подсказки нет', () => {
+    const page = pageData({
+      plans: [plan({ taskId: 'd1', role: 'design', title: 'Дизайн', version: 2, decisionState: 'pending' })],
+    });
+    const { container } = mount(createElement(FeaturePlansTab, { page, isMobile: false, projectOwnerId: 'u-me' }));
+    expect(reactProps(findNodeByAttr(container as FNode, 'data-testid', 'plate-approve')!)!.disabled).toBe(false);
+    expect(findNodeByAttr(container as FNode, 'data-testid', 'plate-owner-only')).toBeNull();
+  });
+
+  it('Владелец неизвестен (projectOwnerId не передан): fail-closed — кнопки disabled', () => {
+    const page = pageData({
+      plans: [plan({ taskId: 'd1', role: 'design', title: 'Дизайн', version: 2, decisionState: 'pending' })],
+    });
+    const { container } = mount(createElement(FeaturePlansTab, { page, isMobile: false }));
+    expect(reactProps(findNodeByAttr(container as FNode, 'data-testid', 'plate-approve')!)!.disabled).toBe(true);
   });
 });

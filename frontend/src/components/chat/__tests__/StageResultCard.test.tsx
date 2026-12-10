@@ -11,6 +11,7 @@
 import { act, createElement } from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { StageResultCard } from '../StageResultCard';
+import { ChatProjectContext } from '../contexts';
 import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, textNodes, reactProps } from './fakeDom';
 import type { ChatItem } from '../../../types';
 
@@ -38,6 +39,9 @@ vi.mock('../../../lib/api', () => ({
         return mockApi.getImpl ? mockApi.getImpl(taskId) : Promise.reject(new Error('get: нет мока'));
       },
     },
+    // Индекс файлов проекта (MarkdownContent): контекст с id проекта запускает загрузку
+    // дерева — мок обязан его отвечать, иначе TypeError в эффекте
+    files: { tree: () => Promise.resolve([]) },
   },
 }));
 // Stor задач в тесте пуст: карточка живёт снимком ленты (сверка по стор — отдельный путь)
@@ -192,6 +196,49 @@ describe('StageResultCard — ответы двери', () => {
     await act(async () => { await new Promise(r => setTimeout(r, 0)); });
     expect(allText(container)).toContain('Нужно decision');
     expect(allText(container)).toContain('ждёт согласования');
+  });
+});
+
+// === Право решения до первого клика (F-B, M1): участник общего проекта не
+// отправляет POST вовсе — кнопки disabled с подписью «решает владелец» ещё до клика.
+// Право — по myRole из ChatProjectContext (образец ownerSettingsDeniedReason):
+// myRole авторитетна только когда есть; чат вне проекта — как раньше.
+describe('StageResultCard — право решения до первого клика', () => {
+  function mountWithRole(myRole?: 'owner' | 'editor' | 'reader') {
+    const ctx = myRole != null ? { id: 'p1', rootPath: '/tmp/p1', myRole } : null;
+    return mount(createElement(ChatProjectContext.Provider, { value: ctx },
+      createElement(StageResultCard, { item: item() })));
+  }
+
+  it('Участник-редактор: кнопки disabled при первом рендере, подсказка «решает владелец», POST не уходил', () => {
+    const { container } = mountWithRole('editor');
+    expect(buttonDisabled(container, 'stage-result-approve')).toBe(true);
+    expect(buttonDisabled(container, 'stage-result-rework')).toBe(true);
+    expect(allText(container).toLowerCase()).toContain('решает владелец');
+    // Клик не отправляет POST: право отсечено до запроса, серверный 403 не понадобился
+    click('stage-result-approve', container);
+    expect(mockApi.stageCalls).toEqual([]);
+  });
+
+  it('Читатель: то же — disabled, подсказка, без POST', () => {
+    const { container } = mountWithRole('reader');
+    expect(buttonDisabled(container, 'stage-result-approve')).toBe(true);
+    expect(buttonDisabled(container, 'stage-result-rework')).toBe(true);
+    expect(allText(container).toLowerCase()).toContain('решает владелец');
+    expect(mockApi.stageCalls).toEqual([]);
+  });
+
+  it('Владелец общего проекта (myRole=owner): кнопки активны, подсказки нет', () => {
+    const { container } = mountWithRole('owner');
+    expect(buttonDisabled(container, 'stage-result-approve')).toBe(false);
+    expect(buttonDisabled(container, 'stage-result-rework')).toBe(false);
+    expect(findNodeByAttr(container, 'data-testid', 'stage-result-owner-only')).toBeNull();
+  });
+
+  it('Чат вне проекта (контекст null): как раньше — кнопки активны', () => {
+    const { container } = mountWithRole(undefined);
+    expect(buttonDisabled(container, 'stage-result-approve')).toBe(false);
+    expect(findNodeByAttr(container, 'data-testid', 'stage-result-owner-only')).toBeNull();
   });
 });
 

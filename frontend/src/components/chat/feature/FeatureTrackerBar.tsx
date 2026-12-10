@@ -66,6 +66,11 @@ export function FeatureTrackerBar({ bar, ariaLabel, style, testId, fill = false 
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
+  // Есть ли что рисовать: без сегментов ниже ранний return null, и первый замер
+  // приходится на кадр без DOM-узла (hostRef.current == null). Шаги приходят живьём
+  // в уже смонтированный инстанс (хаб «По фичам»), поэтому наличие сегментов —
+  // зависимость эффекта: узел появился, значит и подписка на замер обязана встать.
+  const hasSegments = bar.segments.length > 0;
 
   // Меряем контейнер до отрисовки (useLayoutEffect): первый кадр уже с настоящими
   // ширинами. Ширина контейнера от сегментов не зависит (блок заполняет родителя,
@@ -80,9 +85,9 @@ export function FeatureTrackerBar({ bar, ariaLabel, style, testId, fill = false 
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [fill]);
+  }, [fill, hasSegments]);
 
-  if (bar.segments.length === 0) return null;
+  if (!hasSegments) return null;
   const widths = trackerSegmentWidths(bar.segments, width);
 
   return (

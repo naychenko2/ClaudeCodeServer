@@ -1450,9 +1450,10 @@ const windowWidth = useWindowWidth();
                 isMobile={isMobile}
                 onProjectUpdated={handleProjectUpdated}
               />
-              {/* В4 (слияние с master): карточка назначения руководителя — закрывает
-                  состояния, которых у баннера нет (руководитель есть и баннер скрыт,
-                  либо знакомство отклонено сервером). Гейт — внутри LeadCard. */}
+              {/* В4 (слияние с master): карточка назначения руководителя — ветка
+                  «нет руководителя» (знакомство отклонено сервером). Гейт — внутри
+                  LeadCard. Карточка «Руководитель готов» не показывается никогда
+                  (решение Андрея 10.12): подсказку оставляет IntroDoneStrip. */}
               <LeadCard
                 projectId={project.id}
                 projectOwnerId={project.ownerId}
@@ -1460,7 +1461,6 @@ const windowWidth = useWindowWidth();
                 presetKey={project.presetKey}
                 introState={project.introState}
                 isMobile={isMobile}
-                onOpenChat={handleIntroOpenChat}
               />
               {/* Строка-итог «Проект готов к работе» (Ф2) — тот же гейт (взрослый
                   флоу, sidebar-режим). На мобиле — без «Открыть команду» */}
@@ -2650,22 +2650,6 @@ const windowWidth = useWindowWidth();
   const handleTeamOpenChat = async (persona: Persona) => {
     try {
       const session = await api.personas.createChat(persona.id, { projectId: project.id });
-      handleOpenPersonaChat(session);
-    } catch (e) {
-      showToast('Чат', e instanceof Error ? e.message : 'Не удалось создать чат');
-    }
-  };
-
-  // В4д (R-В4 major 1): «Открыть чат» финальной карточки ProjectIntroCard — чат с
-  // руководителем (дефолт-персоной проекта) создаётся в этом проекте и открывается
-  // на месте. Тот же вызов, что у ProjectTeamMobileList, но id руководителя берём
-  // из live-значения (projectDefaultIdRef): карточка знает только id, а объект
-  // персоны под рукой не нужен — createChat принимает id
-  const handleIntroOpenChat = async () => {
-    const leadId = projectDefaultIdRef.current;
-    if (!leadId) return;
-    try {
-      const session = await api.personas.createChat(leadId, { projectId: project.id });
       handleOpenPersonaChat(session);
     } catch (e) {
       showToast('Чат', e instanceof Error ? e.message : 'Не удалось создать чат');
@@ -3872,9 +3856,10 @@ const windowWidth = useWindowWidth();
             isMobile={isMobile}
             onProjectUpdated={handleProjectUpdated}
           />
-          {/* В4 (слияние с master): карточка назначения руководителя — закрывает
-              состояния, которых у баннера нет (руководитель есть и баннер скрыт,
-              либо знакомство отклонено сервером). Гейт — внутри LeadCard. */}
+          {/* В4 (слияние с master): карточка назначения руководителя — ветка
+              «нет руководителя» (знакомство отклонено сервером). Гейт — внутри
+              LeadCard. Карточка «Руководитель готов» не показывается никогда
+              (решение Андрея 10.12): подсказку оставляет IntroDoneStrip. */}
           <LeadCard
             projectId={project.id}
             projectOwnerId={project.ownerId}
@@ -3882,7 +3867,6 @@ const windowWidth = useWindowWidth();
             presetKey={project.presetKey}
             introState={project.introState}
             isMobile={isMobile}
-            onOpenChat={handleIntroOpenChat}
           />
           {/* Строка-итог «Проект готов к работе» (Ф2) — рядом с баннером знакомства */}
           <IntroDoneStrip project={project} isMobile={isMobile} onOpenTeam={handleShowTeam} />

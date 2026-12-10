@@ -7,9 +7,12 @@ import { api, collectConsoleErrors, login, type Api } from './helpers';
 // Главный риск слияния — развод конфликта в ProjectIntroCard (баннер) и LeadCard
 // (карточка руководителя): обе рендерятся рядом в сайдбаре проекта.
 //
+// Решение Андрея 10.12: карточка «Руководитель готов» не показывается никогда —
+// кейс В (руководитель есть, баннер скрыт) теперь ждёт ПУСТОЙ экран.
+//
 // Проверяем:
 //   · шов интро-карточек: нет руководителя → баннер; руководитель + каркас
-//     'pending' → баннер; руководитель и баннер скрыт → карточка LeadCard;
+//     'pending' → баннер; руководитель и баннер скрыт → ничего;
 //     declined без руководителя → карточка. Ровно одна карточка на экране;
 //     «Позже» гасит карточку, после перезагрузки она не возвращается;
 //   · AI-кнопка таббара: idle → палитра; один ждущий чат → сразу в него;
@@ -20,7 +23,7 @@ import { api, collectConsoleErrors, login, type Api } from './helpers';
 // make-default, каркас — POST /preset, declined — POST /intro/decline):
 //   A 9d49fcbb… без руководителя, каркас pending, intro=null  → баннер (вариант А)
 //   B 3a1d0790… руководитель есть, каркас pending, intro=null  → баннер (вариант Б)
-//   C f226aa00… руководитель есть, каркас none, intro=done     → карточка LeadCard
+//   C f226aa00… руководитель есть, каркас none, intro=done     → ничего (решение 10.12)
 //   D ecdfaf80… без руководителя, declined, каркас pending      → карточка LeadCard
 // Фикстура экрана — проект qa-mob-final-git2 с чатом (тот же, что в QA-4/QA-5).
 
@@ -72,10 +75,9 @@ async function introState(page: Page) {
       bannerLater: has('[data-testid="intro-later"]'),
       bannerScaffoldTitle: text.includes('Остался один шаг — папки и правила'),
       bannerNoLeadTitle: text.includes('У проекта пока нет руководителя'),
-      // Карточка LeadCard — по текстам её кнопок
-      leadReady: text.includes('Руководитель готов'),
+      // Карточка LeadCard (ветка «нет руководителя») — по тексту её кнопки.
+      // Карточки «Руководитель готов» больше нет (решение Андрея 10.12)
       leadAssign: text.includes('Назначить руководителя'),
-      leadOpenChat: text.includes('Открыть чат'),
       leadNoLeadTitle: text.includes('У проекта пока нет руководителя') && text.includes('Назначить руководителя'),
     };
   });
@@ -103,7 +105,7 @@ test.afterAll(async () => {
 const INTRO_CASES = [
   { id: PROJ_A, name: 'А: нет руководителя → баннер', expect: 'banner' },
   { id: PROJ_B, name: 'Б: руководитель + каркас pending → баннер', expect: 'banner' },
-  { id: PROJ_C, name: 'В: руководитель, баннер скрыт → карточка', expect: 'card' },
+  { id: PROJ_C, name: 'В: руководитель, баннер скрыт → ничего (решение 10.12)', expect: 'none' },
   { id: PROJ_D, name: 'Г: declined без руководителя → карточка', expect: 'card' },
 ];
 
@@ -119,14 +121,19 @@ for (const c of INTRO_CASES) {
     console.log(`[QA6] интро ${c.id.slice(0, 8)}`, JSON.stringify(s));
 
     const bannerVisible = s.bannerQuick || s.bannerLater;
-    const cardVisible = s.leadAssign || s.leadOpenChat || s.leadReady;
+    const cardVisible = s.leadAssign;
 
     // Ровно одна карточка: баннер и карточка не показываются одновременно
     expect(bannerVisible && cardVisible, 'на экране не обе карточки сразу').toBe(false);
     if (c.expect === 'banner') {
       expect(bannerVisible, 'показан баннер знакомства').toBe(true);
-    } else {
+    } else if (c.expect === 'card') {
       expect(cardVisible, 'показана карточка руководителя').toBe(true);
+    } else {
+      // Решение 10.12: при руководителе и скрытом баннере экран пуст —
+      // подсказку о готовности оставляет строка «Проект готов к работе»
+      expect(bannerVisible, 'баннер не показан').toBe(false);
+      expect(cardVisible, 'карточка руководителя не показана').toBe(false);
     }
   });
 }
@@ -174,13 +181,13 @@ test('И-3 · «Позже» карточки LeadCard гасит её (declined
   await page.waitForTimeout(1500);
   const after = await introState(page);
   console.log('[QA6] карточка после «Позже»', JSON.stringify(after));
-  expect(after.leadAssign || after.leadReady, 'карточка погасла после «Позже»').toBe(false);
+  expect(after.leadAssign, 'карточка погасла после «Позже»').toBe(false);
 
   await page.reload();
   await page.waitForTimeout(7000);
   const reloaded = await introState(page);
   console.log('[QA6] карточка после перезагрузки', JSON.stringify(reloaded));
-  expect(reloaded.leadAssign || reloaded.leadReady, 'после перезагрузки карточка не вернулась').toBe(false);
+  expect(reloaded.leadAssign, 'после перезагрузки карточка не вернулась').toBe(false);
 });
 
 // ── 2. AI-кнопка таббара ────────────────────────────────────────────────────────────────

@@ -111,94 +111,121 @@ internal sealed class TeamDecisionService
     {
         if (_sessions.GetById(sessionId) is not { } session) return;
         if (session.TeamImplement is not { } team) return;
-        // Э8: интервью — легальная точка выхода в план (маркером его и закрывает координатор).
-        // Confirming (правка плана текстом, прод 2026-08-04): координатор получил правку и
-        // обязан пересобрать план маркером работы (PlanEditProtocol) — до фикса маркер здесь
-        // молча проглатывался, и человек оставался со старой карточкой.
-        // C1b1: стадия — через единый читатель (штаб-фича — проекция от фазы и фактов,
-        // легаси — сохранённая Stage).
-        var stage = TeamStageReader.Read(sessionId, team, _history, _run, _tasks, _log);
-        if ((team.Stopped && stage != TeamImplementStage.Idle)
-            || stage is not (TeamImplementStage.Interview
-                or TeamImplementStage.Planning or TeamImplementStage.Idle
-                or TeamImplementStage.Confirming))
+        // P1-1 (дефект 5b72a084 — дубль планирования): ОДИН вход в планирование на чат.
+        // Захват атомарный и берётся ЗДЕСЬ — до чтения стадии и до первого await: окно
+        // между чтением стадии и SetPlanningInFlight (флаг ставит только
+        // RunTeamPlanningAsync, TeamPlanService.cs:337) закрыто рантайм-меткой
+        // (ITeamRunState.TryClaimTeamPlanning, ключ — чат). Отклонённый вход ничего не
+        // пишет (версия, Replanning) — лог и выход, без исключения и карточки. Снятие —
+        // в finally при любом исходе: упал — вход снова открыт (retryPlan планирует снова).
+        if (!_run.TryClaimTeamPlanning(sessionId))
         {
-            _log.LogInformation("Маркер работы в чате-штабе {SessionId} пропущен: стадия {Stage}, остановка {Stopped}",
-                sessionId, stage, team.Stopped);
+            _log.LogInformation("Маркер работы в чате-штабе {SessionId} пропущен: вход в планирование уже занят другим вызовом",
+                sessionId);
             return;
         }
-
-        // Интервью закончено — идёт планирование. Фазу двигаем ДО вызова планировщика:
-        // он работает секунды, и всё это время бейдж обязан показывать «планирование», а не
-        // «интервью», в котором человек ждал бы новых вопросов. План-режим остаётся: обе
-        // стадии живут в одном непрерывном план-режиме.
-        // C1c (I5): стадия не хранится — «планирование» проекции дают planningInFlight и
-        // InProgress-задача плана (правило 3), которые RunTeamPlanningAsync ставит сам;
-        // в хранилище уходит только фаза.
-        if (stage == TeamImplementStage.Interview)
+        try
         {
-            _run.WithTeamState(sessionId, t =>
+            // Э8: интервью — легальная точка выхода в план (маркером его и закрывает координатор).
+            // Confirming (правка плана текстом, прод 2026-08-04): координатор получил правку и
+            // обязан пересобрать план маркером работы (PlanEditProtocol) — до фикса маркер здесь
+            // молча проглатывался, и человек оставался со старой карточкой.
+            // P1-1: Planning из допустимых УБРАН — план штаб-фичи строит сервер сам, и маркер
+            // в уже идущем планировании (planningInFlight или plan-задача InProgress дают
+            // вычисляемую стадию Planning, TeamStageProjection.cs:41) — дубль: второй
+            // планировщик и вторая карточка той же версии (репро 5b72a084).
+            // C1b1: стадия — через единый читатель (штаб-фича — проекция от фазы и фактов,
+            // легаси — сохранённая Stage).
+            var stage = TeamStageReader.Read(sessionId, team, _history, _run, _tasks, _log);
+            if ((team.Stopped && stage != TeamImplementStage.Idle)
+                || stage is not (TeamImplementStage.Interview
+                    or TeamImplementStage.Idle
+                    or TeamImplementStage.Confirming))
             {
-                t.Phase = TeamImplementPhase.None;
-                return true;
-            });
-            session.UpdatedAt = DateTime.UtcNow;
-            _dir.Persist();
-            await _state.BroadcastTeamImplementAsync(sessionId, session);
-        }
+                _log.LogInformation("Маркер работы в чате-штабе {SessionId} пропущен: стадия {Stage}, остановка {Stopped}",
+                    sessionId, stage, team.Stopped);
+                return;
+            }
 
-        // Правка плана на подтверждении: тот же контур, что у clarify (Э8) — старая карточка
-        // гаснет как заменённая, новый план публикуется версией vN+1 с обязательным
-        // подтверждением. План-режим уже навязан (Confirming живёт в нём со стадии интервью).
-        if (stage == TeamImplementStage.Confirming)
+            // Интервью закончено — идёт планирование. Фазу двигаем ДО вызова планировщика:
+            // он работает секунды, и всё это время бейдж обязан показывать «планирование», а не
+            // «интервью», в котором человек ждал бы новых вопросов. План-режим остаётся: обе
+            // стадии живут в одном непрерывном план-режиме.
+            // C1c (I5): стадия не хранится — «планирование» проекции дают planningInFlight и
+            // InProgress-задача плана (правило 3), которые RunTeamPlanningAsync ставит сам;
+            // в хранилище уходит только фаза.
+            if (stage == TeamImplementStage.Interview)
+            {
+                _run.WithTeamState(sessionId, t =>
+                {
+                    t.Phase = TeamImplementPhase.None;
+                    return true;
+                });
+                session.UpdatedAt = DateTime.UtcNow;
+                _dir.Persist();
+                await _state.BroadcastTeamImplementAsync(sessionId, session);
+            }
+
+            // Правка плана на подтверждении: тот же контур, что у clarify (Э8) — старая карточка
+            // гаснет как заменённая, новый план публикуется версией vN+1 с обязательным
+            // подтверждением. План-режим уже навязан (Confirming живёт в нём со стадии интервью).
+            if (stage == TeamImplementStage.Confirming)
+            {
+                var nextVersion = team.PlanVersion + 1;
+                _run.WithTeamState(sessionId, t =>
+                {
+                    t.Replanning = true;
+                    // C1c (I5): стадия и отсечки не хранятся — «планирование» даёт проекция
+                    // (planningInFlight, правило 3), отсечки сторожа вычисляются из задач.
+                    t.Phase = TeamImplementPhase.None;
+                    return true;
+                });
+                await _plan.SupersedeCurrentPlanCardAsync(sessionId, session, nextVersion);
+                session.UpdatedAt = DateTime.UtcNow;
+                _dir.Persist();
+                await _state.BroadcastTeamImplementAsync(sessionId, session);
+            }
+
+            // M6: новая итерация в ожидании открывается ЗДЕСЬ — классификацией вводной как работы,
+            // а не приёмом сообщения (спека «Бюджет»: сброс — по вводной, которую координатор
+            // классифицировал как работу). Разговорный вопрос в Idle потолки не обнуляет,
+            // план-режим не навязывает и ложной эскалации не даёт.
+            if (stage == TeamImplementStage.Idle)
+            {
+                _run.WithTeamState(sessionId, t =>
+                {
+                    t.Budget = _state.NewTeamImplementBudget();
+                    // C1c (I5): счётчики и отсечки волны не хранятся — вычисляются из
+                    // step-задач (TeamStageReader.ReadWave); новая итерация не требует обнуления.
+                    // «Остановить» относилось к прошлой итерации — новая вводная её снимает
+                    t.Stopped = false;
+                    t.Phase = TeamImplementPhase.None;
+                    t.InterviewRounds = 0;
+                    t.Replanning = false;
+                    // Новая вводная после Idle (М6) — тоже НОВАЯ вводная в счёте IterationNumber,
+                    // отдельно от ResetTeamIterationOnUserInput (та ловит только самую первую):
+                    // без этого файл плана снова писался бы в тот же путь, что и у прошлой (прод
+                    // 2026-08-03, находка Веры).
+                    t.IterationNumber++;
+                    return true;
+                });
+                // План-режим — с классификации, а не с приёма сообщения: разговорный ход в
+                // ожидании идёт в режиме человека, селектор не лочится.
+                _state.EnterPlanPhaseMode(sessionId);
+                session.UpdatedAt = DateTime.UtcNow;
+                _dir.Persist();
+                await _state.BroadcastTeamImplementAsync(sessionId, session);
+            }
+
+            await _plan.RunTeamPlanningAsync(sessionId, request, feedback, _run.TurnStartedByHuman(sessionId));
+        }
+        finally
         {
-            var nextVersion = team.PlanVersion + 1;
-            _run.WithTeamState(sessionId, t =>
-            {
-                t.Replanning = true;
-                // C1c (I5): стадия и отсечки не хранятся — «планирование» даёт проекция
-                // (planningInFlight, правило 3), отсечки сторожа вычисляются из задач.
-                t.Phase = TeamImplementPhase.None;
-                return true;
-            });
-            await _plan.SupersedeCurrentPlanCardAsync(sessionId, session, nextVersion);
-            session.UpdatedAt = DateTime.UtcNow;
-            _dir.Persist();
-            await _state.BroadcastTeamImplementAsync(sessionId, session);
+            // Снятие при ЛЮБОМ исходе входа: и при отказе гарда стадии, и при успехе, и
+            // при исключении планировщика — иначе метка залипнет и все последующие входы
+            // в планирование чата будут отклонены (retryPlan планирует снова).
+            _run.RollbackTeamPlanningClaim(sessionId);
         }
-
-        // M6: новая итерация в ожидании открывается ЗДЕСЬ — классификацией вводной как работы,
-        // а не приёмом сообщения (спека «Бюджет»: сброс — по вводной, которую координатор
-        // классифицировал как работу). Разговорный вопрос в Idle потолки не обнуляет,
-        // план-режим не навязывает и ложной эскалации не даёт.
-        if (stage == TeamImplementStage.Idle)
-        {
-            _run.WithTeamState(sessionId, t =>
-            {
-                t.Budget = _state.NewTeamImplementBudget();
-                // C1c (I5): счётчики и отсечки волны не хранятся — вычисляются из
-                // step-задач (TeamStageReader.ReadWave); новая итерация не требует обнуления.
-                // «Остановить» относилось к прошлой итерации — новая вводная её снимает
-                t.Stopped = false;
-                t.Phase = TeamImplementPhase.None;
-                t.InterviewRounds = 0;
-                t.Replanning = false;
-                // Новая вводная после Idle (М6) — тоже НОВАЯ вводная в счёте IterationNumber,
-                // отдельно от ResetTeamIterationOnUserInput (та ловит только самую первую):
-                // без этого файл плана снова писался бы в тот же путь, что и у прошлой (прод
-                // 2026-08-03, находка Веры).
-                t.IterationNumber++;
-                return true;
-            });
-            // План-режим — с классификации, а не с приёма сообщения: разговорный ход в
-            // ожидании идёт в режиме человека, селектор не лочится.
-            _state.EnterPlanPhaseMode(sessionId);
-            session.UpdatedAt = DateTime.UtcNow;
-            _dir.Persist();
-            await _state.BroadcastTeamImplementAsync(sessionId, session);
-        }
-
-        await _plan.RunTeamPlanningAsync(sessionId, request, feedback, _run.TurnStartedByHuman(sessionId));
     }
 
     // Выход из интервью без работы (M6, маркер `<team:talk/>`): координатор честно разобрал
@@ -307,43 +334,63 @@ internal sealed class TeamDecisionService
             // Правка жива только для плана на подтверждении: запущенный план уже раздаёт
             // волны (остаток меняется карточкой «Изменить остаток плана»), а отменённый
             // нечему править. Отклоняем тихо: кнопка в этих стадиях не рендерится.
+            // P1-1: Planning из допустимых УБРАН — в уже идущем планировании править нечего
+            // (пересборку уже запустил первый вход: Replanning/planningInFlight), второй вход
+            // был бы дублем планировщика (репро 5b72a084).
             // C1b1: стадия — через единый читатель.
             var editStage = TeamStageReader.Read(sessionId, team, _history, _run, _tasks, _log);
-            if (editStage is not (TeamImplementStage.Confirming or TeamImplementStage.Planning))
+            if (editStage != TeamImplementStage.Confirming)
             {
                 _log.LogInformation("Правка плана {PlanId} в чате {SessionId} пропущена: стадия {Stage}",
                     planId, sessionId, editStage);
                 return null;
             }
 
-            // Правка видна в ленте и остаётся в истории: при серверном перехвате хода
-            // координатору не выдаётся, и без записи текст человека исчез бы из чата
-            // (раньше кнопка слала его обычным сообщением).
-            var editTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            await _history.AppendAsync(sessionId,
-                new StoredUserMessage(feedback.Trim(), timestamp: editTs, senderUserId: userId),
-                new UserMessageMessage(feedback.Trim(), null, null, false, Timestamp: editTs, SenderUserId: userId));
-
-            var nextVersion = team.PlanVersion + 1;
-            _run.WithTeamState(sessionId, t =>
+            // P1-1: захват входа в планирование — до первой записи ветки (AppendAsync) и до
+            // первого await: тот же рантайм-ключ, что у StartTeamWorkAsync (чат), окно между
+            // чтением стадии и SetPlanningInFlight закрыто. Отклонённая правка ничего не
+            // пишет (версия, Replanning, история); снятие — в finally при любом исходе.
+            if (!_run.TryClaimTeamPlanning(sessionId))
             {
-                // Тот же контур, что у clarify (Э8): следующий план — версия vN+1,
-                // подтверждение обязательно даже при включённых авто-волнах.
-                t.Replanning = true;
-                // C1c (I5): стадия не хранится — «планирование» даёт проекция
-                // (planningInFlight, правило 3); в хранилище остаётся фаза.
-                t.Phase = TeamImplementPhase.None;
-                return true;
-            });
-            await _plan.SupersedeCurrentPlanCardAsync(sessionId, session, nextVersion);
-            session.UpdatedAt = DateTime.UtcNow;
-            _dir.Persist();
-            await _state.BroadcastTeamImplementAsync(sessionId, session);
+                _log.LogInformation("Правка плана {PlanId} в чате {SessionId} пропущена: вход в планирование уже занят другим вызовом",
+                    planId, sessionId);
+                return null;
+            }
+            try
+            {
+                // Правка видна в ленте и остаётся в истории: при серверном перехвате хода
+                // координатору не выдаётся, и без записи текст человека исчез бы из чата
+                // (раньше кнопка слала его обычным сообщением).
+                var editTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                await _history.AppendAsync(sessionId,
+                    new StoredUserMessage(feedback.Trim(), timestamp: editTs, senderUserId: userId),
+                    new UserMessageMessage(feedback.Trim(), null, null, false, Timestamp: editTs, SenderUserId: userId));
 
-            // Планировщик зовётся напрямую: вводная — Request самой карточки (последняя
-            // накопленная постановка итерации), правка уходит отдельным блоком промпта.
-            await _plan.RunTeamPlanningAsync(sessionId, plan.Request, feedback, fromHuman: true);
-            return plan;
+                var nextVersion = team.PlanVersion + 1;
+                _run.WithTeamState(sessionId, t =>
+                {
+                    // Тот же контур, что у clarify (Э8): следующий план — версия vN+1,
+                    // подтверждение обязательно даже при включённых авто-волнах.
+                    t.Replanning = true;
+                    // C1c (I5): стадия не хранится — «планирование» даёт проекция
+                    // (planningInFlight, правило 3); в хранилище остаётся фаза.
+                    t.Phase = TeamImplementPhase.None;
+                    return true;
+                });
+                await _plan.SupersedeCurrentPlanCardAsync(sessionId, session, nextVersion);
+                session.UpdatedAt = DateTime.UtcNow;
+                _dir.Persist();
+                await _state.BroadcastTeamImplementAsync(sessionId, session);
+
+                // Планировщик зовётся напрямую: вводная — Request самой карточки (последняя
+                // накопленная постановка итерации), правка уходит отдельным блоком промпта.
+                await _plan.RunTeamPlanningAsync(sessionId, plan.Request, feedback, fromHuman: true);
+                return plan;
+            }
+            finally
+            {
+                _run.RollbackTeamPlanningClaim(sessionId);
+            }
         }
 
         if (decision == TeamPlanDecision.Reassign)

@@ -2703,6 +2703,15 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     bool ITeamRunState.RollbackSilentStallClaim(string sessionId) =>
         _teamRunState.RollbackSilentStallClaim(sessionId);
 
+    // P1-1 (дефект 5b72a084): резерв входа в планирование — рантайм-маркер
+    // SessionEntry.TeamPlanningClaimed под тем же локом состояния (образец — клеймо
+    // тишины выше; реализация в SessionStore, фасад делегирует).
+    bool ITeamRunState.TryClaimTeamPlanning(string sessionId) =>
+        _teamRunState.TryClaimTeamPlanning(sessionId);
+
+    bool ITeamRunState.RollbackTeamPlanningClaim(string sessionId) =>
+        _teamRunState.RollbackTeamPlanningClaim(sessionId);
+
     bool ITeamNotifier.IsSessionBusy(string sessionId)
     {
         if (!_sessions.TryGetValue(sessionId, out var entry)) return false;

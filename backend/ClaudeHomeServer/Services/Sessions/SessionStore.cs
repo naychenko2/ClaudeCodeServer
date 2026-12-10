@@ -1215,4 +1215,36 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
             return true;
         });
     }
+
+    // Атомарный захват входа в планирование штаба (P1-1, дефект 5b72a084: дубль
+    // планирования — окно между чтением стадии и SetPlanningInFlight). Под WithTeamState
+    // (тот же лок, что у TryClaimSilentStall): метки нет — ставим и возвращаем true
+    // (вход этот вызов); метка есть — false (параллельный вход уже зарезервировал).
+    // Ключ — чат: два входа одного чата сериализуются. Случай «чат удалён» — ранний
+    // return БЕЗ исключения (метка живёт до удаления записи чата — как у клейма тишины).
+    bool ITeamRunState.TryClaimTeamPlanning(string sessionId)
+    {
+        if (!Sessions.TryGetValue(sessionId, out var entry)) return false;
+        return WithTeamState(sessionId, _ =>
+        {
+            if (entry.TeamPlanningClaimed) return false;
+            entry.TeamPlanningClaimed = true;
+            return true;
+        });
+    }
+
+    // Снятие резерва входа в планирование в finally при ЛЮБОМ исходе входа: упал — вход
+    // снова открыт (retryPlan и следующий маркер планируют как обычно); прошёл — вход
+    // закрыт фактом планирования, метка не нужна. Под тем же локом WithTeamState, что и
+    // сам claim: между снятием и параллельным новым claim гонки нет — оба сериализуются.
+    bool ITeamRunState.RollbackTeamPlanningClaim(string sessionId)
+    {
+        if (!Sessions.TryGetValue(sessionId, out var entry)) return false;
+        return WithTeamState(sessionId, _ =>
+        {
+            if (!entry.TeamPlanningClaimed) return false;
+            entry.TeamPlanningClaimed = false;
+            return true;
+        });
+    }
 }

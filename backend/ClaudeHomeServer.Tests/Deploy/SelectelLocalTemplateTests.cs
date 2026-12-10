@@ -394,11 +394,20 @@ public class SelectelLocalTemplateTests
 
     private const string SiteProviderKey = "opencode";
 
+    // Формат ключа внешнего фасада `/ext/llm` (Р60): ccsk_<id:8 base32>_<32 байта base64url = 43>
+    // — ровно так, как его разбирает ExternalKeyStore.TryParseKey (эталон — KeyFormat в
+    // ExternalKeyStoreTests). Сторож площадки обязан узнавать ключ по САМОМУ формату, а не по
+    // соседнему слову «MediaKey»: иначе реальный ключ /ext/llm, вписанный в README или шаблон,
+    // проходил бы мимо защиты. Маска `ccsk_…` (без тела) под регулярку не попадает — документация
+    // про формат остаётся зелёной.
+    private static readonly Regex SiteKeyFormat = new(@"ccsk_[a-z2-7]{8}_[A-Za-z0-9_-]{43}");
+
     // К10 (ADR-044): площадка — клиент медиа-шлюза, а не шлюз. Рубильник стороны-шлюза и свой ComfyUI
     // выключены, админ площадки не видит чужой контент, а ключа инсталляции нет нигде в каталоге:
     // он живёт только в data/local-media-provider-secret.json на ВМ. Мутации: включить
-    // MediaGateway:Enabled, вписать в секцию поле Key, вернуть AdminForeignContent=true или
-    // вписать в README заголовок «MediaKey <секрет>» — тест обязан покраснеть.
+    // MediaGateway:Enabled, вписать в секцию поле Key, вернуть AdminForeignContent=true,
+    // вписать в README заголовок «MediaKey <секрет>» или ключ формата ccsk_<id8>_<43> —
+    // тест обязан покраснеть.
     [Fact]
     public void МедиаШлюз_ПлощадкаКлиентБезКлючаВШаблоне()
     {
@@ -420,6 +429,14 @@ public class SelectelLocalTemplateTests
         foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
             Regex.IsMatch(File.ReadAllText(file), @"MediaKey\s+[A-Za-z0-9_-]{20,}")
                 .Should().BeFalse($"в {Path.GetFileName(file)} не должно быть ключа медиа-шлюза");
+
+        // Ключ площадки /ext/llm ищется по формату во ВСЕХ документах и конфигах каталога
+        // (.md/.json/.yml): шаблон, README, .env-образцы, compose. Мутация: вписать в README
+        // ключ-заглушку нужной длины — тест обязан покраснеть.
+        foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)
+                     .Where(f => Path.GetExtension(f) is ".md" or ".json" or ".yml"))
+            SiteKeyFormat.IsMatch(File.ReadAllText(file))
+                .Should().BeFalse($"в {Path.GetFileName(file)} не должно быть ключа площадки /ext/llm");
     }
 
     // К13: gatewayUrl — база ручек шлюза с префиксом /api/media-gw, а не голый хост: клиент сам

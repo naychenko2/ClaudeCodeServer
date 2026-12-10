@@ -130,4 +130,39 @@ public class WorkflowTemplateMetaTests : IDisposable
         WorkflowTemplateMeta.SameStages(v1, WorkflowTemplateStore.BuiltInPreset(WorkflowTemplateStore.FullCycleKey))
             .Should().BeFalse("v2 содержит interview-этап и атрибуты");
     }
+
+    // SameContent (сверка стора при обновлении v1→v2, доработка P2-1 пункт 3): имя и описание —
+    // часть содержимого; совпали только этапы — содержимое всё равно Разное. Мутация «вернуть
+    // стор на сравнение одних этапов» краснит тесты стора EnsureBuiltIns_КопияСПравкойИмени…
+    [Fact]
+    public void SameContent_ИмяИлиОписаниеОтличаются_СодержимоеРазное()
+    {
+        var v1 = new WorkflowTemplate
+        {
+            Name = "Полный цикл",
+            Description = "описание",
+            Stages = [new WorkflowStage { Role = TaskRoles.Plan }],
+        };
+        var renamed = new WorkflowTemplate
+        {
+            Name = "Наш цикл", Description = "описание",
+            Stages = [new WorkflowStage { Role = TaskRoles.Plan }],
+        };
+        var redescription = new WorkflowTemplate
+        {
+            Name = "Полный цикл", Description = "другое",
+            Stages = [new WorkflowStage { Role = TaskRoles.Plan }],
+        };
+
+        WorkflowTemplateMeta.SameContent(v1, renamed).Should().BeFalse("имя — часть содержимого");
+        WorkflowTemplateMeta.SameContent(v1, redescription).Should().BeFalse("описание — часть содержимого");
+        WorkflowTemplateMeta.SameContent(v1, new WorkflowTemplate
+        {
+            Name = "Полный цикл", Description = "описание",
+            Stages = [new WorkflowStage { Role = TaskRoles.Plan }],
+        }).Should().BeTrue();
+        // Этапы при этом совпадают — SameStages слепое к имени: именно поэтому стор сверяет
+        // полное содержимое, а не этапы.
+        WorkflowTemplateMeta.SameStages(v1, renamed).Should().BeTrue();
+    }
 }

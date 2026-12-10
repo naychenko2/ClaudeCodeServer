@@ -437,13 +437,13 @@ public class WorkflowTemplateStoreTests : IDisposable
 
     // Файл стора с кодовой v1 full-cycle (до интерактивных этапов): пишется руками,
     // стор при загрузке должен обновить нетронутую копию до v2, правленую — оставить.
-    private void WriteV1File(bool editDesign = false)
+    private void WriteV1File(bool editDesign = false, string? name = null, string? description = null)
     {
         var v1 = new WorkflowTemplate
         {
             Id = "builtin-full-cycle",
-            Name = "Полный цикл",
-            Description = "Все этапы конвейера: нарезка, дизайн и QA — по необходимости.",
+            Name = name ?? "Полный цикл",
+            Description = description ?? "Все этапы конвейера: нарезка, дизайн и QA — по необходимости.",
             Version = 1,
             BuiltInKey = "full-cycle",
             Stages =
@@ -535,6 +535,33 @@ public class WorkflowTemplateStoreTests : IDisposable
         var reset = editedStore.ResetBuiltIn(WorkflowTemplateStore.FullCycleKey);
         reset.Version.Should().Be(2);
         reset.Stages.Should().Contain(s => s.Role == TaskRoles.Interview);
+    }
+
+    // Доработка P2-1, пункт 3 (находка R-P2-1 M3): админ переименовал встроенный шаблон или
+    // поправил описание, не трогая этапы — копия считается правленой и при обновлении v1→v2
+    // НЕ заменяется (сравнение одних этапов затирало бы имя молча). Мутация «вернуть стор на
+    // SameStages» краснит этот тест.
+    [Fact]
+    public void EnsureBuiltIns_КопияСПравкойИмениИлиОписания_НеЗатирается()
+    {
+        WriteV1File(name: "Полный цикл (наш)");
+        var renamed = NewStore().Get("builtin-full-cycle", WorkflowTemplateScope.Global)!;
+        renamed.Version.Should().Be(1, "копия с изменённым только именем не обновляется");
+        renamed.Name.Should().Be("Полный цикл (наш)", "имя админа сохранено");
+        renamed.Stages.Should().NotContain(s => s.Role == TaskRoles.Interview);
+
+        WriteV1File(description: "Своё описание конвейера.");
+        var redescription = NewStore().Get("builtin-full-cycle", WorkflowTemplateScope.Global)!;
+        redescription.Version.Should().Be(1, "копия с изменённым только описанием не обновляется");
+        redescription.Description.Should().Be("Своё описание конвейера.");
+        redescription.Stages.Should().NotContain(s => s.Role == TaskRoles.Interview);
+
+        // Нетронутая v1 обновляется как прежде — вторая половина инварианта.
+        WriteV1File();
+        var fresh = NewStore().Get("builtin-full-cycle", WorkflowTemplateScope.Global)!;
+        fresh.Version.Should().Be(2);
+        fresh.Name.Should().Be("Полный цикл");
+        fresh.Stages.Should().Contain(s => s.Role == TaskRoles.Interview);
     }
 
     // Конкурентность: два старта сервера на одном файле не дают двух v2 и не перезаписывают

@@ -490,8 +490,13 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     public IReadOnlyCollection<TaskItem> GetBySourceNote(string ownerId, string noteId) =>
         OwnerTasks(ownerId).Where(t => t.SourceNoteId == noteId).ToList();
 
+    // allowServerRoles (доработка P2-1 пункт 4): серверный путь — разрешает серверные роли
+    // (TaskRoles.ServerOnly, interview). Внешние двери (MCP/REST Create) его не передают:
+    // валидатор отклоняет interview (роли нет в TaskRoles.All), enum MCP не расширен. Сервер
+    // заводит interview-задачу сам (RecordInterviewStart, P2-2) — внутренний путь при этом
+    // по-прежнему валидируемый (ValidateFeatureFields с расширенным набором AllInternal).
     public TaskItem Create(string? projectId, string ownerId, CreateTaskRequest req,
-        BoardColumn? targetColumn = null)
+        BoardColumn? targetColumn = null, bool allowServerRoles = false)
     {
         // Клиентский id (офлайн-создание) с идемпотентностью: повтор POST с тем же id
         // при потерянном ack возвращает существующую задачу — без дубля. Если id занят
@@ -613,7 +618,8 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // доработки с ревью (enforceReworkReviewOf) проверяется всегда.
         ValidateFeatureFields(task.FeatureId, task.Role, task.Verification?.Verdict,
             task.ReviewOf, task.PersonaId, ownerId,
-            planSteps: task.PlanSteps, enforceReworkReviewOf: true);
+            planSteps: task.PlanSteps, enforceReworkReviewOf: true,
+            allowServerRoles: allowServerRoles);
         // Маршрут эпика: этап, снятый маршрутом, → отказ; слепок этапа и предзаполнение personaId.
         if (task.PlanSteps is not null) EnsurePlanStepsInRoute(task.FeatureId, task.PlanSteps);
         ApplyWorkflowStage(task, explicitRole: Trimmed(req.Role), explicitStageId: Trimmed(req.StageId));
@@ -1291,12 +1297,15 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         List<string>? reviewOf, string? personaId, string ownerId,
         List<PlannedStep>? planSteps = null, bool enforceReworkReviewOf = false,
         string? roleBefore = null, string? featureIdBefore = null, bool checkReviewPrefix = true,
-        HashSet<string>? legacyStepRefs = null)
+        HashSet<string>? legacyStepRefs = null, bool allowServerRoles = false)
     {
-        // role — только из списка TaskRoles
-        if (role is not null && !TaskRoles.All.Contains(role))
+        // role — только из списка: внешний путь — TaskRoles.All; серверный (allowServerRoles,
+        // доработка P2-1 пункт 4) — расширенный набор AllInternal (серверные роли, interview).
+        // Внутренний путь при этом валидируемый: тот же валидатор, только набор шире.
+        var allowedRoles = allowServerRoles ? TaskRoles.AllInternal : TaskRoles.All;
+        if (role is not null && !allowedRoles.Contains(role))
             throw new InvalidOperationException(
-                $"Недопустимая роль фичи «{role}». Допустимые: {string.Join(", ", TaskRoles.All)}.");
+                $"Недопустимая роль фичи «{role}». Допустимые: {string.Join(", ", allowedRoles)}.");
 
         // Привязанная к фиче роль (не feature/cut/plan) обязана указывать на живой эпик:
         // иначе задача «висяк» — роль есть, а фичи нет (fail-closed, шаг 1.2). featureId

@@ -1439,6 +1439,53 @@ public class TaskManagerTests : IDisposable
             .WithMessage("*" + TaskRoles.Feature + "*");
     }
 
+    // Доработка P2-1, пункт 4 (находка R-P2-1 M4): interview — серверная роль. Внешние двери
+    // (MCP/REST Create и смена роли через Update) её отклоняют: роли нет в TaskRoles.All, а enum
+    // MCP tasks_create производен от All и не расширен (страхует TasksToolsetDefectTests).
+    // Серверный путь (allowServerRoles) создаёт interview-задачу — валидируемый, не обход.
+    [Fact]
+    public void Create_InterviewВнешнимПутом_Отказ()
+    {
+        TaskRoles.All.Should().NotContain(TaskRoles.Interview, "enum MCP производен от All — не расширен");
+        TaskRoles.ServerOnly.Should().Contain(TaskRoles.Interview);
+        TaskRoles.AllInternal.Should().Contain(TaskRoles.Interview);
+
+        var epic = CreateEpic("u");
+        var act = () => _sut.Create(null, "u", new CreateTaskRequest("интервью",
+            FeatureId: epic.Id, Role: TaskRoles.Interview));
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*Недопустимая роль*");
+    }
+
+    [Fact]
+    public void Update_СменаРолиНаInterview_Отказ()
+    {
+        var epic = CreateEpic("u");
+        var task = _sut.Create(null, "u", new CreateTaskRequest("шаг",
+            FeatureId: epic.Id, Role: TaskRoles.Step));
+
+        var act = () => _sut.Update(task.Id, new UpdateTaskRequest(Role: TaskRoles.Interview));
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*Недопустимая роль*");
+    }
+
+    [Fact]
+    public void Create_InterviewСервернымПутом_ПринимаетсяТолькоСФичей()
+    {
+        var epic = CreateEpic("u");
+        var interview = _sut.Create(null, "u", new CreateTaskRequest("интервью",
+            FeatureId: epic.Id, Role: TaskRoles.Interview), allowServerRoles: true);
+
+        interview.Role.Should().Be(TaskRoles.Interview);
+        interview.FeatureId.Should().Be(epic.Id);
+
+        // Интервью — роль, привязанная к фиче: серверный путь без featureId отклоняется
+        // (fail-closed, тот же валидатор, что и у внешних ролей).
+        var act = () => _sut.Create(null, "u", new CreateTaskRequest("интервью",
+            Role: TaskRoles.Interview), allowServerRoles: true);
+        act.Should().Throw<InvalidOperationException>().WithMessage("*требует featureId*");
+    }
+
     [Fact]
     public void Create_VerdictНеИзСписка_Отказ()
     {

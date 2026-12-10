@@ -127,13 +127,34 @@ export function templateChanged(route: ConfirmedRoute, template: WorkflowTemplat
   return false;
 }
 
+// Подавление B03 «шаблон изменился» (разрез d605d245 §1.7, доработка P2-1 пункт 2): между
+// подтверждённым маршрутом и текущей версией шаблона добавлен ТОЛЬКО interview-этап — состав
+// остальных этапов не менялся, предупреждение на живых фичах с v1 не показывается. Условие —
+// зеркало серверного WorkflowTemplateMeta.OnlyInterviewAdded: все id маршрута присутствуют в
+// текущем составе шаблона, а добавившиеся id — этапы роли interview. Любое другое расхождение
+// (пропал, переименован, добавлен не-interview) — false: B03 работает как прежде, реальные
+// изменения не скрываются.
+export function onlyInterviewAdded(route: ConfirmedRoute, template: WorkflowTemplate): boolean {
+  const confirmedIds = new Set((route.stages ?? []).map(s => s.id));
+  const current = activeIdsOfTemplate(template, route.skipped);
+  for (const id of confirmedIds) if (!current.has(id)) return false;
+  const added = [...current].filter(id => !confirmedIds.has(id));
+  if (added.length === 0) return false;
+  const roleById = new Map(
+    normalizeStages(template?.stages ?? []).map(s => [(s.id ?? '').trim(), (s.role ?? '').trim()] as const),
+  );
+  return added.every(id => roleById.get(id) === 'interview');
+}
+
 // Строка «обновить маршрут» (§4): подтверждённая версия старше текущей И состав правда
-// другой. Иначе null — блок не намекает на перемену без причины.
+// другой. Иначе null — блок не намекает на перемену без причины. Добавление только
+// interview-этапа (B03) строку не даёт — см. onlyInterviewAdded.
 export function templateUpdateText(route: ConfirmedRoute | null, template: WorkflowTemplate | null): string | null {
   if (!route || !template) return null;
   if (!(route.confirmedVersion < template.version)) return null;
   if ((route.dismissedUpdateVersion ?? 0) >= template.version) return null;
   if (!templateChanged(route, template)) return null;
+  if (onlyInterviewAdded(route, template)) return null;
   return `Шаблон изменился: v${route.confirmedVersion} → v${template.version}, обновить маршрут?`;
 }
 

@@ -355,12 +355,13 @@ public sealed class WorkflowTemplateStore
     }
 
     // Пресеты кода, которых нет в файле, добавляются в начало (порядок: full-cycle,
-    // fast-track, parallel-cycle, team). Сохранённая копия v1, совпадающая с кодовой v1
-    // (админ не правил), обновляется до v2 на месте (разрез d605d245 §1.7): содержимое —
-    // кодовый v2, Version — прежний + 1 (монотонно; для нетронутой копии это 1→2).
-    // Правленая копия остаётся как есть: в редакторе у неё «Доступно обновление»
-    // (WorkflowTemplateMeta.DiffFromPreset > 0), сброс — ResetBuiltIn. Повторный прогон
-    // идемпотентен: обновлённая копия уже не совпадает с v1.
+    // fast-track, parallel-cycle, team). Сохранённая копия v1, совпадающая с кодовой v1 по
+    // СОДЕРЖИМОМУ (этапы + имя + описание; админ не правил), обновляется до v2 на месте
+    // (разрез d605d245 §1.7): содержимое — кодовый v2, Version — прежний + 1 (монотонно; для
+    // нетронутой копии это 1→2). Правленая копия — в том числе с изменённым только именем или
+    // описанием (доработка P2-1, пункт 3) — остаётся как есть: в редакторе у неё «Доступно
+    // обновление» (WorkflowTemplateMeta.DiffFromPreset > 0), сброс — ResetBuiltIn. Повторный
+    // прогон идемпотентен: обновлённая копия уже не совпадает с v1.
     private static void EnsureBuiltIns(WorkflowTemplateFile file)
     {
         var at = 0;
@@ -371,7 +372,7 @@ public sealed class WorkflowTemplateStore
             {
                 file.Global.Insert(at, BuiltInPreset(key));
             }
-            else if (WorkflowTemplateMeta.SameStages(file.Global[idx], PresetV1Of(BuiltInPreset(key))))
+            else if (WorkflowTemplateMeta.SameContent(file.Global[idx], PresetV1Of(BuiltInPreset(key))))
             {
                 var fresh = BuiltInPreset(key);
                 fresh.Version = file.Global[idx].Version + 1;

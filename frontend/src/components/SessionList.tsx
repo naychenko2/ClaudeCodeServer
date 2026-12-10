@@ -1042,6 +1042,16 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
     },
     [featuresMode, featuresReady, projectSessions, featuresIndex, sortOrder, featurePinnedIds],
   );
+  // R5 (К2-доработка): в списке есть группа со строкой-ссылкой ключевого чата (К1/К2:
+  // ключевой чат вне среза — архив/чужой проект; фича может быть без чатов вовсе).
+  // Тогда пустые состояния списка («Все чаты в архиве», «Чатов пока нет», «Ничего не
+  // нашлось») не рисуются: группы с живыми строками-ссылками видны, и «пусто» им
+  // противоречит (обёртка minHeight:100% ещё и выталкивает группы за экран). Без групп
+  // К2 пустые состояния ведут себя как раньше.
+  const hasKeyChatLinkGroup = useMemo(
+    () => (featureGroups ?? []).some(g => g.feature !== null && featureMissingKeyChat(g.feature, g.sessions, project.id) !== null),
+    [featureGroups, project.id],
+  );
   // Подсказка про залежи: чаты «без темы» старше нижней границы фона модель сама не тронет
   const sweepSince = project.subjectsSweepSince ? new Date(project.subjectsSweepSince).getTime() : null;
   const startRun = () => { void startSubjectRun(project.id); };
@@ -1186,11 +1196,16 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
             now={nowMs}
             personaById={personaById}
           />
-          {/* К1: свёрнутая закрытая фича — строка ключевого чата всё равно видна:
-              одна строка под заголовком группы (карточка чата, либо строка-ссылка,
-              если чат вне среза — архив/чужой проект). Фильтры строку не отсекают (F2). */}
-          {!expanded && keyId && (() => {
+          {/* К1: строка ключевого чата видна и у свёрнутой закрытой фичи: одна строка
+              под заголовком группы (карточка чата, либо строка-ссылка, если чат вне
+              среза — архив/чужой проект). Фильтры строку не отсекают (F2).
+              R4 (К2-доработка): строка-ссылка нужна и в раскрытом виде, когда чат вне
+              среза — иначе тело раскрытой пустой группы пусто и ключевой чат снова
+              недоступен. Чат в срезе — раскрытое дерево рисует его первым (renderCard),
+              строка-ссылка не нужна. */}
+          {keyId && (() => {
             const missing = featureMissingKeyChat(g.feature, g.sessions, project.id);
+            if (expanded && !missing) return null;
             const keySession = missing ? null : (g.sessions.find(s => s.id === keyId) ?? null);
             if (!missing && !keySession) return null;
             return (
@@ -1527,8 +1542,10 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
       }}>
       {/* Все чаты проекта в архиве — то же состояние, что у глобального списка:
           иное пустое состояние молчит (чаты есть), и панель без этого блока
-          оставалась бы белой дырой. Кнопки создания нет — «Новый» в тулбаре панели */}
-      {loaded && !filters.archivedOnly && sessions.length > 0 && scoped.length === 0 && (
+          оставалась бы белой дырой. Кнопки создания нет — «Новый» в тулбаре панели.
+          R5 (К2-доработка): при группах со строкой-ссылкой ключевого чата не рисуется —
+          minHeight:100% выталкивал бы их за экран, а «список пуст» им противоречит */}
+      {loaded && !filters.archivedOnly && sessions.length > 0 && scoped.length === 0 && !hasKeyChatLinkGroup && (
         <div style={{ minHeight: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'center', boxSizing: 'border-box' }}>
           <EmptyState
             compact
@@ -1562,7 +1579,9 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
           неготовым индексом не рисуется: состоянием экрана в это время является одна
           строка «Загружаем фичи…» (FI-2) — второе сообщение об этом же пустом экране
           рядом с ней противоречит первому; empty придёт вместе с индексом. */}
-      {loaded && !filters.archivedOnly && sessions.length === 0 && !(featuresMode && !featuresReady) && (
+      {/* R5 (К2-доработка): при группах со строкой-ссылкой ключевого чата не рисуется —
+          «чатов пока нет» противоречит живым строкам-ссылкам рядом */}
+      {loaded && !filters.archivedOnly && sessions.length === 0 && !(featuresMode && !featuresReady) && !hasKeyChatLinkGroup && (
         <EmptyState
           compact
           icon={<MessageCircle size={20} strokeWidth={2} />}
@@ -1570,7 +1589,9 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
           subtitle="Начните первый чат по этому проекту."
         />
       )}
-      {tree.rows.length === 0 && scoped.length > 0 && (
+      {/* R5 (К2-доработка): фильтры скрыли чаты, но группы со строками-ссылками видны —
+          «ничего не нашлось» рядом с ними противоречит и не рисуется */}
+      {tree.rows.length === 0 && scoped.length > 0 && !hasKeyChatLinkGroup && (
         <EmptyState
           compact
           icon={<FilterX size={20} strokeWidth={2} />}

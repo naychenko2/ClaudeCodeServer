@@ -592,6 +592,121 @@ describe('SessionList: K2 фича без чатов в срезе, но с кл
   });
 });
 
+// === К2-доработка (R4/R5 финала 20d51484) ===
+// R4: раскрытая закрытая фича без чатов в срезе не теряет строку-ссылку ключевого чата
+// (строка-ссылка рисуется и в раскрытом виде, когда чат вне среза).
+// R5: пустые состояния списка («Все чаты в архиве» и др.) не рисуются рядом с группами,
+// у которых есть строка-ссылка ключевого чата; без таких групп поведение прежнее.
+describe('SessionList: K2-доработка R4/R5', () => {
+  const feat = (id: string, kind: FeatureKind, over: Record<string, unknown> = {}) => ({
+    featureId: id, title: `Фича ${id}`, projectId: 'p1',
+    bucket: kind === 'closed' ? 'closed' as const : 'running' as const,
+    kind, attention: null, rail: [], chips: kind === 'closed' ? ['closed' as const] : ['open' as const],
+    stepsAccepted: 0, stepsTotal: 0, loops: 0, now0: null, lastActivityAt: null, summary: null,
+    keySessionId: null, keyArchived: false, keyProjectId: null, chatCount: 0,
+    ...over,
+  });
+  const sess = (id: string, over: Record<string, unknown> = {}): Session => ({
+    id, projectId: 'p1', mode: 'auto', status: 'finished', messageCount: 0,
+    createdAt: '2026-10-18T10:00:00Z', updatedAt: '2026-10-18T10:00:00Z',
+    origin: 'manual',
+    ...over,
+  } as Session);
+
+  function findByTestId(root: _FakeNode, testid: string): _FakeNode | null {
+    const walk = (n: _FakeNode): _FakeNode | null => {
+      if (n._attrs['data-testid'] === testid) return n;
+      for (const c of n.childNodes) { const r = walk(c); if (r) return r; }
+      return null;
+    };
+    return walk(root);
+  }
+
+  // Текст fake-DOM — как в К1/К2-блоках (React кладёт текст то в textContent, то в nodeValue)
+  const textOf = (n: _FakeNode): string => {
+    let out = n.nodeType === 3
+      ? String((n as unknown as { nodeValue?: string }).nodeValue ?? n.textContent ?? '')
+      : (n.textContent || '');
+    for (const c of n.childNodes) out += textOf(c);
+    return out;
+  };
+
+  async function mountWith(
+    idx: import('../types/featureIndex').FeaturesIndex,
+    sessions: Session[],
+  ) {
+    featuresIndexTest.reset();
+    featuresIndexTest.setIndex('p1', idx);
+    mockIndex = idx; // эффект useFeaturesIndex не сбрасывает индекс в EMPTY
+    mockSessions = sessions;
+    store.clear();
+    store.set('cc_chat_filters:p1', JSON.stringify({ groupBy: 'features', sortOrder: 'newest' }));
+    const container = new _FakeNode();
+    const root = createRoot(container);
+    await act(async () => { root.render(createElement(SessionList, { project, activeSession: null, onSelect: () => {} })); });
+    leakedRoots.push(root); // кейс снимает сам; при падении теста — снимет afterEach
+    return { container, root };
+  }
+
+  it('R4: раскрытая закрытая пустая группа показывает строку-ссылку, клик открывает чат', async () => {
+    // Закрытая фича без чатов в срезе, ключевой чат архивный (вне среза группы)
+    const idx = {
+      features: [feat('c1', 'closed', { keySessionId: 'key-arch', keyArchived: true, keyProjectId: null })],
+      chats: {},
+    };
+    const { container, root } = await mountWith(idx, []);
+    // Раскрыть секцию «Закрытые · N ›» и саму группу (шеврон)
+    const closedToggle = findByTestId(container, 'closed-section-toggle');
+    expect(closedToggle, 'строка «Закрытые · N ›» есть').not.toBeNull();
+    await act(async () => { container.fireClick(closedToggle!); });
+    const findChevron = (): _FakeNode | null => findByTestId(container, 'feature-group-chevron');
+    let chevron = findChevron();
+    expect(chevron, 'шеврон группы').not.toBeNull();
+    expect(chevron!._attrs['aria-expanded']).toBe('false');
+    await act(async () => { container.fireClick(chevron!); });
+    // React может пересоздать узел — ищем заново; группа раскрыта
+    chevron = findChevron();
+    expect(chevron, 'шеврон группы после клика').not.toBeNull();
+    expect(chevron!._attrs['aria-expanded']).toBe('true');
+    // R4: строка-ссылка осталась — тело раскрытой пустой группы не пустое
+    const row = findByTestId(container, 'key-chat-link');
+    expect(row, 'строка-ссылка в РАСКРЫТОЙ пустой группе').not.toBeNull();
+    expect(textOf(row!)).toContain('в архиве');
+    // Клик — openChatById('key-arch'): api.chats.get зван с id ключевого, переход — событие.
+    const got: string[] = [];
+    getImpl = async (id: string) => { got.push(id); return sess(id); };
+    windowEvents.length = 0;
+    await act(async () => { container.fireClick(row!); });
+    expect(got, 'openChatById зван с id ключевого чата').toEqual(['key-arch']);
+    expect(windowEvents.some(e => e.type === 'cc-open-url'), 'переход в чат').toBe(true);
+    root.unmount();
+  });
+
+  it('R5: полностью архивный проект с группой К2 — группы видны, «Все чаты в архиве» не рисуется', async () => {
+    // Единственный чат проекта архивный; фича К2 (ключевой чат архивный, чатов в срезе нет).
+    // До фикса: EmptyState «Все чаты в архиве» в обёртке minHeight:100% выталкивал бы
+    // группы за экран и противоречил живым строкам-ссылкам.
+    const idx = {
+      features: [feat('c1', 'running', { keySessionId: 'a1', keyArchived: true, keyProjectId: 'p1' })],
+      chats: {},
+    };
+    const { container, root } = await mountWith(idx, [sess('a1', { isArchived: true })]);
+    expect(textOf(container), '«Все чаты в архиве» не рисуется рядом с группой К2').not.toContain('Все чаты в архиве');
+    expect(textOf(container), 'группа К2 видна').toContain('Фича c1');
+    expect(findByTestId(container, 'key-chat-link'), 'строка-ссылка группы К2').not.toBeNull();
+    root.unmount();
+  });
+
+  it('R5: без групп К2 пустые состояния прежнее — «Все чаты в архиве» на месте', async () => {
+    // Полностью архивный проект, групп со строкой-ссылками нет: спокойное пустое
+    // состояние рисуется как раньше (сохранение прежнего поведения).
+    const { container, root } = await mountWith(EMPTY_READY, [sess('a1', { isArchived: true })]);
+    expect(textOf(container), '«Все чаты в архиве» рисуется как раньше').toContain('Все чаты в архиве');
+    expect(findByTestId(container, 'key-chat-link'), 'строк-ссылок нет').toBeNull();
+    root.unmount();
+  });
+});
+
 // === FS-FL2b: режим «Фичи» — секции вместо фильтра, «Закрытые · N ›» свёрнуты ===
 // Раскладку даёт featureListSections (по kind, FS-FL2a): «Ждут тебя»/«Стоят» → «В работе» →
 // «Закрытые» (closed). merged — в «В работе» (FS-AC3a, решение Андрея 11.11): после мержа

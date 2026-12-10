@@ -186,9 +186,11 @@ public static class ExternalLlmEndpoints
 
         using (slot)
         {
+            // Пороги сторожа петли (шаг L5) едут тем же снапшотом, что и NormalizeBody:
+            // opts читается живьём через IOptionsMonitor на запрос.
             await ProxyAsync(ctx, protocol, engine, upstreamPath, normalized,
                 ctx.Request.ContentType, httpFactory, log, key, ledger, check,
-                suppressFinalUsageChunk);
+                suppressFinalUsageChunk, opts.LoopGuard);
         }
     }
 
@@ -489,7 +491,7 @@ public static class ExternalLlmEndpoints
     private static async Task ProxyAsync(HttpContext ctx, Protocol protocol, ExternalEngineOptions engine,
         string upstreamPath, byte[] body, string? contentType, IHttpClientFactory httpFactory,
         ILogger log, ExternalApiKey key, ExternalQuotaLedger ledger, QuotaCheck check,
-        bool suppressFinalUsageChunk)
+        bool suppressFinalUsageChunk, ExternalLoopGuardOptions loopGuard)
     {
         var target = engine.UpstreamBaseUrl.TrimEnd('/') + upstreamPath + ctx.Request.QueryString.Value;
         using var request = new HttpRequestMessage(HttpMethod.Post, target)
@@ -601,6 +603,30 @@ public static class ExternalLlmEndpoints
                 OpenAiReasoningChunkFilter? reasoningFilter = null;
                 if (sse && protocol != Protocol.Anthropic)
                     reasoningFilter = new OpenAiReasoningChunkFilter();
+                // Сторож петли (шаг L5): только SSE-путь, ОБОИХ протоколов. Пороги — из
+                // конфига (детектор внутри фильтра); состояние — только на запрос: общих
+                // изменяемых полей и static нет. Нестрим сторож не включается: проверки
+                // готового тела после ответа нет, генерацию он остановить не может —
+                // нестрим защищает presence_penalty (шаг L3).
+                //
+                // Повтор запроса с иным сэмплингом после петли (proxy.py:337-340,
+                // LOOP_RETRY: presence_penalty=0.5, temperature=0.1) в этой волне НЕ
+                // делаем: у фасада нет заголовка сессии (X-CCS-Session) и соли карантина
+                // prefix cache — повтор лёг бы в тот же prefix cache и повторил петлю.
+                // Это шаг L6.
+                LoopGuardSseFilter? loopGuardFilter = null;
+                if (sse && loopGuard.Enabled)
+                {
+                    if (IsLoopGuardConfigValid(loopGuard))
+                        loopGuardFilter = new LoopGuardSseFilter(loopGuard);
+                    else
+                        // Неверный конфиг (находка R-L2 п.4): LoopDetector.cs:123 (GetRange)
+                        // при Ngram > Window+Span или пороге ≤ 0 бросил бы
+                        // ArgumentOutOfRangeException. Fail-open: поток идёт как без
+                        // сторожа, одна строка лога, исключение в поток не уходит.
+                        log.LogWarning("Внешний фасад: конфиг LoopGuard невалиден (Window={Window}, Ngram={Ngram}, Span={Span}, Repeats={Repeats}, MinWords={MinWords}) — сторож не создан, поток идёт без сторожа",
+                            loopGuard.Window, loopGuard.Ngram, loopGuard.Span, loopGuard.Repeats, loopGuard.MinWords);
+                }
                 // Нестрим: копия ответа для разбора usage. Движок — свой vLLM (доверенный),
                 // но потолок памяти на запрос всё же есть: сверх UsageCopyCapBytes usage не
                 // разбирается, списывается оценка.
@@ -610,6 +636,9 @@ public static class ExternalLlmEndpoints
                 var copyOverflow = false;
                 var streamBytes = 0L;
                 var aborted = false;
+                // Петля сработала (шаг L5): штатный хвост потока скипается — клиент уже
+                // получил закрытие (BuildTermination), дописывать нечего.
+                var loopFired = false;
 
                 var buffer = ArrayPool<byte>.Shared.Rent(16 * 1024);
                 try
@@ -622,22 +651,47 @@ public static class ExternalLlmEndpoints
                         {
                             // Клиенту — ПЕРВЫМИ (разрез §3): копия куска наблюдателю учёта
                             // передаётся после записи клиенту, не раньше. Порядок на каждый
-                            // кусок (S4): reasoning-фильтр → usage-фильтр (если включён) →
-                            // запись клиенту. Наблюдателям учёта — ИСХОДНЫЕ байты куска:
-                            // счёт расхода нормализацией не меняется. Anthropic-поток
-                            // (оба фильтра null) проходит мимо цепочки — байт в байт,
-                            // без аллокаций, как раньше.
-                            if (sse && (reasoningFilter is not null || usageChunkFilter is not null))
+                            // кусок (S4, L5): reasoning-фильтр → usage-фильтр (если включён)
+                            // → сторож петли (если включён) → запись клиенту. Наблюдателям
+                            // учёта — ИСХОДНЫЕ байты куска: счёт расхода нормализацией не
+                            // меняется. Anthropic-поток проходит мимо цепочки (байт в байт,
+                            // без аллокаций) ТОЛЬКО когда сторож выключен: при включённом
+                            // стороже он идёт через цепочку наравне с OpenAI.
+                            if (sse && (reasoningFilter is not null || usageChunkFilter is not null
+                                    || loopGuardFilter is not null))
                             {
                                 ReadOnlySpan<byte> toClient = buffer.AsSpan(0, read);
                                 if (reasoningFilter is not null)
                                     toClient = reasoningFilter.Feed(toClient);
                                 if (usageChunkFilter is not null)
                                     toClient = usageChunkFilter.Feed(toClient);
+                                if (loopGuardFilter is not null)
+                                    toClient = loopGuardFilter.Feed(toClient);
                                 if (toClient.Length > 0)
                                 {
                                     await ctx.Response.Body.WriteAsync(toClient.ToArray(), ctx.RequestAborted);
                                     await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                                }
+                                // Петля (шаг L5): отфильтрованные байты клиенту записаны —
+                                // теперь штатное закрытие (BuildTermination), Flush и выход
+                                // из цикла чтения: using (response) закроет соединение, vLLM
+                                // снимет генерацию. Штатный хвост потока скипается
+                                // (loopFired). Общий SettleUsage ниже вызывается РОВНО ОДИН
+                                // раз: usage не приедет (поток оборван фасадом) — леджер
+                                // спишет оценку (дельты/байты). Обрыв клиента во время
+                                // закрытия наружу необработанным исключением не уходит:
+                                // внешний catch вернёт резерв и заглушит сбой начатого
+                                // ответа. Повтор с иным сэмплингом — не в этой волне (L6,
+                                // см. комментарий у создания сторожа).
+                                if (loopGuardFilter is { LoopDetected: true })
+                                {
+                                    var termination = loopGuardFilter.BuildTermination();
+                                    await ctx.Response.Body.WriteAsync(termination, ctx.RequestAborted);
+                                    await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                                    loopFired = true;
+                                    log.LogWarning("Внешний фасад: петля в потоке — движок «{Engine}» остановлен (ключ {Prefix})",
+                                        engine.Model, key.Prefix);
+                                    break;
                                 }
                             }
                             else if (bufferNonStream && !copyOverflow)
@@ -693,8 +747,10 @@ public static class ExternalLlmEndpoints
                     }
                     // Конец потока: хвост последнего события (если пустая строка не пришла)
                     // — клиенту, если это не отброшенный финальный чанк. При обрыве клиента
-                    // не пишем: дописывать некому, исход и так уйдёт в оценку.
-                    if (!aborted)
+                    // не пишем: дописывать некому, исход и так уйдёт в оценку. При петле
+                    // (шаг L5) хвост тоже скипается: закрытие уже записано из
+                    // BuildTermination, остаток буфера сторожа — хвост сработавшего события.
+                    if (!aborted && !loopFired)
                     {
                         if (sse)
                         {
@@ -771,6 +827,14 @@ public static class ExternalLlmEndpoints
             if (!ctx.Response.HasStarted) throw;
         }
     }
+
+    // Защита от неверного конфига сторожа (находка R-L2 п.4): при Ngram > Window+Span
+    // или любом пороге ≤ 0 сторож НЕ создаётся (fail-open — поток идёт как без сторожа,
+    // одна строка лога пишется у создания). LoopDetector.cs:123 (GetRange) на таком
+    // конфиге бросил бы ArgumentOutOfRangeException — исключение в поток не должно уходить.
+    private static bool IsLoopGuardConfigValid(ExternalLoopGuardOptions g) =>
+        g.Window > 0 && g.Ngram > 0 && g.Repeats > 0 && g.MinWords > 0 && g.Span > 0
+        && g.Ngram <= g.Window + g.Span;
 
     // Полный вход Anthropic-usage: input_tokens не включает кэш, поэтому составные
     // части cache_creation_input_tokens и cache_read_input_tokens прибавляются к нему.

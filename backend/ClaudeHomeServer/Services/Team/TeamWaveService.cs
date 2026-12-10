@@ -679,7 +679,9 @@ public class TeamWaveService
     // фичи (другой plan.Id или меньшая Version) снимаются withdrawn с пометкой
     // «заменено {id}» — ПОСЛЕ создания нового (пометка несёт id замены); до этого TaskManager
     // не трогает их сам: InsertWithPlanReplacement снимает только ПЕРЕСЕКАЮЩИЕСЯ по ключам
-    // шагов планы, а версии могут не пересекаться вовсе.
+    // шагов планы, а версии могут не пересекаться вовсе. Ранний выход «уже есть» ДОВОДИТ
+    // снятие прошлых: сбой между созданием и снятием (рассылка, рестарт) не должен оставлять
+    // на повторе два активных артефакта фичи (ревью fbc2123e, P1-2 п.2).
     //
     // plan — перечитанный канонический план (StartWaveCoreAsync), а не аргумент вызова:
     // устаревший ответ не породит артефакт чужой версии.
@@ -689,14 +691,6 @@ public class TeamWaveService
         var marker = PlanArtifactMarker(plan);
         var featureTasks = _tasks.GetByProject(projectId);
 
-        if (featureTasks.Any(t => t.FeatureId == featureId && t.Role == TaskRoles.Plan
-                && t.Description?.Contains(marker, StringComparison.Ordinal) == true))
-        {
-            _log.LogInformation("Артефакт плана {PlanId} версии {Version} уже есть — не создаётся",
-                plan.Id, plan.Version);
-            return;
-        }
-
         // Прошлые артефакты этой фичи (другой plan.Id или меньшая Version) — снимаются после
         // создания нового. Артефакты СВЕЖЕ текущего (тот же plan.Id с большей Version) не
         // трогаем: снятие задним числом затёрло бы более новую версию.
@@ -705,6 +699,24 @@ public class TeamWaveService
                 && ParsePlanArtifactMarker(t.Description) is { } parsed
                 && (parsed.PlanId != plan.Id || parsed.Version < plan.Version))
             .ToList();
+
+        var existing = featureTasks.FirstOrDefault(t => t.FeatureId == featureId && t.Role == TaskRoles.Plan
+                && t.Description?.Contains(marker, StringComparison.Ordinal) == true);
+
+        if (existing is not null)
+        {
+            // Повтор после сбоя: артефакт этой версии УЖЕ в сторе, но снятие прошлых могло
+            // не состояться — сбой между созданием и снятием (сбой рассылки, рестарт сервера).
+            // Ранний выход обязан доводить снятие, иначе повтор той же версии навсегда
+            // оставляет два активных артефакта фичи. Снятие идемпотентно (уже снятому
+            // повторно ставится тот же вердикт), а previous ограничен план-артефактами
+            // этой фичи (фильтр выше) — чужие задачи не трогаются.
+            if (previous.Count > 0)
+                await WithdrawPlanArtifactsAsync(ownerId, projectId, previous, existing.Id);
+            _log.LogInformation("Артефакт плана {PlanId} версии {Version} уже есть — не создаётся",
+                plan.Id, plan.Version);
+            return;
+        }
 
         var artifact = _tasks.Create(projectId, ownerId, new CreateTaskRequest(
             Title: $"Артефакт плана: версия {plan.Version}",
@@ -721,6 +733,19 @@ public class TeamWaveService
             Labels: ["Командная реализация"]));
         await _broadcaster.ToTaskBoard(ownerId, projectId, new TaskChangedMessage("created", artifact));
 
+        await WithdrawPlanArtifactsAsync(ownerId, projectId, previous, artifact.Id);
+
+        _log.LogInformation("Артефакт плана {PlanId} версии {Version} создан: {TaskId} " +
+            "(шагов: {Count}, снято прошлых: {Withdrawn})",
+            plan.Id, plan.Version, artifact.Id, plan.Subtasks.Count, previous.Count);
+    }
+
+    // Снятие прошлых план-артефактов фичи: вердикт withdrawn + пометка «заменено {replacementId}».
+    // Зовётся из двух мест: после создания нового артефакта и на пути повтора (довести снятие,
+    // не состоявшееся из-за сбоя между созданием и снятием). Повторное снятие идемпотентно.
+    private async Task WithdrawPlanArtifactsAsync(string ownerId, string projectId,
+        List<TaskItem> previous, string replacementId)
+    {
         foreach (var old in previous)
         {
             var withdrawn = _tasks.Update(old.Id, new UpdateTaskRequest(
@@ -728,16 +753,12 @@ public class TeamWaveService
                 {
                     VerifiedAt = DateTime.UtcNow,
                     Verdict = TaskVerdicts.Withdrawn,
-                    Notes = $"заменено {artifact.Id}",
+                    Notes = $"заменено {replacementId}",
                 }));
             if (withdrawn is not null)
                 await _broadcaster.ToTaskBoard(ownerId, projectId,
                     new TaskChangedMessage("updated", withdrawn));
         }
-
-        _log.LogInformation("Артефакт плана {PlanId} версии {Version} создан: {TaskId} " +
-            "(шагов: {Count}, снято прошлых: {Withdrawn})",
-            plan.Id, plan.Version, artifact.Id, plan.Subtasks.Count, previous.Count);
     }
 
     // Пакетный старт исполнителей волны: провал одного не отменяет остальных —

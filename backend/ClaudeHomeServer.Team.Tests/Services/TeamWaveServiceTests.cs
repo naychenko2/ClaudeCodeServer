@@ -3901,9 +3901,12 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         // PlanSteps — из ВСЕХ под-задач версии; StepRef совпадают со StepRef step-задач
         artifact.PlanSteps!.Select(s => s.StepRef).Should().Equal(plan.Subtasks.Select(s => s.Id));
         artifact.PlanSteps!.Select(s => s.StepRef).Should().Contain([first[0].StepRef!, second[0].StepRef!]);
-        // Артефакт создан ДО step-задач (порядок контракта: план → шаги)
-        artifact.CreatedAt.Should().BeBefore(first[0].CreatedAt);
-        artifact.CreatedAt.Should().BeBefore(second[0].CreatedAt);
+        // Артефакт создан ДО step-задач (порядок контракта: план → шаги). Порядок — по
+        // монотонному TaskItem.Order: его выдаёт TaskManager.Create (NextOrder = max+1000,
+        // TaskManager.cs:1481), он отражает порядок записи в стор — сравнение реальных
+        // часов (CreatedAt) здесь недетерминировано (ревью fbc2123e, P1-2 п.1).
+        artifact.Order.Should().BeLessThan(first[0].Order);
+        artifact.Order.Should().BeLessThan(second[0].Order);
     }
 
     // Обязательный тест гонки: два параллельных вызова одной версии → ровно одна plan-задача
@@ -3933,7 +3936,9 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         artifacts.Should().ContainSingle("один артефакт на версию: маркер в сторе, не экземпляр плана");
         artifacts[0].Status.Should().Be(TaskItemStatus.Done);
         artifacts[0].PlanSteps!.Select(s => s.StepRef).Should().Equal(plan.Subtasks.Select(s => s.Id));
-        artifacts[0].CreatedAt.Should().BeBefore(all[0].CreatedAt);
+        // Порядок «артефакт раньше step-задач» — по монотонному Order записи в стор
+        // (TaskManager.Create), не по реальным часам (ревью fbc2123e, P1-2 п.1)
+        artifacts[0].Order.Should().BeLessThan(all[0].Order);
     }
 
     // Устаревший ответ: версия и id артефакта берутся из ПЕРЕЧИТАННОГО канонического плана
@@ -3997,6 +4002,53 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         old.Verification!.Verdict.Should().Be(TaskVerdicts.Withdrawn, "вердикт снятой версии — withdrawn");
         old.Verification.Notes.Should().Contain(artifactV2.Id, "пометка «заменено {id}»");
         artifactV2.Verification.Should().BeNull("активный план один — v2");
+    }
+
+    // P1-2 ревью (fbc2123e, п.2): повтор после сбоя. Рассылка артефакта новой версии падает:
+    // артефакт v2 уже записан в стор, а снятие прежнего v1 ещё не состоялось. Повтор обязан
+    // довести снятие: v1 снят withdrawn с пометкой «заменено {id}», активных артефактов ровно
+    // один, дублей нет, чужие задачи не тронуты. Мутация «вернуть ранний выход» (return до
+    // снятия прошлых) → краснеет ТОЛЬКО этот тест: остальные тесты P1-2 либо не имеют прошлых
+    // артефактов (T3, гонка), либо идут путём создания (НоваяВерсия).
+    [Fact]
+    public async Task Волна_СбойРассылкиПослеЗаписиВерсии_ПовторДоводитСнятиеПрошлых()
+    {
+        var (session, backend, frontend) = await MakeStabAsync("plan-retry-after-fail");
+        var planV1 = MakePlan(backend, frontend);
+        var first = await _sut.StartWaveAsync(session, planV1, TeamWaveTrigger.UserCommand);
+        first.Should().HaveCount(1);
+        var artifactV1 = PlanArtifacts(session.ProjectId!).Should().ContainSingle().Subject;
+
+        // Вброс сбоя: второй экземпляр службы с тем же стором и вещателем, который один раз
+        // бросает исключение. Первая рассылка после взвода — «created» артефакта v2
+        // (EnsurePlanArtifactAsync): артефакт записан в стор, снятие прошлых ещё не было.
+        var failing = new FailingBroadcaster(_broadcaster) { FailNext = true };
+        var failingSut = new TeamWaveService(_sessions, _tasks, _projects, failing,
+            NullLogger<TeamWaveService>.Instance, _personas);
+        var planV2 = MakePlan(backend, frontend);
+        planV2.Version = 2;
+        var failed = await failingSut.StartWaveAsync(session, planV2, TeamWaveTrigger.UserCommand);
+        failed.Should().BeEmpty("сбой рассылки — волна не раздаётся, исключение наружу не уходит");
+
+        var artifactV2 = PlanArtifacts(session.ProjectId!).Single(t =>
+            t.Description!.Contains($":v{planV2.Version} -->", StringComparison.Ordinal));
+        _tasks.GetById(artifactV1.Id)!.Verification.Should().BeNull("сбой случился до снятия v1");
+        var stepBefore = _tasks.GetById(first[0].Id)!;
+
+        // Повтор: артефакт v2 уже есть — ранний выход обязан довести снятие v1.
+        await _sut.StartWaveAsync(session, planV2, TeamWaveTrigger.UserCommand);
+
+        var old = _tasks.GetById(artifactV1.Id)!;
+        old.Verification.Should().NotBeNull("повтор довёл снятие v1");
+        old.Verification!.Verdict.Should().Be(TaskVerdicts.Withdrawn, "вердикт снятой версии — withdrawn");
+        old.Verification.Notes.Should().Contain(artifactV2.Id, "пометка «заменено {id}»");
+        PlanArtifacts(session.ProjectId!).Should().HaveCount(2, "дублей нет: по одному на версию");
+        PlanArtifacts(session.ProjectId!)
+            .Count(t => t.Verification?.Verdict != TaskVerdicts.Withdrawn)
+            .Should().Be(1, "активный артефакт ровно один — v2");
+        var stepAfter = _tasks.GetById(first[0].Id)!;
+        stepAfter.Status.Should().Be(stepBefore.Status, "чужие задачи повтором не тронуты");
+        stepAfter.Verification.Should().BeNull("чужие задачи повтором не тронуты");
     }
 
     // T5: чужая plan-задача (координатора, без маркера) InProgress на старте волны остаётся
@@ -4069,6 +4121,36 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         // Артефакта нет: FeatureId null — плановый блок пропускается целиком
         _tasks.GetByProject(session.ProjectId!).Should().HaveCount(1, "без артефакта плана у легаси-штаба");
         _tasks.GetByProject(session.ProjectId!).Should().OnlyContain(t => t.Role != TaskRoles.Plan);
+    }
+
+    // Вещатель с вбросом сбоя (P1-2 ревью, п.2): делегирует вещателю класса, но один раз
+    // (когда взведён FailNext) бросает исключение — сбой рассылки после записи артефакта
+    // новой версии. Бросок ДО делегирования: сообщение теряется, как при реальном сбое.
+    private sealed class FailingBroadcaster(ISessionBroadcaster inner) : ISessionBroadcaster
+    {
+        public bool FailNext;
+
+        private void MaybeFail()
+        {
+            if (!FailNext) return;
+            FailNext = false;
+            throw new InvalidOperationException("сбой рассылки (вброс теста)");
+        }
+
+        public Task ToSession(string sessionId, ServerMessage message)
+        { MaybeFail(); return inner.ToSession(sessionId, message); }
+
+        public Task ToSessionExcept(string sessionId, string exceptConnectionId, ServerMessage message)
+        { MaybeFail(); return inner.ToSessionExcept(sessionId, exceptConnectionId, message); }
+
+        public Task ToOwner(string ownerId, ServerMessage message)
+        { MaybeFail(); return inner.ToOwner(ownerId, message); }
+
+        public Task ToProject(string projectId, ServerMessage message)
+        { MaybeFail(); return inner.ToProject(projectId, message); }
+
+        public Task ToPreviewLog(string projectId, string serviceId, ServerMessage message)
+        { MaybeFail(); return inner.ToPreviewLog(projectId, serviceId, message); }
     }
 
     // Логгер-копилка: собирает форматированные строки лога службы (нужен тесту таймаута

@@ -301,6 +301,10 @@ public class PersonaEffortCellsApiTests : IClassFixture<PersonaEffortCellsApiTes
         // Ячейка без изменения и отсутствие поля — не отказ (форма шлёт карточку целиком)
         PersonasController.ChangesModelSettings(current, Req(effortStrong: "high")).Should().BeFalse(
             "значение не изменилось — не отказ");
+        // «HIGH» при «high» — не смена: ячейка нормализуется в нижний регистр при записи,
+        // запись дала бы то же значение (хвост R1 п.4) — 403 не нужен
+        PersonasController.ChangesModelSettings(current, Req(effortStrong: "HIGH")).Should().BeFalse(
+            "то же значение ячейки в ином регистре — не смена (КП-Б1)");
         PersonasController.ChangesModelSettings(current, Req()).Should().BeFalse(
             "поля не переданы — не менять, не отказ");
         // "" при пустой текущей ячейке — сброс в null, изменения нет

@@ -127,7 +127,9 @@ public sealed class ModelAssignmentResolver(
         {
             var value = matrices[i].Efforts?.For(level);
             if (!string.IsNullOrWhiteSpace(value))
-                return (value.Trim(),
+                // Нижний регистр при резолве: stor нормализует ячейку на записи, но ручная
+                // правка JSON в верхнем регистре иначе ушла бы в --effort сырой (хвост R1 п.3)
+                return (value.Trim().ToLowerInvariant(),
                     i >= stageCount && i < stageCount + personaMatrixCount
                         ? ModelSource.PersonaCell : ModelSource.SpecialtyCell);
         }
@@ -490,8 +492,10 @@ public sealed class ModelAssignmentResolver(
             return personaDetail is null
                 ? ResolveDetailed(place!, null, ownerId)
                 : ResolveDetailed(place!, null, ownerId).WithEffort(personaDetail.Effort, personaDetail.EffortSource);
-        return personaDetail?.WithEffort(personaDetail.Effort, personaDetail.EffortSource)
-            ?? ModelSourceDetail.Empty;
+        // personaDetail уже несёт своё (Effort, EffortSource) — перезапись теми же значениями
+        // тождественна (инвариант «источник хранится только с непустым значением» выполнен
+        // на всех точках создания detail), поэтому просто возвращаем его (хвост дельты e81d81dd)
+        return personaDetail ?? ModelSourceDetail.Empty;
     }
 
     // Полный резолв персоны с источником (те же шаги, что PersonaModel). personaSpecialty передаётся

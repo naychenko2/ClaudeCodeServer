@@ -224,6 +224,53 @@ public class PersonaAgentsJsonTests : IDisposable
     }
 
     [Fact]
+    public void GetAgentsDefs_ЯчейкаУсилияПерсоны_ПопадаетВEffortПина()
+    {
+        // Хвост R2 (601ce9c6): PersonaAgentFileSync.BuildContext берёт усилие через
+        // PersonaSubagentPin — выигравшую ячейку, а не фолбэк persona.Effort. У персоны заданы
+        // И ячейка (effortMedium="high"; дефолтный уровень места «сабагенты-консультанты» —
+        // Medium), И фолбэк (effort="medium") — значения различимы: def.Effort обязан быть
+        // ячейкой. Мутация «BuildContext: pinEffort → persona.Effort» красит этот тест.
+        var dir = Path.Combine(_tempDir, "pin-effort");
+        Directory.CreateDirectory(dir);
+        var config = TestConfig.Build(new Dictionary<string, string?>
+        {
+            ["DataPath"] = Path.Combine(dir, "projects.json"),
+        });
+        var users = new UserStore(config, new FakeHostEnvironment(), NullLogger<UserStore>.Instance);
+        users.Add("owner-1", "password123", "owner");
+        var appSettings = new AppSettingsService(config);
+        var projects = new ProjectManager(config, users, appSettings);
+        var providers = new LlmProviderRegistry(config);
+        var personas = new PersonaManager(config);
+        var wkStore = new WorkspaceKnowledgeStore(config);
+        var knowledge = new KnowledgeService(new Mock<IHttpClientFactory>().Object,
+            Microsoft.Extensions.Options.Options.Create(new DifyOptions()), wkStore);
+        var notes = new NotesService(projects, config, NullLogger<NotesService>.Instance);
+        var notesKb = new NotesKnowledgeService(knowledge, notes, users, config,
+            NullLogger<NotesKnowledgeService>.Instance);
+        var bindings = new PersonaBindingsService(personas, projects, wkStore,
+            knowledge, new SkillsService(), users, config, NullLogger<PersonaBindingsService>.Instance, notes: notes, notesKb: notesKb);
+        var generator = new PersonaAgentFileGenerator(new PersonaPromptBuilder(providers));
+        // Резолвер как в DI: ячейки персоны читаются через матрицы (userTiers)
+        var assignments = new ModelAssignmentResolver(appSettings,
+            userTiers: new UserModelTierResolver(users, appSettings));
+        var sut = new PersonaAgentFileSync(config, personas, projects, providers, bindings, generator,
+            users, appSettings, NullLogger<PersonaAgentFileSync>.Instance, assignments: assignments);
+
+        var p = personas.Create("owner-1", "Пин", "Роль", null, null,
+            model: null, effort: "medium", scope: PersonaScope.Global, projectId: null,
+            color: null, greeting: null, memoryEnabled: false,
+            tierMedium: "opus", effortMedium: "high");
+
+        var def = sut.GetAgentsDefs([p], omitClaudeMd: false).Single();
+
+        def.Effort.Should().Be("high",
+            "BuildContext берёт усилие через PersonaSubagentPin: ячейка уровня Medium, а не фолбэк persona.Effort");
+        def.Model.Should().Be("opus", "пин резолвится до модели ячейки");
+    }
+
+    [Fact]
     public void JsonMode_НеПишетМдФайлы()
     {
         var projRoot = Path.Combine(_tempDir, "jsonmode-proj");

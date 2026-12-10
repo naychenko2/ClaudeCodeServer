@@ -1282,13 +1282,18 @@ public class SessionManagerCrudTests : SessionManagerTestBase
         {
             assignThread = new Thread(() => _sut.SetPersona(session.Id, TestUserId, persona.Id));
             assignThread.Start();
-            // Ждём, пока поток встанет на замок: корректный код ещё не читал Info,
-            // мутация (чтение до замка) уже прочла старое значение. Стабилизация —
-            // на случай короткого WaitSleepJoin внутри пролога (кэш персон)
+            // Ждём, пока поток встанет на замок спикера. Пролог SetPersona безлоковый
+            // (SessionStore.Sessions и PersonaManager._personas — ConcurrentDictionary,
+            // ResolveOwnerId/EnsurePersonaVisible/EnsurePersonasVisibleInFrame — чистые чтения),
+            // поэтому WaitSleepJoin может означать только SpeakerLock.Enter(): корректный код
+            // ещё не читал Info.Effort (читает под замком), мутация (чтение до замка) уже
+            // прочла старое значение. Стабилизационный Sleep больше не нужен — ожидание
+            // детерминировано; если поток не встал на замок, падаем сразу, а не плывём дальше.
             var deadline = DateTime.UtcNow.AddSeconds(5);
             while (assignThread.ThreadState != ThreadState.WaitSleepJoin && DateTime.UtcNow < deadline)
                 Thread.SpinWait(1000);
-            Thread.Sleep(100);
+            assignThread.ThreadState.Should().Be(ThreadState.WaitSleepJoin,
+                "поток назначения обязан встать на замок спикера, занятый тестом");
             // Более новое явное усилие — ставится, пока назначение блокировано
             entry.Info.Effort = "low";
         }

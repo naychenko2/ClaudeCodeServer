@@ -488,10 +488,12 @@ public class PersonasController(
         if (ChangedOwnerField(req.TierMedium, current.TierMedium)) return true;
         if (ChangedOwnerField(req.TierWeak, current.TierWeak)) return true;
         // Ячейки усилия (фича tier-effort) — та же зона «модель и уровни» (КП-Б1): без
-        // этой сверки участник общего проекта смог бы менять усилия владельца
-        if (ChangedOwnerField(req.EffortStrong, current.EffortStrong)) return true;
-        if (ChangedOwnerField(req.EffortMedium, current.EffortMedium)) return true;
-        if (ChangedOwnerField(req.EffortWeak, current.EffortWeak)) return true;
+        // этой сверки участник общего проекта смог бы менять усилия владельца. Сравнение
+        // без учёта регистра: ячейка нормализуется в нижний при записи, «HIGH» при «high» —
+        // не смена (запись дала бы то же значение), 403 не нужен (хвост R1 п.4)
+        if (ChangedOwnerField(req.EffortStrong, current.EffortStrong, ignoreCase: true)) return true;
+        if (ChangedOwnerField(req.EffortMedium, current.EffortMedium, ignoreCase: true)) return true;
+        if (ChangedOwnerField(req.EffortWeak, current.EffortWeak, ignoreCase: true)) return true;
         if (req.ModelTier is not null && ModelTiers.IsValidWireValue(req.ModelTier)
             && (ModelTiers.TryParse(req.ModelTier, out var tier) ? (ModelTier?)tier : null) != current.ModelTier)
             return true;
@@ -504,11 +506,18 @@ public class PersonasController(
         (a ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase)
             .SetEquals((b ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase));
 
-    private static bool ChangedOwnerField(string? requested, string? current)
+    // ignoreCase — для ячеек усилия: NormalizeEffortCell приводит их к нижнему регистру при
+    // записи, поэтому «HIGH» при «high» — не смена (запись дала бы то же значение), 403 не
+    // нужен (хвост R1 п.4). Остальные поля гейта (модель, тир-ячейки, effort по умолчанию)
+    // сравнение не тронуто — чувствительность к регистру прежняя.
+    private static bool ChangedOwnerField(string? requested, string? current, bool ignoreCase = false)
     {
         if (requested is null) return false;
         var effective = string.IsNullOrWhiteSpace(requested) ? null : requested.Trim();
-        return effective != (string.IsNullOrWhiteSpace(current) ? null : current.Trim());
+        var owner = string.IsNullOrWhiteSpace(current) ? null : current.Trim();
+        return ignoreCase
+            ? !string.Equals(effective, owner, StringComparison.OrdinalIgnoreCase)
+            : effective != owner;
     }
 
     // --- Б16c: граница И10 персоны проекта-предмета (ADR-041 ред. 7, решения 69/73, таблица И10) ---

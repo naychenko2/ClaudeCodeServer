@@ -289,6 +289,21 @@ public class ModelAssignmentResolverEffortTests
         model.Should().NotBeNull("пин резолвится до места, как и раньше");
     }
 
+    [Fact]
+    public void PersonaRoute_ЯчейкаВерхнимРегистром_ПриводитсяКНижнему()
+    {
+        var (sut, _, _) = BuildWithSpecialty();
+        // Ручная правка JSON в верхнем регистре (стор нормализует ячейку на записи, а здесь
+        // персона собрана напрямую): резолвер обязан привести усилие к нижнему регистру,
+        // иначе сырое «HIGH» уйдёт в --effort (хвост R1 п.3)
+        var persona = new Persona { TierStrong = "persona-model", EffortStrong = "HIGH" };
+
+        var (model, effort) = sut.PersonaRoute(persona, Owner, ModelTier.Strong);
+
+        effort.Should().Be("high", "усилие ячейки приводится к нижнему регистру при резолве");
+        model.Should().Be("persona-model");
+    }
+
     // --- Шкала усилий: единственная, в Core ---
 
     [Fact]

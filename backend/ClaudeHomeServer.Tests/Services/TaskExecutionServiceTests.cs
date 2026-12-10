@@ -1159,8 +1159,8 @@ public class TaskExecutionServiceTests
             var notesKb = new NotesKnowledgeService(knowledge, notesSvc, userStore, config,
                 NullLogger<NotesKnowledgeService>.Instance);
 
-            var sessions = CreateSessionManager(config, projectManager, userStore, appSettings,
-                personas, knowledge, notesKb, broadcaster);
+            var sessions = TaskExecutionSessionManagerFactory.Create(config, projectManager, userStore,
+                appSettings, personas, knowledge, notesKb, broadcaster);
             // Резолвер как в DI: ячейки исполнителя читаются из матрицы персоны
             var assignments = new ModelAssignmentResolver(appSettings,
                 userTiers: new UserModelTierResolver(userStore, appSettings));
@@ -1192,53 +1192,4 @@ public class TaskExecutionServiceTests
         }
     }
 
-    // Сборка SessionManager — дословно как в TaskExecutionServiceJoinTests.CreateSessionManager:
-    // конструктор TaskExecutionService подписывается на её события (sessions.OnSessionMessage +=),
-    // без живого экземпляра упадёт с NRE.
-    private static SessionManager CreateSessionManager(IConfiguration config, ProjectManager projectManager,
-        UserStore userStore, AppSettingsService appSettings, PersonaManager personas,
-        KnowledgeService knowledge, NotesKnowledgeService notesKb, TestSessionBroadcaster broadcaster)
-    {
-        var llmProviders = new ClaudeHomeServer.Services.Llm.LlmProviderRegistry(config);
-        var subPool = new ClaudeSubscriptionPool(config);
-        var adapters = new ClaudeHomeServer.Services.Llm.LlmSessionAdapterFactory(
-            config, new AgentPromptSourceAdapter(new SkillsService()),
-            new WorkspaceDatasetLookup(new WorkspaceKnowledgeStore(config)), llmProviders, subPool);
-        var falCost = new FalCostService(new Mock<IHttpClientFactory>().Object, config);
-        var usage = new UsageService(config);
-        var jwt = new JwtService(config, userStore, NullLogger<JwtService>.Instance);
-        var server = new Mock<Microsoft.AspNetCore.Hosting.Server.IServer>();
-        server.Setup(s => s.Features).Returns(new Microsoft.AspNetCore.Http.Features.FeatureCollection());
-        var flags = new FeatureFlagService(userStore);
-        var notesSvc = new NotesService(projectManager, config, NullLogger<NotesService>.Instance);
-        var bindings = new PersonaBindingsService(personas, projectManager, new WorkspaceKnowledgeStore(config),
-            knowledge, new SkillsService(), userStore, config, NullLogger<PersonaBindingsService>.Instance,
-            notes: notesSvc, notesKb: notesKb);
-        var sandbox = new ClaudeHomeServer.Services.Execution.SandboxManager(config,
-            NullLogger<ClaudeHomeServer.Services.Execution.SandboxManager>.Instance);
-        var historyService = new ChatHistoryService(config);
-        return SessionCoreTestHost.Build(Path.GetDirectoryName(config["DataPath"])!, s =>
-        {
-            s.AddSingleton<global::ClaudeHomeServer.Services.ProjectManager>(projectManager);
-            s.AddSingleton<global::ClaudeHomeServer.Services.ChatHistoryService>(historyService);
-            s.AddSingleton<global::Microsoft.Extensions.Configuration.IConfiguration>(config);
-            s.AddSingleton<global::ClaudeHomeServer.Services.Llm.ILlmSessionAdapterFactory>(adapters);
-            s.AddSingleton<global::ClaudeHomeServer.Services.FalCostService>(falCost);
-            s.AddSingleton<global::ClaudeHomeServer.Services.Llm.UsageService>(usage);
-            s.AddSingleton<global::ClaudeHomeServer.Services.AppSettingsService>(appSettings);
-            s.AddSingleton<global::ClaudeHomeServer.Services.UserStore>(userStore);
-            s.AddSingleton<global::ClaudeHomeServer.Services.JwtService>(jwt);
-            s.AddSingleton<global::Microsoft.AspNetCore.Hosting.Server.IServer>(server.Object);
-            s.AddSingleton<global::ClaudeHomeServer.Services.Llm.LlmProviderRegistry>(llmProviders);
-            s.AddSingleton<global::ClaudeHomeServer.Services.FeatureFlagService>(flags);
-            s.AddSingleton<global::ClaudeHomeServer.Services.PersonaManager>(personas);
-            s.AddSingleton<global::ClaudeHomeServer.Services.PersonaBindingsService>(bindings);
-            s.AddSingleton<global::ClaudeHomeServer.Services.Llm.ClaudeSubscriptionPool>(subPool);
-            s.AddSingleton<global::Microsoft.Extensions.Logging.ILogger<ClaudeHomeServer.Services.SessionManager>>(NullLogger<SessionManager>.Instance);
-            s.AddSingleton<global::ClaudeHomeServer.Services.Execution.ILauncherFactory>(TestLauncherFactory.Instance);
-            s.AddSingleton<global::ClaudeHomeServer.Services.Execution.SandboxManager>(sandbox);
-            s.AddSingleton<global::ClaudeHomeServer.Services.Composition.ISessionBroadcaster>(broadcaster);
-            s.AddSingleton<global::ClaudeHomeServer.Services.Git.GitService>(new ClaudeHomeServer.Services.Git.GitService(TestLauncherFactory.Instance));
-        }).Manager;
-    }
 }

@@ -54,6 +54,7 @@ import { C, R, FS, SP, FONT, MODAL_W } from '../lib/design';
 import { Modal, ModalActions, TextField, IconButton, Button, Menu, MenuItem, PanelHeaderSlot, FileTypeTile, FileStatusBadge, SegmentedControl, SkeletonRow, useHasPanelHeader, usePanelHeaderHold } from './ui';
 import { ICON_SIZE, ICON_STROKE } from './ui/icons';
 import { NO_AUTOFILL } from '../lib/noAutofill';
+import { useListAutoFocus } from '../lib/listAutoFocus';
 
 interface Props {
   project: Project;
@@ -72,6 +73,10 @@ interface Props {
   // файлу. Пункт контекстного меню, а не хайлайт-иконка строки — быстрых действий
   // в строке уже ровно два (см. комментарий у кластера иконок ниже), третьему тут не место
   onOpenDossiers?: (path: string) => void;
+  // Заголовок панели на мобиле уже нарисован общей шапкой шторки (MobileSheet): свой
+  // крупный «Файлы» в теле не повторяем — иначе панель рельса даёт две шапки.
+  // Крошка с путём остаётся частью тела.
+  hidePanelTitle?: boolean;
 }
 
 // Персистентное состояние дерева на уровне модуля — переживает размонтирование
@@ -803,7 +808,7 @@ export function FileExplorer(props: Props) {
   return <DeviceAgentGate project={props.project} relayTitle="Файлы недоступны"><FileExplorerBody {...props} /></DeviceAgentGate>;
 }
 
-function FileExplorerBody({ project, onOpenFile, activeFilePath, isMobile = false, alwaysShowIcons = false, onAddToKnowledge, onAddFolderToKnowledge, onRemoveFromKnowledge, indexedFileNames, indexingFiles, indexingFolders, onAttachToChat, onOpenDossiers }: Props) {
+function FileExplorerBody({ project, onOpenFile, activeFilePath, isMobile = false, alwaysShowIcons = false, onAddToKnowledge, onAddFolderToKnowledge, onRemoveFromKnowledge, indexedFileNames, indexingFiles, indexingFolders, onAttachToChat, onOpenDossiers, hidePanelTitle = false }: Props) {
   const online = useOnline();
   // Контрол записи рисуется, только если у проекта сейчас есть его маршрут: у агента — не все,
   // с другого устройства (ретранслятор) — ни одного. Список маршрутов — deviceAgentRoutes.ts
@@ -834,6 +839,11 @@ function FileExplorerBody({ project, onOpenFile, activeFilePath, isMobile = fals
   const canMediaEdit = !personalFiles && canWriteContent(project, 'media.edit');
   const canCreate = canCreateFile || canMkdir || canUpload;
   const hasPanelHeader = useHasPanelHeader();
+  // Правило автофокуса поля поиска (lib/listAutoFocus): на touch-устройстве поле не
+  // забирает фокус при открытии панели — иначе клавиатура выезжает сама и закрывает
+  // пол-экрана. На мобиле поле отрисовано всегда (см. строку поиска ниже), поэтому
+  // без гейта autoFocus срабатывал бы при каждом открытии шторки.
+  const searchShouldFocus = useListAutoFocus();
   const marks = useSyncMarks(project.id);
   // Гейт по подсистеме заметок: при выключенной — бейджи заметок у файлов и
   // пункт «Заметка» в меню создания пропадают. Хук вызываем всегда (Rules of
@@ -1878,20 +1888,23 @@ function FileExplorerBody({ project, onOpenFile, activeFilePath, isMobile = fals
           явно — тач-цель 40 (TB.iconHitMobile) не зависит от эвристики ширины окна
           внутри IconButton (useIsMobile) */}
       {isMobile && searchResults === null && (
-        // Заголовок и крошка — часть тела FileExplorer: шторка ProjectPanelSheet
-        // заголовок панели не задаёт (макет «files»: шторка с заголовком). Крошка
-        // идёт от корня: «Файлы» в корне, «Файлы / docs / …» внутри; кнопка
-        // «на уровень вверх» — тач-цель 40 (isMobile → TB.iconHitMobile)
+        // Крошка — часть тела FileExplorer. Заголовок панели «Файлы» рисует общая шапка
+        // шторки (ProjectPanelSheet → MobileSheet); свой дубль в теле — только когда
+        // шторки нет (hidePanelTitle=false: мобильный сайдбар). Крошка идёт от корня:
+        // «Файлы» в корне, «Файлы / docs / …» внутри; кнопка «на уровень вверх» —
+        // тач-цель 40 (isMobile → TB.iconHitMobile)
         <div style={{ flexShrink: 0, padding: '4px 12px 6px' }}>
-          <div
-            data-testid="files-sheet-title"
-            style={{
-              fontFamily: FONT.serif, fontSize: FS.xl, fontWeight: 700,
-              color: C.textHeading, lineHeight: 1.2,
-            }}
-          >
-            Файлы
-          </div>
+          {!hidePanelTitle && (
+            <div
+              data-testid="files-sheet-title"
+              style={{
+                fontFamily: FONT.serif, fontSize: FS.xl, fontWeight: 700,
+                color: C.textHeading, lineHeight: 1.2,
+              }}
+            >
+              Файлы
+            </div>
+          )}
           <div style={{ display: 'flex', alignItems: 'center', gap: 2, marginTop: 2 }}>
             <IconButton
               size="sm"
@@ -1934,7 +1947,7 @@ function FileExplorerBody({ project, onOpenFile, activeFilePath, isMobile = fals
               value={search}
               onChange={handleSearch}
               placeholder="Поиск по файлам"
-              autoFocus
+              autoFocus={searchShouldFocus}
               style={{ height: isMobile ? 40 : 30, fontSize: FS.sm, paddingLeft: 28 }}
             />
           </div>

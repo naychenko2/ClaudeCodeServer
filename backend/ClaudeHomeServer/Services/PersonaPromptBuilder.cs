@@ -65,7 +65,13 @@ public sealed class PersonaPromptBuilder(LlmProviderRegistry providers)
         if (childSafety)
             AppendText(sb, Prompts.ChildSafetyPrompts.SectionTitle, Prompts.ChildSafetyPrompts.SectionText);
 
-        var contract = persona.Contract;
+        // Единственная точка подмешивания контракта специальности (наследование слотов):
+        // непустой слот персоны побеждает пресет целиком, пустой берётся от специальности;
+        // legacy-персона (контракт пуст, SystemPrompt непуст) не наследует; без пресета
+        // вывод байт в байт прежний. В Persona.Contract на выдаче контракт НЕ гидрируется —
+        // форма не должна сохранить унаследованное как своё (дубль вернётся при правке).
+        var contract = PersonaContractInheritance.Effective(persona.Contract, persona.SystemPrompt,
+            SpecialtyContractPresets.For(persona.Specialty));
         if (contract is null || contract.IsEmpty)
         {
             // Legacy-режим: весь характер — единым блоком из SystemPrompt

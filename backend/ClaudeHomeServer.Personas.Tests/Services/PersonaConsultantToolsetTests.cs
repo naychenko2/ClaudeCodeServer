@@ -190,6 +190,24 @@ public class PersonaConsultantToolsetTests
         PersonaConsultantToolset.IsExecutor(designerReadOnly).Should().BeFalse();
     }
 
+    // И1: локальные пилоты-ревьюеры не исполнители даже с Full-доступом —
+    // как Reviewer: write-набор сабагента им не выдаётся
+    [Fact]
+    public void IsExecutor_ЛокальныеРевьюеры_Full_ВозвращаетFalse()
+    {
+        var ilya = Make(access: PersonaAccess.Full);
+        ilya.Specialty = PersonaSpecialty.LocalCorrectnessReviewer;
+        PersonaConsultantToolset.IsExecutor(ilya).Should().BeFalse();
+        PersonaConsultantToolset.Build(ilya, webAllowed: false)
+            .Should().NotContain(["Write", "Edit", "Bash"]);
+
+        var nina = Make(access: PersonaAccess.Full);
+        nina.Specialty = PersonaSpecialty.LocalContractsReviewer;
+        PersonaConsultantToolset.IsExecutor(nina).Should().BeFalse();
+        PersonaConsultantToolset.Build(nina, webAllowed: false)
+            .Should().NotContain(["Write", "Edit", "Bash"]);
+    }
+
     [Fact]
     public void Build_Designer_Full_СодержитWriteEditBash()
     {

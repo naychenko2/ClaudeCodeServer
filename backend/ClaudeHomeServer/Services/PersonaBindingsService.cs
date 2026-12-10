@@ -374,7 +374,8 @@ public class PersonaBindingsService : IPersonaServerToolGate
         // Семейство исполнителя (универсальный/бэкенд/фронтенд) работает с кодом — git-секция,
         // как у универсального исполнителя и ревьюера
         if (SpecialtyCatalog.IsExecutorKind(specialty)) return GitSections;
-        return specialty switch
+        // По базе специальности: наследники ревьюера получают ту же git-секцию, что и Reviewer
+        return SpecialtyCatalog.PromptBaseOf(specialty) switch
         {
             PersonaSpecialty.Tester => TesterSections,
             PersonaSpecialty.Reviewer => GitSections,

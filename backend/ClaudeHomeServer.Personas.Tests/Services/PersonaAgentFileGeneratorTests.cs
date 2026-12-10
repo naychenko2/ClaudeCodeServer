@@ -272,4 +272,24 @@ public class PersonaAgentFileGeneratorTests
         claude.Should().Contain("## Границы");   // NeverRules из универсального набора
         claude.Should().Contain("## Прагматизм"); // LeastChange
     }
+
+    // И1: локальный пилот-ревьюер не замещает типы oh-my-claudecode (в OmcPersonaRouting
+    // для него нет строки) и не получает write-доступ — как Reviewer
+    [Fact]
+    public void ЛокальныйРевьюер_БезЗамещенияТиповITолькоЧтение()
+    {
+        var persona = MakePersona();
+        persona.Specialty = PersonaSpecialty.LocalCorrectnessReviewer;
+        persona.Contract = new PersonaContract { Character = "Свой характер пилота." };
+
+        var text = MakeGenerator().Generate(persona, Ctx());
+
+        text.Should().NotContain("Замещает типы субагентов",
+            "AgentTypesFor(LocalCorrectnessReviewer) пуст — маршрутная строка не появляется");
+        text.Should().Contain("maxTurns: 25");
+        text.Should().NotContain("Write").And.NotContain("Edit").And.NotContain("Bash");
+        text.Should().NotContain("## Рабочий доступ исполнителя");
+        // Унаследованный контракт доезжает до .md-файла (BuildForSubagent → BuildCore)
+        text.Should().Contain("Свой характер пилота.");
+    }
 }

@@ -90,7 +90,8 @@ public class SpecialtyPromptPresetsTests
             PersonaSpecialty.Planner, PersonaSpecialty.Reviewer, PersonaSpecialty.Tester,
             PersonaSpecialty.BackendExecutor, PersonaSpecialty.FrontendExecutor,
             PersonaSpecialty.DevopsExecutor,
-        }, "граф кода по умолчанию у 6 ролей");
+            PersonaSpecialty.LocalCorrectnessReviewer, PersonaSpecialty.LocalContractsReviewer,
+        }, "граф кода по умолчанию у 8 ролей (6 + два локальных ревьюера)");
 
         var processesOn = AllSpecialties.Where(s => SpecialtyPromptPresets.DefaultEnabled("processes", s)).ToList();
         processesOn.Should().BeEquivalentTo(new[]
@@ -101,12 +102,43 @@ public class SpecialtyPromptPresetsTests
             PersonaSpecialty.Secretary, PersonaSpecialty.Librarian,
         }, "процессы (DoD) по умолчанию у 9 ролей");
 
-        AllSpecialties.Should().OnlyContain(
-            s => SpecialtyPromptPresets.DefaultEnabled("roleRules", s),
-            "правила роли включены у всех 14");
+        // Правила роли включены у всех, КРОМЕ двух локальных ревьюеров: у пилотов
+        // в исходных профилях roleRules/processes/history выключены
+        AllSpecialties.Where(s => s is not (PersonaSpecialty.LocalCorrectnessReviewer
+                                          or PersonaSpecialty.LocalContractsReviewer))
+            .Should().OnlyContain(s => SpecialtyPromptPresets.DefaultEnabled("roleRules", s),
+                "правила роли включены у всех 14 прежних специальностей");
+
+        // Дефолты новых специальностей повторяют эффективное состояние профилей пилотов:
+        // codeGraph=on, history/processes/roleRules=off
+        foreach (var local in new[]
+                 {
+                     PersonaSpecialty.LocalCorrectnessReviewer, PersonaSpecialty.LocalContractsReviewer,
+                 })
+        {
+            SpecialtyPromptPresets.DefaultEnabled("codeGraph", local).Should().BeTrue(
+                $"{local}: навигация по коду — единственная включённая секция пилота");
+            SpecialtyPromptPresets.DefaultEnabled("history", local).Should().BeFalse($"{local}: история выключена");
+            SpecialtyPromptPresets.DefaultEnabled("processes", local).Should().BeFalse($"{local}: процессы выключены");
+            SpecialtyPromptPresets.DefaultEnabled("roleRules", local).Should().BeFalse($"{local}: правила роли выключены");
+        }
 
         SpecialtyPromptPresets.DefaultEnabled("history", PersonaSpecialty.None).Should().BeFalse(
             "у «Не задана» секций нет вовсе");
+    }
+
+    [Fact]
+    public void DefaultText_ЛокальныеРевьюеры_ТекстыБазыРевьюера()
+    {
+        // Тексты секций и типовые умения — ревьюерские (Entry.Base), без дублей
+        foreach (var local in new[]
+                 {
+                     PersonaSpecialty.LocalCorrectnessReviewer, PersonaSpecialty.LocalContractsReviewer,
+                 })
+        foreach (var section in SpecialtyPromptPresets.Sections)
+            SpecialtyPromptPresets.DefaultText(section.Id, local)
+                .Should().Be(SpecialtyPromptPresets.DefaultText(section.Id, PersonaSpecialty.Reviewer),
+                    $"{local}: текст секции {section.Id} — база Reviewer");
     }
 
     [Theory]
@@ -131,6 +163,9 @@ public class SpecialtyPromptPresetsTests
         Expect(PersonaSpecialty.FrontendExecutor, PersonaBindingType.Project, PersonaBindingType.ProjectPath);
         Expect(PersonaSpecialty.DevopsExecutor, PersonaBindingType.Project, PersonaBindingType.ProjectPath);
         Expect(PersonaSpecialty.Reviewer, PersonaBindingType.Project, PersonaBindingType.ProjectPath);
+        // Локальные ревьюеры: типовой профиль умений базы (Reviewer)
+        Expect(PersonaSpecialty.LocalCorrectnessReviewer, PersonaBindingType.Project, PersonaBindingType.ProjectPath);
+        Expect(PersonaSpecialty.LocalContractsReviewer, PersonaBindingType.Project, PersonaBindingType.ProjectPath);
         Expect(PersonaSpecialty.Tester, PersonaBindingType.Project, PersonaBindingType.ProjectPath);
         Expect(PersonaSpecialty.Mentor, PersonaBindingType.Project, PersonaBindingType.Notes);
         Expect(PersonaSpecialty.Designer, PersonaBindingType.Project, PersonaBindingType.Notes);

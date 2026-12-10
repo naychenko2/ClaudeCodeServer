@@ -48,5 +48,8 @@ public static class BackupSchema
     //     Phase. Старые записи sessions.json с этими полями читаются штатно (System.Text.Json
     //     лишние поля игнорирует), но удаление поля — ломающее изменение (см. шапку): архивы,
     //     снятые на 12, старый код обязан отвергать.
-    public const int Version = 12;
+    // 13 — новые значения PersonaSpecialty (LocalCorrectnessReviewer, LocalContractsReviewer):
+    //     старый код не знает их и уронил бы десериализацию personas.json при восстановлении
+    //     (тот же кейс, что инкременты 4, 7 и 10: новые значения PersonaSpecialty)
+    public const int Version = 13;
 }

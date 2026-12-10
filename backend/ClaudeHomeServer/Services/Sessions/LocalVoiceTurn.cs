@@ -95,14 +95,22 @@ internal sealed class LocalVoiceTurn
     {
         var system = Prompts.VoicePrompts.LocalCompanionSection;
         if (entry.Info.PersonaId is { } pid
-            && _personas.GetByIdInternal(pid)?.Contract is { } contract)
+            && _personas.GetByIdInternal(pid) is { } persona)
         {
-            var character = new List<string>(2);
-            if (!string.IsNullOrWhiteSpace(contract.Character)) character.Add(contract.Character);
-            if (!string.IsNullOrWhiteSpace(contract.Tone)) character.Add($"Тон: {contract.Tone}.");
-            if (character.Count > 0)
-                system += "\n\nТы говоришь от лица персонажа: " + string.Join(" ", character) +
-                          "\nЭто сокращённый характер — полный образ и память недоступны в этом режиме.";
+            // Character/Tone через тот же Effective, что и рабочий промпт (BuildCore):
+            // персона наследует слоты контракта специальности (локальные ревьюеры),
+            // голос не расходится с текстовым путём
+            var contract = PersonaContractInheritance.Effective(persona.Contract, persona.SystemPrompt,
+                SpecialtyContractPresets.For(persona.Specialty));
+            if (contract is not null)
+            {
+                var character = new List<string>(2);
+                if (!string.IsNullOrWhiteSpace(contract.Character)) character.Add(contract.Character);
+                if (!string.IsNullOrWhiteSpace(contract.Tone)) character.Add($"Тон: {contract.Tone}.");
+                if (character.Count > 0)
+                    system += "\n\nТы говоришь от лица персонажа: " + string.Join(" ", character) +
+                              "\nЭто сокращённый характер — полный образ и память недоступны в этом режиме.";
+            }
         }
 
         var history = acc.GetAll()

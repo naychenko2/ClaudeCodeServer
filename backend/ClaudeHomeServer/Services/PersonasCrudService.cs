@@ -669,7 +669,9 @@ public sealed class PersonasCrudService(
         }
     }
 
-    private static string BuildTeamPrompt(Models.Project project, string userPrompt)
+    // internal — для сторожевого теста: подсказка генератору команды НЕ дополняется
+    // новыми ключами специальностей (пилоты не должны предлагаться сами)
+    internal static string BuildTeamPrompt(Models.Project project, string userPrompt)
     {
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("Ты помогаешь сформировать команду AI-ассистентов (персон) для проекта. " +

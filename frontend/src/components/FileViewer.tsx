@@ -78,6 +78,12 @@ import { ICON_SIZE, ICON_STROKE } from './ui/icons';
 import { MidiEditor } from '../lib/shell-kit';
 import { CenterViewShell } from './CenterViewShell';
 
+// Пол имени файла в шапке на мобиле (К5, макет «Просмотр файла»: имя 90–110 px). Из него
+// же выводится резерв useToolbarOverflow (R-Р3х): резерв меньше пола недозарезервирует
+// бюджет полосы — в граничной конфигурации на 360 то, что хук считал влезшим, вылезает
+// за край. Одна константа — обе величины меняются вместе.
+const MOBILE_NAME_MIN_WIDTH = 96;
+
 const CodeEditor = lazy(() =>
   import('./CodeEditor').then(m => ({ default: m.CodeEditor }))
 );
@@ -702,8 +708,11 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
   const hasUnsavedChanges = editing && editContent !== content;
 
   // Поиск по файлу (П4, screens-project.md «fileview»): запрос и число совпадений
-  // для мобильного просмотра кода; сбрасывается со сменой файла в эффекте загрузки
+  // для мобильного просмотра кода; сбрасывается со сменой файла в эффекте загрузки.
+  // Р-4 (макет «Просмотр файла»): постоянной строки под шапкой нет — поле открывается
+  // по тапу на лупу в шапке (findOpen), гейт той же mobilePlainCode.
   const [fileFind, setFileFind] = useState('');
+  const [findOpen, setFindOpen] = useState(false);
   const findCount = useMemo(() => {
     const q = fileFind.trim().toLowerCase();
     if (!q || !content) return 0;
@@ -816,6 +825,7 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
     versionEtag.current = null;
     setSaveConflict(null);
     setFileFind('');
+    setFindOpen(false);
     const key = `${project.id}\n${filePath}\n${sessionId ?? ''}\n${taskId ?? ''}`;
     contentKey.current = key;
     // sessionId (F2b) / taskId (FS-F1b): якорь чтения — дерево чата или дерево задачи;
@@ -1550,12 +1560,15 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
   // Решение принято по макету, без замера 360/390 (замер — за Верой): TB.gap(8) вместо
   // SP.xs(4) даёт минус ≈4 px на каждый зазор шапки (gap CenterViewShell + gap бейджей),
   // т.е. доступная ширина имени уменьшается и многоточие на 360 наступает раньше.
-  // Гарантию держит только nameMinWidth=72 (К5): имя не схлопывается в ноль, но видимая
-  // часть может быть короче, чем при SP.xs.
+  // Гарантию держит пол имени MOBILE_NAME_MIN_WIDTH (96, К5) — он же резерв useToolbarOverflow:
+  // имя не схлопывается в ноль, но видимая часть может быть короче, чем при SP.xs.
   // На десктопе — прежние ступени: tight → SP.xs, иначе TB.gap.
   const rowGap = !isMobile && tier === 'tight' ? SP.xs : TB.gap;
-  // Сколько места держим под имя файла при подсчёте влезающих кнопок
-  const nameReserve = isMobile ? 90 : tier === 'tight' ? 40 : tier === 'narrow' ? 90 : 120;
+  // Сколько места держим под имя файла при подсчёте влезающих кнопок. На мобиле резерв
+  // выводится из пола имени (R-Р3х): отдельная константа 90 была МЕНЬШЕ пола 96 — бюджет
+  // полосы недозарезервирован на 6 px, и то, что хук считал влезшим, вылезало за край.
+  // На десктопе nameMinWidth не задаётся (пол 0), ступени резерва — прежние.
+  const nameReserve = isMobile ? MOBILE_NAME_MIN_WIDTH : tier === 'tight' ? 40 : tier === 'narrow' ? 90 : 120;
   const iconBox = isMobile ? TB.iconHitMobile : TB.iconHitDesktop;
   // Бейджи-чипы (комментарии, diff) на самой узкой ступени не рисуем
   const showChips = isMobile || tier !== 'tight';
@@ -1580,6 +1593,15 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
     ] : []),
   ];
   const showTabs = !loading && !loadError && !isOfficeFile && tabOptions.length > 1;
+  // Р-4 (макет «Просмотр файла»): базовые вкладки («Файл», для HTML и «Код») — это сам
+  // просмотр содержимого, а не переключение на данные; в мобильном меню вкладок их нет,
+  // остаются только не-базовые (Diff, История, Кто менял). Кнопка вкладок на мобиле
+  // появляется, только когда не-базовые есть.
+  const baseTabValues: TabKey[] = htmlSplit ? ['file', 'code'] : ['file'];
+  const mobileTabOptions = tabOptions.filter(o => !baseTabValues.includes(o.value));
+  // Видимость контроля вкладок: на десктопе — прежняя showTabs (трек или tight-меню со
+  // всеми вкладками), на мобиле кнопка есть только при наличии не-базовых вкладок
+  const tabControlVisible = showTabs && (!isMobile || mobileTabOptions.length > 0);
   const activeTabOption = tabOptions.find(o => o.value === tabValue) ?? tabOptions[0];
   const selectTab = (v: TabKey) => {
     if (v === 'code') { setTab('file'); setHtmlTab('code'); return; }
@@ -1866,21 +1888,51 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
   // сворачиваются только вторичные действия (Copy/Revert/Sync/Download/Delete).
   const collapsible = secondary;
 
+  // Видимость хвоста — ДО бюджета useToolbarOverflow: от неё зависит, сколько зазоров
+  // съедают несжимаемые дети (baseGaps). Бейджи и кнопка вкладок появляются ПОСЛЕ
+  // загрузки файла и git-статуса, поэтому их ширина обязана попадать в бюджет, а не
+  // оставаться нулевой (дефект 98c35769: чип «Вкладка: Файл» не учитывался вовсе).
+  const commentsChipVisible = showChips && !!commentCounts && commentCounts.total > 0 && !editing && tab === 'file';
+  const diffChipVisible = showChips && !!diffStats && tab === 'diff';
+  // Метка дерева: файл не из корня (fromRoot=false, branch непуст) — виден всегда, и из
+  // анкера тоже: иначе просмотрщик без кнопок правки остаётся без объяснения. Своё дерево
+  // чата (isAnchor !== false) и чужое (isAnchor=false) различаются только текстом подсказки.
+  // branch в ответе (FS-F1b): у состояния reason (файла нет ни в одном дереве) имени ветки
+  // нет — чип без имени нечего показывать, пустое состояние выше уже объясняет
+  const treeChipVisible = showChips && !loading && !loadError && !fromRoot && fileContent?.branch != null;
+  // Мобила: кнопка вкладок — отдельный СВОРАЧИВАЕМЫЙ ребёнок полосы (при нехватке места
+  // уезжает в «···» вместе со своими пунктами). На десктопе она живёт в блоке бейджей.
+  const mobileTabChip = isMobile && tabControlVisible;
+  const badgesChipsVisible = commentsChipVisible || diffChipVisible || treeChipVisible;
+  const badgesVisible = badgesChipsVisible || (!isMobile && tabControlVisible);
+
   const stripRef = useRef<HTMLDivElement>(null);
   const fixedLeftRef = useRef<HTMLDivElement>(null);
   const badgesRef = useRef<HTMLDivElement>(null);
   const rightRef = useRef<HTMLDivElement>(null);
-  // Тулбар FileViewer меряет ширины трёх блоков через ResizeObserver: имя файла
+  // Мобильный хвост шапки (лупа + «Скопировать путь» + главное действие) — один
+  // несжимаемый блок. Его ширину бюджет useToolbarOverflow ОБЯЗАН знать: без неё хук
+  // считал влезшими кнопки, а хвост уезжал за правый край (дефект 98c35769: на 360
+  // «···» вставала на 374.7, поиск и «копировать путь» — дальше). Меряем ref'ом и
+  // отдаём как rightWidth — тем же путём, каким на десктопе меряется правая группа.
+  // От числа показанных кнопок ширина хвоста не зависит — пересчёт сходится.
+  const trailingRef = useRef<HTMLDivElement>(null);
+  // Тулбар FileViewer меряет ширины блоков через ResizeObserver: имя файла
   // (fixedLeftRef) и бейджи (badgesRef) зависят от контента, и номиналами их не
   // описать. Этап 1 composer-strip-priority перевёл useToolbarOverflow на номиналы
   // (композер — фиксированные блоки), здесь оставил замер как было: петли тут нет,
   // все блоки flexShrink:0, и замер не «сжимает» ничего с самого себя.
-  const [blockWidths, setBlockWidths] = useState({ left: 0, badges: 0, right: 0 });
+  const [blockWidths, setBlockWidths] = useState({ left: 0, badges: 0, right: 0, trailing: 0 });
+  // Зависимость от badgesVisible: блок бейджей/вкладок монтируется ПОЗЖЕ (после загрузки
+  // файла и git-статуса). С пустыми deps эффект один раз отрабатывал на монтировании,
+  // когда ref бейджей ещё null, ResizeObserver к нему не подписывался — и ширина чипа
+  // «Вкладка: Файл» навсегда оставалась 0 (дефект 98c35769 на tracked-файле).
   useEffect(() => {
     const read = () => setBlockWidths({
       left: fixedLeftRef.current?.offsetWidth ?? 0,
       badges: badgesRef.current?.offsetWidth ?? 0,
       right: rightRef.current?.offsetWidth ?? 0,
+      trailing: trailingRef.current?.offsetWidth ?? 0,
     });
     read();
     if (typeof ResizeObserver === 'undefined') return;
@@ -1888,35 +1940,48 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
     if (fixedLeftRef.current) ro.observe(fixedLeftRef.current);
     if (badgesRef.current) ro.observe(badgesRef.current);
     if (rightRef.current) ro.observe(rightRef.current);
+    if (trailingRef.current) ro.observe(trailingRef.current);
     return () => ro.disconnect();
-  }, []);
+  }, [badgesVisible]);
+  // На мобиле кнопка вкладок — ещё один сворачиваемый ребёнок (индекс 0): хук прячет
+  // его ПОСЛЕДНИМ (с конца списка), но при нуле видимых вкладка уходит в «···» пунктами.
+  const tabExtra = mobileTabChip ? 1 : 0;
   const visibleCount = useToolbarOverflow({
     stripRef,
     leftBlock: blockWidths.left,
     badgesWidth: blockWidths.badges,
-    rightWidth: blockWidths.right,
-    count: collapsible.length,
+    // На мобиле правого якоря нет (rightRef пуст) — его роль играет хвост шапки.
+    rightWidth: isMobile ? blockWidths.trailing : blockWidths.right,
+    count: collapsible.length + tabExtra,
     enabled: true,
     itemWidth: iconBox,
     gap: rowGap,
     menuWidth: iconBox,
     reserve: nameReserve,
+    // Зазоры несворачиваемых детей: слева↔имя, блок бейджей (если нарисован), хвост.
+    baseGaps: 1 + (badgesVisible ? 1 : 0) + 1,
   });
-  // «···»: свёрнутый ☰ и всё, что не влезло из вторичных действий.
-  // Пустое меню не рисуем — это дефект, а не состояние.
+  // Сколько вторичных действий видно: вкладка занимает первый индекс из visibleCount.
+  const visibleSecondary = Math.max(0, visibleCount - tabExtra);
+  // Кнопка вкладок видна, пока бюджет оставил хотя бы её; иначе её пункты — в «···».
+  const tabChipVisible = tabExtra > 0 && visibleCount >= 1;
+  // «···»: свёрнутый ☰, вкладки (если кнопка не влезла) и всё, что не влезло из
+  // вторичных действий. Пустое меню не рисуем — это дефект, а не состояние.
   const menuItems: OverflowItem[] = [
     ...(onOpenSidebar && !isMobile && iconTier
       ? [{ key: 'sidebar', icon: <Menu size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />, label: 'Открыть панель', onClick: onOpenSidebar }]
       : []),
-    ...collapsible.slice(visibleCount).map(c => c.item),
+    ...(mobileTabChip && !tabChipVisible
+      ? mobileTabOptions.map(o => ({
+          key: `tab-${o.value}`, icon: o.icon, label: o.label,
+          active: o.value === tabValue, onClick: () => selectTab(o.value),
+        }))
+      : []),
+    ...collapsible.slice(visibleSecondary).map(c => c.item),
   ];
 
   // Вкладка текущего файла в «···»-стиле: на самой узкой ступени трек не помещается
   const [tabMenu, setTabMenu] = useState<DOMRect | null>(null);
-
-  // Блок «бейджи + вкладки + действие» пуст (загрузка, бинарник без вкладок) — не рисуем
-  // его вовсе, иначе строка получает лишний зазор в пустом месте
-  const commentsChipVisible = showChips && !!commentCounts && commentCounts.total > 0 && !editing && tab === 'file';
 
   // Колонка документа: свойства сверху, панель комментариев под ними (приезжает порталом
   // в sideEl). Живёт, пока есть хоть один блок — пустая рамка сбоку документу ни к чему.
@@ -1955,14 +2020,6 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
       {hasComments && <div ref={setSideEl} />}
     </aside>
   ) : null;
-  const diffChipVisible = showChips && !!diffStats && tab === 'diff';
-  // Метка дерева: файл не из корня (fromRoot=false, branch непуст) — виден всегда, и из
-  // анкера тоже: иначе просмотрщик без кнопок правки остаётся без объяснения. Своё дерево
-  // чата (isAnchor !== false) и чужое (isAnchor=false) различаются только текстом подсказки.
-  // branch в ответе (FS-F1b): у состояния reason (файла нет ни в одном дереве) имени ветки
-  // нет — чип без имени нечего показывать, пустое состояние выше уже объясняет
-  const treeChipVisible = showChips && !loading && !loadError && !fromRoot && fileContent?.branch != null;
-  const badgesVisible = commentsChipVisible || diffChipVisible || treeChipVisible || showTabs;
 
   // Заметка vault — полноценный NoteView (теги, ✨-связи, перенос, правка через
   // notes-API с переименованием): тот же функционал, что в разделе «Заметки».
@@ -2048,10 +2105,11 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
       }
       nameTitle={filePath}
       nameTestId="file-name"
-      // Мобила (К5): имя и путь — обязательная часть шапки (экран чтения), а трейлинг
-      // (чипы, вкладки, контролы) несжимаем. Резерв 72 держит имя видимым с многоточием
-      // при 360 вместо 0 px (аудит 87845a16: ширина имени была 0).
-      nameMinWidth={isMobile ? 72 : undefined}
+      // Мобила (К5/Р-3): имя и путь — обязательная часть шапки (экран чтения), а трейлинг
+      // (чипы, вкладки, контролы) несжимаем. Резерв 96 держит имя видимым с многоточием
+      // при 360 (аудит 87845a16: ширина имени была 0); прежние 72 резали длинное имя
+      // до «очень-дл…». Диапазон макета «Просмотр файла» — 90–110 px.
+      nameMinWidth={isMobile ? MOBILE_NAME_MIN_WIDTH : undefined}
       leftExtra={
         // ☰ + back/forward (в fixedLeftRef, после close): useToolbarOverflow учитывает их.
         <>
@@ -2123,12 +2181,14 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
           </span>
         )}
 
-        {/* Вкладки: Просмотр · Код (HTML) · Diff · История · Кто менял — один трек.
-            Скрыты для Office-файлов и на время загрузки. comfort — с подписями,
-            cozy/narrow — только иконки, tight и мобила — кнопка текущей вкладки + меню
-            (К5: на 360 трек вкладок вместе с чипами съедал имя файла целиком). */}
-        {showTabs && (
-          isMobile || tier === 'tight' ? (
+        {/* Вкладки: Просмотр · Код (HTML) · Diff · История · Кто менял. Скрыты для Office-файлов
+            и на время загрузки. comfort — с подписями, cozy/narrow — только иконки, tight и мобила —
+            кнопка текущей вкладки + меню (К5: на 360 трек вкладок вместе с чипами съедал имя файла
+            целиком). Р-4 (макет «Просмотр файла»): в мобильном меню базовой вкладки нет («Файл»/
+            «Просмотр» — сам просмотр, а не переключение на данные); кнопка появляется, только
+            когда есть не-базовые (Diff, История, Кто менял). */}
+        {!isMobile && tabControlVisible && (
+          tier === 'tight' ? (
             <>
               <ToolbarIconButton
                 isMobile={isMobile}
@@ -2170,25 +2230,81 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
         </div>
         )}
 
+        {/* Мобила: кнопка вкладок — отдельный сворачиваемый ребёнок полосы. Пока бюджет
+            оставил место — видна кнопкой с меню; не влезла — её пункты легли в «···»
+            (tabChipVisible). Так чип «Вкладка: …» участвует в бюджете, а не съедает
+            место молча (дефект 98c35769). */}
+        {tabChipVisible && (
+          <span style={{ display: 'flex', flexShrink: 0 }}>
+            <ToolbarIconButton
+              isMobile={isMobile}
+              active={!!tabMenu}
+              title={`Вкладка: ${activeTabOption.label}`}
+              onClick={e => setTabMenu(e.currentTarget.getBoundingClientRect())}
+            >
+              {activeTabOption.icon}
+            </ToolbarIconButton>
+            {tabMenu && (
+              <UiMenu anchor={tabMenu} minWidth={210} maxHeight={240} onClose={() => setTabMenu(null)}>
+                {mobileTabOptions.map(o => (
+                  <MenuItem
+                    key={o.value}
+                    icon={o.icon}
+                    onClick={() => { selectTab(o.value); setTabMenu(null); }}
+                    label={
+                      <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flex: 1, gap: SP.sm }}>
+                        {o.label}
+                        {o.value === tabValue && <Check size={ICON_SIZE.xs} strokeWidth={2.4} style={{ color: C.accent, flexShrink: 0 }} />}
+                      </span>
+                    }
+                  />
+                ))}
+              </UiMenu>
+            )}
+          </span>
+        )}
+
         {/* Вторичные действия: полоса одинаковых кнопок; что не влезло — в «···» */}
-        {collapsible.slice(0, visibleCount).map(c => (
+        {collapsible.slice(0, visibleSecondary).map(c => (
           <span key={c.key} style={{ display: 'flex', flexShrink: 0 }}>{c.node}</span>
         ))}
         {menuItems.length > 0 && (
           <ToolbarOverflowMenu isMobile={isMobile} items={menuItems} title="Ещё" />
         )}
 
-        {/* «Скопировать путь» (П4): на мобиле — иконка в шапке рядом с главным действием */}
+        {/* Р-4 (макет «Просмотр файла»): поиск по файлу — иконкой в шапке; тап открывает
+            поле под шапкой (findOpen). Гейт той же mobilePlainCode, что у прежней постоянной
+            строки: поиск живёт только в мобильном просмотре кода. Лупа раньше «скопировать
+            путь» — порядок как в макете шапки. */}
+        {/* Мобильный хвост шапки: лупа, «Скопировать путь» и главное действие — ОДИН
+            несжимаемый блок с ref. Его ширину читает бюджет useToolbarOverflow через
+            rightWidth (дефект 98c35769: отдельные flex-дети в бюджет не входили, и
+            хвост уезжал за правый край на 360/390). Внутренний gap = gap строки,
+            чтобы шаг кнопок совпадал с полосой вторичных действий. */}
         {isMobile && (
-          <span style={{ display: 'flex', flexShrink: 0 }}>
+          <div ref={trailingRef} style={{ display: 'flex', alignItems: 'center', gap: rowGap, flexShrink: 0 }}>
+            {/* Р-4 (макет «Просмотр файла»): поиск по файлу — иконкой в шапке; тап открывает
+                поле под шапкой (findOpen). Гейт той же mobilePlainCode, что у прежней постоянной
+                строки: поиск живёт только в мобильном просмотре кода. Лупа раньше «скопировать
+                путь» — порядок как в макете шапки. */}
+            {mobilePlainCode && (
+              <ToolbarIconButton
+                isMobile
+                active={findOpen}
+                onClick={() => setFindOpen(v => !v)}
+                title="Поиск по файлу"
+              >
+                <Search size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+              </ToolbarIconButton>
+            )}
+            {/* «Скопировать путь» (П4): на мобиле — иконка в шапке рядом с главным действием */}
             <ToolbarIconButton isMobile onClick={() => void copyPath()} title="Скопировать путь">
               <Copy size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
             </ToolbarIconButton>
-          </span>
+            {/* На мобиле правого якоря нет — главное действие ставим в конце строки */}
+            {actionSlot}
+          </div>
         )}
-
-        {/* На мобиле правого якоря нет — главное действие ставим в конце строки */}
-        {isMobile && actionSlot}
 
         {/* Правый якорь: режим просмотра (прячется при уходе курсора) + «Править» — контрастная
             кнопка, самая правая, видна всегда. Несжимаемая группа последним ребёнком строки. */}
@@ -2310,7 +2426,7 @@ export function FileViewer({ project, filePath, onClose, onToggleFullscreen, ful
           <ChevronRight size={14} strokeWidth={ICON_STROKE} style={{ color: C.textMuted, flexShrink: 0 }} />
         </button>
       )}
-      {mobilePlainCode && (
+      {mobilePlainCode && findOpen && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 12px', borderBottom: `1px solid ${C.border}`, flexShrink: 0 }}>
           <Search size={14} strokeWidth={ICON_STROKE} style={{ color: C.textMuted, flexShrink: 0 }} />
           {/* Хвост R-P4 п.1 — принято как факт: цель 44, а не 40. Мобильный TextField
@@ -3150,7 +3266,12 @@ function MobileCodeView({ content, query }: { content: string; query: string }) 
         const lineNo = windowStart + i;
         return (
           <div key={lineNo} style={{ display: 'flex', alignItems: 'flex-start' }}>
-            <span style={{ width: 40, flexShrink: 0, textAlign: 'right', paddingRight: 8, color: C.textMuted, userSelect: 'none' }}>{lineNo + 1}</span>
+            {/* Р-10 (макет «Просмотр файла»): колонка номеров 40 с подложкой bgInset —
+                без неё номера сливались с кодом. data-testid — для замера ширины/фона. */}
+            <span
+              data-testid="mobile-code-lineno"
+              style={{ width: 40, flexShrink: 0, textAlign: 'right', paddingRight: 8, color: C.textMuted, background: C.bgInset, userSelect: 'none' }}
+            >{lineNo + 1}</span>
             <span
               ref={lineNo === firstMatchLine ? firstRef : undefined}
               style={{ flex: 1, minWidth: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-all', color: C.textHeading, paddingRight: 10 }}

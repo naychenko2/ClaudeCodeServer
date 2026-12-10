@@ -603,6 +603,33 @@ describe('WorkspacePage: шторка панелей закрывается пр
     } finally { root.unmount(); }
   });
 
+  // fd450de2 (Р-2а): панель «Файлы» шторки не прокручивалась — обёртка FileExplorer
+  // в renderSheetPanelBody была block-контейнером (без display:flex): flex:1 у корня
+  // FileExplorer игнорировался, высота росла по контенту (2484px), внутренний скролл-
+  // див (overflowY:auto) не сжимался, список обрезался обёрткой (overflow:hidden).
+  // Мутация: убрать display:flex из обёртки — кейс краснеет.
+  it('обёртка панели «Файлы» — flex-колонна: внутренний скролл FileExplorer сжимается (fd450de2)', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      // Шторка стартует на панели «Файлы» (как в кейсе М-1)
+      setPanelSheet('p1d', { panel: 'files', height: 'full', folder: null });
+      const panelsBtn = findNodeByAttr(container as any, 'aria-label', 'Панели');
+      expect(panelsBtn, 'кнопки «Панели» в шапке телефона нет').not.toBeNull();
+      act(() => { (reactProps(panelsBtn!) as { onClick?: () => void }).onClick!(); });
+      // Стаб FileExplorer ищем ВНУТРИ портала шторки (в сайдбаре второй экземпляр)
+      const stub = findNodeByAttr((globalThis as any).document.body as any, 'data-testid', 'files-stub');
+      expect(stub, 'стаба «Файлы» в шторке нет').not.toBeNull();
+      // Обёртка — родитель стаба (WorkspacePage, case 'files')
+      const wrapper = stub!.parentNode as any;
+      const style = (reactProps(wrapper) as { style?: { display?: string; flexDirection?: string; minHeight?: number; overflow?: string } } | null)?.style;
+      expect(style, 'у обёртки панели «Файлы» нет style').toBeTruthy();
+      expect(style!.display, 'обёртка не flex-контейнер: flex:1 корня FileExplorer игнорируется, список обрезается').toBe('flex');
+      expect(style!.flexDirection, 'обёртка не колонна').toBe('column');
+      expect(style!.minHeight, 'у обёртки нет minHeight:0 — flex-элемент не сожмётся').toBe(0);
+      expect(style!.overflow, 'у обёртки нет overflow:hidden').toBe('hidden');
+    } finally { root.unmount(); }
+  });
+
   // Minor вердикта: «Обзор» не показывает панели выключенных подсистем — тот же
   // предикат состава, что у каталога шторки. Мутация «снять фильтр» красит кейс
   it('Обзор скрывает строки панелей выключенных подсистем (minor: тот же предикат, что каталог)', async () => {

@@ -112,6 +112,29 @@ public class MediaGatewayClientTests : IDisposable
             .Which.Message.Should().Be("Очередь шлюза занята");
     }
 
+    // Старый шлюз отвергает неизвестное поле по белому списку: null-поля (mediaType) в теле не шлём
+    [Fact]
+    public async Task Заявка_НеСодержитNullПолей_MediaTypeНеУходитНаШлюз()
+    {
+        string? body = null;
+        var gateway = new StubGateway
+        {
+            Respond = r =>
+            {
+                body = r.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                return Json("""{"jobId":"j1"}""");
+            },
+        };
+        var client = Build(gateway);
+
+        try { await client.SubmitAsync(new MediaGatewayJobSubmitRequest("generate", "кот", [], null, 1), CancellationToken.None); }
+        catch (MediaGatewayException) { /* форма ответа не важна: проверяем только тело заявки */ }
+
+        body.Should().NotBeNull();
+        body!.Should().Contain("\"op\"");
+        body.Should().NotContainEquivalentOf("mediaType");
+    }
+
     // R-Р47 замечание 3: 429 rate_limited — отдельная причина и срок повтора из Retry-After,
     // а не общее «очередь занята» (иначе проверка связи врёт при живой связи)
     [Fact]

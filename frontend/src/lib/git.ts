@@ -19,6 +19,10 @@ export interface GitProjectState {
   unpushed: GitLogEntry[];     // незапушенные коммиты (стек скоупов панели «Изменения»)
   unpushedLoaded: boolean;
   branches: GitBranchInfo[];
+  // Ветки ХОТЬ РАЗ загружены (только успех). Кэш-гард loadGitBranches — тот же, что у
+  // remoteLoaded: повторный запрос до мутации не нужен. Ошибку НЕ ставит (хвост R-Р6):
+  // сетевой отказ не запечатлевает шапку без ветки — следующий маунт повторит попытку.
+  branchesLoaded: boolean;
   stashes: GitStashEntry[];
   remote: GitRemoteInfo | null;  // удалённый репозиторий + авто-коммит (null — не загружено)
   // Remote ХОТЬ РАЗ загружен (включая «origin нет» — ответ null). Кэш-guard loadGitRemote:
@@ -65,7 +69,7 @@ const EMPTY: GitProjectState = {
   status: null, statusLoaded: false,
   log: [], logLoaded: false,
   unpushed: [], unpushedLoaded: false,
-  branches: [], stashes: [], remote: null, remoteLoaded: false, error: null, diverged: false, conflictFiles: [], busy: false,
+  branches: [], branchesLoaded: false, stashes: [], remote: null, remoteLoaded: false, error: null, diverged: false, conflictFiles: [], busy: false,
   changedBy: new Map(),
   myChangedPaths: undefined,
   dirtySessionIds: undefined,
@@ -324,12 +328,18 @@ export async function loadUnpushedLog(projectId: string, limit = 100): Promise<v
   }
 }
 
-export async function loadGitBranches(projectId: string): Promise<void> {
+// force — принудительный перезапрос в обход кэш-гарда: gitCheckout/gitCreateBranch
+// перечитывают ветки после мутации (состав списка и метка текущей меняются).
+export async function loadGitBranches(projectId: string, force = false): Promise<void> {
   const gen = _gen;
+  // Кэш-гард — как у loadGitRemote (хвост R-Р6): ветки грузятся один раз на проект.
+  // Ошибка загрузки branchesLoaded НЕ ставит: следующий маунт повторит попытку —
+  // сетевой отказ/таймаут не должен запечатлевать шапку без ветки до смены проекта.
+  if (!force && get(projectId).branchesLoaded) return;
   try {
     const branches = await api.git.branches(projectId);
     if (gen !== _gen) return;
-    patch(projectId, { branches });
+    patch(projectId, { branches, branchesLoaded: true });
   } catch { /* меню веток просто останется пустым */ }
 }
 
@@ -399,12 +409,12 @@ export const gitDiscardAll = (projectId: string) =>
   mutate(projectId, () => api.git.discardAll(projectId));
 export const gitCheckout = (projectId: string, branch: string) =>
   mutate(projectId, () => api.git.checkout(projectId, branch)).then(ok => {
-    if (ok) void loadGitBranches(projectId);
+    if (ok) void loadGitBranches(projectId, true);
     return ok;
   });
 export const gitCreateBranch = (projectId: string, name: string, from?: string) =>
   mutate(projectId, () => api.git.createBranch(projectId, name, from)).then(ok => {
-    if (ok) void loadGitBranches(projectId);
+    if (ok) void loadGitBranches(projectId, true);
     return ok;
   });
 export const gitStashPush = (projectId: string, message?: string) =>

@@ -71,6 +71,20 @@ public class MediaGatewayJobRegistryTests : IDisposable
         restarted.Id.Should().NotBeNullOrWhiteSpace();
     }
 
+    [Fact]
+    public void Job_БезЯвногоCreatedAt_ПолучаетТекущееВремя()
+    {
+        // Страховка от default(0001): у свойства CreatedAt есть инициализатор,
+        // даже если будущий создатель Job забудет проставить его явно
+        var job = new MediaGatewayJobRegistry.Job
+        {
+            Id = "job-x", InstallId = "install-1", Op = "generate", Model = null, Kind = "image",
+        };
+
+        job.CreatedAt.Should().NotBe(default,
+            "инициализатор CreatedAt страхует от default(0001) у создателей вне Add");
+    }
+
     // ─── Сценарий дефекта: поставил → рестарт → поставил → журнал не склеивает ──
 
     [Fact]
@@ -156,6 +170,15 @@ public class MediaGatewayJobRegistryTests : IDisposable
             "идущая (Running) задача TTL не трогает — она живёт до терминального состояния");
     }
 
+    [Fact]
+    public void Ttl_СрокПривязанККонтрактуV1()
+    {
+        // Тесты уборки выше берут срок из константы и проверяют механизм; сам срок
+        // закреплён здесь: смена политики (2 дня → 2 часа) обязана покраснить этот
+        // тест, чтобы решение сменить TTL было осознанным, а не тихим
+        MediaGatewayJobRegistry.FinishedTtl.Should().Be(TimeSpan.FromDays(2));
+    }
+
     // ─── После рестарта старый id не находится (контроллер ответит 404) ───────────
 
     [Fact]
@@ -166,11 +189,23 @@ public class MediaGatewayJobRegistryTests : IDisposable
         before.SetTicket(job.Id, "ticket-1");
         before.SetState(job.Id, LocalImageState.Completed);
 
+        // До рестарта запись жива в своём экземпляре (TTL её ещё не убирал): пустой
+        // ответ нового экземпляра — свойство хранилища, а не самой задачи
+        before.Find(job.Id, "install-1").Should().NotBeNull();
+
         // «Рестарт»: свежий экземпляр реестра — памяти о старых id нет (на диск не пишется)
         var restarted = new MediaGatewayJobRegistry(_time);
 
         restarted.Find(job.Id, "install-1").Should().BeNull(
             "после рестарта старый id не находится — контроллер ответит 404, а не отдаст чужой результат");
+        restarted.OwnActive("install-1").Should().BeEmpty(
+            "у нового экземпляра нет ни одной задачи — состояние не переживает рестарт");
+        restarted.ActiveCount("install-1").Should().Be(0);
+
+        // Обратная изоляция: записи нового экземпляра не просачиваются в старый
+        var fresh = restarted.Add("install-1", "generate", null, "image", etaSeconds: 30);
+        before.Find(fresh.Id, "install-1").Should().BeNull(
+            "экземпляры реестра изолированы: состояние не разделяется между экземплярами");
     }
 
     // ─── Вспомогательное ─────────────────────────────────────────────────────────

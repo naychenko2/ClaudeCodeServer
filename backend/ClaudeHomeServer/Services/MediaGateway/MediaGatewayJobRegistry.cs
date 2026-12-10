@@ -32,19 +32,40 @@ public sealed class MediaGatewayJobRegistry
         public required string? Model { get; init; }
         public required string Kind { get; init; }
         public int? EtaSeconds { get; init; }
-        public DateTime CreatedAt { get; init; }
+
+        // Страховка на будущее: Add всегда проставляет CreatedAt часами реестра,
+        // но инициализатор не даст будущему создателю Job забыть про него
+        // и получить default(0001)
+        public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
 
         /// <summary>
         /// Момент первого терминального состояния (Completed/Failed); null — задача ещё идёт.
         /// От него отсчитывается TTL уборки: срок жизни завершённой записи, а не всей задачи
         /// (долгая очередь не должна съедать окно, в которое клиент забирает результат).
         /// </summary>
-        public DateTime? FinishedAt { get; set; }
+        public DateTime? FinishedAt { get; private set; }
 
         /// <summary>ticket ComfyUI; выставляется после успешной постановки в очередь шва.</summary>
         public string? Ticket { get; set; }
 
-        public LocalImageState State { get; set; } = LocalImageState.Queued;
+        // Состояние меняется только через ApplyState: терминальный момент фиксируется
+        // в одном месте, и запись не может остаться без FinishedAt — её не убрал бы TTL
+        public LocalImageState State { get; private set; } = LocalImageState.Queued;
+
+        /// <summary>
+        /// Путь смены состояния в прод-сборках единственный: зовёт реестр из SetState под
+        /// замком. Выставляет состояние и фиксирует момент первого терминального состояния
+        /// один раз. Прямая запись State в обход оставила бы завершённую запись без
+        /// FinishedAt — уборка по TTL никогда её не забрала бы. Метод internal: IVT-сборки
+        /// (тесты) могут звать его напрямую и без лока реестра — для них SetState не
+        /// единственный путь.
+        /// </summary>
+        internal void ApplyState(LocalImageState state, DateTime nowUtc)
+        {
+            State = state;
+            if (state is LocalImageState.Completed or LocalImageState.Failed)
+                FinishedAt ??= nowUtc;
+        }
     }
 
     /// <summary>
@@ -120,10 +141,8 @@ public sealed class MediaGatewayJobRegistry
             PruneLocked();
             var job = FindInternal(id);
             if (job is null) return;
-            job.State = state;
-            // Терминальный момент фиксируется один раз: от него идёт TTL уборки
-            if (state is LocalImageState.Completed or LocalImageState.Failed)
-                job.FinishedAt ??= _time.GetUtcNow().UtcDateTime;
+            // Терминальный момент фиксируется внутри ApplyState: от него идёт TTL уборки
+            job.ApplyState(state, _time.GetUtcNow().UtcDateTime);
         }
     }
 

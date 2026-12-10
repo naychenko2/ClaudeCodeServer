@@ -1791,7 +1791,7 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
    выпускается новый, старый отзывается. Не вставлять ключ в чат, задачу и историю команд.
 3. При необходимости поднять или опустить лимиты инсталляции:
    `PUT /api/admin/media-gateway/installations/{id}/limits` с телом
-   `{"maxRequestsPerMinute":60,"maxConcurrentRequests":4}` (значения по умолчанию).
+   `{"maxRequestsPerMinute":300,"maxConcurrentRequests":4}` (значения по умолчанию из `InstallationLimits`).
 
    **У ключа rr-selectel прежний потолок `2` больше не действует.** Ключ выдан до §Д2,
    вместе с которым глобальная настройка `MediaGateway:MaxQueuedPerInstall` удалена: в живом

@@ -16,6 +16,16 @@ const chip = (page: Page, kind: string) => row(page).locator(`[data-chip="${kind
 const D = { width: 1440, height: 900 };
 const M = { width: 360, height: 780 };
 
+// Вертикаль картинок при imageRemote читает нить объекта (kind.tsx, versions.find):
+// без неё thumb вертикали крашит страницу. Нить-заглушка с версией v2 объекта
+const heroThreads = () => [{
+  id: 'thread-hero', file: 'images/hero.png', lineage: [], draftFolder: null,
+  stacks: [], currentStackId: null, currentStepId: null, settings: null, pendingJobId: null,
+  createdAt: '2026-10-03T10:00:00Z',
+  versions: [{ id: 'v2', number: 2, jobId: 'j1', variant: 1, baseVersionId: 'origin', baseStepId: null, steps: [], currentStepId: null, createdAt: '2026-10-03T10:00:00Z' }],
+  currentVersionId: 'v2',
+}];
+
 async function shot(page: Page, name: string) {
   if (!SHOTS) return;
   fs.mkdirSync(SHOTS, { recursive: true });
@@ -29,7 +39,8 @@ async function noOverlap(page: Page) {
 }
 
 test('1440: строка из ветки, объекта и референсов; страница не прокручивается вбок', async ({ page }) => {
-  newWorld({ ctx: { primary: primary(), refs: [ref('r1', 'Аня'), ref('r2', 'palette.png')] } });
+  // imageRemote: чип объекта рисует подпись вида (image-editor — MF-remote, без него — «Раздел не загрузился»)
+  newWorld({ imageRemote: true, threads: heroThreads(), imageCatalog: { providers: [] }, ctx: { primary: primary(), refs: [ref('r1', 'Аня'), ref('r2', 'palette.png')] } });
   await openChat(page, { vp: D });
   await expect(row(page)).toBeVisible({ timeout: 30_000 });
   await expect(chip(page, 'git')).toBeVisible();
@@ -56,18 +67,109 @@ test('1440: ветка при свободном месте без многот�
   await shot(page, 'git-1440.png');
 });
 
-test('360: губа строками «Где» / «С чем» / «Подключено», без прокрутки, ветка с именем', async ({ page }) => {
+// Р-2: на телефоне губа — одна смысловая строка «Где · С чем · Чем»; референсы — отдельной
+// строкой над ней. Инвариант держится при любом составе контекста.
+for (const width of [360, 390]) {
+  test(`${width}: одна главная строка (ветка · объект · модель), хост ≤ 48, страница не уезжает вбок`, async ({ page }) => {
+    // Без refs: ровно одна строка data-row-line="main". Вертикаль картинок не грузим:
+    // c1 — про раскладку губы, а не про подпись вида (MF-remote редактора в моке без
+    // полного окружения падает на format(), к Р-2 это не относится)
+    newWorld({ ctx: { primary: primary() } });
+    await openChat(page, { vp: { width, height: 780 } });
+    await expect(row(page)).toBeVisible({ timeout: 30_000 });
+    await expect(row(page).locator('[data-row-line]')).toHaveCount(1);
+    const main = row(page).locator('[data-row-line="main"]');
+    await expect(main).toHaveCount(1);
+    await expect(row(page).locator('[data-row-line="refs"]')).toHaveCount(0);
+    // Высота хоста губы: 4 (поле) + 28 (строка) + 14 (заезд под поле) + 2 (рамка) = 48
+    const hostBox = (await page.locator('[data-context-row-host]').boundingBox())!;
+    expect(hostBox.height, `хост ${hostBox.height} px`).toBeLessThanOrEqual(48);
+    await expect(chip(page, 'git')).toBeVisible();
+    // Объект в строке (подпись вида без вертикали может быть плашкой — раскладке это не мешает)
+    await expect(chip(page, 'primary')).toBeVisible();
+    // Чип «Чем отвечает» — в той же строке, а не отдельной
+    await expect(main.locator('[data-chip-answer]')).toBeVisible();
+    await noOverlap(page);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await shot(page, `row-${width}.png`);
+  });
+}
+
+// c2 (2555fa12): референсы — отдельной строкой над главной, без обрезки тап-зон
+test('360: 2 refs — отдельная строка refs, «+N» и крестик кликабельны целиком (≥ 36)', async ({ page }) => {
   newWorld({ ctx: { primary: primary(), refs: [ref('r1', 'Аня'), ref('r2', 'palette.png')] } });
   await openChat(page, { vp: M });
   await expect(row(page)).toBeVisible({ timeout: 30_000 });
-  await expect(row(page)).toHaveAttribute('data-ladder-scroll', '0');
+  await expect(row(page).locator('[data-row-line]')).toHaveCount(2);
   const lines = await row(page).locator('[data-row-line]').evaluateAll(els => els.map(e => e.getAttribute('data-row-line')));
-  expect(lines).toEqual(['where', 'what', 'refs']);
-  for (const l of await row(page).locator('[data-row-line]').all())
-    expect(await l.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'строка без боковой прокрутки').toBe(true);
-  await expect(chip(page, 'git')).toContainText('feat/video');
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  await shot(page, 'row-360.png');
+  // refs лежит выше главной — порядок DOM совпадает с визуальным
+  expect(lines).toEqual(['refs', 'main']);
+  const refsLine = row(page).locator('[data-row-line="refs"]');
+  expect(await refsLine.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'строка refs без бокового переполнения').toBe(true);
+  // Реальная высота тап-зон не срезана вертикальным клипом: у «+N» и крестика зона 40
+  const moreBox = (await refsLine.locator('[data-chip="more"]').boundingBox())!;
+  expect(moreBox.height, `зона «+N» ${moreBox.height} px`).toBeGreaterThanOrEqual(36);
+  const xBox = (await refsLine.locator('[data-chip-x]').first().boundingBox())!;
+  expect(xBox.height, `зона крестика ${xBox.height} px`).toBeGreaterThanOrEqual(36);
+  // Точка внутри зоны «+N» действительно попадает в неё (elementFromPoint)
+  const inside = await page.evaluate(([x, y]) => {
+    const el = document.elementFromPoint(x, y);
+    return !!el?.closest('[data-chip="more"]');
+  }, [moreBox.x + moreBox.width / 2, moreBox.y + moreBox.height - 4]);
+  expect(inside, 'низ зоны «+N» не перехвачен соседом').toBe(true);
+  // Крестик и «+N» работают: тап по «+N» открывает «Подключено к ходу»
+  await chip(page, 'more').click();
+  await expect(page.getByText('Подключено к ходу').first()).toBeVisible();
+  await page.keyboard.press('Escape');
+  await shot(page, 'row-360-refs.png');
+});
+
+// c3: тап по нижней кромке строки refs не открывает меню нижней строки
+test('360: кромка refs не перекрыта тап-зоной главной строки; тап не открывает чужое меню', async ({ page }) => {
+  newWorld({ ctx: { primary: primary(), refs: [ref('r1', 'Аня')] } });
+  await openChat(page, { vp: M });
+  await expect(row(page)).toBeVisible({ timeout: 30_000 });
+  const refsBox = (await row(page).locator('[data-row-line="refs"]').boundingBox())!;
+  const model = page.locator('[data-chip-answer]');
+  const modelBox = (await model.boundingBox())!;
+  // Точка на нижней кромке строки refs, по вертикали чипа модели главной строки: при зазоре
+  // 12 она в зазоре; при сжатом зазоре сюда дотягивался бы тап-слой нижней строки
+  const edgeX = modelBox.x + modelBox.width / 2;
+  const edgeY = refsBox.y + refsBox.height - 1;
+  const hit = await page.evaluate(([x, y]) => {
+    const el = document.elementFromPoint(x, y);
+    return {
+      main: !!el?.closest('[data-row-line="main"]'),
+      answer: !!el?.closest('[data-chip-answer]'),
+      refs: !!el?.closest('[data-row-line="refs"]'),
+    };
+  }, [edgeX, edgeY]);
+  expect(hit.answer, 'кромка refs захвачена тап-зоной чипа модели').toBe(false);
+  expect(hit.main, 'кромка refs захвачена главной строкой').toBe(false);
+  expect(hit.refs, 'точка попала в строку refs').toBe(true);
+  // Реальный тап по кромке ничего не открывает: ни меню ветки, ни шторки «Чем отвечает»
+  await page.mouse.click(edgeX, edgeY);
+  await expect(page.getByText('Зафиксировать всё дерево')).toHaveCount(0);
+  await expect(page.getByRole('dialog', { name: /Чем отвечает/ })).toHaveCount(0);
+  await shot(page, 'row-360-edge.png');
+});
+
+// c4: на 360 каждый чип главной строки открывает свою шторку
+test('360: чипы открывают «Ветка», «Чем отвечает» и «Подключено к ходу»', async ({ page }) => {
+  newWorld({ ctx: { primary: primary(), refs: [ref('r1', 'Аня')] } });
+  await openChat(page, { vp: M });
+  await expect(row(page)).toBeVisible({ timeout: 30_000 });
+  await chip(page, 'git').click();
+  await expect(page.getByRole('heading', { name: 'Ветка' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('heading', { name: 'Ветка' })).toHaveCount(0);
+  await page.locator('[data-chip-answer]').click();
+  await expect(page.getByRole('dialog', { name: /Чем отвечает/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: /Чем отвечает/ })).toHaveCount(0);
+  await chip(page, 'more').click();
+  await expect(page.getByText('Подключено к ходу').first()).toBeVisible();
+  await page.keyboard.press('Escape');
 });
 
 test('1440, тёмная тема: строка читается', async ({ page }) => {
@@ -95,7 +197,7 @@ test('строка прилегает к полю ввода (геометрия
 });
 
 test('✕ снимает объект, «Вернуть» возвращает; референсы не трогаются', async ({ page }) => {
-  newWorld({ ctx: { primary: primary(), refs: [ref('r1', 'Аня')] } });
+  newWorld({ imageRemote: true, threads: heroThreads(), imageCatalog: { providers: [] }, ctx: { primary: primary(), refs: [ref('r1', 'Аня')] } });
   await openChat(page, { vp: D });
   await expect(chip(page, 'primary')).toBeVisible({ timeout: 30_000 });
   await chip(page, 'primary').locator('[data-chip-x]').click();
@@ -203,7 +305,7 @@ async function shotPanel(page: Page, name: string) {
 }
 
 test('чип объекта открывает панель «Контекст», повторный клик мигает «С чем»; кнопка панели одна', async ({ page }) => {
-  newWorld({ ctx: { primary: primary(), refs: [ref('r1', 'Аня', { role: 'char' }), ref('r2', 'palette.png')] } });
+  newWorld({ imageRemote: true, threads: heroThreads(), imageCatalog: { providers: [] }, ctx: { primary: primary(), refs: [ref('r1', 'Аня', { role: 'char' }), ref('r2', 'palette.png')] } });
   await openChat(page, { vp: D });
   await expect(chip(page, 'primary')).toBeVisible({ timeout: 30_000 });
   await expect(panel(page)).toHaveCount(0);

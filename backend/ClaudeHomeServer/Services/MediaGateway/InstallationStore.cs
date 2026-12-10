@@ -97,9 +97,10 @@ public sealed class InstallationLimits
 /// файла: выпуск, отзыв и правка лимитов идут под замком, читатель берёт неизменяемый
 /// снимок (копии записей — живые объекты стора наружу не утекают).
 ///
-/// Аутентификация: SHA-256 ключа на КАЖДОМ запросе, кеш найденных записей — не дольше 30 с
-/// и сбрасывается при любой записи. Признак отзыва проверяется в момент решения, поэтому
-/// протухшая запись кеша не пропустит отозванный ключ.
+/// Аутентификация: SHA-256 ключа на КАЖДОМ запросе, кеш найденных записей — не дольше 30 с;
+/// очищается при выпуске и отзыве, UpdateLimits его не трогает — кеш держит ссылку на живую
+/// запись, поэтому правка лимитов видна сразу. Признак отзыва проверяется в момент решения,
+/// поэтому протухшая запись кеша не пропустит отозванный ключ.
 /// </summary>
 public sealed class InstallationStore
 {
@@ -110,8 +111,7 @@ public sealed class InstallationStore
 
     /// <summary>
     /// Формат нового ключа (§Д2): mgw_&lt;id8&gt;_&lt;секрет&gt;. Метка mgw_&lt;id8&gt; видна
-    /// в списке и на диске, секрет — только в ответе на выпуск; 48 бит секрета в список
-    /// не утекают. Ключи старого формата — чистый base64url, у них метки нет.
+    /// в списке и на диске, секрет — только в ответе на выпуск; секрет в список не утекает (id — 32 бита, не секрет). Ключи старого формата — чистый base64url, у них метки нет.
     /// </summary>
     public const string KeyPrefixMarker = "mgw_";
 
@@ -136,8 +136,9 @@ public sealed class InstallationStore
     // Кеш попаданий «хеш → запись»: SHA-256 короткий, но скан инсталляций на каждом
     // запросе шлюза не нужен. Промахи НЕ кешируются: перебор случайных ключей по
     // публичной ручке растит словарь без предела (блокер боя Б2), а экономит кеш
-    // промаха только линейный скан короткого списка. Инвалидируется ЛЮБОЙ записью;
-    // решение всё равно проверяет Revoked на живой записи под замком.
+    // промаха только линейный скан короткого списка. Очищается при выпуске и отзыве;
+    // UpdateLimits не очищает — кеш держит ссылку на живую запись, правка лимитов видна
+    // сразу. Решение всё равно проверяет Revoked на живой записи под замком.
     private readonly Dictionary<string, AuthCacheEntry> _authCache = new();
 
     // Шов для тестов: размер кеша и число сканов — внешне неотличимы от результата
@@ -154,6 +155,7 @@ public sealed class InstallationStore
     }
 
     private int _authScans;
+    private readonly TimeProvider _time;
 
     public InstallationStore(IConfiguration config, ILogger<InstallationStore>? logger = null)
         : this(DataDirOf(config), logger)
@@ -162,7 +164,14 @@ public sealed class InstallationStore
 
     // Отдельный конструктор по каталогу: юнит-тесты не поднимают конфигурацию
     public InstallationStore(string dataDir, ILogger<InstallationStore>? logger = null)
+        : this(dataDir, TimeProvider.System, logger)
     {
+    }
+
+    // Шов времени для тестов TTL кеша (DI internal-конструктор не видит)
+    internal InstallationStore(string dataDir, TimeProvider time, ILogger<InstallationStore>? logger = null)
+    {
+        _time = time;
         _logger = logger;
         _filePath = Path.Combine(dataDir, FileName);
         _installations = JsonFileStore.Load<List<Installation>>(_filePath, JsonOptions, logger) ?? [];
@@ -254,6 +263,8 @@ public sealed class InstallationStore
             if (installation is null) return null;
 
             installation.Limits = limits;
+            // Сброс кеша не нужен: он держит ссылку на ту же живую запись из _installations,
+            // поэтому Authenticate (копия через Clone) сразу видит новые лимиты и отзыв
             Save();
             return Clone(installation);
         }
@@ -272,8 +283,8 @@ public sealed class InstallationStore
 
         lock (_lock)
         {
-            if (_authCache.TryGetValue(cacheKey, out var cached) && cached.ExpiresAt > DateTime.UtcNow)
-                return cached.Installation is { Revoked: false } inst ? Clone(inst) : null;
+            if (_authCache.TryGetValue(cacheKey, out var cached) && cached.ExpiresAt > _time.GetUtcNow().UtcDateTime)
+                return cached.Installation.Revoked ? null : Clone(cached.Installation);
 
             _authScans++;
             Installation? match = null;
@@ -292,7 +303,7 @@ public sealed class InstallationStore
             // Промах в кеш не идёт: перебор случайных ключей растит словарь без предела,
             // а экономия — только линейный скан короткого списка инсталляций
             if (match is not null)
-                _authCache[cacheKey] = new AuthCacheEntry(match, DateTime.UtcNow + AuthCacheTtl);
+                _authCache[cacheKey] = new AuthCacheEntry(match, _time.GetUtcNow().UtcDateTime + AuthCacheTtl);
             return match is null ? null : Clone(match);
         }
     }
@@ -313,7 +324,7 @@ public sealed class InstallationStore
         return true;
     }
 
-    private readonly record struct AuthCacheEntry(Installation? Installation, DateTime ExpiresAt);
+    private readonly record struct AuthCacheEntry(Installation Installation, DateTime ExpiresAt);
 
     // Копия записи: стор — единственный писатель, наружу уезжает снимок
     private static Installation Clone(Installation i) => new()

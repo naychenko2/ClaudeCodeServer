@@ -11,6 +11,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { ToastStack, type ToastItem } from '../NotificationToasts';
+import { Z } from '../../lib/design';
 
 vi.mock('../../features/notifications/NotificationAvatar', () => ({
   NotificationAvatar: ({ kind }: { kind: string }) => createElement('i', { 'data-avatar': kind }),
@@ -46,6 +47,18 @@ const styleOf = (markup: string, key: string): string => {
 
 describe('тост-слой не блокирует интерфейс', () => {
   const markup = render([cliUpdate]);
+
+  // Продуктовое решение Андрея (хвост 8be04edb): тост виден поверх полноэкранной
+  // модалки. Полноэкранный диалог (Modal size="fullscreen") и мобильная шторка
+  // (MobileSheet) сидят на Z.modal; поповеры модалок — Z.modal + 1. Мутация «вернуть
+  // прежний слой» (Z.modal + 10 или Z.modal) → красный по первому же сравнению.
+  it('слой стека тостов выше полноэкранной модалки и её поповеров', () => {
+    const style = styleOf(markup, 'toast-layer');
+    const z = Number(/z-index:(\d+)/.exec(style)?.[1] ?? NaN);
+    expect(z, `z-index слоя тостов ${z}, style="${style}"`).toBe(Z.toast);
+    expect(z).toBeGreaterThan(Z.modal);      // полноэкранная модалка / шторка
+    expect(z).toBeGreaterThan(Z.modal + 1);  // поповеры модалок
+  });
 
   it('слой не принимает клики: нажатие в его поле проходит к интерфейсу под ним', () => {
     expect(styleOf(markup, 'toast-layer')).toContain('pointer-events:none');

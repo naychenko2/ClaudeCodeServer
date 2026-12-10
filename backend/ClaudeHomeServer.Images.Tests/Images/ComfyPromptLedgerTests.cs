@@ -224,6 +224,115 @@ public class ComfyPromptLedgerTests
         ledger.TryGet(Prompt, out _).Should().BeTrue("запись осталась в реестре после гонки");
     }
 
+    // ─── Контракт журнала: started — ровно один, и не позже finished (хвосты К15 п.2-4) ───
+
+    private static (ComfyPromptLedger Ledger, string[] Lines) RunJournal(Action<ComfyPromptLedger> act)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ccs-ledger-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var time = new ManualTime();
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DataPath"] = Path.Combine(dir, "projects.json"),
+            }).Build();
+            var history = new ComfyRunHistory(EmptyServices.Instance, time, config,
+                NullLogger<ComfyRunHistory>.Instance);
+            var ledger = new ComfyPromptLedger(time, history);
+            act(ledger);
+            var file = Path.Combine(dir, ComfyRunHistory.DirName,
+                time.GetUtcNow().UtcDateTime.ToString("yyyy-MM-dd") + ".jsonl");
+            return (ledger, File.ReadAllLines(file));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public void MarkStarted_Повторно_ПишетОдноStartedВЖурнал()
+    {
+        var (_, lines) = RunJournal(l =>
+        {
+            l.Register(Prompt, Origin(), 42);
+            l.MarkStarted(Prompt);
+            l.MarkStarted(Prompt);
+            l.MarkStarted(Prompt);
+        });
+        lines.Count(x => x.Contains("\"t\":\"started\"")).Should().Be(1);
+    }
+
+    [Fact]
+    public void MarkStarted_ПослеComplete_StartedВЖурналНеПишется()
+    {
+        var (_, lines) = RunJournal(l =>
+        {
+            l.Register(Prompt, Origin(), 42);
+            l.Complete(Prompt, "completed", 1, error: null);
+            l.MarkStarted(Prompt);
+        });
+        lines.Any(x => x.Contains("\"t\":\"started\"")).Should().BeFalse("старт после finished не пишется");
+    }
+
+    // Стресс: параллельные MarkStarted и Complete — started (если есть) всегда раньше finished
+    [Fact]
+    public void MarkStartedИComplete_Параллельно_StartedНеПозжеFinished()
+    {
+        for (var round = 0; round < 50; round++)
+        {
+            var (_, lines) = RunJournal(l =>
+            {
+                l.Register(Prompt, Origin(), 42);
+                var gate = new ManualResetEventSlim();
+                var a = Task.Run(() => { gate.Wait(); l.MarkStarted(Prompt); });
+                var b = Task.Run(() => { gate.Wait(); l.Complete(Prompt, "completed", 1, error: null); });
+                gate.Set();
+                Task.WaitAll(a, b);
+            });
+            var started = Array.FindIndex(lines, x => x.Contains("\"t\":\"started\""));
+            var finished = Array.FindIndex(lines, x => x.Contains("\"t\":\"finished\""));
+            finished.Should().BeGreaterThanOrEqualTo(0);
+            if (started >= 0) started.Should().BeLessThan(finished, "started не идёт в журнале после finished");
+        }
+    }
+
+    // Хвост 4: повторная регистрация без origin по ЗАВЕРШЁННОЙ задаче шлюза (кольцо _recent) не обходит
+    // гашение промпта. Ветка по активной записи (_active) здесь не доказывается: окно гонки между
+    // словарями детерминированно не воспроизводится, ветка покрыта только чтением кода
+    [Fact]
+    public void Register_БезOriginПоЗавершённойЗадачеШлюза_КольцоПромптНеПопадаетВЖурнал()
+    {
+        var gw = new LocalJobOrigin("gw:inst-1", null, "image", "generate", Heavy: false,
+            Source: LocalJobOrigin.SourceMediaGateway, SourceJobId: "job-1");
+        var (_, lines) = RunJournal(l =>
+        {
+            l.Register(Prompt, gw, 42, new LocalRunDetails("m", "секретный промпт"));
+            l.Complete(Prompt, "completed", 1, error: null);
+            // Новая постановка без origin: origin восстанавливается из кольца, промпт гасится
+            l.Register(Prompt, null, 42, new LocalRunDetails("m", "секретный промпт"));
+        });
+        foreach (var line in lines.Where(x => x.Contains("\"t\":\"enqueued\"")))
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(line);
+            doc.RootElement.GetProperty("prompt").GetString().Should().BeNullOrEmpty();
+        }
+    }
+
+    [Fact]
+    public void Register_ПовторнаяРегистрацияБезOriginПоАктивной_ЗаписьНеЗатирается()
+    {
+        var gw = new LocalJobOrigin("gw:inst-1", null, "image", "generate", Heavy: false,
+            Source: LocalJobOrigin.SourceMediaGateway, SourceJobId: "job-1");
+        var ledger = new ComfyPromptLedger(new ManualTime());
+        ledger.Register(Prompt, gw, 42, new LocalRunDetails("m", "p"));
+        ledger.Register(Prompt, null, 42, new LocalRunDetails("m", "p"));
+        ledger.TryGet(Prompt, out var record).Should().BeTrue();
+        record!.Origin.Should().Be(gw);
+        record.Details!.Prompt.Should().BeEmpty();
+    }
+
     // ─── Кольцо завершённых: чистка старше часа ───────────────────────────────
 
     [Fact]

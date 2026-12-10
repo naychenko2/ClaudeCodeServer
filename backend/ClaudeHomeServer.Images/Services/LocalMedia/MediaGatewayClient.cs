@@ -89,6 +89,8 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
     private static readonly JsonSerializerOptions RequestJsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        // Null-поля не шлём: шлюз старой версии отвергает неизвестное поле (mediaType) по белому списку
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
     };
 
     // GET /v1/health — живость стенда и версия протокола

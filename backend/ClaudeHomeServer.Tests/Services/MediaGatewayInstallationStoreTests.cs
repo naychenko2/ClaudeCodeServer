@@ -120,6 +120,30 @@ public class MediaGatewayInstallationStoreTests : IDisposable
         store.AuthScanCountForTests.Should().Be(1);
     }
 
+    private sealed class ManualTime : TimeProvider
+    {
+        private DateTimeOffset _now = new(2026, 12, 10, 0, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan by) => _now += by;
+    }
+
+    [Fact]
+    public void КешАутентификации_ИстекаетПоTtl_ИСканируетсяЗаново()
+    {
+        var time = new ManualTime();
+        var store = new InstallationStore(_dir, time);
+        var (_, key) = store.Issue("стенд");
+
+        store.Authenticate(key).Should().NotBeNull();
+        time.Advance(TimeSpan.FromSeconds(29));
+        store.Authenticate(key).Should().NotBeNull();
+        store.AuthScanCountForTests.Should().Be(1); // ещё из кеша
+
+        time.Advance(TimeSpan.FromSeconds(2)); // 31 с — кеш истёк
+        store.Authenticate(key).Should().NotBeNull();
+        store.AuthScanCountForTests.Should().Be(2);
+    }
+
     // Ключ старого формата (выдан до §Д2): в записи нет метки, KeyHash — SHA-256 всего
     // ключа. На бою так выдан ключ rr-selectel; фолбэк вторым сканом обязан его
     // аутентифицировать, иначе переход на метки молча отключил бы арендатора уже на проде.
@@ -215,5 +239,49 @@ public class MediaGatewayInstallationStoreTests : IDisposable
         var reloaded = new InstallationStore(_dir).Snapshot().Single();
         reloaded.Limits.MaxRequestsPerMinute.Should().Be(42);
         reloaded.Limits.AllowedKinds.Should().Equal(InstallationLimits.KindImage, InstallationLimits.KindVideo);
+    }
+
+    // allowedKinds: null в media-gateway.json — fail-closed: ни один тип не разрешён
+    // (покрыт и Clone при загрузке, и Allows — проверяем итог через Allows)
+    [Fact]
+    public void ЯвныйNullВТипах_НеРазрешаетНиОдногоТипа()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(Path.Combine(_dir, InstallationStore.FileName), """
+            [
+              {
+                "id": "nul-1",
+                "name": "стенд",
+                "keyHash": "abc",
+                "createdAt": "2026-01-01T00:00:00+00:00",
+                "limits": { "maxRequestsPerMinute": 100, "maxConcurrentRequests": 2, "allowedKinds": null }
+              }
+            ]
+            """);
+
+        var limits = new InstallationStore(_dir).Snapshot().Single().Limits;
+
+        limits.Allows(InstallationLimits.KindImage).Should().BeFalse();
+        limits.Allows(InstallationLimits.KindVideo).Should().BeFalse();
+        limits.Allows(InstallationLimits.KindAudio).Should().BeFalse();
+    }
+
+    // Кеш аутентификации держит ссылку на живую запись, поэтому правка лимитов и отзыв видны
+    // сразу без инвалидации; Authenticate при этом отдаёт копию (мутация результата кеш не портит)
+    [Fact]
+    public void ПравкаЛимитов_ВиднаСразуЧерезКеш()
+    {
+        var store = new InstallationStore(_dir);
+        var (installation, key) = store.Issue("стенд");
+        store.Authenticate(key)!.Limits.MaxRequestsPerMinute.Should().Be(InstallationLimits.DefaultMaxRequestsPerMinute);
+
+        store.UpdateLimits(installation.Id, new InstallationLimits
+        {
+            MaxRequestsPerMinute = 7,
+            MaxConcurrentRequests = 1,
+            AllowedKinds = [InstallationLimits.KindImage],
+        });
+
+        store.Authenticate(key)!.Limits.MaxRequestsPerMinute.Should().Be(7);
     }
 }

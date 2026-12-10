@@ -52,6 +52,8 @@ vi.mock('../features/notifications/NotificationAvatar', () => ({
 
 const { NotificationToasts } = await import('../components/NotificationToasts');
 const { showToast } = await import('./toast');
+const { MobileSheet } = await import('../components/ui/MobileSheet');
+const { Z } = await import('./design');
 
 // Мобильная строка тоста несёт data-testid="toast" (тот же ключ, что у десктопной карточки)
 const toastEls = () => Array.from(doc.querySelectorAll('[data-testid="toast"]')) as HTMLElement[];
@@ -95,7 +97,10 @@ describe('toast: правило «один на мобиле»', () => {
     expect(els[0].getAttribute('style') ?? '').toContain('min-height:48px');
   });
 
-  it('ошибка через 5 с (подменённые часы) всё ещё в DOM — уходит только по крестику', async () => {
+  // Ревью f30bc720: ошибка на мобиле жила бессрочно, и её плашка с контролами стояла
+  // поверх футера полноэкранной шторки навсегда. Теперь она живёт 8 с (как на десктопе),
+  // крестик снимает раньше. Мутация «вернуть null для error» → второй кейс краснеет.
+  it('ошибка на мобиле живёт дольше строки (8 с), но гаснет сама — не бессрочно', async () => {
     vi.useFakeTimers();
     await renderToasts();
     await act(async () => { showToast('Отказ', 'сеть отвалилась', 'error'); });
@@ -103,27 +108,92 @@ describe('toast: правило «один на мобиле»', () => {
     // Ошибка — role=alert (озвучка скринридером без ожидания)
     expect(toastEls()[0].getAttribute('role')).toBe('alert');
     await act(async () => { vi.advanceTimersByTime(5000); });
-    // Таймера у ошибки нет: пять секунд прошли, тост висит
-    expect(toastEls().length, 'ошибка не должна уходить по таймеру').toBe(1);
-    // Крестик 40 снимает её
+    // 5 из 8 с прошли — ошибка ещё видна: успеть прочитать
+    expect(toastEls().length, 'ошибка ушла раньше 8 с').toBe(1);
+    await act(async () => { vi.advanceTimersByTime(3000); });
+    expect(toastEls().length, 'ошибка не должна висеть бессрочно').toBe(0);
+  });
+
+  it('крестик 40 снимает ошибку раньше срока', async () => {
+    vi.useFakeTimers();
+    await renderToasts();
+    await act(async () => { showToast('Отказ', 'сеть отвалилась', 'error'); });
+    expect(toastEls().length).toBe(1);
     const x = toastEls()[0].querySelector('button[aria-label="Скрыть уведомление"]')!;
     expect(x.getAttribute('style') ?? '').toContain('width:40px');
     await act(async () => { x.click(); });
     expect(toastEls().length).toBe(0);
   });
 
-  // К6 (аудит 87845a16): мобильный тост стоял на Z.modal + 10 = 1010 — поверх FAB
-  // (Z.dropdown - 1) и шторок (Z.modal), и закреплённое уведомление о новой версии CLI
-  // висело бессрочно. Мутации: вернуть zIndex Z.modal + 10 или `if (sticky) return null`
-  // в autoDismissMs — оба кейса ниже краснеют.
-  it('слой мобильной строки ниже FAB (49) и шторок (1000)', async () => {
+  // Продуктовое решение Андрея (хвост 8be04edb): тост виден поверх полноэкранной
+  // модалки. Мобильная строка стояла на Z.dropdown - 2 = 48 и уходила под шторку
+  // (Z.modal) на все 4 с. К6 же требовал обратного (тост под шторкой) — тогда
+  // закреплённое висело поверх бессрочно; теперь sticky уходит через 4 с
+  // (autoDismissMs), а ошибка — через 8 с, и основание K6 снято. Мутация «вернуть
+  // прежний слой» → красный.
+  it('слой мобильной строки выше модалок (Z.modal) — ступень Z.toast', async () => {
     await renderToasts();
-    await act(async () => { showToast('Слой', 'ниже FAB'); });
+    await act(async () => { showToast('Слой', 'выше шторки'); });
     const style = toastEls()[0].getAttribute('style') ?? '';
     const z = Number(/z-index:(\d+)/.exec(style)?.[1] ?? NaN);
-    expect(z, `z-index тоста ${z}`).toBe(48);
-    expect(z).toBeLessThan(49);      // круг AI: Z.dropdown - 1
-    expect(z).toBeLessThan(1000);    // шторки: Z.modal
+    expect(z, `z-index тоста ${z}`).toBe(Z.toast);
+    expect(z).toBeGreaterThan(Z.modal);      // шторки, в т.ч. панель рельса fillHeight
+    expect(z).toBeGreaterThan(Z.modal + 1);  // поповеры модалок
+  });
+
+  // Инвариант карточки: при открытой полноэкранной шторке тост виден (слой выше)
+  // и не перехватывает клики по шторке вне своей области — строка pointer-events:none,
+  // кликабельны только её контролы. Мутации: вернуть 48 → падает сравнение слоёв;
+  // убрать pointer-events:none / auto у крестика → падают проверки кликов.
+  it('при открытой полноэкранной шторке тост выше её слоя и кликабелен только в своих контролах', async () => {
+    const host = doc.createElement('div');
+    doc.getElementById('root')!.appendChild(host);
+    const sheetRoot = createRoot(host as unknown as HTMLElement);
+    await act(async () => {
+      sheetRoot.render(createElement(MobileSheet, { onClose: () => {}, fillHeight: true, title: 'Файлы', children: 'тело' }));
+    });
+    roots.push({ unmount: () => sheetRoot.unmount() });
+    await renderToasts();
+    await act(async () => { showToast('Файл сохранён', 'готово'); });
+
+    const overlay = doc.querySelector('.cc-overlay') as HTMLElement;
+    const overlayZ = Number(/z-index:(\d+)/.exec(overlay.getAttribute('style') ?? '')?.[1] ?? NaN);
+    expect(overlayZ, 'шторка сидит на Z.modal').toBe(Z.modal);
+
+    const t = toastEls()[0];
+    const z = Number(/z-index:(\d+)/.exec(t.getAttribute('style') ?? '')?.[1] ?? NaN);
+    expect(z, `z-index тоста ${z}, шторки ${overlayZ}`).toBeGreaterThan(overlayZ);
+
+    // Тело не перехватывает клики по шторке (нажатие проходит сквозь тост)
+    expect(t.getAttribute('style') ?? '').toContain('pointer-events:none');
+    const x = t.querySelector('button[aria-label="Скрыть уведомление"]') as HTMLElement;
+    expect(x.getAttribute('style') ?? '').toContain('pointer-events:auto');
+    // Крестик действительно кликабелен: снимает тост
+    await act(async () => { x.click(); });
+    expect(toastEls().length, 'клик по крестику не снял тост').toBe(0);
+  });
+
+  // Проба доработки (ревью f30bc720): на телефоне открыта полноэкранная шторка
+  // («Уведомления»/«Чем отвечает» — обе на MobileSheet), операция падает. Ошибка видна
+  // поверх шторки (продуктовое решение: уведомление должно быть видно), но обязана уйти
+  // по таймеру, а не висеть на футере бессрочно, перехватывая тапы контролами (✕ 40×40,
+  // действие). Мутация «вернуть null для error на мобиле» → красный по финальной проверке.
+  it('MobileSheet + error-тост: ошибка гаснет по таймеру, не блокируя футер шторки', async () => {
+    vi.useFakeTimers();
+    const host = doc.createElement('div');
+    doc.getElementById('root')!.appendChild(host);
+    const sheetRoot = createRoot(host as unknown as HTMLElement);
+    await act(async () => {
+      sheetRoot.render(createElement(MobileSheet, { onClose: () => {}, fillHeight: true, title: 'Уведомления', children: 'тело' }));
+    });
+    roots.push({ unmount: () => sheetRoot.unmount() });
+    await renderToasts();
+    await act(async () => { showToast('Не удалось', 'операция не прошла', 'error'); });
+    expect(toastEls().length, 'ошибка не показалась поверх шторки').toBe(1);
+    await act(async () => { vi.advanceTimersByTime(8000); });
+    expect(toastEls().length, 'бессрочная ошибка висит на футере шторки — тапы перехвачены').toBe(0);
+    // Ушла ошибка, а не шторка: человек продолжает работу в ней
+    expect(doc.querySelector('.cc-overlay')).not.toBeNull();
   });
 
   // Дефект d5b40e33: строка тоста садилась на FAB «+ Новый чат» на хабе (тост y 723…771

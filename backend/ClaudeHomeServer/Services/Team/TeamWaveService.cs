@@ -444,6 +444,17 @@ public class TeamWaveService
             if (t.PlanVersion > 0 && plan.Version < t.PlanVersion)
                 return (false, false, null,
                     $"план версии {plan.Version} устарел: актуальна версия {t.PlanVersion}", false, 0);
+            // S-AP (отрицательный сценарий, уточнение 10.12): гард Э8 ниже держит волну, пока
+            // версия плана НЕ подтверждена человеком (ApprovedPlanVersion > 0, plan.Version
+            // старше). Факт авторизованного Run по точной версии (ApprovedPlanVersion ==
+            // plan.Version) использует и атрибуция решения ниже (автор-человек только по
+            // этому факту + UserCommand). Отдельный гард «явный Approval ⇒ версия должна быть
+            // подтверждена» здесь НЕ ставится: легаси-штаб (ApprovedPlanVersion=0, маршрут
+            // builtin-team подтверждается авто-подтверждением на первом «Запустить») доигрывает
+            // свои волны — гард по явному Approval запёр бы их (производственный баг, падало
+            // 25 тестов TeamWaveServiceTests). Сценарий «новый штаб, план в Confirming» в проде
+            // недостижим для раздачи: предикат WaveStartPendingAfterDecision ложен (шагов ещё
+            // нет), а UserCommand-кнопки мёртвой зоны к Confirming-плану не привязаны.
             if (t.ApprovedPlanVersion > 0 && plan.Version > t.ApprovedPlanVersion)
                 return (false, false, null,
                     $"версия плана {plan.Version} ещё не подтверждена человеком", false, 0);
@@ -528,14 +539,20 @@ public class TeamWaveService
         {
             try
             {
-                // S-AP (уточнение по блокеру): штабной артефакт рождается УЖЕ approved —
-                // «Запустить» на карточке есть решение человека по версии, волна зовётся
-                // после клика и пишет артефакт в той же транзакции. Автор решения выводится
-                // по поводу вызова: UserCommand (явная кнопка человека) → человек (актор
-                // чата-штаба); StateCatchUp (авто-утверждённый добавочный план старого
-                // маршрута, докрут по состоянию) → "auto". pending у штабного артефакта
-                // не ставится никогда.
-                var decisionBy = trigger == TeamWaveTrigger.UserCommand
+                // S-AP (уточнение по блокеру + отрицательный сценарий 10.12): штабной артефакт
+                // рождается УЖЕ approved — «Запустить» на карточке есть решение человека по
+                // версии, волна зовётся после клика и пишет артефакт в той же транзакции.
+                // Автор решения — ФАКТ авторизованного Run по ТОЧНОЙ версии (Э8:
+                // ApprovedPlanVersion == plan.Version ставит RespondTeamPlanAsync(Run)), а не
+                // одно название триггера: гард выше пропустил волну только по авторизованной
+                // версии, поэтому здесь факт + UserCommand (явная кнопка человека) дают
+                // корректную атрибуцию — человек (актор чата-штаба). StateCatchUp
+                // (авто-утверждённый добавочный план старого маршрута, докрут по состоянию) →
+                // "auto". Повтор той же версии находит артефакт по маркеру и НЕ переписывает
+                // сохранённое решение (идемпотентность RecordStaffPlan). pending у штабного
+                // артефакта не ставится никогда.
+                var authorizedRun = team.ApprovedPlanVersion == plan.Version;
+                var decisionBy = authorizedRun && trigger == TeamWaveTrigger.UserCommand
                     ? session.CreatedByUserId ?? ownerId
                     : "auto";
                 var artifact = _tasks.RecordStaffPlan(artifactFeatureId, plan.Id, plan.Version,

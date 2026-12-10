@@ -550,6 +550,46 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
                 "штабной артефакт approved — гейт не запирает шаги своей же волны");
     }
 
+    // S-AP (отрицательный сценарий, уточнение 10.12): после ОДНОГО «Запустить» нет второго
+    // согласования. Версия плана утверждается один раз — на первой волне (факт авторизованного
+    // Run по точной версии: ApprovedPlanVersion == plan.Version, автор — человек). Следующая
+    // волна ТОЙ ЖЕ версии (авто-раздача после закрытия волны 1) доходит до RecordStaffPlan,
+    // но находит артефакт по маркеру и НЕ переписывает решение: артефакт один, автор и время
+    // решения прежние. Мутация «переписать решение при повторе» (сбросить StageDecision в
+    // ветке existing) красит этот тест.
+    [Fact]
+    public async Task ШтабнойПлан_ПослеОдногоRunНетВторогоСогласования()
+    {
+        var (session, epic, plan, _, _) = await MakeFeatureStabAsync("staff-single-approval");
+
+        // «Запустить» — первая волна: артефакт рождается approved, автор — человек.
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        first.Should().NotBeEmpty("волна 1 роздана");
+        var artifact = _tasks.FindStaffPlanArtifact(epic.Id, plan.Id, plan.Version);
+        artifact!.StageDecision!.State.Should().Be(StageDecisionStates.Approved);
+        artifact.StageDecision.By.Should().NotBe("auto", "автор — человек: факт авторизованного Run");
+        var approvedAt = artifact.StageDecision.At;
+
+        // Закрываем волну 1: волна 2 ТОЙ ЖЕ версии раздаётся автоматически
+        // (CloseWaveIfDoneAsync → StartWaveCoreAsync) и доходит до RecordStaffPlan.
+        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
+
+        // Артефакт ОДИН (следующая волна не создала дубль), решение не переписано.
+        var staffArtifacts = _tasks.GetByProject(session.ProjectId!)
+            .Where(t => t.Role == TaskRoles.Plan && t.FeatureId == epic.Id
+                && t.Description?.Contains(TaskManager.StaffPlanMarkerPrefix, StringComparison.Ordinal) == true)
+            .ToList();
+        staffArtifacts.Should().HaveCount(1, "версия плана одна — артефакт один, повтор его не дублирует");
+        var same = _tasks.FindStaffPlanArtifact(epic.Id, plan.Id, plan.Version);
+        same!.Id.Should().Be(artifact.Id);
+        same.StageDecision!.State.Should().Be(StageDecisionStates.Approved);
+        same.StageDecision.By.Should().Be(artifact.StageDecision.By,
+            "автор решения человека не переписан следующей волной той же версии");
+        same.StageDecision.At.Should().Be(approvedAt,
+            "время решения не переписано следующей волной");
+    }
+
     // Доработка B1 (ревью R-B1D1 M1, требование теста): повторный «Запустить» НЕ переподтверждает
     // маршрут — onlyIfUnconfirmed держит первое подтверждение (ConfirmedAt не двигается, шаблон
     // тот же). Легаси-штаб (эпик, созданный до правки, без маршрута) получает маршрут на первом
@@ -1673,6 +1713,15 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
             """;
         var (plan, reason) = await _sessions.CreateTeamPlanAsync(session.Id, "Экспорт задач в CSV", UserId);
         reason.Should().BeNull();
+        // Фикстура эмулирует «Запустить» по плану: факт авторизованного Run по версии
+        // (ApprovedPlanVersion) — гард S-AP и атрибуция решения опираются на этот факт.
+        // Без него вторая волна (авто-раздача после закрытия первой, когда маршрут уже
+        // подтверждён) была бы заперта гардом «версия не подтверждена человеком».
+        ((ITeamRunState)_sessions).WithTeamState(session.Id, t =>
+        {
+            t.ApprovedPlanVersion = plan!.Version;
+            return true;
+        });
         var running = _sessions.GetById(session.Id)!;
         running.Status = SessionStatus.Working;
         return (running, epic, plan!, backend, frontend);

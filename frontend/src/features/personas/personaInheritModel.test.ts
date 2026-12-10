@@ -6,6 +6,7 @@ import {
   type TierKey,
   accessDiff,
   accessMode,
+  ownTierCount,
   toInherited,
   toggleToolKey,
   wizardAccessFields,
@@ -87,25 +88,27 @@ describe('tierCellView — ячейка матрицы: своё / унасле�
   const TOPIC_MATRIX: TierCell = {
     tierStrong: 'preset:topic-strong', tierMedium: 'model-m', tierWeak: 'local',
   };
+  // У матрицы специальности effort-ячеек нет — усилие пусто везде
+  const NO_EFFORT = { value: null, inherited: false };
 
   it('своя ячейка персоны — своё (inherited=false)', () => {
     expect(tierCellView({ tierStrong: 'my-model' }, TOPIC_MATRIX, 'tierStrong'))
-      .toEqual({ value: 'my-model', inherited: false });
+      .toEqual({ value: 'my-model', inherited: false, effort: NO_EFFORT });
   });
 
   // Пустая ячейка — null и '' и отсутствие поля: все три форма — «своего нет».
   it('пустая ячейка показывает значение специальности как унаследованное', () => {
     expect(tierCellView({ tierStrong: null }, TOPIC_MATRIX, 'tierStrong'))
-      .toEqual({ value: 'preset:topic-strong', inherited: true });
+      .toEqual({ value: 'preset:topic-strong', inherited: true, effort: NO_EFFORT });
     expect(tierCellView({ tierMedium: '' }, TOPIC_MATRIX, 'tierMedium'))
-      .toEqual({ value: 'model-m', inherited: true });
+      .toEqual({ value: 'model-m', inherited: true, effort: NO_EFFORT });
     expect(tierCellView({}, TOPIC_MATRIX, 'tierWeak'))
-      .toEqual({ value: 'local', inherited: true });
+      .toEqual({ value: 'local', inherited: true, effort: NO_EFFORT });
   });
 
   it('у специальности значения нет — пусто и не «унаследованное»', () => {
     expect(tierCellView({ tierStrong: null }, null, 'tierStrong'))
-      .toEqual({ value: null, inherited: false });
+      .toEqual({ value: null, inherited: false, effort: NO_EFFORT });
   });
 
   // Каждый уровень независим (как резолв бэка по узкой матрице): унаследованный
@@ -115,8 +118,62 @@ describe('tierCellView — ячейка матрицы: своё / унасле�
       tierStrong: 'preset:topic-strong', tierMedium: 'model-m', tierWeak: 'local',
     };
     for (const tier of TIER_KEYS) {
-      expect(tierCellView({}, TOPIC_MATRIX, tier)).toEqual({ value: expected[tier], inherited: true });
+      expect(tierCellView({}, TOPIC_MATRIX, tier)).toEqual({ value: expected[tier], inherited: true, effort: NO_EFFORT });
     }
+  });
+});
+
+describe('наследование усилия ячейки — своё / от специальности / пусто', () => {
+  // Запись специальности с effort-ячейками (пара «модель + усилие»)
+  const SPEC: TierCell = {
+    tierStrong: 'model-s', tierMedium: 'model-m', tierWeak: null,
+    effortStrong: 'high', effortMedium: 'medium', effortWeak: null,
+  };
+
+  it('своё усилие персоны — своё (inherited=false)', () => {
+    expect(tierCellView({ effortMedium: 'low' }, SPEC, 'tierMedium').effort)
+      .toEqual({ value: 'low', inherited: false });
+  });
+
+  it('пустая ячейка персоны берёт усилие специальности как унаследованное', () => {
+    expect(tierCellView({ tierMedium: '' }, SPEC, 'tierMedium').effort)
+      .toEqual({ value: 'medium', inherited: true });
+    expect(tierCellView({}, SPEC, 'tierStrong').effort)
+      .toEqual({ value: 'high', inherited: true });
+  });
+
+  it('пусто и у персоны, и у специальности — value null, не «унаследованное»', () => {
+    expect(tierCellView({ tierWeak: null }, SPEC, 'tierWeak').effort)
+      .toEqual({ value: null, inherited: false });
+    expect(tierCellView({}, null, 'tierStrong').effort)
+      .toEqual({ value: null, inherited: false });
+  });
+
+  // Модель и усилие — независимые состояния ячейки: у персоны своя модель,
+  // а усилие — от специальности.
+  it('модель своя + усилие от специальности резолвятся независимо', () => {
+    expect(tierCellView({ tierMedium: 'my-model', effortMedium: null }, SPEC, 'tierMedium'))
+      .toEqual({ value: 'my-model', inherited: false, effort: { value: 'medium', inherited: true } });
+  });
+
+  // Каждый уровень независим и по усилию: унаследованный strong не делает medium своим.
+  it('усилие каждого уровня резолвится независимо', () => {
+    const expected: Record<TierKey, { value: string | null; inherited: boolean }> = {
+      tierStrong: { value: 'high', inherited: true },
+      tierMedium: { value: 'medium', inherited: true },
+      tierWeak: { value: null, inherited: false },
+    };
+    for (const tier of TIER_KEYS) {
+      expect(tierCellView({}, SPEC, tier).effort).toEqual(expected[tier]);
+    }
+  });
+});
+
+describe('ownTierCount — ячейка своя, если задана модель ИЛИ усилие', () => {
+  it('считает ячейку своей по усилию без модели', () => {
+    expect(ownTierCount({ effortStrong: 'high' })).toBe(1);
+    expect(ownTierCount({ tierStrong: 'a', effortStrong: 'high' })).toBe(1);
+    expect(ownTierCount({ tierStrong: 'a', tierMedium: '', effortWeak: 'low' })).toBe(2);
   });
 });
 

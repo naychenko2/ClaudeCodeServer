@@ -92,15 +92,33 @@ export function wizardAccessFields(
 // ── Ячейки матрицы моделей ───────────────────────────────────────────────────────────
 
 // Ячейка матрицы (персона или шаблон специальности): значение — id модели или
-// "preset:{id}"; пустая (null/''/нет поля) — своего значения нет.
+// "preset:{id}"; пустая (null/''/нет поля) — своего значения нет. Пара «модель +
+// усилие» в ячейке тира: effortStrong/… — усилие того же уровня.
 export interface TierCell {
   tierStrong?: string | null;
   tierMedium?: string | null;
   tierWeak?: string | null;
+  effortStrong?: string | null;
+  effortMedium?: string | null;
+  effortWeak?: string | null;
 }
 
 export type TierKey = 'tierStrong' | 'tierMedium' | 'tierWeak';
 export const TIER_KEYS: readonly TierKey[] = ['tierStrong', 'tierMedium', 'tierWeak'];
+
+// Ключ усилия того же уровня, что и ключ модели ячейки
+export type EffortKey = 'effortStrong' | 'effortMedium' | 'effortWeak';
+const EFFORT_KEY_OF_TIER: Record<TierKey, EffortKey> = {
+  tierStrong: 'effortStrong', tierMedium: 'effortMedium', tierWeak: 'effortWeak',
+};
+
+export interface EffortCellView {
+  // Эффективное усилие: своё или от специальности; null — не задано нигде
+  // (дальше цепочка шире: «Усилие по умолчанию» персоны, дефолт CLI)
+  value: string | null;
+  // true — показанное не своё: значение ячейки специальности
+  inherited: boolean;
+}
 
 export interface TierCellView {
   // Что показать; null — значения нет ни у персоны, ни у специальности: цепочка
@@ -108,16 +126,36 @@ export interface TierCellView {
   value: string | null;
   // true — показанное не своё: серым, со ссылкой на роль (§2 «Форма персоны»).
   inherited: boolean;
+  // Усилие того же уровня: то же правило, но независимо от модели — у ячейки
+  // может быть своя модель и унаследованное усилие (и наоборот)
+  effort: EffortCellView;
+}
+
+// View усилия ячейки: своё значение персоны — «своё» (inherited=false); пустая
+// ячейка показывает значение специальности как унаследованное. Пусто везде —
+// value null, inherited false.
+export function effortCellView(personaCell: TierCell, specialtyCell: TierCell | null | undefined, tier: TierKey): EffortCellView {
+  const key = EFFORT_KEY_OF_TIER[tier];
+  const own = personaCell[key];
+  if (own) return { value: own, inherited: false };
+  const inheritedValue = specialtyCell?.[key] ?? null;
+  return { value: inheritedValue, inherited: inheritedValue !== null };
 }
 
 // View одной ячейки: своё значение персоны — «своё» (inherited=false); пустая ячейка
 // показывает значение специальности как унаследованное (inherited=true). Каждый
 // уровень независим: унаследованный strong не делает medium своей ячейкой.
+// Усилие резолвится по тому же правилу, но своей долей view.
 export function tierCellView(personaCell: TierCell, specialtyCell: TierCell | null | undefined, tier: TierKey): TierCellView {
+  // Пустая ячейка — null, '' и отсутствие поля: все три форма — «своего нет»
   const own = personaCell[tier];
-  if (own) return { value: own, inherited: false };
-  const inheritedValue = specialtyCell?.[tier] ?? null;
-  return { value: inheritedValue, inherited: inheritedValue !== null };
+  const hasOwn = !!own;
+  const inheritedValue = hasOwn ? null : (specialtyCell?.[tier] ?? null);
+  return {
+    value: hasOwn ? own : inheritedValue,
+    inherited: !hasOwn && inheritedValue !== null,
+    effort: effortCellView(personaCell, specialtyCell, tier),
+  };
 }
 
 // ── Отличия своих прав от прав специальности ─────────────────────────────────────────
@@ -203,9 +241,10 @@ export function takeReturn(pending: boolean): { pending: false; apply: boolean }
   return { pending: false, apply: pending };
 }
 
-// Сколько из трёх ячеек уровней заданы самой персоной («своё · N из 3»)
+// Сколько из трёх ячеек уровней заданы самой персоной («своё · N из 3»): ячейка
+// своя, если задана модель ИЛИ усилие — пара «модель + усилие» одна
 export function ownTierCount(cells: TierCell): number {
-  return TIER_KEYS.filter(k => !!cells[k]).length;
+  return TIER_KEYS.filter(k => !!(cells[k] || cells[EFFORT_KEY_OF_TIER[k]])).length;
 }
 
 // Захват права на отправку сброса уровней: пока флаг поднят, вторая отправка не уходит.
@@ -224,9 +263,10 @@ export function tiersModeAction(target: 'own' | 'inherited', ownNow: boolean, ow
   return ownCount > 0 ? 'confirm' : 'close';
 }
 
-// Ячейки после сброса: все три пусты (данные для PUT и для формы).
+// Ячейки после сброса: все три пусты, вместе с усилием — сброс снимает пару
+// «модель + усилие» целиком (данные для PUT и для формы).
 export function clearedTiers(): Required<TierCell> {
-  return { tierStrong: '', tierMedium: '', tierWeak: '' };
+  return { tierStrong: '', tierMedium: '', tierWeak: '', effortStrong: '', effortMedium: '', effortWeak: '' };
 }
 
 // ── Исход сброса уровней (F28) ────────────────────────────────────────────────────────

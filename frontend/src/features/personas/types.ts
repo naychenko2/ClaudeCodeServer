@@ -111,6 +111,11 @@ export interface Persona {
   tierStrong?: string | null;
   tierMedium?: string | null;
   tierWeak?: string | null;
+  // Свои усилия по уровням (пара «модель + усилие» в ячейке тира); пусто —
+  // наследуется: ячейка специальности → «Усилие по умолчанию» персоны → дефолт CLI
+  effortStrong?: string | null;
+  effortMedium?: string | null;
+  effortWeak?: string | null;
   effort?: string;
   scope: PersonaScope;
   projectId?: string;         // задан только у проектной зоны
@@ -306,6 +311,11 @@ export interface CreatePersonaDto {
   model?: string;
   // Уровень модели персоны: '' = сбросить, undefined — не менять/не задавать
   modelTier?: ModelTierValue | '';
+  // Свои усилия по уровням (пара «модель + усилие» в ячейке тира); '' = сбросить
+  // ячейку к наследованию, undefined — не менять
+  effortStrong?: string;
+  effortMedium?: string;
+  effortWeak?: string;
   effort?: string;
   scope?: PersonaScope;
   projectId?: string;

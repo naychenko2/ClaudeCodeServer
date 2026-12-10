@@ -50,6 +50,10 @@ describe('ownTierCount', () => {
     expect(ownTierCount({ tierStrong: 'a', tierMedium: '', tierWeak: null })).toBe(1);
     expect(ownTierCount({ tierStrong: 'a', tierMedium: 'b', tierWeak: 'c' })).toBe(3);
   });
+  it('ячейка своя, если задана модель ИЛИ усилие', () => {
+    expect(ownTierCount({ effortMedium: 'medium' })).toBe(1);
+    expect(ownTierCount({ tierMedium: 'b', effortMedium: 'medium' })).toBe(1);
+  });
 });
 
 describe('PersonaModelsGroup (F28)', () => {
@@ -113,8 +117,11 @@ describe('логика переключения группы «Модели» (F
     expect(tiersModeAction('own', true, 1, false)).toBe('ignore');
   });
 
-  it('«Сбросить» очищает ячейку — данные для PUT и формы пустые', () => {
-    expect(clearedTiers()).toEqual({ tierStrong: '', tierMedium: '', tierWeak: '' });
+  it('«Сбросить» очищает ячейку — данные для PUT и формы пустые, вместе с усилием', () => {
+    expect(clearedTiers()).toEqual({
+      tierStrong: '', tierMedium: '', tierWeak: '',
+      effortStrong: '', effortMedium: '', effortWeak: '',
+    });
     expect(ownTierCount(clearedTiers())).toBe(0);
   });
 });

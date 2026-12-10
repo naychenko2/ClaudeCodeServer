@@ -8,11 +8,11 @@ import { PersonaVoicePicker } from './PersonaVoicePicker';
 import { ReturnInheritDialog, SwitchSpecialtyInheritDialog, SwitchSpecialtyOwnDialog } from './PersonaInheritDialogs';
 import { PersonaAccessGroup } from './PersonaAccessGroup';
 import { PersonaModelsGroup } from './PersonaModelsGroup';
-import { accessDiff, accessMode as readAccessMode, describeAccessDiff, describeAccessGroup, claimTierReset, clearedTiers, ownTierCount, settleTierReset, takeReturn, tiersModeAction, tierCellView, toInherited, toOwn, type AccessGroup, type TierKey, type TierResetOutcome } from './personaInheritModel';
+import { accessDiff, accessMode as readAccessMode, describeAccessDiff, describeAccessGroup, claimTierReset, clearedTiers, effortCellView, ownTierCount, settleTierReset, takeReturn, tiersModeAction, tierCellView, toInherited, toOwn, type AccessGroup, type TierKey, type TierResetOutcome } from './personaInheritModel';
 import { createVoicePayload } from './voicePayload';
 import { PersonaPromptTab, SECTIONS_RESET_TEXT, SECTIONS_RESET_TITLE, sectionsResetNeedsConfirm } from './PersonaPromptTab';
 import { applySections, emptyState, hasOverLimit, toOverrides, type PromptSectionsState } from './promptSectionsModel';
- import { Field, FieldLabel, TextField, TextArea, Toggle, Button, SegmentedControl, Select, Menu, MenuItem, Notice, WaitingIndicator, ConfirmDialog } from '../../components/ui';
+ import { Field, FieldLabel, TextField, TextArea, Toggle, Button, SegmentedControl, Select, Menu, MenuItem, Notice, WaitingIndicator, ConfirmDialog, EffortPicker } from '../../components/ui';
 import { useAiJob, runAiJob, resetAiJob } from '../../lib/aiJobStore';
 import { ImageGenNote, isImageGenQueued } from '../../components/ImageGenNote';
 import { PillSwitch } from '../../components/Toolbar';
@@ -25,7 +25,7 @@ import {
 } from '../../lib/presets';
 import { useTaskPreview } from '../tasks/useTaskPreview';
 import { effectiveSpecialtyRecord } from '../../lib/specialties';
-import { effortsForProvider } from '../../lib/effort';
+import { effortLabel, effortsForProvider } from '../../lib/effort';
 import { AGENT_COLORS, agentDotColor } from '../../components/AgentSelector';
 import { bumpPersonas } from '../../lib/personas';
 import { C, FONT, FS, R, SHADOW, SP } from '../../lib/design';
@@ -234,6 +234,11 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
   const [tierStrong, setTierStrong] = useState(persona?.tierStrong ?? '');
   const [tierMedium, setTierMedium] = useState(persona?.tierMedium ?? '');
   const [tierWeak, setTierWeak] = useState(persona?.tierWeak ?? '');
+  // Свои усилия по уровням (пара «модель + усилие» в ячейке тира); пусто —
+  // наследуется: ячейка специальности → «Усилие по умолчанию» персоны → дефолт CLI
+  const [effortStrong, setEffortStrong] = useState(persona?.effortStrong ?? '');
+  const [effortMedium, setEffortMedium] = useState(persona?.effortMedium ?? '');
+  const [effortWeak, setEffortWeak] = useState(persona?.effortWeak ?? '');
   // Точечный сброс уровней персоны (план model-settings-reset.md, шаг 3) — отдельный
   // busy от общего сохранения формы, бьёт сразу PUT'ом, не дожидаясь кнопки «Сохранить»
   const [tiersResetBusy, setTiersResetBusy] = useState(false);
@@ -464,6 +469,43 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
     else if (t === 'medium') setTierMedium(v);
     else setTierWeak(v);
   };
+  // Ячейка усилия того же уровня: значение и установщик по ключу уровня
+  const effortCell = (t: ModelTierKey): string =>
+    t === 'strong' ? effortStrong : t === 'medium' ? effortMedium : effortWeak;
+  const setEffortCell = (t: ModelTierKey, v: string) => {
+    if (t === 'strong') setEffortStrong(v);
+    else if (t === 'medium') setEffortMedium(v);
+    else setEffortWeak(v);
+  };
+
+  // Действующая запись специальности формы — источник наследования effort-ячеек.
+  // Волна 4 убрала owner/user-слои — действующая запись живёт в одном global-слое;
+  // defaultSpecialty — на нём же. effectiveSpecialtyRecord оставлен ради совместимости
+  // сигнатуры в lib/specialties.ts, второй аргумент передаём тем же слоем.
+  const specRec = specialty !== 'none' && specSettings
+    ? effectiveSpecialtyRecord(specSettings.global, specSettings.global, specialty) : null;
+
+  // View усилия ячейки тира: своё / от специальности / пусто — независимо от модели
+  const effortView = (t: ModelTierKey) =>
+    effortCellView(
+      { tierStrong, tierMedium, tierWeak, effortStrong, effortMedium, effortWeak },
+      specRec, TIER_KEY[t],
+    );
+  // Подпись пустого состояния триггера усилия: унаследовано от специальности —
+  // «Средний · спец.», иначе «По умолчанию»
+  const effortInheritedLabel = (t: ModelTierKey): string => {
+    const v = effortView(t);
+    return v.value && v.inherited ? `${effortLabel(v.value)} · спец.` : 'По умолчанию';
+  };
+  // Пояснение стартовой опции меню («Как у специальности»): откуда возьмётся усилие
+  const effortInheritHint = (t: ModelTierKey): string | undefined => {
+    if (specialty === 'none') return 'Как решит персона или сам CLI';
+    const specEffort = t === 'strong' ? specRec?.effortStrong
+      : t === 'medium' ? specRec?.effortMedium : specRec?.effortWeak;
+    return specEffort
+      ? `Возьмётся из ячейки «${specialtyLabel(specialtyCatalog, specialty)}»`
+      : 'У роли усилие не задано — сработает «Усилие по умолчанию»';
+  };
 
   // Подсказки пустых ячеек уровней — из preview-резолва по специальности, выбранной
   // в форме сейчас (не по сохранённой персоне). Без специальности превью не зовём:
@@ -490,14 +532,8 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
     }
     const cellOfRec = (r: { tierStrong?: string | null; tierMedium?: string | null; tierWeak?: string | null } | null | undefined) =>
       (t === 'strong' ? r?.tierStrong : t === 'medium' ? r?.tierMedium : r?.tierWeak) || '';
-    // Волна 4 убрала owner/user-слои — действующая запись специальности живёт
-    // в одном global-слое; defaultSpecialty — на нём же. effectiveSpecialtyRecord
-    // оставлен ради совместимости сигнатуры в lib/specialties.ts, второй аргумент
-    // передаём тем же слоем (owner-цепочка → global).
-    const rec = specialty !== 'none' && specSettings
-      ? effectiveSpecialtyRecord(specSettings.global, specSettings.global, specialty) : null;
     const defRec = specSettings?.global.defaultSpecialty ?? null;
-    const fromSpec = tierCellView({}, rec, TIER_KEY[t]).value || cellOfRec(defRec);
+    const fromSpec = tierCellView({}, specRec, TIER_KEY[t]).value || cellOfRec(defRec);
     if (fromSpec) return `Как у специальности · ${routeDisplayLabel(fromSpec, presets, chainCtx)}`;
     return tierModels[t] ? `Как у всех · ${modelLabel(tierModels[t])}` : 'Как у всех';
   };
@@ -703,6 +739,7 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
     },
     model, modelTier, effort, scope,
     tierStrong, tierMedium, tierWeak,
+    effortStrong, effortMedium, effortWeak,
     projectId: isProjectZone ? projectId : '',
     sphereId: isSphereZone ? sphereId : '',
     color, greeting: greeting.trim(), memoryEnabled, lightContext, gender,
@@ -736,6 +773,9 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
       tierStrong: persona?.tierStrong ?? '',
       tierMedium: persona?.tierMedium ?? '',
       tierWeak: persona?.tierWeak ?? '',
+      effortStrong: persona?.effortStrong ?? '',
+      effortMedium: persona?.effortMedium ?? '',
+      effortWeak: persona?.effortWeak ?? '',
       effort: persona?.effort ?? '',
       scope: s,
       projectId: s === 'project' ? (persona?.projectId ?? defaultProjectId ?? '') : '',
@@ -808,6 +848,10 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
       tierStrong: isEdit ? (modelFieldsLocked ? undefined : tierStrong) : (tierStrong || undefined),
       tierMedium: isEdit ? (modelFieldsLocked ? undefined : tierMedium) : (tierMedium || undefined),
       tierWeak: isEdit ? (modelFieldsLocked ? undefined : tierWeak) : (tierWeak || undefined),
+      // Свои усилия по уровням — та же схема («»→ сброс ячейки к наследованию)
+      effortStrong: isEdit ? (modelFieldsLocked ? undefined : effortStrong) : (effortStrong || undefined),
+      effortMedium: isEdit ? (modelFieldsLocked ? undefined : effortMedium) : (effortMedium || undefined),
+      effortWeak: isEdit ? (modelFieldsLocked ? undefined : effortWeak) : (effortWeak || undefined),
       effort: isEdit ? (modelFieldsLocked ? undefined : effort) : (effort || undefined),
       scope: zoneFieldsLocked ? undefined : scope,
       projectId: !zoneFieldsLocked && isProjectZone ? projectId : undefined,
@@ -869,7 +913,7 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
   // поэтому «ответ мой» — это «экземпляр ещё жив», а не сравнение id.
   const mountedRef = useMountedRef();
   const resetPersonaTiers = async () => {
-    if (!persona) { setTierStrong(''); setTierMedium(''); setTierWeak(''); setTiersOwn(false); return; }
+    if (!persona) { setTierStrong(''); setTierMedium(''); setTierWeak(''); setEffortStrong(''); setEffortMedium(''); setEffortWeak(''); setTiersOwn(false); return; }
     setTiersResetBusy(true);
     const personaId = persona.id;
     try {
@@ -885,6 +929,9 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
           setTierStrong('');
           setTierMedium('');
           setTierWeak('');
+          setEffortStrong('');
+          setEffortMedium('');
+          setEffortWeak('');
           setTiersOwn(false);
           bumpPersonas();
           invalidateEffectiveLines(); // строки «Сейчас пойдёт» пересчитаются свежим резолвом
@@ -899,7 +946,7 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
   // Переключатель группы «Модели»: «Своё» только открывает ячейки; возврат к специальности
   // стирает заданные ячейки — сначала подтверждение
   const switchTiersMode = (own: boolean) => {
-    const act = tiersModeAction(own ? 'own' : 'inherited', tiersOwn, ownTierCount({ tierStrong, tierMedium, tierWeak }), tiersBusyRef.current);
+    const act = tiersModeAction(own ? 'own' : 'inherited', tiersOwn, ownTierCount({ tierStrong, tierMedium, tierWeak, effortStrong, effortMedium, effortWeak }), tiersBusyRef.current);
     if (act === 'open') setTiersOwn(true);
     else if (act === 'confirm') setPendingTiersInherit(true);
     else if (act === 'close') setTiersOwn(false);
@@ -1472,8 +1519,9 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
             onModeChange={switchTiersMode}
             busy={tiersResetBusy}
             readOnly={modelFieldsLocked}
-            ownCount={ownTierCount({ tierStrong, tierMedium, tierWeak })}
+            ownCount={ownTierCount({ tierStrong, tierMedium, tierWeak, effortStrong, effortMedium, effortWeak })}
             cells={{ strong: tierStrong, medium: tierMedium, weak: tierWeak }}
+            effortCells={{ strong: effortStrong, medium: effortMedium, weak: effortWeak }}
             inheritedLabel={t => {
               const ph = personaCellPlaceholder(t);
               const m = /^Как у (специальности|всех) · (.+)$/.exec(ph);
@@ -1495,8 +1543,21 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
                 />
               );
             }}
+            renderEffortPicker={t => (
+              <EffortPicker
+                value={effortCell(t)}
+                onChange={v => setEffortCell(t, v)}
+                inheritedLabel={effortInheritedLabel(t)}
+                inheritLabel={specialty !== 'none' ? 'Как у специальности' : 'По умолчанию'}
+                inheritHint={effortInheritHint(t)}
+                ariaLabel={`Усилие для уровня «${TIER_TITLE[t]}»`}
+                disabled={modelFieldsLocked || tiersResetBusy}
+                isMobile={isMobile}
+              />
+            )}
             renderPreview={t => <PersonaTierPreview personaId={persona?.id ?? null} tier={t} />}
-            onReset={t => setTierCell(t, '')}
+            onReset={t => { setTierCell(t, ''); setEffortCell(t, ''); }}
+            isMobile={isMobile}
             footer={(
               <div style={{
                 fontFamily: FONT.sans, fontSize: 11.5, color: C.textMuted, lineHeight: 1.45,
@@ -1526,7 +1587,10 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
         </div>
 
         {caps.supportsEffort && (
-          <Field label="Усилие рассуждения" hint="Выше — глубже размышляет, но дольше и дороже.">
+          <Field
+            label="Усилие по умолчанию"
+            hint="Подставится, когда в ячейке уровня усилия нет: для явной модели персоны и пустых ячеек. В ячейке можно задать своё — оно сильнее."
+          >
             <SegmentedControl value={effort}
               options={effortsForProvider(modelProvider(model)).map(o => ({ ...o, disabled: modelFieldsLocked }))}
               onChange={setEffort} columns={3} />

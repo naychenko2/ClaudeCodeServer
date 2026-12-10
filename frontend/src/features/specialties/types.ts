@@ -70,6 +70,11 @@ export interface SpecialtyTemplateSettings {
   tierStrong?: string | null;
   tierMedium?: string | null;
   tierWeak?: string | null;
+  // Усилие по уровням (пара «модель + усилие» в ячейке тира); пустая ячейка —
+  // не задано, персоны-наследники получают «Усилие по умолчанию» персоны
+  effortStrong?: string | null;
+  effortMedium?: string | null;
+  effortWeak?: string | null;
   defaultTier?: ModelTierValue | null;
   // Секции промптов специальности (плана «Секции промптов»): null/[] — слой секций
   // не задаёт, наследование вниз (owner → user → global → дефолт кода).

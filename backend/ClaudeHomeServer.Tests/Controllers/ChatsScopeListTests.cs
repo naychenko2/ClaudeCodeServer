@@ -4,6 +4,7 @@ using System.Text.Json;
 using ClaudeHomeServer.Controllers;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services;
+using ClaudeHomeServer.Services.Access;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
@@ -26,6 +27,7 @@ public class ChatsScopeListTests(TestWebApplicationFactory factory) : IClassFixt
 
     private SessionManager Sessions => factory.Services.GetRequiredService<SessionManager>();
     private UserStore Users => factory.Services.GetRequiredService<UserStore>();
+    private ProjectManager Projects => factory.Services.GetRequiredService<ProjectManager>();
 
     private string OwnerId => Users.FindByUsername(TestWebApplicationFactory.TestUsername)!.Id;
     private string SecondOwnerId => Users.FindByUsername(TestWebApplicationFactory.SecondUsername)!.Id;
@@ -57,8 +59,8 @@ public class ChatsScopeListTests(TestWebApplicationFactory factory) : IClassFixt
     private Task<HttpResponseMessage> GetChatsAsync(HttpClient client, string? scope = null) =>
         client.GetAsync(scope is null ? "/api/chats" : $"/api/chats?scope={scope}");
 
-    private static List<JsonElement> Body(HttpResponseMessage resp) =>
-        JsonSerializer.Deserialize<JsonElement>(resp.Content.ReadAsStringAsync().Result)
+    private static async Task<List<JsonElement>> Body(HttpResponseMessage resp) =>
+        JsonSerializer.Deserialize<JsonElement>(await resp.Content.ReadAsStringAsync())
             .EnumerateArray().ToList();
 
     [Fact]
@@ -72,7 +74,7 @@ public class ChatsScopeListTests(TestWebApplicationFactory factory) : IClassFixt
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
         resp.Headers.Contains(ChatsController.ChatListTruncationHeader).Should().BeFalse(
             "список мал — признак обрезки не ставится");
-        var body = Body(resp);
+        var body = await Body(resp);
 
         var projectChat = body.Should().ContainSingle(s => s.GetProperty("id").GetString() == projectChatId).Subject;
         projectChat.GetProperty("projectId").GetString().Should().Be(projectId);
@@ -97,7 +99,7 @@ public class ChatsScopeListTests(TestWebApplicationFactory factory) : IClassFixt
         {
             var resp = await GetChatsAsync(_client, scope);
             resp.StatusCode.Should().Be(HttpStatusCode.OK);
-            var body = Body(resp);
+            var body = await Body(resp);
             var ids = body.Select(s => s.GetProperty("id").GetString()).ToList();
             ids.Should().Contain(projectlessId, $"scope={scope ?? "(нет)"}: свой чат на месте");
             ids.Should().NotContain(projectChatId, $"scope={scope ?? "(нет)"}: проектный чат не входит");
@@ -123,7 +125,7 @@ public class ChatsScopeListTests(TestWebApplicationFactory factory) : IClassFixt
         {
             var resp = await GetChatsAsync(_client, scope);
             resp.StatusCode.Should().Be(HttpStatusCode.OK);
-            var ids = Body(resp).Select(s => s.GetProperty("id").GetString()).ToList();
+            var ids = (await Body(resp)).Select(s => s.GetProperty("id").GetString()).ToList();
             ids.Should().NotContain(secondProjectlessId, $"scope={scope ?? "(нет)"}: чужой чат не виден");
             ids.Should().NotContain(secondProjectChatId, $"scope={scope ?? "(нет)"}: чужой проектный чат не виден");
             ids.Should().Contain(myProjectlessId, "свои чаты на месте");
@@ -131,9 +133,38 @@ public class ChatsScopeListTests(TestWebApplicationFactory factory) : IClassFixt
 
         // Второй владелец видит только своё — его scope=all симметричен.
         var asSecond = await GetChatsAsync(SecondClient, "all");
-        var secondIds = Body(asSecond).Select(s => s.GetProperty("id").GetString()).ToList();
+        var secondIds = (await Body(asSecond)).Select(s => s.GetProperty("id").GetString()).ToList();
         secondIds.Should().Contain(secondProjectlessId).And.Contain(secondProjectChatId);
         secondIds.Should().NotContain(myProjectlessId, "чужой чат не виден и второму");
+    }
+
+    // Доработка по ревью 5c2dcf77: «чужой не виден» выше проверяет только чужого ВЛАДЕЛЬЦА —
+    // его чаты отсекаются уже по ResolveOwnerId. Здесь второй срез той же утечки: проектный чат,
+    // созданный ДРУГИМ АВТОРОМ в проекте владельца и помеченный приватным (PrivateToUserId —
+    // участник). На GetAllOwnedBy (ChatsController.GetAll, scope=all) он проходит резолв
+    // владельца и утечёт владельцу — отрезает только фильтр VisibleTo у GetAllOwnedVisibleBy
+    // (SessionAccess.CanSee: приватный виден только автору, решение 28.10).
+    // Сид через сервисы (CreateAsync с privateToUserId, как PrivateChatListVisibilityTests):
+    // проверяется отбор списка, а не доступ участника к проекту — рубильник SharedProjects
+    // хосту не нужен, членство оформляется прямой записью ACL.
+    [Fact]
+    public async Task ChuzhoiPrivatnyProektnyChatNeVidenVladelcuPriScopeAll()
+    {
+        var projectId = await CreateProjectAsync(_client, "Проект с приватным чатом участника");
+        Projects.SetMembers(projectId,
+            [new ProjectMember { UserId = SecondOwnerId, Role = ProjectRole.Editor, AddedBy = OwnerId }]);
+        var privateChat = await Sessions.CreateAsync(projectId, ClaudeMode.Auto,
+            name: "Приватный чат участника", createdByUserId: SecondOwnerId, privateToUserId: SecondOwnerId);
+        var openChat = await Sessions.CreateAsync(projectId, ClaudeMode.Auto,
+            name: "Общий чат участника", createdByUserId: SecondOwnerId);
+
+        var resp = await GetChatsAsync(_client, "all");
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var ids = (await Body(resp)).Select(s => s.GetProperty("id").GetString()).ToList();
+        ids.Should().NotContain(privateChat.Id,
+            "приватный чат участника владельцу проекта не виден ни при каком scope (S2d-4a)");
+        ids.Should().Contain(openChat.Id,
+            "контроль: общий чат участника владельцу виден — тест различает приватность, а не пустой список");
     }
 
     [Fact]

@@ -335,6 +335,7 @@ public class FallbackLlmSessionAdapterTests
 
         captured!.EffortRequested.Should().Be("xhigh", "сырое Session.Effort доезжает до паспорта");
         captured.EffortApplied.Should().Be("medium", "подменённое EffortFor значение доезжает до паспорта");
+        captured.Attempts.Should().Be(1, "ход прошёл с первого раза — пара не подменяет счётчик попыток");
 
         // Вторая половина: без фабрики замеров — null, а не пустая строка.
         var bus2 = new TurnEventBus();

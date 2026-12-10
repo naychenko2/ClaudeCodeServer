@@ -229,6 +229,55 @@ public class ClaudeSessionEffortArgsTests : IDisposable
     }
 
     /// <summary>
+    /// B2, критерий c1: провайдер без SupportedEfforts/EffortMap получает запрошенное «xhigh»
+    /// как есть — EffortRequested = EffortApplied = xhigh, подмены нет, оба поля заполнены.
+    /// </summary>
+    [Fact]
+    public async Task ЗамерыСтарта_ПровайдерБезПодмены_ЗапрошенноеРавноПрименённому()
+    {
+        TurnStartTimings? timings = null;
+        var args = await RunTurnAsync("deepseek-v4-pro", effort: "xhigh", providers: LocalProviders(),
+            inspectSession: s => timings = s.GetStartTimings());
+
+        var arr = args!.ToArray();
+        var idx = Array.IndexOf(arr, "--effort");
+        idx.Should().BeGreaterOrEqualTo(0, "провайдер без SupportedEfforts — fail-open, флаг ставится");
+        arr[idx + 1].Should().Be("xhigh", "EffortFor вернул запрошенное как есть");
+        timings!.EffortRequested.Should().Be("xhigh");
+        timings.EffortApplied.Should().Be("xhigh");
+    }
+
+    /// <summary>
+    /// B2, критерий c2: EffortMap {high→low} — в замеры едут ОБА значения: запрошенное «high»
+    /// и применённое «low». Подменённое не выдаётся за запрошенное. EffortMap читается только
+    /// у провайдера с непустым SupportedEfforts (так устроен EffortFor: без списка — fail-open),
+    /// поэтому список в конфиге есть, а карта приоритетнее него.
+    /// </summary>
+    [Fact]
+    public async Task ЗамерыСтарта_EffortMap_ЗапрошенноеИПрименённоеРазличаются()
+    {
+        var providers = new LlmProviderRegistry(Helpers.TestConfig.Build(new Dictionary<string, string?>
+        {
+            ["LlmProviders:mapped:AnthropicBaseUrl"] = "http://127.0.0.1:18021",
+            ["LlmProviders:mapped:IsLocal"] = "true",
+            ["LlmProviders:mapped:SupportedEfforts:0"] = "low",
+            ["LlmProviders:mapped:SupportedEfforts:1"] = "high",
+            ["LlmProviders:mapped:EffortMap:high"] = "low",
+            ["LlmProviders:mapped:Models:0:Id"] = "qwen-mapped",
+        }));
+        TurnStartTimings? timings = null;
+        var args = await RunTurnAsync("qwen-mapped", effort: "high", providers: providers,
+            inspectSession: s => timings = s.GetStartTimings());
+
+        var arr = args!.ToArray();
+        var idx = Array.IndexOf(arr, "--effort");
+        idx.Should().BeGreaterOrEqualTo(0);
+        arr[idx + 1].Should().Be("low", "EffortMap подменил high на low");
+        timings!.EffortRequested.Should().Be("high", "запрошенное не переписано подменой");
+        timings.EffortApplied.Should().Be("low", "в --effort ушло подменённое значение");
+    }
+
+    /// <summary>
     /// B2: пустой Session.Effort — это «не запрашивали»: requested=null, а applied=low у
     /// провайдера с SupportedEfforts. Паспорт показывает и дефолтную подстановку, не выдавая
     /// её за запрос человека.

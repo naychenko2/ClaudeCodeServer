@@ -28,6 +28,12 @@ namespace ClaudeHomeServer.Services.Llm.External;
 public sealed class ExternalLoadMeter
 {
     private readonly IOptionsMonitor<ExternalLlmOptions> _options;
+    // Каталог дорожек: реализацию держит LocalModelStatsPoller, а в S3-track поллер станет
+    // потребителем счётчика — прямой резолв в конструкторе замкнул бы цикл
+    // poller → meter → ILocalEngineStatsDirectory → poller. Шов ленивый (Lazy<>, ADR-014
+    // «DI-цикл через фабрики», образец — LlmSessionAdapterFactory): резолв переносится на
+    // первый вызов IsAttributed, когда контейнер уже построен.
+    private readonly Lazy<ILocalEngineStatsDirectory> _statsDirectory;
     private readonly Lock _lock = new();
 
     // Счётчики по паре (дорожка, ключ площадки); запись удаляется при нуле.
@@ -36,7 +42,12 @@ public sealed class ExternalLoadMeter
     // Состояние дорожек: текущее число запросов и пик с прошлого взятия.
     private readonly Dictionary<string, TrackState> _tracks = new(StringComparer.Ordinal);
 
-    public ExternalLoadMeter(IOptionsMonitor<ExternalLlmOptions> options) => _options = options;
+    public ExternalLoadMeter(IOptionsMonitor<ExternalLlmOptions> options,
+        Lazy<ILocalEngineStatsDirectory> statsDirectory)
+    {
+        _options = options;
+        _statsDirectory = statsDirectory;
+    }
 
     /// <summary>
     /// Допуск запроса: +1 к счётчику пары (дорожка, ключ). Токен закрывается при любом
@@ -98,16 +109,21 @@ public sealed class ExternalLoadMeter
     }
 
     /// <summary>
-    /// Привязана ли дорожка к какому-нибудь внешнему движку (явный StatsEngine в конфиге).
-    /// Пустое имя — false. Потребитель (S3-track) по этому признаку различает «привязано
-    /// и тихо» (ExternalActive=0) и «не привязано» (null — нет данных).
+    /// Привязана ли дорожка к внешнему движку: фасад включён (Enabled), дорожка есть в
+    /// каталоге поллера (ILocalEngineStatsDirectory.Names — та же проверка, что у фасада
+    /// в ResolveTrack: неизвестная дорожка fail-closed, запросы не приписываются) и какой-
+    /// нибудь движок явно указал этот StatsEngine. Пустое имя — false. Потребитель
+    /// (S3-track) по этому признаку различает «привязано и тихо» (ExternalActive=0)
+    /// и «не привязано» (null — нет данных).
     /// </summary>
     public bool IsAttributed(string track)
     {
         if (string.IsNullOrWhiteSpace(track)) return false;
-        return _options.CurrentValue.Engines.Any(e =>
-            !string.IsNullOrWhiteSpace(e.StatsEngine)
-            && string.Equals(e.StatsEngine.Trim(), track, StringComparison.Ordinal));
+        var opts = _options.CurrentValue;
+        if (!opts.Enabled) return false;
+        return _statsDirectory.Value.Names.Any(n => string.Equals(n, track, StringComparison.Ordinal))
+            && opts.Engines.Any(e => !string.IsNullOrWhiteSpace(e.StatsEngine)
+                && string.Equals(e.StatsEngine.Trim(), track, StringComparison.Ordinal));
     }
 
     // Снятие запроса со счётчика: −1 к паре (дорожка, ключ) и к текущему значению

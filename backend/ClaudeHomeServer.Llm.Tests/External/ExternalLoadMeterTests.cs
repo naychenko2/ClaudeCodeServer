@@ -1,3 +1,4 @@
+using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Llm.External;
 using FluentAssertions;
 using Microsoft.Extensions.Options;
@@ -9,7 +10,7 @@ namespace ClaudeHomeServer.Llm.Tests.External;
 // нуле, одноразовость Dispose (двойной не уводит в минус), контракт пика (TakePeak —
 // максимум с прошлого взятия со сбросом к текущему; ResetPeakAfterGap выбрасывает
 // накопленное), память дорожки в токене при смене StatsEngine посреди запроса и
-// IsAttributed по явному StatsEngine конфига.
+// IsAttributed: Enabled фасада + каталог дорожек поллера + явный StatsEngine конфига.
 public sealed class ExternalLoadMeterTests
 {
     // ─── c1: конкуренция и очистка ───────────────────────────────────────────────────
@@ -17,7 +18,7 @@ public sealed class ExternalLoadMeterTests
     [Fact]
     public async Task ПятьдесятПараллельныхBeginDispose_СчётчикиПусты_ПикНеНижеФактическогоМаксимума()
     {
-        var meter = new ExternalLoadMeter(new FakeMonitor());
+        var meter = NewMeter(new FakeMonitor());
         var tracks = new[] { "main", "gemma" };
         var keys = new[] { ("k1", "площадка-один"), ("k2", "площадка-два") };
 
@@ -59,7 +60,7 @@ public sealed class ExternalLoadMeterTests
     [Fact]
     public void ДвойнойDisposeНеУводитСчётчикВМинус()
     {
-        var meter = new ExternalLoadMeter(new FakeMonitor());
+        var meter = NewMeter(new FakeMonitor());
         var token = meter.Begin("main", "k1", "площадка");
         token.Dispose();
         token.Dispose(); // повторный — no-op (одноразовость, образец Slot трекера)
@@ -79,7 +80,7 @@ public sealed class ExternalLoadMeterTests
     [Fact]
     public void TakePeak_ОтдаётМаксимумСПрошлогоВзятияISbrosaKTekushchemu()
     {
-        var meter = new ExternalLoadMeter(new FakeMonitor());
+        var meter = NewMeter(new FakeMonitor());
         var a = meter.Begin("main", "k1", "один");
         var b = meter.Begin("main", "k2", "два");
 
@@ -100,7 +101,7 @@ public sealed class ExternalLoadMeterTests
     [Fact]
     public void ResetPeakAfterGap_ВыбрасываетНакопленныйПик()
     {
-        var meter = new ExternalLoadMeter(new FakeMonitor());
+        var meter = NewMeter(new FakeMonitor());
         var tokens = Enumerable.Range(0, 5).Select(_ => meter.Begin("main", "k1", "площадка")).ToArray();
         for (var i = 0; i < 4; i++) tokens[i].Dispose(); // Current=1, накопленный пик=5
 
@@ -116,7 +117,7 @@ public sealed class ExternalLoadMeterTests
     public void СменаStatsEnginePosrediZaprosa_EndNaStarsheyDorozhke()
     {
         var monitor = new FakeMonitor();
-        var meter = new ExternalLoadMeter(monitor);
+        var meter = NewMeter(monitor);
         monitor.CurrentValue.Engines.Add(new ExternalEngineOptions { Model = "m", StatsEngine = "main" });
 
         var token = meter.Begin("main", "k1", "площадка");
@@ -134,10 +135,11 @@ public sealed class ExternalLoadMeterTests
     public void IsAttributed_ПоЯвномуStatsEngineKonfiga()
     {
         var monitor = new FakeMonitor();
+        monitor.CurrentValue.Enabled = true;
         monitor.CurrentValue.Engines.Add(new ExternalEngineOptions { Model = "a", StatsEngine = "main" });
         monitor.CurrentValue.Engines.Add(new ExternalEngineOptions { Model = "b", StatsEngine = "gemma" });
         monitor.CurrentValue.Engines.Add(new ExternalEngineOptions { Model = "c", StatsEngine = "" });
-        var meter = new ExternalLoadMeter(monitor);
+        var meter = NewMeter(monitor, "main", "gemma");
 
         meter.IsAttributed("main").Should().BeTrue();
         meter.IsAttributed("gemma").Should().BeTrue();
@@ -146,9 +148,40 @@ public sealed class ExternalLoadMeterTests
     }
 
     [Fact]
+    public void IsAttributed_ВыключенныйФасадFalse_ПослеВключенияTrue()
+    {
+        // Фасад выключен (Enabled — дефолт false), а StatsEngine в конфиге остался:
+        // привязки нет (S3 обязан получить null, а не линию по нулям). Включение не
+        // меняет привязку. Тест ловит удаление проверки Enabled.
+        var monitor = new FakeMonitor();
+        monitor.CurrentValue.Engines.Add(new ExternalEngineOptions { Model = "a", StatsEngine = "main" });
+        var meter = NewMeter(monitor, "main");
+
+        meter.IsAttributed("main").Should().BeFalse("фасад выключен — привязки нет");
+        monitor.CurrentValue.Enabled = true;
+        meter.IsAttributed("main").Should().BeTrue("включение не меняет привязку");
+    }
+
+    [Fact]
+    public void IsAttributed_ДорожкаВнеКаталогаFalse_ИзвестнаяПривязаннаяTrue()
+    {
+        // StatsEngine явно настроен, но дорожки нет в каталоге поллера: фасад честно не
+        // приписывает запросы (fail-closed, ResolveTrack), IsAttributed обязан говорить
+        // false. Тест ловит удаление проверки каталога.
+        var monitor = new FakeMonitor();
+        monitor.CurrentValue.Enabled = true;
+        monitor.CurrentValue.Engines.Add(new ExternalEngineOptions { Model = "a", StatsEngine = "ghost" });
+        monitor.CurrentValue.Engines.Add(new ExternalEngineOptions { Model = "b", StatsEngine = "main" });
+        var meter = NewMeter(monitor, "main"); // «ghost» в каталоге отсутствует
+
+        meter.IsAttributed("ghost").Should().BeFalse("дорожки нет в каталоге поллера");
+        meter.IsAttributed("main").Should().BeTrue("известная дорожка с явной привязкой");
+    }
+
+    [Fact]
     public void Active_VozvrshaetImyaISchisloPoslePovtornogoBegin()
     {
-        var meter = new ExternalLoadMeter(new FakeMonitor());
+        var meter = NewMeter(new FakeMonitor());
         var a1 = meter.Begin("main", "k1", "старое-имя");
         var a2 = meter.Begin("main", "k1", "новое-имя"); // имя берётся последнее при Begin
         var b = meter.Begin("main", "k2", "другая");
@@ -162,6 +195,24 @@ public sealed class ExternalLoadMeterTests
         a2.Dispose();
         b.Dispose();
         meter.Active("main").Should().BeEmpty("при нуле запись удаляется");
+    }
+
+    // Счётчик с фейковым каталогом дорожек: список дорожек передаётся явно —
+    // IsAttributed сверяется с ним (каталог поллера в юнит-тестах не поднимаем).
+    private static ExternalLoadMeter NewMeter(FakeMonitor monitor, params string[] directoryTracks)
+    {
+        var dir = new FakeDirectory();
+        dir.NamesList.AddRange(directoryTracks);
+        return new ExternalLoadMeter(monitor, new Lazy<ILocalEngineStatsDirectory>(() => dir));
+    }
+
+    // Минимальный ILocalEngineStatsDirectory: для IsAttributed значим только Names.
+    private sealed class FakeDirectory : ILocalEngineStatsDirectory
+    {
+        public List<string> NamesList { get; } = [];
+        public IReadOnlyList<string> Names => NamesList;
+        public LocalModelStatsCurrent? CurrentOf(string name) => null;
+        public IReadOnlyList<LocalModelStatsPoint> HistoryOf(string name, TimeSpan window, long? sinceUnixMs = null) => [];
     }
 
     // Минимальный IOptionsMonitor для юнит-тестов: CurrentValue меняется из теста

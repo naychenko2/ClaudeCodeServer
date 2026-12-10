@@ -80,7 +80,12 @@
 - `StageGates.IsApprovalExplicit(stage)` — гейт наследников и правило добавочного плана;
 - `TaskManager.ApplyStageResultVersion` — переход артефакта в Done: поле `Approval=true` →
   `pending`, `false` → `approved/auto`, поля нет (старый маршрут) → решения нет вовсе;
-- `TeamPlanService.PlanLedByTask` — режим «план ведёт задача» только при явном `Executor=task`.
+- `TeamPlanService.PlanLedByTask` — режим «план ведёт задача» только при явном `Executor=task`;
+- `TaskManager.RoutePlanIsStaff` — область гейта plan-задачи штаб-фичи на публичных дверях (п. 6).
+  Явный `Executor` этапа plan решает первым: `staff` — гейт есть, `task` — гейта нет, в том
+  числе у `builtin-team`. Только когда поля `Executor` нет (маршруты `builtin-team` до v2),
+  решает fallback по `TemplateId == builtin-team`; у прочих шаблонов без поля гейта нет —
+  план там по-прежнему заводят задачей.
 
 Пресеты v2 (`WorkflowTemplateStore`): `builtin-team` — interview `optional`, plan `on` ·
 `Executor=staff` · `Show` · `Approval`; `builtin-full-cycle` и `builtin-parallel-cycle` —
@@ -105,8 +110,18 @@ interview `off`, plan без показа. `EnsureBuiltIns` обновляет �
   снимает ожидание. Правка `ResultMarkdown`/`PlanSteps` у Done-артефакта с `pending`
   отклоняется («Результат ждёт согласования; верните на доработку»).
 - **Правило «одна версия — один артефакт — одно решение».** У каждой версии результата один
-  артефакт и одно решение; новая версия переводит решение прошлой в `superseded`. Карточка
-  версии одна: id `stage-result:{taskId}:v{N}`, запись `AppendStoredOnceAsync` с дедупом по id.
+  артефакт и одно решение. Карточка версии одна: id `stage-result:{taskId}:v{N}`, запись
+  `AppendStoredOnceAsync` с дедупом по id.
+- **`superseded` в сторе ставит только `WithdrawPreviousStaffPlans`** (внутри `RecordStaffPlan`):
+  при новой версии артефакта плана штаба прошлые артефакты — это отдельные задачи, и их решение
+  переводится в `superseded` (только если решение было) до вердикта `withdrawn`.
+- **У обычных артефактов** (interview, design, plan-задача режима `task`) новая версия — та же
+  задача: `ApplyStageResultVersion` на следующем Done перезаписывает `StageDecision` записью
+  новой версии (`pending` или `approved/auto`). Решение прошлой версии отдельно не хранится и в
+  `superseded` не переводится; `DecideStageResult` такое состояние не пишет вовсе.
+- **Пометка `superseded` у карточки старой версии в ленте — клиентская** (`chatReducer`: в ленте
+  есть версия новее), серверным состоянием она не является: бэк старую карточку не переиздаёт,
+  а в снимке истории остаётся состояние на момент публикации.
 
 **Таблица путей: кто пишет `StageDecision`**
 
@@ -118,7 +133,8 @@ interview `off`, plan без показа. `EnsureBuiltIns` обновляет �
 | Хаб Run / Edit / текстовая правка, режим `task` | `DecideStageResult(approved / returned)` по `FindTaskModePlan` — plan-задача и карточка плана один артефакт |
 | Добавочный план при `AutoWaves` старого маршрута | волна по поводу `StateCatchUp` → `RecordStaffPlan(approvedBy = "auto")` |
 | Переход артефакта в Done | `ApplyStageResultVersion` внутри `TaskManager`: `pending` или `approved/auto` по сырому `Approval` |
-| Новая версия артефакта плана штаба | `RecordStaffPlan` → `WithdrawPreviousStaffPlans`: прошлые — `superseded` и `withdrawn` |
+| Новая версия артефакта плана штаба | `RecordStaffPlan` → `WithdrawPreviousStaffPlans`: прошлые — `superseded` и `withdrawn`; единственный писатель `superseded` |
+| Новая версия обычного артефакта | `ApplyStageResultVersion` на Done: `StageDecision` той же задачи перезаписывается решением `vN+1`, `superseded` не пишется |
 | MCP `tasks_update` / `tasks_complete` / `tasks_create`, REST-двери правки задач | полей решения в DTO нет; `Verification` на артефакте согласованием не считается |
 | MCP-инструмент согласования | его нет: агент согласовать не может |
 
@@ -171,8 +187,9 @@ interview `off`, plan без показа. `EnsureBuiltIns` обновляет �
 
 - Закрытый набор `TaskRoles` расширен серверной ролью: сторожа ролей, проектор и фронт
   (`FeaturePlanRole`, подписи) знают про `interview`.
-- В трёх местах читается сырое поле маршрута мимо резолвера — это осознанное исключение из
-  правила «только `StageGates.For`», и каждое помечено в коде.
+- В четырёх местах читается сырое поле маршрута мимо резолвера (`IsApprovalExplicit`,
+  `ApplyStageResultVersion`, `PlanLedByTask`, `RoutePlanIsStaff` — п. 3) — это осознанное
+  исключение из правила «только `StageGates.For`», и каждое помечено в коде.
 - Штабной артефакт плана — исключение из общего перехода в Done: он рождается `approved`
   и `pending` не бывает никогда; его поверхность решения — карточка плана, а не `stage_result`.
 - Согласованный результат назад не открывается: путь один — новая версия через возврат или

@@ -15,15 +15,24 @@ import type { TruthBar } from './featureTruthModel';
 // штриховка «в работе» на странице фичи (FeatureBriefBlock).
 const MASTER_HATCH = `repeating-linear-gradient(135deg, ${C.successText} 0 2px, ${C.successBg} 2px 4px)`;
 
-// Ширина полосы задач: одна задача — единица ширины, unit = clamp(контейнер / задач,
-// 4, 40) px, сегмент = count × unit. Так сегменты не раздуваются при малом числе задач
+// Ширина полосы задач: одна задача — единица ширины, unit = min(контейнер / задач,
+// 40) px, сегмент = count × unit. Так сегменты не раздуваются при малом числе задач
 // (3 задачи — по 40 px, а не по трети ширины: «глистообразные блинчики», замечание
 // Андрея 10.12), при большом числе в узком контейнере — сжимаются и заполняют ширину,
 // а в широком — потолок держит полосу компактной, а не растягивает её на всю шапку.
 // Потолок — у ЕДИНИЦЫ (одна задача), не у сегмента: 5 задач в одной корзине — 200 px
 // при потолке 40 px, пропорции корзин при этом сохраняются.
+//
+// ПОЛА у единицы НЕТ: прежний пол 4 px умножался на число задач и при 30+ задачах
+// раздувал сумму сегментов больше контейнера (319 шагов в 320 px — 1276 px, видимой
+// оставалась одна «принято», полоса читалась как 100 % — дефект 4fa79f8f). Сумма
+// сегментов обязана укладываться в контейнер при ЛЮБОМ числе задач; видимость
+// тонкого сегмента держит minWidth сегмента (TRACKER_SEGMENT_MIN), а не пол единицы.
 export const TRACKER_GAP = 2;
-export const TRACKER_UNIT_MIN = 4;
+// Минимальная ширина сегмента (CSS minWidth): не даёт исчезнуть корзине из 1 задачи
+// при сотнях шагов. Сумму сегментов не раздувает сколько-нибудь заметно: под порог
+// попадают считанные сегменты, и их прибавка меньше числа зазоров.
+export const TRACKER_SEGMENT_MIN = 1;
 export const TRACKER_UNIT_MAX = 40;
 
 export function trackerSegmentWidths(
@@ -36,7 +45,7 @@ export function trackerSegmentWidths(
   // Контейнер ещё не измерен (SSR, node-тесты) — считаем по потолку: первый кадр сразу
   // компактный, без прыжка «на всю ширину → узкая полоса».
   const unit = containerWidth > 0
-    ? Math.min(TRACKER_UNIT_MAX, Math.max(TRACKER_UNIT_MIN, (containerWidth - gaps) / total))
+    ? Math.min(TRACKER_UNIT_MAX, Math.max(0, (containerWidth - gaps) / total))
     : TRACKER_UNIT_MAX;
   return segments.map(s => s.count * unit);
 }
@@ -92,7 +101,9 @@ export function FeatureTrackerBar({ bar, ariaLabel, style, testId, fill = false 
             display: 'flex',
             height: '100%',
             background: s.color,
-            ...(fill ? { flex: s.count } : { width: widths[i], flex: '0 0 auto' }),
+            ...(fill
+              ? { flex: s.count }
+              : { width: widths[i], minWidth: TRACKER_SEGMENT_MIN, flex: '0 0 auto' }),
           }}
         >
           {s.key === 'accepted' && bar.masterDraw > 0 && (

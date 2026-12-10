@@ -7,7 +7,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
-  FeatureTrackerBar, TRACKER_GAP, TRACKER_UNIT_MAX, TRACKER_UNIT_MIN, trackerSegmentWidths,
+  FeatureTrackerBar, TRACKER_GAP, TRACKER_SEGMENT_MIN, TRACKER_UNIT_MAX, trackerSegmentWidths,
 } from './FeatureTrackerBar';
 import { featureTruthBar } from './featureTruthModel';
 import type { StepProgress } from '../../../lib/featureProgress';
@@ -78,17 +78,46 @@ describe('FeatureTrackerBar: ширина сегментов — единица 
     expect(trackerSegmentWidths(segs(1), 300)).toEqual([TRACKER_UNIT_MAX]);
   });
 
-  it('30+ задач в узком контейнере (300): единица не ниже пола, полоса в границах контейнера', () => {
-    const w = trackerSegmentWidths(segs(15, 10, 5), 300);
-    [15, 10, 5].forEach((count, i) => expect(w[i] / count).toBeGreaterThanOrEqual(TRACKER_UNIT_MIN));
-    expect(totalWidth(w)).toBeLessThanOrEqual(300 + 0.5);
+  // Дефект 4fa79f8f: пол единицы 4 px × 30+ задач раздувал сумму больше контейнера
+  // (319 шагов в 320 px — 1276 px), overflow:hidden оставлял видимой одну «принято».
+  // Сумма сегментов обязана укладываться в контейнер при любом числе задач, а
+  // пропорции корзин — сохраняться (единица ≈ 1 px, а не «принято на всю полосу»).
+  it('319 шагов в 320 px: полоса целиком внутри контейнера, пропорции корзин целы', () => {
+    const counts = [312, 1, 6]; // 1276 px при поле 4 → 316 px при единице 316/319
+    const w = trackerSegmentWidths(segs(...counts), 320);
+    const sum = totalWidth(w);
+    expect(sum, 'полоса шире контейнера').toBeLessThanOrEqual(320);
+    expect(sum, 'полоса не заполняет контейнер').toBeGreaterThanOrEqual(300);
+    // Единица ≈ 1 px, «принято» — свою долю, а не всю полосу.
+    const unit = w[0] / counts[0];
+    expect(unit).toBeGreaterThan(0.9);
+    expect(unit).toBeLessThan(1.1);
+    counts.forEach((count, i) => expect(w[i]).toBeCloseTo(count * unit, 6));
   });
 
-  it('рендер без fill: сегмент получает width, а не flex (компактная полоса задач)', () => {
+  it('30 и 100 шагов в узком контейнере: сумма не выходит за ширину', () => {
+    for (const counts of [[15, 10, 5], [50, 30, 20]]) {
+      const w = trackerSegmentWidths(segs(...counts), 300);
+      expect(totalWidth(w), `шагов ${counts.reduce((a, b) => a + b, 0)}`).toBeLessThanOrEqual(300);
+      expect(totalWidth(w), `шагов ${counts.reduce((a, b) => a + b, 0)}`).toBeGreaterThanOrEqual(290);
+    }
+  });
+
+  it('1–3 задачи в 320 px — по 40 px, полоса компактная, не на всю ширину', () => {
+    for (const n of [1, 2, 3]) {
+      const w = trackerSegmentWidths(segs(...Array(n).fill(1)), 320);
+      expect(w).toEqual(Array(n).fill(TRACKER_UNIT_MAX));
+      expect(totalWidth(w)).toBeLessThan(320);
+    }
+  });
+
+  it('рендер без fill: сегмент получает width и minWidth видимости, а не flex (компактная полоса задач)', () => {
     const html = renderBar(3);
     const review = styleOf(html, 'feature-bar-review');
     expect(review, 'сегмент не найден').toBeDefined();
     expect(review).toContain('width:40px');
+    // Минимальная видимость тонкого сегмента — отдельным minWidth, а не полом единицы.
+    expect(review).toContain(`min-width:${TRACKER_SEGMENT_MIN}px`);
     expect(review).not.toContain('flex:1');
   });
 

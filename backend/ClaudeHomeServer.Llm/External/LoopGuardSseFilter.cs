@@ -187,8 +187,14 @@ public sealed class LoopGuardSseFilter
             _protocol = Protocol.OpenAi;
             if (obj["id"] is JsonValue idv && idv.GetValueKind() == JsonValueKind.String)
                 _openAiId = idv.GetValue<string>();
-            if (obj["created"] is JsonValue cv && cv.GetValueKind() == JsonValueKind.Number)
-                _openAiCreated = cv.GetValue<long>();
+            // Fail-open: число вне диапазона int64 (например 1e400) — GetValue<long>
+            // бросил бы InvalidOperationException, а ProcessEvent ловит лишь
+            // JsonException, и исключение оборвало бы поток (доработка L5, ревью
+            // 2f88151b). Число, не укладывающееся в long, — пропускаем: закрывающий
+            // чанк получит created:0.
+            if (obj["created"] is JsonValue cv && cv.GetValueKind() == JsonValueKind.Number
+                && cv.TryGetValue<long>(out var created))
+                _openAiCreated = created;
             if (obj["model"] is JsonValue mv && mv.GetValueKind() == JsonValueKind.String)
                 _openAiModel = mv.GetValue<string>();
             foreach (var choice in choices.OfType<JsonObject>())
@@ -213,9 +219,14 @@ public sealed class LoopGuardSseFilter
         {
             case "content_block_start":
                 // Новый блок: детектор закрывает недописанное слово (proxy.py:2090–2095).
+                // Fail-open: число вне диапазона int32 — GetValue<int> бросил бы
+                // InvalidOperationException и оборвал поток (см. комментарий про
+                // created выше). Индекс, не укладывающийся в int, — не запоминаем:
+                // закрытие блок не докроет, но поток не оборвётся.
                 if (obj["index"] is JsonValue indexValue
-                    && indexValue.GetValueKind() == JsonValueKind.Number)
-                    _openBlockIndex = indexValue.GetValue<int>();
+                    && indexValue.GetValueKind() == JsonValueKind.Number
+                    && indexValue.TryGetValue<int>(out var index))
+                    _openBlockIndex = index;
                 _openBlockType = obj["content_block"] is JsonObject block
                     && block["type"] is JsonValue blockType
                     && blockType.GetValueKind() == JsonValueKind.String

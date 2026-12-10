@@ -225,6 +225,55 @@ public sealed class ExternalLlmLoopGuardTests : IClassFixture<ExternalLlmLoopGua
             "обрыв во время сторожа не теряет списание: общий Settle отработал");
     }
 
+    // ─── Мусорное число в чанке (доработка L5, ревью 2f88151b): fail-open ────────────
+    //
+    // Апстрим присылает created: 1e400 (вне int64) и index: 3000000000 (вне int32).
+    // До правки GetValue<long>/<int> бросали InvalidOperationException: ProcessEvent
+    // ловит лишь JsonException, внутренний catch ProxyAsync — лишь
+    // OperationCanceledException, исключение шло в внешний catch — ledger.Cancel
+    // (расход НЕ списан), клиент получал оборванный поток без message_stop/[DONE].
+    // После правки (TryGetValue, fail-open): поток доезжает целиком, расход списан
+    // (SettleUsage).
+
+    [Fact]
+    public async Task МусорноеЧислоВЧанке_ПотокДоезжаетЦеликом_РасходСписан()
+    {
+        _host.Upstream.Reset();
+        var (keyOpenAi, idOpenAi) = await IssueKeyAsync("мусор-openai");
+        var (keyAnthropic, idAnthropic) = await IssueKeyAsync("мусор-anthropic");
+
+        // OpenAI: created: 1e400 во всех чанках — исключение пришло бы на ПЕРВОМ.
+        var respOpenAi = await _client.SendAsync(
+            FacadeRequest("/ext/llm/v1/chat/completions", keyOpenAi,
+                new { model = Model, messages = Array.Empty<object>(), stream = true, marker = "junk-openai" }),
+            HttpCompletionOption.ResponseHeadersRead);
+        respOpenAi.StatusCode.Should().Be(HttpStatusCode.OK);
+        var textOpenAi = await respOpenAi.Content.ReadAsStringAsync();
+        textOpenAi.Should().Contain("думает junk шаг 0").And.Contain("ответ junk",
+            "дельты доехали — поток не оборван на первом же чанке");
+        ParseDataPayloads(textOpenAi).Count(p => p == "[DONE]").Should().Be(1,
+            "[DONE] доехал — поток завершился штатно");
+
+        // Anthropic: index: 3000000000 (вне int32) в content_block_start.
+        var respAnthropic = await _client.SendAsync(
+            FacadeRequest("/ext/llm/v1/messages", keyAnthropic,
+                new { model = Model, messages = Array.Empty<object>(), stream = true, marker = "junk-anthropic" }),
+            HttpCompletionOption.ResponseHeadersRead);
+        respAnthropic.StatusCode.Should().Be(HttpStatusCode.OK);
+        var textAnthropic = await respAnthropic.Content.ReadAsStringAsync();
+        textAnthropic.Should().Contain("ответ junk антропик", "дельта доехала");
+        ParseDataPayloads(textAnthropic).Count(p => p.Contains("\"type\":\"message_stop\"")).Should().Be(1,
+            "message_stop доехал — поток завершился штатно");
+
+        // Расход списан (SettleUsage), а не возвращён (Cancel): запись леджера на
+        // каждый ключ — при Cancel записей нет вовсе.
+        var file = ReadUsageFile();
+        file!.Keys[idOpenAi].MonthTokens.Should().BeGreaterThan(0,
+            "мусорное число не теряет списание: SettleUsage, а не Cancel");
+        file.Keys[idAnthropic].MonthTokens.Should().BeGreaterThan(0,
+            "мусорный индекс не теряет списание: SettleUsage, а не Cancel");
+    }
+
     // ─── Вспомогательное ─────────────────────────────────────────────────────────────
 
     private HttpRequestMessage FacadeRequest(string path, string key, object body)
@@ -381,6 +430,42 @@ public sealed class ExternalLlmLoopGuardTests : IClassFixture<ExternalLlmLoopGua
         return sb.ToString();
     }
 
+    // Поток с мусорным числом (доработка L5): created: 1e400 — валидный JSON, но
+    // вне диапазона int64. До правки GetValue<long> бросал InvalidOperationException.
+    private static string BuildOpenAiJunkNumberFixture()
+    {
+        var sb = new StringBuilder();
+        foreach (var content in new[] { "думает junk шаг 0", "ответ junk" })
+            sb.Append("data: {\"id\":\"chatcmpl-junk\",\"object\":\"chat.completion.chunk\",\"created\":1e400,")
+              .Append("\"model\":\"test-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"")
+              .Append(content).Append("\"}}]}\n\n");
+        sb.Append("data: {\"id\":\"chatcmpl-junk\",\"object\":\"chat.completion.chunk\",\"created\":1e400,")
+          .Append("\"model\":\"test-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n");
+        sb.Append("data: [DONE]\n\n");
+        return sb.ToString();
+    }
+
+    // Поток с мусорным индексом (доработка L5): index: 3000000000 — валидный JSON,
+    // но вне диапазона int32. До правки GetValue<int> бросал InvalidOperationException.
+    private static string BuildAnthropicJunkIndexFixture()
+    {
+        var sb = new StringBuilder();
+        sb.Append("event: content_block_start\n")
+          .Append("data: {\"type\":\"content_block_start\",\"index\":3000000000,")
+          .Append("\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n");
+        sb.Append("event: content_block_delta\n")
+          .Append("data: {\"type\":\"content_block_delta\",\"index\":3000000000,")
+          .Append("\"delta\":{\"type\":\"text_delta\",\"text\":\"ответ junk антропик\"}}\n\n");
+        sb.Append("event: content_block_stop\n")
+          .Append("data: {\"type\":\"content_block_stop\",\"index\":3000000000}\n\n");
+        sb.Append("event: message_delta\n")
+          .Append("data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",")
+          .Append("\"stop_sequence\":null},\"usage\":{\"output_tokens\":7}}\n\n");
+        sb.Append("event: message_stop\n")
+          .Append("data: {\"type\":\"message_stop\"}\n\n");
+        return sb.ToString();
+    }
+
     // ─── Хост класса ─────────────────────────────────────────────────────────────────
 
     public sealed class LoopGuardHost : TestWebApplicationFactory
@@ -476,6 +561,11 @@ public sealed class ExternalLlmLoopGuardTests : IClassFixture<ExternalLlmLoopGua
                         await WriteSseInChunksAsync(context, BuildCleanFixture());
                         return;
                     }
+                    if (marker == "junk-openai")
+                    {
+                        await WriteSseInChunksAsync(context, BuildOpenAiJunkNumberFixture());
+                        return;
+                    }
                     if (marker == "after-loop")
                     {
                         // Нестрим-ответ на следующий запрос квот-теста.
@@ -490,6 +580,11 @@ public sealed class ExternalLlmLoopGuardTests : IClassFixture<ExternalLlmLoopGua
                 else if (path == "/v1/messages" && marker == "loop-anthropic")
                 {
                     await WriteSseInChunksAsync(context, BuildAnthropicLoopFixture());
+                    return;
+                }
+                else if (path == "/v1/messages" && marker == "junk-anthropic")
+                {
+                    await WriteSseInChunksAsync(context, BuildAnthropicJunkIndexFixture());
                     return;
                 }
                 context.Response.StatusCode = 404;

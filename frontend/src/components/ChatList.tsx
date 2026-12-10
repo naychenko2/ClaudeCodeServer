@@ -19,7 +19,7 @@ import { useChatFilters, useSanitizePersonaFilter, matchChatFilter, isDefaultFil
 import { buildChatTreeRows, splitChatTreeByRoots, rootChatForSection, useTreeCollapse } from '../lib/chatTree';
 import { useBgWorkPresence } from '../lib/agentsPresence';
 import { useLastMechanicVersion } from '../lib/lastMechanic';
-import { ChatCard, featureLabelFor } from './ChatCard';
+import { ChatCard } from './ChatCard';
 import { useHoverWarm } from '../hooks/useSession';
 import { ChatTreeBranch, nestTreeRows } from './ChatTreeRow';
 import { ChatGroupingDnd } from './ChatGroupingDnd';
@@ -65,13 +65,14 @@ interface Props {
   scrollHeader?: ReactNode;
 }
 
-// Ряд чипов мобильной ветки (Х1): порядок — по спеке screens-hub.md:113
-// (Все / Ждут вас / Фичи / Непрочитанные). Выбор одиночный, «Все» — умолчание.
-type MobileChip = 'all' | 'wait' | 'feat' | 'unread';
+// Ряд чипов мобильной ветки (Х1): порядок — по спеке screens-hub.md:113.
+// Выбор одиночный, «Все» — умолчание. Чипа «Фичи» больше нет: отдельный фильтр
+// по фичам дублировал бы список, а вход в фичу и так есть — строкой фичи в чате
+// и на странице проекта.
+type MobileChip = 'all' | 'wait' | 'unread';
 const CHIP_ROWS: { key: MobileChip; label: string }[] = [
   { key: 'all', label: 'Все' },
   { key: 'wait', label: 'Ждут вас' },
-  { key: 'feat', label: 'Фичи' },
   { key: 'unread', label: 'Непрочитанные' },
 ];
 
@@ -314,7 +315,6 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
     let list = chats.filter(matchChatFilter(filters));
     const isUnread = (c: Session) => hasUnread(c.updatedAt, c.id, c.lastReadAt);
     if (chip === 'wait') list = list.filter(c => chatStatusOf(c) === 'waiting' || isUnread(c));
-    else if (chip === 'feat') list = list.filter(c => featureLabelFor(c.id) != null);
     else if (chip === 'unread') list = list.filter(isUnread);
     if (unreadOnly) list = list.filter(isUnread);
     return list;
@@ -613,7 +613,10 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
       // Р-8: список стоит на холсте (фон красит PageCanvas), а не в белом
       // острове: строки чатов прозрачны и идут во всю ширину вьюпорта
       <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: 'transparent' }}>
-        {/* Верхний ряд: инлайн-поиск фильтрует список на месте, «Вид» — шторка */}
+        {/* Верхний ряд: инлайн-поиск фильтрует список на месте, «Архив» — фильтр,
+            «Вид» — шторка. Архив — фильтр, а не режим в общем списке: по умолчанию
+            выключен, включённый показывает ТОЛЬКО архивные (ось filters.archivedOnly —
+            та же, что у десктопного переключателя и шторки). */}
         <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, padding: '8px 12px 4px', flexShrink: 0 }}>
           <div style={{ flex: 1, minWidth: 0 }}>
             <ChatSearchField
@@ -625,6 +628,14 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
               autoFocus={false}
             />
           </div>
+          <Chip
+            isMobile
+            selected={filters.archivedOnly}
+            onClick={() => patch({ archivedOnly: !filters.archivedOnly })}
+            leading={<Archive size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}
+          >
+            Архив
+          </Chip>
           <ChatListToolbar
             hubMobile
             isMobile

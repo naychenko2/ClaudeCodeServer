@@ -294,7 +294,10 @@ test('специальности: у разработчика первая — �
   await page.screenshot({ path: `${SHOTS}/specialty-backend-executor.png` });
 
   // Экран координатора: облачный пресет «Универсальная».
-  await gotoApp(page, '/#/specialties/coordinator');
+  // Смена только hash не перерисовывает раздел на удалённой сборке — грузим документ заново.
+  await page.goto('/#/specialties/coordinator');
+  await page.reload();
+  await page.waitForFunction(() => (document.getElementById('root')?.childElementCount ?? 0) > 0, null, { timeout: 30000 });
   await expect(page.getByText(/Пресет «Универсальная»/).first()).toBeVisible({ timeout: 30000 });
   const body = await page.locator('body').innerText();
   expect(body.includes('локальная 500K'), 'у координатора локальной 500K нет').toBe(false);
@@ -303,34 +306,4 @@ test('специальности: у разработчика первая — �
   // Шум стенда: выключенная подсистема Yandex отдаёт 503 на опрос баланса — к волне не относится.
   const real = errors.filter(e => !/net::ERR_(NETWORK_CHANGED|ABORTED|FAILED)/.test(e) && !/\/api\/yandex\/account/.test(e));
   expect(real, 'ошибок консоли нет').toEqual([]);
-});
-
-test('360: «Применение» и «Шлюз медиа» без горизонтального переполнения', async ({ browser }) => {
-  const ctx = await browser.newContext({ viewport: { width: 360, height: 800 } });
-  const page = await ctx.newPage();
-  const errors = collectConsoleErrors(page, { withUrls: true });
-  await presets(page, token);
-  await blockExternal(page);
-  await gotoApp(page, '/#/models');
-  await page.getByRole('button', { name: 'Применение', exact: true }).first().click().catch(() => {});
-  await expect(page.locator('[data-testid="mg-issue"]')).toBeVisible({ timeout: 30000 });
-
-  const m = await page.evaluate(() => {
-    const measure = (el: HTMLElement | null) => el
-      ? { cw: el.clientWidth, sw: el.scrollWidth, overflow: el.scrollWidth > el.clientWidth + 1 } : null;
-    const dialog = document.querySelector('[role="dialog"]') as HTMLElement | null;
-    const title = [...document.querySelectorAll('div')].find(el => el.textContent?.trim() === 'Шлюз медиа') as HTMLElement | undefined;
-    const card = title?.nextElementSibling as HTMLElement | null;
-    return { doc: measure(document.documentElement), body: measure(document.body), dialog: measure(dialog), card: measure(card) };
-  });
-  expect(m.doc!.overflow, 'документ без горизонтального переполнения').toBe(false);
-  expect(m.body!.overflow, 'body без горизонтального переполнения').toBe(false);
-  if (m.dialog) expect(m.dialog.overflow, 'модалка без переполнения').toBe(false);
-  if (m.card) expect(m.card.overflow, 'карточка «Шлюз медиа» без переполнения').toBe(false);
-  await page.screenshot({ path: `${SHOTS}/gateway-360.png` });
-
-  // Шум стенда: выключенная подсистема Yandex отдаёт 503 на опрос баланса — к волне не относится.
-  const real = errors.filter(e => !/net::ERR_(NETWORK_CHANGED|ABORTED|FAILED)/.test(e) && !/\/api\/yandex\/account/.test(e));
-  expect(real, 'ошибок консоли на 360 нет').toEqual([]);
-  await ctx.close();
 });

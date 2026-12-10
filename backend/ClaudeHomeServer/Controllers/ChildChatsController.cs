@@ -115,10 +115,12 @@ public class ChildChatsController(
 
         try
         {
-            // Метка, модель и закреплённый поставщик идут в саму фабрику: И1-бис читает их
-            // в момент старта сессии, после — уже поздно.
+            // Метка, модель, усилие ячейки репетитора и закреплённый поставщик идут в саму
+            // фабрику: И1-бис читает их в момент старта сессии, после — уже поздно. Усилие —
+            // сырое значение шкалы (фича tier-effort), подгонка под провайдера — EffortFor при запуске.
             var chat = await sessions.CreateAsync(subjectProject.Id, ChildModeLaunch.RequiredMode,
-                model: route.Model, personaId: route.PersonaId, providerKey: route.ProviderKey,
+                model: route.Model, effort: route.Effort, personaId: route.PersonaId,
+                providerKey: route.ProviderKey,
                 createdByUserId: UserId, childSpace: space, childSubject: subject.Id);
             return StatusCode(201, new { sessionId = chat.Id });
         }

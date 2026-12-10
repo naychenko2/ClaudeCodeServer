@@ -155,6 +155,9 @@ public class ChildTutorPersonaMaxGuardTests : IClassFixture<ChildTutorPersonaMax
             modelTier: spec.MaxExtras ? "medium" : null,
             tierStrong: spec.MaxExtras ? "sonnet" : null, tierMedium: spec.MaxExtras ? "sonnet" : null,
             tierWeak: spec.MaxExtras ? "sonnet" : null,
+            // Ячейки усилия (фича tier-effort): максимум шкалы — «max», как у тир-ячеек выше
+            effortStrong: spec.MaxExtras ? "max" : null, effortMedium: spec.MaxExtras ? "max" : null,
+            effortWeak: spec.MaxExtras ? "max" : null,
             lightContext: false, gender: spec.MaxExtras ? PersonaGender.Male : null,
             inheritsAccess: false,
             promptSections: spec.MaxExtras
@@ -332,6 +335,9 @@ public class ChildTutorPersonaMaxGuardTests : IClassFixture<ChildTutorPersonaMax
     [InlineData(nameof(Persona.TierMedium))]
     [InlineData(nameof(Persona.TierWeak))]
     [InlineData(nameof(Persona.Effort))]
+    [InlineData(nameof(Persona.EffortStrong))]
+    [InlineData(nameof(Persona.EffortMedium))]
+    [InlineData(nameof(Persona.EffortWeak))]
     [InlineData(nameof(Persona.Specialty))]
     [InlineData(nameof(Persona.Scope))]
     [InlineData(nameof(Persona.ProjectId))]
@@ -381,6 +387,9 @@ public class ChildTutorPersonaMaxGuardTests : IClassFixture<ChildTutorPersonaMax
             case nameof(Persona.TierMedium): p.TierMedium.Should().NotBeNullOrWhiteSpace(); break;
             case nameof(Persona.TierWeak): p.TierWeak.Should().NotBeNullOrWhiteSpace(); break;
             case nameof(Persona.Effort): p.Effort.Should().NotBeNullOrWhiteSpace(); break;
+            case nameof(Persona.EffortStrong): p.EffortStrong.Should().NotBeNullOrWhiteSpace(); break;
+            case nameof(Persona.EffortMedium): p.EffortMedium.Should().NotBeNullOrWhiteSpace(); break;
+            case nameof(Persona.EffortWeak): p.EffortWeak.Should().NotBeNullOrWhiteSpace(); break;
             case nameof(Persona.Specialty): p.Specialty.Should().NotBe(PersonaSpecialty.None); break;
             case nameof(Persona.Scope): p.Scope.Should().Be(PersonaScope.Project); break;
             case nameof(Persona.ProjectId): p.ProjectId.Should().Be(project.Id); break;

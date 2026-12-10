@@ -169,7 +169,9 @@ public sealed class ChildModeGate(IChildModePolicy policy, ChildLimitsCalculator
         // при существующем проекте это и есть DefaultPersonaId (руководитель, решение 69).
         var verdict = LiveRouteOf(ownerId, profile, session);
         if (verdict.Route is not { } route) return verdict.Reason;
-        var (persona, provider, model, _) = route;
+        // Усилие (5-е поле) не меряется: оно заморожено в чате при создании (§5.2),
+        // сверка хода его не касается
+        var (persona, provider, model, _, _) = route;
         if (session.PersonaId != persona)
             return "персона чата не совпадает с репетитором";
         if (session.Provider != provider)
@@ -208,7 +210,7 @@ public sealed class ChildModeGate(IChildModePolicy policy, ChildLimitsCalculator
             LogRefusal(ownerId, session, "маршрут модели не допускается в детском режиме");
             return null;
         }
-        return new ChildRepinTarget(route.Persona, route.Provider, route.Model);
+        return new ChildRepinTarget(route.Persona, route.Provider, route.Model, route.Effort);
     }
 
     // Точка отказа живого маршрута с причиной (решение 71): журнал + единственная публикация
@@ -234,7 +236,11 @@ public sealed class ChildModeGate(IChildModePolicy policy, ChildLimitsCalculator
             reason ?? "неизвестно"));
     }
 
-    private readonly record struct RouteFieldsOf(string Persona, string Provider, string Model, bool Acknowledged);
+    // Effort — сырое значение шкалы ячейки репетитора (фича tier-effort): до чата урока доезжает
+    // при создании; подгонка под провайдера — EffortFor при запуске хода. У чата правил поля
+    // берутся из профиля (усилия у профиля нет) — null.
+    private readonly record struct RouteFieldsOf(string Persona, string Provider, string Model, bool Acknowledged,
+        string? Effort);
 
     // Итог развёртки живого маршрута: Route — он же (null — маршрута нет), Reason — причина отказа
     // (её читает сверка запуска; для LiveRouteFor она уходит в журнал).
@@ -249,7 +255,7 @@ public sealed class ChildModeGate(IChildModePolicy policy, ChildLimitsCalculator
     {
         var acknowledged = profile.RouteRiskAcknowledgedAt is not null;
         if (session.ChildSpace is null || session.OnboardingKind == OnboardingKinds.ChildRules)
-            return new(new(profile.TutorPersonaId, profile.ProviderKey, profile.Model, acknowledged), null);
+            return new(new(profile.TutorPersonaId, profile.ProviderKey, profile.Model, acknowledged, null), null);
 
         var subject = session.ChildSubject is { } id
             ? profile.Subjects?.FirstOrDefault(x => string.Equals(x.Id, id, StringComparison.OrdinalIgnoreCase))
@@ -270,12 +276,16 @@ public sealed class ChildModeGate(IChildModePolicy policy, ChildLimitsCalculator
         if (personas.Get(project.DefaultPersonaId!, ownerId) is not { } tutor)
             return new(null, "персона-репетитор предмета не найдена");
 
-        // Штатная развёртка модели персоны для места «чат с персоной» у владельца-ребёнка: явная
-        // модель → уровень и матрицы персоны → слоты (ModelAssignmentResolver.PersonaModel, затем
+        // Штатная развёртка персоны для места «чат с персоной» у владельца-ребёнка: явная
+        // модель → уровень и матрицы персоны → слоты (ModelAssignmentResolver.PersonaRoute, затем
         // Resolve места — он разворачивает маркер tier:*/preset:* в первый шаг, как создание чата).
+        // Effort — сырое значение шкалы ячейки репетитора (фича tier-effort): до чата урока доезжает
+        // при создании (ChildChatsController → CreateAsync); подгонка под провайдера — EffortFor
+        // при запуске хода. Сверка запуска (LaunchMismatch) усилие не меряет: оно заморожено в чате.
+        var tutorRoute = assignments.PersonaRoute(tutor, ownerId,
+            LocalActionCatalog.DefaultTierOf(LocalActionCatalog.ChatPersona));
         var model = providers?.CanonicalizeModel(assignments.Resolve(LocalActionCatalog.ChatPersona,
-            assignments.PersonaModel(tutor, ownerId,
-                LocalActionCatalog.DefaultTierOf(LocalActionCatalog.ChatPersona)), ownerId));
+            tutorRoute.Model, ownerId));
         if (string.IsNullOrWhiteSpace(model)) return new(null, "у репетитора нет развёрнутой модели");
 
         // Поставщик — по модели: модель резолвится в провайдера LlmProviders — он и есть поставщик
@@ -287,7 +297,7 @@ public sealed class ChildModeGate(IChildModePolicy policy, ChildLimitsCalculator
                 ? profile.ProviderKey : null);
         if (provider is null) return new(null, "маршрут модели не допускается в детском режиме");
 
-        return new(new(project.DefaultPersonaId!, provider, model!, acknowledged), null);
+        return new(new(project.DefaultPersonaId!, provider, model!, acknowledged, tutorRoute.Effort), null);
     }
 
     // Маршрут (И2′): маркер tier:*/preset:* в модели или пара, которую ChildRoute не принимает.

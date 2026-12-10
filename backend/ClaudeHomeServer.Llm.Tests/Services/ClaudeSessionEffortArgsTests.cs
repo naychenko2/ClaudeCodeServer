@@ -100,7 +100,9 @@ public class ClaudeSessionEffortArgsTests : IDisposable
     }
 
     private async Task<IReadOnlyList<string>?> RunTurnAsync(string model,
-        string? effort = null, LlmProviderRegistry? providers = null)
+        string? effort = null, LlmProviderRegistry? providers = null,
+        Func<PersonaAgentsContext?>? personaAgents = null,
+        Action<IReadOnlyList<string>>? inspectArgs = null)
     {
         var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -119,7 +121,7 @@ public class ClaudeSessionEffortArgsTests : IDisposable
             PermissionRules: null,
             TasksMcp: null,
             WidgetsMcp: new WidgetsMcpContext("http://localhost:5999", () => "tok", UseHttp: false),
-            PersonaAgentsProvider: null,
+            PersonaAgentsProvider: personaAgents,
             HttpMcpActive: false,
             HttpMcpEnabledProvider: null,
             Launcher: launcher);
@@ -132,6 +134,8 @@ public class ClaudeSessionEffortArgsTests : IDisposable
             var done = await Task.WhenAny(started.Task, Task.Delay(TimeSpan.FromSeconds(15)));
             done.Should().Be(started.Task, "процесс хода обязан стартовать");
             launcher.CapturedArgs.Should().NotBeNull("args хода собираются до запуска процесса");
+            // Снимок до убийства процесса: финализация убитого хода удаляет temp-файл --agents
+            inspectArgs?.Invoke(launcher.CapturedArgs!);
 
             Process cli;
             lock (_processes) cli = _processes[^1];
@@ -229,5 +233,35 @@ public class ClaudeSessionEffortArgsTests : IDisposable
         var idx = Array.IndexOf(arr, "--effort");
         idx.Should().BeGreaterOrEqualTo(0);
         arr[idx + 1].Should().Be(expected);
+    }
+
+    /// <summary>
+    /// Усилие сабагента в JSON --agents подгоняется по модели ЭТОГО чата (EffortFor — единственная
+    /// точка подмены, фича tier-effort): в контекст сабагента приходит сырое значение ячейки/персоны,
+    /// а в файл уходит подогнанное. Без подмены сабагент на стороннем провайдере получил бы
+    /// неподдерживаемый уровень («high» у провайдера с SupportedEfforts=["low"] — тот вернул бы 400).
+    /// Мутация «писать сырое значение мимо EffortFor» обязана здесь краснеть.
+    /// </summary>
+    [Fact]
+    public async Task AgentsJson_EffortSaabaGenta_PodgonyaetsyaPoModeliChata()
+    {
+        // Файл --agents снимается ДО убийства процесса: финализация убитого хода удаляет его
+        // (ClaudeSession.cs:5862), поэтому чтение после хода не найдёт файл
+        string? agentsJson = null;
+        var args = await RunTurnAsync(LocalModelId, effort: null, providers: LocalProviders(),
+            personaAgents: () => new PersonaAgentsContext([], [], ["denis"],
+                [new PersonaAgentDef("denis", "Консультант", "промпт", ["Read"], null, null, 25, "high")]),
+            inspectArgs: a =>
+            {
+                var arr = a.ToArray();
+                var idx = Array.IndexOf(arr, "--agents");
+                if (idx >= 0 && idx < arr.Length - 1) agentsJson = File.ReadAllText(arr[idx + 1]);
+            });
+
+        args!.Should().NotBeNull();
+        agentsJson.Should().NotBeNull("ход обязан нести файл сабагентов");
+        using var doc = System.Text.Json.JsonDocument.Parse(agentsJson!);
+        var effort = doc.RootElement.GetProperty("denis").GetProperty("effort").GetString();
+        effort.Should().Be("low", "high не поддерживается моделью чата — ближайший снизу low");
     }
 }

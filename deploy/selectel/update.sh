@@ -9,6 +9,7 @@
 #   --force            не ждать окончания идущих ходов: рестарт их оборвёт
 #   --wait-turns MIN   ждать окончания ходов до MIN минут (по умолчанию 0 — сразу отказ)
 #   --announce MIN     объявить пользователям и не рестартовать раньше чем через MIN минут
+#   --allow-older      разрешить ревизию старше стенда (возврат на прежний master)
 #   --no-detach        выполнить в текущем терминале (по умолчанию — отдельным юнитом)
 #
 # Запускать от root на ВМ. Шаги продукта идут от ccs (runuser), root нужен для конфига
@@ -84,11 +85,12 @@ PASSTHRU=(CCS_USER REPO_DIR APP_DIR BUILD_DIR RELEASES_DIR AGENT_RELEASES_DIR BA
 usage() { sed -n '2,13p' "$CCS_UPDATE_ORIG" | sed 's/^# \{0,1\}//'; }
 
 # --- Аргументы ----------------------------------------------------------------------------
-REV="" BUNDLE="" FORCE=0 WAIT_TURNS=0 ANNOUNCE_MIN=0 DETACH=1
+REV="" BUNDLE="" FORCE=0 WAIT_TURNS=0 ANNOUNCE_MIN=0 DETACH=1 ALLOW_OLDER=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --bundle) BUNDLE="${2:?--bundle: нужен файл}"; shift 2 ;;
     --force) FORCE=1; shift ;;
+    --allow-older) ALLOW_OLDER=1; shift ;;
     --wait-turns) WAIT_TURNS="${2:?--wait-turns: нужны минуты}"; shift 2 ;;
     --announce) ANNOUNCE_MIN="${2:?--announce: нужны минуты}"; shift 2 ;;
     --no-detach) DETACH=0; shift ;;
@@ -121,6 +123,7 @@ if [ "$DETACH" = 1 ] && [ -z "${CCS_UPDATE_DETACHED:-}" ]; then
   opts=(--wait-turns "$WAIT_TURNS" --announce "$ANNOUNCE_MIN")
   [ -z "$BUNDLE" ] || opts+=(--bundle "$BUNDLE")
   [ "$FORCE" = 0 ] || opts+=(--force)
+  [ "$ALLOW_OLDER" = 0 ] || opts+=(--allow-older)
   systemd-run --unit="$unit" --collect --quiet \
     -p StandardOutput=append:"$LOG" -p StandardError=append:"$LOG" \
     "${env_args[@]}" "$0" "${opts[@]}" "$REV" \
@@ -288,8 +291,15 @@ cur_build=$(x_build)
 log "ревизия $sha9 (master ${master_sha:0:9}); на стенде sha=${cur_sha:-?} X-Build=${cur_build:-нет ответа}"
 if [ "$cur_sha" = "$sha8" ]; then log "стенд уже на $sha8 — выкатывать нечего"; exit 0; fi
 [ -n "$cur_build" ] || log "ВНИМАНИЕ: прод сейчас не отвечает на $HEALTH_URL — обновляю как есть"
+# Ревизия не новее стенда — это откат на прежний master: только явным флагом (опечатка в
+# ревизии иначе молча пересобрала бы стенд на старый код).
 if [ -n "$cur_sha" ] && ! git_ merge-base --is-ancestor "$cur_sha" "$sha" 2>/dev/null; then
-  log "ВНИМАНИЕ: $sha8 не новее текущего $cur_sha — это возврат на более старую ревизию master"
+  if [ "$ALLOW_OLDER" = 1 ]; then
+    log "ВНИМАНИЕ: $sha8 не новее текущего $cur_sha — возврат на более старую ревизию master (--allow-older)"
+  else
+    log "ОТКАЗ: $sha8 не новее текущего $cur_sha — возврат на старую ревизию только с --allow-older"
+    exit 2
+  fi
 fi
 
 wait_turns || exit 2

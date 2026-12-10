@@ -156,6 +156,39 @@ internal sealed class TeamDecisionService
             // в хранилище уходит только фаза.
             if (stage == TeamImplementStage.Interview)
             {
+                // P2-2 (пункт 6, I1): гард интервью. Presence=on — интервью обязательно:
+                // маркер <team:work> до единого раунда отклоняется, координатору уходит
+                // реплика (сначала интервью, потом маркер). После раунда (или при optional) —
+                // пишется бриф (held): артефакт этапа закрывается текстом вводной. Этапа
+                // interview нет (off/легаси) — гард молчит, планирование идёт как обычно
+                // (пункт 7). Запись брифа не роняет ход штаба: артефакт вторичен работе.
+                if (team.FeatureId is { } gateFeatureId && _tasks is not null
+                    && ReadInterviewGate(gateFeatureId) is { } gate)
+                {
+                    if (gate.Presence == WorkflowStagePresence.On && team.InterviewRounds == 0)
+                    {
+                        _log.LogInformation(
+                            "Маркер работы в чате-штабе {SessionId} отклонён: интервью обязательно, раундов ещё не было",
+                            sessionId);
+                        await _intake.SendOrEnqueueAsync(sessionId,
+                            TeamImplementPrompts.InterviewRequiredTurn(),
+                            senderPersonaId: null, silent: true, suppressTasksExecute: true);
+                        return;
+                    }
+                    if (gate.HasTask)
+                    {
+                        try
+                        {
+                            _tasks.RecordInterviewBrief(gateFeatureId, request,
+                                InterviewBriefOutcomes.Held);
+                        }
+                        catch (Exception ex)
+                        {
+                            _log.LogWarning(ex, "Бриф интервью фичи {Epic} не записан (чат {SessionId})",
+                                gateFeatureId, sessionId);
+                        }
+                    }
+                }
                 _run.WithTeamState(sessionId, t =>
                 {
                     t.Phase = TeamImplementPhase.None;
@@ -961,6 +994,21 @@ internal sealed class TeamDecisionService
             : phase == TeamImplementPhase.Confirming
                 ? TeamImplementStage.Confirming
                 : TeamImplementStage.Planning;
+
+    // P2-2: гард интервью фичи (Presence этапа interview в маршруте + факт interview-задачи).
+    // null — маршрута нет или interview-этапа в нём нет (легаси-фича и фаст-трек: ведёт себя
+    // как optional, артефакт не создаётся — пункт 7). Вызывающий знает про привязку к штабу:
+    // staff=true (StageGates — единственный резолвер дефолтов).
+    private (string Presence, bool HasTask)? ReadInterviewGate(string epicId)
+    {
+        var route = _tasks!.GetById(epicId)?.Workflow;
+        if (route is null) return null;
+        var stage = route.Stages.FirstOrDefault(s => s.Role == TaskRoles.Interview);
+        if (stage is null) return null;
+        var presence = StageGates.For(route, stage.Id, staff: true)?.Presence ?? WorkflowStagePresence.On;
+        var hasTask = _tasks.GetAll().Any(t => t.Role == TaskRoles.Interview && t.FeatureId == epicId);
+        return (presence, hasTask);
+    }
 
     // === Волна 1 team-blocker-honest: единая точка снятия блокера по факту ===
     // Доклад-блокер одновременно поднимает карточку человеку и будит координатора; координатор

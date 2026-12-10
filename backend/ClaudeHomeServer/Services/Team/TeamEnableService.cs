@@ -77,7 +77,7 @@ internal sealed class TeamEnableService
     public async Task<Session?> SetTeamImplementAsync(string sessionId, bool enabled,
         bool autoWaves = true, string? coordinatorPersonaId = null, string? plannerPersonaId = null,
         IReadOnlyCollection<string>? executorPersonaIds = null, string? userId = null,
-        bool coordinatorNoCode = true)
+        bool coordinatorNoCode = true, WorkflowTemplate? routeTemplate = null)
     {
         var session = _sessions.GetById(sessionId);
         if (session is null) return null;
@@ -130,6 +130,42 @@ internal sealed class TeamEnableService
             featureId = start.EpicId;
         }
 
+        // P2-2 (пункт 5): маршрут штаб-фичи подтверждается штатным путём — ConfirmWorkflow
+        // (единственный писатель epic.Workflow) с onlyIfUnconfirmed: маршрут, подтверждённый
+        // человеком или прежним авто-выбором, не затирается (проверка «маршрута ещё нет»
+        // внутри замка ConfirmWorkflow). Источник — "default" (авто-выбор канонического
+        // пресета; образец — TeamWaveService.ConfirmTeamRouteIfNeeded). Начальная фаза
+        // интервью зависит от Presence этапа interview в маршруте: Resolve убирает off-этапы,
+        // поэтому «этапа нет в маршруте» и есть off — Phase=None, первая вводная сразу в
+        // планирование; этап есть (on/optional) — Phase=Interview и этап входит в работу
+        // (interview-задача создаётся ниже).
+        string? interviewStageId = null;
+        var interviewPhase = true; // легаси-штаб (фичи нет) — прежняя фаза (спека Э8)
+        if (featureId is not null && _tasks is not null)
+        {
+            var preset = routeTemplate ?? WorkflowTemplateStore.BuiltInPreset(WorkflowTemplateStore.TeamKey);
+            _tasks.ConfirmWorkflow(featureId, new FeatureWorkflow
+            {
+                TemplateId = preset.Id,
+                Scope = "global",
+                Stages = WorkflowGraph.Resolve(preset, []),
+                Skipped = [],
+                ConfirmedVersion = preset.Version,
+                ConfirmedAt = DateTime.UtcNow,
+            }, onlyIfUnconfirmed: true, source: WorkflowConfirmationSources.Default);
+            if (_tasks.GetById(featureId) is { Workflow: { } route })
+            {
+                var stage = route.Stages.FirstOrDefault(s => s.Role == TaskRoles.Interview);
+                if (stage is not null)
+                {
+                    interviewStageId = stage.Id;
+                    interviewPhase = StageGates.For(route, stage.Id, staff: true)?.Presence
+                        != WorkflowStagePresence.Off;
+                }
+                else interviewPhase = false; // interview-этапа нет в маршруте — фаст-трек
+            }
+        }
+
         // S2d-7b-3: включение режима — проверка приватности и запись TeamImplement под замком
         // видимости (через шов ядра); выключение разрешено всегда.
         void ApplyMode()
@@ -159,7 +195,12 @@ internal sealed class TeamEnableService
                         // C1c (I5): включение режима открывает разговорную фазу Interview —
                         // единственное хранимое поле фазы; читатель стадии (правило 2) берёт
                         // фазу отсюда, стадия вычисляется.
-                        Phase = TeamImplementPhase.Interview,
+                        // P2-2 (пункт 5): фаза Interview — только если interview-этап есть в
+                        // маршруте (Presence != off; off-этапы Resolve убирает, поэтому «этапа
+                        // нет» = off). При off — Phase=None: первая вводная сразу в планирование.
+                        Phase = interviewPhase
+                            ? TeamImplementPhase.Interview
+                            : TeamImplementPhase.None,
                         AutoWaves = autoWaves,
                         CoordinatorPersonaId = coordinatorPersonaId,
                         PlannerPersonaId = plannerPersonaId,
@@ -175,6 +216,18 @@ internal sealed class TeamEnableService
         }
         if (enabled) _dir.WriteUnlessPrivate(sessionId, ApplyMode);
         else ApplyMode();
+        // P2-2 (пункт 1): этап интервью входит в работу — создаётся interview-задача
+        // (идемпотентна по маркеру эпика+этапа: повторное включение режима её не дублирует).
+        // Отказ не фатален для включения режима: фича работает, артефакта нет — говорит лог.
+        if (enabled && featureId is not null && interviewStageId is not null && _tasks is not null)
+        {
+            try { _tasks.RecordInterviewStart(featureId, interviewStageId); }
+            catch (Exception ex)
+            {
+                _log.LogWarning(ex, "Интервью-задача фичи штаба {Epic} не создана (этап {Stage})",
+                    featureId, interviewStageId);
+            }
+        }
         // Гард «координатор не пишет код» (CoordinatorWriteGuard) проверяет команду Bash/
         // PowerShell в момент permission-запроса — а CLI спрашивает разрешение не в любом
         // --permission-mode: в acceptEdits/bypassPermissions запись через shell проходит мимо

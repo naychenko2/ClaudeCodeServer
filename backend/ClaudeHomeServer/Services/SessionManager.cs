@@ -1751,9 +1751,9 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     public Task<Session?> SetTeamImplementAsync(string sessionId, bool enabled,
         bool autoWaves = true, string? coordinatorPersonaId = null, string? plannerPersonaId = null,
         IReadOnlyCollection<string>? executorPersonaIds = null, string? userId = null,
-        bool coordinatorNoCode = true)
+        bool coordinatorNoCode = true, WorkflowTemplate? routeTemplate = null)
         => _teamEnable.SetTeamImplementAsync(sessionId, enabled, autoWaves, coordinatorPersonaId,
-            plannerPersonaId, executorPersonaIds, userId, coordinatorNoCode);
+            plannerPersonaId, executorPersonaIds, userId, coordinatorNoCode, routeTemplate);
 
     // Причина, по которой режим включать нельзя — до единого хода интервью (B2 приёмки).
     // Тело переехало в TeamStateService (волна А): тонкая обёртка сохраняет публичную

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -1080,6 +1081,159 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         return epic;
     }
 
+    // ─── P2-2: этап «Интервью» — артефакт и бриф (разрез d605d245 §1.1) ────────────────
+    // Инвариант: interview-задачу пишут ТОЛЬКО RecordInterviewStart/RecordInterviewBrief.
+    // Внешние двери (MCP/REST Create/Update) роль interview отклоняют (ValidateFeatureFields:
+    // роли нет в TaskRoles.All, allowServerRoles=false), а tasks_complete interview-задачи
+    // переадресуется в RecordInterviewBrief из ключевого чата (ранняя ветка Update — до
+    // мутаций, отказ не оставляет полузаписанного артефакта). Ключ идемпотентности — маркер
+    // в Description: живёт в сторе задач, переживает рестарт (образец — <!-- ccs-feature-start:… -->,
+    // FeatureStartSaga.cs:288).
+    //
+    // Замок — _interviewLock (замок задач P2-2): поиск маркера и вставка идут под ним,
+    // иначе два одновременных старта оба увидят «эпика нет» и создадут дубль (мутация
+    // «поиск маркера вне замка» краснеет тестом Интервью_ДваСтарта_ОднаЗадача).
+    private readonly Lock _interviewLock = new();
+
+    // Префикс маркера interview-задачи: <!-- ccs-interview:{epicId}:{stageId} -->.
+    public const string InterviewMarkerPrefix = "<!-- ccs-interview:";
+
+    // Тестовый шов (образец — ConfirmWorkflowInterleaveHook): внутри _interviewLock, ПОСЛЕ
+    // поиска маркера и ДО вставки. Нужен, чтобы проверить саму атомарность: другой старт не
+    // может встать между поиском и вставкой — он ждёт этот же замок. Мутация «поиск маркера
+    // вне замка» красит Интервью_ДваСтарта_ОднаЗадача (второй старт видит пустой поиск).
+    internal Action? InterviewStartInterleaveHook { get; set; }
+
+    internal static string InterviewMarker(string epicId, string stageId) =>
+        $"{InterviewMarkerPrefix}{epicId}:{stageId} -->";
+
+    // Interview-задача фичи (на фичу не больше одной — WorkflowRules.SingleRoles).
+    // Вызывается ПОД _interviewLock: вне замка поиск не атомарен с вставкой.
+    private TaskItem? FindInterviewTask(string epicId) =>
+        _tasks.Values.FirstOrDefault(t => t.Role == TaskRoles.Interview && t.FeatureId == epicId);
+
+    // Presence этапа interview в маршруте эпика (StageGates — единственный резолвер
+    // дефолтов). null — маршрута нет или interview-этапа в нём нет: легаси-фича ведёт
+    // себя как optional, артефакт не создаётся (P2-2 пункт 7).
+    internal string? InterviewPresence(TaskItem epic)
+    {
+        var route = epic.Workflow;
+        if (route is null) return null;
+        var stage = route.Stages.FirstOrDefault(s => s.Role == TaskRoles.Interview);
+        if (stage is null) return null;
+        return StageGates.For(route, stage.Id, staff: true)?.Presence;
+    }
+
+    // Вход этапа в работу (P2-2 пункт 1): создаёт задачу role=interview (FeatureId,
+    // Stage.StageId из маршрута эпика, LinkedSessionId = ключевой чат, Status=InProgress).
+    // Повторный вызов возвращает ту же задачу по маркеру эпика+этапа — два одновременных
+    // старта дают одну задачу (ключ — маркер, а не экземпляр; поиск и вставка под замком).
+    public TaskItem RecordInterviewStart(string epicId, string stageId)
+    {
+        var epic = GetById(epicId);
+        if (epic is null || epic.Role != TaskRoles.Feature)
+            throw new InvalidOperationException($"Интервью требует эпик фичи: «{epicId}» не найден или это не эпик.");
+        if (string.IsNullOrWhiteSpace(stageId))
+            throw new InvalidOperationException("Интервью требует id этапа маршрута (stageId).");
+
+        lock (_interviewLock)
+        {
+            var marker = InterviewMarker(epicId, stageId.Trim());
+            var existing = FindInterviewTask(epicId);
+            if (existing is not null)
+            {
+                if (existing.Description?.Contains(marker, StringComparison.Ordinal) == true)
+                    return existing;
+                // Интервью-задача другого этапа той же фичи: правило «интервью не больше
+                // одного» нарушено — это инвариант данных, а не штатный повтор.
+                throw new InvalidOperationException(
+                    $"У фичи «{epicId}» уже есть интервью-задача «{existing.Id}» "
+                    + $"этапа «{existing.Stage?.StageId}» — второй этап interview заводится только после её закрытия.");
+            }
+            // Тест-шов атомарности: между «маркера нет» и вставкой другой старт не встанет —
+            // он ждёт этот же замок (прод-путь — null).
+            InterviewStartInterleaveHook?.Invoke();
+            return Create(epic.ProjectId, epic.OwnerId ?? "", new CreateTaskRequest(
+                Title: $"Интервью: {epic.Title}",
+                Description: marker,
+                Status: TaskItemStatus.InProgress,
+                LinkedSessionId: epic.SourceSessionId,
+                FeatureId: epicId,
+                Role: TaskRoles.Interview,
+                StageId: stageId.Trim()),
+                allowServerRoles: true);
+        }
+    }
+
+    // Запись брифа интервью (P2-2 пункт 2): ResultMarkdown = бриф, Status=Done,
+    // ResultVersion++. skipped допустим только с причиной 1..200 символов (иначе отказ
+    // ДО мутаций — полузаписанного артефакта не остаётся) и только когда этап interview
+    // не обязателен (Presence != on); причина попадает в бриф и карточку. Повторный вызов
+    // по уже Done-задаче ничего не перезаписывает (идемпотентность: два брифа — одна
+    // версия); устаревший бриф от старой версии новой не затирает.
+    // null — у фичи нет interview-задачи (легаси без interview-этапа: артефакт не создаётся).
+    public TaskItem? RecordInterviewBrief(string epicId, string text, string outcome, string? reason = null)
+    {
+        if (outcome != InterviewBriefOutcomes.Held && outcome != InterviewBriefOutcomes.Skipped)
+            throw new InvalidOperationException(
+                $"Недопустимый исход интервью «{outcome}». Допустимые: {InterviewBriefOutcomes.Held}, "
+                + $"{InterviewBriefOutcomes.Skipped}.");
+        var cleanReason = reason?.Trim();
+        if (outcome == InterviewBriefOutcomes.Skipped
+            && (cleanReason is null
+                || cleanReason.Length < FeatureInterviewBrief.ReasonMinLength
+                || cleanReason.Length > FeatureInterviewBrief.ReasonMaxLength))
+            throw new InvalidOperationException(
+                $"Пропуск интервью требует причину от {FeatureInterviewBrief.ReasonMinLength} "
+                + $"до {FeatureInterviewBrief.ReasonMaxLength} символов.");
+
+        lock (_interviewLock)
+        {
+            var epic = GetById(epicId);
+            if (epic is null || epic.Role != TaskRoles.Feature) return null;
+            var task = FindInterviewTask(epicId);
+            if (task is null) return null;
+            // Идемпотентность: бриф уже записан — повтор не перезаписывает (устаревший
+            // бриф от старой версии не затирает новую; два брифа — одна версия).
+            if (task.Status == TaskItemStatus.Done) return task;
+
+            // Пропуск обязательного этапа — отказ до мутаций (карточка целая).
+            if (outcome == InterviewBriefOutcomes.Skipped
+                && InterviewPresence(epic) == WorkflowStagePresence.On)
+                throw new InvalidOperationException(
+                    "Интервью этой фичи обязательно (Presence=on): пропуск не допускается.");
+
+            var before = Capture(task);
+            task.ResultMarkdown = outcome == InterviewBriefOutcomes.Skipped
+                ? BuildSkippedBrief(cleanReason!, text)
+                : text;
+            task.Status = TaskItemStatus.Done;
+            task.CompletedAt = DateTime.UtcNow;
+            // Версия результата этапа-артефакта (P2-1 поле): ++ при переходе в Done.
+            task.ResultVersion = (task.ResultVersion ?? 0) + 1;
+            task.UpdatedAt = DateTime.UtcNow;
+            WriteJournalTransitions(task, before);
+            ScheduleSave();
+            LogTask(task, ProjectEventTypes.TaskCompleted, $"Записан бриф интервью «{task.Title}»");
+            return task;
+        }
+    }
+
+    // ResultMarkdown пропущенного интервью: метка + причина одной строкой (читатель
+    // FeatureInterviewBrief.ParseReason), затем необязательный текст контекста.
+    internal static string BuildSkippedBrief(string reason, string? text)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine(FeatureInterviewBrief.SkippedMarker);
+        sb.AppendLine(FeatureInterviewBrief.ReasonPrefix + reason);
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            sb.AppendLine();
+            sb.AppendLine(text.Trim());
+        }
+        return sb.ToString();
+    }
+
     // Локи по FeatureId (не по экземпляру менеджера и не глобальный): сериализуют только создание
     // планов ОДНОЙ фичи. Записи в словаре на фичу не чистятся — их число ограничено числом фич.
     private readonly ConcurrentDictionary<string, object> _planLocks = new(StringComparer.Ordinal);
@@ -1306,6 +1460,14 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         if (role is not null && !allowedRoles.Contains(role))
             throw new InvalidOperationException(
                 $"Недопустимая роль фичи «{role}». Допустимые: {string.Join(", ", allowedRoles)}.");
+
+        // P2-2: interview-задачу пишут только серверные пути (RecordInterviewStart/Brief):
+        // внешняя дверь не превращает задачу в interview (роли нет в All — отказ выше) и не
+        // выводит из interview. Переадресация tasks_complete из ключевого чата обработана
+        // раньше в Update (до мутаций и до валидатора) и сюда не доходит.
+        if (!allowServerRoles && roleBefore == TaskRoles.Interview)
+            throw new InvalidOperationException(
+                "Задачу interview пишет только сервер: роль меняется внутренним путём (RecordInterview*).");
 
         // Привязанная к фиче роль (не feature/cut/plan) обязана указывать на живой эпик:
         // иначе задача «висяк» — роль есть, а фичи нет (fail-closed, шаг 1.2). featureId
@@ -1535,7 +1697,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // видит (личная задача, внутренний путь): поведение прежнее, фолбэк — OwnerId записи.
     public TaskItem? Update(string id, UpdateTaskRequest req, BoardColumn? effectiveColumn = null,
         bool isAgentCall = false, bool callerIsExecutor = false, bool denyFeatureClose = false,
-        bool denyFeatureReopen = false, string? tenantOwnerId = null)
+        bool denyFeatureReopen = false, string? tenantOwnerId = null, string? callerSessionId = null)
     {
         var task = _tasks.GetValueOrDefault(id);
         if (task is null) return null;
@@ -1550,6 +1712,23 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         if (denyFeatureReopen && task.Role == TaskRoles.Feature
             && task.Status == TaskItemStatus.Done && req.Status is not null && req.Status != TaskItemStatus.Done)
             throw new FeatureReopenDeniedException();
+
+        // P2-2 (пункт 2): tasks_complete interview-задачи переадресуется в RecordInterviewBrief —
+        // бриф пишут только серверные пути (инвариант). Из ключевого чата (LinkedSessionId) —
+        // бриф записывается (held, повтор идемпотентен); из чужого чата, из REST-пути без
+        // сессии-вызова или с вердиктом проверки — отказ. Проверка ДО мутаций: отказ не
+        // оставляет полузаписанного артефакта, а карточка цела.
+        if (task.Role == TaskRoles.Interview && req.Status == TaskItemStatus.Done)
+        {
+            if (req.Verification is not null)
+                throw new InvalidOperationException(
+                    "Интервью-артефакт закрывается брифом: вердикт проверки ему не назначается.");
+            if (string.IsNullOrEmpty(callerSessionId) || callerSessionId != task.LinkedSessionId)
+                throw new InvalidOperationException(
+                    "Завершить интервью-задачу может только ключевой чат фичи (её LinkedSessionId).");
+            return RecordInterviewBrief(task.FeatureId!, req.ResultMarkdown ?? "",
+                InterviewBriefOutcomes.Held) ?? task;
+        }
         var statusBefore = task.Status;
         // Снимок 6 полей ДО мутации — для журнала фичи (WriteJournalTransitions перед ScheduleSave).
         var before = Capture(task);

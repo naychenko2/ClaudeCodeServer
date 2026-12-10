@@ -810,7 +810,10 @@ public sealed class TasksToolset(
                         // tasks_complete на снятой задаче вернёт 400 вместо молчаливого 200 OK
                         isAgentCall: true,
                         callerIsExecutor: session.TaskId == id,
-                        denyFeatureClose: DenyFeatureClose(session, context.OwnerId))
+                        denyFeatureClose: DenyFeatureClose(session, context.OwnerId),
+                        // P2-2: сессия вызова — для переадресации tasks_complete interview-задачи
+                        // в RecordInterviewBrief (бриф пишет только ключевой чат фичи)
+                        callerSessionId: session.Id)
                         ?? throw new InvalidOperationException($"Задача {id} не найдена");
                 }
                 catch (InvalidOperationException ex)

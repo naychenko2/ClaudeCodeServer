@@ -320,6 +320,31 @@ internal sealed class TeamTurnCompletionService
             return;
         }
 
+        // P2-2 (пункт 6): маркер пропуска интервью <team:interview-skip>причина</team> —
+        // ведущий пропускает optional-интервью с причиной (1..200 символов). Проверки
+        // (причина, Presence != on — обязательный этап пропуска не допускает) внутри
+        // RecordInterviewBrief; исключение не выходит из хода штаба: пропуск не записан —
+        // координатор продолжит как обычно (гард молчаливого тупика его не ловит: ход
+        // завершился маркером).
+        if (TryParseInterviewSkipMarker(turnText) is { } skipReason)
+        {
+            if (session.TeamImplement is { } skipTeam && skipTeam.FeatureId is { } skipFeatureId
+                && _tasks is not null)
+            {
+                try
+                {
+                    _tasks.RecordInterviewBrief(skipFeatureId, string.Empty,
+                        InterviewBriefOutcomes.Skipped, skipReason);
+                }
+                catch (Exception ex)
+                {
+                    _log.LogWarning(ex, "Пропуск интервью фичи {Epic} не записан (чат {SessionId})",
+                        skipFeatureId, sessionId);
+                }
+            }
+            return;
+        }
+
         if (TeamProtocolMarkers.ParseWorkMarker(turnText) is { } request)
         {
             await _decision.StartTeamWorkAsync(sessionId, request);
@@ -583,6 +608,18 @@ internal sealed class TeamTurnCompletionService
     // HandleTeamTurnEndAsync, чтобы её не спутать с веткой инфраструктурного обрыва (см. там).
     // C1c (I5): стадия и номер волны приходят параметрами из единого читателя (в вызове —
     // снимок до клейма), в сессии волновых полей больше нет.
+    // Разбор маркера пропуска интервью (P2-2): <team:interview-skip>причина</team>.
+    // Содержимое тримится; пустое содержимое — маркер не считается (причина пропуска
+    // обязательна, отказ выдаст RecordInterviewBrief). Маркер живёт вне код-блоков —
+    // образцы других маркеров протокола (TeamProtocolMarkers) не меняются.
+    private static string? TryParseInterviewSkipMarker(string text)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(text,
+            @"<team:interview-skip>(.*?)</team>",
+            System.Text.RegularExpressions.RegexOptions.Singleline);
+        return m.Success ? m.Groups[1].Value.Trim() : null;
+    }
+
     private static TeamEscalation BuildSilentStallEscalation(int waveNumber, string turnText,
         TeamImplementStage stage)
     {

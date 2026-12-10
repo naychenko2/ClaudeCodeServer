@@ -421,28 +421,58 @@ internal sealed class TeamDecisionService
                 // (первый план на подтверждении) — возвращать нечего, перепланирование
                 // идёт как прежде. Сбой записи решения не роняет перепланирование:
                 // карточка уже погашена, планировщик уже зван — решение вторично.
+                //
+                // P2-6 (режим task): артефакт — сама plan-задача (role=plan с маркером
+                // адаптера, StageDecision pending), решение пишется на неё. Перепланирование
+                // произойдёт, когда задача завершится снова: адаптер опубликует vN+1
+                // (Replanning выставлен выше).
                 if (_tasks is not null && session.TeamImplement?.FeatureId is { } editFeatureId)
                 {
-                    var editArtifact = _tasks.FindStaffPlanArtifact(editFeatureId, plan.Id, plan.Version);
-                    if (editArtifact?.ResultVersion is int editVersion
-                        && editArtifact.StageDecision?.State == StageDecisionStates.Pending)
+                    if (TeamPlanService.PlanLedByTask(_tasks, editFeatureId))
                     {
-                        try
+                        var editPlanTask = _tasks.FindTaskModePlan(editFeatureId);
+                        if (editPlanTask?.ResultVersion is int taskVersion
+                            && editPlanTask.StageDecision?.State == StageDecisionStates.Pending)
                         {
-                            _tasks.DecideStageResult(editArtifact.Id, editVersion,
-                                StageDecisionStates.Returned, feedback.Trim(), userId ?? "staff");
+                            try
+                            {
+                                _tasks.DecideStageResult(editPlanTask.Id, taskVersion,
+                                    StageDecisionStates.Returned, feedback.Trim(), userId ?? "staff");
+                            }
+                            catch (Exception ex)
+                            {
+                                _log.LogWarning(ex, "Возврат plan-задачи {TaskId} (фича {FeatureId}) не записан",
+                                    editPlanTask.Id, editFeatureId);
+                            }
                         }
-                        catch (Exception ex)
+                    }
+                    else
+                    {
+                        var editArtifact = _tasks.FindStaffPlanArtifact(editFeatureId, plan.Id, plan.Version);
+                        if (editArtifact?.ResultVersion is int editVersion
+                            && editArtifact.StageDecision?.State == StageDecisionStates.Pending)
                         {
-                            _log.LogWarning(ex, "Возврат plan-артефакта {ArtifactId} (план {PlanId}) не записан",
-                                editArtifact.Id, plan.Id);
+                            try
+                            {
+                                _tasks.DecideStageResult(editArtifact.Id, editVersion,
+                                    StageDecisionStates.Returned, feedback.Trim(), userId ?? "staff");
+                            }
+                            catch (Exception ex)
+                            {
+                                _log.LogWarning(ex, "Возврат plan-артефакта {ArtifactId} (план {PlanId}) не записан",
+                                    editArtifact.Id, plan.Id);
+                            }
                         }
                     }
                 }
 
                 // Планировщик зовётся напрямую: вводная — Request самой карточки (последняя
                 // накопленная постановка итерации), правка уходит отдельным блоком промпта.
-                await _plan.RunTeamPlanningAsync(sessionId, plan.Request, feedback, fromHuman: true);
+                // P2-6 (режим task): встроенный планировщик НЕ зовётся — план ведёт
+                // plan-задача: вердикт returned открывает её заново, адаптер опубликует
+                // новую версию по её завершении.
+                if (!TeamPlanService.PlanLedByTask(_tasks, session.TeamImplement?.FeatureId))
+                    await _plan.RunTeamPlanningAsync(sessionId, plan.Request, feedback, fromHuman: true);
                 return plan;
             }
             finally
@@ -548,6 +578,31 @@ internal sealed class TeamDecisionService
         // артефакта ещё нет до волны, поэтому решение пишет волна — RecordStaffPlan
         // создаёт plan-артефакт уже approved, автор выводится по поводу UserCommand →
         // человек (актор чата-штаба).
+        // P2-6 (S-AP, режим task): «Запустить» = approved plan-задачи. Решение пишется
+        // на саму plan-задачу (DecideStageResult approved): карточка и plan-задача — один
+        // артефакт этапа, второго механизма подтверждения нет. Пишется ДО волны: провал
+        // раздачи не теряет решение человека.
+        if (decision == TeamPlanDecision.Run && _tasks is not null
+            && session.TeamImplement?.FeatureId is { } runFeatureId
+            && TeamPlanService.PlanLedByTask(_tasks, runFeatureId))
+        {
+            var runPlanTask = _tasks.FindTaskModePlan(runFeatureId);
+            if (runPlanTask?.ResultVersion is int taskVersion
+                && runPlanTask.StageDecision?.State == StageDecisionStates.Pending)
+            {
+                try
+                {
+                    _tasks.DecideStageResult(runPlanTask.Id, taskVersion,
+                        StageDecisionStates.Approved, null, userId ?? "staff");
+                }
+                catch (Exception ex)
+                {
+                    _log.LogWarning(ex, "Утверждение plan-задачи {TaskId} (фича {FeatureId}) не записано",
+                        runPlanTask.Id, runFeatureId);
+                }
+            }
+        }
+
         // Повод UserCommand: явная кнопка человека, гейт авто-волн не нужен.
         if (decision == TeamPlanDecision.Run && _sessions.TeamHandlers.WaveStarter is { } starter)
         {

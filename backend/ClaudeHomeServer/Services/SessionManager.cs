@@ -1847,6 +1847,14 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     internal Task SupersedeCurrentPlanCardAsync(string sessionId, Session session, int nextVersion) =>
         _teamPlan.SupersedeCurrentPlanCardAsync(sessionId, session, nextVersion);
 
+    // P2-6: адаптер plan-задачи (TeamWaveService.TryAdaptPlanTaskAsync) публикует карточку
+    // плана тем же путём, что и план штаба — обёртка по образцу остальных (тело в
+    // TeamPlanService.PublishTeamPlanAsync): версия, файл плана, стадия Confirming и
+    // рассылка TeamPlanMessage — одна точка на оба источника плана.
+    internal Task PublishTeamPlanAsync(string sessionId, Session session, TeamImplementPlan plan,
+        bool fromHuman) =>
+        _teamPlan.PublishTeamPlanAsync(sessionId, session, plan, fromHuman);
+
     // Обработчики волны переехали в вертикаль (шаг 2г-4, волна 1): их держит
     // TeamCoordinator, а ядро отдаёт его одной ссылкой вместо четырёх публичных
     // Func-свойств. Ставит обработчики TeamWaveService, читают четыре сервиса вертикали и

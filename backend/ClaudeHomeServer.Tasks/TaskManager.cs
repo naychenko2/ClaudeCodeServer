@@ -1040,6 +1040,26 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             && t.Description?.Contains(marker, StringComparison.Ordinal) == true);
     }
 
+    // P2-6 (режим Executor=task): маркер адаптера «plan-задача → карточка плана» в описании
+    // plan-задачи. Пишет его TeamWaveService ПОСЛЕ публикации карточки: повторная доставка
+    // завершения (resume, повторный доклад) вторую карточку не публикует. Префикс вынесен
+    // в константу, потому что поиск (FindTaskModePlan) сверяется по нему, а не по полному
+    // маркеру с id задачи.
+    public const string PlanTaskMarkerPrefix = "<!-- ccs-team-plan-task:";
+    public static string PlanTaskMarker(string taskId) =>
+        $"<!-- ccs-team-plan-task:{taskId} -->";
+
+    // P2-6 (S-AP, режим task): plan-задача, ожидающая решения человека — role=plan с
+    // маркером адаптера в описании и StageDecision pending. Решение по ней пишут Run/Edit
+    // карточки плана штаба (DecideStageResult): в режиме task карточка и plan-задача —
+    // один и тот же артефакт этапа. null — такой задачи нет (решать нечего: маршрут без
+    // явного Approval, решение уже принято или карточка ещё не опубликована).
+    public TaskItem? FindTaskModePlan(string featureId) =>
+        _tasks.Values.FirstOrDefault(t => t.FeatureId == featureId
+            && t.Role == TaskRoles.Plan
+            && t.Description?.Contains(PlanTaskMarkerPrefix, StringComparison.Ordinal) == true
+            && t.StageDecision?.State == StageDecisionStates.Pending);
+
     // ─── Маршрут процесса фичи (разрез workflow §1, §3, §4) ──────────────────────────
     // Замок маршрута: чтение epic.Workflow в Create и запись в ConfirmWorkflow/SetWorkflowProposal —
     // секции под одним листовым замком, шаг видит либо старый, либо новый маршрут целиком.

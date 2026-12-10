@@ -94,6 +94,11 @@ export interface LocalModelStats {
     prefillSeconds?: number | null;
     queueSeconds?: number | null;
     promptTokens?: number | null;
+    // Пик одновременных внешних запросов с прошлой точки (шаг 5 с, ExternalLoadMeter):
+    // 0 — наблюдали, запросов не было; null — нет данных (к дорожке не привязан
+    // внешний движок, фасад выключен или бэкенд старый). Полоса «Внешние запросы»
+    // сводит точки интервала МАКСИМУМОМ; null во всём окне — «Нет данных».
+    externalActive?: number | null;
   }[];
   // tensorParallel — необязательное: число GPU в tensor-parallel (Денис добавляет
   // следующим); нет поля — TP = число карт (gpus.length)
@@ -119,6 +124,11 @@ export interface LocalModelStats {
   // только projectId (и только для своих чатов) — имя проекта резолвит фронт из
   // стора проектов; для чужого чата подстроки нет вовсе.
   chats?: { own: boolean; sessionId?: string; projectId?: string; title?: string; phase: string; genTps?: number }[];
+  // Внешняя нагрузка на дорожке (фича «Ферма → LLM», разрез 29752e2a §4): активные
+  // ключи фасада — только имя площадки и число запросов (ни id, ни префикса, ни
+  // секрета). null — к дорожке не привязан внешний движок, фасад выключен или
+  // бэкенд старый; пустой массив — привязано, сейчас никого.
+  external?: { keys: { name: string; requests: number }[] } | null;
   // Сводка «Железо» (только админ): для строки-ссылки «Видеокарты» и точки на вкладке.
   hardware?: import('./hardwareTypes').HardwareBrief;
   unsupported?: string[];

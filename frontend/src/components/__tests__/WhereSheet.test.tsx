@@ -18,8 +18,12 @@
 //   • убрать блок `{opError && …}` из WhereSheet.tsx → первый тест краснеет (текста в DOM нет);
 //   • вернуть шторке чтение st.error (общий стор) → второй тест краснеет (чужая ошибка видна).
 
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { parseHTML } from 'linkedom';
+
+// Мок api.git.branches — вне фабрика мока (vi.hoisted), чтобы тесты меняли ответ
+// между открытиями шторки (хвост R-Р6х: свежесть списка при внешнем checkout)
+const branchesMock = vi.hoisted(() => vi.fn());
 
 const { window: win, document: doc } = parseHTML('<!doctype html><html><body></body></html>');
 Object.assign(win, {
@@ -61,10 +65,7 @@ vi.stubGlobal('sessionStorage', {
 vi.mock('../../lib/api', () => ({
   api: {
     git: {
-      branches: vi.fn(() => Promise.resolve([
-        { name: 'main', current: true, upstream: null },
-        { name: 'feat/x', current: false, upstream: null },
-      ])),
+      branches: branchesMock,
       status: vi.fn(() => Promise.resolve({
         isRepo: true, branch: 'main', upstream: null, ahead: 0, behind: 0, detached: false,
         staged: [], unstaged: [], untracked: [], isWorktree: false,
@@ -107,10 +108,40 @@ async function renderSheet(projectId: string) {
 const findButton = (text: string) =>
   Array.from(doc.querySelectorAll('button')).find(b => (b.textContent ?? '').includes(text)) as HTMLButtonElement | undefined;
 
+beforeEach(() => {
+  // Ответ по умолчанию — как у прежнего мока в фабрике: те же два кейса ниже на нём и стоят
+  branchesMock.mockReset();
+  branchesMock.mockResolvedValue([
+    { name: 'main', current: true, upstream: null },
+    { name: 'feat/x', current: false, upstream: null },
+  ]);
+});
+
 afterEach(() => {
   act(() => { root?.unmount(); });
   root = null;
   doc.body.innerHTML = '';
+});
+
+describe('WhereSheet: свежесть списка при внешнем checkout (R-Р6х)', () => {
+  // Хвост R-Р6х (минор 1): git checkout из терминала/другого клиента меняет состав веток
+  // и метку текущей. Шторка монтируется заново при каждом открытии и зовёт
+  // loadGitBranches с force — второй показ берёт свежий ответ, а не кэш стора.
+  // Мутация «убрать force из mount-эффекта WhereSheet.tsx» → второй показ рисует
+  // кэш (старый список), кейс краснеет на обоих ассертах.
+  it('внешняя смена ветки: второй показ шторки показывает свежий список', async () => {
+    branchesMock.mockResolvedValue([{ name: 'main', current: true, upstream: null }]);
+    await renderSheet('ws-stale');
+    expect(findButton('main'), 'первый показ: ветка из первого ответа не отрисовалась').toBeDefined();
+    act(() => { root?.unmount(); });
+    root = null;
+    doc.body.innerHTML = '';
+    // Внешний checkout: сервер отвечает другим списком
+    branchesMock.mockResolvedValue([{ name: 'feat/after-checkout', current: true, upstream: null }]);
+    await renderSheet('ws-stale');
+    expect(findButton('feat/after-checkout'), 'второй показ: свежий список не показан — force не сработал').toBeDefined();
+    expect(findButton('main'), 'во втором показе остался устаревший список').toBeUndefined();
+  });
 });
 
 describe('WhereSheet: отказ checkout — причина в шторке', () => {

@@ -54,6 +54,11 @@ const sheetMaxH = (): string => {
   const m = styleOf(sheet()).match(/max-height:([^;]+)/);
   return m ? m[1].trim() : '';
 };
+// Высота листа (Р-2а, fillHeight): значение height карточки, '' если height нет
+const sheetH = (): string => {
+  const m = styleOf(sheet()).match(/(?:^|[^-])height:([^;]+)/);
+  return m ? m[1].trim() : '';
+};
 // Пары «ключ: значение» inline-стиля: проверка отсутствия top у карточки
 const stylePairs = (style: string): Map<string, string> =>
   new Map(style.split(';').map(p => {
@@ -106,11 +111,131 @@ describe('MobileSheet: две высоты и ручка', () => {
     expect(sheetMaxH()).toBe('calc(100% - 32px - env(safe-area-inset-top))');
   });
 
-  it('defaultHeight="half": шторка открывается до половины, ручка разворачивает', async () => {
+  it('defaultHeight="half": шторка без fillHeight: height нет, потолок half — низкая шторка не меняется (Р-2а c5)', async () => {
     const { onClose } = await renderSheet({ defaultHeight: 'half' });
+    // height нет — лист растёт по контенту до потолка half (низкая шторка)
+    expect(sheetH()).toBe('');
     expect(sheetMaxH()).toBe('calc(100% - 45% - env(safe-area-inset-top))');
     await act(async () => { grip()!.click(); });
+    expect(sheetH()).toBe('');
     expect(sheetMaxH()).toBe('calc(100% - 32px - env(safe-area-inset-top))');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+// Р-2а (карточка задачи 9740183f): режим заполнения — лист имеет ВЫСОТУ потолка
+// детента, а не только потолок: короткая панель рельса («Файлы» с тремя строками)
+// занимает почти весь экран. Верх компактный: ручка 24 + строка закрытия/шапка 32
+// (суммарно ≤56 без рельсы); рельса остаётся 40 и высоту не меняет. Без fillHeight
+// height нет — низкие шторки (выбор модели, «Вид», «Переместить в…», меню) не меняются.
+describe('MobileSheet: режим заполнения (Р-2а)', () => {
+  it('fillHeight full: height = 100dvh - 32px - вырез, maxHeight сохранён', async () => {
+    await renderSheet({ fillHeight: true });
+    expect(sheetH()).toBe('calc(100dvh - 32px - env(safe-area-inset-top))');
+    expect(sheetMaxH()).toBe('calc(100% - 32px - env(safe-area-inset-top))');
+  });
+
+  it('fillHeight + ручка: half → height 100dvh - 45% - вырез, ручка НЕ закрывает (мутация «ручка закрывает» → красный)', async () => {
+    const { onClose } = await renderSheet({ fillHeight: true });
+    await act(async () => { grip()!.click(); });
+    expect(sheetH()).toBe('calc(100dvh - 45% - env(safe-area-inset-top))');
+    expect(sheetMaxH()).toBe('calc(100% - 45% - env(safe-area-inset-top))');
+    expect(grip()!.getAttribute('aria-label')).toBe('Развернуть почти на весь экран');
+    expect(onClose).not.toHaveBeenCalled();
+    // Обратно в полную
+    await act(async () => { grip()!.click(); });
+    expect(sheetH()).toBe('calc(100dvh - 32px - env(safe-area-inset-top))');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('fillHeight: высота листа = 100dvh - 32 - 59 (вырез iPhone): 89% вьюпорта 390×844 ≥ 85% (Р-2а c1)', async () => {
+    await renderSheet({ fillHeight: true });
+    const m = sheetH().match(/^calc\(100dvh - (\d+)px - env\(safe-area-inset-top\)\)$/);
+    expect(m, `формула height: "${sheetH()}"`).toBeTruthy();
+    // 100dvh = 844 (390×844), вырез 59 (iPhone standalone): 844 - 32 - 59 = 753 → 89.2%
+    const vh = 844;
+    const inset = 59;
+    const h = vh - Number(m![1]) - inset;
+    expect(h / vh, `высота листа ${h} при vh ${vh}`).toBeGreaterThanOrEqual(0.85);
+    // На 360×800 без выреза (браузер): (800 - 32 - 0) / 800 = 96%
+    expect((800 - Number(m![1]) - 0) / 800).toBeGreaterThanOrEqual(0.85);
+  });
+
+  it('fillHeight: компактный верх — ручка 24 + шапка 32 = 56, крестик 32 (мутация «верх без заполнения» → красный)', async () => {
+    await renderSheet({ fillHeight: true, title: 'Файлы' });
+    const g = grip()!;
+    expect(num(styleOf(g), 'height'), `ручка: style="${styleOf(g)}"`).toBe(24);
+    // Шапка с заголовком: minHeight 32
+    const h2 = sheet()!.querySelector('h2')!;
+    const headerRow = h2.parentElement!.parentElement as HTMLElement;
+    expect(num(styleOf(headerRow), 'min-height'), `шапка: style="${styleOf(headerRow)}"`).toBe(32);
+    const x = doc.querySelector('button[aria-label="Закрыть"]')!;
+    // Крестик — десктоп-бокс 32 (isMobile=false), а не мобильный 40
+    expect(num(styleOf(x), 'width'), `крестик: style="${styleOf(x)}"`).toBe(32);
+    expect(num(styleOf(x), 'height')).toBe(32);
+    // Сумма ≤ 56 (Р-2а c2)
+    expect(num(styleOf(g), 'height') + num(styleOf(headerRow), 'min-height')).toBeLessThanOrEqual(56);
+  });
+
+  it('fillHeight без заголовка: строка закрытия 32, крестик 32 — сумма ≤56 (панель рельса без title)', async () => {
+    await renderSheet({ fillHeight: true });
+    // Ряд закрытия без заголовка — div после ручки/рельсы с крестиком
+    const x = doc.querySelector('button[aria-label="Закрыть"]')!;
+    const row = x.parentElement as HTMLElement;
+    expect(num(styleOf(row), 'height'), `ряд закрытия: style="${styleOf(row)}"`).toBe(32);
+    expect(num(styleOf(x), 'width')).toBe(32);
+    expect(num(styleOf(x), 'height')).toBe(32);
+    const g = grip()!;
+    expect(num(styleOf(g), 'height')).toBe(24);
+    expect(num(styleOf(g), 'height') + num(styleOf(row), 'height')).toBeLessThanOrEqual(56);
+  });
+
+  it('fillHeight: тело в скролл-контейнере — длинный список прокручивается, не обрезается (Р-2а c3)', async () => {
+    // scrollHeight/clientHeight в linkedom не считаются — достижимость последней
+    // строки проверяем структурой: карточка фиксированной высоты, тело живёт в
+    // скролл-контейнере (overflow-y:auto, min-height:0, flex:1), дети не сжимаются
+    // (.cc-sheet-content > * { flex-shrink:0 } в index.css) — при height листа
+    // остаток высоты уходит контейнеру, длинное тело уходит в скролл
+    const rows = Array.from({ length: 40 }, (_, i) => createElement('div', { key: i }, `строка ${i + 1}`));
+    await renderSheet({ fillHeight: true, children: createElement('div', { className: 'long-list' }, rows) });
+    const content = sheet()!.querySelector('.cc-sheet-content') as HTMLElement;
+    expect(num(styleOf(content), 'min-height'), `тело: style="${styleOf(content)}"`).toBe(0);
+    expect(styleOf(content)).toContain('overflow-y:auto');
+    // Дети внутри контейнера: последняя строка — в скролле, не обрезана
+    const list = content.querySelector('.long-list')!;
+    expect(list.children.length).toBe(40);
+  });
+
+  it('fillHeight: ручка не закрывает, крестик и затемнение закрывают (Р-2а c4)', async () => {
+    const { onClose } = await renderSheet({ fillHeight: true, title: 'Файлы' });
+    // Ручка переключает высоту и не закрывает
+    await act(async () => { grip()!.click(); });
+    expect(onClose).not.toHaveBeenCalled();
+    // Крестик закрывает
+    const x = doc.querySelector('button[aria-label="Закрыть"]')!;
+    await act(async () => { x.click(); });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    // Затемнение закрывает
+    await act(async () => {
+      (doc.querySelector('.cc-overlay') as HTMLElement)
+        .dispatchEvent(new win.Event('pointerdown', { bubbles: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it('fillHeight + рельса: иконки рельсы ≥40, смена панели высоту НЕ меняет и не закрывает (Р-2а c2)', async () => {
+    const { onClose } = await renderSheet({
+      fillHeight: true,
+      rail: createElement('button', { type: 'button', className: 'rail-panel' }, 'Панель'),
+    });
+    const railBtn = doc.querySelector('button.rail-panel') as HTMLElement;
+    // Рельса идёт после ручки, шторка её не сжимает — высоту рельсы задаёт вызывающий (40)
+    const railWrap = railBtn.parentElement as HTMLElement;
+    expect(num(styleOf(railWrap), 'height')).toBe(0); // слот без собственной высоты
+    // height листа не меняется при смене панели
+    expect(sheetH()).toBe('calc(100dvh - 32px - env(safe-area-inset-top))');
+    await act(async () => { railBtn.click(); });
+    expect(sheetH()).toBe('calc(100dvh - 32px - env(safe-area-inset-top))');
     expect(onClose).not.toHaveBeenCalled();
   });
 });

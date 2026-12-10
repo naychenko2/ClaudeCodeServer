@@ -459,9 +459,12 @@ function GitChangesRailBody({ project, onOpenDiff, onOpenFile, onOpenCommit, act
   };
 
   // Ветки: список грузим лениво при открытии меню, чекаут — только на другую ветку.
+  // force (хвост R-Р6х): меню открывается многократно, а ветки меняются и мимо UI
+  // (git checkout из терминала/другого клиента) — без force кэш-гард стора показывал
+  // бы устаревший список и метку текущей до следующей мутации через UI.
   // Ребёнок не открывает меню вовсе: branches без [ChildAllowed], а пустое меню
   // висело бы «Загрузка…» вечно (тот же гейт Me.isChild, что выше).
-  const openBranchMenu = (rect: DOMRect) => { if (me.isChild) return; if (!branchMenu) void loadGitBranches(project.id); setBranchMenu(v => v ? null : rect); };
+  const openBranchMenu = (rect: DOMRect) => { if (me.isChild) return; if (!branchMenu) void loadGitBranches(project.id, true); setBranchMenu(v => v ? null : rect); };
   // Обмен с remote: тот же паттерн, что у меню веток выше — кнопки остаются на месте
   // ряда (ряд не прыгает), но нажатие ничего не зовёт: git/fetch и git/pull без
   // [ChildAllowed], клик стоил ребёнку 403 (X-W4-64, дефект cccc47ad).

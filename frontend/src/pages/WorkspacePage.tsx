@@ -88,7 +88,7 @@ import { BoardColumnsDialog } from '../features/tasks/board/BoardColumnsDialog';
 import { resolveColumns, taskColumnKey, ensureTasksLoaded, getTaskById } from '../lib/tasks';
 import type { BoardColumn } from '../types';
 import { useTasks } from '../lib/tasks';
-import { useGitState, ensureGit, loadUnpushedLog, setActiveSessionForChangedBy } from '../lib/git';
+import { useGitState, ensureGit, loadGitBranches, loadUnpushedLog, setActiveSessionForChangedBy } from '../lib/git';
 import { useExternalPreviewLinksState, ensureExternalPreviewLinks } from '../hooks/useExternalPreviewLinks';
 import { plural } from '../lib/plural';
 import { applyContextUpdated, loadChatContext, setActiveChatForContext } from '../lib/chatContext';
@@ -1358,6 +1358,24 @@ const windowWidth = useWindowWidth();
   const sheetBranch = useMemo(
     () => (gitState.branches ?? []).find(b => b.current)?.name ?? null,
     [gitState.branches]);
+  // Р-6 (ветка в шапке проекта): вторая строка шапки 56 рисует текущую ветку
+  // (sheetBranch), но на мобильном обзоре loadGitBranches не зовёт никто — список
+  // веток стора пуст, второй строки нет. Запрос — ОДИН на проект: guard по id (ref),
+  // повторные рендеры, смена секции и patch стора (status приходит раньше веток)
+  // запрос не дублируют. Не-git проект: бэкенд отвечает 200 пустым списком
+  // (GitService.BranchesAsync: !IsGitRepo → []), флаг ставится — запрос остаётся
+  // один на проект, второй строки нет. Сетевой отказ флаг не ставит: следующий
+  // маунт повторит попытку (хвост R-Р6 — отказ не запечатлевает шапку без ветки
+  // до смены проекта). Смену ветки через шторку «Где» и меню веток панели
+  // перечитывает force (хвост R-Р6х), мутации через UI — gitCheckout (force).
+  const branchesLoadedForRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (isChildScreen || !isMobile) return;
+    if (branchesLoadedForRef.current === project.id) return;
+    branchesLoadedForRef.current = project.id;
+    ensureGit(project.id);
+    void loadGitBranches(project.id);
+  });
   // Кнопка «Панели» с бейджем изменений (счётчик незафиксированных файлов git —
   // тот же источник, что у рельсы десктопа)
   const sheetChangesCount = useMemo(() => {
@@ -1416,6 +1434,39 @@ const windowWidth = useWindowWidth();
             setSheetPanel(k); setPanelSheet(project.id, { panel: k }); setSheetMode('panel'); setPanelSheetOpen(true);
           }}
           onAllPanels={() => openPanelSheet({ all: true })}
+          // Р-7: карточки онбординга — первые блоки содержимого обзора (макет pstart):
+          // скроллятся вместе с обзором, а не занимают фиксированный низ. Гейт прежний
+          // (взрослый флоу, sidebar-режим); isChildScreen не нужен — renderSectionContent
+          // зовётся только для взрослого
+          intro={(!openFile && mobileView === 'sidebar') ? (
+            <>
+              <ProjectIntroCard
+                projectId={project.id}
+                projectName={project.name}
+                projectOwnerId={project.ownerId}
+                defaultPersonaId={projectDefaultId}
+                presetKey={project.presetKey}
+                introState={project.introState}
+                isMobile={isMobile}
+                onProjectUpdated={handleProjectUpdated}
+              />
+              {/* В4 (слияние с master): карточка назначения руководителя — закрывает
+                  состояния, которых у баннера нет (руководитель есть и баннер скрыт,
+                  либо знакомство отклонено сервером). Гейт — внутри LeadCard. */}
+              <LeadCard
+                projectId={project.id}
+                projectOwnerId={project.ownerId}
+                defaultPersonaId={projectDefaultId}
+                presetKey={project.presetKey}
+                introState={project.introState}
+                isMobile={isMobile}
+                onOpenChat={handleIntroOpenChat}
+              />
+              {/* Строка-итог «Проект готов к работе» (Ф2) — тот же гейт (взрослый
+                  флоу, sidebar-режим). На мобиле — без «Открыть команду» */}
+              <IntroDoneStrip project={project} isMobile onOpenTeam={handleShowTeam} />
+            </>
+          ) : null}
         />
       );
       case 'chats': return <ProjectChatsSegment projectId={project.id} features={featureIndex.features} currentSessionId={activeSession?.id ?? null} createChat={() => createChatWithContextPersona(projectChatContextFor(project, projectDefaultIdRef.current))} onSelectChat={handleSelectSession} onSessionsListChanged={handleSessionsListChanged} />;
@@ -1432,7 +1483,11 @@ const windowWidth = useWindowWidth();
   const renderSheetPanelBody = (key: string): ReactNode => {
     switch (key) {
       case 'files': return (
-        <div style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+        // display:flex обязателен: без него обёртка — block-контейнер, flex:1 у корня
+        // FileExplorer игнорируется, высота растёт по контенту, внутренний скролл-див
+        // (FileExplorer.tsx, overflowY:auto) не сжимается и не прокручивается — список
+        // обрезается обёрткой (дефект fd450de2)
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
           <FileExplorer project={project} activeFilePath={openFile} isMobile alwaysShowIcons={isTablet} onOpenFile={p => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenFileFromTree(p); }} onAddToKnowledge={handleAddToKnowledge} onAddFolderToKnowledge={handleAddFolderToKnowledge} onRemoveFromKnowledge={handleRemoveFromKnowledge} indexedFileNames={indexedFileNames} indexingFiles={indexingFiles} indexingFolders={indexingFolders} onAttachToChat={activeSession && !fileFullscreen ? handleAttachToChat : undefined} />
         </div>
       );
@@ -3520,37 +3575,9 @@ const windowWidth = useWindowWidth();
         {!isChildScreen && !openFile && mobileView === 'sidebar' && (
           <OwnerSettingsNotice project={projectForEdit} revoked={accessRevoked} onGoHome={() => onSwitchHub('home')} />
         )}
-        {!isChildScreen && !openFile && mobileView === 'sidebar' && (
-          <>
-            <ProjectIntroCard
-              projectId={project.id}
-              projectName={project.name}
-              projectOwnerId={project.ownerId}
-              defaultPersonaId={projectDefaultId}
-              presetKey={project.presetKey}
-              introState={project.introState}
-              isMobile={isMobile}
-              onProjectUpdated={handleProjectUpdated}
-            />
-            {/* В4 (слияние с master): карточка назначения руководителя — закрывает
-                состояния, которых у баннера нет (руководитель есть и баннер скрыт,
-                либо знакомство отклонено сервером). Гейт — внутри LeadCard. */}
-            <LeadCard
-              projectId={project.id}
-              projectOwnerId={project.ownerId}
-              defaultPersonaId={projectDefaultId}
-              presetKey={project.presetKey}
-              introState={project.introState}
-              isMobile={isMobile}
-              onOpenChat={handleIntroOpenChat}
-            />
-          </>
-        )}
-        {/* Строка-итог «Проект готов к работе» (Ф2) — рядом с баннером знакомства,
-            тот же гейт (взрослый флоу, sidebar-режим). На мобиле — без «Открыть команду» */}
-        {!isChildScreen && !openFile && mobileView === 'sidebar' && (
-          <IntroDoneStrip project={project} isMobile onOpenTeam={handleShowTeam} />
-        )}
+        {/* Р-7: карточки онбординга (ProjectIntroCard, LeadCard, IntroDoneStrip) переехали
+            внутрь прокручиваемого обзора — первыми блоками ProjectOverviewMobile (макет
+            pstart): раньше они стояли братьями под контентной зоной и отнимали место обзору */}
         {/* Чат (или карточка задачи в режиме «Задачи») — ВСЕГДА в DOM; ридер,
             как и файл, вытесняет его из контентной зоны */}
         {/* Видимость контейнера — по featurePageOpen (MAJOR-2): когда открыта страница, центр
@@ -4188,7 +4215,7 @@ function ProjectOverviewCard({ title, more, children }: {
 
 // Обзор проекта (screens-project.md, экран «project»): «Ждут вас», идущая фича,
 // недавние чаты, вход в панели. Четыре блока, каждый — карточка-секция.
-function ProjectOverviewMobile({ waitingTasks, features, sessions, changesCount, onOpenTask, onOpenFeature, onOpenChat, onSection, onPanel, onAllPanels }: {
+function ProjectOverviewMobile({ waitingTasks, features, sessions, changesCount, onOpenTask, onOpenFeature, onOpenChat, onSection, onPanel, onAllPanels, intro }: {
   waitingTasks: Task[];
   features: FeatureIndexFeature[];
   sessions: Session[];
@@ -4199,6 +4226,8 @@ function ProjectOverviewMobile({ waitingTasks, features, sessions, changesCount,
   onSection: (s: ProjectSection) => void;
   onPanel: (k: string) => void;
   onAllPanels: () => void;
+  // Р-7: карточки онбординга — первые блоки прокручиваемого содержимого (макет pstart)
+  intro?: ReactNode;
 }) {
   // Идущие фичи — bucket 'running'; идущая фича — первая из них
   const running = features.filter(f => f.bucket === 'running');
@@ -4208,7 +4237,10 @@ function ProjectOverviewMobile({ waitingTasks, features, sessions, changesCount,
     return { done, total: rail.length || 8 };
   };
   return (
-    <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch', display: 'flex', flexDirection: 'column', gap: SP.sm, padding: `${SP.sm}px ${SP.md}px ${SP.xl}px` }}>
+    <div data-testid="project-overview-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch', display: 'flex', flexDirection: 'column', gap: SP.sm, padding: `${SP.sm}px ${SP.md}px ${SP.xl}px` }}>
+      {/* Р-7: карточки онбординга — первые блоки обзора (макет pstart): скроллятся
+          вместе с обзором; в секциях «Чаты»/«Задачи»/«Фичи» сюда не попадают вовсе */}
+      {intro}
       {/* «Ждут вас»: задачи со стопом/ожиданием; пусто — карточки нет (не шумим) */}
       {waitingTasks.length > 0 && (
         <ProjectOverviewCard title={`Ждут вас · ${waitingTasks.length}`}>
@@ -4328,7 +4360,8 @@ function ProjectRail({ active, allActive, badges, onPanel, onAll, keys }: {
 // Шторка панелей проекта (П1, screens-project.md «Панели» и «Все панели»): MobileSheet
 // с рельсой из пяти; панель рисуется в теле шторки; каталог — панель PROJECT_SHEET_ALL
 // группами строк 48 с пометкой «на рельсе». Высота и панель помнятся по projectId
-// (panelSheetState), рельса меняет панель, высоту не трогает.
+// (panelSheetState), рельса меняет панель, высоту не трогает. Р-2а: лист в режиме
+// заполнения (fillHeight) — почти весь экран независимо от контента панели.
 function ProjectPanelSheet({ project, mode, onMode, panel, onPanel, onClose, badges, defaultHeight, onHeightChange, renderBody, railKeys }: {
   project: Project;
   mode: 'panel' | 'all';
@@ -4361,6 +4394,7 @@ function ProjectPanelSheet({ project, mode, onMode, panel, onPanel, onClose, bad
     <MobileSheet
       onClose={onClose}
       defaultHeight={defaultHeight}
+      fillHeight
       onHeightChange={onHeightChange}
       rail={<ProjectRail active={panel} allActive={mode === 'all'} badges={badges} keys={railKeys} onPanel={k => { onMode('panel'); onPanel(k); }} onAll={() => onMode('all')} />}
       ariaLabel="Панели проекта"

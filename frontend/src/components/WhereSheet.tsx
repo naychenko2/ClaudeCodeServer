@@ -61,7 +61,10 @@ export function WhereSheet({ projectId, onClose }: { projectId: string; onClose:
   // провала checkout/создания и живёт в локальном состоянии — шторка монтируется заново
   // при каждом открытии, так что при закрытии она гаснет сам собой.
   const [opError, setOpError] = useState<string | null>(null);
-  useEffect(() => { void loadGitBranches(projectId); }, [projectId]);
+  // force (хвост R-Р6х): шторка монтируется заново при каждом открытии, а состав веток
+  // и метка текущей меняются и мимо UI (внешний git checkout) — без force кэш-гард
+  // стора показывал бы устаревший список.
+  useEffect(() => { void loadGitBranches(projectId, true); }, [projectId]);
 
   const branch = st.status?.branch ?? null;
   const pick = async (b: string) => {

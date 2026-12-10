@@ -1,5 +1,7 @@
 // Строка контекста хода над полем ввода (ADR-023, макет docs/mockups/composer-context-row-v1):
 // «Где» (ветка), «С чем» (основной объект), «Чем» (исполнитель), «Плюс» (референсы и «+N ›»).
+// Телефон (Р-2): губа — главная смысловая строка «Где · С чем · Чем» одной линией; референсы —
+// отдельной строкой над ней, лишние уходят в «+N ›».
 // Здесь только отрисовка по готовой модели: подписи объекта и референсов приходят из DTO
 // (`label`, `version`), своих форматтеров нет. Ширина — снаружи; форму каждого чипа выбирает
 // чистая лестница lib/chatContext/ladder.ts, открытость панели в неё не входит.
@@ -24,7 +26,6 @@ import { groupExecutorRows, rowPriceShort, EXECUTOR_GROUP_LABEL, type ExecutorRo
 import { AnswerBySheet, type AnswerBySheetProps } from './AnswerBySheet';
 import { ModelIcon, parseModelAlias } from '../ComposerModelPicker';
 import { modelLabel } from '../../lib/models';
-import { COMPOSER_ROW_BTN } from './ComposerActionRow';
 
 export const ROW_H = 30;
 export const ROW_H_MOBILE = 32;
@@ -160,17 +161,22 @@ function gitTitle(g: RowGit) {
   return `ветка ${g.label} · ${g.changes ? changesWord(g.changes) : 'нет изменений'}${g.publishN ? ` · ${g.publishN} к публикации` : ''}`;
 }
 
-function GitChip({ g, form, onOpen, bare }: { g: RowGit; form: 0 | 1 | 2 | 3; onOpen: (r: DOMRect) => void; bare?: boolean }) {
+function GitChip({ g, form, onOpen, bare, shrinkWeight = 1 }: { g: RowGit; form: 0 | 1 | 2 | 3; onOpen: (r: DOMRect) => void; bare?: boolean; shrinkWeight?: number }) {
   const icon = <GitBranch size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} style={{ flexShrink: 0 }} />;
   // bare — справа в губе стоят пилюля и кнопки Git: чип — только ветка, без счётчиков и без
   // меню (всё, что в нём было, теперь кнопками)
   // Геометрия — как у кнопки режима в нижней губе (и прежнего «Git ▾»): высота 28, поле 10,
   // иконка 14, зазор 6 — иконки двух губ встают в одну вертикаль. Имя ветки — моно 12.5
+  // shrinkWeight — вес сжатия в главной строке мобильной губы (Р-2): ветка отдаёт место
+  // первой. Сжимаемость даёт min-width: 0 на самом чипе (без него у flex-item авто-минимум
+  // равен min-content имени — полной ширине подписи, и вес сжатия ни на что не влияет).
+  // Пол держат flexShrink: 0 у значка и слова-роли: имя режется многоточием до нуля, а глиф
+  // и роль не дают ветке схлопнуться и налезть на соседа
   if (bare) {
     return (
       <span data-chip="git" data-git-bare="" title={gitTitle(g)} style={{
         display: 'flex', alignItems: 'center', gap: GIT_ICON_GAP, minWidth: 0,
-        height: GIT_BTN_H, padding: `0 ${LIP_BTN_PAD_X}px`, flexShrink: 1,
+        height: GIT_BTN_H, padding: `0 ${LIP_BTN_PAD_X}px`, flexShrink: shrinkWeight,
       }}>
         <GitBranch size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} color={C.textSecondary} style={{ flexShrink: 0 }} />
         <span style={GIT_ROLE}>ветка</span>
@@ -548,9 +554,9 @@ export function ContextRowView(props: ContextRowViewProps) {
     if (wasMobile.current !== isMobile) { wasMobile.current = isMobile; setMenu(m => (m?.kind === 'format' ? null : m)); }
   }, [isMobile]);
   const facts = rowFacts(props);
-  // Телефон: лестницы нет, губа — смысловые строки «Где» (ветка целиком), «С чем» (объект и «Чем»),
-  // «Подключено» (референсы). Строка «Подключено» в одну линию: не влезшие референсы по одному
-  // уходят в «+N ›» (drop) после вёрстки
+  // Телефон: лестницы нет, губа — главная смысловая строка «Где · С чем · Чем» одной линией
+  // (Р-2); референсы — отдельной строкой над ней. Строка «Подключено» в одну линию: не влезшие
+  // референсы по одному уходят в «+N ›» (drop) после вёрстки
   const [drop, setDrop] = useState(0);
   const refsLineRef = useRef<HTMLDivElement>(null);
   const base = props.pick ?? (isMobile
@@ -657,8 +663,13 @@ export function ContextRowView(props: ContextRowViewProps) {
   const shell: CSSProperties = isMobile
     ? {
         ...composerLip('top', { row: CHIP_H_MOBILE }),
-        width: '100%', height: 'auto', flexDirection: 'column', alignItems: 'stretch', gap: SP.xs,
-        padding: `${COMPOSER_LIP.edge}px ${NOM.pad / 2}px ${inner}px`,
+        width: '100%', height: 'auto', flexDirection: 'column', alignItems: 'stretch',
+        // Р-2: главная строка одна, refs — над ней. Зазор 12 (`SP.md`) — ровно на выход тап-зон
+        // чипов (по 6 вверх и вниз от визуальных 28): зоны соседних строк не пересекаются (2555fa12)
+        gap: SP.md,
+        // Р-2: одна смысловая строка — хост укладывается в 48 px (4 + 28 + 14 + 2 рамка);
+        // видимый зазор до поля 2 px: 12 из 14 по-прежнему заезжают под поле ввода
+        padding: `${COMPOSER_LIP.edge}px ${NOM.pad / 2}px ${COMPOSER_LIP.overlap + 2}px`,
       }
     : {
         // Губа во всю ширину поля и той же высоты, что нижняя (ряд COMPOSER_LIP.row): композер
@@ -689,10 +700,28 @@ export function ContextRowView(props: ContextRowViewProps) {
       </RowChip>
     </>
   );
-  // Строка губы на телефоне: одна линия, ширина строки — потолок для чипов
-  const mobileLine: CSSProperties = { display: 'flex', alignItems: 'center', gap: SP.sm - 2, minWidth: 0 };
+  // Строка губы на телефоне: одна линия, ширина строки — потолок для чипов. Высота фиксирована
+  // по визуалу чипа (28): тап-слои (40) с отрицательным margin выходят за строку лишь
+  // визуально и не раздувают хост губы — сам хост остаётся в 48 px (Р-2)
+  const mobileLine: CSSProperties = { display: 'flex', alignItems: 'center', gap: SP.sm - 2, height: CHIP_H_MOBILE, minWidth: 0 };
+  // Приоритет сжатия главной строки мобильной губы (вердикт ревью b8f2f5cc). Когда содержимое
+  // не влезает, дефицит ширины отдаётся строго по очереди, а не делится пропорционально базовым
+  // ширинам (так объект терял место, пока имя ветки оставалось целым):
+  // 1) имя ветки — первым: у чипа ветки огромный вес сжатия, поэтому свободное место уходит ему
+  //    раньше объекта и «Чем». Имя режется многоточием до нуля: min-width: 0 у чипа разрешает
+  //    сжатие, а глиф и слово-роль «ветка» держат пол (flexShrink: 0) — ветка отдаёт имя до значка/роли;
+  // 2) объект при наличии «Чем» не ужимается вовсе (flexShrink: 0) и держится до 60 % строки
+  //    (maxWidth): длинное имя режется на этом потолке;
+  // 3) «Чем» забирает весь остаточный дефицит (flexShrink: 1);
+  // 4) чип модели (trailing) не сжимается никогда (flexShrink: 0).
+  const BRANCH_SHRINK = 1000;
+  // Р-2: строка референсов — отдельная, над главной. Вертикального клипа нет: тап-слои
+  // чипов (40 при визуале 28) выступают за строку на 6 и не режутся (2555fa12); переполнение
+  // по горизонтали гасит замер drop — не влезшие референсы уходят в «+N ›»
+  const refsLine: CSSProperties = { ...mobileLine, overflow: 'visible' };
   // Чистое дерево — справа просто «нет изменений»: текстом без бейджа и без зелени, как прежняя
-  // строка «ветка · чисто» Git-полосы. Делать нечего, поэтому не кнопка
+  // строка «ветка · чисто» Git-полосы. Делать нечего, поэтому не кнопка. На телефоне надписи
+  // нет: главная строка одна, и место в ней у имени ветки важнее подписи «нет изменений»
   const gitClean = !!git && !git.changes && !git.publishN;
   const cleanNode = (
     <span data-git-clean="" title="Всё закоммичено и опубликовано"
@@ -721,29 +750,27 @@ export function ContextRowView(props: ContextRowViewProps) {
       >
         {isMobile ? (
           <>
-            {git && (
-              <div data-row-line="where" style={mobileLine}>
-                {/* Чистое дерево — как на десктопе: ветка подписью без меню (в нём всё серое), справа
-                    «нет изменений». Есть что делать — чип с меню: кнопок Git на телефоне нет */}
-                <ShrinkChips.Provider value><GitChip g={git} form={f.g} onOpen={open('git')} bare={gitClean} /></ShrinkChips.Provider>
-                {gitClean && cleanNode}
-              </div>
-            )}
-            {primary && (
-              <div data-row-line="what" style={mobileLine}>
-                {/* Объект главнее «Чем»: держит до 60% строки и не ужимается, пока ужимается «Чем» */}
+            {/* Р-2: референсы — отдельной строкой над главной (макет «Пустой», кадр 2) */}
+            {refs.length > 0 && <div ref={refsLineRef} data-row-line="refs" style={refsLine}>{refsNodes}</div>}
+            {/* Р-2: главная смысловая строка губы — Где · С чем · Чем · чип модели одной линией.
+                Дефицит ширины отдаётся по весам сжатия (см. BRANCH_SHRINK): сначала имя ветки —
+                до значка и роли (сжимаемость задаёт min-width: 0 у чипа, пол — flexShrink: 0
+                глифа и роли), затем «Чем»; объект при наличии «Чем» держится до 60 % и не
+                ужимается, чип модели не сжимается вовсе */}
+            <div data-row-line="main" style={mobileLine}>
+              {git && (
                 <ShrinkChips.Provider value>
-                  <span style={{ display: 'flex', minWidth: 0, flexShrink: 0, maxWidth: exec ? '60%' : '100%' }}>{primaryNode}</span>
-                  {exec && <span style={{ display: 'flex', minWidth: 0, flex: '0 1 auto', marginLeft: 'auto' }}>{execNode}</span>}
+                  <GitChip g={git} form={f.g} onOpen={open('git')} bare={gitClean} shrinkWeight={BRANCH_SHRINK} />
                 </ShrinkChips.Provider>
-              </div>
-            )}
-            {refs.length > 0 && <div ref={refsLineRef} data-row-line="refs" style={{ ...mobileLine, overflow: 'hidden' }}>{refsNodes}</div>}
-            {/* ДР-2: «Чем» — третья смысловая строка губы (Где · С чем · Чем), на
-                телефоне всегда целиком: ужимать её нечему, справа только «⋯» */}
-            {props.trailing && (
-              <div data-row-line="model" style={mobileLine}>{props.trailing}</div>
-            )}
+              )}
+              {primary && (
+                <ShrinkChips.Provider value>
+                  <span data-row-slot="primary" style={{ display: 'flex', minWidth: 0, flexShrink: exec ? 0 : 1, maxWidth: exec ? '60%' : '100%' }}>{primaryNode}</span>
+                  {exec && <span data-row-slot="exec" style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}>{execNode}</span>}
+                </ShrinkChips.Provider>
+              )}
+              {props.trailing && <span style={{ display: 'inline-flex', flexShrink: 0, minWidth: 0 }}>{props.trailing}</span>}
+            </div>
             {format && <FormatChip m={format} short={f.f !== 2} bare open={menu?.kind === 'format'} onOpen={e => open('format')(e.currentTarget.getBoundingClientRect())} />}
           </>
         ) : (
@@ -788,10 +815,13 @@ export interface MobileModelChipProps {
   answerBy: Omit<AnswerBySheetProps, 'onClose'>;
 }
 
-// Третья смысловая строка мобильной губы (Где · С чем · Чем): значок тира и короткое
-// имя модели, тап открывает шторку «Чем отвечает» (Модель · Собеседник · Медиа).
-// Живёт в строке контекста, а не в нижнем ряду композера: в ряду он налезал на кнопку
+// Третья часть главной строки мобильной губы (Р-2: «Где · С чем · Чем» одной линией):
+// значок тира и короткое имя модели, тап открывает шторку «Чем отвечает» (Модель · Собеседник ·
+// Медиа). Живёт в строке контекста, а не в нижнем ряду композера: в ряду он налезал на кнопку
 // режима прав (замер дизайн-сверки 87845a16: «Где» 22 px, режим 117…229, чип 164…315).
+// Р-2: визуальная высота 28 — как у соседних чипов главной строки; тап-цель 40 (порог пальца)
+// держит внешний слой с отрицательным margin. Footprint в строке остаётся 28, поэтому главная
+// строка укладывается в 28, а хост губы — в 48 px.
 export function MobileModelChip({ model, answerBy }: MobileModelChipProps) {
   const [answerByOpen, setAnswerByOpen] = useState(false);
   // Короткое имя модели: у алиасов — провайдер («Сильная (GPT)» → «GPT»), иначе имя;
@@ -810,14 +840,19 @@ export function MobileModelChip({ model, answerBy }: MobileModelChipProps) {
         title={`Чем отвечает: ${label || 'модель по умолчанию'}`}
         onClick={() => setAnswerByOpen(true)}
         style={{
-          display: 'inline-flex', alignItems: 'center', gap: 6, height: COMPOSER_ROW_BTN,
-          padding: `0 ${SP.md - 2}px`, borderRadius: R.pill, border: `1px solid ${C.border}`,
-          background: C.bgCard, color: C.textSecondary, cursor: 'pointer',
-          fontSize: FS.sm, fontFamily: FONT.sans, minWidth: 0, flexShrink: 0,
+          display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+          height: 40, minWidth: 40, margin: '-6px -3px', padding: 0, border: 'none',
+          background: 'transparent', cursor: 'pointer', boxSizing: 'border-box',
         }}
       >
-        <ModelIcon value={model} size={ICON_SIZE.xs} />
-        <span data-chip-answer-label="" style={{ whiteSpace: 'nowrap', fontWeight: 600, color: C.textHeading }}>{shortName}</span>
+        <span style={{
+          display: 'inline-flex', alignItems: 'center', gap: 6, height: CHIP_H_MOBILE, boxSizing: 'border-box',
+          padding: `0 ${SP.md - 2}px`, borderRadius: R.pill, border: `1px solid ${C.border}`,
+          background: C.bgCard, color: C.textSecondary, fontSize: FS.sm, fontFamily: FONT.sans, minWidth: 0,
+        }}>
+          <ModelIcon value={model} size={ICON_SIZE.xs} />
+          <span data-chip-answer-label="" style={{ whiteSpace: 'nowrap', fontWeight: 600, color: C.textHeading }}>{shortName}</span>
+        </span>
       </button>
       {answerByOpen && <AnswerBySheet {...answerBy} onClose={() => setAnswerByOpen(false)} />}
     </>

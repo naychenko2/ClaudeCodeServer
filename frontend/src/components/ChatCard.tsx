@@ -194,6 +194,10 @@ interface Props {
   // слева и «⋮» отдельной целью 40 справа. Раскладка десктопной карточки
   // (портрет-подложка 84 справа, hover-кластер, свайп-кнопки) в ней не рисуется.
   mobileRow?: boolean;
+  // Последняя строка списка/группы (мобильная строка): линия-разделитель снизу
+  // не рисуется. Линия живёт ТОЛЬКО между соседями (макет .row + .row,
+  // hub.html:529) — хвостовой hairline висел в 8 px от низа контейнера (R-Р8х)
+  isLastRow?: boolean;
   // «Превью последней реплики» — переключатель шторки «Вид» (Х1). Не задан — рисуется.
   showPreview?: boolean;
   // Имя-заглушка, если чат не назван («Новый чат» / «Чат #3»)
@@ -341,7 +345,7 @@ function sameCardProps(a: Props, b: Props): boolean {
 const ChatCardMemo = memo(ChatCardView, sameCardProps);
 
 function ChatCardView({
-  session: s, isActive, isMobile, mobileRow = false, showPreview, fallbackName, online, hovered, workflowRunning,
+  session: s, isActive, isMobile, mobileRow = false, isLastRow = false, showPreview, fallbackName, online, hovered, workflowRunning,
   agentsRunning: agentsRunningProp, bgCommandRunning: bgCommandRunningProp, uncommitted,
   onSelect, onHover, onDelete, onTogglePin, tags, onAssignTags, onPickSubject, subjectHint, subjectTitle,
   onRename, onAddToWall, onArchive, renameDeniedReason, archiveDeniedReason, deleteDeniedReason, tagsDeniedReason, notifyDeniedReason, dossierDeniedReason, expiryDeniedReason, onSaveAsNote, onEdited, leadingInset = 0, swipeOpen, onSwipeToggle, featureRole, inFeatureGroup,
@@ -1058,8 +1062,10 @@ function ChatCardView({
       // обрезается и слой статусного перелива (.cc-tint::after)
       style={{
         position: 'relative',
-        marginBottom: ROW_GAP,
-        borderRadius: ROW_R,
+        // Р-8: мобильная строка стоит на холсте впритык к соседям — разделитель
+        // рисует нижняя линия внутреннего слоя, зазор между карточками не нужен
+        marginBottom: mobileRow ? 0 : ROW_GAP,
+        borderRadius: mobileRow ? 0 : ROW_R,
         overflow: 'hidden',
         cursor: 'pointer',
       }}
@@ -1175,6 +1181,28 @@ function ChatCardView({
             paddingRight: 16,
             paddingLeft: 16,
             minHeight: 72,
+            // Р-8: строка на холсте — без фона карточки-острова и скругления.
+            // Свайп-кнопок у мобильной строки нет (renderMobileCard не передаёт
+            // onSwipeToggle), поэтому прозрачный фон их не просветит.
+            // Разделитель соседям — нижняя линия (макет .row + .row, hub.html:529),
+            // но ТОЛЬКО между соседями: у последней строки списка/группы её нет —
+            // хвостовой hairline висел в 8 px от низа контейнера (R-Р8х 1).
+            // У последней строки линия — '1px solid transparent', а не 'none':
+            // базовая рамка карточки (выше) задаёт и нижнюю сторону, 'none'
+            // снимала бы её, и строка садилась бы на 1 px ниже соседних
+            // (хвосты R-Р8х 1)
+            //
+            // R-Р8х 2: под статусным переливом заливка активного не показывается —
+            // зеркало десктопного cardBg (см. выше): волна статусного цвета поверх
+            // оранжевой заливки читается грязно. Что чат выбран, держит акцентная
+            // полоса слева — она рендерится независимо от hasGlow. Зеркало полное:
+            // в покое под переливом фон — НЕПРОЗРАЧНЫЙ C.bgWhite, как на десктопе
+            // (хвосты R-Р8х 2): слой перелива (.cc-tint::after) подмешивается к
+            // фону, и на прозрачном фоне он мешался бы с цветом холста — оттенок
+            // тинта отличался бы от десктопного
+            background: hasGlow ? C.bgWhite : isActive ? C.accentMuted : 'transparent',
+            borderRadius: 0,
+            borderBottom: isLastRow ? '1px solid transparent' : `1px solid ${C.borderLight}`,
           } : null),
         } as CSSProperties}
       >

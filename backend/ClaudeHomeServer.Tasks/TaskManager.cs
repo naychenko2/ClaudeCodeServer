@@ -740,8 +740,15 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // версию сам. null — эпик фичи не найден (или это не эпик): артефакт не записан, вызывающий
     // логирует и возвращает пустую волну.
     //
-    // ResultVersion=1 и пустое StageDecision: артефакт рождается с версией результата 1; решение
-    // по нему («Запустить»/«Изменить план») ставит S-AP (DecideStageResult), не этот метод.
+    // ResultVersion=1 и StageDecision=approved СРАЗУ (S-AP, уточнение по блокеру 10.12):
+    // «Запустить» на карточке плана — это и есть решение человека по версии; волна зовётся
+    // ПОСЛЕ клика и пишет артефакт уже согласованным в той же транзакции. approvedBy — автор
+    // решения: человек (актор клика «Запустить») либо "auto" (авто-утверждённый добавочный
+    // план старого маршрута). pending у штабного артефакта не ставится НИКОГДА: общий переход
+    // в Done с pending (ApplyStageResultVersion) — для артефактов, завершающихся ДО решения
+    // (interview/design/plan-задача режима task), штабной артефакт — исключение. Поэтому
+    // гейт FeatureRouteLaunchRefusal не запирает свою же волну: артефакт approved ещё до
+    // создания step-задач.
     // projectId/ownerId — проект и владелец записи артефакта: по умолчанию у эпика (прод:
     // эпик живёт в проекте фичи). Волна штаба передаёт проект/владельца СЕССИИ: в тестовом
     // хосте эпик заводится вне проекта (TeamWaveServiceTests.MakeStabAsync), а артефакт обязан
@@ -749,7 +756,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     public TaskItem? RecordStaffPlan(string featureId, string planId, int version,
         List<PlannedStep> steps, string? sourceSessionId = null,
         string? createdByPersonaId = null, string? createdByActorUserId = null,
-        string? projectId = null, string? ownerId = null)
+        string? projectId = null, string? ownerId = null, string approvedBy = "auto")
     {
         var epic = GetById(featureId);
         if (epic is null || epic.Role != TaskRoles.Feature) return null;
@@ -802,6 +809,19 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 Labels: ["Командная реализация"]),
                 targetColumn: null, allowServerRoles: false, resultVersion: 1);
 
+            // S-AP (уточнение по блокеру): штабной артефакт рождается УЖЕ approved —
+            // «Запустить» на карточке есть решение человека по версии, волна зовётся после
+            // клика. Версия результата=1 передана в Create ДО первой записи стора (M-1);
+            // решение пишется здесь же, до выхода из замка, — первая запись на диске уже
+            // содержит StageDecision. pending не ставится никогда (см. комментарий метода).
+            artifact.StageDecision = new StageDecision
+            {
+                Version = 1,
+                State = StageDecisionStates.Approved,
+                By = approvedBy,
+                At = DateTime.UtcNow,
+            };
+
             WithdrawPreviousStaffPlans(previous, artifact.Id);
             return artifact;
         }
@@ -809,10 +829,28 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
 
     // Снятие прошлых артефактов плана штаб-фичи: вердикт withdrawn + пометка
     // «заменено {replacementId}». Повторное снятие идемпотентно (тот же вердикт).
+    // S-AP (пункт 1): карточка старой версии помечается superseded — появилась новая версия,
+    // решение по старой устарело. Пометка ставится только если решение было (старый маршрут
+    // без решения не синтезирует его); ставится ДО снятия, потому что Update на незакрытой
+    // задаче обнуляет вердикт (инвариант «вердикт только у закрытой») — а StageDecision
+    // Update не трогает, пометка переживает снятие.
     private void WithdrawPreviousStaffPlans(List<TaskItem> previous, string replacementId)
     {
+        bool supersededAny = false;
         foreach (var old in previous)
         {
+            if (old.StageDecision is { } d && d.State != StageDecisionStates.Superseded)
+            {
+                old.StageDecision = new StageDecision
+                {
+                    Version = d.Version,
+                    State = StageDecisionStates.Superseded,
+                    By = d.By,
+                    At = DateTime.UtcNow,
+                    Comment = d.Comment,
+                };
+                supersededAny = true;
+            }
             Update(old.Id, new UpdateTaskRequest(
                 Verification: new TaskVerification
                 {
@@ -821,6 +859,166 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                     Notes = $"заменено {replacementId}",
                 }));
         }
+        if (supersededAny) ScheduleSave();
+    }
+
+    // ─── S-AP: решение по результату этапа (DecideStageResult) ────────────────────────────
+
+    // Итог DecideStageResult: Applied — решение применено; Unchanged — идемпотентный повтор
+    // того же решения той же версии (200 без изменений); Stale — версия не совпала с
+    // ResultVersion или решение уже не pending (на двери — 409 stale_version).
+    public sealed record StageDecisionApply(TaskItem Task, string Outcome);
+
+    public static class StageDecisionOutcomes
+    {
+        public const string Applied = "applied";
+        public const string Unchanged = "unchanged";
+        public const string Stale = "stale";
+    }
+
+    // Лок решения по задаче: два параллельных решения одной версии (approve ∥ return)
+    // сериализуются — ровно одно применено, второе видит State != pending и получает Stale.
+    // Ключ — id задачи (не экземпляр вызывающего и не TaskManager): гонка мерится парой
+    // «задача+версия», а не тем, из какого потока/экземпляра пришёл вызов.
+    private readonly ConcurrentDictionary<string, Lock> _stageDecisionLocks = new(StringComparer.Ordinal);
+
+    // Тестовый шов атомарности (образец — StaffPlanInterleaveHook): внутри лока задачи,
+    // ДО чтения StageDecision. Другой вызов не встанет между чтением и записью решения.
+    internal Action? StageDecisionInterleaveHook { get; set; }
+
+    // Лимит комментария возврата (пункт 1 задачи): 1..4000 символов после Trim.
+    public const int StageDecisionCommentMaxLength = 4000;
+
+    // Единственный писатель решения по результату этапа (инвариант S-AP): человек решает
+    // через REST-дверь (POST api/tasks/{id}/stage-decision) и хаб (Run/Edit карточки плана
+    // штаба); MCP-инструмента нет, tasks_update/tasks_complete полей решения не несут.
+    //
+    // version обязателен: несовпадение с ResultVersion или StageDecision.State != pending →
+    // Stale (409 на двери). Повтор того же решения той же версии → Unchanged (идемпотентно,
+    // состояние не меняется). returned требует комментарий 1..4000 и переводит задачу в
+    // InProgress (доработка идёт в её LinkedSessionId — ход шлёт вызывающий: вертикаль Tasks
+    // не видит SessionManager); следующий Done даёт ResultVersion+1 (ApplyStageResultVersion),
+    // карточка старой версии помечается superseded (WithdrawPreviousStaffPlans / замена
+    // решения новой версией).
+    //
+    // Решение переживает рестарт: пишется в стор задач (ScheduleSave), при загрузке читается
+    // как есть — принятое решение не теряется.
+    // null — задача не найдена. Неверное decision/пустый комментарий/пустой actor —
+    // InvalidOperationException (400-семантика, как у прочих гейтов TaskManager).
+    public StageDecisionApply? DecideStageResult(string taskId, int version, string decision,
+        string? comment, string actor)
+    {
+        if (decision is not (StageDecisionStates.Approved or StageDecisionStates.Returned
+                or StageDecisionStates.Superseded))
+            throw new InvalidOperationException(
+                $"Недопустимое решение «{decision}». Допустимые: approved, returned, superseded.");
+        var cleanComment = comment?.Trim();
+        if (decision == StageDecisionStates.Returned
+            && (cleanComment is null || cleanComment.Length < 1
+                || cleanComment.Length > StageDecisionCommentMaxLength))
+            throw new InvalidOperationException(
+                $"Возврат на доработку требует комментарий от 1 до {StageDecisionCommentMaxLength} символов.");
+        if (string.IsNullOrWhiteSpace(actor))
+            throw new InvalidOperationException("Решение по результату этапа требует автора (actor).");
+
+        var taskLock = _stageDecisionLocks.GetOrAdd(taskId, _ => new Lock());
+        lock (taskLock)
+        {
+            var task = _tasks.GetValueOrDefault(taskId);
+            if (task is null) return null;
+            // Тест-шов атомарности: между «прочитали решение» и записью другой вызов не
+            // встанет — он ждёт этот же лок (прод-путь — null).
+            StageDecisionInterleaveHook?.Invoke();
+
+            // Идемпотентный повтор: то же решение той же версии — 200 без изменений
+            // (проверяется ДО гарда устаревания: после применения State уже не pending).
+            if (task.StageDecision is { } current
+                && current.Version == version && current.State == decision)
+                return new StageDecisionApply(task, StageDecisionOutcomes.Unchanged);
+
+            // Гард устаревания: версия не совпала или решение уже не pending.
+            if (task.ResultVersion != version || task.StageDecision?.State != StageDecisionStates.Pending)
+                return new StageDecisionApply(task, StageDecisionOutcomes.Stale);
+
+            var now = DateTime.UtcNow;
+            var before = Capture(task);
+            task.StageDecision = new StageDecision
+            {
+                Version = version,
+                State = decision,
+                By = actor,
+                At = now,
+                Comment = decision == StageDecisionStates.Returned ? cleanComment : null,
+            };
+            task.UpdatedAt = now;
+            // Ожидание «согласование vN» снято решением — гасится здесь же (пара полей
+            // целиком; журнал waiting_cleared пишет WriteJournalTransitions ниже).
+            if (task.AwaitingHumanSince is not null)
+            {
+                task.AwaitingHumanSince = null;
+                task.AwaitingHumanReason = null;
+            }
+            if (decision == StageDecisionStates.Returned)
+            {
+                // Возврат на доработку: задача открывается заново — тот же сброс следов
+                // закрытого цикла, что у переоткрытия в Update (иначе повторный запуск
+                // исполнителя отказывает «доклад уже доставлен»).
+                task.Status = TaskItemStatus.InProgress;
+                task.CompletedAt = null;
+                task.ColumnId = null;
+                task.Verification = null;
+                task.Outcome = null;
+                task.CompletionDelivered = false;
+                task.ReportReactionPendingAt = null;
+                task.ReportReactionPendingReason = null;
+                task.ClaudeResult = null;
+                task.ClaudeStartedAt = null;
+            }
+            WriteJournalTransitions(task, before);
+            ScheduleSave();
+            return new StageDecisionApply(task, StageDecisionOutcomes.Applied);
+        }
+    }
+
+    // S-AP (пункт 2): общий переход артефакта этапа в Done. bumpVersion — ResultVersion++
+    // (инкремент делает сам переходящий в Done: RecordInterviewBrief и Update-переоткрытие;
+    // RecordStaffPlan передаёт версию=1 в Create ДО первой записи стора — доработка P2-3 M-1,
+    // поэтому bumpVersion=false). Решение — по СЫРОМУ полю маршрута (RouteStage.Approval):
+    // true → StageDecision={N,pending} + ожидание «согласование vN»; false → approved/auto;
+    // поле отсутствует (старый маршрут) → решения нет (легаси-поведение: резолвер
+    // StageGates неотличим от явного — дефолт staff+plan=true запер бы старые фичи без
+    // возможности согласовать, карточка плана у них уже разрешена).
+    private void ApplyStageResultVersion(TaskItem task, bool bumpVersion)
+    {
+        if (bumpVersion) task.ResultVersion = (task.ResultVersion ?? 0) + 1;
+        var approval = StageApprovalOf(task);
+        if (approval is null || task.ResultVersion is not int v) return;
+        var now = DateTime.UtcNow;
+        task.StageDecision = approval == true
+            ? new StageDecision { Version = v, State = StageDecisionStates.Pending, By = "", At = now }
+            : new StageDecision { Version = v, State = StageDecisionStates.Approved, By = "auto", At = now };
+        if (approval == true) SetAwaitingHuman(task.Id, $"согласование v{v}");
+    }
+
+    // Approval этапа-артефакта: СЫРОЕ поле RouteStage.Approval закреплённого маршрута эпика
+    // (не резолвер StageGates — см. ApplyStageResultVersion). null — у задачи нет слепка
+    // этапа, у эпика нет маршрута или у этапа поле не задано.
+    private bool? StageApprovalOf(TaskItem task)
+    {
+        if (task.Stage is not { } stage || task.FeatureId is not { } featureId) return null;
+        var epic = _tasks.GetValueOrDefault(featureId);
+        return epic?.Workflow?.Stages.FirstOrDefault(s => s.Id == stage.StageId)?.Approval;
+    }
+
+    // S-AP (пункт 5): поиск артефакта плана штаб-фичи по маркеру версии (хаб Run/Edit —
+    // DecideStageResult на нём). null — артефакта этой версии нет (волна ещё не стартовала
+    // или фичи нет): вызывающий пропускает решение, перепланирование не блокирует.
+    public TaskItem? FindStaffPlanArtifact(string featureId, string planId, int version)
+    {
+        var marker = StaffPlanMarker(planId, version);
+        return _tasks.Values.FirstOrDefault(t => t.FeatureId == featureId
+            && t.Role == TaskRoles.Plan
+            && t.Description?.Contains(marker, StringComparison.Ordinal) == true);
     }
 
     // ─── Маршрут процесса фичи (разрез workflow §1, §3, §4) ──────────────────────────
@@ -1382,7 +1580,14 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             task.CompletedAt = DateTime.UtcNow;
             // Версия результата этапа-артефакта (P2-1 поле): ++ при переходе в Done.
             task.ResultVersion = (task.ResultVersion ?? 0) + 1;
+            // S-AP (пункт 2): общий переход в Done — решение по этапу маршрута
+            // (pending/approved-auto). Версия уже инкрементирована выше — bumpVersion=false.
+            ApplyStageResultVersion(task, bumpVersion: false);
             task.UpdatedAt = DateTime.UtcNow;
+            // SetAwaitingHuman уже записал «waiting» — снимок выравниваем, чтобы
+            // WriteJournalTransitions не дублировал его.
+            before.AwaitingHumanSince = task.AwaitingHumanSince;
+            before.AwaitingHumanReason = task.AwaitingHumanReason;
             WriteJournalTransitions(task, before);
             ScheduleSave();
             LogTask(task, ProjectEventTypes.TaskCompleted, $"Записан бриф интервью «{task.Title}»");
@@ -1900,6 +2105,15 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             return RecordInterviewBrief(task.FeatureId!, req.ResultMarkdown ?? "",
                 InterviewBriefOutcomes.Held) ?? task;
         }
+        // S-AP (пункт 7): правка результата Done-артефакта, ждущего согласования,
+        // отклоняется — сначала возврат на доработку (DecideStageResult returned).
+        // Проверка ДО мутаций: карточка цела. Интервью выше уже переадресовано в
+        // RecordInterviewBrief (идемпотентный повтор), здесь — plan/design-артефакты.
+        if (task.Status == TaskItemStatus.Done
+            && task.StageDecision?.State == StageDecisionStates.Pending
+            && (req.ResultMarkdown is not null || req.PlanSteps is not null))
+            throw new InvalidOperationException(
+                "Результат ждёт согласования; верните на доработку.");
         var statusBefore = task.Status;
         // Снимок 6 полей ДО мутации — для журнала фичи (WriteJournalTransitions перед ScheduleSave).
         var before = Capture(task);
@@ -2184,6 +2398,18 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             // на паузе (tasks_complete/PUT без отдельной ручки; hold-ручки сюда не доходят:
             // merged/closed → 409). Поле гасится здесь же — в той же функции перехода в Done.
             if (task.Role == TaskRoles.Feature) task.Hold = null;
+            // S-AP (пункт 2): общий переход в Done для plan/design-артефактов —
+            // ResultVersion++ и решение по этапу маршрута (pending/approved-auto). Бриф
+            // интервью инкрементирует версию сам (RecordInterviewBrief, переадресация
+            // выше); plan-артефакт штаба рождается с версией (RecordStaffPlan).
+            if (task.Role is TaskRoles.Plan or TaskRoles.Design)
+            {
+                ApplyStageResultVersion(task, bumpVersion: true);
+                // SetAwaitingHuman уже записал «waiting» — снимок выравниваем, чтобы
+                // финальный WriteJournalTransitions не дублировал его.
+                before.AwaitingHumanSince = task.AwaitingHumanSince;
+                before.AwaitingHumanReason = task.AwaitingHumanReason;
+            }
         }
         else if (task.Status != TaskItemStatus.Done)
         {
@@ -3162,9 +3388,10 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 ? null
                 : "маршрут фичи не подтверждён — подтвердите его на странице фичи";
 
-        // Гейт слияния: узел с ≥2 предшественниками ждёт их все
+        // Гейты согласования и слияния: обеим нужен маршрут, слепок этапа задачи и
+        // не-освобождённая роль (rework/consult/дефекты — как у гейта слияния, §1.8).
         if (epic.Workflow is not { } route
-            || task.Stage is not { } stage || stage.After.Count < 2
+            || task.Stage is not { } stage
             || MergeGateExemptRoles.Contains(task.Role) || task.Kind == TaskKind.Defect)
             return null;
 
@@ -3173,6 +3400,30 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // для гейта: отказ «ветка не начата» (оговорка хвоста ревью X-1.4, поведение
         // зафиксировано тестом в TaskManagerReviewTailsTests).
         var featureTasks = OwnerTasks(epic.OwnerId).Where(t => t.FeatureId == epic.Id).ToList();
+
+        // Гейт согласования (S-AP, пункт 3): для ЛЮБОГО числа родителей (не только ≥2):
+        // если у родителя-этапа Approval задан ЯВНО true и последняя версия его артефакта
+        // не approved — запуск ждёт решения человека. Проверка по СЫРОМУ полю маршрута
+        // (StageGates.IsApprovalExplicit): старый маршрут без поля гейта не получает
+        // (легаси-поведение). Артефакт — последняя Done-задача фичи этого этапа
+        // (ResultVersion); артефакта нет — этап ещё не дал результат, ветку закрывает
+        // гейт слияния ниже.
+        foreach (var parentId in stage.After)
+        {
+            var parentStage = route.Stages.FirstOrDefault(s => s.Id == parentId);
+            if (parentStage is null || !StageGates.IsApprovalExplicit(parentStage)) continue;
+            var artifact = featureTasks
+                .Where(t => t.Stage?.StageId == parentId
+                    && t.Status == TaskItemStatus.Done && t.ResultVersion is not null)
+                .OrderByDescending(t => t.ResultVersion).ThenByDescending(t => t.CreatedAt)
+                .FirstOrDefault();
+            if (artifact is null
+                || artifact.StageDecision?.State == StageDecisionStates.Approved) continue;
+            return $"этап «{parentStage.Title}» ждёт согласования человеком (v{artifact.ResultVersion})";
+        }
+
+        // Гейт слияния: узел с ≥2 предшественниками ждёт их все
+        if (stage.After.Count < 2) return null;
         var states = WorkflowGraph.States(route.Stages, featureTasks);
         foreach (var parent in stage.After)
         {

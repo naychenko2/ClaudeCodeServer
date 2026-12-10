@@ -415,6 +415,31 @@ internal sealed class TeamDecisionService
                 _dir.Persist();
                 await _state.BroadcastTeamImplementAsync(sessionId, session);
 
+                // S-AP (пункт 5): «Изменить план» — возврат plan-артефакта на доработку
+                // (DecideStageResult returned, комментарий — правка человека). Артефакт
+                // ищется по маркеру версии плана: волна по этой версии ещё не стартовала
+                // (первый план на подтверждении) — возвращать нечего, перепланирование
+                // идёт как прежде. Сбой записи решения не роняет перепланирование:
+                // карточка уже погашена, планировщик уже зван — решение вторично.
+                if (_tasks is not null && session.TeamImplement?.FeatureId is { } editFeatureId)
+                {
+                    var editArtifact = _tasks.FindStaffPlanArtifact(editFeatureId, plan.Id, plan.Version);
+                    if (editArtifact?.ResultVersion is int editVersion
+                        && editArtifact.StageDecision?.State == StageDecisionStates.Pending)
+                    {
+                        try
+                        {
+                            _tasks.DecideStageResult(editArtifact.Id, editVersion,
+                                StageDecisionStates.Returned, feedback.Trim(), userId ?? "staff");
+                        }
+                        catch (Exception ex)
+                        {
+                            _log.LogWarning(ex, "Возврат plan-артефакта {ArtifactId} (план {PlanId}) не записан",
+                                editArtifact.Id, plan.Id);
+                        }
+                    }
+                }
+
                 // Планировщик зовётся напрямую: вводная — Request самой карточки (последняя
                 // накопленная постановка итерации), правка уходит отдельным блоком промпта.
                 await _plan.RunTeamPlanningAsync(sessionId, plan.Request, feedback, fromHuman: true);
@@ -518,6 +543,12 @@ internal sealed class TeamDecisionService
         // задачи и исполнителей, которых SessionManager по построению не знает; обработчик
         // берём у TeamCoordinator через TeamHandlers (шаг 2г-4). Повод UserCommand:
         // «Запустить» — явное решение человека, гейт авто-волн не нужен.
+        // S-AP (пункт 5, уточнение по блокеру): «Запустить» на карточке плана штаба —
+        // это и есть решение человека по версии. Отдельного DecideStageResult здесь НЕТ:
+        // артефакта ещё нет до волны, поэтому решение пишет волна — RecordStaffPlan
+        // создаёт plan-артефакт уже approved, автор выводится по поводу UserCommand →
+        // человек (актор чата-штаба).
+        // Повод UserCommand: явная кнопка человека, гейт авто-волн не нужен.
         if (decision == TeamPlanDecision.Run && _sessions.TeamHandlers.WaveStarter is { } starter)
         {
             try { await starter(session, plan, TeamWaveTrigger.UserCommand); }

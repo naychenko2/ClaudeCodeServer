@@ -2327,6 +2327,73 @@ public class TasksController(
         };
     }
 
+    // ─── S-AP (пункт 4): решение по результату этапа ────────────────────────────────────
+    // Единственный писатель решения (StageDecision) — человек: MCP-инструмента нет,
+    // tasks_update/tasks_complete полей решения не несут, Verification согласованием не
+    // считается. Сервисный токен отклоняется (решение принимает человек, как у hold).
+    // Право — FeatureOwnerGate: решение по результату этапа фичи — фичевое поле, только
+    // владелец проекта (тот же предикат, что у двери правки). Версия/CAS — внутри
+    // TaskManager.DecideStageResult (устаревшая версия → 409 stale_version).
+    public record StageDecisionRequest(int Version, string? Decision, string? Comment);
+
+    [HttpPost("{taskId}/stage-decision")]
+    public async Task<IActionResult> DecideStage(string taskId, [FromBody] StageDecisionRequest? req)
+    {
+        if (IsServiceToken)
+            return StatusCode(403, new { error = "Решение по результату этапа принимает только человек" });
+        var task = tasks.GetById(taskId);
+        if (task is null) return NotFound(new { error = "Задача не найдена" });
+        // Фичевое решение — только владелец проекта (единый предикат с дверью правки).
+        if (!FeatureOwnerGate.IsOwnerOf(access, UserId, task))
+            return StatusCode(403, new { error = FeatureOwnerGate.DeniedText, code = FeatureOwnerGate.ErrorCode });
+        if (req?.Decision is not { } decision)
+            return BadRequest(new { error = "Нужно decision: approved | returned | superseded" });
+
+        // Валидация решения/комментария/автора — внутри DecideStageResult (400-семантика).
+        TaskManager.StageDecisionApply applied;
+        try
+        {
+            var result = tasks.DecideStageResult(taskId, req.Version, decision, req.Comment, UserId);
+            if (result is null) return NotFound(new { error = "Задача не найдена" });
+            applied = result;
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+
+        if (applied.Outcome == TaskManager.StageDecisionOutcomes.Stale)
+            return Conflict(new
+            {
+                error = "Версия результата устарела или решение уже принято — обновите карточку",
+                code = "stale_version",
+            });
+
+        // Доработочный ход: задача возвращена на доработку — комментарий уходит в её
+        // LinkedSessionId (вертикаль Tasks не видит SessionManager — ход шлёт дверь).
+        // Чат мог быть удалён: SendOrEnqueueAsync на неизвестной сессии бросает — ход
+        // шлём только в живую сессию, иначе решение уже записано и не должно падать в 500.
+        if (applied.Outcome == TaskManager.StageDecisionOutcomes.Applied
+            && decision == StageDecisionStates.Returned
+            && applied.Task.LinkedSessionId is { } reworkSessionId
+            && sessions.GetById(reworkSessionId) is not null)
+        {
+            await sessions.SendOrEnqueueAsync(reworkSessionId,
+                $"Результат этапа «{applied.Task.Title}» возвращён на доработку "
+                + $"(версия {req.Version}). Комментарий: {req.Comment?.Trim()}",
+                senderUserId: UserId);
+        }
+
+        await broadcaster.ToTaskBoard(UserId, applied.Task.ProjectId,
+            new TaskChangedMessage("updated", applied.Task), sessions, projects);
+        return Ok(new
+        {
+            task = TaskView.MaskForeignChats(TaskView.ForWrite(applied.Task, UserId),
+                sessions, projects, ChatAudience.Viewer(UserId)),
+            outcome = applied.Outcome,
+        });
+    }
+
     // Б20d (разрез §14.4): ребёнку — только его задачи (созданные им); чужая — 403. Порядок тот же,
     // что у TaskDeleteDenied: отсутствие — 404 раньше авторства.
     [ChildAllowed]

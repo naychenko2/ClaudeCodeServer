@@ -528,6 +528,16 @@ public class TeamWaveService
         {
             try
             {
+                // S-AP (уточнение по блокеру): штабной артефакт рождается УЖЕ approved —
+                // «Запустить» на карточке есть решение человека по версии, волна зовётся
+                // после клика и пишет артефакт в той же транзакции. Автор решения выводится
+                // по поводу вызова: UserCommand (явная кнопка человека) → человек (актор
+                // чата-штаба); StateCatchUp (авто-утверждённый добавочный план старого
+                // маршрута, докрут по состоянию) → "auto". pending у штабного артефакта
+                // не ставится никогда.
+                var decisionBy = trigger == TeamWaveTrigger.UserCommand
+                    ? session.CreatedByUserId ?? ownerId
+                    : "auto";
                 var artifact = _tasks.RecordStaffPlan(artifactFeatureId, plan.Id, plan.Version,
                     [.. plan.Subtasks.Select(s => new PlannedStep { StepRef = s.Id, Title = s.Title })],
                     sourceSessionId: session.Id,
@@ -536,7 +546,8 @@ public class TeamWaveService
                     // Проект и владелец записи — как у прежнего инлайн-кода (P1-2): сессия
                     // штаба, а не эпик (в тестовом хосте эпик заводится вне проекта штаба).
                     projectId: artifactProjectId,
-                    ownerId: ownerId);
+                    ownerId: ownerId,
+                    approvedBy: decisionBy);
                 if (artifact is null)
                 {
                     _log.LogInformation("Артефакт плана {PlanId} версии {Version} не записан: фича «{FeatureId}» не найдена — волна {Wave} не раздаётся",

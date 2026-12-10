@@ -175,6 +175,19 @@ internal sealed class TeamPlanService
         // И M7: авто-подтверждение — только за вводной человека, агентская идёт через карточку.
         var additional = fromHuman && !replanning
             && session.TeamImplement is { PlanCardId: not null, AutoWaves: true, Stopped: false };
+        // S-AP (пункт 6): новый маршрут, у этапа plan ЗАМОРОЖЕННОГО RouteStage Approval
+        // задан ЯВНО true — добавочный план НЕ авто-утверждается: ждёт явного решения
+        // (additional=false → Phase=Confirming, карточка ждёт «Запустить»/«Изменить план»).
+        // Старый маршрут (поля Approval нет) — поведение прежнее (авто-утверждение).
+        // Проверка по СЫРОМУ полю маршрута (StageGates.IsApprovalExplicit), НЕ по резолверу:
+        // дефолт резолвера для staff+plan — true, он неотличим от явного и запер добавочные
+        // планы старых маршрутов (мутация «читать резолвер вместо сырого поля» красит
+        // AddWaves_СтарыйМаршрут_Авто).
+        if (additional && _tasks is not null && session.TeamImplement?.FeatureId is { } approvalFeatureId
+            && _tasks.GetById(approvalFeatureId) is { } approvalEpic
+            && StageGates.IsApprovalExplicit(
+                approvalEpic.Workflow?.Stages.FirstOrDefault(s => s.Role == TaskRoles.Plan)))
+            additional = false;
         if (additional) plan.Approved = true;
 
         // Развилка «активный vs диск» спрятана внутри шва SavePlanCardAsync.
@@ -248,11 +261,17 @@ internal sealed class TeamPlanService
         else await _history.PublishTeamEscalationAsync(sessionId, card);
 
         // Раздача — тем же путём, что «Запустить» и авто-волна: план у TeamWaveService.
-        // Повод UserCommand: добавочная волна разворачивается вводной человека — точки
-        // контроля уже пройдены, гейт авто-волн ей не нужен.
+        // S-AP (пункт 6, таблица инварианта): добавочный план СТАРОГО маршрута (поля
+        // Approval нет) авто-утверждён — явного решения человека по версии не было, волна
+        // раздаётся автоматически. Повод StateCatchUp (авто): волна выводит автор решения
+        // "auto" и пишет plan-артефакт уже approved. Гейт авто-волн не срабатывает: у
+        // добавочного плана AutoWaves=true (проверка выше), а гейт смотрит только на
+        // StateCatchUp при СНЯТЫХ авто-волнах. Новый маршрут с ЯВНЫМ Approval до сюда не
+        // доходит: выше additional=false, карточка ждёт «Запустить»/«Изменить план» — там
+        // решение человека ставит волна по поводу UserCommand (автор — человек).
         if (_coordinator.WaveStarter is { } starter)
         {
-            try { await starter(session, plan, TeamWaveTrigger.UserCommand); }
+            try { await starter(session, plan, TeamWaveTrigger.StateCatchUp); }
             catch (Exception ex)
             {
                 _log.LogError(ex, "Раздача добавочной волны по плану {PlanId} (чат {SessionId}) не удалась",

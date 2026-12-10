@@ -235,7 +235,7 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     // ClaudeSessionId (ключ дисковой истории), нужен тестам гонки снимков плана «после
     // рестарта сервера» (m1/m2).
     private async Task<(Session Session, Persona Backend, Persona Frontend)> MakeStabAsync(
-        string name, string? resumeSessionId = null, bool onFeature = true)
+        string name, string? resumeSessionId = null, bool onFeature = true, bool legacyRoute = false)
     {
         var dir = Path.Combine(_dir, name);
         Directory.CreateDirectory(dir);
@@ -272,6 +272,8 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
             var epic = _tasks.Create(null, UserId, new CreateTaskRequest(
                 Title: "Фича штаба " + name, Role: TaskRoles.Feature, SourceSessionId: session.Id,
                 CreatedByHuman: false));
+            // legacyRoute: старый маршрут (нет поля Approval) — добавочный план авто-утверждается.
+            if (legacyRoute) ConfirmLegacyTeamRoute(epic.Id);
             ((ITeamRunState)_sessions).WithTeamState(session.Id, t => { t.FeatureId = epic.Id; return true; });
         }
         return (_sessions.GetById(session.Id)!, backend, frontend);
@@ -510,6 +512,42 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         // владеет только своим артефактом (создан Done до step-задач, см. T3–T7)
         _tasks.GetById(planTask.Id)!.Status.Should().Be(TaskItemStatus.Todo,
             "чужая plan-задача не трогается волной (P1-2 п.3)");
+    }
+
+    // S-AP (уточнение по блокеру, пункт 5 + A10): «Запустить» на карточке плана штаба —
+    // это и есть решение человека по версии. Волна (повод UserCommand, зовётся ПОСЛЕ клика)
+    // пишет plan-артефакт УЖЕ approved (RecordStaffPlan; pending у штабного артефакта не
+    // ставится никогда) и создаёт step-задачи в той же транзакции — ДО запусков. Поэтому
+    // гейт согласования не запирает свою же волну: артефакт approved ещё до step-задач.
+    // Мутация «штабной артефакт pending» (вернуть ApplyStageResultVersion в RecordStaffPlan)
+    // красит этот тест.
+    [Fact]
+    public async Task ШтабнойПлан_АртефактApproved_ШагиСозданы()
+    {
+        var (session, epic, plan, _, _) = await MakeFeatureStabAsync("staff-approved-steps");
+
+        // «Запустить» = раздача волны поводом UserCommand: артефакта ещё нет до волны —
+        // его пишет сама волна через RecordStaffPlan (approved, автор-человек).
+        var created = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+
+        created.Should().NotBeEmpty("волна роздана step-задачами");
+        created.Should().OnlyContain(t => t.Role == TaskRoles.Step, "розданы только step-задачи");
+
+        // Штабной артефакт плана — approved (не pending), автор — человек (повод UserCommand).
+        var artifact = _tasks.FindStaffPlanArtifact(epic.Id, plan.Id, plan.Version);
+        artifact.Should().NotBeNull("волна пишет plan-артефакт до step-задач");
+        artifact!.StageDecision!.State.Should().Be(StageDecisionStates.Approved,
+            "штабной артефакт при «Запустить» рождается approved");
+        artifact.StageDecision.Version.Should().Be(1);
+        artifact.StageDecision.By.Should().NotBe("auto",
+            "автор решения — человек (повод UserCommand), не авто-утверждение");
+        artifact.AwaitingHumanSince.Should().BeNull("у штабного артефакта ожидания нет");
+
+        // Гейт не запирает свою же волну: step-задача (родитель — plan builtin-team с явным
+        // Approval) не блокируется — артефакт уже approved.
+        foreach (var step in created)
+            _tasks.FeatureRouteLaunchRefusal(step).Should().BeNull(
+                "штабной артефакт approved — гейт не запирает шаги своей же волны");
     }
 
     // Доработка B1 (ревью R-B1D1 M1, требование теста): повторный «Запустить» НЕ переподтверждает
@@ -1614,12 +1652,15 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     // «занятой» штаб: при Working сводка закрытия волны уходит в очередь, а не запускает
     // РЕАЛЬНЫЙ ход CLI (тот же приём, что у MakeRunningStabAsync).
     private async Task<(Session Session, TaskItem Epic, TeamImplementPlan Plan, Persona Backend, Persona Frontend)>
-        MakeFeatureStabAsync(string name)
+        MakeFeatureStabAsync(string name, bool legacyRoute = false)
     {
         var (session, backend, frontend) = await MakeStabAsync(name);
         var epic = _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
             Title: "Фича штаба", Role: TaskRoles.Feature, SourceSessionId: session.Id,
             CreatedByHuman: false));
+        // legacyRoute: старый маршрут (нет поля Approval) — добавочный план авто-утверждается
+        // (прежнее поведение). Маршрут подтверждён ДО первой раздачи — волна не перетирает.
+        if (legacyRoute) ConfirmLegacyTeamRoute(epic.Id);
         ((ITeamRunState)_sessions).WithTeamState(session.Id, t => { t.FeatureId = epic.Id; return true; });
         _fx.PlannerAnswer = $$"""
             {"summary":"Экспорт задач в CSV","subtasks":[
@@ -1659,6 +1700,34 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         _tasks.Update(second[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
         await _sut.OnTeamTaskDoneAsync(_tasks.GetById(second[0].Id)!);
         return (first.ToList(), second);
+    }
+
+    // СТАРЫЙ маршрут штаб-фичи (у plan-этапа НЕТ поля Approval) — добавочный план при
+    // AutoWaves авто-утверждается (прежнее поведение, S-AP пункт 6): проверка идёт по СЫРОМУ
+    // полю маршрута, и у старого маршрута поля нет → авто-утверждение. builtin-team (НОВЫЙ
+    // маршрут, явный Approval=true) волна подтверждает сама через ConfirmTeamRouteIfNeeded —
+    // здесь маршрут подтверждён ВРУЧНУЮ до раздачи, поэтому волна его не перетирает
+    // (onlyIfUnconfirmed), а логика добавочного плана видит отсутствие поля.
+    // Структура повторяет builtin-team, у plan-этапа нет Approval.
+    private void ConfirmLegacyTeamRoute(string epicId)
+    {
+        _tasks.ConfirmWorkflow(epicId, new FeatureWorkflow
+        {
+            TemplateId = "builtin-team-legacy",
+            Scope = "global",
+            Stages =
+            [
+                new RouteStage { Id = "interview", Role = TaskRoles.Interview, Title = "Интервью",
+                    Presence = WorkflowStagePresence.Optional, Approval = false },
+                new RouteStage { Id = "plan", Role = TaskRoles.Plan, Title = "План",
+                    Executor = WorkflowStageExecutors.Staff },
+                new RouteStage { Id = "step", Role = TaskRoles.Step, Title = "Шаги", After = ["plan"] },
+                new RouteStage { Id = "final", Role = TaskRoles.Final, Title = "Финал", After = ["step"] },
+                new RouteStage { Id = "merge", Role = TaskRoles.Merge, Title = "Мерж", After = ["final"] },
+            ],
+            ConfirmedVersion = 1,
+            ConfirmedAt = DateTime.UtcNow,
+        }, onlyIfUnconfirmed: true, source: WorkflowConfirmationSources.Human);
     }
 
     private TeamImplementStage ReadStage(string sessionId) =>
@@ -1757,7 +1826,11 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     [Fact]
     public async Task FinalReturned_ПослеСледующейВолны_НоваяФинал()
     {
-        var (session, epic, plan, backend, _) = await MakeFeatureStabAsync("proj-final-returned");
+        // Старый маршрут (нет поля Approval): добавочный план после возврата финала
+        // авто-утверждается — прежний контур жизни финала (S-AP пункт 6, разделение фикстур:
+        // новый маршрут с явным Approval ждёт — покрыт в TeamStageDecisionTests).
+        var (session, epic, plan, backend, _) = await MakeFeatureStabAsync("proj-final-returned",
+            legacyRoute: true);
         var (_, second) = await CloseBothWavesAsync(session, plan);
         var firstFinal = _tasks.GetByProject(session.ProjectId!)
             .Single(t => t.Role == TaskRoles.Final && t.FeatureId == epic.Id);
@@ -2891,7 +2964,9 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     [Fact]
     public async Task НоваяВводная_ПослеЗавершённойИтерации_РазворачиваетВолнуИБюджетСНуля()
     {
-        var (session, backend, frontend) = await MakeStabAsync("continuous");
+        // Старый маршрут (нет поля Approval): добавочный план после новой вводной
+        // авто-утверждается и разворачивает волну — прежний контур (S-AP пункт 6).
+        var (session, backend, frontend) = await MakeStabAsync("continuous", legacyRoute: true);
         _fx.PlannerAnswer = $$"""
             {"summary":"Экспорт задач в CSV","subtasks":[
               {"title":"Эндпоинт экспорта","goal":"GET /api/tasks/export",

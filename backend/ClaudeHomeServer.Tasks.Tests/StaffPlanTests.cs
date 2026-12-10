@@ -149,7 +149,7 @@ public class StaffPlanTests : IDisposable
     }
 
     [Fact]
-    public void RecordStaffPlan_АртефактНесётResultVersion1ИПустоеРешение()
+    public void RecordStaffPlan_АртефактНесётResultVersion1ИApprovedРешение()
     {
         var epic = MkEpic();
         var artifact = _tasks.RecordStaffPlan(epic.Id, "plan-1", 1, Steps("A"), sourceSessionId: "chat-staff");
@@ -158,7 +158,12 @@ public class StaffPlanTests : IDisposable
         artifact.Role.Should().Be(TaskRoles.Plan);
         artifact.FeatureId.Should().Be(epic.Id);
         artifact.ResultVersion.Should().Be(1, "артефакт рождается с версией результата 1");
-        artifact.StageDecision.Should().BeNull("решение по артефакту ставит S-AP, не этот метод");
+        // Уточнение по блокеру (10.12, штаб): штабной план рождается УЖЕ approved — решение
+        // принадлежит триггеру волны (approvedBy), pending у штабного артефакта не ставится.
+        artifact.StageDecision.Should().NotBeNull();
+        artifact.StageDecision!.State.Should().Be(StageDecisionStates.Approved);
+        artifact.StageDecision.Version.Should().Be(1);
+        artifact.StageDecision.By.Should().Be("auto", "автор по умолчанию — авто-утверждение");
         artifact.Description.Should().Contain(TaskManager.StaffPlanMarkerPrefix);
         artifact.Description.Should().Contain("plan-1:v1", "маркер — ключ идемпотентности в сторе");
     }

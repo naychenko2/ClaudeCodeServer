@@ -2437,6 +2437,13 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
             t.Phase = TeamImplementPhase.Interview;
             t.InterviewRounds = 0;
             t.Replanning = false;
+            // P2-6 (доработка, пункт 1): состояние плана — признаку ТЕКУЩЕЙ итерации. Новая
+            // итерация начинается с чистой карточки: версия плана обнуляется — CAS адаптера
+            // (PlanVersion >= 1, TeamWaveService.cs:939) и гард идущей итерации
+            // (ApprovedPlanVersion > 0, TeamWaveService.cs:920) привязаны к итерации.
+            // PlanCardId НЕ сбрасываем (см. комментарий в ветке Idle TeamDecisionService).
+            t.PlanVersion = 0;
+            t.ApprovedPlanVersion = 0;
             t.FirstIterationOpened = true;
             // Э8-фикс (прод 2026-08-03): счёт вводных — под файловые пути плана, растёт
             // на каждой новой (см. IterationNumber).

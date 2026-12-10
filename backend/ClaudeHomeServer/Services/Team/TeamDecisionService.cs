@@ -202,8 +202,60 @@ internal sealed class TeamDecisionService
             // Правка плана на подтверждении: тот же контур, что у clarify (Э8) — старая карточка
             // гаснет как заменённая, новый план публикуется версией vN+1 с обязательным
             // подтверждением. План-режим уже навязан (Confirming живёт в нём со стадии интервью).
+            // P2-6 (доработка, пункт 2): в режиме task правка текстом — это возврат plan-задачи
+            // (returned) + ход доработки в её LinkedSessionId; карточка гаснет ТОЛЬКО после
+            // записанного решения (Applied) — при Stale/отказе действующая карточка сохраняется.
+            // Встроенный планировщик в режиме task не зовётся: план ведёт plan-задача.
             if (stage == TeamImplementStage.Confirming)
             {
+                if (_tasks is not null && team.FeatureId is { } textFeatureId
+                    && TeamPlanService.PlanLedByTask(_tasks, textFeatureId))
+                {
+                    var textPlanTask = _tasks.FindTaskModePlan(textFeatureId);
+                    if (textPlanTask?.ResultVersion is not int textVersion)
+                    {
+                        _log.LogInformation("Правка плана текстом в чате {SessionId} отклонена: " +
+                            "plan-задача без pending-решения не найдена — карточка сохранена", sessionId);
+                        return;
+                    }
+                    TaskManager.StageDecisionApply? applied;
+                    try
+                    {
+                        applied = _tasks.DecideStageResult(textPlanTask.Id, textVersion,
+                            StageDecisionStates.Returned, request.Trim(), "staff");
+                    }
+                    catch (Exception ex)
+                    {
+                        _log.LogWarning(ex, "Возврат plan-задачи {TaskId} (фича {FeatureId}) не записан",
+                            textPlanTask.Id, textFeatureId);
+                        applied = null;
+                    }
+                    if (applied?.Outcome != TaskManager.StageDecisionOutcomes.Applied)
+                    {
+                        _log.LogInformation("Правка плана текстом в чате {SessionId} отклонена: решение " +
+                            "по plan-задаче {TaskId} не применено ({Outcome}) — карточка сохранена",
+                            sessionId, textPlanTask.Id, applied?.Outcome);
+                        return;
+                    }
+                    // Ход доработки — в LinkedSessionId plan-задачи, только после Applied:
+                    // повтор того же решения (Unchanged/Stale) ход не дублирует.
+                    await SendReworkTurnAsync(applied.Task, textVersion, request.Trim());
+                    var textNextVersion = team.PlanVersion + 1;
+                    _run.WithTeamState(sessionId, t =>
+                    {
+                        t.Replanning = true;
+                        // C1c (I5): стадия и отсечки не хранятся — «планирование» даёт проекция
+                        // (planningInFlight, правило 3), отсечки сторожа вычисляются из задач.
+                        t.Phase = TeamImplementPhase.None;
+                        return true;
+                    });
+                    await _plan.SupersedeCurrentPlanCardAsync(sessionId, session, textNextVersion);
+                    session.UpdatedAt = DateTime.UtcNow;
+                    _dir.Persist();
+                    await _state.BroadcastTeamImplementAsync(sessionId, session);
+                    return;
+                }
+
                 var nextVersion = team.PlanVersion + 1;
                 _run.WithTeamState(sessionId, t =>
                 {
@@ -235,6 +287,17 @@ internal sealed class TeamDecisionService
                     t.Phase = TeamImplementPhase.None;
                     t.InterviewRounds = 0;
                     t.Replanning = false;
+                    // P2-6 (доработка, пункт 1): состояние плана — признаку ТЕКУЩЕЙ итерации.
+                    // Новая итерация начинается с чистой карточки: версия плана обнуляется —
+                    // CAS адаптера (PlanVersion >= 1, TeamWaveService.cs:939) и гард идущей
+                    // итерации (ApprovedPlanVersion > 0, TeamWaveService.cs:920) привязаны к
+                    // итерации, подтверждение прошлой итерации не авторизует волну новой.
+                    // PlanCardId НЕ сбрасываем: карточка остаётся «текущей» до публикации
+                    // новой (additional-ветка staff-режима опирается на PlanCardId != null;
+                    // карточка прошлой итерации разрешена своим Run/Cancel и повторного Run
+                    // не даёт — ApplyPlanDecisionAsync фильтрует по !Resolved).
+                    t.PlanVersion = 0;
+                    t.ApprovedPlanVersion = 0;
                     // Новая вводная после Idle (М6) — тоже НОВАЯ вводная в счёте IterationNumber,
                     // отдельно от ResetTeamIterationOnUserInput (та ловит только самую первую):
                     // без этого файл плана снова писался бы в тот же путь, что и у прошлой (прод
@@ -399,80 +462,107 @@ internal sealed class TeamDecisionService
                     new StoredUserMessage(feedback.Trim(), timestamp: editTs, senderUserId: userId),
                     new UserMessageMessage(feedback.Trim(), null, null, false, Timestamp: editTs, SenderUserId: userId));
 
-                var nextVersion = team.PlanVersion + 1;
+                // P2-6 (доработка, пункт 2): в режиме task решение по plan-задаче ПИШЕТСЯ ДО
+                // гашения карточки и хода доработки: при Stale/отказе действующая карточка
+                // НЕ гаснет (перепланирование без решения по задаче — тупик). Ход доработки
+                // уходит в LinkedSessionId plan-задачи только после Applied — повтор того же
+                // решения (Unchanged/Stale) ход не дублирует.
+                if (_tasks is not null && session.TeamImplement?.FeatureId is { } editFeatureId
+                    && TeamPlanService.PlanLedByTask(_tasks, editFeatureId))
+                {
+                    var editPlanTask = _tasks.FindTaskModePlan(editFeatureId);
+                    if (editPlanTask?.ResultVersion is not int taskVersion)
+                    {
+                        _log.LogInformation("Правка плана {PlanId} в чате {SessionId} отклонена: " +
+                            "plan-задача без pending-решения не найдена — карточка сохранена",
+                            planId, sessionId);
+                        return null;
+                    }
+                    TaskManager.StageDecisionApply? applied;
+                    try
+                    {
+                        applied = _tasks.DecideStageResult(editPlanTask.Id, taskVersion,
+                            StageDecisionStates.Returned, feedback.Trim(), userId ?? "staff");
+                    }
+                    catch (Exception ex)
+                    {
+                        _log.LogWarning(ex, "Возврат plan-задачи {TaskId} (фича {FeatureId}) не записан — " +
+                            "карточка сохранена", editPlanTask.Id, editFeatureId);
+                        return null;
+                    }
+                    if (applied?.Outcome != TaskManager.StageDecisionOutcomes.Applied)
+                    {
+                        _log.LogInformation("Правка плана {PlanId} отклонена: решение по plan-задаче " +
+                            "{TaskId} не применено ({Outcome}) — карточка сохранена",
+                            planId, editPlanTask.Id, applied?.Outcome);
+                        return null;
+                    }
+
+                    // Ход доработки в LinkedSessionId plan-задачи (образец — TasksController.DecideStage).
+                    await SendReworkTurnAsync(applied.Task, taskVersion, feedback.Trim(), userId);
+
+                    var nextVersion = team.PlanVersion + 1;
+                    _run.WithTeamState(sessionId, t =>
+                    {
+                        // Тот же контур, что у clarify (Э8): следующий план — версия vN+1,
+                        // подтверждение обязательно даже при включённых авто-волнах.
+                        t.Replanning = true;
+                        // C1c (I5): стадия не хранится — «планирование» даёт проекция
+                        // (planningInFlight, правило 3); в хранилище остаётся фаза.
+                        t.Phase = TeamImplementPhase.None;
+                        return true;
+                    });
+                    await _plan.SupersedeCurrentPlanCardAsync(sessionId, session, nextVersion);
+                    session.UpdatedAt = DateTime.UtcNow;
+                    _dir.Persist();
+                    await _state.BroadcastTeamImplementAsync(sessionId, session);
+                    // Встроенный планировщик НЕ зовётся: план ведёт plan-задача — вердикт
+                    // returned открывает её заново, адаптер опубликует новую версию
+                    // (vN+1, Replanning выставлен выше) по её завершении.
+                    return plan;
+                }
+
+                // Staff-путь (S-AP, пункт 5, прежний порядок): «Изменить план» — возврат
+                // plan-артефакта на доработку (DecideStageResult returned, комментарий —
+                // правка человека). Артефакт ищется по маркеру версии плана: волна по этой
+                // версии ещё не стартовала (первый план на подтверждении) — возвращать
+                // нечего, перепланирование идёт как прежде. Сбой записи решения не роняет
+                // перепланирование: карточка уже погашена, планировщик уже зван — решение
+                // вторично.
+                var staffNextVersion = team.PlanVersion + 1;
                 _run.WithTeamState(sessionId, t =>
                 {
-                    // Тот же контур, что у clarify (Э8): следующий план — версия vN+1,
-                    // подтверждение обязательно даже при включённых авто-волнах.
                     t.Replanning = true;
-                    // C1c (I5): стадия не хранится — «планирование» даёт проекция
-                    // (planningInFlight, правило 3); в хранилище остаётся фаза.
                     t.Phase = TeamImplementPhase.None;
                     return true;
                 });
-                await _plan.SupersedeCurrentPlanCardAsync(sessionId, session, nextVersion);
+                await _plan.SupersedeCurrentPlanCardAsync(sessionId, session, staffNextVersion);
                 session.UpdatedAt = DateTime.UtcNow;
                 _dir.Persist();
                 await _state.BroadcastTeamImplementAsync(sessionId, session);
 
-                // S-AP (пункт 5): «Изменить план» — возврат plan-артефакта на доработку
-                // (DecideStageResult returned, комментарий — правка человека). Артефакт
-                // ищется по маркеру версии плана: волна по этой версии ещё не стартовала
-                // (первый план на подтверждении) — возвращать нечего, перепланирование
-                // идёт как прежде. Сбой записи решения не роняет перепланирование:
-                // карточка уже погашена, планировщик уже зван — решение вторично.
-                //
-                // P2-6 (режим task): артефакт — сама plan-задача (role=plan с маркером
-                // адаптера, StageDecision pending), решение пишется на неё. Перепланирование
-                // произойдёт, когда задача завершится снова: адаптер опубликует vN+1
-                // (Replanning выставлен выше).
-                if (_tasks is not null && session.TeamImplement?.FeatureId is { } editFeatureId)
+                if (_tasks is not null && session.TeamImplement?.FeatureId is { } staffFeatureId)
                 {
-                    if (TeamPlanService.PlanLedByTask(_tasks, editFeatureId))
+                    var editArtifact = _tasks.FindStaffPlanArtifact(staffFeatureId, plan.Id, plan.Version);
+                    if (editArtifact?.ResultVersion is int editVersion
+                        && editArtifact.StageDecision?.State == StageDecisionStates.Pending)
                     {
-                        var editPlanTask = _tasks.FindTaskModePlan(editFeatureId);
-                        if (editPlanTask?.ResultVersion is int taskVersion
-                            && editPlanTask.StageDecision?.State == StageDecisionStates.Pending)
+                        try
                         {
-                            try
-                            {
-                                _tasks.DecideStageResult(editPlanTask.Id, taskVersion,
-                                    StageDecisionStates.Returned, feedback.Trim(), userId ?? "staff");
-                            }
-                            catch (Exception ex)
-                            {
-                                _log.LogWarning(ex, "Возврат plan-задачи {TaskId} (фича {FeatureId}) не записан",
-                                    editPlanTask.Id, editFeatureId);
-                            }
+                            _tasks.DecideStageResult(editArtifact.Id, editVersion,
+                                StageDecisionStates.Returned, feedback.Trim(), userId ?? "staff");
                         }
-                    }
-                    else
-                    {
-                        var editArtifact = _tasks.FindStaffPlanArtifact(editFeatureId, plan.Id, plan.Version);
-                        if (editArtifact?.ResultVersion is int editVersion
-                            && editArtifact.StageDecision?.State == StageDecisionStates.Pending)
+                        catch (Exception ex)
                         {
-                            try
-                            {
-                                _tasks.DecideStageResult(editArtifact.Id, editVersion,
-                                    StageDecisionStates.Returned, feedback.Trim(), userId ?? "staff");
-                            }
-                            catch (Exception ex)
-                            {
-                                _log.LogWarning(ex, "Возврат plan-артефакта {ArtifactId} (план {PlanId}) не записан",
-                                    editArtifact.Id, plan.Id);
-                            }
+                            _log.LogWarning(ex, "Возврат plan-артефакта {ArtifactId} (план {PlanId}) не записан",
+                                editArtifact.Id, plan.Id);
                         }
                     }
                 }
 
                 // Планировщик зовётся напрямую: вводная — Request самой карточки (последняя
                 // накопленная постановка итерации), правка уходит отдельным блоком промпта.
-                // P2-6 (режим task): встроенный планировщик НЕ зовётся — план ведёт
-                // plan-задача: вердикт returned открывает её заново, адаптер опубликует
-                // новую версию по её завершении.
-                if (!TeamPlanService.PlanLedByTask(_tasks, session.TeamImplement?.FeatureId))
-                    await _plan.RunTeamPlanningAsync(sessionId, plan.Request, feedback, fromHuman: true);
+                await _plan.RunTeamPlanningAsync(sessionId, plan.Request, feedback, fromHuman: true);
                 return plan;
             }
             finally
@@ -613,6 +703,30 @@ internal sealed class TeamDecisionService
             }
         }
         return plan;
+    }
+
+    // Ход доработки в LinkedSessionId plan-задачи (P2-6, доработка, пункт 2; образец —
+    // TasksController.DecideStage: «доработочный ход» шлёт дверь, вертикаль задач не видит
+    // SessionManager). Зовётся ТОЛЬКО после Applied решения по задаче — повтор того же
+    // решения ход не дублирует. Чат мог быть удалён: SendOrEnqueueAsync на неизвестной
+    // сессии бросает — шлём только в живую сессию; сбой отправки не роняет уже записанное
+    // решение (лог).
+    private async Task SendReworkTurnAsync(TaskItem task, int version, string comment, string? userId = null)
+    {
+        if (task.LinkedSessionId is not { } reworkSessionId) return;
+        if (_sessions.GetById(reworkSessionId) is null) return;
+        try
+        {
+            await _sessions.SendOrEnqueueAsync(reworkSessionId,
+                $"Результат этапа «{task.Title}» возвращён на доработку "
+                + $"(версия {version}). Комментарий: {comment}",
+                senderUserId: userId);
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Ход доработки в чат {SessionId} plan-задачи {TaskId} не отправлен",
+                reworkSessionId, task.Id);
+        }
     }
 
     // Публикация карточки остановки: запись в ленту (переживает рестарт) + WS + стадия

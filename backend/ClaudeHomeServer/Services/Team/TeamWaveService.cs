@@ -1027,13 +1027,18 @@ public class TeamWaveService
         };
     }
 
-    // Состав исполнителей: явный список режима, иначе вся команда проекта.
+    // Состав исполнителей: явный список режима, иначе вся команда проекта. Координатор
+    // ИСКЛЮЧЁН из фолбэка — как в ResolveCandidates планировщика (TeamPlanningService.cs:104-106):
+    // координатор ведёт штаб, исполнителем под-задач адаптера не назначается; явный список
+    // не фильтруется — выбор человека не переигрывается (тот же образец, что у планировщика).
     private IReadOnlyList<string> ResolveComposition(Session session, SessionTeamImplement team)
     {
         if (team.ExecutorPersonaIds.Count > 0) return team.ExecutorPersonaIds;
         var ownerId = _sessions.ResolveOwnerId(session);
         if (ownerId is null || session.ProjectId is null) return [];
-        return [.. _personas.GetForContext(ownerId, session.ProjectId).Select(p => p.Id)];
+        return [.. _personas.GetForContext(ownerId, session.ProjectId)
+            .Where(p => p.Id != team.CoordinatorPersonaId)
+            .Select(p => p.Id)];
     }
 
     // Исполнитель под-задачи по линии шага: back → BackendExecutor состава,

@@ -124,6 +124,10 @@ public class TeamPlanTaskModeTests : IDisposable
                     new RouteStage { Id = "plan", Role = TaskRoles.Plan, Title = "План",
                         Approval = true, Executor = WorkflowStageExecutors.Task },
                     new RouteStage { Id = "step", Role = TaskRoles.Step, Title = "Шаги", After = ["plan"] },
+                    // Этап final — как в боевом маршруте builtin-team: закрытие последней
+                    // волны заводит final-задачу (EnsureFinalTaskAsync), без этапа маршрут
+                    // отказывает в её создании («роль final снята маршрутом»).
+                    new RouteStage { Id = "final", Role = TaskRoles.Final, Title = "Финал", After = ["step"] },
                 ],
                 ConfirmedVersion = 1,
                 ConfirmedAt = DateTime.UtcNow,
@@ -138,6 +142,20 @@ public class TeamPlanTaskModeTests : IDisposable
             Title: "План фичи", Role: TaskRoles.Plan, FeatureId: epic.Id,
             SourceSessionId: session.Id, CreatedByHuman: false,
             PlanSteps: [.. steps]))!;
+
+    // plan-задача с чатом доработки (LinkedSessionId) — ход возврата plan-задачи уходит в него.
+    private TaskItem MakePlanTaskWithLinked(Session session, TaskItem epic, string linkedSessionId,
+        params PlannedStep[] steps) =>
+        _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
+            Title: "План фичи", Role: TaskRoles.Plan, FeatureId: epic.Id,
+            SourceSessionId: session.Id, CreatedByHuman: false,
+            LinkedSessionId: linkedSessionId,
+            PlanSteps: [.. steps]))!;
+
+    // Стадия штаба — через единый читатель (та же проекция, что видит боевой код).
+    private TeamImplementStage StageOf(string sessionId) =>
+        TeamStageReader.Read(sessionId, _sessions.GetById(sessionId)!.TeamImplement!,
+            (ITeamHistoryStore)_sessions, (ITeamRunState)_sessions, _tasks, null);
 
     // Завершение plan-задачи: Update(Done) — переход в Done ставит ResultVersion и
     // StageDecision pending (Approval=true маршрута) и стреляет TaskCompleted (фоновый
@@ -438,6 +456,189 @@ public class TeamPlanTaskModeTests : IDisposable
         afterRun.StageDecision.By.Should().Be(UserId, "автор решения — человек");
         _sessions.GetById(session.Id)!.TeamImplement!.ApprovedPlanVersion.Should().Be(2,
             "волна стартует по подтверждённой версии");
+    }
+
+    // === P2-6 доработка, пункт 1: вторая итерация публикует v1 ===
+    //
+    // Идемпотентность адаптера привязана к задаче (маркер) и ТЕКУЩЕЙ итерации: состояние
+    // плана (PlanVersion/ApprovedPlanVersion) обнуляется на входе новой итерации — в ветке
+    // Idle StartTeamWorkAsync (TeamDecisionService.cs) и в ResetTeamIterationOnUserInput
+    // (SessionManager.cs). Прежний глобальный барьер PlanVersion >= 1 краснит этот тест при
+    // возврате старого отбора: вторая итерация упиралась в версию первой. Штатный переход:
+    // Run → волна → закрытие step-задач → final Done → Idle → новая вводная → новая
+    // plan-задача → ровно одна карточка v1.
+    [Fact]
+    public async Task TaskРежим_ВтораяИтерация_ПубликуетV1()
+    {
+        var (session, epic, _, _) = await MakeTaskModeStabAsync("second-iteration-v1");
+
+        // Итерация 1: plan-задача A → карточка v1 → «Запустить» (Run).
+        var planTaskA = MakePlanTask(session, epic, Step("S1", "Шаг итерации 1", "back"));
+        CompletePlanTask(planTaskA);
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(planTaskA.Id)!);
+        var cardV1 = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+        cardV1.Plan.Version.Should().Be(1, "arrange: первая карточка итерации — v1");
+
+        await _sessions.RespondTeamPlanAsync(session.Id, cardV1.PlanId,
+            TeamPlanDecision.Run, userId: UserId);
+        _sessions.GetById(session.Id)!.TeamImplement!.ApprovedPlanVersion.Should().Be(1,
+            "arrange: итерация 1 подтверждена человеком");
+
+        // Отработанная волна: step-задачи закрыты — волна закрывается, заводится final-задача.
+        var stepTasks = _tasks.GetBySourceSession(session.Id)
+            .Where(t => t.Role == TaskRoles.Step).ToList();
+        stepTasks.Should().NotBeEmpty("arrange: волна роздана по шагам плана");
+        foreach (var st in stepTasks)
+        {
+            _tasks.Update(st.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+            await _sut.OnTeamTaskDoneAsync(_tasks.GetById(st.Id)!);
+        }
+        var finalTask = _tasks.GetBySourceSession(session.Id)
+            .FirstOrDefault(t => t.Role == TaskRoles.Final);
+        finalTask.Should().NotBeNull("закрытие последней волны заводит final-задачу (C1b1)");
+        // Утверждение до обращения к полю: NotBeNull не обновляет null-состояние для
+        // компилятора (грабли CS8602, досье 329a82a).
+        _tasks.Update(finalTask!.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        StageOf(session.Id).Should().Be(TeamImplementStage.Idle,
+            "arrange: итерация отработана — штаб в ожидании новой вводной");
+
+        // Новая вводная: ветка Idle StartTeamWorkAsync обнуляет состояние плана итерации.
+        await _sessions.StartTeamWorkAsync(session.Id, "новая вводная");
+        var team = _sessions.GetById(session.Id)!.TeamImplement!;
+        team.PlanVersion.Should().Be(0, "сброс итерации: версия плана обнуляется");
+        team.ApprovedPlanVersion.Should().Be(0,
+            "сброс итерации: подтверждение прошлой итерации снято");
+
+        // Новая plan-задача итерации 2 — адаптер публикует ровно одну карточку v1.
+        var planTaskB = MakePlanTask(session, epic, Step("S1", "Шаг итерации 2", "back"));
+        CompletePlanTask(planTaskB);
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(planTaskB.Id)!);
+
+        var cardsB = Sent<TeamPlanMessage>()
+            .Where(m => !m.Resolved && m.PlanId != cardV1.PlanId).ToList();
+        cardsB.Should().HaveCount(1, "вторая итерация публикует ровно одну карточку");
+        cardsB[0].Plan.Version.Should().Be(1,
+            "версия — признаку итерации: новая итерация начинается с v1");
+        _tasks.GetById(planTaskB.Id)!.Description.Should()
+            .Contain(TaskManager.PlanTaskMarker(planTaskB.Id), "маркер адаптера записан");
+
+        // Повторная доставка не дублирует карточку (маркер задачи + CAS текущей итерации).
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(planTaskB.Id)!);
+        Sent<TeamPlanMessage>().Where(m => !m.Resolved && m.PlanId != cardV1.PlanId)
+            .Should().HaveCount(1, "повтор не дублирует карточку второй итерации");
+    }
+
+    // === P2-6 доработка, пункт 2: правка шлёт ход доработки в LinkedSessionId ===
+    //
+    // Edit кнопкой и правка текстом: returned для нужной версии plan-задачи + ОДИН ход в её
+    // LinkedSessionId (только после Applied — повтор не дублирует ход); после Done — v2 без
+    // вызова встроенного планировщика. При отказе (решение уже принято) карточка НЕ гасится.
+    // Мутация «пропуск отправки хода» → красный на ассертах очереди LinkedSessionId.
+    [Fact]
+    public async Task TaskРежим_ПравкаШлётХодДоработкиВLinkedSessionId()
+    {
+        var (session, epic, _, _) = await MakeTaskModeStabAsync("edit-rework-turn");
+        // Чат исполнителя плана занят: ход доработки встаёт в его очередь (наблюдаемо через GetPending).
+        var executorChat = await _sessions.CreateAsync(session.ProjectId!, ClaudeMode.Auto);
+        _sessions.GetById(executorChat.Id)!.Status = SessionStatus.Working;
+
+        var planTask = MakePlanTaskWithLinked(session, epic, executorChat.Id,
+            Step("S1", "Шаг", "back"));
+        CompletePlanTask(planTask);
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(planTask.Id)!);
+        var cardV1 = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+
+        // === Правка текстом (маркер работы на подтверждении): returned + ход в LinkedSessionId ===
+        await _sessions.StartTeamWorkAsync(session.Id, "убери ревью");
+        var afterText = _tasks.GetById(planTask.Id)!;
+        afterText.StageDecision!.State.Should().Be(StageDecisionStates.Returned,
+            "правка текстом в режиме task = возврат plan-задачи");
+        afterText.StageDecision.Comment.Should().Be("убери ревью",
+            "комментарий правки — текст вводной");
+        afterText.Status.Should().Be(TaskItemStatus.InProgress, "возврат открывает plan-задачу");
+        _sessions.GetPending(executorChat.Id).Where(m => m.Text.Contains("убери ревью"))
+            .Should().HaveCount(1, "правка текстом отправляет ОДИН ход в LinkedSessionId");
+        _fx.Planner.Calls.Should().Be(0,
+            "в режиме task правка не зовёт встроенного планировщика");
+
+        // Перепланирование: задача завершена снова — адаптер публикует v2 (Replanning обходит CAS).
+        _tasks.Update(planTask.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(planTask.Id)!);
+        var v2 = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+        v2.Plan.Version.Should().Be(2, "перепланирование после возврата — версия vN+1");
+        _fx.Planner.Calls.Should().Be(0, "v2 опубликован адаптером, не планировщиком");
+
+        // === Edit кнопкой на v2: returned для версии 2 + второй ход ===
+        var edited = await _sessions.RespondTeamPlanAsync(session.Id, v2.PlanId,
+            TeamPlanDecision.Edit, feedback: "добавь тесты", userId: UserId);
+        edited.Should().NotBeNull("правка на подтверждении — легальный вход в перепланирование");
+        var afterButton = _tasks.GetById(planTask.Id)!;
+        afterButton.StageDecision!.State.Should().Be(StageDecisionStates.Returned);
+        afterButton.StageDecision.Version.Should().Be(2, "решение записано для версии v2");
+        afterButton.StageDecision.Comment.Should().Be("добавь тесты");
+        _sessions.GetPending(executorChat.Id).Where(m => m.Text.Contains("добавь тесты"))
+            .Should().HaveCount(1, "Edit кнопкой отправляет ОДИН ход в LinkedSessionId");
+        // Карточка v2 погашена как заменённая — решение записано (Applied).
+        Sent<TeamPlanMessage>().Last(m => m.PlanId == v2.PlanId && m.Resolved)
+            .Should().NotBeNull("карточка v2 погашена правкой кнопкой");
+
+        // === Повтор того же Edit не дублирует ход ===
+        // (решение уже записано: StageDecision не pending — FindTaskModePlan задачу не находит)
+        var repeat = await _sessions.RespondTeamPlanAsync(session.Id, v2.PlanId,
+            TeamPlanDecision.Edit, feedback: "повтор", userId: UserId);
+        repeat.Should().BeNull("повторная правка отклонена: решение по plan-задаче уже записано");
+        _sessions.GetPending(executorChat.Id).Where(m => m.Text.Contains("повтор"))
+            .Should().BeEmpty("повтор одного Edit не дублирует ход");
+
+        // === Отказ: решение по plan-задаче уже принято — карточка НЕ гасится ===
+        var (session2, epic2, _, _) = await MakeTaskModeStabAsync("edit-refused-card");
+        var executorChat2 = await _sessions.CreateAsync(session2.ProjectId!, ClaudeMode.Auto);
+        _sessions.GetById(executorChat2.Id)!.Status = SessionStatus.Working;
+        var planTask2 = MakePlanTaskWithLinked(session2, epic2, executorChat2.Id,
+            Step("S1", "Шаг", "back"));
+        CompletePlanTask(planTask2);
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(planTask2.Id)!);
+        var cardV1b = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+        // Решение по plan-задаче принято вообще (дверь task board): pending-решения нет.
+        _tasks.DecideStageResult(planTask2.Id, _tasks.GetById(planTask2.Id)!.ResultVersion!.Value,
+            StageDecisionStates.Approved, null, UserId);
+        var refused = await _sessions.RespondTeamPlanAsync(session2.Id, cardV1b.PlanId,
+            TeamPlanDecision.Edit, feedback: "правка после approval", userId: UserId);
+        refused.Should().BeNull("отказ: plan-задача без pending-решения — правка не применяется");
+        Sent<TeamPlanMessage>().Last(m => m.PlanId == cardV1b.PlanId).Resolved.Should().BeFalse(
+            "при отказе действующая карточка НЕ гасится");
+        _sessions.GetPending(executorChat2.Id).Should().BeEmpty("при отказе ход не отправляется");
+    }
+
+    // === P2-6 доработка, пункт 3: координатор исключён из состава адаптера ===
+    //
+    // Фолбэк состава (пустой явный список) — вся команда проекта, НО без координатора
+    // (образец — ResolveCandidates, TeamPlanningService.cs:104-106). Шаги без линии
+    // (other) раскидываются по кругу — при возврате старого отбора круг задевает
+    // координатора, и тест краснеет.
+    [Fact]
+    public async Task TaskРежим_КоординаторНеВыбираетсяИзСостава()
+    {
+        var (session, epic, _, _) = await MakeTaskModeStabAsync("coordinator-excluded");
+        // Пустой явный список — фолбэк «вся команда проекта».
+        ((ITeamRunState)_sessions).WithTeamState(session.Id, t =>
+        {
+            t.ExecutorPersonaIds = [];
+            return true;
+        });
+        var coordinatorId = _sessions.GetById(session.Id)!.TeamImplement!.CoordinatorPersonaId!;
+
+        // 3 шага без линии: круг по составу покрывает весь состав без координатора.
+        var planTask = MakePlanTask(session, epic,
+            Step("S1", "Шаг 1"), Step("S2", "Шаг 2"), Step("S3", "Шаг 3"));
+        CompletePlanTask(planTask);
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(planTask.Id)!);
+
+        var plan = PublishedPlan(session.Id)!;
+        plan.Subtasks.Should().HaveCount(3);
+        plan.Subtasks.Should().OnlyContain(s => s.ExecutorPersonaId != coordinatorId,
+            "координатор не выбирается исполнителем под-задач (фолбэк состава)");
+        plan.Subtasks.Should().OnlyContain(s => s.ExecutorRationale == "подобрано по линии");
     }
 
     public sealed class Fixture : IDisposable

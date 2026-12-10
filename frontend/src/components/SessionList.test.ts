@@ -469,6 +469,129 @@ describe('SessionList: K1 ключевой чат вне среза группы
   });
 });
 
+// === К2: фича с ключевым чатом, но БЕЗ чатов в срезе — группа всё равно рисуется ===
+// groupByFeatures даёт такой фиче группу с пустым списком (chatGroups.ts, К2): секция
+// рисует заголовок фичи и строку-ссылку ключевого чата, клик — openChatById. Фича без
+// keySessionId и без чатов группы не даёт — пустых групп не плодим.
+describe('SessionList: K2 фича без чатов в срезе, но с ключевым чатом', () => {
+  const feat = (id: string, kind: FeatureKind, over: Record<string, unknown> = {}) => ({
+    featureId: id, title: `Фича ${id}`, projectId: 'p1',
+    bucket: kind === 'closed' ? 'closed' as const : 'running' as const,
+    kind, attention: null, rail: [], chips: kind === 'closed' ? ['closed' as const] : ['open' as const],
+    stepsAccepted: 0, stepsTotal: 0, loops: 0, now0: null, lastActivityAt: null, summary: null,
+    keySessionId: null, keyArchived: false, keyProjectId: null, chatCount: 0,
+    ...over,
+  });
+  const sess = (id: string, projectId = 'p1'): Session => ({
+    id, projectId, mode: 'auto', status: 'finished', messageCount: 0,
+    createdAt: '2026-10-18T10:00:00Z', updatedAt: '2026-10-18T10:00:00Z',
+    origin: 'manual',
+  } as Session);
+
+  function findByTestId(root: _FakeNode, testid: string): _FakeNode | null {
+    const walk = (n: _FakeNode): _FakeNode | null => {
+      if (n._attrs['data-testid'] === testid) return n;
+      for (const c of n.childNodes) { const r = walk(c); if (r) return r; }
+      return null;
+    };
+    return walk(root);
+  }
+
+  // Текст fake-DOM — как в К1-блоке (React кладёт текст то в textContent, то в nodeValue)
+  const textOf = (n: _FakeNode): string => {
+    let out = n.nodeType === 3
+      ? String((n as unknown as { nodeValue?: string }).nodeValue ?? n.textContent ?? '')
+      : (n.textContent || '');
+    for (const c of n.childNodes) out += textOf(c);
+    return out;
+  };
+
+  async function mountWith(
+    idx: import('../types/featureIndex').FeaturesIndex,
+    sessions: Session[],
+  ) {
+    featuresIndexTest.reset();
+    featuresIndexTest.setIndex('p1', idx);
+    mockIndex = idx; // эффект useFeaturesIndex не сбрасывает индекс в EMPTY
+    mockSessions = sessions;
+    store.clear();
+    store.set('cc_chat_filters:p1', JSON.stringify({ groupBy: 'features', sortOrder: 'newest' }));
+    const container = new _FakeNode();
+    const root = createRoot(container);
+    await act(async () => { root.render(createElement(SessionList, { project, activeSession: null, onSelect: () => {} })); });
+    leakedRoots.push(root); // кейс снимает сам; при падении теста — снимет afterEach
+    return { container, root };
+  }
+
+  it('открытая фича без чатов в срезе: заголовок и строка-ссылка «в другом проекте», клик открывает чат', async () => {
+    // Ключевой чат чужого проекта, своих чатов в срезе нет вовсе (чats индекса пуст)
+    const idx = {
+      features: [feat('c1', 'running', { keySessionId: 'key-other', keyProjectId: 'p2' })],
+      chats: {},
+    };
+    const { container, root } = await mountWith(idx, [sess('other', 'p2')]);
+    // Секция «В работе» рисуется (фича в ней), заголовок группы — имя фичи
+    expect(textOf(container), 'заголовок фичи в секции «В работе»').toContain('Фича c1');
+    const row = findByTestId(container, 'key-chat-link');
+    expect(row, 'строка-ссылка ключевого чата').not.toBeNull();
+    expect(textOf(row!)).toContain('в другом проекте');
+    // Клик — openChatById('key-other'): api.chats.get зван с id ключевого, переход — событие.
+    const got: string[] = [];
+    getImpl = async (id: string) => { got.push(id); return sess(id, 'p2'); };
+    windowEvents.length = 0;
+    await act(async () => { container.fireClick(row!); });
+    expect(got, 'openChatById зван с id ключевого чата').toEqual(['key-other']);
+    expect(windowEvents.some(e => e.type === 'cc-open-url'), 'переход в чат').toBe(true);
+    root.unmount();
+  });
+
+  it('закрытая фича без чатов в срезе: под «Закрытые» — заголовок и строка-ссылка «в архиве»', async () => {
+    const idx = {
+      features: [feat('c1', 'closed', { keySessionId: 'key-arch', keyArchived: true, keyProjectId: null })],
+      chats: {},
+    };
+    const { container, root } = await mountWith(idx, []);
+    // Строка «Закрытые · N ›» есть: фича без чатов в срезе всё равно в секции (К2)
+    const toggle = findByTestId(container, 'closed-section-toggle');
+    expect(toggle, 'строка «Закрытые · N ›» есть').not.toBeNull();
+    expect(textOf(toggle!)).toContain('Закрытые');
+    await act(async () => { container.fireClick(toggle!); });
+    expect(textOf(container), 'заголовок закрытой фичи').toContain('Фича c1');
+    const row = findByTestId(container, 'key-chat-link');
+    expect(row, 'строка-ссылка под заголовком закрытой фичи').not.toBeNull();
+    expect(textOf(row!)).toContain('в архиве');
+    root.unmount();
+  });
+
+  it('фильтр чатов строку-ссылку пустой группы не прячет', async () => {
+    const idx = {
+      features: [feat('c1', 'running', { keySessionId: 'key-other', keyProjectId: 'p2' })],
+      chats: {},
+    };
+    store.clear();
+    featuresIndexTest.reset();
+    featuresIndexTest.setIndex('p1', idx);
+    mockIndex = idx;
+    mockSessions = [];
+    store.set('cc_chat_filters:p1', JSON.stringify({ groupBy: 'features', sortOrder: 'newest', search: 'zzz-нет-такого' }));
+    const container = new _FakeNode();
+    const root = createRoot(container);
+    await act(async () => { root.render(createElement(SessionList, { project, activeSession: null, onSelect: () => {} })); });
+    expect(findByTestId(container, 'key-chat-link'), 'строка ключевого чата не скрыта фильтром').not.toBeNull();
+    root.unmount();
+  });
+
+  it('фича без keySessionId и без чатов: ни заголовка, ни строки-ссылки', async () => {
+    const idx = { features: [feat('c1', 'running')], chats: {} };
+    const { container, root } = await mountWith(idx, []);
+    expect(textOf(container), 'заголовок фичи не рисуется').not.toContain('Фича c1');
+    expect(findByTestId(container, 'key-chat-link'), 'строки-ссылки нет').toBeNull();
+    // Пустая секция не рисуется: заголовка «В работе» в списке нет
+    expect(textOf(container), 'секция «В работе» пуста и не рисуется').not.toContain('В работе');
+    root.unmount();
+  });
+});
+
 // === FS-FL2b: режим «Фичи» — секции вместо фильтра, «Закрытые · N ›» свёрнуты ===
 // Раскладку даёт featureListSections (по kind, FS-FL2a): «Ждут тебя»/«Стоят» → «В работе» →
 // «Закрытые» (closed). merged — в «В работе» (FS-AC3a, решение Андрея 11.11): после мержа

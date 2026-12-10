@@ -221,7 +221,12 @@ export interface FeatureChatGroup {
 //
 // Порядок групп = порядок features[] бэка (OrderRuns; фронт НЕ пересортировывает).
 // Закрытые фичи (bucket=closed) уже в конце OrderRuns — это и есть «отдельная секция»;
-// «Без фичи» — после них. Пустая группа (фича без чатов в видимом множестве) не рисуется.
+// «Без фичи» — после них. Фича без чатов в срезе группы НЕ даёт — кроме К2: с
+// непустым keySessionId она даёт группу с ПУСТЫМ списком чатов (все чаты в архиве,
+// в другом проекте или удалены) — SessionList рисует по ней заголовок фичи и строку-
+// ссылку ключевого чата (featureMissingKeyChat → KeyChatLinkRow), иначе тупик:
+// попасть в ключевой чат из списка нельзя. Фича без keySessionId пустой группы
+// по-прежнему не даёт.
 //
 // Функция чистая: Session не мутирует — в группы уходят КОПИИ с подменённым
 // parentSessionId. sortOrder — для стабильного порядка копий внутри группы (единообразие
@@ -294,9 +299,15 @@ export function groupByFeatures(
 
   const groups: FeatureChatGroup[] = [];
   // Фичи — строго в порядке features[] (OrderRuns); закрытые уже в конце.
+  // К2: фича с ключевым чатом, которой нет среди чатов среза, даёт группу с пустым
+  // списком (порядок групп сохраняется, в «Без фичи» не попадает); фича без
+  // keySessionId группы не даёт — пустых групп не плодим.
   for (const f of index.features) {
     const items = byGroup.get(f.featureId);
-    if (!items) continue; // фича без чатов — секцию не рисуем
+    if (!items) {
+      if (f.keySessionId) groups.push({ feature: f, title: f.title, sessions: [] });
+      continue;
+    }
     groups.push({ feature: f, title: f.title, sessions: withEffectiveParent(items, f.featureId) });
   }
   // «Без фичи» — хвост: чаты, у которых нет ни своей известной фичи, ни группы

@@ -52,14 +52,51 @@ public class ChatsController(SessionManager sessions, ProjectManager projects, F
     private IActionResult ChildChatNotFound() =>
         NotFound(new { error = "Чат не найден", code = "chat_not_found" });
 
-    // Список чатов вне проектов фронт перечитывает опросом, а меняется он редко: условный GET —
+    // Потолок списка чатов: неограниченный список не отдаётся ни при каком scope. Потолка
+    // раньше не было — введён вместе со scope=all (список владельца целиком); при
+    // переполнении отдаётся первые ListCap чатов и заголовок ChatListTruncationHeader.
+    internal const int ListCap = 500;
+
+    // Признак обрезки списка — заголовок ответа (тело остаётся массивом Session: форма
+    // wire не меняется, старые клиенты не ломаются). Присутствует и равен "true" — список
+    // обрезан; заголовок отсутствует — отдан весь список.
+    internal const string ChatListTruncationHeader = "X-Chats-Truncated";
+
+    // Список чатов фронт перечитывает опросом, а меняется он редко: условный GET —
     // тот же приём, что у списка чатов проекта (SessionsController.GetAll). ETag считается по
     // готовому телу, поэтому изменение любого видимого поля (включая updatedAt и закрепление)
     // меняет тег — устаревший список клиент не получит; ошибка построения ответа поднимается
     // как исключение и 304-й не подменяется. Тело per-owner (UserId), межпользовательского
     // кэша нет; сериализация на сервере остаётся, экономятся сеть и разбор на клиенте.
+    //
+    // scope (хвост «По проектам» в мобильном хабе): mine (по умолчанию) — прежнее поведение,
+    // только чаты вне проекта; all — все чаты владельца, включая проектные (владение
+    // проектного чата резолвится через проект: GetAllOwnedVisibleBy, S2d-4a — чужой приватный
+    // чат не виден ни при каком scope). Порядок — UpdatedAt убыв., как у mine и сводки «Домой».
     [HttpGet]
-    public IActionResult GetAll() => new ETagJsonResult(sessions.GetProjectlessChats(UserId));
+    public IActionResult GetAll([FromQuery] string? scope = null)
+    {
+        var includeProjectChats = scope switch
+        {
+            null or "mine" => false,
+            "all" => true,
+            _ => (bool?)null,
+        };
+        if (includeProjectChats is null)
+            return BadRequest(new { error = "Недопустимое значение scope: разрешены mine и all", code = "bad_scope" });
+
+        IReadOnlyCollection<Session> list = includeProjectChats.Value
+            ? sessions.GetAllOwnedVisibleBy(UserId).OrderByDescending(s => s.UpdatedAt).ToList()
+            : sessions.GetProjectlessChats(UserId);
+
+        var truncated = list.Count > ListCap;
+        if (truncated)
+        {
+            list = list.Take(ListCap).ToList();
+            Response.Headers[ChatListTruncationHeader] = "true";
+        }
+        return new ETagJsonResult(list);
+    }
 
     // Снимок «у каких чатов прямо сейчас идёт фоновая работа»: id сессий владельца, включая
     // проектные — карточки чатов проекта рисует тот же стор. Нужен потому, что событие

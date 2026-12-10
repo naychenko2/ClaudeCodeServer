@@ -57,6 +57,10 @@
     <!-- Фикстуры спайка Ф1 (External/Fixtures): тесты резолвят AppContext.BaseDirectory +
          "External"/"Fixtures"/<name>. EnableDefaultContentItems=false, поэтому явное правило. -->
     <None Include="External\Fixtures\**" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Seed-набор специальностей пилотов (ревью 625080ee): тест валидации записи читает
+         реальный JSON, а не значения из кода. Байт-в-байт копия
+         .cc-attachments/reviewer-specialties/seed-specialties.json (вне git по .gitignore). -->
+    <None Include="Fixtures\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

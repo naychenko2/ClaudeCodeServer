@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Llm;
@@ -173,6 +174,45 @@ public class SpecialtyRegistryStoreTests : IDisposable
         var badColor = Def("reviewPro", "Ревьюер Pro");
         badColor.Color = "chartreuse";
         store.Upsert("reviewPro", badColor).Should().Contain("Неизвестный цвет");
+    }
+
+    // --- Seed-набор специальностей пилотов (ревью 625080ee, major 1) ---
+
+    // Каждая запись seed-набора (реальный JSON, а не значения из кода) обязана проходить
+    // валидацию того же стора: иначе данные, которыми фича заводит специальности, не
+    // подходят собственному валидатору — правка записи через Upsert вернула бы 400.
+    public static TheoryData<string> SeedKeys()
+    {
+        var keys = new TheoryData<string>();
+        foreach (var entry in ReadSeed().Specialties) keys.Add(entry.Key);
+        return keys;
+    }
+
+    [Theory]
+    [MemberData(nameof(SeedKeys))]
+    public void Upsert_ЗаписьSeedНабора_Принимается(string key)
+    {
+        var definition = ReadSeed().Specialties.Single(e => e.Key == key);
+        var store = NewStore();
+
+        store.Upsert(key, definition).Should().BeNull(
+            $"запись seed-набора «{key}» обязана проходить валидацию стора");
+        store.TryGetByKey(key, out var saved).Should().BeTrue();
+        saved.Icon.Should().Be(definition.Icon);
+        saved.Base.Should().Be(definition.Base);
+        saved.Contract.Should().NotBeNull("контракт seed-записи читается целиком");
+    }
+
+    private static SpecialtyRegistryFile ReadSeed()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "specialties-seed.json");
+        File.Exists(path).Should().BeTrue($"seed-файл обязан лежать рядом с тестовой сборкой: {path}");
+        return JsonSerializer.Deserialize<SpecialtyRegistryFile>(File.ReadAllText(path),
+            new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true,
+                Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+            })!;
     }
 
     [Fact]

@@ -93,11 +93,19 @@ public static class SpecialtyCatalog
     private static readonly Dictionary<string, Entry> ByKey =
         All.ToDictionary(e => e.Key, StringComparer.OrdinalIgnoreCase);
 
-    // Белые списки оформления записи реестра специальностей-данных: значок — имя lucide,
-    // уже утверждённое каталогом, цвет — ключ палитры AGENT_COLORS (в каталоге встречаются
-    // все девять). Реестр не заводит новых вариантов оформления: набор задаёт продукт.
+    // Значки записей реестра, которых нет среди встроенных: специальности пилотов-ревьюеров
+    // несут свои (seed-набор фичи, тексты сверены с 5a75a919e). Набор задаёт продукт, поэтому
+    // имена перечислены явно, а не выведены из каталога. Оба имени обязаны существовать в
+    // установленном lucide-react — иначе фронт даст ошибку и пустой значок; сторож —
+    // SpecialtyCatalogTests.AllowedIcons_ВсеЗначки_СуществуютВНабореLucide.
+    private static readonly string[] RegistryIcons = ["scan-search", "search-check"];
+
+    // Белые списки оформления записи реестра специальностей-данных: значок — имя lucide
+    // из каталога либо явно разрешённое для записей (RegistryIcons), цвет — ключ палитры
+    // AGENT_COLORS (в каталоге встречаются все девять).
     public static readonly IReadOnlySet<string> AllowedIcons =
         All.Select(e => e.Icon).Where(i => !string.IsNullOrWhiteSpace(i))
+            .Concat(RegistryIcons)
             .ToHashSet(StringComparer.Ordinal);
 
     public static readonly IReadOnlySet<string> AllowedColors =

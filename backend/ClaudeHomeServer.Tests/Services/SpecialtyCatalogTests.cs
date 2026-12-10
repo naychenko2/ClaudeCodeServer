@@ -61,6 +61,17 @@ public class SpecialtyCatalogTests
         roles.Should().HaveCount(14);
     }
 
+    // Значки записей реестра рисует тот же фронт: разрешённое записи имя вне установленного
+    // lucide-react дало бы ошибку в консоли и пустой значок. Каталог покрыт выше, здесь
+    // сторож именно расширения белого списка записи (RegistryIcons).
+    [Fact]
+    public void AllowedIcons_ВсеЗначки_СуществуютВНабореLucide()
+    {
+        foreach (var icon in SpecialtyCatalog.AllowedIcons)
+            LucideGlyphs.Contains(icon).Should().BeTrue(
+                $"имя значка «{icon}» из белого списка записи обязано существовать в lucide-react");
+    }
+
     [Fact]
     public void Icons_УтверждённыеИмена_Стабильны()
     {

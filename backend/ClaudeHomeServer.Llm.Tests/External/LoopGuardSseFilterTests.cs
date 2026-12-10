@@ -257,10 +257,13 @@ public class LoopGuardSseFilterTests
 
     // (9) BuildTermination Anthropic: подписанный thinking-блок (закрыт) и текстовый
     //     блок (открыт) — БЕЗ signature_delta; закрывается открытый блок (index 1).
-    //     Мутация: не сбрасывать открытый блок на content_block_stop → закрытие
-    //     получило бы index 0 вместо 1, тест краснеет. Мутация «не отслеживать
-    //     подпись» здесь НЕ ловится (блок 0 закрыт, сброс _openBlockSigned) —
-    //     её сценарий (подписанный блок остаётся открытым) в тесте (15).
+    //     Мутация «не сбрасывать открытый блок на content_block_stop» здесь НЕ
+    //     ловится: content_block_start блока 1 сбрасывает состояние сам
+    //     (LoopGuardSseFilter.cs:226–235), закрытие получило бы index 1 в любом
+    //     случае. Сброс на content_block_stop защищён тестом (16). Мутация
+    //     «не отслеживать подпись» здесь тоже НЕ ловится (блок 0 закрыт, сброс
+    //     _openBlockSigned) — её сценарий (подписанный блок остаётся открытым)
+    //     в тесте (15).
     [Fact]
     public void BuildTermination_Anthropic_SignedAndSecondBlock()
     {
@@ -430,5 +433,28 @@ public class LoopGuardSseFilterTests
         events.Select(EventType).Should().Equal("content_block_stop", "message_delta", "message_stop");
         var stop = JsonNode.Parse(DataPayload(events[0]))!.AsObject();
         stop["index"]!.GetValue<int>().Should().Be(0);
+    }
+
+    // (16) BuildTermination Anthropic: content_block_stop — последнее событие
+    //      потока, блок уже закрыт. Инвариант: BuildTermination не закрывает
+    //      повторно уже закрытый блок — закрытие содержит только message_delta
+    //      + message_stop, без дубля content_block_stop.
+    //      Мутация: удалить сброс на content_block_stop (LoopGuardSseFilter.cs:260–262)
+    //      → _openBlockIndex остался бы 0, в закрытии лишний content_block_stop
+    //      (событий 3 вместо 2), тест краснеет.
+    [Fact]
+    public void BuildTermination_Anthropic_ClosedBlockNotReClosed()
+    {
+        var stream =
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,"
+            + "\"content_block\":{\"type\":\"text\"}}\n\n"
+            + "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,"
+            + "\"delta\":{\"type\":\"text_delta\",\"text\":\"привет \"}}\n\n"
+            + "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n";
+        var f = new LoopGuardSseFilter(SmallDetector());
+        f.Feed(Encoding.UTF8.GetBytes(stream));
+        var events = SplitEvents(Encoding.UTF8.GetString(f.BuildTermination()));
+        // Закрытый блок не закрывается повторно: без дубля content_block_stop.
+        events.Select(EventType).Should().Equal("message_delta", "message_stop");
     }
 }

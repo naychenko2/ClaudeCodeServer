@@ -243,6 +243,17 @@ public class AcceptanceTests : IDisposable
     }
 
     [Fact]
+    public void Шаг_СменойРолиНаФичуIPометкойОднимUpdate_ГейтНеСнимается()
+    {
+        // Ревью 08597a4f (major): роль в снятии гейта берётся из ХРАНИМОЙ задачи — «шаг +
+        // role=feature + outcome=closedWithoutCheck» одним Update критерии не обходит.
+        var task = _sut.Create(null, "u", new CreateTaskRequest("шаг", Acceptance: [new("", "критерий")]));
+        var act = () => _sut.Update(task.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done, Role: "feature", Outcome: DefectOutcome.ClosedWithoutCheck));
+        act.Should().Throw<InvalidOperationException>().WithMessage("*критерий*");
+    }
+
+    [Fact]
     public void Эпик_ПереоткрытиеСбрасываетПометку()
     {
         var epic = Epic();

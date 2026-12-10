@@ -219,6 +219,9 @@ describe('epicNeedsCloseWithoutCheck', () => {
     expect(epicNeedsCloseWithoutCheck({ role: 'feature', acceptance: acc, evidence: [
       { criterionId: 'c1', how: 'x', result: 'ok' }, { criterionId: 'c2', how: 'y', result: 'ok' }] })).toBe(false);
   });
+  it('эпик со свидетельством, у которого how — только пробелы — пометка нужна (trim, tasks.ts:880)', () => {
+    expect(epicNeedsCloseWithoutCheck({ role: 'feature', acceptance: acc, evidence: [{ criterionId: 'c1', how: ' ', result: 'ok' }] })).toBe(true);
+  });
   it('эпик без критериев, шаг и обычная задача — без пометки', () => {
     expect(epicNeedsCloseWithoutCheck({ role: 'feature' })).toBe(false);
     expect(epicNeedsCloseWithoutCheck({ role: 'step', acceptance: acc })).toBe(false);

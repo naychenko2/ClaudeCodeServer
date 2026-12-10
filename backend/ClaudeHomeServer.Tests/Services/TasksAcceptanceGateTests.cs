@@ -97,6 +97,37 @@ public class TasksAcceptanceGateTests : IClassFixture<TestWebApplicationFactory>
     }
 
     [Fact]
+    public async Task Complete_ЭпикСПометкойClosedWithoutCheck_ЗакрываетсяБезСвидетельств_ШагСПометкойОтказ()
+    {
+        // Ревью 08597a4f (п.3): outcome у tasks_complete принимается только у дефекта и эпика
+        // (TasksToolset.cs:789). Мутация «убрать || task.Role == TaskRoles.Feature» должна
+        // краснить первую половину: без неё outcome эпика отбрасывается и гейт отказывает.
+        var sessionId = await CreateSessionAsync();
+        var (epicText, epicErr) = await CallToolAsync(sessionId, "tasks_create", new
+        {
+            title = "Эпик с критериями",
+            role = "feature",
+            acceptance = new[] { new { text = "первый" }, new { text = "второй" } },
+        });
+        epicErr.Should().BeFalse(epicText);
+        var epicId = JsonSerializer.Deserialize<JsonElement>(epicText).GetProperty("id").GetString()!;
+
+        var (okText, okErr) = await CallToolAsync(sessionId, "tasks_complete",
+            new { id = epicId, outcome = "closedWithoutCheck" });
+        okErr.Should().BeFalse(okText);
+        var epic = JsonSerializer.Deserialize<JsonElement>(okText);
+        epic.GetProperty("status").GetString().Should().Be("done");
+        epic.GetProperty("outcome").GetString().Should().Be("closedWithoutCheck");
+
+        // Шаг с outcome — по-прежнему отказ с перечнем критериев (outcome отбрасывается)
+        var stepId = await CreateTaskWithThreeCriteriaAsync(sessionId);
+        var (denyText, denied) = await CallToolAsync(sessionId, "tasks_complete",
+            new { id = stepId, outcome = "closedWithoutCheck" });
+        denied.Should().BeTrue(denyText);
+        denyText.Should().Contain("c1").And.Contain("c2").And.Contain("c3");
+    }
+
+    [Fact]
     public async Task Rest_ЗакрытиеБезСвидетельств_400СТемЖеПеречнем()
     {
         var sessionId = await CreateSessionAsync();

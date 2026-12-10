@@ -667,6 +667,146 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         return task;
     }
 
+    // ─── P2-3: артефакт плана штаб-фичи (RecordStaffPlan) ─────────────────────────────
+
+    // Маркер версии плана штаб-фичи в описании задачи (образец — <!-- ccs-feature-start:…,
+    // <!-- ccs-interview:... -->): ключ идемпотентности живёт в СТОРЕ ЗАДАЧ — переживает
+    // рестарт сервера, в памяти ничего не хранится. Один артефакт на версию: planId + version.
+    public const string StaffPlanMarkerPrefix = "<!-- ccs-team-plan:";
+
+    internal static string StaffPlanMarker(string planId, int version) =>
+        $"{StaffPlanMarkerPrefix}{planId}:v{version} -->";
+
+    // Замок артефакта плана штаб-фичи (P2-3, образец — _interviewLock «замок задач P2-2»):
+    // поиск маркера и вставка идут под ним, иначе два одновременных RecordStaffPlan с одним
+    // маркером оба увидят «артефакта нет» и создадут дубль (мутация «поиск маркера вне замка»
+    // краснеет гоночным тестом). Ключ — маркер, а не экземпляр плана.
+    private readonly Lock _staffPlanLock = new();
+
+    // Тестовый шов атомарности (образец — InterviewStartInterleaveHook): внутри _staffPlanLock,
+    // ПОСЛЕ поиска маркера и ДО вставки. Другой вызов не может встать между поиском и вставкой —
+    // он ждёт этот же замок.
+    internal Action? StaffPlanInterleaveHook { get; set; }
+
+    // Разбор маркера описания: (plan.Id, Version). null — маркера нет или не разобрать.
+    // plan.Id — GUID и «:v» не содержит, поэтому разделитель ищется ПОСЛЕДНИМ.
+    private static (string PlanId, int Version)? ParseStaffPlanMarker(string? description)
+    {
+        if (description is null) return null;
+        var start = description.IndexOf(StaffPlanMarkerPrefix, StringComparison.Ordinal);
+        if (start < 0) return null;
+        var body = description.Substring(start + StaffPlanMarkerPrefix.Length);
+        var end = body.IndexOf(" -->", StringComparison.Ordinal);
+        if (end < 0) return null;
+        var inner = body.Substring(0, end);
+        var vSep = inner.LastIndexOf(":v", StringComparison.Ordinal);
+        if (vSep <= 0 || !int.TryParse(inner.Substring(vSep + 2), out var version)) return null;
+        return (inner.Substring(0, vSep), version);
+    }
+
+    // Задача — артефакт какой-либо версии плана штаб-фичи (role=plan с маркером в описании)
+    private static bool IsStaffPlanArtifact(TaskItem task) =>
+        task.Role == TaskRoles.Plan
+        && task.Description?.Contains(StaffPlanMarkerPrefix, StringComparison.Ordinal) == true;
+
+    // Артефакт плана штаб-фичи (P2-3, F2): role=plan, Status=Done, PlanSteps из ВСЕХ под-задач
+    // этой версии (StepRef=subtask.Id, Title=subtask.Title; Lane не задаётся — у под-задачи
+    // линии нет). Создаётся ДО step-задач (порядок контракта: план → шаги). Единственный писатель
+    // артефакта плана штаб-фичи: волна (TeamWaveService.StartWaveCoreAsync) зовёт этот метод,
+    // инлайн-создание/закрытие plan-задач в волне удалено.
+    //
+    // Идемпотентность — по маркеру в сторе задач: артефакт этой версии уже есть (повторный
+    // клик, рестарт сервера, вторая волна той же версии) — не создаётся, возвращается как есть.
+    // Прошлые артефакты фичи (другой planId или меньшая Version) снимаются withdrawn с пометкой
+    // «заменено {id}» — ПОСЛЕ создания нового (пометка несёт id замены); ранний выход «уже есть»
+    // ДОВОДИТ снятие: сбой между созданием и снятием не должен оставлять на повторе два активных
+    // артефакта фичи. Артефакты СВЕЖЕ текущего (тот же planId с большей Version) не трогаются:
+    // снятие задним числом затёрло бы более новую версию.
+    //
+    // planId/version берёт вызывающий из ПЕРЕЧИТАННОГО канонического плана — метод не «исправляет»
+    // версию сам. null — эпик фичи не найден (или это не эпик): артефакт не записан, вызывающий
+    // логирует и возвращает пустую волну.
+    //
+    // ResultVersion=1 и пустое StageDecision: артефакт рождается с версией результата 1; решение
+    // по нему («Запустить»/«Изменить план») ставит S-AP (DecideStageResult), не этот метод.
+    // projectId/ownerId — проект и владелец записи артефакта: по умолчанию у эпика (прод:
+    // эпик живёт в проекте фичи). Волна штаба передаёт проект/владельца СЕССИИ: в тестовом
+    // хосте эпик заводится вне проекта (TeamWaveServiceTests.MakeStabAsync), а артефакт обязан
+    // лечь в проект штаба — прежний инлайн-код создавал его с session.ProjectId (P1-2).
+    public TaskItem? RecordStaffPlan(string featureId, string planId, int version,
+        List<PlannedStep> steps, string? sourceSessionId = null,
+        string? createdByPersonaId = null, string? createdByActorUserId = null,
+        string? projectId = null, string? ownerId = null)
+    {
+        var epic = GetById(featureId);
+        if (epic is null || epic.Role != TaskRoles.Feature) return null;
+
+        lock (_staffPlanLock)
+        {
+            var marker = StaffPlanMarker(planId, version);
+            var featureTasks = _tasks.Values.Where(t => t.FeatureId == featureId).ToList();
+
+            var previous = featureTasks
+                .Where(t => IsStaffPlanArtifact(t)
+                    && ParseStaffPlanMarker(t.Description) is { } parsed
+                    && (parsed.PlanId != planId || parsed.Version < version))
+                .ToList();
+
+            var existing = featureTasks.FirstOrDefault(t => t.Role == TaskRoles.Plan
+                    && t.Description?.Contains(marker, StringComparison.Ordinal) == true);
+
+            if (existing is not null)
+            {
+                // Повтор после сбоя: артефакт этой версии УЖЕ в сторе, но снятие прошлых могло
+                // не состояться — ранний выход обязан довести его (снятие идемпотентно: уже
+                // снятому повторно ставится тот же вердикт; previous ограничен план-артефактами
+                // этой фичи — чужие задачи не трогаются).
+                WithdrawPreviousStaffPlans(previous, existing.Id);
+                return existing;
+            }
+
+            // Тест-шов атомарности: между «маркера нет» и вставкой другой вызов не встанет —
+            // он ждёт этот же замок (прод-путь — null).
+            StaffPlanInterleaveHook?.Invoke();
+
+            var artifact = Create(projectId ?? epic.ProjectId, ownerId ?? epic.OwnerId ?? "", new CreateTaskRequest(
+                Title: $"Артефакт плана: версия {version}",
+                Description: $"Артефакт согласованной версии плана (чат-штаб {sourceSessionId}, план {planId}, "
+                           + $"версия {version}). Шагов: {steps.Count}.\n\n{marker}",
+                Status: TaskItemStatus.Done,
+                FeatureId: featureId,
+                Role: TaskRoles.Plan,
+                // PlanSteps — из ВСЕХ под-задач версии (Lane не задаётся — у под-задачи линии нет)
+                PlanSteps: steps,
+                SourceSessionId: sourceSessionId,
+                CreatedByPersonaId: createdByPersonaId,
+                CreatedByActorUserId: createdByActorUserId,
+                Labels: ["Командная реализация"]));
+            // Версия результата этапа-артефакта (поле P2-1): артефакт рождается с версией 1;
+            // решение по нему ставит S-AP — StageDecision остаётся пустым.
+            artifact.ResultVersion = 1;
+
+            WithdrawPreviousStaffPlans(previous, artifact.Id);
+            return artifact;
+        }
+    }
+
+    // Снятие прошлых артефактов плана штаб-фичи: вердикт withdrawn + пометка
+    // «заменено {replacementId}». Повторное снятие идемпотентно (тот же вердикт).
+    private void WithdrawPreviousStaffPlans(List<TaskItem> previous, string replacementId)
+    {
+        foreach (var old in previous)
+        {
+            Update(old.Id, new UpdateTaskRequest(
+                Verification: new TaskVerification
+                {
+                    VerifiedAt = DateTime.UtcNow,
+                    Verdict = TaskVerdicts.Withdrawn,
+                    Notes = $"заменено {replacementId}",
+                }));
+        }
+    }
+
     // ─── Маршрут процесса фичи (разрез workflow §1, §3, §4) ──────────────────────────
     // Замок маршрута: чтение epic.Workflow в Create и запись в ConfirmWorkflow/SetWorkflowProposal —
     // секции под одним листовым замком, шаг видит либо старый, либо новый маршрут целиком.

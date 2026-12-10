@@ -3871,7 +3871,7 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     private List<TaskItem> PlanArtifacts(string projectId) =>
         _tasks.GetByProject(projectId)
             .Where(t => t.Role == TaskRoles.Plan
-                && t.Description!.Contains(TeamWaveService.PlanArtifactMarkerPrefix, StringComparison.Ordinal))
+                && t.Description!.Contains(TaskManager.StaffPlanMarkerPrefix, StringComparison.Ordinal))
             .ToList();
 
     // T3: два вызова одной версии → одна plan-задача Done, PlanSteps совпадают со StepRef
@@ -4004,14 +4004,14 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         artifactV2.Verification.Should().BeNull("активный план один — v2");
     }
 
-    // P1-2 ревью (fbc2123e, п.2): повтор после сбоя. Рассылка артефакта новой версии падает:
-    // артефакт v2 уже записан в стор, а снятие прежнего v1 ещё не состоялось. Повтор обязан
-    // довести снятие: v1 снят withdrawn с пометкой «заменено {id}», активных артефактов ровно
-    // один, дублей нет, чужие задачи не тронуты. Мутация «вернуть ранний выход» (return до
-    // снятия прошлых) → краснеет ТОЛЬКО этот тест: остальные тесты P1-2 либо не имеют прошлых
-    // артефактов (T3, гонка), либо идут путём создания (НоваяВерсия).
+    // P2-3 (адаптация хвоста ревью P1-2, fbc2123e п.2): рассылка артефакта новой версии падает.
+    // P2-3 перенесла создание и снятие прошлых в TaskManager.RecordStaffPlan — они атомарны под
+    // замком задач, окна «v2 записан, v1 не снят» больше нет: сбой случается ПОСЛЕ записи
+    // артефакта и снятия v1. Повтор идемпотентен: RecordStaffPlan находит v2 по маркеру,
+    // снятие уже доведено (повторный вердикт тот же), волна раздаётся как обычно. Мутация
+    // «не снимать прошлую версию» → красный: v1 останется активным.
     [Fact]
-    public async Task Волна_СбойРассылкиПослеЗаписиВерсии_ПовторДоводитСнятиеПрошлых()
+    public async Task Волна_СбойРассылкиПослеЗаписиВерсии_СостояниеАтомарно_ПовторИдемпотентен()
     {
         var (session, backend, frontend) = await MakeStabAsync("plan-retry-after-fail");
         var planV1 = MakePlan(backend, frontend);
@@ -4020,8 +4020,8 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         var artifactV1 = PlanArtifacts(session.ProjectId!).Should().ContainSingle().Subject;
 
         // Вброс сбоя: второй экземпляр службы с тем же стором и вещателем, который один раз
-        // бросает исключение. Первая рассылка после взвода — «created» артефакта v2
-        // (EnsurePlanArtifactAsync): артефакт записан в стор, снятие прошлых ещё не было.
+        // бросает исключение. Первая рассылка после взвода — «created» артефакта v2:
+        // RecordStaffPlan уже атомарно записал v2 и снял v1.
         var failing = new FailingBroadcaster(_broadcaster) { FailNext = true };
         var failingSut = new TeamWaveService(_sessions, _tasks, _projects, failing,
             NullLogger<TeamWaveService>.Instance, _personas);
@@ -4032,20 +4032,25 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
 
         var artifactV2 = PlanArtifacts(session.ProjectId!).Single(t =>
             t.Description!.Contains($":v{planV2.Version} -->", StringComparison.Ordinal));
-        _tasks.GetById(artifactV1.Id)!.Verification.Should().BeNull("сбой случился до снятия v1");
-        var stepBefore = _tasks.GetById(first[0].Id)!;
-
-        // Повтор: артефакт v2 уже есть — ранний выход обязан довести снятие v1.
-        await _sut.StartWaveAsync(session, planV2, TeamWaveTrigger.UserCommand);
-
+        // Атомарность: снятие v1 состоялось ДО сбоя рассылки — полузаписанного состояния
+        // с двумя активными артефактами фичи не остаётся.
         var old = _tasks.GetById(artifactV1.Id)!;
-        old.Verification.Should().NotBeNull("повтор довёл снятие v1");
+        old.Verification.Should().NotBeNull("снятие атомарно с созданием — сбой рассылки его не отменяет");
         old.Verification!.Verdict.Should().Be(TaskVerdicts.Withdrawn, "вердикт снятой версии — withdrawn");
         old.Verification.Notes.Should().Contain(artifactV2.Id, "пометка «заменено {id}»");
+        var stepBefore = _tasks.GetById(first[0].Id)!;
+
+        // Повтор: RecordStaffPlan находит v2 по маркеру — дублей нет, снятие уже доведено
+        // (идемпотентно), волна раздаётся как обычно.
+        await _sut.StartWaveAsync(session, planV2, TeamWaveTrigger.UserCommand);
+
         PlanArtifacts(session.ProjectId!).Should().HaveCount(2, "дублей нет: по одному на версию");
         PlanArtifacts(session.ProjectId!)
             .Count(t => t.Verification?.Verdict != TaskVerdicts.Withdrawn)
             .Should().Be(1, "активный артефакт ровно один — v2");
+        var oldAfter = _tasks.GetById(artifactV1.Id)!;
+        oldAfter.Verification!.Verdict.Should().Be(TaskVerdicts.Withdrawn);
+        oldAfter.Verification.Notes.Should().Contain(artifactV2.Id, "повтор не меняет пометку");
         var stepAfter = _tasks.GetById(first[0].Id)!;
         stepAfter.Status.Should().Be(stepBefore.Status, "чужие задачи повтором не тронуты");
         stepAfter.Verification.Should().BeNull("чужие задачи повтором не тронуты");

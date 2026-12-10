@@ -5,7 +5,7 @@ import { describe, it, expect } from 'vitest';
 import {
   DefectRuleError, KIND_LABEL, OUTCOME_LABEL, REVIEW_COLUMN_ROLE,
   isOpenDefect, ensureNotClosedAtCreate, ensureVerificationOnClose,
-  ensureReproOnReview, computeClosedWithoutCheck,
+  ensureReproOnReview, computeClosedWithoutCheck, epicNeedsCloseWithoutCheck,
   type DefectOutcome, type DefectRepro, type TaskKind, type TaskVerification,
 } from './tasks';
 import type { TaskStatus } from '../types';
@@ -207,5 +207,21 @@ describe('ensureReproOnReview — TS-зеркало EnsureReproOnReview', () => 
 describe('computeClosedWithoutCheck — TS-зеркало ComputeClosedWithoutCheck', () => {
   it('возвращает "closedWithoutCheck"', () => {
     expect(computeClosedWithoutCheck()).toBe('closedWithoutCheck');
+  });
+});
+
+describe('epicNeedsCloseWithoutCheck', () => {
+  const acc = [{ id: 'c1' }, { id: 'c2' }];
+  it('эпик с критерием без свидетельства — предлагает закрытие без проверки', () => {
+    expect(epicNeedsCloseWithoutCheck({ role: 'feature', acceptance: acc, evidence: [{ criterionId: 'c1', how: 'x', result: 'ok' }] })).toBe(true);
+  });
+  it('эпик со свидетельствами на все критерии — обычное закрытие', () => {
+    expect(epicNeedsCloseWithoutCheck({ role: 'feature', acceptance: acc, evidence: [
+      { criterionId: 'c1', how: 'x', result: 'ok' }, { criterionId: 'c2', how: 'y', result: 'ok' }] })).toBe(false);
+  });
+  it('эпик без критериев, шаг и обычная задача — без пометки', () => {
+    expect(epicNeedsCloseWithoutCheck({ role: 'feature' })).toBe(false);
+    expect(epicNeedsCloseWithoutCheck({ role: 'step', acceptance: acc })).toBe(false);
+    expect(epicNeedsCloseWithoutCheck({ acceptance: acc })).toBe(false);
   });
 });

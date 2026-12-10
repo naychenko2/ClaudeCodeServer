@@ -785,7 +785,9 @@ public sealed class TasksToolset(
                 };
                 // Outcome — поле только Defect (паспорт 432b6de2, проверка Д-3); обычная задача
                 // не получает Outcome ни при каком раскладе.
-                var outcomeArg = task.Kind == TaskKind.Defect ? OutcomeArg(arguments) : null;
+                // Исключение — эпик фичи (role=feature): закрытие без проверки по явной пометке.
+                var outcomeArg = task.Kind == TaskKind.Defect || task.Role == TaskRoles.Feature
+                    ? OutcomeArg(arguments) : null;
                 var wasDone = task.Status == TaskItemStatus.Done;
                 var completeReq = new UpdateTaskRequest(
                     Status: TaskItemStatus.Done,
@@ -2127,7 +2129,7 @@ public sealed class TasksToolset(
     {
         ["type"] = "string",
         ["enum"] = new JsonArray { "closedWithoutCheck" },
-        ["description"] = "Закрытие дефекта без проверки (только kind=defect)",
+        ["description"] = "Закрытие дефекта или эпика фичи без проверки (kind=defect или role=feature)",
     };
 
     // --- Разметка фичи (режим «Исполнение фичи»). Описания по одной строке: общий лимит на

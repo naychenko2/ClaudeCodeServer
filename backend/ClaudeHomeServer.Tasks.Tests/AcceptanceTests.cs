@@ -212,6 +212,45 @@ public class AcceptanceTests : IDisposable
         updated.Acceptance.Should().HaveCount(3);
     }
 
+    private TaskItem Epic() => _sut.Create(null, "u", new CreateTaskRequest("эпик", Role: "feature",
+        Acceptance: [new("", "первый"), new("", "второй")]));
+
+    [Fact]
+    public void Эпик_СПометкойClosedWithoutCheck_ЗакрываетсяБезСвидетельств()
+    {
+        var epic = Epic();
+        var done = _sut.Update(epic.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done, Outcome: DefectOutcome.ClosedWithoutCheck))!;
+        done.Status.Should().Be(TaskItemStatus.Done);
+        done.Outcome.Should().Be(DefectOutcome.ClosedWithoutCheck);
+    }
+
+    [Fact]
+    public void Эпик_БезПометки_ОтказСПеречнемКритериев()
+    {
+        var epic = Epic();
+        var act = () => _sut.Update(epic.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        act.Should().Throw<InvalidOperationException>().WithMessage("*первый*второй*");
+    }
+
+    [Fact]
+    public void Шаг_СПометкойClosedWithoutCheck_ОтказКакРаньше()
+    {
+        var task = _sut.Create(null, "u", new CreateTaskRequest("шаг", Acceptance: [new("", "критерий")]));
+        var act = () => _sut.Update(task.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done, Outcome: DefectOutcome.ClosedWithoutCheck));
+        act.Should().Throw<InvalidOperationException>().WithMessage("*нет свидетельств*");
+    }
+
+    [Fact]
+    public void Эпик_ПереоткрытиеСбрасываетПометку()
+    {
+        var epic = Epic();
+        _sut.Update(epic.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done, Outcome: DefectOutcome.ClosedWithoutCheck));
+        var reopened = _sut.Update(epic.Id, new UpdateTaskRequest(Status: TaskItemStatus.InProgress))!;
+        reopened.Outcome.Should().BeNull();
+    }
+
     [Fact]
     public void SameCriteria_РазныйТекстИлиСоставПриТомЖеЧисле_НеРавны()
     {

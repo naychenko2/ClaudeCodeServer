@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, ChevronRight, Check, MessageCircle, Repeat, SquarePen, SquareStack, Trash2, Unplug, X } from 'lucide-react';
 import type { Project, Session, Task, TaskStatus, TaskPriority, UpdateTaskDto } from '../../types';
 import { C, FONT, FS, R, SHADOW, SP } from '../../lib/design';
-import { Button, IconButton, Modal, Notice } from '../../components/ui';
+import { Button, ConfirmDialog, IconButton, Modal, Notice } from '../../components/ui';
 import { MobileToolbarHeader } from '../../components/Toolbar';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { useNarrowContainer } from '../../hooks/useContainerWidth';
@@ -19,7 +19,7 @@ import { showToast } from '../../lib/toast';
 import { beginAiBusy, endAiBusy } from '../../lib/ai/busy';
 import {
   NO_PROJECT_COLOR, NO_PROJECT_LABEL, PRIORITY_LABEL, STATUS_DOT, STATUS_LABEL,
-  deleteTask, deviceWaitDuration, dueLabel, executorStopVisual, isDeviceWaiting, isTerminalStop, projectColor, projectInitial,
+  deleteTask, deviceWaitDuration, dueLabel, epicNeedsCloseWithoutCheck, executorStopVisual, isDeviceWaiting, isTerminalStop, projectColor, projectInitial,
   recurrenceLabel, reminderLabel, resolveColumns, taskColumnKey, updateTask, useEnsureFullTask, useTasks,
 } from '../../lib/tasks';
 import {
@@ -302,7 +302,15 @@ function TaskDetailsPaneInner({ task, project, isMobile, startInEdit, onBack, on
   const color = projectColor(project ? project.id : null);
   const doneSubs = task.subtasks.filter(s => s.isDone).length;
 
+  // Эпик с незакрытыми критериями: вместо тупика с отказом — явное подтверждение
+  // «Закрыть без проверки» (outcome=closedWithoutCheck); автопометки нет
+  const [confirmCloseUnchecked, setConfirmCloseUnchecked] = useState(false);
+
   const setStatus = (status: TaskStatus) => {
+    if (status === 'done' && task.status !== 'done' && epicNeedsCloseWithoutCheck(task)) {
+      setConfirmCloseUnchecked(true);
+      return;
+    }
     // Отказ бэка (дефект в Done без Verification, попадание в review без Repro и т.п.)
     // теперь не глотается молча — тост с серверным текстом, статус не меняется
     void updateTask(task.id, { status }).catch(e => {
@@ -481,6 +489,26 @@ function TaskDetailsPaneInner({ task, project, isMobile, startInEdit, onBack, on
     </Button>
   );
 
+  const closeUncheckedDialog = confirmCloseUnchecked && (
+    <ConfirmDialog
+      title="Закрыть без проверки?"
+      subtitle="По критериям приёмки нет свидетельств. Эпик закроется с пометкой «закрыто без проверки»."
+      confirmLabel="Закрыть без проверки"
+      confirmVariant="danger"
+      onConfirm={async () => {
+        try {
+          await updateTask(task.id, { status: 'done', outcome: 'closedWithoutCheck' });
+          setConfirmCloseUnchecked(false);
+        } catch (e) {
+          showToast('Не удалось закрыть эпик',
+            e instanceof Error ? e.message : 'Сервер отклонил изменение', 'error');
+          setConfirmCloseUnchecked(false);
+        }
+      }}
+      onCancel={() => setConfirmCloseUnchecked(false)}
+    />
+  );
+
   const deleteConfirmModal = confirmDelete && (
     <Modal
       title="Удалить задачу?"
@@ -511,7 +539,7 @@ function TaskDetailsPaneInner({ task, project, isMobile, startInEdit, onBack, on
           pendingAi={pendingAi}
           onPendingConsumed={() => setPendingAi(null)}
         />
-        {deleteConfirmModal}
+        {deleteConfirmModal}{closeUncheckedDialog}
       </>
     );
   }
@@ -987,7 +1015,7 @@ function TaskDetailsPaneInner({ task, project, isMobile, startInEdit, onBack, on
           <StatusSegment status={task.status} onSelect={setStatus} deniedTitle={deniedTitle} />
         </div>
 
-        {deleteConfirmModal}
+        {deleteConfirmModal}{closeUncheckedDialog}
 
         {/* Х4: шторка «Переместить в…» в половину; выбор закрывает её и даёт тост */}
         {moveOpen && project && (
@@ -1050,7 +1078,7 @@ function TaskDetailsPaneInner({ task, project, isMobile, startInEdit, onBack, on
         )}
       </div>
 
-      {deleteConfirmModal}
+      {deleteConfirmModal}{closeUncheckedDialog}
     </div>
   );
 }

@@ -865,6 +865,21 @@ export function ensureVerificationOnClose(task: {
   );
 }
 
+// Эпик фичи (role=feature) с критериями приёмки без свидетельств: обычное закрытие бэк
+// откажет, поэтому UI предлагает явное «Закрыть без проверки» (outcome=closedWithoutCheck).
+// Шаги и прочие задачи этого пути не имеют — для них false.
+export function epicNeedsCloseWithoutCheck(task: {
+  role?: string | null;
+  acceptance?: { id: string }[];
+  evidence?: { criterionId: string; how?: string; result?: string }[];
+}): boolean {
+  if (task.role !== 'feature') return false;
+  const criteria = task.acceptance ?? [];
+  if (criteria.length === 0) return false;
+  const evidence = task.evidence ?? [];
+  return criteria.some(c => !evidence.some(e => e.criterionId === c.id && !!e.how?.trim() && !!e.result?.trim()));
+}
+
 // 3) Отказ при попадании дефекта в колонку с Role == "review" без заполненных Repro.Steps.
 // null targetColumn или другая Role — обычное перемещение, правило не действует.
 export function ensureReproOnReview(

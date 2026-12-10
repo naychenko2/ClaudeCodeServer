@@ -1648,7 +1648,13 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 req.Evidence, effAcceptance);
         // Критерий убрали — его свидетельство осиротело и отбрасывается
         effEvidence = effEvidence.Where(e => effAcceptance.Any(c => c.Id == e.CriterionId)).ToList();
-        if (effective.Status == TaskItemStatus.Done && task.Status != TaskItemStatus.Done)
+        // Эпик фичи закрывается без свидетельств ТОЛЬКО по явной пометке outcome=closedWithoutCheck
+        // (автопометки нет); шаги и прочие задачи гейт критериев обойти не могут.
+        var effRoleForClose = req.Role is null ? task.Role : Trimmed(req.Role);
+        var epicClosedWithoutCheck = effRoleForClose == TaskRoles.Feature
+            && effective.Outcome == DefectOutcome.ClosedWithoutCheck;
+        if (effective.Status == TaskItemStatus.Done && task.Status != TaskItemStatus.Done
+            && !epicClosedWithoutCheck)
             AcceptanceRules.EnsureClosable(effAcceptance, effEvidence);
 
         // Фича: fail-closed валидация на ЭФФЕКТИВНОМ состоянии (req ?? task), до мутации.

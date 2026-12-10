@@ -178,7 +178,7 @@ function TaskCardImpl({ task, selected, onClick, compact, projectName, shared, d
                 не выглядеть как «что-то сломалось» — это просто факт пути */}
             {closedWithoutCheck && (
               <span
-                title="Дефект снят внутренним путём — без отдельной проверки"
+                title={isDefect ? 'Дефект снят внутренним путём — без отдельной проверки' : 'Закрыто без проверки по явной пометке — свидетельств по критериям нет'}
                 style={{
                   display: 'inline-flex', alignItems: 'center',
                   fontFamily: FONT.sans, fontSize: 11, fontWeight: 600,
@@ -188,7 +188,7 @@ function TaskCardImpl({ task, selected, onClick, compact, projectName, shared, d
                   padding: '2px 7px', borderRadius: 6, whiteSpace: 'nowrap',
                 }}
               >
-                Закрыт без проверки
+                {isDefect ? 'Закрыт без проверки' : 'Закрыто без проверки'}
               </span>
             )}
             {task.recurrence && (

@@ -1271,15 +1271,20 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
 
     // P2-4: маршрут эпика ведёт план штабом — область гейта plan-задачи штаб-фичи. Читается
     // СЫРОЕ поле RouteStage.Executor, а не резолвер StageGates.For: дефолт резолвера
-    // (staff && isPlan) неотличим от явного (комментарий StageGates.cs:5–19). Пресет
-    // builtin-team (в том числе старые маршруты до v2 без поля Executor) ИЛИ этап plan
+    // (staff && isPlan) неотличим от явного (комментарий StageGates.cs:5–19). ЯВНЫЙ Executor
+    // этапа plan решает раньше признака шаблона: "task" — план ведёт задача (гейта нет,
+    // в том числе у builtin-team), "staff" — штаб. Fallback по TemplateId — только когда
+    // поля Executor нет (старые маршруты builtin-team до v2): builtin-team ИЛИ этап plan
     // с ЯВНО Executor="staff". Для builtin-full-cycle/fast-track/parallel без поля гейта
-    // нет — там план по-прежнему заводят задачей; Executor="task" — гейта нет.
-    private static bool RoutePlanIsStaff(FeatureWorkflow? route) =>
-        route is not null
-        && (string.Equals(route.TemplateId, "builtin-team", StringComparison.Ordinal)
-            || route.Stages.FirstOrDefault(s => s.Role == TaskRoles.Plan)?.Executor
-                == WorkflowStageExecutors.Staff);
+    // нет — там план по-прежнему заводят задачей.
+    private static bool RoutePlanIsStaff(FeatureWorkflow? route)
+    {
+        if (route is null) return false;
+        var planExecutor = route.Stages.FirstOrDefault(s => s.Role == TaskRoles.Plan)?.Executor;
+        if (!string.IsNullOrWhiteSpace(planExecutor))
+            return string.Equals(planExecutor, WorkflowStageExecutors.Staff, StringComparison.Ordinal);
+        return string.Equals(route.TemplateId, "builtin-team", StringComparison.Ordinal);
+    }
 
     // Единственный писатель epic.WorkflowProposal (И7): рекомендатель (B4a).
     public TaskItem? SetWorkflowProposal(string epicId, WorkflowProposal? proposal)
@@ -1951,6 +1956,24 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 throw new InvalidOperationException(
                     "Фича ещё не готова к мержу: финал не принят. Кусок работы (частичный мерж, выкатка части) "
                     + "заводите без роли, с featureId эпика. Закрыть фичу без финала может человек — закрытием эпика.");
+        }
+
+        // P2-4 (доработка): plan-артефакт штаб-фичи привязан к своей фиче. Перенос plan-задачи,
+        // которую ПИСАЛ штаб (roleBefore=plan, исходная фича штабная по RoutePlanIsStaff),
+        // в другую фичу — в том числе снятие привязки (featureId=null) — запрещён: гейт выше
+        // смотрит только на ЦЕЛЕВУЮ фичу, нештабная цель (или её отсутствие) его не запирает,
+        // и артефакт уходил бы из-под штабного гейта. Обычные планы (исходная фича не штабная)
+        // не запрещены. Внутренний писатель (staffPlanWriter — RecordStaffPlan, включая снятие
+        // предшественников) не задет. Проверка до мутаций: отказ оставляет исходную привязку
+        // и PlanSteps неизменными. Образец — запрет переноса merge выше.
+        if (!staffPlanWriter && roleBefore == TaskRoles.Plan && featureIdBefore != featureId)
+        {
+            var sourceEpic = featureIdBefore is null ? null : GetById(featureIdBefore);
+            if (sourceEpic is not null && RoutePlanIsStaff(sourceEpic.Workflow))
+                throw new InvalidOperationException(
+                    "Plan-задача штаб-фичи привязана к своей фиче: перенос в другую фичу или "
+                    + "снятие привязки запрещены. Новую версию плана пишет штаб (RecordStaffPlan) "
+                    + "внутри той же фичи.");
         }
 
         // reviewOf: каждая ссылка — на задачу той же фичи (featureId) и того же владельца

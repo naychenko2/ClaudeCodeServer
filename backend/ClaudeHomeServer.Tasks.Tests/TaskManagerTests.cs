@@ -1553,6 +1553,54 @@ public class TaskManagerTests : IDisposable
     }
 
     [Fact]
+    public void Update_ПереносАртефактаШтабаВОбычнуюФичу_Отказ()
+    {
+        // Доработка P2-4: plan-артефакт, который ПИСАЛ штаб, привязан к своей фиче. Гейт
+        // выше смотрит только на целевую фичу — нештабная цель его не запирает, поэтому
+        // перенос отклоняется по ИСХОДНОЙ фиче.
+        var штаб = CreateStaffEpic("u");
+        var обычная = CreateEpic("u", "обычная фича");
+        var артефакт = _sut.RecordStaffPlan(штаб.Id, "план-1", 1,
+            [new PlannedStep { StepRef = "B1", Title = "шаг" }]);
+        артефакт!.Role.Should().Be(TaskRoles.Plan, "внутренний писатель гейт не запирает");
+
+        var act = () => _sut.Update(артефакт.Id, new UpdateTaskRequest(FeatureId: обычная.Id));
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*привязана к своей фиче*");
+        _sut.GetById(артефакт.Id)!.FeatureId.Should().Be(штаб.Id, "отказ до мутации: карточка цела");
+        артефакт.PlanSteps!.Single().StepRef.Should().Be("B1", "отказ до мутации: шаги целы");
+    }
+
+    [Fact]
+    public void Update_СнятиеПривязкиАртефактаШтаба_Отказ()
+    {
+        // Доработка P2-4: снятие привязки (FeatureId="") — тоже перенос, отклоняется.
+        var штаб = CreateStaffEpic("u");
+        var артефакт = _sut.RecordStaffPlan(штаб.Id, "план-1", 1,
+            [new PlannedStep { StepRef = "B1", Title = "шаг" }]);
+        артефакт!.Role.Should().Be(TaskRoles.Plan, "внутренний писатель гейт не запирает");
+
+        var act = () => _sut.Update(артефакт.Id, new UpdateTaskRequest(FeatureId: ""));
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*привязана к своей фиче*");
+        _sut.GetById(артефакт.Id)!.FeatureId.Should().Be(штаб.Id, "отказ до мутации: карточка цела");
+        артефакт.PlanSteps!.Single().StepRef.Should().Be("B1", "отказ до мутации: шаги целы");
+    }
+
+    [Fact]
+    public void Update_ПереносОбычногоПлана_Разрешено()
+    {
+        // Доработка P2-4: переносы обычных планов (исходная фича не штабная) не запрещены.
+        var A = CreateEpic("u", "фича A");
+        var B = CreateEpic("u", "фича B");
+        var план = CreatePlan("u", A.Id, "B1");
+
+        var обновлённая = _sut.Update(план.Id, new UpdateTaskRequest(FeatureId: B.Id));
+
+        обновлённая!.FeatureId.Should().Be(B.Id);
+    }
+
+    [Fact]
     public void Update_PlanStepsНаАртефакте_Отказ()
     {
         var epic = CreateStaffEpic("u");
@@ -1620,6 +1668,22 @@ public class TaskManagerTests : IDisposable
     {
         // Режим Executor="task": план ведёт задача-исполнитель — гейта нет.
         var epic = CreateStaffEpic("u", "builtin-full-cycle", WorkflowStageExecutors.Task);
+
+        var план = _sut.Create(null, "u", new CreateTaskRequest("план",
+            FeatureId: epic.Id, Role: TaskRoles.Plan,
+            PlanSteps: [new PlannedStep { StepRef = "B1", Title = "шаг" }]));
+
+        план.Role.Should().Be(TaskRoles.Plan);
+        план.PlanSteps.Should().HaveCount(1);
+    }
+
+    [Fact]
+    public void Create_PlanУШтабнойФичиЯвныйTask_Разрешено()
+    {
+        // Доработка P2-4: ЯВНЫЙ Executor="task" этапа plan решает раньше признака шаблона —
+        // у builtin-team план заводится задачей, гейт не срабатывает. Fallback по TemplateId
+        // остаётся только для маршрутов без поля Executor (старые builtin-team до v2).
+        var epic = CreateStaffEpic("u", "builtin-team", WorkflowStageExecutors.Task);
 
         var план = _sut.Create(null, "u", new CreateTaskRequest("план",
             FeatureId: epic.Id, Role: TaskRoles.Plan,

@@ -657,3 +657,70 @@ describe('applyServerMessage: turn_start_phase — статус старта х�
     expect(applyServerMessage(empty, { sessionId: SID, type: 'turn_start_phase', phase: 'rendering' } as ServerMessage)).toBe(empty);
   });
 });
+
+// Карточка результата этапа (S-DL): upsert по детерминированному id
+// (stage-result:{taskId}:v{N}) — две доставки одного Done (событие + тик будильника фичи,
+// история + live) дают одну карточку. Версии старше текущей помечаются superseded (бэк
+// старую карточку не переиздаёт). Гард: повтор события той же версии не откатывает
+// состояние, запоздалое vN не откатывает vN+1.
+describe('applyServerMessage: stage_result — карточка результата этапа', () => {
+  const card = (over: Partial<{ id: string; taskId: string; version: number; state: string }> = {}) => ({
+    type: 'stage_result',
+    id: over.id ?? 'stage-result:t1:v1',
+    taskId: over.taskId ?? 't1',
+    stageId: 'design', role: 'design',
+    version: over.version ?? 1,
+    state: over.state ?? 'pending',
+    summary: 'Итог этапа.', mockupPaths: [], decidedBy: null, comment: null,
+  });
+  const stored = (over: Parameters<typeof card>[0] = {}) => {
+    const { type: _t, ...rest } = card(over);
+    return { kind: 'stage_result', ...rest };
+  };
+  const cards = (s: ChatState) => s.items.filter(i => i.kind === 'stage_result') as Extract<ChatItem, { kind: 'stage_result' }>[];
+
+  it('одна и та же stage_result из живой ленты и из истории даёт ровно 1 элемент ленты', () => {
+    // История: запись нормализуется в одну карточку
+    const hist = snapshot(stored());
+    expect(hist.filter(i => i.kind === 'stage_result')).toHaveLength(1);
+    // Живая лента: то же событие дважды (веерная доставка) — всё равно одна карточка
+    let s = feed(initialChatState(), card());
+    s = feed(s, card());
+    expect(cards(s)).toHaveLength(1);
+    // Живое событие поверх карточки из истории (тот же id) — upsert, не дубль
+    const merged = applyServerMessage({ ...initialChatState(), items: hist }, card() as ServerMessage);
+    expect(cards(merged)).toHaveLength(1);
+  });
+
+  it('повтор события той же версии не откатывает состояние карточки', () => {
+    // Карточка pending; повтор той же версии с тем же составом — состояние не меняется
+    const s = feed(initialChatState(), card());
+    const again = applyServerMessage(s, card() as ServerMessage);
+    expect(again).toBe(s); // та же ссылка: подписчиков не будим
+    expect(cards(again)[0].state).toBe('pending');
+  });
+
+  it('приход новой версии помечает карточку старой superseded', () => {
+    let s = feed(initialChatState(), card());
+    s = feed(s, card({ id: 'stage-result:t1:v2', version: 2 }));
+    const byVer = new Map(cards(s).map(c => [c.version, c]));
+    expect(byVer.get(1)!.state).toBe('superseded');
+    expect(byVer.get(1)!.supersededBy).toBe(2);
+    expect(byVer.get(2)!.state).toBe('pending');
+  });
+
+  it('запоздалое событие v1 после v2 не откатывает vN+1', () => {
+    let s = feed(initialChatState(), card({ id: 'stage-result:t1:v2', version: 2 }));
+    s = feed(s, card()); // запоздалый v1
+    const byVer = new Map(cards(s).map(c => [c.version, c]));
+    expect(byVer.get(2)!.state).toBe('pending'); // v2 не тронута
+    expect(byVer.get(1)!.state).toBe('superseded'); // запоздалая карточка сразу вытеснена
+  });
+
+  it('история: версия старше текущей помечается superseded при нормализации', () => {
+    const items = snapshot(stored(), stored({ id: 'stage-result:t1:v2', version: 2 }));
+    const sr = items.filter(i => i.kind === 'stage_result') as Extract<ChatItem, { kind: 'stage_result' }>[];
+    expect(sr.find(c => c.version === 1)!.state).toBe('superseded');
+    expect(sr.find(c => c.version === 2)!.state).toBe('pending');
+  });
+});

@@ -32,6 +32,13 @@ const mockTaskGet = vi.hoisted(() => ({
   error: null as (Error & { status?: number }) | null,
   calls: [] as string[],
 }));
+// Управляемый ответ api.tasks.stageDecision (решение по результату этапа, S-AP):
+// result / error / calls. Тот же шов, что у карточки в чате (lib/stageDecisionApi).
+const mockStageDecision = vi.hoisted(() => ({
+  result: null as { task: unknown; outcome: string } | null,
+  error: null as (Error & { status?: number; body?: unknown }) | null,
+  calls: [] as { taskId: string; body: { version: number; decision: string; comment?: string } }[],
+}));
 vi.mock('../../lib/api', () => ({
   api: {
     tasks: {
@@ -39,6 +46,11 @@ vi.mock('../../lib/api', () => ({
         mockTaskGet.calls.push(id);
         if (mockTaskGet.error) return Promise.reject(mockTaskGet.error);
         return Promise.resolve(mockTaskGet.result ?? { resultMarkdown: '' });
+      },
+      stageDecision: (taskId: string, body: { version: number; decision: string; comment?: string }) => {
+        mockStageDecision.calls.push({ taskId, body });
+        if (mockStageDecision.error) return Promise.reject(mockStageDecision.error);
+        return Promise.resolve(mockStageDecision.result ?? { task: { id: taskId }, outcome: 'applied' });
       },
     },
   },
@@ -166,6 +178,9 @@ describe('FeaturePlansTab', () => {
     mockTaskGet.error = null;
     mockTaskGet.calls = [];
     mockOpenTask.calls = [];
+    mockStageDecision.result = null;
+    mockStageDecision.error = null;
+    mockStageDecision.calls = [];
   });
   afterEach(() => {
     uninstallFakeDom();
@@ -812,5 +827,114 @@ describe('FeaturePlansTab', () => {
     expect(mockOpenTask.calls).toEqual([{ id: 'mock-t', projectId: 'proj-epic' }]);
     expect(getBackNav()).toMatchObject({ from: 'f1', fromKind: 'feature', to: { kind: 'task', id: 'mock-t' }, fromTab: 'materials' });
     expect(featureBackNavFromTask('mock-t')).toMatchObject({ featureId: 'f1', tab: 'materials' });
+  });
+});
+
+// === Плашки «ждёт согласования vN» (S-AP): решение по результату этапа со страницы фичи ===
+// Кнопки вызывают ТОТ ЖЕ POST stage-decision, что и карточка в чате (единый шов
+// lib/stageDecisionApi). Плашка стоит при любом Show: Show управляет только карточкой
+// в ленте, страница результат показывает всегда (BuildPlans от Show не зависит).
+describe('FeaturePlansTab — плашки «ждёт согласования vN»', () => {
+  beforeEach(() => {
+    installFakeDom();
+    mockTaskGet.result = { resultMarkdown: 'текст' };
+    mockTaskGet.error = null;
+    mockTaskGet.calls = [];
+    mockOpenTask.calls = [];
+    mockStageDecision.result = null;
+    mockStageDecision.error = null;
+    mockStageDecision.calls = [];
+  });
+  afterEach(() => {
+    uninstallFakeDom();
+    vi.restoreAllMocks();
+  });
+
+  it('план с pending-решением и версией: плашка «ждёт согласования vN» видна', () => {
+    const page = pageData({
+      plans: [plan({ taskId: 'd1', role: 'design', title: 'Дизайн', version: 2, decisionState: 'pending' })],
+    });
+    const { container } = mount(createElement(FeaturePlansTab, { page, isMobile: false }));
+    const plates = collectText(container as FNode, 'stage-decision-plate');
+    expect(plates.length).toBe(1);
+    expect(plates[0]).toContain('ждёт согласования v2');
+    expect(plates[0]).toContain('Дизайн');
+  });
+
+  it('pending без версии и не-pending — плашек нет (решать нечего / легаси)', () => {
+    const page = pageData({
+      plans: [
+        plan({ taskId: 'd1', role: 'design', title: 'Дизайн', decisionState: 'pending' }),
+        plan({ taskId: 'p1', role: 'plan', title: 'План', version: 1, decisionState: 'approved' }),
+        plan({ taskId: 'c1', role: 'consult', title: 'Консультация', version: 3, decisionState: 'returned' }),
+      ],
+    });
+    const { container } = mount(createElement(FeaturePlansTab, { page, isMobile: false }));
+    expect(collectText(container as FNode, 'stage-decision-plate').length).toBe(0);
+  });
+
+  it('бейдж решения на карточке документа: «ждёт согласования vN» / «согласовано»', () => {
+    const page = pageData({
+      plans: [
+        plan({ taskId: 'd1', role: 'design', title: 'Дизайн', version: 2, decisionState: 'pending' }),
+        plan({ taskId: 'd2', role: 'design', title: 'Дизайн 2', version: 1, decisionState: 'approved' }),
+      ],
+    });
+    const { container } = mount(createElement(FeaturePlansTab, { page, isMobile: false }));
+    const badges = collectText(container as FNode, 'plan-decision-badge');
+    expect(badges).toContain('ждёт согласования v2');
+    expect(badges).toContain('согласовано');
+  });
+
+  it('«Согласовать» на плашке вызывает тот же POST stage-decision; после решения плашка гаснет', async () => {
+    mockStageDecision.result = {
+      task: { id: 'd1', resultVersion: 2, stageDecision: { version: 2, state: 'approved', by: 'u1', at: '2026-12-10T12:00:00Z' } },
+      outcome: 'applied',
+    };
+    const page = pageData({
+      plans: [plan({ taskId: 'd1', role: 'design', title: 'Дизайн', version: 2, decisionState: 'pending' })],
+    });
+    const { container } = mount(createElement(FeaturePlansTab, { page, isMobile: false }));
+    click(container as FNode, 'plate-approve');
+    await flush();
+    expect(mockStageDecision.calls).toEqual([{ taskId: 'd1', body: { version: 2, decision: 'approved' } }]);
+    // Локальный override: плашка гаснет сразу, не дожидаясь task_changed-перезапроса
+    expect(collectText(container as FNode, 'stage-decision-plate').length).toBe(0);
+  });
+
+  it('«На доработку» с комментарием шлёт decision=returned + comment', async () => {
+    mockStageDecision.result = {
+      task: { id: 'd1', resultVersion: 2, stageDecision: { version: 2, state: 'returned', by: 'u1', at: '2026-12-10T12:00:00Z', comment: 'Верните кнопку' } },
+      outcome: 'applied',
+    };
+    const page = pageData({
+      plans: [plan({ taskId: 'd1', role: 'design', title: 'Дизайн', version: 2, decisionState: 'pending' })],
+    });
+    const { container } = mount(createElement(FeaturePlansTab, { page, isMobile: false }));
+    click(container as FNode, 'plate-rework');
+    const ta = findNodeByAttr(container as FNode, 'data-testid', 'plate-comment');
+    expect(ta).not.toBeNull();
+    const taProps = reactProps(ta!) as { onChange?: (e: { target: { value: string } }) => void };
+    act(() => { taProps.onChange?.({ target: { value: 'Верните кнопку' } }); });
+    click(container as FNode, 'plate-submit-return');
+    await flush();
+    expect(mockStageDecision.calls).toEqual([
+      { taskId: 'd1', body: { version: 2, decision: 'returned', comment: 'Верните кнопку' } },
+    ]);
+  });
+
+  it('403 feature_owner_only → кнопки disabled и текст «решает владелец»', async () => {
+    mockStageDecision.error = Object.assign(new Error('Отказ'), {
+      status: 403, body: { error: 'Фичевые поля — только владелец проекта', code: 'feature_owner_only' },
+    });
+    const page = pageData({
+      plans: [plan({ taskId: 'd1', role: 'design', title: 'Дизайн', version: 2, decisionState: 'pending' })],
+    });
+    const { container } = mount(createElement(FeaturePlansTab, { page, isMobile: false }));
+    click(container as FNode, 'plate-approve');
+    await flush();
+    const node = findNodeByAttr(container as FNode, 'data-testid', 'plate-approve');
+    expect(reactProps(node!)!.disabled).toBe(true);
+    expect(collectText(container as FNode, 'plate-owner-only').join(' ').toLowerCase()).toContain('решает владелец');
   });
 });

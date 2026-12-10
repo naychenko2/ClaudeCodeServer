@@ -64,6 +64,7 @@ import type { ActivityEntry } from './timeline';
 import { AskQuestionView } from './AskQuestionView';
 import { PlanReviewView } from './PlanReviewView';
 import { TeamPlanView } from './TeamPlanView';
+import { StageResultCard } from './StageResultCard';
 import { TeamEscalationView } from './TeamEscalationView';
 import { teamPlanningDoneText } from '../../lib/teamImplement';
 import { FLAGS, useFeature } from '../../lib/featureFlags';
@@ -1696,6 +1697,11 @@ export const ChatItemView = memo(function ChatItemView({ item, index, online, st
     case 'team_plan':
       // Действия и состояние режима карточка берёт из TeamPlanContext (провайдит ChatPanel)
       return <TeamPlanView item={item} online={online} />;
+
+    case 'stage_result':
+      // Карточка результата этапа (S-DL): решение уходит прямым POST (lib/stageDecisionApi),
+      // сверка с задачей — стор задач (task_changed) и GET после 409; контекст чата не нужен
+      return <StageResultCard item={item} online={online} />;
 
     case 'team_escalation':
       // Карточка остановки: решение уходит через TeamEscalationContext (провайдит ChatPanel)

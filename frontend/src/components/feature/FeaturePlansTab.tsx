@@ -30,8 +30,11 @@ import { recordFeatureReturn } from '../../lib/featureBackNav';
 import { openTaskInSection } from '../../lib/tasks';
 import { FeaturePlanReader, PLAN_ROLE_LABEL, PLAN_ROLE_STYLE } from './FeaturePlanReader';
 import { Button } from '../ui/Button';
+import { Badge, type BadgeTone } from '../ui/Badge';
 import { buildNavMarks, type NavMarks } from '../../lib/featureNavMarks';
 import { MockupCard, MockupListSection, MockupDeviceNotice } from './FeatureMockups';
+import { STAGE_PENDING, STAGE_APPROVED, STAGE_RETURNED } from '../../lib/stageDecision';
+import { submitStageDecision, fetchStageTask } from '../../lib/stageDecisionApi';
 import type { FeaturePage } from '../../types/featureIndex';
 import type { FeaturePlan, FeatureMockup, FeatureMaterial } from '../../types/featurePlans';
 
@@ -61,9 +64,21 @@ export interface FeaturePlansTabProps {
 // Колонки сетки: 3 на десктопе, 1 на 360 (вариант 5В: «на 360 карточки в одну колонку»).
 const gridColumns = (isMobile: boolean) => (isMobile ? '1fr' : 'repeat(3, minmax(0, 1fr))');
 
+// Бейдж решения по результату этапа на карточке документа (S-AP): состояние берётся
+// с задачи (FeaturePlan.decisionState/version — тот же стор, что у карточки в чате).
+// pending — «ждёт согласования vN»; approved/returned — итог решения. superseded и
+// отсутствие версии — бейджа нет (решать нечего, легаси-артефакт).
+function decisionBadge(plan: FeaturePlan): { text: string; tone: BadgeTone } | null {
+  if (plan.decisionState === STAGE_PENDING && plan.version != null)
+    return { text: `ждёт согласования v${plan.version}`, tone: 'warning' };
+  if (plan.decisionState === STAGE_APPROVED) return { text: 'согласовано', tone: 'success' };
+  if (plan.decisionState === STAGE_RETURNED) return { text: 'возвращено', tone: 'danger' };
+  return null;
+}
+
 // Карточка-превью документа (сетка, M27): текстовый тег роли · заголовок · «автор · дата» ·
-// «без текста». Тег — тот же текст и цвета, что метка роли в читалке (PLAN_ROLE_*): один
-// документ подписан одинаково и в списке, и в читалке.
+// «без текста» · бейдж решения этапа. Тег — тот же текст и цвета, что метка роли в читалке
+// (PLAN_ROLE_*): один документ подписан одинаково и в списке, и в читалке.
 // Высота карточки не зависит от ширины: сетка сама сужает колонки на 360 (одна колонка).
 function PlanCard({ plan, onSelect }: {
   plan: FeaturePlan; onSelect: () => void;
@@ -106,6 +121,12 @@ function PlanCard({ plan, onSelect }: {
         <span style={{ fontFamily: FONT.mono, fontSize: FS.xs, color: C.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {authorName ? `${authorName} · ` : ''}{time ?? '—'}
         </span>
+        {(() => {
+          const b = decisionBadge(plan);
+          return b
+            ? <span data-testid="plan-decision-badge" style={{ display: 'inline-flex' }}><Badge size="xs" tone={b.tone}>{b.text}</Badge></span>
+            : null;
+        })()}
         {!plan.hasText && (
           <span data-testid="plan-row-no-text" style={{ fontFamily: FONT.sans, fontSize: FS.xxs, color: C.textMuted, border: '1px dashed ' + C.dashed, borderRadius: R.sm, padding: `0 ${SP.xs}px`, whiteSpace: 'nowrap', flexShrink: 0 }}>
             без текста
@@ -126,11 +147,12 @@ function GroupHeader({ label, count, isMobile }: { label: string; count: number;
   );
 }
 
-// Видимые документы — ровно тот список, что рисует сетка: порядок cut → design →
-// plan → consult; дедуп планов (решение Андрея): переписанный план — показываем
-// ПОСЛЕДНИЙ по createdAt; разрезы, дизайны и консультации — все. Неизвестная роль
-// в группы не попадает (сетку не роняет). Единый источник и для карточек, и для
-// счётчика вкладки: иначе бейдж расходится с числом карточек (хвост ревью R-M3).
+// Видимые документы — ровно тот список, что рисует сетка: порядок cut → interview →
+// design → plan → consult (тот же, что у бэкового BuildPlans); дедуп планов (решение
+// Андрея): переписанный план — показываем ПОСЛЕДНИЙ по createdAt; разрезы, интервью,
+// дизайны и консультации — все. Неизвестная роль в группы не попадает (сетку не роняет).
+// Единый источник и для карточек, и для счётчика вкладки: иначе бейдж расходится с
+// числом карточек (хвост ревью R-M3).
 export function visiblePlans(plans: FeaturePlan[]): FeaturePlan[] {
   const byRole = (role: FeaturePlan['role']) => plans.filter(p => p.role === role);
   // Последний план по createdAt: сортируем по возрастанию и берём хвост.
@@ -138,6 +160,7 @@ export function visiblePlans(plans: FeaturePlan[]): FeaturePlan[] {
   const latestPlan = planTasks.length > 0 ? planTasks[planTasks.length - 1] : null;
   return [
     ...byRole('cut'),
+    ...byRole('interview'),
     ...byRole('design'),
     ...(latestPlan ? [latestPlan] : []),
     ...byRole('consult'),
@@ -226,6 +249,162 @@ function OtherDocCard({ path, taskRef, onOpen }: { path: string; taskRef?: strin
   );
 }
 
+// ─── Плашки «ждёт согласования vN» (S-AP) ─────────────────────────────────────────────
+// Решение по результату этапа со страницы фичи. Кнопки вызывают ТОТ ЖЕ POST, что и
+// карточка в чате (submitStageDecision — единый шов lib/stageDecisionApi): одно решение
+// на версию, поверхности не расходятся. Плашка стоит при любом Show: Show управляет
+// только карточкой в ленте, страница результат показывает всегда (BuildPlans от Show
+// не зависит). Одна плашка на план, ждущий решения.
+//
+// Конкурентность — тот же гард, что у карточки (lib/stageDecision): 409 stale_version →
+// GET задачи и перерисовка по её состоянию; запоздалый ответ не откатывает решение,
+// принятое другой поверхностью (оно придёт штатным task_changed → перезапрос страницы).
+function StageDecisionPlate({ plan, isMobile, onDecided }: {
+  plan: FeaturePlan;
+  isMobile: boolean;
+  // Состояние после решения (applied/unchanged/сверка после 409): плашка гаснет,
+  // пока страница не перезапросится с настоящим decisionState
+  onDecided: (state: string) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [returnForm, setReturnForm] = useState(false);
+  const [comment, setComment] = useState('');
+  const [ownerOnly, setOwnerOnly] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const version = plan.version ?? 0;
+  const commentLen = comment.trim().length;
+  const commentValid = commentLen >= 1 && commentLen <= 4000;
+  const canDecide = !busy && !ownerOnly;
+
+  const decide = async (decision: 'approved' | 'returned') => {
+    if (!canDecide) return;
+    if (decision === 'returned' && !commentValid) return;
+    setBusy(true);
+    setError(null);
+    const res = await submitStageDecision(plan.taskId, {
+      version,
+      decision,
+      ...(decision === 'returned' ? { comment: comment.trim() } : {}),
+    });
+    if (res.kind === 'ok') {
+      // Состояние — из task ответа (applied) либо без изменений (unchanged: повтор
+      // того же решения — состояние не меняется)
+      onDecided(res.task.stageDecision?.state ?? (decision === 'approved' ? STAGE_APPROVED : STAGE_RETURNED));
+    } else if (res.kind === 'stale') {
+      // Версия устарела: сверяемся с задачей и перерисовываемся по её состоянию
+      try {
+        const task = await fetchStageTask(plan.taskId);
+        onDecided(task.stageDecision?.state ?? '');
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    } else if (res.kind === 'owner-only') {
+      // Решение принимает только владелец: кнопки гаснут с подписью
+      setOwnerOnly(true);
+    } else {
+      setError(res.error);
+    }
+    setBusy(false);
+  };
+
+  const roleStyle = PLAN_ROLE_STYLE[plan.role];
+  return (
+    <div
+      data-testid="stage-decision-plate"
+      style={{
+        border: `1px solid ${C.warning}`, borderRadius: R.lg, background: C.warningBg,
+        padding: `${SP.md}px ${SP.md}px`,
+        display: 'flex', flexDirection: 'column', gap: SP.sm,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, flexWrap: 'wrap', minWidth: 0 }}>
+        <span data-testid="plate-role-tag" style={{ fontSize: FS.xs, fontWeight: 600, color: roleStyle.fg, background: roleStyle.bg, borderRadius: R.sm, padding: '0 6px', whiteSpace: 'nowrap', flexShrink: 0 }}>
+          {PLAN_ROLE_LABEL[plan.role]}
+        </span>
+        <span style={{ fontSize: FS.sm, fontWeight: 600, color: C.textHeading, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={plan.title}>
+          {plan.title}
+        </span>
+        <span data-testid="plate-pending-badge" style={{ display: 'inline-flex' }}>
+          <Badge size="xs" tone="warning">ждёт согласования v{version}</Badge>
+        </span>
+      </div>
+      <div style={{ fontSize: FS.xs, color: C.warningText, lineHeight: 1.45 }}>
+        Одно решение на версию. Устаревшая карточка не действует.
+      </div>
+
+      {returnForm ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
+          <div style={{ fontSize: FS.sm, color: C.textSecondary }}>
+            Что вернуть на доработку — комментарий обязателен, 1–4000 символов
+          </div>
+          <textarea
+            data-testid="plate-comment"
+            value={comment}
+            onChange={e => setComment(e.target.value)}
+            rows={3}
+            maxLength={4000}
+            placeholder="Например: в мобильной шторке потерялся шаг «Готово» — верните кнопку в липкий подвал"
+            style={{
+              width: '100%', boxSizing: 'border-box', borderRadius: R.lg,
+              border: `1px solid ${C.border}`, background: C.bgWhite, padding: '8px 10px',
+              fontSize: FS.base, color: C.textHeading, fontFamily: FONT.sans, resize: 'none', outline: 'none',
+            }}
+          />
+          <div style={{ display: 'flex', gap: SP.sm, flexWrap: 'wrap' }}>
+            <Button size="sm" disabled={!commentValid || busy} dataTestId="plate-submit-return"
+              onClick={() => void decide('returned')} style={{ flex: 1, minWidth: 130, ...(isMobile ? { minHeight: 44 } : {}) }}>
+              Отправить возврат · v{version}
+            </Button>
+            <Button size="sm" variant="ghost" disabled={busy}
+              onClick={() => { setReturnForm(false); setComment(''); }}>
+              Отмена
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div style={{ display: 'flex', gap: SP.sm, flexWrap: 'wrap' }}>
+          <Button size="sm" disabled={!canDecide} loading={busy} dataTestId="plate-approve"
+            onClick={() => void decide('approved')} style={{ flex: 1, minWidth: 130, ...(isMobile ? { minHeight: 44 } : {}) }}>
+            Согласовать
+          </Button>
+          <Button size="sm" variant="ghostFilled" disabled={!canDecide} dataTestId="plate-rework"
+            onClick={() => setReturnForm(true)} style={isMobile ? { minHeight: 44 } : undefined}>
+            На доработку
+          </Button>
+        </div>
+      )}
+
+      {ownerOnly && (
+        <div data-testid="plate-owner-only" style={{ fontSize: FS.xs, color: C.warningText }}>
+          Решает владелец проекта. Вам доступен просмотр результата и комментариев.
+        </div>
+      )}
+      {error && (
+        <div data-testid="plate-error" style={{ fontSize: FS.xs, color: C.dangerText }}>
+          {error}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Плашки по всем планам, ждущим решения (pending + версия). Локальный override после
+// решения — мгновенная обратная связь; настоящий state придёт task_changed-перезапросом.
+function StageDecisionPlates({ plans, isMobile }: { plans: FeaturePlan[]; isMobile: boolean }) {
+  const [overrides, setOverrides] = useState<Record<string, string>>({});
+  const pending = plans.filter(p => (overrides[p.taskId] ?? p.decisionState) === STAGE_PENDING && p.version != null);
+  if (pending.length === 0) return null;
+  return (
+    <div data-testid="stage-decision-plates" style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
+      {pending.map(p => (
+        <StageDecisionPlate key={p.taskId} plan={p} isMobile={isMobile}
+          onDecided={state => setOverrides(o => ({ ...o, [p.taskId]: state }))} />
+      ))}
+    </div>
+  );
+}
+
 export function FeaturePlansTab({ page, isMobile = false, materials, onOpenFile, onOpenTask, onOpenKeyChat, marks: marksProp, featureId = null, projectId = null }: FeaturePlansTabProps) {
   const marks = useMemo(() => marksProp ?? buildNavMarks(page.run, page.chats), [marksProp, page]);
   // Проект эпика — область перехода в задачу; нет эпика — проект страницы.
@@ -306,6 +485,8 @@ export function FeaturePlansTab({ page, isMobile = false, materials, onOpenFile,
         <NoDocuments hasKeyChat={!!onOpenKeyChat} onOpenKeyChat={onOpenKeyChat} isMobile={isMobile} />
       ) : (
         <>
+          {/* Плашки «ждёт согласования vN» — над документами: решение этапа важнее списка */}
+          <StageDecisionPlates plans={page.plans ?? []} isMobile={isMobile} />
           <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
             <GroupHeader label="Документы" count={plans.length} isMobile={isMobile} />
             {plans.length === 0

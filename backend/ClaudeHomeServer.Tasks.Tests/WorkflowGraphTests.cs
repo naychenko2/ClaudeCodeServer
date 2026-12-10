@@ -134,6 +134,51 @@ public class WorkflowGraphTests
         route.Select(s => s.Id).Should().Contain(["final", "cut"]);
     }
 
+    // Разрез d605d245 §1.7: Resolve замораживает гейты этапа рядом с Id/Role/Lane/Title —
+    // Presence/Show/Approval/Executor копируются в RouteStage в момент подтверждения.
+    // Мутация «убрать копирование в Resolve» краснит этот тест.
+    [Fact]
+    public void WorkflowGraph_Resolve_КопируетShowApprovalExecutorPresence()
+    {
+        var template = new WorkflowTemplate
+        {
+            Name = "интерактивный",
+            Stages =
+            [
+                new WorkflowStage
+                {
+                    Role = TaskRoles.Interview, Presence = WorkflowStagePresence.Optional,
+                    Show = true, Approval = false,
+                },
+                new WorkflowStage
+                {
+                    Role = TaskRoles.Plan, Show = true, Approval = true,
+                    Executor = WorkflowStageExecutors.Staff,
+                },
+                // Этап без новых полей: в RouteStage они остаются null (дефолты — дело StageGates).
+                new WorkflowStage { Role = TaskRoles.Step },
+            ],
+        };
+
+        var route = WorkflowGraph.Resolve(template, []);
+
+        var interview = route.Single(s => s.Id == TaskRoles.Interview);
+        interview.Presence.Should().Be(WorkflowStagePresence.Optional);
+        interview.Show.Should().BeTrue();
+        interview.Approval.Should().BeFalse();
+
+        var plan = route.Single(s => s.Id == TaskRoles.Plan);
+        plan.Presence.Should().Be(WorkflowStagePresence.On);
+        plan.Show.Should().BeTrue();
+        plan.Approval.Should().BeTrue();
+        plan.Executor.Should().Be(WorkflowStageExecutors.Staff);
+
+        var step = route.Single(s => s.Id == TaskRoles.Step);
+        step.Show.Should().BeNull();
+        step.Approval.Should().BeNull();
+        step.Executor.Should().BeNull();
+    }
+
     // ─── Columns ────────────────────────────────────────────────────────────────
 
     [Fact]

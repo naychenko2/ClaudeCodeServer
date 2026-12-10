@@ -13,6 +13,11 @@ public static class TaskRoles
     // Дизайн (W4-DES-B): задача дизайнера в фиче. Стадия «Дизайн» необязательна: её нет —
     // этап skipped, на готовность фичи не влияет. featureId обязателен (привязанная роль).
     public const string Design = "design";
+    // Интервью (разрез d605d245 §1.1): этап маршрута «Бриф интервью». Роль требует featureId
+    // (в FeatureIdOptional НЕ входит) и в MCP enum tasks_create не добавляется: задачу interview
+    // создаёт только сервер (RecordInterviewStart, P2-2). В TaskRoles.All роли пока нет —
+    // общий валидатор (TaskManager.ValidateFeatureFields) её отклоняет, что и нужно до P2-2.
+    public const string Interview = "interview";
     public const string Plan = "plan";
     public const string Step = "step";
     public const string Rework = "rework";

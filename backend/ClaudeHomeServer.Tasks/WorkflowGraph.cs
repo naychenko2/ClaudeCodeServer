@@ -20,7 +20,10 @@ public static class WorkflowGraph
     public static readonly IReadOnlyList<string> Lanes = ["back", "front", "other"];
 
     // Этап шаблона после нормализации: Id и After уже подставлены, Title обрезан.
-    public sealed record Node(string Id, string Role, string? Lane, string? Title, string Presence, List<string> After);
+    // Show/Approval/Executor (разрез d605d245 §2.1) — аддитивные nullable-поля этапа:
+    // нормализация их не трогает, Resolve копирует в RouteStage рядом с Id/Role/Lane/Title.
+    public sealed record Node(string Id, string Role, string? Lane, string? Title, string Presence, List<string> After,
+        bool? Show = null, bool? Approval = null, string? Executor = null);
 
     // Состояния этапа маршрута (разрез §1.7).
     public static class StageStates
@@ -57,7 +60,7 @@ public static class WorkflowGraph
             var after = stage?.After is { } explicitAfter
                 ? explicitAfter.Select(a => a?.Trim() ?? "").ToList()
                 : i == 0 ? [] : [result[i - 1].Id];
-            result.Add(new Node(id, role, lane, title, presence, after));
+            result.Add(new Node(id, role, lane, title, presence, after, stage?.Show, stage?.Approval, stage?.Executor));
         }
         return result;
     }
@@ -94,8 +97,14 @@ public static class WorkflowGraph
                 || (node.Presence == WorkflowStagePresence.Optional && skipped.Contains(node.Id));
             if (drop) removed[node.Id] = after;
             // Заморозка имени (G7): Title копируется в момент подтверждения рядом с Id/Role/Lane —
-            // дальше маршрут от шаблона не зависит (И7).
-            else route.Add(new RouteStage { Id = node.Id, Role = node.Role, Lane = node.Lane, Title = node.Title, After = after });
+            // дальше маршрут от шаблона не зависит (И7). Тем же путём замораживаются гейты этапа
+            // (разрез d605d245 §1.7): Presence/Show/Approval/Executor — иначе правка шаблона после
+            // подтверждения меняла бы подтверждённый маршрут.
+            else route.Add(new RouteStage
+            {
+                Id = node.Id, Role = node.Role, Lane = node.Lane, Title = node.Title, After = after,
+                Presence = node.Presence, Show = node.Show, Approval = node.Approval, Executor = node.Executor,
+            });
         }
         return route;
     }

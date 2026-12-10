@@ -181,12 +181,14 @@ public class TaskWorkflowControllerTests : IClassFixture<TaskWorkflowControllerT
         wf.ConfirmedVersion.Should().Be(Templates.Get(FullCycle, WorkflowTemplateScope.Global)!.Version);
         wf.ConfirmedAt.Should().BeCloseTo(DateTime.UtcNow, TimeSpan.FromMinutes(5));
 
-        // Граф — Resolve: снятые optional обойдены рёбрами, порядок списка — топологический
-        Ids(wf).Should().Equal("cut", "plan", "step", "review", "final", "merge");
+        // Граф — Resolve: снятые optional обойдены рёбрами, порядок списка — топологический.
+        // v2 (разрез d605d245): interview не снят — стоит корнем, cut идёт после него.
+        Ids(wf).Should().Equal("interview", "cut", "plan", "step", "review", "final", "merge");
         wf.Stages.Select(s => s.Role).Should().Equal(
-            TaskRoles.Cut, TaskRoles.Plan, TaskRoles.Step, TaskRoles.Review, TaskRoles.Final, TaskRoles.Merge);
-        wf.Stages[1].After.Should().Equal("cut");
-        wf.Stages[4].After.Should().Equal("review");
+            TaskRoles.Interview, TaskRoles.Cut, TaskRoles.Plan, TaskRoles.Step, TaskRoles.Review,
+            TaskRoles.Final, TaskRoles.Merge);
+        wf.Stages[2].After.Should().Equal(new[] { "cut" }, "design снят: plan наследует его After (cut)");
+        wf.Stages[5].After.Should().Equal("review");
         // Совпадает с единственной точкой правды — WorkflowGraph.Resolve того же шаблона
         wf.Stages.Select(Shape).Should().Equal(
             WorkflowGraph.Resolve(Templates.Get(FullCycle, WorkflowTemplateScope.Global)!, new[] { "design", "qa" })
@@ -219,8 +221,10 @@ public class TaskWorkflowControllerTests : IClassFixture<TaskWorkflowControllerT
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
 
         var wf = Tasks.GetById(epic.Id)!.Workflow!;
-        Ids(wf).Should().Equal("cut", "plan", "step", "review", "qa", "final", "merge");
-        wf.Stages[0].After.Should().BeEmpty("«after: merge» из тела не доезжает: After берётся из шаблона");
+        // v2 (разрез d605d245): interview — корень маршрута, cut идёт после него.
+        Ids(wf).Should().Equal("interview", "cut", "plan", "step", "review", "qa", "final", "merge");
+        wf.Stages[1].After.Should().Equal(new[] { "interview" },
+            "«after: merge» из тела не доезжает: After берётся из шаблона");
         wf.Skipped.Should().Equal("design");
     }
 

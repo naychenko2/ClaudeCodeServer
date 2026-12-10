@@ -244,6 +244,9 @@ public class TaskWorkflowController(
         if (now <= wf.ConfirmedVersion || now <= (wf.DismissedUpdateVersion ?? 0)) return null;
         var currentIds = new HashSet<string>(WorkflowGraph.Resolve(entry.Template, wf.Skipped).Select(s => s.Id), StringComparer.Ordinal);
         if (currentIds.SetEquals(wf.Stages.Select(s => s.Id))) return null;
+        // B03 (разрез d605d245 §1.7): между версиями добавлен только interview-этап — состав
+        // остальных этапов не менялся, предупреждение на живых фичах с v1 подавляется.
+        if (WorkflowTemplateMeta.OnlyInterviewAdded(wf.Stages, entry.Template, wf.Skipped)) return null;
         return new { fromVersion = wf.ConfirmedVersion, toVersion = now };
     }
 

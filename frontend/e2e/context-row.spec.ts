@@ -48,7 +48,10 @@ test('1440: строка из ветки, объекта и референсов
   await expect(chip(page, 'primary')).toContainText('v2');
   await expect(chip(page, 'ref')).toHaveCount(2);
   await expect(chip(page, 'exec'), '«Чем» в «Чате» не рисуется').toHaveCount(0);
-  expect((await row(page).boundingBox())!.height).toBe(30);
+  // Высота десктопной строки — губа composerLip: row 32 + edge 4 + inner 15 + рамка 2 = 53
+  // (lib/design.ts:247, shell в ContextRowView.tsx). Губа такая с 07.10 (a7fc60f57),
+  // ассерт не обновлялся с 03.10 — дефект 541d3408 (перевыдача c261bdda)
+  expect((await row(page).boundingBox())!.height).toBe(53);
   await noOverlap(page);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await shot(page, 'row-1440.png');
@@ -313,9 +316,15 @@ test('чип объекта открывает панель «Контекст»
   await expect(panel(page)).toBeVisible();
   await expect(page.locator('[data-ctx-section="where"]')).toContainText('feat/video-editor');
   await expect(page.locator('[data-ctx-section="with"]')).toContainText('hero.png');
-  await expect(page.locator('[data-ctx-section="with"]')).toContainText('v2');
+  // Секция «С чем» рисует p.sub ?? primary.version (ContextPanel.tsx:166); при imageRemote
+  // sub = versionName = «версия 2» (kind.tsx:98, thread/model.ts:126). Точное 'v2' стало
+  // несовместимо, когда кейс перевели на imageRemote 09.12 (b6d9d95ee) — дефект 541d3408
+  await expect(page.locator('[data-ctx-section="with"]')).toContainText('версия 2');
   // «Чат»: «Чем» и «Параметры» — пустые состояния
-  await expect(page.locator('[data-ctx-section="by"]')).toContainText('Исполнитель появится, когда в поле выбрано действие');
+  // Пустое состояние «Чем»: в мире выбрано действие («Нарисовать»), цена ещё не рассчитана —
+  // секция рисует execPending (ContextPanel.tsx:33). Старый текст «Исполнитель появится, когда
+  // в поле выбрано действие» (execChat) ушёл 29.11 (22e211c10) — дефект 541d3408, найден прогоном
+  await expect(page.locator('[data-ctx-section="by"]')).toContainText('Исполнители появятся после расчёта цены выбранного действия');
   await expect(page.locator('[data-ctx-section="plus"] [data-ctx-ref]')).toHaveCount(2);
   await expect(page.locator('[data-ctx-card]')).toHaveAttribute('data-ctx-flash', '0');
   await shotPanel(page, 'panel-1440.png');
@@ -323,9 +332,11 @@ test('чип объекта открывает панель «Контекст»
   await chip(page, 'primary').click();
   await expect(page.locator('[data-ctx-card]')).toHaveAttribute('data-ctx-flash', '1');
   await expect(page.locator('[data-ctx-card]')).toHaveAttribute('data-ctx-flash', '0', { timeout: 5_000 });
-  // в рельсе одна кнопка панели генерации; отсутствие «Картинок» и «Звука» при включённых вертикалях
-  // держит юнит contextPanelHost.test.ts (в моке вертикали не загружаются)
-  await expect(page.getByRole('button', { name: /«Контекст»/ })).toHaveCount(1);
+  // В рельсе одна кнопка панели генерации. Имя кнопки = заголовок панели «Контекст»
+  // (PANEL_META.chatContext.title, закреплён юнитом contextPanelHost.test.ts:46) — без ёлочек;
+  // старый regex /«Контекст»/ совпадал лишь с корешком «Развернуть панель «Контекст»»
+  // (GenerationPanel.tsx:454), а он живёт только в свёрнутом виде — дефект 541d3408, найден прогоном 10.12
+  await expect(page.getByRole('button', { name: 'Контекст', exact: true })).toHaveCount(1);
 });
 
 test('панель: ✕ у карточки снимает объект, ✕ у пилюли отключает референс, «Очистить контекст»', async ({ page }) => {

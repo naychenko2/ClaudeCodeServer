@@ -218,8 +218,11 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
     setMobileSearchError(false);
     const myKey = ++mobileSearchKeyRef.current;
     const timer = setTimeout(() => {
+      // Охват мобильного поиска — тот же, что у списка (ChatsPage грузит scope=all):
+      // личные + все доступные проекты. Личный охват искал бы Уже, чем видно на экране,
+      // и чат проекта, лежащий прямо в списке, давал бы «Ничего не найдено».
       api.chats.search({
-        q: mobileQ, scope: PERSONAL_SCOPE,
+        q: mobileQ, scope: { global: true },
         archived: archivedAxisOf(mobileFiltersRef.current), limit: SEARCH_LIMIT,
       }).then(res => {
         // Поздний ответ старого запроса: новый уже начат — ему не место под текущим q

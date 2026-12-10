@@ -6,7 +6,9 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { FeatureTrackerBar } from './FeatureTrackerBar';
+import {
+  FeatureTrackerBar, TRACKER_GAP, TRACKER_UNIT_MAX, TRACKER_UNIT_MIN, trackerSegmentWidths,
+} from './FeatureTrackerBar';
 import { featureTruthBar } from './featureTruthModel';
 import type { StepProgress } from '../../../lib/featureProgress';
 
@@ -49,5 +51,51 @@ describe('FeatureTrackerBar: подсветка «в master» — доля пр�
 
   it('нет мержей (inMaster 0): подсветки нет вовсе', () => {
     expect(renderBar(0)).not.toContain('feature-bar-master');
+  });
+});
+
+describe('FeatureTrackerBar: ширина сегментов — единица с потолком, не на всю ширину', () => {
+  const segs = (...counts: number[]) => counts.map(count => ({ count }));
+  const totalWidth = (w: number[]) => w.reduce((a, b) => a + b, 0) + Math.max(0, w.length - 1) * TRACKER_GAP;
+
+  it('3 задачи в широком контейнере (700) — сегменты по потолку, суммарно меньше половины', () => {
+    const w = trackerSegmentWidths(segs(1, 1, 1), 700);
+    expect(w).toEqual([TRACKER_UNIT_MAX, TRACKER_UNIT_MAX, TRACKER_UNIT_MAX]);
+    expect(totalWidth(w)).toBeLessThan(350);
+  });
+
+  it('10 задач в узком контейнере (300) — полоса заполняет ширину без остатка', () => {
+    expect(totalWidth(trackerSegmentWidths(segs(5, 3, 2), 300))).toBeCloseTo(300, 6);
+  });
+
+  it('10 задач в широком контейнере (700) — потолок единицы держит, полоса компактна', () => {
+    const w = trackerSegmentWidths(segs(5, 3, 2), 700);
+    [5, 3, 2].forEach((count, i) => expect(w[i] / count).toBeLessThanOrEqual(TRACKER_UNIT_MAX));
+    expect(totalWidth(w)).toBeLessThanOrEqual(TRACKER_UNIT_MAX * 10 + 2 * TRACKER_GAP);
+  });
+
+  it('один сегмент из одной задачи — потолок единицы, не вся ширина', () => {
+    expect(trackerSegmentWidths(segs(1), 300)).toEqual([TRACKER_UNIT_MAX]);
+  });
+
+  it('30+ задач в узком контейнере (300): единица не ниже пола, полоса в границах контейнера', () => {
+    const w = trackerSegmentWidths(segs(15, 10, 5), 300);
+    [15, 10, 5].forEach((count, i) => expect(w[i] / count).toBeGreaterThanOrEqual(TRACKER_UNIT_MIN));
+    expect(totalWidth(w)).toBeLessThanOrEqual(300 + 0.5);
+  });
+
+  it('рендер без fill: сегмент получает width, а не flex (компактная полоса задач)', () => {
+    const html = renderBar(3);
+    const review = styleOf(html, 'feature-bar-review');
+    expect(review, 'сегмент не найден').toBeDefined();
+    expect(review).toContain('width:40px');
+    expect(review).not.toContain('flex:1');
+  });
+
+  it('рендер с fill (кромка-доля): сегменты по-прежнему делят ширину через flex', () => {
+    const bar = featureTruthBar(sp())!;
+    const html = renderToStaticMarkup(createElement(FeatureTrackerBar, { bar, fill: true, testId: 'tb' }));
+    expect(styleOf(html, 'feature-bar-review')).toContain('flex:1');
+    expect(styleOf(html, 'feature-bar-accepted')).toContain('flex:7');
   });
 });

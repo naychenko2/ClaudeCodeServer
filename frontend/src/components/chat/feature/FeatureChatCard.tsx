@@ -290,8 +290,10 @@ export function FeatureChatCard({ sessionId, projectId, isMobile, onFocusCompose
   // Доступным именем не озвучивается (Д4): состояние и счёт говорит ссылка.
   const edge = (
     <span data-testid="feature-card-edge" aria-hidden style={{ display: 'block' }}>
+      {/* fill: у кромки count — проценты доли (а не число задач), она обязана заполнять
+          ширину карточки; компактная единица полосы задач здесь не годится. */}
       <FeatureTrackerBar
-        bar={bar} testId="feature-card-bar"
+        bar={bar} testId="feature-card-bar" fill
         style={{ height: 2, gap: 0, borderRadius: 0, width: '100%' }}
       />
     </span>

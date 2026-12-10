@@ -19,21 +19,24 @@ public class TaskManagerStageResultShowTests
 
     [Theory]
     // Задача вне фичи: карточки нет — искать маршрут негде.
-    [InlineData(false, true, null, false)]
+    [InlineData(false, true, null, "plan", false)]
     // Эпик без маршрута (легаси): Show считается включённым.
-    [InlineData(true, false, null, true)]
+    [InlineData(true, false, null, "plan", true)]
     // Этап маршрута Show=false: карточки нет.
-    [InlineData(true, true, false, false)]
+    [InlineData(true, true, false, "plan", false)]
     // Этап маршрута Show=true: карточка публикуется.
-    [InlineData(true, true, true, true)]
+    [InlineData(true, true, true, "plan", true)]
     // Запись без поля Show (до графа): дефолт резолвера — true.
-    [InlineData(true, true, null, true)]
-    public void ПоказКарточки_Таблица(bool taskInFeature, bool epicHasRoute, bool? show, bool expected)
+    [InlineData(true, true, null, "plan", true)]
+    // Этап задачи отсутствует в маршруте (в маршруте только plan): гейтов нет —
+    // показ ожидается (StageGates.For возвращает null для чужого StageId).
+    [InlineData(true, true, true, "review", true)]
+    public void ПоказКарточки_Таблица(bool taskInFeature, bool epicHasRoute, bool? show, string stageId, bool expected)
     {
         var task = new TaskItem
         {
             FeatureId = taskInFeature ? "f1" : null,
-            Stage = new StageSnapshot { StageId = "plan" },
+            Stage = new StageSnapshot { StageId = stageId },
         };
         var epic = new TaskItem { Workflow = epicHasRoute ? Route(show) : null };
 

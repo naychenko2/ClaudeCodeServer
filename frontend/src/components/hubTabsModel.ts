@@ -107,6 +107,37 @@ export const GROUPS: MoreGroup[] = [
 // Табы-разделы «Ещё» — плоский список строк GROUPS
 export const MORE_ROW_TABS: HubTabValue[] = GROUPS.flatMap(g => g.rows.map(r => r.tab));
 
+// === Вид мобильного хаба «Чаты»: список · по проектам · по фичам ===
+// Выбор живёт отдельно от фильтров списка: фильтры (поиск, чип, архив) — про «какие
+// чаты», вид — про «как их разложить». Поэтому смена вида не трогает search/чипы,
+// а хранится своим ключом (переживает перезагрузку и не сбрасывается «Сбросить всё»).
+export type ChatsHubView = 'list' | 'projects' | 'features';
+
+// Порядок и подписи сегментов переключателя — один источник для UI и тестов.
+export const CHATS_HUB_VIEWS: { key: ChatsHubView; label: string }[] = [
+  { key: 'list', label: 'Список' },
+  { key: 'projects', label: 'По проектам' },
+  { key: 'features', label: 'По фичам' },
+];
+
+export const CHATS_HUB_VIEW_KEY = 'cc_chats_hub_view';
+
+// Чтение выбора: мусор/незнакомое значение (в т.ч. с прошлых версий) — 'list'.
+export function loadChatsHubView(): ChatsHubView {
+  try {
+    const raw = localStorage.getItem(CHATS_HUB_VIEW_KEY);
+    return CHATS_HUB_VIEWS.some(v => v.key === raw) ? (raw as ChatsHubView) : 'list';
+  } catch {
+    return 'list';
+  }
+}
+
+export function persistChatsHubView(view: ChatsHubView): void {
+  try {
+    localStorage.setItem(CHATS_HUB_VIEW_KEY, view);
+  } catch { /* квота/приватный режим — вид просто не переживёт перезагрузку */ }
+}
+
 // Таб таббара для значения хаб-вкладки (Ф3д): прямые табы и «Задачи» (раздел calendar);
 // «Ещё»-группа (GROUPS + внешние модули) подсвечивает таб «Ещё»;
 // «Уведомления» и «Специальности» — вне списка «Ещё» — активного таба нет.

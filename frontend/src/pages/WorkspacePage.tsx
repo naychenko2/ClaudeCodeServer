@@ -68,7 +68,7 @@ import { ICON_SIZE, ICON_STROKE } from '../components/ui/icons';
 import { showToast } from '../lib/toast';
 import { showArchivedToast } from '../lib/archiveToast';
 import { navPush, navReplace, parseHash, getNav, type NavSnapshot } from '../lib/nav';
-import { FeatureCenter, ProjectFeaturesSegment } from '../components/feature/FeatureCenter';
+import { BUCKET_COLOR, BUCKET_WORD, FeatureCenter, ProjectFeaturesSegment } from '../components/feature/FeatureCenter';
 import { ProjectChatsSegment } from '../components/ProjectChatsSegment';
 import type { FeaturePageBackTarget } from '../components/feature/FeaturePage';
 import { recordBackNav, clearBackNav, getBackNav } from '../lib/featureBackNav';
@@ -1385,22 +1385,35 @@ const windowWidth = useWindowWidth();
 
   // «Идущая фича» и список фич для сегмента «Фичи»: срез индекса проекта.
   const featureIndex = useFeaturesIndex(project.id);
-  // Недавние чаты для «Обзора»: список проекта, топ-2 по updatedAt.
-  const [overviewSessions, setOverviewSessions] = useState<Session[]>([]);
+  // «Ждёт вас» — чаты проекта со статусом 'waiting'. Предикат НЕ как у сегмента
+  // «Ждут вас» в ChatList (там chatStatusOf==='waiting' || isUnread): здесь сырой
+  // статус — без isUnread и без taskDone-исключения chatStatusOf (taskDone-чат со
+  // status='waiting' сюда попадёт, хотя ChatList считает его «Готово»). Список
+  // недавних чатов из обзора убран (для чатов есть сегмент «Чаты»); из прежнего
+  // запроса остаётся только срез ожидающих — новых ручек нет.
+  const [overviewWaitingChats, setOverviewWaitingChats] = useState<Session[]>([]);
   useEffect(() => {
     let cancelled = false;
     listProjectSessions(project.id).then(list => {
-      if (!cancelled) setOverviewSessions(list.slice(0, 2));
+      if (!cancelled) setOverviewWaitingChats(list.filter(s => s.status === 'waiting').slice(0, 3));
     }).catch(() => {});
     return () => { cancelled = true; };
   }, [project.id]);
-  // «Ждут вас»: задачи проекта со стопом исполнителя, явным ожиданием человека или
+  // «Ждёт вас»: задачи проекта со стопом исполнителя, явным ожиданием человека или
   // ожиданием устройства — тот же предикат, что «исполнитель ждёт человека» в карточках.
+  // Дефекты (kind='defect') сюда НЕ берём: их рисует overviewDefects ниже, а бэк ставит
+  // ожидание любой задаче без фильтра по kind (MarkExecutorStopped, tasks_update
+  // awaitingHuman) — без отсева дефект задвоится в блоке и в заголовке (хвост 4bf29dbf).
   const overviewWaitingTasks = useMemo(() => allTasks
     .filter(t => t.projectId === project.id
+      && t.kind !== 'defect'
       && t.status !== 'done'
       && (t.awaitingHumanSince != null || t.executorStoppedAt != null || t.deviceWaitSince != null))
     .slice(0, 2), [allTasks, project.id]);
+  // «Ждёт вас»: открытые дефекты проекта (kind='defect', не done) — тоже ждут разбора.
+  const overviewDefects = useMemo(() => allTasks
+    .filter(t => t.projectId === project.id && t.kind === 'defect' && t.status !== 'done')
+    .slice(0, 3), [allTasks, project.id]);
 
   // Переключение секции взрослого: сегмент меняет содержимое на месте (стек не растёт).
   // leftTab синхронизируется: «Чаты» → 'sessions', «Задачи» → 'tasks' — центр
@@ -1419,9 +1432,11 @@ const windowWidth = useWindowWidth();
     switch (projectSection) {
       case 'overview': return (
         <ProjectOverviewMobile
+          waitingChats={overviewWaitingChats}
           waitingTasks={overviewWaitingTasks}
+          defects={overviewDefects}
           features={featureIndex.features}
-          sessions={overviewSessions}
+          branch={sheetBranch}
           changesCount={sheetChangesCount}
           onOpenTask={t => { setLeftTab('tasks'); handleSelectTask(t); }}
           // На страницу фичи без роста стека: setOpenFeatureId + navReplace — адрес с featureId
@@ -1450,9 +1465,10 @@ const windowWidth = useWindowWidth();
                 isMobile={isMobile}
                 onProjectUpdated={handleProjectUpdated}
               />
-              {/* В4 (слияние с master): карточка назначения руководителя — закрывает
-                  состояния, которых у баннера нет (руководитель есть и баннер скрыт,
-                  либо знакомство отклонено сервером). Гейт — внутри LeadCard. */}
+              {/* В4 (слияние с master): карточка назначения руководителя — ветка
+                  «нет руководителя» (знакомство отклонено сервером). Гейт — внутри
+                  LeadCard. Карточка «Руководитель готов» не показывается никогда
+                  (решение Андрея 10.12): подсказку оставляет IntroDoneStrip. */}
               <LeadCard
                 projectId={project.id}
                 projectOwnerId={project.ownerId}
@@ -1460,7 +1476,6 @@ const windowWidth = useWindowWidth();
                 presetKey={project.presetKey}
                 introState={project.introState}
                 isMobile={isMobile}
-                onOpenChat={handleIntroOpenChat}
               />
               {/* Строка-итог «Проект готов к работе» (Ф2) — тот же гейт (взрослый
                   флоу, sidebar-режим). На мобиле — без «Открыть команду» */}
@@ -2652,22 +2667,6 @@ const windowWidth = useWindowWidth();
   const handleTeamOpenChat = async (persona: Persona) => {
     try {
       const session = await api.personas.createChat(persona.id, { projectId: project.id });
-      handleOpenPersonaChat(session);
-    } catch (e) {
-      showToast('Чат', e instanceof Error ? e.message : 'Не удалось создать чат');
-    }
-  };
-
-  // В4д (R-В4 major 1): «Открыть чат» финальной карточки ProjectIntroCard — чат с
-  // руководителем (дефолт-персоной проекта) создаётся в этом проекте и открывается
-  // на месте. Тот же вызов, что у ProjectTeamMobileList, но id руководителя берём
-  // из live-значения (projectDefaultIdRef): карточка знает только id, а объект
-  // персоны под рукой не нужен — createChat принимает id
-  const handleIntroOpenChat = async () => {
-    const leadId = projectDefaultIdRef.current;
-    if (!leadId) return;
-    try {
-      const session = await api.personas.createChat(leadId, { projectId: project.id });
       handleOpenPersonaChat(session);
     } catch (e) {
       showToast('Чат', e instanceof Error ? e.message : 'Не удалось создать чат');
@@ -3874,9 +3873,10 @@ const windowWidth = useWindowWidth();
             isMobile={isMobile}
             onProjectUpdated={handleProjectUpdated}
           />
-          {/* В4 (слияние с master): карточка назначения руководителя — закрывает
-              состояния, которых у баннера нет (руководитель есть и баннер скрыт,
-              либо знакомство отклонено сервером). Гейт — внутри LeadCard. */}
+          {/* В4 (слияние с master): карточка назначения руководителя — ветка
+              «нет руководителя» (знакомство отклонено сервером). Гейт — внутри
+              LeadCard. Карточка «Руководитель готов» не показывается никогда
+              (решение Андрея 10.12): подсказку оставляет IntroDoneStrip. */}
           <LeadCard
             projectId={project.id}
             projectOwnerId={project.ownerId}
@@ -3884,7 +3884,6 @@ const windowWidth = useWindowWidth();
             presetKey={project.presetKey}
             introState={project.introState}
             isMobile={isMobile}
-            onOpenChat={handleIntroOpenChat}
           />
           {/* Строка-итог «Проект готов к работе» (Ф2) — рядом с баннером знакомства */}
           <IntroDoneStrip project={project} isMobile={isMobile} onOpenTeam={handleShowTeam} />
@@ -4215,12 +4214,19 @@ function ProjectOverviewCard({ title, more, children }: {
     );
 }
 
-// Обзор проекта (screens-project.md, экран «project»): «Ждут вас», идущая фича,
-// недавние чаты, вход в панели. Четыре блока, каждый — карточка-секция.
-function ProjectOverviewMobile({ waitingTasks, features, sessions, changesCount, onOpenTask, onOpenFeature, onOpenChat, onSection, onPanel, onAllPanels, intro }: {
+// Обзор проекта (screens-project.md, экран «project»): сводка «что происходит» —
+// «Ждёт вас» (чаты, ждущие ответа человека; задачи, где нужен человек; открытые
+// дефекты), последние фичи со стадией и прогрессом шагов, ветка с состоянием, вход
+// в панели. Список недавних чатов убран: для чатов есть сегмент «Чаты» (решение
+// Андрея 10.12). Пустые блоки не рисуются рамками: «Ждёт вас» при пустоте — короткая
+// строка «Всё под контролем», фичи и ветка при пустоте скрыты. Порядок: знакомство →
+// «Ждёт вас» → фичи → ветка → панели.
+function ProjectOverviewMobile({ waitingChats, waitingTasks, defects, features, branch, changesCount, onOpenTask, onOpenFeature, onOpenChat, onSection, onPanel, onAllPanels, intro }: {
+  waitingChats: Session[];
   waitingTasks: Task[];
+  defects: Task[];
   features: FeatureIndexFeature[];
-  sessions: Session[];
+  branch: string | null;
   changesCount: number;
   onOpenTask: (t: Task) => void;
   onOpenFeature: (featureId: string) => void;
@@ -4231,9 +4237,14 @@ function ProjectOverviewMobile({ waitingTasks, features, sessions, changesCount,
   // Р-7: карточки онбординга — первые блоки прокручиваемого содержимого (макет pstart)
   intro?: ReactNode;
 }) {
-  // Идущие фичи — bucket 'running'; идущая фича — первая из них
-  const running = features.filter(f => f.bucket === 'running');
-  const runningProgress = (f: FeatureIndexFeature): { done: number; total: number } => {
+  // «Ждёт вас»: чаты, ждущие ответа человека, + задачи с ожиданием + открытые дефекты
+  const waitingTotal = waitingChats.length + waitingTasks.length + defects.length;
+  // Последние фичи: открытые (bucket ≠ closed), свежие по активности, топ-5
+  const recentFeatures = useMemo(() => features
+    .filter(f => f.bucket !== 'closed')
+    .sort((a, b) => (b.lastActivityAt ?? '').localeCompare(a.lastActivityAt ?? ''))
+    .slice(0, 5), [features]);
+  const featureProgress = (f: FeatureIndexFeature): { done: number; total: number } => {
     const rail = f.rail ?? [];
     const done = rail.filter(s => s.state === 'done').length;
     return { done, total: rail.length || 8 };
@@ -4243,9 +4254,22 @@ function ProjectOverviewMobile({ waitingTasks, features, sessions, changesCount,
       {/* Р-7: карточки онбординга — первые блоки обзора (макет pstart): скроллятся
           вместе с обзором; в секциях «Чаты»/«Задачи»/«Фичи» сюда не попадают вовсе */}
       {intro}
-      {/* «Ждут вас»: задачи со стопом/ожиданием; пусто — карточки нет (не шумим) */}
-      {waitingTasks.length > 0 && (
-        <ProjectOverviewCard title={`Ждут вас · ${waitingTasks.length}`}>
+      {/* «Ждёт вас»: ожидающие чаты (тап — в чат), задачи с ожиданием и открытые
+          дефекты (тап — в задачу); пусто — короткая строка без карточки-рамки */}
+      {waitingTotal === 0 ? (
+        <div data-testid="overview-all-clear" style={{ padding: '2px 10px', fontSize: FS.sm, color: C.textMuted }}>Всё под контролем</div>
+      ) : (
+        <ProjectOverviewCard title={`Ждёт вас · ${waitingTotal}`}>
+          {waitingChats.map(s => (
+            <ProjectOverviewRow
+              key={s.id}
+              dot={C.warning}
+              title={s.name ?? 'Без названия'}
+              subtitle={s.lastMessage ?? null}
+              badge="ждёт ответа"
+              onClick={() => onOpenChat(s)}
+            />
+          ))}
           {waitingTasks.map(t => (
             <ProjectOverviewRow
               key={t.id}
@@ -4256,19 +4280,32 @@ function ProjectOverviewMobile({ waitingTasks, features, sessions, changesCount,
               onClick={() => onOpenTask(t)}
             />
           ))}
+          {defects.map(t => (
+            <ProjectOverviewRow
+              key={t.id}
+              dot={C.dangerText}
+              title={t.title}
+              badge="дефект"
+              onClick={() => onOpenTask(t)}
+            />
+          ))}
         </ProjectOverviewCard>
       )}
-      {/* Идущие фичи: карточка-кнопка с прогрессом; «Все» — сегмент «Фичи» */}
-      {running.length > 0 && (
-        <ProjectOverviewCard title={`Фичи · ${running.length} ид${running.length === 1 ? 'ёт' : 'ут'}`} more={{ label: 'Все', onClick: () => onSection('features') }}>
-          {running.slice(0, 2).map(f => {
-            const { done, total } = runningProgress(f);
+      {/* Фичи: последние открытые со стадией (словарь bucket — общий с сегментом
+          «Фичи») и прогрессом шагов; тап — страница фичи; «Все» — сегмент «Фичи» */}
+      {recentFeatures.length > 0 && (
+        <ProjectOverviewCard title={`Фичи · ${recentFeatures.length}`} more={{ label: 'Все', onClick: () => onSection('features') }}>
+          {recentFeatures.map(f => {
+            const { done, total } = featureProgress(f);
             return (
               <PressableArea key={f.featureId} onPress={() => onOpenFeature(f.featureId)} style={{
                 display: 'flex', flexDirection: 'column', gap: 6, minHeight: 56, padding: '10px 12px',
                 borderRadius: R.lg, width: '100%', alignItems: 'stretch',
               }}>
-                <span style={{ fontSize: FS.md, color: C.textHeading, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left' }}>{f.title}</span>
+                <span style={{ display: 'flex', alignItems: 'center', gap: SP.sm, minWidth: 0 }}>
+                  <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left', fontSize: FS.md, color: C.textHeading, fontWeight: 600 }}>{f.title}</span>
+                  <span style={{ fontSize: FS.xs, fontWeight: 600, color: BUCKET_COLOR[f.bucket], flexShrink: 0 }}>{BUCKET_WORD[f.bucket]}</span>
+                </span>
                 <ProgressBar value={total ? done / total : 0} style={{ height: 4 }} />
                 <span style={{ fontSize: FS.xs, color: C.textMuted, textAlign: 'left' }}>{done} из {total} {plural(total, 'стадия', 'стадии', 'стадий')}</span>
               </PressableArea>
@@ -4276,17 +4313,15 @@ function ProjectOverviewMobile({ waitingTasks, features, sessions, changesCount,
           })}
         </ProjectOverviewCard>
       )}
-      {/* Недавние чаты: строки 56 (аватар/иконка, имя, время), «Все» → сегмент «Чаты» */}
-      {sessions.length > 0 && (
-        <ProjectOverviewCard title="Недавние чаты" more={{ label: 'Все', onClick: () => onSection('chats') }}>
-          {sessions.map(s => (
-            <ProjectOverviewRow
-              key={s.id}
-              title={s.name ?? 'Без названия'}
-              subtitle={s.lastMessage ?? null}
-              onClick={() => onOpenChat(s)}
-            />
-          ))}
+      {/* Ветка и состояние: только если git-стор уже есть (новых запросов нет);
+          тап — панель «Изменения» */}
+      {branch != null && (
+        <ProjectOverviewCard title="Ветка и состояние">
+          <ProjectOverviewRow
+            title={branch}
+            subtitle={changesCount > 0 ? `${changesCount} ${plural(changesCount, 'файл', 'файла', 'файлов')} не закоммичено` : 'нет незакоммиченных изменений'}
+            onClick={() => onPanel('changes')}
+          />
         </ProjectOverviewCard>
       )}
       {/* Панели проекта: строки 48 — Изменения (N), Файлы, Документы, История решений.

@@ -192,6 +192,44 @@ export function sortChatsFlat(chats: Session[], sortOrder: ChatSortOrder = 'newe
   });
 }
 
+// === Режим «По проектам» мобильного хаба ===
+// Группа чатов одного проекта: key — projectId ('' — чаты вне проекта), title — имя
+// проекта с wire (Session.projectName, вычисляет бэк). Группировка идёт по projectId,
+// а не по имени: два разных проекта с одинаковым названием остаются разными группами.
+export interface ProjectChatGroup {
+  key: string;
+  title: string;
+  chats: Session[];
+}
+
+export const NO_PROJECT_GROUP_TITLE = 'Без проекта';
+
+// Группы по проектам: проекты — по алфавиту (ru), «Без проекта» всегда последней.
+// Внутри группы — sortChatsFlat (закреплённые первыми, затем по sortOrder), как в
+// плоском списке. Пустых групп нет по построению: группы собираются из входа, а
+// вход — уже видимое под фильтрами множество (пустой проект сюда не попадает).
+export function groupChatsByProject(chats: Session[], sortOrder: ChatSortOrder = 'newest'): ProjectChatGroup[] {
+  const byKey = new Map<string, Session[]>();
+  for (const c of chats) {
+    const key = c.projectId ?? '';
+    const bucket = byKey.get(key);
+    if (bucket) bucket.push(c); else byKey.set(key, [c]);
+  }
+  const groups: ProjectChatGroup[] = [];
+  for (const [key, items] of byKey) {
+    groups.push({
+      key,
+      title: key ? (items[0].projectName ?? NO_PROJECT_GROUP_TITLE) : NO_PROJECT_GROUP_TITLE,
+      chats: sortChatsFlat(items, sortOrder),
+    });
+  }
+  // Проекты — по названию, внепроектные — в самом конце.
+  return groups.sort((a, b) => {
+    if (a.key === '' || b.key === '') return a.key === b.key ? 0 : a.key === '' ? 1 : -1;
+    return a.title.localeCompare(b.title, 'ru');
+  });
+}
+
 // === Режим «Фичи» (фасет «Фичи») ===
 
 // Секция режима «Фичи»: feature — строка фичи из индекса, null — хвост «Без фичи».
@@ -950,16 +988,20 @@ export const KEY_SESSION_TOOLTIP = 'Здесь управляют фичей: з
 // (контракт «Контракт индекса фич — утверждён (Александр, 18.10)»), фронт только
 // раскладывает их в быстрое действие и стопку аватаров — не вычисляет сам.
 
-// Быстрое действие плашки (макет .qa, «Общее: два действия у плашки»): «Ответить» /
-// «К мержу» / «Ключевой чат». Чистая функция по attention.kind, chips, keySessionId:
-//   closed (chip)          → null (действие живёт на странице фичи, не в списке);
-//   attention.kind 'merge' → 'К мержу';
-//   attention.kind 'wait'  → 'Ответить';
-//   иначе (идёт/стоит)      → 'Ключевой чат' (только если ключевой чат найден), иначе null.
-export function featureQuickAction(f: FeatureIndexFeature): string | null {
+// Вид быстрого действия плашки (макет .qa, «Общее: два действия у плашки»):
+//   'merge' — «К мержу» (действие мержа живёт на странице фичи);
+//   'wait'  — «Ответить» (ответ даётся в ключевом чате);
+//   'key'   — «Ключевой чат» (открыть ключевой чат фичи).
+// Чистая функция по chips/keySessionId/state:
+//   closed (chip) → null (действие живёт на странице фичи, не в списке);
+//   иначе         — вид по состоянию, 'key' только если ключевой чат найден.
+// Подпись кнопки — featureQuickAction ниже (вид → слово); компоненту нужен именно
+// вид: от него зависит КУДА ведёт клик (страница фичи или ключевой чат).
+export type FeatureQuickActionKind = 'merge' | 'wait' | 'key';
+export function featureQuickActionKind(f: FeatureIndexFeature): FeatureQuickActionKind | null {
   if (f.chips.includes('closed')) return null;
-  // Источник правды — f.state (бэк Б1a/Б1b): merge_pending → «К мержу», waiting → «Ответить»,
-  // merging/running → «Ключевой чат». Без state (старые данные/кеш) — запасной путь
+  // Источник правды — f.state (бэк Б1a/Б1b): merge_pending → 'merge', waiting → 'wait',
+  // merging/running → 'key'. Без state (старые данные/кеш) — запасной путь
   // по attention.kind, чтобы существующие тесты не упали.
   let kind: 'merge' | 'wait' | null = null;
   if (f.state) {
@@ -969,9 +1011,19 @@ export function featureQuickAction(f: FeatureIndexFeature): string | null {
     if (f.attention.kind === 'merge') kind = 'merge';
     else if (f.attention.kind === 'wait') kind = 'wait';
   }
+  if (kind === 'merge') return 'merge';
+  if (kind === 'wait') return 'wait';
+  return f.keySessionId ? 'key' : null;
+}
+
+// Подпись быстрого действия (то же правило, что у вида): «Ответить» / «К мержу» /
+// «Ключевой чат» или null (действия нет).
+export function featureQuickAction(f: FeatureIndexFeature): string | null {
+  const kind = featureQuickActionKind(f);
   if (kind === 'merge') return 'К мержу';
   if (kind === 'wait') return 'Ответить';
-  return f.keySessionId ? 'Ключевой чат' : null;
+  if (kind === 'key') return 'Ключевой чат';
+  return null;
 }
 
 // Стопка аватаров «кто сейчас» (макет .l2): по nowPersonaIds (волна 2, массив идущих

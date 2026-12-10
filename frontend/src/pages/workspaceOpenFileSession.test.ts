@@ -371,10 +371,14 @@ const cap = vi.hoisted(() => ({
   viewerOnOpenFile: null as ((path: string, anchor?: string) => void) | null,
   featureOnOpenFile: null as ((path: string, opts?: { taskId?: string; branch?: string }) => void) | null,
 }));
-// FeatureCenter — заглушка: отдаёт тесту onOpenFile страницы фичи (handleOpenFileFromFeature)
+// FeatureCenter — заглушка: отдаёт тесту onOpenFile страницы фичи (handleOpenFileFromFeature).
+// BUCKET_COLOR/BUCKET_WORD — словари bucket, которые читает мобильный обзор WorkspacePage:
+// заглушки той же формы (цвет/слово стадии в этих кейсах не предмет проверки)
 vi.mock('../components/feature/FeatureCenter', async () => {
   const { createElement } = await import('react');
   return {
+    BUCKET_COLOR: { attention: '', running: '', merged: '', idle: '', closed: '' },
+    BUCKET_WORD: { attention: '', running: '', merged: '', idle: '', closed: '' },
     FeatureCenter: (props: { onOpenFile?: (path: string, opts?: { taskId?: string; branch?: string }) => void; children?: unknown }) => {
       cap.featureOnOpenFile = props.onOpenFile ?? null;
       return createElement('div', { 'data-testid': 'feature-center-stub' }, props.children as any);

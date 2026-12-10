@@ -162,7 +162,7 @@ const persona = (over: Partial<Persona> = {}): Persona => ({
   ...over,
 } as Persona);
 
-async function mountMobile(opts: { chats?: Session[]; activeId?: string | null; scrollHeader?: ReactNode; groupBy?: string } = {}) {
+async function mountMobile(opts: { chats?: Session[]; activeId?: string | null; scrollHeader?: ReactNode; groupBy?: string; truncated?: boolean } = {}) {
   store.clear();
   // По умолчанию плоский список (groupBy 'none') — строки без группировки по дням
   store.set('cc_chat_filters:global', JSON.stringify({ groupBy: opts.groupBy ?? 'none', sortOrder: 'newest' }));
@@ -176,6 +176,7 @@ async function mountMobile(opts: { chats?: Session[]; activeId?: string | null; 
       onEdited: () => {}, onDeleted: () => {}, onArchive: () => {},
       isMobile: true,
       scrollHeader: opts.scrollHeader,
+      truncated: opts.truncated,
     }));
   });
   return { container, root };
@@ -279,6 +280,22 @@ describe('Р-Р8х: разделитель только между соседя�
     // Мутация «вернуть 'transparent'» тоже краснит: слой перелива подмешался бы
     // к фону холста, и оттенок тинта отличался бы от десктопного (хвосты R-Р8х 2)
     expect(row!.style.background).toBe(C.bgWhite);
+    root.unmount();
+  });
+});
+
+describe('X-Chats-Truncated: пометка «показаны не все чаты»', () => {
+  it('пришёл признак обрезки — пометка есть над списком', async () => {
+    const { container, root } = await mountMobile({ truncated: true });
+    const scroll = findByAttr(container, 'data-testid', 'chats-scroll');
+    expect(findText(scroll!, 'Показаны не все чаты'), 'пометки об обрезке нет').toBeTruthy();
+    root.unmount();
+  });
+
+  it('признака нет — пометки нет (тихо)', async () => {
+    const { container, root } = await mountMobile();
+    const scroll = findByAttr(container, 'data-testid', 'chats-scroll');
+    expect(findText(scroll!, 'Показаны не все чаты')).toBeNull();
     root.unmount();
   });
 });

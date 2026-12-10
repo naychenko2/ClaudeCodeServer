@@ -366,12 +366,9 @@ export function ChatListToolbar({
                 ]}
                 onChange={v => patch({ groupBy: v === 'days' ? 'days' : 'none' })}
               />
+              {/* «Чаты из архива» переехали чипом «Архив» в ряд поиска хаба:
+                  архив — фильтр рядом с поиском, а не строка шторки. */}
               <SheetSec>Показывать</SheetSec>
-              <ViewToggleRow
-                label="Чаты из архива"
-                checked={archivedOnly}
-                onChange={v => patch({ archivedOnly: v })}
-              />
               {onUnreadOnly && (
                 <ViewToggleRow
                   label="Только непрочитанные"

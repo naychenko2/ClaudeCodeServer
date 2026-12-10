@@ -174,10 +174,27 @@ describe('Х1 · Хаб «Чаты»', () => {
     root.unmount();
   });
 
+  it('чип «Архив»: по умолчанию выключен, включённый показывает только архивные', () => {
+    const { container, root } = mountHub([sChat('c1'), sChat('c2', { isArchived: true })]);
+    // Архив выключен по умолчанию: архивный чат в списке не виден, живой — виден
+    expect(textNodes(container).join(' ')).toContain('CL c1');
+    expect(textNodes(container).join(' ')).not.toContain('CL c2');
+    // Чип «Архив» — в ряду поиска: клик включает фильтр
+    const chip = findByText(container, 'SPAN', 'Архив');
+    expect(chip, 'чипа «Архив» нет').not.toBeNull();
+    act(() => { (reactProps(chip) as { onClick: () => void }).onClick(); });
+    // Включённый фильтр показывает ТОЛЬКО архивные
+    expect(textNodes(container).join(' ')).toContain('CL c2');
+    expect(textNodes(container).join(' ')).not.toContain('CL c1');
+    // Повторный клик возвращает обычный список
+    act(() => { (reactProps(chip) as { onClick: () => void }).onClick(); });
+    expect(textNodes(container).join(' ')).toContain('CL c1');
+    expect(textNodes(container).join(' ')).not.toContain('CL c2');
+    root.unmount();
+  });
+
   it('шторка «Вид»: переключатели меняют список сразу, без «Применить»', () => {
     const { container, root } = mountHub([sChat('c1'), sChat('c2', { isArchived: true })]);
-    // Архив выключен по умолчанию: архивный чат в списке не виден
-    expect(textNodes(container).join(' ')).not.toContain('CL c2');
     // Кнопка «Вид» открывает шторку
     const viewBtn = findNodeByAttr(container, 'title', 'Вид списка');
     expect(viewBtn).not.toBeNull();
@@ -188,17 +205,12 @@ describe('Х1 · Хаб «Чаты»', () => {
     expect(sheetText).toContain('Порядок');
     expect(sheetText).toContain('Недавние');
     expect(sheetText).toContain('По дням');
-    expect(sheetText).toContain('Чаты из архива');
     expect(sheetText).toContain('Только непрочитанные');
     expect(sheetText).toContain('Превью последней реплики');
+    // Архив переехал чипом в ряд поиска — в шторке его больше нет (одна точка правды)
+    expect(sheetText).not.toContain('Чаты из архива');
     // Список меняется сразу — кнопки «Применить» в шторке нет
     expect(sheetText).not.toContain('Применить');
-    // Тумблер «Чаты из архива» — архивный чат появляется в списке без промежуточного шага
-    // Цель тумблера (role=switch) переключается кликом — как тап человека
-    const toggle = findNodeByAttr(body, 'aria-label', 'Чаты из архива');
-    expect(toggle).not.toBeNull();
-    act(() => { (reactProps(toggle) as { onClick: () => void }).onClick(); });
-    expect(textNodes(container).join(' ')).toContain('CL c2');
     root.unmount();
   });
 });

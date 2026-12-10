@@ -4,13 +4,14 @@
 //   • шторка содержит ровно 4 пути; «Под ключ по типу» неактивна с подписью «Скоро»
 //     (эндпоинт В2 не реализован — строка показана как в макете, но не кликабельна).
 // Окружение — fake-DOM mount (приём ProjectModelsMobile.test.tsx): шторка — портал на document.body.
-import { readFileSync } from 'node:fs';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   findNodeByAttr, installFakeDom, mount, reactProps, textNodes, uninstallFakeDom,
 } from '../../../components/chat/__tests__/fakeDom';
-import type { Persona, Project, Task } from '../../../types';
+import type { Persona, Project, Session, Task } from '../../../types';
+import type { FeatureIndexFeature } from '../../../types/featureIndex';
+import { reloadTasks } from '../../../lib/tasks';
 import { setAllSubsystems, SUBSYSTEMS } from '../../../lib/subsystems';
 import { resetGitState } from '../../../lib/git';
 
@@ -21,6 +22,8 @@ const branchesMock = vi.hoisted(() => vi.fn());
 const statusMock = vi.hoisted(() => vi.fn());
 const mockSessions = vi.hoisted(() => [] as unknown[]);
 const mockTasks = vi.hoisted(() => [] as unknown[]);
+// Срез индекса фич для кейсов обзора (состав блоков): тот же приём, что mockTasks
+const mockFeatures = vi.hoisted(() => [] as unknown[]);
 // Мок api — Proxy-набор как у WorkspacePage.sheetNav.test: неизвестные ручка/неймспейс
 // возвращают безопасный Promise.resolve(null), переопределённые — тестовые.
 // makeDefault/applyPreset (кейсы В4 выше) сохранены.
@@ -50,7 +53,7 @@ vi.mock('../../../lib/api', async (importOriginal) => {
       if (prop === 'tasks') return ns({
         listAll: () => Promise.resolve(mockTasks),
         boardColumns: () => Promise.resolve(null),
-        featuresIndex: () => Promise.resolve({ features: [], chats: {} }),
+        featuresIndex: () => Promise.resolve({ features: mockFeatures, chats: {} }),
         getFeature: () => Promise.resolve(null),
       });
       if (prop === 'projects') return ns({ list: () => Promise.resolve([]), get: () => Promise.resolve(null), applyPreset, backgroundTileUrl: () => '' });
@@ -386,93 +389,39 @@ describe('В4 · Карточка проекта (сегмент П1)', () => {
   });
 });
 
-// Дефект 394a6914: готовая карточка «Руководитель готов» не закрывалась —
-// «Позже» в готовом состоянии не было, dismissed не участвовал в showReady.
-// Сторож: готовая карточка гаснет «Позже» (мобилка и десктоп) и не возвращается
-// после ремоунта (reload читает тот же ключ localStorage).
-describe('Дефект 394a6914 · «Позже» на готовой карточке', () => {
-  it('«Позже» гасит готовую карточку сразу и после ремоунта (мобилка и десктоп)', async () => {
+// Решение Андрея 10.12: финальная карточка «Руководитель готов» не показывается
+// НИКОГДА — подсказку о готовности оставляет только строка «Проект готов к работе»
+// (IntroDoneStrip). Старый дефект 394a6914 (готовая карточка не закрывалась «Позже»)
+// утратил смысл — карточки больше нет; кейсы переписаны сторожем на её возвращение.
+describe('Решение 10.12 · карточка «Руководитель готов» не показывается', () => {
+  // Сторож: при назначенном руководителе LeadCard молчит при любом introState
+  // и presetKey, в обеих раскладках. Мутация «вернуть ветку showReady» красит кейс
+  it('руководитель есть — карточка молчит при любом introState и presetKey (мобилка и десктоп)', async () => {
     for (const isMobile of [true, false]) {
-      const { container, root } = mount(
-        <LeadCard projectId="p1" projectOwnerId="u1" defaultPersonaId="pa" presetKey="docs" isMobile={isMobile} onOpenChat={() => {}} />,
-      );
-      await flush();
-      expect(textNodes(container).join(' '), `карточка «Руководитель готов» не отрисована (isMobile=${isMobile})`)
-        .toContain('Руководитель готов');
-      // В готовом состоянии есть обе кнопки
-      const later = findByText(container, 'BUTTON', 'Позже');
-      expect(later, `кнопка «Позже» не найдена (isMobile=${isMobile})`).toBeTruthy();
-      click(later as Node);
-      await flush();
-      // Прежний ключ записан — тот же, что у ветки «нет руководителя»
-      expect(store.get('cc_project_intro_dismissed:p1'), `ключ не записан (isMobile=${isMobile})`).toBe('1');
-      // Карточка спрятана сразу
-      expect(textNodes(container).join(' '), `карточка не спряталась после «Позже» (isMobile=${isMobile})`)
-        .not.toContain('Руководитель готов');
-      // Ремоунт (reload) — не возвращается: состояние читается из localStorage при монтировании
-      root.unmount();
-      const remounted = mount(
-        <LeadCard projectId="p1" projectOwnerId="u1" defaultPersonaId="pa" presetKey="docs" isMobile={isMobile} onOpenChat={() => {}} />,
-      );
-      await flush();
-      expect(textNodes(remounted.container).join(' '), `после reload карточка вернулась (isMobile=${isMobile})`)
-        .not.toContain('Руководитель готов');
-      remounted.root.unmount();
-      store.clear();
+      for (const introState of [null, 'done', 'declined']) {
+        for (const presetKey of ['docs', 'pending', 'none']) {
+          const { container } = mount(
+            <LeadCard projectId="p1" projectOwnerId="u1" defaultPersonaId="pa" presetKey={presetKey} introState={introState} isMobile={isMobile} />,
+          );
+          await flush();
+          const text = textNodes(container).join(' ');
+          const ctx = `isMobile=${isMobile}, introState=${introState}, presetKey=${presetKey}`;
+          // Карточка молчит ЦЕЛИКОМ: ни заголовка, ни кнопок (в т.ч. «Открыть чат»)
+          expect(text, `карточка с руководителем отрисована (${ctx})`).toBe('');
+        }
+      }
     }
   });
 
-  // Разведение с баннером ProjectIntroCard не сломано: dismissed гасит обе ветки,
-  // а не только «нет руководителя» — при готовом состоянии карточка молчит, слот
-  // остаётся за баннером знакомства.
-  it('dismissed не поднимает готовую карточку в слот баннера (introState=done)', async () => {
+  // Разведение с баннером ProjectIntroCard не сломано: dismissed не поднимает
+  // карточку с руководителем в слот баннера — слот остаётся за баннером знакомства.
+  it('dismissed не поднимает карточку с руководителем в слот баннера (introState=done)', async () => {
     store.set('cc_project_intro_dismissed:p1', '1');
     const { container } = mount(
       <LeadCard projectId="p1" projectOwnerId="u1" defaultPersonaId="pa" presetKey="docs" introState="done" isMobile />,
     );
     await flush();
     expect(textNodes(container).join(' ')).toBe('');
-  });
-});
-
-// В4д (R-В4 major 1): «Открыть чат» руководителя действительно открывает чат.
-// Дефект прошлого круга: WorkspacePage не передавал onOpenChat ни в одно из двух
-// мест карточки — кнопка финала рендерилась с onClick=undefined, т. е. была
-// кликабельной, но бездействия («Руководитель готов» → «Открыть чат» → ничего).
-// Слияние с master: финальная карточка живёт в LeadCard (ProjectIntroCard — баннер
-// знакомства master); проводка onOpenChat — там же, где и раньше, в WorkspacePage.
-describe('В4д · проводка «Открыть чат» (R-В4 major 1)', () => {
-  it('финальная карточка: клик «Открыть чат» зовёт onOpenChat (мобиль и десктоп)', async () => {
-    // Обе раскладки: кнопка финала рендерится в мобильной карточке и в десктопной полосе.
-    // presetKey='docs' — каркас разложен, баннер master этот слот не занимает
-    for (const isMobile of [true, false]) {
-      const onOpenChat = vi.fn();
-      const { root, container } = mount(
-        <LeadCard projectId="p1" projectOwnerId="u1" defaultPersonaId="pa" presetKey="docs" isMobile={isMobile} onOpenChat={onOpenChat} />,
-      );
-      await flush();
-      expect(textNodes(container).join(' '), `карточка «Руководитель готов» не отрисована (isMobile=${isMobile})`)
-        .toContain('Руководитель готов');
-      const open = findByText(container, 'BUTTON', 'Открыть чат');
-      expect(open, `кнопка «Открыть чат» не найдена (isMobile=${isMobile})`).toBeTruthy();
-      click(open as Node);
-      expect(onOpenChat, `onOpenChat не вызван (isMobile=${isMobile})`).toHaveBeenCalledTimes(1);
-      root.unmount();
-    }
-  });
-
-  // Сторож проводки в воркспейсе — проверка по коду (критерий c1): каждое
-  // использование <LeadCard в WorkspacePage обязано передавать onOpenChat.
-  // Мутация «убрать onOpenChat из WorkspacePage» красит этот кейс
-  it('WorkspacePage передаёт onOpenChat во все места LeadCard', () => {
-    const src = readFileSync(new URL('../../../pages/WorkspacePage.tsx', import.meta.url), 'utf8');
-    const usages = src.split('<LeadCard').slice(1);
-    expect(usages.length, 'в WorkspacePage не найдено ни одного <LeadCard').toBeGreaterThanOrEqual(2);
-    usages.forEach((u, i) => {
-      // Тело элемента — от тега до закрывающего '/>' (оба места самозакрывающиеся)
-      const tag = u.slice(0, u.indexOf('/>') + 2);
-      expect(tag, `использование LeadCard №${i + 1} не передаёт onOpenChat`).toContain('onOpenChat');
-    });
   });
 });
 
@@ -499,7 +448,7 @@ const projectIntro: Project = {
   createdAt: '', updatedAt: '',
 } as Project;
 
-// Задача со стопом исполнителя — карточка «Ждут вас» в обзоре
+// Задача со стопом исполнителя — карточка «Ждёт вас» в обзоре
 const taskWaiting: Task = {
   id: 'taskW', title: 'Ждёт человека', projectId: 'p1i', status: 'todo', priority: 'medium',
   assignee: 'me', labels: [], subtasks: [], linkedFiles: [], acceptance: [],
@@ -507,11 +456,64 @@ const taskWaiting: Task = {
   createdAt: '', updatedAt: '',
 } as Task;
 
-// Полный состав активных подсистем (тот же, что у sheetNav.test): «Ждут вас» и
+// ── Фикстуры кейсов состава блоков обзора (проба задачи «Обзор проекта») ──
+// Проект с молчащим онбордингом (introState='done') — в обзор попадают только блоки
+const projectOverview: Project = {
+  id: 'p1o', name: 'Проект Обзора', rootPath: '/projects/an/p1o',
+  ownerId: 'u1', introState: 'done', presetKey: 'docs', defaultPersonaId: null,
+  createdAt: '', updatedAt: '',
+} as Project;
+// Второй проект — для кейса пустого обзора: стор индекса фич module-level и кэширует
+// срез по проекту, свежий ключ исключает гонку «кэш первой проверки → перезапрос»
+const projectOverview2: Project = {
+  id: 'p1p', name: 'Проект Пустого Обзора', rootPath: '/projects/an/p1p',
+  ownerId: 'u1', introState: 'done', presetKey: 'docs', defaultPersonaId: null,
+  createdAt: '', updatedAt: '',
+} as Project;
+
+// Задача, ждущая человека (тот же предикат «Ждёт вас», что у taskWaiting)
+const taskWaitO: Task = { ...taskWaiting, id: 'taskW2', projectId: 'p1o' };
+// Открытый дефект — третий источник блока «Ждёт вас»
+const defectOpen: Task = {
+  id: 'defectD', title: 'Дефект: вход не работает', projectId: 'p1o', status: 'todo', priority: 'high',
+  kind: 'defect', assignee: 'me', labels: [], subtasks: [], linkedFiles: [], acceptance: [],
+  createdAt: '', updatedAt: '',
+} as Task;
+// Дефект с терминальным отказом исполнителя: бэк ставит ожидание любой задаче без
+// фильтра по kind (MarkExecutorStopped / tasks_update awaitingHuman) — проба дедупа
+// «Ждёт вас» (хвост ревью 4bf29dbf): в блоке дефект должен быть РОВНО ОДИН раз
+const defectStopped: Task = {
+  ...defectOpen, id: 'defectS', title: 'Дефект со стопом исполнителя',
+  executorStoppedAt: '2026-12-01T00:00:00Z', executorStopReason: 'исполнитель встал',
+} as Task;
+// Чат, где ассистент ждёт ответа человека (status 'waiting' — предикат ChatList)
+const chatWaitingO: Session = {
+  id: 'sWaitO', name: 'Чат ждёт ответа', status: 'waiting', projectId: 'p1o',
+  messageCount: 2, lastMessage: 'жду вашего решения', createdAt: '', updatedAt: '',
+} as Session;
+// Обычный активный чат — в обзор не должен попасть (список чатов убран)
+const chatActiveO: Session = {
+  id: 'sActO', name: 'Обычный чат', status: 'active', projectId: 'p1o',
+  messageCount: 1, createdAt: '', updatedAt: '',
+} as Session;
+// Строка индекса: открытая идущая фича со стадией и рельсом
+const featureOpen = {
+  featureId: 'fO', title: 'Фича: обзор', projectId: 'p1o', bucket: 'running', state: 'running',
+  attention: null,
+  rail: [
+    { key: 'cut', state: 'done', tone: null },
+    { key: 'plan', state: 'active', tone: 'run' },
+  ],
+  chips: ['running'], stepsAccepted: 1, stepsTotal: 8, loops: 0, now0: null,
+  lastActivityAt: '2026-12-09T00:00:00Z', summary: null,
+  keySessionId: null, keyArchived: false, keyProjectId: null,
+} as unknown as FeatureIndexFeature;
+
+// Полный состав активных подсистем (тот же, что у sheetNav.test): «Ждёт вас» и
 // строки «Панели проекта» видны
 const SUBSET = [SUBSYSTEMS.tasks, SUBSYSTEMS.git, SUBSYSTEMS.dossiers, SUBSYSTEMS.projectServices, SUBSYSTEMS.knowledge, SUBSYSTEMS.notes];
 
-// Текстовый узел, содержащий подстроку (заголовок карточки «Ждут вас · N»)
+// Текстовый узел, содержащий подстроку (заголовок карточки «Ждёт вас · N»)
 function findText(root: Node, substr: string): Node | null {
   let hit: Node | null = null;
   const walk = (x: Node) => {
@@ -580,6 +582,7 @@ describe('Р-6/Р-7 · Обзор проекта: ветка в шапке, ка
     mockSessions.length = 0;
     mockTasks.length = 0;
     mockTasks.push(taskWaiting);
+    mockFeatures.length = 0;
     setAllSubsystems(SUBSET);
     // Git-стор module-level: записали проекты прошлых кейсов — чистим
     resetGitState();
@@ -725,8 +728,8 @@ describe('Р-6/Р-7 · Обзор проекта: ветка в шапке, ка
       expect(scroll, 'scroll-контейнер обзора не найден').not.toBeNull();
       const intro = findNodeByAttr(scroll, 'data-testid', 'intro-primary');
       expect(intro, 'карточки онбординга внутри обзора нет').not.toBeNull();
-      const waiting = findText(scroll, 'Ждут вас');
-      expect(waiting, 'карточки «Ждут вас» в обзоре нет').not.toBeNull();
+      const waiting = findText(scroll, 'Ждёт вас');
+      expect(waiting, 'карточки «Ждёт вас» в обзоре нет').not.toBeNull();
       // Первый элемент-ребёнок scroll-контейнера — первый блок обзора; кнопка
       // «Настроить подробнее» (intro-primary) обязана лежать внутри него.
       // Мутация «{intro} второй позицией» (перенос после «Ждут вас») → первый
@@ -734,6 +737,100 @@ describe('Р-6/Р-7 · Обзор проекта: ветка в шапке, ка
       const firstBlock = scroll.children[0];
       expect(firstBlock, 'scroll-контейнер обзора пуст — первого блока нет').toBeTruthy();
       expect(firstBlock.contains(intro), 'карточка онбординга — не первый блок обзора (макет pstart)').toBe(true);
+    } finally { root.unmount(); }
+  });
+
+  // ── Проба задачи «Обзор проекта»: состав блоков мобильного обзора ──
+  // Стор задач module-level и идемпотентен (ensureTasksLoaded не перезагружает):
+  // перед маунтом канонизируем его reloadTasks под нужные моки.
+  it('обзор: «Ждёт вас» (чат, задача, дефект), фичи и ветка есть — списка недавних чатов нет', async () => {
+    mockSessions.length = 0;
+    mockSessions.push(chatWaitingO, chatActiveO);
+    mockTasks.length = 0;
+    mockTasks.push(taskWaitO, defectOpen);
+    mockFeatures.length = 0;
+    mockFeatures.push(featureOpen);
+    branchesMock.mockResolvedValue([{ name: 'feat/overview', current: true }]);
+    await act(async () => { await reloadTasks(); });
+    const { root, container } = await mountProject(projectOverview);
+    try {
+      await flush();
+      const scroll = findNodeByAttr(container, 'data-testid', 'project-overview-scroll');
+      expect(scroll, 'scroll-контейнер обзора не найден').not.toBeNull();
+      const text = textNodes(scroll).join(' ');
+      // «Ждёт вас»: все три источника — в одном блоке
+      expect(text, 'блок «Ждёт вас» не отрисован').toContain('Ждёт вас');
+      expect(text, 'ожидающий чат не в блоке «Ждёт вас»').toContain('Чат ждёт ответа');
+      expect(text, 'задача с ожиданием не в блоке «Ждёт вас»').toContain('Ждёт человека');
+      expect(text, 'открытый дефект не в блоке «Ждёт вас»').toContain('Дефект: вход не работает');
+      // Фичи: заголовок и слово стадии (словарь bucket — общий с сегментом «Фичи»)
+      expect(text, 'карточка фич не в обзоре').toContain('Фича: обзор');
+      expect(text, 'стадия фичи не подписана').toContain('идёт');
+      // Ветка и состояние: имя ветки из стора git
+      expect(text, 'блок «Ветка и состояние» не отрисован').toContain('Ветка и состояние');
+      expect(text, 'текущая ветка не показана').toContain('feat/overview');
+      // Панели — блок, который рисуется всегда
+      expect(text).toContain('Панели проекта');
+      // ПРОБА: списка недавних чатов в обзоре нет. Мутация «вернуть список чатов»
+      // (карточка «Недавние чаты» с топ-2 по updatedAt) → первый ассерт краснеет.
+      expect(text, 'список недавних чатов вернулся в обзор').not.toContain('Недавние чаты');
+      // Обычный (не ожидающий) чат в обзор не просачивается
+      expect(text, 'обычный чат просочился в обзор').not.toContain('Обычный чат');
+    } finally { root.unmount(); }
+  });
+
+  it('обзор: пусто — строка «Всё под контролем», пустых карточек нет', async () => {
+    // Только активный чат: ни ожидающих чатов, ни задач, ни дефектов, ни фич
+    mockSessions.length = 0;
+    mockSessions.push(chatActiveO);
+    mockTasks.length = 0;
+    mockFeatures.length = 0;
+    branchesMock.mockResolvedValue([]);
+    await act(async () => { await reloadTasks(); });
+    const { root, container } = await mountProject(projectOverview2);
+    try {
+      await flush();
+      const scroll = findNodeByAttr(container, 'data-testid', 'project-overview-scroll');
+      expect(scroll, 'scroll-контейнер обзора не найден').not.toBeNull();
+      const text = textNodes(scroll).join(' ');
+      // Пустое состояние «Ждёт вас» — короткая строка, не карточка-рамка
+      expect(text, 'строка «Всё под контролем» не показана при пустоте').toContain('Всё под контролем');
+      expect(text, 'карточка «Ждёт вас» появилась при пустоте').not.toContain('Ждёт вас');
+      // Пустые блоки скрыты: фич и ветки нет (ветка — пустой список стора)
+      expect(text, 'карточка фич появилась при пустоте').not.toContain('Фичи ·');
+      expect(text, 'блок ветки появился без ветки').not.toContain('Ветка и состояние');
+      // Панели рисуются всегда — единственная постоянная карточка
+      expect(text).toContain('Панели проекта');
+    } finally { root.unmount(); }
+  });
+
+  // Хвост ревью 4bf29dbf (major): бэк ставит ожидание любой задаче без фильтра по
+  // kind (MarkExecutorStopped / tasks_update awaitingHuman) — дефект с
+  // executorStoppedAt не должен задваиваться в «Ждёт вас»: один раз, как дефект
+  // (бейдж «дефект»), заголовок считает уникальные. Мутация «снять
+  // kind !== 'defect' из overviewWaitingTasks» → дефект попадает в оба списка:
+  // заголовок «Ждёт вас · 2» и два узла с именем дефекта, кейс краснеет.
+  it('обзор: дефект с executorStoppedAt в «Ждёт вас» ровно один раз (бейдж «дефект»)', async () => {
+    mockSessions.length = 0;
+    mockTasks.length = 0;
+    mockTasks.push(defectStopped);
+    mockFeatures.length = 0;
+    branchesMock.mockResolvedValue([]);
+    await act(async () => { await reloadTasks(); });
+    const { root, container } = await mountProject(projectOverview);
+    try {
+      await flush();
+      const scroll = findNodeByAttr(container, 'data-testid', 'project-overview-scroll');
+      expect(scroll, 'scroll-контейнер обзора не найден').not.toBeNull();
+      const text = textNodes(scroll).join(' ');
+      // Заголовок считает уникальные: один ожидающий элемент — «Ждёт вас · 1»
+      expect(text, 'заголовок «Ждёт вас» насчитал дубль').toContain('Ждёт вас · 1');
+      // Имя дефекта встречается ровно один раз (не в списках ожидания и дефектов сразу)
+      const hits = text.split('Дефект со стопом исполнителя').length - 1;
+      expect(hits, 'дефект задвоился в «Ждёт вас»').toBe(1);
+      // Попал как дефект: бейдж «дефект» есть, бейджа списка ожидания «ждёт вас» нет
+      expect(text, 'дефект без бейджа «дефект»').toContain('дефект');
+      expect(text, 'дефект попал ещё и в список ожидания (бейдж «ждёт вас»)').not.toContain('ждёт вас');
     } finally { root.unmount(); }
   });
 });

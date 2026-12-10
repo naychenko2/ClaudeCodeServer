@@ -90,11 +90,19 @@ export const chatAuxApi = {
 
 // «Чаты вне проекта» (вынесено из lib/api.ts, тем же порядком): тот же тонкий слой.
 
+// Область списка чатов: mine — только вне проекта (прежнее поведение), all — все чаты владельца.
+export type ChatsListScope = 'mine' | 'all';
+
 // Методы домена; lib/api.ts подмешивает их в объект api spread'ом.
 export const chatsApi = {
   // Чаты вне проекта (project-less)
   chats: {
-    list: () => request<Session[]>('/chats'),
+    // scope: 'mine' (по умолчанию — прежнее поведение, только чаты вне проекта) |
+    // 'all' — все чаты владельца, включая проектные (мобильный хаб «По проектам/фичам»).
+    // Адрес при 'mine' не меняется — desktop-кэш и ETag остаются прежними.
+    // onHeaders отдаёт X-Chats-Truncated: список обрезан серверным потолком.
+    list: (scope: ChatsListScope = 'mine', onHeaders?: (h: Headers) => void) =>
+      request<Session[]>(scope === 'all' ? '/chats?scope=all' : '/chats', { onHeaders }),
     // Удалённый поиск по чатам (CS-5): GET /api/chats/search, контракт — search.ts.
     // live: true — фрагменты сообщений не должны попадать в offline-кэш (IndexedDB):
     // сервер отвечает no-store, и подставить под новый запрос прошлую выдачу — соврать.

@@ -53,6 +53,13 @@ internal sealed class SessionJsonConverter(IServiceProvider services) : JsonConv
         var json = (JsonObject)JsonSerializer.SerializeToNode(value, OptionsWithoutSelf(options))!;
         json["parentSessionId"] = SessionTaskLinks.ParentSessionId(value, tasks);
         json["taskDone"] = SessionTaskLinks.IsTaskDone(value, tasks);
+        // Имя проекта — вычисленное поле на границе сериализации (тот же приём, что у связей):
+        // нужно фронту для группировки списков чатов по проектам без второго запроса на проект.
+        // Осиротевший чат (проект удалён) — null; ProjectManager не зарезолвлен (ранняя сборка
+        // опций) — поле пропускается, фронт откатится на прежний вид.
+        if (value.ProjectId is { } projectId
+            && services.GetService(typeof(ProjectManager)) is ProjectManager projectManager)
+            json["projectName"] = projectManager.GetById(projectId)?.Name;
         if (UserState?.ViewFor(value) is { } own)
         {
             json["lastReadAt"] = JsonSerializer.SerializeToNode(own.LastReadAt, OptionsWithoutSelf(options));

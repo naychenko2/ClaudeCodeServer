@@ -1259,6 +1259,14 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
           // Тело открывает страницу фичи (Ф2.3): вход из СПИСКА (fromChat: false) —
           // указатель возврата не пишется (крошка → ключевой чат/список, M3).
           onOpen={() => { if (g.feature) window.dispatchEvent(new CustomEvent('cc-open-feature', { detail: { featureId: g.feature.featureId, fromChatId: activeSessionId, fromChat: false } })); }}
+          // Быстрые действия «Ответить»/«Ключевой чат» ведут в ключевой чат: чат в срезе —
+          // путь тапа по чату (onSelect), вне среза (архив/чужой проект) — openChatById
+          // (та же точка, что у строки-ссылки К1; чат пропал — тост шлёт сам openChatById).
+          onOpenKeyChat={(sessionId) => {
+            const s = g.sessions.find(x => x.id === sessionId);
+            if (s) onSelect(s);
+            else void openChatById(sessionId);
+          }}
           isMobile={isMobile}
           // «Кто · сколько» в статусе: персона-исполнитель (attention.personaId) + «сейчас»
           personaName={personaNameOf(g.feature)}

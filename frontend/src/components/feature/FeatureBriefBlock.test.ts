@@ -36,6 +36,7 @@ import { featureRunStatusTag } from './FeatureStatusTag';
 import { stageLabel } from './FeatureStatsBits';
 import { formatDuration } from '../../lib/chatGroups';
 import { C, FONT } from '../../lib/design';
+import { TRACKER_UNIT_MAX } from '../chat/feature/FeatureTrackerBar';
 import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, textNodes, reactProps } from '../chat/__tests__/fakeDom';
 import type { FeatureBriefBlockProps } from './FeatureBriefBlock';
 import type { FeatureBrief, FeatureBriefActive, FeatureBriefKind } from '../../lib/featurePage';
@@ -234,15 +235,17 @@ describe('«Готовность | Срок»', () => {
 
   // Корзины трекера: 26 + 13 + 59 = 98 (сумма сегментов полосы = total); «в работе» пуста.
   const SP98 = { planState: 'cut' as const, total: 98, accepted: 26, review: 13, work: 0, notCreated: 59, withdrawn: 0, unlinkedReworks: 0 };
-  const segFlex = (c: ReturnType<typeof render>['c'], key: string): number | null => {
+  // Ширина сегмента = count × единица (полоса задач, не кромка-доля). В node контейнер
+  // не измерен, поэтому единица = потолок: сегмент пиксельно пропорционален числу корзины.
+  const segWidth = (c: ReturnType<typeof render>['c'], key: string): number | null => {
     const n = findNodeByAttr(c, 'data-testid', `feature-bar-${key}`);
-    return n ? (reactProps(n)!.style as Record<string, number>).flex : null;
+    return n ? parseFloat(String((reactProps(n)!.style as Record<string, unknown>).width)) : null;
   };
 
-  it('полоса трекера (Ш5): сумма сегментов = stepProgress.total, пустые корзины скрыты, inMaster в сумму не входит', () => {
+  it('полоса трекера (Ш5): сумма сегментов = stepProgress.total × единица, пустые корзины скрыты, inMaster в сумму не входит', () => {
     const { c } = render({ brief: brief(), stepProgress: SP98, inMaster: 4, nameOf });
-    const sum = ['accepted', 'review', 'work', 'notCreated'].reduce((a, k) => a + (segFlex(c, k) ?? 0), 0);
-    expect(sum).toBe(SP98.total);
+    const sum = ['accepted', 'review', 'work', 'notCreated'].reduce((a, k) => a + (segWidth(c, k) ?? 0), 0);
+    expect(sum).toBe(SP98.total * TRACKER_UNIT_MAX);
     expect(findNodeByAttr(c, 'data-testid', 'feature-bar-work'), 'пустая корзина скрыта').toBeNull();
     expect(findNodeByAttr(c, 'data-testid', 'brief-legend-work'), 'пустая корзина скрыта в легенде').toBeNull();
     expect(joined(c, 'brief-legend-accepted')).toBe('26 принято');
@@ -257,7 +260,7 @@ describe('«Готовность | Срок»', () => {
     const { c } = render({ brief: brief({ note: note({ inProgress: 3 }) }), stepProgress: SP98, nameOf });
     // Подпись и полоса — один источник (stepProgress): 26 из 98 → 27 %, не 2 из 5 → 40 % из brief.done.
     expect(joined(c, 'brief-ready-caption')).toBe('26 из 98 шагов · 27 %');
-    expect(segFlex(c, 'accepted')).toBe(26);
+    expect(segWidth(c, 'accepted')).toBe(26 * TRACKER_UNIT_MAX);
   });
 
   it('без stepProgress (старые ответы) полосы и легенды нет, подпись остаётся', () => {

@@ -1704,9 +1704,9 @@ export class NoteConflictError extends Error {
 // bytes сохранённой записи (запись без этого поля — без веса, колбэк не зовётся).
 // Второй меры не заводим: оценка вызывающего и учёт кэша обязаны сходиться.
 // Для бинарного ответа ('blob') колбэк не зовётся: меры текста у него нет.
-export async function request<T>(url: string, options?: RequestInit & { timeoutMs?: number; parse?: 'json'; live?: boolean; chatScope?: string; etagRef?: EtagRef; onBytes?: (n: number) => void }): Promise<T>;
-export async function request(url: string, options: RequestInit & { timeoutMs?: number; parse: 'blob'; live?: boolean; chatScope?: string; onBytes?: (n: number) => void }): Promise<Blob>;
-export async function request<T>(url: string, options?: RequestInit & { timeoutMs?: number; parse?: 'json' | 'blob'; live?: boolean; chatScope?: string; etagRef?: EtagRef; onBytes?: (n: number) => void }): Promise<T | Blob> {
+export async function request<T>(url: string, options?: RequestInit & { timeoutMs?: number; parse?: 'json'; live?: boolean; chatScope?: string; etagRef?: EtagRef; onHeaders?: (h: Headers) => void; onBytes?: (n: number) => void }): Promise<T>;
+export async function request(url: string, options: RequestInit & { timeoutMs?: number; parse: 'blob'; live?: boolean; chatScope?: string; onHeaders?: (h: Headers) => void; onBytes?: (n: number) => void }): Promise<Blob>;
+export async function request<T>(url: string, options?: RequestInit & { timeoutMs?: number; parse?: 'json' | 'blob'; live?: boolean; chatScope?: string; etagRef?: EtagRef; onHeaders?: (h: Headers) => void; onBytes?: (n: number) => void }): Promise<T | Blob> {
   const method = (options?.method ?? 'GET').toUpperCase();
   const isGet = method === 'GET';
 
@@ -1721,7 +1721,7 @@ export async function request<T>(url: string, options?: RequestInit & { timeoutM
   // AbortController для таймаута: если сеть «зависла» (пакеты идут, но ответа нет),
   // мы не ждём браузерного TCP-таймаута (может быть минуты).
   // timeoutMs — оверрайд для заведомо долгих запросов (AI-генерация и т.п.)
-  const { timeoutMs, parse, live, chatScope, onBytes, signal: callerSignal, etagRef, ...fetchOptions } = options ?? {};
+  const { timeoutMs, parse, live, chatScope, onBytes, onHeaders, signal: callerSignal, etagRef, ...fetchOptions } = options ?? {};
   // Кэшируем и достаём из кэша только те GET, которым это на пользу (см. комментарий к live)
   const useOfflineCache = isGet && !live;
   // Условный GET: тег до fetch — из памяти вкладки или (первый GET вкладки) из
@@ -1781,6 +1781,9 @@ export async function request<T>(url: string, options?: RequestInit & { timeoutM
         // LRU-touch пассивной записи: 304 применил её данные — продлеваем жизнь записи,
         // иначе офлайн-вытеснение снесёт живую запись и офлайн-фолбэк потеряет данные.
         void passiveRead(url, chatScope).catch(() => {});
+        // Заголовки 304 — тоже ответ сервера: служебные маркеры (X-Chats-Truncated)
+        // на нём приходят так же, как на 200.
+        onHeaders?.(res.headers);
         return hit.data as T;
       }
       // 304 без нашей кэш-записи — тело неоткуда взять (наш If-None-Match не ушёл:
@@ -1821,6 +1824,9 @@ export async function request<T>(url: string, options?: RequestInit & { timeoutM
       httpErr.body = err;
       throw httpErr;
     }
+
+    // Заголовки успешного ответа — вызывающему (служебные маркеры, которых нет в теле)
+    onHeaders?.(res.headers);
 
     // Успешный ответ: ETag вызывающему, если он просил (K8 — сохранение файла по If-Match).
     // Только по сетевому ответу: офлайн-доставка из кэша идёт ниже по своей ветке, тега в ней нет.

@@ -13,9 +13,13 @@ import { parseHTML } from 'linkedom';
 import type { Project, FileEntry } from '../../types';
 
 const { window: win, document: doc } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+// pointer:coarse управляется по тесту: гейт фокуса поиска (useListAutoFocus) читает
+// ровно этот запрос, остальные media-запросы остаются не-матчащимися
+const media = { coarse: false };
 Object.assign(win, {
-  matchMedia: () => ({
-    matches: false, addEventListener: () => {}, removeEventListener: () => {},
+  matchMedia: (q: string) => ({
+    matches: q === '(pointer: coarse)' ? media.coarse : false,
+    addEventListener: () => {}, removeEventListener: () => {},
     addListener: () => {}, removeListener: () => {},
   }),
   // linkedom-окно без location: пустое состояние корня читает window.location.origin
@@ -32,6 +36,15 @@ vi.stubGlobal('CustomEvent', win.CustomEvent);
 vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
 vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+// linkedom-овский focus() только диспатчит событие и activeElement не двигает:
+// для пробы фокуса прототип ведёт себя как настоящий DOM — focus() запоминает
+// элемент, document.activeElement его читает
+let focusedEl: unknown = null;
+(win.HTMLElement.prototype as unknown as { focus: () => void }).focus = function (this: unknown) {
+  focusedEl = this;
+};
+Object.defineProperty(doc, 'activeElement', { get: () => focusedEl, configurable: true });
 
 // Отложенные ответы api.files.list: порядок вызовов и разрешение — вручную,
 // чтобы устроить гонку «ответ первой папки приехал позже»
@@ -81,8 +94,16 @@ vi.mock('../CapabilityGate', () => ({ CapabilityUnavailable: () => null }));
 vi.mock('../ui', () => ({
   Modal: () => null,
   ModalActions: () => null,
-  TextField: (p: { value: string; placeholder?: string }) =>
-    createElement('input', { value: p.value, placeholder: p.placeholder, onChange: () => {}, 'data-testid': 'search-field' }),
+  // autoFocus прокидывается в DOM-атрибут data-autofocus: клиентский React его не
+  // пишет (фокус ставит вызовом focus()), а проба фокуса ниже читает activeElement —
+  // атрибут страхует, что тест проверяет именно проп вызывающей стороны
+  TextField: (p: { value: string; placeholder?: string; autoFocus?: boolean }) =>
+    createElement('input', {
+      value: p.value, placeholder: p.placeholder, onChange: () => {},
+      autoFocus: !!p.autoFocus,
+      'data-autofocus': p.autoFocus ? 'true' : 'false',
+      'data-testid': 'search-field',
+    }),
   // isMobile прокидывается в data-атрибут: реальный IconButton по нему берёт
   // бокс max(размер, TB.iconHitMobile=40) (ui/IconButton.tsx:85) — так тест
   // проверяет, что вызывающая сторона просит тач-цель 40
@@ -208,5 +229,30 @@ describe('Р-5: заголовок, крошка, строка 56', () => {
     expect(st).not.toContain('white-space:normal');
     // Полное имя — в title
     expect(nameSpan!.getAttribute('title')).toBe(longName);
+  });
+});
+
+// Задача 9eba1cef: на мобиле поиск не забирает фокус при открытии панели —
+// клавиатура не выезжает сама, поле доступно по тапу. Мутация «вернуть autoFocus»
+// (безусловный autoFocus на поле поиска) краснит этот тест.
+describe('фокус поиска на мобиле', () => {
+  afterEach(() => { media.coarse = false; focusedEl = null; });
+
+  it('при открытии панели на touch-устройстве поле поиска фокус не забирает', async () => {
+    media.coarse = true;
+    mount();
+    const field = doc.querySelector('[data-testid="search-field"]') as HTMLElement | null;
+    // Поле отрисовано — на мобиле оно постоянное, — но фокус не забрало
+    expect(field).toBeTruthy();
+    expect(doc.activeElement).not.toBe(field);
+    expect(field!.getAttribute('data-autofocus')).toBe('false');
+  });
+
+  it('контроль: не-touch — autoFocus ведёт себя как раньше (десктоп не изменён)', async () => {
+    media.coarse = false;
+    mount();
+    const field = doc.querySelector('[data-testid="search-field"]') as HTMLElement | null;
+    expect(field!.getAttribute('data-autofocus')).toBe('true');
+    expect(doc.activeElement).toBe(field);
   });
 });

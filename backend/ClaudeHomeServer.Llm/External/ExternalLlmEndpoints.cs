@@ -148,7 +148,7 @@ public static class ExternalLlmEndpoints
             return;
         }
 
-        NormalizeBody(obj, engine.MaxOutputTokens, protocol);
+        NormalizeBody(obj, engine.MaxOutputTokens, protocol, opts.LoopGuard);
 
         // OpenAI-стрим (разрез §3): фасад сам добавляет stream_options.include_usage=true —
         // иначе движок не отдаёт usage, и расход считается оценкой (байты потока / 4).
@@ -186,9 +186,11 @@ public static class ExternalLlmEndpoints
 
         using (slot)
         {
+            // Пороги сторожа петли (шаг L5) едут тем же снапшотом, что и NormalizeBody:
+            // opts читается живьём через IOptionsMonitor на запрос.
             await ProxyAsync(ctx, protocol, engine, upstreamPath, normalized,
                 ctx.Request.ContentType, httpFactory, log, key, ledger, check,
-                suppressFinalUsageChunk);
+                suppressFinalUsageChunk, opts.LoopGuard);
         }
     }
 
@@ -362,9 +364,11 @@ public static class ExternalLlmEndpoints
     // - best_of и chat_template удаляются целиком: произвольный Jinja-шаблон от чужого
     //   клиента — вектор нагрузки на GPU. chat_template_kwargs оставляем (это переключатели,
     //   не шаблон).
-    private static void NormalizeBody(JsonObject obj, int maxOutputTokens, Protocol protocol)
+    private static void NormalizeBody(JsonObject obj, int maxOutputTokens, Protocol protocol,
+        ExternalLoopGuardOptions loopGuard)
     {
-        // Порядок: thinking → потолок → существующие клампы (они остаются последними).
+        // Порядок: thinking → потолок → существующие клампы → presence_penalty
+        // (штраф добавляется ПОСЛЕ клампов: он смотрит в итоговое тело — см. ниже).
         // OpenAI-путь не трогаем: reasoning_effort и потолок там — отдельная документация.
         if (protocol == Protocol.Anthropic)
             NormalizeThinking(obj, maxOutputTokens);
@@ -386,6 +390,59 @@ public static class ExternalLlmEndpoints
         }
         obj.Remove("best_of");
         obj.Remove("chat_template");
+
+        // presence_penalty (шаг L3, доработка по ревью 73b8a0e1): дефолт добавляется
+        // ОБОИМ протоколам, только если клиент своего значения не задал — ContainsKey:
+        // клиентский 0 тоже выбор, не перетираем. При LoopGuard:Enabled=false поле
+        // не добавляется вовсе.
+        //
+        // Штраф добавляется ТОЛЬКО при выключенном размышлении в итоговом теле (после
+        // NormalizeThinking) — то же правило, что в tools/thinking-strip-proxy/proxy.py:51-53:
+        // «внутри размышлений штраф вреден (смешение языков, синтаксис кода)», поэтому
+        // он применяется лишь на шагах без размышлений.
+        //
+        // Как определяется «выключено» (единый признак для обоих протоколов — итоговое
+        // тело): движок начинает думать ТОЛЬКО при chat_template_kwargs.enable_thinking=true
+        // (комментарий NormalizeThinking — прямые запросы к движку 09.12.2026: стандартное
+        // thinking:{type:"enabled"} движок игнорирует, размышлений нет). Отсюда умолчание
+        // шаблона Qwen при отсутствии флага — размышление ВЫКЛЮЧЕНО (штраф добавляем):
+        // если бы шаблон по умолчанию включал размышление, запрос thinking:{type:"enabled"}
+        // без флага всё равно думал бы, а замер показал обратное. Anthropic-путь:
+        // NormalizeThinking переводит thinking.type ("enabled"/"disabled") в
+        // chat_template_kwargs.enable_thinking, клиентское значение не перетирает —
+        // после него единственный признак и есть enable_thinking. OpenAI-путь:
+        // NormalizeThinking не вызывается, клиент задаёт enable_thinking напрямую
+        // (chat_template_kwargs фасад пробрасывает как есть).
+        //
+        // Anthropic-тело: presence_penalty принимает ТОЛЬКО патченный Anthropic-роутер
+        // vLLM (vllm-patch/presence-penalty; комментарий — tools/thinking-strip-proxy/
+        // proxy.py около строки 51), поэтому добавлять его в Anthropic-тело допустимо.
+        //
+        // Решение по нестриму: сторож петли работает только на SSE-потоке; нестрим
+        // защищает presence_penalty — проверки готового тела после ответа нет, сторож
+        // не может остановить генерацию, а порча тела ломает JSON-контракт клиента.
+        if (loopGuard.Enabled && !obj.ContainsKey("presence_penalty") && ThinkingDisabledInFinalBody(obj))
+            obj["presence_penalty"] = loopGuard.PresencePenalty;
+    }
+
+    // Размышление выключено в итоговом теле? Движок думает только при
+    // chat_template_kwargs.enable_thinking=true (см. комментарий в NormalizeBody):
+    // - флага нет (в т.ч. chat_template_kwargs без enable_thinking) — умолчание шаблона
+    //   Qwen, размышление выключено → true (штраф добавляем);
+    // - enable_thinking=false — явно выключено → true;
+    // - enable_thinking=true — размышление включено → false (штраф не добавляем);
+    // - небулево значение ("false", 0, …) — как шаблон его трактует, не уверен:
+    //   считаю размышление ВКЛЮЧЕННЫМ → false (штраф не добавляем: внутри размышлений
+    //   он вреден, пропуск защиты дешевле порчи размышления).
+    private static bool ThinkingDisabledInFinalBody(JsonObject obj)
+    {
+        if (obj["chat_template_kwargs"] is not JsonObject kwargs)
+            return true;
+        if (kwargs["enable_thinking"] is not JsonValue ev)
+            return true;
+        if (!ev.TryGetValue<bool>(out var enabled))
+            return false;
+        return !enabled;
     }
 
     // Нормализация размышления Anthropic-запроса (S2). Факты движка (прямые запросы
@@ -474,7 +531,7 @@ public static class ExternalLlmEndpoints
     private static async Task ProxyAsync(HttpContext ctx, Protocol protocol, ExternalEngineOptions engine,
         string upstreamPath, byte[] body, string? contentType, IHttpClientFactory httpFactory,
         ILogger log, ExternalApiKey key, ExternalQuotaLedger ledger, QuotaCheck check,
-        bool suppressFinalUsageChunk)
+        bool suppressFinalUsageChunk, ExternalLoopGuardOptions loopGuard)
     {
         var target = engine.UpstreamBaseUrl.TrimEnd('/') + upstreamPath + ctx.Request.QueryString.Value;
         using var request = new HttpRequestMessage(HttpMethod.Post, target)
@@ -586,6 +643,30 @@ public static class ExternalLlmEndpoints
                 OpenAiReasoningChunkFilter? reasoningFilter = null;
                 if (sse && protocol != Protocol.Anthropic)
                     reasoningFilter = new OpenAiReasoningChunkFilter();
+                // Сторож петли (шаг L5): только SSE-путь, ОБОИХ протоколов. Пороги — из
+                // конфига (детектор внутри фильтра); состояние — только на запрос: общих
+                // изменяемых полей и static нет. Нестрим сторож не включается: проверки
+                // готового тела после ответа нет, генерацию он остановить не может —
+                // нестрим защищает presence_penalty (шаг L3).
+                //
+                // Повтор запроса с иным сэмплингом после петли (proxy.py:337-340,
+                // LOOP_RETRY: presence_penalty=0.5, temperature=0.1) в этой волне НЕ
+                // делаем: у фасада нет заголовка сессии (X-CCS-Session) и соли карантина
+                // prefix cache — повтор лёг бы в тот же prefix cache и повторил петлю.
+                // Это шаг L6.
+                LoopGuardSseFilter? loopGuardFilter = null;
+                if (sse && loopGuard.Enabled)
+                {
+                    if (IsLoopGuardConfigValid(loopGuard))
+                        loopGuardFilter = new LoopGuardSseFilter(loopGuard);
+                    else
+                        // Неверный конфиг (находка R-L2 п.4): LoopDetector.cs:123 (GetRange)
+                        // при Ngram > Window+Span или пороге ≤ 0 бросил бы
+                        // ArgumentOutOfRangeException. Fail-open: поток идёт как без
+                        // сторожа, одна строка лога, исключение в поток не уходит.
+                        log.LogWarning("Внешний фасад: конфиг LoopGuard невалиден (Window={Window}, Ngram={Ngram}, Span={Span}, Repeats={Repeats}, MinWords={MinWords}) — сторож не создан, поток идёт без сторожа",
+                            loopGuard.Window, loopGuard.Ngram, loopGuard.Span, loopGuard.Repeats, loopGuard.MinWords);
+                }
                 // Нестрим: копия ответа для разбора usage. Движок — свой vLLM (доверенный),
                 // но потолок памяти на запрос всё же есть: сверх UsageCopyCapBytes usage не
                 // разбирается, списывается оценка.
@@ -595,6 +676,9 @@ public static class ExternalLlmEndpoints
                 var copyOverflow = false;
                 var streamBytes = 0L;
                 var aborted = false;
+                // Петля сработала (шаг L5): штатный хвост потока скипается — клиент уже
+                // получил закрытие (BuildTermination), дописывать нечего.
+                var loopFired = false;
 
                 var buffer = ArrayPool<byte>.Shared.Rent(16 * 1024);
                 try
@@ -607,22 +691,47 @@ public static class ExternalLlmEndpoints
                         {
                             // Клиенту — ПЕРВЫМИ (разрез §3): копия куска наблюдателю учёта
                             // передаётся после записи клиенту, не раньше. Порядок на каждый
-                            // кусок (S4): reasoning-фильтр → usage-фильтр (если включён) →
-                            // запись клиенту. Наблюдателям учёта — ИСХОДНЫЕ байты куска:
-                            // счёт расхода нормализацией не меняется. Anthropic-поток
-                            // (оба фильтра null) проходит мимо цепочки — байт в байт,
-                            // без аллокаций, как раньше.
-                            if (sse && (reasoningFilter is not null || usageChunkFilter is not null))
+                            // кусок (S4, L5): reasoning-фильтр → usage-фильтр (если включён)
+                            // → сторож петли (если включён) → запись клиенту. Наблюдателям
+                            // учёта — ИСХОДНЫЕ байты куска: счёт расхода нормализацией не
+                            // меняется. Anthropic-поток проходит мимо цепочки (байт в байт,
+                            // без аллокаций) ТОЛЬКО когда сторож выключен: при включённом
+                            // стороже он идёт через цепочку наравне с OpenAI.
+                            if (sse && (reasoningFilter is not null || usageChunkFilter is not null
+                                    || loopGuardFilter is not null))
                             {
                                 ReadOnlySpan<byte> toClient = buffer.AsSpan(0, read);
                                 if (reasoningFilter is not null)
                                     toClient = reasoningFilter.Feed(toClient);
                                 if (usageChunkFilter is not null)
                                     toClient = usageChunkFilter.Feed(toClient);
+                                if (loopGuardFilter is not null)
+                                    toClient = loopGuardFilter.Feed(toClient);
                                 if (toClient.Length > 0)
                                 {
                                     await ctx.Response.Body.WriteAsync(toClient.ToArray(), ctx.RequestAborted);
                                     await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                                }
+                                // Петля (шаг L5): отфильтрованные байты клиенту записаны —
+                                // теперь штатное закрытие (BuildTermination), Flush и выход
+                                // из цикла чтения: using (response) закроет соединение, vLLM
+                                // снимет генерацию. Штатный хвост потока скипается
+                                // (loopFired). Общий SettleUsage ниже вызывается РОВНО ОДИН
+                                // раз: usage не приедет (поток оборван фасадом) — леджер
+                                // спишет оценку (дельты/байты). Обрыв клиента во время
+                                // закрытия наружу необработанным исключением не уходит:
+                                // внешний catch вернёт резерв и заглушит сбой начатого
+                                // ответа. Повтор с иным сэмплингом — не в этой волне (L6,
+                                // см. комментарий у создания сторожа).
+                                if (loopGuardFilter is { LoopDetected: true })
+                                {
+                                    var termination = loopGuardFilter.BuildTermination();
+                                    await ctx.Response.Body.WriteAsync(termination, ctx.RequestAborted);
+                                    await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                                    loopFired = true;
+                                    log.LogWarning("Внешний фасад: петля в потоке — движок «{Engine}» остановлен (ключ {Prefix})",
+                                        engine.Model, key.Prefix);
+                                    break;
                                 }
                             }
                             else if (bufferNonStream && !copyOverflow)
@@ -678,8 +787,10 @@ public static class ExternalLlmEndpoints
                     }
                     // Конец потока: хвост последнего события (если пустая строка не пришла)
                     // — клиенту, если это не отброшенный финальный чанк. При обрыве клиента
-                    // не пишем: дописывать некому, исход и так уйдёт в оценку.
-                    if (!aborted)
+                    // не пишем: дописывать некому, исход и так уйдёт в оценку. При петле
+                    // (шаг L5) хвост тоже скипается: закрытие уже записано из
+                    // BuildTermination, остаток буфера сторожа — хвост сработавшего события.
+                    if (!aborted && !loopFired)
                     {
                         if (sse)
                         {
@@ -756,6 +867,14 @@ public static class ExternalLlmEndpoints
             if (!ctx.Response.HasStarted) throw;
         }
     }
+
+    // Защита от неверного конфига сторожа (находка R-L2 п.4): при Ngram > Window+Span
+    // или любом пороге ≤ 0 сторож НЕ создаётся (fail-open — поток идёт как без сторожа,
+    // одна строка лога пишется у создания). LoopDetector.cs:123 (GetRange) на таком
+    // конфиге бросил бы ArgumentOutOfRangeException — исключение в поток не должно уходить.
+    private static bool IsLoopGuardConfigValid(ExternalLoopGuardOptions g) =>
+        g.Window > 0 && g.Ngram > 0 && g.Repeats > 0 && g.MinWords > 0 && g.Span > 0
+        && g.Ngram <= g.Window + g.Span;
 
     // Полный вход Anthropic-usage: input_tokens не включает кэш, поэтому составные
     // части cache_creation_input_tokens и cache_read_input_tokens прибавляются к нему.

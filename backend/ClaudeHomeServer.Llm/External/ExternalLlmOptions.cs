@@ -18,6 +18,39 @@ public sealed class ExternalLlmOptions
 
     // Потолок тела запроса (байты): чужой клиент не должен выливать в память гигабайты.
     public long MaxBodyBytes { get; set; } = 4L << 20;
+
+    // Предохранитель от петли (шаг L2): пороги детектора LoopDetector.
+    // Читается живьём тем же IOptionsMonitor — смена порогов и выключение
+    // не требуют рестарта.
+    public ExternalLoopGuardOptions LoopGuard { get; set; } = new();
+}
+
+// Пороги детектора петли — порт констант LOOP_* из tools/thinking-strip-proxy/proxy.py:332–336.
+public sealed class ExternalLoopGuardOptions
+{
+    // Предохранитель включён.
+    public bool Enabled { get; set; } = true;
+
+    // Слов в скользящем окне (LOOP_WINDOW).
+    public int Window { get; set; } = 400;
+
+    // Длина n-граммы, слов (LOOP_NGRAM): кандидат в петлю.
+    public int Ngram { get; set; } = 10;
+
+    // Сколько повторов n-граммы в окне — петля (LOOP_REPEATS).
+    public int Repeats { get; set; } = 3;
+
+    // Раньше этого числа значимых слов не срабатывать (LOOP_MIN_WORDS).
+    public int MinWords { get; set; } = 120;
+
+    // Столько слов обязаны дословно совпасть для подтверждения повтора
+    // (LOOP_SPAN).
+    public int Span { get; set; } = 30;
+
+    // Дефолт presence_penalty запроса (шаг L3): NormalizeBody добавляет его в тело,
+    // если клиент своего значения не задал. Значение же читается и в L5 —
+    // repetition_penalty следующего запроса после срабатывания сторожа.
+    public double PresencePenalty { get; set; } = 1.5;
 }
 
 public sealed class ExternalEngineOptions

@@ -1952,7 +1952,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             // Снимок решения на момент публикации: пусто — решение не требуется (легаси-маршрут).
             State = task.StageDecision?.State ?? "",
             Summary = BuildStageSummary(task),
-            MockupPaths = ClaudeHomeServer.Services.Tasks.Projector.FeatureProjector.MockupPaths(task),
+            MockupPaths = TaskManager.StageResultMockupPaths(task),
             DecidedBy = task.StageDecision?.By is { Length: > 0 } by ? by : null,
             Comment = task.StageDecision?.Comment,
         };
@@ -1973,18 +1973,11 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         }
     }
 
-    // Show=on: карточка публикуется только если этап маршрута показан (единый резолвер
-    // StageGates; дефолт true у записей без поля). Show=off — карточки нет, прежний путь
-    // доклада не тронут, а страница фичи результат показывает (BuildPlans от Show не зависит).
-    // У эпика без маршрута (легаси) Show считается включённым.
-    private bool StageShowOf(TaskItem task)
-    {
-        if (task.FeatureId is null) return false;
-        var epic = _tasks.GetById(task.FeatureId);
-        if (epic?.Workflow is not { } workflow) return true;
-        var gates = StageGates.For(workflow, task.Stage?.StageId ?? "", staff: false);
-        return gates is not { Show: false };
-    }
+    // Show=on: карточка публикуется только если этап маршрута показан (правило —
+    // TaskManager.IsStageResultShown; Show=off — карточки нет, прежний путь доклада не
+    // тронут, а страница фичи результат показывает (BuildPlans от Show не зависит)).
+    private bool StageShowOf(TaskItem task) =>
+        task.FeatureId is not null && TaskManager.IsStageResultShown(_tasks.GetById(task.FeatureId), task);
 
     // Краткий итог карточки: первый абзац ResultMarkdown (разделитель — пустая строка),
     // обрезанный до 500 символов. Карточка — выжимка; полный текст у задачи и на странице

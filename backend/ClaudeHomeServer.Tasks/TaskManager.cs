@@ -738,6 +738,23 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         && task.Role is TaskRoles.Interview or TaskRoles.Plan or TaskRoles.Design
         && !IsStaffPlanArtifact(task);
 
+    // S-BND: правило показа карточки результата этапа (Show=on) — единый резолвер
+    // StageGates (записи без поля — дефолт true). У эпика без маршрута (легаси) Show
+    // считается включённым. Чистая функция: замков и версий нет — id карточки и upsert
+    // остаются на вызывающих. Шов для root-слоя: TaskExecutionService и FeatureWatchService
+    // не ссылаются на StageGates напрямую (граница root→Tasks).
+    public static bool IsStageResultShown(TaskItem? epic, TaskItem task)
+    {
+        if (task.FeatureId is null) return false;
+        if (epic?.Workflow is not { } workflow) return true;
+        var gates = StageGates.For(workflow, task.Stage?.StageId ?? "", staff: false);
+        return gates is not { Show: false };
+    }
+
+    // S-BND: пути макетов карточки результата этапа — шов root-слоя к FeatureProjector
+    // (проекция read-only, состав и порядок путей не меняются).
+    public static List<string> StageResultMockupPaths(TaskItem task) => FeatureProjector.MockupPaths(task);
+
     // Артефакт плана штаб-фичи (P2-3, F2): role=plan, Status=Done, PlanSteps из ВСЕХ под-задач
     // этой версии (StepRef=subtask.Id, Title=subtask.Title; Lane не задаётся — у под-задачи
     // линии нет). Создаётся ДО step-задач (порядок контракта: план → шаги). Единственный писатель

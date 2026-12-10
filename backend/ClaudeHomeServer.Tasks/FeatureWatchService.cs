@@ -146,16 +146,10 @@ public sealed class FeatureWatchService(
         {
             if (task.Status != TaskItemStatus.Done || task.ResultVersion is not int version) continue;
             if (!TaskManager.IsStageArtifact(task)) continue;
-            // Show — единый резолвер StageGates (дефолт true у записей без поля); у задачи
-            // без слепка этапа в маршруте гейт null — Show считается включённым.
-            // Эпик без маршрута (легаси): Show тоже считается включённым — то же правило,
-            // что у событийной доставки (TaskExecutionService.StageShowOf): иначе потерянная
-            // карточка Done в старой фиче не восстанавливается ни рестартом, ни тиком.
-            if (epic.Workflow is { } workflow)
-            {
-                var gates = StageGates.For(workflow, task.Stage?.StageId ?? "", staff: false);
-                if (gates is { Show: false }) continue;
-            }
+            // Show=off — карточки нет; правило — TaskManager.IsStageResultShown (иначе
+            // потерянная карточка Done в старой фиче не восстанавливается ни рестартом,
+            // ни тиком).
+            if (!TaskManager.IsStageResultShown(epic, task)) continue;
             var id = $"stage-result:{task.Id}:v{version}";
             if (published.Contains(id)) continue;
             try

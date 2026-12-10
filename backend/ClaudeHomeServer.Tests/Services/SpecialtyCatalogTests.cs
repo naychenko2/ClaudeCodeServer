@@ -237,4 +237,49 @@ public class SpecialtyCatalogTests
         // (десериализация personas.json): инкремент обязателен, те же кейсы 4, 7 и 10
         BackupSchema.Version.Should().Be(13);
     }
+
+    // --- Реестр специальностей-данных: «ключ известен» = каталог ∪ реестр ---
+
+    [Fact]
+    public void IsKnownKey_КаталогИРеестр_ИзвестныеНеОтбрасываются()
+    {
+        var registry = new RegistryStub(new SpecialtyDefinition
+        {
+            Key = "teamReviewer",
+            Label = "Тим-ревьюер",
+            Base = PersonaSpecialty.Reviewer,
+            Icon = "shield",
+            Color = "red",
+        });
+
+        SpecialtyCatalog.IsKnownKey("backendExecutor", registry).Should().BeTrue("встроенный ключ");
+        SpecialtyCatalog.IsKnownKey("teamReviewer", registry).Should().BeTrue("ключ реестра");
+        SpecialtyCatalog.IsKnownKey("teamreviewer", registry).Should().BeTrue("без учёта регистра");
+        SpecialtyCatalog.IsKnownKey("unknownKey", registry).Should().BeFalse();
+        SpecialtyCatalog.IsKnownKey("teamReviewer", null).Should().BeFalse("без реестра — только каталог");
+    }
+
+    private sealed class RegistryStub : ISpecialtyRegistry
+    {
+        private readonly Dictionary<string, SpecialtyDefinition> _entries;
+
+        public RegistryStub(params SpecialtyDefinition[] entries) =>
+            _entries = entries.ToDictionary(e => e.Key, StringComparer.OrdinalIgnoreCase);
+
+        public IReadOnlyList<SpecialtyDefinition> All() => _entries.Values.ToList();
+
+        public bool TryGetByKey(string? key, out SpecialtyDefinition definition)
+        {
+            if (!string.IsNullOrWhiteSpace(key)
+                && _entries.TryGetValue(key.Trim(), out var found))
+            {
+                definition = found;
+                return true;
+            }
+            definition = null!;
+            return false;
+        }
+
+        public ResolvedSpecialty Resolve(Persona persona) => throw new NotSupportedException();
+    }
 }

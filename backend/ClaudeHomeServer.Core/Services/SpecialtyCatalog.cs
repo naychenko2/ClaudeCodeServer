@@ -110,6 +110,23 @@ public static class SpecialtyCatalog
     private static readonly Dictionary<string, Entry> ByKey =
         All.ToDictionary(e => e.Key, StringComparer.OrdinalIgnoreCase);
 
+    // Белые списки оформления записи реестра специальностей-данных: значок — имя lucide,
+    // уже утверждённое каталогом, цвет — ключ палитры AGENT_COLORS (в каталоге встречаются
+    // все девять). Реестр не заводит новых вариантов оформления: набор задаёт продукт.
+    public static readonly IReadOnlySet<string> AllowedIcons =
+        All.Select(e => e.Icon).Where(i => !string.IsNullOrWhiteSpace(i))
+            .ToHashSet(StringComparer.Ordinal);
+
+    public static readonly IReadOnlySet<string> AllowedColors =
+        All.Select(e => e.Color).Where(c => !string.IsNullOrWhiteSpace(c))
+            .ToHashSet(StringComparer.Ordinal);
+
+    // Ключ известен — встроенный в каталоге ИЛИ записан в реестре специальностей-данных.
+    // Предикат для валидации слоёв настроек: ключ реестра нельзя выбрасывать и нельзя
+    // отвечать на него 400 (И8). Без реестра (юнит-тесты, ранние пути) — только каталог.
+    public static bool IsKnownKey(string? key, ISpecialtyRegistry? registry) =>
+        TryGetByKey(key, out _) || (registry?.TryGetByKey(key, out _) ?? false);
+
     // Машинный ключ специальности — camelCase-имя enum (совпадает с wire-значением
     // JSON-конвертера PersonaManager): BackendExecutor → "backendExecutor"
     public static string KeyOf(PersonaSpecialty specialty) =>

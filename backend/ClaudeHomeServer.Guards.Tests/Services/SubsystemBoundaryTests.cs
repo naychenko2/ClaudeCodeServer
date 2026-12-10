@@ -1988,6 +1988,16 @@ public class SubsystemBoundaryTests
         "ClaudeHomeServer.Services.RuleRuntimeState",
         "ClaudeHomeServer.Services.ModelTiers",
         "ClaudeHomeServer.Services.SpecialtyDefaultBinding",
+        // Наследование контракта от специальности (фича специальностей локальных ревьюеров):
+        // stateless-примитив спины, его зовёт PersonaPromptBuilder (Main) и тесты персон,
+        // отдельной вертикали у него нет.
+        "ClaudeHomeServer.Services.PersonaContractInheritance",
+        // Пресеты контрактов ролей — данные-заготовки того же наследования, тоже чистая спина.
+        "ClaudeHomeServer.Services.SpecialtyContractPresets",
+        // Шов реестра специальностей-данных (B1a): контракт, который реализует Llm и
+        // спрашивают резолв модели/настройки/планировщик команды; без него связь
+        // Llm → Main была бы прямой.
+        "ClaudeHomeServer.Services.ISpecialtyRegistry",
         // ── Static spine primitives (stateless helpers, no vertical ownership) ──
         "ClaudeHomeServer.Services.SafePath",
         // Формула запуска строки в системном шелле (cmd /s /c сырой строкой / bash -lc):

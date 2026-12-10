@@ -81,7 +81,8 @@ public sealed class ModelAssignmentResolver(
             var personaCount = 0;
             if (persona is not null)
             {
-                var (pm, pc) = PersonaMatricesFor(persona.Specialty, persona, ownerId);
+                var (pm, pc) = PersonaMatricesFor(PersonaKeyOf(persona.Specialty, persona.SpecialtyKey),
+                    persona, ownerId);
                 matrices.AddRange(pm);
                 personaCount = pc;
             }
@@ -328,7 +329,7 @@ public sealed class ModelAssignmentResolver(
     // пустую матрицу персоны (модели И усилия) не кладём; персона, у которой заданы
     // ТОЛЬКО усилия, остаётся в списке (иначе индексы разъедутся).
     private List<TierMatrix> PersonaMatrices(Persona persona, string? ownerId)
-        => PersonaMatricesFor(persona.Specialty, persona, ownerId).Matrices;
+        => PersonaMatricesFor(PersonaKeyOf(persona.Specialty, persona.SpecialtyKey), persona, ownerId).Matrices;
 
     // Матрица усилий персоны: null — все ячейки пусты (скажем об усилии ничего).
     private static TierEfforts? EffortsOfPersona(Persona persona) =>
@@ -464,15 +465,17 @@ public sealed class ModelAssignmentResolver(
     /// раскрытие пресета — фронт не дублирует логику узости.
     /// </summary>
     public ModelSourceDetail Preview(string? place, Persona? persona, PersonaSpecialty personaSpecialty,
-        string? ownerId, ModelTier? overrideTier)
+        string? ownerId, ModelTier? overrideTier, string? specialtyKey = null)
     {
         // Резолв по матрицам идёт, если задана персона ИЛИ специальность (превью карточки
         // специальности без персоны). Для specialty-only берём заглушку-персону с пустыми
         // ячейками и Specialty = personaSpecialty (образец — draftOwner в PersonasController:215):
         // её матрица пуста, personaMatrixCount=0, и выигравшая ячейка трактуется как specialty-cell.
+        // Ключ-строка (B1a) переносится в снимок: так матрицы резолвятся по специальности-данным.
         Persona? effective = persona;
-        if (effective is null && personaSpecialty != PersonaSpecialty.None)
-            effective = new Persona { Specialty = personaSpecialty };
+        if (effective is null && (personaSpecialty != PersonaSpecialty.None
+                                  || !string.IsNullOrWhiteSpace(specialtyKey)))
+            effective = new Persona { Specialty = personaSpecialty, SpecialtyKey = specialtyKey };
 
         // Деталь персоны вынесена из ветки: когда матрицы не дали модель, её усилие
         // (фолбэк persona-effort) обязано пережить падение на место (хвост Р1 п.1): чат
@@ -482,7 +485,8 @@ public sealed class ModelAssignmentResolver(
         if (effective is not null)
         {
             var placeTier = place is null ? null : LocalActionCatalog.DefaultTierOf(place);
-            personaDetail = PersonaModelDetailed(effective, personaSpecialty, ownerId, placeTier, overrideTier);
+            personaDetail = PersonaModelDetailed(effective, personaSpecialty, ownerId, placeTier,
+                overrideTier, specialtyKey: specialtyKey);
             // Резолв дал ответ — в т.ч. битую ссылку пресета (показываем «пресет удалён»,
             // а не падаем на место): у Preview это валидный исход строки-итога.
             if (personaDetail.Model is not null || personaDetail.PresetBroken) return personaDetail;
@@ -500,10 +504,13 @@ public sealed class ModelAssignmentResolver(
 
     // Полный резолв персоны с источником (те же шаги, что PersonaModel). personaSpecialty передаётся
     // снаружи: для превью карточки специальности матрицы строятся по ней даже без персоны.
+    // specialtyKey — ключ-строка (B1a): специальность-данные реестра или встроенный ключ;
+    // null — выводится из Persona.SpecialtyKey, затем из personaSpecialty.
     private ModelSourceDetail PersonaModelDetailed(Persona persona, PersonaSpecialty personaSpecialty,
         string? ownerId, ModelTier? placeDefaultTier, ModelTier? overrideTier,
-        TierMatrix? stageMatrix = null, string overrideOrigin = "task")
+        TierMatrix? stageMatrix = null, string overrideOrigin = "task", string? specialtyKey = null)
     {
+        var key = specialtyKey ?? PersonaKeyOf(personaSpecialty, persona.SpecialtyKey);
         // 1. Явная модель персоны (в т.ч. preset) — сильнее всего. Усилие — Persona.Effort
         // (источник persona-effort): матрицы в этой ветке не участвуют.
         if (!string.IsNullOrWhiteSpace(persona.Model))
@@ -518,15 +525,15 @@ public sealed class ModelAssignmentResolver(
         string origin;
         if (overrideTier is { } ot) { level = ot; origin = overrideOrigin; }
         else if (persona.ModelTier is { } pmt) { level = pmt; origin = "persona"; }
-        else if (personaSpecialty != PersonaSpecialty.None && specialty is not null
-            && specialty.SpecialtyDefaultTier(ownerId ?? "", personaSpecialty) is { } sdt)
+        else if (HasSpecialtyKey(key) && specialty is not null
+            && specialty.SpecialtyDefaultTier(ownerId ?? "", key) is { } sdt)
         { level = sdt; origin = "specialty"; }
         else if (placeDefaultTier is { } pdt) { level = pdt; origin = "place"; }
         // Пустой резолв: ни уровень, ни матрицы ничего не сказали — модель null,
         // усилие всё равно Persona.Effort (источник persona-effort).
         else return ModelSourceDetail.Empty.WithEffort(persona.Effort, ModelSource.PersonaEffort);
 
-        var (matrices, personaMatrixCount) = PersonaMatricesFor(personaSpecialty, persona, ownerId);
+        var (matrices, personaMatrixCount) = PersonaMatricesFor(key, persona, ownerId);
         // Матрица этапа — первая (самая узкая); индексы персоны и специальности сдвигаются на неё
         var stageCount = 0;
         if (stageMatrix is not null) { matrices.Insert(0, stageMatrix); stageCount = 1; }
@@ -556,19 +563,31 @@ public sealed class ModelAssignmentResolver(
     // индекс усилия не могут разойтись. Матрица персоны несёт и модели, и усилия
     // (EffortsOfPersona); в список она не попадает, только если пуста ЦЕЛИКОМ (IsBlank) —
     // персона, у которой заданы лишь усилия, остаётся, иначе индексы разъедутся.
-    // По переданной specialty (а не persona.Specialty) — для превью карточки специальности.
+    // По переданному ключу (а не persona.Specialty) — для превью карточки специальности
+    // и для специальности-данных: ключ реестра разрешается в сторе, наследования матриц
+    // от его базы нет (только запись ключа и DefaultSpecialty).
     private (List<TierMatrix> Matrices, int PersonaMatrixCount) PersonaMatricesFor(
-        PersonaSpecialty personaSpecialty, Persona persona, string? ownerId)
+        string specialtyKey, Persona persona, string? ownerId)
     {
         var matrices = new List<TierMatrix>();
         var pm = new TierMatrix(persona.TierStrong, persona.TierMedium, persona.TierWeak,
             EffortsOfPersona(persona));
         var personaCount = 0;
         if (!pm.IsBlank) { matrices.Add(pm); personaCount = 1; }
-        if (personaSpecialty != PersonaSpecialty.None && specialty is not null)
-            matrices.AddRange(specialty.SpecialtyMatrices(ownerId ?? "", personaSpecialty));
+        if (HasSpecialtyKey(specialtyKey) && specialty is not null)
+            matrices.AddRange(specialty.SpecialtyMatrices(ownerId ?? "", specialtyKey));
         return (matrices, personaCount);
     }
+
+    // Ключ специальности персоны: явный SpecialtyKey, иначе camelCase-значение enum.
+    private static string PersonaKeyOf(PersonaSpecialty specialty, string? specialtyKey) =>
+        string.IsNullOrWhiteSpace(specialtyKey) ? SpecialtyCatalog.KeyOf(specialty) : specialtyKey.Trim();
+
+    // Ключ задаёт специальность (не «none» и не пусто).
+    private static bool HasSpecialtyKey(string? specialtyKey) =>
+        !string.IsNullOrWhiteSpace(specialtyKey)
+        && !string.Equals(specialtyKey.Trim(), SpecialtyCatalog.KeyOf(PersonaSpecialty.None),
+            StringComparison.OrdinalIgnoreCase);
 
     // Значение ячейки/модели → ModelSourceDetail. preset:{id} разворачивается в цепочку
     // (первый шаг = Model); битая ссылка → Model=null, Preset.Broken=true. Пустое значение —

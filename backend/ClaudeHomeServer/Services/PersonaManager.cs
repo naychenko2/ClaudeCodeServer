@@ -201,11 +201,31 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
     // секций, которые у каждой «своё» (слой PromptSections нормализован: только реальные подмены)
     public IReadOnlyList<(string PersonaId, string Name, int OwnSections)> SpecialtyInheritors(
         string ownerId, PersonaSpecialty specialty) =>
-        specialty == PersonaSpecialty.None ? [] : _personas.Values
-            .Where(p => p.OwnerId == ownerId && p.Specialty == specialty)
+        specialty == PersonaSpecialty.None
+            ? []
+            : SpecialtyInheritors(ownerId, SpecialtyCatalog.KeyOf(specialty));
+
+    // То же по ключу-строке (B1a): специальность-данные реестра не имеет значения enum,
+    // поэтому наследники ищутся по эффективному ключу персоны (SpecialtyKey ?? каталог).
+    public IReadOnlyList<(string PersonaId, string Name, int OwnSections)> SpecialtyInheritors(
+        string ownerId, string specialtyKey)
+    {
+        var key = specialtyKey?.Trim() ?? "";
+        if (key.Length == 0
+            || string.Equals(key, SpecialtyCatalog.KeyOf(PersonaSpecialty.None), StringComparison.OrdinalIgnoreCase))
+            return [];
+        return _personas.Values
+            .Where(p => p.OwnerId == ownerId
+                && string.Equals(PersonaSpecialtyKey(p), key, StringComparison.OrdinalIgnoreCase))
             .OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase)
             .Select(p => (p.Id, p.Name, p.PromptSections?.Count ?? 0))
             .ToList();
+    }
+
+    private static string PersonaSpecialtyKey(Persona p) =>
+        string.IsNullOrWhiteSpace(p.SpecialtyKey)
+            ? SpecialtyCatalog.KeyOf(p.Specialty)
+            : p.SpecialtyKey.Trim();
 
     private Persona HydrateAccess(Persona p)
     {
@@ -580,7 +600,9 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
         string? tierStrong = null, string? tierMedium = null, string? tierWeak = null,
         string? effortStrong = null, string? effortMedium = null, string? effortWeak = null,
         bool? lightContext = null, PersonaGender? gender = null, string? sphereId = null,
-        bool? inheritsAccess = null, List<PromptSectionOverride>? promptSections = null)
+        bool? inheritsAccess = null, List<PromptSectionOverride>? promptSections = null,
+        // B1a: ключ специальности-данных из реестра; null/пусто — ключ выводится из Specialty
+        string? specialtyKey = null)
     {
         var persona = new Persona
         {
@@ -608,6 +630,7 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
             EffortWeak = ModelCellRules.NormalizeEffortCell(effortWeak),
             Effort = effort,
             Specialty = specialty,
+            SpecialtyKey = string.IsNullOrWhiteSpace(specialtyKey) ? null : specialtyKey.Trim(),
             Scope = scope,
             ProjectId = scope == PersonaScope.Project ? projectId : null,
             SphereId = scope == PersonaScope.Sphere && !string.IsNullOrEmpty(sphereId) ? sphereId : null,

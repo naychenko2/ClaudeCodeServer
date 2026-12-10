@@ -12,7 +12,10 @@ namespace ClaudeHomeServer.Services.Team;
 public class TeamPlanningService(
     PersonaManager personas,
     ICheapTextRunner? cheap = null,
-    ILogger<TeamPlanningService>? log = null)
+    ILogger<TeamPlanningService>? log = null,
+    // B1a: реестр специальностей-данных — подпись роли в карточке берётся из записи
+    // реестра по ключу, иначе из встроенного каталога. null — только каталог.
+    ISpecialtyRegistry? registry = null)
 {
     // Потолок под-задач в плане: совпадает с дефолтом бюджета итерации (12 задач).
     // План длиннее бюджета бессмысленен — волны всё равно упрутся в потолок.
@@ -108,9 +111,15 @@ public class TeamPlanningService(
 
     // Карточка кандидата для промпта планировщика: по ней он и подбирает исполнителя.
     // Привязки к папкам/знаниям — самый предметный признак «за что персона отвечает».
-    public static TeamCandidateCard BuildCard(Persona p) => new(
+    // Прежняя точка без реестра: подпись — встроенный каталог (метод-группа Select(BuildCard)
+    // в тестах и прежних вызовах продолжает работать).
+    public static TeamCandidateCard BuildCard(Persona p) => BuildCard(p, registry: null);
+
+    // registry — реестр специальностей-данных: ключ записи даёт свою подпись; без записи
+    // (и без реестра) — встроенная подпись каталога, как раньше.
+    public static TeamCandidateCard BuildCard(Persona p, ISpecialtyRegistry? registry) => new(
         p.Id, p.Handle, p.Name, p.Role, p.Description,
-        p.Specialty == PersonaSpecialty.None ? null : SpecialtyLabel(p.Specialty),
+        SpecialtyLabelOf(p, registry),
         BuildBindingHints(p));
 
     // Привязки персоны человекочитаемо: только предметные (папки проекта и базы знаний) —
@@ -142,8 +151,16 @@ public class TeamPlanningService(
     // из каталога: промпт планировщика — машинный контракт, ответ сверяется с ключами ролей;
     // личное имя живёт только в интерфейсе (решение владельца об отмене персонализации
     // подписей роли, см. docs/architecture/features.md §Специальности).
-    private static string SpecialtyLabel(PersonaSpecialty s) =>
-        s == PersonaSpecialty.None ? "" : SpecialtyCatalog.Label(s);
+    private static string? SpecialtyLabelOf(Persona p, ISpecialtyRegistry? registry)
+    {
+        var key = string.IsNullOrWhiteSpace(p.SpecialtyKey)
+            ? SpecialtyCatalog.KeyOf(p.Specialty)
+            : p.SpecialtyKey.Trim();
+        if (registry?.TryGetByKey(key, out var definition) == true) return definition.Label;
+        return SpecialtyCatalog.TryGetByKey(key, out var entry) && entry.Specialty != PersonaSpecialty.None
+            ? entry.Label
+            : null;
+    }
 
     // Промпт планировщика. Главное требование Э2: у КАЖДОЙ под-задачи есть исполнитель
     // из списка кандидатов и одна строка обоснования — бэкендовая часть уходит бэкендеру,
@@ -292,7 +309,7 @@ public class TeamPlanningService(
         if (candidates.Count == 0) return EmptyResult(Failed());
 
         var planner = ResolvePlanner(session, ownerId, candidates);
-        var cards = candidates.Select(BuildCard).ToList();
+        var cards = candidates.Select(p => BuildCard(p, registry)).ToList();
         var prompt = BuildPlannerPrompt(request, cards, projectHint, previous, feedback, budget);
         promptChars = prompt.Length;
 

@@ -148,7 +148,7 @@ public static class ExternalLlmEndpoints
             return;
         }
 
-        NormalizeBody(obj, engine.MaxOutputTokens, protocol);
+        NormalizeBody(obj, engine.MaxOutputTokens, protocol, opts.LoopGuard);
 
         // OpenAI-стрим (разрез §3): фасад сам добавляет stream_options.include_usage=true —
         // иначе движок не отдаёт usage, и расход считается оценкой (байты потока / 4).
@@ -362,7 +362,8 @@ public static class ExternalLlmEndpoints
     // - best_of и chat_template удаляются целиком: произвольный Jinja-шаблон от чужого
     //   клиента — вектор нагрузки на GPU. chat_template_kwargs оставляем (это переключатели,
     //   не шаблон).
-    private static void NormalizeBody(JsonObject obj, int maxOutputTokens, Protocol protocol)
+    private static void NormalizeBody(JsonObject obj, int maxOutputTokens, Protocol protocol,
+        ExternalLoopGuardOptions loopGuard)
     {
         // Порядок: thinking → потолок → существующие клампы (они остаются последними).
         // OpenAI-путь не трогаем: reasoning_effort и потолок там — отдельная документация.
@@ -386,6 +387,20 @@ public static class ExternalLlmEndpoints
         }
         obj.Remove("best_of");
         obj.Remove("chat_template");
+
+        // presence_penalty (шаг L3): дефолт добавляется ОБОИМ протоколам, только если
+        // клиент своего значения не задал — ContainsKey: клиентский 0 тоже выбор, не
+        // перетираем. При LoopGuard:Enabled=false поле не добавляется вовсе.
+        //
+        // Anthropic-тело: presence_penalty принимает ТОЛЬКО патченный Anthropic-роутер
+        // vLLM (vllm-patch/presence-penalty; комментарий — tools/thinking-strip-proxy/
+        // proxy.py около строки 51), поэтому добавлять его в Anthropic-тело допустимо.
+        //
+        // Решение по нестриму: сторож петли работает только на SSE-потоке; нестрим
+        // защищает presence_penalty — проверки готового тела после ответа нет, сторож
+        // не может остановить генерацию, а порча тела ломает JSON-контракт клиента.
+        if (loopGuard.Enabled && !obj.ContainsKey("presence_penalty"))
+            obj["presence_penalty"] = loopGuard.PresencePenalty;
     }
 
     // Нормализация размышления Anthropic-запроса (S2). Факты движка (прямые запросы

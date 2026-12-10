@@ -47,8 +47,9 @@ public sealed class ExternalLoopGuardOptions
     // (LOOP_SPAN).
     public int Span { get; set; } = 30;
 
-    // repetition_penalty следующего запроса после срабатывания (шаг L5):
-    // значение живёт здесь уже сейчас, потребитель появится в L5.
+    // Дефолт presence_penalty запроса (шаг L3): NormalizeBody добавляет его в тело,
+    // если клиент своего значения не задал. Значение же читается и в L5 —
+    // repetition_penalty следующего запроса после срабатывания сторожа.
     public double PresencePenalty { get; set; } = 1.5;
 }
 

@@ -26,11 +26,12 @@ public sealed class ExternalLlmQuotaTests : IClassFixture<ExternalLlmQuotaTests.
 {
     private const string Model = "test-model";
 
-    // Тело запроса и ответ движка фиксированы: резерв = 37/4 = 9, списание оценки = 9 + 21/4 = 14.
+    // Тело запроса и ответ движка фиксированы: после нормализации тело 59 байт
+    // (фасад добавил presence_penalty), резерв = 59/4 = 14, списание оценки = 14 + 21/4 = 19.
     internal const string PlainBody = """{"model":"test-model","messages":[]}""";
     private const string PlainResponse = """{"ok":"движок"}""";
-    private const int ReserveTokens = 9;      // PlainBody bytes / 4
-    private const int SettleTokens = 14;      // 9 + PlainResponse bytes (21) / 4
+    private const int ReserveTokens = 14;     // нормализованное тело (59 байт) / 4
+    private const int SettleTokens = 19;      // 14 + PlainResponse bytes (21) / 4
 
     private readonly QuotaHost _host;
     private readonly HttpClient _client;
@@ -47,11 +48,11 @@ public sealed class ExternalLlmQuotaTests : IClassFixture<ExternalLlmQuotaTests.
     public async Task ПараллельныеЗапросыНеПеребегаютЛимит()
     {
         _host.Upstream.Reset();
-        // 10 ключей × 5 одновременных запросов, суточный лимит каждого — 10 токенов:
-        // влезает ровно один резерв на ключ (9 ≤ 10, второй: 9+9 > 10).
+        // 10 ключей × 5 одновременных запросов, суточный лимит каждого — 15 токенов:
+        // влезает ровно один резерв на ключ (14 ≤ 15, второй: 14+14 > 15).
         var keys = new List<(string Key, string Id)>();
         for (var i = 0; i < 10; i++)
-            keys.Add(await IssueKeyAsync($"гонка-{i}", dailyTokenLimit: 10));
+            keys.Add(await IssueKeyAsync($"гонка-{i}", dailyTokenLimit: 15));
 
         var requests = keys
             .SelectMany(k => Enumerable.Range(0, 5)
@@ -78,17 +79,17 @@ public sealed class ExternalLlmQuotaTests : IClassFixture<ExternalLlmQuotaTests.
     public async Task Отказ429_СRetryAfterИОстатками_УспехСОстаткамиДняИМесяца()
     {
         _host.Upstream.Reset();
-        var (key, _) = await IssueKeyAsync("заголовки", dailyTokenLimit: 10, monthlyTokenLimit: 1000);
+        var (key, _) = await IssueKeyAsync("заголовки", dailyTokenLimit: 15, monthlyTokenLimit: 1000);
 
         var ok = await _client.SendAsync(FacadeRequest(key, PlainBody));
         ok.StatusCode.Should().Be(HttpStatusCode.OK);
-        ok.Headers.GetValues("x-ratelimit-limit-tokens-day").Single().Should().Be("10");
-        ok.Headers.GetValues("x-ratelimit-remaining-tokens-day").Single().Should().Be("10");
+        ok.Headers.GetValues("x-ratelimit-limit-tokens-day").Single().Should().Be("15");
+        ok.Headers.GetValues("x-ratelimit-remaining-tokens-day").Single().Should().Be("15");
         ParseIso(ok.Headers.GetValues("x-ratelimit-reset-tokens-day").Single());
         ok.Headers.GetValues("x-ratelimit-limit-tokens-month").Single().Should().Be("1000");
         ok.Headers.GetValues("x-ratelimit-remaining-tokens-month").Single().Should().Be("1000");
 
-        // Списание первого запроса (14) перекрыло суточный лимит: следующий — 429.
+        // Списание первого запроса (19) перекрыло суточный лимит (15): следующий — 429.
         var refused = await _client.SendAsync(FacadeRequest(key, PlainBody));
         refused.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
         refused.Headers.GetValues("Retry-After").Single().Should().MatchRegex("^[1-9][0-9]*$");
@@ -181,11 +182,11 @@ public sealed class ExternalLlmQuotaTests : IClassFixture<ExternalLlmQuotaTests.
     public async Task ОбрывSSEБезUsage_ДваСписанияОценкиТретий429()
     {
         _host.Upstream.Reset();
-        // Тело 111 байт (фасад добавил stream_options.include_usage) → резерв 27; поток
-        // обрыва 21 байт → оценка выхода 5; списание 32. Лимит подобран так, чтобы влезли
-        // ровно два списания: 32 + 27 ≤ 64, третье: 64 + 27 > 64. Квота через обрывы
-        // не обходится.
-        var (key, id) = await IssueKeyAsync("обрыв", dailyTokenLimit: 64);
+        // Тело 133 байта (фасад добавил stream_options.include_usage и presence_penalty)
+        // → резерв 33; поток обрыва 21 байт → оценка выхода 5; списание 38. Лимит
+        // подобран так, чтобы влезли ровно два списания: 38 + 33 ≤ 76, третье:
+        // 76 + 33 > 76. Квота через обрывы не обходится.
+        var (key, id) = await IssueKeyAsync("обрыв", dailyTokenLimit: 76);
         var body = """{"model":"test-model","messages":[],"stream":true,"probe":"sse-abort"}""";
 
         var first = await FacadeSendAsync(key, body, "/ext/llm/v1/chat/completions");
@@ -198,8 +199,8 @@ public sealed class ExternalLlmQuotaTests : IClassFixture<ExternalLlmQuotaTests.
 
         var file = ReadUsageFile();
         var entry = file!.Keys[id];
-        entry.EstimatedTokens.Should().Be(64, "два списания оценки по 32");
-        entry.MonthTokens.Should().Be(64);
+        entry.EstimatedTokens.Should().Be(76, "два списания оценки по 38");
+        entry.MonthTokens.Should().Be(76);
     }
 
     // ─── R-Ф5, п.2: оценка обрывов доходит до admin-REST (разрез §6, «≈» в UI) ──────
@@ -223,11 +224,11 @@ public sealed class ExternalLlmQuotaTests : IClassFixture<ExternalLlmQuotaTests.
         usageResp.StatusCode.Should().Be(HttpStatusCode.OK);
         var usage = await usageResp.Content.ReadFromJsonAsync<JsonElement>();
         var row = usage.EnumerateArray().Single(u => u.GetProperty("keyId").GetString() == id);
-        // Сценарий c5: тело 111 байт (фасад добавил stream_options.include_usage) →
-        // резерв 27; поток обрыва 21 байт → оценка 27 + 5 = 32.
-        row.GetProperty("estimatedTokens").GetInt64().Should().Be(32,
+        // Сценарий c5: тело 133 байта (фасад добавил stream_options.include_usage
+        // и presence_penalty) → резерв 33; поток обрыва 21 байт → оценка 33 + 5 = 38.
+        row.GetProperty("estimatedTokens").GetInt64().Should().Be(38,
             "обрыв SSE без usage списывает оценку — она видна админу отдельным полем");
-        row.GetProperty("monthTokens").GetInt64().Should().Be(32);
+        row.GetProperty("monthTokens").GetInt64().Should().Be(38);
     }
 
     // ─── Хвост Ф8: stream_options.include_usage и служебный финальный чанк ──────────
@@ -784,7 +785,8 @@ public sealed class ExternalLlmQuotaMoscowBoundaryTests : IClassFixture<External
     public async Task ГраницаСутковМСК_2359_Отказ_0000_УспехIOстатокРавенЛимиту()
     {
         _host.Upstream.Reset();
-        // Лимит = списание одного запроса (14): влезает ровно один.
+        // Лимит 14 = резерв запроса (59/4): влезает ровно один; списание 19 лимит
+        // перекрывает — второй запрос в тех же сутках получает 429.
         var (key, _) = await IssueKeyAsync("граница", dailyTokenLimit: 14);
 
         // 23:59:59.8 МСК 9 декабря: первый запрос списывает сутки полностью.
@@ -849,10 +851,11 @@ public sealed class ExternalLlmBrokenEngineTests : IClassFixture<ExternalLlmBrok
     [Fact]
     public async Task РазрывTCPДвижкаПосредиSSE_РезервВозвращёнИ429НеДушит()
     {
-        // Тело 50 байт → фасад нормализует в 90 (добавил stream_options.include_usage,
-        // 19010d6fd) → резерв 22; суточный лимит 30. До правки каждый разрыв оставлял
-        // резерв в памяти навсегда: второй запрос (22+22 > 30) получил бы 429 до
-        // рестарта. После правки резерв возвращается на ЛЮБОЙ исход — все три проходят.
+        // Тело 50 байт → фасад нормализует в 113 (добавил stream_options.include_usage
+        // и presence_penalty, 19010d6fd) → резерв 28; суточный лимит 30. До правки
+        // каждый разрыв оставлял резерв в памяти навсегда: второй запрос (28+28 > 30)
+        // получил бы 429 до рестарта. После правки резерв возвращается на ЛЮБОЙ исход
+        // — все три проходят.
         var (key, _) = await IssueKeyAsync("разрыв-tcp", dailyTokenLimit: 30);
 
         for (var i = 1; i <= 3; i++)
@@ -952,9 +955,9 @@ public sealed class ExternalLlmClientAbortTests : IClassFixture<ExternalLlmClien
     [Fact]
     public async Task ОтменаКлиентаДоЗаголовковДвижка_РезервВозвращён_СледующийЗапросНе429()
     {
-        // Тело 37 байт → резерв 9; суточный лимит 10: влезает ровно один резерв.
-        // При утечке резерва следующий запрос (9 + 9 > 10) получил бы 429.
-        var (key, _) = await IssueKeyAsync("отмена-до-заголовков", dailyTokenLimit: 10);
+        // Тело 59 байт → резерв 14; суточный лимит 15: влезает ровно один резерв.
+        // При утечке резерва следующий запрос (14 + 14 > 15) получил бы 429.
+        var (key, _) = await IssueKeyAsync("отмена-до-заголовков", dailyTokenLimit: 15);
 
         using var cts = new CancellationTokenSource();
         var first = _client.SendAsync(

@@ -169,10 +169,11 @@ for (const vp of [{ w: 390, h: 844 }, { w: 360, h: 780 }]) {
     expect(m.headerButtons.some(b => /час/i.test(b.aria ?? '')), 'отдельных часов срока в шапке нет').toBeFalsy();
     expect(m.headerButtons.some(b => /расход|токен/i.test(b.aria ?? '')), 'отдельной плашки расхода в шапке нет').toBeFalsy();
 
-    // ДР-2, ч.2: композер — одна строка контекста («Где · С чем · Чем»), а не две
+    // Р-2: композер — одна главная строка контекста «Где · С чем · Чем» (и чип модели)
     const lines = m.contextRows.map(r => r.line);
-    expect(lines, 'строка контекста содержит линию модели («Чем»)').toContain('model');
-    expect(lines.filter(l => l === 'where').length, '«Где» не задвоен').toBeLessThanOrEqual(1);
+    expect(lines.filter(l => l === 'main').length, 'главная строка одна').toBe(1);
+    expect(lines.filter(l => l === 'where' || l === 'what' || l === 'model').length,
+      'отдельных строк «Где»/«С чем»/«Чем» нет').toBe(0);
     // в нижнем ряду композера не должно быть ни чипа модели, ни чипа «Где»
     expect(m.composerButtons.some(b => /Чем отвечает/i.test(b.aria ?? '')),
       'в нижнем ряду композера нет чипа «Чем» (он в строке контекста)').toBeFalsy();
@@ -419,7 +420,7 @@ test('ДР-2 · тап по «С чем» открывает панель кон
   await page.goto(`/?qa=${Date.now()}#/project/${projectId}/chat/${chatId}`);
   await page.waitForTimeout(6000);
 
-  const primary = page.locator('[data-row-line="what"] button, [data-row-line="what"] [role="button"]').first();
+  const primary = page.locator('[data-row-line="main"] button, [data-row-line="main"] [role="button"]').first();
   await expect(primary, 'чип объекта «С чем» есть в строке контекста').toBeVisible({ timeout: 15000 });
   await primary.click();
   await page.waitForTimeout(2000);

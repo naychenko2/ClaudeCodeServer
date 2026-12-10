@@ -47,7 +47,7 @@ public class MediaGatewayAdminController(InstallationStore store, MediaGatewayUs
         // Границы те же, что у PUT лимитов, и проверка ДО записи: отвергнутый лимит не
         // создаёт инсталляцию вовсе (иначе фронт получил бы ключ с чужим лимитом)
         if (req?.MaxRequestsPerMinute is { } maxPerMinute && (maxPerMinute < 1 || maxPerMinute > MaxRequestsPerMinuteCeiling))
-            return BadRequest(new { error = "Лимит частоты должен быть в пределах 1..100000 запросов/мин" });
+            return BadRequest(new { error = $"Лимит частоты должен быть в пределах 1..{MaxRequestsPerMinuteCeiling} запросов/мин" });
 
         try
         {
@@ -81,7 +81,7 @@ public class MediaGatewayAdminController(InstallationStore store, MediaGatewayUs
         if (maxPerMinute < 1 || maxConcurrent < 1)
             return BadRequest(new { error = "Лимиты должны быть не меньше 1" });
         if (maxPerMinute > MaxRequestsPerMinuteCeiling || maxConcurrent > MaxConcurrentCeiling)
-            return BadRequest(new { error = "Лимиты слишком велики: не более 100000 запросов/мин и 1000 одновременных" });
+            return BadRequest(new { error = $"Лимиты слишком велики: не более {MaxRequestsPerMinuteCeiling} запросов/мин и {MaxConcurrentCeiling} одновременных" });
 
         // Типы моделей: null — оставить нынешний набор; неизвестное значение — 400, дубли
         // схлопываются, пустой список допустим (ключ не может ни одного типа)

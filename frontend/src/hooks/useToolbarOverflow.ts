@@ -26,6 +26,14 @@ interface Options {
   itemWidth: number;
   gap: number;
   menuWidth: number;    // ширина кнопки «⋯»
+  // Сколько зазоров съедают НЕсворачиваемые дети полосы (фиксированный левый блок,
+  // гибкое содержимое и фиксированные блоки справа) БЕЗ учёта сворачиваемых кнопок и
+  // «⋯». Зазор есть между КАЖДЫМИ двумя flex-детьми, поэтому его число зависит от
+  // состава строки: FileViewer — 2 (слева↔имя, хвост) или 3 (+ блок бейджей), композер —
+  // 2 (слева↔поле, бейджи) или 3 (+ правая группа). Раньше зазор был зашит как 2 —
+  // при наличии блока бейджей бюджет недосчитывал один зазор, и хук показывал на одну
+  // вторичную кнопку больше, чем влезало (дефект 98c35769: лишняя кнопка на 390).
+  baseGaps?: number;
   // Место под ГИБКОЕ содержимое строки, которое в замеряемые блоки не входит
   // (имя файла и т.п.): его ширина зависит от числа показанных кнопок, поэтому мерить
   // его нельзя — пересчёт зациклился бы. Резервируем константу и считаем от неё.
@@ -40,7 +48,7 @@ interface Options {
 
 export function useToolbarOverflow({
   stripRef, leftBlock, badgesWidth, rightWidth,
-  count, enabled, itemWidth, gap, menuWidth, reserve = 0, forceAllVisible = false,
+  count, enabled, itemWidth, gap, menuWidth, reserve = 0, forceAllVisible = false, baseGaps = 2,
 }: Options): number {
   const [visible, setVisible] = useState(count);
 
@@ -55,16 +63,18 @@ export function useToolbarOverflow({
     const total = strip.clientWidth - parseFloat(cs.paddingLeft || '0') - parseFloat(cs.paddingRight || '0');
     // Несжимаемые соседи: их ширина не зависит от того, сколько кнопок мы покажем
     const fixed = leftBlock + badgesWidth + rightWidth;
-    // Каждая кнопка добавляет свою ширину + зазор перед собой. Плюс два зазора на
-    // несжимаемые блоки справа (бейджи и группа пикеров) — они остаются отдельными
-    // flex-детьми и съедают зазор, даже когда пусты.
-    const avail = total - fixed - gap * 2 - reserve;
+    // Зазоры между несжимаемыми детьми (baseGaps) плюс зазор перед КАЖДОЙ сворачиваемой
+    // кнопкой (входит в step) и перед «⋯» (ниже). Зазор в полосе есть между каждыми двумя
+    // flex-детьми — зашитая двойка при блоке бейджей недосчитывала один, и хук оставлял
+    // лишнюю кнопку (дефект 98c35769).
+    const avail = total - fixed - gap * baseGaps - reserve;
     const step = itemWidth + gap;
     if (avail >= count * step) { setVisible(count); return; }
-    // Место под «⋯» резервируем, только если что-то реально прячем
+    // Место под «⋯» резервируем, только если что-то реально прячем. «⋯» — тоже child:
+    // он добавляет свой зазор, поэтому вычитаем menuWidth + gap ещё раз.
     const fit = Math.floor((avail - (menuWidth + gap)) / step);
     setVisible(Math.max(0, Math.min(count, fit)));
-  }, [enabled, forceAllVisible, count, itemWidth, gap, menuWidth, reserve, stripRef, leftBlock, badgesWidth, rightWidth]);
+  }, [enabled, forceAllVisible, count, itemWidth, gap, menuWidth, reserve, stripRef, leftBlock, badgesWidth, rightWidth, baseGaps]);
 
   // Пересчёт на КАЖДЫЙ рендер: первый layout может застать полосу недомеренной (панели
   // ещё раскладываются, аватар собеседника не загрузился), а разовый замер так и остался

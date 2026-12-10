@@ -278,7 +278,7 @@ public class ComfyPromptLedgerTests
 
     // Стресс: параллельные MarkStarted и Complete — started (если есть) всегда раньше finished
     [Fact]
-    public async Task MarkStartedИComplete_Параллельно_StartedНеПозжеFinished()
+    public void MarkStartedИComplete_Параллельно_StartedНеПозжеFinished()
     {
         for (var round = 0; round < 50; round++)
         {
@@ -296,12 +296,13 @@ public class ComfyPromptLedgerTests
             finished.Should().BeGreaterThanOrEqualTo(0);
             if (started >= 0) started.Should().BeLessThan(finished, "started не идёт в журнале после finished");
         }
-        await Task.CompletedTask;
     }
 
-    // Хвост 4: повторная регистрация без origin по активной задаче шлюза не обходит гашение промпта
+    // Хвост 4: повторная регистрация без origin по ЗАВЕРШЁННОЙ задаче шлюза (кольцо _recent) не обходит
+    // гашение промпта. Ветка по активной записи (_active) здесь не доказывается: окно гонки между
+    // словарями детерминированно не воспроизводится, ветка покрыта только чтением кода
     [Fact]
-    public void Register_БезOriginПоАктивнойЗадачеШлюза_ПромптНеПопадаетВЖурнал()
+    public void Register_БезOriginПоЗавершённойЗадачеШлюза_КольцоПромптНеПопадаетВЖурнал()
     {
         var gw = new LocalJobOrigin("gw:inst-1", null, "image", "generate", Heavy: false,
             Source: LocalJobOrigin.SourceMediaGateway, SourceJobId: "job-1");
@@ -320,7 +321,7 @@ public class ComfyPromptLedgerTests
     }
 
     [Fact]
-    public void Register_БезOriginПоАктивнойЗадачеШлюза_ОriginДержитсяСтарый()
+    public void Register_ПовторнаяРегистрацияБезOriginПоАктивной_ЗаписьНеЗатирается()
     {
         var gw = new LocalJobOrigin("gw:inst-1", null, "image", "generate", Heavy: false,
             Source: LocalJobOrigin.SourceMediaGateway, SourceJobId: "job-1");

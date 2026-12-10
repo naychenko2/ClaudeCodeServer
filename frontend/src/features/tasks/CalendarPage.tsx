@@ -15,7 +15,8 @@ import { PageCanvas } from '../../components/ui/PageCanvas';
 import { api } from '../../lib/api';
 import { addDaysIso, DEFAULT_BOARD_COLUMNS, ensureTasksLoaded, expandRecurringTasks, todayIso, toIsoDate, useTasks } from '../../lib/tasks';
 import { useIsMobile } from '../../lib/breakpoints';
-import { AgendaIcon, BoardIcon, IconViewSwitcher, MonthIcon, SHARED_TASK_LABEL, WeekIcon } from './bits';
+import { AgendaIcon, BoardIcon, IconViewSwitcher, ListIcon, MonthIcon, SHARED_TASK_LABEL, WeekIcon } from './bits';
+import { TasksHubList } from './TasksHubList';
 import { TaskDetailsModal } from './TaskDetailsModal';
 import { TaskDetailsPane } from './TaskDetailsPane';
 import { openChatById } from '../../lib/openChat';
@@ -34,8 +35,19 @@ interface Props {
   onOpenTask: (project: Project, taskId: string) => void;
 }
 
-type CalView = 'month' | 'week' | 'agenda' | 'board';
+type CalView = 'list' | 'month' | 'week' | 'agenda' | 'board';
 const VIEW_KEY = 'cc_cal_view';
+
+// Р-1: разбор сохранённого вида по платформе. На мобиле валидны list|board|month:
+// «Список» — вид по умолчанию; старые week|agenda ведут в «Календарь» (месяц);
+// 'list' с мобилы на десктопе маппится в месяц (ключ хранилища один на браузер).
+// Десктоп не тронут: month|week|agenda|board, чистый профиль — месяц.
+export function resolveSavedView(v: string | null, isMobile: boolean): CalView {
+  if (v === 'list') return isMobile ? 'list' : 'month';
+  if (v === 'week' || v === 'agenda') return isMobile ? 'month' : v;
+  if (v === 'board' || v === 'month') return v;
+  return isMobile ? 'list' : 'month';
+}
 
 // Горизонт проекции повторов для агенды (у неё нет верхней границы навигации)
 const AGENDA_HORIZON_DAYS = 90;
@@ -61,33 +73,92 @@ function visibleRange(view: CalView, navDate: string): { from: string; to: strin
 
 // Иконки видов — общие для мобильного и десктопного переключателей (bits.tsx)
 function ViewIcon({ view, size = 16 }: { view: CalView; size?: number }) {
+  if (view === 'list') return <ListIcon size={size} />;
   if (view === 'month') return <MonthIcon size={size} />;
   if (view === 'week') return <WeekIcon size={size} />;
   if (view === 'board') return <BoardIcon size={size} />;
   return <AgendaIcon size={size} />;
 }
 
-const VIEW_LABEL: Record<CalView, string> = { month: 'Месяц', week: 'Неделя', agenda: 'Агенда', board: 'Доска' };
+// Р-1: подписи мобильных сегментов «Список · Доска · Календарь» — месяц в сегменте
+// зовётся «Календарь» (экран и есть календарь), десктопный PillSwitch остаётся «Месяц»
+const MOBILE_VIEW_LABEL: Record<'list' | 'board' | 'month', string> = { list: 'Список', board: 'Доска', month: 'Календарь' };
 
 export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
   const isMobile = useIsMobile();
   const allTasks = useTasks();
   const [view, setView] = useState<CalView>(() => {
-    // Диплинк #/calendar/board восстанавливает доску; иначе — сохранённый вид
+    // Диплинк #/calendar/board восстанавливает доску; иначе — сохранённый вид,
+    // разобранный по платформе (Р-1: на мобиле дефолт «Список», week/agenda — «Календарь»)
     const t = parseHash();
     if (t?.screen === 'calendar' && t.board) return 'board';
-    const v = localStorage.getItem(VIEW_KEY);
-    return v === 'week' || v === 'agenda' || v === 'board' ? v : 'month';
+    return resolveSavedView(localStorage.getItem(VIEW_KEY), isMobile);
   });
-  // Х4: CalendarWeek на телефоне не показываем — сохранённый вид «Неделя»
-  // на мобиле рисуется как «Месяц» (десктопу вид остаётся как сохранён)
-  const effectiveView: CalView = isMobile && view === 'week' ? 'month' : view;
+  // Х4 → Р-1: resolveSavedView уже платформенно-зависим (на мобиле валидны только
+  // list|board|month), поэтому raw-вид всегда отображаемому и равен
+  const effectiveView: CalView = view;
   // Последний НЕ-доска вид — куда вернуться по «назад» из доски
-  const lastNonBoardView = useRef<CalView>(view === 'board' ? 'month' : view);
+  const lastNonBoardView = useRef<CalView>(view === 'board' ? (isMobile ? 'list' : 'month') : view);
+  // R-Р1х минор 1: платформенный перерезолв (ресайз сессии) — не пользовательский
+  // выбор. Флаг ставит эффект ресайза ниже, когда вид сменился именно перерезолвом;
+  // эффект записи в сторадж по нему пропускает такую запись — иначе полный цикл
+  // платформ (десктоп → мобила → десктоп) затирал бы сохранённый вид (week → month).
+  const reResolvedRef = useRef(false);
+  const prevIsMobileRef = useRef(isMobile);
+  // R-Р1хд (дельта-ревью 0cf3acd6): запись в сторадж вида — только по пользовательскому
+  // изменению view. Флаг ставит ИСТОЧНИК изменения (тап по сегменту, браузерные
+  // «назад/вперёд»), а не номер прогона эффекта: под StrictMode (main.tsx:14) цикл
+  // setup→cleanup→setup прогоняется дважды, и булев флаг «первый прогон» пропустил бы
+  // только первый setup — второй записал бы в cc_cal_view результат монтирования
+  // (десктопный week → монтирование на 360 → в сторадж уезжал month). Платформенный
+  // перерезолв помечен reResolvedRef — он тоже не пишет.
+  const userChangedRef = useRef(false);
+
+  // Выбор вида пользователем (тап по сегменту): помечаем источник — эффект записи
+  // пишет в сторадж только по этому флагу
+  const setViewByUser = (v: CalView) => { userChangedRef.current = true; setView(v); };
+
   useEffect(() => {
-    localStorage.setItem(VIEW_KEY, view);
+    if (reResolvedRef.current) {
+      reResolvedRef.current = false;
+    } else if (userChangedRef.current) {
+      userChangedRef.current = false;
+      localStorage.setItem(VIEW_KEY, view);
+    } else {
+      // Монтирование (включая повторный setup под StrictMode): view — результат
+      // resolveSavedView, а не пользовательский выбор, в сторадж не пишем
+      return;
+    }
     if (view !== 'board') lastNonBoardView.current = view;
   }, [view]);
+
+  // Ресайз/поворот сессии: валидность вида зависит от платформы — «Список» есть
+  // только на мобиле (у десктопного PillSwitch опции «Список» нет: сегмент остался
+  // бы без активного), «Неделя»/«Агенда» — только на десктопе. Перерезолв — по тем
+  // же правилам, что и сохранённый вид (resolveSavedView идемпотентен для валидных
+  // пар), месяц — общий знаменатель обеих платформ.
+  // R-Р1х минор 1 (принят исход): полный цикл внутри ОДНОЙ сессии (десктопный week →
+  // мобила → десктоп) оседает на month — общем знаменателе. Зеркальное поведение
+  // (мобильный list → десктоп → мобила, месяц остаётся) закреплено тестом Р-1
+  // (tasksHubList.test.tsx, «мобила → десктоп при виде «Список»»), поэтому вариант
+  // «запоминать последний валидный вид каждой платформы» потребовал бы инвертировать
+  // этот асерт — изменение поведения за рамками минора. Сохранённый вид в сторадже
+  // при этом не затирается перерезолвом и монтированием: эффект записи пишет в
+  // cc_cal_view только по флагу источника userChangedRef (тап по сегменту, браузерные
+  // «назад/вперёд»), а платформенный перерезолв помечен reResolvedRef (R-Р1хд):
+  // между сессиями десктоп вернёт исходный week, а не month.
+  useEffect(() => {
+    if (prevIsMobileRef.current === isMobile) return; // смена платформы, не вида
+    prevIsMobileRef.current = isMobile;
+    const r = resolveSavedView(view, isMobile);
+    if (r === view) return; // вид валиден на новой платформе — перерезолвлять нечего
+    reResolvedRef.current = true;
+    // Платформенный перерезолв вида при ресайзе сессии: валидность вида зависит от
+    // платформы, setView — единственный способ синхронизировать вид с новой платформой
+    // (тот же паттерн, что синхронизация matchMedia в breakpoints.ts).
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setView(r);
+  }, [isMobile, view]);
 
   // Браузерная навигация: доска — отдельная запись истории (#/calendar/board).
   // Монтирование пропускаем — историю экрана сидирует App (иначе гонка перетрёт URL).
@@ -102,6 +173,9 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
     const onPop = (e: PopStateEvent) => {
       const s = e.state as NavSnapshot | null;
       if (s?.screen !== 'calendar') return;
+      // Браузерные «назад/вперёд» — пользовательское действие: вид пишется в сторадж
+      // (поведение прежнее R-Р1хд сохранено — флаг ставит источник, а не прогон)
+      userChangedRef.current = true;
       setView(s.board ? 'board' : lastNonBoardView.current);
     };
     window.addEventListener('popstate', onPop);
@@ -121,7 +195,7 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
   const [personalEdit, setPersonalEdit] = useState(false);
 
   useEffect(() => {
-    void ensureTasksLoaded();
+    // Загрузка задач — эффектом ниже (Р-1): с обработкой ошибки для «Повторить»
     api.projects.list().then(setProjects).catch(() => {});
     api.projectGroups.list().then(setGroups).catch(() => {});
     // Диплинк #/calendar/task/{id} (из тоста/push) — открываем модал личной задачи.
@@ -149,11 +223,28 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
 
   const hasUngrouped = projects.some(p => !p.groupId);
 
-  // Задачи для календаря: реальные + вычисленные будущие повторы (virtual) в видимом окне
+  // Задачи для календарных видов: реальные + вычисленные будущие повторы (virtual)
+  // в видимом окне. «Список» окно не использует — рисует реальные задачи.
   const calendarTasks = useMemo(() => {
+    if (effectiveView === 'list') return [];
     const { from, to } = visibleRange(effectiveView, navDate);
     return expandRecurringTasks(tasks, from, to);
   }, [tasks, effectiveView, navDate]);
+
+  // Р-1: состояние загрузки/ошибки списка задач — для состояний TasksHubList
+  // (скелеты и «Повторить»). ensureTasksLoaded идемпотентна: повтор — тот же промис
+  // либо новая загрузка после падения (_loading сброшен, _loaded=false)
+  const [listLoading, setListLoading] = useState(true);
+  const [listError, setListError] = useState(false);
+  const [listReload, setListReload] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    setListError(false);
+    ensureTasksLoaded()
+      .then(() => { if (alive) setListLoading(false); })
+      .catch(() => { if (alive) { setListLoading(false); setListError(true); } });
+    return () => { alive = false; };
+  }, [listReload]);
 
   const handleOpenTask = (task: Task) => {
     // Клик по виртуальному повтору открывает единственный реальный экземпляр серии
@@ -250,6 +341,18 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
     <TaskBoard tasks={tasks} columns={DEFAULT_BOARD_COLUMNS} projectsById={projectsById} onOpenTask={handleOpenTask} isMobile={isMobile} />
   ) : effectiveView === 'month' ? (
     <CalendarMonth tasks={calendarTasks} projectsById={projectsById} navDate={navDate} onNavigate={setNavDate} onOpenTask={handleOpenTask} onQuickCreate={iso => setCreateDialog({ date: iso })} isMobile={isMobile} />
+  ) : effectiveView === 'list' ? (
+    <TasksHubList
+      tasks={tasks}
+      total={allTasks.length}
+      loading={listLoading}
+      error={listError}
+      projectsById={projectsById}
+      onOpenTask={handleOpenTask}
+      onCreate={() => setCreateDialog({})}
+      onRetry={() => setListReload(n => n + 1)}
+      onResetFilter={() => setGroupFilter('all')}
+    />
   ) : effectiveView === 'week' ? (
     <CalendarWeek tasks={calendarTasks} projectsById={projectsById} navDate={navDate} onNavigate={setNavDate} onOpenTask={handleOpenTask} isMobile={isMobile} />
   ) : (
@@ -280,13 +383,15 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
           {isMobile && (
             <div style={{ flexShrink: 0, padding: '12px 16px 10px', borderBottom: `1px solid ${C.borderLight}` }}>
               <div style={{ marginBottom: 12 }}>
-                {/* Х4: на телефоне три вида — «Неделя» не показываем (CalendarWeek — десктоп) */}
+                {/* Р-1 (screens-hub.md «tasks»): сегменты «Список · Доска · Календарь» —
+                    «Список» по умолчанию; отдельных «Агенды» и «Недели» на мобиле нет
+                    (CalendarWeek — десктопный вид, повестка дня живёт внутри месяца) */}
                 <IconViewSwitcher<CalView>
                   value={effectiveView}
-                  options={(['month', 'agenda', 'board'] as CalView[]).map(v => ({
-                    value: v, label: VIEW_LABEL[v], icon: <ViewIcon view={v} />,
+                  options={(['list', 'board', 'month'] as const).map(v => ({
+                    value: v as CalView, label: MOBILE_VIEW_LABEL[v], icon: <ViewIcon view={v as CalView} />,
                   }))}
-                  onChange={setView}
+                  onChange={setViewByUser}
                 />
               </div>
               {filters}
@@ -322,7 +427,7 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
                 { value: 'agenda', label: 'Агенда', icon: <AgendaIcon /> },
                 { value: 'board' as const, label: 'Доска', icon: <BoardIcon /> },
               ]}
-              onChange={setView}
+              onChange={setViewByUser}
             />
             {/* Общий Button — той же высоты, что «Проект» в разделе проектов */}
             <Button variant="primary" size="md" glow onClick={() => setCreateDialog({})}

@@ -707,9 +707,9 @@ const FileRow = memo(function FileRow(p: FileRowProps) {
               : (!entry.isDirectory && p.indexed) ? C.successText
               : p.active ? C.textHeading
               : C.textSecondary,
-            ...(isMobile
-              ? { whiteSpace: 'normal', wordBreak: 'break-all' }
-              : { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }),
+            // Имя одной строкой и на мобиле: перенос растягивал строку 56 до ~72 px
+            // (макет «files» держит ритм списка), полное имя — в title
+            whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           }}>{notesRoot ? 'Заметки' : entry.name}</span>
         )}
         {/* Вторая строка мобильной строки 56: размер файла (макет «files»).
@@ -722,7 +722,7 @@ const FileRow = memo(function FileRow(p: FileRowProps) {
         {parentDir && (
           <span title={normPath(entry.path)} style={{
             fontFamily: "'JetBrains Mono', monospace", fontSize: 10, color: C.textMuted,
-            ...(isMobile ? { whiteSpace: 'normal', wordBreak: 'break-all' } : { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }),
+            whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           }}>{parentDir}</span>
         )}
       </span>
@@ -1878,28 +1878,44 @@ function FileExplorerBody({ project, onOpenFile, activeFilePath, isMobile = fals
           явно — тач-цель 40 (TB.iconHitMobile) не зависит от эвристики ширины окна
           внутри IconButton (useIsMobile) */}
       {isMobile && searchResults === null && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 2, padding: '0 8px 4px', flexShrink: 0 }}>
-          <IconButton
-            size="sm"
-            isMobile
-            title="На уровень вверх"
-            disabled={mobileDir === ''}
-            onClick={() => {
-              const i = mobileDir.lastIndexOf('/');
-              void enterMobileDir(i < 0 ? '' : mobileDir.slice(0, i));
-            }}
-          >
-            <ArrowUp size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
-          </IconButton>
-          <span
-            title={mobileDir ? mobileDir.split('/').join(' / ') : 'Файлы'}
+        // Заголовок и крошка — часть тела FileExplorer: шторка ProjectPanelSheet
+        // заголовок панели не задаёт (макет «files»: шторка с заголовком). Крошка
+        // идёт от корня: «Файлы» в корне, «Файлы / docs / …» внутри; кнопка
+        // «на уровень вверх» — тач-цель 40 (isMobile → TB.iconHitMobile)
+        <div style={{ flexShrink: 0, padding: '4px 12px 6px' }}>
+          <div
+            data-testid="files-sheet-title"
             style={{
-              flex: 1, minWidth: 0, fontFamily: FONT.mono, fontSize: 12.5,
-              color: C.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+              fontFamily: FONT.serif, fontSize: FS.xl, fontWeight: 700,
+              color: C.textHeading, lineHeight: 1.2,
             }}
           >
-            {mobileDir ? mobileDir.split('/').filter(Boolean).join(' / ') : 'Файлы'}
-          </span>
+            Файлы
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 2, marginTop: 2 }}>
+            <IconButton
+              size="sm"
+              isMobile
+              title="На уровень вверх"
+              disabled={mobileDir === ''}
+              onClick={() => {
+                const i = mobileDir.lastIndexOf('/');
+                void enterMobileDir(i < 0 ? '' : mobileDir.slice(0, i));
+              }}
+            >
+              <ArrowUp size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+            </IconButton>
+            <span
+              data-testid="files-crumb"
+              title={mobileDir ? mobileDir.split('/').join(' / ') : 'Файлы'}
+              style={{
+                flex: 1, minWidth: 0, fontFamily: FONT.mono, fontSize: 12.5,
+                color: C.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+              }}
+            >
+              {['Файлы', ...mobileDir.split('/').filter(Boolean)].join(' / ')}
+            </span>
+          </div>
         </div>
       )}
 

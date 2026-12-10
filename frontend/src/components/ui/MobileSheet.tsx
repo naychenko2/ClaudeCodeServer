@@ -22,6 +22,13 @@ interface MobileSheetProps {
   // ручка его переключает, смена панели рельсы — нет. Карточка растёт от низа по
   // контенту до потолка (см. стиль листа ниже).
   defaultHeight?: SheetDetent;
+  // Режим заполнения (Р-2а): лист имеет ВЫСОТУ потолка детента, а не только
+  // потолок — короткая панель рельса («Файлы» с тремя строками) занимает почти
+  // весь экран, а не «довольствуется» половиной. Низкие шторки (выбор модели,
+  // «Вид», «Переместить в…», меню) его не задают и остаются по контенту. В том
+  // же режиме верх компактный: ручка 24 + строка закрытия/шапка 32 (≤56 без
+  // рельсы); рельса остаётся 40 и высоту не меняет.
+  fillHeight?: boolean;
   // Сообщение наружу о смене высоты ручкой (П1: панель-шторка запоминает высоту по проекту)
   onHeightChange?: (h: SheetDetent) => void;
   // Слот рельсы: горизонтальный ряд иконок панелей (иконки 40, бейджи) — собирает
@@ -45,9 +52,11 @@ interface MobileSheetProps {
 // Шторка каркаса Г (primitives.md, «Шторка»): затемнение, лист с ручкой (полоса 36×4
 // в цели во всю ширину × 40) и шапкой 48. Ручка ТОЛЬКО меняет высоту; затемнение,
 // крестик 40 и Esc закрывают. Слои Esc снимаются по одному сверху (layerStack).
+// Режим заполнения (fillHeight, Р-2а): лист имеет высоту потолка детента (не растёт
+// по контенту), верх компактный — ручка 24 + строка закрытия/шапка 32; рельса 40.
 export function MobileSheet({
   onClose, layerId, closeOnBackdrop = true, hideCloseButton = false,
-  defaultHeight = 'full', onHeightChange, rail, title, subtitle, headerSlot, footer, cardStyle, ariaLabel, dataTestId, children,
+  defaultHeight = 'full', fillHeight = false, onHeightChange, rail, title, subtitle, headerSlot, footer, cardStyle, ariaLabel, dataTestId, children,
 }: MobileSheetProps) {
   const generatedId = useId();
   const resolvedLayerId = layerId ?? generatedId;
@@ -75,17 +84,20 @@ export function MobileSheet({
   }, [resolvedLayerId]);
 
   // Крестик 40 (primitives.md «Шторка»: крестик 40). IconButton isMobile — бокс 40, R.lg.
+  // В режиме заполнения верх компактный: крестик 32 (десктоп-бокс), строка ≤32.
   const closeButton = hideCloseButton ? null : (
-    <IconButton size="md" isMobile tone="muted" ariaLabel="Закрыть" onClick={onClose} style={{ flexShrink: 0 }}>
+    <IconButton size="md" isMobile={!fillHeight} tone="muted" ariaLabel="Закрыть" onClick={onClose} style={{ flexShrink: 0 }}>
       <X size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
     </IconButton>
   );
 
   // Шапка 48: заголовок serif FS.xl (макет .sh-title) слева + крестик справа; без
   // заголовка крестик всё равно показывается (success/error-фазы диалогов без title).
+  // Режим заполнения: шапка 32 и ряд закрытия 32 (вместо 48/40) — суммарный верх
+  // ручка 24 + шапка 32 = 56; без режима всё как было (48/40).
   const headerRow = (title || subtitle) ? (
     <div style={{
-      minHeight: ISLAND.headerHMobile, display: 'flex', alignItems: 'center', gap: SP.sm,
+      minHeight: fillHeight ? 32 : ISLAND.headerHMobile, display: 'flex', alignItems: 'center', gap: SP.sm,
       padding: '0 8px 0 16px', flexShrink: 0,
     }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: 1, minWidth: 0 }}>
@@ -102,7 +114,7 @@ export function MobileSheet({
       {closeButton}
     </div>
   ) : closeButton ? (
-    <div style={{ display: 'flex', justifyContent: 'flex-end', height: 40, flexShrink: 0, padding: '0 8px' }}>
+    <div style={{ display: 'flex', justifyContent: 'flex-end', height: fillHeight ? 32 : 40, flexShrink: 0, padding: '0 8px' }}>
       {closeButton}
     </div>
   ) : null;
@@ -130,8 +142,15 @@ export function MobileSheet({
           // листа) ниже выреза standalone iOS. cardStyle уважается как потолок:
           // maxHeight/height потребителя (пикер вложений — 70vh) перезаписывают
           // наш ключ и по CSS прижатая к низу карточка сжимается вверх.
+          // Режим заполнения (Р-2а): height равна потолку детента (100dvh —
+          // динамическая высота вьюпорта; вырез вычитается так же, как в потолке),
+          // короткая панель рельса занимает почти весь экран. maxHeight остаётся
+          // верхним ограничителем; cardStyle перезаписывает оба наших ключа.
+          ...(fillHeight ? {
+            height: `calc(100dvh - ${half ? SHEET.halfTop : `${SHEET.topFull}px`} - env(safe-area-inset-top))`,
+          } : {}),
           maxHeight: `calc(100% - ${half ? SHEET.halfTop : `${SHEET.topFull}px`} - env(safe-area-inset-top))`,
-          transition: 'max-height 0.2s ease',
+          transition: 'height 0.2s ease, max-height 0.2s ease',
           background: C.bgCard,
           borderTopLeftRadius: R.sheet, borderTopRightRadius: R.sheet,
           boxShadow: SHADOW.sheet,
@@ -150,7 +169,7 @@ export function MobileSheet({
             return next;
           })}
           style={{
-            width: '100%', height: 40, flexShrink: 0, padding: 0,
+            width: '100%', height: fillHeight ? 24 : 40, flexShrink: 0, padding: 0,
             border: 'none', background: 'transparent', cursor: 'pointer',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
           }}

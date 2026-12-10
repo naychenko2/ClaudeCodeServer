@@ -33,6 +33,9 @@ interface Props {
   shared?: boolean;
   // Имя устройства локального проекта — в плашке «ждёт устройство» (ADR-016)
   deviceName?: string;
+  // Минимальная высота строки: мобильные списки строк 56 (screens-hub.md «tasks»).
+  // Дефолт — без минимума: десктопные списки остаются как были.
+  minHeight?: number;
 }
 
 // Плашка состояния исполнителя: тон warning — «стоит и ждёт», danger — «встал насовсем».
@@ -58,7 +61,7 @@ function StateChip({
   );
 }
 
-function TaskCardImpl({ task, selected, onClick, compact, projectName, shared, deviceName }: Props) {
+function TaskCardImpl({ task, selected, onClick, compact, projectName, shared, deviceName, minHeight }: Props) {
   const color = projectColor(task.projectId);
   const done = task.status === 'done';
   const doneSubs = task.subtasks.filter(s => s.isDone).length;
@@ -94,6 +97,7 @@ function TaskCardImpl({ task, selected, onClick, compact, projectName, shared, d
       {...longPress.pressProps(task.id, pt => setMenu(new DOMRect(pt.x, pt.y, 0, 0)))}
       style={{
         display: 'flex', gap: 10,
+        minHeight: minHeight ?? undefined,
         background: C.bgWhite,
         border: `1px solid ${selected ? C.accent : C.borderLight}`,
         boxShadow: selected ? `0 0 0 1px ${C.accent}` : SHADOW.card,

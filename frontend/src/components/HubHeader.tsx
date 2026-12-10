@@ -381,11 +381,14 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
 
   // Заголовок мобильной шапки раздела: подпись раздела из табов; для внешнего модуля —
   // displayName модуля (tabLabel знает только подсистемы и фиксированные разделы).
+  // Р-1: раздел calendar на мобиле подписан «Задачи» — таббар внизу уже зовёт его
+  // «Задачи» (MobileTabBar), шапка раздела не должна вести в разнобой. Десктоп не
+  // тронут — его шапка берёт tabLabel('calendar') = «Календарь».
   const modules = useModules();
   const modId = isModuleTab(value) ? moduleIdOf(value) : null;
   const mobileTitle = modId
     ? modules.find(m => m.id === modId)?.displayName ?? tabLabel(value)
-    : tabLabel(value);
+    : value === 'calendar' ? 'Задачи' : tabLabel(value);
 
   return (
     // Обёртка-колонка (макет spend-payment-reminder.md §2, вариант А): строка шапки +

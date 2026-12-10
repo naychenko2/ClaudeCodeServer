@@ -564,23 +564,28 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
         ) : (
           <>
             <HubHeader value="chats" onTab={onHubTab} auth={auth} onLogout={onLogout} />
-            <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: '12px 16px 14px', position: 'relative' }}>
-              {/* Приглашение знакомства (В2): над списком, у новичка — до списка дел.
-                  «Познакомиться» открывает оверлей #/intro (OPEN_INTRO_EVENT слушает App),
-                  «Выбрать другого ассистента» — раздел «Персоны» (пикер не поднимаем:
-                  удалённый шаг-пикер не должен вернуться через заднюю дверь). */}
-              {showIntroInvite && defaultPersona && (
-                <div style={{ flexShrink: 0, marginBottom: SP.md }}>
-                  <IntroInviteCard
-                    persona={defaultPersona}
-                    isMobile={isMobile}
-                    going={!!me.onboardingSessionId}
-                    onStart={() => window.dispatchEvent(new CustomEvent(OPEN_INTRO_EVENT))}
-                    onPickAnother={() => onHubTab('personas')}
-                  />
-                </div>
-              )}
-              <ChatList chats={chats} activeId={activeId} onSelect={selectChat} onNew={newChat} creating={creating} onEdited={handleChatEdited} onDeleted={handleChatDeleted} onArchive={handleArchive} isMobile workflowRunningFor={workflowRunningFor ?? undefined} status={listStatus} onRetry={retryList} />
+            {/* Р-8: внешних полей у списка нет — строки идут во всю ширину холста
+                (свои поля сохраняют шапка, поиск и чипы внутри ChatList) */}
+            <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}>
+              {/* Р-7: приглашение знакомства (В2) переехало в поток мобильного
+                  списка (scrollHeader) — раньше оно висело отдельным блоком над
+                  списком и навсегда съедало ~230 px низа. «Познакомиться»
+                  открывает оверлей #/intro (OPEN_INTRO_EVENT слушает App),
+                  «Выбрать другого ассистента» — раздел «Персоны» (пикер не
+                  поднимаем: удалённый шаг-пикер не должен вернуться через
+                  заднюю дверь). */}
+              <ChatList chats={chats} activeId={activeId} onSelect={selectChat} onNew={newChat} creating={creating} onEdited={handleChatEdited} onDeleted={handleChatDeleted} onArchive={handleArchive} isMobile workflowRunningFor={workflowRunningFor ?? undefined} status={listStatus} onRetry={retryList}
+                scrollHeader={showIntroInvite && defaultPersona ? (
+                  <div style={{ marginBottom: SP.md }}>
+                    <IntroInviteCard
+                      persona={defaultPersona}
+                      isMobile={isMobile}
+                      going={!!me.onboardingSessionId}
+                      onStart={() => window.dispatchEvent(new CustomEvent(OPEN_INTRO_EVENT))}
+                      onPickAnother={() => onHubTab('personas')}
+                    />
+                  </div>
+                ) : undefined} />
               {/* Главная «+ Новый чат» 48 над таббаром (Х1, screens-hub.md:113):
                   висит над концом списка; в состояниях загрузки/ошибки скрыта —
                   создавать из пустого экрана смысла нет. Обёртка с position — она же

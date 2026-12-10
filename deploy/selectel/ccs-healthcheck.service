@@ -1,0 +1,19 @@
+[Unit]
+Description=Проверка живости AI Home: health, TLS, бэкапы, OOM, Dify, DS, диск, RAM (Р14)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Системный юнит от root: читает журнал ядра (OOM) и du по каталогам Docker в /srv/ccs-dify.
+# Пишет только в свои StateDirectory/LogsDirectory, остальное — только чтение.
+EnvironmentFile=-/etc/ccs-healthcheck.conf
+ExecStart=/usr/local/bin/ccs-healthcheck.sh
+StateDirectory=ccs-healthcheck
+LogsDirectory=ccs-healthcheck
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+NoNewPrivileges=true
+TimeoutStartSec=2min
+Nice=10

@@ -1,0 +1,11 @@
+[Unit]
+Description=Проверка живости AI Home каждые 5 минут (ccs-healthcheck.service)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

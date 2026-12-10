@@ -2262,6 +2262,140 @@ echo "want=$want pointer=$got served=$served"; [ "$want" = "$got" ] && [ "$got" 
 | 1 | Сопряжение реального устройства и ход на нём | Р11: нужны ОС и прокси машин разработчиков и доступ к `downloads.claude.ai` («Решения заказчика» № 8). С ВМ `downloads.claude.ai` отвечает 403 |
 | 2 | Сверка «агент = сервер» в скрипте обновления | Р15 |
 
+## Мониторинг
+
+Сделано 2026-12-10 (Р14). Встроенная телеметрия на площадке выключена (SigNoz/Aspire не
+ставим), мониторинг внешний и минимальный: проверка живости на самой ВМ плюс правила
+мониторинга Selectel по ресурсам ВМ.
+
+### Что смотрим и пороги
+
+| Проверка | Как | Порог алерта |
+|---|---|---|
+| Бэкенд изнутри | `GET http://127.0.0.1:5000/api/health` | не `204` |
+| Бэкенд снаружи (Caddy + TLS) | `GET https://<домен>/api/health` | не `204` |
+| Сертификат | `openssl s_client` к `<домен>:443`, `x509 -checkend` | истекает раньше чем через 14 дн. |
+| Локальный бэкап | самый свежий `*.zip` в `/srv/ccs-backup/data` (`Backup:Path`) | старше 26 ч |
+| Offsite | mtime штампа `OFFSITE_STAMP` | старше 26 ч; пока штамп не задан — только предупреждение в журнале (Р13) |
+| OOM | `journalctl -k --since -24h`, строки `oom-kill:` (в отчёте — сколько из них в `ccs-agents.slice`) | хотя бы одна за сутки |
+| Dify | `GET http://127.0.0.1:8080/console/api/setup` | не `200` |
+| OnlyOffice DS | `GET http://127.0.0.1:8090/healthcheck` | не `200` |
+| Диск | `df` по `/`, `/srv/ccs`, `/srv/ccs-dify`, `/srv/ccs-backup` (все на одном томе `sda1`) | занято > 85 % |
+| Бюджет Dify | `du -s /srv/ccs-dify` против бюджета 60 ГиБ («Dify» → «Где что лежит») | > 85 % бюджета (51 ГиБ) |
+| RAM | `(MemTotal − MemAvailable) / MemTotal` из `/proc/meminfo` | > 90 % дольше 10 минут |
+| CPU | только Selectel (ниже) — скрипт CPU не смотрит | — |
+
+Пороги — переменные в начале скрипта, переопределяются в конфиге.
+
+### Где что лежит
+
+| Что | На ВМ | В репозитории |
+|---|---|---|
+| Скрипт | `/usr/local/bin/ccs-healthcheck.sh`, root 755 | [`ccs-healthcheck.sh`](ccs-healthcheck.sh) |
+| Юниты (системные, от root) | `/etc/systemd/system/ccs-healthcheck.{service,timer}` | [`ccs-healthcheck.service`](ccs-healthcheck.service), [`ccs-healthcheck.timer`](ccs-healthcheck.timer) |
+| Конфиг | `/etc/ccs-healthcheck.conf`, **root 600** (в нём будет адрес вебхука) | образец — ниже |
+| Состояние (упавшие проверки, время RAM > порога) | `/var/lib/ccs-healthcheck/` | — |
+| Файл алертов | `/var/log/ccs-healthcheck/alerts.log` | — |
+
+Юнит системный, от root: журнал ядра (OOM) и `du` по каталогам контейнеров Dify без root не
+читаются. Пишет он только в свои `StateDirectory`/`LogsDirectory` (`ProtectSystem=strict`).
+Таймер — каждые 5 минут (`OnUnitActiveSec=5min`), первый прогон через 3 минуты после загрузки.
+
+### Установка
+
+Под root, файлы — `scp` в `/root`:
+
+```bash
+install -m 755 -o root -g root /root/ccs-healthcheck.sh /usr/local/bin/ccs-healthcheck.sh
+install -m 644 -o root -g root /root/ccs-healthcheck.{service,timer} /etc/systemd/system/
+[ -e /etc/ccs-healthcheck.conf ] || install -m 600 -o root -g root /dev/stdin /etc/ccs-healthcheck.conf <<'EOF'
+CCS_DOMAIN=87.228.24.16.sslip.io
+#ALERT_WEBHOOK_URL=
+#ALERT_CMD=
+#OFFSITE_STAMP=/srv/ccs-backup/.offsite-ok
+EOF
+systemd-analyze verify /etc/systemd/system/ccs-healthcheck.{service,timer}
+systemctl daemon-reload && systemctl enable --now ccs-healthcheck.timer
+systemctl start ccs-healthcheck.service; journalctl -u ccs-healthcheck -n 5 -o cat
+```
+
+При смене домена — поправить `CCS_DOMAIN` здесь вместе с drop-in'ом Caddy.
+
+### Кому идёт алерт
+
+**Получатель пока не назначен** (Р1, «Решения заказчика»). Канал заменяемый, задаётся
+конфигом без правки скрипта:
+
+- всегда — журнал (`journalctl -t ccs-healthcheck`, алерт с приоритетом `crit`,
+  восстановление — `notice`) и файл `/var/log/ccs-healthcheck/alerts.log`;
+- `ALERT_WEBHOOK_URL` — `POST` JSON `{"text": "…"}` (Mattermost, Slack, Rocket.Chat и
+  совместимые принимают как есть);
+- `ALERT_CMD` — команда оболочки, текст приходит ей на stdin (почта: `mail -s "AI Home RR"
+  <адрес>` после настройки MTA на ВМ).
+
+Уведомление шлётся при смене картины: новый набор упавших проверок — `[ALERT]`, всё снова
+зелёное — `[RECOVERED]`; тот же набор повторяется раз в 6 ч (`REMIND_MIN`). Unit при
+упавших проверках завершается `exit 1` — виден в `systemctl --failed`.
+
+**Нужно от заказчика:**
+1. Получатель алертов: адрес почты (и SMTP-релей для ВМ, либо разрешение поставить MTA)
+   или URL входящего вебхука их мессенджера.
+2. Доступ в консоль Selectel (или API-токен с правом на мониторинг) для правил ниже.
+
+### Мониторинг Selectel
+
+Правила по ресурсам ВМ — в консоли Selectel (облачный сервер → «Мониторинг» / «Алерты»):
+
+| Метрика | Правило |
+|---|---|
+| CPU | график; алерт не нужен (8 vCPU, ходы агентов дают законные пики) |
+| RAM | > 90 % дольше 10 минут |
+| Диск `/` (на нём же `/srv/ccs`, `/srv/ccs-dify`, `/srv/ccs-backup`) | > 85 % |
+
+**Не выполнено — нужен доступ в консоль заказчика** (пункт 2 выше). До заведения правил
+диск, бюджет `/srv/ccs-dify` и RAM дублирует `ccs-healthcheck.sh` с теми же порогами, так
+что алерт по ним уже есть. Каталоги живут на одном томе, поэтому для Selectel хватает
+правила на `/`; рост именно `/srv/ccs-dify` видит только скрипт (`du` против бюджета).
+
+### Первые действия
+
+| Алерт | Что делать |
+|---|---|
+| `local_health` | `systemctl --user -M ccs@ status ccs`; `journalctl _UID=1000 -n 200`; рестарт — `systemctl --user -M ccs@ restart ccs` |
+| `external_health` при зелёном `local_health` | `systemctl status caddy`, `journalctl -u caddy -n 100`; `ufw status`; проброс 80/443 у заказчика («ВМ и сеть» → «Открытые пункты» № 2) |
+| `tls` | Caddy продлевает сам за 30 дней: `journalctl -u caddy \| grep -i -e acme -e certificate`; проверить, что :80 доступен снаружи (HTTP-01) |
+| `backup` | `ls -lt /srv/ccs-backup/data`; журнал бэкенда по `Backup`; ручной бэкап из настроек админа |
+| `offsite` | задание выгрузки Р13 и его журнал; доступ к бакету |
+| `oom` | `journalctl -k --since -24h \| grep -i oom` — чей cgroup (`oom_memcg=`); если `ccs-agents.slice` — пересчёт `MemoryMax` («ОС и юниты» → «Расчёт `MemoryMax`») |
+| `dify` | `docker ps -f name=ccs-dify`; `docker compose -f /opt/ccs-dify/dify-compose.yml logs --tail 100` |
+| `onlyoffice` | `docker inspect -f '{{.State.Health.Status}}' onlyoffice-ds`; `docker logs --tail 100 onlyoffice-ds` |
+| `disk` / `dify_budget` | `du -xh --max-depth=1 /srv /var/lib/docker \| sort -h`; `docker image prune`, ротация архивов в `/srv/ccs-backup`; > 90 % на `/` — авария («Диск: один том») |
+| `ram` | `systemd-cgtop -m`, `docker stats --no-stream`; если растёт slice — ходы агентов, если контейнер — его лимит |
+
+### Учения
+
+2026-12-10, цель — журнал + файл (получателя ещё нет). Таймер штатный, без ручных запусков.
+
+| Критерий | Действие | Факт |
+|---|---|---|
+| c1 останов | `systemctl --user -M ccs@ stop ccs` в 15:01:24 UTC | `[ALERT]` в 15:06:27 (5 мин 03 с): `local_health` → `000`, `external_health` → `502` |
+| c1 возврат | `start` в 15:06:40, `/api/health` = `204` в 15:06:45 | `[RECOVERED]` в 15:11:40 (5 мин 00 с), `ExecMainStatus=0` |
+| c2 | `BACKUP_MAX_AGE_MIN=1` в конфиг, `systemctl start ccs-healthcheck` | `Result=exit-code`, `ExecMainStatus=1`, `[ALERT] … backup: последний архив 18 мин назад, порог 1 мин` |
+| c2 возврат | конфиг из копии | `Result=success`, `exit 0`, `[RECOVERED] … (были: backup)` |
+| канал `ALERT_CMD` | ручной прогон с `ALERT_CMD="cat > …"` и временным `STATE_DIR` | текст алерта пришёл на stdin команды |
+
+Худшее время до алерта — около 5,5 минут (сбой сразу после прогона: шаг таймера плюс
+`AccuracySec=30s`), в пределах критерия 10 минут; RAM — до 15,5 минут (10 минут выдержки плюс
+шаг таймера).
+
+### Открытые пункты мониторинга
+
+| # | Пункт | Владелец | Состояние |
+|---|---|---|---|
+| 1 | Получатель алертов (почта или вебхук) | заказчик (Р1) | не назначен; уведомления — журнал + файл |
+| 2 | Правила Selectel: диск > 85 %, RAM > 90 % / 10 мин | заказчик (доступ), мы (правила) | **не выполнено, нужен доступ в консоль** |
+| 3 | Штамп offsite `OFFSITE_STAMP` | Р13 | выгрузки нет; задание Р13 должно обновлять mtime штампа после успешной выгрузки |
+
 ## Решения заказчика
 
 Вопросы из разреза `2f815b01` §6. Для модели, домена, сайзинга, обновлений и git

@@ -613,5 +613,21 @@ public sealed class LlmSubsystem : IAppSubsystem
         services.AddOptions<TranscriptionOptions>()
             .Bind(config.GetSection(TranscriptionOptions.Section));
         services.AddSingleton<ITranscriptionStateReader, TranscriptionStateReader>();
+
+        // Счётчик допущенных внешних запросов фасада /ext/llm (фича «Ферма → LLM»,
+        // разрез 29752e2a §1): не второй семафор — только считает, сколько запросов
+        // каждой площадки сейчас у движка. Привязка дорожек — явный StatsEngine движка
+        // фасада (ExternalLlm:Engines[].StatsEngine, читается IOptionsMonitor) + каталог
+        // дорожек поллера (IsAttributed сверяется с ним, как ResolveTrack фасада).
+        // Потребители: сам фасад (Begin/Dispose на допущенный запрос) и дорожка
+        // статистики (TakePeak/ResetPeakAfterGap — шаг S3-track).
+        // Каталог передаётся ленивым швом (Lazy<>, ADR-014 «DI-цикл через фабрики»):
+        // реализацию держит LocalModelStatsPoller, а в S3-track поллер станет потребителем
+        // счётчика — прямой резолв замкнул бы цикл poller → meter → каталог → poller.
+        // Microsoft DI Lazy<T> сам не оборачивает, шов собирается здесь вручную; резолв
+        // откладывается до первого IsAttributed (во время хода, контейнер уже построен).
+        services.AddSingleton(sp => new External.ExternalLoadMeter(
+            sp.GetRequiredService<IOptionsMonitor<External.ExternalLlmOptions>>(),
+            new Lazy<ILocalEngineStatsDirectory>(() => sp.GetRequiredService<ILocalEngineStatsDirectory>())));
     }
 }

@@ -1,4 +1,5 @@
 using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.Llm.External;
 using Microsoft.Extensions.Options;
 
 namespace ClaudeHomeServer.Services.Llm;
@@ -27,6 +28,11 @@ public sealed class EngineStatsTrack
     // Читатель состояния арбитра (Б3b): null — дорожка не под арбитром (main, движок без StateUrl).
     private readonly Func<CancellationToken, Task<EngineArbiterSnapshot?>>? _arbiter;
 
+    // Счётчик внешних запросов фасада /ext/llm (фича «Ферма → LLM», S3-track): null — дорожка
+    // без счётчика (поведение прежнее: ExternalActive точек null). Потребитель контракта пика S2:
+    // на точке берёт TakePeak, после разрыва — ResetPeakAfterGap; своих полей пика не заводит.
+    private readonly ExternalLoadMeter? _external;
+
     public string Name { get; }
 
     public EngineStatsTrack(
@@ -35,7 +41,8 @@ public sealed class EngineStatsTrack
         Func<(IEngineMetricsSource, string?, string?, int?, bool)> resolveSource,
         TimeProvider time,
         ILogger log,
-        Func<CancellationToken, Task<EngineArbiterSnapshot?>>? arbiter = null)
+        Func<CancellationToken, Task<EngineArbiterSnapshot?>>? arbiter = null,
+        ExternalLoadMeter? external = null)
     {
         Name = name;
         _options = options;
@@ -43,6 +50,7 @@ public sealed class EngineStatsTrack
         _time = time;
         _log = log;
         _arbiter = arbiter;
+        _external = external;
     }
 
     // Кольцо истории, буфер счётчиков и текущий снимок: мутации только под _gate
@@ -270,6 +278,24 @@ public sealed class EngineStatsTrack
                     throughput = dTokens < 0 ? null : dTokens / pointDt;
             }
 
+            // Внешний доступ (S3-track, разрез 29752e2a §3): пик одновременных внешних запросов
+            // с прошлой точки. Счётчик необязателен — без него поле точки null (поведение прежнее).
+            // Привязана — TakePeak (пик + сброс к текущему: длящийся запрос попадает в обе точки);
+            // не привязана — null + сброс накопленного пика (старый пик не протечет при повторной
+            // привязке). Разрыв (> 2×PointStep — дорожка молчала): ResetPeakAfterGap ПЕРЕД точкой,
+            // чтобы пик до разрыва не перенёсся в новую точку. Только цикл дорожки (PollOnceAsync):
+            // TakePeak не зовётся из путей чтения (Current/GetHistory).
+            int? externalActive = null;
+            if (_external is not null)
+            {
+                var attributed = _external.IsAttributed(Name);
+                var gap = _lastPointTime is { } lastPoint && now - lastPoint > 2 * PointStep;
+                if (gap || !attributed)
+                    _external.ResetPeakAfterGap(Name);
+                if (attributed)
+                    externalActive = _external.TakePeak(Name);
+            }
+
             // Серии кэша (v2.1): kvUsage — максимум по опросам с прошлой точки; пять счётчиков —
             // приращение с прошлой ТОЧКИ (как GenThroughput через _lastPointSnap), не с прошлого
             // опроса: иначе при опросе 1×/с между точками потерялись бы 4 опроса из 5.
@@ -299,6 +325,7 @@ public sealed class EngineStatsTrack
                 PrefillSeconds = DoubleCounterDelta(_lastPointSnap, snap, s => s.PrefillTimeSum),
                 QueueSeconds = DoubleCounterDelta(_lastPointSnap, snap, s => s.QueueTimeSum),
                 PromptTokens = CounterDelta(_lastPointSnap, snap, s => s.PromptTokens),
+                ExternalActive = externalActive,
             };
 
             lock (_gate)

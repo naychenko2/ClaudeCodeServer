@@ -67,8 +67,17 @@ public class HygieneInventoryTests : IAsyncLifetime
     private static void Age(string path, TimeSpan ago) =>
         Directory.SetLastWriteTimeUtc(path, DateTime.UtcNow - ago);
 
+    // Щуп «занят процессом» для одного пути (S25: блокировка категории 1)
+    private sealed class BusyOnProc : IWorktreeProcessProbe
+    {
+        private readonly string _path;
+        public BusyOnProc(string path) => _path = path;
+        public bool Available => true;
+        public bool IsBusy(string worktreePath) => worktreePath == _path;
+    }
+
     private HygieneInventory MakeInventory(Project project, IReadOnlyList<GitWorktreeInfo> trees,
-        Func<HygieneFacts, HygieneFacts>? expand = null)
+        Func<HygieneFacts, HygieneFacts>? expand = null, IWorktreeProcessProbe? probe = null)
     {
         var config = new ConfigurationBuilder()
             .AddInMemoryCollection([new KeyValuePair<string, string?>("DataPath", Path.Combine(_dataDir, "projects.json"))])
@@ -77,7 +86,7 @@ public class HygieneInventoryTests : IAsyncLifetime
             NullLogger<HygieneInventory>.Instance, null);
         inv.ProjectsProvider = () => [project];
         inv.TreesProvider = (_, _) => Task.FromResult<IReadOnlyList<GitWorktreeInfo>>(trees);
-        inv.ProcessProbeFactory = () => new FakeProc();
+        inv.ProcessProbeFactory = () => probe ?? new FakeProc();
         inv.DockerProbeFactory = () => new FakeDocker();
         inv.ExpandFactsAsync = (_, _, _, facts, _) => Task.FromResult(expand?.Invoke(facts) ?? facts);
         inv.TmpDirProvider = () => _tmpDir;
@@ -98,20 +107,31 @@ public class HygieneInventoryTests : IAsyncLifetime
     private InventoryCategoryEntry Cat(InventorySnapshot snapshot, HygieneCategory category) =>
         snapshot.Categories.First(c => c.Id == (int)category);
 
-    // c1: снимок несёт запись на КАЖДУЮ из 14 категорий — число, объём, режим
-    // (авто/по кнопке/наблюдаем/не наша). Мутация «убрать категорию из реестра» → красный.
+    // c1: снимок несёт запись на КАЖДУЮ из категорий реестра (15 с S25) — число,
+    // объём, режим (авто/по кнопке/наблюдаем/не наша). Мутация «убрать категорию
+    // из реестра» → красный.
     [Fact]
-    public async Task СнимокПокрываетВсе14Категорий()
+    public async Task СнимокПокрываетВсеКатегорииРеестра()
     {
         var proj = Path.Combine(_root, "proj");
         Directory.CreateDirectory(proj);
         File.WriteAllText(Path.Combine(proj, "main.txt"), new string('a', 10));
 
-        // Дерево с артефактами (категория 1)
+        // Дерево с артефактами (категория 1). Простой меряется по сигналам дерева
+        // (S11), включая mtime каталогов артефактов — старим и их, иначе дерево
+        // считается «правка моложе порога» и уходит в блокировку (S25)
         var wtArt = Path.Combine(_root, "wt-art");
         Directory.CreateDirectory(Path.Combine(wtArt, "backend", "p", "bin"));
         File.WriteAllText(Path.Combine(wtArt, "backend", "p", "bin", "x.dll"), new string('b', 50));
         Age(wtArt, TimeSpan.FromDays(2));
+        Age(Path.Combine(wtArt, "backend", "p", "bin"), TimeSpan.FromDays(2));
+
+        // Дерево с артефактами, но заблокированное (S25, категория 15): каталоги
+        // артефактов свежие — правки моложе порога, решение Skip, план его не берёт
+        var wtBlocked = Path.Combine(_root, "wt-blocked");
+        Directory.CreateDirectory(Path.Combine(wtBlocked, "backend", "p", "bin"));
+        File.WriteAllText(Path.Combine(wtBlocked, "backend", "p", "bin", "y.dll"), new string('c', 40));
+        Age(wtBlocked, TimeSpan.FromHours(1));
 
         // Влитое чистое дерево (категория 2)
         var wtMerged = Path.Combine(_root, "wt-merged");
@@ -169,6 +189,7 @@ public class HygieneInventoryTests : IAsyncLifetime
         {
             new(proj, "head1", "main", false, false),
             new(wtArt, "head2", "wt/art", false, false),
+            new(wtBlocked, "head8", "wt/blocked", false, false),
             new(wtMerged, "head3", "wt/merged", false, false),
             new(wtAbandon, "head4", "wt/abandon", false, false),
             new(dangling, "head5", "wt/dangling", false, false),
@@ -195,20 +216,24 @@ public class HygieneInventoryTests : IAsyncLifetime
         };
         var snapshot = await inv.ScanAsync(Options(observe), "test", CancellationToken.None);
 
-        // Все 14 категорий — без пропусков
-        snapshot.Categories.Should().HaveCount(14);
-        snapshot.Categories.Select(c => c.Id).Should().BeEquivalentTo(Enumerable.Range(1, 14));
-        // Режимы по разрезу: 1–8 авто, 9–11 по кнопке, 12–13 наблюдаем, 14 не наша
+        // Все 15 категорий — без пропусков
+        snapshot.Categories.Should().HaveCount(15);
+        snapshot.Categories.Select(c => c.Id).Should().BeEquivalentTo(Enumerable.Range(1, 15));
+        // Режимы по разрезу: 1–8 авто, 9–11 по кнопке, 12–13 и 15 (S25) наблюдаем, 14 не наша
         for (var id = 1; id <= 8; id++)
             Cat(snapshot, (HygieneCategory)id).Mode.Should().Be(nameof(HygieneCategoryMode.Auto), $"категория {id}");
         for (var id = 9; id <= 11; id++)
             Cat(snapshot, (HygieneCategory)id).Mode.Should().Be(nameof(HygieneCategoryMode.ByButton), $"категория {id}");
         Cat(snapshot, HygieneCategory.ToolCaches).Mode.Should().Be(nameof(HygieneCategoryMode.Observe));
         Cat(snapshot, HygieneCategory.ForeignCatalogs).Mode.Should().Be(nameof(HygieneCategoryMode.Observe));
+        Cat(snapshot, HygieneCategory.TreeArtifactsBlocked).Mode.Should().Be(nameof(HygieneCategoryMode.Observe),
+            "S25: заблокированные артефакты кнопка не берёт — режим «наблюдаем»");
         Cat(snapshot, HygieneCategory.ProductData).Mode.Should().Be(nameof(HygieneCategoryMode.NotOurs));
 
         // Находки по категориям
         Cat(snapshot, HygieneCategory.TreeArtifacts).Count.Should().Be(1);
+        Cat(snapshot, HygieneCategory.TreeArtifactsBlocked).Count.Should().Be(1,
+            "S25: дерево с артефактами и решением Skip — в категории 15, не в 1");
         Cat(snapshot, HygieneCategory.MergedCleanTree).Count.Should().Be(1);
         Cat(snapshot, HygieneCategory.TreesInsideProject).Count.Should().Be(1);
         Cat(snapshot, HygieneCategory.DanglingEntries).Count.Should().Be(1);
@@ -228,7 +253,54 @@ public class HygieneInventoryTests : IAsyncLifetime
         _store.Save(snapshot, path).Should().BeTrue();
         var loaded = _store.Load(path);
         loaded.Should().NotBeNull();
-        loaded!.Categories.Should().HaveCount(14);
+        loaded!.Categories.Should().HaveCount(15);
+    }
+
+    // S25 (c1): категория 1 считается только по деревьям без решения Skip;
+    // заблокированные (держит процесс) — категория 15. Мутация «всегда в категорию 1»
+    // или «всегда в 15» → краснеет.
+    [Fact]
+    public async Task Категория1ТолькоДеревьяБезSkipЗаблокированныеОтдельно()
+    {
+        var proj = Path.Combine(_root, "proj-s25");
+        Directory.CreateDirectory(proj);
+        File.WriteAllText(Path.Combine(proj, "main.txt"), new string('a', 10));
+
+        // Свободное дерево с артефактами: план берёт (CleanArtifacts). Простой
+        // меряется по сигналам дерева, включая mtime каталогов артефактов (S11)
+        var wtFree = Path.Combine(_root, "wt-s25-free");
+        Directory.CreateDirectory(Path.Combine(wtFree, "backend", "p", "bin"));
+        File.WriteAllText(Path.Combine(wtFree, "backend", "p", "bin", "x.dll"), new string('b', 50));
+        Age(wtFree, TimeSpan.FromDays(2));
+        Age(Path.Combine(wtFree, "backend", "p", "bin"), TimeSpan.FromDays(2));
+
+        // То же, но занято процессом: решение Skip → категория 15
+        var wtBusy = Path.Combine(_root, "wt-s25-busy");
+        Directory.CreateDirectory(Path.Combine(wtBusy, "backend", "p", "bin"));
+        File.WriteAllText(Path.Combine(wtBusy, "backend", "p", "bin", "x.dll"), new string('b', 60));
+        Age(wtBusy, TimeSpan.FromDays(2));
+        Age(Path.Combine(wtBusy, "backend", "p", "bin"), TimeSpan.FromDays(2));
+
+        var project = new Project { Id = "p1", Name = "Тест", RootPath = proj };
+        var trees = new GitWorktreeInfo[]
+        {
+            new(proj, "head1", "main", false, false),
+            new(wtFree, "head2", "wt/free", false, false),
+            new(wtBusy, "head3", "wt/busy", false, false),
+        };
+        var inv = MakeInventory(project, trees,
+            facts => facts with { IsMerged = false, IsClean = true },
+            probe: new BusyOnProc(wtBusy));
+
+        var snapshot = await inv.ScanAsync(Options(), "test", CancellationToken.None);
+
+        Cat(snapshot, HygieneCategory.TreeArtifacts).Count.Should().Be(1,
+            "свободное дерево с артефактами — категория 1");
+        Cat(snapshot, HygieneCategory.TreeArtifactsBlocked).Count.Should().Be(1,
+            "дерево, занятое процессом, — категория 15");
+        Cat(snapshot, HygieneCategory.TreeArtifacts).Bytes.Should().Be(50,
+            "в категорию 1 попадают только артефакты свободного дерева");
+        Cat(snapshot, HygieneCategory.TreeArtifactsBlocked).Bytes.Should().Be(60);
     }
 
     // c2: повторный скан без правок не пересчитывает размеры — кэш по пути+mtime.
@@ -321,7 +393,7 @@ public class HygieneInventoryTests : IAsyncLifetime
         snapshot.Projects[0].Error.Should().Be("список не получен");
         snapshot.Projects[0].Trees.Should().BeEmpty();
         // Скан не упал: категории на месте
-        snapshot.Categories.Should().HaveCount(14);
+        snapshot.Categories.Should().HaveCount(15);
     }
 
     // Дефект 3f488c8e: файл в /tmp исчез между перечислением и чтением — скан обязан

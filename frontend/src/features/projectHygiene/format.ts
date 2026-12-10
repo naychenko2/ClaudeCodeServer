@@ -3,7 +3,7 @@
 // (features/localModel/format.ts): геттер indicator манифеста читает их ВНЕ React,
 // из последнего снимка S4; живой скан не запускается.
 
-import type { HygieneSnapshot } from './types';
+import type { HygieneCategoryEntry, HygieneSnapshot } from './types';
 import type { HygieneScanProgress } from './useHygieneScan';
 
 const GB = 1024 ** 3;
@@ -109,18 +109,57 @@ export function categoryCleanable(mode: string): boolean {
 
 // ===== Лёгкая панель v2 (S10): строка состояния, три числа, полоса =====
 
-// Чистимые категории (авто / по кнопке): суммарный объём, число объектов и число
-// категорий. Число «Освободить» на первом экране — сумма этих категорий: прежние
-// кнопки в строках убраны, один план «Почистить» охватывает все чистимые.
-export function cleanableTotals(s: HygieneSnapshot | null): { bytes: number; count: number; categories: number } {
-  if (!s) return { bytes: 0, count: 0, categories: 0 };
+// S25: два разных обещания — план и инвентарь. План «Почистить» (POST /plan →
+// /clean) исполняет только решения по деревьям: категории 1 и 2 реестра. Прежняя
+// сумма «авто + по кнопке» обещала 43 ГБ там, где план давал 0: категории 3–11
+// исполнитель не трогает вовсе. Плитка показывает то, что реально уберёт план.
+const PLAN_CATEGORY_IDS = new Set([1, 2]);
+
+export function planTotals(s: HygieneSnapshot | null): { bytes: number; count: number } {
+  if (!s) return { bytes: 0, count: 0 };
   let bytes = 0;
   let count = 0;
-  let categories = 0;
   for (const c of s.categories) {
-    if (categoryCleanable(c.mode)) { bytes += c.bytes; count += c.count; categories += 1; }
+    if (PLAN_CATEGORY_IDS.has(c.id)) { bytes += c.bytes; count += c.count; }
   }
-  return { bytes, count, categories };
+  return { bytes, count };
+}
+
+// Всего хвостов на диске: сумма инвентаря по чистимым режимам плюс артефакты
+// заблокированных деревьев (категория 15) — всё измеренное как хвосты. Часть
+// из них план не берёт: пояснение — в подписях строк категорий
+// (categoryCleanerNote), чтобы число не читалось как обещание кнопки.
+export function inventoryTotals(s: HygieneSnapshot | null): { bytes: number; count: number } {
+  if (!s) return { bytes: 0, count: 0 };
+  let bytes = 0;
+  let count = 0;
+  for (const c of s.categories) {
+    if (categoryCleanable(c.mode) || c.id === 15) { bytes += c.bytes; count += c.count; }
+  }
+  return { bytes, count };
+}
+
+// Кто убирает категорию (S25): исполнитель бэка трогает только решения по деревьям
+// (категории 1, 2 — план и ночной проход), /tmp (5) — ночной/дисковый проход;
+// остальные хвосты инвентарь только измеряет. Маппинг по id реестра
+// HygieneCategories (backend/ClaudeHomeServer/Services/Hygiene/HygieneInventory.cs):
+// id стабильны, реестр дополняется только в конец. null — подпись не нужна:
+// категории 1, 2 берутся планом, 12, 13 — режим «наблюдаем» говорит сам за себя.
+const CATEGORY_CLEANER_NOTES: Record<number, string> = {
+  3: 'только измерение',
+  4: 'только измерение',
+  5: 'чистится ночным проходом',
+  6: 'только измерение',
+  7: 'только измерение',
+  8: 'только измерение',
+  9: 'только измерение',
+  10: 'только измерение',
+  11: 'только измерение',
+  15: 'кнопка не берёт: деревья заняты',
+};
+
+export function categoryCleanerNote(cat: HygieneCategoryEntry): string | null {
+  return CATEGORY_CLEANER_NOTES[cat.id] ?? null;
 }
 
 // Полоса диска: ширина заливки и отметка порога — проценты ПОЛНОГО объёма

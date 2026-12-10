@@ -12,7 +12,9 @@
 //  • «вернуть прежнюю подпись и активную кнопку в DryRun» → блок J (S10-д);
 //  • «убрать мобильную ветку у тач-цели» → блок I (вторая проверка, 66a6ec3d);
 //  • «вернуть строку «Скан завершён» выше предупреждений и режимных строк» →
-//    блок S16 (завершённый скан не прячет порог / режимную строку, R-S16-м-1).
+//    блок S16 (завершённый скан не прячет порог / режимную строку, R-S16-м-1);
+//  • «вернуть в плитку сумму авто+по кнопке» → блок A и S25 (плитка показывает
+//    только то, что исполнит план; подписи строк объясняют остальные категории).
 
 import { act, createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -238,16 +240,17 @@ describe('HygienePanel: первый экран v2', () => {
     } finally { unmount(); }
   });
 
-  it('три числа: Свободно, Освободить (авто+по кнопке), Проход', async () => {
+  it('три числа: Свободно, Освободить (план), Проход', async () => {
     const { root, unmount } = await mountPanel();
     try {
       expect(root.querySelector('[data-testid="hygiene-nums"]')).toBeTruthy();
       // Свободно — из диска
       expect(root.querySelector('[data-testid="hygiene-free-value"]')!.textContent).toBe('78 ГБ');
       const text = root.textContent ?? '';
-      // Освободить — сумма чистимых категорий: 2,3 + 26 = 28,3 ГБ, 47+31=78 объектов
-      expect(text).toContain('28,3 ГБ');
-      expect(text).toContain('78 объектов · 2 кат.');
+      // S25: «Освободить» — то, что исполнит план (категории 1, 2): в фикстуре
+      // только id 2 → 2,3 ГБ, 47 объектов; под ним сумма инвентаря 2,3+26=28,3 ГБ
+      expect(root.querySelector('[data-testid="hygiene-plan-value"]')!.textContent).toBe('2,3 ГБ');
+      expect(text).toContain('47 объектов · всего хвостов 28,3 ГБ');
       // Проход — короткий день последнего прохода и простой
       expect(text).toContain('06.12');
       expect(text).toContain('назад');
@@ -349,6 +352,32 @@ describe('HygienePanel: четыре раскрытия', () => {
         b => b.textContent === 'кандидаты' || b.textContent === 'защищено' || b.textContent === 'ошибка',
       );
       expect(chips.length).toBe(0);
+    } finally { unmount(); }
+  });
+
+  // S25: подписи «кто убирает» в строках категорий и честная плитка
+  it('строки категорий подписаны: ночной проход, измерение, блокировка', async () => {
+    m.status.mockResolvedValue(snap({
+      categories: [
+        { id: 1, name: 'Артефакты простаивающего дерева', mode: 'Auto', count: 1, bytes: GB, sizePrecision: 'точно' },
+        { id: 5, name: '/tmp по префиксам', mode: 'Auto', count: 10, bytes: 2 * GB, sizePrecision: 'точно' },
+        { id: 9, name: 'Каталоги-сироты', mode: 'ByButton', count: 3, bytes: Math.round(GB / 2), sizePrecision: 'точно' },
+        { id: 15, name: 'Артефакты заблокированных деревьев', mode: 'Observe', count: 16, bytes: Math.round(31.8 * GB), sizePrecision: 'точно' },
+      ],
+    }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const note = (id: number): string | null =>
+        root.querySelector(`[data-testid="hygiene-cat-note-${id}"]`)?.textContent ?? null;
+      expect(note(5)).toBe('чистится ночным проходом');
+      expect(note(9)).toBe('только измерение');
+      expect(note(15)).toBe('кнопка не берёт: деревья заняты');
+      // Категории, которые берёт план, без подписи — им она не нужна
+      expect(note(1)).toBeNull();
+      // Плитка не обещает инвентарь: только категории 1, 2 → 1 ГБ;
+      // сумма инвентаря 1 + 2 + 0,5 + 31,8 = 35,3 ГБ — пояснение в подписях строк
+      expect(root.querySelector('[data-testid="hygiene-plan-value"]')!.textContent).toBe('1 ГБ');
+      expect(root.textContent ?? '').toContain('всего хвостов 35,3 ГБ');
     } finally { unmount(); }
   });
 

@@ -33,8 +33,8 @@ import { Button, Checkbox, DisclosureSection, EmptyState, Modal, ModalActions, N
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { hygieneApi, hygieneConflictCode } from './api';
 import {
-  categoryCleanable, categoryModeLabel, cleanableTotals, diskBar, formatBytes, formatGb,
-  formatWhen, idleLabel, passShort, statusLine, triggerLabel,
+  categoryCleanable, categoryCleanerNote, categoryModeLabel, diskBar, formatBytes, formatGb,
+  formatWhen, idleLabel, inventoryTotals, passShort, planTotals, statusLine, triggerLabel,
 } from './format';
 import { useHygieneSnapshot } from './useHygieneSnapshot';
 import { useHygieneScan } from './useHygieneScan';
@@ -325,7 +325,9 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
 
   const disk = snapshot?.disk ?? null;
   const st = statusLine(snapshot, scanning, scan.progress);
-  const totals = cleanableTotals(snapshot);
+  // S25: два числа — что исполнит план и сколько хвостов всего на диске
+  const plan = planTotals(snapshot);
+  const inv = inventoryTotals(snapshot);
   const bar = diskBar(snapshot);
   const categories = snapshot?.categories ?? [];
   const projects = snapshot?.projects ?? [];
@@ -418,10 +420,14 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
                 sub={disk ? `порог ${disk.minFreeGb} ГБ` : 'диск не прочитан'}
                 valueColor={disk?.belowThreshold ? C.dangerText : C.textHeading}
               />
+              {/* S25: число — то, что реально уберёт план «Почистить» (категории
+                  1, 2); под ним — сумма инвентаря, не обещание кнопки: часть
+                  категорий чистится ночным проходом или только измеряется */}
               <Num
                 label="Освободить"
-                value={formatBytes(totals.bytes)}
-                sub={`${totals.count} объектов · ${totals.categories} кат.`}
+                testId="hygiene-plan-value"
+                value={formatBytes(plan.bytes)}
+                sub={`${plan.count} объектов · всего хвостов ${formatBytes(inv.bytes)}`}
               />
               <Num
                 label="Проход"
@@ -527,11 +533,15 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
           <div data-testid="hygiene-disclosure">
             <DisclosureSection
               title="Категории хвостов"
-              meta={`${totals.categories} · ${formatBytes(totals.bytes)}`}
+              meta={`${inv.count} объектов · ${formatBytes(inv.bytes)}`}
               open={open.has('cats')} onToggle={() => toggleOpen('cats')} isMobile={isMobile}
             >
               <div style={{ display: 'flex', flexDirection: 'column' }}>
-                {categories.map(cat => (
+                {categories.map(cat => {
+                  // S25: подпись «кто убирает» — без неё кнопка выглядит сломанной
+                  // там, где хвост только измеряется или чистится ночью
+                  const note = categoryCleanerNote(cat);
+                  return (
                   <div key={cat.id} data-testid={`hygiene-category-${cat.id}`} style={{
                     display: 'flex', alignItems: 'flex-start', gap: SP.sm,
                     padding: `${SP.xs}px 0`, borderTop: `1px dashed ${C.borderLight}`,
@@ -542,13 +552,24 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
                       <div style={{ fontFamily: FONT.mono, fontSize: FS.xxs, color: C.textMuted, marginTop: 1 }}>
                         {cat.count} · {sizeText(cat.bytes, cat.sizePrecision)}
                       </div>
+                      {note && (
+                        // testid без префикса «hygiene-category-»: строки категорий
+                        // считаются этим префиксом, подпись в счёт не годится
+                        <div data-testid={`hygiene-cat-note-${cat.id}`} style={{
+                          fontSize: FS.xxs, color: C.textMuted, marginTop: 1,
+                        }}>
+                          {note}
+                        </div>
+                      )}
                     </div>
                     <ModePill mode={cat.mode} />
                   </div>
-                ))}
+                  );
+                })}
                 <div style={{ fontSize: FS.xs, color: C.textMuted, marginTop: SP.xs, lineHeight: 1.4 }}>
-                  Строки только читают: один план «Почистить» охватывает все чистимые категории —
-                  прежние кнопки в каждой строке запускали тот же план.
+                  Строки только читают: план «Почистить» берёт только решения по деревьям
+                  (категории 1, 2); остальные хвосты чистятся ночным проходом или только
+                  измеряются — подписи в строках объясняют, что именно.
                 </div>
               </div>
             </DisclosureSection>

@@ -370,7 +370,9 @@ function openPanelViaCatalog(container: any, panelTitle: string): void {
   const all = findNodeByAttr((globalThis as any).document.body as any, 'aria-label', 'Все панели');
   expect(all, 'кнопки рельсы «Все панели» нет').not.toBeNull();
   act(() => { (reactProps(all!) as { onClick?: () => void }).onClick!(); });
-  const row = clickByLabel((globalThis as any).document.body, panelTitle);
+  // Строку каталога ищем ВНУТРИ шторки: те же названия («Файлы», «История решений»)
+  // есть и в карточке «Панели проекта» позади неё — тап по заднему плану не открывал панель
+  const row = clickByLabel(sheetInBody(), panelTitle);
   expect(row, `строки каталога «${panelTitle}» нет`).not.toBeNull();
   act(() => { row!(); });
 }
@@ -422,6 +424,27 @@ describe('WorkspacePage: шторка панелей закрывается пр
     setAllSubsystems(SUBSET);
   });
   afterEach(() => { vi.useRealTimers(); uninstallFakeDom(); vi.restoreAllMocks(); });
+
+  // Карточка 63a7f85b: панель рельса — одна поверхность, одна шапка. Имя панели даёт
+  // общая шапка MobileSheet (ProjectPanelSheet → title), тело свой заголовок не рисует.
+  // Мутация «ProjectPanelSheet не передаёт title» — кейс краснеет на нуле sheet-header.
+  it('панель «Файлы»: ровно одна шапка шторки с заголовком «Файлы»', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      openPanelViaCatalog(container, 'Файлы');
+      const bodyEl = (globalThis as any).document.body as any;
+      // Fake-DOM ищет по атрибутам через findNodeByAttr, по тегам — querySelectorAll;
+      // текст элемента собираем из текстовых нод (textContent в fake-DOM не агрегирует)
+      const header = findNodeByAttr(bodyEl, 'data-testid', 'sheet-header');
+      expect(header, 'общей шапки шторки нет').not.toBeNull();
+      const h2s = bodyEl.querySelectorAll('h2') as any[];
+      expect(h2s.length, 'заголовков в шторке не ровно один').toBe(1);
+      expect(textNodes(h2s[0]).join('')).toBe('Файлы');
+      expect(header!.contains(h2s[0]), 'заголовок вне шапки').toBe(true);
+      // Крестик — в той же шапке, отдельного ряда закрытия над ней нет
+      expect(findNodeByAttr(header!, 'aria-label', 'Закрыть'), 'крестик не в шапке').not.toBeNull();
+    } finally { root.unmount(); }
+  });
 
   // Критерий c2, путь 1: dossiers.onOpenChat. Мутации «не закрыть шторку» и «не поставить
   // panelSheetReturn» красят кейс: шторка остаётся в body / «назад» не возвращает её.

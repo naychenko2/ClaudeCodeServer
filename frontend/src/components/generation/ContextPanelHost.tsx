@@ -34,6 +34,8 @@ interface Props {
   onClose?: () => void;
   isMobile?: boolean;
   contained?: boolean;
+  // Тело встроено в оболочку с готовой шапкой (панель рельса в мобильной шторке)
+  embedded?: boolean;
   layout?: 'auto' | 'column' | 'sheet';
 }
 
@@ -69,7 +71,7 @@ function WithGit(props: Props & { project: Project }) {
   );
 }
 
-function Core({ session, project, onClose, isMobile = false, contained, layout, git }: Props & { git: RowGit | null }) {
+function Core({ session, project, onClose, isMobile = false, contained, embedded, layout, git }: Props & { git: RowGit | null }) {
   const sessionId = session.id;
   const ctx = useChatContext(sessionId);
   useActionMemoryVersion();
@@ -211,6 +213,7 @@ function Core({ session, project, onClose, isMobile = false, contained, layout, 
       onClear={() => { void clearContext(sessionId); }}
       onClose={onClose}
       contained={contained}
+      embedded={embedded}
       layout={layout}
     />
     </>

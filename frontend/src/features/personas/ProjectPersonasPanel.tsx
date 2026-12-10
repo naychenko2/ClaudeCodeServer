@@ -334,7 +334,7 @@ const btnPrimary: React.CSSProperties = {
 // === Мобильный экран «Команда» (П7, screens-project.md `team`) ===
 // Персоны проекта строками 72 (аватар 44, роль, имя, метка «руководитель») и группа
 // «Не хватает» — специальности каталога, которые в проекте ещё не закрыты персоной.
-// Тап по персоне открывает чат с ней; «назад» рисует шторка (SheetScreenHeader).
+// Тап по персоне открывает чат с ней; «назад» в каталог рисует общая шапка шторки (MobileSheet).
 export function ProjectTeamMobileList({ project, onOpenChat, onNew }: {
   project: Project;
   onOpenChat: (persona: Persona) => void;

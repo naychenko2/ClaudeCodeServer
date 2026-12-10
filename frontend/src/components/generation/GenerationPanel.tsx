@@ -120,6 +120,9 @@ interface Props<T extends string> {
   maxWidth?: number;
   // Шторка внутри ближайшего position: relative-родителя, а не во весь экран (витрина)
   contained?: boolean;
+  // Тело встроено в чужую оболочку, которая уже дала шапку (панель рельса в MobileSheet):
+  // своих шапки, рамки-острова и скругления не рисуем — одна поверхность, не «окно в окне»
+  embedded?: boolean;
   style?: CSSProperties;
 }
 
@@ -127,7 +130,9 @@ const icon = (Ico: typeof X) => <Ico size={ICON_SIZE.xs} strokeWidth={ICON_STROK
 
 export function GenerationPanel<T extends string = string>(p: Props<T>) {
   const narrow = useGenerationSheet();
-  const inShell = useHasPanelHeader();
+  // inShell — панель в оболочке рельса (PanelShell даёт шапку); embedded — панель рельса
+  // в мобильной шторке (шапку даёт MobileSheet). В обоих случаях своих шапки и острова нет.
+  const inShell = useHasPanelHeader() || !!p.embedded;
   const [ownCollapsed, setOwnCollapsed] = useState(false);
   // Шторка, пришедшая на смену опущенной соседке по клику на карточку, тоже опущена
   const [ownPeeked, setOwnPeeked] = useState(() => !!p.panelKey && followPeeked(p.panelKey));

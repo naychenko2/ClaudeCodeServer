@@ -71,6 +71,8 @@ export interface ContextPanelProps {
   onClose?: () => void;
   // Витрина: шторка внутри своего блока вместо портала в body
   contained?: boolean;
+  // Тело встроено в чужую оболочку с готовой шапкой (панель рельса в MobileSheet)
+  embedded?: boolean;
   layout?: 'auto' | 'column' | 'sheet';
   // Витрина: шторка опущена до цены
   peeked?: boolean;
@@ -512,6 +514,7 @@ export function ContextPanel(p: ContextPanelProps) {
       layout={p.layout}
       peeked={p.peeked}
       contained={p.contained}
+      embedded={p.embedded}
       onClose={p.onClose}
       // В пустой панели запускать нечего: низ с ценой и пояснением «Чата» — только при содержимом
       footContent={empty ? undefined : <Foot run={p.run} action={p.action} />}

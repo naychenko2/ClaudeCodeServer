@@ -1754,10 +1754,10 @@ public class TasksController(
     }
 
     // Все задачи ПОЛНОГО run в одном списке: эпик + шаги + ревью + qa + финал + мерж +
-    // разрез + дизайн + план + безролевые. Единый хелпер (не две копии): новая роль в run не должна молча отстать
+    // разрез + дизайн + интервью + план + безролевые. Единый хелпер (не две копии): новая роль в run не должна молча отстать
     // в одном из мест (автор макета / linkedFiles) — обе точки берут список отсюда.
     // Полноту состава держит сторож TasksControllerTests.AllRunTasks_и_BuildPlans_НесутЗадачиКаждойРоли:
-    // новая роль из TaskRoles.All или новый список в FeatureRun без строки здесь — красный тест.
+    // новая роль из TaskRoles.AllInternal или новый список в FeatureRun без строки здесь — красный тест.
     // internal — тот же шов, что у других хелперов для тестов (InternalsVisibleTo).
     // M1: design входит — иначе макеты от задач дизайнера не попадают ни в AllLinkedFiles,
     // ни в OwnerTask (карточка фичи их не показывает).
@@ -1774,6 +1774,7 @@ public class TasksController(
         if (run.Merge is not null) all.Add(run.Merge);
         all.AddRange(run.Cut);
         all.AddRange(run.Design);
+        all.AddRange(run.Interview);
         all.AddRange(run.Plan);
         all.AddRange(run.Unroled);
         return all;

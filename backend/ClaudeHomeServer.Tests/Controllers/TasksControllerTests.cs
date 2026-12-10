@@ -1712,6 +1712,9 @@ public class TasksControllerTests : IClassFixture<TasksControllerTests.Host>
         (TaskRoles.Feature, nameof(FeatureRun.Epic), false),
         (TaskRoles.Cut, nameof(FeatureRun.Cut), true),
         (TaskRoles.Design, nameof(FeatureRun.Design), true),
+        // Интервью — серверная роль (не входит в TaskRoles.All, см. TaskRoles.ServerOnly),
+        // но документ фичи: BuildPlans берёт её из run.Interview (FeatureProjector.cs:1102).
+        (TaskRoles.Interview, nameof(FeatureRun.Interview), true),
         (TaskRoles.Plan, nameof(FeatureRun.Plan), true),
         (TaskRoles.Step, nameof(FeatureRun.Steps), false),
         (TaskRoles.Rework, nameof(FeatureRun.Steps), false),
@@ -1728,16 +1731,21 @@ public class TasksControllerTests : IClassFixture<TasksControllerTests.Host>
     [Fact]
     public void AllRunTasks_и_BuildPlans_НесутЗадачиКаждойРоли()
     {
-        // Полнота таблицы в обе стороны: каждая роль TaskRoles.All имеет строку (новая роль →
-        // красный тест, пока решение здесь не записано); в таблице нет ролей вне TaskRoles.All
-        // (роль убрали — чистится и таблица). Строка безролевых (Role=null) — вне этого
-        // сравнения: это не роль TaskRoles.All, а вид задачи run.
+        // Полнота таблицы в обе стороны: каждая роль TaskRoles.AllInternal имеет строку (новая
+        // роль, включая серверную interview → красный тест, пока решение здесь не записано);
+        // в таблице нет ролей вне TaskRoles.AllInternal (роль убрали — чистится и таблица).
+        // Сторож сверяется с AllInternal, а не с All: interview — серверная роль (не входит в
+        // All), но её задачи живут в run и должны быть покрыты таблицей. Строка безролевых
+        // (Role=null) — вне этого сравнения: это не роль TaskRoles, а вид задачи run.
         var mappedRoles = RoleToRunList.Where(r => r.Role is not null).Select(r => r.Role!).ToList();
-        foreach (var role in TaskRoles.All)
+        foreach (var role in TaskRoles.AllInternal)
             mappedRoles.Should().Contain(role,
-                "новая роль TaskRoles.All должна быть внесена в таблицу: какой список FeatureRun её несёт, документ ли она");
+                "новая роль TaskRoles.AllInternal должна быть внесена в таблицу: какой список FeatureRun её несёт, документ ли она");
         foreach (var role in mappedRoles)
-            TaskRoles.All.Should().Contain(role, "в таблице нет ролей вне TaskRoles.All — чистится и таблица");
+            TaskRoles.AllInternal.Should().Contain(role, "в таблице нет ролей вне TaskRoles.AllInternal — чистится и таблица");
+        // Публичный enum не расширяем: interview входит только в AllInternal, не в All.
+        TaskRoles.All.Should().NotContain(TaskRoles.Interview,
+            "interview — серверная роль (TaskRoles.ServerOnly), во внешний набор All не входит");
 
         // Каждый список/одиночное поле FeatureRun, несущее задачу, покрыт таблицей: новый
         // список в FeatureRun (под новую роль) краснит сторож, пока его не посмотрели.

@@ -304,6 +304,34 @@ describe('MobileSheet: закрытие', () => {
   });
 });
 
+// Карточка 63a7f85b («окно в окне» на мобиле): панель рельса — ОДНА поверхность.
+// У шторки ровно один ряд шапки, в нём заголовок панели (PT Serif), «назад» (если
+// экран каталога) и крестик. Мутация «вернуть отдельный ряд закрытия поверх шапки»
+// (две шапки) — этот кейс краснеет на счётчике sheet-header и на двух h2.
+describe('MobileSheet: одна шапка панели (63a7f85b)', () => {
+  it('заголовок, «назад» и крестик — в одном ряду, второй шапки нет', async () => {
+    const onBack = vi.fn();
+    await renderSheet({ fillHeight: true, title: 'Все панели', onBack, backLabel: 'К панели' });
+    const headers = Array.from(doc.querySelectorAll('[data-testid="sheet-header"]')) as HTMLElement[];
+    expect(headers.length, 'рядов шапки у шторки не ровно один').toBe(1);
+    const header = headers[0];
+    // Заголовок — ровно один и в шапке
+    expect(doc.querySelectorAll('h2').length).toBe(1);
+    expect(header.querySelector('h2')!.textContent).toBe('Все панели');
+    // «Назад» и «Закрыть» — в той же шапке
+    const back = header.querySelector('button[aria-label="К панели"]') as HTMLElement | null;
+    const close = header.querySelector('button[aria-label="Закрыть"]') as HTMLElement | null;
+    expect(back, 'кнопки «назад» нет в общей шапке').toBeTruthy();
+    expect(close, 'крестика нет в общей шапке').toBeTruthy();
+    // «Назад» зовёт onBack, шторку не закрывает; крестик закрывает
+    await act(async () => { back!.click(); });
+    expect(onBack).toHaveBeenCalledTimes(1);
+    // Кнопки — мобильные цели 32 в компактном верхе (fillHeight)
+    expect(num(styleOf(back), 'width')).toBe(32);
+    expect(num(styleOf(close), 'width')).toBe(32);
+  });
+});
+
 describe('MobileSheet: слот рельсы', () => {
   it('смена панели рельсы высоту НЕ меняет и шторку не закрывает', async () => {
     const { onClose } = await renderSheet({

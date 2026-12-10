@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { CSSProperties, ReactNode } from 'react';
-import { X } from 'lucide-react';
+import { ArrowLeft, X } from 'lucide-react';
 import { C, FONT, FS, ISLAND, R, SHEET, SHADOW, SP, Z } from '../../lib/design';
 import { getPopupDepth } from '../../lib/popupEscape';
 import { handleEscapeTop, pushLayer, releaseLayer } from '../../lib/layerStack';
@@ -37,6 +37,10 @@ interface MobileSheetProps {
   // Шапка 48: заголовок PT Serif FS.xl слева, крестик 40 справа. Не задан — ряда нет.
   title?: ReactNode;
   subtitle?: ReactNode;
+  // «Назад» в ОБЩЕЙ шапке шторки (экраны каталога «Все панели»): одна шапка на панель —
+  // своя шапка с «назад» внутри тела давала бы «окно в окне». Кнопка идёт перед заголовком.
+  onBack?: () => void;
+  backLabel?: string;
   // Вне скролла под шапкой: инлайн-поиск, фильтры. Паддинги задаёт вызывающий.
   headerSlot?: ReactNode;
   footer?: ReactNode;
@@ -56,7 +60,7 @@ interface MobileSheetProps {
 // по контенту), верх компактный — ручка 24 + строка закрытия/шапка 32; рельса 40.
 export function MobileSheet({
   onClose, layerId, closeOnBackdrop = true, hideCloseButton = false,
-  defaultHeight = 'full', fillHeight = false, onHeightChange, rail, title, subtitle, headerSlot, footer, cardStyle, ariaLabel, dataTestId, children,
+  defaultHeight = 'full', fillHeight = false, onHeightChange, rail, title, subtitle, onBack, backLabel = 'Назад', headerSlot, footer, cardStyle, ariaLabel, dataTestId, children,
 }: MobileSheetProps) {
   const generatedId = useId();
   const resolvedLayerId = layerId ?? generatedId;
@@ -95,16 +99,24 @@ export function MobileSheet({
   // заголовка крестик всё равно показывается (success/error-фазы диалогов без title).
   // Режим заполнения: шапка 32 и ряд закрытия 32 (вместо 48/40) — суммарный верх
   // ручка 24 + шапка 32 = 56; без режима всё как было (48/40).
-  const headerRow = (title || subtitle) ? (
-    <div style={{
-      minHeight: fillHeight ? 32 : ISLAND.headerHMobile, display: 'flex', alignItems: 'center', gap: SP.sm,
-      padding: '0 8px 0 16px', flexShrink: 0,
+  // Одна шапка на панель: заголовок панели, «назад» (экраны каталога) и крестик — в
+  // ОДНОМ ряду. Панель, рисуй она ещё и свою шапку, давала бы «окно в окне» — тела
+  // панелей рельса обязаны свой заголовок не рисовать (см. ProjectPanelSheet).
+  const headerRow = (title || subtitle || onBack) ? (
+    <div data-testid="sheet-header" style={{
+      minHeight: fillHeight ? 32 : ISLAND.headerHMobile, display: 'flex', alignItems: 'center', gap: SP.xs,
+      padding: `0 8px 0 ${onBack ? 8 : 16}px`, flexShrink: 0,
     }}>
+      {onBack && (
+        <IconButton size="md" isMobile={!fillHeight} tone="muted" ariaLabel={backLabel} title={backLabel} onClick={onBack} style={{ flexShrink: 0 }}>
+          <ArrowLeft size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+        </IconButton>
+      )}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: 1, minWidth: 0 }}>
         {title && (
           <h2 style={{
             margin: 0, fontFamily: FONT.serif, fontWeight: 700, fontSize: FS.xl,
-            color: C.textHeading, lineHeight: 1.2,
+            color: C.textHeading, lineHeight: 1.2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
           }}>
             {title}
           </h2>

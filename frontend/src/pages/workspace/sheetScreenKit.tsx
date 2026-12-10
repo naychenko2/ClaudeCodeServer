@@ -1,49 +1,16 @@
-// Мелочи мобильных экранов из «Все панели» (П7): шапка с «назад», скелет строк и
+// Мелочи мобильных экранов из «Все панели» (П7): тело экрана, скелет строк и
 // плитка ошибки. Общими стали потому, что шесть экранов (команда, навыки, граф,
-// архитектура, инструменты, сервисы) рисуют одну и ту же форму: шапка, список
-// строк 56/72, четыре состояния.
+// архитектура, инструменты, сервисы) рисуют одну и ту же форму: список строк 56/72
+// и четыре состояния. Шапку (заголовок и «назад» в каталог) рисует ОБЩАЯ шапка
+// шторки — MobileSheet; своя шапка в теле давала бы «окно в окне».
 import type { ReactNode } from 'react';
-import { ArrowLeft } from 'lucide-react';
 import { C, FONT, FS, R, SP } from '../../lib/design';
-import { IconButton } from '../../components/ui';
-import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 
-// Шапка экрана шторки: «назад» (цель 40) и заголовок. «Назад» ведёт в каталог
-// «Все панели» — экраны открываются из него (screens-project.md, «Переходы по экранам»).
-export function SheetScreenHeader({ title, subtitle, onBack }: {
-  title: string;
-  subtitle?: string | null;
-  onBack: () => void;
-}) {
-  return (
-    <div style={{
-      flexShrink: 0, display: 'flex', alignItems: 'center', gap: SP.xs,
-      padding: `${SP.xs}px ${SP.sm}px`, borderBottom: `1px solid ${C.borderLight}`,
-    }}>
-      <IconButton isMobile size="md" tone="muted" ariaLabel="Назад" title="Назад" onClick={onBack}>
-        <ArrowLeft size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
-      </IconButton>
-      <span style={{ flex: 1, minWidth: 0, fontSize: FS.md, fontWeight: 600, color: C.textHeading, fontFamily: FONT.sans, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-        {title}
-      </span>
-      {subtitle && (
-        <span style={{ flexShrink: 0, fontSize: FS.xs, color: C.textMuted, fontFamily: FONT.sans }}>{subtitle}</span>
-      )}
-    </div>
-  );
-}
-
-// Экран шторки целиком: шапка с «назад» и тело списка. Шесть экранов П7 оборачиваются
-// им в renderSheetPanelBody — «назад» ведёт в каталог «Все панели».
-export function SheetScreen({ title, subtitle, onBack, children }: {
-  title: string;
-  subtitle?: string | null;
-  onBack: () => void;
-  children: ReactNode;
-}) {
+// Тело экрана шторки: колонка во всю высоту, без своей шапки. «Назад» в каталог
+// «Все панели» живёт в общей шапке MobileSheet (проп onBack у ProjectPanelSheet).
+export function SheetBody({ children }: { children: ReactNode }) {
   return (
     <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      <SheetScreenHeader title={title} subtitle={subtitle} onBack={onBack} />
       {children}
     </div>
   );

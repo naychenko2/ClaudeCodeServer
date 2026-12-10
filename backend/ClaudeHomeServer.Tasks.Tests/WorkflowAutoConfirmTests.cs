@@ -539,4 +539,47 @@ public class WorkflowAutoConfirmTests : IDisposable
         current.WorkflowReport.Should().BeNull();
         lock (_reportSignals) _reportSignals.Should().BeEmpty();
     }
+
+    // Задача 8c479ca1: default-ветка (модель не дала пригодного ответа) в проекте с единственным
+    // форком «Полного цикла» ведёт в проектный форк, а не в глобальный пресет — локальное ревью
+    // шагов становится выбором по умолчанию для новых фич этого проекта. Глобальный пресет
+    // и другие проекты не меняются: форка нет — default прежний (глобальный «Полный цикл»).
+    [Fact]
+    public async Task Он_DefaultВетка_ЕдинственныйПроектныйФоркПолногоЦикла()
+    {
+        var full = WorkflowTemplateStore.BuiltInPreset(WorkflowTemplateStore.FullCycleKey);
+        var fork = _store.Save(new WorkflowTemplate
+        {
+            Name = "Полный цикл · проект",
+            BasedOn = new WorkflowTemplateRef { TemplateId = full.Id, Version = full.Version },
+            Stages = [.. FullCycleLocalReviewStages()],
+        }, WorkflowTemplateScope.Project, "p1");
+        _flags.On = true;
+        var epic = _tasks.Create("p1", Owner,
+            new CreateTaskRequest("фича", Description: "малая правка", Role: TaskRoles.Feature));
+
+        // Пустой ответ модели — default-ветка авто-выбора.
+        await Pipeline(new StubRunner { Text = "" }, epic.Id);
+
+        var wf = _tasks.GetById(epic.Id)!.Workflow!;
+        wf.TemplateId.Should().Be(fork.Id, "проектный форк «Полного цикла» — вариант по умолчанию");
+        wf.Scope.Should().Be("project");
+        wf.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Default);
+        wf.Stages.Select(s => s.Role).Should().Contain(TaskRoles.Design, "форк сохраняет этапы пресета");
+    }
+
+    // Проектный форк «Полного цикла»: этапы пресета, но ревью шага — двумя локальными этапами
+    // (форма реальных вариантов AI Home; имена обязательны — роль review повторяется).
+    private static WorkflowStage[] FullCycleLocalReviewStages() =>
+    [
+        new() { Role = TaskRoles.Cut },
+        new() { Role = TaskRoles.Design, Presence = WorkflowStagePresence.Optional },
+        new() { Role = TaskRoles.Plan },
+        new() { Role = TaskRoles.Step },
+        new() { Id = "review-local-first", Role = TaskRoles.Review, Title = "Ревью: независимый проход" },
+        new() { Id = "review-local-pair", Role = TaskRoles.Review, Title = "Ревью: слепой проход и итог пары" },
+        new() { Role = TaskRoles.Qa, Presence = WorkflowStagePresence.Optional },
+        new() { Role = TaskRoles.Final },
+        new() { Role = TaskRoles.Merge },
+    ];
 }

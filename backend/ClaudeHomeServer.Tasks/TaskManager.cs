@@ -722,6 +722,15 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         task.Role == TaskRoles.Plan
         && task.Description?.Contains(StaffPlanMarkerPrefix, StringComparison.Ordinal) == true;
 
+    // S-DL: задача — артефакт интерактивного этапа фичи (interview/plan/design): под неё
+    // публикуется карточка результата этапа (stage_result) и страница фичи несёт версию и
+    // решение. Штабной артефакт плана (маркер в описании) ИСКЛЮЧЁН: его карточка —
+    // TeamPlanMessage (пункт 6 разреза S-DL), stage_result у него не заводится.
+    public static bool IsStageArtifact(TaskItem task) =>
+        task.FeatureId is not null
+        && task.Role is TaskRoles.Interview or TaskRoles.Plan or TaskRoles.Design
+        && !IsStaffPlanArtifact(task);
+
     // Артефакт плана штаб-фичи (P2-3, F2): role=plan, Status=Done, PlanSteps из ВСЕХ под-задач
     // этой версии (StepRef=subtask.Id, Title=subtask.Title; Lane не задаётся — у под-задачи
     // линии нет). Создаётся ДО step-задач (порядок контракта: план → шаги). Единственный писатель

@@ -1869,6 +1869,89 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         }
     }
 
+    // ─── S-DL: карточка результата этапа (stage_result) ────────────────────────────────────
+
+    // Публикация карточки результата этапа в ключевой чат фичи. Ключевой чат — тот же
+    // ResolveFeatureKeyChat, что у доклада Z (пункт 3 разреза): вне фичи карточки нет.
+    internal async Task<bool> PublishStageResultAsync(TaskItem task)
+    {
+        var key = ResolveFeatureKeyChat(task);
+        return key is not null && await PublishStageResultCoreAsync(key.Id, task);
+    }
+
+    // Шов IKeyChatCardSender (Core): сверка будильника фичи (FeatureWatchService) публикует
+    // карточку в ключевой чат, который нашла сама (тиком или на старте).
+    async Task<bool> IKeyChatCardSender.TryPublishStageResultAsync(string sessionId, TaskItem task) =>
+        await PublishStageResultCoreAsync(sessionId, task);
+
+    // Запись карточки в историю ключевого чата. Идемпотентность — по детерминированному Id
+    // (stage-result:{taskId}:v{N}): AppendStoredOnceAsync дедупит по нему, две доставки
+    // одного Done (событие + тик будильника) дают одну карточку. Состав — ровно тот же,
+    // что у живой пары StageResultMessage (перезагрузка по истории показывает то же).
+    private async Task<bool> PublishStageResultCoreAsync(string sessionId, TaskItem task)
+    {
+        if (task.ResultVersion is not int version || version <= 0) return false;
+        var id = $"stage-result:{task.Id}:v{version}";
+        var stored = new StoredStageResultMessage
+        {
+            Id = id,
+            TaskId = task.Id,
+            StageId = task.Stage?.StageId ?? "",
+            Role = task.Role ?? "",
+            Version = version,
+            // Снимок решения на момент публикации: пусто — решение не требуется (легаси-маршрут).
+            State = task.StageDecision?.State ?? "",
+            Summary = BuildStageSummary(task),
+            MockupPaths = ClaudeHomeServer.Services.Tasks.Projector.FeatureProjector.MockupPaths(task),
+            DecidedBy = task.StageDecision?.By is { Length: > 0 } by ? by : null,
+            Comment = task.StageDecision?.Comment,
+        };
+        var live = new StageResultMessage(stored.Id, stored.TaskId, stored.StageId, stored.Role,
+            stored.Version, stored.State, stored.Summary, stored.MockupPaths,
+            stored.DecidedBy, stored.Comment);
+        try
+        {
+            var result = await _sessions.AppendStoredOnceAsync(sessionId, stored, live,
+                m => m is StoredStageResultMessage c && c.Id == id);
+            // NotFound — чата нет: доставить некуда, сверка повторит, когда чат появится.
+            return result != AppendStoredOnceResult.NotFound;
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Карточка результата этапа {Id} не записана в чат {Session}", id, sessionId);
+            return false;
+        }
+    }
+
+    // Show=on: карточка публикуется только если этап маршрута показан (единый резолвер
+    // StageGates; дефолт true у записей без поля). Show=off — карточки нет, прежний путь
+    // доклада не тронут, а страница фичи результат показывает (BuildPlans от Show не зависит).
+    // У эпика без маршрута (легаси) Show считается включённым.
+    private bool StageShowOf(TaskItem task)
+    {
+        if (task.FeatureId is null) return false;
+        var epic = _tasks.GetById(task.FeatureId);
+        if (epic?.Workflow is not { } workflow) return true;
+        var gates = StageGates.For(workflow, task.Stage?.StageId ?? "", staff: false);
+        return gates is not { Show: false };
+    }
+
+    // Краткий итог карточки: первый абзац ResultMarkdown (разделитель — пустая строка),
+    // обрезанный до 500 символов. Карточка — выжимка; полный текст у задачи и на странице
+    // фичи. Пустой/отсутствующий текст — пустая строка (карточка без итога).
+    private static string BuildStageSummary(TaskItem task)
+    {
+        var text = task.ResultMarkdown?.Trim();
+        if (string.IsNullOrEmpty(text)) return "";
+        var first = text.Split("\n\n", StringSplitOptions.RemoveEmptyEntries)[0].Trim();
+        if (first.Length <= 500) return first;
+        var cut = first.AsSpan(0, 500);
+        // Обрезка по кодовым позициям: 500-я позиция может разорвать суррогатную пару —
+        // висячий старший суррогат отбрасываем (образец — FeatureProjector.Truncate).
+        if (char.IsHighSurrogate(cut[^1])) cut = cut.Slice(0, cut.Length - 1);
+        return cut.ToString();
+    }
+
     // Склонение «шаг/шага/шагов» (R-HOLD-D п.3) — то же правило, что pluralSteps на фронте
     // (FeaturePageHeader.tsx:457): решает последняя цифра, 11 — исключение. Прежняя inline-
     // форма согласовала только до 4: «21 шагов» вместо «21 шаг». internal — для табличного
@@ -1978,6 +2061,22 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
     // internal — для юнит-тестов (TaskExecutionServiceJoinTests).
     internal async Task TryDeliverCompletionAsync(TaskItem task)
     {
+        // S-DL: артефакт интерактивного этапа (interview/plan/design) — доклад заменяется
+        // карточкой результата в ключевом чате фичи: ни гостевой реплики, ни автохода
+        // постановщику (пункт 3 разреза). Идемпотентность — по Id карточки, а не по CAS-флагу
+        // доклада: сверка будильника фичи публикует ту же карточку тем же ключом, и две
+        // доставки одного Done дают одну карточку. Легаси-артефакты без ResultVersion
+        // (поле старше P2-1) идут прежним путём доклада — версия для id карточки есть не у кого.
+        if (task.Status == TaskItemStatus.Done && TaskManager.IsStageArtifact(task)
+            && task.ResultVersion is not null && StageShowOf(task))
+        {
+            if (await PublishStageResultAsync(task))
+                _tasks.TryMarkCompletionDelivered(task.Id);
+            // Ход кончился — процесс исполнителя больше не нужен (та же забота, что у
+            // прежнего пути; у interview-артефакта LinkedSessionId нет — no-op).
+            StopExecutorProcess(task);
+            return;
+        }
         if (task.ClaudeResult is null)
         {
             _log.LogInformation("Доклад задачи {TaskId}: пропуск — ждём конца хода (сигнал R)", task.Id);

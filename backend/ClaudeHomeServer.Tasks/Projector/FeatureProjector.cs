@@ -74,6 +74,8 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
         var final = children.LastOrDefault(t => t.Role == TaskRoles.Final);
         var merge = children.LastOrDefault(t => t.Role == TaskRoles.Merge);
         var cut = children.Where(t => t.Role is TaskRoles.Cut or TaskRoles.Consult).ToList();
+        // Интервью (S-DL): артефакт брифа — в списке документов фичи наравне с design/plan.
+        var interview = children.Where(t => t.Role == TaskRoles.Interview).ToList();
         var design = children.Where(t => t.Role == TaskRoles.Design).ToList();
         var plan = children.Where(t => t.Role == TaskRoles.Plan).ToList();
         // Безролевые задачи (role=null): ни в одну стадию не попадают, но обязаны быть в
@@ -757,6 +759,7 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
             Progress = progress,
             Ready = ready,
             Cut = cut,
+            Interview = interview,
             Design = design,
             Plan = plan,
             ActivePlanIds = accounting.ActivePlanIds,
@@ -1083,7 +1086,7 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
     // distinct регистронезависимо, порядок появления (сначала текст, потом linkedFiles),
     // пути с «..» отброшены.
     //
-    // Порядок списка: роль (cut → design → plan → consult), внутри роли — по CreatedAt.
+    // Порядок списка: роль (cut → interview → design → plan → consult), внутри роли — по CreatedAt.
     // Общий потолок — 30 путей на фичу (FeatureMaterials.Cap), а не 20 на задачу: кандидаты
     // обходятся свежие-сверху (по CreatedAt desc) — пути свежих задач занимают бюджет первыми,
     // старые обрезаются. Внутри задачи порядок кандидатов сохраняется.
@@ -1091,18 +1094,21 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
     {
         ArgumentNullException.ThrowIfNull(run);
 
-        // cut/consult — из run.Cut (там обе роли); design — из run.Design; plan — из run.Plan.
-        // Роль — из TaskItem.Role как есть (у задач run.Cut/run.Design/run.Plan она всегда
-        // non-null: cut/consult/design/plan).
+        // cut/consult — из run.Cut (там обе роли); interview — из run.Interview; design —
+        // из run.Design; plan — из run.Plan. Роль — из TaskItem.Role как есть (у задач
+        // run.Cut/run.Interview/run.Design/run.Plan она всегда non-null: cut/consult/
+        // interview/design/plan).
         var cut = run.Cut.Where(t => t.Role == TaskRoles.Cut).ToList();
+        var interview = run.Interview.Where(t => t.Role == TaskRoles.Interview).ToList();
         var design = run.Design.Where(t => t.Role == TaskRoles.Design).ToList();
         var consult = run.Cut.Where(t => t.Role == TaskRoles.Consult).ToList();
         var plan = run.Plan.Where(t => t.Role == TaskRoles.Plan).ToList();
 
-        // Порядок: cut → design → plan → consult; внутри роли — по CreatedAt (OrderBy стабилен:
-        // равные CreatedAt сохраняют порядок, в котором задачи дал вызывающий).
+        // Порядок: cut → interview → design → plan → consult; внутри роли — по CreatedAt
+        // (OrderBy стабилен: равные CreatedAt сохраняют порядок, в котором задачи дал вызывающий).
         var ordered = new List<TaskItem>();
         ordered.AddRange(cut.OrderBy(t => t.CreatedAt));
+        ordered.AddRange(interview.OrderBy(t => t.CreatedAt));
         ordered.AddRange(design.OrderBy(t => t.CreatedAt));
         ordered.AddRange(plan.OrderBy(t => t.CreatedAt));
         ordered.AddRange(consult.OrderBy(t => t.CreatedAt));
@@ -1131,7 +1137,13 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
                 t.CreatedAt,
                 t.CompletedAt,
                 HasText(t),
-                pathsByTask[t.Id]))
+                pathsByTask[t.Id],
+                // S-DL: версия и состояние решения — с задачи-артефакта (единственный стор),
+                // не из карточки в чате: страница фичи и карточка не могут разойтись.
+                t.ResultVersion,
+                t.StageDecision?.State,
+                t.StageDecision?.By is { Length: > 0 } by ? by : null,
+                t.StageDecision?.At))
             .ToList();
     }
 
@@ -1146,8 +1158,9 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
     // входят никогда; макеты остаются — их читает «Упомянут в» у карточки макета.
     // distinct регистронезависимо, пустые и пути с «..» (pathtraversal) отброшены.
     // Потолок — общий на фичу в BuildPlans (FeatureMaterials.Cap), не на задачу.
-    // Пустой источник → [].
-    private static List<string> MockupPaths(TaskItem t)
+    // Пустой источник → []. internal — для карточки результата этапа (TaskExecutionService,
+    // Main): те же пути, но без бюджета фичи (у карточки макеты только своей задачи).
+    internal static List<string> MockupPaths(TaskItem t)
     {
         var paths = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1236,6 +1249,7 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
         Progress = run.Progress,
         Ready = run.Ready,
         Cut = SlimAll(run.Cut),
+        Interview = SlimAll(run.Interview),
         Design = SlimAll(run.Design),
         Plan = SlimAll(run.Plan),
         ActivePlanIds = run.ActivePlanIds,

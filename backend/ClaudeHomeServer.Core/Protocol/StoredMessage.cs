@@ -29,6 +29,7 @@ namespace ClaudeHomeServer.Protocol;
 [JsonDerivedType(typeof(StoredImageFileMovedMessage), "image_file_moved")]
 [JsonDerivedType(typeof(StoredModuleRecord), "module_record")]
 [JsonDerivedType(typeof(StoredFeatureWorkflowConfirmedMessage), "feature_workflow_confirmed")]
+[JsonDerivedType(typeof(StoredStageResultMessage), "stage_result")]
 public abstract class StoredMessage { }
 
 public class StoredUserMessage(string text, string[]? attachedPaths = null, bool? viaAgent = null,
@@ -446,6 +447,40 @@ public class StoredModuleRecord : StoredMessage
     public JsonElement? Data { get; init; }
     public string Fallback { get; init; } = "";
     public long? Timestamp { get; init; }
+}
+
+// Карточка результата этапа (S-DL, разрез d605d245 §4): итог интерактивного этапа
+// (interview/plan/design) в ключевом чате фичи. В отличие от StoredTeamPlanMessage (план штаба
+// — TeamPlanMessage), карточка — снимок задачи-артефакта: Id детерминированный
+// (stage-result:{taskId}:v{N}) — ключ идемпотентности двух доставок одного Done (событие +
+// тик будильника фичи): AppendStoredOnceAsync дедупит по Id, две доставки дают одну карточку.
+// State/DecidedBy/Comment — снимок TaskItem.StageDecision на момент публикации; страница фичи
+// читает ТО ЖЕ состояние с задачи (FeatureProjector.BuildPlans), а не из этой записи.
+// Show=off — карточки нет (страница результат показывает). Пишется в history.json вне хода
+// (модель её не видит); живой пары StageResultMessage соответствует по составу.
+public class StoredStageResultMessage : StoredMessage
+{
+    // Детерминированный id карточки: stage-result:{taskId}:v{Version} — ключ upsert'а.
+    public string Id { get; init; } = "";
+    // Задача-артефакт этапа (interview/plan/design).
+    public string TaskId { get; init; } = "";
+    // Id этапа маршрута (TaskItem.Stage.StageId); пусто — у слепков без графа.
+    public string StageId { get; init; } = "";
+    // Роль как есть: interview | plan | design.
+    public string Role { get; init; } = "";
+    // Версия результата (TaskItem.ResultVersion), на которую опубликована карточка.
+    public int Version { get; init; }
+    // Состояние решения (словарь StageDecisionStates); пусто — решение не требуется
+    // (легаси-маршрут без поля Approval): кнопок у карточки нет.
+    public string State { get; init; } = "";
+    // Краткий итог: первый абзац ResultMarkdown (карточка — выжимка, полный текст у задачи).
+    public string Summary { get; init; } = "";
+    // Пути макетов: docs/mockups из ResultMarkdown + LinkedFiles по правилу материала.
+    public IReadOnlyList<string> MockupPaths { get; init; } = [];
+    // Кто принял решение (StageDecision.By); null — решение не принято.
+    public string? DecidedBy { get; init; }
+    // Комментарий решения (StageDecision.Comment, «На доработку»).
+    public string? Comment { get; init; }
 }
 
 // Карточка «маршрут фичи подтверждён автоматически» в ленте чата-источника (B2, разрез

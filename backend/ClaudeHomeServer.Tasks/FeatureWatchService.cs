@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Services.Tasks.Journal;
 using ClaudeHomeServer.Services.Tasks.Projector;
@@ -92,6 +93,76 @@ public sealed class FeatureWatchService(
     internal TimeSpan WaitingTickInterval => TimeSpan.FromSeconds(
         Math.Max(1, config.GetValue("Loop:WaitingTickSeconds", 300)));
 
+    // S-DL (пункт 4): стартовая сверка карточек результата этапа — падение между Done и
+    // публикацией ловится сразу, не дожидаясь первого тика (тик раз в IntervalMinutes).
+    // Фоновая и exception-safe: сбой сверки не роняет хост, попытка повторится на тике.
+    public override Task StartAsync(CancellationToken cancellationToken)
+    {
+        base.StartAsync(cancellationToken);
+        _ = ReconcileAllAsync();
+        return Task.CompletedTask;
+    }
+
+    private async Task ReconcileAllAsync()
+    {
+        try
+        {
+            var sender = Sender ?? services.GetService(typeof(IKeyChatCardSender)) as IKeyChatCardSender;
+            var sessions = Sessions ?? services.GetService(typeof(ISessionDirectory)) as ISessionDirectory;
+            if (sender is null || sessions is null) return;
+            var all = tasks.GetAll();
+            foreach (var epic in all.Where(t => t.OwnerId is not null
+                    && t.Role == TaskRoles.Feature && t.Status != TaskItemStatus.Done))
+            {
+                await ReconcileStageResultsAsync(epic,
+                    all.Where(t => t.FeatureId == epic.Id).ToList(), sessions, sender);
+            }
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "Сверка карточек результата этапа на старте не удалась");
+        }
+    }
+
+    // S-DL (пункт 4): сверка карточек результата этапа. Условие: Done-артефакт с Show=on,
+    // карточки (taskId, vN) в ключевом чате нет → публикация. Идемпотентность — по Id
+    // карточки (AppendStoredOnceAsync): две доставки одного Done (событие + тик) дают одну
+    // карточку. Решение, принятое до рестарта, не теряется: карточка — снимок, а решение
+    // живёт в TaskItem.StageDecision (стор задач) и читается обратно как есть.
+    // Show=off — карточки нет (страница фичи результат показывает: BuildPlans от Show не
+    // зависит). Устаревшая версия не воскрешает снятую карточку: рассматривается только
+    // текущая версия задачи (task.ResultVersion).
+    private async Task ReconcileStageResultsAsync(TaskItem epic, List<TaskItem> featureTasks,
+        ISessionDirectory sessions, IKeyChatCardSender sender)
+    {
+        if (epic.Workflow is not { } workflow || epic.OwnerId is not { } ownerId) return;
+        var keyId = FeatureKeyChain.FirstLive(
+            FeatureKeyChain.Of(epic, featureTasks.Append(epic).ToList()), sessions, ownerId);
+        if (keyId is null) return;
+        var history = await sessions.GetHistoryAsync(keyId);
+        var published = history.OfType<StoredStageResultMessage>()
+            .Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var task in featureTasks)
+        {
+            if (task.Status != TaskItemStatus.Done || task.ResultVersion is not int version) continue;
+            if (!TaskManager.IsStageArtifact(task)) continue;
+            // Show — единый резолвер StageGates (дефолт true у записей без поля); у задачи
+            // без слепка этапа в маршруте гейт null — Show считается включённым.
+            var gates = StageGates.For(workflow, task.Stage?.StageId ?? "", staff: false);
+            if (gates is { Show: false }) continue;
+            var id = $"stage-result:{task.Id}:v{version}";
+            if (published.Contains(id)) continue;
+            try
+            {
+                await sender.TryPublishStageResultAsync(keyId, task);
+            }
+            catch (Exception ex)
+            {
+                log.LogWarning(ex, "Публикация карточки результата этапа {Id} на тике не удалась", id);
+            }
+        }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = TimerFactory?.Invoke() ?? new PeriodicTimer(Interval);
@@ -159,8 +230,15 @@ public sealed class FeatureWatchService(
             var snapshot = Snapshot(sessions, ownerId);
             var changed = false;
             foreach (var epic in epics)
+            {
+                // S-DL (пункт 4): сверка карточек результата этапа — НЕ зависит от гардов
+                // сторожа (простой, AwaitingHuman, пауза): потерянная карточка публикуется
+                // на любом тике, включая тик после рестарта.
+                await ReconcileStageResultsAsync(epic,
+                    ownerTasks.Where(t => t.FeatureId == epic.Id).ToList(), sessions, sender);
                 changed |= await TickEpicAsync(now, ownerId, epic, ownerTasks, state, snapshot,
                     sender, sessions, channel);
+            }
             // Сохраняем только если состояние изменилось (была отправка): файл не перетирается
             // на каждом тике, чтение-запись под тем же per-owner замке, что и тик.
             if (changed) states.Save(ownerId, state);

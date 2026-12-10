@@ -45,6 +45,14 @@ public interface ILocalExecutorRoster
 public interface IKeyChatCardSender
 {
     Task<bool> TrySendAsync(string sessionId, string text);
+
+    // S-DL: карточка результата этапа (interview/plan/design) в ключевой чат — идемпотентна
+    // по Id карточки (stage-result:{taskId}:v{N}): две доставки одного Done (событие + тик
+    // будильника фичи) дают одну карточку. Карточка пишется в историю БЕЗ пробуждения чата
+    // (автохода нет). Реализация — TaskExecutionService (PublishStageResultCoreAsync);
+    // дефолт — «не доставлено»: реализователи, не знающие о карточках этапа, их не публикуют,
+    // а сверка FeatureWatchService повторит попытку на следующем тике.
+    Task<bool> TryPublishStageResultAsync(string sessionId, TaskItem task) => Task.FromResult(false);
 }
 
 // Эскалация сторожа фичи (В2-W2, orchestrator-guard): публикация карточки FeatureStalled

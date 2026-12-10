@@ -120,6 +120,30 @@ public class MediaGatewayInstallationStoreTests : IDisposable
         store.AuthScanCountForTests.Should().Be(1);
     }
 
+    private sealed class ManualTime : TimeProvider
+    {
+        private DateTimeOffset _now = new(2026, 12, 10, 0, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan by) => _now += by;
+    }
+
+    [Fact]
+    public void КешАутентификации_ИстекаетПоTtl_ИСканируетсяЗаново()
+    {
+        var time = new ManualTime();
+        var store = new InstallationStore(_dir, time);
+        var (_, key) = store.Issue("стенд");
+
+        store.Authenticate(key).Should().NotBeNull();
+        time.Advance(TimeSpan.FromSeconds(29));
+        store.Authenticate(key).Should().NotBeNull();
+        store.AuthScanCountForTests.Should().Be(1); // ещё из кеша
+
+        time.Advance(TimeSpan.FromSeconds(2)); // 31 с — кеш истёк
+        store.Authenticate(key).Should().NotBeNull();
+        store.AuthScanCountForTests.Should().Be(2);
+    }
+
     // Ключ старого формата (выдан до §Д2): в записи нет метки, KeyHash — SHA-256 всего
     // ключа. На бою так выдан ключ rr-selectel; фолбэк вторым сканом обязан его
     // аутентифицировать, иначе переход на метки молча отключил бы арендатора уже на проде.

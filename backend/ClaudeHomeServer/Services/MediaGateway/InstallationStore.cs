@@ -153,6 +153,7 @@ public sealed class InstallationStore
     }
 
     private int _authScans;
+    private readonly TimeProvider _time;
 
     public InstallationStore(IConfiguration config, ILogger<InstallationStore>? logger = null)
         : this(DataDirOf(config), logger)
@@ -161,7 +162,14 @@ public sealed class InstallationStore
 
     // Отдельный конструктор по каталогу: юнит-тесты не поднимают конфигурацию
     public InstallationStore(string dataDir, ILogger<InstallationStore>? logger = null)
+        : this(dataDir, TimeProvider.System, logger)
     {
+    }
+
+    // Шов времени для тестов TTL кеша (DI internal-конструктор не видит)
+    internal InstallationStore(string dataDir, TimeProvider time, ILogger<InstallationStore>? logger = null)
+    {
+        _time = time;
         _logger = logger;
         _filePath = Path.Combine(dataDir, FileName);
         _installations = JsonFileStore.Load<List<Installation>>(_filePath, JsonOptions, logger) ?? [];
@@ -273,8 +281,8 @@ public sealed class InstallationStore
 
         lock (_lock)
         {
-            if (_authCache.TryGetValue(cacheKey, out var cached) && cached.ExpiresAt > DateTime.UtcNow)
-                return cached.Installation is { Revoked: false } inst ? Clone(inst) : null;
+            if (_authCache.TryGetValue(cacheKey, out var cached) && cached.ExpiresAt > _time.GetUtcNow().UtcDateTime)
+                return cached.Installation.Revoked ? null : Clone(cached.Installation);
 
             _authScans++;
             Installation? match = null;
@@ -293,7 +301,7 @@ public sealed class InstallationStore
             // Промах в кеш не идёт: перебор случайных ключей растит словарь без предела,
             // а экономия — только линейный скан короткого списка инсталляций
             if (match is not null)
-                _authCache[cacheKey] = new AuthCacheEntry(match, DateTime.UtcNow + AuthCacheTtl);
+                _authCache[cacheKey] = new AuthCacheEntry(match, _time.GetUtcNow().UtcDateTime + AuthCacheTtl);
             return match is null ? null : Clone(match);
         }
     }
@@ -314,7 +322,7 @@ public sealed class InstallationStore
         return true;
     }
 
-    private readonly record struct AuthCacheEntry(Installation? Installation, DateTime ExpiresAt);
+    private readonly record struct AuthCacheEntry(Installation Installation, DateTime ExpiresAt);
 
     // Копия записи: стор — единственный писатель, наружу уезжает снимок
     private static Installation Clone(Installation i) => new()

@@ -402,6 +402,19 @@ public class SelectelLocalTemplateTests
     // про формат остаётся зелёной.
     private static readonly Regex SiteKeyFormat = new(@"ccsk_[a-z2-7]{8}_[A-Za-z0-9_-]{43}");
 
+    // Охват сторожа ключа площадки /ext/llm: документы и конфиги каталога (.md/.json/.yml/.yaml),
+    // .env-образцы (расширение .example — dify/freellmapi/onlyoffice) и ЛЮБОЙ файл без расширения
+    // (сейчас это Caddyfile; compose-файлы каталога — .yml и попадают по расширению). Расширение
+    // сравнивается без учёта регистра: README.MD — тоже документ. Список не сужается до
+    // .md/.json/.yml: иначе ключ, вписанный в freellmapi.env.example (самое естественное место для
+    // ключа внешнего LLM), уходил бы в git мимо сторожа — та же дыра, что и раньше.
+    private static bool IsSiteKeyScanTarget(string file)
+    {
+        var ext = Path.GetExtension(file);
+        return ext.Length == 0
+               || ext.ToLowerInvariant() is ".md" or ".json" or ".yml" or ".yaml" or ".example";
+    }
+
     // К10 (ADR-044): площадка — клиент медиа-шлюза, а не шлюз. Рубильник стороны-шлюза и свой ComfyUI
     // выключены, админ площадки не видит чужой контент, а ключа инсталляции нет нигде в каталоге:
     // он живёт только в data/local-media-provider-secret.json на ВМ. Мутации: включить
@@ -430,11 +443,12 @@ public class SelectelLocalTemplateTests
             Regex.IsMatch(File.ReadAllText(file), @"MediaKey\s+[A-Za-z0-9_-]{20,}")
                 .Should().BeFalse($"в {Path.GetFileName(file)} не должно быть ключа медиа-шлюза");
 
-        // Ключ площадки /ext/llm ищется по формату во ВСЕХ документах и конфигах каталога
-        // (.md/.json/.yml): шаблон, README, .env-образцы, compose. Мутация: вписать в README
-        // ключ-заглушку нужной длины — тест обязан покраснеть.
+        // Ключ площадки /ext/llm ищется по формату во ВСЕХ документах и конфигах каталога:
+        // шаблон, README, .env-образцы (.example), compose (.yml) и Caddyfile без расширения —
+        // см. IsSiteKeyScanTarget. Мутация: вписать ключ-заглушку нужной длины в README или
+        // freellmapi.env.example — тест обязан покраснеть; маска `ccsk_…` остаётся зелёной.
         foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)
-                     .Where(f => Path.GetExtension(f) is ".md" or ".json" or ".yml"))
+                     .Where(IsSiteKeyScanTarget))
             SiteKeyFormat.IsMatch(File.ReadAllText(file))
                 .Should().BeFalse($"в {Path.GetFileName(file)} не должно быть ключа площадки /ext/llm");
     }

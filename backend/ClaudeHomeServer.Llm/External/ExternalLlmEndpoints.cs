@@ -367,7 +367,8 @@ public static class ExternalLlmEndpoints
     private static void NormalizeBody(JsonObject obj, int maxOutputTokens, Protocol protocol,
         ExternalLoopGuardOptions loopGuard)
     {
-        // Порядок: thinking → потолок → существующие клампы (они остаются последними).
+        // Порядок: thinking → потолок → существующие клампы → presence_penalty
+        // (штраф добавляется ПОСЛЕ клампов: он смотрит в итоговое тело — см. ниже).
         // OpenAI-путь не трогаем: reasoning_effort и потолок там — отдельная документация.
         if (protocol == Protocol.Anthropic)
             NormalizeThinking(obj, maxOutputTokens);
@@ -390,9 +391,28 @@ public static class ExternalLlmEndpoints
         obj.Remove("best_of");
         obj.Remove("chat_template");
 
-        // presence_penalty (шаг L3): дефолт добавляется ОБОИМ протоколам, только если
-        // клиент своего значения не задал — ContainsKey: клиентский 0 тоже выбор, не
-        // перетираем. При LoopGuard:Enabled=false поле не добавляется вовсе.
+        // presence_penalty (шаг L3, доработка по ревью 73b8a0e1): дефолт добавляется
+        // ОБОИМ протоколам, только если клиент своего значения не задал — ContainsKey:
+        // клиентский 0 тоже выбор, не перетираем. При LoopGuard:Enabled=false поле
+        // не добавляется вовсе.
+        //
+        // Штраф добавляется ТОЛЬКО при выключенном размышлении в итоговом теле (после
+        // NormalizeThinking) — то же правило, что в tools/thinking-strip-proxy/proxy.py:51-53:
+        // «внутри размышлений штраф вреден (смешение языков, синтаксис кода)», поэтому
+        // он применяется лишь на шагах без размышлений.
+        //
+        // Как определяется «выключено» (единый признак для обоих протоколов — итоговое
+        // тело): движок начинает думать ТОЛЬКО при chat_template_kwargs.enable_thinking=true
+        // (комментарий NormalizeThinking — прямые запросы к движку 09.12.2026: стандартное
+        // thinking:{type:"enabled"} движок игнорирует, размышлений нет). Отсюда умолчание
+        // шаблона Qwen при отсутствии флага — размышление ВЫКЛЮЧЕНО (штраф добавляем):
+        // если бы шаблон по умолчанию включал размышление, запрос thinking:{type:"enabled"}
+        // без флага всё равно думал бы, а замер показал обратное. Anthropic-путь:
+        // NormalizeThinking переводит thinking.type ("enabled"/"disabled") в
+        // chat_template_kwargs.enable_thinking, клиентское значение не перетирает —
+        // после него единственный признак и есть enable_thinking. OpenAI-путь:
+        // NormalizeThinking не вызывается, клиент задаёт enable_thinking напрямую
+        // (chat_template_kwargs фасад пробрасывает как есть).
         //
         // Anthropic-тело: presence_penalty принимает ТОЛЬКО патченный Anthropic-роутер
         // vLLM (vllm-patch/presence-penalty; комментарий — tools/thinking-strip-proxy/
@@ -401,8 +421,28 @@ public static class ExternalLlmEndpoints
         // Решение по нестриму: сторож петли работает только на SSE-потоке; нестрим
         // защищает presence_penalty — проверки готового тела после ответа нет, сторож
         // не может остановить генерацию, а порча тела ломает JSON-контракт клиента.
-        if (loopGuard.Enabled && !obj.ContainsKey("presence_penalty"))
+        if (loopGuard.Enabled && !obj.ContainsKey("presence_penalty") && ThinkingDisabledInFinalBody(obj))
             obj["presence_penalty"] = loopGuard.PresencePenalty;
+    }
+
+    // Размышление выключено в итоговом теле? Движок думает только при
+    // chat_template_kwargs.enable_thinking=true (см. комментарий в NormalizeBody):
+    // - флага нет (в т.ч. chat_template_kwargs без enable_thinking) — умолчание шаблона
+    //   Qwen, размышление выключено → true (штраф добавляем);
+    // - enable_thinking=false — явно выключено → true;
+    // - enable_thinking=true — размышление включено → false (штраф не добавляем);
+    // - небулево значение ("false", 0, …) — как шаблон его трактует, не уверен:
+    //   считаю размышление ВКЛЮЧЕННЫМ → false (штраф не добавляем: внутри размышлений
+    //   он вреден, пропуск защиты дешевле порчи размышления).
+    private static bool ThinkingDisabledInFinalBody(JsonObject obj)
+    {
+        if (obj["chat_template_kwargs"] is not JsonObject kwargs)
+            return true;
+        if (kwargs["enable_thinking"] is not JsonValue ev)
+            return true;
+        if (!ev.TryGetValue<bool>(out var enabled))
+            return false;
+        return !enabled;
     }
 
     // Нормализация размышления Anthropic-запроса (S2). Факты движка (прямые запросы

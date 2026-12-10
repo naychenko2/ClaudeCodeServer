@@ -9,10 +9,12 @@ namespace ClaudeHomeServer.Tests.Http;
 
 // L3: presence_penalty по умолчанию в NormalizeBody (ExternalLlmEndpoints.cs) —
 // для ОБОИХ протоколов, только если клиент своего значения не задал (клиентский 0
-// тоже выбор, не перетирается). Значение — ExternalLlm:LoopGuard:PresencePenalty
-// (дефолт 1.5); при LoopGuard:Enabled=false поле не добавляется вовсе
-// (проверяется ExternalLlmPresencePenaltyDisabledTests). Тело, доехавшее до движка,
-// проверяется по FakeUpstream.Received — как в ExternalLlmThinkingTests.
+// тоже выбор, не перетирается) И размышление в итоговом теле выключено (доработка
+// по ревью 73b8a0e1: внутри размышлений штраф вреден — как в proxy.py:51-53).
+// Значение — ExternalLlm:LoopGuard:PresencePenalty (дефолт 1.5); при
+// LoopGuard:Enabled=false поле не добавляется вовсе (проверяется
+// ExternalLlmPresencePenaltyDisabledTests). Тело, доехавшее до движка, проверяется
+// по FakeUpstream.Received — как в ExternalLlmThinkingTests.
 [Trait("Category", "Host")]
 public sealed class ExternalLlmPresencePenaltyTests : IClassFixture<ExternalLlmPresencePenaltyTests.TestHost>
 {
@@ -123,6 +125,83 @@ public sealed class ExternalLlmPresencePenaltyTests : IClassFixture<ExternalLlmP
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
 
         Penalty(SentBody()).Should().Be(0.3);
+    }
+
+    // Доработка по ревью 73b8a0e1: штраф только БЕЗ размышления.
+    // Anthropic-тело с thinking:{type:"enabled"} → NormalizeThinking ставит
+    // enable_thinking=true → presence_penalty в теле до движка нет.
+    // Мутация: убрать проверку размышления (ThinkingDisabledInFinalBody) → покраснеет.
+    [Fact]
+    public async Task Anthropic_РазмышлениеВключено_ШтрафаНет()
+    {
+        _host.Upstream.Reset();
+        var (key, _, _) = await IssueKeyAsync("anthropic-размышление-вкл");
+
+        var resp = await _client.SendAsync(FacadeRequest("/ext/llm/v1/messages", key, new
+        {
+            model = Model,
+            messages = Array.Empty<object>(),
+            thinking = new { type = "enabled", budget_tokens = 2000 },
+        }));
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        SentBody().ContainsKey("presence_penalty").Should().BeFalse(
+            "внутри размышлений штраф вреден (смешение языков, синтаксис кода)");
+    }
+
+    // Anthropic-тело с thinking:{type:"disabled"} → enable_thinking=false → 1.5.
+    [Fact]
+    public async Task Anthropic_РазмышлениеЯвноВыключено_Дефолт15()
+    {
+        _host.Upstream.Reset();
+        var (key, _, _) = await IssueKeyAsync("anthropic-размышление-выкл");
+
+        var resp = await _client.SendAsync(FacadeRequest("/ext/llm/v1/messages", key, new
+        {
+            model = Model,
+            messages = Array.Empty<object>(),
+            thinking = new { type = "disabled" },
+        }));
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        Penalty(SentBody()).Should().Be(1.5);
+    }
+
+    // OpenAI-тело с chat_template_kwargs.enable_thinking=true → штрафа нет.
+    // Мутация: убрать проверку размышления → покраснеет.
+    [Fact]
+    public async Task OpenAi_РазмышлениеВключено_ШтрафаНет()
+    {
+        _host.Upstream.Reset();
+        var (key, _, _) = await IssueKeyAsync("openai-размышление-вкл");
+
+        var resp = await OpenAiAsync(key, new
+        {
+            model = Model,
+            messages = Array.Empty<object>(),
+            chat_template_kwargs = new { enable_thinking = true },
+        });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        SentBody().ContainsKey("presence_penalty").Should().BeFalse();
+    }
+
+    // OpenAI-тело с chat_template_kwargs.enable_thinking=false → 1.5.
+    [Fact]
+    public async Task OpenAi_РазмышлениеЯвноВыключено_Дефолт15()
+    {
+        _host.Upstream.Reset();
+        var (key, _, _) = await IssueKeyAsync("openai-размышление-выкл");
+
+        var resp = await OpenAiAsync(key, new
+        {
+            model = Model,
+            messages = Array.Empty<object>(),
+            chat_template_kwargs = new { enable_thinking = false },
+        });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        Penalty(SentBody()).Should().Be(1.5);
     }
 
     // ─── Вспомогательное ─────────────────────────────────────────────────────────────
@@ -273,6 +352,87 @@ public sealed class ExternalLlmPresencePenaltyDisabledTests : IClassFixture<Exte
             ExtraConfig["ExternalLlm:MaxBodyBytes"] = (1 << 20).ToString(System.Globalization.CultureInfo.InvariantCulture);
             ExtraConfig["ExternalLlm:LoopGuard:Enabled"] = "false";
             ExtraConfig["ExternalLlm:Engines:0:BusyKey"] = "ext-llm-presence-penalty-disabled-tests";
+        }
+    }
+}
+
+// Доработка по ревью 73b8a0e1, п.2: значение из конфига доезжает до движка —
+// ExternalLlm:LoopGuard:PresencePenalty=0.8 → в теле до движка 0.8, а не дефолт 1.5.
+// Мутация: захардкодить 1.5 вместо loopGuard.PresencePenalty → покраснеет.
+[Trait("Category", "Host")]
+public sealed class ExternalLlmPresencePenaltyConfigTests : IClassFixture<ExternalLlmPresencePenaltyConfigTests.ConfigHost>
+{
+    private const string Model = "test-model";
+
+    private readonly ConfigHost _host;
+    private readonly HttpClient _client;
+
+    public ExternalLlmPresencePenaltyConfigTests(ConfigHost host)
+    {
+        _host = host;
+        _client = host.CreateClient();
+    }
+
+    [Fact]
+    public async Task Konfiguratsiya08_DoezhaetDoDvizhka()
+    {
+        _host.Upstream.Reset();
+        var (key, _, _) = await IssueKeyAsync("konfig-08");
+
+        // Тело с ЯВНО выключенным размышлением: штраф добавляется только в этом
+        // случае (доработка по ревью 73b8a0e1), поэтому проверяем именно его.
+        var resp = await _client.SendAsync(new HttpRequestMessage(HttpMethod.Post, "/ext/llm/v1/chat/completions")
+        {
+            Content = JsonContent.Create(new
+            {
+                model = Model,
+                messages = Array.Empty<object>(),
+                chat_template_kwargs = new { enable_thinking = false },
+            }),
+            Headers = { { "Authorization", "Bearer " + key } },
+        });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var sent = JsonNode.Parse(_host.Upstream.Received.Single().Body)!.AsObject();
+        sent["presence_penalty"]!.GetValue<JsonElement>().GetDouble().Should().Be(0.8,
+            "значение берётся из ExternalLlm:LoopGuard:PresencePenalty, а не захардкожено");
+    }
+
+    // ─── Вспомогательное (образец ExternalLlmPresencePenaltyTests) ───────────────────
+
+    private async Task<(string Key, string Id, string Prefix)> IssueKeyAsync(string name)
+    {
+        var admin = _host.CreateAuthenticatedClient();
+        var resp = await admin.PostAsJsonAsync("/api/admin/external-llm/keys", new
+        {
+            name,
+            allowedModels = new[] { Model },
+        });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        return (
+            body.GetProperty("key").GetString()!,
+            body.GetProperty("record").GetProperty("id").GetString()!,
+            body.GetProperty("record").GetProperty("prefix").GetString()!);
+    }
+
+    public sealed class ConfigHost : TestWebApplicationFactory
+    {
+        public ExternalLlmEndpointsTests.FakeUpstream Upstream { get; } = new();
+
+        public ConfigHost()
+        {
+            ExtraConfig["ExternalLlm:Enabled"] = "true";
+            ExtraConfig["ExternalLlm:Engines:0:Model"] = Model;
+            ExtraConfig["ExternalLlm:Engines:0:UpstreamBaseUrl"] = Upstream.BaseUrl;
+            ExtraConfig["ExternalLlm:Engines:0:MaxOutputTokens"] = "1000";
+            ExtraConfig["ExternalLlm:MaxBodyBytes"] = (1 << 20).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            // Смысл теста: недефолтное значение секции доезжает до движка.
+            ExtraConfig["ExternalLlm:LoopGuard:PresencePenalty"] =
+                ((double)0.8).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            // Свой BusyKey: LocalEngineBusyTracker.Instance — синглтон на процесс,
+            // без изоляции параллельные классы-хосты делят счётчик.
+            ExtraConfig["ExternalLlm:Engines:0:BusyKey"] = "ext-llm-presence-penalty-config-tests";
         }
     }
 }

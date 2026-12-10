@@ -43,7 +43,7 @@ public sealed class MediaGatewayJobRegistry
         /// От него отсчитывается TTL уборки: срок жизни завершённой записи, а не всей задачи
         /// (долгая очередь не должна съедать окно, в которое клиент забирает результат).
         /// </summary>
-        public DateTime? FinishedAt { get; set; }
+        public DateTime? FinishedAt { get; private set; }
 
         /// <summary>ticket ComfyUI; выставляется после успешной постановки в очередь шва.</summary>
         public string? Ticket { get; set; }
@@ -53,10 +53,12 @@ public sealed class MediaGatewayJobRegistry
         public LocalImageState State { get; private set; } = LocalImageState.Queued;
 
         /// <summary>
-        /// Единственный путь смены состояния: зовёт реестр из SetState. Выставляет состояние
-        /// и фиксирует момент первого терминального состояния один раз. Прямая запись State
-        /// в обход оставила бы завершённую запись без FinishedAt — уборка по TTL никогда
-        /// её не забрала бы.
+        /// Путь смены состояния в прод-сборках единственный: зовёт реестр из SetState под
+        /// замком. Выставляет состояние и фиксирует момент первого терминального состояния
+        /// один раз. Прямая запись State в обход оставила бы завершённую запись без
+        /// FinishedAt — уборка по TTL никогда её не забрала бы. Метод internal: IVT-сборки
+        /// (тесты) могут звать его напрямую и без лока реестра — для них SetState не
+        /// единственный путь.
         /// </summary>
         internal void ApplyState(LocalImageState state, DateTime nowUtc)
         {

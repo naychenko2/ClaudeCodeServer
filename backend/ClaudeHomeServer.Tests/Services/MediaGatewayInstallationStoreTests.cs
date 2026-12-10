@@ -269,7 +269,7 @@ public class MediaGatewayInstallationStoreTests : IDisposable
     // Кеш аутентификации держит ссылку на живую запись, поэтому правка лимитов и отзыв видны
     // сразу без инвалидации; Authenticate при этом отдаёт копию (мутация результата кеш не портит)
     [Fact]
-    public void ПравкаЛимитов_ВидналаСразуЧерезКеш()
+    public void ПравкаЛимитов_ВиднаСразуЧерезКеш()
     {
         var store = new InstallationStore(_dir);
         var (installation, key) = store.Issue("стенд");

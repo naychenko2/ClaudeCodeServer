@@ -68,12 +68,16 @@ public class LocalVideoEngineTests
     public async Task Estimate_RefusedScope_ThrowsWithoutTouchingSeam(string kind)
     {
         var media = Untouchable();
+        // Каталог спрашивает шов об установке необязательных моделей (pi-H3) — это подготовка теста, не оценка
+        media.Setup(m => m.Installed(It.IsAny<string>())).Returns(false);
         var engine = new LocalVideoEngine(media.Object);
+        var h3 = H3(engine);
+        media.Invocations.Clear();
 
-        var act = () => engine.EstimateAsync(H3(engine), Scene(ScopeOf(kind)), CancellationToken.None);
+        var act = () => engine.EstimateAsync(h3, Scene(ScopeOf(kind)), CancellationToken.None);
 
         await act.Should().ThrowAsync<VideoEngineUnavailableException>();
-        engine.ExpectedSeconds(H3(engine), Scene(ScopeOf(kind))).Should().BeNull();
+        engine.ExpectedSeconds(h3, Scene(ScopeOf(kind))).Should().BeNull();
         media.Invocations.Should().BeEmpty();
     }
 

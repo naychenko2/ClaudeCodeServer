@@ -53,6 +53,8 @@ export interface ImageEditModel {
   modes?: EditMode[] | null;
   caps?: ImageEditCaps | null;
   priceHint?: ImageEditPriceHint | null;
+  // Только явным выбором в «Чем»: «Авто» и быстрые действия её сами не берут
+  manualOnly?: boolean | null;
 }
 
 export interface ImageEditProvider {

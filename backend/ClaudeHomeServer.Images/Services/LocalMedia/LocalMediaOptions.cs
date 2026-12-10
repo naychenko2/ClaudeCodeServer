@@ -65,6 +65,14 @@ public sealed class LocalMediaOptions
     // Потолок обучения: потолок узла воркера 240 мин + запас; дольше — прерываем и помечаем timeout
     public int LoraTrainTimeoutMinutes { get; set; } = 270;
 
+    // Необязательные модели — только ручной выбор, «Авто» их не берёт. Без установки на стенде граф ComfyUI не примет,
+    // поэтому тумблеры отдельные и выключены по умолчанию: выключенная модель в каталог не попадает вовсе.
+    // pi-H3 1.5: узлы ComfyUI-piFlow и адаптер DWD в loras (A/B 10.12); Ideogram NF4 и BEN3 — семейства ideogram и ben3
+    // воркера CcsAudioWorker (свой venv и веса, deploy/comfyui/audio/README.md)
+    public bool PiH3Enabled { get; set; }
+    public bool IdeogramNf4Enabled { get; set; }
+    public bool Ben3Enabled { get; set; }
+
     public bool CleanupEnabled => !string.IsNullOrWhiteSpace(ComfyInputDir) && !string.IsNullOrWhiteSpace(ComfyOutputDir);
 
     public static LocalMediaOptions Read(IConfiguration config)

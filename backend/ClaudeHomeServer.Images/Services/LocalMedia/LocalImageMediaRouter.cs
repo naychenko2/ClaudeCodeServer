@@ -97,6 +97,9 @@ public sealed class LocalImageMediaRouter(
             ? local.DetectFacesAsync(image, ct)
             : Task.FromResult(new LocalFaceDetectResult(0, 0, [], "Детекция лиц здесь не поддерживается."));
 
+    // Модели воркера (Ideogram NF4, BEN3) — только у своего ComfyUI: шлюз площадки их не несёт
+    public bool Installed(string model) => Mode() == LocalMediaProviderSettings.ModeComfy && local.Installed(model);
+
     // Снимок режима на вызов: смена режима применяется со следующего вызова
     private string Mode() => settings.Read().Mode;
 

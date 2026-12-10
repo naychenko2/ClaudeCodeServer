@@ -74,6 +74,30 @@
 2. Рестарт `comfyui-h3` — **только при пустой очереди** (`curl :8188/queue`).
 3. В `appsettings.Local.json` бэкенда — `"LocalMedia": { "AudioEnabled": true }`.
 
+## Ручные модели картинок: Ideogram 4.6 NF4 и BEN3
+
+Не ставятся `install.sh` (условия HF у Ideogram принимает человек) и **затираются** его повторным запуском — после
+`install.sh` слить семейства заново. Код и веса — из A/B b38422c7 на Video. Порядок: сначала узел и воркеры, потом
+семейства (`--link-only` переписывает `workers.json`):
+
+```bash
+./install.sh --link-only
+A=~/video-ab-b38422c7; W=~/ai-data/audio-workers/ccs/workers
+cat > /tmp/image-families.json <<JSON
+{"families": {
+ "ideogram": {"python": "$A/ideogram/.venv/bin/python", "script": "$W/worker_ideogram.py", "vram_mb": 15000,
+   "env": {"IDEOGRAM_SRC": "$A/ideogram/repeat-01/src", "IDEOGRAM_WEIGHTS": "$A/ideogram/weights"}},
+ "ben3": {"python": "$A/ben3/.venv/bin/python", "script": "$W/worker_ben3.py", "cpu": true,
+   "env": {"BEN3_WEIGHTS": "$A/ben3/weights/ben3.onnx"}}
+}}
+JSON
+python3 merge_workers.py ~/ai-data/audio-workers/workers.json /tmp/image-families.json
+```
+
+`IDEOGRAM_SRC` — патченный рантайм (`loader.diff`: NF4 на `meta`, `assign=True`), не обычный checkpoint ComfyUI.
+Без файла некоммерческой лицензии рядом с весами воркер отказывает. Новые операции узла видны после рестарта
+`comfyui-h3` при пустой очереди; затем тумблеры `LocalMedia:IdeogramNf4Enabled` / `Ben3Enabled` на бэкенде.
+
 ## Грабли
 
 - **Скачивание весов — только при установке.** Узел запускает воркеры с `HF_HUB_OFFLINE=1`:

@@ -613,5 +613,13 @@ public sealed class LlmSubsystem : IAppSubsystem
         services.AddOptions<TranscriptionOptions>()
             .Bind(config.GetSection(TranscriptionOptions.Section));
         services.AddSingleton<ITranscriptionStateReader, TranscriptionStateReader>();
+
+        // Счётчик допущенных внешних запросов фасада /ext/llm (фича «Ферма → LLM»,
+        // разрез 29752e2a §1): не второй семафор — только считает, сколько запросов
+        // каждой площадки сейчас у движка. Привязка дорожек — явный StatsEngine движка
+        // фасада (ExternalLlm:Engines[].StatsEngine, читается IOptionsMonitor).
+        // Потребители: сам фасад (Begin/Dispose на допущенный запрос) и дорожка
+        // статистики (TakePeak/ResetPeakAfterGap — шаг S3-track).
+        services.AddSingleton<External.ExternalLoadMeter>();
     }
 }

@@ -11,8 +11,8 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { FeatureGroupHeader, featureGroupChevronClick } from './FeatureGroupHeader';
-import { featureDisplayState, featureGroupChats, featureGroupByOptions, featureQuickAction, featureStatusTag } from '../lib/chatGroups';
+import { FeatureGroupHeader, featureGroupChevronClick, featureQuickActionClick } from './FeatureGroupHeader';
+import { featureDisplayState, featureGroupChats, featureGroupByOptions, featureQuickAction, featureQuickActionKind, featureStatusTag } from '../lib/chatGroups';
 import type { FeatureAttention, FeatureIndexFeature, FeatureRailSegment, FeatureRailKey } from '../types/featureIndex';
 import type { FeatureAsk } from '../lib/featurePage';
 import type { FeatureState } from '../types/featureRun';
@@ -620,21 +620,90 @@ describe('featureQuickAction: «Ответить» / «К мержу» / «Кл�
     expect(featureQuickAction(feat({ bucket: 'closed', chips: ['closed'], keySessionId: 'key' }))).toBeNull();
   });
 
+  it('вид действия: featureQuickActionKind отдаёт merge/wait/key/null — подпись строится из вида', () => {
+    expect(featureQuickActionKind(feat({ bucket: 'attention', attention: attention('merge') }))).toBe('merge');
+    expect(featureQuickActionKind(feat({ bucket: 'attention', attention: attention('wait') }))).toBe('wait');
+    expect(featureQuickActionKind(feat({ bucket: 'running', keySessionId: 'key' }))).toBe('key');
+    expect(featureQuickActionKind(feat({ bucket: 'running', keySessionId: null }))).toBeNull();
+    expect(featureQuickActionKind(feat({ bucket: 'closed', chips: ['closed'], keySessionId: 'key' }))).toBeNull();
+  });
+
   it('рендер: быстрое действие в DOM с верной подписью (десктоп)', () => {
-    const html = renderHeader(feat({ bucket: 'attention', attention: attention('wait') }));
+    // «Ответить» ведёт в ключевой чат: рисуется только при keySessionId и onOpenKeyChat.
+    const html = renderHeader(feat({ bucket: 'attention', attention: attention('wait'), keySessionId: 'key' }), { onOpenKeyChat: () => {} });
     expect(html).toContain('data-testid="feature-group-quick"');
     expect(html).toContain('Ответить');
   });
 
   it('M1: быстрое действие несёт aria-label «Ответить: <название фичи>» (контекст для скринридера)', () => {
-    const html = renderHeader(feat({ bucket: 'attention', attention: attention('wait'), title: 'Моя фича' }));
+    const html = renderHeader(feat({ bucket: 'attention', attention: attention('wait'), keySessionId: 'key', title: 'Моя фича' }), { onOpenKeyChat: () => {} });
     // aria-label на самой кнопке (ui/Button): «Ответить: Моя фича» — не только «Ответить»
     expect(html).toContain('aria-label="Ответить: Моя фича"');
   });
 
   it('рендер: на 360 (isMobile) быстрое действие не рендерится', () => {
-    const html = renderHeader(feat({ bucket: 'attention', attention: attention('wait') }), { isMobile: true });
+    const html = renderHeader(feat({ bucket: 'attention', attention: attention('wait'), keySessionId: 'key' }), { isMobile: true, onOpenKeyChat: () => {} });
     expect(html).not.toContain('data-testid="feature-group-quick"');
+  });
+
+  // Дефект «Ключевой чат открывает фичу вместо чата»: кнопки «Ответить»/«Ключевой чат»
+  // без открываемого ключевого чата — мёртвые, не рисуются вовсе. «К мержу» от чата
+  // не зависит: его действие — страница фичи.
+  it('рендер: нет keySessionId → «Ответить» не рисуется (мёртвой кнопки нет)', () => {
+    const html = renderHeader(feat({ bucket: 'attention', attention: attention('wait'), keySessionId: null }), { onOpenKeyChat: () => {} });
+    expect(html).not.toContain('data-testid="feature-group-quick"');
+  });
+
+  it('рендер: нет onOpenKeyChat → «Ответить»/«Ключевой чат» не рисуются, «К мержу» рисуется', () => {
+    const wait = renderHeader(feat({ bucket: 'attention', attention: attention('wait'), keySessionId: 'key' }));
+    expect(wait).not.toContain('data-testid="feature-group-quick"');
+    const key = renderHeader(feat({ bucket: 'running', keySessionId: 'key' }));
+    expect(key).not.toContain('data-testid="feature-group-quick"');
+    const merge = renderHeader(feat({ bucket: 'attention', attention: attention('merge') }));
+    expect(merge).toContain('data-testid="feature-group-quick"');
+    expect(merge).toContain('К мержу');
+  });
+});
+
+// === Клик быстрого действия: вид → куда ведёт (дефект «открывает фичу вместо чата») ===
+// Мутация «вернуть onOpen на все действия» краснит первый и второй тесты.
+
+describe('featureQuickActionClick: «Ключевой чат»/«Ответить» → чат, «К мержу» → страница', () => {
+  it('вид «key»: клик зовёт onOpenKeyChat с keySessionId, onOpen НЕ зовёт, stopPropagation есть', () => {
+    const opened: string[] = [];
+    let openedPage = 0, stopped = 0;
+    featureQuickActionClick(
+      'key', 'key-1',
+      { onOpen: () => { openedPage++; }, onOpenKeyChat: (id) => { opened.push(id); } },
+      { stopPropagation: () => { stopped++; } },
+    );
+    expect(opened).toEqual(['key-1']); // ключевой чат открыт по keySessionId
+    expect(openedPage).toBe(0);        // страница фичи НЕ открыта
+    expect(stopped).toBe(1);           // всплытие до обёртки фичи погашено
+  });
+
+  it('вид «wait» («Ответить»): ответ даётся в ключевом чате — клик зовёт onOpenKeyChat', () => {
+    const opened: string[] = [];
+    let openedPage = 0;
+    featureQuickActionClick(
+      'wait', 'key-2',
+      { onOpen: () => { openedPage++; }, onOpenKeyChat: (id) => { opened.push(id); } },
+      { stopPropagation: () => {} },
+    );
+    expect(opened).toEqual(['key-2']);
+    expect(openedPage).toBe(0);
+  });
+
+  it('вид «merge» («К мержу»): действие мержа на странице фичи — клик зовёт onOpen, чат не трогает', () => {
+    let openedPage = 0;
+    const openedChats: string[] = [];
+    featureQuickActionClick(
+      'merge', 'key-3',
+      { onOpen: () => { openedPage++; }, onOpenKeyChat: (id) => { openedChats.push(id); } },
+      { stopPropagation: () => {} },
+    );
+    expect(openedPage).toBe(1);
+    expect(openedChats).toEqual([]);
   });
 });
 

@@ -7,7 +7,7 @@ import { FeatureGlyph } from './chat/feature/FeatureGlyphs';
 import { FeatureTrackerBar, trackerBarAria } from './chat/feature/FeatureTrackerBar';
 import { featureTruthBar } from './chat/feature/featureTruthModel';
 import { Button } from './ui/Button';
-import { featureDisplayState, featureQuickAction, formatDuration, RUN_WORDS, STAGE_NAME } from '../lib/chatGroups';
+import { featureDisplayState, featureQuickAction, featureQuickActionKind, formatDuration, RUN_WORDS, STAGE_NAME, type FeatureQuickActionKind } from '../lib/chatGroups';
 import { stepProgressFromIndex, formatStepProgress } from '../lib/featureProgress';
 import { dateOnly } from './chat/feature/featureTime';
 import type { FeatureIndexFeature, FeatureRailKey } from '../types/featureIndex';
@@ -66,6 +66,27 @@ export function featureGroupChevronClick(onToggle: () => void, e: { stopPropagat
   onToggle();
 }
 
+// Клик быстрого действия (дефект «Ключевой чат открывает фичу»): обработчик РАЗВОДИТСЯ
+// по виду действия, а не зовёт onOpen на всё:
+//   'merge' («К мержу») → страница фичи — действие мержа живёт там;
+//   'wait' («Ответить») / 'key' («Ключевой чат») → ключевой чат по feature.keySessionId
+//   (контракт ADR-043 П9: ключевой чат — по keySessionId, а не по виду).
+// stopPropagation обязателен: без него всплытие до обёртки фичи откроет фичу само.
+// Чистая функция — тестируется без DOM (окружение node, без jsdom).
+export function featureQuickActionClick(
+  kind: FeatureQuickActionKind,
+  keySessionId: string | null,
+  handlers: { onOpen: () => void; onOpenKeyChat?: (sessionId: string) => void },
+  e: { stopPropagation: () => void },
+): void {
+  e.stopPropagation();
+  if (kind === 'merge') {
+    handlers.onOpen();
+    return;
+  }
+  if (keySessionId && handlers.onOpenKeyChat) handlers.onOpenKeyChat(keySessionId);
+}
+
 // Срок справа в строке 1 (v2): «≈ чт» — день недели окончания из feature.eta (короткая
 // форма строки списка; полная дата — на странице фичи); «часы стоят» — по бэковому
 // clockStopped (даже при живом endsAt: часы не идут); eta нет / даты нет — «—».
@@ -100,7 +121,7 @@ function stageNameOf(feature: FeatureIndexFeature): string | null {
   return STAGE_NAME[key as FeatureRailKey] ?? null;
 }
 
-export function FeatureGroupHeader({ feature, expanded, onToggle, onOpen, isMobile = false, compact = false, personaName, now, selected = false }: {
+export function FeatureGroupHeader({ feature, expanded, onToggle, onOpen, onOpenKeyChat, isMobile = false, compact = false, personaName, now, selected = false }: {
   feature: FeatureIndexFeature;
   // Группа раскрыта (шеvron повёрнут, под заголовком — все чаты).
   expanded: boolean;
@@ -108,6 +129,10 @@ export function FeatureGroupHeader({ feature, expanded, onToggle, onOpen, isMobi
   onToggle: () => void;
   // Тело: открывает страницу фичи.
   onOpen: () => void;
+  // Открыть ключевой чат фичи (быстрые действия «Ответить»/«Ключевой чат»). Не передан —
+  // эти кнопки не рисуются (мёртвой кнопки в списке быть не должно); «К мержу» от него
+  // не зависит: его действие — страница фичи.
+  onOpenKeyChat?: (sessionId: string) => void;
   isMobile?: boolean;
   // Закрытая фича «на втором плане» (макет .closed .fgh): без рамки/заливки/полосы.
   compact?: boolean;
@@ -181,10 +206,15 @@ export function FeatureGroupHeader({ feature, expanded, onToggle, onOpen, isMobi
   // Полный текст тревоги — в title (фраза на строке — с многоточием); полная строка
   // счётчиков — общий formatStepProgress.
   const line2Title = ask ? ask.text : progress ? formatStepProgress(progress) : undefined;
-  // Быстрое действие: «Ответить» / «К мержу» / «Ключевой чат» (null — нет).
+  // Быстрое действие: «Ответить» / «К мержу» / «Ключевой чат» (null — нет). Вид —
+  // featureQuickActionKind: от него зависит, куда ведёт клик (страница фичи или чат).
+  const quickKind = featureQuickActionKind(feature);
   const quick = featureQuickAction(feature);
+  // «Ответить»/«Ключевой чат» рисуем только когда ключевой чат открываем: обработчик
+  // передан и keySessionId не пуст — иначе кнопка вела бы в никуда (мёртвой не рисуем).
+  const keyChatOpenable = feature.keySessionId != null && feature.keySessionId !== '' && onOpenKeyChat != null;
   // Быстрое действие рендерим только на десктопе (на 360 оно живёт на странице фичи).
-  const showQuick = quick != null && !compact && !isMobile;
+  const showQuick = quickKind != null && !compact && !isMobile && (quickKind === 'merge' || keyChatOpenable);
 
   // Рамка обёртки: longhand'ами (M1 волны 1 — шорткод + borderLeft:undefined React обнуляет).
   //   обычная  — 1px borderLight, bg bgCard;
@@ -358,7 +388,7 @@ export function FeatureGroupHeader({ feature, expanded, onToggle, onOpen, isMobi
 
       {/* Быстрое действие: absolute сверху-справа, видно на :hover/:focus-within.
           Позиционирование и test-id — на обёртке (Button не принимает data-testid). */}
-      {showQuick && (
+      {showQuick && quickKind && (
         <span
           data-testid="feature-group-quick"
           style={{
@@ -377,7 +407,9 @@ export function FeatureGroupHeader({ feature, expanded, onToggle, onOpen, isMobi
             // Доступное имя: действие + фича («Ответить: <название>») — видимая подпись
             // «Ответить» сама по себе не говорит, какой фичи (M1, Р2).
             ariaLabel={`${quick}: ${feature.title}`}
-            onClick={e => { e.stopPropagation(); onOpen(); }}
+            // Клик ведёт по виду действия: «К мержу» — страница фичи, «Ответить»/
+            // «Ключевой чат» — ключевой чат (featureQuickActionClick, stopPropagation).
+            onClick={e => featureQuickActionClick(quickKind, feature.keySessionId, { onOpen, onOpenKeyChat }, e)}
             style={{ background: C.bgWhite }}
           >
             {quick}

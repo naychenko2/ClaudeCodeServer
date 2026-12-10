@@ -2009,15 +2009,15 @@ AdminForeignContent=false` уже в шаблоне, возвращать в `tr
 | 2 | Открытие документа OnlyOffice в браузере | после дефектов a7139ef7 / 8b424993 (Р19, адрес) |
 | 3 | Порты песочницы снаружи (Р21) | контейнер `cc-sandbox` ещё не создан (ходов `rr-qa-container` не было); проверить снаружи после первого хода |
 | 4 | Модель: egress (`sing-box`) выключен, подписок нет | ходы — только через `freellmapi` и только у `local` (см. «FreeLLMAPI» → «Подключение в продукт») |
-| 5 | `appsettings.Production.json` возвращается каждой выкаткой | регламент Р15: удалять до старта или исключить из `rsync` скрипта |
+| 5 | `appsettings.Production.json` возвращается каждой выкаткой | закрыт (Р15): `update.sh` удаляет его из сборки до переключения, смоук проверяет отсутствие в app |
 
 ### Обновление стенда: только master (Р31)
 
 **Решение владельца 2026-12-08: стенд собирается ТОЛЬКО из `master`** (или из тега, отведённого
 от `master`). Выкатка ветки фичи или произвольной ревизии запрещена: ветка живёт до мержа,
-стенд получает `master`. Будущий `update.sh` (Р15) обязан отказывать, если чекаут
-`/opt/ccs/staging/repo` стоит не на `master` и не на теге, достижимом из `master`; до него
-правило держит регламент ниже. Проверка после сборки: в `/opt/ccs/app/build-id.txt`
+стенд получает `master`. С Р15 правило держит [`update.sh`](update.sh): ревизия, не входящая в
+`master` доставленного bundle, отклоняется до сборки; штатный путь обновления — «Обновления и
+обслуживание», ручные шаги ниже — запасной. Проверка после сборки: в `/opt/ccs/app/build-id.txt`
 `ref=master` и `dirty=False`.
 
 **Основной провайдер стенда — OpenCode Go** (`LlmProviders.opencode`, в пикере подписан
@@ -2260,7 +2260,7 @@ echo "want=$want pointer=$got served=$served"; [ "$want" = "$got" ] && [ "$got" 
 | # | Пункт | Состояние |
 |---|---|---|
 | 1 | Сопряжение реального устройства и ход на нём | Р11: нужны ОС и прокси машин разработчиков и доступ к `downloads.claude.ai` («Решения заказчика» № 8). С ВМ `downloads.claude.ai` отвечает 403 |
-| 2 | Сверка «агент = сервер» в скрипте обновления | Р15 |
+| 2 | Сверка «агент = сервер» в скрипте обновления | закрыт (Р15): `update.sh` — указатель в сборке до переключения, `want = pointer = served` в смоуке |
 
 ## Мониторинг
 
@@ -2395,6 +2395,229 @@ systemctl start ccs-healthcheck.service; journalctl -u ccs-healthcheck -n 5 -o c
 | 1 | Получатель алертов (почта или вебхук) | заказчик (Р1) | не назначен; уведомления — журнал + файл |
 | 2 | Правила Selectel: диск > 85 %, RAM > 90 % / 10 мин | заказчик (доступ), мы (правила) | **не выполнено, нужен доступ в консоль** |
 | 3 | Штамп offsite `OFFSITE_STAMP` | Р13 | выгрузки нет; задание Р13 должно обновлять mtime штампа после успешной выгрузки |
+
+## Обновления и обслуживание
+
+Сделано 2026-12-10 (Р15). Стенд обновляется регулярно, поэтому обновление — одна команда
+[`update.sh`](update.sh) в окне обслуживания, а не ручные шаги «Первый старт» → «Обновление
+стенда». Обёртка зовёт штатные `scripts/ops/publish-linux.sh` и `scripts/ops/switch-release.sh`
+с параметрами площадки и их поведение не меняет. Сервисы (Dify, OnlyOffice) — вторым шагом
+того же окна скриптом [`update-services.sh`](update-services.sh).
+
+### Порядок шагов
+
+```mermaid
+flowchart TD
+  W["worker: bundle ^стенд master"] --> P["1. Предполётная проверка: место, ходы, ревизия в master, пин CLI"]
+  P -->|"отказ: exit 2, ничего не тронуто"| X0["стоп"]
+  P --> A["2. Объявление пользователям за N минут"]
+  A --> B["3. Бэкап data (--backup) + offsite, если есть"]
+  B -->|"нет архива: exit 3 + алерт"| X1["стоп, прод не тронут"]
+  B --> S["4. Сборка ревизии в /opt/ccs/build + релиз агента"]
+  S --> I["5. Образ claude-sandbox:ревизия"]
+  I --> G["6. Указатель агента = 1.rev-count.0"]
+  S -->|"сбой: exit 3 + алерт"| X1
+  I -->|"сбой: exit 3 + алерт"| X1
+  G -->|"разъехались: exit 3 + алерт"| X1
+  G --> T["7. Ходы снова? объявленное время вышло?"]
+  T --> SW["switch-release.sh: бэкап-снимок, стоп, снимок app, копия, latest = кандидат, снос cc-sandbox, старт, health"]
+  SW -->|"health провален"| RB["автооткат app и образа: exit 1 + алерт"]
+  SW --> XB["X-Build сменился и = build-id"]
+  XB --> SM["8. Смоук: health, build-id, агент, образ, Dify, DS, JWT, журнал"]
+  SM -->|"красный: exit 5 + алерт"| X2["прод на новой ревизии, разбор руками"]
+  SM --> SV["Окно, второй шаг: update-services.sh dify / onlyoffice"]
+```
+
+### Окно обслуживания
+
+| Что | Значение |
+|---|---|
+| День и время | **по согласованию с заказчиком** («Решения заказчика» № 6, Р1). Предложение: вторник, 20:00–21:00 МСК — вне дневной работы, до конца рабочей недели остаётся время на разбор |
+| Длительность | продукт — 15–20 мин (сборка ~10 мин с фронтом, простой сервиса 1–2 мин); сервисы — ещё до 15 мин; окно — 1 ч с запасом на откат |
+| Кто объявляет | ведущий выкатки (мы) — `--announce 30`; текст уходит в канал заказчика из `/etc/ccs-update.conf`. Канала пока нет — объявить вручную в чате заказчика за 30 мин, скрипт выведет текст |
+| Кто проводит | DevOps (Марк) по SSH-ключу площадки; итог — в карточку задачи обновления |
+| Внеплановое | security-фикс продукта — то же самое вне окна, с объявлением за 15 мин и `--wait-turns 15` |
+
+Рестарт рвёт идущие ходы — поэтому объявление и проверка ходов перед переключением. Рассылки
+всем пользователям в продукте нет (уведомление пишется только себе), объявление — внешним
+каналом. Образец `/etc/ccs-update.conf` (root 600):
+
+```bash
+install -m 600 -o root -g root /dev/stdin /etc/ccs-update.conf <<'EOF'
+# Канал объявлений пользователям заказчика (Р15). Пусто — скрипт пишет текст в лог, объявить вручную.
+#ANNOUNCE_WEBHOOK_URL=
+#ANNOUNCE_CMD=
+EOF
+```
+
+### Обновление продукта
+
+С `worker` (`<стенд>` — `sha` из `/opt/ccs/app/build-id.txt`):
+
+```bash
+# 1. worker: bundle master от ревизии стенда и сам скрипт (новая версия скрипта приезжает и с ревизией)
+K="-i ~/.ssh/id_ed25519_ccs-selectel-rr -o IdentitiesOnly=yes"
+OLD=$(ssh $K root@87.228.24.16 "sed -n 's/^sha=//p' /opt/ccs/app/build-id.txt")
+git bundle create /tmp/rr-master.bundle ^$OLD master        # «Refusing to create empty bundle» — стенд уже на master
+scp $K /tmp/rr-master.bundle root@87.228.24.16:/tmp/
+scp $K deploy/selectel/update.sh deploy/selectel/update-services.sh root@87.228.24.16:/root/ccs-update/
+# 2. ВМ, root: обновление (ревизия — master или коммит/тег из master)
+ssh $K root@87.228.24.16 'chmod 700 /root/ccs-update/*.sh &&
+  /root/ccs-update/update.sh --announce 30 --wait-turns 15 --bundle /tmp/rr-master.bundle master'
+```
+
+Скрипт идёт **отдельным юнитом** `ccs-update-<метка>`: обрыв SSH его не прерывает, терминал
+только показывает лог. Вернуться к логу: `tail -f /var/log/ccs-update/update-<метка>.log`, код —
+`/var/log/ccs-update/update-<метка>.rc`. Лог сборки — `publish-<метка>.log` там же, лог
+переключения — `/opt/ccs/deploy-<метка>.log`.
+
+| Опция | Что |
+|---|---|
+| `--bundle FILE` | bundle с `refs/heads/master`; без него — `git fetch` из `GIT_SOURCE` (по умолчанию `origin` чекаута; появится, когда будет git заказчика) |
+| `--announce MIN` | объявить и не переключать раньше чем через `MIN` минут от старта |
+| `--wait-turns MIN` | ждать окончания ходов до `MIN` минут (и перед сборкой, и перед переключением); `0` — сразу отказ |
+| `--force` | не ждать ходов — рестарт их оборвёт. Только осознанно |
+| `--no-detach` | в текущем терминале (отладка) |
+
+Коды выхода: `0` — обновлено или уже на этой ревизии; `1` — health-гейт провален, откат;
+`2` — отказ предполётной проверки, ничего не тронуто; `3` — сбой до переключения, прод не тронут;
+`4` — переключение нештатно (коды 2–4 `switch-release.sh`, `X-Build` не сменился); `5` — прод
+переключён, смоук красный. На `1`, `3`, `4`, `5` — алерт.
+
+Что делает каждый шаг и чем отличается от ручного регламента Р31:
+
+1. **Предполётная проверка.** Свободно ≥ `MIN_FREE_GB` (15 ГБ); чекаут `/opt/ccs/staging/repo`
+   чистый; ревизия **входит в `master`** доставленного bundle (`git merge-base --is-ancestor`) —
+   ветка фичи отклоняется с текстом «стенд собирается только из master (решение 08.12)»;
+   `DeviceAgent:CliVersion` пуст или равен CLI хоста; стенд уже на ревизии — `exit 0`.
+   **Идущие ходы** — живые процессы CLI с `--output-format stream-json` (ходы container-пользователей
+   тоже видны в таблице процессов хоста). Процесс живёт ровно ход плюс доживание фоновых агентов —
+   ровно то, что оборвёт рестарт. Штатной HTTP-ручки нет: `api/turns/runs` отдаёт только
+   завершённые ходы, `api/chats` — только чаты вызывающего, `activeTurns` есть лишь в ответе
+   `POST api/deploy`, а подсистема `deploy` на площадке выключена (`404`).
+2. **Объявление** — см. «Окно».
+3. **Бэкап.** `dotnet ClaudeHomeServer.dll --backup` текущей сборки от `ccs` — архив в
+   `Backup:Path` (`/srv/ccs-backup/data`, секреты — в `SecretsPath`); нет свежего архива — стоп.
+   **Offsite условный:** есть `offsite-backup.sh` рядом со скриптом — вызывается и обязан пройти;
+   нет — предупреждение в лог. **Offsite включится, когда закроется Р13.** Плюс
+   `switch-release.sh` перед остановкой снимает свой снимок data (`--snapshot`).
+4. **Сборка** в `/opt/ccs/build`, **не** в `/opt/ccs/staging`: на площадке там лежит
+   git-чекаут, а `publish-linux.sh` делает в `PUBLISH_DIR` `rsync --delete` и снёс бы его.
+   `checkout -B master <ревизия>` — в `build-id.txt` `ref=master`; сверяются `sha`, `ref`,
+   `dirty=False`; строка `warning:` в логе сборки (агент не собрался) — стоп.
+   `appsettings.Production.json` удаляется из сборки до переключения (грабля «Первый старт»:
+   иначе Kestrel уходит на 443) — открытый пункт № 5 «Первого старта» закрыт.
+5. **Образ песочницы** `claude-sandbox:<ревизия>` (`--target sandbox --build-arg APP_UID=$(id -u ccs)`)
+   — кандидат. `switch-release.sh` переводит на него `latest` после остановки сервиса, прежний
+   держит тегом `claude-sandbox:rollback` и возвращает при откате; контейнер `cc-sandbox` сносит,
+   `SandboxManager` поднимает новый первым container-ходом. После успеха — ротация: держим
+   `latest`, `rollback` и 3 последних тега ревизий.
+6. **Агент.** Релиз собирается тем же прогоном `publish-linux.sh` в
+   `/opt/ccs/agent-releases/1.<rev-list --count>.0`; указатель `agent-release.json` в сборке
+   обязан совпасть с этой версией — правило «версия агента = версия сервера» проверяется до
+   переключения, а раздача `/agent/manifest.json` — в смоуке (открытый пункт № 2 агента закрыт).
+7. **Переключение** — `switch-release.sh` с `HEALTH_URL=http://127.0.0.1:5000/api/health`
+   (**дефолт скрипта `http://127.0.0.1/api/health` здесь неверен**: Kestrel площадки — `:5000`),
+   health-гейт 18 × 5 с, автооткат при провале. Затем сверка `X-Build`: новый, отличный от прежнего
+   и равный первой строке `build-id.txt`.
+8. **Смоук** (полный чек-лист — Р16): `/api/health` = 204 на `:5000` и через Caddy; `build-id`
+   = ревизия/`master`/`False`; нет `appsettings.Production.json`; агент `want = pointer = served`;
+   `claude-sandbox:latest` = кандидат; `cc-sandbox` снесён или уже на новом образе; Dify
+   `/console/api/setup` = 200; DS `/healthcheck` = 200; `JWT_SECRET` DS = `OnlyOffice:JwtSecret`
+   продукта (хешами); падений в журнале `ccs` с начала обновления — 0.
+
+Ручной откат после удачного обновления (например, по итогам Р16): `/opt/ccs/releases/<метка>` —
+снимок прежней сборки (держатся 5), `claude-sandbox:rollback` — прежний образ:
+
+```bash
+sudo -u ccs XDG_RUNTIME_DIR=/run/user/1000 systemctl --user stop ccs
+rsync -a --delete --exclude appsettings.Local.json /opt/ccs/releases/<метка>/ /opt/ccs/app/
+docker tag claude-sandbox:rollback claude-sandbox:latest && docker rm -f cc-sandbox
+sudo -u ccs XDG_RUNTIME_DIR=/run/user/1000 systemctl --user start ccs   # /api/health = 204
+```
+
+### Обновление Dify и OnlyOffice
+
+Тем же окном, **после продукта** (скрипт отказывает, пока продукт не отвечает `204`, и
+берёт тот же лок `/run/lock/ccs-update.lock`). Новые теги — правкой
+[`dify-compose.yml`](dify-compose.yml) / [`onlyoffice-compose.yml`](onlyoffice-compose.yml)
+коммитом в `master` (правила выбора тегов — «Dify» и «OnlyOffice» → «Обновление»):
+
+```bash
+scp $K deploy/selectel/dify-compose.yml deploy/selectel/onlyoffice-compose.yml root@87.228.24.16:/root/ccs-update/
+ssh $K root@87.228.24.16 '/root/ccs-update/update-services.sh dify /root/ccs-update/dify-compose.yml'
+ssh $K root@87.228.24.16 '/root/ccs-update/update-services.sh onlyoffice /root/ccs-update/onlyoffice-compose.yml'
+```
+
+Скрипт: теги только фиксированные (без тега и `latest` — отказ) → `pull` до простоя → `stop` →
+архив `/srv/ccs-backup/<сервис>-<метка>.tar.gz` и копия `.env` в `/srv/ccs-backup/secrets` →
+новый compose (прежний — `<файл>.prev-<метка>`) → `up -d` → health (Dify — до 10 мин: миграции
+при старте `api`) → `.env` не изменился (sha256), у DS `JWT_SECRET` = `OnlyOffice:JwtSecret`
+продукта. Провал — откат: прежний compose, данные из архива, `up -d`, алерт. `SECRET_KEY` Dify и
+`JWT_SECRET` DS не трогаются никогда. Поиск по знаниям и открытие документа — руками после
+(Р16, «Первый старт» → проверка Р34).
+
+### ОС
+
+`unattended-upgrades` — **только security, без автоперезагрузки**: файл
+[`52ccs-unattended-upgrades`](52ccs-unattended-upgrades) очищает штатный `Allowed-Origins` и
+оставляет `-security` (и ESM security). Обычные `-updates`, Docker и Caddy обновляются руками в
+окне: рестарт `docker.service` посреди дня уронил бы Dify, DS и `cc-sandbox`. `needrestart` на
+ВМ не установлен — службы сам никто не перезапускает.
+
+```bash
+install -m 644 -o root -g root /root/52ccs-unattended-upgrades /etc/apt/apt.conf.d/
+unattended-upgrade --dry-run -d 2>&1 | grep 'Allowed origins'   # только *-security
+systemctl is-enabled unattended-upgrades                         # enabled
+```
+
+В окне: `apt list --upgradable`; `apt-get upgrade` (Docker — с последующей проверкой Dify, DS и
+первого container-хода); есть `/var/run/reboot-required` — перезагрузка в окне и смоук Р16 после неё.
+
+### CLI хоста и пин агента
+
+`ClaudeCliUpdateWatcher` раз в сутки сверяет CLI хоста с npm `latest` и **только уведомляет**
+админов: автоустановка — `ClaudeCliUpdate:AutoUpdate`, по умолчанию `false`, на площадке не
+задана (состояние на 2026-12-10: хост `2.1.337`, `latest` `2.1.341`, уведомление отправлено).
+С пустым `DeviceAgent:CliVersion` это совместимо: устройства требуют версию хоста
+(`DeviceHarnessPolicy`: пин, иначе `claude --version` хоста). **Не включать `AutoUpdate` на
+площадке:** `claude install` ходит в `downloads.claude.ai` (с ВМ — 403), установка упадёт и
+пометит версию битой; а при заданном пине автообновление хоста оставило бы устройства на старой
+версии. Выключение, если кто-то включил: `ClaudeCliUpdate:AutoUpdate=false` в
+`appsettings.Local.json` и рестарт. Пин задаётся только в аварии и тогда двигается руками
+вместе с CLI хоста — `update.sh` откажет, если пин разошёлся с хостом.
+
+Образ песочницы ставит CLI из npm без пина, поэтому после пересборки в образе может быть версия
+новее хоста. Ходы при этом идут на версии хоста: `Sandbox:UseHostCli` монтирует каталог версий
+хоста в контейнер, npm-копия образа — запасной путь («Песочница» → «Версия CLI»).
+
+### Учения
+
+2026-12-10, стенд `cbc84d73` (A) → `master` `78719cc1c` (B), bundle `^cbc84d734 master`, скрипты —
+из `/root/ccs-update/`. Ход для c4 — REST `POST /api/sessions/{id}/messages` (`wait: none`) от
+`admin`; для c3 — от `rr-qa-container`; тестовые чаты удалены.
+
+| Критерий | Действие | Факт |
+|---|---|---|
+| c4 ход идёт | ход `admin` (эссе без инструментов) запущен в 15:25:29, сразу `update.sh --no-detach … master` | `ОТКАЗ: идут ходы` на шаге 1 до сборки, **exit 2**; `X-Build` `20261210-135020` не изменился; ход дошёл: `Процесс CLI завершился … exit=0` в 15:26:58, статус `finished` |
+| c2 откат | `UPDATE_DRILL_HEALTH_URL=http://127.0.0.1:5999/api/health update.sh --bundle … master` (отдельным юнитом) | бэкап, сборка 7 мин, образ, агент — ок; гейт 18 × 5 с провален, автооткат, **exit 1**; `X-Build` = `20261210-135020` (прежний); `claude-sandbox:latest` = `sha256:196690875c2b…` (прежний); `[UPDATE] … health-гейт на 78719cc1c провален, выполнен автооткат` в `alerts.log` и `journalctl -t ccs-update`; `ccs` `active`, `NRestarts=0` |
+| c1 обновление | `update.sh --bundle … master` | **exit 0** за 7 мин; архив `ccs-5c9aceb5-20261210-154103.zip` в `/srv/ccs-backup/data` в 15:41:03, рестарт — 15:48:10; `X-Build` `20261210-135020` → `20261210-154726`; `/agent/manifest.json` снаружи `.version` = `1.13691.0` = `1.$(rev-list --count 78719cc1c).0`; смоук 11/11 |
+| c3 песочница | ход `rr-qa-container` после обновления | `cc-sandbox` поднят ходом: `docker inspect -f '{{.Image}}' cc-sandbox` = `claude-sandbox:latest` = `sha256:72331ecb…`; `docker exec cc-sandbox git ls-remote https://github.com/octocat/Hello-World HEAD` — exit 0 |
+| c5 | `shellcheck` обоих скриптов; `52ccs-unattended-upgrades` на ВМ | 0 находок (всех уровней); `unattended-upgrade --dry-run`: `Allowed origins are: o=Ubuntu,a=resolute-security, …apps-security, …infra-security`; `is-enabled` = `enabled`; `Automatic-Reboot "false"` — в `52ccs-…` |
+| c6 сервисы | `update-services.sh onlyoffice` и `dify` с compose из `master` | **Новых тегов у апстрима нет** (Dify `1.20.0` и DS `10.0.0.1` — последние на 2026-12-10), поэтому учения — регламент на тех же тегах; у Dify при этом сменился сам compose (из `master`: обязательный `INIT_PASSWORD`). DS: архив до старта, `/healthcheck` 200 через 5 с, exit 0. Dify: `pull`, архив 39 МБ (15:56:33) до старта, `/console/api/setup` 200 через 74 с, все 9 контейнеров подняты, exit 0; смысловой поиск Knowledge API (`semantic_search`) — 2 записи. Открытие документа в браузере — Р16. Смена версии — первым же новым релизом |
+| c7 | после обновления DS | `sha256(JWT_SECRET в onlyoffice-ds)` = `sha256(OnlyOffice:JwtSecret)` |
+
+Найдено на учениях:
+
+- **DS после `stop` → `up -d` тем же контейнером** отвечал `502` больше 5 минут; скрипт ушёл в
+  откат (`down` + `up -d` новым контейнером — `200` за 5 с, алерт пришёл — путь отката проверен
+  вживую). Исправлено: новый compose поднимается `up -d --force-recreate`, повтор — exit 0.
+- **Учения c2 неверным `HEALTH_URL`** роняют и гейт отката: `switch-release.sh` пишет «прод НЕ
+  ПОДНЯЛСЯ», хотя прод отвечает. Сверка — по `X-Build` в строке `switch-release.sh: код 1; X-Build …`
+  и по алерту, где указан фактический `X-Build`.
+- **Счёт ходов по `ps | awk`** находил сам `awk` (шаблон в его аргументах) — шаблон
+  `--output-format[ ]stream-json`; в покое счётчик — 0.
+- Вход `POST /api/auth/login` под rate-limit: опрос статуса хода частыми входами получает отказ.
 
 ## Решения заказчика
 

@@ -90,8 +90,10 @@ export function FeatureCenter({ open, featureId, projectId, projectOwnerId, isMo
 // Данные — из стора индекса фич (useFeaturesIndexReady: готов ли срез проекта);
 // своих запросов у сегмента нет.
 
-// Цвет точки и метки по bucket — тот же язык, что у карточек «Обзора» проекта
-const BUCKET_COLOR: Record<FeatureIndexFeature['bucket'], string> = {
+// Цвет точки и метки по bucket — тот же язык, что у карточек «Обзора» проекта.
+// Экспортированы: мобильный обзор проекта (WorkspacePage.ProjectOverviewMobile)
+// рисует стадию фичи тем же словарём — без второй копии слов.
+export const BUCKET_COLOR: Record<FeatureIndexFeature['bucket'], string> = {
   attention: C.warning,
   running: C.accent,
   merged: C.accent,
@@ -99,7 +101,7 @@ const BUCKET_COLOR: Record<FeatureIndexFeature['bucket'], string> = {
   closed: C.textMuted,
 };
 
-const BUCKET_WORD: Record<FeatureIndexFeature['bucket'], string> = {
+export const BUCKET_WORD: Record<FeatureIndexFeature['bucket'], string> = {
   attention: 'ждёт вас',
   running: 'идёт',
   merged: 'смержена',

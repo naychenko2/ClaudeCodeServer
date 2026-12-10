@@ -354,6 +354,51 @@ describe('live-режим: перезапрос затронутого прое�
     expect(featuresIndexSpy).not.toHaveBeenCalled();
   });
 
+  // Дефект 5469abf0: хаб «По фичам» читает ГЛОБАЛЬНЫЙ срез (useFeaturesIndex(null),
+  // ключ ''), а live-перезапрос уходил в проектный ключ эпика — полоса в хабе не
+  // пересчитывалась без перезагрузки. Сводка фичи обязана доезжать в тот срез,
+  // который читает хаб.
+  it('фича проектного эпика → перезапрос и глобального среза хаба (\'\')', () => {
+    upsertTaskLocal(task({ id: 'epic-hub', role: 'feature', projectId: 'p1' }));
+    __test.setActive(''); // хаб читает глобальный срез
+
+    __test.handleTaskChanged({ type: 'task_changed', action: 'updated', task: task({ id: 'epic-hub', role: 'feature', projectId: 'p1' }) });
+
+    expect(__test.pending().has(''), 'глобальный срез не помечен к перезапросу').toBe(true);
+    expect(__test.pending().has('p1'), 'неактивный проектный срез не трогаем').toBe(false);
+    vi.advanceTimersByTime(1500);
+    expect(featuresIndexSpy).toHaveBeenCalledTimes(1);
+    expect(featuresIndexSpy).toHaveBeenCalledWith(undefined);
+  });
+
+  it('шаг проектной фичи (featureId) с открытым хабом → перезапрос \'\'', () => {
+    upsertTaskLocal(task({ id: 'epic-hub2', role: 'feature', projectId: 'p2' }));
+    upsertTaskLocal(task({ id: 'step-hub2', featureId: 'epic-hub2' }));
+    __test.setActive('');
+
+    __test.handleTaskChanged({ type: 'task_changed', action: 'updated', task: task({ id: 'step-hub2', featureId: 'epic-hub2' }) });
+
+    expect(__test.pending().has('')).toBe(true);
+    vi.advanceTimersByTime(1500);
+    expect(featuresIndexSpy).toHaveBeenCalledTimes(1);
+    expect(featuresIndexSpy).toHaveBeenCalledWith(undefined);
+  });
+
+  it('смотрят и проект, и хаб: перезапрашиваются оба среза', () => {
+    upsertTaskLocal(task({ id: 'epic-both', role: 'feature', projectId: 'p1' }));
+    __test.setActive('p1');
+    __test.setActive('');
+
+    __test.handleTaskChanged({ type: 'task_changed', action: 'updated', task: task({ id: 'epic-both', role: 'feature', projectId: 'p1' }) });
+
+    expect(__test.pending().has('p1')).toBe(true);
+    expect(__test.pending().has('')).toBe(true);
+    vi.advanceTimersByTime(1500);
+    expect(featuresIndexSpy).toHaveBeenCalledTimes(2);
+    expect(featuresIndexSpy).toHaveBeenCalledWith('p1');
+    expect(featuresIndexSpy).toHaveBeenCalledWith(undefined);
+  });
+
   it('M1: размонтирование наблюдателя отменяет pending-таймер перезапроса', () => {
     upsertTaskLocal(task({ id: 'epic-7', role: 'feature', projectId: 'p1' }));
     __test.setActive('p1');

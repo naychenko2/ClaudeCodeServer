@@ -268,29 +268,37 @@ function scheduleRefetch(projectKey: string) {
 // Роль задачи-эпика (бэк TaskItem.Role): именно она отличает «саму фичу» от дочерней.
 const FEATURE_ROLE = 'feature' as const;
 
-// Затронутый проект по task_changed:
+// Затронутые срезы по task_changed:
 //   • задача с role='feature' — это сам эпик → его проект (Task.projectId);
 //   • задача с featureId — дочерняя → эпик (по id) → его проект.
-// Иначе (обычная задача) → null.
-function affectedProjectKey(msg: ServerMessage): string | null {
-  if (msg.type !== 'task_changed') return null;
+// Иначе (обычная задача) → [].
+// Глобальный срез '' агрегирует фичи ВСЕХ проектов владельца — его читает хаб
+// «По фичам» (useFeaturesIndex(null)). Изменение проектной фичи меняет и его,
+// поэтому он входит в набор, если затронутый проект — не сам ''. Дефект 5469abf0:
+// живой перезапрос уходил только в проектный ключ, а хаб читал '', и полоса в хабе
+// не пересчитывалась без перезагрузки (0→3 и 3→12 видны лишь после F5).
+function affectedProjectKeys(msg: ServerMessage): string[] {
+  if (msg.type !== 'task_changed') return [];
   const t = msg.task;
-  if (t.role === FEATURE_ROLE) return t.projectId ?? '';
-  if (t.featureId) {
+  let projectKey: string | null = null;
+  if (t.role === FEATURE_ROLE) {
+    projectKey = t.projectId ?? '';
+  } else if (t.featureId) {
     // Фолбэк на t.projectId: если эпика нет в сторе задач, проект берём
     // из самой дочерней задачи (m1); '' — область вне проектов.
-    return getTaskById(t.featureId)?.projectId ?? t.projectId ?? '';
+    projectKey = getTaskById(t.featureId)?.projectId ?? t.projectId ?? '';
   }
-  return null;
+  if (projectKey === null) return [];
+  return projectKey === '' ? [''] : [projectKey, ''];
 }
 
-// Обработчик task_changed. Затронутый проект не «активен» (никто его не
-// смотрит) — событие проигнорировать.
+// Обработчик task_changed. Перезапрашиваем только срезы, которые кто-то смотрит
+// (активные потребители): проектный и/или глобальный ''.
 function handleTaskChanged(msg: ServerMessage) {
-  const projectKey = affectedProjectKey(msg);
-  if (projectKey === null) return;
-  if ((_activeCount.get(projectKey) ?? 0) === 0) return;
-  scheduleRefetch(projectKey);
+  for (const projectKey of affectedProjectKeys(msg)) {
+    if ((_activeCount.get(projectKey) ?? 0) === 0) continue;
+    scheduleRefetch(projectKey);
+  }
 }
 
 // Подписка на task_changed (тот же канал, что в lib/tasks.ts) — один раз.
@@ -432,7 +440,7 @@ export const __test = {
   isIndexLoading,
   featureOf,
   handleTaskChanged,
-  affectedProjectKey,
+  affectedProjectKeys,
   setActive: (k: string) => { _activeCount.set(k, (_activeCount.get(k) ?? 0) + 1); },
   active: () => new Set(_activeCount.keys()),
   pending: () => new Set(_pending.keys()),

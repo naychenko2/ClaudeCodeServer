@@ -515,6 +515,27 @@ public class TeamWaveService
         if (team.FeatureId is { } routeFeatureId)
             ConfirmTeamRouteIfNeeded(routeFeatureId);
 
+        // P1-2 (F2+F3): артефакт согласованной версии плана — plan-задача с маркером
+        // <!-- ccs-team-plan:{plan.Id}:v{plan.Version} --> и PlanSteps из ВСЕХ под-задач
+        // этой версии. Создаётся ДО step-задач (порядок контракта: план → шаги), один на
+        // версию; идемпотентность — по маркеру в сторе задач (переживает рестарт), а не по
+        // памяти. План — перечитанный канонический (строка выше), а не аргумент вызова:
+        // устаревший ответ не породит артефакт чужой версии. Отказ — лог и пустой возврат
+        // волны: полураздачи (step-задачи без плана) не будет, наружу исключение не уходит.
+        if (team.FeatureId is { } artifactFeatureId && session.ProjectId is { } artifactProjectId)
+        {
+            try
+            {
+                await EnsurePlanArtifactAsync(session, team, plan, artifactFeatureId, artifactProjectId, ownerId);
+            }
+            catch (Exception ex)
+            {
+                _log.LogError(ex, "Артефакт плана {PlanId} версии {Version} не создан — волна {Wave} не раздаётся",
+                    plan.Id, plan.Version, wave);
+                return [];
+            }
+        }
+
         var created = new List<TaskItem>();
         foreach (var subtask in subtasks)
         {
@@ -558,23 +579,19 @@ public class TeamWaveService
             await _broadcaster.ToTaskBoard(ownerId, task.ProjectId, new TaskChangedMessage("created", task));
         }
 
-        // B1 (ADR-043 §3): plan-задача фичи закрывается ПОСЛЕ создания всех step-задач
-        // волны (порядок контракта), а эпик получает task_changed(updated): доска и
-        // проектор видят движение фичи. Легаси-штаб (FeatureId null) — как раньше.
+        // P1-2 (F2+F3): волна владеет ТОЛЬКО своим артефактом плана (по маркеру) — он создан
+        // Done выше, до step-задач, и здесь его закрывать нечего. Чужие plan-задачи фичи
+        // (в работе или открытые, без маркера) НЕ трогаются — только строка лога: прежний
+        // блок закрывал ЛЮБУЮ открытую plan-задачу фичи и глотал план координатора.
+        // Эпик по-прежнему получает task_changed(updated): доска и проектор видят движение
+        // фичи. Легаси-штаб (FeatureId null) — как раньше.
         if (team.FeatureId is { } featureId && session.ProjectId is { } projectId)
         {
-            var planTask = _tasks.GetByProject(projectId).FirstOrDefault(t =>
+            foreach (var foreign in _tasks.GetByProject(projectId).Where(t =>
                 t.FeatureId == featureId && t.Role == TaskRoles.Plan
-                && t.Status != TaskItemStatus.Done);
-            if (planTask is not null)
-            {
-                var closed = _tasks.Update(planTask.Id, new UpdateTaskRequest(
-                    Status: TaskItemStatus.Done,
-                    ResultMarkdown: $"План выдан: step-задачи волны {wave} созданы."));
-                if (closed is not null)
-                    await _broadcaster.ToTaskBoard(ownerId, closed.ProjectId,
-                        new TaskChangedMessage("updated", closed));
-            }
+                && t.Status != TaskItemStatus.Done))
+                _log.LogInformation("Чужая plan-задача {TaskId} «{Title}» фичи {FeatureId} " +
+                    "волной {Wave} не тронута", foreign.Id, foreign.Title, featureId, wave);
             if (_tasks.GetById(featureId) is { } epic)
                 await _broadcaster.ToTaskBoard(ownerId, epic.ProjectId,
                     new TaskChangedMessage("updated", epic));
@@ -620,6 +637,107 @@ public class TeamWaveService
         if (written is not null)
             _log.LogInformation("Фича штаба {Epic}: маршрут {Template} подтверждён автоматически (R-B1D1 M1)",
                 epicId, preset.Id);
+    }
+
+    // ─── P1-2 (F2+F3): артефакт согласованной версии плана ────────────────────────────
+
+    // Маркер версии плана в описании задачи (образец — <!-- ccs-feature-start:... -->,
+    // FeatureStartSaga.cs:288): ключ идемпотентности В СТОРЕ ЗАДАЧ — переживает рестарт
+    // сервера, в памяти ничего не хранится. Один артефакт на версию: plan.Id + plan.Version.
+    internal const string PlanArtifactMarkerPrefix = "<!-- ccs-team-plan:";
+
+    private static string PlanArtifactMarker(TeamImplementPlan plan) =>
+        $"{PlanArtifactMarkerPrefix}{plan.Id}:v{plan.Version} -->";
+
+    // Задача — артефакт какой-либо версии плана (role=plan с маркером в описании)
+    private static bool IsPlanArtifact(TaskItem task) =>
+        task.Role == TaskRoles.Plan
+        && task.Description?.Contains(PlanArtifactMarkerPrefix, StringComparison.Ordinal) == true;
+
+    // Разбор маркера описания: (plan.Id, Version). null — маркера нет или не разобрать.
+    // plan.Id — GUID и «:v» не содержит, поэтому разделитель ищется ПОСЛЕДНИМ.
+    private static (string PlanId, int Version)? ParsePlanArtifactMarker(string? description)
+    {
+        if (description is null) return null;
+        var start = description.IndexOf(PlanArtifactMarkerPrefix, StringComparison.Ordinal);
+        if (start < 0) return null;
+        var body = description.Substring(start + PlanArtifactMarkerPrefix.Length);
+        var end = body.IndexOf(" -->", StringComparison.Ordinal);
+        if (end < 0) return null;
+        var inner = body.Substring(0, end);
+        var vSep = inner.LastIndexOf(":v", StringComparison.Ordinal);
+        if (vSep <= 0 || !int.TryParse(inner.Substring(vSep + 2), out var version)) return null;
+        return (inner.Substring(0, vSep), version);
+    }
+
+    // Артефакт согласованной версии плана: role=plan, Status=Done, PlanSteps из ВСЕХ
+    // под-задач этой версии (StepRef=subtask.Id, Title=subtask.Title; Lane не задаётся —
+    // у под-задачи линии нет). Создаётся ДО step-задач (порядок контракта: план → шаги).
+    //
+    // Идемпотентность — по маркеру в сторе задач: артефакт этой версии уже есть (повторный
+    // клик, рестарт сервера, вторая волна той же версии) — не создаётся. Прошлые артефакты
+    // фичи (другой plan.Id или меньшая Version) снимаются withdrawn с пометкой
+    // «заменено {id}» — ПОСЛЕ создания нового (пометка несёт id замены); до этого TaskManager
+    // не трогает их сам: InsertWithPlanReplacement снимает только ПЕРЕСЕКАЮЩИЕСЯ по ключам
+    // шагов планы, а версии могут не пересекаться вовсе.
+    //
+    // plan — перечитанный канонический план (StartWaveCoreAsync), а не аргумент вызова:
+    // устаревший ответ не породит артефакт чужой версии.
+    private async Task EnsurePlanArtifactAsync(Session session, SessionTeamImplement team,
+        TeamImplementPlan plan, string featureId, string projectId, string ownerId)
+    {
+        var marker = PlanArtifactMarker(plan);
+        var featureTasks = _tasks.GetByProject(projectId);
+
+        if (featureTasks.Any(t => t.FeatureId == featureId && t.Role == TaskRoles.Plan
+                && t.Description?.Contains(marker, StringComparison.Ordinal) == true))
+        {
+            _log.LogInformation("Артефакт плана {PlanId} версии {Version} уже есть — не создаётся",
+                plan.Id, plan.Version);
+            return;
+        }
+
+        // Прошлые артефакты этой фичи (другой plan.Id или меньшая Version) — снимаются после
+        // создания нового. Артефакты СВЕЖЕ текущего (тот же plan.Id с большей Version) не
+        // трогаем: снятие задним числом затёрло бы более новую версию.
+        var previous = featureTasks
+            .Where(t => t.FeatureId == featureId && IsPlanArtifact(t)
+                && ParsePlanArtifactMarker(t.Description) is { } parsed
+                && (parsed.PlanId != plan.Id || parsed.Version < plan.Version))
+            .ToList();
+
+        var artifact = _tasks.Create(projectId, ownerId, new CreateTaskRequest(
+            Title: $"Артефакт плана: версия {plan.Version}",
+            Description: $"Артефакт согласованной версии плана (чат-штаб {session.Id}, план {plan.Id}, "
+                       + $"версия {plan.Version}). Шагов: {plan.Subtasks.Count}.\n\n{marker}",
+            Status: TaskItemStatus.Done,
+            FeatureId: featureId,
+            Role: TaskRoles.Plan,
+            // PlanSteps — из ВСЕХ под-задач версии (Lane не задаётся — у под-задачи линии нет)
+            PlanSteps: [.. plan.Subtasks.Select(s => new PlannedStep { StepRef = s.Id, Title = s.Title })],
+            SourceSessionId: session.Id,
+            CreatedByPersonaId: team.CoordinatorPersonaId ?? session.PersonaId,
+            CreatedByActorUserId: session.CreatedByUserId ?? ownerId,
+            Labels: ["Командная реализация"]));
+        await _broadcaster.ToTaskBoard(ownerId, projectId, new TaskChangedMessage("created", artifact));
+
+        foreach (var old in previous)
+        {
+            var withdrawn = _tasks.Update(old.Id, new UpdateTaskRequest(
+                Verification: new TaskVerification
+                {
+                    VerifiedAt = DateTime.UtcNow,
+                    Verdict = TaskVerdicts.Withdrawn,
+                    Notes = $"заменено {artifact.Id}",
+                }));
+            if (withdrawn is not null)
+                await _broadcaster.ToTaskBoard(ownerId, projectId,
+                    new TaskChangedMessage("updated", withdrawn));
+        }
+
+        _log.LogInformation("Артефакт плана {PlanId} версии {Version} создан: {TaskId} " +
+            "(шагов: {Count}, снято прошлых: {Withdrawn})",
+            plan.Id, plan.Version, artifact.Id, plan.Subtasks.Count, previous.Count);
     }
 
     // Пакетный старт исполнителей волны: провал одного не отменяет остальных —

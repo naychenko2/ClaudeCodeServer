@@ -547,4 +547,73 @@ public class WorkflowRecommenderTests : IDisposable
         wf.AutoConfirmed.Should().BeTrue("прежний признак читается как раньше");
         wf.ConfirmedByUser.Should().BeFalse();
     }
+
+    // ─── S-RC: причины по optional-этапам (WorkflowProposal.StageReasons) ────────────────────
+
+    // Белый список причин — тот же, что у Skipped: только optional-этапы выбранного шаблона.
+    // Причина для on-этапа (review) и чужой id отбрасываются; длинная причина режется до 120.
+    [Fact]
+    public async Task StageReasons_ТолькоОptionalЭтапы()
+    {
+        var tpl = Template();
+        var epic = Epic();
+        var longReason = new string('п', WorkflowRecommender.MaxStageReasonChars + 30);
+        var answer = "{\"templateId\":\"" + tpl.Id + "\",\"skipped\":[\"" + TaskRoles.Qa + "\"],\"rationale\":\"x\"," +
+            "\"stageReasons\":{\"" + TaskRoles.Qa + "\":\"" + longReason + "\"," +
+            "\"" + TaskRoles.Review + "\":\"причина для on-этапа\",\"nope\":\"чужой этап\"}}";
+
+        var result = await MakeService(new StubRunner { Text = answer })
+            .RecommendAsync(epic.Id, Owner, CancellationToken.None);
+
+        result.Should().NotBeNull();
+        result!.StageReasons.Should().NotBeNull();
+        // Единственный ключ — optional-этап шаблона; on-этап и чужой id отброшены
+        result.StageReasons!.Keys.Should().Equal(TaskRoles.Qa);
+        result.StageReasons[TaskRoles.Qa].Should().HaveLength(WorkflowRecommender.MaxStageReasonChars,
+            "длинная причина режется до 120 знаков");
+        // На эпике — то же целое предложение, поле доехало через SetWorkflowProposal
+        _tasks.GetById(epic.Id)!.WorkflowProposal!.StageReasons!.Keys.Should().Equal(TaskRoles.Qa);
+    }
+
+    // Все причины — про неизвестные этапы: поле не пишем (null), предложение живёт как прежде
+    [Fact]
+    public async Task StageReasons_НеизвестныйЭтапОтброшен()
+    {
+        var tpl = Template();
+        var epic = Epic();
+        var answer = "{\"templateId\":\"" + tpl.Id + "\",\"skipped\":[],\"rationale\":\"x\"," +
+            "\"stageReasons\":{\"nope\":\"причина\",\"тоже нет\":\"причина\"}}";
+
+        var result = await MakeService(new StubRunner { Text = answer })
+            .RecommendAsync(epic.Id, Owner, CancellationToken.None);
+
+        result.Should().NotBeNull();
+        result!.StageReasons.Should().BeNull("все причины — про чужие id этапа, поле не пишем");
+        _tasks.GetById(epic.Id)!.WorkflowProposal!.StageReasons.Should().BeNull();
+    }
+
+    // Конкурентность (S-RC п.3): причина модели не перебивает явный выбор человека — к приходу
+    // ответа маршрут подтверждён, предложение (вместе с StageReasons) не пишется. Мутация
+    // «убрать проверку current.Workflow is not null» красит этот тест.
+    [Fact]
+    public async Task Предложение_ПослеПодтвержденияЧеловеком_НеПишется()
+    {
+        var tpl = Template();
+        var epic = Epic();
+        var runner = new StubRunner { GateMode = true };
+        var service = MakeService(runner);
+
+        var running = service.RecommendAsync(epic.Id, Owner, CancellationToken.None);
+        // Человек подтверждает маршрут, ПОКА вызов модели висит
+        _tasks.ConfirmWorkflow(epic.Id, Route(tpl));
+        runner.Gates[0].SetResult("{\"templateId\":\"" + tpl.Id + "\",\"skipped\":[],\"rationale\":\"x\"," +
+            "\"stageReasons\":{\"" + TaskRoles.Qa + "\":\"причина\"}}");
+
+        var result = await running;
+
+        result.Should().BeNull("решение человека старше предложения модели");
+        var after = _tasks.GetById(epic.Id)!;
+        after.WorkflowProposal.Should().BeNull("предложение с причинами поверх маршрута человека не пишется");
+        after.Workflow.Should().NotBeNull();
+    }
 }

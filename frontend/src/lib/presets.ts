@@ -658,7 +658,10 @@ export function formatEffectiveLine(d: ModelPreviewResponse,
   if (opts?.tierText) {
     parts.push(opts.tierText);
   } else if (d.tier && d.tierOrigin) {
-    parts.push(`уровень «${TIER_TITLE[d.tier]}» ${tierOriginText(d.tierOrigin)}`);
+    // tierOriginText на неизвестный источник возвращает null — часть не пушим,
+    // чтобы в строку не интерполировалось «null» (хвост ревью Ш6)
+    const originText = tierOriginText(d.tierOrigin);
+    if (originText) parts.push(`уровень «${TIER_TITLE[d.tier]}» ${originText}`);
   }
   const source: Record<string, string> = {
     'persona-model': 'модель — из персоны',

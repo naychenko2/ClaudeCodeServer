@@ -79,6 +79,22 @@ describe('formatEffectiveLine — хвост «модель · усилие» (�
   it('пустой резолв (model=null): строки нет', () => {
     expect(formatEffectiveLine(preview({ model: null }))).toBeNull();
   });
+
+  it('известный tierOrigin: часть «уровень …» в строке есть', () => {
+    const line = formatEffectiveLine(preview({ tier: 'medium', tierOrigin: 'persona' }));
+    expect(line).toContain('уровень «Средняя» у персоны');
+  });
+
+  it('неизвестный tierOrigin (значение вне словаря): часть «уровень» не включается, «null» не интерполируется', () => {
+    const line = formatEffectiveLine(preview({
+      tier: 'medium',
+      // Приведение — имитация ответа сервера источником вне union-типа
+      tierOrigin: 'stage-cell' as unknown as ModelPreviewResponse['tierOrigin'],
+    }));
+    expect(line).not.toContain('null');
+    expect(line).not.toContain('уровень');
+    expect(line).toMatch(/^Сейчас пойдёт: .+ · модель — из ячейки персоны · усилие/);
+  });
 });
 
 describe('effortSourceLabel — единый словарь источников', () => {

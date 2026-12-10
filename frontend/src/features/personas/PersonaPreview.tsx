@@ -326,10 +326,13 @@ export function PersonaPreview({ persona, accent, zoneLabel, onOpenSession, onTa
   const modelFactValue = personaPreview
     ? `${modelLabel(personaPreview.model)} · «${effortLabel(personaPreview.effortApplied)}»`
     : persona.effort ? `${modelName} · ${effortLabel(persona.effort)}` : modelName;
+  // Подстрока «уровень — …»: tierOriginText на неизвестный источник возвращает null —
+  // тогда часть не включаем, «null» в строку не интерполируется (хвост ревью Ш6)
+  const tierOriginSub = personaPreview?.tierOrigin ? tierOriginText(personaPreview.tierOrigin) : null;
   const modelFactSub = personaPreview
     ? [
         `усилие — ${effortSourceLabel(personaPreview.effortSource, personaSpecialtyName)}`,
-        personaPreview.tierOrigin ? `уровень — ${tierOriginText(personaPreview.tierOrigin)}` : null,
+        tierOriginSub ? `уровень — ${tierOriginSub}` : null,
       ].filter(Boolean).join(' · ')
     : undefined;
   const facts: { label: string; value: string; sub?: string; title?: string }[] = [

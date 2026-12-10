@@ -243,8 +243,13 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
   // busy от общего сохранения формы, бьёт сразу PUT'ом, не дожидаясь кнопки «Сохранить»
   const [tiersResetBusy, setTiersResetBusy] = useState(false);
   // Группа «Модели»: «Своё» (true) или «Как у специальности». Пока задана хоть одна ячейка —
-  // «Своё»; пустые ячейки при выбранном «Своём» — тоже допустимое состояние (ещё не заполнили)
-  const [tiersOwn, setTiersOwn] = useState(!!(persona?.tierStrong || persona?.tierMedium || persona?.tierWeak));
+  // «Своё»; пустые ячейки при выбранном «Своём» — тоже допустимое состояние (ещё не заполнили).
+  // Ячейка своя, если задана модель ИЛИ усилие — то же правило, что у ownTierCount
+  // (QA qa-1: персона с одним усилием без моделей открывалась в «Как у специальности»)
+  const [tiersOwn, setTiersOwn] = useState(ownTierCount({
+    tierStrong: persona?.tierStrong, tierMedium: persona?.tierMedium, tierWeak: persona?.tierWeak,
+    effortStrong: persona?.effortStrong, effortMedium: persona?.effortMedium, effortWeak: persona?.effortWeak,
+  }) > 0);
   const [pendingTiersInherit, setPendingTiersInherit] = useState(false);
   const [effort, setEffort] = useState(persona?.effort ?? initial?.effort ?? '');
   // Специальность (функциональная роль) для оркестрации — конвейер/брифинг/статус/память

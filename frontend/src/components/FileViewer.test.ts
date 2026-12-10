@@ -632,3 +632,59 @@ describe('FileViewer: плашка ветки и подпись возврата
     expect(findButtonByText(container, 'Файлы')).not.toBeNull();
   });
 });
+
+// Хвост R-Z6 (8be04edb, п.1): десктопная ступень зазора шапки не была закреплена тестом —
+// мутация в константу TB.gap (потеря tight → SP.xs на десктопе) не краснила ни одного
+// теста. Мобильная ветка закреплена в FileViewerMobile.test.ts («R-Z6 минор 2»).
+// rowGap = !isMobile && tier === 'tight' ? SP.xs : TB.gap (FileViewer.tsx:1566); ступень
+// берётся из ширины ПАНЕЛИ (FileViewer.tsx:1552-1555), а panelWidth FileViewer меряет
+// через ResizeObserver (FileViewer.tsx:698-705) — в node его нет, тест даёт свой стаб:
+// observe() выдаёт узлу clientWidth и дёргает колбэк (эффект читает el.clientWidth
+// сразу после observe — синхронно). getComputedStyle нужен useToolbarOverflow.measure
+// (useToolbarOverflow.ts:62), в fakeDom его нет.
+// Мутации: «rowGap = TB.gap» (применить мобильную ступень на десктопе) → tight станет
+// 8px → краснеет; «вернуть isMobile || tier === 'tight'» → краснеет мобильный тест.
+describe('FileViewer: ступени зазора шапки на десктопе (хвост R-Z6)', () => {
+  beforeEach(setupMocks);
+  afterEach(() => {
+    // Стабы ResizeObserver/getComputedStyle живут только внутри этого describe
+    delete (globalThis as any).ResizeObserver;
+    delete (globalThis as any).getComputedStyle;
+    teardown();
+  });
+
+  function stubResizeObserver(width: number) {
+    (globalThis as any).getComputedStyle = () => ({ paddingLeft: '0px', paddingRight: '0px' });
+    (globalThis as any).ResizeObserver = class {
+      cb: () => void;
+      constructor(cb: () => void) { this.cb = cb; }
+      observe(el: { clientWidth?: number }) { el.clientWidth = width; this.cb(); }
+      unobserve() {}
+      disconnect() {}
+    };
+  }
+
+  // Смонтировать десктопный FileViewer с шириной панели `width` и вернуть gap strip'а
+  // шапки: имя (data-testid="file-name") — прямой ребёнок strip'а (CenterViewShell.tsx:77),
+  // у которого gap = rowGap.
+  async function stripGapAt(width: number): Promise<string> {
+    stubResizeObserver(width);
+    const { container } = mountViewer(vi.fn());
+    await flush();
+    const name = findNodeByAttr(container, 'data-testid', 'file-name');
+    expect(name, 'имя файла в шапке').not.toBeNull();
+    const strip = (name as unknown as { parentNode?: { style: Record<string, string> } }).parentNode;
+    expect(strip, 'родитель имени — strip шапки').toBeTruthy();
+    return strip!.style.gap;
+  }
+
+  // Десктопная tight-ступень: панель < 400 → SP.xs (4). Мутация «rowGap = TB.gap» → 8px → red.
+  it('R-Z6 хвост: десктоп tight (панель 380) — зазор SP.xs (4px)', async () => {
+    expect(await stripGapAt(380), 'tight-ступень = SP.xs').toBe('4px');
+  });
+
+  // Ступень меняется с шириной: панель ≥ 840 → comfort → TB.gap (8).
+  it('R-Z6 хвост: десктоп comfort (панель 900) — зазор TB.gap (8px)', async () => {
+    expect(await stripGapAt(900), 'comfort-ступень = TB.gap').toBe('8px');
+  });
+});

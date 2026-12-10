@@ -52,6 +52,8 @@ vi.mock('../features/notifications/NotificationAvatar', () => ({
 
 const { NotificationToasts } = await import('../components/NotificationToasts');
 const { showToast } = await import('./toast');
+const { MobileSheet } = await import('../components/ui/MobileSheet');
+const { Z } = await import('./design');
 
 // Мобильная строка тоста несёт data-testid="toast" (тот же ключ, что у десктопной карточки)
 const toastEls = () => Array.from(doc.querySelectorAll('[data-testid="toast"]')) as HTMLElement[];
@@ -112,18 +114,51 @@ describe('toast: правило «один на мобиле»', () => {
     expect(toastEls().length).toBe(0);
   });
 
-  // К6 (аудит 87845a16): мобильный тост стоял на Z.modal + 10 = 1010 — поверх FAB
-  // (Z.dropdown - 1) и шторок (Z.modal), и закреплённое уведомление о новой версии CLI
-  // висело бессрочно. Мутации: вернуть zIndex Z.modal + 10 или `if (sticky) return null`
-  // в autoDismissMs — оба кейса ниже краснеют.
-  it('слой мобильной строки ниже FAB (49) и шторок (1000)', async () => {
+  // Продуктовое решение Андрея (хвост 8be04edb): тост виден поверх полноэкранной
+  // модалки. Мобильная строка стояла на Z.dropdown - 2 = 48 и уходила под шторку
+  // (Z.modal) на все 4 с. К6 же требовал обратного (тост под шторкой) — тогда
+  // закреплённое висело поверх бессрочно; теперь sticky уходит через 4 с
+  // (autoDismissMs), и основание K6 снято. Мутация «вернуть прежний слой» → красный.
+  it('слой мобильной строки выше модалок (Z.modal) — ступень Z.toast', async () => {
     await renderToasts();
-    await act(async () => { showToast('Слой', 'ниже FAB'); });
+    await act(async () => { showToast('Слой', 'выше шторки'); });
     const style = toastEls()[0].getAttribute('style') ?? '';
     const z = Number(/z-index:(\d+)/.exec(style)?.[1] ?? NaN);
-    expect(z, `z-index тоста ${z}`).toBe(48);
-    expect(z).toBeLessThan(49);      // круг AI: Z.dropdown - 1
-    expect(z).toBeLessThan(1000);    // шторки: Z.modal
+    expect(z, `z-index тоста ${z}`).toBe(Z.toast);
+    expect(z).toBeGreaterThan(Z.modal);      // шторки, в т.ч. панель рельса fillHeight
+    expect(z).toBeGreaterThan(Z.modal + 1);  // поповеры модалок
+  });
+
+  // Инвариант карточки: при открытой полноэкранной шторке тост виден (слой выше)
+  // и не перехватывает клики по шторке вне своей области — строка pointer-events:none,
+  // кликабельны только её контролы. Мутации: вернуть 48 → падает сравнение слоёв;
+  // убрать pointer-events:none / auto у крестика → падают проверки кликов.
+  it('при открытой полноэкранной шторке тост выше её слоя и кликабелен только в своих контролах', async () => {
+    const host = doc.createElement('div');
+    doc.getElementById('root')!.appendChild(host);
+    const sheetRoot = createRoot(host as unknown as HTMLElement);
+    await act(async () => {
+      sheetRoot.render(createElement(MobileSheet, { onClose: () => {}, fillHeight: true, title: 'Файлы', children: 'тело' }));
+    });
+    roots.push({ unmount: () => sheetRoot.unmount() });
+    await renderToasts();
+    await act(async () => { showToast('Файл сохранён', 'готово'); });
+
+    const overlay = doc.querySelector('.cc-overlay') as HTMLElement;
+    const overlayZ = Number(/z-index:(\d+)/.exec(overlay.getAttribute('style') ?? '')?.[1] ?? NaN);
+    expect(overlayZ, 'шторка сидит на Z.modal').toBe(Z.modal);
+
+    const t = toastEls()[0];
+    const z = Number(/z-index:(\d+)/.exec(t.getAttribute('style') ?? '')?.[1] ?? NaN);
+    expect(z, `z-index тоста ${z}, шторки ${overlayZ}`).toBeGreaterThan(overlayZ);
+
+    // Тело не перехватывает клики по шторке (нажатие проходит сквозь тост)
+    expect(t.getAttribute('style') ?? '').toContain('pointer-events:none');
+    const x = t.querySelector('button[aria-label="Скрыть уведомление"]') as HTMLElement;
+    expect(x.getAttribute('style') ?? '').toContain('pointer-events:auto');
+    // Крестик действительно кликабелен: снимает тост
+    await act(async () => { x.click(); });
+    expect(toastEls().length, 'клик по крестику не снял тост').toBe(0);
   });
 
   // Дефект d5b40e33: строка тоста садилась на FAB «+ Новый чат» на хабе (тост y 723…771

@@ -254,13 +254,16 @@ function MobileToastRow({ t, bottom, onDismiss, onAction }: {
         background: C.navInk, color: C.onNavInk,
         borderRadius: R.xl, boxShadow: SHADOW.dropdown,
         fontFamily: FONT.sans, fontSize: FS.md,
-        // Слой — строго ниже круга AI (Z.dropdown - 1 в AiLauncher) и шторок (Z.modal):
-        // уведомление не встаёт над круглешком и не перекрывает открытую шторку меню.
-        // FAB «+ Новый чат» (z 2, ChatsPage) ниже строкой не разводится — он выше по
-        // вертикали: bottomInset меряется по getToastObstacles() (слот 'fab'), и строка
-        // садится над кнопкой, а не на неё (дефект d5b40e33). Выше ленты и композера —
-        // строка и так сидит над ними по геометрии (К6, аудит 87845a16: было 1010).
-        zIndex: Z.dropdown - 2, pointerEvents: 'none',
+        // Слой тоста — Z.toast: виден поверх полноэкранных шторок (Z.modal), включая
+        // мобильную панель рельса с fillHeight (продуктовое решение Андрея). Раньше
+        // строка стояла ниже шторок (К6, аудит 87845a16) — тогда закреплённое
+        // уведомление висело поверх бессрочно; теперь sticky уходит через 4 с
+        // (autoDismissMs), и препятствие снято. Клики строка не перехватывает:
+        // pointer-events:none у строки, auto — только у её контролов. FAB «+ Новый чат»
+        // (z 2, ChatsPage) не пересекается со строкой по геометрии: bottomInset
+        // меряется по getToastObstacles() (слот 'fab') и садится над кнопкой
+        // (дефект d5b40e33). Зазор до таббара/композера — отдельная ступень, не слой.
+        zIndex: Z.toast, pointerEvents: 'none',
       }}
     >
       <span style={{ display: 'flex', flexShrink: 0, color: tone }}>
@@ -320,18 +323,16 @@ export function ToastStack({ items, sheetRaised, onOpen, onDismiss, onAction }: 
   if (items.length === 0) return null;
   return (
     <div data-testid="toast-layer" style={{
-      // Слой тоста — над модалками и шторками (Z.modal + 10 = 1010): это осознанно.
-      // Тост — уведомление, его должны быть видно. Слой и карточка — pointer-events:none,
-      // нажатие проходит сквозь тело тоста, НО контролы карточки (✕, «Открыть»,
-      // действие) — pointer-events:auto и лежат на тех же 1010: у полноэкранной
-      // модалки (Modal size="fullscreen" — редакторы картинок/видео/аудио) крестик
-      // стоит в правом верхнем углу экрана, ровно в зоне тоста (top:14, right:14,
-      // ширина до 360) — карточка тоста может перекрыть его и перехватить клик.
-      // Принятый размен: видимость уведомления выше. sheetRaised опускает тост только
-      // под шторку генерации (Z.modal - 1); поповер DueDatePicker и оверлей
-      // SpendAnalysis (оба Z.modal + 1) остаются под тостом. Мобильная строка опущена
-      // отдельно (MobileToastRow, К6): там FAB и шторки в той же нижней зоне.
-      position: 'fixed', top: 14, right: 14, zIndex: sheetRaised ? Z.modal - 1 : Z.modal + 10,
+      // Слой тоста — Z.toast, выше модалок и их поповеров (Z.modal + 1): это осознанно.
+      // Тост — уведомление, его должны быть видно в том числе поверх полноэкранной
+      // модалки (Modal size="fullscreen" — редакторы картинок/видео/аудио). Слой и
+      // карточка — pointer-events:none, нажатие проходит сквозь тело тоста, НО контролы
+      // карточки (✕, «Открыть», действие) — pointer-events:auto; у полноэкранной модалки
+      // крестик стоит в правом верхнем углу экрана, ровно в зоне тоста (top:14, right:14,
+      // ширина до 360), — карточка тоста может на 8 секунд перекрыть его и перехватить
+      // клик. Принятый размен: видимость уведомления выше. sheetRaised опускает тост
+      // только под шторку генерации (Z.modal - 1 — её шапка сидит в зоне тостов).
+      position: 'fixed', top: 14, right: 14, zIndex: sheetRaised ? Z.modal - 1 : Z.toast,
       display: 'flex', flexDirection: 'column', gap: 10,
       maxWidth: 'min(360px, calc(100vw - 28px))',
       pointerEvents: 'none',

@@ -131,7 +131,20 @@ async function shot(page: Page, name: string) {
 
 test.afterAll(async () => {
   if (request && !KEEP_FIXTURE) {
-    // Уборка: проект (каскад чатов/задач), затем внепроектные чаты; сбой шага не мешает остальным.
+    // Уборка. Проект каскадом сносит задачи, но не сессии: после него в sessions.json
+    // остаются чаты-сироты с прежними именами, и следующий засев patch.py свяжет эпики
+    // с чужими чаты (наблюдено 10.12). Поэтому сначала — все чаты проекта поимённо
+    // проектной ручкой (GET /api/chats отдаёт только внепроектные, а DELETE /api/chats/{id}
+    // на проектном чате не срабатывает: нужен DELETE /api/projects/{id}/sessions/{sid}),
+    // затем проект, затем внепроектные ключевые чаты. Сбой шага не мешает остальным.
+    if (projectId) {
+      try {
+        const projectChats = await client.get<Array<{ id: string }>>(`/api/projects/${projectId}/sessions`);
+        for (const c of projectChats) {
+          try { await client.del(`/api/projects/${projectId}/sessions/${c.id}`); } catch { /* best-effort */ }
+        }
+      } catch { /* best-effort */ }
+    }
     try { await client.del(`/api/projects/${projectId}`); } catch { /* best-effort */ }
     for (const id of [keyClosedId, keyAlertId]) {
       try { await client.del(`/api/chats/${id}`); } catch { /* best-effort */ }
@@ -270,7 +283,9 @@ test('4. страница фичи с тревогой без чата (деск
   await shot(page, 'k1-feature-page-desktop');
   await keyButton.click();
   await page.waitForURL(new RegExp(`#/chats/${keyAlertId}`), { timeout: 15_000 });
-  await expect(page.getByText(CHAT_ALERT_KEY).first(), 'ключевой чат открылся').toBeVisible({ timeout: 15_000 });
+  // Признак открытого чата — заголовок шапки. У ключевого чата это имя фичи (Б1:
+  // Session.Name не переписывается, а на экране его нет), поэтому ждём chat-title.
+  await expect(page.locator('[data-testid="chat-title"]'), 'ключевой чат открылся: имя фичи в шапке').toHaveText(EPIC_ALERT, { timeout: 15_000 });
   expectNoNoise(watchdog);
 });
 
@@ -302,6 +317,6 @@ test('5. страница фичи с тревогой без чата (360): к
   // Переход — кнопкой шапки «Чат фичи» (та же дверь openChatById, что у пункта ⋯).
   await headerKeyChat.click();
   await expect.poll(() => page.url(), { timeout: 15_000 }).toContain(`#/chats/${keyAlertId}`);
-  await expect(page.getByText(CHAT_ALERT_KEY).first(), 'ключевой чат открылся с шапки страницы фичи').toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('[data-testid="chat-title"]'), 'ключевой чат открылся с шапки страницы фичи: имя фичи в шапке').toHaveText(EPIC_ALERT, { timeout: 15_000 });
   expectNoNoise(watchdog);
 });

@@ -19,6 +19,9 @@ namespace ClaudeHomeServer.Tasks.Tests;
 //   СВЕЖЕ текущего не трогаются (мутация «не снимать прошлую версию» → красный);
 // - артефакт несёт ResultVersion=1 и пустое StageDecision — решение по нему ставит S-AP
 //   (мутация «не проставить ResultVersion» → красный);
+// - версия входит в ПЕРВУЮ запись артефакта на диск: повтор после открытия стора новым
+//   экземпляром TaskManager находит тот же ID с версией, без второго артефакта
+//   (доработка P2-3, M-1; мутация «присваивание после Create без сохранения» → красный);
 // - PlanSteps совпадают со переданными шагами (StepRef/Title);
 // - нет эпика — null: артефакт не записан, вызывающий логирует и возвращает пустую волну.
 public class StaffPlanTests : IDisposable
@@ -158,6 +161,30 @@ public class StaffPlanTests : IDisposable
         artifact.StageDecision.Should().BeNull("решение по артефакту ставит S-AP, не этот метод");
         artifact.Description.Should().Contain(TaskManager.StaffPlanMarkerPrefix);
         artifact.Description.Should().Contain("plan-1:v1", "маркер — ключ идемпотентности в сторе");
+    }
+
+    [Fact]
+    public void RecordStaffPlan_ВерсияВПервойЗаписиПовторНовымМенеджером()
+    {
+        // Доработка P2-3 (M-1): ResultVersion=1 — часть ПЕРВОЙ записи артефакта на диск.
+        // При SaveDebounceMs=0 Create пишет стор синхронно, поэтому тест НЕ делает Flush
+        // старого экземпляра (лишний Flush скрыл бы дефект «версия проставлена после Create»):
+        // открывает тот же стор новым TaskManager и повторяет запись — находит тот же ID
+        // с версией, без второго артефакта. Первый план без предшественника.
+        var epic = MkEpic();
+        var artifact = _tasks.RecordStaffPlan(epic.Id, "plan-1", 1, Steps("A"));
+
+        using var reopened = new TaskManager(BuildConfig());
+        var retry = reopened.RecordStaffPlan(epic.Id, "plan-1", 1, Steps("A"));
+
+        retry.Should().NotBeNull("эпик и артефакт прочитаны из стора новым экземпляром");
+        retry!.Id.Should().Be(artifact!.Id, "ключ идемпотентности — маркер, а не экземпляр плана");
+        retry.ResultVersion.Should().Be(1, "версия входит в первую запись артефакта, до публикации в сторе");
+        retry.StageDecision.Should().BeNull("решение по артефакту ставит S-AP, повтор его не создаёт");
+        reopened.GetAll()
+            .Where(t => t.FeatureId == epic.Id && t.Role == TaskRoles.Plan
+                && t.Description!.Contains(TaskManager.StaffPlanMarkerPrefix, StringComparison.Ordinal))
+            .Should().ContainSingle("повтор не создаёт второй артефакт");
     }
 
     [Fact]

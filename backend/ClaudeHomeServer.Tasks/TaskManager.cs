@@ -497,7 +497,16 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // заводит interview-задачу сам (RecordInterviewStart, P2-2) — внутренний путь при этом
     // по-прежнему валидируемый (ValidateFeatureFields с расширенным набором AllInternal).
     public TaskItem Create(string? projectId, string ownerId, CreateTaskRequest req,
-        BoardColumn? targetColumn = null, bool allowServerRoles = false)
+        BoardColumn? targetColumn = null, bool allowServerRoles = false) =>
+        CreateInternal(projectId, ownerId, req, targetColumn, allowServerRoles, resultVersion: null);
+
+    // resultVersion (доработка P2-3, M-1): версия результата проставляется ДО первой записи
+    // стора — Create сам запланировал запись (ScheduleSave в конце), а при SaveDebounceMs=0
+    // записывает синхронно, поэтому простановка версии после возврата оставляла бы первую
+    // запись на диске без версии. Внешние двери её не передают (нового поля на CreateTaskRequest
+    // нет) — внутреннее окно передаёт только RecordStaffPlan, писатель артефакта плана.
+    private TaskItem CreateInternal(string? projectId, string ownerId, CreateTaskRequest req,
+        BoardColumn? targetColumn, bool allowServerRoles, int? resultVersion)
     {
         // Клиентский id (офлайн-создание) с идемпотентностью: повтор POST с тем же id
         // при потерянном ack возвращает существующую задачу — без дубля. Если id занят
@@ -644,6 +653,10 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         EnsureSelfWithdrawalAllowed(task.Role, task.Verification,
             isAgentCall: !req.CreatedByHuman,
             callerIsExecutor: task.PersonaId is not null && task.PersonaId == req.CreatedByPersonaId);
+        // Версия результата — до вставки и до ScheduleSave ниже (доработка P2-3, M-1):
+        // первая запись стора уже содержит версию, повтор после рестарта находит
+        // артефакт с версией, а не без неё.
+        if (resultVersion is { } rv) task.ResultVersion = rv;
         InsertWithPlanReplacement(task, ownerId);
         // created: эпик фичи — первая запись её журнала (журнал точный, только если
         // начинается с created; дочерние задачи фичи created не пишут).
@@ -769,7 +782,12 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             // он ждёт этот же замок (прод-путь — null).
             StaffPlanInterleaveHook?.Invoke();
 
-            var artifact = Create(projectId ?? epic.ProjectId, ownerId ?? epic.OwnerId ?? "", new CreateTaskRequest(
+            // Версия результата этапа-артефакта (поле P2-1): артефакт рождается с версией 1;
+            // решение по нему ставит S-AP — StageDecision остаётся пустым. Версия передаётся
+            // в Create (доработка P2-3, M-1): проставляется ДО первой записи стора, а не после
+            // возврата — первая запись на диске уже содержит версию (повтор после открытия
+            // стора новым экземпляром TaskManager находит артефакт с версией).
+            var artifact = CreateInternal(projectId ?? epic.ProjectId, ownerId ?? epic.OwnerId ?? "", new CreateTaskRequest(
                 Title: $"Артефакт плана: версия {version}",
                 Description: $"Артефакт согласованной версии плана (чат-штаб {sourceSessionId}, план {planId}, "
                            + $"версия {version}). Шагов: {steps.Count}.\n\n{marker}",
@@ -781,10 +799,8 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 SourceSessionId: sourceSessionId,
                 CreatedByPersonaId: createdByPersonaId,
                 CreatedByActorUserId: createdByActorUserId,
-                Labels: ["Командная реализация"]));
-            // Версия результата этапа-артефакта (поле P2-1): артефакт рождается с версией 1;
-            // решение по нему ставит S-AP — StageDecision остаётся пустым.
-            artifact.ResultVersion = 1;
+                Labels: ["Командная реализация"]),
+                targetColumn: null, allowServerRoles: false, resultVersion: 1);
 
             WithdrawPreviousStaffPlans(previous, artifact.Id);
             return artifact;

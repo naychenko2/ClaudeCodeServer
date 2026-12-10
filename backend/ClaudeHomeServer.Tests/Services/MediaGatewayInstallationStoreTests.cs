@@ -242,6 +242,7 @@ public class MediaGatewayInstallationStoreTests : IDisposable
     }
 
     // allowedKinds: null в media-gateway.json — fail-closed: ни один тип не разрешён
+    // (покрыт и Clone при загрузке, и Allows — проверяем итог через Allows)
     [Fact]
     public void ЯвныйNullВТипах_НеРазрешаетНиОдногоТипа()
     {
@@ -265,9 +266,10 @@ public class MediaGatewayInstallationStoreTests : IDisposable
         limits.Allows(InstallationLimits.KindAudio).Should().BeFalse();
     }
 
-    // Правка лимитов сбрасывает кеш аутентификации: Authenticate не отдаёт старые лимиты
+    // Кеш аутентификации держит ссылку на живую запись, поэтому правка лимитов и отзыв видны
+    // сразу без инвалидации; Authenticate при этом отдаёт копию (мутация результата кеш не портит)
     [Fact]
-    public void ПравкаЛимитов_СбрасываетКешАутентификации()
+    public void ПравкаЛимитов_ВидналаСразуЧерезКеш()
     {
         var store = new InstallationStore(_dir);
         var (installation, key) = store.Issue("стенд");

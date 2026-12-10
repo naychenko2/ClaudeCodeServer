@@ -261,8 +261,8 @@ public sealed class InstallationStore
             if (installation is null) return null;
 
             installation.Limits = limits;
-            // Кеш хранит копии со старыми лимитами — сбрасываем, чтобы Authenticate не отдал устаревшие
-            _authCache.Clear();
+            // Сброс кеша не нужен: он держит ссылку на ту же живую запись из _installations,
+            // поэтому Authenticate (копия через Clone) сразу видит новые лимиты и отзыв
             Save();
             return Clone(installation);
         }

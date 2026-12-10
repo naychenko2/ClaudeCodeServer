@@ -402,18 +402,15 @@ public class SelectelLocalTemplateTests
     // про формат остаётся зелёной.
     private static readonly Regex SiteKeyFormat = new(@"ccsk_[a-z2-7]{8}_[A-Za-z0-9_-]{43}");
 
-    // Охват сторожа ключа площадки /ext/llm: документы и конфиги каталога (.md/.json/.yml/.yaml),
-    // .env-образцы (расширение .example — dify/freellmapi/onlyoffice) и ЛЮБОЙ файл без расширения
-    // (сейчас это Caddyfile; compose-файлы каталога — .yml и попадают по расширению). Расширение
-    // сравнивается без учёта регистра: README.MD — тоже документ. Список не сужается до
-    // .md/.json/.yml: иначе ключ, вписанный в freellmapi.env.example (самое естественное место для
-    // ключа внешнего LLM), уходил бы в git мимо сторожа — та же дыра, что и раньше.
-    private static bool IsSiteKeyScanTarget(string file)
-    {
-        var ext = Path.GetExtension(file);
-        return ext.Length == 0
-               || ext.ToLowerInvariant() is ".md" or ".json" or ".yml" or ".yaml" or ".example";
-    }
+    // Сторож ключа площадки /ext/llm смотрит ВСЕ файлы каталога deploy/selectel рекурсивно:
+    // фильтра по расширению нет. Каталог маленький и текстовый, поэтому любой новый файл —
+    // Caddyfile без расширения, freellm-web.caddy, README.MD, .env-образец — автоматически под
+    // охраной. Так класс дыры «ключ в новом файле прошёл мимо сторожа» закрыт навсегда, а не
+    // перечнем расширений, который снова пришлось бы расширять.
+    // Файл читается как текст без исключений: невалидный UTF-8 декодируется заменой (U+FFFD),
+    // поэтому случайный бинарник сторож не роняет — и исключать его из охвата не приходится.
+    private static string ReadAllTextLenient(string file) =>
+        System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(file));
 
     // К10 (ADR-044): площадка — клиент медиа-шлюза, а не шлюз. Рубильник стороны-шлюза и свой ComfyUI
     // выключены, админ площадки не видит чужой контент, а ключа инсталляции нет нигде в каталоге:
@@ -440,16 +437,14 @@ public class SelectelLocalTemplateTests
 
         var dir = Path.GetDirectoryName(TestRepoFiles.RepoFile(TemplateRelPath))!;
         foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
-            Regex.IsMatch(File.ReadAllText(file), @"MediaKey\s+[A-Za-z0-9_-]{20,}")
+            Regex.IsMatch(ReadAllTextLenient(file), @"MediaKey\s+[A-Za-z0-9_-]{20,}")
                 .Should().BeFalse($"в {Path.GetFileName(file)} не должно быть ключа медиа-шлюза");
 
-        // Ключ площадки /ext/llm ищется по формату во ВСЕХ документах и конфигах каталога:
-        // шаблон, README, .env-образцы (.example), compose (.yml) и Caddyfile без расширения —
-        // см. IsSiteKeyScanTarget. Мутация: вписать ключ-заглушку нужной длины в README или
-        // freellmapi.env.example — тест обязан покраснеть; маска `ccsk_…` остаётся зелёной.
-        foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)
-                     .Where(IsSiteKeyScanTarget))
-            SiteKeyFormat.IsMatch(File.ReadAllText(file))
+        // Ключ площадки /ext/llm ищется по формату во ВСЕХ файлах каталога — см.
+        // ReadAllTextLenient. Мутации: вписать ключ-заглушку нужной длины в freellm-web.caddy
+        // или в README.MD — тест обязан покраснеть; маска `ccsk_…` остаётся зелёной.
+        foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+            SiteKeyFormat.IsMatch(ReadAllTextLenient(file))
                 .Should().BeFalse($"в {Path.GetFileName(file)} не должно быть ключа площадки /ext/llm");
     }
 

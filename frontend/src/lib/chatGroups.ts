@@ -192,6 +192,44 @@ export function sortChatsFlat(chats: Session[], sortOrder: ChatSortOrder = 'newe
   });
 }
 
+// === Режим «По проектам» мобильного хаба ===
+// Группа чатов одного проекта: key — projectId ('' — чаты вне проекта), title — имя
+// проекта с wire (Session.projectName, вычисляет бэк). Группировка идёт по projectId,
+// а не по имени: два разных проекта с одинаковым названием остаются разными группами.
+export interface ProjectChatGroup {
+  key: string;
+  title: string;
+  chats: Session[];
+}
+
+export const NO_PROJECT_GROUP_TITLE = 'Без проекта';
+
+// Группы по проектам: проекты — по алфавиту (ru), «Без проекта» всегда последней.
+// Внутри группы — sortChatsFlat (закреплённые первыми, затем по sortOrder), как в
+// плоском списке. Пустых групп нет по построению: группы собираются из входа, а
+// вход — уже видимое под фильтрами множество (пустой проект сюда не попадает).
+export function groupChatsByProject(chats: Session[], sortOrder: ChatSortOrder = 'newest'): ProjectChatGroup[] {
+  const byKey = new Map<string, Session[]>();
+  for (const c of chats) {
+    const key = c.projectId ?? '';
+    const bucket = byKey.get(key);
+    if (bucket) bucket.push(c); else byKey.set(key, [c]);
+  }
+  const groups: ProjectChatGroup[] = [];
+  for (const [key, items] of byKey) {
+    groups.push({
+      key,
+      title: key ? (items[0].projectName ?? NO_PROJECT_GROUP_TITLE) : NO_PROJECT_GROUP_TITLE,
+      chats: sortChatsFlat(items, sortOrder),
+    });
+  }
+  // Проекты — по названию, внепроектные — в самом конце.
+  return groups.sort((a, b) => {
+    if (a.key === '' || b.key === '') return a.key === b.key ? 0 : a.key === '' ? 1 : -1;
+    return a.title.localeCompare(b.title, 'ru');
+  });
+}
+
 // === Режим «Фичи» (фасет «Фичи») ===
 
 // Секция режима «Фичи»: feature — строка фичи из индекса, null — хвост «Без фичи».

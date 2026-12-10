@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MessageCircle, Plus } from 'lucide-react';
 import type { AuthState, Session, SkillInfo } from '../types';
 import { api } from '../lib/api';
+import type { ChatsListScope } from '../features/chat/api';
 import { forgetChatContextOnDeleted } from '../lib/chatContext/forget';
 import { archiveApi } from '../api/chats';
 import { chatNeighborForArchive } from '../lib/chatUpdate';
@@ -60,6 +61,9 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
   // Состояние списка для мобильной ветки (Х1): первичная загрузка — 6 скелетов 72,
   // отказ — плитка с «Повторить». Поллинг показанный список в ошибку не роняет
   const [listStatus, setListStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  // X-Chats-Truncated: сервер отдал первые N чатов (потолок scope=all). В теле поля
+  // нет — признак приходит заголовком, поэтому его приносит колбэк onHeaders.
+  const [truncated, setTruncated] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(() => {
     const nav = getNav();
     return nav?.chatId ?? localStorage.getItem(OPEN_CHAT_KEY);
@@ -84,6 +88,15 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
   // ширины окна, иначе переход мобил↔десктоп через ресайз пропустил бы его.
   const ww = useWindowWidth();
   const isTablet = !isMobile && ww > MOBILE_MAX && ww <= TABLET_MAX;
+
+  // Область списка: мобильный хаб показывает ВСЕ чаты владельца (scope=all) — иначе
+  // виды «По проектам» и «По фичам» были бы пусты по проектам. Десктопная ветка
+  // остаётся на прежнем scope=mine (только чаты вне проекта): её список не меняется.
+  // Ref — чтобы обработчики с пустыми зависимостями (cc-open-chat) видели актуальную
+  // область, а перечитывание по смене раскладки запускал эффект ниже.
+  const listScope: ChatsListScope = isMobile ? 'all' : 'mine';
+  const listScopeRef = useRef<ChatsListScope>(listScope);
+  listScopeRef.current = listScope;
 
   // Глобальные скиллы для кнопки «/» в композере. Чаты здесь вне проекта,
   // поэтому берём глобальные скиллы (~/.claude/skills), без агентов (они per-project).
@@ -135,7 +148,7 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
   // замеряется только первое открытие.
   const refresh = (initial = false) => {
     if (initial) performance.mark('cpw2:sessions-request-start');
-    return api.chats.list().then((list) => {
+    return api.chats.list(listScopeRef.current, h => setTruncated(h.get('X-Chats-Truncated') === 'true')).then((list) => {
       if (initial) {
         performance.mark('cpw2:sessions-fresh-applied');
         performance.measure('cpw2:sessions-fresh', 'cpw2:sessions-request-start', 'cpw2:sessions-fresh-applied');
@@ -220,7 +233,9 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
       // NotificationToasts и стор задач). Ранний LeaveUser выкидывал всё
       // соединение из группы → task_changed переставал доходить в проектном чате.
     };
-  }, [auth.id]);
+    // isMobile в зависимостях — область списка (mine/all): смена раскладки
+    // перечитывает свой набор, а не дожидается следующего тика поллинга
+  }, [auth.id, isMobile]);
 
   // Чат, открытый из памяти (OPEN_CHAT_KEY: вход в раздел пилюлей, диплинком), — в снимок
   // текущей записи. Без chatId запись обещает список: «назад» на неё закрывал бы чат,
@@ -574,7 +589,7 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
                   «Выбрать другого ассистента» — раздел «Персоны» (пикер не
                   поднимаем: удалённый шаг-пикер не должен вернуться через
                   заднюю дверь). */}
-              <ChatList chats={chats} activeId={activeId} onSelect={selectChat} onNew={newChat} creating={creating} onEdited={handleChatEdited} onDeleted={handleChatDeleted} onArchive={handleArchive} isMobile workflowRunningFor={workflowRunningFor ?? undefined} status={listStatus} onRetry={retryList}
+              <ChatList chats={chats} activeId={activeId} onSelect={selectChat} onNew={newChat} creating={creating} onEdited={handleChatEdited} onDeleted={handleChatDeleted} onArchive={handleArchive} isMobile workflowRunningFor={workflowRunningFor ?? undefined} status={listStatus} onRetry={retryList} truncated={truncated}
                 scrollHeader={showIntroInvite && defaultPersona ? (
                   <div style={{ marginBottom: SP.md }}>
                     <IntroInviteCard

@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ChatsHubViewSwitch, FeatureChatGroups, ProjectChatGroups } from './ChatsHubViews';
+import { loadChatsHubView, persistChatsHubView, type ChatsHubView } from './hubTabsModel';
 import { AlertTriangle, FilterX, MessageCircle, Plus, Archive, SearchX } from 'lucide-react';
 import type { Session } from '../types';
 import { api } from '../lib/api';
@@ -63,6 +65,9 @@ interface Props {
   // знакомства. Рендерится внутри скролл-контейнера: уезжает вместе со списком
   // и не занимает постоянный низ экрана. Десктопные ветки не касается.
   scrollHeader?: ReactNode;
+  // X-Chats-Truncated: сервер отдал не весь список (потолок) — короткая пометка
+  // над списком мобильного хаба. Поле есть только при обрезке, иначе тихо.
+  truncated?: boolean;
 }
 
 // Ряд чипов мобильной ветки (Х1): порядок — по спеке screens-hub.md:113.
@@ -100,7 +105,7 @@ const GROUP_BY_OPTIONS: ChatGroupBy[] = ['days', 'none'];
 // ими точное число пересчётов на каждую смену зависимости.
 export const __builds = { filtered: 0, scoped: 0 };
 
-export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited, onDeleted, onArchive, isMobile = false, workflowRunningFor, bare = false, status = 'ready', onRetry, scrollHeader }: Props) {
+export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited, onDeleted, onArchive, isMobile = false, workflowRunningFor, bare = false, status = 'ready', onRetry, scrollHeader, truncated = false }: Props) {
   const online = useOnline();
   // «Сохранить в заметки» — только при включённой подсистеме заметок (см. SessionList)
   const notesOn = useSubsystem('notes');
@@ -166,6 +171,27 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [showPreview, setShowPreview] = useState(true);
 
+  // Вид мобильного хаба (список · по проектам · по фичам). Выбор персистентный и
+  // отдельный от фильтров: смена вида не сбрасывает поиск/чипы/архив — это «как
+  // разложить», а не «что показать». Прокрутку сохраняем руками: контейнер тот же,
+  // но высота групп меняется, и браузер иначе подрежет scrollTop (условие карточки).
+  const [hubView, setHubView] = useState<ChatsHubView>(() => loadChatsHubView());
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const pendingScrollRef = useRef<number | null>(null);
+  const changeHubView = (v: ChatsHubView) => {
+    if (v === hubView) return;
+    pendingScrollRef.current = scrollRef.current?.scrollTop ?? null;
+    persistChatsHubView(v);
+    setHubView(v);
+  };
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el && pendingScrollRef.current != null) {
+      el.scrollTop = pendingScrollRef.current;
+      pendingScrollRef.current = null;
+    }
+  }, [hubView]);
+
   // Инлайн-поиск мобильной ветки: серверный, со сверкой ключа запроса. Ключ — сам
   // запрос: поздний ответ старого q не имеет права перетереть новый. Запросы при
   // смене q НЕ отменяются — устаревание решает только сверка ключа (мутация
@@ -205,10 +231,12 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
       });
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-    // Исходные данные запроса — q и признак активности поиска; «Повторить»
-    // перезапускает тот же запрос
+    // Исходные данные запроса — q, признак активности и ОСЬ АРХИВА: чип «Архив» —
+    // это серверный параметр (archivedAxisOf), и без оси в ключе чип подсвечивался бы,
+    // а показанная выдача оставалась прежней. Прочие оси (статусы, персона) читаются
+    // из ref на ответе и запрос не перезапускают. «Повторить» — тот же запрос.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isMobile, mobileQ, mobileSearching, mobileSearchAttempt]);
+  }, [isMobile, mobileQ, mobileSearching, mobileSearchAttempt, filters.archivedOnly]);
 
   // Персоны в списке (для селектора фильтра)
   const personaIdsInList = [...new Set(chats.filter(c => c.personaId).map(c => c.personaId!))];
@@ -653,6 +681,11 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
             onShowPreview={setShowPreview}
           />
         </div>
+        {/* Вид списка: три сегмента на всю ширину — на 360 видны без прокрутки.
+            Смена вида не трогает фильтры (поиск, чипы, архив) и сохраняет прокрутку. */}
+        <div style={{ padding: '0 12px 4px', flexShrink: 0 }}>
+          <ChatsHubViewSwitch value={hubView} onChange={changeHubView} />
+        </div>
         {/* Ряд чипов: порядок — по спеке screens-hub.md:113 */}
         <div
           className="cc-no-scrollbar"
@@ -667,8 +700,15 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
         {/* Область списка. Р-8: боковые поля 0 — строки во всю ширину вьюпорта
             (внутренний текстовый отступ строки 16 живёт в самой ChatCard);
             Р-7: scrollHeader — первый элемент потока, уезжает вместе со списком */}
-        <div data-testid="chats-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '4px 0 8px' }}>
+        <div ref={scrollRef} data-testid="chats-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '4px 0 8px' }}>
           {scrollHeader}
+          {/* Список обрезан серверным потолком (X-Chats-Truncated) — говорим об этом
+              коротко и один раз; заголовка нет в обычном ответе, и тогда ничего нет */}
+          {truncated && (
+            <div data-testid="chats-truncated-note" style={{ padding: '4px 12px 6px', fontSize: 12.5, color: C.textSecondary }}>
+              Показаны не все чаты
+            </div>
+          )}
           {status === 'loading' ? (
             <div data-testid="chats-loading" role="status" aria-label="Список чатов загружается">
               {Array.from({ length: 6 }, (_, i) => <ChatRowSkeleton key={i} />)}
@@ -761,6 +801,13 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
                 }
               />
             )
+          ) : hubView === 'projects' ? (
+            // «По проектам»: группы по названию проекта (внепроектные — «Без проекта»),
+            // внутри по дате; пустых групп нет по построению
+            <ProjectChatGroups chats={mobileVisible} sortOrder={sortOrder} renderChat={renderMobileCard} />
+          ) : hubView === 'features' ? (
+            // «По фичам»: заголовок фичи со стадией, под ним её чаты; «Без фичи» — в конце
+            <FeatureChatGroups chats={mobileVisible} sortOrder={sortOrder} renderChat={renderMobileCard} />
           ) : mobileGroups ? (
             // Группировка по дням: подпись-капс (ListDateDivider plain) над строками
             mobileGroups.map(g => (

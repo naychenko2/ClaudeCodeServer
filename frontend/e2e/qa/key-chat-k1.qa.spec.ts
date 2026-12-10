@@ -30,7 +30,6 @@ let request: APIRequestContext;
 let client: Api;
 let token: string;
 let projectId: string;
-let epicClosedId: string;
 let epicAlertId: string;
 let keyClosedId: string;
 let keyAlertId: string;
@@ -108,7 +107,7 @@ test.beforeAll(async ({ playwright, baseURL }) => {
     expect(t, `эпик «${title}» засеян`).toBeTruthy();
     return t!.id;
   };
-  epicClosedId = epic(EPIC_CLOSED);
+  epic(EPIC_CLOSED);
   epicAlertId = epic(EPIC_ALERT);
   epic(EPIC_OPEN);
 

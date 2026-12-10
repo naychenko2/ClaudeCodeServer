@@ -86,27 +86,29 @@ describe('groupByFeatures: порядок групп', () => {
 
 // === К2: фича с ключевым чатом, но без чатов в срезе — группа с пустым списком ===
 // У фичи индекса нет НИ ОДНОГО чата в срезе проекта (все в архиве, в другом проекте
-// или удалены): с непустым keySessionId она всё равно даёт группу — SessionList рисует
-// по ней заголовок фичи и строку-ссылку ключевого чата (featureMissingKeyChat →
-// KeyChatLinkRow). Иначе тупик: попасть в ключевой чат из списка нельзя.
+// или удалены): с непустым keySessionId и опцией keepKeyOnly она даёт группу —
+// SessionList рисует по ней заголовок фичи и строку-ссылку ключевого чата
+// (featureMissingKeyChat → KeyChatLinkRow). Иначе тупик: попасть в ключевой чат
+// из списка нельзя. Без опции (умолчание, остальные потребители — например хаб
+// «По фичам» с отфильтрованным входом) группы нет: пустых групп не плодим.
 describe('K2: groupByFeatures — фича с ключевым чатом без чатов в срезе', () => {
-  it('фича с keySessionId и пустым списком чатов даёт группу с пустыми sessions', () => {
+  it('с keepKeyOnly: фича с keySessionId и пустым списком чатов даёт группу с пустыми sessions', () => {
     const feats = [{ ...feature('A', 'running'), keySessionId: 'key-1' }];
     const idx = index(feats, {});
-    const groups = groupByFeatures([], idx);
+    const groups = groupByFeatures([], idx, 'newest', { keepKeyOnly: true });
     expect(groups).toHaveLength(1);
     expect(groups[0].feature?.featureId).toBe('A');
     expect(groups[0].sessions).toEqual([]);
   });
 
-  it('пустая группа сохраняет порядок features[] и не попадает в «Без фичи»', () => {
+  it('с keepKeyOnly: пустая группа сохраняет порядок features[] и не попадает в «Без фичи»', () => {
     const feats = [
       { ...feature('A', 'running'), keySessionId: 'key-a' },
       feature('B', 'running'),
       { ...feature('C', 'closed'), keySessionId: 'key-c' },
     ];
     const idx = index(feats, { 'b': [link('B')] });
-    const groups = groupByFeatures([chat('b')], idx);
+    const groups = groupByFeatures([chat('b')], idx, 'newest', { keepKeyOnly: true });
     // Порядок групп = порядок features[]: A (пустая), B (с чатом), C (пустая, закрытая)
     expect(groups.map(g => g.feature?.featureId)).toEqual(['A', 'B', 'C']);
     expect(groups[0].sessions).toEqual([]);
@@ -115,9 +117,17 @@ describe('K2: groupByFeatures — фича с ключевым чатом без
     expect(groups.some(g => g.feature === null)).toBe(false);
   });
 
-  it('фича без keySessionId и без чатов группы по-прежнему не даёт', () => {
+  it('фича без keySessionId и без чатов группы не даёт — даже с keepKeyOnly', () => {
     const idx = index([feature('A', 'running')], {});
+    expect(groupByFeatures([], idx, 'newest', { keepKeyOnly: true })).toEqual([]);
+  });
+
+  it('по умолчанию (без keepKeyOnly) фича с keySessionId группы не даёт', () => {
+    const feats = [{ ...feature('A', 'running'), keySessionId: 'key-1' }];
+    const idx = index(feats, {});
+    // Контракт прежних потребителей (хаб «По фичам»): пустых групп нет при любом keySessionId
     expect(groupByFeatures([], idx)).toEqual([]);
+    expect(groupByFeatures([], idx, 'newest', {})).toEqual([]);
   });
 });
 

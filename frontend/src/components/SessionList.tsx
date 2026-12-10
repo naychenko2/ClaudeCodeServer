@@ -1035,7 +1035,9 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
       if (!(featuresMode && featuresReady)) return null;
       // Замер L1 (разрез §6.4): группировка по фичам и сортировка — фаза «группировка+сортировка»
       performance.mark('cpw2:group-features:start');
-      const groups = groupByFeatures(projectSessions, featuresIndex, sortOrder, { excludeIds: featurePinnedIds });
+      // keepKeyOnly: SessionList — единственный потребитель пустых групп К2 (строка-
+      // ссылка ключевого чата); остальные (хаб «По фичам») получают прежний контракт.
+      const groups = groupByFeatures(projectSessions, featuresIndex, sortOrder, { excludeIds: featurePinnedIds, keepKeyOnly: true });
       performance.mark('cpw2:group-features:end');
       performance.measure('cpw2:group-features', 'cpw2:group-features:start', 'cpw2:group-features:end');
       return groups;

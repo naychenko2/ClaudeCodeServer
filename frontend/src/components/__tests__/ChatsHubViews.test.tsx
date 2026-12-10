@@ -29,6 +29,17 @@ const m = vi.hoisted(() => {
       now0: null, lastActivityAt: null, summary: null,
       keySessionId: null, keyArchived: false, keyProjectId: 'p1', chatCount: 1,
       eta: null, ask: null,
+    }, {
+      // К2-доработка 2: фича с ключевым чатом, но БЕЗ чатов во входе хаба (список
+      // приходит отфильтрованным). Хаб не передаёт keepKeyOnly — группы нет:
+      // пустые заголовки под любым фильтром не должны появляться.
+      featureId: 'f2', title: 'Фича без чатов', projectId: 'p1',
+      bucket: 'running', state: 'running', kind: 'running',
+      attention: null, rail: [], chips: [],
+      stepsAccepted: 0, stepsTotal: 2, loops: 0,
+      now0: null, lastActivityAt: null, summary: null,
+      keySessionId: 'key-2', keyArchived: false, keyProjectId: 'p1', chatCount: 0,
+      eta: null, ask: null,
     }],
     chats: { a: [{ featureId: 'f1', kind: 'executor', taskRole: 'step', stepRef: null, lane: null }] },
   };
@@ -201,6 +212,19 @@ describe('«По фичам»: заголовок фичи — переход к
     expect(t.indexOf('Мобильный хаб')).toBeLessThan(t.indexOf('Без фичи'));
     await click(doc.querySelector('[data-testid="row-a"]'));
     expect(calls.select).toEqual(['a']);
+  });
+
+  it('фича с keySessionId без чатов во входе — группы нет (хаб не зовёт keepKeyOnly)', async () => {
+    await render();
+    await click(buttonByText('По фичам'));
+    // Пустая группа К2 — только опция SessionList; хаб получает отфильтрованный
+    // список и рисует заголовок на каждую группу: f2 здесь не должен появиться.
+    // Мутация (в отчёте): снять keepKeyOnly-гейт в groupByFeatures → группа f2
+    // рисуется и этот тест краснеет.
+    expect(doc.querySelector('[data-testid="hub-feature-group-f2"]'), 'пустая группа К2 появилась в хабе').toBeNull();
+    expect(text()).not.toContain('Фича без чатов');
+    // Обычная фича при этом рисуется как прежде
+    expect(doc.querySelector('[data-testid="hub-feature-group-f1"]')).toBeTruthy();
   });
 
   it('сворачивание группы фичи скрывает её чаты, заголовок остаётся', async () => {

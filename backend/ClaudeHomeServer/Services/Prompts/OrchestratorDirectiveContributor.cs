@@ -1,3 +1,5 @@
+using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.Tasks;
 using ClaudeHomeServer.Services.Turn;
 
 namespace ClaudeHomeServer.Services.Prompts;
@@ -20,6 +22,13 @@ namespace ClaudeHomeServer.Services.Prompts;
 // краснела бы на ссылке на тип ядра сессий.
 public sealed class OrchestratorDirectiveContributor : IPromptSectionContributor
 {
+    // S-IV: TaskManager — для строки «текущий этап — интервью» (interview-задача не Done и
+    // привязана к этому чату). null — прямая сборка/тесты: строка не добавляется, секция равна
+    // SectionText (паритет OrchestratorDirectiveParityTests не ломается).
+    private readonly TaskManager? _tasks;
+
+    public OrchestratorDirectiveContributor(TaskManager? tasks = null) => _tasks = tasks;
+
     public string Key => "orchestrator-directive";
     public string Title => "Директива оркестратора";
     public int Order => 800;
@@ -32,7 +41,30 @@ public sealed class OrchestratorDirectiveContributor : IPromptSectionContributor
         sessionContext.OrchestratorRole && !sessionContext.IsChild;
 
     public Task<PromptSectionContribution?> BuildAsync(
-        PromptSessionContext sessionContext, string? turnText) =>
-        Task.FromResult<PromptSectionContribution?>(new PromptSectionContribution(
-            [new PromptSection(Key, OrchestratorDirective.SectionText, Title)]));
+        PromptSessionContext sessionContext, string? turnText)
+    {
+        // S-IV (разрез d605d245 §1.5): нештабной фиче строка про этап интервью добавляется,
+        // когда этап действительно текущий. Штаб строку не получает: режим интервью уже в
+        // TeamImplementPrompts (P2-2), дублирования нет.
+        var text = OrchestratorDirective.SectionText;
+        if (IsInterviewStageNow(sessionContext))
+            text += "\n" + OrchestratorDirective.InterviewStageLine;
+        return Task.FromResult<PromptSectionContribution?>(new PromptSectionContribution(
+            [new PromptSection(Key, text, Title)]));
+    }
+
+    // Текущий этап фичи — интервью: у владельца есть interview-задача, не доведённая до Done,
+    // и привязанная к ЭТОМУ чату (RecordInterviewStart ставит LinkedSessionId = ключевой чат
+    // фичи — FeatureKeyChain.FirstLive). Только нештабный чат: Session.TeamImplement здесь —
+    // НЕ пересчёт роли оркестратора (I4: гейт читает флаг, секция уже отгейчена им), а различие
+    // штаб/нештаб для СОДЕРЖИМОСТИ строки: у штаба интервью ведёт координатор по
+    // TeamImplementPrompts, строка ему не нужна.
+    private bool IsInterviewStageNow(PromptSessionContext sessionContext) =>
+        _tasks is not null
+        && sessionContext.Session.TeamImplement is null
+        && sessionContext.OwnerId is { } ownerId
+        && _tasks.GetAll().Any(t => t.Role == TaskRoles.Interview
+            && t.Status != TaskItemStatus.Done
+            && t.OwnerId == ownerId
+            && t.LinkedSessionId == sessionContext.Session.Id);
 }

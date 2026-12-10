@@ -478,4 +478,110 @@ public class InterviewBriefTests : IDisposable
         // Сам бриф по-прежнему читается по ссылке на эпик.
         FeatureInterviewBrief.Read(epic, _tasks, null)!.Text.Should().Be("УНИКАЛЬНЫЙ-БРИФ-ТЕКСТ");
     }
+
+    // ─── S-IV · I5: явный выбор человека при подтверждении замораживается ───────────────────
+
+    // Эпик БЕЗ подтверждённого маршрута: подтверждение с явным выбором человека — единственный
+    // писатель маршрута (ConfirmWorkflow), маршрут до этого не записан.
+    private TaskItem MkEpicNoRoute()
+    {
+        var epic = _tasks.Create(null, Owner, new CreateTaskRequest(
+            Title: "Фича " + Guid.NewGuid().ToString("N")[..8],
+            Role: TaskRoles.Feature, SourceSessionId: KeyChat, CreatedByHuman: false));
+        return _tasks.GetById(epic.Id)!;
+    }
+
+    [Fact]
+    public void Подтверждение_ЯвныйВыборЧеловека_Замораживается()
+    {
+        // I5 (разрез d605d245 §1.2/§3.5): модель предлагала пропустить интервью, человек при
+        // подтверждении явно выбрал «on» — выбор замораживается в RouteStage; модель
+        // (авто-подтверждение) и рантайм (пропуск) его не перебивают.
+        var epic = MkEpicNoRoute();
+        // Модель предлагала пропуск интервью (optional-этап) — это только предложение.
+        _tasks.SetWorkflowProposal(epic.Id, new WorkflowProposal
+        {
+            TemplateId = "test",
+            Skipped = ["interview"],
+            StageReasons = new(StringComparer.Ordinal) { ["interview"] = "запрос однозначен" },
+        });
+        // Человек явно выбрал «on» и подтвердил: interview-этап в маршруте, Presence=on,
+        // ничего не снято (skipped=[]) — решение модели не наследуется.
+        var confirmed = _tasks.ConfirmWorkflow(epic.Id, new FeatureWorkflow
+        {
+            TemplateId = "test",
+            Scope = "global",
+            Stages =
+            [
+                new RouteStage { Id = "interview", Role = TaskRoles.Interview, Presence = WorkflowStagePresence.On },
+                new RouteStage { Id = "plan", Role = TaskRoles.Plan, After = ["interview"] },
+            ],
+            Skipped = [],
+            ConfirmedVersion = 1,
+            ConfirmedAt = DateTime.UtcNow,
+        }, onlyIfUnconfirmed: false, source: WorkflowConfirmationSources.Human);
+
+        // Выбор замораживается в RouteStage: Presence=on.
+        confirmed!.Workflow!.Stages.Single(s => s.Role == TaskRoles.Interview)
+            .Presence.Should().Be(WorkflowStagePresence.On, "явный выбор человека заморожен в RouteStage");
+        confirmed.Workflow.Skipped.Should().BeEmpty("явный выбор человека — ничего не снято");
+
+        // Модель не перебивает: авто-подтверждение (onlyIfUnconfirmed) — маршрут уже подтверждён.
+        _tasks.ConfirmWorkflow(epic.Id, new FeatureWorkflow
+        {
+            TemplateId = "test",
+            Scope = "global",
+            Stages = [new RouteStage { Id = "plan", Role = TaskRoles.Plan }],
+            Skipped = ["interview"],
+            ConfirmedVersion = 1,
+            ConfirmedAt = DateTime.UtcNow,
+        }, onlyIfUnconfirmed: true).Should().BeNull("маршрут модели не перебивает выбор человека");
+
+        // Рантайм не перебивает: этап интервью on — пропуск отклоняется, замороженный маршрут цел.
+        _tasks.RecordInterviewStart(epic.Id, "interview");
+        FluentActions.Invoking(() => _tasks.RecordInterviewBrief(epic.Id, "",
+            InterviewBriefOutcomes.Skipped, "запрос однозначен"))
+            .Should().Throw<InvalidOperationException>();
+        _tasks.GetById(epic.Id)!.Workflow!.Stages.Single(s => s.Role == TaskRoles.Interview)
+            .Presence.Should().Be(WorkflowStagePresence.On, "отказ рантайма не тронул замороженный маршрут");
+    }
+
+    // ─── S-IV · конкурентность: два завершения — одна версия брифа ─────────────────────────
+
+    [Fact]
+    public void Бриф_ДваЗавершения_ОднаВерсия()
+    {
+        // Два параллельных tasks_complete из ключевого чата (путь Update) — одна версия брифа.
+        // Замок RecordInterviewBrief сериализует запись: второе завершение видит Done и не
+        // перезаписывает (идемпотентность по маркеру interview-задачи).
+        var epic = MkEpic(WorkflowStagePresence.Optional);
+        var task = _tasks.RecordInterviewStart(epic.Id, "interview");
+
+        var barrier = new Barrier(2);
+        Exception? ex1 = null, ex2 = null;
+        var t1 = new Thread(() =>
+        {
+            try { barrier.SignalAndWait(); _tasks.Update(task.Id,
+                new UpdateTaskRequest(Status: TaskItemStatus.Done, ResultMarkdown: "бриф-1"),
+                callerSessionId: KeyChat); }
+            catch (Exception e) { ex1 = e; }
+        }) { IsBackground = true };
+        var t2 = new Thread(() =>
+        {
+            try { barrier.SignalAndWait(); _tasks.Update(task.Id,
+                new UpdateTaskRequest(Status: TaskItemStatus.Done, ResultMarkdown: "бриф-2"),
+                callerSessionId: KeyChat); }
+            catch (Exception e) { ex2 = e; }
+        }) { IsBackground = true };
+        t1.Start(); t2.Start();
+        t1.Join(30_000); t2.Join(30_000);
+
+        ex1.Should().BeNull("первое завершение не упало");
+        ex2.Should().BeNull("второе завершение не упало (идемпотентный повтор)");
+        var final = _tasks.GetById(task.Id)!;
+        final.Status.Should().Be(TaskItemStatus.Done);
+        final.ResultVersion.Should().Be(1, "два завершения — одна версия брифа");
+        final.ResultMarkdown.Should().Match(m => m == "бриф-1" || m == "бриф-2",
+            "записан бриф-победитель, второе завершение его не перезаписало");
+    }
 }

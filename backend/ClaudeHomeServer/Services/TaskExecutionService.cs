@@ -118,6 +118,9 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _leakAttempts = new();
     // Шов продолжения старта фичи (B3): null — продолжение не будется (тесты без шва).
     private readonly Composition.FeatureStartContinuationService? _featureContinuation;
+    // Стор записей старта фичи (S-IV, I6): вводная старта — фолбэк брифа интервью в постановке
+    // cut/design/plan. null — стора нет (тесты без него): при skipped/отсутствии брифа блок не едет.
+    private readonly FeatureStartStore? _featureStarts;
     // Сколько чат-исполнитель должен молчать, чтобы страховка сочла задачу брошенной
     // (Tasks:ExecutorStaleMinutes, дефолт 15). Тем же порогом меряется и второй шаг —
     // молчание ПОСЛЕ напоминания.
@@ -155,8 +158,13 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         ReviewTreePool? reviewTrees = null,
         // Продолжение старта фичи (B3): при снятии паузы будится тот же диспетчер продолжения,
         // что и по событию маршрута. null — шва нет (тесты без неё): поведение прежнее.
-        Composition.FeatureStartContinuationService? featureContinuation = null)
+        Composition.FeatureStartContinuationService? featureContinuation = null,
+        // Стор записей старта фичи (S-IV, I6): фолбэк брифа интервью на вводную старта
+        // (FeatureInterviewBrief.Read). null — стора нет (тесты без него): при skipped
+        // брифа не будет, постановка без блока.
+        FeatureStartStore? featureStarts = null)
     {
+        _featureStarts = featureStarts;
         _featureContinuation = featureContinuation;
         _deviceGate = deviceGate;
         _reviewTrees = reviewTrees;
@@ -261,6 +269,15 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
     // тут бессмысленна — она упрётся в то же офлайн-устройство ещё на сутки.
     public Func<TaskItem, string, Task>? TeamTaskNotLaunched { get; set; }
 
+    // S-IV (разрез d605d245 §1.1/§1.5): interview-задачу исполнитель не запускает — её пишет
+    // только сервер (RecordInterviewStart/Brief), а интервью ведёт ключевой чат фичи и закрывает
+    // задачу брифом через tasks_complete. Единственный текст отказа — здесь; зовётся на обоих
+    // входах ExecuteAsync (до claim'а) и ExecuteClaimedAsync (повтор после claim'а).
+    internal static string? InterviewLaunchRefusal(TaskItem task) =>
+        task.Role == TaskRoles.Interview
+            ? "Интервью ведёт ключевой чат фичи: interview-задача исполнителем не запускается"
+            : null;
+
     /// <summary>
     /// Запуск выполнения задачи Claude-ом: отдельная сессия в проекте задачи
     /// (личная — чат вне проекта) в режиме acceptEdits, первым сообщением — постановка.
@@ -295,6 +312,12 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         // пересчётом гейта (W4-HOLD-I).
         if (_tasks.FeatureHoldRefusal(task) is { } holdRefusal)
             throw new FeatureHoldException(holdRefusal);
+        // S-IV (разрез d605d245 §1.5): interview-задачу исполнитель не запускает — интервью
+        // ведёт ключевой чат фичи, закрывается tasks_complete → RecordInterviewBrief. Отказ
+        // до claim'а и до подъёма процесса (вход 1 из двух; повтор после claim — в
+        // ExecuteClaimedAsync). Текст гейта — InterviewLaunchRefusal.
+        if (InterviewLaunchRefusal(task) is { } interviewRefusal)
+            throw new InvalidOperationException(interviewRefusal);
         // Гейты маршрута фичи (B3): маршрут не подтверждён / у узла слияния не завершён
         // предшественник. Эпик и состояния предшественников читаются в момент гейта, а не из
         // снимка на входе (TaskManager.FeatureRouteLaunchRefusal). Здесь сходятся оба входа
@@ -344,6 +367,11 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         // «не запущена» для доказательства мало).
         if (_tasks.FeatureHoldRefusal(task) is { } holdRefusal)
             throw new FeatureHoldException(holdRefusal);
+        // Повтор гейта interview после claim'а (S-IV): тот же приём, что у паузы и маршрута —
+        // роль не меняется между входами, но повтор держит инвариант «отказ до подъёма процесса»
+        // и на второй двери.
+        if (InterviewLaunchRefusal(task) is { } interviewRefusal)
+            throw new InvalidOperationException(interviewRefusal);
         // Повтор гейта маршрута после claim'а: подтверждение/закрытие предшественника между
         // первой проверкой и стартом видно сразу, ложного пропуска нет (тот же приём, что у паузы)
         if (_tasks.FeatureRouteLaunchRefusal(task) is { } routeRefusal)
@@ -465,8 +493,11 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         }
         await _broadcaster.ToTaskBoard(task.OwnerId, updated.ProjectId, new TaskChangedMessage("updated", updated));
 
+        // Бриф интервью (S-IV, I6): cut/design/plan получают его по ссылке на эпик — рядом
+        // со слепком этапа; для прочих ролей и легаси-фич без брифа блок не едет.
         var prompt = BuildPrompt(updated, persona, ResolveTierAliases(task.OwnerId),
-            ResolveCategoryProfilesPath(task), ResolveRulesTemplate(session.Id, task.OwnerId));
+            ResolveCategoryProfilesPath(task), ResolveRulesTemplate(session.Id, task.OwnerId),
+            BuildInterviewBriefText(updated, _tasks, _featureStarts));
         if (reviewLease is not null)
             prompt += BuildReviewTreeSection(reviewLease);
         if (detachedTree is not null)
@@ -726,11 +757,11 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
     // без персоны — прежний формат (обратная совместимость).
     internal static string BuildPrompt(TaskItem task, Persona? persona = null,
         ModelTierAliases? aliases = null, string? categoryProfilesPath = null,
-        string? rulesTemplate = null)
+        string? rulesTemplate = null, string? interviewBrief = null)
     {
         if (persona is not null)
             return ToLf(BuildPersonaPrompt(task, aliases ?? ModelTierAliases.None, categoryProfilesPath,
-                rulesTemplate));
+                rulesTemplate, interviewBrief));
 
         var sb = new StringBuilder();
         sb.AppendLine($"Выполни задачу из трекера (id задачи: {task.Id}).");
@@ -771,6 +802,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
                       "chats_report_up тому, кто её поставил (blocker: true — работа встала).");
         AppendPregateRule(sb, task);
         AppendStageSection(sb, task);
+        AppendInterviewBriefSection(sb, interviewBrief);
         return ToLf(sb.ToString());
     }
 
@@ -799,7 +831,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
     // Секция КОНТЕКСТ идёт последней: блок заметок (BuildNotesContextAsync)
     // дописывается после и попадает в неё же.
     private static string BuildPersonaPrompt(TaskItem task, ModelTierAliases aliases,
-        string? categoryProfilesPath = null, string? rulesTemplate = null)
+        string? categoryProfilesPath = null, string? rulesTemplate = null, string? interviewBrief = null)
     {
         var sb = new StringBuilder();
         sb.AppendLine("## ЗАДАЧА");
@@ -821,6 +853,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             sb.AppendLine(RenderRulesTemplate(template, aliases, categoryProfilesPath));
             AppendPregateRule(sb, task);
             AppendStageSection(sb, task);
+            AppendInterviewBriefSection(sb, interviewBrief);
             AppendContextSection(sb, task);
             return sb.ToString();
         }
@@ -893,6 +926,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             sb.AppendLine($"Профили категорий (какой уровень и как формулировать) — `{categoryProfilesPath}`.");
         AppendPregateRule(sb, task);
         AppendStageSection(sb, task);
+        AppendInterviewBriefSection(sb, interviewBrief);
         AppendContextSection(sb, task);
         return sb.ToString();
     }
@@ -912,6 +946,32 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         sb.AppendLine(StagePriorityLine);
         sb.AppendLine();
         sb.AppendLine(stagePrompt.Trim());
+    }
+
+    // Секция «Бриф интервью» (S-IV, I6, разрез d605d245 §1.4): рядом со слепком этапа. Текст
+    // готовит вызывающий (BuildInterviewBriefText → FeatureInterviewBrief.Read); null/пусто —
+    // блок не добавляется (брифа нет: легаси-фича, нет вводной старта, роль вне списка).
+    // Блок только ДОБАВЛЯЕТСЯ к постановке: ПРАВИЛА/ЭТАП не тронуты ни байтом (тот же принцип,
+    // что у секции ЭТАП).
+    private static void AppendInterviewBriefSection(StringBuilder sb, string? interviewBrief)
+    {
+        if (string.IsNullOrWhiteSpace(interviewBrief)) return;
+        sb.AppendLine();
+        sb.AppendLine("## Бриф интервью");
+        sb.AppendLine();
+        sb.AppendLine(interviewBrief.Trim());
+    }
+
+    // Текст брифа интервью для постановки исполнителя cut/design/plan (S-IV, I6): читается по
+    // ссылке на эпик (FeatureInterviewBrief.Read — последний Done-артефакт interview, при
+    // skipped/отсутствии — вводная старта с пометкой), в задачу НЕ копируется (второй точки
+    // правды нет). null — брифа нет или роль вне списка: блок в постановку не едет.
+    internal static string? BuildInterviewBriefText(TaskItem task, TaskManager tasks, FeatureStartStore? starts)
+    {
+        if (task.Role is not (TaskRoles.Cut or TaskRoles.Design or TaskRoles.Plan)) return null;
+        if (task.FeatureId is not { } featureId) return null;
+        if (tasks.GetById(featureId) is not { } epic) return null;
+        return FeatureInterviewBrief.Read(epic, tasks, starts)?.Text;
     }
 
     // Подстановка плейсхолдеров шаблона. Пустое значение убирает СТРОКУ целиком: иначе

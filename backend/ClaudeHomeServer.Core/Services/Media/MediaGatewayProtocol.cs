@@ -27,10 +27,29 @@ public static class MediaGatewayProtocol
     public const string KindPersonaAvatar = "persona-avatar";
     public const string KindImageEditor = ImagePlaceKeys.ImageEditor;
 
+    // Типы моделей заявки (§Д2): разрешённые типы живут на ключе инсталляции. v1 исполняет
+    // только изображения; video и audio зарезервированы — поле в заявке есть, шлюз отвечает
+    // 400 («тип не разрешён для ключа», если выключен; «зарезервирован», если включён)
+    public const string MediaTypeImage = "image";
+    public const string MediaTypeVideo = "video";
+    public const string MediaTypeAudio = "audio";
+
+    // Разбор типа заявки: null/пусто — изображение (умолчание v1); незнакомое значение — отказ
+    public static bool TryParseMediaType(string? value, out string type)
+    {
+        type = string.IsNullOrWhiteSpace(value) ? MediaTypeImage : value.Trim().ToLowerInvariant();
+        return type is MediaTypeImage or MediaTypeVideo or MediaTypeAudio;
+    }
+
     // Операции — строковые имена LocalImageOp (по-английски, wire-формат протокола)
     public const string OpGenerate = "generate";
     public const string OpEdit = "edit";
     public const string OpFaceDetail = "faceDetail";
+
+    // Статус GET /v1/health: готовность ДВИЖКА, а не связи — админ-проверка связи
+    // разводит эти два факта (POST api/admin/local-media/check)
+    public const string HealthOk = "ok";
+    public const string HealthUnavailable = "unavailable";
 
     // Состояния задачи в ответе опроса — строковые имена LocalImageState
     public const string StateQueued = "queued";
@@ -114,7 +133,9 @@ public sealed record MediaGatewayQueueSnapshot(
 // («1:1», «16:9» …), null — по холсту или 1:1. Маски — те же, что у шва (Erase/Keep/Veil,
 // только Edit). FaceReferences — фото эталона персонажа (узел сходства графа правки);
 // в энкодер модели не идут. Width/Height — размер холста в пикселях, null — по Aspect.
-// Model — id из LocalImageModels, null — Qwen «качественно»; Kind — место применения
+// Model — id из LocalImageModels, null — Qwen «качественно»; Kind — место применения.
+// MediaType — тип модели заявки (§Д2): null — image; video/audio зарезервированы под
+// будущие ручки — сейчас шлюз их отвергает, а ключ может их не разрешать
 public sealed record MediaGatewayJobSubmitRequest(
     string Op,
     string Prompt,
@@ -129,7 +150,8 @@ public sealed record MediaGatewayJobSubmitRequest(
     int? Height = null,
     IReadOnlyList<byte[]>? FaceReferences = null,
     string? Model = null,
-    string Kind = MediaGatewayProtocol.KindImageEditor);
+    string Kind = MediaGatewayProtocol.KindImageEditor,
+    string? MediaType = null);
 
 // POST /v1/jobs — ответ постановки: id задачи ШЛЮЗА (не prompt_id ComfyUI)
 public sealed record MediaGatewayJobSubmitResponse(string Id);

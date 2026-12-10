@@ -394,11 +394,30 @@ public class SelectelLocalTemplateTests
 
     private const string SiteProviderKey = "opencode";
 
+    // Формат ключа внешнего фасада `/ext/llm` (Р60): ccsk_<id:8 base32>_<32 байта base64url = 43>
+    // — ровно так, как его разбирает ExternalKeyStore.TryParseKey (эталон — KeyFormat в
+    // ExternalKeyStoreTests). Сторож площадки обязан узнавать ключ по САМОМУ формату, а не по
+    // соседнему слову «MediaKey»: иначе реальный ключ /ext/llm, вписанный в README или шаблон,
+    // проходил бы мимо защиты. Маска `ccsk_…` (без тела) под регулярку не попадает — документация
+    // про формат остаётся зелёной.
+    private static readonly Regex SiteKeyFormat = new(@"ccsk_[a-z2-7]{8}_[A-Za-z0-9_-]{43}");
+
+    // Сторож ключа площадки /ext/llm смотрит ВСЕ файлы каталога deploy/selectel рекурсивно:
+    // фильтра по расширению нет. Каталог маленький и текстовый, поэтому любой новый файл —
+    // Caddyfile без расширения, freellm-web.caddy, README.MD, .env-образец — автоматически под
+    // охраной. Так класс дыры «ключ в новом файле прошёл мимо сторожа» закрыт навсегда, а не
+    // перечнем расширений, который снова пришлось бы расширять.
+    // Файл читается как текст без исключений: невалидный UTF-8 декодируется заменой (U+FFFD),
+    // поэтому случайный бинарник сторож не роняет — и исключать его из охвата не приходится.
+    private static string ReadAllTextLenient(string file) =>
+        System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(file));
+
     // К10 (ADR-044): площадка — клиент медиа-шлюза, а не шлюз. Рубильник стороны-шлюза и свой ComfyUI
     // выключены, админ площадки не видит чужой контент, а ключа инсталляции нет нигде в каталоге:
     // он живёт только в data/local-media-provider-secret.json на ВМ. Мутации: включить
-    // MediaGateway:Enabled, вписать в секцию поле Key, вернуть AdminForeignContent=true или
-    // вписать в README заголовок «MediaKey <секрет>» — тест обязан покраснеть.
+    // MediaGateway:Enabled, вписать в секцию поле Key, вернуть AdminForeignContent=true,
+    // вписать в README заголовок «MediaKey <секрет>» или ключ формата ccsk_<id8>_<43> —
+    // тест обязан покраснеть.
     [Fact]
     public void МедиаШлюз_ПлощадкаКлиентБезКлючаВШаблоне()
     {
@@ -418,8 +437,15 @@ public class SelectelLocalTemplateTests
 
         var dir = Path.GetDirectoryName(TestRepoFiles.RepoFile(TemplateRelPath))!;
         foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
-            Regex.IsMatch(File.ReadAllText(file), @"MediaKey\s+[A-Za-z0-9_-]{20,}")
+            Regex.IsMatch(ReadAllTextLenient(file), @"MediaKey\s+[A-Za-z0-9_-]{20,}")
                 .Should().BeFalse($"в {Path.GetFileName(file)} не должно быть ключа медиа-шлюза");
+
+        // Ключ площадки /ext/llm ищется по формату во ВСЕХ файлах каталога — см.
+        // ReadAllTextLenient. Мутации: вписать ключ-заглушку нужной длины в freellm-web.caddy
+        // или в README.MD — тест обязан покраснеть; маска `ccsk_…` остаётся зелёной.
+        foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+            SiteKeyFormat.IsMatch(ReadAllTextLenient(file))
+                .Should().BeFalse($"в {Path.GetFileName(file)} не должно быть ключа площадки /ext/llm");
     }
 
     // К13: gatewayUrl — база ручек шлюза с префиксом /api/media-gw, а не голый хост: клиент сам

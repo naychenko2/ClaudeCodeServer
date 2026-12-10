@@ -2229,6 +2229,21 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         // восстанавливать нечего. Чтение снимка выше — фиксация условия крючка, не запись.
     }
 
+    // Снимок вычисленной стадии и волны штаб-чата для wire-сериализации
+    // (SessionJsonConverter.WriteTeamStage). Вычисление остаётся в ядре: единый читатель
+    // TeamStageReader (ADR-043 §2) зовётся отсюда под теми же швами (_teamHistory/_teamRunState/
+    // _tasks), что у всех прочих точек чтения стадии. Конвертер — root-тип и в вертикаль
+    // Services.Team напрямую не ходит (сторож границ корня RootSubsystemBoundaryTests); новых
+    // швов штаба не заведено (ADR-043 I7) — вычисление вынесено за метод фасада, который
+    // конвертер и так резолвит. Стадия не хранится (I5): снимок считается из фазы и сырых
+    // фактов в момент сериализации, в полях сессии не кэшируется.
+    internal TeamStageWireSnapshot ReadTeamStageWireSnapshot(string sessionId, SessionTeamImplement team)
+    {
+        var stage = TeamStageReader.Read(sessionId, team, _teamHistory, _teamRunState, _tasks, _log);
+        var wave = TeamStageReader.ReadWave(sessionId, team, _tasks);
+        return new TeamStageWireSnapshot(stage.ToWireToken(), wave.WaveNumber, wave.PlannedWaves);
+    }
+
     // Конец хода штаба (Э4 + Э5): тело переехало в TeamTurnCompletionService (волна Ж) —
     // разбор маркеров координатора, гард молчаливого тупика, обработка проверки — всё это
     // собственное дело штабного цикла, и вертикаль владеет единым тестом, чтобы не плодить
@@ -2636,6 +2651,18 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     public void MarkDiscussionTurn(string sessionId, int turnSeq, string text)
         => _teamTurnCompletion.OnHumanTurnAccepted(sessionId, turnSeq, text);
 
+    // Читальная сторона метки хода-обсуждения (D1, дефект fc57b013): TurnCompletion спрашивает
+    // её на терминале хода, чтобы решить, класть ли план в LastTeamTurnEnds чату без штаба —
+    // исход обсуждения ждут в любом чате, а текст хода несёт только план.
+    bool ITeamNotifier.IsDiscussionTurn(string sessionId, int turnSeq)
+        => _teamTurnCompletion.IsDiscussionTurn(sessionId, turnSeq);
+
+    // Явная метка хода-обсуждения (D1, FINAL-3, дефект fc57b013): ход-решение кнопки
+    // «Завести фичу» в чате без штаба. Точку доставки метки ставит TurnIntake.SendDirectAsync
+    // (шва ITeamTurnIntake.discussionTurn) — здесь только переадресация вертикали.
+    void ITeamNotifier.MarkDiscussionTurn(string sessionId, int turnSeq)
+        => _teamTurnCompletion.MarkDiscussionTurn(sessionId, turnSeq);
+
     Task ITeamNotifier.OnAskQuestionStabAsync(string sessionId)
         => OnAskQuestionStabAsync(sessionId);
 
@@ -2761,10 +2788,11 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     // Шов штаба (S3-7, аддендум §1): реализует ядро приёма; здесь — однострочная
     // переадресация на него (нужна upcast'у TeamWaveService, код Services/Team не меняется).
     Task<bool> ITeamTurnIntake.SendOrEnqueueAsync(string sessionId, string text,
-        string? senderPersonaId, bool silent, bool suppressTasksExecute, string? staffNote, string? senderUserId)
+        string? senderPersonaId, bool silent, bool suppressTasksExecute, string? staffNote, string? senderUserId,
+        bool discussionTurn)
         => _intake.SendOrEnqueueAsync(sessionId, text, senderPersonaId,
             silent: silent, suppressTasksExecute: suppressTasksExecute, staffNote: staffNote,
-            senderUserId: senderUserId);
+            senderUserId: senderUserId, discussionTurn: discussionTurn);
 
     void ITeamTurnIntake.InterruptTurn(string sessionId) => _intake.InterruptTurn(sessionId);
 

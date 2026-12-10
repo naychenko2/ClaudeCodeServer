@@ -1290,6 +1290,53 @@ describe('useSession: докачка истории по курсору (пер�
     expect(chat.render().items.some(it => it.kind === 'permission_request' && it.requestId === 'perm-3')).toBe(true);
     chat.unmount();
   });
+
+  // Дефект «карточка маршрута появляется снова после каждого доклада исполнителя»: окно
+  // последних записей (W3 A2) не содержит СТАРУЮ карточку закономерно — она в ранней
+  // части истории. Перенос её в конец ленты при подмене (adoptServerHistory без учёта
+  // оконности) возвращал фантомную копию после каждого доклада: штаб реагирует на доклад,
+  // история перезагружается, подмена окном — и карточка «оживает» в конце ленты. Повтор
+  // запускает плоский ответ истории (старая запись офлайн-кэша или старый сервер): курсор
+  // снят, лента с карточкой живёт дальше; следующий начальный кадр — окно последних записей
+  // без карточки — подменяет ленту, и перенос плодит фантом. Карточка живёт в истории один
+  // раз; в ленте она появляется, только когда окно до неё доходит.
+  it('оконная подмена не возвращает фантомную карточку маршрута после доклада', async () => {
+    const { normalizeHistory } = await import('../../lib/chatReducer');
+    const sid = nextSid();
+    const wfCard: Rec = {
+      kind: 'feature_workflow_confirmed', featureId: 'f1', projectId: 'p1', featureTitle: 'Ф',
+      templateId: 't', templateName: 'Полный цикл', skipped: [], confirmationSource: 'model', timestamp: 2,
+    };
+    // Короткая история с карточкой: чат открыт в момент выбора маршрута — карточка в ленте
+    let server: Rec[] = [wfCard, ...DONE_TURN];
+    m.getHistoryTail.mockImplementation(async (_s, q) => serverTail(server, q));
+    const chat = await reopen(null, sid);
+    expect(chat.render().items.some(it => it.kind === 'feature_workflow_confirmed')).toBe(true);
+
+    // Плоский ответ истории (запись офлайн-кэша до обновления клиента): курсор снят,
+    // лента не подменена (история не новее) — живая лента с карточкой живёт дальше
+    m.getHistoryTail.mockResolvedValue([wfCard, ...DONE_TURN]);
+    emitStatus(sid, 'active');
+    await flush();
+    expect(chat.render().items.some(it => it.kind === 'feature_workflow_confirmed')).toBe(true);
+
+    // Чат вырос за окно, сервер снова в оконном конверте: следующая загрузка — начальный
+    // кадр (окно последних 100 записей), карточки в нём нет
+    server = [wfCard, user('первый'), text('ответ 1'), result(),
+      ...Array.from({ length: 30 }, (_, i) => doneTurn(i + 1)).flat(),
+      user('второй'), text('делаю')];
+    m.getHistoryTail.mockImplementation(async (_s, q) => serverTail(server, q));
+    emitStatus(sid, 'active');
+    await flush();
+
+    // Подмена окном: фантомная копия карточки в конец ленты не возвращается
+    const items = chat.render().items;
+    expect(items.some(it => it.kind === 'feature_workflow_confirmed')).toBe(false);
+    expect(items).toEqual(normalizeHistory(server.slice(26)));
+    // Карточка не потеряна: она в ранней части, догрузится «Показать ранее»
+    expect(chat.render().earlierRequestable).toBe(true);
+    chat.unmount();
+  });
 });
 
 // W3 A3: серверная докачка ранней страницы. Начальный кадр длинного чата — окно с лимитом

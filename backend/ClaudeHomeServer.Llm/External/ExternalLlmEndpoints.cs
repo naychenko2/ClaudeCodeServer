@@ -148,7 +148,7 @@ public static class ExternalLlmEndpoints
             return;
         }
 
-        NormalizeBody(obj, engine.MaxOutputTokens);
+        NormalizeBody(obj, engine.MaxOutputTokens, protocol);
 
         // OpenAI-стрим (разрез §3): фасад сам добавляет stream_options.include_usage=true —
         // иначе движок не отдаёт usage, и расход считается оценкой (байты потока / 4).
@@ -347,6 +347,8 @@ public static class ExternalLlmEndpoints
     }
 
     // Нормализация опасных параметров (разрез §1, «Опасные параметры»):
+    // - thinking (Anthropic-путь) — см. NormalizeThinking: поле удаляется, размышление
+    //   включается chat_template_kwargs.enable_thinking, max_tokens клампится потолком;
     // - n — только если поле есть (дефолт и так 1; дописывать n в тело Anthropic-запроса
     //   рискованно — роутер движка может не принять незнакомое поле);
     // - max_tokens и max_completion_tokens — два имени одного потолка (OpenAI переименовал):
@@ -360,8 +362,12 @@ public static class ExternalLlmEndpoints
     // - best_of и chat_template удаляются целиком: произвольный Jinja-шаблон от чужого
     //   клиента — вектор нагрузки на GPU. chat_template_kwargs оставляем (это переключатели,
     //   не шаблон).
-    private static void NormalizeBody(JsonObject obj, int maxOutputTokens)
+    private static void NormalizeBody(JsonObject obj, int maxOutputTokens, Protocol protocol)
     {
+        // Порядок: thinking → потолок → существующие клампы (они остаются последними).
+        // OpenAI-путь не трогаем: reasoning_effort и потолок там — отдельная документация.
+        if (protocol == Protocol.Anthropic)
+            NormalizeThinking(obj, maxOutputTokens);
         if (obj.ContainsKey("n")) obj["n"] = 1;
         foreach (var name in new[] { "max_tokens", "max_completion_tokens" })
         {
@@ -382,12 +388,75 @@ public static class ExternalLlmEndpoints
         obj.Remove("chat_template");
     }
 
+    // Нормализация размышления Anthropic-запроса (S2). Факты движка (прямые запросы
+    // 09.12.2026): стандартное thinking:{type:"enabled",budget_tokens:N} движок
+    // ИГНОРИРУЕТ (размышления нет, один text-блок), а валидатор бюджета на
+    // budget_tokens<1024 отдаёт 400 — поле удаляется из тела ВСЕГДА. Думать движок
+    // начинает только при chat_template_kwargs.enable_thinking=true.
+    // Потолок: при enable_thinking=true размышление и ответ делят один max_tokens;
+    // ответу гарантируется не меньше 1024 токенов за бюджетом, но не выше
+    // MaxOutputTokens (в бою 8192).
+    private static void NormalizeThinking(JsonObject obj, int maxOutputTokens)
+    {
+        // 1) Поле thinking удаляется всегда (и enabled, и disabled): движок его
+        //    не использует, а валидатор бюджета рождает 400. type/budget_tokens
+        //    читаются ДО удаления — пока узел ещё привязан к телу.
+        var thinking = obj["thinking"] as JsonObject;
+        var type = thinking?["type"] is JsonValue tv && tv.TryGetValue<string>(out var t) ? t : null;
+        var budget = thinking?["budget_tokens"] is JsonValue bv && TryReadNumber(bv, out var b) ? b : (double?)null;
+        obj.Remove("thinking");
+
+        // 2) Включаем размышление в chat_template_kwargs. Клиентское значение
+        //    enable_thinking не перетираем НИКОГДА — это его выбор.
+        if (type is "enabled" or "disabled")
+        {
+            if (obj["chat_template_kwargs"] is not JsonObject ctk)
+            {
+                obj.Remove("chat_template_kwargs");
+                obj["chat_template_kwargs"] = ctk = new JsonObject();
+            }
+            if (!ctk.ContainsKey("enable_thinking"))
+                ctk["enable_thinking"] = type == "enabled";
+        }
+
+        // Наши правки не оставляют chat_template_kwargs пустым: создав его, мы всегда
+        // дописываем enable_thinking. Клиентский {} не трогаем — это его тело, не наше.
+
+        // 3) Потолок — только при эффективном enable_thinking == true.
+        if (obj["chat_template_kwargs"] is not JsonObject kwargs
+            || kwargs["enable_thinking"] is not JsonValue ev
+            || !ev.TryGetValue<bool>(out var enabled) || !enabled)
+            return;
+
+        double? current = null;
+        string? currentName = null;
+        foreach (var name in new[] { "max_tokens", "max_completion_tokens" })
+            if (obj[name] is JsonValue v && TryReadNumber(v, out var tokens))
+            { current = tokens; currentName = name; break; }
+
+        if (current is null)
+        {
+            // Потолка нет вовсе — движок взял бы свой дефолт; даём полный потолок.
+            obj["max_tokens"] = maxOutputTokens;
+            return;
+        }
+        if (budget is double budgetValue)
+            // min(потолок, max(текущий, бюджет + 1024)): ответу гарантированы 1024
+            // токена за бюджетом размышления, но не выше потолка движка.
+            obj[currentName!] = (int)Math.Min(maxOutputTokens, Math.Max(current.Value, budgetValue + 1024));
+        // Бюджета нет — действует только правило «отсутствует → MaxOutputTokens».
+    }
+
     // Чтение ЛЮБОГО числового ввода JSON: целые — как long (99999999999 в int32 не лезет),
     // дробные — как double. Строка "50000" числом не считается — false.
+    // Ветка int — узлы, которые фасад сам дописал в тело (JsonValue<int> от
+    // obj[name] = потолок): TryGetValue<long> на них не срабатывает, и без этой
+    // ветки повторное чтение (кламп после NormalizeThinking) удалило бы поле.
     private static bool TryReadNumber(JsonValue v, out double value)
     {
         if (v.TryGetValue<long>(out var l)) { value = l; return true; }
         if (v.TryGetValue<double>(out var d)) { value = d; return true; }
+        if (v.TryGetValue<int>(out var i)) { value = i; return true; }
         value = 0;
         return false;
     }
@@ -463,17 +532,28 @@ public static class ExternalLlmEndpoints
                 // пишет остаток After сам (WriteQuotaRefusalAsync).
                 AddQuotaHeaders(ctx, key, check.Before, ledger.ResetTimes());
                 ctx.Response.StatusCode = (int)response.StatusCode;
+                var sse = response.Content.Headers.ContentType?.MediaType == "text/event-stream";
+                // Нестрим OpenAI (S4, доработка Content-Length): тело копится и переписывается
+                // через нестрим-хелпер ПЕРЕД записью клиенту, поэтому заголовки откладываются
+                // до сборки тела, а Content-Length выставляется по фактической длине тела
+                // (образец — LlmGatewayEndpoints.cs:206-209). Апстримский Content-Length не
+                // пробрасывается: переписанное тело длиннее исходного (проба ревью: 1253 → 1694),
+                // контракт заголовок/тело нарушался бы. Anthropic-нестрим не трогаем — байт в байт.
+                var bufferNonStream = !sse && protocol != Protocol.Anthropic;
                 foreach (var (name, values) in response.Headers.Concat(response.Content.Headers))
-                    if (!LlmGatewayEndpoints.DroppedResponseHeaders.Contains(name))
+                    if (!LlmGatewayEndpoints.DroppedResponseHeaders.Contains(name)
+                        && !(bufferNonStream && string.Equals(name, "Content-Length", StringComparison.OrdinalIgnoreCase)))
                         ctx.Response.Headers[name] = values.ToArray();
 
                 ctx.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
                 // Заголовки — клиенту сразу, не дожидаясь первого куска тела (тот же приём,
-                // что у шлюза: клиент ждёт их, чтобы начать разбор потока).
-                await ctx.Response.StartAsync(ctx.RequestAborted);
-                await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
-
-                var sse = response.Content.Headers.ContentType?.MediaType == "text/event-stream";
+                // что у шлюза: клиент ждёт их, чтобы начать разбор потока). Исключение — нестрим
+                // OpenAI: заголовки отложены до сборки тела (Content-Length выставляется ниже).
+                if (!bufferNonStream)
+                {
+                    await ctx.Response.StartAsync(ctx.RequestAborted);
+                    await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                }
                 // Наблюдатели учёта (разрез §3): Anthropic — SseUsageObserver (вход из
                 // message_start, выход из message_delta, оценка по дельтам через OnTokenCount);
                 // OpenAI — OpenAiSseUsageObserver (usage финального чанка).
@@ -498,10 +578,21 @@ public static class ExternalLlmEndpoints
                 OpenAiUsageChunkFilter? usageChunkFilter = null;
                 if (sse && suppressFinalUsageChunk)
                     usageChunkFilter = new OpenAiUsageChunkFilter();
+                // OpenAI-поток (S4): reasoning-фильтр (delta.reasoning → reasoning_content)
+                // создаётся ВСЕГДА — он не зависит от usage-фильтра: если клиент сам просил
+                // stream_options.include_usage, финальный чанк едет клиенту и usage-фильтр
+                // не включается, а нормализация размышления нужна всё равно. Экземпляр —
+                // на запрос: общих изменяемых полей нет (конкурентность S4).
+                OpenAiReasoningChunkFilter? reasoningFilter = null;
+                if (sse && protocol != Protocol.Anthropic)
+                    reasoningFilter = new OpenAiReasoningChunkFilter();
                 // Нестрим: копия ответа для разбора usage. Движок — свой vLLM (доверенный),
                 // но потолок памяти на запрос всё же есть: сверх UsageCopyCapBytes usage не
                 // разбирается, списывается оценка.
                 MemoryStream? copy = sse ? null : new MemoryStream();
+                // copyOverflow — потолок копирования превышен (fail-open):
+                // накопленное отдано как есть, дальше пишем потоково, как до правки.
+                var copyOverflow = false;
                 var streamBytes = 0L;
                 var aborted = false;
 
@@ -515,15 +606,45 @@ public static class ExternalLlmEndpoints
                         while ((read = await upstreamBody.ReadAsync(buffer, ctx.RequestAborted)) > 0)
                         {
                             // Клиенту — ПЕРВЫМИ (разрез §3): копия куска наблюдателю учёта
-                            // передаётся после записи клиенту, не раньше. При включённом
-                            // фильтре клиенту идёт не весь кусок, а то, что фильтр разрешил
-                            // (финальный чанк с usage отброшен); наблюдателю — исходные байты.
-                            if (usageChunkFilter is not null)
+                            // передаётся после записи клиенту, не раньше. Порядок на каждый
+                            // кусок (S4): reasoning-фильтр → usage-фильтр (если включён) →
+                            // запись клиенту. Наблюдателям учёта — ИСХОДНЫЕ байты куска:
+                            // счёт расхода нормализацией не меняется. Anthropic-поток
+                            // (оба фильтра null) проходит мимо цепочки — байт в байт,
+                            // без аллокаций, как раньше.
+                            if (sse && (reasoningFilter is not null || usageChunkFilter is not null))
                             {
-                                var toClient = usageChunkFilter.Feed(buffer.AsSpan(0, read));
+                                ReadOnlySpan<byte> toClient = buffer.AsSpan(0, read);
+                                if (reasoningFilter is not null)
+                                    toClient = reasoningFilter.Feed(toClient);
+                                if (usageChunkFilter is not null)
+                                    toClient = usageChunkFilter.Feed(toClient);
                                 if (toClient.Length > 0)
                                 {
-                                    await ctx.Response.Body.WriteAsync(toClient, ctx.RequestAborted);
+                                    await ctx.Response.Body.WriteAsync(toClient.ToArray(), ctx.RequestAborted);
+                                    await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                                }
+                            }
+                            else if (bufferNonStream && !copyOverflow)
+                            {
+                                if (copy!.Length + read <= UsageCopyCapBytes)
+                                {
+                                    // Копим: клиенту — после конца потока, переписанным тело.
+                                    copy.Write(buffer, 0, read);
+                                }
+                                else
+                                {
+                                    // Потолок превышен (fail-open, без исключений):
+                                    // накопленное — как есть, дальше потоково, как до правки.
+                                    copyOverflow = true;
+                                    // Заголовки нестрима OpenAI отложены до сборки тела, но тело
+                                    // не собирается (потолок): стартуем ответ перед первой записью.
+                                    // Content-Length не выставляется — уходит chunked.
+                                    if (!ctx.Response.HasStarted)
+                                        await ctx.Response.StartAsync(ctx.RequestAborted);
+                                    await ctx.Response.Body.WriteAsync(copy.ToArray(), ctx.RequestAborted);
+                                    await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                                    await ctx.Response.Body.WriteAsync(buffer.AsMemory(0, read), ctx.RequestAborted);
                                     await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
                                 }
                             }
@@ -543,7 +664,9 @@ public static class ExternalLlmEndpoints
                                 try { openai.Feed(buffer.AsSpan(0, read)); }
                                 catch (Exception ex) { log.LogDebug(ex, "Наблюдатель OpenAI упал — учёт по оценке"); openai = null; }
                             }
-                            if (copy is not null && copy.Length + read <= UsageCopyCapBytes)
+                            // Копия для разбора usage: нестрим OpenAI копится в своей ветке
+                            // выше (иначе двойная запись), Anthropic-нестрим — здесь.
+                            if (copy is not null && !bufferNonStream && copy.Length + read <= UsageCopyCapBytes)
                                 copy.Write(buffer, 0, read);
                         }
                     }
@@ -556,12 +679,44 @@ public static class ExternalLlmEndpoints
                     // Конец потока: хвост последнего события (если пустая строка не пришла)
                     // — клиенту, если это не отброшенный финальный чанк. При обрыве клиента
                     // не пишем: дописывать некому, исход и так уйдёт в оценку.
-                    if (usageChunkFilter is not null && !aborted)
+                    if (!aborted)
                     {
-                        var tail = usageChunkFilter.Flush();
-                        if (tail.Length > 0)
+                        if (sse)
                         {
-                            await ctx.Response.Body.WriteAsync(tail, ctx.RequestAborted);
+                            // Хвост reasoning-фильтра (S4) → в usage-фильтр (если он есть)
+                            // → клиенту; затем хвост usage-фильтра клиенту (как раньше).
+                            var tail = reasoningFilter?.Flush() ?? [];
+                            if (usageChunkFilter is not null && tail.Length > 0)
+                                tail = usageChunkFilter.Feed(tail);
+                            if (tail.Length > 0)
+                            {
+                                await ctx.Response.Body.WriteAsync(tail, ctx.RequestAborted);
+                                await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                            }
+                            if (usageChunkFilter is not null)
+                            {
+                                var usageTail = usageChunkFilter.Flush();
+                                if (usageTail.Length > 0)
+                                {
+                                    await ctx.Response.Body.WriteAsync(usageTail, ctx.RequestAborted);
+                                    await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                                }
+                            }
+                        }
+                        else if (bufferNonStream && !copyOverflow)
+                        {
+                            // Нестрим OpenAI (S4): накопленное тело переписывается через
+                            // нестрим-хелпер ПЕРЕД записью клиенту. Не JSON или reasoning
+                            // нет — тело уходит как есть (fail-open).
+                            var bytes = copy!.ToArray();
+                            if (OpenAiReasoningChunkFilter.TryRewriteNonStream(bytes, out var rewritten))
+                                bytes = rewritten;
+                            // Content-Length — по фактической длине тела: заголовки нестрима
+                            // OpenAI отложены до сборки тела (см. выше), ответ ещё не начат —
+                            // заголовок выставляется. Переписанное тело может отличаться от
+                            // апстримского, пробрасывать его длину нельзя (доработка S4).
+                            ctx.Response.ContentLength = bytes.Length;
+                            await ctx.Response.Body.WriteAsync(bytes, ctx.RequestAborted);
                             await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
                         }
                     }

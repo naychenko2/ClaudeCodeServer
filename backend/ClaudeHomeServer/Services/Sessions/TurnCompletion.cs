@@ -710,7 +710,15 @@ public sealed class TurnCompletion : ITurnMessageSink
             // При поднятом Stopping план штабу не кладём: разбор хода (HandleTeamTurnEndAsync)
             // планирует новую работу, а процессы уже гасятся. Подписчик turn/completed без плана
             // только пишет предупреждение; состояние штаба остаётся на диске как есть.
-            if (!_turnStarter.Value.IsStopping && msg is ResultMessage or ErrorMessage && entry.Info.TeamImplement is not null)
+            //
+            // Чат без штаба (D1, ADR-043 §1.6, дефект fc57b013) получает план только для
+            // хода-обсуждения: исход обсуждения ставят карточкой в ЛЮБОМ чате, а текст хода
+            // несёт именно план (шина turn/completed его не доставляет). Метку хода-обсуждения
+            // ставит хук приёма хода (ITeamNotifier.OnHumanTurnAccepted), читает этот шов —
+            // для прочих ходов не-штаба поведение прежнее: плана нет, подписчик выходит.
+            if (!_turnStarter.Value.IsStopping && msg is ResultMessage or ErrorMessage
+                && (entry.Info.TeamImplement is not null
+                    || _teamNotifier.Value.IsDiscussionTurn(sessionId, entry.LastTurnSeq)))
             {
                 // Этап 4 / шаг 1в: кладём план вызова HandleTeamTurnEndAsync в LastTeamTurnEnds.
                 // Подписчик turn/completed изымает план и асинхронно зовёт HandleTeamTurnEndAsync

@@ -156,7 +156,10 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // Ф1 (orchestrator-guard): задача и момент постановки хода-реакции на доклад задачи
         // фичи — доезжают до старта хода (NoteRunDelegation) для публикации события
         // turn/delegator-reaction на его конце. null — не ход-реакция.
-        string? reportTaskId = null, DateTime reportWindowStart = default)
+        string? reportTaskId = null, DateTime reportWindowStart = default,
+        // D1 (FINAL-3, дефект fc57b013): ход-решение «Завести фичу» в чате без штаба —
+        // метка обсуждения доезжает до точки доставки хода (SendDirectAsync).
+        bool discussionTurn = false)
     {
         if (!_sessions.TryGetValue(sessionId, out var entry))
             throw new InvalidOperationException("Сессия не найдена");
@@ -316,7 +319,8 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         var refusedBeforeAccept = await SendDirectAsync(sessionId, entry, text, attachedPaths, mode, systemDirective, auto,
             senderPersonaId, suppressTasksExecute, senderOrigin, senderChatName: senderChatName, senderConnectionId: senderConnectionId, staffNote: staffNote, cause: cause, agentDepth: agentDepth,
             senderUserId: senderUserId, queuedShown: queuedShown,
-            reportTaskId: reportTaskId, reportWindowStart: reportWindowStart);
+            reportTaskId: reportTaskId, reportWindowStart: reportWindowStart,
+            discussionTurn: discussionTurn);
         // Исход для клиента — про реплику, а не про ход: «refused» только там, где реплика не
         // дошла до live-рассылки (отказ сферы, отказ не-владельца детского чата) — её нет ни в
         // ленте, ни в истории, и оптимистичный баллон рисовать нечем. Всё, что дошло до
@@ -729,7 +733,10 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // Ф1 (orchestrator-guard): задача и момент постановки хода-реакции на доклад задачи
         // фичи — едут до NoteRunDelegation: без них ход-реакция на терминале не опознаётся
         // (публикация turn/delegator-reaction невозможна).
-        string? reportTaskId = null, DateTime reportWindowStart = default)
+        string? reportTaskId = null, DateTime reportWindowStart = default,
+        // D1 (FINAL-3, дефект fc57b013): ход-решение «Завести фичу» в чате без штаба —
+        // метка обсуждения ставится здесь же, точкой доставки: номер хода известен только ей.
+        bool discussionTurn = false)
     {
         // Общая точка доставки хода: сюда идут и три входа с отметкой, и разбор очереди отложенных
         // после рестарта (DrainRestoredPendingAsync → DeliverPendingAsync), которая отметки не ставила
@@ -1071,6 +1078,12 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // зовётся до старта хода — к концу хода метка гарантированно на месте.
             _teamNotifier.Value.OnHumanTurnAccepted(sessionId, acceptedTurnSeq, text);
         }
+        // D1 (FINAL-3, дефект fc57b013): ход-решение «Завести фичу» в чате без штаба —
+        // метка обсуждения ставится здесь же, точкой доставки: номер хода известен только ей.
+        // На своём конце ход пройдёт разбор исхода: фича не запущена — карточка
+        // DiscussionOutcome поднимется снова (критерий c2: обсуждение не кончается тихо).
+        else if (discussionTurn && !localVoice)
+            _teamNotifier.Value.MarkDiscussionTurn(sessionId, (int)entry.Process!.SubmittedTurnSeq + 1);
         // Диспетчеризация: локальный голосовой ход идёт мимо CLI (fire-and-forget — как
         // CLI-ветка, где SendMessageAsync лишь ставит ход в процесс; ответ приходит
         // событиями через OnMessageAsync). Реплика уже в аккумуляторе: её записал в начале
@@ -1513,7 +1526,11 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // Ф1 (orchestrator-guard): задача, по которой поднимался ход-реакция на доклад.
         // Едет в очередь (QueuedMessage.ReportTaskId) либо сразу в ход (NoteRunDelegation):
         // по нему на терминале хода публикуется turn/delegator-reaction.
-        string? reportTaskId = null)
+        string? reportTaskId = null,
+        // D1 (FINAL-3, дефект fc57b013): ход-решение «Завести фичу» в чате без штаба —
+        // метка обсуждения едет с сообщением (в очередь и в ход): на своём конце ход
+        // пройдёт разбор исхода (фича не запущена — карточка поднимется снова).
+        bool discussionTurn = false)
     {
         if (!_sessions.TryGetValue(sessionId, out var entry))
             throw new InvalidOperationException("Сессия не найдена");
@@ -1522,7 +1539,8 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         {
             await _pending.EnqueuePendingAsync(sessionId, entry, text, senderPersonaId, senderOrigin,
                 agentDepth: 0, silent, suppressTasksExecute, senderChatName: senderChatName, kind: kind,
-                staffNote: staffNote, senderUserId: senderUserId, reportTaskId: reportTaskId);
+                staffNote: staffNote, senderUserId: senderUserId, reportTaskId: reportTaskId,
+                discussionTurn: discussionTurn);
             return true;
         }
 
@@ -1534,7 +1552,8 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             senderOrigin: senderOrigin, senderChatName: senderChatName, senderConnectionId: null,
             staffNote: staffNote, cause: cause, agentDepth: 0,
             senderUserId: senderUserId, queuedShown: false,
-            reportTaskId: reportTaskId, reportWindowStart: DateTime.UtcNow);
+            reportTaskId: reportTaskId, reportWindowStart: DateTime.UtcNow,
+            discussionTurn: discussionTurn);
         return false;
     }
 
@@ -1551,10 +1570,11 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // однострочную переадресацию на эти тела (места new SessionManager и код Services/Team
     // не меняются).
     Task<bool> Team.ITeamTurnIntake.SendOrEnqueueAsync(string sessionId, string text,
-        string? senderPersonaId, bool silent, bool suppressTasksExecute, string? staffNote, string? senderUserId)
+        string? senderPersonaId, bool silent, bool suppressTasksExecute, string? staffNote, string? senderUserId,
+        bool discussionTurn)
         => SendOrEnqueueAsync(sessionId, text, senderPersonaId,
             silent: silent, suppressTasksExecute: suppressTasksExecute, staffNote: staffNote,
-            senderUserId: senderUserId);
+            senderUserId: senderUserId, discussionTurn: discussionTurn);
 
     // «Прервать ход» от штаба (карточка разрешения): тот же InterruptCore хоста процесса,
     // что и «Стоп» человека, но без отметки «остановлен пользователем».
@@ -1989,7 +2009,10 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                     senderOrigin: next.SenderOrigin, senderChatName: next.SenderChatName, senderConnectionId: null, staffNote: next.StaffNote,
                     cause: DeliveryCause.QueueAgent, agentDepth: next.AgentDepth,
                     senderUserId: next.SenderUserId, queuedShown: queuedShown,
-                    reportTaskId: next.ReportTaskId, reportWindowStart: next.EnqueuedAt);
+                    reportTaskId: next.ReportTaskId, reportWindowStart: next.EnqueuedAt,
+                    // D1 (FINAL-3, дефект fc57b013): метка обсуждения ход-решения едет из
+                    // очереди до точки доставки хода — номер хода там известен только ей.
+                    discussionTurn: next.DiscussionTurn);
             return true;
         }
         catch (Exception ex)

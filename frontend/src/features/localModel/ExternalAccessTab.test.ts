@@ -82,6 +82,27 @@ vi.mock('./api', async (importOriginal) => {
   };
 });
 
+// Блок «Ключи медиа» (Д3) при монтировании тянет список медиа-шлюза через lib/api:
+// застабиваем ручку, чтобы тест не ходил в настоящую сеть; карточка рисуется пустой.
+// Частичный мок (importOriginal): прочие экспорты api.ts остаются настоящими
+vi.mock('../../lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../lib/api')>();
+  return {
+    ...actual,
+    api: {
+      ...actual.api,
+      mediaGateway: {
+        ...actual.api.mediaGateway,
+        installations: () => Promise.resolve([]),
+      },
+      localMedia: {
+        ...actual.api.localMedia,
+        check: () => Promise.resolve({ ok: true, mode: 'gateway', gatewayUrl: '' }),
+      },
+    },
+  };
+});
+
 // Modal рендерится порталом в document.body; в тесте содержимое становится inline
 // (тот же приём, что в UserManagementModal.test.tsx:45 и Modal.test.ts): так события
 // модалки проходят через корневой контейнер и React их ловит.

@@ -1041,20 +1041,33 @@ describe('adoptServerHistory: карточка маршрута пережива
     // доехал. «Конец хода» не делает карточку зомби: бэкенд пишет её в историю до рассылки,
     // поэтому следующая загрузка её принесёт — до того момента карточка живая
     const server: ChatItem[] = [u('делай'), t('готово'), res()];
-    const out = adoptServerHistory(server, [u('делай'), card('f1')]);
+    const out = adoptServerHistory(server, [u('делай'), card('f1')], true);
     expect(out.slice(0, 3)).toEqual(server);
     expect(out.at(-1)).toMatchObject({ kind: 'feature_workflow_confirmed', featureId: 'f1' });
   });
 
+  // W3 A2: serverItems — окно последних записей, а не вся история. Отсутствие СТАРОЙ
+  // карточки в окне — норма (она в ранней части, догрузится «Показать ранее»): перенос
+  // её в конец ленты плодил бы фантомную копию при каждой подмене — дефект «карточка
+  // маршрута появляется снова после каждого доклада исполнителя»
+  it('оконная выборка (не вся история) не переносит карточку в конец ленты', () => {
+    const server: ChatItem[] = [u('делай'), t('готово'), res()];
+    const prev: ChatItem[] = [u('делай'), card('f1'), t('готово'), res()];
+    expect(adoptServerHistory(server, prev, false)).toBe(server);
+    // Та же пара с пометкой «вся история» — перенос работает (гонка снимка до записи)
+    expect(adoptServerHistory(server, prev, true).at(-1))
+      .toMatchObject({ kind: 'feature_workflow_confirmed', featureId: 'f1' });
+  });
+
   it('в истории уже есть та же карточка — второй не плодим (той же ссылкой)', () => {
     const server: ChatItem[] = [u('делай'), card('f1'), res()];
-    expect(adoptServerHistory(server, [u('делай'), card('f1')])).toBe(server);
+    expect(adoptServerHistory(server, [u('делай'), card('f1')], true)).toBe(server);
   });
 
   it('идущий ход: карточка переносится вместе с нерешённым permission_request, порядок prev сохранён', () => {
     const server: ChatItem[] = [u('делай'), t('работаю…')];
     const prev: ChatItem[] = [u('делай'), card('f1'), perm('r1')];
-    const out = adoptServerHistory(server, prev);
+    const out = adoptServerHistory(server, prev, true);
     expect(out.slice(2).map(i => i.kind)).toEqual(['feature_workflow_confirmed', 'permission_request']);
   });
 
@@ -1767,6 +1780,28 @@ describe('teamImplementSnapshot', () => {
   it('явный modeLocked с провода сильнее вычисленного из savedMode', () => {
     expect(teamImplementSnapshot(rest({ modeLocked: true, savedMode: null })).modeLocked).toBe(true);
     expect(teamImplementSnapshot(rest({ modeLocked: false, savedMode: 'auto' })).modeLocked).toBe(false);
+  });
+
+  // Фикс fc375297: бейдж при открытии чата показывал «ждёт задачу» вместо «интервью» —
+  // REST-снимок не нёс стадию, редьюсер подставлял фолбэк 'idle'. Бэкенд теперь дописывает
+  // вычисленную стадию и волну в узел teamImplement (SessionJsonConverter), снимок берёт их.
+  it('гидратация: стадия и волна берутся из REST-снимка, а не из фолбэка', () => {
+    const snap = teamImplementSnapshot(rest({ stage: 'interview', waveNumber: 0, plannedWaves: 0 }));
+    expect(snap.active).toBe(true);
+    expect(snap.stage).toBe('interview');
+    const wave = teamImplementSnapshot(rest({ stage: 'wave', waveNumber: 2, plannedWaves: 3 }));
+    expect(wave.stage).toBe('wave');
+    expect(wave.waveNumber).toBe(2);
+    expect(wave.plannedWaves).toBe(3);
+  });
+
+  it('фолбэк idle — только при отсутствии данных (старый бэкенд без стадии)', () => {
+    // Форма старого бэка: в узле teamImplement нет stage/waveNumber/plannedWaves
+    const { stage: _stage, waveNumber: _wave, plannedWaves: _planned, ...legacy } = rest();
+    const snap = teamImplementSnapshot(legacy as SessionTeamImplement);
+    expect(snap.stage).toBe('idle');
+    expect(snap.waveNumber).toBe(0);
+    expect(snap.plannedWaves).toBe(0);
   });
 });
 

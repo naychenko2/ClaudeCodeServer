@@ -295,6 +295,10 @@
     <None Include="Services\TestRuns\Fixtures\**" CopyToOutputDirectory="PreserveNewest" />
     <!-- Живые Prometheus-метрики vLLM (снят со стенда): тесты парсера/источника LocalStats. -->
     <None Include="Fixtures/LocalStats/**" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Фикстуры S3 фичи «локальные модели как внешний LLM-провайдер» (копия
+         External/Fixtures из ClaudeHomeServer.Llm.Tests): апстрим-заглушка
+         ExternalLlmReasoningTests отдаёт их клиенту через фасад. -->
+    <None Include="Http/Fixtures/**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- Динамический модуль-заглушка (сценарий Б): копируем собранный dll рядом с test-host

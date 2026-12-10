@@ -110,8 +110,7 @@ public sealed class InstallationStore
 
     /// <summary>
     /// Формат нового ключа (§Д2): mgw_&lt;id8&gt;_&lt;секрет&gt;. Метка mgw_&lt;id8&gt; видна
-    /// в списке и на диске, секрет — только в ответе на выпуск; 48 бит секрета в список
-    /// не утекают. Ключи старого формата — чистый base64url, у них метки нет.
+    /// в списке и на диске, секрет — только в ответе на выпуск; секрет в список не утекает (id — 32 бита, не секрет). Ключи старого формата — чистый base64url, у них метки нет.
     /// </summary>
     public const string KeyPrefixMarker = "mgw_";
 
@@ -254,6 +253,8 @@ public sealed class InstallationStore
             if (installation is null) return null;
 
             installation.Limits = limits;
+            // Кеш хранит копии со старыми лимитами — сбрасываем, чтобы Authenticate не отдал устаревшие
+            _authCache.Clear();
             Save();
             return Clone(installation);
         }

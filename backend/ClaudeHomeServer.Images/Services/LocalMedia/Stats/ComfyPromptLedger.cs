@@ -21,6 +21,10 @@ public sealed class ComfyPromptRecord
     public int? RunSeconds { get; internal set; }
     public DateTimeOffset? CompletedAt { get; internal set; }
 
+    // Замок порядка «started → finished» для журнала (MarkStarted/Complete)
+    internal object Gate { get; } = new();
+    internal bool IsFinished { get; set; }
+
     private int _startedMarked;
     // Пометка старта одним наблюдателем: Interlocked-метка — параллельные MarkStarted на одну
     // запись ставят StartedAt ровно один раз и пишут один Started в журнал
@@ -69,8 +73,15 @@ public sealed class ComfyPromptLedger(TimeProvider? time = null, ComfyRunHistory
     public void Register(string promptId, LocalJobOrigin? origin, int? etaSeconds, LocalRunDetails? details = null)
     {
         if (string.IsNullOrEmpty(promptId)) return;
-        if (origin is null && _recent.TryGetValue(promptId, out var recent) && recent.Origin is { } oldOrigin)
-            origin = oldOrigin;
+        // Origin восстанавливаем и из активных, и из кольца: повторная регистрация без origin
+        // для задачи шлюза не должна обойти гашение промпта ниже
+        if (origin is null)
+        {
+            if (_active.TryGetValue(promptId, out var active) && active.Origin is { } activeOrigin)
+                origin = activeOrigin;
+            else if (_recent.TryGetValue(promptId, out var recent) && recent.Origin is { } oldOrigin)
+                origin = oldOrigin;
+        }
         // Промпт площадки в реестр и журнал не пишется (ADR-044 §5): у задач шлюза
         // (Source = media-gateway) контент площадки у нас не хранится. Гасим здесь, одной
         // точкой, — для любого адаптера, пишущего в реестр (comfy-шов, адаптер шлюза, видео, звук);
@@ -98,8 +109,14 @@ public sealed class ComfyPromptLedger(TimeProvider? time = null, ComfyRunHistory
     public void MarkStarted(string promptId)
     {
         if (!_active.TryGetValue(promptId, out var record)) return;
-        if (record.TryMarkStarted(_time.GetUtcNow()))
-            _history?.Started(promptId, record.Origin);
+        // Под замком записи вместе с Complete: «started» не может лечь в журнал ПОСЛЕ «finished»
+        // (инвариант: started не позже finished). Запись уже завершена — старт задним числом не ставим
+        lock (record.Gate)
+        {
+            if (record.IsFinished) return;
+            if (record.TryMarkStarted(_time.GetUtcNow()))
+                _history?.Started(promptId, record.Origin);
+        }
     }
 
     // Перенос в кольцо завершённых; кольцо хранит записи не старше RecentWindow.
@@ -109,12 +126,16 @@ public sealed class ComfyPromptLedger(TimeProvider? time = null, ComfyRunHistory
     {
         if (_active.TryRemove(promptId, out var record))
         {
-            record.Outcome = NormalizeOutcome(outcome);
-            record.RunSeconds = runSeconds;
-            record.CompletedAt = _time.GetUtcNow();
-            _recent[promptId] = record;
+            lock (record.Gate)
+            {
+                record.Outcome = NormalizeOutcome(outcome);
+                record.RunSeconds = runSeconds;
+                record.CompletedAt = _time.GetUtcNow();
+                record.IsFinished = true;
+                _recent[promptId] = record;
+                _history?.Finished(promptId, record.Origin, record.Outcome, runSeconds, error);
+            }
             Prune();
-            _history?.Finished(promptId, record.Origin, record.Outcome, runSeconds, error);
         }
     }
 

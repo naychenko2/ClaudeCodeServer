@@ -76,6 +76,8 @@ public class LocalImageMediaAdapterGatewayPromptTests : IDisposable
         record!.Details.Should().NotBeNull();
         record.Details!.Model.Should().Be("qwen-image-2.1");
         record.Details.Prompt.Should().BeEmpty("промпт площадки в реестре не живёт (ADR-044 §5)");
+        record.Details.Params.Should().NotBeNull("гасится только промпт, параметры сохраняются");
+        record.Details.Params!.Count.Should().Be(1);
 
         // Журнал на диске: enqueued под prompt_id — поле prompt пустое
         EnqueuedPrompt(promptId, dir).Should().Be("", "промпт площадки в наш журнал не пишется (ADR-044 §5)");
@@ -100,6 +102,7 @@ public class LocalImageMediaAdapterGatewayPromptTests : IDisposable
 
         ledger.TryGet(promptId, out var record).Should().BeTrue();
         record!.Details!.Prompt.Should().Be(Prompt, "у остальных источников промпт не гасится");
+        record.Details.Params.Should().NotBeNull();
         EnqueuedPrompt(promptId, dir).Should().Be(Prompt, "правка не глушит промпт не-шлюзовых задач");
     }
 }

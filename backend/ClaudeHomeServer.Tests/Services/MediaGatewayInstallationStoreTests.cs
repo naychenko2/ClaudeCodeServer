@@ -216,4 +216,46 @@ public class MediaGatewayInstallationStoreTests : IDisposable
         reloaded.Limits.MaxRequestsPerMinute.Should().Be(42);
         reloaded.Limits.AllowedKinds.Should().Equal(InstallationLimits.KindImage, InstallationLimits.KindVideo);
     }
+
+    // allowedKinds: null в media-gateway.json — fail-closed: ни один тип не разрешён
+    [Fact]
+    public void ЯвныйNullВТипах_НеРазрешаетНиОдногоТипа()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(Path.Combine(_dir, InstallationStore.FileName), """
+            [
+              {
+                "id": "nul-1",
+                "name": "стенд",
+                "keyHash": "abc",
+                "createdAt": "2026-01-01T00:00:00+00:00",
+                "limits": { "maxRequestsPerMinute": 100, "maxConcurrentRequests": 2, "allowedKinds": null }
+              }
+            ]
+            """);
+
+        var limits = new InstallationStore(_dir).Snapshot().Single().Limits;
+
+        limits.Allows(InstallationLimits.KindImage).Should().BeFalse();
+        limits.Allows(InstallationLimits.KindVideo).Should().BeFalse();
+        limits.Allows(InstallationLimits.KindAudio).Should().BeFalse();
+    }
+
+    // Правка лимитов сбрасывает кеш аутентификации: Authenticate не отдаёт старые лимиты
+    [Fact]
+    public void ПравкаЛимитов_СбрасываетКешАутентификации()
+    {
+        var store = new InstallationStore(_dir);
+        var (installation, key) = store.Issue("стенд");
+        store.Authenticate(key)!.Limits.MaxRequestsPerMinute.Should().Be(InstallationLimits.DefaultMaxRequestsPerMinute);
+
+        store.UpdateLimits(installation.Id, new InstallationLimits
+        {
+            MaxRequestsPerMinute = 7,
+            MaxConcurrentRequests = 1,
+            AllowedKinds = [InstallationLimits.KindImage],
+        });
+
+        store.Authenticate(key)!.Limits.MaxRequestsPerMinute.Should().Be(7);
+    }
 }

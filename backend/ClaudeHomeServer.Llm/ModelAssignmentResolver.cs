@@ -472,18 +472,26 @@ public sealed class ModelAssignmentResolver(
         if (effective is null && personaSpecialty != PersonaSpecialty.None)
             effective = new Persona { Specialty = personaSpecialty };
 
+        // Деталь персоны вынесена из ветки: когда матрицы не дали модель, её усилие
+        // (фолбэк persona-effort) обязано пережить падение на место (хвост Р1 п.1): чат
+        // пишет Session.Effort = persona.Effort (PersonaRoute → тот же PersonaModelDetailed),
+        // превью не имеет права его терять — иначе превью и чат расходятся.
+        ModelSourceDetail? personaDetail = null;
         if (effective is not null)
         {
             var placeTier = place is null ? null : LocalActionCatalog.DefaultTierOf(place);
-            var d = PersonaModelDetailed(effective, personaSpecialty, ownerId, placeTier, overrideTier);
+            personaDetail = PersonaModelDetailed(effective, personaSpecialty, ownerId, placeTier, overrideTier);
             // Резолв дал ответ — в т.ч. битую ссылку пресета (показываем «пресет удалён»,
             // а не падаем на место): у Preview это валидный исход строки-итога.
-            if (d.Model is not null || d.PresetBroken) return d;
+            if (personaDetail.Model is not null || personaDetail.PresetBroken) return personaDetail;
             // Иначе — матрицы ничего не задали, падаем на место.
         }
         if (!string.IsNullOrWhiteSpace(place))
-            return ResolveDetailed(place!, null, ownerId);
-        return ModelSourceDetail.Empty;
+            return personaDetail is null
+                ? ResolveDetailed(place!, null, ownerId)
+                : ResolveDetailed(place!, null, ownerId).WithEffort(personaDetail.Effort, personaDetail.EffortSource);
+        return personaDetail?.WithEffort(personaDetail.Effort, personaDetail.EffortSource)
+            ?? ModelSourceDetail.Empty;
     }
 
     // Полный резолв персоны с источником (те же шаги, что PersonaModel). personaSpecialty передаётся

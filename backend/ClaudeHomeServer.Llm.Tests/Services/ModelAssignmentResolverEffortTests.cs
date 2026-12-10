@@ -188,6 +188,32 @@ public class ModelAssignmentResolverEffortTests
         effort.Should().Be("low");
     }
 
+    [Fact]
+    public void Preview_МатрицыНеДалиМодели_УсилиеPersonyPerezhivaetPadenieNaMesto()
+    {
+        // Хвост Р1 п.1 (сверка швов (в) п.2): инстанс БЕЗ слотов тира — PersonaModelDetailed
+        // отдаёт Model=null, но Effort=persona.Effort (persona-effort). Preview падает на
+        // место, и усилие обязано пережить падение: чат пишет Session.Effort = persona.Effort
+        // (PersonaRoute → тот же обход), превью не имеет права его терять.
+        // Мутация «убрать .WithEffort с возврата-на-место» — этот тест краснеет.
+        var dir = Path.Combine(Path.GetTempPath(), "cc-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var config = TestConfig.Build(new() { ["DataPath"] = Path.Combine(dir, "projects.json") });
+        var app = new AppSettingsService(config);
+        app.Save(new AppSettings()); // слотов тира нет: ни матрицы, ни слоты модели не дают
+        var users = new UserStore(config, new FakeHostEnvironment(), NullLogger<UserStore>.Instance);
+        var actions = new LocalActionOverridesStore(config);
+        actions.Set(LocalActionCatalog.ChatPersona, "place-model");
+        var sut = new ModelAssignmentResolver(app, actions, new UserModelTierResolver(users, app));
+        var persona = new Persona { Effort = "high" };
+
+        var d = sut.Preview(LocalActionCatalog.ChatPersona, persona, PersonaSpecialty.None, Owner, null);
+
+        d.Model.Should().Be("place-model", "матрицы пусты — модель даёт назначение места");
+        d.Effort.Should().Be("high", "усилие персоны переживает падение на место");
+        d.EffortSource.Should().Be(ModelAssignmentResolver.ModelSource.PersonaEffort);
+    }
+
     // --- Этап и уровень задачи ---
 
     [Fact]

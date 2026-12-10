@@ -325,6 +325,35 @@ public class ChildChatsControllerTests : IClassFixture<ChildChatsControllerTests
         _hosts.Services.GetRequiredService<IChildModeGate>().LaunchMismatch(id, chat).Should().BeNull();
     }
 
+    [Fact]
+    public async Task Create_ЯчейкаУсилияРепетитора_ДоезжаетДоЧатаУрока()
+    {
+        // R2-Ш3 (обязательное до мержа, п.4): ячейка усилия репетитора доезжает до чата
+        // урока через ChildRepinTarget.Effort (ChildModeGate.LiveRouteOf →
+        // ChildChatsController.cs:122: CreateAsync(effort: route.Effort)). Ячейка ставится
+        // персоне-руководителю после провижна — живой маршрут читает её на каждом POST.
+        // Мутация «effort: route.Effort → null» — этот тест краснеет.
+        var name = "kid-lesson-effort";
+        var id = await NewChild(name);
+        AgreeRules(id);
+        // Провижн проекта-предмета и репетитора — тот же вызов, что делает первый POST /chat
+        var tutors = _hosts.Services.GetRequiredService<ChildTutorProvisioner>();
+        (await tutors.EnsureSubjectTutorAsync(id, ChildTestSubjects.Key)).Should().NotBeNull();
+        var project = SubjectProjectOf(id, ChildTestSubjects.Key);
+        // Репетитор (руководитель проекта) получает ячейку усилия: матрица больше не blank —
+        // живой маршрут читает её через PersonaRoute
+        Personas.Update(project.DefaultPersonaId!, id, name: null, role: null, description: null,
+            systemPrompt: null, model: null, effort: null, scope: null, projectId: null,
+            color: null, greeting: null, memoryEnabled: null, effortStrong: "high");
+
+        var (status, body) = await ReadAsync(await ChildTestSubjects.CreateChat(ChildClient(name)));
+        status.Should().Be(HttpStatusCode.Created, "body: {0}", body.GetRawText());
+        var chat = Sessions.GetById(body.GetProperty("sessionId").GetString()!)!;
+        chat.Effort.Should().Be("high",
+            "ячейка усилия репетитора — сырое значение шкалы в Session.Effort (ChildRepinTarget.Effort)");
+        chat.Model.Should().Be(TutorModel, "модель по-прежнему из живого маршрута репетитора");
+    }
+
     [Theory]
     [InlineData("nope")]
     [InlineData("")]

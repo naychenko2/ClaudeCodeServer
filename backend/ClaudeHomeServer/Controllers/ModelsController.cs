@@ -209,18 +209,21 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
             // настройки (ADR-007 §9.1, смена подложится только новым чатом); с пустой —
             // живёт по назначению места каждым ходом.
             var frozen = !string.IsNullOrWhiteSpace(session.Model);
-            var cd = frozen
+            // Усилие (фича tier-effort): фактическое записанное значение чата (Session.Effort),
+            // без пересчёта из настроек — усилие чата ходом никогда не перерезолвится (ADR-007
+            // §9.1): ход берёт Info.Effort (ClaudeSession.cs:4218). Поэтому значение приложено
+            // К ОБЕИМ веткам (сверка швов (в) п.3): и к замороженной (усилие заморожено вместе
+            // с моделью), и к незамороженной — иначе превью чата без персоны показывало бы
+            // effort=null при реальном усилии чата. Источник null: значение — факт сессии,
+            // а не результат текущего резолва ячеек.
+            var cd = (frozen
                 // Замороженная модель — явная для места: источник explicit, уровень — той же
                 // точкой, что достройка хвоста в бою (TierOfModel с матрицами персоны)
                 ? new ModelAssignmentResolver.ModelSourceDetail(session.Model!.Trim(),
                     ModelAssignmentResolver.ModelSource.ExplicitModel,
                     assignments.TierOfModel(session.Model, tenantId, sessionPersona), null, null, chain)
-                    // Усилие (фича tier-effort): фактическое записанное значение чата
-                    // (Session.Effort), без пересчёта из настроек — усилие чата заморожено
-                    // вместе с моделью (ADR-007 §9.1). Источник null: значение — факт сессии,
-                    // а не результат текущего резолва ячеек.
-                    .WithEffort(session.Effort, null)
-                : assignments.Preview(usageKey, null, PersonaSpecialty.None, tenantId, null) with { Chain = chain };
+                : assignments.Preview(usageKey, null, PersonaSpecialty.None, tenantId, null) with { Chain = chain })
+                .WithEffort(session.Effort, null);
             return Ok(PreviewResponse(cd, frozen, chip: null));
         }
 
@@ -263,6 +266,12 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
         {
             Model = task.ModelTier is null ? persona.Model : null,
             ModelTier = persona.ModelTier,
+            // Усилие по умолчанию (фича tier-effort, R2-Ш4 major 1): ExecutorRoute при пустых
+            // ячейках Effort* падает на фолбэк persona.Effort (ModelAssignmentResolver.cs:92,544)
+            // и пишет его в Session.Effort исполнителя — без этой строки превью задачи
+            // показывало бы effort=null там, где ход уйдёт с --effort (паритет «что уедет
+            // в ход, то и показано»).
+            Effort = persona.Effort,
             Specialty = persona.Specialty,
             TierStrong = persona.TierStrong,
             TierMedium = persona.TierMedium,

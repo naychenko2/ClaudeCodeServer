@@ -1303,6 +1303,30 @@ public class SessionManagerCrudTests : SessionManagerTestBase
     }
 
     [Fact]
+    public async Task SetPersona_ЯчейкаУсилияПерсоны_ПишетсяВЧат()
+    {
+        // R2-Ш3 (обязательное до мержа, п.3): назначение персоны пишет усилие выигравшей
+        // ячейки (ChatSettings.cs:977,986: route.Effort ?? Info.Effort). У персоны заданы
+        // И ячейка («high»), И усилие по умолчанию («medium») — route.Effort и persona.Effort
+        // различимы: чат обязан получить значение ячейки, а не фолбэк.
+        // Мутация «personaRoute.Effort → persona.Effort» — этот тест краснеет.
+        var dir = MkProjectDir("assign-effort-cell");
+        var project = _projectManager.Create("AEC", dir, TestUserId, TestUsername);
+        var persona = _personaManager.Create(TestUserId, "С ячейкой усилия", null, null, null,
+            model: null, effort: "medium", scope: PersonaScope.Project, projectId: project.Id,
+            color: null, greeting: null, memoryEnabled: false,
+            tierStrong: "glm-5.2", effortStrong: "high");
+        var session = await _sut.CreateAsync(project.Id, ClaudeMode.Auto);
+
+        _sut.SetPersona(session.Id, TestUserId, persona.Id);
+
+        var updated = _sut.GetById(session.Id);
+        updated!.Effort.Should().Be("high",
+            "усилие выигравшей ячейки (route.Effort), а не усилие по умолчанию персоны");
+        updated.Model.Should().Be("glm-5.2", "модель персоны применяется при назначении");
+    }
+
+    [Fact]
     public async Task DeleteAsync_ОбщийТранскриптДругогоЧата_НеУдаляет()
     {
         // Сессия, созданная с resumeSessionId, несет тот же ClaudeSessionId — транскрипт у

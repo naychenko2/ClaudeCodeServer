@@ -1,4 +1,5 @@
-﻿using ClaudeHomeServer.Models;
+﻿using System.Text.Json;
+using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services.Tasks;
 using ClaudeHomeServer.Services.Tasks.Projector;
 
@@ -1467,6 +1468,194 @@ public class TaskManagerTests : IDisposable
         var act = () => _sut.Update(task.Id, new UpdateTaskRequest(Role: TaskRoles.Interview));
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*Недопустимая роль*");
+    }
+
+    // ─── P2-4: plan-задачу штаб-фичи пишет только RecordStaffPlan (жёсткий гейт) ─────────
+    // Публичные двери (MCP/REST Create/Update/Complete) не могут создать/превратить задачу
+    // в role=plan у эпика, чей маршрут ведёт план штабом, не могут писать ей PlanSteps и
+    // не могут снять её вердиктом withdrawn. Единственный писатель — RecordStaffPlan
+    // (внутренний путь, флаг staffPlanWriter; снаружи не выставляется). Область гейта —
+    // только штабной маршрут: builtin-team ИЛИ у этапа plan ЯВНО Executor="staff".
+
+    // Штаб-фича: эпик с маршрутом, где план ведёт штаб. По умолчанию — пресет builtin-team
+    // (в том числе старый маршрут без поля Executor: TemplateId — признак штаба).
+    // stageExecutor — сырое поле Executor этапа plan: "staff" (явный штаб из другого
+    // шаблона), "task" (режим задачи — гейта нет), null — поля нет (гейта нет).
+    private TaskItem CreateStaffEpic(string ownerId, string templateId = "builtin-team",
+        string? stageExecutor = null)
+    {
+        var epic = CreateEpic(ownerId);
+        epic.Workflow = new FeatureWorkflow
+        {
+            TemplateId = templateId,
+            Scope = "global",
+            Stages =
+            [
+                new RouteStage { Id = "plan", Role = TaskRoles.Plan, Executor = stageExecutor },
+                new RouteStage { Id = "step", Role = TaskRoles.Step, After = ["plan"] },
+            ],
+            ConfirmedVersion = 1,
+            ConfirmedAt = DateTime.UtcNow,
+        };
+        return epic;
+    }
+
+    [Fact]
+    public void Create_PlanУШтабнойФичи_Отказ()
+    {
+        var epic = CreateStaffEpic("u");
+
+        var act = () => _sut.Create(null, "u", new CreateTaskRequest("план",
+            FeatureId: epic.Id, Role: TaskRoles.Plan,
+            PlanSteps: [new PlannedStep { StepRef = "B1", Title = "шаг" }]));
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*только штаб*");
+    }
+
+    [Fact]
+    public void Create_PlanУШтабнойФичиЯвныйStaff_Отказ()
+    {
+        // Проектный форк шаблона: TemplateId ≠ builtin-team, но у этапа plan ЯВНО
+        // Executor="staff" — гейт работает и по второму условию области.
+        var epic = CreateStaffEpic("u", "fork-team", WorkflowStageExecutors.Staff);
+
+        var act = () => _sut.Create(null, "u", new CreateTaskRequest("план",
+            FeatureId: epic.Id, Role: TaskRoles.Plan));
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*только штаб*");
+    }
+
+    [Fact]
+    public void Update_РольВPlanУШтабной_Отказ()
+    {
+        var epic = CreateStaffEpic("u");
+        var task = _sut.Create(null, "u", new CreateTaskRequest("шаг",
+            FeatureId: epic.Id, Role: TaskRoles.Step, StepRef: "B1"));
+
+        var act = () => _sut.Update(task.Id, new UpdateTaskRequest(Role: TaskRoles.Plan));
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*только штаб*");
+        _sut.GetById(task.Id)!.Role.Should().Be(TaskRoles.Step, "отказ до мутации: карточка цела");
+    }
+
+    [Fact]
+    public void Update_ПереносВШтабнуюФичу_Отказ()
+    {
+        var обычная = CreateEpic("u", "обычная фича");
+        var штаб = CreateStaffEpic("u");
+        var план = CreatePlan("u", обычная.Id, "B1");
+
+        // Перенос plan-задачи в штабную фичу — превращение в plan-задачу штаба.
+        var act = () => _sut.Update(план.Id, new UpdateTaskRequest(FeatureId: штаб.Id));
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*только штаб*");
+        _sut.GetById(план.Id)!.FeatureId.Should().Be(обычная.Id, "отказ до мутации: карточка цела");
+    }
+
+    [Fact]
+    public void Update_PlanStepsНаАртефакте_Отказ()
+    {
+        var epic = CreateStaffEpic("u");
+        var артефакт = _sut.RecordStaffPlan(epic.Id, "план-1", 1,
+            [new PlannedStep { StepRef = "B1", Title = "шаг" }]);
+        артефакт!.Role.Should().Be(TaskRoles.Plan, "внутренний писатель гейт не запирает");
+
+        // Пустой список — тоже запись (снятие шагов артефакта).
+        var act = () => _sut.Update(артефакт.Id, new UpdateTaskRequest(
+            PlanSteps: [new PlannedStep { StepRef = "F1", Title = "другой шаг" }]));
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*только штаб*");
+        артефакт.PlanSteps!.Single().StepRef.Should().Be("B1", "отказ до мутации: шаги целы");
+    }
+
+    [Fact]
+    public void Complete_СнятьАртефакт_Отказ()
+    {
+        var epic = CreateStaffEpic("u");
+        var артефакт = _sut.RecordStaffPlan(epic.Id, "план-1", 1,
+            [new PlannedStep { StepRef = "B1", Title = "шаг" }]);
+
+        // tasks_complete (MCP) и PUT (REST) приходят в TaskManager.Update тем же запросом:
+        // Status=Done + вердикт withdrawn.
+        var act = () => _sut.Update(артефакт!.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done,
+            Verification: new TaskVerification
+            {
+                Verdict = TaskVerdicts.Withdrawn,
+                Notes = "план не нужен",
+            }));
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*только штаб*");
+        артефакт!.Verification.Should().BeNull("отказ до мутации: вердикт не поставлен");
+    }
+
+    [Fact]
+    public void Update_РешениеЧерезПоля_НеПишется()
+    {
+        // S-AP: единственный писатель решения — DecideStageResult. Тело запроса с полем
+        // решения не несёт его в TaskManager: у DTO нет такого свойства (десериализация
+        // отбрасывает неизвестное поле; reflection-тест — ЗапросыНеНесутПоляРешения
+        // в StageDecisionTests).
+        var json = """
+            {"stageDecision":{"version":1,"state":"approved","by":"агент"}}
+            """;
+        var req = JsonSerializer.Deserialize<UpdateTaskRequest>(json,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+        req.Should().NotBeNull();
+        typeof(UpdateTaskRequest).GetProperties()
+            .Should().NotContain(p => p.Name.Contains("Decision", StringComparison.OrdinalIgnoreCase),
+                "UpdateTaskRequest не несёт полей решения");
+
+        var epic = CreateEpic("u");
+        var task = _sut.Create(null, "u", new CreateTaskRequest("шаг",
+            FeatureId: epic.Id, Role: TaskRoles.Step));
+        _sut.Update(task.Id, req!);
+
+        _sut.GetById(task.Id)!.StageDecision.Should().BeNull("поле решения отброшено на двери");
+    }
+
+    [Fact]
+    public void Create_PlanУФичиСExecutorTask_Разрешено()
+    {
+        // Режим Executor="task": план ведёт задача-исполнитель — гейта нет.
+        var epic = CreateStaffEpic("u", "builtin-full-cycle", WorkflowStageExecutors.Task);
+
+        var план = _sut.Create(null, "u", new CreateTaskRequest("план",
+            FeatureId: epic.Id, Role: TaskRoles.Plan,
+            PlanSteps: [new PlannedStep { StepRef = "B1", Title = "шаг" }]));
+
+        план.Role.Should().Be(TaskRoles.Plan);
+        план.PlanSteps.Should().HaveCount(1);
+    }
+
+    [Fact]
+    public void Create_PlanВОбычнойФиче_Разрешено()
+    {
+        // Маршрут builtin-full-cycle без поля Executor: план по-прежнему заводят задачей —
+        // гейт не расширяется на маршруты без явного штабного признака.
+        var epic = CreateStaffEpic("u", "builtin-full-cycle");
+
+        var план = _sut.Create(null, "u", new CreateTaskRequest("план",
+            FeatureId: epic.Id, Role: TaskRoles.Plan,
+            PlanSteps: [new PlannedStep { StepRef = "B1", Title = "шаг" }]));
+
+        план.Role.Should().Be(TaskRoles.Plan);
+        план.PlanSteps.Should().HaveCount(1);
+    }
+
+    [Fact]
+    public void Create_ДефектВШтабнойФиче_РольQa_Разрешено()
+    {
+        // Дефекты не задеты: автоназначенная роль дефекта qa (CreateInternal, блок
+        // «Дефект внутри фичи») маршрутом не режется — гейт смотрит только на role=plan.
+        var epic = CreateStaffEpic("u");
+
+        var дефект = _sut.Create(null, "u", new CreateTaskRequest("баг",
+            FeatureId: epic.Id, Kind: TaskKind.Defect));
+
+        дефект.Kind.Should().Be(TaskKind.Defect);
+        дефект.Role.Should().Be(TaskRoles.Qa, "роль дефекта проставляется сервером");
     }
 
     [Fact]

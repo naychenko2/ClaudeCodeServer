@@ -498,15 +498,21 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // по-прежнему валидируемый (ValidateFeatureFields с расширенным набором AllInternal).
     public TaskItem Create(string? projectId, string ownerId, CreateTaskRequest req,
         BoardColumn? targetColumn = null, bool allowServerRoles = false) =>
-        CreateInternal(projectId, ownerId, req, targetColumn, allowServerRoles, resultVersion: null);
+        CreateInternal(projectId, ownerId, req, targetColumn, allowServerRoles, resultVersion: null,
+            staffPlanWriter: false);
 
     // resultVersion (доработка P2-3, M-1): версия результата проставляется ДО первой записи
     // стора — Create сам запланировал запись (ScheduleSave в конце), а при SaveDebounceMs=0
     // записывает синхронно, поэтому простановка версии после возврата оставляла бы первую
     // запись на диске без версии. Внешние двери её не передают (нового поля на CreateTaskRequest
     // нет) — внутреннее окно передаёт только RecordStaffPlan, писатель артефакта плана.
+    //
+    // staffPlanWriter (P2-4): внутренний флаг единственного писателя plan-задачи штаб-фичи.
+    // Публичная дверь Create его не передаёт (fail-closed): гейт ValidateFeatureFields по нему
+    // не срабатывает только у RecordStaffPlan. Метод private — снаружи путь не выставить.
     private TaskItem CreateInternal(string? projectId, string ownerId, CreateTaskRequest req,
-        BoardColumn? targetColumn, bool allowServerRoles, int? resultVersion)
+        BoardColumn? targetColumn, bool allowServerRoles, int? resultVersion,
+        bool staffPlanWriter = false)
     {
         // Клиентский id (офлайн-создание) с идемпотентностью: повтор POST с тем же id
         // при потерянном ack возвращает существующую задачу — без дубля. Если id занят
@@ -629,7 +635,8 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         ValidateFeatureFields(task.FeatureId, task.Role, task.Verification?.Verdict,
             task.ReviewOf, task.PersonaId, ownerId,
             planSteps: task.PlanSteps, enforceReworkReviewOf: true,
-            allowServerRoles: allowServerRoles);
+            allowServerRoles: allowServerRoles,
+            staffPlanWriter: staffPlanWriter, planStepsWritten: task.PlanSteps is not null);
         // Маршрут эпика: этап, снятый маршрутом, → отказ; слепок этапа и предзаполнение personaId.
         if (task.PlanSteps is not null) EnsurePlanStepsInRoute(task.FeatureId, task.PlanSteps);
         ApplyWorkflowStage(task, explicitRole: Trimmed(req.Role), explicitStageId: Trimmed(req.StageId));
@@ -816,7 +823,8 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 CreatedByPersonaId: createdByPersonaId,
                 CreatedByActorUserId: createdByActorUserId,
                 Labels: ["Командная реализация"]),
-                targetColumn: null, allowServerRoles: false, resultVersion: 1);
+                targetColumn: null, allowServerRoles: false, resultVersion: 1,
+                staffPlanWriter: true);
 
             // S-AP (уточнение по блокеру): штабной артефакт рождается УЖЕ approved —
             // «Запустить» на карточке есть решение человека по версии, волна зовётся после
@@ -860,13 +868,15 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 };
                 supersededAny = true;
             }
-            Update(old.Id, new UpdateTaskRequest(
+            // Внутренний путь единственного писателя (P2-4): снятие прошлых артефактов —
+            // часть RecordStaffPlan, гейт withdrawn его не запирает.
+            UpdateInternal(old.Id, new UpdateTaskRequest(
                 Verification: new TaskVerification
                 {
                     VerifiedAt = DateTime.UtcNow,
                     Verdict = TaskVerdicts.Withdrawn,
                     Notes = $"заменено {replacementId}",
-                }));
+                }), staffPlanWriter: true);
         }
         if (supersededAny) ScheduleSave();
     }
@@ -1258,6 +1268,18 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             }
         }
     }
+
+    // P2-4: маршрут эпика ведёт план штабом — область гейта plan-задачи штаб-фичи. Читается
+    // СЫРОЕ поле RouteStage.Executor, а не резолвер StageGates.For: дефолт резолвера
+    // (staff && isPlan) неотличим от явного (комментарий StageGates.cs:5–19). Пресет
+    // builtin-team (в том числе старые маршруты до v2 без поля Executor) ИЛИ этап plan
+    // с ЯВНО Executor="staff". Для builtin-full-cycle/fast-track/parallel без поля гейта
+    // нет — там план по-прежнему заводят задачей; Executor="task" — гейта нет.
+    private static bool RoutePlanIsStaff(FeatureWorkflow? route) =>
+        route is not null
+        && (string.Equals(route.TemplateId, "builtin-team", StringComparison.Ordinal)
+            || route.Stages.FirstOrDefault(s => s.Role == TaskRoles.Plan)?.Executor
+                == WorkflowStageExecutors.Staff);
 
     // Единственный писатель epic.WorkflowProposal (И7): рекомендатель (B4a).
     public TaskItem? SetWorkflowProposal(string epicId, WorkflowProposal? proposal)
@@ -1836,7 +1858,8 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         List<string>? reviewOf, string? personaId, string ownerId,
         List<PlannedStep>? planSteps = null, bool enforceReworkReviewOf = false,
         string? roleBefore = null, string? featureIdBefore = null, bool checkReviewPrefix = true,
-        HashSet<string>? legacyStepRefs = null, bool allowServerRoles = false)
+        HashSet<string>? legacyStepRefs = null, bool allowServerRoles = false,
+        bool staffPlanWriter = false, bool planStepsWritten = false)
     {
         // role — только из списка: внешний путь — TaskRoles.All; серверный (allowServerRoles,
         // доработка P2-1 пункт 4) — расширенный набор AllInternal (серверные роли, interview).
@@ -1881,6 +1904,32 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 throw new InvalidOperationException("Эпик принадлежит другому владельцу.");
             if (epic.Role != TaskRoles.Feature)
                 throw new InvalidOperationException($"Это не эпик фичи: у задачи «{featureId}» роль ≠ feature.");
+
+            // P2-4: plan-задачу штаб-фичи пишет ТОЛЬКО RecordStaffPlan (внутренний путь,
+            // staffPlanWriter — публичные двери его не передают). Публичная дверь не может
+            // создать/превратить задачу в role=plan у эпика, чей маршрут ведёт план штабом
+            // (RoutePlanIsStaff), и не может писать ей PlanSteps. Область гейта — только штабной
+            // маршрут: для builtin-full-cycle/fast-track/parallel без поля Executor план по-прежнему
+            // заводят задачей; Executor="task" — гейта нет. Дефекты не задеты: автоназначенная
+            // роль дефекта qa (CreateInternal, блок «Дефект внутри фичи») сюда не попадает —
+            // гейт смотрит только на role=plan.
+            if (!staffPlanWriter && role == TaskRoles.Plan && RoutePlanIsStaff(epic.Workflow))
+            {
+                // Создание (Create: roleBefore=null) и превращение/перенос (роль или фича
+                // сменились) — отказ. Правка уже существующей plan-задачи (роль и фича не
+                // меняются) не срабатывает: это не запись плана, а редактирование карточки.
+                if (roleBefore is null || roleBefore != TaskRoles.Plan || featureIdBefore != featureId)
+                    throw new InvalidOperationException(
+                        "Plan-задачу штаб-фичи пишет только штаб: план создаёт волна после согласования "
+                        + "плана (RecordStaffPlan).");
+                // PlanSteps — только через писателя. Пустой список — тоже запись (снятие шагов
+                // артефакта), поэтому условие planStepsWritten && planSteps is not null, а не
+                // planSteps.Count > 0.
+                if (planStepsWritten && planSteps is not null)
+                    throw new InvalidOperationException(
+                        "PlanSteps plan-задачи штаб-фичи пишет только штаб (RecordStaffPlan): "
+                        + "шаги плана — состав артефакта согласованной версии.");
+            }
 
             // role=merge: фича обязана быть Ready — финал принят (тот же хелпер, что в проекторе).
             // Гард Ready — для СОЗДАНИЯ и СМЕНЫ роли на merge (roleBefore != merge).
@@ -2082,7 +2131,18 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // видит (личная задача, внутренний путь): поведение прежнее, фолбэк — OwnerId записи.
     public TaskItem? Update(string id, UpdateTaskRequest req, BoardColumn? effectiveColumn = null,
         bool isAgentCall = false, bool callerIsExecutor = false, bool denyFeatureClose = false,
-        bool denyFeatureReopen = false, string? tenantOwnerId = null, string? callerSessionId = null)
+        bool denyFeatureReopen = false, string? tenantOwnerId = null, string? callerSessionId = null) =>
+        UpdateInternal(id, req, effectiveColumn, isAgentCall, callerIsExecutor, denyFeatureClose,
+            denyFeatureReopen, tenantOwnerId, callerSessionId, staffPlanWriter: false);
+
+    // staffPlanWriter (P2-4): внутренний флаг единственного писателя plan-задачи штаб-фичи
+    // (WithdrawPreviousStaffPlans из RecordStaffPlan). Публичная дверь Update его не передаёт
+    // (fail-closed): гейты withdrawn и planSteps по нему не срабатывают только у внутреннего
+    // пути. Метод private — снаружи путь не выставить.
+    private TaskItem? UpdateInternal(string id, UpdateTaskRequest req, BoardColumn? effectiveColumn = null,
+        bool isAgentCall = false, bool callerIsExecutor = false, bool denyFeatureClose = false,
+        bool denyFeatureReopen = false, string? tenantOwnerId = null, string? callerSessionId = null,
+        bool staffPlanWriter = false)
     {
         var task = _tasks.GetValueOrDefault(id);
         if (task is null) return null;
@@ -2269,7 +2329,8 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             checkReviewPrefix: req.PlanSteps is not null,
             legacyStepRefs: req.PlanSteps is null || task.PlanSteps is null ? null
                 : task.PlanSteps.Where(s => s.IsStep && !string.IsNullOrWhiteSpace(s.StepRef))
-                    .Select(s => s.StepRef.Trim()).ToHashSet(FeatureStepAccounting.StepKeyComparer));
+                    .Select(s => s.StepRef.Trim()).ToHashSet(FeatureStepAccounting.StepKeyComparer),
+            staffPlanWriter: staffPlanWriter, planStepsWritten: req.PlanSteps is not null);
         EnsureRoleChangeInRoute(effFeatureId, effRole, req.Lane is null ? task.Lane : Trimmed(req.Lane), task.Role, task.FeatureId);
         if (req.PlanSteps is not null && effPlanSteps is not null) EnsurePlanStepsInRoute(effFeatureId, effPlanSteps);
         EnsureReturnReason(req.Verification);
@@ -2282,6 +2343,18 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // ходе, — тоже снятие шага. Только вердикт из req: унаследованный хранимый — не постановка
         // (переоткрытие из Done обнуляет его ниже, путь 13 без изменений).
         EnsureSelfWithdrawalAllowed(effRole, req.Verification, isAgentCall, callerIsExecutor);
+
+        // P2-4: публичные двери не снимают plan-задачу штаб-фичи вердиктом withdrawn —
+        // единственный писатель RecordStaffPlan (WithdrawPreviousStaffPlans, staffPlanWriter):
+        // новая версия плана снимает прежняя сама. Вердикт берётся ТОЛЬКО из req: унаследованный
+        // хранимый — не постановка (образец — EnsureSelfWithdrawalAllowed); переоткрытие из Done
+        // обнуляет вердикт общим блоком ниже и сюда не приходит.
+        if (!staffPlanWriter && req.Verification?.Verdict == TaskVerdicts.Withdrawn
+            && effRole == TaskRoles.Plan && effFeatureId is not null
+            && RoutePlanIsStaff(GetById(effFeatureId)?.Workflow))
+            throw new InvalidOperationException(
+                "Plan-задачу штаб-фичи снимает только штаб: новая версия плана заменяет прежнюю сама "
+                + "(RecordStaffPlan).");
 
         // Человек-исполнитель (S2b-2a): задача с персоной-исполнителем человеку не отдаётся.
         // Назначить человека — значит поставить Assignee=Me (смысл AssigneeUserId — только при

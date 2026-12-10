@@ -24,6 +24,11 @@ namespace ClaudeHomeServer.Services.Composition;
 /// занятый чат — очередь (<see cref="SessionManager.SendOrEnqueueAsync"/>, ход depth=0).
 /// Доставка — существующий <c>SendOrEnqueueAsync</c> без suppressTasksExecute: ход продолжения
 /// делает cut и его запуск штатными гейтами, DelegatedTurnGate/FeatureRouteLaunchRefusal не меняются.
+///
+/// S-IVS: обработчик сигнала синхронно стартует interview-этап для ЛЮБОГО эпика
+/// (<see cref="FeatureInterviewStarter"/>, до ContinueAsync), и там же в TryDeliverAsync
+/// (recovery/resume): текст продолжения решается маршрутом (исходом старта), а не наличием
+/// задачи — «сначала интервью, cut до брифа не создавай» либо прежний текст про cut.
 /// </summary>
 public sealed class FeatureStartContinuationService : IHostedService
 {
@@ -31,22 +36,34 @@ public sealed class FeatureStartContinuationService : IHostedService
     private readonly TaskManager _tasks;
     private readonly SessionManager _sessions;
     private readonly ILogger<FeatureStartContinuationService>? _log;
+    // S-IVS: старт interview-этапа после подтверждения маршрута — единое тело с режимом штаба
+    // (TeamEnableService). Зовётся синхронно в обработчике сигнала (для ЛЮБОГО эпика, с
+    // операцией старта и без) и в TryDeliverAsync (recovery/resume).
+    private readonly FeatureInterviewStarter _interviewStarter;
 
     public FeatureStartContinuationService(
         FeatureStartStore starts,
         TaskManager tasks,
         SessionManager sessions,
+        FeatureInterviewStarter interviewStarter,
         ILogger<FeatureStartContinuationService>? log)
     {
         _starts = starts;
         _tasks = tasks;
         _sessions = sessions;
+        _interviewStarter = interviewStarter;
         _log = log;
         // Подписка на единственный сигнал «маршрут записан» — в конструкторе синглтона, как у
         // остальных подписчиков TaskManager (TaskExecutionService.PregateEscalated).
-        // Fire-and-forget: путь подтверждения (REST/авто-фон) не ждёт нашу доставку;
-        // исключения остаются здесь, в фоновом сервисе.
-        tasks.WorkflowRouteRecorded += epic => _ = ContinueAsync(epic.OwnerId ?? "", epic.Id);
+        // S-IVS: interview-этап стартует СИНХРОННО и для любого эпика — до продолжения: текст
+        // продолжения строится по исходу старта, и interview-задача должна существовать к
+        // моменту побудки. ContinueAsync — fire-and-forget: путь подтверждения (REST/авто-фон)
+        // не ждёт нашу доставку; исключения остаются здесь, в фоновом сервисе.
+        tasks.WorkflowRouteRecorded += epic =>
+        {
+            _interviewStarter.TryStart(epic.Id);
+            _ = ContinueAsync(epic.OwnerId ?? "", epic.Id);
+        };
     }
 
     // Маркер сообщения продолжения: та же роль, что ccs-feature-start у инициатора (B2) —
@@ -201,12 +218,18 @@ public sealed class FeatureStartContinuationService : IHostedService
                 return true;
             }
 
+            // S-IVS: interview-этап стартует здесь — путь recovery и resume (сигнал уже потерян
+            // или не приходил). Исход решает текст продолжения: сначала интервью, либо
+            // «интервью не начато — доложи человеку», без cut. Идемпотентно с обработчиком
+            // сигнала (замок RecordInterviewStart) — повтор не дублирует задачу.
+            var outcome = _interviewStarter.TryStart(epicId);
+
             // Доставка — существующий SendOrEnqueueAsync: занятый чат = очередь (busy=queue),
             // прямой путь = автоход depth=0 (тот же DepthZero, что у остальных служебных ходов);
             // без suppressTasksExecute: ход продолжения делает cut и его запуск штатными гейтами.
             try
             {
-                await _sessions.SendOrEnqueueAsync(record.ReservedChatId, BuildContinuation(epicId),
+                await _sessions.SendOrEnqueueAsync(record.ReservedChatId, BuildContinuation(epicId, outcome.Outcome),
                     senderOrigin: FeatureStartService.SenderOrigin, silent: true, staffNote: StaffNote,
                     kind: PendingKind.Report);
             }
@@ -230,17 +253,49 @@ public sealed class FeatureStartContinuationService : IHostedService
 
     // Текст продолжения: инструкция и маркер; данные маршрута — в эпике, текст их не дублирует
     // (тот же принцип, что у инициатора B2: сервер не отвечает за чужой текст).
-    internal static string BuildContinuation(string epicId) => $"""
-        Маршрут фичи подтверждён и записан — твой первый ход завершился до этого.
+    // S-IVS: решается исходом старта interview-этапа (то есть МАРШРУТОМ), а не наличием
+    // задачи: этап есть и задача создана — «сначала интервью, cut до брифа не создавай»;
+    // нет живого ключевого чата / сбой — «интервью не начато, доложи человеку», без cut;
+    // этапа interview в маршруте нет — прежний текст про cut. Чистая функция от (epicId,
+    // исход): порядок «продолжение раньше TryStart» и обратный дают одинаковый текст.
+    internal static string BuildContinuation(string epicId, FeatureInterviewStartOutcome outcome) => outcome switch
+    {
+        FeatureInterviewStartOutcome.Started => $"""
+            Маршрут фичи подтверждён и записан — твой первый ход завершился до этого.
 
-        Маркер продолжения: <!-- {Marker(epicId)} -->
-        Эпик фичи: {epicId}
+            Маркер продолжения: <!-- {Marker(epicId)} -->
+            Эпик фичи: {epicId}
 
-        Что делать:
-        1. Перечитай маршрут эпика через tasks_get (id выше) — в этом сообщении маршрута нет.
-        2. Если в маршруте есть этап cut: сначала проверь карточки фичи — если cut уже создан, второй не создавай, просто запусти существующий через tasks_run_executor; если его нет — создай и запусти только его штатными tasks_create role=cut и tasks_run_executor.
-        3. Если этапа cut в маршруте нет: закончи ход коротким докладом о подтверждённом маршруте.
+            Что делать:
+            1. Перечитай маршрут эпика через tasks_get (id выше) — в этом сообщении маршрута нет.
+            2. В маршруте есть этап interview: interview-задача уже создана — запусти её через tasks_run_executor. Cut до брифа не создавай.
 
-        Другие этапы не запускай, план дальше cut не планируй, мерж и выкатку не делай.
-        """;
+            Другие этапы не запускай, план дальше интервью не планируй, мерж и выкатку не делай.
+            """,
+        FeatureInterviewStartOutcome.NoLiveKeyChat or FeatureInterviewStartOutcome.Failed => $"""
+            Маршрут фичи подтверждён и записан — твой первый ход завершился до этого.
+
+            Маркер продолжения: <!-- {Marker(epicId)} -->
+            Эпик фичи: {epicId}
+
+            Что делать:
+            1. Перечитай маршрут эпика через tasks_get (id выше) — в этом сообщении маршрута нет.
+            2. В маршруте есть этап interview, но интервью не начато ({(outcome == FeatureInterviewStartOutcome.NoLiveKeyChat ? "живой ключевой чат не найден" : "сбой старта")}): доложи человеку. Cut не создавай.
+
+            Другие этапы не запускай, план дальше интервью не планируй, мерж и выкатку не делай.
+            """,
+        _ => $"""
+            Маршрут фичи подтверждён и записан — твой первый ход завершился до этого.
+
+            Маркер продолжения: <!-- {Marker(epicId)} -->
+            Эпик фичи: {epicId}
+
+            Что делать:
+            1. Перечитай маршрут эпика через tasks_get (id выше) — в этом сообщении маршрута нет.
+            2. Если в маршруте есть этап cut: сначала проверь карточки фичи — если cut уже создан, второй не создавай, просто запусти существующий через tasks_run_executor; если его нет — создай и запусти только его штатными tasks_create role=cut и tasks_run_executor.
+            3. Если этапа cut в маршруте нет: закончи ход коротким докладом о подтверждённом маршруте.
+
+            Другие этапы не запускай, план дальше cut не планируй, мерж и выкатку не делай.
+            """
+    };
 }

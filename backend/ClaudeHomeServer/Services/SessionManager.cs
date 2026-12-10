@@ -411,8 +411,14 @@ public class SessionManager : IDisposable, ITeamNotifier, ISessionDirectory,
             services.GetService<FeatureStartStore>());
         // Включение и переключение режима «Командная реализация» (волна Ж): SetTeamImplementAsync
         // и SetTeamImplementAutoAsync. Owning-паттерн по тому же рецепту, что и _teamBudget.
+        // S-IVS: стартер интервью создаётся здесь же (owning-паттерн): DI-экземпляр
+        // FeatureInterviewStarter зависит от SessionManager, а этот конструктор — его
+        // потребитель, резолв из контейнера замкнул бы цикл. Состояния у стартера нет —
+        // второй экземпляр (DI, для FeatureStartContinuationService) эквивалентен.
         _teamEnable = new TeamEnableService(this, this, _teamHistory, _teamRunState, _teamState,
-            loggerFactory.CreateLogger<TeamEnableService>(), tasks);
+            loggerFactory.CreateLogger<TeamEnableService>(), tasks,
+            tasks is null ? null : new FeatureInterviewStarter(tasks, this,
+                loggerFactory.CreateLogger<FeatureInterviewStarter>()));
 
         // Переходный хук «пустая очередь при активном цикле — цикл продолжит директивой»:
         // ядро регистрирует факт, тело цикла живёт здесь до шага 2 (вынос TurnContinuation),

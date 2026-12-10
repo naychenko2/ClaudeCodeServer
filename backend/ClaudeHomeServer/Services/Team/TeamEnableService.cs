@@ -1,5 +1,6 @@
 ﻿using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
+using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Services.Tasks;
 
 namespace ClaudeHomeServer.Services.Team;
@@ -57,10 +58,14 @@ internal sealed class TeamEnableService
     private readonly TeamStateService _state;
     // C1c (I5): стор задач — для вычисленного снимка волны (TeamStageReader.ReadWave).
     private readonly TaskManager? _tasks;
+    // S-IVS: старт interview-этапа — единое тело с обработчиком сигнала маршрута
+    // (FeatureInterviewStarter.TryStart). null — подсистема задач выключена.
+    private readonly FeatureInterviewStarter? _interviewStarter;
 
     internal TeamEnableService(SessionManager sessions, ITeamSessionDirectory dir,
         ITeamHistoryStore history, ITeamRunState run, TeamStateService state,
-        ILogger<TeamEnableService> log, TaskManager? tasks = null)
+        ILogger<TeamEnableService> log, TaskManager? tasks = null,
+        FeatureInterviewStarter? interviewStarter = null)
     {
         _sessions = sessions;
         _dir = dir;
@@ -69,6 +74,7 @@ internal sealed class TeamEnableService
         _state = state;
         _log = log;
         _tasks = tasks;
+        _interviewStarter = interviewStarter;
     }
 
     // Режим «Командная реализация»: вкл/выкл режима чата-штаба. При включении задаётся
@@ -138,8 +144,7 @@ internal sealed class TeamEnableService
         // интервью зависит от Presence этапа interview в маршруте: Resolve убирает off-этапы,
         // поэтому «этапа нет в маршруте» и есть off — Phase=None, первая вводная сразу в
         // планирование; этап есть (on/optional) — Phase=Interview и этап входит в работу
-        // (interview-задача создаётся ниже).
-        string? interviewStageId = null;
+        // (interview-задача создаётся ниже, TryStart-блоком).
         var interviewPhase = true; // легаси-штаб (фичи нет) — прежняя фаза (спека Э8)
         if (featureId is not null && _tasks is not null)
         {
@@ -158,7 +163,6 @@ internal sealed class TeamEnableService
                 var stage = route.Stages.FirstOrDefault(s => s.Role == TaskRoles.Interview);
                 if (stage is not null)
                 {
-                    interviewStageId = stage.Id;
                     interviewPhase = StageGates.For(route, stage.Id, staff: true)?.Presence
                         != WorkflowStagePresence.Off;
                 }
@@ -218,28 +222,13 @@ internal sealed class TeamEnableService
         else ApplyMode();
         // P2-2 (пункт 1): этап интервью входит в работу — создаётся interview-задача
         // (идемпотентна по маркеру эпика+этапа: повторное включение режима её не дублирует).
-        // Отказ не фатален для включения режима: фича работает, артефакта нет — говорит лог.
-        // R-P2-2 (критерий c2): интервью привязывается к КЛЮЧЕВОМУ чату фичи
-        // (FeatureKeyChain.FirstLive — первое живое звено цепочки), а не к чату создания
-        // эпика: бриф закрывается из чата, который ведёт фичу. Ключ вычисляется здесь —
-        // у SessionManager есть живой справочник сессий, а у TaskManager его нет: прямая
-        // зависимость замкнула бы цикл создания (шапка файла — owning-паттерн).
-        if (enabled && featureId is not null && interviewStageId is not null && _tasks is not null)
-        {
-            try
-            {
-                var epic = _tasks.GetById(featureId);
-                var keySessionId = epic is null ? null : FeatureKeyChain.FirstLive(
-                    FeatureKeyChain.Of(epic, _tasks.GetAll().Where(t => t.FeatureId == featureId).ToList()),
-                    _sessions, epic.OwnerId ?? "");
-                _tasks.RecordInterviewStart(featureId, interviewStageId, keySessionId: keySessionId);
-            }
-            catch (Exception ex)
-            {
-                _log.LogWarning(ex, "Интервью-задача фичи штаба {Epic} не создана (этап {Stage})",
-                    featureId, interviewStageId);
-            }
-        }
+        // S-IVS: старт — единым телом FeatureInterviewStarter.TryStart (то же тело зовёт
+        // обработчик сигнала маршрута): ключ считается живым справочником сессий
+        // (FeatureKeyChain.FirstLive), нет живого ключевого чата — задача не создаётся
+        // (null-ключ → бесхозная задача), исход и ошибки — внутри стартера. Отказ не фатален
+        // для включения режима: фича работает, артефакта нет — говорит лог стартера.
+        if (enabled && featureId is not null && _interviewStarter is not null)
+            _interviewStarter.TryStart(featureId);
         // Гард «координатор не пишет код» (CoordinatorWriteGuard) проверяет команду Bash/
         // PowerShell в момент permission-запроса — а CLI спрашивает разрешение не в любом
         // --permission-mode: в acceptEdits/bypassPermissions запись через shell проходит мимо

@@ -1385,10 +1385,12 @@ const windowWidth = useWindowWidth();
 
   // «Идущая фича» и список фич для сегмента «Фичи»: срез индекса проекта.
   const featureIndex = useFeaturesIndex(project.id);
-  // «Ждёт вас» — чаты проекта, где ассистент ждёт ответа человека (status 'waiting',
-  // тот же предикат, что у сегмента «Ждут вас» в ChatList). Список недавних чатов из
-  // обзора убран (для чатов есть сегмент «Чаты»); из прежнего запроса остаётся только
-  // срез ожидающих — новых ручек нет.
+  // «Ждёт вас» — чаты проекта со статусом 'waiting'. Предикат НЕ как у сегмента
+  // «Ждут вас» в ChatList (там chatStatusOf==='waiting' || isUnread): здесь сырой
+  // статус — без isUnread и без taskDone-исключения chatStatusOf (taskDone-чат со
+  // status='waiting' сюда попадёт, хотя ChatList считает его «Готово»). Список
+  // недавних чатов из обзора убран (для чатов есть сегмент «Чаты»); из прежнего
+  // запроса остаётся только срез ожидающих — новых ручек нет.
   const [overviewWaitingChats, setOverviewWaitingChats] = useState<Session[]>([]);
   useEffect(() => {
     let cancelled = false;
@@ -1399,8 +1401,12 @@ const windowWidth = useWindowWidth();
   }, [project.id]);
   // «Ждёт вас»: задачи проекта со стопом исполнителя, явным ожиданием человека или
   // ожиданием устройства — тот же предикат, что «исполнитель ждёт человека» в карточках.
+  // Дефекты (kind='defect') сюда НЕ берём: их рисует overviewDefects ниже, а бэк ставит
+  // ожидание любой задаче без фильтра по kind (MarkExecutorStopped, tasks_update
+  // awaitingHuman) — без отсева дефект задвоится в блоке и в заголовке (хвост 4bf29dbf).
   const overviewWaitingTasks = useMemo(() => allTasks
     .filter(t => t.projectId === project.id
+      && t.kind !== 'defect'
       && t.status !== 'done'
       && (t.awaitingHumanSince != null || t.executorStoppedAt != null || t.deviceWaitSince != null))
     .slice(0, 2), [allTasks, project.id]);

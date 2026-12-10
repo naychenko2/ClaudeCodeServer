@@ -479,6 +479,13 @@ const defectOpen: Task = {
   kind: 'defect', assignee: 'me', labels: [], subtasks: [], linkedFiles: [], acceptance: [],
   createdAt: '', updatedAt: '',
 } as Task;
+// Дефект с терминальным отказом исполнителя: бэк ставит ожидание любой задаче без
+// фильтра по kind (MarkExecutorStopped / tasks_update awaitingHuman) — проба дедупа
+// «Ждёт вас» (хвост ревью 4bf29dbf): в блоке дефект должен быть РОВНО ОДИН раз
+const defectStopped: Task = {
+  ...defectOpen, id: 'defectS', title: 'Дефект со стопом исполнителя',
+  executorStoppedAt: '2026-12-01T00:00:00Z', executorStopReason: 'исполнитель встал',
+} as Task;
 // Чат, где ассистент ждёт ответа человека (status 'waiting' — предикат ChatList)
 const chatWaitingO: Session = {
   id: 'sWaitO', name: 'Чат ждёт ответа', status: 'waiting', projectId: 'p1o',
@@ -794,6 +801,36 @@ describe('Р-6/Р-7 · Обзор проекта: ветка в шапке, ка
       expect(text, 'блок ветки появился без ветки').not.toContain('Ветка и состояние');
       // Панели рисуются всегда — единственная постоянная карточка
       expect(text).toContain('Панели проекта');
+    } finally { root.unmount(); }
+  });
+
+  // Хвост ревью 4bf29dbf (major): бэк ставит ожидание любой задаче без фильтра по
+  // kind (MarkExecutorStopped / tasks_update awaitingHuman) — дефект с
+  // executorStoppedAt не должен задваиваться в «Ждёт вас»: один раз, как дефект
+  // (бейдж «дефект»), заголовок считает уникальные. Мутация «снять
+  // kind !== 'defect' из overviewWaitingTasks» → дефект попадает в оба списка:
+  // заголовок «Ждёт вас · 2» и два узла с именем дефекта, кейс краснеет.
+  it('обзор: дефект с executorStoppedAt в «Ждёт вас» ровно один раз (бейдж «дефект»)', async () => {
+    mockSessions.length = 0;
+    mockTasks.length = 0;
+    mockTasks.push(defectStopped);
+    mockFeatures.length = 0;
+    branchesMock.mockResolvedValue([]);
+    await act(async () => { await reloadTasks(); });
+    const { root, container } = await mountProject(projectOverview);
+    try {
+      await flush();
+      const scroll = findNodeByAttr(container, 'data-testid', 'project-overview-scroll');
+      expect(scroll, 'scroll-контейнер обзора не найден').not.toBeNull();
+      const text = textNodes(scroll).join(' ');
+      // Заголовок считает уникальные: один ожидающий элемент — «Ждёт вас · 1»
+      expect(text, 'заголовок «Ждёт вас» насчитал дубль').toContain('Ждёт вас · 1');
+      // Имя дефекта встречается ровно один раз (не в списках ожидания и дефектов сразу)
+      const hits = text.split('Дефект со стопом исполнителя').length - 1;
+      expect(hits, 'дефект задвоился в «Ждёт вас»').toBe(1);
+      // Попал как дефект: бейдж «дефект» есть, бейджа списка ожидания «ждёт вас» нет
+      expect(text, 'дефект без бейджа «дефект»').toContain('дефект');
+      expect(text, 'дефект попал ещё и в список ожидания (бейдж «ждёт вас»)').not.toContain('ждёт вас');
     } finally { root.unmount(); }
   });
 });

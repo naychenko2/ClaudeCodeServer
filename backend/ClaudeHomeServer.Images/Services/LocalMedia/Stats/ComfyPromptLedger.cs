@@ -5,9 +5,9 @@ namespace ClaudeHomeServer.Services.Images.LocalMedia;
 
 // Запись реестра прогонов ComfyUI: кто поставил (Origin — шаг 6), оценка времени (EtaSeconds),
 // детали (Details — модель/промпт/параметры, шаг 2), когда встал в очередь (EnqueuedAt), когда
-// начался (StartedAt) и чем закончился (Outcome, RunSeconds, CompletedAt). Потокобезопасность —
-// ConcurrentDictionary; поля после EnqueuedAt ставит один поток (MarkStarted/Complete), гонки
-// на них не критичны
+// начался (StartedAt) и чем закончился (Outcome, RunSeconds, CompletedAt). Словари реестра —
+// ConcurrentDictionary; порядок «started → finished» для журнала держит замок Gate/IsFinished
+// (MarkStarted и Complete берут его на одной записи), StartedAt ставится один раз Interlocked-меткой
 public sealed class ComfyPromptRecord
 {
     public string PromptId { get; }
@@ -74,14 +74,12 @@ public sealed class ComfyPromptLedger(TimeProvider? time = null, ComfyRunHistory
     {
         if (string.IsNullOrEmpty(promptId)) return;
         // Origin восстанавливаем и из активных, и из кольца: повторная регистрация без origin
-        // для задачи шлюза не должна обойти гашение промпта ниже
-        if (origin is null)
-        {
-            if (_active.TryGetValue(promptId, out var active) && active.Origin is { } activeOrigin)
-                origin = activeOrigin;
-            else if (_recent.TryGetValue(promptId, out var recent) && recent.Origin is { } oldOrigin)
-                origin = oldOrigin;
-        }
+        // для задачи шлюза не должна обойти гашение промпта ниже. Два независимых шага: активная
+        // запись без Origin не отменяет фолбэк в кольцо
+        if (origin is null && _active.TryGetValue(promptId, out var active) && active.Origin is { } activeOrigin)
+            origin = activeOrigin;
+        if (origin is null && _recent.TryGetValue(promptId, out var recent) && recent.Origin is { } oldOrigin)
+            origin = oldOrigin;
         // Промпт площадки в реестр и журнал не пишется (ADR-044 §5): у задач шлюза
         // (Source = media-gateway) контент площадки у нас не хранится. Гасим здесь, одной
         // точкой, — для любого адаптера, пишущего в реестр (comfy-шов, адаптер шлюза, видео, звук);

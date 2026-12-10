@@ -1,15 +1,12 @@
 // Карточка назначения руководителя проекта (фича b1bbcf43, шаг В4): не гейт, а
 // закрываемая карточка в общем потоке. Показывается только владельцу.
 //
-// Слияние с master (доработка 98b7a34e): баннер знакомства ProjectIntroCard
-// (D1/D2/П4/Ф2) остался в своей нише — вариант А (нет руководителя) и вариант Б
-// (руководитель + каркас 'pending'). Эта карточка закрывает состояния, которых у
-// баннера нет, чтобы две карточки никогда не показывались одновременно:
-//   1. Руководитель есть, а баннер скрыт (каркас не 'pending' или знакомство
-//      закрыто сервером) — финальная карточка «Руководитель готов» с «Открыть чат».
-//   2. Руководителя нет, но знакомство ОТКЛОНЕНО сервером (introState='declined',
-//      баннер скрыт) — «Назначить руководителя» открывает шторку «Руководитель
-//      проекта» с четырьмя путями, «Позже» гасит карточку.
+// Решение Андрея 10.12: финальная карточка «Руководитель готов» не показывается
+// НИКОГДА — подсказку о готовности оставляет только строка «Проект готов к работе»
+// (IntroDoneStrip). У карточки осталась одна ветка — «нет руководителя»:
+//   1. Руководителя нет, но знакомство ОТКЛОНЕНО сервером (introState='declined',
+//      баннер ProjectIntroCard скрыт) — «Назначить руководителя» открывает шторку
+//      «Руководитель проекта» с четырьмя путями, «Позже» гасит карточку.
 // При introState=null/'done' без руководителя карточка молчит: вёл бы дубль с
 // баннером (вариант А) или противоречила бы завершённому знакомству.
 //
@@ -20,12 +17,11 @@
 // Раскладки: десктоп — горизонтальная полоска; мобиль — компактная карточка.
 
 import { useCallback, useRef, useState } from 'react';
-import { MessageCircle, Sparkles } from 'lucide-react';
+import { Sparkles } from 'lucide-react';
 import { C, FONT, FS, R, SP } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { Button } from '../../components/ui';
 import { useMe } from '../../lib/defaultPersona';
-import { usePersonas, personaLabel } from '../../lib/personas';
 import { OPEN_INTRO_EVENT } from '../onboarding/OnboardingPage';
 import { setFabObstacle } from '../../lib/ai/fabObstacle';
 import { LeadPickSheet } from './LeadPickSheet';
@@ -53,15 +49,13 @@ interface Props {
   // завершено; null/undefined — идёт или не начиналось (говорит баннер).
   introState?: string | null;
   isMobile: boolean;
-  // «Открыть чат» финальной карточки: вызывающий открывает чат с руководителем.
-  // Не задан — кнопка есть, действие на стороне воркспейса (В4 вне маршрута чата).
-  onOpenChat?: () => void;
 }
 
-// Сама решает, показываться ли: всегда только владельцу и только в состояниях,
-// которые баннер ProjectIntroCard не занимает. Если карточка не нужна —
-// возвращает null, чтобы родителю не пришлось вешать обёртку-условие.
-export function LeadCard({ projectId, projectOwnerId, defaultPersonaId, presetKey, introState, isMobile, onOpenChat }: Props) {
+// Сама решает, показываться ли: всегда только владельцу и только в ветке «нет
+// руководителя». Финальная карточка «Руководитель готов» не возвращается ни при
+// каких пропсах (решение Андрея 10.12). Если карточка не нужна — возвращает null,
+// чтобы родителю не пришлось вешать обёртку-условие.
+export function LeadCard({ projectId, projectOwnerId, defaultPersonaId, presetKey, introState, isMobile }: Props) {
   const me = useMe();
   // Шторка «Руководитель проекта» — по клику «Назначить руководителя».
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -72,23 +66,12 @@ export function LeadCard({ projectId, projectOwnerId, defaultPersonaId, presetKe
     try { return localStorage.getItem(dismissedIntroKey(projectId)) === '1'; } catch { return false; }
   });
 
-  // Список персон — для портрета и подписи руководителя в финальной карточке.
-  const personas = usePersonas();
-
   // Только владелец: API всегда отдаёт ownerId, фолбэка «старые проекты без поля» нет
   const isOwner = !!me.userId && projectOwnerId === me.userId;
   const hasLead = !!defaultPersonaId;
-  // Знакомство закрыто серверным состоянием — баннер ProjectIntroCard молчит,
-  // финальная карточка «Руководитель готов» может выйти на его место.
-  const introClosed = introState === 'done' || introState === 'declined';
-  // Вариант 1 (финал): руководитель есть, баннер его не занимает (каркас не 'pending'
-  // либо знакомство закрыто) и «Позже» не жало карточку — тот же ключ localStorage,
-  // что и у варианта 2 (дефект 394a6914: готовая карточка не закрывалась)
-  const showReady = isOwner && hasLead && (introClosed || presetKey !== 'pending') && !dismissed;
-  // Вариант 2: руководителя нет и знакомство ОТКЛОНЕНО (баннер скрыт), каркас не
-  // отклонён сервером и не отложено «Позже»
+  // Ветка «нет руководителя»: руководителя нет и знакомство ОТКЛОНЕНО (баннер скрыт),
+  // каркас не отклонён сервером и не отложено «Позже»
   const showNoLead = isOwner && !hasLead && introState === 'declined' && presetKey !== 'none' && !dismissed;
-  const lead = hasLead ? personas.find(p => p.id === defaultPersonaId) : undefined;
 
   // Хуки должны быть выше любого условного return — иначе React считает разное
   // число хуков между рендерами и падает на «Rendered more hooks than during the previous render».
@@ -101,7 +84,7 @@ export function LeadCard({ projectId, projectOwnerId, defaultPersonaId, presetKe
     obstacleReleaseRef.current = el ? setFabObstacle(el, 'intro-card') : null;
   }, []);
 
-  if (!showNoLead && !showReady) return null;
+  if (!showNoLead) return null;
 
   const handleMeet = () => {
     setSheetOpen(false);
@@ -120,42 +103,24 @@ export function LeadCard({ projectId, projectOwnerId, defaultPersonaId, presetKe
     setDismissed(true);
   };
 
-  const isReady = showReady;
-
   return (
     <>
       {isMobile ? (
         <div ref={obstacleRef} style={mobileCard}>
           <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm }}>
             <Sparkles size={ICON_SIZE.md} strokeWidth={ICON_STROKE} style={{ color: C.accent, flexShrink: 0 }} />
-            <div style={mobileTitle}>{isReady ? 'Руководитель готов' : 'У проекта пока нет руководителя'}</div>
+            <div style={mobileTitle}>У проекта пока нет руководителя</div>
           </div>
           <div style={mobileText}>
-            {isReady
-              ? `${lead ? `«${personaLabel(lead)}»` : 'Руководитель'} — персона по умолчанию для чатов этого проекта. Можно начинать первый чат.`
-              : 'Расскажите о проекте — по короткому интервью появится его руководитель: персона по умолчанию для чатов этого проекта.'}
+            Расскажите о проекте — по короткому интервью появится его руководитель: персона по умолчанию для чатов этого проекта.
           </div>
-          {isReady ? (
-            <>
-              <Button variant="primary" size="lg" fullWidth onClick={onOpenChat}
-                leftIcon={<MessageCircle size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
-                Открыть чат
-              </Button>
-              <Button variant="ghost" size="md" fullWidth onClick={handleLater}>
-                Позже
-              </Button>
-            </>
-          ) : (
-            <>
-              <Button variant="primary" size="lg" fullWidth onClick={() => setSheetOpen(true)}
-                leftIcon={<Sparkles size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
-                Назначить руководителя
-              </Button>
-              <Button variant="ghost" size="md" fullWidth onClick={handleLater}>
-                Позже
-              </Button>
-            </>
-          )}
+          <Button variant="primary" size="lg" fullWidth onClick={() => setSheetOpen(true)}
+            leftIcon={<Sparkles size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
+            Назначить руководителя
+          </Button>
+          <Button variant="ghost" size="md" fullWidth onClick={handleLater}>
+            Позже
+          </Button>
         </div>
       ) : (
         <div style={desktopBar}>
@@ -163,35 +128,19 @@ export function LeadCard({ projectId, projectOwnerId, defaultPersonaId, presetKe
             <Sparkles size={ICON_SIZE.md} strokeWidth={ICON_STROKE} style={{ color: C.accent }} />
           </div>
           <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <div style={desktopTitle}>{isReady ? 'Руководитель готов' : 'У проекта пока нет руководителя'}</div>
+            <div style={desktopTitle}>У проекта пока нет руководителя</div>
             <div style={desktopText}>
-              {isReady
-                ? `${lead ? `«${personaLabel(lead)}»` : 'Руководитель'} — персона по умолчанию для чатов этого проекта.`
-                : 'Расскажите о проекте — по короткому интервью появится его руководитель: персона по умолчанию для чатов этого проекта.'}
+              Расскажите о проекте — по короткому интервью появится его руководитель: персона по умолчанию для чатов этого проекта.
             </div>
           </div>
           <div style={{ flexShrink: 0, display: 'flex', gap: SP.sm }}>
-            {isReady ? (
-              <>
-                <Button variant="primary" size="md" onClick={onOpenChat}
-                  leftIcon={<MessageCircle size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
-                  Открыть чат
-                </Button>
-                <Button variant="ghost" size="md" onClick={handleLater}>
-                  Позже
-                </Button>
-              </>
-            ) : (
-              <>
-                <Button variant="ghost" size="md" onClick={handleLater}>
-                  Позже
-                </Button>
-                <Button variant="primary" size="md" onClick={() => setSheetOpen(true)}
-                  leftIcon={<Sparkles size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
-                  Назначить руководителя
-                </Button>
-              </>
-            )}
+            <Button variant="ghost" size="md" onClick={handleLater}>
+              Позже
+            </Button>
+            <Button variant="primary" size="md" onClick={() => setSheetOpen(true)}
+              leftIcon={<Sparkles size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
+              Назначить руководителя
+            </Button>
           </div>
         </div>
       )}

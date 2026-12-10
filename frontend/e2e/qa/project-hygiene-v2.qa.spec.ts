@@ -290,7 +290,8 @@ test('рельс десктоп: панель v2 в колонке, первый
   await expect(status).toContainText('Сухой прогон · ночная уборка не удаляет');
 
   // Три числа: «Свободно» из живого GET с допуском ±3 ГБ (диск живой — свободное
-  // место меняется между отрисовкой и сверочным GET), «Освободить» с числом категорий
+  // место меняется между отрисовкой и сверочным GET), «Освободить» — число плана
+  // и сумма инвентаря (S25: плитка не обещает больше, чем уберёт план)
   const s = await getSnapshot();
   const disk = s.disk as { freeBytes: number; totalBytes: number; minFreeGb: number };
   const freeGb = Math.round((disk.freeBytes / (1024 ** 3)));
@@ -300,7 +301,8 @@ test('рельс десктоп: панель v2 в колонке, первый
   expect(Math.abs(shownGb - freeGb), '«Свободно» совпадает с GET в допуске ±3 ГБ')
     .toBeLessThanOrEqual(3);
   const numsText = await page.getByTestId('hygiene-nums').textContent();
-  expect(numsText, '«Освободить» с числом категорий').toMatch(/\d+ кат\./);
+  // S25: под числом плана — сумма инвентаря («всего хвостов»), а не прежнее «N кат.»
+  expect(numsText, '«Освободить» с суммой инвентаря').toMatch(/\d+ объектов · всего хвостов/);
   expect(numsText, 'числа «Проход» нет — проходов не было').toContain('Проход');
 
   // Полоса свободного места с отметкой порога
@@ -330,7 +332,7 @@ test('рельс десктоп: панель v2 в колонке, первый
   await page.getByRole('button', { name: /Категории хвостов/ }).click();
   await expect(page.getByTestId('hygiene-category-1'), 'категория 1 после раскрытия').toBeVisible();
   const catCount = await page.locator('[data-testid^="hygiene-category-"]').count();
-  expect(catCount, '14 категорий реестра').toBe(14);
+  expect(catCount, '15 категорий реестра (S25: +15 артефакты заблокированных деревьев)').toBe(15);
   // Пояснение «только читают»
   await expect(page.getByText(/Строки только читают/)).toBeVisible();
 

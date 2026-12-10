@@ -567,8 +567,9 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
     }
 
     // S9 (c2): GET отдаёт ownerName проекта-фикстуры (владелец — тестовый пользователь
-    // хоста) и прежние поля на месте: mode, enabled, disk.belowThreshold, 14 категорий,
-    // lastPass. Мутация «убрать ownerName из снимка» → краснеет.
+    // хоста) и прежние поля на месте: mode, enabled, disk.belowThreshold, 15 категорий
+    // (S25: реестр дополнен категорией 15), lastPass. Мутация «убрать ownerName из
+    // снимка» → краснеет.
     [Fact]
     public async Task Get_снимок_отдаёт_ownerName_и_прежние_поля_целы()
     {
@@ -584,7 +585,7 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
         body.GetProperty("mode").GetString().Should().NotBeNullOrEmpty();
         body.GetProperty("enabled").GetBoolean();
         body.GetProperty("disk").GetProperty("belowThreshold").GetBoolean();
-        body.GetProperty("categories").EnumerateArray().Count().Should().Be(14, "реестр категорий");
+        body.GetProperty("categories").EnumerateArray().Count().Should().Be(15, "реестр категорий (S25: +15)");
         body.TryGetProperty("lastPass", out _).Should().BeTrue("запись истории на месте (может быть null)");
         // S18: порог возраста /tmp виден панели — охват глобальной чистки не сюрприз.
         // S18-д (минор 2): сверяем со значением конфига фикстуры, а не «любое > 0»

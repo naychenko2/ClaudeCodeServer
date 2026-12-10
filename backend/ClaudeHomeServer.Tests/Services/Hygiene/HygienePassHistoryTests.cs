@@ -181,6 +181,6 @@ public class HygienePassHistoryTests : IAsyncLifetime
         e.Mode.Should().Be("DryRun");
         e.Scanned.Should().Be(1);
         e.Projects!.Single().ProjectId.Should().Be("p1");
-        e.Categories.Should().HaveCount(14, "разбивка по всем категориям снимка");
+        e.Categories.Should().HaveCount(15, "разбивка по всем категориям снимка (S25: реестр из 15)");
     }
 }

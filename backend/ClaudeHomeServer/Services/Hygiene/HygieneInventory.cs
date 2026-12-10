@@ -26,6 +26,10 @@ public enum HygieneCategory
     ToolCaches = 12,
     ForeignCatalogs = 13,
     ProductData = 14,
+    // S25: артефакты деревьев с решением Skip (держат сессию/задачу/процесс, правки
+    // моложе порога). План их не берёт — категория отдельная, чтобы кнопка не
+    // обещала то, чего не уберёт, а место на диске не пропадало из снимка
+    TreeArtifactsBlocked = 15,
 }
 
 public enum HygieneCategoryMode { Auto, ByButton, Observe, NotOurs }
@@ -42,6 +46,9 @@ public static class HygieneCategories
     public static readonly IReadOnlyList<HygieneCategoryInfo> All =
     [
         new(HygieneCategory.TreeArtifacts, "Артефакты простаивающего дерева", HygieneCategoryMode.Auto),
+        // S25: рядом с категорией 1 — строки артефактов стоят вместе; id при этом 15
+        // (реестр дополняется в конец, прежние id не сдвигаются)
+        new(HygieneCategory.TreeArtifactsBlocked, "Артефакты заблокированных деревьев", HygieneCategoryMode.Observe),
         new(HygieneCategory.MergedCleanTree, "Влитое чистое дерево", HygieneCategoryMode.Auto),
         new(HygieneCategory.TreesInsideProject, "Деревья внутри каталога проекта", HygieneCategoryMode.Auto),
         new(HygieneCategory.DanglingEntries, "Висячие записи", HygieneCategoryMode.Auto),
@@ -282,7 +289,14 @@ public sealed class HygieneInventory(
                 if (!isPrimary && facts.HasArtifacts)
                 {
                     var (ab, ae) = ArtifactSize(tree.Path, options);
-                    cats.Add((HygieneCategory.TreeArtifacts, ab, ae));
+                    // S25: категория 1 — только деревья, которые план реально берёт
+                    // (решение ≠ Skip). Заблокированные (держат сессию/задачу/процесс,
+                    // правки моложе порога) уходят в категорию 15: кнопка их не берёт,
+                    // но место на диске они занимают — отдельная строка объясняет
+                    // расхождение между инвентарём и планом
+                    cats.Add(decision.Action == HygieneAction.Skip
+                        ? (HygieneCategory.TreeArtifactsBlocked, ab, ae)
+                        : (HygieneCategory.TreeArtifacts, ab, ae));
                 }
                 if (decision.Action == HygieneAction.RemoveWorktree) cats.Add((HygieneCategory.MergedCleanTree, size, exact));
                 if (nested) cats.Add((HygieneCategory.TreesInsideProject, size, exact));

@@ -16,7 +16,19 @@ import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, reactProps, te
 import type { FeatureAttention, FeatureRun } from '../../types/featureRun';
 import type { FeatureIndexFeature } from '../../types/featureIndex';
 
-vi.mock('../../lib/api', () => ({ api: { personas: { avatarUrl: () => '' } } }));
+// Журнал PUT /tasks/{id}: тело запроса «Закрыть без проверки» проверяется по нему.
+const updateTaskCalls = vi.hoisted(() => [] as { id: string; dto: Record<string, unknown> }[]);
+vi.mock('../../lib/api', () => ({
+  api: {
+    personas: { avatarUrl: () => '' },
+    tasks: {
+      update: (id: string, dto: Record<string, unknown>) => {
+        updateTaskCalls.push({ id, dto });
+        return Promise.resolve({});
+      },
+    },
+  },
+}));
 vi.mock('../../lib/signalr', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../lib/signalr')>();
   return { ...orig, onMessage: () => () => {}, onPreviewMessage: () => () => {} };
@@ -458,5 +470,105 @@ describe('FeaturePageToolbar: Ш12 — размеры ряда, варианты
       expect(findNodeByAttr(c as never, 'data-testid', 'feature-page-main-action'), `главной кнопки при ${kind} без linkedSessionId нет`).toBeNull();
       expect(findNodeByAttr(c as never, 'data-testid', 'feature-page-key-chat-wrap'), `ключевой чат при ${kind} без linkedSessionId на месте`).not.toBeNull();
     }
+  });
+});
+
+// ── «Закрыть без проверки» (доработка 27f9e8f3): эпик с критериями без свидетельств ──
+// Строгий гейт бэка такой эпик без пометки отклонит, поэтому модалка вместо обычного
+// «Закрыть» предлагает явную danger-кнопку «Закрыть без проверки» → PUT
+// {status:'done', outcome:'closedWithoutCheck'}. Без критериев / с полными
+// свидетельствами — закрытие как раньше, outcome не шлётся.
+// Мутации (вывод — в отчёте): убрать outcome из запроса кнопки — краснеет первый тест.
+describe('FeaturePageToolbar: «Закрыть без проверки» на эпике с критериями без свидетельств', () => {
+  type Node = { nodeType: number; nodeName: string; childNodes: Node[]; parentNode?: Node; attributes?: Record<string, string> };
+  const txt = (n: Node) => textNodes(n as never).join('');
+
+  function mountToolbar(run: FeatureRun, canClose: boolean): Node {
+    installFakeDom();
+    const win = globalThis as any;
+    if (!win.window.addEventListener) {
+      const listeners: Record<string, Set<Function>> = {};
+      win.window.addEventListener = (t: string, f: Function) => { (listeners[t] ??= new Set()).add(f); };
+      win.window.removeEventListener = (t: string, f: Function) => { listeners[t]?.delete(f); };
+      win.window.dispatchEvent = (e: { type: string }) => { listeners[e.type]?.forEach(f => f(e)); return true; };
+    }
+    if (!win.document.querySelector) win.document.querySelector = () => null;
+    if (!win.getComputedStyle) win.getComputedStyle = () => ({ overflowY: 'visible' });
+    const { container } = mount(createElement(FeaturePageToolbar, { run, feature: null, isMobile: false, canClose }));
+    return container as unknown as Node;
+  }
+
+  afterEach(() => { uninstallFakeDom(); });
+
+  // Модалка — портал в body: ищем по всему body (там же порталы меню).
+  function findInBody(testId: string): Node | null {
+    const body = (globalThis as any).document.body as unknown as Node;
+    let found: Node | null = null;
+    const walk = (x: Node) => {
+      if (found) return;
+      if (x.nodeType === 1 && x.attributes?.['data-testid'] === testId) { found = x; return; }
+      for (const ch of x.childNodes) walk(ch);
+    };
+    walk(body);
+    return found;
+  }
+
+  // Открыть меню ⋯ и кликнуть пункт «Закрыть фичу…».
+  async function openCloseMenu(c: Node) {
+    const trigger = findNodeByAttr(c as never, 'aria-label', 'Ещё действия');
+    expect(trigger, 'триггер ⋯').not.toBeNull();
+    await act(async () => { (reactProps(trigger as never)!.onClick as () => void)(); });
+    const body = (globalThis as any).document.body as unknown as Node;
+    const root = body.childNodes[body.childNodes.length - 1];
+    let item: Node | null = null;
+    const walk = (x: Node) => {
+      if (item) return;
+      if (x.nodeType === 1 && x.attributes?.role === 'menuitem' && txt(x).includes('Закрыть фичу')) { item = x; return; }
+      for (const ch of x.childNodes) walk(ch);
+    };
+    walk(root);
+    expect(item, 'пункт «Закрыть фичу…»').not.toBeNull();
+    await act(async () => { (reactProps(item as never)!.onClick as () => void)(); });
+  }
+
+  const epicWith = (over: Record<string, unknown> = {}) =>
+    ({ id: 'f1', title: 'Фича', role: 'feature', status: 'inProgress', ...over }) as FeatureRun['epic'];
+
+  it('эпик с критериями без свидетельств: модалка предлагает «Закрыть без проверки» и шлёт outcome=closedWithoutCheck', async () => {
+    updateTaskCalls.length = 0;
+    const run = mkRun({ state: 'running', epic: epicWith({ acceptance: [{ id: 'c1', text: 'критерий' }], evidence: [] }) });
+    const c = mountToolbar(run, true);
+    await openCloseMenu(c);
+    const btn = findInBody('feature-page-close-unchecked-confirm');
+    expect(btn, 'кнопка «Закрыть без проверки» на месте').not.toBeNull();
+    expect(txt(btn as Node), 'подпись danger-кнопки').toContain('Закрыть без проверки');
+    expect(findInBody('feature-page-close-confirm'), 'обычный «Закрыть» заменён (гейт его отклонил бы)').toBeNull();
+    expect(findInBody('feature-page-close-unchecked-note'), 'пояснение про отсутствие свидетельств').not.toBeNull();
+    await act(async () => { (reactProps(btn as never)!.onClick as () => void)(); });
+    expect(updateTaskCalls, 'тело PUT: status+outcome').toEqual([{ id: 'f1', dto: { status: 'done', outcome: 'closedWithoutCheck' } }]);
+  });
+
+  it('эпик без критериев: закрытие как раньше, без outcome', async () => {
+    updateTaskCalls.length = 0;
+    const run = mkRun({ state: 'running', epic: epicWith() });
+    const c = mountToolbar(run, true);
+    await openCloseMenu(c);
+    expect(findInBody('feature-page-close-unchecked-confirm'), 'кнопки «Закрыть без проверки» нет').toBeNull();
+    const btn = findInBody('feature-page-close-confirm');
+    expect(btn, 'обычный «Закрыть» на месте').not.toBeNull();
+    await act(async () => { (reactProps(btn as never)!.onClick as () => void)(); });
+    expect(updateTaskCalls, 'тело PUT: без outcome').toEqual([{ id: 'f1', dto: { status: 'done' } }]);
+  });
+
+  it('эпик с полными свидетельствами: закрытие как раньше, без outcome', async () => {
+    updateTaskCalls.length = 0;
+    const run = mkRun({ state: 'running', epic: epicWith({ acceptance: [{ id: 'c1', text: 'критерий' }], evidence: [{ criterionId: 'c1', how: 'прогнал тесты', result: 'зелёные' }] }) });
+    const c = mountToolbar(run, true);
+    await openCloseMenu(c);
+    expect(findInBody('feature-page-close-unchecked-confirm'), 'кнопки «Закрыть без проверки» нет').toBeNull();
+    const btn = findInBody('feature-page-close-confirm');
+    expect(btn, 'обычный «Закрыть» на месте').not.toBeNull();
+    await act(async () => { (reactProps(btn as never)!.onClick as () => void)(); });
+    expect(updateTaskCalls, 'тело PUT: без outcome').toEqual([{ id: 'f1', dto: { status: 'done' } }]);
   });
 });

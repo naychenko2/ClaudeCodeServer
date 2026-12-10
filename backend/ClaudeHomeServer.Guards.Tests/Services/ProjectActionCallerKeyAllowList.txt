@@ -122,7 +122,12 @@ backend/ClaudeHomeServer/Controllers/ChatSubjectsController.cs|1
 # читается по id чата (GetHistoryAsync(id)), записей по вызывающему нет. Уточнение к вердикту
 # KM-G1: с решения 89 урок — чат проекта-предмета, поэтому граница — владение, а не «вне
 # проекта»; данные ребёнка по-прежнему ключуются им самим (И1-бис), арендатор здесь не подставляется.
-backend/ClaudeHomeServer/Controllers/ChatsController.cs|66
+# 79ae3312b (scope для GET /api/chats, дефект df368076 — снимок не подняли в том коммите): 66→67 —
+# ветка scope=all зовёт GetAllOwnedVisibleBy(UserId): id вызывающего входит только в видимость
+# «какие чаты видны вызывающему» (S2d-4a, тот же класс, что GetOwnedVisible выше); ключом хранилищ
+# не служит — личный список вызывающего, ничего не пишется, проектные чаты отбираются владением
+# через проект.
+backend/ClaudeHomeServer/Controllers/ChatsController.cs|67
 backend/ClaudeHomeServer/Controllers/CodeGraphController.cs|1
 # S2c-8: FilesController 5→6 — ветка папки Delete: id вызывающего входит только в явную проверку
 # права Write (папка остаётся на Write, файл переведён на WriteContent); ключом хранилищ ничто

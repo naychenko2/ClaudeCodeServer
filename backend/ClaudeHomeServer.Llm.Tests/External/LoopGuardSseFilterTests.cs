@@ -255,10 +255,12 @@ public class LoopGuardSseFilterTests
         output.Length.Should().BeGreaterThan(0, "поток до срабатывания проброшен");
     }
 
-    // (9) BuildTermination Anthropic: подписанный thinking-блок и текстовый блок —
-    //     БЕЗ signature_delta; закрывается открытый блок (второй, index 1).
-    //     Мутация: не отслеживать подпись / не сбрасывать открытый блок на
-    //     content_block_stop → лишний signature_delta или неверный index, тест краснеет.
+    // (9) BuildTermination Anthropic: подписанный thinking-блок (закрыт) и текстовый
+    //     блок (открыт) — БЕЗ signature_delta; закрывается открытый блок (index 1).
+    //     Мутация: не сбрасывать открытый блок на content_block_stop → закрытие
+    //     получило бы index 0 вместо 1, тест краснеет. Мутация «не отслеживать
+    //     подпись» здесь НЕ ловится (блок 0 закрыт, сброс _openBlockSigned) —
+    //     её сценарий (подписанный блок остаётся открытым) в тесте (15).
     [Fact]
     public void BuildTermination_Anthropic_SignedAndSecondBlock()
     {
@@ -404,5 +406,29 @@ public class LoopGuardSseFilterTests
             "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"));
         more.Should().BeEmpty("после срабатывания клиенту ничего не отдаётся");
         output.Length.Should().BeGreaterThan(0);
+    }
+
+    // (15) BuildTermination Anthropic: подписанный thinking-блок остаётся ОТКРЫТЫМ
+    //      (content_block_stop не приходил) — закрывается content_block_stop БЕЗ
+    //      signature_delta: подпись уже прошла потоком, дублировать не нужно.
+    //      Мутация: не отслеживать подпись (LoopGuardSseFilter.cs:237
+    //      `if (_openBlockType == "thinking") _openBlockSigned = true;`) →
+    //      _openBlockSigned остался бы false, в закрытии лишний signature_delta
+    //      (событий 4 вместо 3), тест краснеет.
+    [Fact]
+    public void BuildTermination_Anthropic_OpenSignedThinking_NoSignatureDelta()
+    {
+        var stream =
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,"
+            + "\"content_block\":{\"type\":\"thinking\"}}\n\n"
+            + "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,"
+            + "\"delta\":{\"type\":\"signature_delta\",\"signature\":\"abc\"}}\n\n";
+        var f = new LoopGuardSseFilter(SmallDetector());
+        f.Feed(Encoding.UTF8.GetBytes(stream));
+        var events = SplitEvents(Encoding.UTF8.GetString(f.BuildTermination()));
+        // Подписанный блок закрывается без signature_delta.
+        events.Select(EventType).Should().Equal("content_block_stop", "message_delta", "message_stop");
+        var stop = JsonNode.Parse(DataPayload(events[0]))!.AsObject();
+        stop["index"]!.GetValue<int>().Should().Be(0);
     }
 }

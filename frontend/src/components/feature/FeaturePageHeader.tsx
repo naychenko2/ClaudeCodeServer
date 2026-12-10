@@ -41,6 +41,7 @@ export { featureRunStatusTag, featurePageStatusTag, toRunTag, StatusTag, type Fe
 // wait → «Ответить {имя}» (в чат), stopped → «Чат {имя}» (в чат), merge → «Мерж…»
 // (действие Ф6: кнопка открывает общую модалку подтверждения, POST /merge).
 // Имени нет (персона не резолвится) — нейтральная подпись. Тревоги нет → null.
+// К1: чат-действие без linkedSessionId → null (мёртвых кликов нет).
 export interface FeaturePrimaryAction {
   kind: 'chat' | 'merge';
   label: string;
@@ -51,6 +52,9 @@ export interface FeaturePrimaryAction {
 export function featurePrimaryAction(a: FeatureAttention | null | undefined, personaName?: string | null): FeaturePrimaryAction | null {
   if (!a) return null;
   if (a.kind === 'merge') return { kind: 'merge', label: 'Мерж…', chatId: a.linkedSessionId ?? null };
+  // К1: чат-действие без linkedSessionId — кнопки нет: мёртвый клик хуже отсутствия
+  // кнопки (клик по «Ответить» без чата ничего не открывал).
+  if (!a.linkedSessionId) return null;
   const name = personaName ?? null;
   if (a.kind === 'stopped') {
     return { kind: 'chat', label: name ? `Чат ${name}` : 'Открыть чат', chatId: a.linkedSessionId ?? null };
@@ -408,9 +412,9 @@ function CloseConfirmModal({ title, busy, error, nowCount, onClose, onConfirm }:
 // мобила — шторка, пункты 44), доступное имя триггера — «Ещё действия» (Ш12).
 // Ш12: ВСЕ кнопки общего ряда — size="sm" (ряд одной высоты); в самом ряду xs нет
 // (xs остаётся в пунктах ⋯ и в блоках состояния страницы — вне этого ряда). «Пауза» —
-// ghost: второстепенное действие не конкурирует с главным. При тревоге (attention)
-// «Ключевой чат» убран — чат-действие одно («Ответить {имя}» / «Мерж…»); без тревоги
-// ключевой чат доступен как раньше.
+// ghost: второстепенное действие не конкурирует с главным. К1: «Ключевой чат» виден
+// всегда, когда ключевой чат есть, в том числе при тревоге (главное действие тревоги
+// ведёт в свой чат, ключевой — отдельный маршрут к фиче).
 // Мобильная шторка группируется заголовками «Состоянием» → «Перейти» → «Завершить»
 // (section у пунктов, ToolbarOverflowMenu рисует заголовок на смене группы): тот же
 // состав пунктов и те же обработчики, что на десктопе; служебные строки («О фиче»,
@@ -595,10 +599,6 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
   // Состав пунктов и их обработчики — те же, что на десктопе; на десктопном дропдауне
   // заголовки групп так же уместны (тот же порядок, та же разметка строк).
   const items: OverflowItem[] = [];
-  // «Тревога» (attention wait/stopped/merge): её чат-действие — главное («Ответить
-  // {имя}» / «Мерж…»); «Ключевой чат» при тревоге убран и из ряда, и из шторки: две
-  // чат-ссылки в шапке — шум (без тревоги ключевой чат доступен как раньше).
-  const alarmed = !!attention;
   if (isMobile && canPause) {
     // «Поставить на паузу…» — первый пункт группы «Состоянием» (макет A); подсказка
     // про идущие шаги — только если что-то идёт (N = 0 — строки нет).
@@ -659,8 +659,8 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
     });
   }
   // «Ключевой чат» (F09): на мобиле — первый пункт группы «Перейти» (кнопки в ряду нет,
-  // не лезет в 360); на десктопе — кнопка ряда ниже, дубль. При тревоге — нет нигде.
-  if (isMobile && keyChat && !alarmed) {
+  // не лезет в 360); на десктопе — кнопка ряда ниже, дубль. К1: при тревоге — тоже есть.
+  if (isMobile && keyChat) {
     items.push({
       key: 'key-chat',
       section: 'Перейти',
@@ -735,9 +735,9 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
           </Button>
         </span>
       )}
-      {/* «Ключевой чат» (F09): кнопка общего ряда (sm, Ш12), при тревоге — её нет:
-         чат-действие одно («Ответить {имя}»). */}
-      {!isMobile && keyChat && !alarmed && (
+      {/* «Ключевой чат» (F09): кнопка общего ряда (sm, Ш12). К1: видна всегда, когда
+         ключевой чат есть, в том числе при тревоге. */}
+      {!isMobile && keyChat && (
         <span data-testid="feature-page-key-chat-wrap" style={{ display: 'inline-flex', flexShrink: 0 }}>
           <Button size="sm" variant="ghost" dataTestId="feature-page-key-chat" onClick={openKeyChat}>
             Ключевой чат

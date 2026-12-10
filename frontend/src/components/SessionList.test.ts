@@ -229,6 +229,13 @@ const _doc: any = {
   matchMedia: (q: string) => ({ matches: false, media: q, addEventListener: () => {}, removeEventListener: () => {}, onchange: null, dispatchEvent: () => true }),
 };
 _doc.defaultView = (globalThis as any).window;
+// К1: openChatById диспатчит cc-open-url/cc-open-chat на window — без dispatchEvent
+// клик по строке ключевого чата падал бы; рекордер событий позволяет проверить переход.
+const windowEvents: { type: string; detail?: unknown }[] = [];
+(globalThis as any).window.dispatchEvent = (e: { type: string; detail?: unknown }) => {
+  windowEvents.push({ type: e.type, detail: e.detail });
+  return true;
+};
 
 let mockSessions: Session[] = [];
 // api.chats.get для кейса S2d-F2: поведение задаёт сам кейс (404 — «чата для тебя нет»,
@@ -315,6 +322,149 @@ describe('SessionList: M4 закрытые фичи раскрываются', (
     chevron = findChevron();
     expect(chevron).not.toBeNull();
     expect(chevron!._attrs['aria-expanded']).toBe('true');
+    root.unmount();
+  });
+});
+
+// === К1: ключевой чат вне среза группы (архив / чужой проект) ===
+// Строка-ссылка рисуется в renderFeatureGroup по keySessionId (синтетический Session
+// не создаётся): свёрнутая закрытая фича — одна строка под заголовком группы; строка
+// не зависит от фильтров чата (F2) и от свёрнутости. Клик — openChatById (api.chats.get
+// — мок выше; переход — событие на window).
+describe('SessionList: K1 ключевой чат вне среза группы', () => {
+  const closedFeat = (id: string, over: Record<string, unknown> = {}) => ({
+    featureId: id, title: `Закрыта ${id}`, projectId: 'p1', bucket: 'closed' as const,
+    kind: 'closed' as const, attention: null, rail: [], chips: ['closed' as const],
+    stepsAccepted: 0, stepsTotal: 0, loops: 0, now0: null, lastActivityAt: null, summary: null,
+    keySessionId: null, keyArchived: false, keyProjectId: null, chatCount: 1,
+    ...over,
+  });
+  const sess = (id: string): Session => ({
+    id, projectId: 'p1', mode: 'auto', status: 'finished', messageCount: 0,
+    createdAt: '2026-10-18T10:00:00Z', updatedAt: '2026-10-18T10:00:00Z',
+    origin: 'manual',
+  } as Session);
+  const link = (featureId: string, kind = 'executor') =>
+    ({ featureId, kind, taskRole: null, stepRef: null, lane: null });
+
+  function findByTestId(root: _FakeNode, testid: string): _FakeNode | null {
+    const walk = (n: _FakeNode): _FakeNode | null => {
+      if (n._attrs['data-testid'] === testid) return n;
+      for (const c of n.childNodes) { const r = walk(c); if (r) return r; }
+      return null;
+    };
+    return walk(root);
+  }
+
+  // Текст fake-DOM: React кладёт текст то в собственный textContent элемента
+  // (одиночный текстовый ребёнок), то в текстовый узел (создание — textContent,
+  // обновление — nodeValue); общий _serialize файла читает только textContent
+  // узлов и текст не видит (тот же приём, что у textTree ниже и в FileViewer.test).
+  const textOf = (n: _FakeNode): string => {
+    let out = n.nodeType === 3
+      ? String((n as unknown as { nodeValue?: string }).nodeValue ?? n.textContent ?? '')
+      : (n.textContent || '');
+    for (const c of n.childNodes) out += textOf(c);
+    return out;
+  };
+
+  async function mountWith(
+    idx: import('../types/featureIndex').FeaturesIndex,
+    sessions: Session[],
+    search = '',
+  ) {
+    featuresIndexTest.reset();
+    featuresIndexTest.setIndex('p1', idx);
+    mockIndex = idx; // эффект useFeaturesIndex не сбрасывает индекс в EMPTY
+    mockSessions = sessions;
+    store.clear();
+    store.set('cc_chat_filters:p1', JSON.stringify({ groupBy: 'features', sortOrder: 'newest', search }));
+    const container = new _FakeNode();
+    const root = createRoot(container);
+    await act(async () => { root.render(createElement(SessionList, { project, activeSession: null, onSelect: () => {} })); });
+    leakedRoots.push(root); // кейс снимает сам; при падении теста — снимет afterEach
+    return { container, root };
+  }
+
+  // Раскрыть секцию «Закрытые · N ›» (строка-переключатель).
+  async function expandClosed(container: _FakeNode) {
+    const toggle = findByTestId(container, 'closed-section-toggle');
+    expect(toggle, 'строка «Закрытые · N ›» есть').not.toBeNull();
+    await act(async () => { container.fireClick(toggle!); });
+  }
+
+  it('закрытая фича, свёрнута: строка ключевого чата видна («в архиве»), клик открывает чат', async () => {
+    // Ключевой чат архивный и вне проектов (кейс «LLM-wiki»): в sessions группы его нет.
+    const idx = {
+      features: [closedFeat('c1', { keySessionId: 'key-archived', keyArchived: true, keyProjectId: null })],
+      chats: { 'c1-chat': [link('c1')] },
+    };
+    const { container, root } = await mountWith(idx, [sess('c1-chat')]);
+    await expandClosed(container);
+    // Группа свёрнута: под заголовком — строка-ссылка с меткой «в архиве».
+    const row = findByTestId(container, 'key-chat-link');
+    expect(row, 'строка ключевого чата видна у свёрнутой закрытой фичи').not.toBeNull();
+    expect(textOf(row!)).toContain('в архиве');
+    // Клик — openChatById('key-archived'): api.chats.get зван с id ключевого, переход — событие.
+    const got: string[] = [];
+    getImpl = async (id: string) => { got.push(id); return sess(id); };
+    windowEvents.length = 0;
+    await act(async () => { container.fireClick(row!); });
+    expect(got, 'openChatById зван с id ключевого чата').toEqual(['key-archived']);
+    expect(windowEvents.some(e => e.type === 'cc-open-url'), 'переход в чат').toBe(true);
+    root.unmount();
+  });
+
+  it('фильтр чатов строку ключевого чата не прячет (F2)', async () => {
+    // Открытая фича с живым чатом: без фильтра карточка чата рисуется (живые выводятся
+    // наружу и свёрнутой группой), с фильтром — прячется, а строка ключевого чата остаётся.
+    const idx = {
+      features: [{
+        ...closedFeat('c1'), bucket: 'running' as const, kind: 'running' as const,
+        chips: ['open' as const], keySessionId: 'key-archived', keyArchived: true,
+      }],
+      chats: { 'c1-chat': [link('c1')] },
+    };
+    const live = { ...sess('c1-chat'), status: 'working' as const };
+    const a = await mountWith(idx, [live]);
+    expect(textOf(a.container), 'карточка чата без фильтра').toContain('Чат #');
+    a.root.unmount();
+    // Поиск, который не совпадает ни с одним чатом: карточка скрыта…
+    const b = await mountWith(idx, [live], 'zzz-нет-такого');
+    expect(textOf(b.container), 'карточка чата под фильтром скрыта').not.toContain('Чат #');
+    // …но строка ключевого чата на месте (фильтры её не отсекают).
+    expect(findByTestId(b.container, 'key-chat-link'), 'строка ключевого чата не скрыта фильтром').not.toBeNull();
+    b.root.unmount();
+  });
+
+  it('открытая фича: ключевой чат чужого проекта — строка-ссылка «в другом проекте»', async () => {
+    const idx = {
+      features: [{
+        ...closedFeat('c1'), bucket: 'running' as const, kind: 'running' as const,
+        chips: ['open' as const], keySessionId: 'key-other', keyProjectId: 'p2',
+      }],
+      chats: { 'c1-chat': [link('c1')] },
+    };
+    const { container, root } = await mountWith(idx, [sess('c1-chat')]);
+    // Группа открыта и свёрнута по умолчанию: строка-ссылка над деревом.
+    const row = findByTestId(container, 'key-chat-link');
+    expect(row, 'строка-ссылка у открытой фичи').not.toBeNull();
+    expect(textOf(row!)).toContain('в другом проекте');
+    root.unmount();
+  });
+
+  it('свёрнутая закрытая фича с ключевым в срезе: строка — карточка чата с меткой «ключевой»', async () => {
+    const idx = {
+      features: [closedFeat('c1', { keySessionId: 'key-in' })],
+      chats: { 'key-in': [link('c1', 'key')], 'c1-chat': [link('c1')] },
+    };
+    const { container, root } = await mountWith(idx, [sess('key-in'), sess('c1-chat')]);
+    await expandClosed(container);
+    // Строка-ссылка не нужна (чат в срезе): под заголовком — карточка ключевого чата.
+    expect(findByTestId(container, 'key-chat-link'), 'строки-ссылки нет — чат в срезе').toBeNull();
+    const role = findByTestId(container, 'chat-feature-role');
+    expect(role, 'карточка ключевого чата с меткой').not.toBeNull();
+    expect(textOf(role!)).toContain('ключевой');
     root.unmount();
   });
 });

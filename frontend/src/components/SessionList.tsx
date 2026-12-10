@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { canCreateChats, chatActionDeniedReason, isNotChatAuthorError } from '../features/projects/members/participantGate';
 import { isSharedProject } from '../features/projects/members/messageAuthor';
-import { FilterX, ChevronUp, ChevronDown, ChevronRight, MessageCircle, Archive, CheckCircle2, Sparkles } from 'lucide-react';
+import { FilterX, ChevronUp, ChevronDown, ChevronRight, MessageCircle, MessageSquare, Archive, CheckCircle2, Sparkles } from 'lucide-react';
 import type { Project, ProjectSubject, ProjectTag, Session } from '../types';
 import type { FeatureIndexFeature } from '../types/featureIndex';
 import { api } from '../lib/api';
@@ -52,7 +52,8 @@ import { ChatCard, ROW_GAP } from './ChatCard';
 import { ChatTreeBranch, nestTreeRows, type ChatTreeNode } from './ChatTreeRow';
 import { ChatGroupingDnd } from './ChatGroupingDnd';
 import { ListDateDivider } from './ListDateDivider';
-import { groupChats, groupByTags, groupBySubjects, groupByFeatures, sortChatsFlat, chatTagsSorted, featureGroupByOptions, featureGroupChats, featureGroupTreeRows, featureRoleFor, featurePinnedChats, NO_SUBJECT_KEY, featureListSections, type FeatureChatGroup, type FeatureGroupChats, type SubjectChatGroup, type TagChatGroup } from '../lib/chatGroups';
+import { groupChats, groupByTags, groupBySubjects, groupByFeatures, sortChatsFlat, chatTagsSorted, featureGroupByOptions, featureGroupChats, featureGroupTreeRows, featureRoleFor, featurePinnedChats, featureMissingKeyChat, type MissingKeyChat, NO_SUBJECT_KEY, featureListSections, type FeatureChatGroup, type FeatureGroupChats, type SubjectChatGroup, type TagChatGroup } from '../lib/chatGroups';
+import { openChatById } from '../lib/openChat';
 import { tagColor } from '../lib/tagRegistry';
 import { dateOnly } from './chat/feature/featureTime';
 import { TagAssignMenu } from './TagChip';
@@ -71,6 +72,38 @@ if (typeof document !== 'undefined' && !document.getElementById('cc-sessionlist-
 // F3.3 (ссылка «+N чат — в группе «X»») удалена: с 24.10 (решение Андрея, вариант 1)
 // мультифичевый чат рисуется в группе каждой своей фичы с пометкой «общий с …» —
 // «чужой» группы, куда нужно ссылаться, больше нет.
+
+// К1: ключевой чат фичи не входит в срез группы (архивный или чужой проект) —
+// строка-ссылка по keySessionId: имя из привязки keyChat (заголовок эпика),
+// метка говорит, где чат. Синтетический Session не создаётся. Клик — openChatById
+// (чат пропал — тост шлёт сам openChatById). Строка не зависит от фильтров чата
+// (F2: ключевой чат виден при любых фильтрах) и от свёрнутости группы.
+function KeyChatLinkRow({ feature, missing, isMobile }: {
+  feature: FeatureIndexFeature;
+  missing: MissingKeyChat;
+  isMobile: boolean;
+}) {
+  const name = feature.keyChat?.title ?? 'Ключевой чат';
+  return (
+    <button
+      type="button"
+      data-testid="key-chat-link"
+      onClick={() => { void openChatById(missing.keySessionId); }}
+      title={`Открыть ключевой чат · ${missing.label}`}
+      style={{
+        display: 'flex', alignItems: 'center', gap: SP.sm, width: '100%',
+        border: 'none', cursor: 'pointer', background: 'transparent',
+        textAlign: 'left', padding: `${SP.xs}px ${SP.xs}px`,
+        fontFamily: FONT.sans, fontSize: FS.sm, color: C.textSecondary,
+        ...(isMobile ? { minHeight: 44 } : null),
+      }}
+    >
+      <MessageSquare size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} style={{ flexShrink: 0 }} />
+      <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</span>
+      <span style={{ flexShrink: 0, fontSize: FS.xs, color: C.textMuted, fontFamily: FONT.mono }}>{missing.label}</span>
+    </button>
+  );
+}
 
 interface Props {
   project: Project;
@@ -1153,6 +1186,21 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
             now={nowMs}
             personaById={personaById}
           />
+          {/* К1: свёрнутая закрытая фича — строка ключевого чата всё равно видна:
+              одна строка под заголовком группы (карточка чата, либо строка-ссылка,
+              если чат вне среза — архив/чужой проект). Фильтры строку не отсекают (F2). */}
+          {!expanded && keyId && (() => {
+            const missing = featureMissingKeyChat(g.feature, g.sessions, project.id);
+            const keySession = missing ? null : (g.sessions.find(s => s.id === keyId) ?? null);
+            if (!missing && !keySession) return null;
+            return (
+              <div style={{ marginLeft: 13, paddingLeft: 9, borderLeft: `1px solid ${C.divider}` }}>
+                {missing
+                  ? <KeyChatLinkRow feature={g.feature} missing={missing} isMobile={isMobile} />
+                  : renderCard(keySession!, 0, 'ключевой', true)}
+              </div>
+            );
+          })()}
           {expanded && (
             <div style={{ marginLeft: 13, paddingLeft: 9, borderLeft: `1px solid ${C.divider}` }}>
               {mountNodes(nestTreeRows(rows)).map(node => (
@@ -1178,6 +1226,9 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
     const { layout, rows } = entry;
     const expanded = expandedFeatureGroups.has(feature.featureId);
     const keyId = g.feature.keySessionId;
+    // К1: ключевой чат вне среза группы (архив/чужой проект) — строка-ссылка над
+    // деревом: ключевой чат виден первым при любом раскрытии и фильтрах (F2).
+    const missingKey = featureMissingKeyChat(feature, g.sessions, project.id);
     const toggle = () => setExpandedFeatureGroups(prev => {
       const next = new Set(prev);
       if (next.has(g.feature!.featureId)) next.delete(g.feature!.featureId);
@@ -1199,6 +1250,11 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
           now={nowMs}
           personaById={personaById}
         />
+        {missingKey && (
+          <div style={{ marginLeft: 13, paddingLeft: 9, borderLeft: `1px solid ${C.divider}` }}>
+            <KeyChatLinkRow feature={feature} missing={missingKey} isMobile={isMobile} />
+          </div>
+        )}
         <div style={{ marginLeft: 13, paddingLeft: 9, borderLeft: `1px solid ${C.divider}` }}>
           {mountNodes(nestTreeRows(rows)).map(node => (
             <ChatTreeBranch

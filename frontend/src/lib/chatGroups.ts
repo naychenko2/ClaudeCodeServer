@@ -650,6 +650,33 @@ export function featureGroupChats(feature: FeatureIndexFeature, sessions: Sessio
   return { ordered, exposed, hiddenCount: Math.max(0, sessions.length - exposed.length) };
 }
 
+// К1: ключевой чат фичи НЕ входит в sessions группы — архивный или чужой проект
+// (keyArchived / keyProjectId). Синтетический Session не создаётся: SessionList
+// рисует по этому описанию отдельную строку-ссылку (клик — openChatById).
+// Метка «в архиве» приоритетнее «в другом проекте»: чат может быть архивным
+// И лежать вне проекта (keyProjectId: null) — метка говорит, где чат сейчас.
+// Чистая функция — тестируется без React.
+export interface MissingKeyChat {
+  keySessionId: string;
+  label: 'в архиве' | 'в другом проекте';
+}
+
+export function featureMissingKeyChat(
+  feature: FeatureIndexFeature,
+  sessions: Session[],
+  projectId?: string | null,
+): MissingKeyChat | null {
+  const keyId = feature.keySessionId;
+  if (!keyId) return null;
+  if (sessions.some(s => s.id === keyId)) return null;
+  // Ключевой в архиве — метка «в архиве» (приоритет над «в другом проекте»).
+  if (feature.keyArchived) return { keySessionId: keyId, label: 'в архиве' };
+  // keyProjectId: null — чат вне проектов; чужой проект — там же. Чат своего
+  // проекта, но не в срезе, — архивный срез (флаг keyArchived мог отстать).
+  const sameProject = projectId != null && feature.keyProjectId === projectId;
+  return { keySessionId: keyId, label: sameProject ? 'в архиве' : 'в другом проекте' };
+}
+
 // Дерево группы фичи (макет features-overview.html, .fg .kids): строки для рендера
 // ChatTreeBranch. Строится по ЭФФЕКТИВНЫМ родителям (sessions — результат groupByFeatures:
 // межфичевые рёбра обрезаны, через границу фичи ребёнок всплывает корнем — контракт С0,

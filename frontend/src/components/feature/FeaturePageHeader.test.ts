@@ -280,8 +280,8 @@ describe('FeaturePageToolbar: главная кнопка — запись во�
 // Все кнопки общего ряда — Button size="sm" (ряд одной высоты); «xs» остаётся только
 // внутри ⋯ — в закрытом рендере ряда xs нет вовсе. «Пауза» — ghost: второстепенное
 // действие не конкурирует с главным. По состоянию — ровно одно главное действие.
-// При тревоге (attention wait/stopped/merge): «Ключевой чат» = 0, «Ответить {имя}» = 1;
-// без тревоги ключевой чат доступен как раньше (кнопка ряда + пункт ⋯).
+// К1: «Ключевой чат» виден всегда, когда ключевой чат есть, в том числе при тревоге
+// (ряд + пункт ⋯); чат-действие без linkedSessionId — кнопки нет (мёртвых кликов нет).
 // Доступное имя триггера ⋯ — «Ещё действия», ровно одно.
 // Мутации (вывод — в отчёте задачи): «вернуть xs в общий ряд» и «снять aria-label» —
 // красный первый тест; «все primary» и «показывать оба чат-действия при тревоге» —
@@ -400,13 +400,13 @@ describe('FeaturePageToolbar: Ш12 — размеры ряда, варианты
     }
   });
 
-  it('матрица 11 состояний + очереди: ровно одно главное действие; при тревоге чат-действие одно', () => {
+  it('матрица 11 состояний + очереди: ровно одно главное действие; ключевой чат есть всегда', () => {
     const cases: { label: string; run: FeatureRun; primary: number; keyChat: number; answer: number }[] = [
       { label: 'not_started', run: mkRun({ state: 'not_started' }), primary: 0, keyChat: 1, answer: 0 },
       { label: 'running', run: mkRun({ state: 'running' }), primary: 0, keyChat: 1, answer: 0 },
-      { label: 'waiting', run: mkRun({ state: 'waiting', attention: att('wait') }), primary: 1, keyChat: 0, answer: 1 },
-      { label: 'stopped', run: mkRun({ state: 'stopped', attention: att('stopped') }), primary: 1, keyChat: 0, answer: 0 },
-      { label: 'merge_pending', run: mkRun({ state: 'merge_pending', attention: att('merge') }), primary: 1, keyChat: 0, answer: 0 },
+      { label: 'waiting', run: mkRun({ state: 'waiting', attention: att('wait') }), primary: 1, keyChat: 1, answer: 1 },
+      { label: 'stopped', run: mkRun({ state: 'stopped', attention: att('stopped') }), primary: 1, keyChat: 1, answer: 0 },
+      { label: 'merge_pending', run: mkRun({ state: 'merge_pending', attention: att('merge') }), primary: 1, keyChat: 1, answer: 0 },
       { label: 'merging', run: mkRun({ state: 'merging' }), primary: 0, keyChat: 1, answer: 0 },
       { label: 'merged', run: mkRun({ state: 'merged' }), primary: 0, keyChat: 1, answer: 0 },
       { label: 'closed', run: mkRun({ state: 'closed' }), primary: 0, keyChat: 1, answer: 0 },
@@ -430,21 +430,33 @@ describe('FeaturePageToolbar: Ш12 — размеры ряда, варианты
     }
   });
 
-  it('при тревоге ключевых чатов нет ни в ряду, ни в ⋯; без тревоги — ряд и пункт (как раньше)', async () => {
-    // Мобильная шторка при тревоге: чат-пунктов нет вовсе.
-    const c1 = mountToolbar(mkRun({ state: 'waiting', attention: att('wait') }), featWithKey(), true);
-    await clickTrigger(c1);
-    const items1 = menuLabels();
-    expect(items1.some(l => l.includes('ключевой чат')), 'пункта «Открыть ключевой чат» при тревоге нет').toBe(false);
-    expect(items1.some(l => l.includes('Ответить')), 'пункта «Ответить» нет (главное действие — в блоке тревоги)').toBe(false);
-    // Мобильная шторка без тревоги: пункт ключевого чата на месте (как раньше).
+  it('К1: при тревоге ключевой чат есть и в ряду, и в ⋯ (десктоп и мобила)', async () => {
+    // Десктоп при тревоге: кнопка «Ключевой чат» в ряду — на месте (главное действие
+    // тревоги ведёт в свой чат, ключевой — отдельный маршрут).
+    const c1 = mountToolbar(mkRun({ state: 'waiting', attention: att('wait') }), featWithKey());
+    expect(rowButtons(c1).filter(b => b.text.includes('Ключевой чат')).length, 'кнопка «Ключевой чат» при тревоге').toBe(1);
+    // Мобильная шторка при тревоге: пункт «Открыть ключевой чат» на месте.
     uninstallFakeDom();
-    const c2 = mountToolbar(mkRun({ state: 'running' }), featWithKey(), true);
+    const c2 = mountToolbar(mkRun({ state: 'waiting', attention: att('wait') }), featWithKey(), true);
     await clickTrigger(c2);
-    expect(menuLabels().some(l => l.includes('Открыть ключевой чат')), 'пункт ключевого чата без тревоги').toBe(true);
-    // Десктоп при тревоге: кнопки ряда нет.
+    const items = menuLabels();
+    expect(items.some(l => l.includes('ключевой чат')), 'пункт «Открыть ключевой чат» при тревоге').toBe(true);
+    expect(items.some(l => l.includes('Ответить')), 'пункта «Ответить» нет (главное действие — в блоке тревоги)').toBe(false);
+    // Мобильная шторка без тревоги: пункт на месте (как раньше).
     uninstallFakeDom();
-    const c3 = mountToolbar(mkRun({ state: 'waiting', attention: att('wait') }), featWithKey());
-    expect(rowButtons(c3).filter(b => b.text.includes('Ключевой чат')).length, 'кнопки «Ключевой чат» при тревоге нет').toBe(0);
+    const c3 = mountToolbar(mkRun({ state: 'running' }), featWithKey(), true);
+    await clickTrigger(c3);
+    expect(menuLabels().some(l => l.includes('Открыть ключевой чат')), 'пункт ключевого чата без тревоги').toBe(true);
+  });
+
+  it('К1: тревога без linkedSessionId — главной кнопки нет (мёртвых кликов нет)', () => {
+    // wait/stopped без linkedSessionId: чат-действия нет вовсе; «Ключевой чат» — есть.
+    for (const kind of ['wait', 'stopped'] as const) {
+      uninstallFakeDom();
+      const run = mkRun({ state: kind === 'wait' ? 'waiting' : 'stopped', attention: att(kind, { linkedSessionId: null }) });
+      const c = mountToolbar(run, featWithKey());
+      expect(findNodeByAttr(c as never, 'data-testid', 'feature-page-main-action'), `главной кнопки при ${kind} без linkedSessionId нет`).toBeNull();
+      expect(findNodeByAttr(c as never, 'data-testid', 'feature-page-key-chat-wrap'), `ключевой чат при ${kind} без linkedSessionId на месте`).not.toBeNull();
+    }
   });
 });

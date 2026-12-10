@@ -14,7 +14,7 @@
 // Тесты независимы от пояса: время — только ISO-строки фикстуры.
 
 import { describe, it, expect } from 'vitest';
-import { groupByFeatures, featurePinnedChats, featureGroupTreeRows, sharedFeatureTitles, featureRoleFor, FEATURE_KIND_LABEL, featureKindCounts, featureMatchesKinds, shownFiltersModel, featureListSections } from '../chatGroups';
+import { groupByFeatures, featurePinnedChats, featureGroupTreeRows, sharedFeatureTitles, featureRoleFor, FEATURE_KIND_LABEL, featureKindCounts, featureMatchesKinds, shownFiltersModel, featureListSections, featureMissingKeyChat } from '../chatGroups';
 import { ALL_FEATURE_KINDS, type FeatureKind } from '../chatFilters';
 import type { FeatureBucket, FeatureChatLink, FeatureIndexFeature, FeaturesIndex } from '../../types/featureIndex';
 import type { Session } from '../../types';
@@ -793,5 +793,53 @@ describe('F2: закреплённые и ключевой чат (решени�
     const gA = groups.find(g => g.feature?.featureId === 'A')!;
     const rows = featureGroupTreeRows(gA.sessions, 'key', null, noTreeOpts);
     expect(rows[0].chat.id).toBe('key');
+  });
+});
+
+// === К1: ключевой чат вне среза группы (архив / чужой проект) ===
+// Строка-ссылка рисуется по keySessionId (SessionList.renderFeatureGroup), синтетический
+// Session не создаётся. Метка «в архиве» приоритетнее «в другом проекте».
+describe('K1: featureMissingKeyChat — ключевой чат вне sessions группы', () => {
+  const withKey = (over: Partial<FeatureIndexFeature> = {}) => ({
+    ...feature('A', 'closed' as const), keySessionId: 'key-1', ...over,
+  });
+
+  it('архивный ключевой вне проектов (кейс «LLM-wiki»): «в архиве»', () => {
+    const f = withKey({ keyArchived: true, keyProjectId: null });
+    expect(featureMissingKeyChat(f, [chat('a')], 'p1'))
+      .toEqual({ keySessionId: 'key-1', label: 'в архиве' });
+  });
+
+  it('ключевой чужого проекта: «в другом проекте»', () => {
+    const f = withKey({ keyProjectId: 'p2' });
+    expect(featureMissingKeyChat(f, [chat('a')], 'p1'))
+      .toEqual({ keySessionId: 'key-1', label: 'в другом проекте' });
+  });
+
+  it('ключевой вне проектов (keyProjectId: null, не архивный): «в другом проекте»', () => {
+    const f = withKey({ keyProjectId: null });
+    expect(featureMissingKeyChat(f, [chat('a')], 'p1'))
+      .toEqual({ keySessionId: 'key-1', label: 'в другом проекте' });
+  });
+
+  it('«в архиве» приоритетнее «в другом проекте» (архивный И чужой)', () => {
+    const f = withKey({ keyArchived: true, keyProjectId: 'p2' });
+    expect(featureMissingKeyChat(f, [chat('a')], 'p1'))
+      .toEqual({ keySessionId: 'key-1', label: 'в архиве' });
+  });
+
+  it('ключевой в sessions группы: строка-ссылка не нужна (null)', () => {
+    const f = withKey({ keyArchived: true });
+    expect(featureMissingKeyChat(f, [chat('a'), chat('key-1')], 'p1')).toBeNull();
+  });
+
+  it('ключевого чата нет вовсе: null', () => {
+    expect(featureMissingKeyChat(feature('A'), [chat('a')], 'p1')).toBeNull();
+  });
+
+  it('чат своего проекта, но не в срезе (флаг отстал): «в архиве»', () => {
+    const f = withKey({ keyProjectId: 'p1' });
+    expect(featureMissingKeyChat(f, [chat('a')], 'p1'))
+      .toEqual({ keySessionId: 'key-1', label: 'в архиве' });
   });
 });

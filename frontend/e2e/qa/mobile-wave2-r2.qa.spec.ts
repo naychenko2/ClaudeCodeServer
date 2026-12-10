@@ -393,7 +393,7 @@ test('2.6 · 1440: Заметки → Персоны → Заметки (таб�
 });
 
 // ── П.3а Прокрутка панели с рельса: длинный список файлов доходит до конца ───────────
-test('3.1 · 360: панель «Файлы» прокручивается до последнего элемента и не уходит под таббар', async ({ page }) => {
+test('3.1 · 360: панель «Файлы» прокручивается до последнего элемента, кромка строки внутри экрана', async ({ page }) => {
   const errors = watchConsole(page);
   await openApp(page, `/project/${PID}`, W360);
   await page.locator('[aria-label="Панели"]').first().click();
@@ -445,12 +445,25 @@ test('3.1 · 360: панель «Файлы» прокручивается до 
   const afterWheel = await probe();
   record('p3_1_files_scroll', { initial, afterWheel });
   await shot(page, 'p3-1-files-scroll-360');
+  // Полноэкранная шторка (fillHeight, шаг Р-2а) лежит поверх нижнего таббара, поэтому
+  // критерий первой волны «кромка не уходит под таббар» устарел (дефект c47da6e4):
+  // шторка перекрывает таббар — это не дефект прокрутки. Формулировка как в r3 2a/2b
+  // (mobile-wave2-r3.qa.spec.ts): кромка последней строки внутри viewport, а точка
+  // над таббаром перекрыта строкой списка, а не навигацией.
+  const chrome = await page.evaluate(() => {
+    const nav = document.querySelector('nav[aria-label="Разделы"]') as HTMLElement | null;
+    const at = document.elementFromPoint(Math.round(window.innerWidth / 2), Math.round((nav?.getBoundingClientRect().top ?? 715) + 20));
+    return at ? { tag: at.tagName, text: (at.textContent ?? '').trim().slice(0, 40) } : null;
+  });
+  record('p3_1_chrome', chrome);
   const scrolled = initial!.moved || afterWheel!.scrollers.some((s, i) => s.top !== initial!.scrollers[i]?.top);
   expect(initial, 'шторка «Файлы» открылась').toBeTruthy();
   expect(initial!.rows, 'в списке все 40 файлов (контент длиннее панели)').toBe(40);
   expect(scrolled, 'панель реально прокручивается (scrollTop сдвинулся)').toBe(true);
   expect(afterWheel!.last, 'последний файл списка найден').toBeTruthy();
-  expect(afterWheel!.last!.bottom, 'последний файл после прокрутки над таббаром').toBeLessThanOrEqual(afterWheel!.tabbarTop! + 1);
+  expect(afterWheel!.last!.bottom, `кромка последней строки ${afterWheel!.last!.bottom} внутри экрана ${W360.height}`).toBeLessThanOrEqual(W360.height);
+  expect(afterWheel!.last!.top, 'последняя строка не уехала выше экрана').toBeGreaterThanOrEqual(0);
+  expect(chrome?.tag, 'над таббаром лежит строка списка, а не перекрывающая навигация').not.toBe('NAV');
   record('p3_1_console', errors);
   record('console_raw', errors);
   expect(clean(errors), 'ошибок консоли нет').toEqual([]);

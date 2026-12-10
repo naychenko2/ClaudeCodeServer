@@ -884,8 +884,12 @@ public sealed partial class PersonasToolset(
 
     private static string? NullIfBlank(string value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
-    private static PersonaSpecialty? SpecialtyArg(JsonObject arguments) =>
-        Enum.TryParse<PersonaSpecialty>(StringArg(arguments, "specialty"), true, out var parsed) ? parsed : null;
+    // Строка specialty уходит на бэкенд как есть: разбор (встроенный ключ → enum, ключ
+    // реестра → SpecialtyKey, неизвестный → отказ со списком) — единый SpecialtyRefParser
+    // в PersonasCrudService (B1b). Своей проверки здесь нет: второй разборщик разъехался бы
+    // с REST-путём. null — аргумент не передан («не менять» на update, None на create).
+    private static string? SpecialtyArg(JsonObject arguments) =>
+        arguments.ContainsKey("specialty") ? StringArg(arguments, "specialty") : null;
 
     private static PersonaGender? GenderArg(JsonObject arguments) =>
         Enum.TryParse<PersonaGender>(StringArg(arguments, "gender"), true, out var parsed) ? parsed : null;

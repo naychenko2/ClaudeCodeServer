@@ -22,6 +22,24 @@ public class SpecialtyTemplatesService(SpecialtySettingsStore settings)
         SpecialtySettingsStore? settings, string ownerId, PersonaSpecialty specialty) =>
         specialty == PersonaSpecialty.None || settings is null ? null : settings.EffectiveTemplate(ownerId, specialty);
 
+    // То же по ключу-строке (B1b). Встроенный ключ — эффективный шаблон как у enum (запись
+    // настроек поверх дефолта кода). Для ключа реестра своего DefaultTemplate НЕТ: права
+    // берутся только из записи настроек этого ключа, иначе — passthrough (null). Шире базы
+    // записи реестра такое правило не даёт.
+    public static SpecialtyTemplate? EffectiveAccessTemplate(
+        SpecialtySettingsStore? settings, string ownerId, string? specialtyKey)
+    {
+        if (settings is null || string.IsNullOrWhiteSpace(specialtyKey)) return null;
+        var key = specialtyKey.Trim();
+        if (string.Equals(key, SpecialtyCatalog.KeyOf(PersonaSpecialty.None), StringComparison.OrdinalIgnoreCase))
+            return null;
+        if (SpecialtyCatalog.TryGetByKey(key, out var entry))
+            return settings.EffectiveTemplate(ownerId, entry.Specialty);
+        return settings.TemplateSettings(ownerId, key) is { } template
+            ? new SpecialtyTemplate(template.Access, template.Tools, template.DisallowedTools)
+            : null;
+    }
+
     public sealed record Applied(
         PersonaAccess? Access,
         List<string>? Tools,
@@ -32,14 +50,28 @@ public class SpecialtyTemplatesService(SpecialtySettingsStore settings)
     // только при реальной смене значения).
     public Applied Apply(string ownerId, PersonaSpecialty newSpecialty,
         PersonaSpecialty? currentSpecialty,
+        PersonaAccess? explicitAccess, List<string>? explicitTools, List<string>? explicitDisallowedTools) =>
+        Apply(ownerId, SpecialtyCatalog.KeyOf(newSpecialty),
+            currentSpecialty is { } current ? SpecialtyCatalog.KeyOf(current) : null,
+            explicitAccess, explicitTools, explicitDisallowedTools);
+
+    // То же по ключу-строке (B1b): ключ реестра или встроенный ключ. «Смена» — сравнение
+    // ключей без учёта регистра; built-in → custom = passthrough, custom → built-in =
+    // шаблон встроенного (EffectiveAccessTemplate по ключу).
+    public Applied Apply(string ownerId, string newSpecialtyKey, string? currentSpecialtyKey,
         PersonaAccess? explicitAccess, List<string>? explicitTools, List<string>? explicitDisallowedTools)
     {
         var passthrough = new Applied(explicitAccess, explicitTools, explicitDisallowedTools, false);
 
-        if (newSpecialty == PersonaSpecialty.None) return passthrough;
-        if (currentSpecialty == newSpecialty) return passthrough; // та же специальность — не «смена»
+        var newKey = newSpecialtyKey?.Trim() ?? "";
+        if (newKey.Length == 0
+            || string.Equals(newKey, SpecialtyCatalog.KeyOf(PersonaSpecialty.None), StringComparison.OrdinalIgnoreCase))
+            return passthrough;
+        if (!string.IsNullOrWhiteSpace(currentSpecialtyKey)
+            && string.Equals(newKey, currentSpecialtyKey.Trim(), StringComparison.OrdinalIgnoreCase))
+            return passthrough; // та же специальность — не «смена»
 
-        if (EffectiveAccessTemplate(settings, ownerId, newSpecialty) is not { } template) return passthrough;
+        if (EffectiveAccessTemplate(settings, ownerId, newKey) is not { } template) return passthrough;
 
         // Tools шаблона null = «все» — разворачиваем в полный список: PersonaManager.Update
         // трактует null как «не менять», а полный список нормализует в «без ограничений»

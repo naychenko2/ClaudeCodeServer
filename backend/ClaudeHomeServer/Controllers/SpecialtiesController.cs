@@ -19,7 +19,10 @@ namespace ClaudeHomeServer.Controllers;
 public class SpecialtiesController(
     SpecialtySettingsStore settings,
     FallbackSettingsStore fallback,
-    PersonaManager personas) : ControllerBase
+    PersonaManager personas,
+    // Реестр специальностей-данных (B1b): чтение в каталоге и ЕДИНСТВЕННЫЙ путь записи —
+    // CRUD api/specialties/custom под ролью admin (Д2).
+    SpecialtyRegistryStore registry) : ControllerBase
 {
     private string UserId => User.FindFirstValue(JwtRegisteredClaimNames.Sub)!;
 
@@ -32,34 +35,237 @@ public class SpecialtiesController(
     [HttpGet]
     public IActionResult List()
     {
-        return Ok(SpecialtyCatalog.All.Select(e => new
-        {
-            key = e.Key,
-            label = e.Label,
-            description = e.Description,
-            executorFamily = e.ExecutorFamily,
-            template = settings.EffectiveTemplate(UserId, e.Specialty) is { } t
-                ? new { access = t.Access, tools = t.Tools, disallowedTools = t.DisallowedTools }
-                : null,
-            icon = e.Icon,
-            color = e.Color,
-        }));
+        var items = new List<object>();
+        foreach (var e in SpecialtyCatalog.All)
+            items.Add(new
+            {
+                key = e.Key,
+                label = e.Label,
+                description = e.Description,
+                // B1b: каталог теперь двухслойный — встроенные (false) и записи реестра (true)
+                custom = false,
+                @base = (string?)null,
+                executorFamily = e.ExecutorFamily,
+                contract = (PersonaContract?)null,
+                promptSections = (List<SpecialtyPromptSection>?)null,
+                template = TemplateDto(settings.EffectiveTemplate(UserId, e.Specialty)),
+                icon = e.Icon,
+                color = e.Color,
+            });
+
+        // Записи реестра — данные инстанса поверх каталога: те же поля карточки плюс base,
+        // contract и promptSections (форме персоны нужны плейсхолдеры «наследуется от базы»)
+        foreach (var d in registry.All())
+            items.Add(ProjectCustom(d, settings.EffectiveTemplate(UserId, d.Key)));
+
+        return Ok(items);
     }
+
+    // Эффективный шаблон прав в форме карточки каталога (object — обе ветки списка дают
+    // один тип поля: встроенные и записи реестра)
+    private static object? TemplateDto(SpecialtyTemplate? template) =>
+        template is null ? null : new
+        {
+            access = template.Access,
+            tools = template.Tools,
+            disallowedTools = template.DisallowedTools,
+        };
+
+    // Карточка записи реестра специальностей-данных
+    private static object ProjectCustom(SpecialtyDefinition definition, SpecialtyTemplate? template) => new
+    {
+        key = definition.Key,
+        label = definition.Label,
+        description = definition.Description,
+        custom = true,
+        @base = SpecialtyCatalog.KeyOf(definition.Base),
+        executorFamily = SpecialtyCatalog.IsExecutorKind(definition.Base),
+        contract = definition.Contract,
+        promptSections = definition.PromptSections,
+        template = TemplateDto(template),
+        icon = definition.Icon,
+        color = definition.Color,
+    };
 
     // Одна специальность: подпись и наследники — персоны вызывающего, наследующие её секции
     // (все с этой специальностью), с числом секций, которые у каждой «своё» (B09).
+    // B1b: ключи реестра отвечают той же формой, наследники — по ключу-строке.
     [HttpGet("{key}")]
     public IActionResult Get(string key)
     {
+        if (registry.TryGetByKey(key, out var definition))
+            return Ok(new
+            {
+                key = definition.Key,
+                label = definition.Label,
+                custom = true,
+                @base = SpecialtyCatalog.KeyOf(definition.Base),
+                inheritors = personas.SpecialtyInheritors(UserId, definition.Key)
+                    .Select(i => new { personaId = i.PersonaId, name = i.Name, ownSections = i.OwnSections }),
+            });
         if (!SpecialtyCatalog.TryGetByKey(key, out var entry) || entry.Specialty == PersonaSpecialty.None)
             return NotFound(new { error = $"Неизвестная специальность: {key}" });
         return Ok(new
         {
             key = entry.Key,
             label = entry.Label,
+            custom = false,
             inheritors = personas.SpecialtyInheritors(UserId, entry.Specialty)
                 .Select(i => new { personaId = i.PersonaId, name = i.Name, ownSections = i.OwnSections }),
         });
+    }
+
+    // --- Записи реестра специальностей-данных: единственный путь записи (Д2) ---
+    //
+    // Каждый метод пишет под [Authorize(Roles="admin")]: реестр — данные инстанса, как и
+    // слой настроек. GET выше читают все аутентифицированные. Ключ — идентичность записи
+    // (маршрут), после создания не меняется: PUT — это правка той же записи.
+    //
+    // Контракт роли проверяется ТЕМ ЖЕ валидатором, что CRUD персон
+    // (PersonaManager.ExceedsContractLimit), секции и типовые умения — валидатором слоя
+    // настроек (SpecialtySettingsStore.ValidatePromptAndBindings): второго валидатора нет.
+
+    public class SpecialtyDefinitionRequest
+    {
+        public string? Label { get; set; }
+        public string? Description { get; set; }
+        // База поведения — встроенный ключ каталога («reviewer», «executor»…), кроме «none»
+        public string? Base { get; set; }
+        public string? Icon { get; set; }
+        public string? Color { get; set; }
+        public PersonaContract? Contract { get; set; }
+        public List<SpecialtyPromptSection>? PromptSections { get; set; }
+        public List<SpecialtyDefaultBinding>? DefaultBindings { get; set; }
+    }
+
+    [HttpPost("custom/{key}")]
+    [Authorize(Roles = "admin")]
+    public IActionResult CreateCustom(string key, [FromBody] SpecialtyDefinitionRequest? req)
+    {
+        if (req is null) return BadRequest(new { error = "Не задано тело специальности" });
+        var normalizedKey = key?.Trim() ?? "";
+        if (registry.TryGetByKey(normalizedKey, out _))
+            return Conflict(new { error = $"Специальность уже существует: {normalizedKey}" });
+        if (ValidateCustom(normalizedKey, req) is { } error) return BadRequest(new { error });
+        if (registry.Upsert(normalizedKey, BuildDefinition(normalizedKey, req), UserId) is { } storeError)
+            return BadRequest(new { error = storeError });
+        registry.TryGetByKey(normalizedKey, out var saved);
+        return Ok(ProjectCustom(saved!, settings.EffectiveTemplate(UserId, saved!.Key)));
+    }
+
+    [HttpPut("custom/{key}")]
+    [Authorize(Roles = "admin")]
+    public IActionResult UpdateCustom(string key, [FromBody] SpecialtyDefinitionRequest? req)
+    {
+        if (req is null) return BadRequest(new { error = "Не задано тело специальности" });
+        var normalizedKey = key?.Trim() ?? "";
+        if (!registry.TryGetByKey(normalizedKey, out _))
+            return NotFound(new { error = $"Специальность не найдена: {normalizedKey}" });
+        if (ValidateCustom(normalizedKey, req) is { } error) return BadRequest(new { error });
+        if (registry.Upsert(normalizedKey, BuildDefinition(normalizedKey, req), UserId) is { } storeError)
+            return BadRequest(new { error = storeError });
+        registry.TryGetByKey(normalizedKey, out var saved);
+        return Ok(ProjectCustom(saved!, settings.EffectiveTemplate(UserId, saved!.Key)));
+    }
+
+    // Удаление: ключ занят хотя бы одной персоной любого владельца — 409 с числом персон.
+    // Свободный — запись реестра и её запись настроек удаляются одной операцией: сначала
+    // реестр (его отказ — 404, настройки не трогаем), затем настройки того же ключа.
+    // Гонку DELETE ∥ DELETE разводит лок реестра: второй получает «не найдена» и 404, файлы
+    // не расходятся. Параллельное создание персоны с этим ключом безопасно: неизвестный ключ
+    // читается как None (fail-closed), исключения нет.
+    [HttpDelete("custom/{key}")]
+    [Authorize(Roles = "admin")]
+    public IActionResult DeleteCustom(string key)
+    {
+        var normalizedKey = key?.Trim() ?? "";
+        if (!registry.TryGetByKey(normalizedKey, out var definition))
+            return NotFound(new { error = $"Специальность не найдена: {normalizedKey}" });
+
+        var users = personas.GetAllInternal()
+            .Where(p => string.Equals(SpecialtyRefParser.EffectiveKey(p), definition.Key,
+                StringComparison.OrdinalIgnoreCase))
+            .Select(p => p.Name)
+            .ToList();
+        if (users.Count > 0)
+            return StatusCode(409, new
+            {
+                error = $"Специальность используют персон: {users.Count}. Сначала смените им специальность",
+                personas = users.Count,
+                names = users,
+            });
+
+        if (registry.Delete(normalizedKey) is { } storeError)
+            return NotFound(new { error = storeError });
+        settings.RemoveSpecialty(normalizedKey);
+        return NoContent();
+    }
+
+    // Валидация записи по §2 разреза. Ключ — шаблон и не встроенный; подпись 1–60 и не
+    // совпадает ни со встроенной, ни с другой записью (своя запись при правке не считается);
+    // описание ≤ 200; база — встроенная специальность, кроме «Не задана»; контракт — общий
+    // валидатор персон; секции и типовые умения — валидатор слоя настроек. Значок и цвет
+    // проверяет стор реестра (свой отказ 400) — белые списки уже в нём.
+    private string? ValidateCustom(string key, SpecialtyDefinitionRequest req)
+    {
+        if (!SpecialtyRegistryStore.KeyPattern.IsMatch(key))
+            return "Ключ специальности: 3–48 символов, начинается со строчной латинской буквы, "
+                + "дальше латинские буквы и цифры";
+        if (SpecialtyCatalog.TryGetByKey(key, out _) || SpecialtySettingsStore.IsAnyKey(key))
+            return $"Ключ специальности занят встроенной специальностью: {key}";
+
+        var label = req.Label?.Trim() ?? "";
+        if (label.Length is < 1 or > 60)
+            return "Подпись специальности: 1–60 символов";
+        if (SpecialtyCatalog.All.Any(e => string.Equals(e.Label?.Trim(), label, StringComparison.OrdinalIgnoreCase)))
+            return $"Подпись уже занята: {label}";
+        if (registry.All().Any(d => !string.Equals(d.Key, key, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(d.Label?.Trim(), label, StringComparison.OrdinalIgnoreCase)))
+            return $"Подпись уже занята: {label}";
+
+        var description = req.Description?.Trim() ?? "";
+        if (description.Length > 200)
+            return "Описание специальности не длиннее 200 символов";
+
+        if (!TryParseBase(req.Base, out _))
+            return "База специальности — встроенная специальность, кроме «Не задана»";
+
+        if (PersonaManager.ExceedsContractLimit(req.Contract, null, 0, out var contractError))
+            return contractError;
+
+        var sections = req.PromptSections?
+            .Select(s => new SpecialtyPromptSectionSettings { Id = s.Id, Enabled = s.Enabled, Text = s.Text })
+            .ToList();
+        return SpecialtySettingsStore.ValidatePromptAndBindings(sections, req.DefaultBindings, key);
+    }
+
+    // База поведения записи: только встроенный ключ каталога, кроме «Не задана»
+    private static bool TryParseBase(string? raw, out PersonaSpecialty specialty)
+    {
+        specialty = PersonaSpecialty.None;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        if (!SpecialtyCatalog.TryGetByKey(raw.Trim(), out var entry)) return false;
+        if (entry.Specialty == PersonaSpecialty.None) return false;
+        specialty = entry.Specialty;
+        return true;
+    }
+
+    private static SpecialtyDefinition BuildDefinition(string key, SpecialtyDefinitionRequest req)
+    {
+        TryParseBase(req.Base, out var specialty);
+        return new SpecialtyDefinition
+        {
+            Key = key,
+            Label = req.Label!.Trim(),
+            Description = req.Description?.Trim() ?? "",
+            Base = specialty,
+            Icon = req.Icon?.Trim() ?? "",
+            Color = req.Color?.Trim() ?? "",
+            Contract = req.Contract,
+            PromptSections = req.PromptSections,
+            DefaultBindings = req.DefaultBindings,
+            CreatedAt = DateTime.UtcNow,
+        };
     }
 
     // Каталог секций промптов: состав секций задаёт система, здесь — их метаданные и

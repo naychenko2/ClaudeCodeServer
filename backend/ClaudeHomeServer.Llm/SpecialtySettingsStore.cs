@@ -535,6 +535,24 @@ public sealed class SpecialtySettingsStore
         return null;
     }
 
+    // Удалить запись настроек ОДНОГО ключа (B1b: удаление специальности реестра вместе с её
+    // настройками). Ключ неизвестен или записи нет — false, не ошибка: DELETE реестра и так
+    // решает, что удалять, а гонку двух DELETE разводит стор реестра. Другие ключи не трогаются.
+    public bool RemoveSpecialty(string specialtyKey)
+    {
+        var key = CanonicalKey(specialtyKey);
+        if (key.Length == 0) return false;
+        lock (_writeLock)
+        {
+            var next = Clone(_file);
+            if (!next.Global.Specialties.Remove(key)) return false;
+            next.Version = FormatVersion;
+            Persist(next);
+        }
+        _log?.LogInformation("Удалена запись настроек специальности (ключ={Key})", key);
+        return true;
+    }
+
     // --- Сброс уровней к наследованию ---
 
     // Сброс настроек моделей инстанса: возврат к дефолтам кода, а не запись значений.
@@ -728,9 +746,19 @@ public sealed class SpecialtySettingsStore
             if (ModelCellRules.ValidateEffortCell(cell) is { } effortError)
                 return $"Специальность «{name}»: {effortError}";
 
+        return ValidatePromptAndBindings(settings.PromptSections, settings.DefaultBindings, name);
+    }
+
+    // Секции промпта и типовой профиль умений — та же проверка для слоя настроек и для
+    // записи реестра специальностей-данных (B1b): второй копии быть не должно, иначе
+    // форма специальности принимала бы то, что отвергнет PUT settings/global и наоборот.
+    public static string? ValidatePromptAndBindings(
+        IReadOnlyList<SpecialtyPromptSectionSettings>? promptSections,
+        IReadOnlyList<SpecialtyDefaultBinding>? defaultBindings, string name)
+    {
         // Секции промптов: id из каталога, без дублей, текст в лимите (общий с UI счётчиком)
         var seenSections = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var section in settings.PromptSections ?? [])
+        foreach (var section in promptSections ?? [])
         {
             if (!SpecialtyPromptPresets.TryGetSection(section.Id, out var meta))
                 return $"Специальность «{name}»: неизвестная секция промпта: {section.Id}";
@@ -741,9 +769,9 @@ public sealed class SpecialtySettingsStore
         }
 
         // Типовой профиль умений: валидные тип/режим, имя скилла — только у «Навыка»
-        if (settings.DefaultBindings is { Count: > SpecialtyPromptPresets.MaxDefaultBindings })
+        if (defaultBindings is { Count: > SpecialtyPromptPresets.MaxDefaultBindings })
             return $"Специальность «{name}»: типовых умений не больше {SpecialtyPromptPresets.MaxDefaultBindings}";
-        foreach (var binding in settings.DefaultBindings ?? [])
+        foreach (var binding in defaultBindings ?? [])
         {
             if (!Enum.IsDefined(binding.Type))
                 return $"Специальность «{name}»: неизвестный тип типового умения";

@@ -131,6 +131,49 @@ public class StageResultReconcileTests : IDisposable
         _tasks.GetById(step.Id)!.ClaudeStartedAt.Should().BeNull();
     }
 
+    // Доработка S-DL (R-P2C): легаси-фича без маршрута — Show считается включённым
+    // (то же правило, что у событийной доставки TaskExecutionService.StageShowOf):
+    // рестарт между Done и публикацией восстанавливает ровно одну карточку.
+    // Мутация: вернуть ранний отказ для Workflow=null в ReconcileStageResultsAsync —
+    // тест краснеет (карточка не публикуется).
+    [Fact]
+    public async Task ЛегасиФичаБезМаршрута_РестаркВосстанавливаетОднуКарточку()
+    {
+        // Эпик без ConfirmWorkflow: у задач нет слепка этапа (ApplyWorkflowStage
+        // пропускает route=null), у артефакта нет решения (StageApprovalOf → null).
+        var epic = _tasks.Create(null, Owner, new CreateTaskRequest(
+            Title: "Легаси-фича", Role: TaskRoles.Feature, CreatedByHuman: false));
+        epic.SourceSessionId = KeyChat;
+        var plan = DonePlanArtifact(epic);
+        var step = _tasks.Create(null, Owner, new CreateTaskRequest(
+            Title: "Шаг S1", Role: TaskRoles.Step, FeatureId: epic.Id));
+        // Исходное состояние: карточки в ключевом чате нет; состояние результата и
+        // ожидание — снимок до сверки.
+        _hub.History.Should().NotContainKey(KeyChat);
+        var stateBefore = _tasks.GetById(plan.Id)!.StageDecision;
+        var awaitingBefore = _tasks.GetById(plan.Id)!.AwaitingHumanSince;
+
+        // «Рестарт»: новый экземпляр сторожа и повторный тик будильника фичи.
+        await Sut().TickAsync(T0);
+        await Sut().TickAsync(T0.AddMinutes(5));
+
+        var cards = _hub.History.GetValueOrDefault(KeyChat)
+            ?.OfType<StoredStageResultMessage>().ToList();
+        cards.Should().HaveCount(1, "две доставки одного Done дают одну карточку");
+        cards![0].Id.Should().Be($"stage-result:{plan.Id}:v1");
+        cards[0].TaskId.Should().Be(plan.Id);
+        cards[0].Version.Should().Be(1);
+
+        // Состояние результата и ожидание публикацией не меняются.
+        _tasks.GetById(plan.Id)!.StageDecision.Should().Be(stateBefore);
+        _tasks.GetById(plan.Id)!.AwaitingHumanSince.Should().Be(awaitingBefore);
+        // Автохода нет: сторож не шлёт текстовых карточек.
+        _hub.SentTexts.Should().BeEmpty();
+        // Зависимый шаг не запущен: остаётся в todo.
+        _tasks.GetById(step.Id)!.Status.Should().Be(TaskItemStatus.Todo);
+        _tasks.GetById(step.Id)!.ClaudeStartedAt.Should().BeNull();
+    }
+
     // A4: Show=off — карточки нет (страница фичи результат показывает — см. проектор-тест).
     [Fact]
     public async Task ShowOff_КарточкиНет()

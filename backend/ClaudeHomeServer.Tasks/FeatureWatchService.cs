@@ -135,7 +135,7 @@ public sealed class FeatureWatchService(
     private async Task ReconcileStageResultsAsync(TaskItem epic, List<TaskItem> featureTasks,
         ISessionDirectory sessions, IKeyChatCardSender sender)
     {
-        if (epic.Workflow is not { } workflow || epic.OwnerId is not { } ownerId) return;
+        if (epic.OwnerId is not { } ownerId) return;
         var keyId = FeatureKeyChain.FirstLive(
             FeatureKeyChain.Of(epic, featureTasks.Append(epic).ToList()), sessions, ownerId);
         if (keyId is null) return;
@@ -148,8 +148,14 @@ public sealed class FeatureWatchService(
             if (!TaskManager.IsStageArtifact(task)) continue;
             // Show — единый резолвер StageGates (дефолт true у записей без поля); у задачи
             // без слепка этапа в маршруте гейт null — Show считается включённым.
-            var gates = StageGates.For(workflow, task.Stage?.StageId ?? "", staff: false);
-            if (gates is { Show: false }) continue;
+            // Эпик без маршрута (легаси): Show тоже считается включённым — то же правило,
+            // что у событийной доставки (TaskExecutionService.StageShowOf): иначе потерянная
+            // карточка Done в старой фиче не восстанавливается ни рестартом, ни тиком.
+            if (epic.Workflow is { } workflow)
+            {
+                var gates = StageGates.For(workflow, task.Stage?.StageId ?? "", staff: false);
+                if (gates is { Show: false }) continue;
+            }
             var id = $"stage-result:{task.Id}:v{version}";
             if (published.Contains(id)) continue;
             try

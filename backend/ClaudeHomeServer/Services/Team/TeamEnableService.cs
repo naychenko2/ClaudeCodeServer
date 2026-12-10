@@ -219,9 +219,21 @@ internal sealed class TeamEnableService
         // P2-2 (пункт 1): этап интервью входит в работу — создаётся interview-задача
         // (идемпотентна по маркеру эпика+этапа: повторное включение режима её не дублирует).
         // Отказ не фатален для включения режима: фича работает, артефакта нет — говорит лог.
+        // R-P2-2 (критерий c2): интервью привязывается к КЛЮЧЕВОМУ чату фичи
+        // (FeatureKeyChain.FirstLive — первое живое звено цепочки), а не к чату создания
+        // эпика: бриф закрывается из чата, который ведёт фичу. Ключ вычисляется здесь —
+        // у SessionManager есть живой справочник сессий, а у TaskManager его нет: прямая
+        // зависимость замкнула бы цикл создания (шапка файла — owning-паттерн).
         if (enabled && featureId is not null && interviewStageId is not null && _tasks is not null)
         {
-            try { _tasks.RecordInterviewStart(featureId, interviewStageId); }
+            try
+            {
+                var epic = _tasks.GetById(featureId);
+                var keySessionId = epic is null ? null : FeatureKeyChain.FirstLive(
+                    FeatureKeyChain.Of(epic, _tasks.GetAll().Where(t => t.FeatureId == featureId).ToList()),
+                    _sessions, epic.OwnerId ?? "");
+                _tasks.RecordInterviewStart(featureId, interviewStageId, keySessionId: keySessionId);
+            }
             catch (Exception ex)
             {
                 _log.LogWarning(ex, "Интервью-задача фичи штаба {Epic} не создана (этап {Stage})",

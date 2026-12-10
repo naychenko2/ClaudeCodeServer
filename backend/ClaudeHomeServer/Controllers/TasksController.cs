@@ -851,8 +851,17 @@ public class TasksController(
                     sessions, UserId, callerSessionHeader, "Закрытие/возобновление фичи",
                     alsoWhenExecutorSuppressed: false, allowInTeamImplement: false).Allowed);
             // Арендатор целевого проекта — ключ записи и «владелец» для назначения на владельца
+            // R-P2-2 (критерий c1): сессия-вызывающий нужна для переадресации tasks_complete
+            // interview-задачи в RecordInterviewBrief — бриф пишет только ключевой чат фичи
+            // (проверка в TaskManager.Update). Прокидывается ПРОВЕРЕННАЯ сессия (callerSession:
+            // заголовок — лишь указание, сессия обязана существовать и принадлежать вызывающему),
+            // а не сырой заголовок: сырое значение полномочием не считается. Штатный путь
+            // stdio→REST (mcp/tasks-server при Mcp:HttpTransport=false) шлёт X-Caller-Session-Id
+            // на каждом вызове — сессия резолвится и доходит; вызов без заголовка (браузер)
+            // даёт null — переадресация отказывает fail-closed.
             updated = tasks.Update(taskId, req, effectiveColumn, isAgentCall, callerIsExecutor,
-                denyFeatureClose: denyFeature, denyFeatureReopen: denyFeature, tenantOwnerId: tenantOwnerId)
+                denyFeatureClose: denyFeature, denyFeatureReopen: denyFeature, tenantOwnerId: tenantOwnerId,
+                callerSessionId: callerSession?.Id)
                 ?? throw new InvalidOperationException("Задача не найдена");
         }
         catch (TaskManager.TaskAssigneeDeniedException ex)

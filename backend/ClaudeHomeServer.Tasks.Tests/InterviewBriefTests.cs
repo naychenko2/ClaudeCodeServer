@@ -50,11 +50,13 @@ public class InterviewBriefTests : IDisposable
     // Эпик фичи с подтверждённым маршрутом и interview-этапом заданного Presence.
     // Off-этапы Resolve убирает из маршрута, поэтому здесь on/optional — и «этапа нет»
     // (легаси-маршрут без interview) проверяется отдельным тестом.
-    private TaskItem MkEpic(string presence)
+    // sourceSessionId — чат создания эпика (R-P2-2: ключевым чатом фичи он уже НЕ считается,
+    // но остаётся звеном цепочки FeatureKeyChain — запасным).
+    private TaskItem MkEpic(string presence, string? sourceSessionId = KeyChat)
     {
         var epic = _tasks.Create(null, Owner, new CreateTaskRequest(
             Title: "Фича " + Guid.NewGuid().ToString("N")[..8],
-            Role: TaskRoles.Feature, SourceSessionId: KeyChat, CreatedByHuman: false));
+            Role: TaskRoles.Feature, SourceSessionId: sourceSessionId, CreatedByHuman: false));
         _tasks.ConfirmWorkflow(epic.Id, new FeatureWorkflow
         {
             TemplateId = "test",
@@ -139,7 +141,8 @@ public class InterviewBriefTests : IDisposable
     {
         var epic = MkEpic(WorkflowStagePresence.Optional);
         var task = _tasks.RecordInterviewStart(epic.Id, "interview");
-        task.LinkedSessionId.Should().Be(KeyChat, "ключевой чат — SourceSessionId эпика");
+        task.LinkedSessionId.Should().Be(KeyChat,
+            "ключевой чат — первое звено цепочки (SourceSessionId — единственное звено эпика)");
 
         var updated = _tasks.Update(task.Id,
             new UpdateTaskRequest(Status: TaskItemStatus.Done, ResultMarkdown: "БРИФ"),
@@ -180,6 +183,69 @@ public class InterviewBriefTests : IDisposable
             intact.ResultVersion.Should().BeNull();
             intact.ResultMarkdown.Should().BeNull();
         }
+    }
+
+    // ─── R-P2-2: ключевой чат — правило цепочки, а не чат создания эпика ────────────────
+
+    [Fact]
+    public void КлючевойЧат_Цепочка_НеЧатСозданияЭпика()
+    {
+        // Сценарий (а) ревью R-P2-2: эпик из чата A, шаги запускались из чата B —
+        // ключевой чат фичи B (первое живое звено цепочки FeatureKeyChain.Of), бриф
+        // закрывается из B; чат создания A права по происхождению не получает.
+        // Мутация «вернуть epic.SourceSessionId» красит этот тест: LinkedSessionId
+        // становится A — закрытие из ключевого чата B отказывает.
+        var epic = MkEpic(WorkflowStagePresence.Optional, "chat-a");
+        var step = _tasks.Create(null, Owner, new CreateTaskRequest(
+            Title: "Ш", FeatureId: epic.Id, Role: TaskRoles.Step, StageId: "step"));
+        _tasks.Update(step.Id, new UpdateTaskRequest(ExecutorLaunchedBySessionId: "chat-b"));
+
+        var task = _tasks.RecordInterviewStart(epic.Id, "interview");
+        task.LinkedSessionId.Should().Be("chat-b",
+            "ключевой чат — чат, запускавший шаги, а не чат создания эпика");
+
+        // Из чата создания (A) — отказ: происхождение права не даёт.
+        FluentActions.Invoking(() => _tasks.Update(task.Id,
+            new UpdateTaskRequest(Status: TaskItemStatus.Done), callerSessionId: "chat-a"))
+            .Should().Throw<InvalidOperationException>();
+        // Из ключевого чата (B) — бриф записывается штатно.
+        var updated = _tasks.Update(task.Id,
+            new UpdateTaskRequest(Status: TaskItemStatus.Done, ResultMarkdown: "БРИФ"),
+            callerSessionId: "chat-b");
+        updated!.Status.Should().Be(TaskItemStatus.Done);
+        updated.ResultMarkdown.Should().Be("БРИФ");
+    }
+
+    [Fact]
+    public void ЭпикБезSourceSessionId_КлючПоЦепочке_ИлиОтказ()
+    {
+        // Сценарий (в) ревью R-P2-2: эпик без SourceSessionId. С шагами из чата B
+        // ключом становится B (цепочка не пуста); без звеньев — LinkedSessionId=null
+        // и закрытие интервью отказывает из любого чата (fail-closed, карточка цела).
+        var epic = MkEpic(WorkflowStagePresence.Optional, sourceSessionId: null);
+        var step = _tasks.Create(null, Owner, new CreateTaskRequest(
+            Title: "Ш", FeatureId: epic.Id, Role: TaskRoles.Step, StageId: "step"));
+        _tasks.Update(step.Id, new UpdateTaskRequest(ExecutorLaunchedBySessionId: "chat-b"));
+
+        var task = _tasks.RecordInterviewStart(epic.Id, "interview");
+        task.LinkedSessionId.Should().Be("chat-b", "ключ берётся из цепочки, а не из SourceSessionId");
+        var updated = _tasks.Update(task.Id,
+            new UpdateTaskRequest(Status: TaskItemStatus.Done, ResultMarkdown: "БРИФ"),
+            callerSessionId: "chat-b");
+        updated!.Status.Should().Be(TaskItemStatus.Done);
+
+        // Эпик без звеньев цепочки: LinkedSessionId=null — закрытие отказывает из любого чата.
+        var empty = MkEpic(WorkflowStagePresence.Optional, sourceSessionId: null);
+        var task2 = _tasks.RecordInterviewStart(empty.Id, "interview");
+        task2.LinkedSessionId.Should().BeNull("цепочка пуста — ключевого чата нет");
+        FluentActions.Invoking(() => _tasks.Update(task2.Id,
+            new UpdateTaskRequest(Status: TaskItemStatus.Done), callerSessionId: "chat-a"))
+            .Should().Throw<InvalidOperationException>();
+        FluentActions.Invoking(() => _tasks.Update(task2.Id,
+            new UpdateTaskRequest(Status: TaskItemStatus.Done)))
+            .Should().Throw<InvalidOperationException>();
+        _tasks.GetById(task2.Id)!.Status.Should().Be(TaskItemStatus.InProgress,
+            "отказ не оставляет полузаписанного артефакта");
     }
 
     // ─── RecordInterviewStart: создание и идемпотентность ────────────────────────────────

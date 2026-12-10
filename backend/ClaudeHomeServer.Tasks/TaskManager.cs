@@ -1128,7 +1128,17 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // Stage.StageId из маршрута эпика, LinkedSessionId = ключевой чат, Status=InProgress).
     // Повторный вызов возвращает ту же задачу по маркеру эпика+этапа — два одновременных
     // старта дают одну задачу (ключ — маркер, а не экземпляр; поиск и вставка под замком).
-    public TaskItem RecordInterviewStart(string epicId, string stageId)
+    //
+    // R-P2-2 (критерий c2): LinkedSessionId — КЛЮЧЕВОЙ чат фичи по штатному правилу
+    // FeatureKeyChain.FirstLive (первое живое звено цепочки), а не чат создания эпика:
+    // эпик часто заводят в чате человека, а фичу ведёт оркестратор из своего чата, и
+    // бриф закрывается именно из него. Боевой путь (TeamEnableService) передаёт ключ,
+    // вычисленный по живому справочнику сессий; keySessionId=null — справочника нет
+    // (прямая сборка, тесты): берётся первое звено цепочки (FirstLive с тривиальным
+    // предикатом — живость без справочника не проверить). Пустая цепочка → null:
+    // тогда закрывать интервью не из какого чата — переадресация Update отказывает,
+    // карточка цела (fail-closed).
+    public TaskItem RecordInterviewStart(string epicId, string stageId, string? keySessionId = null)
     {
         var epic = GetById(epicId);
         if (epic is null || epic.Role != TaskRoles.Feature)
@@ -1153,11 +1163,16 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             // Тест-шов атомарности: между «маркера нет» и вставкой другой старт не встанет —
             // он ждёт этот же замок (прод-путь — null).
             InterviewStartInterleaveHook?.Invoke();
+            // Ключевой чат фичи (R-P2-2): переданный боевым путём (с живостью) или первое
+            // звено цепочки — вычисление не копируется, зовётся штатный FeatureKeyChain.
+            var featureTasks = _tasks.Values.Where(t => t.FeatureId == epicId).ToList();
+            var linkedSessionId = keySessionId
+                ?? FeatureKeyChain.FirstLive(FeatureKeyChain.Of(epic, featureTasks), _ => true);
             return Create(epic.ProjectId, epic.OwnerId ?? "", new CreateTaskRequest(
                 Title: $"Интервью: {epic.Title}",
                 Description: marker,
                 Status: TaskItemStatus.InProgress,
-                LinkedSessionId: epic.SourceSessionId,
+                LinkedSessionId: linkedSessionId,
                 FeatureId: epicId,
                 Role: TaskRoles.Interview,
                 StageId: stageId.Trim()),

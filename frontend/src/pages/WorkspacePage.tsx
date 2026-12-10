@@ -119,7 +119,7 @@ import { CodeGraphMobileList } from '../features/codegraph/CodeGraphPanel';
 import { ArchitectureMobileTree } from '../features/architecture/ArchitecturePanel';
 import { ToolsMobilePanel } from '../components/tools/ToolsSidebar';
 import { ServicesMobileList } from '../components/preview/PreviewView';
-import { SheetScreen } from './workspace/sheetScreenKit';
+import { SheetBody } from './workspace/sheetScreenKit';
 import { useSkillMuted } from '../lib/skillsMute';
 import { CodeGraphDocument } from '../features/codegraph/CodeGraphDocument';
 import { buildCodeGraph } from '../lib/codeGraph';
@@ -1488,7 +1488,7 @@ const windowWidth = useWindowWidth();
         // (FileExplorer.tsx, overflowY:auto) не сжимается и не прокручивается — список
         // обрезается обёрткой (дефект fd450de2)
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          <FileExplorer project={project} activeFilePath={openFile} isMobile alwaysShowIcons={isTablet} onOpenFile={p => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenFileFromTree(p); }} onAddToKnowledge={handleAddToKnowledge} onAddFolderToKnowledge={handleAddFolderToKnowledge} onRemoveFromKnowledge={handleRemoveFromKnowledge} indexedFileNames={indexedFileNames} indexingFiles={indexingFiles} indexingFolders={indexingFolders} onAttachToChat={activeSession && !fileFullscreen ? handleAttachToChat : undefined} />
+          <FileExplorer project={project} activeFilePath={openFile} isMobile alwaysShowIcons={isTablet} hidePanelTitle onOpenFile={p => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenFileFromTree(p); }} onAddToKnowledge={handleAddToKnowledge} onAddFolderToKnowledge={handleAddFolderToKnowledge} onRemoveFromKnowledge={handleRemoveFromKnowledge} indexedFileNames={indexedFileNames} indexingFiles={indexingFiles} indexingFolders={indexingFolders} onAttachToChat={activeSession && !fileFullscreen ? handleAttachToChat : undefined} />
         </div>
       );
       case 'tasks': return (
@@ -1508,28 +1508,28 @@ const windowWidth = useWindowWidth();
       // П7: шесть экранов из «Все панели» (screens-project.md: team, skills, codegraph,
       // arch, tools, services) — строки 56/72, четыре состояния, «назад» ведёт в каталог
       case 'team': return (
-        <SheetScreen title="Команда" onBack={() => setSheetMode('all')}>
+        <SheetBody>
           <ProjectTeamMobileList project={project} onOpenChat={handleTeamOpenChat} onNew={handlePersonaNew} />
-        </SheetScreen>
+        </SheetBody>
       );
       case 'skills': return (
-        <SheetScreen title="Навыки" onBack={() => setSheetMode('all')}>
+        <SheetBody>
           <SkillsMobileList projectId={project.id} project={project} onChanged={setSkillsData} />
-        </SheetScreen>
+        </SheetBody>
       );
       case 'graph': return (
-        <SheetScreen title="Граф кода" onBack={() => setSheetMode('all')}>
+        <SheetBody>
           <CodeGraphMobileList
             projectId={project.id}
             onOpenFile={(p, line) => { setPanelSheetOpen(false); setPanelSheetReturn(true); handleOpenFileFromTree(p, line); }}
             onBuild={() => { void buildCodeGraph(project.id); }}
           />
-        </SheetScreen>
+        </SheetBody>
       );
       case 'arch': return (
-        <SheetScreen title="Архитектура" onBack={() => setSheetMode('all')}>
+        <SheetBody>
           <ArchitectureMobileTree projectId={project.id} />
-        </SheetScreen>
+        </SheetBody>
       );
       case 'knowledge': return <KnowledgePanel project={project} isMobile alwaysShowIcons={isTablet} />;
       // П6: панель «Документы» на телефоне — список: первой строкой «История
@@ -1561,8 +1561,10 @@ const windowWidth = useWindowWidth();
       // и формат. Панель открывает только человек — кнопка рельса чата и чип «С чем»
       case 'chatContext': return activeSession
         // Ч4д (п.3 вердикта): тело панели — тот же ContextPanelHost, что и в слоте
-        // десктопа ниже; обёртка-дубль (ContextRailPanel) убрана, тело одно на все раскладки
-        ? <ContextPanelHost session={activeSession} project={project} isMobile layout="column" />
+        // десктопа ниже; обёртка-дубль (ContextRailPanel) убрана, тело одно на все раскладки.
+        // embedded: заголовок «Контекст» и рамку даёт общая шапка шторки — свой остров
+        // со своей шапкой внутри шторки был тем самым «окном в окне» (карточка 63a7f85b)
+        ? <ContextPanelHost session={activeSession} project={project} isMobile embedded layout="column" />
         : (
           <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.textMuted, fontSize: 14 }}>
             Контекст пуст
@@ -1578,7 +1580,7 @@ const windowWidth = useWindowWidth();
       );
       // Ключ панели «Сервисы» остаётся preview (контракт П7): тело — мобильный список
       case 'preview': return (
-        <SheetScreen title="Сервисы" onBack={() => setSheetMode('all')}>
+        <SheetBody>
           <DeviceAgentGate project={project}>
             <ServicesMobileList
               services={previewServices} loading={servicesLoading} error={servicesError}
@@ -1589,14 +1591,14 @@ const windowWidth = useWindowWidth();
               onOpen={id => { setLeftTab('tools'); setPanelSheetOpen(false); setPanelSheetReturn(true); void handleSelectPreview(id); }}
             />
           </DeviceAgentGate>
-        </SheetScreen>
+        </SheetBody>
       );
       // Псевдоключ «Инструменты» (PROJECT_SHEET_TOOLS): у панели нет своей записи в
       // реестре — это экран из каталога, а не панель рельса
       case PROJECT_SHEET_TOOLS: return (
-        <SheetScreen title="Инструменты" onBack={() => setSheetMode('all')}>
+        <SheetBody>
           <ToolsMobilePanel project={project} />
-        </SheetScreen>
+        </SheetBody>
       );
       default: return (
         // Панели без мобильного тела (notes/video/characters/voices/localModel):
@@ -4357,11 +4359,25 @@ function ProjectRail({ active, allActive, badges, onPanel, onAll, keys }: {
   );
 }
 
+// Экраны каталога «Все панели»: их тело — SheetBody без своей шапки, а «назад» в
+// каталог живёт в ОБЩЕЙ шапке шторки. Заголовки «Графа» и «Инструментов» отличаются
+// от реестра панелей (у второго записи в реестре нет вовсе).
+const SHEET_SCREEN_TITLES: Partial<Record<string, string>> = {
+  graph: 'Граф кода',
+  [PROJECT_SHEET_TOOLS]: 'Инструменты',
+};
+const SHEET_SCREEN_KEYS: readonly string[] = ['team', 'skills', 'graph', 'arch', 'preview', PROJECT_SHEET_TOOLS];
+// Панели, у которых своя шапка внутри тела осталась (не рельсовые, легаси-путь «назад»
+// с экрана содержимого): общую шапку им не подставляем, иначе было бы две.
+const SHEET_SELF_HEADED: readonly string[] = ['dossiers'];
+
 // Шторка панелей проекта (П1, screens-project.md «Панели» и «Все панели»): MobileSheet
 // с рельсой из пяти; панель рисуется в теле шторки; каталог — панель PROJECT_SHEET_ALL
 // группами строк 48 с пометкой «на рельсе». Высота и панель помнятся по projectId
 // (panelSheetState), рельса меняет панель, высоту не трогает. Р-2а: лист в режиме
 // заполнения (fillHeight) — почти весь экран независимо от контента панели.
+// Одна поверхность (карточка 63a7f85b): имя панели и «назад» даёт общая шапка шторки,
+// тела панелей свой заголовок не рисуют — «окна в окне» нет.
 function ProjectPanelSheet({ project, mode, onMode, panel, onPanel, onClose, badges, defaultHeight, onHeightChange, renderBody, railKeys }: {
   project: Project;
   mode: 'panel' | 'all';
@@ -4390,12 +4406,20 @@ function ProjectPanelSheet({ project, mode, onMode, panel, onPanel, onClose, bad
       { title: 'Инструменты', keys: [...catalog.filter(k => toolsKeys.includes(k)), PROJECT_SHEET_TOOLS] },
     ].filter(g => g.keys.length > 0);
   }, [catalog]);
+  // Заголовок и «назад» ОБЩЕЙ шапки шторки: одна шапка на панель.
+  const headerTitle = mode === 'all'
+    ? 'Все панели'
+    : (SHEET_SELF_HEADED.includes(panel) ? undefined : (SHEET_SCREEN_TITLES[panel] ?? panelMetaResolved(panel as PanelKey).title));
+  const headerBack = mode !== 'all' && SHEET_SCREEN_KEYS.includes(panel) ? () => onMode('all') : undefined;
   return (
     <MobileSheet
       onClose={onClose}
       defaultHeight={defaultHeight}
       fillHeight
       onHeightChange={onHeightChange}
+      title={headerTitle}
+      onBack={headerBack}
+      backLabel="Назад к панелям"
       rail={<ProjectRail active={panel} allActive={mode === 'all'} badges={badges} keys={railKeys} onPanel={k => { onMode('panel'); onPanel(k); }} onAll={() => onMode('all')} />}
       ariaLabel="Панели проекта"
     >

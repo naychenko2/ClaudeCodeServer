@@ -135,13 +135,13 @@ const file = (name: string, size: number): FileEntry => ({ name, path: name, isD
 // Свой контейнер на каждый mount: createRoot на том же контейнере React ругается
 let seq = 0;
 const roots: { unmount: () => void }[] = [];
-function mount() {
+function mount(extra: Record<string, unknown> = {}) {
   const project = { id: `p-mobile-${seq++}`, name: 'Тест' } as unknown as Project;
   const host = doc.createElement('div');
   doc.body.appendChild(host);
   const root = createRoot(host);
   roots.push(root);
-  act(() => { root.render(createElement(FileExplorer, { project, isMobile: true, onOpenFile: vi.fn() })); });
+  act(() => { root.render(createElement(FileExplorer, { project, isMobile: true, onOpenFile: vi.fn(), ...extra })); });
   return root;
 }
 afterEach(() => {
@@ -185,9 +185,11 @@ describe('мобильный проход по папкам (П4)', () => {
   });
 });
 
-// Р-5 (фича b1bbcf43, stepRef Р-5): заголовок и крошка в теле шторки, строка
-// 56 одной строкой. Мутация «вернуть перенос имени» (whiteSpace: normal +
-// wordBreak: break-all в имени строки) краснит кейс про длинное имя.
+// Р-5 (фича b1bbcf43, stepRef Р-5): крошка в теле, строка 56 одной строкой.
+// Крупный заголовок «Файлы» рисует ОБЩАЯ шапка шторки (hidePanelTitle), а в
+// мобильном сайдбаре без шторки он остаётся в теле — проверяем оба режима.
+// Мутация «вернуть перенос имени» (whiteSpace: normal + wordBreak: break-all в
+// имени строки) краснит кейс про длинное имя.
 describe('Р-5: заголовок, крошка, строка 56', () => {
   it('в корне заголовок «Файлы» и крошка «Файлы»; в папке docs крошка «Файлы / docs»; «вверх» — тач-цель 40', async () => {
     mount();
@@ -209,6 +211,19 @@ describe('Р-5: заголовок, крошка, строка 56', () => {
     expect(doc.querySelector('[data-testid="files-crumb"]')!.textContent).toBe('Файлы / docs');
     // Заголовок на месте и внутри папки
     expect(doc.querySelector('[data-testid="files-sheet-title"]')!.textContent).toBe('Файлы');
+  });
+
+  // Карточка 63a7f85b (одна шапка на панель рельса): в шторке заголовок «Файлы»
+  // даёт общая шапка MobileSheet, и тело свой дубль не рисует. Мутация «body снова
+  // рисует заголовок при hidePanelTitle» (убрать гейт) — кейс краснеет на остатке
+  // files-sheet-title; мутация «спрятать заголовок всегда» — краснеет кейс выше
+  // (сайдбар без шторки остаётся без имени панели).
+  it('hidePanelTitle: в шторке своего заголовка нет, крошка остаётся', async () => {
+    mount({ hidePanelTitle: true });
+    await act(async () => { deferreds[deferreds.length - 1].resolve([dir('docs'), file('readme.md', 100)]); });
+    expect(doc.querySelector('[data-testid="files-sheet-title"]'), 'дубль заголовка в теле шторки').toBeNull();
+    expect(doc.querySelector('[data-testid="files-crumb"]')!.textContent).toBe('Файлы');
+    expect(upBtn()).toBeTruthy();
   });
 
   it('длинное имя — одна строка с ellipsis, высота строки 56, полное имя в title', async () => {

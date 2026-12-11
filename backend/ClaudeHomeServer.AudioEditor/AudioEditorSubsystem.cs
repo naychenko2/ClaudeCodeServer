@@ -75,8 +75,9 @@ public sealed class AudioEditorSubsystem : IAppSubsystem
         services.AddSingleton<Controllers.AudioEditScopeGate>();
         // Шов «Видео → Звук» (ADR-022 §3): черновик музыки и основной файл версии для фильма
         services.AddSingleton<ClaudeHomeServer.Services.Media.IAudioTrackSource, Threads.AudioTrackSource>();
-        // Склейка без ИИ: куски → новая нить. Шов IAudioDsp — от отключаемой вертикали Images, поэтому
-        // необязателен: без него операция отвечает dsp_unavailable
+        // Склейка без ИИ: куски → новая нить. Шов IAudioDsp регистрирует Program (AddMediaDsp) вне
+        // гейта images, поэтому у выключенной images монтаж работает; необязателен шов лишь для
+        // тестов/чужой композиции — без него операция отвечает dsp_unavailable
         services.AddSingleton<Jobs.AudioConcatService>();
         // Правки без ИИ (обрезка, фейды, громкость, нормализация, формат, сведение стемов) — новые версии
         // нити, тот же необязательный шов IAudioDsp

@@ -64,11 +64,9 @@ public static class LocalMediaRegistration
         services.AddSingleton<ClaudeHomeServer.Services.Media.ILocalVideoMedia>(sp => sp.GetRequiredService<LocalVideoMediaAdapter>());
         // Шов обучения LoRA персонажа (ADR-026): потребитель берёт его необязательным параметром, без Images он null
         services.AddSingleton<ClaudeHomeServer.Services.ImageEditor.ILocalLoraTrainer, LocalLoraTrainerAdapter>();
-        // Шов обработки звука без ИИ (ffmpeg на хосте) для модуля «Звук» (ADR-021)
-        services.AddSingleton<ClaudeHomeServer.Services.Media.IAudioDsp, FfmpegAudioDsp>();
-        // Шов обработки видео без ИИ для модуля «Видео» (ADR-022 §4): сборка фильма — тяжёлый запуск под общим
-        // слотом BuildConcurrencyGate через системный local-запуск (scope ccs-agents.slice)
-        services.AddSingleton<ClaudeHomeServer.Services.Media.IVideoDsp, FfmpegVideoDsp>();
+        // Монтаж без ИИ (IAudioDsp/IVideoDsp) здесь НЕ регистрируется: это не генерация картинок,
+        // и выключенная images не должна отнимать у редакторов звука и видео ffmpeg — см.
+        // MediaDspRegistration (зовёт Program.cs).
         services.AddSingleton<LocalMediaCleanup>();
         // Источник результата для истории (ADR-030 §3): файлы локальной генерации в проекте.
         // Шов необязательный: подсистема images выключена — реализации нет → 410 source_disabled

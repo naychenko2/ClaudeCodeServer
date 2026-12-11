@@ -484,16 +484,29 @@ public class FfmpegAudioDspTests
         finally { File.Delete(stub); }
     }
 
+    // Монтаж без ИИ не часть генерации картинок: в гейте images его быть не должно, иначе чистая
+    // установка площадки (Subsystems:images=false) получает редакторы без обрезки и склейки
+    // (ревью R-МП, Major 1). Регистрация — AddMediaDsp, её зовёт Program.cs вне AddSubsystems.
     [Fact]
-    public void Images_регистрирует_шов_IAudioDsp()
+    public void Шов_IAudioDsp_регистрирует_AddMediaDsp_а_не_гейт_images()
     {
         var config = new ConfigurationBuilder().Build();
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddSingleton<IConfiguration>(config);
-        services.AddLocalMedia(config);
+        var images = new ServiceCollection();
+        images.AddLogging();
+        images.AddSingleton<IConfiguration>(config);
+        images.AddLocalMedia(config);
 
-        services.Should().Contain(d => d.ServiceType == typeof(IAudioDsp) && d.ImplementationType == typeof(FfmpegAudioDsp)
+        images.Should().NotContain(d => d.ServiceType == typeof(IAudioDsp), "шов монтажа вне подсистемы images");
+        images.Should().NotContain(d => d.ServiceType == typeof(IVideoDsp), "шов монтажа вне подсистемы images");
+
+        var dsp = new ServiceCollection();
+        dsp.AddLogging();
+        dsp.AddSingleton<IConfiguration>(config);
+        dsp.AddMediaDsp();
+
+        dsp.Should().Contain(d => d.ServiceType == typeof(IAudioDsp) && d.ImplementationType == typeof(FfmpegAudioDsp)
+            && d.Lifetime == ServiceLifetime.Singleton);
+        dsp.Should().Contain(d => d.ServiceType == typeof(IVideoDsp) && d.ImplementationType == typeof(FfmpegVideoDsp)
             && d.Lifetime == ServiceLifetime.Singleton);
     }
 }

@@ -371,7 +371,7 @@ public class WikiRevertTests : IDisposable
         t.Ok.Should().BeFalse();
         t.Code.Should().Be(WikiPackageStore.CodeTransition);
 
-        // «reverted» и «applied» — не открытые: не ждут разбора и не держат лимит 20
+        // «reverted» и «applied» — не открытые: не ждут разбора и не держат открытый лимит
         // (список открытых — не ключи таблицы: у «applied» есть переход человека, но он закрыт
         // для кода). Открытые — ровно те, из которых работу продолжает код или человек.
         WikiPackage.IsOpen(WikiPackage.StatusReverted).Should().BeFalse();

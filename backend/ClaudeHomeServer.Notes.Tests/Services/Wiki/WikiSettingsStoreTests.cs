@@ -48,7 +48,7 @@ public class WikiSettingsStoreTests : IDisposable
         night.Enabled.Should().BeFalse("ночь сама не приходит: тумблер по умолчанию выкл");
         night.WindowStartHour.Should().Be(3);
         night.WindowEndHour.Should().Be(6);
-        night.MaxPackagesPerNight.Should().Be(20);
+        night.MaxPackagesPerNight.Should().Be(WikiPackage.MaxOpenPackages, "умолчание — ровно лимит открытых");
         night.MaxPackagesPerSection.Should().Be(6);
         night.MaxChatsPerSection.Should().Be(10);
         night.InputTokenBudget.Should().Be(700_000);
@@ -90,7 +90,7 @@ public class WikiSettingsStoreTests : IDisposable
     [InlineData(5, 5, 20, 6, 10, 700000)]    // начало окна равно его концу: пустое half-open окно
     [InlineData(-1, 6, 20, 6, 10, 700000)]   // час отрицательный
     [InlineData(3, 24, 20, 6, 10, 700000)]   // час выше 23
-    [InlineData(3, 6, 21, 6, 10, 700000)]    // пакетов за ночь выше лимита открытых
+    [InlineData(3, 6, WikiPackage.MaxOpenPackages + 1, 6, 10, 700000)]    // пакетов за ночь выше лимита открытых
     [InlineData(3, 6, 20, 0, 10, 700000)]    // нулевой лимит пакетов на раздел
     [InlineData(3, 6, 20, 6, 0, 700000)]     // нулевой лимит чатов на раздел
     [InlineData(3, 6, 20, 6, 10, 0)]         // нулевой бюджет токенов
@@ -103,6 +103,21 @@ public class WikiSettingsStoreTests : IDisposable
 
         invalid.Should().BeTrue($"кривое поле ({start}, {end}, {perNight}, {perSection}, {chats}, {tokens})");
         settings.NightlyOrDefaults().Should().Be(WikiSettingsStore.DefaultNightly());
+    }
+
+    [Fact]
+    public void ЛимитПакетовРовноПотолокОткрытых_Валиден()
+    {
+        // Потолок обоих лимитов ходит за WikiPackage.MaxOpenPackages (WikiSettingsStore.
+        // MaxAllowedPackagesPerNight): настройка, равная потолку, обязана приниматься —
+        // иначе поднять «лимит на ночь» до нового потолка было бы нельзя.
+        WriteFile(NightlyFile(3, 6, WikiPackage.MaxOpenPackages, WikiPackage.MaxOpenPackages, 10, 700_000));
+
+        var (settings, invalid) = WikiSettingsStore.Read(Root());
+
+        invalid.Should().BeFalse("maxPackagesPerNight = потолок открытых пакетов");
+        settings.Nightly!.MaxPackagesPerNight.Should().Be(WikiPackage.MaxOpenPackages);
+        settings.Nightly.MaxPackagesPerSection.Should().Be(WikiPackage.MaxOpenPackages);
     }
 
     [Fact]

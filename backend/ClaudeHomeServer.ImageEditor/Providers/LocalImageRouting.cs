@@ -176,7 +176,8 @@ public static class LocalImageRouting
             if ((have & rule.Forbid) != 0) continue;
             foreach (var id in rule.Models)
             {
-                var model = catalog.FirstOrDefault(m => m.Id == id && m.Caps.Ops.Contains(op));
+                // Модель «только вручную» «Авто» не берёт, даже если её вписали в таблицу LocalMedia:Routing
+                var model = catalog.FirstOrDefault(m => m.Id == id && !m.ManualOnly && m.Caps.Ops.Contains(op));
                 if (model is not null) return (rule, model);
             }
         }

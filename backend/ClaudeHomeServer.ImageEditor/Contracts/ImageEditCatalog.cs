@@ -175,7 +175,7 @@ public static class ImageEditCatalog
             new(AutoModelId, AutoModelLabel, editor.Key == LocalImageEditor.ProviderKey ? null : AutoModes, null, null),
         };
         models.AddRange(SafeModels(editor).Select(WithInputLimits)
-            .Select(m => new ImageEditModelDto(m.Id, m.Label, null, m.Caps, m.PriceHint)));
+            .Select(m => new ImageEditModelDto(m.Id, m.Label, null, m.Caps, m.PriceHint, m.ManualOnly ? true : null)));
         return new ImageEditProviderDto(editor.Key, editor.Label, editor.PriceUnit, models, available);
     }
 

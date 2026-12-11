@@ -30,6 +30,8 @@ public class ComfyWorkflowsTests
         "EmptyYuE2LatentAudio", "PreviewAny", "MiniMaxMusic3TextEncode", "EmptyMiniMaxMusic3LatentAudio",
         "VAEDecodeAudioTiled", "CcsAudioWorker", "AudioEncoderLoader", "SheetSage2AudioToABC", "CcsFaceSimilarity",
         "CcsFaceDetect",
+        // pi-H3 1.5 (задача ececa8be): узлы ComfyUI-piFlow и сдвиг сигм H3 из ComfyUI 0.48
+        "Load LakonLab Adapter", "MiniMaxH3SigmaShift", "pi-Flow Scheduler", "DWD Decode",
         // FLUX 3 Klein (2026-10-22): апсемплер промпта и диффузия по графам BFL — файлов хоста не касаются
         "ModelSamplingFlux", "CLIPTextEncode", "EmptyFlux2LatentImage", "ReferenceMultiLatent", "TextGenerate",
         "StringFormat", "BatchImagesNode",
@@ -520,6 +522,12 @@ public class ComfyWorkflowsTests
             ("music-yue2-cover", ComfyWorkflows.YuE2Cover("folk", "[Verse]\nла", "ccs-local-media/lm_1-src.mp3", 60, 1, "p")),
             ("audio-worker", ComfyWorkflows.AudioWorker("separate", new JsonObject { ["mode"] = "vocals" },
                 ["ccs-local-media/lm_1-src.wav"], "lm_1", 30)),
+            // Ручные модели (задача ececa8be): pi-H3 1.5 на узлах piFlow, Ideogram NF4 и BEN3 — операциями воркера
+            ("pi-h3", ComfyWorkflows.PiH3Video("a.png", "b.png", "a", 1, "p")),
+            ("worker-ideogram", ComfyWorkflows.AudioWorker(ComfyWorkflows.WorkerIdeogram,
+                new JsonObject { ["prompt"] = "a", ["seed"] = 1 }, ["ccs-local-media/lm_1-in1.png"], "ie_1", 10)),
+            ("worker-ben3", ComfyWorkflows.AudioWorker(ComfyWorkflows.WorkerBen3, new JsonObject(),
+                ["ccs-local-media/lm_1-in1.png"], "ie_1", 5)),
         }.Select(g => new object[] { g.Name, g.Graph });
 
     [Theory]

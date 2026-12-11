@@ -53,6 +53,11 @@ public class LocalImageEditorTests : IDisposable
 
         public IReadOnlyList<string>? Loras { get; set; } = [];
 
+        // Необязательные модели, «поставленные на стенд» (Ideogram NF4, BEN3): без них в каталоге их нет
+        public HashSet<string> InstalledModels { get; } = [];
+
+        public bool Installed(string model) => InstalledModels.Contains(model);
+
         public Task<int?> QueueLengthAsync(CancellationToken ct) => Task.FromResult(Queue);
 
         public Task<IReadOnlyList<string>?> ListLorasAsync(CancellationToken ct) => Task.FromResult(Loras);

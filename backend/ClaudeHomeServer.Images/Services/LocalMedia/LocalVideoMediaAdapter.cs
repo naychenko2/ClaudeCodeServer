@@ -156,6 +156,7 @@ public sealed partial class LocalVideoMediaAdapter(
     {
         if (LocalVideoModels.IsKandinsky(request.Model)) return KandinskyEta(request);
         if (LocalVideoModels.IsLtx(request.Model)) return LtxEta(request);
+        if (LocalVideoModels.IsPiH3(request.Model)) return PiH3Eta(request);
         var shape = Shape(request, LocalMediaOptions.Read(config));
         return shape is null ? null : LocalMediaService.ImageToVideoEta(shape.Value.Size, shape.Value.Seconds, shape.Value.Fast);
     }
@@ -175,6 +176,7 @@ public sealed partial class LocalVideoMediaAdapter(
 
         if (LocalVideoModels.IsKandinsky(request.Model)) return await SubmitKandinskyAsync(request, options, ct);
         if (LocalVideoModels.IsLtx(request.Model)) return await SubmitLtxAsync(request, options, ct);
+        if (LocalVideoModels.IsPiH3(request.Model)) return await SubmitPiH3Async(request, options, ct);
 
         Run plan;
         try

@@ -123,11 +123,13 @@ public record ImageEditStyle(string Id, string Label);
 // Ориентир цены для каталога; точная сумма — только в котировке
 public record ImageEditPriceHint(double Amount, string Unit, string Per);
 
+// ManualOnly — только явный выбор человека или агента: «Авто», умолчания и соседи при отказе модель не подставляют
 public record ImageEditModelInfo(
     string Id,
     string Label,
     ImageEditCaps Caps,
-    ImageEditPriceHint? PriceHint = null);
+    ImageEditPriceHint? PriceHint = null,
+    bool ManualOnly = false);
 
 public record ImageBytes(byte[] Bytes, string ContentType);
 

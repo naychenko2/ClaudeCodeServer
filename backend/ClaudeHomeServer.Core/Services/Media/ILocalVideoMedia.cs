@@ -52,6 +52,10 @@ public interface ILocalVideoMedia
 
     // Снять задачу: ждущую — из очереди, идущую — прервать адресно по её prompt_id. Задачи в очереди нет — false
     Task<bool> CancelAsync(string ticket, CancellationToken ct);
+
+    // Необязательная модель (LocalVideoModels.NeedsInstall) поставлена на стенд: её узлы и веса ставятся отдельно
+    // от ComfyUI, поэтому без машинного тумблера модель в каталог не попадает. По умолчанию — нет
+    bool Installed(string model) => false;
 }
 
 // FirstFrame — обязательный первый кадр (байты картинки), LastFrame — последний (узел last_frame).
@@ -59,7 +63,8 @@ public interface ILocalVideoMedia
 // Model — модель шва (LocalVideoModels); null — MiniMax H3. У Kandinsky 6 Lite FirstFrame необязателен (пустой — съёмка
 // по тексту), LastFrame не берётся, Seconds — только 5, Size и Fast не действуют; звук, как у H3, есть всегда.
 // У LTX-2.5 FirstFrame тоже необязателен, LastFrame не берётся, Seconds — 3–5, Size — "landscape" | "portrait"
-// (720p в пропорции 16:9 или 9:16), Fast не действует
+// (720p в пропорции 16:9 или 9:16), Fast не действует. У pi-H3 1.5 оба кадра обязательны, Seconds — только 5,
+// размер — только full (1344×768), Fast не действует (вместо него Spark Attention в самом графе)
 public sealed record LocalVideoRequest(
     string Prompt,
     byte[] FirstFrame,
@@ -85,6 +90,16 @@ public static class LocalVideoModels
 
     public static bool IsLtx(string? model) =>
         string.Equals(model?.Trim(), Ltx25, StringComparison.OrdinalIgnoreCase);
+
+    // pi-H3 1.5 (Lakonik): адаптер DWD на 2 шага поверх весов H3 (int8 ConvRot), узлы ComfyUI-piFlow и Spark Attention
+    // ядра. A/B 10.12: 1344×768, 124 кадра, кадры A и B, звук — 79 с против 213 с у H3. Только ручной выбор
+    public const string PiH3 = "pi-h3-1.5";
+
+    public static bool IsPiH3(string? model) =>
+        string.Equals(model?.Trim(), PiH3, StringComparison.OrdinalIgnoreCase);
+
+    // Модели, которых нет в базовой установке стенда: в каталоге — только при ILocalVideoMedia.Installed
+    public static bool NeedsInstall(string? model) => IsPiH3(model);
 }
 
 // Video — mp4 исходной версии; Scale — 2 или 4; Origin — метка происхождения прогона (владелец, чат, «видео ×2», тяжёлый)

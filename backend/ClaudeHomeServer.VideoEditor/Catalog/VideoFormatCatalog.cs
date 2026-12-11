@@ -110,6 +110,18 @@ public static class VideoFormatCatalog
         WireParam: null,
         NativeNote: "только 720p (1280×704)");
 
+    // ── local pi-H3 1.5 ──────────────────────────────────────────────────────────
+
+    // Одна ступень — 768p (1344×768, 16:9): A/B 10.12 проверил только её. Портрет и «Макс» (латентный апскейл H3) не
+    // проверены и не даются; крупнее — отдельным «Увеличить» после съёмки (RelayVSR)
+    public static MediaFormatCaps LocalPiH3(IReadOnlyList<string> aspects) => new(
+        "pi-H3 1.5",
+        aspects,
+        [new FormatTierSpec(FormatTier.Standard, "768p", Sizes(aspects, 1344, 768), "768p")],
+        Exact: null,
+        WireParam: null,
+        NativeNote: "только 768p (1344×768)");
+
     private static IReadOnlyDictionary<string, FormatSize> Sizes(IReadOnlyList<string> aspects, int w, int h)
     {
         var sizes = new Dictionary<string, FormatSize>(StringComparer.Ordinal);

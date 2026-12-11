@@ -1,12 +1,40 @@
 // Очередь чата: элементы, ждущие устройство локального проекта (ADR-016), помечены отдельно
-// от обычных и не получают перебоя «Прервать и отправить». Рендер статикой (react-dom/server)
+// от обычных и не получают перебоя «Прервать и отправить». Рендер статикой (react-dom/server);
+// клик по кнопке — DOM-харнесом на linkedom (см. ниже).
 import { describe, it, expect, vi } from 'vitest';
-import { createElement } from 'react';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { parseHTML } from 'linkedom';
 import { PendingMessageList } from '../PendingMessageView';
 import type { PendingChatMessage } from '../../../lib/chatReducer';
 import { ChatProjectContext } from '../contexts';
 import { canCancelPending } from '../../../features/projects/members/messageAuthor';
+
+// Стороны с сетью замоканы: DOM-монтирование выполняет эффекты строки, а без моков
+// ensurePersonasLoaded поднял бы signalr и fetch в node-окружении. Остальные экспорты
+// модулей сохраняются (importOriginal) — статические тесты выше от моков не зависят.
+vi.mock('../../../lib/personas', async orig => ({
+  ...(await orig<typeof import('../../../lib/personas')>()),
+  getPersonaById: () => null,
+  ensurePersonasLoaded: async () => {},
+}));
+vi.mock('../../../lib/agentsPresence', async orig => ({
+  ...(await orig<typeof import('../../../lib/agentsPresence')>()),
+  useAgentsRunning: () => false,
+}));
+
+// Окружение для клика — node + linkedom, как в matchMediaNoArg.test
+const { window: win, document: doc } = parseHTML('<!doctype html><html><body></body></html>');
+vi.stubGlobal('window', win);
+vi.stubGlobal('document', doc);
+vi.stubGlobal('navigator', { language: 'ru-RU', onLine: true, userAgent: 'node' });
+vi.stubGlobal('HTMLElement', win.HTMLElement);
+vi.stubGlobal('Node', win.Node);
+vi.stubGlobal('Event', win.Event);
+vi.stubGlobal('CustomEvent', win.CustomEvent);
+vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 // Статический рендер кликов не знает: подменяем начальное false у useState на true,
 // чтобы строка очереди отрисовалась раскрытой (флаг включается только в тестах ниже)
@@ -108,5 +136,93 @@ describe('очередь общего проекта: подпись автор�
   it('личный проект и строка без senderUserId — «Вы», как на master', () => {
     expect(renderIn([theirs], { id: 'p1', rootPath: '/p' } as typeof proj)).toContain('>Вы<');
     expect(renderIn([item('x', { kind: 'user' })], proj)).toContain('>Вы<');
+  });
+});
+
+describe('очередь чата: «Прервать и отправить» у любой ожидающей записи (F1b)', () => {
+  const preemptMark = 'Прервать и отправить';
+
+  // Статический рендер: строки раскрыты (forceOpen), чтобы блок действия отрисовался
+  const renderOpen = (items: PendingChatMessage[], onPreempt?: (id: string) => void) => {
+    forceOpen.on = true;
+    try {
+      return renderToStaticMarkup(createElement(PendingMessageList, {
+        items, sessionId: 's1', onCancel: () => {}, onPreempt,
+      }));
+    } finally { forceOpen.on = false; }
+  };
+  const countPreempt = (html: string) => html.split(preemptMark).length - 1;
+
+  it('кнопка у каждой строки, а не только у первой', () => {
+    expect(countPreempt(renderOpen([item('a1'), item('a2')], () => {}))).toBe(2);
+  });
+
+  it('агентская запись: статус «Уйдёт после текущего хода»', () => {
+    const html = renderOpen([item('a1')]);
+    expect(html).toContain('Уйдёт после текущего хода');
+    expect(html).not.toContain('Уйдёт в работу, когда Claude закончит текущий шаг');
+  });
+
+  it('на мобиле кнопка доступна так же — isMobile не влияет на её наличие', () => {
+    forceOpen.on = true;
+    try {
+      const html = renderToStaticMarkup(createElement(PendingMessageList, {
+        items: [item('a1'), item('a2')], sessionId: 's1', onCancel: () => {},
+        onPreempt: () => {}, isMobile: true,
+      }));
+      expect(countPreempt(html)).toBe(2);
+    } finally { forceOpen.on = false; }
+  });
+
+  it('ждущий устройство — без кнопки (даже когда onPreempt задан)', () => {
+    expect(renderOpen([item('a1', { waitingForDevice: true })], () => {})).not.toContain(preemptMark);
+  });
+
+  it('onPreempt undefined (цикл «до готово» или нет права) — кнопки нет ни у одной строки', () => {
+    const html = renderOpen([item('a1'), item('a2', { kind: 'user' })], undefined);
+    expect(html).not.toContain(preemptMark);
+  });
+});
+
+describe('очередь чата: клик «Прервать и отправить» зовёт onPreempt с id записи (F1b)', () => {
+  // DOM-харнес: статический рендер кликов не знает. Строки раскрыты через forceOpen
+  // (react-мок выше подменяет начальное false у useState на true).
+  const mountOpen = (items: PendingChatMessage[], onPreempt: (id: string) => void) => {
+    const host = doc.createElement('div');
+    doc.body.appendChild(host);
+    forceOpen.on = true;
+    let root!: ReturnType<typeof createRoot>;
+    act(() => {
+      root = createRoot(host);
+      root.render(createElement(PendingMessageList, { items, sessionId: 's1', onCancel: () => {}, onPreempt }));
+    });
+    forceOpen.on = false;
+    return {
+      host,
+      unmount: () => { act(() => { root.unmount(); }); host.remove(); },
+    };
+  };
+  const preemptButtons = (host: HTMLElement) =>
+    Array.from(host.querySelectorAll('button')).filter(b => (b.textContent ?? '').includes('Прервать и отправить'));
+
+  it('клик по кнопке второй записи зовёт onPreempt с её id, а не с id первой', () => {
+    const calls: string[] = [];
+    const { host, unmount } = mountOpen([item('first'), item('second')], id => calls.push(id));
+    try {
+      const buttons = preemptButtons(host);
+      expect(buttons.length).toBe(2);
+      act(() => { buttons[1].click(); });
+      expect(calls).toEqual(['second']);
+    } finally { unmount(); }
+  });
+
+  it('клик по кнопке первой записи зовёт onPreempt с её id', () => {
+    const calls: string[] = [];
+    const { host, unmount } = mountOpen([item('first'), item('second')], id => calls.push(id));
+    try {
+      const buttons = preemptButtons(host);
+      act(() => { buttons[0].click(); });
+      expect(calls).toEqual(['first']);
+    } finally { unmount(); }
   });
 });

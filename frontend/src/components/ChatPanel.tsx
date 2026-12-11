@@ -3538,12 +3538,15 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
         {/* Сообщения агентов, ждущие конца хода: в самом низу ленты — они придут следующими.
             Живут только в памяти сервера, в истории их нет; крестик снимает доставку. */}
         {/* Перебой предлагаем только когда ход реально идёт: без него прерывать нечего,
-            а кнопка на стоящей очереди читалась бы как сломанная */}
+            а кнопка на стоящей очереди читалась бы как сломанная. Плюс гейт права (turnDenied
+            — тот же признак, что гейтит входы в ход) и цикла «до готово»: при активном цикле
+            сервер ответил бы 409 loop_active. Скрытие кнопки — только удобство, право
+            проверяет сервер. */}
         <PendingMessageList items={pending} isMobile={isMobile}
           sessionId={session.id}
           canCancelItem={p => canCancelPending(project, p.senderUserId, readStoredUserId())}
           onCancel={online ? handleCancelPending : undefined}
-          onPreempt={online && isWaiting ? preemptForPending : undefined} />
+          onPreempt={online && isWaiting && !turnDenied && workLoopState == null ? preemptForPending : undefined} />
 
         {/* Баннер прерванной сессии — в конце ленты, после истории. Возобновление — НА МЕСТЕ:
             обычный ход «Продолжи» в эту же сессию (бэкенд резюмирует транскрипт через --resume),

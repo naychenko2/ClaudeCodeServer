@@ -862,6 +862,112 @@ class КомпактМаршрутTests(unittest.TestCase):
             shutil.rmtree(каталог, ignore_errors=True)
 
 
+class АккаунтыЗаглушка:
+    """Облако с несколькими аккаунтами: ответ зависит от ключа в x-api-key. Сеть не трогаем."""
+
+    def __init__(self, статусы, куски=(b"data: {}\n\n",)):
+        self.статусы, self.куски = статусы, куски
+        self.попытки = []  # ключи в порядке обращения
+        self.заголовки = []
+        self.закрыто = 0
+
+    def фабрика(self):
+        заглушка = self
+
+        class Связь:
+            def __init__(self, host, port, timeout=None):
+                self.ключ = None
+
+            def request(self, method, path, body=None, headers=None):
+                self.ключ = headers["x-api-key"]
+                заглушка.попытки.append(self.ключ)
+                заглушка.заголовки.append(headers)
+                if isinstance(заглушка.статусы.get(self.ключ), Exception):
+                    raise заглушка.статусы[self.ключ]
+
+            def getresponse(self):
+                return ОтветЗаглушка(заглушка.статусы[self.ключ], заглушка.куски)
+
+            def close(self):
+                заглушка.закрыто += 1
+        return Связь
+
+
+class КомпактАккаунтыTests(unittest.TestCase):
+    """Несколько аккаунтов облака: берём первый рабочий по порядку COMPACT_KEY_PATH."""
+
+    def setUp(self):
+        self.было = (proxy._compact_key, proxy.COMPACT_UPSTREAM, proxy.COMPACT_KEY_FILE,
+                     proxy.COMPACT_KEY_PATH, proxy.COMPACT_SESSION_HEADER)
+        proxy.COMPACT_UPSTREAM = "https://opencode.ai/inference/go/anthropic"
+        proxy.COMPACT_SESSION_HEADER = "x-opencode-session"
+        proxy._compact_key = ["k1", "k2", "k3"]
+
+    def tearDown(self):
+        (proxy._compact_key, proxy.COMPACT_UPSTREAM, proxy.COMPACT_KEY_FILE,
+         proxy.COMPACT_KEY_PATH, proxy.COMPACT_SESSION_HEADER) = self.было
+
+    def test_первый_рабочий_аккаунт_после_исчерпанного(self):
+        """Аккаунт 1 исчерпал квоту (402, как 11.12.2026) — ход уезжает на аккаунт 2, 3 не трогаем."""
+        облако = АккаунтыЗаглушка({"k1": 402, "k2": 200, "k3": 200})
+        итог = proxy.open_compact(b"{}", "/v1/messages", connector=облако.фабрика())
+        self.assertIsNotNone(итог)
+        self.assertEqual(облако.попытки, ["k1", "k2"])
+        self.assertEqual(облако.закрыто, 1, "соединение отказавшего аккаунта закрыто")
+
+    def test_до_последнего_аккаунта_через_сеть_и_429(self):
+        облако = АккаунтыЗаглушка({"k1": 429, "k2": OSError("обрыв"), "k3": 200})
+        self.assertIsNotNone(proxy.open_compact(b"{}", "/v1/messages", connector=облако.фабрика()))
+        self.assertEqual(облако.попытки, ["k1", "k2", "k3"])
+
+    def test_все_отказали_фолбэк(self):
+        облако = АккаунтыЗаглушка({"k1": 402, "k2": 429, "k3": 500})
+        self.assertIsNone(proxy.open_compact(b"{}", "/v1/messages", connector=облако.фабрика()))
+        self.assertEqual(облако.попытки, ["k1", "k2", "k3"])
+        self.assertEqual(облако.закрыто, 3)
+
+    def test_пустой_поток_тоже_отказ_аккаунта(self):
+        облако = АккаунтыЗаглушка({"k1": 200, "k2": 200}, куски=())
+        proxy._compact_key = ["k1", "k2"]
+        self.assertIsNone(proxy.open_compact(b"{}", "/v1/messages", connector=облако.фабрика()))
+        self.assertEqual(облако.попытки, ["k1", "k2"])
+
+    def test_заголовок_сессии_один_на_все_попытки(self):
+        облако = АккаунтыЗаглушка({"k1": 402, "k2": 200})
+        proxy.open_compact(b"{}", "/v1/messages", connector=облако.фабрика(), session="sess-1")
+        self.assertEqual([з["x-opencode-session"] for з in облако.заголовки], ["sess-1", "sess-1"])
+        облако = АккаунтыЗаглушка({"k1": 200})
+        proxy.open_compact(b"{}", "/v1/messages", connector=облако.фабрика())
+        self.assertTrue(облако.заголовки[0]["x-opencode-session"], "без сессии клиента — разовый id")
+
+    def test_без_имени_заголовка_сессию_не_шлём(self):
+        proxy.COMPACT_SESSION_HEADER = ""
+        облако = АккаунтыЗаглушка({"k1": 200})
+        proxy.open_compact(b"{}", "/v1/messages", connector=облако.фабрика(), session="s")
+        self.assertNotIn("x-opencode-session", облако.заголовки[0])
+
+    def test_ключи_по_списку_путей_с_индексами(self):
+        каталог = tempfile.mkdtemp()
+        путь = os.path.join(каталог, "keys.json")
+        with open(путь, "w", encoding="utf-8") as f:
+            json.dump({"LlmProviders": {"opencode-go": {
+                "ApiKey": "k-осн", "Accounts": [{"ApiKey": "k-2"}, {"ApiKey": "k-3"}]}}}, f)
+        try:
+            proxy.COMPACT_KEY_FILE = путь
+            proxy.COMPACT_KEY_PATH = ("LlmProviders.opencode-go.ApiKey, "
+                                      "LlmProviders.opencode-go.Accounts.0.ApiKey,"
+                                      "LlmProviders.opencode-go.Accounts.1.ApiKey")
+            proxy._compact_key = None
+            self.assertEqual(proxy.compact_api_keys(), ["k-осн", "k-2", "k-3"])
+            self.assertEqual(proxy.compact_api_key(), "k-осн")
+            # Битый путь выпадает, остальные остаются.
+            proxy.COMPACT_KEY_PATH = "LlmProviders.opencode-go.Accounts.7.ApiKey,LlmProviders.opencode-go.Accounts.1.ApiKey"
+            proxy._compact_key = None
+            self.assertEqual(proxy.compact_api_keys(), ["k-3"])
+        finally:
+            shutil.rmtree(каталог, ignore_errors=True)
+
+
 class ГраницаПамятьTests(unittest.TestCase):
     """Память «сессия → последняя граница»: карточка только на сдвиге."""
 

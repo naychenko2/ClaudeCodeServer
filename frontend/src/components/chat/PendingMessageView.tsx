@@ -365,8 +365,11 @@ export function PendingMessageList({ items, onCancel, canCancelItem, onPreempt, 
           cancelAllowed={canCancelItem ? canCancelItem(p) : true}
           // Перебой адресный: preemptForPending(id) переставляет ЭТУ запись в голову с
           // сохранением порядка остальных, поэтому кнопка у каждой строки, а не только
-          // у первой. Ждущие устройство стоят в хвосте снимка и перебоем не доставляются
-          onPreempt={!p.waitingForDevice ? onPreempt : undefined}
+          // у первой. Ждущие устройство стоят в хвосте снимка и перебоем не доставляются.
+          // preemptable приходит с сервера (B3): false — служебная запись (восстановление
+          // steer), сервер ответит 409 not_preemptable, кнопку не показываем. Нет поля
+          // (старый сервер) — кнопка как раньше.
+          onPreempt={!p.waitingForDevice && p.preemptable !== false ? onPreempt : undefined}
         />
       ))}
     </div>

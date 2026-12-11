@@ -182,6 +182,21 @@ describe('очередь чата: «Прервать и отправить» у
     const html = renderOpen([item('a1'), item('a2', { kind: 'user' })], undefined);
     expect(html).not.toContain(preemptMark);
   });
+
+  // F1c: сервер (B3) помечает служебные записи preemptable=false — перебоя для них не
+  // бывает, сервер ответил бы 409 not_preemptable.
+  it('preemptable=false — кнопка только у записей с true или без поля (F1c)', () => {
+    const html = renderOpen(
+      [item('a1', { preemptable: false }), item('a2'), item('a3', { preemptable: true })],
+      () => {},
+    );
+    // Подпись встречается у каждой строки с кнопкой по несколько раз (title, aria-label):
+    // сравниваем не числом вхождений, а поштучно — у a1 нет, у a2 и a3 есть
+    const withoutField = countPreempt(renderOpen([item('a2')], () => {}));
+    const withTrue = countPreempt(renderOpen([item('a3', { preemptable: true })], () => {}));
+    expect(countPreempt(renderOpen([item('a1', { preemptable: false })], () => {}))).toBe(0);
+    expect(countPreempt(html)).toBe(withoutField + withTrue);
+  });
 });
 
 describe('очередь чата: клик «Прервать и отправить» зовёт onPreempt с id записи (F1b)', () => {

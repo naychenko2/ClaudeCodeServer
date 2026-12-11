@@ -109,6 +109,11 @@ vi.mock('../../lib/offline', async (importOriginal) => {
   };
 });
 
+// Спай тостов (F1d): отказ 403 на «Прервать и отправить» обязан быть показан —
+// тест считает вызовы; в остальных ветках тост не зовётся
+const toastMock = vi.hoisted(() => vi.fn());
+vi.mock('../../lib/toast', () => ({ showToast: toastMock }));
+
 vi.mock('../../lib/signalr', () => ({
   joinSession: (sid: string) => m.joinSession(sid),
   joinProject: vi.fn(async () => { }),
@@ -211,6 +216,7 @@ beforeEach(() => {
   m.sendMessage.mockResolvedValue('started');
   // Счётчик вызовов перебоя — в глобальном сбросе: тесты двойного клика считают вызовы
   m.preemptForPending.mockClear();
+  toastMock.mockClear();
 });
 
 describe('useSession: реконсиляция isWaiting с серверным статусом', () => {
@@ -717,6 +723,48 @@ describe('useSession: прерывание хода ради очереди', ()
 
     expect(chat.render().items.some(i => i.kind === 'interrupted')).toBe(false);
     // Флаг погашен: голый exited больше не глушится и виден как авария
+    emitExited(sid);
+    expect(chat.render().items.some(i => i.kind === 'session_ended')).toBe(true);
+
+    chat.unmount();
+  });
+
+  // F1d (Р1 сверки швов 812ee4dc): 403 — редактор, не автор идущего хода
+  // (DenyTurnAuthor режет по автору хода, а не по роли в проекте): сервер ничего
+  // не прерывал. Флаг обязан сняться — иначе голый exited текущего хода (реальная
+  // авария) нарисовался бы как «Прервано»; отказ — показаться тостом, иначе он
+  // прошёл бы молча: отметка мигнёт и исчезнет.
+  it('403 перебоя: флаг снят, отказ показан тостом', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    await chat.first.send('обычное'); // 'started' по умолчанию — ход идёт
+    const forbidden = Object.assign(new Error('Только автор чата'), { status: 403 });
+    m.preemptForPending.mockRejectedValueOnce(forbidden);
+    await chat.first.preemptForPending('msg-1');
+
+    expect(chat.render().items.some(i => i.kind === 'interrupted')).toBe(false);
+    expect(toastMock).toHaveBeenCalledWith('Прервать и отправить', 'Только автор чата', 'error');
+    // Флаг погашен: голый exited больше не глушится и виден как авария
+    emitExited(sid);
+    expect(chat.render().items.some(i => i.kind === 'session_ended')).toBe(true);
+
+    chat.unmount();
+  });
+
+  // 404 (сессия не найдена) — сервер тоже ничего не прерывал: флаг снимаем, как 409
+  it('404 перебоя: флаг снят', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    await chat.first.send('обычное'); // 'started' по умолчанию — ход идёт
+    const notFound = Object.assign(new Error('Не найдено'), { status: 404 });
+    m.preemptForPending.mockRejectedValueOnce(notFound);
+    await chat.first.preemptForPending('msg-1');
+
+    expect(chat.render().items.some(i => i.kind === 'interrupted')).toBe(false);
     emitExited(sid);
     expect(chat.render().items.some(i => i.kind === 'session_ended')).toBe(true);
 

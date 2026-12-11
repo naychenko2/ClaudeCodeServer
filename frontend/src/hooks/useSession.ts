@@ -6,6 +6,7 @@ import { requestWakeLock, releaseWakeLock } from '../lib/wakeLock';
 import { api } from '../lib/api';
 import { applyHistoryReply, applyRenormalize, cursorQuery, earlierQuery, type HistoryCursor } from '../lib/historyTail';
 import { denialCodeOf, denialTextOf } from '../features/projects/members/participantGate';
+import { showToast } from '../lib/toast';
 import { getMeSnapshot } from '../lib/defaultPersona';
 import { applyServerMessage, serverHistoryNewer, resolveCardsFromHistory, adoptServerHistory, historyTurnFinished, initialChatState, consumeComposerRestore, teamImplementSnapshot, turnAlreadyEnded, type ChatState, type PendingChatMessage, type ComposerRestore } from '../lib/chatReducer';
 
@@ -920,15 +921,22 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
     catch (e) {
       // Запрос не удался. 409 (любой машинный код: already_delivered, loop_active,
       // not_preemptable, nothing_to_preempt) — сервер точно НИЧЕГО не прерывал (ход
-      // кончился сам, идёт цикл либо очередь пуста): снимаем и отметку, и флаг. Держать
-      // флаг тут нельзя — живого хода нет, погаснуть ему не на чем до конца СЛЕДУЮЩЕГО
-      // хода, и его голый exited (реальная авария) нарисовался бы как «Прервано». Прочие
+      // кончился сам, идёт цикл либо очередь пуста): снимаем и отметку, и флаг.
+      // 403 (редактор — не автор идущего хода: DenyTurnAuthor режет по автору хода,
+      // а не по роли в проекте) и 404 (сессия не найдена) — сервер здесь тоже ничего
+      // не прерывал, флаг снимаем так же. Держать флаг при отказе нельзя: живого
+      // хода нет, погаснуть ему не на чем до конца СЛЕДУЮЩЕГО хода, и его голый
+      // exited (реальная авария) нарисовался бы как «Прервано». Прочие
       // ошибки (сеть, потерянный ответ при состоявшемся перебое) неотличимы от живого
       // прерывания — там флаг оставляем, иначе exited убитого хода дал бы ложную аварию;
       // он погаснет на ближайшем конце хода.
       // Отметку в ленте снимаем в обоих случаях и только если хвост всё ещё наш — за время
       // запроса лента могла уехать вперёд (устаревший 409 already_delivered: ленту не трогаем).
-      if ((e as { status?: number } | null)?.status === 409) _preempted.delete(sessionId);
+      const status = (e as { status?: number } | null)?.status;
+      if (status === 409 || status === 403 || status === 404) _preempted.delete(sessionId);
+      // 403 из ленты не виден — отметка мигнёт и исчезнет, отказ прошёл бы молча:
+      // называем причину тостом (текст сервера уже человеческий — «Только автор чата»).
+      if (status === 403) showToast('Прервать и отправить', (e as Error).message || 'Сервер отказал в перебое', 'error');
       if (added) setState(sessionId, prev =>
         prev.items[prev.items.length - 1]?.kind === 'interrupted'
           ? { ...prev, items: prev.items.slice(0, -1) }

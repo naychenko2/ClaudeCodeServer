@@ -140,6 +140,12 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
     // MarkReportReactionPending и перед перепроверкой паузы в ReportToDelegatorAsync.
     // В проде null.
     internal Func<Task>? ReportPausePostMarkHook { get; set; }
+    // Тестовый шов (S1): отказ записи карточки доклада — исключение имитирует сбой записи в
+    // историю (окно W1). Аргумент — id чата, куда пишется карточка. В проде null.
+    internal Func<string, Task>? ReportCardWriteHook { get; set; }
+    // Тестовый шов (S1): барьер между записанной карточкой доклада и занятием замка доставки —
+    // проверка гонки двух одновременных доставок одной задачи. В проде null.
+    internal Func<Task>? CompletionCardWrittenHook { get; set; }
 
     public TaskExecutionService(
         TaskManager tasks, SessionManager sessions, PersonaManager personas,
@@ -2130,20 +2136,43 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             _log.LogInformation("Доклад задачи {TaskId}: пропуск — статус не Done (сигнал D)", task.Id);
             return;
         }
-        if (!_tasks.TryMarkCompletionDelivered(task.Id))
+        var persona = task.PersonaId is not null ? _personas.Get(task.PersonaId, task.OwnerId!) : null;
+        // S1 (окна W1/W2/W3): КАРТОЧКА доклада — ДО CAS. Раньше CAS занимался первым, и сбой
+        // записи карточки (или падение между флагом и записью) оставлял задачу «доставленной»
+        // без карточки навсегда: страховка видела CompletionDelivered=true и возвращала None.
+        // Теперь отказ записи карточки не занимает замок — следующая страховка/сверка повторит.
+        var (cardOutcome, reportPlan) = await WriteDelegatorReportCardAsync(task, persona);
+        if (cardOutcome == DelegatorCardOutcome.Failed)
+        {
+            _log.LogWarning("Доклад задачи {TaskId}: карточка не записана — замок доставки не занимаю, повторит страховка", task.Id);
+            return;
+        }
+        // CAS остаётся замком «реакция не более одного раза»: проиграл — карточку не дублируем
+        // (её отсекает AppendStoredOnceAsync), реакцию не шлём. persistNow: флаг на диск ДО
+        // реакции — иначе после рестарта карточка уже есть (дедуп), а реакция уйдёт повторно.
+        bool claimed;
+        try { claimed = _tasks.TryMarkCompletionDelivered(task.Id, persistNow: true); }
+        catch (Exception ex)
+        {
+            // Флаг в памяти, но на диск не лёг: реакция по несохранённому замку может
+            // задвоиться после падения, поэтому её не шлём (инвариант «не более одной»).
+            _log.LogError(ex, "Доклад задачи {TaskId}: замок доставки не сохранён на диск — реакцию не отправляю", task.Id);
+            return;
+        }
+        if (!claimed)
         {
             _log.LogInformation("Доклад задачи {TaskId}: пропуск — уже доставлено", task.Id);
             return;
         }
 
-        var persona = task.PersonaId is not null ? _personas.Get(task.PersonaId, task.OwnerId!) : null;
         // L0: ровно ОДИН тост о факте завершения. Делегированная задача → уведомление
         // постановщика (ведёт в исходный чат, где лежит доклад ниже); обычная либо
         // нерезолвимый постановщик → обычное «Завершил работу над задачей».
         if (!await NotifyDelegatorAsync(task, ok: true))
             await NotifyAsync(task, BuildResultNotification(task, ok: true, persona));
-        // Модель Z: активный доклад в чат постановщика (в дополнение к L0-тосту выше)
-        await ReportToDelegatorAsync(task, persona);
+        // Модель Z: РЕАКЦИЯ постановщика — только после записанной карточки и сохранённого CAS.
+        if (reportPlan is not null)
+            await SendDelegatorReactionAsync(task, persona, reportPlan);
         // Задача закрыта и ход кончился — процесс исполнителя с его фоновой работой больше не нужен:
         // без гашения поздний task-notification будит завершённого агента (инцидент 13.10)
         StopExecutorProcess(task);
@@ -2270,7 +2299,13 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
     private static ExecutorStallAction ClassifyUndeliveredDone(TaskItem task, Session? session,
         DateTime nowUtc, TimeSpan staleAfter)
     {
-        if (task.ClaudeStartedAt is null || task.ClaudeResult is not null || task.ExecutorStoppedAt is not null)
+        if (task.ClaudeStartedAt is null || task.ExecutorStoppedAt is not null)
+            return ExecutorStallAction.None;
+        // W2: Done и R=success сохранены, а замок доставки не занят — доставка не случилась
+        // (старый порядок успевал записать флаг раньше карточки, или процесс упал между ними).
+        // Такой задаче страховка обязана доставить, иначе карточки не будет никогда. Провал
+        // хода (не success) уведомляет сам — дубля не делаем, как и раньше при R=null.
+        if (task.ClaudeResult is not null && task.ClaudeResult != "success")
             return ExecutorStallAction.None;
         if (session is not null && session.Status is SessionStatus.Starting or SessionStatus.Working
             or SessionStatus.Waiting)
@@ -2333,15 +2368,20 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         }
     }
 
-    // R не встал, но задача закрыта исполнителем и ход не идёт: ставим итог по факту
-    // закрытия и проходим обычный join — CAS в нём не даст задвоить доклад, если R всё же
-    // догонит.
+    // Доклад не доставлен, хотя задача закрыта исполнителем и ход не идёт: R не встал вовсе
+    // либо встал, а замок доставки остался свободным (W2). Ставим итог по факту закрытия (если
+    // его ещё нет) и проходим обычный join — CAS в нём не даст задвоить доклад, если R догонит.
     private async Task DeliverOrphanedCompletionAsync(TaskItem task)
     {
-        var updated = _tasks.MarkClaudeResult(task.Id, "success");
+        // R уже стоит (W2: Done + success, CAS не занят) — итог не переписываем (лишний
+        // ScheduleSave и запись в журнал), берём текущее состояние задачи.
+        var updated = task.ClaudeResult is null
+            ? _tasks.MarkClaudeResult(task.Id, "success")
+            : _tasks.GetById(task.Id);
         if (updated is null) return;
-        _log.LogWarning("Задача {TaskId} «{Title}» закрыта, а итог хода не пришёл (сессия {SessionId}) — " +
-            "доставляю доклад по сигналу D", updated.Id, updated.Title, updated.LinkedSessionId);
+        _log.LogWarning("Задача {TaskId} «{Title}» закрыта, а доклад не доставлен (сессия {SessionId}, " +
+            "ClaudeResult={Result}) — доставляю страховкой", updated.Id, updated.Title,
+            updated.LinkedSessionId, updated.ClaudeResult ?? "null");
         await _broadcaster.ToTaskBoard(updated.OwnerId!, updated.ProjectId, new TaskChangedMessage("updated", updated));
         await TryDeliverCompletionAsync(updated);
     }
@@ -2628,6 +2668,52 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
     // оживлял бы рабочий чат пользователя скрытым платным расходом на каждое завершение задачи.
     internal static bool ShouldSendDelegatorReaction(Persona? delegator) => delegator is not null;
 
+    // Дедуп карточки доклада в пределах ОДНОГО цикла сдачи задачи: это реплика-доклад именно
+    // этой задачи (DelegationTaskId) и она не старше момента закрытия (Timestamp >= CompletedAt,
+    // округлённого ВНИЗ до мс — Timestamp пишется в мс). Переоткрытие из Done сбрасывает
+    // CompletedAt и начинает новый цикл → новая карточка разрешена. CompletedAt нет (история до
+    // поля, тесты, задача закрыта мимо TaskManager) — дедупим по id задачи: карточка пишется
+    // только при завершении, второй такой же в ленте смысла не имеет.
+    internal static bool IsCompletionCardOfCycle(StoredMessage stored, TaskItem task)
+    {
+        string? delegationTaskId;
+        long? timestamp;
+        switch (stored)
+        {
+            case StoredTextMessage text:
+                delegationTaskId = text.DelegationTaskId;
+                timestamp = text.Timestamp;
+                break;
+            case StoredUserMessage user:
+                delegationTaskId = user.DelegationTaskId;
+                timestamp = user.Timestamp;
+                break;
+            default:
+                return false;
+        }
+        if (delegationTaskId != task.Id) return false;
+        if (task.CompletedAt is { } completedAt)
+        {
+            if (timestamp is not long ts) return false;
+            if (ts < ToUnixMillisecondsFloor(completedAt)) return false;
+        }
+        return true;
+    }
+
+    // Unix-мс момента, округлённые ВНИЗ до миллисекунды: ровно та гранулярность, в которой
+    // Timestamp сообщений попадает в историю (DateTimeOffset.ToUnixTimeMilliseconds).
+    private static long ToUnixMillisecondsFloor(DateTime at)
+    {
+        var utc = at.Kind switch
+        {
+            DateTimeKind.Utc => at,
+            DateTimeKind.Local => at.ToUniversalTime(),
+            _ => DateTime.SpecifyKind(at, DateTimeKind.Utc),
+        };
+        var ticks = utc.Ticks - DateTime.UnixEpoch.Ticks;
+        return ticks - ticks % TimeSpan.TicksPerMillisecond;
+    }
+
     // Живая сессия владельца задачи по id; чужая/мёртвая — null
     private Session? OwnedSession(string? sessionId, string? ownerId) =>
         !string.IsNullOrEmpty(sessionId) && _sessions.GetById(sessionId) is { } s
@@ -2696,19 +2782,29 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         public const string GroupWithoutDelegator = "group_without_delegator";
     }
 
-    // Модель Z: активный доклад о завершении делегированной задачи — в отличие от L0-тоста
-    // (NotifyDelegatorAsync) кладёт репорт прямо в чат постановщика. ШАГ 1 — гостевая реплика
-    // исполнителя B с готовым resultMarkdown (0 токенов, без агентского хода); ШАГ 2 — сразу
-    // за ней платный авто-ход постановщика A с реакцией (--resume). Исходный чат S мёртв/чужой/
-    // не найден → fallback в новый чат A. Применимо только когда исполнитель — персона
-    // (без неё нет «лица» для гостевой реплики; L0-тост выше это уже покрывает).
-    private async Task ReportToDelegatorAsync(TaskItem task, Persona? executor)
+    // Итог первой части доклада Z (S1): Written — карточка(и) на месте, реакция разрешена;
+    // Suppressed — карточка законно не нужна (не делегирована, вынесена в корень, нет целевого
+    // чата…); Failed — запись не удалась, замок доставки НЕ занимается (повторит страховка/сверка).
+    internal enum DelegatorCardOutcome { Written, Suppressed, Failed }
+
+    // Всё, что нужно второй части доклада (реакции) от первой: куда и от чьего лица.
+    private sealed record DelegatorReportPlan(string TargetSessionId, Session? TargetSession, Persona? Delegator);
+
+    // Модель Z, ЧАСТЬ 1 — карточка доклада о завершении делегированной задачи: в отличие от
+    // L0-тоста (NotifyDelegatorAsync) кладёт репорт прямо в чат постановщика (гостевая реплика
+    // исполнителя B с готовым resultMarkdown, 0 токенов, без агентского хода). Исходный чат S
+    // мёртв/чужой/не найден → fallback в новый чат A. Применимо только когда задача делегирована
+    // из чата (без этого нет «лица» для гостевой реплики; L0-тост выше это уже покрывает).
+    // Запись идемпотентна (AppendStoredOnceAsync + IsCompletionCardOfCycle): сдача, прерванная
+    // после записи карточки, при повторе даёт ровно одну карточку на цикл сдачи.
+    private async Task<(DelegatorCardOutcome Outcome, DelegatorReportPlan? Plan)> WriteDelegatorReportCardAsync(
+        TaskItem task, Persona? executor)
     {
         if (!ShouldReportToDelegator(task, executor))
         {
             _tasks.AppendDelegatorReportJournal(task, DelegatorReportSuppressReasons.JournalKind, DelegatorReportSuppressReasons.NotDelegated);
             _log.LogInformation("Доклад Z задачи {TaskId}: пропуск — задача не делегирована из чата либо исполнитель сам себе постановщик", task.Id);
-            return;
+            return (DelegatorCardOutcome.Suppressed, null);
         }
         // Постановщик-персона нужен только чтобы реакция шла от её лица и чтобы был fallback
         // в новый чат. Его отсутствие (задачу поставил человек) доклад больше не отменяет.
@@ -2723,7 +2819,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         {
             _tasks.AppendDelegatorReportJournal(task, DelegatorReportSuppressReasons.JournalKind, DelegatorReportSuppressReasons.ParentDetached);
             _log.LogInformation("Доклад Z задачи {TaskId}: пропуск — чат-исполнитель явно вынесен в корень (ParentDetached)", task.Id);
-            return;
+            return (DelegatorCardOutcome.Suppressed, null);
         }
         // Порядок выбора адресата: (1) вынос в корень — выше; (2) запустивший — координатор, который
         // сам ждёт (его задача открыта): подзадачи внутри шага и team-implement; (3) задача фичи (не
@@ -2749,7 +2845,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         {
             _tasks.AppendDelegatorReportJournal(task, DelegatorReportSuppressReasons.JournalKind, DelegatorReportSuppressReasons.NoTargetChat);
             _log.LogInformation("Доклад Z задачи {TaskId}: пропуск — нет целевого чата для доклада", task.Id);
-            return;
+            return (DelegatorCardOutcome.Suppressed, null);
         }
         if (fromFallback)
         {
@@ -2788,7 +2884,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             // не от чьего лица; ограничиваемся L0-тостом, отправленным выше
             _tasks.AppendDelegatorReportJournal(task, DelegatorReportSuppressReasons.JournalKind, DelegatorReportSuppressReasons.NoChatNoPersona);
             _log.LogInformation("Доклад Z задачи {TaskId}: родительский чат недоступен, постановщика-персоны нет — только тост", task.Id);
-            return;
+            return (DelegatorCardOutcome.Suppressed, null);
         }
 
         // ШАГ 1: гостевая реплика исполнителя — StoredTextMessage.PersonaId=B рендерит её его
@@ -2796,8 +2892,9 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         // контракт для фронта (формат карточки/маркера — фронт)
         // Лицо доклада: персона-исполнитель, иначе — нейтральная карточка с именем её чата
         // («Задача: починить билд»), тот же вид, что у входящих сообщений без персоны
-        async Task AppendReportCardAsync(string cardSessionId)
+        async Task<bool> AppendReportCardAsync(string cardSessionId)
         {
+            if (ReportCardWriteHook is { } writeHook) await writeHook(cardSessionId);
             var reportText = BuildDelegationReportText(task);
             var executorChatName = executorSession?.Name;
             // S2d-4b2 (К5): название чата-исполнителя уходит в чат-адресат доклада — читателям
@@ -2814,25 +2911,62 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             // B1: id задачи едет структурным полем в ОБОИХ вариантах записи (исполнитель-персона →
             // guest_text, исполнитель без персоны → user_message) и в обоих слоях (история + живая
             // лента) — по нему карточка открывает задачу, не выковыривая id из текста маркера.
-            await _sessions.AppendStoredAsync(cardSessionId,
-                executor is not null
-                    ? new StoredTextMessage(reportText, personaId: executor.Id, timestamp: reportTs,
-                        delegationTaskId: task.Id)
-                    : new StoredUserMessage(reportText, viaAgent: true, senderChatName: executorChatName,
-                        timestamp: reportTs, delegationTaskId: task.Id),
-                executor is not null
-                    ? new GuestTextMessage(reportText, executor.Id, reportTs, DelegationTaskId: task.Id)
-                    : new UserMessageMessage(reportText, null, null, true, null, executorChatName,
-                        Timestamp: reportTs, DelegationTaskId: task.Id));
+            var stored = executor is not null
+                ? (StoredMessage)new StoredTextMessage(reportText, personaId: executor.Id, timestamp: reportTs,
+                    delegationTaskId: task.Id)
+                : new StoredUserMessage(reportText, viaAgent: true, senderChatName: executorChatName,
+                    timestamp: reportTs, delegationTaskId: task.Id);
+            var live = executor is not null
+                ? (ServerMessage)new GuestTextMessage(reportText, executor.Id, reportTs, DelegationTaskId: task.Id)
+                : new UserMessageMessage(reportText, null, null, true, null, executorChatName,
+                    Timestamp: reportTs, DelegationTaskId: task.Id);
+            // Дедуп цикла сдачи: карточка этого цикла уже в истории — вторая не пишется, живой
+            // ленты дубль не получает. Исход NotFound — чата нет, писать некуда: для адресата это
+            // отказ доставки (повторит страховка), для создателя — терпимая потеря.
+            var result = await _sessions.AppendStoredOnceAsync(cardSessionId, stored, live,
+                m => IsCompletionCardOfCycle(m, task));
+            return result != AppendStoredOnceResult.NotFound;
         }
 
-        await AppendReportCardAsync(targetSessionId);
-        // Запустивший не создатель карточки: создателю — только карточка доклада (ШАГ 1), без
-        // авто-хода: он не ждёт результата, но должен видеть итог своей задачи
-        if (addressee is not null && task.SourceSessionId is { } creatorId && creatorId != targetSessionId
-            && _sessions.GetById(creatorId) is { } creatorSession
-            && _sessions.ResolveOwnerId(creatorSession) == task.OwnerId)
-            await AppendReportCardAsync(creatorId);
+        try
+        {
+            if (!await AppendReportCardAsync(targetSessionId))
+                return (DelegatorCardOutcome.Failed, null);
+            // Запустивший не создатель карточки: создателю — только карточка доклада (ШАГ 1), без
+            // авто-хода: он не ждёт результата, но должен видеть итог своей задачи. Вторичная
+            // копия: её сбой не отменяет доставку адресату (карточка уже записана).
+            if (addressee is not null && task.SourceSessionId is { } creatorId && creatorId != targetSessionId
+                && _sessions.GetById(creatorId) is { } creatorSession
+                && _sessions.ResolveOwnerId(creatorSession) == task.OwnerId)
+            {
+                try { await AppendReportCardAsync(creatorId); }
+                catch (Exception ex)
+                {
+                    _log.LogWarning(ex, "Карточка доклада задачи {TaskId} не записана создателю в чат {SessionId}", task.Id, creatorId);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            // Ошибку записи не гасим в «доставлено»: замок CAS не занимается, повторит
+            // страховка (ClassifyStall) или сверка; наружу из фона исключение не выходит.
+            _log.LogWarning(ex, "Карточка доклада задачи {TaskId} не записана в чат {SessionId}", task.Id, targetSessionId);
+            return (DelegatorCardOutcome.Failed, null);
+        }
+        // Барьер теста гонки: обе доставки одной задачи уже записали карточку (вторая — дедуп),
+        // и только теперь идут занимать замок — проверяем «1 карточка, 1 реакция».
+        if (CompletionCardWrittenHook is { } writtenHook) await writtenHook();
+        return (DelegatorCardOutcome.Written, new DelegatorReportPlan(targetSessionId, targetSession, delegator));
+    }
+
+    // Модель Z, ЧАСТЬ 2 — реакция постановщика (платный авто-ход, --resume). Вызывается только
+    // после записанной карточки и сохранённого на диск замка доставки: инвариант «карточки нет
+    // ⇒ реакции не было» держится порядком, а не удачей.
+    private async Task SendDelegatorReactionAsync(TaskItem task, Persona? executor, DelegatorReportPlan plan)
+    {
+        var targetSessionId = plan.TargetSessionId;
+        var targetSession = plan.TargetSession;
+        var delegator = plan.Delegator;
 
         // Фича задачи на паузе (W4-HOLD-I, контракт §1 :183; Ф2 orchestrator-guard): карточка
         // доклада остаётся — человек её видит, — но ход постановщика не поднимается: причина

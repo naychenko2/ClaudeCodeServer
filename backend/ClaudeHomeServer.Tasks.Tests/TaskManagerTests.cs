@@ -714,6 +714,20 @@ public class TaskManagerTests : IDisposable
         _sut.TryMarkCompletionDelivered("ghost").Should().BeFalse();
     }
 
+    // S1, окно W3: persistNow кладёт флаг на диск СРАЗУ — до реакции постановщика, которая по
+    // нему отправляется. Без Flush отметка живёт только в памяти, и «рестарт» её не видит —
+    // после падения реакция ушла бы второй раз.
+    [Fact]
+    public void TryMarkCompletionDelivered_PersistNow_ПереживаетРестартБезФлаша()
+    {
+        var task = _sut.Create(null, "u", new CreateTaskRequest("t"));
+
+        _sut.TryMarkCompletionDelivered(task.Id, persistNow: true).Should().BeTrue();
+
+        // «Рестарт сервера»: новый менеджер на том же каталоге, БЕЗ Flush/Dispose у старого.
+        new TaskManager(BuildConfig(_dir)).GetById(task.Id)!.CompletionDelivered.Should().BeTrue();
+    }
+
     [Fact]
     public void Update_ПереходВDone_ПоднимаетTaskCompleted()
     {

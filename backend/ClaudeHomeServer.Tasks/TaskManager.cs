@@ -3647,7 +3647,11 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // доставить доклад нужно ровно один раз. true — вызывающий занял флаг первым (доставляет),
     // false — уже занят (пропуск). Save — ВНЕ лока: не завязываемся на реентрантность
     // System.Threading.Lock (Save берёт тот же _saveLock).
-    public bool TryMarkCompletionDelivered(string id)
+    // persistNow (S1): замок реакции сдачи step/rework обязан пережить рестарт до её
+    // отправки — иначе окно W3 (флаг в памяти, реакция ушла, tasks.json не записан) даёт
+    // повторную реакцию после падения. Флаг ставится под _saveLock, Flush берёт тот же лок
+    // сам — поэтому вызывается ВНЕ его (как существующий Flush у маршрута, см. ConfirmWorkflow).
+    public bool TryMarkCompletionDelivered(string id, bool persistNow = false)
     {
         bool claimed;
         var before = default(TaskTransition);
@@ -3662,6 +3666,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         }
         if (task is not null) WriteJournalTransitions(task, before);
         ScheduleSave();
+        if (persistNow) Flush();
         return claimed;
     }
 

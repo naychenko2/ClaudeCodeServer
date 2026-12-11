@@ -723,6 +723,34 @@ describe('useSession: прерывание хода ради очереди', ()
     chat.unmount();
   });
 
+  // Хвост Глеба по F1a: ветка отката «хвост не interrupted» (useSession.ts, catch
+  // preemptForPending) — устаревший 409, когда за время полёта запроса ход дошёл до
+  // конца сам и в хвост лёг result. Срезать нужно ТОЛЬКО свою отметку: чужой хвост
+  // (result) откат не трогает, оптимистичная отметка остаётся на месте.
+  it('устаревший 409 при уехавшем вперёд хвосте: чужую запись откат не срезает', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    await chat.first.send('обычное'); // 'started' по умолчанию — ход идёт
+    const gate = deferred<void>();
+    m.preemptForPending.mockImplementationOnce(() => gate.promise);
+    const inFlight = chat.first.preemptForPending('msg-1');
+    // За время полёта ход дошёл до конца сам: result лёг в хвост ленты поверх отметки
+    m.messageHandlers.forEach(h => h({ type: 'result', sessionId: sid, subtype: 'success', durationMs: 1, numTurns: 1 }));
+    const conflict = Object.assign(new Error('уже доставлено'), { status: 409, body: { code: 'already_delivered' } });
+    gate.reject(conflict);
+    await inFlight;
+
+    const items = chat.render().items;
+    // Хвост — result: откат вслепую срезал бы его, ветка «хвост не interrupted» не покрыта
+    expect(items[items.length - 1].kind).toBe('result');
+    // Оптимистичная отметка на месте — она не хвост, откат её не трогает
+    expect(items.filter(i => i.kind === 'interrupted')).toHaveLength(1);
+
+    chat.unmount();
+  });
+
   it('двойной клик: пока первый запрос в полёте, второй не отправляется', async () => {
     const sid = nextSid();
     const chat = openChat(sid);

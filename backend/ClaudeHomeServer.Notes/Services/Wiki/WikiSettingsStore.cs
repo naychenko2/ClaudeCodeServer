@@ -27,12 +27,13 @@ public static class WikiSettingsStore
     private const string SettingsRelPath = "keeper/settings.json";
 
     // Умолчания и пределы блока «Ночной разбор» (NA-2, Ф2; ADR-035 §12). Ночь по умолчанию
-    // выключена: она сама не приходит ни в чью вики. Окно 3–6 — тихое время. Потолки: пакетов
-    // за ночь — ровно лимит открытых (выше него ночь всталась бы сама, WikiPackage.MaxOpenPackages),
-    // токенов — 5 млн (запас на самый большой допустимый проход; бюджет меньше — выбор владельца).
+    // выключена: она сама не приходит ни в чью вики. Окно 3–6 — тихое время. Пакетов за ночь
+    // (умолчание и потолок) — ровно лимит открытых (выше него ночь всталась бы сама,
+    // WikiPackage.MaxOpenPackages), токенов — 5 млн (запас на самый большой допустимый проход;
+    // бюджет меньше — выбор владельца).
     public const int DefaultWindowStartHour = 3;
     public const int DefaultWindowEndHour = 6;
-    public const int DefaultMaxPackagesPerNight = 20;
+    public const int DefaultMaxPackagesPerNight = WikiPackage.MaxOpenPackages;
     public const int DefaultMaxPackagesPerSection = 6;
     public const int DefaultMaxChatsPerSection = 10;
     public const int DefaultInputTokenBudget = 700_000;

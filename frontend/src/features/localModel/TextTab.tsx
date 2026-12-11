@@ -31,7 +31,7 @@
 //   prompt-время включает очередь, а ступенчатая модель счётчиков к нему не относится.
 
 import { type CSSProperties, useCallback, useRef, useState } from 'react';
-import { AlertTriangle, CirclePause, Plug, FolderOpen, Unplug } from 'lucide-react';
+import { AlertTriangle, CirclePause, KeyRound, Plug, FolderOpen, Unplug } from 'lucide-react';
 import { C, FONT, FS, R, SP, ICON_SIZE, ICON_STROKE } from 'aihome_shell/kit';
 import { Button, DisclosureSection, EmptyState, InlineSegmented } from '../../components/ui';
 import { requestOpenModelsSpend } from '../../lib/modelProvidersNav';
@@ -40,7 +40,7 @@ import type { LocalModelEngine, LocalModelEngineName, LocalModelStats } from './
 import type { StatsPollError } from './useLocalModelStats';
 import {
   answerSpeedMedianHint, answerSpeedTpsHint, answerSpeedWindowLabel, formatGpuMem, formatPower, formatSec,
-  formatSince, formatTps, formatUpdatedAt, GEN_SPEED_HINT, gpuCountLabel, notReportedText, whoRows,
+  formatSince, formatTps, formatUpdatedAt, GEN_SPEED_HINT, gpuCountLabel, notReportedText, requestsWord, whoRows,
   standDot, standHint, statusPill, TTFT_MEDIAN_HINT, TTFT_P90_HINT, WHO_SPEED_HINT,
   CLOUD_SPEED_NO_TTFT_HINT, CLOUD_SPEED_REQUESTS_HINT, CLOUD_SPEED_WINDOW_LABEL, cloudSpeedMedianHint,
   cloudSpeedTpsHint,
@@ -640,15 +640,20 @@ const WHO_TITLE: CSSProperties = {
   display: 'block', fontSize: FS.sm, fontWeight: 600, color: C.textHeading,
   whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
 };
+// Сноска под списком «Кто сейчас» (макет §3.4): поясняет строки без перехода.
+const WHO_FOOTNOTE: CSSProperties = { fontSize: FS.xs, color: C.textMuted, marginTop: SP.sm, lineHeight: 1.45 };
 
 function WhoRowView({ row, isMobile, onOpen }: { row: WhoRow; isMobile: boolean; onOpen: (id: string) => void }) {
   const minH = isMobile ? 44 : 36;
   if (row.kind === 'others') {
     return (
-      <div style={{
-        display: 'flex', alignItems: 'center', gap: SP.sm, minHeight: minH,
-        padding: `${SP.sm}px ${SP.sm}px`, fontSize: FS.sm, color: C.textMuted,
-      }}>
+      <div
+        title="остаток нагрузки движка: запросы, не отнесённые к чатам, местам и площадкам"
+        style={{
+          display: 'flex', alignItems: 'center', gap: SP.sm, minHeight: minH,
+          padding: `${SP.sm}px ${SP.sm}px`, fontSize: FS.sm, color: C.textMuted,
+        }}
+      >
         Прочие запросы: {row.count}
       </div>
     );
@@ -675,6 +680,34 @@ function WhoRowView({ row, isMobile, onOpen }: { row: WhoRow; isMobile: boolean;
             color: row.queued ? C.warningText : C.textSecondary,
           }}>{row.duration}</span>
         )}
+      </div>
+    );
+  }
+  // Строка площадки (внешний ключ фасада): некликабельный div в той же геометрии,
+  // что строка места. Тип отличает ФОРМА (круг с иконкой KeyRound — та же, что у
+  // ключей вкладки «Доступ»), а не цвет; имя — с многоточием и title (полное имя
+  // по наведению), справа — «N запросов»: число не сжимается (макет §3.2).
+  if (row.kind === 'key') {
+    return (
+      <div style={base}>
+        <span
+          aria-hidden
+          style={{
+            width: 24, height: 24, flex: '0 0 24px', borderRadius: R.full,
+            background: C.bgInset, border: `1px solid ${C.borderLight}`,
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            color: C.textSecondary,
+          }}
+        >
+          <KeyRound size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
+        </span>
+        <span style={{ flex: 1, minWidth: 0 }}>
+          <b style={WHO_TITLE} title={row.name}>{row.name}</b>
+        </span>
+        <span style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
+          <b style={{ fontFamily: FONT.mono, fontSize: FS.sm, fontWeight: 600, color: C.textHeading }}>{row.requests}</b>{' '}
+          <span style={{ fontSize: FS.sm, color: C.textSecondary }}>{requestsWord(row.requests)}</span>
+        </span>
       </div>
     );
   }
@@ -725,16 +758,21 @@ function WhoCard({ data, isMobile, onOpen, named }: { data: LocalModelStats; isM
   // и только для своих чатов); чужой чат проекта не получает вовсе
   const projects = useAllProjects();
   const callsNow = named ? data.duty?.callsNow : undefined;
+  // Активные внешние ключи («requests > 0» — тот же фильтр, что у whoRows):
+  // их сумма входит в итог, а наличие — отменяет guard «движок это не сообщает»
+  const extActive = (data.external?.keys ?? []).filter(k => k.requests > 0);
   // main: движок ничего не сообщил о чатах — «Движок это не сообщает». У named этой
-  // ветки нет: журнал вызовов — дело сервера, а не движка, пустой список — «Пока никто»
-  if (!named && data.chats == null && (data.othersCount ?? 0) === 0) {
+  // ветки нет: журнал вызовов — дело сервера, а не движка, пустой список — «Пока никто».
+  // Guard дополняется «и площадок нет»: движок может не отдавать чаты, но внешние
+  // запросы на дорожке есть — карточка рисуется со строками площадок (макет §3.4).
+  if (!named && data.chats == null && (data.othersCount ?? 0) === 0 && extActive.length === 0) {
     return (
       <Card title="Кто сейчас на модели">
         <NotReported data={data} />
       </Card>
     );
   }
-  const rows = whoRows(data.chats, data.othersCount, id => id ? projects.find(p => p.id === id)?.name : undefined, callsNow);
+  const rows = whoRows(data.chats, data.othersCount, id => id ? projects.find(p => p.id === id)?.name : undefined, callsNow, data.external);
   if (rows.length === 0) {
     return (
       <Card title="Кто сейчас на модели">
@@ -742,10 +780,14 @@ function WhoCard({ data, isMobile, onOpen, named }: { data: LocalModelStats; isM
       </Card>
     );
   }
-  // Честный счётчик: чаты + места + «прочие запросы» (строка «Прочие: N» — один элемент
-  // списка, но N запросов). Не rows.length: он считал бы «прочие» за 1.
-  const total = (data.chats?.length ?? 0) + (callsNow?.length ?? 0) + (data.othersCount ?? 0);
+  // Честный счётчик: чаты + места + сумма запросов площадок + «прочие запросы»
+  // (строка «Прочие: N» — один элемент списка, но N запросов). Не rows.length:
+  // он считал бы «прочие» за 1. external == null даёт +0.
+  const extSum = extActive.reduce((s, k) => s + k.requests, 0);
+  const total = (data.chats?.length ?? 0) + (callsNow?.length ?? 0) + extSum + (data.othersCount ?? 0);
   const hasPlaces = rows.some(r => r.kind === 'place');
+  const hasKeys = rows.some(r => r.kind === 'key');
+  const hasOthers = rows.some(r => r.kind === 'others');
   return (
     <Card
       title="Кто сейчас на модели"
@@ -754,11 +796,23 @@ function WhoCard({ data, isMobile, onOpen, named }: { data: LocalModelStats; isM
       <div style={{ display: 'flex', flexDirection: 'column', margin: `0 ${-SP.sm}px` }}>
         {rows.map(r => <WhoRowView key={r.key} row={r} isMobile={isMobile} onOpen={onOpen} />)}
       </div>
-      {/* Строка места выглядит как строка чата, но перехода нет — подпись говорит об
-          этом, чтобы её не пытались открыть (макет §3/§4) */}
+      {/* Сноски (макет §3.4): строка места выглядит как строка чата, но перехода нет —
+          подпись говорит об этом, чтобы её не пытались открыть. Площадки — то же:
+          внешние запросы по ключам, не чаты. Когда есть и площадки, и «Прочие» —
+          вторая сноска: два разных смысла не должны читаться как одно. */}
       {hasPlaces && (
-        <div style={{ fontSize: FS.xs, color: C.textMuted, marginTop: SP.sm }}>
+        <div style={WHO_FOOTNOTE}>
           Места в списке — это вызовы сервера, а не чаты: они не кликабельны, владельца и промпта нет.
+        </div>
+      )}
+      {hasKeys && (
+        <div style={WHO_FOOTNOTE}>
+          Площадки — внешние запросы по ключам из вкладки „Доступ“, не чаты: перехода нет.
+        </div>
+      )}
+      {hasKeys && hasOthers && (
+        <div style={{ ...WHO_FOOTNOTE, marginTop: SP.xxs }}>
+          Прочие — остаток нагрузки движка: запросы, не отнесённые к чатам, местам и площадкам.
         </div>
       )}
     </Card>

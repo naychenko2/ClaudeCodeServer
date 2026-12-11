@@ -362,6 +362,14 @@ export type WhoRow =
       // sessionId НЕТ вовсе — строка места не кликабельна никогда (разрез v2, §4)
       key: string;
     }
+  | {
+      kind: 'key';
+      // Имя ключа площадки (админ сам его дал; ни id, ни префикса наружу нет — разрез §4)
+      name: string;
+      // Число внешних запросов через ключ прямо сейчас (> 0)
+      requests: number;
+      key: string;
+    }
   | { kind: 'others'; count: number; key: string };
 
 // Порядок строк — как в макете: чаты (идущие, затем ждущие — в порядке поступления,
@@ -371,11 +379,17 @@ export type WhoRow =
 // чатов); для чужого чата проекта нет вовсе.
 // callsNow — вызовы мест второго стенда (duty.callsNow): без этого аргумента список
 // прежний (main не меняется); с ним — строки мест после чатов, до «прочих».
+// external — активные внешние ключи дорожки (LocalModelStats.external): строки
+// площадок между местами и «прочими» (порядок по убыванию точности атрибуции:
+// чаты → места → площадки → «прочие»). Порядок — как отдал сервер, без клиентской
+// сортировки: строки не прыгают между опросами. Ключ — индекс сервера (ext-{i}):
+// два ключа с одинаковым именем — две строки (агрегация по id уже на сервере).
 export function whoRows(
   chats?: LocalModelStats['chats'],
   othersCount?: number,
   projectNameFor?: (projectId?: string) => string | undefined,
   callsNow?: LocalModelDutyCall[] | null,
+  external?: LocalModelStats['external'],
 ): WhoRow[] {
   const rows: WhoRow[] = [];
   (chats ?? []).forEach((c, i) => {
@@ -428,9 +442,37 @@ export function whoRows(
       key: n === 1 ? `place-${enc}` : `place-${enc}#${n}`,
     });
   }
+  // Строки площадок (внешние ключи фасада): между местами и «прочими». «Активная»
+  // = есть запросы сейчас: requests <= 0 пропускается. Ключ — индекс в массиве
+  // сервера (ext-{i}), а не имя: совпадающие имена не склеиваются, и строка
+  // держит свой ключ между опросами, пока ключ на месте.
+  for (const [i, k] of (external?.keys ?? []).entries()) {
+    if (!(k.requests > 0)) continue;
+    rows.push({ kind: 'key', name: k.name, requests: k.requests, key: `ext-${i}` });
+  }
   if ((othersCount ?? 0) > 0) rows.push({ kind: 'others', count: othersCount!, key: 'others' });
   return rows;
 }
+
+// «1 запрос / 2 запроса / 5 запросов» — русское склонение числа внешних запросов
+// (алгоритм как у gpuCountLabel); «N запросов» в строке площадки собирается из
+// числа и слова раздельно: число — моно, слово — вторичный тон (макет §3.2).
+export function requestsWord(n: number): string {
+  const abs = Math.abs(n) % 100;
+  const last = abs % 10;
+  if (abs > 10 && abs < 20) return 'запросов';
+  if (last === 1) return 'запрос';
+  if (last >= 2 && last <= 4) return 'запроса';
+  return 'запросов';
+}
+
+export function requestsCountLabel(n: number): string {
+  return `${n} ${requestsWord(n)}`;
+}
+
+// Подсказка полосы «Внешние запросы» (title подписи поля графика): величина —
+// ПИК одновременных за интервал, а не сумма, не токены/с и не доля GPU.
+export const EXTERNAL_HINT = 'пик одновременных внешних запросов за интервал: сколько запросов через внешний доступ шло в одно и то же время. Это не токены в секунду, не доля видеокарты и не сумма запросов за интервал.';
 
 // === «Сравнить с облаком» — последней закрытой строкой вкладки (Ф-4) ===
 // Имя секции — «Сравнить с облаком» (решение Майи от 21.11): прежняя карточка

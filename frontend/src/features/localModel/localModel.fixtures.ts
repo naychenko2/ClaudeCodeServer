@@ -459,6 +459,27 @@ export function mockNamedVllmStats(): LocalModelStats {
   };
 }
 
+// === Внешняя нагрузка (фича «Ферма → LLM»): состояния external и externalActive ===
+// external: null — к дорожке не привязан внешний движок (фасад выключен или
+// бэкенд старый); { keys: [] } — привязано, сейчас никого; ключи — активные
+// площадки (имя + число запросов, больше наружу ничего нет).
+export function mockExternalStats(keys: { name: string; requests: number }[] | null): LocalModelStats {
+  return { ...mockLocalModelStats('working'), external: keys == null ? null : { keys } };
+}
+
+// История с externalActive по точкам (шаг 5 с, как кольцо бэкенда): 0 — наблюдали
+// и тихо, значение — пик одновременных, null — нет данных; разрыв = интервал без
+// точек вовсе (точки просто отсутствуют в массиве). Остальные серии — константа:
+// фикстура про полосу «Внешние запросы», остальные поля графика ей не мешают.
+export function historyWithExternalActive(values: (number | null)[], t0?: number): LocalModelStats['history'] {
+  const t0v = t0 ?? Date.now();
+  return values.map((v, i) => ({
+    t: t0v - (values.length - 1 - i) * 5000,
+    genThroughput: 30, running: 1,
+    externalActive: v,
+  }));
+}
+
 // === Именованный стенд: чаты и места в одной карточке «Кто сейчас» (F3) ===
 // Тот же именованный vLLM-стенд на Video, но снимок его дорожки несёт и чаты своей
 // дорожки (живыми они станут с B7 — здесь фикстура), и один открытый вызов места:

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  clamp01, formatGpuMem, formatPerc, formatPower, formatSince, formatTps, formatUpdatedAt,
-  gpuCountLabel, gpuLabel, gpuOrdinal, menuStatus, standDot, triggerDot, triggerTitleFor, whoRows,
+  clamp01, EXTERNAL_HINT, formatGpuMem, formatPerc, formatPower, formatSince, formatTps, formatUpdatedAt,
+  gpuCountLabel, gpuLabel, gpuOrdinal, menuStatus, requestsCountLabel, standDot, triggerDot, triggerTitleFor, whoRows,
 } from './format';
 import { mockEngineStats } from './localModel.fixtures';
 
@@ -275,6 +275,83 @@ describe('whoRows: строки «Кто сейчас на модели»', () =
     const keys = rows.map(r => r.key);
     expect(keys).toEqual(['place-X\\#2', 'place-X', 'place-X#2']);
     expect(new Set(keys).size).toBe(3);
+  });
+});
+
+// === Строки площадок (внешние ключи фасада, фича «Ферма → LLM», дизайн 8f46af1b §3) ===
+// Порядок по убыванию точности атрибуции: чаты → места → площадки → «Прочие».
+// Мутации: «сортировать по имени» красит тест порядка; «не пропускать requests<=0» —
+// тест пропуска; «ключ по имени» — тест дублей.
+describe('whoRows: строки площадок (external)', () => {
+  it('порядок: чаты → места → площадки → «Прочие»', () => {
+    const rows = whoRows(
+      [{ own: true, title: 'Свой чат', phase: 'generating', genTps: 30 }],
+      1,
+      undefined,
+      [{ place: 'Заголовок чата', link: 'engine', durationS: 1.4 }],
+      { keys: [{ name: 'Площадка А', requests: 3 }] },
+    );
+    expect(rows.map(r => r.kind)).toEqual(['chat', 'place', 'key', 'others']);
+    const row = rows[2];
+    if (row.kind !== 'key') throw new Error('не может быть');
+    expect(row.name).toBe('Площадка А');
+    expect(row.requests).toBe(3);
+    expect(row.key).toBe('ext-0');
+  });
+
+  it('requests <= 0 пропускается: «активная» = есть запросы сейчас', () => {
+    const rows = whoRows(undefined, undefined, undefined, undefined, {
+      keys: [{ name: 'Тихий', requests: 0 }, { name: 'Отрицательный', requests: -2 }, { name: 'Активный', requests: 1 }],
+    });
+    expect(rows).toHaveLength(1);
+    const row = rows[0];
+    if (row.kind !== 'key') throw new Error('не может быть');
+    expect(row.name).toBe('Активный');
+    // ключ — индекс СЕРВЕРА, а не позиции после фильтра: пропуск не сдвигает ключи
+    expect(row.key).toBe('ext-2');
+  });
+
+  it('совпадающие имена — две отдельные строки со своими числами, ключ ext-{i}', () => {
+    const rows = whoRows(undefined, undefined, undefined, undefined, {
+      keys: [{ name: 'Одинаковое', requests: 1 }, { name: 'Одинаковое', requests: 4 }],
+    });
+    expect(rows.map(r => r.kind)).toEqual(['key', 'key']);
+    expect(rows.map(r => r.key)).toEqual(['ext-0', 'ext-1']);
+    expect(rows.map(r => (r.kind === 'key' ? r.requests : -1))).toEqual([1, 4]);
+  });
+
+  it('порядок строк — как отдал сервер, без клиентской сортировки', () => {
+    const rows = whoRows(undefined, undefined, undefined, undefined, {
+      keys: [{ name: 'Я', requests: 5 }, { name: 'А', requests: 2 }, { name: 'Ю', requests: 1 }],
+    });
+    expect(rows.map(r => (r.kind === 'key' ? r.name : ''))).toEqual(['Я', 'А', 'Ю']);
+  });
+
+  it('external null/undefined/пустой массив — строк площадок нет, список прежний', () => {
+    expect(whoRows([{ own: true, title: 'Чат', phase: 'generating', genTps: 10 }], 1, undefined, undefined, null))
+      .toHaveLength(2);
+    expect(whoRows([{ own: true, title: 'Чат', phase: 'generating', genTps: 10 }], 1, undefined, undefined, undefined))
+      .toHaveLength(2);
+    expect(whoRows(undefined, undefined, undefined, undefined, { keys: [] })).toEqual([]);
+  });
+});
+
+describe('requestsCountLabel: «N запросов» — русское склонение (алгоритм gpuCountLabel)', () => {
+  it('1/2/5/11/21/22/25', () => {
+    expect(requestsCountLabel(1)).toBe('1 запрос');
+    expect(requestsCountLabel(2)).toBe('2 запроса');
+    expect(requestsCountLabel(5)).toBe('5 запросов');
+    expect(requestsCountLabel(11)).toBe('11 запросов');
+    expect(requestsCountLabel(21)).toBe('21 запрос');
+    expect(requestsCountLabel(22)).toBe('22 запроса');
+    expect(requestsCountLabel(25)).toBe('25 запросов');
+  });
+});
+
+describe('EXTERNAL_HINT: подсказка полосы «Внешние запросы»', () => {
+  it('говорит, что величина — пик одновременных, а не сумма и не токены/с', () => {
+    expect(EXTERNAL_HINT).toContain('пик одновременных');
+    expect(EXTERNAL_HINT).toContain('не сумма запросов');
   });
 });
 

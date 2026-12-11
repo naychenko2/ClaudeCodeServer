@@ -42,7 +42,7 @@ const { act, createElement } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { TextTab } = await import('./TextTab');
 const { notReportedText, standDot, standHint, statusPill } = await import('./format');
-const { mockEngineStats, mockLocalModelStats, mockNamedMixedStats, mockNamedVllmStats, mockLiveMatchStats, mockLiveDriftStats, mockLiveUnavailableStats, mockInklingStats } = await import('./localModel.fixtures');
+const { mockEngineStats, mockLocalModelStats, mockNamedMixedStats, mockNamedVllmStats, mockLiveMatchStats, mockLiveDriftStats, mockLiveUnavailableStats, mockInklingStats, mockExternalStats, historyWithExternalActive } = await import('./localModel.fixtures');
 const { dutyWhoRows } = await import('./dutyFormat');
 const ENGINES_BOTH = [
   { name: 'main' as const, title: 'Основная', configured: true },
@@ -473,6 +473,109 @@ describe('«Кто сейчас на модели»: чаты и места в �
     const { document: d } = parseHTML(`<!doctype html><body>${html}</body>`);
     const btn = Array.from(d.querySelectorAll('button')).find(b => (b.textContent ?? '').includes('Ревью Video-стенда'));
     expect((btn?.getAttribute('style') ?? '')).toContain('min-height:44px');
+  });
+});
+
+// === Внешняя нагрузка (фича «Ферма → LLM», дизайн 8f46af1b §3–4) ===
+// Строки площадок в «Кто сейчас» и полоса «Внешние запросы» в «Нагрузке и кэше».
+// Мутации: «итог без суммы запросов площадок» красит счётчик; «guard без площадок» —
+// тест «движок это не сообщает»; «максимум → сумма» в сведении — тест пика полосы.
+
+describe('«Кто сейчас»: строки площадок (external)', () => {
+  // Счётчик из шапки карточки: span-сосед h3 с заголовком (тот же приём, что в F3)
+  function counter(html: string): string | null {
+    const { document: d } = parseHTML(`<!doctype html><body>${html}</body>`);
+    const h3 = Array.from(d.querySelectorAll('h3')).find(h => (h.textContent ?? '').trim() === 'Кто сейчас на модели');
+    const span = h3?.parentElement?.querySelector('span');
+    return span?.textContent?.trim() ?? null;
+  }
+
+  it('строка площадки: имя, «N запросов», не кнопка; сноска про площадки', () => {
+    const data = { ...mockNamedMixedStats(), external: { keys: [{ name: 'Площадка А', requests: 3 }] } };
+    const html = renderTab({ data, engine: 'gemma' });
+    expect(html).toContain('Площадка А');
+    expect(html).toContain('3');
+    expect(html).toContain('запроса');
+    const { document: d } = parseHTML(`<!doctype html><body>${html}</body>`);
+    const buttons = Array.from(d.querySelectorAll('button')).map(b => b.textContent ?? '');
+    expect(buttons.some(t => t.includes('Площадка А'))).toBe(false);
+    expect(html).toContain('Площадки — внешние запросы по ключам из вкладки „Доступ“, не чаты: перехода нет.');
+  });
+
+  it('итог = чаты + места + сумма запросов площадок + «прочие»: 2 + 1 + 3 + 1 = 7', () => {
+    const data = { ...mockNamedMixedStats(), othersCount: 1, external: { keys: [{ name: 'А', requests: 3 }] } };
+    expect(counter(renderTab({ data, engine: 'gemma' }))).toBe('7');
+  });
+
+  it('площадки и «Прочие» вместе — вторая сноска про остаток нагрузки движка', () => {
+    const data = { ...mockNamedMixedStats(), othersCount: 1, external: { keys: [{ name: 'А', requests: 2 }] } };
+    const html = renderTab({ data, engine: 'gemma' });
+    expect(html).toContain('Прочие — остаток нагрузки движка: запросы, не отнесённые к чатам, местам и площадкам.');
+  });
+
+  it('guard «движок это не сообщает» дополняется «и площадок нет»: чатов нет, но площадки есть — карточка рисуется', () => {
+    const data = { ...mockLocalModelStats('working'), chats: undefined, othersCount: 0, external: { keys: [{ name: 'Площадка Б', requests: 2 }] } };
+    const html = renderTab({ data });
+    expect(html).toContain('Площадка Б');
+    const who = sectionHtml(html, '>Кто сейчас на модели') ?? '';
+    expect(who).not.toContain('это не сообщает');
+  });
+
+  it('external null — карточка прежняя: строк площадок и сносок нет', () => {
+    const data = mockExternalStats(null);
+    const html = renderTab({ data });
+    expect(html).not.toContain('Площадки — внешние запросы');
+    expect(html).not.toContain('Внешние запросы');
+  });
+});
+
+describe('полоса «Внешние запросы» в «Нагрузке и кэше» (три состояния)', () => {
+  // Полосу определяет история: уже записанные точки видны и при текущем
+  // external=null (привязку могли снять после замеров).
+  // Разметка только полосы «Внешние запросы»: «Нет данных» живёт и в секции
+  // «Скорость ответа» («сквозной скорости ещё не измерено») — сужаем до секции.
+  function extSection(html: string): string {
+    return sectionHtml(html, '>Внешние запросы') ?? '';
+  }
+
+  it('значение: пик за окно и ступенька (C.rose)', () => {
+    const data = { ...mockExternalStats(null), history: historyWithExternalActive([0, 0, 2, 2, 0, 0, 1]) };
+    const sec = extSection(renderTab({ data }));
+    expect(sec).toContain('за окно 2');
+    expect(sec).toContain('--c-rose');
+  });
+
+  it('записанные точки видны при текущем external=null', () => {
+    const data = { ...mockExternalStats(null), history: historyWithExternalActive([1, 1, 0]) };
+    const sec = extSection(renderTab({ data }));
+    expect(sec).toContain('за окно 1');
+    expect(sec).not.toContain('Нет данных');
+  });
+
+  it('ноль: «за окно 0» — измерение, а не пустое место', () => {
+    const data = { ...mockExternalStats(null), history: historyWithExternalActive([0, 0, 0]) };
+    const sec = extSection(renderTab({ data }));
+    expect(sec).toContain('за окно 0');
+    expect(sec).not.toContain('Нет данных');
+  });
+
+  it('null во всём окне: подпись + «Нет данных», причина не называется', () => {
+    const data = { ...mockExternalStats(null), history: historyWithExternalActive([null, null, null]) };
+    const sec = extSection(renderTab({ data }));
+    expect(sec).toContain('Нет данных');
+    expect(sec).not.toContain('не привязан');
+    expect(sec).not.toContain('выключен');
+  });
+
+  it('разрыв внутри окна: линия рвётся на интервале без замеров — два сегмента', () => {
+    // средняя зона — 30 с null-точек: на отрезке шириной 20 с внутри неё всегда
+    // найдётся выровненный интервал без единого замера → разрыв гарантирован;
+    // линия слева и справа — два отдельных сегмента
+    const data = { ...mockExternalStats(null), history: historyWithExternalActive([1, 1, 1, null, null, null, null, null, null, 1, 1, 1]) };
+    const sec = extSection(renderTab({ data }));
+    expect(sec).toContain('за окно 1');
+    const roseCount = (sec.match(/--c-rose/g) ?? []).length;
+    expect(roseCount).toBe(2);
   });
 });
 

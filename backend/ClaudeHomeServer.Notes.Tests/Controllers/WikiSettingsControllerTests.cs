@@ -79,7 +79,7 @@ public class WikiSettingsControllerTests : IDisposable
         dto.Nightly.Enabled.Should().BeFalse();
         dto.Nightly.WindowStartHour.Should().Be(3);
         dto.Nightly.WindowEndHour.Should().Be(6);
-        dto.Nightly.MaxPackagesPerNight.Should().Be(20);
+        dto.Nightly.MaxPackagesPerNight.Should().Be(WikiPackage.MaxOpenPackages);
         dto.Nightly.MaxPackagesPerSection.Should().Be(6);
         dto.Nightly.MaxChatsPerSection.Should().Be(10);
         dto.Nightly.InputTokenBudget.Should().Be(700_000);
@@ -110,7 +110,7 @@ public class WikiSettingsControllerTests : IDisposable
         dto.Nightly.Enabled.Should().BeTrue();
         dto.Nightly.WindowStartHour.Should().Be(21);
         dto.Nightly.WindowEndHour.Should().Be(6); // не названных полей — не менять: остались умолчания
-        dto.Nightly.MaxPackagesPerNight.Should().Be(20);
+        dto.Nightly.MaxPackagesPerNight.Should().Be(WikiPackage.MaxOpenPackages);
         dto.Nightly.InputTokenBudget.Should().Be(700_000);
 
         var (settings, invalid) = WikiSettingsStore.Read(Root());

@@ -11,7 +11,7 @@
 //   список ручной (прежнее лицо экрана); отказ чтения настроек не отказ списка и здесь не
 //   показывается. Исключение — пакет с нерешёнными операциями вне допуска к судье
 //   (autoapply_off, пакет без кода причины): судья их не трогает вовсе (WikiJudgeSweep.cs:23-24),
-//   пакет висит без срока и занимает лимит 20 (ночь встаёт на open_limit). Такой пакет
+//   пакет висит без срока и занимает лимит открытых пакетов (ночь встаёт на open_limit). Такой пакет
 //   открыт человеку как в ручном режиме — той же строкой и экраном пакета (доработка J-F1,
 //   финал 9c305f19, вариант (а)); операции с вердиктом судьи остаются только для чтения.
 // Пакеты со статусом proposed. Операции с решением политики auto здесь не показываются
@@ -44,7 +44,7 @@ import { Notice } from '../../../components/ui/Notice';
 import { ICON_SIZE, ICON_STROKE } from '../../../components/ui/icons';
 import { sectionPrefix, wikiErrorText } from './WikiTab';
 import {
-  INBOX_TEXT, JUDGE_TEXT, OP_META, ORIGIN_META, OVERRIDE_TEXT,
+  INBOX_TEXT, JUDGE_TEXT, NIGHTLY_MAX_PACKAGES, OP_META, ORIGIN_META, OVERRIDE_TEXT,
   isHumanTargetClass, wikiInboxReasonText,
 } from './wikiLabels';
 import { WikiPackageView } from './WikiPackageView';
@@ -487,7 +487,7 @@ export function WikiInbox({ sectionScope }: { sectionScope?: string | null | 'al
             <div key={p.id}><PackageRow pkg={p} onOpen={() => setOpened(p)} narrow={narrow} /></div>
           ))}
           <div style={{ padding: `${SP.md}px ${SP.md}px 0`, fontSize: FS.xs, color: C.textMuted }}>
-            При 20 открытых пакетов ночной разбор останавливается, а не копит очередь.
+            При ${NIGHTLY_MAX_PACKAGES} открытых пакетов ночной разбор останавливается, а не копит очередь.
           </div>
         </>
       )}

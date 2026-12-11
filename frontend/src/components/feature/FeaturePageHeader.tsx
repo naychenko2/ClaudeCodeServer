@@ -13,7 +13,7 @@ import { alarmView } from '../chat/feature/featureTruthModel';
 import { formatDuration, queueOrdinalWord, queuePhraseParts } from '../../lib/chatGroups';
 import { getPersonaById } from '../../lib/personas';
 import { openChatById } from '../../lib/openChat';
-import { executorStopVisual, openTaskInSection } from '../../lib/tasks';
+import { executorStopVisual, openTaskInSection, epicNeedsCloseWithoutCheck } from '../../lib/tasks';
 import { recordFeatureReturn } from '../../lib/featureBackNav';
 import { buildNavMarks, type NavMarks } from '../../lib/featureNavMarks';
 import { showToast } from '../../lib/toast';
@@ -311,10 +311,15 @@ function HoldConfirmModal({ now, busy, onClose, onConfirm }: { now: FeatureNow[]
 // страница обновляется перезапросом. «Возобновить» — отдельная функция ниже (F3).
 // Возвращает текст отказа или null при успехе: модалка при отказе остаётся открытой
 // и показывает причину в себе (хвост 1 вердикта F2-R), тост — только дополнение.
-async function doCloseFeature(epicId: string): Promise<string | null> {
+// outcome шлётся ТОЛЬКО явным действием человека («Закрыть без проверки» в модалке):
+// гейт строгий — эпик с критериями без свидетельств без пометки бэк отклонит, а
+// автопометки нет (тот же путь, что у панели задачи: 85a38a6e4).
+async function doCloseFeature(epicId: string, outcome?: 'closedWithoutCheck'): Promise<string | null> {
   try {
-    await api.tasks.update(epicId, { status: 'done' });
-    showToast('Фича закрыта', 'Эпик отмечён «Готово» — фича в группе «Закрытые».');
+    await api.tasks.update(epicId, { status: 'done', ...(outcome ? { outcome } : {}) });
+    showToast('Фича закрыта', outcome
+      ? 'Эпик отмечён «Готово» с пометкой «закрыто без проверки» — фича в группе «Закрытые».'
+      : 'Эпик отмечён «Готово» — фича в группе «Закрытые».');
     refetchFeaturePage(epicId);
     return null;
   } catch (e) {
@@ -356,13 +361,19 @@ async function doResumeFeature(epicId: string): Promise<string | null> {
 // Хвост 2 вердикта F2-R: пока запрос «в полёте» (busy), модалку закрыть нельзя —
 // крестик, Esc, оверлей и «Отмена» — no-op: диалог не должен закрыться до ответа
 // бэка, иначе причина отказа (хвост 1), которая живёт в модалке, исчезает вместе с ней.
-function CloseConfirmModal({ title, busy, error, nowCount, onClose, onConfirm }: {
+// needsUnchecked (эпик с критериями без свидетельств): строгий гейт бэка такой эпик
+// без пометки отклонит (условие — epicNeedsCloseWithoutCheck, lib/tasks.ts:871),
+// поэтому вместо «Закрыть» — явная danger-кнопка «Закрыть без проверки»
+// (outcome=closedWithoutCheck): тупика с текстом отказа нет, автопометки нет.
+function CloseConfirmModal({ title, busy, error, nowCount, needsUnchecked, onClose, onConfirm, onConfirmUnchecked }: {
   title: string;
   busy: boolean;
   error?: string | null;
   nowCount: number;
+  needsUnchecked?: boolean;
   onClose: () => void;
   onConfirm: () => void;
+  onConfirmUnchecked?: () => void;
 }) {
   useEffect(() => {
     const el = typeof document !== 'undefined' ? document.querySelector('[data-testid="feature-page-close-cancel"]') : null;
@@ -377,9 +388,15 @@ function CloseConfirmModal({ title, busy, error, nowCount, onClose, onConfirm }:
       footer={
         <span style={{ display: 'flex', gap: SP.xs }}>
           <Button size="sm" variant="ghost" dataTestId="feature-page-close-cancel" onClick={tryClose}>Отмена</Button>
-          <Button size="sm" variant="primary" loading={busy} dataTestId="feature-page-close-confirm" onClick={onConfirm}>
-            {busy ? 'Закрываю…' : 'Закрыть'}
-          </Button>
+          {needsUnchecked ? (
+            <Button size="sm" variant="danger" loading={busy} dataTestId="feature-page-close-unchecked-confirm" onClick={onConfirmUnchecked}>
+              {busy ? 'Закрываю…' : 'Закрыть без проверки'}
+            </Button>
+          ) : (
+            <Button size="sm" variant="primary" loading={busy} dataTestId="feature-page-close-confirm" onClick={onConfirm}>
+              {busy ? 'Закрываю…' : 'Закрыть'}
+            </Button>
+          )}
         </span>
       }
     >
@@ -387,6 +404,11 @@ function CloseConfirmModal({ title, busy, error, nowCount, onClose, onConfirm }:
         <div style={{ fontSize: FS.base, color: C.textPrimary }}>
           Эпик будет отмечен «Готово», фича уйдёт в группу «Закрытые».
         </div>
+        {needsUnchecked && (
+          <div style={{ fontSize: FS.sm, color: C.textSecondary }} data-testid="feature-page-close-unchecked-note">
+            По критериям приёмки нет свидетельств: закрыть можно только с пометкой «закрыто без проверки».
+          </div>
+        )}
         {nowCount > 0 && (
           <div style={{ fontSize: FS.sm, color: C.textSecondary }} data-testid="feature-page-close-running">
             {runningWarning(nowCount)}
@@ -531,6 +553,11 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
     setCloseModal(false);
     setCloseError(null);
   };
+  // Эпик с критериями без свидетельств: строгий гейт отклонит обычный close, поэтому
+  // модалка предлагает «Закрыть без проверки» (outcome=closedWithoutCheck). Условие —
+  // та же epicNeedsCloseWithoutCheck, что у панели задачи (85a38a6e4): шаги и дефекты
+  // её не проходят (role ≠ 'feature'), автопометки нет.
+  const needsUncheckedClose = !!epic && epicNeedsCloseWithoutCheck(epic);
   const confirmClose = async () => {
     if (closeBusy || !epic) return;
     setCloseBusy(true);
@@ -539,6 +566,20 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
     // остаётся locked.
     try {
       const err = await doCloseFeature(epic.id);
+      if (err) {
+        setCloseError(err);
+      } else {
+        setCloseModal(false);
+      }
+    } finally {
+      setCloseBusy(false);
+    }
+  };
+  const confirmCloseUnchecked = async () => {
+    if (closeBusy || !epic) return;
+    setCloseBusy(true);
+    try {
+      const err = await doCloseFeature(epic.id, 'closedWithoutCheck');
       if (err) {
         setCloseError(err);
       } else {
@@ -782,8 +823,10 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
           busy={closeBusy}
           error={closeError}
           nowCount={now.length}
+          needsUnchecked={needsUncheckedClose}
           onClose={closeModalNow}
           onConfirm={confirmClose}
+          onConfirmUnchecked={confirmCloseUnchecked}
         />
       )}
     </>

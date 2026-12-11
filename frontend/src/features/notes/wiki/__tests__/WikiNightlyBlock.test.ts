@@ -19,7 +19,7 @@
 // Мутации этого прогона (вывод — в отчёт задачи):
 // (1) в onChange тумблера не вызывать putWikiNightly → «ровно один PUT» краснеет;
 // (2) в LastNightBlock не показывать предупреждение open_limit → «Остановились:…» и
-//     «Больше 20 спорных…» краснеют;
+//     «Больше N спорных…» краснеют;
 // (3) в completed не показывать строку «Разобрано всё отобранное.» → «completed» краснеет;
 // (4) в commitNum не вызывать putWikiNightly → тесты валидных чисел краснеют (0 PUT'ов);
 // (5) вернуть старую строку причины disabled_midway («остановились на N-м чате») →
@@ -126,6 +126,7 @@ import {
   mount, installFakeDom, uninstallFakeDom, findNodeByAttr, textNodes, reactProps,
 } from '../../../../components/chat/__tests__/fakeDom';
 import { WikiNightlyBlock, lastNightCols, nightlyFieldCols } from '../WikiNightlyBlock';
+import { NIGHTLY_MAX_PACKAGES } from '../wikiLabels';
 
 vi.mock('../../../../lib/signalr', async (orig) => ({
   ...await orig<typeof import('../../../../lib/signalr')>(),
@@ -325,8 +326,8 @@ describe('блок «Ночной разбор» (F2)', () => {
     let inbox = 0;
     const c = render({ onOpenInbox: () => { inbox += 1; }, onOpenJournal: () => {} });
     await settle();
-    expect(has(c, 'Остановились: в «Решениях» 20 пакетов ждут вашего решения')).toBe(true);
-    expect(has(c, 'Больше 20 спорных пакетов сразу Хранитель не копит — иначе их не разобрать. Решите часть, и следующая ночь продолжит с того же места.')).toBe(true);
+    expect(has(c, `Остановились: в «Решениях» ${NIGHTLY_MAX_PACKAGES} пакетов ждут вашего решения`)).toBe(true);
+    expect(has(c, `Больше ${NIGHTLY_MAX_PACKAGES} спорных пакетов сразу Хранитель не копит — иначе их не разобрать. Решите часть, и следующая ночь продолжит с того же места.`)).toBe(true);
     expect(has(c, '≈ 218 000 из 700 000')).toBe(true);
     expect(has(c, 'Открыть «Решения»')).toBe(true);
     click(findNodeByAttr(c, 'data-testid', 'wiki-nightly-open-inbox')!, 'Открыть «Решения»');
@@ -405,7 +406,7 @@ describe('блок «Ночной разбор» (F2)', () => {
     expect(toggle.getAttribute('aria-checked')).toBe('false');
   });
 
-  it("ошибки ввода: равные часы и 25 > 20 — текст у поля, PUT нет", async () => {
+  it("ошибки ввода: равные часы и 41 > 40 — текст у поля, PUT нет", async () => {
     const c = render();
     await settle();
     // Окно: конец = началу (3) — ошибка у поля, запроса нет
@@ -417,13 +418,13 @@ describe('блок «Ночной разбор» (F2)', () => {
     expect(has(c, 'Начало и конец окна совпадают')).toBe(true);
     expect(putCalls().length).toBe(0);
 
-    // «Пакетов за ночь» 25 > 20: ошибка у поля при наборе; blur не отправляет невалидное
+    // «Пакетов за ночь» 41 > 40: ошибка у поля при наборе; blur не отправляет невалидное
     const wrap = findNodeByAttr(c, 'data-testid', 'wiki-nightly-input-maxPackagesPerNight')!;
     const input = wrap.querySelectorAll('input')[0];
     callProp(input, 'onFocus');
-    callProp(input, 'onChange', { target: { value: '25' } });
+    callProp(input, 'onChange', { target: { value: '41' } });
     await settle();
-    expect(has(c, 'Не больше 20 — иначе ночь упрётся в лимит «Решений»')).toBe(true);
+    expect(has(c, `Не больше ${NIGHTLY_MAX_PACKAGES} — иначе ночь упрётся в лимит «Решений»`)).toBe(true);
     callProp(input, 'onBlur');
     await settle();
     expect(putCalls().length).toBe(0);
@@ -604,7 +605,7 @@ describe('«Запустить сейчас» (WN-6b)', () => {
   const postCalls = (): unknown[][] => req.mock.calls.filter((c) => ((c[1] as RequestInit | undefined)?.method ?? 'GET') === 'POST');
 
   it('клик «Запустить сейчас»: диалог с лимитом пакетов из снимка; «Запустить» → ровно один POST; «Отмена» → 0', async () => {
-    // 7, а не потолок 20: текст диалога берёт значение из снимка, не константу
+    // 7, а не потолок NIGHTLY_MAX_PACKAGES: текст диалога берёт значение из снимка, не константу
     server = settings({ nightly: { enabled: true, maxPackagesPerNight: 7 } });
     const c = render();
     await settle();

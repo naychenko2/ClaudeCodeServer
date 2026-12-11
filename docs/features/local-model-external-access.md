@@ -172,6 +172,7 @@ Anthropic-путь: `NormalizeThinking` до этого переводит `thin
         "Model": "<настоящее имя движка>",
         "UpstreamBaseUrl": "http://127.0.0.1:18020",
         "BusyKey": "<ключ счётчика LocalEngineBusyTracker>",
+        "StatsEngine": "<имя дорожки статистики>",
         "MaxConcurrent": 2,
         "MaxOutputTokens": 8192
       }
@@ -184,6 +185,18 @@ Anthropic-путь: `NormalizeThinking` до этого переводит `thin
   выключенный шлюз.
 - `UpstreamBaseUrl` — адрес vLLM **напрямую**, не thinking-strip-proxy: тот прокси написан
   под CLI хода и молча портит чужие запросы (чистка `tool_result`, резка system-заметок).
+- `StatsEngine` — статистическая дорожка (фича «Ферма → LLM»), к которой относятся запросы
+  этого движка: имя из каталога дорожек поллера (`main` или имя именованного движка
+  `LocalEngines:{имя}`). **Без умолчания**: пусто — запросы не приписываются никому и, как
+  раньше, попадают в «Прочие» той модели, где реально идут. Неявного `main` (в отличие от
+  провайдеров `LlmProviders:{key}:StatsEngine`) нет: вывести дорожку можно было бы только из
+  `BusyKey` или `UpstreamBaseUrl`, а ни одно не доказывает привязку — **URL не
+  доказательство** (разные порты могут вести в один vLLM, одинаковый хост — не значит одну
+  модель). **Правило настройки: `StatsEngine` обязан называть дорожку того же vLLM, что и
+  `UpstreamBaseUrl`** — иначе внешние строки покажутся не там, а вычитание занизит
+  «Прочие». Неизвестное имя — Warning в лог и отсутствие приписывания (fail-closed: лучше
+  «Прочие», чем чужая дорожка). Как пик внешних запросов виден в статистике —
+  [local-model-stats.md](local-model-stats.md), раздел «Внешние запросы фасада».
 - `MaxConcurrent` — потолок одновременных внешних запросов к движку; слот берётся из
   **того же** счётчика `LocalEngineBusyTracker`, что и у чатов (второго семафора нет).
   Чаты в очереди приоритетнее внешних запросов, поэтому потолок держат меньше
@@ -344,6 +357,80 @@ REST — `api/admin/external-llm/*`, только `Roles="admin"` (MCP-инст�
 Хранилище — `data/external-llm/keys.json`: хеш вместо секрета, поэтому файл едет в основной
 архив бэкапа (в `InstanceSecretFiles.Names` не добавлен), формат новый — `BackupSchema.Version`
 не менялся. Перевыпустить секрет нельзя — только отзыв и новая выдача.
+
+## Дев-проверка без боевых ключей
+
+Фасад и его отражение в статистике фермы проверяются **без боевого движка и без боевых
+ключей**: заглушка `scripts/dev-fake-vllm.py` (только stdlib) играет vLLM — отдаёт
+`/v1/models`, `/metrics` с `vllm:num_requests_running`/`vllm:num_requests_waiting` и держит
+SSE-ответы `--hold-seconds` секунд. Боевой движок при этом не трогается: и фасад, и
+дорожка статистики ходят в заглушку.
+
+1. **Конфиг** — машинный `backend/ClaudeHomeServer/appsettings.Local.json` дерева:
+
+   ```json
+   {
+     "ExternalLlm": {
+       "Enabled": true,
+       "Engines": [
+         {
+           "Model": "dev-model",
+           "UpstreamBaseUrl": "http://127.0.0.1:18099",
+           "BusyKey": "dev-ext",
+           "StatsEngine": "dev-ext",
+           "MaxConcurrent": 4
+         }
+       ]
+     },
+     "LocalEngines": {
+       "dev-ext": {
+         "BaseUrl": "http://127.0.0.1:18099",
+         "MetricsUrl": "http://127.0.0.1:18099/metrics",
+         "MetricsEngine": "vllm",
+         "Model": "dev-model"
+       }
+     }
+   }
+   ```
+
+   Движок фасада и дорожка статистики `dev-ext` указывают в заглушку: `MetricsUrl` поллер
+   опрашивает как есть (`VllmMetricsSource` ходит GET прямо в этот адрес), поэтому путь
+   `/metrics` в значении обязателен. `StatsEngine: "dev-ext"` — явная привязка к этой
+   дорожке (без неё запросы ушли бы в «Прочие», см. «Конфигурация»).
+
+2. **Запустить заглушку:**
+
+   ```bash
+   python3 -I scripts/dev-fake-vllm.py --port 18099 --hold-seconds 8
+   ```
+
+   Бэкенд перезапустить: секция `ExternalLlm` читается живьём, а дорожка `dev-ext`
+   заводится поллером только при старте.
+
+3. **Выдать ключ:** вкладка **«Доступ»** панели «Ферма» (или
+   `POST api/admin/external-llm/keys`) — секрет `ccsk_…` показывается один раз, скопировать.
+
+4. **Три параллельных запроса** (каждый держит соединение ~8 с):
+
+   ```bash
+   for i in 1 2 3; do
+     curl -sN http://127.0.0.1:5000/ext/llm/v1/chat/completions \
+       -H "Authorization: Bearer ccsk_…" -H "Content-Type: application/json" \
+       -d '{"model":"dev-model","stream":true,"messages":[{"role":"user","content":"привет"}]}' &
+   done; wait
+   ```
+
+5. **Пока запросы идут** — `GET /api/local-model/stats?engine=dev-ext` (админ): блок
+   `external` со строкой площадки (`keys[].name`, `keys[].requests` — три запроса),
+   `history[].externalActive` — пик одновременных (не сумма, не токены; см.
+   [local-model-stats.md](local-model-stats.md), «Внешние запросы фасада»).
+
+6. **После завершения** — в том же ответе `external.keys` = **пустой массив `[]`**, не
+   `keys[0]`: блок есть (дорожка привязана), но сейчас никого нет; а новые точки
+   `externalActive` — `0` (привязано и тихо), не `null`.
+
+Заглушка пишет в лог бэкенда ничего, а в консоль — только строку старта: проверка идёт по
+ответам REST, не по логам.
 
 ## Ops-чек-лист (Caddy)
 

@@ -226,7 +226,13 @@ public sealed class WorkflowTemplateStore
                 "шаблон не прошёл проверку: " + string.Join(" ", errors), errors);
 
         incoming = Normalize(incoming!);
-        if (scope == WorkflowTemplateScope.Global) incoming.BasedOn = null;
+        if (scope == WorkflowTemplateScope.Global)
+        {
+            // Оба признака — только проектные: глобальный шаблон не «форкнут» и ничей вариант
+            // по умолчанию не заменяет (иначе пометка глобального молча правила бы всех).
+            incoming.BasedOn = null;
+            incoming.PreferForNewFeatures = false;
+        }
 
         lock (_lock)
         {

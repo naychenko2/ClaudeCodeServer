@@ -547,4 +547,105 @@ public class WorkflowRecommenderTests : IDisposable
         wf.AutoConfirmed.Should().BeTrue("прежний признак читается как раньше");
         wf.ConfirmedByUser.Should().BeFalse();
     }
+
+    // Задача 8c479ca1 в границах доработки по ревью 375311f0: модель выбрала ГЛОБАЛЬНЫЙ шаблон,
+    // у проекта есть единственный его форк (BasedOn → id глобального), помеченный
+    // PreferForNewFeatures, — предложение ведёт в проектный вариант, а не в глобальный.
+    // Это гарантия в разборе ответа (после белых списков), а не подсказка в промпте; снятия
+    // пересчитываются по этапам форка.
+    [Fact]
+    public async Task Recommend_ЕдинственныйПроектныйФоркВыбранногоГлобального_ПредпочтёнФорк()
+    {
+        var global = Template();
+        var fork = ProjectFork(global, "p1");
+        var epic = Epic(projectId: "p1");
+        var runner = new StubRunner { Text = Answer(global.Id, $"\"{TaskRoles.Qa}\"") };
+
+        var result = await MakeService(runner).RecommendAsync(epic.Id, Owner, CancellationToken.None);
+
+        result.Should().NotBeNull();
+        result!.TemplateId.Should().Be(fork.Id, "проектный форк выбранного глобального шаблона — его замена");
+        result.Scope.Should().Be("project");
+        result.Skipped.Should().Equal(new[] { TaskRoles.Qa }, "снятия пересчитаны по этапам форка");
+        _tasks.GetById(epic.Id)!.WorkflowProposal!.TemplateId.Should().Be(fork.Id);
+    }
+
+    // Два помеченных проектных форка одного глобального шаблона — выбор неочевиден: подмены нет,
+    // остаётся глобальный (решает человек). Для остальных проектов поведение не меняется.
+    [Fact]
+    public async Task Recommend_ДваПроектныхФорка_ОстаётсяГлобальный()
+    {
+        var global = Template();
+        var forkA = ProjectFork(global, "p1", "форк A");
+        var forkB = ProjectFork(global, "p1", "форк B");
+        var epic = Epic(projectId: "p1");
+        var runner = new StubRunner { Text = Answer(global.Id) };
+
+        var result = await MakeService(runner).RecommendAsync(epic.Id, Owner, CancellationToken.None);
+
+        result.Should().NotBeNull();
+        result!.TemplateId.Should().Be(global.Id, "два форка сравнимы — глобальный остаётся");
+        result.Scope.Should().Be("global");
+        forkA.Id.Should().NotBe(forkB.Id);
+    }
+
+    // c1 доработки (ревью 375311f0): форк без пометки PreferForNewFeatures ничего не меняет —
+    // проект с единственным форком, не давший opt-in, остаётся на прежнем выборе глобального
+    // шаблона. Проверяется путь ответа рекомендателя.
+    [Fact]
+    public async Task Recommend_ЕдинственныйФоркБезПометки_ОстаётсяГлобальный()
+    {
+        var global = Template();
+        var fork = ProjectFork(global, "p1", preferForNewFeatures: false);
+        var epic = Epic(projectId: "p1");
+        var runner = new StubRunner { Text = Answer(global.Id) };
+
+        var result = await MakeService(runner).RecommendAsync(epic.Id, Owner, CancellationToken.None);
+
+        result.Should().NotBeNull();
+        result!.TemplateId.Should().Be(global.Id, "без opt-in форк не подставляется");
+        result.Scope.Should().Be("global");
+        fork.Id.Should().NotBe(global.Id);
+    }
+
+    // c1 задачи 8c479ca1 в границах доработки: все три применимых маршрута — полный, быстрый и
+    // параллельный цикл: у каждого в проекте есть помеченный вариант с локальным ревью (форк с
+    // BasedOn на пресет); модель выбирает глобальный пресет — предложение ведёт в проектный
+    // вариант того же маршрута.
+    [Theory]
+    [InlineData(WorkflowTemplateStore.FullCycleKey)]
+    [InlineData(WorkflowTemplateStore.FastTrackKey)]
+    [InlineData(WorkflowTemplateStore.ParallelCycleKey)]
+    public async Task Recommend_ТриПресета_СПроектнымФорком_ПредпочтёнПроектныйВариант(string presetKey)
+    {
+        var preset = WorkflowTemplateStore.BuiltInPreset(presetKey);
+        var fork = ProjectFork(preset, "p1", $"{preset.Name} · локальное ревью");
+        var epic = Epic(projectId: "p1");
+        var runner = new StubRunner { Text = Answer(preset.Id) };
+
+        var result = await MakeService(runner).RecommendAsync(epic.Id, Owner, CancellationToken.None);
+
+        result.Should().NotBeNull();
+        result!.TemplateId.Should().Be(fork.Id, $"{presetKey}: проектный вариант вместо глобального пресета");
+        result.Scope.Should().Be("project");
+    }
+
+    // Проектный форк выбранного глобального шаблона (та же форма этапов, свой review с id).
+    // preferForNewFeatures=true — opt-in проекта: только такой форк рекомендатель подставляет.
+    private WorkflowTemplate ProjectFork(WorkflowTemplate basedOn, string projectId,
+        string name = "проектный форк", bool preferForNewFeatures = true) =>
+        _store.Save(new WorkflowTemplate
+        {
+            Name = name,
+            PreferForNewFeatures = preferForNewFeatures,
+            BasedOn = new WorkflowTemplateRef { TemplateId = basedOn.Id, Version = basedOn.Version },
+            Stages =
+            [
+                new() { Role = TaskRoles.Plan },
+                new() { Role = TaskRoles.Step },
+                new() { Id = "review-local", Role = TaskRoles.Review },
+                new() { Role = TaskRoles.Qa, Presence = WorkflowStagePresence.Optional },
+                new() { Role = TaskRoles.Final },
+            ],
+        }, WorkflowTemplateScope.Project, projectId);
 }

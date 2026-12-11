@@ -98,19 +98,22 @@ public static class ExternalLlmEndpoints
 
     private static Task HandleMessagesAsync(HttpContext ctx, ExternalKeyStore keys,
         IOptionsMonitor<ExternalLlmOptions> options, IHttpClientFactory httpFactory, ILoggerFactory loggers,
-        ExternalQuotaLedger ledger) =>
-        HandleChatAsync(ctx, keys, options, httpFactory, loggers, ledger, Protocol.Anthropic, "/v1/messages");
+        ExternalQuotaLedger ledger, ExternalLoadMeter meter, ILocalEngineStatsDirectory statsDirectory) =>
+        HandleChatAsync(ctx, keys, options, httpFactory, loggers, ledger, meter, statsDirectory,
+            Protocol.Anthropic, "/v1/messages");
 
     private static Task HandleChatCompletionsAsync(HttpContext ctx, ExternalKeyStore keys,
         IOptionsMonitor<ExternalLlmOptions> options, IHttpClientFactory httpFactory, ILoggerFactory loggers,
-        ExternalQuotaLedger ledger) =>
-        HandleChatAsync(ctx, keys, options, httpFactory, loggers, ledger, Protocol.OpenAi, "/v1/chat/completions");
+        ExternalQuotaLedger ledger, ExternalLoadMeter meter, ILocalEngineStatsDirectory statsDirectory) =>
+        HandleChatAsync(ctx, keys, options, httpFactory, loggers, ledger, meter, statsDirectory,
+            Protocol.OpenAi, "/v1/chat/completions");
 
     // Общий поток двух POST-маршрутов: ключ → тело → модель → нормализация → резерв квоты
     // → слот движка → прокси → списание факта.
     private static async Task HandleChatAsync(HttpContext ctx, ExternalKeyStore keys,
         IOptionsMonitor<ExternalLlmOptions> options, IHttpClientFactory httpFactory,
-        ILoggerFactory loggers, ExternalQuotaLedger ledger, Protocol protocol, string upstreamPath)
+        ILoggerFactory loggers, ExternalQuotaLedger ledger, ExternalLoadMeter meter,
+        ILocalEngineStatsDirectory statsDirectory, Protocol protocol, string upstreamPath)
     {
         var log = loggers.CreateLogger(LogCategory);
         var key = await AuthenticateAsync(ctx, keys, protocol, log);
@@ -186,12 +189,43 @@ public static class ExternalLlmEndpoints
 
         using (slot)
         {
+            // Дорожка статистики (разрез 29752e2a §0): явный StatsEngine движка. Пусто —
+            // запросы не приписываются никому (в отличие от провайдеров, неявного «main»
+            // нет: вывести его можно было бы только из BusyKey или URL, а ни одно не
+            // доказывает привязку). Неизвестное имя — Warning и тоже без приписывания
+            // (fail-closed: лучше «Прочие», чем чужая дорожка).
+            var track = ResolveTrack(engine, statsDirectory, log);
+
+            // Счётчик допущенных внешних запросов (разрез 29752e2a §1): токен закрывается
+            // при ЛЮБОМ исходе ProxyAsync (штатный конец, обрыв клиента, разрыв движка,
+            // сторож петли, исключение) — using; освобождение одноразовое. Без привязки
+            // (track null) токен не заводится — запрос уходит в «Прочие» той модели, где
+            // реально идут. Всё, что отклонено ДО допуска к слоту (401/403/404/413/400,
+            // 429, 503 «занята»), счётчика не касается.
+            using var load = track is null ? null : meter.Begin(track, key.Id, key.Name);
+
             // Пороги сторожа петли (шаг L5) едут тем же снапшотом, что и NormalizeBody:
             // opts читается живьём через IOptionsMonitor на запрос.
             await ProxyAsync(ctx, protocol, engine, upstreamPath, normalized,
                 ctx.Request.ContentType, httpFactory, log, key, ledger, check,
                 suppressFinalUsageChunk, opts.LoopGuard);
         }
+    }
+
+    // Разбор дорожки статистики движка (разрез 29752e2a §0): имя из явного StatsEngine,
+    // если оно есть в каталоге дорожек поллера. Пусто или неизвестно — null (без
+    // приписывания); неизвестное имя дополнительно даёт Warning. В лог уходит только имя
+    // дорожки и модель движка — обе из конфига, не ввод чужого клиента; ключ не печатается.
+    private static string? ResolveTrack(ExternalEngineOptions engine,
+        ILocalEngineStatsDirectory statsDirectory, ILogger log)
+    {
+        var configured = engine.StatsEngine?.Trim();
+        if (string.IsNullOrEmpty(configured)) return null;
+        if (statsDirectory.Names.Any(n => string.Equals(n, configured, StringComparison.Ordinal)))
+            return configured;
+        log.LogWarning("Внешний фасад: движок «{Engine}» ссылается на неизвестную дорожку статистики «{Track}» — запросы не приписываются",
+            engine.Model, configured);
+        return null;
     }
 
     // stream=true в теле запроса (строго bool: не булево значение — не стрим).

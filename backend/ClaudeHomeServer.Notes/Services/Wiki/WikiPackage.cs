@@ -17,7 +17,7 @@ public sealed record WikiPackage
     /// <summary>Лимит открытых пакетов на всю вики (ADR-035, решение 4): ночной разбор
     /// упирается в него и останавливает себя, а не копит очередь; спорные во «Входящих»
     /// входят в лимит.</summary>
-    public const int MaxOpenPackages = 20;
+    public const int MaxOpenPackages = 40;
 
     /// <summary>Предел длины утверждения операции `claim` (ADR-039, решение 2).</summary>
     public const int MaxClaimLength = 600;
@@ -120,7 +120,7 @@ public sealed record WikiPackage
         [StatusChecking, StatusProposed, StatusRejectedByChecks, StatusAccepted, StatusPartiallyAccepted,
          StatusRejected, StatusApplying, StatusApplied, StatusApplyFailed, StatusStale, StatusReverted];
 
-    /// <summary>Открытый пакет — тот, который ещё ждёт работы и занимает лимит 20 (в лимит
+    /// <summary>Открытый пакет — тот, который ещё ждёт работы и занимает открытый лимит (в лимит
     /// входят и спорные во «Входящих» = proposed). Список открытых — НЕ ключи таблицы переходов:
     /// «applied» имеет переход (человеческая кнопка отката), но открытым не является — применённый
     /// пакет ночной разбор не ждёт и места в лимите не держит; открытые — ровно те, из которых

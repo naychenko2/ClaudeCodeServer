@@ -19,7 +19,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { C, FIELD, FONT, FS, R, SP } from '../../lib/design';
 import { InlineSegmented } from '../../components/ui/InlineSegmented';
-import { formatPerc, formatTps, GEN_SPEED_HINT, notReportedText } from './format';
+import { EXTERNAL_HINT, formatPerc, formatTps, GEN_SPEED_HINT, notReportedText } from './format';
 import type { LocalModelStats } from './api';
 
 // === Типы ===
@@ -49,6 +49,11 @@ export interface ThroughputSample {
   // приращения гистограмм (сек). null — разрыв.
   prefillSeconds: number | null;
   queueSeconds: number | null;
+  // Пик одновременных внешних запросов с прошлой точки (ExternalLoadMeter):
+  // 0 — наблюдали, запросов не было; null — нет данных (нет привязки, фасад
+  // выключен или бэкенд старый). Сводится в интервал МАКСИМУМОМ (пик
+  // одновременных, не сумма запросов).
+  externalActive: number | null;
 }
 
 // Геометрия области построения в единицах SVG.
@@ -77,6 +82,10 @@ export interface Interval {
   prefix: number | null;       // Σ prefixHits / Σ prefixQueries; null — движок молчал (разрыв)
   ram: number | null;          // Σ ramHits / Σ ramQueries; null — движок молчал (разрыв)
   preemptions: number | null;  // сумма (!= null); null — столбика нет
+  // «Внешние запросы» (фича «Ферма → LLM»): МАКСИМУМ externalActive (!= null) —
+  // пик одновременных за интервал. null — во всех точках интервала нет данных
+  // (разрыв); смесь 0 и null даёт 0: ноль — измерение, а не пропуск.
+  external: number | null;
   // Движок отдал хотя бы одну точку с этой серией (в т.ч. 0/0 — «не спрашивали»).
   // false — серии в интервале нет вовсе: линия обрывается (рестарт / молчание).
   hasData: { prefix: boolean; ram: boolean };
@@ -481,6 +490,7 @@ function toSamples(history: LocalModelStats['history'], windowMs: number, now: n
       cleanStepMs: h.cleanStepMs ?? null,
       prefillSeconds: h.prefillSeconds ?? null,
       queueSeconds: h.queueSeconds ?? null,
+      externalActive: h.externalActive ?? null,
     });
   }
   return out;
@@ -549,6 +559,8 @@ interface RawInterval {
   sumGenBase: number; hasBase: boolean;
   sumPrefillSec: number; hasPrefillSec: boolean;
   sumQueueSec: number; hasQueueSec: boolean;
+  // «Внешние запросы»: максимум externalActive (!= null); null — замеров нет вовсе
+  maxExt: number | null;
   // Движок отвечал в интервале: хотя бы одна non-null из itlSeconds/itlCount/prefillSeconds/
   // queueSeconds. Отличает «простой» (отвечал, суммы 0) от «разрыва» (молчал, всё null).
   hasAnyTime: boolean;
@@ -620,6 +632,7 @@ export function buildIntervals(
     let sumPrefillSec = 0, hasPrefillSec = false;
     let sumQueueSec = 0, hasQueueSec = false;
     let hasAnyTime = false;
+    let maxExt: number | null = null;
     for (const s of samples) {
       if (s.t < tStart || s.t >= tEnd) continue;
       if (s.throughput != null) { sumTp += s.throughput; nTp++; }
@@ -639,6 +652,9 @@ export function buildIntervals(
       }
       if (s.prefillSeconds != null) { sumPrefillSec += s.prefillSeconds; hasPrefillSec = true; }
       if (s.queueSeconds != null) { sumQueueSec += s.queueSeconds; hasQueueSec = true; }
+      // «Внешние запросы»: МАКСИМУМ, не сумма — два запроса по 10 с подряд дают
+      // пик 1, а не 2 (сумма была бы неверной величиной). Смесь 0 и null даёт 0.
+      if (s.externalActive != null && (maxExt == null || s.externalActive > maxExt)) maxExt = s.externalActive;
       // «Движок отвечал»: хотя бы одна non-null из четырёх серий поля (0 — ответ, null — молчание).
       if (s.itlSeconds != null || s.itlCount != null || s.prefillSeconds != null || s.queueSeconds != null) hasAnyTime = true;
     }
@@ -654,6 +670,7 @@ export function buildIntervals(
       sumPrefillSec, hasPrefillSec,
       sumQueueSec, hasQueueSec,
       hasAnyTime,
+      maxExt,
     });
   }
   // Второй проход: общая база шага (из ответа бэкенда) — для интервалов, где ни одна
@@ -690,6 +707,7 @@ export function buildIntervals(
       prefix,
       ram,
       preemptions: r.hasPre ? r.sumPre : null,
+      external: r.maxExt,
       hasData: { prefix: r.hasPH, ram: r.hasRH },
       timeShares: timeSharesOf(r, base),
     });
@@ -745,6 +763,57 @@ export function perStreamBreakRuns(intervals: Interval[]): [number, number][] {
   }
   if (start !== -1) runs.push([start, intervals.length - 1]);
   return runs;
+}
+
+// === Полоса «Внешние запросы» (фича «Ферма → LLM», дизайн 8f46af1b §4) ===
+// Своя целочисленная ось 0..верх на общей оси времени; значение — ПИК
+// одновременных внешних запросов за интервал (сводится максимумом в buildIntervals).
+// Три состояния: 0 — линия по нулю (наблюдали, запросов не было); null во всём
+// окне — «Нет данных» (причина не называется: контракт её не различает); разрыв —
+// интервал без замеров, линия не соединяется через пропуск.
+
+// Верх оси: максимум по интервалам, минимум 1 — шкала не схлопывается при пике 0.
+// Дробных меток нет: ceil. 0→1, 1→1, 3→3, 4→4.
+export function externalAxisTop(max: number): number {
+  return Math.max(1, Math.ceil(max));
+}
+
+// Прогоны разрыва полосы «Внешние запросы»: СВОИ (external == null), а не чужие —
+// переиспользовать perStreamBreakRuns нельзя: чужая серия покрасит внешнюю полосу
+// и наоборот (макет §4.4).
+export function externalBreakRuns(intervals: Interval[]): [number, number][] {
+  const runs: [number, number][] = [];
+  let start = -1;
+  for (let i = 0; i < intervals.length; i++) {
+    const isBreak = intervals[i].external == null;
+    if (isBreak && start === -1) start = i;
+    if (!isBreak && start !== -1) { runs.push([start, i - 1]); start = -1; }
+  }
+  if (start !== -1) runs.push([start, intervals.length - 1]);
+  return runs;
+}
+
+// Ступенька полосы «Внешние запросы» на своей оси 0..top: значение интервала
+// держится от левого края до правого (две точки на интервал — как линии скорости
+// и кэша: «одновременно 2» читается как состояние всей клетки); null РВЁТ линию —
+// через пропуск не соединяем; ноль лежит на оси (рисует поверх нулевой линии).
+export function buildExternalSegments(
+  intervals: Interval[],
+  tMin: number,
+  tMax: number,
+  top: number,
+  geom: ChartGeom,
+): { x: number; y: number }[][] {
+  const segs: { x: number; y: number }[][] = [];
+  let cur: { x: number; y: number }[] = [];
+  for (const it of intervals) {
+    const v = it.external;
+    if (v == null) { if (cur.length) { segs.push(cur); cur = []; } continue; }
+    const y = yForCount(v, top, geom);
+    cur.push({ x: xForTime(it.tStart, tMin, tMax, geom), y }, { x: xForTime(it.tEnd, tMin, tMax, geom), y });
+  }
+  if (cur.length) segs.push(cur);
+  return segs;
 }
 
 // === aria-label областей графика (динамический: обновляется при наведении) ===
@@ -804,6 +873,22 @@ export function evChartAriaLabel(
 ): string {
   const parts = [`Вытеснения за ${WINDOW_LABEL[window]}: ${preTotal > 0 ? `за окно ${preTotal}` : 'не было'}`];
   if (hoverTime != null) parts.push(`интервал ${hoverTime}: ${hoverEv == null ? '—' : hoverEv}`);
+  return parts.join(', ');
+}
+
+// aria-label SVG «Внешние запросы»: базовая — пик за окно («максимум одновременно»
+// снимает вопрос «это сумма?» и не требует склонений); при hover — значение
+// интервала или «нет данных» (интервал без замеров).
+export function externalAriaLabel(
+  window: Window, peak: number,
+  hoverTime: string | null, hoverValue: number | null,
+): string {
+  const parts = [`Внешние запросы за ${WINDOW_LABEL[window]}: максимум одновременно ${peak}`];
+  if (hoverTime != null) {
+    parts.push(hoverValue == null
+      ? `интервал ${hoverTime}: нет данных`
+      : `интервал ${hoverTime}: одновременно ${hoverValue}`);
+  }
   return parts.join(', ');
 }
 
@@ -934,6 +1019,7 @@ function CardBody({ samples, intervals, window, width, engine, grid, unsupported
   const geomKv: ChartGeom = { ...GEOM_KV, width };
   const geomTs: ChartGeom = { ...GEOM_TS, width };
   const geomEv: ChartGeom = { ...GEOM_EV, width };
+  const geomExt: ChartGeom = { ...GEOM_EV, width };
 
   // Состояния полей: движок не отдал серию → NotReported; вытеснения null → строки нет.
   const tpNotReported = samples.every(s => s.throughput == null);
@@ -1055,6 +1141,27 @@ function CardBody({ samples, intervals, window, width, engine, grid, unsupported
     x1: xForTime(intervals[b].tEnd, tMin, tMax, geomTp),
   }));
 
+  // === Полоса «Внешние запросы» (последняя перед общей осью времени) ===
+  // Полосу определяет ИСТОРИЯ: уже записанные точки видны и при текущем
+  // external=null (привязку могли снять после замеров — пики остаются до выхода
+  // из окна). null во всём окне — «Нет данных», причина не называется. Левую
+  // зону «данных нет» здесь отдельно не рисуем: её закрывают собственные
+  // null-интервалы (иначе два прямоугольника легли бы друг на друга).
+  const extPeak = Math.max(0, ...intervals.map(it => it.external ?? 0));
+  const extTop = externalAxisTop(extPeak);
+  const extHasData = intervals.some(it => it.external != null);
+  const extSegments = useMemo(
+    () => buildExternalSegments(intervals, tMin, tMax, extTop, geomExt),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [intervals, tMin, tMax, extTop, width],
+  );
+  const extPoints = segmentsToPoints(extSegments);
+  // Разрывы полосы — СВОИ прогоны (external == null), не чужие perStream-разрывы.
+  const extBreaks = externalBreakRuns(intervals).map(([a, b]) => ({
+    x0: xForTime(intervals[a].tStart, tMin, tMax, geomTp),
+    x1: xForTime(intervals[b].tEnd, tMin, tMax, geomTp),
+  }));
+
   // «Занято» — область без линии (C.textMuted 0.18), рисуется фоном под линиями.
   const kvArea = useMemo(() => {
     const pts: { x: number; y: number }[] = [];
@@ -1127,9 +1234,11 @@ function CardBody({ samples, intervals, window, width, engine, grid, unsupported
 
   // Зона разрыва: фон C.bgInset 0.5 + пунктирная вертикаль 2 2 на левой границе.
   // Один прямоугольник на непрерывный прогон; рисуется фоном под линиями/заливками.
-  const renderBreaks = (geom: ChartGeom, height: number) => (
+  // Прогоны параметризуемы: старые поля передают прежние (perStream-разрывы),
+  // полоса «Внешние запросы» — свои external-разрывы (чужие покрасили бы чужое).
+  const renderBreaks = (geom: ChartGeom, height: number, runs: { x0: number; x1: number }[] = breaks) => (
     <>
-      {breaks.map((b, i) => (
+      {runs.map((b, i) => (
         <g key={`brk${i}`}>
           <rect x={b.x0} y={geom.top} width={Math.max(0, b.x1 - b.x0)} height={height - geom.top - geom.bottom}
             fill={C.bgInset} fillOpacity={0.5} />
@@ -1406,6 +1515,47 @@ function CardBody({ samples, intervals, window, width, engine, grid, unsupported
             )}
           </div>
         )}
+
+        {/* === Поле 6: «Внешние запросы» — последняя полоса ПЕРЕД общей осью времени
+            (макет §4.1): своя целочисленная ось 0..верх, ступенька C.rose 2 px.
+            Ноль — линия по нулю (рисует поверх нулевой линии); null во всём окне —
+            «Нет данных» (причина не называется); разрыв — заливка, «—» и без
+            соединения через пропуск. Геометрия — копия «Вытеснений» (32 px). === */}
+        <div style={{ marginTop: SP.sm }}>
+          <FieldLabel right={
+            <span aria-live="polite" style={{ fontFamily: FONT.mono, fontWeight: 700, color: C.textHeading, fontSize: FS.xs }}>
+              {hover ? (hover.external != null ? String(hover.external) : '—') : (extHasData ? `за окно ${extPeak}` : '')}
+            </span>
+          }>
+            <span title={EXTERNAL_HINT}>Внешние запросы</span>
+          </FieldLabel>
+          {extHasData ? (
+            <svg viewBox={`0 0 ${width} ${GEOM_EV.height}`} width={width} height={GEOM_EV.height} style={{ display: 'block' }}
+              aria-label={externalAriaLabel(window, extPeak, hoverTime, hover?.external ?? null)}>
+              <line x1={geomExt.left} x2={width - geomExt.right} y1={GEOM_EV.height - geomExt.bottom} y2={GEOM_EV.height - geomExt.bottom} stroke={C.border} strokeWidth={1} />
+              <text x={width - geomExt.right + 4} y={GEOM_EV.height - geomExt.bottom - 3} textAnchor="start" fontFamily={FONT.mono} fontSize={FS.xs} fill={C.textMuted}>0</text>
+              <text x={width - geomExt.right + 4} y={geomExt.top + 3} textAnchor="start" fontFamily={FONT.mono} fontSize={FS.xs} fill={C.textMuted}>{extTop}</text>
+              {renderBreaks(geomExt, GEOM_EV.height, extBreaks)}
+              {extPoints.map((pts, i) => (
+                <polyline key={`ext${i}`} points={pts} fill="none" stroke={C.rose} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+              ))}
+              {hoverX != null && hover && (
+                <g>
+                  <line x1={hoverX} x2={hoverX} y1={geomExt.top} y2={GEOM_EV.height - geomExt.bottom} stroke={C.textMuted} strokeWidth={1} />
+                  {/* Точка считывания — только при значении > 0: на нуле она легла бы
+                      на ось и обрезалась бы, значение там читается числом */}
+                  {hover.external != null && hover.external > 0 && (
+                    <circle cx={hoverX} cy={yForCount(hover.external, extTop, geomExt)} r={3} fill={C.rose} stroke={C.bgCard} strokeWidth={2} />
+                  )}
+                </g>
+              )}
+            </svg>
+          ) : (
+            <div style={{ height: FS.xs * 1.45, display: 'flex', alignItems: 'center', fontSize: FS.sm, color: C.textMuted }}>
+              Нет данных
+            </div>
+          )}
+        </div>
 
         {/* === Общая ось времени === */}
         <svg viewBox={`0 0 ${width} 18`} width={width} height={18} style={{ display: 'block', marginTop: SP.xxs }}>

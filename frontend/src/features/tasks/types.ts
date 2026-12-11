@@ -323,7 +323,7 @@ export interface UpdateTaskDto {
   repro?: DefectRepro | null;
   // Подтверждение проверки: null — очистить (например, при возврате из Done)
   verification?: TaskVerification | null;
-  // Исход дефекта: только 'closedWithoutCheck' в этой волне. undefined = не менять
+  // Исход дефекта или эпика: только 'closedWithoutCheck' в этой волне. undefined = не менять
   outcome?: DefectOutcome | null;
 }
 

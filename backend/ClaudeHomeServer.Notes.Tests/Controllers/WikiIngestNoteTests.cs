@@ -245,8 +245,8 @@ public class WikiIngestNoteTests : IDisposable
 
     // ─── Помощники ─────────────────────────────────────────────────────────
 
-    // 20 открытых пакетов на всю вики (лимит ADR-035, решение 4): пакет рождается в
-    // «checking», а он открытый (WikiPackage.IsOpen) — их ставит один Create.
+    // Лимит открытых пакетов на всю вики (MaxOpenPackages, ADR-035, решение 4): пакет
+    // рождается в «checking», а он открытый (WikiPackage.IsOpen) — их ставит один Create.
     private void FillOpenPackages()
     {
         for (var i = 0; i < WikiPackage.MaxOpenPackages; i++)

@@ -4,6 +4,7 @@ using System.Text.Json;
 using ClaudeHomeServer.Controllers;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Llm;
+using ClaudeHomeServer.Services.Llm.External;
 using ClaudeHomeServer.Services.Media;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
@@ -75,6 +76,19 @@ public class LocalModelStatsControllerTests : IClassFixture<LocalModelStatsContr
         public StatsHost LabelsBlank { get; } = new(config: [.. LocalProvider(),
             ("LlmProviders:local-qwen:Stats:Model", "  ")]);
         public StatsHost MediaOff { get; } = new(("LocalModelStats:MediaForUsers", "false"));
+        // Внешний доступ, привязанный к main (фича «Ферма → LLM», разрез 29752e2a §4):
+        // фасад включён, движок фасада явно указал StatsEngine=main.
+        public StatsHost ExternalMain { get; } = new([
+            ("ExternalLlm:Enabled", "true"),
+            ("ExternalLlm:Engines:0:Model", "ext-model"),
+            ("ExternalLlm:Engines:0:StatsEngine", "main"),
+        ]);
+        // То же для именованной дорожки gemma (конфиг LocalEngines + StatsEngine=gemma).
+        public StatsHost ExternalGemma { get; } = new([.. EngineConfig(metrics: true),
+            ("ExternalLlm:Enabled", "true"),
+            ("ExternalLlm:Engines:0:Model", "ext-model"),
+            ("ExternalLlm:Engines:0:StatsEngine", "gemma"),
+        ]);
         // Подписи вкладок из конфига + локальный провайдер БЕЗ Stats, который по алфавиту идёт
         // раньше local-qwen (01.11.2026 такой провайдер прятал панель: брался первый IsLocal).
         public StatsHost TitlesSet { get; } = new(config: [.. EngineConfig(metrics: true), .. LocalProvider(),
@@ -97,6 +111,8 @@ public class LocalModelStatsControllerTests : IClassFixture<LocalModelStatsContr
             LabelsBlank.Dispose();
             MediaOff.Dispose();
             TitlesSet.Dispose();
+            ExternalMain.Dispose();
+            ExternalGemma.Dispose();
         }
 
         private static (string Key, string Value)[] EngineConfig(bool metrics)
@@ -198,13 +214,14 @@ public class LocalModelStatsControllerTests : IClassFixture<LocalModelStatsContr
             return this;
         }
 
-        // Второй стенд: читатель главного — по просьбе, дорожки и арбитр — фейки
+        // Второй стенд: читатель главного — по просьбе, дорожки и арбитр — фейки.
+        // reader — свой снимок главного стенда (по умолчанию — по mainConfigured).
         public StatsHost UseEngine(
             FakeDirectory dir, FakeArbiterReader? arbiter = null, IComfyStats? comfy = null,
             bool mainConfigured = false, ILocalModelTurnMeter? meter = null,
-            FakeAnswerSpeed? answerSpeed = null)
+            FakeAnswerSpeed? answerSpeed = null, FakeReader? reader = null)
         {
-            Use(meter: meter, reader: new FakeReader
+            Use(meter: meter, reader: reader ?? new FakeReader
             {
                 Current = new LocalModelStatsCurrent
                 {
@@ -1867,6 +1884,153 @@ public class LocalModelStatsControllerTests : IClassFixture<LocalModelStatsContr
             w.GetProperty("medianTtftSec").ValueKind.Should().Be(JsonValueKind.Null);
             w.GetProperty("p90TtftSec").ValueKind.Should().Be(JsonValueKind.Null);
         }
+    }
+
+    // ─── Внешний доступ (фича «Ферма → LLM», разрез 29752e2a §2–4) ─────────────────────
+
+    // Привязанная дорожка: живые строки площадок (только имя и число запросов) и вычитание
+    // внешних из «Прочих»: running+waiting=3, чатов 1, внешних 1 → othersCount=1;
+    // внешних больше снимка (2) → 0. Сериализованный ответ не содержит id ключа (ccsk_).
+    // Мутация: убрать вычитание внешних из othersCount — станет 2, тест краснеет.
+    [Fact]
+    public async Task External_ПривязаннаяДорожка_СтрокиИВычитаниеПрочих()
+    {
+        var dir = new FakeDirectory();
+        dir.Currents["main"] = new LocalModelStatsCurrent { Configured = true, Status = "working" };
+        var reader = new FakeReader
+        {
+            Current = new LocalModelStatsCurrent { Configured = true, Status = "working", Running = 3, Waiting = 0 },
+        };
+        var meter = new FakeMeter
+        {
+            Chats = [new TurnChatLive("sess-1", "testuser", null, "Чат", null, "generating")],
+        };
+        var factory = _hosts.ExternalMain.UseEngine(dir, mainConfigured: true, meter: meter, reader: reader);
+        using var admin = factory.CreateAuthenticatedClient();
+
+        // Живой внешний запрос на дорожке main: счётчик — настоящий синглтон DI,
+        // токен держим открытым до конца теста (using).
+        var ext = factory.Services.GetRequiredService<ExternalLoadMeter>();
+        using var token1 = ext.Begin("main", "ccsk_id1_secret1", "площадка-один");
+
+        var resp = await admin.GetAsync("/api/local-model/stats");
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var raw = await resp.Content.ReadAsStringAsync();
+        var body = JsonDocument.Parse(raw).RootElement;
+
+        // 3 + 0 − 1 живой чат − 1 внешний = 1 «прочий» прогон.
+        body.GetProperty("othersCount").GetInt32().Should().Be(1);
+
+        var keys = body.GetProperty("external").GetProperty("keys");
+        keys.GetArrayLength().Should().Be(1);
+        keys[0].GetProperty("name").GetString().Should().Be("площадка-один");
+        keys[0].GetProperty("requests").GetInt32().Should().Be(1);
+        // Только имя и число запросов: ни id, ни префикса, ни хеша (разрез §5).
+        keys[0].EnumerateObject().Select(p => p.Name).Should().BeEquivalentTo(new[] { "name", "requests" });
+        // Метка ключа (ccsk_<id>) наружу не уходит — в ответе нет ни префикса, ни id.
+        raw.Should().NotContain("ccsk_");
+
+        // Внешних больше снимка: 3 − 1 чат − 2 внешних → зажим до 0, строки — обе.
+        using var token2 = ext.Begin("main", "ccsk_id2_secret2", "площадка-два");
+        var body2 = JsonDocument.Parse(
+            await (await admin.GetAsync("/api/local-model/stats")).Content.ReadAsStringAsync()).RootElement;
+        body2.GetProperty("othersCount").GetInt32().Should().Be(0, "внешних больше снимка — «Прочие» не уходят в минус");
+        body2.GetProperty("external").GetProperty("keys").GetArrayLength().Should().Be(2);
+    }
+
+    // Не привязано (в хосте нет секции ExternalLlm — фасад выключен): поля external в ответе
+    // нет вовсе (WhenWritingNull — ответ побайтно прежний), «Прочие» — как раньше.
+    // Мутация: отдавать External при любой привязке-непривязке — TryGetProperty краснеет.
+    [Fact]
+    public async Task External_НеПривязан_ПоляНет()
+    {
+        var reader = new FakeReader
+        {
+            Current = new LocalModelStatsCurrent { Configured = true, Status = "working", Running = 3, Waiting = 0 },
+        };
+        var meter = new FakeMeter
+        {
+            Chats = [new TurnChatLive("sess-1", "testuser", null, "Чат", null, "generating")],
+        };
+        var factory = _hosts.Plain.Use(reader, meter);
+        using var admin = factory.CreateAuthenticatedClient();
+
+        var body = JsonDocument.Parse(
+            await (await admin.GetAsync("/api/local-model/stats")).Content.ReadAsStringAsync()).RootElement;
+        body.TryGetProperty("external", out _).Should().BeFalse("нет привязки — поля в ответе нет");
+        body.GetProperty("othersCount").GetInt32().Should().Be(2, "3 − 1 чат, внешних нет");
+    }
+
+    // history[].externalActive: 0 сериализуется (наблюдали, запросов не было — это измерение),
+    // null — поля нет (нет данных; старый бэкенд и «нет данных» неразличимы — осознанно).
+    // Мутация: не маппить поле из LocalModelStatsPoint в HistoryPointDto — externalActive
+    // не появится, тест краснеет.
+    [Fact]
+    public async Task History_ExternalActive_СериализуетсяИлиСкрыт()
+    {
+        var t0 = DateTimeOffset.UtcNow;
+        var reader = new FakeReader
+        {
+            Current = new LocalModelStatsCurrent { Configured = true, Status = "working" },
+            Points =
+            [
+                new LocalModelStatsPoint { Timestamp = t0, Running = 0, Waiting = 0, ExternalActive = 0 },
+                new LocalModelStatsPoint { Timestamp = t0.AddSeconds(5), Running = 0, Waiting = 0, ExternalActive = null },
+            ],
+        };
+        var factory = _hosts.Plain.Use(reader);
+        using var admin = factory.CreateAuthenticatedClient();
+
+        var body = JsonDocument.Parse(
+            await (await admin.GetAsync("/api/local-model/stats")).Content.ReadAsStringAsync()).RootElement;
+        var history = body.GetProperty("history");
+        history[0].GetProperty("externalActive").GetInt32().Should().Be(0, "ноль — измерение, а не пропуск");
+        history[1].TryGetProperty("externalActive", out _).Should().BeFalse("null — поля нет (WhenWritingNull)");
+    }
+
+    // Не-админ не видит внешние строки даже при живой внешней нагрузке: ручка admin-only → 403.
+    // Мутация: снять [Authorize(Roles="admin")] со Stats — 200, тест краснеет.
+    [Fact]
+    public async Task External_НеАдмин_403()
+    {
+        var dir = new FakeDirectory();
+        dir.Currents["main"] = new LocalModelStatsCurrent { Configured = true, Status = "working" };
+        var factory = _hosts.ExternalMain.UseEngine(dir, mainConfigured: true);
+        var ext = factory.Services.GetRequiredService<ExternalLoadMeter>();
+        using var token = ext.Begin("main", "ccsk_id1_secret1", "площадка");
+
+        using var user = factory.CreateAuthenticatedClient(
+            TestWebApplicationFactory.SecondUsername, TestWebApplicationFactory.SecondPassword);
+        (await user.GetAsync("/api/local-model/stats")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    // Именованная дорожка: внешние вычитаются из «Прочих» наравне с чатами и вызовами мест:
+    // running=3, чатов 1, вызов места 1, внешних 1 → othersCount=0.
+    // Мутация: убрать вычитание внешних из NamedStatsAsync — станет 1, тест краснеет.
+    [Fact]
+    public async Task External_ИменованнаяДорожка_ВычитаниеПрочих()
+    {
+        var dir = new FakeDirectory();
+        dir.Currents["gemma"] = new LocalModelStatsCurrent
+        {
+            Configured = true, Engine = "llama-server", Status = "working", Running = 3, Waiting = 0,
+        };
+        var meter = new FakeMeter();
+        var factory = _hosts.ExternalGemma.UseEngine(dir, new FakeArbiterReader(), meter: meter);
+        meter.ByTrack["gemma"] = [new TurnChatLive("sess-1", "testuser", null, "Чат", null, "generating")];
+        factory.Services.GetRequiredService<EngineCallLedger>().Begin("gemma", "chat-retitle"); // вызов места
+
+        var ext = factory.Services.GetRequiredService<ExternalLoadMeter>();
+        using var token = ext.Begin("gemma", "ccsk_id1_secret1", "площадка");
+
+        using var admin = factory.CreateAuthenticatedClient();
+        var body = JsonDocument.Parse(
+            await (await admin.GetAsync("/api/local-model/stats?engine=gemma")).Content.ReadAsStringAsync()).RootElement;
+
+        // 3 − 1 чат − 1 вызов места − 1 внешний = 0.
+        body.GetProperty("othersCount").GetInt32().Should().Be(0);
+        body.GetProperty("external").GetProperty("keys").GetArrayLength().Should().Be(1);
+        body.GetProperty("external").GetProperty("keys")[0].GetProperty("name").GetString().Should().Be("площадка");
     }
 
     // ─── Хелперы ─────────────────────────────────────────────────────────────────

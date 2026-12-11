@@ -56,7 +56,7 @@ public class WikiApplyHumanTests : IDisposable
     [Fact]
     public void CreateHuman_РождаетсяВAccepted_ЛимитОткрытыхЕгоНеБлокирует()
     {
-        // 20 открытых пакетов ИИ — «Входящие» забиты; правка человека всё равно проходит.
+        // Лимит открытых пакетов занят ИИ-пакетами — «Входящие» забиты; правка человека всё равно проходит.
         for (var i = 0; i < WikiPackage.MaxOpenPackages; i++)
             WikiPackageStore.Create(_root, AiPackage(Op(WikiPackage.OpAppend, "session"))).Ok.Should().BeTrue();
         WikiPackageStore.Create(_root, AiPackage(Op(WikiPackage.OpAppend, "session"))).Code

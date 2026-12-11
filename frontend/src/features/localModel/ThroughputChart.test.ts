@@ -5,13 +5,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   avgIssuedOf, avgPerStreamOf, avgTimeSharesOf, avgThroughputOf, breakRuns,
-  buildIntervals, buildIssuedSegments, buildPerStreamSegments, buildTimeSharesBar,
+  buildExternalSegments, buildIntervals, buildIssuedSegments, buildPerStreamSegments, buildTimeSharesBar,
   buildThroughputSegments, cacheHitAvg,
-  chartAriaLabel, chartNow, evChartAriaLabel, formatAxisTps, intervalCountFor, intervalGrid,
+  chartAriaLabel, chartNow, evChartAriaLabel, externalAriaLabel, externalAxisTop, externalBreakRuns,
+  formatAxisTps, intervalCountFor, intervalGrid,
   kvChartAriaLabel, maxSeriesOf, maxThroughputOf,
   niceAxisMax, peakPerStreamOf,
   perStreamBreakRuns, preemptionTotal, shouldShowNoDataLabel,
-  timeSharesAriaLabel, tpChartAriaLabel, xForTime, yForThroughput,
+  timeSharesAriaLabel, tpChartAriaLabel, xForTime, yForCount, yForThroughput,
   type ChartGeom, type Interval, type TimeShares, type TimeState, type ThroughputSample,
 } from './ThroughputChart';
 import { GEN_SPEED_HINT } from './format';
@@ -220,6 +221,7 @@ function sample(p: Partial<ThroughputSample> & { t: number }): ThroughputSample 
     itlCount: p.itlCount ?? null,
     prefillSeconds: p.prefillSeconds ?? null,
     queueSeconds: p.queueSeconds ?? null,
+    externalActive: p.externalActive ?? null,
   };
 }
 
@@ -1031,5 +1033,139 @@ describe('timeSharesAriaLabel: SVG «Куда уходит время» обно
     const label = timeSharesAriaLabel('15m', '14:32', { kind: 'shares', shares: { gen: 0.7, prefill: 0.2, wait: null, queue: 0.1 } });
     expect(label).toContain('ждёт соседа — (нет базы шага)');
     expect(label).not.toContain('ждёт соседа 0 %');
+  });
+});
+
+// === Полоса «Внешние запросы» (фича «Ферма → LLM», дизайн 8f46af1b §4) ===
+// Сведение — МАКСИМУМ (пик одновременных, не сумма): мутация «максимум → сумма»
+// красит тест пика. Разрыв — интервал без замеров: мутация «соединять через null»
+// красит тест линии. Ноль — измерение: смесь 0 и null даёт 0, а не null.
+
+describe('buildIntervals: external — максимум по интервалу, не сумма', () => {
+  it('максимум не-null значений (два запроса подряд дают пик 1, а не 2)', () => {
+    const samples = [
+      sample({ t: 5_000, externalActive: 1 }),
+      sample({ t: 10_000, externalActive: 1 }),
+      sample({ t: 15_000, externalActive: 3 }),
+    ];
+    const intervals = buildIntervals(samples, T_MIN, T_MAX, INTERVAL_MS);
+    expect(intervals[0].external).toBe(3);
+  });
+
+  it('все точки интервала null → external null (разрыв, не ноль)', () => {
+    const samples = [
+      sample({ t: 5_000, externalActive: 2 }),
+      sample({ t: 35_000, externalActive: null }),
+    ];
+    const intervals = buildIntervals(samples, T_MIN, T_MAX, INTERVAL_MS);
+    expect(intervals[0].external).toBe(2);
+    expect(intervals[1].external).toBeNull();
+  });
+
+  it('смесь 0 и null даёт 0: ноль — измерение, а не пропуск', () => {
+    const samples = [
+      sample({ t: 5_000, externalActive: 0 }),
+      sample({ t: 10_000, externalActive: null }),
+    ];
+    const intervals = buildIntervals(samples, T_MIN, T_MAX, INTERVAL_MS);
+    expect(intervals[0].external).toBe(0);
+  });
+
+  it('интервал без точек вовсе → external null', () => {
+    const intervals = buildIntervals([sample({ t: 5_000, externalActive: 1 })], T_MIN, T_MAX, INTERVAL_MS);
+    expect(intervals[0].external).toBe(1);
+    expect(intervals[1].external).toBeNull();
+  });
+});
+
+describe('externalAxisTop: верх оси 0..верх, минимум 1', () => {
+  it('0→1, 1→1, 3→3, 4→4 (дробных меток нет, шкала не схлопывается)', () => {
+    expect(externalAxisTop(0)).toBe(1);
+    expect(externalAxisTop(1)).toBe(1);
+    expect(externalAxisTop(3)).toBe(3);
+    expect(externalAxisTop(4)).toBe(4);
+  });
+});
+
+describe('externalBreakRuns: СВОИ прогоны разрыва полосы (external == null)', () => {
+  const mkExt = (ext: number | null): Interval =>
+    ({ tStart: 0, tEnd: 1, throughput: null, perStream: null, kvUsage: null, prefix: null, ram: null,
+      preemptions: null, external: ext, hasData: { prefix: false, ram: false }, timeShares: { kind: 'break' } });
+
+  it('серия null группируется в один прогон [start, end]', () => {
+    const intervals = [mkExt(1), mkExt(null), mkExt(null), mkExt(2)];
+    expect(externalBreakRuns(intervals)).toEqual([[1, 2]]);
+  });
+
+  it('два раздельных разрыва → две пары; стыки не дают швов', () => {
+    const intervals = [mkExt(null), mkExt(1), mkExt(null), mkExt(null), mkExt(0)];
+    expect(externalBreakRuns(intervals)).toEqual([[0, 0], [2, 3]]);
+  });
+
+  it('ноль (не null) — не разрыв; чужие прогоны (perStream) на неё не влияют', () => {
+    // perStream здесь null у всех — чужие perStreamBreakRuns дали бы прогон 0..4,
+    // свои externalBreakRuns — пусто: серии не красят друг друга
+    const intervals = [mkExt(0), mkExt(0)];
+    expect(externalBreakRuns(intervals)).toEqual([]);
+    expect(perStreamBreakRuns(intervals)).toEqual([[0, 1]]);
+  });
+});
+
+describe('buildExternalSegments: ступенька на своей оси, null рвёт линию', () => {
+  const GEOM_EXT: ChartGeom = { width: 340, height: 32, left: 0, right: 28, top: 4, bottom: 0 };
+  const mkExt = (tStart: number, tEnd: number, ext: number | null): Interval =>
+    ({ tStart, tEnd, throughput: null, perStream: null, kvUsage: null, prefix: null, ram: null,
+      preemptions: null, external: ext, hasData: { prefix: false, ram: false }, timeShares: { kind: 'break' } });
+
+  it('ступенька на всю клетку: две точки на интервал (левый и правый край, один y)', () => {
+    // интервал на всю ширину окна: левый край — 0, правый — правый край поля
+    const segs = buildExternalSegments([mkExt(0, 60_000, 1)], 0, 60_000, 1, GEOM_EXT);
+    expect(segs).toHaveLength(1);
+    expect(segs[0]).toHaveLength(2);
+    const [a, b] = segs[0];
+    expect(a.x).toBe(0);
+    expect(b.x).toBe(340 - 28);
+    expect(a.y).toBe(b.y);
+  });
+
+  it('ноль лежит на оси (y = дно поля)', () => {
+    const segs = buildExternalSegments([mkExt(0, 30_000, 0)], 0, 60_000, 1, GEOM_EXT);
+    const y = segs[0][0].y;
+    expect(y).toBeCloseTo(GEOM_EXT.height - GEOM_EXT.bottom, 6);
+  });
+
+  it('null рвёт линию: два сегмента, через пропуск не соединяются', () => {
+    const segs = buildExternalSegments(
+      [mkExt(0, 30_000, 1), mkExt(30_000, 60_000, null), mkExt(60_000, 90_000, 2)],
+      0, 90_000, 2, GEOM_EXT,
+    );
+    expect(segs).toHaveLength(2);
+    // правый край первого сегмента — левый край разрыва, а не правый край окна
+    expect(segs[0][segs[0].length - 1].x).toBeLessThan(segs[1][0].x);
+  });
+
+  it('верх оси: значение, равное верху, — наверху поля', () => {
+    const segs = buildExternalSegments([mkExt(0, 30_000, 2)], 0, 60_000, 2, GEOM_EXT);
+    expect(segs[0][0].y).toBeCloseTo(GEOM_EXT.top, 6);
+  });
+});
+
+describe('externalAriaLabel: подпись SVG «Внешние запросы»', () => {
+  it('базовая: окно + «максимум одновременно N»', () => {
+    const label = externalAriaLabel('15m', 3, null, null);
+    expect(label).toContain('15 минут');
+    expect(label).toContain('максимум одновременно 3');
+  });
+
+  it('hover: интервал со значением «одновременно N»', () => {
+    const label = externalAriaLabel('5m', 3, '14:32', 2);
+    expect(label).toContain('интервал 14:32: одновременно 2');
+  });
+
+  it('hover на разрыве (null) → «нет данных», причина не называется', () => {
+    const label = externalAriaLabel('5m', 0, '14:32', null);
+    expect(label).toContain('интервал 14:32: нет данных');
+    expect(label).not.toContain('не привязан');
+    expect(label).not.toContain('выключен');
   });
 });

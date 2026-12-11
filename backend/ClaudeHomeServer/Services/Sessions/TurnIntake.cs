@@ -1719,11 +1719,12 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             if (entry.Info.WorkLoop is not null) return PendingPreemptOutcome.LoopActive;
 
             var record = entry.Pending[index];
-            // Восстановление уточнения — не самостоятельный ход очереди (свои признаки приёма),
-            // скрытая запись — служебная подача без карточки: кнопки на них нет.
-            if (record.Silent
-                || record.Kind is not (PendingKind.Agent or PendingKind.User or PendingKind.Report))
-                return PendingPreemptOutcome.NotPreemptable;
+            // Допуск — признак самой записи (QueuedMessage.Preemptable): та же функция кормит
+            // и карточку очереди в DTO, поэтому кнопка «Прервать и отправить» появляется ровно
+            // там, где перебой пройдёт. Восстановление уточнения — не самостоятельный ход
+            // очереди (свои признаки приёма), скрытая запись — служебная подача без карточки:
+            // кнопки на них нет.
+            if (!record.Preemptable) return PendingPreemptOutcome.NotPreemptable;
 
             // Двойной клик: запись уже в голове и разбор уже взведён на этот прогон — второй
             // Interrupt убил бы уже следующий ход, а доставка и так произойдёт по exited.

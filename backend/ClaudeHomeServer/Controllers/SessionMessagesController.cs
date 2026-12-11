@@ -310,6 +310,9 @@ public class SessionMessagesController(SessionManager sessions, SessionMessaging
             attachedPaths = p.AttachedPaths,
             mode = p.Kind is ClaudeHomeServer.Services.Sessions.PendingKind.User
                 or ClaudeHomeServer.Services.Sessions.PendingKind.SteerRestore ? p.Mode : null,
+            // B3: допуск к перебою по id — тот же признак записи, что у SignalR-снимка
+            // (QueuedMessage.Preemptable), одной точкой правды с PreemptForPending.
+            preemptable = p.Preemptable,
         }));
     }
 

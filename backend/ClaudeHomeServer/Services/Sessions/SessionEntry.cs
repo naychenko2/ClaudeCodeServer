@@ -2,6 +2,7 @@ using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Turn;
+using System.Text.Json.Serialization;
 
 namespace ClaudeHomeServer.Services.Sessions;
 
@@ -472,7 +473,18 @@ public record QueuedMessage(
     // метка обсуждения доезжает из очереди до точки доставки хода (SendDirectAsync):
     // на своём конце ход пройдёт разбор исхода (фича не запущена — карточка поднимется).
     // false у старых pending.json читается как раньше: поле дописано в конец формата.
-    bool DiscussionTurn = false);
+    bool DiscussionTurn = false)
+{
+    // Допуск записи к перебою по id («Прервать и отправить», B1): ровно виды Agent | User |
+    // Report и не скрытая запись. ОДНА точка правды — её читают и маппер очереди
+    // (PendingMessageDto.Preemptable для клиента), и PreemptForPending (отказ NotPreemptable):
+    // иначе кнопка появлялась бы там, где сервер откажет, и наоборот. Восстановление уточнения
+    // (SteerRestore/AgentSteerRestore) — не самостоятельный ход очереди, Silent — служебная
+    // подача без карточки; кнопки на них нет. В pending.json не пишется (JsonIgnore): это
+    // вычисляемое поле, и хранимый формат записи очереди от B3 не меняется.
+    [JsonIgnore]
+    public bool Preemptable => !Silent && Kind is PendingKind.Agent or PendingKind.User or PendingKind.Report;
+}
 
 // Вид ожидающего сообщения. Report отделён от Agent: при активном цикле «до готово» Report
 // будит ждущий цикл (как User), а обычные Agent-сообщения посторонних агентов продолжают

@@ -864,6 +864,41 @@ public class SessionManagerQueueTests : SessionManagerTestBase
         visible.SenderOrigin.Should().Be("Проект Бета");
     }
 
+    // B3: признак перебоя приходит в DTO очереди. Клиент по нему решает, рисовать ли кнопку
+    // «Прервать и отправить»: служебное восстановление steer (kind в wire-контракте свёрнут
+    // в "user"/"agent") не должно выглядеть как новая отправка.
+    [Theory]
+    [InlineData(PendingKind.Agent, true)]
+    [InlineData(PendingKind.User, true)]
+    [InlineData(PendingKind.Report, true)]
+    [InlineData(PendingKind.SteerRestore, false)]
+    [InlineData(PendingKind.AgentSteerRestore, false)]
+    public async Task GetVisiblePending_ПризнакПеребоя_ПоВидамЗаписи(PendingKind kind, bool expected)
+    {
+        var session = await MkBusySessionAsync($"preemptable-{kind}");
+        var entry = GetEntry(session.Id);
+        EnqueueWithId(entry, "запись очереди", kind);
+
+        var visible = _sut.GetVisiblePending(session.Id).Should().ContainSingle().Subject;
+        visible.Preemptable.Should().Be(expected);
+        visible.Kind.Should().Be(kind is PendingKind.User or PendingKind.SteerRestore ? "user" : "agent",
+            "wire-вид по-прежнему свёрнут, признак живёт отдельным полем");
+    }
+
+    [Fact]
+    public async Task ПризнакПеребоя_СкрытаяЗапись_Ложь()
+    {
+        // Silent — служебная подача без карточки: в видимый снимок она не попадает вовсе
+        // (призрак дублировал бы служебный промпт), поэтому проверяем признак самой записи —
+        // им же отклоняет PreemptForPending. Кнопки на скрытой записи нет и появиться не может.
+        var session = await MkBusySessionAsync("preemptable-silent");
+        var entry = GetEntry(session.Id);
+        EnqueueWithId(entry, "служебный ход", PendingKind.Agent, silent: true);
+
+        _sut.GetPending(session.Id).Should().ContainSingle().Which.Preemptable.Should().BeFalse();
+        _sut.GetVisiblePending(session.Id).Should().BeEmpty("скрытая запись призраком не показывается");
+    }
+
     // --- «Честная очередь»: пользовательские сообщения в занятый чат ---
 
     [Theory]
@@ -1376,6 +1411,35 @@ public class SessionManagerQueueTests : SessionManagerTestBase
 
         adapter.Verify(a => a.Interrupt(), Times.Never());
         _sut.GetPending(session.Id).Should().ContainSingle();
+    }
+
+    // B3-инвариант: DTO очереди и перебой не расходятся в допуске. Кнопку клиент рисует по
+    // признаку записи, сервер решает тем же признаком — значит preemptable=false обязан дать
+    // NotPreemptable, а preemptable=true не может получить этот отказ (остальные отказы
+    // зависят от состояния чата и допуска не касаются).
+    [Theory]
+    [InlineData(PendingKind.Agent, false)]
+    [InlineData(PendingKind.User, false)]
+    [InlineData(PendingKind.Report, false)]
+    [InlineData(PendingKind.SteerRestore, false)]
+    [InlineData(PendingKind.AgentSteerRestore, false)]
+    [InlineData(PendingKind.Agent, true)]
+    public async Task PreemptById_ДопускСовпадаетСПризнакомЗаписи(PendingKind kind, bool silent)
+    {
+        var session = await MkBusySessionAsync($"byid-agree-{kind}-{silent}", SessionStatus.Working);
+        var entry = GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        var record = EnqueueWithId(entry, "запись", kind, silent: silent);
+
+        var outcome = _sut.PreemptForPending(session.Id, record.Id);
+
+        if (record.Preemptable)
+            outcome.Should().NotBe(PendingPreemptOutcome.NotPreemptable,
+                "кнопка есть — сервер обязан допустить перебой");
+        else
+            outcome.Should().Be(PendingPreemptOutcome.NotPreemptable,
+                "кнопки нет — сервер обязан отказать тем же признаком");
     }
 
     [Fact]

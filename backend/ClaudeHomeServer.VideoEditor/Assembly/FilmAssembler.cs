@@ -56,7 +56,7 @@ public sealed class FilmAssembler(
     {
         if (dsp is not { Available: true })
             return FilmCallResult<FilmBuildStatusDto>.Fail(VideoEditorErrors.DspUnavailable,
-                "Сборка недоступна: на сервере нет ffmpeg или выключены «Картинки»");
+                "Сборка недоступна: на сервере нет ffmpeg");
         var resolved = FilmService.ResolveFilm(scope, path, actorId);
         if (!resolved.IsOk) return FilmCallResult<FilmBuildStatusDto>.Fail(resolved.ErrorCode!, resolved.Error!);
         var film = resolved.Value!;

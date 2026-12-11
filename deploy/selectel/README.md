@@ -1786,6 +1786,26 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 (имя файла — в `InstanceSecretFiles`). Сторож `SelectelLocalTemplateTests` краснеет, если в
 `deploy/selectel/` встретится заголовок вида `MediaKey <секрет>`.
 
+### Модели и лицензии
+
+Белый список моделей шлюза — `MediaGatewayController.ModelIds`: он единственный источник для
+`GET /api/media-gw/v1/capabilities`, таблицы ETA и валидации `POST /v1/jobs` (`null` — Qwen
+«качественно» по умолчанию). **Решение Андрея от 11.12.2026: модели с лицензионными
+ограничениями из шлюза не убираем — риск коммерческого использования площадкой принят
+осознанно** ([ADR-044](../../docs/adr/ADR-044-media-gateway.md), §8).
+
+| Модель | Лицензия | Условия | Статус |
+|---|---|---|---|
+| `qwen-image-2.1`, `qwen-image-2.1-turbo` | Qwen Research License | research/evaluation; коммерция — отдельная лицензия | риск принят |
+| `fibo2`, `fibo2-turbo` | CC BY-NC 4.0 | только некоммерческое использование | риск принят |
+| `flux3-klein` | FLUX Kommunity License (BFL) | выручка до $5 млн; хостинг at scale — лицензия BFL | риск принят |
+| `minimax-h3-image` | кастомная лицензия MiniMax | hosted service третьим лицам — письменное разрешение | риск принят |
+| `krea2-turbo` | Krea Community License | коммерция до $1 млн выручки | риск принят |
+| `moss-image` | Apache 2.0 | без ограничений | чистая |
+
+Пересмотреть список, если выручка перейдёт пороги лицензий или правообладатели дадут
+письменные разрешения.
+
 ### На нашей стороне (шлюз)
 
 1. Включить рубильник: в `appsettings.Local.json` боевого инстанса

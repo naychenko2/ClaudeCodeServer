@@ -199,7 +199,30 @@ public sealed partial class WikiNightlyService : BackgroundService
         ConnectivityStat? SectionConnectivity = null, bool? ConnectivityOk = null, int? MergeProposed = null,
         ConnectivityStat? CorpusConnectivity = null, string? JudgeDeferredCause = null,
         IReadOnlyList<string>? JudgeRoutes = null, IReadOnlyList<string>? JudgeModels = null,
-        string? JudgeFirstFailure = null);
+        string? JudgeFirstFailure = null,
+        // DropsWritten — сколько отброшенных операций записано в журнал ночи
+        // keeper/drops-*.jsonl (MG2-QUOTE-DIAG, часть 1). Пара к Dropped: Dropped — сколько
+        // отброшено всего, DropsWritten — сколько попало на диск; расхождение — обрезка
+        // журналом (потолок MaxDropJournalEntries за ночь) или сбой записи, и видна числом,
+        // а не молча.
+        int DropsWritten = 0);
+
+    /// <summary>Потолок записей журнала отбросов за ночь (MG2-QUOTE-DIAG, часть 1):
+    /// выборка для классификации, а не хранилище всего — дальше журнал только дописывается,
+    /// пока не наберёт потолок; остаток отброшенных виден расхождением Dropped/DropsWritten.</summary>
+    public const int MaxDropJournalEntries = 200;
+
+    /// <summary>Длина цитаты в записи журнала отбросов: обрезка видна в самой записи.</summary>
+    public const int DropQuoteMaxChars = 300;
+
+    /// <summary>Путь журнала отбросов ночи относительно корня вики: дата — дата прохода.</summary>
+    internal static string DropsRelPath(DateOnly date) => "keeper/drops-" + FormatDate(date) + ".jsonl";
+
+    // Сериализация записей журнала отбросов: не-ASCII дословно (журнал читают люди).
+    private static readonly JsonSerializerOptions DropsJsonOpts = new()
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
 
     /// <summary>Связность среза страниц знаний (A6, ADR-039 р.13): Pages — сколько страниц измерено,
     /// K0 — прежняя средняя степень (mentions + mentionedHere + backlinks), K1 — доля со связью
@@ -780,6 +803,51 @@ public sealed partial class WikiNightlyService : BackgroundService
             try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             throw;
         }
+    }
+
+    // ─── Журнал отбросов ночи: keeper/drops-<дата>.jsonl (MG2-QUOTE-DIAG, часть 1) ───
+
+    /// <summary>Дописать отброшенные операции в журнал ночи (JSONL — по записи на строку:
+    /// чат/окно, индекс операции в плане, цитата до 300 символов, причина). Потолок
+    /// MaxDropJournalEntries записей на файл-ночь: повторный проход той же даты дописывается,
+    /// но не разматывает потолок. Возвращает число записанных записей; сбой записи не бросает —
+    /// логирует вызывающий и ночь не роняет (правило записи задачи).</summary>
+    internal static int WriteDropsJournal(string root, DateOnly date,
+        IReadOnlyList<WikiIngestService.DropDetail> details)
+    {
+        var full = SafePath.Join(root, DropsRelPath(date));
+        var existing = 0;
+        if (File.Exists(full))
+        {
+            try { existing = File.ReadLines(full).Count(); }
+            catch (IOException) { existing = 0; } // битый журнал не блокирует запись нового
+        }
+        var room = Math.Max(0, MaxDropJournalEntries - existing);
+        if (room == 0) return 0;
+        var written = 0;
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        using (var fs = new FileStream(full, FileMode.Append, FileAccess.Write))
+        using (var w = new StreamWriter(fs, Encoding.UTF8))
+        {
+            foreach (var d in details)
+            {
+                if (written >= room) break;
+                var quote = d.Quote is { Length: > DropQuoteMaxChars } q
+                    ? string.Concat(q.AsSpan(0, DropQuoteMaxChars), "…")
+                    : d.Quote;
+                // Журнал — диагностика для человека: не-ASCII не экранируем, иначе
+                // русские цитаты и причины легли бы \u-кодами и не читались бы глазами.
+                w.WriteLine(JsonSerializer.Serialize(new
+                {
+                    chat = d.SourceRef,
+                    index = d.Index,
+                    quote,
+                    reason = d.Reason,
+                }, DropsJsonOpts));
+                written++;
+            }
+        }
+        return written;
     }
 
     // ─── Утреннее уведомление (N7c) ───────────────────────────────────────────

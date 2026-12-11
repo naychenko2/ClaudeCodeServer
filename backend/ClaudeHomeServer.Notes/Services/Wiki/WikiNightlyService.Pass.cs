@@ -111,6 +111,10 @@ public sealed partial class WikiNightlyService
         var perEngine = new Dictionary<string, (int Analyzed, int Rejected, long InputTokens)>(StringComparer.Ordinal);
         var dropped = 0;
         string? firstDropReason = null;
+        // Выборка отбросов ночи (MG2-QUOTE-DIAG, часть 1): в итоге ночи два числа — Dropped
+        // (сколько отброшено всего) и DropsWritten (сколько записано в журнал), обрезка
+        // журналом видна расхождением.
+        var dropDetails = new List<WikiIngestService.DropDetail>();
         // Снятые у модели ссылки (A6, хвост 26): сумма по разобранным чатам.
         var strippedLinks = 0;
         ConnectivityStat? newConn = null, sectionConn = null, corpusConn = null;
@@ -279,6 +283,7 @@ public sealed partial class WikiNightlyService
                 dropped += r.Dropped;
                 strippedLinks += r.StrippedLinks;
                 firstDropReason ??= r.FirstDropReason;
+                if (r.DropDetails is { Count: > 0 } dd) dropDetails.AddRange(dd);
                 // Отказанные разборы (WN-2): считаются и называются в журнале — без них ночь из
                 // 100 отказов выглядела completed и не оставила ни строки (отчёт 79e98305, Ш2).
                 if (r.Outcome == WikiChatIngestService.OutcomeRejected)
@@ -503,13 +508,31 @@ public sealed partial class WikiNightlyService
                 LogWarnSafe("Ночной разбор {Owner}: проход судьи не доведён: {Reason}", ownerId, sweep.FirstFailure);
         }
 
-        NightResult Result(string o) => new(FormatDate(date), selected, analyzed, applied, toInbox, est, o,
-            overrodeHuman, disputedPages.Count, inputTokens, rejected, firstRejectReason, manual, dropped, firstDropReason,
-            judgeCalls, judgeCost, judgeApplied, judgeRejected, judgeDeferred, codeRejected,
-            stage2Refused, firstStage2Refusal, ExecutorStats(),
-            StrippedLinks: strippedLinks, NewConnectivity: newConn, SectionConnectivity: sectionConn, ConnectivityOk: connOk,
-            MergeProposed: mergeProposed, CorpusConnectivity: corpusConn, JudgeDeferredCause: judgeDeferredCause,
-            JudgeRoutes: [.. judgeRoutes], JudgeModels: [.. judgeModels], JudgeFirstFailure: judgeFirstFailure);
+        NightResult Result(string o)
+        {
+            // Журнал отбросов ночи (MG2-QUOTE-DIAG, часть 1): сбой записи ночь не роняет —
+            // лог и продолжаем; DropsWritten тогда 0, и расхождение с Dropped видно в итоге.
+            var dropsWritten = 0;
+            if (dropDetails.Count > 0)
+            {
+                try
+                {
+                    dropsWritten = WriteDropsJournal(root, date, dropDetails);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    LogWarnSafe("Ночной разбор {Owner}: журнал отбросов не записан: {Reason}", ownerId, ex.Message);
+                }
+            }
+            return new NightResult(FormatDate(date), selected, analyzed, applied, toInbox, est, o,
+                overrodeHuman, disputedPages.Count, inputTokens, rejected, firstRejectReason, manual, dropped, firstDropReason,
+                judgeCalls, judgeCost, judgeApplied, judgeRejected, judgeDeferred, codeRejected,
+                stage2Refused, firstStage2Refusal, ExecutorStats(),
+                StrippedLinks: strippedLinks, NewConnectivity: newConn, SectionConnectivity: sectionConn, ConnectivityOk: connOk,
+                MergeProposed: mergeProposed, CorpusConnectivity: corpusConn, JudgeDeferredCause: judgeDeferredCause,
+                JudgeRoutes: [.. judgeRoutes], JudgeModels: [.. judgeModels], JudgeFirstFailure: judgeFirstFailure,
+                DropsWritten: dropsWritten);
+        }
 
         // Счётчики итога по исполнителям (W6a): порядок — как список стора. Движок, которому ни
         // одного чата не досталось (не был готов, был занят), в списке есть с нулями: владельцу

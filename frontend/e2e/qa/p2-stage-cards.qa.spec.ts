@@ -126,7 +126,7 @@ test('К1 · чат владельца 1280: pending, approved, show-only, super
   await comment.fill('Верните раздел «Риски»: он потерялся в v2.');
   await expect(submit, 'с комментарием отправка доступна').toBeEnabled();
   await submit.click();
-  await expect(planA3v2.getByTestId('stage-result-returned'), 'карточка показывает возврат', { timeout: 10000 }).toBeVisible();
+  await expect(planA3v2.getByTestId('stage-result-returned'), 'карточка показывает возврат').toBeVisible({ timeout: 10000 });
   await expect(planA3v2.getByTestId('stage-result-returned'), 'комментарий возврата виден').toContainText('Риски');
   await expect(planA3v2.getByTestId('stage-result-approve'), 'после возврата решений нет').toHaveCount(0);
   await page.screenshot({ path: `${SHOTS}/k1-chat-decided-1280.png`, fullPage: false });

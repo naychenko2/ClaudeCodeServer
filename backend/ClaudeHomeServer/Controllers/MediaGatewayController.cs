@@ -439,20 +439,43 @@ public class MediaGatewayController(
 
     // ── Постановка ──────────────────────────────────────────────────────────────
 
+    // Потолок очереди инсталляции: сначала обновляем состояния своих задач опросом шва,
+    // иначе завершившаяся, но не опрошенная задача держала бы слот вечно.
+    // Потолок ОБЩИЙ для видов (§Д2), а счётчик реестра видит лишь последнее опрошенное
+    // состояние и убирает только записи с FinishedAt, — поэтому обновлять надо задачи
+    // КАЖДОГО вида своим швом: неопрошенная картинка иначе держала бы слот видео
+    // (и наоборот) и давала бы ложный 429 на свободной GPU (R-М3). Тикеты двух швов
+    // несовместимы, одним опросом оба вида не обслужить.
+    private async Task RefreshActiveAsync(string installId, CancellationToken ct)
+    {
+        if (Media is { } images)
+        {
+            foreach (var own in registry.OwnActive(installId, MediaGatewayProtocol.MediaTypeImage))
+            {
+                if (own.Ticket is not { } ticket) continue;
+                var poll = await images.PollAsync(ticket, ct);
+                TrackState(own, poll);
+            }
+        }
+
+        if (Video is { } videos)
+        {
+            foreach (var own in registry.OwnActive(installId, MediaGatewayProtocol.MediaTypeVideo))
+            {
+                if (own.Ticket is not { } ticket) continue;
+                var poll = await videos.PollAsync(ticket, ct);
+                TrackVideoState(own, poll);
+            }
+        }
+    }
+
     private async Task<IActionResult> SubmitValidatedAsync(
         string installId, MediaGatewayJobSubmitRequest req, LocalImageOp op, CancellationToken ct)
     {
         var media = Media;
         if (media is null) return MediaUnavailable();
 
-        // Потолок очереди инсталляции: сначала обновляем состояния своих задач опросом шва,
-        // иначе завершившаяся, но не опрошенная задача держала бы слот вечно
-        foreach (var own in registry.OwnActive(installId, MediaGatewayProtocol.MediaTypeImage))
-        {
-            if (own.Ticket is not { } ownTicket) continue;
-            var poll = await media.PollAsync(ownTicket, ct);
-            TrackState(own, poll);
-        }
+        await RefreshActiveAsync(installId, ct);
 
         // Per-key потолок очереди (§Д2): предел активных задач ключа — в его лимитах,
         // применяется сразу после PUT (запись читается на каждой постановке)
@@ -531,14 +554,9 @@ public class MediaGatewayController(
         var media = Video;
         if (media is null) return MediaUnavailable();
 
-        // Потолок очереди инсталляции: сначала обновляем состояния своих видео-задач опросом
-        // шва, иначе завершившаяся, но не опрошенная задача держала бы слот вечно
-        foreach (var own in registry.OwnActive(installId, MediaGatewayProtocol.MediaTypeVideo))
-        {
-            if (own.Ticket is not { } ownTicket) continue;
-            var ownPoll = await media.PollAsync(ownTicket, ct);
-            TrackVideoState(own, ownPoll);
-        }
+        // Потолок очереди инсталляции: обновляем задачи ОБОИХ видов их швами — неопрошенная
+        // картинка иначе держит слот видео (потолок общий, R-М3)
+        await RefreshActiveAsync(installId, ct);
 
         // Per-key потолок очереди общий для видов: картинки и видео делят слот инсталляции
         var installation = store.Find(installId);

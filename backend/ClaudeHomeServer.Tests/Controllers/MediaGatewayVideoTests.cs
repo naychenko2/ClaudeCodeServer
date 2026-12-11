@@ -305,6 +305,74 @@ public class MediaGatewayVideoTests : IClassFixture<MediaGatewayVideoTests.Hosts
         }
     }
 
+    // ── Общий потолок при раздельном опросе видов (R-М3) ────────────────────────
+
+    // Потолок ключа общий для видов, но задачи обновляются по шву своего вида. POST видео
+    // обязан перед счётом опросить картинки их швом: иначе неопрошенная картинка держит
+    // слот и даёт ложный 429 при свободной GPU. Мутация «обновлять только свой вид» — красная.
+    [Fact]
+    public async Task NeoproshennyeKartinki_NeDerzhatSlotVidea_PriObshchemPotolke()
+    {
+        Reset();
+        var (key, installId) = await IssueKeyAsync(video: true);
+        var admin = _factory.CreateAuthenticatedClient();
+        (await admin.PutAsJsonAsync($"/api/admin/media-gateway/installations/{installId}/limits",
+            new { MaxConcurrentRequests = 4 })).EnsureSuccessStatusCode();
+
+        using var client = KeyClient(key);
+        for (var i = 0; i < 4; i++)
+        {
+            var image = await client.PostAsync("/api/media-gw/v1/jobs",
+                JsonBody(new { op = "generate", prompt = "лес " + i, count = 1 }));
+            image.StatusCode.Should().Be(HttpStatusCode.OK, "потолок ключа — ровно 4 задачи");
+        }
+
+        // Картинки на стенде уже завершились, но клиент их не опрашивал: реестр видит их активными
+        _factory.Image.PollState = LocalImageState.Completed;
+        var pollsBefore = _factory.Image.Polled.Count;
+
+        var video = await client.PostAsync("/api/media-gw/v1/video/jobs", JsonBody(new
+        {
+            prompt = "река", model = LocalVideoModels.MiniMaxH3, firstFrame = new byte[] { 1 }, seconds = 5,
+        }));
+
+        video.StatusCode.Should().Be(HttpStatusCode.OK,
+            "неопрошенные картинки не должны держать общий слот видео — 429 на свободной GPU ложный");
+        _factory.Image.Polled.Count.Should().Be(pollsBefore + 4,
+            "видео-постановка обновляет задачи картинок ИХ швом перед общим счётом");
+    }
+
+    // Зеркально: видео, снятое стендом, но не опрошенное клиентом, не блокирует картинку.
+    [Fact]
+    public async Task NeoproshennoeVideo_NeBlokiruetKartinku_PriObshchemPotolke()
+    {
+        Reset();
+        var (key, installId) = await IssueKeyAsync(video: true);
+        var admin = _factory.CreateAuthenticatedClient();
+        (await admin.PutAsJsonAsync($"/api/admin/media-gateway/installations/{installId}/limits",
+            new { MaxConcurrentRequests = 4 })).EnsureSuccessStatusCode();
+
+        using var client = KeyClient(key);
+        for (var i = 0; i < 4; i++)
+        {
+            var video = await client.PostAsync("/api/media-gw/v1/video/jobs", JsonBody(new
+            {
+                prompt = "река " + i, model = LocalVideoModels.MiniMaxH3, firstFrame = new byte[] { 1 },
+                seconds = 5,
+            }));
+            video.StatusCode.Should().Be(HttpStatusCode.OK, "потолок ключа — ровно 4 задачи");
+        }
+
+        // Съёмка завершилась на стенде, но клиент её не опрашивал
+        _factory.Video.PollState = LocalVideoState.Completed;
+
+        var image = await client.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new { op = "generate", prompt = "лес", count = 1 }));
+
+        image.StatusCode.Should().Be(HttpStatusCode.OK,
+            "неопрошенное видео не должно держать общий слот картинки");
+    }
+
     // ── Отмена идемпотентна ─────────────────────────────────────────────────────
 
     [Fact]
@@ -516,13 +584,22 @@ public class MediaGatewayVideoTests : IClassFixture<MediaGatewayVideoTests.Hosts
         }
     }
 
-    // Минимальный фейк картинок: нужен только для проверки изоляции видов медиа
+    // Минимальный фейк картинок: изоляция видов медиа и общий потолок очереди (R-М3).
+    // PollState переключается тестом: так видно, обновляет ли чужой вид задачи картинок
+    // перед проверкой общего счётчика.
     public sealed class FakeLocalImageMedia : ILocalImageMedia
     {
         public bool Available => true;
         public bool Configured => true;
 
-        public void Reset() { }
+        public LocalImageState PollState { get; set; } = LocalImageState.Queued;
+        public List<string> Polled { get; } = [];
+
+        public void Reset()
+        {
+            PollState = LocalImageState.Queued;
+            Polled.Clear();
+        }
 
         public Task<int?> QueueLengthAsync(CancellationToken ct) => Task.FromResult<int?>(0);
 
@@ -534,8 +611,11 @@ public class MediaGatewayVideoTests : IClassFixture<MediaGatewayVideoTests.Hosts
         public Task<LocalImageSubmitted> SubmitAsync(LocalImageRequest request, CancellationToken ct) =>
             Task.FromResult(new LocalImageSubmitted("pid-img-" + Guid.NewGuid().ToString("N"), 1, 10, null));
 
-        public Task<LocalImagePoll> PollAsync(string ticket, CancellationToken ct) =>
-            Task.FromResult(new LocalImagePoll(LocalImageState.Queued, null, [], null));
+        public Task<LocalImagePoll> PollAsync(string ticket, CancellationToken ct)
+        {
+            Polled.Add(ticket);
+            return Task.FromResult(new LocalImagePoll(PollState, null, [], null));
+        }
 
         public Task<bool> CancelAsync(string ticket, CancellationToken ct) => Task.FromResult(true);
     }

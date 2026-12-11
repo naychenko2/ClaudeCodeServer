@@ -91,6 +91,24 @@ vi.mock('../../lib/api', () => ({
   },
 }));
 
+// URL-тесты перебоя (F1a): настоящий sessionsApi строит путь сам, а request из
+// lib/offline за stub'ан — путь ловится как есть. importOriginal сохраняет OfflineError
+// и readStoredUserId для остальной обвязки (defaultPersona); сам request в этих тестах
+// не зовётся: api-слой хука замоканный выше.
+const { preemptUrlCalls } = vi.hoisted(() => ({
+  preemptUrlCalls: [] as Array<{ url: string; options?: Record<string, unknown> }>,
+}));
+vi.mock('../../lib/offline', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../lib/offline')>();
+  return {
+    ...actual,
+    request: (url: string, options?: Record<string, unknown>) => {
+      preemptUrlCalls.push({ url, options });
+      return Promise.resolve(undefined);
+    },
+  };
+});
+
 vi.mock('../../lib/signalr', () => ({
   joinSession: (sid: string) => m.joinSession(sid),
   joinProject: vi.fn(async () => { }),
@@ -109,6 +127,8 @@ vi.mock('../../lib/signalr', () => ({
 }));
 
 const { useSession, waitDiag, warmSession, __test } = await import('../useSession');
+// Настоящий api-слой сессий — для URL-тестов перебоя (request у него stub'ан выше)
+const { sessionsApi } = await import('../../features/sessions/api');
 const { toolLiveness } = await import('../../lib/toolTiming');
 const { normalizeHistory, initialChatState } = await import('../../lib/chatReducer');
 // Стор «я» (lib/defaultPersona) — настоящий: выбор ручки истории (К9a) читает getMeSnapshot
@@ -732,6 +752,19 @@ describe('useSession: прерывание хода ради очереди', ()
     expect(m.preemptForPending).toHaveBeenLastCalledWith(sid, undefined);
 
     chat.unmount();
+  });
+
+  // URL-тесты на настоящем api-слое (request stub'ан): путь строит сам sessionsApi
+  it('messageId доходит до URL; без messageId — URL прежний', async () => {
+    preemptUrlCalls.length = 0;
+    // request() получает путь без BASE ('/api' он дописывает сам) — id экранируется
+    await sessionsApi.sessions.preemptForPending('s 1');
+    expect(preemptUrlCalls[0].url).toBe('/sessions/s%201/pending/preempt');
+    expect(preemptUrlCalls[0].options).toMatchObject({ method: 'POST' });
+
+    await sessionsApi.sessions.preemptForPending('s1', 'msg/1');
+    expect(preemptUrlCalls[1].url).toBe('/sessions/s1/pending/preempt?messageId=msg%2F1');
+    expect(preemptUrlCalls[1].options).toMatchObject({ method: 'POST' });
   });
 });
 

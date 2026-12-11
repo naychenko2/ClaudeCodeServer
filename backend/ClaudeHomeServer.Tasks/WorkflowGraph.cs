@@ -109,6 +109,37 @@ public static class WorkflowGraph
         return route;
     }
 
+    // Оверрайды гейтов человека (F-A2-back, ADR-045 §2): правит КОПИИ этапов после Resolve
+    // (Resolve возвращает новый список — шаблон и стор шаблонов не трогаются) и возвращает текст
+    // отказа или null. Правила: ключ — id этапа, который есть в построенном маршруте (снятый в
+    // skipped или чужой → ошибка); роль только interview|plan|design (WorkflowRules.GatesRoles);
+    // замок S-AP: Approval=true и явный Show=false → ошибка; Approval=true без Show → пишется
+    // Show=true; значение без обоих полей — no-op. gates = null — no-op. Пустой ключ и null-значение
+    // — ошибка, а не исключение: отказ ручки confirm обязан быть 400, не 500.
+    public static string? ApplyGates(IReadOnlyList<RouteStage> stages,
+        IReadOnlyDictionary<string, StageGateOverride>? gates)
+    {
+        if (gates is null) return null;
+        foreach (var (id, gate) in gates)
+        {
+            if (string.IsNullOrWhiteSpace(id))
+                return "id этапа не может быть пустым.";
+            var stage = stages.FirstOrDefault(s => s.Id == id);
+            if (stage is null)
+                return $"этап «{id}» не найден в маршруте.";
+            if (!WorkflowRules.GatesRoles.Contains(stage.Role))
+                return $"Show/Approval задаются только у этапов interview|plan|design: у «{id}» роль «{stage.Role}».";
+            if (gate is null)
+                return $"значение гейтов этапа «{id}» пустое.";
+            if (gate.Approval == true && gate.Show == false)
+                return $"этап «{id}»: Approval=true требует Show=true.";
+            if (gate.Approval == true) stage.Show = true;
+            stage.Show = gate.Show ?? stage.Show;
+            stage.Approval = gate.Approval ?? stage.Approval;
+        }
+        return null;
+    }
+
     // Не-последние этапы, на которые никто не ссылается: «висящие ветки». Пусто — единый сток.
     public static List<string> DanglingIds(IReadOnlyList<RouteStage> route)
     {

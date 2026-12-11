@@ -1366,8 +1366,19 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // Ручное подтверждение отчёта не создаёт никогда: о своём выборе человеку сообщает его собственный
     // вызов, а не карточка.
     public TaskItem? ConfirmWorkflow(string epicId, FeatureWorkflow workflow, bool onlyIfUnconfirmed = false,
-        string? source = null)
+        string? source = null) =>
+        ConfirmWorkflow(epicId, workflow, onlyIfUnconfirmed, source, false, out _);
+
+    // F-A2-back (ADR-045 §2): requireUnconfirmed — гейты человека (Show/Approval) меняются только
+    // ДО подтверждения маршрута. Проверка «маршрут уже есть» делается ВНУТРИ замка, а не чтением
+    // эпика в контроллере до записи: иначе автоподтверждение между проверкой и записью затёрлось бы
+    // гейтами человека. Отказ отличим от «эпик не найден» по alreadyConfirmed. НЕ переиспользует
+    // onlyIfUnconfirmed: от него зависят autoConfirmOn и сборка отчёта автоподтверждения — ручное
+    // подтверждение отчёта не должно строить.
+    public TaskItem? ConfirmWorkflow(string epicId, FeatureWorkflow workflow, bool onlyIfUnconfirmed,
+        string? source, bool requireUnconfirmed, out bool alreadyConfirmed)
     {
+        alreadyConfirmed = false;
         var epic = GetById(epicId);
         if (epic is null || epic.Role != TaskRoles.Feature) return null;
         if (source is not null && !WorkflowConfirmationSources.All.Contains(source)) return null;
@@ -1377,7 +1388,8 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         FeatureWorkflowReport? report = null;
         lock (_workflowLock)
         {
-            if (onlyIfUnconfirmed && epic.Workflow is not null) return null;
+            if (onlyIfUnconfirmed && epic.Workflow is not null) { alreadyConfirmed = true; return null; }
+            if (requireUnconfirmed && epic.Workflow is not null) { alreadyConfirmed = true; return null; }
             ConfirmWorkflowInterleaveHook?.Invoke();
             if (source is not null)
             {

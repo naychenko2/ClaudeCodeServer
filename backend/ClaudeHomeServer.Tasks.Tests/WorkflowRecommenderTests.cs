@@ -519,6 +519,27 @@ public class WorkflowRecommenderTests : IDisposable
         result.NeedsHuman.Should().BeFalse("недопустимая причина не меняет явный false");
     }
 
+    // F-A2-back (ADR-045 §2): авто-путь рекомендателя гейтов не несёт — FeatureWorkflow.Gates
+    // остаётся null. Гейты человека пишет только REST confirm с телом gates.
+    [Fact]
+    public void TryAutoConfirm_БезГейтов_GatesОстаётсяNull()
+    {
+        var tpl = Template();
+        var epic = Epic();
+
+        var written = MakeService(new StubRunner()).TryAutoConfirm(epic.Id, new WorkflowProposal
+        {
+            TemplateId = tpl.Id, Scope = "global", NeedsHuman = false, DoubtReason = null,
+        });
+
+        written.Should().NotBeNull();
+        var wf = _tasks.GetById(epic.Id)!.Workflow!;
+        wf.Gates.Should().BeNull("рекомендатель гейтов не несёт");
+        // Show/Approval этапов — значения шаблона: автовыбор оверрайдов не вносит
+        wf.Stages.Select(s => (s.Id, s.Show, s.Approval)).Should().Equal(
+            WorkflowGraph.Resolve(tpl, []).Select(s => (s.Id, s.Show, s.Approval)));
+    }
+
     // M2 (c4): старый JSON FeatureWorkflow без поля autoConfirmed читается как false —
     // те же опции чтения, что у стора задач (TaskManager.Load), миграции нет
     [Fact]

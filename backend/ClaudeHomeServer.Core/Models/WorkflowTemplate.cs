@@ -202,6 +202,12 @@ public static class WorkflowConfirmationSources
     };
 }
 
+// Оверрайд гейтов этапа человеком (F-A2-back, ADR-045 §2): Show/Approval этапов
+// interview|plan|design правятся в диалоге подтверждения маршрута и замораживаются в RouteStage.
+// Ключ — id этапа построенного маршрута; значение — что выставил человек (null — не менял).
+// Executor не перекрывается. Правила и ошибки — WorkflowGraph.ApplyGates (вертикаль Tasks).
+public record StageGateOverride(bool? Show, bool? Approval);
+
 // Подтверждённый человеком маршрут эпика (TaskItem.Workflow, разрез §1, инвариант И7): единственный
 // писатель — TaskManager.ConfirmWorkflow. Состав маршрута правкой шаблона не меняется.
 public class FeatureWorkflow
@@ -231,6 +237,13 @@ public class FeatureWorkflow
     // «шаблон изменился» не отдаётся, пока версия шаблона не вырастет выше этого значения.
     // Пишет только TaskManager.KeepWorkflowVersion; новое подтверждение поле сбрасывает.
     public int? DismissedUpdateVersion { get; set; }
+    // F-A2-back (ADR-045 §2): оверрайды гейтов человека из диалога подтверждения маршрута.
+    // Применены к копиям этапов (WorkflowGraph.ApplyGates) и хранятся рядом с маршрутом, чтобы
+    // обновлением «до vN» наследовались — так же, как Skipped (B03). Только применённые оверрайды;
+    // null — оверрайдов не было. Аддитивное nullable-поле: WhenWritingNull — формат старых записей
+    // и бэкапа не меняется, BackupSchema.Version не растёт (образец — ConfirmationSource выше).
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, StageGateOverride>? Gates { get; set; }
 }
 
 // Этап подтверждённого маршрута (разрез 2 §1.2): After — уже после обхода снятых этапов.

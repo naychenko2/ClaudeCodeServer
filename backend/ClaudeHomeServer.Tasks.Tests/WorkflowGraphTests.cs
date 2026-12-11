@@ -379,4 +379,153 @@ public class WorkflowGraphTests
 
         WorkflowGraph.DanglingIds(route).Should().Equal("step");
     }
+
+    // ─── ApplyGates (F-A2-back, ADR-045 §2) ─────────────────────────────────────────────
+
+    // Интерактивные роли (WorkflowRules.GatesRoles): interview, plan, design. cut и step —
+    // не-интерактивные: на них гейты задавать нельзя.
+    private static WorkflowTemplate GatesTemplate() => new()
+    {
+        Name = "гейты",
+        Stages =
+        [
+            S(TaskRoles.Interview),
+            S(TaskRoles.Cut),
+            S(TaskRoles.Design, presence: WorkflowStagePresence.Optional),
+            S(TaskRoles.Plan, after: ["design"]),
+            S(TaskRoles.Step, "step-back", ["plan"], lane: "back"),
+        ],
+    };
+
+    [Fact]
+    public void ApplyGates_NullГейты_NoOp()
+    {
+        var route = WorkflowGraph.Resolve(GatesTemplate(), []);
+
+        WorkflowGraph.ApplyGates(route, null).Should().BeNull();
+        route.Should().AllSatisfy(s =>
+        {
+            s.Show.Should().BeNull();
+            s.Approval.Should().BeNull();
+        });
+    }
+
+    [Fact]
+    public void ApplyGates_ПравитКопииМаршрута_ШаблонНеМутируется()
+    {
+        var template = GatesTemplate();
+        var route = WorkflowGraph.Resolve(template, []);
+
+        WorkflowGraph.ApplyGates(route, new Dictionary<string, StageGateOverride>
+        {
+            ["plan"] = new(false, null),
+            ["design"] = new(null, true),
+        }).Should().BeNull();
+
+        route.Single(s => s.Id == "plan").Show.Should().BeFalse();
+        route.Single(s => s.Id == "plan").Approval.Should().BeNull();
+        route.Single(s => s.Id == "design").Show.Should().BeTrue("Approval=true требует Show=true");
+        route.Single(s => s.Id == "design").Approval.Should().BeTrue();
+        // Шаблон и стор шаблонов не трогаются: Resolve вернул новый список
+        template.Stages.Single(s => s.Role == TaskRoles.Plan).Show.Should().BeNull();
+        template.Stages.Single(s => s.Role == TaskRoles.Design).Approval.Should().BeNull();
+    }
+
+    [Fact]
+    public void ApplyGates_ApprovalБезShow_ПишетсяShow_ПустоеЗначение_NoOp()
+    {
+        var route = WorkflowGraph.Resolve(GatesTemplate(), []);
+
+        WorkflowGraph.ApplyGates(route, new Dictionary<string, StageGateOverride>
+        {
+            ["plan"] = new(null, true),
+            ["interview"] = new(null, null),
+        }).Should().BeNull();
+
+        route.Single(s => s.Id == "plan").Show.Should().BeTrue();
+        route.Single(s => s.Id == "plan").Approval.Should().BeTrue();
+        route.Single(s => s.Id == "interview").Show.Should().BeNull("значение без обоих полей — no-op");
+        route.Single(s => s.Id == "interview").Approval.Should().BeNull();
+    }
+
+    [Fact]
+    public void ApplyGates_ShowБезApproval_Разрешён()
+    {
+        var route = WorkflowGraph.Resolve(GatesTemplate(), []);
+
+        WorkflowGraph.ApplyGates(route, new Dictionary<string, StageGateOverride>
+        {
+            ["plan"] = new(false, null),
+        }).Should().BeNull();
+
+        route.Single(s => s.Id == "plan").Show.Should().BeFalse();
+        route.Single(s => s.Id == "plan").Approval.Should().BeNull();
+    }
+
+    [Fact]
+    public void ApplyGates_СнятыйИлиЧужойЭтап_Ошибка()
+    {
+        var route = WorkflowGraph.Resolve(GatesTemplate(), ["design"]);
+
+        WorkflowGraph.ApplyGates(route, new Dictionary<string, StageGateOverride>
+        {
+            ["design"] = new(null, true),
+        }).Should().NotBeNull("снятый в skipped этап в маршруте не лежит");
+        WorkflowGraph.ApplyGates(route, new Dictionary<string, StageGateOverride>
+        {
+            ["no-such-stage"] = new(false, null),
+        }).Should().NotBeNull();
+    }
+
+    [Fact]
+    public void ApplyGates_НеИнтерактивнаяРоль_Ошибка()
+    {
+        var route = WorkflowGraph.Resolve(GatesTemplate(), []);
+
+        WorkflowGraph.ApplyGates(route, new Dictionary<string, StageGateOverride>
+        {
+            ["cut"] = new(false, null),
+            ["step-back"] = new(null, true),
+        }).Should().NotBeNull("гейты — только interview|plan|design");
+        route.Should().AllSatisfy(s => s.Show.Should().BeNull("отказ — до правок"));
+    }
+
+    [Fact]
+    public void ApplyGates_ApprovalИЯвныйShowFalse_ЗамокОшибка()
+    {
+        var route = WorkflowGraph.Resolve(GatesTemplate(), []);
+
+        WorkflowGraph.ApplyGates(route, new Dictionary<string, StageGateOverride>
+        {
+            ["plan"] = new(false, true),
+        }).Should().NotBeNull("S-AP: Approval=true требует Show=true");
+        route.Single(s => s.Id == "plan").Show.Should().BeNull("отказ — до правок");
+    }
+
+    [Fact]
+    public void ApplyGates_ПустойКлючИлиNullЗначение_ОшибкаБезИсключения()
+    {
+        var route = WorkflowGraph.Resolve(GatesTemplate(), []);
+
+        WorkflowGraph.ApplyGates(route, new Dictionary<string, StageGateOverride> { [""] = new(false, null) })
+            .Should().NotBeNull();
+        WorkflowGraph.ApplyGates(route, new Dictionary<string, StageGateOverride> { ["plan"] = null! })
+            .Should().NotBeNull();
+    }
+
+    [Fact]
+    public void ApplyGates_ApprovalTrue_ЯвныйПризнакSAP()
+    {
+        var route = WorkflowGraph.Resolve(GatesTemplate(), []);
+
+        WorkflowGraph.ApplyGates(route, new Dictionary<string, StageGateOverride>
+        {
+            ["plan"] = new(null, true),
+        }).Should().BeNull();
+
+        // Оверрайд approval=true даёт тот же явный признак S-AP (правило добавочного плана),
+        // что Approval=true в шаблоне: IsApprovalExplicit читает сырое поле RouteStage
+        StageGates.IsApprovalExplicit(route.Single(s => s.Id == "plan")).Should().BeTrue();
+        StageGates.IsApprovalExplicit(route.Single(s => s.Id == "design")).Should().BeFalse("нет оверрайда — нет явного признака");
+    }
 }

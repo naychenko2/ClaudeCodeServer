@@ -629,6 +629,12 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
         if (myQueuePositions.Count > 0)
             queueAhead = myQueuePositions.Min() - 1;
 
+        // gatewayAhead (М2б): из задач, стоящих перед первой своей, — сколько поставлены
+        // площадкой (ComfyJobRow.Gateway). Своих в очереди нет (queueAhead null) → 0
+        int gatewayAhead = queueAhead is { } ahead && ahead > 0
+            ? snap.Queue.Take(ahead).Count(r => r.Gateway)
+            : 0;
+
         // running: админ — все; не-админ — только свои, не Foreign.
         var running = snap.Running
             .Where(r => isAdmin || (r.OwnerId == myId && r.Foreign is null))
@@ -676,6 +682,7 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
             Scope = isAdmin ? "all" : "self",
             Gateway = GatewayMode,
             QueueAhead = queueAhead,
+            GatewayAhead = gatewayAhead,
             Comfy = new MediaComfyDto
             {
                 Status = snap.Status,
@@ -1111,6 +1118,10 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
         // «Перед вами N»: сколько задач в ПОЛНОЙ очереди стоит перед первой своей поставленной
         // в очередь задачей (позиция — до фильтра); нет своих в очереди → null.
         public int? QueueAhead { get; init; }
+
+        // «Площадка впереди» (М2б): сколько из задач, стоящих перед первой своей, поставлены
+        // медиа-шлюзом. Число, без деталей; своих в очереди нет → 0.
+        public int GatewayAhead { get; init; }
 
         public MediaComfyDto Comfy { get; init; } = new();
 

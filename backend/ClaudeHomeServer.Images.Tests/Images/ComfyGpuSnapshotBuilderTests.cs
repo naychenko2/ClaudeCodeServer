@@ -48,7 +48,7 @@ public class ComfyGpuSnapshotBuilderTests
         }
     }
 
-    private sealed record Harness(QueueFake Fake, ComfyQueueMonitor Monitor, ComfyGpuSnapshotBuilder Builder);
+    private sealed record Harness(QueueFake Fake, ComfyPromptLedger Ledger, ComfyQueueMonitor Monitor, ComfyGpuSnapshotBuilder Builder);
 
     private static Harness Build()
     {
@@ -61,7 +61,7 @@ public class ComfyGpuSnapshotBuilderTests
         var ledger = new ComfyPromptLedger();
         var client = new ComfyClient(new FakeComfyFactory(fake), config);
         var monitor = new ComfyQueueMonitor(client, ledger, config, NullLogger<ComfyQueueMonitor>.Instance);
-        return new Harness(fake, monitor, new ComfyGpuSnapshotBuilder(monitor, ledger, null, NullLogger<ComfyGpuSnapshotBuilder>.Instance));
+        return new Harness(fake, ledger, monitor, new ComfyGpuSnapshotBuilder(monitor, ledger, null, NullLogger<ComfyGpuSnapshotBuilder>.Instance));
     }
 
     [Fact]
@@ -166,6 +166,45 @@ public class ComfyGpuSnapshotBuilderTests
         var gpu = h.Builder.Build("my-task", position);
         gpu.Should().NotBeNull();
         gpu!.Running.Should().BeFalse("задача не в queue_running снимка → Running=false, не ложный «идёт»");
+    }
+
+    // М2б: GPU держит шлюзовой прогон (Origin.Source = media-gateway) → busy.Gateway=true.
+    // Мутация: всегда false — тест краснеет.
+    [Fact]
+    public async Task Busy_GatewayTrue_KogdaGPUderzhitShlyuzovoyProgon()
+    {
+        var h = Build();
+        h.Ledger.Register("r1",
+            new LocalJobOrigin("gw:inst-1", null, "image", "generate", Heavy: true,
+                Source: LocalJobOrigin.SourceMediaGateway),
+            60);
+        h.Fake.Running.Add("r1");
+        h.Fake.Pending.Add("w1");
+        await h.Monitor.TickAsync(CancellationToken.None);
+
+        var gpu = h.Builder.Build("w1", 1);
+
+        gpu.Should().NotBeNull();
+        gpu!.Busy.Should().NotBeNull("тяжёлый прогон впереди — Busy заполнен");
+        gpu.Busy!.Gateway.Should().BeTrue("GPU держит шлюзовой прогон");
+    }
+
+    // М2б: GPU держит наш прогон (local-media) → busy.Gateway=false
+    [Fact]
+    public async Task Busy_GatewayFalse_KogdaGPUderzhitNashProgon()
+    {
+        var h = Build();
+        h.Ledger.Register("r1",
+            new LocalJobOrigin("owner-a", "sess-a", "image", "generate_image", Heavy: true),
+            60);
+        h.Fake.Running.Add("r1");
+        h.Fake.Pending.Add("w1");
+        await h.Monitor.TickAsync(CancellationToken.None);
+
+        var gpu = h.Builder.Build("w1", 1);
+
+        gpu!.Busy.Should().NotBeNull();
+        gpu.Busy!.Gateway.Should().BeFalse("наш прогон — не площадка");
     }
 
     // Ревью Глеба (minor): билдер вызывается из catch (ComfyException) адаптеров; если бросит,

@@ -220,8 +220,15 @@ public sealed class ComfyStats(
             EtaSeconds: eta,
             RemainingSeconds: remaining,
             StartInSeconds: startIn,
-            StartedAt: LedgerStartedAt(item.PromptId));
+            StartedAt: LedgerStartedAt(item.PromptId),
+            // М2б: метка «площадка» — только булево, без ключа/имени установки/промпта
+            Gateway: IsGatewayRun(item.PromptId));
     }
+
+    // Прогон площадки (М2б): в реестре у прогона Origin.Source = media-gateway. Чужие
+    // (в реестра нет) — false
+    private bool IsGatewayRun(string promptId) =>
+        ledger.TryGet(promptId, out var record) && record?.Origin?.Source == LocalJobOrigin.SourceMediaGateway;
 
     // Метаданные прогона по prompt_id: реестр (origin) → стор (fallback) → null
     // Возвращает (kind, op, heavy, ownerId, sessionId, eta)

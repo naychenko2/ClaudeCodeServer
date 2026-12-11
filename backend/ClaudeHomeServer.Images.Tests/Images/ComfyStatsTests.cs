@@ -357,6 +357,27 @@ public class ComfyStatsTests
         ext.Kind.Should().Be("other");
     }
 
+    // ─── М2б: метка «площадка» в строках прогона ───────────────────────────────────────────
+
+    // Строка с Origin.Source = media-gateway → Gateway=true; с local-media → false.
+    // Мутация: всегда false (или всегда true) — тест краснеет.
+    [Fact]
+    public async Task Gateway_FlagPoOriginSource()
+    {
+        var h = Build(maxQueue: 4);
+        Enqueue(h, "job-gw",
+            new LocalJobOrigin("gw:inst-1", null, "image", "generate", Heavy: false,
+                Source: LocalJobOrigin.SourceMediaGateway),
+            30, heavy: false, storeOp: "generate_image");
+        Enqueue(h, "job-local", OriginA(), 30, heavy: false, storeOp: "generate_image");
+        await h.Monitor.TickAsync(CancellationToken.None);
+
+        var snap = await h.Stats.GetMediaAsync(CancellationToken.None);
+        snap!.Running.Should().HaveCount(2);
+        snap.Running.Single(r => r.OwnerId == "gw:inst-1").Gateway.Should().BeTrue("прогон шлюза");
+        snap.Running.Single(r => r.OwnerId == OwnerA).Gateway.Should().BeFalse("наш прогон");
+    }
+
     // ─── LastHour: завершённые за последний час ─────────────────────────────────────────────
 
     [Fact]

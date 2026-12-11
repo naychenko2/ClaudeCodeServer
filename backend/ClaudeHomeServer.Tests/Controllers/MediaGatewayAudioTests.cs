@@ -337,9 +337,16 @@ public class MediaGatewayAudioTests : IClassFixture<MediaGatewayAudioTests.Hosts
         submit.EnsureSuccessStatusCode();
         var id = (await submit.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
 
+        // Потолок считается по сумме файлов, а не по каждому: два стема по половине лимита
+        // плюс байт вместе перебирают 64 МиБ, хотя каждый по отдельности проходит.
+        // Мутация Sum → Max оставит тест зелёным на одном файле и покраснеет здесь.
+        var half = MediaGatewayProtocol.MaxResultBytes / 2 + 1;
         _factory.Audio.PollState = LocalAudioState.Completed;
         _factory.Audio.Files =
-            [new LocalAudioFile(LocalAudioRoles.Main, new byte[MediaGatewayProtocol.MaxResultBytes + 1], "audio/mpeg", ".mp3")];
+        [
+            new LocalAudioFile(LocalAudioRoles.Stem("vocals"), new byte[half], "audio/mpeg", ".mp3"),
+            new LocalAudioFile(LocalAudioRoles.Stem("no_vocals"), new byte[half], "audio/mpeg", ".mp3"),
+        ];
 
         var response = await client.GetAsync($"/api/media-gw/v1/audio/jobs/{id}/result");
         response.StatusCode.Should().Be(HttpStatusCode.BadGateway, "слишком тяжёлый результат — отказ шлюза, не 500");

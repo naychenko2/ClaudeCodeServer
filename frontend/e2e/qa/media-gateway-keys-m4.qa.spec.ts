@@ -1,6 +1,6 @@
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
-import { api, collectConsoleErrors, login, seed, type Api } from './helpers';
+import { api, collectConsoleErrors, seed, type Api } from './helpers';
 
 // M4-QA: живая проверка фронта М2ф на общей сборке master (форма ответа бэка
 // { installations, stand } вместо массива). Проверяем два места:

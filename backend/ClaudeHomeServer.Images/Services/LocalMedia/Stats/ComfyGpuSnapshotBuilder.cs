@@ -117,14 +117,14 @@ public sealed class ComfyGpuSnapshotBuilder(
             remaining = Math.Max(0, (int)(me - elapsed));
         }
 
-        // Busy: чужая или тяжёлая задача впереди — только агрегат (kind/heavy/остаток)
+        // Busy: чужая или тяжёлая задача впереди — только агрегат (kind/heavy/остаток/метка площадки)
         LocalGpuBusy? busy = null;
         if (position is > 0 && snap.Running.Count > 0)
         {
             var blocker = snap.Running[0];
-            var (kind, heavy, rem) = ResolveBusy(blocker.PromptId);
+            var (kind, heavy, rem, gateway) = ResolveBusy(blocker.PromptId);
             if (heavy || IsForeign(blocker.PromptId))
-                busy = new LocalGpuBusy(kind, heavy, rem);
+                busy = new LocalGpuBusy(kind, heavy, rem, gateway);
         }
 
         // DownSince — unix-мс (long), как все времена фичи: внутренний снимок монитора держит
@@ -142,18 +142,21 @@ public sealed class ComfyGpuSnapshotBuilder(
 
     private int? ResolveEta(string promptId) => ResolveEtaAndStart(promptId).Eta;
 
-    // Агрегат «кто держит GPU»: kind, heavy, остаток. Без ownerId/sessionId/prompt/slug
-    private (string Kind, bool Heavy, int? Remaining) ResolveBusy(string promptId)
+    // Агрегат «кто держит GPU»: kind, heavy, остаток, метка площадки (М2б). Без
+    // ownerId/sessionId/prompt/slug — наружу только булево
+    private (string Kind, bool Heavy, int? Remaining, bool Gateway) ResolveBusy(string promptId)
     {
         if (ledger?.TryGet(promptId, out var rec) is true && rec is not null)
         {
             var origin = rec.Origin;
             var kind = origin?.Kind ?? "other";
             var heavy = origin?.Heavy ?? false;
+            // М2б: держащий GPU прогон поставлен медиа-шлюзом — метка для карточки «GPU занят»
+            var gateway = origin?.Source == LocalJobOrigin.SourceMediaGateway;
             int? rem = null;
             if (rec.EtaSeconds is { } eta && rec.StartedAt is { } st)
                 rem = Math.Max(0, (int)(eta - (TimeProvider.System.GetUtcNow() - st).TotalSeconds));
-            return (kind, heavy, rem);
+            return (kind, heavy, rem, gateway);
         }
         // Чужой (нет в реестре): kind из классификации монитора
         var snap = monitor?.Snapshot;
@@ -163,10 +166,10 @@ public sealed class ComfyGpuSnapshotBuilder(
             if (foreign is not null)
             {
                 var kind = foreign.Kind == ComfyForeignKind.Transcription ? "audio" : "other";
-                return (kind, false, null);
+                return (kind, false, null, false);
             }
         }
-        return ("other", false, null);
+        return ("other", false, null, false);
     }
 
     // Чужой ли прогон: есть в Foreign-списке монитора

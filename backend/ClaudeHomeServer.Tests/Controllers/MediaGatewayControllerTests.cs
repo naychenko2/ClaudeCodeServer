@@ -565,8 +565,9 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         bad.StatusCode.Should().Be(HttpStatusCode.BadRequest);
 
         // Набор остался прежним: неизвестный тип не сохранился частично
+        // (М2б: ответ списка — {installations, stand})
         var list = await admin.GetFromJsonAsync<JsonElement>("/api/admin/media-gateway/installations");
-        list.EnumerateArray().Single(i => i.GetProperty("id").GetString() == installId)
+        list.GetProperty("installations").EnumerateArray().Single(i => i.GetProperty("id").GetString() == installId)
             .GetProperty("limits").GetProperty("allowedKinds").EnumerateArray()
             .Select(k => k.GetString()).Should().Equal("image");
     }
@@ -595,8 +596,9 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
         // B: одна задача в очереди — её счётчики не смешиваются со счётчиками A
         (await clientB.PostAsync("/api/media-gw/v1/jobs", body())).EnsureSuccessStatusCode();
 
+        // М2б: ответ списка — {installations, stand}
         var list = await admin.GetFromJsonAsync<JsonElement>("/api/admin/media-gateway/installations");
-        var itemA = list.EnumerateArray().Single(i => i.GetProperty("id").GetString() == idA);
+        var itemA = list.GetProperty("installations").EnumerateArray().Single(i => i.GetProperty("id").GetString() == idA);
         var usageA = itemA.GetProperty("usage");
         usageA.GetProperty("totalRuns").GetInt32().Should().Be(2);
         usageA.GetProperty("runsLast24Hours").GetInt32().Should().Be(2);
@@ -606,7 +608,7 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
             "у завершённой задачи длительность известна");
         usageA.GetProperty("lastUsedAt").ValueKind.Should().NotBe(JsonValueKind.Null);
 
-        var itemB = list.EnumerateArray().Single(i => i.GetProperty("id").GetString() == idB);
+        var itemB = list.GetProperty("installations").EnumerateArray().Single(i => i.GetProperty("id").GetString() == idB);
         itemB.GetProperty("usage").GetProperty("totalRuns").GetInt32().Should().Be(1,
             "статистика считается по инсталляции, а не по всем ключам сразу");
         itemB.GetProperty("limits").GetProperty("allowedKinds").EnumerateArray()

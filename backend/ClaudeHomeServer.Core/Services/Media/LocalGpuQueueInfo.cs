@@ -7,7 +7,8 @@ namespace ClaudeHomeServer.Services.Media;
 public sealed record LocalGpuSteps(int Step, int Total, int? Stage);
 
 // Кто сейчас держит GPU: вид прогона (Kind), тяжёлый ли (Heavy), оценка оставшегося времени.
-public sealed record LocalGpuBusy(string Kind, bool Heavy, int? RemainingSeconds);
+// Gateway (М2б) — прогон поставлен медиа-шлюзом площадки; только булево, без ключа и имени.
+public sealed record LocalGpuBusy(string Kind, bool Heavy, int? RemainingSeconds, bool Gateway = false);
 
 // Снимок очереди GPU: сколько прогонов впереди (Ahead), когда стартует этот (StartInSeconds),
 // прогресс (Steps/Percent/PercentExact), остаток (RemainingSeconds), кто сейчас занят (Busy),

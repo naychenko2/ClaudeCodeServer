@@ -30,15 +30,20 @@ public class MediaGatewayAdminController(InstallationStore store, MediaGatewayUs
         int? MaxRequestsPerMinute, int? MaxConcurrentRequests, IReadOnlyList<string>? AllowedKinds);
 
     // Список с статистикой по каждому ключу (§Д2): счётчики из журнала истории медиа.
-    // Один проход по журналу на всю выдачу; секретов в ответе нет (только хеш на диске)
+    // Один проход по журналу на всю выдачу; секретов в ответе нет (только хеш на диске).
+    // М2б: вместе со списком — stand, нагрузка стенда за сутки (только измерение, без лимитов)
     [HttpGet("installations")]
     public IActionResult List()
     {
         var installations = store.Snapshot();
         var usageById = usage.DescribeAll(installations.Select(i => i.Id));
-        return Ok(installations
-            .Select(i => Describe(i, usageById.GetValueOrDefault(i.Id) ?? MediaGatewayUsage.Empty))
-            .ToList());
+        return Ok(new
+        {
+            installations = installations
+                .Select(i => Describe(i, usageById.GetValueOrDefault(i.Id) ?? MediaGatewayUsage.Empty))
+                .ToList(),
+            stand = usage.DescribeStand(),
+        });
     }
 
     [HttpPost("installations")]
@@ -136,6 +141,8 @@ public class MediaGatewayAdminController(InstallationStore store, MediaGatewayUs
             runsLast24Hours = usage.RunsLast24Hours,
             runsByKind = usage.RunsByKind,
             runsLast24HoursByKind = usage.RunsLast24HoursByKind,
+            // М2б: GPU-секунды прогонов ключа за 24 ч по виду
+            gpuSecondsLast24HoursByKind = usage.GpuSecondsLast24HoursByKind,
             averageRunSeconds = usage.AverageRunSeconds,
             lastUsedAt = usage.LastUsedAt,
         },

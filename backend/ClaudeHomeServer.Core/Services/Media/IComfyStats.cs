@@ -51,6 +51,8 @@ public sealed record ComfyGpuInfo(
 
 // Строка прогона ComfyUI (идущий или в очереди). Foreign — чужой источник
 // (instance | transcription | external). OwnerId внутренний, обезличивается Main'ом.
+// Gateway (М2б) — прогон поставлен медиа-шлюзом площадки (Origin.Source = media-gateway):
+// только булево, ни ключа, ни имени установки, ни промпта.
 public sealed record ComfyJobRow(
     string Kind,
     string Op,
@@ -65,7 +67,8 @@ public sealed record ComfyJobRow(
     int? EtaSeconds,
     int? RemainingSeconds,
     int? StartInSeconds,
-    DateTimeOffset? StartedAt);
+    DateTimeOffset? StartedAt,
+    bool Gateway = false);
 
 // Завершённый за последний час прогон: Outcome — completed | failed | cancelled.
 public sealed record ComfyDoneRow(

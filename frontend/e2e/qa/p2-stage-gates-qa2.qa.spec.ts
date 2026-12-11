@@ -324,6 +324,11 @@ test('К4 · участник общего проекта: результат в
   }
   await page.screenshot({ path: `${SHOTS}/k4-qa2-participant-chat-1280.png`, fullPage: false });
 
+  // Ошибки консоли на странице чата участника: 403/404 допустимы (нет прав решать, часть
+  // данных закрыта), остальное — дефект.
+  const readerUnexpected = errors.filter(e => !/status of (403|404)/.test(e));
+  expect(readerUnexpected, 'ошибок консоли у участника нет (кроме ожидаемых 403/404)').toEqual([]);
+
   // Результат в карточке задачи: задача доступна и содержит итог.
   const taskRes = await request.get(`/api/tasks/${IDS.tasks.planB.id}`, { headers: { Authorization: `Bearer ${readerToken}` } });
   expect(taskRes.status(), 'карточка задачи участнику доступна').toBe(200);
@@ -378,6 +383,11 @@ test('К4 · участник общего проекта: результат в
   console.log('К4 · после решения владельца в UI состояние задачи:', decided.stageDecision?.state);
   expect(decided.stageDecision?.state, 'решение владельца записано').toBe('approved');
   await page.screenshot({ path: `${SHOTS}/k4-qa2-owner-plate-approved-1280.png`, fullPage: false });
+
+  // Ошибки консоли на странице фичи владельца: тот же фильтр 403/404, что и в финальной
+  // проверке этого теста (см. конец К4).
+  const ownerUnexpectedPlate = ownerErrors.filter(e => !/status of (403|404)/.test(e));
+  expect(ownerUnexpectedPlate, 'ошибок консоли на странице фичи владельца нет (кроме ожидаемых 403/404)').toEqual([]);
 
   const ownerErrors2 = await openApp(page, `/#/project/${IDS.projectB}/chat/${IDS.chatB.id}`, 1280, 'light');
   const ownerCard = page.locator('[data-testid="stage-result-card"]').filter({ hasText: 'План B' }).first();

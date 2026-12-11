@@ -3065,9 +3065,9 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         var now = DateTime.UtcNow;
         if (!CompletionCardCycle.IsRecoveryCandidate(task, now))
             return CompletionRecoveryResult.Skipped;
-        // Карточка и замок на месте — живой путь отработал цикл полностью, делать нечего.
-        if (task.CompletionDelivered)
-            return CompletionRecoveryResult.Duplicate;
+        // Решение по замку (CompletionDelivered) принято ПОСЛЕ попытки записи карточки (W1,
+        // доработка 6b5da341): ранний выход на флаге не восстанавливает карточку, когда замок
+        // стоял, а карточки в истории нет (окно W1 — например, история потеряна после записи).
 
         var executor = task.PersonaId is not null ? _personas.Get(task.PersonaId, task.OwnerId!) : null;
         // Адресат и причины гашения — тот же резолвер, что у живой доставки. Пересчитываются
@@ -3164,18 +3164,31 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             return CompletionRecoveryResult.Skipped;
         }
 
+        // W1: решение по замку — после записи. Added + замок ⇒ карточки в истории не было
+        // (замок стоял) — карточка записана сейчас, CAS не нужен, реакция по тем же условиям.
+        // Duplicate + замок ⇒ карточка на месте и замок занят — живой путь отработал цикл
+        // полностью, делать нечего. Duplicate + замок не стоял (W2) — карточка на месте,
+        // замок забирает CAS ниже (ветка не меняется).
+        var delivered = task.CompletionDelivered;
+        if (written == AppendStoredOnceResult.Duplicate && delivered)
+            return CompletionRecoveryResult.Duplicate;
+
         // CAS — замок «реакция не более одного раза», тот же, что у живого пути. persistNow:
         // флаг на диск ДО реакции — иначе после рестарта карточка уже есть (дедуп), а реакция
         // уйдёт повторно (окно W3). Проиграла — замок заняла живая доставка, реакция её.
-        bool claimed;
-        try { claimed = _tasks.TryMarkCompletionDelivered(task.Id, persistNow: true); }
-        catch (Exception ex)
-        {
-            _log.LogError(ex, "Сверка: замок доставки задачи {TaskId} не сохранён на диск — реакцию не отправляю", task.Id);
-            return CompletionRecoveryResult.Skipped;
-        }
+        // W1 CAS пропускает: замок уже занят (delivered).
+        bool claimed = delivered;
         if (!claimed)
-            return CompletionRecoveryResult.Duplicate;
+        {
+            try { claimed = _tasks.TryMarkCompletionDelivered(task.Id, persistNow: true); }
+            catch (Exception ex)
+            {
+                _log.LogError(ex, "Сверка: замок доставки задачи {TaskId} не сохранён на диск — реакцию не отправляю", task.Id);
+                return CompletionRecoveryResult.Skipped;
+            }
+            if (!claimed)
+                return CompletionRecoveryResult.Duplicate;
+        }
 
         // Решение по реакции (состояние перечитано: пауза/ожидание могли встать в окне записи).
         if (_tasks.FeatureIsPaused(task))

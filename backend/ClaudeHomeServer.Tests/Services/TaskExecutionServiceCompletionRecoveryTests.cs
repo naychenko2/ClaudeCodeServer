@@ -213,6 +213,31 @@ public class TaskExecutionServiceCompletionRecoveryTests : IDisposable
         (await CountAsync(parent.Id)).Should().Be((1, 1));
     }
 
+    // --- W1: замок стоит, карточки в истории нет (доработка 6b5da341) ---
+
+    // Окно W1: CompletionDelivered=true, а карточки в истории нет (история потеряна после
+    // записи). Сверка пишет карточку (CAS не нужен — замок уже занят), реакция по тем же
+    // условиям. Мутация «вернуть раний выход Duplicate при стоящем флаге» — этот тест
+    // красный (первый вызов вернёт Duplicate, карточки нет).
+    [Fact]
+    public async Task Сверка_СтоящийФлагКарточкиНет_КарточкаВосстанавливаетсяПовторДупликат()
+    {
+        var (task, parent, _) = await ArrangeRecoveryFeatureAsync();
+        // W1: живой путь занят замок, но карточка в историю не попала.
+        _tasks.GetById(task.Id)!.CompletionDelivered = true;
+
+        var result = await RecoverAsync(task);
+
+        result.Should().Be(CompletionRecoveryResult.Restored);
+        (await CountAsync(parent.Id)).Should().Be((1, 1),
+            "карточка восстановлена, реакция по тем же условиям");
+
+        // Повтор: карточка на месте и замок занят — Duplicate, без второй карточки и реакции.
+        var again = await RecoverAsync(_tasks.GetById(task.Id)!);
+        again.Should().Be(CompletionRecoveryResult.Duplicate);
+        (await CountAsync(parent.Id)).Should().Be((1, 1));
+    }
+
     // --- Гонка живой доставки (S1) и сверки по одной задаче ---
 
     // Барьер: сверка прошла входную проверку (карточки нет, замок свободен), дальше идёт

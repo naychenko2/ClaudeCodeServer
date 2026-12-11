@@ -733,6 +733,60 @@ public class TaskWorkflowControllerTests : IClassFixture<TaskWorkflowControllerT
         wf.Stages.Single(s => s.Id == "interview").Show.Should().BeTrue();
     }
 
+    // Доработка F-A2-back: наследуемый оверрайд не запечатывает НОВОЕ требование согласования.
+    // Частичный оверрайд человека show=false (v1, plan без согласования) наследуется в v2,
+    // где plan требует согласования: итоговая пара выравнивается — показ остаётся включённым
+    // (WorkflowGraph.ApplyGates валидирует итог наложения, а не переданные поля).
+    [Fact]
+    public async Task Confirm_НаследованиеShowFalseПослеОбновленияШаблона_СогласованиеОстаётсяВключенным()
+    {
+        // Свой шаблон: plan без согласования (v1)
+        var tpl = Templates.Save(new WorkflowTemplate
+        {
+            Name = "наследование-гейтов",
+            Stages =
+            [
+                new() { Role = TaskRoles.Interview, Show = true },
+                new() { Role = TaskRoles.Design, Presence = WorkflowStagePresence.Optional, Show = true },
+                new() { Role = TaskRoles.Plan, Show = true },
+            ],
+        }, WorkflowTemplateScope.Global);
+
+        var epic = Epic();
+        var first = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm", new
+        {
+            templateId = tpl.Id,
+            gates = new { plan = new { show = false } },
+        });
+        first.StatusCode.Should().Be(HttpStatusCode.OK);
+        Tasks.GetById(epic.Id)!.Workflow!.Stages.Single(s => s.Id == "plan").Show.Should().BeFalse();
+
+        // Правка шаблона (Version+1): plan теперь требует согласования
+        var edited = Templates.Save(new WorkflowTemplate
+        {
+            Id = tpl.Id,
+            Name = "наследование-гейтов",
+            Stages =
+            [
+                new() { Role = TaskRoles.Interview, Show = true },
+                new() { Role = TaskRoles.Design, Presence = WorkflowStagePresence.Optional, Show = true },
+                new() { Role = TaskRoles.Plan, Show = true, Approval = true },
+            ],
+        }, WorkflowTemplateScope.Global);
+        edited.Version.Should().Be(tpl.Version + 1);
+
+        // Обновление без gates: наследуемый show=false не запечатывает новое требование
+        var second = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm",
+            new { templateId = tpl.Id });
+        second.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var wf = Tasks.GetById(epic.Id)!.Workflow!;
+        wf.ConfirmedVersion.Should().Be(edited.Version);
+        wf.Gates!.Keys.Should().Equal("plan");
+        wf.Stages.Single(s => s.Id == "plan").Approval.Should().BeTrue("значение нового шаблона");
+        wf.Stages.Single(s => s.Id == "plan").Show.Should().BeTrue("Show=false не наследуется при Approval=true");
+    }
+
     // ─── подбор ────────────────────────────────────────────────────────────────────────
 
     [Fact]

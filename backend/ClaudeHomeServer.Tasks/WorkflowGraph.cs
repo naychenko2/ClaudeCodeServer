@@ -113,9 +113,13 @@ public static class WorkflowGraph
     // (Resolve возвращает новый список — шаблон и стор шаблонов не трогаются) и возвращает текст
     // отказа или null. Правила: ключ — id этапа, который есть в построенном маршруте (снятый в
     // skipped или чужой → ошибка); роль только interview|plan|design (WorkflowRules.GatesRoles);
-    // замок S-AP: Approval=true и явный Show=false → ошибка; Approval=true без Show → пишется
-    // Show=true; значение без обоих полей — no-op. gates = null — no-op. Пустой ключ и null-значение
-    // — ошибка, а не исключение: отказ ручки confirm обязан быть 400, не 500.
+    // замок S-AP: Approval=true и явный Show=false → ошибка (прямое противоречивое требование —
+    // отказ до правок, ручка отвечает 400); Approval=true без Show → пишется Show=true; значение
+    // без обоих полей — no-op. Итоговая пара после наложения валидируется: Show=false на этапе,
+    // требующем согласования (Approval=true шаблона или оверрайда), не допускается — показ
+    // остаётся включённым (наследование оверрайда после обновления шаблона). gates = null —
+    // no-op. Пустой ключ и null-значение — ошибка, а не исключение: отказ ручки confirm
+    // обязан быть 400, не 500.
     public static string? ApplyGates(IReadOnlyList<RouteStage> stages,
         IReadOnlyDictionary<string, StageGateOverride>? gates)
     {
@@ -131,11 +135,19 @@ public static class WorkflowGraph
                 return $"Show/Approval задаются только у этапов interview|plan|design: у «{id}» роль «{stage.Role}».";
             if (gate is null)
                 return $"значение гейтов этапа «{id}» пустое.";
+            // Прямое противоречивое требование — отказ до правок (ручка confirm отвечает 400).
             if (gate.Approval == true && gate.Show == false)
                 return $"этап «{id}»: Approval=true требует Show=true.";
             if (gate.Approval == true) stage.Show = true;
             stage.Show = gate.Show ?? stage.Show;
             stage.Approval = gate.Approval ?? stage.Approval;
+            // Проверка ИТОГОВОЙ пары (доработка F-A2-back): валидируется результат наложения,
+            // а не только переданные поля. Оверрайд Show=false, легший на этап, требующий
+            // согласования (Approval=true шаблона или оверрайда), не допускается: показ
+            // остаётся включённым — гейт согласования нельзя запечатать. Сюда попадают
+            // и явные гейты, и наследование оверрайда после обновления шаблона.
+            if (stage.Approval == true && stage.Show == false)
+                stage.Show = true;
         }
         return null;
     }

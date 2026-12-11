@@ -11,13 +11,15 @@ namespace ClaudeHomeServer.Services.ImageEditor;
 // Provider = null — ни одного доступного поставщика: экран «Рисование не настроено»
 public record ImageEditDefaultDto(string? Provider, string Model);
 
-// У пункта «Авто» есть Modes и нет Caps; у конкретной модели наоборот
+// У пункта «Авто» есть Modes и нет Caps; у конкретной модели наоборот.
+// ManualOnly — модель берётся только явным выбором: «Авто» и быстрые действия её сами не подставляют (null — обычная)
 public record ImageEditModelDto(
     string Id,
     string Label,
     IReadOnlyList<EditMode>? Modes,
     ImageEditCaps? Caps,
-    ImageEditPriceHint? PriceHint);
+    ImageEditPriceHint? PriceHint,
+    bool? ManualOnly = null);
 
 // Available: false — поставщик заведён, но сейчас не отвечает (локальная видеокарта лежит):
 // в списке он виден с пометкой «не отвечает», запуск на него даёт provider_unavailable

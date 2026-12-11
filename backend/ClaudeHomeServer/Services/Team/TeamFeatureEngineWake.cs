@@ -15,7 +15,6 @@ namespace ClaudeHomeServer.Services.Team;
 public sealed class TeamFeatureEngineWake(
     SessionManager sessions,
     TeamWaveService waves,
-    IConfiguration config,
     ILogger<TeamFeatureEngineWake> log) : IFeatureEngineWake
 {
     public async Task<FeatureWakeVerdict> WakeAsync(string ownerId, string featureId,

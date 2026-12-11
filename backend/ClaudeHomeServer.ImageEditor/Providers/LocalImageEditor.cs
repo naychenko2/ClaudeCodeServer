@@ -37,6 +37,8 @@ public sealed class LocalImageEditor(ILocalImageMedia? media, IMediaGpuYieldGate
     public const string MossImage = LocalImageModels.Moss;
     public const string QwenImage = LocalImageModels.Quality;
     public const string QwenImageTurbo = LocalImageModels.Turbo;
+    public const string IdeogramNf4 = LocalImageModels.IdeogramNf4;
+    public const string Ben3 = LocalImageModels.Ben3;
     public const string FaceDetailer = "face-detailer";
 
     // Потолок одного запуска с ожиданием очереди: четыре варианта правки ≈4 мин, плюс чужие прогоны
@@ -58,7 +60,9 @@ public sealed class LocalImageEditor(ILocalImageMedia? media, IMediaGpuYieldGate
     public string PriceUnit => ImageEditPriceUnits.Free;
     public bool Enabled => media?.Available == true;
     public bool Registered => media?.Configured == true;
-    public IReadOnlyList<ImageEditModelInfo> Models => Catalog;
+    // Модель воркера без установки на стенде не показывается: пустой пункт, который не запускается, хуже его отсутствия
+    public IReadOnlyList<ImageEditModelInfo> Models =>
+        [.. Catalog.Where(m => !LocalImageModels.NeedsInstall(m.Id) || media?.Installed(m.Id) == true)];
 
     // Формат (ADR-025): рекомендованные размеры Qwen-Image по пропорциям — зеркало
     // ComfyWorkflows.ImageSizes (Images; модулю он не виден, расхождение ловит MediaFormatDriversTests.Размеры_Qwen_в_каталоге_совпадают_с_ComfyWorkflows).
@@ -154,6 +158,15 @@ public sealed class LocalImageEditor(ILocalImageMedia? media, IMediaGpuYieldGate
                 Styles: [.. Krea2Styles.All.Select(s => new ImageEditStyle(s.Id, s.Label))]),
             new ImageEditPriceHint(0, ImageEditPriceUnits.Free, "image"));
 
+    // Ideogram NF4: проверен только квадрат 768×768 (A/B 10.12) — одна пропорция и одна ступень, без «Точно…».
+    // Объявлен до Catalog: статические поля инициализируются по порядку текста
+    private static readonly MediaFormatCaps IdeogramFormat = new("Ideogram 4.6 NF4", ["1:1"],
+        [new FormatTierSpec(FormatTier.Standard, "768×768", new Dictionary<string, FormatSize>(StringComparer.Ordinal)
+        {
+            ["1:1"] = new(768, 768),
+        })],
+        null, null, "только 768×768");
+
     // Генерация — до 4 вариантов, прогон на вариант; правка — до 16 картинок всего (холст и 15 образцов).
     // Возможности у Klein те же, что у Qwen: маски, дорисовку, подстановку на лицо и больше 10 картинок
     // он отдаёт Qwen «качественно» (LocalImageModels.NeedsQwen), отказа человек не видит. Персонажа
@@ -179,6 +192,16 @@ public sealed class LocalImageEditor(ILocalImageMedia? media, IMediaGpuYieldGate
         new(FaceDetailer, "Улучшить лица",
             new ImageEditCaps([ImageEditOp.EnhanceFaces], MaskSupport.None, MaxReferences: 0, MaxCount: 1, FaceByReferences: false),
             new ImageEditPriceHint(0, ImageEditPriceUnits.Free, "image")),
+        // Только ручной выбор (решение Андрея 10.12), «Авто» и быстрые действия их не подставляют; в каталоге — только при
+        // установке на стенде. Ideogram NF4 — проверенный профиль A/B: генерация 768×768 и правка одной картинки словами,
+        // лицензия некоммерческая. BEN3 — отдельный вариант «Убрать фон» на CPU (PNG с альфой), прежний «Убрать фон» не меняется
+        new(IdeogramNf4, "Ideogram 4.6 NF4 — надписи, некоммерч.",
+            new ImageEditCaps([ImageEditOp.Generate, ImageEditOp.Edit], MaskSupport.None,
+                MaxReferences: 0, MaxCount: 4, FaceByReferences: false, MaxCharacterPhotos: 0, Format: IdeogramFormat),
+            new ImageEditPriceHint(0, ImageEditPriceUnits.Free, "image"), ManualOnly: true),
+        new(Ben3, "BEN3 — убрать фон на CPU",
+            new ImageEditCaps([ImageEditOp.RemoveBackground], MaskSupport.None, MaxReferences: 0, MaxCount: 1, FaceByReferences: false),
+            new ImageEditPriceHint(0, ImageEditPriceUnits.Free, "image"), ManualOnly: true),
     ];
 
     private static ImageEditModelInfo QwenModel(string id, string label, MediaFormatCaps format, int characterPhotos) =>
@@ -276,6 +299,22 @@ public sealed class LocalImageEditor(ILocalImageMedia? media, IMediaGpuYieldGate
         int runs;
         switch (req.Op)
         {
+            // BEN3 — отдельный вариант «Убрать фон»: только явным выбором модели, другого локального удаления фона нет
+            case ImageEditOp.RemoveBackground:
+                if (req.Model != Ben3)
+                    return Fail(EditOutcome.Rejected, "Локально фон убирает только BEN3 — выберите её явно в «Чем».");
+                if (req.Source is null) return Fail(EditOutcome.Failed, "Нет исходной картинки");
+                run = new LocalImageRequest(LocalImageOp.Edit, "", [req.Source.Bytes], null, 1, Model: Ben3);
+                runs = 1;
+                break;
+            // Ideogram NF4 — только проверенный профиль: генерация по тексту и правка одной картинки словами
+            case ImageEditOp.Generate or ImageEditOp.Edit when req.Model == IdeogramNf4:
+                if (IdeogramRefusal(req) is { } refusal) return Fail(EditOutcome.Rejected, refusal);
+                run = req.Op == ImageEditOp.Generate
+                    ? new LocalImageRequest(LocalImageOp.Generate, req.Prompt, [], null, 1, Model: IdeogramNf4)
+                    : new LocalImageRequest(LocalImageOp.Edit, req.Prompt, [req.Source!.Bytes], null, 1, Model: IdeogramNf4);
+                runs = Math.Clamp(req.Count, 1, 4);
+                break;
             case ImageEditOp.EnhanceFaces:
                 if (req.Source is null) return Fail(EditOutcome.Failed, "Нет исходной картинки");
                 // FaceDetailer образец не принимает: с персонажем в контексте лицо перерисуется «с нуля»
@@ -422,6 +461,17 @@ public sealed class LocalImageEditor(ILocalImageMedia? media, IMediaGpuYieldGate
         return images.Count == 0
             ? new ImageEditResult(EditOutcome.Failed, [], Free, false, RemoteId(tickets), "Локальная модель не вернула картинок")
             : new ImageEditResult(EditOutcome.Ok, images, Free, false, RemoteId(tickets), null);
+    }
+
+    // Что Ideogram NF4 не проверила в A/B: образцы, персонаж, маски, подстановка лица, доводка. Отказ, а не подмена моделью
+    internal static string? IdeogramRefusal(ImageEditRequest req)
+    {
+        if (req.Op == ImageEditOp.Edit && req.Source is null) return "Нет исходной картинки";
+        return req.References.Count > 0 || req.Character is not null || req.Mask is not null || req.KeepMask is not null
+               || req.FaceCrop is not null || req.Refine is not null
+            ? "Ideogram 4.6 NF4 проверена только на генерации по тексту и правке одной картинки словами — без образцов, " +
+              "персонажа и маски. Уберите их из строки контекста или выберите другую модель."
+            : null;
     }
 
     // Граф Fibo 2.0 Dev без картинок пишет JSON-описание сцены (расширитель VGL или доводка) — Ш8

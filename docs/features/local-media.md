@@ -922,3 +922,40 @@ Lightricks LTX-2.5 22B distilled int8 — видео со звуком (речь
 `ltx-2.5-latent-spatial-upscaler-x2` — `~/ComfyUI-h3/models/latent_upscale_models`. Репозиторий `Lightricks/LTX-2.5`
 закрыт соглашением (принято владельцем аккаунта HF), ревизия `49b093a39c`. Лицензия LTX: бесплатно для личного
 использования и компаний с выручкой до $10 млн.
+
+## Ручные модели: pi-H3 1.5, Ideogram 4.6 NF4, BEN3 (2026-12-10)
+
+Решение Андрея 10.12 после A/B (задача b38422c7, отчёт на Video `~/video-ab-b38422c7/REPORT.md`): три модели — **только
+ручной выбор** в «Чем». «Авто» их не берёт ни в норме, ни при недоступности других моделей: у видео `ManualOnly`
+(`VideoCatalog.Pick`), у картинок `ManualOnly` в `ImageEditModelInfo` — `LocalImageRouting` пропускает такую модель даже
+вписанную в `LocalMedia:Routing`, фронт (`pickQuickModel`) не подставляет её в быстрые действия. Шлюз площадки их не знает
+(`LocalImageModels.IsKnown`). В каталоге модель видна только после установки на стенде: машинные тумблеры
+`LocalMedia:PiH3Enabled`, `LocalMedia:IdeogramNf4Enabled`, `LocalMedia:Ben3Enabled` (по умолчанию `false`, метод шва
+`Installed`) — пустых пунктов, которые не запускаются, нет.
+
+| Модель | Где | Проверенный профиль | Время (замер) |
+|---|---|---|---|
+| pi-H3 1.5, 2-step DWD INT8 ConvRot (`pi-h3-1.5`) | «Видео», `local` | 1344×768, 16:9, 5 с (124 к), кадры A и B обязательны, звук; без «Макс» и параметров | 79–89 с против 213 с у H3 |
+| Ideogram 4.6 Dev NF4 (`ideogram-4.6-dev-nf4`) | «Картинки», `local` | генерация 768×768; правка одной картинки словами (исходник вписывается в 768); без масок, образцов, персонажа; до 4 вариантов — прогон на вариант | ≈ 32 с на картинку вместе с загрузкой |
+| BEN3 (`ben3`) | «Картинки», `local`, операция «Убрать фон» | ONNX на CPU, PNG RGBA размера исходника | ≈ 10–13 с |
+
+**pi-H3.** Граф `ComfyWorkflows.PiH3Video` = эталон A/B (`ComfyReference/pih3_1344x768_124.json`): веса H3 fl2va, адаптер
+`pi_h3_1_5_2step_dwd_adapter_int8_convrot` («Load LakonLab Adapter»), `MiniMaxH3SigmaShift` 12/3, нативный Spark Attention
+ComfyUI 0.48 (keep 20 %), «pi-Flow Scheduler» на 2 шага, «DWD Decode». Ветка адаптера — `LocalVideoMediaAdapter.PiH3.cs`:
+та же очередь, отмена, реестр прогонов и метка тяжёлого для арбитра, что у H3. Слепая оценка качества против H3 не проведена.
+Лицензия адаптера — `Lakonik/pi-H3`, веса H3 — те же, что у MiniMax H3.
+
+**Ideogram NF4 и BEN3** идут воркером узла `CcsAudioWorker` (операции `image_ideogram` и `remove_bg_ben3`, семейства
+`ideogram` и `ben3` в `workers.json`): та же общая очередь, `/interrupt` снимает группу процессов, потолок
+`timeout_minutes` (10 и 5 мин), входы чистит адаптер. Ideogram — официальный рантайм с правкой загрузчика NF4 из
+контрольного повтора A/B (параметры на `meta`, затем `assign=True`); воркер проверяет 178 NF4-слоёв на CUDA и отсутствие
+`meta`. Magic Prompt и модерация Hive не вызываются, ключи к ним из окружения воркера убираются; сеть не нужна
+(`HF_HUB_OFFLINE=1`). Лицензия **некоммерческая**: без файла `model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL` рядом
+с весами воркер отказывает (`ccs_error=license`), без рантайма или весов — `ccs_error=not_installed`; облачного запасного
+пути нет. BEN3 — отдельный вариант «Убрать фон»: штатная кнопка и умолчание (облачный Bria) не меняются, локально фон
+убирает только явно выбранная BEN3. Семейство `ben3` с `"cpu": true` — узел не выгружает модели ComfyUI. Прозрачное видео
+(VP9 WebM с альфой) в редактор не выведено: версии сцен и фильмы хранятся как mp4; CLI `ben3_local.py video` остаётся на стенде.
+
+Установка — `deploy/comfyui/audio/README.md`, «Ручные модели картинок», и для pi-H3 — узел ComfyUI-piFlow (f259c78d,
+`requires-comfyui >=0.45`) в `~/ComfyUI-h3/custom_nodes` плюс адаптер в `models/loras` и рестарт `comfyui-h3` при пустой
+очереди. Живой smoke — `LocalManualModelsLiveTests` (переменная `CCS_LIVE_COMFY`, аренду арбитра берёт запускающий).

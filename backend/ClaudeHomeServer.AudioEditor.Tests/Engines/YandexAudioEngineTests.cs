@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using ClaudeHomeServer.AudioEditor.Tests.Fakes;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services.AudioEditor;
+using ClaudeHomeServer.Services.AudioEditor.Controllers;
 using ClaudeHomeServer.Services.AudioEditor.Engines;
 using ClaudeHomeServer.Services.Media;
 using FluentAssertions;
@@ -120,12 +121,24 @@ public sealed class YandexAudioEngineTests
     }
 
     [Fact]
-    public void NotConfigured_RegisteredButDisabled()
+    public void NotConfigured_NotRegistered()
     {
+        // Ненастроенного поставщика в каталоге нет вовсе (решение Андрея 11.12.2026):
+        // Registered — «заведён на этой машине», а без ключа Яндекс не заведён
         var engine = new YandexAudioEngine(new FakeTts { Configured = false });
 
         engine.Enabled.Should().BeFalse();
-        engine.Registered.Should().BeTrue();
+        engine.Registered.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Catalog_UnconfiguredYandex_NotInProviders()
+    {
+        // Ненастроенного поставщика в каталоге нет вовсе: вкладка «Голоса» строит таблицу
+        // «Где работает» по ключам каталога — без Яндекса в каталоге строки «Яндекс» нет
+        var catalog = AudioCatalogView.Build([new YandexAudioEngine(new FakeTts { Configured = false })], Scope);
+
+        catalog.Providers.Should().BeEmpty();
     }
 
     [Fact]

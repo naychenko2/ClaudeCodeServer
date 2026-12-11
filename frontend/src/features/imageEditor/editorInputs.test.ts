@@ -205,6 +205,22 @@ describe('доступность быстрого действия по ката
     expect(faces({ ...LOCAL, available: true }).fallback).toMatchObject({ provider: 'local', model: 'face' });
   });
 
+  it('BEN3 «только вручную»: фон убирает лишь выбранной, «Авто» и запасной путь её не берут', () => {
+    const ben3: ImageEditModel = { ...model('ben3', ['removeBackground'], 1, 0, 'free', 0), manualOnly: true };
+    const local: ImageEditProvider = { ...LOCAL, models: [...LOCAL.models, ben3] };
+    const c = catalog(local, FAL);
+    // «Локальные · Авто» — как без BEN3: причина и штатный облачный фон
+    expect(quickAvailability('removeBackground', c, 'local', AUTO_MODEL, 1)).toMatchObject({
+      route: null, reason: 'Локальные модели не умеют убирать фон', fallback: { provider: 'fal', model: 'bria-rmbg' },
+    });
+    // Выбранная в «Чем» другая модель — тоже не BEN3
+    expect(quickAvailability('removeBackground', c, 'local', 'qwen', 1).route).toBeNull();
+    // Из облака запасным BEN3 не предлагается
+    expect(quickAvailability('removeBackground', catalog(FAL, local), 'fal', AUTO_MODEL, 1).route).toMatchObject({ model: 'bria-rmbg' });
+    // Явный выбор — BEN3
+    expect(quickAvailability('removeBackground', c, 'local', 'ben3', 1).route).toMatchObject({ provider: 'local', model: 'ben3', count: 1 });
+  });
+
   it('возможности модели неизвестны — «Авто», решает сервер', () => {
     const blind: ImageEditProvider = { ...LOCAL, models: [AUTO, { id: 'x', label: 'X' }] };
     expect(quickAvailability('outpaint', catalog(blind), 'local', AUTO_MODEL, 2).route).toMatchObject({ model: AUTO_MODEL, count: 2 });

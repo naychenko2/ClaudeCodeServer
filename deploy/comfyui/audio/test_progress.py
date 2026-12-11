@@ -205,6 +205,36 @@ class RunWithWorkerTests(unittest.TestCase):
         self.assertEqual(FakeBar.created, [])
 
 
+class CpuFamilyTests(unittest.TestCase):
+    """BEN3 (семейство с "cpu": true) не выгружает модели ComfyUI; GPU-семейство, как раньше, выгружает."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        script = os.path.join(self.dir.name, "worker_fake.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(FAKE_WORKER.format(workers=WORKERS))
+        self._config, self._free = node._config, node._free_vram
+        self.freed = []
+        node._free_vram = lambda need_mb=None: self.freed.append(need_mb)
+        node._config = lambda: {"families": {
+            "ben3": {"python": sys.executable, "script": script, "cpu": True},
+            "ideogram": {"python": sys.executable, "script": script, "vram_mb": 15000},
+        }}
+
+    def tearDown(self):
+        node._config, node._free_vram = self._config, self._free
+        self.dir.cleanup()
+
+    def test_cpu_family_keeps_vram(self):
+        res = node.CcsAudioWorker().run("remove_bg_ben3", "{}", "", "t", 1)
+        self.assertEqual(res["ui"]["audio"][0]["filename"], "t_speech.wav")
+        self.assertEqual(self.freed, [])
+
+    def test_gpu_family_frees_its_budget(self):
+        node.CcsAudioWorker().run("image_ideogram", "{}", "", "t", 1)
+        self.assertEqual(self.freed, [15000])
+
+
 class RvcEpochTests(unittest.TestCase):
     def test_epoch_record_of_applio(self):
         f = worker_rvc.epoch_done

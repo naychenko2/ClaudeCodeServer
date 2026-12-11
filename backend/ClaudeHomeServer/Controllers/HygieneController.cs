@@ -19,7 +19,6 @@ namespace ClaudeHomeServer.Controllers;
 [Authorize(Roles = "admin")]
 public class HygieneController(
     HygieneService hygiene,
-    HygieneInventory inventory,
     HygieneInventoryStore inventoryStore,
     HygienePassHistory history,
     HygienePlanStore plans,

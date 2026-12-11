@@ -2339,8 +2339,25 @@
      "COMFY_DYNAMICCOMBO_V3",
      {
       "display_name": "method",
-      "tooltip": "Method used to choose key blocks for full token-level attention. sol-attn: Sparsifying Online Attention uses a training-free adaptive threshold for each attention head and query block. sla: Sparse-Linear Attention keeps a fixed percentage of the highest-scoring key blocks; use only with model weights trained for this pattern. vsa: Video Sparse Attention (FastVideo) uses 3D video-cube tiling and a learned coarse attention branch; requires FastH3 model weights.",
+      "tooltip": "Method used to choose key blocks for full token-level attention. spark-attn: Spark-Attn (arXiv:2611.24256) is training-free; it regroups each head's tokens so every block holds similar keys, keeps a fixed percentage of key blocks exactly and summarizes the rest per query row. sol-attn: Sparsifying Online Attention uses a training-free adaptive threshold for each attention head and query block. sla: Sparse-Linear Attention keeps a fixed percentage of the highest-scoring key blocks; use only with model weights trained for this pattern. vsa: Video Sparse Attention (FastVideo) uses 3D video tiling and a learned coarse attention branch; requires model weights trained with VSA, such as FastH3.",
       "options": [
+       {
+        "key": "spark-attn",
+        "inputs": {
+         "required": {
+          "keep_percent": [
+           "FLOAT",
+           {
+            "tooltip": "Percent of key blocks each query block keeps exactly; every other block reaches each query row as one weighted summary key. Higher is closer to dense.",
+            "default": 20.0,
+            "min": 0.5,
+            "max": 95.0,
+            "step": 0.5
+           }
+          ]
+         }
+        }
+       },
        {
         "key": "sol-attn",
         "inputs": {
@@ -2382,7 +2399,7 @@
           "keep_percent": [
            "FLOAT",
            {
-            "tooltip": "Percent of video cubes each query cube keeps; FastH3-VSA checkpoints are trained at 10. Uses the model's to_gate_compress layers for the coarse branch when present.",
+            "tooltip": "Percent of video tiles each query tile keeps; VSA-trained checkpoints such as FastH3-VSA use 10. Uses the model's to_gate_compress layers for the coarse branch when present.",
             "default": 10.0,
             "min": 0.5,
             "max": 95.0,
@@ -2399,7 +2416,7 @@
      "FLOAT",
      {
       "tooltip": "Percentage point when sparse attention begins. Before this point, attention stays dense.",
-      "default": 0.2,
+      "default": 0.0,
       "min": 0.0,
       "max": 1.0,
       "step": 0.01
@@ -2438,7 +2455,7 @@
     "extra_tokens": [
      "INT",
      {
-      "tooltip": "Extra top-scoring tokens each query block attends beyond its selected blocks. Closer to dense for more attention time; 256 recommended, 0 disables. Ignored for VSA.",
+      "tooltip": "Extra top-scoring tokens each query block attends beyond its selected blocks. Closer to dense for more attention time; 256 recommended, 0 disables. Used by sol-attn and sla; ignored by spark-attn and vsa.",
       "advanced": true,
       "default": 256,
       "min": 0,
@@ -2449,13 +2466,14 @@
     "sink_conditioning": [
      "COMBO",
      {
-      "tooltip": "MiniMax-H3 only. exact_kv: every query attends the packed text/audio/reference rows exactly (~3% cost). exact_kv_and_rows: additionally runs the target-audio query rows dense (keeps generated audio intact).",
+      "tooltip": "MiniMax-H3 only. exact_kv: every query attends the packed text/audio/reference rows exactly (~3% cost). exact_kv_and_rows: additionally runs the target-audio query rows dense (keeps generated audio intact); with spark-attn, every conditioning row. text_and_audio: as exact_kv_and_rows for text and audio only; reference images/videos and guide frames go sparse with the target video (faster with large references). off: everything sparse.",
       "advanced": true,
       "default": "exact_kv_and_rows",
       "multiselect": false,
       "options": [
        "exact_kv",
        "exact_kv_and_rows",
+       "text_and_audio",
        "off"
       ]
      }
@@ -2470,12 +2488,49 @@
     ]
    }
   },
+  "input_order": {
+   "required": [
+    "model",
+    "selection",
+    "start_percent",
+    "end_percent",
+    "dense_blocks",
+    "min_tokens",
+    "extra_tokens",
+    "sink_conditioning",
+    "verbose"
+   ]
+  },
+  "is_input_list": false,
   "output": [
    "MODEL"
   ],
+  "output_is_list": [
+   false
+  ],
   "output_name": [
    "model"
-  ]
+  ],
+  "output_tooltips": [
+   "The model with block-sparse attention applied."
+  ],
+  "output_matchtypes": null,
+  "name": "BlockSparseAttention",
+  "display_name": "Model Sparse Attention",
+  "description": "Applies block-sparse attention to eligible model attention layers, reducing compute for long sequences. The speed gain grows with sequence length since short sequences are usually faster dense. Outside the start/end_percent, dense_blocks and under min_tokens, the model uses the dense model attention backend. Use the node Model Attention Backend to select that fallback.",
+  "python_module": "comfy_extras.nodes_sparse_attention",
+  "category": "model/patch",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": true,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": [
+   "Block Sparse Attention"
+  ],
+  "essentials_category": null,
+  "has_intermediate_output": false
  },
  "LTXVSeparateAVLatent": {
   "input": {
@@ -4729,10 +4784,12 @@
      [
       "audio_to_midi",
       "denoise",
+      "image_ideogram",
       "lora_delete",
       "lora_train",
       "master",
       "music_edit",
+      "remove_bg_ben3",
       "rvc_convert",
       "rvc_train",
       "separate",
@@ -6673,5 +6730,222 @@
    "generated_text",
    "thinking"
   ]
+ },
+ "Load LakonLab Adapter": {
+  "input": {
+   "required": {
+    "model": [
+     "MODEL"
+    ],
+    "adapter_name": [
+     [
+      "pi_h3_1_5_2step_dwd_adapter_int8_convrot.safetensors"
+     ]
+    ],
+    "adapter_strength": [
+     "FLOAT",
+     {
+      "default": 1.0,
+      "min": -100.0,
+      "max": 100.0,
+      "step": 0.01
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "model",
+    "adapter_name",
+    "adapter_strength"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "MODEL"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "MODEL"
+  ],
+  "name": "Load LakonLab Adapter",
+  "display_name": "Load LakonLab Adapter",
+  "description": "",
+  "python_module": "custom_nodes.ComfyUI-piFlow",
+  "category": "LakonLab",
+  "output_node": false,
+  "has_intermediate_output": false,
+  "search_aliases": []
+ },
+ "MiniMaxH3SigmaShift": {
+  "input": {
+   "required": {
+    "model": [
+     "MODEL",
+     {}
+    ],
+    "shift_video": [
+     "FLOAT",
+     {
+      "default": 12.0,
+      "min": 0.01,
+      "max": 100.0,
+      "step": 0.01
+     }
+    ],
+    "shift_audio": [
+     "FLOAT",
+     {
+      "default": 3.0,
+      "min": 0.01,
+      "max": 100.0,
+      "step": 0.01
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "model",
+    "shift_video",
+    "shift_audio"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "MODEL"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "MODEL"
+  ],
+  "output_tooltips": [
+   null
+  ],
+  "output_matchtypes": null,
+  "name": "MiniMaxH3SigmaShift",
+  "display_name": "ModelSamplingMiniMaxH3",
+  "description": "Set the video/audio flow shifts.",
+  "python_module": "comfy_extras.nodes_minimax_h3",
+  "category": "model/patch/minimax",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": false,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": [
+   "sigma shift",
+   "minimax shift"
+  ],
+  "essentials_category": null,
+  "has_intermediate_output": false
+ },
+ "pi-Flow Scheduler": {
+  "input": {
+   "required": {
+    "model": [
+     "MODEL"
+    ],
+    "steps": [
+     "INT",
+     {
+      "default": 4,
+      "min": 1,
+      "max": 4096
+     }
+    ],
+    "min_raw_t": [
+     "FLOAT",
+     {
+      "default": 0.0,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.001
+     }
+    ],
+    "max_raw_t": [
+     "FLOAT",
+     {
+      "default": 1.0,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.001
+     }
+    ],
+    "final_step_size_scale": [
+     "FLOAT",
+     {
+      "default": 1.0,
+      "min": 0.01,
+      "max": 10.0,
+      "step": 0.01
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "model",
+    "steps",
+    "min_raw_t",
+    "max_raw_t",
+    "final_step_size_scale"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "SIGMAS"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "SIGMAS"
+  ],
+  "name": "pi-Flow Scheduler",
+  "display_name": "pi-Flow Scheduler",
+  "description": "",
+  "python_module": "custom_nodes.ComfyUI-piFlow",
+  "category": "LakonLab",
+  "output_node": false,
+  "has_intermediate_output": false,
+  "search_aliases": []
+ },
+ "DWD Decode": {
+  "input": {
+   "required": {
+    "samples": [
+     "LATENT"
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "samples"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "IMAGE"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "IMAGE"
+  ],
+  "name": "DWD Decode",
+  "display_name": "DWD Decode",
+  "description": "The video pixels a LakonLab DWD adapter decoded at the last step of the sampling run that returned samples, in place of a VAE decode.",
+  "python_module": "custom_nodes.ComfyUI-piFlow",
+  "category": "LakonLab",
+  "output_node": false,
+  "has_intermediate_output": false,
+  "search_aliases": []
  }
 }

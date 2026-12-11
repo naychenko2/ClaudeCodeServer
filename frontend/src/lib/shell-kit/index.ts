@@ -14,6 +14,10 @@ import { lazy } from 'react';
 // ─── design ──────────────────────────────────────────────────────────────────
 export { FONT, FS, C, R, SP, SHADOW, ISLAND, Z, GROUP_COLORS, CHAT_MAX_W, TB, CONTENT_MAX_W, MODAL_W, LIST_MAX_H } from '../design';
 
+// ─── tabStack ────────────────────────────────────────────────────────────────
+// Навигационный префикс MIDI-вкладок для remote-модулей: ядро берётся только через кит (ADR-021 §3)
+export { MIDI_HASH_PREFIX } from '../tabStack';
+
 // ─── api ─────────────────────────────────────────────────────────────────────
 export { api } from '../api';
 

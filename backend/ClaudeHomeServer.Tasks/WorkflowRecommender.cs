@@ -186,8 +186,9 @@ public sealed class WorkflowRecommender(
         {
             // Default-ветка: полный цикл из кода — с design и остальными этапами, без снятий и без
             // зависимости от того, что (не) ответила модель. Проектный форк «Полного цикла» (например,
-            // с локальным ревью вместо облачного) — тоже вариант по умолчанию: если он у проекта ровно
-            // один, default-исход ведёт в форк, а не в глобальный пресет (задача 8c479ca1).
+            // с локальным ревью вместо облачного), помеченный PreferForNewFeatures, — тоже вариант по
+            // умолчанию: default-исход ведёт в форк, а не в глобальный пресет (задача 8c479ca1,
+            // доработка по ревью 375311f0). Без пометки default прежний — глобальный «Полный цикл».
             var presetEntry = new WorkflowTemplateEntry(WorkflowTemplateScope.Global, null,
                 WorkflowTemplateStore.BuiltInPreset(WorkflowTemplateStore.FullCycleKey));
             var chosenDefault = PreferProjectFork(presetEntry, templates.List(epic.ProjectId));
@@ -223,16 +224,20 @@ public sealed class WorkflowRecommender(
             .FirstOrDefault(e => e.Template.Id == proposal.TemplateId && e.Scope == scope);
     }
 
-    // Проектный вариант выбранного глобального шаблона (задача 8c479ca1): проектный форк,
-    // чей BasedOn указывает на id выбранного глобального шаблона. Берём его, только если форк
-    // РОВНО ОДИН: два и более сравнимы — выбор неочевиден, остаётся глобальный (решает человек).
-    // Выбранный проектный шаблон возвращается как есть; проект без форков ничего не меняет.
+    // Проектный вариант выбранного глобального шаблона (задача 8c479ca1, доработка по ревью
+    // 375311f0): проектный форк, чей BasedOn указывает на id выбранного глобального шаблона И
+    // который помечен PreferForNewFeatures. Пометка — узкий opt-in владельца проекта: без неё
+    // форк ничего не меняет, поэтому другие проекты с единственным форком остаются на прежнем
+    // выборе. Из помеченных форков берём, только если он РОВНО ОДИН: два и более сравнимы —
+    // выбор неочевиден, остаётся глобальный (решает человек). Проект без помеченных форков
+    // ничего не меняет; выбранный проектный шаблон возвращается как есть.
     private static WorkflowTemplateEntry PreferProjectFork(
         WorkflowTemplateEntry chosen, IReadOnlyList<WorkflowTemplateEntry> catalog)
     {
         if (chosen.Scope != WorkflowTemplateScope.Global) return chosen;
         var forks = catalog
             .Where(e => e.Scope == WorkflowTemplateScope.Project
+                && e.Template.PreferForNewFeatures
                 && e.Template.BasedOn?.TemplateId == chosen.Template.Id)
             .ToList();
         return forks.Count == 1 ? forks[0] : chosen;
@@ -327,9 +332,11 @@ public sealed class WorkflowRecommender(
         var entry = catalog.FirstOrDefault(e => e.Template.Id == templateId);
         if (entry is null) return null;
 
-        // Предпочтение проектного варианта (задача 8c479ca1): если у проекта есть ЕДИНСТВЕННЫЙ
-        // форк выбранного глобального шаблона (BasedOn → его id) — например, проектная копия с
-        // локальным ревью вместо облачного, — берём форк. Это техническая гарантия, а не
+        // Предпочтение проектного варианта (задача 8c479ca1, доработка по ревью 375311f0): если
+        // у проекта есть ЕДИНСТВЕННЫЙ помеченный PreferForNewFeatures форк выбранного глобального
+        // шаблона (BasedOn → его id) — например, проектная копия с локальным ревью вместо
+        // облачного, — берём форк. Пометка обязательна: без неё форк не подставляется, и другие
+        // проекты с единственным форком ведут себя как раньше. Это техническая гарантия, а не
         // подсказка в промпте: подмена идёт здесь, после ответа модели и белых списков, и
         // снятия пересчитываются по этапам форка. Ручной выбор и глобальные пресеты не трогаются.
         entry = PreferProjectFork(entry, catalog);

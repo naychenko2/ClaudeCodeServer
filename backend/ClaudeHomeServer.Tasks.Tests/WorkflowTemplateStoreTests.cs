@@ -408,6 +408,25 @@ public class WorkflowTemplateStoreTests : IDisposable
         NewStore().Get(saved.Id, WorkflowTemplateScope.Project, "p1")!.BasedOn!.TemplateId.Should().Be("builtin-full-cycle");
     }
 
+    // Пометка «предпочитать форк по умолчанию» — признак проектного шаблона: сохраняется у
+    // проектного и сбрасывается у глобального (пометка глобального правила бы всех).
+    [Fact]
+    public void ПометкаПредпочтения_ПроектныйСохраняется_ГлобальныйСбрасывается()
+    {
+        var store = NewStore();
+        var fork = Custom("форк");
+        fork.PreferForNewFeatures = true;
+
+        store.Save(fork, WorkflowTemplateScope.Project, "p1").PreferForNewFeatures.Should().BeTrue();
+        NewStore().Get(fork.Id, WorkflowTemplateScope.Project, "p1")!.PreferForNewFeatures.Should().BeTrue(
+            "признак лежит в файле и переживает перезапуск");
+
+        var global = Custom("глобальный");
+        global.PreferForNewFeatures = true;
+        store.Save(global, WorkflowTemplateScope.Global).PreferForNewFeatures.Should().BeFalse(
+            "у глобального шаблона пометки нет — стор её сбрасывает");
+    }
+
     // И4 (часть): сохранение шаблона не трогает tasks.json.
     [Fact]
     public void Save_НеТрогаетTasksJson()

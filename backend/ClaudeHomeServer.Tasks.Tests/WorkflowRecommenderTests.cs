@@ -548,8 +548,9 @@ public class WorkflowRecommenderTests : IDisposable
         wf.ConfirmedByUser.Should().BeFalse();
     }
 
-    // Задача 8c479ca1: модель выбрала ГЛОБАЛЬНЫЙ шаблон, у проекта есть единственный его форк
-    // (BasedOn → id глобального) — предложение ведёт в проектный вариант, а не в глобальный.
+    // Задача 8c479ca1 в границах доработки по ревью 375311f0: модель выбрала ГЛОБАЛЬНЫЙ шаблон,
+    // у проекта есть единственный его форк (BasedOn → id глобального), помеченный
+    // PreferForNewFeatures, — предложение ведёт в проектный вариант, а не в глобальный.
     // Это гарантия в разборе ответа (после белых списков), а не подсказка в промпте; снятия
     // пересчитываются по этапам форка.
     [Fact]
@@ -569,7 +570,7 @@ public class WorkflowRecommenderTests : IDisposable
         _tasks.GetById(epic.Id)!.WorkflowProposal!.TemplateId.Should().Be(fork.Id);
     }
 
-    // Два проектных форка одного глобального шаблона — выбор неочевиден: подмены нет,
+    // Два помеченных проектных форка одного глобального шаблона — выбор неочевиден: подмены нет,
     // остаётся глобальный (решает человек). Для остальных проектов поведение не меняется.
     [Fact]
     public async Task Recommend_ДваПроектныхФорка_ОстаётсяГлобальный()
@@ -588,9 +589,29 @@ public class WorkflowRecommenderTests : IDisposable
         forkA.Id.Should().NotBe(forkB.Id);
     }
 
-    // c1 задачи 8c479ca1: все три применимых маршрута — полный, быстрый и параллельный цикл:
-    // у каждого в проекте есть вариант с локальным ревью (форк с BasedOn на пресет); модель
-    // выбирает глобальный пресет — предложение ведёт в проектный вариант того же маршрута.
+    // c1 доработки (ревью 375311f0): форк без пометки PreferForNewFeatures ничего не меняет —
+    // проект с единственным форком, не давший opt-in, остаётся на прежнем выборе глобального
+    // шаблона. Проверяется путь ответа рекомендателя.
+    [Fact]
+    public async Task Recommend_ЕдинственныйФоркБезПометки_ОстаётсяГлобальный()
+    {
+        var global = Template();
+        var fork = ProjectFork(global, "p1", preferForNewFeatures: false);
+        var epic = Epic(projectId: "p1");
+        var runner = new StubRunner { Text = Answer(global.Id) };
+
+        var result = await MakeService(runner).RecommendAsync(epic.Id, Owner, CancellationToken.None);
+
+        result.Should().NotBeNull();
+        result!.TemplateId.Should().Be(global.Id, "без opt-in форк не подставляется");
+        result.Scope.Should().Be("global");
+        fork.Id.Should().NotBe(global.Id);
+    }
+
+    // c1 задачи 8c479ca1 в границах доработки: все три применимых маршрута — полный, быстрый и
+    // параллельный цикл: у каждого в проекте есть помеченный вариант с локальным ревью (форк с
+    // BasedOn на пресет); модель выбирает глобальный пресет — предложение ведёт в проектный
+    // вариант того же маршрута.
     [Theory]
     [InlineData(WorkflowTemplateStore.FullCycleKey)]
     [InlineData(WorkflowTemplateStore.FastTrackKey)]
@@ -610,10 +631,13 @@ public class WorkflowRecommenderTests : IDisposable
     }
 
     // Проектный форк выбранного глобального шаблона (та же форма этапов, свой review с id).
-    private WorkflowTemplate ProjectFork(WorkflowTemplate basedOn, string projectId, string name = "проектный форк") =>
+    // preferForNewFeatures=true — opt-in проекта: только такой форк рекомендатель подставляет.
+    private WorkflowTemplate ProjectFork(WorkflowTemplate basedOn, string projectId,
+        string name = "проектный форк", bool preferForNewFeatures = true) =>
         _store.Save(new WorkflowTemplate
         {
             Name = name,
+            PreferForNewFeatures = preferForNewFeatures,
             BasedOn = new WorkflowTemplateRef { TemplateId = basedOn.Id, Version = basedOn.Version },
             Stages =
             [

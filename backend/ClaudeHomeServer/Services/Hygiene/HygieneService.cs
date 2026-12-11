@@ -473,11 +473,11 @@ public class HygieneService(
         {
             var path = cursorPath ?? CursorPath();
             var cursor = HygieneCursor.Load(path);
-            // Уступка тяжёлым сборкам — только у авто-проходов (ночь, диск, событийные, скоуп);
-            // ручной триггер не уступает. Решение об уступке — в исполнителе, здесь лишь признак.
+            // Уступка тяжёлым сборкам здесь всегда (дефолт исполнителя): RunPassCoreAsync
+            // зовётся только авто-проходами (ночь, диск, событийные, скоуп). Ручная чистка
+            // сюда не приходит — контроллер зовёт исполнитель сам с yieldToHeavyBuilds: false.
             var outcome = await executor.ExecuteAsync(candidates, options, cursor,
-                (c, token) => RecheckAsync(c, branchTips, claims, probe, token), ct,
-                yieldToHeavyBuilds: trigger != "manual");
+                (c, token) => RecheckAsync(c, branchTips, claims, probe, token), ct);
             removed = outcome.Removed;
             cleaned = outcome.Cleaned;
             skipped += outcome.Skipped;

@@ -262,6 +262,19 @@ public class UpstreamSelectorGatewayTests
     }
 
     [Fact]
+    public void Модель_ЯвныйЗапросССуффиксомОкна_СрезаетсяПриРезолвеВПровайдера()
+    {
+        using var kit = new GatewayTestKit(("st", "tok-st", null));
+        var minimax = SelectorWithWindowSuffixProvider(kit);
+        var route = minimax.SelectRoute("MiniMax-M4[1m]").Route!;
+
+        // Запрос «MiniMax-M4[1m]» резолвится в провайдера (FindModel — точное
+        // совпадение с каталогом), поэтому уходит через ApiModelId (UpstreamSelector.cs:182),
+        // а не через ветку main с route.Model — суффикс обязан срезаться.
+        minimax.RewriteModel(route, "MiniMax-M4[1m]").Should().Be("MiniMax-M4");
+    }
+
+    [Fact]
     public void Модель_Подписка_СуффиксОкнаНеТрогается()
     {
         using var kit = new GatewayTestKit(("st", "tok-st", null));

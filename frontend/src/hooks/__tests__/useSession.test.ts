@@ -128,6 +128,7 @@ vi.mock('../../lib/signalr', () => ({
 
 const { useSession, waitDiag, warmSession, __test } = await import('../useSession');
 // Настоящий api-слой сессий — для URL-тестов перебоя (request у него stub'ан выше)
+// eslint-disable-next-line module/no-cross-feature-import -- у sessions нет публичного index.ts (баррел заведётся отдельно); тот же приём, что в lib/api.ts:37
 const { sessionsApi } = await import('../../features/sessions/api');
 const { toolLiveness } = await import('../../lib/toolTiming');
 const { normalizeHistory, initialChatState } = await import('../../lib/chatReducer');

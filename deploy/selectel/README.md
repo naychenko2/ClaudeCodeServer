@@ -1932,7 +1932,7 @@ AdminForeignContent=false` уже в шаблоне, возвращать в `tr
 | Модуль «Звук» | `DynamicModules:5` (`audioeditor`) | `Enabled=true` в шаблоне и на стенде |
 | Модуль «Видео» | `DynamicModules:6` (`videoeditor`) | `Enabled=true` в шаблоне и на стенде |
 | Поставщик fal | `Fal:ApiKey` в `/opt/ccs/app/appsettings.Local.json` (600) | плейсхолдер `{FAL_API_KEY}` в шаблоне; ключ общий у звука, видео и редактора картинок |
-| Поставщик Higgsfield | `/srv/ccs/data/higgsfield.json` (токен OAuth) | ключа в конфиге нет: админ подключает аккаунт в интерфейсе (встроенная интеграция Higgsfield) |
+| Поставщик Higgsfield | состояние — `/srv/ccs/data/higgsfield.json` (без секретов); токен OAuth — `/srv/ccs/data/mcp-secrets.json` (локальный архив секретов, в облачный бэкап не едет) | ключа в конфиге нет: админ подключает аккаунт в интерфейсе (встроенная интеграция Higgsfield) |
 | Монтаж без ИИ | ffmpeg и ffprobe на ВМ, швы `IAudioDsp`/`IVideoDsp` подсистемы `images` | обрезка, фейды, громкость, склейка звука, сборка фильма |
 | Режим «Локальные модели» | — | у звука и видео `Available=false` до шагов М4/М6 (шлюз v1 возит только картинки) |
 

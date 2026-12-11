@@ -539,4 +539,75 @@ public class WorkflowAutoConfirmTests : IDisposable
         current.WorkflowReport.Should().BeNull();
         lock (_reportSignals) _reportSignals.Should().BeEmpty();
     }
+
+    // Задача 8c479ca1 в границах доработки по ревью 375311f0: default-ветка (модель не дала
+    // пригодного ответа) в проекте с единственным помеченным PreferForNewFeatures форком
+    // «Полного цикла» ведёт в проектный форк, а не в глобальный пресет — локальное ревью шагов
+    // становится выбором по умолчанию для новых фич этого проекта. Глобальный пресет и другие
+    // проекты не меняются: форка нет — default прежний (глобальный «Полный цикл»).
+    [Fact]
+    public async Task Он_DefaultВетка_ЕдинственныйПроектныйФоркПолногоЦикла()
+    {
+        var full = WorkflowTemplateStore.BuiltInPreset(WorkflowTemplateStore.FullCycleKey);
+        var fork = _store.Save(new WorkflowTemplate
+        {
+            Name = "Полный цикл · проект",
+            PreferForNewFeatures = true,
+            BasedOn = new WorkflowTemplateRef { TemplateId = full.Id, Version = full.Version },
+            Stages = [.. FullCycleLocalReviewStages()],
+        }, WorkflowTemplateScope.Project, "p1");
+        _flags.On = true;
+        var epic = _tasks.Create("p1", Owner,
+            new CreateTaskRequest("фича", Description: "малая правка", Role: TaskRoles.Feature));
+
+        // Пустой ответ модели — default-ветка авто-выбора.
+        await Pipeline(new StubRunner { Text = "" }, epic.Id);
+
+        var wf = _tasks.GetById(epic.Id)!.Workflow!;
+        wf.TemplateId.Should().Be(fork.Id, "помеченный проектный форк «Полного цикла» — вариант по умолчанию");
+        wf.Scope.Should().Be("project");
+        wf.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Default);
+        wf.Stages.Select(s => s.Role).Should().Contain(TaskRoles.Design, "форк сохраняет этапы пресета");
+    }
+
+    // c1 доработки (ревью 375311f0), второй путь: default-ветка в проекте с единственным форком
+    // «Полного цикла» БЕЗ пометки PreferForNewFeatures остаётся на глобальном пресете — так
+    // другой проект с одним форком не получает незапрошенной подмены.
+    [Fact]
+    public async Task Он_DefaultВетка_ФоркБезПометки_ГлобальныйПолныйЦикл()
+    {
+        var full = WorkflowTemplateStore.BuiltInPreset(WorkflowTemplateStore.FullCycleKey);
+        var fork = _store.Save(new WorkflowTemplate
+        {
+            Name = "Полный цикл · проект",
+            BasedOn = new WorkflowTemplateRef { TemplateId = full.Id, Version = full.Version },
+            Stages = [.. FullCycleLocalReviewStages()],
+        }, WorkflowTemplateScope.Project, "p1");
+        _flags.On = true;
+        var epic = _tasks.Create("p1", Owner,
+            new CreateTaskRequest("фича", Description: "малая правка", Role: TaskRoles.Feature));
+
+        await Pipeline(new StubRunner { Text = "" }, epic.Id);
+
+        var wf = _tasks.GetById(epic.Id)!.Workflow!;
+        wf.TemplateId.Should().Be(full.Id, "без opt-in default-исход прежний — глобальный «Полный цикл»");
+        wf.Scope.Should().Be("global");
+        wf.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Default);
+        fork.Id.Should().NotBe(full.Id);
+    }
+
+    // Проектный форк «Полного цикла»: этапы пресета, но ревью шага — двумя локальными этапами
+    // (форма реальных вариантов AI Home; имена обязательны — роль review повторяется).
+    private static WorkflowStage[] FullCycleLocalReviewStages() =>
+    [
+        new() { Role = TaskRoles.Cut },
+        new() { Role = TaskRoles.Design, Presence = WorkflowStagePresence.Optional },
+        new() { Role = TaskRoles.Plan },
+        new() { Role = TaskRoles.Step },
+        new() { Id = "review-local-first", Role = TaskRoles.Review, Title = "Ревью: независимый проход" },
+        new() { Id = "review-local-pair", Role = TaskRoles.Review, Title = "Ревью: слепой проход и итог пары" },
+        new() { Role = TaskRoles.Qa, Presence = WorkflowStagePresence.Optional },
+        new() { Role = TaskRoles.Final },
+        new() { Role = TaskRoles.Merge },
+    ];
 }

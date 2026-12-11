@@ -862,6 +862,112 @@ class КомпактМаршрутTests(unittest.TestCase):
             shutil.rmtree(каталог, ignore_errors=True)
 
 
+class АккаунтыЗаглушка:
+    """Облако с несколькими аккаунтами: ответ зависит от ключа в x-api-key. Сеть не трогаем."""
+
+    def __init__(self, статусы, куски=(b"data: {}\n\n",)):
+        self.статусы, self.куски = статусы, куски
+        self.попытки = []  # ключи в порядке обращения
+        self.заголовки = []
+        self.закрыто = 0
+
+    def фабрика(self):
+        заглушка = self
+
+        class Связь:
+            def __init__(self, host, port, timeout=None):
+                self.ключ = None
+
+            def request(self, method, path, body=None, headers=None):
+                self.ключ = headers["x-api-key"]
+                заглушка.попытки.append(self.ключ)
+                заглушка.заголовки.append(headers)
+                if isinstance(заглушка.статусы.get(self.ключ), Exception):
+                    raise заглушка.статусы[self.ключ]
+
+            def getresponse(self):
+                return ОтветЗаглушка(заглушка.статусы[self.ключ], заглушка.куски)
+
+            def close(self):
+                заглушка.закрыто += 1
+        return Связь
+
+
+class КомпактАккаунтыTests(unittest.TestCase):
+    """Несколько аккаунтов облака: берём первый рабочий по порядку COMPACT_KEY_PATH."""
+
+    def setUp(self):
+        self.было = (proxy._compact_key, proxy.COMPACT_UPSTREAM, proxy.COMPACT_KEY_FILE,
+                     proxy.COMPACT_KEY_PATH, proxy.COMPACT_SESSION_HEADER)
+        proxy.COMPACT_UPSTREAM = "https://opencode.ai/inference/go/anthropic"
+        proxy.COMPACT_SESSION_HEADER = "x-opencode-session"
+        proxy._compact_key = ["k1", "k2", "k3"]
+
+    def tearDown(self):
+        (proxy._compact_key, proxy.COMPACT_UPSTREAM, proxy.COMPACT_KEY_FILE,
+         proxy.COMPACT_KEY_PATH, proxy.COMPACT_SESSION_HEADER) = self.было
+
+    def test_первый_рабочий_аккаунт_после_исчерпанного(self):
+        """Аккаунт 1 исчерпал квоту (402, как 11.12.2026) — ход уезжает на аккаунт 2, 3 не трогаем."""
+        облако = АккаунтыЗаглушка({"k1": 402, "k2": 200, "k3": 200})
+        итог = proxy.open_compact(b"{}", "/v1/messages", connector=облако.фабрика())
+        self.assertIsNotNone(итог)
+        self.assertEqual(облако.попытки, ["k1", "k2"])
+        self.assertEqual(облако.закрыто, 1, "соединение отказавшего аккаунта закрыто")
+
+    def test_до_последнего_аккаунта_через_сеть_и_429(self):
+        облако = АккаунтыЗаглушка({"k1": 429, "k2": OSError("обрыв"), "k3": 200})
+        self.assertIsNotNone(proxy.open_compact(b"{}", "/v1/messages", connector=облако.фабрика()))
+        self.assertEqual(облако.попытки, ["k1", "k2", "k3"])
+
+    def test_все_отказали_фолбэк(self):
+        облако = АккаунтыЗаглушка({"k1": 402, "k2": 429, "k3": 500})
+        self.assertIsNone(proxy.open_compact(b"{}", "/v1/messages", connector=облако.фабрика()))
+        self.assertEqual(облако.попытки, ["k1", "k2", "k3"])
+        self.assertEqual(облако.закрыто, 3)
+
+    def test_пустой_поток_тоже_отказ_аккаунта(self):
+        облако = АккаунтыЗаглушка({"k1": 200, "k2": 200}, куски=())
+        proxy._compact_key = ["k1", "k2"]
+        self.assertIsNone(proxy.open_compact(b"{}", "/v1/messages", connector=облако.фабрика()))
+        self.assertEqual(облако.попытки, ["k1", "k2"])
+
+    def test_заголовок_сессии_один_на_все_попытки(self):
+        облако = АккаунтыЗаглушка({"k1": 402, "k2": 200})
+        proxy.open_compact(b"{}", "/v1/messages", connector=облако.фабрика(), session="sess-1")
+        self.assertEqual([з["x-opencode-session"] for з in облако.заголовки], ["sess-1", "sess-1"])
+        облако = АккаунтыЗаглушка({"k1": 200})
+        proxy.open_compact(b"{}", "/v1/messages", connector=облако.фабрика())
+        self.assertTrue(облако.заголовки[0]["x-opencode-session"], "без сессии клиента — разовый id")
+
+    def test_без_имени_заголовка_сессию_не_шлём(self):
+        proxy.COMPACT_SESSION_HEADER = ""
+        облако = АккаунтыЗаглушка({"k1": 200})
+        proxy.open_compact(b"{}", "/v1/messages", connector=облако.фабрика(), session="s")
+        self.assertNotIn("x-opencode-session", облако.заголовки[0])
+
+    def test_ключи_по_списку_путей_с_индексами(self):
+        каталог = tempfile.mkdtemp()
+        путь = os.path.join(каталог, "keys.json")
+        with open(путь, "w", encoding="utf-8") as f:
+            json.dump({"LlmProviders": {"opencode-go": {
+                "ApiKey": "k-осн", "Accounts": [{"ApiKey": "k-2"}, {"ApiKey": "k-3"}]}}}, f)
+        try:
+            proxy.COMPACT_KEY_FILE = путь
+            proxy.COMPACT_KEY_PATH = ("LlmProviders.opencode-go.ApiKey, "
+                                      "LlmProviders.opencode-go.Accounts.0.ApiKey,"
+                                      "LlmProviders.opencode-go.Accounts.1.ApiKey")
+            proxy._compact_key = None
+            self.assertEqual(proxy.compact_api_keys(), ["k-осн", "k-2", "k-3"])
+            self.assertEqual(proxy.compact_api_key(), "k-осн")
+            # Битый путь выпадает, остальные остаются.
+            proxy.COMPACT_KEY_PATH = "LlmProviders.opencode-go.Accounts.7.ApiKey,LlmProviders.opencode-go.Accounts.1.ApiKey"
+            proxy._compact_key = None
+            self.assertEqual(proxy.compact_api_keys(), ["k-3"])
+        finally:
+            shutil.rmtree(каталог, ignore_errors=True)
+
+
 class ГраницаПамятьTests(unittest.TestCase):
     """Память «сессия → последняя граница»: карточка только на сдвиге."""
 
@@ -4179,3 +4285,57 @@ class ЗаметкиСквозныеTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ТрубаНеMessagesTests(unittest.TestCase):
+    """Правки прокси — только для Anthropic /v1/messages. OpenAI-путь внешнего фасада /ext/llm
+    (/v1/chat/completions) уходит в движок байт в байт: system там штатная роль, сэмплинг клиента."""
+
+    def setUp(self):
+        class Движок(Заглушка):
+            принятые = []
+        self.Движок = Движок
+        self.движок = поднять(Движок)
+        self.прокси = поднять(proxy.Handler)
+        self.сохранено = (proxy.UP_HOST, proxy.UP_PORT, proxy.SAMPLING, proxy.THINKING_MODE,
+                          proxy.INLINE_SYSTEM_TO_USER, proxy.LOOP_GUARD, proxy.JUNK_GUARD)
+        proxy.UP_HOST, proxy.UP_PORT = "127.0.0.1", self.движок.server_address[1]
+        proxy.SAMPLING = {"temperature": 1.0, "top_p": 0.95, "top_k": 20}
+        proxy.THINKING_MODE, proxy.INLINE_SYSTEM_TO_USER = "budget", "on"
+        proxy.LOOP_GUARD, proxy.JUNK_GUARD = "on", "on"
+
+    def tearDown(self):
+        (proxy.UP_HOST, proxy.UP_PORT, proxy.SAMPLING, proxy.THINKING_MODE,
+         proxy.INLINE_SYSTEM_TO_USER, proxy.LOOP_GUARD, proxy.JUNK_GUARD) = self.сохранено
+        for с in (self.движок, self.прокси):
+            с.shutdown()
+            с.server_close()
+
+    def послать(self, путь, тело):
+        c = http.client.HTTPConnection("127.0.0.1", self.прокси.server_address[1], timeout=30)
+        c.request("POST", путь, body=тело, headers={"Content-Type": "application/json"})
+        ответ = c.getresponse().read()
+        c.close()
+        return ответ
+
+    def test_chat_completions_байт_в_байт(self):
+        тело = json.dumps({"model": "qwen3.8-flash-500k", "temperature": 0.2, "stream": True,
+                           "messages": [{"role": "user", "content": "привет"},
+                                        {"role": "assistant", "content": "здравствуй"},
+                                        {"role": "system", "content": "будь краток"},
+                                        {"role": "user", "content": "<total_tokens>5 tokens left</total_tokens>"}]},
+                          ensure_ascii=False).encode()
+        ответ = self.послать("/v1/chat/completions", тело)
+        путь, принято, _ = self.Движок.принятые[-1]
+        self.assertEqual(путь, "/v1/chat/completions")
+        self.assertEqual(принято, тело, "тело OpenAI-пути не тронуто: ни сэмплинга, ни бюджета, ни переноса system")
+        self.assertEqual(ответ, b"data: " + Заглушка.метка + b"\n\n", "ответ отдан как есть")
+
+    def test_messages_по_прежнему_правится(self):
+        тело = json.dumps({"model": "qwen3.8-flash-500k", "temperature": 0.2,
+                           "messages": [{"role": "user", "content": "привет"}]}).encode()
+        self.послать("/v1/messages", тело)
+        _, принято, _ = self.Движок.принятые[-1]
+        doc = json.loads(принято)
+        self.assertEqual((doc["temperature"], doc["top_p"], doc["top_k"]), (1.0, 0.95, 20))
+        self.assertIn("thinking_token_budget", doc)

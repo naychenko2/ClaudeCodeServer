@@ -473,8 +473,11 @@ public class HygieneService(
         {
             var path = cursorPath ?? CursorPath();
             var cursor = HygieneCursor.Load(path);
+            // Уступка тяжёлым сборкам — только у авто-проходов (ночь, диск, событийные, скоуп);
+            // ручной триггер не уступает. Решение об уступке — в исполнителе, здесь лишь признак.
             var outcome = await executor.ExecuteAsync(candidates, options, cursor,
-                (c, token) => RecheckAsync(c, branchTips, claims, probe, token), ct);
+                (c, token) => RecheckAsync(c, branchTips, claims, probe, token), ct,
+                yieldToHeavyBuilds: trigger != "manual");
             removed = outcome.Removed;
             cleaned = outcome.Cleaned;
             skipped += outcome.Skipped;

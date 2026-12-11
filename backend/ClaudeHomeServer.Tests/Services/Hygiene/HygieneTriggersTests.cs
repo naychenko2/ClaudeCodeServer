@@ -296,6 +296,49 @@ public class HygieneTriggersTests : IDisposable
         outcome.Skipped.Should().Be(1, "объект пропущен перепроверкой, а не уступкой");
     }
 
+    // Ручная чистка НЕ уступает тяжёлым сборкам (yieldToHeavyBuilds: false): гейт занят,
+    // но ручной проход удаляет объект плана. Мутация «убрать условие признака» в исполнителе
+    // краснит этот тест: проход обрывается уступкой, Removed = 0. Реальный git — снос
+    // force:false на чистом дереве; пути через Path.GetTempPath, без Task.Delay.
+    [Fact]
+    public async Task РучнойПроход_ПриЗанятомГейте_НеУступает_ИУдаляетОбъект()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "hygiene_manual_noyield_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var git = new GitService(new LocalOnlyFactory());
+            var repo = Path.Combine(root, "repo");
+            Directory.CreateDirectory(repo);
+            await git.InitAsync(null, repo);
+            CommitOld(repo, "base.txt", "a", "2026-01-01T00:00:00Z");
+            var wt = Path.Combine(root, "wt");
+            await git.WorktreeAddAsync(null, repo, wt, "feat/wt");
+
+            // Оба слота заняты: авто-проход здесь уступил бы (пара тестов выше, c4)
+            var gate = new BuildConcurrencyGate(2);
+            gate.TryAcquire(new ProcessSpec { FileName = "dotnet", Args = [], Heavy = true }).Should().NotBeNull();
+            gate.TryAcquire(new ProcessSpec { FileName = "dotnet", Args = [], Heavy = true }).Should().NotBeNull();
+            gate.Available.Should().Be(0);
+
+            var exec = new HygieneExecutor(git, NullLogger<HygieneExecutor>.Instance) { Gate = gate };
+            var candidates = new[]
+            {
+                new HygieneCandidate("p1", null, repo, wt, "sha", HygieneAction.RemoveWorktree, "тест"),
+            };
+
+            var outcome = await exec.ExecuteAsync(candidates, Options(), null,
+                (c, ct) => Task.FromResult<string?>(null), CancellationToken.None, yieldToHeavyBuilds: false);
+
+            outcome.Aborted.Should().BeNull("ручной проход не уступает сборкам");
+            outcome.Removed.Should().Be(1, "ручной проход удаляет объект плана при занятом гейте");
+            Directory.Exists(wt).Should().BeFalse("дерево worktree реально снесено");
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch (Exception) { /* временный каталог — не критично */ }
+        }
+    }
+
     // === S7/c3: закрытие обычной задачи чистит артефакты на реальном git ===
     // Цепочка целиком: TaskManager → HygieneTriggers → очередь → скоуп-проход.
     // Мутация «не ставить запрос при закрытии задачи» (убрать Enqueue из OnTaskCompleted)

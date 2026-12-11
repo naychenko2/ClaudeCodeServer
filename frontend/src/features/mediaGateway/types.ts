@@ -20,9 +20,30 @@ export interface MediaGatewayUsage {
   // Прогоны по типам моделей: { image: N, video: 0, audio: 0 }
   runsByKind: Record<string, number>;
   runsLast24HoursByKind: Record<string, number>;
+  // М2б: GPU-секунды прогонов ключа за 24 ч по виду (image/video/audio) —
+  // сумма длительностей записей окна; прогону без длительности 0
+  gpuSecondsLast24HoursByKind: Record<string, number>;
   // Среднее время завершённого прогона в секундах; null — ещё нечего считать
   averageRunSeconds: number | null;
   lastUsedAt: string | null;   // ISO
+}
+
+// Нагрузка стенда за сутки (М2б, MediaStandLoad контроллера): сколько GPU-времени
+// забирает стенд целиком и из них площадка (прогоны с Origin.Source = media-gateway),
+// плюс p95 ожидания очереди у НЕ-шлюзовых прогонов — null, когда таких прогонов
+// с известными обоими временами нет («нет данных», не ноль).
+export interface MediaGatewayStandLoad {
+  gpuSecondsLast24Hours: number;
+  gatewayGpuSecondsLast24Hours: number;
+  ownWaitP95SecondsLast24Hours: number | null;
+}
+
+// Ответ GET api/admin/media-gateway/installations (М2б): список ключей и stand
+// одним объектом. До М2б ручка отвечала массивом — на общей версии фронта и бэка
+// старый парсер ломал список, поэтому форма живёт здесь, в одном месте.
+export interface MediaGatewayInstallationsResponse {
+  installations: MediaGatewayInstallation[];
+  stand: MediaGatewayStandLoad;
 }
 
 export interface MediaGatewayInstallation {

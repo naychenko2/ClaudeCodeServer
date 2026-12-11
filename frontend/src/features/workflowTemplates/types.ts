@@ -10,7 +10,7 @@
 // просто игнорируется, а не ломает чтение. Белые списки — STAGE_ROLES/… в модели,
 // их проверяет stageErrors.
 
-import type { ModelTierValue, PersonaSpecialty } from '../../types';
+import type { ModelTierValue } from '../../types';
 
 // Область шаблона: без projectId — глобальная, с projectId — проектная (ScopeOf в контроллере).
 export type WorkflowTemplateScope = 'global' | 'project';
@@ -62,7 +62,8 @@ export interface WorkflowStage {
   presence: string;
   // Кого звать: подсказка оркестратору и предзаполнение personaId. Взаимоисключимо с
   // personaId (валидирует сервер; stageErrors подсказывает до отправки). 'none' — не задана.
-  specialty?: PersonaSpecialty | null;
+  // Строкой: встроенный ключ каталога или ключ записи реестра (как Persona.specialty).
+  specialty?: string | null;
   personaId?: string | null;
   // Доп. текст этапа, ≤4000 символов, только ДОБАВЛЯЕТСЯ к правилам хода (И6), никогда не вытесняет.
   prompt?: string | null;

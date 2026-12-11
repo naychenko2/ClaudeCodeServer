@@ -9,12 +9,14 @@ vi.mock('aihome_shell/kit', () => ({
 const { voicesApi } = await import('./api');
 const { __resetVoicesScope } = await import('../scope');
 const {
-  EMPTY_TITLE, isStale, newVoiceProblem, quotePrice, recreateAction,
+  EMPTY_TITLE, isStale, newVoiceHint, newVoiceProblem, quotePrice, recreateAction,
   sampleRemoval, samplesProblem, voicesView, voiceSubtitle, whereWorks,
 } = await import('./model');
 type AudioVoice = import('./api').AudioVoice;
 
 const NOW = new Date('2026-10-01T12:00:00Z');
+// Все поставщики заведены: каталог сервера вернул каждый ключ
+const ALL_KEYS = new Set(['local', 'fal', 'higgsfield', 'yandex']);
 
 function voice(over: Partial<AudioVoice> = {}): AudioVoice {
   return {
@@ -56,11 +58,40 @@ describe('список голосов', () => {
   });
 
   it('«Где работает»: локальные — да, Яндекс — не умеет, клон до запуска — не создан', () => {
-    const rows = whereWorks(voice(), NOW);
+    const rows = whereWorks(voice(), ALL_KEYS, NOW);
     const by = Object.fromEntries(rows.map(r => [r.key, r.status]));
     expect(by).toEqual({ 'local-tts': 'ok', 'local-vc': 'ok', higgsfield: 'none', minimax: 'none', falQwen: 'none', yandex: 'no' });
-    const rvc = whereWorks(voice({ kind: 'rvc', providers: [{ provider: 'rvc', state: 'ok', createdAt: '2026-09-30T00:00:00Z', lastUsedAt: null }] }), NOW);
+    const rvc = whereWorks(voice({ kind: 'rvc', providers: [{ provider: 'rvc', state: 'ok', createdAt: '2026-09-30T00:00:00Z', lastUsedAt: null }] }), ALL_KEYS, NOW);
     expect(rvc.map(r => r.status)).toEqual(['ok', 'no']);
+  });
+
+  it('«Где работает»: строка только у поставщика из каталога — без ключа системы нет', () => {
+    // Каталог не загружен — не обещаем ничего
+    expect(whereWorks(voice(), null, NOW)).toEqual([]);
+    // Пустой каталог (на площадке RR ключей нет) — таблица пуста
+    expect(whereWorks(voice(), new Set(), NOW)).toEqual([]);
+    // Только local: облачных строк нет, даже если клон у поставщика «не создан»
+    const local = whereWorks(voice(), new Set(['local']), NOW).map(r => r.key);
+    expect(local).toEqual(['local-tts', 'local-vc']);
+    // Только fal: строки fal есть, higgsfield и Яндекса нет
+    const fal = whereWorks(voice(), new Set(['fal']), NOW).map(r => r.key);
+    expect(fal).toEqual(['minimax', 'falQwen']);
+    // RVC-голос без local в каталоге работать негде — таблица пуста
+    const rvc = voice({ kind: 'rvc', providers: [{ provider: 'rvc', state: 'ok', createdAt: '2026-09-30T00:00:00Z', lastUsedAt: null }] });
+    expect(whereWorks(rvc, new Set(['fal']), NOW)).toEqual([]);
+    expect(whereWorks(rvc, new Set(['local']), NOW).map(r => r.key)).toEqual(['local-rvc', 'others']);
+  });
+
+  it('подсказка формы нового голоса упоминает только заведённых поставщиков', () => {
+    expect(newVoiceHint(null)).toBeNull();
+    expect(newVoiceHint(new Set())).toBeNull();
+    expect(newVoiceHint(new Set(['local']))).toBe('Голос сразу работает у локальных моделей и Seed-VC.');
+    expect(newVoiceHint(new Set(['fal'])))
+      .toBe('У fal клон создаётся при первом запуске — цену покажем заранее.');
+    expect(newVoiceHint(new Set(['fal', 'higgsfield'])))
+      .toBe('У fal и Higgsfield клон создаётся при первом запуске — цену покажем заранее.');
+    expect(newVoiceHint(ALL_KEYS))
+      .toBe('Голос сразу работает у локальных моделей и Seed-VC. У fal и Higgsfield клон создаётся при первом запуске — цену покажем заранее.');
   });
 });
 
@@ -109,7 +140,7 @@ describe('протухший клон MiniMax', () => {
   });
 
   it('строка «клон удалён» с давностью и значок на карточке', () => {
-    const row = whereWorks(stale, NOW).find(r => r.key === 'minimax');
+    const row = whereWorks(stale, ALL_KEYS, NOW).find(r => r.key === 'minimax');
     expect(row).toEqual({ key: 'minimax', label: 'fal · MiniMax клон', status: 'stale', note: 'MiniMax удалил клон: не использовался 9 дней' });
     expect(isStale(stale)).toBe(true);
     expect(isStale(voice())).toBe(false);

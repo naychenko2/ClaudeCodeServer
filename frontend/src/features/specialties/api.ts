@@ -5,6 +5,8 @@ import { request } from '../../lib/offline';
 import type {
   ResetResult,
   SpecialtyCatalogEntry,
+  SpecialtyDefinitionDto,
+  SpecialtyDefinitionRequest,
   SpecialtyPromptSectionsCatalog,
   SpecialtySettingsLayer,
   SpecialtySettingsResponse,
@@ -25,6 +27,20 @@ export const specialtiesApi = {
     // её секции и сколько секций у каждой «своё». Пустой key — 404 на бэке.
     get: (key: string) =>
       request<SpecialtyWithInheritors>(`/specialties/${encodeURIComponent(key)}`),
+    // Записи реестра специальностей-данных (B1b, админ): ключ — маршрут и после
+    // создания не меняется. Ошибки 400/409 приходят текстом в теле {error}; их
+    // показывает форма, статус и тело доступны у Error (status/body, lib/offline).
+    createCustom: (key: string, body: SpecialtyDefinitionRequest) =>
+      request<SpecialtyDefinitionDto>(`/specialties/custom/${encodeURIComponent(key)}`, {
+        method: 'POST', body: JSON.stringify(body),
+      }),
+    updateCustom: (key: string, body: SpecialtyDefinitionRequest) =>
+      request<SpecialtyDefinitionDto>(`/specialties/custom/${encodeURIComponent(key)}`, {
+        method: 'PUT', body: JSON.stringify(body),
+      }),
+    // Занятая персонами запись сервер не удаляет: 409 с {error, personas, names}.
+    deleteCustom: (key: string) =>
+      request<void>(`/specialties/custom/${encodeURIComponent(key)}`, { method: 'DELETE' }),
     getSettings: () => request<SpecialtySettingsResponse>('/specialties/settings'),
     saveGlobalLayer: (layer: SpecialtySettingsLayer) =>
       request<{ global: SpecialtySettingsLayer }>('/specialties/settings/global', {

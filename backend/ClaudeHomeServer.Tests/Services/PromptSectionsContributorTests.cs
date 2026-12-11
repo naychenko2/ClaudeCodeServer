@@ -14,8 +14,13 @@ public class PromptSectionsContributorTests
     private static IPromptSectionProvider Provider(string text)
     {
         var mock = new Mock<IPromptSectionProvider>();
+        // B1a2: контрибьютор спрашивает состояние по ключу-строке (ключ реестра тоже
+        // даёт секции); enum-перегрузка остаётся для прежних потребителей — ставим обе.
+        EffectivePromptSection[] states = [new("history", true, text, default, default)];
         mock.Setup(p => p.EffectivePromptSectionStates(It.IsAny<string>(), It.IsAny<PersonaSpecialty>()))
-            .Returns([new EffectivePromptSection("history", true, text, default, default)]);
+            .Returns(states);
+        mock.Setup(p => p.EffectivePromptSectionStates(It.IsAny<string>(), It.IsAny<string>()))
+            .Returns(states);
         return mock.Object;
     }
 
@@ -63,12 +68,16 @@ public class PromptSectionsContributorTests
     private static IPromptSectionProvider MultiProvider()
     {
         var mock = new Mock<IPromptSectionProvider>();
+        EffectivePromptSection[] states =
+        [
+            new("roleRules", true, "текст роли по умолчанию", default, default),
+            new("history", true, "как работать с историей", default, default),
+            new("processes", true, "правила процессов", default, default),
+        ];
         mock.Setup(p => p.EffectivePromptSectionStates(It.IsAny<string>(), It.IsAny<PersonaSpecialty>()))
-            .Returns([
-                new EffectivePromptSection("roleRules", true, "текст роли по умолчанию", default, default),
-                new EffectivePromptSection("history", true, "как работать с историей", default, default),
-                new EffectivePromptSection("processes", true, "правила процессов", default, default),
-            ]);
+            .Returns(states);
+        mock.Setup(p => p.EffectivePromptSectionStates(It.IsAny<string>(), It.IsAny<string>()))
+            .Returns(states);
         return mock.Object;
     }
 
@@ -145,11 +154,15 @@ public class PromptSectionsContributorTests
     public async Task ПерсонаВключилаВыключенноеБазой_СекцияИдётВХодСвоимТекстом()
     {
         var mock = new Mock<IPromptSectionProvider>();
+        EffectivePromptSection[] states =
+        [
+            new("roleRules", true, "база роли", SectionSource.Code, SectionSource.Code),
+            new("codeGraph", false, "база графа", SectionSource.Code, SectionSource.Code),
+        ];
         mock.Setup(p => p.EffectivePromptSectionStates(It.IsAny<string>(), It.IsAny<PersonaSpecialty>()))
-            .Returns([
-                new EffectivePromptSection("roleRules", true, "база роли", SectionSource.Code, SectionSource.Code),
-                new EffectivePromptSection("codeGraph", false, "база графа", SectionSource.Code, SectionSource.Code),
-            ]);
+            .Returns(states);
+        mock.Setup(p => p.EffectivePromptSectionStates(It.IsAny<string>(), It.IsAny<string>()))
+            .Returns(states);
         var sut = new PromptSectionsContributor(mock.Object);
         var persona = new Persona
         {

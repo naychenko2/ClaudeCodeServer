@@ -315,6 +315,42 @@ public class FallbackLlmSessionAdapterTests
         plain!.RecallMemoryMs.Should().BeNull("замеров нет — null, не 0");
     }
 
+    // B2 (карточка 348c6d65): пара «что запросили × что ушло в --effort» едет в паспорт тем же
+    // швом startTimings. Убрать присвоение EffortRequested/EffortApplied в finally — краснеет он;
+    // без фабрики замеров оба поля null (не пустая строка), то есть «не замерено».
+    [Fact]
+    public async Task ПаспортНесётПаруУсилияИзТайминговСтарта()
+    {
+        var pool = BuildPool("acc-a");
+        var bus = new TurnEventBus();
+        TurnRunPassport? captured = null;
+        bus.OnNotification<TurnCompleted>(e => { captured = e.Passport; return Task.CompletedTask; });
+        var (sut, inner) = BuildSut(pool, events: bus, startTimings: () =>
+            new TurnStartTimings(null, null, null, null, null)
+            { EffortRequested = "xhigh", EffortApplied = "medium" });
+        inner.Scripts.Enqueue(() => inner.Emit(Success()));
+
+        await sut.SendMessageAsync("сделай что-нибудь");
+        await WaitForAsync(() => captured is not null, "turn/completed с паспортом");
+
+        captured!.EffortRequested.Should().Be("xhigh", "сырое Session.Effort доезжает до паспорта");
+        captured.EffortApplied.Should().Be("medium", "подменённое EffortFor значение доезжает до паспорта");
+        captured.Attempts.Should().Be(1, "ход прошёл с первого раза — пара не подменяет счётчик попыток");
+
+        // Вторая половина: без фабрики замеров — null, а не пустая строка.
+        var bus2 = new TurnEventBus();
+        TurnRunPassport? plain = null;
+        bus2.OnNotification<TurnCompleted>(e => { plain = e.Passport; return Task.CompletedTask; });
+        var (sut2, inner2) = BuildSut(pool, events: bus2);
+        inner2.Scripts.Enqueue(() => inner2.Emit(Success()));
+
+        await sut2.SendMessageAsync("сделай что-нибудь");
+        await WaitForAsync(() => plain is not null, "turn/completed без замеров");
+
+        plain!.EffortRequested.Should().BeNull("замеров нет — null");
+        plain.EffortApplied.Should().BeNull("замеров нет — null");
+    }
+
     // Дельта drain в паспорте (CP2-00, вердикт a2026082/M4): замыкание вызывается ОДИН раз на
     // паспорт (оно обнуляет счётчики — второй вызов вернул бы нули), null («ватчера не было»)
     // до паспорта НЕ подменяется нулём, а настоящий (0, 0) доезжает. Убрать присвоение

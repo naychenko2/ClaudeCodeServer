@@ -117,8 +117,10 @@ export function ModelIcon({ value, displayName, size = 14 }:
 }
 
 // Имена моделей по нашим алиасам: «Сильная (GPT)», «Универсальная (GLM)», «Лёгкая (Kimi)».
-// На кнопке композера такая модель показывается значком роли и провайдером, без слова-роли;
-// всё, что не подходит под формат, рисуется прежним путём (ModelIcon + полное имя).
+// На кнопке композера такая модель показывается значком роли и коротким ИМЕНЕМ модели
+// (modelRowLabel — Name каталога), без слова-роли и без имени провайдера: репро R-МОБ-2 —
+// раньше в кнопку попадал провайдер из подписи «Роль (Провайдер)». Значок у не-алиасов —
+// прежний ModelIcon.
 const ALIAS_RE = /^(Сильная|Универсальная|Лёгкая)\s*\((.+)\)$/;
 export function parseModelAlias(label: string): { role: string; provider: string } | null {
   const m = ALIAS_RE.exec(label.trim());
@@ -326,17 +328,28 @@ export function ComposerModelPicker({ value, onChange, started, isMobile, compac
   usage = USAGE.chatNew, showFreezeNote, effort, onEffortChange, showEffortLabel = true,
   maxTriggerWidth, participant }: Props) {
   const { selectable, groups, defaultOption, current } = useModelGroups(value, started, participant, usage);
+  // Полный каталог — до early return: хук не должен зависеть от пустоты списка (правила hooks)
+  const models = useModels();
   if (selectable.length === 0) return null;
 
   // Уровень усилия в плашке — столбиками, словом он только в тултипе и в меню
   const effortValue = effort ?? '';
   const frozen = !!started && (showFreezeNote ?? true);
 
-  // Кнопка композера: модель по нашему алиасу — значок роли + имя провайдера; остальные
-  // модели (Default, локальные с окном в имени и т.п.) — как раньше, значком класса и
-  // полным именем. Тултип в обоих случаях называет модель целиком.
+  // Кнопка композера: короткое ИМЯ модели — из того же источника, что и строки меню
+  // (modelRowLabel: Name каталога, иначе эвристика по подписи/описанию). Подпись
+  // DisplayName у алиасов — «Роль (Провайдер)» («Сильная (GPT)»): раньше кнопка брала
+  // из неё провайдера («GPT») — репро R-МОБ-2; теперь — имя модели. Значок роли у
+  // алиаса сохраняется (решение Андрея 07.12). Тултип называет то же имя — с кнопкой
+  // не расходится.
   const currentLabel = current ? modelLabel(current) : '';
   const currentAlias = current ? parseModelAlias(currentLabel) : null;
+  const currentModel = current ? models.find(m => m.value === current) : undefined;
+  const modelName = current
+    ? (currentModel
+        ? modelRowLabel(currentModel.value, currentModel.label, currentModel.description, currentModel.name)
+        : currentLabel)
+    : 'Модель';
 
   return (
     <ComposerMenu
@@ -348,9 +361,9 @@ export function ComposerModelPicker({ value, onChange, started, isMobile, compac
         : <ModelIcon value={current} displayName={currentLabel} />}
       // На дефолте пишем «Модель», а не «По умолчанию»: так плашка называет, чем
       // управляет. Точное значение — в тултипе.
-      triggerLabel={currentAlias ? currentAlias.provider : (current ? currentLabel : 'Модель')}
+      triggerLabel={modelName}
       triggerSuffix={onEffortChange && showEffortLabel && <EffortBars value={effortValue} />}
-      title={`Модель: ${current ? modelLabel(current) : defaultOption.label}`
+      title={`Модель: ${current ? modelName : defaultOption.label}`
         // В compact-форме (узкая полоса) тултип — единственный способ сказать, почему
         // список только для чтения
         + (participant ? ' · выбирает владелец проекта' : '')

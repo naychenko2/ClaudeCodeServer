@@ -45,8 +45,9 @@ export function MediaGatewaySection({ isAdmin, titleStyle }: {
   useEffect(() => {
     if (!isAdmin) return;
     let alive = true;
+    // М2б: ответ — объект { installations, stand }, не массив
     api.mediaGateway.installations()
-      .then(d => { if (alive) setItems(d); })
+      .then(d => { if (alive) setItems(d.installations); })
       .catch(() => { if (alive) setItems(null); });
     return () => { alive = false; };
   }, [isAdmin]);
@@ -83,7 +84,7 @@ export function MediaGatewaySection({ isAdmin, titleStyle }: {
       // Если перечитка упадёт при живом отзыве — строка остаётся «Активна» до
       // переоткрытия модалки; ключ при этом уже мёртв на сервере
       const fresh = await api.mediaGateway.installations();
-      setItems(fresh);
+      setItems(fresh.installations);
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Не удалось отозвать ключ');

@@ -135,6 +135,11 @@ public class Persona
     // Специальность (функциональная роль) для оркестрации — брифинг, статус команды,
     // память команды. None — не задана. См. PersonaSpecialty.
     public PersonaSpecialty Specialty { get; set; } = PersonaSpecialty.None;
+    // Ключ специальности-данных из реестра (ISpecialtyRegistry): своя специальность поверх
+    // встроенного каталога. null — ключ выводится из Specialty (SpecialtyCatalog.KeyOf).
+    // Аддитивное nullable-поле: старый personas.json читается без миграции, BackupSchema
+    // не растёт. Поведение (секции промпта, права) при этом берётся от Base записи реестра.
+    public string? SpecialtyKey { get; set; }
     public PersonaScope Scope { get; set; } = PersonaScope.Global;
     // Для Scope == Project — id проекта, к которому привязана персона
     public string? ProjectId { get; set; }

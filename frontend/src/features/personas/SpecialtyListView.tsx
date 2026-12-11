@@ -9,16 +9,27 @@
 // общие, аватарки персон показываются всегда.
 
 import { useMemo, useState } from 'react';
+import { Trash2 } from 'lucide-react';
 import { C, FONT, FS, R, SP } from '../../lib/design';
 import { PersonaAvatar } from './PersonaAvatar';
 import { RoleAvatar } from '../../components/specialties/RoleAvatar';
+import { specialtyOf, reloadSpecialties } from '../../lib/specialties';
+import { api } from '../../lib/api';
+import { showToast } from '../../lib/toast';
+import { Badge, Button, ConfirmDialog, IconButton, Modal } from '../../components/ui';
+import { ICON_STROKE } from '../../components/ui/icons';
 import type { Persona, SpecialtyCatalogEntry, SpecialtySettingsLayer } from '../../types';
 
 // Каталог без служебной «none» (она живёт на стороне персоны как specialty=undefined).
 // Дубликат catalogRoles из lib/specialties.ts — здесь локально, чтобы не
 // импортировать приватную логику. Все 14 ролей волны 4 имеют описание и иконку.
 function realRoles(catalog: SpecialtyCatalogEntry[] | null): SpecialtyCatalogEntry[] {
-  return (catalog ?? []).filter(e => e.key !== 'none');
+  return (catalog ?? []).filter(e => e.key !== 'none' && !e.custom);
+}
+
+// Записи реестра специальностей-данных (F2b): свои роли инстанса, отдельной секцией.
+function customRoles(catalog: SpecialtyCatalogEntry[] | null): SpecialtyCatalogEntry[] {
+  return (catalog ?? []).filter(e => e.custom);
 }
 
 // Правила на слое (для краткой сводки и подписи «Правил нет»).
@@ -60,7 +71,8 @@ function useRolePersonasOf(allPersonas: Persona[]): Map<string, Persona[]> {
   return useMemo(() => {
     const out = new Map<string, Persona[]>();
     for (const p of allPersonas) {
-      const k = !p.specialty || p.specialty === 'none' ? 'none' : p.specialty;
+      // Эффективный ключ: запись реестра (specialtyKey) сильнее встроенной specialty
+      const k = specialtyOf(p);
       const list = out.get(k);
       if (list) list.push(p);
       else out.set(k, [p]);
@@ -195,6 +207,72 @@ function RoleCard({ role, layerSettings, people, dimmed, onOpen }: {
   );
 }
 
+// === Своя специальность: строка списка с действиями админа ===
+function CustomRoleRow({ role, baseLabel, people, isAdmin, onOpen, onEdit, onDelete }: {
+  role: SpecialtyCatalogEntry;
+  baseLabel: string;
+  people: Persona[];
+  isAdmin: boolean;
+  onOpen: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}): React.ReactElement {
+  const [hover, setHover] = useState(false);
+  return (
+    <div
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      style={{
+        display: 'flex', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap',
+        padding: 14, minWidth: 0,
+        border: `1px solid ${hover ? C.accentMuted : C.border}`, borderRadius: R.xxl,
+        background: C.bgWhite, boxSizing: 'border-box',
+        transition: 'border-color 0.15s',
+      }}>
+      <RoleIcon catalog={role} roleKey={role.key} size={38} />
+      <button type="button" onClick={onOpen} title={role.label} style={{
+        flex: 1, minWidth: 180, display: 'flex', flexDirection: 'column',
+        alignItems: 'flex-start', gap: 5, background: 'transparent', border: 'none',
+        padding: 0, textAlign: 'left', cursor: 'pointer', fontFamily: FONT.sans,
+        color: 'inherit',
+      }}>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
+          <span style={{
+            fontFamily: FONT.sans, fontSize: FS.md, fontWeight: 700, color: C.textHeading,
+            lineHeight: 1.3, ...clampLines(2),
+          }}>{role.label}</span>
+          <Badge tone="accent" size="xs">своя</Badge>
+        </span>
+        {role.description && (
+          <span style={{ fontSize: 12, color: C.textSecondary, lineHeight: 1.5, ...clampLines(2) }}>
+            {role.description}
+          </span>
+        )}
+        <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <Badge tone="neutral" size="xs">База: {baseLabel}</Badge>
+          <span style={{ fontFamily: FONT.mono, fontSize: 11, color: C.textMuted }}>{role.key}</span>
+        </span>
+      </button>
+      <div style={{
+        display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
+        marginLeft: 'auto', flexShrink: 0,
+      }}>
+        {people.length > 0 ? <PersonaStack people={people} /> : (
+          <span style={{ fontSize: FS.xs, color: C.textMuted }}>Никто не использует</span>
+        )}
+        {isAdmin && (
+          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Button variant="ghost" size="md" onClick={onEdit}>Изменить</Button>
+            <IconButton onClick={onDelete} title="Удалить специальность" size="lg" tone="danger">
+              <Trash2 size={16} strokeWidth={ICON_STROKE} />
+            </IconButton>
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // === Основной экран ===
 export interface SpecialtyListViewProps {
   catalog: SpecialtyCatalogEntry[] | null;
@@ -202,13 +280,62 @@ export interface SpecialtyListViewProps {
   // Полный список персон владельца — единый источник для стопок аватаров.
   personas: Persona[];
   onOpenRole: (key: string) => void;
+  // Действия с записями реестра — только админу (кнопки и секция создания)
+  isAdmin?: boolean;
+  onCreate?: () => void;
+  onEditCustom?: (key: string) => void;
 }
 
 export function SpecialtyListView({
-  catalog, layerSettings, personas, onOpenRole,
+  catalog, layerSettings, personas, onOpenRole, isAdmin, onCreate, onEditCustom,
 }: SpecialtyListViewProps): React.ReactElement {
   const personasByRole = useRolePersonasOf(personas);
   const roles = useMemo(() => realRoles(catalog), [catalog]);
+
+  // === Свои специальности (записи реестра) ===
+  const customs = useMemo(() => {
+    return [...customRoles(catalog)].sort((a, b) => a.label.localeCompare(b.label, 'ru'));
+  }, [catalog]);
+  const [confirmDelete, setConfirmDelete] = useState<SpecialtyCatalogEntry | null>(null);
+  const [conflict, setConflict] = useState<{ label: string; count: number; names: string[] } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  // Удаление: подтверждение → DELETE. Занятую запись сервер не удаляет — 409 с
+  // числом и именами персон; показываем отдельным диалогом, а не строкой ошибки.
+  const removeCustom = async () => {
+    if (!confirmDelete || deleting) return;
+    const target = confirmDelete;
+    setDeleting(true);
+    try {
+      await api.specialties.deleteCustom(target.key);
+      reloadSpecialties();
+      showToast('Специальности', `Удалена «${target.label}»`);
+      setConfirmDelete(null);
+    } catch (e) {
+      const err = e as Error & {
+        status?: number;
+        body?: { personas?: number; names?: string[] };
+      };
+      if (err.status === 409) {
+        setConflict({
+          label: target.label,
+          count: err.body?.personas ?? 0,
+          names: err.body?.names ?? [],
+        });
+      } else {
+        showToast('Специальности', err.message || 'Не удалось удалить специальность');
+      }
+      setConfirmDelete(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const baseLabelOf = (role: SpecialtyCatalogEntry): string => {
+    const base = role.base;
+    if (!base) return '—';
+    return catalog?.find(e => e.key === base)?.label ?? base;
+  };
   // Сортировка — по подписи каталога (русская локаль).
   const sorted = useMemo(() => {
     return [...roles].sort((a, b) => a.label.localeCompare(b.label, 'ru'));
@@ -270,14 +397,114 @@ export function SpecialtyListView({
         </div>
       )}
 
+      {/* Свои специальности (записи реестра): админ заводит, правит и удаляет */}
+      {(customs.length > 0 || isAdmin) && (
+        <div data-testid="specialty-custom-list" style={{ display: 'flex', flexDirection: 'column', gap: SP.sm, marginTop: SP.sm }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <div style={{
+              fontFamily: FONT.sans, fontSize: FS.xs, fontWeight: 700,
+              color: C.textMuted, textTransform: 'uppercase', letterSpacing: '0.07em',
+            }}>
+              Свои специальности
+            </div>
+            <span style={{
+              fontFamily: FONT.mono, fontSize: FS.xs, fontWeight: 700,
+              color: C.textSecondary, background: C.bgSelected,
+              padding: '1px 7px', borderRadius: R.pill,
+            }}>{customs.length}</span>
+            {isAdmin && onCreate && (
+              <span style={{ marginLeft: 'auto' }}>
+                <Button variant="primary" size="md" onClick={onCreate}>+ Новая специальность</Button>
+              </span>
+            )}
+          </div>
+
+          {catalog === null ? (
+            // Каталог ещё грузится: «своих нет» здесь было бы неправдой
+            <div style={{ fontSize: FS.sm, color: C.textMuted, lineHeight: 1.5 }}>
+              Загрузка специальностей…
+            </div>
+          ) : customs.length > 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {customs.map(role => (
+                <CustomRoleRow
+                  key={role.key}
+                  role={role}
+                  baseLabel={baseLabelOf(role)}
+                  people={personasByRole.get(role.key) ?? []}
+                  isAdmin={!!isAdmin}
+                  onOpen={() => onOpenRole(role.key)}
+                  onEdit={() => onEditCustom?.(role.key)}
+                  onDelete={() => setConfirmDelete(role)}
+                />
+              ))}
+            </div>
+          ) : (
+            <div style={{
+              border: `1px dashed ${C.dashed}`, borderRadius: R.xl,
+              padding: '18px', display: 'flex', flexDirection: 'column', gap: 6,
+              color: C.textSecondary, fontSize: FS.sm, lineHeight: 1.55,
+            }}>
+              <div style={{ fontSize: FS.md, fontWeight: 700, color: C.textHeading }}>
+                Своих специальностей пока нет
+              </div>
+              Добавьте свою, если роли из каталога не хватает: она возьмёт права, инструменты
+              и типовые умения от выбранной базы, а вы зададите имя и тексты.
+            </div>
+          )}
+
+          <div style={{ fontSize: FS.xs, color: C.textMuted, lineHeight: 1.5, maxWidth: 640 }}>
+            Свою специальность видит весь инстанс. Права и инструменты она не расширяет —
+            берёт их от базы. Персонам назначается в профиле.
+          </div>
+        </div>
+      )}
+
       {/* Подсказка под списком (P16) */}
       <div style={{
         fontSize: FS.xs, color: C.textMuted, lineHeight: 1.5,
         maxWidth: 640, marginTop: SP.sm,
       }}>
-        Список ролей задан продуктом: добавить новую или удалить нельзя — на них держится
-        распределение работы между персонами.
+        Встроенные специальности заданы продуктом: добавить или удалить их нельзя — на них
+        держится распределение работы между персонами.
       </div>
+
+      {/* Подтверждение удаления свободной записи */}
+      {confirmDelete && (
+        <ConfirmDialog
+          title="Удалить специальность?"
+          subtitle={`Удалить запись «${confirmDelete.label}»? Вместе с ней удалятся контракт, секции и настройки моделей. Если специальность используют персоны, сервер откажет. Действие необратимо.`}
+          confirmLabel="Удалить"
+          confirmVariant="danger"
+          onConfirm={removeCustom}
+          onCancel={() => setConfirmDelete(null)}
+        />
+      )}
+
+      {/* 409: запись занята персонами — удаление блокирует сервер */}
+      {conflict && (
+        <Modal
+          title="Нельзя удалить специальность"
+          onClose={() => setConflict(null)}
+          footer={(
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <Button variant="primary" size="md" onClick={() => setConflict(null)}>Понятно</Button>
+            </div>
+          )}
+        >
+          <div style={{ fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.55 }}>
+            Специальность «{conflict.label}»{' '}
+            {conflict.count === 1 ? 'использует' : 'используют'} <b>{conflict.count}</b>
+            {conflict.count === 1 ? ' персона' : conflict.count < 5 ? ' персоны' : ' персон'}
+            {conflict.names.length > 0 && <>: {conflict.names.join(', ')}</>}.
+            <div style={{ marginTop: 10 }}>
+              Сервер отвечает 409: удаление заблокировано, пока на специальность ссылается
+              хотя бы одна персона любого владельца. Переведите персон на другую
+              специальность в их профиле — и попробуйте снова.
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

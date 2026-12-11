@@ -121,6 +121,36 @@ public class TurnRunLogTests
         }
     }
 
+    // B2 (карточка 348c6d65): пара усилия — аддитивные nullable-поля. Заполненные едут в
+    // дневной jsonl, null не превращается в пустую строку и не пишется вовсе.
+    [Fact]
+    public void Паспорт_ПараУсилия_ПишетсяТолькоЗаполненная()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ccs-turn-runs-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var log = new TurnRunLog(dir, retainDays: 14);
+            log.Record(Passport("plain", "success") with { });
+            log.Record(Passport("substituted", "success") with
+            {
+                EffortRequested = "xhigh",
+                EffortApplied = "medium",
+            });
+            log.Record(Passport("no-flag", "success") with { EffortRequested = "xhigh" });
+
+            var lines = File.ReadAllLines(Path.Combine(dir, $"turn-runs-{DateTime.UtcNow:yyyyMMdd}.jsonl"));
+            lines[0].Should().NotContain("effortRequested").And.NotContain("effortApplied",
+                "не замерено — null, не пустая строка");
+            lines[1].Should().Contain("\"effortRequested\":\"xhigh\"").And.Contain("\"effortApplied\":\"medium\"");
+            lines[2].Should().Contain("\"effortRequested\":\"xhigh\"")
+                .And.NotContain("effortApplied", "флаг не ставился — null, поле не пишется");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { /* временный каталог */ }
+        }
+    }
+
     [Fact]
     public void Паспорт_МетрикиЗаписи_CP2_00_ПишутсяТолькоЗаполненные()
     {
@@ -188,6 +218,9 @@ public class TurnRunLogTests
         p.McpServerCount.Should().BeNull();
         // CP-M1: замер recall-памяти в старой строке — тоже null.
         p.RecallMemoryMs.Should().BeNull();
+        // B2: пара усилия в старой строке — null (не запрашивалось/не замерено).
+        p.EffortRequested.Should().BeNull();
+        p.EffortApplied.Should().BeNull();
     }
 
     // CP-M1: замер подбора личной памяти (recall-memory) — отдельное поле паспорта, пишется мимо

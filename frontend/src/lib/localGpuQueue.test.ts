@@ -108,6 +108,26 @@ describe('busy', () => {
     const r = fmt({ busy: { kind: 'mystery', heavy: false, remainingSeconds: 60 } });
     expect(r.text).toContain('задача');
   });
+
+  // М2б: busy.gateway — прогон поставлен медиа-шлюзом площадки; метка «… площадки»
+  it('gateway=true → «Карта занята видео площадки · ≈ 12 мин»', () => {
+    const r = fmt({ busy: { kind: 'video', heavy: true, remainingSeconds: 720, gateway: true } });
+    expect(r.kind).toBe('busy');
+    // Мутация «игнорировать busy.gateway» → toBe краснеет
+    expect(r.text).toBe('Карта занята видео площадки · ≈ 12 мин');
+  });
+
+  it('gateway=true без ETA → «Карта занята долгой задачей: видео площадки»', () => {
+    const r = fmt({ busy: { kind: 'video', heavy: true, remainingSeconds: null, gateway: true } });
+    expect(r.text).toBe('Карта занята долгой задачей: видео площадки');
+  });
+
+  it('gateway=false и отсутствие поля — метка без «площадки»', () => {
+    expect(fmt({ busy: { kind: 'video', heavy: true, remainingSeconds: 720, gateway: false } }).text)
+      .toBe('Карта занята видео · ≈ 12 мин');
+    expect(fmt({ busy: { kind: 'video', heavy: true, remainingSeconds: 720 } }).text)
+      .toBe('Карта занята видео · ≈ 12 мин');
+  });
 });
 
 // === Состояние: queued ===

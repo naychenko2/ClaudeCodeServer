@@ -102,7 +102,8 @@ public class ClaudeSessionEffortArgsTests : IDisposable
     private async Task<IReadOnlyList<string>?> RunTurnAsync(string model,
         string? effort = null, LlmProviderRegistry? providers = null,
         Func<PersonaAgentsContext?>? personaAgents = null,
-        Action<IReadOnlyList<string>>? inspectArgs = null)
+        Action<IReadOnlyList<string>>? inspectArgs = null,
+        Action<ClaudeSession>? inspectSession = null)
     {
         var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -134,8 +135,10 @@ public class ClaudeSessionEffortArgsTests : IDisposable
             var done = await Task.WhenAny(started.Task, Task.Delay(TimeSpan.FromSeconds(15)));
             done.Should().Be(started.Task, "процесс хода обязан стартовать");
             launcher.CapturedArgs.Should().NotBeNull("args хода собираются до запуска процесса");
-            // Снимок до убийства процесса: финализация убитого хода удаляет temp-файл --agents
+            // Снимок до убийства процесса: финализация убитого хода удаляет temp-файл --agents.
+            // Сюда же попадает пара усилия: BuildArgs уже отработал, GetStartTimings читает её.
             inspectArgs?.Invoke(launcher.CapturedArgs!);
+            inspectSession?.Invoke(session);
 
             Process cli;
             lock (_processes) cli = _processes[^1];
@@ -206,6 +209,88 @@ public class ClaudeSessionEffortArgsTests : IDisposable
         var idx = Array.IndexOf(arr, "--effort");
         idx.Should().BeGreaterOrEqualTo(0);
         arr[idx + 1].Should().Be("low", "high не поддерживается — ближайший снизу low");
+    }
+
+    /// <summary>
+    /// B2 (карточка 348c6d65): пара «что запросили × что ушло в --effort» фиксируется в замерах
+    /// старта хода — единственный след подмены EffortFor, сырой Session.Effort её не доказывает.
+    /// Запрошен «high» у провайдера с SupportedEfforts=["low"]: applied=low, ровно как в args.
+    /// Мутация «писать в applied запрошенное» обязана здесь покраснеть.
+    /// </summary>
+    [Fact]
+    public async Task ЗамерыСтарта_НесутЗапрошенноеИПрименённоеУсилие()
+    {
+        TurnStartTimings? timings = null;
+        await RunTurnAsync(LocalModelId, effort: "high", providers: LocalProviders(),
+            inspectSession: s => timings = s.GetStartTimings());
+
+        timings!.EffortRequested.Should().Be("high", "сырое Session.Effort доезжает без подмены");
+        timings.EffortApplied.Should().Be("low", "в --effort ушёл ближайший поддерживаемый уровень");
+    }
+
+    /// <summary>
+    /// B2, критерий c1: провайдер без SupportedEfforts/EffortMap получает запрошенное «xhigh»
+    /// как есть — EffortRequested = EffortApplied = xhigh, подмены нет, оба поля заполнены.
+    /// </summary>
+    [Fact]
+    public async Task ЗамерыСтарта_ПровайдерБезПодмены_ЗапрошенноеРавноПрименённому()
+    {
+        TurnStartTimings? timings = null;
+        var args = await RunTurnAsync("deepseek-v4-pro", effort: "xhigh", providers: LocalProviders(),
+            inspectSession: s => timings = s.GetStartTimings());
+
+        var arr = args!.ToArray();
+        var idx = Array.IndexOf(arr, "--effort");
+        idx.Should().BeGreaterOrEqualTo(0, "провайдер без SupportedEfforts — fail-open, флаг ставится");
+        arr[idx + 1].Should().Be("xhigh", "EffortFor вернул запрошенное как есть");
+        timings!.EffortRequested.Should().Be("xhigh");
+        timings.EffortApplied.Should().Be("xhigh");
+    }
+
+    /// <summary>
+    /// B2, критерий c2: EffortMap {high→low} — в замеры едут ОБА значения: запрошенное «high»
+    /// и применённое «low». Подменённое не выдаётся за запрошенное. EffortMap читается только
+    /// у провайдера с непустым SupportedEfforts (так устроен EffortFor: без списка — fail-open),
+    /// поэтому список в конфиге есть, а карта приоритетнее него.
+    /// </summary>
+    [Fact]
+    public async Task ЗамерыСтарта_EffortMap_ЗапрошенноеИПрименённоеРазличаются()
+    {
+        var providers = new LlmProviderRegistry(Helpers.TestConfig.Build(new Dictionary<string, string?>
+        {
+            ["LlmProviders:mapped:AnthropicBaseUrl"] = "http://127.0.0.1:18021",
+            ["LlmProviders:mapped:IsLocal"] = "true",
+            ["LlmProviders:mapped:SupportedEfforts:0"] = "low",
+            ["LlmProviders:mapped:SupportedEfforts:1"] = "high",
+            ["LlmProviders:mapped:EffortMap:high"] = "low",
+            ["LlmProviders:mapped:Models:0:Id"] = "qwen-mapped",
+        }));
+        TurnStartTimings? timings = null;
+        var args = await RunTurnAsync("qwen-mapped", effort: "high", providers: providers,
+            inspectSession: s => timings = s.GetStartTimings());
+
+        var arr = args!.ToArray();
+        var idx = Array.IndexOf(arr, "--effort");
+        idx.Should().BeGreaterOrEqualTo(0);
+        arr[idx + 1].Should().Be("low", "EffortMap подменил high на low");
+        timings!.EffortRequested.Should().Be("high", "запрошенное не переписано подменой");
+        timings.EffortApplied.Should().Be("low", "в --effort ушло подменённое значение");
+    }
+
+    /// <summary>
+    /// B2: пустой Session.Effort — это «не запрашивали»: requested=null, а applied=low у
+    /// провайдера с SupportedEfforts. Паспорт показывает и дефолтную подстановку, не выдавая
+    /// её за запрос человека.
+    /// </summary>
+    [Fact]
+    public async Task ЗамерыСтарта_ПустойЗапрос_ЗапрошенноеNull()
+    {
+        TurnStartTimings? timings = null;
+        await RunTurnAsync(LocalModelId, effort: null, providers: LocalProviders(),
+            inspectSession: s => timings = s.GetStartTimings());
+
+        timings!.EffortRequested.Should().BeNull("усилие не запрашивали — null, не пустая строка");
+        timings.EffortApplied.Should().Be("low", "применённый уровень всё равно виден");
     }
 
     /// <summary>

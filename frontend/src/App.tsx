@@ -678,6 +678,9 @@ export default function App() {
     if (seed.screen === 'specialties' && initialHash?.screen === 'specialties') {
       seed.specialty = initialHash.specialtyKey ?? null
       seed.specialtyEdit = !!initialHash.specialtyEdit
+      // #/specialties/new — создание записи реестра (F2b): без переноса в снимок
+      // сид схлопнул бы адрес до #/specialties и форма не открылась бы по ссылке
+      seed.specialtyCreate = !!initialHash.specialtyCreate
     }
     // Диплинк #/calendar/board: сохраняем доску, чтобы URL пережил перезагрузку
     if (seed.screen === 'calendar' && initialHash?.screen === 'calendar' && initialHash.board) seed.board = true

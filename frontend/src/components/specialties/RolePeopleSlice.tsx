@@ -191,8 +191,8 @@ function RichPersonaRow({
 
 export interface RolePeopleSliceProps {
   roleKey: string;
-  // Уже отфильтрованные по specialty === roleKey (фильтрация делается родителем,
-  // чтобы не дублировать SpecialtyRoleView.filter(p => p.specialty === roleKey)).
+  // Уже отфильтрованные по эффективному ключу специальности === roleKey (фильтрация
+  // делается родителем через specialtyOf, чтобы ключ реестра учитывался).
   personas: Persona[];
   // Каталог секций промптов (и типовых умений роли); null — ещё не загружен.
   catalog: SpecialtyPromptSectionsCatalog | null;

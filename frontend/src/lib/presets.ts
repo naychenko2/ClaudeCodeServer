@@ -14,8 +14,8 @@ import { effortLabel } from './effort';
 import { TIER_TITLE } from './modelTiers';
 import type { TierKey } from './modelProvidersShared';
 import { TIERS, routeTier, routeLabel } from './modelProvidersShared';
-import type { ScopedPreset, SpecialtySettingsResponse, SpecialtySettingsLayer, ModelRoutePreset,
-  ModelPreviewResponse, PlacePresetRef, SubagentModelChip, ResetResult } from '../types';
+import type { ScopedPreset, SpecialtySettingsResponse, SpecialtySettingsLayer, SpecialtyTemplateSettings,
+  ModelRoutePreset, ModelPreviewResponse, PlacePresetRef, SubagentModelChip, ResetResult } from '../types';
 
 // --- Лексика preset:{id} ---
 
@@ -272,6 +272,18 @@ function mergeSavedLayer(base: SpecialtySettingsResponse,
 // может собрать свежий слой с нуля, как это делает PresetOptions.savePreset).
 function emptyLayer(): SpecialtySettingsLayer {
   return { specialties: {}, defaultSpecialty: null, presets: [] };
+}
+
+// Записать/удалить запись ОДНОЙ специальности в снимке слоя, сохранив записи ВСЕХ
+// остальных ключей — в том числе записей реестра, которых нет в каталоге (И8): админ,
+// правящий встроенную роль, не должен терять чужие настройки одним PUT. rec=null —
+// удалить запись ключа (наследование вниз). Пресеты и defaultSpecialty не трогаем.
+export function withSpecialtyRecord(layer: SpecialtySettingsLayer, key: string,
+  rec: SpecialtyTemplateSettings | null): SpecialtySettingsLayer {
+  const next: SpecialtySettingsLayer = JSON.parse(JSON.stringify(layer)) as SpecialtySettingsLayer;
+  if (rec === null) delete next.specialties[key];
+  else next.specialties[key] = rec;
+  return next;
 }
 
 // Запись слоя: оптимистично применяем reducer к текущему снимку, шлём PUT, по ответу

@@ -45,7 +45,7 @@ import {
   getPromptSectionsCatalog, loadPromptSectionsCatalog,
   roleColorKey,
 } from '../../lib/specialties';
-import { usePresets, usePreview, formatEffectiveLine, routeDisplayLabel } from '../../lib/presets';
+import { usePresets, usePreview, formatEffectiveLine, routeDisplayLabel, withSpecialtyRecord } from '../../lib/presets';
 import type {
   ModelTierValue, PersonaAccess,
   SpecialtyCatalogEntry, SpecialtyDefaultBinding, SpecialtyInheritor, SpecialtyPromptSection,
@@ -241,8 +241,10 @@ export function SpecialtyEditView({
   // ВАЖНО: хук стоит выше любых ранних возвратов — иначе первый рендер без роли
   // (каталог ещё грузится) не вызовет его, а следующий вызовет, и React упадёт
   // с «Rendered more hooks than during the previous render».
+  // Блок видит ВЕСЬ текущий снимок слоя с подменённой записью правящейся роли —
+  // записи остальных ключей (включая не входящие в каталог) остаются как были (И8).
   const editLayerForBlock: SpecialtySettingsLayer = useMemo(() => ({
-    specialties: { [roleKey]: recDraft },
+    specialties: { ...(layerSettings?.specialties ?? {}), [roleKey]: recDraft },
     presets: layerSettings?.presets ?? [],
     defaultSpecialty: layerSettings?.defaultSpecialty ?? null,
   }), [recDraft, layerSettings, roleKey]);
@@ -296,19 +298,11 @@ export function SpecialtyEditView({
       promptSections,
       defaultBindings,
     };
-    const reducer: LayerReducer = (cur) => {
-      const specialties = { ...cur.specialties };
-      if (isRecordEmpty(finalRec)) {
-        delete specialties[roleKey];
-      } else {
-        specialties[roleKey] = finalRec;
-      }
-      return {
-        ...cur,
-        specialties,
-        // Пресеты и defaultSpecialty не трогаем — у формы нет на них прав
-      };
-    };
+    // Слой правится точечно: переносится запись ТОЛЬКО этой роли, записи всех остальных
+    // ключей текущего снимка (включая записи реестра, которых нет в каталоге) — целы (И8).
+    // Пресеты и defaultSpecialty не трогаем — у формы нет на них прав.
+    const reducer: LayerReducer = (cur) =>
+      withSpecialtyRecord(cur, roleKey, isRecordEmpty(finalRec) ? null : finalRec);
     try {
       await onSave(reducer);
       lastInitRef.current = finalRec;

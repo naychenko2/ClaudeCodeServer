@@ -67,7 +67,11 @@ public class PersonasController(
     // зависимость опциональна — ради юнит-тестов, создающих контроллер напрямую
     // (PrivateChat*Tests): без политики вызывающий читается взрослым, поведение
     // взрослых ручек не меняется.
-    IChildModePolicy? childPolicy = null) : ControllerBase
+    IChildModePolicy? childPolicy = null,
+    // Реестр специальностей-данных (B1b): гейт тела «только владелец» сверяет строку specialty
+    // тем же разборщиком, что запись — ключ реестра ни при каком раскладе не проходит за
+    // «неизменённое поле». null (юнит-тесты без реестра) — известны только встроенные ключи.
+    ISpecialtyRegistry? specialtyRegistry = null) : ControllerBase
 {
     private readonly PersonaManager _personas = personas;
     private readonly ProjectManager _projects = projects;
@@ -92,6 +96,7 @@ public class PersonasController(
     private readonly IHubContext<SessionHub> _hub = hub;
     private readonly Services.Turn.PromptSectionsContributor _promptSections = promptSections;
     private readonly IChildModePolicy? _childPolicy = childPolicy;
+    private readonly ISpecialtyRegistry? _specialtyRegistry = specialtyRegistry;
 
     private string UserId => User.FindFirstValue(JwtRegisteredClaimNames.Sub)!;
 
@@ -442,13 +447,13 @@ public class PersonasController(
     // PersonaManager.Update:739-754), изменением считается только реальная разница значений.
     // Неразбираемое значение (уровень, профиль доступа) здесь не изменение: его 400 — дело сервиса,
     // гейт не должен менять 400 на 403.
-    private static bool ChangesOwnerSettings(
+    private bool ChangesOwnerSettings(
         Persona current, UpdatePersonaRequest req, bool callerIsCuratorOfSubjectProject) =>
         ChangesSubjectSettings(current, req)
         || (!callerIsCuratorOfSubjectProject && ChangesModelSettings(current, req));
 
     // «Зона и права» — только владелец: и в обычном общем проекте, и в проекте-предмете.
-    private static bool ChangesSubjectSettings(Persona current, UpdatePersonaRequest req)
+    private bool ChangesSubjectSettings(Persona current, UpdatePersonaRequest req)
     {
         if (req.Scope is { } scope && scope != current.Scope) return true;
         if (ChangedOwnerField(req.ProjectId, current.ProjectId)) return true;
@@ -459,8 +464,16 @@ public class PersonasController(
         // всегда: её смена подставляет шаблон в access/tools/disallowed (SpecialtyTemplatesService.cs:41,
         // SpecialtyCatalog.cs:37-38), поэтому сверяется полем напрямую, без симуляции эффекта шаблона:
         // запрос с той же специальностью шаблон не применяет (SpecialtyTemplatesService.cs:34) — отказом
-        // не считается.
-        if (req.Specialty is { } specialty && specialty != current.Specialty) return true;
+        // не считается. B1b: строка разбирается тем же разборщиком, что запись; сравнение —
+        // по эффективным ключам (SpecialtyKey ?? KeyOf(Specialty)). Неизвестное значение —
+        // не изменение: его 400 — дело сервиса, гейт не должен менять 400 на 403.
+        if (req.Specialty is { } requestedSpecialty)
+        {
+            var parsed = SpecialtyRefParser.Parse(requestedSpecialty, _specialtyRegistry);
+            if (!parsed.IsError && !string.Equals(parsed.Key,
+                    PersonaManager.PersonaSpecialtyKey(current), StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
         // Списки — сравнение с ЭФФЕКТИВНЫМ значением после записи, теми же нормализаторами, что у
         // писателя (PersonaManager.cs:772-776): полный набор allowed схлопывается в null, запреты живут
         // только при Custom (effectiveAccess — что реально останется после записи). Запрос, не меняющий
@@ -2416,8 +2429,10 @@ public record CreatePersonaRequest(
     string? Access = null,
     // Свой список запрещённых инструментов (для custom)
     List<string>? DisallowedTools = null,
-    // Специальность персоны (функциональная роль для оркестрации); null/None — не задана
-    PersonaSpecialty? Specialty = null,
+    // Специальность персоны (функциональная роль для оркестрации), строкой: встроенный
+    // ключ каталога (camelCase, как раньше) или ключ специальности-данных реестра; null/пусто —
+    // не задана. Разбирается одним SpecialtyRefParser (B1b) в CRUD-сервисе, неизвестный → 400
+    string? Specialty = null,
     // Явные привязки при создании (валидируются до создания персоны)
     List<PersonaBindingRequest>? Bindings = null,
     // true — после создания подобрать привязки AI (за флагом persona-bindings, best-effort)
@@ -2483,8 +2498,9 @@ public record UpdatePersonaRequest(
     string? Access = null,
     // Свой список запрещённых инструментов (для custom); null — не менять
     List<string>? DisallowedTools = null,
-    // Специальность персоны (функциональная роль); null — не менять, None — сбросить
-    PersonaSpecialty? Specialty = null,
+    // Специальность персоны строкой: null — не менять, «none»/пусто — сбросить, встроенный
+    // ключ — enum, ключ реестра — SpecialtyKey (разбор — SpecialtyRefParser, B1b)
+    string? Specialty = null,
     // Доступ ко всем проектам владельца (текущим и будущим); null — не менять.
     // Игнорируется (сбрасывается в false), если персона не Scope.Global
     bool? AllProjectsAccess = null,

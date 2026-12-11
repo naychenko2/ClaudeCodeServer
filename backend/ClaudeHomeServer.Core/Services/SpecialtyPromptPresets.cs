@@ -78,7 +78,6 @@ public static class SpecialtyPromptPresets
     ];
 
     // «Правила роли» включены у всех специальностей (кроме None — у него секций нет вовсе)
-
     public static bool DefaultEnabled(string sectionId, PersonaSpecialty specialty)
     {
         if (specialty == PersonaSpecialty.None) return false;

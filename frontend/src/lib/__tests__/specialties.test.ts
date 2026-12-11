@@ -4,8 +4,29 @@ import { describe, it, expect, vi } from 'vitest';
 // presets.test.ts, тестируем чистую логику сборки слоя
 vi.mock('../api', () => ({ api: {} }));
 
-import { effectiveDefaultTier, effectiveSpecialtyRecord, emptyLayer, mergePresetIntoCell, withDefaultTier, withNewPreset, withTierCell } from '../specialties';
+import { effectiveDefaultTier, effectiveSpecialtyRecord, emptyLayer, mergePresetIntoCell, withDefaultTier, withNewPreset, withTierCell, specialtyOf } from '../specialties';
 import { presetRoute } from '../presets';
+
+// Эффективный ключ специальности персоны: ключ записи реестра (specialtyKey) сильнее
+// встроенного (specialty), иначе — встроенный, иначе 'none'. Мутация «specialtyOf
+// игнорирует specialtyKey» обязана красить этот блок.
+describe('specialtyOf — эффективный ключ специальности персоны', () => {
+  it('ключ записи реестра сильнее встроенной специальности', () => {
+    expect(specialtyOf({ specialtyKey: 'localCorrectnessReviewer', specialty: 'reviewer' }))
+      .toBe('localCorrectnessReviewer');
+  });
+
+  it('без ключа реестра берётся встроенная специальность', () => {
+    expect(specialtyOf({ specialty: 'reviewer' })).toBe('reviewer');
+    expect(specialtyOf({ specialtyKey: null, specialty: 'planner' })).toBe('planner');
+  });
+
+  it('ни того, ни другого — none', () => {
+    expect(specialtyOf({})).toBe('none');
+    expect(specialtyOf({ specialty: 'none' })).toBe('none');
+    expect(specialtyOf({ specialtyKey: null, specialty: null })).toBe('none');
+  });
+});
 
 // Регрессия ревью 65d8df66 (CRITICAL 1): inline-сборка цепочки в матрице «Исключений»
 // создавала пресет ОДНИМ PUT и тут же — независимо от него — писала ячейку матрицы

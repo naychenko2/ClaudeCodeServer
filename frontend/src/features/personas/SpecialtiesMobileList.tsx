@@ -11,7 +11,7 @@ import { useMemo } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { C, FONT, FS, R, SP } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
-import { useSpecialtyCatalog } from '../../lib/specialties';
+import { specialtyOf, useSpecialtyCatalog } from '../../lib/specialties';
 import { useMe } from '../../lib/defaultPersona';
 import { usePersonas } from '../../lib/personas';
 import { RoleAvatar } from '../../components/specialties/RoleAvatar';
@@ -40,7 +40,8 @@ export function SpecialtiesMobileList({ onOpenRole }: {
   const countOf = useMemo(() => {
     const m = new Map<string, number>();
     for (const p of personas) {
-      const k = !p.specialty || p.specialty === 'none' ? 'none' : p.specialty;
+      // Эффективный ключ: запись реестра (specialtyKey) сильнее встроенной specialty
+      const k = specialtyOf(p);
       m.set(k, (m.get(k) ?? 0) + 1);
     }
     return m;

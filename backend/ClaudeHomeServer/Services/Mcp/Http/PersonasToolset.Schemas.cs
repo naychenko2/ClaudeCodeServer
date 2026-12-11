@@ -66,12 +66,16 @@ public sealed partial class PersonasToolset
     private static JsonObject PersonaFields() => new()
     {
         ["role"] = Str("Роль — главное в отображении («Роль (Имя)»), например «Дизайнер»"),
+        // И7: БЕЗ enum — схема не зависит от хода (записи реестра меняются, а правка tools/list
+        // перезапускала бы CLI со всеми MCP-серверами). Встроенные ключи перечислены в описании,
+        // ключи инстанса модель берёт у GET /api/specialties, разбор — на бэкенде.
         ["specialty"] = new JsonObject
         {
             ["type"] = "string",
-            ["enum"] = StrEnum(Specialties),
             ["description"] = "Специализация для оркестрации команды (роутинг типовых сабагентов на персону); "
-                + "executor/tester при access \"full\" даёт право править файлы — выставляй осознанно",
+                + "executor/tester при access \"full\" даёт право править файлы — выставляй осознанно. "
+                + $"Встроенные ключи: {string.Join(", ", Specialties)}. "
+                + "Или ключ специальности инстанса (GET /api/specialties); неизвестный — отказ со списком",
         },
         ["gender"] = new JsonObject
         {

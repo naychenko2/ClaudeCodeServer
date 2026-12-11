@@ -45,7 +45,11 @@ public sealed class PersonasCrudService(
     // best-effort путь: персона остаётся с инициалами
     Services.Images.ImageGenerationService? images = null,
     Services.Images.ImageBackfillService? imageBackfill = null,
-    ChildMode.IChildModeGate? childGate = null)
+    ChildMode.IChildModeGate? childGate = null,
+    // Реестр специальностей-данных (B1b): разбор строки specialty на общем пути REST и MCP —
+    // ключ реестра становится SpecialtyKey персоны, встроенный — enum. null (юнит-тесты без
+    // реестра) — известны только встроенные ключи.
+    ISpecialtyRegistry? specialtyRegistry = null)
 {
     // Провайдеров генерации несколько (fal.ai, glif) — про конкретный ключ конфига не пишем
     private const string ImageGenerationOffError =
@@ -176,10 +180,15 @@ public sealed class PersonasCrudService(
         // пишутся эффективным шаблоном (снимок для отката кода); None — шаблон кода Full без
         // ограничений (дефолты Create), «нет шаблона» — свои права запроса (passthrough Apply).
         // null/false — поведение прежнее.
-        var createSpecialty = req.Specialty ?? PersonaSpecialty.None;
+        // Строка specialty разбирается ОДНИМ разборщиком (B1b): встроенный ключ → enum,
+        // ключ реестра → SpecialtyKey (Specialty=None, Д1), неизвестный → 400 со списком.
+        var specialtyRef = SpecialtyRefParser.Parse(req.Specialty, specialtyRegistry);
+        if (specialtyRef.Error is { } specialtyError)
+            return BadRequest(new { error = specialtyError });
+        var createSpecialty = specialtyRef.Specialty;
         var templated = req.InheritsAccess == true
-            ? InheritedGroupForCreate(userId, createSpecialty, access, req.Tools, req.DisallowedTools)
-            : specialtyTemplates.Apply(userId, createSpecialty, currentSpecialty: null,
+            ? InheritedGroupForCreate(userId, specialtyRef.Key, access, req.Tools, req.DisallowedTools)
+            : specialtyTemplates.Apply(userId, specialtyRef.Key, currentSpecialtyKey: null,
                 access, req.Tools, req.DisallowedTools);
 
         // Слой секций промпта (Г4, P1d) идёт в менеджер как есть: id по каталогу и лимит текста
@@ -197,7 +206,7 @@ public sealed class PersonasCrudService(
                 req.EffortStrong, req.EffortMedium, req.EffortWeak,
                 req.LightContext, req.Gender,
                 sphereId: req.SphereId, inheritsAccess: req.InheritsAccess,
-                promptSections: req.PromptSections);
+                promptSections: req.PromptSections, specialtyKey: specialtyRef.SpecialtyKey);
         }
         catch (ArgumentException ex) { return BadRequest(new { error = ex.Message }); }
         if (bindingList.Count > 0)
@@ -258,13 +267,17 @@ public sealed class PersonasCrudService(
     // эффективного шаблона специальности (для отката кода), явные права запроса игнорируются.
     // Соглашение M3 (то же, что у Hydrate и миграции): None — не «нет шаблона», а шаблон кода
     // Full без ограничений; «нет шаблона» не становится Full — свои права запроса, как в Apply.
+    // Ключ — строкой (B1b): у ключа реестра своего DefaultTemplate нет, права даёт запись
+    // настроек этого ключа; нет записи — passthrough.
     private SpecialtyTemplatesService.Applied InheritedGroupForCreate(
-        string userId, PersonaSpecialty specialty,
+        string userId, string specialtyKey,
         PersonaAccess? explicitAccess, List<string>? explicitTools, List<string>? explicitDisallowed)
     {
-        if (specialty == PersonaSpecialty.None)
+        if (string.IsNullOrWhiteSpace(specialtyKey)
+            || string.Equals(specialtyKey.Trim(), SpecialtyCatalog.KeyOf(PersonaSpecialty.None),
+                StringComparison.OrdinalIgnoreCase))
             return new(PersonaAccess.Full, null, null, true);
-        if (SpecialtyTemplatesService.EffectiveAccessTemplate(specialtySettings, userId, specialty)
+        if (SpecialtyTemplatesService.EffectiveAccessTemplate(specialtySettings, userId, specialtyKey)
                 is { } template)
             // Tools шаблона null = «все»: разворачиваем в полный список — Create нормализует
             // его в null стора («без ограничений»), тот же приём, что у Apply
@@ -320,6 +333,19 @@ public sealed class PersonasCrudService(
 
         // Группа прав (A1d) — что пишется в персистентные поля, с учётом итогового флага
         // наследования: переданного или текущего у персоны (null — не менять).
+        // B1b: строка specialty разбирается тем же разборщиком, что и создание. null — поле
+        // не пришло («не менять»); «none»/пустая строка — явный сброс.
+        var specialtyRef = req.Specialty is null
+            ? null
+            : SpecialtyRefParser.Parse(req.Specialty, specialtyRegistry);
+        if (specialtyRef?.Error is { } specialtyError)
+            return BadRequest(new { error = specialtyError });
+        var currentSpecialtyKey = PersonaManager.PersonaSpecialtyKey(current);
+        var effectiveSpecialtyKey = specialtyRef?.Key ?? currentSpecialtyKey;
+        var specialtyEnumArg = specialtyRef is null
+            ? null
+            : specialtyRef.SpecialtyKey is null ? specialtyRef.Specialty : (PersonaSpecialty?)null;
+
         var finalInherits = req.InheritsAccess ?? current.InheritsAccess;
         PersonaAccess? writeAccess;
         List<string>? writeTools;
@@ -330,14 +356,14 @@ public sealed class PersonasCrudService(
             // персистентные поля пишутся эффективным шаблоном — снимок для отката кода.
             // Соглашение M3 (как Hydrate/миграция): None — шаблон кода Full без ограничений;
             // «нет шаблона» не становится Full — поля не трогается (эффективные права такой
-            // персоны — её собственные).
-            var effSpecialty = req.Specialty ?? current.Specialty;
-            if (effSpecialty == PersonaSpecialty.None)
+            // персоны — её собственные). Ключ реестра без записи настроек — тоже passthrough.
+            if (string.Equals(effectiveSpecialtyKey, SpecialtyCatalog.KeyOf(PersonaSpecialty.None),
+                    StringComparison.OrdinalIgnoreCase))
                 // null в Update значит «не менять», поэтому «без ограничений» — полный список:
                 // он нормализуется в null стора (тот же приём, что у Apply)
                 (writeAccess, writeTools, writeDisallowed) =
                     (PersonaAccess.Full, SpecialtyTemplatesService.AllToolKeys.ToList(), null);
-            else if (SpecialtyTemplatesService.EffectiveAccessTemplate(specialtySettings, userId, effSpecialty)
+            else if (SpecialtyTemplatesService.EffectiveAccessTemplate(specialtySettings, userId, effectiveSpecialtyKey)
                      is { } template)
                 // Пустые значения шаблона пишутся явно («пустой» список нормализуется в null
                 // стора): null в Update означал бы «не менять», и старый снимок пережил бы
@@ -363,9 +389,9 @@ public sealed class PersonasCrudService(
             // Флаг false или null у не наследующей персоны — как раньше: шаблон специальности
             // применяется только при реальной СМЕНЕ специальности; неподставленные
             // access/tools/disallowedTools берутся из шаблона, явные поля запроса побеждают.
-            // Та же специальность в запросе — поля не трогает.
-            var templated = specialtyTemplates.Apply(userId, req.Specialty ?? current.Specialty,
-                current.Specialty, access, req.Tools, req.DisallowedTools);
+            // Та же специальность в запросе — поля не трогает (смена — по эффективным ключам).
+            var templated = specialtyTemplates.Apply(userId, effectiveSpecialtyKey,
+                currentSpecialtyKey, access, req.Tools, req.DisallowedTools);
             (writeAccess, writeTools, writeDisallowed) = (templated.Access, templated.Tools,
                 templated.DisallowedTools);
         }
@@ -395,14 +421,14 @@ public sealed class PersonasCrudService(
         // «был ли слой» уже не увидеть; у наследующей — hydrated-копия держала бы старый список,
         // и проверка после записи врала бы в обратную сторону. Та же функция, которой
         // PersonaManager сбрасывает слой (Г4) — текст ответа и действие не разъедутся.
-        var resetsPromptSections = PersonaManager.ResetsPromptSections(current, req.Specialty);
+        var resetsPromptSections = PersonaManager.ResetsPromptSections(current, specialtyRef?.Key);
         Persona persona;
         try
         {
             persona = personas.Update(id, userId, req.Name, req.Role, req.Description, req.SystemPrompt,
                 req.Model, req.Effort, req.Scope, req.ProjectId, req.Color, req.Greeting,
                 req.MemoryEnabled, writeTools, req.Contract, writeAccess, writeDisallowed,
-                req.Specialty, req.AllProjectsAccess, req.Handle, req.ModelTier,
+                specialtyEnumArg, req.AllProjectsAccess, req.Handle, req.ModelTier,
                 req.TierStrong, req.TierMedium, req.TierWeak,
                 req.EffortStrong, req.EffortMedium, req.EffortWeak,
                 req.LightContext, req.Gender,
@@ -410,7 +436,8 @@ public sealed class PersonasCrudService(
                 // Слой секций (Г4): как есть — нормализация и отказ по каталогу в менеджере,
                 // этот же catch отдаёт 400, персона остаётся нетронутой (там же порядком,
                 // что валидация handle до мутаций)
-                promptSections: req.PromptSections);
+                promptSections: req.PromptSections,
+                specialtyKey: specialtyRef?.SpecialtyKey);
         }
         catch (ArgumentException ex) { return BadRequest(new { error = ex.Message }); }
         // Ручная правка заготовки снимает её статус (план 2.8): если у нетронутой заготовки
@@ -669,7 +696,9 @@ public sealed class PersonasCrudService(
         }
     }
 
-    private static string BuildTeamPrompt(Models.Project project, string userPrompt)
+    // internal — для сторожевого теста: подсказка генератору команды НЕ дополняется
+    // новыми ключами специальностей (пилоты не должны предлагаться сами)
+    internal static string BuildTeamPrompt(Models.Project project, string userPrompt)
     {
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("Ты помогаешь сформировать команду AI-ассистентов (персон) для проекта. " +

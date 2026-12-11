@@ -95,9 +95,13 @@ public static class OmcPersonaRouting
         return executor.Length == 0 ? advisory : [.. advisory, .. executor];
     }
 
-    // Эффективная специальность: явная, а при None — угаданная по названию роли
+    // Эффективная специальность: явная, а при None — угаданная по названию роли.
+    // Персона со специальностью-ключом реестра (B1a2) в автоназначение не попадает:
+    // guard стоит ДО RoleFallback, иначе роль «Ревьюер корректности» подхватила бы
+    // штатные ревьюерские типы, которых у ключа быть не должно (И1).
     public static PersonaSpecialty EffectiveSpecialty(Persona persona)
     {
+        if (!string.IsNullOrWhiteSpace(persona.SpecialtyKey)) return PersonaSpecialty.None;
         if (persona.Specialty != PersonaSpecialty.None) return persona.Specialty;
         var role = persona.Role?.Trim().ToLowerInvariant();
         if (string.IsNullOrEmpty(role)) return PersonaSpecialty.None;

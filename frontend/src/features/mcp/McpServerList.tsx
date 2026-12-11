@@ -138,8 +138,9 @@ export function McpServerList({ data, onEdit, onAdd, onCatalog, onOpenAccess, on
       )}
 
       <div style={groupHeaderStyle}>Сервисы AI Home</div>
-      {/* Карточка Higgsfield показывается всегда: интеграция работает безусловно
-          (фич-флаг снят 2026-09-08), состояние входа она узнаёт сама */}
+      {/* Карточка Higgsfield показывается, когда интеграция подключена (решение Андрея
+          11.12.2026: нет ключа — системы в интерфейсе нет); состояние входа она
+          узнаёт сама, после подключения появляется без правки кода */}
       <HiggsfieldCard />
       {serviceTiles.length > 0 ? (
         <>

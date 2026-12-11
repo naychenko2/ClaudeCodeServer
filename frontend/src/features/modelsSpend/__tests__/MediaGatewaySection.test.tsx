@@ -43,7 +43,11 @@ const m = vi.hoisted(() => ({
   setLimits: vi.fn<(id: string, patch: { maxRequestsPerMinute: number; maxConcurrentRequests: number }) => Promise<MediaGatewayInstallation>>(),
 }));
 vi.mock('../../../lib/api', () => ({ api: { mediaGateway: {
-  installations: () => m.list(),
+  // М2б: ручка отвечает объектом { installations, stand }; секция читает installations
+  installations: async () => ({
+    installations: await m.list(),
+    stand: { gpuSecondsLast24Hours: 0, gatewayGpuSecondsLast24Hours: 0, ownWaitP95SecondsLast24Hours: null },
+  }),
   issue: (name: string) => m.issue(name),
   revoke: (id: string) => m.revoke(id),
   setLimits: (id: string, patch: { maxRequestsPerMinute: number; maxConcurrentRequests: number }) => m.setLimits(id, patch),
@@ -69,6 +73,7 @@ const { MediaGatewaySection } = await import('../MediaGatewaySection');
 const usage0 = {
   totalRuns: 0, runsLast24Hours: 0,
   runsByKind: {}, runsLast24HoursByKind: {},
+  gpuSecondsLast24HoursByKind: {},
   averageRunSeconds: null, lastUsedAt: null,
 };
 

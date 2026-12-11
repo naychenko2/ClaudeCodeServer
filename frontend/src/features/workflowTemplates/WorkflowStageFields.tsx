@@ -13,6 +13,7 @@ import { useModels } from '../../lib/models';
 import { usePresets, routeDisplayLabel } from '../../lib/presets';
 import { TIER_TITLE, useTierModels, type ModelTierKey } from '../../lib/modelTiers';
 import { useIsMobile } from '../../lib/breakpoints';
+import { specialtyOf } from '../../lib/specialties';
 import type { Persona } from '../personas/types';
 import type { SpecialtyCatalogEntry } from '../specialties/types';
 import { PROMPT_LIMIT, STALL_POLICIES, STALL_RANGE_ERROR, TITLE_LIMIT, stallInRange, titleRequired } from './workflowTemplateModel';
@@ -281,7 +282,7 @@ function ExecutorField({ stage, specialties, personas, readOnly, patch }: {
   const [picked, setPicked] = useState<'specialty' | 'persona' | null>(null);
   const mode = stage.personaId ? 'persona' : (picked ?? 'specialty');
   const spec = stage.specialty && stage.specialty !== 'none' ? stage.specialty : '';
-  const persona = stage.personaId ? personas.find(p => p.id === stage.personaId) : spec ? personas.find(p => p.specialty === spec) : undefined;
+  const persona = stage.personaId ? personas.find(p => p.id === stage.personaId) : spec ? personas.find(p => specialtyOf(p) === spec) : undefined;
   return (
     <Field
       label="Исполнитель"

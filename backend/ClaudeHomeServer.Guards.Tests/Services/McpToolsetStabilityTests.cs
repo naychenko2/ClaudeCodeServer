@@ -143,6 +143,33 @@ public class McpToolsetStabilityTests
     }
 
     /// <summary>
+    /// И7 (B1b): specialty у personas_create/update — string БЕЗ enum. Записи реестра
+    /// специальностей-данных меняются в рантайме, а схема входит в сигнатуру запуска CLI:
+    /// динамический enum перезапускал бы процесс со всеми MCP-серверами на каждую правку
+    /// реестра. Ключи инстанса модель узнаёт из описания (GET /api/specialties), разбор —
+    /// на бэкенде единым SpecialtyRefParser, неизвестный — отказ со списком.
+    /// </summary>
+    [Fact]
+    public void Персоны_Специальность_ВСхемеСтрокойБезEnum()
+    {
+        var tools = ClaudeHomeServer.Services.Mcp.Http.PersonasToolset.ManageHeadTools(true)
+            .Where(t => t.Name is "personas_create" or "personas_update")
+            .ToList();
+
+        tools.Should().HaveCount(2, "create и update — единственные носители параметра specialty");
+        foreach (var tool in tools)
+        {
+            var specialty = tool.InputSchema["properties"]!["specialty"]!.AsObject();
+            specialty["type"]!.GetValue<string>().Should().Be("string");
+            specialty.ContainsKey("enum").Should().BeFalse(
+                "enum разъехался бы с реестром и зависел бы от данных, а не от кода");
+            specialty["description"]!.GetValue<string>()
+                .Should().Contain("GET /api/specialties", "ключи инстанса модель берёт из описания")
+                .And.Contain("reviewer", "встроенные ключи перечислены");
+        }
+    }
+
+    /// <summary>
     /// Per-persona рубильники серверов (ключи personas/consultants/codegraph/notifications/
     /// widgets): гейт обязан жить в одной точке роли контекста запуска (S3-4) и решаться
     /// ТОЛЬКО по персоне — иначе состав tools/list начнёт зависеть от хода со всеми

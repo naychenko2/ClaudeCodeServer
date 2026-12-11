@@ -29,6 +29,8 @@ interface Props<T extends string> {
   placeholder?: string;
   disabled?: boolean;
   title?: string;
+  // Доступное имя без видимой подписи, связанной с контролом (FieldLabel — не <label for>)
+  ariaLabel?: string;
   // Мобильная ветка каркаса Г: текст FS.lg, высота от 44 (FIELD.heightMobile),
   // радиус R.lg. Не задан — селект решает сам через useIsMobile.
   isMobile?: boolean;
@@ -36,7 +38,7 @@ interface Props<T extends string> {
 
 // Выпадающий список в стиле полей ввода (FIELD.*, фокус-тень, своя стрелка).
 // Нативный <select> — корректно работает и на мобиле (системный пикер).
-export function Select<T extends string = string>({ value, onChange, options, placeholder, disabled, title, isMobile }: Props<T>) {
+export function Select<T extends string = string>({ value, onChange, options, placeholder, disabled, title, ariaLabel, isMobile }: Props<T>) {
   const [focused, setFocused] = useState(false);
   const detected = useIsMobile();
   const mobile = isMobile ?? detected;
@@ -49,6 +51,7 @@ export function Select<T extends string = string>({ value, onChange, options, pl
         onBlur={() => setFocused(false)}
         disabled={disabled}
         title={title}
+        aria-label={ariaLabel}
         style={{
           appearance: 'none', WebkitAppearance: 'none', MozAppearance: 'none',
           width: '100%', boxSizing: 'border-box',

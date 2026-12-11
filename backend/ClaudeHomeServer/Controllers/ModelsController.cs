@@ -27,7 +27,10 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
     LlmProviderAvailability availability,
     // W3-B7: допуск персоны превью — одна точка «персона → область» (ResolvePersona);
     // null — fail-closed: чужая/несуществующая персона не резолвится (404)
-    IProjectAccess? access = null) : ControllerBase
+    IProjectAccess? access = null,
+    // B1a: реестр специальностей-данных — превью принимает ключ-строку наравне с ключом
+    // каталога; null (без вертикали Llm) — только встроенный каталог
+    ISpecialtyRegistry? registry = null) : ControllerBase
 {
     private string? UserId => User.FindFirstValue(JwtRegisteredClaimNames.Sub);
     private bool IsAdmin => User.IsInRole("admin");
@@ -168,13 +171,28 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
         // Ключ резолва — арендатор персоны; без персоны — прежний путь по вызывающему
         var modelOwnerId = personaScope?.TenantOwnerId ?? ownerId;
 
+        // Специальность превью: реестр данных сильнее каталога (ключ реестра может делить
+        // имя со встроенным — тогда превью показывает специальность-данные, как Resolve).
+        // Без параметра specialty ключ берётся из самой персоны (Persona.SpecialtyKey).
         PersonaSpecialty spec = PersonaSpecialty.None;
-        if (!string.IsNullOrWhiteSpace(specialty) && SpecialtyCatalog.TryGetByKey(specialty, out var entry))
-            spec = entry.Specialty;
+        string? specialtyKey = null;
+        if (!string.IsNullOrWhiteSpace(specialty))
+        {
+            if (registry?.TryGetByKey(specialty, out var definition) == true)
+            {
+                spec = definition.Base;
+                specialtyKey = definition.Key;
+            }
+            else if (SpecialtyCatalog.TryGetByKey(specialty, out var entry))
+            {
+                spec = entry.Specialty;
+                specialtyKey = entry.Key;
+            }
+        }
         else if (persona is not null) spec = persona.Specialty;
 
         ModelTier? overrideTier = ModelTiers.TryParse(tier, out var ot) ? ot : null;
-        var d = assignments.Preview(place, persona, spec, modelOwnerId, overrideTier);
+        var d = assignments.Preview(place, persona, spec, modelOwnerId, overrideTier, specialtyKey);
 
         // Контекст чата (C1): модель следующего хода существующего чата. Резолв — ровно
         // боевой (ClaudeSession.EffectiveTurnChain → ResolveChain(usageKey, session.Model)):
@@ -273,6 +291,9 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
             // в ход, то и показано»).
             Effort = persona.Effort,
             Specialty = persona.Specialty,
+            // Ключ специальности-данных (B1a): без него превью задачи резолвило бы матрицы
+            // встроенной специальности, а боевой ExecutorRoute — запись реестра.
+            SpecialtyKey = persona.SpecialtyKey,
             TierStrong = persona.TierStrong,
             TierMedium = persona.TierMedium,
             TierWeak = persona.TierWeak,

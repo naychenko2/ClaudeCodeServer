@@ -1,7 +1,9 @@
 ﻿using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services;
+using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
@@ -269,6 +271,59 @@ public class ModelsControllerTests : IClassFixture<TestWebApplicationFactory>
         d.GetProperty("source").GetString().Should().Be("specialty-cell");
         d.GetProperty("tier").GetString().Should().Be("strong");
         d.GetProperty("tierOrigin").GetString().Should().Be("specialty");
+    }
+
+    // B1a (приёмка c4): персона с ключом специальности-данных и Specialty=None. Превью
+    // обязано резолвиться записью ключа в слое настроек — модель и усилие ячейки, источник
+    // specialty-cell: иначе карточка показывала бы слот владельца, а ход пошёл бы иначе.
+    [Fact]
+    public async Task Preview_СпециальностьДанных_РезолвитсяЯчейкойКлюча()
+    {
+        using var factory = new TestWebApplicationFactory();
+        var admin = factory.CreateAuthenticatedClient();
+        var ownerId = factory.Services.GetRequiredService<UserStore>().GetAll()
+            .Single(u => u.Username == TestWebApplicationFactory.TestUsername).Id;
+
+        // Реестр специальностей-данных и запись настроек её ключа — те же синглтоны, что
+        // видит контроллер превью (ключ реестра для валидации слоя — известный, И8).
+        factory.Services.GetRequiredService<SpecialtyRegistryStore>().Upsert(
+            "localCorrectnessReviewer", new SpecialtyDefinition
+            {
+                Key = "localCorrectnessReviewer",
+                Label = "Локальный ревьюер корректности",
+                Base = PersonaSpecialty.Reviewer,
+                Icon = "shield",
+                Color = "red",
+            }, "test").Should().BeNull();
+        factory.Services.GetRequiredService<SpecialtySettingsStore>().SetGlobal(new SpecialtySettingsLayer
+        {
+            Specialties =
+            {
+                ["localCorrectnessReviewer"] = new SpecialtyTemplateSettings
+                {
+                    DefaultTier = ModelTier.Strong,
+                    TierStrong = "key-opus",
+                    EffortStrong = "high",
+                },
+            },
+        }).Should().BeNull();
+
+        var persona = factory.Services.GetRequiredService<PersonaManager>().Create(
+            ownerId, "Илья", role: null, description: null, systemPrompt: null,
+            model: null, effort: null, scope: PersonaScope.Global, projectId: null,
+            color: null, greeting: null, memoryEnabled: true,
+            specialty: PersonaSpecialty.None, specialtyKey: "localCorrectnessReviewer");
+
+        var resp = await admin.GetAsync($"/api/models/preview?place=chat-persona&personaId={persona.Id}");
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var d = JsonSerializer.Deserialize<JsonElement>(await resp.Content.ReadAsStringAsync());
+
+        d.GetProperty("model").GetString().Should().Be("key-opus");
+        d.GetProperty("source").GetString().Should().Be("specialty-cell");
+        d.GetProperty("tier").GetString().Should().Be("strong");
+        d.GetProperty("tierOrigin").GetString().Should().Be("specialty");
+        d.GetProperty("effort").GetString().Should().Be("high");
+        d.GetProperty("effortSource").GetString().Should().Be("specialty-cell");
     }
 
     // --- Контекст задачи (дефект A1): превью = боевая формула ExecutorModel ---

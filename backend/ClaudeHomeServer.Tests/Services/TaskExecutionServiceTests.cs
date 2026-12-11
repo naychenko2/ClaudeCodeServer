@@ -386,9 +386,11 @@ public class TaskExecutionServiceTests
     {
         const string rule = "Срочную поправку работающему исполнителю через chats_send с " +
             "deliver=\"steer\" — не более одного уточнения в его текущий ход; " +
-            "при включённом флаге mid-turn-steering цели дополнит обычный auto-ход, " +
-            "при недопуске — queued: принято, не ретраить. " +
-            "Доклады — через deliver=\"queue\"; preempt — только чтобы остановить.";
+            "при включённом флаге mid-turn-steering цели дополнит ИДУЩИЙ ход " +
+            "(auto-ход исполнителя, ход после доставки из очереди или обычный ход, " +
+            "если ты автор хода или владелец чата), при недопуске — queued: принято, " +
+            "не ретраить. Доклады — через deliver=\"queue\"; preempt — только чтобы " +
+            "остановить.";
 
         TaskExecutionService.ReadRulesTemplate(projectRoot: null).Should().Contain(rule,
             "шаблон правил — рабочая ветка постановки");

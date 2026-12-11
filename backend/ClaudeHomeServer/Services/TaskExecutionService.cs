@@ -874,9 +874,11 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         // а не только в документах; его держит TaskExecutorRules_AutoSteer_SingleClarification.
         sb.AppendLine("Срочную поправку работающему исполнителю через chats_send с " +
                       "deliver=\"steer\" — не более одного уточнения в его текущий ход; " +
-                      "при включённом флаге mid-turn-steering цели дополнит обычный auto-ход, " +
-                      "при недопуске — queued: принято, не ретраить. " +
-                      "Доклады — через deliver=\"queue\"; preempt — только чтобы остановить.");
+                      "при включённом флаге mid-turn-steering цели дополнит ИДУЩИЙ ход " +
+                      "(auto-ход исполнителя, ход после доставки из очереди или обычный ход, " +
+                      "если ты автор хода или владелец чата), при недопуске — queued: принято, " +
+                      "не ретраить. Доклады — через deliver=\"queue\"; preempt — только чтобы " +
+                      "остановить.");
         if (aliases.Any)
         {
             // Когда какой уровень брать — в справочнике профилей (ссылка ниже);

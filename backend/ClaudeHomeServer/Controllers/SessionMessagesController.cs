@@ -3,6 +3,7 @@ using System.Security.Claims;
 using ClaudeHomeServer.Filters;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
+using ClaudeHomeServer.Services.Sessions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -339,18 +340,49 @@ public class SessionMessagesController(SessionManager sessions, SessionMessaging
         return await sessions.CancelPendingAsync(sessionId, messageId) ? NoContent() : NotFound();
     }
 
-    // POST /api/sessions/{sid}/pending/preempt — прервать идущий ход и доставить ждущее
-    // сообщение сейчас (кнопка на карточке очереди). Обычная отправка ход не прерывает —
-    // это осознанный перебой. 409 — прерывать нечего (ход уже кончился либо очередь пуста).
+    // POST /api/sessions/{sid}/pending/preempt?messageId=... — прервать идущий ход и доставить
+    // ждущее сообщение сейчас (кнопка на карточке очереди). Обычная отправка ход не прерывает —
+    // это осознанный перебой. messageId — перебой ради КОНКРЕТНОЙ записи (в т.ч. агентской и не
+    // первой): она встаёт в голову очереди и уходит следующей; без id — прежняя голова очереди.
+    // 204 — прервали / уже взведено / запись переставлена (прогон успел смениться); 409 с
+    // машинным кодом — честный отказ, клиент по нему решает, что показать.
     [HttpPost("pending/preempt")]
-    public IActionResult PreemptForPending(string sessionId)
+    public IActionResult PreemptForPending(string sessionId, [FromQuery] string? messageId = null)
     {
-        // Перебой убивает идущий ход — владелец или автор этого хода (S2a-10)
+        // Перебой убивает идущий ход — владелец или автор этого хода (S2a-10). Гейт ДО любого
+        // изменения очереди: отказ участнику не должен даже переставлять записи.
         if (sessions.DenyTurnAuthor(sessionId, UserId) is { } denied) return denied;
-        return sessions.PreemptForPending(sessionId)
-            ? NoContent()
-            : Conflict(new { error = "Прерывать нечего: ход уже завершился или очередь пуста" });
+        return PreemptResult(sessions.PreemptForPending(sessionId, messageId));
     }
+
+    // Маппинг исхода перебоя в HTTP-ответ. Машинный код живёт в body.code — по нему фронт
+    // отличает «эту запись уже доставили» от «идёт цикл» и «прерывать нечего», а не по тексту.
+    internal static IActionResult PreemptResult(PendingPreemptOutcome outcome) => outcome switch
+    {
+        PendingPreemptOutcome.Preempted
+            or PendingPreemptOutcome.AlreadyArmed
+            or PendingPreemptOutcome.Promoted => new NoContentResult(),
+        PendingPreemptOutcome.AlreadyDelivered => new ConflictObjectResult(new
+        {
+            error = "Это сообщение уже доставлено, отменено или ждёт устройство — прерывать ход незачем",
+            code = "already_delivered",
+        }),
+        PendingPreemptOutcome.LoopActive => new ConflictObjectResult(new
+        {
+            error = "Идёт цикл «до готово»: сообщение доставится штатно по его ходу",
+            code = "loop_active",
+        }),
+        PendingPreemptOutcome.NotPreemptable => new ConflictObjectResult(new
+        {
+            error = "Эту запись нельзя доставить перебоем",
+            code = "not_preemptable",
+        }),
+        _ => new ConflictObjectResult(new
+        {
+            error = "Прерывать нечего: ход уже завершился или очередь пуста",
+            code = "nothing_to_preempt",
+        }),
+    };
 
     // DELETE /api/sessions/{sid}/auto-allow?tool=Bash — снять инструмент с «Разрешать всегда»
     // этого чата (список — Session.AutoAllowTools). Отдаёт обновлённую сессию, как соседние

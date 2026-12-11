@@ -311,7 +311,7 @@ public class SessionManagerQueueTests : SessionManagerTestBase
         var (session, _) = await MkRunningTurnAsync("preempt-marker");
         await _sut.SendMessageAsync(session.Id, "срочное", []);
 
-        _sut.PreemptForPending(session.Id).Should().BeTrue();
+        _sut.PreemptForPending(session.Id).Should().Be(PendingPreemptOutcome.Preempted);
 
         (await _sut.GetHistoryAsync(session.Id)).OfType<StoredInterruptedMessage>().Should().ContainSingle();
     }
@@ -1147,13 +1147,241 @@ public class SessionManagerQueueTests : SessionManagerTestBase
         // Предусловие: сама отправка ход не рвёт
         adapter.Verify(a => a.Interrupt(), Times.Never());
 
-        _sut.PreemptForPending(session.Id).Should().BeTrue();
+        _sut.PreemptForPending(session.Id).Should().Be(PendingPreemptOutcome.Preempted);
 
         adapter.Verify(a => a.Interrupt(), Times.Once());
         await InvokeOnMessageAsync(session.Id, new TurnAccumulator(new List<StoredMessage>()),
             new ExitedMessage(), TestRunId);
         await WaitForSendAsync(adapter, TimeSpan.FromSeconds(2));
         _sut.GetPending(session.Id).Should().BeEmpty("очередь разобрана по exited убитого хода");
+    }
+
+    // --- Перебой по id: «Прервать и отправить» у КОНКРЕТНОЙ записи очереди (B1) ---
+
+    // Очередь сессии white-box: id и полная атрибуция отправителя нужны тесту как есть.
+    private static PendingQueue PendingOf(object entry) =>
+        (PendingQueue)entry.GetType().GetField("Pending")!.GetValue(entry)!;
+
+    private static QueuedMessage EnqueueWithId(object entry, string text,
+        PendingKind kind = PendingKind.Agent, string? senderPersonaId = null, string? senderOrigin = null,
+        int agentDepth = 0, bool silent = false, bool suppressTasksExecute = false,
+        string? senderChatName = null, string? senderUserId = null)
+    {
+        var message = new QueuedMessage(Guid.NewGuid().ToString("N"), text, senderPersonaId, senderOrigin,
+            agentDepth, DateTime.UtcNow, silent, suppressTasksExecute, senderChatName, kind,
+            SenderUserId: senderUserId);
+        PendingOf(entry).Add(message);
+        return message;
+    }
+
+    [Fact]
+    public async Task PreemptById_ПереставляетНеПервуюВГолову_ИДоставляетРовноОдинРаз()
+    {
+        // Человек нажал «Прервать и отправить» у третьей (агентской) записи: ход прерывается,
+        // следующим уходит именно она, порядок остальных не меняется, доставка — ровно одна.
+        var session = await MkBusySessionAsync("byid-reorder", SessionStatus.Working);
+        session.Name = "есть имя";
+        var entry = GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        var first = EnqueueWithId(entry, "первое");
+        var second = EnqueueWithId(entry, "второе");
+        var third = EnqueueWithId(entry, "третье");
+
+        _sut.PreemptForPending(session.Id, third.Id).Should().Be(PendingPreemptOutcome.Preempted);
+
+        adapter.Verify(a => a.Interrupt(), Times.Once());
+        _sut.GetPending(session.Id).Select(p => p.Id).Should().Equal(new[] { third.Id, first.Id, second.Id },
+            "переставленная запись в голове, порядок остальных сохранён");
+
+        await InvokeOnMessageAsync(session.Id, new TurnAccumulator(new List<StoredMessage>()),
+            new ExitedMessage(), TestRunId);
+        await WaitForSendAsync(adapter, TimeSpan.FromSeconds(2));
+
+        adapter.Verify(a => a.SendMessageAsync(It.Is<string>(t => t.Contains("третье")),
+            It.IsAny<IReadOnlyList<string>>(), It.IsAny<int>(), It.IsAny<bool>()), Times.Once(),
+            "доставлена ровно одна — переставленная");
+        adapter.Verify(a => a.SendMessageAsync(
+            It.Is<string>(t => t.Contains("первое") || t.Contains("второе")),
+            It.IsAny<IReadOnlyList<string>>(), It.IsAny<int>(), It.IsAny<bool>()), Times.Never(),
+            "остальные ждут своего хода");
+        _sut.GetPending(session.Id).Select(p => p.Id).Should().Equal(first.Id, second.Id);
+    }
+
+    [Fact]
+    public async Task PreemptById_ДвойнойКлик_ОдинInterruptВторойУжеВзведено()
+    {
+        // Два одновременных вызова с одним id: ровно один Interrupt (второй убил бы уже
+        // следующий ход), второй получает AlreadyArmed. Взведение и проверка — под PendingLock.
+        var session = await MkBusySessionAsync("byid-double", SessionStatus.Working);
+        session.Name = "есть имя";
+        var entry = GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        var head = EnqueueWithId(entry, "первое");
+        var target = EnqueueWithId(entry, "второе");
+
+        var outcomes = await Task.WhenAll(
+            Task.Run(() => _sut.PreemptForPending(session.Id, target.Id)),
+            Task.Run(() => _sut.PreemptForPending(session.Id, target.Id)));
+
+        outcomes.Should().BeEquivalentTo(
+            new[] { PendingPreemptOutcome.Preempted, PendingPreemptOutcome.AlreadyArmed },
+            "ровно один вызов прерывает, второй видит уже взведённый разбор");
+        adapter.Verify(a => a.Interrupt(), Times.Once());
+        _sut.GetPending(session.Id).Select(p => p.Id).Should().Equal(target.Id, head.Id);
+    }
+
+    [Fact]
+    public async Task PreemptById_УстаревшийId_НовыйХодНеПрерывается()
+    {
+        // Кнопку нажали на карточке, которую штатный drain уже доставил: записи в очереди нет,
+        // а в чате идёт УЖЕ следующий ход — его прерывать нельзя.
+        var session = await MkBusySessionAsync("byid-stale", SessionStatus.Working);
+        var entry = GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        var delivered = EnqueueWithId(entry, "уже в работе");
+        PendingOf(entry).Remove(delivered);
+        SetProcess(entry, adapter.Object, runId: TestRunId + 1);
+
+        _sut.PreemptForPending(session.Id, delivered.Id).Should().Be(PendingPreemptOutcome.AlreadyDelivered);
+
+        adapter.Verify(a => a.Interrupt(), Times.Never(), "новый ход чужой записью не трогаем");
+    }
+
+    [Fact]
+    public async Task PreemptById_ПрогонСменилсяМеждуСнимкомИInterrupt_PromotedБезInterrupt()
+    {
+        // Гонка с концом хода: прогон завершился, начался следующий. Снимок RunId устарел —
+        // Interrupt не делается (убили бы новый ход), запись уже в голове и уйдёт следующим
+        // штатным разбором.
+        var session = await MkBusySessionAsync("byid-promoted", SessionStatus.Working);
+        session.Name = "есть имя";
+        var entry = GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        var head = EnqueueWithId(entry, "первое");
+        var target = EnqueueWithId(entry, "второе");
+        // Точка встречи — чтение SubmittedTurnSeq в снимке (идёт после RunId под PendingLock):
+        // меняем RunId ровно между снимком и сверкой, без таймаутов и Task.Delay.
+        adapter.SetupGet(a => a.SubmittedTurnSeq).Returns(() =>
+        {
+            entry.GetType().GetField("RunId")!.SetValue(entry, TestRunId + 1);
+            return 0;
+        });
+
+        _sut.PreemptForPending(session.Id, target.Id).Should().Be(PendingPreemptOutcome.Promoted);
+
+        adapter.Verify(a => a.Interrupt(), Times.Never(), "устаревший прогон не прерываем");
+        _sut.GetPending(session.Id).Select(p => p.Id).Should().Equal(new[] { target.Id, head.Id },
+            "запись в голове — уйдёт следующим штатным разбором");
+
+        // Следующий ход кончился сам — разбор доставляет переставленную запись.
+        await InvokeOnMessageAsync(session.Id, new TurnAccumulator(new List<StoredMessage>()),
+            new ResultMessage("success", 10, 1, null, null), TestRunId + 1);
+        await WaitForSendAsync(adapter, TimeSpan.FromSeconds(2));
+        adapter.Verify(a => a.SendMessageAsync(It.Is<string>(t => t.Contains("второе")),
+            It.IsAny<IReadOnlyList<string>>(), It.IsAny<int>(), It.IsAny<bool>()), Times.Once());
+    }
+
+    [Fact]
+    public async Task PreemptById_ГонкаСОтменой_ОтменаПервая_ЗаписьНеДоставлена()
+    {
+        // Отмена и перестановка сериализованы одним PendingLock: кто первый, тот прав.
+        // Отмена выиграла — перебой честно отвечает «уже доставлено/снято», записи нет.
+        var session = await MkBusySessionAsync("byid-cancel-race", SessionStatus.Working);
+        session.Name = "есть имя";
+        var entry = GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        var target = EnqueueWithId(entry, "спорная");
+
+        var removed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        PendingOf(entry).Changed = () =>
+        {
+            if (PendingOf(entry).Count == 0) removed.TrySetResult(true);
+        };
+        var cancel = _sut.CancelPendingAsync(session.Id, target.Id);
+        await removed.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        _sut.PreemptForPending(session.Id, target.Id).Should().Be(PendingPreemptOutcome.AlreadyDelivered);
+        (await cancel).Should().BeTrue();
+
+        adapter.Verify(a => a.Interrupt(), Times.Never());
+        _sut.GetPending(session.Id).Should().BeEmpty("отменённая запись не доставлена");
+    }
+
+    [Theory]
+    [InlineData(PendingKind.SteerRestore, false)]
+    [InlineData(PendingKind.AgentSteerRestore, false)]
+    [InlineData(PendingKind.Agent, true)]
+    public async Task PreemptById_НеперебиваемыеЗаписи_ОтказБезInterrupt(PendingKind kind, bool silent)
+    {
+        // Восстановление уточнения — не самостоятельный ход очереди, скрытая запись — служебная
+        // подача без карточки: кнопки на них нет, и перебой не должен их «повышать» в голову.
+        var session = await MkBusySessionAsync($"byid-nonpreempt-{kind}-{silent}", SessionStatus.Working);
+        var entry = GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        var record = EnqueueWithId(entry, "не перебивать", kind, silent: silent);
+
+        _sut.PreemptForPending(session.Id, record.Id).Should().Be(PendingPreemptOutcome.NotPreemptable);
+
+        adapter.Verify(a => a.Interrupt(), Times.Never());
+        _sut.GetPending(session.Id).Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task PreemptById_АктивныйЦикл_ОтказLoopActive()
+    {
+        // При активном цикле «до готово» drain агентскую запись пропустит — перебой убил бы
+        // итерацию, ничего не доставив. Решение Софьи: честный отказ loop_active.
+        var session = await MkBusySessionAsync("byid-loop", SessionStatus.Working);
+        await _sut.SetWorkLoopAsync(session.Id, enabled: true, userId: TestUserId);
+        var entry = GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        var target = EnqueueWithId(entry, "агентский доклад");
+
+        _sut.PreemptForPending(session.Id, target.Id).Should().Be(PendingPreemptOutcome.LoopActive);
+
+        adapter.Verify(a => a.Interrupt(), Times.Never());
+        _sut.GetPending(session.Id).Select(p => p.Id).Should().Contain(target.Id);
+    }
+
+    [Fact]
+    public async Task PreemptById_АгентскаяЗапись_ДоставляетсяСоТвоимиОтправителем()
+    {
+        // Агентское не становится человеческим: перестановка не переписывает запись, а доставка
+        // несёт исходные поля отправителя.
+        var session = await MkBusySessionAsync("byid-agent", SessionStatus.Working);
+        session.Name = "есть имя";
+        var entry = GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        EnqueueWithId(entry, "человеческое первое", PendingKind.User);
+        var target = EnqueueWithId(entry, "агентский доклад", PendingKind.Agent,
+            senderPersonaId: "persona-1", senderOrigin: "Проект А", agentDepth: 2,
+            suppressTasksExecute: true, senderChatName: "Чат-отправитель", senderUserId: "user-9");
+
+        _sut.PreemptForPending(session.Id, target.Id).Should().Be(PendingPreemptOutcome.Preempted);
+
+        _sut.GetPending(session.Id).First().Should().Be(target, "перестановка не переписывает запись");
+
+        await InvokeOnMessageAsync(session.Id, new TurnAccumulator(new List<StoredMessage>()),
+            new ExitedMessage(), TestRunId);
+        await WaitForSendAsync(adapter, TimeSpan.FromSeconds(2));
+
+        var stored = GetAccumulator(entry).GetAll().OfType<StoredUserMessage>().Single();
+        stored.Text.Should().Be("агентский доклад");
+        stored.ViaAgent.Should().BeTrue("агентская подача не становится человеческой");
+        stored.SenderPersonaId.Should().Be("persona-1");
+        stored.SenderOrigin.Should().Be("Проект А");
+        stored.SenderChatName.Should().Be("Чат-отправитель");
+        // История не объявляет человека автором агентской подачи (HumanAuthorOf), но запись
+        // очереди свой SenderUserId сохранила — это доказано сверкой с ней выше.
+        stored.SenderUserId.Should().BeNull("агентская подача не объявляет человека автором");
     }
 
     // --- Живой ожидатель awaited-хода агента (TurnWaiter, дефект 583b48ae) ---
@@ -1421,7 +1649,7 @@ public class SessionManagerQueueTests : SessionManagerTestBase
         SetProcess(entry, adapter.Object);
         await _sut.SendMessageAsync(session.Id, "срочное", []);
 
-        _sut.PreemptForPending(session.Id).Should().BeFalse();
+        _sut.PreemptForPending(session.Id).Should().Be(PendingPreemptOutcome.NothingToPreempt);
 
         adapter.Verify(a => a.Interrupt(), Times.Never());
         _sut.GetPending(session.Id).Should().ContainSingle("сообщение осталось ждать");
@@ -1442,7 +1670,7 @@ public class SessionManagerQueueTests : SessionManagerTestBase
         await _sut.CompactAsync(session.Id);
         await _sut.SendMessageAsync(session.Id, "во время сжатия", []);
 
-        _sut.PreemptForPending(session.Id).Should().BeFalse();
+        _sut.PreemptForPending(session.Id).Should().Be(PendingPreemptOutcome.NothingToPreempt);
         adapter.Verify(a => a.Interrupt(), Times.Never());
 
         // Компакция дошла до конца сама — очередь разбирается штатным путём, по её result
@@ -1462,11 +1690,11 @@ public class SessionManagerQueueTests : SessionManagerTestBase
         var adapter = StubAdapter(entry);
         SetProcess(entry, adapter.Object);
 
-        _sut.PreemptForPending(session.Id).Should().BeFalse("очередь пуста — доставлять нечего");
+        _sut.PreemptForPending(session.Id).Should().Be(PendingPreemptOutcome.NothingToPreempt, "очередь пуста — доставлять нечего");
 
         await _sut.SendMessageAsync(session.Id, "срочное", []);
         session.Status = SessionStatus.Active; // ход кончился сам, пока пользователь целился в кнопку
-        _sut.PreemptForPending(session.Id).Should().BeFalse("ход уже не идёт — прерывать нечего");
+        _sut.PreemptForPending(session.Id).Should().Be(PendingPreemptOutcome.NothingToPreempt, "ход уже не идёт — прерывать нечего");
         adapter.Verify(a => a.Interrupt(), Times.Never());
     }
 

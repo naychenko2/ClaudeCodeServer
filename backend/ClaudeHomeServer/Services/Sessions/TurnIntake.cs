@@ -1606,8 +1606,39 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // byUser — перебой затеял человек (кнопка на карточке очереди, его сообщение в ход, ждавший
     // его ответа): живая лента ставит на нём отметку «Ход остановлен пользователем», история
     // обязана её повторить, иначе после F5 разъедется с ней (и со сверкой длин на фронте).
-    private void PreemptTurnForQueue(string sessionId, SessionEntry entry, string callsite, bool byUser)
+    // expectedRunId/expectedTurnSeq — снимок прогона, снятый вызывающим под PendingLock: если
+    // прогон успел смениться, прерывать нельзя (убили бы уже следующий ход), исход Promoted —
+    // запись осталась в голове очереди и уйдёт штатным разбором. null — вызова «без снимка»
+    // (прежние пути: сообщение человека и голова очереди без id), поведение как раньше.
+    private PendingPreemptOutcome PreemptTurnForQueue(string sessionId, SessionEntry entry, string callsite,
+        bool byUser, long? expectedRunId = null, long? expectedTurnSeq = null)
     {
+        ILlmSessionAdapter? process;
+        // Сверка снимка с текущим прогоном — ДО побочных эффектов (отметка истории, чистка
+        // буфера маркеров убитого хода): устаревший снимок не должен трогать уже следующий ход.
+        // Под тем же PendingLock, под которым снимок снят и под которым читают гейты разбора.
+        lock (entry.PendingLock)
+        {
+            // Двойной клик по одной записи: взведение и проверка «уже взведено» — в ОДНОМ
+            // замке с установкой метки, иначе два одновременных вызова оба прошли бы проверку
+            // до того, как первый выставит DrainOnExitedRun, и убили бы ход дважды.
+            // Только для перебоя по id (со снимком): путь «голова очереди» сохраняет прежнее
+            // поведение, где повторный Interrupt никого не удивлял.
+            if (expectedRunId is not null
+                && entry.DrainOnExitedRun != 0 && entry.DrainOnExitedRun == entry.RunId)
+                return PendingPreemptOutcome.AlreadyArmed;
+            if (expectedRunId is { } run && entry.RunId != run)
+                return PendingPreemptOutcome.Promoted;
+            if (expectedTurnSeq is { } seq && (entry.Process?.SubmittedTurnSeq ?? 0) != seq)
+                return PendingPreemptOutcome.Promoted;
+            // Прерванный ход result не пришлёт — погасим маркер итерации цикла, иначе он
+            // заблокирует разбор очереди (drain уступает, пока LoopTurnInFlight).
+            // (S3-7d) Под PendingLock — тем же замком, что гейт drain'а: снятие атомарно
+            // относительно последующего разбора, цель которого и есть доставить ждущее сейчас.
+            entry.LoopTurnInFlight = false;
+            entry.DrainOnExitedRun = entry.RunId;
+            process = entry.Process;
+        }
         if (byUser) _process.RecordUserInterrupt(sessionId, entry);
         // Ход убит — result по нему не придёт, а с ним не придёт и потребление буфера маркеров
         // (конец хода в OnMessageAsync, у штаба ещё и HandleTeamTurnEndAsync). Чистим синхронно:
@@ -1621,42 +1652,98 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             entry.TurnSawAngleBracket = false;
             entry.TeamTurnAsked = false;
         }
-        // Прерванный ход result не пришлёт — погасим маркер итерации цикла, иначе он
-        // заблокирует разбор очереди (drain уступает, пока LoopTurnInFlight).
-        // (S3-7d) Под PendingLock — тем же замком, что гейт drain'а: снятие атомарно относительно
-        // последующего разбора, цель которого и есть доставить ждущее сообщение сейчас.
-        lock (entry.PendingLock) entry.LoopTurnInFlight = false;
-        entry.DrainOnExitedRun = entry.RunId;
         _log.LogInformation("Interrupt адаптера {Session}: callsite={Callsite}", sessionId, callsite);
-        entry.Process?.Interrupt();
+        // Прерываем ТОТ прогон, чей снимок сверяли: поле Process могли подменить пересозданием
+        // адаптера между замком и этим вызовом.
+        process?.Interrupt();
+        return PendingPreemptOutcome.Preempted;
     }
 
     // Явное «прервать ход и доставить ждущее сейчас» (кнопка на карточке очереди). Отдельно
     // от «Стоп»: тот морозит очередь и возвращает сообщение в композер, а здесь наоборот —
     // очередь разбирается сразу по exited. Без живого хода и без очереди делать нечего:
-    // холостой kill убил бы чужой только что стартовавший ход. false — прерывать было нечего.
-    public bool PreemptForPending(string sessionId)
+    // холостой kill убил бы чужой только что стартовавший ход. Исход — enum: клиенту нужно
+    // отличить «прервали», «уже взведено» и причину отказа (каждой свой машинный код).
+    // messageId — перебой ради КОНКРЕТНОЙ записи (в т.ч. агентской и не первой): она
+    // переставляется в голову, чтобы штатный разбор доставил именно её; без id — прежнее
+    // поведение «голова очереди».
+    public PendingPreemptOutcome PreemptForPending(string sessionId, string? messageId = null)
     {
-        if (!_sessions.TryGetValue(sessionId, out var entry)) return false;
-        if (entry.Info.Status is not (SessionStatus.Working or SessionStatus.Waiting)) return false;
-        // Живого прогона нет — убивать нечего, exited не придёт, а взведённая метка разбора
-        // осталась бы висеть. Два случая, и оба должны получить честный отказ:
-        //  • чат залип в Working/Waiting (ход убил ватчдог/сбой либо статус выставил протухший
-        //    ответ на карточку) — реанимирует его «Стоп», клиенту подскажет 409;
-        //  • окно ротации фолбэка (OrchestrationActive без прогона): Interrupt внутреннего
-        //    адаптера там no-op, придержанного терминала у попытки нет (Held очищен при
-        //    SwallowCleanup), и SettleAsync вынесет наружу пустоту — ни exited, ни доставки.
-        if (entry.Process is null or { HasLiveTurn: false }) return false;
-        // Идёт сворачивание контекста: это тоже ход (CompactAsync → QueueTurnAsync), но обёртка
-        // фолбэка его не оркеструет (_turn == null), и exited убитой компакции она ГЛОТАЕТ —
-        // до SessionManager не дойдёт ничего. Перебой оставил бы чат в вечном Working с
-        // застрявшей очередью, поэтому отказываем: компакция короткая, её стоит дождаться.
-        if (entry.CompactRun != 0 && entry.CompactRun == entry.RunId) return false;
-        if (entry.QueueFrozen) return false;
+        if (!_sessions.TryGetValue(sessionId, out var entry)) return PendingPreemptOutcome.NothingToPreempt;
+
+        if (messageId is null)
+        {
+            if (entry.Info.Status is not (SessionStatus.Working or SessionStatus.Waiting))
+                return PendingPreemptOutcome.NothingToPreempt;
+            // Живого прогона нет — убивать нечего, exited не придёт, а взведённая метка разбора
+            // осталась бы висеть. Два случая, и оба должны получить честный отказ:
+            //  • чат залип в Working/Waiting (ход убил ватчдог/сбой либо статус выставил протухший
+            //    ответ на карточку) — реанимирует его «Стоп», клиенту подскажет 409;
+            //  • окно ротации фолбэка (OrchestrationActive без прогона): Interrupt внутреннего
+            //    адаптера там no-op, придержанного терминала у попытки нет (Held очищен при
+            //    SwallowCleanup), и SettleAsync вынесет наружу пустоту — ни exited, ни доставки.
+            if (entry.Process is null or { HasLiveTurn: false }) return PendingPreemptOutcome.NothingToPreempt;
+            // Идёт сворачивание контекста: это тоже ход (CompactAsync → QueueTurnAsync), но обёртка
+            // фолбэка его не оркеструет (_turn == null), и exited убитой компакции она ГЛОТАЕТ —
+            // до SessionManager не дойдёт ничего. Перебой оставил бы чат в вечном Working с
+            // застрявшей очередью, поэтому отказываем: компакция короткая, её стоит дождаться.
+            if (entry.CompactRun != 0 && entry.CompactRun == entry.RunId) return PendingPreemptOutcome.NothingToPreempt;
+            if (entry.QueueFrozen) return PendingPreemptOutcome.NothingToPreempt;
+            lock (entry.PendingLock)
+                if (entry.Pending.Count == 0) return PendingPreemptOutcome.NothingToPreempt;
+            return PreemptTurnForQueue(sessionId, entry,
+                "pending-preempt (кнопка «прервать и отправить»)", byUser: true);
+        }
+
+        long runId;
+        long turnSeq;
+        // Вся работа с записью и снимок прогона — под одним PendingLock: перестановка атомарна
+        // относительно отмены (CancelPendingAsync) и изъятия штатным разбором, а снимок прогона
+        // не разъезжается с очередью.
         lock (entry.PendingLock)
-            if (entry.Pending.Count == 0) return false;
-        PreemptTurnForQueue(sessionId, entry, "pending-preempt (кнопка «прервать и отправить»)", byUser: true);
-        return true;
+        {
+            // Активный цикл «до готово»: разбор при цикле берёт User/Report и пропускает
+            // агентскую запись — перебой не доставил бы её сейчас, а убил бы итерацию зря.
+            // Решение Софьи: честный отказ, пусть запись доедет штатно.
+            if (entry.Info.WorkLoop is not null) return PendingPreemptOutcome.LoopActive;
+
+            var index = entry.Pending.FindIndex(p => p.Id == messageId);
+            // Записи уже нет: доставлена штатным разбором, снята крестиком или ждёт устройство
+            // (DeviceWaitQueue — перенос, а не копия). Прерывать актуальный ход нельзя.
+            if (index < 0) return PendingPreemptOutcome.AlreadyDelivered;
+
+            var record = entry.Pending[index];
+            // Восстановление уточнения — не самостоятельный ход очереди (свои признаки приёма),
+            // скрытая запись — служебная подача без карточки: кнопки на них нет.
+            if (record.Silent
+                || record.Kind is not (PendingKind.Agent or PendingKind.User or PendingKind.Report))
+                return PendingPreemptOutcome.NotPreemptable;
+
+            // Двойной клик: запись уже в голове и разбор уже взведён на этот прогон — второй
+            // Interrupt убил бы уже следующий ход, а доставка и так произойдёт по exited.
+            if (index == 0 && entry.DrainOnExitedRun != 0 && entry.DrainOnExitedRun == entry.RunId)
+                return PendingPreemptOutcome.AlreadyArmed;
+
+            // Прежние отказы — те же, что у перебоя головы очереди.
+            if (entry.Info.Status is not (SessionStatus.Working or SessionStatus.Waiting))
+                return PendingPreemptOutcome.NothingToPreempt;
+            if (entry.Process is null or { HasLiveTurn: false }) return PendingPreemptOutcome.NothingToPreempt;
+            if (entry.CompactRun != 0 && entry.CompactRun == entry.RunId) return PendingPreemptOutcome.NothingToPreempt;
+            if (entry.QueueFrozen) return PendingPreemptOutcome.NothingToPreempt;
+
+            // В голову — именно эта запись; порядок остальных сохраняется (Remove + Insert(0)).
+            if (index != 0)
+            {
+                entry.Pending.RemoveAt(index);
+                entry.Pending.Insert(0, record);
+            }
+
+            runId = entry.RunId;
+            turnSeq = entry.Process?.SubmittedTurnSeq ?? 0;
+        }
+        return PreemptTurnForQueue(sessionId, entry,
+            "pending-preempt (кнопка «прервать и отправить»)", byUser: true,
+            expectedRunId: runId, expectedTurnSeq: turnSeq);
     }
 
     // Отменить ожидающее сообщение (крестик на карточке-призраке). false — уже доставлено.

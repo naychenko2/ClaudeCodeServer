@@ -1129,7 +1129,7 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
         adapter.Verify(a => a.Interrupt(), Times.Never()); // отправка ход штаба не рушит
         GetTeamTurnText(entry).Should().NotBeEmpty("ход жив — буфер копится дальше");
 
-        _sut.PreemptForPending(session.Id).Should().BeTrue();
+        _sut.PreemptForPending(session.Id).Should().Be(PendingPreemptOutcome.Preempted);
 
         adapter.Verify(a => a.Interrupt(), Times.Once());
         GetTeamTurnText(entry).Should().BeEmpty("маркеры убитого хода не доживают до следующего");

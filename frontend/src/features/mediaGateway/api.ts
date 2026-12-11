@@ -2,13 +2,18 @@
 // Ручки — только JWT+admin: ключ шлюза их не открывает, пользователь без роли admin
 // получит 403 (секция MediaGatewaySection рендерится только админу).
 import { request } from '../../lib/offline';
-import type { MediaGatewayInstallation, MediaGatewayIssueResponse, MediaGatewayLimitsPatch } from './types';
+import type {
+  MediaGatewayInstallation, MediaGatewayInstallationsResponse,
+  MediaGatewayIssueResponse, MediaGatewayLimitsPatch,
+} from './types';
 
 // Методы домена; lib/api.ts подмешивает их в объект api spread'ом
 // (api.mediaGateway.* — образец imageGenerationApi)
 export const mediaGatewayApi = {
   mediaGateway: {
-    installations: () => request<MediaGatewayInstallation[]>('/admin/media-gateway/installations'),
+    // М2б: ответ — объект { installations, stand }, не массив. На общей версии
+    // фронта и бэка старый парсер (массив) ломал список ключей целиком
+    installations: () => request<MediaGatewayInstallationsResponse>('/admin/media-gateway/installations'),
     // Ключ приходит ровно один раз — в этом ответе; повторить его нечем.
     // Лимит частоты уходит ТЕМ ЖЕ запросом (решение 16 спецификации ключей медиа):
     // отдельный PUT после выпуска оставлял бы окно, где ключ работает без значений,

@@ -6,9 +6,9 @@
 // Окружение — node + linkedom, как в соседних .test.tsx (MediaGatewaySection.test.tsx):
 // createPortal — pass-through, содержимое модалок inline. Секреты в тестах — фиктивные.
 
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { parseHTML } from 'linkedom';
-import type { MediaGatewayInstallation } from './types';
+import type { MediaGatewayInstallation, MediaGatewayStandLoad } from './types';
 
 const { window: win, document: doc } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
 Object.assign(win, {
@@ -32,6 +32,8 @@ vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeIt
 // api мокаем целиком: блок знает только mediaGateway- и localMedia-ручки
 const m = vi.hoisted(() => ({
   list: vi.fn<() => Promise<MediaGatewayInstallation[]>>(),
+  // М2б: stand приходит тем же ответом, что и список
+  stand: vi.fn<() => Promise<MediaGatewayStandLoad>>(),
   issue: vi.fn<(name: string, rpm?: number) => Promise<{ installation: MediaGatewayInstallation; key: string }>>(),
   revoke: vi.fn<(id: string) => Promise<{ ok: boolean }>>(),
   setLimits: vi.fn<(id: string, patch: Record<string, unknown>) => Promise<MediaGatewayInstallation>>(),
@@ -39,7 +41,8 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock('../../lib/api', () => ({ api: {
   mediaGateway: {
-    installations: () => m.list(),
+    // М2б: ручка отвечает объектом { installations, stand } — мок собирает его из двух моков
+    installations: async () => ({ installations: await m.list(), stand: await m.stand() }),
     issue: (name: string, rpm?: number) => m.issue(name, rpm),
     revoke: (id: string) => m.revoke(id),
     setLimits: (id: string, patch: Record<string, unknown>) => m.setLimits(id, patch),
@@ -62,7 +65,17 @@ const { MediaKeysCard } = await import('./MediaKeysCard');
 const usage = (over: Record<string, unknown> = {}) => ({
   totalRuns: 1284, runsLast24Hours: 412,
   runsByKind: { image: 1284 }, runsLast24HoursByKind: { image: 412 },
+  gpuSecondsLast24HoursByKind: {},
   averageRunSeconds: 18, lastUsedAt: null,
+  ...over,
+});
+
+// М2б: нагрузка стенда за сутки — по умолчанию есть данные (5400 с = 90 мин,
+// из них 1350 с = 23 мин площадки, 25%; p95 ожидания — 45 с)
+const stand = (over: Partial<MediaGatewayStandLoad> = {}): MediaGatewayStandLoad => ({
+  gpuSecondsLast24Hours: 5400,
+  gatewayGpuSecondsLast24Hours: 1350,
+  ownWaitP95SecondsLast24Hours: 45,
   ...over,
 });
 
@@ -99,6 +112,10 @@ afterEach(() => {
   }
   vi.clearAllMocks();
 });
+
+// Мок stand по умолчанию — чтобы блок «Нагрузка стенда» жил в каждом тесте списка;
+// тесты, которым важны другие значения, переопределяют m.stand сами
+beforeEach(() => { m.stand.mockResolvedValue(stand()); });
 
 // Кнопка по видимой подписи (trim)
 const btn = (label: string) =>
@@ -483,5 +500,43 @@ describe('проверка связи', () => {
     expect(text).toContain('Связь есть');
     expect(text).toContain('лимит частоты');
     expect(text).toContain('повторите через 42 с');
+  });
+});
+
+describe('нагрузка стенда (М2б)', () => {
+  it('блок над списком: GPU-секунды, доля площадки, p95 ожидания', async () => {
+    m.list.mockResolvedValue([inst()]);
+    const host = await renderCard();
+    const block = doc.querySelector('[data-testid="mgk-stand-load"]');
+    expect(block, 'блок «Нагрузка стенда»').toBeTruthy();
+    const text = block!.textContent ?? '';
+    expect(text).toContain('Нагрузка стенда');
+    expect(text).toContain('90 мин');   // 5400 с за сутки
+    expect(text).toContain('23 мин');   // 1350 с площадки → 22,5 округляем вверх
+    expect(text).toContain('25%');      // 1350 / 5400
+    expect(text).toContain('45 с');     // p95 ожидания наших
+    // Блок стоит НАД списком ключей: в DOM-порядке он идёт раньше строки
+    // (compareDocumentPosition в linkedom не реализован — меряем порядком обхода)
+    const ordered = Array.from(
+      host.querySelectorAll('[data-testid="mgk-stand-load"], [data-testid="mgk-row-i1"]'),
+    ).map(el => el.getAttribute('data-testid'));
+    expect(ordered[0], 'блок «Нагрузка стенда» перед списком').toBe('mgk-stand-load');
+    expect(ordered).toContain('mgk-row-i1');
+  });
+
+  it('p95 = null — «нет данных», не ноль', async () => {
+    m.list.mockResolvedValue([inst()]);
+    m.stand.mockResolvedValue(stand({ ownWaitP95SecondsLast24Hours: null }));
+    await renderCard();
+    const block = doc.querySelector('[data-testid="mgk-stand-load"]')!;
+    expect(block.textContent ?? '').toContain('нет данных');
+  });
+
+  it('в развороте ключа — GPU-секунды по виду: 61 с → «видео 2 мин»', async () => {
+    m.list.mockResolvedValue([inst({ usage: usage({ gpuSecondsLast24HoursByKind: { video: 61 } }) })]);
+    await renderCard();
+    await click(rowHead('i1'));
+    const row = doc.querySelector('[data-testid="mgk-row-i1"]')!;
+    expect(row.textContent ?? '').toContain('видео 2 мин');
   });
 });

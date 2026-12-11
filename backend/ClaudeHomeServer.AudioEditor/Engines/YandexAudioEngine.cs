@@ -26,7 +26,9 @@ public sealed class YandexAudioEngine(ITtsEngine? tts) : IAudioEngine, IAudioQuo
     public string Label => "Яндекс SpeechKit";
     public string PriceUnit => AudioPriceUnits.Rub;
     public bool Enabled => tts?.Configured == true;
-    public bool Registered => tts is not null;
+    // Заведён — только с ключом: без конфигурации поставщика в каталоге нет вовсе
+    // (решение Андрея 11.12.2026: ненастроенного поставщика в интерфейсе не показываем)
+    public bool Registered => tts?.Configured == true;
     public string SpendSource => SpendSources.Tts;
 
     // yandex-speechkit — ПЕРВЫМ: «Авто» и повтор котировки у соседа берут первую подходящую модель

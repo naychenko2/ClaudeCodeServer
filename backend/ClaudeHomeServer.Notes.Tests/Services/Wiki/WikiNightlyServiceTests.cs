@@ -1257,6 +1257,94 @@ public class WikiNightlyServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ЖурналОтбросов_ПишетсяВИтогDropsWritten()
+    {
+        // MG2-QUOTE-DIAG, часть 1: отбросы ночи видны на диске — в записях журнала
+        // чат/окно, индекс операции, цитата, причина; в итоге два числа (Dropped/DropsWritten).
+        Configure();
+        AddChat("c1", ageMinutes: 0);
+        await Tick(Sut((owner, chat, _, ct) => Task.FromResult(new WikiChatIngestService.ChatResult(
+            WikiChatIngestService.OutcomeNothingNew, null, [], InputTokens: 10,
+            Dropped: 2, FirstDropReason: "цитата 1 отсутствует в источнике дословно",
+            DropDetails:
+            [
+                new WikiIngestService.DropDetail("session:c1#m1-8", 0, "цитата один",
+                    "цитата 1 отсутствует в источнике дословно"),
+                new WikiIngestService.DropDetail("session:c1#m1-8", 1, null,
+                    "повтор: утверждение уже на странице"),
+            ]))));
+
+        var last = Last();
+        last.Dropped.Should().Be(2);
+        last.DropsWritten.Should().Be(2, "обе отброшенные операции записаны, обрезки нет");
+        var dropsFile = Path.Combine(Root(), "keeper", "drops-2026-11-02.jsonl");
+        File.Exists(dropsFile).Should().BeTrue("журнал отбросов ночи пишется на диск");
+        var lines = File.ReadAllLines(dropsFile);
+        lines.Should().HaveCount(2);
+        lines[0].Should().Contain("\"chat\":\"session:c1#m1-8\"")
+            .And.Contain("\"index\":0")
+            .And.Contain("\"quote\":\"цитата один\"")
+            .And.Contain("\"reason\":\"цитата 1 отсутствует в источнике дословно\"");
+        lines[1].Should().Contain("\"index\":1").And.Contain("\"quote\":null");
+    }
+
+    [Fact]
+    public async Task ЖурналОтбросов_Потолок200ЗаНочь_ОбрезкаВиднаЧислом()
+    {
+        // Потолок журнала: 250 отброшенных за ночь — на диск 200, расхождение Dropped/DropsWritten
+        // и есть обрезка. Цитата длиннее 300 символов в записи обрезается с многоточием.
+        Configure();
+        AddChat("c1", ageMinutes: 0);
+        var details = Enumerable.Range(0, 250)
+            .Select(i => new WikiIngestService.DropDetail("session:c1#m1-8", i,
+                i == 0 ? new string('ц', 400) : "цитата " + i, "цитата отсутствует в источнике дословно"))
+            .ToList();
+        await Tick(Sut((owner, chat, _, ct) => Task.FromResult(new WikiChatIngestService.ChatResult(
+            WikiChatIngestService.OutcomeNothingNew, null, [], InputTokens: 10,
+            Dropped: 250, FirstDropReason: "цитата отсутствует в источнике дословно",
+            DropDetails: details))));
+
+        var last = Last();
+        last.Dropped.Should().Be(250);
+        last.DropsWritten.Should().Be(WikiNightlyService.MaxDropJournalEntries);
+        var lines = File.ReadAllLines(Path.Combine(Root(), "keeper", "drops-2026-11-02.jsonl"));
+        lines.Should().HaveCount(WikiNightlyService.MaxDropJournalEntries);
+        lines[0].Should().Contain(new string('ц', WikiNightlyService.DropQuoteMaxChars) + "…\"",
+            "цитата длиннее 300 символов обрезана с многоточием");
+    }
+
+    [Fact]
+    public async Task ЖурналОтбросов_НедоступныйПутьНочьНеРоняет_DropsWrittenНоль()
+    {
+        // Инвариант «сбой журнала не меняет исход прохода» (ревью 952f5b6c): keeper/drops-<дата>.jsonl
+        // создан как ПАПКА — FileStream.Append по пути-каталогу бросает UnauthorizedAccessException,
+        // catch в Result() (WikiNightlyService.Pass.cs:518-525) его гасит: DropsWritten=0, отбросы
+        // считаются, итог ночи записан, исход не error. Тест идёт через Pass.cs (Tick), не зовёт
+        // WriteDropsJournal напрямую. Мутация: убрать catch — исключение уйдёт из Result в общий
+        // catch прохода, итог станет error, тест красный.
+        Configure();
+        AddChat("c1", ageMinutes: 0);
+        Directory.CreateDirectory(Path.Combine(Root(), "keeper", "drops-2026-11-02.jsonl"));
+
+        await Tick(Sut((owner, chat, _, ct) => Task.FromResult(new WikiChatIngestService.ChatResult(
+            WikiChatIngestService.OutcomeNothingNew, null, [], InputTokens: 10,
+            Dropped: 2, FirstDropReason: "цитата 1 отсутствует в источнике дословно",
+            DropDetails:
+            [
+                new WikiIngestService.DropDetail("session:c1#m1-8", 0, "цитата один",
+                    "цитата 1 отсутствует в источнике дословно"),
+                new WikiIngestService.DropDetail("session:c1#m1-8", 1, null,
+                    "повтор: утверждение уже на странице"),
+            ]))));
+
+        var last = Last();
+        last.DropsWritten.Should().Be(0, "запись журнала упала — записано ничего, ночь исключения не бросила");
+        last.Dropped.Should().Be(2, "отбросы считаются независимо от журнала");
+        last.Outcome.Should().Be(WikiNightlyService.OutcomeCompleted, "сбой журнала — не причина для error ночи");
+        File.Exists(LastFile()).Should().BeTrue("итог ночи записан на диск");
+    }
+
+    [Fact]
     public void СтарыйФайлИтога_БезПолейDropped_ЧитаетсяНулём()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(LastFile())!);

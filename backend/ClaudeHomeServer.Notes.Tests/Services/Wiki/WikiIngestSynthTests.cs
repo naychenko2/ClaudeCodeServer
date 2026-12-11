@@ -316,6 +316,13 @@ public class WikiIngestSynthTests : IDisposable
         res.Outcome.Should().NotBe(WikiIngestService.OutcomeRejected, res.Reason);
         res.Dropped.Should().Be(1);
         res.DropReasons.Should().ContainSingle().Which.Should().Contain("отсутствует в источнике дословно");
+        // Выборка отбросов (MG2-QUOTE-DIAG, часть 1): та же операция, что в Dropped, —
+        // с чатом/окном, индексом в плане, цитатой и причиной: журнал ночи строится из неё.
+        var detail = res.DropDetails.Should().ContainSingle().Subject;
+        detail.SourceRef.Should().Be("session:s1#m1-9");
+        detail.Index.Should().Be(1, "индекс отброшенной операции в плане");
+        detail.Quote.Should().Be(BadQuote, "в выборке — цитата, из-за которой отброс");
+        detail.Reason.Should().Contain("отсутствует в источнике дословно");
         var pkg = WikiPackageStore.TryRead(Root, res.PackageId!).Package!;
         pkg.Operations.Select(o => o.Claim)
             .Should().BeEquivalentTo(new[] { Claim1, "Контейнер собран отдельно" }, "в пакете ровно две принятые операции");

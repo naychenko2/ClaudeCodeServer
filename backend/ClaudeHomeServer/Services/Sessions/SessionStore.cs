@@ -836,10 +836,18 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
     string? Access.ITurnActorRegistry.Actor(string sessionId, string ownerId) => GetTurnActor(sessionId, ownerId);
 
     // Актор хода чата: владение — через GetOwned (как у GetActiveTurnDelegation). null — неизвестен.
-    public string? GetTurnActor(string sessionId, string ownerId)
+    public string? GetTurnActor(string sessionId, string ownerId) => GetTurnActorState(sessionId, ownerId).Actor;
+
+    // Актор хода вместе с признаком записи (Р3 сверки швов): GetTurnActor схлопывает сентинел
+    // UnknownActor ("") в null, и гейт уточнения читал «актор неизвестен» как «человека нет»,
+    // пуская в ход любого участника. Запись (!= null) отличима от её отсутствия: Recorded == false —
+    // актора не записывали вовсе (auto/drained-ход), Recorded == true при Actor == null — сработал
+    // UnknownActor (самый узкий актор, fail-closed). У чужого или несуществующего чата —
+    // (null, false): GetOwned сессию не нашёл.
+    internal (string? Actor, bool Recorded) GetTurnActorState(string sessionId, string ownerId)
     {
         if (GetOwned(sessionId, ownerId) is null || !Sessions.TryGetValue(sessionId, out var entry))
-            return null;
+            return (null, false);
         var inFlight = entry.Info.Status is SessionStatus.Working or SessionStatus.Waiting;
         var tenant = ResolveOwnerId(entry.Info);
         string? merged;
@@ -849,7 +857,7 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
                 entry.RunActor = entry.SubmitActor = null;
             merged = NarrowerActor(inFlight ? entry.SubmitActor : null, entry.RunActor, tenant);
         }
-        return string.IsNullOrEmpty(merged) ? null : merged;
+        return (string.IsNullOrEmpty(merged) ? null : merged, merged is not null);
     }
 
     // Принадлежит ли живой ход чата человеку — тот же признак, по которому ядро метит учёт

@@ -1168,6 +1168,32 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
         Sent<UserMessageMessage>().Should().BeEmpty("live-баллона на пути очереди нет");
     }
 
+    // Р3 (B4): подача без инициатора записывает сентинел UnknownActor (самый узкий актор,
+    // rank 0, fail-closed). GetTurnActor схлопывает его в null, и прежний гейт читал это как
+    // «актора нет вовсе», пуская уточнение от любого участника. Отличаем по признаку записи
+    // (GetTurnActorState.Recorded): UnknownActor — очередь без прерывания, запись не теряется.
+    [Fact]
+    public async Task B4_FencedSteer_UnknownActor_Queued()
+    {
+        var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync("b4-unknown-actor");
+        NoteTurnActorOn(entry, SessionManager.UnknownActor, fromHuman: true);
+        entry.RunActor.Should().Be(SessionManager.UnknownActor, "сентинел записан — актор неизвестен");
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
+            agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: "чужой-актор", allowFencedSteer: true);
+
+        result.Should().BeOfType<SendAndWaitResult.Queued>("UnknownActor — fail-closed, не steer");
+        fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()),
+            Times.Never, "гейт актора закрыт — fence не зовётся");
+        AssertTrySteerNever(adapter);
+        _sut.GetPending(session.Id).Should().ContainSingle(p => p.Kind == PendingKind.Agent,
+            "ровно одна Agent-запись: отказ уточнения откатывается в штатную очередь");
+        adapter.Verify(a => a.Interrupt(), Times.Never, "очередь steer'а ход не рвёт");
+        ((object?)GetTurnWaiter(entry)).Should().BeNull();
+        UserMessagesInHistory(entry).Should().Be(0, "историю пишет только принятое уточнение");
+        Sent<UserMessageMessage>().Should().BeEmpty("live-баллона на пути очереди нет");
+    }
+
     // Путь 5: Waiting — ход на карточке разрешения; уточнение в него не идёт, прежняя очередь.
     [Fact]
     public async Task B2_FencedSteer_Waiting_Queued()

@@ -526,14 +526,17 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // B2: гейт актора для уточнения хода БЕЗ ожидателя. Ожидатель awaited-хода был сам по
     // себе привязкой «чья это реплика»; у auto/drained-хода и интерактивного хода человека
     // ожидателя нет, и без этой проверки агент участника B вписался бы в ход участника A.
-    // Допуск: у хода нет человеческого актора (GetTurnActor == null — auto-ход исполнителя,
-    // ход после доставки из очереди), ИЛИ отправитель — автор идущего хода либо владелец чата
-    // (тот же IsOwnerOrTurnAuthor, что у DenyTurnAuthor: неизвестный актор автором не считается,
-    // fail-closed). Владельца не резолвим — отказ: проверить право нечем.
+    // Допуск: актор хода не записан вовсе (auto-ход исполнителя, ход после доставки из очереди),
+    // ИЛИ отправитель — автор идущего хода либо владелец чата (тот же IsOwnerOrTurnAuthor, что у
+    // DenyTurnAuthor: неизвестный актор автором не считается, fail-closed). Владельца не резолвим —
+    // отказ: проверить право нечем.
+    // Р3: записанный UnknownActor — это не «актора нет»: сентинел rank 0 задуман fail-closed, а
+    // GetTurnActor схлопывает его в null. Поэтому различаем по признаку записи (GetTurnActorState):
+    // запись есть при пустом акторе — права даёт только ветка владельца/автора.
     private bool TurnActorAllowsSteer(SessionEntry entry, string? senderUserId)
     {
         var tenant = _store.ResolveOwnerId(entry.Info);
-        if (tenant is not null && _store.GetTurnActor(entry.Info.Id, tenant) is null) return true;
+        if (tenant is not null && !_store.GetTurnActorState(entry.Info.Id, tenant).Recorded) return true;
         return senderUserId is not null && _store.IsOwnerOrTurnAuthor(entry.Info.Id, senderUserId);
     }
 

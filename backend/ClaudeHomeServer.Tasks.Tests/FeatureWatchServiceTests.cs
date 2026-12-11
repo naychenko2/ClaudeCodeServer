@@ -126,6 +126,45 @@ public class FeatureWatchServiceTests : IDisposable
         git.Requests.Should().ContainSingle(); // шов всё же зван — ответ пуст, подсказки нет
     }
 
+    // S3: шов вернул null (не удалось прочитать) — подсказки нет, тик без исключения.
+    [Fact]
+    public async Task ReportedOpenШовВернулNull_ПодсказкиНет()
+    {
+        var epic = Arrange();
+        var step = ReportedOpenStep(epic, "S3", order: 3);
+        step.WorktreePath = "/wt/S3";
+        var git = new FakeCommitReader { Null = true };
+        var sut = Sut();
+        sut.Git = git;
+
+        await sut.TickAsync(T0);
+
+        var card = _kit.Sender.Sent.Should().ContainSingle("шов вернул null — тик жив").Subject;
+        card.Text.Should().NotContain("есть коммит");
+    }
+
+    // S3 (c2): чат исполнителя занят — находки reported_open нет, шов не зовётся,
+    // статус задачи после тика не изменился.
+    [Fact]
+    public async Task ЧатЗанят_GitНеЗовётся_СтатусНеИзменился()
+    {
+        var epic = Arrange();
+        var step = _kit.NewStep(epic, "S3", order: 3);
+        step.Status = TaskItemStatus.InProgress;
+        step.ClaudeResult = "success";
+        step.LinkedSessionId = "exec-S3";
+        step.UpdatedAt = T0.AddMinutes(-60);
+        _kit.Sessions.Add("exec-S3", SessionStatus.Working); // чат занят — находки reported_open нет
+        var git = new FakeCommitReader();
+        var sut = Sut();
+        sut.Git = git;
+
+        await sut.TickAsync(T0);
+
+        git.Requests.Should().BeEmpty("без находки reported_open шов не зовётся");
+        step.Status.Should().Be(TaskItemStatus.InProgress, "сторож статусы не меняет");
+    }
+
     // S3 (конкурентность): шов бросил (git недоступен) — подсказки нет, тик не падает,
     // карточка уходит прежней.
     [Fact]
@@ -1209,12 +1248,13 @@ internal sealed class FakeCommitReader : IWorktreeCommitReader
     public List<WorktreeCommit> Commits { get; } = [];
     public List<(string Path, string TaskId, int Limit)> Requests { get; } = [];
     public Exception? Throw;
+    public bool Null; // шов не смог прочитать — null
 
     public IReadOnlyList<WorktreeCommit>? CommitsWithTaskTrailer(string worktreePath, string taskId, int limit)
     {
         Requests.Add((worktreePath, taskId, limit));
         if (Throw is not null) throw Throw;
-        return Commits;
+        return Null ? null : Commits;
     }
 
     public WorktreeDiff? CommitDiff(string worktreePath, string fullSha, int maxChars) => null;

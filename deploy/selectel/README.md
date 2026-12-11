@@ -1900,9 +1900,13 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 
 | Команда | Ожидаем |
 |---|---|
-| `curl -sS -H "Authorization: MediaKey $(jq -r .key /srv/ccs/data/local-media-provider-secret.json)" https://<наш-бой>/api/media-gw/v1/health` | `200`, `{"status":…,"version":"1"}` |
+| `curl -sS -H "Authorization: MediaKey $(jq -r .key /srv/ccs/data/local-media-provider-secret.json)" https://<наш-бой>/api/media-gw/v1/health` | `200`, `{"status":…,"version":"2"}` |
 | то же без заголовка | `401` |
 | `POST /api/admin/local-media/check` (админом площадки) | `ok:true` и список моделей и операций; иначе `ok:false` с причиной по-русски |
+
+В окне перехода v1→v2 клиент принимает обе версии — «1» и «2» (ADR-044 §9), поэтому ответ
+`"version":"1"` в переходе тоже рабочий. Рунбук ждёт «2»: он описывает состояние после
+выкатки шлюза v2, а порядок раскатки — клиент → шлюз v2 → сужение проверки.
 
 Тексты отказов в интерфейсе: `401`/`403` — «ключ отозван или неверен»; сеть, таймаут, `5xx` —
 «медиа-сервер недоступен»; `429` — «очередь шлюза занята». Лежит наш стенд — у площадки нет

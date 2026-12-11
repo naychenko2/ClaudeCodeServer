@@ -20,6 +20,13 @@ public class MediaGatewayProtocolTests
     // В именах свойств критерий К1 говорит PromptId (без подчёркивания) — проверяем и тот, и другой вид
     private static readonly string[] ForbiddenInNames = ["graph", "path", "promptid", "prompt_id"];
 
+    // Биометрия и внешние ссылки вне v2 (ADR-044 §9): клон голоса (reference, voiceModel,
+    // voiceIndex), образец мастеринга (reference), обучение голоса по кускам (clips).
+    // Только для аудио-DTO: FaceReferences заявки картинок законен в v1, а поле voice у
+    // speech — готовый диктор, а не образец голоса, поэтому его в запрете нет
+    private static readonly string[] ForbiddenInAudioNames =
+        ["graph", "path", "promptid", "prompt_id", "reference", "clips", "voicemodel", "voiceindex"];
+
     // Wire-формат шлюза — camelCase (так сериализует ASP.NET Core); круговой проход — тем же набором
     private static readonly JsonSerializerOptions WireJson = new(JsonSerializerDefaults.Web);
 
@@ -245,6 +252,14 @@ public class MediaGatewayProtocolTests
                 foreach (var forbidden in ForbiddenInNames)
                     name.Contains(forbidden, StringComparison.OrdinalIgnoreCase)
                         .Should().BeFalse(because: $"свойство «{name}» типа {type.Name} — контрабанда в контракте");
+
+        // Биометрия и внешние ссылки: клон голоса, обучение голоса и монтаж по кускам вне v2 —
+        // поле с таким именем в аудио-заявке обязано красить этот сторож (ADR-044 §9)
+        foreach (var name in typeof(MediaGatewayAudioSubmitRequest).GetProperties().Select(p => p.Name))
+            foreach (var forbidden in ForbiddenInAudioNames)
+                name.Contains(forbidden, StringComparison.OrdinalIgnoreCase)
+                    .Should().BeFalse(because: $"свойство «{name}» типа MediaGatewayAudioSubmitRequest — "
+                        + $"биометрия или внешняя ссылка вне v2 (ADR-044 §9)");
     }
 
     [Fact]

@@ -207,13 +207,16 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
         await SendJsonAsync(
             c => c.DeleteAsync("v1/jobs/" + Uri.EscapeDataString(jobId), ct), "снятие задачи", SnapshotTimeout, ct);
 
-    // Версия протокола в ответе: несовпадение — отказ клиента (контракт MediaGatewayProtocol)
+    // Версия протокола в ответе: принимается окно перехода (ADR-044 §9), вне него — отказ
+    // клиента. Строгое равенство одной версии в переходе v1→v2 гасило бы развёрнутую сторону
+    // в любом порядке раскатки (контракт MediaGatewayProtocol)
     private static string RequireVersion(JsonNode? root)
     {
         var version = Str(root?["version"]);
-        if (version != MediaGatewayProtocol.Version)
+        if (!MediaGatewayProtocol.IsVersionAccepted(version))
             throw new MediaGatewayException(
-                $"Шлюз работает с несовместимой версией протокола (ожидалась «{MediaGatewayProtocol.Version}», "
+                $"Шлюз работает с несовместимой версией протокола (принимаются "
+                + $"«{string.Join("», «", MediaGatewayProtocol.AcceptedVersions)}», "
                 + $"получена «{version ?? "нет"}»)", MediaGatewayFailure.InvalidResponse);
         return version!;
     }

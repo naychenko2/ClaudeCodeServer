@@ -23,6 +23,17 @@ public static class MediaGatewayProtocol
     public const string Version = "2";
 
     /// <summary>
+    /// Версии, которые клиент принимает в окне перехода v1→v2: «1» — развёрнутый клиент и
+    /// шлюз v1, «2» — текущая. Строгое равенство одной версии гасит развёрнутую сторону при
+    /// любом порядке раскатки: новый шлюз не проходит ProbeAsync старого клиента, и картинки
+    /// на площадке гаснут. Порядок раскатки — ADR-044 §9: клиент → шлюз v2 → сужение проверки.
+    /// </summary>
+    public static readonly IReadOnlyList<string> AcceptedVersions = ["1", Version];
+
+    /// <summary>Входит ли версия шлюза в окно совместимости клиента.</summary>
+    public static bool IsVersionAccepted(string? version) => version == "1" || version == Version;
+
+    /// <summary>
     /// Потолок тела запроса: 64 МиБ под редактор с образцами (холст + до 16 картинок,
     /// base64 раздувает тело на треть). Выше — 413 body_too_large.
     /// </summary>

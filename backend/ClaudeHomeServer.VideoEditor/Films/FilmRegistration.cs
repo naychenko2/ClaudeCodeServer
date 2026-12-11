@@ -4,9 +4,9 @@ using ClaudeHomeServer.Services.VideoEditor.Controllers;
 namespace ClaudeHomeServer.Services.VideoEditor.Films;
 
 // Регистрация фильма, сборки и подписок на соседей (ADR-022 §2–§4): одна строка в VideoEditorSubsystem. Швы к
-// отключаемым вертикалям (IVideoDsp, IImageFrameSource, IAudioTrackSource, IMediaEvents) — необязательные
-// параметры конструкторов: нет Images, «Картинок» или «Звука» — отвечает dsp_unavailable / provider_unavailable,
-// а не падает.
+// отключаемым вертикалям (IImageFrameSource, IAudioTrackSource, IMediaEvents) — необязательные параметры
+// конструкторов: нет «Картинок» или «Звука» — отвечает provider_unavailable, а не падает. IVideoDsp (ffmpeg)
+// регистрирует Program (AddMediaDsp) вне гейта images, поэтому выключенная images монтаж не отнимает.
 internal static class FilmRegistration
 {
     public static IServiceCollection AddFilms(this IServiceCollection services)

@@ -130,9 +130,12 @@ Core):
 - **Перенос, а не копия Higgsfield-клиента**: копия — две реализации авторизации и разбора ответа MCP,
   а `params`-обёртка 2026-09 уже показала, что формат у Higgsfield меняется.
 - **ffmpeg — за швом в Images, не в модуле.** Запуск бинаря пакетом не является, но модулю нужен и
-  `AudioProbe` (живёт в Images), и единая проверка «ffmpeg есть на хосте». Нет ffmpeg или нет Images —
+  `AudioProbe` (живёт в Images), и единая проверка «ffmpeg есть на хосте». Нет ffmpeg —
   шов `null` / `Available=false`, операции без ИИ отвечают `503 dsp_unavailable`, как `raster_unavailable`
-  у картинок. ~~Склейки (`concat`) в шве нет — решение 3.~~ **Устарело 01.10:** склейка в шве есть
+  у картинок. ~~Нет Images — то же самое.~~ **Уточнено 11.12 (МД, R-МП):** шов регистрируется
+  `Program.AddMediaDsp` вне гейта подсистемы images — выключенная images монтаж не отнимает (иначе чистая
+  установка площадки с `Subsystems:images=false` получала редакторы без обрезки и склейки).
+  ~~Склейки (`concat`) в шве нет — решение 3.~~ **Устарело 01.10:** склейка в шве есть
   (2–20 кусков, стыки, выравнивание к −16 LUFS), итог — новая нить-черновик.
 - **Валидация local-аудио не дублируется**: адаптер берёт белые списки и лимиты из
   `LocalMediaService.Audio` (языки, `IsHeavyAudio`, ETA-функции, `MaxSpeechTextLength`…) — их нужно
@@ -337,7 +340,7 @@ Core):
 |---|---|
 | Граница: модуль ссылается только на Core; швы — в нейтральных namespace | запись `AudioEditor` в `Boundaries` без дубля (сверить число тестов до и после: дубль `ToHashSet` схлопывает молча); `typeof(AudioEditorSubsystem).Assembly` в статических конструкторах `SubsystemBoundaryTests`, `SubsystemBoundaryCoverageTests`, `IlBoundaryRegressionTests` — иначе проход вакуумный; новые Core-namespace (`Services.Higgsfield`, `Services.Media`) в `CoreAllowedNamespaces`; мутация: временная ссылка модуля звука на тип **из сборки** ImageEditor (не из Core) обязана покраснеть — ссылка на Core-тип в любом namespace сторожем не ловится по построению |
 | Своих пакетов у модуля нет | `DynamicModulePackagesGuardTests` (добавить модуль) |
-| Отключаемость: `DynamicModules[audioeditor].Enabled=false` и `Subsystems:AudioEditor:Enabled=false` — 404, не 500; выключенные Images / Tts / LocalMedia — драйвер `Enabled=false`, `IAudioDsp` нет — `503 dsp_unavailable` | `AudioEditorDisabledTests` по образцу `ImageEditorDisabledTests`; параметры конструкторов модуля от отключаемых вертикалей — только nullable |
+| Отключаемость: `DynamicModules[audioeditor].Enabled=false` и `Subsystems:AudioEditor:Enabled=false` — 404, не 500; выключенные Images / Tts / LocalMedia — драйвер `Enabled=false`; `IAudioDsp` регистрируется вне гейта images (Program.AddMediaDsp), нет ffmpeg — `503 dsp_unavailable` | `AudioEditorDisabledTests` по образцу `ImageEditorDisabledTests`; параметры конструкторов модуля от отключаемых вертикалей — только nullable |
 | Состав `tools/list` не зависит от хода, фокуса, режима, поставщика | `McpToolsetStabilityTests` + сервер во всех трёх точках сборки контекста |
 | Трата — при принятии задачи, на владельца, в своей валюте, `Initiator = Agent` у агента; local и «Без ИИ» — с нулём; сбой после принятия — минус | тесты исполнителя: `CostUsd` (fal), `CostCredits` (Higgsfield), `CostRub` (Яндекс, `Source = tts`), валюты не складываются; `Generations` = число запросов; **в `Label` — эндпоинт и единица тарификации** (`fal-ai/minimax/speech-2.8-hd · 68 симв.`) — новых полей `SpendRecord` не заводим, длина и единица живут в подписи, пока «Расход» не попросит разрез |
 | Явный выбор поставщика не подменяется; сосед при отказе — только с той же операцией и видом голоса | тест котировки отказа: `RetryQuote` соседа не запускается сам; клон MiniMax не предлагается заменой на Qwen-клон |

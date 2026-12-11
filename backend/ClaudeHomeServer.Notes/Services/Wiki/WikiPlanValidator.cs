@@ -53,8 +53,11 @@ public static class WikiPlanValidator
     /// цитата).</summary>
     public sealed record Source(string? Origin, string? Card, string? Text);
 
-    /// <summary>Операция, не вошедшая в пакет: Index — индекс в plan.Operations.</summary>
-    public sealed record Issue(int Index, string Reason);
+    /// <summary>Операция, не вошедшая в пакет: Index — индекс в plan.Operations;
+    /// Quote — цитата, из-за которой операция отброшена (null — отброс не по цитате:
+    /// форма, повтор, цель). Журнал отбросов ночи (keeper/drops-*.jsonl) несёт её,
+    /// чтобы отбросы было с чем классифицировать.</summary>
+    public sealed record Issue(int Index, string Reason, string? Quote = null);
 
     public sealed record Result(
         /// <summary>Операции, прошедшие проверки кода: с классом и решением политики
@@ -316,7 +319,7 @@ public static class WikiPlanValidator
             var quoteError = QuoteError(quotes, source.Text, page, synth);
             if (quoteError is not null)
             {
-                rejected.Add(new(i, quoteError));
+                rejected.Add(new(i, quoteError.Value.Reason, quoteError.Value.Quote));
                 rejectedAt.Add(i);
                 continue;
             }
@@ -609,7 +612,10 @@ public static class WikiPlanValidator
     }
 
     // Мера 1 для каждой цитаты. Номер — с единицы. В старой форме (одна цитата) текст прежний.
-    private static string? QuoteError(IReadOnlyList<string> quotes, string sourceText, Snap page, bool synth)
+    // Возвращает причину и цитату, из-за которой отказ: журнал отбросов ночи несёт её,
+    // чтобы отбросы было с чем классифицировать (MG2-QUOTE-DIAG, часть 1).
+    private static (string Reason, string? Quote)? QuoteError(
+        IReadOnlyList<string> quotes, string sourceText, Snap page, bool synth)
     {
         for (var n = 0; n < quotes.Count; n++)
         {
@@ -621,16 +627,16 @@ public static class WikiPlanValidator
                 // — целый или часть — проходит меру 1 как дословный. Такая цитата — заполнитель,
                 // а не позиция участника: отклоняется, дальше операция не идёт.
                 if (IsProcessMarkerQuote(q))
-                    return "цитата из служебной реплики";
+                    return ("цитата из служебной реплики", q);
                 continue;
             }
             var antiLoop = !string.IsNullOrWhiteSpace(q) && page.Model is not null
                 && QuoteMatcher.ContainsVerbatim(page.Content, q);
             if (antiLoop)
-                return $"anti_loop: цитата {(synth ? $"{n + 1} " : "")}дословна на странице «{page.Path}», а не в источнике — пересказ вики не добавляется";
-            return synth
+                return ($"anti_loop: цитата {(synth ? $"{n + 1} " : "")}дословна на странице «{page.Path}», а не в источнике — пересказ вики не добавляется", q);
+            return (synth
                 ? $"цитата {n + 1} отсутствует в источнике дословно"
-                : "цитата отсутствует в тексте источника дословно";
+                : "цитата отсутствует в тексте источника дословно", q);
         }
         return null;
     }

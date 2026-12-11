@@ -148,7 +148,8 @@ ffmpeg на хосте, всегда перекодирование; запус�
 берётся **до** старта процесса и держится до его выхода (внутри `FfmpegVideoDsp`, второго семафора нет); запуск —
 `ILauncherFactory.Local` (системный local-запуск). Поверх слота — потолок модуля в `FilmBuildRegistry`: 1 сборка на
 владельца, 2 на инстанс (ждущая слот считается). Лимиты: до 50 сцен, клип до 300 МБ, таймаут процесса
-`VideoEditor:AssembleTimeoutMinutes` (20). Нет ffmpeg или выключены Images — `503 dsp_unavailable`. Сборка пишет
+`VideoEditor:AssembleTimeoutMinutes` (20). Нет ffmpeg — `503 dsp_unavailable`; выключенная images сборку не
+отнимает — шов регистрирует `Program.AddMediaDsp` вне её гейта (МД, R-МП, 11.12). Сборка пишет
 трату с нулём (`Label` «сборка фильма», источник `free`, провайдер `ffmpeg`).
 
 **Проверка (блок 2, 2026-10-02).** Системный local-запуск **уходит в `ccs-agents.slice`**: `LauncherFactory.Local` —

@@ -99,7 +99,9 @@ ffmpeg без ИИ) и швы к «Картинкам» и «Звуку» — б
   потолок модуля в `FilmBuildRegistry` (1 на владельца, 2 на инстанс). Итог `film.mp4` → `film.v2.mp4`, в `.film`
   дописывается `builds[]` с хешем входов НА МОМЕНТ плана (правка за время сборки делает фильм устаревшим).
 - **Соседи — только швы и события Core**: `IImageFrameSource`, `IAudioTrackSource`, `IMediaEvents`, `IVideoDsp` —
-  все необязательные параметры (нет Images/«Картинок»/«Звука» — `dsp_unavailable` / `provider_unavailable`, не 500).
+  все необязательные параметры (нет «Картинок»/«Звука» — `provider_unavailable`, не 500). `IVideoDsp` (ffmpeg)
+  регистрирует Program (`AddMediaDsp`) вне гейта images: без ffmpeg — `dsp_unavailable`, выключенная images
+  сборку не отнимает.
   Хранилищ `image-threads` и `audio-threads` модуль не читает никогда — сторож `VideoModuleIsolationGuardTests`
   (строки и типы в тексте кода плюс ссылки сборки).
 - **Лента — одна точка записи на действие для человека и агента** (требование Андрея 2026-10-02): сохранение сцены

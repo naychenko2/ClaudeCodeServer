@@ -163,10 +163,19 @@ public sealed class WikiIngestService
     /// 0 — снимать было нечего.</summary>
     public readonly record struct IngestResult(string Outcome, string? Reason, string? PackageId,
         long InputTokens = 0, int Dropped = 0, IReadOnlyList<string>? DropReasons = null,
-        int Operations = 0, int CatalogChars = 0, int StrippedLinks = 0);
+        int Operations = 0, int CatalogChars = 0, int StrippedLinks = 0,
+        IReadOnlyList<DropDetail>? DropDetails = null);
 
     /// <summary>Сколько причин отброшенных операций нести в исходе.</summary>
     public const int MaxDropReasons = 3;
+
+    /// <summary>Операция, отброшенная поштучным приёмом (MG2-QUOTE-DIAG, часть 1):
+    /// SourceRef — источник заявки (чат/окно: «session:{id}#m{a}-{b}», «note:{id}»),
+    /// Index — индекс операции в плане, Quote — цитата, из-за которой отброс (null —
+    /// отброс не по цитате), Reason — причина отброса. Носитель выборки отбросов для
+    /// журнала ночи: без него отбросы жили только счётчиком и ≤3 причинами (Dropped/
+    /// DropReasons), и классифицировать их было нечем.</summary>
+    public sealed record DropDetail(string SourceRef, int Index, string? Quote, string Reason);
 
     private readonly ICheapTextRunner _llm;
     private readonly ISphereDirectory _spheres;
@@ -539,18 +548,18 @@ public sealed class WikiIngestService
                     + promptS;
                 var answerR = await CallModelAsync(repairPrompt, ownerId, "ремонт плана", usage, ct, actionKey, engine);
                 if (answerR.Reason is not null)
-                    return WithSectionIssues(RejectedUsed(answerR.Reason), verdict);
+                    return WithSectionIssues(RejectedUsed(answerR.Reason), verdict, request.Ref);
                 var planR = ParseSynthPlan(answerR.Text!, out var nothingR, out var modelReasonR, out var parseErrorR);
                 if (nothingR)
-                    return WithSectionIssues(Res(OutcomeNothingNew, modelReasonR, tokens: usage.InputTokens), verdict);
+                    return WithSectionIssues(Res(OutcomeNothingNew, modelReasonR, tokens: usage.InputTokens), verdict, request.Ref);
                 if (planR is null)
                     // Та же диагностика D3, но по ответу ремонта: его вывод и есть то, что не
                     // разобрано (ответ первого вызова здесь уже разобран — он прошёл в ремонт).
                     return WithSectionIssues(RejectedUsed(
-                        WithUnparsedDiagnostics("ремонт не дал плана: " + parseErrorR, answerR, actionKey)), verdict);
+                        WithUnparsedDiagnostics("ремонт не дал плана: " + parseErrorR, answerR, actionKey)), verdict, request.Ref);
                 if (planR.Operations is { Count: 0 })
                     return WithSectionIssues(
-                        Res(OutcomeNothingNew, "после ремонта план без операций", tokens: usage.InputTokens), verdict);
+                        Res(OutcomeNothingNew, "после ремонта план без операций", tokens: usage.InputTokens), verdict, request.Ref);
                 // Пакет после ремонта — весь в «Входящие»: признак низкого качества прохода
                 // (WikiApplyPolicy.PackageAfterModelRepair), человек решает, код не применяет.
                 verdict = WikiPlanValidator.ValidateSynth(
@@ -559,7 +568,7 @@ public sealed class WikiIngestService
                 if (verdict.Accepted.Count == 0 && verdict.Rejected.Count > 0)
                     return WithSectionIssues(
                         RejectedUsed("план после одной попытки ремонта снова отклонён кодом: "
-                            + FirstReason(verdict)), verdict);
+                            + FirstReason(verdict)), verdict, request.Ref);
             }
 
             if (verdict.Accepted.Count == 0)
@@ -569,7 +578,7 @@ public sealed class WikiIngestService
                 var waiting = verdict.Waiting.FirstOrDefault();
                 return WithSectionIssues(Res(OutcomeNothingNew,
                     waiting is null ? "ни одна операция не прошла проверки" : waiting.Reason,
-                    tokens: usage.InputTokens), verdict);
+                    tokens: usage.InputTokens), verdict, request.Ref);
             }
 
             // 6. Пакет: usage разбора — в каждую его операцию (токены того разбора,
@@ -598,29 +607,29 @@ public sealed class WikiIngestService
             var created = WikiPackageStore.Create(root, package);
             if (!created.Ok || created.Package is null)
                 return WithSectionIssues(
-                    RejectedUsed($"магазин пакетов не принял пакет: {created.Reason ?? created.Code}"), verdict);
+                    RejectedUsed($"магазин пакетов не принял пакет: {created.Reason ?? created.Code}"), verdict, request.Ref);
 
             var proposed = WikiPackageStore.Transition(root, created.Package.Id, WikiPackage.StatusProposed);
             if (!proposed.Ok)
                 return WithSectionIssues(
-                    RejectedUsed($"вердикт проверок не записан: {proposed.Reason ?? proposed.Code}"), verdict);
+                    RejectedUsed($"вердикт проверок не записан: {proposed.Reason ?? proposed.Code}"), verdict, request.Ref);
 
             if (created.Package.Operations.Any(o => o.Decision != WikiPackage.DecisionAuto))
                 return WithSectionIssues(Res(OutcomeAwaitingHuman,
                     "в пакете есть спорные операции: их решает человек («Входящие»)", created.Package.Id,
                     usage.InputTokens,
-                    operations: created.Package.Operations.Count(o => o.Decision == WikiPackage.DecisionInbox)), verdict);
+                    operations: created.Package.Operations.Count(o => o.Decision == WikiPackage.DecisionInbox)), verdict, request.Ref);
 
             var accepted = WikiPackageStore.Transition(root, created.Package.Id, WikiPackage.StatusAccepted);
             if (!accepted.Ok)
                 return WithSectionIssues(
-                    RejectedUsed($"пакет не переведён в «accepted»: {accepted.Reason ?? accepted.Code}"), verdict);
+                    RejectedUsed($"пакет не переведён в «accepted»: {accepted.Reason ?? accepted.Code}"), verdict, request.Ref);
 
             // Исход пути применения строит ApplyAutoAsync без контекста прогона: символы
             // каталога дописывает здесь тот, кто прогон ведёт — этот прогон их построил.
             var appliedRes = await ApplyAutoAsync(ownerId, root, created.Package,
                 new WikiApplyService.ApplyContext(cardTitle, request.SourceText), usage.InputTokens);
-            return WithSectionIssues(appliedRes with { CatalogChars = sectionIndex.Length }, verdict);
+            return WithSectionIssues(appliedRes with { CatalogChars = sectionIndex.Length }, verdict, request.Ref);
         }
         finally
         {
@@ -1336,7 +1345,7 @@ public sealed class WikiIngestService
     /// <summary>Нарушения состояния раздела — не вина плана (WikiPlanValidator.cs:60-64):
     /// решение заявки от них не зависит, но их видит вызывающий — они доходят до него
     /// отдельной частью причины исхода (ревью S6b-3, M2).</summary>
-    private static IngestResult WithSectionIssues(IngestResult r, WikiPlanValidator.Result verdict)
+    private static IngestResult WithSectionIssues(IngestResult r, WikiPlanValidator.Result verdict, string sourceRef)
     {
         // Отброшенные при пакете из принятых: Rejected при Accepted > 0 — только на этом пути
         // (при Accepted == 0 отказы ушли в ремонт или в исход rejected, это не «отбрасывание»).
@@ -1345,6 +1354,10 @@ public sealed class WikiIngestService
             {
                 Dropped = verdict.Rejected.Count,
                 DropReasons = verdict.Rejected.Take(MaxDropReasons).Select(i => i.Reason).ToList(),
+                // Выборка отбросов для журнала ночи (MG2-QUOTE-DIAG, часть 1): полнее, чем
+                // DropReasons — все отброшенные операции, не только первые MaxDropReasons.
+                DropDetails = verdict.Rejected
+                    .Select(i => new DropDetail(sourceRef, i.Index, i.Quote, i.Reason)).ToList(),
             };
         // Q1-S5: число ссылок, снятых валидатором из claim принятых операций, — сумма по
         // окну в исходе (только число, без текста): снятые ссылки уже лежат обычным текстом

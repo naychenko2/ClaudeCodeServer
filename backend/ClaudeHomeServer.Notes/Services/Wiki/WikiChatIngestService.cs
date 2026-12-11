@@ -150,7 +150,7 @@ public sealed class WikiChatIngestService
         string Outcome, string? Reason, IReadOnlyList<string> PackageIds, string? Code = null,
         int OverrodeHuman = 0, IReadOnlyList<string>? DisputedPages = null, bool Partial = false,
         long InputTokens = 0, int Dropped = 0, string? FirstDropReason = null, int CatalogChars = 0,
-        int StrippedLinks = 0);
+        int StrippedLinks = 0, IReadOnlyList<WikiIngestService.DropDetail>? DropDetails = null);
 
     /// <summary>Последний исход разбора чата с временем окончания (S7b0a, чтение
     /// analyze-status и списка).</summary>
@@ -622,6 +622,9 @@ public sealed class WikiChatIngestService
         // Операции синтеза, отброшенные поштучным приёмом, по всем окнам (число и первая причина).
         var dropped = 0;
         string? firstDropReason = null;
+        // Выборка отбросов по всем окнам (MG2-QUOTE-DIAG, часть 1): носитель для журнала
+        // отбросов ночи — полнее счётчика, с цитатой и причиной каждой отброшенной операции.
+        var dropDetails = new List<WikiIngestService.DropDetail>();
 
         // Отказ окна: разобранного ещё нет (ни applied, ни awaiting_human) — отказ всего
         // разбора (курсор на месте, хроника не начинается), серия отказов растёт только если
@@ -633,7 +636,7 @@ public sealed class WikiChatIngestService
         {
             if (applied.Count > 0 || awaiting > 0) { failedReason = reason; return null; }
             return RecordRejection(root, sessionId, history, reason, afterModel, windowTo, inputTokens,
-                dropped, firstDropReason, catalogChars);
+                dropped, firstDropReason, catalogChars, dropDetails);
         }
 
         foreach (var window in windows)
@@ -663,6 +666,7 @@ public sealed class WikiChatIngestService
             dropped += ing.Dropped;
             tally.Stripped += ing.StrippedLinks;
             if (ing.DropReasons is { Count: > 0 } dr) firstDropReason ??= dr[0];
+            if (ing.DropDetails is { Count: > 0 } dd) dropDetails.AddRange(dd);
             switch (ing.Outcome)
             {
                 case WikiIngestService.OutcomeApplied:
@@ -707,9 +711,10 @@ public sealed class WikiChatIngestService
             });
             if (!up.Ok)
                 return Refused(null, $"исход разбора не записан: {up.Reason}", inputTokens,
-                    dropped, firstDropReason, catalogChars);
+                    dropped, firstDropReason, catalogChars, dropDetails);
             return new ChatResult(OutcomeNothingNew, nothingReason, [], InputTokens: inputTokens,
-                Dropped: dropped, FirstDropReason: firstDropReason, CatalogChars: catalogChars);
+                Dropped: dropped, FirstDropReason: firstDropReason, CatalogChars: catalogChars,
+                DropDetails: dropDetails);
         }
 
         if (applied.Count == 0)
@@ -727,18 +732,18 @@ public sealed class WikiChatIngestService
             });
             if (!upAwait.Ok)
                 return Refused(null, $"курсор разбора не записан: {upAwait.Reason}", inputTokens,
-                    dropped, firstDropReason, catalogChars);
+                    dropped, firstDropReason, catalogChars, dropDetails);
             return new ChatResult(OutcomeAwaitingHuman,
                 "в разборе есть спорные пакеты: их решает человек («Входящие»)", [],
                 Partial: failedReason is not null,
                 InputTokens: inputTokens, Dropped: dropped, FirstDropReason: firstDropReason,
-                CatalogChars: catalogChars);
+                CatalogChars: catalogChars, DropDetails: dropDetails);
         }
 
         var (chronicleOk, chronicleReason) = await AppendChronicleAsync(ownerId, home, session, sessionId, applied);
         if (!chronicleOk)
             return Refused(null, chronicleReason ?? "хроника чата не записана", inputTokens,
-                dropped, firstDropReason, catalogChars);
+                dropped, firstDropReason, catalogChars, dropDetails);
 
         // Курсор после применения — на конец дельты, с хэшем последней записи; при
         // частичном исходе — на конце последнего успешного окна, с хэшем его записи (та же
@@ -757,7 +762,7 @@ public sealed class WikiChatIngestService
         });
         if (!upApplied.Ok)
             return Refused(null, $"курсор разбора не записан: {upApplied.Reason}", inputTokens,
-                dropped, firstDropReason, catalogChars);
+                dropped, firstDropReason, catalogChars, dropDetails);
 
         var overrodeHuman = 0;
         var disputed = new List<string>();
@@ -777,7 +782,7 @@ public sealed class WikiChatIngestService
         return new ChatResult(OutcomeApplied, failedReason, applied.Select(a => a.PackageId).ToList(),
             OverrodeHuman: overrodeHuman, DisputedPages: disputed, Partial: failedReason is not null,
             InputTokens: inputTokens, Dropped: dropped, FirstDropReason: firstDropReason,
-            CatalogChars: catalogChars);
+            CatalogChars: catalogChars, DropDetails: dropDetails);
     }
 
     // ── хроника чата ───────────────────────────────────────────────────────────────
@@ -1047,10 +1052,10 @@ public sealed class WikiChatIngestService
     // по-прежнему разбирается пунктом меню чата.
     private ChatResult RecordRejection(string root, string sessionId, IReadOnlyList<StoredMessage> history,
         string reason, bool afterModel, int windowTo, long inputTokens, int dropped, string? firstDropReason,
-        int catalogChars = 0)
+        int catalogChars = 0, IReadOnlyList<WikiIngestService.DropDetail>? dropDetails = null)
     {
         if (!afterModel)
-            return Refused(null, reason, inputTokens, dropped, firstDropReason, catalogChars);
+            return Refused(null, reason, inputTokens, dropped, firstDropReason, catalogChars, dropDetails);
         var skipped = false;
         var up = WikiChatTriageStore.Update(root, sessionId, cur =>
         {
@@ -1068,17 +1073,19 @@ public sealed class WikiChatIngestService
         });
         if (!up.Ok)
             return Refused(null, $"{reason}; серия отказов не записана: {up.Reason}", inputTokens,
-                dropped, firstDropReason, catalogChars);
+                dropped, firstDropReason, catalogChars, dropDetails);
         return Refused(null, skipped
             ? $"окно пропущено после {RejectSkipAfter} отказов подряд: {reason}"
-            : reason, inputTokens, dropped, firstDropReason, catalogChars);
+            : reason, inputTokens, dropped, firstDropReason, catalogChars, dropDetails);
     }
 
     /// <summary>Отказ разбора: то, что было понесено до отказа (токены вызовов и отброшенные
     /// операции разобранных окон), остаётся в исходе — отказ его не обнуляет (WC-4a; минор
     /// ревью C2R-Sh1).</summary>
     private static ChatResult Refused(string? code, string reason, long inputTokens = 0,
-        int dropped = 0, string? firstDropReason = null, int catalogChars = 0) =>
+        int dropped = 0, string? firstDropReason = null, int catalogChars = 0,
+        IReadOnlyList<WikiIngestService.DropDetail>? dropDetails = null) =>
         new(OutcomeRejected, reason, [], code, InputTokens: inputTokens,
-            Dropped: dropped, FirstDropReason: firstDropReason, CatalogChars: catalogChars);
+            Dropped: dropped, FirstDropReason: firstDropReason, CatalogChars: catalogChars,
+            DropDetails: dropDetails);
 }

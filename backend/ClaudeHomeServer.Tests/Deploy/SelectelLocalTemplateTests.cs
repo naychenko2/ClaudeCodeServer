@@ -261,6 +261,20 @@ public class SelectelLocalTemplateTests
         }
     }
 
+    // МД (ревью R-МП, Major 1): монтаж звука и видео (IAudioDsp/IVideoDsp, ffmpeg на хосте)
+    // регистрируется вне гейта images — Program.AddMediaDsp, — поэтому включать images в шаблон
+    // ради монтажа нельзя и не нужно. Вместе с ней включились бы драйверы картинок, история медиа
+    // и fal: плейсхолдер ключа непустой, провайдер выглядел бы «включённым», и каждый запуск
+    // аватара/иконки получал бы 401. Мутация: images.Enabled=true в шаблоне — тест краснеет.
+    [Fact]
+    public void Шаблон_НеВключаетПодсистемуImages()
+    {
+        using var doc = LoadTemplate();
+        doc.RootElement.GetProperty("Subsystems").GetProperty("images").GetProperty("Enabled").GetBoolean()
+            .Should().BeFalse("монтаж без ИИ от images не зависит, а её включение тянет драйверы картинок " +
+                              "и fal с непустым плейсхолдером ключа");
+    }
+
     // Гейт Subsystems:{Key}:Enabled fail-open: незнакомый ключ гейт считает «включена»,
     // поэтому каждый ребёнок Subsystems в шаблоне сверяется с ключами из кода.
     private static bool IsSubsystemKey(string key, HashSet<string> subsystemKeys)

@@ -24,11 +24,13 @@ public class MediaGatewayIssueLimitsTests : IClassFixture<MediaGatewayIssueLimit
 
     public MediaGatewayIssueLimitsTests(Hosts factory) => _factory = factory;
 
+    // М2б: ответ списка — {installations, stand}; берём installations
     private static async Task<JsonElement[]> ListAsync(HttpClient admin)
     {
         var response = await admin.GetAsync("/api/admin/media-gateway/installations");
         response.EnsureSuccessStatusCode();
-        return await response.Content.ReadFromJsonAsync<JsonElement[]>() ?? [];
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        return [.. body.GetProperty("installations").EnumerateArray()];
     }
 
     private static string UniqueName(string prefix) =>

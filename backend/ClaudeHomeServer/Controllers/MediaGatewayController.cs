@@ -392,6 +392,11 @@ public class MediaGatewayController(
         if (!LocalImageModels.IsKnown(req.Model))
             return $"Неизвестная модель «{req.Model}»";
 
+        // Модель вне белого списка шлюза (null — Qwen «качественно», умолчание): отказ до
+        // очереди и шва. Список — ModelIds; лицензии моделей и принятый риск — ADR-044 §8
+        if (req.Model is not null && !ModelIds.Contains(req.Model))
+            return $"Модель «{req.Model}» недоступна через шлюз";
+
         if (req.Kind is not (MediaGatewayProtocol.KindPersonaAvatar or MediaGatewayProtocol.KindImageEditor))
             return $"Неизвестное место применения «{req.Kind}»";
 
@@ -461,6 +466,10 @@ public class MediaGatewayController(
             : null;
     // ── Вспомогательное ─────────────────────────────────────────────────────────
 
+    // Модели, которые шлюз отдаёт площадке, — единственный белый список: по нему строятся
+    // capabilities и таблица ETA, им же валидируется постановка. Модели с лицензионными
+    // ограничениями (Fibo 2.0 — CC BY-NC 4.0, Qwen — Research License) здесь остаются:
+    // риск принят решением Андрея 11.12.2026, лицензии и условия — ADR-044 §8.
     private static readonly string[] ModelIds =
     [
         LocalImageModels.Quality, LocalImageModels.Turbo, LocalImageModels.Klein,

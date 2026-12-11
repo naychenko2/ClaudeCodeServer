@@ -1277,6 +1277,46 @@ public class LocalModelStatsControllerTests : IClassFixture<LocalModelStatsContr
         body.GetProperty("queueAhead").GetInt32().Should().Be(0);
     }
 
+    // М2б: gatewayAhead — сколько из задач, стоящих перед первой своей, поставлены площадкой.
+    // Очередь: [чужая шлюзовая, чужая наша, своя] → queueAhead=2, gatewayAhead=1.
+    // Мутация: считать все задачи перед своей (а не только шлюзовые) — gatewayAhead=2, тест краснеет.
+    [Fact]
+    public async Task Media_GatewayAhead_SchitaetTolkoShlyuzovyePeredSvoej()
+    {
+        var fake = new FakeComfyStats();
+        var factory = _hosts.Plain.UseComfy(fake);
+        using var admin = factory.CreateAuthenticatedClient();
+
+        var myId = SubOf(factory.GetToken(TestWebApplicationFactory.TestUsername, TestWebApplicationFactory.TestPassword));
+        var otherId = SubOf(factory.GetToken(TestWebApplicationFactory.SecondUsername, TestWebApplicationFactory.SecondPassword));
+        var t0 = new DateTimeOffset(2026, 10, 13, 12, 0, 0, TimeSpan.Zero);
+        fake.Snapshot = new ComfyMediaStatsSnapshot(
+            Configured: true,
+            Status: "working",
+            DownSince: null,
+            Version: "1.0",
+            Gpus: [],
+            LoadedModels: [],
+            SlotsUsed: 0,
+            SlotsLimit: 4,
+            Running: [],
+            Queue:
+            [
+                new ComfyJobRow("image", "t2i", false, otherId, null, null, null, null, null, false, 90, null, 30, null, Gateway: true),
+                new ComfyJobRow("image", "t2i", false, otherId, null, null, null, null, null, false, 90, null, 30, null),
+                new ComfyJobRow("image", "t2i", false, myId, "sess-mine", "proj-1", null, null, null, false, 90, null, 30, null),
+            ],
+            LastHour: [],
+            Unsupported: []);
+
+        var resp = await admin.GetAsync("/api/local-model/stats/media");
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
+
+        body.GetProperty("queueAhead").GetInt32().Should().Be(2, "перед первой своей две чужие");
+        body.GetProperty("gatewayAhead").GetInt32().Should().Be(1, "из них площадкой поставлена одна");
+    }
+
     // Рубильник MediaForUsers=false: не-админ → 404 (как будто функции нет), админ работает (200).
     // Мутация: не проверять рубильник для не-админа — 200, тест краснеет.
     [Fact]

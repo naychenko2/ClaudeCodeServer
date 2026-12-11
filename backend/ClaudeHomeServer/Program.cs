@@ -17,6 +17,7 @@ using ClaudeHomeServer.Services.Docs;
 using ClaudeHomeServer.Services.Execution;
 using ClaudeHomeServer.Services.Git;
 using ClaudeHomeServer.Services.Images.Editing.Raster;
+using ClaudeHomeServer.Services.Images.LocalMedia;
 using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Llm.Claude;
 using ClaudeHomeServer.Services.Llm.Gateway;
@@ -812,6 +813,13 @@ builder.Services.AddSubsystems(builder.Configuration,
     // CoreSeamsGlue (реализация sink'а и сервисы вертикали подключаются CS-2/CS-3),
     // обязательных зависимостей от неё вне вертикали нет.
     new ClaudeHomeServer.Services.ChatSearch.ChatSearchSubsystem());
+
+// Монтаж без ИИ (IAudioDsp/IVideoDsp, ADR-021 §2 / ADR-022 §4) — ffmpeg на хосте; к генерации
+// картинок отношения не имеет, поэтому регистрируется ВНЕ гейта подсистемы images: у чистой
+// установки площадки (Subsystems:images=false в шаблоне Selectel) иначе редакторы звука и видео
+// остаются без обрезки, склейки, фейдов и сборки фильма и отвечают dsp_unavailable.
+// Реализации живут в сборке Images — рядом с остальным ffmpeg-хозяйством.
+builder.Services.AddMediaDsp();
 
 // X-Build у /api/health (ADR-010) читает HealthController — ядро, а регистрирует провайдер
 // подсистема `deploy`. При `Subsystems:deploy:Enabled=false` (площадки без выкатки из чата,

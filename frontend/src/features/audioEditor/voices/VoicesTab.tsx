@@ -8,13 +8,14 @@ import {
   Badge, Button, ConfirmDialog, ContextAddButton, EmptyState, Field, IconButton, TextArea, TextField, refOf, showToast, useChatContext,
   C, FS, R, SP, ICON_SIZE, ICON_STROKE,
 } from 'aihome_shell/kit';
+import { audioApi } from '../api';
 import { AudioPlayer } from '../player';
 import { enterVoicesScope, isPersonalScope } from '../scope';
 import { voicesApi, MAX_VOICE_SAMPLE_MB, MAX_VOICE_SAMPLES, type AudioVoice, type VoicesList } from './api';
 import {
   EMPTY_TEXT, EMPTY_TITLE, MINIMAX_TTL_TEXT,
-  canAddSamples, isStale, newVoiceProblem, sampleRemoval, samplesProblem,
-  voicesView, voiceSubtitle, whereWorks, type WhereStatus,
+  canAddSamples, isStale, newVoiceHint, newVoiceProblem, sampleRemoval, samplesProblem,
+  voicesView, voiceSubtitle, whereWorks, type ProviderKeys, type WhereStatus,
 } from './model';
 import { RecreateButton } from './RecreateButton';
 import { TRAIN_HINT, TrainVoiceForm } from './TrainVoiceForm';
@@ -46,6 +47,9 @@ export function VoicesTab({ scope, sessionId, contextSessionId = null }: VoicesT
   const [open, setOpen] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [training, setTraining] = useState(false);
+  // Поставщики «Где работает» и подсказки формы — только из каталога сервера: без ключа
+  // системы в интерфейсе нет (решение Андрея 11.12.2026). null — каталог не загружен
+  const [providerKeys, setProviderKeys] = useState<ProviderKeys>(null);
   const chat = useChatContext(contextSessionId);
   const candidate = (slug: string) => ({ kind: 'audio-voice', ref: { slug } });
   const isPicked = (slug: string) => (contextSessionId ? !!refOf(chat, candidate(slug)) : false);
@@ -58,6 +62,20 @@ export function VoicesTab({ scope, sessionId, contextSessionId = null }: VoicesT
   }, [scope, sessionId]);
 
   useEffect(() => { setList(null); load(); }, [load]);
+
+  // Каталог звука: какие поставщики заведены на сервере. Запрос на каждый маунт — ключ появился,
+  // строка появилась сама, без правки кода и перезапуска. Сбой каталога не показываем: молча
+  // «Где работает» лучше, чем обещание поставщика, который может не работать
+  useEffect(() => {
+    let alive = true;
+    setProviderKeys(null);
+    try {
+      audioApi.catalog(scope, sessionId)
+        .then(c => { if (alive) setProviderKeys(new Set(c.providers.map(p => p.key))); })
+        .catch(() => {});
+    } catch { /* личная область без чата — каталога нет */ }
+    return () => { alive = false; };
+  }, [scope, sessionId]);
 
   const put = (v: AudioVoice) => setList(l => {
     const voices = l?.voices ?? [];
@@ -85,7 +103,7 @@ export function VoicesTab({ scope, sessionId, contextSessionId = null }: VoicesT
     ));
 
   const form = creating && (
-    <NewVoiceForm scope={scope}
+    <NewVoiceForm scope={scope} keys={providerKeys}
       onSaved={v => { put(v); setCreating(false); setOpen(v.slug); showToast(`Голос «${v.name}» добавлен в voices/`, '', 'info'); }}
       onClose={() => setCreating(false)} />
   );
@@ -107,7 +125,7 @@ export function VoicesTab({ scope, sessionId, contextSessionId = null }: VoicesT
     <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs }}>
       {view.voices.map(v => (
         <VoiceCard key={v.slug} scope={scope} voice={v} expanded={open === v.slug} picked={isPicked(v.slug)}
-          contextSessionId={contextSessionId}
+          contextSessionId={contextSessionId} keys={providerKeys}
           onToggle={() => setOpen(o => (o === v.slug ? null : v.slug))}
           onChanged={put}
           onDeleted={() => { drop(v.slug); if (open === v.slug) setOpen(null); }} />
@@ -120,12 +138,14 @@ export function VoicesTab({ scope, sessionId, contextSessionId = null }: VoicesT
   );
 }
 
-function VoiceCard({ scope, voice: v, expanded, picked, contextSessionId, onToggle, onChanged, onDeleted }: {
+function VoiceCard({ scope, voice: v, expanded, picked, contextSessionId, keys, onToggle, onChanged, onDeleted }: {
   scope: string;
   contextSessionId: string | null;
   voice: AudioVoice;
   expanded: boolean;
   picked: boolean;
+  // Ключи поставщиков из каталога сервера: «Где работает» строится только по ним
+  keys: ProviderKeys;
   onToggle: () => void;
   onChanged: (v: AudioVoice) => void;
   onDeleted: () => void;
@@ -163,15 +183,16 @@ function VoiceCard({ scope, voice: v, expanded, picked, contextSessionId, onTogg
       )}
       </div>
       {expanded && (
-        <VoiceDetails scope={scope} voice={v} onChanged={onChanged} onDeleted={onDeleted} />
+        <VoiceDetails scope={scope} voice={v} keys={keys} onChanged={onChanged} onDeleted={onDeleted} />
       )}
     </div>
   );
 }
 
-function VoiceDetails({ scope, voice: v, onChanged, onDeleted }: {
+function VoiceDetails({ scope, voice: v, keys, onChanged, onDeleted }: {
   scope: string;
   voice: AudioVoice;
+  keys: ProviderKeys;
   onChanged: (v: AudioVoice) => void;
   onDeleted: () => void;
 }) {
@@ -186,7 +207,7 @@ function VoiceDetails({ scope, voice: v, onChanged, onDeleted }: {
 
   const current = v.samples.some(s => s.file === sample) ? sample : v.samples[0]?.file ?? null;
   const removal = sampleRemoval(v);
-  const rows = whereWorks(v);
+  const rows = whereWorks(v, keys);
   const stale = rows.find(r => r.status === 'stale');
 
   const run = async (fn: () => Promise<void>) => {
@@ -303,18 +324,21 @@ function VoiceDetails({ scope, voice: v, onChanged, onDeleted }: {
         </div>
       )}
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xxs }}>
-        {lbl('Где работает')}
-        {rows.map(r => (
-          <div key={r.key} data-where={r.key} style={{ display: 'flex', gap: SP.sm, alignItems: 'flex-start', fontSize: FS.sm, minWidth: 0 }}>
-            <span style={{ flex: 1, minWidth: 0, color: C.textPrimary }}>
-              {r.label}
-              <span style={{ display: 'block', fontSize: FS.xs, color: C.textMuted }}>{r.note}</span>
-            </span>
-            <Badge size="xs" tone={STATUS[r.status].tone}>{STATUS[r.status].label}</Badge>
-          </div>
-        ))}
-      </div>
+      {/* Пустая таблица не показывается: ни строк — нечего обещать (поставщиков без ключей нет) */}
+      {rows.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xxs }}>
+          {lbl('Где работает')}
+          {rows.map(r => (
+            <div key={r.key} data-where={r.key} style={{ display: 'flex', gap: SP.sm, alignItems: 'flex-start', fontSize: FS.sm, minWidth: 0 }}>
+              <span style={{ flex: 1, minWidth: 0, color: C.textPrimary }}>
+                {r.label}
+                <span style={{ display: 'block', fontSize: FS.xs, color: C.textMuted }}>{r.note}</span>
+              </span>
+              <Badge size="xs" tone={STATUS[r.status].tone}>{STATUS[r.status].label}</Badge>
+            </div>
+          ))}
+        </div>
+      )}
 
       {error && <div style={{ fontSize: FS.sm, color: C.dangerText }}>{error}</div>}
 
@@ -351,7 +375,8 @@ function VoiceDetails({ scope, voice: v, onChanged, onDeleted }: {
 
 const draftHasAny = (v: SamplesValue) => v.files.length + v.projectFiles.length > 0;
 
-function NewVoiceForm({ scope, onSaved, onClose }: { scope: string; onSaved: (v: AudioVoice) => void; onClose: () => void }) {
+function NewVoiceForm({ scope, keys, onSaved, onClose }: { scope: string; keys: ProviderKeys; onSaved: (v: AudioVoice) => void; onClose: () => void }) {
+  const hint = newVoiceHint(keys);
   const [name, setName] = useState('');
   const [transcript, setTranscript] = useState('');
   const [samples, setSamples] = useState<SamplesValue>(EMPTY_SAMPLES);
@@ -388,9 +413,8 @@ function NewVoiceForm({ scope, onSaved, onClose }: { scope: string; onSaved: (v:
         <TextArea value={transcript} onChange={setTranscript} autoGrow minHeight={56} maxHeight={160} disabled={busy}
           placeholder="Привет! Меня зовут Аня…" />
       </Field>
-      <div style={{ fontSize: FS.xs, color: C.textMuted }}>
-        Голос сразу работает у локальных моделей и Seed-VC. У fal и Higgsfield клон создаётся при первом запуске — цену покажем заранее.
-      </div>
+      {/* Подсказка упоминает только поставщиков из каталога: без ключа системы в интерфейсе нет */}
+      {hint && <div style={{ fontSize: FS.xs, color: C.textMuted }}>{hint}</div>}
       {error && <div style={{ fontSize: FS.sm, color: C.dangerText }}>{error}</div>}
       <div style={{ display: 'flex', gap: SP.xs, justifyContent: 'flex-end', alignItems: 'center', flexWrap: 'wrap' }}>
         {problem && (name.trim() || draftHasAny(samples)) && (

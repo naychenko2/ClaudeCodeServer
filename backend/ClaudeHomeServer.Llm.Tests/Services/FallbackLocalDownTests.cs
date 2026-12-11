@@ -9,8 +9,9 @@ namespace ClaudeHomeServer.Tests.Services;
 
 /// <summary>
 /// Pre-flight проба локального эндпоинта: отличает «локальный llama.cpp/vLLM выключен» от
-/// «облачный провайдер упал». При Down → сразу FailLocalDownAsync, без шагов цепочки —
-/// сосед-облако всё равно не починит мёртвый эндпоинт, только сожжёт лимиты.
+/// «облачный провайдер упал». При Down стартовая пара не тратит попытку: есть живой шаг
+/// цепочки — ход стартует на нём; живых шагов нет — честный финал LocalModelDown (только
+/// тогда смена модели не поможет, эндпоинт у локальных шагов один).
 /// </summary>
 public class FallbackLocalDownTests
 {
@@ -109,7 +110,7 @@ public class FallbackLocalDownTests
     private (FallbackLlmSessionAdapter Sut, FakeInnerAdapter Inner) BuildSut(
         ClaudeSubscriptionPool pool, ILocalEndpointProbe? localProbe,
         string? provider = "local-qwen", string? model = "qwen38-27b",
-        string[]? chain = null)
+        string[]? chain = null, ProviderHealthRegistry? health = null)
     {
         // `Session.Model` nullable, а `Provider` — нет (дефолт "claude"). Подставляем
         // тот же дефолт, что и сама модель: ни один тест сюда null не передаёт, но
@@ -122,6 +123,7 @@ public class FallbackLocalDownTests
             pool, BuildProviders(), Path.GetTempPath(), launcher: null, initialProfileRoot: null,
             isChildTurn: () => false,
             effectiveChain: chain is null ? null : () => chain,
+            health: health,
             egressRetryDelay: TimeSpan.FromMilliseconds(10),
             localProbe: localProbe);
         inner.Sink = sut.HandleMessageAsync;
@@ -149,15 +151,14 @@ public class FallbackLocalDownTests
         new("success", 100, 1, null, null, ApiErrorStatus: status);
 
     [Fact]
-    public async Task ЛокальныйМёртв_СразуFailБезЗапускаПроцесса()
+    public async Task ЛокальныйМёртв_ЖивыхШаговНет_СразуFailБезЗапускаПроцесса()
     {
-        // Pre-flight проба показала Down — inner.SendMessageAsync НЕ вызван, в ленту ушла
-        // понятная красная карточка LocalModelDown, финальный result ошибочный. Сосед по
-        // цепочке НЕ использовался (это бы сожгло лимит облачного провайдера на заведомо
-        // мёртвый эндпоинт).
+        // Pre-flight проба показала Down, а в цепочке живых шагов нет (здесь она одношаговая):
+        // inner.SendMessageAsync НЕ вызван, в ленту ушла понятная красная карточка LocalModelDown,
+        // финальный result ошибочный. Идти некуда — попытка не тратится.
         var pool = BuildPool("acc-a");
         var probe = new FakeLocalProbe(LocalProbeOutcome.Down);
-        var chain = new[] { "qwen38-27b", "glm-5.2" };  // сосед-облако есть, но НЕ должен ходить
+        var chain = new[] { "qwen38-27b" };  // одношаговая цепочка — живого шага нет
         var (sut, inner) = BuildSut(pool, probe, chain: chain);
 
         await sut.SendMessageAsync("сделай что-нибудь");
@@ -169,6 +170,76 @@ public class FallbackLocalDownTests
         error.Text.Should().Be(TurnFailureText.LocalModelDown);
         var result = Downstream().OfType<ResultMessage>().Single();
         result.Subtype.Should().Be("error", "ход не состоялся — статус чата обязан это показать (P29)");
+    }
+
+    // Дефект a2d547e6: стартовая локаль в Down, а в цепочке есть живой облачный шаг. Мёртв
+    // эндпоинт, а не разговор: ход стартует на шаге цепочки, LocalModelDown не показывается.
+    // После хода модель и провайдер чата восстанавливаются (чат не залипает на подмене).
+    [Fact]
+    public async Task СтартоваяЛокальМёртва_ХодСтартуетНаЖивомШагеЦепочки()
+    {
+        var pool = BuildPool("acc-a");
+        var probe = new FakeLocalProbe(LocalProbeOutcome.Down);
+        var chain = new[] { "qwen38-27b", "glm-5.2" };
+        var (sut, inner) = BuildSut(pool, probe, chain: chain);
+        inner.Scripts.Enqueue(() => inner.Emit(new ResultMessage("success", 10, 1, null, null)));
+
+        await sut.SendMessageAsync("сделай что-нибудь");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+        await WaitForAsync(() => !sut.FallbackTurnActive, "завершение оркестрации (restore в finally)");
+
+        inner.Attempts.Should().ContainSingle("мёртвая стартовая локаль попытку не получает — ход идёт на живом шаге (c1)")
+            .Which.Should().Be(("glm", "glm-5.2"));
+        var switched = Downstream().OfType<ProviderSwitchedMessage>().Single();
+        switched.Provider.Should().Be("glm");
+        switched.Model.Should().Be("glm-5.2");
+        switched.Auto.Should().BeTrue("это выбор стартовой точки, а не реакция на ошибку");
+        switched.Label.Should().Be("Старт на «glm-5.2»: локальная модель не запущена");
+        switched.Reason.Should().Be("unreachable", "локальный эндпоинт не отвечает — фронт покажет готовую причину");
+        Downstream().OfType<ErrorMessage>().Should().BeEmpty("живой шаг найден — финала LocalModelDown нет (c1)");
+        Downstream().OfType<ResultMessage>().Single().Subtype.Should().Be("success");
+        // c3: подмена стартовой точки не переписывает модель чата навсегда.
+        inner.Info.Model.Should().Be("qwen38-27b", "модель чата восстанавливается после хода");
+        inner.Info.Provider.Should().Be("local-qwen", "провайдер чата восстанавливается после хода");
+    }
+
+    // Та же стартовая локаль в Down, но единственный облачный шаг — в кулдауне: живых шагов
+    // нет, остаётся прежний LocalModelDown (c2).
+    [Fact]
+    public async Task СтартоваяЛокальМёртва_ОблачныйШагВКулдауне_ПрежнийLocalModelDown()
+    {
+        var pool = BuildPool("acc-a");
+        var probe = new FakeLocalProbe(LocalProbeOutcome.Down);
+        var health = new ProviderHealthRegistry();
+        health.MarkUnavailable("glm");
+        var chain = new[] { "qwen38-27b", "glm-5.2" };
+        var (sut, inner) = BuildSut(pool, probe, chain: chain, health: health);
+
+        await sut.SendMessageAsync("сделай что-нибудь");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+
+        inner.Attempts.Should().BeEmpty("остывший шаг — не живой: попытка не тратится");
+        Downstream().OfType<ProviderSwitchedMessage>().Should().BeEmpty("подмены нет — старт не на чем");
+        Downstream().OfType<ErrorMessage>().Single().Text.Should().Be(TurnFailureText.LocalModelDown);
+        Downstream().OfType<ResultMessage>().Single().Subtype.Should().Be("error");
+    }
+
+    // Все шаги цепочки локальные и мертвы — тоже «живых шагов нет» (c2).
+    [Fact]
+    public async Task СтартоваяЛокальМёртва_ВсеШагиЛокальныеМертвы_ПрежнийLocalModelDown()
+    {
+        var pool = BuildPool("acc-a");
+        var probe = new FakeLocalProbe(LocalProbeOutcome.Down);
+        var chain = new[] { "qwen38-27b", "qwen38-27b" };
+        var (sut, inner) = BuildSut(pool, probe, chain: chain);
+
+        await sut.SendMessageAsync("сделай что-нибудь");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+
+        inner.Attempts.Should().BeEmpty("оба локальных шага в Down — попытки нет");
+        Downstream().OfType<ProviderSwitchedMessage>().Should().BeEmpty();
+        Downstream().OfType<ErrorMessage>().Single().Text.Should().Be(TurnFailureText.LocalModelDown);
+        Downstream().OfType<ResultMessage>().Single().Subtype.Should().Be("error");
     }
 
     [Fact]

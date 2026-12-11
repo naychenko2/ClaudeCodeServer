@@ -100,10 +100,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
     // лечится — соседняя модель пойдёт тем же путём). null (тесты/без DI) — прежнее поведение.
     private readonly IEgressProbe? _egress;
     // Pre-flight проба локального эндпоинта (LocalEndpointProbe). Отличает «локальный
-    // llama.cpp/vLLM выключен» от «облачный провайдер упал»: локальный Down → сразу
-    // понятная красная карточка (TurnFailureText.LocalModelDown), без шагов цепочки —
-    // сосед-облако всё равно не починит мёртвый эндпоинт. null (тесты/без DI) — проба
-    // выключена, прежнее поведение (Unreachable → цепочка).
+    // llama.cpp/vLLM выключен» от «облачный провайдер упал»: локальный Down на стартовой
+    // паре → старт на первом живом шаге цепочки (мёртв эндпоинт, а не разговор); живых
+    // шагов нет — понятная красная карточка (TurnFailureText.LocalModelDown). null
+    // (тесты/без DI) — проба выключена, прежнее поведение (Unreachable → цепочка).
     private readonly ILocalEndpointProbe? _localProbe;
     // Гейт допуска ходов к локальному движку (потолок N, очередь FIFO, таймаут). Слот держит
     // ПОПЫТКА на локальном провайдере, а не ход целиком. null (тесты/без DI) — допуска нет.
@@ -774,10 +774,11 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         try
         {
             // (а1) Pre-flight проба локального эндпоинта: если стартовый провайдер локальный
-            // (IsLocal) и эндпоинт не отвечает или модель unloaded — НЕ тратим попытку.
-            // Шаг цепочки к облачному соседу всё равно не починит мёртвый llama.cpp/vLLM,
-            // только сожжёт лимит чужого провайдера и оставит пользователя без объяснения.
-            // Сразу финал с TurnFailureText.LocalModelDown, без подмены, без кулдауна (проба
+            // (IsLocal) и эндпоинт не отвечает или модель unloaded — НЕ тратим попытку на
+            // мёртвый llama.cpp/vLLM. Но мёртв эндпоинт, а не разговор: живой шаг цепочки —
+            // стартуем на нём (как при стартовой подмене по кулдауну ниже). Живых шагов нет —
+            // честный финал с TurnFailureText.LocalModelDown: только тогда смена модели не
+            // поможет, эндпоинт у локальных шагов один и тот же. Кулдаун не ставим (проба
             // сама сказала состояние — нечего помечать). Down на облачном провайдере здесь
             // невозможен: LocalEndpointProbe.CheckAsync возвращает NotApplicable для не-локальных,
             // и мы проходим мимо.
@@ -789,15 +790,57 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                     var probeOutcome = await _localProbe.CheckAsync(probeProvider, _cts.Token);
                     if (probeOutcome == LocalProbeOutcome.Down)
                     {
-                        LogWarn($"Pre-flight проба локального эндпоинта {probeProvider.AnthropicBaseUrl} показала Down — "
-                            + $"ход на «{currentModel}» / «{currentKey}» не стартует, шаги цепочки не идём.");
-                        turnOutcome = "local_down";
-                        await FailLocalDownAsync(turn, new AttemptEnd(
-                            Kind: AttemptEndKind.FatalError,
-                            Result: null,
-                            ErrorText: $"Локальный эндпоинт {probeProvider.AnthropicBaseUrl} не отвечает или модель не загружена",
-                            RateLimitResetsAt: null));
-                        return;
+                        // Первый живой шаг цепочки — по тем же правилам, что у стартовой подмены
+                        // по кулдауну: настроен (StepConfigured), не мёртвая локаль
+                        // (StepLocalDownAsync), не недоступен (StepUnavailable). Ключ шага
+                        // запоминаем сразу: ProviderKeyFor у нативной модели разруливает ничью
+                        // подписок через Pick (случайно), и второй вызов мог бы отдать ДРУГУЮ.
+                        var startIdx = -1;
+                        string? startKey = null;
+                        for (var i = chainIndex + 1; i < chain.Count; i++)
+                        {
+                            var k = ProviderKeyFor(chain[i]);
+                            if (!StepConfigured(k)) continue;
+                            if (await StepLocalDownAsync(k)) continue;
+                            if (!StepUnavailable(k)) { startIdx = i; startKey = k; break; }
+                        }
+                        // Перенос транскрипта ДО подмены (инвариант ADR-007 §4.1). Провал здесь
+                        // fail-CLOSED, в отличие от стартовой подмены по кулдауну: исходная пара
+                        // заведомо не может, а старт на шаге без транскрипта потерял бы --resume;
+                        // остаться не на чем — честный LocalModelDown ниже.
+                        var startRoot = startIdx >= 0 ? ResolveRootFor(startKey!) : null;
+                        if (startIdx < 0 || !TryMigrateTranscript(startRoot, currentKey, startKey))
+                        {
+                            LogWarn($"Pre-flight проба локального эндпоинта {probeProvider.AnthropicBaseUrl} показала Down — "
+                                + $"ход на «{currentModel}» / «{currentKey}» не стартует"
+                                + (startIdx < 0
+                                    ? ", живых шагов цепочки нет."
+                                    : $", транскрипт не перенесён в профиль шага «{startKey}»."));
+                            turnOutcome = "local_down";
+                            await FailLocalDownAsync(turn, new AttemptEnd(
+                                Kind: AttemptEndKind.FatalError,
+                                Result: null,
+                                ErrorText: $"Локальный эндпоинт {probeProvider.AnthropicBaseUrl} не отвечает или модель не загружена",
+                                RateLimitResetsAt: null));
+                            return;
+                        }
+
+                        chainIndex = startIdx;
+                        currentModel = chain[startIdx];
+                        currentKey = startKey!;
+                        Info.Model = currentModel;
+                        Info.Provider = currentKey;
+                        _profileRoot = startRoot;
+                        appliedModel = currentModel;
+                        appliedProvider = currentKey;
+                        anyProviderSwitch = true;   // старт на шаге цепочки = смена поставщика
+                        // substitutions не тратим — это выбор стартовой точки, а не подмена по ошибке
+                        // (та же логика, что у стартовой подмены по кулдауну).
+                        var slabel = string.IsNullOrWhiteSpace(currentModel) ? KeyLabel(currentKey) : currentModel;
+                        await _downstream(new ProviderSwitchedMessage(currentKey, currentModel,
+                            $"Старт на «{slabel}»: локальная модель не запущена",
+                            Auto: true, Reason: "unreachable"));
+                        LogInfo($"Стартовая локаль мертва ({probeProvider.AnthropicBaseUrl}): «{origModel}» × «{origProvider}» → старт на «{currentKey}» / «{currentModel}»");
                     }
                 }
             }

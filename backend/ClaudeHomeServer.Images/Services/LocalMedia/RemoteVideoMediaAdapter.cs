@@ -10,7 +10,8 @@ namespace ClaudeHomeServer.Services.Images.LocalMedia;
 // (отдельной ручки результата у видео нет).
 //
 // Available/Configured — по режиму поставщика (data/local-media-provider.json) и живости
-// шлюза: опрос кешируется на 30 с и обновляется в фоне, как у RemoteImageMediaAdapter.
+// шлюза; видео дополнительно требует поддержки v2 (версия из health или секция video
+// capabilities): опрос кешируется на 30 с и обновляется в фоне, как у RemoteImageMediaAdapter.
 // Апскейл и улучшение видео через шлюз — вне версии: методы не переопределены, умолчания
 // шва дают честный отказ.
 //
@@ -33,6 +34,11 @@ public sealed class RemoteVideoMediaAdapter(
     // Таблица ETA шлюза: снимок capabilities (секция video), обновляется вместе с пробой живости
     private MediaGatewayCapabilitiesResponse? _capabilities;
 
+    // Версия протокола шлюза из последнего успешного health; null — ещё не читали.
+    // Видео шлюз умеет только по v2: у шлюза v1 в окне перехода (ADR-044 §9) нет ни секции
+    // video в capabilities, ни ручки /v1/video/jobs — живая кнопка вела бы к 404
+    private string? _gatewayVersion;
+
     // Снятые тикеты: запоздавший «completed» шлюза не должен оживлять отменённую задачу.
     // Запись потребляется следующим опросом тикета; протухшие (старше часа) выметаются при
     // постановке отмены. Состояние — ПО ТИКЕТУ, не по экземпляру адаптера: две сцены в полёте
@@ -48,13 +54,19 @@ public sealed class RemoteVideoMediaAdapter(
             lock (_probeGate)
             {
                 if (DateTime.UtcNow - _probedAt >= ProbeTtl) StartProbe();
-                return _alive;
+                // Живости мало: шлюз v1 жив, но видео не умеет — кнопка съёмки не оживает
+                return _alive && VideoSupported;
             }
         }
     }
 
     // Поставщик заведён (режим gateway), даже если шлюз сейчас лежит
     public bool Configured => IsGatewayMode();
+
+    // Видео доступно только при подтверждённой поддержке v2: версия «2» из health
+    // или секция video в capabilities. До пробы версия неизвестна — поддержка не подтверждена
+    private bool VideoSupported =>
+        _gatewayVersion == MediaGatewayProtocol.Version || _capabilities?.Video is not null;
 
     private bool IsGatewayMode() => settings.Read().IsGateway;
 
@@ -75,7 +87,7 @@ public sealed class RemoteVideoMediaAdapter(
         await Task.Yield();
         try
         {
-            await gateway.GetHealthAsync(CancellationToken.None);
+            var health = await gateway.GetHealthAsync(CancellationToken.None);
             // Возможности тянем следом: таблица ETA видео нужна синхронно (EtaSeconds),
             // а проба живости — фоновая
             try
@@ -86,6 +98,8 @@ public sealed class RemoteVideoMediaAdapter(
             {
                 // Живость есть, возможности не прочитались — ETA останется прежней или null
             }
+            // Версию помним по успешному health: от неё зависит доступность видео
+            lock (_probeGate) _gatewayVersion = health.Version;
             Remember(alive: true);
         }
         catch (MediaGatewayException)
@@ -150,8 +164,16 @@ public sealed class RemoteVideoMediaAdapter(
             return LocalVideoSubmitted.Fail($"Поставщик видео не в режиме шлюза (режим «{settings.Read().Mode}»)."
                 + " Выберите другого поставщика или переключите режим на «gateway».");
 
-        // Поле вне протокола v2: шлюз его отверг бы по белому списку — отказываем честно
-        if (request.Fast is not null)
+        // Шлюз v1 (окно перехода ADR-044 §9) видео не умеет: ручки /v1/video/jobs у него
+        // нет — ответ был бы 404 «задача не найдена… попробуйте позже». Отказ до постановки.
+        // До пробы версия неизвестна: Available при этом false (кнопка не жива),
+        // постановка уходит шлюзу как раньше
+        if (!VideoSupported && _gatewayVersion is not null)
+            return LocalVideoSubmitted.Fail("Медиа-шлюз не поддерживает видео (протокол v1).");
+
+        // Поле fast вне протокола v2 (тело заявки его не несёт): true — «быстрый режим»,
+        // которого шлюз не умеет; false/null — обычный режим, шлюзу поле не нужно
+        if (request.Fast is true)
             return LocalVideoSubmitted.Fail("Этот режим съёмки медиа-шлюз не поддерживает.");
 
         var body = new MediaGatewayVideoSubmitRequest(

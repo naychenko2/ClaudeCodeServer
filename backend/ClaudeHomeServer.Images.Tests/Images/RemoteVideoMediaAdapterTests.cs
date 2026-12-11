@@ -255,6 +255,26 @@ public class RemoteVideoMediaAdapterTests : IDisposable
     }
 
     [Fact]
+    public async Task FastFalse_ОбычныйРежим_ПостановкаУходитВШлюз()
+    {
+        // Контракт шва: fast=false — обычный режим (тело v2 поля fast не несёт),
+        // null — умолчание настройки; отвергать нужно только fast=true
+        var gateway = new StubGateway { Respond = request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            return request.Method == HttpMethod.Post && path == "/v1/video/jobs"
+                ? Json("""{"id":"gw-v1"}""")
+                : Json("{}");
+        }};
+        var adapter = Adapter(gateway);
+
+        var submitted = await adapter.SubmitAsync(Scene(fast: false), default);
+
+        submitted.Ticket.Should().Be("gw-v1", "fast=false — обычный режим, заявка уходит шлюзу");
+        gateway.Requests.Should().Contain("POST /v1/video/jobs");
+    }
+
+    [Fact]
     public async Task АпскейлИУлучшение_ВнеВерсии_ЧестныйОтказШва()
     {
         var gateway = new StubGateway();
@@ -288,8 +308,61 @@ public class RemoteVideoMediaAdapterTests : IDisposable
         _ = adapter.Available;
         if (adapter.Probing is { } probe) await probe.WaitAsync(TimeSpan.FromSeconds(10));
 
+        adapter.Available.Should().BeTrue("шлюз v2 с секцией video: съёмка доступна");
         adapter.EtaSeconds(Scene()).Should().Be(120, "ETA — из таблицы шлюза по (модель, длительность, размер)");
         adapter.EtaSeconds(Scene(seconds: 7)).Should().BeNull("длительность не замерена");
+    }
+
+    [Fact]
+    public async Task ШлюзV1_ВидеоНеДоступно()
+    {
+        // Окно перехода (ADR-044 §9): шлюз v1 жив и принимает health, но секции video
+        // в capabilities нет — «живая» кнопка вела бы к 404 на /v1/video/jobs
+        var gateway = new StubGateway { Respond = request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            return path switch
+            {
+                "/v1/health" => Json("""{"status":"ok","version":"1"}"""),
+                "/v1/capabilities" => Json("""{"version":"1","models":[],"ops":[],"eta":[]}"""),
+                _ => Json("{}"),
+            };
+        }};
+        var adapter = Adapter(gateway);
+
+        _ = adapter.Available;
+        if (adapter.Probing is { } probe) await probe.WaitAsync(TimeSpan.FromSeconds(10));
+
+        adapter.Available.Should().BeFalse("шлюз v1 не умеет видео: ложная доступность — дефект R-М4");
+        adapter.Configured.Should().BeTrue("поставщик заведён (режим gateway), даже если видео не умеет");
+    }
+
+    [Fact]
+    public async Task ПостановкаПротивШлюзаV1_ОтказПротоколаV1БезЗапросовВШлюз()
+    {
+        var gateway = new StubGateway { Respond = request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            return path switch
+            {
+                "/v1/health" => Json("""{"status":"ok","version":"1"}"""),
+                "/v1/capabilities" => Json("""{"version":"1","models":[],"ops":[],"eta":[]}"""),
+                _ => Json("{}"),
+            };
+        }};
+        var adapter = Adapter(gateway);
+
+        // Проба живости: версия «1» запоминается адаптером
+        _ = adapter.Available;
+        if (adapter.Probing is { } probe) await probe.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var submitted = await adapter.SubmitAsync(Scene(), default);
+
+        submitted.Ticket.Should().BeNull();
+        submitted.Error.Should().Contain("не поддерживает видео");
+        submitted.Error.Should().Contain("протокол v1", "отказ честный, а не 404 «попробуйте позже»");
+        gateway.Requests.Should().NotContain(r => r.StartsWith("POST", StringComparison.Ordinal),
+            "против шлюза v1 в /v1/video/jobs не ходим: отказ до постановки");
     }
 
     [Fact]

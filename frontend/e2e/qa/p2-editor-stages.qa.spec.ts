@@ -36,7 +36,7 @@ test.beforeAll(async ({ playwright, baseURL }) => {
 test.afterAll(async () => { await request?.dispose(); });
 
 async function openApp(page: Page, path: string, width: number, theme: 'light' | 'dark' = 'light') {
-  const errors = collectConsoleErrors(page);
+  const raw = collectConsoleErrors(page, { withUrls: true });
   await page.addInitScript(t => localStorage.setItem('cc_token', t as string), token);
   await page.addInitScript(th => localStorage.setItem('theme-mode', th as string), theme);
   await page.setViewportSize({ width, height: 820 });
@@ -44,7 +44,9 @@ async function openApp(page: Page, path: string, width: number, theme: 'light' |
   // Один и тот же адрес во втором открытии не перезагружает SPA — сбрасываем состояние явно.
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(2200);
-  return errors;
+  // Шум стенда, а не дефект фичи: 404 на files/tree чужих проектов, чьи /tmp-каталоги давно
+  // удалены (список проектов подгружает дерево каждого), и ERR_NETWORK_CHANGED при рестарте.
+  return raw.filter(e => !/\/files\/tree/.test(e) && !/ERR_NETWORK_CHANGED/.test(e));
 }
 
 async function noOverflow(page: Page, what: string) {

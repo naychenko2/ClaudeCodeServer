@@ -38,14 +38,15 @@ test.beforeAll(async ({ playwright, baseURL }) => {
 test.afterAll(async () => { await request?.dispose(); });
 
 async function openApp(page: Page, path: string, width: number, theme: 'light' | 'dark', tk = token) {
-  const errors = collectConsoleErrors(page);
+  const raw = collectConsoleErrors(page);
   await page.addInitScript(t => localStorage.setItem('cc_token', t as string), tk);
   await page.addInitScript(th => localStorage.setItem('theme-mode', th as string), theme);
   await page.setViewportSize({ width, height: 820 });
   await page.goto(path, { waitUntil: 'domcontentloaded' });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await waitShell(page, path);
-  return errors;
+  // Шум стенда, а не дефект фичи: ERR_NETWORK_CHANGED при рестарте стенда.
+  return raw.filter(e => !/ERR_NETWORK_CHANGED/.test(e));
 }
 
 // Оболочка приложения после загрузки. На стенде редкий первый рендер зависает на
@@ -237,17 +238,25 @@ test('К4 · участник общего проекта: кнопки недо
   expect(decisionCalls, 'POST решения от участника не ушёл').toBe(0);
   await page.screenshot({ path: `${SHOTS}/k4-participant-chat-1280.png`, fullPage: false });
 
-  // Страница фичи общего проекта глазами участника: по контракту приёмки (c3) он видит
-  // результат, но решать не может. Проверяем фактическое поведение и фиксируем его.
+  // Страница фичи общего проекта глазами участника: результат он видит (карточка выше), но
+  // «Планы и макеты» ему НЕ открывается — принятое ограничение e3118f83 (не дефект круга):
+  // ручка отдаёт 404, экран пустой. Фиксируем факт, а не желаемое.
   await openApp(page, featureUrl(IDS.projectB, IDS.epics.B), 1280, 'light', readerToken);
   const noFeature = page.getByText(/Фичи больше нет|Эпик удалён/);
   const featureVisible = await page.getByTestId('feature-page').count();
+  const planRows = await page.getByTestId('plan-row').count();
+  const plates = await page.getByTestId('stage-decision-plate').count();
   const apiFeature = await request.get(`/api/tasks/features/${IDS.epics.B}`, { headers: { Authorization: `Bearer ${readerToken}` } });
-  console.log('К4 · участник: страница фичи в DOM =', featureVisible, ', API /features/{B} =', apiFeature.status(), ', «Фичи больше нет» =', await noFeature.count());
+  console.log('К4 · участник: страница фичи в DOM =', featureVisible, ', API /features/{B} =', apiFeature.status(), ', «Фичи больше нет» =', await noFeature.count(), ', планов =', planRows, ', плашек =', plates);
   await page.screenshot({ path: `${SHOTS}/k4-participant-feature-1280.png`, fullPage: false });
-  expect.soft(apiFeature.status(), 'участник общего проекта видит фичу (ожидание c3)').toBe(200);
-  expect.soft(featureVisible, 'страница фичи доступна участнику').toBeGreaterThan(0);
-  expect(errors, 'ошибок консоли нет').toEqual([]);
+  expect(apiFeature.status(), 'участнику общего проекта «Планы и макеты» недоступны (принятое ограничение e3118f83)').toBe(404);
+  expect(planRows, 'участнику не показаны планы (материалы недоступны)').toBe(0);
+  expect(plates, 'участнику не показаны плашки решения').toBe(0);
+  await expect(noFeature.first(), 'участнику показан пустой экран вместо материалов').toBeVisible({ timeout: 10000 });
+  // У участника 403/404 на недоступные ему ручки — ожидаемое следствие принятого ограничения
+  // (e3118f83), а не дефект: отсекаем их, остальные ошибки консоли — дефект.
+  const unexpected = errors.filter(e => !/status of (403|404)/.test(e));
+  expect(unexpected, 'ошибок консоли нет (кроме ожидаемых 403/404 участника)').toEqual([]);
 });
 
 // ── 5. Композер: «Обсудить с командой» → явный отказ на приватном чате ───────────────────

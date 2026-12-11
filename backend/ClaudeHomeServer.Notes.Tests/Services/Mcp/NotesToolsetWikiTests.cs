@@ -25,7 +25,7 @@ namespace ClaudeHomeServer.Tests.Services;
 ///      другой сферы; из чата вне проекта — никаких разделов проектов; без контекста — только
 ///      «Общее»);
 /// c3 — текст вместо ссылки → отказ схемы; target=common проектному источнику → отказ;
-///      21-я открытая заявка → отказ по лимиту открытых («судья не успевает или недоступен»);
+///      заявка поверх лимита открытых → отказ («судья не успевает или недоступен»);
 /// c4 — ссылка на раздел вне набора в отданной странице — [скрыто].
 /// Плюс: не заведённая вика — отказ на вызове (состав tools/list от неё не зависит, сторож —
 /// McpToolsetStabilityTests), и дословная цитата как условие факта. Плюс хвосты FIN3-3:
@@ -293,7 +293,7 @@ public class NotesToolsetWikiTests : IDisposable
     }
 
     [Fact]
-    public void C3_ДвадцатьОткрытыхПакетов_ДвадцатьПерваяЗаявкаОтказана()
+    public void C3_ЛимитОткрытыхПакетов_ЗаявкаПоверхЛимитаОтказана()
     {
         SeedWiki();
         var note = _notes.Create(User, new CreateNoteRequest(Title: "Заметка для лимита", Content: "Содержимое.", Source: "p1"));
@@ -303,11 +303,11 @@ public class NotesToolsetWikiTests : IDisposable
         // Состояние видно и в status: лимит выбран не из воздуха.
         var status = Call(toolset, ctx, "wiki_status", Args());
         status.IsError.Should().BeFalse(status.Text);
-        status.Text.Should().Contain("\"open\":20", "состояние вики называет полный лимит");
+        status.Text.Should().Contain($"\"open\":{WikiPackage.MaxOpenPackages}", "состояние вики называет полный лимит");
 
         var res = Call(toolset, ctx, "wiki_ingest", Args(("source", note.Id)));
 
-        AssertDenied(res, "открытых пакетов уже 20: судья не успевает или недоступен — повтори заявку позже.");
+        AssertDenied(res, $"открытых пакетов уже {WikiPackage.MaxOpenPackages}: судья не успевает или недоступен — повтори заявку позже.");
     }
 
     // ── MG2-R, пункт 5: отказ обхода каталога — честный признак в ответе ──

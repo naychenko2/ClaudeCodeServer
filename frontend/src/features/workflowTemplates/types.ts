@@ -159,6 +159,11 @@ export interface ConfirmWorkflowBody {
   templateId: string;
   scope: WorkflowTemplateScope;
   skipped: string[];
+  // Гейты человека (F-A2, ADR-045 §2): оверрайды Show/Approval этапов interview/plan/design —
+  // { [stageId]: { show?, approval? } }, только отличия от шаблона. Без изменений человека
+  // поле в тело НЕ кладётся вовсе — тело байт в байт прежнее. Путь «Обновить маршрут до vN»
+  // гейты не шлёт никогда.
+  gates?: Record<string, { show?: boolean; approval?: boolean }> | null;
 }
 
 // Мета строки списка (B08, WorkflowTemplateListItem на бэке): считает сервер, фронт не пересчитывает.

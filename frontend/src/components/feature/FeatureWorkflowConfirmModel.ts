@@ -9,7 +9,7 @@
 // составов и skipped строятся на id.
 
 import { normalizeStages } from '../../features/workflowTemplates/workflowGraphModel';
-import { isNonSkippable } from '../../features/workflowTemplates/workflowTemplateModel';
+import { GATES_ROLES, isNonSkippable } from '../../features/workflowTemplates/workflowTemplateModel';
 import type {
   ConfirmWorkflowBody, ConfirmationSource, RouteStage, WorkflowProposal, WorkflowStage,
   WorkflowTemplate, WorkflowTemplateEntry, WorkflowTemplateScope,
@@ -94,15 +94,85 @@ export function initialRemovedIds(
 // Тело POST /api/tasks/{id}/workflow/confirm (B4b): skipped — только id снятых optional-этапов.
 // Несъёмные и чужие id не попадают ни при каком входе вызывающего (тот же отсев, что на бэке:
 // «id несъёмного или неизвестного этапа игнорируется»).
+// gates (F-A2, ADR-045 §2): оверрайды Show/Approval — только отличия от шаблона (считает
+// gatesDiff). Вызова нет (или пустой результат) — поле в тело НЕ кладётся вовсе: тело байт
+// в байт прежнее, старый сервер его просто игнорирует.
 export function confirmBodyOf(
   template: WorkflowTemplate,
   scope: WorkflowTemplateScope,
   removedIds: readonly string[],
+  gates?: Record<string, { show?: boolean; approval?: boolean }> | null,
 ): ConfirmWorkflowBody {
   // Порядок skipped — как в маршруте (removableIds), а не как их принёс вызывающий:
   // тело запроса не зависит от порядка кликов в UI.
   const removed = new Set(removedIds);
-  return { templateId: template.id, scope, skipped: removableIds(template).filter(id => removed.has(id)) };
+  const body: ConfirmWorkflowBody = {
+    templateId: template.id, scope, skipped: removableIds(template).filter(id => removed.has(id)),
+  };
+  if (gates && Object.keys(gates).length > 0) body.gates = gates;
+  return body;
+}
+
+// ─── «Результаты этапов» (Show/Approval) в диалоге подтверждения (F-A2, ADR-045 §2,
+// макет route-confirm-reasons.html) ───
+
+// Выбор человека по одному этапу: действительные значения ОБЕИХ полей (в блок попадают
+// только этапы, у которых шаблон задал оба — null означает «не задано», и такой этап
+// в блок не идёт: оверрайда не над чем).
+export interface StageGateChoice { show: boolean; approval: boolean }
+
+// Этапы блока «Результаты этапов»: роли interview/plan/design (GATES_ROLES — тот же
+// белый список, что у полей show/approval в шаблоне), не снятые человеком, и у которых
+// в шаблоне заданы ОБА поля show и approval. Этап с null-полями (старый сервер, v1-
+// шаблон) в блок не попадает; нет ни одного такого этапа — блока нет.
+export function gateStagesOf(template: WorkflowTemplate, removedIds: readonly string[]): WorkflowStage[] {
+  const removed = new Set(removedIds);
+  return normalizeStages(template?.stages ?? []).filter(s =>
+    GATES_ROLES.includes((s.role ?? '').trim())
+    && !removed.has(s.id ?? '')
+    && s.show != null && s.approval != null);
+}
+
+// Клик тумблера с замком (то же правило, что у StageGatesFields в редакторе —
+// WorkflowStageFields.tsx:332–345, но файл редактора не импортируется):
+// approval=true запирает show=true; show=false при approval=true невозможен.
+// choice — карта действительных значений гейтов (шаблон, наложенный выбором человека);
+// возвращается новая карта. stageId — этап, который правят.
+export function toggleGate(
+  choice: Record<string, StageGateChoice> | null | undefined,
+  stageId: string,
+  field: 'show' | 'approval',
+  value: boolean,
+): Record<string, StageGateChoice> {
+  const cur = choice?.[stageId] ?? { show: false, approval: false };
+  const next: StageGateChoice = field === 'approval'
+    // Замок: согласование требует показа — включение approval включает show.
+    ? (value ? { show: true, approval: true } : { show: cur.show, approval: false })
+    // Замок: при включённом согласовании show выключить нельзя.
+    : (!value && cur.approval ? cur : { show: value, approval: cur.approval });
+  return { ...(choice ?? {}), [stageId]: next };
+}
+
+// Отличия выбора человека от шаблона — только для этапов блока (gateStagesOf: роли,
+// не снятые, оба поля заданы). Пустой результат → undefined: тело confirm идёт без
+// поля gates (байт в байт прежнее).
+export function gatesDiff(
+  template: WorkflowTemplate,
+  removedIds: readonly string[],
+  choice: Record<string, StageGateChoice> | null | undefined,
+): Record<string, { show?: boolean; approval?: boolean }> | undefined {
+  if (!choice) return undefined;
+  const diff: Record<string, { show?: boolean; approval?: boolean }> = {};
+  for (const s of gateStagesOf(template, removedIds)) {
+    const id = s.id ?? '';
+    const c = choice[id];
+    if (!c) continue;
+    const d: { show?: boolean; approval?: boolean } = {};
+    if (c.show !== (s.show === true)) d.show = c.show;
+    if (c.approval !== (s.approval === true)) d.approval = c.approval;
+    if (d.show !== undefined || d.approval !== undefined) diff[id] = d;
+  }
+  return Object.keys(diff).length > 0 ? diff : undefined;
 }
 
 // Что ТЕКУЩИЙ шаблон дал бы маршруту при ТОМ ЖЕ снятии, что подтвердил человек: без 'off'

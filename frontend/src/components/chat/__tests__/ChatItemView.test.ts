@@ -740,6 +740,19 @@ describe('ChatItemView: turn_start_phase', () => {
     expect(html).toContain('data-testid="turn-start-status"');
     expect(html, 'таймера с секундами нет').not.toMatch(/\d\s*с\b/);
   });
+
+  // Типографика — по строке «Размышление» (case 'thinking' в ChatItemView): 11 px (FS.xs),
+  // C.textMuted, строка не кликабельна. Мутация задания: «вернуть FS.base» — кейсы краснеют.
+  it.each(['queued', 'context', 'launching', 'waiting'] as const)(
+    'фаза %s → типографика «Размышления» (11px, C.textMuted, не кликабельна)', (phase) => {
+      const html = renderItem({ kind: 'turn_start_phase', phase });
+      const tag = html.match(/<div[^>]*data-testid="turn-start-status"[^>]*>/)?.[0] ?? '';
+      const style = tag.match(/style="([^"]*)"/)?.[1] ?? '';
+      expect(style, 'размер шрифта строки фазы не 11px').toContain('font-size:11px');
+      expect(style, 'цвет строки фазы не C.textMuted').toContain('color:var(--c-text-muted)');
+      expect(html, 'строка фазы стала кликабельной (cursor:pointer)').not.toContain('cursor:pointer');
+      expect(html, 'строка фазы стала кнопкой (role=button)').not.toContain('role="button"');
+    });
 });
 
 // ═══════ Ш2 · лента: примитивы, время, плотность на 360 ═══════

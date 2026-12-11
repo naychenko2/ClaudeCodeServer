@@ -16,7 +16,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
-import { api, collectConsoleErrors, login, seed, type Api } from './helpers';
+import { api, login, seed, type Api } from './helpers';
 
 const MOCK = process.env.MOCK_URL || 'http://127.0.0.1:18131';
 const MOCK_SCRIPT = '/home/an/Sources/ClaudeCodeServer-inter-chat-steer/frontend/e2e/qa/steer-b2-mock.mjs';
@@ -658,7 +658,7 @@ test('S4 — общий проект: посторонний участник �
 
 // ── Сценарий 5 ────────────────────────────────────────────────────────────────────────
 
-test('S5 — Waiting и цикл «до готово»: безопасный queued, запись не теряется', async ({ page }) => {
+test('S5 — Waiting и цикл «до готово»: безопасный queued, запись не теряется', async () => {
   test.setTimeout(300_000);
   await setFlag(true);
   const pid = await makeProject('s5');

@@ -42,7 +42,6 @@ export function SpecialtiesPage({ auth, onLogout, onHubTab }: {
   const isAdmin = me.role === 'admin';
   // Раздел «Процессы фичи» — только админу; локальное состояние, адреса не трогает.
   const [section, setSection] = useState<Section>('specialties');
-  const showWorkflows = isAdmin && section === 'workflows';
 
   // Стартовое положение — из адреса: #/specialties/{roleKey}[/edit]
   const [roleKey, setRoleKey] = useState<string | null>(() => {
@@ -56,6 +55,11 @@ export function SpecialtiesPage({ auth, onLogout, onHubTab }: {
     if (!t.specialtyKey) return 'list';
     return t.specialtyEdit ? 'edit' : 'role';
   });
+
+  // Переключатель разделов живёт только на витрине: в форме создания/правки его
+  // тап размонтировал бы SpecialtyCustomForm в обход подтверждения черновика.
+  const showSectionSwitch = isAdmin && viewMode === 'list' && !roleKey;
+  const showWorkflows = showSectionSwitch && section === 'workflows';
 
   // Прямой заход по .../edit не-админом — даунгрейд до визитки (серверная правка
   // и без того закрыта, но экран формы показывать незачем). me приезжает асинхронно,
@@ -142,7 +146,7 @@ export function SpecialtiesPage({ auth, onLogout, onHubTab }: {
             </div>
           </div>
         )}
-        {isAdmin && !roleKey && (
+        {showSectionSwitch && (
           <div style={{ flex: 'none', padding: `${SP.sm}px ${SP.md}px`, display: 'flex' }}>
             <PillSwitch<Section> value={section} onChange={setSection} options={SECTION_OPTIONS} isMobile={isMobile} />
           </div>

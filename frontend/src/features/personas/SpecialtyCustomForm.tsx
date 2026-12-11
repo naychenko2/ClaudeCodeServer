@@ -616,7 +616,8 @@ export function SpecialtyCustomForm({
             </div>
           </div>
 
-          {/* Контракт роли — общий редактор формы персоны; пустое поле наследуется от базы */}
+          {/* Контракт роли — общий редактор формы персоны; пустой слот = «не задан»
+              (у встроенных своей базы контракта нет) */}
           <div style={sectionBox}>
             <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
               <FieldLabel>Контракт роли</FieldLabel>

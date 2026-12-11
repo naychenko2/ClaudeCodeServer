@@ -127,7 +127,7 @@ export function ContractSlotsEditor({
   inherited = () => false,
   inheritedHint = 'Наследуется от специальности',
   showSlotStatus, onResetSlot,
-  emptyStatusLabel = 'от базы', resetSlotLabel = 'вернуть к базе',
+  emptyStatusLabel = 'не задано', resetSlotLabel = 'очистить',
   characterHeader, characterFooter, characterMinHeight,
 }: ContractSlotsEditorProps): React.ReactElement {
   const [instructionsOpen, setInstructionsOpen] = useState(false);

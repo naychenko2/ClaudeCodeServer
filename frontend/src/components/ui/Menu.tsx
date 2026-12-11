@@ -113,10 +113,11 @@ export function Menu({ onClose, align = 'right', top = 30, bottom, minWidth = 20
 }) {
   // Проверка на truthy, как в Modal: header={cond && <X/>} при ложном cond даёт false
   const hasHeader = Boolean(header);
-  // Мобильная ветка по образцу Select: явный проп главнее, без пропа — детект экрана
-  // через тот же хук/порог (lib/breakpoints). Хук зовётся всегда — ?? справа не
-  // вырезал бы его из рендера.
-  const mobile = isMobile ?? useIsMobile();
+  // Мобильная ветка по образцу Select: хук зовётся безусловно (правило hooks),
+  // явный проп главнее — без пропа берётся детект экрана (тот же хук/порог,
+  // lib/breakpoints).
+  const detected = useIsMobile();
+  const mobile = isMobile ?? detected;
   const opener = useRef<Element | null>(typeof document !== 'undefined' ? document.activeElement : null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;

@@ -34,9 +34,10 @@ public sealed class MediaGatewayJobRegistry
         public required string Kind { get; init; }
 
         /// <summary>
-        /// Вид медиа задачи: image (шов ILocalImageMedia) или video (ILocalVideoMedia).
-        /// Реестр общий, тикеты двух швов несовместимы: опрос своей ветки идёт только по
-        /// своим задачам, чужой вид по id не находится (404) и чужим швом не опрашивается.
+        /// Вид медиа задачи: image (шов ILocalImageMedia), video (ILocalVideoMedia) или
+        /// audio (ILocalAudioMedia). Реестр общий, тикеты трёх швов несовместимы: опрос
+        /// своей ветки идёт только по своим задачам, чужой вид по id не находится (404)
+        /// и чужим швом не опрашивается.
         /// </summary>
         public required string MediaKind { get; init; }
 
@@ -182,8 +183,8 @@ public sealed class MediaGatewayJobRegistry
 
     /// <summary>
     /// Свои задачи, ещё стоящие в очереди (queued/running), — для подсчёта и позиций.
-    /// mediaKind сужает до задач одного шва (image/video): тикеты двух швов несовместимы,
-    /// и опрос своей ветки не должен трогать чужие задачи. null — все виды.
+    /// mediaKind сужает до задач одного шва (image/video/audio): тикеты трёх швов
+    /// несовместимы, и опрос своей ветки не должен трогать чужие задачи. null — все виды.
     /// </summary>
     public List<Job> OwnActive(string installId, string? mediaKind = null)
     {
@@ -198,7 +199,7 @@ public sealed class MediaGatewayJobRegistry
         }
     }
 
-    /// <summary>Потолок очереди ключа общий для видов: картинки и видео делят один слот.</summary>
+    /// <summary>Потолок очереди ключа общий для видов: картинки, видео и звук делят слот установки.</summary>
     public int ActiveCount(string installId) => OwnActive(installId).Count;
 
     /// <summary>

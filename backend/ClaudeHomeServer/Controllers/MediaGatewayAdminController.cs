@@ -1,3 +1,4 @@
+using ClaudeHomeServer.Services.ImageEditor;
 using ClaudeHomeServer.Services.Media;
 using ClaudeHomeServer.Services.MediaGateway;
 using Microsoft.AspNetCore.Authorization;
@@ -15,7 +16,8 @@ namespace ClaudeHomeServer.Controllers;
 [ApiController]
 [Route("api/admin/media-gateway")]
 [Authorize(Roles = "admin")]
-public class MediaGatewayAdminController(InstallationStore store, MediaGatewayUsageService usage) : ControllerBase
+public class MediaGatewayAdminController(
+    InstallationStore store, MediaGatewayUsageService usage, IServiceProvider services) : ControllerBase
 {
     // Потолки лимитов — одни и на выпуск, и на PUT
     private const int MaxRequestsPerMinuteCeiling = 100_000;
@@ -44,15 +46,27 @@ public class MediaGatewayAdminController(InstallationStore store, MediaGatewayUs
                 .Select(i => Describe(i, usageById.GetValueOrDefault(i.Id) ?? MediaGatewayUsage.Empty))
                 .ToList(),
             stand = usage.DescribeStand(),
-            // Какие виды медиа этот шлюз вообще исполняет (v1 — image, v2 — video; звук — М5):
-            // админка показывает их отдельно от разрешённых ключу limits.allowedKinds
-            servedKinds = ServedKinds,
+            // Какие виды медиа шлюз РЕАЛЬНО исполняет в этом процессе (v1 — image, v2 — video
+            // и audio): админка показывает их отдельно от разрешённых ключу limits.allowedKinds.
+            // Фактическая доступность, а не «что собрано»: подсистема images отключена или шов
+            // не зарегистрирован — типа в списке нет (замечание ревью М3)
+            servedKinds = ServedKinds(),
         });
     }
 
-    // Виды медиа, которые шлюз умеет исполнять в этой сборке
-    private static readonly string[] ServedKinds =
-        [MediaGatewayProtocol.MediaTypeImage, MediaGatewayProtocol.MediaTypeVideo];
+    // Виды медиа, у которых шов зарегистрирован в этом процессе. Порядок фиксирован (image,
+    // video, audio), чтобы ответ админки был стабилен
+    private IReadOnlyList<string> ServedKinds()
+    {
+        var kinds = new List<string>(3);
+        if (services.GetService<ILocalImageMedia>() is not null)
+            kinds.Add(MediaGatewayProtocol.MediaTypeImage);
+        if (services.GetService<ILocalVideoMedia>() is not null)
+            kinds.Add(MediaGatewayProtocol.MediaTypeVideo);
+        if (services.GetService<ILocalAudioMedia>() is not null)
+            kinds.Add(MediaGatewayProtocol.MediaTypeAudio);
+        return kinds;
+    }
 
     [HttpPost("installations")]
     public IActionResult Issue([FromBody] IssueRequest? req)

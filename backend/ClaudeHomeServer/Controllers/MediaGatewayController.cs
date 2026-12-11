@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ClaudeHomeServer.Services.ImageEditor;
 using ClaudeHomeServer.Services.Images.LocalMedia;
 using ClaudeHomeServer.Services.Media;
@@ -12,7 +13,8 @@ namespace ClaudeHomeServer.Controllers;
 
 /// <summary>
 /// Медиа-шлюз (ADR-044): единственный наружный интерфейс локальных моделей для площадки.
-/// v1 — картинки (шов ILocalImageMedia), v2 — видео (шов ILocalVideoMedia, М3); звук — М5.
+/// v1 — картинки (шов ILocalImageMedia), v2 — видео (ILocalVideoMedia, М3) и звук
+/// (ILocalAudioMedia, М5).
 /// Ручки под схемой ключа инсталляции MediaGatewayKey: пользовательский JWT их не открывает,
 /// а ключ не открывает ни одной другой ручки (схемы нет ни в одной политике api/*).
 ///
@@ -45,6 +47,9 @@ public class MediaGatewayController(
     // Шов видео живёт в той же отключаемой подсистеме images (адаптер ILocalVideoMedia)
     private ILocalVideoMedia? Video => services.GetService<ILocalVideoMedia>();
 
+    // Шов звука — там же (адаптер ILocalAudioMedia); нет подсистемы images — нет и ручек звука
+    private ILocalAudioMedia? Audio => services.GetService<ILocalAudioMedia>();
+
     // Реестр прогонов вертикали Images (журнал истории): опционально, как Media — подсистема
     // images отключаема, без неё журнал не пишется (задачи шлюза живут только в registry)
     private ComfyPromptLedger? Ledger => services.GetService<ComfyPromptLedger>();
@@ -60,6 +65,12 @@ public class MediaGatewayController(
     // То же для заявки видео v2: origin, fast и прочее служебное в тело не входит
     private static readonly HashSet<string> AllowedVideoFields =
         [.. typeof(MediaGatewayVideoSubmitRequest).GetProperties()
+            .Select(p => char.ToLowerInvariant(p.Name[0]) + p.Name[1..])];
+
+    // То же для заявки звука v2: reference, clips, voiceModel, voiceIndex и прочее вне v2 —
+    // отказ как «поле не входит в контракт», а не молчаливое игнорирование
+    private static readonly HashSet<string> AllowedAudioFields =
+        [.. typeof(MediaGatewayAudioSubmitRequest).GetProperties()
             .Select(p => char.ToLowerInvariant(p.Name[0]) + p.Name[1..])];
 
     // Потолок холста: шов сам Width/Height не ограничивает (CanvasFor берёт как есть),
@@ -95,7 +106,8 @@ public class MediaGatewayController(
         if (!TryRateLimit(out var limited)) return limited!;
 
         return Ok(new MediaGatewayCapabilitiesResponse(
-            MediaGatewayProtocol.Version, ModelIds, Ops, BuildEtaTable(), BuildVideoCapabilities()));
+            MediaGatewayProtocol.Version, ModelIds, Ops, BuildEtaTable(),
+            BuildVideoCapabilities(), BuildAudioCapabilities()));
     }
 
     // GET /v1/queue — обезличенный снимок очереди: чужие промпты, владельцы и файлы не попадают
@@ -437,15 +449,182 @@ public class MediaGatewayController(
             MediaGatewayErrorCodes.Busy, "Задачу не удалось снять — попробуйте позже"));
     }
 
+    // ── v2: звук (М5, ADR-044 §9) ───────────────────────────────────────────────
+
+    // POST /v1/audio/jobs — постановка через шов ILocalAudioMedia. Операция и ключи args
+    // проверяются белыми списками MediaGatewayAudioOps (ключи — по РЕЗУЛЬТАТУ разбора
+    // операции), значения engine — по MediaGatewayAudioOps.AllowedEngines. Граф, пути и
+    // prompt_id в тело не входят: входы — только байтами. Origin выставляет шлюз.
+    [HttpPost("audio/jobs")]
+    public async Task<IActionResult> SubmitAudioJob(CancellationToken ct)
+    {
+        if (!Enabled) return NotFound();
+        if (!TryRateLimit(out var limited)) return limited!;
+        var installId = InstallId();
+        if (installId is null) return UnauthorizedKey();
+
+        // Потолок тела тот же, что у картинок и видео: 64 МиБ (audio/video байтами)
+        if (Request.ContentLength is > MediaGatewayProtocol.MaxRequestBytes) return BodyTooLarge();
+        var body = await ReadBodyCappedAsync(ct);
+        if (body is null) return BodyTooLarge();
+
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(body);
+        }
+        catch (JsonException)
+        {
+            return InvalidRequest("Тело запроса — не корректный JSON");
+        }
+
+        using (doc)
+        {
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return InvalidRequest("Тело запроса — JSON-объект");
+
+            // Поля вне контракта v2 (reference, clips, voiceModel, voiceIndex, origin, ...) — отказ
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (!AllowedAudioFields.Contains(prop.Name))
+                    return InvalidRequest($"Поле «{prop.Name}» не входит в контракт шлюза v2");
+            }
+
+            MediaGatewayAudioSubmitRequest? req;
+            try
+            {
+                req = doc.RootElement.Deserialize<MediaGatewayAudioSubmitRequest>(BodyJsonOptions);
+            }
+            catch (JsonException)
+            {
+                return InvalidRequest("Поля тела запроса имеют неверный тип");
+            }
+
+            if (req is null) return InvalidRequest("Пустое тело запроса");
+
+            var validation = ValidateAudio(req, out var op);
+            if (validation is not null) return InvalidRequest(validation);
+
+            // Тип модели по ключу (§Д2): без «audio» в лимитах ключа — отказ до очереди и шва
+            var typeError = CheckAudioAllowed(installId);
+            if (typeError is not null) return typeError;
+
+            return await SubmitAudioValidatedAsync(installId, req, op, ct);
+        }
+    }
+
+    // GET /v1/audio/jobs/{id} — состояние, позиция в очереди и ошибка; файлы — в ручке результата
+    [HttpGet("audio/jobs/{id}")]
+    public async Task<IActionResult> GetAudioJob(string id, CancellationToken ct)
+    {
+        if (!Enabled) return NotFound();
+        if (!TryRateLimit(out var limited)) return limited!;
+        var installId = InstallId();
+        if (installId is null) return UnauthorizedKey();
+        var typeError = CheckAudioAllowed(installId);
+        if (typeError is not null) return typeError;
+        var media = Audio;
+        if (media is null) return MediaUnavailable();
+
+        var job = registry.Find(id, installId);
+        // Задача другого вида медиа для звука не существует: тикеты швов несовместимы
+        if (job is null || job.MediaKind != MediaGatewayProtocol.MediaTypeAudio || job.Ticket is not { } ticket)
+            return JobNotFound();
+
+        var poll = await media.PollAsync(ticket, ct);
+        TrackAudioState(job, poll);
+        return Ok(new MediaGatewayAudioJobStatusResponse(
+            job.Id, AudioStateString(poll.State), poll.QueuePosition, job.EtaSeconds, poll.Error));
+    }
+
+    // GET /v1/audio/jobs/{id}/result — файлы результата с ролями (main, stem:*, subtitles,
+    // midi, …): у звука их несколько, поэтому ручка отдельная, как у картинок
+    [HttpGet("audio/jobs/{id}/result")]
+    public async Task<IActionResult> GetAudioResult(string id, CancellationToken ct)
+    {
+        if (!Enabled) return NotFound();
+        if (!TryRateLimit(out var limited)) return limited!;
+        var installId = InstallId();
+        if (installId is null) return UnauthorizedKey();
+        var typeError = CheckAudioAllowed(installId);
+        if (typeError is not null) return typeError;
+        var media = Audio;
+        if (media is null) return MediaUnavailable();
+
+        var job = registry.Find(id, installId);
+        if (job is null || job.MediaKind != MediaGatewayProtocol.MediaTypeAudio || job.Ticket is not { } ticket)
+            return JobNotFound();
+
+        var poll = await media.PollAsync(ticket, ct);
+        TrackAudioState(job, poll);
+        if (poll.State != LocalAudioState.Completed)
+        {
+            // Не 404: задача своя и жива, просто ещё не готова — «попробуй позже»
+            return StatusCode(StatusCodes.Status409Conflict, new MediaGatewayErrorResponse(
+                MediaGatewayErrorCodes.Busy, "Задача ещё не завершена"));
+        }
+
+        // Потолок результата: сумма файлов, а не каждый по отдельности (у звука их несколько)
+        if (poll.Files.Sum(f => (long)f.Bytes.Length) > MediaGatewayProtocol.MaxResultBytes)
+            return ResultTooLarge();
+
+        var files = poll.Files
+            .Select(f => new MediaGatewayResultFile(f.ContentType, f.Bytes, Role: f.Role))
+            .ToList();
+        return Ok(new MediaGatewayJobResultResponse(job.Id, files));
+    }
+
+    // DELETE /v1/audio/jobs/{id} — отмена идемпотентна, как у видео: повтор по снятой или
+    // завершённой задаче снова 204. Шов снимает ждущую и прерывает идущую адресно
+    [HttpDelete("audio/jobs/{id}")]
+    public async Task<IActionResult> DeleteAudioJob(string id, CancellationToken ct)
+    {
+        if (!Enabled) return NotFound();
+        if (!TryRateLimit(out var limited)) return limited!;
+        var installId = InstallId();
+        if (installId is null) return UnauthorizedKey();
+        var typeError = CheckAudioAllowed(installId);
+        if (typeError is not null) return typeError;
+        var media = Audio;
+        if (media is null) return MediaUnavailable();
+
+        var job = registry.Find(id, installId);
+        if (job is null || job.MediaKind != MediaGatewayProtocol.MediaTypeAudio || job.Ticket is not { } ticket)
+            return JobNotFound();
+
+        // Уже завершена или снята — снимать нечего; запись оставляем до TTL ради идемпотентности
+        if (job.State is LocalImageState.Completed or LocalImageState.Failed) return NoContent();
+
+        var poll = await media.PollAsync(ticket, ct);
+        TrackAudioState(job, poll);
+        if (poll.State is LocalAudioState.Completed or LocalAudioState.Failed) return NoContent();
+
+        var cancelled = await media.CancelAsync(ticket, ct);
+        if (cancelled)
+        {
+            registry.SetState(job.Id, LocalImageState.Failed);
+            logger.LogInformation("Шлюз: инсталляция {Install}, звук {Job} — снят", installId, job.Id);
+            return NoContent();
+        }
+
+        // Не снялась: задача могла успеть закончиться между опросом и отменой
+        poll = await media.PollAsync(ticket, ct);
+        TrackAudioState(job, poll);
+        if (poll.State is LocalAudioState.Completed or LocalAudioState.Failed) return NoContent();
+
+        return StatusCode(StatusCodes.Status409Conflict, new MediaGatewayErrorResponse(
+            MediaGatewayErrorCodes.Busy, "Задачу не удалось снять — попробуйте позже"));
+    }
+
     // ── Постановка ──────────────────────────────────────────────────────────────
 
     // Потолок очереди инсталляции: сначала обновляем состояния своих задач опросом шва,
     // иначе завершившаяся, но не опрошенная задача держала бы слот вечно.
     // Потолок ОБЩИЙ для видов (§Д2), а счётчик реестра видит лишь последнее опрошенное
     // состояние и убирает только записи с FinishedAt, — поэтому обновлять надо задачи
-    // КАЖДОГО вида своим швом: неопрошенная картинка иначе держала бы слот видео
-    // (и наоборот) и давала бы ложный 429 на свободной GPU (R-М3). Тикеты двух швов
-    // несовместимы, одним опросом оба вида не обслужить.
+    // КАЖДОГО вида своим швом: неопрошенная картинка иначе держала бы слот видео или
+    // звука (и наоборот) и давала бы ложный 429 на свободной GPU (R-М3). Тикеты трёх
+    // швов несовместимы, одним опросом все виды не обслужить.
     private async Task RefreshActiveAsync(string installId, CancellationToken ct)
     {
         if (Media is { } images)
@@ -465,6 +644,16 @@ public class MediaGatewayController(
                 if (own.Ticket is not { } ticket) continue;
                 var poll = await videos.PollAsync(ticket, ct);
                 TrackVideoState(own, poll);
+            }
+        }
+
+        if (Audio is { } audios)
+        {
+            foreach (var own in registry.OwnActive(installId, MediaGatewayProtocol.MediaTypeAudio))
+            {
+                if (own.Ticket is not { } ticket) continue;
+                var poll = await audios.PollAsync(ticket, ct);
+                TrackAudioState(own, poll);
             }
         }
     }
@@ -626,6 +815,84 @@ public class MediaGatewayController(
         return Ok(new MediaGatewayJobSubmitResponse(job.Id));
     }
 
+    // ── Постановка звука (М5) ───────────────────────────────────────────────────
+
+    private async Task<IActionResult> SubmitAudioValidatedAsync(
+        string installId, MediaGatewayAudioSubmitRequest req, string op, CancellationToken ct)
+    {
+        var media = Audio;
+        if (media is null) return MediaUnavailable();
+
+        // Потолок очереди инсталляции: обновляем задачи ВСЕХ видов их швами — потолок общий,
+        // неопрошенные видео или картинки иначе держали бы слот звука (R-М3)
+        await RefreshActiveAsync(installId, ct);
+
+        // Per-key потолок очереди общий для видов: картинки, видео и звук делят слот установки
+        var installation = store.Find(installId);
+        if (installation is null) return UnauthorizedKey();
+        var maxActive = installation.Limits.MaxConcurrentRequests;
+        if (registry.ActiveCount(installId) >= maxActive)
+        {
+            return Busy($"Очередь этой инсталляции занята: не более {maxActive} задач. Попробуйте позже");
+        }
+
+        var request = new LocalAudioRequest(
+            ToAudioOp(op),
+            (req.Prompt ?? "").Trim(),
+            Args: req.Args?.DeepClone().AsObject(),
+            Audio: req.Audio,
+            Video: req.Video);
+
+        var eta = media.EtaSeconds(request);
+        var job = registry.Add(installId, op, null, MediaGatewayProtocol.MediaTypeAudio, eta,
+            MediaGatewayProtocol.MediaTypeAudio);
+
+        // Origin выставляет шлюз: вид — audio (по нему М2б считает GPU-секунды с видом audio),
+        // операция — строка из белого списка. Тяжесть — по правилам local-media (движок xl-base,
+        // MOSS-SFX, Foley XXL): метка статистики, не ограничение шлюза
+        var origin = new LocalJobOrigin(
+            OwnerId: "gw:" + installId,
+            SessionId: null,
+            Kind: MediaGatewayProtocol.MediaTypeAudio,
+            Op: op,
+            Heavy: IsHeavyAudio(op, req.Args),
+            Source: LocalJobOrigin.SourceMediaGateway,
+            SourceJobId: job.Id);
+        request = request with { Origin = origin };
+
+        LocalAudioSubmitted submitted;
+        try
+        {
+            submitted = await media.SubmitAsync(request, ct);
+        }
+        catch (Exception ex)
+        {
+            // Слот занят только задачей с ticket: упавшая постановка не должна съедать его навсегда
+            registry.Remove(job.Id, installId);
+            if (ex is OperationCanceledException && ct.IsCancellationRequested) throw;
+            logger.LogWarning(ex, "Шлюз: инсталляция {Install}, звук, операция {Op} — ошибка постановки задачи {Job}",
+                installId, op, job.Id);
+            return SubmitFailed();
+        }
+        if (submitted.Ticket is not { } ticket)
+        {
+            registry.Remove(job.Id, installId);
+            // Журнал без промпта (ADR-044 §5): инсталляция, операция, исход
+            logger.LogInformation("Шлюз: инсталляция {Install}, звук, операция {Op} — отказ: {Error}",
+                installId, op, submitted.Error);
+            return submitted.Busy
+                ? Busy(submitted.Error ?? "Очередь локальной видеокарты занята")
+                : InvalidRequest(submitted.Error ?? "Задача не принята");
+        }
+
+        registry.SetTicket(job.Id, ticket);
+        // Запись журнала истории заводит сам адаптер шва при постановке (свой prompt_id и тот
+        // же origin): вторая запись под id шлюза дала бы две строки на прогон
+        logger.LogInformation("Шлюз: инсталляция {Install}, звук, операция {Op} — задача {Job} в очереди",
+            installId, op, job.Id);
+        return Ok(new MediaGatewayJobSubmitResponse(job.Id));
+    }
+
     // Тип модели заявки по ключу (§Д2). null — можно ставить: неизвестный тип, тип, не
     // разрешённый ключу, и тип не-картинки (video/audio) — явный 400 invalid_request.
     // Проверка типа идёт ПОСЛЕ разрешения ключа: выключенный отвечает «не разрешён для
@@ -657,6 +924,18 @@ public class MediaGatewayController(
 
         if (!installation.Limits.Allows(MediaGatewayProtocol.MediaTypeVideo))
             return InvalidRequest("Тип «video» не разрешён для ключа инсталляции");
+
+        return null;
+    }
+
+    // Звук-ручки отказывают, если у ключа нет типа «audio» (§Д2): отказ до очереди и шва
+    private IActionResult? CheckAudioAllowed(string installId)
+    {
+        var installation = store.Find(installId);
+        if (installation is null) return UnauthorizedKey();
+
+        if (!installation.Limits.Allows(MediaGatewayProtocol.MediaTypeAudio))
+            return InvalidRequest("Тип «audio» не разрешён для ключа инсталляции");
 
         return null;
     }
@@ -705,6 +984,84 @@ public class MediaGatewayController(
             return $"Модель «{model.Id}» не берёт последний кадр (lastFrame)";
 
         return null;
+    }
+
+    // Валидация заявки звука (М5): операция и ключи args — белые списки MediaGatewayAudioOps,
+    // причём ключи проверяются по РЕЗУЛЬТАТУ разбора операции, а не по сырой строке запроса.
+    // Значения engine — AllowedEngines: yue2 (YuE2, CC BY-NC) вне шлюза (Р71); speech — только
+    // qwen, потому что chatterbox и moss задают голос образцом reference, а он вне v2.
+    // enhance — только denoise и upsample: master требует эталон-образец.
+    private static string? ValidateAudio(MediaGatewayAudioSubmitRequest req, out string op)
+    {
+        if (!MediaGatewayAudioOps.TryParse(req.Op, out op))
+            return $"Неизвестная операция звука «{req.Op}»";
+
+        if (req.Args is { } args)
+        {
+            foreach (var (key, _) in args)
+            {
+                if (!MediaGatewayAudioOps.IsArgAllowed(op, key))
+                    return $"Ключ args «{key}» не входит в операцию «{op}»";
+            }
+
+            if (args["engine"] is { } engineNode)
+            {
+                if (engineNode is not JsonValue engineValue || !engineValue.TryGetValue<string>(out var engine))
+                    return "Значение args.engine — строка";
+
+                var normalized = engine.Trim();
+                if (!MediaGatewayAudioOps.IsEngineAllowed(op, normalized))
+                {
+                    if (op == MediaGatewayAudioOps.Speech)
+                        return "У engine=chatterbox и engine=moss голос задаёт образец reference, "
+                            + "а он вне контракта v2: доступен engine=qwen";
+                    if (normalized == "yue2")
+                        return "engine=yue2 (YuE2, CC BY-NC 4.0) через шлюз не отдаётся: у модели некоммерческая лицензия";
+                    return $"Значение args.engine «{engine}» не входит в операцию «{op}»: допустимы "
+                        + string.Join(", ", MediaGatewayAudioOps.AllowedEngines(op));
+                }
+            }
+
+            if (op == MediaGatewayAudioOps.Enhance && args["mode"] is { } modeNode)
+            {
+                if (modeNode is not JsonValue modeValue || !modeValue.TryGetValue<string>(out var mode))
+                    return "Значение args.mode — строка";
+                if (mode.Trim() is not ("denoise" or "upsample"))
+                    return "У enhance допустимы mode=denoise и mode=upsample: "
+                        + "master требует образец-эталон, а он вне контракта v2";
+            }
+        }
+
+        return null;
+    }
+
+    // Операция звука wire-формата → enum шва
+    private static LocalAudioOp ToAudioOp(string op) => op switch
+    {
+        MediaGatewayAudioOps.Speech => LocalAudioOp.Speech,
+        MediaGatewayAudioOps.MusicGenerate => LocalAudioOp.MusicGenerate,
+        MediaGatewayAudioOps.MusicEdit => LocalAudioOp.MusicEdit,
+        MediaGatewayAudioOps.Separate => LocalAudioOp.Separate,
+        MediaGatewayAudioOps.Transcribe => LocalAudioOp.Transcribe,
+        MediaGatewayAudioOps.Enhance => LocalAudioOp.Enhance,
+        MediaGatewayAudioOps.ToMidi => LocalAudioOp.ToMidi,
+        MediaGatewayAudioOps.Sfx => LocalAudioOp.Sfx,
+        _ => LocalAudioOp.VideoToAudio,
+    };
+
+    // Тяжесть прогона — те же правила, что у local-media (LocalMediaService.IsHeavyAudio):
+    // движок xl-base правки трека, MOSS-SFX и Foley XXL держат GPU. Метка статистики шлюза
+    private static bool IsHeavyAudio(string op, JsonObject? args)
+    {
+        var engine = args?["engine"] is JsonValue value && value.TryGetValue<string>(out var e) ? e : null;
+        var task = args?["task"] is JsonValue taskValue && taskValue.TryGetValue<string>(out var t) ? t : null;
+        return op switch
+        {
+            MediaGatewayAudioOps.MusicEdit => task is "extract" or "lego" or "complete",
+            MediaGatewayAudioOps.Sfx => (engine ?? "moss") == "moss",
+            MediaGatewayAudioOps.VideoToAudio => engine == "foley-xxl",
+            _ => false,
+        };
     }
 
     // Валидация DTO: незнакомые операция и модель — отказ, а не умолчание; потолки — из шва
@@ -802,6 +1159,17 @@ public class MediaGatewayController(
             _ => LocalImageState.Failed,
         });
 
+    // Опрос звука → состояние реестра: у шва свой enum, имена состояний совпадают по смыслу.
+    // Журнал истории звука ведёт адаптер шва (Register при постановке), шлюз его не дублирует
+    private void TrackAudioState(MediaGatewayJobRegistry.Job job, LocalAudioPoll poll) =>
+        registry.SetState(job.Id, poll.State switch
+        {
+            LocalAudioState.Queued => LocalImageState.Queued,
+            LocalAudioState.Running => LocalImageState.Running,
+            LocalAudioState.Completed => LocalImageState.Completed,
+            _ => LocalImageState.Failed,
+        });
+
     // ── Вспомогательное ─────────────────────────────────────────────────────────
 
     // Модели, которые шлюз отдаёт площадке, — единственный белый список: по нему строятся
@@ -890,6 +1258,13 @@ public class MediaGatewayController(
         return new MediaGatewayVideoCapabilities(models, eta);
     }
 
+    // Секция звука capabilities (М5): операции и допустимые значения engine — из единственного
+    // белого списка MediaGatewayAudioOps, по которому валидируется и заявка. YuE2 (yue2) в нём
+    // нет: NC-модель наружу не идёт (Р71)
+    private static MediaGatewayAudioCapabilities BuildAudioCapabilities() =>
+        new([.. MediaGatewayAudioOps.All.Select(op =>
+            new MediaGatewayAudioOpInfo(op, MediaGatewayAudioOps.AllowedEngines(op)))]);
+
     private string? InstallId() =>
         User.FindFirst(MediaGatewayKeyHandler.InstallationIdClaim)?.Value;
 
@@ -973,6 +1348,14 @@ public class MediaGatewayController(
         LocalVideoState.Queued => MediaGatewayProtocol.StateQueued,
         LocalVideoState.Running => MediaGatewayProtocol.StateRunning,
         LocalVideoState.Completed => MediaGatewayProtocol.StateCompleted,
+        _ => MediaGatewayProtocol.StateFailed,
+    };
+
+    private static string AudioStateString(LocalAudioState state) => state switch
+    {
+        LocalAudioState.Queued => MediaGatewayProtocol.StateQueued,
+        LocalAudioState.Running => MediaGatewayProtocol.StateRunning,
+        LocalAudioState.Completed => MediaGatewayProtocol.StateCompleted,
         _ => MediaGatewayProtocol.StateFailed,
     };
 }

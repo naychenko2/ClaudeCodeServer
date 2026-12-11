@@ -36,6 +36,9 @@ public class MediaGatewayVideoTests : IClassFixture<MediaGatewayVideoTests.Hosts
             {
                 services.AddSingleton<ILocalVideoMedia>(Video);
                 services.AddSingleton<ILocalImageMedia>(Image);
+                // Шва звука в этом хосте нет: servedKinds проверяет фактическую доступность
+                // (М5 добавил audio, тест М3 держит состав image+video без него)
+                services.RemoveAll<ILocalAudioMedia>();
             };
         }
     }
@@ -469,7 +472,8 @@ public class MediaGatewayVideoTests : IClassFixture<MediaGatewayVideoTests.Hosts
 
         var list = await admin.GetFromJsonAsync<JsonElement>("/api/admin/media-gateway/installations");
 
-        // Шлюз этой сборки исполняет картинки (v1) и видео (v2), звук — М5
+        // В этом хосте зарегистрированы швы картинок (v1) и видео (v2), звука нет:
+        // servedKinds отражает фактическую доступность, а не «что собрано» (М5)
         list.GetProperty("servedKinds").EnumerateArray().Select(k => k.GetString())
             .Should().Equal(new[] { MediaGatewayProtocol.MediaTypeImage, MediaGatewayProtocol.MediaTypeVideo });
     }

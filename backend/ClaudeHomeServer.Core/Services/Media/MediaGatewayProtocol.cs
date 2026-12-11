@@ -51,8 +51,8 @@ public static class MediaGatewayProtocol
     public const string KindImageEditor = ImagePlaceKeys.ImageEditor;
 
     // Типы моделей заявки (§Д2): разрешённые типы живут на ключе инсталляции. У заявки
-    // картинок поле MediaType осталось, но принимает только image: видео едет отдельной
-    // заявкой v2 (своя ручка), звук — будущей М5. В заявке картинок не-картинка — 400
+    // картинок поле MediaType осталось, но принимает только image: видео и звук едут
+    // отдельными заявками v2 (свои ручки /v1/video/jobs и /v1/audio/jobs). В заявке картинок не-картинка — 400
     // («тип не разрешён для ключа», если выключен; «не принимается в заявке картинок», если включён)
     public const string MediaTypeImage = "image";
     public const string MediaTypeVideo = "video";
@@ -134,14 +134,16 @@ public sealed record MediaGatewayHealthResponse(string Status, string Version);
 // операции (строки MediaGatewayProtocol.Op*) и таблица замеров ETA.
 // Eta заполняет шлюз из своей таблицы замеров (ILocalImageMedia.EtaSeconds): клиент
 // строит по ней оценку до постановки, после — берёт ETA из опроса задачи.
-// Video — секция v2 (М3): модели видео с их возможностями и таблица ETA; null у шлюза v1
-// и в ответе старого клиента картинок не мешает (поле опционально)
+// Video — секция v2 (М3): модели видео с их возможностями и таблица ETA; Audio — секция
+// v2 (М5): операции звука и допустимые значения engine. null у шлюза v1 и в ответе
+// старого клиента картинок не мешает (поле опционально)
 public sealed record MediaGatewayCapabilitiesResponse(
     string Version,
     IReadOnlyList<string> Models,
     IReadOnlyList<string> Ops,
     IReadOnlyList<MediaGatewayEtaEntry> Eta,
-    MediaGatewayVideoCapabilities? Video = null);
+    MediaGatewayVideoCapabilities? Video = null,
+    MediaGatewayAudioCapabilities? Audio = null);
 
 // Строка таблицы ETA: оценка времени прогона (модель, операция, число входных картинок,
 // число вариантов)
@@ -169,6 +171,16 @@ public sealed record MediaGatewayVideoEtaEntry(string Model, int Seconds, string
 public sealed record MediaGatewayVideoCapabilities(
     IReadOnlyList<MediaGatewayVideoModelInfo> Models,
     IReadOnlyList<MediaGatewayVideoEtaEntry> Eta);
+
+// ── v2: возможности звука (М5) ──────────────────────────────────────────────
+// Строка операции звука: op — строка MediaGatewayAudioOps, engines — допустимые значения
+// args.engine (пусто — операция движка не принимает). Список движков — единственный источник
+// и для capabilities, и для валидации заявки: NC-модель YuE2 (engine=yue2) в нём не значится
+// (решение Р71, ADR-044 §9)
+public sealed record MediaGatewayAudioOpInfo(string Op, IReadOnlyList<string> Engines);
+
+// Секция звука в GET /v1/capabilities
+public sealed record MediaGatewayAudioCapabilities(IReadOnlyList<MediaGatewayAudioOpInfo> Ops);
 
 // GET /v1/queue — обезличенный снимок очереди: длина общая (с чужими прогонами),
 // живость стенда и с какого момента лежит, позиции ТОЛЬКО задач этой инсталляции.
@@ -281,6 +293,17 @@ public sealed record MediaGatewayAudioSubmitRequest(
     byte[]? Audio = null,
     byte[]? Video = null);
 
+// GET /v1/audio/jobs/{id} — состояние, позиция в очереди и ошибка. Файлов здесь нет:
+// у звука их несколько (стемы, субтитры, midi), они едут отдельной ручкой результата
+// (MediaGatewayJobResultResponse, как у картинок); сумма файлов ограничена MaxResultBytes —
+// больше 502 result_too_large
+public sealed record MediaGatewayAudioJobStatusResponse(
+    string Id,
+    string State,
+    int? QueuePosition = null,
+    int? EtaSeconds = null,
+    string? Error = null);
+
 // Белые списки звука v2. Имена операций — wire-формат шлюза; ключи Args — ровно те,
 // что читает сборка local-media (LocalMediaService.BuildAudioGraphAsync). Ключ вне
 // списка операции — отказ валидации (400 invalid_request), а не умолчание; ссылки на
@@ -308,6 +331,22 @@ public static class MediaGatewayAudioOps
         new HashSet<string>(All, StringComparer.Ordinal);
 
     private static readonly IReadOnlySet<string> None = new HashSet<string>(StringComparer.Ordinal);
+
+    private static readonly IReadOnlyList<string> NoEngines = [];
+
+    // Допустимые значения args.engine по операции — единственный источник и для capabilities,
+    // и для валидации заявки. YuE2 (engine=yue2, CC BY-NC 4.0) наружу не идёт (решение Р71,
+    // ADR-044 §9); speech оставлен только qwen: у chatterbox и moss голос задаёт образец
+    // reference, а он вне v2, — такие движки без образца недостижимы по смыслу
+    private static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> EnginesByOp =
+        new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+        {
+            [Speech] = ["qwen"],
+            [MusicGenerate] = ["ace", "minimax"],
+            [MusicEdit] = ["ace"],
+            [Sfx] = ["moss", "mmaudio"],
+            [VideoToAudio] = ["foley-xl", "foley-xxl", "mmaudio"],
+        };
 
     // Ключи Args по операции. speech — без reference_text: расшифровка образца нужна только
     // клону, а клон вне v2. music-generate и music-edit — без abc: партитура есть только у
@@ -340,6 +379,13 @@ public static class MediaGatewayAudioOps
 
     /// <summary>Входит ли ключ Args в белый список операции.</summary>
     public static bool IsArgAllowed(string op, string key) => AllowedArgs(op).Contains(key);
+
+    /// <summary>Допустимые значения args.engine операции; пусто — операция движка не принимает.</summary>
+    public static IReadOnlyList<string> AllowedEngines(string op) =>
+        EnginesByOp.TryGetValue(op ?? "", out var engines) ? engines : NoEngines;
+
+    /// <summary>Входит ли значение engine в белый список операции.</summary>
+    public static bool IsEngineAllowed(string op, string engine) => AllowedEngines(op).Contains(engine);
 
     private static IReadOnlySet<string> Set(params string[] keys) =>
         new HashSet<string>(keys, StringComparer.Ordinal);

@@ -201,6 +201,77 @@ public class UpstreamSelectorGatewayTests
         kit.Selector.RewriteModel(route, "deepseek-v4-pro").Should().Be("claude-opus-5-5");
     }
 
+    // ---- суффикс окна «[1m]» в id модели (дефект 434c0582) ----
+
+    // Провайдер как minimax в конфиге: каталог и слоты записаны с суффиксом окна.
+    private static UpstreamSelector SelectorWithWindowSuffixProvider(GatewayTestKit kit)
+    {
+        var dict = new Dictionary<string, string?>
+        {
+            ["LlmProviders:minimax:DisplayName"] = "MiniMax",
+            ["LlmProviders:minimax:AnthropicBaseUrl"] = "https://minimax.test/anthropic",
+            ["LlmProviders:minimax:ApiKey"] = "mmx-key",
+            ["LlmProviders:minimax:Models:0:Id"] = "MiniMax-M4[1m]",
+            ["LlmProviders:minimax:Models:1:Id"] = "MiniMax-M3.1-Flash[1m]",
+            ["LlmProviders:minimax:SmallModel"] = "MiniMax-M3.1-Flash[1m]",
+            ["LlmProviders:minimax:MediumModel"] = "MiniMax-M3.1-Flash[1m]",
+        };
+        var cfg = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(dict).Build();
+        return new UpstreamSelector(kit.Pool, new LlmProviderRegistry(cfg), kit.Options);
+    }
+
+    [Fact]
+    public void Модель_ПровайдерССуффиксомОкна_УходитАпстримуБезСуффикса()
+    {
+        using var kit = new GatewayTestKit(("st", "tok-st", null));
+        var selector = SelectorWithWindowSuffixProvider(kit);
+
+        var route = selector.SelectRoute("MiniMax-M4[1m]").Route!;
+        route.Kind.Should().Be(GatewayUpstreamKind.Provider);
+        route.Model.Should().Be("MiniMax-M4[1m]", "маршрут хранит конфигурационный id для CLI");
+
+        selector.RewriteModel(route, "claude-opus-5-5").Should().Be("MiniMax-M4");
+        selector.RewriteModel(route, null).Should().Be("MiniMax-M4");
+        // Запись каталога по умолчанию — тоже без суффикса.
+        selector.RewriteModel(route with { Model = "" }, "claude-opus-5-5").Should().Be("MiniMax-M4");
+    }
+
+    [Fact]
+    public void Модель_СлотыHaikuSonnet_ТожеБезСуффиксаОкна()
+    {
+        using var kit = new GatewayTestKit(("st", "tok-st", null));
+        var selector = SelectorWithWindowSuffixProvider(kit);
+        var route = selector.SelectRoute("MiniMax-M4[1m]").Route!;
+
+        selector.RewriteModel(route, "claude-haiku-4-5-20251001").Should().Be("MiniMax-M3.1-Flash");
+        selector.RewriteModel(route, "claude-sonnet-5-5").Should().Be("MiniMax-M3.1-Flash");
+    }
+
+    [Fact]
+    public void Модель_ЯвныйЗапросБезСуффикса_НеМеняется()
+    {
+        using var kit = new GatewayTestKit(("st", "tok-st", null));
+        var minimax = SelectorWithWindowSuffixProvider(kit);
+        var route = minimax.SelectRoute("MiniMax-M4[1m]").Route!;
+
+        minimax.RewriteModel(route, "MiniMax-M4").Should().Be("MiniMax-M4");
+        // Сторонний провайдер без суффикса — прежнее поведение не меняется.
+        var deepseek = kit.Selector.SelectRoute("deepseek-v4-pro").Route!;
+        kit.Selector.RewriteModel(deepseek, "deepseek-v4-flash").Should().Be("deepseek-v4-flash");
+    }
+
+    [Fact]
+    public void Модель_Подписка_СуффиксОкнаНеТрогается()
+    {
+        using var kit = new GatewayTestKit(("st", "tok-st", null));
+        var route = new GatewayRoute(GatewayUpstreamKind.Subscription, "claude-opus-5-5[1m]", SubscriptionKey: "st");
+
+        kit.Selector.RewriteModel(route, null).Should().Be("claude-opus-5-5[1m]");
+        kit.Selector.RewriteModel(route, "claude-opus-5-5[1m]").Should().Be("claude-opus-5-5[1m]");
+        kit.Selector.RewriteModel(route, "claude-haiku-4-5-20251001").Should().Be("claude-haiku-4-5-20251001");
+    }
+
     // ---- выключенный провайдер с префиксом claude- ----
 
     private static UpstreamSelector SelectorWithGhost(GatewayTestKit kit, string? apiKey)

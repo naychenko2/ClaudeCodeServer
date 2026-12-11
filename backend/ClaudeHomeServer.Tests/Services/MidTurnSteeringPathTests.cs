@@ -1597,7 +1597,7 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
         var resultA = await _sut.SendMessageAndWaitAsync(sessionA.Id, AgentSteerText, TimeSpan.Zero,
             agentDepth: 1, senderPersonaId: senderA.Id, senderOrigin: Ag4Origin,
             senderChatName: Ag4ChatName, mode: DeliveryMode.Steer, senderUserId: TestUserId,
-            allowTaskExecutorAutoSteer: true);
+            allowFencedSteer: true);
         resultA.Should().BeOfType<SendAndWaitResult.Steered>("fenced auto-ход принял уточнение");
         fencedA.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()), Times.Once);
         AssertTrySteerNever(adapterA);
@@ -1656,7 +1656,7 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
         var resultB = await _sut.SendMessageAndWaitAsync(sessionB.Id, AgentSteerText, TimeSpan.Zero,
             agentDepth: 1, senderPersonaId: senderB.Id, senderOrigin: Ag4Origin,
             senderChatName: Ag4ChatName, mode: DeliveryMode.Steer, senderUserId: TestUserId,
-            allowTaskExecutorAutoSteer: true);
+            allowFencedSteer: true);
         resultB.Should().BeOfType<SendAndWaitResult.Steered>();
         var placedB = _sut.GetPending(sessionB.Id).Should().ContainSingle().Subject;
         placedB.Kind.Should().Be(PendingKind.AgentSteerRestore);
@@ -1715,6 +1715,62 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
         SetProcess(entry, adapter.Object);
         var sender = MkPersona("отправитель-" + suffix, null, session.ProjectId!);
         return (session, entry, adapter, fenced, sender);
+    }
+
+    // ─── B2. Пути 3 и 4: fenced-steer в ход без ожидателя ───────────────────────────────
+
+    // B2: актор идущего хода — та же точка, что у реальной подачи (SessionManager.NoteTurnActor).
+    private void NoteTurnActorOn(SessionEntry entry, string? actor, bool fromHuman) =>
+        typeof(SessionManager).GetMethod("NoteTurnActor", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(_sut, [entry, actor, fromHuman]);
+
+    // Путь 3: ход исполнителя после доставки из очереди (без ожидателя и без человеческого
+    // актора). Уточнение входит в тот же ход, атрибуция приёма — лицом персоны-отправителя.
+    [Fact]
+    public async Task B2_FencedSteer_DrainedTurn_SteeredWithPersonaAttribution()
+    {
+        var (session, entry, adapter, fenced, sender) = await MkFencedAgentChatAsync("b2-drained");
+        entry.ActiveTaskExecutorAutoTurn.Should().BeFalse("drain-ход не первичный auto-ход исполнителя");
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, AgentSteerText, TimeSpan.Zero,
+            agentDepth: 1, senderPersonaId: sender.Id, mode: DeliveryMode.Steer,
+            senderUserId: TestUserId, allowFencedSteer: true);
+
+        result.Should().BeOfType<SendAndWaitResult.Steered>("ход без актора принимает доверенное уточнение");
+        fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()),
+            Times.Once);
+        AssertTrySteerNever(adapter);
+        _sut.GetPending(session.Id).Should().BeEmpty();
+        adapter.Verify(a => a.Interrupt(), Times.Never);
+        ((object?)GetTurnWaiter(entry)).Should().BeNull();
+        UserMessagesInHistory(entry).Should().Be(1);
+        Sent<UserMessageMessage>().Should().ContainSingle("live-баллон с подписью персоны-отправителя")
+            .Which.SenderPersonaId.Should().Be(sender.Id);
+    }
+
+    // Путь 4 с чужим актором: агент не вписывается в ход участника — очередь без прерывания,
+    // fence не зовётся, история и live не трогаются.
+    [Fact]
+    public async Task B2_FencedSteer_HumanTurnForeignActor_QueuedWithoutInterrupt()
+    {
+        var (session, entry, adapter, fenced, sender) = await MkFencedAgentChatAsync("b2-human-foreign");
+        NoteTurnActorOn(entry, TestUserId, fromHuman: true);
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, AgentSteerText, TimeSpan.Zero,
+            agentDepth: 1, senderPersonaId: sender.Id, mode: DeliveryMode.Steer,
+            senderUserId: "чужой-актор", allowFencedSteer: true);
+
+        result.Should().BeOfType<SendAndWaitResult.Queued>("чужой актор в чужой ход не вписывается");
+        fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()),
+            Times.Never);
+        AssertTrySteerNever(adapter);
+        var pending = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        pending.Kind.Should().Be(PendingKind.Agent);
+        pending.SenderPersonaId.Should().Be(sender.Id, "атрибуция очереди не потеряна");
+        adapter.Verify(a => a.Interrupt(), Times.Never, "очередь steer'а ход не рвёт");
+        ((object?)GetTurnWaiter(entry)).Should().BeNull();
+        UserMessagesInHistory(entry).Should().Be(0);
+        Sent<UserMessageMessage>().Should().BeEmpty();
     }
 
     // Подписка на шину того же контейнера, что резолвит фасад (образец — HumanMessageAcceptedTests):

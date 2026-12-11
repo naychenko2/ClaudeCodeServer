@@ -473,7 +473,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     private ILlmSessionAdapter? SteeringAdapterFor(SessionEntry entry, SteerSource source,
         bool auto, bool systemDirective, string? senderPersonaId, int agentDepth,
         IReadOnlyList<string> attachedPaths, SessionStatus statusSnapshot, bool loopActive,
-        ILlmSessionAdapter? process, bool fencedAutoTurn = false)
+        ILlmSessionAdapter? process, bool fencedSteer = false, string? senderUserId = null)
     {
         if (auto || systemDirective) return null;
         if (attachedPaths.Count != 0) return null;
@@ -494,15 +494,20 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // явный deliver=steer). Здесь — только форма подачи: доверенное агентское сообщение
             // несёт имена отправителя (personaId или глубину); подача без них (директива,
             // будильник) — не доверенный агент, она не стирит. Живой ожидатель обязателен:
-            // результат держит ЕГО result, нового ожидателя стир не создаёт. Без ожидателя
-            // (Working-ход человека) агентское уточнение в его stdin не идёт — прежняя очередь.
+            // результат держит ЕГО result, нового ожидателя стир не создаёт.
             if (senderPersonaId is null && agentDepth == 0) return null;
-            // R1-3: исключение ровно одно — доказанный auto-ход исполнителя: ожидателя у него
-            // нет по построению, а привязку к нужному ходу даёт fenced-шов (номер хода) вместо
-            // ожидателя. Допуск открывает только fenced-адаптер: нет его — прежняя очередь.
-            if (entry.TurnWaiter is null
-                && !(fencedAutoTurn && process is ITurnFencedSteeringAdapter))
-                return null;
+            // R1-3 + B2: у хода БЕЗ ожидателя привязку к ходу даёт только fenced-шов (номер
+            // хода), и он же — единственный допуск. Открыты три пути без ожидателя: первый
+            // auto-ход исполнителя (R1-3), ход исполнителя после доставки из очереди и обычный
+            // интерактивный ход человека (B2). Нет fenced-адаптера — прежняя очередь.
+            if (entry.TurnWaiter is null)
+            {
+                if (!(fencedSteer && process is ITurnFencedSteeringAdapter)) return null;
+                // B2: ожидателя, который сам по себе исключал бы чужой ход, нет — право писать
+                // в идущий ход проверяет гейт актора. Ход с человеческим актором дополняет
+                // только его автор или владелец чата, auto/drained-ход — любой доверенный агент.
+                if (!TurnActorAllowsSteer(entry, senderUserId)) return null;
+            }
         }
         if (loopActive) return null;
         if (HasPending(entry)) return null;
@@ -515,6 +520,20 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         if (entry.Info.Participants is { Count: > 1 }) return null;
         if (_voice.ShouldRunLocalVoice(entry, auto: false, systemDirective: false, attachedPaths)) return null;
         return process;
+    }
+
+    // B2: гейт актора для уточнения хода БЕЗ ожидателя. Ожидатель awaited-хода был сам по
+    // себе привязкой «чья это реплика»; у auto/drained-хода и интерактивного хода человека
+    // ожидателя нет, и без этой проверки агент участника B вписался бы в ход участника A.
+    // Допуск: у хода нет человеческого актора (GetTurnActor == null — auto-ход исполнителя,
+    // ход после доставки из очереди), ИЛИ отправитель — автор идущего хода либо владелец чата
+    // (тот же IsOwnerOrTurnAuthor, что у DenyTurnAuthor: неизвестный актор автором не считается,
+    // fail-closed). Владельца не резолвим — отказ: проверить право нечем.
+    private bool TurnActorAllowsSteer(SessionEntry entry, string? senderUserId)
+    {
+        var tenant = _store.ResolveOwnerId(entry.Info);
+        if (tenant is not null && _store.GetTurnActor(entry.Info.Id, tenant) is null) return true;
+        return senderUserId is not null && _store.IsOwnerOrTurnAuthor(entry.Info.Id, senderUserId);
     }
 
     // W2-INTAKE: полный child-route вердикт, который SendDirectAsync применяет перед стартом
@@ -1252,17 +1271,16 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // конца ВСЕГО цикла (гейт разбора очереди по WorkLoop), в штабе — штатного конца хода
     // координатора. Таймаут НЕ отменяет ход: вызывающий получает Running и позже читает
     // результат через историю (chats_history).
-    // allowTaskExecutorAutoSteer (R1-2): вердикт флага цели по mid-turn-steering, посчитанный
-    // единственным резолвером (SessionMessagingService) и переданный заранее. В этом шаге ядро
-    // его ещё не читает — auto-допуск исполнителя появится с fenced-адаптером R1-3, поведение
-    // не меняется. Параметр доезжает сейчас, чтобы R1-3 не менял сигнатуру всей цепочки
-    // (тот же приём, что у allowMidTurnSteering в хабе, W1-FLAG).
+    // allowFencedSteer (R1-2): вердикт флага цели по mid-turn-steering, посчитанный единственным
+    // резолвером (SessionMessagingService) и переданный заранее. Разрешает fenced-допуск в ход
+    // без ожидателя (auto-ход исполнителя, ход после доставки из очереди, интерактивный ход
+    // человека); сама привязка к ходу — по номеру SubmittedTurnSeq, право — по гейту актора.
     public async Task<SendAndWaitResult> SendMessageAndWaitAsync(string sessionId, string text,
         TimeSpan timeout, int agentDepth = 0, string? senderPersonaId = null,
         string? senderOrigin = null, string? senderChatName = null,
         DeliveryMode mode = DeliveryMode.Preempt,
         bool systemDirective = false, string? senderUserId = null,
-        bool allowTaskExecutorAutoSteer = false)
+        bool allowFencedSteer = false)
     {
         if (!_sessions.TryGetValue(sessionId, out var entry))
             throw new InvalidOperationException("Сессия не найдена");
@@ -1319,33 +1337,35 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // права начинать. Отказ здесь — прежняя очередь ниже (mode==Steer не рвёт,
             // см. блок Interrupt): тот же смысл, что у человеческой ветки, где свой отказ
             // доезает до штатного RefuseTurnAsync в drain.
-            // R1-3: fenced-допуск — только доказанный auto-ход исполнителя. Признаки обязательны
-            // все одновременно: Working, per-turn маркер auto-хода (R1-2), разрешение флага цели
-            // и fenced-адаптер. Ожидателя у такого хода нет, поэтому старый предикат его не
-            // пускает: расслабление действует ровно на этот случай и ровно через fence, где
-            // номер хода — единственная привязка вместо ожидателя.
-            // R1-3 (доработка ревью 76bf9684): снимок адаптера и его номера хода — ДО проверки
-            // маркера, которую номер страхует, и до всякого await. Позднее чтение
-            // entry.Process.SubmittedTurnSeq после SteeringRefusalAsync могло увидеть уже
-            // СЛЕДУЮЩИЙ ход B на том же адаптере: маркер A ещё пропускал допуск, а fence получал
-            // номер B и принимал запись в B (человеческий ход) — привязки к A не оставалось.
-            // Поэтому номер снимается первым, а тот же экземпляр адаптера уходит и в fence, и в
-            // запись (SteeringAdapterFor получает его снимком, а не перечитывает entry.Process).
+            // R1-3 + B2: fenced-допуск — ход БЕЗ ожидателя. Признаки обязательны все
+            // одновременно: Working, отсутствие ожидателя, разрешение флага цели и fenced-адаптер.
+            // Ожидателя у такого хода нет, поэтому старый предикат его не пускает: расслабление
+            // действует ровно на эти пути и ровно через fence, где номер хода — единственная
+            // привязка вместо ожидателя, а право писать в ход проверяет гейт актора
+            // (TurnActorAllowsSteer). Awaited-ход (ожидатель есть) идёт прежним путём без fence.
+            // R1-3 (доработка ревью 76bf9684): снимок адаптера и его номера хода — ДО всякого
+            // await. Позднее чтение entry.Process.SubmittedTurnSeq после SteeringRefusalAsync
+            // могло увидеть уже СЛЕДУЮЩИЙ ход B на том же адаптере: проверка A ещё пропускала
+            // допуск, а fence получал номер B и принимал запись в B (человеческий ход) —
+            // привязки к A не оставалось. Поэтому номер снимается первым, а тот же экземпляр
+            // адаптера уходит и в fence, и в запись (SteeringAdapterFor получает его снимком,
+            // а не перечитывает entry.Process).
             var processSnapshot = entry.Process;
             var fencedTurnSeq = processSnapshot?.SubmittedTurnSeq;
-            var fencedAutoTurn = mode == DeliveryMode.Steer && allowTaskExecutorAutoSteer
-                && entry.ActiveTaskExecutorAutoTurn && status is SessionStatus.Working
+            var fencedSteer = mode == DeliveryMode.Steer && allowFencedSteer
+                && status is SessionStatus.Working && entry.TurnWaiter is null
                 && processSnapshot is ITurnFencedSteeringAdapter;
             if (mode == DeliveryMode.Steer
                 && SteeringAdapterFor(entry, SteerSource.Agent, auto: false, systemDirective,
                     senderPersonaId, agentDepth, [], status,
                     loopActive: entry.Info.WorkLoop is not null,
-                    process: processSnapshot, fencedAutoTurn: fencedAutoTurn) is { } steerAdapter
+                    process: processSnapshot, fencedSteer: fencedSteer,
+                    senderUserId: senderUserId) is { } steerAdapter
                 && await SteeringRefusalAsync(sessionId, entry, senderUserId) is null
                 && await TrySteerIntakeAsync(sessionId, entry, SteerSource.Agent, steerAdapter, text,
                     [], senderPersonaId, senderOrigin, senderChatName, staffNote: null, senderUserId,
                     agentDepth, senderConnectionId: null,
-                    fencedExpectedTurnSeq: fencedAutoTurn ? fencedTurnSeq : null))
+                    fencedExpectedTurnSeq: fencedSteer ? fencedTurnSeq : null))
             {
                 // Блок явный: у if с многострочным условием одно предложение тела — любая
                 // вставленная позже строка сделала бы return безусловным (проверено на

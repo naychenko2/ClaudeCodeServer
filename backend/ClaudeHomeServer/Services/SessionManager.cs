@@ -1253,9 +1253,9 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         string? senderOrigin = null, string? senderChatName = null,
         DeliveryMode mode = DeliveryMode.Preempt,
         bool systemDirective = false, string? senderUserId = null,
-        bool allowTaskExecutorAutoSteer = false)
+        bool allowFencedSteer = false)
         => _intake.SendMessageAndWaitAsync(sessionId, text, timeout, agentDepth, senderPersonaId,
-            senderOrigin, senderChatName, mode, systemDirective, senderUserId, allowTaskExecutorAutoSteer);
+            senderOrigin, senderChatName, mode, systemDirective, senderUserId, allowFencedSteer);
 
 
 

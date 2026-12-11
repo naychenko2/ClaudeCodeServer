@@ -787,7 +787,7 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
 
         var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
             agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId,
-            allowTaskExecutorAutoSteer: true);
+            allowFencedSteer: true);
 
         result.Should().BeOfType<SendAndWaitResult.Steered>("auto-ход исполнителя принял уточнение");
         fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()),
@@ -810,7 +810,7 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
 
         var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
             agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId,
-            allowTaskExecutorAutoSteer: false);
+            allowFencedSteer: false);
 
         result.Should().BeOfType<SendAndWaitResult.Queued>("флаг цели выключен — прежняя очередь");
         fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()),
@@ -832,7 +832,7 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
 
         var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
             agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId,
-            allowTaskExecutorAutoSteer: true);
+            allowFencedSteer: true);
 
         result.Should().BeOfType<SendAndWaitResult.Queued>("без fence — Unsupported, прежняя очередь");
         AssertTrySteerNever(adapter); // счётчик старого двухаргументного пути равен 0
@@ -841,16 +841,16 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
         adapter.Verify(a => a.Interrupt(), Times.Never);
     }
 
-    // ─── R1-4. Матрица недопусков auto-steer: один сломанный гейт — прежняя очередь ─────
-    // Допуск R1-3 открыт ровно на доказанный auto-ход исполнителя: Working + per-turn маркер
-    // (R1-2) + разрешение флага цели + fenced-адаптер. Ломается ровно один признак — уточнение
-    // идёт прежней очередью: ровно одна Agent-запись, ни fenced-, ни старый двухаргументный
-    // метод не зовутся, Interrupt нет, ожидатель не заводится, нового хода нет.
+    // ─── R1-4 + B2. Матрица недопусков fenced-steer: один сломанный гейт — прежняя очередь ─
+    // Допуск (B2 обобщил R1-3) открыт на Working-ход БЕЗ ожидателя: разрешение флага цели,
+    // fenced-адаптер и пройденный гейт актора. Ломается ровно один признак — уточнение идёт
+    // прежней очередью: ровно одна Agent-запись, ни fenced-, ни старый двухаргументный метод
+    // не зовутся, Interrupt нет, ожидатель не заводится, нового хода нет.
     // AllowAll — положительный контроль: без него «все отказы» значили бы «допуск не работает».
     public enum AutoSteerGate
     {
         AllowAll, Waiting, WorkLoop, TeamImplement, Group, Voice, Pending, QueueFrozen,
-        Compaction, Zone, ChildRoute, NoProcess, FlagOff, MarkerOff, NoTrustedSender,
+        Compaction, Zone, ChildRoute, NoProcess, FlagOff, ActorForeign, NoTrustedSender,
         SystemDirective, ModeQueue,
     }
 
@@ -868,7 +868,7 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
     [InlineData(AutoSteerGate.ChildRoute)]
     [InlineData(AutoSteerGate.NoProcess)]
     [InlineData(AutoSteerGate.FlagOff)]
-    [InlineData(AutoSteerGate.MarkerOff)]
+    [InlineData(AutoSteerGate.ActorForeign)]
     [InlineData(AutoSteerGate.NoTrustedSender)]
     [InlineData(AutoSteerGate.SystemDirective)]
     [InlineData(AutoSteerGate.ModeQueue)]
@@ -880,6 +880,7 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
         var mode = DeliveryMode.Steer;
         var systemDirective = false;
         var agentDepth = 1;
+        var senderUserId = TestUserId;
 
         switch (gate)
         {
@@ -921,8 +922,11 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
             case AutoSteerGate.FlagOff:
                 allow = false;
                 break;
-            case AutoSteerGate.MarkerOff:
-                entry.ActiveTaskExecutorAutoTurn = false;
+            case AutoSteerGate.ActorForeign:
+                // У хода есть человеческий актор (владелец), а пишет чужой агент: не автор хода
+                // и не владелец — гейт актора закрыт (B2).
+                NoteTurnActorOn(entry, TestUserId, fromHuman: true);
+                senderUserId = "чужой-актор";
                 break;
             case AutoSteerGate.NoTrustedSender:
                 // Ни персоны, ни глубины — подача не доверенный агент, допуск закрыт формой.
@@ -942,7 +946,7 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
 
         var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
             agentDepth: agentDepth, mode: mode, systemDirective: systemDirective,
-            senderUserId: TestUserId, allowTaskExecutorAutoSteer: allow);
+            senderUserId: senderUserId, allowFencedSteer: allow);
 
         if (gate == AutoSteerGate.AllowAll)
         {
@@ -990,7 +994,7 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
 
         var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
             agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId,
-            allowTaskExecutorAutoSteer: true);
+            allowFencedSteer: true);
 
         result.Should().BeOfType<SendAndWaitResult.Queued>($"исход {decline} — прежняя очередь");
         fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()), Times.Once);
@@ -1016,7 +1020,7 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
         SendAndWaitResult? result = null;
         var act = async () => result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText,
             TimeSpan.Zero, agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId,
-            allowTaskExecutorAutoSteer: true);
+            allowFencedSteer: true);
         await act.Should().NotThrowAsync("исключение адаптера наружу не уходит");
 
         result.Should().BeOfType<SendAndWaitResult.Queued>();
@@ -1055,7 +1059,7 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
 
         var steerLost = _sut.SendMessageAndWaitAsync(sessionLost.Id, SteerText, TimeSpan.Zero,
             agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId,
-            allowTaskExecutorAutoSteer: true);
+            allowFencedSteer: true);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         resultArrived.TrySetResult(true); // result хода прошёл до записи
         release.TrySetResult(true);
@@ -1092,7 +1096,7 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
 
         var steerWon = _sut.SendMessageAndWaitAsync(sessionWon.Id, SteerText, TimeSpan.Zero,
             agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId,
-            allowTaskExecutorAutoSteer: true);
+            allowFencedSteer: true);
         await enteredWon.Task.WaitAsync(TimeSpan.FromSeconds(5));
         releaseWon.TrySetResult(true);
 
@@ -1138,7 +1142,7 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
 
         var steer = _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
             agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId,
-            allowTaskExecutorAutoSteer: true);
+            allowFencedSteer: true);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         expectedSeen.Should().Be(7L, "в fence ушёл снимок номера идущего хода A");
         adapter.SetupGet(a => a.SubmittedTurnSeq).Returns(8L); // B подан между снимком и записью
@@ -1203,7 +1207,7 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
 
         var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
             agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId,
-            allowTaskExecutorAutoSteer: true);
+            allowFencedSteer: true);
 
         result.Should().BeOfType<SendAndWaitResult.Queued>(
             "переход A→B до сильной привязки устаревшего номера — прежняя очередь");
@@ -1221,6 +1225,186 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
             It.IsAny<int>(), It.IsAny<bool>()), Times.Never,
             "нового хода нет — внешний result задачи остаётся один");
         ((object?)GetTurnWaiter(entry)).Should().BeNull("нового ожидателя нет");
+    }
+
+    // ─── B2. Fenced-steer в ход без ожидателя: пути 3, 4 и гейт актора ──────────────────
+    // Путь 3 — ход исполнителя после доставки из очереди: маркера auto-хода нет, человеческого
+    // актора у хода нет (GetTurnActor == null). Путь 4 — интерактивный ход человека: ожидателя
+    // нет, актор есть, поэтому допуск даёт ТОЛЬКО гейт актора (автор хода или владелец чата).
+    // Во всех случаях привязка к ходу — fence по номеру, снятому ДО первого await.
+
+    // B2: актор идущего хода — та же точка, что у реальной подачи (SessionManager.NoteTurnActor),
+    // рефлексией фасада: гейт актора читает реестр стора, а не тестовые поля.
+    private void NoteTurnActorOn(SessionEntry entry, string? actor, bool fromHuman) =>
+        typeof(SessionManager).GetMethod("NoteTurnActor", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(_sut, [entry, actor, fromHuman]);
+
+    // Путь 3: ход после доставки из очереди — auto-маркер не взведён, актора-человека нет.
+    // Отправитель при этом не владелец: допуск даёт ровно ветка «у хода нет человеческого актора».
+    [Fact]
+    public async Task B2_FencedSteer_DrainedTurnWithoutHumanActor_Steered()
+    {
+        var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync("b2-drained");
+        entry.ActiveTaskExecutorAutoTurn.Should().BeFalse("ход после drain — не первичный auto-ход");
+        long? seenSeq = null;
+        fenced.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()))
+            .Callback<string, string, long>((_, _, seq) => seenSeq = seq)
+            .ReturnsAsync(SteerOutcome.Accepted);
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
+            agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: "актор-отправителя",
+            allowFencedSteer: true);
+
+        result.Should().BeOfType<SendAndWaitResult.Steered>("у хода нет актора — доверенный агент вправе");
+        seenSeq.Should().Be(7L, "fence получил снимок номера идущего хода");
+        fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()),
+            Times.Once);
+        AssertTrySteerNever(adapter);
+        _sut.GetPending(session.Id).Should().BeEmpty("принятое уточнение в очередь не встаёт");
+        adapter.Verify(a => a.Interrupt(), Times.Never, "steer не рвёт рабочий ход");
+        ((object?)GetTurnWaiter(entry)).Should().BeNull("ожидателя у drained-хода нет и не появилось");
+        UserMessagesInHistory(entry).Should().Be(1);
+        Sent<UserMessageMessage>().Should().ContainSingle();
+    }
+
+    // Путь 4, владелец: интерактивный ход человека, пишет агент от лица владельца чата.
+    [Fact]
+    public async Task B2_FencedSteer_HumanTurn_Owner_Steered()
+    {
+        var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync("b2-human-owner");
+        NoteTurnActorOn(entry, TestUserId, fromHuman: true);
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
+            agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId, allowFencedSteer: true);
+
+        result.Should().BeOfType<SendAndWaitResult.Steered>("владелец чата вправе дополнить его ход");
+        fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()),
+            Times.Once);
+        AssertTrySteerNever(adapter);
+        _sut.GetPending(session.Id).Should().BeEmpty();
+        adapter.Verify(a => a.Interrupt(), Times.Never);
+        ((object?)GetTurnWaiter(entry)).Should().BeNull();
+        UserMessagesInHistory(entry).Should().Be(1);
+    }
+
+    // Путь 4, автор хода: актор отправителя равен актору идущего хода (IsOwnerOrTurnAuthor).
+    [Fact]
+    public async Task B2_FencedSteer_HumanTurn_TurnAuthor_Steered()
+    {
+        var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync("b2-human-author");
+        NoteTurnActorOn(entry, "автор-хода", fromHuman: true);
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
+            agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: "автор-хода", allowFencedSteer: true);
+
+        result.Should().BeOfType<SendAndWaitResult.Steered>("автор идущего хода вправе его дополнить");
+        fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()),
+            Times.Once);
+        _sut.GetPending(session.Id).Should().BeEmpty();
+    }
+
+    // Путь 4 с ЧУЖИМ актором: агент участника B не вписывается в ход участника A. Это гейт
+    // актора: ни актор отправителя не равен актору хода, ни владелец он — прежняя очередь
+    // без прерывания, fence не зовётся.
+    [Fact]
+    public async Task B2_FencedSteer_HumanTurn_ForeignActor_Queued()
+    {
+        var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync("b2-human-foreign");
+        NoteTurnActorOn(entry, TestUserId, fromHuman: true);
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
+            agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: "чужой-актор", allowFencedSteer: true);
+
+        result.Should().BeOfType<SendAndWaitResult.Queued>("чужой актор в ход участника не вписывается");
+        fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()),
+            Times.Never, "гейт актора закрыт — fence не зовётся");
+        AssertTrySteerNever(adapter);
+        _sut.GetPending(session.Id).Should().ContainSingle(p => p.Kind == PendingKind.Agent,
+            "ровно одна Agent-запись");
+        adapter.Verify(a => a.Interrupt(), Times.Never, "очередь steer'а ход не рвёт");
+        ((object?)GetTurnWaiter(entry)).Should().BeNull();
+        UserMessagesInHistory(entry).Should().Be(0, "историю пишет только принятое уточнение");
+        Sent<UserMessageMessage>().Should().BeEmpty("live-баллона на пути очереди нет");
+    }
+
+    // Путь 5: Waiting — ход на карточке разрешения; уточнение в него не идёт, прежняя очередь.
+    [Fact]
+    public async Task B2_FencedSteer_Waiting_Queued()
+    {
+        var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync("b2-waiting");
+        session.Status = SessionStatus.Waiting;
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
+            agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId, allowFencedSteer: true);
+
+        result.Should().BeOfType<SendAndWaitResult.Queued>("Waiting — прежняя очередь");
+        fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()),
+            Times.Never);
+        _sut.GetPending(session.Id).Should().ContainSingle(p => p.Kind == PendingKind.Agent);
+        adapter.Verify(a => a.Interrupt(), Times.Never, "Steer не рвёт даже Waiting");
+    }
+
+    // Путь 6: цикл «до готово» — сообщение ждёт конца ВСЕГО цикла, уточнения нет.
+    [Fact]
+    public async Task B2_FencedSteer_WorkLoop_Queued()
+    {
+        var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync("b2-loop");
+        session.WorkLoop = new SessionWorkLoop();
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
+            agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId, allowFencedSteer: true);
+
+        result.Should().BeOfType<SendAndWaitResult.Queued>("цикл — прежняя очередь");
+        fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()),
+            Times.Never);
+        _sut.GetPending(session.Id).Should().ContainSingle(p => p.Kind == PendingKind.Agent);
+        adapter.Verify(a => a.Interrupt(), Times.Never);
+    }
+
+    // Конкурентность: ход кончился (или сменился следующим) между снимком SubmittedTurnSeq и
+    // записью в stdin — fence отказывает TurnEnded, сообщение уходит ровно одной записью в
+    // очередь, ответ queued. Мутация «снять номер после await» ломает expectedSeen: fence
+    // получил бы 8 и принял запись в чужой ход.
+    [Fact]
+    public async Task B2_FencedSteer_TurnEndedBeforeWrite_QueuedSinglePending()
+    {
+        var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync("b2-turn-ended");
+        var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        long? expectedSeen = null;
+        var written = new List<string>();
+        fenced.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()))
+            .Returns<string, string, long>(async (text, _, expected) =>
+            {
+                expectedSeen ??= expected;
+                entered.TrySetResult(true);
+                await release.Task;
+                if (expected != adapter.Object.SubmittedTurnSeq) return SteerOutcome.TurnEnded;
+                written.Add(text);
+                return SteerOutcome.Accepted;
+            });
+
+        var steer = _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
+            agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId, allowFencedSteer: true);
+        // Ждём входа именно в fenced-шов: без fence исход пришёл бы двухаргументным методом
+        // сразу, и ожидание входа зависло бы до таймаута — краснеть обязан assertion, не таймаут.
+        var firstToFinish = await Task.WhenAny(entered.Task, steer).WaitAsync(TimeSpan.FromSeconds(5));
+        firstToFinish.Should().BeSameAs(entered.Task,
+            "привязка к ходу — только fence: без него уточнение ушло бы в двухаргументный метод");
+        expectedSeen.Should().Be(7L, "в fence ушёл снимок номера идущего хода A, снятый до ожиданий");
+        adapter.SetupGet(a => a.SubmittedTurnSeq).Returns(8L); // следующий ход подан до записи
+        release.TrySetResult(true);
+
+        (await steer).Should().BeOfType<SendAndWaitResult.Queued>("ход кончился — прежняя очередь");
+        written.Should().BeEmpty("в чужой ход записи нет");
+        _sut.GetPending(session.Id).Should().ContainSingle(p => p.Kind == PendingKind.Agent,
+            "ровно одна запись в очереди, не больше одной последующей доставки");
+        UserMessagesInHistory(entry).Should().Be(0);
+        Sent<UserMessageMessage>().Should().BeEmpty();
+        fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()),
+            Times.Once);
+        adapter.Verify(a => a.Interrupt(), Times.Never);
+        ((object?)GetTurnWaiter(entry)).Should().BeNull();
     }
 
     // Шина события «человек ответил» того же контейнера, что резолвит фасад: для R1-4 нужен

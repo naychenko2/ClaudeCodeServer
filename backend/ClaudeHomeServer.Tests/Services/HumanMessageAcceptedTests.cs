@@ -344,7 +344,7 @@ public sealed class HumanMessageAcceptedTests : SessionManagerTestBase
 
         var result = await _sut.SendMessageAndWaitAsync(session.Id, "уточнение в auto-ход", TimeSpan.Zero,
             agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId,
-            allowTaskExecutorAutoSteer: true);
+            allowFencedSteer: true);
 
         result.Should().BeOfType<SendAndWaitResult.Steered>("допуск открыт — приём состоялся");
         fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()),

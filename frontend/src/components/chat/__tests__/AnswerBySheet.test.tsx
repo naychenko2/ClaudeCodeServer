@@ -75,6 +75,13 @@ vi.mock('../../../lib/models', () => ({
   modelFamily: () => null,
   // Из master: имя строки модели — из каталога (name), иначе подпись (label)
   modelRowLabel: (value: string, label: string, _description?: string, name?: string) => (name ?? '').trim() || label,
+  // Из R-МОБ-2-д: короткое имя кнопки композера и чипа «Чем» — из каталога,
+  // фолбэк modelLabel; без модели — «Модель»
+  modelNameFor: (value: string | null | undefined, models: { value: string; label: string; name?: string }[]) => {
+    if (!value) return 'Модель';
+    const m = models.find(x => x.value === value);
+    return m ? ((m.name ?? '').trim() || m.label) : value;
+  },
   versionHint: () => undefined,
 }));
 
@@ -289,7 +296,9 @@ describe('ДР-2: чип «Чем» строки контекста', () => {
     expect(answer).toBeTruthy();
     // «Где» — смысловая строка губы (ContextRowView), а не сосед чипа модели
     expect(q('[data-chip-where]')).toBeNull();
-    expect(q('[data-chip-answer-label]')?.textContent).toBe('gpt-5');
+    // R-МОБ-2-д: чип берёт имя из каталога (подпись «GPT-5»), как меню пикера, —
+    // не сырой id и не DisplayName
+    expect(q('[data-chip-answer-label]')?.textContent).toBe('GPT-5');
     // цель ряда ≥ 40 (primitives.md): высота чипа — 40px
     const h = Number(/(?:^|[^-])height:\s*([\d.]+)px/.exec(answer!.getAttribute('style') ?? '')?.[1] ?? 0);
     expect(h).toBeGreaterThanOrEqual(40);

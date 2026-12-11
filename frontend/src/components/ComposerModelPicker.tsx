@@ -1,6 +1,6 @@
 import { Sparkles, Gem, Brain, Feather, Lock, Zap, Cpu, Check } from 'lucide-react';
 import { useModels, modelProvider, providerLabel, providerCapsByKey, providerAvailable, modelLabel, useDefaultModelOption,
-  modelFamily, modelRowLabel, versionHint,
+  modelFamily, modelRowLabel, modelNameFor, versionHint,
   USAGE, type UsageKey } from '../lib/models';
 import { MODEL_CLASS_TITLE, type ModelClassKey } from '../lib/modelTiers';
 import { effortLabel } from '../lib/effort';
@@ -337,19 +337,14 @@ export function ComposerModelPicker({ value, onChange, started, isMobile, compac
   const frozen = !!started && (showFreezeNote ?? true);
 
   // Кнопка композера: короткое ИМЯ модели — из того же источника, что и строки меню
-  // (modelRowLabel: Name каталога, иначе эвристика по подписи/описанию). Подпись
-  // DisplayName у алиасов — «Роль (Провайдер)» («Сильная (GPT)»): раньше кнопка брала
-  // из неё провайдера («GPT») — репро R-МОБ-2; теперь — имя модели. Значок роли у
-  // алиаса сохраняется (решение Андрея 07.12). Тултип называет то же имя — с кнопкой
-  // не расходится.
+  // (modelNameFor: modelRowLabel по каталогу, фолбэк modelLabel). Подпись DisplayName
+  // у алиасов — «Роль (Провайдер)» («Сильная (GPT)»): раньше кнопка брала из неё
+  // провайдера («GPT») — репро R-МОБ-2; теперь — имя модели. Значок роли у алиаса
+  // сохраняется (решение Андрея 07.12). Тултип называет то же имя — с кнопкой не
+  // расходится. Тот же помощник у мобильного чипа «Чем» (R-МОБ-2-д, d0274363).
   const currentLabel = current ? modelLabel(current) : '';
   const currentAlias = current ? parseModelAlias(currentLabel) : null;
-  const currentModel = current ? models.find(m => m.value === current) : undefined;
-  const modelName = current
-    ? (currentModel
-        ? modelRowLabel(currentModel.value, currentModel.label, currentModel.description, currentModel.name)
-        : currentLabel)
-    : 'Модель';
+  const modelName = modelNameFor(current, models);
 
   return (
     <ComposerMenu

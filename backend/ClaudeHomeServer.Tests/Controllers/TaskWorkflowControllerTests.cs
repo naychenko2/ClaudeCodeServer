@@ -787,6 +787,35 @@ public class TaskWorkflowControllerTests : IClassFixture<TaskWorkflowControllerT
         wf.Stages.Single(s => s.Id == "plan").Show.Should().BeTrue("Show=false не наследуется при Approval=true");
     }
 
+    // Доработка F-A2-back (ревью 1a21a3bc): прямой путь отклоняет частичный show:false на
+    // этапе с Approval=true из шаблона — 400, маршрут не записан. В запросе НЕТ поля approval:
+    // противоречие возникает из значения шаблона (итоговая пара после наложения), замок S-AP
+    // (явная пара show:false+approval:true) сюда не относится.
+    [Fact]
+    public async Task Confirm_ЧастичныйShowFalseПриApprovalИзШаблона_400_МаршрутНеЗаписан()
+    {
+        // Свой шаблон: plan требует согласования
+        var tpl = Templates.Save(new WorkflowTemplate
+        {
+            Name = "прямой-отказ-гейтов",
+            Stages =
+            [
+                new() { Role = TaskRoles.Interview, Show = true },
+                new() { Role = TaskRoles.Plan, Show = true, Approval = true },
+            ],
+        }, WorkflowTemplateScope.Global);
+
+        var epic = Epic();
+        var resp = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm", new
+        {
+            templateId = tpl.Id,
+            gates = new { plan = new { show = false } },
+        });
+        resp.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        Tasks.GetById(epic.Id)!.Workflow.Should().BeNull("отказ — до любой записи маршрута");
+    }
+
     // ─── подбор ────────────────────────────────────────────────────────────────────────
 
     [Fact]

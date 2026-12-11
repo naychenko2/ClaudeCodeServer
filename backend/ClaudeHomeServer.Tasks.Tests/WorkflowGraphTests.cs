@@ -529,13 +529,12 @@ public class WorkflowGraphTests
         StageGates.IsApprovalExplicit(route.Single(s => s.Id == "design")).Should().BeFalse("нет оверрайда — нет явного признака");
     }
 
-    // Доработка F-A2-back: валидируется ИТОГОВАЯ пара после наложения, а не только переданные
-    // поля. Частичный оверрайд (только Show=false) на этапе, требующем согласования
-    // (Approval=true шаблона — так выглядит новая версия шаблона после обновления),
-    // не запечатывает гейт: показ остаётся включённым. Та же форма — у наследуемого
-    // оверрайда после обновления шаблона (TaskWorkflowControllerTests).
+    // Доработка F-A2-back (ревью 1a21a3bc): прямой путь (явный оверрайд запроса подтверждения)
+    // отклоняет частичный Show=false на этапе с Approval=true шаблона — валидируется ИТОГОВАЯ
+    // пара после наложения, и прямо противоречивое требование отклоняется, а не подменяется
+    // (ручка отвечает 400, маршрут не записывается).
     [Fact]
-    public void ApplyGates_ЧастичныйОверрайдShowFalse_НаЭтапеСогласованиемИзШаблона_ПоказОстаетсяВключенным()
+    public void ApplyGates_ЧастичныйОверрайдShowFalse_НаЭтапеСогласованиемИзШаблона_ПрямойПуть_Отказ()
     {
         var template = GatesTemplate();
         template.Stages.Single(s => s.Role == TaskRoles.Plan).Approval = true;
@@ -544,7 +543,26 @@ public class WorkflowGraphTests
         WorkflowGraph.ApplyGates(route, new Dictionary<string, StageGateOverride>
         {
             ["plan"] = new(false, null),
-        }).Should().BeNull();
+        }).Should().NotBeNull("прямой путь отклоняет прямо противоречивое требование");
+
+        route.Single(s => s.Id == "plan").Approval.Should().BeTrue("оверрайд Approval не трогает — значение шаблона");
+    }
+
+    // Путь наследования (оверрайд, унаследованный с подтверждённого маршрута при обновлении
+    // шаблона): итоговая пара выравнивается — показ остаётся включённым (гейт согласования
+    // нельзя запечатать), ответ прежний успешный. Тот же сценарий на контроллере —
+    // TaskWorkflowControllerTests.Confirm_НаследованиеShowFalseПослеОбновленияШаблона.
+    [Fact]
+    public void ApplyGates_ЧастичныйОверрайдShowFalse_Наследование_ПоказОстаетсяВключенным()
+    {
+        var template = GatesTemplate();
+        template.Stages.Single(s => s.Role == TaskRoles.Plan).Approval = true;
+        var route = WorkflowGraph.Resolve(template, []);
+
+        WorkflowGraph.ApplyGates(route, new Dictionary<string, StageGateOverride>
+        {
+            ["plan"] = new(false, null),
+        }, WorkflowGraph.GateApplyMode.Inherited).Should().BeNull();
 
         route.Single(s => s.Id == "plan").Show.Should().BeTrue("Approval=true нельзя запечатать Show=false");
         route.Single(s => s.Id == "plan").Approval.Should().BeTrue("оверрайд Approval не трогает — значение шаблона");

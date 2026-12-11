@@ -150,7 +150,10 @@ public class TaskWorkflowController(
         Dictionary<string, StageGateOverride>? appliedGates = null;
         if (gates is not null)
         {
-            if (WorkflowGraph.ApplyGates(stages, gates) is { } gateError)
+            // Прямой путь (доработка F-A2-back): явный оверрайд запроса — прямо противоречивое
+            // требование (в том числе частичный show:false на этапе с Approval=true шаблона)
+            // отклоняется 400, маршрут не записывается.
+            if (WorkflowGraph.ApplyGates(stages, gates, WorkflowGraph.GateApplyMode.Direct) is { } gateError)
                 return BadRequest(new { error = gateError });
             appliedGates = gates.Count > 0 ? new Dictionary<string, StageGateOverride>(gates, StringComparer.Ordinal) : null;
         }
@@ -165,7 +168,10 @@ public class TaskWorkflowController(
             }
             if (inherited.Count > 0)
             {
-                if (WorkflowGraph.ApplyGates(stages, inherited) is { } gateError)
+                // Путь наследования (доработка F-A2-back): оверрайд, унаследованный с
+                // подтверждённого маршрута при обновлении шаблона, — итоговая пара выравнивается
+                // (Show=true), ответ прежний — 200.
+                if (WorkflowGraph.ApplyGates(stages, inherited, WorkflowGraph.GateApplyMode.Inherited) is { } gateError)
                     return BadRequest(new { error = gateError });
                 appliedGates = inherited;
             }

@@ -886,19 +886,6 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
         return (session, epic.Id);
     }
 
-    // Step-задача фичи штаба в настоящем TaskManager (Role=step, FeatureId, SourceSessionId).
-    // after — id предшественника (уровень графа `after`); null — уровень 1.
-    private TaskItem CreateStep(string projectId, string featureId, string sessionId,
-        string title, TaskItemStatus status = TaskItemStatus.Todo, string? after = null)
-    {
-        var task = _taskStore.Create(projectId, TestUserId, new CreateTaskRequest(
-            Title: title, Role: TaskRoles.Step, FeatureId: featureId,
-            SourceSessionId: sessionId, Status: status, CreatedByHuman: false));
-        var stored = _taskStore.GetById(task.Id)!;
-        if (after is not null) stored.Stage = new StageSnapshot { After = [after] };
-        return stored;
-    }
-
     // c2 (тест 1): AllClosed снимка — пустой план или все задачи отменены (удалены) → false.
     // Пустой набор уровней не подтверждает закрытие, даже если легаси-поля кричат «закрыто».
     [Fact]

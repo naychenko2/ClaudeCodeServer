@@ -40,11 +40,47 @@ public interface ILocalExecutorRoster
     LocalEngineSlots? SlotsFor(string ownerId, string? projectId);
 }
 
+// Итог сверки карточки сдачи (S2, TryRecoverCompletionReportAsync):
+// Restored — карточка на месте (записана сверкой или уже была), решение по реакции принято;
+// Duplicate — карточка и замок уже на месте (или замок заняла живая доставка) — ничего не
+// сделано; Suppressed — доклад законно подавлен (не делегирован, вынесен в корень, нет
+// целевого чата) — карточка не воскресает; Deferred — карточка на месте, реакция отложена
+// (пауза или ожидание решения человека — поставлена пометка отложенной реакции);
+// Skipped — не кандидат или запись не удалась — повтор на следующем тике.
+public enum CompletionRecoveryResult
+{
+    Restored,
+    Duplicate,
+    Suppressed,
+    Deferred,
+    Skipped,
+}
+
 // Карточка в ключевой чат фичи — та же доставка, что у карточек снятия паузы
 // (TaskExecutionService.DeliverKeyChatCardAsync). false — доставить не удалось.
 public interface IKeyChatCardSender
 {
     Task<bool> TrySendAsync(string sessionId, string text);
+
+    // S-DL: карточка результата этапа (interview/plan/design) в ключевой чат — идемпотентна
+    // по Id карточки (stage-result:{taskId}:v{N}): две доставки одного Done (событие + тик
+    // будильника фичи) дают одну карточку. Карточка пишется в историю БЕЗ пробуждения чата
+    // (автохода нет). Реализация — TaskExecutionService (PublishStageResultCoreAsync);
+    // дефолт — «не доставлено»: реализователи, не знающие о карточках этапа, их не публикуют,
+    // а сверка FeatureWatchService повторит попытку на следующем тике.
+    Task<bool> TryPublishStageResultAsync(string sessionId, TaskItem task) => Task.FromResult(false);
+
+    // S2: сверка карточки сдачи step/rework (зовёт FeatureWatchService на старте и на тике
+    // будильника — рядом со сверкой карточек этапа S-DL). Восстанавливает потерянную карточку
+    // доклада: предикат кандидата, резолвер адресата и причины гашения — те же, что у живого
+    // пути (TaskExecutionService.TryDeliverCompletionAsync); карточка пишется через
+    // AppendStoredOnceAsync с предикатом цикла сдачи, перед реакцией — CAS
+    // TryMarkCompletionDelivered. Реакция — только если фича не на паузе, эпик не ждёт
+    // решения человека, ревью не начато и в очереди адресата нет отложенной реакции.
+    // Дефолт — Skipped: реализователи, не знающие о сверке, ничего не восстанавливают,
+    // а сверка повторит попытку на следующем тике.
+    Task<CompletionRecoveryResult> TryRecoverCompletionReportAsync(TaskItem task)
+        => Task.FromResult(CompletionRecoveryResult.Skipped);
 }
 
 // Эскалация сторожа фичи (В2-W2, orchestrator-guard): публикация карточки FeatureStalled

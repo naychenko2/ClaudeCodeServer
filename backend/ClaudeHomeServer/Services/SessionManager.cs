@@ -411,8 +411,14 @@ public class SessionManager : IDisposable, ITeamNotifier, ISessionDirectory,
             services.GetService<FeatureStartStore>());
         // Включение и переключение режима «Командная реализация» (волна Ж): SetTeamImplementAsync
         // и SetTeamImplementAutoAsync. Owning-паттерн по тому же рецепту, что и _teamBudget.
+        // S-IVS: стартер интервью создаётся здесь же (owning-паттерн): DI-экземпляр
+        // FeatureInterviewStarter зависит от SessionManager, а этот конструктор — его
+        // потребитель, резолв из контейнера замкнул бы цикл. Состояния у стартера нет —
+        // второй экземпляр (DI, для FeatureStartContinuationService) эквивалентен.
         _teamEnable = new TeamEnableService(this, this, _teamHistory, _teamRunState, _teamState,
-            loggerFactory.CreateLogger<TeamEnableService>(), tasks);
+            loggerFactory.CreateLogger<TeamEnableService>(), tasks,
+            tasks is null ? null : new FeatureInterviewStarter(tasks, this,
+                loggerFactory.CreateLogger<FeatureInterviewStarter>()));
 
         // Переходный хук «пустая очередь при активном цикле — цикл продолжит директивой»:
         // ядро регистрирует факт, тело цикла живёт здесь до шага 2 (вынос TurnContinuation),
@@ -1751,9 +1757,9 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     public Task<Session?> SetTeamImplementAsync(string sessionId, bool enabled,
         bool autoWaves = true, string? coordinatorPersonaId = null, string? plannerPersonaId = null,
         IReadOnlyCollection<string>? executorPersonaIds = null, string? userId = null,
-        bool coordinatorNoCode = true)
+        bool coordinatorNoCode = true, WorkflowTemplate? routeTemplate = null)
         => _teamEnable.SetTeamImplementAsync(sessionId, enabled, autoWaves, coordinatorPersonaId,
-            plannerPersonaId, executorPersonaIds, userId, coordinatorNoCode);
+            plannerPersonaId, executorPersonaIds, userId, coordinatorNoCode, routeTemplate);
 
     // Причина, по которой режим включать нельзя — до единого хода интервью (B2 приёмки).
     // Тело переехало в TeamStateService (волна А): тонкая обёртка сохраняет публичную
@@ -1846,6 +1852,14 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     // (ветка Edit) вызывают её по тому же контракту.
     internal Task SupersedeCurrentPlanCardAsync(string sessionId, Session session, int nextVersion) =>
         _teamPlan.SupersedeCurrentPlanCardAsync(sessionId, session, nextVersion);
+
+    // P2-6: адаптер plan-задачи (TeamWaveService.TryAdaptPlanTaskAsync) публикует карточку
+    // плана тем же путём, что и план штаба — обёртка по образцу остальных (тело в
+    // TeamPlanService.PublishTeamPlanAsync): версия, файл плана, стадия Confirming и
+    // рассылка TeamPlanMessage — одна точка на оба источника плана.
+    internal Task PublishTeamPlanAsync(string sessionId, Session session, TeamImplementPlan plan,
+        bool fromHuman) =>
+        _teamPlan.PublishTeamPlanAsync(sessionId, session, plan, fromHuman);
 
     // Обработчики волны переехали в вертикаль (шаг 2г-4, волна 1): их держит
     // TeamCoordinator, а ядро отдаёт его одной ссылкой вместо четырёх публичных
@@ -2429,6 +2443,13 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
             t.Phase = TeamImplementPhase.Interview;
             t.InterviewRounds = 0;
             t.Replanning = false;
+            // P2-6 (доработка, пункт 1): состояние плана — признаку ТЕКУЩЕЙ итерации. Новая
+            // итерация начинается с чистой карточки: версия плана обнуляется — CAS адаптера
+            // (PlanVersion >= 1, TeamWaveService.cs:939) и гард идущей итерации
+            // (ApprovedPlanVersion > 0, TeamWaveService.cs:920) привязаны к итерации.
+            // PlanCardId НЕ сбрасываем (см. комментарий в ветке Idle TeamDecisionService).
+            t.PlanVersion = 0;
+            t.ApprovedPlanVersion = 0;
             t.FirstIterationOpened = true;
             // Э8-фикс (прод 2026-08-03): счёт вводных — под файловые пути плана, растёт
             // на каждой новой (см. IterationNumber).
@@ -2702,6 +2723,15 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
 
     bool ITeamRunState.RollbackSilentStallClaim(string sessionId) =>
         _teamRunState.RollbackSilentStallClaim(sessionId);
+
+    // P1-1 (дефект 5b72a084): резерв входа в планирование — рантайм-маркер
+    // SessionEntry.TeamPlanningClaimed под тем же локом состояния (образец — клеймо
+    // тишины выше; реализация в SessionStore, фасад делегирует).
+    bool ITeamRunState.TryClaimTeamPlanning(string sessionId) =>
+        _teamRunState.TryClaimTeamPlanning(sessionId);
+
+    bool ITeamRunState.RollbackTeamPlanningClaim(string sessionId) =>
+        _teamRunState.RollbackTeamPlanningClaim(sessionId);
 
     bool ITeamNotifier.IsSessionBusy(string sessionId)
     {

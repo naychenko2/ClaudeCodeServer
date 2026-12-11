@@ -9,7 +9,7 @@
 // составов и skipped строятся на id.
 
 import { normalizeStages } from '../../features/workflowTemplates/workflowGraphModel';
-import { isNonSkippable } from '../../features/workflowTemplates/workflowTemplateModel';
+import { GATES_ROLES, isNonSkippable } from '../../features/workflowTemplates/workflowTemplateModel';
 import type {
   ConfirmWorkflowBody, ConfirmationSource, RouteStage, WorkflowProposal, WorkflowStage,
   WorkflowTemplate, WorkflowTemplateEntry, WorkflowTemplateScope,
@@ -44,6 +44,10 @@ export interface ConfirmedRoute {
   proposedTemplateId?: string | null;
   needsHuman?: boolean | null;
   doubtReason?: string | null;
+  // Причины рекомендателя по optional-этапам (S-RC, разрез d605d245 §1.3): сервер несёт их
+  // из предложения (TaskWorkflowController.ConfirmedDto), экран показывает и после
+  // подтверждения. Нет поля или null — причин нет, строк нет.
+  stageReasons?: Record<string, string> | null;
 }
 
 // Съёмный ли этап: presence='optional' и роль съёмная. Несъёмные (step/merge/final) — без
@@ -90,15 +94,85 @@ export function initialRemovedIds(
 // Тело POST /api/tasks/{id}/workflow/confirm (B4b): skipped — только id снятых optional-этапов.
 // Несъёмные и чужие id не попадают ни при каком входе вызывающего (тот же отсев, что на бэке:
 // «id несъёмного или неизвестного этапа игнорируется»).
+// gates (F-A2, ADR-045 §2): оверрайды Show/Approval — только отличия от шаблона (считает
+// gatesDiff). Вызова нет (или пустой результат) — поле в тело НЕ кладётся вовсе: тело байт
+// в байт прежнее, старый сервер его просто игнорирует.
 export function confirmBodyOf(
   template: WorkflowTemplate,
   scope: WorkflowTemplateScope,
   removedIds: readonly string[],
+  gates?: Record<string, { show?: boolean; approval?: boolean }> | null,
 ): ConfirmWorkflowBody {
   // Порядок skipped — как в маршруте (removableIds), а не как их принёс вызывающий:
   // тело запроса не зависит от порядка кликов в UI.
   const removed = new Set(removedIds);
-  return { templateId: template.id, scope, skipped: removableIds(template).filter(id => removed.has(id)) };
+  const body: ConfirmWorkflowBody = {
+    templateId: template.id, scope, skipped: removableIds(template).filter(id => removed.has(id)),
+  };
+  if (gates && Object.keys(gates).length > 0) body.gates = gates;
+  return body;
+}
+
+// ─── «Результаты этапов» (Show/Approval) в диалоге подтверждения (F-A2, ADR-045 §2,
+// макет route-confirm-reasons.html) ───
+
+// Выбор человека по одному этапу: действительные значения ОБЕИХ полей (в блок попадают
+// только этапы, у которых шаблон задал оба — null означает «не задано», и такой этап
+// в блок не идёт: оверрайда не над чем).
+export interface StageGateChoice { show: boolean; approval: boolean }
+
+// Этапы блока «Результаты этапов»: роли interview/plan/design (GATES_ROLES — тот же
+// белый список, что у полей show/approval в шаблоне), не снятые человеком, и у которых
+// в шаблоне заданы ОБА поля show и approval. Этап с null-полями (старый сервер, v1-
+// шаблон) в блок не попадает; нет ни одного такого этапа — блока нет.
+export function gateStagesOf(template: WorkflowTemplate, removedIds: readonly string[]): WorkflowStage[] {
+  const removed = new Set(removedIds);
+  return normalizeStages(template?.stages ?? []).filter(s =>
+    GATES_ROLES.includes((s.role ?? '').trim())
+    && !removed.has(s.id ?? '')
+    && s.show != null && s.approval != null);
+}
+
+// Клик тумблера с замком (то же правило, что у StageGatesFields в редакторе —
+// WorkflowStageFields.tsx:332–345, но файл редактора не импортируется):
+// approval=true запирает show=true; show=false при approval=true невозможен.
+// choice — карта действительных значений гейтов (шаблон, наложенный выбором человека);
+// возвращается новая карта. stageId — этап, который правят.
+export function toggleGate(
+  choice: Record<string, StageGateChoice> | null | undefined,
+  stageId: string,
+  field: 'show' | 'approval',
+  value: boolean,
+): Record<string, StageGateChoice> {
+  const cur = choice?.[stageId] ?? { show: false, approval: false };
+  const next: StageGateChoice = field === 'approval'
+    // Замок: согласование требует показа — включение approval включает show.
+    ? (value ? { show: true, approval: true } : { show: cur.show, approval: false })
+    // Замок: при включённом согласовании show выключить нельзя.
+    : (!value && cur.approval ? cur : { show: value, approval: cur.approval });
+  return { ...(choice ?? {}), [stageId]: next };
+}
+
+// Отличия выбора человека от шаблона — только для этапов блока (gateStagesOf: роли,
+// не снятые, оба поля заданы). Пустой результат → undefined: тело confirm идёт без
+// поля gates (байт в байт прежнее).
+export function gatesDiff(
+  template: WorkflowTemplate,
+  removedIds: readonly string[],
+  choice: Record<string, StageGateChoice> | null | undefined,
+): Record<string, { show?: boolean; approval?: boolean }> | undefined {
+  if (!choice) return undefined;
+  const diff: Record<string, { show?: boolean; approval?: boolean }> = {};
+  for (const s of gateStagesOf(template, removedIds)) {
+    const id = s.id ?? '';
+    const c = choice[id];
+    if (!c) continue;
+    const d: { show?: boolean; approval?: boolean } = {};
+    if (c.show !== (s.show === true)) d.show = c.show;
+    if (c.approval !== (s.approval === true)) d.approval = c.approval;
+    if (d.show !== undefined || d.approval !== undefined) diff[id] = d;
+  }
+  return Object.keys(diff).length > 0 ? diff : undefined;
 }
 
 // Что ТЕКУЩИЙ шаблон дал бы маршруту при ТОМ ЖЕ снятии, что подтвердил человек: без 'off'
@@ -127,13 +201,34 @@ export function templateChanged(route: ConfirmedRoute, template: WorkflowTemplat
   return false;
 }
 
+// Подавление B03 «шаблон изменился» (разрез d605d245 §1.7, доработка P2-1 пункт 2): между
+// подтверждённым маршрутом и текущей версией шаблона добавлен ТОЛЬКО interview-этап — состав
+// остальных этапов не менялся, предупреждение на живых фичах с v1 не показывается. Условие —
+// зеркало серверного WorkflowTemplateMeta.OnlyInterviewAdded: все id маршрута присутствуют в
+// текущем составе шаблона, а добавившиеся id — этапы роли interview. Любое другое расхождение
+// (пропал, переименован, добавлен не-interview) — false: B03 работает как прежде, реальные
+// изменения не скрываются.
+export function onlyInterviewAdded(route: ConfirmedRoute, template: WorkflowTemplate): boolean {
+  const confirmedIds = new Set((route.stages ?? []).map(s => s.id));
+  const current = activeIdsOfTemplate(template, route.skipped);
+  for (const id of confirmedIds) if (!current.has(id)) return false;
+  const added = [...current].filter(id => !confirmedIds.has(id));
+  if (added.length === 0) return false;
+  const roleById = new Map(
+    normalizeStages(template?.stages ?? []).map(s => [(s.id ?? '').trim(), (s.role ?? '').trim()] as const),
+  );
+  return added.every(id => roleById.get(id) === 'interview');
+}
+
 // Строка «обновить маршрут» (§4): подтверждённая версия старше текущей И состав правда
-// другой. Иначе null — блок не намекает на перемену без причины.
+// другой. Иначе null — блок не намекает на перемену без причины. Добавление только
+// interview-этапа (B03) строку не даёт — см. onlyInterviewAdded.
 export function templateUpdateText(route: ConfirmedRoute | null, template: WorkflowTemplate | null): string | null {
   if (!route || !template) return null;
   if (!(route.confirmedVersion < template.version)) return null;
   if ((route.dismissedUpdateVersion ?? 0) >= template.version) return null;
   if (!templateChanged(route, template)) return null;
+  if (onlyInterviewAdded(route, template)) return null;
   return `Шаблон изменился: v${route.confirmedVersion} → v${template.version}, обновить маршрут?`;
 }
 
@@ -313,6 +408,56 @@ export function confirmedRationaleOf(route: ConfirmedRoute, proposal: WorkflowPr
 // причина выбора. Рационал предложения в нём не участвует.
 export function defaultExplainText(): string {
   return 'Модель не дала пригодного предложения — по умолчанию выбран кодовый «Полный цикл»: все его этапы, без снятий.';
+}
+
+// ─── Причины по optional-этапам (S-RC, разрез d605d245 §1.3) ───
+
+export interface StageReasonLine {
+  stageId: string;
+  // Отображаемое имя этапа: Title, если задан; иначе подпись роли (roleLabel), иначе id.
+  name: string;
+  // Причина модели — текст из stageReasons (после trim). Строка есть только когда причина есть.
+  modelReason: string;
+  // Модель сняла этот этап в предложении/подтверждении.
+  modelSkipped: boolean;
+  // Явный выбор человека, противоположный модели: 'removed' — человек снял этап, 'kept' —
+  // вернул; null — выбор человека совпадает с моделью или его нет. Оверрайд человека
+  // приоритетнее причины модели: строка показывает и решение, и причину модели.
+  human: 'removed' | 'kept' | null;
+}
+
+// Строки причин по съёмным (optional) этапам шаблона: только те, по которым модель
+// прислала причину (нет причины — строки нет, даже если человек этап трогал). Порядок —
+// как в маршруте. modelSkippedIds — skipped предложения (в состоянии предложения) или
+// подтверждённого маршрута (в состоянии подтверждено): из него видно, что предлагала модель.
+export function stageReasonLines(
+  template: WorkflowTemplate | null | undefined,
+  stageReasons: Record<string, string> | null | undefined,
+  removedIds: readonly string[],
+  modelSkippedIds: readonly string[] | null | undefined,
+  roleLabel: (role: string) => string,
+): StageReasonLine[] {
+  const reasons = stageReasons ?? {};
+  const removed = new Set(removedIds);
+  const modelSkipped = new Set(modelSkippedIds ?? []);
+  const lines: StageReasonLine[] = [];
+  for (const s of normalizeStages(template?.stages ?? [])) {
+    if (!isRemovableStage(s)) continue;
+    const id = s.id ?? '';
+    const modelReason = (reasons[id] ?? '').trim();
+    if (!modelReason) continue;
+    const humanRemoved = removed.has(id);
+    lines.push({
+      stageId: id,
+      name: (s.title ?? '').trim() || roleLabel(s.role) || id,
+      modelReason,
+      modelSkipped: modelSkipped.has(id),
+      human: humanRemoved !== modelSkipped.has(id)
+        ? (humanRemoved ? 'removed' as const : 'kept' as const)
+        : null,
+    });
+  }
+  return lines;
 }
 
 // Постоянная строка о подтверждённом маршруте (M4): сводка и кто подтвердил одной строкой.

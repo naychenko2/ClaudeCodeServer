@@ -4,8 +4,9 @@
 // фронт только показывает. Все поля nullable-терпимы: UI обязан пережить отсутствие
 // любого (старые ответы не несут plans/mockups).
 
-// Роль плановой задачи: plan — план; cut — разрез; design — дизайн; consult — консультация.
-export type FeaturePlanRole = 'plan' | 'cut' | 'design' | 'consult';
+// Роль плановой задачи: plan — план; cut — разрез; design — дизайн; consult — консультация;
+// interview — бриф интервью (этап маршрута «Бриф интервью», роль серверная — P2-2).
+export type FeaturePlanRole = 'plan' | 'cut' | 'design' | 'consult' | 'interview';
 
 // План фичи: задача-план/разрез/консультация с её метаданными.
 export interface FeaturePlan {
@@ -25,6 +26,19 @@ export interface FeaturePlan {
   hasText: boolean;
   // Пути макетов, связанных с планом.
   mockupPaths: string[];
+  // Версия результата этапа (бэк TaskItem.ResultVersion, S-DL); null/нет — легаси-артефакт
+  // без версии. Страница фичи и карточка в чате читают ТО ЖЕ состояние с задачи (S-DL),
+  // не второй стор. Аддитивное: старый ответ (plans без версии) его не несёт.
+  version?: number | null;
+  // Состояние решения по версии (бэк StageDecision.State): pending|approved|returned|
+  // superseded; null/нет — решения нет (легаси-маршрут без поля Approval). Плашка
+  // «ждёт согласования vN» строится по нему и стоит при любом Show (Show управляет только
+  // карточкой в ленте, страница результат показывает всегда).
+  decisionState?: string | null;
+  // Кто принял решение (бэк StageDecision.By); null/нет — решение не принято.
+  decisionBy?: string | null;
+  // Момент решения (бэк StageDecision.At, ISO); null/нет — решение не принято.
+  decisionAt?: string | null;
 }
 
 // Статус макета: draft — черновик; approved — принят; rejected — отклонён.

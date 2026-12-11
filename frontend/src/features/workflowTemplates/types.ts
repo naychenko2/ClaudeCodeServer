@@ -17,7 +17,9 @@ export type WorkflowTemplateScope = 'global' | 'project';
 
 // Значения белых списков (серверные WorkflowRules.StageRoles / WorkflowStagePresence.All /
 // WorkflowStallPolicies.All). Поля этапов типизированы строкой — см. комментарий в начале файла.
-export type WorkflowStageRole = 'cut' | 'design' | 'plan' | 'step' | 'review' | 'qa' | 'final' | 'merge';
+// interview (разрез d605d245 §1.1) — осознанное расширение §0.3: новый вид работы, этап
+// «Бриф интервью»; задачу interview создаёт только сервер (P2-2), в маршруте не больше одного.
+export type WorkflowStageRole = 'cut' | 'design' | 'plan' | 'step' | 'review' | 'qa' | 'final' | 'merge' | 'interview';
 export type WorkflowStagePresence = 'on' | 'optional' | 'off';
 export type WorkflowStallPolicy = 'nudge-alert' | 'alert' | 'stop-alert';
 
@@ -60,6 +62,17 @@ export interface WorkflowStage {
   // 'on' | 'optional' | 'off' (разрез §1 «Пропуск»): пропуск выражен полем, а не
   // отсутствием этапа — состав маршрута остаётся видимым в шаблоне.
   presence: string;
+  // ─── Интерактивные этапы (разрез d605d245 §2.1) ───
+  // Показ результата этапа (ключевой чат, страница фичи). Допустимы только у ролей
+  // interview|plan|design (GATES_ROLES в модели); null — дефолт резолвера StageGates
+  // (Show=true). Аддитивное nullable-поле: нет поля — переключатель его не отправляет.
+  show?: boolean | null;
+  // Требование согласования результата человеком (S-AP). Approval=true ⇒ Show=true
+  // (проверяет и stageErrors, и сервер). null — дефолт StageGates (Approval у plan штаб-фичи).
+  approval?: boolean | null;
+  // Кто ведёт план: 'staff' — штаб (план пишет координатор чата-штаба), 'task' — обычная
+  // plan-задача. Допустим только у interview|plan|design; null — дефолт StageGates.
+  executor?: 'staff' | 'task' | null;
   // Кого звать: подсказка оркестратору и предзаполнение personaId. Взаимоисключимо с
   // personaId (валидирует сервер; stageErrors подсказывает до отправки). 'none' — не задана.
   // Строкой: встроенный ключ каталога или ключ записи реестра (как Persona.specialty).
@@ -110,6 +123,13 @@ export interface RouteStage {
   role: string;
   lane?: string | null;
   after: string[];
+  // Заморозка атрибутов этапа (разрез d605d245 §1.7): WorkflowGraph.Resolve копирует их
+  // рядом с Id/Role/Lane/Title в момент подтверждения. null — записи до v2 (их дефолты
+  // разворачивает серверный StageGates.For); фронт их только читает.
+  presence?: string | null;
+  show?: boolean | null;
+  approval?: boolean | null;
+  executor?: string | null;
 }
 
 // Предложение маршрута на эпике (серверный WorkflowProposal, разрез §1): пишет только
@@ -128,6 +148,9 @@ export interface WorkflowProposal {
   reason?: string | null;
   needsHuman?: boolean;
   doubtReason?: string | null;
+  // Причины рекомендателя по каждому optional-этапу (S-RC, разрез d605d245 §1.3):
+  // id этапа → короткий текст (≤120). Нет поля или null — причин нет, экран строк не рисует.
+  stageReasons?: Record<string, string> | null;
 }
 
 // Тело POST /api/tasks/{id}/workflow/confirm (B4b): человек может прислать шаблон и пропуски,
@@ -137,6 +160,11 @@ export interface ConfirmWorkflowBody {
   templateId: string;
   scope: WorkflowTemplateScope;
   skipped: string[];
+  // Гейты человека (F-A2, ADR-045 §2): оверрайды Show/Approval этапов interview/plan/design —
+  // { [stageId]: { show?, approval? } }, только отличия от шаблона. Без изменений человека
+  // поле в тело НЕ кладётся вовсе — тело байт в байт прежнее. Путь «Обновить маршрут до vN»
+  // гейты не шлёт никогда.
+  gates?: Record<string, { show?: boolean; approval?: boolean }> | null;
 }
 
 // Мета строки списка (B08, WorkflowTemplateListItem на бэке): считает сервер, фронт не пересчитывает.

@@ -11,6 +11,7 @@ import { act, createElement } from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { FeatureWorkflowConfirm } from './FeatureWorkflowConfirm';
 import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, reactProps, textNodes } from '../chat/__tests__/fakeDom';
+import type { ConfirmedRoute } from './FeatureWorkflowConfirmModel';
 import type { WorkflowProposal, WorkflowStage, WorkflowTemplate, WorkflowTemplateEntry } from '../../features/workflowTemplates/types';
 
 // Сеть подменена на уровне request: ответ — в фактической форме ручек (обёртка для
@@ -62,10 +63,15 @@ const PROPOSED_FULL: WorkflowProposal = {
 };
 const PROPOSED_FAST: WorkflowProposal = { templateId: 'fast-track', scope: 'global', skipped: [] };
 
-async function renderBlock(props: { proposal?: WorkflowProposal | null; routeRequired?: boolean }) {
+async function renderBlock(props: {
+  proposal?: WorkflowProposal | null;
+  confirmed?: ConfirmedRoute | null;
+  routeRequired?: boolean;
+}) {
   const { container } = mount(createElement(FeatureWorkflowConfirm, {
     featureId: 'f1',
     proposal: props.proposal,
+    confirmed: props.confirmed ?? null,
     isMobile: false,
     routeRequired: props.routeRequired,
   }));
@@ -143,5 +149,74 @@ describe('FeatureWorkflowConfirm: стык recommend с реальной фор�
     expect(text(c)).toContain('full-cycle v3 · все этапы · по умолчанию');
     expect(text(c)).toContain('авто');
     expect(text(c)).not.toContain('Модель не предложила маршрут');
+  });
+});
+
+// F-A (S-RC, разрез d605d245 §1.3): причины рекомендателя по optional-этапам доезжают
+// строкой из stageReasons — на предложении и на подтверждённом маршруте. Мок только
+// lib/offline.request: живой api.ts и живой компонент, ответ — в реальной форме ручек.
+// Мутация «не прокинуть stageReasons через тип/ответ» краснит первый и второй тесты.
+describe('FeatureWorkflowConfirm: stageReasons — причины строкой (S-RC)', () => {
+  const REASON = 'поведение покрывают тесты и ревью';
+
+  it('proposal.stageReasons на предложении: причина optional-этапа строкой', async () => {
+    net.entries = [entry(fullCycle())];
+    net.recommend = () => Promise.resolve({
+      proposal: { ...PROPOSED_FULL, stageReasons: { qa: REASON } },
+    });
+    const c = await renderBlock({ routeRequired: true });
+    await clickRecommend(c);
+    const t = text(c);
+    expect(t).toContain('Причины по этапам');
+    // Имя этапа — подпись роли (qa → «Проверка»), решение модели и её причина.
+    expect(t).toContain('Проверка');
+    expect(t).toContain('модель: снять');
+    expect(t).toContain(REASON);
+  });
+
+  it('человек вернул снятый этап: его выбор приоритетнее причины модели', async () => {
+    net.entries = [entry(fullCycle())];
+    net.recommend = () => Promise.resolve({
+      proposal: { ...PROPOSED_FULL, stageReasons: { qa: REASON } },
+    });
+    const c = await renderBlock({ routeRequired: true });
+    await clickRecommend(c);
+    // Лестница: qa снят моделью; клик по чипу возвращает этап — оверрайд человека.
+    const chip = findNodeByAttr(c, 'data-ladder-chip', 'qa');
+    expect(chip).not.toBeNull();
+    await act(async () => {
+      (reactProps(chip!)!.onClick as () => void)();
+      await new Promise(r => setTimeout(r, 0));
+    });
+    const t = text(c);
+    expect(t).toContain('вы: оставить');
+    expect(t).toContain('модель: снять');
+    expect(t).toContain(REASON);
+  });
+
+  it('confirmed.stageReasons: те же причины строкой на подтверждённом маршруте', async () => {
+    net.entries = [entry(fullCycle())];
+    const c = await renderBlock({
+      confirmed: {
+        templateId: 'full-cycle', scope: 'global', stages: [], skipped: ['qa'],
+        confirmedVersion: 3, source: 'human', stageReasons: { qa: REASON },
+      },
+    });
+    const t = text(c);
+    expect(t).toContain('Причины по этапам');
+    expect(t).toContain(REASON);
+  });
+
+  it('ответ без stageReasons (null и отсутствие поля) — строк причин нет', async () => {
+    net.entries = [entry(fullCycle())];
+    net.recommend = () => Promise.resolve({ proposal: { ...PROPOSED_FULL, stageReasons: null } });
+    const c1 = await renderBlock({ routeRequired: true });
+    await clickRecommend(c1);
+    expect(text(c1)).not.toContain('Причины по этапам');
+    // Поля вовсе нет (старый сервер) — то же поведение.
+    net.recommend = () => Promise.resolve({ proposal: PROPOSED_FULL });
+    const c2 = await renderBlock({ routeRequired: true });
+    await clickRecommend(c2);
+    expect(text(c2)).not.toContain('Причины по этапам');
   });
 });

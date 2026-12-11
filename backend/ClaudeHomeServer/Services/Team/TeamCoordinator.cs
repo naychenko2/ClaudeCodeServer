@@ -45,6 +45,9 @@ internal sealed class TeamCoordinator
     // штаба), и тогда ветки волны просто не срабатывают — как и раньше.
 
     // Раздача волны исполнителям по подтверждённому плану.
+    // S-AP (уточнение по блокеру): автор решения по plan-артефакту штабной волны выводит
+    // сам TeamWaveService по поводу вызова (UserCommand → человек, StateCatchUp → "auto") —
+    // добавочный план старого маршрута авто-утверждён и зовётся поводом StateCatchUp.
     internal Func<Session, TeamImplementPlan, TeamWaveTrigger, Task>? WaveStarter { get; set; }
 
     // Карточка эскалации + уведомление с push: единая точка на все триггеры (Э4).

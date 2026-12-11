@@ -484,6 +484,72 @@ public class WorkflowAutoConfirmTests : IDisposable
         lock (_reportSignals) _reportSignals.Count.Should().Be(1, "двух карточек о выборе одной фичи быть не может");
     }
 
+    // ─── S-RC (I4): снятие interview не блокирует авто-подтверждение ────────────────────────
+
+    // Шаблон с optional-этапом interview: interview стоит корнем и до plan — правила WorkflowRules
+    [Fact]
+    public void Рекомендатель_СнялInterview_АвтоПодтверждениеНеЗаблокировано()
+    {
+        var tpl = _store.Save(new WorkflowTemplate
+        {
+            Name = "с интервью",
+            Stages =
+            [
+                new() { Role = TaskRoles.Interview, Presence = WorkflowStagePresence.Optional },
+                new() { Role = TaskRoles.Plan },
+                new() { Role = TaskRoles.Step },
+                new() { Role = TaskRoles.Review },
+                new() { Role = TaskRoles.Final },
+            ],
+        }, WorkflowTemplateScope.Global);
+        var epic = Epic();
+        var proposal = new WorkflowProposal
+        {
+            TemplateId = tpl.Id, Scope = "global", NeedsHuman = false,
+            Skipped = [TaskRoles.Interview],
+        };
+        _tasks.SetWorkflowProposal(epic.Id, proposal);
+
+        var result = MakeService(new StubRunner()).TryAutoConfirm(epic.Id, proposal);
+
+        result.Should().NotBeNull("снятие interview — не сомнение, авто-подтверждение не блокируется");
+        var wf = _tasks.GetById(epic.Id)!.Workflow!;
+        wf.AutoConfirmed.Should().BeTrue();
+        wf.ConfirmedByUser.Should().BeFalse();
+        // Снятие модели доезжает в маршрут: interview-этапа в stages нет, он в Skipped
+        wf.Skipped.Should().Equal(TaskRoles.Interview);
+        wf.Stages.Select(s => s.Role).Should().NotContain(TaskRoles.Interview);
+    }
+
+    // Снятие ЛЮБОГО другого этапа (здесь design) — прежнее поведение: блокирует авто-подтверждение
+    [Fact]
+    public void Рекомендатель_СнялDesign_АвтоПодтверждениеЗаблокировано()
+    {
+        var tpl = _store.Save(new WorkflowTemplate
+        {
+            Name = "с дизайном",
+            Stages =
+            [
+                new() { Role = TaskRoles.Plan },
+                new() { Role = TaskRoles.Design, Presence = WorkflowStagePresence.Optional },
+                new() { Role = TaskRoles.Step },
+                new() { Role = TaskRoles.Review },
+                new() { Role = TaskRoles.Final },
+            ],
+        }, WorkflowTemplateScope.Global);
+        var epic = Epic();
+        var proposal = new WorkflowProposal
+        {
+            TemplateId = tpl.Id, Scope = "global", NeedsHuman = false,
+            Skipped = [TaskRoles.Design],
+        };
+        _tasks.SetWorkflowProposal(epic.Id, proposal);
+
+        MakeService(new StubRunner()).TryAutoConfirm(epic.Id, proposal).Should().BeNull();
+        _tasks.GetById(epic.Id)!.Workflow.Should().BeNull("снятие design блокирует авто-подтверждение, как раньше");
+        _tasks.GetById(epic.Id)!.WorkflowProposal.Should().NotBeNull("предложение остаётся человеку");
+    }
+
     // Сигнал доставки — только после удачной записи состояния. Запись не доехала до диска:
     // сигнала нет, отчёт остаётся pending (и поднимется при старте доставщика, B2).
     [Fact]

@@ -13,6 +13,12 @@ public static class TaskRoles
     // Дизайн (W4-DES-B): задача дизайнера в фиче. Стадия «Дизайн» необязательна: её нет —
     // этап skipped, на готовность фичи не влияет. featureId обязателен (привязанная роль).
     public const string Design = "design";
+    // Интервью (разрез d605d245 §1.1): этап маршрута «Бриф интервью». Роль требует featureId
+    // (в FeatureIdOptional НЕ входит) и в MCP enum tasks_create не добавляется: задачу interview
+    // создаёт только сервер (RecordInterviewStart, P2-2). В TaskRoles.All роли нет — внешние
+    // двери (MCP/REST Create, Update) её отклоняют; внутренний серверный путь принимает её через
+    // ServerOnly/AllInternal (TaskManager allowServerRoles, доработка P2-1 пункт 4).
+    public const string Interview = "interview";
     public const string Plan = "plan";
     public const string Step = "step";
     public const string Rework = "rework";
@@ -24,6 +30,17 @@ public static class TaskRoles
 
     public static readonly IReadOnlyList<string> All =
         [Feature, Cut, Design, Plan, Step, Rework, Review, Qa, Final, Merge, Consult];
+
+    // Серверные роли (доработка P2-1 пункт 4): во внешний допустимый набор (All) НЕ входят —
+    // enum MCP tasks_create производен от All и не расширяется; внешние MCP/REST Create и смена
+    // роли через Update их отклоняют. Сервер создаёт такие задачи сам (interview —
+    // RecordInterviewStart, P2-2), передавая TaskManager allowServerRoles: внутренний путь
+    // при этом по-прежнему валидируемый (ValidateFeatureFields с расширенным набором) —
+    // не обход валидатора и не скрытый писатель.
+    public static readonly IReadOnlyList<string> ServerOnly = [Interview];
+
+    // Полный набор для внутреннего валидатора: внешний (All) + серверные роли.
+    public static readonly IReadOnlyList<string> AllInternal = [.. All, Interview];
 
     // Роли, которым featureId НЕ обязателен: эпик фичи (сам эпик — FeatureId=null, он и
     // есть фича) и cut/plan (семантика без привязки к эпика). Прочие роли (step/rework/

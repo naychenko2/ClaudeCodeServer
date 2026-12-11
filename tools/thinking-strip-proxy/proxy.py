@@ -2706,7 +2706,11 @@ class Handler(BaseHTTPRequestHandler):
         compact_before = None
         compact_by_header = False  # True — в облако шлём по заголовку-маркеру, а не по сигнатуре+порогу
         прунинг = {"blocks": 0, "freedChars": 0}
-        if body and self.command == "POST":
+        # Все правки тела и ответа написаны под Anthropic Messages, который шлёт CLI. Прочие пути
+        # (OpenAI /v1/chat/completions внешнего фасада /ext/llm и т. п.) идут трубой, байт в байт:
+        # там другой формат — system там штатная роль, usage другой формы.
+        путь_messages = self.path.split("?")[0].startswith("/v1/messages")
+        if body and self.command == "POST" and путь_messages:
             try:
                 doc = json.loads(body)
                 if isinstance(doc, dict):
@@ -2977,7 +2981,7 @@ class Handler(BaseHTTPRequestHandler):
         # Нормализация usage — только локальный ответ: облачный (MiniMax) уже в семантике
         # Anthropic, и его не трогаем. Ставится до реле: реле и его повтор идут через него.
         нормализатор = None
-        if первый is None:
+        if первый is None and путь_messages:
             sse = "text/event-stream" in (resp.getheader("Content-Type") or "")
             нормализатор = НормализаторUsage(выход, sse)
             выход = нормализатор.усвоить
@@ -2985,6 +2989,7 @@ class Handler(BaseHTTPRequestHandler):
         # а ответы-ошибки и не-SSE идут как раньше, байт в байт.
         реле = None
         if ((LOOP_GUARD == "on" or JUNK_GUARD == "on") and первый is None and resp.status == 200
+                and путь_messages
                 and "text/event-stream" in (resp.getheader("Content-Type") or "")):
             реле = РелеПотока(выход, петли=LOOP_GUARD == "on",
                               детектор_мусора=ДетекторМусора() if JUNK_GUARD == "on" else None)

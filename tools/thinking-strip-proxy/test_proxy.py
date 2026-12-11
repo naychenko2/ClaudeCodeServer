@@ -4285,3 +4285,57 @@ class ЗаметкиСквозныеTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ТрубаНеMessagesTests(unittest.TestCase):
+    """Правки прокси — только для Anthropic /v1/messages. OpenAI-путь внешнего фасада /ext/llm
+    (/v1/chat/completions) уходит в движок байт в байт: system там штатная роль, сэмплинг клиента."""
+
+    def setUp(self):
+        class Движок(Заглушка):
+            принятые = []
+        self.Движок = Движок
+        self.движок = поднять(Движок)
+        self.прокси = поднять(proxy.Handler)
+        self.сохранено = (proxy.UP_HOST, proxy.UP_PORT, proxy.SAMPLING, proxy.THINKING_MODE,
+                          proxy.INLINE_SYSTEM_TO_USER, proxy.LOOP_GUARD, proxy.JUNK_GUARD)
+        proxy.UP_HOST, proxy.UP_PORT = "127.0.0.1", self.движок.server_address[1]
+        proxy.SAMPLING = {"temperature": 1.0, "top_p": 0.95, "top_k": 20}
+        proxy.THINKING_MODE, proxy.INLINE_SYSTEM_TO_USER = "budget", "on"
+        proxy.LOOP_GUARD, proxy.JUNK_GUARD = "on", "on"
+
+    def tearDown(self):
+        (proxy.UP_HOST, proxy.UP_PORT, proxy.SAMPLING, proxy.THINKING_MODE,
+         proxy.INLINE_SYSTEM_TO_USER, proxy.LOOP_GUARD, proxy.JUNK_GUARD) = self.сохранено
+        for с in (self.движок, self.прокси):
+            с.shutdown()
+            с.server_close()
+
+    def послать(self, путь, тело):
+        c = http.client.HTTPConnection("127.0.0.1", self.прокси.server_address[1], timeout=30)
+        c.request("POST", путь, body=тело, headers={"Content-Type": "application/json"})
+        ответ = c.getresponse().read()
+        c.close()
+        return ответ
+
+    def test_chat_completions_байт_в_байт(self):
+        тело = json.dumps({"model": "qwen3.8-flash-500k", "temperature": 0.2, "stream": True,
+                           "messages": [{"role": "user", "content": "привет"},
+                                        {"role": "assistant", "content": "здравствуй"},
+                                        {"role": "system", "content": "будь краток"},
+                                        {"role": "user", "content": "<total_tokens>5 tokens left</total_tokens>"}]},
+                          ensure_ascii=False).encode()
+        ответ = self.послать("/v1/chat/completions", тело)
+        путь, принято, _ = self.Движок.принятые[-1]
+        self.assertEqual(путь, "/v1/chat/completions")
+        self.assertEqual(принято, тело, "тело OpenAI-пути не тронуто: ни сэмплинга, ни бюджета, ни переноса system")
+        self.assertEqual(ответ, b"data: " + Заглушка.метка + b"\n\n", "ответ отдан как есть")
+
+    def test_messages_по_прежнему_правится(self):
+        тело = json.dumps({"model": "qwen3.8-flash-500k", "temperature": 0.2,
+                           "messages": [{"role": "user", "content": "привет"}]}).encode()
+        self.послать("/v1/messages", тело)
+        _, принято, _ = self.Движок.принятые[-1]
+        doc = json.loads(принято)
+        self.assertEqual((doc["temperature"], doc["top_p"], doc["top_k"]), (1.0, 0.95, 20))
+        self.assertIn("thinking_token_budget", doc)

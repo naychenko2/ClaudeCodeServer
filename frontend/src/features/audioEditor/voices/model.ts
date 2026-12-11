@@ -64,10 +64,19 @@ const daysSince = (iso: string | null, now: Date) => {
 
 const stateOf = (v: AudioVoice, key: VoiceProviderState['provider']) => v.providers.find(p => p.provider === key);
 
+// Ключи поставщиков, что вернул серверный каталог (заведённые: у fal есть ключ, у Higgsfield
+// есть подключение). null — каталог ещё не загружен: таблица не показывается, чтобы не обещать
+// поставщика, которого может не быть (решение Андрея 11.12.2026: нет ключа — нет системы)
+export type ProviderKeys = ReadonlySet<string> | null;
+
 // Таблица «Где работает» по кешу поставщиков. Клон у fal и Higgsfield создаётся при первом
-// запуске — до него строка «не создан», а не «не умеет»
-export function whereWorks(v: AudioVoice, now = new Date()): WhereRow[] {
+// запуске — до него строка «не создан», а не «не умеет». Строка есть только у поставщика из
+// каталога сервера: без ключа/подключения система в интерфейсе не показывается
+export function whereWorks(v: AudioVoice, keys: ProviderKeys, now = new Date()): WhereRow[] {
+  if (!keys) return [];
   if (v.kind === 'rvc') {
+    // RVC — только локальные модели: без local в каталоге голосу работать негде
+    if (!keys.has('local')) return [];
     const rvc = stateOf(v, 'rvc');
     const trained = fmtDate(rvc?.createdAt ?? null);
     return [
@@ -77,27 +86,49 @@ export function whereWorks(v: AudioVoice, now = new Date()): WhereRow[] {
     ];
   }
 
-  const hf = stateOf(v, 'higgsfield');
-  const mm = stateOf(v, 'minimax');
-  const qwen = stateOf(v, 'falQwen');
-  const mmDays = daysSince(mm?.lastUsedAt ?? mm?.createdAt ?? null, now);
-  return [
-    { key: 'local-tts', label: 'Локально · Qwen3-TTS, MOSS, Chatterbox', status: 'ok', note: 'по образцу на лету' },
-    { key: 'local-vc', label: 'Локально · Seed-VC (смена голоса)', status: 'ok', note: 'образец 1–30 с' },
-    hf?.state === 'ok'
+  const rows: WhereRow[] = [];
+  if (keys.has('local')) {
+    rows.push(
+      { key: 'local-tts', label: 'Локально · Qwen3-TTS, MOSS, Chatterbox', status: 'ok', note: 'по образцу на лету' },
+      { key: 'local-vc', label: 'Локально · Seed-VC (смена голоса)', status: 'ok', note: 'образец 1–30 с' },
+    );
+  }
+  if (keys.has('higgsfield')) {
+    const hf = stateOf(v, 'higgsfield');
+    rows.push(hf?.state === 'ok'
       ? { key: 'higgsfield', label: 'Higgsfield · Seed Audio', status: 'ok', note: 'элемент воркспейса' }
-      : { key: 'higgsfield', label: 'Higgsfield · Seed Audio', status: 'none', note: 'элемент создастся при первом запуске' },
-    mm?.state === 'stale'
-      ? { key: 'minimax', label: 'fal · MiniMax клон', status: 'stale',
-          note: mmDays !== null ? `MiniMax удалил клон: не использовался ${mmDays} ${plural(mmDays, 'день', 'дня', 'дней')}` : 'MiniMax мог удалить клон' }
-      : mm?.state === 'ok'
-        ? { key: 'minimax', label: 'fal · MiniMax клон', status: 'ok', note: MINIMAX_TTL_TEXT }
-        : { key: 'minimax', label: 'fal · MiniMax клон', status: 'none', note: 'клон создастся при первом запуске, цену покажем заранее' },
-    qwen?.state === 'ok'
-      ? { key: 'falQwen', label: 'fal · Qwen3 клон', status: 'ok', note: 'эмбеддинг сохранён' }
-      : { key: 'falQwen', label: 'fal · Qwen3 клон', status: 'none', note: 'эмбеддинг создастся при первом запуске' },
-    { key: 'yandex', label: 'Яндекс', status: 'no', note: 'Яндекс не клонирует голоса' },
-  ];
+      : { key: 'higgsfield', label: 'Higgsfield · Seed Audio', status: 'none', note: 'элемент создастся при первом запуске' });
+  }
+  if (keys.has('fal')) {
+    const mm = stateOf(v, 'minimax');
+    const qwen = stateOf(v, 'falQwen');
+    const mmDays = daysSince(mm?.lastUsedAt ?? mm?.createdAt ?? null, now);
+    rows.push(
+      mm?.state === 'stale'
+        ? { key: 'minimax', label: 'fal · MiniMax клон', status: 'stale',
+            note: mmDays !== null ? `MiniMax удалил клон: не использовался ${mmDays} ${plural(mmDays, 'день', 'дня', 'дней')}` : 'MiniMax мог удалить клон' }
+        : mm?.state === 'ok'
+          ? { key: 'minimax', label: 'fal · MiniMax клон', status: 'ok', note: MINIMAX_TTL_TEXT }
+          : { key: 'minimax', label: 'fal · MiniMax клон', status: 'none', note: 'клон создастся при первом запуске, цену покажем заранее' },
+      qwen?.state === 'ok'
+        ? { key: 'falQwen', label: 'fal · Qwen3 клон', status: 'ok', note: 'эмбеддинг сохранён' }
+        : { key: 'falQwen', label: 'fal · Qwen3 клон', status: 'none', note: 'эмбеддинг создастся при первом запуске' },
+    );
+  }
+  if (keys.has('yandex')) {
+    rows.push({ key: 'yandex', label: 'Яндекс', status: 'no', note: 'Яндекс не клонирует голоса' });
+  }
+  return rows;
+}
+
+// Подсказка формы нового голоса: упоминаются только поставщики из каталога — без ключа системы нет
+export function newVoiceHint(keys: ProviderKeys): string | null {
+  if (!keys) return null;
+  const parts: string[] = [];
+  if (keys.has('local')) parts.push('Голос сразу работает у локальных моделей и Seed-VC.');
+  const cloud = [keys.has('fal') && 'fal', keys.has('higgsfield') && 'Higgsfield'].filter((x): x is string => !!x);
+  if (cloud.length) parts.push(`У ${cloud.join(' и ')} клон создаётся при первом запуске — цену покажем заранее.`);
+  return parts.length ? parts.join(' ') : null;
 }
 
 export const isStale = (v: AudioVoice) => v.needsAttention || v.providers.some(p => p.state === 'stale');

@@ -1697,20 +1697,26 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
 
         long runId;
         long turnSeq;
+        var reordered = false;
         // Вся работа с записью и снимок прогона — под одним PendingLock: перестановка атомарна
         // относительно отмены (CancelPendingAsync) и изъятия штатным разбором, а снимок прогона
         // не разъезжается с очередью.
         lock (entry.PendingLock)
         {
-            // Активный цикл «до готово»: разбор при цикле берёт User/Report и пропускает
-            // агентскую запись — перебой не доставил бы её сейчас, а убил бы итерацию зря.
-            // Решение Софьи: честный отказ, пусть запись доедет штатно.
-            if (entry.Info.WorkLoop is not null) return PendingPreemptOutcome.LoopActive;
-
+            // Поиск записи — ДО отказа цикла: устаревшая карточка (запись уже доставлена,
+            // снята крестиком или ждёт устройство) должна получить already_delivered, а не
+            // loop_active. Отказ цикла описывает судьбу ЖИВОЙ записи, а её здесь уже нет;
+            // клиенту по коду важно отличить «эту запись уже доставили» от «идёт цикл».
             var index = entry.Pending.FindIndex(p => p.Id == messageId);
             // Записи уже нет: доставлена штатным разбором, снята крестиком или ждёт устройство
             // (DeviceWaitQueue — перенос, а не копия). Прерывать актуальный ход нельзя.
             if (index < 0) return PendingPreemptOutcome.AlreadyDelivered;
+
+            // Активный цикл «до готово»: разбор при цикле подхватывает User/Report как следующие
+            // итерации, а агентскую запись пропускает до конца ВСЕГО цикла — отдельным ходом
+            // «сейчас» перебой не доставил бы запись ни в одном случае, лишь убил бы итерацию.
+            // Решение Софьи: честный отказ, пусть запись доедет штатно.
+            if (entry.Info.WorkLoop is not null) return PendingPreemptOutcome.LoopActive;
 
             var record = entry.Pending[index];
             // Восстановление уточнения — не самостоятельный ход очереди (свои признаки приёма),
@@ -1736,15 +1742,30 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             {
                 entry.Pending.RemoveAt(index);
                 entry.Pending.Insert(0, record);
+                reordered = true;
             }
 
             runId = entry.RunId;
             turnSeq = entry.Process?.SubmittedTurnSeq ?? 0;
         }
+        // Клиент обязан увидеть серверный порядок ДО перебивания: рассылка стартует здесь, а не
+        // по exited убитого хода — иначе лента успела бы показать очередь в прежнем порядке
+        // (переставленная запись висела бы ниже, чем её пошлёт сервер). Без перестановки
+        // (index == 0 или отказ) рассылать нечего — порядок не изменился.
+        if (reordered) BroadcastPendingInBackground(sessionId, entry);
         return PreemptTurnForQueue(sessionId, entry,
             "pending-preempt (кнопка «прервать и отправить»)", byUser: true,
             expectedRunId: runId, expectedTurnSeq: turnSeq);
     }
+
+    // Рассылка очереди из СИНХРОННОГО перебоя: ошибка транспорта не должна ронять вызывающего
+    // (тот же контракт, что у рассылок вне хода). Вызов стартует синхронно — в тестах и на
+    // боевом пути порядок «сначала pending_messages, затем Interrupt» сохраняется.
+    private void BroadcastPendingInBackground(string sessionId, SessionEntry entry) =>
+        _ = _pending.BroadcastPendingAsync(sessionId, entry).ContinueWith(
+            t => Console.Error.WriteLine(
+                $"[SessionManager] Рассылка очереди ({sessionId}): {t.Exception?.GetBaseException().Message}"),
+            CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
 
     // Отменить ожидающее сообщение (крестик на карточке-призраке). false — уже доставлено.
     public async Task<bool> CancelPendingAsync(string sessionId, string messageId)

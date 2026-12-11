@@ -1286,30 +1286,76 @@ public class SessionManagerQueueTests : SessionManagerTestBase
     }
 
     [Fact]
-    public async Task PreemptById_ГонкаСОтменой_ОтменаПервая_ЗаписьНеДоставлена()
+    public async Task PreemptById_ГонкаСОтменой_ИтогСогласованВОбоихПорядках()
     {
-        // Отмена и перестановка сериализованы одним PendingLock: кто первый, тот прав.
-        // Отмена выиграла — перебой честно отвечает «уже доставлено/снято», записи нет.
+        // Отмена и перестановка сериализованы ОДНИМ entry.PendingLock: кто первый, тот прав.
+        // Обе операции стартуют одновременно (общий ивент + Task.WhenAll), порядок задаёт
+        // планировщик — Task.Delay окна не создаёт. Раунды множат редкие межпоточные окна;
+        // в каждом итог обязан быть согласован: запись отменена и покинула очередь, соседние
+        // записи целы и сохранили порядок, Interrupt — не более одного на перебой.
         var session = await MkBusySessionAsync("byid-cancel-race", SessionStatus.Working);
         session.Name = "есть имя";
         var entry = GetEntry(session.Id);
         var adapter = StubAdapter(entry);
         SetProcess(entry, adapter.Object);
-        var target = EnqueueWithId(entry, "спорная");
+        // Персистенция очереди в раундах не нужна и только утяжеляет отмену, сужая окно гонки.
+        PendingOf(entry).Changed = null;
 
-        var removed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        PendingOf(entry).Changed = () =>
+        const int rounds = 1000;
+        var preempted = 0;
+        for (var r = 0; r < rounds; r++)
         {
-            if (PendingOf(entry).Count == 0) removed.TrySetResult(true);
-        };
-        var cancel = _sut.CancelPendingAsync(session.Id, target.Id);
-        await removed.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            // Свой прогон на раунд: DrainOnExitedRun прошлого раунда не должен дать AlreadyArmed.
+            SetProcess(entry, adapter.Object, runId: TestRunId + r);
+            PendingOf(entry).Clear();
+            var first = EnqueueWithId(entry, "первое");
+            var target = EnqueueWithId(entry, "спорная");
+            var third = EnqueueWithId(entry, "третье");
 
-        _sut.PreemptForPending(session.Id, target.Id).Should().Be(PendingPreemptOutcome.AlreadyDelivered);
-        (await cancel).Should().BeTrue();
+            using var go = new ManualResetEventSlim(false);
+            var cancel = Task.Run(() => { go.Wait(); return _sut.CancelPendingAsync(session.Id, target.Id); });
+            var preempt = Task.Run(() => { go.Wait(); return _sut.PreemptForPending(session.Id, target.Id); });
+            go.Set();
+            await Task.WhenAll(cancel, preempt);
 
-        adapter.Verify(a => a.Interrupt(), Times.Never());
-        _sut.GetPending(session.Id).Should().BeEmpty("отменённая запись не доставлена");
+            var outcome = await preempt;
+            var cancelled = await cancel;
+            if (outcome == PendingPreemptOutcome.Preempted) preempted++;
+
+            outcome.Should().BeOneOf(
+                new[] { PendingPreemptOutcome.Preempted, PendingPreemptOutcome.AlreadyDelivered },
+                "на одном замке иных исходов гонка не даёт (раунд {0})", r);
+            cancelled.Should().BeTrue(
+                "отмена доходит всегда: перебой запись не изымает, а только переставляет (раунд {0})", r);
+            _sut.GetPending(session.Id).Select(p => p.Id).Should().Equal(new[] { first.Id, third.Id },
+                "запись снята, соседние целы, порядок сохранён (раунд {0})", r);
+        }
+
+        adapter.Invocations.Count(i => i.Method.Name == nameof(ILlmSessionAdapter.Interrupt))
+            .Should().Be(preempted, "Interrupt — ровно на перебитом прогоне, не более одного раза");
+    }
+
+    [Fact]
+    public async Task PreemptById_ПерестановкаРассылаетОчередьВСерверномПорядке()
+    {
+        // Перестановка меняет серверный порядок очереди: клиент обязан получить его тем же
+        // pending_messages, иначе показывал бы запись ниже, чем её на самом деле пошлют.
+        var session = await MkBusySessionAsync("byid-broadcast", SessionStatus.Working);
+        session.Name = "есть имя";
+        var entry = GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        var first = EnqueueWithId(entry, "первое");
+        var target = EnqueueWithId(entry, "спорная");
+        ClearSent();
+
+        _sut.PreemptForPending(session.Id, target.Id).Should().Be(PendingPreemptOutcome.Preempted);
+
+        // Рассылка стартует синхронно внутри синхронного API; WaitUntil страхует от сдвига
+        // планировщика, если транспорт когда-нибудь станет настоящим асинхронным.
+        WaitUntil(() => Sent<PendingMessagesMessage>().Any(), "перестановка обязана разослать очередь");
+        Sent<PendingMessagesMessage>().Last().Items.Select(i => i.Id)
+            .Should().Equal(new[] { target.Id, first.Id }, "клиент видит серверный порядок: цель в голове");
     }
 
     [Theory]
@@ -1351,6 +1397,26 @@ public class SessionManagerQueueTests : SessionManagerTestBase
     }
 
     [Fact]
+    public async Task PreemptById_АктивныйЦикл_УстаревшийIdДаётAlreadyDelivered()
+    {
+        // Поиск записи идёт раньше отказа цикла: карточку нажали, а запись уже доставлена или
+        // снята крестиком. Клиенту нужен already_delivered, а не loop_active — по коду он
+        // отличает «уже ушло» от «идёт цикл».
+        var session = await MkBusySessionAsync("byid-loop-stale", SessionStatus.Working);
+        await _sut.SetWorkLoopAsync(session.Id, enabled: true, userId: TestUserId);
+        var entry = GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        var gone = EnqueueWithId(entry, "уже снята");
+        PendingOf(entry).Remove(gone);
+
+        _sut.PreemptForPending(session.Id, gone.Id).Should().Be(PendingPreemptOutcome.AlreadyDelivered,
+            "записи нет — отказ цикла описывает только живую запись");
+
+        adapter.Verify(a => a.Interrupt(), Times.Never());
+    }
+
+    [Fact]
     public async Task PreemptById_АгентскаяЗапись_ДоставляетсяСоТвоимиОтправителем()
     {
         // Агентское не становится человеческим: перестановка не переписывает запись, а доставка
@@ -1382,6 +1448,12 @@ public class SessionManagerQueueTests : SessionManagerTestBase
         // История не объявляет человека автором агентской подачи (HumanAuthorOf), но запись
         // очереди свой SenderUserId сохранила — это доказано сверкой с ней выше.
         stored.SenderUserId.Should().BeNull("агентская подача не объявляет человека автором");
+        // Глубина подачи и подавление задач — часть тех же полей отправителя: доставка из
+        // очереди не должна «повышать» агентский ход до человеческих возможностей.
+        adapter.Verify(a => a.SendMessageAsync(
+            It.Is<string>(t => t.Contains("агентский доклад")),
+            It.IsAny<IReadOnlyList<string>>(), 2, true), Times.Once(),
+            "AgentDepth и SuppressTasksExecute доезжают до процесса вместе с записью");
     }
 
     // --- Живой ожидатель awaited-хода агента (TurnWaiter, дефект 583b48ae) ---

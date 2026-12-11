@@ -878,6 +878,49 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
             svc.ProjectsProvider = prev;
         }
     }
+
+    // Ревью 1ff65ada, п.1: связка «контроллер clean → yieldToHeavyBuilds: false»
+    // (HygieneController.cs) не была покрыта — тест уровня исполнителя (c4 в
+    // HygieneTriggersTests) остаётся зелёным без признака в контроллере. Здесь связка
+    // проверяется целиком: гейт с занятыми слотами, POST clean обязан удалить объект
+    // плана. Мутация «убрать yieldToHeavyBuilds: false в контроллере» краснит этот
+    // тест: проход обрывается уступкой, removed[] пуст, дерево живо. Гейт исполнитель-
+    // синглтон хоста подменяется на время теста и восстанавливается.
+    [Fact]
+    public async Task Clean_ПриЗанятомГейтеНеУступает_УдаляетОбъектПлана()
+    {
+        var tree = await AddMergedTreeAsync("noyield");
+        MakeIdle(tree, _factory.RepoRoot);
+        var client = _factory.CreateAuthenticatedClient();
+        await SetModeAsync(client, "on");
+        var (planId, paths) = await CreatePlanAsync(client);
+        paths.Should().Contain(tree, "дерево — кандидат RemoveWorktree до подмены гейта");
+
+        // Оба слота гейта исполнителя заняты: авто-проход здесь уступил бы
+        var exec = _factory.Services.GetRequiredService<HygieneExecutor>();
+        var prevGate = exec.Gate;
+        var gate = new BuildConcurrencyGate(2);
+        gate.TryAcquire(new ProcessSpec { FileName = "dotnet", Args = [], Heavy = true }).Should().NotBeNull();
+        gate.TryAcquire(new ProcessSpec { FileName = "dotnet", Args = [], Heavy = true }).Should().NotBeNull();
+        gate.Available.Should().Be(0);
+        exec.Gate = gate;
+        try
+        {
+            var clean = await PostJsonAsync(client, "/api/admin/hygiene/clean", new { planId });
+            clean.StatusCode.Should().Be(HttpStatusCode.OK);
+            var body = JsonDocument.Parse(await clean.Content.ReadAsStringAsync()).RootElement;
+            body.GetProperty("aborted").ValueKind.Should().Be(JsonValueKind.Null,
+                "ручной проход не уступает тяжёлым сборкам");
+            var removed = body.GetProperty("removed").EnumerateArray().Select(x => x.GetString()).ToList();
+            removed.Should().Contain(tree, "объект плана удалён при занятом гейте");
+            Directory.Exists(tree).Should().BeFalse("дерево реально снесено");
+        }
+        finally
+        {
+            exec.Gate = prevGate;
+            await SetModeAsync(client, "dryrun");
+        }
+    }
 }
 
 // S12: режим и пауза переживают рестарт — PUT сначала атомарно пишет

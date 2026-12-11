@@ -298,7 +298,57 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
             c => c.DeleteAsync("v1/video/jobs/" + Uri.EscapeDataString(jobId), ct),
             "снятие видео-задачи", SnapshotTimeout, ct);
 
-    // Разбор файлов результата (общий для картинок v1 и видео v2): мусор пропускается,
+    // ── v2: звук (М6, ADR-044 §9) ─────────────────────────────────────────────
+    // Ручки на /v1/audio/jobs. У звука результат НЕСКОЛЬКИХ файлов (стемы, субтитры,
+    // midi), поэтому, как у картинок, ручка результата отдельная: опрос состояний
+    // файлов не несёт
+
+    // POST /v1/audio/jobs — постановка звуковой операции; ответ — id задачи ШЛЮЗА
+    public async Task<MediaGatewayJobSubmitResponse> SubmitAudioAsync(MediaGatewayAudioSubmitRequest request,
+        CancellationToken ct)
+    {
+        var json = JsonSerializer.Serialize(request, RequestJsonOptions);
+        using var content = new StringContent(json, Encoding.UTF8, "application/json");
+        var root = await SendJsonAsync(
+            c => c.PostAsync("v1/audio/jobs", content, ct), "постановка аудио-задачи", SubmitTimeout, ct);
+        var id = Str(root?["id"]);
+        if (string.IsNullOrEmpty(id))
+            throw new MediaGatewayException("Шлюз не вернул id задачи", MediaGatewayFailure.InvalidResponse);
+        return new MediaGatewayJobSubmitResponse(id);
+    }
+
+    // GET /v1/audio/jobs/{id} — состояние, позиция в очереди и ошибка
+    public async Task<MediaGatewayAudioJobStatusResponse> PollAudioAsync(string jobId, CancellationToken ct)
+    {
+        var root = await SendJsonAsync(
+            c => c.GetAsync("v1/audio/jobs/" + Uri.EscapeDataString(jobId), ct),
+            "опрос аудио-задачи", SnapshotTimeout, ct);
+        var id = Str(root?["id"]) ?? jobId;
+        var state = Str(root?["state"]);
+        if (state is null)
+            throw new MediaGatewayException("Шлюз не вернул состояние задачи", MediaGatewayFailure.InvalidResponse);
+        return new MediaGatewayAudioJobStatusResponse(id, state, Int(root?["queuePosition"]),
+            Int(root?["etaSeconds"]), Str(root?["error"]));
+    }
+
+    // GET /v1/audio/jobs/{id}/result — файлы результата с ролями (main, stem:*, subtitles,
+    // midi, …): у звука их несколько, потолок — MaxResultJsonBytes (сумма файлов в base64)
+    public async Task<MediaGatewayJobResultResponse> GetAudioResultAsync(string jobId, CancellationToken ct)
+    {
+        var root = await SendJsonAsync(
+            c => c.GetAsync("v1/audio/jobs/" + Uri.EscapeDataString(jobId) + "/result", ct),
+            "чтение результата аудио-задачи", ResultTimeout, ct, MaxResultJsonBytes);
+        var id = Str(root?["id"]) ?? jobId;
+        return new MediaGatewayJobResultResponse(id, ParseFiles(root?["files"]));
+    }
+
+    // DELETE /v1/audio/jobs/{id} — отмена идемпотентна, как у видео
+    public async Task CancelAudioAsync(string jobId, CancellationToken ct) =>
+        await SendJsonAsync(
+            c => c.DeleteAsync("v1/audio/jobs/" + Uri.EscapeDataString(jobId), ct),
+            "снятие аудио-задачи", SnapshotTimeout, ct);
+
+    // Разбор файлов результата (общий для картинок v1, видео v2 и звука v2): мусор пропускается,
     // не исключение. Role/HasSound/Width/Height — поля v2 (видео); у картинок null
     private static List<MediaGatewayResultFile> ParseFiles(JsonNode? node)
     {

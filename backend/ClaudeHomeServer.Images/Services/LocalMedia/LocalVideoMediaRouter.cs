@@ -7,8 +7,8 @@ namespace ClaudeHomeServer.Services.Images.LocalMedia;
 // выбирает режим поставщика (data/local-media-provider.json) НА КАЖДЫЙ вызов — смена режима
 // не требует рестарта. comfy → локальный ComfyUI, gateway → медиа-шлюз v2, off → недоступно.
 //
-// Звук сюда не ходит: ILocalAudioMedia по-прежнему получает КОНКРЕТНЫЙ
-// LocalImageMediaAdapter и в режиме не comfy видит Available=false.
+// Звук идёт своим роутером (LocalAudioMediaRouter, М6): швы раздельные, тикеты не
+// перепутать.
 //
 // Режим читается снимком один раз на вызов: переключение посреди запроса не даёт NRE —
 // запрос доигрывает на выбранной реализации, следующий идёт по новому режиму. Тикет

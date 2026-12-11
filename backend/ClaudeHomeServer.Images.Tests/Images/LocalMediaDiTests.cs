@@ -61,16 +61,18 @@ public class LocalMediaDiTests
         // ComfyStats (обязательный конструктор ComfyQueueMonitor) строится
         provider.GetRequiredService<IComfyStats>().Should().NotBeNull("ComfyStats должен резолвиться, когда монитор — singleton");
 
-        // Адаптеры получают тот же экземпляр монитора. Швы ILocalImageMedia и ILocalVideoMedia —
-        // маршрутизаторы (К5, М4), поэтому монитор ищем у КОНКРЕТНЫХ локальных адаптеров,
-        // которые берут звук и роутер видео
+        // Адаптеры получают тот же экземпляр монитора. Швы ILocalImageMedia, ILocalVideoMedia
+        // и ILocalAudioMedia — маршрутизаторы (К5, М4, М6), поэтому монитор ищем у КОНКРЕТНЫХ
+        // локальных адаптеров, которые берут роутеры
         MonitorOf(provider.GetRequiredService<LocalVideoMediaAdapter>()).Should().BeSameAs(monitor, "видео-адаптер — тот же монитор");
-        MonitorOf(provider.GetRequiredService<ILocalAudioMedia>()).Should().BeSameAs(monitor, "аудио-адаптер — тот же монитор");
+        MonitorOf(provider.GetRequiredService<LocalAudioMediaAdapter>()).Should().BeSameAs(monitor, "аудио-адаптер — тот же монитор");
         MonitorOf(provider.GetRequiredService<LocalImageMediaAdapter>()).Should().BeSameAs(monitor, "локальный image-адаптер — тот же монитор");
         provider.GetRequiredService<ILocalImageMedia>().Should().BeOfType<LocalImageMediaRouter>(
             "шов картинок — маршрутизатор по режиму поставщика");
         provider.GetRequiredService<ILocalVideoMedia>().Should().BeOfType<LocalVideoMediaRouter>(
             "шов видео — маршрутизатор по режиму поставщика (М4)");
+        provider.GetRequiredService<ILocalAudioMedia>().Should().BeOfType<LocalAudioMediaRouter>(
+            "шов звука — маршрутизатор по режиму поставщика (М6)");
     }
 
     [Fact]

@@ -1314,6 +1314,37 @@ public class WikiNightlyServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ЖурналОтбросов_НедоступныйПутьНочьНеРоняет_DropsWrittenНоль()
+    {
+        // Инвариант «сбой журнала не меняет исход прохода» (ревью 952f5b6c): keeper/drops-<дата>.jsonl
+        // создан как ПАПКА — FileStream.Append по пути-каталогу бросает UnauthorizedAccessException,
+        // catch в Result() (WikiNightlyService.Pass.cs:518-525) его гасит: DropsWritten=0, отбросы
+        // считаются, итог ночи записан, исход не error. Тест идёт через Pass.cs (Tick), не зовёт
+        // WriteDropsJournal напрямую. Мутация: убрать catch — исключение уйдёт из Result в общий
+        // catch прохода, итог станет error, тест красный.
+        Configure();
+        AddChat("c1", ageMinutes: 0);
+        Directory.CreateDirectory(Path.Combine(Root(), "keeper", "drops-2026-11-02.jsonl"));
+
+        await Tick(Sut((owner, chat, _, ct) => Task.FromResult(new WikiChatIngestService.ChatResult(
+            WikiChatIngestService.OutcomeNothingNew, null, [], InputTokens: 10,
+            Dropped: 2, FirstDropReason: "цитата 1 отсутствует в источнике дословно",
+            DropDetails:
+            [
+                new WikiIngestService.DropDetail("session:c1#m1-8", 0, "цитата один",
+                    "цитата 1 отсутствует в источнике дословно"),
+                new WikiIngestService.DropDetail("session:c1#m1-8", 1, null,
+                    "повтор: утверждение уже на странице"),
+            ]))));
+
+        var last = Last();
+        last.DropsWritten.Should().Be(0, "запись журнала упала — записано ничего, ночь исключения не бросила");
+        last.Dropped.Should().Be(2, "отбросы считаются независимо от журнала");
+        last.Outcome.Should().Be(WikiNightlyService.OutcomeCompleted, "сбой журнала — не причина для error ночи");
+        File.Exists(LastFile()).Should().BeTrue("итог ночи записан на диск");
+    }
+
+    [Fact]
     public void СтарыйФайлИтога_БезПолейDropped_ЧитаетсяНулём()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(LastFile())!);

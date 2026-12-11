@@ -82,6 +82,9 @@ public class SpecialtiesController(
         executorFamily = SpecialtyCatalog.IsExecutorKind(definition.Base),
         contract = definition.Contract,
         promptSections = definition.PromptSections,
+        // Типовые умения отдаём в карточке каталога: форма правки шлёт запись целиком,
+        // и без текущего значения любое сохранение стёрло бы умения, заданные записью.
+        defaultBindings = definition.DefaultBindings,
         template = TemplateDto(template),
         icon = definition.Icon,
         color = definition.Color,

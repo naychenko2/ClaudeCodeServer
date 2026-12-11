@@ -56,6 +56,47 @@ export interface SpecialtyCatalogEntry {
   contract?: PersonaContract | null;
   // Секции промпта записи реестра; null/отсутствие — своих секций нет.
   promptSections?: SpecialtyPromptSection[] | null;
+  // Типовые умения записи реестра; null/отсутствие — «как у базы». Форма правки
+  // присылает их обратно при сохранении, поэтому каталог обязан их отдавать.
+  defaultBindings?: SpecialtyDefaultBinding[] | null;
+}
+
+// Карточка специальности-данных (реестр, api/specialties/custom): ответ создания и
+// правки, а также запись каталога с custom=true. Поля — разрез v2, §2.
+export interface SpecialtyDefinitionDto {
+  key: SpecialtyKey;
+  label: string;
+  description?: string;
+  custom: boolean;
+  // Встроенная специальность, от которой берутся права, секции и умения
+  base?: string | null;
+  executorFamily?: boolean;
+  contract?: PersonaContract | null;
+  promptSections?: SpecialtyPromptSection[] | null;
+  defaultBindings?: SpecialtyDefaultBinding[] | null;
+  template?: SpecialtyTemplate | null;
+  icon?: string | null;
+  color?: string | null;
+}
+
+// Тело записи api/specialties/custom: ключ едет в маршруте и после создания не меняется.
+// Пустые contract/promptSections/defaultBindings — наследование от базы.
+export interface SpecialtyDefinitionRequest {
+  label: string;
+  description?: string;
+  base: string;
+  icon?: string;
+  color?: string;
+  contract?: PersonaContract | null;
+  promptSections?: SpecialtyPromptSection[] | null;
+  defaultBindings?: SpecialtyDefaultBinding[] | null;
+}
+
+// Тело ошибки CRUD специальностей: у 409 удаления есть число и имена персон.
+export interface SpecialtyErrorResponse {
+  error: string;
+  personas?: number;
+  names?: string[];
 }
 
 // Именованный пресет — упорядоченная цепочка шагов (ADR-007 §1). Шаг — маршрут

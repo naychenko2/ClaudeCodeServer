@@ -24,7 +24,7 @@ import { PersonasSpecialties } from './PersonasSpecialties';
 import { PillSwitch } from '../../components/ui/PillSwitch';
 import { WorkflowTemplatesAdminPanel } from '../workflowTemplates/WorkflowTemplatesAdminPanel';
 
-type ViewMode = 'list' | 'role' | 'edit';
+type ViewMode = 'list' | 'role' | 'edit' | 'create';
 type Section = 'specialties' | 'workflows';
 
 const SECTION_OPTIONS: { value: Section; label: string }[] = [
@@ -51,7 +51,9 @@ export function SpecialtiesPage({ auth, onLogout, onHubTab }: {
   });
   const [viewMode, setViewMode] = useState<ViewMode>(() => {
     const t = parseHash();
-    if (t?.screen !== 'specialties' || !t.specialtyKey) return 'list';
+    if (t?.screen !== 'specialties') return 'list';
+    if (t.specialtyCreate) return 'create';
+    if (!t.specialtyKey) return 'list';
     return t.specialtyEdit ? 'edit' : 'role';
   });
 
@@ -59,8 +61,8 @@ export function SpecialtiesPage({ auth, onLogout, onHubTab }: {
   // и без того закрыта, но экран формы показывать незачем). me приезжает асинхронно,
   // поэтому проверка живёт в эффекте, а не только в стартовом состоянии.
   useEffect(() => {
-    if (viewMode === 'edit' && me.loaded && !isAdmin) {
-      setViewMode('role');
+    if (me.loaded && !isAdmin && (viewMode === 'edit' || viewMode === 'create')) {
+      setViewMode(roleKey ? 'role' : 'list');
       if (roleKey) navReplace(snapshot(roleKey, 'role'));
     }
   }, [viewMode, me.loaded, isAdmin, roleKey]);
@@ -71,7 +73,8 @@ export function SpecialtiesPage({ auth, onLogout, onHubTab }: {
       const s = e.state as NavSnapshot | null;
       if (s?.screen !== 'specialties') return;
       setRoleKey(s.specialty ?? null);
-      setViewMode(!s.specialty ? 'list' : (s.specialtyEdit ? 'edit' : 'role'));
+      setViewMode(s.specialtyCreate ? 'create'
+        : !s.specialty ? 'list' : (s.specialtyEdit ? 'edit' : 'role'));
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -100,6 +103,11 @@ export function SpecialtiesPage({ auth, onLogout, onHubTab }: {
     setRoleKey(key); setViewMode('edit');
     navPush(snapshot(key, 'edit'));
   }, []);
+  // #/specialties/new — создание специальности-данных (только админ)
+  const goCreate = useCallback(() => {
+    setRoleKey(null); setViewMode('create');
+    navPush(snapshot(null, 'create'));
+  }, []);
 
   // Подпись мобильной шапки экрана: имя открытой роли (на визитке и в форме тулбар
   // текста не рисует — там его негде разместить), иначе имя раздела.
@@ -117,7 +125,10 @@ export function SpecialtiesPage({ auth, onLogout, onHubTab }: {
             flex: 'none', display: 'flex', alignItems: 'center', gap: SP.sm,
             padding: `${SP.sm}px ${SP.md}px`, borderBottom: `1px solid ${C.borderLight}`,
           }}>
-            {roleKey && (
+            {/* Кнопка «Назад» — только у визитки роли. У форм (edit/create) своя
+                «Назад» в тулбаре с подтверждением черновика: вторая кнопка в шапке
+                обходила бы его и молча теряла правки. */}
+            {roleKey && viewMode === 'role' && (
               <IconButton onClick={goList} title="Назад" size="lg">
                 <ChevronLeft size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
               </IconButton>
@@ -127,7 +138,7 @@ export function SpecialtiesPage({ auth, onLogout, onHubTab }: {
               color: C.textHeading, overflow: 'hidden', textOverflow: 'ellipsis',
               whiteSpace: 'nowrap', flex: 1, minWidth: 0,
             }}>
-              {roleLabel ?? 'Специальности'}
+              {viewMode === 'create' ? 'Новая специальность' : (roleLabel ?? 'Специальности')}
             </div>
           </div>
         )}
@@ -149,6 +160,7 @@ export function SpecialtiesPage({ auth, onLogout, onHubTab }: {
             onNavigateList={goList}
             onNavigateRole={goRole}
             onNavigateEdit={goEdit}
+            onNavigateCreate={goCreate}
           />
         </div>
         )}
@@ -160,5 +172,6 @@ export function SpecialtiesPage({ auth, onLogout, onHubTab }: {
 // Снимок навигации раздела — одна точка сборки: адрес (#/specialties/…) собирает
 // toHash из lib/nav по этим же полям.
 function snapshot(key: string | null, mode: ViewMode): NavSnapshot {
+  if (mode === 'create') return { screen: 'specialties', specialtyCreate: true };
   return { screen: 'specialties', specialty: key, specialtyEdit: mode === 'edit' };
 }

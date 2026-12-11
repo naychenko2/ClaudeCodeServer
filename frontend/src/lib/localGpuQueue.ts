@@ -62,6 +62,13 @@ function busyKindLabel(kind: string): string {
   return BUSY_KIND_LABELS[kind] ?? 'задача';
 }
 
+// Метка занятого: прогон площадки (М2б, busy.gateway) помечается «… площадки» —
+// «видео площадки», «картинка площадки»: карта занята не нашим, а шлюзовым прогоном
+function busyLabel(info: LocalGpuQueueInfo): string {
+  const label = busyKindLabel(info.busy!.kind);
+  return info.busy!.gateway === true ? `${label} площадки` : label;
+}
+
 // === Определение состояния ===
 
 function determineKind(info: LocalGpuQueueInfo): QueueKind {
@@ -213,7 +220,7 @@ function formatRunning(info: LocalGpuQueueInfo, compact: boolean): { text: strin
 // Без ETA: «Карта занята долгой задачей: видео» (двоеточие — как в макете).
 function formatBusy(info: LocalGpuQueueInfo, _compact: boolean): { text: string; progress?: QueueProgress } {
   const busy = info.busy!;
-  const label = busyKindLabel(busy.kind);
+  const label = busyLabel(info);
   const remaining = busy.remainingSeconds;
 
   let text: string;

@@ -13,6 +13,9 @@ export interface LocalGpuBusy {
   kind: string;
   heavy: boolean;
   remainingSeconds?: number | null;
+  // М2б: прогон поставлен медиа-шлюзом площадки (Origin.Source = media-gateway);
+  // только булево, без ключа и имени установки. Старые ответы без поля — false
+  gateway?: boolean | null;
 }
 
 // Снимок очереди GPU.

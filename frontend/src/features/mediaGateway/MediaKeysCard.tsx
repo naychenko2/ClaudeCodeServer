@@ -24,7 +24,10 @@ import {
 } from '../../components/ui';
 import { Card } from '../localModel/Card';
 import { formatKeyDate } from '../localModel/format';
-import type { MediaGatewayInstallation, MediaGatewayIssueResponse } from './types';
+import type {
+  MediaGatewayInstallation, MediaGatewayInstallationsResponse,
+  MediaGatewayIssueResponse, MediaGatewayStandLoad,
+} from './types';
 import type { LocalMediaCheckResult } from '../localMedia/types';
 
 // Ограничение имени из InstallationStore.Issue (§Д2): пустое и >64 символов — 400.
@@ -90,6 +93,13 @@ function formatAvgSeconds(v: number | null | undefined): string {
   return v == null ? '—' : `${Math.round(v)} с`;
 }
 
+// GPU-секунды за сутки: до минуты — «30 с», дальше — минуты с округлением вверх
+// (61 с — это уже «2 мин», не «1 мин»: недосчитанная минута скрывает нагрузку)
+function formatGpuSeconds(sec: number): string {
+  if (sec < 60) return `${sec} с`;
+  return `${Math.ceil(sec / 60)} мин`;
+}
+
 // «отозван 5 дек в 14:32» — дата из formatKeyDate плюс время из ISO (локальные часы)
 function formatRevokedAt(iso: string | null | undefined): string {
   if (!iso) return '';
@@ -126,6 +136,49 @@ function StatTile({ value, label }: { value: string; label: string }) {
         marginTop: 2, fontSize: FS.xxs, lineHeight: 1.3, letterSpacing: '0.03em',
         textTransform: 'uppercase', color: C.textMuted,
       }}>{label}</div>
+    </div>
+  );
+}
+
+// Блок «Нагрузка стенда» (М2б) над списком ключей: сколько GPU-секунд стенд потратил
+// за сутки, из них сколько забирает площадка и какова её доля; p95 ожидания очереди
+// у наших (не-шлюзовых) прогонов. null у p95 — «нет данных», не ноль: прогонов
+// с известными обоими временами просто не было.
+function StandLoadBlock({ stand }: { stand: MediaGatewayStandLoad }) {
+  const total = stand.gpuSecondsLast24Hours;
+  const gateway = stand.gatewayGpuSecondsLast24Hours;
+  // Доля площадки в GPU стенда; при пустом стенде делить не на что — «—»
+  const share = total > 0 ? `${Math.round((gateway / total) * 100)}%` : '—';
+  const p95 = stand.ownWaitP95SecondsLast24Hours;
+  return (
+    <div data-testid="mgk-stand-load" style={{
+      background: C.bgInset, borderRadius: R.lg, padding: '8px 10px', marginBottom: SP.md,
+    }}>
+      <div style={{
+        fontSize: FS.xxs, fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase',
+        color: C.textMuted, marginBottom: 4,
+      }}>
+        Нагрузка стенда
+      </div>
+      <div style={{
+        display: 'flex', flexWrap: 'wrap', gap: '2px 6px',
+        fontSize: FS.xs, color: C.textSecondary, lineHeight: 1.5,
+      }}>
+        <span>
+          занято за сутки <b style={{ fontWeight: 600, color: C.textPrimary, fontVariantNumeric: 'tabular-nums' }}>{formatGpuSeconds(total)}</b>
+        </span>
+        <span style={{ color: C.textMuted }} aria-hidden>·</span>
+        <span>
+          из них площадки <b style={{ fontWeight: 600, color: C.textPrimary, fontVariantNumeric: 'tabular-nums' }}>{formatGpuSeconds(gateway)}</b> ({share})
+        </span>
+        <span style={{ color: C.textMuted }} aria-hidden>·</span>
+        <span>
+          p95 ожидания наших{' '}
+          <b style={{ fontWeight: 600, color: C.textPrimary, fontVariantNumeric: 'tabular-nums' }}>
+            {p95 == null ? 'нет данных' : formatGpuSeconds(p95)}
+          </b>
+        </span>
+      </div>
     </div>
   );
 }
@@ -359,6 +412,36 @@ function MediaKeyRow({ inst, open, isMobile, onToggle, onRevoke, onUpdated }: {
               <span style={{ color: C.textMuted }} aria-hidden>·</span>
               <span style={{ color: C.textMuted }}>
                 аудио {(usage.runsByKind.audio ?? 0) > 0 ? formatCount(usage.runsByKind.audio ?? 0) : '—'}
+              </span>
+            </div>
+            {/* М2б: GPU-секунды ключа за сутки по виду — сколько карта работала на ключ */}
+            <div style={{
+              display: 'flex', flexWrap: 'wrap', gap: '2px 6px', marginTop: 4,
+              fontSize: FS.xs, color: C.textSecondary,
+            }}>
+              <span>GPU за сутки:</span>
+              <span>
+                изображения{' '}
+                <b style={{ fontWeight: 600, color: C.textPrimary }}>
+                  {usage.gpuSecondsLast24HoursByKind.image != null
+                    ? formatGpuSeconds(usage.gpuSecondsLast24HoursByKind.image) : '—'}
+                </b>
+              </span>
+              <span style={{ color: C.textMuted }} aria-hidden>·</span>
+              <span>
+                видео{' '}
+                <b style={{ fontWeight: 600, color: C.textPrimary }}>
+                  {usage.gpuSecondsLast24HoursByKind.video != null
+                    ? formatGpuSeconds(usage.gpuSecondsLast24HoursByKind.video) : '—'}
+                </b>
+              </span>
+              <span style={{ color: C.textMuted }} aria-hidden>·</span>
+              <span>
+                аудио{' '}
+                <b style={{ fontWeight: 600, color: C.textPrimary }}>
+                  {usage.gpuSecondsLast24HoursByKind.audio != null
+                    ? formatGpuSeconds(usage.gpuSecondsLast24HoursByKind.audio) : '—'}
+                </b>
               </span>
             </div>
           </div>
@@ -752,6 +835,8 @@ export function MediaKeysCard({ isMobile }: { isMobile: boolean }) {
   // undefined — загрузка, null — ошибка списка, массив — данные. Статистика приходит
   // вместе со списком (§Д2: usage в каждой записи), отдельной ручки при раскрытии нет
   const [items, setItems] = useState<MediaGatewayInstallation[] | null | undefined>(undefined);
+  // М2б: нагрузка стенда приходит тем же ответом, что и список; null — ещё не загружена
+  const [stand, setStand] = useState<MediaGatewayStandLoad | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   // Аккордеон: раскрыт один ключ за раз (решение 4)
   const [openId, setOpenId] = useState<string | null>(null);
@@ -768,8 +853,10 @@ export function MediaKeysCard({ isMobile }: { isMobile: boolean }) {
     setItems(undefined);
     setLoadError(null);
     try {
-      const list = await api.mediaGateway.installations();
-      setItems(list);
+      // М2б: ответ — { installations, stand }, не массив
+      const resp: MediaGatewayInstallationsResponse = await api.mediaGateway.installations();
+      setItems(resp.installations);
+      setStand(resp.stand ?? null);
     } catch (e) {
       setItems(null);
       setLoadError(e instanceof Error && e.message ? e.message : 'Сервер не ответил');
@@ -793,7 +880,8 @@ export function MediaKeysCard({ isMobile }: { isMobile: boolean }) {
     await api.mediaGateway.revoke(id);
     try {
       const fresh = await api.mediaGateway.installations();
-      setItems(fresh);
+      setItems(fresh.installations);
+      setStand(fresh.stand ?? null);
     } catch {
       // отзыв прошёл, список не обновился — не повод показывать ошибку отзыва
     }
@@ -884,6 +972,9 @@ export function MediaKeysCard({ isMobile }: { isMobile: boolean }) {
         }}>{gatewayUrl}</span>
         <CopyIconButton text={gatewayUrl} label="Скопировать адрес шлюза" isMobile={isMobile} />
       </div>
+
+      {/* М2б: нагрузка стенда над списком — только когда список загружен и stand пришёл */}
+      {items !== null && items !== undefined && stand != null && <StandLoadBlock stand={stand} />}
 
       {listBody}
 

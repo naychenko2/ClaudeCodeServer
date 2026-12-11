@@ -279,6 +279,12 @@ describe('раскрытие активного ключа', () => {
     expect(text).toContain('Изображения');
     expect(text).not.toContain('Видео');
     expect(text).not.toContain('Аудио');
+    // Инвариант старого бэка: image включён тумблером, а не выключен с причиной.
+    // При servedKinds=[] вид уходит в ветку неисполняемого — этот ассерт на неё падает
+    const images = doc.querySelector('[aria-label="Типы моделей: изображения"]');
+    expect(images, 'image — включённый тумблер, не ветка «пока недоступно»').toBeTruthy();
+    expect((images as HTMLElement).getAttribute('aria-checked')).toBe('true');
+    expect(text).not.toContain('Появится позже');
     // действия
     expect(row.querySelector('[data-testid="mgk-check-i1"]')).toBeTruthy();
     expect(row.querySelector('[data-testid="mgk-revoke-i1"]')).toBeTruthy();

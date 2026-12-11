@@ -14,7 +14,7 @@
 # output_config срабатывает серверный дефолт, и ответ идёт сразу текстом.
 #
 # Всё остальное проксируется как есть, ответ — потоком (SSE). Невалидный JSON — fail-open.
-import base64, contextlib, gzip, hashlib, http.client, json, os, re, sys, threading, time
+import base64, contextlib, gzip, hashlib, http.client, json, os, re, sys, threading, time, uuid
 from collections import Counter, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -255,7 +255,13 @@ COMPACT_MODEL = os.environ.get("COMPACT_MODEL", "MiniMax-M3")
 # Ключ берём из конфига бэкенда, а не из своего окружения: дублировать секрет в юнит прокси
 # значит завести вторую копию, которая разойдётся с первой.
 COMPACT_KEY_FILE = os.environ.get("COMPACT_KEY_FILE", "/opt/ccs/app/appsettings.Local.json")
+# Один путь или несколько через запятую — ключи нескольких аккаунтов одной подписки. Сегмент-число
+# — индекс в списке (`Accounts.0.ApiKey`). Порядок = порядок попыток: open_compact берёт первый
+# аккаунт, который ответил 200, остальные пробует, только если предыдущий отказал (квота, 402/429).
 COMPACT_KEY_PATH = os.environ.get("COMPACT_KEY_PATH", "LlmProviders.minimax.ApiKey")
+# Заголовок сессии для облака: OpenCode Go без него отвечает 400 MissingSessionID (проверено
+# 11.12.2026). Значение — id сессии клиента; пусто — заголовок не шлём.
+COMPACT_SESSION_HEADER = os.environ.get("COMPACT_SESSION_HEADER", "x-opencode-session")
 COMPACT_ANTHROPIC_VERSION = os.environ.get("COMPACT_ANTHROPIC_VERSION", "2023-06-01")
 COMPACT_TIMEOUT = float(os.environ.get("COMPACT_TIMEOUT", "300"))
 # Сигнатура запроса сжатия, пойманная отладочным логом 2026-09-22: хвост последнего
@@ -1449,74 +1455,99 @@ def preserve_for_compact(doc):
 
 
 def _secret_from_config(файл, путь, зачем):
-    """Строка из json-конфига бэкенда по пути вида `A.B.C`; "" — не прочитали (с журналом)."""
+    """Строка из json-конфига бэкенда по пути вида `A.B.C`; "" — не прочитали (с журналом).
+
+    Сегмент-число внутри списка — индекс: `LlmProviders.opencode-go.Accounts.0.ApiKey`.
+    """
     try:
         with open(файл, encoding="utf-8") as f:
             узел = json.load(f)
         for часть in путь.split("."):
-            узел = узел[часть]
+            узел = узел[int(часть)] if isinstance(узел, list) else узел[часть]
         return узел if isinstance(узел, str) else ""
     except Exception as e:
         print(f"{зачем} не прочитан ({файл}): {e!r}", file=sys.stderr, flush=True)
         return ""
 
 
-_compact_key = None  # None — ещё не читали; "" — читать нечего, маршрут выключится сам
+# None — ещё не читали; "" или [] — читать нечего, маршрут выключится сам. Строка — один ключ
+# (так кэш подменяют тесты), список — ключи аккаунтов в порядке попыток.
+_compact_key = None
 
 
-def compact_api_key():
-    """Ключ облачного провайдера из конфига бэкенда. Читается один раз на процесс.
+def compact_api_keys():
+    """Ключи облачного провайдера из конфига бэкенда, в порядке попыток. Читаются раз на процесс.
 
-    Кэш на процесс, а не на запрос: ключ меняется раз в годы, а чтение файла на каждом ходе —
+    Кэш на процесс, а не на запрос: ключи меняются редко, а чтение файла на каждом ходе —
     лишний системный вызов на горячем пути. Сменился ключ — перезапуск службы, как и у любой
-    другой ручки прокси.
+    другой ручки прокси. Непрочитанный путь выпадает из списка (с журналом), остальные работают.
     """
     global _compact_key
     if _compact_key is None:
-        _compact_key = _secret_from_config(COMPACT_KEY_FILE, COMPACT_KEY_PATH,
-                                           "ключ для автосжатия")
-    return _compact_key
+        _compact_key = [k for k in (
+            _secret_from_config(COMPACT_KEY_FILE, путь.strip(), f"ключ для автосжатия ({путь.strip()})")
+            for путь in COMPACT_KEY_PATH.split(",") if путь.strip()) if k]
+    if isinstance(_compact_key, str):
+        return [_compact_key] if _compact_key else []
+    return list(_compact_key)
 
 
-def open_compact(body, path, connector=None):
+def compact_api_key():
+    """Первый ключ из `compact_api_keys()`; "" — ключей нет."""
+    ключи = compact_api_keys()
+    return ключи[0] if ключи else ""
+
+
+def open_compact(body, path, connector=None, session=None):
     """Шлёт тело в облачный upstream; возвращает (соединение, ответ, первый кусок) или None.
 
-    None — любая осечка: нет ключа, сеть, не-200, пустой ответ, таймаут. Клиенту к этому
+    Ключей несколько (аккаунты одной подписки) — пробуем по порядку и берём первый, ответивший
+    200 с непустым началом потока. Отказ аккаунта (квота 402/429, сеть, таймаут) — следующий.
+    None — отказали все: нет ключей, сеть, не-200, пустой ответ, таймаут. Клиенту к этому
     моменту не отправлено ни байта, поэтому запрос уходит в локальный upstream штатным путём,
     с прунингом, как раньше (fail-closed): пользователь разницы не видит, кроме времени.
 
     Первый кусок читается ЗДЕСЬ, до ответа клиенту, намеренно: обрыв в начале потока — самый
-    вероятный из отказов, и он ещё лечится фолбэком. Дальше поток уже начат, и отказ середины
-    потока фолбэком не лечится ни при какой схеме — так же, как и у локального upstream.
+    вероятный из отказов, и он ещё лечится следующим аккаунтом или фолбэком. Дальше поток уже
+    начат, и отказ середины потока не лечится ни при какой схеме — так же, как у локального
+    upstream.
     """
-    key = compact_api_key()
-    if not key:
+    ключи = compact_api_keys()
+    if not ключи:
         return None
     адрес = urlsplit(COMPACT_UPSTREAM if "//" in COMPACT_UPSTREAM else "https://" + COMPACT_UPSTREAM)
-    conn = None
-    try:
-        фабрика = connector or (http.client.HTTPConnection if адрес.scheme == "http"
-                                else http.client.HTTPSConnection)
-        conn = фабрика(адрес.hostname, адрес.port, timeout=COMPACT_TIMEOUT)
-        conn.request("POST", адрес.path.rstrip("/") + path, body=body, headers={
-            "Content-Type": "application/json", "Content-Length": str(len(body)),
-            "anthropic-version": COMPACT_ANTHROPIC_VERSION, "x-api-key": key})
-        resp = conn.getresponse()
-        if resp.status != 200:
-            # Тело ошибки провайдера чужого чата не содержит — его в журнал брать можно.
-            raise RuntimeError(f"HTTP {resp.status}: {resp.read(300)!r}")
-        первый = resp.read1(65536)
-        if not первый:
-            raise RuntimeError("пустой ответ")
-        print(f"автосжатие -> {COMPACT_MODEL} ({адрес.hostname}), тело {len(body) // 1024} КБ",
-              file=sys.stderr, flush=True)
-        return conn, resp, первый
-    except Exception as e:
-        print(f"автосжатие: облако не ответило ({e!r}) — уходим в локальный upstream",
-              file=sys.stderr, flush=True)
-        if conn is not None:
-            conn.close()
-        return None
+    фабрика = connector or (http.client.HTTPConnection if адрес.scheme == "http"
+                            else http.client.HTTPSConnection)
+    заголовки = {"Content-Type": "application/json", "Content-Length": str(len(body)),
+                 "anthropic-version": COMPACT_ANTHROPIC_VERSION}
+    if COMPACT_SESSION_HEADER:
+        заголовки[COMPACT_SESSION_HEADER] = session or str(uuid.uuid4())
+    for номер, key in enumerate(ключи, 1):
+        # Номер аккаунта в журнал — по порядку в COMPACT_KEY_PATH; сам ключ в журнал не попадает.
+        аккаунт = f"аккаунт {номер}/{len(ключи)}"
+        conn = None
+        try:
+            conn = фабрика(адрес.hostname, адрес.port, timeout=COMPACT_TIMEOUT)
+            conn.request("POST", адрес.path.rstrip("/") + path, body=body,
+                         headers=dict(заголовки, **{"x-api-key": key}))
+            resp = conn.getresponse()
+            if resp.status != 200:
+                # Тело ошибки провайдера чужого чата не содержит — его в журнал брать можно.
+                raise RuntimeError(f"HTTP {resp.status}: {resp.read(300)!r}")
+            первый = resp.read1(65536)
+            if not первый:
+                raise RuntimeError("пустой ответ")
+            print(f"автосжатие -> {COMPACT_MODEL} ({адрес.hostname}, {аккаунт}), "
+                  f"тело {len(body) // 1024} КБ", file=sys.stderr, flush=True)
+            return conn, resp, первый
+        except Exception as e:
+            дальше = ("пробуем следующий" if номер < len(ключи)
+                      else "уходим в локальный upstream")
+            print(f"автосжатие: облако не ответило ({аккаунт}: {e!r}) — {дальше}",
+                  file=sys.stderr, flush=True)
+            if conn is not None:
+                conn.close()
+    return None
 
 
 # --- Событие о сдвиге границы: карточка в ленте чата -----------------------------------------
@@ -2675,7 +2706,11 @@ class Handler(BaseHTTPRequestHandler):
         compact_before = None
         compact_by_header = False  # True — в облако шлём по заголовку-маркеру, а не по сигнатуре+порогу
         прунинг = {"blocks": 0, "freedChars": 0}
-        if body and self.command == "POST":
+        # Все правки тела и ответа написаны под Anthropic Messages, который шлёт CLI. Прочие пути
+        # (OpenAI /v1/chat/completions внешнего фасада /ext/llm и т. п.) идут трубой, байт в байт:
+        # там другой формат — system там штатная роль, usage другой формы.
+        путь_messages = self.path.split("?")[0].startswith("/v1/messages")
+        if body and self.command == "POST" and путь_messages:
             try:
                 doc = json.loads(body)
                 if isinstance(doc, dict):
@@ -2843,12 +2878,15 @@ class Handler(BaseHTTPRequestHandler):
         # облака к ожиданию локальной модели не относится, и её время в замер не идёт.
         начало = time.monotonic()
         if compact is not None:
-            попытка = open_compact(compact, self.path)
+            # Сессия для облака: id сессии CLI, иначе чата CCS, иначе разовый — один на обе попытки.
+            сессия_облака = (self.headers.get("x-claude-code-session-id")
+                             or self.headers.get(EVENT_SESSION_HEADER) or str(uuid.uuid4()))
+            попытка = open_compact(compact, self.path, session=сессия_облака)
             if попытка is None:
-                # Первая попытка облака упала, а ответ клиенту ещё не начат (send_response ниже) —
-                # повторяем один раз: обрыв в начале потока — самый вероятный из отказов, и он
+                # Все аккаунты облака отказали, а ответ клиенту ещё не начат (send_response ниже) —
+                # повторяем круг один раз: обрыв в начале потока — самый вероятный из отказов, и он
                 # ещё лечится повтором. Второй отказ — фолбэк на локаль, как раньше.
-                попытка = open_compact(compact, self.path)
+                попытка = open_compact(compact, self.path, session=сессия_облака)
                 if попытка is not None:
                     with lock:
                         stats["compact_cloud_retry"] += 1
@@ -2943,7 +2981,7 @@ class Handler(BaseHTTPRequestHandler):
         # Нормализация usage — только локальный ответ: облачный (MiniMax) уже в семантике
         # Anthropic, и его не трогаем. Ставится до реле: реле и его повтор идут через него.
         нормализатор = None
-        if первый is None:
+        if первый is None and путь_messages:
             sse = "text/event-stream" in (resp.getheader("Content-Type") or "")
             нормализатор = НормализаторUsage(выход, sse)
             выход = нормализатор.усвоить
@@ -2951,6 +2989,7 @@ class Handler(BaseHTTPRequestHandler):
         # а ответы-ошибки и не-SSE идут как раньше, байт в байт.
         реле = None
         if ((LOOP_GUARD == "on" or JUNK_GUARD == "on") and первый is None and resp.status == 200
+                and путь_messages
                 and "text/event-stream" in (resp.getheader("Content-Type") or "")):
             реле = РелеПотока(выход, петли=LOOP_GUARD == "on",
                               детектор_мусора=ДетекторМусора() if JUNK_GUARD == "on" else None)

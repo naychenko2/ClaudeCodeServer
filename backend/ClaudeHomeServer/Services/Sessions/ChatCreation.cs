@@ -436,6 +436,30 @@ public sealed class ChatCreation
         string? onboardingKind = null, string? childSpace = null, string? providerKey = null,
         string? childSubject = null)
     {
+        // И-6 (W3-B4a): проектная персона не создаёт чат ВНЕ своего проекта. Эта фабрика —
+        // «чат вне проекта», и через неё идут POST /api/chats и MCP chats_create с personaId:
+        // без сверки проектная персона молча получала чат с ProjectId = null и теряла вместе
+        // с ним весь проектный контекст — системный промпт и права проекта, граф кода
+        // (BuiltinMcpContexts.BuildCodeGraphContext требует projectId — чат вне проекта его
+        // не получает вовсе), tests/dev. Замер 11.12.2026: пилот ревью Ильи и Ники создал
+        // восемь таких чатов, и codegraph не доехал ни в один из них, хотя профиль модели
+        // и KeepMcpTools его разрешают. Маршрут тот же, что у CreatePersonaChatAsync:
+        // проектная персона → её собственный проект. Глобальные и сферные персоны сюда не
+        // попадают (OwnProjectId == null) — их чат и должен быть вне проекта.
+        if (!string.IsNullOrWhiteSpace(personaId)
+            && _personaLayer.ResolvePersona(personaId, ownerId) is { } projectPersona
+            && PersonaZone.OwnProjectId(projectPersona) is { } ownProjectId)
+        {
+            var ownProject = _projects.GetById(ownProjectId);
+            if (ownProject is null || ownProject.OwnerId != ownerId)
+                throw new InvalidOperationException(
+                    $"Персона «{projectPersona.Name}» не работает вне своего проекта");
+            return await CreateAsync(ownProjectId, mode, resumeSessionId, name, model,
+                effort: effort, personaId: personaId, taskExecution: taskExecution, taskId: taskId,
+                onboardingKind: onboardingKind, childSpace: childSpace, providerKey: providerKey,
+                childSubject: childSubject);
+        }
+
         var rootPath = _route.ResolveChatRoot(ownerId);
 
         var defaultModel = _route.ResolveDefaultModel(CliRoute.UsageKeyFor(taskExecution, taskId, personaId),

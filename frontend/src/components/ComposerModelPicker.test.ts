@@ -202,11 +202,16 @@ describe('ComposerModelPicker: строка модели — имя · тип с
   });
 });
 
-describe('ComposerModelPicker: значок роли и провайдер на кнопке', () => {
-  it('модель по нашему алиасу: в подписи только провайдер, значок — мозг для «Сильной»', async () => {
+describe('ComposerModelPicker: значок роли и имя модели на кнопке', () => {
+  // R-МОБ-2 (Андрей 11.12): кнопка показывает ИМЯ модели, а не провайдера из подписи
+  // «Сильная (GPT)». У фикстуры у gpt-6.2-sol нет поля Name каталога — имя падает на
+  // описание (тот же источник, что у строки меню). Мутация: вернуть в triggerLabel
+  // currentAlias.provider — первый assert краснеет.
+  it('модель по нашему алиасу: в кнопке имя модели, а не провайдер; значок — мозг для «Сильной»', async () => {
     await loadModels();
     renderToStaticMarkup(createElement(ComposerModelPicker, { value: 'gpt-6.2-sol', onChange: () => {}, started: false }));
-    expect(captured.triggerLabel).toBe('GPT');
+    expect(captured.triggerLabel).toBe('Модель для долгих задач');
+    expect(captured.triggerLabel, 'в кнопке остался провайдер из алиаса').not.toContain('GPT');
     const icon = renderToStaticMarkup(captured.triggerIcon as React.ReactElement);
     expect(icon).toContain('lucide-brain');
   });
@@ -371,7 +376,8 @@ describe('ComposerModelPicker: тип и имя в реальной размет
       await act(async () => {
         root.render(createElement(ComposerModelPicker, { value: 'gpt-6.2-sol', onChange: () => {}, started: false }));
       });
-      const trigger = findByAttr(container, 'aria-label', 'Модель: Сильная (GPT)');
+      // R-МОБ-2: тултип триггера называет то же имя модели, что и кнопка
+      const trigger = findByAttr(container, 'aria-label', 'Модель: Модель для долгих задач');
       expect(trigger, 'триггер пикера не найден').not.toBeNull();
       await act(async () => { container.fireClick(trigger!); });
       return container;

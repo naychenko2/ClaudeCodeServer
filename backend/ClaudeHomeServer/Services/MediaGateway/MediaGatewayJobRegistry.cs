@@ -1,4 +1,5 @@
 using ClaudeHomeServer.Services.ImageEditor;
+using ClaudeHomeServer.Services.Media;
 
 namespace ClaudeHomeServer.Services.MediaGateway;
 
@@ -31,6 +32,14 @@ public sealed class MediaGatewayJobRegistry
         public required string Op { get; init; }
         public required string? Model { get; init; }
         public required string Kind { get; init; }
+
+        /// <summary>
+        /// Вид медиа задачи: image (шов ILocalImageMedia) или video (ILocalVideoMedia).
+        /// Реестр общий, тикеты двух швов несовместимы: опрос своей ветки идёт только по
+        /// своим задачам, чужой вид по id не находится (404) и чужим швом не опрашивается.
+        /// </summary>
+        public required string MediaKind { get; init; }
+
         public int? EtaSeconds { get; init; }
 
         // Страховка на будущее: Add всегда проставляет CreatedAt часами реестра,
@@ -104,7 +113,8 @@ public sealed class MediaGatewayJobRegistry
         }
     }
 
-    public Job Add(string installId, string op, string? model, string kind, int? etaSeconds)
+    public Job Add(string installId, string op, string? model, string kind, int? etaSeconds,
+        string mediaKind = MediaGatewayProtocol.MediaTypeImage)
     {
         lock (_lock)
         {
@@ -116,6 +126,7 @@ public sealed class MediaGatewayJobRegistry
                 Op = op,
                 Model = model,
                 Kind = kind,
+                MediaKind = mediaKind,
                 EtaSeconds = etaSeconds,
                 CreatedAt = _time.GetUtcNow().UtcDateTime,
             };
@@ -169,19 +180,25 @@ public sealed class MediaGatewayJobRegistry
         }
     }
 
-    /// <summary>Свои задачи, ещё стоящие в очереди (queued/running), — для подсчёта и позиций.</summary>
-    public List<Job> OwnActive(string installId)
+    /// <summary>
+    /// Свои задачи, ещё стоящие в очереди (queued/running), — для подсчёта и позиций.
+    /// mediaKind сужает до задач одного шва (image/video): тикеты двух швов несовместимы,
+    /// и опрос своей ветки не должен трогать чужие задачи. null — все виды.
+    /// </summary>
+    public List<Job> OwnActive(string installId, string? mediaKind = null)
     {
         lock (_lock)
         {
             PruneLocked();
             return _jobs
                 .Where(j => j.InstallId == installId
+                            && (mediaKind is null || j.MediaKind == mediaKind)
                             && j.State is LocalImageState.Queued or LocalImageState.Running)
                 .ToList();
         }
     }
 
+    /// <summary>Потолок очереди ключа общий для видов: картинки и видео делят один слот.</summary>
     public int ActiveCount(string installId) => OwnActive(installId).Count;
 
     /// <summary>

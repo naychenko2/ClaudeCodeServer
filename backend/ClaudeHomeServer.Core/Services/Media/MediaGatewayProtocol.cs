@@ -39,14 +39,21 @@ public static class MediaGatewayProtocol
     /// </summary>
     public const int MaxRequestBytes = 64 * 1024 * 1024;
 
+    /// <summary>
+    /// Потолок результата видео: 64 МиБ (base64 в ответе раздувает ролик на треть). Больше —
+    /// 502 result_too_large, а не 500: слишком тяжёлый ролик — это отказ шлюза, а не сбой.
+    /// </summary>
+    public const int MaxResultBytes = 64 * 1024 * 1024;
+
     // Места применения (kind заявки): аватар персоны и редактор картинок.
     // Значения совпадают с ImagePlaces (Images) и ImagePlaceKeys (Core).
     public const string KindPersonaAvatar = "persona-avatar";
     public const string KindImageEditor = ImagePlaceKeys.ImageEditor;
 
-    // Типы моделей заявки (§Д2): разрешённые типы живут на ключе инсталляции. v1 исполняет
-    // только изображения; video и audio зарезервированы — поле в заявке есть, шлюз отвечает
-    // 400 («тип не разрешён для ключа», если выключен; «зарезервирован», если включён)
+    // Типы моделей заявки (§Д2): разрешённые типы живут на ключе инсталляции. У заявки
+    // картинок поле MediaType осталось, но принимает только image: видео едет отдельной
+    // заявкой v2 (своя ручка), звук — будущей М5. В заявке картинок не-картинка — 400
+    // («тип не разрешён для ключа», если выключен; «не принимается в заявке картинок», если включён)
     public const string MediaTypeImage = "image";
     public const string MediaTypeVideo = "video";
     public const string MediaTypeAudio = "audio";
@@ -112,6 +119,9 @@ public static class MediaGatewayErrorCodes
 
     /// <summary>Сбой на стороне шлюза при обработке запроса (503): «медиа-сервер недоступен» (ADR-044 §5).</summary>
     public const string ServiceUnavailable = "service_unavailable";
+
+    /// <summary>Результат больше MaxResultBytes (502): ролик снят, но по контракту не отдаётся.</summary>
+    public const string ResultTooLarge = "result_too_large";
 }
 
 // Ошибочный ответ шлюза: код из MediaGatewayErrorCodes и сообщение по-русски для человека
@@ -123,16 +133,42 @@ public sealed record MediaGatewayHealthResponse(string Status, string Version);
 // GET /v1/capabilities — что шлюз умеет: модели картинок (id из LocalImageModels),
 // операции (строки MediaGatewayProtocol.Op*) и таблица замеров ETA.
 // Eta заполняет шлюз из своей таблицы замеров (ILocalImageMedia.EtaSeconds): клиент
-// строит по ней оценку до постановки, после — берёт ETA из опроса задачи
+// строит по ней оценку до постановки, после — берёт ETA из опроса задачи.
+// Video — секция v2 (М3): модели видео с их возможностями и таблица ETA; null у шлюза v1
+// и в ответе старого клиента картинок не мешает (поле опционально)
 public sealed record MediaGatewayCapabilitiesResponse(
     string Version,
     IReadOnlyList<string> Models,
     IReadOnlyList<string> Ops,
-    IReadOnlyList<MediaGatewayEtaEntry> Eta);
+    IReadOnlyList<MediaGatewayEtaEntry> Eta,
+    MediaGatewayVideoCapabilities? Video = null);
 
 // Строка таблицы ETA: оценка времени прогона (модель, операция, число входных картинок,
 // число вариантов)
 public sealed record MediaGatewayEtaEntry(string Model, string Op, int Images, int Count, int EtaSeconds);
+
+// ── v2: возможности видео (М3) ───────────────────────────────────────────────
+// Белый список моделей видео — единый источник capabilities (эта секция), валидации заявки
+// и таблицы ETA. Модель наружу — id LocalVideoModels; FirstFrameRequired — без первого кадра
+// модель не снимает (i2v), TextToVideo — снимает по тексту (первый кадр необязателен),
+// LastFrameSupported — берёт последний кадр, Seconds — допустимые длительности, Sizes —
+// ключи поля Size, Sound — ролик всегда со звуком (поле Sound заявки на это не влияет)
+public sealed record MediaGatewayVideoModelInfo(
+    string Model,
+    bool FirstFrameRequired,
+    bool TextToVideo,
+    bool LastFrameSupported,
+    IReadOnlyList<int> Seconds,
+    IReadOnlyList<string> Sizes,
+    bool Sound);
+
+// Строка ETA видео: (модель, длительность, размер) → секунды прогона
+public sealed record MediaGatewayVideoEtaEntry(string Model, int Seconds, string Size, int EtaSeconds);
+
+// Секция видео в GET /v1/capabilities
+public sealed record MediaGatewayVideoCapabilities(
+    IReadOnlyList<MediaGatewayVideoModelInfo> Models,
+    IReadOnlyList<MediaGatewayVideoEtaEntry> Eta);
 
 // GET /v1/queue — обезличенный снимок очереди: длина общая (с чужими прогонами),
 // живость стенда и с какого момента лежит, позиции ТОЛЬКО задач этой инсталляции.
@@ -153,7 +189,7 @@ public sealed record MediaGatewayQueueSnapshot(
 // Model — id из LocalImageModels, null — Qwen «качественно»; Kind — место применения.
 // MediaType — тип модели заявки (§Д2): null — image. В v2 видео и звук едут отдельными
 // заявками (MediaGatewayVideoSubmitRequest, MediaGatewayAudioSubmitRequest), поэтому
-// video/audio в заявке картинок по-прежнему зарезервированы и шлюзом отвергаются
+// video/audio в заявке картинок не принимаются (400 invalid_request)
 public sealed record MediaGatewayJobSubmitRequest(
     string Op,
     string Prompt,
@@ -218,6 +254,19 @@ public sealed record MediaGatewayVideoSubmitRequest(
     string? Model = null,
     long? Seed = null,
     bool? Sound = null);
+
+// GET /v1/video/jobs/{id} — состояние, прогресс (Percent 0..1) и результат видео ОДНИМ
+// ответом: ролик один, отдельной ручки результата у видео нет (у картинок — есть, их
+// вариантов несколько). Files — null, пока задача не завершена; Role — main (null),
+// HasSound/Width/Height — из файла шва. Слишком большой ролик — 502 result_too_large
+public sealed record MediaGatewayVideoJobStatusResponse(
+    string Id,
+    string State,
+    int? QueuePosition = null,
+    int? EtaSeconds = null,
+    double? Percent = null,
+    string? Error = null,
+    IReadOnlyList<MediaGatewayResultFile>? Files = null);
 
 // POST /v1/audio/jobs — операции ILocalAudioMedia (ADR-021). Op — строка из
 // MediaGatewayAudioOps; Args — параметры операции, ключи проверяются белым списком на

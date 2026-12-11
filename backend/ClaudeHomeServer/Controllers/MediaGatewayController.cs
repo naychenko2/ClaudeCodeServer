@@ -11,14 +11,16 @@ using Microsoft.Extensions.Options;
 namespace ClaudeHomeServer.Controllers;
 
 /// <summary>
-/// Медиа-шлюз v1 (ADR-044): единственный наружный интерфейс локальных картинок для площадки.
+/// Медиа-шлюз (ADR-044): единственный наружный интерфейс локальных моделей для площадки.
+/// v1 — картинки (шов ILocalImageMedia), v2 — видео (шов ILocalVideoMedia, М3); звук — М5.
 /// Ручки под схемой ключа инсталляции MediaGatewayKey: пользовательский JWT их не открывает,
 /// а ключ не открывает ни одной другой ручки (схемы нет ни в одной политике api/*).
 ///
 /// Шлюз — не прокси перед ComfyUI: DTO несут ни графа, ни путей, ни prompt_id; исполнение
-/// идёт через байтовый шов ILocalImageMedia, граф шлюз собирает у себя только из
-/// ComfyWorkflows. Origin клиента не принимается — происхождение выставляет шлюз
-/// (OwnerId = "gw:&lt;installId&gt;", Source = media-gateway). Чужой id задачи → 404, не 403.
+/// идёт через байтовые швы, граф шлюз собирает у себя только из ComfyWorkflows. Origin
+/// клиента не принимается — происхождение выставляет шлюз (OwnerId = "gw:&lt;installId&gt;",
+/// Source = media-gateway). Чужой id задачи → 404, не 403; задача другого вида медиа
+/// (картинка по видео-ручке и наоборот) — тоже 404: тикеты двух швов несовместимы.
 ///
 /// Рубильник MediaGateway:Enabled=false — ручки отвечают 404 «как будто их нет»
 /// (схема ключа при этом ничего не аутентифицирует, MediaGatewayKeyHandler).
@@ -37,8 +39,11 @@ public class MediaGatewayController(
     IServiceProvider services,
     ILogger<MediaGatewayController> logger) : ControllerBase
 {
-    // Шов: подсистема images отключаема — без неё сервис не зарегистрирован (GetService → null)
+    // Шов картинок: подсистема images отключаема — без неё сервис не зарегистрирован (GetService → null)
     private ILocalImageMedia? Media => services.GetService<ILocalImageMedia>();
+
+    // Шов видео живёт в той же отключаемой подсистеме images (адаптер ILocalVideoMedia)
+    private ILocalVideoMedia? Video => services.GetService<ILocalVideoMedia>();
 
     // Реестр прогонов вертикали Images (журнал истории): опционально, как Media — подсистема
     // images отключаема, без неё журнал не пишется (задачи шлюза живут только в registry)
@@ -50,6 +55,11 @@ public class MediaGatewayController(
     // Выводится из DTO, поэтому переименование поля само обновляет список.
     private static readonly HashSet<string> AllowedFields =
         [.. typeof(MediaGatewayJobSubmitRequest).GetProperties()
+            .Select(p => char.ToLowerInvariant(p.Name[0]) + p.Name[1..])];
+
+    // То же для заявки видео v2: origin, fast и прочее служебное в тело не входит
+    private static readonly HashSet<string> AllowedVideoFields =
+        [.. typeof(MediaGatewayVideoSubmitRequest).GetProperties()
             .Select(p => char.ToLowerInvariant(p.Name[0]) + p.Name[1..])];
 
     // Потолок холста: шов сам Width/Height не ограничивает (CanvasFor берёт как есть),
@@ -85,7 +95,7 @@ public class MediaGatewayController(
         if (!TryRateLimit(out var limited)) return limited!;
 
         return Ok(new MediaGatewayCapabilitiesResponse(
-            MediaGatewayProtocol.Version, ModelIds, Ops, BuildEtaTable()));
+            MediaGatewayProtocol.Version, ModelIds, Ops, BuildEtaTable(), BuildVideoCapabilities()));
     }
 
     // GET /v1/queue — обезличенный снимок очереди: чужие промпты, владельцы и файлы не попадают
@@ -104,11 +114,11 @@ public class MediaGatewayController(
 
         int? queueLength = media is null ? null : await media.QueueLengthAsync(ct);
 
-        // Позиции ТОЛЬКО своих задач: состояние своих задач обновляется опросом шва
+        // Позиции ТОЛЬКО своих задач картинок: состояние обновляется опросом своего шва
         var positions = new List<int>();
         if (media is not null)
         {
-            foreach (var job in registry.OwnActive(installId))
+            foreach (var job in registry.OwnActive(installId, MediaGatewayProtocol.MediaTypeImage))
             {
                 if (job.Ticket is not { } ticket) continue;
                 var poll = await media.PollAsync(ticket, ct);
@@ -193,7 +203,9 @@ public class MediaGatewayController(
         if (media is null) return MediaUnavailable();
 
         var job = registry.Find(id, installId);
-        if (job is null || job.Ticket is not { } ticket) return JobNotFound();
+        // Задача другого вида медиа (видео) для картинок не существует: тикеты швов несовместимы
+        if (job is null || job.MediaKind != MediaGatewayProtocol.MediaTypeImage || job.Ticket is not { } ticket)
+            return JobNotFound();
 
         var poll = await media.PollAsync(ticket, ct);
         TrackState(job, poll);
@@ -213,7 +225,9 @@ public class MediaGatewayController(
         if (media is null) return MediaUnavailable();
 
         var job = registry.Find(id, installId);
-        if (job is null || job.Ticket is not { } ticket) return JobNotFound();
+        // Задача другого вида медиа (видео) для картинок не существует: тикеты швов несовместимы
+        if (job is null || job.MediaKind != MediaGatewayProtocol.MediaTypeImage || job.Ticket is not { } ticket)
+            return JobNotFound();
 
         var poll = await media.PollAsync(ticket, ct);
         TrackState(job, poll);
@@ -243,7 +257,9 @@ public class MediaGatewayController(
         if (media is null) return MediaUnavailable();
 
         var job = registry.Find(id, installId);
-        if (job is null || job.Ticket is not { } ticket) return JobNotFound();
+        // Задача другого вида медиа (видео) для картинок не существует: тикеты швов несовместимы
+        if (job is null || job.MediaKind != MediaGatewayProtocol.MediaTypeImage || job.Ticket is not { } ticket)
+            return JobNotFound();
 
         var poll = await media.PollAsync(ticket, ct);
         TrackState(job, poll);
@@ -276,6 +292,151 @@ public class MediaGatewayController(
         return NoContent();
     }
 
+    // ── v2: видео (М3, ADR-044 §9) ──────────────────────────────────────────────
+
+    // POST /v1/video/jobs — постановка съёмки через шов ILocalVideoMedia. Тело — зеркало
+    // LocalVideoRequest БЕЗ Origin и служебного Fast; firstFrame обязателен только у i2v-моделей
+    // (белый список — MediaGatewayVideoModels), необязателен у t2v. Origin выставляет шлюз.
+    [HttpPost("video/jobs")]
+    public async Task<IActionResult> SubmitVideoJob(CancellationToken ct)
+    {
+        if (!Enabled) return NotFound();
+        if (!TryRateLimit(out var limited)) return limited!;
+        var installId = InstallId();
+        if (installId is null) return UnauthorizedKey();
+
+        // Потолок тела тот же, что у картинок: 64 МиБ (firstFrame/lastFrame байтами)
+        if (Request.ContentLength is > MediaGatewayProtocol.MaxRequestBytes) return BodyTooLarge();
+        var body = await ReadBodyCappedAsync(ct);
+        if (body is null) return BodyTooLarge();
+
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(body);
+        }
+        catch (JsonException)
+        {
+            return InvalidRequest("Тело запроса — не корректный JSON");
+        }
+
+        using (doc)
+        {
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return InvalidRequest("Тело запроса — JSON-объект");
+
+            // Поля вне контракта v2 (origin, fast, путь, граф, ...) — отказ, а не умолчание
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (!AllowedVideoFields.Contains(prop.Name))
+                    return InvalidRequest($"Поле «{prop.Name}» не входит в контракт шлюза v2");
+            }
+
+            MediaGatewayVideoSubmitRequest? req;
+            try
+            {
+                req = doc.RootElement.Deserialize<MediaGatewayVideoSubmitRequest>(BodyJsonOptions);
+            }
+            catch (JsonException)
+            {
+                return InvalidRequest("Поля тела запроса имеют неверный тип");
+            }
+
+            if (req is null) return InvalidRequest("Пустое тело запроса");
+
+            var validation = ValidateVideo(req, out var model, out var size);
+            if (validation is not null) return InvalidRequest(validation);
+
+            // Тип модели по ключу (§Д2): без «video» в лимитах ключа — отказ до очереди и шва
+            var typeError = CheckVideoAllowed(installId);
+            if (typeError is not null) return typeError;
+
+            return await SubmitVideoValidatedAsync(installId, req, model!, size!, ct);
+        }
+    }
+
+    // GET /v1/video/jobs/{id} — состояние, прогресс (Percent) и результат одним ответом:
+    // ролик один, отдельной ручки результата у видео нет. Чужой id и задача картинок — 404.
+    [HttpGet("video/jobs/{id}")]
+    public async Task<IActionResult> GetVideoJob(string id, CancellationToken ct)
+    {
+        if (!Enabled) return NotFound();
+        if (!TryRateLimit(out var limited)) return limited!;
+        var installId = InstallId();
+        if (installId is null) return UnauthorizedKey();
+        // Без типа «video» у ключа видео-ручка недоступна целиком, как и постановка (§Д2)
+        var typeError = CheckVideoAllowed(installId);
+        if (typeError is not null) return typeError;
+        var media = Video;
+        if (media is null) return MediaUnavailable();
+
+        var job = registry.Find(id, installId);
+        // Задача другого вида медиа (картинка) для видео не существует: тикеты швов несовместимы
+        if (job is null || job.MediaKind != MediaGatewayProtocol.MediaTypeVideo || job.Ticket is not { } ticket)
+            return JobNotFound();
+
+        var poll = await media.PollAsync(ticket, ct);
+        TrackVideoState(job, poll);
+
+        IReadOnlyList<MediaGatewayResultFile>? files = null;
+        if (poll.State == LocalVideoState.Completed && poll.File is { } file)
+        {
+            // Потолок результата: слишком тяжёлый ролик по контракту не отдаётся (502, не 500)
+            if (file.Bytes.Length > MediaGatewayProtocol.MaxResultBytes) return ResultTooLarge();
+            files =
+            [
+                new MediaGatewayResultFile(file.ContentType, file.Bytes,
+                    HasSound: file.HasSound, Width: file.Width, Height: file.Height),
+            ];
+        }
+
+        return Ok(new MediaGatewayVideoJobStatusResponse(
+            job.Id, VideoStateString(poll.State), poll.QueuePosition, job.EtaSeconds, poll.Percent, poll.Error, files));
+    }
+
+    // DELETE /v1/video/jobs/{id} — отмена идемпотентна: повтор по снятой или завершённой задаче
+    // снова 204 (запись живёт до TTL, а не исчезает в 404). Шов снимает и ждущую, и идущую
+    // (адресный interrupt); исход cancelled в журнал пишет сам адаптер.
+    [HttpDelete("video/jobs/{id}")]
+    public async Task<IActionResult> DeleteVideoJob(string id, CancellationToken ct)
+    {
+        if (!Enabled) return NotFound();
+        if (!TryRateLimit(out var limited)) return limited!;
+        var installId = InstallId();
+        if (installId is null) return UnauthorizedKey();
+        var typeError = CheckVideoAllowed(installId);
+        if (typeError is not null) return typeError;
+        var media = Video;
+        if (media is null) return MediaUnavailable();
+
+        var job = registry.Find(id, installId);
+        if (job is null || job.MediaKind != MediaGatewayProtocol.MediaTypeVideo || job.Ticket is not { } ticket)
+            return JobNotFound();
+
+        // Уже завершена или снята — снимать нечего; запись оставляем до TTL ради идемпотентности
+        if (job.State is LocalImageState.Completed or LocalImageState.Failed) return NoContent();
+
+        var poll = await media.PollAsync(ticket, ct);
+        TrackVideoState(job, poll);
+        if (poll.State is LocalVideoState.Completed or LocalVideoState.Failed) return NoContent();
+
+        var cancelled = await media.CancelAsync(ticket, ct);
+        if (cancelled)
+        {
+            registry.SetState(job.Id, LocalImageState.Failed);
+            logger.LogInformation("Шлюз: инсталляция {Install}, видео {Job} — снята", installId, job.Id);
+            return NoContent();
+        }
+
+        // Не снялась: задача могла успеть закончиться между опросом и отменой
+        poll = await media.PollAsync(ticket, ct);
+        TrackVideoState(job, poll);
+        if (poll.State is LocalVideoState.Completed or LocalVideoState.Failed) return NoContent();
+
+        return StatusCode(StatusCodes.Status409Conflict, new MediaGatewayErrorResponse(
+            MediaGatewayErrorCodes.Busy, "Задачу не удалось снять — попробуйте позже"));
+    }
+
     // ── Постановка ──────────────────────────────────────────────────────────────
 
     private async Task<IActionResult> SubmitValidatedAsync(
@@ -286,7 +447,7 @@ public class MediaGatewayController(
 
         // Потолок очереди инсталляции: сначала обновляем состояния своих задач опросом шва,
         // иначе завершившаяся, но не опрошенная задача держала бы слот вечно
-        foreach (var own in registry.OwnActive(installId))
+        foreach (var own in registry.OwnActive(installId, MediaGatewayProtocol.MediaTypeImage))
         {
             if (own.Ticket is not { } ownTicket) continue;
             var poll = await media.PollAsync(ownTicket, ct);
@@ -361,10 +522,96 @@ public class MediaGatewayController(
         return Ok(new MediaGatewayJobSubmitResponse(job.Id));
     }
 
+    // ── Постановка видео (М3) ───────────────────────────────────────────────────
+
+    private async Task<IActionResult> SubmitVideoValidatedAsync(
+        string installId, MediaGatewayVideoSubmitRequest req,
+        MediaGatewayVideoModels.Capability model, string size, CancellationToken ct)
+    {
+        var media = Video;
+        if (media is null) return MediaUnavailable();
+
+        // Потолок очереди инсталляции: сначала обновляем состояния своих видео-задач опросом
+        // шва, иначе завершившаяся, но не опрошенная задача держала бы слот вечно
+        foreach (var own in registry.OwnActive(installId, MediaGatewayProtocol.MediaTypeVideo))
+        {
+            if (own.Ticket is not { } ownTicket) continue;
+            var ownPoll = await media.PollAsync(ownTicket, ct);
+            TrackVideoState(own, ownPoll);
+        }
+
+        // Per-key потолок очереди общий для видов: картинки и видео делят слот инсталляции
+        var installation = store.Find(installId);
+        if (installation is null) return UnauthorizedKey();
+        var maxActive = installation.Limits.MaxConcurrentRequests;
+        if (registry.ActiveCount(installId) >= maxActive)
+        {
+            return Busy($"Очередь этой инсталляции занята: не более {maxActive} задач. Попробуйте позже");
+        }
+
+        var request = new LocalVideoRequest(
+            (req.Prompt ?? "").Trim(),
+            req.FirstFrame ?? [],
+            LastFrame: req.LastFrame,
+            Seconds: req.Seconds,
+            Size: size,
+            Fast: null, // ускоренный режим — служебный, шлюзу он не отдаётся
+            Seed: req.Seed,
+            Model: model.Id);
+
+        var eta = media.EtaSeconds(request);
+        var job = registry.Add(installId, "video", model.Id, MediaGatewayProtocol.MediaTypeVideo, eta,
+            MediaGatewayProtocol.MediaTypeVideo);
+
+        // Origin выставляет шлюз: вид — video (по нему М2б считает GPU-секунды с видом video),
+        // операция — i2v/t2v по наличию первого кадра. Видео — тяжёлый прогон.
+        var origin = new LocalJobOrigin(
+            OwnerId: "gw:" + installId,
+            SessionId: null,
+            Kind: MediaGatewayProtocol.MediaTypeVideo,
+            Op: req.FirstFrame is { Length: > 0 } ? "image_to_video" : "text_to_video",
+            Heavy: true,
+            Source: LocalJobOrigin.SourceMediaGateway,
+            SourceJobId: job.Id);
+        request = request with { Origin = origin };
+
+        LocalVideoSubmitted submitted;
+        try
+        {
+            submitted = await media.SubmitAsync(request, ct);
+        }
+        catch (Exception ex)
+        {
+            // Слот занят только задачей с ticket: упавшая постановка не должна съедать его навсегда
+            registry.Remove(job.Id, installId);
+            if (ex is OperationCanceledException && ct.IsCancellationRequested) throw;
+            logger.LogWarning(ex, "Шлюз: инсталляция {Install}, видео, модель {Model} — ошибка постановки задачи {Job}",
+                installId, model.Id, job.Id);
+            return SubmitFailed();
+        }
+        if (submitted.Ticket is not { } ticket)
+        {
+            registry.Remove(job.Id, installId);
+            // Журнал без промпта (ADR-044 §5): инсталляция, модель, исход
+            logger.LogInformation("Шлюз: инсталляция {Install}, видео, модель {Model} — отказ: {Error}",
+                installId, model.Id, submitted.Error);
+            return submitted.Busy
+                ? Busy(submitted.Error ?? "Очередь локальной видеокарты занята")
+                : InvalidRequest(submitted.Error ?? "Задача не принята");
+        }
+
+        registry.SetTicket(job.Id, ticket);
+        // Запись журнала истории заводит сам адаптер шва при постановке (свой prompt_id и тот
+        // же origin), как у картинок: вторая запись под id шлюза дала бы две строки на прогон
+        logger.LogInformation("Шлюз: инсталляция {Install}, видео, модель {Model} — задача {Job} в очереди",
+            installId, model.Id, job.Id);
+        return Ok(new MediaGatewayJobSubmitResponse(job.Id));
+    }
+
     // Тип модели заявки по ключу (§Д2). null — можно ставить: неизвестный тип, тип, не
-    // разрешённый ключу, и зарезервированный (video/audio) — явный 400 invalid_request.
-    // Проверка зарезервированного идёт ПОСЛЕ разрешения ключа: выключенный тип отвечает
-    // «не разрешён для ключа», включённый — «зарезервирован» (шлюз v1 — только изображения)
+    // разрешённый ключу, и тип не-картинки (video/audio) — явный 400 invalid_request.
+    // Проверка типа идёт ПОСЛЕ разрешения ключа: выключенный отвечает «не разрешён для
+    // ключа», включённый — «не принимается в заявке картинок» (видео — своя ручка v2)
     private IActionResult? CheckMediaType(string installId, string? requested)
     {
         if (!MediaGatewayProtocol.TryParseMediaType(requested, out var type))
@@ -377,7 +624,67 @@ public class MediaGatewayController(
             return InvalidRequest($"Тип «{type}» не разрешён для ключа инсталляции");
 
         if (type != MediaGatewayProtocol.MediaTypeImage)
-            return InvalidRequest($"Тип «{type}» зарезервирован: шлюз v1 исполняет только изображения");
+            return InvalidRequest(type == MediaGatewayProtocol.MediaTypeVideo
+                ? "Тип «video» не принимается в заявке картинок: видео ставится через /v1/video/jobs"
+                : "Тип «audio» в этой версии шлюза не принимается");
+
+        return null;
+    }
+
+    // Видео-ручки отказывают, если у ключа нет типа «video» (§Д2): отказ до очереди и шва
+    private IActionResult? CheckVideoAllowed(string installId)
+    {
+        var installation = store.Find(installId);
+        if (installation is null) return UnauthorizedKey();
+
+        if (!installation.Limits.Allows(MediaGatewayProtocol.MediaTypeVideo))
+            return InvalidRequest("Тип «video» не разрешён для ключа инсталляции");
+
+        return null;
+    }
+
+    // Валидация заявки видео по белому списку моделей (MediaGatewayVideoModels): модель вне
+    // списка, длительность не та, размер не тот, нужен/не нужен кадр — 400 с понятным текстом,
+    // а не умолчание. model и size — канонические значения для шва (LTX: full/half → landscape).
+    private static string? ValidateVideo(MediaGatewayVideoSubmitRequest req,
+        out MediaGatewayVideoModels.Capability? model, out string? size)
+    {
+        model = null;
+        size = null;
+        var prompt = (req.Prompt ?? "").Trim();
+        if (prompt.Length == 0) return "Нужен запрос — что происходит в кадре";
+        if (prompt.Length > ComfyWorkflows.MaxPromptLength)
+            return $"Запрос длиннее {ComfyWorkflows.MaxPromptLength} символов";
+
+        // null — MiniMax H3 (умолчание шва); незнакомое имя — отказ, а не умолчание
+        model = MediaGatewayVideoModels.Find(req.Model);
+        if (model is null) return $"Модель «{req.Model}» недоступна через шлюз";
+
+        if (!model.Seconds.Contains(req.Seconds))
+            return model.Seconds.Count == 1
+                ? $"Модель «{model.Id}» снимает ролик только в {model.Seconds[0]} секунд"
+                : $"Длительность для модели «{model.Id}» — от {model.Seconds[0]} до {model.Seconds[^1]} секунд";
+
+        var requestedSize = string.IsNullOrWhiteSpace(req.Size) ? "full" : req.Size.Trim().ToLowerInvariant();
+        if (string.Equals(model.Id, LocalVideoModels.Ltx25, StringComparison.OrdinalIgnoreCase))
+        {
+            // LTX понимает ориентацию; умолчание full/half шов трактует как альбомную
+            if (requestedSize is not ("landscape" or "portrait" or "full" or "half"))
+                return "Для модели LTX-2.5 размер — landscape или portrait";
+            size = requestedSize == "portrait" ? "portrait" : "landscape";
+        }
+        else
+        {
+            if (!ComfyWorkflows.VideoSizes.ContainsKey(requestedSize))
+                return "Размер — full (1344×768) или half (864×480)";
+            size = requestedSize;
+        }
+
+        // i2v-модели (MiniMax H3) без первого кадра не снимают; t2v (Kandinsky, LTX) — могут
+        if (model.FirstFrameRequired && req.FirstFrame is not { Length: > 0 })
+            return $"Для модели «{model.Id}» нужен первый кадр (firstFrame): без него она не снимает";
+        if (req.LastFrame is { Length: > 0 } && !model.LastFrameSupported)
+            return $"Модель «{model.Id}» не берёт последний кадр (lastFrame)";
 
         return null;
     }
@@ -464,6 +771,19 @@ public class MediaGatewayController(
         ledger is not null && ledger.TryGet(ticket, out var record) && record is not null
             ? (int)(DateTimeOffset.UtcNow - record.EnqueuedAt).TotalSeconds
             : null;
+
+    // Опрос видео → состояние реестра: у шва свой enum, имена состояний совпадают по смыслу.
+    // Журнал истории ведёт сам адаптер шва (Register при постановке, Complete на конце),
+    // поэтому шлюз сюда его не подмешивает — иначе на прогон было бы две записи (как у картинок)
+    private void TrackVideoState(MediaGatewayJobRegistry.Job job, LocalVideoPoll poll) =>
+        registry.SetState(job.Id, poll.State switch
+        {
+            LocalVideoState.Queued => LocalImageState.Queued,
+            LocalVideoState.Running => LocalImageState.Running,
+            LocalVideoState.Completed => LocalImageState.Completed,
+            _ => LocalImageState.Failed,
+        });
+
     // ── Вспомогательное ─────────────────────────────────────────────────────────
 
     // Модели, которые шлюз отдаёт площадке, — единственный белый список: по нему строятся
@@ -523,6 +843,33 @@ public class MediaGatewayController(
         }
 
         return entries;
+    }
+
+    // Секция видео capabilities (М3): модели берутся из единственного белого списка
+    // MediaGatewayVideoModels, ETA — из таблицы замеров шва по (модель, длительность, размер).
+    // Шов не зарегистрирован (подсистема images выключена) — модели есть, ETA пустая.
+    private MediaGatewayVideoCapabilities BuildVideoCapabilities()
+    {
+        var models = MediaGatewayVideoModels.All
+            .Select(m => new MediaGatewayVideoModelInfo(
+                m.Id, m.FirstFrameRequired, m.TextToVideo, m.LastFrameSupported, m.Seconds, m.Sizes, m.Sound))
+            .ToList();
+
+        var eta = new List<MediaGatewayVideoEtaEntry>();
+        if (Video is { } media)
+        {
+            foreach (var model in MediaGatewayVideoModels.All)
+            foreach (var size in model.Sizes)
+            foreach (var seconds in model.Seconds)
+            {
+                var request = new LocalVideoRequest(
+                    "оценка", [], Seconds: seconds, Size: size, Model: model.Id);
+                if (media.EtaSeconds(request) is int estimate)
+                    eta.Add(new MediaGatewayVideoEtaEntry(model.Id, seconds, size, estimate));
+            }
+        }
+
+        return new MediaGatewayVideoCapabilities(models, eta);
     }
 
     private string? InstallId() =>
@@ -590,11 +937,24 @@ public class MediaGatewayController(
         new MediaGatewayErrorResponse(MediaGatewayErrorCodes.ServiceUnavailable,
             "Медиа-стенд недоступен: ошибка при постановке задачи"));
 
+    // Ролик снят, но больше потолка результата: отказ шлюза (502), а не сбой (500)
+    private IActionResult ResultTooLarge() => StatusCode(StatusCodes.Status502BadGateway,
+        new MediaGatewayErrorResponse(MediaGatewayErrorCodes.ResultTooLarge,
+            $"Результат больше {MediaGatewayProtocol.MaxResultBytes / 1024 / 1024} МиБ — шлюз его не отдаёт"));
+
     private static string StateString(LocalImageState state) => state switch
     {
         LocalImageState.Queued => MediaGatewayProtocol.StateQueued,
         LocalImageState.Running => MediaGatewayProtocol.StateRunning,
         LocalImageState.Completed => MediaGatewayProtocol.StateCompleted,
+        _ => MediaGatewayProtocol.StateFailed,
+    };
+
+    private static string VideoStateString(LocalVideoState state) => state switch
+    {
+        LocalVideoState.Queued => MediaGatewayProtocol.StateQueued,
+        LocalVideoState.Running => MediaGatewayProtocol.StateRunning,
+        LocalVideoState.Completed => MediaGatewayProtocol.StateCompleted,
         _ => MediaGatewayProtocol.StateFailed,
     };
 }

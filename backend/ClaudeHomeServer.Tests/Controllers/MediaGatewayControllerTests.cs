@@ -507,7 +507,7 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
     }
 
     [Fact]
-    public async Task RazreshennyjKlyuchuVideo_OtklonyaetsyaKakZarezervirovannyj()
+    public async Task VideoVZayavkeKartinok_NePrinimaetsya()
     {
         ResetMedia();
         var (key, installId) = await IssueKeyAsync(_factory);
@@ -524,8 +524,9 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
             JsonBody(new { op = "generate", prompt = "лес", count = 1, mediaType = "video" }));
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         var error = await response.Content.ReadFromJsonAsync<JsonElement>();
-        error.GetProperty("message").GetString().Should().Contain("зарезервирован",
-            "тип разрешён ключу, но шлюз v1 исполняет только изображения");
+        error.GetProperty("message").GetString().Should().Contain("не принимается",
+            "тип разрешён ключу, но в заявке картинок видео не принимается — у него своя ручка");
+        error.GetProperty("message").GetString().Should().Contain("/v1/video/jobs");
     }
 
     [Fact]

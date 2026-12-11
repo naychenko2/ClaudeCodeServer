@@ -1,3 +1,4 @@
+using ClaudeHomeServer.Services.Media;
 using ClaudeHomeServer.Services.MediaGateway;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -43,8 +44,15 @@ public class MediaGatewayAdminController(InstallationStore store, MediaGatewayUs
                 .Select(i => Describe(i, usageById.GetValueOrDefault(i.Id) ?? MediaGatewayUsage.Empty))
                 .ToList(),
             stand = usage.DescribeStand(),
+            // Какие виды медиа этот шлюз вообще исполняет (v1 — image, v2 — video; звук — М5):
+            // админка показывает их отдельно от разрешённых ключу limits.allowedKinds
+            servedKinds = ServedKinds,
         });
     }
+
+    // Виды медиа, которые шлюз умеет исполнять в этой сборке
+    private static readonly string[] ServedKinds =
+        [MediaGatewayProtocol.MediaTypeImage, MediaGatewayProtocol.MediaTypeVideo];
 
     [HttpPost("installations")]
     public IActionResult Issue([FromBody] IssueRequest? req)

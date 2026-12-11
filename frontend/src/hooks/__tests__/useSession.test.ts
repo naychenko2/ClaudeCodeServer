@@ -59,7 +59,7 @@ const m = vi.hoisted(() => ({
   joinSession: vi.fn<(sid: string) => Promise<void>>(async () => { }),
   leaveSession: vi.fn<(sid: string) => Promise<void>>(async () => { }),
   sendMessage: vi.fn<() => Promise<'started' | 'queued' | 'queued-preempted' | 'refused'>>(async () => 'started'),
-  preemptForPending: vi.fn<(sid: string) => Promise<void>>(async () => { }),
+  preemptForPending: vi.fn<(sid: string, messageId?: string) => Promise<void>>(async () => { }),
   // Обработчики сообщений хаба — через них тест играет роль сервера
   messageHandlers: [] as Array<(msg: unknown) => void>,
   // Обработчики восстановления соединения — тест играет реконнект хаба
@@ -86,7 +86,7 @@ vi.mock('../../lib/api', () => ({
       getHistory: (_projectId: string, sid: string) => m.getHistory(sid),
       getHistoryTail: m.sessionsTail,
       cancelPending: vi.fn(async () => { }),
-      preemptForPending: (sid: string) => m.preemptForPending(sid),
+      preemptForPending: (sid: string, messageId?: string) => m.preemptForPending(sid, messageId),
     },
   },
 }));
@@ -188,6 +188,8 @@ beforeEach(() => {
   m.leaveSession.mockClear();
   m.sendMessage.mockClear();
   m.sendMessage.mockResolvedValue('started');
+  // Счётчик вызовов перебоя — в глобальном сбросе: тесты двойного клика считают вызовы
+  m.preemptForPending.mockClear();
 });
 
 describe('useSession: реконсиляция isWaiting с серверным статусом', () => {
@@ -676,6 +678,58 @@ describe('useSession: прерывание хода ради очереди', ()
     await chat.first.preemptForPending();
 
     expect(chat.render().items.some(i => i.kind === 'interrupted')).toBe(false);
+
+    chat.unmount();
+  });
+
+  it('устаревший 409 already_delivered: отметка снята, флаг преемпта погашен', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    await chat.first.send('обычное'); // 'started' по умолчанию — ход идёт
+    // 409 с машинным кодом (F1a): сервер при нём ничего не прерывал — снимаем и флаг,
+    // и отметку. Лента при этом не «откатывается» вслепую: хвост мог уехать вперёд
+    const conflict = Object.assign(new Error('уже доставлено'), { status: 409, body: { code: 'already_delivered' } });
+    m.preemptForPending.mockRejectedValueOnce(conflict);
+    await chat.first.preemptForPending('msg-1');
+
+    expect(chat.render().items.some(i => i.kind === 'interrupted')).toBe(false);
+    // Флаг погашен: голый exited больше не глушится и виден как авария
+    emitExited(sid);
+    expect(chat.render().items.some(i => i.kind === 'session_ended')).toBe(true);
+
+    chat.unmount();
+  });
+
+  it('двойной клик: пока первый запрос в полёте, второй не отправляется', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    const gate = deferred<void>();
+    m.preemptForPending.mockImplementationOnce(() => gate.promise);
+    const first = chat.first.preemptForPending();
+    // Второй вызов до ответа первого — замок по sessionId не пускает его дальше
+    await chat.first.preemptForPending('msg-1');
+    gate.resolve();
+    await first;
+
+    expect(m.preemptForPending).toHaveBeenCalledTimes(1);
+
+    chat.unmount();
+  });
+
+  it('messageId доходит до вызова api; без id — как раньше', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    await chat.first.preemptForPending('msg 1');
+    expect(m.preemptForPending).toHaveBeenCalledWith(sid, 'msg 1');
+
+    await chat.first.preemptForPending();
+    expect(m.preemptForPending).toHaveBeenLastCalledWith(sid, undefined);
 
     chat.unmount();
   });

@@ -488,6 +488,11 @@ const _sending = new Set<string>();
 // до ближайшего конца хода — дальше он неактуален и следующую настоящую аварию не заглушит.
 const _preempted = new Set<string>();
 
+// Замок от двойного клика «Прервать и отправить»: sid здесь от начала preemptForPending
+// до ответа сервера. Модульный, а не на экземпляр компонента: хук делят несколько
+// зрителей одного чата, и повторный вызов в полёте первого запроса — лишний.
+const _preempting = new Set<string>();
+
 let _pollTimer: ReturnType<typeof setInterval> | null = null;
 
 // Тик poll: переспрашиваем статус у занятых открытых сессий
@@ -897,8 +902,13 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
   // 'interrupted' ставим оптимистично, как по «Стоп»: убитый ход пришлёт голый exited, и без
   // этой отметки редьюсер счёл бы его аварией и нарисовал «AI завершился неожиданно».
   // isWaiting не гасим — ждущее сообщение сейчас уйдёт в работу, ход продолжается.
-  const preemptForPending = useCallback(async () => {
+  // messageId — перебой ради конкретной записи; без id — прежняя голова очереди.
+  const preemptForPending = useCallback(async (messageId?: string) => {
     if (!sessionId) return;
+    // Двойной клик: пока первый запрос в полёте, второй не отправляем — повторный перебой
+    // серверу незачем, да и оптимистичная отметка удвоилась бы
+    if (_preempting.has(sessionId)) return;
+    _preempting.add(sessionId);
     let added = false;
     _preempted.add(sessionId);
     setState(sessionId, prev => {
@@ -906,22 +916,25 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
       added = true;
       return { ...prev, items: [...prev.items, { kind: 'interrupted', ts: Date.now() }] };
     });
-    try { await api.sessions.preemptForPending(sessionId); }
+    try { await api.sessions.preemptForPending(sessionId, messageId); }
     catch (e) {
-      // Запрос не удался. 409 — сервер точно НИЧЕГО не прерывал (ход кончился сам либо
-      // очередь пуста): снимаем и отметку, и флаг. Держать флаг тут нельзя — живого хода
-      // нет, погаснуть ему не на чем до конца СЛЕДУЮЩЕГО хода, и его голый exited (реальная
-      // авария) нарисовался бы как «Прервано». Прочие ошибки (сеть, потерянный ответ при
-      // состоявшемся перебое) неотличимы от живого прерывания — там флаг оставляем, иначе
-      // exited убитого хода дал бы ложную аварию; он погаснет на ближайшем конце хода.
+      // Запрос не удался. 409 (любой машинный код: already_delivered, loop_active,
+      // not_preemptable, nothing_to_preempt) — сервер точно НИЧЕГО не прерывал (ход
+      // кончился сам, идёт цикл либо очередь пуста): снимаем и отметку, и флаг. Держать
+      // флаг тут нельзя — живого хода нет, погаснуть ему не на чем до конца СЛЕДУЮЩЕГО
+      // хода, и его голый exited (реальная авария) нарисовался бы как «Прервано». Прочие
+      // ошибки (сеть, потерянный ответ при состоявшемся перебое) неотличимы от живого
+      // прерывания — там флаг оставляем, иначе exited убитого хода дал бы ложную аварию;
+      // он погаснет на ближайшем конце хода.
       // Отметку в ленте снимаем в обоих случаях и только если хвост всё ещё наш — за время
-      // запроса лента могла уехать вперёд.
+      // запроса лента могла уехать вперёд (устаревший 409 already_delivered: ленту не трогаем).
       if ((e as { status?: number } | null)?.status === 409) _preempted.delete(sessionId);
       if (added) setState(sessionId, prev =>
         prev.items[prev.items.length - 1]?.kind === 'interrupted'
           ? { ...prev, items: prev.items.slice(0, -1) }
           : prev);
     }
+    finally { _preempting.delete(sessionId); }
   }, [sessionId]);
 
   // Команда composer_restore отработана (текст и вложения поставил Composer, режим — ChatPanel):

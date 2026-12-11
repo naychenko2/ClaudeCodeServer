@@ -25,7 +25,7 @@ import { PluginTargetPicker } from './PluginTargetPicker';
 import { ownProjectId } from '../../lib/personaZone';
 import { canPersona, personaProject, personaRole } from './personaRights';
 import { groupSkillBindings, skillsRowCount, specialtySkillNames, type SkillRowKind } from './personaBindingsModel';
-import { loadPromptSectionsCatalog, specialtyLabel, useSpecialtyCatalog } from '../../lib/specialties';
+import { loadPromptSectionsCatalog, specialtyLabel, specialtyOf, useSpecialtyCatalog } from '../../lib/specialties';
 
 // Вкладка «Умения» студии персоны (фича persona-bindings): карточки привязок
 // «источник + правило, когда им пользоваться». Семантика мгновенного сохранения
@@ -109,6 +109,8 @@ export function PersonaBindingsPanel({ persona, projects, accent, isMobile }: {
   const mayBind = canPersona(role, 'bindingWrite', subjectProject);
   const mayMcpPlugin = canPersona(role, 'bindingMcpPlugin', subjectProject);
   const maySkills = canPersona(role, 'skills', subjectProject);
+  // Эффективный ключ специальности: ключ записи реестра сильнее встроенной specialty
+  const specialtyKey = specialtyOf(persona);
 
   const [bindings, setBindings] = useState<PersonaBinding[] | null>(null);
   const [error, setError] = useState(false);
@@ -132,7 +134,7 @@ export function PersonaBindingsPanel({ persona, projects, accent, isMobile }: {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setApplyDefaultsDone(false);
     setApplyDefaultsBusy(false);
-  }, [persona.id, persona.specialty]);
+  }, [persona.id, specialtyKey]);
 
   const applyDefaults = async () => {
     setApplyDefaultsBusy(true);
@@ -242,7 +244,7 @@ export function PersonaBindingsPanel({ persona, projects, accent, isMobile }: {
   // что у счётчика «не хватает типовых» и кнопки «Применить типовые». Каталог не загрузился
   // или записи специальности нет — профиль пуст: «отключено вами» не опознаётся (своя
   // off-запись останется в «Своих») — при неизвестном профиле фронт не обещает лишнего.
-  const hasSpecialty = !!persona.specialty && persona.specialty !== 'none';
+  const hasSpecialty = specialtyKey !== 'none';
   const [promptCatalog, setPromptCatalog] = useState<SpecialtyPromptSectionsCatalog | null>(null);
   useEffect(() => {
     if (!hasSpecialty) return;
@@ -251,13 +253,13 @@ export function PersonaBindingsPanel({ persona, projects, accent, isMobile }: {
     return () => { alive = false; };
   }, [hasSpecialty]);
   const specialtyCatalog = useSpecialtyCatalog();
-  const specialtyName = hasSpecialty ? specialtyLabel(specialtyCatalog, persona.specialty!) : '';
+  const specialtyName = hasSpecialty ? specialtyLabel(specialtyCatalog, specialtyKey) : '';
   const skillGroups = useMemo(
     () => groupSkillBindings(
       localBindings,
-      specialtySkillNames(promptCatalog?.specialties?.[persona.specialty ?? '']?.defaultBindings),
+      specialtySkillNames(promptCatalog?.specialties?.[specialtyKey]?.defaultBindings),
     ),
-    [localBindings, promptCatalog, persona.specialty],
+    [localBindings, promptCatalog, specialtyKey],
   );
   const skillsCount = skillsRowCount(skillGroups);
 
@@ -875,7 +877,7 @@ export function PersonaBindingsPanel({ persona, projects, accent, isMobile }: {
             поверх существующих (свои записи не трогаются). Скрывается после применения
             до смены персоны или специальности. Массовая запись привязок (WriteContent):
             читателю не рисуется (W3-F1f) */}
-        {mayBind && persona.specialty && persona.specialty !== 'none' && (
+        {mayBind && specialtyKey !== 'none' && (
           <div style={{
             marginTop: 12, display: 'flex', gap: 12, alignItems: 'flex-start',
             background: applyDefaultsDone ? C.successBg : C.infoBg,

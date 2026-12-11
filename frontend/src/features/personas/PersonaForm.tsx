@@ -3,7 +3,7 @@ import { Info, Pencil, Trash2, SignalHigh, SignalMedium, SignalLow, CornerDownRi
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import type { Persona, PersonaAccess, PersonaContract, PersonaGender, PersonaMemoryEntry, PersonaMemoryType, PersonaScope, PersonaSpecialty, PersonaWorkingFocus, Project, UpdatePersonaDto } from '../../types';
 import { api } from '../../lib/api';
-import { specialtyLabel, useSpecialtyCatalog } from '../../lib/specialties';
+import { specialtyLabel, specialtyOf, useSpecialtyCatalog } from '../../lib/specialties';
 import { PersonaVoicePicker } from './PersonaVoicePicker';
 import { ReturnInheritDialog, SwitchSpecialtyInheritDialog, SwitchSpecialtyOwnDialog } from './PersonaInheritDialogs';
 import { PersonaAccessGroup } from './PersonaAccessGroup';
@@ -42,6 +42,10 @@ import { isProjectPersona, isSpherePersona } from '../../lib/personaZone';
 import { canPersona, personaProject, personaRole, type PersonaAction } from './personaRights';
 import { useSpheres } from '../../lib/useSpheres';
 import { useFeature, FLAGS } from '../../lib/featureFlags';
+
+// Плейсхолдер пустого слота контракта, когда его значение приходит от специальности
+// (запись реестра задаёт слот — персона наследует его в промпте).
+const INHERITED_HINT = 'Наследуется от специальности';
 
 // Императивный API формы для тулбара-родителя: сохранить / удалить.
 export interface PersonaFormHandle {
@@ -252,14 +256,15 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
   }) > 0);
   const [pendingTiersInherit, setPendingTiersInherit] = useState(false);
   const [effort, setEffort] = useState(persona?.effort ?? initial?.effort ?? '');
-  // Специальность (функциональная роль) для оркестрации — конвейер/брифинг/статус/память
-  const [specialty, setSpecialty] = useState<PersonaSpecialty>(
-    persona?.specialty ?? initial?.specialty ?? 'none');
+  // Специальность (функциональная роль) для оркестрации — конвейер/брифинг/статус/память.
+  // Ключ строкой: встроенный из каталога или запись реестра (specialtyKey сильнее).
+  const [specialty, setSpecialty] = useState<string>(
+    persona ? specialtyOf(persona) : (initial?.specialty ?? 'none'));
   // Каталог специальностей: null — ещё грузится или сервер недоступен
   const specialtyCatalog = useSpecialtyCatalog();
   // Отложенная смена специальности: ждёт подтверждения перезаписи прав шаблоном
-  const [pendingSpecialty, setPendingSpecialty] = useState<PersonaSpecialty | null>(null);
-  const [pendingSpecialtyInherit, setPendingSpecialtyInherit] = useState<PersonaSpecialty | null>(null);
+  const [pendingSpecialty, setPendingSpecialty] = useState<string | null>(null);
+  const [pendingSpecialtyInherit, setPendingSpecialtyInherit] = useState<string | null>(null);
   // Вкладки формы: «Основное» / «Промпт» (P2b)
   const [tab, setTab] = useState<'main' | 'prompt'>('main');
   // Секции промпта «от специальности»: состояние привязано к personaId (смена персоны сбрасывает
@@ -269,7 +274,7 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
   // Счётчик перечитывания: растёт после успешного сохранения
   const [sectionsReload, setSectionsReload] = useState(0);
   // Смена специальности со своими секциями ждёт подтверждения
-  const [pendingSectionsReset, setPendingSectionsReset] = useState<PersonaSpecialty | null>(null);
+  const [pendingSectionsReset, setPendingSectionsReset] = useState<string | null>(null);
   // Плашка «права подставлены из шаблона» после подстановки
   const [templateNote, setTemplateNote] = useState<string | null>(null);
   const [scope, setScope] = useState<PersonaScope>(persona?.scope ?? defaultScope ?? 'global');
@@ -314,6 +319,14 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
   // Эффективная группа прав для показа в режиме «как у специальности»: шаблон выбранной сейчас
   // специальности; без каталога/шаблона — поля персоны (сервер подставил их при выдаче)
   const specialtyTemplate = specialtyCatalog?.find(e => e.key === specialty)?.template ?? null;
+  // Контракт выбранной специальности (только у записей реестра): пустой слот контракта
+  // персоны наследуется от него (PersonaContractInheritance на бэке) — форма показывает
+  // это плейсхолдером, а не навязывает значение в поля.
+  const specialtyContract = specialtyCatalog?.find(e => e.key === specialty)?.contract ?? null;
+  const contractSlotInherited = (slot: keyof PersonaContract): boolean => {
+    const v = specialtyContract?.[slot];
+    return Array.isArray(v) ? v.length > 0 : !!(v ?? '').trim();
+  };
   const effectiveGroup: AccessGroup = specialtyTemplate
     ? { access: specialtyTemplate.access, tools: specialtyTemplate.tools, disallowedTools: specialtyTemplate.disallowedTools }
     : { access, tools, disallowedTools: parseDisallowed(disallowedText) };
@@ -357,7 +370,7 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
     }
   };
 
-  const applySpecialtyTemplate = (next: PersonaSpecialty) => {
+  const applySpecialtyTemplate = (next: string) => {
     const template = specialtyCatalog?.find(e => e.key === next)?.template ?? null;
     if (template) {
       setAccess(template.access);
@@ -371,9 +384,9 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
   };
 
   // Специальность в форме уже отличается от сохранённой: свои секции сервер сбросит при сохранении
-  const specialtyChanged = !!persona && specialty !== (persona.specialty ?? 'none');
+  const specialtyChanged = !!persona && specialty !== specialtyOf(persona);
 
-  const changeSpecialty = (next: PersonaSpecialty) => {
+  const changeSpecialty = (next: string) => {
     if (next === specialty) return;
     // Свои секции промпта пропадут при смене роли — сначала подтверждение (временное решение
     // разреза: слой сбрасывается целиком)
@@ -384,7 +397,7 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
     proceedSpecialtyChange(next);
   };
 
-  const proceedSpecialtyChange = (next: PersonaSpecialty) => {
+  const proceedSpecialtyChange = (next: string) => {
     // Права «как у специальности» не копируются: смена роли меняет только саму роль
     if (inheritsAccess) {
       // Права и модели наследуются — человеку показываем, какими они станут
@@ -793,7 +806,7 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
       inheritsAccess: persona ? readAccessMode(persona) === 'inherited' : true,
       access: persona && readAccessMode(persona) === 'inherited' ? null
         : persona ? (persona.access ?? 'full') : (initial?.access ?? 'full'),
-      specialty: persona ? (persona.specialty ?? 'none') : (initial?.specialty ?? 'none'),
+      specialty: persona ? specialtyOf(persona) : (initial?.specialty ?? 'none'),
       disallowed: persona && readAccessMode(persona) !== 'inherited' && (persona.access ?? 'full') === 'custom'
         ? (persona.disallowedTools ?? []) : [],
     });
@@ -1342,6 +1355,9 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
           }}>
             <span>Ты — …</span>
             <span style={{ opacity: 0.75 }}>Общаешься …</span>
+            {contractSlotInherited('character') && (
+              <span style={{ opacity: 0.75 }}>{INHERITED_HINT}</span>
+            )}
           </div>
         )}
       </div>
@@ -1379,18 +1395,22 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
             );
           })}
         </div>
-        <TextField value={tone} onChange={setTone} placeholder="Например: тепло и на равных" disabled={readOnlyForm} voice />
+        <TextField value={tone} onChange={setTone}
+          placeholder={contractSlotInherited('tone') ? INHERITED_HINT : 'Например: тепло и на равных'}
+          disabled={readOnlyForm} voice />
       </div>
 
       {/* Слоты «Всегда»/«Никогда»: textarea «строка = пункт» */}
       <div style={{ marginTop: 18, display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 18 }}>
         <Field label="Всегда" hint="Каждая строка — отдельное правило">
           <TextArea value={mustDo} onChange={setMustDo} autoGrow minHeight={88} voice disabled={readOnlyForm}
-            placeholder={'Выноси вывод первым\nУточняй при неясности'} />
+            placeholder={contractSlotInherited('mustDo')
+              ? INHERITED_HINT : 'Выноси вывод первым\nУточняй при неясности'} />
         </Field>
         <Field label="Никогда" hint="Каждая строка — отдельное правило">
           <TextArea value={mustNot} onChange={setMustNot} autoGrow minHeight={88} voice disabled={readOnlyForm}
-            placeholder={'Не отвечай наугад\nНе хвали из вежливости'} />
+            placeholder={contractSlotInherited('mustNot')
+              ? INHERITED_HINT : 'Не отвечай наугад\nНе хвали из вежливости'} />
         </Field>
       </div>
 
@@ -1398,7 +1418,8 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
       <div style={{ marginTop: 18 }}>
         <Field label="Формат ответов" hint="Структура и объём типового ответа">
           <TextArea value={outputFormat} onChange={setOutputFormat} autoGrow minHeight={56} voice disabled={readOnlyForm}
-            placeholder="Краткий вывод, затем аргументы; списки — только где они уместны" />
+            placeholder={contractSlotInherited('outputFormat')
+              ? INHERITED_HINT : 'Краткий вывод, затем аргументы; списки — только где они уместны'} />
         </Field>
       </div>
 
@@ -1411,7 +1432,8 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
               <TextField
                 value={example}
                 onChange={v => setSpeechExamples(prev => prev.map((p, j) => (j === i ? v : p)))}
-                placeholder="Реплика от лица персоны"
+                placeholder={contractSlotInherited('speechExamples')
+                  ? INHERITED_HINT : 'Реплика от лица персоны'}
                 voice
                 disabled={readOnlyForm}
               />
@@ -1448,7 +1470,8 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
         {instructions.trim() || instructionsOpen ? (
           <Field label="Инструкция" hint="Полный регламент роли (markdown) — попадает в системный промпт после остальных уровней">
             <TextArea value={instructions} onChange={setInstructions} autoGrow minHeight={120} maxHeight={360} voice disabled={readOnlyForm}
-              placeholder="Развёрнутый регламент: протоколы работы, критерии готовности, примеры…" />
+              placeholder={contractSlotInherited('instructions')
+                ? INHERITED_HINT : 'Развёрнутый регламент: протоколы работы, критерии готовности, примеры…'} />
           </Field>
         ) : (
           <button type="button" onClick={() => setInstructionsOpen(true)} style={addExampleBtn} disabled={readOnlyForm}>
@@ -1707,7 +1730,7 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
         >
           <select
             value={specialty}
-            onChange={e => changeSpecialty(e.target.value as PersonaSpecialty)}
+            onChange={e => changeSpecialty(e.target.value)}
             style={selectStyle}
             aria-label="Специальность"
             disabled={zoneFieldsLocked}

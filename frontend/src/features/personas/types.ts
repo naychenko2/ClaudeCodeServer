@@ -129,8 +129,13 @@ export interface Persona {
   lightContext?: boolean | null;
   // Пол: female/male — явный выбор, unspecified — дефолт «авто по имени»
   gender?: PersonaGender;
-  // Специальность (функциональная роль) для оркестрации; отсутствие/none — не задана
+  // Специальность (функциональная роль) для оркестрации; отсутствие/none — не задана.
+  // Встроенные ключи живут здесь, ключ записи реестра — в specialtyKey (B1b).
   specialty?: PersonaSpecialty;
+  // Ключ специальности-данных из реестра (своя специальность поверх встроенного каталога);
+  // null/отсутствие — эффективный ключ выводится из specialty (SpecialtyCatalog.KeyOf на бэке).
+  // Для чтения ключа на фронте — specialtyOf(p) из lib/specialties.
+  specialtyKey?: string | null;
   // Возможности персоны (ключи tasks/notes/web); null/отсутствие — без ограничений
   tools?: string[] | null;
   // Профиль доступа (P6); отсутствие — full
@@ -335,8 +340,9 @@ export interface CreatePersonaDto {
   // Права как группа, наследуемая от специальности (true) или свой override (false);
   // та же семантика, что у Persona.inheritsAccess
   inheritsAccess?: boolean;
-  // Специальность (функциональная роль) для оркестрации; отсутствие/none — не задана
-  specialty?: PersonaSpecialty;
+  // Специальность персоны строкой: встроенный ключ каталога или ключ записи реестра;
+  // отсутствие/none — не задана. Разбор на бэке — SpecialtyRefParser (B1b).
+  specialty?: string;
   // Слой секций промпта (разрез 2, §2.2): [{id, enabled?, text?}]. id — только из каталога
   // /api/specialties/prompt-sections, текст ≤1024 — проверяет бэк (400, нормализация PersonaManager, P1b).
   // В теле создания отсутствие — «своих секций нет». В теле UpdatePersonaDto (Partial): null — не менять,

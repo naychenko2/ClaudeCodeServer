@@ -1,7 +1,7 @@
 // Типы домена «Специальности и пресеты моделей» (переехали из types/index.ts, S5-P4). types/index.ts ре-экспортирует их через `export type *` — внешние импорты не меняются.
 
 import type { ModelTierValue } from '../../types';
-import type { Persona, PersonaAccess, PersonaBindingMode, PersonaBindingType } from '../personas/types';
+import type { Persona, PersonaAccess, PersonaBindingMode, PersonaBindingType, PersonaContract } from '../personas/types';
 
 // Специальность персоны — функциональная роль для оркестрации (НЕ отображаемое имя роли):
 // конвейер (analyst→planner→reviewer→executor), голос брифинга (secretary),
@@ -12,6 +12,12 @@ export type PersonaSpecialty =
   | 'none' | 'analyst' | 'planner' | 'reviewer' | 'executor' | 'secretary'
   | 'coordinator' | 'mentor' | 'designer' | 'consultant' | 'librarian' | 'tester'
   | 'backendExecutor' | 'frontendExecutor' | 'devopsExecutor';
+
+// Ключ специальности как строка: встроенный ключ каталога ИЛИ ключ записи реестра
+// (специальности-данные, B1b). Встроенная логика (конвейер, голос брифинга, роутинг)
+// по-прежнему живёт на PersonaSpecialty; всё, что ходит по ключу каталога/слоя
+// настроек, работает со строкой.
+export type SpecialtyKey = string;
 
 // Шаблон прав и инструментов специальности: подставляется в поля персоны
 // при выборе специальности, дальше правится вручную.
@@ -30,13 +36,26 @@ export interface SpecialtyTemplate {
 // опциональны: бэкенды младше волны их ещё не отдают, фронт отрисует lucide-глиф
 // в цветном круге как последний фолбэк.
 export interface SpecialtyCatalogEntry {
-  key: PersonaSpecialty;
+  // Ключ каталога строкой: у встроенных совпадает с PersonaSpecialty, у записей реестра —
+  // свой идентификатор (custom=true).
+  key: SpecialtyKey;
   label: string;
   description?: string;
   executorFamily: boolean;
   template: SpecialtyTemplate | null;
   icon?: string | null;
   color?: string | null;
+  // Запись реестра специальностей-данных (двухслойный каталог, B1b): true — ключ пришёл
+  // из реестра, false/отсутствие — встроенный каталог.
+  custom?: boolean;
+  // База поведения записи реестра — встроенный ключ каталога, от которого берутся
+  // секции промпта и права; null/отсутствие у встроенных.
+  base?: string | null;
+  // Контракт роли записи реестра (характер/тон/правила): пустые слоты контракта персоны
+  // наследуются от него (PersonaContractInheritance на бэке).
+  contract?: PersonaContract | null;
+  // Секции промпта записи реестра; null/отсутствие — своих секций нет.
+  promptSections?: SpecialtyPromptSection[] | null;
 }
 
 // Именованный пресет — упорядоченная цепочка шагов (ADR-007 §1). Шаг — маршрут

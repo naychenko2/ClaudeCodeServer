@@ -12,6 +12,7 @@ import { useMemo, useState } from 'react';
 import { C, FONT, FS, R, SP } from '../../lib/design';
 import { PersonaAvatar } from './PersonaAvatar';
 import { RoleAvatar } from '../../components/specialties/RoleAvatar';
+import { specialtyOf } from '../../lib/specialties';
 import type { Persona, SpecialtyCatalogEntry, SpecialtySettingsLayer } from '../../types';
 
 // Каталог без служебной «none» (она живёт на стороне персоны как specialty=undefined).
@@ -60,7 +61,8 @@ function useRolePersonasOf(allPersonas: Persona[]): Map<string, Persona[]> {
   return useMemo(() => {
     const out = new Map<string, Persona[]>();
     for (const p of allPersonas) {
-      const k = !p.specialty || p.specialty === 'none' ? 'none' : p.specialty;
+      // Эффективный ключ: запись реестра (specialtyKey) сильнее встроенной specialty
+      const k = specialtyOf(p);
       const list = out.get(k);
       if (list) list.push(p);
       else out.set(k, [p]);

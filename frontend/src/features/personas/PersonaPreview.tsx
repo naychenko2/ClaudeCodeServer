@@ -11,7 +11,7 @@ import { effortLabel } from '../../lib/effort';
 import { effortSourceLabel, tierOriginText, usePreview } from '../../lib/presets';
 import { ensureTasksLoaded, useTasks } from '../../lib/tasks';
 import { useContainerWidth } from '../../hooks/useContainerWidth';
-import { specialtyLabel, useSpecialtyCatalog } from '../../lib/specialties';
+import { specialtyLabel, specialtyOf, useSpecialtyCatalog } from '../../lib/specialties';
 import { relativeTime } from '../projects/projectUtil';
 import { SectionLabel } from '../tasks/bits';
 import { PersonaAvatar } from './PersonaAvatar';
@@ -321,8 +321,9 @@ export function PersonaPreview({ persona, accent, zoneLabel, onOpenSession, onTa
   // Факт «Модель» (Ш6): пара «модель · усилие» из ответа превью и приглушённая
   // подстрока «усилие — из … · уровень — у …». Усилие показывается как есть
   // (effortApplied — готовое значение хода), на клиенте ничего не пересчитывается.
-  const personaSpecialtyName = persona.specialty && persona.specialty !== 'none'
-    ? specialtyLabel(specialtyCatalog, persona.specialty) : undefined;
+  const personaSpecialtyKey = specialtyOf(persona);
+  const personaSpecialtyName = personaSpecialtyKey !== 'none'
+    ? specialtyLabel(specialtyCatalog, personaSpecialtyKey) : undefined;
   const modelFactValue = personaPreview
     ? `${modelLabel(personaPreview.model)} · «${effortLabel(personaPreview.effortApplied)}»`
     : persona.effort ? `${modelName} · ${effortLabel(persona.effort)}` : modelName;
@@ -482,9 +483,9 @@ export function PersonaPreview({ persona, accent, zoneLabel, onOpenSession, onTa
 // Показывается рядом с «Правилами» как единая точка входа: человек увидел роль персоны и
 // сразу прыгнул на вкладку с её правилами. Без специальности / с 'none' мостика нет —
 // «Любой специальности» отвечает сама карточка на вкладке.
-const specialtyBridge = (persona.specialty && persona.specialty !== 'none' && onOpenSpecialties)
+const specialtyBridge = (specialtyOf(persona) !== 'none' && onOpenSpecialties)
   ? (() => {
-    const label = specialtyLabel(specialtyCatalog, persona.specialty);
+    const label = specialtyLabel(specialtyCatalog, specialtyOf(persona));
     return (
       <div style={section}>
         <SectionLabel style={{ marginBottom: 8 }}>Специальность</SectionLabel>

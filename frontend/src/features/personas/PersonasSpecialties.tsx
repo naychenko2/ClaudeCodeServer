@@ -27,6 +27,7 @@ import {
 import { useMe } from '../../lib/defaultPersona';
 import { usePersonas } from '../../lib/personas';
 import type { Persona, SpecialtyPromptSectionsCatalog, SpecialtySettingsResponse } from '../../types';
+import { specialtyOf } from '../../lib/specialties';
 import { SpecialtyListView } from './SpecialtyListView';
 import { SpecialtyRoleView } from './SpecialtyRoleView';
 import { SpecialtyEditView } from './SpecialtyEditView';
@@ -199,7 +200,7 @@ export function PersonasSpecialties(props: PersonasSpecialtiesProps): React.Reac
             catalog={catalog ?? []}
             layerSettings={layerSettings}
             promptSectionsCatalog={promptSectionsCatalog}
-            personas={personas.filter(p => p.specialty === roleKey)}
+            personas={personas.filter(p => specialtyOf(p) === roleKey)}
             onBack={goList}
             onEdit={isAdmin ? () => goEdit(roleKey) : undefined}
             isAdmin={isAdmin}

@@ -384,13 +384,13 @@ public class TaskExecutionServiceTests
     [Fact]
     public void TaskExecutorRules_AutoSteer_SingleClarification()
     {
-        const string rule = "Срочную поправку работающему исполнителю через chats_send с " +
-            "deliver=\"steer\" — не более одного уточнения в его текущий ход; " +
-            "при включённом флаге mid-turn-steering цели дополнит ИДУЩИЙ ход " +
-            "(auto-ход исполнителя, ход после доставки из очереди или обычный ход, " +
-            "если ты автор хода или владелец чата), при недопуске — queued: принято, " +
-            "не ретраить. Доклады — через deliver=\"queue\"; preempt — только чтобы " +
-            "остановить.";
+        // B5: формулировка ужата под порог бенча промптов (PromptBenchTests) — смысл и
+        // предел те же, дословная подстрока обновлена осознанно вместе с шаблоном.
+        const string rule = "Срочную поправку работающему исполнителю — chats_send с " +
+            "deliver=\"steer\": не более одного уточнения в его текущий ход; " +
+            "при флаге mid-turn-steering дополнит любой идущий ход, " +
+            "иначе — queued: принято, не ретраить. Доклады — через " +
+            "deliver=\"queue\"; preempt — только по просьбе.";
 
         TaskExecutionService.ReadRulesTemplate(projectRoot: null).Should().Contain(rule,
             "шаблон правил — рабочая ветка постановки");

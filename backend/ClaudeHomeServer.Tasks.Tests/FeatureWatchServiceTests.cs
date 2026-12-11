@@ -84,6 +84,94 @@ public class FeatureWatchServiceTests : IDisposable
         card.Text.Should().Contain("reported_open");
     }
 
+    // S3: подсказка «коммит есть, сдачи нет» — у находки reported_open в дереве задачи есть
+    // коммит с трейлером CCS-Task: карточка называет sha и предлагает закрыть вручную.
+    // Мутация «не звать git / не дописывать подсказку» → этот тест красный.
+    [Fact]
+    public async Task ReportedOpenСКоммитомВДереве_КарточкаСПодсказкой()
+    {
+        var epic = Arrange();
+        var step = ReportedOpenStep(epic, "S3", order: 3);
+        step.WorktreePath = "/wt/S3";
+        var git = new FakeCommitReader();
+        git.Commits.Add(new WorktreeCommit(new string('a', 40), "фикс", T0, []));
+        var sut = Sut();
+        sut.Git = git;
+
+        await sut.TickAsync(T0);
+
+        var card = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        card.Text.Should().Contain("reported_open");
+        card.Text.Should().Contain("есть коммит aaaaaaa с CCS-Task этой задачи");
+        card.Text.Should().Contain("перезапусти исполнителя");
+        git.Requests.Should().ContainSingle(r => r.Path == "/wt/S3" && r.TaskId == step.Id && r.Limit == 1);
+    }
+
+    // S3: без коммита в дереве — текст находки прежний, подсказки нет.
+    [Fact]
+    public async Task ReportedOpenБезКоммита_ТекстПрежний()
+    {
+        var epic = Arrange();
+        var step = ReportedOpenStep(epic, "S3", order: 3);
+        step.WorktreePath = "/wt/S3";
+        var git = new FakeCommitReader(); // Commits пуст
+        var sut = Sut();
+        sut.Git = git;
+
+        await sut.TickAsync(T0);
+
+        var card = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        card.Text.Should().Contain("reported_open");
+        card.Text.Should().NotContain("есть коммит");
+        git.Requests.Should().ContainSingle(); // шов всё же зван — ответ пуст, подсказки нет
+    }
+
+    // S3 (конкурентность): шов бросил (git недоступен) — подсказки нет, тик не падает,
+    // карточка уходит прежней.
+    [Fact]
+    public async Task ReportedOpenШовБросает_ТикНеПадает()
+    {
+        var epic = Arrange();
+        var step = ReportedOpenStep(epic, "S3", order: 3);
+        step.WorktreePath = "/wt/S3";
+        var git = new FakeCommitReader { Throw = new IOException("git недоступен") };
+        var sut = Sut();
+        sut.Git = git;
+
+        await sut.TickAsync(T0);
+
+        var card = _kit.Sender.Sent.Should().ContainSingle("сбой шва не валит тик").Subject;
+        card.Text.Should().Contain("reported_open");
+        card.Text.Should().NotContain("есть коммит");
+    }
+
+    // S3: без находки reported_open шов не зовётся вовсе (вызов git — только для reported_open).
+    [Fact]
+    public async Task БезReportedOpen_GitНеЗовётся()
+    {
+        Arrange(); // только todo-шаги, находок нет
+        var git = new FakeCommitReader();
+        var sut = Sut();
+        sut.Git = git;
+
+        await sut.TickAsync(T0);
+
+        _kit.Sender.Sent.Should().ContainSingle();
+        git.Requests.Should().BeEmpty("git зовётся только при находке reported_open");
+    }
+
+    // Заготовка reported_open: ход завершён, чат свободен, тишина больше порога.
+    private TaskItem ReportedOpenStep(TaskItem epic, string stepRef, int order)
+    {
+        var step = _kit.NewStep(epic, stepRef, order: order);
+        step.Status = TaskItemStatus.InProgress;
+        step.ClaudeResult = "success";
+        step.LinkedSessionId = "exec-" + stepRef;
+        step.UpdatedAt = T0.AddMinutes(-60);
+        _kit.Sessions.Add("exec-" + stepRef, SessionStatus.Active);
+        return step;
+    }
+
     [Fact]
     public async Task ЖивойInProgress_НеПинаем()
     {
@@ -1112,6 +1200,26 @@ internal sealed class FakeWake(FeatureWakeVerdict verdict) : IFeatureEngineWake
         if (Throw is not null) throw Throw;
         return Task.FromResult(verdict);
     }
+}
+
+// S3: подставной шов «коммиты с трейлером CCS-Task» — тест задаёт ответ, Throw имитирует
+// сбой шва (git недоступен), Requests фиксирует вызовы (путь, id задачи, limit).
+internal sealed class FakeCommitReader : IWorktreeCommitReader
+{
+    public List<WorktreeCommit> Commits { get; } = [];
+    public List<(string Path, string TaskId, int Limit)> Requests { get; } = [];
+    public Exception? Throw;
+
+    public IReadOnlyList<WorktreeCommit>? CommitsWithTaskTrailer(string worktreePath, string taskId, int limit)
+    {
+        Requests.Add((worktreePath, taskId, limit));
+        if (Throw is not null) throw Throw;
+        return Commits;
+    }
+
+    public WorktreeDiff? CommitDiff(string worktreePath, string fullSha, int maxChars) => null;
+
+    public WorktreeDiff? FileDiff(string worktreePath, string fromRef, string toRef, string file, int maxChars) => null;
 }
 
 // Обвязка тестов сторожа фичи: TaskManager на временном каталоге, справочник сессий

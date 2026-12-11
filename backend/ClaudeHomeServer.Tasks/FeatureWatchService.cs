@@ -62,6 +62,9 @@ public sealed class FeatureWatchService(
     internal IFeatureEscalationChannel? Channel;
     // C2C3: шов движка штаб-фичи (шаг 2 тика). Подмена в тестах (в DI вертикали нет Main-типов).
     internal IFeatureEngineWake? Wake;
+    // S3: шов «коммиты с трейлером CCS-Task в дереве задачи» — подсказка к находке reported_open.
+    // В DI — GitWorktreeHeadReader (TasksSubsystem.cs:69); подмена в тестах.
+    internal IWorktreeCommitReader? Git;
     internal ISessionDirectory? Sessions { get; set; }
     internal FeatureWatchStateStore? States;
     // Тестовый шов: подмена таймера тика (тест ExecuteAsync — крошечный период; IntervalMinutes
@@ -693,8 +696,14 @@ public sealed class FeatureWatchService(
             .Where(i => i.Kind is FeatureTracker.ReportedOpen or FeatureTracker.DeadVerdict)
             .ToList();
         if (findings.Count > 0)
+        {
+            // S3: git зовётся ТОЛЬКО при находке reported_open (не на каждую задачу тика).
+            var git = findings.Any(i => i.Kind == FeatureTracker.ReportedOpen)
+                ? Git ?? services.GetService(typeof(IWorktreeCommitReader)) as IWorktreeCommitReader
+                : null;
             sb.Append("\nНаходки: ").Append(string.Join("; ",
-                findings.Select(i => DescribeFinding(i, featureTasks))));
+                findings.Select(i => DescribeFinding(i, featureTasks, CommitHint(i, featureTasks, git)))));
+        }
 
         sb.Append("\nСледующий: ").Append(NextStepText(todoSteps, accounting));
         sb.Append("\nПоставь следующий шаг (tasks_create / tasks_run_executor) или переведи фичу в ").
@@ -702,15 +711,42 @@ public sealed class FeatureWatchService(
         return sb.ToString();
     }
 
-    private static string DescribeFinding(FeatureTrackerIssue issue, List<TaskItem> featureTasks)
+    private static string DescribeFinding(FeatureTrackerIssue issue, List<TaskItem> featureTasks,
+        string? commitHint)
     {
         var task = issue.TaskId is not null
             ? featureTasks.FirstOrDefault(t => t.Id == issue.TaskId)
             : null;
         var title = task?.Title ?? issue.TaskId ?? issue.StepRef ?? "?";
-        return issue.StepRef is not null
+        var text = issue.StepRef is not null
             ? $"{issue.Kind}: «{title}» ({issue.StepRef})"
             : $"{issue.Kind}: «{title}»";
+        return commitHint is null ? text : $"{text} — {commitHint}";
+    }
+
+    // S3: подсказка «коммит есть, сдачи нет» (разрез ccd87797 §4): у находки reported_open в
+    // дереве задачи есть коммит с трейлером CCS-Task — работа закоммичена, но не сдана. Только
+    // диагностика: Done по git не ставим, досье сдачей не считаем, исполнителя не перезапускаем.
+    // Шов вернул null/пусто, дерева нет или шов бросил — подсказки нет, тик не падает.
+    private static string? CommitHint(FeatureTrackerIssue issue, List<TaskItem> featureTasks,
+        IWorktreeCommitReader? git)
+    {
+        if (git is null || issue.Kind != FeatureTracker.ReportedOpen || issue.TaskId is not { } taskId)
+            return null;
+        var task = featureTasks.FirstOrDefault(t => t.Id == taskId);
+        if (task?.WorktreePath is not { Length: > 0 } path) return null;
+        try
+        {
+            var commits = git.CommitsWithTaskTrailer(path, taskId, 1);
+            if (commits is null || commits.Count == 0) return null;
+            var sha = commits[^1].Sha; // порядок от старого к новому — берём самый свежий
+            if (sha.Length < 7) return null;
+            return $"есть коммит {sha[..7]} с CCS-Task этой задачи — проверь работу и закрой задачу вручную (tasks_complete) или перезапусти исполнителя";
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     // Что предлагается следующим: первый todo-шаг по порядку, у которого все шаги из строки

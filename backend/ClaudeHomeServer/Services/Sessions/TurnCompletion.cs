@@ -235,7 +235,9 @@ public sealed class TurnCompletion : ITurnMessageSink
                     // конца окна коалесцирования (≤CoalesceMs), а не каждый хвост строки сразу
                     // (хвост H1, ревью cacccf14 п.3: прежняя формулировка «видит уже написанное»
                     // окно 2 с описывала неверно).
-                    acc.ScheduleSnapshot(_history);
+                    // Fire-and-forget намеренно (очередь записи ловит исключения сама);
+                    // discard — чтобы CS4014 не краснел под -warnaserror.
+                    _ = acc.ScheduleSnapshot(_history);
                     break;
                 case AgentThinkingMessage m: acc.OnAgentThinking(m.ParentToolUseId, m.Text); break;
                 case ToolUseMessage m:
@@ -266,8 +268,9 @@ public sealed class TurnCompletion : ITurnMessageSink
                     msg = m;
                     acc.OnToolResult(m.ToolUseId, m.Content, m.IsError, m.FinishedAt);
                     // H1: промежуточное сохранение после каждого tool call — через очередь записи:
-                    // цикл чтения stdout продолжается, не дожидаясь диска (разрез §2.1, «tool_result»)
-                    acc.ScheduleSnapshot(_history);
+                    // цикл чтения stdout продолжается, не дожидаясь диска (разрез §2.1, «tool_result»).
+                    // Fire-and-forget намеренно; discard — чтобы CS4014 не краснел под -warnaserror.
+                    _ = acc.ScheduleSnapshot(_history);
                     // Продолженный после рестарта ход дошёл до результата инструмента — это уже не
                     // crash-loop, а живая работа: счётчик auto-resume обнуляем, чтобы СЛЕДУЮЩИЙ
                     // рестарт (вечер 22.10: девять выкаток подряд, долгие ходы исполнителей не

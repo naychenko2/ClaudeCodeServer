@@ -1,20 +1,26 @@
+using System.Text.Json.Nodes;
 using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Services.ImageEditor;
 
 namespace ClaudeHomeServer.Services.Media;
 
-// Протокол медиа-шлюза v1 (ADR-044): единственный контракт между нашим боевым инстансом
+// Протокол медиа-шлюза (ADR-044): единственный контракт между нашим боевым инстансом
 // (шлюз) и площадкой-клиентом (RR). Обе стороны пишутся от этого файла; DTO-только,
 // поведения нет. Шлюз — не прокси перед ComfyUI: граф, пути и prompt_id через интернет
-// не ходят, наружу отдаются только операции байтового шва ILocalImageMedia.
+// не ходят, наружу отдаются только операции байтовых швов ILocalImageMedia (v1),
+// ILocalVideoMedia и ILocalAudioMedia (v2).
 //
-// Байтовый шов тот же, что у редактора: входы — байты холста и образцов, выход — байты
-// вариантов. Имена полей не несут ни графа, ни пути, ни prompt_id; id задачи шлюза —
-// собственная нумерация, соответствие «id → prompt_id» знает только шлюз.
+// Байтовые швы те же, что у редакторов: входы — байты холста, образцов, кадров и звука,
+// выход — байты файлов результата. Имена полей не несут ни графа, ни пути, ни prompt_id;
+// id задачи шлюза — собственная нумерация, соответствие «id → prompt_id» знает только шлюз.
 public static class MediaGatewayProtocol
 {
-    /// <summary>Версия протокола; едет в health и capabilities, несовпадение — отказ клиента.</summary>
-    public const string Version = "1";
+    /// <summary>
+    /// Версия протокола; едет в health и capabilities, несовпадение — отказ клиента.
+    /// v2 добавила заявки видео и звука и роль файла в результате; заявка картинок v1
+    /// не менялась — клиент картинок работает на v2 без правок.
+    /// </summary>
+    public const string Version = "2";
 
     /// <summary>
     /// Потолок тела запроса: 64 МиБ под редактор с образцами (холст + до 16 картинок,
@@ -134,8 +140,9 @@ public sealed record MediaGatewayQueueSnapshot(
 // только Edit). FaceReferences — фото эталона персонажа (узел сходства графа правки);
 // в энкодер модели не идут. Width/Height — размер холста в пикселях, null — по Aspect.
 // Model — id из LocalImageModels, null — Qwen «качественно»; Kind — место применения.
-// MediaType — тип модели заявки (§Д2): null — image; video/audio зарезервированы под
-// будущие ручки — сейчас шлюз их отвергает, а ключ может их не разрешать
+// MediaType — тип модели заявки (§Д2): null — image. В v2 видео и звук едут отдельными
+// заявками (MediaGatewayVideoSubmitRequest, MediaGatewayAudioSubmitRequest), поэтому
+// video/audio в заявке картинок по-прежнему зарезервированы и шлюзом отвергаются
 public sealed record MediaGatewayJobSubmitRequest(
     string Op,
     string Prompt,
@@ -169,5 +176,111 @@ public sealed record MediaGatewayJobStatusResponse(
 // лица с эталоном (0..1), null — не считалось или лицо не найдено
 public sealed record MediaGatewayJobResultResponse(string Id, IReadOnlyList<MediaGatewayResultFile> Files);
 
-// Один файл результата: байты и тип содержимого
-public sealed record MediaGatewayResultFile(string ContentType, byte[] Bytes, double? Similarity = null);
+// Один файл результата: байты и тип содержимого. Role — роль файла среди результатов
+// (main, stem:*, subtitles, midi, … — имена LocalAudioRoles; null — main): у звука файлов
+// несколько. HasSound, Width и Height — только у видео, у картинок и звука null
+public sealed record MediaGatewayResultFile(
+    string ContentType,
+    byte[] Bytes,
+    double? Similarity = null,
+    string? Role = null,
+    bool? HasSound = null,
+    int? Width = null,
+    int? Height = null);
+
+// ── v2: видео и звук (ADR-044 §9) ───────────────────────────────────────────
+// Отдельные заявки на видео и звук. Наружу идут операции готовых швов ILocalVideoMedia
+// и ILocalAudioMedia: граф, пути и prompt_id в DTO не едут, кадры, звук и видео —
+// только байтами. Заявка картинок (MediaGatewayJobSubmitRequest) не менялась.
+
+// POST /v1/video/jobs — зеркало LocalVideoRequest БЕЗ Origin и служебного Fast:
+// промпт, кадры байтами, длительность, размер, модель, seed, звук. FirstFrame может быть
+// null только у t2v-моделей (Kandinsky 6 Lite, LTX-2.5) — у остальных обязателен, это
+// проверяет валидация шлюза по модели. LastFrame берут только модели с узлом last_frame.
+// Sound — null: по возможностям модели (MiniMax H3 снимает со звуком всегда).
+public sealed record MediaGatewayVideoSubmitRequest(
+    string Prompt,
+    byte[]? FirstFrame = null,
+    byte[]? LastFrame = null,
+    int Seconds = 5,
+    string Size = "full",
+    string? Model = null,
+    long? Seed = null,
+    bool? Sound = null);
+
+// POST /v1/audio/jobs — операции ILocalAudioMedia (ADR-021). Op — строка из
+// MediaGatewayAudioOps; Args — параметры операции, ключи проверяются белым списком на
+// операцию (значения и пределы — исполнением local-media). Входы — байтами: Audio
+// (исходный звук) и Video (mp4 для video-to-audio). Reference, Clips, VoiceModel и
+// VoiceIndex в v2 НЕ объявлены: клон голоса, образец мастеринга, обучение голоса и
+// RVC ждут решения по биометрии и вне версии.
+public sealed record MediaGatewayAudioSubmitRequest(
+    string Op,
+    string? Prompt = null,
+    JsonObject? Args = null,
+    byte[]? Audio = null,
+    byte[]? Video = null);
+
+// Белые списки звука v2. Имена операций — wire-формат шлюза; ключи Args — ровно те,
+// что читает сборка local-media (LocalMediaService.BuildAudioGraphAsync). Ключ вне
+// списка операции — отказ валидации (400 invalid_request), а не умолчание; ссылки на
+// входы (audio, reference, audios, voice_model, voice_index) в Args не принимаются —
+// их место занимают байты запроса.
+public static class MediaGatewayAudioOps
+{
+    public const string Speech = "speech";
+    public const string MusicGenerate = "music-generate";
+    public const string MusicEdit = "music-edit";
+    public const string Separate = "separate";
+    public const string Transcribe = "transcribe";
+    public const string Enhance = "enhance";
+    public const string ToMidi = "to-midi";
+    public const string Sfx = "sfx";
+    public const string VideoToAudio = "video-to-audio";
+
+    /// <summary>Все операции звука v2 — по этому списку шлюз собирает capabilities.</summary>
+    public static readonly IReadOnlyList<string> All =
+    [
+        Speech, MusicGenerate, MusicEdit, Separate, Transcribe, Enhance, ToMidi, Sfx, VideoToAudio,
+    ];
+
+    private static readonly IReadOnlySet<string> KnownOps =
+        new HashSet<string>(All, StringComparer.Ordinal);
+
+    private static readonly IReadOnlySet<string> None = new HashSet<string>(StringComparer.Ordinal);
+
+    // Ключи Args по операции. speech — без reference_text: расшифровка образца нужна только
+    // клону, а клон вне v2. music-generate и music-edit — без abc: партитура есть только у
+    // YuE2, а NC-модели наружу не идут (решение Р71). enhance — без reference: эталон
+    // мастеринга (mode=master) вне v2. video-to-audio и sfx — подсказка едет полем Prompt.
+    private static readonly IReadOnlyDictionary<string, IReadOnlySet<string>> ArgsByOp =
+        new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal)
+        {
+            [Speech] = Set("text", "engine", "language", "voice", "speaker", "expressiveness"),
+            [MusicGenerate] = Set("engine", "lyrics", "duration_seconds", "language", "bpm", "key"),
+            [MusicEdit] = Set("task", "engine", "lyrics", "strength", "track", "tracks", "start_seconds", "end_seconds"),
+            [Separate] = Set("mode", "format"),
+            [Transcribe] = Set("language"),
+            [Enhance] = Set("mode", "model"),
+            [ToMidi] = None,
+            [Sfx] = Set("engine", "duration_seconds"),
+            [VideoToAudio] = Set("engine"),
+        };
+
+    /// <summary>Разбор операции звука: незнакомое значение — отказ валидации, а не умолчание.</summary>
+    public static bool TryParse(string? op, out string parsed)
+    {
+        parsed = op?.Trim() ?? "";
+        return KnownOps.Contains(parsed);
+    }
+
+    /// <summary>Ключи Args, разрешённые операции; для незнакомой операции — пустой набор.</summary>
+    public static IReadOnlySet<string> AllowedArgs(string op) =>
+        ArgsByOp.TryGetValue(op ?? "", out var args) ? args : None;
+
+    /// <summary>Входит ли ключ Args в белый список операции.</summary>
+    public static bool IsArgAllowed(string op, string key) => AllowedArgs(op).Contains(key);
+
+    private static IReadOnlySet<string> Set(params string[] keys) =>
+        new HashSet<string>(keys, StringComparer.Ordinal);
+}

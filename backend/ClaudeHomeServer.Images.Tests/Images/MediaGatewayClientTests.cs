@@ -201,7 +201,7 @@ public class MediaGatewayClientTests : IDisposable
     [Fact]
     public async Task КлючЕдетВЗаголовкеMediaKey()
     {
-        var gateway = new StubGateway { Respond = _ => Json("""{"status":"ok","version":"1"}""") };
+        var gateway = new StubGateway { Respond = _ => Json("""{"status":"ok","version":"2"}""") };
         var client = Build(gateway);
 
         await client.GetHealthAsync(CancellationToken.None);
@@ -215,7 +215,7 @@ public class MediaGatewayClientTests : IDisposable
     [Fact]
     public async Task ВерсияПротоколаНесовпадает_Отказ()
     {
-        var gateway = new StubGateway { Respond = _ => Json("""{"status":"ok","version":"2"}""") };
+        var gateway = new StubGateway { Respond = _ => Json("""{"status":"ok","version":"3"}""") };
         var client = Build(gateway);
 
         var act = () => client.GetHealthAsync(CancellationToken.None);

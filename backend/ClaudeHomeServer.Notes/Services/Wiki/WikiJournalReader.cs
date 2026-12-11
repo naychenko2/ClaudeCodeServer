@@ -304,7 +304,7 @@ public sealed class WikiJournalReader
         var list = WikiPackageStore.List(root);
         foreach (var p in list.Packages)
         {
-            // «Ждёт» — только открытый пакет (тот же признак, что у лимита 20): закрытый
+            // «Ждёт» — только открытый пакет (тот же признак, что у открытого лимита): закрытый
             // (отказанный, применённый, устаревший, откатанный) своей операции уже не ждёт.
             var open = WikiPackage.IsOpen(p.Status);
             for (var i = 0; i < p.Operations.Count; i++)

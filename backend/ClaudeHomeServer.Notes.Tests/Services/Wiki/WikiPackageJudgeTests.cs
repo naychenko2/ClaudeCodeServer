@@ -103,7 +103,7 @@ public class WikiPackageJudgeTests : IDisposable
             // Вторая спорная не решена — статус не двигался ни в одну сторону.
             Read(id).Status.Should().Be(WikiPackage.StatusProposed);
             // Закрыть пакет (вторая спорная — за человеком): иначе следующая итерация
-            // упрётся в лимит 20 открытых.
+            // упрётся в лимит открытых пакетов.
             WikiPackageStore.AcceptAllContested(_root, id).Ok.Should().BeTrue();
             Close(id);
         }
@@ -470,7 +470,7 @@ public class WikiPackageJudgeTests : IDisposable
     };
 
     /// <summary>Довести пакет до применённого решениями судьи: accepted → applying → applied.
-    /// Пакет закрывается — открытые держат лимит 20 на всю вики.</summary>
+    /// Пакет закрывается — открытые держат лимит на всю вики.</summary>
     private void Close(string id, string? root = null)
     {
         var where = root ?? _root;

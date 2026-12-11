@@ -38,7 +38,7 @@ import { C } from '../../../lib/design';
 import { setAllFlags } from '../../../lib/featureFlags';
 import { setAllSubsystems } from '../../../lib/subsystems';
 import { WikiChatMenu, requestNoteIngest } from '../WikiChatActions';
-import { retractResultText } from '../wiki/wikiLabels';
+import { NIGHTLY_MAX_PACKAGES, retractResultText } from '../wiki/wikiLabels';
 import { manifest as notesManifest } from '../manifest';
 import { ChatHeaderBar } from '../../../components/chat/ChatHeaderBar';
 import { registerSubsystem, type ChatHeaderSummaryCtx } from '../../../lib/subsystems/registryCore';
@@ -709,7 +709,8 @@ describe('«Разобрать в базу» у заметки (S7b, логик�
 
   it('409 packages_limit — текстом; 404 — текстом, функция не бросает (экран не падает)', async () => {
     req.mockImplementation(() => Promise.reject({ status: 409, body: { code: 'packages_limit', message: 'open packages limit reached' } }));
-    expect(await requestNoteIngest('note-1')).toContain('Открытых пакетов уже 20');
+    // цифра не пинится: текст строится из NIGHTLY_MAX_PACKAGES (зеркало бэкового потолка)
+    expect(await requestNoteIngest('note-1')).toContain(`Открытых пакетов уже ${NIGHTLY_MAX_PACKAGES}`);
 
     req.mockImplementation(() => Promise.reject({ status: 404 }));
     expect(await requestNoteIngest('note-1')).toBe('Не найдено');

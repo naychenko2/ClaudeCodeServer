@@ -125,8 +125,8 @@ public class WikiIngestSynthTests : IDisposable
 
     private IReadOnlyList<WikiPackage> PackagesOnDisk() => WikiPackageStore.List(Root).Packages;
 
-    // 20 открытых пакетов на всю вики (лимит ADR-035, решение 4): следующий Create отказан
-    // (CodeLimit) — так ставится сбой хранилища пакета на живом пути разбора. Окна у пакетов
+    // Лимит открытых пакетов на всю вики (MaxOpenPackages, ADR-035, решение 4): следующий
+    // Create отказан (CodeLimit) — так ставится сбой хранилища пакета на живом пути разбора. Окна у пакетов
     // разные: на одном окне двух открытых попыток быть не может (гашение, дефект 03a50f53),
     // одинаковая ref ломала бы саму фикстуру.
     private void FillOpenPackages()

@@ -493,8 +493,9 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // SessionMessagingService: живой callerSessionId этого владельца + флаг цели, или
             // явный deliver=steer). Здесь — только форма подачи: доверенное агентское сообщение
             // несёт имена отправителя (personaId или глубину); подача без них (директива,
-            // будильник) — не доверенный агент, она не стирит. Живой ожидатель обязателен:
-            // результат держит ЕГО result, нового ожидателя стир не создаёт.
+            // будильник) — не доверенный агент, она не стирит. Живой ожидатель не обязателен:
+            // у awaited-хода привязку держит ЕГО result, у хода без ожидателя — fence по номеру
+            // хода (ниже); нового ожидателя стир не создаёт.
             if (senderPersonaId is null && agentDepth == 0) return null;
             // R1-3 + B2: у хода БЕЗ ожидателя привязку к ходу даёт только fenced-шов (номер
             // хода), и он же — единственный допуск. Открыты три пути без ожидателя: первый
@@ -760,14 +761,6 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // Общая точка доставки хода: сюда идут и три входа с отметкой, и разбор очереди отложенных
         // после рестарта (DrainRestoredPendingAsync → DeliverPendingAsync), которая отметки не ставила
         _store.ClaimFirstMessage(entry);
-        // R1-2: единая семантика маркера — он означает ИДУЩИЙ auto-ход исполнителя. Сюда
-        // (SendDirectAsync) попадает только свободный чат: гейты очереди пройдены выше, поэтому
-        // идущего хода нет и маркер снимается сразу, ДО ранних отказов ниже (сфера, детский чат,
-        // парковка устройства, маршрут) — отказ новый ход не начинает, а маркер прошлого (уже
-        // завершённого) хода не должен его пережить. Ту же семантику держит awaited-ветка
-        // (SendMessageAndWaitAsync): снимает маркер на свободном чате до своих ранних отказов.
-        // Взвод по условию стоит перед установкой Working — точка, после которой ход начат.
-        entry.ActiveTaskExecutorAutoTurn = false;
         // Проект вышел из сферы персоны чата: ход не стартует, персону молча не подменяем
         // (S3-7: проверка опущена к владельцу зоны — ChatSettings.ZoneRefusalForTurn).
         if (_settings.ZoneRefusalForTurn(entry) is { } refusal)
@@ -1023,18 +1016,6 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             }
         }
 
-        // R1-2: per-turn признак обычного auto-хода исполнителя. Взводится ДО Working — это
-        // точка, после которой ход считается начатым; любое другое значение (ручной ход,
-        // очередной replay, директивы, WorkLoop, добивания) остаётся false. Причина —
-        // явная: Direct специально не считается доказательством исполнителя, а устаревший
-        // auto-resume без своей причины допуск не открывает. Неперсистентный маркер:
-        // после рестарта его нет, и это честный fail-closed.
-        entry.ActiveTaskExecutorAutoTurn =
-            auto && !systemDirective && agentDepth == 0 && !suppressTasksExecute
-            && entry.Info.TaskExecution && entry.Info.TaskId is not null
-            && effectiveCause is DeliveryCause.TaskExecutor
-                or DeliveryCause.HoldResume or DeliveryCause.ServerRestartResume;
-
         await _store.ApplyStatusAsync(sessionId, entry, SessionStatus.Working);
 
         // Реплика записана выше, до live-рассылки и до любой точки отказа (RecordAcceptedUserMessageAsync).
@@ -1284,15 +1265,6 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     {
         if (!_sessions.TryGetValue(sessionId, out var entry))
             throw new InvalidOperationException("Сессия не найдена");
-
-        // R1-2: единая семантика маркера с SendDirectAsync — маркер означает ИДУЩИЙ auto-ход
-        // исполнителя. Свободный чат: идущего хода нет, поэтому маркер снимается в самом начале
-        // приёма, ДО ранних отказов (детский чат, парковка, маршрут): отказ новый ход не начинает,
-        // и устаревший маркер прошлого (уже завершённого) хода не должен его пережить. Занятый
-        // чат (Working/Waiting) — ход идёт: сообщение уйдёт в очередь/steer, а не начнёт новый
-        // ход, поэтому маркер не трогаем (иначе идущий ход исполнителя потеряет признак).
-        if (entry.Info.Status is not (SessionStatus.Working or SessionStatus.Waiting))
-            entry.ActiveTaskExecutorAutoTurn = false;
 
         // Х-W4-73 (дефект 358bfe10): тот же запрет хода в детском чате, что у хаб-пути
         // (тот же ChildTurnRefusal, что вызывает SendDirectAsync), действует и здесь —

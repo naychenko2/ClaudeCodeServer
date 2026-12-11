@@ -340,7 +340,6 @@ public sealed class HumanMessageAcceptedTests : SessionManagerTestBase
         fenced.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()))
             .ReturnsAsync(SteerOutcome.Accepted);
         SetProcess(entry, adapter.Object);
-        entry.ActiveTaskExecutorAutoTurn = true;
 
         var result = await _sut.SendMessageAndWaitAsync(session.Id, "уточнение в auto-ход", TimeSpan.Zero,
             agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId,

@@ -112,9 +112,9 @@ public class WorkspaceHttpChatsSendSteeredTests : IClassFixture<WorkspaceHttpCha
         return adapter;
     }
 
-    // Доказанный auto-ход исполнителя (R1-2/R1-3): Working + per-turn маркер + fenced-адаптер,
-    // awaited-ожидателя нет по построению. Откроется ли допуск, решает флаг цели — он и есть
-    // предмет этих двух проб: внешний контракт REST не меняется (steered/queued).
+    // Ход без человеческого актора (B2): Working + fenced-адаптер, awaited-ожидателя нет по
+    // построению. Откроется ли допуск, решает флаг цели — он и есть предмет этих двух проб:
+    // внешний контракт REST не меняется (steered/queued).
     private Mock<ILlmSessionAdapter> SetAutoSteerableWorking(string sessionId)
     {
         var entry = GetEntry(sessionId);
@@ -133,7 +133,6 @@ public class WorkspaceHttpChatsSendSteeredTests : IClassFixture<WorkspaceHttpCha
             .ReturnsAsync(SteerOutcome.Accepted);
         entry.GetType().GetField("Process")!.SetValue(entry, adapter.Object);
         entry.GetType().GetField("TurnWaiter")!.SetValue(entry, null);
-        entry.GetType().GetField("ActiveTaskExecutorAutoTurn")!.SetValue(entry, true);
         session.Status = SessionStatus.Working;
         return adapter;
     }

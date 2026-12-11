@@ -1580,8 +1580,8 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
     //  • Accepted+сбой доказательства даёт ОДНУ запись history/live с атрибуцией приёма;
     //  • запись переживает рестарт (pending.json) ровно одна, с той же меткой;
     //  • два restore одного steerId — одна запись; repair модель не зовёт; подъём до
-    //    model replay даёт максимум один прогон модели; replay не наследует auto-маркер;
-    //  • повторный restore после dequeue — no-op; TurnWaiter у auto-хода не появляется.
+    //    model replay даёт максимум один прогон модели;
+    //  • повторный restore после dequeue — no-op; TurnWaiter у хода не появляется.
     // Мутации: снять защиту повторного restore (внешняя проверка ClaimedSteerIds и CAS в
     // EnqueuePendingAsync) — краснеет этот тест (вторая запись после dequeue); создать
     // waiter/второй restore — краснят проверки ContainSingle и TurnWaiter=null.
@@ -1590,7 +1590,6 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
     {
         // ── A. Accepted, история приёма сорвалась → repair без модели ──
         var (sessionA, entryA, adapterA, fencedA, senderA) = await MkFencedAgentChatAsync("auto-restore-repair");
-        entryA.ActiveTaskExecutorAutoTurn = true;
         SwapHistory(new BarrierHistory(SteerConfig()) { FailFirstSaves = 1 });
         var acceptedEvents = SubscribeHumanMessageAccepted();
 
@@ -1631,10 +1630,6 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
         UserMessagesInHistory(entryA).Should().Be(1);
         Sent<UserMessageMessage>().Should().ContainSingle();
         AssertModelNotCalledStatic(adapterA);
-        // Repair хода не поднимает: маркер идущего auto-хода им не переписывается. Снимает его
-        // только начало следующего хода — на нём и проверяется «replay без auto-маркера» ниже.
-        entryA.ActiveTaskExecutorAutoTurn.Should().BeTrue(
-            "repair не начинает нового хода и не трогает признак идущего");
         (await WaitForNoEventsAsync(acceptedEvents)).Should().BeEmpty(
             "auto-steer — не ответ человека: HumanMessageAccepted не публикуется");
 
@@ -1649,7 +1644,6 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
         // ── B. Поздний restore поднимает запись до model replay; replay ровно один ──
         ClearSent(); // лента живых сообщений общая на фикстуру — считаем только сценарий B
         var (sessionB, entryB, adapterB, _, senderB) = await MkFencedAgentChatAsync("auto-restore-replay");
-        entryB.ActiveTaskExecutorAutoTurn = true;
         SwapHistory(new BarrierHistory(SteerConfig()) { FailFirstSaves = 1 });
         var acceptedEventsB = SubscribeHumanMessageAccepted();
 
@@ -1678,7 +1672,7 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
         (await ProcessHost.RestoreSteerCoreAsync(sessionB.Id, AgentSteerText, steerIdB)).Should().BeTrue();
         _sut.GetPending(sessionB.Id).Should().ContainSingle();
 
-        // Доставка: ровно один model replay, маркер auto снят, ожидателя нет.
+        // Доставка: ровно один model replay, ожидателя нет.
         sessionB.Status = SessionStatus.Active;
         lock (entryB.PendingLock) entryB.Pending.RemoveAt(0);
         await InvokePrivateAsync("DeliverPendingAsync", sessionB.Id, entryB, placedB);
@@ -1686,7 +1680,6 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
         UserMessagesInHistory(entryB).Should().Be(1);
         Sent<UserMessageMessage>().Should().ContainSingle();
         AssertModelSent(adapterB, 1);
-        entryB.ActiveTaskExecutorAutoTurn.Should().BeFalse("replay не наследует auto-маркер исполнителя");
         ((object?)GetTurnWaiter(entryB)).Should().BeNull("replay не заводит ожидателя");
         (await WaitForNoEventsAsync(acceptedEventsB)).Should().BeEmpty(
             "auto-steer — не ответ человека: HumanMessageAccepted не публикуется");
@@ -1730,7 +1723,6 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
     public async Task B2_FencedSteer_DrainedTurn_SteeredWithPersonaAttribution()
     {
         var (session, entry, adapter, fenced, sender) = await MkFencedAgentChatAsync("b2-drained");
-        entry.ActiveTaskExecutorAutoTurn.Should().BeFalse("drain-ход не первичный auto-ход исполнителя");
 
         var result = await _sut.SendMessageAndWaitAsync(session.Id, AgentSteerText, TimeSpan.Zero,
             agentDepth: 1, senderPersonaId: sender.Id, mode: DeliveryMode.Steer,

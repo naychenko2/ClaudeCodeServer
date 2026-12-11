@@ -583,164 +583,6 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
             (SessionStore)store!, (TurnCompletion)completion!));
     }
 
-    // ─── R1-2: per-turn маркер auto-хода исполнителя ─────────────────────────────────
-    // Маркер — единственный per-turn признак «это обычный auto-ход исполнителя задачи».
-    // Взводится только при явной причине (TaskExecutor либо продолжение после паузы/рестарта)
-    // и полном наборе условий: чат задачи с TaskId, auto, не директива, глубина 0, задачи не
-    // подавлены. Direct и все прочие причины доказательством исполнителя не считаются.
-
-    [Theory]
-    // Явные причины auto-хода исполнителя при остальных выполненных условиях — маркер взведён.
-    [InlineData(DeliveryCause.TaskExecutor, true, false, 0, false, true, "task-1", true)]
-    [InlineData(DeliveryCause.HoldResume, true, false, 0, false, true, "task-1", true)]
-    [InlineData(DeliveryCause.ServerRestartResume, true, false, 0, false, true, "task-1", true)]
-    // Прочие причины — маркер не взводится (Direct специально не доказательство исполнителя).
-    [InlineData(DeliveryCause.Direct, true, false, 0, false, true, "task-1", false)]
-    [InlineData(DeliveryCause.WorkLoop, true, false, 0, false, true, "task-1", false)]
-    [InlineData(DeliveryCause.QueueAgent, true, false, 0, false, true, "task-1", false)]
-    [InlineData(DeliveryCause.QueueUser, true, false, 0, false, true, "task-1", false)]
-    [InlineData(DeliveryCause.Unknown, true, false, 0, false, true, "task-1", false)]
-    [InlineData(DeliveryCause.SubagentNudge, true, false, 0, false, true, "task-1", false)]
-    [InlineData(DeliveryCause.HoldCard, true, false, 0, false, true, "task-1", false)]
-    [InlineData(DeliveryCause.ToolCallLeakNudge, true, false, 0, false, true, "task-1", false)]
-    [InlineData(DeliveryCause.User, true, false, 0, false, true, "task-1", false)]
-    // Прочие условия-гейты: директива, глубина, подавление задач, не-исполнительский чат.
-    [InlineData(DeliveryCause.TaskExecutor, false, true, 0, false, true, "task-1", false)]
-    [InlineData(DeliveryCause.TaskExecutor, true, false, 1, false, true, "task-1", false)]
-    [InlineData(DeliveryCause.TaskExecutor, true, false, 0, true, true, "task-1", false)]
-    [InlineData(DeliveryCause.TaskExecutor, true, false, 0, false, false, "task-1", false)]
-    [InlineData(DeliveryCause.TaskExecutor, true, false, 0, false, true, null, false)]
-    // Ручной ход с той же причиной — не auto-ход исполнителя вовсе.
-    [InlineData(DeliveryCause.TaskExecutor, false, false, 0, false, true, "task-1", false)]
-    public async Task TaskExecutorAutoTurn_ExplicitCausesOnly(DeliveryCause cause, bool auto,
-        bool systemDirective, int agentDepth, bool suppressTasksExecute, bool taskExecution,
-        string? taskId, bool expected)
-    {
-        var session = await MkFreeSessionWithStubAsync("auto-turn-explicit");
-        session.TaskExecution = taskExecution;
-        session.TaskId = taskId;
-
-        await _sut.SendMessageAsync(session.Id, "ход", [], auto: auto,
-            systemDirective: systemDirective, cause: cause, agentDepth: agentDepth,
-            suppressTasksExecute: suppressTasksExecute);
-
-        EntryOf(session.Id).ActiveTaskExecutorAutoTurn.Should().Be(expected,
-            $"причина {cause}, auto={auto}, systemDirective={systemDirective}, depth={agentDepth}, " +
-            $"suppress={suppressTasksExecute}, taskExecution={taskExecution}, taskId={taskId ?? "null"}");
-    }
-
-    [Fact]
-    public async Task TaskExecutorAutoTurn_ResetOnOtherTurns()
-    {
-        var session = await MkFreeSessionWithStubAsync("auto-turn-reset");
-        session.TaskExecution = true;
-        session.TaskId = "task-reset";
-        var entry = EntryOf(session.Id);
-
-        // Первый ход — обычный auto-ход исполнителя: маркер взведён.
-        await _sut.SendMessageAsync(session.Id, "ход исполнителя", [], auto: true,
-            cause: DeliveryCause.TaskExecutor);
-        entry.ActiveTaskExecutorAutoTurn.Should().BeTrue("первый ход — auto-ход исполнителя");
-
-        // Второй новый ход другой природы (прямой авто-ход) обязан снять чужой маркер.
-        await _sut.SendMessageAsync(session.Id, "другой авто-ход", [], auto: true,
-            cause: DeliveryCause.Direct);
-        entry.ActiveTaskExecutorAutoTurn.Should().BeFalse("второй ход не наследует маркер первого");
-
-        // Продолжение после паузы — снова ход исполнителя; системная директива — нет.
-        await _sut.SendMessageAsync(session.Id, "продолжение после паузы", [], auto: true,
-            cause: DeliveryCause.HoldResume);
-        entry.ActiveTaskExecutorAutoTurn.Should().BeTrue("продолжение после паузы — ход исполнителя");
-        await _sut.SendMessageAsync(session.Id, "директива цикла", [], systemDirective: true,
-            cause: DeliveryCause.WorkLoop);
-        entry.ActiveTaskExecutorAutoTurn.Should().BeFalse("директива маркер не получает и чужой снимает");
-
-        // Awaited-ход (chats_send) — всегда новый ход другого рода: маркер снимается.
-        await _sut.SendMessageAsync(session.Id, "снова исполнитель", [], auto: true,
-            cause: DeliveryCause.TaskExecutor);
-        entry.ActiveTaskExecutorAutoTurn.Should().BeTrue("ход исполнителя перед awaited-ходом");
-        session.Status = SessionStatus.Active; // свободный чат: awaited-ход стартует новым ходом
-        await _sut.SendMessageAndWaitAsync(session.Id, "awaited-ход", TimeSpan.Zero, agentDepth: 1);
-        entry.ActiveTaskExecutorAutoTurn.Should().BeFalse("awaited-ход никогда не auto-ход исполнителя");
-        SetTurnWaiter(entry, null);
-    }
-
-    // Ранний отказ — единственное место, где сброс маркера в SendDirectAsync решает: второй
-    // обычный ход (ResetOnOtherTurns) доходит до взвода и присваивает маркер заново. Здесь после
-    // хода исполнителя (маркер true) приходит сообщение, которое отказывает зона ДО старта хода,
-    // — и маркер обязан остаться снятым: идущего auto-хода исполнителя больше нет.
-    [Fact]
-    public async Task TaskExecutorAutoTurn_ResetOnEarlyRefusal_DirectPath()
-    {
-        var session = await MkFreeSessionWithStubAsync("auto-turn-refusal-direct");
-        session.TaskExecution = true;
-        session.TaskId = "task-refusal";
-        var entry = EntryOf(session.Id);
-
-        await _sut.SendMessageAsync(session.Id, "ход исполнителя", [], auto: true,
-            cause: DeliveryCause.TaskExecutor);
-        entry.ActiveTaskExecutorAutoTurn.Should().BeTrue("первый ход — auto-ход исполнителя");
-
-        // Отказ зоны в SendDirectAsync — до старта хода. auto-ход доходит туда мимо очереди,
-        // поэтому статус настраивать не нужно.
-        SetPrivateField(IntakeOwner, "_settings", new SteeringSettingsProbe { ZoneRefusal = "вне зоны" });
-        var outcome = await _sut.SendMessageAsync(session.Id, "отказ зоны", [], auto: true,
-            cause: DeliveryCause.Direct);
-
-        outcome.Should().Be(SendUserOutcome.Refused);
-        entry.ActiveTaskExecutorAutoTurn.Should().BeFalse(
-            "отказ не начал новый ход, а маркер прошлого хода исполнителя не должен его пережить");
-    }
-
-    // Та же семантика в awaited-ветке: отказ детского чата (ответ вызывающему, а не запись в
-    // ленту) случается ДО старта хода; маркер прошлого auto-хода исполнителя снимается в начале
-    // приёма на свободном чате.
-    [Fact]
-    public async Task TaskExecutorAutoTurn_ResetOnEarlyRefusal_AwaitedPath()
-    {
-        var session = await MkFreeSessionWithStubAsync("auto-turn-refusal-awaited");
-        session.TaskExecution = true;
-        session.TaskId = "task-refusal-awaited";
-        var entry = EntryOf(session.Id);
-
-        await _sut.SendMessageAsync(session.Id, "ход исполнителя", [], auto: true,
-            cause: DeliveryCause.TaskExecutor);
-        entry.ActiveTaskExecutorAutoTurn.Should().BeTrue("первый ход — auto-ход исполнителя");
-
-        session.Status = SessionStatus.Active; // свободный чат: awaited-путь доходит до отказа
-        session.ChildSpace = "lessons";        // не владелец чата — ранний ChildTurnRefusal
-        var result = await _sut.SendMessageAndWaitAsync(session.Id, "отказ детского чата",
-            TimeSpan.Zero, senderUserId: "другой-пользователь");
-
-        result.Should().BeOfType<SendAndWaitResult.Refused>();
-        entry.ActiveTaskExecutorAutoTurn.Should().BeFalse(
-            "отказ не начал новый ход, а маркер прошлого хода исполнителя не должен его пережить");
-    }
-
-    // Маркер при занятом чате не трогается: он означает ИДУЩИЙ ход исполнителя, а сообщение в
-    // занятый чат уходит в очередь и нового хода не начинает. Снять его здесь значило бы отобрать
-    // у R1-3 признак, по которому решается допуск к идущему ходу.
-    [Fact]
-    public async Task TaskExecutorAutoTurn_KeptWhileBusy()
-    {
-        var session = await MkFreeSessionWithStubAsync("auto-turn-busy");
-        session.TaskExecution = true;
-        session.TaskId = "task-busy";
-        var entry = EntryOf(session.Id);
-
-        await _sut.SendMessageAsync(session.Id, "ход исполнителя", [], auto: true,
-            cause: DeliveryCause.TaskExecutor);
-        entry.ActiveTaskExecutorAutoTurn.Should().BeTrue("ход исполнителя идёт");
-        session.Status.Should().Be(SessionStatus.Working);
-
-        var result = await _sut.SendMessageAndWaitAsync(session.Id, "в занятый чат", TimeSpan.Zero,
-            agentDepth: 1, mode: DeliveryMode.Queue);
-
-        result.Should().BeOfType<SendAndWaitResult.Queued>();
-        entry.ActiveTaskExecutorAutoTurn.Should().BeTrue(
-            "сообщение в очереди нового хода не начинает — признак идущего хода сохраняется");
-    }
-
     // ─── R1-3. Узкий auto-допуск fenced-steer в доказанный ход исполнителя ─────────────
 
     // Тот же занятый чат, но адаптер дополнительно реализует fenced-шов. As<> обязан идти ДО
@@ -770,14 +612,13 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
         return (session, entry, adapter, fenced);
     }
 
-    // Доказанный auto-ход исполнителя идёт БЕЗ awaited-ожидателя, поэтому прежний агентский
-    // предикат его не пускал. Новый допуск узкий: Working + маркер auto-хода (R1-2) + флаг цели
-    // + fenced-адаптер. Принятие — Steered, без нового хода, очереди, прерывания и ожидателя.
+    // Ход БЕЗ awaited-ожидателя — прежний агентский предикат его не пускал. Допуск B2: Working +
+    // флаг цели + fenced-адаптер + пройденный гейт актора (человеческого актора у хода нет).
+    // Принятие — Steered, без нового хода, очереди, прерывания и ожидателя.
     [Fact]
     public async Task TurnIntake_TaskExecutorAutoSteer_WorkingOnNoWaiter_Steered()
     {
         var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync("auto-steer-on");
-        entry.ActiveTaskExecutorAutoTurn = true;
         // Номер хода — то, чем добавка привязана к ходу, раз ожидателя, который сделал бы это
         // собой, здесь нет.
         long? seenSeq = null;
@@ -806,7 +647,6 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
     public async Task TurnIntake_TaskExecutorAutoSteer_FlagOff_Queued()
     {
         var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync("auto-steer-off");
-        entry.ActiveTaskExecutorAutoTurn = true;
 
         var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
             agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId,
@@ -828,7 +668,6 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
     public async Task TurnIntake_TaskExecutorAutoSteer_NoFence_Queued()
     {
         var (session, entry, adapter) = await MkSteerChatAsync("auto-steer-nofence");
-        entry.ActiveTaskExecutorAutoTurn = true;
 
         var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
             agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId,
@@ -875,7 +714,6 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
     public async Task TaskExecutorAutoSteer_GateMatrix_OneBrokenGate_UsesPreviousOutcome(AutoSteerGate gate)
     {
         var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync("auto-gate-" + gate);
-        entry.ActiveTaskExecutorAutoTurn = true;
         var allow = true;
         var mode = DeliveryMode.Steer;
         var systemDirective = false;
@@ -988,7 +826,6 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
     public async Task TaskExecutorAutoSteer_FencedDeclines_FallsBackToOneAgentRecord(SteerOutcome decline)
     {
         var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync("auto-decline-" + decline);
-        entry.ActiveTaskExecutorAutoTurn = true;
         fenced.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()))
             .ReturnsAsync(decline);
 
@@ -1013,7 +850,6 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
     public async Task TaskExecutorAutoSteer_FencedThrows_QueuedWithoutUnhandledException()
     {
         var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync("auto-fenced-throw");
-        entry.ActiveTaskExecutorAutoTurn = true;
         fenced.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()))
             .ThrowsAsync(new IOException("stdin сорван (тест)"));
 
@@ -1041,7 +877,6 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
     {
         // A. result хода пришёл раньше записи — адаптер отвечает TurnEnded.
         var (sessionLost, entryLost, adapterLost, fencedLost) = await MkFencedSteerChatAsync("auto-race-result");
-        entryLost.ActiveTaskExecutorAutoTurn = true;
         var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var resultArrived = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1080,7 +915,6 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
 
         // B. steer выиграл гонку — Accepted; ни очереди, ни нового хода, ни второго исхода.
         var (sessionWon, entryWon, adapterWon, fencedWon) = await MkFencedSteerChatAsync("auto-race-steer");
-        entryWon.ActiveTaskExecutorAutoTurn = true;
         var enteredWon = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseWon = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var stdinWon = new List<string>();
@@ -1123,7 +957,6 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
     public async Task TaskExecutorAutoSteer_NextTurnSubmitted_DoesNotWrite()
     {
         var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync("auto-next-turn");
-        entry.ActiveTaskExecutorAutoTurn = true;
         var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         long? expectedSeen = null;
@@ -1164,22 +997,15 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
     }
 
     // ─── R1-3 (доработка ревью 76bf9684). Переход A→B до снимка expected: в B не пишем ──
-    // Один экземпляр адаптера ведёт сначала auto-ход A (seq=7, маркер взведён), затем ход B
-    // (seq=8). Переход A→B выполняется на SteeringRefusalAsync — это окно между проверкой
-    // маркера A и поздним чтением entry.Process.SubmittedTurnSeq старой версии. Снимок номера
-    // обязан быть снят ДО проверки маркера и относиться к тому же адаптеру, что уходит в запись:
-    // иначе fence получит номер B и примет уточнение в чужой ход. Проверяются оба варианта B:
-    //   • auto B (secondTurnIsAuto=true) — маркер снова взведён (другой auto-ход исполнителя);
-    //   • human B (secondTurnIsAuto=false) — маркер снят (не-auto ход).
-    // Исход один: одна Agent-очередь без Interrupt, нового ожидателя и нового хода.
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task TaskExecutorAutoSteer_NextTurnBeforeSnapshot_DoesNotWriteIntoB(bool secondTurnIsAuto)
+    // Один экземпляр адаптера ведёт сначала ход A (seq=7), затем ход B (seq=8). Переход A→B
+    // выполняется на SteeringRefusalAsync — окно между проверкой допуска и поздним чтением
+    // entry.Process.SubmittedTurnSeq старой версии. Снимок номера обязан быть снят ДО допуска и
+    // относиться к тому же адаптеру, что уходит в запись: иначе fence получит номер B и примет
+    // уточнение в чужой ход. Исход: одна Agent-очередь без Interrupt, нового ожидателя и хода.
+    [Fact]
+    public async Task TaskExecutorAutoSteer_NextTurnBeforeSnapshot_DoesNotWriteIntoB()
     {
-        var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync(
-            "auto-next-before-snapshot-" + secondTurnIsAuto);
-        entry.ActiveTaskExecutorAutoTurn = true; // A — auto-ход исполнителя, seq=7
+        var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync("auto-next-before-snapshot");
         long? expectedSeen = null;
         var written = new List<string>();
         fenced.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()))
@@ -1192,8 +1018,7 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
                 return Task.FromResult(SteerOutcome.Accepted);
             });
 
-        // Переход A→B ровно в окне SteeringRefusalAsync. Один раз: B подан — номер стал 8,
-        // у не-auto хода маркер снят, у auto B — снова взведён.
+        // Переход A→B ровно в окне SteeringRefusalAsync. Один раз: B подан — номер стал 8.
         var swapped = 0;
         SetPrivateField(IntakeOwner, "_settings", new SteeringSettingsProbe
         {
@@ -1201,7 +1026,6 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
             {
                 if (Interlocked.Exchange(ref swapped, 1) != 0) return;
                 adapter.SetupGet(a => a.SubmittedTurnSeq).Returns(8L); // B подан до записи
-                entry.ActiveTaskExecutorAutoTurn = secondTurnIsAuto;
             },
         });
 
@@ -1228,9 +1052,9 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
     }
 
     // ─── B2. Fenced-steer в ход без ожидателя: пути 3, 4 и гейт актора ──────────────────
-    // Путь 3 — ход исполнителя после доставки из очереди: маркера auto-хода нет, человеческого
-    // актора у хода нет (GetTurnActor == null). Путь 4 — интерактивный ход человека: ожидателя
-    // нет, актор есть, поэтому допуск даёт ТОЛЬКО гейт актора (автор хода или владелец чата).
+    // Путь 3 — ход после доставки из очереди: человеческого актора у хода нет
+    // (GetTurnActor == null). Путь 4 — интерактивный ход человека: ожидателя нет, актор есть,
+    // поэтому допуск даёт ТОЛЬКО гейт актора (автор хода или владелец чата).
     // Во всех случаях привязка к ходу — fence по номеру, снятому ДО первого await.
 
     // B2: актор идущего хода — та же точка, что у реальной подачи (SessionManager.NoteTurnActor),
@@ -1239,13 +1063,12 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
         typeof(SessionManager).GetMethod("NoteTurnActor", BindingFlags.NonPublic | BindingFlags.Instance)!
             .Invoke(_sut, [entry, actor, fromHuman]);
 
-    // Путь 3: ход после доставки из очереди — auto-маркер не взведён, актора-человека нет.
+    // Путь 3: ход после доставки из очереди — актора-человека нет.
     // Отправитель при этом не владелец: допуск даёт ровно ветка «у хода нет человеческого актора».
     [Fact]
     public async Task B2_FencedSteer_DrainedTurnWithoutHumanActor_Steered()
     {
         var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync("b2-drained");
-        entry.ActiveTaskExecutorAutoTurn.Should().BeFalse("ход после drain — не первичный auto-ход");
         long? seenSeq = null;
         fenced.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()))
             .Callback<string, string, long>((_, _, seq) => seenSeq = seq)
@@ -1267,17 +1090,20 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
         Sent<UserMessageMessage>().Should().ContainSingle();
     }
 
-    // Путь 4, владелец: интерактивный ход человека, пишет агент от лица владельца чата.
+    // Путь 4, владелец: интерактивный ход ЧУЖОГО человека, пишет агент от лица владельца чата.
+    // Ветка «владелец» (tenant == sender) отделена от «автор хода»: актор хода — не отправитель.
     [Fact]
     public async Task B2_FencedSteer_HumanTurn_Owner_Steered()
     {
         var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync("b2-human-owner");
-        NoteTurnActorOn(entry, TestUserId, fromHuman: true);
+        NoteTurnActorOn(entry, "другой-человек", fromHuman: true);
+        entry.RunActor.Should().Be("другой-человек",
+            "актор хода — не владелец: ветку владельца проверяем отдельно от автора");
 
         var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
             agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId, allowFencedSteer: true);
 
-        result.Should().BeOfType<SendAndWaitResult.Steered>("владелец чата вправе дополнить его ход");
+        result.Should().BeOfType<SendAndWaitResult.Steered>("владелец чата вправе дополнить чужой ход");
         fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()),
             Times.Once);
         AssertTrySteerNever(adapter);
@@ -1301,6 +1127,21 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
         fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()),
             Times.Once);
         _sut.GetPending(session.Id).Should().BeEmpty();
+    }
+
+    // B2, fail-closed: владелец чата не резолвится (проектный чат осиротел — tenant == null).
+    // Гейту актора проверить право нечем, поэтому он закрыт, даже когда отправитель назван:
+    // ветка tenant == null в TurnActorAllowsSteer не открывает допуск.
+    [Fact]
+    public async Task B2_TurnActorAllowsSteer_UnresolvedTenant_FailClosed()
+    {
+        var (session, entry, _, _) = await MkFencedSteerChatAsync("b2-no-tenant");
+        session.ProjectId = "нет-такого-проекта";
+        NoteTurnActorOn(entry, "другой-человек", fromHuman: true);
+
+        var allowed = (bool)InvokePrivate("TurnActorAllowsSteer", entry, TestUserId)!;
+
+        allowed.Should().BeFalse("владелец не резолвится — гейт актора fail-closed");
     }
 
     // Путь 4 с ЧУЖИМ актором: агент участника B не вписывается в ход участника A. Это гейт
@@ -1462,8 +1303,8 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
     {
         public string? ZoneRefusal { get; init; }
         public string? ChildRouteRefusal { get; init; }
-        // Действие на момент вердикта зоны — окно SteeringRefusalAsync между проверкой маркера
-        // auto-хода и записью в stdin: им тест двигает состояние хода (A→B).
+        // Действие на момент вердикта зоны — окно SteeringRefusalAsync между проверкой допуска
+        // и записью в stdin: им тест двигает состояние хода (A→B).
         public Action? OnZoneRefusal { get; init; }
 
         internal override string? ZoneRefusalForTurn(SessionEntry entry)

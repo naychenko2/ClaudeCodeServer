@@ -615,6 +615,48 @@ public class MediaGatewayControllerTests : IClassFixture<MediaGatewayControllerT
             .Select(k => k.GetString()).Should().Equal("image");
     }
 
+    // М2б: ответ списка несёт stand (GPU-секунды, доля шлюза, p95 ожидания) и у установки
+    // gpuSecondsLast24HoursByKind; строк «prompt» и ключа в ответе нет.
+    // Мутация: убрать stand из ответа или пропустить промпт/ключ — тест краснеет.
+    [Fact]
+    public async Task AdminSpisok_StandNagruzkiIPoleGpuSeconds_BezPromptAIKeys()
+    {
+        ResetMedia();
+        var admin = _factory.CreateAuthenticatedClient();
+        var (keyA, idA) = await IssueKeyAsync(_factory);
+        using var clientA = KeyClient(_factory, keyA);
+
+        // Одна доведённая до completed задача: у ключа есть GPU-секунды в окне
+        var first = await clientA.PostAsync("/api/media-gw/v1/jobs",
+            JsonBody(new { op = "generate", prompt = "лес", count = 1 }));
+        first.EnsureSuccessStatusCode();
+        var firstId = (await first.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+        _factory.Media.PollState = LocalImageState.Completed;
+        (await clientA.GetAsync($"/api/media-gw/v1/jobs/{firstId}")).EnsureSuccessStatusCode();
+
+        var resp = await admin.GetAsync("/api/admin/media-gateway/installations");
+        resp.EnsureSuccessStatusCode();
+        var raw = await resp.Content.ReadAsStringAsync();
+        var list = JsonSerializer.Deserialize<JsonElement>(raw);
+
+        // stand: все три поля на месте (p95 ожидания — число или null, данных нет)
+        var stand = list.GetProperty("stand");
+        stand.GetProperty("gpuSecondsLast24Hours").ValueKind.Should().Be(JsonValueKind.Number);
+        stand.GetProperty("gatewayGpuSecondsLast24Hours").ValueKind.Should().Be(JsonValueKind.Number);
+        stand.GetProperty("ownWaitP95SecondsLast24Hours").ValueKind.Should().BeOneOf(
+            JsonValueKind.Number, JsonValueKind.Null);
+
+        // У установки — GPU-секунды по виду
+        var itemA = list.GetProperty("installations").EnumerateArray()
+            .Single(i => i.GetProperty("id").GetString() == idA);
+        itemA.GetProperty("usage").GetProperty("gpuSecondsLast24HoursByKind")
+            .ValueKind.Should().Be(JsonValueKind.Object);
+
+        // Ни промптов, ни ключа в ответе списка (ключ выдаётся один раз при выпуске)
+        raw.Should().NotContain("\"prompt\"", "промпты в ответе списка не носят");
+        raw.Should().NotContain(keyA, "секрет ключа в списке не повторяется");
+    }
+
     // ── Фейк шва ───────────────────────────────────────────────────────────────
 
     public sealed class FakeLocalImageMedia : ILocalImageMedia

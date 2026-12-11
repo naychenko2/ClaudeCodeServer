@@ -1074,6 +1074,92 @@ public class FeatureWatchServiceTests : IDisposable
             .WakesUsed.GetValueOrDefault(epic.Id).Should().Be(0, "доставленных будильников не было");
     }
 
+    // S2: сдачи, ждавшие решения человека (пометка awaiting_human — поставлена сверкой
+    // карточек сдачи), шаг 0 называет ОТДЕЛЬНОЙ строкой; текст про паузу («Доклады за
+    // паузу без реакции») остаётся только для feature_paused.
+    [Fact]
+    public async Task СнятиеОжидания_Шаг0НазываетСдачиЖдавшиеРешенияЧеловека()
+    {
+        var epic = Arrange();
+        var step = _kit.NewStep(epic, "S3", order: 3);
+        step.ReportReactionPendingAt = T0.AddMinutes(-30);
+        step.ReportReactionPendingReason = "awaiting_human";
+        var sut = Sut();
+
+        await sut.TickAsync(T0);
+
+        var card = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        card.Text.Should().Contain("Сдачи, ждавшие решения человека: «Шаг S3» (id: " + step.Id + ")");
+        card.Text.Should().NotContain("Доклады за паузу без реакции",
+            "текст про паузу — только для feature_paused");
+        step.ReportReactionPendingAt.Should().BeNull("пометка забрана карточкой");
+    }
+
+    // S2: сбой карточки шага 0 — пометка возвращается С ИСХОДНОЙ ПРИЧИНОЙ (возврат по
+    // группам, а не FirstOrDefault): иначе awaiting_human превратится в feature_paused.
+    [Fact]
+    public async Task СбойКарточкиШага0AwaitingHuman_ПометкаВозвращенаСПричиной()
+    {
+        var epic = Arrange();
+        var step = _kit.NewStep(epic, "S3", order: 3);
+        step.ReportReactionPendingAt = T0.AddMinutes(-30);
+        step.ReportReactionPendingReason = "awaiting_human";
+        _kit.Sender.Succeed = false;
+        var sut = Sut();
+
+        await sut.TickAsync(T0);
+
+        _kit.Sender.Sent.Should().BeEmpty();
+        step.ReportReactionPendingAt.Should().NotBeNull("карточка не ушла — пометка возвращена");
+        step.ReportReactionPendingReason.Should().Be("awaiting_human",
+            "возврат по группам исходной причины");
+    }
+
+    // S2: сбой карточки шага 0 при ДВУХ причинах пометок — возврат по группам исходной
+    // причины: мутация «Restore одной причиной (FirstOrDefault)» краснит этот тест
+    // (awaiting_human превратился бы в feature_paused).
+    [Fact]
+    public async Task СбойКарточкиШага0_ДвеПричины_ВозвратПоГруппам()
+    {
+        var epic = Arrange();
+        var paused = _kit.NewStep(epic, "S3", order: 3);
+        paused.ReportReactionPendingAt = T0.AddMinutes(-30);
+        paused.ReportReactionPendingReason = "feature_paused";
+        var human = _kit.NewStep(epic, "S4", order: 4);
+        human.ReportReactionPendingAt = T0.AddMinutes(-30);
+        human.ReportReactionPendingReason = "awaiting_human";
+        _kit.Sender.Succeed = false;
+        var sut = Sut();
+
+        await sut.TickAsync(T0);
+
+        _kit.Sender.Sent.Should().BeEmpty();
+        paused.ReportReactionPendingReason.Should().Be("feature_paused");
+        human.ReportReactionPendingReason.Should().Be("awaiting_human",
+            "возврат по группам исходной причины, а не FirstOrDefault");
+    }
+
+    // S2: две причины пометок в одной фиче — обе строки в ОДНОЙ карточке шага 0
+    // (пауза и ожидание человека названы раздельно).
+    [Fact]
+    public async Task ДвеПричиныПометки_ДвеСтрокиОднойКарточки()
+    {
+        var epic = Arrange();
+        var paused = _kit.NewStep(epic, "S3", order: 3);
+        paused.ReportReactionPendingAt = T0.AddMinutes(-30);
+        paused.ReportReactionPendingReason = "feature_paused";
+        var human = _kit.NewStep(epic, "S4", order: 4);
+        human.ReportReactionPendingAt = T0.AddMinutes(-30);
+        human.ReportReactionPendingReason = "awaiting_human";
+        var sut = Sut();
+
+        await sut.TickAsync(T0);
+
+        var card = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        card.Text.Should().Contain("Доклады за паузу без реакции: «Шаг S3»");
+        card.Text.Should().Contain("Сдачи, ждавшие решения человека: «Шаг S4»");
+    }
+
     // c3: бюджет исчерпан → карточка FeatureStalled человеку (одна — Escalated глушит повтор),
     // WakesUsed у потолка не растёт, пробуждений нет.
     [Fact]

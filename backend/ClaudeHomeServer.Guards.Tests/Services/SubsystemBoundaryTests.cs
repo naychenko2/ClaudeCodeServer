@@ -2019,6 +2019,16 @@ public class SubsystemBoundaryTests
         // автозапуск Tasks отличает его от падения — по прецеденту FeatureHoldException, поимённо.
         "ClaudeHomeServer.Services.FeatureRouteLaunchException",
         "ClaudeHomeServer.Services.FeatureKeyChain",
+        // Предикат цикла сдачи карточки доклада (S2, разрез ccd87797): дедуп карточки и
+        // окно восстановления читают и корневой TaskExecutionService (живая доставка и шов
+        // сверки), и вертикаль Tasks (префильтр FeatureWatchService) — владения вертикалью
+        // нет, состояния нет. По прецеденту FeatureKeyChain — в корневом namespace, поимённо.
+        "ClaudeHomeServer.Services.CompletionCardCycle",
+        // Машинные коды причин гашения доклада (Ф1 orchestrator-guard, S2): пишутся корнем
+        // (TaskExecutionService) и читаются вертикалью Tasks (группировка отложенных докладов
+        // FeatureWatchService, фильтр Take в TaskManager) — код причины это контракт журнала,
+        // а не внутренность вертикали. По прецеденту FeatureKeyChain — поимённо.
+        "ClaudeHomeServer.Services.DelegatorReportReasonCodes",
         // Общий предикат «фичу закрывает/возобновляет только человек» (хвост B статуса-модели,
         // пункт 1 вердикта 3d2d793c): композицию читают корневый TasksController и TasksToolset —
         // одна точка правды вместо двух записей. По прецеденту FeatureKeyChain — в корневном

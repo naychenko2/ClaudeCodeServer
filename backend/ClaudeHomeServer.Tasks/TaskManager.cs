@@ -3688,22 +3688,32 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     }
 
     // Атомарный Take: возвращает задачи фичи владельца с живой пометкой и снимает её.
+    // Результат — ReportReactionTake (Core/Models): задача + ИСХОДНАЯ причина пометки
+    // (Take снимает поля с задачи, поэтому причина едет рядом — S2).
     // Второй вызов получает пусто (CAS) — два параллельных снятия паузы называют доклад
     // ровно в одной карточке снятия. Под тем же _saveLock, что TryMarkCompletionDelivered;
     // журнал и Save — вне лока (Lock не реентерабелен, Save берёт тот же _saveLock).
+    // reasons (S2) — необязательный фильтр по причинам пометки: снятие паузы
+    // (ResumeFeatureTurnsAfterHold) передаёт ТОЛЬКО feature_paused — снятие паузы при ещё
+    // стоящем AwaitingHuman не будит оркестратора по сдачам, ждущим человека; шаг 0
+    // будильника не передаёт ничего (берёт все причины). Причина null (легаси-записи до
+    // поля) трактуется как feature_paused.
     // Шов перед локом — барьер двух параллельных снятий в тестах (гонка Take); в проде null.
     internal Func<Task>? ReportReactionTakeInterleaveHook { get; set; }
-    public async Task<IReadOnlyList<TaskItem>> TakeReportReactionsPending(string featureId, string ownerId)
+    public async Task<IReadOnlyList<ReportReactionTake>> TakeReportReactionsPending(
+        string featureId, string ownerId, IReadOnlySet<string>? reasons = null)
     {
         if (ReportReactionTakeInterleaveHook is { } hook) await hook();
-        var taken = new List<TaskItem>();
+        var taken = new List<ReportReactionTake>();
         var snapshots = new List<(TaskItem Task, TaskTransition Snapshot)>();
         lock (_saveLock)
         {
             foreach (var t in _tasks.Values)
             {
                 if (t.FeatureId != featureId || t.OwnerId != ownerId || t.ReportReactionPendingAt is null) continue;
-                taken.Add(t);
+                var reason = t.ReportReactionPendingReason ?? DelegatorReportReasonCodes.FeaturePaused;
+                if (reasons is not null && !reasons.Contains(reason)) continue;
+                taken.Add(new ReportReactionTake(t, reason));
                 snapshots.Add((t, Capture(t)));
                 t.ReportReactionPendingAt = null;
                 t.ReportReactionPendingReason = null;

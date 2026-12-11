@@ -146,6 +146,9 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
     // Тестовый шов (S1): барьер между записанной карточкой доклада и занятием замка доставки —
     // проверка гонки двух одновременных доставок одной задачи. В проде null.
     internal Func<Task>? CompletionCardWrittenHook { get; set; }
+    // Тестовый шов (S2): окно гонки «сверка против живой доставки» — между проверкой входа
+    // (карточка/замок) и записью карточки сверкой. В проде null.
+    internal Func<Task>? CompletionRecoveryInterleaveHook { get; set; }
 
     public TaskExecutionService(
         TaskManager tasks, SessionManager sessions, PersonaManager personas,
@@ -1556,6 +1559,11 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         return new FeatureHoldRelease(FeatureHoldReleaseOutcome.Released, resumed, expired);
     }
 
+    // S2: причины пометок, которые Take забирает при снятии паузы, — только feature_paused
+    // (сдачи, ждущие решения человека, забирает шаг 0 будильника — см. TakeReportReactionsPending).
+    private static readonly HashSet<string> ReportReactionPauseReasons =
+        new(StringComparer.Ordinal) { DelegatorReportSuppressReasons.FeaturePaused };
+
     // Возврат прерванных паузой ходов при её снятии (W4-HOLD-D, контракт §1 :231): продолжение
     // идёт в ТЕ ЖЕ сессию исполнителя — контекст цел, новый чат не нужен. Кандидаты: только
     // помеченные этой паузой (feature_held) и ещё в работе; остальные остановки (401, «Стоп»
@@ -1740,16 +1748,19 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         // (TaskManager, общий _saveLock): два параллельных снятия называют доклад ровно в одной
         // карточке. Если карточка не ушла (нет ключевого чата, пауза встала заново, сбой
         // доставки) — пометки возвращаются (Restore): повторное снятие паузы подхватит их снова.
-        var pendingReports = await _tasks.TakeReportReactionsPending(featureId, ownerId);
+        // S2: Take берёт ТОЛЬКО feature_paused — снятие паузы при ещё стоящем AwaitingHuman
+        // не будит оркестратора по сдачам, ждущим человека (их пометку забирает шаг 0
+        // будильника после снятия ожидания).
+        var pendingReports = await _tasks.TakeReportReactionsPending(featureId, ownerId,
+            reasons: ReportReactionPauseReasons);
         var key = FeatureKeyChain.FirstLive(keyChain, _sessions, ownerId);
         // Ф2: локальный помощник — вернуть взятые пометки, если карточка не ушла. Причина
-        // одна (Take снимает поля, поэтому из задач её не вернуть): пометка ставится
-        // только для feature_paused (DelegatorReportSuppressReasons.FeaturePaused).
+        // одна (фильтр Take): все взятые — feature_paused (DelegatorReportSuppressReasons).
         void RestorePendingReports()
         {
             if (pendingReports.Count > 0)
                 _tasks.RestoreReportReactionPending(
-                    pendingReports.Select(t => t.Id).ToList(),
+                    pendingReports.Select(t => t.Task.Id).ToList(),
                     DelegatorReportSuppressReasons.FeaturePaused);
         }
         if (key is null)
@@ -1770,7 +1781,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         string reportsPart = "";
         if (pendingReports.Count > 0)
         {
-            var named = string.Join(", ", pendingReports.Select(t => $"«{t.Title}» (id: {t.Id})"));
+            var named = string.Join(", ", pendingReports.Select(t => $"«{t.Task.Title}» (id: {t.Task.Id})"));
             reportsPart =
                 "\n\nДоклады за паузу без реакции: " + named + ". " +
                 "По каждому прими решение по правилам доклада шага фичи: следующий шаг фичи " +
@@ -2316,8 +2327,9 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             : ExecutorStallAction.None;
     }
 
-    // Окно свежести оклика: чат молчит дольше — сразу к человеку, без платного автохода
-    internal static readonly TimeSpan NudgeWindow = TimeSpan.FromHours(24);
+    // Окно свежести оклика: чат молчит дольше — сразу к человеку, без платного автохода.
+    // То же окно, что у восстановления карточки сдачи (S2) — единый источник в Core.
+    internal static readonly TimeSpan NudgeWindow = CompletionCardCycle.RecoveryWindow;
 
     /// <summary>
     /// Один шаг страховки по задаче — вызывается тиком TaskSchedulerService. Отметки живут
@@ -2668,51 +2680,10 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
     // оживлял бы рабочий чат пользователя скрытым платным расходом на каждое завершение задачи.
     internal static bool ShouldSendDelegatorReaction(Persona? delegator) => delegator is not null;
 
-    // Дедуп карточки доклада в пределах ОДНОГО цикла сдачи задачи: это реплика-доклад именно
-    // этой задачи (DelegationTaskId) и она не старше момента закрытия (Timestamp >= CompletedAt,
-    // округлённого ВНИЗ до мс — Timestamp пишется в мс). Переоткрытие из Done сбрасывает
-    // CompletedAt и начинает новый цикл → новая карточка разрешена. CompletedAt нет (история до
-    // поля, тесты, задача закрыта мимо TaskManager) — дедупим по id задачи: карточка пишется
-    // только при завершении, второй такой же в ленте смысла не имеет.
-    internal static bool IsCompletionCardOfCycle(StoredMessage stored, TaskItem task)
-    {
-        string? delegationTaskId;
-        long? timestamp;
-        switch (stored)
-        {
-            case StoredTextMessage text:
-                delegationTaskId = text.DelegationTaskId;
-                timestamp = text.Timestamp;
-                break;
-            case StoredUserMessage user:
-                delegationTaskId = user.DelegationTaskId;
-                timestamp = user.Timestamp;
-                break;
-            default:
-                return false;
-        }
-        if (delegationTaskId != task.Id) return false;
-        if (task.CompletedAt is { } completedAt)
-        {
-            if (timestamp is not long ts) return false;
-            if (ts < ToUnixMillisecondsFloor(completedAt)) return false;
-        }
-        return true;
-    }
-
-    // Unix-мс момента, округлённые ВНИЗ до миллисекунды: ровно та гранулярность, в которой
-    // Timestamp сообщений попадает в историю (DateTimeOffset.ToUnixTimeMilliseconds).
-    private static long ToUnixMillisecondsFloor(DateTime at)
-    {
-        var utc = at.Kind switch
-        {
-            DateTimeKind.Utc => at,
-            DateTimeKind.Local => at.ToUniversalTime(),
-            _ => DateTime.SpecifyKind(at, DateTimeKind.Utc),
-        };
-        var ticks = utc.Ticks - DateTime.UnixEpoch.Ticks;
-        return ticks - ticks % TimeSpan.TicksPerMillisecond;
-    }
+    // Предикат цикла сдачи карточки доклада (S1) переехал в Core — CompletionCardCycle
+    // (ClaudeHomeServer.Core/Services/CompletionCardCycle.cs): его читает и префильтр
+    // сторожа фичи (вертикаль Tasks не видит Main). Вызов живого пути — ниже, в
+    // AppendReportCardAsync.
 
     // Живая сессия владельца задачи по id; чужая/мёртвая — null
     private Session? OwnedSession(string? sessionId, string? ownerId) =>
@@ -2766,20 +2737,24 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
     }
 
     // Машинные коды причин гашения доклада (Ф1 orchestrator-guard): значения Reason записи
-    // report_suppressed в журнале фичи. Константы в одном месте — по ним ищут «почему
-    // оркестратор не проснулся»; строки по месту не заводить (постановка Ф1, п.2).
+    // report_suppressed в журнале фичи. Единый источник правды — DelegatorReportReasonCodes
+    // (Core): коды читает и вертикаль Tasks (группировка отложенных докладов, фильтр Take),
+    // вложенный класс сохранён для кода живого пути и его тестов. Строки по месту не
+    // заводить: по ним ищут «почему оркестратор не проснулся» (постановка Ф1, п.2).
     internal static class DelegatorReportSuppressReasons
     {
         // Вид записи журнала фичи (словарь FeatureJournalEntry.Kind): код причины едет полем Reason.
-        public const string JournalKind = "report_suppressed";
+        public const string JournalKind = DelegatorReportReasonCodes.JournalKind;
 
-        public const string NotDelegated = "not_delegated";
-        public const string ParentDetached = "parent_detached";
-        public const string NoTargetChat = "no_target_chat";
-        public const string NoChatNoPersona = "no_chat_no_persona";
-        public const string FeaturePaused = "feature_paused";
-        public const string NoDelegatorPersona = "no_delegator_persona";
-        public const string GroupWithoutDelegator = "group_without_delegator";
+        public const string NotDelegated = DelegatorReportReasonCodes.NotDelegated;
+        public const string ParentDetached = DelegatorReportReasonCodes.ParentDetached;
+        public const string NoTargetChat = DelegatorReportReasonCodes.NoTargetChat;
+        public const string NoChatNoPersona = DelegatorReportReasonCodes.NoChatNoPersona;
+        public const string FeaturePaused = DelegatorReportReasonCodes.FeaturePaused;
+        // S2: эпик ждёт решения человека — реакция на сдачу отложена до снятия ожидания.
+        public const string AwaitingHuman = DelegatorReportReasonCodes.AwaitingHuman;
+        public const string NoDelegatorPersona = DelegatorReportReasonCodes.NoDelegatorPersona;
+        public const string GroupWithoutDelegator = DelegatorReportReasonCodes.GroupWithoutDelegator;
     }
 
     // Итог первой части доклада Z (S1): Written — карточка(и) на месте, реакция разрешена;
@@ -2924,7 +2899,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             // ленты дубль не получает. Исход NotFound — чата нет, писать некуда: для адресата это
             // отказ доставки (повторит страховка), для создателя — терпимая потеря.
             var result = await _sessions.AppendStoredOnceAsync(cardSessionId, stored, live,
-                m => IsCompletionCardOfCycle(m, task));
+                m => CompletionCardCycle.IsCardOfCycle(m, task));
             return result != AppendStoredOnceResult.NotFound;
         }
 
@@ -3058,6 +3033,208 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         _log.LogInformation("Доклад Z задачи {TaskId}: отправлен (гостевая реплика + реакция{Deferred}) в чат {SessionId}",
             task.Id, deferred ? " отложена — чат занят" : "", targetSessionId);
     }
+
+    // --- S2: сверка карточек сдачи (шов IKeyChatCardSender.TryRecoverCompletionReportAsync) ---
+
+    // Служебная строка под докладом восстановленной карточки — только в ветке AwaitingHuman
+    // и только при восстановлении (живой путь не меняется): человек видит, почему реакции нет.
+    internal const string AwaitingHumanRecoveryNotice =
+        "Сдача ждёт: на фиче стоит ожидание решения человека. " +
+        "Снимите ожидание решения — оркестратор примет сдачу автоматически.";
+
+    // S2: сверка карточки сдачи step/rework (зовёт FeatureWatchService на старте и на тике
+    // будильника — рядом со сверкой карточек этапа S-DL). Восстанавливает потерянную карточку
+    // в том же порядке «карточка → замок → реакция», что и живой путь
+    // (TryDeliverCompletionAsync): инвариант «карточки нет ⇒ реакции не было» держится и здесь.
+    //
+    // Отличия от живого пути:
+    //  • причины гашения в журнал НЕ пишутся — живой путь записал их один раз при завершении,
+    //    а сверку зовут каждый тик (лавижа записей); законно подавленная карточка не
+    //    воскресает — ранний выход до записи;
+    //  • AwaitingHuman на эпике — реакция откладывается пометкой awaiting_human (живой путь
+    //    этого состояния не знает: доклад приходит раньше, чем ставится ожидание); пометку
+    //    забирает шаг 0 будильника, снятие паузы — только feature_paused;
+    //  • ревью/qa/final уже создано (ReviewOf ∋ task.Id, CreatedAt > CompletedAt) или в
+    //    очереди адресата есть pending с ReportTaskId == task.Id — реакция не дублируется.
+    //
+    // Не зовёт ExecuteAsync, не трогает StageDecision/Status, не тратит WakesUsed и не
+    // вызывает MarkWoken: восстановление карточки — не пробуждение. Исключения наружу не
+    // выпускает: сбой записи/замка — лог и Skipped, следующий тик повторит.
+    async Task<CompletionRecoveryResult> IKeyChatCardSender.TryRecoverCompletionReportAsync(TaskItem task)
+    {
+        var now = DateTime.UtcNow;
+        if (!CompletionCardCycle.IsRecoveryCandidate(task, now))
+            return CompletionRecoveryResult.Skipped;
+        // Карточка и замок на месте — живой путь отработал цикл полностью, делать нечего.
+        if (task.CompletionDelivered)
+            return CompletionRecoveryResult.Duplicate;
+
+        var executor = task.PersonaId is not null ? _personas.Get(task.PersonaId, task.OwnerId!) : null;
+        // Адресат и причины гашения — тот же резолвер, что у живой доставки. Пересчитываются
+        // заново: законно подавленная карточка не воскресает (ранний выход до записи).
+        if (!ShouldReportToDelegator(task, executor))
+            return CompletionRecoveryResult.Suppressed;
+        var executorSession = task.LinkedSessionId is not null ? _sessions.GetById(task.LinkedSessionId) : null;
+        if (executorSession?.ParentDetached == true)
+            return CompletionRecoveryResult.Suppressed;
+        var addressee = AwaitingCoordinator(task.ExecutorLaunchedBySessionId, task.OwnerId)
+            ?? ResolveFeatureKeyChat(task)
+            ?? ResolveAddressee(task.ExecutorLaunchedBySessionId, task.OwnerId, keepAwaitingStart: true)
+            ?? ResolveAddressee(task.ReportToSessionId, task.OwnerId);
+        var delegatorPersonaId = addressee is not null ? addressee.PersonaId : task.CreatedByPersonaId;
+        var delegator = delegatorPersonaId is not null
+            ? _personas.Get(delegatorPersonaId, task.OwnerId!)
+            : null;
+        var fromFallback = false;
+        var targetId = addressee?.Id
+            ?? ResolveReportTarget(executorSession, task.SourceSessionId,
+                new TaskLookupAdapter(_tasks), out fromFallback);
+        if (targetId is null)
+            return CompletionRecoveryResult.Suppressed;
+        if (fromFallback)
+            _log.LogWarning("Сверка доклада задачи {TaskId}: связь чата-исполнителя с задачей не резолвится — fallback на SourceSessionId ({TargetId})",
+                task.Id, targetId);
+
+        // Владелец S — как в живом пути: чужая/неизвестная сессия не годится.
+        var sourceSession = _sessions.GetById(targetId);
+        if (sourceSession is not null && _sessions.ResolveOwnerId(sourceSession) != task.OwnerId)
+            sourceSession = null;
+        string cardSessionId;
+        Session? targetSession;
+        if (sourceSession is not null)
+        {
+            cardSessionId = sourceSession.Id;
+            targetSession = sourceSession;
+        }
+        else if (delegator is not null)
+        {
+            // Тот же fallback живого пути: родительский чат мёртв, постановщик-персона есть.
+            var title = task.Title.Length > 60 ? task.Title[..60] + "…" : task.Title;
+            var fresh = await _sessions.CreatePersonaChatAsync(task.OwnerId!, delegator.Id,
+                ClaudeMode.AcceptEdits, name: $"Отчёт: {title}");
+            cardSessionId = fresh.Id;
+            targetSession = fresh;
+        }
+        else
+        {
+            // Родительский чат мёртв/чужой, постановщика-персоны нет — карточку некуда класть.
+            return CompletionRecoveryResult.Suppressed;
+        }
+
+        // Состояние фичи читается до записи карточки: служебная строка под докладом идёт
+        // только в ветке AwaitingHuman. В решении о реакции состояние перечитывается —
+        // пауза/ожидание могли встать в окне записи.
+        var paused = _tasks.FeatureIsPaused(task);
+        var epic = task.FeatureId is not null ? _tasks.GetById(task.FeatureId) : null;
+        var awaitingHuman = !paused && epic?.AwaitingHumanSince is not null;
+
+        // Карточка — та же запись, что у живого пути (AppendStoredOnceAsync + предикат цикла
+        // сдачи): гонка с живой доставкой даёт ровно одну карточку на цикл (замок по сессии).
+        var reportText = BuildDelegationReportText(task)
+            + (awaitingHuman ? "\n\n" + AwaitingHumanRecoveryNotice : "");
+        var reportTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var stored = executor is not null
+            ? (StoredMessage)new StoredTextMessage(reportText, personaId: executor.Id, timestamp: reportTs,
+                delegationTaskId: task.Id)
+            : new StoredUserMessage(reportText, viaAgent: true, senderChatName: executorSession?.Name,
+                timestamp: reportTs, delegationTaskId: task.Id);
+        var live = executor is not null
+            ? (ServerMessage)new GuestTextMessage(reportText, executor.Id, reportTs, DelegationTaskId: task.Id)
+            : new UserMessageMessage(reportText, null, null, true, null, executorSession?.Name,
+                Timestamp: reportTs, DelegationTaskId: task.Id);
+        // Тестовый шов: окно гонки «сверка против живой доставки» — входная проверка уже
+        // прошла, карточка ещё не записана. В проде null.
+        if (CompletionRecoveryInterleaveHook is { } interleave) await interleave();
+        AppendStoredOnceResult written;
+        try
+        {
+            written = await _sessions.AppendStoredOnceAsync(cardSessionId, stored, live,
+                m => CompletionCardCycle.IsCardOfCycle(m, task));
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Сверка: карточка доклада задачи {TaskId} не записана в чат {SessionId} — повторит следующий тик",
+                task.Id, cardSessionId);
+            return CompletionRecoveryResult.Skipped;
+        }
+        if (written == AppendStoredOnceResult.NotFound)
+        {
+            _log.LogInformation("Сверка: чат {SessionId} для задачи {TaskId} не найден — повторит следующий тик",
+                cardSessionId, task.Id);
+            return CompletionRecoveryResult.Skipped;
+        }
+
+        // CAS — замок «реакция не более одного раза», тот же, что у живого пути. persistNow:
+        // флаг на диск ДО реакции — иначе после рестарта карточка уже есть (дедуп), а реакция
+        // уйдёт повторно (окно W3). Проиграла — замок заняла живая доставка, реакция её.
+        bool claimed;
+        try { claimed = _tasks.TryMarkCompletionDelivered(task.Id, persistNow: true); }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "Сверка: замок доставки задачи {TaskId} не сохранён на диск — реакцию не отправляю", task.Id);
+            return CompletionRecoveryResult.Skipped;
+        }
+        if (!claimed)
+            return CompletionRecoveryResult.Duplicate;
+
+        // Решение по реакции (состояние перечитано: пауза/ожидание могли встать в окне записи).
+        if (_tasks.FeatureIsPaused(task))
+        {
+            // Существующая ветка (та же, что у живого пути): пометка с перепроверкой — пауза
+            // могла сняться в окне Mark→перепроверка.
+            _tasks.MarkReportReactionPending(task.Id, DelegatorReportSuppressReasons.FeaturePaused);
+            if (_tasks.FeatureIsPaused(task))
+            {
+                _tasks.AppendDelegatorReportJournal(task, DelegatorReportSuppressReasons.JournalKind,
+                    DelegatorReportSuppressReasons.FeaturePaused);
+                return CompletionRecoveryResult.Deferred;
+            }
+            // Пауза снялась в окне: Clear возвращает false, если пометку забрал Take карточки
+            // снятия — реакция уйдёт её карточкой, прямая продублировала бы.
+            if (!_tasks.ClearReportReactionPending(task.Id))
+            {
+                _tasks.AppendDelegatorReportJournal(task, DelegatorReportSuppressReasons.JournalKind,
+                    DelegatorReportSuppressReasons.FeaturePaused);
+                return CompletionRecoveryResult.Deferred;
+            }
+            // Пауза снята и пометка наша — реакция уходит штатным путём ниже.
+        }
+        else if (task.FeatureId is not null
+            && _tasks.GetById(task.FeatureId)?.AwaitingHumanSince is not null)
+        {
+            // S2: эпик ждёт решения человека — ни пробуждения агента, ни продвижения маршрута.
+            // Реакция отложена до снятия ожидания: пометку забирает шаг 0 будильника (он стоит
+            // ПОСЛЕ гарда AwaitingHuman — человек ожидание уже снял); снятие паузы пометку
+            // не забирает (ResumeFeatureTurnsAfterHold берёт только feature_paused).
+            _tasks.MarkReportReactionPending(task.Id, DelegatorReportSuppressReasons.AwaitingHuman);
+            _tasks.AppendDelegatorReportJournal(task, DelegatorReportSuppressReasons.JournalKind,
+                DelegatorReportSuppressReasons.AwaitingHuman);
+            return CompletionRecoveryResult.Deferred;
+        }
+        else if (ReviewAlreadyStarted(task))
+        {
+            // Ревью уже начато — оркестратор отреагировал, реакцию не дублируем.
+            return CompletionRecoveryResult.Restored;
+        }
+        else if (_sessions.GetPending(cardSessionId).Any(m => m.ReportTaskId == task.Id))
+        {
+            // В очереди адресата уже есть отложенная реакция на этот доклад — доставит очередь.
+            return CompletionRecoveryResult.Restored;
+        }
+
+        await SendDelegatorReactionAsync(task, executor,
+            new DelegatorReportPlan(cardSessionId, targetSession, delegator));
+        return CompletionRecoveryResult.Restored;
+    }
+
+    // S2: ревью/qa/final по этой сдаче уже создано (ReviewOf ∋ task.Id, CreatedAt позже
+    // CompletedAt) — оркестратор уже отреагировал на доклад, реакцию не дублируем.
+    private bool ReviewAlreadyStarted(TaskItem task) =>
+        task.CompletedAt is { } completedAt &&
+        _tasks.GetByOwner(task.OwnerId!).Any(t => t.Id != task.Id
+            && t.Role is TaskRoles.Review or TaskRoles.Qa or TaskRoles.Final
+            && t.ReviewOf is { } reviewOf && reviewOf.Contains(task.Id)
+            && t.CreatedAt > completedAt);
 
     // Аудитория карточки доклада = читатели чата, куда она кладётся (S2d-4b2): общий чат проекта —
     // вся группа проекта, приватный — только автор приватности, чат вне проекта — владелец.

@@ -117,13 +117,14 @@ public sealed class FeatureWatchService(
             foreach (var epic in all.Where(t => t.OwnerId is not null
                     && t.Role == TaskRoles.Feature && t.Status != TaskItemStatus.Done))
             {
-                await ReconcileStageResultsAsync(epic,
-                    all.Where(t => t.FeatureId == epic.Id).ToList(), sessions, sender);
+                var featureTasks = all.Where(t => t.FeatureId == epic.Id).ToList();
+                await ReconcileStageResultsAsync(epic, featureTasks, sessions, sender);
+                await ReconcileCompletionReportsAsync(epic, featureTasks, sessions, sender);
             }
         }
         catch (Exception ex)
         {
-            log.LogWarning(ex, "Сверка карточек результата этапа на старте не удалась");
+            log.LogWarning(ex, "Сверка карточек на старте не удалась");
         }
     }
 
@@ -162,6 +163,41 @@ public sealed class FeatureWatchService(
             catch (Exception ex)
             {
                 log.LogWarning(ex, "Публикация карточки результата этапа {Id} на тике не удалась", id);
+            }
+        }
+    }
+
+    // S2: сверка карточек сдачи step/rework. Потерянная карточка (падение между Done и
+    // записью карточки — окна W1/W2 разреза ccd87797) восстанавливается на старте и на тике —
+    // рядом со сверкой S-DL, по тому же образцу. Вызывается ДО гардов Hold/AwaitingHuman
+    // (в TickEpicAsync): потерянная карточка восстанавливается на любом тике.
+    // Префильтр по УЖЕ загруженной истории ключевого чата: шов зовётся только для кандидатов
+    // без карточки — новых чтений history.json на каждом тике нет (урок 2026-11-05: лавина
+    // загрузок ради одной задачи). Сам шов идемпотентен (предикат цикла сдачи + CAS
+    // TryMarkCompletionDelivered), поэтому рыхлый префильтр безопасен: лишний вызов даёт
+    // Duplicate. Исключение шва тик не валит и из BackgroundService не выходит: лог,
+    // следующий тик повторит.
+    private async Task ReconcileCompletionReportsAsync(TaskItem epic, List<TaskItem> featureTasks,
+        ISessionDirectory sessions, IKeyChatCardSender sender)
+    {
+        if (epic.OwnerId is not { } ownerId) return;
+        var keyId = FeatureKeyChain.FirstLive(
+            FeatureKeyChain.Of(epic, featureTasks.Append(epic).ToList()), sessions, ownerId);
+        if (keyId is null) return;
+        var history = await sessions.GetHistoryAsync(keyId);
+        var now = DateTime.UtcNow;
+        foreach (var task in featureTasks)
+        {
+            if (!CompletionCardCycle.IsRecoveryCandidate(task, now)) continue;
+            // Карточка этого цикла сдачи уже в истории — восстанавливать нечего.
+            if (history.Any(m => CompletionCardCycle.IsCardOfCycle(m, task))) continue;
+            try
+            {
+                await sender.TryRecoverCompletionReportAsync(task);
+            }
+            catch (Exception ex)
+            {
+                log.LogWarning(ex, "Сверка карточки сдачи {Id} на тике не удалась", task.Id);
             }
         }
     }
@@ -234,11 +270,14 @@ public sealed class FeatureWatchService(
             var changed = false;
             foreach (var epic in epics)
             {
+                var featureTasks = ownerTasks.Where(t => t.FeatureId == epic.Id).ToList();
                 // S-DL (пункт 4): сверка карточек результата этапа — НЕ зависит от гардов
                 // сторожа (простой, AwaitingHuman, пауза): потерянная карточка публикуется
                 // на любом тике, включая тик после рестарта.
-                await ReconcileStageResultsAsync(epic,
-                    ownerTasks.Where(t => t.FeatureId == epic.Id).ToList(), sessions, sender);
+                await ReconcileStageResultsAsync(epic, featureTasks, sessions, sender);
+                // S2: сверка карточек сдачи step/rework — те же гарды не действуют:
+                // потерянная карточка восстанавливается на любом тике.
+                await ReconcileCompletionReportsAsync(epic, featureTasks, sessions, sender);
                 changed |= await TickEpicAsync(now, ownerId, epic, ownerTasks, state, snapshot,
                     sender, sessions, channel);
             }
@@ -344,28 +383,29 @@ public sealed class FeatureWatchService(
         // потерялась (RestoreReportReactionPending вернул пометки). Будильник забирает их тем же
         // CAS TakeReportReactionsPending и называет доклады той же формулировкой, что карточка
         // снятия паузы (TaskExecutionService.cs:1712-1719) — свой текст про доклады не пишем
-        // (дублей нет по построению). Пауза отсечена гардом Hold выше; причина пометки одна —
-        // feature_paused (ставится только для неё), берём её из задач, литерал не заводим.
+        // (дублей нет по построению). Пауза отсечена гардом Hold выше. S2: причина пометки может
+        // быть две — feature_paused (пауза) и awaiting_human (эпик ждал решения человека;
+        // пометку поставила сверка карточек сдачи). Шаг 0 берёт ВСЕ причины (гард AwaitingHuman
+        // выше значит, что человек ожидание уже снял) и называет их в карточке отдельными
+        // строками; при сбое доставки пометки возвращаются ПО ГРУППАМ причин.
         var pending = featureTasks.Where(t => t.ReportReactionPendingAt is not null).ToList();
         if (pending.Count > 0)
         {
             var taken = await tasks.TakeReportReactionsPending(epic.Id, ownerId);
             if (taken.Count > 0)
             {
-                var restoreReason = taken.Select(t => t.ReportReactionPendingReason)
-                    .FirstOrDefault(r => !string.IsNullOrEmpty(r)) ?? "feature_paused";
-                var text0 = BuildCardText(now, epic, featureTasks, lastActivity, snapshot) +
-                    "\n\nДоклады за паузу без реакции: " +
-                    string.Join(", ", taken.Select(t => $"«{t.Title}» (id: {t.Id})")) + ". " +
-                    "По каждому прими решение по правилам доклада шага фичи: следующий шаг фичи " +
-                    "действием трекера или решение за человеком — awaitingHuman на эпике.";
+                var text0 = BuildCardText(now, epic, featureTasks, lastActivity, snapshot);
+                foreach (var line in ReportLines(taken))
+                    text0 += line;
                 if (!await SendAlarmCardAsync(sender, key, text0))
                 {
                     // Карточка не ушла — пометки возвращаются (та же семантика отката, что у
                     // карточки снятия: TaskExecutionService.SendCardAsync); следующий тик или
-                    // повторное снятие паузы назовут доклады снова.
-                    tasks.RestoreReportReactionPending(
-                        taken.Select(t => t.Id).ToList(), restoreReason);
+                    // повторное снятие паузы назовут доклады снова. Возврат — по группам
+                    // исходной причины: иначе awaiting_human превратится в feature_paused (S2).
+                    foreach (var group in taken.GroupBy(t => t.Reason))
+                        tasks.RestoreReportReactionPending(
+                            group.Select(t => t.Task.Id).ToList(), group.Key);
                     return false;
                 }
                 MarkWoken(state, epic.Id, now);
@@ -662,6 +702,27 @@ public sealed class FeatureWatchService(
                 s.Status is SessionStatus.Starting or SessionStatus.Working or SessionStatus.Waiting,
                 s.WorkLoop?.WaitingSince, s.WorkLoop?.WaitingReason))
             .ToList();
+
+    // S2: правило решения отложенных докладов — общий хвост всех групп причин (та же
+    // формулировка, что у карточки снятия паузы: TaskExecutionService.ReportsPart).
+    private const string ReportsRuleTail =
+        ". По каждому прими решение по правилам доклада шага фичи: следующий шаг фичи " +
+        "действием трекера или решение за человеком — awaitingHuman на эпике.";
+
+    // S2: строки названных отложенных докладов — по одной на группу причин. Текст про паузу
+    // («Доклады за паузу без реакции») остаётся только для feature_paused; сдачи, ждавшие
+    // решения человека (awaiting_human — пометку поставила сверка карточек сдачи, S2),
+    // получают свою строку.
+    private static IEnumerable<string> ReportLines(IReadOnlyList<ReportReactionTake> taken)
+    {
+        foreach (var group in taken.GroupBy(t => t.Reason))
+        {
+            var named = string.Join(", ", group.Select(t => $"«{t.Task.Title}» (id: {t.Task.Id})"));
+            yield return group.Key == DelegatorReportReasonCodes.AwaitingHuman
+                ? "\n\nСдачи, ждавшие решения человека: " + named + ReportsRuleTail
+                : "\n\nДоклады за паузу без реакции: " + named + ReportsRuleTail;
+        }
+    }
 
     private string BuildCardText(DateTime now, TaskItem epic, List<TaskItem> featureTasks,
         DateTime lastActivity, List<FeatureIndexSession> snapshot)

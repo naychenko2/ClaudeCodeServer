@@ -24,6 +24,9 @@ const m = vi.hoisted(() => ({
   projects: [] as unknown[],
   mobile: false,
   width: 1280,
+  // Счётчики уровней истории: «ключ роли не плодит запись» доказуем только ими
+  pushes: 0,
+  replaces: 0,
 }));
 
 // sessionStorage — до импортов экрана (потребление каналов читает его при монтаже)
@@ -87,6 +90,17 @@ vi.mock('../tabs/PersonaTasksTab', () => ({
 }));
 vi.mock('../../../features/personas/PersonaBindingsPanel', () => ({
   PersonaBindingsPanel: () => createElement('div', { 'data-testid': 'tab-stub-bindings' }),
+}));
+vi.mock('../tabs/PersonaRightsTab', () => ({
+  PersonaRightsTab: () => createElement('div', { 'data-testid': 'tab-stub-rights' }),
+}));
+// Вердикт 2b2205d7, п.1: обзор цепочек на визитке и форма правки — заглушки;
+// их собственное содержимое проверяют свои тесты (PersonaModelsTab.test и т.д.)
+vi.mock('../tabs/PersonaModelsTab', () => ({
+  PersonaModelsTab: () => createElement('div', { 'data-testid': 'models-overview-stub' }),
+}));
+vi.mock('../../../features/personas/PersonaForm', () => ({
+  PersonaForm: () => createElement('div', { 'data-testid': 'persona-form-stub' }),
 }));
 
 // lib/nav — НАСТОЯЩИЙ: адрес и history.state проверяются как видимое состояние
@@ -185,8 +199,8 @@ describe('маршруты студии персон (вердикт 072bcdb3, 5
     w.location = { hash: '#/personas' };
     w.history = {
       state: null,
-      pushState(s: unknown, _t: string, h: string) { w.history.state = s; w.location.hash = h; },
-      replaceState(s: unknown, _t: string, h: string) { w.history.state = s; w.location.hash = h; },
+      pushState(s: unknown, _t: string, h: string) { m.pushes += 1; w.history.state = s; w.location.hash = h; },
+      replaceState(s: unknown, _t: string, h: string) { m.replaces += 1; w.history.state = s; w.location.hash = h; },
     };
   });
   afterAll(() => { uninstallFakeDom(); });
@@ -196,6 +210,8 @@ describe('маршруты студии персон (вердикт 072bcdb3, 5
     m.projects = [];
     m.mobile = false;
     m.width = 1280;
+    m.pushes = 0;
+    m.replaces = 0;
     sstore.clear();
     onHubTab = vi.fn();
     win().location.hash = '#/personas';
@@ -294,5 +310,59 @@ describe('маршруты студии персон (вердикт 072bcdb3, 5
     root?.unmount(); root = null;
     const again = await renderScreen('#/personas/g1');
     expect(profileTitle(again), 'выбор не пережил повторный заход').toBe('Ассистент');
+  });
+
+  // ── Вердикт 2b2205d7 (доработка 8394acef): визитка, вкладки/адрес, «назад» ──
+
+  it('п.1: визитка несёт обзор цепочек, а «Открыть студию персоны» открывает правку', async () => {
+    const container = await renderScreen('#/personas/g1');
+    // Обзор моделей и цепочек (серверное превью) — секция на самой визитке
+    expect(findNodeByAttr(container, 'data-testid', 'models-overview-stub'),
+      'обзор цепочек на визитке отсутствует').toBeTruthy();
+    // До правки кнопка лишь переписывала тот же адрес — визитка оставалась
+    click(findByText(container, 'Открыть студию персоны'));
+    expect(findNodeByAttr(container, 'data-testid', 'persona-form-stub'),
+      'форма правки не открылась').toBeTruthy();
+    expect(profileTitle(container), 'визитка не уступила форму').toBe('');
+  });
+
+  it('п.1: читателю проекта «Открыть студию персоны» не показывается', async () => {
+    m.projects = [{ id: 'p1', myRole: 'reader' }];
+    const container = await renderScreen('#/personas/t1');
+    expect(profileTitle(container), 'персона не открылась').toBe('Дизайнер');
+    expect(findByText(container, 'Открыть студию персоны'),
+      'кнопка правки видна без права editCard').toBeNull();
+  });
+
+  it('п.3: «Память» после «Проактивности» — адрес теряет суффикс', async () => {
+    const container = await renderScreen('#/personas/g1');
+    click(findByText(container, 'Проактивность'));
+    expect(win().location.hash, 'вкладка не записана в адрес').toBe('#/personas/g1/automation');
+    click(findByText(container, 'Память'));
+    expect(activeTabId(container), 'вкладка не переключилась').toBe('memory');
+    expect(panelVisible(container, 'Память'), 'панель памяти не видима').toBe(true);
+    // Раньше суффикс оставался и refresh возвращал ПРАВИЛА вместо памяти
+    expect(win().location.hash, 'адрес разошёлся с панелью').toBe('#/personas/g1');
+  });
+
+  it('п.3: вход в правила через вкладку из умений — суффикс добавляется', async () => {
+    const container = await renderScreen('#/personas/g1');
+    click(findByText(container, 'Умения и привязки'));
+    expect(win().location.hash, 'умения записаны лишним суффиксом').toBe('#/personas/g1');
+    click(findByText(container, 'Проактивность'));
+    expect(activeTabId(container), 'вкладка не переключилась').toBe('automation');
+    expect(win().location.hash, 'суффикс не добавлен при входе через вкладку').toBe('#/personas/g1/automation');
+  });
+
+  it('п.2: мостик специальности пишет ключ в ту же запись истории — «назад» ведёт к персоне', async () => {
+    const container = await renderScreen('#/personas/t1');
+    const pushesBefore = m.pushes;
+    click(findNodeByAttr(container, 'data-testid', 'profile-specialty'));
+    expect(onHubTab).toHaveBeenCalledWith('specialties');
+    expect(win().location.hash, 'ключ роли потерялся в адресе').toBe('#/specialties/designer');
+    // Ключ не заводит отдельный уровень истории: хост при персоне в снимке пушит
+    // корневой адрес, наш ключ его ПЕРЕЗАПИСЫВАЕТ. Студия не пушит — иначе одно
+    // «Назад» оседает в промежуточном каталоге вместо визитки персоны
+    expect(m.pushes, 'студия добавила лишний уровень истории').toBe(pushesBefore);
   });
 });

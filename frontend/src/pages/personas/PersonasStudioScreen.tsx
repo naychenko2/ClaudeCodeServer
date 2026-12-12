@@ -17,7 +17,7 @@ import type { AuthState, Persona, Project } from '../../types';
 import type { HubTabValue } from '../../components/HubTabs';
 import { HubHeader } from '../../components/HubHeader';
 import { PageCanvas } from '../../components/ui/PageCanvas';
-import { navPush, parseHash, type NavSnapshot } from '../../lib/nav';
+import { navPush, navReplace, parseHash, type NavSnapshot } from '../../lib/nav';
 import { PersonasStudio } from './index';
 
 export function PersonasStudioScreen({ auth, onLogout, onHubTab, project = null }: {
@@ -99,12 +99,15 @@ export function PersonasStudioScreen({ auth, onLogout, onHubTab, project = null 
 
   // «Специальности» — свой раздел хаба (#/specialties): реальный переключает
   // хост (onHubTab → switchHubTab), студия через navPush адрес бы лишь переписала
-  // (вердикт 072bcdb3, п.1). Ключ роли дописывается в адрес после переключения:
-  // первая запись уходит switchHubTab, наш push добавляет под-адрес —
-  // SpecialtiesStudioScreen читает его при монтировании (parseHash → specialty).
+  // (вердикт 072bcdb3, п.1). Ключ роли ложится В ТУ ЖЕ запись истории, что и
+  // переход раздела: при выбранной персоне switchHubTab пушит корневой адрес,
+  // под-адрес его перезаписывает — уровень истории один, и одно «Назад» шагает
+  // к источнику (визитке персоны), а не в промежуточный каталог
+  // (вердикт 2b2205d7, п.2). SpecialtiesStudioScreen читает ключ при монтировании
+  // (parseHash → specialty).
   const openSpecialtiesSection = useCallback((key?: string | null) => {
     onHubTab('specialties');
-    if (key) navPush({ screen: 'specialties', specialty: key });
+    if (key) navReplace({ screen: 'specialties', specialty: key });
   }, [onHubTab]);
 
   return (

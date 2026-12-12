@@ -108,6 +108,10 @@ export function ChatTreeRow({ row, isMobile, onToggleCollapse, pocket, children 
   const spineX = (d: number) => offset(d) + inset;
 
   const { depth, isLast, hasChildren, collapsed, groupCount } = row;
+  // Ключевой чат при свёрнутой ветке родителя (исключение, решение владельца 12.12):
+  // строка рисуется, остальные дети скрыты — шеврон ветки на оси родителя разворачивает
+  // ветку целиком. const — для сужения типа в замыкании onClick.
+  const pinnedParentId = row.pinnedParentId;
   const signal = collapsedSignal(row);
   const collapsedHint = collapsedBranchHint(row);
   const lineColor = (accent: boolean) => (accent ? C.accent : C.divider);
@@ -224,6 +228,42 @@ export function ChatTreeRow({ row, isMobile, onToggleCollapse, pocket, children 
         }} />
       )}
 
+      {/* Шеврон свёрнутой ветки у строки-ключевого чата (исключение из свёртки,
+          решение владельца 12.12): стоит НА ОСИ РОДИТЕЛЯ — под его контролом, —
+          поэтому видно, что строка часть свёрнутой ветки и остальные её дети скрыты.
+          Клик разворачивает ветку целиком (то же состояние, что у пилюли родителя);
+          при hasChildren у самой строки свой контрол стоит правее (spineX(depth)) —
+          не конфликтует. В кармане (pocket) строки не бывают закреплёнными:
+          keyChatIds туда не передаётся. */}
+      {pinnedParentId && (
+        <button
+          type="button"
+          onClick={e => { e.stopPropagation(); onToggleCollapse(pinnedParentId, true); }}
+          onMouseDown={e => e.stopPropagation()}
+          onTouchStart={e => e.stopPropagation()}
+          onMouseEnter={() => setChevronHover(true)}
+          onMouseLeave={() => setChevronHover(false)}
+          title="Ветка свёрнута — развернуть: остальные чаты скрыты"
+          aria-label="Развернуть ветку: остальные чаты скрыты"
+          style={{
+            position: 'absolute',
+            // Та же вертикаль, что у контроля родителя: центр высоты карточки
+            // строки (CARD_GAP — её marginBottom, см. контрол ниже)
+            top: `calc(50% - ${CARD_GAP / 2}px)`,
+            transform: 'translateY(-50%)',
+            left: spineX(depth - 1) - control / 2,
+            minWidth: control, height: control, padding: 0,
+            boxSizing: 'border-box', zIndex: 2,
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            border: 'none', borderRadius: R.max, cursor: 'pointer',
+            background: 'none',
+            color: chevronHover ? C.textSecondary : C.textMuted,
+          }}
+        >
+          <ChevronRight size={12} strokeWidth={2.2} />
+        </button>
+      )}
+
       {children}
 
       {/* Контрол ветки — в шве на левом крае карточки, по центру её первой строки.
@@ -329,7 +369,9 @@ interface BranchProps {
   node: ChatTreeNode;
   isMobile: boolean;
   onToggleCollapse: (id: string, collapsedNow: boolean) => void;
-  renderCard: (chat: Session, leadingInset: number) => React.ReactNode;
+  // Третий аргумент — метка роли чата в фиче для строки-исключения (pinnedParentId):
+  // «ключевой» из design-чипа карточки. Потребители с двумя параметрами её игнорируют.
+  renderCard: (chat: Session, leadingInset: number, featureRole?: string) => React.ReactNode;
   // Режим кармана — прокидывается в каждую строку дерева (см. ChatTreeRow.pocket)
   pocket?: boolean;
 }
@@ -337,14 +379,20 @@ interface BranchProps {
 /**
  * Ветка дерева: строка + (если есть дети) схлопывающийся контейнер с дочерними
  * ветками. Общий для ChatList и SessionList — отличается только renderCard.
+ *
+ * Ключевой чат свёрнутой ветки (pinnedParentId, решение владельца 12.12) монтируется
+ * ВНЕ схлопывающегося контейнера: контейнер grid 0fr с overflow:hidden обрезал бы его.
+ * При раскрытии контейнер монтирует всех детей как обычно — дубля нет, вне контейнера
+ * при раскрытии ничего не рисуется.
  */
 export function ChatTreeBranch({ node, isMobile, onToggleCollapse, renderCard, pocket }: BranchProps) {
   const { row, children } = node;
   const collapsed = row.collapsed;
+  const pinnedChildren = collapsed ? children.filter(c => c.row.pinnedParentId) : [];
   return (
     <>
       <ChatTreeRow row={row} isMobile={isMobile} onToggleCollapse={onToggleCollapse} pocket={pocket}>
-        {renderCard(row.chat, treeLeadingInset(row))}
+        {renderCard(row.chat, treeLeadingInset(row), row.pinnedParentId ? 'ключевой' : undefined)}
       </ChatTreeRow>
       {children.length > 0 && (
         <div
@@ -363,7 +411,8 @@ export function ChatTreeBranch({ node, isMobile, onToggleCollapse, renderCard, p
           {/* Внутренний слой держит overflow:hidden — grid-контейнер схлопывается
               по высоте, а этот слой обрезает торчащие строки/линии детей. */}
           <div style={{ minHeight: 0, overflow: 'hidden' }}>
-            {/* Свёрнутая ветка детей не монтирует (D1): их нет в DOM */}
+            {/* Свёрнутая ветка детей не монтирует (D1): их нет в DOM. Исключение —
+                ключевой чат: он рисуется ниже, вне контейнера (pinnedChildren) */}
             {!collapsed && children.map(c => (
               <ChatTreeBranch
                 key={c.row.chat.id}
@@ -377,6 +426,17 @@ export function ChatTreeBranch({ node, isMobile, onToggleCollapse, renderCard, p
           </div>
         </div>
       )}
+      {/* Исключения из свёртки: ключевые чаты свёрнутой ветки — видны всегда */}
+      {pinnedChildren.map(c => (
+        <ChatTreeBranch
+          key={c.row.chat.id}
+          node={c}
+          isMobile={isMobile}
+          onToggleCollapse={onToggleCollapse}
+          renderCard={renderCard}
+          pocket={pocket}
+        />
+      ))}
     </>
   );
 }

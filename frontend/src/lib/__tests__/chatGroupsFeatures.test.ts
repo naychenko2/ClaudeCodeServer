@@ -310,6 +310,25 @@ describe('groupByFeatures: мутация к порядку', () => {
 // дерево orch→execA, в группе B — orch→execB. featureGroupTreeRows строит «своё дерево»
 // каждой группы — тест проверяет именно нарисованные строки (depth/вложенность).
 describe('featureGroupTreeRows: правило дерева (C1, уровень рендера)', () => {
+  it('вложенный ключевой чат — исключение из свёртки ветки группы (keyChatIds)', () => {
+    // Ветка x с 6 детьми внутри группы: свёрнута авто-правилом; k — ключевой чат
+    // фичи (вход через keyChatIds — ТОЛЬКО индекс, не имя/порядок)
+    const sessions = [
+      chat('x'),
+      chat('k', { parentSessionId: 'x' }),
+      ...Array.from({ length: 5 }, (_, i) => chat(`y${i}`, { parentSessionId: 'x' })),
+    ];
+    const opts = { ...noTreeOpts, keyChatIds: new Set(['k']) };
+    const rows = featureGroupTreeRows(sessions, 'x', null, opts);
+    const kRow = rows.find(r => r.chat.id === 'k')!;
+    expect(rows.find(r => r.chat.id === 'x')!.collapsed).toBe(true);
+    expect(kRow.pinnedParentId).toBe('x');
+    expect(rows.filter(r => r.chat.id.startsWith('y')).every(r => r.pinnedParentId === null)).toBe(true);
+    // Без keyChatIds — как раньше: исключений нет
+    const plain = featureGroupTreeRows(sessions, 'x', null, noTreeOpts);
+    expect(plain.every(r => r.pinnedParentId === null)).toBe(true);
+  });
+
   it('оркестратор двух фич + исполнители обеих → две группы, каждая со своим деревом', () => {
     // A — идёт (open), B — стоит (attention stopped → чип «Стоят»)
     const feats = [

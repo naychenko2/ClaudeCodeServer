@@ -57,7 +57,7 @@ import type { SpeechPhase } from '../hooks/useHandsFree';
 import { updateChatFields } from '../lib/chatUpdate';
 import { type Mode, ModeIcon, MODES, isDangerMode } from '../lib/modes';
 import { getDraft, setDraft } from '../lib/drafts';
-import { useModelCaps, assistantName, planModelChange, USAGE } from '../lib/models';
+import { useModelCaps, assistantName, planModelChange, useProjectCatalog, localProjectCatalogId, USAGE } from '../lib/models';
 import { Composer } from './Composer';
 import { ContextRow } from './chat/ContextRow';
 import { MobileModelChip } from './chat/ContextRowView';
@@ -694,6 +694,16 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   const ctxEstimate = useMemo(() => estimateContext(items, session.model, ctxThresholds, liveContextTokens), [items, session.model, ctxThresholds, liveContextTokens]);
   // Возможности провайдера модели (UI скрывает недоступное)
   const caps = useModelCaps(session.model);
+  // F1: проективный каталог выбора модели — только у ЛОКАЛЬНОГО проекта чата
+  // (host='device' в матрице capabilities); у остальных чатов null — глобальный каталог
+  const modelCatalog = useProjectCatalog(localProjectCatalogId(project));
+  // Цели «Продолжить на…» карточки provider_limit (включая старые события ленты):
+  // в локальном проекте — только провайдеры проекции; null — фильтра нет (серверный
+  // guard шага B3 держит запись, фронт не выдумывает запрет до готовой проекции)
+  const allowedFallbackProviders = useMemo(
+    () => (modelCatalog?.status === 'ready' ? Object.keys(modelCatalog.providers) : null),
+    [modelCatalog],
+  );
   // Чат-исполнитель задачи: композер помечается строкой «Исполнитель задачи «…»».
   // Постановщик — родитель чата в списке (бэк выводит его из задачи)
   const isExecutor = !!session.taskExecution;
@@ -2312,6 +2322,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       onRetry={handleRetry}
       onInterrupt={interrupt}
       onMigrateProvider={handleMigrateProvider}
+      allowedProviders={allowedFallbackProviders}
       onBranch={onBranchForItem}
       availableChatIds={availableChatIds}
       taskPlan={batchByIndex.get(i)}
@@ -2357,7 +2368,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     isMobile, online, isWaiting, items.length, lastResultIndex, retryInterruptedIdx, toggleThinking, allowPermission,
     denyPermission, handleAllowAlways, answerQuestion, handleRespondPlan, planVersions,
     lastApprovedPlanIdx, mode, onOpenFile, project, handleRevert, handleRetry,
-    interrupt, handleMigrateProvider, handleBranch, branchAvailable, handleDropWindow1M, branchAnchors, branchAnchorText, batchByIndex, lastPlanIndex, showWaiting, taskTodos, changeMode, turnBoundaries,
+    interrupt, handleMigrateProvider, allowedFallbackProviders, handleBranch, branchAvailable, handleDropWindow1M, branchAnchors, branchAnchorText, batchByIndex, lastPlanIndex, showWaiting, taskTodos, changeMode, turnBoundaries,
     mechanicOffers, launchedByIndex, failedByIndex, declinedMechanicOffers, runTeamMechanic, scrollToMechanicLaunch,
     presetOffers, presetCardState, presetNote, presetError, presetBusy, applyPreset, declinePreset,
     turnMeta, availableChatIds,
@@ -3262,12 +3273,15 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
           participant: isParticipant(project),
           sharedProject: isSharedProject(project),
           usage: persona ? USAGE.chatPersona : USAGE.chatNew,
+          // F1: проективный каталог локального проекта — чип и шторка «Чем» читают
+          // строки только из него (null — чат вне проекции, глобальный каталог)
+          catalog: modelCatalog,
         }}
       />
     ) : undefined),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- sameArgs: обработчики стабильны (useCallback), смена набора — по полям сессии/проекта
     [isMobile, childFeatures, session.id, session.model, session.agentName, session.claudeSessionId, session.effort,
-      project, persona, ctxPersonas, agents, caps.supportsEffort, companionLocked],
+      project, persona, ctxPersonas, agents, caps.supportsEffort, companionLocked, modelCatalog],
   );
 
   return (
@@ -3745,6 +3759,9 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
             canPickCompanion={online}
             companionLocked={companionLocked}
             model={session.model}
+            // F1: проективный каталог локального проекта — пикер модели в полосе
+            // контролов читает строки только из него (null — глобальный каталог)
+            modelCatalog={modelCatalog}
             onModelChange={handleModelChange}
             chatStarted={!!session.claudeSessionId}
             effort={session.effort}

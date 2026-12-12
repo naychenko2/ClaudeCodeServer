@@ -15,6 +15,31 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ModelClassKey } from '../lib/modelTiers';
 
+// — F1/ProjectPicker: проекция каталога локального проекта (шаг B4 → F1) —
+// Меню пикера у локального проекта видит только разрешённое: запрещённый провайдер
+// (gpt) убран бэком из трёх выходов проекции, поэтому ни группы, ни строки, ни
+// подписи с его именем в меню нет — даже у сохранённой запрещённой модели («старый
+// выбор» подписывается нейтрально, сам выбор не меняется). Серверный проект
+// (каталог null) сохраняет разрешённые варианты — как прежде.
+// Мок меню перехватывает собранные группы и подпись плашки; реальные modelClass и
+// modelRowLabel выше не рендерят ничего и мока не видят.
+const menu = vi.hoisted(() => ({
+  groups: [] as { key: string; label?: string; items: { value: string; label: string }[] }[],
+  triggerLabel: '',
+}));
+vi.mock('./ComposerMenu', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('./ComposerMenu')>();
+  type MenuProps = Parameters<typeof orig.ComposerMenu>[0];
+  return {
+    ...orig,
+    ComposerMenu: (props: MenuProps) => {
+      menu.groups = (props.groups ?? []) as typeof menu.groups;
+      menu.triggerLabel = props.triggerLabel ?? '';
+      return null;
+    },
+  };
+});
+
 const captured = vi.hoisted(() => ({ models: [] as any[], providers: {} as any }));
 vi.mock('../lib/api', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../lib/api')>();
@@ -125,6 +150,10 @@ const PROVIDERS: Array<[string, string]> = [
 
 const { loadModels, modelRowLabel } = await import('../lib/models');
 const { modelClass } = await import('./ComposerModelPicker');
+// F1/ProjectPicker: компонент пикера рендерится статически (мокированному меню)
+const { ComposerModelPicker } = await import('./ComposerModelPicker');
+const { createElement } = await import('react');
+const { renderToStaticMarkup } = await import('react-dom/server');
 
 beforeAll(async () => {
   const caps = (displayName: string) => ({
@@ -173,5 +202,68 @@ describe('ComposerModelPicker: реальный каталог — тип из �
         expect(modelClass(m.id, m.name), `роль ${m.name} подменена`).toBe(role);
       }
     }
+  });
+});
+
+// — F1/ProjectPicker: меню у локального проекта — только разрешённые строки —
+
+describe('F1/ProjectPicker: проекция локального проекта', () => {
+  // Проекция GET /api/models?projectId= для локального проекта: claude и GLM
+  // разрешены, gpt запрещён (бэк убрал его из providers, models и назначений)
+  const PROJECTION = {
+    models: [
+      { value: '', label: 'По умолчанию', provider: 'claude' },
+      { value: 'opus', label: 'Opus', provider: 'claude', contextWindow: 1_000_000 },
+      { value: 'glm-5.3[1m]', label: 'Сильная (GLM)', provider: 'glm', name: 'GLM 5.3', contextWindow: 1_000_000 },
+    ],
+    providers: {
+      claude: { provider: 'claude', displayName: 'Claude', available: true },
+      glm: { provider: 'glm', displayName: 'GLM', available: true },
+    },
+    // Запрещённое назначение — null («решает CLI»), не подбор другой модели (B4)
+    assignments: { 'chat-new': null, 'chat-persona': null, 'tasks-executor': null },
+    status: 'ready',
+  } as unknown as import('../lib/modelCatalog').ModelCatalog;
+
+  const renderPicker = (props: Record<string, unknown>) => {
+    menu.groups = [];
+    menu.triggerLabel = '';
+    renderToStaticMarkup(createElement(ComposerModelPicker, {
+      value: 'gpt-6.2-sol', onChange: () => {}, started: true, ...props,
+    }));
+    return menu;
+  };
+
+  it('нет запрещённых групп, строк и подписей — включая сохранённую запрещённую модель', () => {
+    const onChange = vi.fn();
+    const m = renderPicker({ onChange, catalog: PROJECTION });
+    const values = m.groups.flatMap(g => g.items.map(i => i.value));
+    expect(values, 'строка запрещённой модели в меню').not.toContain('gpt-6.2-sol');
+    expect(m.groups.map(g => g.key), 'группа запрещённого провайдера').not.toContain('gpt');
+    const labels = m.groups.flatMap(g => [g.label ?? '', ...g.items.map(i => i.label)]).join(' | ');
+    expect(labels, 'подпись запрещённого провайдера').not.toMatch(/gpt/i);
+    // разрешённые строки на месте (сортировка и состав проекции сохранены)
+    expect(values).toEqual(expect.arrayContaining(['', 'opus', 'glm-5.3[1m]']));
+    // «старый выбор»: имя запрещённой модели не показывается, выбор НЕ меняется
+    expect(m.triggerLabel).toBe('Модель');
+    expect(onChange, 'автоматических вызовов смены модели — 0').not.toHaveBeenCalled();
+  });
+
+  it('загрузка и пустой каталог — глобальные варианты не подставляются, строк и подписей 0', () => {
+    // loading: проекция пуста, чип нейтрален — глобальный каталог (CATALOG выше) не виден
+    const loading = renderPicker({ catalog: { models: [], providers: {}, assignments: {}, status: 'loading' } });
+    expect(loading.groups.flatMap(g => g.items.map(i => i.value))).toEqual([]);
+    expect(loading.triggerLabel).toBe('Модель');
+    // ready, но пустой: строк и подписей нет вовсе
+    const empty = renderPicker({ catalog: { models: [], providers: {}, assignments: {}, status: 'ready' } });
+    expect(empty.groups).toEqual([]);
+    expect(empty.triggerLabel).toBe('Модель');
+  });
+
+  it('серверный проект (каталог null) — разрешённые варианты сохраняются', () => {
+    const m = renderPicker({ catalog: null });
+    const values = m.groups.flatMap(g => g.items.map(i => i.value));
+    expect(values).toContain('gpt-6.2-sol');
+    expect(m.triggerLabel).toBe('GPT 6.2 Sol');
   });
 });

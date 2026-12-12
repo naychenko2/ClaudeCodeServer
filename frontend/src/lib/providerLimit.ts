@@ -3,6 +3,9 @@
 // затем сторонние провайдеры), подписи кнопок и доступность провайдеров. Чистые
 // функции — под vitest, рендер в chat/ChatItemView.tsx (ProviderLimitCard).
 import type { ProviderBalanceInfo, ProviderFallbackOption, ProviderQuotaWindow } from '../types';
+// Ключ провайдера из ключа аккаунта пула («claude#2» → «claude») — та же функция,
+// что у стора каталога; фильтр целей (filterFallbackOptions) сверяет по ней
+import { providerKeyOf } from './models';
 
 export interface FallbackSections {
   // Аккаунты того же пула подписок Claude (kind='subscription')
@@ -18,6 +21,21 @@ export function splitFallbackOptions(options: ProviderFallbackOption[]): Fallbac
     (o.kind === 'subscription' ? subscriptions : providers).push(o);
   }
   return { subscriptions, providers };
+}
+
+// Цели «Продолжить на…» из опций события, разрешённые проекту (F1/LimitOptions):
+// в локальном проекте карточка не предлагает запрещённого провайдера даже по СТАРОМУ
+// событию provider_limit (пришедшему до проекции или пережившему её). Провайдер
+// сверяется по ключу; ключи аккаунтов пула подписок («claude#2») — по части провайдера.
+// allowed null/undefined — фильтра нет (серверный/личный чат или проекция ещё не
+// загружена: на записи цели держит серверный guard шага B3).
+export function filterFallbackOptions(
+  options: ProviderFallbackOption[],
+  allowed: readonly string[] | null | undefined,
+): ProviderFallbackOption[] {
+  if (!allowed) return options;
+  const set = new Set(allowed);
+  return options.filter(o => set.has(providerKeyOf(o.key)));
 }
 
 // Подпись кнопки аккаунта пула: тариф и утилизация — «Max 5× · 41%».

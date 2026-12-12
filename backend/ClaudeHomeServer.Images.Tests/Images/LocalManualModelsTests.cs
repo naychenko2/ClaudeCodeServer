@@ -200,6 +200,22 @@ public class LocalManualModelsTests
         comfy.Uploads.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task SanaRejectsFrames_ПустойМассивLastFrameОтказДоОчереди()
+    {
+        var comfy = new FakeComfy();
+        var (_, video) = Build(comfy, Config(("LocalMedia:Sana25Enabled", "true")));
+
+        // Непустая ссылка на пустой массив — попытка подать кадр B, а не «кадров нет»
+        var submitted = await video.SubmitAsync(Sana(last: []), default);
+
+        submitted.Ticket.Should().BeNull();
+        submitted.Error.Should().Contain("только по тексту");
+        submitted.Busy.Should().BeFalse("отказ по запросу, а не по занятости");
+        comfy.Prompts.Should().BeEmpty();
+        comfy.Uploads.Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData(10, "full")]
     [InlineData(3, "full")]

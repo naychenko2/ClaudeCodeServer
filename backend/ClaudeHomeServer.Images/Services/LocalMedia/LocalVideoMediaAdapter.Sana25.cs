@@ -28,8 +28,9 @@ public sealed partial class LocalVideoMediaAdapter
         var sizeKey = string.IsNullOrWhiteSpace(request.Size) ? "full" : request.Size.Trim();
         if (!string.Equals(sizeKey, "full", StringComparison.OrdinalIgnoreCase))
             return LocalVideoSubmitted.Fail("SANA-Video 2.5 проверена только в размере full (1344×768).");
-        // Съёмка только по тексту: пустые массивы и null — «кадров нет», это валидно
-        if (request.FirstFrame is { Length: > 0 } || request.LastFrame is { Length: > 0 })
+        // Съёмка только по тексту: «кадров нет» — пустой FirstFrame или null-LastFrame.
+        // Непустая ссылка на LastFrame (даже new byte[0]) — попытка подать кадр, отказ
+        if (request.FirstFrame is { Length: > 0 } || request.LastFrame is not null)
             return LocalVideoSubmitted.Fail("SANA-Video 2.5 снимает только по тексту: кадры не нужны.");
 
         var queue = await images.QueueLengthAsync(ct);

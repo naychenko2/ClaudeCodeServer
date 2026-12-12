@@ -225,6 +225,7 @@ public sealed class ChatWorktree
             entry.Info.WorktreeBranch = branchName;
             // Чат сам создал дерево — владеет им: при удалении чата/проекта дерево сносится
             entry.Info.WorktreeOwned = true;
+            LinkNodeModules(ownerId, project.RootPath, wtPath);
             _warmup.TryStart(project, wtPath);
             _ = _graphInspector?.WarmIfNeeded(wtPath);
         }
@@ -310,9 +311,20 @@ public sealed class ChatWorktree
         _store.SaveSessions();
         // Дерево задачи заводит не сервер, а человек/агент, — прогрев здесь, при первой привязке;
         // уже собранное (obj/ есть) или уже прогретое дерево прогрев пропускает сам
+        LinkNodeModules(_store.ResolveOwnerId(entry.Info), project.RootPath, path);
         _warmup.TryStart(project, path);
         _ = _graphInspector?.WarmIfNeeded(path);
         return true;
+    }
+
+    // Зависимости фронта в дереве шага: без них Node-экстрактор графа не загружает typescript,
+    // и граф по дереву пуст (см. WorktreeNodeModulesLink). Best-effort: сбой ссылки не должен
+    // ронять ни тумблер, ни старт исполнителя — граф деградирует до Grep/Read.
+    private void LinkNodeModules(string? ownerId, string mainRoot, string worktreePath)
+    {
+        if (!WorktreeNodeModulesLink.TryEnsureLinked(
+                mainRoot, worktreePath, src => _route.CwdForOwner(ownerId, src), out var error))
+            _log.LogWarning("Не удалось связать node_modules в дереве {Worktree}: {Error}", worktreePath, error);
     }
 
     // Существует ли путь на диске и числится ли он в `git worktree list` проекта. Нужен исполнителю

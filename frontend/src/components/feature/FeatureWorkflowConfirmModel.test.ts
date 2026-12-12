@@ -408,6 +408,24 @@ describe('M6: источник agent, метка строки «Маршрут»
     expect(isAutoSelection({ ...CONFIRMED, source: 'human' })).toBe(false);
   });
 
+  it('confirmationSourceOf: агрегат epic.workflow (confirmationSource) читается — строка после агентской смены «изменил агент» (D1)', () => {
+    // GET /api/tasks/features/{id} отдаёт epic.workflow как есть: источник в confirmationSource
+    // (FeatureWorkflow.ConfirmationSource), а source даёт только GET /api/tasks/{id}/workflow.
+    // У agent-записи бэка AutoConfirmed=false (TaskManager.cs:1484) — без этой ветки фолбэк
+    // ронял раскрытый блок в «подтверждено человеком» при шапке «изменил агент» (QA 43fa6c1c).
+    const r: ConfirmedRoute = { ...CONFIRMED, confirmationSource: 'agent' };
+    expect(confirmationSourceOf(r)).toBe('agent');
+    expect(confirmedByText(r)).toBe('изменил агент');
+    expect(confirmedLineText(r, baseTemplate())).toContain('изменил агент');
+    expect(confirmedLineText(r, baseTemplate())).not.toContain('подтверждено человеком');
+    expect(isAutoSelection(r)).toBe(false);
+    // model/default из агрегата читаются так же; при наличии обоих полей source приоритетнее.
+    expect(confirmationSourceOf({ ...CONFIRMED, confirmationSource: 'default' })).toBe('default');
+    expect(confirmationSourceOf({ ...CONFIRMED, source: 'human', confirmationSource: 'agent' })).toBe('human');
+    // Незнакомая строка в агрегатном поле — тот же фолбэк, что и для source.
+    expect(confirmationSourceOf({ ...CONFIRMED, confirmationSource: 'robot', autoConfirmed: true })).toBe('model');
+  });
+
   it('confirmationSourceOf: неизвестный source → как human, без падения', () => {
     // Незнакомая строка (младший/старший сервер) — фолбэк, не отказ и не авто-выбор:
     expect(confirmationSourceOf({ ...CONFIRMED, source: 'robot', autoConfirmed: true })).toBe('model');

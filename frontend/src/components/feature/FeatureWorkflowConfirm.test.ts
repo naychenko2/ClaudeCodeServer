@@ -230,6 +230,18 @@ describe('FeatureWorkflowConfirm: состояние «предложения н
     expect(text(c2)).not.toContain('авто');
   });
 
+  it('D1: подтверждённый маршрут после агентской смены — строка «изменил агент» (агрегат несёт confirmationSource)', async () => {
+    // Строка блока получает epic.workflow как есть (FeaturePageHeader:1349,1362): источник —
+    // в confirmationSource, не в source. До правки модель читала только source и роняла
+    // строку в «подтверждено человеком» (QA 43fa6c1c, D1).
+    catalog.entries = [entry(fullCycle(3))];
+    const c = await renderBlock({ confirmed: { ...CONFIRMED, confirmationSource: 'agent', skipped: [] }, quiet: true });
+    expect(text(c)).toContain('изменил агент');
+    expect(text(c)).not.toContain('подтверждено человеком');
+    // Агентская смена — не автоподбор: бейдж «авто» не показывается.
+    expect(text(c)).not.toContain('авто');
+  });
+
   it('перерисовка с none на confirmed: строка подтверждённого, Select скрыт (тихий режим)', async () => {
     catalog.entries = [entry(fullCycle(3))];
     const mk = (confirmed: ConfirmedRoute | null) => createElement(FeatureWorkflowConfirm, {

@@ -34,10 +34,17 @@ export interface ConfirmedRoute {
   // Подтверждение сделано моделью (бэк: `FeatureWorkflow.AutoConfirmed`): B3 остаётся для
   // старых записей и читателей — из него выводится источник, когда source нет (фолбэк ниже).
   autoConfirmed?: boolean;
-  // Источник выбора (бэк: FeatureWorkflow.ConfirmationSource, B3): 'human' | 'model' | 'default'.
+  // Источник выбора (бэк: FeatureWorkflow.ConfirmationSource, B3): 'human' | 'model' | 'default' | 'agent'.
   // Нет поля — запись до B3: источник выводится из autoConfirmed (тот же фолбэк, что комментирует
   // бэк); сохранённые новые данные флагом авто-выбора не скрываются — читаются всегда.
+  // Имя поля зависит от ручки (D1, QA 43fa6c1c): агрегат GET /api/tasks/features/{id} несёт
+  // epic.workflow как есть — там источник в `confirmationSource` (FeatureWorkflow.ConfirmationSource);
+  // `source` даёт только GET /api/tasks/{id}/workflow (ConfirmedDto.Source). Читает оба
+  // confirmationSourceOf. Без confirmationSource-ветки агентская смена по мандату роняла строку
+  // подтверждённого маршрута в «подтверждено человеком»: у agent-записи бэка AutoConfirmed=false
+  // (TaskManager.cs:1484), и фолбэк по autoConfirmed спасал только model/default.
   source?: string | null;
+  confirmationSource?: string | null;
   // Из предложения, которое сервер не стирает при подтверждении (TaskWorkflowController.ConfirmedDto):
   // обоснование относится к шаблону ПРЕДЛОЖЕНИЯ (proposedTemplateId), не обязательно подтверждённого.
   rationale?: string | null;
@@ -63,14 +70,19 @@ export function removableIds(template: WorkflowTemplate): string[] {
   return normalizeStages(template?.stages ?? []).filter(isRemovableStage).map(s => s.id ?? '');
 }
 
-// Источник подтверждения (B3): новое поле приоритетнее; записи до B3 (без source) выводятся
-// из autoConfirmed — тот же фолбэк, что комментирует бэк (WorkflowConfirmationSources).
-// Незнакомая строка (младший/старший сервер) трактуется как отсутствие поля — фолбэк, а не отказ.
+// Источник подтверждения (B3): новая ручка-форма важнее; записи до B3 (без полей источника)
+// выводятся из autoConfirmed — тот же фолбэк, что комментирует бэк (WorkflowConfirmationSources).
+// Две формы бэка (D1, QA 43fa6c1c): `source` — ConfirmedDto GET /api/tasks/{id}/workflow,
+// `confirmationSource` — FeatureWorkflow.ConfirmationSource в агрегате epic.workflow; читаются
+// обе, source приоритетнее (он из отдельной ручки маршрута). Незнакомая строка (младший/
+// старший сервер) трактуется как отсутствие поля — фолбэк, а не отказ.
 // agent (M2, агентская смена по мандату) — известный источник: он не автоподбор, но и не
 // «человек»: свой текст в CONFIRMED_BY_LABEL.
 export function confirmationSourceOf(route: ConfirmedRoute): ConfirmationSource {
-  const s = (route.source ?? '').trim();
-  if (s === 'human' || s === 'model' || s === 'default' || s === 'agent') return s;
+  for (const raw of [route.source, route.confirmationSource]) {
+    const s = (raw ?? '').trim();
+    if (s === 'human' || s === 'model' || s === 'default' || s === 'agent') return s;
+  }
   return route.autoConfirmed === true ? 'model' : 'human';
 }
 

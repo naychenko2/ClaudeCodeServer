@@ -2,6 +2,7 @@ using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Llm;
+using ClaudeHomeServer.Services.Turn;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 
@@ -141,7 +142,8 @@ public class FallbackProjectPolicyTests
         bool isLocalProject, string provider = "acme", string model = "acme-model",
         string[]? chain = null, ProviderHealthRegistry? health = null,
         string? claudeSessionId = null, Action? persist = null,
-        ILocalEndpointProbe? localProbe = null, Func<string?, bool>? policyOverride = null)
+        ILocalEndpointProbe? localProbe = null, Func<string?, bool>? policyOverride = null,
+        ITurnEventBus? events = null)
     {
         var session = new Session
         {
@@ -162,11 +164,11 @@ public class FallbackProjectPolicyTests
             localProbe: localProbe,
             // Тот же шов, что строит LlmSessionAdapterFactory.Create (шаг B2); policyOverride —
             // хук тестов «Стоп» внутри первого запроса предиката (хвост ревью B2, п.2)
-            projectPolicy: policyOverride ?? BuildPolicy(isLocalProject, providers, pool));
+            projectPolicy: policyOverride ?? BuildPolicy(isLocalProject, providers, pool),
+            events: events);
         inner.Sink = sut.HandleMessageAsync;
         return (sut, inner);
     }
-
     private List<ServerMessage> Downstream()
     {
         lock (_downstream) return [.. _downstream];
@@ -623,6 +625,64 @@ public class FallbackProjectPolicyTests
             // Пара чата нетронута: ни перенос, ни подмена, ни восстановление не сработали зря
             inner.Info.Model.Should().Be("qwen38-27b");
             inner.Info.Provider.Should().Be("local-qwen");
+        }
+        finally { Directory.Delete(tmp, recursive: true); }
+    }
+
+    // Blocker 2 ревью B3, круг 2: «Стоп» в окне пробы ПОИСКОВОГО ЦИКЛА (не стартового блока).
+    // Пара источника РАЗРЕШЁННАЯ (glm), ход падает 429 БЕЗ resetsAt (пауза не срабатывает),
+    // поисковый цикл доходит до локального шага цепочки (local-qwen), проба CheckAsync висит
+    // на gate — реальное await-окно, которого у стартовых блоков нет. Interrupt() лишь ставит
+    // флаг (_cts не отменяет), поэтому проба доезжает до конца. Две проверки краснеют ПОД
+    // РАЗНЫМИ мутациями независимо: «убрать проверку после возврата resolve» → ход уходит в
+    // failed-финал (Outcome="failed" вместо "interrupted"); «убрать проверку внутри resolve
+    // после пробы» → миграция транскрипта успевает сработать до выхода.
+    [Fact]
+    public async Task ПроектныйЗапрет_СтопВОкнеПробыПоисковогоЦикла_InterruptedБезМиграции()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "ccs-forbidden-scan-stop-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            var providers = BuildProviders(Path.Combine(tmp, "data", "projects.json"));
+            var profiles = Path.Combine(tmp, "data", "claude-profiles");
+            // Транскрипт в профиле источника (glm): под мутацией внутренней проверки
+            // resolve перенёс бы его в профиль local-qwen на пути к подмене
+            var srcDir = Path.Combine(profiles, "glm", "projects", "flat-cwd");
+            Directory.CreateDirectory(srcDir);
+            var csid = "csid-0001";
+            File.WriteAllText(Path.Combine(srcDir, csid + ".jsonl"), "{\"type\":\"user\"}\n");
+
+            var pool = BuildPool("acc-a");
+            var bus = new TurnEventBus();
+            TurnRunPassport? captured = null;
+            bus.OnNotification<TurnCompleted>(e => { captured = e.Passport; return Task.CompletedTask; });
+            var gate = new TaskCompletionSource<LocalProbeOutcome>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var probe = new GatedLocalProbe("local-qwen", gate);
+            var chain = new[] { "glm-5.2", "qwen38-27b" };
+            var (sut, inner) = BuildSut(pool, providers, isLocalProject: true,
+                provider: "glm", model: "glm-5.2", chain: chain, claudeSessionId: csid,
+                localProbe: probe, events: bus);
+
+            inner.Scripts.Enqueue(() => inner.Emit(ApiError("429")));   // glm — RateLimit без resetsAt: вход в цикл подмены
+
+            await sut.SendMessageAsync("сделай что-нибудь");
+            await WaitForAsync(() => probe.Entered, "проба поискового цикла висит в CheckAsync");
+            sut.Interrupt();
+            gate.TrySetResult(LocalProbeOutcome.Alive);
+            await WaitForAsync(() => captured is not null, "turn/completed с паспортом");
+            await WaitForAsync(() => !sut.FallbackTurnActive, "оркестрация завершилась");
+
+            inner.Attempts.Should().ContainSingle().Which.Should().Be(("glm", "glm-5.2"));
+            Downstream().OfType<ProviderSwitchedMessage>().Should().BeEmpty(
+                "прерванный ход не оставляет маркер provider_switched");
+            Directory.Exists(Path.Combine(profiles, "local-qwen", "projects")).Should().BeFalse(
+                "миграция транскрипта внутри resolve — за проверкой прерирования");
+            captured!.Outcome.Should().Be("interrupted",
+                "ход завершён честным прерыванием, а не failed-финалом");
+            inner.Info.Model.Should().Be("glm-5.2");
+            inner.Info.Provider.Should().Be("glm");
         }
         finally { Directory.Delete(tmp, recursive: true); }
     }

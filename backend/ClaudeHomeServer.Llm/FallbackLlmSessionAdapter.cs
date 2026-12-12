@@ -1615,6 +1615,11 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 // kimi-k3). Запись наблюдения выше использует тот же реальный размер.
                 var ctx = ContextEstimate();
                 (var next, chainIndex) = await ResolveNextTargetAsync(cls, end, attempted, currentModel, currentKey, chain, chainIndex, ctx);
+                // Проверка ПОСЛЕ await-окна resolve (круг 2, Blocker 2): «Стоп», пришедший
+                // пока поисковый цикл висел в пробе CheckAsync, обязан завершить ход
+                // interrupted ДО маркера и ApplyTarget — иначе прерванный ход уходил бы в
+                // failed-финал или паузу RateLimit вместо честного прерывания.
+                if (InterruptedInAwaitWindow()) { await SettleAsync(turn); return; }
                 if (next is null)
                 {
                     // Последний живой шаг цепочки на короткой паузе RateLimit (инцидент 2026-12-08,
@@ -2169,6 +2174,11 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 // ход на заведомо мёртвый шаг (дефект b11741fb: 502 «Upstream недоступен:
                 // Connection refused» и враньё «Модель перегружена» вместо честного текста).
                 if (await StepLocalDownAsync(stepKey)) continue;
+                // Await-окно пробы за проверкой прерирования (круг 2, Blocker 2): «Стоп»,
+                // пришедший пока проба висела в CheckAsync поискового цикла, не должен
+                // приводить ни к миграции транскрипта, ни к выбору шага — исход решит
+                // проверка в цикле подмены после возврата resolve.
+                if (_userInterrupted) return (null, chainIndex);
                 if (StepUnavailable(stepKey))
                 {
                     if (cooledIdx < 0) { cooledIdx = scan; cooledKey = stepKey; }

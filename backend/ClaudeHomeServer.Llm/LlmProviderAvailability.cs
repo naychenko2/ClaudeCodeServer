@@ -23,9 +23,12 @@ namespace ClaudeHomeServer.Services.Llm;
 // (образец кэша каталога ModelCatalogService): /api/models дёргается часто, а вход
 // по подписке меняется редко.
 public class LlmProviderAvailability(LlmProviderRegistry providers, ClaudeSubscriptionPool pool,
-    IConfiguration config)
+    IConfiguration config, ProviderHealthRegistry? health = null)
 {
     private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(60);
+
+    // Wire-имя причины паузы «исчерпан лимит» (TurnErrorClassifier.WireName(UsageLimit)).
+    private const string UsageLimitReason = "usage_limit";
 
     private bool? _claudeCached;
     private DateTime _claudeCachedAt;
@@ -37,6 +40,64 @@ public class LlmProviderAvailability(LlmProviderRegistry providers, ClaudeSubscr
         if (string.Equals(providerKey, LlmCapabilitiesCatalog.Claude.Provider, StringComparison.OrdinalIgnoreCase))
             return ClaudeAvailable();
         return providers.GetByKey(providerKey) is { Enabled: true };
+    }
+
+    // Кто из провайдеров исчерпан по лимиту прямо сейчас: ключ → самый ранний срок сброса
+    // (null — срок неизвестен). Единственная точка правила для строк моделей композера.
+    //
+    // Сторонний провайдер исчерпан, только если на паузе usage_limit КАЖДЫЙ его аккаунт из
+    // EffectiveAccounts (образец правила — LlmProviderRegistry.IsProviderUnavailable). Хотя бы
+    // один аккаунт живой или на паузе по другой причине (rate_limit, сеть, auth) — ключа нет:
+    // ход провести есть куда, серой строку делать нечего. Выключенный провайдер и провайдер
+    // без аккаунтов не исчерпаны — им нечем ходить, в каталоге моделей их нет.
+    //
+    // claude исчерпан, только если исчерпаны ВСЕ включённые подписки пула (All содержит лишь
+    // включённые); пустой пул — локальный вход, тогда решает пометка IsExhausted("claude").
+    // Auth-dead не учитываем: это не лимит, и человеку это другая подсказка.
+    //
+    // Чтение без блокировок: реестр пауз и пул — ConcurrentDictionary, блок собирается ОДНИМ
+    // снимком на запрос (и хеш отпечатка, и тело ответа берут этот же словарь).
+    public IReadOnlyDictionary<string, DateTimeOffset?> ExhaustedProviders()
+    {
+        var result = new Dictionary<string, DateTimeOffset?>(StringComparer.OrdinalIgnoreCase);
+
+        var subs = pool.All;
+        if (subs.Count == 0)
+        {
+            if (pool.IsExhausted(ClaudeSubscriptionPool.PrimaryKey))
+                result[LlmCapabilitiesCatalog.Claude.Provider] =
+                    AsOffset(pool.ExhaustedUntilUtc(ClaudeSubscriptionPool.PrimaryKey));
+        }
+        else if (subs.All(s => pool.IsExhausted(s.Key)))
+        {
+            result[LlmCapabilitiesCatalog.Claude.Provider] =
+                Earliest(subs.Select(s => AsOffset(pool.ExhaustedUntilUtc(s.Key))));
+        }
+
+        if (health is not null)
+        {
+            foreach (var p in providers.All)
+            {
+                if (!p.Enabled) continue;
+                var accounts = p.EffectiveAccounts();
+                if (accounts.Count == 0) continue;
+                if (!accounts.All(a => health.UnavailableReason(a.Key) == UsageLimitReason)) continue;
+                result[p.Key] = Earliest(accounts.Select(a => health.UnavailableUntil(a.Key)));
+            }
+        }
+
+        return result;
+    }
+
+    private static DateTimeOffset? AsOffset(DateTime? utc)
+        => utc is { } d ? new DateTimeOffset(DateTime.SpecifyKind(d, DateTimeKind.Utc)) : null;
+
+    private static DateTimeOffset? Earliest(IEnumerable<DateTimeOffset?> values)
+    {
+        DateTimeOffset? min = null;
+        foreach (var v in values)
+            if (v is { } d && (min is null || d < min.Value)) min = d;
+        return min;
     }
 
     private bool ClaudeAvailable()

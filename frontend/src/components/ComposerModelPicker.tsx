@@ -8,6 +8,7 @@ import { WindowBadge } from './ModelPicker';
 import { ComposerMenu, type ComposerMenuGroup } from './ComposerMenu';
 import { ComposerEffortPanel, EffortBars } from './ComposerEffortPanel';
 import { C, FONT, FS, R, SP } from '../lib/design';
+import { useAccountUsage } from '../lib/accountUsage';
 // Badge — прямо из файла, не из барреля './ui': баррель тянет IconButton с
 // document.head.appendChild на уровне модуля, а этот файл импортируют и тесты
 // без DOM (sharedProjectModelAndCompanion)
@@ -152,6 +153,13 @@ export function useModelGroups(value: string | null | undefined, started: boolea
   const models = useModels();
   const defaultOption = useDefaultModelOption(usage);
 
+  // Исчерпание провайдеров — из общего опроса /api/usage (scope=limits, раз в 60 с):
+  // без запросов на строку и без своих расчётов квоты, бэк считает в одной точке
+  // (LlmProviderAvailability.ExhaustedProviders) и отдаёт блок providerLimits.
+  // Ключ в блоке есть только у исчерпанного провайдера; блока нет или запрос упал —
+  // строки обычные. Пункт «По умолчанию» не серим: за ним может стоять любая модель
+  const providerLimits = useAccountUsage(true)?.providerLimits;
+
   // Прямой HTTP-адаптер в чате не годится (нужны агентские вызовы) — прячем. Так же
   // прячем недоступного провайдера (available=false с бэка, Р29): ход на его моделях
   // упадёт. Флаг отсутствует — провайдер считается доступным (fallback-каталог, старый бэк).
@@ -248,6 +256,9 @@ export function useModelGroups(value: string | null | undefined, started: boolea
         badge: <WindowBadge tokens={m.contextWindow} />,
         // Участник не меняет модель проекта — строки только для чтения (п.16)
         disabled: !!participant,
+        // Исчерпанный провайдер — строка приглушена с подписью, но НЕ disabled:
+        // выбрать её можно, фолбэк решает бэк
+        limited: !!(providerLimits && providerLimits[m.provider ?? 'claude']),
       };
     }),
   }));
@@ -300,12 +311,22 @@ export function ModelPickerList({ value, onChange, started, participant, usage =
                   textAlign: 'left',
                 }}
               >
-                {item.icon}
+                {/* Исчерпанный провайдер: иконка и имя приглушены, под именем подпись —
+                    как в поповере (один источник useModelGroups) */}
+                {item.limited
+                  ? <span style={{ color: C.textMuted, display: 'flex', flexShrink: 0 }}>{item.icon}</span>
+                  : item.icon}
                 <span style={{ flex: 1, minWidth: 0 }}>
                   <span style={{
-                    display: 'block', fontSize: FS.md, fontWeight: 600, color: C.textHeading, fontFamily: FONT.sans,
+                    display: 'block', fontSize: FS.md, fontWeight: 600,
+                    color: item.limited ? C.textMuted : C.textHeading, fontFamily: FONT.sans,
                     overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                   }}>{item.label}</span>
+                  {item.limited && (
+                    <span style={{ display: 'block', fontSize: FS.xs, color: C.textMuted, marginTop: 1, lineHeight: 1.35, fontFamily: FONT.sans }}>
+                      Лимит исчерпан
+                    </span>
+                  )}
                   {item.description && (
                     <span style={{ display: 'block', fontSize: FS.xs, color: C.textMuted, marginTop: 1, lineHeight: 1.35, fontFamily: FONT.sans }}>
                       {item.description}

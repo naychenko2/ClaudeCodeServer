@@ -309,6 +309,65 @@ public class UsageControllerTests : IClassFixture<TestWebApplicationFactory>, IC
             .Which.GetProperty("utilization").GetDouble().Should().Be(0.9);
     }
 
+    // Пометка исчерпания провайдера живёт по TTL и гаснет САМА (пул удаляет её молча, версию не
+    // двигает; у ProviderHealthRegistry версии нет вовсе). Поэтому отпечаток кэша несёт хеш
+    // вычисленного блока providerLimits: истечение обязано пересобрать лёгкий ответ, иначе шапка
+    // чата до чужой инвалидации показывала бы «лимит исчерпан» у живого провайдера.
+    // Мутация «убрать Limits из отпечатка» → второй GET вернёт закэшированный блок с ключом.
+    [Fact]
+    public async Task GetUsage_ScopeLimits_ИстечениеПометкиУбираетПровайдераИзБлока()
+    {
+        var time = new MutableTime();
+        var health = new ProviderHealthRegistry(time);
+        using var host = _factory.WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureAppConfiguration((_, config) =>
+            {
+                config.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["LlmProviders:opencode-go:DisplayName"] = "OpenCode Go",
+                    ["LlmProviders:opencode-go:ApiKey"] = "k-main",
+                    ["LlmProviders:opencode-go:AnthropicBaseUrl"] = "https://api.example.com/anthropic",
+                    ["LlmProviders:opencode-go:Accounts:0:Id"] = "2",
+                    ["LlmProviders:opencode-go:Accounts:0:ApiKey"] = "k-second",
+                });
+            });
+            builder.ConfigureServices(services =>
+            {
+                // Часы реестра подменяем ДО первого разрешения: тест шагает TTL без sleep.
+                foreach (var d in services.Where(d => d.ServiceType == typeof(ProviderHealthRegistry)).ToList())
+                    services.Remove(d);
+                services.AddSingleton<ProviderHealthRegistry>(health);
+            });
+        });
+        health.MarkQuotaExhausted("opencode-go");
+        health.MarkQuotaExhausted("opencode-go#2");
+
+        var client = await AuthenticateAsync(host);
+        var first = await client.GetFromJsonAsync<JsonElement>("/api/usage?scope=limits");
+        var firstBlock = first.GetProperty("providerLimits");
+        firstBlock.TryGetProperty("opencode-go", out var row).Should().BeTrue(
+            "оба аккаунта на паузе usage_limit — провайдер в блоке");
+        row.GetProperty("resetsAt").GetString().Should().NotBeNullOrWhiteSpace();
+
+        // Часы уходят за часовой кулдаун квоты: пометки истекли, а версии снимков/пула — нет.
+        time.Advance(TimeSpan.FromMinutes(ProviderHealthRegistry.QuotaCooldownMinutes + 1));
+
+        var second = await client.GetFromJsonAsync<JsonElement>("/api/usage?scope=limits");
+        var secondBlock = second.GetProperty("providerLimits");
+        var stillThere = secondBlock.ValueKind == JsonValueKind.Object
+            && secondBlock.TryGetProperty("opencode-go", out _);
+        stillThere.Should().BeFalse("истечение пометки обязано сменить отпечаток кэша");
+    }
+
+    // Управляемые часы реестра пауз: старт — системный момент, дальше только Advance.
+    private sealed class MutableTime : TimeProvider
+    {
+        private DateTimeOffset _now = DateTimeOffset.UtcNow;
+        public void Advance(TimeSpan by) => _now += by;
+        public override DateTimeOffset GetUtcNow() => _now;
+    }
+
     // Инвариант «у scope=limits прогноза нет» (UsageController.cs:106: WindowPaces =
     // limits ? null : BuildWindowPaces(snaps)): лёгкий ответ шапки чата окон не несёт.
     // Полный GET отдаёт прогноз по ключам типов окон (five_hour/seven_day), лёгкий — null,

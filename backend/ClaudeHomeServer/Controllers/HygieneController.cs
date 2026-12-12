@@ -157,8 +157,10 @@ public class HygieneController(
                 i.ProjectId, i.OwnerId, i.RootPath, i.TreePath, i.Head, i.Action, i.Reason)).ToList();
         try
         {
+            // Ручная чистка НЕ уступает тяжёлым сборкам: человек нажал «Освободить» сам,
+            // непрерывные сборки не должны вечно обрывать проход (уступка — только у авто-проходов).
             var outcome = await executor.ExecuteAsync(candidates, options, cursor: null,
-                (c, token) => hygiene.RecheckCandidateAsync(c, token), ct);
+                (c, token) => hygiene.RecheckCandidateAsync(c, token), ct, yieldToHeavyBuilds: false);
             plans.MarkExecuted(plan.PlanId);
             // S14: ручная чистка попадает в «Историю» — запись trigger="manual" той же формы,
             // что у ночного прохода; сбой записи внутри сервиса ответ clean не меняет.

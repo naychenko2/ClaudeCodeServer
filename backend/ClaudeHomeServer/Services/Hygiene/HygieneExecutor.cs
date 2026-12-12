@@ -67,12 +67,18 @@ public sealed class HygieneExecutor(GitService git, ILogger<HygieneExecutor> log
     // WorktreeBuildWarmupTests), а бой передаёт глобальный гейт при подключении (после S2).
     internal BuildConcurrencyGate? Gate { get; set; }
 
+    // yieldToHeavyBuilds — уступать ли тяжёлым сборкам (BuildConcurrencyGate). Дефолт true:
+    // авто-проходы (ночь, диск, событийные, скоуп, daypass) уступают как раньше. Ручная
+    // чистка (POST /clean) передаёт false — человек нажал сам, непрерывные сборки не
+    // должны вечно обрывать его проход. Решение об уступке остаётся здесь (инвариант
+    // «удаляет только HygieneExecutor»): вызывающий лишь передаёт признак.
     public async Task<Outcome> ExecuteAsync(
         IReadOnlyList<HygieneCandidate> candidates,
         HygieneOptions options,
         HygieneCursor? cursor,
         Func<HygieneCandidate, CancellationToken, Task<string?>> recheck,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool yieldToHeavyBuilds = true)
     {
         // Гейт режима В ТОЧКЕ УДАЛЕНИЯ: S3/S4 по контракту зовут исполнитель напрямую, а боевой
         // конфиг по умолчанию DryRun — снос возможен только при Mode On. Инвариант «удаляет
@@ -119,7 +125,8 @@ public sealed class HygieneExecutor(GitService git, ILogger<HygieneExecutor> log
             // занят хотя бы слот), новый объект не начинаем. Проход прерывается с причиной, курсор
             // продолжит с этого объекта позже. Свой семафор не заводим — читаем единственный счётчик.
             // Гейт не задан (дефолт null) — уступки нет: так тесты не зависят от глобального Instance.
-            if (Gate is { } gate && gate.Available < gate.Limit)
+            // Признак выключен (ручная чистка) — уступки нет независимо от занятости слотов.
+            if (yieldToHeavyBuilds && Gate is { } gate && gate.Available < gate.Limit)
             {
                 aborted = "уступка тяжёлым сборкам (BuildConcurrencyGate)";
                 break;

@@ -179,14 +179,23 @@ public class UpstreamSelector(
         var p = providers.GetByKey(route.ProviderKey);
         if (!string.IsNullOrWhiteSpace(requested) && p is not null
             && string.Equals(providers.ResolveByModel(requested)?.Key, p.Key, StringComparison.OrdinalIgnoreCase))
-            return requested!;
+            return ApiModelId(requested);
         var main = string.IsNullOrWhiteSpace(route.Model) ? p?.Models.FirstOrDefault()?.Id ?? requested ?? "" : route.Model;
-        if (p is null || string.IsNullOrWhiteSpace(requested)) return main;
+        if (p is null || string.IsNullOrWhiteSpace(requested)) return ApiModelId(main);
         // Слоты — как в LlmProviderRegistry.BuildCliEnv для серверного хода.
         if (requested.Contains("haiku", StringComparison.OrdinalIgnoreCase))
-            return string.IsNullOrWhiteSpace(p.SmallModel) ? main : p.SmallModel;
+            return ApiModelId(string.IsNullOrWhiteSpace(p.SmallModel) ? main : p.SmallModel);
         if (requested.Contains("sonnet", StringComparison.OrdinalIgnoreCase))
-            return string.IsNullOrWhiteSpace(p.MediumModel) ? main : p.MediumModel;
-        return main;
+            return ApiModelId(string.IsNullOrWhiteSpace(p.MediumModel) ? main : p.MediumModel);
+        return ApiModelId(main);
     }
+
+    // id модели для тела запроса upstream: суффикс окна «[1m]» — конфигурационная запись Claude Code,
+    // CLI разбирает его сам и в запрос не отправляет. Шлюз собирает запрос мимо CLI, поэтому
+    // срезает суффикс сам — иначе upstream получает «MiniMax-M4[1m]» и отвечает 400 unknown model.
+    // Только для сторонних провайдеров: у подписки суффикс нужен CLI (ClaudeModelFamily.WindowSuffix).
+    private static string ApiModelId(string? model) =>
+        model is { Length: > 0 } && model.EndsWith(ClaudeModelFamily.WindowSuffix, StringComparison.OrdinalIgnoreCase)
+            ? model[..^ClaudeModelFamily.WindowSuffix.Length]
+            : model ?? "";
 }

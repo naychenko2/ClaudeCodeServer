@@ -60,9 +60,12 @@ const getCurrent = () => current;
 const getNull = () => null;
 
 // enabled=false — хук не подписывается и не ходит в сеть (чат стороннего провайдера).
-// useSyncExternalStore отдаёт последнее известное сразу, в том числе при повторной подписке
+// useSyncExternalStore отдаёт последнее известное сразу, в том числе при повторной подписке.
+// Третий аргумент — снимок для серверного рендера (renderToStaticMarkup в тестах и SSR):
+// без него React кидает «Missing getServerSnapshot»; на сервере данных всё равно нет
 export function useAccountUsage(enabled: boolean): UsageResponse | null {
-  return useSyncExternalStore(enabled ? subscribe : noopSubscribe, enabled ? getCurrent : getNull);
+  return useSyncExternalStore(enabled ? subscribe : noopSubscribe, enabled ? getCurrent : getNull,
+    enabled ? getCurrent : getNull);
 }
 
 // Снимки аккаунта, который обслуживает чат. С пулом подписок — строго свой аккаунт:

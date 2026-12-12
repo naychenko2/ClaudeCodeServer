@@ -639,6 +639,67 @@ public class HygieneService(
             : candidates;
     }
 
+    // Быстрый ручной план (дефект «Почистить не даёт отклика»): кандидаты берутся из готового
+    // снимка инвентаря (data/hygiene/inventory.json, обновляется сканами), а НЕ повторным
+    // полным обходом всех проектов (CollectCoreAsync на парке ~2000 объектов шёл десятками
+    // секунд — человек не видел ни загрузки, ни диалога). Решения снимка — утверждения на
+    // момент скана: тяжёлую перепроверку гейтов (процессы, держатели, влитость, чистота,
+    // ignored) оставляет clean — RecheckCandidateAsync перепроверяет каждый объект свежо
+    // перед сносом. Проекты, исчезнувшие со скана, и не-серверные (G10) исключаются:
+    // кандидат без OwnerId/RootPath не строится. projectIds — сужение ПОВЕРХ белого списка
+    // OnlyProjects (те же семантика и порядок, что у CollectCandidatesAsync): белый список
+    // сверяется с ТЕКУЩИМ конфигом — снимок мог быть собран до его изменения.
+    public IReadOnlyList<HygieneCandidate> CandidatesFromSnapshot(
+        InventorySnapshot snapshot, HygieneOptions options, IReadOnlyList<string>? projectIds)
+    {
+        var byId = new Dictionary<string, Project>(StringComparer.Ordinal);
+        foreach (var p in ProjectsProvider?.Invoke() ?? projects.GetAll()) byId[p.Id] = p;
+        var idSet = projectIds is { Count: > 0 } ids ? ids.ToHashSet(StringComparer.Ordinal) : null;
+        var result = new List<HygieneCandidate>();
+        foreach (var pe in snapshot.Projects)
+        {
+            // Проект с ошибкой скана: решений по деревьям в снимке нет (Trees пуст)
+            if (pe.Error is not null) continue;
+            // Проект исчез со скана (удалён/переехал) — RootPath/OwnerId неизвестны
+            if (!byId.TryGetValue(pe.ProjectId, out var project)) continue;
+            if (!ProjectCapabilities.FilesOnServer(project) || string.IsNullOrEmpty(project.RootPath)) continue;
+            if (options.OnlyProjects is { Count: > 0 } only
+                && !only.Contains(project.Id, StringComparer.Ordinal)) continue;
+            if (idSet is not null && !idSet.Contains(project.Id)) continue;
+            foreach (var t in pe.Trees)
+            {
+                if (!Enum.TryParse<HygieneAction>(t.Decision, out var action)
+                    || action is not (HygieneAction.RemoveWorktree or HygieneAction.CleanArtifacts)) continue;
+                // Конфиг-гейт (ревью 05541a60 major 1): решение снимка принято на момент скана.
+                // Если текущий конфиг выключил снос влитых, RemoveWorktree снимка не действует —
+                // понижение тем же контрактом, что HygienePlanner.Decide(removeMerged:false).
+                // Снимок не несёт признак артефактов, поэтому допустимое действие —
+                // CleanArtifacts: дерево без артефактов для clean — no-op (исполнитель снимает
+                // только воспроизводимые артефакты), понижение никогда не удаляет.
+                var reason = t.Reason;
+                if (action == HygieneAction.RemoveWorktree && !options.RemoveMergedWorktrees)
+                {
+                    action = HygieneAction.CleanArtifacts;
+                    reason = "снос влитых выключен конфигом (RemoveMergedWorktrees=false)";
+                }
+                result.Add(new HygieneCandidate(project.Id, project.OwnerId, project.RootPath,
+                    t.Path, t.Head, action, reason));
+            }
+        }
+        return result;
+    }
+
+    // Потолок свежести снимка (ревью 05541a60 major 2): решения снимка и HEAD замерли на
+    // момент скана, гейт простоя по снимку не пересчитывается. Ночной снимок мог отметить
+    // дерево влитым/чистым, днём в него закоммитили невлитое — план по протухшему снимку
+    // привёл бы к сносу. Снимок старше порога план не строит: откат к полному сбору
+    // (source=collect в HygieneController.Plan). Порог 12 ч: скан идёт ночью и по кнопке,
+    // так что для живого парка снимок свеж; протухший — уже не про текущее состояние дисков.
+    public static readonly TimeSpan SnapshotMaxAge = TimeSpan.FromHours(12);
+
+    public static bool IsSnapshotFresh(InventorySnapshot snapshot, DateTime nowUtc) =>
+        nowUtc - snapshot.ScannedAt <= SnapshotMaxAge;
+
     // Охват ручного плана (хвост R-S17-д, п.1): что именно покрывает план.
     // «all» — весь парк (OnlyProjects пуст): панель требует явного подтверждения
     // перед чисткой; «whitelist» — белый список конфига; «selected» — сужение
@@ -719,7 +780,8 @@ public class HygieneService(
     }
 
     // Перепроверка гейтов перед удалением: с момента планирования дерево могло занять,
-    // привязать чат/задачу, погрязнуть, перестать быть влитым или обрасти ignored-файлами.
+    // привязать чат/задачу, погрязнуть, перестать быть влитым, сдвинуть HEAD или обрасти
+    // ignored-файлами.
     // Кончик ветки берётся
     // лениво: нет в словаре — считается свежо (ночному проходу словарь уже заполнен при
     // сборе, ручному clean из REST факты считаются на каждый объект).
@@ -730,6 +792,27 @@ public class HygieneService(
         if (probe.IsBusy(c.TreePath)) return "занят процессом";
         if (claims.ReasonFor(c.ProjectId, c.TreePath) is { } claim) return claim;
         if (c.Action != HygieneAction.RemoveWorktree) return null;
+
+        // Идентичность дерева (дельта fd321d19, major): решение принималось по c.Head из
+        // снимка/сбора, а в дерево после планирования мог закоммитить не-влитый коммит Y —
+        // влитость и чистота старого X ничего не говорят про Y. Текущий HEAD сверяется по
+        // СВЕЖЕМУ списку worktree: коммит не инвалидирует кэш списка (WorktreeCacheTtl в
+        // GitService), кэшированный HEAD — не свежая сверка. При расхождении снос
+        // запрещён: дерево сдвинулось — решение устарело.
+        IReadOnlyList<GitWorktreeInfo> trees;
+        try
+        {
+            trees = await git.WorktreeListAsync(c.OwnerId, c.RootPath, ct);
+        }
+        catch (GitCommandException)
+        {
+            return "HEAD не сверен"; // fail-closed: не подтвердили идентичность — не сносим
+        }
+        var wanted = PathNormalizer.NormalizePath(c.TreePath);
+        var info = trees.FirstOrDefault(w => PathNormalizer.NormalizePath(w.Path) == wanted);
+        if (info is null) return "нет в списке worktree";
+        if (!string.Equals(info.Head, c.Head, StringComparison.OrdinalIgnoreCase))
+            return "дерево сдвинулось";
 
         if (!branchTips.TryGetValue(c.ProjectId, out var tip))
             tip = await ResolveBranchTipForProjectAsync(c.ProjectId, ct);

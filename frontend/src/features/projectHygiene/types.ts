@@ -116,18 +116,26 @@ export interface HygienePlanScope {
   projects: number;
 }
 
-// План чистки: planId живёт час (старше — 409 plan_stale на clean)
+// План чистки: planId живёт час (старше — 409 plan_stale на clean).
+// source/scannedAt (дефект «Почистить не даёт отклика»): 'snapshot' — план построен
+// по снимку инвентаря (быстрый путь), 'collect' — полный обход проектов (снимка
+// ещё нет); scannedAt — возраст снимка. Поля опциональны: бэк до этой доработки
+// их не отдавал.
 export interface HygienePlan {
   planId: string;
   createdAt: string;
   scope?: HygienePlanScope | null;
   items: HygienePlanItem[];
+  source?: string;
+  scannedAt?: string | null;
 }
 
-// Итог исполнения плана (POST /clean): удалённые пути, пропуски с причинами,
-// прерывание, освобождённые байты
+// Итог исполнения плана (POST /clean): удалённые пути, очищенные артефакты
+// (дерево живо), пропуски с причинами, прерывание, освобождённые байты.
+// cleaned — опционально: бэк его отдаёт, тип дополнен зеркально.
 export interface HygieneCleanResult {
   removed: string[];
+  cleaned?: string[];
   skipped: { path: string; reason: string }[];
   aborted: string | null;
   freedBytes: number;

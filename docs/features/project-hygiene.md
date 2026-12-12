@@ -179,8 +179,16 @@ remove` уносит их молча. Гейт блокирует только �
   (S12): `configMode`, `modeSource` (`config|panel|disabled`), `pauseSource`
   (`config|panel|null`), `settingsUpdatedAt`, `settingsUpdatedBy`.
 - `POST /scan` — ручной скан инвентаря (ничего не удаляет).
-- `POST /plan` — ручной план: те же кандидаты, что у ночного прохода; опциональное
-  сужение `projectIds`. Ничего не удаляет.
+- `POST /plan` — ручной план; опциональное сужение `projectIds` (поверх белого
+  списка `OnlyProjects` конфига). Ничего не удаляет. Кандидаты берутся из
+  последнего снимка инвентаря (`data/hygiene/inventory.json`): ответ несёт
+  `source` (`snapshot` — по снимку; `collect` — полный обход проектов) и
+  `scannedAt` (возраст снимка). Откат к полному сбору: снимка нет либо он
+  старше `HygieneService.SnapshotMaxAge` (12 ч — решения и HEAD снимка
+  заморожены на момент скана). Решения снимка — утверждения на момент скана:
+  на `clean` каждый объект перепроверяется свежо (`RecheckCandidateAsync`),
+  а конфиг-гейт `RemoveMergedWorktrees` применяется и к решениям снимка
+  (выключенный снос влитых понижает `RemoveWorktree` до `CleanArtifacts`).
 - `POST /clean` — исполнение плана: единственный удаляющий вызов, через
   `HygieneExecutor` (`RecheckCandidateAsync` — факты в момент вызова). Отказы:
   `mode_not_on`, `paused`, `plan_not_found`, `plan_stale` (>1 ч), `plan_used`

@@ -587,7 +587,30 @@ public class TeamWaveService
         var created = new List<TaskItem>();
         foreach (var subtask in subtasks)
         {
-            var task = _tasks.Create(session.ProjectId, ownerId, new CreateTaskRequest(
+            // R-SA1 (M2): дедуп по идентичности «план+шаг» (FeatureId, StepRef = id
+            // под-задачи плана), НЕ по названию. Ссылка на созданную задачу (subtask.TaskId)
+            // живёт в памяти карточки и сохраняется на диск ОДНИМ махом после цикла —
+            // обрыв между Create и этим сохранением (падение процесса, исключение рассылки)
+            // оставляет задачи в сторе без ссылок, и повторный SelectWave берёт их как
+            // pending снова. Дедуп склеивает под-задачу с уже созданной задачей вместо
+            // дубля. Легаси-штаб (FeatureId null): step-задачи без StepRef — дедуп не нужен.
+            var task = team.FeatureId is { } dedupFeatureId
+                ? _tasks.FindStepTaskByRef(dedupFeatureId, subtask.Id)
+                : null;
+            if (task is not null)
+            {
+                // Найденная задача — продукт прерванной раздачи этого же плана: склейка без
+                // создания и без повторной рассылки «created» (она уже была при первом проходе).
+                _run.WithTeamState(session.Id, _ =>
+                {
+                    subtask.TaskId = task.Id;
+                    subtask.Attempts = 1;
+                    return true;
+                });
+                created.Add(task);
+                continue;
+            }
+            task = _tasks.Create(session.ProjectId, ownerId, new CreateTaskRequest(
                 Title: subtask.Title,
                 Description: TeamImplementPrompts.SubtaskDescription(plan, subtask,
                     session.WorktreePath, session.WorktreeBranch),
@@ -1021,6 +1044,9 @@ public class TeamWaveService
         }
         return new TeamImplementPlan
         {
+            // R-SA1 (M3): связь «карточка → plan-задача» — хаб «Запустить» адресует
+            // plan-задачу НАЖАТОЙ карточки по ней, а не первой plan-задаче фичи.
+            SourceTaskId = task.Id,
             Request = string.IsNullOrWhiteSpace(task.Description) ? task.Title : task.Description.Trim(),
             Summary = task.Title,
             Subtasks = subtasks,

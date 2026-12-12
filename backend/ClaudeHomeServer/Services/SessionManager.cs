@@ -2743,13 +2743,14 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     bool ITeamRunState.RollbackTeamPlanningClaim(string sessionId) =>
         _teamRunState.RollbackTeamPlanningClaim(sessionId);
 
-    // SA1: резерв «раздача волны версии N начата» — делегирование тому же SessionStore
-    // (ключ чат+версия; образцы — клейма тишины и входа в планирование выше).
-    bool ITeamRunState.TryClaimTeamWave(string sessionId, int version) =>
-        _teamRunState.TryClaimTeamWave(sessionId, version);
+    // SA1: резерв «раздача волны карточки {planId} версии N начата» — делегирование тому же
+    // SessionStore (ключ карточка+версия, R-SA1 B1; образцы — клейма тишины и входа в
+    // планирование выше).
+    bool ITeamRunState.TryClaimTeamWave(string sessionId, string planId, int version) =>
+        _teamRunState.TryClaimTeamWave(sessionId, planId, version);
 
-    bool ITeamRunState.RollbackTeamWaveClaim(string sessionId, int version) =>
-        _teamRunState.RollbackTeamWaveClaim(sessionId, version);
+    bool ITeamRunState.RollbackTeamWaveClaim(string sessionId, string planId, int version) =>
+        _teamRunState.RollbackTeamWaveClaim(sessionId, planId, version);
 
     bool ITeamNotifier.IsSessionBusy(string sessionId)
     {

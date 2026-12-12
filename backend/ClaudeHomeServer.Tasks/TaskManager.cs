@@ -1089,6 +1089,19 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             && t.Verification?.Verdict != TaskVerdicts.Withdrawn
             && t.Description?.Contains(PlanTaskMarkerPrefix, StringComparison.Ordinal) == true);
 
+    // R-SA1 (M2): step-задача волны по идентичности «план+шаг» — пара (FeatureId, StepRef).
+    // StepRef = id под-задачи плана: стабилен и уникален между перепланированиями (на нём
+    // склеивается доработка со своим шагом, см. TeamWaveService, создание step-задач),
+    // поэтому внутри фичи пара однозначно опознаёт ОДНУ step-задачу. Нужна для
+    // дедупликации повторной раздачи волны: обрыв между Create задачи и сохранением
+    // ссылки на под-задачу в карточке не должен порождать дубль при повторе.
+    // Снятые (withdrawn) задачи не кандидаты на склейку — повтор создаст новую.
+    public TaskItem? FindStepTaskByRef(string featureId, string stepRef) =>
+        _tasks.Values.FirstOrDefault(t => t.FeatureId == featureId
+            && t.Role == TaskRoles.Step
+            && t.StepRef == stepRef
+            && t.Verification?.Verdict != TaskVerdicts.Withdrawn);
+
     // ─── Маршрут процесса фичи (разрез workflow §1, §3, §4) ──────────────────────────
     // Замок маршрута: чтение epic.Workflow в Create и запись в ConfirmWorkflow/SetWorkflowProposal —
     // секции под одним листовым замком, шаг видит либо старый, либо новый маршрут целиком.

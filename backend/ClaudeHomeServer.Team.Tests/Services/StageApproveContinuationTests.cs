@@ -131,10 +131,11 @@ public class StageApproveContinuationTests : IDisposable
     // Arrangement: штаб режима task → plan-задача → Done (pending-решение) → адаптер
     // опубликовал карточку v1. Возвращает версию решения (ResultVersion plan-задачи).
     private async Task<(Session Session, TaskItem Epic, TaskItem PlanTask, int Version, string CardId)>
-        PublishedPlanAsync(string name)
+        PublishedPlanAsync(string name, params PlannedStep[] steps)
     {
         var (session, epic, _) = await MakeTaskModeStabAsync(name);
-        var planTask = MakePlanTask(session, epic, Step("S1", "Шаг", "back"));
+        var planTask = MakePlanTask(session, epic,
+            steps.Length > 0 ? steps : [Step("S1", "Шаг", "back")]);
         _tasks.Update(planTask.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
         await _fx.Sut.OnTeamTaskDoneAsync(_tasks.GetById(planTask.Id)!);
 
@@ -183,11 +184,17 @@ public class StageApproveContinuationTests : IDisposable
     }
 
     // Подмена WaveStarter счётчиком (образец — SessionManagerTeamLoopTests:1605-1671).
+    // R-SA1 M1: стаб возвращает ФАКТИЧЕСКИ созданные задачи волны — пустой список
+    // означал бы «волна ничего не раздала», и продолжение отвечает не started.
+    private static TaskItem StubWaveTask() => new() { Title = "Стаб-задача волны" };
+
+    private static IReadOnlyList<TaskItem> StubWaveCreated() => [StubWaveTask()];
+
     private void InstallCountingWaveStarter() =>
         _sessions.TeamHandlers.WaveStarter = (_, _, _) =>
         {
             Interlocked.Increment(ref _waveCalls);
-            return Task.CompletedTask;
+            return Task.FromResult(StubWaveCreated());
         };
 
     // === c1: REST-дверь approved (Applied) — одна раздача, continuation=started ===
@@ -230,7 +237,8 @@ public class StageApproveContinuationTests : IDisposable
     {
         var (session, _, planTask, version, cardId) = await PublishedPlanAsync("race-hub-first");
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<IReadOnlyList<TaskItem>>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
         _sessions.TeamHandlers.WaveStarter = (_, _, _) =>
         {
             var call = Interlocked.Increment(ref _waveCalls);
@@ -239,7 +247,7 @@ public class StageApproveContinuationTests : IDisposable
                 entered.TrySetResult();
                 return release.Task;
             }
-            return Task.CompletedTask;
+            return Task.FromResult(StubWaveCreated());
         };
 
         var hub = _sessions.RespondTeamPlanAsync(session.Id, cardId,
@@ -259,7 +267,7 @@ public class StageApproveContinuationTests : IDisposable
         }
         finally
         {
-            release.SetResult();
+            release.SetResult(StubWaveCreated());
         }
         await hub;
         _waveCalls.Should().Be(1, "волна версии N раздана не больше одного раза");
@@ -275,7 +283,8 @@ public class StageApproveContinuationTests : IDisposable
     {
         var (session, _, planTask, version, cardId) = await PublishedPlanAsync("race-rest-first");
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<IReadOnlyList<TaskItem>>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
         _sessions.TeamHandlers.WaveStarter = (_, _, _) =>
         {
             Interlocked.Increment(ref _waveCalls);
@@ -298,7 +307,7 @@ public class StageApproveContinuationTests : IDisposable
         }
         finally
         {
-            release.SetResult();
+            release.SetResult(StubWaveCreated());
         }
         var (outcome, continuation, _) = ReadDecision(await rest);
         outcome.Should().Be("applied");
@@ -320,7 +329,7 @@ public class StageApproveContinuationTests : IDisposable
             var call = Interlocked.Increment(ref _waveCalls);
             if (call == 1) throw new InvalidOperationException("сбой раздачи волны (модельный)");
             Interlocked.Increment(ref dispatched);
-            return Task.CompletedTask;
+            return Task.FromResult(StubWaveCreated());
         };
 
         var resp = await BuildController(UserId).DecideStage(planTask.Id,
@@ -436,6 +445,308 @@ public class StageApproveContinuationTests : IDisposable
         cont.Outcome.Should().Be("none");
         cont.Reason.Should().Be("no_staff");
         _waveCalls.Should().Be(0);
+    }
+
+    // === R-SA1 B1/c1: два РАЗНЫХ плана v1 подряд в одном штабе — каждый раздаётся ===
+    //
+    // Итерация 1: план-задача A → карточка v1 → согласование → раздача (claim держится
+    // после успеха). Новая вводная (M6-сброс) → план-задача B → карточка v1 (НОВЫЙ plan.Id).
+    // Ключ claim'а — карточка+версия (R-SA1 B1): план v1 второй итерации получает started,
+    // а не вечный already. Повтор той же версии той же карточки (Unchanged) — уже already,
+    // раздача не дублируется. Мутация «ключ снова чат+версия» → красный: вторая итерация
+    //упирается в резерв первой (already, счётчик раздач 1).
+    [Fact]
+    public async Task DvaRaznyhPlanaOdnoyVersioni_KazhdyyRozdanyaOdinRaz()
+    {
+        var (session, epic, planTaskA, versionA, cardA) = await PublishedPlanAsync("b1-two-plans");
+        InstallCountingWaveStarter();
+
+        var resp1 = await BuildController(UserId).DecideStage(planTaskA.Id,
+            new TasksController.StageDecisionRequest(versionA, "approved", null));
+        ReadDecision(resp1).Continuation.Should().Be("started", "arrange: итерация 1 раздана");
+        _waveCalls.Should().Be(1);
+
+        // Новая вводная в тот же чат (M6): состояние плана итерации обнуляется —
+        // адаптер публикует карточку v1 НОВОЙ план-задачи.
+        ((ITeamRunState)_sessions).WithTeamState(session.Id, t =>
+        {
+            t.PlanVersion = 0;
+            t.ApprovedPlanVersion = 0;
+            return true;
+        });
+        var planTaskB = MakePlanTask(session, epic, Step("S1", "Шаг итерации 2", "back"));
+        _tasks.Update(planTaskB.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        await _fx.Sut.OnTeamTaskDoneAsync(_tasks.GetById(planTaskB.Id)!);
+        var cardB = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+        cardB.PlanId.Should().NotBe(cardA, "arrange: новая итерация — новая карточка (новый plan.Id)");
+        var taskB = _tasks.GetById(planTaskB.Id)!;
+        taskB.ResultVersion!.Value.Should().Be(cardB.Plan.Version,
+            "arrange: версия решения plan-задачи == версия карточки");
+
+        var resp2 = await BuildController(UserId).DecideStage(planTaskB.Id,
+            new TasksController.StageDecisionRequest(taskB.ResultVersion.Value, "approved", null));
+        var second = ReadDecision(resp2);
+        second.Outcome.Should().Be("applied");
+        second.Continuation.Should().Be("started",
+            "план v1 НОВОЙ карточки не конфликтует с резервом прежней (ключ — карточка+версия)");
+        _waveCalls.Should().Be(2, "каждый план раздаётся ровно один раз");
+
+        // Повтор той же версии той же карточки (Unchanged) — уже занят: claim держится.
+        var resp3 = await BuildController(UserId).DecideStage(planTaskB.Id,
+            new TasksController.StageDecisionRequest(taskB.ResultVersion.Value, "approved", null));
+        var third = ReadDecision(resp3);
+        third.Outcome.Should().Be("unchanged");
+        third.Continuation.Should().Be("already", "повтор той же версии той же карточки");
+        _waveCalls.Should().Be(2, "повтор вторую волну не поднимает");
+    }
+
+    // === R-SA1 M1/c2: пустая волна — НЕ started ===
+    //
+    // Волна вернула пустой список (нечего раздавать / гард придержал) — continuation не
+    // «started»; claim снят, повтор дожимает (снова пустая раздача, не дубль).
+    [Fact]
+    public async Task PustayaVolna_NeStarted()
+    {
+        var (session, _, planTask, version, _) = await PublishedPlanAsync("m1-empty");
+        _sessions.TeamHandlers.WaveStarter = (_, _, _) =>
+        {
+            Interlocked.Increment(ref _waveCalls);
+            return Task.FromResult<IReadOnlyList<TaskItem>>([]);
+        };
+
+        var resp = await BuildController(UserId).DecideStage(planTask.Id,
+            new TasksController.StageDecisionRequest(version, "approved", null));
+        var (outcome, continuation, _) = ReadDecision(resp);
+        outcome.Should().Be("applied");
+        continuation.Should().NotBe("started", "волна ничего не создала — started недопустим");
+        continuation.Should().Be("refused");
+        _waveCalls.Should().Be(1);
+
+        // Повтор (Unchanged): claim снят в finally — раздача зовётся снова (пустая).
+        var resp2 = await BuildController(UserId).DecideStage(planTask.Id,
+            new TasksController.StageDecisionRequest(version, "approved", null));
+        ReadDecision(resp2).Continuation.Should().NotBe("started");
+        _waveCalls.Should().Be(2, "claim снят — повтор разрешён");
+    }
+
+    // === R-SA1 M1/c2: повтор уже разданной версии после пересоздания рантайма ===
+    //
+    // Сценарий ревью: рестарт процесса — claim (рантайм-метка) lost, повторный Unchanged
+    // по уже разданной vN зовёт волну; все под-задачи имеют TaskId — волна не создаёт
+    // ничего. НАСТОЯЩАЯ раздача (без стаба): started только когда задачи фактические.
+    [Fact]
+    public async Task PovtorRazdannoyPosleRestarta_NeStarted()
+    {
+        var (session, epic, planTask, version, cardId) = await PublishedPlanAsync("m1-restart");
+        // Настоящая раздача: WaveStarter повешен конструктором TeamWaveService (фикстура).
+
+        var resp = await BuildController(UserId).DecideStage(planTask.Id,
+            new TasksController.StageDecisionRequest(version, "approved", null));
+        ReadDecision(resp).Continuation.Should().Be("started", "arrange: реальная раздача");
+        var stepTasks = () => _tasks.GetBySourceSession(session.Id)
+            .Where(t => t.Role == TaskRoles.Step && t.FeatureId == epic.Id).ToList();
+        stepTasks().Should().NotBeEmpty("arrange: волна создала step-задачу");
+        var afterFirst = stepTasks().Count;
+
+        // «Рестарт»: метка claim жила в памяти процесса — пересоздание рантайма её теряет.
+        // Снимаем через тот же шов, что и finally.
+        ((ITeamRunState)_sessions).RollbackTeamWaveClaim(session.Id, cardId, version);
+
+        var resp2 = await BuildController(UserId).DecideStage(planTask.Id,
+            new TasksController.StageDecisionRequest(version, "approved", null));
+        var second = ReadDecision(resp2);
+        second.Outcome.Should().Be("unchanged");
+        second.Continuation.Should().NotBe("started",
+            "версия уже роздана: волна вернула пусто — started недопустим");
+        stepTasks().Should().HaveCount(afterFirst, "повтор не плодит step-задачи");
+    }
+
+    // === R-SA1 M2/c3: обрыв между созданием задачи и сохранением карточки ===
+    //
+    // Детерминированный обрыв внутри цикла раздачи (рассылка второго step-задач
+    // бросает): задачи S1/S2 в сторе, карточка НЕ сохранена (ссылки — только память).
+    // Повтор (Unchanged) дедуплицирует по идентичности «план+шаг» (FeatureId, StepRef):
+    // S1/S2 склеиваются, S3 создаётся — ровно по одному экземпляру каждого шага.
+    // Мутация «дедуп убран» → красный: повтор создаёт 5 задач (две — дубли).
+    [Fact]
+    public async Task ChastichnyyObriv_PovtorBezDubley()
+    {
+        var (session, epic, planTask, version, _) = await PublishedPlanAsync("m2-partial",
+            Step("S1", "Шаг 1", "back"), Step("S2", "Шаг 2", "back"), Step("S3", "Шаг 3", "back"));
+        var breaking = new BreakingBroadcastBroadcaster(_fx.Broadcaster);
+        // Обрыв ставим на первую доставку S2. Счётчик шагает на КАЖДУЮ доставку:
+        // ToTaskBoard шлёт вдвойне — группе проекта И владельцу (ISessionBroadcaster.cs:151,154),
+        // поэтому одна рассылка «created» — два счёта. Порядок доставок: 1-2 — артефакт
+        // плана (проект+владелец), 3-4 — step-задача S1, 5 — S2 (здесь обрыв).
+        // В сторе на обрыв: S1+S2, карточка не сохранена (ссылки — только память).
+        breaking.ThrowOnCreatedNumber = 5;
+        var sut2 = new ClaudeHomeServer.Services.Team.TeamWaveService(_sessions, _tasks, _projects,
+            breaking, NullLogger<ClaudeHomeServer.Services.Team.TeamWaveService>.Instance, _personas);
+
+        var resp = await BuildController(UserId).DecideStage(planTask.Id,
+            new TasksController.StageDecisionRequest(version, "approved", null));
+        var (_, continuation, _) = ReadDecision(resp);
+        continuation.Should().Be("refused", "обрыв раздачи — отказ, не 500");
+        var stepTasks = () => _tasks.GetBySourceSession(session.Id)
+            .Where(t => t.Role == TaskRoles.Step && t.FeatureId == epic.Id).ToList();
+        stepTasks().Should().HaveCount(2, "обрыв на доставке S2: две задачи созданы, карточка не сохранена");
+
+        // Повтор (Unchanged): дедуп склеивает S1/S2 и создаёт S3.
+        var resp2 = await BuildController(UserId).DecideStage(planTask.Id,
+            new TasksController.StageDecisionRequest(version, "approved", null));
+        var second = ReadDecision(resp2);
+        second.Outcome.Should().Be("unchanged");
+        second.Continuation.Should().Be("started", "повтор дожимает раздачу");
+        var after = stepTasks();
+        after.Should().HaveCount(3, "повтор не дублирует step-задачи: S1/S2 склеены, S3 создан");
+        after.Select(t => t.StepRef).Should().BeEquivalentTo(["S1", "S2", "S3"],
+            "по одному экземпляру каждого шага плана");
+    }
+
+    // === R-SA1 M3/c4: хаб адресует plan-задачу НАЖАТОЙ карточки ===
+    //
+    // В фиче осталась approved plan-задача прошлой итерации (не снята) и текущая pending.
+    // Хаб «Запустить» по карточке второй итерации пишет решение ТЕКУЩЕЙ plan-задаче
+    // (связь plan.SourceTaskId), а не первой plan-задаче фичи.
+    [Fact]
+    public async Task StarayaPlanZadacha_HabPishetReshenieTeuscheyKarte()
+    {
+        var (session, epic, planTaskA, versionA, cardA) = await PublishedPlanAsync("m3-old-task");
+        InstallCountingWaveStarter();
+
+        // Итерация 1: «Запустить» по карточке A — решение уходит plan-задаче A.
+        await _sessions.RespondTeamPlanAsync(session.Id, cardA,
+            TeamPlanDecision.Run, userId: UserId);
+        _tasks.GetById(planTaskA.Id)!.StageDecision!.State.Should().Be(StageDecisionStates.Approved,
+            "arrange: итерация 1 решена по plan-задаче A");
+        var aDecisionVersion = _tasks.GetById(planTaskA.Id)!.StageDecision!.Version;
+
+        // Итерация 2: сброс состояния (M6) → plan-задача B → карточка v1 (новый plan.Id).
+        // Plan-задача A НЕ снята — именно сценарий ревью.
+        ((ITeamRunState)_sessions).WithTeamState(session.Id, t =>
+        {
+            t.PlanVersion = 0;
+            t.ApprovedPlanVersion = 0;
+            return true;
+        });
+        var planTaskB = MakePlanTask(session, epic, Step("S1", "Шаг итерации 2", "back"));
+        _tasks.Update(planTaskB.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        await _fx.Sut.OnTeamTaskDoneAsync(_tasks.GetById(planTaskB.Id)!);
+        var cardB = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+
+        await _sessions.RespondTeamPlanAsync(session.Id, cardB.PlanId,
+            TeamPlanDecision.Run, userId: UserId);
+
+        var taskB = _tasks.GetById(planTaskB.Id)!;
+        taskB.StageDecision!.State.Should().Be(StageDecisionStates.Approved,
+            "решение текущей карточки записано ЕЁ plan-задаче (связь SourceTaskId)");
+        var taskA = _tasks.GetById(planTaskA.Id)!;
+        taskA.StageDecision!.State.Should().Be(StageDecisionStates.Approved);
+        taskA.StageDecision!.Version.Should().Be(aDecisionVersion,
+            "решение plan-задачи прошлой итерации не перезаписано");
+        _waveCalls.Should().Be(2, "волна второй итерации роздана");
+    }
+
+    // === R-SA1 M3/c4: несовпавшая версия — ни решения, ни бюджета, ни раздачи ===
+    [Fact]
+    public async Task NesovpavshayaVersiya_NichegoNeMenyaet()
+    {
+        var (session, _, planTask, version, _) = await PublishedPlanAsync("m3-version");
+        InstallCountingWaveStarter();
+        var team = _sessions.GetById(session.Id)!.TeamImplement!;
+        var budgetBefore = (team.Budget.MaxTasks, team.Budget.MaxWaves, team.Budget.MaxRuns,
+            team.ApprovedPlanVersion);
+
+        var cont = await _sessions.ContinueAfterPlanApprovedAsync(
+            session.Id, planTask.Id, version + 1, UserId);
+        cont.Outcome.Should().Be("refused");
+        cont.Reason.Should().Be("failed", "версия вызова не равна версии карточки");
+        _tasks.GetById(planTask.Id)!.StageDecision!.State.Should().Be(StageDecisionStates.Pending,
+            "решение не записано");
+        var teamAfter = _sessions.GetById(session.Id)!.TeamImplement!;
+        (teamAfter.Budget.MaxTasks, teamAfter.Budget.MaxWaves, teamAfter.Budget.MaxRuns,
+            teamAfter.ApprovedPlanVersion).Should().Be(budgetBefore,
+            "бюджет и подтверждение не тронуты");
+        _waveCalls.Should().Be(0);
+    }
+
+    // === R-SA1 M3/c4: plan-задача ЧУЖОЙ карточки — none/not_plan ===
+    //
+    // Карточка связана со своей plan-задачей (SourceTaskId); вызов продолжения по
+    // ДРУГОЙ plan-задаче фичи (с маркером адаптера, но чужой карточке) отклоняется
+    // без раздачи и без записи решения.
+    [Fact]
+    public async Task ChuzhayaPlanZadacha_ContinuationNoneNotPlan()
+    {
+        var (session, epic, planTask, version, _) = await PublishedPlanAsync("m3-owner-card");
+        InstallCountingWaveStarter();
+        var other = MakePlanTask(session, epic, Step("S9", "План другой карточки", "back"));
+        _tasks.Update(other.Id, new UpdateTaskRequest(Description:
+            "вводная\n\n" + TaskManager.PlanTaskMarker(other.Id)));
+
+        var cont = await _sessions.ContinueAfterPlanApprovedAsync(
+            session.Id, other.Id, 1, UserId);
+        cont.Outcome.Should().Be("none");
+        cont.Reason.Should().Be("not_plan", "задача не привязана к нажатой карточке");
+        _waveCalls.Should().Be(0);
+        _tasks.GetById(other.Id)!.StageDecision.Should().BeNull("решение чужой задачи не записано");
+    }
+
+    // === c5: wire-контракт продолжения не содержит route_gate ===
+    //
+    // Решение постановщика по R-SA1: не обещаем причину, которую ответ согласования
+    // не наблюдает. Штатный отказ на карточке step-задачи (гейт ЗАПУСКА маршрута)
+    // остаётся: FeatureRouteLaunchRefusal в TaskManager на месте.
+    [Fact]
+    public void KontraktProdolgeniya_BezRouteGate()
+    {
+        var reasons = typeof(PlanContinuationReasons)
+            .GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+            .Select(f => f.GetRawConstantValue() as string)
+            .ToList();
+        reasons.Should().NotContain("route_gate",
+            "причина отказа маршрута не наблюдается ответом согласования (R-SA1)");
+        typeof(TaskManager).GetMethod("FeatureRouteLaunchRefusal").Should().NotBeNull(
+            "штатный отказ на карточке step-задачи сохраняется");
+    }
+
+    // Вещатель, бросвающий на N-ной рассылке TaskChangedMessage("created") —
+    // детерминированный обрыв внутри цикла раздачи волны (R-SA1 M2). Обрыв ОДИНРАЗОВЫЙ:
+    // после броска флаг disarm'нут, повтор проходит. Остальные рассылки — делегат
+    // настоящему тестовому вещателю фикстуры (Sent<T>() работает как прежде).
+    private sealed class BreakingBroadcastBroadcaster : ISessionBroadcaster
+    {
+        private readonly TestSessionBroadcaster _inner;
+
+        public BreakingBroadcastBroadcaster(TestSessionBroadcaster inner) => _inner = inner;
+
+        // Бросать на этой по счёту ДОСТАВКЕ «created» (1 — первая; ToTaskBoard шлёт
+        // вдвойне: группе проекта и владельцу — см. комментарий в тесте). 0 — не бросать.
+        public int ThrowOnCreatedNumber { get; set; }
+
+        private int _delivered;
+
+        private void ThrowIfBreak(ServerMessage message)
+        {
+            if (ThrowOnCreatedNumber > 0
+                && message is TaskChangedMessage { Action: "created" }
+                && ++_delivered >= ThrowOnCreatedNumber)
+            {
+                ThrowOnCreatedNumber = 0; // обрыв одноразовый
+                throw new InvalidOperationException("обрыв рассылки раздачи волны (модельный)");
+            }
+        }
+
+        public Task ToSession(string sessionId, ServerMessage message)
+        { ThrowIfBreak(message); return _inner.ToSession(sessionId, message); }
+        public Task ToSessionExcept(string sessionId, string exceptConnectionId, ServerMessage message)
+        { ThrowIfBreak(message); return _inner.ToSessionExcept(sessionId, exceptConnectionId, message); }
+        public Task ToOwner(string ownerId, ServerMessage message)
+        { ThrowIfBreak(message); return _inner.ToOwner(ownerId, message); }
+        public Task ToProject(string projectId, ServerMessage message)
+        { ThrowIfBreak(message); return _inner.ToProject(projectId, message); }
+        public Task ToPreviewLog(string projectId, string serviceId, ServerMessage message)
+        { ThrowIfBreak(message); return _inner.ToPreviewLog(projectId, serviceId, message); }
     }
 
     // Фикстура — копия образцового фикстура TeamPlanTaskModeTests (настоящий SessionManager

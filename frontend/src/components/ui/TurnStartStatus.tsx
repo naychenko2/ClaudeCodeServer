@@ -19,7 +19,8 @@ export const START_PHASE_LABEL: Record<StartPhase, string> = {
 // снимает строку из ленты, а прячет её через visibility:hidden — разметка и высота строки
 // сохраняются, лента не дёргается в момент «статус → текст». Подпись при этом невидима
 // человеку и скринридеру (visibility + aria-hidden). Убирает заглушку только конец хода
-// (dropLocalTurnQueue) или смена чата.
+// (dropLocalTurnQueue) или смена чата. Исключение — done по ещё не начатому (queued) ходу:
+// он снимает строку целиком (редьюсер) — ход, отменённый до старта, закрывать нечем.
 export function TurnStartStatus({ phase, retired }: { phase: StartPhase; retired?: boolean }) {
   const label = START_PHASE_LABEL[phase];
   return (

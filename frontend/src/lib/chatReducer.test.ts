@@ -587,6 +587,9 @@ describe('context_usage: живое заполнение контекста по
 // (бэк шлёт done) превращает строку в невидимую заглушку (retired): место в ленте
 // зарезервировано, подписание не меняется (дефект 6bf8053c — лента дёргалась, когда
 // строка снималась в момент прихода текста). Снимает заглушку только конец хода.
+// Заглушка не оживляется: фаза следующего хода получает строку в хвосте; done по ещё не
+// начатому (queued) ходу снимает строку целиком (вердикт 54525802 — чужой ход и отмена
+// до старта).
 describe('applyServerMessage: turn_start_phase — статус старта хода', () => {
   const phases = (s: ChatState) => s.items.filter(i => i.kind === 'turn_start_phase');
 
@@ -634,11 +637,95 @@ describe('applyServerMessage: turn_start_phase — статус старта х�
     }
   });
 
-  it('новая фаза следующего хода оживляет заглушку живой строкой (без retired)', () => {
+  // Вердикт 54525802, блокер 1: фаза после done принадлежит СЛЕДУЮЩЕМУ ходу — чужую
+  // заглушку она не оживляет, а получает новую строку в хвосте. Оживление на месте
+  // ставило бы «В очереди…» хода B посреди ответа A.
+  it('фаза после done не оживляет чужую заглушку: новая строка в хвосте, заглушка остаётся на месте', () => {
     const shown = feed(initialChatState(), { type: 'turn_start_phase', phase: 'waiting' });
     const done = applyServerMessage(shown, { sessionId: SID, type: 'turn_start_phase', phase: 'done' } as ServerMessage);
     const next = applyServerMessage(done, { sessionId: SID, type: 'turn_start_phase', phase: 'context' } as ServerMessage);
-    expect(phases(next)).toEqual([{ kind: 'turn_start_phase', phase: 'context' }]);
+    expect(phases(next)).toEqual([
+      { kind: 'turn_start_phase', phase: 'waiting', retired: true },
+      { kind: 'turn_start_phase', phase: 'context' },
+    ]);
+  });
+
+  // Вердикт 54525802, блокер 1, полный порядок бэка (ClaudeSessionStartPhaseTests.cs:126-143):
+  // ход A стартовал и получил первое событие (done), ход B запаркован (queued) — строка B
+  // обязана стоять в хвосте, у сообщения B; заглушка A — на своём месте, до ответа A.
+  it('context → done → queued: строка хода B в хвосте у сообщения B, заглушка A на месте', () => {
+    const s = feed(initialChatState(),
+      { type: 'user_message', text: 'вопрос A' },
+      { type: 'turn_start_phase', phase: 'context' },
+      { type: 'turn_start_phase', phase: 'done' },
+      { type: 'text_delta', text: 'ответ A' },
+      { type: 'user_message', text: 'вопрос B' },
+      { type: 'turn_start_phase', phase: 'queued' },
+    );
+    expect(phases(s)).toEqual([
+      { kind: 'turn_start_phase', phase: 'context', retired: true },
+      { kind: 'turn_start_phase', phase: 'queued' },
+    ]);
+    // Живая строка — последняя в ленте и стоит ПОСЛЕ реплики B, не над ответом A
+    const idxUserB = s.items.findLastIndex(i => i.kind === 'user_message');
+    const idxQueued = s.items.findLastIndex(i => i.kind === 'turn_start_phase');
+    expect(idxQueued, 'строка queued не в хвосте — позиция вернулась к прежнему дефекту').toBeGreaterThan(idxUserB);
+    expect(idxQueued).toBe(s.items.length - 1);
+    // Заглушка A осталась до ответа A — высота на переходе «статус → текст» сохранена
+    const idxTomb = s.items.findIndex(i => i.kind === 'turn_start_phase');
+    const idxText = s.items.findIndex(i => i.kind === 'text');
+    expect(idxTomb, 'заглушка A переехала — резерв высоты потеряна').toBeLessThan(idxText);
+  });
+
+  // Вердикт 54525802, блокер 2: ход отменён до старта — бэк слал прямой done мимо гейта
+  // (ClaudeSession.cs:3166-3168), ни result, ни exited, ни error за ним не будет.
+  // done по ещё не начатому (queued) ходу снимает строку ЦЕЛИКОМ: спрятанная заглушка
+  // жила бы невидимым пиксельным хвостом до смены чата или перезагрузки.
+  it('прямой done по queued без result/exited: строк в ленте нет вовсе (отменён до старта)', () => {
+    const s = feed(initialChatState(),
+      { type: 'user_message', text: 'вопрос B' },
+      { type: 'turn_start_phase', phase: 'queued' },
+      { type: 'turn_start_phase', phase: 'done' },
+    );
+    expect(phases(s), 'done по queued оставил строку — phantom до смены чата').toHaveLength(0);
+  });
+
+  // Кросс-ходовой порядок queued → done — тот же класс, что и отмена до старта.
+  it('queued → done: строка снята, заглушка не осталась', () => {
+    const s = feed(initialChatState(),
+      { type: 'turn_start_phase', phase: 'queued' },
+      { type: 'turn_start_phase', phase: 'done' },
+    );
+    expect(phases(s)).toHaveLength(0);
+  });
+
+  // Кросс-ходовой порядок context → queued → done: живая строка хода A заменена фазой
+  // queued хода B, прямой done закрывает её снятием — заглушки на done по queued нет.
+  it('context → queued → done: done снял строку очереди, заглушек не осталось', () => {
+    const s = feed(initialChatState(),
+      { type: 'user_message', text: 'вопрос A' },
+      { type: 'turn_start_phase', phase: 'context' },
+      { type: 'user_message', text: 'вопрос B' },
+      { type: 'turn_start_phase', phase: 'queued' },
+      { type: 'turn_start_phase', phase: 'done' },
+    );
+    expect(phases(s)).toHaveLength(0);
+  });
+
+  // Реальный хвост гейта: первое событие идущего хода A шлёт done (снимает строку очереди
+  // B) и сразу возвращает «очередь» B (ClaudeSession.cs:7448-7450) — строка B встаёт
+  // заново, в хвосте, живой.
+  it('done → queued (возврат очереди за идущим ходом): строка B живая, в хвосте, без заглушки', () => {
+    const s = feed(initialChatState(),
+      { type: 'user_message', text: 'вопрос A' },
+      { type: 'turn_start_phase', phase: 'context' },
+      { type: 'user_message', text: 'вопрос B' },
+      { type: 'turn_start_phase', phase: 'queued' },
+      { type: 'turn_start_phase', phase: 'done' },
+      { type: 'turn_start_phase', phase: 'queued' },
+    );
+    expect(phases(s)).toEqual([{ kind: 'turn_start_phase', phase: 'queued' }]);
+    expect(s.items[s.items.length - 1].kind).toBe('turn_start_phase');
   });
 
   it('строка своей фазы не переживает ход: result и error её снимают', () => {

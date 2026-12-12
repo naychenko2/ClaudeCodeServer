@@ -1405,11 +1405,22 @@ export function applyServerMessage<S extends ChatState>(prev: S, msg: ServerMess
 
     case 'turn_start_phase': {
       // Статус старта хода: живёт, пока от хода нет событий ответа. Смена фазы обновляет
-      // стоящую, а не плодит новую. «done» (первое событие ответа) НЕ снимает строку, а
-      // превращает её в невидимую заглушку (retired, visibility:hidden): место в ленте
-      // зарезервировано, высота на переходе «статус → текст» не меняется — лента не дёргается
-      // (дефект 6bf8053c). Настоящее удаление — конец хода (dropLocalTurnQueue) или смена
-      // чата; новая фаза следующего хода оживляет заглушку живой строкой.
+      // стоящую ЖИВУЮ строку, а не плодит новую. «done» (первое событие ответа) НЕ снимает
+      // строку, а превращает её в невидимую заглушку (retired, visibility:hidden): место в
+      // ленте зарезервировано, высота на переходе «статус → текст» не меняется — лента не
+      // дёргается (дефект 6bf8053c). Настоящее удаление — конец хода (dropLocalTurnQueue)
+      // или смена чата.
+      //
+      // Заглушка — НЕ объект оживления: фаза после done принадлежит СЛЕДУЮЩЕМУ ходу
+      // (порядок context → done → queued легитимен: пока A стримит, B уже запаркован,
+      // а первое событие A послало done и вернуло «очередь» B — ClaudeSession.cs:7448-7450),
+      // поэтому новая фаза получает строку в хвосте. Иначе «В очереди…» хода B вставала
+      // бы посреди ответа A (вердикт 54525802, блокер 1).
+      //
+      // done по ещё не начатому (queued) ходу снимает строку ЦЕЛИКОМ, а не прячет: ход,
+      // отменённый до старта, получает прямой done мимо гейта — ни result, ни exited, ни
+      // error за ним не придёт (ClaudeSession.cs:3166-3168), и спрятанная заглушка висела
+      // бы невидимым пиксельным хвостом до смены чата (вердикт 54525802, блокер 2).
       const at = prev.items.findLastIndex(it => it.kind === 'turn_start_phase');
       if (msg.phase === 'done') {
         const it = at >= 0 ? prev.items[at] : null;
@@ -1417,12 +1428,19 @@ export function applyServerMessage<S extends ChatState>(prev: S, msg: ServerMess
         // Заглушка уже стоит: повторный done не будит подписчиков и ничего не меняет
         if (it.retired === true) return prev;
         const items = prev.items.slice();
+        if (it.phase === 'queued') {
+          // Ход отменён до старта: строка уходит из ленты вовсе — конца хода у него не будет
+          items.splice(at, 1);
+          return withItems(items);
+        }
         items[at] = { ...it, retired: true };
         return withItems(items);
       }
       if (!KNOWN_START_PHASES.has(msg.phase)) return prev; // неизвестная фаза — лента остаётся как есть
       const phase = msg.phase as StartPhase;
-      if (at >= 0) {
+      // Стоящая живая строка обновляется на месте (queued → context и т.п.); чужую
+      // заглушку не оживляем — новая фаза получает строку в хвосте (см. комментарий выше)
+      if (at >= 0 && prev.items[at].kind === 'turn_start_phase' && prev.items[at].retired !== true) {
         const items = prev.items.slice();
         items[at] = { kind: 'turn_start_phase', phase };
         return withItems(items);

@@ -242,6 +242,96 @@ public sealed class SessionManagerWakeupSeriesTests : SessionManagerTestBase
         spinning.Count(m => m.Resolved).Should().Be(1);
     }
 
+    // Блокер 1 (доработка B1-3, вердикт 3f967b48): гонка гашения и публикации. Отказ при
+    // исчерпанной серии поднимает claim и СТАРТует публикацию карточки, но AppendAsync
+    // ещё не лёг в историю; продвижение зовёт AcknowledgeSpinningCardsAsync — прежний код
+    // читал пустую историю, снимал claim безусловно ВНЕ цикла (гасил ВНИКУДЬ), а потом
+    // публикация ложилась — оставалась открытая протухшая карточка при claim=false, и новая
+    // серия находила её страховкой (:214-218) вместо поднятия новой. Теперь гашение
+    // ждёт хвоста публикации: карточка гасится, claim свободен, новая серия поднимает
+    // НОВУЮ карточку.
+    [Fact]
+    public async Task КарточкаВращения_ГонкаГашенияИПубликации_ПубликацияДождивается()
+    {
+        var (stab, _, _) = await MakeTeamStabAsync("ti-wakeup-ack-race");
+        var featureId = _sut.GetById(stab.Id)!.TeamImplement!.FeatureId!;
+        var step = CreateStep(stab.ProjectId!, featureId, stab.Id, "шаг гонки гашения");
+        // Отпечаток серии фиксируется первым списанием (как в тесте погашения выше).
+        _sut.TryConsumeTeamWakeup(stab.Id).Allowed.Should().BeTrue();
+        ((ITeamRunState)_sut).WithTeamState(stab.Id, t =>
+        {
+            t.MaxWakeups = 2;
+            t.WakeupsUsed = 2;
+            return true;
+        });
+
+        // Raiser держит ПЕРВУЮ публикацию в полёте: claim уже поднят, карточка в
+        // историю не легла. Вторая публикация (новая серия) идёт без задержки.
+        // Гейт — WaitAsync, не Wait: raiser зовётся СИНХРОННО из TryConsumeTeamWakeup
+        // (fire-and-forget до первого await), блокирующий Wait подвесил бы поток
+        // вызывающей стороны вместо паузы самой публикации.
+        var raises = 0;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _sut.TeamHandlers.EscalationRaiser = async (s, card) =>
+        {
+            if (Interlocked.Increment(ref raises) == 1)
+            {
+                entered.SetResult();
+                await release.Task;
+            }
+            await ((ITeamHistoryStore)_sut).PublishTeamEscalationAsync(s.Id, card);
+        };
+
+        // Серия исчерпана: отказ claim'нул карточку, публикация в полёте (под гейтом raiser'а).
+        var deny = _sut.TryConsumeTeamWakeup(stab.Id);
+        deny.Allowed.Should().BeFalse();
+        SpinningClaimed(stab.Id).Should().BeTrue("claim поднят до публикации");
+        var enteredTask = await Task.WhenAny(entered.Task, Task.Delay(5000));
+        ReferenceEquals(enteredTask, entered.Task).Should().BeTrue(
+            "первая публикация должна дойти до raiser'а и держаться в полёте");
+
+        // Продвижение + следующее списание: Acknowledge зовётся, когда карточка
+        // ещё НЕ в истории — ключевое условие гонки.
+        _taskStore.Update(step.Id, new UpdateTaskRequest(Status: TaskItemStatus.InProgress))
+            .Should().NotBeNull("продвижение step-задачи — смена статуса");
+        var next = _sut.TryConsumeTeamWakeup(stab.Id);
+        next.Allowed.Should().BeTrue("продвижение сбросило серию — ход поднят");
+
+        // Даём гашению отработать (в новом коде оно стоит на ожидании публикации;
+        // в прежнем — успело бы прочесть пустую историю и снять claim) — и только
+        // потом отпускаем публикацию.
+        await Task.Delay(200);
+        release.SetResult();
+
+        // После продвижения карточка погашена и claim свободен.
+        await WaitUntilAsync(() =>
+            Sent<TeamEscalationMessage>().Any(m => m.Kind == "coordinatorSpinning" && m.Resolved)
+            && !SpinningClaimed(stab.Id));
+        var resolved = Sent<TeamEscalationMessage>()
+            .Single(m => m.Kind == "coordinatorSpinning" && m.Resolved);
+        resolved.ResolutionNote.Should().Contain("продвинулись");
+        (await ((ITeamHistoryStore)_sut).GetOpenTeamEscalationsAsync(stab.Id))
+            .Should().BeEmpty("первая карточка погашена, открытых не осталось");
+
+        // Новая серия исчерпана — поднимается НОВАЯ карточка (страховка не находит
+        // протухшую открытую: та погашена, claim свободен).
+        ((ITeamRunState)_sut).WithTeamState(stab.Id, t =>
+        {
+            t.WakeupsUsed = t.MaxWakeups;
+            return true;
+        });
+        var deny2 = _sut.TryConsumeTeamWakeup(stab.Id);
+        deny2.Allowed.Should().BeFalse();
+        await WaitUntilAsync(() =>
+            Sent<TeamEscalationMessage>().Count(m => m.Kind == "coordinatorSpinning" && !m.Resolved) == 1);
+        var open = (await ((ITeamHistoryStore)_sut).GetOpenTeamEscalationsAsync(stab.Id))
+            .Single(c => c.Kind == TeamEscalationKind.CoordinatorSpinning);
+        open.Id.Should().NotBe(resolved.EscalationId,
+            "новая серия поднимает НОВУЮ карточку, а не переиспользует протухшую");
+        raises.Should().Be(2, "две серии — два вызова raiser'а, без дублей и пропусков");
+    }
+
     // Минор 2 (канд.2) в части «решение человека»: новая вводная гасит карточку прошлой
     // серии — единый сброс (TeamWakeupService.ResetSeriesLocked) + гашение в
     // ResetTeamIterationOnUserInput.

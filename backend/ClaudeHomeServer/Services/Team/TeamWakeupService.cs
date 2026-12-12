@@ -43,6 +43,15 @@ internal sealed class TeamWakeupService
     // продвижение не отслеживается: серия накопительная, потолок её всё равно ограничивает.
     private readonly TaskManager? _tasks;
 
+    // Публикация карточки вращения В ПОЛЁТЕ (доработка B1-3, гонка гашения): fire-and-forget
+    // задача RaiseCoordinatorSpinningAsync — claim поднят, а AppendAsync карточки ещё не
+    // лёг в историю. Гашение обязано дождаться её завершения ИНАЧЕ прочтёт пустую
+    // историю, снимет claim в никуда (:285 прежнего кода) и оставит открытую карточку
+    // без гашения: следующая серия найдёт СТАРУЮ карточку страховкой и НЕ поднимет
+    // новую. Ключ — чат-штаб; на чат хранится последняя публикация (поперёк claim'а
+    // одновременно published быть не может — claim атомарен).
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task> _spinningRaises = new(StringComparer.Ordinal);
+
     internal TeamWakeupService(SessionManager sessions, ITeamSessionDirectory dir,
         ITeamRunState run, TeamStateService state, ILogger<TeamWakeupService> log,
         TaskManager? tasks = null)
@@ -118,8 +127,15 @@ internal sealed class TeamWakeupService
             // (атомарный claim, RaiseCoordinatorSpinningAsync): молчаливой остановки
             // в режиме не бывает, но и спама на каждый отказ не должно быть.
             if (reason is not null && !reason.StartsWith("практика остановлена", StringComparison.Ordinal))
-                FireAndForget(RaiseCoordinatorSpinningAsync(stab.Id),
-                    $"карточка «координатор крутится без прогресса» ({stab.Id})");
+            {
+                // Публикация регистрируется В ПОЛЁТЕ до fire-and-forget: гашение
+                // (AcknowledgeSpinningCardsAsync) дожидается её и не гасит в никуда
+                // (доработка B1-3). Задача к этому моменту уже запущена — claim поднят
+                // синхронно внутри неё, окно гонки закрывает ожидание в Acknowledge.
+                var raise = RaiseCoordinatorSpinningAsync(stab.Id);
+                _spinningRaises[stab.Id] = raise;
+                FireAndForget(raise, $"карточка «координатор крутится без прогресса» ({stab.Id})");
+            }
             return (true, false, reason, generation);
         }
 
@@ -256,10 +272,30 @@ internal sealed class TeamWakeupService
     // ResolveEscalationAsync берёт неразрешённые карточки по CAS. Claim снимается
     // ПОСЛЕ гашения: пока гашение неилось, отказы подавляет claim — новая серия не
     // поднимет вторую карточку, пока первая не ушла.
+    //
+    // Гонка гашения/публикации (доработка B1-3, блокер 1 вердикта 3f967b48): публикация
+    // карточки асинхронна (fire-and-forget RaiseCoordinatorSpinningAsync), и «отказ при
+    // исчерпанной серии → продвижение» выстраивал чтение истории гашения ДО AppendAsync
+    // публикации — прежний код снимал claim безусловно ВНЕ цикла, гасил ВНИКУДЬ и
+    // оставлял открытую протухшую карточку при claim=false (страховка следующей серии
+    // находила СТАРУЮ карточку и не поднимала новую). Теперь перед чтением ждём
+    // завершившейся публикации: к моменту чтения её запись в историю гарантированно
+    // легла, цикл гасит реально найденные карточки, и только затем claim снимается.
     internal async Task AcknowledgeSpinningCardsAsync(string stabId, string reason)
     {
         try
         {
+            // Публикация в полёте — ждём её хвоста: AppendAsync карточки должен лечь
+            // в историю ДО нашего чтения, иначе погасим в никуда и снимем claim
+            // раньше времени (см. шапку метода).
+            if (_spinningRaises.TryGetValue(stabId, out var pending))
+            {
+                await pending;
+                // Из реестра убираем, только если это всё ещё та же задача: между
+                // ожиданием и удалением могла зарегистрироваться новая публикация.
+                ((ICollection<KeyValuePair<string, Task>>)_spinningRaises)
+                    .Remove(new KeyValuePair<string, Task>(stabId, pending));
+            }
             foreach (var card in await _history.GetOpenTeamEscalationsAsync(stabId))
             {
                 if (card.Kind != TeamEscalationKind.CoordinatorSpinning) continue;

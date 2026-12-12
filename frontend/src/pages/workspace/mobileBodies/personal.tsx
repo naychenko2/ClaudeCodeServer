@@ -124,8 +124,11 @@ export interface PersonalRace {
   // Применение ответа: true — только в ТЕКУЩЕМ поколении и текущего чата и только
   // если операция всё ещё в полёте; ok=false — отказ (операция освобождена)
   apply(gen: number, sessionId: string, path: string, ok: boolean): boolean;
-  // Завершение без ответа (вьюер закрыт): операция освобождается для повтора
-  finish(sessionId: string, path: string): void;
+  // Завершение без ответа (вьюер закрыт): операция освобождается для повтора.
+  // Поколение из begin сверяется: поздний finish прежнего поколения (асинхронный
+  // teardown вьюера, .finally прежнего запроса) НЕ трогает запись свежего
+  // поколения — иначе свежее открытие теряется и дедуп новой операции исчезает
+  finish(sessionId: string, path: string, gen: number): void;
 }
 
 export function createPersonalRace(): PersonalRace {
@@ -160,8 +163,12 @@ export function createPersonalRace(): PersonalRace {
       inflight.delete(k);
       return ok;
     },
-    finish(sessionId, path) {
-      inflight.delete(raceKey(sessionId, path));
+    finish(sessionId, path, gen) {
+      // Проверка поколения: finish чужого (прежнего) поколения не освобождает
+      // запись, поставленную свежим begin
+      const k = raceKey(sessionId, path);
+      if (inflight.get(k) !== gen) return;
+      inflight.delete(k);
     },
   };
 }

@@ -255,11 +255,11 @@ describe('personalRace: двойной тап, запоздалые ответы
     // Вторая цель в полёте — null: открытия не происходит
     expect(race.begin('A', 'a.txt')).toBeNull();
     // Другой файл — своя пара (чат, путь), открывается
-    expect(race.begin('A', 'b.txt')).not.toBeNull();
+    const genB = race.begin('A', 'b.txt')!;
     expect(race.apply(gen!, 'A', 'a.txt', true)).toBe(true);
     // Завершённая операция освобождена: повторное открытие того же пути возможно
     expect(race.begin('A', 'a.txt')).not.toBeNull();
-    race.finish('A', 'b.txt');
+    race.finish('A', 'b.txt', genB);
     expect(race.begin('A', 'b.txt')).not.toBeNull();
   });
 
@@ -285,6 +285,27 @@ describe('personalRace: двойной тап, запоздалые ответы
     // Свежее поколение — применяется
     const fresh = race.begin('A', 'a.txt')!;
     expect(race.apply(fresh, 'A', 'a.txt', true)).toBe(true);
+  });
+
+  it('поздний finish прежнего поколения не стирает запись свежего (вердикт 5b9319e4)', () => {
+    const race = createPersonalRace();
+    // Трасса блокера: enter(A)→g1, begin(A,'a.txt')→g1 (запрос в полёте);
+    // enter(B)→g2; enter(A)→g3; begin(A,'a.txt')→g3 разрешена — запись g1 замещена
+    race.enter('A');
+    const stale = race.begin('A', 'a.txt')!;
+    race.enter('B');
+    race.enter('A');
+    const fresh = race.begin('A', 'a.txt')!;
+    // Поздний finish прежней области (teardown вьюера / .finally прежнего запроса):
+    // generation из begin — сверяется, чужую запись НЕ трогает
+    race.finish('A', 'a.txt', stale);
+    // Дедуп новой операции жив: третий тап в полёте g3 не получает открытие
+    expect(race.begin('A', 'a.txt')).toBeNull();
+    // Свежее открытие применяется, а не теряется в пустой inflight
+    expect(race.apply(fresh, 'A', 'a.txt', true)).toBe(true);
+    // finish своего поколения всё же освобождает запись
+    race.finish('A', 'a.txt', fresh);
+    expect(race.begin('A', 'a.txt')).not.toBeNull();
   });
 
   it('отказ: операция освобождается — причина вызывающим, повтор возможен, ввод не теряется', () => {

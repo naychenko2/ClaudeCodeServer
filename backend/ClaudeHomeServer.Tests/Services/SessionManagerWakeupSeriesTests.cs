@@ -555,6 +555,97 @@ public sealed class SessionManagerWakeupSeriesTests : SessionManagerTestBase
             .Should().BeEmpty("карточка погашена, открытых не осталось");
     }
 
+    // Блокер (доработка B1-5, вердикт 7c48a606, канд.2): реестр не затирается
+    // проигравшим. Параллельные отказы — штатный паттерн (SessionMessagingService.cs:147
+    // зовёт TryConsumeTeamWakeup с каждого chats_send агента, TeamTurnCompletionService —
+    // с доклада-блокера; тест дедупа выше имитирует 16 докладов): победитель claim'ит
+    // и публикуется МЕДЛЕННО (гейт raiser'а), проигравшие завершаются мгновенно.
+    // Прежний реестр «последний wins» (ключ — только чат, индексер): хвосты проигравших
+    // затирали полётный хвост победителя — гасящий в окне публикации потреблял
+    // мгновенный хвост, читал историю ДО append'а победителя (пусто) и снимал claim;
+    // победитель дописывал карточку — оставалась открытая карточка при claim=false,
+    // и следующая серия страховкой находила протухшую карточку вместо поднятия новой
+    // (симптом блокера B1-3). Теперь ключ уникален на raiser'а, гасящий ждёт ВСЕ
+    // хвосты: в окне публикации не завершается, claim победителя цел, карточка
+    // гасится после её публикации.
+    [Fact]
+    public async Task КарточкаВращения_ПараллельныеОтказы_РеестрНеЗатираетсяПроигравшим()
+    {
+        var (stab, _, _) = await MakeTeamStabAsync("ti-wakeup-registry");
+        var featureId = _sut.GetById(stab.Id)!.TeamImplement!.FeatureId!;
+        CreateStep(stab.ProjectId!, featureId, stab.Id, "шаг реестра");
+        // Отпечаток серии фиксируется ПЕРВЫМ списанием (первая фиксация — сброс от
+        // null, не «продвижение»): без него следующий вызов принял бы новую
+        // фиксацию за продвижение и спавнил лишнее гашение.
+        _sut.TryConsumeTeamWakeup(stab.Id).Allowed.Should().BeTrue();
+        ((ITeamRunState)_sut).WithTeamState(stab.Id, t =>
+        {
+            t.MaxWakeups = 2;
+            t.WakeupsUsed = 2;
+            return true;
+        });
+
+        // Raiser держит ПЕРВУЮ (победную) публикацию в полёте: claim поднят, карточки
+        // в истории ещё нет. Гейт — WaitAsync: raiser зовётся СИНХРОННО из
+        // TryConsumeTeamWakeup (fire-and-forget до первого await).
+        var raises = 0;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _sut.TeamHandlers.EscalationRaiser = async (s, card) =>
+        {
+            if (Interlocked.Increment(ref raises) == 1)
+            {
+                entered.SetResult();
+                await release.Task;
+            }
+            await ((ITeamHistoryStore)_sut).PublishTeamEscalationAsync(s.Id, card);
+        };
+
+        // Отказ №1 — победитель: хвост зарегистрирован (первый шаг до claim'а),
+        // claim поднят, публикация держится под гейтом.
+        var deny1 = _sut.TryConsumeTeamWakeup(stab.Id);
+        deny1.Allowed.Should().BeFalse("серия исчерпана — отказ");
+        SpinningClaimed(stab.Id).Should().BeTrue("claim победителя поднят");
+        var enteredTask = await Task.WhenAny(entered.Task, Task.Delay(5000));
+        ReferenceEquals(enteredTask, entered.Task).Should().BeTrue(
+            "публикация победителя должна дойти до raiser'а и держаться под гейтом");
+
+        // Параллельные отказы-проигравшие (образец — тест дедупа: 16 докладов):
+        // каждый получает отказ и завершается МГНОВЕННО, не доходя до raiser'а.
+        var loserResults = await Task.WhenAll(Enumerable.Range(0, 15)
+            .Select(i => Task.Run(() => _sut.TryConsumeTeamWakeup(stab.Id))));
+        loserResults.Should().OnlyContain(r => !r.Allowed,
+            "серия исчерпана — все параллельные вызовы получают отказ");
+        raises.Should().Be(1, "до raiser'а доходит только победитель: claim атомарен");
+
+        // Гасящий в ОКНЕ ПУБЛИКАЦИИ: новый код ждёт хвост победителя (уникальный
+        // ключ — проигравшие свой хвост не затирали) и не завершается, пока
+        // публикация под гейтом. Прежний код потреблял завершённый хвост последнего
+        // проигравшего, читал пустую историю и снимал claim — гасящий завершался
+        // здесь же, и тест краснел на обеих проверках окна.
+        var ack = _sut.TeamWakeups.AcknowledgeSpinningCardsAsync(stab.Id, "тест гашения реестра");
+        await Task.Delay(300);
+        ack.IsCompleted.Should().BeFalse(
+            "гасящий ждёт хвост победителя: реестр не затирается проигравшим");
+        SpinningClaimed(stab.Id).Should().BeTrue(
+            "claim победителя не снят, пока публикация в полёте");
+
+        // Отпускаем публикацию: карточка ложится в историю, хвост победителя
+        // завершён — гасящий возобновляется: убирает хвосты, читает историю,
+        // гасит карточку и снимает claim.
+        release.SetResult();
+        var ackTask = await Task.WhenAny(ack, Task.Delay(5000));
+        ReferenceEquals(ackTask, ack).Should().BeTrue("гашение должно завершиться после хвоста победителя");
+
+        var resolvedMessages = Sent<TeamEscalationMessage>()
+            .Where(m => m.Kind == "coordinatorSpinning" && m.Resolved).ToList();
+        resolvedMessages.Should().ContainSingle("карточка гасится ровно один раз");
+        resolvedMessages[0].ResolutionNote.Should().Contain("реестра");
+        (await ((ITeamHistoryStore)_sut).GetOpenTeamEscalationsAsync(stab.Id))
+            .Should().BeEmpty("карточка погашена после её публикации");
+        SpinningClaimed(stab.Id).Should().BeFalse("claim снят после гашения");
+    }
+
     // Минор 2 (канд.2) в части «решение человека»: новая вводная гасит карточку прошлой
     // серии — единый сброс (TeamWakeupService.ResetSeriesLocked) + гашение в
     // ResetTeamIterationOnUserInput.

@@ -48,15 +48,27 @@ internal sealed class TeamWakeupService
     // лёг в историю. Гашение обязано дождаться её завершения ИНАЧЕ прочтёт пустую
     // историю, снимет claim в никуда (:285 прежнего кода) и оставит открытую карточку
     // без гашения: следующая серия найдёт СТАРУЮ карточку страховкой и НЕ поднимет
-    // новую. Ключ — чат-штаб; на чат хранится последняя публикация (поперёк claim'а
-    // одновременно published быть не может — claim атомарен).
+    // новую.
     // Хвост регистрируется ПЕРВЫМ ШАГОМ raiser'а — ДО claim'а (доработка B1-4, канд.4):
     // тело raiser'а синхронно исполняется до первого await (claim-лок, страховка
     // LoadSync с диска, ReadWave стора задач), и регистрация после пролога оставляла
     // конкурентному гасящему окно «claim поднят, хвоста в реестре нет» — гасящий не
     // находил хвост, читал пустую историю и снимал claim. Хвост — TCS-задача: своя
     // задача метода ещё не существует на момент регистрации.
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task> _spinningRaises = new(StringComparer.Ordinal);
+    // Запись реестра не затирается проигравшим (доработка B1-5, канд.2, вердикт
+    // 7c48a606): ключ — (чат-штаб, номер по счёту), запись ПРИНАДЛЕЖИТ raiser'у.
+    // При параллельных отказах проигравшие claim'а завершаются мгновенно, а победитель
+    // публикуется в полёте; прежний реестр «последний wins» (ключ — только чат)
+    // затирал полётный хвост победителя завершённым хвостом проигравшего: гасящий
+    // потреблял мгновенный хвост, читал историю ДО append'а победителя (пусто) и
+    // снимал claim — победитель дописывал карточку, оставаясь открытой при
+    // claim=false (следующая серия страховкой находила протухшую карточку — симптом
+    // блокера B1-3). Проигравший claim'а снимает СВОЙ хвост; хвост победителя
+    // убирает гасящий, дождавшись его.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string SessionId, long Seq), Task> _spinningRaises = new();
+    // Номер записи реестра: Interlocked — уникальность ключа при параллельной
+    // регистрации (без атомики два raiser'а затёрли бы друг друга — тот самый дефект).
+    private long _raiseSeq;
 
     internal TeamWakeupService(SessionManager sessions, ITeamSessionDirectory dir,
         ITeamRunState run, TeamStateService state, ILogger<TeamWakeupService> log,
@@ -222,11 +234,14 @@ internal sealed class TeamWakeupService
         // TCS-задача: задача самого метода на момент регистрации ещё не существует.
         // TrySetResult в finally: гасящему важен сам факт завершения (успех или провал
         // публикации — провал гасящий переживает, карточки в истории при провале нет).
+        // Ключ уникален на raiser'а (Interlocked по счёту): параллельные регистрации
+        // не затирают друг друга (доработка B1-5, канд.2).
         var registration = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _spinningRaises[stabId] = registration.Task;
+        var key = (stabId, Interlocked.Increment(ref _raiseSeq));
+        _spinningRaises[key] = registration.Task;
         try
         {
-            await RaiseCoordinatorSpinningCoreAsync(stabId);
+            await RaiseCoordinatorSpinningCoreAsync(stabId, key);
         }
         finally
         {
@@ -234,9 +249,17 @@ internal sealed class TeamWakeupService
         }
     }
 
-    private async Task RaiseCoordinatorSpinningCoreAsync(string stabId)
+    private async Task RaiseCoordinatorSpinningCoreAsync(string stabId, (string SessionId, long Seq) registrationKey)
     {
-        if (_sessions.GetById(stabId) is not { TeamImplement: { } team } stab) return;
+        // Хвост, зарегистрированный ДО claim'а, ПРИНАДЛЕЖИТ этому raiser'у (доработка
+        // B1-5, канд.2): проигравшие пути (сессия исчезла, claim занят победителем)
+        // снимают СВОЙ хвост; хвост победителя остаётся в реестре до потребления
+        // гасящим — гасящий ждёт хвост, чтобы не прочесть историю ДО append'а карточки.
+        if (_sessions.GetById(stabId) is not { TeamImplement: { } team } stab)
+        {
+            _spinningRaises.TryRemove(registrationKey, out _);
+            return;
+        }
 
         // Атомарный claim (доработка B1, блокер 2): проверка «карточка уже поднята» и
         // метка поднятия — ОДНА транзакция под локом состояния штаба, параллельные
@@ -250,7 +273,15 @@ internal sealed class TeamWakeupService
             t.SpinningCardRaised = true;
             return true;
         }) is true;
-        if (!claimed) return;
+        if (!claimed)
+        {
+            // Проигравший (доработка B1-5, канд.2): claim занят победителем — снимаем
+            // СВОЙ хвост (ключ уникален — чужую запись не затираем). Путь до этого
+            // синхронен (claim-лок — без await), для внешнего наблюдателя хвост
+            // проигравшего живёт ровно до возврата из TryConsumeTeamWakeup.
+            _spinningRaises.TryRemove(registrationKey, out _);
+            return;
+        }
 
         // Страховка от рассинхрона (легаси-состояния, незавершённое гашение): открытая
         // карточка того же вида уже в ленте — вторую не поднимаем, claim снимаем.
@@ -318,20 +349,33 @@ internal sealed class TeamWakeupService
     // снятие сериализованы одним локом штаба — если claim успели поднять, повторная
     // проверка его уже видит и claim не трогается (его снимет провал публикации или
     // следующее гашение, дождавшись этого хвоста).
+    //
+    // Реестр не затирается проигравшим (доработка B1-5, канд.2, вердикт 7c48a606):
+    // гашение ждёт ВСЕ хвосты реестра чата, а не один «последний». Параллельные
+    // отказы: победитель публикуется в полёте, проигравшие завершены — прежний
+    // реестр «последний wins» хранил только завершённый хвост проигравшего, и
+    // гасящий снимал claim до append'а победителя (открытая карточка при
+    // claim=false — симптом блокера B1-3). Теперь у каждой записи ключ raiser'а:
+    // проигравший claim'а снимает свой хвост, гасящий доживает до хвоста победителя
+    // и убирает только переснятые записи.
     internal async Task AcknowledgeSpinningCardsAsync(string stabId, string reason)
     {
         try
         {
-            // Публикация в полёте — ждём её хвоста: AppendAsync карточки должен лечь
-            // в историю ДО нашего чтения, иначе погасим в никуда и снимем claim
-            // раньше времени (см. шапку метода).
-            if (_spinningRaises.TryGetValue(stabId, out var pending))
+            // Публикации в полёте — ждём ВСЕ хвосты реестра этого чата: AppendAsync
+            // карточки победителя должен лечь в историю ДО нашего чтения, иначе
+            // погасим в никуда и снимем claim раньше времени (см. шапку метода).
+            // Ждать «последний» хвост нельзя (доработка B1-5, канд.2): при
+            // параллельных отказах он может принадлежать ЗАВЕРШЁННОМУ проигравшему,
+            // пока хвост победителя всё ещё в публикации.
+            var pending = _spinningRaises.Where(kv => kv.Key.SessionId == stabId).ToList();
+            foreach (var entry in pending)
             {
-                await pending;
-                // Из реестра убираем, только если это всё ещё та же задача: между
-                // ожиданием и удалением могла зарегистрироваться новая публикация.
-                ((ICollection<KeyValuePair<string, Task>>)_spinningRaises)
-                    .Remove(new KeyValuePair<string, Task>(stabId, pending));
+                await entry.Value;
+                // Из реестра убираем переснятую запись: ключ уникален на raiser'а —
+                // чужую (свежую) запись удаление не трогает; хвосты, зарегистрированные
+                // во время ожидания, останутся на следующее гашение.
+                _spinningRaises.TryRemove(entry.Key, out _);
             }
             foreach (var card in await _history.GetOpenTeamEscalationsAsync(stabId))
             {
@@ -356,10 +400,12 @@ internal sealed class TeamWakeupService
             return;
         }
         // Снятие claim условное (доработка B1-4, канд.3): в реестре остался хвост —
-        // claim принадлежит новому raiser'у, не трогаем (см. шапку метода).
+        // claim принадлежит новому raiser'у, не трогаем (см. шапку метода). Хвостов
+        // на чат может быть НЕСКОЛЬКО (доработка B1-5, канд.2): значим факт любой
+        // записи реестра этого чата — регистрация хвоста предшествует claim'у.
         _run.WithTeamState(stabId, t =>
         {
-            if (_spinningRaises.ContainsKey(stabId)) return true;
+            if (_spinningRaises.Keys.Any(k => k.SessionId == stabId)) return true;
             t.SpinningCardRaised = false;
             return true;
         });

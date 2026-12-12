@@ -401,6 +401,23 @@ describe('Ч1: мобильная шапка чата', () => {
     expect(h.updateChat, 'выбор срока применён').toHaveBeenCalledWith('s-mob', { expiresAfterMinutes: 60 });
     act(() => { root.unmount(); });
   });
+  // R-МОБ-6: планшет 768 (isMobile=false, isCompact=true). «⋯» открывается шторкой
+  // (isMobile={isCompact}), и меню срока обязано быть шторкой по тому же правилу, а не
+  // карточкой по порогу Menu ≤600. Мутация: убрать isMobile={isCompact} у Menu срока →
+  // «меню срока — шторка» краснеет.
+  it('к8 · планшет 768: «Срок хранения» из шторки «⋯» открывается шторкой, как и сама «⋯»', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 768;
+    const { root, container } = mountHeader({ isMobile: false, project, persona: null, pocket: pocketData });
+    clickOn(findNodeByAttr(container, 'aria-label', 'Ещё действия'));
+    expect(bodyText(), '«⋯» на планшете открыта').toContain('Срок хранения');
+    const dialogs = (): number => { let n = 0; const w = (x: any): void => { if (x.nodeType === 1 && x.attributes?.role === 'dialog') n++; for (const c of x.childNodes) w(c); }; w((globalThis as any).document.body); return n; };
+    const before = dialogs();
+    clickOn(findByText((globalThis as any).document.body, 'Срок хранения'));
+    expect(bodyText(), 'меню срока открыто').toContain('Бессрочно');
+    expect(before, '«⋯» — шторка').toBeGreaterThan(0);
+    expect(dialogs(), 'меню срока — шторка (role=dialog), а не карточка у строки').toBeGreaterThan(0);
+    act(() => { root.unmount(); });
+  });
   it('к5 · «Удалить чат» из шторки «⋯»: двойной тап «Удалить» в диалоге — один запрос', async () => {
     // onChatDeleted обязателен: без него гейт headerActionAvailable.delete
     // выкидывает действие из шторки ещё до рендера

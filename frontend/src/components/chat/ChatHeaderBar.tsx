@@ -3097,9 +3097,11 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   );
   // Меню срока: на мобиле <Menu> сам рендерит боттом-шторку (useIsMobile внутри,
   // Menu.tsx), поэтому гард !isCompact запрещал открытие на телефоне вовсе —
-  // тап по «Срок хранения» из шторки «⋯» не открывал ничего (дефект 926cfaf9)
+  // тап по «Срок хранения» из шторки «⋯» не открывал ничего (дефект 926cfaf9).
+  // Мобильность — та же, что у шторки «⋯» (isCompact, ≤1199): иначе на планшете
+  // 601–1199 «⋯» открывалась шторкой, а срок — карточкой (порог Menu ≤600). R-МОБ-6.
   const ctxExpiryMenuEl = expiryMenu ? (
-    <Menu anchor={expiryMenu} onClose={() => setExpiryMenu(null)} minWidth={300} maxHeight={190}>
+    <Menu anchor={expiryMenu} onClose={() => setExpiryMenu(null)} minWidth={300} maxHeight={190} isMobile={isCompact}>
       <div style={{ padding: '6px 8px 8px' }}>
         <ExpiryPicker
           value={session.expiresAfterMinutes}

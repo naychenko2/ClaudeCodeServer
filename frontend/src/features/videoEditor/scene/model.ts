@@ -115,6 +115,14 @@ export function runReason(p: {
   if (!p.sessionId) return 'Сначала начните чат';
   // Нечем снимать — это главная причина, кадры тут вторичны
   if (!p.providerOk) return p.providerReason || 'Поставщик недоступен';
+  // Модель только по тексту (TextOnly): кадры не принимает — отказ предлагает их убрать, а не удаляет
+  const textOnlyModel = p.r.model && p.r.model.textOnly ? p.r.model : null;
+  if (textOnlyModel) {
+    if (p.r.frameA || p.r.frameB) return `${textOnlyModel.label} снимает только по тексту: уберите кадры A и B или выберите другую модель`;
+    if (!p.r.text.trim()) return 'Напишите текст сцены — что происходит от кадра A к кадру B';
+    if (p.quoteError) return p.quoteError;
+    return null;
+  }
   // Модель без кадра B, которой кадр A не нужен (Kandinsky): хватает текста
   const singleFrame = !!p.r.model && !p.r.model.lastFrame && !!p.r.model.firstFrameOptional;
   if (singleFrame && p.r.frameB) return `${p.r.model!.label} не берёт кадр B: уберите его или выберите другую модель`;

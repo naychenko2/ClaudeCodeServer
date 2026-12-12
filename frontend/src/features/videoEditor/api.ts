@@ -136,6 +136,8 @@ export interface VideoModelInfo {
   experimental?: boolean;
   // Снимает и по одному тексту, и по кадру A (кадра B нет)
   firstFrameOptional?: boolean;
+  // Модель только по тексту: кадры A и B не принимает — уберите кадры или выберите другую модель
+  textOnly?: boolean;
   // Что модель даёт и чем хуже соседей
   hint?: string;
 }

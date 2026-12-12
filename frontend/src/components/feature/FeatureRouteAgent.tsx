@@ -9,6 +9,8 @@
 // GET, старый снимок не переиспользуем. Конкурентность:
 //   • два клика — кнопки на время запроса disabled (ref-guard синхронный + state busy);
 //   • ответ для другой фичи (смена epicId в полёте) отбрасывается — guard по featureIdRef;
+//   • сброс блокировки в finally привязан к поколению запроса (genRef растёт при смене
+//     фичи): завершение старого запроса A не снимает блокировку действия B;
 //   • 409 route_changed (заявка) / not_last_change (возврат) — текст из макета рядом с
 //     несработавшим действием и кнопка «Обновить» (перечитать GET), действие автоматически
 //     НЕ повторяется; необработанных rejection нет.
@@ -130,6 +132,10 @@ export function FeatureRouteAgent({ featureId, isMobile, entries }: FeatureRoute
   const featureIdRef = useRef(featureId);
   // ref-guard, а не state: двойной клик приходит двумя обработчиками за один рендер.
   const busyRef = useRef(false);
+  // Поколение запроса: растёт при каждой смене фичи. finally в runAction сбрасывает
+  // блокировку, только если поколение не сменилось, — иначе завершение старого запроса A
+  // сняло бы блокировку действия B в его полёте (кнопки B активнели бы раньше ответа).
+  const genRef = useRef(0);
   // Тик перечитывания GET: после любой записи и по кнопке «Обновить».
   const [tick, setTick] = useState(0);
 
@@ -143,6 +149,7 @@ export function FeatureRouteAgent({ featureId, isMobile, entries }: FeatureRoute
     setConflict(null);
     setBusy(null);
     busyRef.current = false;
+    genRef.current += 1;
     setFormOpen(false);
     setTplKey(null);
     setSkips([]);
@@ -176,6 +183,7 @@ export function FeatureRouteAgent({ featureId, isMobile, entries }: FeatureRoute
     setErrorText(null);
     setConflict(null);
     const requested = featureIdRef.current;
+    const gen = genRef.current;
     try {
       const outcome = await fn();
       if (featureIdRef.current !== requested) return false;
@@ -195,8 +203,12 @@ export function FeatureRouteAgent({ featureId, isMobile, entries }: FeatureRoute
       else setErrorText(errText(e));
       return false;
     } finally {
-      busyRef.current = false;
-      setBusy(null);
+      // Сброс — только своего поколения: запоздавший запрос прежней фичи чужую
+      // блокировку не снимает (иначе finally A снял бы блокировку B в его полёте).
+      if (genRef.current === gen) {
+        busyRef.current = false;
+        setBusy(null);
+      }
     }
   }, []);
 

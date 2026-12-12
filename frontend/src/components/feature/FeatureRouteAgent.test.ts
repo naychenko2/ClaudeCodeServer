@@ -1,17 +1,21 @@
 // Тесты блока «Смена агентом» (M6, макет route-change-mandate): карточка заявки и журнал
 // рендерят причины агента ПРОСТЫМ ТЕКСТОМ (markdown-ссылка «[x](http://a)» → узел «x»,
 // ноль <a> в дереве); «Вернуть» только у первой записи журнала; пустой журнал — пояснение;
-// гонка: ответ GET для другой epicId (смена фичи в полёте) не применяется.
+// гонка: ответ GET для другой epicId (смена фичи в полёте) не применяется; блокировка
+// действия новой фичи держится до её собственного ответа, даже если в это время
+// завершается записная операция старой фичи.
 //
 // Окружение node: mount (fakeDom), REST — заглушка workflowTemplatesApi.
 //
 // Мутации (в отчёте): снять проверку epicId в then-ветке загрузчика → краснеет ровно
-// «ответ после смены epicId не применяется» (поздний ответ A перетирает B).
+// «ответ после смены epicId не применяется» (поздний ответ A перетирает B);
+// снять привязку поколения в finally runAction (безусловный сброс) → краснеет ровно
+// «переключение эпика во время записи…» (finally A снимает блокировку B).
 
 import { act, createElement } from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { FeatureRouteAgent } from './FeatureRouteAgent';
-import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, textNodes } from '../chat/__tests__/fakeDom';
+import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, reactProps, textNodes } from '../chat/__tests__/fakeDom';
 import type { ConfirmedRoute } from './FeatureWorkflowConfirmModel';
 import type {
   WorkflowChange, WorkflowChangeRequest, WorkflowRouteState, WorkflowTemplateEntry,
@@ -180,5 +184,47 @@ describe('FeatureRouteAgent: заявка, журнал, гонка epicId', () 
     });
     expect(text(container)).toContain('B-причина');
     expect(text(container)).not.toContain('A-причина');
+  });
+
+  it('переключение эпика во время записи: блокировка нового действия держится до его завершения', async () => {
+    // f1: заявка есть, «Применить» нажато — записной запрос в полёте (управляемый промис).
+    net.get = () => Promise.resolve(stateWith({ pendingRequest: pendingRequest({ id: 'r1' }) }));
+    let resolveApproveA!: (v: unknown) => void;
+    net.approve = () => new Promise(res => { resolveApproveA = res; });
+    const { root, container } = mount(createElement(FeatureRouteAgent, { featureId: 'f1', isMobile: false, entries: [ENTRY] }));
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+    const btnA = findNodeByAttr(container, 'data-testid', 'feature-route-agent-approve');
+    expect(btnA).not.toBeNull();
+    await act(async () => { (reactProps(btnA) as { onClick: () => void }).onClick(); });
+    // Запрос f1 в полёте — его кнопка (и все контролы) заблокированы.
+    expect((reactProps(btnA) as { disabled?: boolean }).disabled).toBe(true);
+
+    // Смена эпика на f2: блокировка сброшена, у f2 снова заявка.
+    net.get = () => Promise.resolve(stateWith({ pendingRequest: pendingRequest({ id: 'r2' }) }));
+    await act(async () => {
+      root.render(createElement(FeatureRouteAgent, { featureId: 'f2', isMobile: false, entries: [ENTRY] }));
+      await new Promise(r => setTimeout(r, 0));
+    });
+    // Действие для f2 в полёте — новый управляемый промис.
+    let resolveApproveB!: (v: unknown) => void;
+    net.approve = () => new Promise(res => { resolveApproveB = res; });
+    const btnB = findNodeByAttr(container, 'data-testid', 'feature-route-agent-approve');
+    expect(btnB).not.toBeNull();
+    await act(async () => { (reactProps(btnB) as { onClick: () => void }).onClick(); });
+    expect((reactProps(btnB) as { disabled?: boolean }).disabled).toBe(true);
+
+    // Старый запрос f1 завершается: его finally НЕ имеет права снимать блокировку f2.
+    await act(async () => {
+      resolveApproveA({});
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect((reactProps(btnB) as { disabled?: boolean }).disabled).toBe(true);
+
+    // Завершается сам запрос f2 — только тогда блокировка снимается.
+    await act(async () => {
+      resolveApproveB({});
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect((reactProps(btnB) as { disabled?: boolean }).disabled).toBe(false);
   });
 });

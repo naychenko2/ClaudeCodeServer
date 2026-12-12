@@ -26,6 +26,7 @@ const catalog = vi.hoisted(() => ({
 }));
 vi.mock('../../features/workflowTemplates/api', () => ({
   workflowTemplatesApi: {
+    getWorkflowState: () => Promise.resolve({ mandate: null, pendingRequest: null, history: [], lastChange: null }),
     listTemplates: () => (catalog.listGate ?? Promise.resolve()).then(() => catalog.entries),
     confirmWorkflow: () => catalog.confirm(),
     recommendWorkflow: () => catalog.recommend(),

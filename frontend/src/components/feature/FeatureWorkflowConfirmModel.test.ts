@@ -14,10 +14,10 @@
 
 import { describe, it, expect } from 'vitest';
 import {
-  applyConfirmed, applyRecommend, confirmBodyOf, confirmedLineText, confirmedRationaleOf,
+  applyConfirmed, applyRecommend, confirmBodyOf, confirmedByText, confirmedLineText, confirmedRationaleOf,
   confirmationSourceOf, defaultExplainText, initialRemovedIds, isAutoSelection, isRemovableStage,
-  onlyInterviewAdded, pickInitialTemplate, routeBlockState, shownConfirmed, templateChanged,
-  templateUpdateText, type ConfirmedRoute,
+  lastChangeFromStore, mandateActive, onlyInterviewAdded, pickInitialTemplate, routeAgentBadgeText,
+  routeBlockState, shownConfirmed, templateChanged, templateUpdateText, type ConfirmedRoute,
 } from './FeatureWorkflowConfirmModel';
 import type { WorkflowStage, WorkflowTemplate, WorkflowTemplateEntry } from '../../features/workflowTemplates/types';
 
@@ -394,5 +394,58 @@ describe('B3: источник маршрута, бейдж «авто» и об
     const t = defaultExplainText();
     expect(t).toContain('не дала пригодного предложения');
     expect(t).toContain('Полный цикл');
+  });
+});
+
+describe('M6: источник agent, метка строки «Маршрут», срок мандата', () => {
+  it('confirmationSourceOf: source=agent — известный источник, не автоподбор', () => {
+    const r: ConfirmedRoute = { ...CONFIRMED, source: 'agent' };
+    expect(confirmationSourceOf(r)).toBe('agent');
+    // агентская смена по мандату — НЕ авто-выбор (autoConfirmed=false у записи бэка):
+    expect(isAutoSelection(r)).toBe(false);
+    expect(confirmedByText(r)).toBe('изменил агент');
+    // человеческий источник агентом не считается:
+    expect(isAutoSelection({ ...CONFIRMED, source: 'human' })).toBe(false);
+  });
+
+  it('confirmationSourceOf: неизвестный source → как human, без падения', () => {
+    // Незнакомая строка (младший/старший сервер) — фолбэк, не отказ и не авто-выбор:
+    expect(confirmationSourceOf({ ...CONFIRMED, source: 'robot', autoConfirmed: true })).toBe('model');
+    expect(confirmationSourceOf({ ...CONFIRMED, source: 'robot' })).toBe('human');
+    expect(isAutoSelection({ ...CONFIRMED, source: 'robot' })).toBe(false);
+  });
+
+  it('routeAgentBadgeText: заявка важнее «изменил агент»; без метки — null', () => {
+    const pending = { state: 'pending' } as never;
+    const agentChange = { source: 'agent' } as never;
+    const humanChange = { source: 'human' } as never;
+    expect(routeAgentBadgeText(pending, agentChange)).toBe('заявка агента');
+    expect(routeAgentBadgeText(null, agentChange)).toBe('изменил агент');
+    expect(routeAgentBadgeText(null, humanChange)).toBeNull();
+    expect(routeAgentBadgeText(null, null)).toBeNull();
+    // Решённая заявка (не pending) метки не даёт:
+    expect(routeAgentBadgeText({ state: 'approved' } as never, null)).toBeNull();
+  });
+
+  it('lastChangeFromStore: журнал эпика — старые в начале, последняя в конце', () => {
+    const old = { id: 'a', source: 'human' } as never;
+    const latest = { id: 'b', source: 'agent' } as never;
+    expect(lastChangeFromStore([old, latest])).toEqual(latest);
+    expect(lastChangeFromStore([])).toBeNull();
+    expect(lastChangeFromStore(null)).toBeNull();
+  });
+
+  it('mandateActive: active и не истёк — да; истёк/revoked/битая дата — нет', () => {
+    const now = new Date('2026-12-12T12:00:00Z');
+    const base = {
+      id: 'm', issuedAt: '', issuedByUserId: 'u', baseFingerprint: '',
+      allowedSkips: [], state: 'active',
+    } as never;
+    expect(mandateActive({ ...base, expiresAt: '2026-12-13T12:00:00Z' } as never, now)).toBe(true);
+    // expired — производный: now > expiresAt.
+    expect(mandateActive({ ...base, expiresAt: '2026-12-12T11:00:00Z' } as never, now)).toBe(false);
+    expect(mandateActive({ ...base, state: 'revoked', expiresAt: '2026-12-13T12:00:00Z' } as never, now)).toBe(false);
+    expect(mandateActive({ ...base, expiresAt: 'не-дата' } as never, now)).toBe(false);
+    expect(mandateActive(null, now)).toBe(false);
   });
 });

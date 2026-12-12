@@ -257,6 +257,45 @@ public class ProviderHealthRegistryTests
             DateTimeOffset.UtcNow.AddMinutes(ProviderHealthRegistry.CooldownMinutes), TimeSpan.FromMinutes(2));
     }
 
+    // ===== Кулдаун ошибки доставки по сроку провайдера (инцидент 2026-12-12) =====
+
+    // 503 с Retry-After: пауза = срок с тем же клампом, что у RateLimit. Просьба «подождать
+    // 5 с» больше не глушит модель на фиксированные 5 минут (диагностика 5a31eb6e).
+    [Fact]
+    public void MarkUnavailable_ИзвестныйСрок_ПаузаПоСрокуСКлампом()
+    {
+        var clock = new MutableTime();
+        var sut = new ProviderHealthRegistry(clock);
+        var minSec = ProviderHealthRegistry.MinRateLimitCooldownSeconds;
+
+        // ниже минимума → минимум
+        sut.MarkUnavailable("five", FallbackErrorClass.ProviderError, clock.GetUtcNow().AddSeconds(5));
+        (sut.UnavailableUntil("five")!.Value - clock.GetUtcNow()).Should().BeCloseTo(
+            TimeSpan.FromSeconds(minSec), TimeSpan.FromSeconds(2));
+        sut.UnavailableReason("five").Should().Be("provider_error",
+            "причина — класс ошибки доставки, срок её не подменяет");
+
+        // в границах — срок как есть
+        sut.MarkUnavailable("mid", FallbackErrorClass.ProviderError, clock.GetUtcNow().AddSeconds(30));
+        (sut.UnavailableUntil("mid")!.Value - clock.GetUtcNow()).Should().BeCloseTo(
+            TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(2));
+
+        // выше потолка → CooldownMinutes
+        sut.MarkUnavailable("max", FallbackErrorClass.ProviderError, clock.GetUtcNow().AddSeconds(600));
+        (sut.UnavailableUntil("max")!.Value - clock.GetUtcNow()).Should().BeCloseTo(
+            TimeSpan.FromMinutes(ProviderHealthRegistry.CooldownMinutes), TimeSpan.FromSeconds(5));
+    }
+
+    // Без срока (фатальный 5xx без Retry-After) — прежние CooldownMinutes: там кулдаун уместен.
+    [Fact]
+    public void MarkUnavailable_БезСрока_ПрежниеПятьМинут()
+    {
+        var sut = new ProviderHealthRegistry();
+        sut.MarkUnavailable("p", FallbackErrorClass.ProviderError);
+        sut.UnavailableUntil("p").Should().BeCloseTo(
+            DateTimeOffset.UtcNow.AddMinutes(ProviderHealthRegistry.CooldownMinutes), TimeSpan.FromMinutes(2));
+    }
+
     // Дедлайн в прошлом (часы реестра ушли вперёд срока) — кламп к минимуму, не нулевая пауза.
     [Fact]
     public void MarkRateLimited_СрокВПрошлом_Минимум()

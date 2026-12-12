@@ -667,6 +667,48 @@ public partial class SessionManagerHierarchyTests : SessionManagerTestBase
         _graphInspector.Warmed.Should().Equal(Path.GetFullPath(worktree));
     }
 
+    // Дерево шага (привязка чата) получает frontend/node_modules ссылкой на основное дерево:
+    // без него Node-экстрактор графа не грузит typescript, и TS-граф по дереву пуст
+    // (pilot-graph, 11.12.2026: 5 из 10 шагов граф не мог помочь вовсе).
+    [Fact]
+    [Trait("Category", "Slow")]
+    public async Task AttachWorktree_Дерево_СвязываетFrontendNodeModules()
+    {
+        var (project, worktree) = await MkRepoWithWorktreeAsync("attach-nm");
+        Directory.CreateDirectory(Path.Combine(project.RootPath, "frontend", "node_modules"));
+        Directory.CreateDirectory(Path.Combine(worktree, "frontend"));
+        var session = await _sut.CreateAsync(project.Id, ClaudeMode.AcceptEdits);
+
+        (await _sut.AttachWorktreeAsync(session.Id, worktree)).Should().BeTrue();
+
+        new DirectoryInfo(Path.Combine(worktree, "frontend", "node_modules")).LinkTarget
+            .Should().Be(Path.Combine(project.RootPath, "frontend", "node_modules"));
+    }
+
+    // Тумблер «своё дерево» — тот же дефект: дерево чата оставалось без frontend/node_modules,
+    // и граф по нему строился пустым.
+    [Fact]
+    [Trait("Category", "Slow")]
+    public async Task SetWorktree_СвоёДерево_СвязываетFrontendNodeModules()
+    {
+        var owner = _userStore.Add("wt-nm-owner", "pw-123456", "user");
+        var project = await MkGitProjectAsync("wt-nm", owner.Id, owner.Username);
+        // frontend/ должен быть в коммите: в свежем дереве иначе некуда ставить ссылку
+        Directory.CreateDirectory(Path.Combine(project.RootPath, "frontend"));
+        await File.WriteAllTextAsync(Path.Combine(project.RootPath, "frontend", ".keep"), "");
+        await RawGitAsync(project.RootPath, "add", "frontend/.keep");
+        await RawGitAsync(project.RootPath, "commit", "-m", "frontend");
+        // Зависимости основного дерева: в git их нет, в worktree они не попадут
+        Directory.CreateDirectory(Path.Combine(project.RootPath, "frontend", "node_modules"));
+        var session = await _sut.CreateAsync(project.Id, ClaudeMode.AcceptEdits);
+
+        var updated = await _sut.SetWorktreeAsync(session.Id, enabled: true);
+
+        var wt = updated!.WorktreePath!;
+        new DirectoryInfo(Path.Combine(wt, "frontend", "node_modules")).LinkTarget
+            .Should().Be(Path.Combine(project.RootPath, "frontend", "node_modules"));
+    }
+
     [Fact]
     [Trait("Category", "Slow")]
     public async Task AttachWorktree_ЧужаяПапка_ГрафНеПрогревается()

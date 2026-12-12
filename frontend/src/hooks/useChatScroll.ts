@@ -2,7 +2,7 @@ import { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react
 import type { ChatItem } from '../types';
 import { onChatFollow } from '../lib/chatFollow';
 import { stickAfterScroll } from '../lib/chatStick';
-import { findReturnTicket, isTicketCurrent, consumeReturnTicket, type ChatReturnTicket } from '../lib/chatReturn';
+import { findReturnTicket, isTicketCurrent, consumeReturnTicket, subscribeReturnStore, type ChatReturnTicket } from '../lib/chatReturn';
 
 // Позиция чтения живёт ровно один reload: пишется только при выгрузке страницы
 // (pagehide), в sessionStorage (умирает вместе с вкладкой) и потребляется первым же
@@ -128,6 +128,17 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
     // sessionId в зависимостях: билет возврата ищется по нему; меняется ровно
     // вместе со scrollKey, лишнего перезапуска эффект не получает
   }, [scrollKey, sessionId]);
+
+  // Подхват по факту возврата (доработка ревью 6069d52e): в основном мобильном
+  // потоке панель при уходе НЕ размонтируется — хозяин экрана прячет контейнер
+  // display:none, и reset-эффект выше (deps [scrollKey, sessionId]) при возврате
+  // не перезапустится. Подписка стора ловит выдачу билета (уход в файл/ридер/
+  // задачу) и подхватывает её в returnPendingRef; само применение — под стражем
+  // видимости в applyReturn: позиция восстанавливается, когда контейнер снова
+  // показан, а не в момент выдачи под курсором ухода.
+  useEffect(() => subscribeReturnStore(() => {
+    returnPendingRef.current = findReturnTicket(sessionId);
+  }), [sessionId]);
 
   // Позиция чтения сохраняется только при выгрузке страницы (reload/закрытие вкладки).
   // Уход в другой чат её не пишет — так «вернулся в чат» всегда означает конец ленты.
@@ -264,6 +275,12 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
     const el = scrollRef.current;
     const t = returnPendingRef.current;
     if (!el || t == null) return;
+    // Факт возврата (доработка ревью 6069d52e): уход в файл/ридер/задачу панель
+    // НЕ размонтирует — хозяин экрана прячет контейнер display:none, и геометрия
+    // нулевая. По скрытой геометрии позиция невосстановима, а билет гасить нельзя:
+    // применение откладываем до повторного показа — ResizeObserver контента зовёт
+    // applyReturn заново, и возврат встаёт на записанный якорь.
+    if (el.clientHeight === 0) return;
     if (!isTicketCurrent(t)) { returnPendingRef.current = null; return; }
     if (t.anchorMessageId != null) {
       const anchor = el.querySelector(`[data-feed-index="${t.anchorMessageId}"]`);
@@ -350,7 +367,13 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
       const raf = requestAnimationFrame(applyReturn);
       const done = window.setTimeout(() => {
         const t = returnPendingRef.current;
-        if (t != null) { consumeReturnTicket(t); returnPendingRef.current = null; }
+        // Скрытый контейнер (display:none — уход в файл/ридер/задачу) — не «якорь
+        // так и не появился», а «чат ещё не показан»: билет гасим только по видимой
+        // геометрии, иначе возврат потеряет записанную позицию
+        if (t != null && (scrollRef.current?.clientHeight ?? 0) > 0) {
+          consumeReturnTicket(t);
+          returnPendingRef.current = null;
+        }
         restoredRef.current = true;
         pendingRestoreRef.current = null;
         syncScrollState();

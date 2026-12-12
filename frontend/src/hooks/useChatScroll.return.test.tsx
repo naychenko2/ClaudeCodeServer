@@ -34,7 +34,17 @@ vi.stubGlobal('navigator', { language: 'ru-RU', onLine: true, userAgent: 'node' 
 vi.stubGlobal('HTMLElement', win.HTMLElement);
 vi.stubGlobal('Node', win.Node);
 vi.stubGlobal('Event', win.Event);
-vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+// RO-мок записывает пары (наблюдаемый элемент, колбэк): тест возврата дёргает
+// колбэк контента — в браузере его будит смена бокса 0×0 ↔ живая, когда хозяин
+// экрана прячет и снова показывает контейнер чата (display:none)
+const roPairs: Array<{ el: unknown; cb: () => void }> = [];
+vi.stubGlobal('ResizeObserver', class {
+  cb: () => void;
+  constructor(cb: () => void) { this.cb = cb; }
+  observe(el: unknown) { roPairs.push({ el, cb: this.cb }); }
+  unobserve() {}
+  disconnect() {}
+});
 vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
 vi.stubGlobal('requestAnimationFrame', (cb: (t: number) => void) => { cb(0); return 1; });
 vi.stubGlobal('cancelAnimationFrame', () => {});
@@ -120,6 +130,7 @@ beforeEach(() => {
   liveRoot?.unmount();
   liveRoot = null;
   cr.__test.clearAll();
+  roPairs.length = 0;
   for (const el of Array.from(doc.querySelectorAll('#scroller'))) el.remove();
   ssWrites.length = 0;
   drafts.setDraft('s1', '');
@@ -202,5 +213,59 @@ describe('K5 · не отматывать читающего', () => {
     // позиция держится под маркерами (без стража hasSelectionIn тут стало бы 1400)
     await reroot(root, { sessionId: 's1', count: 4, geom: { scrollHeight: 1400, clientHeight: 500 } });
     expect(top()).toBe(GEOM.scrollHeight);
+  });
+});
+
+describe('K5 · факт возврата — подхват билета спрятанным чатом (S1д)', () => {
+  // Основной мобильный поток: уход в файл/ридер/задачу панель НЕ размонтирует —
+  // хозяин экрана (WorkspacePage.tsx:3588) прячет контейнер display:none, и
+  // reset-эффект хука (deps [scrollKey, sessionId]) при возврате не перезапустится.
+  // Билет подхватывает подписка стора (lib/chatReturn), применение ждёт видимой
+  // геометрии: страж в applyReturn. Браузер под display:none «забывает» позицию
+  // прокрутки — тест моделирует это обнулением scrollTop
+  function setGeom(g: Geom): void {
+    const el = scroller() as unknown as Record<string, number>;
+    el.__scrollHeight = g.scrollHeight;
+    el.__clientHeight = g.clientHeight;
+  }
+  // В браузере этот колбэк будит ResizeObserver контента при смене бокса
+  // 0×0 ↔ живая (уход/возврат через display:none)
+  function fireContentRO(): void {
+    const el = doc.querySelector('#content');
+    for (const p of roPairs) if (el != null && p.el === el) p.cb();
+  }
+
+  it('уйти в файл и вернуться: лента встаёт на записанный якорь, билет погашен', async () => {
+    await render({ sessionId: 's1', count: 3 });
+    expect(top(), 'чат открыт в конце ленты').toBe(GEOM.scrollHeight);
+    // Уход в файл: позиция измерена и билет выдан, пока панель ещё видима
+    cr.issueReturnTicket({ sessionId: 's1', scope: 'project:p1', source: 'project', anchorMessageId: '1', scrollOffset: 120 });
+    // Хозяин спрятал контейнер: геометрия нулевая, позиция в браузере сброшена
+    setGeom({ scrollHeight: 0, clientHeight: 0 });
+    (scroller() as unknown as Record<string, number>).__scrollTop = 0;
+    // RO срабатывает на скрытии — билет НЕ гасится: по нулевой геометрии
+    // позиция невосстановима, подхват откладывается до факта возврата
+    fireContentRO();
+    expect(cr.findReturnTicket('s1'), 'пока чат спрятан — билет цел').not.toBeNull();
+    expect(top(), 'скрытая прокрутка не тронута').toBe(0);
+    // Возврат: контейнер снова показан — RO контента зовёт applyReturn с живой геометрией
+    setGeom(GEOM);
+    fireContentRO();
+    expect(top(), 'лента встала на записанное смещение').toBe(120);
+    expect(cr.findReturnTicket('s1'), 'билет погашен однократно').toBeNull();
+  });
+
+  it('чужой билет спрятанный чат не подхватывает: возврат чист, чат в конце', async () => {
+    await render({ sessionId: 's1', count: 3 });
+    // Билет выдан уходу из ДРУГОГО чата (тот же хозяин — personal)
+    cr.issueReturnTicket({ sessionId: 's2', scope: 'personal', source: 'hub', anchorMessageId: '1', scrollOffset: 300 });
+    setGeom({ scrollHeight: 0, clientHeight: 0 });
+    fireContentRO();
+    setGeom(GEOM);
+    fireContentRO();
+    // Чужая позиция не применена: лента не встала на записанные у чата s2 300px
+    expect(top(), 'позиция чужого чата не применена').not.toBe(300);
+    // Чужой билет цел — его дождётся свой чат
+    expect(cr.findReturnTicket('s2')?.scrollOffset).toBe(300);
   });
 });

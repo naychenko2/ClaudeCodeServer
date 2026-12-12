@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   issueReturnTicket, findReturnTicket, isTicketCurrent, consumeReturnTicket,
-  revokeReturnTickets, listReturnTickets, __test,
+  revokeReturnTickets, listReturnTickets, subscribeReturnStore, __test,
   type ChatReturnTicket,
 } from '../chatReturn';
 
@@ -149,5 +149,45 @@ describe('K5 · returnRace — гонка двух уходов и поздне�
     expect(isTicketCurrent({ scope: 'personal', generation: 1 } as ChatReturnTicket)).toBe(false);
     expect(findReturnTicket('')).toBeNull();
     expect(findReturnTicket(42 as never)).toBeNull();
+  });
+});
+
+describe('K5 · подписка стора — подхват без перемонтирования', () => {
+  // Панель чата при уходе не размонтируется (контейнер прячется display:none),
+  // поэтому useChatScroll ловит выдачу билета здесь, а не перечитывает стор
+  // при монтировании
+  it('issue/revoke зовут подписчика; отписка прекращает уведомления', () => {
+    let calls = 0;
+    const off = subscribeReturnStore(() => { calls += 1; });
+    issueReturnTicket({ ...base });
+    expect(calls).toBe(1);
+    revokeReturnTickets('personal');
+    expect(calls).toBe(2);
+    off();
+    issueReturnTicket({ ...base });
+    expect(calls, 'отписанный слушатель не слышит последующую выдачу').toBe(2);
+  });
+
+  it('брак и пустота не уведомляют: нет мутации — нет факта для потребителя', () => {
+    let calls = 0;
+    const off = subscribeReturnStore(() => { calls += 1; });
+    issueReturnTicket(null);
+    issueReturnTicket({ ...base, scope: '__proto__' });
+    consumeReturnTicket(null);
+    consumeReturnTicket({} as ChatReturnTicket);
+    expect(calls).toBe(0);
+    off();
+  });
+
+  it('погашение уведомляет один раз: повторный consume — без мутации, без звонка', () => {
+    let calls = 0;
+    const off = subscribeReturnStore(() => { calls += 1; });
+    const t = issueReturnTicket({ ...base })!;
+    expect(calls).toBe(1); // выдача
+    expect(consumeReturnTicket(t)).toBe(true);
+    expect(calls).toBe(2); // погашение
+    expect(consumeReturnTicket(t)).toBe(false); // уже погашен — стор не тронут
+    expect(calls).toBe(2);
+    off();
   });
 });

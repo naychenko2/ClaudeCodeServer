@@ -61,6 +61,7 @@ for (const [prop, key] of [['scrollHeight', '__scrollHeight'], ['clientHeight', 
 }
 
 const itemsRef = vi.hoisted(() => ({ v: [] as any[] }));
+const tasksRef = vi.hoisted(() => ({ v: [] as any[] }));
 const h = vi.hoisted(() => ({
   openFile: vi.fn(),
   openReader: vi.fn(),
@@ -103,6 +104,18 @@ vi.mock('../../lib/api', () => {
     },
   });
   return { api, setGitSessionContext: () => {} };
+});
+
+// Stor задач: карточка доклада берёт задачу из него (сетевого запроса в тесте нет).
+// Остальные экспорты — настоящие: граф ChatPanel зовёт их, если они ему нужны
+vi.mock('../../lib/tasks', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../../lib/tasks')>();
+  return {
+    ...orig,
+    useTasks: () => tasksRef.v,
+    tasksLoaded: () => true,
+    ensureTasksLoaded: () => Promise.resolve(),
+  };
 });
 
 vi.mock('../../lib/signalr', () => {
@@ -214,6 +227,34 @@ function clickByText(root: any, part: string): boolean {
   return done;
 }
 
+// Кликабельный <a> с подстрокой в href (обработчик — из __reactProps$)
+function findAnchor(root: any, hrefPart: string): any | null {
+  let found: any = null;
+  const walk = (x: any): void => {
+    if (found) return;
+    if (x.nodeType === 1) {
+      const href = x.getAttribute?.('href') ?? '';
+      if (href.includes(hrefPart) && Object.keys(x).some(k => k.startsWith('__reactProps'))) { found = x; return; }
+    }
+    for (const c of x.childNodes) walk(c);
+  };
+  walk(root);
+  return found;
+}
+
+// Клик левой кнопкой без модификаторов: ридер-ссылка перехватывает только чистый
+// левый клик (e.button === 0, модификаторы — в браузер), поэтому clickByText
+// (только currentTarget) здесь не годится
+function clickLikeBrowser(x: any): void {
+  const p = Object.keys(x).find(k => k.startsWith('__reactProps'));
+  act(() => {
+    x[p].onClick({
+      currentTarget: x, button: 0, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false,
+      preventDefault() {}, stopPropagation() {},
+    });
+  });
+}
+
 function chipsIn(root: any): any[] {
   const out: any[] = [];
   const walk = (x: any): void => {
@@ -277,6 +318,7 @@ beforeEach(() => {
   itemsRef.v = [];
   cr.__test.clearAll();
   drafts.setDraft('s1', '');
+  tasksRef.v = [];
   h.openFile.mockClear();
   h.openReader.mockClear();
   h.openTask.mockClear();
@@ -308,17 +350,40 @@ describe('K5 · issue — билет выдаётся при уходе из ч�
     expect(h.attachedChange, 'вложения не сняты').not.toHaveBeenCalled();
   });
 
-  it('ридер и задача рядом — тоже уходы: билет тот же, пропы вызываются', async () => {
-    itemsRef.v = [userMsg('вопрос')];
-    const root = await renderChatPanel({ onOpenReader: h.openReader, onOpenTaskAside: h.openTask });
-    // Ридер вызывается из кнопки-компаньона у ссылки; здесь проверяем сам обход:
-    // колбэк хозяина дёргается и билет выдан
-    const reader = (h.openReader as any);
-    expect(reader).toBeDefined();
-    void root;
-    // Прямой вызов обёртки через контекст ленты невозможен без рендера ссылки —
-    // проверяем выдачу через файл и отсутствие ложных билетов от рендера
+  // Доработка ревью 6069d52e: пути «ридер» и «задача» раньше не кликались — снятие
+  // выдачи в обёртках onOpenReader/onOpenTaskAside (ChatPanel.tsx:395-408) не
+  // краснило ни один тест. Теперь клик настоящий: по ридер-ссылке и по строке
+  // задачи (карточка доклада «Открыть задачу»), и билет проверяется на месте
+  it('клик по ридер-ссылке в ленте: хозяин получил url, билет с областью проекта выдан', async () => {
+    itemsRef.v = [userMsg('[статья](https://example.com/article)')];
+    await renderChatPanel({ onOpenReader: h.openReader });
     expect(cr.findReturnTicket('s1'), 'сам рендер билет не выдаёт').toBeNull();
+    const link = findAnchor(liveHost, 'example.com');
+    expect(link, 'ридер-ссылка в ленте найдена').not.toBeNull();
+    clickLikeBrowser(link!);
+    expect(h.openReader).toHaveBeenCalledWith('https://example.com/article');
+    const t = cr.findReturnTicket('s1');
+    expect(t, 'уход в ридер — тоже уход из чата: билет выдан').not.toBeNull();
+    expect(t!.scope).toBe('project:p1');
+    expect(t!.source).toBe('project');
+  });
+
+  it('клик по строке задачи (доклад): хозяин получил задачу, билет с областью проекта выдан', async () => {
+    tasksRef.v = [{ id: 'task-1', projectId: 'p1', title: 'Починить билд', linkedFiles: [] }];
+    itemsRef.v = [{
+      kind: 'user_message', viaAgent: true, delegationTaskId: 'task-1',
+      senderChatName: 'Исполнитель', ts: Date.now(),
+      text: '↩ Отчёт по делегированной задаче: Починить билд\n\nСборка зелёная',
+    } as ChatItem];
+    await renderChatPanel({ onOpenTaskAside: h.openTask });
+    expect(cr.findReturnTicket('s1'), 'сам рендер билет не выдаёт').toBeNull();
+    expect(clickByText(liveHost, 'Открыть задачу'), 'строка задачи с действием найдена').toBe(true);
+    expect(h.openTask).toHaveBeenCalledTimes(1);
+    expect((h.openTask.mock.calls[0] as unknown[])[0]).toMatchObject({ id: 'task-1' });
+    const t = cr.findReturnTicket('s1');
+    expect(t, 'уход к задаче рядом — тоже уход из чата: билет выдан').not.toBeNull();
+    expect(t!.scope).toBe('project:p1');
+    expect(t!.source).toBe('project');
   });
 
   it('два ухода — последний билет по ключу хозяина', async () => {

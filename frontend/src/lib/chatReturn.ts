@@ -42,6 +42,23 @@ export type ChatReturnTicketInput = Omit<ChatReturnTicket, 'generation' | 'creat
 const store = new Map<string, ChatReturnTicket>();
 let generation = 0;
 
+// Подписка на изменения стора: билет выдаётся, когда панель чата ЕЩЁ смонтирована
+// (уход в файл/ридер/задачу прячет контейнер display:none, но не размонтирует —
+// WorkspacePage), поэтому потребитель (useChatScroll) не сможет перечитать стор
+// при монтировании. Уведомление синхронное, после мутации; отписка — возвратом
+// subscribeReturnStore.
+type StoreListener = () => void;
+const listeners = new Set<StoreListener>();
+
+export function subscribeReturnStore(listener: StoreListener): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+function notifyStore(): void {
+  for (const l of Array.from(listeners)) l();
+}
+
 // Ограничения полей: битая или чужеродная запись не становится адресом и не ломает
 // селектор якоря (в [data-feed-index="…"] идут только цифры)
 const SCOPE_MAX = 300;
@@ -81,6 +98,7 @@ export function issueReturnTicket(input: ChatReturnTicketInput | null | undefine
     createdAt: Date.now(),
   };
   store.set(key, ticket);
+  notifyStore();
   return ticket;
 }
 
@@ -108,15 +126,16 @@ export function isTicketCurrent(ticket: ChatReturnTicket | null | undefined): bo
 export function consumeReturnTicket(ticket: ChatReturnTicket | null | undefined): boolean {
   if (!isTicketCurrent(ticket)) return false;
   store.delete(scopeKey((ticket as ChatReturnTicket).scope) as string);
+  notifyStore();
   return true;
 }
 
 // Потеря прав: сброс. Без аргумента — все билеты, с областью — только её.
 // После сброса ни один билет не находится и не показывается: плашки не будет
 export function revokeReturnTickets(scope?: string): void {
-  if (scope === undefined) { store.clear(); return; }
+  if (scope === undefined) { store.clear(); notifyStore(); return; }
   const key = scopeKey(scope);
-  if (key != null) store.delete(key);
+  if (key != null) { store.delete(key); notifyStore(); }
 }
 
 // Безопасный список: билеты не содержат текста, поэтому список не утеччивает

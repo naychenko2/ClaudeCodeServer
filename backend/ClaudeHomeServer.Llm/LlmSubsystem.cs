@@ -311,9 +311,10 @@ public sealed class LlmSubsystem : IAppSubsystem
         services.AddSingleton<LocalActionPresetService>();
 
         // Pre-flight проба локального эндпоинта: при остановленном llama.cpp/vLLM ход
-        // завершится сразу понятной ошибкой, без шагов цепочки (см. LocalEndpointProbe,
-        // FallbackLlmSessionAdapter). Используется реестром ниже для подстановки живого
-        // max_model_len в CLAUDE_CODE_MAX_CONTEXT_TOKENS.
+        // стартует на первом живом шаге цепочки, а если живых шагов нет — завершится
+        // сразу понятной ошибкой (см. LocalEndpointProbe, FallbackLlmSessionAdapter).
+        // Используется реестром ниже для подстановки живого max_model_len в
+        // CLAUDE_CODE_MAX_CONTEXT_TOKENS.
         services.AddSingleton<ILocalEndpointProbe>(sp =>
             new LocalEndpointProbe(sp.GetRequiredService<IHttpClientFactory>(),
                 logger: sp.GetService<ILoggerFactory>()?.CreateLogger<LocalEndpointProbe>()));

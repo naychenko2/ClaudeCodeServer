@@ -12,12 +12,26 @@
 //  • broadcast.tsx: у BroadcastBody убрать ранний возврат гейта → краснеют
 //    пробы «при запрете 0 запросов и 0 запусков»;
 //  • broadcast.tsx: у launch убрать сверку поколения (genRef/sameReturnKey) →
-//    краснеют пробы broadcastRace «поздний A» и «смена чата — 0 записей».
+//    краснеют пробы broadcastRace «поздний A» и «смена чата — 0 записей»;
+//  • broadcast.tsx: у области layout-эффект вернуть пассивным (useEffect) →
+//    краснеет проба «коммит смены чата → таймер → флаш эффекта»;
+//  • broadcast.tsx: у подписи кадра убрать ветку audioBusy → краснеет проба
+//    «под занятый звук — Эфир приостановлен — идёт разговор».
 import { describe, it, expect, vi, beforeEach, afterAll, type Mock } from 'vitest';
 import { act, createElement, Fragment } from 'react';
 import {
   installFakeDom, mount, uninstallFakeDom, findNodeByAttr, textNodes, reactProps,
 } from '../../../components/chat/__tests__/fakeDom';
+
+// Настоящий setImmediate, снятый при загрузке модуля (до включения fake
+// timers): планировщик react-dom в node живёт НА setImmediate, а vi.useFakeTimers
+// подменяет глобал — пробам гонки нужно ждать задач планировщика настоящими.
+const realSetImmediate: (...args: unknown[]) => void =
+  (globalThis as { setImmediate?: (...args: unknown[]) => void }).setImmediate
+    ?? ((...args: unknown[]) => {
+      const cb = args[0] as () => void;
+      const mc = new MessageChannel(); mc.port1.onmessage = () => cb(); mc.port2.postMessage(null);
+    });
 
 // Хранилища браузера и rAF-полифилл: re-экспортируемым модулям нужны при
 // импорте; useVideoSlot меряет геометрию в петле requestAnimationFrame.
@@ -59,6 +73,9 @@ const h = vi.hoisted(() => {
     // Счётчики слушателей REVEAL-событий на window (не подписываться на K6)
     revealAdds: 0,
     revealRemoves: 0,
+    // Занятость звука продукта (мок lib/audioFocus) и её подписчики
+    audioBusy: false,
+    audioCbs: [] as ((busy: boolean) => void)[],
   };
 });
 
@@ -91,6 +108,18 @@ vi.mock('../../../lib/videoStage', async (importOriginal) => {
       if (c) h.writes.push(c);
       orig.setPanelChannel(c as never);
     }),
+  };
+});
+// Занятость звука: useAudioBusy читает h.audioBusy; подписчики копятся в h.audioCbs.
+vi.mock('../../../lib/audioFocus', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../../../lib/audioFocus')>();
+  return {
+    ...orig,
+    isAudioBusy: () => h.audioBusy,
+    onAudioFocusChange: (cb: (busy: boolean) => void) => {
+      h.audioCbs.push(cb);
+      return () => { const i = h.audioCbs.indexOf(cb); if (i >= 0) h.audioCbs.splice(i, 1); };
+    },
   };
 });
 vi.mock('../../../lib/breakpoints', async (importOriginal) => {
@@ -233,6 +262,8 @@ beforeEach(() => {
   h.writes.length = 0;
   h.revealAdds = 0;
   h.revealRemoves = 0;
+  h.audioBusy = false;
+  h.audioCbs.length = 0;
   vi.mocked(api.video.channels).mockClear();
   stage.setPanelChannel(null);
   stage.setVideoPlayerState(false, false);
@@ -430,6 +461,43 @@ describe('broadcastRace: конкурентность запуска', () => {
     expect(stage.getPanelChannel()).toBeNull();
   });
 
+  // Блокер 1 (вердикт c9fd2fc6): пассивные эффекты react-dom флашит
+  // асинхронно, и таймер запуска мог сработать МЕЖДУ коммитом смены чата и
+  // флашем его useEffect. Проба моделирует ровно этот порядок:
+  // «коммит смены области → таймер → флаш пассивного эффекта».
+  it('коммит смены чата → таймер → флаш эффекта: поздний запуск отброшен (0 записей)', async () => {
+    const { container, root, el } = await renderAll();
+    // Таймер запуска переводим под fake-время: сработает только по команде
+    vi.useFakeTimers();
+    try {
+      tapSource(container, 'smotrim:1');
+      // Коммит смены чата БЕЗ act: планировщик (в node — setImmediate) коммитит
+      // дерево, но пассивные эффекты useEffect флашатся отдельной задачей
+      // планировщика и в этом порядке НЕ успевают.
+      const g = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+      const savedEnv = g.IS_REACT_ACT_ENVIRONMENT;
+      g.IS_REACT_ACT_ENVIRONMENT = false;
+      root.render(el({ chatId: 'chat-2' }));
+      g.IS_REACT_ACT_ENVIRONMENT = savedEnv;
+      // Первый шаг планирования React делает МИКРОЗАДАЧЕЙ (queueMicrotask
+      // захвачен при загрузке бандла и фейком не подменяется): ждём его —
+      // только тогда в очереди появится immediate коммита. Дальше ждём сам
+      // коммит НАСТОЯЩИМ setImmediate: наша задача встаёт после него, а
+      // задача флаша пассивных эффектов — ещё позже неё.
+      await Promise.resolve();
+      await new Promise<void>(r => { realSetImmediate(() => r()); });
+      // Таймер срабатывает после коммита, до флаша пассивных эффектов.
+      // Барьер (layout-эффект) уже поднял поколение и область — запуск отброшен.
+      vi.advanceTimersByTime(0);
+      expect(h.writes.length).toBe(0);
+      expect(stage.getPanelChannel()).toBeNull();
+    } finally {
+      // Fake-таймеры не протекают в следующие тесты; хвосты дослааны
+      vi.useRealTimers();
+      await act(async () => { root.unmount(); });
+    }
+  });
+
   it('отказ каталога: причина видна, выбор не сброшен, повтор — вручную', async () => {
     // Каталог в сторе «падает» (force-загрузка в режиме отказа)
     h.mode = 'fail';
@@ -467,5 +535,45 @@ describe('broadcastRace: конкурентность запуска', () => {
     expect(stage.getPanelChannel()?.id).toBe('1');
     expect(byTestid(container, 'broadcast-frame')).toBeTruthy();
     expect(textOf(container)).toContain('Первый');
+  });
+});
+
+// ── Подпись кадра (блокер 2, вердикт c9fd2fc6): пауза и занятый звук
+// различимы. Прогон 274/274 был зелёным при врущей подписи — тестов на
+// различение не было; эти есть.
+
+describe('FrameArea: правдивая подпись пустого кадра', () => {
+  function captionText(container: FNode): string {
+    const cap = byTestid(container, 'broadcast-caption');
+    expect(cap, 'подпись кадра не найдена').toBeTruthy();
+    return textOf(cap!);
+  }
+
+  it('звук свободен — подпись говорит название передачи', async () => {
+    stage.setPanelChannel(CH_A);
+    const { container } = await renderAll();
+    expect(captionText(container)).toBe('Вечерние новости');
+    // Живой кадр на месте: подпись о названии правдива
+    expect(iframes(container).length).toBe(1);
+  });
+
+  it('под занятый звук — «Эфир приостановлен — идёт разговор», а не название', async () => {
+    h.audioBusy = true;
+    stage.setPanelChannel(CH_A);
+    const { container } = await renderAll();
+    // Кадр снят оверлеем (видимых iframe нет), но подпись обязана говорить,
+    // ПОЧЕМУ пусто, — не «Вечерние новости» поверх пустого кадра
+    expect(iframes(container).length).toBe(0);
+    expect(captionText(container)).toBe('Эфир приостановлен — идёт разговор');
+  });
+
+  it('под паузу — подпись о паузе (пауза сильнее занятого звука)', async () => {
+    h.audioBusy = true;
+    // Пауза ставится ПОСЛЕ выбора канала: смена канала сбрасывает состояние
+    // плеера (атрибут канала, videoStage.setVideoPlayerState)
+    stage.setPanelChannel(CH_A);
+    stage.setVideoPlayerState(true, false);
+    const { container } = await renderAll();
+    expect(captionText(container)).toBe('Пауза — кадр снят, эфир продолжится с текущей минуты');
   });
 });

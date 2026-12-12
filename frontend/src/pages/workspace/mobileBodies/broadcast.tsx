@@ -25,14 +25,18 @@
 // (genRef) растёт на каждом тапе и при смене чата/проекта/области; перед
 // записью ответ сверяется с поколением и ключом возврата (область + чат):
 // двойной тап схлопывается в один запуск, поздний A не заменяет B, ответ
-// ушедшей области отбрасывается до показа. Отказ источника (каталог не
+// ушедшей области отбрасывается до показа. Ссылки на область и поколение
+// обновляет LAYOUT-эффект — он флашится синхронно внутри коммита, до paint и
+// до любых таймеров, поэтому таймер, сработавший между коммитом смены чата и
+// флашем пассивных эффектов, уже видит НОВУЮ область: барьер стоит в коде, а
+// не в удаче планировщика. Отказ источника (каталог не
 // загрузился) показывается с причиной и ручным повтором; выбор в сторе при
 // этом не сбрасывается — повтор находит тот же канал.
 //
 // События: смена канала — штатная (стор usePanelChannel); закрытие — через
 // хозяина K2 (проп onClose). Тело НЕ подписывается на REVEAL-события (K6):
 // внешний показ панели — епархия единственного слушателя хоста.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Radio, X } from 'lucide-react';
 import type { VideoChannel } from '../../../types';
 import { C, FONT, FS, R, SP } from '../../../lib/design';
@@ -42,6 +46,7 @@ import { ScreenErrorTile, SkeletonRows } from '../sheetScreenKit';
 import { channelKey, loadLiveChannels, useLiveChannelsState } from '../../../lib/videoFavorites';
 import { setPanelChannel, usePanelChannel, useVideoPlayerState } from '../../../lib/videoStage';
 import { useVideoSlot } from '../../../features/video/useVideoSlot';
+import { useAudioBusy } from '../../../features/video/useVideoFrame';
 
 // ── Адаптер ────────────────────────────────────────────────────────────────────
 
@@ -135,6 +140,9 @@ function BroadcastBodyInner({ subsystemOn, allowed, scopeKey, chatId, onClose }:
   // (каталог, десктоп), тело его отражает — штатная смена канала.
   const playing = usePanelChannel();
   const { paused } = useVideoPlayerState();
+  // Занятый звук продукта снимает кадр эфира (оверлей рисуёт null), но подпись
+  // пустого кадра обязана различать паузу и занятый звук — контракт useVideoFrame.
+  const audioBusy = useAudioBusy();
 
   const [collapsed, setCollapsed] = useState(false);
 
@@ -142,7 +150,13 @@ function BroadcastBodyInner({ subsystemOn, allowed, scopeKey, chatId, onClose }:
   const genRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scopeRef = useRef<BroadcastReturnKey>({ scopeKey, chatId });
-  useEffect(() => {
+  // LAYOUT-эффект, а не пассивный: react-dom флашит пассивные эффекты
+  // асинхронно (Scheduler/MessageChannel), и таймер запуска, поставленный в
+  // предыдущей марозадаче, мог срабатывать МЕЖДУ коммитом смены чата и его
+  // флашем — обе проверки launch видели бы СТАРУЮ область и записали канал в
+  // НОВУЮ. Layout-эффект флашится синхронно внутри коммита (до paint и до
+  // любых таймеров), поэтому к моменту срабатывания таймера ссылки уже новые.
+  useLayoutEffect(() => {
     scopeRef.current = { scopeKey, chatId };
     // Смена чата/проекта/области поднимает поколение: отложенный запуск
     // прежней области отбрасывается до записи в стор.
@@ -199,6 +213,7 @@ function BroadcastBodyInner({ subsystemOn, allowed, scopeKey, chatId, onClose }:
             <FrameArea
               channel={playing}
               paused={paused}
+              audioBusy={audioBusy}
               frameRef={frameRef}
               onCollapse={() => setCollapsed(true)}
               onClose={onClose}
@@ -255,9 +270,11 @@ function BroadcastBodyInner({ subsystemOn, allowed, scopeKey, chatId, onClose }:
 // Зона кадра: пустой прямоугольник, куда общий оверлей (VideoStageFrame) кладёт
 // живой iframe. Тело iframe НЕ рисует — второй плеер не заводится ни при каком
 // состоянии; под кадром — строка состояния и управление.
-function FrameArea({ channel, paused, frameRef, onCollapse, onClose }: {
+function FrameArea({ channel, paused, audioBusy, frameRef, onCollapse, onClose }: {
   channel: VideoChannel;
   paused: boolean;
+  // Занят звук продукта: кадр эфира снят оверлеем — подпись обязана это говорить
+  audioBusy: boolean;
   frameRef: React.RefObject<HTMLDivElement | null>;
   onCollapse: () => void;
   onClose: () => void;
@@ -276,12 +293,21 @@ function FrameArea({ channel, paused, frameRef, onCollapse, onClose }: {
         }}
       />
       <div style={{ display: 'flex', alignItems: 'center', gap: SP.xs }}>
-        <div style={{
-          flex: 1, minWidth: 0, fontFamily: FONT.sans, fontSize: FS.xs, color: C.textMuted,
-          overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-        }}>
-          {/* У эфира пауза — снятие кадра: подпись обязана говорить правду */}
-          {paused ? 'Пауза — кадр снят, эфир продолжится с текущей минуты' : (channel.nowPlaying || channel.title)}
+        <div
+          data-testid="broadcast-caption"
+          style={{
+            flex: 1, minWidth: 0, fontFamily: FONT.sans, fontSize: FS.xs, color: C.textMuted,
+            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          }}
+        >
+          {/* У эфира пауза И занятый звук снимают кадр (useVideoFrame.frameVisible),
+              но пустой кадр подписан правдиво: пауза — одно, разговор — другое,
+              как у соседей (VideoPanel «Эфир приостановлен — идёт разговор») */}
+          {paused
+            ? 'Пауза — кадр снят, эфир продолжится с текущей минуты'
+            : audioBusy
+              ? 'Эфир приостановлен — идёт разговор'
+              : (channel.nowPlaying || channel.title)}
         </div>
         <IconButton
           isMobile size="sm"

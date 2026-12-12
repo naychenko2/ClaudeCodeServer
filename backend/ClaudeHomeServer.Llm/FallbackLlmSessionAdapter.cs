@@ -126,6 +126,12 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
     // steerId); false — отказ постановки (QueueFull): id считается Lost. null (тесты без
     // SessionManager) — восстановления нет, недоказанные id считаются Lost без попытки.
     private readonly Func<string, string, Task<bool>>? _restoreSteer;
+    // Проектный допуск провайдеров (фича «Запрещённые провайдеры в локальных проектах», B2):
+    // предикат допуска по КЛЮЧУ ПРОВАЙДЕРА (хвост ревью B1), строит фабрику из единого
+    // LlmProviderAvailability.IsAllowedInProject. Замыкание есть — чат в ЛОКАЛЬНОМ проекте и
+    // проверка подана; null (серверный проект, тесты) — проверок нет. Запрет — настройка, а не
+    // наблюдение: в ProviderHealthRegistry НЕ пишем (хвост ревью B1) и fail-open по нему нет.
+    private readonly Func<string?, bool>? _projectPolicy;
     // Транскрипт чата на диске сервера. false — локальный проект (ADR-016): транскрипт на
     // устройстве в единственном профиле CLI, провайдера выбирает шлюз — переносить нечего
     private readonly bool _transcriptOnServer;
@@ -174,8 +180,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         LocalEngineBusyTracker? localGate = null,
         Func<TurnStartTimings>? startTimings = null,
         Func<(int Calls, long MsTotal)?>? drainTimings = null,
-        Func<string, string, Task<bool>>? restoreSteer = null)
+        Func<string, string, Task<bool>>? restoreSteer = null,
+        Func<string?, bool>? projectPolicy = null)
     {
+        _projectPolicy = projectPolicy;
         _isChildTurn = isChildTurn;
         _startTimings = startTimings;
         _drainTimings = drainTimings;
@@ -773,6 +781,79 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
 
         try
         {
+            // (0) Проектный допуск (фича «Запрещённые провайдеры в локальных проектах», B2):
+            // пара запрещена (провайдер с HiddenInLocalProjects в локальном проекте) — НЕ
+            // стартует, даже без health, пробы и цепочки: запрет проверяется ДО всех веток
+            // ниже и без них. Запрет — настройка, а не наблюдение (кулдаун, проба), поэтому
+            // ветка fail-CLOSED, как у пробы: исходник исполнять нельзя, «остаться на паре»
+            // (fail-open кулдауна) здесь неприменимо. Есть разрешённый шаг цепочки — стартуем
+            // с первого живого (остывший разрешённый — fail-open, как у окна 1M: кулдаун
+            // наблюдение, запрет — нет); перенос транскрипта обязателен (fail-closed — как
+            // у пробы): без --resume стартовать нельзя. Нет цели или перенос сорвался —
+            // честная ошибка хода (TurnFailureText.ProviderForbiddenInProject). ФАКТИЧЕСКИЙ
+            // ключ пары (currentKey), не сохранённый Info.Provider: подмена стартовой точки
+            // могла увести ключ, а проверка задаётся паре на ход. В health НЕ пишем (хвост
+            // ревью B1): снятие кулдауна не должно «оживлять» запрещённый провайдер.
+            if (ProviderForbidden(currentKey))
+            {
+                var forbIdx = -1;
+                string? forbKey = null;
+                // Остывший РАЗРЕШЁННЫЙ кандидат — в очередь fail-open (кулдаун — наблюдение)
+                var cooledForbIdx = -1;
+                string? cooledForbKey = null;
+                for (var i = chainIndex; i < chain.Count; i++)
+                {
+                    // Ключ найденного шага запоминаем сразу (образец (а)/(б)/(в)): ProviderKeyFor
+                    // у нативной модели разруливает ничью подписок через Pick, повторный вызов
+                    // мог бы отдать ДРУГУЮ подписку.
+                    var k = ProviderKeyFor(chain[i]);
+                    // Запрещённый шаг — ЖЁСТКИЙ пропуск, до очереди остывших: fail-open кулдауна
+                    // не имеет права увести ход на запрещённого провайдера
+                    if (ProviderForbidden(k)) continue;
+                    if (!StepConfigured(k)) continue;
+                    if (await StepLocalDownAsync(k)) continue;
+                    if (StepUnavailable(k))
+                    {
+                        if (cooledForbIdx < 0) { cooledForbIdx = i; cooledForbKey = k; }
+                        continue;
+                    }
+                    forbIdx = i; forbKey = k; break;
+                }
+                if (forbIdx < 0 && cooledForbIdx >= 0) { forbIdx = cooledForbIdx; forbKey = cooledForbKey; }
+
+                // Перенос транскрипта ДО подмены (инвариант ADR-007 §4.1). Провал fail-CLOSED
+                // (как у пробы): исходная пара заведомо не может — запускать её значило бы
+                // нарушить запрет, а стартовать без --resume нельзя.
+                var forbRoot = forbIdx >= 0 ? ResolveRootFor(forbKey!) : null;
+                if (forbIdx < 0 || !TryMigrateTranscript(forbRoot, currentKey, forbKey))
+                {
+                    LogWarn($"Проектный допуск ({Info.Id}): пара «{currentModel}» × «{currentKey}» запрещена в локальном проекте"
+                        + (forbIdx < 0
+                            ? ", разрешённого шага цепочки нет — ход не стартует"
+                            : $", транскрипт не перенесён в профиль шага «{forbKey}» — ход не стартует"));
+                    turnOutcome = "provider_forbidden";
+                    await FailProviderForbiddenAsync(turn);
+                    return;
+                }
+
+                chainIndex = forbIdx;
+                currentModel = chain[forbIdx];
+                currentKey = forbKey!;
+                Info.Model = currentModel;
+                Info.Provider = currentKey;
+                _profileRoot = forbRoot;
+                appliedModel = currentModel;
+                appliedProvider = currentKey;
+                anyProviderSwitch = true;   // старт на шаге цепочки = смена поставщика
+                // substitutions не тратим — это выбор стартовой точки, а не подмена по ошибке
+                // (та же логика, что у стартовых подмен по кулдауну/пробе).
+                var flabel = string.IsNullOrWhiteSpace(currentModel) ? KeyLabel(currentKey) : currentModel;
+                await _downstream(new ProviderSwitchedMessage(currentKey, currentModel,
+                    $"Старт на «{flabel}»: провайдер запрещён в локальном проекте",
+                    Auto: true, Reason: "forbidden_in_project"));
+                LogInfo($"Проектный допуск: «{origModel}» × «{origProvider}» запрещён в локальном проекте → старт на «{currentKey}» / «{currentModel}»");
+            }
+
             // (а1) Pre-flight проба локального эндпоинта: если стартовый провайдер локальный
             // (IsLocal) и эндпоинт не отвечает или модель unloaded — НЕ тратим попытку на
             // мёртвый llama.cpp/vLLM. Но мёртв эндпоинт, а не разговор: живой шаг цепочки —
@@ -800,6 +881,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                         for (var i = chainIndex + 1; i < chain.Count; i++)
                         {
                             var k = ProviderKeyFor(chain[i]);
+                            // Запрещённый в локальном проекте провайдер (B2) — жёсткий пропуск:
+                            // запрет не наблюдение, fail-open кулдауна на него не распространяется
+                            if (ProviderForbidden(k)) continue;
                             if (!StepConfigured(k)) continue;
                             if (await StepLocalDownAsync(k)) continue;
                             if (!StepUnavailable(k)) { startIdx = i; startKey = k; break; }
@@ -873,6 +957,8 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                     // из реестра кулдауна, у нативного — из пула подписок. Внешнее условие про
                     // ТЕКУЩИЙ провайдер остаётся прежним: стартовая подмена задумана для стороннего.
                     var k = ProviderKeyFor(sm);
+                    // Запрещённый в локальном проекте провайдер (B2) — жёсткий пропуск
+                    if (ProviderForbidden(k)) continue;
                     if (!StepConfigured(k)) continue;
                     // Мёртвая локаль (проба Down) — не стартовая точка: сосед-облако в кулдауне
                     // может подняться, выключенный llama.cpp/vLLM — нет (дефект b11741fb).
@@ -954,6 +1040,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                     // разруливает ничью подписок через Pick (случайно), и второй вызов мог бы
                     // отдать ДРУГУЮ подписку — проверили одну, поехали на другую.
                     var k = ProviderKeyFor(sm);
+                    // Запрещённый в локальном проекте провайдер (B2) — жёсткий пропуск ДО очереди
+                    // остывших: fail-open не имеет права выбрать запрещённую пару
+                    if (ProviderForbidden(k)) continue;
                     if (!StepConfigured(k)) continue;
                     // Мёртвая локаль (проба Down) — жёсткий пропуск: в очередь остывших не кладём,
                     // fail-open увёл бы ход на заведомо мёртвый шаг (дефект b11741fb).
@@ -2016,6 +2105,11 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 if (attempted.Contains((stepModel, stepKey))) continue;
                 // Провайдер без ключа не обслужит ход — пропуск жёсткий, без fail-open остывших
                 if (!StepConfigured(stepKey)) continue;
+                // Запрещённый в локальном проекте провайдер (B2, фича «Запрещённые провайдеры
+                // в локальных проектах») — пропуск ЖЁСТКИЙ, до очереди остывших и до WouldFit:
+                // повтор и ротация не должны обходить запрет (кулдаун — наблюдение, запрет —
+                // настройка). Ключ аккаунтный — ProviderKeyFor отдаёт ключ провайдера.
+                if (ProviderForbidden(stepKey)) continue;
                 // Окно кандидата не вместит текущий контекст — пропускаем ЖЁСТКО, без fail-open:
                 // это уверенный отказ (модель точно упадёт с тем же «Prompt is too long»), а не
                 // наблюдение о живости (кулдаун). Какие источники сверять, WouldFit решает по
@@ -2117,6 +2211,22 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         IsExternalProvider(stepKey)
             ? ProviderInCooldown(stepKey)
             : _pool.IsExhausted(stepKey) || _pool.IsAuthDead(stepKey);
+
+    // Запрещена ли паре проекта-получателю эта пара «модель × провайдер» (фича «Запрещённые
+    // провайдеры в локальных проектах», B2). Ключ сначала конвертируется из аккаунтного в
+    // провайдерский («acme#2» → «acme»): аккаунтные ключи через GetByKey не find-ятся (хвост
+    // ревью B1), и дальше решение отдаётся ЕДИНОМУ предикату B1 —
+    // LlmProviderAvailability.IsAllowedInProject (замыкание projectPolicy от фабрики, активно
+    // только у локального проекта). Ключи вне реестра (подписки пула Claude) флага не имеют —
+    // проверка к ним не применяется: предикат для незнакомого ключа отвечает «не провести ход»
+    // (это про доступность), а здесь спрашивается про ЗАПРЕТ настройки. Запрет — настройка, а
+    // не наблюдение: кулдауном не лечится, в ProviderHealthRegistry не пишется, fail-open нет.
+    private bool ProviderForbidden(string? key)
+    {
+        if (_projectPolicy is null) return false;
+        var providerKey = LlmProviderConfig.ProviderKeyOf(key ?? "");
+        return _providers?.GetByKey(providerKey) is not null && !_projectPolicy(providerKey);
+    }
 
     // Шаг цепочки на локальном провайдере с мёртвым эндпоинтом — недоступен для хода: та же
     // проба LocalEndpointProbe (кэш 5 с), что стоит pre-flight'ом на стартовой паре, при Down
@@ -2819,6 +2929,32 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         await _downstream(new ErrorMessage(TurnFailureText.LocalModelsPaused, ExpectResultFollows: true));
         // W5-BLOCKERS п.2: ход мог дойти до этого гейта после стир-ротации на локальную пару —
         // её расход уже сдвинул cost-state и учтётся только здесь.
+        var (unemitted, tail) = UnemittedOf(turn);
+        await _downstream(WithUnemittedCost(new ResultMessage("error", 0, 0, null, null), unemitted, tail));
+        foreach (var m in held.Where(m => m is not ResultMessage and not ErrorMessage))
+            await _downstream(m);
+    }
+
+    // Финал «провайдер запрещён в локальном проекте» (B2): запрет — настройка
+    // (LlmProviders:<key>:HiddenInLocalProjects), а не наблюдение доставки: кулдауна нет,
+    // шаг цепочки не тратится, в ProviderHealthRegistry не пишем. Форма как у FailLocalPausedAsync
+    // — ход не запускался, повтор безопасен (когда человек снимет запрет или выберет
+    // разрешённую модель). Срабатывает, когда запрещённой стартовой паре нет куда пойти:
+    // разрешённого шага цепочки нет либо перенос транскрипта к нему сорвался (fail-closed).
+    private async Task FailProviderForbiddenAsync(FallbackTurn turn)
+    {
+        await RestoreUnprovenBeforeTerminalAsync(turn);
+        List<ServerMessage> held;
+        lock (turn.Sync)
+        {
+            held = [.. turn.Held];
+            turn.Held.Clear();
+            turn.Settled = true;
+        }
+
+        await _downstream(new ErrorMessage(TurnFailureText.ProviderForbiddenInProject, ExpectResultFollows: true));
+        // W5-BLOCKERS п.2 — см. FailLocalPausedAsync: невыпущенный расход стир-ротации
+        // учитывается единственным терминалом этого хода.
         var (unemitted, tail) = UnemittedOf(turn);
         await _downstream(WithUnemittedCost(new ResultMessage("error", 0, 0, null, null), unemitted, tail));
         foreach (var m in held.Where(m => m is not ResultMessage and not ErrorMessage))

@@ -1405,6 +1405,17 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             return new WorkflowChangeResult { Code = WorkflowChangeCodes.NotFound, Error = "Фича не найдена" };
         if (source is not null && !WorkflowConfirmationSources.All.Contains(source))
             return new WorkflowChangeResult { Code = WorkflowChangeCodes.BadSource, Error = "Неизвестный источник подтверждения" };
+        // R-M2 §1: источник agent — только через ApplyWorkflowChange с контекстом смены. Публичные
+        // overload'ы зовут ConfirmCore с change: null — там пропускаются CAS, проверка мандата и
+        // §4, а журнал и погашение не пишутся; дверь «agent без контекста» заменала бы маршрут
+        // произвольно и без следа. Инвариант: любая запись с source=agent требует контекста
+        // смены — отказ до замка и до любой записи.
+        if (source == WorkflowConfirmationSources.Agent && change is null)
+            return new WorkflowChangeResult
+            {
+                Code = WorkflowChangeCodes.BadSource,
+                Error = "Агентское подтверждение возможно только со сменой маршрута (ApplyWorkflowChange).",
+            };
         // Ось владельца читается ДО лока: это настройка человека, а не состояние задачи, и держать
         // чужой лок (UserStore) под нашим — второй порядок обхода без нужды.
         var autoConfirmOn = onlyIfUnconfirmed && WorkflowAutoConfirmEnabled(epic.OwnerId ?? "");

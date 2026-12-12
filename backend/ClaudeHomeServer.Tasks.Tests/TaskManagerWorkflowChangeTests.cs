@@ -631,4 +631,32 @@ public class TaskManagerWorkflowChangeTests : IDisposable
         // FIFO: в журнале остались ПОСЛЕДНИЕ записи — последняя смена это 12-я (шаблон B, чёт).
         history.Last().Previous.TemplateId.Should().NotBeEmpty();
     }
+
+    // ─── R-M2 §1: guard «source=agent только с контекстом смены» ──────────────────────
+
+    // Мутация «снять guard в ConfirmCore» краснит этот тест: публичный confirm под агентом
+    // записал бы маршрут без CAS/мандата/§4 и без journal-записи.
+    [Fact]
+    public void PublickiiConfirmSAgentom_BezKontekstaSmeny_OtkazBadSource()
+    {
+        var (epic, _, route) = ConfirmedEpic();
+        var tplB = _tplB;
+        var fpBefore = WorkflowChangeRules.Fingerprint(epic.Workflow!);
+
+        // Оба публичных overload'а зовут ConfirmCore с change: null — agent там отказан.
+        var first = _tasks.ConfirmWorkflow(epic.Id, BuildRoute(epic, tplB), source: WorkflowConfirmationSources.Agent);
+        var second = _tasks.ConfirmWorkflow(epic.Id, BuildRoute(epic, tplB), true,
+            WorkflowConfirmationSources.Agent, false, out _);
+        first.Should().BeNull();
+        second.Should().BeNull();
+
+        // Отказ ничего не записал: маршрут тот же, отпечаток тот же, журнал пуст,
+        // производные маршрута (ConfirmationSource) не тронуты.
+        var after = _tasks.GetById(epic.Id)!;
+        after.Workflow!.TemplateId.Should().Be(route.TemplateId);
+        WorkflowChangeRules.Fingerprint(after.Workflow).Should().Be(fpBefore);
+        after.Workflow.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Human,
+            "отказ не доходит до записи производных — источник прежний");
+        after.WorkflowHistory.Should().BeNullOrEmpty("agent-без-контекста журнал не ведёт и не меняет");
+    }
 }

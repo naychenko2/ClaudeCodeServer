@@ -17,7 +17,7 @@
 | Стадия | вычисляется из задач (`FeatureBrief.CurrentStageOf`, проектор) | **хранится** `SessionTeamImplement.Stage` + `StageBeforeDecision` |
 | Волны | нет понятия; порядок — строки `after:` (`FeatureWatchService.ParseAfterLine`) | хранятся: `WaveNumber`, `ClosedWave`, `PlannedWaves`, `WaveStartedAt/ActivityAt` |
 | Будильник | `FeatureWatchService` (тик 5 мин, простой 30 мин, кулдаун, эскалация `FeatureStalled`) | `TeamWaveWatchdog` (тик 1 мин, таймаут волны 90, мёртвая зона 15) |
-| Бюджет | нет (у сторожа — счётчик безрезультатных и потолок 4/час) | `TeamImplementBudget` на сессии: задачи, волны, запуски, перевыдачи, пробуждения |
+| Бюджет | нет (у сторожа — счётчик безрезультатных и потолок 4/час) | `TeamImplementBudget` на сессии: задачи, волны, запуски, перевыдачи, пробуждения — **снята полностью 12.12** (фича «Снять бюджетные лимиты», §4 поправка); вместо неё серия пробуждений штаба без продвижения (`TeamWakeupService`) |
 | «Не делай сам» | гейт П1–П8 по `IsFeatureCoordinatorChat` | тот же гейт + промпт координатора `TeamImplementPrompts` (стр. ~70) + настройка `CoordinatorNoCode` |
 
 Плюс третий будильник сбоку — `SessionManager.TickWaitingLoopsAsync` (WorkLoop, фаза `waiting`
@@ -83,7 +83,10 @@
    уплывёт в чужой чат, и вместе с ним доклады и гейт.
 5. **Итерация = фича.** Новая вводная в открытой фиче — перепланирование той же фичи (как Э8);
    вводная после закрытия эпика (мерж) — новая фича в том же чате. Бюджет движка
-   (`TeamImplementBudget`) остаётся на сессии и сбрасывается вводной человека, как раньше.
+   (`TeamImplementBudget`) **снята полностью** (фича «Снять бюджетные лимиты», решение
+   Андрея 12.12.2026); на сессии осталась серия пробуждений штаба без продвижения
+   (`WakeupsUsed`/`MaxWakeups`, `TeamWakeupService`), которая тоже сбрасывается вводной
+   человека (§4 поправка; `docs/architecture/team-implement-mode.md` § «Серия пробуждений»).
 6. **«Обсудить с командой» — вход, а не исход.** Обсуждающие механики (discuss, panel,
    consensus, interview, review, redteam, trace, sci) обязаны кончиться одним из двух исходов:
    фича заведена и запущена (`<team:outcome feature="{epicId}"/>` либо факт `tasks_start_feature`
@@ -181,8 +184,11 @@ TeamStageProjection.Of(phase, openDecisionCards, planningInFlight, featureTasks)
 `Orchestration:FeatureWatch:MaxWakesPerIteration` (параметр, дефолт 10; общий для напоминаний,
 тиков ожидания и волновых таймаутов). Сброс — только человеком: кнопка «Продолжить»
 на `FeatureStalled` (вводная счётчик не сбрасывает). Исчерпание или `EscalateAfter` безрезультатных — карточка `FeatureStalled`
-(как сейчас). Квота пробуждений штаба агентом (`TryConsumeTeamWakeup`: доклад-блокер,
-`chats_send`) — это не будильник, а защита от обхода бюджета движка; остаётся как есть.
+(как сейчас). Пробуждения штаба агентом (`TryConsumeTeamWakeup`: доклад-блокер,
+`chats_send`) — это не будильник, а последняя защита от петли «доклад → запуск →
+доклад»; вместе со снятием бюджета итерации (12.12) это серия пробуждений без
+продвижения (`TeamWakeupService`) — описание в `team-implement-mode.md` § «Серия
+пробуждений».
 
 **Поправка 2026-12-12 (решение 12.12): штабная фича — серия без продвижения, не накопительный
 предел.** Для фичи со штабом (есть чат с `SessionTeamImplement.FeatureId` == id эпика) накопительный
@@ -265,7 +271,7 @@ created/status/waiting/verdict — правило Ф1; смена заметки
 | продолжение цикла на конце хода | `SessionManager.ContinueWorkLoopAsync` | остаётся (событие, не будильник) | — |
 | доклад исполнителя → ход постановщика | `TaskExecutionService` / `DelegatorReactionSubscriber` | остаётся; будильник глушится гардом «чат занят/очередь» | — |
 | реакция после снятия паузы | `TaskExecutionService` + `TakeReportReactionsPending` | будильник доставляет потерянные тем же CAS | C3 |
-| доклад-блокер, `chats_send` в штаб | `SessionMessagingService` / `TryConsumeTeamWakeup` | остаётся под квотой штаба | — |
+| доклад-блокер, `chats_send` в штаб | `SessionMessagingService` / `TryConsumeTeamWakeup` | остаётся — под серией пробуждений штаба без продвижения (12.12, §4) | — |
 | продолжение после подтверждения маршрута | `FeatureStartContinuationService` | остаётся (одноразовое событие) | — |
 | автовозобновление хода | `TurnAutoResumeService` (ADR-033) | остаётся, за скобками | — |
 | серверные сторожа чата | `watch_start` | за скобками (ставит сам агент/человек) | — |

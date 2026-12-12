@@ -25,10 +25,20 @@ vi.mock('../SpecialtiesStudioPage', () => ({
   SpecialtiesStudioPage: (props: Record<string, unknown>) => createElement('div', {
     'data-studio': 'specialties',
     'data-key': (props.initialKey as string | null) ?? '',
-  }, createElement('button', {
-    'data-testid': 'pick-row',
-    onClick: () => (props.onSelectKey as ((k: string) => void) | undefined)?.('designer'),
-  })),
+  },
+    createElement('button', {
+      'data-testid': 'pick-row',
+      onClick: () => (props.onSelectKey as ((k: string) => void) | undefined)?.('designer'),
+    }),
+    // Вход в общую правку роли (вердикт 2b2205d7, п.2): экран передаёт хосту
+    // onEditRole — кнопка зовёт именно его
+    props.onEditRole
+      ? createElement('button', {
+        'data-testid': 'edit-role',
+        onClick: () => (props.onEditRole as (k: string) => void)('designer'),
+      })
+      : null,
+  ),
 }));
 vi.mock('../../../features/personas/SpecialtiesPage', () => ({
   SpecialtiesPage: () => createElement('div', { 'data-legacy': 'specialties' }),
@@ -89,6 +99,19 @@ describe('экран хаба «Специальности»', () => {
     const container = render({ screen: 'specialties' });
     click(findNodeByAttr(container, 'data-testid', 'pick-row'));
     expect(m.navPush).toHaveBeenCalledWith({ screen: 'specialties', specialty: 'designer' });
+  });
+
+  // Вердикт 2b2205d7, п.2: у карточки роли есть вход в ОБЩУЮ правку — студия
+  // зовёт хост, хост пишет адрес .../edit и включает старую форму; адрес не умирает
+  it('кнопка «Редактировать роль» включает старую форму с адресом .../edit', () => {
+    const container = render({ screen: 'specialties', specialtyKey: 'designer' });
+    m.navPush.mockReset();
+    click(findNodeByAttr(container, 'data-testid', 'edit-role'));
+    expect(m.navPush).toHaveBeenCalledWith(
+      { screen: 'specialties', specialty: 'designer', specialtyEdit: true },
+    );
+    expect(findNodeByAttr(container, 'data-legacy', 'specialties'), 'форма не включилась').toBeTruthy();
+    expect(findNodeByAttr(container, 'data-studio', 'specialties'), 'студия не ушла').toBe(null);
   });
 
   it('#/specialties/{key}/edit остаётся на старой форме настройки', () => {

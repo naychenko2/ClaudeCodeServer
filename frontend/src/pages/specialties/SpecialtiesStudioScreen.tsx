@@ -7,7 +7,7 @@
 // • #/specialties/{roleKey}/edit и #/specialties/new — формы настройки роли и
 //   создания специальности-данных остаются на старом SpecialtiesPage: в шаге
 //   студии они не переписывались, адрес не должен умирать.
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { AuthState } from '../../types';
 import type { HubTabValue } from '../../components/HubTabs';
 import { HubHeader } from '../../components/HubHeader';
@@ -67,6 +67,15 @@ export function SpecialtiesStudioScreen({ auth, onLogout, onHubTab }: {
     navPush(key ? { screen: 'specialties', specialty: key } : { screen: 'specialties' });
   };
 
+  // Вход в ОБЩУЮ правку роли (вердикт 2b2205d7, п.2): настройка роли живёт в
+  // старой форме SpecialtiesPage (#/specialties/{key}/edit), адрес не умирает;
+  // legacy включаем сразу — navPush не диспатчит hashchange, синхронизация
+  // эффектом его не поймает
+  const openRoleEdit = useCallback((key: string) => {
+    navPush({ screen: 'specialties', specialty: key, specialtyEdit: true });
+    setLegacy(true);
+  }, []);
+
   if (legacy) {
     return <SpecialtiesPage auth={auth} onLogout={onLogout} onHubTab={onHubTab} />;
   }
@@ -77,6 +86,7 @@ export function SpecialtiesStudioScreen({ auth, onLogout, onHubTab }: {
         key={addressStamp}
         initialKey={selectedKey}
         onSelectKey={onSelectKey}
+        onEditRole={openRoleEdit}
       />
     </PageCanvas>
   );

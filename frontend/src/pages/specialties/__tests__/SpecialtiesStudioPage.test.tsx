@@ -23,6 +23,36 @@ vi.mock('../../../lib/breakpoints', async (importOriginal) => {
 vi.mock('../../../lib/defaultPersona', () => ({
   useMe: () => ({ role: uiRef.role, loaded: true }),
 }));
+// Наследники роли и типовой профиль умений (вердикт 2b2205d7, п.2): стор персон
+// и каталоги застаблены — доказуема фильтрация по эффективному ключу и вызов хоста
+const hm = vi.hoisted(() => ({
+  personas: [] as { id: string; name: string; specialtyKey?: string | null }[],
+}));
+vi.mock('../../../lib/personas', () => ({
+  usePersonas: () => hm.personas,
+  bumpPersonas: () => {},
+}));
+// lib/specialties застаблен ПОЛНОСТЬЮ: RoleAvatar берёт отсюда roleAvatarUrl/
+// roleIconName, иначе мок «съест» и их
+vi.mock('../../../lib/specialties', () => ({
+  getPromptSectionsCatalog: () => null,
+  loadPromptSectionsCatalog: async () => null,
+  roleColorKey: (c: { color?: string } | null | undefined) => c?.color || 'brown',
+  roleAvatarUrl: (k: string) => `/assets/specialties/${k}.jpg`,
+  roleIconName: (c: { icon?: string } | null | undefined) => c?.icon || 'circle',
+  specialtyOf: (p: { specialtyKey?: string | null; specialty?: string | null }) =>
+    p.specialtyKey ?? p.specialty ?? 'none',
+}));
+vi.mock('../../../components/specialties/RoleBindingsBlock', () => ({
+  RoleBindingsBlock: () => createElement('div', { 'data-testid': 'bindings-block-stub' }),
+}));
+vi.mock('../../../components/specialties/RolePeopleSlice', () => ({
+  RolePeopleSlice: (props: Record<string, unknown>) => createElement('div', {
+    'data-testid': 'people-slice-stub',
+    'data-count': String((props.personas as unknown[]).length),
+    'data-role': String(props.roleKey ?? ''),
+  }),
+}));
 vi.mock('../../../lib/api', () => ({
   api: { specialties: { list: vi.fn() } },
 }));
@@ -107,17 +137,32 @@ async function click(node: WalkNode) {
 
 let roots: { unmount: () => void }[] = [];
 
-async function mountPage() {
+async function mountPage(props: Record<string, unknown> = {}) {
   installFakeDom();
-  const m = mount(createElement(SpecialtiesStudioPage));
+  const m = mount(createElement(SpecialtiesStudioPage, props));
   roots.push(m.root);
   await flush();
   return { container: m.container as unknown as WalkNode };
 }
 
+// Кнопка с текстом подписи: в fakeDom поиска по тексту нет — обход дерева
+function findByText(from: WalkNode, text: string): WalkNode | null {
+  let hit: WalkNode | null = null;
+  const walk = (x: WalkNode) => {
+    if (hit) return;
+    if (x.nodeType === 1) {
+      if (x.nodeName === 'BUTTON' && allText(x).includes(text)) { hit = x; return; }
+      for (const c of x.childNodes) walk(c);
+    }
+  };
+  walk(from);
+  return hit;
+}
+
 beforeEach(() => {
   uiRef.isMobile = false;
   uiRef.role = 'admin';
+  hm.personas = [];
   vi.mocked(api.specialties.list).mockReset();
 });
 afterEach(() => {
@@ -225,6 +270,64 @@ describe('SpecialtiesStudioPage · мобильная раскладка', () =>
     await click(back!);
     expect(findNodeByAttr(container as never, 'aria-label', 'Карточка специальности')).toBeNull();
     expect(rows(container).length).toBe(2);
+  });
+});
+
+// Вердикт 2b2205d7, п.2: карточка роли несёт вкладки, список тех, кто работает
+// по роли, и вход в общую правку (прежняя карточка знала только картинку)
+describe('SpecialtiesStudioPage · карточка роли (вердикт 2b2205d7, п.2)', () => {
+  it('вкладка «Умения» показывает типовой профиль привязок; «Профиль» — сведения', async () => {
+    vi.mocked(api.specialties.list).mockResolvedValue(LIST as never);
+    const { container } = await mountPage();
+    await click(rows(container).find(r => rowKey(r) === 'designer')!);
+    expect(findNodeByAttr(container as never, 'data-testid', 'bindings-block-stub'),
+      'блок умений виден на вкладке «Профиль»').toBeNull();
+    expect(allText(container)).toContain('Своя (админ-переопределение)');
+    await click(findByText(container, 'Умения')!);
+    expect(findNodeByAttr(container as never, 'data-testid', 'bindings-block-stub')).not.toBeNull();
+    expect(allText(container), 'сведения видны под вкладкой «Умения»').not.toContain('Своя (админ-переопределение)');
+    await click(findByText(container, 'Профиль')!);
+    expect(allText(container)).toContain('Своя (админ-переопределение)');
+  });
+
+  it('наследники: срез содержит только персон с эффективным ключом роли', async () => {
+    hm.personas = [
+      { id: 'p1', name: 'Светлана', specialtyKey: 'designer' },
+      { id: 'p2', name: 'Лев', specialtyKey: 'myEditor' },
+      { id: 'p3', name: 'Ольга' },
+    ];
+    vi.mocked(api.specialties.list).mockResolvedValue(LIST as never);
+    const { container } = await mountPage();
+    await click(rows(container).find(r => rowKey(r) === 'designer')!);
+    const slice = findNodeByAttr(container as never, 'data-testid', 'people-slice-stub');
+    expect(slice, 'списка наследников нет').not.toBeNull();
+    expect(slice?.getAttribute('data-count'), 'фильтр по ключу не сработал').toBe('1');
+    expect(slice?.getAttribute('data-role')).toBe('designer');
+  });
+
+  it('без персон по роли — честная подсказка, а не пустой срез', async () => {
+    vi.mocked(api.specialties.list).mockResolvedValue(LIST as never);
+    const { container } = await mountPage();
+    await click(rows(container).find(r => rowKey(r) === 'designer')!);
+    expect(findNodeByAttr(container as never, 'data-testid', 'people-slice-stub')).toBeNull();
+    expect(allText(container)).toContain('Пока никто не работает по этой роли.');
+  });
+
+  it('админ: «Редактировать роль» зовёт хост с ключом; не-админу кнопки нет', async () => {
+    vi.mocked(api.specialties.list).mockResolvedValue(LIST as never);
+    const onEditRole = vi.fn();
+    const { container } = await mountPage({ onEditRole });
+    await click(rows(container).find(r => rowKey(r) === 'designer')!);
+    const editBtn = findNodeByAttr(container as never, 'data-testid', 'role-edit-button');
+    expect(editBtn, 'входа в общую правку нет').not.toBeNull();
+    await click(editBtn!);
+    expect(onEditRole).toHaveBeenCalledWith('designer');
+
+    uiRef.role = 'user';
+    const second = await mountPage();
+    await click(rows(second.container).find(r => rowKey(r) === 'designer')!);
+    expect(findNodeByAttr(second.container as never, 'data-testid', 'role-edit-button'),
+      'кнопка правки видна не-админу').toBeNull();
   });
 });
 

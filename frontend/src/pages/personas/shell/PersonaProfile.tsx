@@ -1,7 +1,8 @@
-// Профиль персоны в студии: визитка, специальность, факты и характер. Вкладки
-// настроек (умения, проактивность, память, задачи, модели) не переписаны — строки
-// «Разделы персоны» ведут в действующую студию персоны с нужной вкладкой.
-import { BookOpen, Brain, ChevronRight, ListChecks, MessageCircle, Sparkles, User, Users } from 'lucide-react';
+// Профиль персоны в студии: визитка, обзор моделей и цепочек, специальность,
+// факты и характер. Вкладки настроек (умения, проактивность, память, задачи,
+// права) не переписаны — строки «Разделы персоны» ведут в действующие панели
+// студии с нужной вкладкой; правка карточки открывается на месте (PersonaForm).
+import { BookOpen, Brain, ChevronRight, ListChecks, MessageCircle, ShieldCheck, Sparkles, User, Users } from 'lucide-react';
 import type { Persona, Project } from '../../../types';
 import { C, FONT, FS, R, SP } from '../../../lib/design';
 import { Button } from '../../../components/ui/Button';
@@ -10,10 +11,12 @@ import { PersonaAvatar } from '../../../components/personas/PersonaAvatar';
 import { personaTitleLines } from '../../../lib/personaDisplay';
 import { isProjectPersona } from '../../../lib/personaZone';
 import { specialtyLabel, specialtyOf, useSpecialtyCatalog } from '../../../lib/specialties';
+import { PersonaModelsTab } from '../tabs/PersonaModelsTab';
+import type { StudioRights } from '../tabs/studioTabsModel';
 import { Hint, Section } from './parts';
 import { personaCharacter, personaFacts, personaTone, personaZoneText } from './studioModel';
 
-export type PersonaTab = 'bindings' | 'automation' | 'memory' | 'tasks';
+export type PersonaTab = 'bindings' | 'automation' | 'memory' | 'tasks' | 'rights';
 
 export interface PersonaProfileProps {
   persona: Persona;
@@ -23,14 +26,26 @@ export interface PersonaProfileProps {
   badge?: string | null;
   wide: boolean;
   canChat: boolean;
+  // Право править карточку (canPersona 'editCard'): без него кнопки правки нет —
+  // обещать действие, которое сервер отвергнет, нельзя (вердикт 2b2205d7, п.1)
+  canEdit: boolean;
+  isMobile: boolean;
+  // Карта прав студии для обзора цепочек («Настроить» виден только при editModelTier)
+  modelsRights: StudioRights;
   onOpenSpecialty: (key: string) => void;
-  onOpenStudio: (p: Persona) => void;
+  // «Открыть студию персоны» и «Настроить» в обзоре: открыть ПРАВКУ персоны
+  // (форма PersonaForm). Вердикт 2b2205d7, п.1: раньше кнопка лишь переписывала
+  // тот же адрес и оставляла визитку — правки в студии не было.
+  onOpenStudio: () => void;
   onOpenTab: (p: Persona, tab: PersonaTab) => void;
   onTalk: (p: Persona) => void;
 }
 
 export function PersonaProfile(props: PersonaProfileProps) {
-  const { persona, projects, number, badge, wide, canChat, onOpenSpecialty, onOpenStudio, onOpenTab, onTalk } = props;
+  const {
+    persona, projects, number, badge, wide, canChat, canEdit, isMobile,
+    modelsRights, onOpenSpecialty, onOpenStudio, onOpenTab, onTalk,
+  } = props;
   const catalog = useSpecialtyCatalog();
   const lines = personaTitleLines(persona, number);
   const key = specialtyOf(persona);
@@ -78,6 +93,19 @@ export function PersonaProfile(props: PersonaProfileProps) {
             color: C.textPrimary, lineHeight: 1.45,
           }}>{persona.greeting.trim()}</div>
         )}
+
+        {/* Обзор моделей и цепочек — раздел над остальными настройками
+            (proposal.md §4, coverage 109–115): уровень, первая модель, порядок
+            попыток цепочки — из серверного превью, клиент не пересчитывает */}
+        <div style={{ marginTop: SP.xl }}>
+          <PersonaModelsTab
+            persona={persona}
+            specialtyName={hasSpecialty ? specialtyLabel(catalog, key) : undefined}
+            isMobile={isMobile}
+            rights={modelsRights}
+            onOpenModelsEditor={onOpenStudio}
+          />
+        </div>
 
         <Section title="Специальность" style={{ marginTop: SP.xl }}>
           {hasSpecialty ? (
@@ -139,14 +167,18 @@ export function PersonaProfile(props: PersonaProfileProps) {
             onOpen={() => onOpenTab(persona, 'memory')} />
           <ProfileTab icon={<Users size={15} strokeWidth={ICON_STROKE} />} label="Задачи"
             onOpen={() => onOpenTab(persona, 'tasks')} />
+          <ProfileTab icon={<ShieldCheck size={15} strokeWidth={ICON_STROKE} />} label="Права"
+            onOpen={() => onOpenTab(persona, 'rights')} />
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
-          <Button variant="ghost" size="sm" fullWidth onClick={() => onOpenStudio(persona)}
-            dataTestId="profile-studio"
-            leftIcon={<User size={15} strokeWidth={ICON_STROKE} />}>
-            Открыть студию персоны
-          </Button>
+          {canEdit && (
+            <Button variant="ghost" size="sm" fullWidth onClick={onOpenStudio}
+              dataTestId="profile-studio"
+              leftIcon={<User size={15} strokeWidth={ICON_STROKE} />}>
+              Открыть студию персоны
+            </Button>
+          )}
           {canChat && (
             <Button variant="primary" size="sm" fullWidth onClick={() => onTalk(persona)}
               dataTestId="profile-talk"

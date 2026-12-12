@@ -3,23 +3,37 @@
 // SpecialtyAvatarStudio (камера, файл, кроп, 4 кандидата, выбор, сброс —
 // свежесть картинки по ?v=<file>).
 //
-// Границы: редакторы смежных подсистем (умения, контракты, модели, привязки —
-// features/specialties, components/specialties, SpecialtyEditView) НЕ
-// переписываются и не зовутся отсюда; студия отвечает за витрину списка,
-// визитку и админский аватар. Старый раздел (#/specialties, SpecialtiesPage)
-// живёт до отдельной задачи на замену маршрута.
+// Карточка роли (вердикт 2b2205d7, п.2) несёт: вкладки «Профиль / Умения»
+// (типовой профиль привязок — RoleBindingsBlock в режиме view, редактор не
+// переписывается), список тех, кто работает по роли (RolePeopleSlice —
+// наследники роли), и вход в ОБЩУЮ правку (onEditRole → старая форма
+// SpecialtiesPage #/specialties/{key}/edit — адрес настройки не умирает).
+//
+// Границы: редакторы смежных подсистем (контракты, модели, SpecialtyEditView)
+// НЕ переписываются; студия отвечает за витрину списка, визитку, админский
+// аватар и точки входа. Старый раздел (#/specialties, SpecialtiesPage) живёт
+// до отдельной задачи на замену маршрута.
 //
 // Раскладка: ≥601px — две панели (список-рейл + карточка); ≤600px (360/390) —
 // один экран: список, по тапу — визитка с кнопкой «Назад» (useIsMobile).
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Camera, ChevronLeft, CloudOff, LayoutGrid, Search } from 'lucide-react';
-import type { SpecialtyCatalogEntry } from '../../types';
+import type { SpecialtyCatalogEntry, SpecialtyPromptSectionsCatalog } from '../../types';
 import { C, FONT, FS, R, SP } from '../../lib/design';
 import { api } from '../../lib/api';
 import { useIsMobile } from '../../lib/breakpoints';
 import { useMe } from '../../lib/defaultPersona';
+import { navPush } from '../../lib/nav';
+import { bumpPersonas, usePersonas } from '../../lib/personas';
+import {
+  getPromptSectionsCatalog, loadPromptSectionsCatalog, roleColorKey, specialtyOf,
+} from '../../lib/specialties';
 import { Button, EmptyState, SkeletonRow, TextField } from '../../components/ui';
+import { PillSwitch } from '../../components/ui/PillSwitch';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
+import { AGENT_COLORS } from '../../components/AgentSelector';
+import { RoleBindingsBlock } from '../../components/specialties/RoleBindingsBlock';
+import { RolePeopleSlice } from '../../components/specialties/RolePeopleSlice';
 import { SpecialtyAvatarFace } from './SpecialtyAvatarFace';
 import { SpecialtyAvatarStudio } from './SpecialtyAvatarStudio';
 import type { SpecialtyAvatarStateDto } from './specialtyAvatarApi';
@@ -33,11 +47,13 @@ type StudioEntry = SpecialtyCatalogEntry & { avatar?: SpecialtyAvatarStateDto | 
 // этот ключ из TryResolveAvatarKey), в витрине студии строка бесполезна.
 const HIDDEN_KEYS = new Set(['none']);
 
-export function SpecialtiesStudioPage({ initialKey = null, onSelectKey }: {
+export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRole }: {
   /** Ключ, открываемый при монтировании: диплинк #/specialties/{key}. */
   initialKey?: string | null;
   /** Выбор строки и «Назад» на мобиле — хосту, чтобы тот обновил адрес. */
   onSelectKey?: (key: string | null) => void;
+  /** Вход в общую правку роли (#/specialties/{key}/edit) — хосту (вердикт 2b2205d7, п.2). */
+  onEditRole?: (key: string) => void;
 } = {}) {
   const isMobile = useIsMobile();
   const me = useMe();
@@ -46,11 +62,35 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey }: {
   const [entries, setEntries] = useState<StudioEntry[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(initialKey);
+  // Вкладка карточки роли: «Профиль» — сведения, «Умения» — типовой профиль
+  // привязок (вердикт 2b2205d7, п.2). Смена роли сбрасывает вкладку.
+  const [roleTab, setRoleTab] = useState<'general' | 'skills'>('general');
   // Выбор строки — единая точка: состояние и адрес хоста/update
-  const select = (key: string | null) => { setSelectedKey(key); onSelectKey?.(key); };
+  const select = (key: string | null) => { setSelectedKey(key); setRoleTab('general'); onSelectKey?.(key); };
   const [query, setQuery] = useState('');
   const [onlyCustom, setOnlyCustom] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
+
+  // Каталог секций промптов (типовые умения роли, срез наследников) — ленивая
+  // загрузка с общим кэшем: несколько экранов делят один запрос (образец —
+  // PersonasSpecialties)
+  const [promptSections, setPromptSections] =
+    useState<SpecialtyPromptSectionsCatalog | null>(getPromptSectionsCatalog());
+  useEffect(() => {
+    let cancelled = false;
+    void loadPromptSectionsCatalog().then(c => {
+      if (!cancelled && c) setPromptSections(c);
+    });
+    return () => { cancelled = true; };
+  }, []);
+
+  // Наследники роли: персоны, у которых ЭФФЕКТИВНЫЙ ключ специальности === ключ
+  // карточки (фильтр по specialtyOf — как в разделе персон)
+  const allPersonas = usePersonas();
+  const heirs = useMemo(
+    () => (selectedKey ? allPersonas.filter(p => specialtyOf(p) === selectedKey) : []),
+    [allPersonas, selectedKey],
+  );
 
   const load = useCallback(() => {
     setLoadError(null);
@@ -285,6 +325,33 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey }: {
                   </p>
                 )}
 
+                {/* Вкладки карточки роли (макет: roleTabs) — вердикт 2b2205d7, п.2 */}
+                <div data-testid="role-tabs" style={{ marginTop: SP.lg }}>
+                  <PillSwitch<'general' | 'skills'>
+                    value={roleTab}
+                    options={[
+                      { value: 'general', label: 'Профиль' },
+                      { value: 'skills', label: 'Умения' },
+                    ]}
+                    onChange={setRoleTab}
+                    isMobile={isMobile}
+                  />
+                </div>
+
+                {roleTab === 'skills' && (
+                  <div style={{ marginTop: SP.xl }}>
+                    {/* Типовой профиль привязок роли — действующий блок в режиме
+                        view; правка умений живёт в общей форме настройки роли */}
+                    <RoleBindingsBlock
+                      roleKey={selected.key}
+                      bindings={promptSections?.specialties?.[selected.key]?.defaultBindings ?? []}
+                      mode="view"
+                      accent={AGENT_COLORS[roleColorKey(selected, selected.key)] ?? C.textHeading}
+                    />
+                  </div>
+                )}
+
+                {roleTab === 'general' && (<>
                 <div style={{
                   marginTop: SP.xl, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
                   gap: SP.md, padding: SP.md, borderRadius: R.lg, background: C.bgInset,
@@ -309,16 +376,53 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey }: {
                   </div>
                 </div>
 
+                {/* Список наследников роли: кто работает по ней (срез персон) */}
+                <div style={{
+                  marginTop: SP.xl, borderTop: `1px solid ${C.borderLight}`, paddingTop: SP.lg,
+                }}>
+                  <div style={{
+                    fontFamily: FONT.sans, fontSize: FS.xs, fontWeight: 600,
+                    textTransform: 'uppercase', letterSpacing: '0.06em',
+                    color: C.textMuted, marginBottom: SP.sm,
+                  }}>
+                    Кто работает по этой роли
+                  </div>
+                  {heirs.length > 0 ? (
+                    <RolePeopleSlice
+                      roleKey={selected.key}
+                      personas={heirs}
+                      catalog={promptSections}
+                      onPersonaUpdated={() => { void bumpPersonas(); }}
+                    />
+                  ) : (
+                    <div style={{ fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.5 }}>
+                      Пока никто не работает по этой роли.
+                    </div>
+                  )}
+                </div>
+
                 {isAdmin && (
-                  <div style={{ marginTop: SP.xl }}>
+                  <div style={{ marginTop: SP.xl, display: 'flex', gap: SP.sm, flexWrap: 'wrap' }}>
                     <Button
                       variant="secondary" size="md" dataTestId="avatar-edit-button"
                       onClick={() => setEditorOpen(true)}
                     >
                       Изменить картинку
                     </Button>
+                    {/* Вход в ОБЩУЮ правку роли: старая форма настройки
+                        (#/specialties/{key}/edit) — адрес не умирает */}
+                    <Button
+                      variant="ghost" size="md" dataTestId="role-edit-button"
+                      onClick={() => {
+                        if (onEditRole) onEditRole(selected.key);
+                        else navPush({ screen: 'specialties', specialty: selected.key, specialtyEdit: true });
+                      }}
+                    >
+                      Редактировать роль
+                    </Button>
                   </div>
                 )}
+                </>)}
               </div>
             )}
         </section>

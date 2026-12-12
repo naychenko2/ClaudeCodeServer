@@ -88,6 +88,9 @@ public sealed class FeatureWatchService(
     // ADR-043 §4 (шаг A3, применён в C2C3): потолок бюджета пробуждений на фичу — общий для
     // напоминаний, реакции на потерянные доклады, движка штаб-фичи и срока <waiting>. Применение
     // — гейт до шагов тика; сброс — только человеком (кнопка «Продолжить», HandleAsync).
+    // Поправка 2026-12-12 (решение 12.12, ADR-043 §4): для штабной фичи потолок — не накопительный,
+    // а ДЛИНА СЕРИИ без продвижения (WakesSinceProgress): серия сбрасывается продвижением задач
+    // до проверки порога. У фич без штаба потолок остаётся накопительным.
     internal int MaxWakesPerIteration =>
         Math.Max(1, config.GetValue("Orchestration:FeatureWatch:MaxWakesPerIteration", 10));
     // ADR-043 §4 (шаг C2C3): срок ожидания по маркеру <waiting> — тот же интервал, что у тика
@@ -364,18 +367,41 @@ public sealed class FeatureWatchService(
 
         // === C2C3: единый будильник — реакция → движок → напоминание, строго ===
 
-        // --- Бюджет пробуждений (C2C3): потолок на фичу на итерацию, сброс только человеком ---
+        // --- Бюджет пробуждений (C2C3; поправка 2026-12-12, ADR-043 §4) ---
         // Доставленная карточка будильника (реакция/движок/напоминание) — пробуждение фичи:
-        // WakesUsed++. Потолок стоит до шагов: исчерпан — пробуждений нет (WakesUsed не растёт),
-        // карточка FeatureStalled человеку — одна, пока не сбросит кнопкой «Продолжить»
-        // (HandleAsync) или фича не сдвинулась (гашение по факту). Автосброса нет: счётчик стоит
-        // и при движении фичи, поэтому исчерпание повторяется — так задумано (ADR-043 §4).
-        if (state.WakesUsed.GetValueOrDefault(epic.Id) >= MaxWakesPerIteration)
+        // WakesUsed++ и, у штабной фичи, серия без продвижения++. Потолок стоит до шагов:
+        // исчерпан — пробуждений нет, карточка FeatureStalled человеку — одна, пока не сбросит
+        // кнопкой «Продолжить» (HandleAsync) или фича не сдвинулась (гашение по факту).
+        // Штабная фича (есть чат с TeamImplement.FeatureId == epic.Id) — накопительный предел
+        // заменён СЕРИЕЙ БЕЗ ПРОДВИЖЕНИЯ: MaxWakesPerIteration — длина серии; серия сбрасывается
+        // ПЕРЕД проверкой порога — продвижением задач с момента последнего пробуждения
+        // (записи журнала created/status/waiting/verdict, правило Ф1; смена заметки эпика
+        // серию не сбрасывает — в списке видов активности её нет). Фичи без штаба — прежний
+        // накопительный потолок. Второй таймер не добавляется: серия считается тем же тиком.
+        var headquarters = sessions.GetAll().Any(s => s.TeamImplement?.FeatureId == epic.Id);
+        if (headquarters && state.WakesSinceProgress.GetValueOrDefault(epic.Id) > 0)
+        {
+            var lastWake = state.LastNudged.GetValueOrDefault(epic.Id);
+            var progressed = journal.Read(ownerId, epic.Id).Entries.Any(x =>
+                DelegatorReactionSubscriber.ActivityKinds.Contains(x.Kind)
+                && (lastWake == default || x.At > lastWake) && x.At <= now);
+            if (progressed)
+                state.WakesSinceProgress[epic.Id] = 0;
+        }
+        var budgetExhausted = headquarters
+            ? state.WakesSinceProgress.GetValueOrDefault(epic.Id) >= MaxWakesPerIteration
+            : state.WakesUsed.GetValueOrDefault(epic.Id) >= MaxWakesPerIteration;
+        if (budgetExhausted)
             return await EscalateEpicAsync(now, epic, featureTasks, key, lastActivity,
                 snapshot, state, channel,
-                "\nБюджет пробуждений исчерпан: " + state.WakesUsed.GetValueOrDefault(epic.Id) +
-                " из " + MaxWakesPerIteration +
-                ". Пробуждений не будет, пока человек не сбросит счётчик кнопкой «Продолжить».",
+                headquarters
+                    ? "\nКоординатор крутится без прогресса: " +
+                      state.WakesSinceProgress.GetValueOrDefault(epic.Id) +
+                      " пробуждений подряд — задачи фичи не двигались. Пробуждений не будет, " +
+                      "пока человек не нажмёт «Продолжить»."
+                    : "\nБюджет пробуждений исчерпан: " + state.WakesUsed.GetValueOrDefault(epic.Id) +
+                      " из " + MaxWakesPerIteration +
+                      ". Пробуждений не будет, пока человек не сбросит счётчик кнопкой «Продолжить».",
                 consumesBudget: false);
 
         // --- Шаг 0. Отложенная реакция (CAS, I1) ---
@@ -408,7 +434,7 @@ public sealed class FeatureWatchService(
                             group.Select(t => t.Task.Id).ToList(), group.Key);
                     return false;
                 }
-                MarkWoken(state, epic.Id, now);
+                MarkWoken(state, epic.Id, now, headquarters);
                 return true;
             }
         }
@@ -434,7 +460,7 @@ public sealed class FeatureWatchService(
             {
                 // Движок взял пробуждение: книжка та же, что у напоминания, кроме счётчика
                 // безрезультатных (Unproductive растёт только на напоминаниях).
-                MarkWoken(state, epic.Id, now);
+                MarkWoken(state, epic.Id, now, headquarters);
                 return true;
             }
         }
@@ -481,7 +507,7 @@ public sealed class FeatureWatchService(
         // Состояние: последнее напоминание, окно потолка и бюджет пробуждений (ADR-043 §4:
         // доставленное напоминание — пробуждение фичи) — одна точка учёта MarkWoken; счётчик
         // безрезультатных (правило Ф1) ведётся только на напоминаниях.
-        MarkWoken(state, epic.Id, now);
+        MarkWoken(state, epic.Id, now, headquarters);
         if (prevNudge != default)
         {
             // Между двумя напоминаниями не было изменения задач фичи по правилу Ф1
@@ -548,11 +574,19 @@ public sealed class FeatureWatchService(
     // Одна точка учёта пробуждения фичи (C2C3): кулдаун, окно потолка владельца и бюджет.
     // Счётчик безрезультатных (Unproductive) сюда не входит: он растёт только на напоминаниях
     // (правило Ф1 считает окна между напоминаниями).
-    private static void MarkWoken(FeatureWatchOwnerState state, string featureId, DateTime now)
+    // headquarters (поправка 2026-12-12, ADR-043 §4): у штабной фичи растёт ещё и серия без
+    // продвижения (WakesSinceProgress) — сброс её ПЕРЕД проверкой порога в TickEpicAsync
+    // и по кнопке «Продолжить». Вызывается только на доставленных пробуждениях: отказ
+    // доставки серию не расходует.
+    private static void MarkWoken(FeatureWatchOwnerState state, string featureId, DateTime now,
+        bool headquarters)
     {
         state.LastNudged[featureId] = now;
         state.SentAt.Add(now);
         state.WakesUsed[featureId] = state.WakesUsed.GetValueOrDefault(featureId) + 1;
+        if (headquarters)
+            state.WakesSinceProgress[featureId] =
+                state.WakesSinceProgress.GetValueOrDefault(featureId) + 1;
     }
 
     // Доставка карточки будильника с ловлей исключений доставки: false — не доставлено
@@ -595,7 +629,10 @@ public sealed class FeatureWatchService(
                 case "continue":
                     // C2C3: кнопка «Продолжить» — сброс бюджета пробуждений (ADR-043 §4:
                     // сброс только человеком; автоматических сбросов у счётчика нет).
+                    // Поправка 12.12: сбрасывается и серия без продвижения штабной фичи —
+                    // кнопка разрешает следующую доставку.
                     state.WakesUsed[featureId] = 0;
+                    state.WakesSinceProgress[featureId] = 0;
                     changed = true;
                     changed |= await PingOrchestratorAsync(ownerId, featureId, states, state);
                     break;
@@ -871,6 +908,13 @@ internal sealed class FeatureWatchOwnerState
     // Потолок — MaxWakesPerIteration (гейт до шагов тика); сброс — только человеком («Продолжить»,
     // HandleAsync); автосброса нет — при движении фичи счётчик стоит (ADR-043 §4).
     public Dictionary<string, int> WakesUsed { get; set; } = new(StringComparer.Ordinal);
+    // ADR-043 §4 (поправка 2026-12-12, решение 12.12): серия пробуждений штабной фичи БЕЗ
+    // продвижения задач. У штабной фичи (чат с TeamImplement.FeatureId == epic.Id) накопительный
+    // потолок WakesUsed заменён этой серией: MaxWakesPerIteration — её длина; сброс — продвижением
+    // задач (журнал created/status/waiting/verdict с момента последнего пробуждения, ПЕРЕД проверкой
+    // порога) и кнопкой «Продолжить». Старые файлы состояния без поля десериализуются
+    // инициализатором: серия стартует с нуля, накопительный счётчик старт новой серии не блокирует.
+    public Dictionary<string, int> WakesSinceProgress { get; set; } = new(StringComparer.Ordinal);
 }
 
 // Признак «эскалировано, ждём человека» по фиче (В2-W2): id карточки FeatureStalled и момент

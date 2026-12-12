@@ -337,6 +337,16 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
   // (hooks/useChatScroll, K5/S1): билет гасится однократно, позднее применение
   // отсекается поколением.
   const mobileChatBoxRef = useRef<HTMLDivElement | null>(null);
+  // Блокер 1 (вердикт 5da70ed9): билет возврата выдаётся ТОЛЬКО на мобильном
+  // экране. Замер ленты опирается на mobileChatBoxRef, который прикреплён лишь
+  // в мобильной ветке: на десктопе замер пуст, и потребитель (useChatScroll
+  // applyReturn с fire=true при монтировании) ставил бы ленту в НОЛЬ и гасил
+  // билет — возврат «назад» (popstate, билет не перезаписывается) после ухода
+  // в другой чат открывал бы чат в НАЧАЛЕ ленты. Десктопные зоны не двигаются.
+  // Зеркало нужно, потому что слушатель cc-open-chat зарегистрирован с пустыми
+  // deps и держит closure первого рендера.
+  const isMobileHostRef = useRef(isMobile);
+  isMobileHostRef.current = isMobile;
   // Замер ленты по образцу ChatPanel.issueReturnRef: якорь — верхний видимый
   // [data-feed-index], смещение — scrollTop ленты. Сбой измерения не роняет уход:
   // билет без якоря — при возвращении чат просто откроется в конце ленты.
@@ -363,6 +373,10 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
     } catch { return {}; }
   };
   const issuePersonalReturn = () => {
+    // Гейт мобильности (Блокер 1, вердикт 5da70ed9): на десктопе замер пуст
+    // (mobileChatBoxRef не прикреплён), и билет без якоря и смещения уводил бы
+    // ленту чата в ноль при возврате. Десктопу билет не нужен вовсе.
+    if (!isMobileHostRef.current) return;
     const chat = chatsRef.current.find(c => c.id === activeIdRef.current);
     // Только личная область: неразрешённый проект личным чатом не считается —
     // билет чата с проектом принадлежит проектной области (source project, E2)

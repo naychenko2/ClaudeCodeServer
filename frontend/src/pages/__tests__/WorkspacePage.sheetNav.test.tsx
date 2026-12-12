@@ -30,6 +30,7 @@ import { REVEAL_PANEL_EVENT } from '../../lib/subsystems/registry';
 import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, reactProps, textNodes } from '../../components/chat/__tests__/fakeDom';
 import { __test as sessionsListTest } from '../../lib/sessionsList';
 import { setPanelSheet } from '../../lib/panelSheetState';
+import { __test as chatReturnTest, findReturnTicket } from '../../lib/chatReturn';
 
 // ── localStorage / sessionStorage: их читают модули при импорте (workspaceState,
 //     panelStackState, taskFilters), до module-level кода теста ──
@@ -233,6 +234,14 @@ vi.mock('../../lib/api', () => {
       });
       if (prop === 'projects') return ns({ list: () => Promise.resolve([]), backgroundTileUrl: () => '' });
       if (prop === 'personas') return ns({ list: () => Promise.resolve([]) });
+      // Q0д: FileViewer читает список заметок (useNotesByFile → reloadNotes) —
+      // пустой массив, не null: deep(null) вернул бы null в стор, и
+      // groupNotesByFile упал бы при ре-рендере живого FileViewer (emit
+      // после reloadNotes дёргает подписчиков)
+      if (prop === 'notes') return ns({
+        list: () => Promise.resolve([]),
+        folders: () => Promise.resolve([]),
+      });
       if (prop === 'knowledge') return ns({ getStatus: () => Promise.resolve({ datasetId: null, documents: [], total: 0 }) });
       if (prop === 'skills') return ns({ list: () => Promise.resolve(null) });
       if (prop === 'watchdogs') return ns({ snapshot: () => Promise.resolve({ sessions: [], projects: [] }) });
@@ -387,6 +396,22 @@ function sheetInBody(): any {
   return findNodeByAttr((globalThis as any).document.body as any, 'aria-label', 'Панели проекта');
 }
 
+// Центр виден (mobileView ≠ 'sidebar')? — инлайн-style контейнера центра.
+// Q0д (дефект 1): «назад» с файла из чата оставляет центр В ЧАТЕ, а не прячет
+// его обзором проекта (display:none при mobileView='sidebar')
+function centerVisible(container: any): boolean {
+  const center = findNodeByAttr(container, 'data-testid', 'workspace-center-container');
+  expect(center, 'контейнер центра не отрисован').not.toBeNull();
+  const style = (reactProps(center!) as { style?: { display?: string } }).style;
+  return style?.display === 'flex';
+}
+
+// Клик по кнопке-обработчику через react-пропсы (PressableArea/<button> вешают
+// onClick). async-активный: handleClose у FileViewer — async (проверка правок)
+async function clickProps(node: any): Promise<void> {
+  await act(async () => { (reactProps(node) as { onClick?: () => void }).onClick!(); });
+}
+
 // Путь «Панели → Все панели → <строка>»: кнопка шторки → рельса → каталог → панель
 function openPanelViaCatalog(container: any, panelTitle: string): void {
   const panelsBtn = findNodeByAttr(container as any, 'aria-label', 'Панели');
@@ -454,6 +479,9 @@ describe('WorkspacePage: шторка панелей закрывается пр
     win.Image = class { set src(_v: string) {} onload: any; onerror: any; width = 0; height = 0; };
     if (!win.document.documentElement) win.document.documentElement = { style: { setProperty: () => {}, removeProperty: () => {} } };
     store.clear(); sstore.clear();
+    // Билеты возврата (Q0д): стор модульный — чистим между кейсами, иначе билет
+    // предыдущего кейса меняет ветку backFromFile следующего
+    chatReturnTest.clearAll();
     mockSessions.length = 0; mockSessions.push(chatK, chatDossier);
     mockTasks.length = 0; mockTasks.push(taskD);
     sessionsListTest.reset();
@@ -668,6 +696,95 @@ describe('WorkspacePage: шторка панелей закрывается пр
       expect(sheetInBody(), 'системный «назад» не вернул шторку «Файлы» (М-1)').not.toBeNull();
       expect(clickByLabel(sheetInBody(), 'Открыть файл'),
         'шторка вернулась не на панель «Файлы»').not.toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // ═════ Q0д (доработка 2118bebd): билет, «назад» в чат и плашка экрана файла ═════
+
+  // Дефект 3 (критерий c2): путь «шторка → файл» выдаёт билет возврата тому же
+  // чату, что и уход из ленты, — через ChatPanel.issueReturnRef (ctx.requestReturn,
+  // проп issueReturnSink), без нового механизма. Дефект 1: «К списку файлов»
+  // возвращает В ЧАТ (центр виден), а не на обзор проекта. Дефект 2: плашка
+  // смонтирована на экране файла при живом билете.
+  // Мутации, красящие кейсы: убрать выдачу из ctx.requestReturn — «билета нет»;
+  // убрать cameFromChat из backFromFile — центр «none» вместо «flex».
+  it('Q0д: шторка → файл выдаёт билет, «назад» возвращает в чат, не в обзор', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      setPanelSheet('p1d', { panel: 'files', height: 'full', folder: null });
+      // «Панели» из шапки ЧАТА (последняя кнопка: шапка чата ниже в DOM)
+      const btns = collectByAttr(container as any, 'aria-label', 'Панели');
+      expect(btns.length, 'кнопки «Панели» нет').toBeGreaterThanOrEqual(1);
+      act(() => { (reactProps(btns[btns.length - 1]) as { onClick?: () => void }).onClick!(); });
+      expect(sheetInBody(), 'шторка не открылась после «Панели»').not.toBeNull();
+      const openFile = clickByLabel(sheetInBody(), 'Открыть файл');
+      expect(openFile, 'кнопки «Открыть файл» в панели «Файлы» шторки нет').not.toBeNull();
+      act(() => { openFile!(); });
+      // Билет выдан путём шторки: тот же чат, проектная область
+      const t = findReturnTicket('chatK');
+      expect(t, 'путь «шторка → файл» не выдал билет возврата').not.toBeNull();
+      expect(t!.scope).toBe('project:p1d');
+      expect(t!.source).toBe('project');
+      // Плашка на экране файла: билет живой — ReturnToChatChip рисуется
+      expect(findNodeByAttr(container as any, 'data-testid', 'return-to-chat-chip'),
+        'плашки «Вернуться в чат» на экране файла нет').not.toBeNull();
+      // «К списку файлов»: шторка вернулась, центр — ЧАТ (не обзор)
+      const back = findNodeByAttr(container as any, 'aria-label', 'К списку файлов');
+      expect(back, 'кнопки «К списку файлов» на экране файла нет').not.toBeNull();
+      await clickProps(back);
+      expect(sheetInBody(), '«К списку файлов» не вернул шторку').not.toBeNull();
+      expect(centerVisible(container), '«назад» увёл в обзор, а не в чат').toBe(true);
+    } finally { root.unmount(); }
+  });
+
+  // Дефект 1, обратная сторона: уход ИЗ ОБЗОРА (чата за шторкой нет) — билета
+  // нет, плашки нет; «назад» с файла ведёт в обзор (центр скрыт) — прежнее
+  // поведение сохранено. Мутация: снять гейт из ctx.requestReturn (билет
+  // выдаётся и из обзора) — «билет не выдан» краснеет.
+  it('Q0д: файл из обзора — без билета и плашки, «назад» — в обзор', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      setPanelSheet('p1d', { panel: 'files', height: 'full', folder: null });
+      // «Панели» из шапки ПРОЕКТА (первая кнопка — обзор впереди)
+      const panelsBtn = findNodeByAttr(container as any, 'aria-label', 'Панели');
+      expect(panelsBtn, 'кнопки «Панели» в шапке телефона нет').not.toBeNull();
+      act(() => { (reactProps(panelsBtn!) as { onClick?: () => void }).onClick!(); });
+      expect(sheetInBody(), 'шторка не открылась').not.toBeNull();
+      const openFile = clickByLabel(sheetInBody(), 'Открыть файл');
+      expect(openFile, 'кнопки «Открыть файл» в панели «Файлы» шторки нет').not.toBeNull();
+      act(() => { openFile!(); });
+      expect(findReturnTicket('chatK'), 'уход из обзора не должен выдавать билет').toBeNull();
+      expect(findNodeByAttr(container as any, 'data-testid', 'return-to-chat-chip'),
+        'без билета плашки нет').toBeNull();
+      const back = findNodeByAttr(container as any, 'aria-label', 'К списку файлов');
+      expect(back, 'кнопки «К списку файлов» на экране файла нет').not.toBeNull();
+      await clickProps(back);
+      expect(sheetInBody(), 'шторка должна вернуться').not.toBeNull();
+      expect(centerVisible(container), 'возврат с файла обзора должен вести в обзор').toBe(false);
+    } finally { root.unmount(); }
+  });
+
+  // Дефект 2 (критерий c3): тап по плашке — В ЧАТ напрямую, мимо шторки
+  // (panelSheetReturn гасится: шторка не перекрывает возврат). Мутация: поставить
+  // колбэком backFromFile — «плашка не перекрывает шторкой» краснеет.
+  it('Q0д: тап по плашке — в чат напрямую, шторка не мешает', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      setPanelSheet('p1d', { panel: 'files', height: 'full', folder: null });
+      const btns = collectByAttr(container as any, 'aria-label', 'Панели');
+      act(() => { (reactProps(btns[btns.length - 1]) as { onClick?: () => void }).onClick!(); });
+      const openFile = clickByLabel(sheetInBody(), 'Открыть файл');
+      expect(openFile, 'кнопки «Открыть файл» в панели «Файлы» шторки нет').not.toBeNull();
+      act(() => { openFile!(); });
+      expect(findReturnTicket('chatK'), 'билета нет — плашка не показалась бы').not.toBeNull();
+      const chip = findNodeByAttr(container as any, 'data-testid', 'return-to-chat-chip');
+      expect(chip, 'плашки на экране файла нет').not.toBeNull();
+      await clickProps(chip);
+      // Экран файла снят, шторка НЕ вернулась (путь плашки её обходит), центр — чат
+      expect(findNodeByAttr(container as any, 'aria-label', 'К списку файлов'),
+        'экран файла не закрылся').toBeNull();
+      expect(sheetInBody(), 'плашка не должна перекрывать возврат шторкой').toBeNull();
+      expect(centerVisible(container), 'плашка не вернула в чат').toBe(true);
     } finally { root.unmount(); }
   });
 

@@ -25,7 +25,7 @@ import { useTaskPreview } from './useTaskPreview';
 import { formatEffectiveLine } from '../../lib/presets';
 import { USAGE } from '../../lib/models';
 import type { Persona, SpecialtyCatalogEntry } from '../../types';
-import { personaLabel } from '../../lib/personas';
+import { personaLabel } from '../../lib/personaDisplay';
 import { AttachPicker } from '../../components/chat/AttachPicker';
 import { Toggle, SegmentedControl, TextArea, WaitingIndicator } from '../../components/ui';
 import { EXPIRY_PRESETS, DEFAULT_EXPIRY } from '../../lib/expiry';
